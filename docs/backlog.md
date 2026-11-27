@@ -1371,67 +1371,73 @@ every gated model, against today's figures), and a speed A/B of prefill in a
 quiet window, since the compensated sum costs three more adds per plane. Not
 measured: whether its plain sum costs it anything against the reference today.
 
-### B-DP4A-GEMMA3-INT8 — gemma-3's int8 rows on the non-coopmat dp4a tier: localized, the fix needs a decision (2026-11-27)
+### B-DP4A-GEMMA3-INT8 — gemma-3's int8 rows on the non-coopmat dp4a tier: what the two-code fix leaves (2026-11-28)
 
-**Kind:** findings, decision needed, unfinished checks.
+**Kind:** findings, unfinished checks, a tuning candidate.
 
-Measured on the Windows machine's integrated GPU and on the RX 7900 XTX with
-`INFR_NO_COOPMAT=1` (AMD proprietary driver 2.0.353); the tables are in
-`docs/gpu-tolerance.md`, "gemma-3 on the non-coopmat dp4a tier".
+Localized and fixed on the Windows machine (the Ryzen integrated GPU, and the RX
+7900 XTX with `INFR_NO_COOPMAT=1`, AMD proprietary driver 2.0.353):
+`docs/gpu-tolerance.md`, "gemma-3 on the non-coopmat dp4a tier". The prefill
+GEMM of that tier (`NcGemm::Mmq`) runs on two int8 codes per activation when the
+Vulkan tuning parameter `gemm.mmq_lo` is on. It is off by default: both AMD
+devices pass gemma-3's gate on one code at `infr tune check`'s prompts, so they
+keep the speed. What is left:
 
-- **Where it comes from.** The non-coopmat tier's prefill GEMM
-  (`nc_gemm_choice`'s `NcGemm::Mmq`, the int8 `native_gemm_mmq_*` tiles on
-  `quant_q8` activations) carries it: with that tier off (`mmq_fallback=false`)
-  the prefill rows come to the float runs' level and the decode rows mostly
-  follow, since they attend to the KV the prefill wrote. `kernels.vulkan.mmq`,
-  `mmv`, `mrow` and `mmv_mw` do not reach that GEMM. On gemma-3-1b Q4_K_M it
-  quantizes all seven projections of a layer, where a cooperative-matrix device
-  keeps the five Q5_0/Q8_0 ones (`attn_q`, `attn_k`, `attn_v`, `ffn_gate`,
-  `ffn_up`) on f16 warp GEMMs. The kernels match their decompositions; the
-  distance is the 32-element int8 rounding itself, and the CPU reference with
-  that rounding simulated (`cpu_act_quant`, `INFR_AQ_SCHEMES`/`INFR_AQ_SIM32`)
-  lands at the same size.
-- **An outlier split does not fix it** (simulated: one or two outliers kept per
-  block, ratios 16, 8 and 4). 8-element blocks take the simulated mean KL down
-  three to eight times; int16 activations to the float level.
-- **Decision needed, options** (none built, none timed):
-  1. Float activations for the 32-element formats in the non-coopmat tier, the
-     split a cooperative-matrix device already has: an fp32 tile for Q5_0 and
-     Q8_0 beside `native_gemm_kq_fma` (which covers Q4_0, Q4_K and Q6_K behind
-     `gemm.kq_fma`, itself not yet accepted, B-KQ-FMA-GEMM-UNVERIFIED). In the
-     simulation that leaves the K-quants' int8 share, a mean KL two to nine
-     times lower. Costs the prefill speed of those Linears on every non-coopmat
-     device with an int8 dot (Intel Arc and iGPUs, AMD iGPUs).
-  2. More precision in every int8 kernel: 8- or 16-element scales, or a second
-     int8 code per element for the remainder (int16-like, two dots per block).
-     Every `quant_q8` consumer changes (`mmq` per format, dp4a and int8-coopmat
-     K-quant GEMMs, `mmv`, `mmv_mw`, `mrow`, the expert GEMMs).
-  3. A default flip under B-ACCURACY-AUDIT (the 32-element formats off the int8
-     `mmq` GEMM in this tier); today that leaves the per-row float GEMVs, far
-     slower.
-- **f16 subnormal scales.** `quant_q8` writes `amax / 127` as f16 for every
-  block, so a block under about 7.75e-3 has a subnormal scale (gemma-3's chat
-  prompt reaches them in its decode). A driver that flushes f16 subnormals drops
-  such blocks: emulated, the 33-token prompt's decode mean went from 9.18e-3 to
-  3.96e-2 on the integrated GPU. Both AMD devices keep them.
-  `int8_kernels_keep_f16_subnormal_scales` (`kq_gemm_tests.rs`) fails on a
-  driver that flushes them at the store or on read; the Intel session runs it
-  next. If it fails there, the fix is a `DenormPreserve` (16-bit) declaration on
-  the kernels that store and read the scales, armed by a probe as
-  `arm_f16_rounding` arms round-to-nearest, so other devices keep their modules.
-  Raising such scales to the least normal value was tried and dropped: it costs
-  those blocks precision, and took the 33-token prompt's prefill mean to 2.41e-2
-  and 7.02e-2 on the two devices. `store_q8.comp` (the q8 KV cache) stores its
-  block scales the same way; not changed.
-- **Not understood:** the raised-scale build moved prompt 1's prefill rows,
-  where a NaN-scale build shows no block with a subnormal scale, while a
-  synthetic comparison found its other blocks bitwise unchanged. And whether
-  Intel's int8 figures, four to six times both AMD devices', are this rounding
-  landing differently or an Intel-specific difference.
-- **Not run:** Intel ANV, RADV, GCN; models other than gemma-3-1b on these
-  switches. B-GEMMA3-FLOAT-GREEDY-WIN-IGPU is a different symptom (its float
-  runs set `i8_dot=false`, so no `quant_q8` consumer runs) and was not looked
-  at.
+- **Intel Xe1 under ANV.** The class row `intel-xe-lp-anv-integrated-i8-dot`
+  turns the int8 dot off there (`device.i8_dot = false`); the change's last
+  commit swaps that for `gemm.mmq_lo = true`, pending the Intel session's
+  `infr tune check` of gemma-3-1b with `INFR_TUNE=device.i8_dot=true` and the
+  parameter on. Not run on Intel by this slice. The Intel figures before
+  (prefill mean 6.20e-2, then 3.36e-2 with `dp4a_kq` and `mmv` off) were four to
+  six times both AMD devices' on the same kernels; why is not known.
+- **The RX 7900 XTX without coopmat fails gemma-3's Int8 row on one code at
+  `measure_gpu_tolerance`'s 33-token prompt** (prefill mean 5.97e-2 over
+  2.7e-2), while `infr tune check` passed it in the localization runs (prefill
+  mean 1.35e-2). The device runs coopmat at its defaults, so no row was added
+  (the owner's call); a device class that runs this tier for real and sits that
+  close to the bound would want the parameter.
+- **The two-code tests skip where the int8 dot is off**:
+  `two_code_gemms_match_the_exact_dot` and
+  `int8_kernels_keep_f16_subnormal_scales` need `caps.i8_dot`, so on an Intel
+  Xe1 iGPU at its defaults they skip unless `INFR_TUNE=device.i8_dot=true`. The
+  streamed tests in `streamed_nc_gemm.rs` skip on a coopmat device unless
+  `INFR_NO_COOPMAT=1`.
+- **f16 subnormal scales are not the Intel cause.**
+  `int8_kernels_keep_f16_subnormal_scales` passes on Intel (RPL-U, Mesa 26.3.1
+  ANV, the Intel session's run at `8348df9f`, worst error 9.6e-8 of the term
+  sum) as on both AMD devices. A driver that flushed them would still lose
+  decode accuracy; the fix for one is a `DenormPreserve` (16-bit) declaration
+  armed by a probe, as `arm_f16_rounding` arms round-to-nearest. Not built.
+  `store_q8.comp` (the q8 KV cache) stores its block scales the same way.
+- **The int8 decode GEMVs keep one code** (`mmv`, `mmv_mw`, `mrow`): with two
+  codes in the prefill, gemma-3's decode means stay at 1e-4 to 1e-2, all of it
+  theirs. Two codes there would read each weight twice per token; the option, if
+  a device needs it, is a fused kernel that reads the weight once for both.
+- **The routed experts' batched GEMMs keep one code** (the `_xp` tiles), as do
+  the int8 coopmat K-quant GEMM and the coopmat tier's own Q4_K `mmq` arm.
+- **Tuning candidate: `TILE_BKS=1` in the dp4a K-quant GEMM's two-code build**
+  (`native_gemm_dp4a_{q4k,q5k,q6k}_lo`, one k block staged per step): measured
+  on the first two-code build, Qwen3-1.7B pp512 41% faster on the 7900 XTX
+  without coopmat (3750 to 5280 t/s) and 5% slower on the integrated GPU (132 to
+  126). It wants a per-device tuning parameter; not re-measured on the fixed
+  build. Two codes on the 32-element formats only was measured and dropped (ten
+  times the distance); no way of skipping the second code per block was found
+  that keeps a guarantee.
+- **Not understood:** a scratch build that raised f16-subnormal block scales to
+  the least normal value moved prompt 1's prefill rows, where a NaN-scale build
+  shows no block with a subnormal scale, while a synthetic comparison found its
+  other blocks bitwise unchanged.
+- **`gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only` fails on the
+  RX 7900 XTX** ("ernie-21b-moe: mmv_mw.moe_float (shipped on) changed the
+  logits bits", B-MOE-FLOAT-BITS-WIN-XTX's text), with `INFR_NO_COOPMAT=1` (on
+  the first build, which ran two codes there by default) and at the defaults on
+  `0642de45` plus the change. At the defaults the two-code path is not reached,
+  so the change is not its cause there; without coopmat it was not run without
+  the change.
+- **Not run:** Intel ANV with the fix, RADV, GCN. B-GEMMA3-FLOAT-GREEDY-WIN-IGPU
+  (the iGPU's `gpu-float` greedy run, which `infr tune check` still reports
+  outside tolerance at `3cadb520` with two codes, fused or two-pass; one code
+  was not run there) is a different symptom and was not looked at.
 
 ### B-GEMMA3-FLOAT-GREEDY-WIN-IGPU — gemma-3's float greedy check fails on the integrated GPU under the AMD Windows driver (2026-11-27)
 

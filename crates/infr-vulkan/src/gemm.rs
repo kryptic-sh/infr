@@ -1412,6 +1412,43 @@ pub(crate) fn native_gemm_dp4a_kq_spv(
     })
 }
 
+/// Shared memory, in bytes, of the dp4a K-quant GEMM's `-DACT_LO` build for `dtype` at
+/// [`DP4A_KQ_TILE`] (`kq_stage.glsl`'s arrays with the second code's): the adapter keeps a device
+/// whose limit is below it on the plain build, run once per code.
+pub(crate) fn dp4a_kq_lo_shared_bytes(dtype: infr_core::DType) -> usize {
+    let t = DP4A_KQ_TILE;
+    let qp = t.k_blocks * 8 + 4;
+    let q6k = dtype == infr_core::DType::Q6K;
+    let kscales = if q6k { 2 } else { 1 };
+    let words = 2 * t.tokens * qp // As, As2
+        + t.rows * qp // Bs
+        + t.k_blocks * t.tokens // Ad
+        + t.k_blocks * kscales * t.rows // Bd
+        + if q6k { 0 } else { 2 * t.k_blocks * t.tokens + t.k_blocks * t.rows }; // Asum, Asum2, Bmin
+    words * 4
+}
+
+/// [`native_gemm_dp4a_kq_spv`]'s `-DACT_LO` builds: the same GEMM reading both codes of the
+/// two-code activations (`quant_q8.comp`'s `-DLO`) in one dispatch.
+pub(crate) fn native_gemm_dp4a_kq_lo_spv(
+    dtype: infr_core::DType,
+) -> Option<(&'static str, &'static [u32])> {
+    macro_rules! spv {
+        ($name:literal) => {{
+            const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
+        }};
+    }
+    use infr_core::DType::*;
+    Some(match dtype {
+        Q4K => spv!("native_gemm_dp4a_q4k_lo"),
+        Q5K => spv!("native_gemm_dp4a_q5k_lo"),
+        Q6K => spv!("native_gemm_dp4a_q6k_lo"),
+        _ => return None,
+    })
+}
+
 /// SPIR-V for the int8-coopmat GEMM's "Idea 2" whole-row-activation-scale measurement variant
 /// (see `native_gemm_i8cm_q8_0.comp` #ifdef ROW_SCALE), gated behind `INFR_I8_ROW_SCALE=1`.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
@@ -3136,6 +3173,40 @@ pub(crate) fn quant_q8_gather_spv() -> &'static [u32] {
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn quant_q8_hi_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quant_q8_hi.spv"));
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    S.get_or_init(|| spv_words(BYTES))
+}
+
+/// The dense mmq tile that reads both codes of the two-code activations in one pass (`-DACT_LO`,
+/// weight by 64-bit address), for the dtypes that have one: every format whose GEMM reads the
+/// block sum (`infr_core::tensor::MOE_MMQ_SACT_DTYPES`) and the common symmetric ones. The other
+/// symmetric formats run their plain tile once per code.
+pub(crate) fn native_gemm_mmq_lo_spv(
+    dtype: infr_core::DType,
+) -> Option<(&'static str, &'static [u32])> {
+    macro_rules! spv {
+        ($name:literal) => {{
+            const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
+        }};
+    }
+    Some(match dtype {
+        infr_core::DType::Q4K => spv!("native_gemm_mmq_q4k_lo"),
+        infr_core::DType::Q6K => spv!("native_gemm_mmq_q6k_lo"),
+        infr_core::DType::Q5_0 => spv!("native_gemm_mmq_q5_0_lo"),
+        infr_core::DType::Q8_0 => spv!("native_gemm_mmq_q8_0_lo"),
+        infr_core::DType::Q4_1 => spv!("native_gemm_mmq_q4_1_lo"),
+        infr_core::DType::Q5_1 => spv!("native_gemm_mmq_q5_1_lo"),
+        infr_core::DType::Q5K => spv!("native_gemm_mmq_q5k_lo"),
+        _ => return None,
+    })
+}
+
+/// SPIR-V of the two-code activation quantizer (`quant_q8.comp`'s `-DLO`).
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+pub(crate) fn quant_q8_lo_spv() -> &'static [u32] {
+    const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quant_q8_lo.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }

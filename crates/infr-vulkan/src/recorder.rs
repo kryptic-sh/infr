@@ -343,6 +343,11 @@ pub(crate) const QUANT_Q8_BLOCKS_PER_WG: usize = 8;
 /// MIRRORS the shader's `QUANT_Q8_HI_RATIO`; `quant_q8_hi_ratio_matches_shader` fails on a drift.
 pub(crate) const QUANT_Q8_HI_RATIO: f32 = 16.0;
 
+/// The second code of the two-code activations (`quant_q8.comp`'s `-DLO`) counts in steps of a
+/// block's `dact / QUANT_Q8_LO_DIV`; its consumers scale its term by the reciprocal. MIRRORS the
+/// shaders' `quant_lo.glsl`; `quant_q8_lo_div_matches_shader` fails on a drift.
+pub(crate) const QUANT_Q8_LO_DIV: f32 = 254.0;
+
 /// A batched-MoE expert-GEMM kernel variant: `(kernel name, SPIR-V)`.
 type MmqKern = (&'static str, &'static [u32]);
 
@@ -3083,8 +3088,46 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        let (name, spv) = crate::gemm::native_gemm_dp4a_kq_spv(dtype)
-            .unwrap_or_else(|| panic!("matmul_dp4a_kq: no dp4a K-quant build for {dtype:?}"));
+        self.matmul_dp4a_kq_codes(dtype, [qa, dact, sact], None, w_addr, w_base, c, m, k, n);
+    }
+
+    /// [`Self::matmul_dp4a_kq`] on the two-code activations (`quant_q8_lo`): `lo` is the second
+    /// code and its sum (`[qlo, slo]`), dotted in the same dispatch against the same staged weight
+    /// blocks (`-DACT_LO`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn matmul_dp4a_kq_lo(
+        &self,
+        dtype: infr_core::DType,
+        codes: [&dyn Buffer; 3],
+        lo: [&dyn Buffer; 2],
+        w_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        self.matmul_dp4a_kq_codes(dtype, codes, Some(lo), w_addr, w_base, c, m, k, n);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn matmul_dp4a_kq_codes(
+        &self,
+        dtype: infr_core::DType,
+        codes: [&dyn Buffer; 3],
+        lo: Option<[&dyn Buffer; 2]>,
+        w_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        let (name, spv) = match lo {
+            None => crate::gemm::native_gemm_dp4a_kq_spv(dtype),
+            Some(_) => crate::gemm::native_gemm_dp4a_kq_lo_spv(dtype),
+        }
+        .unwrap_or_else(|| panic!("matmul_dp4a_kq: no dp4a K-quant build for {dtype:?}"));
         let tile = crate::gemm::DP4A_KQ_TILE;
         assert!(
             k.is_multiple_of(256) && w_base.is_multiple_of(256),
@@ -3096,7 +3139,12 @@ impl<'a> Recorder<'a> {
         );
         self.label_gemm(name, m, k, n);
         self.be.note_linear_tier(crate::LinearTierEvent::Dp4aKq);
-        let kern = self.be.kernel(name, spv, 4, 24);
+        let mut bufs: Vec<vk::DescriptorBufferInfo> = codes.iter().map(|b| Self::vkb(*b)).collect();
+        if let Some(lo) = lo {
+            bufs.extend(lo.iter().map(|b| Self::vkb(*b)));
+        }
+        bufs.push(Self::vkb(c));
+        let kern = self.be.kernel(name, spv, bufs.len(), 24);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
@@ -3106,18 +3154,7 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&((w_addr >> 32) as u32).to_ne_bytes());
         let groups = (m.div_ceil(tile.tokens) * (n / tile.rows)) as u32;
         self.tag_gemm(crate::work::Family::Int8, m, k, n);
-        self.dispatch(
-            kern,
-            &[
-                Self::vkb(qa),
-                Self::vkb(dact),
-                Self::vkb(sact),
-                Self::vkb(c),
-            ],
-            1,
-            &push,
-            groups,
-        );
+        self.dispatch(kern, &bufs, 1, &push, groups);
     }
 
     /// int8 cooperative-matrix prefill GEMM for a K-quant weight (`native_gemm_i8cm_kq.comp`):
@@ -3649,6 +3686,47 @@ impl<'a> Recorder<'a> {
             &push,
             groups,
         );
+    }
+
+    /// [`Self::matmul_mmq_at`] on the two-code activations (`quant_q8_lo`): one dispatch of the
+    /// dtype's `-DACT_LO` tile (`crate::gemm::native_gemm_mmq_lo_spv`), which dots both codes
+    /// against each staged weight tile and adds the second code's term after the first's. `lo` is
+    /// `[qa, dact, sact, qlo, slo]`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn matmul_mmq_lo_at(
+        &self,
+        dtype: infr_core::DType,
+        lo: [&dyn Buffer; 5],
+        arena_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        assert_native_k("matmul_mmq_lo_at", k);
+        let (name, spv) = crate::gemm::native_gemm_mmq_lo_spv(dtype)
+            .expect("matmul_mmq_lo_at: dtype gated by native_gemm_mmq_lo_spv");
+        let [qa, dact, sact, qlo, slo] = lo;
+        let needs_sact = infr_core::tensor::moe_mmq_needs_sact(dtype);
+        self.label_gemm(name, m, k, n);
+        // The weight slot takes a filler (`qa`), as in `matmul_mmq_at`.
+        let bufs: Vec<vk::DescriptorBufferInfo> = if needs_sact {
+            [qa, dact, sact, qa, qlo, slo, c].map(Self::vkb).to_vec()
+        } else {
+            [qa, dact, qa, qlo, c].map(Self::vkb).to_vec()
+        };
+        let kern = self.be.kernel(name, spv, bufs.len(), 24);
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(k as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let groups = nc_gemm_groups(m, n) as u32;
+        self.tag_gemm_wide(crate::work::Family::Int8, m, k, n);
+        self.dispatch_wide(kern, &bufs, 1, &push, groups);
     }
 
     /// [`Self::matmul_mmq_at`] reading a bound weight buffer `w` at its own BDA address. No
@@ -11271,6 +11349,51 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// [`Self::quant_q8`] with the second code of the two-code activations (`quant_q8.comp`'s
+    /// `-DLO`): `qa`/`dact`/`sact` the first code (rounded against the f16 scale it is read with),
+    /// its scale and sum; `qlo` \[m,k\] the second code, in steps of
+    /// `dact / QUANT_Q8_LO_DIV`; `slo` (\[m, k/32\], f16) `QUANT_Q8_LO_DIV` times what `sact`
+    /// and the second code leave of each block's sum.
+    #[allow(clippy::too_many_arguments)]
+    pub fn quant_q8_lo(
+        &self,
+        a: &dyn Buffer,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        qlo: &dyn Buffer,
+        slo: &dyn Buffer,
+        m: usize,
+        k: usize,
+    ) {
+        let bufs = [
+            Self::vkb(a),
+            Self::vkb(qa),
+            Self::vkb(dact),
+            Self::vkb(sact),
+            Self::vkb(qlo),
+            Self::vkb(slo),
+        ];
+        let kq = self.be.kernel_sg(
+            "quant_q8_lo",
+            crate::gemm::quant_q8_lo_spv(),
+            bufs.len(),
+            12,
+            32,
+        );
+        let mut p = [0u8; 12];
+        p[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
+        p[4..8].copy_from_slice(&(k as u32).to_ne_bytes());
+        p[8..12].copy_from_slice(&32u32.to_ne_bytes());
+        self.dispatch_wide(
+            kq,
+            &bufs,
+            bufs.len() - 1,
+            &p,
+            (m * (k / 32)).div_ceil(QUANT_Q8_BLOCKS_PER_WG) as u32,
+        );
+    }
+
     /// Multi-slot id-indexed Q4_K dp4a (mmq) GEMV: like `linear_native_id_multi` but using hardware
     /// int8 dot-product against pre-quantized activations (`qa`/`dact`/`sact` from `quant_q8`, shared
     /// across slots). Q4_K weights only. `y` is [n_used, out_f].
@@ -12630,6 +12753,13 @@ mod tests {
             "layout(local_size_x = {MOE_EP_BAND_REMAP_WG}, local_size_y = 1, local_size_z = 1)"
         );
         assert!(src.contains(&want), "moe_ep_band_remap.comp lacks `{want}`");
+    }
+
+    #[test]
+    fn quant_q8_lo_div_matches_shader() {
+        let src = include_str!("../shaders/quant_lo.glsl");
+        let want = format!("#define QUANT_Q8_LO_DIV {QUANT_Q8_LO_DIV:.1}");
+        assert!(src.contains(&want), "quant_lo.glsl lacks `{want}`");
     }
 
     #[test]

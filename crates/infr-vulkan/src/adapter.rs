@@ -7036,44 +7036,115 @@ fn nc_prefill_gemm(
                 let qa = pooled(pool, be_, "mmq_qa", mpad * in_f)?;
                 let dact = pooled(pool, be_, "mmq_dact", mpad * nblk * 2)?;
                 let sact = pooled(pool, be_, "mmq_sact", mpad * nblk * 2)?;
+                // Two-code activations (tuning parameter `gemm.mmq_lo`, quant_q8.comp's `-DLO`):
+                // the second code and its sum in scratch of their own. A dtype with a `-DACT_LO`
+                // build that fits this device reads both codes in one dispatch; the others run
+                // their plain GEMM once per code, the second pass on the first code's scale, and
+                // add its output scaled down to the second code's step.
+                // A format whose GEMM reads the block sum needs a fused build (the plain GEMM
+                // cannot take the second code's sum on its scale): every such format has one.
+                let kq = dp4a_kq_ok(&be_.cfg().kernels.vulkan, dt, m, in_f, out_f, w_off);
+                let kq_lo = kq
+                    && crate::gemm::native_gemm_dp4a_kq_lo_spv(dt).is_some()
+                    && crate::gemm::dp4a_kq_lo_shared_bytes(dt)
+                        <= be_.caps().max_shared_memory_bytes as usize;
+                let mmq_lo = crate::gemm::native_gemm_mmq_lo_spv(dt).is_some();
+                let lo = be_.tuning().gemm_mmq_lo
+                    && (kq_lo || mmq_lo || !infr_core::tensor::moe_mmq_needs_sact(dt));
+                // The dp4a GEMM's two-code build where it fits, else the mmq tile's.
+                let kq = if lo && !kq_lo && mmq_lo { false } else { kq };
+                let fused = lo && if kq { kq_lo } else { mmq_lo };
+                let lo_bufs = if lo {
+                    Some((
+                        pooled(pool, be_, "mmq_qlo", mpad * in_f)?,
+                        pooled(pool, be_, "mmq_slo", mpad * nblk * 2)?,
+                    ))
+                } else {
+                    None
+                };
+                // Only the two-pass arm needs a second output, so only it pools one.
+                let lo_out = if lo && !fused {
+                    Some(pooled(pool, be_, "mmq_lo_out", mpad * out_f * 4)?)
+                } else {
+                    None
+                };
                 // Its own memo tag: these buffers are sized to whole 64-row tiles, so they are
                 // the int8 coopmat arm's (`"mmq"`) only when m happens to be a multiple of 64.
-                if memo_prev != Some((*x, m, in_f, "mmq_nc")) {
-                    rec.quant_q8(
-                        xb,
-                        pool[&qa].as_ref(),
-                        pool[&dact].as_ref(),
-                        pool[&sact].as_ref(),
-                        m,
-                        in_f,
-                    );
+                // The two-code quantizer rounds its first code differently, so it has a tag too.
+                let tag = if lo { "mmq_nc_lo" } else { "mmq_nc" };
+                if memo_prev != Some((*x, m, in_f, tag)) {
+                    match &lo_bufs {
+                        Some((qlo, slo)) => rec.quant_q8_lo(
+                            xb,
+                            pool[&qa].as_ref(),
+                            pool[&dact].as_ref(),
+                            pool[&sact].as_ref(),
+                            pool[qlo].as_ref(),
+                            pool[slo].as_ref(),
+                            m,
+                            in_f,
+                        ),
+                        None => rec.quant_q8(
+                            xb,
+                            pool[&qa].as_ref(),
+                            pool[&dact].as_ref(),
+                            pool[&sact].as_ref(),
+                            m,
+                            in_f,
+                        ),
+                    }
                 }
-                *mmv_memo = Some((*x, m, in_f, "mmq_nc"));
-                if dp4a_kq_ok(&be_.cfg().kernels.vulkan, dt, m, in_f, out_f, w_off) {
-                    rec.matmul_dp4a_kq(
-                        dt,
-                        pool[&qa].as_ref(),
-                        pool[&dact].as_ref(),
-                        pool[&sact].as_ref(),
-                        w_addr,
-                        w_off,
+                *mmv_memo = Some((*x, m, in_f, tag));
+                let (q, d, s) = (
+                    pool[&qa].as_ref(),
+                    pool[&dact].as_ref(),
+                    pool[&sact].as_ref(),
+                );
+                if let (true, Some((qlo, slo))) = (fused, &lo_bufs) {
+                    let (ql, sl) = (pool[qlo].as_ref(), pool[slo].as_ref());
+                    if kq {
+                        rec.matmul_dp4a_kq_lo(
+                            dt,
+                            [q, d, s],
+                            [ql, sl],
+                            w_addr,
+                            w_off,
+                            out,
+                            m,
+                            in_f,
+                            out_f,
+                        );
+                    } else {
+                        rec.matmul_mmq_lo_at(
+                            dt,
+                            [q, d, s, ql, sl],
+                            w_addr,
+                            w_off,
+                            out,
+                            m,
+                            in_f,
+                            out_f,
+                        );
+                    }
+                    return Ok(());
+                }
+                let gemm = |q: &dyn Buffer, d: &dyn Buffer, s: &dyn Buffer, o: &dyn Buffer| {
+                    if kq {
+                        rec.matmul_dp4a_kq(dt, q, d, s, w_addr, w_off, o, m, in_f, out_f);
+                    } else {
+                        rec.matmul_mmq_at(dt, q, d, s, w_addr, w_off, o, m, in_f, out_f);
+                    }
+                };
+                gemm(q, d, s, out);
+                if let (Some((qlo, slo)), Some(lo_out)) = (&lo_bufs, &lo_out) {
+                    let lo_out = pool[lo_out].as_ref();
+                    gemm(pool[qlo].as_ref(), d, pool[slo].as_ref(), lo_out);
+                    // The tiled GEMMs write whole 64-row tiles; only the m real rows are added.
+                    rec.add_scaled(
+                        lo_out,
                         out,
-                        m,
-                        in_f,
-                        out_f,
-                    );
-                } else {
-                    rec.matmul_mmq_at(
-                        dt,
-                        pool[&qa].as_ref(),
-                        pool[&dact].as_ref(),
-                        pool[&sact].as_ref(),
-                        w_addr,
-                        w_off,
-                        out,
-                        m,
-                        in_f,
-                        out_f,
+                        1.0 / crate::recorder::QUANT_Q8_LO_DIV,
+                        m * out_f,
                     );
                 }
             }
@@ -8637,6 +8708,19 @@ mod tests {
             false,
             Some(false)
         ));
+    }
+
+    /// `gemm.mmq_lo`'s default rule: the two-code activations are on only for a device class
+    /// measured to fail gemma-3's Int8 row on one code; every class measured to pass, and every
+    /// class with no measurement, keeps the one-code GEMMs. Fails when the rule or a class row
+    /// changes the value for any fixture device.
+    #[test]
+    fn mmq_lo_is_on_only_where_one_code_fails() {
+        let on: &[&str] = &[];
+        for (id, _) in crate::tuning::tests::fixtures() {
+            let t = crate::tuning::tests::fixture_tuning(&id);
+            assert_eq!(t.gemm_mmq_lo, on.contains(&id.as_str()), "{id}");
+        }
     }
 
     /// The canvas chunk never passes the partial kernel's score array, so a long canvas splits

@@ -25,6 +25,12 @@ const uint BN = BN_TILE; // col tile — 64 default, EXPERT_GRID small-row calle
 #if defined(ACT_HI) && (!defined(EXPERT_GRID) || defined(PAGED))
 #error "ACT_HI is built for the resident expert grid only"
 #endif
+// -DACT_LO (the non-coopmat tier's two-code activations, the tuning parameter `gemm.mmq_lo`): a second int8
+// code per activation with its own scale and sum (quant_q8.comp's `-DLO`), dotted against the
+// same staged weight tile, so the weight is read once for both codes.
+#if defined(ACT_LO) && (defined(EXPERT_GRID) || defined(PAGED) || defined(ACT_HI))
+#error "ACT_LO is built for the dense GEMM only"
+#endif
 const uint BLK = 32u;
 const uint WPB = BLK / 4u; // 8 packed-int8 u32 words per 32-block
 const uint TM = 4u;
@@ -84,11 +90,19 @@ layout(binding = 7) writeonly buffer CB { float c[]; };         // [n_pairs, n] 
 #else
 layout(binding = 6) writeonly buffer CB { float c[]; };         // [n_pairs, n] packed
 #endif
+#elif defined(ACT_LO)
+layout(binding = 4) readonly buffer QL4 { uvec4 qlo4[]; };     // [m, k] second codes
+layout(binding = 5) readonly buffer SL { float16_t slo[]; };   // [m, nblk]
+layout(binding = 6) writeonly buffer CB { float c[]; };         // [m, n]
 #else
 layout(binding = 4) writeonly buffer CB { float c[]; };         // [m, n]
 #endif
 
 shared uint As[BM * SP];
+#ifdef ACT_LO
+#include "quant_lo.glsl"
+shared uint As2[BM * SP];
+#endif
 shared uint Bs[BN * SP];
 shared float Bdl[BN];
 shared float Bmm[BN];
@@ -200,6 +214,14 @@ void main() {
     const uint NB = (BN * (WPB / 4u) + THREADS - 1u) / THREADS;
     const uint NH = (BN + THREADS - 1u) / THREADS;
     uvec4 ra[NA];
+#ifdef ACT_LO
+    uvec4 ra2[NA];
+#define LOAD_LO(u, i) ra2[u] = qlo4[i];
+#define STORE_LO(u, o) As2[o] = ra2[u].x; As2[o + 1u] = ra2[u].y; As2[o + 2u] = ra2[u].z; As2[o + 3u] = ra2[u].w;
+#else
+#define LOAD_LO(u, i)
+#define STORE_LO(u, o)
+#endif
     uvec4 rbw[NB];
     uvec4 rh[NH];
     uint rsub[NH];
@@ -211,7 +233,7 @@ void main() {
         if (idx < BM * (WPB / 4u)) { \
             uint r = idx / (WPB / 4u); \
             uint h = idx % (WPB / 4u); \
-            ra[u] = qa4[((wgRow + r) * kw + (b) * WPB) / 4u + h]; \
+            ra[u] = qa4[((wgRow + r) * kw + (b) * WPB) / 4u + h];             LOAD_LO(u, ((wgRow + r) * kw + (b) * WPB) / 4u + h) \
         } \
     } \
     [[unroll]] for (uint u = 0u; u < NH; u++) { \
@@ -242,6 +264,7 @@ void main() {
             if (idx < BM * (WPB / 4u)) {
                 uint o = (idx / (WPB / 4u)) * SP + (idx % (WPB / 4u)) * 4u;
                 As[o] = ra[u].x; As[o + 1u] = ra[u].y; As[o + 2u] = ra[u].z; As[o + 3u] = ra[u].w;
+                STORE_LO(u, o)
             }
         }
         [[unroll]] for (uint u = 0u; u < NH; u++) {
@@ -269,6 +292,11 @@ void main() {
         int qsum[TM][TN];
         [[unroll]] for (uint i = 0u; i < TM; i++)
             [[unroll]] for (uint j = 0u; j < TN; j++) qsum[i][j] = 0;
+#ifdef ACT_LO
+        int qsum2[TM][TN];
+        [[unroll]] for (uint i = 0u; i < TM; i++)
+            [[unroll]] for (uint j = 0u; j < TN; j++) qsum2[i][j] = 0;
+#endif
         [[unroll]] for (uint p = 0u; p < WPB; p++) {
             int av[TM];
             int bv[TN];
@@ -277,6 +305,12 @@ void main() {
             [[unroll]] for (uint i = 0u; i < TM; i++)
                 [[unroll]] for (uint j = 0u; j < TN; j++)
                     qsum[i][j] = dotPacked4x8AccSatEXT(av[i], bv[j], qsum[i][j]);
+#ifdef ACT_LO
+            [[unroll]] for (uint i = 0u; i < TM; i++) av[i] = int(As2[(tr * TM + i) * SP + p]);
+            [[unroll]] for (uint i = 0u; i < TM; i++)
+                [[unroll]] for (uint j = 0u; j < TN; j++)
+                    qsum2[i][j] = dotPacked4x8AccSatEXT(av[i], bv[j], qsum2[i][j]);
+#endif
         }
 
         float dval[TM];
@@ -301,6 +335,16 @@ void main() {
                 acc[i][j] += dval[i] * dl * float(qsum[i][j]) - mm * sval[i];
             }
         }
+#ifdef ACT_LO
+        // The second code's term on the first's scale, then scaled down to its own step.
+        [[unroll]] for (uint i = 0u; i < TM; i++) {
+            float sval2 = float(slo[(wgRow + tr * TM + i) * nblk + blk]);
+            [[unroll]] for (uint j = 0u; j < TN; j++) {
+                float t2 = Bdl[tc * TN + j] * float(qsum2[i][j]) - Bmm[tc * TN + j] * sval2;
+                acc[i][j] += dval[i] * t2 * (1.0 / QUANT_Q8_LO_DIV);
+            }
+        }
+#endif
 #ifdef ACT_HI
         // The outlier's remainder times the weight element at its lane, `dl·q4 − mm`: `As` holds
         // its clamped code, so the block's dot is whole again. Only a marked block reads `hres`.

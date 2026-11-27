@@ -91,10 +91,25 @@ layout(binding = 6) writeonly buffer CB { float c[]; };         // [n_pairs, n] 
 layout(binding = 5) writeonly buffer CB { float c[]; };         // [n_pairs, n] packed
 #endif
 #else
+#ifdef ACT_LO
+layout(binding = 3) readonly buffer QL { uint qlo[]; };          // [m, k/4] second codes
+layout(binding = 4) writeonly buffer CB { float c[]; };         // [m, n]
+#else
 layout(binding = 3) writeonly buffer CB { float c[]; };         // [m, n]
 #endif
+#endif
 
+// -DACT_LO (the non-coopmat tier's two-code activations, the tuning parameter `gemm.mmq_lo`): a second int8
+// code per activation with its own scale (quant_q8.comp's `-DLO`), dotted against the same staged
+// weight tile, so the weight is read once for both codes.
+#if defined(ACT_LO) && (defined(EXPERT_GRID) || defined(PAGED) || defined(ACT_HI))
+#error "ACT_LO is built for the dense GEMM only"
+#endif
 shared uint As[BM * SP];
+#ifdef ACT_LO
+#include "quant_lo.glsl"
+shared uint As2[BM * SP];
+#endif
 shared uint Bs[BN * SP];
 shared float Bdl[2u * BN]; // d·sc per column for the step's two 16-element sub-blocks
 
@@ -184,6 +199,9 @@ void main() {
             uint r = idx / WPB;
             uint p = idx % WPB;
             As[r * SP + p] = qa[(wgRow + r) * kw + blk32 * WPB + p];
+#ifdef ACT_LO
+            As2[r * SP + p] = qlo[(wgRow + r) * kw + blk32 * WPB + p];
+#endif
         }
         // per-col scales d·sc for the step's two 16-element sub-blocks
         for (uint idx = li; idx < 2u * BN; idx += THREADS) {
@@ -226,6 +244,12 @@ void main() {
         [[unroll]] for (uint h = 0u; h < 2u; h++)
             [[unroll]] for (uint i = 0u; i < TM; i++)
                 [[unroll]] for (uint j = 0u; j < TN; j++) qsum[h][i][j] = 0;
+#ifdef ACT_LO
+        int qsum2[2][TM][TN];
+        [[unroll]] for (uint h = 0u; h < 2u; h++)
+            [[unroll]] for (uint i = 0u; i < TM; i++)
+                [[unroll]] for (uint j = 0u; j < TN; j++) qsum2[h][i][j] = 0;
+#endif
         [[unroll]] for (uint p = 0u; p < WPB; p++) {
             int av[TM];
             int bv[TN];
@@ -234,6 +258,12 @@ void main() {
             [[unroll]] for (uint i = 0u; i < TM; i++)
                 [[unroll]] for (uint j = 0u; j < TN; j++)
                     qsum[p / 4u][i][j] = dotPacked4x8AccSatEXT(av[i], bv[j], qsum[p / 4u][i][j]);
+#ifdef ACT_LO
+            [[unroll]] for (uint i = 0u; i < TM; i++) av[i] = int(As2[(tr * TM + i) * SP + p]);
+            [[unroll]] for (uint i = 0u; i < TM; i++)
+                [[unroll]] for (uint j = 0u; j < TN; j++)
+                    qsum2[p / 4u][i][j] = dotPacked4x8AccSatEXT(av[i], bv[j], qsum2[p / 4u][i][j]);
+#endif
         }
 
         float dval[TM];
@@ -261,6 +291,17 @@ void main() {
                 }
             }
         }
+#ifdef ACT_LO
+        // The second code's term on the first's scale, then scaled down to its own step.
+        [[unroll]] for (uint i = 0u; i < TM; i++) {
+            [[unroll]] for (uint h = 0u; h < 2u; h++) {
+                [[unroll]] for (uint j = 0u; j < TN; j++) {
+                    acc[i][j] += dval[i] * Bdl[2u * (tc * TN + j) + h] * float(qsum2[h][i][j])
+                        * (1.0 / QUANT_Q8_LO_DIV);
+                }
+            }
+        }
+#endif
 #ifdef ACT_HI
         // The outlier's remainder times the weight element at its lane, `d·sc·(q6 − 32)` of its
         // 16-element half: `As` holds its clamped code, so the block's dot is whole again. Only a

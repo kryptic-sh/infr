@@ -54,19 +54,39 @@ mod tests {
 
     /// A valid bank of `n_elems` weights: random quant and scale bits with small f16 super-scales.
     fn synth_bank(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
+        synth_bank_with(dt, n_elems, seed, false)
+    }
+
+    /// [`synth_bank`]; with `real_mins` the min-carrying formats get a quantized model's mins:
+    /// about half the block's range (`dmin` eight times `d` for Q4_K and Q5_K, so `dmin·mn` sits
+    /// near half of `d·sc·15`; `m` minus half the code range times `d` for Q4_1 and Q5_1), where
+    /// the plain synth's are a few times smaller.
+    fn synth_bank_with(dt: DType, n_elems: usize, seed: u64, real_mins: bool) -> Vec<u8> {
         let (epb, bpb) = infr_gguf::block_layout(dt);
         let mut rng = Rng(seed);
         let mut out = Vec::with_capacity(n_elems / epb * bpb);
         for _ in 0..n_elems / epb {
             let mut b: Vec<u8> = (0..bpb).map(|_| rng.byte()).collect();
-            let d = half::f16::from_f32(0.004 + (rng.byte() as f32) * 1e-5).to_le_bytes();
-            let dmin = half::f16::from_f32(0.002 + (rng.byte() as f32) * 1e-5).to_le_bytes();
+            let df = 0.004 + (rng.byte() as f32) * 1e-5;
+            let d = half::f16::from_f32(df).to_le_bytes();
+            let dminf = if real_mins {
+                8.0 * df
+            } else {
+                0.002 + (rng.byte() as f32) * 1e-5
+            };
+            let dmin = half::f16::from_f32(dminf).to_le_bytes();
             match dt {
                 DType::Q4K | DType::Q5K => {
                     b[0..2].copy_from_slice(&d);
                     b[2..4].copy_from_slice(&dmin);
                 }
                 DType::Q6K => b[208..210].copy_from_slice(&d),
+                DType::Q5_0 | DType::Q8_0 | DType::Q4_0 => b[0..2].copy_from_slice(&d),
+                DType::Q4_1 | DType::Q5_1 => {
+                    let half_range = if dt == DType::Q4_1 { 7.5 } else { 15.5 };
+                    b[0..2].copy_from_slice(&d);
+                    b[2..4].copy_from_slice(&half::f16::from_f32(-half_range * df).to_le_bytes());
+                }
                 other => panic!("no synth for {other:?}"),
             }
             out.extend_from_slice(&b);
@@ -82,6 +102,9 @@ mod tests {
             DType::Q4K => 16..144,
             DType::Q5K => 16..176,
             DType::Q6K => return vec![0.0; bank.len() / bpb * 8],
+            DType::Q5_0 | DType::Q8_0 | DType::Q4_0 => return vec![0.0; bank.len() / bpb],
+            DType::Q4_1 => 4..20,
+            DType::Q5_1 => 4..24,
             other => panic!("no mins for {other:?}"),
         };
         let mut zeroed = bank.to_vec();
@@ -125,9 +148,12 @@ mod tests {
             let xbuf = be.alloc(M * K * 4, BufferUsage::Activations).unwrap();
             be.upload(xbuf.as_ref(), bytemuck::cast_slice(x)).unwrap();
             let nblk = K / 32;
-            let qa = be.alloc(M * K, BufferUsage::Activations).unwrap();
-            let dact = be.alloc(M * nblk * 2, BufferUsage::Activations).unwrap();
-            let sact = be.alloc(M * nblk * 2, BufferUsage::Activations).unwrap();
+            // Whole 64-row tiles, as the adapter sizes them: the dense `mmq` GEMM stages every row
+            // of its last tile.
+            let rows = M.div_ceil(64) * 64;
+            let qa = be.alloc(rows * K, BufferUsage::Activations).unwrap();
+            let dact = be.alloc(rows * nblk * 2, BufferUsage::Activations).unwrap();
+            let sact = be.alloc(rows * nblk * 2, BufferUsage::Activations).unwrap();
             Fixture {
                 be,
                 xbuf,
@@ -141,9 +167,18 @@ mod tests {
         /// rows. Returns the uploaded bank, the host dequant of the tested rows and their block
         /// mins.
         fn weights(&self, dt: DType) -> (Box<dyn Buffer>, Vec<f32>, Vec<f32>) {
+            self.weights_with(dt, false)
+        }
+
+        /// [`Self::weights`], with a quantized model's mins when `real_mins` ([`synth_bank_with`]).
+        fn weights_with(
+            &self,
+            dt: DType,
+            real_mins: bool,
+        ) -> (Box<dyn Buffer>, Vec<f32>, Vec<f32>) {
             let (epb, bpb) = infr_gguf::block_layout(dt);
-            let mut bank = synth_bank(dt, W_BASE, 0xbad0 ^ dt as u64);
-            let rows = synth_bank(dt, N * K, 0x5eed ^ dt as u64);
+            let mut bank = synth_bank_with(dt, W_BASE, 0xbad0 ^ dt as u64, real_mins);
+            let rows = synth_bank_with(dt, N * K, 0x5eed ^ dt as u64, real_mins);
             bank.extend_from_slice(&rows);
             let w_host = infr_gguf::dequant::dequant_block(dt, &rows).unwrap();
             let mins = block_mins(dt, &rows);
@@ -246,6 +281,40 @@ mod tests {
         (want, mag)
     }
 
+    /// Output `(r, o)` of the two-code activations from the GPU's codes, scale and sums (`host`
+    /// the first code as [`Fixture::host`] returns it; `qlo` and `slo` the second code and the
+    /// block-sum remainder in units of `dact / QUANT_Q8_LO_DIV`), in f64: per block
+    /// `dA · Σ (q + qlo/D)·(w − min) + (sA + slo·dA/D) · min`, and the absolute term sum.
+    fn decomposition_two(
+        host: &[Vec<u8>; 3],
+        qlo: &[u8],
+        slo: &[u8],
+        r: usize,
+        o: usize,
+        w_host: &[f32],
+        mins: &[f32],
+    ) -> (f64, f64) {
+        let [qa_h, da_h, sa_h] = host;
+        let step = 1.0 / crate::recorder::QUANT_Q8_LO_DIV as f64;
+        let nblk = K / 32;
+        let (mut want, mut mag) = (0f64, 0f64);
+        for b in 0..nblk {
+            let da = f16_at(da_h, r * nblk + b);
+            let sa = f16_at(sa_h, r * nblk + b) + f16_at(slo, r * nblk + b) * da * step;
+            let min = mins[o * nblk + b] as f64;
+            let mut dot = 0f64;
+            for i in b * 32..(b + 1) * 32 {
+                let q = qa_h[r * K + i] as i8 as f64 + qlo[r * K + i] as i8 as f64 * step;
+                let t = q * (w_host[o * K + i] as f64 - min);
+                dot += t;
+                mag += (t * da).abs();
+            }
+            want += da * dot + sa * min;
+            mag += (sa * min).abs();
+        }
+        (want, mag)
+    }
+
     /// Run every K-quant at both tiles; each output checked against the decomposition, both tiles
     /// bitwise equal (the k order is the same, so the tile choice can never move a result), rows past
     /// `M` untouched.
@@ -335,6 +404,241 @@ mod tests {
             });
             fx.assert_matches_decomposition(dt, "dp4a", &got, &w_host, &mins);
         }
+    }
+
+    /// The two-code activations (`quant_q8.comp`'s `-DLO`, the tuning parameter `gemm.mmq_lo`) through the
+    /// non-coopmat tier's GEMMs: the first code, scale and sum are the plain quantizer's bits;
+    /// each GEMM pass (the first code, then the second) matches the f64 decomposition from its
+    /// own codes; and the two passes added are held to the exact f64 dot of the f32 activations,
+    /// at least `LO_GAIN` times closer than the one-code GEMM over the whole output, for the
+    /// dense `mmq` tile of each format gemma-3 and Qwen3 Q4_K_M files carry and the dp4a K-quant
+    /// GEMM. The `-DACT_LO` builds that read both codes in one dispatch (`matmul_mmq_lo_at`,
+    /// `matmul_dp4a_kq_lo`) are held to the sum of the two decompositions and the same gain. Red when the second code is taken against the f32 scale instead of the f16 one the
+    /// GEMMs read, and when the second pass is skipped.
+    #[test]
+    #[ignore = "requires a Vulkan GPU with int8 dot"]
+    fn two_code_gemms_match_the_exact_dot() {
+        let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+            return;
+        };
+        if !be.caps().i8_dot {
+            eprintln!("two_code_gemms_match_the_exact_dot: no int8 dot here — skipped");
+            return;
+        }
+        /// How much closer to the exact dot the two-code GEMM must come than the one-code one.
+        const LO_GAIN: f64 = 100.0;
+        /// How close each GEMM must come to its own f64 decomposition, over the term sum.
+        const DEC_TOL: f64 = 1e-6;
+        let x = two_code_rows();
+        let fx = Fixture::with_x(be, &x);
+        let be = &fx.be;
+        let nblk = K / 32;
+        let lo = Quantized::new(be, M.div_ceil(64) * 64, K);
+        let rec = be.recorder().unwrap();
+        rec.quant_q8_lo(
+            fx.xbuf.as_ref(),
+            fx.qa.as_ref(),
+            fx.dact.as_ref(),
+            fx.sact.as_ref(),
+            lo.qa.as_ref(),
+            lo.sact.as_ref(),
+            M,
+            K,
+        );
+        rec.finish().unwrap();
+        let host = fx.host();
+        let [qlo, _, slo, _] = lo.host(be);
+        // The second pass reads the second code with the first code's scale; its term counts
+        // 1/QUANT_Q8_LO_DIV of what the decomposition gives.
+        let lo_host = [qlo, host[1].clone(), slo];
+        let lo_step = 1.0 / crate::recorder::QUANT_Q8_LO_DIV as f64;
+        // The first code's scale is the plain quantizer's rounded up to a value f16 holds (the
+        // plain build rounds it to the nearest), at most one unit of the last place above it.
+        let plain = Quantized::new(be, M, K);
+        let rec = be.recorder().unwrap();
+        rec.quant_q8(
+            fx.xbuf.as_ref(),
+            plain.qa.as_ref(),
+            plain.dact.as_ref(),
+            plain.sact.as_ref(),
+            M,
+            K,
+        );
+        rec.finish().unwrap();
+        let [_, pda, _, _] = plain.host(be);
+        for i in 0..M * nblk {
+            let (lo_d, plain_d) = (f16_at(&host[1], i), f16_at(&pda, i));
+            let bits = |b: &[u8]| u16::from_le_bytes([b[2 * i], b[2 * i + 1]]);
+            assert!(
+                lo_d >= plain_d && bits(&host[1]) - bits(&pda) <= 1,
+                "block {i}: scale {lo_d:e} is not the plain scale {plain_d:e} rounded up"
+            );
+        }
+        let mt = M.div_ceil(64) * 64;
+        let mut misses = Vec::new();
+        for dt in [
+            DType::Q4K,
+            DType::Q5K,
+            DType::Q6K,
+            DType::Q5_0,
+            DType::Q8_0,
+            DType::Q4_0,
+            DType::Q4_1,
+            DType::Q5_1,
+        ] {
+            let (wbuf, w_host, mins) = fx.weights_with(dt, true);
+            let w_addr = wbuf.device_addr().expect("weights carry a device address");
+            // Every way the tier runs the format: the plain tile once per code ("mmq", "dp4a"),
+            // and the `-DACT_LO` builds that read both codes ("... fused").
+            // A format whose GEMM reads the block sum runs only fused: the plain GEMM cannot read
+            // the second code's sum on the first code's scale.
+            let kinds: &[&str] = match dt {
+                DType::Q4K | DType::Q5K => &["mmq fused", "dp4a fused"],
+                DType::Q6K => &["mmq", "dp4a", "mmq fused", "dp4a fused"],
+                DType::Q5_0 | DType::Q8_0 => &["mmq", "mmq fused"],
+                DType::Q4_1 | DType::Q5_1 => &["mmq fused"],
+                _ => &["mmq"],
+            };
+            for &kind in kinds {
+                let run = |q: &dyn Buffer, d: &dyn Buffer, s: &dyn Buffer| {
+                    let out = be.alloc(mt * N * 4, BufferUsage::Activations).unwrap();
+                    let rec = be.recorder().unwrap();
+                    if kind == "mmq" {
+                        rec.matmul_mmq_at(dt, q, d, s, w_addr, W_BASE, out.as_ref(), M, K, N);
+                    } else {
+                        rec.matmul_dp4a_kq(dt, q, d, s, w_addr, W_BASE, out.as_ref(), M, K, N);
+                    }
+                    rec.finish().unwrap();
+                    let mut v = vec![0f32; mt * N];
+                    be.download(out.as_ref(), bytemuck::cast_slice_mut(&mut v))
+                        .unwrap();
+                    v
+                };
+                // The plain tile once per code, or the `-DACT_LO` tile once (`second` all zero).
+                let fused = kind.ends_with("fused");
+                let (first, second) = if fused {
+                    let out = be.alloc(mt * N * 4, BufferUsage::Activations).unwrap();
+                    let rec = be.recorder().unwrap();
+                    let codes = [fx.qa.as_ref(), fx.dact.as_ref(), fx.sact.as_ref()];
+                    let second = [lo.qa.as_ref(), lo.sact.as_ref()];
+                    if kind == "dp4a fused" {
+                        rec.matmul_dp4a_kq_lo(
+                            dt,
+                            codes,
+                            second,
+                            w_addr,
+                            W_BASE,
+                            out.as_ref(),
+                            M,
+                            K,
+                            N,
+                        );
+                    } else {
+                        let ([q, d, s], [ql, sl]) = (codes, second);
+                        rec.matmul_mmq_lo_at(
+                            dt,
+                            [q, d, s, ql, sl],
+                            w_addr,
+                            W_BASE,
+                            out.as_ref(),
+                            M,
+                            K,
+                            N,
+                        );
+                    }
+                    rec.finish().unwrap();
+                    let mut v = vec![0f32; mt * N];
+                    be.download(out.as_ref(), bytemuck::cast_slice_mut(&mut v))
+                        .unwrap();
+                    (v, vec![0f32; mt * N])
+                } else {
+                    (
+                        run(fx.qa.as_ref(), fx.dact.as_ref(), fx.sact.as_ref()),
+                        run(lo.qa.as_ref(), fx.dact.as_ref(), lo.sact.as_ref()),
+                    )
+                };
+                let (mut err_one, mut err_two, mut worst_dec) = (0f64, 0f64, 0f64);
+                for r in 0..M {
+                    for o in 0..N {
+                        let i = r * N + o;
+                        let (w1, m1) = decomposition(&host, r, o, &w_host, &mins);
+                        let (w2, m2) = decomposition(&lo_host, r, o, &w_host, &mins);
+                        let checks = if fused {
+                            let (w, m) = decomposition_two(
+                                &host,
+                                &lo_host[0],
+                                &lo_host[2],
+                                r,
+                                o,
+                                &w_host,
+                                &mins,
+                            );
+                            vec![("both codes", first[i], w, m)]
+                        } else {
+                            vec![("first", first[i], w1, m1), ("second", second[i], w2, m2)]
+                        };
+                        for (pass, got, want, mag) in checks {
+                            worst_dec = worst_dec.max((got as f64 - want).abs() / mag);
+                            assert!(
+                                (got as f64 - want).abs() <= DEC_TOL * mag,
+                                "{dt:?} {kind} {pass}: row {r} col {o}: got {got} want {want} (term sum {mag})"
+                            );
+                        }
+                        let exact: f64 = (0..K)
+                            .map(|k| x[r * K + k] as f64 * w_host[o * K + k] as f64)
+                            .sum();
+                        let scale: f64 = (0..K)
+                            .map(|k| (x[r * K + k] as f64 * w_host[o * K + k] as f64).abs())
+                            .sum();
+                        err_one = err_one.max((w1 - exact).abs() / scale);
+                        let two = first[i] as f64 + second[i] as f64 * lo_step;
+                        err_two = err_two.max((two - exact).abs() / scale);
+                    }
+                }
+                eprintln!(
+                    "{dt:?} {kind}: worst error / |term| sum against the exact dot: one code {err_one:e}, two codes {err_two:e}, gain {:.0}; decomposition {worst_dec:e}",
+                    err_one / err_two
+                );
+                if err_two * LO_GAIN > err_one {
+                    misses.push(format!(
+                        "{dt:?} {kind}: two codes {err_two:e} not {LO_GAIN}x closer than one ({err_one:e})"
+                    ));
+                }
+            }
+        }
+        assert!(
+            misses.is_empty(),
+            "{}",
+            misses.join(
+                "
+"
+            )
+        );
+    }
+
+    /// `M x K` activations for the two-code test, by row: `r % 4 == 0` gemma-3-like (ordinary
+    /// values, one block in five with an element 40 times the rest, five decades of row
+    /// magnitude); `1` all positive with a block sum near the block's size times its mean, as the
+    /// gated activations into an FFN down projection are, at three magnitudes; `2` the same at
+    /// about 1e-3 and 1e-4 (blocks whose scale is an f16 subnormal, and whose second step an f16
+    /// could not hold at all); `3` mixed signs at about 5e-3.
+    fn two_code_rows() -> Vec<f32> {
+        (0..M * K)
+            .map(|i| {
+                let (r, k) = (i / K, i % K);
+                let s = (i as f32 * 0.37).sin();
+                let ramp = 1.0 + (i % 97) as f32 * 0.05;
+                match r % 4 {
+                    0 => {
+                        let spike = if k % 160 == 7 { 40.0 } else { 1.0 };
+                        s * ramp * spike * 10f32.powi((r % 5) as i32 - 2)
+                    }
+                    1 => (0.2 + s.abs()) * ramp * 10f32.powi(((r / 4) % 3) as i32 - 1),
+                    2 => (0.3 + s.abs()) * if r % 8 == 2 { 1e-3 } else { 1e-4 },
+                    _ => s * 5e-3,
+                }
+            })
+            .collect()
     }
 
     /// Block sizes of [`small_x`]: every one under `127 · 2^-14 ≈ 7.75e-3`, so every scale

@@ -141,6 +141,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `INFR_TUNE=mmv_mrow.q4k_packed_meta=true|false` sets it either way, and
   `kernels.vulkan.mmv_q4k_meta` (`INFR_MMV_Q4K_META=0|1`) is an alias. Figures
   in `docs/perf/vulkan-q4k-packed-meta.md`.
+- **Tuning parameter `gemm.mmq_lo`: two int8 codes per activation in the Vulkan
+  non-coopmat tier's prefill GEMMs.** On a device without cooperative matrices
+  but with a packed int8 dot, every quantized `Linear` of a prefill chunk runs
+  its `mmq` or dp4a K-quant GEMM on one 8-bit code per activation, which puts
+  gemma-3's int8 runs outside their tolerance rows on some devices. With the
+  parameter on, the quantizer also writes a second code for what the first
+  leaves, and the GEMMs dot both against each staged weight tile: about 16-bit
+  activation precision, at a prefill cost measured in `docs/gpu-tolerance.md`
+  ("Two int8 codes per activation"). Off by default; a device class row turns it
+  on where one code was measured outside the bounds;
+  `INFR_TUNE=gemm.mmq_lo=true` or `--set kernels.vulkan.tune.gemm.mmq_lo=true`
+  turns it on. Cooperative-matrix devices and the decode GEMVs are unchanged
+  either way.
 - **`VulkanBackend::rope_freq_table(theta, rope_dim)`** returns the device
   buffer of the CPU reference's per-pair RoPE frequencies (`rope_freqs`), built
   once per (theta, rope width) and kept for the backend's life: the table the

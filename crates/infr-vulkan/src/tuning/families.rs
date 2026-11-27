@@ -904,6 +904,18 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.gemm_kq_fma = v.flag(),
     },
     Param {
+        family: "gemm",
+        name: "mmq_lo",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the non-coopmat tier's int8 prefill GEMMs (mmq tiles, dp4a K-quant GEMM) on two               int8 codes per activation: a second code for what the first leaves               (quant_q8.comp's -DLO), about 16-bit activation precision for the cost of a               second int8 dot",
+        rule: "false: on every device class measured without it the one-code GEMMs keep                gemma-3 inside its Int8 row and are faster; a class row turns it on where one                code was measured outside the row",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemm_mmq_lo),
+        set: |t, _, v| t.gemm_mmq_lo = v.flag(),
+    },
+    Param {
         family: "gemm_i8cm_kq",
         name: "enabled",
         kind: Kind::Variant,

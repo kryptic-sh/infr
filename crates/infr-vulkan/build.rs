@@ -2488,6 +2488,19 @@ fn main() {
         ),
         (
             "native_gemm_dp4a_kq",
+            "native_gemm_dp4a_q4k_lo",
+            &[
+                "-DFMT_Q4K",
+                "-DTILE_BT=128u",
+                "-DTILE_BW=64u",
+                "-DTILE_BKS=2u",
+                "-DTILE_TT=8u",
+                "-DTILE_TW=8u",
+                "-DACT_LO",
+            ],
+        ),
+        (
+            "native_gemm_dp4a_kq",
             "native_gemm_dp4a_q5k",
             &[
                 "-DFMT_Q5K",
@@ -2500,6 +2513,19 @@ fn main() {
         ),
         (
             "native_gemm_dp4a_kq",
+            "native_gemm_dp4a_q5k_lo",
+            &[
+                "-DFMT_Q5K",
+                "-DTILE_BT=128u",
+                "-DTILE_BW=64u",
+                "-DTILE_BKS=2u",
+                "-DTILE_TT=8u",
+                "-DTILE_TW=8u",
+                "-DACT_LO",
+            ],
+        ),
+        (
+            "native_gemm_dp4a_kq",
             "native_gemm_dp4a_q6k",
             &[
                 "-DFMT_Q6K",
@@ -2508,6 +2534,19 @@ fn main() {
                 "-DTILE_BKS=2u",
                 "-DTILE_TT=8u",
                 "-DTILE_TW=8u",
+            ],
+        ),
+        (
+            "native_gemm_dp4a_kq",
+            "native_gemm_dp4a_q6k_lo",
+            &[
+                "-DFMT_Q6K",
+                "-DTILE_BT=128u",
+                "-DTILE_BW=64u",
+                "-DTILE_BKS=2u",
+                "-DTILE_TT=8u",
+                "-DTILE_TW=8u",
+                "-DACT_LO",
             ],
         ),
         // Row-wise activation quant for the int8-coopmat GEMM's "Idea 2" measurement (whole-K
@@ -2953,6 +2992,45 @@ fn main() {
         // parameter `quant_q8.experts_hi`): quant_q8.comp's `-DHI` doc. Q4_K and Q6_K, every
         // resident expert tile.
         ("quant_q8", "quant_q8_hi", &["-DHI"]),
+        // The non-coopmat tier's two-code activations (tuning parameter `gemm.mmq_lo`): quant_q8.comp's
+        // `-DLO` doc.
+        ("quant_q8", "quant_q8_lo", &["-DLO"]),
+        // The dense mmq tiles that read both codes against one staged weight tile (`-DACT_LO`).
+        (
+            "native_gemm_mmq_q4k",
+            "native_gemm_mmq_q4k_lo",
+            &["-DACT_LO"],
+        ),
+        (
+            "native_gemm_mmq_q6k",
+            "native_gemm_mmq_q6k_lo",
+            &["-DACT_LO"],
+        ),
+        (
+            "native_gemm_mmq_q5_0",
+            "native_gemm_mmq_q5_0_lo",
+            &["-DACT_LO"],
+        ),
+        (
+            "native_gemm_mmq_q8_0",
+            "native_gemm_mmq_q8_0_lo",
+            &["-DACT_LO"],
+        ),
+        (
+            "native_gemm_mmq_q4_1",
+            "native_gemm_mmq_q4_1_lo",
+            &["-DACT_LO"],
+        ),
+        (
+            "native_gemm_mmq_q5_1",
+            "native_gemm_mmq_q5_1_lo",
+            &["-DACT_LO"],
+        ),
+        (
+            "native_gemm_mmq_q5k",
+            "native_gemm_mmq_q5k_lo",
+            &["-DACT_LO"],
+        ),
         ("quant_q8", "quant_q8_gather_hi", &["-DGATHER", "-DHI"]),
         (
             "native_gemm_mmq_q4k",

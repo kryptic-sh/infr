@@ -251,6 +251,7 @@ fn streamed_prefill_takes_the_non_coopmat_gemm() {
         eprintln!("skip: the non-coopmat GEMM tier runs only without f16 coopmat");
         return;
     }
+    let lo = two_codes(&be);
     drop(be);
     let mut cases = vec![Case {
         dt: DType::Bf16,
@@ -265,7 +266,7 @@ fn streamed_prefill_takes_the_non_coopmat_gemm() {
                 dt: DType::Q8_0,
                 out_f: 128,
                 skip_rows: 128,
-                tiled: "native_gemm_mmq_q8_0",
+                tiled: nc_mmq_q8_0(lo),
                 gemv: "native_q8_0",
             },
             // Min-carrying, so the `sact` binding is in play.
@@ -273,7 +274,11 @@ fn streamed_prefill_takes_the_non_coopmat_gemm() {
                 dt: DType::Q4K,
                 out_f: 192,
                 skip_rows: 0,
-                tiled: "native_gemm_mmq_q4k_streamed",
+                tiled: if lo {
+                    "native_gemm_mmq_q4k_lo"
+                } else {
+                    "native_gemm_mmq_q4k_streamed"
+                },
                 gemv: "native_q4k",
             },
         ]);
@@ -282,6 +287,27 @@ fn streamed_prefill_takes_the_non_coopmat_gemm() {
     }
     for c in &cases {
         check(c);
+    }
+}
+
+/// Whether this backend's non-coopmat tier runs two activation codes (`gemm.mmq_lo`).
+fn two_codes(be: &VulkanBackend) -> bool {
+    let p = be
+        .tuning_report()
+        .params
+        .iter()
+        .find(|p| p.key == "gemm.mmq_lo")
+        .expect("gemm.mmq_lo in the tuning report");
+    p.value == "true"
+}
+
+/// The non-coopmat tier's Q8_0 GEMM: the tile that reads both activation codes when
+/// the tuning parameter `gemm.mmq_lo` is on, else the one-code tile.
+fn nc_mmq_q8_0(lo: bool) -> &'static str {
+    if lo {
+        "native_gemm_mmq_q8_0_lo"
+    } else {
+        "native_gemm_mmq_q8_0"
     }
 }
 
@@ -335,6 +361,7 @@ fn streamed_breaching_weight_keeps_the_gemv() {
     };
     let caps = probe.capabilities();
     let narrow_q4k = narrow_q4k_gemm(&probe);
+    let lo = two_codes(&probe);
     drop(probe);
     // A shape whose route on this device is the tiled GEMM the tests above observe.
     let c = match (caps.f16_coopmat(), caps.i8_dot) {
@@ -342,7 +369,7 @@ fn streamed_breaching_weight_keeps_the_gemv() {
             dt: DType::Q8_0,
             out_f: 128,
             skip_rows: 0,
-            tiled: "native_gemm_mmq_q8_0",
+            tiled: nc_mmq_q8_0(lo),
             gemv: "native_q8_0",
         },
         (false, false) => Case {

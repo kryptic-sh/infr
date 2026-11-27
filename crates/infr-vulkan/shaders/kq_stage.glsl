@@ -27,6 +27,13 @@ shared float Bd[BK_STEP * KSCALES * BW];
 shared float Asum[BK_STEP * BT];
 shared float Bmin[BK_STEP * BW];
 #endif
+#ifdef ACT_LO
+// The second activation code, its scale and sum (the two-code activations, `-DACT_LO`).
+shared uint As2[BT * QP];
+#ifndef FMT_Q6K
+shared float Asum2[BK_STEP * BT];
+#endif
+#endif
 
 // Register staging, one entry per item this thread moves per k step.
 const uint A_PER = (BT * BK_STEP * 2u) / THREADS;               // uvec4 halves of a 32 block
@@ -36,6 +43,12 @@ const uint BS_PER = (BW * BK_STEP + THREADS - 1u) / THREADS;    // weight scales
 
 uvec4 pre_a[A_PER];
 vec2 pre_as[AS_PER];
+#ifdef ACT_LO
+uvec4 pre_a2[A_PER];
+#ifndef FMT_Q6K
+float pre_as2[AS_PER];
+#endif
+#endif
 #if defined(FMT_Q4K)
 const uint SB_WORDS = 36u; // 144-byte superblock: d|dmin, scales[12], qs[128]
 uvec2 pre_b[B_PER];
@@ -86,6 +99,9 @@ void prefetch(uint t0, uint o0, uint kb, uint tid) {
         uint q = idx % (BK_STEP * 2u);
         uint row = t0 + r;
         pre_a[i] = row < pc.m ? qa4[row * (pc.k / 16u) + kb * 2u + q] : uvec4(0u);
+#ifdef ACT_LO
+        pre_a2[i] = row < pc.m ? qlo4[row * (pc.k / 16u) + kb * 2u + q] : uvec4(0u);
+#endif
     }
     [[unroll]] for (uint i = 0u; i < AS_PER; i++) {
         uint idx = tid + i * THREADS;
@@ -95,6 +111,11 @@ void prefetch(uint t0, uint o0, uint kb, uint tid) {
         bool live = idx < BT * BK_STEP && row < pc.m;
         uint at = row * nblk + kb + ks;
         pre_as[i] = live ? vec2(float(dact[at]), float(sact[at])) : vec2(0.0);
+#ifdef ACT_LO
+#ifndef FMT_Q6K
+        pre_as2[i] = live ? float(slo[at]) : 0.0;
+#endif
+#endif
     }
     [[unroll]] for (uint i = 0u; i < B_PER; i++) {
         uint idx = tid + i * THREADS;
@@ -147,6 +168,12 @@ void store_to_shared(uint o0, uint kb, uint tid) {
         As[at + 1u] = pre_a[i].y;
         As[at + 2u] = pre_a[i].z;
         As[at + 3u] = pre_a[i].w;
+#ifdef ACT_LO
+        As2[at] = pre_a2[i].x;
+        As2[at + 1u] = pre_a2[i].y;
+        As2[at + 2u] = pre_a2[i].z;
+        As2[at + 3u] = pre_a2[i].w;
+#endif
     }
     [[unroll]] for (uint i = 0u; i < AS_PER; i++) {
         uint idx = tid + i * THREADS;
@@ -156,6 +183,9 @@ void store_to_shared(uint o0, uint kb, uint tid) {
             Ad[ks * BT + r] = pre_as[i].x;
 #ifndef FMT_Q6K
             Asum[ks * BT + r] = pre_as[i].y;
+#endif
+#if defined(ACT_LO) && !defined(FMT_Q6K)
+            Asum2[ks * BT + r] = pre_as2[i];
 #endif
         }
     }

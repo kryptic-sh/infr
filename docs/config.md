@@ -413,6 +413,18 @@ parameter leaves `VK_KHR_shader_integer_dot_product` enabled on the device. The
 device banner shows `i8dot:y(off)` where the device has the dot and either
 switch keeps the backend from using it.
 
+`gemm.mmq_lo` runs the non-coopmat tier's int8 prefill GEMMs (the dense `mmq`
+tiles and the dp4a K-quant GEMM) on two int8 codes per activation: the quantizer
+also writes a second code for what the first leaves, and the GEMMs dot both, for
+about 16-bit activation precision at the cost of a second int8 dot. A format
+with a `-DACT_LO` build reads both codes in one dispatch; any other format
+without a block-sum term runs its plain GEMM once per code. Default: off on
+every device, since one code is faster; a class row turns it on where one code
+was measured outside gemma-3's Int8 row. Cooperative-matrix devices, the decode
+GEMVs and the routed experts' GEMMs do not read it. The accuracy and the prefill
+cost measured are in [`gpu-tolerance.md`](gpu-tolerance.md), "Two int8 codes per
+activation".
+
 Three parameters are not kernel choices; they decide how a forward is cut into
 submits, so that no submit runs long enough for a driver's watchdog to reset the
 GPU and drop the work. That limit is a time, about 2 s by default on both

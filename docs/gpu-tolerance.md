@@ -2976,10 +2976,10 @@ f16 rounds to `0x039d`); with only the Q4_K dense `mmq` GEMM flushing it on
 read, on that GEMM's decomposition (0.0619 against −0.0022), both on both
 devices.
 
-On Intel (RPL-U, Mesa 26.3.1 ANV, run by the Intel session on the branch at
-`8348df9f`) the test passes with every int8 kernel run, worst error over the
-term sum 9.6e-8: ANV keeps f16 subnormal scales, so they do not explain Intel's
-larger figures.
+On Intel (RPL-U, Mesa 26.3.1 ANV, run by the Intel session on an earlier build
+of this test, before the branch was rebased) the test passes with every int8
+kernel run, worst error over the term sum 9.6e-8: ANV keeps f16 subnormal
+scales, so they do not explain Intel's larger figures.
 
 ### Two int8 codes per activation (`gemm.mmq_lo`)
 
@@ -2988,69 +2988,99 @@ Built from the simulation above, as the Vulkan tuning parameter `gemm.mmq_lo`
 `--set kernels.vulkan.tune.gemm.mmq_lo=true` turns it on, and a class row turns
 it on for a device class measured to fail on one code). `quant_q8`'s `-DLO`
 build rounds a block's scale `amax/127` up to a value f16 holds (`dact`; a
-subnormal one up to its own grid), rounds the first code against it, adds a
-second int8 code per element for the remainder on a fixed step of
-`dact / QUANT_Q8_LO_DIV` (never stored, so no f16 subnormal coarsens it), and
-writes as `slo` what `sact`'s own f16 rounding and the second code leave of the
-block's sum, in units of that step, so a format whose weights carry a min (Q4_K,
-Q5_K, Q4_1, Q5_1) gets its min term to f32 rounding too. The non-coopmat tier's
-`NcGemm::Mmq` arm (`nc_prefill_gemm`) then runs a `-DACT_LO` build of its GEMM,
-which stages the second code beside the first and dots both against each staged
-weight tile: the Q4_K, Q5_K, Q6_K, Q4_1, Q5_1, Q5_0 and Q8_0 `mmq` tiles, and
-the dp4a K-quant GEMM (Q4_K, Q5_K, Q6_K) where its shared memory
-(`dp4a_kq_lo_shared_bytes`) fits the device. The other formats, all without a
-block-sum term, run their plain GEMM once per code and add the second output
-scaled by `1/QUANT_Q8_LO_DIV`. Cooperative-matrix devices, the CPU, the decode
-GEMVs and the routed experts' GEMMs are untouched.
+subnormal one up to its own grid; past f16's largest finite value it keeps the
+plain build's rounding, so 65504 below 65520 and inf from there), rounds the
+first code against it, adds a second int8 code per element for the remainder on
+a fixed step of `dact / QUANT_Q8_LO_DIV` (never stored, so no f16 subnormal
+coarsens it), and writes as `slo`, in f32, what `sact`'s own f16 rounding and
+the second code leave of the block's sum, in units of that step, so a format
+whose weights carry a min (Q4_K, Q5_K, Q4_1, Q5_1) gets its min term to f32
+rounding too. (The first build stored `slo` as f16; its integer part reaches
+several thousand, where f16 steps by up to 4, so the min term was off by up to
+about `2·dact/254·|min|` per block.) The non-coopmat tier's `NcGemm::Mmq` arm
+(`nc_prefill_gemm`) then runs a `-DACT_LO` build of its GEMM, which stages the
+second code beside the first and dots both against each staged weight tile: the
+Q4_K, Q5_K, Q6_K, Q4_1, Q5_1, Q5_0 and Q8_0 `mmq` tiles, and the dp4a K-quant
+GEMM (Q4_K, Q5_K, Q6_K) where its shared memory (`dp4a_kq_lo_shared_bytes`) fits
+the device. The other formats, all without a block-sum term, run their plain
+GEMM once per code and add the second output scaled by `1/QUANT_Q8_LO_DIV`.
+Cooperative-matrix devices, the CPU, the decode GEMVs and the routed experts'
+GEMMs are untouched.
 
 **Op level** (`two_code_gemms_match_the_exact_dot`, `kq_gemm_tests.rs`): on rows
 of four kinds (gemma-3-like outliers over five decades; all-positive rows with
 large block sums at three magnitudes; positive rows at 1e-3 and 1e-4, whose
 scales are f16 subnormals; mixed signs at 5e-3) and weights with a quantized
 model's mins (about half the block's range), every format and path the tier runs
-is held to its f64 decomposition within 1e-6 of the term sum (worst measured
-2.9e-7), and two codes to the exact f64 dot of the f32 activations at least 100
-times closer than one code over the whole output. Measured gain on both AMD
-devices: Q4_K 156, Q5_K 147, Q6_K 285, Q5_0 219, Q8_0 235, Q4_0 196, Q4_1 351,
-Q5_1 254 (the same for each path of a format). Red runs, each a scratch build of
-the shader: the block-sum remainder left out of `slo` (the first build's defect)
-gives a gain of 28 on Q4_K and fails the six min-carrying paths; the scale
-rounded to the nearest instead of up (the second code then saturates where a
-subnormal scale rounds down) fails all fifteen paths (Q4_K gain 23, Q6_K 38); a
-second code left zero fails all fifteen (gain 1); the fused Q4_K tile without
-the second code's min term misses its decomposition (7.4195 against 7.4112). The
-test needs a device with a packed int8 dot: it skips on an Intel Xe1 integrated
-GPU at its defaults (`device.i8_dot` off there) unless
+is held to its f64 decomposition within 1e-6 of the term sum, the min term taken
+on the block sum of the reconstructed codes rather than on the stored sums
+(worst measured 2.9e-7), and two codes to the exact f64 dot of the f32
+activations at least 100 times closer than one code over the whole output.
+Measured gain, the same on both AMD devices to a unit: Q4_K 161, Q5_K 145, Q6_K
+285, Q5_0 219, Q8_0 235, Q4_0 196, Q4_1 346, Q5_1 263 (the same for each path of
+a format). Red runs, each a scratch build of the shader: `slo` stored as f16
+fails the Q4_K fused tile's decomposition (1.05e-6 of the term sum over 1e-6).
+On the first build (f16 `slo`, the decomposition read from the stored sums): the
+block-sum remainder left out of `slo` gave a gain of 28 on Q4_K and failed the
+six min-carrying paths; the scale rounded to the nearest instead of up (the
+second code then saturates where a subnormal scale rounds down) failed all
+fifteen paths (Q4_K gain 23, Q6_K 38); a second code left zero failed all
+fifteen (gain 1); the fused Q4_K tile without the second code's min term missed
+its decomposition (7.4195 against 7.4112).
+
+`two_code_quantizer_matches_the_plain_one_at_f16_range_edges` holds the `-DLO`
+quantizer to the plain one where rounding the scale up cannot hold: a block with
+`amax/127` = 65510 gets 65504 from both, and blocks holding an inf, one NaN, or
+only NaNs get the plain build's scale class (inf, finite, NaN on both AMD
+devices: their subgroup max drops a single NaN). Through the Q8_0 GEMM each
+output is finite where the one-code output is, and the 65510 block's row comes
+much closer to the exact dot than one code (1.7e-6 against 3.7e-4 of the term
+sum). Red runs: the old `f16_ceil` gives that block inf where the plain build
+gives 65504, and reads the all-NaN block's scale as -0.0; keeping `f16_ceil`'s
+guard but not the 65504 clamp leaves the row at 9.2e-5, four times closer than
+one code where the test asks ten.
+
+`two_code_linear.rs` drives the parameter through the adapter
+(`nc_prefill_gemm`): a prefill `Op::Linear` on the non-coopmat tier, the
+parameter on against off, for two formats with a `-DACT_LO` build (Q8_0, Q5_K)
+and two that take the two-pass arm (Q3_K, IQ4_XS). Two codes measure 309, 205,
+247 and 151 times closer to the exact dot than one, on both AMD devices; with
+the parameter ignored in the adapter it fails (Q8_0 at a gain of 1).
+
+The tests need a device with a packed int8 dot: they skip on an Intel Xe1
+integrated GPU at its defaults (`device.i8_dot` off there) unless
 `INFR_TUNE=device.i8_dot=true` is set.
 
 **Accuracy end to end**: `measure_gpu_tolerance` (`INFR_TOL_ONLY=gpu`, reference
-cache on) on `main` at `3cadb520` plus this change, the `gpu` configuration with
-`INFR_TUNE=gemm.mmq_lo=false` (one code) and `=true` (two codes), mean KL
-(worst) against the CPU reference per prompt. Integrated GPU (AMD Windows driver
-2.0.353) and RX 7900 XTX with `INFR_NO_COOPMAT=1`:
+cache on), the `gpu` configuration with `INFR_TUNE=gemm.mmq_lo=false` (one code,
+the first build's tree on `main` at `3cadb520`; this round does not change the
+one-code path) and `=true` (two codes, this change's tip on `main` at
+`53d15f19`, `slo` in f32), mean KL (worst) against the CPU reference per prompt.
+Integrated GPU (AMD Windows driver 2.0.353) and RX 7900 XTX with
+`INFR_NO_COOPMAT=1`:
 
 | Model, prompt          | Device               | prefill, one code | prefill, two codes | decode, one code  | decode, two codes |
 | ---------------------- | -------------------- | ----------------- | ------------------ | ----------------- | ----------------- |
-| gemma-3-1b, 12 tokens  | integrated           | 6.34e-3 (1.76e-2) | 2.57e-6 (8.23e-6)  | 4.72e-3 (1.02e-2) | 3.23e-4 (1.40e-3) |
-| gemma-3-1b, 33 tokens  | integrated           | 6.00e-3 (2.35e-2) | 1.09e-4 (2.29e-3)  | 6.35e-3 (2.72e-2) | 1.20e-2 (1.14e-1) |
-| gemma-3-1b, 180 tokens | integrated           | 9.06e-3 (1.91e-1) | 2.09e-6 (2.21e-5)  | 1.73e-3 (4.07e-2) | 8.44e-5 (4.79e-4) |
-| gemma-3-1b, 12 tokens  | 7900 XTX, no coopmat | 7.14e-3 (1.56e-2) | 2.82e-6 (1.17e-5)  | 4.37e-3 (9.19e-3) | 3.24e-4 (1.44e-3) |
-| gemma-3-1b, 33 tokens  | 7900 XTX, no coopmat | 5.97e-2 (3.60e-1) | 1.04e-5 (2.19e-4)  | 4.93e-2 (3.02e-1) | 1.75e-3 (1.04e-2) |
-| gemma-3-1b, 180 tokens | 7900 XTX, no coopmat | 5.31e-3 (1.15e-1) | 1.93e-6 (2.77e-5)  | 5.73e-4 (3.87e-3) | 9.63e-5 (8.52e-4) |
-| Qwen3-1.7B, prompt 0   | integrated           | 6.05e-4 (2.14e-3) | 1.16e-4 (3.29e-4)  | 3.15e-4 (2.47e-3) | 3.01e-4 (3.28e-3) |
-| Qwen3-1.7B, prompt 1   | integrated           | 9.15e-4 (5.10e-3) | 3.53e-7 (1.61e-6)  | 1.23e-3 (5.09e-3) | 9.67e-4 (4.98e-3) |
-| Qwen3-1.7B, prompt 2   | integrated           | 1.60e-3 (3.19e-2) | 8.57e-7 (1.69e-5)  | 1.60e-3 (1.07e-2) | 1.02e-3 (1.05e-2) |
-| Qwen3-1.7B, prompt 0   | 7900 XTX, no coopmat | 1.00e-3 (2.59e-3) | 1.79e-4 (4.50e-4)  | 3.20e-4 (2.63e-3) | 2.82e-4 (2.83e-3) |
-| Qwen3-1.7B, prompt 1   | 7900 XTX, no coopmat | 7.08e-4 (2.23e-3) | 3.15e-7 (1.23e-6)  | 1.52e-3 (5.29e-3) | 1.01e-3 (2.58e-3) |
-| Qwen3-1.7B, prompt 2   | 7900 XTX, no coopmat | 2.04e-3 (7.99e-2) | 7.15e-7 (5.83e-6)  | 1.01e-3 (5.51e-3) | 1.27e-3 (9.73e-3) |
+| gemma-3-1b, 12 tokens  | integrated           | 6.34e-3 (1.76e-2) | 9.44e-7 (3.75e-6)  | 4.72e-3 (1.02e-2) | 2.65e-4 (6.44e-4) |
+| gemma-3-1b, 33 tokens  | integrated           | 6.00e-3 (2.35e-2) | 2.19e-5 (5.08e-4)  | 6.35e-3 (2.72e-2) | 1.51e-2 (1.30e-1) |
+| gemma-3-1b, 180 tokens | integrated           | 9.06e-3 (1.91e-1) | 1.53e-6 (1.72e-5)  | 1.73e-3 (4.07e-2) | 9.09e-5 (8.00e-4) |
+| gemma-3-1b, 12 tokens  | 7900 XTX, no coopmat | 7.14e-3 (1.56e-2) | 2.38e-6 (1.05e-5)  | 4.37e-3 (9.19e-3) | 2.91e-4 (1.08e-3) |
+| gemma-3-1b, 33 tokens  | 7900 XTX, no coopmat | 5.97e-2 (3.60e-1) | 2.87e-5 (6.33e-4)  | 4.93e-2 (3.02e-1) | 2.22e-3 (1.68e-2) |
+| gemma-3-1b, 180 tokens | 7900 XTX, no coopmat | 5.31e-3 (1.15e-1) | 1.64e-6 (1.40e-5)  | 5.73e-4 (3.87e-3) | 9.51e-5 (9.79e-4) |
+| Qwen3-1.7B, prompt 0   | integrated           | 6.05e-4 (2.14e-3) | 1.25e-4 (2.66e-4)  | 3.15e-4 (2.47e-3) | 3.06e-4 (3.16e-3) |
+| Qwen3-1.7B, prompt 1   | integrated           | 9.15e-4 (5.10e-3) | 3.50e-7 (1.38e-6)  | 1.23e-3 (5.09e-3) | 1.25e-3 (3.81e-3) |
+| Qwen3-1.7B, prompt 2   | integrated           | 1.60e-3 (3.19e-2) | 6.43e-7 (7.92e-6)  | 1.60e-3 (1.07e-2) | 1.85e-3 (2.98e-2) |
+| Qwen3-1.7B, prompt 0   | 7900 XTX, no coopmat | 1.00e-3 (2.59e-3) | 1.46e-4 (3.80e-4)  | 3.20e-4 (2.63e-3) | 3.81e-4 (6.62e-3) |
+| Qwen3-1.7B, prompt 1   | 7900 XTX, no coopmat | 7.08e-4 (2.23e-3) | 2.75e-7 (1.09e-6)  | 1.52e-3 (5.29e-3) | 1.38e-3 (4.82e-3) |
+| Qwen3-1.7B, prompt 2   | 7900 XTX, no coopmat | 2.04e-3 (7.99e-2) | 5.97e-7 (2.70e-6)  | 1.01e-3 (5.51e-3) | 1.35e-3 (2.55e-2) |
 
 With two codes the prefill rows drop to the float runs' order or below on both
 models and both devices; gemma-3 on the 7900 XTX without coopmat, outside its
-Int8 row on one code (33-token prompt, 5.97e-2 over 2.7e-2), sits at 1.04e-5.
+Int8 row on one code (33-token prompt, 5.97e-2 over 2.7e-2), sits at 2.87e-5.
 The decode rows keep the one-code decode GEMVs, and on gemma-3's 33-token prompt
-on the integrated GPU they measure higher with two codes than with one (1.20e-2
-against 6.35e-3, still under half the row's mean bound): the decode attends to a
-more exact KV through the same one-code GEMVs, and these figures move by that
+on the integrated GPU they measure higher with two codes than with one (1.51e-2
+against 6.35e-3, still under the row's 2.7e-2 mean bound): the decode attends to
+a more exact KV through the same one-code GEMVs, and these figures move by that
 much between computations of equal accuracy ("How unsteady these figures are").
 Qwen3-1.7B (Q4_K/Q6_K, the dp4a K-quant GEMM) has no tolerance row; it was
 within the Int8 bounds of the other models on one code already.
@@ -3060,12 +3090,12 @@ within the Int8 bounds of the other models on one code already.
 had the min-term and subnormal-step defects above, which the two paths did not
 share in equal measure. With the fixes, a scratch build that sends the formats
 without a block sum (gemma-3's Q5_0, Q8_0 and Q6_K Linears) through two plain
-passes and keeps Q4_K fused gives, against the fused build (`infr tune check`,
-33-token prompt, prefill mean): 6.46e-5 against 1.09e-4 on the integrated GPU
-and 3.85e-5 against 1.04e-5 on the 7900 XTX without coopmat; on the 180-token
-prompt 1.32e-6 against 2.09e-6 and 2.20e-6 against 1.93e-6. The order flips
-between devices and both sit far below every bound, so the fused accumulation is
-no worse than summing apart; nothing to fix.
+passes and keeps Q4_K fused gives, against the fused build (both with `slo` in
+f16; `infr tune check`, 33-token prompt, prefill mean): 6.46e-5 against 1.09e-4
+on the integrated GPU and 3.85e-5 against 1.04e-5 on the 7900 XTX without
+coopmat; on the 180-token prompt 1.32e-6 against 2.09e-6 and 2.20e-6 against
+1.93e-6. The order flips between devices and both sit far below every bound, so
+the fused accumulation is no worse than summing apart; nothing to fix.
 
 **Speed** (`infr bench <model> --dev <dev> -r 3 --json`, `-p 512 -n 0` and
 `-p 0 -n 128`, six rounds alternating the order of `main` and the two-code arm,
@@ -3092,6 +3122,16 @@ since its GEMVs keep one code. Against turning the int8 dot off, which is what
 the Intel class row does today, two codes keep most of the prefill speed. That
 is why the parameter is per device: on where one code fails the bounds, off
 where it passes.
+
+That table is the build with `slo` in f16. Storing it in f32 was measured
+against it on pp512 (same command, two codes on, six rounds alternating the two
+builds, two copies of each rotated; the f16 build at `3cadb520`, the f32 one at
+`53d15f19`, whose other changes past that base reach Intel only). Medians, t/s:
+Qwen3-1.7B 137.29 to 134.19 (−2.3%) and gemma-3-1b 179.07 to 178.44 (−0.3%) on
+the integrated GPU; 5334.25 to 5303.63 (−0.6%) and 8041.02 to 8073.75 (+0.4%) on
+the 7900 XTX without coopmat. The integrated GPU's runs were not in a quiet
+window (total CPU load 6 to 42% between rounds, against 5 to 11% for the 7900
+XTX's), so its Qwen3-1.7B figure is owed a re-run before it is read as a cost.
 
 ## Not measured
 

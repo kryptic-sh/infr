@@ -1384,10 +1384,10 @@ devices pass gemma-3's gate on one code at `infr tune check`'s prompts, so they
 keep the speed. What is left:
 
 - **Intel Xe1 under ANV.** The class row `intel-xe-lp-anv-integrated-i8-dot`
-  turns the int8 dot off there (`device.i8_dot = false`); the change's last
-  commit swaps that for `gemm.mmq_lo = true`, pending the Intel session's
-  `infr tune check` of gemma-3-1b with `INFR_TUNE=device.i8_dot=true` and the
-  parameter on. Not run on Intel by this slice. The Intel figures before
+  turns the int8 dot off there (`device.i8_dot = false`). Swapping that for
+  `gemm.mmq_lo = true` is a separate change, held until the Intel session's gate
+  passes: `infr tune check` of gemma-3-1b with `INFR_TUNE=device.i8_dot=true`
+  and the parameter on. Not run on Intel by this slice. The Intel figures before
   (prefill mean 6.20e-2, then 3.36e-2 with `dp4a_kq` and `mmv` off) were four to
   six times both AMD devices' on the same kernels; why is not known.
 - **The RX 7900 XTX without coopmat fails gemma-3's Int8 row on one code at
@@ -1404,13 +1404,14 @@ keep the speed. What is left:
   `INFR_NO_COOPMAT=1`.
 - **f16 subnormal scales are not the Intel cause.**
   `int8_kernels_keep_f16_subnormal_scales` passes on Intel (RPL-U, Mesa 26.3.1
-  ANV, the Intel session's run at `8348df9f`, worst error 9.6e-8 of the term
-  sum) as on both AMD devices. A driver that flushed them would still lose
-  decode accuracy; the fix for one is a `DenormPreserve` (16-bit) declaration
-  armed by a probe, as `arm_f16_rounding` arms round-to-nearest. Not built.
-  `store_q8.comp` (the q8 KV cache) stores its block scales the same way.
+  ANV, the Intel session's run of an earlier build of the test, worst error
+  9.6e-8 of the term sum) as on both AMD devices. A driver that flushed them
+  would still lose decode accuracy; the fix for one is a `DenormPreserve`
+  (16-bit) declaration armed by a probe, as `arm_f16_rounding` arms
+  round-to-nearest. Not built. `store_q8.comp` (the q8 KV cache) stores its
+  block scales the same way.
 - **The int8 decode GEMVs keep one code** (`mmv`, `mmv_mw`, `mrow`): with two
-  codes in the prefill, gemma-3's decode means stay at 1e-4 to 1e-2, all of it
+  codes in the prefill, gemma-3's decode means stay at 9e-5 to 1.5e-2, all of it
   theirs. Two codes there would read each weight twice per token; the option, if
   a device needs it, is a fused kernel that reads the weight once for both.
 - **The routed experts' batched GEMMs keep one code** (the `_xp` tiles), as do
@@ -1434,6 +1435,17 @@ keep the speed. What is left:
   `0642de45` plus the change. At the defaults the two-code path is not reached,
   so the change is not its cause there; without coopmat it was not run without
   the change.
+- **`slo` in f32 is owed a quiet-window pp512 run on the integrated GPU**:
+  against the f16 build it measured Qwen3-1.7B 137.29 to 134.19 t/s (−2.3%),
+  gemma-3-1b −0.3%, and −0.6%/+0.4% on the 7900 XTX without coopmat, but the
+  integrated GPU's rounds ran at a total CPU load of 6 to 42%. If the cost is
+  real, storing the integer part as int16 beside an f16 correction costs the
+  same four bytes per block, so the read itself is the lead to check.
+- **A single NaN among finite values is not covered at the quantizer:** both AMD
+  devices' subgroup max drops it, so `quant_q8`'s plain and `-DLO` builds alike
+  give the block a finite scale (the NaN element's code is whatever the device's
+  float-to-int conversion makes of it). An all-NaN block is covered by
+  `two_code_quantizer_matches_the_plain_one_at_f16_range_edges`.
 - **Not run:** Intel ANV with the fix, RADV, GCN. B-GEMMA3-FLOAT-GREEDY-WIN-IGPU
   (the iGPU's `gpu-float` greedy run, which `infr tune check` still reports
   outside tolerance at `3cadb520` with two codes, fused or two-pass; one code
@@ -9772,7 +9784,9 @@ values. What it leaves:
   the dp4a K-quant GEMM instead (`native_gemm_dp4a_q4k` / `_q6k`: with
   `kernels.vulkan.dp4a_kq` off, prompt 2's decode worst KL goes from 0.180 to
   2.17e-2 and its prefill mean from 1.53e-2 to 5.9e-3; the entry above on RADV).
-  Not looked into further; it is what makes gemma's Int8 row a smoke check.
+  The localization since puts it on the int8 rounding itself, on every int8
+  path, not on one kernel; until a device runs `gemm.mmq_lo`, gemma's Int8 row
+  stays a smoke check.
 - **The int8-free check's marker list is typed by hand** (`INT8_KERNEL_MARKERS`
   in `tests/gpu_tolerance.rs`): the Vulkan crate has no central list of
   int8-activation kernels, so an int8 kernel named outside the markers would

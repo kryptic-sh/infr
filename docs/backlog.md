@@ -26,6 +26,31 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-HANDOFF-2026-11-28 — where the Windows session of 2026-11-28 stopped
+
+- **CI owed:** pushing this handoff cancels the run for `48064890` (the dp4a
+  two-code fix), so the run for the commit that adds this entry is the one that
+  covers it, and it was still going at the wrap-up. The fix's gate passed
+  locally (CPU gates, and the two-code GPU tests on the iGPU, the XTX and the
+  XTX without coopmat); check that run's jobs and fix anything red first.
+- **Intel row swap:** parked on `intel/mmq-lo-row`, waiting on the Intel
+  session's gate (B-DP4A-GEMMA3-INT8). Not to be merged until its PENDING fields
+  hold real evidence.
+- **Old branch to delete:** `origin/fix/dp4a-nc-accuracy` is a pre-rebase copy
+  of the work that landed as `48064890`; nothing on it is needed.
+- **`infr-hub` `pull::tests` timing flakes:** four tests (one is "three bodies
+  never parked together") failed once with the Intel patch applied while the
+  machine was loaded, and passed on the branch tip without it. Unconfirmed as
+  load flakes; not reproduced.
+- **PRs:** #110 is to be closed with thanks if there is no answer by about
+  2026-12-05 (B-IMAGE-INPUT). #120's `nc_fa` unroll cap comes as its own PR, to
+  be measured here on the iGPU and on the XTX with `INFR_NO_COOPMAT=1`
+  (B-GQA-DECODE-PARKED).
+- **Next in the queue:** B233 (`%Z` strftime on Windows), B-SYNTH-GPU-DEVICE,
+  plan 11 G3/G4, the `TILE_BKS` per-device tuning candidate, the f32 `slo`
+  staging cost, B-GEMMA3-FLOAT-GREEDY-WIN-IGPU, B-MOE-FLOAT-BITS-WIN-XTX and
+  B-WIN-VRAM-LIMIT.
+
 ### B-CI-PR-SCOPE — scope pull request CI runs to the jobs a change needs (asked by the owner, 2026-11-28)
 
 **Kind:** planned change, not started. A pull request runs every CI job,
@@ -1389,10 +1414,13 @@ keep the speed. What is left:
   passes: `infr tune check` with `INFR_TUNE=device.i8_dot=true` and the
   parameter on, of gemma-3-1b prefill and decode (the decode GEMVs, `mmv`,
   `mmv_mw`, `mrow`, keep one code) and of an MoE model (the routed experts'
-  `_xp` GEMMs, which `gemm.mmq_lo` does not reach, keep one code too). Not run
-  on Intel by this slice. The Intel figures before (prefill mean 6.20e-2, then
-  3.36e-2 with `dp4a_kq` and `mmv` off) were four to six times both AMD devices'
-  on the same kernels; why is not known.
+  `_xp` GEMMs, which `gemm.mmq_lo` does not reach, keep one code too). The
+  change is parked on branch `intel/mmq-lo-row` (on top of `48064890`), handed
+  to the Intel session on 2026-11-28; its row reads PENDING and fails
+  `builtin_rows_are_well_formed` until that gate fills it in. Not run on Intel
+  by this slice. The Intel figures before (prefill mean 6.20e-2, then 3.36e-2
+  with `dp4a_kq` and `mmv` off) were four to six times both AMD devices' on the
+  same kernels; why is not known.
 - **The RX 7900 XTX without coopmat fails gemma-3's Int8 row on one code at
   `measure_gpu_tolerance`'s 33-token prompt** (prefill mean 5.97e-2 over
   2.7e-2), while `infr tune check` passed it in the localization runs (prefill

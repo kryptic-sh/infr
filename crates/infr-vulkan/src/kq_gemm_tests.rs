@@ -426,6 +426,11 @@ mod tests {
             return;
         }
         /// How much closer to the exact dot the two-code GEMM must come than the one-code one.
+        /// The second code's step is the first's over `QUANT_Q8_LO_DIV` (254), so each element's
+        /// rounding error shrinks by that much; the worst output of each side is a different
+        /// output with its own mix of signs and weight values, so the ratio of the two worsts
+        /// scatters around it (145 to 346 over the formats here). The bound asks for 254 / 2.54:
+        /// a defect that drops the second code, its sum or its scale measures a gain of 1 to 38.
         const LO_GAIN: f64 = 100.0;
         /// How close each GEMM must come to its own f64 decomposition, over the term sum.
         const DEC_TOL: f64 = 1e-6;
@@ -452,6 +457,41 @@ mod tests {
         rec.finish().unwrap();
         let host = fx.host();
         let [qlo, _, _, _] = lo.host(be);
+        // The stored sums, directly: `sact + slo·dact/D` against the f64 sum of the reconstructed
+        // codes, block by block. `subgroupAdd(dact·q)` is exact in f32 (an f16 scale times a 7-bit
+        // code, 32 of them, fits f32's mantissa), so what is left is `slo`'s own f32 rounding and
+        // that of its correction term, each under 2^-24 (6e-8) of the block's absolute sum.
+        {
+            const SUM_TOL: f64 = 1e-7;
+            let slo_h = download_bytes(be, slo.as_ref());
+            let step = 1.0 / crate::recorder::QUANT_Q8_LO_DIV as f64;
+            let mut worst = 0f64;
+            for r in 0..M {
+                for b in 0..nblk {
+                    let i = r * nblk + b;
+                    let da = f16_at(&host[1], i);
+                    let (mut sum, mut abs) = (0f64, 0f64);
+                    for k in b * 32..(b + 1) * 32 {
+                        let q =
+                            host[0][r * K + k] as i8 as f64 + qlo[r * K + k] as i8 as f64 * step;
+                        sum += da * q;
+                        abs += (da * q).abs();
+                    }
+                    if abs == 0.0 {
+                        continue;
+                    }
+                    let sl = f32::from_le_bytes(slo_h[4 * i..4 * i + 4].try_into().unwrap());
+                    let got = f16_at(&host[2], i) + sl as f64 * da * step;
+                    let err = (got - sum).abs() / abs;
+                    worst = worst.max(err);
+                    assert!(
+                        err <= SUM_TOL,
+                        "row {r} block {b}: stored sum {got} against {sum} (absolute sum {abs})"
+                    );
+                }
+            }
+            eprintln!("two-code block sums: worst error / absolute sum = {worst:e}");
+        }
         // The second pass reads the second code with the first code's scale; its term counts
         // 1/QUANT_Q8_LO_DIV of what the decomposition gives. Only the formats without a block-sum
         // term run it, so its sums are zero.
@@ -604,25 +644,18 @@ mod tests {
                 }
             }
         }
-        assert!(
-            misses.is_empty(),
-            "{}",
-            misses.join(
-                "
-"
-            )
-        );
+        assert!(misses.is_empty(), "{}", misses.join("\n"));
     }
 
     /// The two-code quantizer at the edges of f16's range, where rounding the scale up cannot
     /// hold: a block whose `amax / 127` lies between f16's largest finite value and the point f16
     /// rounds to inf gets the plain build's scale (65504, not inf), and a block holding an inf or
-    /// a NaN gets a non-finite scale exactly where the plain build does (a NaN scale's bits once
-    /// carried into its sign and read back as -0.0, so the block dropped out instead of poisoning
-    /// its row). Through the Q8_0 GEMM each output is then finite exactly where the one-code
-    /// output is, and the largest finite block's row comes at least 10 times closer to the exact
-    /// dot than one code, which holds only when its first code is taken against the scale the
-    /// GEMM reads.
+    /// a NaN gets a non-finite scale exactly where the plain build does. Through the Q8_0 GEMM
+    /// each output is then finite exactly where the one-code output is, and the largest finite
+    /// block's row comes at least 10 times closer to the exact dot than one code, which holds
+    /// only when its first code is taken against the scale the GEMM reads. A block whose sum is
+    /// past f16's range reads, through the Q4_1 GEMM (which adds the block sum times the weight
+    /// min), the same inf or NaN in each output as with one code.
     #[test]
     #[ignore = "requires a Vulkan GPU with int8 dot"]
     fn two_code_quantizer_matches_the_plain_one_at_f16_range_edges() {
@@ -638,13 +671,15 @@ mod tests {
         let nblk = K / 32;
         // Row 0 block 0: amax / 127 = 65510, past 65504 and short of 65520. Row 1 block 1 holds an
         // inf, row 2 block 2 one NaN, and row 3 block 3 is all NaN with every payload bit set, so
-        // its largest magnitude is NaN on any device; the rest are ordinary values.
+        // its largest magnitude is NaN on any device. Row 4 block 4 is 32 elements of 3000: its
+        // scale is finite and its sum, about 96000, is past f16's range. The rest are ordinary.
         let mut x: Vec<f32> = (0..M * K).map(|i| (i as f32 * 0.37).sin()).collect();
         x[0] = 127.0 * 65510.0;
         x[1..32].fill(0.0);
         x[K + 32 + 5] = f32::INFINITY;
         x[2 * K + 64 + 9] = f32::NAN;
         x[3 * K + 96..3 * K + 128].fill(f32::from_bits(0x7FFF_FFFF));
+        x[4 * K + 128..4 * K + 160].fill(3000.0);
         let fx = Fixture::with_x(be, &x);
         let be = &fx.be;
         let rows = M.div_ceil(64) * 64;
@@ -767,8 +802,9 @@ mod tests {
             "row 1, an inf block, must not read finite"
         );
         // Row 0's large block is one element over zeros: its scale's last step decides the dot.
-        // Two codes carry what the first leaves only when the first is taken against the scale
-        // the GEMM reads (65504); against amax / 127 itself they come no closer than one code.
+        // Two codes carry what the first leaves fully only when the first is taken against the
+        // scale the GEMM reads (65504); against amax / 127 itself they come about 4 times closer
+        // than one code, not 10.
         let worst = |got: &[f32]| {
             (0..N)
                 .map(|o| {
@@ -787,6 +823,57 @@ mod tests {
         assert!(
             e2 * 10.0 <= e1,
             "row 0: two codes {e2:e} not 10x closer to the exact dot than one ({e1:e})"
+        );
+        // Row 4 through a format with a min term: the block sum is inf in `sact` both ways, and
+        // two codes must not turn its `inf · min` into inf - inf.
+        let (wbuf, _, _) = fx.weights_with(DType::Q4_1, true);
+        let w_addr = wbuf.device_addr().expect("weights carry a device address");
+        let one = be.alloc(rows * N * 4, BufferUsage::Activations).unwrap();
+        let two = be.alloc(rows * N * 4, BufferUsage::Activations).unwrap();
+        let rec = be.recorder().unwrap();
+        rec.matmul_mmq_at(
+            DType::Q4_1,
+            fx.qa.as_ref(),
+            fx.dact.as_ref(),
+            fx.sact.as_ref(),
+            w_addr,
+            W_BASE,
+            one.as_ref(),
+            M,
+            K,
+            N,
+        );
+        rec.matmul_mmq_lo_at(
+            DType::Q4_1,
+            [
+                lo.qa.as_ref(),
+                lo.dact.as_ref(),
+                lo.sact.as_ref(),
+                qlo.as_ref(),
+                slo.as_ref(),
+            ],
+            w_addr,
+            W_BASE,
+            two.as_ref(),
+            M,
+            K,
+            N,
+        );
+        rec.finish().unwrap();
+        let (one, two) = (read(one.as_ref()), read(two.as_ref()));
+        let mut infs = 0;
+        for o in 0..N {
+            let (a, b) = (one[4 * N + o] as f64, two[4 * N + o] as f64);
+            infs += a.is_infinite() as usize;
+            assert_eq!(
+                class(b),
+                class(a),
+                "row 4 col {o}: one code {a}, two codes {b}"
+            );
+        }
+        assert!(
+            infs > 0,
+            "row 4: no output reads inf, so the edge was not reached"
         );
     }
 
@@ -1028,6 +1115,58 @@ mod tests {
     fn vec2_at(bytes: &[u8], i: usize) -> (f32, f32) {
         let f = |o: usize| f32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
         (f(8 * i), f(8 * i + 4))
+    }
+
+    /// The outlier quantizer's split block at the top of f16's range: the rest's scale
+    /// `next / 127` lies between 65504 and 65520, where f16 rounds it down to 65504, so the scale
+    /// stored and read is 65504, and the outlier's code times it plus the remainder is the outlier
+    /// again: the remainder is taken against that scale, not against `next / 127`.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn quant_q8_hi_split_block_at_f16s_largest_scale() {
+        let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+            return;
+        };
+        let nblk = K_HI / 32;
+        let next = 127.0 * 65510.0f32;
+        let mut x: Vec<f32> = (0..K_HI).map(|i| (i as f32 * 0.37).sin() * 0.15).collect();
+        // Block 0: the outlier at lane 0, twenty times the rest's largest at lane 1.
+        x[0] = 20.0 * next;
+        x[1] = next;
+        let xbuf = upload_f32(&be, &x);
+        let hi = Quantized::new(&be, 1, K_HI);
+        let rec = be.recorder().unwrap();
+        rec.quant_q8_with(
+            xbuf.as_ref(),
+            hi.qa.as_ref(),
+            hi.dact.as_ref(),
+            hi.sact.as_ref(),
+            Some(hi.hres.as_ref()),
+            1,
+            K_HI,
+        );
+        rec.finish().unwrap();
+        let [qa, da, _, hres] = hi.host(&be);
+        assert_eq!(nblk * 2, da.len(), "one row of scales");
+        assert!(da[1] & 0x80 != 0, "block 0 must split");
+        let d = f16_at(&da, 0).abs();
+        assert_eq!(d, 65504.0, "block 0's scale");
+        let q = qa[0] as i8 as f64;
+        assert_eq!(q, 127.0, "the outlier's code");
+        let (rem, lane) = vec2_at(&hres, 0);
+        assert_eq!(lane, 0.0, "the outlier's lane");
+        let back = q * d + rem as f64;
+        let v = x[0] as f64;
+        assert!(
+            (back - v).abs() <= 1e-6 * v,
+            "the outlier {v} comes back as {back} ({:e} off)",
+            (back - v).abs() / v
+        );
+        let q1 = qa[1] as i8 as f64;
+        assert!(
+            (q1 * d - next as f64).abs() <= d * (0.5 + 1e-6),
+            "lane 1: {next} quantized to {q1} x {d}"
+        );
     }
 
     fn upload_f32(be: &VulkanBackend, v: &[f32]) -> Box<dyn Buffer> {

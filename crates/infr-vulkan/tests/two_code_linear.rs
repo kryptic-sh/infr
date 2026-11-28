@@ -9,8 +9,6 @@
 //!
 //! Run: `cargo test -p infr-vulkan --release --test two_code_linear -- --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, BufferUsage};
-use infr_core::config::tune::{parse_list, TuneMap};
-use infr_core::config::{Config, ConfigLayer};
 use infr_core::{DType, Graph, Op, TensorDesc};
 use infr_vulkan::VulkanBackend;
 use std::sync::Arc;
@@ -23,17 +21,12 @@ const OUT_F: usize = 128;
 const GAIN: f64 = 30.0;
 
 /// A backend on the non-coopmat tier with `gemm.mmq_lo` set to `lo`, on the device `INFR_DEV`
-/// names.
+/// names. The rest of the environment's tuning (`INFR_TUNE`, such as `device.i8_dot=true` on a
+/// device whose class row turns the dot off) still applies; this test's setting is added above it.
 fn backend(lo: bool) -> Option<VulkanBackend> {
-    let mut cfg = Config::default();
-    let env = ConfigLayer::env().expect("test environment config");
-    cfg.device.dev = Config::load_from_layers(&[env]).device.dev;
-    infr_testkit::honour_env(&mut cfg);
+    let lo = lo.to_string();
+    let mut cfg = infr_testkit::gpu_env::env_config_with_tune(&[("gemm.mmq_lo", lo.as_str())]);
     cfg.kernels.vulkan.coopmat = false;
-    cfg.kernels.vulkan.tune = TuneMap {
-        entries: parse_list(&format!("gemm.mmq_lo={lo}")).expect("tune list"),
-        aliases: Vec::new(),
-    };
     infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg)))
 }
 

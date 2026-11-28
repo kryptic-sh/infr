@@ -21,16 +21,18 @@
 // NaN one, from a NaN activation, makes the block's products NaN whichever way the bit reads, so
 // the bit is free): a consumer reads the scale as |dact| and touches `hres` only where the bit is
 // set, so the blocks that do not split (nearly all) cost it no load, and no write here. A split block's
-// scale is rounded up to a value f16 holds exactly, so |dact| is that scale under any f16
-// rounding and the remainder is taken against what consumers read. A block that does not split
+// scale is rounded up to a value f16 holds exactly (`f16_read_ceil`: 65504 for one between
+// 65504 and 65520, where f16 rounds down), so |dact| is that scale under any f16 rounding and
+// the remainder is taken against what consumers read. A block that does not split
 // writes the same qa/dact/sact bits as the plain build. `sact` stays Σ(d·q) and leaves the
 // remainder out. MIRRORS `QUANT_Q8_HI_RATIO` in recorder.rs (`quant_q8_hi_ratio_matches_shader`).
 //
 // -DLO (the non-coopmat tier's two-code activations, the tuning parameter `gemm.mmq_lo`): the
 // block's scale is amax/127 rounded up to a value f16 holds (`dread`, the `dact` consumers read;
-// a subnormal one is rounded up to its own grid; one past f16's largest finite value is left to
-// f16's own rounding, as the plain build leaves it), the first code rounds against it, and a
-// second int8 code per element carries what it leaves on a fixed step of dread/QUANT_Q8_LO_DIV:
+// a subnormal one is rounded up to its own grid; past f16's largest finite value f16's own
+// rounding decides, as for the plain build, `f16_read_ceil`), the first code rounds against it,
+// and a second int8 code per element carries what it leaves on a fixed step of
+// dread/QUANT_Q8_LO_DIV:
 //   qlo[m,k]    int8 — round(r · QUANT_Q8_LO_DIV / dread), r = v − q·dread, |r| <= dread/2
 //   slo[m,nblk] f32  — (Σ(q·dread + qlo·dread/QUANT_Q8_LO_DIV) − sact) / (dread/QUANT_Q8_LO_DIV):
 //                      what sact's own f16 rounding and the second code leave of the block's
@@ -39,6 +41,8 @@
 // so `dread·(q + qlo/QUANT_Q8_LO_DIV)` is the element to within dread / (2·QUANT_Q8_LO_DIV) at
 // every block size (the second step is never stored, so no f16 subnormal coarsens it), and
 // `sact + slo·dread/QUANT_Q8_LO_DIV` is the sum of those reconstructed elements to f32 rounding.
+// A block sum past f16's range stores as inf in `sact`, as in the plain build, and `slo` then
+// leaves out the f16 remainder, so the sum still reads inf.
 // A consumer reads the second code and `slo` with `dact` as their scale and scales their term by
 // 1/QUANT_Q8_LO_DIV. MIRRORS `QUANT_Q8_LO_DIV` in recorder.rs (`quant_q8_lo_div_matches_shader`).
 // Not built with GATHER or HI.
@@ -99,6 +103,13 @@ float f16_ceil(float x) {
     }
     return uintBitsToFloat((floatBitsToUint(x) + 0x1FFFu) & ~0x1FFFu);
 }
+
+// The scale a consumer reads for a non-negative `x`, rounded up to a value f16 holds
+// (`f16_ceil`), so every code rounds against what is read; past 65504 f16's own rounding decides,
+// as for the plain build's scale: 65504 below 65520, inf (left as `x`) from there.
+float f16_read_ceil(float x) {
+    return (x > 65504.0 && x < 65520.0) ? 65504.0 : f16_ceil(x);
+}
 #endif
 
 void main() {
@@ -133,15 +144,14 @@ void main() {
     float d = amax / 127.0;
 #ifdef HI
     if (split) {
-        d = f16_ceil(d);
+        d = f16_read_ceil(d);
     }
 #endif
     float inv = (amax > 0.0) ? 1.0 / d : 0.0;
 #ifdef LO
     // The scale rounded up to a value f16 holds, so it is what consumers read and no element
     // exceeds 127 of its steps: every remainder stays within half a step.
-    // Past 65504 the plain build's f16 rounding decides: 65504 below 65520, inf from there.
-    d = (d > 65504.0 && d < 65520.0) ? 65504.0 : f16_ceil(d);
+    d = f16_read_ceil(d);
     float dread = d;
     inv = (dread > 0.0) ? 1.0 / dread : 0.0;
 #endif
@@ -173,7 +183,10 @@ void main() {
     qlo[idx] = int8_t(ql);
     float sl = subgroupAdd(float(ql));
     if (t == 0u) {
-        float fix = (dread > 0.0) ? QUANT_Q8_LO_DIV * (s - float(float16_t(s))) / dread : 0.0;
+        // A sum past f16's range stores as inf in `sact`, as the plain build stores it; its
+        // remainder is then left out, so the block's sum reads inf, not inf - inf.
+        float sh = float(float16_t(s));
+        float fix = (dread > 0.0 && !isinf(sh)) ? QUANT_Q8_LO_DIV * (s - sh) / dread : 0.0;
         slo[row * nblk + blk] = sl + fix;
     }
 #endif

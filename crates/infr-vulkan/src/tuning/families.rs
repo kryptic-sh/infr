@@ -913,8 +913,8 @@ pub(crate) static PARAMS: &[Param] = &[
               int8 codes per activation: a second code for what the first leaves \
               (quant_q8.comp's -DLO), about 16-bit activation precision for the cost of a \
               second int8 dot",
-        rule: "false: one code is faster, and a class row turns two on where one code was \
-               measured outside gemma-3's Int8 row",
+        rule: "false everywhere: one code is faster; a table row turns it on for a class that \
+               needs it, where one code was measured outside gemma-3's Int8 row",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.gemm_mmq_lo),
         set: |t, _, v| t.gemm_mmq_lo = v.flag(),

@@ -111,6 +111,24 @@ float f16_read_ceil(float x) {
     return (x > 65504.0 && x < 65520.0) ? 65504.0 : f16_ceil(x);
 }
 #endif
+#ifdef LO
+
+// `x` rounded to the nearest value f16 holds, ties to even, as an f32: ±inf from 65520 in
+// magnitude, where f16 rounds to inf, and NaN unchanged. Taken on the bits rather than as
+// `float(float16_t(x))`: a driver may fold that round trip back to `x` (Mesa's inexact
+// algebraic rules do), which would lose exactly the rounding the remainder is taken against.
+float f16_round(float x) {
+    float a = abs(x);
+    if (a < 6.103515625e-05) {
+        return roundEven(x * 16777216.0) / 16777216.0;
+    }
+    if (a < 65520.0) {
+        uint u = floatBitsToUint(x);
+        return uintBitsToFloat((u + 0xFFFu + ((u >> 13) & 1u)) & ~0x1FFFu);
+    }
+    return (a >= 65520.0) ? uintBitsToFloat((floatBitsToUint(x) & 0x80000000u) | 0x7F800000u) : x;
+}
+#endif
 
 void main() {
     uint nblk = pc.k / pc.blk;
@@ -160,6 +178,9 @@ void main() {
     qa[idx] = int8_t(q);
 #ifdef LO
     float s = subgroupAdd(dread * float(q));
+    // `s` rounded to f16 once: a value f16 holds, so the `sact` store below is exact and `sact`
+    // is the very value `slo`'s remainder is taken against.
+    float sh = f16_round(s);
 #else
     float s = subgroupAdd(d * float(q));
 #endif
@@ -175,7 +196,11 @@ void main() {
 #else
         dact[row * nblk + blk] = float16_t(d);
 #endif
+#ifdef LO
+        sact[row * nblk + blk] = float16_t(sh);
+#else
         sact[row * nblk + blk] = float16_t(s);
+#endif
     }
 #ifdef LO
     float r = v - float(q) * dread;
@@ -185,7 +210,6 @@ void main() {
     if (t == 0u) {
         // A sum past f16's range stores as inf in `sact`, as the plain build stores it; its
         // remainder is then left out, so the block's sum reads inf, not inf - inf.
-        float sh = float(float16_t(s));
         float fix = (dread > 0.0 && !isinf(sh)) ? QUANT_Q8_LO_DIV * (s - sh) / dread : 0.0;
         slo[row * nblk + blk] = sl + fix;
     }

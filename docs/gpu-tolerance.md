@@ -3144,8 +3144,13 @@ only). Medians, t/s: Qwen3-1.7B 137.29 to 134.19 (−2.3%) and gemma-3-1b 179.07
 to 178.44 (−0.3%) on the integrated GPU; 5334.25 to 5303.63 (−0.6%) and 8041.02
 to 8073.75 (+0.4%) on the 7900 XTX without coopmat. The integrated GPU's runs
 were not in a quiet window (total CPU load 6 to 42% between rounds, against 5 to
-11% for the 7900 XTX's), so its Qwen3-1.7B figure is owed a re-run before it is
-read as a cost.
+11% for the 7900 XTX's). Re-run under the machine-wide perf lock
+(`agent-lock perf`, the same command, six rounds, total CPU load 1.5 to 9.1%),
+the f16 build based on `main` at `3cadb520` against the branch tip based on
+`2ce44bc1`: Qwen3-1.7B 138.87 to 135.22 t/s (−2.6%; ranges 138.21 to 138.97 and
+134.32 to 135.42, not overlapping). The cost is real on that device; the two
+builds also differ by `main`'s changes between their bases, which were not
+separated out.
 
 ## Not measured
 

@@ -1440,12 +1440,16 @@ keep the speed. What is left:
   `0642de45` plus the change. At the defaults the two-code path is not reached,
   so the change is not its cause there; without coopmat it was not run without
   the change.
-- **`slo` in f32 is owed a quiet-window pp512 run on the integrated GPU**:
-  against the f16 build it measured Qwen3-1.7B 137.29 to 134.19 t/s (−2.3%),
-  gemma-3-1b −0.3%, and −0.6%/+0.4% on the 7900 XTX without coopmat, but the
-  integrated GPU's rounds ran at a total CPU load of 6 to 42%. If the cost is
-  real, storing the integer part as int16 beside an f16 correction costs the
-  same four bytes per block, so the read itself is the lead to check.
+- **`slo` in f32 costs the integrated GPU about 2.6% of Qwen3-1.7B pp512 with
+  two codes on**: 138.87 to 135.22 t/s under `agent-lock perf` (six rounds,
+  total CPU load 1.5 to 9.1%), the f16 build based on `main` at `3cadb520`
+  against the branch tip based on `2ce44bc1`, so `main`'s changes between the
+  bases are not separated out. gemma-3-1b measured −0.3% and the 7900 XTX
+  without coopmat −0.6%/+0.4% in a busier window. Storing the integer part as
+  int16 beside an f16 correction takes the same four bytes per block, so the
+  lead is the read itself: the dp4a K-quant GEMM's staging of `slo`
+  (`kq_stage.glsl`'s `pre_as2`), which Qwen3's Q4_K/Q6_K Linears go through. The
+  parameter is off by default, so no shipped default pays it.
 - **A single NaN among finite values is not covered at the quantizer:** both AMD
   devices' subgroup max drops it, so `quant_q8`'s plain and `-DLO` builds alike
   give the block a finite scale (the NaN element's code is whatever the device's

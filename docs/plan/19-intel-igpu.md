@@ -57,11 +57,13 @@ The Windows session's fix: the cause is the int8 rounding of the activations
 itself, which gemma-3 amplifies, not one kernel (`docs/gpu-tolerance.md`,
 "gemma-3 on the non-coopmat dp4a tier"). The non-coopmat tier's prefill GEMMs
 can now run on two int8 codes per activation, the tuning parameter
-`gemm.mmq_lo`, off by default on every device. On this class the `device.i8_dot`
-row stays in place; swapping it for `gemm.mmq_lo = true` is a separate change,
-held until this plan's gate passes with it: `infr tune check` on gemma-3-1b
-prefill and decode (the decode GEMVs keep one code) and on an MoE model (the
-routed experts' GEMMs keep one code too), B-DP4A-GEMMA3-INT8.
+`gemm.mmq_lo`, off by default on every device. On this class the row sets
+`gemm.mmq_lo = true` in place of `device.i8_dot = false`
+(`intel-xe-lp-anv-integrated-mmq-lo`). Its gate passed here: `infr tune check`
+on gemma-3-1b prefill and decode, Qwen3-0.6B and LFM3-1.7B, and the int8 op
+tests, after one fix the gate found (`edd85852`: ANV folded the quantizer's f16
+round trip, B-ANV-F16-ROUNDTRIP-FOLD). No MoE model was checked, since none the
+engine supports fits this laptop's memory (B-DP4A-GEMMA3-INT8).
 
 ## S2c. Win RoPE's speed back — done (`100302da`)
 
@@ -95,16 +97,13 @@ read the count; it is in B-INTEL-IGPU-PERF.
 
 ## S5. Tuning rows for the Intel iGPU — done
 
-One value beat the defaults on Qwen3-1.7B, Llama-3.2-1B and gemma-3-1b:
-`gemv_rm.rows = 4`, in the class row `intel-xe-lp-anv-integrated-gemv-rm`. It
-was measured with `device.i8_dot` off. With the other defaults it reaches only
-the Q6_K GEMVs outside the subgroup band. The row's source block lists what else
-was tried and lost. The prefill chunk is `integrated_ubatch_rows`, not a table
-parameter, and 256 or 512 rows did not speed prefill up while the int8 dot is
-off. The kernels behind `mmv_mw.warps` and split-K do not run on this device
-with the dot off. Sweep again once S2b turns the dot back on: prefill then takes
-the int8 kernels, and the chunk height and those kernels become worth tuning.
-The llama.cpp baseline is in B-INTEL-IGPU-PERF.
+With the int8 dot off, one value beat the defaults: `gemv_rm.rows = 4` (tg128 up
+to 2.2%). With the dot back on (S2b) it no longer did (tg128 within 0.6% of 2
+rows on all three models), so that row was dropped again. The prefill chunk is
+`integrated_ubatch_rows`, not a table parameter, and 256 or 512 rows did not
+speed prefill up while the int8 dot was off. Sweep again now that prefill takes
+the int8 kernels: the chunk height, `mmv_mw.warps` and split-K become worth
+tuning. The llama.cpp baseline is in B-INTEL-IGPU-PERF.
 
 ## Not in this plan
 

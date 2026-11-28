@@ -152,11 +152,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   so the part of the sum the f16 store loses still reaches the GEMMs on a driver
   that folds an f16 round trip back to f32 (Mesa's, on Intel). The prefill cost
   is measured in `docs/gpu-tolerance.md` ("Two int8 codes per activation"). Off
-  by default on every device; a table row turns it on for a device class that
-  needs it, where one code was measured outside the bounds;
-  `INFR_TUNE=gemm.mmq_lo=true` or `--set kernels.vulkan.tune.gemm.mmq_lo=true`
-  turns it on. Cooperative-matrix devices and the decode GEMVs are unchanged
-  either way.
+  by default, except on integrated Intel Xe1 under Mesa ANV, where the class row
+  `intel-xe-lp-anv-integrated-mmq-lo` turns it on because one code was measured
+  outside the bounds there (see Changed); `INFR_TUNE=gemm.mmq_lo=true` or
+  `--set kernels.vulkan.tune.gemm.mmq_lo=true` turns it on. Cooperative-matrix
+  devices and the decode GEMVs are unchanged either way.
 - **`VulkanBackend::rope_freq_table(theta, rope_dim)`** returns the device
   buffer of the CPU reference's per-pair RoPE frequencies (`rope_freqs`), built
   once per (theta, rope width) and kept for the backend's life: the table the
@@ -257,8 +257,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   float"); tg128 on the RX 7900 XTX is unchanged on Qwen3-30B-A3B and 3.3%
   slower on ERNIE-4.5-21B-A3B, and 18% slower on ERNIE-4.5-21B-A3B on the
   integrated GPU.
-- **The Vulkan tuning parameter `device.i8_dot`** (on by default, off on
-  integrated Intel Xe1 under Mesa ANV by a table row; see Changed). Off, the
+- **The Vulkan tuning parameter `device.i8_dot`** (on by default). Off, the
   device takes none of the packed int8 dot kernels (the dp4a decode GEMVs and
   prefill GEMMs, and every other arm gated on `caps.i8_dot`) and runs what a
   device without the dot runs. It is ANDed with `kernels.vulkan.i8_dot`
@@ -810,49 +809,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   float kernels. The device banner shows `i8dot:y(off)` where the device has the
   dot and a switch keeps the backend from using it. The tolerance harness's
   diagnosis configurations (`DIAGNOSIS_CONFIGS`), which split the int8 kernels,
-  set `device.i8_dot` on over a table row.
-- **On an integrated Intel Xe1 GPU (Xe-LP and Xe-LPG) under Mesa ANV the packed
-  int8 dot kernels are off by default** (table row
-  `intel-xe-lp-anv-integrated-i8-dot`, which sets `device.i8_dot = false`),
-  because they fail gemma-3's tolerance rows there that the float kernels pass.
-  The row matches every integrated part the backend classes as `IntelXe1`
-  (Meteor Lake and Arrow Lake too, which run the same dp4a kernels); it was
-  measured on Xe-LP only. On the Raptor Lake-U iGPU (PCI 0xa721),
-  `infr tune check` on gemma-3-1b Q4_K_M without the row: the `gpu` run's
-  prefill mean KL 5.69e-2 over its 2.7e-2 bound (max KL 0.595 over 0.52, top-k
-  cosine 0.636 under 0.711), `gpu-ub32`'s 3.36e-2; with it every configuration
-  passes, prefill mean KL 2.93e-5. Qwen3-0.6B and LFM3-1.7B Q4_K_M pass with the
-  row as they did without it. The cost is large (`infr bench -r 3`, Vulkan0, two
-  rounds alternated without and with the row, load average under 2): pp512 on
-  Qwen3-1.7B Q4_K_M 148.95/149.33 to 15.62/15.62 t/s and on gemma-3-1b
-  352.80/352.62 to 15.99/15.99; tg128 18.14/17.65 to 10.20/10.20 and 15.20/15.20
-  to 9.12/9.12. Turning `gemm.kq_fma` on as well does not win prefill back
-  (gemma-3-1b pp512 18.85 t/s, one run). Every other device, the discrete Arc
-  A770 under the same driver included, is unchanged. The row goes once the dp4a
-  kernels pass here; `INFR_TUNE=device.i8_dot=true` or
-  `kernels.vulkan.tuning.rows = false` turns them back on meanwhile.
-- **On an integrated Intel Xe1 GPU under Mesa ANV, the multi-row (RM) decode
-  GEMV writes four output rows per workgroup** (table row
-  `intel-xe-lp-anv-integrated-gemv-rm`, `gemv_rm.rows = 4`; the default is 2).
-  Its output is unchanged: each row's sum does not depend on how many rows share
-  a workgroup. With this device's other defaults it reaches only the Q6_K GEMVs
-  outside the subgroup band (`gemv_sg.min_out` to `gemv_sg.max_out`), such as a
-  Q6_K output head. Q4_K takes the `gemv.variant = reg` kernel first, which is
-  unchanged. The row matches Xe-LP and Xe-LPG alike (Tiger Lake to Raptor Lake,
-  and Meteor Lake and Arrow Lake too), and was measured on the Raptor Lake-U
-  iGPU only (PCI 0xa721, Mesa ANV driverVersion 0x6803001, i915). The command
-  was
-  `INFR_DEV=Vulkan0 INFR_TUNE=gemv_rm.rows=4 infr bench --dev Vulkan0 --json <model>`,
-  with `-p 0 -n 128 -r 3` and `-p 512 -n 0 -r 1`. Each candidate ran once
-  between two default runs, at load average 0.01 to 1.68. All three models are
-  Q4_K_M. tg128 on Qwen3-1.7B went from 10.20/10.20 to 10.42 t/s, on
-  Llama-3.2-1B-Instruct from 14.35/14.34 to 14.46, and on gemma-3-1b-it from
-  9.07/9.08 to 9.07. pp512 did not move: Llama-3.2-1B 22.23/22.29 to 22.28,
-  gemma-3-1b 15.83/15.90 to 15.91, Qwen3-1.7B 13.3/13.3 to 13.3.
-  `gemv.variant = sg` also beat the defaults (tg128 Qwen3 10.37, Llama 14.46),
-  but by less, and the two together scored below the row alone (Qwen3 10.32).
-  `device.sg_pref = 32`, the other `gemv.variant` builds, `gemv_sg.rows = 4` or
-  `8` and `submit.prior_gflops = 32` or `64` lost or did not move.
+  set `device.i8_dot` on over any lower layer.
+- **On an integrated Intel Xe1 GPU (Xe-LP and Xe-LPG) under Mesa ANV the
+  non-coopmat prefill GEMMs run on two int8 codes per activation by default**
+  (table row `intel-xe-lp-anv-integrated-mmq-lo`, which sets
+  `gemm.mmq_lo = true`), because one code fails gemma-3's tolerance rows there
+  that the float kernels pass. The row matches every integrated part the backend
+  classes as `IntelXe1` (Meteor Lake and Arrow Lake too, which run the same dp4a
+  kernels); it was measured on the Raptor Lake-U iGPU (PCI 0xa721, Mesa ANV
+  driverVersion 0x6803001) only. There, `infr tune check` on gemma-3-1b Q4_K_M
+  passes every configuration with the row (the `gpu` run's prefill mean KL
+  2.441e-4 and decode 1.688e-3, both bounds 2.7e-2), where one code fails (the
+  `gpu` run's prefill mean KL 5.69e-2); Qwen3-0.6B and LFM3-1.7B Q4_K_M pass. No
+  MoE model was checked: the routed experts' GEMMs keep one code. Turning the
+  int8 dot off also passes, and two codes are much faster than that
+  (`infr bench -r 3`, Vulkan0, two rounds alternated under `agent-lock perf`,
+  load average 0.15 to 7.91, under 2 on all but two runs, all Q4_K_M, the float
+  kernels first): pp512 on Qwen3-1.7B 13.09/13.08 to 81.38/79.46 t/s,
+  Llama-3.2-1B 22.15/21.83 to 116.27/115.33, gemma-3-1b 15.78/15.72 to
+  251.17/249.71; tg128 10.22/10.11 to 16.61/15.79, 14.20/13.98 to 21.74/20.85
+  and 9.02/9.03 to 17.29/17.41. Against one code (the int8 kernels as 0.3.0 ran
+  them here), two codes cost prefill and leave decode as it was (same command,
+  its own two rounds, load average 0.28 to 3.27): pp512 146.31/145.47 to
+  79.25/79.21, 209.12/209.76 to 114.75/114.61 and 343.29/343.21 to
+  247.82/247.13; tg128 15.33/15.93 to 15.21/15.99, 20.01/20.85 to 20.14/20.85
+  and 16.53/16.60 to 16.48/16.53. Every other device, the discrete Arc A770
+  under the same driver included, is unchanged. `INFR_TUNE=gemm.mmq_lo=false` or
+  `kernels.vulkan.tuning.rows = false` turns the row off.
 - **A context whose RoPE angles would pass 2^24 rad is refused at session
   sizing**, on every backend, where it used to be accepted. The largest angle is
   the last position over the smallest rope frequency divisor

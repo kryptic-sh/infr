@@ -284,8 +284,8 @@ pub(crate) static PARAMS: &[Param] = &[
         doc: "the packed int8 dot kernels (the dp4a decode GEMVs and prefill GEMMs, and every \
               other kernel choice that needs the int8 dot); false runs what a device without \
               the int8 dot runs. kernels.vulkan.i8_dot = false turns them off too",
-        rule: "true wherever the device has the int8 dot; a table row turns it off on a class \
-               where those kernels failed the tolerance gate",
+        rule: "true wherever the device has the int8 dot; no built-in row turns it off (a class \
+               whose int8 runs fail the tolerance gate on one code takes gemm.mmq_lo instead)",
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.i8_dot),
         set: |t, _, v| t.i8_dot = v.flag(),

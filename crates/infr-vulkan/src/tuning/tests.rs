@@ -156,6 +156,14 @@ fn builtin_rows_are_well_formed() {
                 "row `{}` cites no `source.{f}`",
                 r.id
             );
+            // A source still waiting on its measurement says so, and does not pass.
+            assert!(
+                !r.source
+                    .iter()
+                    .any(|(k, v)| k == f && v.contains("PENDING")),
+                "row `{}`: `source.{f}` is still PENDING",
+                r.id
+            );
         }
         assert!(!r.params.is_empty(), "row `{}` sets nothing", r.id);
         for (k, v) in &r.params {
@@ -359,16 +367,9 @@ fn defaults_are_the_pre_table_rules() {
         let g = &d.kernels.vulkan.gemv;
         assert_eq!(t.gemv_variant, g.variant, "{id}");
         assert_eq!(t.gemv_rm_enabled, !g.no_rm);
-        // The one row that moves a default here: `intel-xe-lp-anv-integrated-gemv-rm` sets 4 rows
-        // on an integrated Intel Xe1 GPU (Xe-LP and Xe-LPG) under Mesa ANV.
-        let xe_lp_anv = f.vendor() == "intel"
-            && f.arch == "IntelXe1"
-            && f.driver.as_deref() == Some("INTEL_OPEN_SOURCE_MESA")
-            && f.integrated;
-        let rm = if xe_lp_anv { 4 } else { g.rm };
         assert_eq!(
             (t.gemv_rm_rows, t.gemv_rm_min_out, t.gemv_rm_max_out),
-            (rm, g.rm_minout, g.rm_maxout),
+            (g.rm, g.rm_minout, g.rm_maxout),
             "{id}"
         );
         assert_eq!(
@@ -1818,28 +1819,31 @@ fn the_kq_fma_gemm_is_off_unless_set() {
     }
 }
 
-/// `device.i8_dot` is on everywhere but the class its table row names, integrated Xe1 (Xe-LP and
-/// Xe-LPG) under ANV, where the packed int8 dot kernels failed gemma-3's tolerance rows that the
-/// float kernels pass. `rows = false` and `INFR_TUNE` turn it back on there.
+/// `device.i8_dot` is on everywhere, and `gemm.mmq_lo` only on the class its table row names,
+/// integrated Xe1 (Xe-LP and Xe-LPG) under ANV, where one int8 code per activation failed
+/// gemma-3's tolerance rows. Every other fixture keeps one code, the RX 7900 XTX included: it
+/// fails that row on one code only with its cooperative matrices turned off (docs/backlog.md,
+/// B-DP4A-GEMMA3-INT8). `rows = false` and `INFR_TUNE` turn it back off there.
 #[test]
-fn i8_dot_is_off_only_on_the_class_its_row_names() {
+fn mmq_lo_is_on_only_on_the_class_its_row_names() {
     const IGPU: &str = "intel-rplu-igpu-anv";
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
-        assert_eq!(r.tuning.i8_dot, id != IGPU, "{id}");
+        assert!(r.tuning.i8_dot, "{id}");
+        assert_eq!(r.tuning.gemm_mmq_lo, id == IGPU, "{id}");
     }
     assert_eq!(
-        value_of(&resolve_fixture(IGPU, &Config::default()), "device.i8_dot"),
+        value_of(&resolve_fixture(IGPU, &Config::default()), "gemm.mmq_lo"),
         (
-            "false".into(),
-            "row intel-xe-lp-anv-integrated-i8-dot".into()
+            "true".into(),
+            "row intel-xe-lp-anv-integrated-mmq-lo".into()
         )
     );
-    // The discrete Xe1 part under the same driver keeps it: the row names `integrated`.
-    assert!(fixture_tuning("intel-arc-a770-anv").i8_dot);
+    // The discrete Xe1 part under the same driver keeps one code: the row names `integrated`.
+    assert!(!fixture_tuning("intel-arc-a770-anv").gemm_mmq_lo);
     let mut cfg = Config::default();
     cfg.kernels.vulkan.tuning.rows = false;
-    assert!(resolve_fixture(IGPU, &cfg).tuning.i8_dot);
-    let r = resolve_fixture(IGPU, &env_cfg(&[("INFR_TUNE", "device.i8_dot=true")]));
-    assert!(r.tuning.i8_dot);
+    assert!(!resolve_fixture(IGPU, &cfg).tuning.gemm_mmq_lo);
+    let r = resolve_fixture(IGPU, &env_cfg(&[("INFR_TUNE", "gemm.mmq_lo=false")]));
+    assert!(!r.tuning.gemm_mmq_lo);
 }

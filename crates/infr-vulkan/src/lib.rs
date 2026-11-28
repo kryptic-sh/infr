@@ -7261,16 +7261,17 @@ mod tests {
     }
 
     /// `caps.i8_dot` needs both the device's dot (after `kernels.vulkan.i8_dot`'s mask) and
-    /// `device.i8_dot`: either one off turns it off, so the Intel integrated row clears it on the
-    /// device it names while every other fixture keeps the dot it has.
+    /// `device.i8_dot`: either one off turns it off. No built-in row sets `device.i8_dot` now,
+    /// so the parameter is set off here directly, on a fixture whose dot is otherwise on.
     #[test]
     fn device_i8_dot_false_clears_caps_i8_dot() {
-        let igpu = crate::tuning::tests::fixture_tuning("intel-rplu-igpu-anv");
-        let other = crate::tuning::tests::fixture_tuning("intel-arc-a770-anv");
-        assert!(!i8_dot_in_use(true, &igpu));
-        assert!(i8_dot_in_use(true, &other));
-        assert!(!i8_dot_in_use(false, &other));
-        assert!(!i8_dot_in_use(false, &igpu));
+        let on = crate::tuning::tests::fixture_tuning("intel-rplu-igpu-anv");
+        let mut off = on.clone();
+        off.i8_dot = false;
+        assert!(i8_dot_in_use(true, &on));
+        assert!(!i8_dot_in_use(true, &off));
+        assert!(!i8_dot_in_use(false, &on));
+        assert!(!i8_dot_in_use(false, &off));
     }
 
     #[test]

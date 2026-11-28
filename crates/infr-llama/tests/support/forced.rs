@@ -385,8 +385,8 @@ pub fn line(tag: &str, s: &Scored) -> String {
 
 /// Configurations for diagnosis, run by [`measure`] only when `INFR_TOL_ONLY` names them and
 /// scored by no gate. Each splits the int8 kernels, so each sets the packed int8 dot on
-/// ([`int8_on`]) over a table row that turns it off on the device, which would otherwise leave
-/// nothing int8 to split.
+/// ([`int8_on`]), so that a `device.i8_dot` override in the environment or a user's tuning
+/// cannot leave nothing int8 to split.
 pub const DIAGNOSIS_CONFIGS: &[GpuConfig] = &[
     // The shipped configuration without the dp4a K-quant prefill GEMM (`kernels.vulkan.dp4a_kq`):
     // its weights then take the `mmq` GEMM, still on int8 activations.
@@ -502,7 +502,7 @@ fn no_experts_hi(c: &mut EngineConfig) {
     tune_off(c, "quant_q8.experts_hi");
 }
 
-/// The packed int8 dot on (`device.i8_dot`), over a table row that turns it off on the device.
+/// The packed int8 dot on (`device.i8_dot`), over any lower layer that turns it off.
 /// `kernels.vulkan.i8_dot` keeps its own setting: either one off still turns the dot off.
 pub fn int8_on(c: &mut EngineConfig) {
     tune(c, "device.i8_dot", "true");

@@ -1392,11 +1392,12 @@ gate scores it, and `measure_gpu_tolerance` runs it only when `INFR_TOL_ONLY`
 names it. `gpu-no-dp4a-kq` is the shipped configuration without the dp4a K-quant
 prefill GEMM. Every diagnosis configuration splits the int8 kernels, so each
 sets the packed int8 dot on (`device.i8_dot = true` at the command line's level,
-over a table row that turns it off; `forced::int8_on`): on a device whose row
-turns it off they score int8 kernels the shipped run does not take. The three
-`gpu-float-nocoopmat*` configurations (the Float ones with the whole
-cooperative-matrix tier off) were diagnosis too until 2026-11-23; they are gated
-now, for gemma-3, and a default measurement runs them for every model.
+over any lower layer that turns it off; `forced::int8_on`): where the
+environment or a user's tuning turns it off, they score int8 kernels that a run
+with that setting does not take. The three `gpu-float-nocoopmat*` configurations
+(the Float ones with the whole cooperative-matrix tier off) were diagnosis too
+until 2026-11-23; they are gated now, for gemma-3, and a default measurement
+runs them for every model.
 
 **A tuning value left in the environment changes a gate verdict.** `INFR_TUNE`,
 `INFR_TUNE_NO_ROWS` and `INFR_FORCE_WAVE64` reach these tests on purpose, so a
@@ -2985,27 +2986,28 @@ scales, so they do not explain Intel's larger figures.
 
 Built from the simulation above, as the Vulkan tuning parameter `gemm.mmq_lo`
 (off by default; `INFR_TUNE=gemm.mmq_lo=true` or
-`--set kernels.vulkan.tune.gemm.mmq_lo=true` turns it on; no row on this branch
-does, and a table row turns it on for a class that needs it, where one code was
-measured outside the bounds). `quant_q8`'s `-DLO` build rounds a block's scale
-`amax/127` up to a value f16 holds (`dact`; a subnormal one up to its own grid;
-past f16's largest finite value it keeps the plain build's rounding, so 65504
-below 65520 and inf from there), rounds the first code against it, adds a second
-int8 code per element for the remainder on a fixed step of
-`dact / QUANT_Q8_LO_DIV` (never stored, so no f16 subnormal coarsens it), and
-writes as `slo`, in f32, what `sact`'s own f16 rounding and the second code
-leave of the block's sum, in units of that step, so a format whose weights carry
-a min (Q4_K, Q5_K, Q4_1, Q5_1) gets its min term to f32 rounding too. (The first
-build stored `slo` as f16; its integer part reaches several thousand, where f16
-steps by up to 4, so the min term was off by up to about `2·dact/254·|min|` per
-block.) The non-coopmat tier's `NcGemm::Mmq` arm (`nc_prefill_gemm`) then runs a
-`-DACT_LO` build of its GEMM, which stages the second code beside the first and
-dots both against each staged weight tile: the Q4_K, Q5_K, Q6_K, Q4_1, Q5_1,
-Q5_0 and Q8_0 `mmq` tiles, and the dp4a K-quant GEMM (Q4_K, Q5_K, Q6_K) where
-its shared memory (`dp4a_kq_lo_shared_bytes`) fits the device. The other
-formats, all without a block-sum term, run their plain GEMM once per code and
-add the second output scaled by `1/QUANT_Q8_LO_DIV`. Cooperative-matrix devices,
-the CPU, the decode GEMVs and the routed experts' GEMMs are untouched.
+`--set kernels.vulkan.tune.gemm.mmq_lo=true` turns it on; the class row
+`intel-xe-lp-anv-integrated-mmq-lo` turns it on for integrated Intel Xe1 under
+Mesa ANV, where one code was measured outside the bounds). `quant_q8`'s `-DLO`
+build rounds a block's scale `amax/127` up to a value f16 holds (`dact`; a
+subnormal one up to its own grid; past f16's largest finite value it keeps the
+plain build's rounding, so 65504 below 65520 and inf from there), rounds the
+first code against it, adds a second int8 code per element for the remainder on
+a fixed step of `dact / QUANT_Q8_LO_DIV` (never stored, so no f16 subnormal
+coarsens it), and writes as `slo`, in f32, what `sact`'s own f16 rounding and
+the second code leave of the block's sum, in units of that step, so a format
+whose weights carry a min (Q4_K, Q5_K, Q4_1, Q5_1) gets its min term to f32
+rounding too. (The first build stored `slo` as f16; its integer part reaches
+several thousand, where f16 steps by up to 4, so the min term was off by up to
+about `2·dact/254·|min|` per block.) The non-coopmat tier's `NcGemm::Mmq` arm
+(`nc_prefill_gemm`) then runs a `-DACT_LO` build of its GEMM, which stages the
+second code beside the first and dots both against each staged weight tile: the
+Q4_K, Q5_K, Q6_K, Q4_1, Q5_1, Q5_0 and Q8_0 `mmq` tiles, and the dp4a K-quant
+GEMM (Q4_K, Q5_K, Q6_K) where its shared memory (`dp4a_kq_lo_shared_bytes`) fits
+the device. The other formats, all without a block-sum term, run their plain
+GEMM once per code and add the second output scaled by `1/QUANT_Q8_LO_DIV`.
+Cooperative-matrix devices, the CPU, the decode GEMVs and the routed experts'
+GEMMs are untouched.
 
 **Op level** (`two_code_gemms_match_the_exact_dot`, `kq_gemm_tests.rs`): on rows
 of four kinds (gemma-3-like outliers over five decades; all-positive rows with
@@ -3061,9 +3063,7 @@ and two that take the two-pass arm (Q3_K, IQ4_XS). Two codes measure 309, 205,
 247 and 151 times closer to the exact dot than one, on both AMD devices; with
 the parameter ignored in the adapter it fails (Q8_0 at a gain of 1).
 
-The tests need a device with a packed int8 dot: they skip on an Intel Xe1
-integrated GPU at its defaults (`device.i8_dot` off there) unless
-`INFR_TUNE=device.i8_dot=true` is set.
+The tests need a device with a packed int8 dot, and skip where it is off.
 
 **Accuracy end to end**: `measure_gpu_tolerance` (`INFR_TOL_ONLY=gpu`, reference
 cache on), the `gpu` configuration with `INFR_TUNE=gemm.mmq_lo=false` (one code,
@@ -3132,9 +3132,9 @@ with `--set kernels.vulkan.tune.gemm.mmq_lo=true`. Same AMD driver as above:
 
 The cost is the second int8 dot in the prefill GEMMs; decode does not change,
 since its GEMVs keep one code. Against turning the int8 dot off, which is what
-the Intel class row does today, two codes keep most of the prefill speed. That
-is why the parameter is per device: on where one code fails the bounds, off
-where it passes.
+the Intel class row did before it was swapped for this parameter, two codes keep
+most of the prefill speed. That is why the parameter is per device: on where one
+code fails the bounds, off where it passes.
 
 That table is the build with `slo` in f16. Storing it in f32 was measured
 against it on pp512 (same command, two codes on, six rounds alternating the two

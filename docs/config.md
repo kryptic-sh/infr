@@ -403,10 +403,9 @@ faster ([`perf/vulkan-q4k-packed-meta.md`](perf/vulkan-q4k-packed-meta.md)).
 `device.i8_dot` lets the packed int8 dot kernels run: the dp4a decode GEMVs and
 prefill GEMMs, and every other kernel choice that needs the device's int8 dot.
 Off, the device runs what a device without the dot runs. Default: on wherever
-the device has the dot, except on an integrated Intel Xe1 GPU (Xe-LP and Xe-LPG,
-measured on Xe-LP only) under Mesa ANV, where a table row turns it off because
-those kernels fail gemma-3's tolerance rows there that the float kernels pass
-(`CHANGELOG.md`). It narrows only what the backend uses, never what the device
+the device has the dot. (An integrated Intel Xe1 GPU under Mesa ANV had it off
+by a table row until two int8 codes per activation, `gemm.mmq_lo` below,
+replaced that row.) It narrows only what the backend uses, never what the device
 reports: `kernels.vulkan.i8_dot = false` (`INFR_NO_I8DOT`) still turns the dot
 off on every device, and either one off is enough. Unlike that switch, the
 parameter leaves `VK_KHR_shader_integer_dot_product` enabled on the device. The
@@ -418,12 +417,13 @@ tiles and the dp4a K-quant GEMM) on two int8 codes per activation: the quantizer
 also writes a second code for what the first leaves, and the GEMMs dot both, for
 about 16-bit activation precision at the cost of a second int8 dot. A format
 with a `-DACT_LO` build reads both codes in one dispatch; any other format
-without a block-sum term runs its plain GEMM once per code. Default: off on
-every device, since one code is faster; a table row turns it on for a device
-class that needs it, where one code was measured outside gemma-3's Int8 row.
-Cooperative-matrix devices, the decode GEMVs and the routed experts' GEMMs do
-not read it. The accuracy and the prefill cost measured are in
-[`gpu-tolerance.md`](gpu-tolerance.md), "Two int8 codes per activation".
+without a block-sum term runs its plain GEMM once per code. Default: off, since
+one code is faster, except on an integrated Intel Xe1 GPU (Xe-LP and Xe-LPG)
+under Mesa ANV, where a class row turns it on because one code fails gemma-3's
+Int8 row there (`CHANGELOG.md`). Cooperative-matrix devices, the decode GEMVs
+and the routed experts' GEMMs do not read it. The accuracy and the prefill cost
+measured are in [`gpu-tolerance.md`](gpu-tolerance.md), "Two int8 codes per
+activation".
 
 Three parameters are not kernel choices; they decide how a forward is cut into
 submits, so that no submit runs long enough for a driver's watchdog to reset the

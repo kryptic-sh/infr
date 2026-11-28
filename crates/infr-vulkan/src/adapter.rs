@@ -8710,21 +8710,6 @@ mod tests {
         ));
     }
 
-    /// `gemm.mmq_lo`'s default rule: the two-code activations are on only for a device class
-    /// whose row turns them on, one measured to fail gemma-3's Int8 row on one code on the tier
-    /// it runs at its defaults; every other fixture keeps the one-code GEMMs, including the RX
-    /// 7900 XTX, which fails that row on one code only with its cooperative matrices turned off
-    /// (docs/backlog.md, B-DP4A-GEMMA3-INT8). Fails when the rule or a class row changes the
-    /// value for any fixture device.
-    #[test]
-    fn mmq_lo_is_on_only_where_one_code_fails() {
-        let on: &[&str] = &[];
-        for (id, _) in crate::tuning::tests::fixtures() {
-            let t = crate::tuning::tests::fixture_tuning(&id);
-            assert_eq!(t.gemm_mmq_lo, on.contains(&id.as_str()), "{id}");
-        }
-    }
-
     /// The canvas chunk never passes the partial kernel's score array, so a long canvas splits
     /// into more chunks instead (the old `kv_len / 3` reached a 1025-key chunk at kv_len 3073 and
     /// wrote past `sc[]`); below that point it is the old chunk exactly, and the count stays within

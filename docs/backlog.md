@@ -28,14 +28,6 @@ Provenance tags point at the finding that opened the item:
 
 ### B-HANDOFF-2026-11-28 — where the Windows session of 2026-11-28 stopped
 
-- **CI owed:** pushing this handoff cancels the run for `48064890` (the dp4a
-  two-code fix), so the run for the commit that adds this entry is the one that
-  covers it, and it was still going at the wrap-up. The fix's gate passed
-  locally (CPU gates, and the two-code GPU tests on the iGPU, the XTX and the
-  XTX without coopmat); check that run's jobs and fix anything red first.
-- **Intel row swap:** parked on `intel/mmq-lo-row`, waiting on the Intel
-  session's gate (B-DP4A-GEMMA3-INT8). Not to be merged until its PENDING fields
-  hold real evidence.
 - **Old branch to delete:** `origin/fix/dp4a-nc-accuracy` is a pre-rebase copy
   of the work that landed as `48064890`; nothing on it is needed.
 - **`infr-hub` `pull::tests` timing flakes:** four tests (one is "three bodies
@@ -232,10 +224,11 @@ the synthetic f16 model passed in every run.
   tier's, shared with the AMD iGPU (B207), and the Windows session owns the fix
   (plan 19 S2b). Not yet split: the decode GEMV from the dense GEMM
   (`dp4a_kq=false` with `mmv=false`). On this class (integrated Xe1 under ANV:
-  Xe-LP and Xe-LPG, measured on Xe-LP only) they now default off: the table row
-  `intel-xe-lp-anv-integrated-i8-dot` sets the new tuning parameter
-  `device.i8_dot` false, by B-ACCURACY-AUDIT's rule. Remove the row once the
-  dp4a fix passes `infr tune check` here with `device.i8_dot=true`. Not checked:
+  Xe-LP and Xe-LPG, measured on Xe-LP only) they defaulted off by the table row
+  `intel-xe-lp-anv-integrated-i8-dot` (`device.i8_dot` false, by
+  B-ACCURACY-AUDIT's rule). That row is now `intel-xe-lp-anv-integrated-mmq-lo`:
+  the dot is back on and the prefill GEMMs run two int8 codes per activation
+  (`gemm.mmq_lo`), gated here on 2026-11-28 (B-DP4A-GEMMA3-INT8). Not checked:
   whether the AMD iGPU (B207, the same symptom) is owed a row of its own; that
   needs `infr tune check` on it.
 - **`gemv.kq_fma` on this class: measured 2026-11-27, not taken.** With the
@@ -249,8 +242,9 @@ the synthetic f16 model passed in every run.
   2.343e-5), and LFM3's `gpu` decode mean goes from 1.392e-7 to 1.409e-7.
   AGENTS.md takes a speed change only with no accuracy drawback. **The owner
   declined it on 2026-11-27**: the rule holds even where every run stays inside
-  its bounds. Revisit only with figures that move no run further from the
-  reference, or once the `device.i8_dot` row is gone.
+  its bounds. Revisit now: the `device.i8_dot` row is gone (replaced by
+  `intel-xe-lp-anv-integrated-mmq-lo`), which was this entry's condition; the
+  figures above were taken with the dot off and are not the ones to decide on.
 - **The VRAM-limit tests disagree with ANV's budget.**
   `vram_limit_tests::auto_ctx_before_the_load_is_the_ctx_after_it`: Qwen3-0.6B
   under a 1400 MiB limit opened with 1576 tokens and ran with 1125 ("27525120
@@ -270,9 +264,8 @@ the laptop; their gate run on the iGPU is the next result to record here.
 
 ### B-INTEL-IGPU-PERF — optimizing for Intel integrated GPUs (2026-11-27)
 
-**Kind:** performance work raised and not started. **Blocked on:** the
-correctness slices of plan 19 (S2 and S3), since a row or a kernel change is not
-measured on a device that still fails the gate.
+**Kind:** performance work raised and not started. Plan 19's correctness slices
+are done, so nothing blocks it.
 
 Plan 19 S5 covers the tuning rows: existing parameters set to measured values.
 This entry is the work beyond that, the kernels and paths themselves, each a
@@ -285,8 +278,8 @@ rule in AGENTS.md: output unchanged or no further from the CPU reference.
   over two rounds in a quiet window at load average 0.08 to 1.19;
   `llama-bench -p 512 -n 0` and `-p 0 -n 128`, and the same flags to
   `infr bench --dev Vulkan0 --json`. "infr i8" is one more round of infr with
-  `INFR_TUNE=device.i8_dot=true` (load under 1), the setting the table row turns
-  off because gemma-3 fails its tolerance rows with it.
+  `INFR_TUNE=device.i8_dot=true` (load under 1), the setting the table row
+  turned off at the time because gemma-3 fails its tolerance rows with it.
 
   | model, test         | llama.cpp     | infr        | infr i8 |
   | ------------------- | ------------- | ----------- | ------- |
@@ -302,9 +295,15 @@ rule in AGENTS.md: output unchanged or no further from the CPU reference.
   prefill is still 2.2x to 3.5x behind. Without it, prefill is 33x to 49x behind
   and decode 1.5x to 2.2x. So after S2b lands, the prefill GEMM tier on a device
   with dp4a and no cooperative matrix is the next target; llama.cpp's banner
-  reads `int dot: 1 | matrix cores: none` on this device, the same tier. Not
-  checked: how close llama.cpp's output is to the CPU reference here, so this
-  compares speed only.
+  reads `int dot: 1 | matrix cores: none` on this device, the same tier. Since
+  then the two-code row (`intel-xe-lp-anv-integrated-mmq-lo`) is in: across its
+  two windows, pp512 79.21 to 81.38 t/s on Qwen3-1.7B, 114.61 to 116.27 on
+  Llama-3.2-1B and 247.13 to 251.17 on gemma-3-1b, tg128 15.2 to 16.6, 20.1 to
+  21.7 and 16.5 to 17.4 (the row's source and its CHANGELOG entry). Those were
+  not taken in the same window as llama.cpp, so they place infr roughly, not
+  exactly: prefill about 3x to 6.5x behind, decode about level on Qwen3 and
+  Llama and about 1.2x behind on gemma-3. Not checked: how close llama.cpp's
+  output is to the CPU reference here, so this compares speed only.
 
 - **Subgroup widths.** Xe-LP's subgroup range is 8 to 32 and `device.sg_pref`
   resolves to 16 on it. Kernels that pin 32 run SIMD32 on Intel, which can cost
@@ -1396,6 +1395,35 @@ every gated model, against today's figures), and a speed A/B of prefill in a
 quiet window, since the compensated sum costs three more adds per plane. Not
 measured: whether its plain sum costs it anything against the reference today.
 
+### B-ANV-F16-ROUNDTRIP-FOLD — Mesa folds an f16 round trip back to f32 (2026-11-29)
+
+**Kind:** findings left by the fix, not fixed.
+
+Mesa's NIR treats `f2f32(f2f16(x))` as foldable to `x` unless the conversions
+are marked exact, and on ANV it does fold it. GLSL has no way to mark a
+conversion exact (`precise` decorates the arithmetic, not `OpFConvert`). That
+broke the two-code quantizer's block-sum remainder (fixed in `edd85852`:
+`quant_q8.comp`'s `-DLO` build now rounds with `f16_round`, on the bits). Seen
+in an `INTEL_DEBUG=cs` NIR dump on the Raptor Lake-U iGPU; a variant with only
+those two `OpFConvert`s decorated `NoContraction` kept them. Left:
+
+- **`mlround` in `attn_partial.comp`.** It rounds the inline dequant through
+  `f16vec4` so that it matches the f16 prepass bit for bit, and its comment says
+  that round survives. In the NIR dump of the inline Q4_0 `attn_partial` build
+  on ANV there is no `f2f16` after `d*(nib-8)`, so the round is folded there and
+  the inline path can differ from the prepass (inferred, not observed). Not an
+  accuracy defect: the folded value is closer to the exact dequant. No test
+  shows it on that device: `attn_partial_mainline_matches_prepass` uses blocks
+  with `d = 1.0`, where every value is exact in f16; `kv_addr_parity` is the
+  byte-identity check that would. Fixing it means bit-op rounding in the decode
+  attention loop, which needs a perf measurement and a test with non-trivial
+  scales.
+- **A driver that flushes f16 denormals.** `f16_round` keeps an f16 subnormal
+  block sum (under 2^-14) that such a driver's `sact` store or read could flush
+  to 0, so `sact + slo` would then miss it, by at most 6.1e-5 absolute.
+  Theoretical: the devices that run `gemm.mmq_lo` keep f16 denormals, and a
+  flushing device would flush a subnormal `dact` too.
+
 ### B-DP4A-GEMMA3-INT8 — gemma-3's int8 rows on the non-coopmat dp4a tier: what the two-code fix leaves (2026-11-28)
 
 **Kind:** findings, unfinished checks, a tuning candidate.
@@ -1408,19 +1436,21 @@ Vulkan tuning parameter `gemm.mmq_lo` is on. It is off by default: both AMD
 devices pass gemma-3's gate on one code at `infr tune check`'s prompts, so they
 keep the speed. What is left:
 
-- **Intel Xe1 under ANV.** The class row `intel-xe-lp-anv-integrated-i8-dot`
-  turns the int8 dot off there (`device.i8_dot = false`). Swapping that for
-  `gemm.mmq_lo = true` is a separate change, held until the Intel session's gate
-  passes: `infr tune check` with `INFR_TUNE=device.i8_dot=true` and the
-  parameter on, of gemma-3-1b prefill and decode (the decode GEMVs, `mmv`,
-  `mmv_mw`, `mrow`, keep one code) and of an MoE model (the routed experts'
-  `_xp` GEMMs, which `gemm.mmq_lo` does not reach, keep one code too). The
-  change is parked on branch `intel/mmq-lo-row` (on top of `48064890`), handed
-  to the Intel session on 2026-11-28; its row reads PENDING and fails
-  `builtin_rows_are_well_formed` until that gate fills it in. Not run on Intel
-  by this slice. The Intel figures before (prefill mean 6.20e-2, then 3.36e-2
-  with `dp4a_kq` and `mmv` off) were four to six times both AMD devices' on the
-  same kernels; why is not known.
+- **Intel Xe1 under ANV: the class row is swapped; MoE is unchecked there.**
+  `intel-xe-lp-anv-integrated-mmq-lo` sets `gemm.mmq_lo = true` in place of the
+  former `device.i8_dot = false` row, gated on the Raptor Lake-U iGPU on
+  2026-11-28 (the row's source holds the runs). The routed experts' `_xp` GEMMs,
+  which `gemm.mmq_lo` does not reach, run on one int8 code again on that class,
+  and no MoE model was checked there: the smallest MoE the engine supports,
+  ERNIE-4.5-21B-A3B Q4_K_M (about 13 GB), does not fit the gate laptop's 15 GiB
+  of host memory. The owner chose to land the row with that gap open. To close
+  it:
+  `infr tune check --dev <Intel iGPU> unsloth/ERNIE-4.5-21B-A3B-PT-GGUF:Q4_K_M`
+  on an Intel Xe1 machine with enough memory, or on a smaller MoE once one is
+  supported; if it fails, a row can turn `device.i8_dot` off again. The Intel
+  figures before (prefill mean 6.20e-2, then 3.36e-2 with `dp4a_kq` and `mmv`
+  off) were four to six times both AMD devices' on the same kernels; why is not
+  known.
 - **The RX 7900 XTX without coopmat fails gemma-3's Int8 row on one code at
   `measure_gpu_tolerance`'s 33-token prompt** (prefill mean 5.97e-2 over
   2.7e-2), while `infr tune check` passed it in the localization runs (prefill
@@ -1431,9 +1461,8 @@ keep the speed. What is left:
   `two_code_gemms_match_the_exact_dot`,
   `two_code_quantizer_matches_the_plain_one_at_f16_range_edges`,
   `int8_kernels_keep_f16_subnormal_scales` and `two_code_linear.rs`'s
-  `mmq_lo_runs_two_codes_through_the_adapter` need `caps.i8_dot`, so on an Intel
-  Xe1 iGPU at its defaults they skip unless `INFR_TUNE=device.i8_dot=true`. The
-  streamed tests in `streamed_nc_gemm.rs` skip on a coopmat device unless
+  `mmq_lo_runs_two_codes_through_the_adapter` need `caps.i8_dot`. The streamed
+  tests in `streamed_nc_gemm.rs` skip on a coopmat device unless
   `INFR_NO_COOPMAT=1`.
 - **f16 subnormal scales are not the Intel cause.**
   `int8_kernels_keep_f16_subnormal_scales` passes on Intel (RPL-U, Mesa 26.3.1

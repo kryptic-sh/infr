@@ -57,7 +57,7 @@ layout(binding = 2) readonly buffer SA { float16_t sact[]; };  // [m, k/32]
 #ifdef ACT_LO
 #include "quant_lo.glsl"
 layout(binding = 3) readonly buffer QL { uvec4 qlo4[]; };      // [m, k] second codes
-layout(binding = 4) readonly buffer SL { float16_t slo[]; };   // [m, k/32]
+layout(binding = 4) readonly buffer SL { float slo[]; }; // [m, k/32]
 layout(binding = 5) writeonly buffer CB { float c[]; };        // [m, n]
 #else
 layout(binding = 3) writeonly buffer CB { float c[]; };        // [m, n]

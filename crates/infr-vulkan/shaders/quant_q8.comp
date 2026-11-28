@@ -28,18 +28,20 @@
 //
 // -DLO (the non-coopmat tier's two-code activations, the tuning parameter `gemm.mmq_lo`): the
 // block's scale is amax/127 rounded up to a value f16 holds (`dread`, the `dact` consumers read;
-// a subnormal one is rounded up to its own grid), the first code rounds against it, and a
+// a subnormal one is rounded up to its own grid; one past f16's largest finite value is left to
+// f16's own rounding, as the plain build leaves it), the first code rounds against it, and a
 // second int8 code per element carries what it leaves on a fixed step of dread/QUANT_Q8_LO_DIV:
-//   qlo[m,k]   int8 — round(r · QUANT_Q8_LO_DIV / dread), r = v − q·dread, |r| <= dread/2
-//   slo[m,nblk] f16 — (Σ(q·dread + qlo·dread/QUANT_Q8_LO_DIV) − sact) in units of
-//                     dread/QUANT_Q8_LO_DIV: what sact's own f16 rounding and the second code
-//                     leave of the block's sum, an integer-sized value an f16 holds at any
-//                     activation size
+//   qlo[m,k]    int8 — round(r · QUANT_Q8_LO_DIV / dread), r = v − q·dread, |r| <= dread/2
+//   slo[m,nblk] f32  — (Σ(q·dread + qlo·dread/QUANT_Q8_LO_DIV) − sact) / (dread/QUANT_Q8_LO_DIV):
+//                      what sact's own f16 rounding and the second code leave of the block's
+//                      sum, in units of the second step. Its integer part reaches several
+//                      thousand, past where f16 holds every integer, so it is stored as f32.
 // so `dread·(q + qlo/QUANT_Q8_LO_DIV)` is the element to within dread / (2·QUANT_Q8_LO_DIV) at
 // every block size (the second step is never stored, so no f16 subnormal coarsens it), and
-// `sact + slo·dread/QUANT_Q8_LO_DIV` the block's sum to f32 rounding. A consumer reads the second
-// code and `slo` with `dact` as their scale and scales their term by 1/QUANT_Q8_LO_DIV. MIRRORS `QUANT_Q8_LO_DIV`
-// in recorder.rs (`quant_q8_lo_div_matches_shader`). Not built with GATHER or HI.
+// `sact + slo·dread/QUANT_Q8_LO_DIV` is the sum of those reconstructed elements to f32 rounding.
+// A consumer reads the second code and `slo` with `dact` as their scale and scales their term by
+// 1/QUANT_Q8_LO_DIV. MIRRORS `QUANT_Q8_LO_DIV` in recorder.rs (`quant_q8_lo_div_matches_shader`).
+// Not built with GATHER or HI.
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_8bit_storage : require
@@ -77,17 +79,21 @@ layout(binding = SBI) writeonly buffer SBuf { float16_t sact[]; }; // [m, nblk]
 #endif
 #ifdef LO
 layout(binding = SBI + 1) writeonly buffer QLBuf { int8_t qlo[]; };     // [m, k]
-layout(binding = SBI + 2) writeonly buffer SLBuf { float16_t slo[]; };  // [m, nblk]
+layout(binding = SBI + 2) writeonly buffer SLBuf { float slo[]; };      // [m, nblk]
 #endif
 #ifdef HI
 layout(binding = SBI + 1) writeonly buffer HBuf { vec2 hres[]; }; // [m, nblk]
 #endif
 #if defined(HI) || defined(LO)
 
-// The least value f16 holds exactly at or above `x` (finite, non-negative, within f16's range):
-// a multiple of 2^-24 in the subnormal range, else `x` with the 13 mantissa bits f16 lacks
-// rounded up.
+// The least value f16 holds exactly at or above a non-negative `x`: a multiple of 2^-24 in the
+// subnormal range, else `x` with the 13 mantissa bits f16 lacks rounded up. `x` past f16's
+// largest finite value (65504), and NaN, come back unchanged: rounding those bits up would carry
+// into the sign of a NaN and give inf for a value f16 rounds down to 65504.
 float f16_ceil(float x) {
+    if (!(x <= 65504.0)) {
+        return x;
+    }
     if (x < 6.103515625e-05) {
         return ceil(x * 16777216.0) / 16777216.0;
     }
@@ -134,7 +140,8 @@ void main() {
 #ifdef LO
     // The scale rounded up to a value f16 holds, so it is what consumers read and no element
     // exceeds 127 of its steps: every remainder stays within half a step.
-    d = f16_ceil(d);
+    // Past 65504 the plain build's f16 rounding decides: 65504 below 65520, inf from there.
+    d = (d > 65504.0 && d < 65520.0) ? 65504.0 : f16_ceil(d);
     float dread = d;
     inv = (dread > 0.0) ? 1.0 / dread : 0.0;
 #endif
@@ -167,7 +174,7 @@ void main() {
     float sl = subgroupAdd(float(ql));
     if (t == 0u) {
         float fix = (dread > 0.0) ? QUANT_Q8_LO_DIV * (s - float(float16_t(s))) / dread : 0.0;
-        slo[row * nblk + blk] = float16_t(sl + fix);
+        slo[row * nblk + blk] = sl + fix;
     }
 #endif
 }

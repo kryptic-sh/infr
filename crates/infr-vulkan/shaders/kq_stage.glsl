@@ -113,7 +113,7 @@ void prefetch(uint t0, uint o0, uint kb, uint tid) {
         pre_as[i] = live ? vec2(float(dact[at]), float(sact[at])) : vec2(0.0);
 #ifdef ACT_LO
 #ifndef FMT_Q6K
-        pre_as2[i] = live ? float(slo[at]) : 0.0;
+        pre_as2[i] = live ? slo[at] : 0.0;
 #endif
 #endif
     }

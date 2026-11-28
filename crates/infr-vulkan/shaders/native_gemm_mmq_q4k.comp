@@ -92,7 +92,7 @@ layout(binding = 6) writeonly buffer CB { float c[]; };         // [n_pairs, n] 
 #endif
 #elif defined(ACT_LO)
 layout(binding = 4) readonly buffer QL4 { uvec4 qlo4[]; };     // [m, k] second codes
-layout(binding = 5) readonly buffer SL { float16_t slo[]; };   // [m, nblk]
+layout(binding = 5) readonly buffer SL { float slo[]; }; // [m, nblk]
 layout(binding = 6) writeonly buffer CB { float c[]; };         // [m, n]
 #else
 layout(binding = 4) writeonly buffer CB { float c[]; };         // [m, n]
@@ -233,7 +233,8 @@ void main() {
         if (idx < BM * (WPB / 4u)) { \
             uint r = idx / (WPB / 4u); \
             uint h = idx % (WPB / 4u); \
-            ra[u] = qa4[((wgRow + r) * kw + (b) * WPB) / 4u + h];             LOAD_LO(u, ((wgRow + r) * kw + (b) * WPB) / 4u + h) \
+            ra[u] = qa4[((wgRow + r) * kw + (b) * WPB) / 4u + h]; \
+            LOAD_LO(u, ((wgRow + r) * kw + (b) * WPB) / 4u + h) \
         } \
     } \
     [[unroll]] for (uint u = 0u; u < NH; u++) { \
@@ -338,7 +339,7 @@ void main() {
 #ifdef ACT_LO
         // The second code's term on the first's scale, then scaled down to its own step.
         [[unroll]] for (uint i = 0u; i < TM; i++) {
-            float sval2 = float(slo[(wgRow + tr * TM + i) * nblk + blk]);
+            float sval2 = slo[(wgRow + tr * TM + i) * nblk + blk];
             [[unroll]] for (uint j = 0u; j < TN; j++) {
                 float t2 = Bdl[tc * TN + j] * float(qsum2[i][j]) - Bmm[tc * TN + j] * sval2;
                 acc[i][j] += dval[i] * t2 * (1.0 / QUANT_Q8_LO_DIV);

@@ -7057,7 +7057,7 @@ fn nc_prefill_gemm(
                 let lo_bufs = if lo {
                     Some((
                         pooled(pool, be_, "mmq_qlo", mpad * in_f)?,
-                        pooled(pool, be_, "mmq_slo", mpad * nblk * 2)?,
+                        pooled(pool, be_, "mmq_slo", mpad * nblk * 4)?,
                     ))
                 } else {
                     None
@@ -8711,9 +8711,11 @@ mod tests {
     }
 
     /// `gemm.mmq_lo`'s default rule: the two-code activations are on only for a device class
-    /// measured to fail gemma-3's Int8 row on one code; every class measured to pass, and every
-    /// class with no measurement, keeps the one-code GEMMs. Fails when the rule or a class row
-    /// changes the value for any fixture device.
+    /// whose row turns them on, one measured to fail gemma-3's Int8 row on one code on the tier
+    /// it runs at its defaults; every other fixture keeps the one-code GEMMs, including the RX
+    /// 7900 XTX, which fails that row on one code only with its cooperative matrices turned off
+    /// (docs/backlog.md, B-DP4A-GEMMA3-INT8). Fails when the rule or a class row changes the
+    /// value for any fixture device.
     #[test]
     fn mmq_lo_is_on_only_where_one_code_fails() {
         let on: &[&str] = &[];

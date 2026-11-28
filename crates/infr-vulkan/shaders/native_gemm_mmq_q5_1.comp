@@ -76,7 +76,7 @@ layout(binding = 6) writeonly buffer CB { float c[]; };         // [n_pairs, n] 
 #else
 #ifdef ACT_LO
 layout(binding = 4) readonly buffer QL { uint qlo[]; };          // [m, k/4] second codes
-layout(binding = 5) readonly buffer SL { float16_t slo[]; };     // [m, k/32] second sums
+layout(binding = 5) readonly buffer SL { float slo[]; }; // [m, k/32] second sums
 layout(binding = 6) writeonly buffer CB { float c[]; };         // [m, n]
 #else
 layout(binding = 4) writeonly buffer CB { float c[]; };         // [m, n]
@@ -252,7 +252,7 @@ void main() {
         // The second code's term on the first's scale, its sum in the same units, then scaled down
         // to the second code's step.
         [[unroll]] for (uint i = 0u; i < TM; i++) {
-            float sval2 = float(slo[(wgRow + tr * TM + i) * nblk + blk]);
+            float sval2 = slo[(wgRow + tr * TM + i) * nblk + blk];
             [[unroll]] for (uint j = 0u; j < TN; j++) {
                 float t2 = Bdl[tc * TN + j] * float(qsum2[i][j]) + Bmm[tc * TN + j] * sval2;
                 acc[i][j] += dval[i] * t2 * (1.0 / QUANT_Q8_LO_DIV);

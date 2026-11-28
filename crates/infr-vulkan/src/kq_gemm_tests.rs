@@ -281,36 +281,36 @@ mod tests {
         (want, mag)
     }
 
-    /// Output `(r, o)` of the two-code activations from the GPU's codes, scale and sums (`host`
-    /// the first code as [`Fixture::host`] returns it; `qlo` and `slo` the second code and the
-    /// block-sum remainder in units of `dact / QUANT_Q8_LO_DIV`), in f64: per block
-    /// `dA · Σ (q + qlo/D)·(w − min) + (sA + slo·dA/D) · min`, and the absolute term sum.
+    /// Output `(r, o)` of the two-code activations from the GPU's two codes and scale (`host` the
+    /// first code as [`Fixture::host`] returns it, `qlo` the second), in f64: per block
+    /// `dA · Σ (q + qlo/D)·(w − min) + S · min`, where `S = dA · Σ (q + qlo/D)` is the block sum
+    /// of the reconstructed elements, summed here rather than read back from `sact` and `slo`, so
+    /// the precision those are stored at is checked too; and the absolute term sum.
     fn decomposition_two(
         host: &[Vec<u8>; 3],
         qlo: &[u8],
-        slo: &[u8],
         r: usize,
         o: usize,
         w_host: &[f32],
         mins: &[f32],
     ) -> (f64, f64) {
-        let [qa_h, da_h, sa_h] = host;
+        let [qa_h, da_h, _] = host;
         let step = 1.0 / crate::recorder::QUANT_Q8_LO_DIV as f64;
         let nblk = K / 32;
         let (mut want, mut mag) = (0f64, 0f64);
         for b in 0..nblk {
             let da = f16_at(da_h, r * nblk + b);
-            let sa = f16_at(sa_h, r * nblk + b) + f16_at(slo, r * nblk + b) * da * step;
             let min = mins[o * nblk + b] as f64;
-            let mut dot = 0f64;
+            let (mut dot, mut sum) = (0f64, 0f64);
             for i in b * 32..(b + 1) * 32 {
                 let q = qa_h[r * K + i] as i8 as f64 + qlo[r * K + i] as i8 as f64 * step;
                 let t = q * (w_host[o * K + i] as f64 - min);
                 dot += t;
+                sum += q;
                 mag += (t * da).abs();
             }
-            want += da * dot + sa * min;
-            mag += (sa * min).abs();
+            want += da * dot + da * sum * min;
+            mag += (da * sum * min).abs();
         }
         (want, mag)
     }
@@ -406,15 +406,15 @@ mod tests {
         }
     }
 
-    /// The two-code activations (`quant_q8.comp`'s `-DLO`, the tuning parameter `gemm.mmq_lo`) through the
-    /// non-coopmat tier's GEMMs: the first code, scale and sum are the plain quantizer's bits;
-    /// each GEMM pass (the first code, then the second) matches the f64 decomposition from its
-    /// own codes; and the two passes added are held to the exact f64 dot of the f32 activations,
-    /// at least `LO_GAIN` times closer than the one-code GEMM over the whole output, for the
-    /// dense `mmq` tile of each format gemma-3 and Qwen3 Q4_K_M files carry and the dp4a K-quant
-    /// GEMM. The `-DACT_LO` builds that read both codes in one dispatch (`matmul_mmq_lo_at`,
-    /// `matmul_dp4a_kq_lo`) are held to the sum of the two decompositions and the same gain. Red when the second code is taken against the f32 scale instead of the f16 one the
-    /// GEMMs read, and when the second pass is skipped.
+    /// The two-code activations (`quant_q8.comp`'s `-DLO`, the tuning parameter `gemm.mmq_lo`)
+    /// through the non-coopmat tier's GEMMs: the first code's scale is the plain quantizer's
+    /// rounded up to a value f16 holds; each plain GEMM pass (the first code, then the second)
+    /// matches the f64 decomposition from its own codes, and each `-DACT_LO` build that reads both
+    /// codes in one dispatch (`matmul_mmq_lo_at`, `matmul_dp4a_kq_lo`) the decomposition of both,
+    /// its min term taken on the block sum of the reconstructed elements; and every way the tier
+    /// runs a format is held to the exact f64 dot of the f32 activations at least `LO_GAIN` times
+    /// closer than the one-code GEMM over the whole output, for the dense `mmq` tile of each
+    /// format gemma-3 and Qwen3 Q4_K_M files carry and the dp4a K-quant GEMM.
     #[test]
     #[ignore = "requires a Vulkan GPU with int8 dot"]
     fn two_code_gemms_match_the_exact_dot() {
@@ -434,6 +434,10 @@ mod tests {
         let be = &fx.be;
         let nblk = K / 32;
         let lo = Quantized::new(be, M.div_ceil(64) * 64, K);
+        // `slo`, f32 per block.
+        let slo = be
+            .alloc(M.div_ceil(64) * 64 * nblk * 4, BufferUsage::Activations)
+            .unwrap();
         let rec = be.recorder().unwrap();
         rec.quant_q8_lo(
             fx.xbuf.as_ref(),
@@ -441,16 +445,17 @@ mod tests {
             fx.dact.as_ref(),
             fx.sact.as_ref(),
             lo.qa.as_ref(),
-            lo.sact.as_ref(),
+            slo.as_ref(),
             M,
             K,
         );
         rec.finish().unwrap();
         let host = fx.host();
-        let [qlo, _, slo, _] = lo.host(be);
+        let [qlo, _, _, _] = lo.host(be);
         // The second pass reads the second code with the first code's scale; its term counts
-        // 1/QUANT_Q8_LO_DIV of what the decomposition gives.
-        let lo_host = [qlo, host[1].clone(), slo];
+        // 1/QUANT_Q8_LO_DIV of what the decomposition gives. Only the formats without a block-sum
+        // term run it, so its sums are zero.
+        let lo_host = [qlo, host[1].clone(), vec![0u8; M * nblk * 2]];
         let lo_step = 1.0 / crate::recorder::QUANT_Q8_LO_DIV as f64;
         // The first code's scale is the plain quantizer's rounded up to a value f16 holds (the
         // plain build rounds it to the nearest), at most one unit of the last place above it.
@@ -520,7 +525,7 @@ mod tests {
                     let out = be.alloc(mt * N * 4, BufferUsage::Activations).unwrap();
                     let rec = be.recorder().unwrap();
                     let codes = [fx.qa.as_ref(), fx.dact.as_ref(), fx.sact.as_ref()];
-                    let second = [lo.qa.as_ref(), lo.sact.as_ref()];
+                    let second = [lo.qa.as_ref(), slo.as_ref()];
                     if kind == "dp4a fused" {
                         rec.matmul_dp4a_kq_lo(
                             dt,
@@ -554,7 +559,7 @@ mod tests {
                 } else {
                     (
                         run(fx.qa.as_ref(), fx.dact.as_ref(), fx.sact.as_ref()),
-                        run(lo.qa.as_ref(), fx.dact.as_ref(), lo.sact.as_ref()),
+                        run(lo.qa.as_ref(), fx.dact.as_ref(), slo.as_ref()),
                     )
                 };
                 let (mut err_one, mut err_two, mut worst_dec) = (0f64, 0f64, 0f64);
@@ -564,15 +569,8 @@ mod tests {
                         let (w1, m1) = decomposition(&host, r, o, &w_host, &mins);
                         let (w2, m2) = decomposition(&lo_host, r, o, &w_host, &mins);
                         let checks = if fused {
-                            let (w, m) = decomposition_two(
-                                &host,
-                                &lo_host[0],
-                                &lo_host[2],
-                                r,
-                                o,
-                                &w_host,
-                                &mins,
-                            );
+                            let (w, m) =
+                                decomposition_two(&host, &lo_host[0], r, o, &w_host, &mins);
                             vec![("both codes", first[i], w, m)]
                         } else {
                             vec![("first", first[i], w1, m1), ("second", second[i], w2, m2)]
@@ -613,6 +611,182 @@ mod tests {
                 "
 "
             )
+        );
+    }
+
+    /// The two-code quantizer at the edges of f16's range, where rounding the scale up cannot
+    /// hold: a block whose `amax / 127` lies between f16's largest finite value and the point f16
+    /// rounds to inf gets the plain build's scale (65504, not inf), and a block holding an inf or
+    /// a NaN gets a non-finite scale exactly where the plain build does (a NaN scale's bits once
+    /// carried into its sign and read back as -0.0, so the block dropped out instead of poisoning
+    /// its row). Through the Q8_0 GEMM each output is then finite exactly where the one-code
+    /// output is, and the largest finite block's row comes at least 10 times closer to the exact
+    /// dot than one code, which holds only when its first code is taken against the scale the
+    /// GEMM reads.
+    #[test]
+    #[ignore = "requires a Vulkan GPU with int8 dot"]
+    fn two_code_quantizer_matches_the_plain_one_at_f16_range_edges() {
+        let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+            return;
+        };
+        if !be.caps().i8_dot {
+            eprintln!(
+                "two_code_quantizer_matches_the_plain_one_at_f16_range_edges: no int8 dot here — skipped"
+            );
+            return;
+        }
+        let nblk = K / 32;
+        // Row 0 block 0: amax / 127 = 65510, past 65504 and short of 65520. Row 1 block 1 holds an
+        // inf, row 2 block 2 one NaN, and row 3 block 3 is all NaN with every payload bit set, so
+        // its largest magnitude is NaN on any device; the rest are ordinary values.
+        let mut x: Vec<f32> = (0..M * K).map(|i| (i as f32 * 0.37).sin()).collect();
+        x[0] = 127.0 * 65510.0;
+        x[1..32].fill(0.0);
+        x[K + 32 + 5] = f32::INFINITY;
+        x[2 * K + 64 + 9] = f32::NAN;
+        x[3 * K + 96..3 * K + 128].fill(f32::from_bits(0x7FFF_FFFF));
+        let fx = Fixture::with_x(be, &x);
+        let be = &fx.be;
+        let rows = M.div_ceil(64) * 64;
+        let lo = Quantized::new(be, rows, K);
+        let qlo = be.alloc(rows * K, BufferUsage::Activations).unwrap();
+        let slo = be.alloc(rows * nblk * 4, BufferUsage::Activations).unwrap();
+        let rec = be.recorder().unwrap();
+        rec.quant_q8(
+            fx.xbuf.as_ref(),
+            fx.qa.as_ref(),
+            fx.dact.as_ref(),
+            fx.sact.as_ref(),
+            M,
+            K,
+        );
+        rec.quant_q8_lo(
+            fx.xbuf.as_ref(),
+            lo.qa.as_ref(),
+            lo.dact.as_ref(),
+            lo.sact.as_ref(),
+            qlo.as_ref(),
+            slo.as_ref(),
+            M,
+            K,
+        );
+        rec.finish().unwrap();
+        let [_, pda, _] = fx.host();
+        let [_, lda, _, _] = lo.host(be);
+        let class = |v: f64| {
+            if v.is_nan() {
+                "nan"
+            } else if v.is_infinite() {
+                "inf"
+            } else {
+                "finite"
+            }
+        };
+        assert_eq!(f16_at(&pda, 0), 65504.0, "the plain scale of block (0, 0)");
+        assert_eq!(
+            f16_at(&lda, 0),
+            65504.0,
+            "the two-code scale of block (0, 0)"
+        );
+        // An inf makes the block's largest magnitude inf, and an all-NaN block makes it NaN, on
+        // every device; whether one NaN among finite values reaches it depends on the device's
+        // subgroup max, so that block is held to the plain build alone.
+        assert!(
+            f16_at(&pda, 3 * nblk + 3).is_nan(),
+            "block (3, 3): plain scale not NaN"
+        );
+        assert!(
+            f16_at(&pda, nblk + 1).is_infinite(),
+            "block (1, 1): plain scale not inf"
+        );
+        for (r, b) in [(1, 1), (2, 2), (3, 3)] {
+            let (p, l) = (f16_at(&pda, r * nblk + b), f16_at(&lda, r * nblk + b));
+            eprintln!("block ({r}, {b}): plain scale {p}, two-code scale {l}");
+            assert_eq!(
+                class(l),
+                class(p),
+                "block ({r}, {b}): two-code scale {l}, plain {p}"
+            );
+        }
+        let (wbuf, w_host, _) = fx.weights(DType::Q8_0);
+        let w_addr = wbuf.device_addr().expect("weights carry a device address");
+        let read = |out: &dyn Buffer| {
+            let mut v = vec![0f32; rows * N];
+            be.download(out, bytemuck::cast_slice_mut(&mut v)).unwrap();
+            v
+        };
+        let one = be.alloc(rows * N * 4, BufferUsage::Activations).unwrap();
+        let two = be.alloc(rows * N * 4, BufferUsage::Activations).unwrap();
+        let rec = be.recorder().unwrap();
+        rec.matmul_mmq_at(
+            DType::Q8_0,
+            fx.qa.as_ref(),
+            fx.dact.as_ref(),
+            fx.sact.as_ref(),
+            w_addr,
+            W_BASE,
+            one.as_ref(),
+            M,
+            K,
+            N,
+        );
+        rec.matmul_mmq_lo_at(
+            DType::Q8_0,
+            [
+                lo.qa.as_ref(),
+                lo.dact.as_ref(),
+                lo.sact.as_ref(),
+                qlo.as_ref(),
+                slo.as_ref(),
+            ],
+            w_addr,
+            W_BASE,
+            two.as_ref(),
+            M,
+            K,
+            N,
+        );
+        rec.finish().unwrap();
+        let (one, two) = (read(one.as_ref()), read(two.as_ref()));
+        for r in 0..4 {
+            for o in 0..N {
+                let (a, b) = (one[r * N + o] as f64, two[r * N + o] as f64);
+                assert_eq!(
+                    a.is_finite(),
+                    b.is_finite(),
+                    "row {r} col {o}: one code {a}, two codes {b}"
+                );
+            }
+        }
+        assert!(
+            one[..N].iter().chain(&two[..N]).all(|v| v.is_finite()),
+            "row 0, the largest finite block, must stay finite"
+        );
+        assert!(
+            two[N..2 * N].iter().all(|v| !v.is_finite()),
+            "row 1, an inf block, must not read finite"
+        );
+        // Row 0's large block is one element over zeros: its scale's last step decides the dot.
+        // Two codes carry what the first leaves only when the first is taken against the scale
+        // the GEMM reads (65504); against amax / 127 itself they come no closer than one code.
+        let worst = |got: &[f32]| {
+            (0..N)
+                .map(|o| {
+                    let (mut exact, mut mag) = (0f64, 0f64);
+                    for k in 0..K {
+                        let t = x[k] as f64 * w_host[o * K + k] as f64;
+                        exact += t;
+                        mag += t.abs();
+                    }
+                    (got[o] as f64 - exact).abs() / mag
+                })
+                .fold(0f64, f64::max)
+        };
+        let (e1, e2) = (worst(&one[..N]), worst(&two[..N]));
+        eprintln!("row 0: worst error / term sum, one code {e1:e}, two codes {e2:e}");
+        assert!(
+            e2 * 10.0 <= e1,
+            "row 0: two codes {e2:e} not 10x closer to the exact dot than one ({e1:e})"
         );
     }
 

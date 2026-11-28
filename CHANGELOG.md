@@ -149,11 +149,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   parameter on, the quantizer also writes a second code for what the first
   leaves, and the GEMMs dot both against each staged weight tile: about 16-bit
   activation precision, at a prefill cost measured in `docs/gpu-tolerance.md`
-  ("Two int8 codes per activation"). Off by default; a device class row turns it
-  on where one code was measured outside the bounds;
-  `INFR_TUNE=gemm.mmq_lo=true` or `--set kernels.vulkan.tune.gemm.mmq_lo=true`
-  turns it on. Cooperative-matrix devices and the decode GEMVs are unchanged
-  either way.
+  ("Two int8 codes per activation"). Off by default on every device; a table row
+  turns it on for a device class that needs it, where one code was measured
+  outside the bounds; `INFR_TUNE=gemm.mmq_lo=true` or
+  `--set kernels.vulkan.tune.gemm.mmq_lo=true` turns it on. Cooperative-matrix
+  devices and the decode GEMVs are unchanged either way.
 - **`VulkanBackend::rope_freq_table(theta, rope_dim)`** returns the device
   buffer of the CPU reference's per-pair RoPE frequencies (`rope_freqs`), built
   once per (theta, rope width) and kept for the backend's life: the table the

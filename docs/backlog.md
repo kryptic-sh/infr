@@ -1386,10 +1386,13 @@ keep the speed. What is left:
 - **Intel Xe1 under ANV.** The class row `intel-xe-lp-anv-integrated-i8-dot`
   turns the int8 dot off there (`device.i8_dot = false`). Swapping that for
   `gemm.mmq_lo = true` is a separate change, held until the Intel session's gate
-  passes: `infr tune check` of gemma-3-1b with `INFR_TUNE=device.i8_dot=true`
-  and the parameter on. Not run on Intel by this slice. The Intel figures before
-  (prefill mean 6.20e-2, then 3.36e-2 with `dp4a_kq` and `mmv` off) were four to
-  six times both AMD devices' on the same kernels; why is not known.
+  passes: `infr tune check` with `INFR_TUNE=device.i8_dot=true` and the
+  parameter on, of gemma-3-1b prefill and decode (the decode GEMVs, `mmv`,
+  `mmv_mw`, `mrow`, keep one code) and of an MoE model (the routed experts'
+  `_xp` GEMMs, which `gemm.mmq_lo` does not reach, keep one code too). Not run
+  on Intel by this slice. The Intel figures before (prefill mean 6.20e-2, then
+  3.36e-2 with `dp4a_kq` and `mmv` off) were four to six times both AMD devices'
+  on the same kernels; why is not known.
 - **The RX 7900 XTX without coopmat fails gemma-3's Int8 row on one code at
   `measure_gpu_tolerance`'s 33-token prompt** (prefill mean 5.97e-2 over
   2.7e-2), while `infr tune check` passed it in the localization runs (prefill
@@ -1397,8 +1400,10 @@ keep the speed. What is left:
   (the owner's call); a device class that runs this tier for real and sits that
   close to the bound would want the parameter.
 - **The two-code tests skip where the int8 dot is off**:
-  `two_code_gemms_match_the_exact_dot` and
-  `int8_kernels_keep_f16_subnormal_scales` need `caps.i8_dot`, so on an Intel
+  `two_code_gemms_match_the_exact_dot`,
+  `two_code_quantizer_matches_the_plain_one_at_f16_range_edges`,
+  `int8_kernels_keep_f16_subnormal_scales` and `two_code_linear.rs`'s
+  `mmq_lo_runs_two_codes_through_the_adapter` need `caps.i8_dot`, so on an Intel
   Xe1 iGPU at its defaults they skip unless `INFR_TUNE=device.i8_dot=true`. The
   streamed tests in `streamed_nc_gemm.rs` skip on a coopmat device unless
   `INFR_NO_COOPMAT=1`.
@@ -1417,13 +1422,13 @@ keep the speed. What is left:
 - **The routed experts' batched GEMMs keep one code** (the `_xp` tiles), as do
   the int8 coopmat K-quant GEMM and the coopmat tier's own Q4_K `mmq` arm.
 - **Tuning candidate: `TILE_BKS=1` in the dp4a K-quant GEMM's two-code build**
-  (`native_gemm_dp4a_{q4k,q5k,q6k}_lo`, one k block staged per step): measured
-  on the first two-code build, Qwen3-1.7B pp512 41% faster on the 7900 XTX
-  without coopmat (3750 to 5280 t/s) and 5% slower on the integrated GPU (132 to
-  126). It wants a per-device tuning parameter; not re-measured on the fixed
-  build. Two codes on the 32-element formats only was measured and dropped (ten
-  times the distance); no way of skipping the second code per block was found
-  that keeps a guarantee.
+  (`native_gemm_dp4a_{q4k,q5k,q6k}_lo`, one k block staged per step): a scratch
+  build of the first two-code build ran Qwen3-1.7B pp512 faster with it on the
+  7900 XTX without coopmat and slower on the integrated GPU, in single runs
+  whose output was not recorded, so no figure is quoted. It wants a per-device
+  tuning parameter and a proper A/B on the fixed build. Two codes on the
+  32-element formats only was measured and dropped (ten times the distance); no
+  way of skipping the second code per block was found that keeps a guarantee.
 - **Not understood:** a scratch build that raised f16-subnormal block scales to
   the least normal value moved prompt 1's prefill rows, where a NaN-scale build
   shows no block with a subnormal scale, while a synthetic comparison found its
@@ -1448,8 +1453,9 @@ keep the speed. What is left:
   `two_code_quantizer_matches_the_plain_one_at_f16_range_edges`.
 - **Not run:** Intel ANV with the fix, RADV, GCN. B-GEMMA3-FLOAT-GREEDY-WIN-IGPU
   (the iGPU's `gpu-float` greedy run, which `infr tune check` still reports
-  outside tolerance at `3cadb520` with two codes, fused or two-pass; one code
-  was not run there) is a different symptom and was not looked at.
+  outside tolerance on a build based on `main` at `3cadb520` with two codes,
+  fused or two-pass; one code was not run there) is a different symptom and was
+  not looked at.
 
 ### B-GEMMA3-FLOAT-GREEDY-WIN-IGPU — gemma-3's float greedy check fails on the integrated GPU under the AMD Windows driver (2026-11-27)
 

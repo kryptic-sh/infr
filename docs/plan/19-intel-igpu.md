@@ -53,6 +53,16 @@ agreed between the two sessions:
 - **An Intel-only cause stays here**, for example a 16-wide subgroup in the
   quantizer.
 
+The Windows session's fix: the cause is the int8 rounding of the activations
+itself, which gemma-3 amplifies, not one kernel (`docs/gpu-tolerance.md`,
+"gemma-3 on the non-coopmat dp4a tier"). The non-coopmat tier's prefill GEMMs
+can now run on two int8 codes per activation, the tuning parameter
+`gemm.mmq_lo`, off by default on every device. On this class the `device.i8_dot`
+row stays in place; swapping it for `gemm.mmq_lo = true` is a separate change,
+held until this plan's gate passes with it: `infr tune check` on gemma-3-1b
+prefill and decode (the decode GEMVs keep one code) and on an MoE model (the
+routed experts' GEMMs keep one code too), B-DP4A-GEMMA3-INT8.
+
 ## S2c. Win RoPE's speed back — done (`100302da`)
 
 The rotary shaders read the CPU's own `rope_freqs` table from a buffer

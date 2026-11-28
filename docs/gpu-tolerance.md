@@ -2985,27 +2985,27 @@ scales, so they do not explain Intel's larger figures.
 
 Built from the simulation above, as the Vulkan tuning parameter `gemm.mmq_lo`
 (off by default; `INFR_TUNE=gemm.mmq_lo=true` or
-`--set kernels.vulkan.tune.gemm.mmq_lo=true` turns it on, and a class row turns
-it on for a device class measured to fail on one code). `quant_q8`'s `-DLO`
-build rounds a block's scale `amax/127` up to a value f16 holds (`dact`; a
-subnormal one up to its own grid; past f16's largest finite value it keeps the
-plain build's rounding, so 65504 below 65520 and inf from there), rounds the
-first code against it, adds a second int8 code per element for the remainder on
-a fixed step of `dact / QUANT_Q8_LO_DIV` (never stored, so no f16 subnormal
-coarsens it), and writes as `slo`, in f32, what `sact`'s own f16 rounding and
-the second code leave of the block's sum, in units of that step, so a format
-whose weights carry a min (Q4_K, Q5_K, Q4_1, Q5_1) gets its min term to f32
-rounding too. (The first build stored `slo` as f16; its integer part reaches
-several thousand, where f16 steps by up to 4, so the min term was off by up to
-about `2·dact/254·|min|` per block.) The non-coopmat tier's `NcGemm::Mmq` arm
-(`nc_prefill_gemm`) then runs a `-DACT_LO` build of its GEMM, which stages the
-second code beside the first and dots both against each staged weight tile: the
-Q4_K, Q5_K, Q6_K, Q4_1, Q5_1, Q5_0 and Q8_0 `mmq` tiles, and the dp4a K-quant
-GEMM (Q4_K, Q5_K, Q6_K) where its shared memory (`dp4a_kq_lo_shared_bytes`) fits
-the device. The other formats, all without a block-sum term, run their plain
-GEMM once per code and add the second output scaled by `1/QUANT_Q8_LO_DIV`.
-Cooperative-matrix devices, the CPU, the decode GEMVs and the routed experts'
-GEMMs are untouched.
+`--set kernels.vulkan.tune.gemm.mmq_lo=true` turns it on; no row on this branch
+does, and a table row turns it on for a class that needs it, where one code was
+measured outside the bounds). `quant_q8`'s `-DLO` build rounds a block's scale
+`amax/127` up to a value f16 holds (`dact`; a subnormal one up to its own grid;
+past f16's largest finite value it keeps the plain build's rounding, so 65504
+below 65520 and inf from there), rounds the first code against it, adds a second
+int8 code per element for the remainder on a fixed step of
+`dact / QUANT_Q8_LO_DIV` (never stored, so no f16 subnormal coarsens it), and
+writes as `slo`, in f32, what `sact`'s own f16 rounding and the second code
+leave of the block's sum, in units of that step, so a format whose weights carry
+a min (Q4_K, Q5_K, Q4_1, Q5_1) gets its min term to f32 rounding too. (The first
+build stored `slo` as f16; its integer part reaches several thousand, where f16
+steps by up to 4, so the min term was off by up to about `2·dact/254·|min|` per
+block.) The non-coopmat tier's `NcGemm::Mmq` arm (`nc_prefill_gemm`) then runs a
+`-DACT_LO` build of its GEMM, which stages the second code beside the first and
+dots both against each staged weight tile: the Q4_K, Q5_K, Q6_K, Q4_1, Q5_1,
+Q5_0 and Q8_0 `mmq` tiles, and the dp4a K-quant GEMM (Q4_K, Q5_K, Q6_K) where
+its shared memory (`dp4a_kq_lo_shared_bytes`) fits the device. The other
+formats, all without a block-sum term, run their plain GEMM once per code and
+add the second output scaled by `1/QUANT_Q8_LO_DIV`. Cooperative-matrix devices,
+the CPU, the decode GEMVs and the routed experts' GEMMs are untouched.
 
 **Op level** (`two_code_gemms_match_the_exact_dot`, `kq_gemm_tests.rs`): on rows
 of four kinds (gemma-3-like outliers over five decades; all-positive rows with
@@ -3020,13 +3020,17 @@ Measured gain, the same on both AMD devices to a unit: Q4_K 161, Q5_K 145, Q6_K
 285, Q5_0 219, Q8_0 235, Q4_0 196, Q4_1 346, Q5_1 263 (the same for each path of
 a format). Red runs, each a scratch build of the shader: `slo` stored as f16
 fails the Q4_K fused tile's decomposition (1.05e-6 of the term sum over 1e-6).
-On the first build (f16 `slo`, the decomposition read from the stored sums): the
-block-sum remainder left out of `slo` gave a gain of 28 on Q4_K and failed the
-six min-carrying paths; the scale rounded to the nearest instead of up (the
-second code then saturates where a subnormal scale rounds down) failed all
-fifteen paths (Q4_K gain 23, Q6_K 38); a second code left zero failed all
-fifteen (gain 1); the fused Q4_K tile without the second code's min term missed
-its decomposition (7.4195 against 7.4112).
+The test also holds the stored sums directly, block by block:
+`sact + slo·dact/254` against the f64 sum of the reconstructed codes within 1e-7
+of the block's absolute sum (`dact·q` sums exactly in f32, so only `slo`'s own
+f32 rounding is left). The f32 build measures 5.9e-10 at worst; `slo` stored as
+f16 misses at the first block it reaches, 1.2e-6. On the first build (f16 `slo`,
+the decomposition read from the stored sums): the block-sum remainder left out
+of `slo` gave a gain of 28 on Q4_K and failed the six min-carrying paths; the
+scale rounded to the nearest instead of up (the second code then saturates where
+a subnormal scale rounds down) failed all fifteen paths (Q4_K gain 23, Q6_K 38);
+a second code left zero failed all fifteen (gain 1); the fused Q4_K tile without
+the second code's min term missed its decomposition (7.4195 against 7.4112).
 
 `two_code_quantizer_matches_the_plain_one_at_f16_range_edges` holds the `-DLO`
 quantizer to the plain one where rounding the scale up cannot hold: a block with
@@ -3038,7 +3042,17 @@ much closer to the exact dot than one code (1.7e-6 against 3.7e-4 of the term
 sum). Red runs: the old `f16_ceil` gives that block inf where the plain build
 gives 65504, and reads the all-NaN block's scale as -0.0; keeping `f16_ceil`'s
 guard but not the 65504 clamp leaves the row at 9.2e-5, four times closer than
-one code where the test asks ten.
+one code where the test asks ten. A block of 32 elements of 3000, whose sum
+(about 96000) is past f16's range, stores `sact` as inf both ways; through the
+Q4_1 GEMM (which adds the sum times the weight min) every output then reads what
+one code reads. Without leaving `slo`'s remainder out for such a block it reads
+NaN where one code reads -inf.
+
+`quant_q8_hi_split_block_at_f16s_largest_scale` holds the outlier quantizer
+(`-DHI`) to its rule at the same edge: a split block whose rest has `amax/127` =
+65510 stores 65504 and takes the outlier's remainder against it, so the code
+times the scale plus the remainder is the outlier again. With `f16_ceil` alone
+it stored 65504 but took the remainder against 65510, 4.6e-6 of the outlier off.
 
 `two_code_linear.rs` drives the parameter through the adapter
 (`nc_prefill_gemm`): a prefill `Op::Linear` on the non-coopmat tier, the
@@ -3053,11 +3067,10 @@ integrated GPU at its defaults (`device.i8_dot` off there) unless
 
 **Accuracy end to end**: `measure_gpu_tolerance` (`INFR_TOL_ONLY=gpu`, reference
 cache on), the `gpu` configuration with `INFR_TUNE=gemm.mmq_lo=false` (one code,
-the first build's tree on `main` at `3cadb520`; this round does not change the
-one-code path) and `=true` (two codes, this change's tip on `main` at
-`53d15f19`, `slo` in f32), mean KL (worst) against the CPU reference per prompt.
-Integrated GPU (AMD Windows driver 2.0.353) and RX 7900 XTX with
-`INFR_NO_COOPMAT=1`:
+the first build, based on `main` at `3cadb520`; this round does not change the
+one-code path) and `=true` (two codes, the `slo`-in-f32 build, based on `main`
+at `53d15f19`), mean KL (worst) against the CPU reference per prompt. Integrated
+GPU (AMD Windows driver 2.0.353) and RX 7900 XTX with `INFR_NO_COOPMAT=1`:
 
 | Model, prompt          | Device               | prefill, one code | prefill, two codes | decode, one code  | decode, two codes |
 | ---------------------- | -------------------- | ----------------- | ------------------ | ----------------- | ----------------- |
@@ -3102,9 +3115,9 @@ the fused accumulation is no worse than summing apart; nothing to fix.
 each arm rotating two copies of its binary, then two rounds of `main` with
 `--set kernels.vulkan.i8_dot=false`; medians of the rounds' averages, t/s; total
 CPU load 4 to 10% throughout). `main` is `0006fdb3` (one code; its one change
-past this branch's base is an Intel class row, which neither device matches);
-the two-code arm is this change at `3cadb520` with
-`--set kernels.vulkan.tune.gemm.mmq_lo=true`. Same AMD driver as above:
+past the branch's base then is an Intel class row, which neither device
+matches); the two-code arm is the first build, based on `main` at `3cadb520`,
+with `--set kernels.vulkan.tune.gemm.mmq_lo=true`. Same AMD driver as above:
 
 | Device               | Model             | Test  | one code | two codes        | int8 off        |
 | -------------------- | ----------------- | ----- | -------- | ---------------- | --------------- |
@@ -3125,13 +3138,14 @@ where it passes.
 
 That table is the build with `slo` in f16. Storing it in f32 was measured
 against it on pp512 (same command, two codes on, six rounds alternating the two
-builds, two copies of each rotated; the f16 build at `3cadb520`, the f32 one at
-`53d15f19`, whose other changes past that base reach Intel only). Medians, t/s:
-Qwen3-1.7B 137.29 to 134.19 (−2.3%) and gemma-3-1b 179.07 to 178.44 (−0.3%) on
-the integrated GPU; 5334.25 to 5303.63 (−0.6%) and 8041.02 to 8073.75 (+0.4%) on
-the 7900 XTX without coopmat. The integrated GPU's runs were not in a quiet
-window (total CPU load 6 to 42% between rounds, against 5 to 11% for the 7900
-XTX's), so its Qwen3-1.7B figure is owed a re-run before it is read as a cost.
+builds, two copies of each rotated; the f16 build based on `main` at `3cadb520`,
+the f32 one based on `53d15f19`, whose other changes past that base reach Intel
+only). Medians, t/s: Qwen3-1.7B 137.29 to 134.19 (−2.3%) and gemma-3-1b 179.07
+to 178.44 (−0.3%) on the integrated GPU; 5334.25 to 5303.63 (−0.6%) and 8041.02
+to 8073.75 (+0.4%) on the 7900 XTX without coopmat. The integrated GPU's runs
+were not in a quiet window (total CPU load 6 to 42% between rounds, against 5 to
+11% for the 7900 XTX's), so its Qwen3-1.7B figure is owed a re-run before it is
+read as a cost.
 
 ## Not measured
 

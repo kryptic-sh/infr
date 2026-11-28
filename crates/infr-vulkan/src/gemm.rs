@@ -4249,6 +4249,62 @@ mod tests {
         }
     }
 
+    /// [`dp4a_kq_lo_shared_bytes`] is what decides whether a device can take a two-code dp4a
+    /// K-quant GEMM; kq_stage.glsl declares the arrays. Its row pitch, its shared declarations
+    /// (and the GEMM's own: none), and the `-DACT_LO` builds' tile must be the ones the Rust side
+    /// counts.
+    #[test]
+    fn dp4a_kq_lo_shared_matches_shader() {
+        let stage = include_str!("../shaders/kq_stage.glsl");
+        let decls = [
+            "const uint QP = BK_STEP * 8u + 4u;",
+            "shared uint As[BT * QP];",
+            "shared uint Bs[BW * QP];",
+            "shared float Ad[BK_STEP * BT];",
+            "shared float Bd[BK_STEP * KSCALES * BW];",
+            "shared float Asum[BK_STEP * BT];",
+            "shared float Bmin[BK_STEP * BW];",
+            "shared uint As2[BT * QP];",
+            "shared float Asum2[BK_STEP * BT];",
+        ];
+        for want in decls {
+            assert!(stage.contains(want), "kq_stage.glsl lacks `{want}`");
+        }
+        let shared = |src: &str| {
+            src.lines()
+                .filter(|l| l.trim_start().starts_with("shared "))
+                .count()
+        };
+        assert_eq!(
+            shared(stage),
+            decls.len() - 1,
+            "kq_stage.glsl declares other shared memory"
+        );
+        assert_eq!(
+            shared(include_str!("../shaders/native_gemm_dp4a_kq.comp")),
+            0,
+            "native_gemm_dp4a_kq.comp declares shared memory of its own"
+        );
+        // The Rust count, word by word, at the tile every build uses: Q6_K has two weight scales
+        // per block and no sums or mins.
+        let t = DP4A_KQ_TILE;
+        let qp = t.k_blocks * 8 + 4;
+        let common = 2 * t.tokens * qp + t.rows * qp + t.k_blocks * t.tokens;
+        assert_eq!(
+            dp4a_kq_lo_shared_bytes(infr_core::DType::Q6K),
+            4 * (common + 2 * t.k_blocks * t.rows)
+        );
+        for dt in [infr_core::DType::Q4K, infr_core::DType::Q5K] {
+            assert_eq!(
+                dp4a_kq_lo_shared_bytes(dt),
+                4 * (common
+                    + t.k_blocks * t.rows
+                    + 2 * t.k_blocks * t.tokens
+                    + t.k_blocks * t.rows)
+            );
+        }
+    }
+
     /// [`DP4A_KQ_TILE`] is what the recorder sizes the grid and the adapter gates shapes by; the
     /// shader only knows the `-DTILE_*` defines `build.rs` hands each build. Also holds the
     /// staging's exact-division requirement (kq_stage.glsl: every thread moves the same number of
@@ -4266,20 +4322,29 @@ mod tests {
             (infr_core::DType::Q5K, "Q5K"),
             (infr_core::DType::Q6K, "Q6K"),
         ] {
-            let (name, _) = native_gemm_dp4a_kq_spv(dtype).expect("dp4a build");
-            let at = build
-                .find(&format!("\"{name}\""))
-                .unwrap_or_else(|| panic!("{name} not in build.rs"));
-            let entry = &build[at..at + build[at..].find(')').expect("entry end")];
-            for want in [
-                format!("\"-DFMT_{fmt}\""),
-                format!("\"-DTILE_BT={}u\"", t.tokens),
-                format!("\"-DTILE_BW={}u\"", t.rows),
-                format!("\"-DTILE_BKS={}u\"", t.k_blocks),
-                format!("\"-DTILE_TT={}u\"", t.thread_tokens),
-                format!("\"-DTILE_TW={}u\"", t.thread_rows),
-            ] {
-                assert!(entry.contains(&want), "{name}: {entry} lacks {want}");
+            let (plain, _) = native_gemm_dp4a_kq_spv(dtype).expect("dp4a build");
+            let (lo, _) = native_gemm_dp4a_kq_lo_spv(dtype).expect("dp4a two-code build");
+            for name in [plain, lo] {
+                let at = build
+                    .find(&format!("\"{name}\""))
+                    .unwrap_or_else(|| panic!("{name} not in build.rs"));
+                let entry = &build[at..at + build[at..].find(')').expect("entry end")];
+                if name == lo {
+                    assert!(
+                        entry.contains("\"-DACT_LO\""),
+                        "{name}: {entry} lacks -DACT_LO"
+                    );
+                }
+                for want in [
+                    format!("\"-DFMT_{fmt}\""),
+                    format!("\"-DTILE_BT={}u\"", t.tokens),
+                    format!("\"-DTILE_BW={}u\"", t.rows),
+                    format!("\"-DTILE_BKS={}u\"", t.k_blocks),
+                    format!("\"-DTILE_TT={}u\"", t.thread_tokens),
+                    format!("\"-DTILE_TW={}u\"", t.thread_rows),
+                ] {
+                    assert!(entry.contains(&want), "{name}: {entry} lacks {want}");
+                }
             }
         }
     }

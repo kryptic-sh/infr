@@ -1,0 +1,150 @@
+//! The tuning parameter `gemm.mmq_lo` through the adapter: a prefill `Op::Linear` on the
+//! non-coopmat tier (`kernels.vulkan.coopmat` off, so it runs on any device with a packed int8
+//! dot) runs on two int8 codes per activation when the parameter is on, both where a `-DACT_LO`
+//! GEMM reads both codes in one dispatch and where the format's plain GEMM runs once per code and
+//! the second output is added scaled (`nc_prefill_gemm`'s two-pass arm). Each is held to the exact
+//! f64 dot of the f32 activations against the host dequant of the same weight bytes, at least
+//! `GAIN` times closer than the same Linear with the parameter off, so a route that ignores the
+//! parameter fails.
+//!
+//! Run: `cargo test -p infr-vulkan --release --test two_code_linear -- --ignored --nocapture`
+use infr_core::backend::{Backend, Bindings, BufferUsage};
+use infr_core::config::tune::{parse_list, TuneMap};
+use infr_core::config::{Config, ConfigLayer};
+use infr_core::{DType, Graph, Op, TensorDesc};
+use infr_vulkan::VulkanBackend;
+use std::sync::Arc;
+
+/// A whole 64-row tile of prefill rows.
+const M: usize = 64;
+const IN_F: usize = 512;
+const OUT_F: usize = 128;
+/// How much closer to the exact dot two codes must come than one.
+const GAIN: f64 = 30.0;
+
+/// A backend on the non-coopmat tier with `gemm.mmq_lo` set to `lo`, on the device `INFR_DEV`
+/// names.
+fn backend(lo: bool) -> Option<VulkanBackend> {
+    let mut cfg = Config::default();
+    let env = ConfigLayer::env().expect("test environment config");
+    cfg.device.dev = Config::load_from_layers(&[env]).device.dev;
+    infr_testkit::honour_env(&mut cfg);
+    cfg.kernels.vulkan.coopmat = false;
+    cfg.kernels.vulkan.tune = TuneMap {
+        entries: parse_list(&format!("gemm.mmq_lo={lo}")).expect("tune list"),
+        aliases: Vec::new(),
+    };
+    infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg)))
+}
+
+/// `y[M, OUT_F] = x · Wᵀ` through the graph, and the kernels the run built.
+fn linear(be: &VulkanBackend, dt: DType, wb: &[u8], x: &[f32]) -> (Vec<f32>, Vec<&'static str>) {
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![M, IN_F], DType::F32));
+    let wi = g.weight(TensorDesc::new(vec![OUT_F, IN_F], dt));
+    let yi = g.output(TensorDesc::new(vec![M, OUT_F], DType::F32));
+    g.push(Op::Linear {
+        x: xi,
+        weight: wi,
+        dst: yi,
+        m: M as u32,
+        in_f: IN_F as u32,
+        out_f: OUT_F as u32,
+        w_off: 0,
+    });
+    let plan = be.compile(&g).expect("compile");
+    let xb = be.alloc(x.len() * 4, BufferUsage::Activations).unwrap();
+    be.upload(xb.as_ref(), bytemuck::cast_slice(x)).unwrap();
+    let w = be.alloc(wb.len(), BufferUsage::Weights).unwrap();
+    be.upload(w.as_ref(), wb).unwrap();
+    let yb = be.alloc(M * OUT_F * 4, BufferUsage::Readback).unwrap();
+    let mut binds = Bindings::new();
+    binds.bind(xi, xb.as_ref());
+    binds.bind(wi, w.as_ref());
+    binds.bind(yi, yb.as_ref());
+    be.execute(plan.as_ref(), &binds).expect("execute");
+    let mut y = vec![0f32; M * OUT_F];
+    be.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut y))
+        .unwrap();
+    (y, be.built_kernel_names())
+}
+
+/// Activations with gemma-3's spread: five decades of row magnitude, and one element in 160
+/// standing 40 times above the rest of its block.
+fn activations() -> Vec<f32> {
+    (0..M * IN_F)
+        .map(|i| {
+            let (r, k) = (i / IN_F, i % IN_F);
+            let spike = if k % 160 == 7 { 40.0 } else { 1.0 };
+            let ramp = 1.0 + (i % 97) as f32 * 0.05;
+            (i as f32 * 0.37).sin() * ramp * spike * 10f32.powi((r % 5) as i32 - 2)
+        })
+        .collect()
+}
+
+/// The worst error of `got` against the exact dot, over each output's absolute term sum.
+fn worst_error(got: &[f32], x: &[f32], w: &[f32]) -> f64 {
+    let mut worst = 0f64;
+    for r in 0..M {
+        for o in 0..OUT_F {
+            let (mut exact, mut mag) = (0f64, 0f64);
+            for k in 0..IN_F {
+                let t = x[r * IN_F + k] as f64 * w[o * IN_F + k] as f64;
+                exact += t;
+                mag += t.abs();
+            }
+            worst = infr_testkit::nan_max64(worst, (got[r * OUT_F + o] as f64 - exact).abs() / mag);
+        }
+    }
+    worst
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU with int8 dot"]
+fn mmq_lo_runs_two_codes_through_the_adapter() {
+    let Some(probe) = backend(true) else {
+        eprintln!("skip: no Vulkan device");
+        return;
+    };
+    if !probe.capabilities().i8_dot {
+        eprintln!("skip: no int8 dot here (or `device.i8_dot` off), so no int8 GEMM runs");
+        return;
+    }
+    drop(probe);
+    let x = activations();
+    // Q8_0 and Q5_K read both codes in one dispatch (`-DACT_LO`); Q3_K and IQ4_XS have no such
+    // build and take the two-pass arm.
+    for (dt, fused) in [
+        (DType::Q8_0, true),
+        (DType::Q5K, true),
+        (DType::Q3K, false),
+        (DType::Iq4Xs, false),
+    ] {
+        let wb = infr_testkit::synth_weight(dt, OUT_F * IN_F, 7);
+        let w = infr_testkit::dequant_oracle(dt, &wb);
+        // A backend per format and setting, so the kernels built are this run's alone.
+        let (y1, _) = linear(&backend(false).expect("Vulkan device"), dt, &wb, &x);
+        let (y2, built) = linear(&backend(true).expect("Vulkan device"), dt, &wb, &x);
+        let (e1, e2) = (worst_error(&y1, &x, &w), worst_error(&y2, &x, &w));
+        println!(
+            "{dt:?}: worst error / term sum, one code {e1:e}, two codes {e2:e}, gain {:.0}",
+            e1 / e2
+        );
+        assert!(
+            e2 * GAIN <= e1,
+            "{dt:?}: two codes {e2:e} not {GAIN}x closer to the exact dot than one ({e1:e})"
+        );
+        assert!(
+            built.contains(&"quant_q8_lo"),
+            "{dt:?}: the two-code quantizer did not run ({built:?})"
+        );
+        if fused {
+            assert!(
+                built
+                    .iter()
+                    .any(|k| k.ends_with("_lo") && k.contains("gemm")),
+                "{dt:?}: no two-code GEMM ran ({built:?})"
+            );
+        }
+    }
+}

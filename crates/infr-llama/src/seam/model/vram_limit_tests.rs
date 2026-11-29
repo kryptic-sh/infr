@@ -22,12 +22,13 @@ mod tests {
     use infr_core::{DType, SizeSpec};
 
     use super::super::{open_backend, DenseVulkanSession, SeamModel};
-    use super::vram_settle::{settled_use, IN_USE_SLACK};
+    use super::vram_settle::settled_use;
     use crate::seam::{
         dense_act_reserve_at, kv_bytes_estimate_fmt, kv_recurrent_alloc_bytes, kv_spill_reserve,
         kv_spill_split, KvAlign, SeamKv, MIN_SESSION_CTX,
     };
     use crate::EngineConfig;
+    use infr_testkit::settle::SETTLE_SLACK;
 
     const MIB: u64 = 1 << 20;
 
@@ -850,7 +851,7 @@ mod tests {
     /// footprint: with the cache format set to f16, so neither q8_0 rung can take it, such a window
     /// loads and is refused between the weight upload and the KV allocation, with the sizes — not
     /// by the allocation guard on one layer's buffer (docs/backlog.md B-PRELOAD-CLAMP). Both
-    /// windows are the largest at [`IN_USE_SLACK`] less room than the sessions get: each session
+    /// windows are the largest at [`SETTLE_SLACK`] less room than the sessions get: each session
     /// reads the room again, and at the exact edge the desktop sharing the device moving a few
     /// MiB between the readings was observed to send the fit's window to q8_0 and placement's to
     /// streaming.
@@ -868,10 +869,10 @@ mod tests {
             let used = settled_use(reader);
             let limit = used + B12_ROOM;
             let probe = load(&path, limit, None);
-            // Both windows are taken at the edge of a room `IN_USE_SLACK` smaller than the
+            // Both windows are taken at the edge of a room `SETTLE_SLACK` smaller than the
             // sessions get, so the desktop moving between this reading and theirs cannot push
             // either one past its edge.
-            let vk = open_backend(None, limited_cfg(limit - IN_USE_SLACK, None)).expect("backend");
+            let vk = open_backend(None, limited_cfg(limit - SETTLE_SLACK, None)).expect("backend");
             let _scope = crate::seam::enter_backend_scope(&vk);
             let fits = probe
                 .kv_fit_ctx_fmt(&vk, false)
@@ -1601,7 +1602,7 @@ mod tests {
                         Err(e) => e.to_string(),
                     };
                     let after = sess.be.alloc_room();
-                    ensure(after + IN_USE_SLACK >= before, || {
+                    ensure(after + SETTLE_SLACK >= before, || {
                         format!("the refusal came after {} bytes were taken", before - after)
                     })?;
                     err

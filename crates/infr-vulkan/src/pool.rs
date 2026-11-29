@@ -809,8 +809,13 @@ mod gpu_tests {
 
     /// Take all but `leave` bytes of `be`'s room with one allocation of its own, and return the
     /// room left as the guard sees it.
+    ///
+    /// The room is read once it has settled: memory `limited`'s dropped probe freed can still
+    /// count for the first readings after `be` opens, and a filler sized on them leaves the
+    /// freed amount as room once the release lands. Settled means stable, not released: a release
+    /// held off for longer than the settle's readings span still gets through, whatever its size.
     fn fill_to(be: &VulkanBackend, leave: u64) -> (crate::VkBuffer, u64) {
-        let room = be.alloc_room();
+        let room = infr_testkit::settle::settled("the guard's room", || be.alloc_room());
         let filler = room
             .checked_sub(leave)
             .expect("room above what the test leaves");

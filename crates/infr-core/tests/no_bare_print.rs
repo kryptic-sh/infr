@@ -38,6 +38,8 @@ const REPORT_FILES: &[&str] = &[
     "infr-metal/src/shaders.rs",
     // The shared TEST harness: every caller of `SweepReport::assert_ok` is a `#[test]`.
     "infr-testkit/src/lib.rs",
+    // Its settle, whose every caller is a GPU `#[test]`: the line names the figure it waited on.
+    "infr-testkit/src/settle.rs",
 ];
 
 /// The four macros. `write!`/`writeln!` to an explicit stream are fine — they name their sink.

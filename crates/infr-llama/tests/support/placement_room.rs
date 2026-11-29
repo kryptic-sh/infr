@@ -1,9 +1,9 @@
 //! The seam placement's residency arithmetic that the integration tests price a resident run with,
 //! restated because the originals are private to `infr-llama`'s `seam` module.
 //!
-//! Shared by `cpu_backend.rs` (through `#[path]`) and by `seam`'s own tests (through `#[path]`
-//! from `src/`), which hold every item here equal to the original it restates, so the two cannot
-//! drift apart unnoticed.
+//! Shared by `cpu_backend.rs`, `mapped_release.rs` and `support/forced.rs` (through `#[path]`)
+//! and by `seam`'s own tests (through `#[path]` from `src/`), which hold every item here that
+//! restates an original equal to it, so the two cannot drift apart unnoticed.
 
 /// `seam::MOE_ACT_HEADROOM`: what the MoE placement holds back beside the dense weights and the KV
 /// cache before it keeps the experts resident (`seam::moe_expert_budget`).
@@ -11,6 +11,29 @@ pub const MOE_ACT_HEADROOM: u64 = 2 * 1024 * 1024 * 1024;
 
 /// `seam::ACT_RESERVE_PAD`: the factor `dense_act_reserve_at` scales its per-row sum by.
 pub const ACT_RESERVE_PAD: (u64, u64) = (3, 2);
+
+/// `seam::POST_KV_DEVICE_RESERVE`: what the runner holds back for the driver's own later
+/// allocations beside the KV cache and the activations, once the weights are resident; a session
+/// is refused when the device has less than the three left after the weights.
+pub const POST_KV_DEVICE_RESERVE: u64 = 256 * 1024 * 1024;
+
+/// What a resident load takes past what the fit before it prices (`SeamModel::preload_held`
+/// names both: the tails first-fit strands in the weight arena's blocks, and memory the driver
+/// takes during the load). Neither is priced anywhere, so this is a stated allowance, not a sum.
+pub const RESIDENT_LOAD_ALLOWANCE: u64 = 128 << 20;
+
+/// A floor on the device memory a resident run of a model of `model_bytes` takes besides what
+/// opening its backend takes, with no KV cache or activations at all: its weights, which the file's bytes
+/// stand in for (they hold every tensor's upload size; a BitNet `I2S` model, which the loader
+/// widens, uploads more), the upload `staging` the backend reports
+/// (`WeightLoadCost::staging`, still live when the runner reads the room after the weights),
+/// [`POST_KV_DEVICE_RESERVE`] and [`RESIDENT_LOAD_ALLOWANCE`]. Short of it the runner refuses a
+/// resident run after its weights load, whatever its context, so a test that needs one skips.
+// Not every file that includes this one prices a resident run by its floor.
+#[allow(dead_code)]
+pub fn resident_floor(model_bytes: u64, staging: u64) -> u64 {
+    model_bytes + staging + POST_KV_DEVICE_RESERVE + RESIDENT_LOAD_ALLOWANCE
+}
 
 /// The model shape `seam::dense_act_reserve_at` reads, for a model with none of its
 /// architecture-specific terms: no MoE expert scratch, no DeltaNet mixer (qwen35), no short

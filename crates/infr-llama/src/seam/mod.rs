@@ -9879,6 +9879,10 @@ mod placement_room_tests {
     fn the_tests_restated_residency_arithmetic_is_the_placements() {
         assert_eq!(restated::MOE_ACT_HEADROOM, super::MOE_ACT_HEADROOM);
         assert_eq!(restated::ACT_RESERVE_PAD, super::ACT_RESERVE_PAD);
+        assert_eq!(
+            restated::POST_KV_DEVICE_RESERVE,
+            super::POST_KV_DEVICE_RESERVE
+        );
         // (n_ff, n_embd, n_head, head_dim, head_dim_swa, swa_window): a uniform head-dim-128
         // model, a uniform head-dim-256 sliding-window one, and one whose two head dims differ.
         let shapes = [

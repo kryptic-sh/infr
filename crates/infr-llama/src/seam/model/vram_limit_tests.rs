@@ -39,7 +39,8 @@ mod tests {
     const RESIDUAL_SLACK: u64 = 16 * 1024;
 
     /// The room the B12 tests leave Qwen3-0.6B: its trained window fits in neither cache format
-    /// beside its weights there, and part of it fits in each.
+    /// beside its weights there, and part of it fits in each. A test run at it skips on a device
+    /// without that much free ([`reader_with_room`]).
     const B12_ROOM: u64 = 1880 * MIB;
 
     /// Rooms drawn per sweep between its tightest and loosest, besides those two.
@@ -96,6 +97,38 @@ mod tests {
     /// one, so what the session before it freed has landed.
     fn in_use() -> Option<u64> {
         Some(settled_use(reader()?))
+    }
+
+    /// `Err`, naming the device and what it has free, when the device has no more than `room`
+    /// bytes free above the memory in use, read once settled. A limit is the memory in use plus a
+    /// room, and a limit at or past the device's own total caps nothing (`VramInfo::capped`), so
+    /// a test there would run at the device's smaller room, not at the one it says.
+    fn device_holds(reader: &infr_vulkan::VulkanBackend, room: u64) -> Result<(), String> {
+        settled_use(reader);
+        let free = reader.driver_vram().available;
+        if room < free {
+            return Ok(());
+        }
+        Err(format!(
+            "{} MiB of room above what is in use: {} has {} MiB free, so a limit there caps \
+             nothing",
+            room / MIB,
+            reader.capabilities().name,
+            free / MIB
+        ))
+    }
+
+    /// [`reader`], or `None`, with a `skip:` line, when no backend opens or when the device does
+    /// not hold `room` above what is in use ([`device_holds`]).
+    fn reader_with_room(room: u64) -> Option<&'static infr_vulkan::VulkanBackend> {
+        let reader = reader()?;
+        match device_holds(reader, room) {
+            Ok(()) => Some(reader),
+            Err(why) => {
+                eprintln!("skip: {why}");
+                None
+            }
+        }
     }
 
     /// How far the device's memory in use may move across a failed run before
@@ -753,7 +786,7 @@ mod tests {
             eprintln!("skip: Qwen3-0.6B is not in the HF cache");
             return;
         };
-        let Some(reader) = reader() else {
+        let Some(reader) = reader_with_room(B12_ROOM) else {
             return;
         };
         let run = || -> Result<(), String> {
@@ -828,7 +861,7 @@ mod tests {
             eprintln!("skip: Qwen3-0.6B is not in the HF cache");
             return;
         };
-        let Some(reader) = reader() else {
+        let Some(reader) = reader_with_room(B12_ROOM) else {
             return;
         };
         let run = || -> Result<(), String> {
@@ -940,7 +973,7 @@ mod tests {
             eprintln!("skip: Qwen3-0.6B is not in the HF cache");
             return;
         };
-        let Some(reader) = reader() else {
+        let Some(reader) = reader_with_room(B12_ROOM) else {
             return;
         };
         let run = || -> Result<(), String> {
@@ -1158,7 +1191,7 @@ mod tests {
             eprintln!("skip: Qwen3-0.6B is not in the HF cache");
             return;
         };
-        let Some(reader) = reader() else {
+        let Some(reader) = reader_with_room(B12_ROOM) else {
             return;
         };
         let unified = reader.capabilities().unified_memory;
@@ -1441,8 +1474,8 @@ mod tests {
             .n_ctx_train;
         // Every leg: the trained window set explicitly (so no leg clamps it), the chunk pinned,
         // EOS ignored, and f16 set on both sides (so no leg's placement may pick q8_0).
-        let leg = |limit: u64, edit: &dyn Fn(&mut EngineConfig)| {
-            let cfg = limited_cfg_with(limit, Some(trained), |c| {
+        let leg_cfg = |limit: u64, edit: &dyn Fn(&mut EngineConfig)| {
+            limited_cfg_with(limit, Some(trained), |c| {
                 c.device.ubatch = Some(SPILL_UBATCH);
                 c.device.ubatch_specified = true;
                 c.sampling.ignore_eos = true;
@@ -1451,10 +1484,37 @@ mod tests {
                 c.kv.type_v = Some(DType::F16);
                 c.kv.type_v_specified = true;
                 edit(c);
-            });
+            })
+        };
+        let leg = |limit: u64, edit: &dyn Fn(&mut EngineConfig)| {
+            let cfg = leg_cfg(limit, edit);
             settled_use(reader);
             spill_logits(&path, cfg)
         };
+        // Both spilled legs compare with the resident run, which must hold the whole trained
+        // window beside the weights: priced by the fit the session opens with, on the device
+        // unlimited. The second runs at the room itself.
+        let fits = {
+            let probe =
+                SeamModel::load_with(&path, None, leg_cfg(u64::MAX, &|_| {})).expect("model load");
+            let vk = open_backend(None, probe.ecfg.clone()).expect("backend");
+            let _scope = crate::seam::enter_backend_scope(&vk);
+            probe
+                .kv_fit_ctx_fmt(&vk, false)
+                .expect("an attention model")
+        };
+        if fits < trained {
+            eprintln!(
+                "skip: {} holds {fits} tokens of f16 cache beside the weights, short of the \
+                 trained {trained} the resident run keeps",
+                reader.capabilities().name
+            );
+            return;
+        }
+        if let Err(why) = device_holds(reader, B12_ROOM) {
+            eprintln!("skip: {why}");
+            return;
+        }
         let (want_logits, want_ids, resident) =
             leg(u64::MAX, &|_| {}).unwrap_or_else(|e| panic!("the resident run: {e}"));
         assert_eq!(
@@ -1576,7 +1636,7 @@ mod tests {
             eprintln!("skip: Qwen3-0.6B is not in the HF cache");
             return;
         };
-        let Some(reader) = reader() else {
+        let Some(reader) = reader_with_room(B12_ROOM) else {
             return;
         };
         if reader.capabilities().unified_memory {
@@ -1659,14 +1719,17 @@ mod tests {
     /// at `path` resident with `want` tokens spilled, priced as the rung prices it: the weights at
     /// the least the arena commits for them and the upload staging (`resident_load_held`), and the
     /// spill reserve at the spilled chunk. Read off one limited backend: what its room holds less
-    /// what the rung needs.
+    /// what the rung needs. The probe's room is held to what the device has free, since a limit
+    /// past it caps nothing and the backend would hold less than the room the sum assumes.
     fn spill_resident_room(
         path: &std::path::Path,
         reader: &infr_vulkan::VulkanBackend,
         want: usize,
     ) -> u64 {
         const PROBE_ROOM: u64 = 2048 * MIB;
-        let limit = settled_use(reader) + PROBE_ROOM;
+        let used = settled_use(reader);
+        let probe_room = PROBE_ROOM.min(reader.driver_vram().available);
+        let limit = used + probe_room;
         let model = SeamModel::load_with(path, None, overflow_cfg(limit, Some(want), None))
             .expect("model load");
         let vk = open_backend(None, model.ecfg.clone()).expect("backend");
@@ -1676,7 +1739,7 @@ mod tests {
         let ubatch = crate::seam::spill_ubatch(&model.ecfg);
         let need = held + staging + kv_spill_reserve(&model.cfg, &model.ecfg, want, ubatch, false);
         let room = vk.alloc_room();
-        (PROBE_ROOM + need).saturating_sub(room) / MIB
+        (probe_room + need).saturating_sub(room) / MIB
     }
 
     /// A model whose weights do not fit the device even without its cache streams them, with the
@@ -1684,8 +1747,9 @@ mod tests {
     /// floor: Qwen3-1.7B under `kv.overflow`, its trained window set explicitly, the spill prompt
     /// and a short decode, at [`STREAM_SPILL_BELOW_RESIDENT`] below the room where the weights
     /// would stay resident ([`spill_resident_room`]). Skips, saying so, where that room leaves the
-    /// arenas short of their floor too (no streamed spill exists between the two on that device).
-    /// Not on a unified-memory device, where nothing spills.
+    /// arenas short of their floor too (no streamed spill exists between the two on that device),
+    /// and where the device does not have that room free ([`device_holds`]). Not on a
+    /// unified-memory device, where nothing spills.
     #[test]
     #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
     fn overflow_streams_weights_beside_a_wholly_spilled_cache() {
@@ -1712,6 +1776,10 @@ mod tests {
             "weights resident from {resident} MiB of room; running at {} MiB",
             room / MIB
         );
+        if let Err(why) = device_holds(reader, room) {
+            eprintln!("skip: {why}");
+            return;
+        }
         let run = || -> Result<bool, String> {
             let limit = settled_use(reader) + room;
             let model = SeamModel::load_with(&path, None, overflow_cfg(limit, Some(want), None))
@@ -1763,8 +1831,9 @@ mod tests {
     /// spill leaves [`SPILL_BESIDE_TIER_ARENA`] of the spare, where sizing the arena first takes the
     /// spill's room and refuses the load. The host's memory is made small by running the test
     /// again in a child process under a cgroup limit (`systemd-run --user --scope`,
-    /// [`SPILL_BESIDE_TIER_HOST`]); skips, saying so, where that cannot start or the limit does
-    /// not reach the host-memory probe. Not on a unified-memory device, where nothing spills. The
+    /// [`SPILL_BESIDE_TIER_HOST`]); skips, saying so, where that cannot start, where the limit does
+    /// not reach the host-memory probe, or where the device does not have the room the window runs
+    /// at free ([`device_holds`]). Not on a unified-memory device, where nothing spills. The
     /// parent passes only when the child says it ran the check ([`SPILL_BESIDE_TIER_RAN`]), and
     /// reports a child's skip as a skip.
     #[test]
@@ -1912,6 +1981,10 @@ mod tests {
         drop(probe);
         let resident = spill_resident_room(&path, reader, want);
         let room = resident * MIB - STREAM_SPILL_BELOW_RESIDENT;
+        if let Err(why) = device_holds(reader, room) {
+            skip(&why);
+            return;
+        }
         let run = || -> Result<(), String> {
             let limit = settled_use(reader) + room;
             let model = SeamModel::load_with(&path, None, overflow_cfg(limit, Some(want), None))

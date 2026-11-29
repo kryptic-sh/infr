@@ -290,22 +290,32 @@ fn resident_run_need(path: &std::path::Path, ctx: usize) -> u64 {
     base + placement_room::dense_act_reserve_at(&shape, ctx, ctx) + DENSE_RESIDENT_ALLOWANCE
 }
 
-/// What the allocation guard on the device these tests load on would still admit, read once
-/// memory freed before this point has landed, and the device's name.
+/// What the allocation guard on the device these tests load on would still admit to a run's own
+/// backend ([`hostroom::opened_room`]), read once memory freed before this point has landed, and
+/// the device's name.
 struct VramRoom {
     room: u64,
+    /// The upload staging a resident weight load takes from [`room`](Self::room).
+    staging: u64,
     device: String,
 }
 
 impl VramRoom {
     /// The reading now, or `None` when no backend opens on the device: a device that does not
-    /// open decides nothing, and the load reports that failure itself.
+    /// open decides nothing, and the load reports that failure itself. The reader stays open
+    /// beside the run, so the reading is taken beside it too.
     fn now() -> Option<Self> {
         let reader = vram_reader(None)?;
         vram_settle::settled_use(reader);
+        let vk = infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(env_cfg())).ok()?;
+        let r = hostroom::opened_room(&vk);
+        drop(vk);
+        // What the reading's own backend freed lands before the run opens.
+        vram_settle::settled_use(reader);
         Some(Self {
-            room: reader.driver_vram().alloc_room(),
-            device: infr_core::backend::Backend::capabilities(reader).name,
+            room: r.room,
+            staging: r.staging,
+            device: r.device,
         })
     }
 
@@ -358,6 +368,29 @@ fn cache_legs_room(
 macro_rules! need_vram_room {
     ($need:expr, $what:expr) => {
         if let Err(why) = vram_room($need) {
+            eprintln!("skip: {} {why}", $what);
+            return;
+        }
+    };
+}
+
+/// [`VramRoom::admits`] on a reading taken now for a resident run of the model at `path`, priced
+/// at its floor ([`placement_room::resident_floor`]: what any resident run of it takes, whatever
+/// its context); `Ok` when no reading can be taken.
+fn resident_vram_room(path: &std::path::Path) -> Result<(), String> {
+    VramRoom::now().map_or(Ok(()), |r| {
+        r.admits(placement_room::resident_floor(
+            model_file_bytes(path),
+            r.staging,
+        ))
+    })
+}
+
+/// Self-skip a test with a resident run of the model at `$path` when [`resident_vram_room`] says
+/// the device cannot hold even its floor, printing the reason as a `skip:` line.
+macro_rules! need_resident_vram {
+    ($path:expr, $what:expr) => {
+        if let Err(why) = resident_vram_room(&$path) {
             eprintln!("skip: {} {why}", $what);
             return;
         }
@@ -443,9 +476,9 @@ fn device_verdict_skips_only_past_the_room() {
     assert!(hostroom::device_verdict(room, room).is_ok());
     assert!(hostroom::device_verdict(0, 0).is_ok());
     let why = hostroom::device_verdict(room + 1, room).expect_err("a byte past must skip");
-    assert!(why.contains("16.1 GB"), "reason names the need: {why}");
+    assert!(why.contains("16.11 GB"), "reason names the need: {why}");
     assert!(
-        why.contains("can still allocate 16.1 GB"),
+        why.contains("can still allocate 16.11 GB"),
         "reason names the room: {why}"
     );
 }
@@ -1226,6 +1259,7 @@ fn seam_vulkan_matches_cpu_cfg(
 fn gpu_seam_kv_reuse_matches_fresh() {
     let path = need_model!(qwen3_06b(), "Qwen3-0.6B");
     let mut _tlk = test_serial_lock();
+    need_resident_vram!(path, "Qwen3-0.6B");
     let model = model_default(&path);
     let mut sess = model.vulkan_session(512).expect("session");
 
@@ -1241,6 +1275,10 @@ fn gpu_seam_kv_reuse_matches_fresh() {
     let s2 = model
         .generate_vulkan_session(&mut sess, &p2, 8, None, |p| t2.push_str(p))
         .expect("turn 2");
+    // The fresh run is compared on its text alone, so the session's backend is freed before the
+    // fresh one opens: on a small card the two do not fit side by side.
+    drop(sess);
+    settle_freed_vram(None);
 
     // (a) same output as a fresh full prefill of the identical prompt
     let fresh = model.generate_dense_vulkan(&p2, 8).expect("fresh gen");
@@ -1384,6 +1422,7 @@ fn gpu_seam_int8_prefill_tracks_cpu() {
 fn gpu_seam_multi_slot_prefix_sharing() {
     let path = need_model!(qwen3_06b(), "Qwen3-0.6B");
     let mut _tlk = test_serial_lock();
+    need_resident_vram!(path, "Qwen3-0.6B");
     let model = model_default(&path);
     let mut sess = model.vulkan_session(512).expect("session");
 
@@ -1404,12 +1443,6 @@ fn gpu_seam_multi_slot_prefix_sharing() {
     let sb = model
         .generate_vulkan_session(&mut sess, &pb, 8, None, |p| tb.push_str(p))
         .expect("conv B");
-    let fresh_b = model.generate_dense_vulkan(&pb, 8).expect("fresh B");
-    assert_eq!(
-        tb.trim(),
-        fresh_b.trim(),
-        "seeded-slot generation diverged from a fresh full prefill"
-    );
     // The shared prefix must NOT have been re-prefilled (only B's short suffix).
     assert!(
         sb.n_prompt < sa.n_prompt / 2,
@@ -1424,6 +1457,19 @@ fn gpu_seam_multi_slot_prefix_sharing() {
     let sa2 = model
         .generate_vulkan_session(&mut sess, &pa2, 8, None, |p| ta2.push_str(p))
         .expect("conv A turn 2");
+    // The fresh runs are compared on their text alone and touch no slot of the session, so the
+    // session's backend is freed before they open theirs: on a small card the two do not fit side
+    // by side.
+    drop(sess);
+    settle_freed_vram(None);
+
+    let fresh_b = model.generate_dense_vulkan(&pb, 8).expect("fresh B");
+    assert_eq!(
+        tb.trim(),
+        fresh_b.trim(),
+        "seeded-slot generation diverged from a fresh full prefill"
+    );
+    settle_freed_vram(None);
     let fresh_a2 = model.generate_dense_vulkan(&pa2, 8).expect("fresh A2");
     assert_eq!(
         ta2.trim(),
@@ -2727,6 +2773,7 @@ fn cpu_golden_qwen35() {
 fn unified_qwen35_session_no_rewind() {
     let path = need_model!(qwen35_08b(), "Qwen3.5-0.8B");
     let mut _tlk = test_serial_lock();
+    need_resident_vram!(path, "Qwen3.5-0.8B");
     // fixed-length turns, no early EOS stop
     let model = model_cfg(&path, |c| c.sampling.ignore_eos = true);
     let mut sess = model.vulkan_session(512).expect("session");
@@ -2744,12 +2791,6 @@ fn unified_qwen35_session_no_rewind() {
     let s2 = model
         .generate_vulkan_session(&mut sess, &p2, 8, None, |p| t2.push_str(p))
         .expect("turn 2 (extend)");
-    let fresh2 = model.generate_dense_vulkan(&p2, 8).expect("fresh turn 2");
-    assert_eq!(
-        t2.trim(),
-        fresh2.trim(),
-        "extend-session output diverged from a fresh full prefill"
-    );
     assert!(
         s2.n_prompt < s1.n_prompt,
         "turn 2 prefilled {} tokens — session reuse (extend) didn't kick in",
@@ -2764,6 +2805,18 @@ fn unified_qwen35_session_no_rewind() {
     let s3 = model
         .generate_vulkan_session(&mut sess, p3, 8, None, |p| t3.push_str(p))
         .expect("turn 3 (divergent)");
+    // The fresh runs are compared on their text and prompt counts alone, so the session's backend
+    // is freed before they open theirs: on a small card the two do not fit side by side.
+    drop(sess);
+    settle_freed_vram(None);
+
+    let fresh2 = model.generate_dense_vulkan(&p2, 8).expect("fresh turn 2");
+    assert_eq!(
+        t2.trim(),
+        fresh2.trim(),
+        "extend-session output diverged from a fresh full prefill"
+    );
+    settle_freed_vram(None);
     let mut fresh_sess = model.vulkan_session(512).expect("fresh session");
     let mut tf3 = String::new();
     let sf3 = model
@@ -3420,6 +3473,7 @@ fn cpu_golden_lfm3() {
 fn gpu_seam_lfm3_decode_replays_from_one_recording() {
     let path = need_model!(lfm3_17b(), "LFM3-1.7B");
     let mut _tlk = test_serial_lock();
+    need_resident_vram!(path, "LFM3-1.7B");
     let (recordings, n_gen) = vulkan_decode_recordings(&path);
     assert!(n_gen > 1, "too few tokens decoded to tell the paths apart");
     assert_eq!(
@@ -3744,6 +3798,7 @@ fn gpu_seam_paged_moe_host_tier_matches_resident() {
 fn gpu_seam_dense_stream_matches_resident_and_cpu() {
     let path = need_model!(qwen3_17b(), "Qwen3-1.7B");
     let mut _tlk = test_serial_lock();
+    need_resident_vram!(path, "Qwen3-1.7B");
     let n = 8usize;
 
     let model = model_default(&path);
@@ -3807,6 +3862,7 @@ fn gpu_seam_dense_stream_matches_resident_and_cpu() {
 fn gpu_seam_dense_stream_host_tier_matches_resident() {
     let path = need_model!(qwen3_17b(), "Qwen3-1.7B");
     let mut _tlk = test_serial_lock();
+    need_resident_vram!(path, "Qwen3-1.7B");
     let n = 8usize;
 
     let model = model_default(&path);
@@ -3937,12 +3993,17 @@ fn gpu_seam_dense_stream_holding_every_block_replays() {
         ("ERNIE-4.5-0.3B F16", ernie4_5_03b_f16(), GIB),
     ];
     let n = 16usize;
-    let mut ran = 0;
+    let (mut ran, mut short) = (0, 0);
     for (name, path, cache) in models {
         let Some(path) = path else {
             eprintln!("skip {name}: not in the HF cache");
             continue;
         };
+        if let Err(why) = resident_vram_room(&path) {
+            eprintln!("skip: {name} {why}");
+            short += 1;
+            continue;
+        }
         let rendered = model_default(&path)
             .render_chat("What is 2+2? Answer briefly.")
             .expect("render chat");
@@ -3982,6 +4043,9 @@ fn gpu_seam_dense_stream_holding_every_block_replays() {
             }
         }
         ran += 1;
+    }
+    if ran == 0 && short > 0 {
+        return;
     }
     assert!(ran > 0, "neither model is in the HF cache");
 }
@@ -4067,6 +4131,7 @@ fn gpu_seam_dense_stream_matches_resident_qwen3_14b() {
 fn gpu_seam_dense_stream_prefill_matches_resident() {
     let path = need_model!(qwen3_17b(), "Qwen3-1.7B");
     let mut _tlk = test_serial_lock();
+    need_resident_vram!(path, "Qwen3-1.7B");
     let n = 8usize;
 
     let model = model_default(&path);
@@ -4127,6 +4192,7 @@ fn gpu_seam_dense_stream_prefill_matches_resident() {
 fn gpu_seam_dense_stream_prefill_layer_major_matches_chunk_major() {
     let path = need_model!(qwen3_17b(), "Qwen3-1.7B");
     let mut _tlk = test_serial_lock();
+    need_resident_vram!(path, "Qwen3-1.7B");
     let n = 8usize;
     let chunk = 64usize;
 

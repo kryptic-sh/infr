@@ -13,9 +13,15 @@ pub use infr_llama::tolerance::gate::{
 use infr_llama::tolerance::oracle::{Mode, RefCache};
 use infr_llama::tolerance::{PathClass, RunScore};
 
-/// The residency rule that keeps a model off an integrated device without the host memory for it.
+/// The residency rule that keeps a model off an integrated device without the host memory for it,
+/// and the device-memory rule that keeps it off a discrete one without the room for it.
 #[path = "hostroom.rs"]
 mod hostroom;
+/// The resident run's floor the gate's device-memory rule prices; shared with `cpu_backend.rs`,
+/// which uses more of it.
+#[allow(dead_code)]
+#[path = "placement_room.rs"]
+mod placement_room;
 /// The routed-expert (MoE) half: the synthetic model, the routing comparison, its self-check.
 #[path = "routed.rs"]
 mod routed;
@@ -727,11 +733,12 @@ pub fn gpu_config_edit(name: &str) -> fn(&mut EngineConfig) {
         .edit
 }
 
-/// The device the tests load on, if a Vulkan backend opens: `(integrated, name)`.
-fn test_device() -> Option<(bool, String)> {
-    infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(
-        env_cfg(),
-    )))?;
+/// The device the tests load on, if a Vulkan backend opens: `(integrated, name, room)`, `room`
+/// being what a run there has, read on the backend opened here (`hostroom::opened_room`).
+fn test_device() -> Option<(bool, String, hostroom::OpenedRoom)> {
+    let room = hostroom::opened_room(&infr_testkit::gpu_or_skip(
+        infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(env_cfg())),
+    )?);
     let dev = infr_vulkan::VulkanBackend::enumerate_devices(&env_cfg())
         .ok()?
         .into_iter()
@@ -739,6 +746,7 @@ fn test_device() -> Option<(bool, String)> {
     Some((
         dev.integrated,
         format!("Vulkan{} ({})", dev.index, dev.name),
+        room,
     ))
 }
 
@@ -760,11 +768,31 @@ pub fn open_or_skip(key: &str) -> Option<Case> {
 /// `skip:` line, without a Vulkan device or on an integrated device without the host memory for
 /// them.
 pub fn device_for(key: &str, bytes: u64) -> Option<String> {
-    let Some((integrated, device)) = test_device() else {
+    checked_device(key, bytes, None)
+}
+
+/// [`device_for`] for one model of `bytes` that runs resident, one backend at a time, as the
+/// gate's runs do: also `None`, with a printed `skip:` line, on a discrete device without the room
+/// for a resident run of it (`placement_room::resident_floor`).
+fn resident_device_for(key: &str, bytes: u64) -> Option<String> {
+    checked_device(key, bytes, Some(bytes))
+}
+
+/// [`device_for`] on `host_bytes`, and on a discrete device the resident floor of `resident_bytes`
+/// when given.
+fn checked_device(key: &str, host_bytes: u64, resident_bytes: Option<u64>) -> Option<String> {
+    let Some((integrated, device, room)) = test_device() else {
         eprintln!("skip: no Vulkan device");
         return None;
     };
-    if let Err(why) = hostroom::host_room(integrated, bytes) {
+    let verdict = hostroom::host_room(integrated, host_bytes).and_then(|()| match resident_bytes {
+        Some(bytes) if !integrated => hostroom::device_verdict(
+            placement_room::resident_floor(bytes, room.staging),
+            room.room,
+        ),
+        _ => Ok(()),
+    });
+    if let Err(why) = verdict {
         eprintln!("skip: {key} {why}, on {device}");
         return None;
     }
@@ -774,15 +802,16 @@ pub fn device_for(key: &str, bytes: u64) -> Option<String> {
 /// The gate ([`gate::check`], with the runs the table's rows give the `key` model,
 /// [`gate::runs_for`]): each run within the model's rows of the CPU reference on every prompt,
 /// then the greedy check. Skips, with a printed line, without the model (failing instead under
-/// `INFR_TEST_REQUIRE_MODELS`), without a Vulkan device, and on an integrated device without the
-/// host memory for the model. Fails a run that outlives [`GATE_TIMEOUT`]. Prints every measured
+/// `INFR_TEST_REQUIRE_MODELS`), without a Vulkan device, on an integrated device without the host
+/// memory for the model, and on a discrete one without the room for a resident run of it
+/// ([`resident_device_for`]). Fails a run that outlives [`GATE_TIMEOUT`]. Prints every measured
 /// value, so a new device's numbers can be read off the log.
 pub fn gate(key: &str) {
     let _guard = watchdog(&format!("the {key} tolerance case"), GATE_TIMEOUT);
     let Some(case) = open_or_skip(key) else {
         return;
     };
-    let Some(device) = device_for(key, case.bytes) else {
+    let Some(device) = resident_device_for(key, case.bytes) else {
         return;
     };
     let reference = reference_case(&case);

@@ -11,6 +11,14 @@
 //! Run: `INFR_DEV=Vulkan0 cargo nextest run --release -p infr-llama --test mapped_release
 //! --run-ignored all`. Self-skips on an integrated GPU, where nothing is released.
 
+// Each shared with other test files, which use more of them than this one does.
+#[allow(dead_code)]
+#[path = "support/hostroom.rs"]
+mod hostroom;
+#[allow(dead_code)]
+#[path = "support/placement_room.rs"]
+mod placement_room;
+
 use infr_core::WeightSource;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -89,6 +97,17 @@ fn gpu_seam_resident_upload_releases_mapped_pages() {
             dev.index, dev.name
         );
         return;
+    }
+    // Both runs are resident, one at a time.
+    if let Ok(vk) = infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(engine_cfg(true))) {
+        let r = hostroom::opened_room(&vk);
+        drop(vk);
+        let bytes = std::fs::metadata(&path).expect("model file").len();
+        let floor = placement_room::resident_floor(bytes, r.staging);
+        if let Err(why) = hostroom::device_verdict(floor, r.room) {
+            eprintln!("skip: Qwen3-1.7B {why}, on {}", r.device);
+            return;
+        }
     }
 
     // Off first, and dropped before the second load: each model has its own mapping, and the

@@ -1,9 +1,11 @@
 //! Whether a model test may load its model on the device it picked without starving the host: the
 //! residency rule the tolerance gate (`forced::device_for`) and `cpu_backend`'s resident-room tests
-//! check before loading, and the device-memory rule (`device_verdict`) `cpu_backend`'s paged
-//! tests check on top of it.
+//! check before loading, and the device-memory rule (`device_verdict`, on the room a run's own
+//! backend has, `opened_room`) that `cpu_backend`'s paged and resident tests, the tolerance gate on
+//! a discrete device and `mapped_release` check on top of it.
 //!
-//! Shared by `cpu_backend.rs` and `support/forced.rs` (so `gpu_tolerance.rs`) through `#[path]`.
+//! Shared by `cpu_backend.rs`, `mapped_release.rs` and `support/forced.rs` (so `gpu_tolerance.rs`)
+//! through `#[path]`.
 
 /// Host bytes a resident load takes on a unified-memory device per byte of GGUF: the device copy,
 /// which is system RAM there, plus the mapped file pages the upload read through, which stay in the
@@ -94,17 +96,44 @@ pub fn host_room(unified: bool, model_bytes: u64) -> Result<(), String> {
 /// explicit `paging.cache` is allocated at the size asked, not sized down to what is free, so a
 /// device short of it refuses the run rather than paging further, and a run that must stay
 /// resident would page instead of failing.
-// Only `cpu_backend.rs` checks device memory; the tolerance gate, which includes this file
-// through `forced.rs`, does not.
-#[allow(dead_code)]
 pub fn device_verdict(need: u64, room: u64) -> Result<(), String> {
     if need <= room {
         return Ok(());
     }
     let gb = |b: u64| b as f64 / 1e9;
     Err(format!(
-        "needs up to {:.1} GB of device memory; the device can still allocate {:.1} GB",
+        "needs up to {:.2} GB of device memory; the device can still allocate {:.2} GB",
         gb(need),
         gb(room)
     ))
+}
+
+/// What a run on a device has, read on a backend opened for the reading ([`opened_room`]).
+pub struct OpenedRoom {
+    /// What the allocation guard would still admit.
+    pub room: u64,
+    /// The upload staging a resident weight load takes from that room
+    /// (`WeightLoadCost::staging`).
+    pub staging: u64,
+    /// The device's name.
+    // The tolerance gate names the device from its listing instead.
+    #[allow(dead_code)]
+    pub device: String,
+}
+
+/// What the allocation guard would still admit to a run on `vk`'s device, with the upload staging
+/// a weight load there takes and the device's name, read on `vk`, which must have been opened for
+/// the reading and not have allocated anything yet; it is dropped by the caller.
+///
+/// A run opens a backend of its own, and opening one takes device memory before any weight loads.
+/// A figure read on a backend that was already open, or by the driver alone, leaves that out and
+/// overstates the run's room by as much, which on a small card is the difference between a run
+/// that fits and one the guard refuses; read on a backend opened beside whatever else is open now,
+/// as the run's will be, the cost is in the figure.
+pub fn opened_room(vk: &infr_vulkan::VulkanBackend) -> OpenedRoom {
+    OpenedRoom {
+        room: vk.alloc_room(),
+        staging: vk.weight_load_cost().staging,
+        device: infr_core::backend::Backend::capabilities(vk).name,
+    }
 }

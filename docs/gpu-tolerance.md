@@ -1354,7 +1354,11 @@ Every test ends as a pass, a fail or a printed `skip:` line, never a hang:
   GPU when free host memory is under `UNIFIED_RESIDENT_FACTOR` times the model
   plus a margin, the smaller of `UNIFIED_HOST_MARGIN` and the host's total
   memory over `UNIFIED_HOST_FRACTION`
-  (`crates/infr-llama/tests/support/hostroom.rs`);
+  (`crates/infr-llama/tests/support/hostroom.rs`), and on a discrete GPU whose
+  room, read on a backend opened for the reading, is short of a resident run's
+  floor: the model's file bytes, the upload staging, `POST_KV_DEVICE_RESERVE`
+  and `RESIDENT_LOAD_ALLOWANCE`
+  (`crates/infr-llama/tests/support/placement_room.rs`, `resident_floor`);
 - a watchdog (`GATE_TIMEOUT`, 20 minutes: about 4.5 times the slowest test
   measured, LFM3's 266 s on the integrated GPU) fails a case that runs too long,
   saying it is a hang. The bound is per `gate()` call, and some tests call it

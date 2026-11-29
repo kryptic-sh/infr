@@ -38,6 +38,126 @@ so a slow runner can miss a step: a timing bound, not a wrong result, by the
 look of it. Next time, check whether `regrant` gave up on the deadline or saw
 the wrong count.
 
+### B-NV-BACKEND-OPEN-COST — opening a backend takes a tenth of a 2 GB card (2026-11-30)
+
+**Kind:** gap, measured, not attributed. Ranked above most small-card work, for
+the standing goal of running any model on any hardware. On the NVIDIA MX550
+(TU117, 2 GiB, driver 620.73.04, `INFR_DEV=Vulkan1`) opening one `VulkanBackend`
+raises the driver's in-use figure from 352 MiB at idle (which matches
+`nvidia-smi`) to 557 MiB before anything loads: about 205 MiB (the owner's
+scratch probe on 2026-11-30). The GPU tests' settled readings with one reader
+backend open read 584712192 bytes (557.6 MiB) in every run of this slice. What
+the 205 MiB is has not been looked at: the staging ring, scratch buffers, query
+pools and the pipeline cache are the candidates. It matters twice on a small
+card: it comes out of every run's room, and any test or tool that holds a second
+backend (a reader, a probe) pays it again. The GPU tests now read a run's room
+on a backend opened for the reading (`hostroom::opened_room`), so the cost is
+priced, not removed. What would settle it: `vram()` before and after each
+allocation `VulkanBackend::new_with` makes, on the MX550 and on a large card.
+
+### B-FIRST-BLOCK-COST — the first activation and the first weight open whole blocks (2026-11-30)
+
+**Kind:** gap, measured, not fixed; same ranking as B-NV-BACKEND-OPEN-COST. The
+first 16 KiB activation opens a whole 256 MiB shared block (`pool::DEVICE_BLOCK`
+in `infr-vulkan`'s `pool.rs`), and the first weight a 64 MiB BDA block
+(`BDA_BLOCK_MIN`). On a 2 GB card that is about a quarter of its memory taken
+before a small model needs it. Measured on 2026-11-30 on the MX550 with a
+scratch probe (`vram()` before and after each allocation): 557 MiB in use after
+the backend opened, 621 MiB after 8 MiB of weights, 877 MiB after a 16 KiB
+activation. B-GUARD-POOLED declined pricing the activation reserve in whole
+blocks on a 24 GB card; on a small card the question is the block size itself,
+for example sizing the first block to what the session's reserve asks for.
+
+### B-MX550-FIT-SLACK — the pre-load fit leaves 34 MiB of a small card's room unused (2026-11-30)
+
+**Kind:** finding, not fixed and not traced; a test fails on it, which this
+slice left failing rather than skipping. On the MX550,
+`seam::model::vram_limit_tests::tests::overflow_spills_the_minimum_when_nothing_fits`
+fails with `1308 MiB of room: not a partial spill`. `half_minimum_room` stepped
+the room up from 700 MiB to 1308 MiB before the pre-load fit
+(`SeamModel::kv_fit_ctx_fmt`, q8_0) held half the minimum session context (662
+tokens). At that room the session's own reading after the weights was 419495936
+bytes, the whole 1024-token q8_0 cache committed 62390272 and left 357105664,
+above the spill reserve of 345505792; so the cache went wholly to device memory
+and nothing spilled. The fit therefore priced about 34 MiB more than the load
+took (it admitted 662 tokens where the room held the cache of 1024 and the
+reserve). The test assumes the fit and the load agree to within half the
+minimum, which they do on the RX 7900 XTX. Not known: which term the fit
+over-prices on this device (the arena floor `weight_arena_floor`, the upload
+staging, or the backend's own allocations, B-NV-BACKEND-OPEN-COST). Look at
+`SeamModel::preload_held` against the session's `room_after_weights` on the
+MX550.
+
+### B-MX550-SYNTH-MOE-TOL — the synthetic MoE is outside tolerance on the MX550 (2026-11-30)
+
+**Kind:** finding, not investigated. `gpu_seam_tolerance_synthetic_moe`
+(`forced::SYNTHETIC_MOE`) was outside its tolerance rows on the MX550 in the
+owner's gate run with nvidia/shared-instance on 2026-11-30. Not rerun on this
+tree and not looked at: which rows, by how much, and whether it is the device's
+kernels or the run. Rerun it alone on `INFR_DEV=Vulkan1`
+(`-E 'test(=gpu_seam_tolerance_synthetic_moe)'`) and read the failing rows.
+
+### B-SMALL-CARD-COVERAGE — what the GPU tests skip on a 2 GB card (2026-11-30)
+
+**Kind:** coverage gap. On the MX550 the tests that need Qwen3-1.7B or LFM3-1.7B
+resident skip on `placement_room::resident_floor` (the weights, the upload
+staging, `POST_KV_DEVICE_RESERVE` and `RESIDENT_LOAD_ALLOWANCE`, beside the
+run's own backend; both models need 1.64 GB there, against 1.36 GB of room with
+`cpu_backend`'s reader open and 1.55 GB without):
+`gpu_seam_dense_stream_matches_resident_and_cpu`,
+`gpu_seam_dense_stream_host_tier_matches_resident`,
+`gpu_seam_dense_stream_prefill_matches_resident`,
+`gpu_seam_dense_stream_prefill_layer_major_matches_chunk_major`, the Qwen3-1.7B
+half of `gpu_seam_dense_stream_holding_every_block_replays`,
+`gpu_seam_lfm3_decode_replays_from_one_recording`, `gpu_seam_tolerance_lfm3` and
+`gpu_seam_resident_upload_releases_mapped_pages`. Their streamed legs are the
+case a small card exists for, and they skip with the resident leg they compare
+with. A streamed leg could be held to the CPU reference instead
+(`gpu_seam_dense_stream_matches_resident_and_cpu` already compares with both),
+priced by `paged_run_need`; not built, and whether a 200 MiB cache leg of
+Qwen3-1.7B fits the MX550 was not measured. In `vram_limit_tests` every test at
+`B12_ROOM` skips there (the card has under 1880 MiB free with the reader open),
+as do the spilled-logits test (Qwen3-0.6B's trained window does not fit
+resident) and, where their room is past what is free, the two streamed-spill
+tests. The clamped-context sweeps (`clamped_sweeps`) run rooms up to 2600 and
+3200 MiB, past what the card has free, and are not held to `device_holds`: a
+room past it runs at the card's own room. Not changed, since they pass there.
+
+The allowance is stated, not derived. What it was held against, on the MX550 on
+2026-11-30, from two runs (not one reading): a backend opened alone read 1.55 GB
+of room, and a resident Qwen3-1.7B Q4_K_M run (1.107 GB file, 0.134 GB staging)
+read 0.16 GiB (0.17 GB) allocatable after its weights, so about 0.14 GB of the
+load is neither the file's bytes nor the staging: slightly more than
+`RESIDENT_LOAD_ALLOWANCE`. A model whose floor fits by less than that can still
+be refused after its weights, as a failure, not a skip.
+
+### B-LLAMA-BUILD-ALWAYS-DIRTY — `infr-llama` rebuilds on every cargo invocation (2026-11-30)
+
+**Kind:** defect, found while running tests; not fixed (out of this slice).
+`crates/infr-llama/build.rs` prints `cargo:rerun-if-changed` for
+`<crate>/build.rs` of every crate in `REFERENCE_CRATES`, and `infr-chat` has
+none. Cargo counts a watched file that does not exist as changed
+(`cargo test -v` says: "Dirty infr-llama ...: the file
+`crates/infr-chat/build.rs` is missing"), so the build script reruns and
+`infr-llama` and every test binary of it recompile on every `cargo` call, with
+nothing changed: 3 min 40 s to 3 min 47 s in release on the Linux laptop each
+time. Fix: print the line only for a file that exists, or watch the crate
+directory. Running a built test binary directly
+(`target/release/build/infr-llama/<hash>/out/<test>-<hash>`, from the
+`Executable` lines of `cargo test --no-run`) avoids the rebuild meanwhile.
+
+### B-SYNTH-TMP-LEFTOVERS — a killed test leaves its synthetic GGUF in `/tmp` (2026-11-30)
+
+**Kind:** defect, not fixed. `TempGguf` (`crates/infr-testkit/src/gguf.rs`)
+removes its file on `Drop`, but a test process that is SIGKILLed (by the memory
+guard, or a timeout) never drops it, and `/tmp/infr-synth-*.gguf` stays behind.
+On 2026-11-30 there were 16, of 1.3 to 1.7 MiB each, mostly from the deepseek4
+prefill and oracle tests (`seam/dsv4_emit/tests`), from runs killed between
+00:59 and 01:02. `/tmp` is often a RAM-backed tmpfs, so they hold memory until
+reboot. Options: a per-run directory under the target directory, or a sweep of
+stale files at start. Meanwhile `TMPDIR` pointed at a disk directory keeps them
+off the tmpfs (`std::env::temp_dir` reads it).
+
 ### B-UNNAMED-FLAKE — an unidentified flaky test (2026-11-29)
 
 **Kind:** flaky test, not identified and not investigated. Twice on 2026-11-29,
@@ -1521,6 +1641,14 @@ forced run after the first reports a pager. The fix's shape is library code in
 `tolerance::gate`: wait for the device's memory in use to settle before each
 forced run, or hold one backend per configuration (plan 17's slice 3), which
 removes the back-to-back opens.
+
+Re-checked 2026-11-30: still open, and not seen on the MX550, where the gate's
+only failing case for want of memory (`lfm3-q4`) did not fit even one resident
+run and now skips on a discrete device whose room, read on the backend
+`forced::test_device` opens, is short of `placement_room::resident_floor`. That
+probe backend is dropped just before the CPU reference runs, so its own release
+is a new back-to-back drop; with the reference cache warm the first forced run
+may open within the lag. Not measured.
 
 ### B-REFERENCE-CACHE — what slice 1 of the reference cache left (2026-11-26)
 

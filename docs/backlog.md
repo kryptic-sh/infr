@@ -280,7 +280,7 @@ the synthetic f16 model passed in every run.
   same symptom on the AMD iGPU is B207.
 - **Narrowed down (2026-11-27): the dp4a kernels behind `i8_dot`, not an
   Intel-only cause.** Each probe was `infr tune check --dev Vulkan0` on
-  gemma3-1b with `kernels.vulkan.dp4a_kq=false` added. Turning off
+  gemma3-1b with `tune.gemm.dp4a_kq=false` added. Turning off
   `tune.gemv.kq_fma`, `tune.device.sg_pref=32` (the subgroup width), `mmq`, or
   `mmv_mw` with `mrow` left the 33-token prompt's prefill mean KL at 6.1968e-2
   each time; decode moved at most from 5.94e-2 to 5.59e-2. With
@@ -1531,8 +1531,8 @@ keep the speed. What is left:
   at `d0c9ab18`, `INFR_TUNE=gemm.mmq_lo=false`, reference cache on). The gate
   fails it on two prompts:
   - **Prompt 2 (180 tokens):** prefill mean 5.69e-2, worst 0.59 at position 155.
-    With `--set kernels.vulkan.dp4a_kq=false` it is 6.17e-3, which matches the
-    CPU simulation of exact one-code quantization on that prompt
+    With `--set kernels.vulkan.tune.gemm.dp4a_kq=false` it is 6.17e-3, which
+    matches the CPU simulation of exact one-code quantization on that prompt
     (`cpu_act_quant`'s `per_position_against_the_reference`, scheme
     `32:0:0:127`, on the gate's prompts: a mean of 6.1e-3 from position 2 on,
     the decoded positions included). Every other check found the tile correct:
@@ -9875,8 +9875,8 @@ values. What it leaves:
       flips; at 170, 0.170 and does not; at 183 and 190 (position 179 a
       batched-prefill row) 0.166 and does not.
     - _It is the KV the dp4a K-quant prefill GEMM wrote **[ran]**._ With
-      `kernels.vulkan.dp4a_kq` off (`gpu-no-dp4a-kq`: `native_gemm_dp4a_q4k` and
-      `_q6k` are the only kernels that drop out, their weights then taking
+      `gemm.dp4a_kq` off (`gpu-no-dp4a-kq`: `native_gemm_dp4a_q4k` and `_q6k`
+      are the only kernels that drop out, their weights then taking
       `native_gemm_mmq_q4k_streamed` / `_q6k_streamed`, still int8 activations,
       and the int8 decode GEMVs unchanged) position 179 measures 2.17e-2 and
       does not flip, the decode phase's worst KL goes from 0.180 to 2.17e-2 and
@@ -9979,11 +9979,11 @@ values. What it leaves:
   **[I]**). Those are the two far paths, so the mmq GEMM on gemma's large
   activations was the first guess. A later run on `Vulkan1` under RADV points at
   the dp4a K-quant GEMM instead (`native_gemm_dp4a_q4k` / `_q6k`: with
-  `kernels.vulkan.dp4a_kq` off, prompt 2's decode worst KL goes from 0.180 to
-  2.17e-2 and its prefill mean from 1.53e-2 to 5.9e-3; the entry above on RADV).
-  The localization since puts it on the int8 rounding itself, on every int8
-  path, not on one kernel; until a device runs `gemm.mmq_lo`, gemma's Int8 row
-  stays a smoke check.
+  `gemm.dp4a_kq` off, prompt 2's decode worst KL goes from 0.180 to 2.17e-2 and
+  its prefill mean from 1.53e-2 to 5.9e-3; the entry above on RADV). The
+  localization since puts it on the int8 rounding itself, on every int8 path,
+  not on one kernel; until a device runs `gemm.mmq_lo`, gemma's Int8 row stays a
+  smoke check.
 - **The int8-free check's marker list is typed by hand** (`INT8_KERNEL_MARKERS`
   in `tests/gpu_tolerance.rs`): the Vulkan crate has no central list of
   int8-activation kernels, so an int8 kernel named outside the markers would
@@ -11396,11 +11396,11 @@ activations), and the tolerance gate's `vulkan_float` in
 `crates/infr-llama/src/tolerance/gate.rs`: the int8 coopmat GEMM's gate
 (`VulkanBackend::i8cm_kq_ready`) reads the tuning and the layout probe's result,
 not `i8_dot`, so `INFR_TUNE=gemm_i8cm_kq.enabled=true` turns it back on inside
-the gate's float configurations. `vulkan_float` also sets
-`dp4a_kq = Some(false)`, and that one is harmless: its `i8_dot = false` keeps
-the whole non-coopmat int8 tier off. `forced.rs` has a `tune_off` helper that
-writes a parameter at the command line's level, and its `gpu-no-dp4a-kq` uses
-it. Not a case: `kernels.vulkan.mmv_mw`, which is no alias (the adapter reads it
-from the config directly). Raised by the review of the `gemm.dp4a_kq` change;
-the options are `tune_off` at each such site, or a level the struct literal can
-carry so no site can get it wrong.
+the gate's float configurations. `vulkan_float` sets nothing for the dp4a
+K-quant GEMM (`gemm.dp4a_kq`, which has no alias): its `i8_dot = false` keeps
+the whole non-coopmat int8 tier off, that GEMM with it. `forced.rs` has a
+`tune_off` helper that writes a parameter at the command line's level, and its
+`gpu-no-dp4a-kq` uses it. Not a case: `kernels.vulkan.mmv_mw`, which is no alias
+(the adapter reads it from the config directly). Raised by the review of the
+`gemm.dp4a_kq` change; the options are `tune_off` at each such site, or a level
+the struct literal can carry so no site can get it wrong.

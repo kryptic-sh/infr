@@ -7226,8 +7226,7 @@ fn kq_fma_split_plan(m: usize, in_f: usize, out_f: usize, bn: usize, cu: usize) 
 
 /// Does the non-coopmat tier's dp4a GEMM for `(dt, m, in_f, out_f, w_off)` take the K-quant
 /// register-blocked kernel (`native_gemm_dp4a_kq.comp`) rather than the per-dtype
-/// `native_gemm_mmq_*` tile? Only where the tuning parameter `gemm.dp4a_kq` (alias
-/// `kernels.vulkan.dp4a_kq`) is on. Its shape contract is whole superblocks along k, whole tiles
+/// `native_gemm_mmq_*` tile? Only where the tuning parameter `gemm.dp4a_kq` is on. Its shape contract is whole superblocks along k, whole tiles
 /// along n, and a 1-D grid inside the guaranteed `maxComputeWorkGroupCount[0]`; at or below
 /// [`DP4A_KQ_MIN_ROWS`] the smaller mmq tile wastes less.
 fn dp4a_kq_ok(
@@ -8811,8 +8810,7 @@ mod tests {
 
     /// The dp4a K-quant GEMM takes a K-quant Linear past one half token tile whose k, weight
     /// offset and width fit its tile and whose grid a 1-D workgroup id reaches; everything else
-    /// keeps the per-dtype mmq tile, as does every shape with `gemm.dp4a_kq` off, whether the
-    /// parameter or its `kernels.vulkan.dp4a_kq` alias turned it off.
+    /// keeps the per-dtype mmq tile, as does every shape with `gemm.dp4a_kq` off.
     #[test]
     fn dp4a_kq_ok_gates_dtype_shape_and_rows() {
         use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
@@ -8828,13 +8826,8 @@ mod tests {
         assert!(!dp4a_kq_ok(&on, Q4K, 128, 2048, 2048, 128));
         assert!(!dp4a_kq_ok(&on, Q4K, 128, 2048, 2016, 0));
         assert!(!dp4a_kq_ok(&on, Q4K, 128 * 1024, 2048, 151_936, 0));
-        for env in [
-            &[("INFR_TUNE", "gemm.dp4a_kq=false")][..],
-            &[("INFR_NO_DP4A_KQ", "1")],
-        ] {
-            let off = fixture_tuning_env("unknown", env);
-            assert!(!dp4a_kq_ok(&off, Q4K, 128, 2048, 12288, 0), "{env:?}");
-        }
+        let off = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.dp4a_kq=false")]);
+        assert!(!dp4a_kq_ok(&off, Q4K, 128, 2048, 12288, 0));
     }
 
     /// [`split_k_window`] for `cu` compute units at the defaults, with the CU scaling on (`true`,

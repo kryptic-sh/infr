@@ -295,11 +295,11 @@ pub fn score_routing(
 /// Turn every int8-activation Vulkan kernel off: the int8 coopmat and dp4a K-quant prefill GEMMs,
 /// the dp4a `mmq` GEMMs (the coopmat tier's and the non-coopmat tier's, which wave64 and devices
 /// without coopmat take), the int8 multi-row and decode GEMVs: `i8_dot` gates every packed-int8
-/// dot kernel; the rest name the tiers it does not.
+/// dot kernel, the dp4a K-quant GEMM with them (it runs only inside the non-coopmat tier's int8
+/// arm); the rest name the tiers it does not.
 pub fn vulkan_float(c: &mut EngineConfig) {
     let v = &mut c.kernels.vulkan;
     v.i8cm_kq = false;
-    v.dp4a_kq = Some(false);
     v.mmq = false;
     v.mmv_mw = Some(false);
     v.mrow = false;

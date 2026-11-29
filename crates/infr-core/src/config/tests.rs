@@ -1279,7 +1279,6 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_NO_BM16",
         "INFR_NO_DN_CHUNK",
         "INFR_NO_DN_SPLIT",
-        "INFR_NO_DP4A_KQ",
         "INFR_NO_F32_MROW",
         "INFR_NO_F32_V4",
         "INFR_NO_FLASH_WARP",
@@ -1476,6 +1475,39 @@ fn removed_math_tier_env_is_not_read() {
             "INFR_CPU_MATH_TIER={v} was read"
         );
     }
+}
+
+/// The removed `kernels.vulkan.dp4a_kq` and its `INFR_NO_DP4A_KQ` (never released; the tuning
+/// parameter `gemm.dp4a_kq` replaced them) are not read in any layer: the environment specifies
+/// nothing, `--set` refuses the path, and a config file ignores the key with the unknown-key
+/// warning. Turns red if an alias for either reappears.
+#[test]
+fn removed_dp4a_kq_spellings_are_not_read() {
+    for v in ["", "0", "1"] {
+        assert!(
+            env_layer(&[("INFR_NO_DP4A_KQ", v)]).is_empty(),
+            "INFR_NO_DP4A_KQ={v} was read"
+        );
+    }
+    let err = cli::parse_reporting(&ConfigOverrides {
+        sets: vec!["kernels.vulkan.dp4a_kq=false".to_string()],
+        ..Default::default()
+    })
+    .unwrap_err();
+    assert!(
+        matches!(&err, ConfigError::UnknownPath { path, .. } if path == "kernels.vulkan.dp4a_kq"),
+        "{err:?}"
+    );
+    let (layer, warnings) = file::parse_str(
+        "[kernels.vulkan]\ndp4a_kq = false\n",
+        Path::new("infr.toml"),
+    )
+    .expect("an unknown key is a warning, not an error");
+    assert!(layer.is_empty(), "kernels.vulkan.dp4a_kq was read");
+    assert!(
+        matches!(&warnings[..], [w] if w.contains("unknown key `kernels.vulkan.dp4a_kq`")),
+        "{warnings:?}"
+    );
 }
 
 /// `kernels.cpu.max_tier` takes a tier name in every layer and refuses anything else at load

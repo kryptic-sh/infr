@@ -172,7 +172,6 @@ knobs! {
     "INFR_I8_COOPMAT"   => "kernels.vulkan.i8_coopmat",   Presence,    Ignored, "1", migrated;
     "INFR_I8_ROW_SCALE" => "kernels.vulkan.i8_row_scale", Presence,    Ignored, "1", migrated;
     "INFR_NO_I8CM_KQ"   => "kernels.vulkan.i8cm_kq",      PresenceInv, Ignored, "1", migrated;
-    "INFR_NO_DP4A_KQ"   => "kernels.vulkan.dp4a_kq",      PresenceOptFalse, Ignored, "1", migrated;
     "INFR_NO_F16"       => "kernels.vulkan.f16",          PresenceInv, Ignored, "1", migrated;
     "INFR_NO_I8DOT"     => "kernels.vulkan.i8_dot",       PresenceInv, Ignored, "1", migrated;
     "INFR_FORCE_WAVE64" => "kernels.vulkan.force_wave64", Presence,    Ignored, "1", migrated;
@@ -398,10 +397,15 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
 /// - `INFR_CPU_MATH_TIER` — DEAD, never released: `kernels.cpu.max_tier` (`INFR_CPU_MAX_TIER`)
 ///   replaced it. The only reference left is `config::tests::removed_math_tier_env_is_not_read`,
 ///   which holds it unread. Do not add it to `Config`.
+/// - `INFR_NO_DP4A_KQ` — DEAD, never released: the Vulkan tuning parameter `gemm.dp4a_kq`
+///   (`INFR_TUNE=gemm.dp4a_kq=false`) replaced it and `kernels.vulkan.dp4a_kq`. The only reference
+///   left is `config::tests::removed_dp4a_kq_spellings_are_not_read`, which holds both unread. Do
+///   not add either to `Config`.
 pub const NOT_KNOBS: &[&str] = &[
     "INFR_TP",
     "INFR_EP",
     "INFR_CPU",
     "INFR_METAL",
     "INFR_CPU_MATH_TIER",
+    "INFR_NO_DP4A_KQ",
 ];

@@ -36,13 +36,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   by default, `INFR_MMV_Q4K_META=0|1`), the alias of the
   `mmv_mrow.q4k_packed_meta` tuning parameter, so a struct literal of it must
   set it or use `..Default::default()`.
-- **`infr_core::config::VulkanCfg::dp4a_kq` is now `Option<bool>`** (unset by
-  default), the alias of the new `gemm.dp4a_kq` tuning parameter: code that set
-  it to `false` sets `Some(false)`, and `None` leaves the device's tuning in
-  charge, which code outside the Vulkan backend cannot read (`infr tune show`
-  prints it). `kernels.vulkan.dp4a_kq = false`,
-  `--set kernels.vulkan.dp4a_kq=false` and `INFR_NO_DP4A_KQ` still turn the GEMM
-  off.
 - **`infr_core::graph::Op` gains `AttnTemp`**, the position-dependent attention
   temperature, so an exhaustive match on `Op` must handle it.
 - **`infr_cpu::op_tap::TappedOp` gains `Mla`, `MulVec` and `AttnTemp`**, so an
@@ -150,8 +143,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `native_gemm_mmq_*` tile, on one int8 code or two (`gemm.mmq_lo`) alike, so a
   tuning-table row can turn it off for a device class. On by default, as before,
   except on integrated Intel Xe1 under Mesa ANV, where a row turns it off (see
-  Changed). `INFR_TUNE=gemm.dp4a_kq=false` turns it off, and
-  `kernels.vulkan.dp4a_kq` (`INFR_NO_DP4A_KQ`) is its alias.
+  Changed). `INFR_TUNE=gemm.dp4a_kq=false` turns it off.
 - **Tuning parameter `mmv_mrow.q4k_packed_meta`: packed Q4_K header loads in the
   four-output int8 decode GEMV.** It selects a twin of `native_mmv_mrow_q4k_o4`,
   `_o4_m4` and `_o4_m4_res` that reads each super-block header with one 16-byte
@@ -908,8 +900,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   roughly (from different windows): pp512 about 146 to 306 t/s on Qwen3-1.7B,
   209 to 442 on Llama-3.2-1B and 343 to 371 on gemma-3-1b, so the two-code cost
   in the entry above is more than won back. Every other device is unchanged.
-  `INFR_TUNE=gemm.dp4a_kq=true` or `kernels.vulkan.dp4a_kq = true` turns the
-  dp4a tile back on.
+  `INFR_TUNE=gemm.dp4a_kq=true` turns the dp4a tile back on.
 - **A context whose RoPE angles would pass 2^24 rad is refused at session
   sizing**, on every backend, where it used to be accepted. The largest angle is
   the last position over the smallest rope frequency divisor
@@ -1486,7 +1477,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     float association of the per-block scaling moved. Per call on Qwen3-1.7B
     pp512: the fused gate/up 13.6 to 8.0 ms, the Q6_K `ffn_down` 8.0 to 4.1 ms,
     the 2048-wide projections 2.3 to 1.3 ms. Turn it off with
-    `INFR_NO_DP4A_KQ=1` (`kernels.vulkan.dp4a_kq = false`).
+    `INFR_TUNE=gemm.dp4a_kq=false`.
   - **Non-coopmat prefill attention (`attn_nc_fa.comp`)** register-blocks the
     score and output tiles, runs the softmax on every thread and keeps the
     output accumulator in registers: 6.5 to 2.3 ms per call on Qwen3-1.7B pp512.

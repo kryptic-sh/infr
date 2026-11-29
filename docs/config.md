@@ -265,9 +265,8 @@ and these exist to force one off when bisecting a correctness or perf problem.
 - **`[kernels.vulkan]`** (the biggest section): capability masks (`coopmat`,
   `f16`, `i8_dot`, `coopmat_8x8`, `i8_coopmat`), the `force_wave64` testing knob
   (runs the wave64 path that AMD GCN takes on a device that can pin 32),
-  GEMM/GEMV tiers (`gemm_warp`, `mmq`, `dp4a_kq` — an alias of the
-  `gemm.dp4a_kq` tuning parameter, see below — `mmv`, `mmv_q4k_meta` — an alias
-  of the `mmv_mrow.q4k_packed_meta` tuning parameter, see below — `mrow`,
+  GEMM/GEMV tiers (`gemm_warp`, `mmq`, `mmv`, `mmv_q4k_meta` — an alias of the
+  `mmv_mrow.q4k_packed_meta` tuning parameter, see below — `mrow`,
   `moe_small_m`, the `[kernels.vulkan.gemv]` sub-table), attention
   (`flash_warp`, `flash_splits`, `flash_min_rows`, `pv_splits`), DeltaNet
   (`dn_chunk_scan`, `dn_chunk`, `dn_split`), and the plumbing switches
@@ -441,9 +440,9 @@ the register-blocked int8-dot GEMM (`native_gemm_dp4a_kq`) wherever its shape
 contract holds; off, they take the per-dtype `native_gemm_mmq_*` tile instead,
 on one int8 code or on two (`gemm.mmq_lo`) alike. Default: on, except on
 integrated Intel Xe1 under Mesa ANV, where the table row
-`intel-xe-lp-anv-integrated-no-dp4a-kq` turns it off. `kernels.vulkan.dp4a_kq`
-(`INFR_NO_DP4A_KQ` turns it off) is its alias: unset leaves the parameter in
-charge, and `true` or `false` sets it at its level.
+`intel-xe-lp-anv-integrated-no-dp4a-kq` turns it off.
+`INFR_TUNE=gemm.dp4a_kq=false` turns it off everywhere; it has no older
+spelling.
 
 Three parameters are not kernel choices; they decide how a forward is cut into
 submits, so that no submit runs long enough for a driver's watchdog to reset the
@@ -670,14 +669,13 @@ on a device that cannot pin a 16-wide subgroup runs at 32, as it always has;
 **The older knobs are aliases.** `device.subgroup_pref` (`INFR_SG`),
 `kernels.vulkan.flash_splits`, `pv_splits`, `flash_min_rows`, `flash_bm32`,
 `mmv_mw_warps`, `moe_small_m`, `canvas_chunk_n`, `i8cm_kq` (`INFR_NO_I8CM_KQ`),
-`dp4a_kq` (`INFR_NO_DP4A_KQ`), `kq_fma_gemv` (`INFR_KQ_FMA_GEMV`),
-`mmv_q4k_meta` (`INFR_MMV_Q4K_META`), `gfx_queue` (`INFR_GFX_QUEUE`) and the
-whole `[kernels.vulkan.gemv]` group keep their names, grammars and meanings —
-including their old clamps and fallbacks — and write the matching parameter at
-the level that set them (`infr tune show` labels it, e.g.
-`env alias INFR_FLASH_SPLITS`). At the same level the new `tune` key wins over
-the alias; across levels the higher level wins whichever spelling it uses. An
-alias set to a value that has no effect — its unset spelling
+`kq_fma_gemv` (`INFR_KQ_FMA_GEMV`), `mmv_q4k_meta` (`INFR_MMV_Q4K_META`),
+`gfx_queue` (`INFR_GFX_QUEUE`) and the whole `[kernels.vulkan.gemv]` group keep
+their names, grammars and meanings — including their old clamps and fallbacks —
+and write the matching parameter at the level that set them (`infr tune show`
+labels it, e.g. `env alias INFR_FLASH_SPLITS`). At the same level the new `tune`
+key wins over the alias; across levels the higher level wins whichever spelling
+it uses. An alias set to a value that has no effect — its unset spelling
 (`--set kernels.vulkan.mmv_mw_warps=none`), `i8cm_kq = true`, `no_rm = false`, a
 `gemv.variant` name with no build — resets the parameter at its level to what
 the defaults, rows and tuning file give, so it still beats a lower level's

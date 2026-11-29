@@ -1213,16 +1213,6 @@ pub(crate) static ALIASES: &[Alias] = &[
         },
     },
     Alias {
-        path: "kernels.vulkan.dp4a_kq",
-        params: &["gemm.dp4a_kq"],
-        read: |c, _| {
-            c.kernels
-                .vulkan
-                .dp4a_kq
-                .map(|v| vec![("gemm.dp4a_kq", Value::Bool(v))])
-        },
-    },
-    Alias {
         path: "kernels.vulkan.kq_fma_gemv",
         params: &["gemv.kq_fma"],
         read: |c, _| {

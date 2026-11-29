@@ -256,6 +256,20 @@ both before and after the shared-instance change (`nvidia/shared-instance`,
 Intel iGPU and the MX550 are possibly both in the one test; which device was
 lost is not known.
 
+### B-SHARED-VK-FOLLOWUPS — loose ends of the shared `VkInstance` (2026-11-30)
+
+**Kind:** review findings outside the shared-instance change; not fixed.
+
+- The comment on `unsafe impl Send/Sync for VulkanShared` says the handles are
+  safe "when accessed through our Mutexes"; the instance (`SharedVk`) is now
+  shared with no mutex, so the comment no longer says why the impls are sound.
+- With one instance for the process, whether a GPU that appears after it was
+  created gets listed depends on the loader re-enumerating physical devices on
+  that instance. Not checked on any driver.
+- `many_backends_keep_their_device`
+  (`crates/infr-vulkan/tests/many_backends.rs`) matches the device by name, not
+  UUID, so two identical GPUs would pass as one.
+
 ### B-PROF-METAL-TAPE — Metal's decode tape is a profiling blind spot with no notice (2026-11-29)
 
 **Kind:** gap, found by reading; not fixed, and not testable here (no Metal
@@ -1341,9 +1355,12 @@ the free at once while the free figure came back about 2 s later. Left:
   window; RADV releasing freed buffers late (about half a second, per
   B-GUARD-POOLED), which could hide a probe's drop; and drivers whose budget
   updates lazily (NVIDIA, Windows).
-- **Two backends on one device in one process.** On ANV they do not see each
-  other's unwritten allocations, since each `VkInstance` counts only its own.
-  This predates the ceiling.
+- **Two backends on one device in one process.** This entry said that on ANV
+  they do not see each other's unwritten allocations, since each `VkInstance`
+  counts only its own. Every backend now shares the process's one `VkInstance`
+  (`SharedVk` in `crates/infr-vulkan/src/lib.rs`), so that reason no longer
+  applies; whether two backends on ANV now see each other's unwritten
+  allocations is unverified since that change.
 - **Verification gap.** No CPU test checks how `vram_info`'s `held` flag or
   `device_local_room` is wired to the ceiling; only the ignored pool GPU tests
   (`a_pooled_buffer_in_an_open_block_is_admitted_below_its_size`,

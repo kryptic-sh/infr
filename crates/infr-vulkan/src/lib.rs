@@ -119,6 +119,93 @@ struct DeviceId {
     name: String,
 }
 
+/// The process's one Vulkan loader and `VkInstance`, which every backend and every
+/// [`VulkanBackend::enumerate_devices`] use: a backend creates and destroys only its own
+/// `VkDevice`. Drivers do not survive unbounded instance lifetimes in one process (NVIDIA's stops
+/// listing its GPU after a fixed number of them), and creating one is slow, so the process creates
+/// one and never destroys it.
+///
+/// **Lifetime.** Created by the first [`shared_vk`] that succeeds and never destroyed: it is leaked
+/// at exit, where the OS reclaims it with the process, as for any process-lifetime singleton. A
+/// count of users that destroys it at zero would not do, since tests build backends one after
+/// another and every return to zero would cost an instance lifetime. Because it outlives
+/// everything, no `VkDevice` (or any object made from one) can outlive it, whatever order
+/// backends drop in, and a backend that leaks its device after a GPU hang leaks nothing more.
+/// `tests::the_shared_instance_is_never_destroyed` scans the crate's `src/` for a second creation
+/// or any destruction of it, or of an instance-level child object; being a text scan, it cannot
+/// see a call built by a macro or made outside `src/` (`tests/`, `examples/` and `benches/` are
+/// not scanned, and the examples create instances of their own, in their own processes).
+///
+/// **Instance-level choices** are fixed here, once: Vulkan 1.3, the `infr` app info, no instance
+/// extensions and no layers, as every backend asked for; a device listing, which used to send no
+/// application or engine name, now sends this one too. Nothing in [`Config`] reaches instance
+/// creation, so no backend can ask for a different instance. What the loader reads from the
+/// environment at creation (`VK_LOADER_LAYERS_ENABLE`, `VK_INSTANCE_LAYERS`, `VK_DRIVER_FILES`
+/// and the like) is read at the first creation only: a process that changes them later runs on
+/// the instance they described then.
+///
+/// **Threads.** `ash::Entry` and `ash::Instance` are `Send + Sync` (function tables, a reference
+/// to the loaded library, and the dispatchable handle ash declares both). Vulkan requires external
+/// synchronisation of the instance handle only for `vkDestroyInstance`, which is never called; the
+/// other instance-level calls used on it (among others `vkEnumeratePhysicalDevices`,
+/// `vkEnumerateDeviceExtensionProperties`, the `vkGetPhysicalDevice*` queries,
+/// `vkGetInstanceProcAddr` and `vkCreateDevice`) need none, so sharing it takes no lock. The
+/// instance has no debug messenger or surface, whose destruction would need one.
+struct SharedVk {
+    entry: ash::Entry,
+    instance: ash::Instance,
+}
+
+/// The process's [`SharedVk`], created on first use. A failure (no loader, no driver) is not kept:
+/// the next call tries again, which costs no instance lifetime since none was created.
+fn shared_vk() -> Result<&'static SharedVk> {
+    static SHARED: OnceLock<SharedVk> = OnceLock::new();
+    static CREATING: Mutex<()> = Mutex::new(());
+    init_once(&SHARED, &CREATING, create_shared_vk)
+}
+
+/// The value in `cell`, `create`d when there is none yet, at most once per success however many
+/// threads ask at once: `creating` serialises the creators, and a creator that finds the cell
+/// filled after taking it returns that value. An `Err` leaves the cell empty.
+fn init_once<'a, T>(
+    cell: &'a OnceLock<T>,
+    creating: &Mutex<()>,
+    create: impl FnOnce() -> Result<T>,
+) -> Result<&'a T> {
+    if let Some(v) = cell.get() {
+        return Ok(v);
+    }
+    // A creator that panicked left nothing in the cell, so the lock guards nothing broken.
+    let _guard = creating
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(v) = cell.get() {
+        return Ok(v);
+    }
+    let v = create()?;
+    Ok(cell.get_or_init(|| v))
+}
+
+/// Load the Vulkan loader and create the shared instance (see [`SharedVk`] for what it is created
+/// with). The error texts are the ones the bench harness recognises as "no Vulkan here".
+fn create_shared_vk() -> Result<SharedVk> {
+    let entry = unsafe { ash::Entry::load() }.map_err(|e| be(format!("ash::Entry::load: {e}")))?;
+    let app_info = vk::ApplicationInfo::default()
+        .application_name(c"infr")
+        .application_version(vk::make_api_version(0, 0, 1, 0))
+        .engine_name(c"infr-vulkan")
+        .engine_version(vk::make_api_version(0, 0, 1, 0))
+        .api_version(vk::API_VERSION_1_3);
+    let instance = unsafe {
+        entry.create_instance(
+            &vk::InstanceCreateInfo::default().application_info(&app_info),
+            None,
+        )
+    }
+    .map_err(|e| be(format!("create_instance: {e}")))?;
+    Ok(SharedVk { entry, instance })
+}
+
 /// The `VulkanN` list as this process first saw it: the device behind each index for the rest of
 /// the process. An index is only a position in the loader's answer at that moment, and that answer
 /// can change mid-process when a driver stops listing its GPU, after which every index past it
@@ -534,8 +621,9 @@ struct VulkanShared {
     // Rust drops struct fields in *declaration order*.  We keep `pool`
     // in a `ManuallyDrop` so we can drop it explicitly before calling
     // `destroy_device` in the `Drop` impl.
-    _entry: ash::Entry,
-    instance: ash::Instance,
+    /// The process's shared instance ([`SharedVk`]), which outlives every backend: `Drop` destroys
+    /// only the device.
+    instance: &'static ash::Instance,
     physical_device: vk::PhysicalDevice,
     device: ash::Device,
     queue: vk::Queue,
@@ -870,8 +958,9 @@ impl Drop for VulkanShared {
             self.device.destroy_command_pool(pool, None);
             // Drop the allocator *before* destroying the device.
             ManuallyDrop::drop(&mut self.pool);
+            // The device is the last object this backend owns. The instance is the process's
+            // (`SharedVk`) and stays: it is never destroyed, so it outlives this device.
             self.device.destroy_device(None);
-            self.instance.destroy_instance(None);
         }
     }
 }
@@ -2441,86 +2530,73 @@ impl VulkanBackend {
             .map(|i| (i as u32, last_resort))
     }
 
-    /// Enumerate the Vulkan GPUs WITHOUT building a backend (a cheap instance +
-    /// `enumerate_physical_devices`, torn down before returning). Feeds the `infr devices` listing
-    /// and the interconnect probe. Each entry's `index` is the `VulkanN` / `INFR_DEV` / `new_on`
-    /// handle; CPU devices (llvmpipe, lavapipe) are not listed and take no index. The indices are
-    /// those of the process's first listing, so they stay stable: a GPU gone since is left out and
-    /// its index is not reused. Also reports the external-memory extensions each device exposes —
-    /// the P2P / host-less-transfer feasibility signal the multi-GPU campaign needs.
+    /// Enumerate the Vulkan GPUs WITHOUT building a backend (`enumerate_physical_devices` on the
+    /// process's shared instance, which every backend uses too, so a listing creates no instance
+    /// of its own). Feeds the `infr devices` listing and the interconnect probe. Each entry's
+    /// `index` is the `VulkanN` / `INFR_DEV` / `new_on` handle; CPU devices (llvmpipe, lavapipe)
+    /// are not listed and take no index. The indices are those of the process's first listing, so
+    /// they stay stable: a GPU gone since is left out and its index is not reused. Also reports the
+    /// external-memory extensions each device exposes — the P2P / host-less-transfer feasibility
+    /// signal the multi-GPU campaign needs.
     ///
     /// Takes the caller's [`Config`] because `is_default_pick` marks the device
     /// [`new_with`](Self::new_with) WOULD bind, which `device.dev` (`INFR_DEV`) steers.
     pub fn enumerate_devices(cfg: &Config) -> Result<Vec<DeviceInfo>> {
         Self::reject_on_apple()?;
-        let entry =
-            unsafe { ash::Entry::load() }.map_err(|e| be(format!("ash::Entry::load: {e}")))?;
-        let app_info = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
-        let instance = unsafe {
-            entry.create_instance(
-                &vk::InstanceCreateInfo::default().application_info(&app_info),
-                None,
-            )
-        }
-        .map_err(|e| be(format!("create_instance: {e}")))?;
-
-        let result = (|| -> Result<Vec<DeviceInfo>> {
-            let (pdevices, ids) = Self::physical_devices(&instance)?;
-            let snapshot = device_snapshot_cell();
-            let default_pick = Self::pick_device(snapshot, &ids, None, cfg.device.dev.as_deref())
-                .ok()
-                .map(|(index, _)| index);
-            // Indexed as `--dev` and `new_on` bind them: a GPU gone since the process first looked
-            // is left out, and its index stays taken.
-            let listed = snapshot_positions(device_snapshot(snapshot, &ids), &ids);
-            let mut out = Vec::with_capacity(listed.len());
-            for (index, pos) in listed {
-                let pd = pdevices[pos];
-                let p = unsafe { instance.get_physical_device_properties(pd) };
-                let name = ids[pos].name.clone();
-                let mp = unsafe { instance.get_physical_device_memory_properties(pd) };
-                let vram_bytes: u64 = (0..mp.memory_heap_count as usize)
-                    .filter(|&h| {
-                        mp.memory_heaps[h]
-                            .flags
-                            .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
-                    })
+        let instance = &shared_vk()?.instance;
+        let (pdevices, ids) = Self::physical_devices(instance)?;
+        let snapshot = device_snapshot_cell();
+        let default_pick = Self::pick_device(snapshot, &ids, None, cfg.device.dev.as_deref())
+            .ok()
+            .map(|(index, _)| index);
+        // Indexed as `--dev` and `new_on` bind them: a GPU gone since the process first looked
+        // is left out, and its index stays taken.
+        let listed = snapshot_positions(device_snapshot(snapshot, &ids), &ids);
+        let mut out = Vec::with_capacity(listed.len());
+        for (index, pos) in listed {
+            let pd = pdevices[pos];
+            let p = unsafe { instance.get_physical_device_properties(pd) };
+            let name = ids[pos].name.clone();
+            let mp = unsafe { instance.get_physical_device_memory_properties(pd) };
+            let vram_bytes: u64 = (0..mp.memory_heap_count as usize)
+                .filter(|&h| {
+                    mp.memory_heaps[h]
+                        .flags
+                        .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
+                })
+                .map(|h| mp.memory_heaps[h].size)
+                .sum();
+            // The figure the guard counts on this device (`vram_info`): every heap on a
+            // unified-memory part, which is every integrated one.
+            let integrated = p.device_type == vk::PhysicalDeviceType::INTEGRATED_GPU;
+            let budgeted = if integrated {
+                (0..mp.memory_heap_count as usize)
                     .map(|h| mp.memory_heaps[h].size)
-                    .sum();
-                // The figure the guard counts on this device (`vram_info`): every heap on a
-                // unified-memory part, which is every integrated one.
-                let integrated = p.device_type == vk::PhysicalDeviceType::INTEGRATED_GPU;
-                let budgeted = if integrated {
-                    (0..mp.memory_heap_count as usize)
-                        .map(|h| mp.memory_heaps[h].size)
-                        .sum()
-                } else {
-                    vram_bytes
-                };
-                let exts = unsafe { instance.enumerate_device_extension_properties(pd) }
-                    .unwrap_or_default();
-                let has = |name: &CStr| {
-                    exts.iter()
-                        .any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) == name })
-                };
-                out.push(DeviceInfo {
-                    index,
-                    name,
-                    device_type: device_type_str(p.device_type),
-                    integrated,
-                    vram_bytes,
-                    is_default_pick: default_pick == Some(index),
-                    vram_limit: vram_cap(cfg.kernels.vulkan.vram_limit, budgeted)
-                        .map(|cap| (cap, budgeted)),
-                    external_memory: has(c"VK_KHR_external_memory"),
-                    external_memory_fd: has(c"VK_KHR_external_memory_fd"),
-                    external_memory_dma_buf: has(c"VK_EXT_external_memory_dma_buf"),
-                });
-            }
-            Ok(out)
-        })();
-        unsafe { instance.destroy_instance(None) };
-        result
+                    .sum()
+            } else {
+                vram_bytes
+            };
+            let exts =
+                unsafe { instance.enumerate_device_extension_properties(pd) }.unwrap_or_default();
+            let has = |name: &CStr| {
+                exts.iter()
+                    .any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) == name })
+            };
+            out.push(DeviceInfo {
+                index,
+                name,
+                device_type: device_type_str(p.device_type),
+                integrated,
+                vram_bytes,
+                is_default_pick: default_pick == Some(index),
+                vram_limit: vram_cap(cfg.kernels.vulkan.vram_limit, budgeted)
+                    .map(|cap| (cap, budgeted)),
+                external_memory: has(c"VK_KHR_external_memory"),
+                external_memory_fd: has(c"VK_KHR_external_memory_fd"),
+                external_memory_dma_buf: has(c"VK_EXT_external_memory_dma_buf"),
+            });
+        }
+        Ok(out)
     }
 
     /// **The real constructor.** Build a backend on the default device, reading every
@@ -2559,8 +2635,9 @@ impl VulkanBackend {
     /// device that held it in this process's first listing: a later call binds that device by
     /// UUID or fails, never a device that has since taken its position. This is the multi-device
     /// foundation: two backends built with different indices can be held live simultaneously (each
-    /// owns its own instance + logical device + allocator), enabling later tensor/expert-parallel
-    /// slices. An out-of-range `index` is a hard error, never a silent fallback.
+    /// owns its own logical device + allocator, on the process's one shared instance), enabling
+    /// later tensor/expert-parallel slices. An out-of-range `index` is a hard error, never a silent
+    /// fallback.
     ///
     /// The environment-sourced twin of [`new_on_with`](Self::new_on_with); see [`new`](Self::new).
     pub fn new_on(index: usize) -> Result<Self> {
@@ -2604,64 +2681,40 @@ impl VulkanBackend {
         let vkcfg = &cfg.kernels.vulkan;
         check_vram_limit(vkcfg.vram_limit)?;
 
-        // ── entry ──────────────────────────────────────────────────────────────
-        let entry =
-            unsafe { ash::Entry::load() }.map_err(|e| be(format!("ash::Entry::load: {e}")))?;
+        // ── instance: the process's, shared (see `SharedVk`) ───────────────────
+        let SharedVk { entry, instance } = shared_vk()?;
 
-        // ── instance (Vulkan 1.3) ──────────────────────────────────────────────
-        let app_info = vk::ApplicationInfo::default()
-            .application_name(c"infr")
-            .application_version(vk::make_api_version(0, 0, 1, 0))
-            .engine_name(c"infr-vulkan")
-            .engine_version(vk::make_api_version(0, 0, 1, 0))
-            .api_version(vk::API_VERSION_1_3);
-
-        // Native Vulkan drivers only (Linux/Windows AMD/NVIDIA/Intel). The MoltenVK portability
-        // opt-in that used to live here was removed with the Apple guard above — Apple is the only
-        // place a portability driver is enumerated, and infr no longer runs Vulkan there.
-        let instance = unsafe {
-            entry.create_instance(
-                &vk::InstanceCreateInfo::default().application_info(&app_info),
-                None,
-            )
-        }
-        .map_err(|e| be(format!("create_instance: {e}")))?;
-
-        // RAII cleanup for the partially-built device. `ash::Instance`/`Device` have NO `Drop`
-        // (only `VulkanShared::Drop` frees them), so every `Err`/`?` return below this point would
-        // otherwise leak the `VkInstance` — and, once they exist, the `VkDevice` + command pool —
-        // for the whole process life. That is a RECOVERABLE path (the seam catches the `Err` and
-        // falls back to CPU), so the leak is permanent per launch: the subgroup-32 rejection, the
-        // `INFR_SUBMIT_DISPATCHES` env guard, `!has_bda`, a failed `create_command_pool`
-        // or allocator build all return here. Mirror `enumerate_devices`, which destroys its
-        // instance unconditionally on the way out. Holds independent handle CLONES (ash handles are
-        // trivially copyable and their `Drop` is a no-op), so the success path — which DISARMS this
-        // just before the originals move into `VulkanShared` — is byte-for-byte unchanged and never
+        // RAII cleanup for the partially-built device. `ash::Device` has NO `Drop` (only
+        // `VulkanShared::Drop` frees it), so every `Err`/`?` return below `create_device` would
+        // otherwise leak the `VkDevice` + command pool for the whole process life. That is a
+        // RECOVERABLE path (the seam catches the `Err` and falls back to CPU), so the leak is
+        // permanent per launch: the subgroup-32 rejection, the `INFR_SUBMIT_DISPATCHES` env guard,
+        // `!has_bda`, a failed `create_command_pool` or allocator build all return here. The
+        // instance is the process's and is never destroyed here. Holds independent handle CLONES
+        // (ash handles are trivially copyable and their `Drop` is a no-op), so the success path —
+        // which DISARMS this just before the originals move into `VulkanShared` — never
         // double-frees.
-        struct InstanceCleanup {
-            instance: ash::Instance,
+        struct DeviceCleanup {
             device: Option<ash::Device>,
             pool: vk::CommandPool,
             armed: bool,
         }
-        impl Drop for InstanceCleanup {
+        impl Drop for DeviceCleanup {
             fn drop(&mut self) {
                 if !self.armed {
                     return;
                 }
-                unsafe {
-                    if let Some(device) = &self.device {
+                if let Some(device) = &self.device {
+                    unsafe {
                         if self.pool != vk::CommandPool::null() {
                             device.destroy_command_pool(self.pool, None);
                         }
                         device.destroy_device(None);
                     }
-                    self.instance.destroy_instance(None);
                 }
             }
         }
-        let mut cleanup = InstanceCleanup {
-            instance: instance.clone(),
+        let mut cleanup = DeviceCleanup {
             device: None,
             pool: vk::CommandPool::null(),
             armed: true,
@@ -2678,7 +2731,7 @@ impl VulkanBackend {
         // on a different GPU than the one asked for produces numbers that look plausible and are
         // wrong, which is far worse than refusing to start. So is a snapshot GPU that is gone,
         // even when nothing at all is listed now (see `pick_device`).
-        let (pdevices, ids) = Self::physical_devices(&instance)?;
+        let (pdevices, ids) = Self::physical_devices(instance)?;
 
         // Make enumeration VISIBLE (the campaign asked for it): one line per physical device at
         // init — index (the `VulkanN` / `INFR_DEV` / `new_on` handle), name, class, device-local
@@ -2753,7 +2806,7 @@ impl VulkanBackend {
         // UNEXERCISED ON THIS HARDWARE — RDNA3 advertises neither extension (see the module doc).
         let post_ash = unsafe {
             crate::vkext::query_post_ash_features(
-                &instance,
+                instance,
                 physical_device,
                 has_bf16_ext,
                 has_f8_ext,
@@ -2942,7 +2995,7 @@ impl VulkanBackend {
             vk::ComponentTypeKHR,
         );
         let coopmat_configs: Vec<CoopmatConfig> = if has_coop_ext_feat {
-            let cm = ash::khr::cooperative_matrix::Instance::new(&entry, &instance);
+            let cm = ash::khr::cooperative_matrix::Instance::new(entry, instance);
             unsafe { cm.get_physical_device_cooperative_matrix_properties(physical_device) }
                 .map(|v| {
                     v.iter()
@@ -2999,7 +3052,7 @@ impl VulkanBackend {
         // `caps::coopmat_trust` for both rules and their upstream citation. The verdict is applied
         // as a FILTER over the enumerated shape list below, so a shape this driver may not be
         // believed about never reaches the tile preference order.
-        let device_probe = probe_device_facts(&instance, physical_device, &has_ext);
+        let device_probe = probe_device_facts(instance, physical_device, &has_ext);
         let device_arch = crate::caps::device_architecture(&device_probe);
         // A driver that never reported an id must not be PRINTED as one either (ash's `DriverId`
         // default is `AMD_PROPRIETARY`).
@@ -3037,7 +3090,7 @@ impl VulkanBackend {
         // reading the extension list — the extension being present says almost nothing, which is the
         // whole reason `caps::check_coopmat2_support` exists. Warn only when the extension IS
         // advertised and the gate still says no; silent on every device that lacks it entirely.
-        let coopmat2_probe = probe_coopmat2(&entry, &instance, physical_device, &has_ext, has_bda);
+        let coopmat2_probe = probe_coopmat2(entry, instance, physical_device, &has_ext, has_bda);
         let coopmat2 = crate::caps::check_coopmat2_support(&coopmat2_probe);
         if let (true, Err(why)) = (coopmat2_probe.has_ext, &coopmat2) {
             tracing::warn!(
@@ -3256,7 +3309,7 @@ impl VulkanBackend {
         // Diagnostics only: lets a lost device say what faulted (`gpu_wait::fault_report`).
         // Enabled wherever offered; nothing reads it until the device is lost.
         let has_device_fault =
-            gpu_wait::device_fault_supported(&instance, physical_device, &has_ext);
+            gpu_wait::device_fault_supported(instance, physical_device, &has_ext);
         if has_device_fault {
             ext_ptrs.push(ash::ext::device_fault::NAME.as_ptr());
         }
@@ -3477,7 +3530,7 @@ impl VulkanBackend {
         let device = unsafe { instance.create_device(physical_device, &device_ci, None) }
             .map_err(|e| be(format!("create_device: {e}")))?;
         // Register the device so any Err below (subgroup-32/env guards, allocator build) destroys
-        // it instead of leaking it — see `InstanceCleanup` above.
+        // it instead of leaking it — see `DeviceCleanup` above.
         cleanup.device = Some(device.clone());
 
         let queue = unsafe { device.get_device_queue(queue_family_index, 0) };
@@ -3727,20 +3780,20 @@ impl VulkanBackend {
             })
             .unwrap_or(vk::PipelineCache::null());
 
-        // Built before `instance`/`device` move into `VulkanShared` below.
+        // Built before `device` moves into `VulkanShared` below.
         let push_descriptor =
-            has_push_descriptor.then(|| ash::khr::push_descriptor::Device::new(&instance, &device));
+            has_push_descriptor.then(|| ash::khr::push_descriptor::Device::new(instance, &device));
 
         // External-memory fd loader (`vkGetMemoryFdKHR`/`vkGetMemoryFdPropertiesKHR`) — present only
         // when the device extension was enabled above. `Some` here is the sole gate the P2P path
         // checks (`p2p.rs`); `None` = this backend offers no host-less cross-device transport.
         let external_memory_fd =
-            has_ext_mem_fd.then(|| ash::khr::external_memory_fd::Device::new(&instance, &device));
+            has_ext_mem_fd.then(|| ash::khr::external_memory_fd::Device::new(instance, &device));
         // External-semaphore fd loader (`vkGetSemaphoreFdKHR`/`vkImportSemaphoreFdKHR`) — the gate for
         // the tensor-parallel GPU-side all-reduce sync. `Some` only when the fd ext AND the timeline
         // feature are both present (both enabled above); else the all-reduce uses the host fence.
         let external_semaphore_fd =
-            has_ext_sem.then(|| ash::khr::external_semaphore_fd::Device::new(&instance, &device));
+            has_ext_sem.then(|| ash::khr::external_semaphore_fd::Device::new(instance, &device));
 
         let mem_props = unsafe { instance.get_physical_device_memory_properties(physical_device) };
         // Probed for UMA parts ONLY — on a discrete card the non-device-local heap is host RAM
@@ -3756,11 +3809,11 @@ impl VulkanBackend {
         let gpu_wait = gpu_wait::GpuWait::new(
             &device,
             gpu_wait::checked_timeout_ms(cfg.device.gpu_wait_timeout_ms).map_err(be)?,
-            has_device_fault.then(|| ash::ext::device_fault::Device::new(&instance, &device)),
+            has_device_fault.then(|| ash::ext::device_fault::Device::new(instance, &device)),
         )?;
 
-        // Success: the instance/device/pool now move into `VulkanShared` (which owns their
-        // destruction). Disarm so `cleanup`'s Drop is a no-op and never double-frees them.
+        // Success: the device/pool now move into `VulkanShared` (which owns their destruction).
+        // Disarm so `cleanup`'s Drop is a no-op and never double-frees them.
         cleanup.armed = false;
 
         let vram_limit = cfg.kernels.vulkan.vram_limit;
@@ -3772,7 +3825,6 @@ impl VulkanBackend {
             rope_freq_tables: Mutex::new(HashMap::new()),
             cfg,
             shared: Arc::new(VulkanShared {
-                _entry: entry,
                 instance,
                 physical_device,
                 device,
@@ -7047,6 +7099,138 @@ mod tests {
             "tolerated, not an error"
         );
         assert!(spec(Some("VulkanX")).is_err(), "typo protection preserved");
+    }
+
+    /// Backends built one after another get the one value `init_once` created first: the shared
+    /// instance is created once per process, not once per backend.
+    #[test]
+    fn init_once_creates_once_for_sequential_callers() {
+        let (cell, creating) = (OnceLock::new(), Mutex::new(()));
+        let calls = AtomicUsize::new(0);
+        let first: *const usize =
+            init_once(
+                &cell,
+                &creating,
+                || Ok(calls.fetch_add(1, Ordering::SeqCst)),
+            )
+            .unwrap();
+        for _ in 0..30 {
+            let again = init_once(
+                &cell,
+                &creating,
+                || Ok(calls.fetch_add(1, Ordering::SeqCst)),
+            );
+            assert!(std::ptr::eq(again.unwrap(), first));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// Backends built at once on several threads still create it once, and all get that one.
+    #[test]
+    fn init_once_creates_once_for_concurrent_callers() {
+        const THREADS: usize = 8;
+        let (cell, creating) = (OnceLock::new(), Mutex::new(()));
+        let calls = AtomicUsize::new(0);
+        let start = std::sync::Barrier::new(THREADS);
+        let got: Vec<usize> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        let v = init_once(&cell, &creating, || {
+                            // Long enough for every thread to reach the cell while it is empty.
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                            Ok(calls.fetch_add(1, Ordering::SeqCst))
+                        })
+                        .unwrap();
+                        v as *const usize as usize
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(got.iter().all(|&p| p == got[0]), "{got:?}");
+    }
+
+    /// A failed creation (no loader, no driver) is not kept: the next caller creates again.
+    #[test]
+    fn init_once_does_not_keep_a_failure() {
+        let (cell, creating) = (OnceLock::new(), Mutex::new(()));
+        let failed: Result<&u32> = init_once(&cell, &creating, || Err(be("no driver")));
+        assert!(failed.is_err());
+        assert!(cell.get().is_none());
+        assert_eq!(*init_once(&cell, &creating, || Ok(7)).unwrap(), 7);
+        assert_eq!(*init_once(&cell, &creating, || Ok(8)).unwrap(), 7);
+    }
+
+    /// The crate creates one `VkInstance` and never destroys it or an instance-level child object
+    /// (see `SharedVk`): a second creation would bring back an instance per backend, and a
+    /// destruction would free the instance under every live backend, or need the lock it is
+    /// shared without. A text scan of the crate's `src/`: a destroy function's name anywhere (a
+    /// call, a path such as `Instance::name` passed as a value, or the raw function-table field)
+    /// fails it, and so does the creation function's name anywhere but the one call and the line
+    /// holding its error text. It cannot see a name built by a macro, nor anything outside
+    /// `src/`. The names are assembled at run time, so this test does not match itself.
+    ///
+    /// GPU-free tests cover `init_once` and this scan, not that `shared_vk` reaches the instance
+    /// through `init_once`; only the ignored GPU test `many_backends_keep_their_device` covers that
+    /// wiring.
+    #[test]
+    fn the_shared_instance_is_never_destroyed() {
+        fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("read src dir") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    rust_files(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        assert!(
+            files.iter().any(|f| f.ends_with("lib.rs")),
+            "scanned no lib.rs under {}",
+            src.display()
+        );
+        let lines_where = |is_hit: &dyn Fn(&str) -> bool| -> Vec<String> {
+            let mut hits = Vec::new();
+            for f in &files {
+                let text = std::fs::read_to_string(f).expect("read source");
+                for (n, line) in text.lines().enumerate() {
+                    if is_hit(line) {
+                        hits.push(format!("{}:{}", f.display(), n + 1));
+                    }
+                }
+            }
+            hits
+        };
+        let name = |verb: &str, what: &str| format!("{verb}_{what}");
+        let create = name("create", "instance");
+        let (call, error_text) = (format!("{create}("), format!("\"{create}: "));
+        let created = lines_where(&|l| l.contains(&call));
+        assert_eq!(
+            created.len(),
+            1,
+            "one instance creation, in `create_shared_vk`: {created:?}"
+        );
+        // Any other mention: the function table's field (`fp_v1_0().name`), a path used as a value.
+        let stray =
+            lines_where(&|l| l.contains(&create) && !l.contains(&call) && !l.contains(&error_text));
+        assert!(stray.is_empty(), "{create}: {stray:?}");
+        for what in [
+            "instance",
+            "debug_utils_messenger",
+            "debug_report_callback",
+            "surface",
+        ] {
+            let destroy = name("destroy", what);
+            let hits = lines_where(&|l| l.contains(&destroy));
+            assert!(hits.is_empty(), "{destroy}: {hits:?}");
+        }
     }
 
     const DISCRETE: vk::PhysicalDeviceType = vk::PhysicalDeviceType::DISCRETE_GPU;

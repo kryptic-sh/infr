@@ -946,6 +946,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The Vulkan loader's environment is read once per process.** Every Vulkan
+  backend and device listing now shares one `VkInstance` (see Fixed), so what
+  the loader reads at instance creation (`VK_LOADER_LAYERS_ENABLE`,
+  `VK_INSTANCE_LAYERS`, `VK_DRIVER_FILES` and the like) is read when the first
+  backend or listing in the process creates it. Changing it later in the process
+  no longer changes the layers or drivers the next backend gets; set it before
+  the first Vulkan call.
 - **The CPU prefill `Op::Linear` on the packed AVX-512 VNNI GEMM (Q4_K, Q5_K,
   Q6_K) is cache-blocked for the CPU it runs on.** A task holds several 8-row
   groups and runs them over the tokens a block at a time, so the block's
@@ -1860,6 +1867,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   half of the dot product was dropped. The reduction in `native_gemv_rm_v2.comp`
   now spans the workgroup. The default variant (`reg`) and the other variants
   compile to the same SPIR-V as before.
+- **A process that builds many Vulkan backends keeps its GPU.** Every
+  `VulkanBackend` and every `VulkanBackend::enumerate_devices` (`infr devices`)
+  created and destroyed a `VkInstance` of its own, and the NVIDIA driver
+  (620.73.04) stops listing its GPU after 21 instance lifetimes in one process,
+  so a test suite or `infr tune check` that built more backends than that lost
+  the device partway through. The process now creates one instance, on first
+  use, and shares it: a backend creates and destroys only its own `VkDevice`,
+  and the instance is never destroyed, which also saves its creation cost on
+  every backend after the first. A failed creation (no loader, no driver) is not
+  kept, so the next backend tries again. How the loader's environment is read
+  now is under Changed.
 - **The Vulkan memory guard counts an allocation from the moment it is made on
   Mesa ANV.** On a unified-memory Intel iGPU, ANV reports
   `VK_EXT_memory_budget`'s budget as about nine tenths of the host's available

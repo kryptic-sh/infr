@@ -79,20 +79,22 @@ table (host-gather paths only), the memoised footprint and, for the CPU, a kept
   the context against the room measured after the upload
   (`reclamp_ctx_to_live_room`). The other N-1 slots are forked eagerly from slot
   0 and share its `Arc<SeamWeights>`.
-- Each `VulkanBackend` owns its own instance, logical device and allocator
-  (`new_on_with`'s doc), its resident weight arena (`bda_weight_arena`), and at
-  most one MoE pager session and one dense pager session (`MoePagerCell`,
-  `DensePagerCell`), whose pool specs hold the weights' host tier
-  (`Arc<HostPager>`). Two models on one device are two devices to the driver,
-  with separate `StepGate`s: nothing arbitrates their submits.
+- Each `VulkanBackend` owns its own logical device and allocator
+  (`new_on_with`'s doc; the `VkInstance` is the process's, shared by all), its
+  resident weight arena (`bda_weight_arena`), and at most one MoE pager session
+  and one dense pager session (`MoePagerCell`, `DensePagerCell`), whose pool
+  specs hold the weights' host tier (`Arc<HostPager>`). Two models on one device
+  are two devices to the driver, with separate `StepGate`s: nothing arbitrates
+  their submits.
 - Dropping the backend frees all of it: `VulkanShared::drop` destroys the
   pipelines and kernels, saves the pipeline cache to its file and destroys the
   device (`backend_drop_frees_device_after_moe_pager` guards the Arc cycle that
-  once kept a dropped device alive). What survives a drop is on disk: the
-  `vkPipelineCache` file (`pcache.rs`, over `infr_core::kernel_cache`) and the
-  driver's own shader cache. A backend whose GPU wait timed out or met a lost
-  device is **poisoned** (`gpu_wait.rs`): every later call returns the same
-  error, and its drop leaks the device and its memory instead of freeing them.
+  once kept a dropped device alive), and leaves the shared instance, which lives
+  for the process. What else survives a drop is on disk: the `vkPipelineCache`
+  file (`pcache.rs`, over `infr_core::kernel_cache`) and the driver's own shader
+  cache. A backend whose GPU wait timed out or met a lost device is **poisoned**
+  (`gpu_wait.rs`): every later call returns the same error, and its drop leaks
+  the device and its memory instead of freeing them.
 
 **Host copies.** A resident model's host copy is the file mapping, and by
 default not even that: `paging.release_uploaded` (default `true`) releases a

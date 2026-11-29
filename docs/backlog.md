@@ -391,15 +391,21 @@ it is. Ranked by likely effect on long-context wall time.
    `max_shared_memory` 32768 on the RX 9060 XT too, so `attn_flash_warp_bm32`
    runs even at 1024-row chunks (81.8% of pp512 at d32768 there), reusing each
    K/V tile over half as many rows. A 64-row tile that fits 32 KiB, or a
-   different staging split, is the candidate; compare with RADV's limit on the
-   same card first. **Measured 2026-11-30** on the RX 7900 XTX under that driver
-   (Qwen3-1.7B Q4_K_M, `infr bench -p 512 -n 0 -d D -r 2`, `INFR_PROF_OPS=1`,
-   f16 and Q8_0 KV alternated twice under `agent-lock perf`):
-   `attn_flash_warp_bm32` is 80 to 82% of the device time at d8192 and 93 to 94%
-   at d32768, about 17.3 to 18.2 ms a dispatch there; pp512 runs 2900.5 to
-   3030.7 t/s at d8192 and 933.7 to 964.8 t/s at d32768. So on this card the
-   32-row flash tile is the long-context prefill cost, and the lever this list
-   ranks first in effect.
+   different staging split, was the candidate; compare with RADV's limit on the
+   same card first. **Declined 2026-11-30:** on the RX 9060 XT under RADV, which
+   allows both tiles, the 64-row tile was about 10% slower than the 32-row one
+   in the flash kernel at d8192 and d32768 (Qwen3-1.7B pp512,
+   `attn_flash.force_bm32` against the default, 3 alternated pairs,
+   linux-9060xt-infr). So a 64-row tile in 32 KiB (output kept in the coopmat
+   accumulators, about 25 KB, bit-identical by design) was not built. Not
+   measured: the test-only `attn_flash_reg` BR64 build against bm32. **Measured
+   2026-11-30** on the RX 7900 XTX under that driver (Qwen3-1.7B Q4_K_M,
+   `infr bench -p 512 -n 0 -d D -r 2`, `INFR_PROF_OPS=1`, f16 and Q8_0 KV
+   alternated twice under `agent-lock perf`): `attn_flash_warp_bm32` is 80 to
+   82% of the device time at d8192 and 93 to 94% at d32768, about 17.3 to 18.2
+   ms a dispatch there; pp512 runs 2900.5 to 3030.7 t/s at d8192 and 933.7 to
+   964.8 t/s at d32768. So on this card the 32-row flash tile is the
+   long-context prefill cost, and the lever this list ranks first in effect.
 4. **The coopmat `nonfa` tier materializes the whole score matrix per chunk
    (read, certain; cost likely).** For hd ≠ 128 (gemma, qwen35) and windowed
    layers, `attention_prefill_nonfa` computes `[mpad × kv_pad]` scores including
@@ -9654,7 +9660,7 @@ setup-zig with `use-cache: false`. The rest of `ci.yml` was left as it was:
   cache only speeds up zig's own builds, but would cost link time on both Linux
   legs, unmeasured. Left alone because it touches the release job.
 
-### B198 — `unquantised_numel_is_never_rejected` failed once, cause unknown (2026-11-17)
+### B198 — `infr-gguf` tests fail now and then on Windows creating a temp file (2026-11-17)
 
 **Tag:** tests · infr-gguf · **Kind:** observed once, not reproduced
 
@@ -9666,8 +9672,19 @@ repeats of the whole `infr-gguf` test binary at 8 threads afterwards. The test
 writes a fixture to a uniquely named `tempfile::NamedTempFile` and opens it with
 `Gguf::open`, so two runs colliding on one path is ruled out. Unchecked guesses:
 something else on Windows holding the new file briefly (antivirus, the indexer)
-when it is opened or mapped, or memory pressure during the mapping. If it shows
-again, capture the message first.
+when it is opened or mapped, or memory pressure during the mapping.
+
+**Seen again on CI, 2026-11-30, with the message:** the
+`cargo test (windows-2025)` job of a docs-only commit (`967f3e72`) failed in
+`tests::zero_alignment_errors`, panicking in the fixture helper
+`write_temp_gguf` at `tempfile::NamedTempFile::new()`: `PermissionDenied`,
+"Access is denied" (os error 5) on a path under the runner's
+`%LOCALAPPDATA%\Temp`. So the failure is in creating the temp file, before
+`Gguf::open` runs, which fits something on the Windows host (antivirus, the
+indexer) holding a fresh temp path, and not infr's reader. The rerun of the job
+passed. A fix would retry the creation in that helper a few times on
+`PermissionDenied`, or create the fixtures in a test-owned directory instead of
+the shared temp root; either is test-only.
 
 ### B199 — llama.cpp divides by zero on a `deepseek4` file with no ratio-4 layer: reported (2026-11-17)
 

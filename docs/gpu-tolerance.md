@@ -2926,10 +2926,11 @@ each other: the same kernel set gives 1.09e-2 on one device and 1.35e-2 on the
 other, and `dp4a_kq=false` lowers the 180-token prompt's prefill mean on one
 device and raises it on the other (above). The Intel figures (B-INTEL-IGPU:
 prefill mean 6.20e-2, decode 5.94e-2 on the same prompt) are larger than both
-AMD devices' by a factor of four to six. Nothing here says which part of that is
-the same rounding landing differently and which an Intel-specific difference;
-the test below is one Intel-specific candidate the Intel session can rule in or
-out.
+AMD devices' by a factor of four to six. On the Intel iGPU that is the same
+rounding landing differently: the `dp4a_kq` tile is as accurate there as the
+`mmq` tile, the two differ in the model by at most 3.7e-5 of the row RMS, and
+that alone moves the 180-token prompt's prefill mean from 6.17e-3 to 5.69e-2
+(B-DP4A-GEMMA3-INT8 has the runs).
 
 One measurement is not understood. A scratch build that raised every
 f16-subnormal block scale to f16's least normal value (below) moved the 33-token

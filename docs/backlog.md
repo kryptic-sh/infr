@@ -1447,10 +1447,62 @@ keep the speed. What is left:
   it:
   `infr tune check --dev <Intel iGPU> unsloth/ERNIE-4.5-21B-A3B-PT-GGUF:Q4_K_M`
   on an Intel Xe1 machine with enough memory, or on a smaller MoE once one is
-  supported; if it fails, a row can turn `device.i8_dot` off again. The Intel
-  figures before (prefill mean 6.20e-2, then 3.36e-2 with `dp4a_kq` and `mmv`
-  off) were four to six times both AMD devices' on the same kernels; why is not
-  known.
+  supported; if it fails, a row can turn `device.i8_dot` off again.
+- **One code on gemma-3 has no Intel kernel defect behind it; it is that
+  fragile** (investigated 2026-11-29 on the Raptor Lake-U iGPU, Mesa ANV, `main`
+  at `d0c9ab18`, `INFR_TUNE=gemm.mmq_lo=false`, reference cache on). The gate
+  fails it on two prompts:
+  - **Prompt 2 (180 tokens):** prefill mean 5.69e-2, worst 0.59 at position 155.
+    With `--set kernels.vulkan.dp4a_kq=false` it is 6.17e-3, which matches the
+    CPU simulation of exact one-code quantization on that prompt
+    (`cpu_act_quant`'s `per_position_against_the_reference`, scheme
+    `32:0:0:127`, on the gate's prompts: a mean of 6.1e-3 from position 2 on,
+    the decoded positions included). Every other check found the tile correct:
+    - `dp4a_kq_matches_its_decomposition`, run at `ffn_down`'s shape (K 6912, N
+      1152, M 180): worst 4.1e-8 to 5.2e-8 of the term sum.
+    - On gemma-3's real `ffn_down` weights (layers 0, 3, 8, 12, 20 and 25), fed
+      the CPU run's real prompt-2 activations, at M 180 (and 128 for layers 0, 8
+      and 20), it is as accurate against the decomposition as the `mmq` tile:
+      7.7e-6 to 2.7e-5 of the row RMS for both. `attn_output` was checked on
+      real weights with synthetic activations only.
+    - `debug.full_barrier=true` leaves every value bit-identical.
+    - In the model, the `mmq` tile overwriting its output restores 6.17e-3 bit
+      for bit, so it writes nothing outside its output.
+    - In the model, on the same inputs, the two tiles' outputs differ by at most
+      3.7e-5 of the row RMS (median 3.6e-6, 156 dispatches), with no non-finite
+      scale or sum.
+
+    So a last-bit change in one GEMM moves the prompt's KL ninefold. On AMD (the
+    Windows session, the same build) the same switch moves prompt 2 the other
+    way: the Ryzen iGPU from 9.06e-3 to 1.62e-2, the 7900 XTX without coopmat
+    from 5.3e-3 to 7.5e-3. Changing the chunk height does not test this: each
+    tile sums a row in an order that does not depend on the chunk, and prompt 2
+    stayed at 5.65e-2 at 96, 160 and 180 rows.
+
+  - **Prompt 1 (33 tokens):** 3.36e-2 with either tile. It never reaches
+    `dp4a_kq` (`DP4A_KQ_MIN_ROWS`). The 7900 XTX without coopmat fails the same
+    prompt at 5.97e-2, the Ryzen iGPU passes it at 6.0e-3, and both run the same
+    kernels. Intel, the XTX and the CPU simulation all peak at position 13
+    (0.22, 0.36, 1.37).
+
+  What it means: whether gemma-3 passes on one code depends on last-bit
+  rounding, not on a kernel being wrong. No kernel fix makes it pass reliably.
+  What would: a better one-code scheme, such as the `-DHI` outlier split applied
+  to the dense prefill (not measured), or two codes (`gemm.mmq_lo`, shipped for
+  this class). Intel being four to six times AMD's figures is this scatter, not
+  a defect.
+
+  llama.cpp (`ref/llama.cpp` at `9fa7a33cb`) runs the same scheme on this iGPU:
+  its Vulkan backend reports `int dot: 1 | matrix cores: none` and quantizes
+  every quantized matmul's activations to `Q8_1`, one int8 code per element in
+  32-element blocks. Its `llama-perplexity --kl-divergence` on gemma-3-1b
+  Q4_K_M, against its own float run (`GGML_VK_DISABLE_INTEGER_DOT_PRODUCT=1`),
+  16 chunks of 512 tokens of this repo's README and `docs/gpu-tolerance.md`:
+  mean KLD 5.15e-3, 99th percentile 4.40e-2, maximum 1.27; with `-ub 32`,
+  4.82e-3 and maximum 0.61; its CPU backend 4.70e-3 and maximum 0.38. It has no
+  gate, and a maximum of 1.27 is past the gate's 0.52 per-position bound for
+  this model.
+
 - **The RX 7900 XTX without coopmat fails gemma-3's Int8 row on one code at
   `measure_gpu_tolerance`'s 33-token prompt** (prefill mean 5.97e-2 over
   2.7e-2), while `infr tune check` passed it in the localization runs (prefill

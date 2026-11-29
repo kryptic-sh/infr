@@ -1,0 +1,578 @@
+{
+  "device": {
+    "name": "AMD Radeon(TM) Graphics",
+    "vendor": "amd",
+    "vendor_id": "0x1002",
+    "device_id": "0x164e",
+    "driver": "AMD_PROPRIETARY",
+    "driver_version": "0x800161",
+    "arch": "AmdRdna2",
+    "integrated": true,
+    "compute_units": 2,
+    "subgroup_min": 32,
+    "subgroup_max": 64,
+    "wave64": false,
+    "max_shared_memory": 32768,
+    "matrix_units": false,
+    "dot_accelerated": true
+  },
+  "match": "vendor=amd arch=AmdRdna2 driver=AMD_PROPRIETARY integrated=true device_id=0x164e cu=2 subgroup=32-64 driver_version=0x800161",
+  "hash": "18d36d2c",
+  "rows_off": false,
+  "rows": [
+    {
+      "id": "amd-proprietary-split-k",
+      "level": "class",
+      "verified": "maintainer",
+      "params": [
+        "split_k.scale_by_cu"
+      ]
+    },
+    {
+      "id": "amd-proprietary-i8cm-kq",
+      "level": "class",
+      "verified": "maintainer",
+      "params": [
+        "gemm_i8cm_kq.enabled"
+      ]
+    },
+    {
+      "id": "amd-proprietary-integrated-compute-queue",
+      "level": "class",
+      "verified": "maintainer",
+      "params": [
+        "queue.family"
+      ]
+    },
+    {
+      "id": "amd-proprietary-rdna2-integrated-q4k-packed-meta",
+      "level": "class",
+      "verified": "maintainer",
+      "params": [
+        "mmv_mrow.q4k_packed_meta"
+      ]
+    }
+  ],
+  "params": [
+    {
+      "key": "device.sg_pref",
+      "value": "32",
+      "source": "default",
+      "kind": "pin",
+      "range": "16|32",
+      "axis": "-"
+    },
+    {
+      "key": "device.i8_dot",
+      "value": "true",
+      "source": "default",
+      "kind": "variant",
+      "range": "true|false",
+      "axis": "-"
+    },
+    {
+      "key": "gemv.variant",
+      "value": "reg",
+      "source": "default",
+      "kind": "variant",
+      "range": "reg|sg|dbuf|wg128|none",
+      "axis": "-"
+    },
+    {
+      "key": "gemv.kq_fma",
+      "value": "false",
+      "source": "default",
+      "kind": "variant",
+      "range": "true|false",
+      "axis": "-"
+    },
+    {
+      "key": "gemv_rm.enabled",
+      "value": "true",
+      "source": "default",
+      "kind": "variant",
+      "range": "true|false",
+      "axis": "-"
+    },
+    {
+      "key": "gemv_rm.rows",
+      "value": "2",
+      "source": "default",
+      "kind": "variant",
+      "range": "0..=4294967295",
+      "axis": "-"
+    },
+    {
+      "key": "gemv_rm.min_out",
+      "value": "2048",
+      "source": "default",
+      "kind": "host",
+      "range": "0..=max",
+      "axis": "-"
+    },
+    {
+      "key": "gemv_rm.max_out",
+      "value": "max",
+      "source": "default",
+      "kind": "host",
+      "range": "0..=max",
+      "axis": "-"
+    },
+    {
+      "key": "gemv_sg.enabled",
+      "value": "true",
+      "source": "default",
+      "kind": "variant",
+      "range": "true|false",
+      "axis": "-"
+    },
+    {
+      "key": "gemv_sg.rows",
+      "value": "2",
+      "source": "default",
+      "kind": "variant",
+      "range": "0..=4294967295",
+      "axis": "-"
+    },
+    {
+      "key": "gemv_sg.min_out",
+      "value": "2048",
+      "source": "default",
+      "kind": "host",
+      "range": "0..=max",
+      "axis": "-"
+    },
+    {
+      "key": "gemv_sg.max_out",
+      "value": "8192",
+      "source": "default",
+      "kind": "host",
+      "range": "0..=max",
+      "axis": "-"
+    },
+    {
+      "key": "gemv_id_sg.enabled",
+      "value": "true",
+      "source": "default",
+      "kind": "variant",
+      "range": "true|false",
+      "axis": "-"
+    },
+    {
+      "key": "mmv_mw.warps@q4_k",
+      "value": "1",
+      "source": "default",
+      "kind": "variant",
+      "range": "1|2|4|8|16",
+      "axis": "dtype"
+    },
+    {
+      "key": "mmv_mw.warps@q6_k",
+      "value": "8",
+      "source": "default",
+      "kind": "variant",
+      "range": "1|2|4|8|16",
+      "axis": "dtype"
+    },
+    {
+      "key": "mmv_mw.warps@q2_k",
+      "value": "8",
+      "source": "default",
+      "kind": "variant",
+      "range": "1|2|4|8|16",
+      "axis": "dtype"
+    },
+    {
+      "key": "mmv_mw.warps@q3_k",
+      "value": "8",
+      "source": "default",
+      "kind": "variant",
+      "range": "1|2|4|8|16",
+      "axis": "dtype"
+    },
+    {
+      "key": "mmv_mw.warps@q5_k",
+      "value": "8",
+      "source": "default",
+      "kind": "variant",
+      "range": "1|2|4|8|16",
+      "axis": "dtype"
+    },
+    {
+      "key": "mmv_mw.warps@q8_0",
+      "value": "8",
+      "source": "default",
+      "kind": "variant",
+      "range": "1|2|4|8|16",
+      "axis": "dtype"
+    },
+    {
+      "key": "mmv_mw.warps@q4_0",
+      "value": "8",
+      "source": "default",
+      "kind": "variant",
+      "range": "1|2|4|8|16",
+      "axis": "dtype"
+    },
+    {
+      "key": "mmv_mw.warps@q5_0",
+      "value": "8",
+      "source": "default",
+      "kind": "variant",
+      "range": "1|2|4|8|16",
+      "axis": "dtype"
+    },
+    {
+      "key": "mmv_mw.warps@q4_1",
+      "value": "8",
+      "source": "default",
+      "kind": "variant",
+      "range": "1|2|4|8|16",
+      "axis": "dtype"
+    },
+    {
+      "key": "mmv_mw.warps@q5_1",
+      "value": "8",
+      "source": "default",
+      "kind": "variant",
+      "range": "1|2|4|8|16",
+      "axis": "dtype"
+    },
+    {
+      "key": "mmv_mw.warps@iq4_nl",
+      "value": "8",
+      "source": "default",
+      "kind": "variant",
+      "range": "1|2|4|8|16",
+      "axis": "dtype"
+    },
+    {
+      "key": "mmv_mw.moe_float",
+      "value": "true",
+      "source": "default",
+      "kind": "variant",
+      "range": "true|false",
+      "axis": "-"
+    },
+    {
+      "key": "mmv_mrow.o4_max_in_f",
+      "value": "2048",
+      "source": "default",
+      "kind": "variant",
+      "range": "0..=max",
+      "axis": "-"
+    },
+    {
+      "key": "mmv_mrow.o4_all_widths",
+      "value": "true",
+      "source": "default",
+      "kind": "variant",
+      "range": "true|false",
+      "axis": "-"
+    },
+    {
+      "key": "mmv_mrow.q4k_packed_meta",
+      "value": "true",
+      "source": "row amd-proprietary-rdna2-integrated-q4k-packed-meta",
+      "kind": "variant",
+      "range": "true|false",
+      "axis": "-"
+    },
+    {
+      "key": "attn_flash.min_rows",
+      "value": "24",
+      "source": "default",
+      "kind": "host",
+      "range": "0..=max",
+      "axis": "-"
+    },
+    {
+      "key": "attn_flash.force_bm32",
+      "value": "false",
+      "source": "default",
+      "kind": "variant",
+      "range": "true|false",
+      "axis": "-"
+    },
+    {
+      "key": "attn_flash.splits",
+      "value": "0",
+      "source": "default",
+      "kind": "host",
+      "range": "0..=8",
+      "axis": "-"
+    },
+    {
+      "key": "attn_flash.full_wg",
+      "value": "1024",
+      "source": "default",
+      "kind": "host",
+      "range": "0..=4294967295",
+      "axis": "-"
+    },
+    {
+      "key": "attn_flash.target_wg",
+      "value": "2048",
+      "source": "default",
+      "kind": "host",
+      "range": "0..=4294967295",
+      "axis": "-"
+    },
+    {
+      "key": "attn_flash.max_splits",
+      "value": "8",
+      "source": "default",
+      "kind": "host",
+      "range": "2..=8",
+      "axis": "-"
+    },
+    {
+      "key": "attn_flash.min_kv",
+      "value": "4096",
+      "source": "default",
+      "kind": "host",
+      "range": "0..=4294967295",
+      "axis": "-"
+    },
+    {
+      "key": "attn_flash.kv_per_split",
+      "value": "2048",
+      "source": "default",
+      "kind": "host",
+      "range": "1..=4294967295",
+      "axis": "-"
+    },
+    {
+      "key": "attn_pv.splits",
+      "value": "0",
+      "source": "default",
+      "kind": "host",
+      "range": "0..=8",
+      "axis": "-"
+    },
+    {
+      "key": "attn_pv.full_wg",
+      "value": "1024",
+      "source": "default",
+      "kind": "host",
+      "range": "0..=4294967295",
+      "axis": "-"
+    },
+    {
+      "key": "attn_pv.target_wg",
+      "value": "2048",
+      "source": "default",
+      "kind": "host",
+      "range": "0..=4294967295",
+      "axis": "-"
+    },
+    {
+      "key": "attn_pv.max_splits",
+      "value": "8",
+      "source": "default",
+      "kind": "host",
+      "range": "2..=8",
+      "axis": "-"
+    },
+    {
+      "key": "attn_pv.min_kv",
+      "value": "4096",
+      "source": "default",
+      "kind": "host",
+      "range": "0..=4294967295",
+      "axis": "-"
+    },
+    {
+      "key": "attn_pv.kv_per_split",
+      "value": "2048",
+      "source": "default",
+      "kind": "host",
+      "range": "1..=4294967295",
+      "axis": "-"
+    },
+    {
+      "key": "attn_canvas.chunks",
+      "value": "3",
+      "source": "default",
+      "kind": "host",
+      "range": "1..=max",
+      "axis": "-"
+    },
+    {
+      "key": "attn_nc_fa.pv_unroll8",
+      "value": "true",
+      "source": "default",
+      "kind": "variant",
+      "range": "true|false",
+      "axis": "-"
+    },
+    {
+      "key": "attn_split.target_chunks",
+      "value": "32",
+      "source": "fixed",
+      "kind": "fixed",
+      "range": "32..=32",
+      "axis": "-"
+    },
+    {
+      "key": "attn_split.min_chunk",
+      "value": "64",
+      "source": "fixed",
+      "kind": "fixed",
+      "range": "64..=64",
+      "axis": "-"
+    },
+    {
+      "key": "attn_split.decode_min_chunk",
+      "value": "64",
+      "source": "default",
+      "kind": "host",
+      "range": "1..=512",
+      "axis": "-"
+    },
+    {
+      "key": "attn_split.max_chunk",
+      "value": "512",
+      "source": "fixed",
+      "kind": "fixed",
+      "range": "512..=512",
+      "axis": "-"
+    },
+    {
+      "key": "mla.sg_width",
+      "value": "32",
+      "source": "fixed",
+      "kind": "fixed",
+      "range": "32",
+      "axis": "-"
+    },
+    {
+      "key": "moe.small_m",
+      "value": "8",
+      "source": "default",
+      "kind": "host",
+      "range": "0..=64",
+      "axis": "-"
+    },
+    {
+      "key": "queue.family",
+      "value": "auto",
+      "source": "row amd-proprietary-integrated-compute-queue; picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps",
+      "kind": "host",
+      "range": "auto|compute|graphics",
+      "axis": "-"
+    },
+    {
+      "key": "submit.initial_dispatches",
+      "value": "128",
+      "source": "default",
+      "kind": "host",
+      "range": "0..=max",
+      "axis": "-"
+    },
+    {
+      "key": "submit.budget_ms",
+      "value": "250",
+      "source": "default",
+      "kind": "host",
+      "range": "0..=60000",
+      "axis": "-"
+    },
+    {
+      "key": "submit.prior_gflops",
+      "value": "16",
+      "source": "default",
+      "kind": "host",
+      "range": "1..=4294967295",
+      "axis": "-"
+    },
+    {
+      "key": "split_k.fixed_grid",
+      "value": "128",
+      "source": "default",
+      "kind": "host",
+      "range": "0..=max",
+      "axis": "-"
+    },
+    {
+      "key": "split_k.fill_per_cu",
+      "value": "4",
+      "source": "default",
+      "kind": "host",
+      "range": "0..=4294967295",
+      "axis": "-"
+    },
+    {
+      "key": "split_k.scale_by_cu",
+      "value": "true",
+      "source": "row amd-proprietary-split-k",
+      "kind": "host",
+      "range": "true|false",
+      "axis": "-"
+    },
+    {
+      "key": "gemm.kq_fma",
+      "value": "false",
+      "source": "default",
+      "kind": "variant",
+      "range": "true|false",
+      "axis": "-"
+    },
+    {
+      "key": "gemm.mmq_lo",
+      "value": "false",
+      "source": "default",
+      "kind": "variant",
+      "range": "true|false",
+      "axis": "-"
+    },
+    {
+      "key": "gemm_i8cm_kq.enabled",
+      "value": "true",
+      "source": "row amd-proprietary-i8cm-kq",
+      "kind": "variant",
+      "range": "true|false",
+      "axis": "-"
+    },
+    {
+      "key": "gemm_i8cm_kq.l_fill_per_cu",
+      "value": "2",
+      "source": "default",
+      "kind": "variant",
+      "range": "0..=4294967295",
+      "axis": "-"
+    },
+    {
+      "key": "rmsnorm.wide",
+      "value": "true",
+      "source": "default",
+      "kind": "variant",
+      "range": "true|false",
+      "axis": "-"
+    },
+    {
+      "key": "rmsnorm.wide_min_dim",
+      "value": "2048",
+      "source": "default",
+      "kind": "variant",
+      "range": "0..=max",
+      "axis": "-"
+    },
+    {
+      "key": "quant_q8.blocks_per_wg",
+      "value": "8",
+      "source": "fixed",
+      "kind": "fixed",
+      "range": "8..=8",
+      "axis": "-"
+    },
+    {
+      "key": "quant_q8.experts_hi",
+      "value": "true",
+      "source": "default",
+      "kind": "variant",
+      "range": "true|false",
+      "axis": "-"
+    }
+  ]
+}

@@ -252,7 +252,8 @@ Choices that become rows plus a reference default:
   `dn_chunk_scan`, `dn_split`) and the f32 `mrow`: converted by S13, then the
   same;
 - already rows: `split_k.scale_by_cu`, `gemm_i8cm_kq.enabled`,
-  `mmv_mrow.q4k_packed_meta`, `gemm.mmq_lo`, the amdwin integrated queue.
+  `mmv_mrow.q4k_packed_meta`, `gemm.mmq_lo`, `gemm.dp4a_kq` (off by the Xe1
+  row), the amdwin integrated queue.
 
 A parameter whose tested value equals the reference value needs no row (today
 `mmv_mw.moe_float`, `quant_q8.experts_hi`, the coopmat-only attention policy

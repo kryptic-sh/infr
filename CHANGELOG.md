@@ -143,7 +143,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `native_gemm_mmq_*` tile, on one int8 code or two (`gemm.mmq_lo`) alike, so a
   tuning-table row can turn it off for a device class. On by default, as before,
   except on integrated Intel Xe1 under Mesa ANV, where a row turns it off (see
-  Changed). `INFR_TUNE=gemm.dp4a_kq=false` turns it off.
+  Changed). `INFR_TUNE=gemm.dp4a_kq=false` turns it off. It replaces the
+  unreleased `kernels.vulkan.dp4a_kq` / `INFR_NO_DP4A_KQ`.
 - **Tuning parameter `mmv_mrow.q4k_packed_meta`: packed Q4_K header loads in the
   four-output int8 decode GEMV.** It selects a twin of `native_mmv_mrow_q4k_o4`,
   `_o4_m4` and `_o4_m4_res` that reads each super-block header with one 16-byte
@@ -818,12 +819,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that takes this path, so a table row can turn the full unroll back on where it
   measures faster; no row does yet. The two loops sum the same products in the
   same order, and the two builds gave bit-identical output on the Ryzen RDNA2
-  integrated GPU and on an RX 7900 XTX under the AMD Windows driver, the only
-  devices compared; Intel accuracy across the change is not checked. Measured on
-  an RX 580 (RADV POLARIS10, Mesa 26.2.7): Qwen2.5-Coder-3B Q4_K_M pp512 124.0
-  to 124.4 t/s over three alternated runs and pp2048 122.85 to 124.3 over two
-  (the contributor's figures). Under the AMD Windows driver 2.0.353, the full
-  unroll against the 8-key loop, with
+  integrated GPU, on an RX 7900 XTX under the AMD Windows driver and on a Raptor
+  Lake-U integrated GPU under Mesa 26.3.1 ANV
+  (`attention_prefill_nc_fa_pv_unroll_is_bit_identical`). Measured on an RX 580
+  (RADV POLARIS10, Mesa 26.2.7): Qwen2.5-Coder-3B Q4_K_M pp512 124.0 to 124.4
+  t/s over three alternated runs and pp2048 122.85 to 124.3 over two (the
+  contributor's figures). Under the AMD Windows driver 2.0.353, the full unroll
+  against the 8-key loop, with
   `infr --config <empty> bench --dev <dev> unsloth/Qwen3-1.7B-GGUF:Q4_K_M -p {512,2048} -n 0 -r 3`
   over six rounds, the build order alternated each round, under
   `agent-lock perf` at a total CPU load of 1.2–9.5%: on the Ryzen RDNA2
@@ -876,13 +878,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   251.17/249.71; tg128 10.22/10.11 to 16.61/15.79, 14.20/13.98 to 21.74/20.85
   and 9.02/9.03 to 17.29/17.41. Against one code on the dp4a K-quant tile (the
   int8 kernels with `device.i8_dot=true` forced, one code on the dp4a tile in
-  this release's tree; 0.3.0 had no dp4a tile and was not measured here), two
-  codes cost prefill and leave decode as it was (same command, its own two
-  rounds, load average 0.28 to 3.27): pp512 146.31/145.47 to 79.25/79.21,
-  209.12/209.76 to 114.75/114.61 and 343.29/343.21 to 247.82/247.13; tg128
-  15.33/15.93 to 15.21/15.99, 20.01/20.85 to 20.14/20.85 and 16.53/16.60 to
-  16.48/16.53. Every other device, the discrete Arc A770 under the same driver
-  included, is unchanged. `INFR_TUNE=gemm.mmq_lo=false` or
+  this release's tree; 0.3.0 had no dp4a K-quant tile and was not measured
+  here), two codes cost prefill and leave decode as it was (same command, its
+  own two rounds, load average 0.28 to 3.27): pp512 146.31/145.47 to
+  79.25/79.21, 209.12/209.76 to 114.75/114.61 and 343.29/343.21 to
+  247.82/247.13; tg128 15.33/15.93 to 15.21/15.99, 20.01/20.85 to 20.14/20.85
+  and 16.53/16.60 to 16.48/16.53. Every other device, the discrete Arc A770
+  under the same driver included, is unchanged. `INFR_TUNE=gemm.mmq_lo=false` or
   `kernels.vulkan.tuning.rows = false` turns the row off.
 - **On the same Intel class the K-quant prefill GEMMs take the per-dtype `mmq`
   tiles instead of `native_gemm_dp4a_kq`** (table row

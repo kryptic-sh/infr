@@ -73,7 +73,9 @@ The RX 580's driver does not report the packed signed int8 dot as accelerated
 to true there and its decode takes `native_gemv_kq_fma`, the fp32 GEMV written
 for devices without an accelerated int8 dot. The int8 GEMV is not on the
 critical path by default and the knob changes nothing there. Forcing the tier
-the change acts on is what actually compares the two kernels:
+the change acts on is what actually compares the two kernels (today's spelling;
+the runs below used the since-removed `INFR_KQ_FMA_GEMV=0` and
+`INFR_MMV_Q4K_META=1` variables, which set the same parameters):
 
 ```sh
 T=gemv.kq_fma=false

@@ -12,12 +12,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `prefill_span`** (`Option<usize>`, unset by default), the prefill `Op::Linear`
   cache-blocking knobs (below, under Added), so a struct literal of it must set
   them or use `..Default::default()`.
-- **`infr_core::config::tune` loses its alias record**: `AliasSet`,
-  `TUNE_ALIASES`, `TuneMap::aliases` and `TuneMap::alias_level` are removed, so
-  a `TuneMap` literal holds only `entries`. Code that pins a tuning parameter on
-  a config it built calls the new `TuneMap::set_cli(key, value)`, which writes
-  it at the command line's level. `infr tune show` no longer labels a source
-  `config alias`, `env alias` or `cli alias`.
 - **The config keys and variables that were aliases of Vulkan tuning parameters
   are removed**, with the fields that held them; set the parameter instead
   (`INFR_TUNE=<param>=<value>`, `[kernels.vulkan.tune]` or
@@ -32,7 +26,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     (`INFR_NO_GEMV_ID_SG`) `gemv_id_sg.enabled=false`, `sg_minout` / `sg_maxout`
     / `sg_nr` (`INFR_GEMV_SG_MINOUT` / `_MAXOUT` / `INFR_GEMV_SG_NR`)
     `gemv_sg.min_out` / `max_out` / `rows`, and `variant` (`INFR_GEMV_VARIANT`,
-    `INFR_NO_GEMV_REG`) `gemv.variant` (`none` for the RM path).
+    `INFR_NO_GEMV_REG`) `gemv.variant` (`none` for the RM path), which refuses a
+    name with no build where the old knob fell back to the RM path.
   - `kernels.vulkan.moe_small_m` (`INFR_MOE_SMALL_M`): `moe.small_m`, which
     refuses a value past 64 where the old knob clamped it.
   - `kernels.vulkan.canvas_chunk_n` (`INFR_CANVAS_CHUNK_N`):
@@ -644,7 +639,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   refuses the device naming its source. **No default changed on any device**:
   the defaults are the previous rules verbatim (the kernel set dispatched for
   prefill and decode is identical on the RX 7900 XTX and the Raphael iGPU). The
-  older knobs these parameters replace are removed (see Breaking).
+  older knobs these parameters replace are removed (see Breaking). Code that
+  builds a config pins a parameter with `infr_core::config::TuneMap::pin`, which
+  wins over every config layer and shows as `code pin <key>`.
 
 - **`infr_core::math`**: binary32 `exp`, `ln`, `ln_1p`, `tanh`, `sin`, `cos` and
   `sin_cos`, correctly rounded on every input (each checked on all 2^32 against

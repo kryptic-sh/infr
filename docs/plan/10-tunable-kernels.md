@@ -326,13 +326,48 @@ omit the required-subgroup-size stages, the compute workgroup limits,
 `maxComputeWorkgroupSubgroups` and the cooperative-matrix shapes: no S1 rule
 reads them, and S3's validation is where they are needed. Feature switches that
 pick a tier on or off for A/B (`gemm_warp`, `mmv_o4`, `mrow`, `mla_sg`, …) stay
-config switches, not parameters. Inline thresholds S1 did NOT migrate, because
-no device rule chooses them today and each is a measurement away from mattering:
+config switches, not parameters (superseded by S13: the owner asked on
+2026-11-29 for every kernel and perf switch to be a tuning parameter, and for no
+aliases to be kept before 1.0). Inline thresholds S1 did NOT migrate, because no
+device rule chooses them today and each is a measurement away from mattering:
 `MMV_MIN_ELEMS`, the `2 << 20` mmv_mw floor, `WIDE_GRID_MIN` (an occupancy
 number like split-K's window), the `DENSE_SMALL_TILE_*` bands,
 `DP4A_KQ_MIN_ROWS`, the split-K clamp of 8, and the integrated ubatch rows and
 submit splitter (not kernel parameters); the flash tile's shared-memory pick is
 a limit, not a choice. `docs/backlog.md` B-HWDET-NO-ARCH-BUCKET lists them.
+
+**S13: every kernel and perf switch through `INFR_TUNE`, with no aliases.** An
+audit of every `INFR_*` read on 2026-11-29 found the kernel switches split three
+ways: tuning parameters, aliases of them (22 config paths in `TUNE_ALIASES`),
+and plain `kernels.vulkan.*` config keys that `infr tune show`, the tuning hash
+and the tolerance harness never see (`carry_gpu_knobs` in
+`crates/infr-testkit/src/gpu_env.rs` copies only `force_wave64`, the rows
+switch, the coopmat and int8-dot masks, the aliases and the `INFR_TUNE`
+entries). Pre-1.0 there is no backward compatibility (`AGENTS.md`), so each
+slice deletes the old key, env variable and manifest row outright, adds the
+parameter, regenerates the snapshots, adds a default-and-override test over the
+fixtures plus a test that the removed variable is not read, a GPU bit-identity
+test for an A/B switch (or tolerance rows where it changes accuracy), and the
+docs, with a `Breaking` entry for anything v0.3.0 shipped. In order:
+
+| #    | Slice                                                                                                                                                                                                                                                                               |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S13a | `honour_env` carries `INFR_TUNE_FILE`, `INFR_TUNE_DISABLE` and `INFR_NO_F16`; test helpers read `INFR_DEV` through the env layer                                                                                                                                                    |
+| S13b | Remove the 22 aliases in batches (`device.subgroup_pref`; the gemv group; `i8cm_kq`, `kq_fma_gemv`, `mmv_q4k_meta`, `gfx_queue`; `mmv_mw_warps`, which is dead, with its parameter; `moe_small_m`, `canvas_chunk_n`; the flash and pv four), then the alias machinery and its tests |
+| S13c | `nc_fa` → `attn_nc_fa.enabled`                                                                                                                                                                                                                                                      |
+| S13d | The gate's int8 set: `gemm.mmq`, `mmv_mrow.enabled`, `mmv_mw.decode_int8@dtype` (today's per-format vendor policy as its default)                                                                                                                                                   |
+| S13e | Delete `mmv_o4` (the `o4_*` parameters already express it); the mrow sub-switches `mmv_mrow.m4`, `.m16`, `.int8`, `.decode`, `.fuse_quant`                                                                                                                                          |
+| S13f | GEMM tiles: a `gemm_tile` family (`warp`, `wide`, `small_bm`, `bm16`, `direct_a`, `mmq_fallback`)                                                                                                                                                                                   |
+| S13g | Attention: `attn_flash.warp`/`stage`/`dequant`/`kv_bda`, `attn_pv.qk_warp`/`warp`, `attn_split.mrows` with its thresholds, `decode_spec`, `hd_spec`, `kv_inline`, `mla.sg` (tolerance, not bit-identical)                                                                           |
+| S13h | DeltaNet: `deltanet.chunked`, `.split_prep`, `.seq_scan` (and `dn_chunk_scan`'s documented polarity checked against the code)                                                                                                                                                       |
+| S13i | Fold `device.submit_dispatches` into `submit.initial_dispatches`, once a `0` kill switch is shown to be expressible                                                                                                                                                                 |
+| S13j | The f32 GEMV switches and the default-off coopmat opt-ins                                                                                                                                                                                                                           |
+
+Stay config, not tuning: the device masks applied before tuning resolves
+(`coopmat`, `f16`, `i8_dot`, `force_wave64`, `push_desc`), graph switches read
+across backends (`no_replay`, `gpu_pos`, `fuse_add`, `qkv_fuse`,
+`gated_rmsnorm`, `spec.*`), the Metal and CPU switches (no tuning layer there),
+and paths, budgets, profiling, debug and serving.
 
 **S9 protocol.** Quiet machine: run the baseline five times interleaved first
 and abort if its spread exceeds 3%. Warm pipeline cache; discard the first

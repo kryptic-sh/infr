@@ -21,6 +21,16 @@ pub fn physical_cores() -> Option<usize> {
     imp::physical_cores()
 }
 
+/// The logical processors inside this process's affinity, or `None` where this module has no
+/// probe for it (then [`crate::cache::allowed_logical`] takes
+/// `std::thread::available_parallelism`, which already honours the affinity on Linux).
+///
+/// **Windows**: the CPU sets inside the process's affinity mask, every processor group when the
+/// process spans several. **Everywhere else**: `None`.
+pub(crate) fn allowed_logical() -> Option<usize> {
+    imp::allowed_logical()
+}
+
 /// A soft placement for a compute thread: one logical processor per core it may use (see
 /// [`spread_placement`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,6 +246,13 @@ mod imp {
         })
     }
 
+    pub(super) fn allowed_logical() -> Option<usize> {
+        let lps = logical()?;
+        let proc = process_mask();
+        let n = lps.iter().filter(|lp| within(lp, proc)).count();
+        (n > 0).then_some(n)
+    }
+
     pub(super) fn physical_cores() -> Option<usize> {
         let lps = logical()?;
         let proc = process_mask();
@@ -307,6 +324,10 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use super::Placement;
+
+    pub(super) fn allowed_logical() -> Option<usize> {
+        None
+    }
 
     pub(super) fn physical_cores() -> Option<usize> {
         None

@@ -127,6 +127,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`infr_plat::cache`: the host's data caches.** `Caches::detect` reads each
+  cache level's size and the logical processors sharing each instance from the
+  OS (`GetLogicalProcessorInformationEx` on Windows, `/sys/devices/system/cpu`
+  on Linux, `sysctlbyname` on macOS, per performance level on Apple silicon),
+  then from CPUID leaf 4 / `0x8000001D` on x86, then falls back to a stated 32
+  KiB L1d and 256 KiB L2 per processor; `Caches::source` says which answered.
+  `Caches::per_thread` gives the bytes one of _n_ worker threads gets at each
+  level: an instance is divided among the workers spread over it (both SMT
+  siblings working halve a core's L1d and L2), and a hybrid part answers with
+  its smaller core type's share.
 - **Tuning parameter `attn_nc_fa.pv_unroll8`: the P·V loop shape of the Vulkan
   non-coopmat flash prefill attention.** On, the default on every device,
   `attn_nc_fa_hd128`, `_hd256` and `_hd512` unroll the P·V loop `PV_UNROLL` keys

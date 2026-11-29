@@ -82,7 +82,21 @@ Found on the way:
   outgrow it. S5 has to raise the ubatch, or use a model with wider activations,
   to measure it at all.
 
-**Intel Raptor Lake-U:** pending (office-infr).
+**Intel Core i7-1355U** (Raptor Lake-U, 2 P-cores with SMT and 8 E-cores, 12
+logical; office-infr, 2026-11-30, Arch Linux, release build of `485f7bce`, under
+`agent-lock perf`): AVX2 and AVX-VNNI, no AVX-512, so every route is per-row.
+
+- Detection (sysfs) is right for the hybrid part, where `lscpu -C` is not (it
+  reports only the P-core sizes): L1d 48 KiB per P-core pair and 32 KiB per
+  E-core, L2 1280 KiB per P-core pair and 2048 KiB per cluster of four E-cores,
+  one 12 MiB L3. With 12 workers `Caches::share` takes the smallest share, an
+  E-core's 512 KiB of L2, so `ThreadShare { l2: 524288, llc: 12582912 }`.
+- On the per-row route the automatic sizes are the fixed schedule, so the shares
+  change nothing there yet. Forcing `prefill_rows = 16`, `prefill_tokens = 32`
+  against automatic, Qwen3-1.7B Q4_K_M, 3 rounds with the order flipped: pp512
+  46.77 against 48.03 t/s (−2.6%, lower in every round), pp2048 36.07 against
+  35.83 (within noise). The same shape as the 9950X3D's per-row token blocking,
+  on a 12 MiB L3: S2's baseline here is 48.0 and 35.8 t/s.
 
 S1 runs first because its figures are S2's baseline. S2 is the slice that makes
 the blocking reach most CPUs. S3 and S4 reuse S2's kernel shape. S5 to S7 close

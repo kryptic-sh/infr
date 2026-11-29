@@ -923,12 +923,19 @@ at layer 8, and (g) reordering the rows the other way, its rope being NORM. On
 the Intel Raptor Lake-U iGPU (Mesa 26.3.1 ANV, 2026-11-29) its clean runs sit at
 0.17 (Int8) and 0.22 (Float) of the rows' KL bound; every bug but (d) in Int8
 and (d1) in both classes is caught, (d) in Float at 3.19x the KL bound and 4.24x
-the mean; the AMD devices have not run it yet. `gpu_planted_ernie_f16` runs
-ERNIE-4.5-0.3B F16 (a float-weight model: no nibbles, so no (h)) in Float;
-`gpu_planted_router_bias` runs (i), and (d) and (e) in the routed expert banks,
-on a synthetic ERNIE-4.5 MoE (eight f32 experts, two used, a softmax router with
-a selection bias) against its own row. No bug has been planted in a real MoE
-model.
+the mean. The AMD devices of the Windows box ran it on 2026-11-29, under the AMD
+Windows driver (2.0.353, the version recorded for that box above), with a build
+of `f8ab22a0` plus the Llama-3.2-1B rows before they were rebased onto
+`92150573`. It passes the same way there, every bug but (d) in Int8 and (d1) in
+both classes caught, its clean runs at 0.46 (Int8) and 0.16 (Float) of the rows'
+KL bound on the Ryzen RDNA2 iGPU, 0.48 and 0.36 on the RX 7900 XTX, and 0.31 and
+0.17 on the XTX with `INFR_NO_COOPMAT=1`; (d) in Float is caught at 2.84x, 6.67x
+and 3.14x the KL bound and 4.13x, 5.42x and 4.09x the mean.
+`gpu_planted_ernie_f16` runs ERNIE-4.5-0.3B F16 (a float-weight model: no
+nibbles, so no (h)) in Float; `gpu_planted_router_bias` runs (i), and (d) and
+(e) in the routed expert banks, on a synthetic ERNIE-4.5 MoE (eight f32 experts,
+two used, a softmax router with a selection bias) against its own row. No bug
+has been planted in a real MoE model.
 
 **Measured 2026-11-23**, Linux 7.3.5-arch1-1, Mesa RADV 26.3.1, headless (no
 compositor running), on the final test code: `Vulkan0` RX 7900 XTX (RADV

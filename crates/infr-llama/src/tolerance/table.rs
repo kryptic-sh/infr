@@ -268,8 +268,8 @@ pub const TABLE: &[Entry] = &[
     // Every worst value from the RX 7900 XTX at its defaults, `gpu-float-ub32`, prefill: KL
     // 2.675e-5, mean 2.48e-6, cosine 0.999983, logit deviation 1.615e-3, no top-1 miss and
     // nothing ranked above the reference's choice. The first rows measure less (KL 1.6e-6) and
-    // take the steady bound. `gpu_planted_llama32` on the Intel iGPU (2026-11-29): (d) caught at
-    // 3.2x the KL bound, only (d1) missed, as the table allows; not yet run on the AMD devices.
+    // take the steady bound. What `gpu_planted_llama32` catches against this row is recorded in
+    // docs/gpu-tolerance.md, "Mutations".
     row(
         "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
         Float,

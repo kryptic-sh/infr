@@ -26,6 +26,18 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-HUB-SPARE-CONN-FLAKE — `files_starting_together_share_the_spare_connections` failed once on Windows CI (2026-11-30)
+
+**Kind:** flaky test, not investigated. The `cargo test (windows-2025)` job of a
+docs-only commit (`5ac0d13f`) failed in `infr-hub`
+`pull::tests::files_starting_together_share_the_spare_connections` with "the
+last file never took every connection" (`pull.rs`, the `one_left` assert) after
+24.5 s; the job's rerun passed. The test waits for each file to link and then
+for the survivors to be regranted connections within `testhttp::GATE_DEADLINE`,
+so a slow runner can miss a step: a timing bound, not a wrong result, by the
+look of it. Next time, check whether `regrant` gave up on the deadline or saw
+the wrong count.
+
 ### B-UNNAMED-FLAKE — an unidentified flaky test (2026-11-29)
 
 **Kind:** flaky test, not identified and not investigated. Twice on 2026-11-29,

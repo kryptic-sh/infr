@@ -946,7 +946,11 @@ fn a_code_pin_wins_over_every_user_level() {
             .tuning
             .i8cm_kq_enabled
     );
-    cfg.kernels.vulkan.tune.pin("gemm_i8cm_kq.enabled", "false");
+    // The pin goes FIRST in the list, so it can only win by its level, not by coming last.
+    let mut pinned = infr_core::config::TuneMap::default();
+    pinned.pin("gemm_i8cm_kq.enabled", "false");
+    pinned.entries.append(&mut cfg.kernels.vulkan.tune.entries);
+    cfg.kernels.vulkan.tune = pinned;
     let r = resolve_fixture("rx7900xtx-amdwin", &cfg);
     assert!(!r.tuning.i8cm_kq_enabled);
     assert_eq!(

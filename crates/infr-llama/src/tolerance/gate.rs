@@ -443,16 +443,17 @@ pub fn overridden(config: &GpuConfig, user: &EngineConfig) -> Vec<Overridden> {
             })
         })
         .collect();
-    let ran_tune = effective_tune(&ran.kernels.vulkan.tune);
-    for (key, set) in effective_tune(&user.kernels.vulkan.tune) {
-        let after = ran_tune
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| v.clone())
-            .expect("an edit only adds tuning entries");
+    let (set_tune, ran_tune) = (&user.kernels.vulkan.tune, &ran.kernels.vulkan.tune);
+    for slot in tune_slots(set_tune, ran_tune) {
+        let Some(set) = tune_value(set_tune, &slot) else {
+            continue;
+        };
+        // The edit only adds entries, so the run always holds a value where the user did; were
+        // it ever not to, the user's setting was still overridden.
+        let after = tune_value(ran_tune, &slot).unwrap_or_else(|| "(not set)".to_string());
         if after != set {
             out.push(Overridden {
-                path: format!("{TUNE_PATH}.{key}"),
+                path: format!("{TUNE_PATH}.{slot}"),
                 set,
                 ran: after,
             });
@@ -461,22 +462,51 @@ pub fn overridden(config: &GpuConfig, user: &EngineConfig) -> Vec<Overridden> {
     out
 }
 
-/// The config path of the tuning map, which [`overridden`] compares key by key.
+/// The config path of the tuning map, which [`overridden`] compares slot by slot.
 const TUNE_PATH: &str = "kernels.vulkan.tune";
 
-/// The value each key of `tune` resolves to, as the Vulkan resolver orders the entries: by level,
-/// then in the order given, the last one winning. In first-set order.
-fn effective_tune(tune: &infr_core::config::TuneMap) -> Vec<(String, String)> {
-    let mut entries: Vec<&infr_core::config::TuneEntry> = tune.entries.iter().collect();
-    entries.sort_by_key(|e| e.level);
-    let mut out: Vec<(String, String)> = Vec::new();
-    for e in entries {
-        match out.iter_mut().find(|(k, _)| *k == e.key) {
-            Some(slot) => slot.1 = e.value.clone(),
-            None => out.push((e.key.clone(), e.value.clone())),
+/// The tuning slots [`overridden`] compares: every key the user set, and every qualified key the
+/// edit set on a parameter the user set, which overrides the user's setting for that qualifier.
+/// In first-set order.
+fn tune_slots(user: &infr_core::config::TuneMap, ran: &infr_core::config::TuneMap) -> Vec<String> {
+    let named: Vec<&str> = user.entries.iter().map(|e| split_key(&e.key).0).collect();
+    let mut slots: Vec<String> = Vec::new();
+    let qualified_by_edit = ran
+        .entries
+        .iter()
+        .filter(|e| split_key(&e.key).1.is_some() && named.contains(&split_key(&e.key).0));
+    for e in user.entries.iter().chain(qualified_by_edit) {
+        if !slots.contains(&e.key) {
+            slots.push(e.key.clone());
         }
     }
-    out
+    slots
+}
+
+/// A tuning key split into its parameter and qualifier (`family.param@qualifier`).
+fn split_key(key: &str) -> (&str, Option<&str>) {
+    match key.split_once('@') {
+        Some((name, qual)) => (name, Some(qual)),
+        None => (key, None),
+    }
+}
+
+/// The value `tune` gives the slot `key` names, by the Vulkan resolver's rule
+/// (`infr-vulkan`'s `tuning::resolve`): an entry applies to the slot when it names the same
+/// parameter and either no qualifier or the slot's own; entries apply by level, then unqualified
+/// before qualified, then in the order given, and the last one applied wins. An unqualified `key`
+/// is read as its unqualified entries alone.
+fn tune_value(tune: &infr_core::config::TuneMap, key: &str) -> Option<String> {
+    let (name, qual) = split_key(key);
+    tune.entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            let (n, q) = split_key(&e.key);
+            n == name && (q.is_none() || q == qual)
+        })
+        .max_by_key(|(i, e)| (e.level, split_key(&e.key).1.is_some(), *i))
+        .map(|(_, e)| e.value.clone())
 }
 
 use PathClass::{Float, FloatNoCoopmat, Int8, KvQ8};
@@ -1233,12 +1263,54 @@ mod tests {
         for name in ["gpu-float", "gpu-float-nocoopmat"] {
             let mut ran = user.clone();
             (gpu_config(name).expect("a configuration").edit)(&mut ran);
-            let tune = effective_tune(&ran.kernels.vulkan.tune);
-            assert!(
-                tune.contains(&("gemm_i8cm_kq.enabled".to_string(), "false".to_string())),
-                "{name}: {tune:?}"
+            assert_eq!(
+                tune_value(&ran.kernels.vulkan.tune, "gemm_i8cm_kq.enabled").as_deref(),
+                Some("false"),
+                "{name}"
             );
         }
+    }
+
+    /// A tuning pin overrides a user setting slot by slot, by the resolver's qualifier rule: an
+    /// unqualified pin covers the user's qualified setting, a qualified pin covers only its own
+    /// qualifier of the user's unqualified one, and a pin on another qualifier leaves the user's
+    /// qualified setting alone.
+    #[test]
+    fn a_tuning_pin_overrides_by_qualifier_slot() {
+        let user = |raw: &str| {
+            EngineConfig::load_from_layers(&[infr_core::config::env::parse(&|k| {
+                (k == "INFR_TUNE").then(|| raw.to_string())
+            })
+            .expect("environment layer")])
+        };
+        let over = |edit: fn(&mut EngineConfig), user: &EngineConfig| {
+            overridden(&config("test", edit), user)
+                .into_iter()
+                .map(|o| (o.path, o.set, o.ran))
+                .collect::<Vec<_>>()
+        };
+        let row = |slot: &str, set: &str, ran: &str| {
+            (
+                format!("kernels.vulkan.tune.{slot}"),
+                set.to_string(),
+                ran.to_string(),
+            )
+        };
+        let unqualified: fn(&mut EngineConfig) = |c| c.kernels.vulkan.tune.pin("mmv_mw.warps", "4");
+        let on_q6k: fn(&mut EngineConfig) = |c| c.kernels.vulkan.tune.pin("mmv_mw.warps@q6_k", "4");
+        assert_eq!(
+            over(unqualified, &user("mmv_mw.warps@q6_k=2")),
+            [row("mmv_mw.warps@q6_k", "2", "4")]
+        );
+        assert_eq!(
+            over(on_q6k, &user("mmv_mw.warps=2")),
+            [row("mmv_mw.warps@q6_k", "2", "4")]
+        );
+        assert_eq!(over(on_q6k, &user("mmv_mw.warps@q4_k=2")), []);
+        assert_eq!(
+            over(unqualified, &user("mmv_mw.warps=2")),
+            [row("mmv_mw.warps", "2", "4")]
+        );
     }
 
     /// What a configuration's edit writes over a setting is reported, with both values; a
@@ -1283,10 +1355,15 @@ mod tests {
         assert_eq!(over("gpu-float", &user), []);
         // A user's tuning value is overridden only where the edit pins that same parameter: the
         // float runs pin `gemm_i8cm_kq.enabled` and leave `attn_flash.splits` in effect.
-        let mut user = EngineConfig::default();
-        user.kernels.vulkan.tune.pin("attn_flash.splits", "2");
+        let tuned = |raw: &str| {
+            EngineConfig::load_from_layers(&[infr_core::config::env::parse(&|k| {
+                (k == "INFR_TUNE").then(|| raw.to_string())
+            })
+            .expect("environment layer")])
+        };
+        let user = tuned("attn_flash.splits=2");
         assert_eq!(over("gpu-float", &user), []);
-        user.kernels.vulkan.tune.pin("gemm_i8cm_kq.enabled", "true");
+        let user = tuned("attn_flash.splits=2,gemm_i8cm_kq.enabled=true");
         assert_eq!(
             over("gpu-float", &user),
             [(

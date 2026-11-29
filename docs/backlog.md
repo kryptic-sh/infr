@@ -11523,3 +11523,25 @@ The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
 - **No cache counters.** `perf` is still not installed on the dev box, so the
   gain (about 2% on Qwen3-1.7B Q4_K_M) is a throughput figure, not a measured
   drop in L3 traffic.
+
+### B-UNNAMED-FLAKE — an unidentified flaky test (2026-11-29)
+
+**Kind:** flaky test, not identified and not investigated. Twice on 2026-11-29,
+on the Linux laptop (Intel RPL-U iGPU, NVIDIA MX550), one test failed once and
+passed on every rerun, both times under heavy concurrent CPU load from an
+`infr tune check` computing its CPU reference:
+
+- once in `cargo nextest run --workspace --exclude infr-llama`, which fails fast
+  and stopped at 1016 of 1325;
+- once in
+  `cargo nextest run -p infr-llama -E 'not test(cpu_kv_mainline_quants_coherent)'`.
+
+The test names were not captured: the output went to a pipe that kept only the
+summary. Whether it was the same test both times is unknown; the first run's
+crates include infr-server, so B-SERVER-PANIC-GAUGE-FLAKE is one candidate
+there, but the second run was infr-llama's own tests. The likely class is a
+timing- or watchdog-sensitive test that a loaded CPU pushes past a bound. Next
+time, write the full output to a file and keep it, so the failing test's name
+and message survive.
+
+### B-REFERENCE-CACHE — what slice 1 of the reference cache left (2026-11-26)

@@ -2,18 +2,27 @@
 # resolved set is checked in under `snapshots/<id>.txt`.
 #
 # `measured = true` fixtures were dumped from a real device with `infr tune show --dev VulkanN
-# --json` (its `device` object) and cross-checked against `vulkaninfoSDK --summary`. The others
-# are BUILT from what the code's vendor rules and docs/backlog.md record about that hardware —
-# nobody here has run them — and say where each number came from.
+# --json` (its `device` object). The 2026-11-17 and 2026-11-27 dumps (`rx7900xtx-amdwin`,
+# `raphael-igpu-amdwin`, `intel-rplu-igpu-anv`) were cross-checked against `vulkaninfoSDK
+# --summary`; later fixtures say in their own `source` what they were checked against and which
+# facts came from the dump alone. The others are BUILT from what the code's vendor rules and
+# docs/backlog.md record about that hardware — nobody here has run them — and say where each
+# number came from.
 #
 # `matrix_units` and `dot_accelerated` were added on 2026-11-18 from what each source records:
 # the RX 7900 XTX and RTX 2080 Ti run the 16x16x16 f16 coopmat tier; the RDNA2 iGPU and the A770
 # do not (the A770's XMX tile is 8x8, a separate tier); the RX 580 owner's probe line and
 # llama.cpp's `int dot: 0` on that card (issue 94) say its int8 dot is emulated.
+#
+# `tested` says who has run this device class (an arch and driver) through the tolerance gate:
+# "maintainer", "contributor" or "no" (docs/plan/20-reference-kernels.md §3.1 and §3.3). It is
+# separate from `measured`, which says only where the facts came from. It is test-side data and
+# not part of the resolved set, so it never reaches a snapshot.
 
 [[device]]
 id = "rx7900xtx-amdwin"
 measured = true
+tested = "maintainer"
 source = "Vulkan0 on the Windows dev box, AMD Windows driver, 2026-11-17"
 name = "AMD Radeon RX 7900 XTX"
 vendor_id = 0x1002
@@ -33,6 +42,7 @@ dot_accelerated = true
 [[device]]
 id = "rx7900xtx-radv"
 measured = false
+tested = "maintainer"
 source = "the same card under Mesa RADV: RADV reports 64 KB of shared memory (the flash tile comment in recorder.rs); driver version unknown (0)"
 name = "AMD Radeon RX 7900 XTX (RADV NAVI31)"
 vendor_id = 0x1002
@@ -52,6 +62,7 @@ dot_accelerated = true
 [[device]]
 id = "rx9060xt-radv"
 measured = true
+tested = "maintainer"
 source = "Vulkan0 on the Linux bringup box (RX 9060 XT, GFX1200), Mesa RADV 25.3.5, 2026-11-29; dumped before the RDNA4 bucket existed, so its `arch` read AmdRdna3, and this fixture carries the AmdRdna4 the probe now resolves. Cross-checked against vulkaninfo 1.4.328: name, vendor and device ids, MESA_RADV, driver version 25.3.5 (0x6403005), a discrete device, subgroup 32-64, 65536 bytes of shared memory, the signed packed dot accelerated, VK_KHR_cooperative_matrix with cooperativeMatrix true, and VK_EXT_shader_float8 with shaderFloat8 true. vulkaninfo does not print the AMD shader-core properties, so the 32 compute units come from the dump alone"
 name = "AMD Radeon RX 9060 XT (RADV GFX1200)"
 vendor_id = 0x1002
@@ -69,8 +80,29 @@ matrix_units = true
 dot_accelerated = true
 
 [[device]]
+id = "rx9060xt-amdwin"
+measured = true
+tested = "maintainer"
+source = "Vulkan0 on the Windows 9060 XT box (RX 9060 XT, GFX1200), AMD Windows driver 26.11.2 (driverVersion 2.0.416), 2026-11-28; the facts are docs/perf/rdna4-amdwin/tune-show-Vulkan0.json, dumped at d82a7611, before the RDNA4 bucket existed, so its `arch` read AmdRdna3. This fixture carries the AmdRdna4 that caps::device_architecture gives those facts: subgroup 32-64 with VK_EXT_shader_float8, which that README records the card advertising (shaderFloat8 and shaderFloat8CooperativeMatrix true). The driver version is cross-checked against the README's setup line; no vulkaninfo output from that box is checked in, so the rest come from the dump alone"
+name = "AMD Radeon RX 9060 XT"
+vendor_id = 0x1002
+device_id = 0x7590
+driver = "AMD_PROPRIETARY"
+driver_version = 0x8001a0
+arch = "AmdRdna4"
+integrated = false
+compute_units = 32
+subgroup_min = 32
+subgroup_max = 64
+wave64 = false
+max_shared_memory = 32768
+matrix_units = true
+dot_accelerated = true
+
+[[device]]
 id = "raphael-igpu-amdwin"
 measured = true
+tested = "maintainer"
 source = "Vulkan1 on the Windows dev box (Ryzen 9 9950X3D integrated RDNA2), AMD Windows driver, 2026-11-17"
 name = "AMD Radeon(TM) Graphics"
 vendor_id = 0x1002
@@ -88,8 +120,29 @@ matrix_units = false
 dot_accelerated = true
 
 [[device]]
+id = "raphael-igpu-radv"
+measured = true
+tested = "maintainer"
+source = "Vulkan1 on the Linux bringup box (Ryzen 5 7600 integrated RDNA2, RAPHAEL_MENDOCINO), Mesa RADV 25.3.5, 2026-11-30. Cross-checked against vulkaninfo 1.4.328: name, vendor and device ids, MESA_RADV, driver version 25.3.5 (0x6403005), an integrated device, subgroup 32-64, 65536 bytes of shared memory, the signed packed dot accelerated and the mixed-signedness one not, and neither VK_KHR_cooperative_matrix nor VK_EXT_shader_float8 advertised (so AmdRdna2, without matrix units). vulkaninfo does not print the AMD shader-core properties, so the 2 compute units come from the dump alone"
+name = "AMD Ryzen 5 7600 6-Core Processor (RADV RAPHAEL_MENDOCINO)"
+vendor_id = 0x1002
+device_id = 0x164e
+driver = "MESA_RADV"
+driver_version = 0x6403005
+arch = "AmdRdna2"
+integrated = true
+compute_units = 2
+subgroup_min = 32
+subgroup_max = 64
+wave64 = false
+max_shared_memory = 65536
+matrix_units = false
+dot_accelerated = true
+
+[[device]]
 id = "rx580-gcn-radv"
 measured = false
+tested = "no"
 source = "a GCN (Polaris 20) RX 580 under RADV: wave64-only, so the subgroup range reads [64, 64] and the backend runs the wave64 emulation (caps::subgroup_mode; docs/backlog.md B-WAVE64-GCN-UNVERIFIED); 36 CUs; 64 KB shared memory"
 name = "AMD Radeon RX 580 Series (RADV POLARIS10)"
 vendor_id = 0x1002
@@ -109,6 +162,7 @@ dot_accelerated = false
 [[device]]
 id = "intel-arc-a770-anv"
 measured = false
+tested = "no"
 source = "an Intel Arc A770 (Xe1/Alchemist) under Mesa ANV: subgroup range 8-32 (caps.rs's Intel test probe), 32 Xe-cores from the PCI-id table (caps::intel_shader_core_count), 64 KB shared memory"
 name = "Intel(R) Arc(tm) A770 Graphics (DG2)"
 vendor_id = 0x8086
@@ -128,6 +182,7 @@ dot_accelerated = true
 [[device]]
 id = "intel-rplu-igpu-anv"
 measured = true
+tested = "maintainer"
 source = "Vulkan0 on the Intel laptop (Raptor Lake-U integrated, Xe-LP), Mesa ANV, 2026-11-27; the PCI-id table has no Xe-core count for it, so 0"
 name = "Intel(R) Graphics (RPL-U)"
 vendor_id = 0x8086
@@ -147,6 +202,7 @@ dot_accelerated = true
 [[device]]
 id = "nvidia-rtx2080ti"
 measured = false
+tested = "no"
 source = "an NVIDIA RTX 2080 Ti (Turing, the card adapter.rs's mmv_mw notes were measured on) under the proprietary driver: subgroup 32 only, 68 SMs, 48 KB shared memory (the flash tile comment in recorder.rs)"
 name = "NVIDIA GeForce RTX 2080 Ti"
 vendor_id = 0x10de
@@ -166,6 +222,7 @@ dot_accelerated = true
 [[device]]
 id = "unknown"
 measured = false
+tested = "no"
 source = "a device the table knows nothing about: an unlisted vendor, no driver id, no core count; no row may match it"
 name = "Unknown GPU"
 vendor_id = 0x1234

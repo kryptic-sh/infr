@@ -1164,10 +1164,17 @@ run:
   Still owed: the probe's raw readback under the AMD Windows driver, and timing
   under it.
 
-- **The tolerance gate.** The one run on an RDNA4 card is the RADV
-  `gpu_seam_tolerance` run in the item above, with the reference cache mode `on`
-  (the default); `docs/gpu-tolerance.md` does not record it yet, and nothing has
-  run under the AMD Windows driver.
+- **The tolerance gate.** Two runs on an RDNA4 card, both with the reference
+  cache mode `on` (the default), and `docs/gpu-tolerance.md` records neither
+  yet:
+  - RADV: the `gpu_seam_tolerance` run in the item above.
+  - The AMD Windows driver: `docs/perf/rdna4-amdwin/README.md` records the RX
+    9060 XT's `gpu_seam_tolerance` run under AMD proprietary 26.11.2
+    (driverVersion 2.0.416) at `d82a7611`:
+    `Summary [ 776.251s] 14 tests run: 14 passed (5 slow), 13 skipped`.
+    `gpu_seam_tolerance_moe` skipped the whole test without `ernie-21b-moe`.
+    That build predates the RDNA4 bucket, so the card ran as `AmdRdna3`; no gate
+    run under this driver has used the current classification.
 - **The f8 and bf16 feature bits and tiers** (B-HWDET-FEATUREBITS).
 - **llama.cpp's RDNA4-specific choices**, none ported: the `q_in_regs` occupancy
   pad for flash attention at `hsk > 256`, the formats it keeps off the int8
@@ -1645,7 +1652,9 @@ and on `0006fdb3` (a tuning-table change), the last two on 2026-11-28. Each time
 it failed with "dequant-cached f32 weight would exceed the GPU working set: 4.64
 GiB allocated + 0.28 GiB for this F16 tensor > 4.67 GiB budget". None of those
 commits touched Metal code. A re-run of the job on the same commit passed the
-first two times.
+first two times. It struck again on 2026-11-30, in run 46340560445 on `60285977`
+(the RDNA4 float Q4_K decode row, no Metal code), with the same 4.64 + 0.28
+GiB > 4.67 GiB message; a re-run of the job on the same commit passed.
 
 The likely cause (suspected, not shown): the CI step runs
 `cargo test -p infr-metal --locked -- --include-ignored` with no

@@ -26,7 +26,8 @@ defaults") and the "Generic default proposed" column of plan 10 §6, which aimed
 at correctness-neutral defaults; this plan aims at the most accurate ones.
 
 Tags: **[R]** read in code or docs, **[I]** inferred, **[U]** unknown until
-measured. Nothing here is built.
+measured. S0 and S1 are done (S1 without the `rx7900xtx-radv` dump); nothing
+else here is built.
 
 ## Decisions (owner, 2026-11-29)
 
@@ -219,12 +220,18 @@ fail]**, so the reference is no weaker than the backend's real floor.
 | `rx7900xtx-amdwin`    | RX 7900 XTX, AMD Windows driver | tolerance table provenance, table.toml rows, CHANGELOG                      | maintainer, measured fixture                |
 | `rx7900xtx-radv`      | the same card, RADV             | gemma-3 rows (2026-11-23), the kq_fma figures (2026-11-26)                  | maintainer; the fixture is `measured=false` |
 | `raphael-igpu-amdwin` | Ryzen RDNA2 iGPU, AMD Windows   | tolerance table, four table.toml rows                                       | maintainer, measured fixture                |
-| (none)                | the same iGPU, RADV             | gemma-3 rows, the kq_fma figures, contributor row `radv-rdna2-integrated-*` | maintainer and contributor; no fixture      |
+| `raphael-igpu-radv`   | the same iGPU, RADV             | gemma-3 rows, the kq_fma figures, contributor row `radv-rdna2-integrated-*` | maintainer, contributor; measured fixture   |
+| `rx9060xt-radv`       | RX 9060 XT (RDNA4), RADV        | gfx12 layout readback, RADV `gpu_seam_tolerance` run (B-RDNA4-UNMEASURED)   | maintainer, measured fixture                |
+| `rx9060xt-amdwin`     | the same card, AMD Windows      | tolerance gate run in `docs/perf/rdna4-amdwin/README.md`                    | maintainer, measured fixture                |
 | `intel-rplu-igpu-anv` | RPL-U Xe-LP iGPU, ANV           | plan 19, the `intel-xe-lp-anv-integrated-*` rows                            | maintainer, measured fixture                |
 | `rx580-gcn-radv`      | RX 580, RADV                    | contributor speed figures, no tolerance run                                 | goes to the reference (decision 3)          |
 | `intel-arc-a770-anv`  | Arc A770, ANV                   | code comments, older field figures, no gate run                             | untested                                    |
 | `nvidia-rtx2080ti`    | RTX 2080 Ti                     | `mmv_mw` notes in `adapter.rs`, no gate run                                 | untested                                    |
 | `unknown`             | –                               | –                                                                           | untested                                    |
+
+Each fixture's `tested` field in `fixtures.toml` carries the first word of its
+Status: `maintainer` for every class a maintainer runs (the RADV iGPU too, which
+also has a contributor row), `no` for the four untested ones.
 
 Metal has no tuning layer, so it is out of scope.
 
@@ -325,7 +332,7 @@ on any device; after S6 a tested device changes only where a user setting asks.
 | #   | Slice                                                                                                                                                                                                                                | Verification                                                                                                                                  |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | S0  | Docs: this plan; plan 10's S10 row and §6 point here; plan 16 gains the relation and loses the stale bullet; index row                                                                                                               | reads true against the tree                                                                                                                   |
-| S1  | Fixtures: dump `rx7900xtx-radv` and add `raphael-igpu-radv` from real devices; add `tested` to every fixture                                                                                                                         | snapshot tests; existing snapshots byte-unchanged, two new files                                                                              |
+| S1  | Fixtures: dump `rx7900xtx-radv` and add `raphael-igpu-radv` from real devices; add `tested` to every fixture. Done except the `rx7900xtx-radv` dump (needs the XTX on RADV)                                                          | snapshot tests; existing snapshots byte-unchanged, two new files                                                                              |
 | S2  | `reference_ranking.rs`: f64 host references and every candidate per op (§1.1 to §1.6); figures in `docs/gpu-tolerance.md`, "The reference kernels", per device and driver                                                            | each test seen to fail against a planted worse kernel; run on both GPUs under both AMD drivers and on Intel                                   |
 | S3  | `device.coopmat` (default true, ANDed into `Capabilities::f16_coopmat`); the tier line in `infr tune show`; the warning behind a flag still off                                                                                      | default-and-override test; kernel lists identical on both GPUs; hashes change once (new line), values otherwise identical                     |
 | S4  | Safety parameters derive from what runs: `submit.*` and `queue.family`'s rule read `matrix_units && device.coopmat` and `dot_accelerated && device.i8_dot`                                                                           | the XTX fixture with both off gets the slow-class submit values; no fixture's snapshot changes at defaults                                    |

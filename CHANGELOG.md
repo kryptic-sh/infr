@@ -29,6 +29,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   changes once: each loses the `mmv_mw.warps` lines and gains the
   `mmv_mw.decode_int8` ones.
 
+### Added
+
+- **Two tuning fixtures and a `tested` field.** `raphael-igpu-radv` (the Ryzen
+  RDNA2 iGPU under Mesa RADV) and `rx9060xt-amdwin` (the RX 9060 XT under the
+  AMD Windows driver) are measured fixtures with snapshots, and every fixture in
+  `fixtures.toml` now says whether its class is `tested` (`maintainer`,
+  `contributor` or `no`).
+
 ### Changed
 
 - **AMD RDNA4 under RADV decodes Q4_K on the float GEMV.** The new table row

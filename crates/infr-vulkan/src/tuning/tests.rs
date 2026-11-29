@@ -62,6 +62,59 @@ pub(crate) fn fixtures() -> Vec<(String, DeviceFacts)> {
         .collect()
 }
 
+/// Each fixture's `tested` value, in file order: who has held that device class to the tolerance
+/// gate (`docs/plan/20-reference-kernels.md` §3.3). Test-side only; it is not a device fact.
+fn fixture_tested() -> Vec<(String, Option<String>)> {
+    let text = std::fs::read_to_string(tuning_dir().join("fixtures.toml")).expect("fixtures.toml");
+    let doc: toml::Table = toml::from_str(&text).expect("fixtures.toml parses");
+    doc["device"]
+        .as_array()
+        .expect("[[device]]")
+        .iter()
+        .map(|d| {
+            let t = d.as_table().expect("a device is a table");
+            let id = t["id"].as_str().expect("id").to_string();
+            let tested = t.get("tested").map(|v| {
+                v.as_str()
+                    .unwrap_or_else(|| panic!("{id}: `tested` is a string"))
+                    .to_string()
+            });
+            (id, tested)
+        })
+        .collect()
+}
+
+/// Every fixture says whether its class is tested, with one of the three values.
+#[test]
+fn every_fixture_has_a_tested_value() {
+    let all = fixture_tested();
+    assert_eq!(all.len(), fixtures().len());
+    let bad: Vec<String> = all
+        .iter()
+        .filter(|(_, t)| {
+            !matches!(
+                t.as_deref(),
+                Some("maintainer") | Some("contributor") | Some("no")
+            )
+        })
+        .map(|(id, t)| format!("{id}: {t:?}"))
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "fixtures without `tested = \"maintainer\" | \"contributor\" | \"no\"`: {bad:?}"
+    );
+    // The untested classes plan 20 §3.3 names move to the reference values.
+    for id in [
+        "unknown",
+        "intel-arc-a770-anv",
+        "nvidia-rtx2080ti",
+        "rx580-gcn-radv",
+    ] {
+        let t = all.iter().find(|(i, _)| i == id).map(|(_, t)| t.as_deref());
+        assert_eq!(t, Some(Some("no")), "{id}");
+    }
+}
+
 pub(crate) fn fixture(id: &str) -> DeviceFacts {
     fixtures()
         .into_iter()
@@ -329,7 +382,8 @@ fn every_parameter_is_in_range_and_round_trips() {
 // ── the defaults are today's rules, verbatim ─────────────────────────────────
 
 /// The generic defaults and rows reproduce, on every fixture, exactly the value each migrated
-/// rule computed before the table existed (copied here from the pre-table code).
+/// rule computed before the table existed (copied here from the pre-table code), except the int8
+/// coopmat K-quant GEMM on RDNA4 under the AMD proprietary driver, which a later row keeps off.
 #[test]
 fn defaults_are_the_pre_table_rules() {
     for (id, f) in fixtures() {
@@ -344,7 +398,9 @@ fn defaults_are_the_pre_table_rules() {
         // adapter.rs's split_k_cu_for_driver + amd_proprietary_driver, and i8cm_kq_wanted's gate.
         let amd_prop = f.driver.as_deref() == Some("AMD_PROPRIETARY");
         assert_eq!(t.split_k_scale_by_cu, amd_prop, "{id}");
-        assert_eq!(t.i8cm_kq_enabled, amd_prop, "{id}");
+        // Except on RDNA4, where `amd-proprietary-rdna4-i8cm-kq-off` (added after the table)
+        // keeps the int8 coopmat KQ path off until it is measured there.
+        assert_eq!(t.i8cm_kq_enabled, amd_prop && f.arch != "AmdRdna4", "{id}");
         assert_eq!(
             (t.split_k_fixed_grid, t.split_k_fill_per_cu),
             (128, 4),
@@ -586,8 +642,7 @@ params = { "gemv_sg.rows" = 2 }
 /// has measured it. RDNA3 under that driver keeps it on; a user still opts in.
 #[test]
 fn i8cm_kq_stays_off_on_rdna4_under_amd_proprietary() {
-    let mut rdna4 = fixture("rx9060xt-radv");
-    rdna4.driver = Some("AMD_PROPRIETARY".to_string());
+    let rdna4 = fixture("rx9060xt-amdwin");
     let builtin = table::builtin();
     let r = resolve_with(&rdna4, &Config::default(), builtin, None).unwrap();
     assert_eq!(

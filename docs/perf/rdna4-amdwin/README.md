@@ -81,61 +81,121 @@ up on one card. Each test ran 3 times
 9. `INFR_PROF_OPS=1 infr bench Qwen3-1.7B-Q4_K_M.gguf -p 512 -n 0 -d D -r 1` and
    `-p 0 -n 32 -d D -r 1`, D = 8192 and 32768, one run each
 
-Items 1–9 all finished on Vulkan0. On Vulkan1 everything finished except
-`tg32 @ d32768`, which was stopped at the wrap-up (its untimed 32K prefill runs
-at about 13 t/s on the iGPU).
+Item 9 was run without `INFR_SEAM_NO_REPLAY=1`, so the decode (`tg32`) runs
+carry no per-op profile: decode replays a tape without timestamps. The prefill
+runs do carry one, summarised below.
 
-The figures below come from run 1. Runs 2 and 3 are in the raw logs and were not
-compared here.
+Coverage:
+
+- Vulkan0: items 1–9 complete.
+- Vulkan1: items 1–2 and 4–9 complete, except `tg32 @ d32768`. The owner
+  skipped that cell, because the iGPU's 32K numbers already show where its time
+  goes, and its untimed 32K depth fill takes about 40 minutes there.
+- `decode_gemv_bw` (item 3) ignores `INFR_DEV` and always runs on the default
+  device, the RX 9060 XT, on purpose (its one-submit rep loop would trip the
+  iGPU's watchdog). So the three runs logged under Vulkan1 are RX 9060 XT
+  runs, and there is no iGPU figure for item 3. That silent fallback is backlog
+  B-DECODE-GEMV-BW-DEV.
+
+Each figure below is run 1, then the mean and range over the runs (n=3 unless
+stated). Values are taken from the first matching line of each run's log.
 
 ### RX 9060 XT (Vulkan0)
 
-- DRAM: `bw_scan` best `288 wgs: 311.5 GB/s`.
-- Decode GEMV (`decode_gemv_bw`, GB/s, tree / best RM / best SG): Q4_K `q`
-  in4096 out4096 132 / 136 / 137; `down-q4` in12288 out4096 88 / 90 / 97;
-  `gate+up` out24576 180 / 183 / 198; Q6_K `lm_head` out151936 289 / 311 / 302;
-  Q6_K `v-q6` out1024 152 / 153 / 119. The mid-size Q4_K GEMVs reach 30–45% of
-  the measured DRAM peak, while the large Q6_K head reaches it. This is the
-  biggest gap the list shows.
-- `mmv_q4k_meta`: Q4K 1024x8192 266.9–272.9 effective weight GB/s; 1536x1024
-  89.6–93.8 GB/s.
-- `kq_fma_gemv`, `down q4 Q4K m=8`: int8-mrow 166.0, deq-mrow 25.0, kq_fma-mrow
-  55.9 GB/s.
-- `small_m_bench` m=1 GEMV 52–110 GB/s; m=2 mrow 115–149 GB/s.
-- Prefill GEMM (`gemm_bench`, MoE expert GEMM, useful TFLOP/s):
-  `avg~128 routing-default 22.71`, `avg~256(pp8000) routing-default 22.68`;
-  the dense `n128_ag gate_up` at m=32: 13.0–13.2. The int8 coopmat tiers do not
-  run on this card (the probe refuses), so these are the dp4a/mmq and f16
-  coopmat tiers.
-- End to end, Qwen3-1.7B Q4_K_M, ubatch 1024, kv f16:
-  `pp512 @ d8192: 4502.3 t/s`, `pp512 @ d32768: 1801.2 t/s`,
-  `tg32 @ d8192: 135.6 t/s`, `tg32 @ d32768: 59.4 t/s`. The per-op profile is
-  in the raw `bench-*.log` files and was not summarised.
+| Item | Figure                                                                   | Run 1         | Mean          | Range                     |
+| ---- | ------------------------------------------------------------------------ | ------------- | ------------- | ------------------------- |
+| 1    | `bw_scan` best, GB/s                                                     | 311.3         | 311.4         | 311.3–311.5               |
+| 2    | `gemm_bench` MoE `avg~128` routing-default, TFLOP/s useful               | 22.71         | 22.61         | 22.44–22.71               |
+| 2    | `gemm_bench` MoE `avg~256(pp8000)` routing-default, TFLOP/s useful (n=1) | 22.68         | 22.68         | –                         |
+| 2    | `gemm_bench` `n128_ag gate_up` m=32 default, TFLOP/s                     | 13.00         | 13.43         | 13.00–13.69               |
+| 3    | `decode_gemv_bw` Q4_K `q` in4096 out4096, SG8 / tree, GB/s               | 137 / 131     | 129.3 / 121.3 | 114–137 / 104–131         |
+| 3    | `decode_gemv_bw` Q4_K `down-q4` in12288 out4096, SG8 / tree              | 97 / 88       | 95 / 86.7     | 93–97 / 85–88             |
+| 3    | `decode_gemv_bw` Q4_K `gate+up` out24576, SG8 / tree                     | 198 / 180     | 198.3 / 182   | 194–203 / 180–184         |
+| 3    | `decode_gemv_bw` Q6_K `down-q6`, SG8 / tree                              | 170 / 106     | 190.7 / 118.3 | 170–231 / 105–144         |
+| 3    | `decode_gemv_bw` Q6_K `v-q6` out1024, SG8 / tree                         | 88 / 152      | 88 / 152.7    | 85–91 / 150–156           |
+| 3    | `decode_gemv_bw` Q6_K `lm_head` out151936, SG8 / tree                    | 301 / 289     | 301 / 288.7   | 301–301 / 288–289         |
+| 4    | `float_gemv_bw` `inp_gate` F32 `linear_f32`, GB/s                        | 398           | 391.3         | 382–398                   |
+| 4    | `float_gemv_bw` `per_layer_model_proj` `linear_bf16`, GB/s               | 295           | 292.7         | 291–295                   |
+| 5    | `small_m_bench` first m=2 line, mrow µs                                  | 122.8         | 101.1         | 90.0–122.8                |
+| 6    | `kq_fma_gemv` `down q4` m=1, `quant_q8+mrow` GB/s                        | 256           | 269.7         | 256–277                   |
+| 6    | `kq_fma_gemv` `down q4` m=8, int8-mrow / kq_fma-mrow GB/s                | 166.0 / 55.9  | 179.7 / 60.9  | 166.0–186.6 / 55.9–63.9   |
+| 7    | `mmv_q4k_meta` Q4K 1024x8192, packed / scalar GB/s (first lines)         | 204.8 / 213.7 | 243.8 / 248.6 | 204.8–263.6 / 213.7–268.1 |
+| 8    | `attn_ktile_probe` reference `mean_us` (n=2)                             | 63.7          | 63.8          | 63.7–63.8                 |
+| 8    | `attn_ktile_probe` `w64` `mean_us` (n=2)                                 | 145.8         | 145.7         | 145.7–145.8               |
+| 8    | `attn_dsplit_probe` first complete `mean_us` (n=2)                       | 63.1          | 63.3          | 63.1–63.5                 |
+
+Item 9, Qwen3-1.7B Q4_K_M, ubatch 1024, kv f16, one run each:
+`pp512 @ d8192: 4502.3 t/s`, `pp512 @ d32768: 1801.2 t/s`,
+`tg32 @ d8192: 135.6 t/s`, `tg32 @ d32768: 59.4 t/s`.
+
+Per-op profile of the timed pp512 (the exit `== per-op device report`):
+
+- d8192, device total 108.8 ms: `attn_flash_warp_bm32` 55.1% (2.1 ms × 28),
+  `native_gemm_warp_q4k_n128_ag` 25.3% (280.9 µs × 98),
+  `native_gemm_warp_q6k_n128_ag` 4.7%, `silu_mul_fused` 3.5%.
+- d32768, device total 279.6 ms: `attn_flash_warp_bm32` 81.8% (8.2 ms × 28),
+  `native_gemm_warp_q4k_n128_ag` 9.8% (279.8 µs × 98),
+  `native_gemm_warp_q6k_n128_ag` 1.8%, `attn_flash_combine` 1.6%.
+- Only attention grows with depth: 2.1 to 8.2 ms per dispatch for 4x the depth.
+  The GEMMs stay flat.
+
+Which kernel each Q4_K decode site takes: `small_m_bench` lists the kernels a
+backend has dispatched so far, and the list accumulates over the shapes it
+runs. So only its first shape is attributable: `qkv` m=1 GEMV took
+`native_q4k_rm2_reg` on both devices. The later sites (`o`, `gate+up`, `down`)
+need a decode profile with `INFR_SEAM_NO_REPLAY=1`, which was not run.
+
+The mid-size Q4_K decode GEMVs reach 30–45% of the measured DRAM peak, while
+the large Q6_K head reaches it. This is the biggest gap the list shows on this
+card.
 
 ### Raphael iGPU (Vulkan1)
 
-- DRAM: `bw_scan` best `576 wgs: 43.1 GB/s`.
-- `mmv_q4k_meta`: Q4K 1024x2048 packed 14.4–14.6, scalar 12.1–12.7 effective
-  weight GB/s.
-- `kq_fma_gemv`, `down q4 Q4K m=8`: int8-mrow 13.9, deq-mrow 1.1, kq_fma-mrow
-  3.2 GB/s.
-- End to end, Qwen3-1.7B Q4_K_M, ubatch 128: `pp512 @ d8192: 50.4 t/s`,
-  `pp512 @ d32768: 13.5 t/s`, `tg32 @ d8192: 7.5 t/s`.
+| Item | Figure                                                                       | Run 1      | Mean        | Range               |
+| ---- | ---------------------------------------------------------------------------- | ---------- | ----------- | ------------------- |
+| 1    | `bw_scan` best, GB/s                                                         | 42.1       | 40.2        | 35.4–43.1           |
+| 2    | `gemm_bench` `down integrated balanced high` routing-default, TFLOP/s useful | 0.31       | 0.31        | 0.31–0.31           |
+| 4    | `float_gemv_bw` `inp_gate` F32 `linear_f32`, GB/s                            | 53         | 47.3        | 35–54               |
+| 4    | `float_gemv_bw` `per_layer_model_proj` `linear_bf16`, GB/s                   | 20         | 19          | 18–20               |
+| 6    | `kq_fma_gemv` `down q4` m=1, `quant_q8+mrow` GB/s                            | 46         | 46.7        | 45–49               |
+| 6    | `kq_fma_gemv` `down q4` m=8, int8-mrow / kq_fma-mrow GB/s                    | 13.9 / 3.2 | 13.87 / 3.2 | 13.8–13.9 / 3.2–3.2 |
+| 7    | `mmv_q4k_meta` Q4K 1024x2048, packed GB/s (first packed line)                | 14.6       | 13.1        | 12.1–14.6           |
+| 8    | `attn_ktile_probe` reference `mean_us`                                       | 138.4      | 95.7        | 72.8–138.4          |
+| 8    | `attn_ktile_probe` `w64` `mean_us`                                           | 135.6      | 92.9        | 69.3–135.6          |
+| 8    | `attn_dsplit_probe` first complete `mean_us`                                 | 162.6      | 105.3       | 73.3–162.6          |
+
+`small_m_bench` on the iGPU reports 1–3 GB/s at 68–101 µs per m=1 GEMV. At those
+sizes the time is dispatch latency, not bandwidth.
+
+Item 9, Qwen3-1.7B Q4_K_M, ubatch 128, kv f16, one run each:
+`pp512 @ d8192: 50.4 t/s`, `pp512 @ d32768: 13.5 t/s`, `tg32 @ d8192: 7.5 t/s`.
+`tg32 @ d32768` was skipped.
+
+Per-op profile of the timed pp512:
+
+- d8192, device total 9.99 s: `attn_nc_fa_hd128` 78.7% (70.2 ms × 112),
+  `native_gemm_dp4a_q4k` 16.3% (2.9 ms × 560), `native_gemm_dp4a_q6k` 2.9%.
+- d32768, device total 37.6 s: `attn_nc_fa_hd128` 94.1% (316.3 ms × 112),
+  `native_gemm_dp4a_q4k` 4.3% (2.9 ms × 560), `native_gemm_dp4a_q6k` 0.8%.
+- Attention grows 4.5x for 4x the depth, and the GEMMs stay flat. The
+  non-coopmat flash attention is the iGPU's whole long-context cost.
+- Unexplained, not profiled: the untimed 32K depth fill took about 41 minutes
+  of wall time. Summing the per-dispatch costs above over the fill's 256
+  chunks of 128 rows gives about 21 minutes. The fill counts as warmup and is
+  left out of the report, so where the other half goes is unknown.
 
 ## Next
 
-1. Claimed: `rdna4-win/i8cm-layout`, not started; no code was written. Plan:
+1. `i8cm-layout` is now owned by linux-9060xt-infr, who has the readback and
+   the design notes. The plan:
    - `coopmat_i8_layout.comp` writes the raw per-(lane, element) values.
    - `caps::check_i8_coopmat_layout` decodes each value to its true (row, col)
      and classifies the layout as RDNA3's interleaved one, gfx12's blocked one,
      or unknown (refused).
    - `native_gemm_i8cm_q8_0.comp` and `native_gemm_i8cm_kq.comp` take their
-     epilogue row from the selected layout through a build variant or
-     specialization constant, keeping the RDNA3 SPIR-V unchanged.
-   - Tests: a gfx12 case in the existing `caps.rs` layout tests (its "alt"
-     layout is exactly gfx12), the i8cm op parity tests on the 9060 XT, and
-     the gate with `gemm_i8cm_kq` on.
-   - It rebases onto `rdna4-linux/arch-detect`, which lands first in
-     `caps.rs`. linux-9060xt-infr verifies it on RADV.
+     epilogue row from the selected layout, keeping the RDNA3 SPIR-V
+     unchanged.
+   - Its AMD-proprietary verification needs this box.
 2. Compare these figures with linux-9060xt-infr's RADV run of the same list.
-3. Look into the Q4_K decode GEMVs at 30–45% of DRAM peak on this card.
+3. Look into the Q4_K decode GEMVs at 30–45% of DRAM peak on the RX 9060 XT.
+4. Profile the Raphael 32K depth fill, to account for the missing half.

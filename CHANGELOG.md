@@ -193,8 +193,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   no reason. Now the first replayed forward under `prof.ops` logs one warning
   naming `INFR_SEAM_NO_REPLAY=1`, which times decode. With `prof.ops` on, the
   exit report of a command that runs a model (`run`, `serve`, `multi`, `bench`,
-  `compare`, `tune check`) prints `== per-op device report: empty. …` with the
-  reason when it has no rows, on every backend (also on Metal without
+  `tune check`, and `compare` for a diffusion-gemma model, the one it measures
+  in its own process) prints `== per-op device report: empty. …` with the reason
+  when it has no rows, on every backend (also on Metal without
   `prof.metal_device_time`, which used to print nothing), and a line under its
   table counting the replayed forwards it is missing when it has some: decode
   steps and MTP draft-head forwards. The `INFR_PROF_OUT` JSON gains an

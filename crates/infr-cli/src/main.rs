@@ -1009,20 +1009,18 @@ fn wants_device_report(cfg: &Config, cmd: &Cmd) -> bool {
     cfg.prof.ops && runs_a_model(cmd)
 }
 
-/// Can `cmd` run model forwards in this process? `compare` can: its `infr bench` children report
-/// for themselves, but a diffusion-gemma model is measured in-process (`dg_bench_run`).
+/// Does `cmd` run model forwards in this process? `compare` does not here: its `infr bench`
+/// children report for themselves, into the same `prof.out`, which an armed parent would print a
+/// false empty report after and overwrite. Its one in-process run, a diffusion-gemma model's,
+/// arms the report itself ([`ModelBench::dg_infr`]).
 fn runs_a_model(cmd: &Cmd) -> bool {
     match cmd {
-        Cmd::Run { .. }
-        | Cmd::Serve { .. }
-        | Cmd::Multi { .. }
-        | Cmd::Bench { .. }
-        | Cmd::Compare { .. } => true,
+        Cmd::Run { .. } | Cmd::Serve { .. } | Cmd::Multi { .. } | Cmd::Bench { .. } => true,
         Cmd::Tune { action } => match action {
             TuneCmd::Check { .. } => true,
             TuneCmd::Show { .. } | TuneCmd::List { .. } => false,
         },
-        Cmd::Pull { .. } | Cmd::Devices => false,
+        Cmd::Pull { .. } | Cmd::Devices | Cmd::Compare { .. } => false,
     }
 }
 
@@ -4360,7 +4358,13 @@ impl ModelBench {
     /// a coding-agent-shaped prefill scenario). `cpu` follows `ngl == 0`, matching every other
     /// arm's `-ngl 0` = CPU-reference-backend convention; Metal has no wiring here (`compare`
     /// doesn't expose a Metal device selector — out of scope for this arm).
+    ///
+    /// The one model run `compare` does in its own process, so it arms the exit report here
+    /// under `prof.ops`, which `main` leaves unarmed for `compare` (see [`runs_a_model`]).
     fn dg_infr(&self, n_gen: usize) -> anyhow::Result<DgBenchResult> {
+        if self.cfg.prof.ops {
+            infr_prof_rt::arm_device_report();
+        }
         dg_bench_run(
             &self.gguf_path,
             self.tok_path.as_deref(),
@@ -5344,7 +5348,6 @@ mod tests {
             &["multi", "a.gguf", "b.gguf"],
             &["bench", "m.gguf"],
             &["tune", "check", "m.gguf"],
-            &["compare", "m.gguf"],
         ] {
             assert!(arms(&on, argv), "{argv:?} runs a model");
             assert!(!arms(&off, argv), "{argv:?} with prof.ops off");
@@ -5354,6 +5357,7 @@ mod tests {
             &["devices"],
             &["tune", "show"],
             &["tune", "list"],
+            &["compare", "m.gguf"],
         ] {
             assert!(!arms(&on, argv), "{argv:?} runs no model in this process");
         }

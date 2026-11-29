@@ -697,10 +697,11 @@ through host RAM.
 `ops` prints its process-exit aggregate under `== per-op device report: …`.
 Vulkan decode replays a recording that carries no timestamps, so a decode run
 needs `kernels.vulkan.no_replay` (`INFR_SEAM_NO_REPLAY=1`) to be timed; without
-it the run logs one line saying so and the report says how many decode replays
-it is missing. With `ops` on, the report always prints a device section, and
-says why when it is empty (Metal times the device only with
-`metal_device_time`).
+it the run logs one line saying so and the report says how many replayed
+forwards (decode steps and MTP draft-head forwards) it is missing. With `ops`
+on, a command that runs a model (`run`, `serve`, `multi`, `bench`, `tune check`)
+always prints a device section, and says why when it is empty (Metal times the
+device only with `metal_device_time`).
 
 Two consolidations are worth knowing if you have old scripts. Per-op profiling
 answered to a different knob on each backend (`INFR_PROF2` on vulkan,

@@ -55,10 +55,11 @@ from `adapter::execute` and `execute_chain`). Metal's tape (`infr-metal`
 `exec.rs`, `replay_tape`) says nothing: under `prof.metal_device_time=flush` a
 replayed token is never walked op by op, so the device rows are a sample of the
 one recorded token, as `docs/metal.md` says, but the run itself gives no sign.
-Fix: call `infr_core::prof::note_untimed_replay` from `replay_tape` when the
-device-time mode is `flush` (`counters` already disables the tape), with wording
-that fits "attributed to one token" rather than "not timed", and check it on a
-Mac.
+Fix: call `infr_core::prof::note_untimed_replay` from both replay paths,
+`replay_tape` (one replayed token) and `execute_graph_chain` (a chain of `n`,
+counting `n`), when the device-time mode is `flush` (`counters` already disables
+both), with wording that fits "attributed to one token" rather than "not timed",
+and check it on a Mac.
 
 ### B-PROF-BENCH-LAST-TEST — `infr bench -p X -n Y` profiles only the last test on Vulkan (2026-11-29)
 

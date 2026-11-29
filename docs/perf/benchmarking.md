@@ -40,12 +40,12 @@ INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1 infr bench "$M" -p 0 -n 64 -r 1 2>&1 | tai
 An empty report is not a bug: it means no dispatch was timed. A run that
 replayed decode says so twice, once in a log line when the first replay runs and
 once in place of the table at exit
-(`== per-op device report: empty. N decode replays ran from the replay tape …`).
+(`== per-op device report: empty. N replayed forwards ran from the replay tape …`).
 When prefill was timed and decode replayed in one run (`infr run`,
 `infr serve`), the table covers prefill alone and a line under it counts the
-decode replays it is missing. On Vulkan, `infr bench` resets the aggregate after
-each test's warmup, so with both `-p` and `-n` set the report covers only the
-last test, decode: profile prefill and decode in separate runs.
+replayed forwards it is missing. On Vulkan, `infr bench` resets the aggregate
+after each test's warmup, so with both `-p` and `-n` set the report covers only
+the last test, decode: profile prefill and decode in separate runs.
 
 **Validate Vulkan work** — any change touching `infr-vulkan` (kernels, recorder,
 adapter, pager) must run its GPU tests and at least one end-to-end generation

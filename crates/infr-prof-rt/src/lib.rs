@@ -227,9 +227,9 @@ pub fn gpu_reset() {
 /// with no device rows can say why instead of printing nothing.
 static DEVICE_REPORT_ARMED: AtomicBool = AtomicBool::new(false);
 
-/// Replays of a recorded decode that ran while profiling was on, since the last [`gpu_reset`]. A
-/// replay carries no timestamps, so its dispatches are missing from the aggregate. One count is
-/// one replayed forward, so a chain of `n` counts `n`. A decode split across devices adds nothing:
+/// Forwards replayed from a recorded decode tape while profiling was on, since the last
+/// [`gpu_reset`]: decode steps (a chain of `n` counts `n`) and MTP draft-head forwards. A replay
+/// carries no timestamps, so its dispatches are missing from the aggregate. A decode split across devices adds nothing:
 /// `infr-vulkan`'s multi-device wrappers run every segment on the static path, which is timed.
 static UNTIMED_REPLAYS: AtomicU64 = AtomicU64::new(0);
 
@@ -247,8 +247,9 @@ pub fn arm_device_report() {
     }
 }
 
-/// Count `replays` replays of a recorded decode, which the per-op profile cannot time. Returns
-/// true on the first call in the process, so the caller logs its notice exactly once.
+/// Count `replays` forwards replayed from a recorded decode tape, which the per-op profile cannot
+/// time. Returns true on the first call in the process, so the caller logs its notice exactly
+/// once.
 ///
 /// Call this through `infr_core::prof::note_untimed_replay`, not directly — that is what applies
 /// the knob and the warmup suppression, and what logs the notice.
@@ -259,10 +260,8 @@ pub fn note_untimed_replay(replays: u64) -> bool {
     !UNTIMED_REPLAY_NOTICED.load(Relaxed) && !UNTIMED_REPLAY_NOTICED.swap(true, Relaxed)
 }
 
-/// Untimed decode replays counted since the last [`gpu_reset`]. Public only for `infr-core`'s
-/// tests of the gate in front of [`note_untimed_replay`].
-#[doc(hidden)]
-pub fn untimed_replays() -> u64 {
+/// Untimed replayed forwards counted since the last [`gpu_reset`].
+fn untimed_replays() -> u64 {
     UNTIMED_REPLAYS.load(Relaxed)
 }
 
@@ -275,17 +274,17 @@ fn device_report_note(armed: bool, has_rows: bool, untimed: u64) -> Option<Strin
     match (has_rows, untimed) {
         (true, 0) => None,
         (true, n) => Some(format!(
-            "  ({n} decode replays are not in this table: the replay tape carries no timestamps. \
-             INFR_SEAM_NO_REPLAY=1 times them.)"
+            "  ({n} replayed forwards are not in this table: the replay tape carries no \
+             timestamps. INFR_SEAM_NO_REPLAY=1 times them.)"
         )),
         (false, 0) => Some(
-            "== per-op device report: empty. No dispatch was device-timed after warmup \
-             (Metal times the device only with prof.metal_device_time set) =="
+            "== per-op device report: empty. No dispatch was device-timed (on Metal, device \
+             time needs prof.metal_device_time) =="
                 .to_string(),
         ),
         (false, n) => Some(format!(
-            "== per-op device report: empty. {n} decode replays ran from the replay tape, which \
-             carries no timestamps. INFR_SEAM_NO_REPLAY=1 times them =="
+            "== per-op device report: empty. {n} replayed forwards ran from the replay tape, \
+             which carries no timestamps. INFR_SEAM_NO_REPLAY=1 times them =="
         )),
     }
 }
@@ -466,7 +465,7 @@ fn fmt_ns(ns: u64) -> String {
 /// table (build-time instrumentation, `INFR_PROFILE=1` builds) and the GPU op aggregate
 /// (runtime `INFR_PROF_OPS` timestamps fed via [`gpu_add`]). Once profiling was asked for
 /// ([`arm_device_report`]), one more line says why the device section is empty, or how many
-/// decode replays it is missing; the JSON carries that count as `untimed_replays`. Runs
+/// replayed forwards it is missing; the JSON carries that count as `untimed_replays`. Runs
 /// automatically at process exit; may also be called on demand.
 pub fn report() {
     // atexit may fire in odd states; never run twice.
@@ -484,35 +483,73 @@ pub fn report() {
     // is a total order (NaN sorts deterministically) so the report always prints.
     gpu.sort_by(|a, b| b.1.total_cmp(&a.1));
     let untimed = untimed_replays();
-    let note = device_report_note(DEVICE_REPORT_ARMED.load(Relaxed), !gpu.is_empty(), untimed);
-    if rows.is_empty() && gpu.is_empty() && note.is_none() {
+    let armed = DEVICE_REPORT_ARMED.load(Relaxed);
+    // This is the `INFR_PROFILE` / `INFR_PROF_OPS` REPORT the user asked for by setting the env
+    // var, and it runs from a C `atexit` hook (see `report_at_exit`). Two reasons it must not go
+    // through `tracing`: a per-line level/target prefix would destroy the column alignment the
+    // table IS, and at `atexit` the CLI's subscriber guard may already be gone. A failed write to
+    // stderr has nowhere to be reported, so the JSON below is still written.
+    let printed = write_report(
+        &mut std::io::stderr().lock(),
+        &rows,
+        &gpu,
+        armed,
+        untimed,
+        n_threads,
+        wall_ns,
+    )
+    .unwrap_or(true);
+    if !printed {
         return;
+    }
+    if let Some(path) = profile_out() {
+        if !path.is_empty() {
+            match write_json(&path, &rows, &gpu, untimed, n_threads, wall_ns) {
+                // print-ok: report line, see `write_report`'s call above.
+                Ok(()) => eprintln!("profile JSON written to {path}"),
+                // print-ok: report line, see `write_report`'s call above.
+                Err(e) => eprintln!("failed to write INFR_PROF_OUT={path}: {e}"),
+            }
+        }
+    }
+}
+
+/// [`report`]'s text, written to `out`: the host function table, the device table and the note
+/// on what the device table is missing, each only when it has something to say. Returns whether
+/// it wrote anything, which is also whether [`report`] goes on to write its JSON.
+fn write_report(
+    out: &mut impl std::io::Write,
+    rows: &[Row],
+    gpu: &[(String, f64, u64)],
+    armed: bool,
+    untimed: u64,
+    n_threads: usize,
+    wall_ns: u64,
+) -> std::io::Result<bool> {
+    let note = device_report_note(armed, !gpu.is_empty(), untimed);
+    if rows.is_empty() && gpu.is_empty() && note.is_none() {
+        return Ok(false);
     }
     if !rows.is_empty() {
         let accounted: u64 = rows.iter().map(|r| r.self_ns).sum();
-        // print-ok: this is the `INFR_PROFILE` / `INFR_PROF_OPS` REPORT the user asked for by
-        // setting the env var, and it runs from a C `atexit` hook (see `report_at_exit`). Two
-        // reasons it must not go through `tracing`: a per-line level/target prefix would destroy
-        // the column alignment the table IS, and at `atexit` the CLI's subscriber guard may
-        // already be gone.
-        eprintln!();
-        // print-ok: report line, see above.
-        eprintln!(
+        writeln!(out)?;
+        writeln!(
+            out,
             "== INFR_PROFILE report: {} sites, {} threads, wall {} (since first instrumented call), accounted self {} ==",
             rows.len(),
             n_threads,
             fmt_ns(wall_ns),
             fmt_ns(accounted),
-        );
-        // print-ok: report line, see above.
-        eprintln!(
+        )?;
+        writeln!(
+            out,
             "{:>12} {:>7} {:>12} {:>12} {:>10}  function",
             "self", "self%", "total", "calls", "avg(self)"
-        );
+        )?;
         const TOP: usize = 50;
         for r in rows.iter().take(TOP) {
-            // print-ok: report line, see above.
-            eprintln!(
+            writeln!(
+                out,
                 "{:>12} {:>6.2}% {:>12} {:>12} {:>10}  {}",
                 fmt_ns(r.self_ns),
                 100.0 * r.self_ns as f64 / wall_ns.max(1) as f64,
@@ -520,61 +557,49 @@ pub fn report() {
                 r.count,
                 fmt_ns(r.self_ns / r.count.max(1)),
                 r.name
-            );
+            )?;
         }
         if rows.len() > TOP {
-            // print-ok: report line, see above.
-            eprintln!(
+            writeln!(
+                out,
                 "  ... {} more sites (set INFR_PROF_OUT=path for the full table as JSON)",
                 rows.len() - TOP
-            );
+            )?;
         }
     }
     if !gpu.is_empty() {
         let total_us: f64 = gpu.iter().map(|(_, us, _)| us).sum();
         let total_n: u64 = gpu.iter().map(|(_, _, n)| n).sum();
-        // print-ok: report line, see above.
-        eprintln!();
-        // print-ok: report line, see above.
-        eprintln!(
+        writeln!(out)?;
+        writeln!(
+            out,
             "== per-op device report: {} ops, {total_n} dispatches, device total {} (every backend, all submits; warmup excluded where the bench resets) ==",
             gpu.len(),
             fmt_ns((total_us * 1e3) as u64),
-        );
-        // print-ok: report line, see above.
-        eprintln!(
+        )?;
+        writeln!(
+            out,
             "{:>12} {:>7} {:>12} {:>10}  gpu op",
             "total", "gpu%", "dispatches", "avg"
-        );
-        for (label, us, count) in &gpu {
-            // print-ok: report line, see above.
-            eprintln!(
+        )?;
+        for (label, us, count) in gpu {
+            writeln!(
+                out,
                 "{:>12} {:>6.2}% {:>12} {:>10}  {label}",
                 fmt_ns((us * 1e3) as u64),
                 100.0 * us / total_us.max(f64::MIN_POSITIVE),
                 count,
                 fmt_ns((us * 1e3) as u64 / count.max(&1)),
-            );
+            )?;
         }
     }
     if let Some(note) = note {
         if gpu.is_empty() {
-            // print-ok: report line, see above.
-            eprintln!();
+            writeln!(out)?;
         }
-        // print-ok: report line, see above.
-        eprintln!("{note}");
+        writeln!(out, "{note}")?;
     }
-    if let Some(path) = profile_out() {
-        if !path.is_empty() {
-            match write_json(&path, &rows, &gpu, untimed, n_threads, wall_ns) {
-                // print-ok: report line, see above.
-                Ok(()) => eprintln!("profile JSON written to {path}"),
-                // print-ok: report line, see above.
-                Err(e) => eprintln!("failed to write INFR_PROF_OUT={path}: {e}"),
-            }
-        }
-    }
+    Ok(true)
 }
 
 fn write_json(
@@ -733,13 +758,13 @@ mod tests {
         assert_eq!(device_report_note(true, true, 0), None, "nothing missing");
         let empty_replay = device_report_note(true, false, 7).unwrap();
         assert!(empty_replay.starts_with("== per-op device report: empty."));
-        assert!(empty_replay.contains("7 decode replays ran from the replay tape"));
+        assert!(empty_replay.contains("7 replayed forwards ran from the replay tape"));
         assert!(empty_replay.contains("INFR_SEAM_NO_REPLAY=1"));
         let empty_other = device_report_note(true, false, 0).unwrap();
         assert!(empty_other.starts_with("== per-op device report: empty."));
         assert!(!empty_other.contains("replay"));
         let short = device_report_note(true, true, 3).unwrap();
-        assert!(short.contains("3 decode replays are not in this table"));
+        assert!(short.contains("3 replayed forwards are not in this table"));
         assert!(short.contains("INFR_SEAM_NO_REPLAY=1"));
         for line in [empty_replay, empty_other, short] {
             assert!(!line.contains('\n'), "one line: {line:?}");
@@ -750,6 +775,7 @@ mod tests {
     /// [`gpu_reset`] clears with the aggregate.
     #[test]
     fn untimed_replay_notice_fires_once_and_counts_every_step() {
+        let armed_before = DEVICE_REPORT_ARMED.load(Relaxed);
         gpu_reset();
         assert!(
             note_untimed_replay(1),
@@ -768,6 +794,51 @@ mod tests {
             "still once per process after a reset"
         );
         assert_eq!(UNTIMED_REPLAYS.load(Relaxed), 2);
+        // Leave nothing for this test binary's own exit report to print.
+        gpu_reset();
+        DEVICE_REPORT_ARMED.store(armed_before, Relaxed);
+    }
+
+    fn report_text(gpu: &[(String, f64, u64)], armed: bool, untimed: u64) -> (bool, String) {
+        let mut out = Vec::new();
+        let wrote = write_report(&mut out, &[], gpu, armed, untimed, 1, 1_000).unwrap();
+        (wrote, String::from_utf8(out).unwrap())
+    }
+
+    /// Armed, the report prints its note even with nothing timed: in place of the device table
+    /// when that is empty, under it when it has rows. Never armed and empty, it prints nothing,
+    /// which is also what keeps [`report`] from writing its JSON.
+    #[test]
+    fn write_report_says_why_an_armed_device_section_is_empty() {
+        assert_eq!(report_text(&[], false, 0), (false, String::new()));
+        let (wrote, text) = report_text(&[], true, 0);
+        assert!(wrote);
+        assert!(
+            text.contains("== per-op device report: empty. No dispatch was device-timed"),
+            "{text}"
+        );
+        let (wrote, text) = report_text(&[], true, 4);
+        assert!(wrote);
+        assert!(text.contains("empty. 4 replayed forwards ran"), "{text}");
+        let (wrote, text) = report_text(&[("add".to_string(), 2.0, 1)], true, 3);
+        assert!(wrote);
+        let table = text.find("== per-op device report: 1 ops").expect(&text);
+        let note = text
+            .find("(3 replayed forwards are not in this table")
+            .expect(&text);
+        assert!(table < note, "the note follows the table: {text}");
+    }
+
+    /// The JSON carries the untimed count beside the two tables, so a run that timed nothing
+    /// still says how much it missed.
+    #[test]
+    fn write_json_carries_the_untimed_replay_count() {
+        let path =
+            std::env::temp_dir().join(format!("infr-prof-rt-untimed-{}.json", std::process::id()));
+        write_json(path.to_str().unwrap(), &[], &[], 7, 1, 1_000).unwrap();
+        let json = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(json.contains("\"untimed_replays\": 7,"), "{json}");
     }
 
     /// `prof.out` reaches the reporter by being PUSHED at startup — the report itself

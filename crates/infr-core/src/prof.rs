@@ -60,13 +60,21 @@ pub fn enabled(cfg: &ProfCfg) -> bool {
     cfg.ops && !suppressed()
 }
 
-/// Account for `replays` replays of a recorded decode, which carries no per-op timestamps, while
-/// profiling is [`enabled`]. Logs one notice per process naming the knob that times them, and
-/// counts the replays for the exit report's note. A no-op with profiling off or suppressed, so
-/// warmup replays neither log nor count.
+/// Account for `replays` forwards replayed from a recorded decode tape (decode steps, MTP
+/// draft-head forwards), which carries no per-op timestamps, while profiling is [`enabled`]. Logs
+/// one notice per process naming the knob that times them, and counts the forwards for the exit
+/// report's note. A no-op with profiling off or suppressed, so warmup replays neither log nor
+/// count.
 #[inline]
 pub fn note_untimed_replay(cfg: &ProfCfg, replays: u64) {
-    if enabled(cfg) && infr_prof_rt::note_untimed_replay(replays) {
+    note_untimed_replay_into(cfg, replays, infr_prof_rt::note_untimed_replay);
+}
+
+/// [`note_untimed_replay`] with the runtime's counter passed in, so the gate in front of it is
+/// testable without arming the process's exit report.
+#[inline]
+fn note_untimed_replay_into(cfg: &ProfCfg, replays: u64, count: impl FnOnce(u64) -> bool) {
+    if enabled(cfg) && count(replays) {
         tracing::warn!(
             "INFR_PROF_OPS: decode runs from the replay tape, which carries no timestamps, so its \
              dispatches are not timed; set INFR_SEAM_NO_REPLAY=1 to time them"
@@ -292,22 +300,28 @@ mod tests {
         assert!(enabled(&cfg.prof), "and restore must un-suppress");
     }
 
-    /// Decode replays count against the profile only while it is on: never with the knob
+    /// Replayed forwards count against the profile only while it is on: never with the knob
     /// off, and never under a warmup's suppression, so the exit note covers the timed reps alone.
     #[test]
     fn untimed_replays_count_only_while_profiling() {
         let _lock = SUPPRESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let counted = std::cell::Cell::new(0u64);
+        let note = |cfg: &Config| {
+            note_untimed_replay_into(&cfg.prof, 3, |n| {
+                counted.set(counted.get() + n);
+                false
+            })
+        };
         let mut cfg = Config::default();
-        let before = infr_prof_rt::untimed_replays();
-        note_untimed_replay(&cfg.prof, 3);
-        assert_eq!(infr_prof_rt::untimed_replays(), before, "knob off");
+        note(&cfg);
+        assert_eq!(counted.get(), 0, "knob off");
         cfg.prof.ops = true;
         let prev = infr_prof_rt::set_profiling_suppressed(true);
-        note_untimed_replay(&cfg.prof, 3);
+        note(&cfg);
         infr_prof_rt::set_profiling_suppressed(prev);
-        assert_eq!(infr_prof_rt::untimed_replays(), before, "suppressed");
-        note_untimed_replay(&cfg.prof, 3);
-        assert_eq!(infr_prof_rt::untimed_replays(), before + 3, "profiling on");
+        assert_eq!(counted.get(), 0, "suppressed");
+        note(&cfg);
+        assert_eq!(counted.get(), 3, "profiling on");
     }
 
     #[test]

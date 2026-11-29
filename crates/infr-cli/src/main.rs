@@ -721,7 +721,7 @@ fn run() -> anyhow::Result<()> {
     let cfg = Arc::new(Config::load(&overrides)?);
     publish_thread_count(&cfg);
     publish_profile_out(&cfg);
-    arm_device_report(&cfg);
+    arm_device_report(&cfg, &cmd);
     // WHICH paths a layer actually specified — the one thing a resolved `Config` cannot answer,
     // and the input the model-recommended sampling defaults need (they may only fill a knob nobody
     // named). This used to be answered by re-publishing the values into the environment and
@@ -996,9 +996,24 @@ fn publish_profile_out(cfg: &Config) {
 /// `prof.ops` → the profiler runtime's exit report, armed here once for every backend, so a run
 /// that times nothing (Metal without `prof.metal_device_time`, a decode that only replays) says so
 /// at exit instead of printing nothing. Pushed for the same reason as [`publish_profile_out`].
-fn arm_device_report(cfg: &Config) {
-    if cfg.prof.ops {
+/// Only for a command that runs a model in this process ([`runs_a_model`]): one that does not
+/// would report "nothing timed" about work it never meant to do.
+fn arm_device_report(cfg: &Config, cmd: &Cmd) {
+    if cfg.prof.ops && runs_a_model(cmd) {
         infr_prof_rt::arm_device_report();
+    }
+}
+
+/// Does `cmd` run model forwards in this process? `compare` does not: its `infr bench` children
+/// each run their own, and report for themselves.
+fn runs_a_model(cmd: &Cmd) -> bool {
+    match cmd {
+        Cmd::Run { .. } | Cmd::Serve { .. } | Cmd::Multi { .. } | Cmd::Bench { .. } => true,
+        Cmd::Tune { action } => match action {
+            TuneCmd::Check { .. } => true,
+            TuneCmd::Show { .. } | TuneCmd::List { .. } => false,
+        },
+        Cmd::Pull { .. } | Cmd::Devices | Cmd::Compare { .. } => false,
     }
 }
 
@@ -5301,6 +5316,34 @@ fn cmd_multi(
 mod tests {
     use super::*;
     use infr_llama::arch::*;
+
+    /// The exit report is armed for the commands that run a model here, and for no other, so an
+    /// exported `INFR_PROF_OPS=1` does not make `infr pull` report that it timed nothing.
+    #[test]
+    fn only_commands_that_run_a_model_arm_the_device_report() {
+        let runs = |argv: &[&str]| {
+            let cli = Cli::try_parse_from(["infr"].iter().chain(argv)).expect("parses");
+            runs_a_model(&cli.cmd.expect("a subcommand"))
+        };
+        for argv in [
+            &["run", "m.gguf"][..],
+            &["serve", "m.gguf"],
+            &["multi", "a.gguf", "b.gguf"],
+            &["bench", "m.gguf"],
+            &["tune", "check", "m.gguf"],
+        ] {
+            assert!(runs(argv), "{argv:?} runs a model");
+        }
+        for argv in [
+            &["pull", "m.gguf"][..],
+            &["devices"],
+            &["tune", "show"],
+            &["tune", "list"],
+            &["compare", "m.gguf"],
+        ] {
+            assert!(!runs(argv), "{argv:?} runs no model in this process");
+        }
+    }
 
     /// A synthetic `INFR_*` environment, driven through the config env layer's INJECTED reader.
     ///

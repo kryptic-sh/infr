@@ -102,7 +102,10 @@ Coverage:
   one-submit rep loop runs past.
 
 Each figure below is run 1, then the mean and range over the runs (n=3 unless
-stated). Values are taken from the first matching line of each run's log.
+stated). The Q4_K `decode_gemv_bw` rows' "SG8 / tree" labels are not separate
+kernels: in that bench every Q4_K column dispatches `native_q4k_rm2_reg`, so the
+two figures are two samples of one kernel (backlog B-AMDWIN-Q4K-GEMV). Values
+are taken from the first matching line of each run's log.
 
 ### RX 9060 XT (Vulkan0)
 
@@ -189,9 +192,9 @@ Per-op profile of the timed pp512:
 
 ## Open items
 
-The follow-ups are in `docs/backlog.md`: B-RDNA4-AMDWIN-Q4K-GEMV (the Q4_K
-decode GEMVs far below the card's bandwidth), B-RAPHAEL-DEPTH-FILL (the
-unaccounted half of the iGPU's 32K depth fill) and B-RDNA4-I8CM-LAYOUT (the int8
-coopmat GEMMs on gfx12's layout, which still owe their check on this driver).
-The two `tune-show-*.json` files are the material for an AMD-proprietary RDNA4
-fixture, beside the RADV one.
+The follow-ups are in `docs/backlog.md`: B-AMDWIN-Q4K-GEMV (the Q4_K decode
+GEMVs far below the card's bandwidth), B-RAPHAEL-DEPTH-FILL (the unaccounted
+half of the iGPU's 32K depth fill) and B-RDNA4-I8CM-LAYOUT (the int8 coopmat
+GEMMs on gfx12's layout, which still owe their check on this driver). The two
+`tune-show-*.json` files are the material for an AMD-proprietary RDNA4 fixture,
+beside the RADV one.

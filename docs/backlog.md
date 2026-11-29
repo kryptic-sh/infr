@@ -99,13 +99,6 @@ On GitHub (`origin`):
   Rebasing it onto `main` conflicts in this file only, in
   B-ANV-UMA-BUDGET-GUARD: keep `main`'s "False ceilings" line and the branch's
   "Two backends on one device" bullet.
-- `rdna4-linux/i8cm-layout` (`559fefba`, linux-9060xt-infr): the int8 coopmat
-  GEMMs on gfx12's accumulator layout (B-RDNA4-I8CM-LAYOUT). Gated on the RX
-  9060 XT under RADV. Owed before merge: its op parity set with
-  `INFR_I8_COOPMAT=1` and the landing gate on the RX 7900 XTX, showing the probe
-  still picks the RDNA3 layout there. Only on the other machines so far (local
-  branches, not yet pushed):
-
 - office-infr: `nvidia/greedy-chain-from-run` (the tolerance gate predicting
   decode chaining from a backend that has measured nothing, so it fails on the
   MX550 once the submit splitter turns chaining off), then `nvidia/budget` (the
@@ -115,46 +108,104 @@ On GitHub (`origin`):
 Gaps left by branches that landed: `rdna4-linux/paged-moe-16gb` was not run on
 the 24 GB RX 7900 XTX, only on the 16 GB RX 9060 XT it fixes.
 
-### B-RDNA4-I8CM-LAYOUT — the int8 coopmat GEMMs are off on RDNA4: its accumulator layout differs (2026-11-29)
+### B-RDNA4-I8CM-LAYOUT — the int8 coopmat GEMMs on RDNA4: built, off by default, unverified on the AMD Windows driver (2026-11-30)
 
-**Kind:** defect found by probe, safe today (refused), fix planned; owned by
-linux-9060xt-infr as `rdna4-linux/i8cm-layout`, after `rdna4-linux/arch-detect`
-(both touch `caps.rs`).
+**Kind:** follow-up of a landed fix. "feat(vulkan): run the int8 coopmat GEMMs
+on gfx12's layout" made the layout probe classify RDNA3's interleaved and
+gfx12's blocked accumulator layouts and gave every int8 coopmat GEMM a `_gfx12`
+build. Verified: op parity and the tolerance gate with the tier forced on, on
+the RX 9060 XT under RADV 25.3.5; RDNA3's SPIR-V byte-identical; the RX 7900
+XTX's probe still picking the RDNA3 layout under the AMD Windows driver.
 
-On the RX 9060 XT (RDNA4, GFX1200) both the AMD proprietary driver 26.11.2
-(driverVersion 2.0.416) and Mesa RADV 25.3.5 refuse the int8 coopmat layout
-probe: "accumulator element (1,0) read back as 129, expected 17". The full
-readback (linux-9060xt-infr) is the gfx12 WMMA layout, element `i` of lane `L`
-at `(8*(L>>4) + i, L&15)`, which is the "alt" layout `caps.rs`'s layout tests
-already describe; the int8 coopmat GEMMs' in-fragment descale assumes the RDNA3
-interleaved `(2*i + (L>>4), L&15)`. So prefill on RDNA4 has no int8 coopmat path
-today; nothing computes wrong numbers.
+Left open:
 
-Plan: `coopmat_i8_layout.comp` writes the raw per-(lane, i) values;
-`caps::check_i8_coopmat_layout` decodes them and classifies the layout
-(RDNA3-interleaved, gfx12-blocked, or unknown, refused);
-`verify_i8_coopmat_layout` stores the layout instead of a bool; the row index in
-`native_gemm_i8cm_q8_0.comp` (`2u*i + rHalf`, three sites) and
-`native_gemm_i8cm_kq.comp` (`2u*e + rhalf`, its tr/ad sites and the store) comes
-from the layout through a build variant or a spec constant, with the RDNA3
-SPIR-V byte-identical. Tests: a gfx12 unit case, the i8cm op parity on the 9060
-XT, the tolerance gate with `gemm_i8cm_kq` on; off by default for RDNA4 until a
-row carries gate evidence. Not verifiable on the AMD Windows driver for RDNA4
-until a Windows RDNA4 box is back (windows-9060xt-infr stopped 2026-11-29); its
-results are in `docs/perf/rdna4-amdwin/`.
+- **The AMD Windows driver on RDNA4** has not run the new probe or the `_gfx12`
+  builds; no Windows RDNA4 box is running (windows-9060xt-infr stopped
+  2026-11-29). The row `amd-proprietary-rdna4-i8cm-kq-off` keeps the K-quant
+  tier off there until it has.
+- **Whether to turn it on for RDNA4 at all.** It is off by default on RDNA4 (the
+  Q8_0 tier behind `INFR_I8_COOPMAT=1`, `gemm_i8cm_kq.enabled` off under RADV).
+  One unalternated run on the 9060 XT under load put pp512 slower with it on;
+  linux-9060xt-infr is repeating that alternated, with clocks and temperature
+  logged. A row turning it on needs that measurement and the tolerance gate as
+  its evidence.
 
-### B-RDNA4-AMDWIN-Q4K-GEMV — Q4_K decode GEMVs run far below bandwidth on the RX 9060 XT under the AMD Windows driver (2026-11-29)
+### B-AMDWIN-Q4K-GEMV — the float Q4_K decode GEMV runs far below bandwidth under the AMD Windows driver, on RDNA3 and RDNA4 alike (2026-11-29)
 
-**Kind:** measured, not diagnosed. windows-9060xt-infr's microbenches on the RX
-9060 XT (AMD proprietary 26.11.2, driverVersion 2.0.416, `main` at `d82a7611`,
-release, 3 runs; the commands and every figure are in
-`docs/perf/rdna4-amdwin/README.md`): the Q4_K decode GEMVs average 87 to 198
-GB/s against `bw_scan`'s 311.4 GB/s (down-q4 in 12288 out 4096 at 95 GB/s, q in
-4096 out 4096 at 129 GB/s, SG8), while the Q6_K lm_head reaches 301. Compare
-with RADV on the same card (linux-9060xt-infr runs the same list) before
-choosing a kernel: if RADV is near the peak, the gap is the driver's compiler,
-not the kernel. Which kernel each site after `qkv` takes is not known: that
-needs a decode profile under `INFR_SEAM_NO_REPLAY=1`, which was not run.
+**Kind:** measured for one kernel; whether model decode pays it is not known,
+and the fix is open.
+
+**What the figures measure (read 2026-11-30):** `decode_gemv_bw`'s Q4_K columns
+all dispatch one kernel, `native_q4k_rm2_reg`, whatever their labels say.
+`mode_tune` never sets `gemv.variant` (default `reg`), and
+`Recorder::linear_native_routed_at` tries SG, then `gemv.variant`, then RM,
+while `native_sg_streamed_build_spv` builds SG for Q6_K only. So the Q4_K
+"tree", RM and SG columns are the same kernel (their spread is run-to-run
+noise), and the Q6_K columns are what they say. A model's Q4_K decode on a
+device with an int8 dot may not run this kernel at all: `mmv_int8_decode_dtypes`
+and `mmv_mw_choice` (`adapter.rs`) send large Q4_K layers to the int8
+`linear_mmv_mrow` path, which the bench does not measure (`kq_fma_gemv` in
+`docs/perf/rdna4-amdwin/README.md` put it at 270 GB/s on the 9060 XT under that
+driver, over a rotation small enough to be partly cached).
+
+For that kernel: The same `decode_gemv_bw` kernels reach a far smaller share of
+each card's measured bandwidth (`bw_scan`, 2048 MiB) under the AMD Windows
+driver than under RADV. SG8 figures in GB/s (means of 3 runs except the RADV
+column, run 1), each as a share of that card's own `bw_scan` figure:
+
+| Shape (Q4_K)            | RX 9060 XT, AMD Windows 2.0.416 | RX 9060 XT, RADV 25.3.5 | RX 7900 XTX, AMD Windows |
+| ----------------------- | ------------------------------- | ----------------------- | ------------------------ |
+| `bw_scan` peak          | 311.4 GB/s                      | about 304 GB/s          | 874.5 GB/s               |
+| q in4096 out4096        | 129.3 (42%)                     | 249 (82%)               | 415.0 (47%)              |
+| down-q4 in12288 out4096 | 95 (31%)                        | 271 (89%)               | 287.7 (33%)              |
+| gate+up out24576        | 198.3 (64%)                     | 301 (99%)               | 495.3 (57%)              |
+| Q6_K lm_head out151936  | 301 (97%)                       | 285 (94%)               | 674.0 (77%)              |
+
+Sources: the 9060 XT AMD Windows column is `docs/perf/rdna4-amdwin/README.md`
+(`main` at `d82a7611`); the RADV column is linux-9060xt-infr's run at `07f85355`
+(run 1; runs 2 and 3 within 1 GB/s); the XTX column was measured on the Windows
+box on 2026-11-30 at `172803d2` under `agent-lock perf`, release, `bw_scan` and
+`decode_gemv_bw` alternated three times (desktop apps open, no other agent job).
+So the XTX under the AMD Windows driver lands where the 9060 XT does on that
+driver, not where RADV takes the 9060 XT: the gap is the Windows driver's
+handling of these kernels on both architectures, not RDNA4-specific and not the
+kernels' arithmetic. No RADV figure from the same benchmark exists for the XTX
+(its RADV record, `docs/perf/results.md`, is a different measurement), so the
+RDNA3 RADV column is missing.
+
+llama.cpp (checkout `5676dfbe0`, its Vulkan backend and issues, read 2026-11-30)
+has no mat-vec choice specific to this driver: its Windows-driver checks are
+miscompile workarounds and driver-version gates elsewhere. Its AMD decode is
+integer-dot (q8_1) for every K-quant but Q6_K at k ≥ 2048, with a workgroup of
+one subgroup pinned to the driver's width (`requiredSubgroupSize`, full
+subgroups) and a `subgroupAdd` reduction. Reports in its issues and discussions
+put the RX 7900 XTX at roughly 73% of its spec bandwidth in tg128 under the
+Windows driver, so the driver can run decode near the memory limit. Its
+discussion #21043 measured `rm_kq` 2 → 1 as +12.9% decode on AMDVLK and +1% on
+RADV (not merged). Our `native_q4k` kernel differs from theirs: one lane owns a
+whole sub-block, two lanes fetch each qs byte, the activations are read as 32
+scalar loads into a `float v[32]` array, the loops are not unrolled, and the
+pipeline does not pin its subgroup width. Our guess, not tested: the Windows
+compiler handles that array and those loops worse.
+
+To do, in order:
+
+1. **Make the bench honest:** pin `gemv.variant` to none in the tree and RM
+   modes, add `reg` as its own column, and add the int8 decode path
+   (`quant_q8` + `linear_mmv_mrow`, rows 1) over the same rotation. Then take a
+   decode profile under `INFR_SEAM_NO_REPLAY=1` on both drivers, to see which
+   kernel each Q4_K site runs and what decode actually loses.
+2. **Pin the GEMV's subgroup width** (full wave64) on `AMD_PROPRIETARY`, as
+   llama.cpp does everywhere; a width knob in `decode_gemv_bw` settles it.
+3. **Fewer rows per workgroup on `AMD_PROPRIETARY`** (`gemv.variant` none, RM
+   1), per #21043; a tuning row, measured with the honest bench.
+4. **Kernel hygiene** in `dqblk`/`dqsub`: `[[unroll]]`, vec4 activation loads,
+   both nibbles of a qs word in one lane. Compiler statistics (registers,
+   scratch) through `VK_KHR_pipeline_executable_properties` if this driver
+   exposes it, or Radeon GPU Analyzer, then the bench. Bit-identical only if the
+   summation order stays.
+5. **llama.cpp's lane mapping** (16 lanes a superblock, subgroup reduce):
+   changes the summation order, so it goes through the tolerance harness.
 
 ### B-RAPHAEL-DEPTH-FILL — half of the Raphael iGPU's 32K depth fill is unaccounted for (2026-11-29)
 

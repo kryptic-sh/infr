@@ -4386,6 +4386,9 @@ pub(crate) fn vulkan_moe_binder<'a>(
                     k,
                     v,
                 );
+                // How the backend's allocation probe prices each KV buffer: a cache priced far
+                // past its rows is that probe's figure, not the context's.
+                let price = align.commit;
                 if let Some(held) = resident_held {
                     let spilled = dense_stream_spill_budget_at(
                         cfg,
@@ -4403,11 +4406,12 @@ pub(crate) fn vulkan_moe_binder<'a>(
                     let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
                     return Err(anyhow!(
                         "context {want_ctx} cannot be served on this device: even with its whole \
-                         KV cache ({:.2} GiB in {k:?}/{v:?}) in system RAM (INFR_KV_OVERFLOW), \
-                         the activation reserve and the driver's own later allocations leave \
-                         {:.2} GiB for streaming the {:.2} GiB of dense weights, below the \
-                         streaming floor ({:.2} GiB) — use a smaller quant of the model, free \
-                         device memory, or run on the CPU backend (INFR_DEV=cpu)",
+                         KV cache ({:.2} GiB in {k:?}/{v:?}, each buffer priced by {price:?}) in \
+                         system RAM (INFR_KV_OVERFLOW), the activation reserve and the driver's \
+                         own later allocations leave {:.2} GiB for streaming the {:.2} GiB of \
+                         dense weights, below the streaming floor ({:.2} GiB) — use a smaller \
+                         quant of the model, free device memory, or run on the CPU backend \
+                         (INFR_DEV=cpu)",
                         gib(kv),
                         gib(spilled),
                         gib(fp.total()),
@@ -4416,10 +4420,10 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 }
                 return Err(anyhow!(
                     "context {want_ctx} does not fit this device: after its KV cache ({:.2} GB in \
-                     {k:?}/{v:?}) and the activation reserve, {:.2} GB is left for streaming the \
-                     {:.2} GB of dense weights, below the streaming floor ({:.2} GB) — reduce ctx \
-                     (--ctx N / INFR_CTX=N), quantize the cache (INFR_KV_TYPE_K/V=q8_0), or run \
-                     on the CPU backend (INFR_DEV=cpu)",
+                     {k:?}/{v:?}, each buffer priced by {price:?}) and the activation reserve, \
+                     {:.2} GB is left for streaming the {:.2} GB of dense weights, below the \
+                     streaming floor ({:.2} GB) — reduce ctx (--ctx N / INFR_CTX=N), quantize the \
+                     cache (INFR_KV_TYPE_K/V=q8_0), or run on the CPU backend (INFR_DEV=cpu)",
                     kv as f64 / 1e9,
                     budget as f64 / 1e9,
                     fp.total() as f64 / 1e9,

@@ -98,6 +98,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Not measured: any other RDNA4 card, any other model, prefill (which does not
   read the parameter), an MTP verify batch (the speculative path is parked).
 
+- **The Vulkan dense-streaming refusals name how the device prices a KV
+  buffer.** "context N does not fit this device" and "context N cannot be served
+  on this device" now carry the backend's measured allocation cost
+  (`KvAllocCost`: the rounding step of each size class and the overhead per
+  buffer), so a cache priced far past its rows shows that the allocation probe's
+  figure, not the context, is what refused it.
+
 ## [0.4.0] - 2026-11-30
 
 ### Breaking

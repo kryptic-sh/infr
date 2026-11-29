@@ -2,8 +2,9 @@
 //! weight buffers so the aggregate working set exceeds the 96 MiB Infinity Cache — the reported
 //! GB/s is TRUE DRAM bandwidth (the in-model INFR_PROF_OPS numbers for small tensors are cache-
 //! contaminated). A/Bs the RM=1 grid vs the multi-output-row (RM=2/4) grid, and asserts the RM
-//! path is BIT-IDENTICAL to RM=1 (per-row math is unchanged). Run:
-//!   cargo test -p infr-vulkan --test decode_gemv_bw -- --ignored --nocapture
+//! path is BIT-IDENTICAL to RM=1 (per-row math is unchanged). Runs on the device `INFR_DEV` names
+//! and prints it; skips an integrated GPU (its hang watchdog). Run:
+//!   INFR_DEV=Vulkan0 cargo test -p infr-vulkan --test decode_gemv_bw -- --ignored --nocapture
 use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
 use infr_vulkan::VulkanBackend;
@@ -50,16 +51,31 @@ fn decode_gemv_bw() {
         }
         t
     };
+    // The device the environment names (`INFR_DEV`; unset keeps the backend's default).
+    let dev = infr_testkit::env_config().device.dev;
     let be_for = |mode: &str| -> VulkanBackend {
-        // Deliberately the default device, not `INFR_DEV`: this bench's one-submit rep loop runs
-        // past the integrated GPU's watchdog and resets it (`ring gfx_0.0.0 timeout`).
         let mut cfg = infr_core::config::Config::default();
+        cfg.device.dev = dev.clone();
         infr_testkit::honour_env(&mut cfg);
         for (key, value) in mode_tune(mode) {
             cfg.kernels.vulkan.tune.pin(key, &value);
         }
         VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap()
     };
+    {
+        let caps = be_for("1").capabilities();
+        println!("device={dev:?} name={}", caps.name);
+        if caps.integrated {
+            // Each bandwidth sample is one submit of every rep, so a large shape runs past an
+            // integrated GPU's hang watchdog and resets it (`ring gfx_0.0.0 timeout`). Splitting
+            // the reps across submits would time the submits along with the GEMVs.
+            eprintln!(
+                "skip: {} is integrated; one submit of every rep runs past its GPU hang watchdog",
+                caps.name
+            );
+            return;
+        }
+    }
     let modes = ["1", "R2", "R4", "S2", "S4", "S8"];
     // (label, in_f, out_f, dtype) — the Qwen3-8B decode GEMV shapes.
     let shapes = [

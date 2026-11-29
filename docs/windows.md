@@ -145,9 +145,10 @@ weights through the mapping. The process's `Private Bytes` (commit) stays near
 the model's size either way without being resident; see backlog B194.
 
 On a small iGPU, do **not** enable the whole ignored suite. `bandwidth_probe`
-retains large allocations, `decode_gemv_bw` retains cache-busting workloads and
-unbounded repetition submissions, and `interconnect_probe` uses POSIX-only
-cross-process sharing (backlog B69). Name the binaries to run instead.
+retains large allocations, `decode_gemv_bw` skips an integrated device (its
+cache-busting workloads go in one submit of every rep), and `interconnect_probe`
+uses POSIX-only cross-process sharing (backlog B69). Name the binaries to run
+instead.
 
 ### Bounded iGPU benchmarks (2026-10-09)
 

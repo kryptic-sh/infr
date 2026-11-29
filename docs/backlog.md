@@ -46,25 +46,6 @@ timing- or watchdog-sensitive test that a loaded CPU pushes past a bound. Next
 time, write the full output to a file and keep it, so the failing test's name
 and message survive.
 
-### B-DECODE-GEMV-BW-DEV — `decode_gemv_bw` ignores `INFR_DEV` and reports another device's numbers (2026-11-29)
-
-**Kind:** test-harness defect, confirmed by reading; not fixed. Reported by
-windows-9060xt-infr: under `INFR_DEV=Vulkan1` (a Raphael iGPU) the bench
-`crates/infr-vulkan/tests/decode_gemv_bw.rs` printed an lm_head figure of 301
-GB/s where that iGPU's `bw_scan` peak is 43 GB/s, because it measured the
-default device, the RX 9060 XT, and nothing in its output names the device.
-`be_for` builds `Config::default()` and calls `infr_testkit::honour_env`, which
-does not carry `device.dev`; its comment says the default device is deliberate,
-since the one-submit rep loop runs past an integrated GPU's watchdog. Two
-faults: a device request the bench cannot serve arrives as a pass on another
-device's numbers, and on a machine whose only or default GPU is integrated it
-resets that GPU anyway. Fix: honour `INFR_DEV` like the other benches and print
-the device it measured; on an integrated device either print a `skip:` naming
-the watchdog, or split the rep loop across submits so it measures there. Other
-`honour_env` users without a device setting (in `infr-llama`: `cpu_act_quant`,
-`synthetic_float_stream`, `synthetic_gemma4`, `synthetic_lfm3`) were found by
-grep only and not read; check whether they open a GPU.
-
 ### B-BRANCHES-IN-FLIGHT — branches in progress and who owns them (2026-11-29)
 
 **Kind:** a record of work not yet on `main`, kept so none is forgotten. The
@@ -3715,9 +3696,8 @@ Still on a flat or tiled grid, each needing real shader rework:
 | layernorm, softmax, the eager `ops.rs` rmsnorm, `embed_gather`, `dg_eb_sample`, `moe_topk`, `quant_f8_row`, `quant_q8_row` | one workgroup per row                                       | rows > 65,535                                                                  |
 | DeltaNet norm and scan passes, `hyper_mix`, `conv1d_silu_at`, `moe_ep_band_remap`                                          | per the dispatcher                                          | not computed                                                                   |
 
-Only the GEMM tiles are near today's shapes. `decode_gemv_bw` (a bench) stays on
-the default device whatever `INFR_DEV` says: its single-submit loop reset the
-iGPU when pointed at it.
+Only the GEMM tiles are near today's shapes. `decode_gemv_bw` (a bench) skips an
+integrated device: its single-submit loop reset the iGPU when pointed at it.
 
 ### B-SYNTH-GPU-DEVICE — whole-model synthetic GPU tests ignore `INFR_DEV` (2026-11-16)
 
@@ -5465,12 +5445,13 @@ a hot path
   not rediscovered as a GPU bug. (The 7900 XTX failure of the old text-asserting
   Vulkan KV test, which this bullet used to describe, went with B141's numeric
   check: `gpu_seam_kv_formats_track_cpu` passes on both GPUs.)
-- **Remaining iGPU benchmark exclusions.** `decode_gemv_bw` still needs
-  device-selection preservation, scaled cache-busting allocations, bounded
-  repetition submissions and asserted parity. `bandwidth_probe` needs a separate
-  small-workload/upload-cache design; `interconnect_probe` remains blocked by
-  B69. Do not run these unchanged on a small Windows iGPU. The selected bounded
-  command is in [windows.md](windows.md#bounded-igpu-benchmarks-2026-10-09).
+- **Remaining iGPU benchmark exclusions.** `decode_gemv_bw` honours `INFR_DEV`
+  and skips an integrated device; measuring there still needs scaled
+  cache-busting allocations, bounded repetition submissions and asserted parity.
+  `bandwidth_probe` needs a separate small-workload/upload-cache design;
+  `interconnect_probe` remains blocked by B69. Do not run these unchanged on a
+  small Windows iGPU. The selected bounded command is in
+  [windows.md](windows.md#bounded-igpu-benchmarks-2026-10-09).
 - **Benchmark hardware coverage remains limited.** The bounded Windows run did
   not exercise discrete profiles, direct cooperative-matrix kernels,
   shared-memory-ineligible K-tile/DeltaNet variants, Linux GPUs or other

@@ -245,8 +245,11 @@ fn lfm3_model_with(ne: usize, quant: bool) -> SyntheticModel {
     SyntheticModel { meta, tensors }
 }
 
+/// Loads on the device the environment names (`INFR_DEV`; unset keeps the backend's default),
+/// with [`infr_testkit::honour_env`]'s GPU knobs.
 fn load(tmp: &TempGguf) -> anyhow::Result<infr_llama::SeamModel> {
     let mut cfg = infr_llama::EngineConfig::default();
+    cfg.device.dev = infr_testkit::env_config().device.dev;
     infr_testkit::honour_env(&mut cfg);
     infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg))
 }

@@ -185,16 +185,16 @@ Per-op profile of the timed pp512:
   `native_gemm_dp4a_q4k` 4.3% (2.9 ms × 560), `native_gemm_dp4a_q6k` 0.8%.
 - Attention grows 4.5x for 4x the depth, and the GEMMs stay flat. The
   non-coopmat flash attention is the iGPU's whole long-context cost.
-- Unexplained, not profiled: the untimed 32K depth fill took about 41 minutes of
-  wall time. Summing the per-dispatch costs above over the fill's 256 chunks of
-  128 rows gives about 21 minutes. The fill counts as warmup and is left out of
-  the report, so where the other half goes is unknown.
+- The untimed 32K depth fill took about 41 minutes of wall time, against about
+  21 minutes from the per-dispatch costs above over the fill's 256 chunks of 128
+  rows. Explained since: the bench refills the depth on every rep, the discarded
+  warm rep included, so `-r 1` ran two fills (backlog B-BENCH-DEPTH-REFILL).
 
 ## Open items
 
 The follow-ups are in `docs/backlog.md`: B-AMDWIN-Q4K-GEMV (the Q4_K decode
-GEMVs far below the card's bandwidth), B-RAPHAEL-DEPTH-FILL (the unaccounted
-half of the iGPU's 32K depth fill) and B-RDNA4-I8CM-LAYOUT (the int8 coopmat
-GEMMs on gfx12's layout, which still owe their check on this driver). The two
-`tune-show-*.json` files are the material for an AMD-proprietary RDNA4 fixture,
-beside the RADV one.
+GEMVs far below the card's bandwidth), B-BENCH-DEPTH-REFILL (the bench refills
+the depth on every rep, which explains the 32K fill's wall time) and
+B-RDNA4-I8CM-LAYOUT (the int8 coopmat GEMMs on gfx12's layout, which still owe
+their check on this driver). The two `tune-show-*.json` files are the material
+for an AMD-proprietary RDNA4 fixture, beside the RADV one.

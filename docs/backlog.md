@@ -305,24 +305,20 @@ To do, in order:
 5. **llama.cpp's lane mapping** (16 lanes a superblock, subgroup reduce):
    changes the summation order, so it goes through the tolerance harness.
 
-### B-RAPHAEL-DEPTH-FILL — half of the Raphael iGPU's 32K depth fill is unaccounted for (2026-11-29)
+### B-BENCH-DEPTH-REFILL — `infr bench -d` refills the depth on every rep, the warm rep too (2026-11-30)
 
-**Kind:** measured, likely explained by reading; not yet confirmed by a run. On
-the Raphael iGPU (RDNA2, 2 CUs) under the AMD Windows driver,
-`infr bench Qwen3-1.7B-Q4_K_M.gguf -p 512 -n 0 -d 32768 -r 1` took about 41
-minutes of wall time, while the timed pp512's per-dispatch costs summed over the
-fill's 256 chunks of 128 rows give about 21 minutes
-(`docs/perf/rdna4-amdwin/README.md`, "Raphael iGPU").
-
-**Likely cause, read 2026-11-30:** `SeamModel::bench_vulkan`'s `one_rep` resets
-the cache and refills `depth` rows (`unprofiled(depth + 1, 0, …)`) on every rep,
-and the untimed warm rep at the measured shape is one more `one_rep`. So `-r 1`
-fills the depth twice, about 42 minutes at the estimate above. The measurement
-itself is right, since each timed rep starts from the same state; the cost is
-only bench wall time. To close: time one `-r 1` run and one `-r 2` run of the
-same cell; a gap of one fill between them confirms it. A cheaper bench (fill
-once, then snapshot or truncate the cache back to `depth` between reps) is a
-separate choice, worth it only if deep cells are run often.
+**Kind:** behaviour that surprised us, not a bug; a cheaper bench is an option,
+not needed. `SeamModel::bench_vulkan`'s `one_rep` resets the cache and refills
+`depth` rows on every rep, and the discarded warm rep at the measured shape is
+one more `one_rep`, so `-r R` fills the depth R + 1 times. Each timed rep starts
+from the same state, so the figures are right; only the wall time grows.
+Confirmed on the Raphael iGPU under RADV (linux-9060xt-infr, `main` at
+`4d1ec6f5`, Qwen3-1.7B Q4_K_M, `-p 512 -n 0 -d 8192`, two alternated pairs):
+`-r 1` took 210.5 and 211.0 s, `-r 2` 315.7 and 316.3 s, one rep about 105 s.
+This was the "missing half" of a 32K Raphael cell's wall time under the AMD
+Windows driver (about 41 minutes against about 21 from the per-op costs). Worth
+changing only if deep cells are run often: fill once, then snapshot or truncate
+the cache back to `depth` between reps.
 
 ### B-MMV-MW-WARPS-PARAM — delete the dead `mmv_mw.warps` parameter in S13d (2026-11-29)
 
@@ -489,7 +485,8 @@ it is. Ranked by likely effect on long-context wall time.
    and a d32K chunk is cut into more submits than its budget needs; the
    attention FLOP tag also ignores the sliding window, so window layers' piece
    counts grow with depth while their work does not. Inside the timed figures
-   already, so it is not the missing half of B-RAPHAEL-DEPTH-FILL.
+   already, and not part of the extra fill wall time that B-BENCH-DEPTH-REFILL
+   explains.
 6. **Fixed host work per chunk (read, certain; small).** The runner rebuilds and
    compiles the graph and re-records the forward per chunk, allocates its
    internal buffers fresh with a zero-fill submit and wait, and blocks at the

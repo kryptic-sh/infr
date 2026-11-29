@@ -543,6 +543,36 @@ params = { "gemv_sg.rows" = 2, "attn_canvas.chunks" = 5 }
     );
 }
 
+/// A user row matching `arch = "AmdRdna3"` reaches an RDNA3 card and not an RDNA4 one, whose
+/// architecture has its own name.
+#[test]
+fn an_rdna3_row_does_not_reach_rdna4() {
+    let file = rows(
+        r#"
+[[row]]
+id = "rdna3-only"
+match = { vendor = "amd", arch = "AmdRdna3" }
+params = { "gemv_sg.rows" = 2 }
+"#,
+    );
+    let path = Path::new("my-tune.toml");
+    let source = |id: &str| {
+        let r = resolve_with(
+            &fixture(id),
+            &Config::default(),
+            &[],
+            Some((path, file.clone())),
+        )
+        .unwrap();
+        value_of(&r, "gemv_sg.rows").1
+    };
+    assert_eq!(
+        source("rx7900xtx-radv"),
+        "tuning file my-tune.toml row rdna3-only"
+    );
+    assert_eq!(source("rx9060xt-radv"), "default");
+}
+
 /// A qualified setting applies to its qualifier only and beats an unqualified one at its level.
 #[test]
 fn qualifiers_are_per_slot() {

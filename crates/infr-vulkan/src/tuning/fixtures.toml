@@ -50,6 +50,25 @@ matrix_units = true
 dot_accelerated = true
 
 [[device]]
+id = "rx9060xt-radv"
+measured = true
+source = "Vulkan0 on the Linux bringup box (RX 9060 XT, GFX1200), Mesa RADV 25.3.5, 2026-11-29; dumped before the RDNA4 bucket existed, so its `arch` read AmdRdna3, and this fixture carries the AmdRdna4 the probe now resolves. Cross-checked against vulkaninfo 1.4.328: name, vendor and device ids, MESA_RADV, driver version 25.3.5 (0x6403005), a discrete device, subgroup 32-64, 65536 bytes of shared memory, the signed packed dot accelerated, VK_KHR_cooperative_matrix with cooperativeMatrix true, and VK_EXT_shader_float8 with shaderFloat8 true. vulkaninfo does not print the AMD shader-core properties, so the 32 compute units come from the dump alone"
+name = "AMD Radeon RX 9060 XT (RADV GFX1200)"
+vendor_id = 0x1002
+device_id = 0x7590
+driver = "MESA_RADV"
+driver_version = 0x6403005
+arch = "AmdRdna4"
+integrated = false
+compute_units = 32
+subgroup_min = 32
+subgroup_max = 64
+wave64 = false
+max_shared_memory = 65536
+matrix_units = true
+dot_accelerated = true
+
+[[device]]
 id = "raphael-igpu-amdwin"
 measured = true
 source = "Vulkan1 on the Windows dev box (Ryzen 9 9950X3D integrated RDNA2), AMD Windows driver, 2026-11-17"

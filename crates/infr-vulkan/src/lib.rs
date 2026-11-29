@@ -6116,6 +6116,7 @@ fn probe_device_facts(
         dot4x8_mixed_accelerated: intdot
             .integer_dot_product4x8_bit_packed_mixed_signedness_accelerated
             != 0,
+        has_shader_float8: has_ext(c"VK_EXT_shader_float8"),
         has_coopmat_ext: has_ext(c"VK_KHR_cooperative_matrix"),
         has_nv_sm_builtins: want_nv_sm,
         warps_per_sm: nv_sm.shader_warps_per_sm,

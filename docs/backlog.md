@@ -254,6 +254,46 @@ once we have it: each lands behind a tuning parameter that is off by default, so
 the reference stays the default on that device until a row with gate evidence
 turns it on.
 
+### B-RDNA4-UNMEASURED — what is still unmeasured on an RDNA4 card now that it has its own bucket (2026-11-29)
+
+**Tag:** vulkan · amd · **Blocked on:** gate runs on the RX 9060 XT
+
+RDNA4 resolves as `DeviceArch::AmdRdna4` (`caps::device_architecture`, keyed on
+`VK_EXT_shader_float8`). A driver too old to advertise that extension still
+classifies an RDNA4 card as `AmdRdna3`, as upstream does. No row in
+`crates/infr-vulkan/src/tuning/table.toml` names either architecture, so an
+RDNA4 card gets the generic defaults, except that under the AMD proprietary
+driver (Windows and amdgpu-pro) the two driver-wide rows
+`amd-proprietary-split-k` and `amd-proprietary-i8cm-kq` still apply: they match
+on vendor and driver only, were measured on an RX 7900 XTX, and stay as plan 20
+decides until they are measured on RDNA4. Under the AMD Windows driver the int8
+coopmat layout probe refuses on the RX 9060 XT (readback (1,0) = 129, expected
+17), so the int8 coopmat tier `amd-proprietary-i8cm-kq` turns on is off there in
+practice.
+
+What is confirmed: the RX 9060 XT advertises `VK_EXT_shader_float8` with
+`shaderFloat8` true under Mesa RADV 25.3.5 and under the AMD Windows driver
+2.0.416. Nothing else below has been measured on it:
+
+- **The probe on hardware.** The bucket rule is unit-tested over synthetic
+  probes (`caps::tests::float8_separates_rdna4_from_rdna3`) and the
+  `rx9060xt-radv` fixture states the arch rather than probing it. A run on the
+  card should show `AmdRdna4` in the startup banner and in `infr tune show`,
+  under RADV and under the AMD Windows driver.
+- **Cooperative-matrix trust under AMD's drivers.** The proprietary and AMDVLK
+  drivers' coopmat enumeration is believed on RDNA4 as on RDNA3 (llama.cpp does
+  the same); the int8 layout probe above is the only coopmat dispatch recorded
+  on an RDNA4 card under them.
+- **The tolerance gate.** `docs/gpu-tolerance.md` records no run on an RDNA4
+  card yet, under either driver.
+- **The f8 and bf16 feature bits and tiers** (B-HWDET-FEATUREBITS).
+- **llama.cpp's RDNA4-specific choices**, none ported: the `q_in_regs` occupancy
+  pad for flash attention at `hsk > 256`, the formats it keeps off the int8
+  coopmat matmul on RDNA4 (Q4_1, Q5_1, Q4_K, Q5_K), the default row count it
+  keeps for Q3_K, Q5_K and IQ4_XS decode under the AMD proprietary driver, and
+  the strided raw-KV flash path it turns off on RDNA4. Each would be a tuning
+  row with gate evidence, measured on the card (B-UNTESTED-HW-KERNELS).
+
 ### B-HANDOFF-2026-11-28 — where the Windows session of 2026-11-28 stopped
 
 - **Old branch to delete:** `origin/fix/dp4a-nc-accuracy` is a pre-rebase copy

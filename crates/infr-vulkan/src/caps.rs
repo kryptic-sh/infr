@@ -89,14 +89,21 @@ pub(crate) struct DeviceProbe {
     /// `VkPhysicalDeviceShaderCoreProperties2AMD::activeComputeUnitCount` — the count with harvested
     /// CUs already excluded, which the v1 product above does not do. 0 when the extension is absent.
     pub active_compute_unit_count: u32,
-    /// `VK_KHR_shader_integer_dot_product` advertised (the properties struct is core in 1.3, but
-    /// upstream keys off the extension string and so does this).
+    /// The integer-dot properties struct could be queried: the device reports Vulkan 1.3, where
+    /// it is core, or advertises `VK_KHR_shader_integer_dot_product`. Upstream keys off the
+    /// extension string alone, so on a 1.3 driver that omits the string it never reads the dot bit
+    /// and cannot reach RDNA3: a part this calls `AmdRdna3` is RDNA2 there (see
+    /// [`device_architecture`]).
     pub has_integer_dot: bool,
     /// `VkPhysicalDeviceShaderIntegerDotProductProperties::integerDotProduct4x8BitPackedSignedAccelerated`.
     pub dot4x8_signed_accelerated: bool,
     /// …`integerDotProduct4x8BitPackedMixedSignednessAccelerated` — the bit that separates RDNA3
     /// from RDNA2 upstream.
     pub dot4x8_mixed_accelerated: bool,
+    /// `VK_EXT_shader_float8` advertised — the string, as upstream's architecture probe reads it,
+    /// and the bit that separates RDNA4 from RDNA3. Read from the device's extension list, never
+    /// from the f8 capability, so a user mask cannot move the architecture bucket.
+    pub has_shader_float8: bool,
     /// `VK_KHR_cooperative_matrix` advertised (the STRING; the feature bit is a separate gate).
     pub has_coopmat_ext: bool,
     /// `VK_NV_shader_sm_builtins` advertised.
@@ -115,13 +122,15 @@ pub(crate) const VENDOR_AMD: u32 = 0x1002;
 pub(crate) const VENDOR_INTEL: u32 = 0x8086;
 pub(crate) const VENDOR_NVIDIA: u32 = 0x10de;
 
-/// The GPU architecture generation, bucketed the way llama.cpp's `get_device_architecture` buckets
-/// it (`ggml/src/ggml-vulkan/ggml-vulkan.cpp:404`, read at pin 030ebb5) — from PROBES, never from
-/// PCI device ids. infr uses it for one thing today: deciding whether a driver's cooperative-matrix
-/// enumeration can be believed ([`coopmat_trust`]).
+/// The GPU architecture generation, bucketed by llama.cpp's `get_device_architecture` rule (see
+/// [`device_architecture`] for where infr differs) — from PROBES, never from PCI device ids. Read
+/// by the cooperative-matrix trust rule ([`coopmat_trust`]) and by a tuning row's `match.arch`;
+/// its name is printed by the `infr tune` report, the startup banner and the cooperative-matrix
+/// refusal warnings.
 ///
-/// `AmdRdna3` is upstream's `AMD_RDNA3` and means "RDNA3 **or newer**": the discriminator is the
-/// mixed-signedness packed-dot bit, which RDNA4 also sets, and there is no RDNA4 bucket upstream.
+/// `AmdRdna4` is told apart from `AmdRdna3` by `VK_EXT_shader_float8`, checked first because RDNA4
+/// also sets the mixed-signedness packed-dot bit that identifies RDNA3. A rule meaning "RDNA3 or
+/// newer" names both ([`DeviceArch::rdna3_or_newer`]), so a later bucket cannot fall into "older".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DeviceArch {
     /// Not identified — every vendor this has no probe for, and any device whose probe extensions
@@ -133,8 +142,10 @@ pub(crate) enum DeviceArch {
     AmdGcn,
     AmdRdna1,
     AmdRdna2,
-    /// RDNA3 or newer (see the type note).
+    /// RDNA3: dual wave mode and the mixed-signedness packed dot, without `VK_EXT_shader_float8`.
     AmdRdna3,
+    /// RDNA4: dual wave mode with `VK_EXT_shader_float8` (see the type note).
+    AmdRdna4,
     /// Xe1/Gen (SIMD8) — Alchemist/Arc A-series and the Xe iGPUs.
     IntelXe1,
     /// Xe2 or newer (SIMD16) — Battlemage/Lunar Lake.
@@ -145,17 +156,37 @@ pub(crate) enum DeviceArch {
     NvidiaTuring,
 }
 
+impl DeviceArch {
+    /// An AMD part with RDNA3's matrix unit or a newer one: the generations whose cooperative-matrix
+    /// enumeration the proprietary drivers report truthfully ([`coopmat_trust`]).
+    pub(crate) fn rdna3_or_newer(self) -> bool {
+        matches!(self, DeviceArch::AmdRdna3 | DeviceArch::AmdRdna4)
+    }
+}
+
 /// Bucket the device into a [`DeviceArch`] from probed properties.
 ///
-/// A transcription of llama.cpp's `get_device_architecture` (verified line-by-line against
-/// `ggml-vulkan.cpp:404-522` at pin 030ebb5), with upstream's fall-throughs preserved exactly:
-/// a missing probe extension yields [`DeviceArch::Other`] rather than a guess, an Ampere-or-newer
-/// NVIDIA part is `Other` (only Turing is singled out), and an NVIDIA part without
-/// `VK_NV_shader_sm_builtins` is `Other` even if it is a Turing.
+/// Follows llama.cpp's `get_device_architecture` rule: an Ampere-or-newer NVIDIA part is `Other`
+/// (only Turing is singled out), an NVIDIA part without `VK_NV_shader_sm_builtins` is `Other` even
+/// if it is a Turing, and an AMD driver too old to advertise `VK_EXT_shader_float8` leaves an RDNA4
+/// card in `AmdRdna3`, as upstream does. Where infr differs:
+///
+/// - AMD needs the integer-dot properties ([`DeviceProbe::has_integer_dot`]) before any part is
+///   classified, and is `Other` without them; upstream reads the dot bit only for RDNA3, so
+///   without it an RDNA part is RDNA1, RDNA2 or RDNA4 there.
+/// - Subgroup-size control counts as present on a Vulkan 1.3 device or with
+///   `VK_EXT_subgroup_size_control`, where upstream keys on the string alone. An AMD part without
+///   either is `Other` here and `AMD_GCN` upstream; a 1.3 driver that omits the string is
+///   classified by its subgroup range here and is `AMD_GCN` upstream.
+/// - `has_integer_dot` likewise is true on a Vulkan 1.3 device without the extension string,
+///   where upstream's flag is the string alone, so such a part can be `AmdRdna3` here and RDNA2
+///   upstream.
+/// - Upstream's Qualcomm Adreno bucket has no counterpart here: such a part is `Other`.
 pub(crate) fn device_architecture(p: &DeviceProbe) -> DeviceArch {
     match p.vendor_id {
         VENDOR_AMD => {
-            // Upstream requires all three probe extensions before classifying at all.
+            // All three probes must be present before any AMD part is classified (the function doc
+            // lists where this is stricter than upstream).
             if !(p.has_amd_shader_core && p.has_integer_dot && p.subgroup_min > 0) {
                 return DeviceArch::Other;
             }
@@ -164,9 +195,14 @@ pub(crate) fn device_architecture(p: &DeviceProbe) -> DeviceArch {
             }
             if p.subgroup_max == 64 && p.subgroup_min == 32 {
                 // RDNA (dual wave mode). RDNA1 is the only generation with 20 wavefronts/SIMD;
-                // RDNA3+ is the only one accelerating the MIXED-SIGNEDNESS packed dot product.
+                // RDNA4 is the only one with float8, and it also sets the dot bit below, so float8
+                // is checked first; RDNA3 is then the only one accelerating the MIXED-SIGNEDNESS
+                // packed dot product.
                 if p.wavefronts_per_simd == 20 {
                     return DeviceArch::AmdRdna1;
+                }
+                if p.has_shader_float8 {
+                    return DeviceArch::AmdRdna4;
                 }
                 if p.dot4x8_mixed_accelerated {
                     return DeviceArch::AmdRdna3;
@@ -307,14 +343,15 @@ pub(crate) enum CoopmatTrust {
 
 /// Decide how far to trust `probe`'s cooperative-matrix enumeration.
 ///
-/// The two rules are llama.cpp's, from `ggml_vk_khr_cooperative_matrix_support`
-/// (`ggml-vulkan.cpp:18788-18803`, read at pin 030ebb5), which is the evidence that both cases are
-/// real regressions upstream hit on hardware:
+/// The two rules are llama.cpp's, from `ggml_vk_khr_cooperative_matrix_support`, which is the
+/// evidence that both cases are real regressions upstream hit on hardware (its Qualcomm rule has no
+/// counterpart here, since [`DeviceArch`] has no Adreno bucket):
 ///
 /// * **AMD's proprietary drivers report cooperative matrix on all GPUs** (upstream's own comment).
 ///   `AMD_PROPRIETARY` (amdgpu-pro/Windows) and `AMD_OPEN_SOURCE` (AMDVLK) are therefore believed
-///   only on RDNA3+. `MESA_RADV` — this box — is believed on any architecture, exactly as upstream
-///   does, so RADV behaviour is unchanged by this rule.
+///   only on RDNA3 or newer ([`DeviceArch::rdna3_or_newer`]). `MESA_RADV` — this box — is
+///   believed on any architecture, exactly as upstream does, so RADV behaviour is unchanged by this
+///   rule.
 /// * **Intel pre-Xe2 regresses on cooperative matrix** (upstream allows Xe2, plus an INTEGRATED Xe1
 ///   on the Windows proprietary driver). infr refuses only the 16x16x16 tier there rather than all
 ///   coopmat: the 8x8x16 tile Alchemist actually enumerates is already behind a default-off opt-in
@@ -354,7 +391,7 @@ pub(crate) fn coopmat_trust(p: &DeviceProbe, arch: DeviceArch) -> CoopmatTrust {
                     p.driver_id,
                     vk::DriverId::AMD_PROPRIETARY | vk::DriverId::AMD_OPEN_SOURCE
                 );
-            if proprietary && arch != DeviceArch::AmdRdna3 {
+            if proprietary && !arch.rdna3_or_newer() {
                 return CoopmatTrust::Refused(
                     "AMD proprietary/AMDVLK driver: it reports cooperative-matrix support on ALL \
                      GPUs, and only RDNA3+ actually has the unit (llama.cpp restricts the same two \
@@ -882,6 +919,7 @@ mod tests {
             has_integer_dot: true,
             dot4x8_signed_accelerated: true,
             dot4x8_mixed_accelerated: true,
+            has_shader_float8: false,
             has_coopmat_ext: true,
             has_nv_sm_builtins: false,
             warps_per_sm: 0,
@@ -908,6 +946,7 @@ mod tests {
             has_integer_dot: true,
             dot4x8_signed_accelerated: true,
             dot4x8_mixed_accelerated: false,
+            has_shader_float8: false,
             has_coopmat_ext: true,
             has_nv_sm_builtins: false,
             warps_per_sm: 0,
@@ -934,6 +973,7 @@ mod tests {
             has_integer_dot: true,
             dot4x8_signed_accelerated: true,
             dot4x8_mixed_accelerated: true,
+            has_shader_float8: false,
             has_coopmat_ext: coopmat,
             has_nv_sm_builtins: warps > 0,
             warps_per_sm: warps,
@@ -968,6 +1008,36 @@ mod tests {
         no_sgctl.subgroup_min = 0;
         no_sgctl.subgroup_max = 0;
         assert_eq!(device_architecture(&no_sgctl), DeviceArch::Other);
+    }
+
+    /// An RX 9060 XT (GFX1200): RDNA's wave mode, the mixed-signedness dot bit RDNA3 also sets,
+    /// and `VK_EXT_shader_float8`, which RADV and AMD's Windows driver both advertise on it.
+    fn rdna4() -> DeviceProbe {
+        DeviceProbe {
+            device_id: 0x7590,
+            has_shader_float8: true,
+            ..rdna3_radv()
+        }
+    }
+
+    #[test]
+    fn float8_separates_rdna4_from_rdna3() {
+        assert_eq!(device_architecture(&rdna4()), DeviceArch::AmdRdna4);
+        let mut no_f8 = rdna4();
+        no_f8.has_shader_float8 = false;
+        assert_eq!(device_architecture(&no_f8), DeviceArch::AmdRdna3);
+        // Float8 decides on its own: the mixed-signedness dot bit is not needed for RDNA4.
+        let mut no_mixed = rdna4();
+        no_mixed.dot4x8_mixed_accelerated = false;
+        assert_eq!(device_architecture(&no_mixed), DeviceArch::AmdRdna4);
+        // RDNA1's wavefront count is checked before float8, as upstream orders it.
+        let mut rdna1 = rdna4();
+        rdna1.wavefronts_per_simd = 20;
+        assert_eq!(device_architecture(&rdna1), DeviceArch::AmdRdna1);
+        // Float8 alone is not RDNA without RDNA's wave mode.
+        let mut gcn = rdna4();
+        gcn.subgroup_min = 64;
+        assert_eq!(device_architecture(&gcn), DeviceArch::AmdGcn);
     }
 
     #[test]
@@ -1112,14 +1182,21 @@ mod tests {
     }
 
     #[test]
-    fn amd_proprietary_drivers_are_believed_only_on_rdna3() {
+    fn amd_proprietary_drivers_are_believed_only_on_rdna3_or_newer() {
         for driver in [vk::DriverId::AMD_PROPRIETARY, vk::DriverId::AMD_OPEN_SOURCE] {
             let mut rdna3 = rdna3_radv();
             rdna3.driver_id = driver;
             assert_eq!(
                 trust_of(&rdna3),
                 CoopmatTrust::Enumerated,
-                "{driver:?} on RDNA3 is the one case upstream allows"
+                "{driver:?} on RDNA3 is believed"
+            );
+            let mut rdna4 = rdna4();
+            rdna4.driver_id = driver;
+            assert_eq!(
+                trust_of(&rdna4),
+                CoopmatTrust::Enumerated,
+                "{driver:?} on RDNA4 is believed: it is newer than RDNA3, not older"
             );
             // RDNA2 / RDNA1 / GCN / unidentified: the driver claims a unit the part lacks.
             let mut rdna2 = rdna3;

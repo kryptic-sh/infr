@@ -47,6 +47,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   always takes the unified rows=1 kernel. Set the parameter itself with
   `INFR_TUNE=mmv_mw.warps=<n>` (or `mmv_mw.warps@<format>=<n>`). The old key is
   an unknown key and the old variable is not read.
+- **A tuning row's `match.arch = "AmdRdna3"` no longer matches an RDNA4 card.**
+  RDNA4 parts now resolve as the new architecture name `AmdRdna4` (below), so a
+  user row written for `AmdRdna3` stops applying to them; a row meant for both
+  leaves `arch` out or is written once per name. `infr tune show` prints
+  `AmdRdna4` for them in its `device:` and `match:` lines and in the
+  `device.arch` field of `--json`. No built-in row matches either name.
 - **`infr_llama::seam::ForcedLogits` gains `i8_dot`**, whether the Vulkan run
   used the packed int8 dot (`false` on the CPU), so a struct literal of it must
   set it.
@@ -883,6 +889,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   rounds spread wide there and the earlier runs gave +0.5% and +2.0%;
   gemma-3-1b-it Q4_K_M and Llama-3.2-1B-Instruct Q8_0 are unchanged within
   noise.
+- **AMD RDNA4 cards resolve as their own architecture, `AmdRdna4`**, instead of
+  `AmdRdna3`. The bucket is told apart by `VK_EXT_shader_float8` in the device's
+  extension list, checked before the mixed-signedness packed-dot bit RDNA4
+  shares with RDNA3, as llama.cpp's `get_device_architecture` does; a user mask
+  such as `INFR_NO_*` cannot move it. The RX 9060 XT (GFX1200) advertises the
+  extension, with `shaderFloat8` true, under Mesa RADV 25.3.5 and under the AMD
+  Windows driver 2.0.416. A driver too old to advertise it still classifies an
+  RDNA4 card as `AmdRdna3`, as upstream does. What changes for those cards: the
+  startup banner and `infr tune show` name `AmdRdna4`, and a tuning row matching
+  `AmdRdna3` no longer applies (see Breaking). The cooperative-matrix trust rule
+  for the AMD proprietary and AMDVLK drivers believes RDNA4 as it believes
+  RDNA3, so their coopmat tiers stay live. No built-in row names either
+  architecture, but two driver-wide rows, `amd-proprietary-split-k` and
+  `amd-proprietary-i8cm-kq`, match on vendor and driver only: measured on an
+  RDNA3 RX 7900 XTX, they still apply to RDNA4 cards under the AMD proprietary
+  driver (Windows and amdgpu-pro) until they are measured there. A new tuning
+  fixture, `rx9060xt-radv`, is the RX 9060 XT's `infr tune show --json` dump
+  under Mesa RADV 25.3.5.
 - **The non-coopmat flash prefill attention unrolls P·V in 8-key groups** by
   default, instead of leaving its loop over all 64 keys of a block for the
   driver to unroll whole (`attn_nc_fa.comp`, contributed in PR 123), which stops

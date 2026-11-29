@@ -127,6 +127,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Tuning parameter `attn_nc_fa.pv_unroll8`: the P·V loop shape of the Vulkan
+  non-coopmat flash prefill attention.** On, the default on every device,
+  `attn_nc_fa_hd128`, `_hd256` and `_hd512` unroll the P·V loop `PV_UNROLL` keys
+  at a time inside a loop the driver must not unroll (below, under Changed).
+  Off, they take `_pvfull` twins built with `-DPV_FULL_UNROLL`, which run the
+  plain loop over a block's keys that the driver may unroll whole, as before
+  PR 123. `INFR_TUNE=attn_nc_fa.pv_unroll8=false` (or
+  `--set kernels.vulkan.tune.attn_nc_fa.pv_unroll8=false`) turns it off; no
+  table row sets it.
 - **Tuning parameter `mmv_mrow.q4k_packed_meta`: packed Q4_K header loads in the
   four-output int8 decode GEMV.** It selects a twin of `native_mmv_mrow_q4k_o4`,
   `_o4_m4` and `_o4_m4_res` that reads each super-block header with one 16-byte
@@ -793,12 +802,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- **The non-coopmat flash prefill attention unrolls P·V in 8-key groups**
-  instead of over all 64 keys of a block (`attn_nc_fa.comp`), which stops the
-  register spill that a full unroll causes on RADV GCN. Measured on an RX 580
-  (RADV POLARIS10, Mesa 26.2.7): Qwen2.5-Coder-3B Q4_K_M pp512 124.0 to 124.4
-  t/s over three alternated runs and pp2048 122.85 to 124.3 over two. Not
-  measured on any other device.
+- **The non-coopmat flash prefill attention unrolls P·V in 8-key groups** by
+  default, instead of leaving its loop over all 64 keys of a block for the
+  driver to unroll whole (`attn_nc_fa.comp`, contributed in PR 123), which stops
+  the register spill that the full unroll causes on RADV GCN. It is the default
+  of the new tuning parameter `attn_nc_fa.pv_unroll8` (above) on every device
+  that takes this path, so a table row can turn the full unroll back on where it
+  measures faster; no row does yet. The two loops sum the same products in the
+  same order, and the two builds gave bit-identical output on the Ryzen RDNA2
+  integrated GPU and on an RX 7900 XTX under the AMD Windows driver, the only
+  devices compared; Intel accuracy across the change is not checked. Measured on
+  an RX 580 (RADV POLARIS10, Mesa 26.2.7): Qwen2.5-Coder-3B Q4_K_M pp512 124.0
+  to 124.4 t/s over three alternated runs and pp2048 122.85 to 124.3 over two
+  (the contributor's figures). Under the AMD Windows driver 2.0.353, the full
+  unroll against the 8-key loop, with
+  `infr --config <empty> bench --dev <dev> unsloth/Qwen3-1.7B-GGUF:Q4_K_M -p {512,2048} -n 0 -r 3`
+  over six rounds, the build order alternated each round, under
+  `agent-lock perf` at a total CPU load of 1.2–9.5%: on the Ryzen RDNA2
+  integrated GPU pp512 229.88 to 231.38 t/s (+0.65%) and pp2048 176.55 to 179.78
+  (+1.83%); on an RX 7900 XTX with `INFR_NO_COOPMAT=1`, which sends it to this
+  path, pp512 9536.52 to 9421.52 (−1.21%) and pp2048 8997.90 to 8711.75
+  (−3.18%). On a Raptor Lake-U integrated GPU (Intel Xe1, Mesa 26.3.1-arch1.3
+  ANV on the i915 kernel driver), the tree with the pre-PR `attn_nc_fa.comp`
+  against this one, with no config file and no `INFR_*` tuning set, so at the
+  built-in table (which on that class turns on `gemm.mmq_lo` through the
+  `intel-xe-lp-anv-integrated-mmq-lo` row), with
+  `infr bench --dev Vulkan0 -p {512,2048} -n 0 -r 3 unsloth/Qwen3-1.7B-GGUF:Q4_K_M`
+  over three alternated rounds under `agent-lock perf` (load average 0.1–3.3):
+  pp512 80.26 to 80.48 t/s (+0.28%) and pp2048 76.60 to 77.22 (+0.81%), means of
+  the three rounds.
 - **A MoE model's prefill chunk on a Vulkan device that uses no packed int8 dot
   is capped at `infr_core::tensor::MOE_SMALL_M_CHUNK_CAP` rows**, as it already
   was for a model whose expert widths the batched expert GEMMs cannot cover.

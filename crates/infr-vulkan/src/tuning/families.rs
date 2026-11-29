@@ -684,6 +684,20 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.canvas_chunks = v.usize(),
     },
     Param {
+        family: "attn_nc_fa",
+        name: "pv_unroll8",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the non-coopmat flash prefill attention (attn_nc_fa) unrolls its P·V loop \
+              PV_UNROLL keys at a time, else its -DPV_FULL_UNROLL build leaves the loop whole \
+              for the driver to unroll (the same sums in the same order either way)",
+        rule: "true on every device (rows can turn it off where the full unroll is faster)",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.attn_nc_fa_pv_unroll8),
+        set: |t, _, v| t.attn_nc_fa_pv_unroll8 = v.flag(),
+    },
+    Param {
         family: "attn_split",
         name: "target_chunks",
         kind: Kind::Fixed,

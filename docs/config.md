@@ -400,6 +400,15 @@ under the AMD Windows driver and RADV by two table rows, where it was measured
 faster ([`perf/vulkan-q4k-packed-meta.md`](perf/vulkan-q4k-packed-meta.md)).
 `kernels.vulkan.mmv_q4k_meta` (`INFR_MMV_Q4K_META=0|1`) is its alias.
 
+`attn_nc_fa.pv_unroll8` picks the P·V loop of the non-coopmat flash prefill
+attention (`attn_nc_fa_hd128`, `_hd256`, `_hd512`, the path a device without a
+usable f16 cooperative matrix takes). On, it unrolls `PV_UNROLL` keys at a time
+inside a loop the driver must not unroll, which avoids the register spill that
+the full unroll causes on RADV GCN; off, it takes the `_pvfull` twins
+(`-DPV_FULL_UNROLL`), whose plain loop over a block's keys the driver may unroll
+whole. Both sum the same products in the same order. Default: on, on every
+device; no table row turns it off yet (`CHANGELOG.md` has the measurements).
+
 `device.i8_dot` lets the packed int8 dot kernels run: the dp4a decode GEMVs and
 prefill GEMMs, and every other kernel choice that needs the device's int8 dot.
 Off, the device runs what a device without the dot runs. Default: on wherever

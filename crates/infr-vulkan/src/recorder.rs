@@ -6771,7 +6771,8 @@ impl<'a> Recorder<'a> {
     /// Handles causal + sliding-window masks, ring KV caches (position → row via the `cap` push
     /// constant, attn_partial's mapping), caller scale (0 → 1/√hd) and GQA. f16 KV only (the
     /// adapter dequants quantized KV to the f16 ring-layout scratch before rows>1 attention).
-    /// `q`/`attn` rows need NOT be tile-padded: pad rows stage zeros / are never written.
+    /// `q`/`attn` rows need NOT be tile-padded: pad rows stage zeros / are never written. The
+    /// P·V loop's shape is the backend's `attn_nc_fa.pv_unroll8`.
     #[allow(clippy::too_many_arguments)]
     pub fn attention_prefill_nc_fa(
         &self,
@@ -6789,8 +6790,8 @@ impl<'a> Recorder<'a> {
         scale: f32,
         cap: usize,
     ) {
-        let (name, spv, bm) =
-            crate::gemm::attn_nc_fa_spv(hd).expect("attention_prefill_nc_fa: hd gated <= 512");
+        let (name, spv, bm) = crate::gemm::attn_nc_fa_spv(hd, self.tuning().attn_nc_fa_pv_unroll8)
+            .expect("attention_prefill_nc_fa: hd gated <= 512");
         let k = self.be.kernel(name, spv, 4, 36);
         let mut p = [0u8; 36];
         p[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -16082,64 +16083,150 @@ mod tests {
         }
     }
 
-    /// Non-coopmat fma flash prefill (`attn_nc_fa`): host-reference parity across causal /
-    /// windowed / ring-wrapped / GQA configs on all three HD_MAX builds, PLUS same-dispatch-3x
-    /// bitwise determinism (the mmq barrier-race lesson — goldens can't catch intra-dispatch
-    /// races). Runs on any GPU: the kernel uses no coopmat and no subgroup ops.
+    /// One `attn_nc_fa` test shape: `(q_len, kv_len, nh, nkv, hd, window, scale, ring rows)`.
+    type NcFaShape = (usize, usize, usize, usize, usize, usize, f32, Option<usize>);
+
+    /// The shapes the `attn_nc_fa` tests run: causal / windowed / ring-wrapped / GQA configs on
+    /// every HD_MAX build.
+    const NC_FA_SHAPES: &[NcFaShape] = &[
+        // causal, GQA, rows not a tile multiple (pad-row guards), hd128 build
+        (100, 160, 4, 2, 128, 0, 0.0, None),
+        // multi-block kv, qwen3-shaped
+        (448, 2000, 16, 8, 128, 0, 0.0, None),
+        // sliding window on a full-context cache + non-default scale (gemma4 pushes 1.0)
+        (100, 300, 4, 2, 128, 64, 1.0, None),
+        // hd=64 (BK tail guards: hd < the build's HD_MAX)
+        (80, 300, 9, 3, 64, 0, 0.0, None),
+        // Head dims off the 64-dim V chunk, hd128 build: 96 leaves the second V chunk half
+        // full; 80 leaves a partial QK chunk as well, here windowed.
+        (100, 300, 4, 2, 96, 0, 0.0, None),
+        (100, 300, 4, 1, 80, 64, 0.0, None),
+        // hd256 build at 192: the build's last V chunk lies wholly past the head and is skipped.
+        (96, 288, 8, 4, 192, 0, 0.0, None),
+        // hd256 build, windowed (gemma4 SWA shape)
+        (96, 400, 8, 4, 256, 128, 1.0, None),
+        // hd512 build (BM=16 tile)
+        (70, 200, 2, 1, 512, 0, 0.0, None),
+        // RING cache wrapped past capacity (kv_len > ring rows): window 64, ring 192 —
+        // union span (kvend - first tile's window base) = 163 <= 192, the runner's invariant
+        (100, 260, 4, 2, 128, 64, 0.0, Some(192)),
+        // ring + hd256 + gemma scale
+        (96, 288, 8, 4, 256, 96, 1.0, Some(192)),
+        // gemma-4-12b mid-prefill ubatch chunk, EXACT runner shapes (INFR_UBATCH=256): SWA layer
+        // (hd 256, window 1024, ring = round64(window+ubatch) = 1280, wrapped: kv_len 1536)…
+        (256, 1536, 16, 8, 256, 1024, 1.0, Some(1280)),
+        // …and the paired global layer (hd 512, BM=16 build, full-context cache, deep pos)
+        (256, 1536, 16, 1, 512, 0, 1.0, None),
+    ];
+
+    /// A backend opened from the test environment with `attn_nc_fa.pv_unroll8` forced to
+    /// `pv_unroll8`.
+    fn nc_fa_backend(pv_unroll8: bool) -> VulkanBackend {
+        let cfg = infr_testkit::gpu_env::env_config_with_tune(&[(
+            "attn_nc_fa.pv_unroll8",
+            if pv_unroll8 { "true" } else { "false" },
+        )]);
+        let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+        assert_eq!(be.tuning().attn_nc_fa_pv_unroll8, pv_unroll8);
+        be
+    }
+
+    /// Non-coopmat fma flash prefill (`attn_nc_fa`): host-reference parity over
+    /// [`NC_FA_SHAPES`], in both P·V loop shapes (`attn_nc_fa.pv_unroll8` on and off), PLUS
+    /// same-dispatch-3x bitwise determinism (the mmq barrier-race lesson — goldens can't catch
+    /// intra-dispatch races). Runs on any GPU: the kernel uses no coopmat and no subgroup ops.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attention_prefill_nc_fa_matches_cpu() {
-        // causal, GQA, rows not a tile multiple (pad-row guards), hd128 build
-        run_attn_nc_fa(100, 160, 4, 2, 128, 0, 0.0, None);
-        // multi-block kv, qwen3-shaped
-        run_attn_nc_fa(448, 2000, 16, 8, 128, 0, 0.0, None);
-        // sliding window on a full-context cache + non-default scale (gemma4 pushes 1.0)
-        run_attn_nc_fa(100, 300, 4, 2, 128, 64, 1.0, None);
-        // hd=64 (BK tail guards: hd < the build's HD_MAX)
-        run_attn_nc_fa(80, 300, 9, 3, 64, 0, 0.0, None);
-        // Head dims off the 64-dim V chunk, hd128 build: 96 leaves the second V chunk half
-        // full; 80 leaves a partial QK chunk as well, here windowed.
-        run_attn_nc_fa(100, 300, 4, 2, 96, 0, 0.0, None);
-        run_attn_nc_fa(100, 300, 4, 1, 80, 64, 0.0, None);
-        // hd256 build at 192: the build's last V chunk lies wholly past the head and is skipped.
-        run_attn_nc_fa(96, 288, 8, 4, 192, 0, 0.0, None);
-        // hd256 build, windowed (gemma4 SWA shape)
-        run_attn_nc_fa(96, 400, 8, 4, 256, 128, 1.0, None);
-        // hd512 build (BM=16 tile)
-        run_attn_nc_fa(70, 200, 2, 1, 512, 0, 0.0, None);
-        // RING cache wrapped past capacity (kv_len > ring rows): window 64, ring 192 —
-        // union span (kvend - first tile's window base) = 163 <= 192, the runner's invariant
-        run_attn_nc_fa(100, 260, 4, 2, 128, 64, 0.0, Some(192));
-        // ring + hd256 + gemma scale
-        run_attn_nc_fa(96, 288, 8, 4, 256, 96, 1.0, Some(192));
-        // gemma-4-12b mid-prefill ubatch chunk, EXACT runner shapes (INFR_UBATCH=256): SWA layer
-        // (hd 256, window 1024, ring = round64(window+ubatch) = 1280, wrapped: kv_len 1536)…
-        run_attn_nc_fa(256, 1536, 16, 8, 256, 1024, 1.0, Some(1280));
-        // …and the paired global layer (hd 512, BM=16 build, full-context cache, deep pos)
-        run_attn_nc_fa(256, 1536, 16, 1, 512, 0, 1.0, None);
+        for pv_unroll8 in [true, false] {
+            let be = nc_fa_backend(pv_unroll8);
+            for &shape in NC_FA_SHAPES {
+                run_attn_nc_fa(&be, shape);
+            }
+        }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn run_attn_nc_fa(
-        q_len: usize,
-        kv_len: usize,
-        nh: usize,
-        nkv: usize,
-        hd: usize,
-        window: usize,
-        scale: f32,
-        ring_rows: Option<usize>,
-    ) {
-        let be = VulkanBackend::new().unwrap();
-        let pos_offset = kv_len - q_len;
+    /// The two P·V loop shapes of `attn_nc_fa` sum the same products in the same order, so on one
+    /// device and one input they agree bit for bit, over every shape in [`NC_FA_SHAPES`]: one
+    /// dispatch per build, no host reference (`attention_prefill_nc_fa_matches_cpu` holds both
+    /// builds to it). The unrolled-by-8 side is a backend at its defaults, so this also shows the
+    /// default selects the unrolled-by-8 builds and `attn_nc_fa.pv_unroll8 = false` their
+    /// `_pvfull` twins.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attention_prefill_nc_fa_pv_unroll_is_bit_identical() {
+        let unroll8 = VulkanBackend::new().unwrap();
+        assert!(
+            unroll8.tuning().attn_nc_fa_pv_unroll8,
+            "attn_nc_fa.pv_unroll8 is off by default here; unset INFR_TUNE"
+        );
+        let full = nc_fa_backend(false);
+        for &shape in NC_FA_SHAPES {
+            let (q, k, v) = nc_fa_inputs(shape);
+            let want = nc_fa_dispatch(&unroll8, shape, &q, &k, &v, 1).remove(0);
+            let got = nc_fa_dispatch(&full, shape, &q, &k, &v, 1).remove(0);
+            let mismatch = got
+                .iter()
+                .zip(&want)
+                .position(|(a, b)| a.to_bits() != b.to_bits());
+            assert_eq!(
+                mismatch, None,
+                "attn_nc_fa {shape:?}: the PV_FULL_UNROLL build differs at element {mismatch:?}"
+            );
+        }
+        // Which builds each backend created: every head-dim ceiling ran, in its own loop shape.
+        let built = |be: &VulkanBackend| {
+            let mut v: Vec<&str> = be
+                .shared
+                .kernels
+                .lock()
+                .unwrap()
+                .keys()
+                .copied()
+                .filter(|n| n.starts_with("attn_nc_fa"))
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(
+            built(&unroll8),
+            ["attn_nc_fa_hd128", "attn_nc_fa_hd256", "attn_nc_fa_hd512"]
+        );
+        assert_eq!(
+            built(&full),
+            [
+                "attn_nc_fa_hd128_pvfull",
+                "attn_nc_fa_hd256_pvfull",
+                "attn_nc_fa_hd512_pvfull"
+            ]
+        );
+    }
+
+    /// The logical (position-ordered) Q, K and V of one [`NcFaShape`], rounded to f16.
+    fn nc_fa_inputs((q_len, kv_len, nh, nkv, hd, ..): NcFaShape) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
         let gen = |n: usize, salt: usize| -> Vec<f32> {
             (0..n)
                 .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
                 .collect()
         };
-        let q = r16(&gen(q_len * nh * hd, 1));
-        let k = r16(&gen(kv_len * nkv * hd, 2));
-        let v = r16(&gen(kv_len * nkv * hd, 3));
+        (
+            r16(&gen(q_len * nh * hd, 1)),
+            r16(&gen(kv_len * nkv * hd, 2)),
+            r16(&gen(kv_len * nkv * hd, 3)),
+        )
+    }
+
+    /// Uploads `q`, `k`, `v` (from [`nc_fa_inputs`]) for one [`NcFaShape`], records `runs`
+    /// `attention_prefill_nc_fa` dispatches on `be` into separate outputs, and returns each output.
+    fn nc_fa_dispatch(
+        be: &VulkanBackend,
+        (q_len, kv_len, nh, nkv, hd, window, scale, ring_rows): NcFaShape,
+        q: &[f32],
+        k: &[f32],
+        v: &[f32],
+        runs: usize,
+    ) -> Vec<Vec<f32>> {
+        let pos_offset = kv_len - q_len;
         // Build the cache buffers in RING layout: position j lives at row j % rcap, ascending j
         // so later positions overwrite recycled rows (exactly what the runner's ring writes do).
         // rcap = kv_len for the full-context configs (the modulo is an identity there).
@@ -16152,11 +16239,11 @@ mod tests {
             kr[r * rw..(r + 1) * rw].copy_from_slice(&k[j * rw..(j + 1) * rw]);
             vr[r * rw..(r + 1) * rw].copy_from_slice(&v[j * rw..(j + 1) * rw]);
         }
-        let bq = upf16(&be, &q);
-        let bk = upf16(&be, &kr);
-        let bv = upf16(&be, &vr);
+        let bq = upf16(be, q);
+        let bk = upf16(be, &kr);
+        let bv = upf16(be, &vr);
         // dst is NOT tile-padded — the kernel guards pad-row writes (no Internal requirement)
-        let outs: Vec<_> = (0..3)
+        let outs: Vec<_> = (0..runs)
             .map(|_| {
                 be.alloc(q_len * nh * hd * 4, BufferUsage::Readback)
                     .unwrap()
@@ -16182,19 +16269,30 @@ mod tests {
             );
         }
         rec.finish().unwrap();
-        let dl = |b: &dyn Buffer| -> Vec<f32> {
-            let mut bytes = vec![0u8; q_len * nh * hd * 4];
-            be.download(b, &mut bytes).unwrap();
-            bytemuck::cast_slice(&bytes).to_vec()
-        };
-        let got = dl(outs[0].as_ref());
+        outs.iter()
+            .map(|o| {
+                let mut bytes = vec![0u8; q_len * nh * hd * 4];
+                be.download(o.as_ref(), &mut bytes).unwrap();
+                bytemuck::cast_slice(&bytes).to_vec()
+            })
+            .collect()
+    }
+
+    /// Runs one [`NcFaShape`] on `be` three times and checks the three outputs agree bit for bit
+    /// and the first is within the host reference's bound.
+    fn run_attn_nc_fa(be: &VulkanBackend, shape: NcFaShape) {
+        let (q_len, kv_len, nh, nkv, hd, window, scale, ring_rows) = shape;
+        let pv_unroll8 = be.tuning().attn_nc_fa_pv_unroll8;
+        let pos_offset = kv_len - q_len;
+        let (q, k, v) = nc_fa_inputs(shape);
+        let outs = nc_fa_dispatch(be, shape, &q, &k, &v, 3);
+        let got = &outs[0];
         assert!(
             got.iter().all(|x| x.is_finite()),
             "attn_nc_fa q={q_len} kv={kv_len} hd={hd}: non-finite output"
         );
-        for (run, o) in outs.iter().enumerate().skip(1) {
-            let other = dl(o.as_ref());
-            let ndiff = got.iter().zip(&other).filter(|(a, b)| a != b).count();
+        for (run, other) in outs.iter().enumerate().skip(1) {
+            let ndiff = got.iter().zip(other).filter(|(a, b)| a != b).count();
             assert_eq!(
                 ndiff, 0,
                 "attn_nc_fa q={q_len} kv={kv_len} hd={hd} ring={ring_rows:?}: \
@@ -16209,10 +16307,13 @@ mod tests {
             .map(|(a, b)| (a - b).abs())
             .fold(0f32, infr_testkit::nan_max);
         println!(
-            "attn_nc_fa q={q_len} kv={kv_len} nh={nh}/{nkv} hd={hd} win={window} \
-             ring={ring_rows:?} max_err={err:e}"
+            "attn_nc_fa pv_unroll8={pv_unroll8} q={q_len} kv={kv_len} nh={nh}/{nkv} hd={hd} \
+             win={window} ring={ring_rows:?} max_err={err:e}"
         );
-        assert!(err < 5e-3, "attn_nc_fa mismatch: {err}");
+        assert!(
+            err < 5e-3,
+            "attn_nc_fa pv_unroll8={pv_unroll8}: mismatch: {err}"
+        );
     }
 
     /// The work bound cuts the non-coopmat flash prefill (`attn_nc_fa`, one workgroup per query

@@ -14490,6 +14490,58 @@ mod tests {
         }
     }
 
+    /// `attn_nc_fa.pv_unroll8` is on by default on every fixture device, so the non-coopmat flash
+    /// prefill takes its P·V-unrolled-by-8 build at every head-dim ceiling; set off, it takes the
+    /// `_pvfull` twin of the same ceiling, with the same row tile; set on, the default again.
+    #[test]
+    fn attn_nc_fa_pv_unroll8_default_and_overrides() {
+        use crate::tuning::tests::{fixture_tuning_env, fixtures};
+        const OFF: &[(&str, &str)] = &[("INFR_TUNE", "attn_nc_fa.pv_unroll8=false")];
+        const ON: &[(&str, &str)] = &[("INFR_TUNE", "attn_nc_fa.pv_unroll8=true")];
+        // (head dim, the build it takes with the parameter on)
+        let heads = [
+            (64, "attn_nc_fa_hd128"),
+            (128, "attn_nc_fa_hd128"),
+            (192, "attn_nc_fa_hd256"),
+            (256, "attn_nc_fa_hd256"),
+            (512, "attn_nc_fa_hd512"),
+        ];
+        let devices = fixtures();
+        assert!(!devices.is_empty(), "no fixture device was checked");
+        for (id, _) in &devices {
+            for (env, want) in [(&[][..], true), (OFF, false), (ON, true)] {
+                let t = fixture_tuning_env(id, env);
+                assert_eq!(
+                    t.attn_nc_fa_pv_unroll8, want,
+                    "{id} {env:?}: resolved parameter"
+                );
+                for (hd, unroll8) in heads {
+                    let pick = |on| crate::gemm::attn_nc_fa_spv(hd, on).map(|(n, _, bm)| (n, bm));
+                    let (name, bm) = pick(t.attn_nc_fa_pv_unroll8).expect("hd <= 512 has a build");
+                    let want_name = if want {
+                        unroll8.to_string()
+                    } else {
+                        format!("{unroll8}_pvfull")
+                    };
+                    assert_eq!(name, want_name, "{id} {env:?} hd={hd}: selected build");
+                    assert_eq!(
+                        Some(bm),
+                        pick(true).map(|(_, bm)| bm),
+                        "{id} {env:?} hd={hd}: the twin changed the row tile"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            crate::gemm::attn_nc_fa_spv(513, true).map(|(n, _, _)| n),
+            None
+        );
+        assert_eq!(
+            crate::gemm::attn_nc_fa_spv(513, false).map(|(n, _, _)| n),
+            None
+        );
+    }
+
     /// Compile and execute `g` once over zero-filled buffers, one per bound (non-Internal) tensor,
     /// `usage` naming any that need something other than Weights/Activations (KV caches, the
     /// positions staging buffer). The refusal tests below only need `lower_op` to run.

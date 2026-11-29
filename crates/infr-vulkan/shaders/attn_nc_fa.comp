@@ -263,14 +263,22 @@ void main() {
                 [[unroll]] for (uint i = 0u; i < RO; i++) {
                     uint r = rp * RO + i;
                     vec4 part = vec4(0.0);
+#ifdef PV_FULL_UNROLL
+                    // The driver may unroll all BN keys (`attn_nc_fa.pv_unroll8 = false`), for a
+                    // device where hoisting every load does not spill.
+                    for (uint j = 0u; j < BN; j++) {
+                        part += Ss[r * SP + j] * KVs[j * VP4 + dq];
+                    }
+#else
                     // Unrolled PV_UNROLL keys at a time: a full BN-key unroll hoists every load
                     // and spills past 256 VGPRs on RADV GCN, which costs more than the hoisting
-                    // buys.
+                    // buys. Same keys in the same order as the PV_FULL_UNROLL loop.
                     [[dont_unroll]] for (uint j = 0u; j < BN; j += PV_UNROLL) {
                         [[unroll]] for (uint jj = 0u; jj < PV_UNROLL; jj++) {
                             part += Ss[r * SP + j + jj] * KVs[(j + jj) * VP4 + dq];
                         }
                     }
+#endif
                     acc_o[i][c] = acc_o[i][c] * corr[r] + part;
                 }
                 barrier();

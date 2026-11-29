@@ -284,6 +284,9 @@ pub(crate) struct Tuning {
     pub flash_force_bm32: bool,
     /// `attn_pv.*`: the non-flash coopmat attention's P·V split.
     pub pv: AttnSplit,
+    /// `attn_nc_fa.pv_unroll8`: the non-coopmat flash prefill takes its P·V-unrolled-by-8 builds
+    /// (`crate::gemm::attn_nc_fa_spv`), else their `-DPV_FULL_UNROLL` twins.
+    pub attn_nc_fa_pv_unroll8: bool,
     /// `attn_split.decode_min_chunk`: the chunk floor of decode split-K attention
     /// (`crate::attn_chunk`).
     pub attn_decode_min_chunk: usize,

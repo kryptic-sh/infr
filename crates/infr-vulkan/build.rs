@@ -2395,6 +2395,23 @@ fn main() {
         ("attn_nc_fa", "attn_nc_fa_hd128", &[]),
         ("attn_nc_fa", "attn_nc_fa_hd256", &["-DHD_MAX=256"]),
         ("attn_nc_fa", "attn_nc_fa_hd512", &["-DHD_MAX=512"]),
+        // Each again with the P·V loop left whole for the driver to unroll (`-DPV_FULL_UNROLL`):
+        // the builds `attn_nc_fa.pv_unroll8 = false` selects.
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd128_pvfull",
+            &["-DPV_FULL_UNROLL"],
+        ),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd256_pvfull",
+            &["-DHD_MAX=256", "-DPV_FULL_UNROLL"],
+        ),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd512_pvfull",
+            &["-DHD_MAX=512", "-DPV_FULL_UNROLL"],
+        ),
         // int8 coopmat (WMMA) prefill GEMM, Q8_0 only — measurement kernel gated behind
         // INFR_I8_COOPMAT=1 (see adapter.rs / docs in the .comp file). Default-off; correctness
         // validated against native_gemm_mmq_q8_0/native_gemm_warp_q8_0.

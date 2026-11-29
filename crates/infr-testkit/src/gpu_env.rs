@@ -264,29 +264,6 @@ mod tests {
         }
     }
 
-    /// An alias arrives as the typed value the environment gave it: an optional text holding
-    /// the empty string or the word `none` stays set, which a copy through its display string
-    /// reads back as unset.
-    #[test]
-    fn honour_env_carries_an_alias_as_its_typed_value() {
-        let layer = env_layer(&[("INFR_GEMV_VARIANT", "")]);
-        let mut cfg = Config::default();
-        carry_gpu_knobs(&layer, &mut cfg);
-        assert_eq!(cfg.kernels.vulkan.gemv.variant.as_deref(), Some(""));
-        for key in KEYS.iter().filter(|k| TUNE_ALIASES.contains(&k.path)) {
-            for value in ["", "none", "None", " "] {
-                let get = |k: &str| (k == key.env).then(|| value.to_string());
-                let Ok(layer) = infr_core::config::env::parse(&get) else {
-                    continue; // this variable refuses the value outright
-                };
-                let want = Config::load_from_layers(std::slice::from_ref(&layer));
-                let mut cfg = Config::default();
-                carry_gpu_knobs(&layer, &mut cfg);
-                assert_eq!(cfg, want, "{}={value:?}", key.env);
-            }
-        }
-    }
-
     /// A listed CPU device is left out, so it is never counted as another GPU, and every other
     /// device is kept in listing order, so one that does not open fails the test that opens it.
     /// The pick is a GPU, so this holds whatever `INFR_DEV` the run sets.

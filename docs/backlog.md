@@ -130,6 +130,19 @@ kernel: if RADV is near the peak, the gap is the driver's compiler, not the
 kernel. Runs 2 and 3 and the `INFR_PROF_OPS` per-op summary are in that box's
 raw logs and were not summarised.
 
+### B-ENVROWS-DEAD — `infr_core::tier::EnvRows` has no caller (2026-11-29)
+
+**Kind:** finding, not fixed (out of S13b's scope).
+
+`tier::EnvRows` (the default-plus-clamp table for the old `INFR_MOE_SMALL_M` and
+`INFR_CANVAS_CHUNK_N` knobs) is used only by its own tests: the Vulkan backend
+reads `moe.small_m` and `attn_canvas.chunks` from its resolved tuning, whose
+parameter ranges replaced the clamp, and S13b removed the config fields its docs
+say callers pass (`kernels.vulkan.moe_small_m`). Its module docs and
+`EnvRows::clamped`'s doc still describe that caller. Verified by grep on the
+S13b tree: no use outside `crates/infr-core/src/tier.rs`. Delete it with its
+tests, or say why it should stay, in a slice that touches `tier.rs`.
+
 ### B-LONG-CONTEXT-PRIORITY — long-context performance is a priority: infr should serve coding agents (owner, 2026-11-29)
 
 **Kind:** priority, agreed with the owner; the work itself is spread over the
@@ -7386,9 +7399,9 @@ was re-read at its site afterwards; the rest is the reviewer's account.
   `native_gemv_rm_v2.comp`'s `VARIANT_REG` sizes `reg_part` for subgroups of at
   least 16** (`THREADS / 16u` slots, written by `gl_SubgroupID`), and
   `Recorder::linear_native_rm_v2_at` builds it with `VulkanBackend::kernel`,
-  which pins no subgroup size. `GemvCfg::variant` defaults to `"reg"`, so this
-  is the default single-row Q4_K decode GEMV. On a device whose default subgroup
-  size is below 16 the write is out of bounds. No such device is known to pass
+  which pins no subgroup size. `gemv.variant` defaults to `reg`, so this is the
+  default single-row Q4_K decode GEMV. On a device whose default subgroup size
+  is below 16 the write is out of bounds. No such device is known to pass
   backend init (which demands a pinnable 32), so this is a latent assumption,
   and the kernel also ignores `caps.sg_pref`. Building it with
   `kernel_sg(..., self.sgp())` changes the subgroup size the default decode

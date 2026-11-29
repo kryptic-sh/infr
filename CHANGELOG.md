@@ -12,6 +12,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `prefill_span`** (`Option<usize>`, unset by default), the prefill `Op::Linear`
   cache-blocking knobs (below, under Added), so a struct literal of it must set
   them or use `..Default::default()`.
+- **The config keys and variables that were aliases of Vulkan tuning parameters
+  are removed**, with the fields that held them; set the parameter instead
+  (`INFR_TUNE=<param>=<value>`, `[kernels.vulkan.tune]` or
+  `--set kernels.vulkan.tune.<param>=<value>`). The old keys are unknown keys
+  and the old variables are not read:
+  - `device.subgroup_pref` (`INFR_SG`): `device.sg_pref`.
+  - The `[kernels.vulkan.gemv]` group, and with it `infr_core::config::GemvCfg`
+    and `VulkanCfg::gemv`: `no_rm` (`INFR_NO_GEMV_RM`) is
+    `gemv_rm.enabled=false`, `rm` (`INFR_GEMV_RM`) `gemv_rm.rows`, `rm_maxout` /
+    `rm_minout` (`INFR_GEMV_RM_MAXOUT` / `_MINOUT`) `gemv_rm.max_out` /
+    `min_out`, `no_sg` (`INFR_NO_GEMV_SG`) `gemv_sg.enabled=false`, `no_id_sg`
+    (`INFR_NO_GEMV_ID_SG`) `gemv_id_sg.enabled=false`, `sg_minout` / `sg_maxout`
+    / `sg_nr` (`INFR_GEMV_SG_MINOUT` / `_MAXOUT` / `INFR_GEMV_SG_NR`)
+    `gemv_sg.min_out` / `max_out` / `rows`, and `variant` (`INFR_GEMV_VARIANT`,
+    `INFR_NO_GEMV_REG`) `gemv.variant` (`none` for the RM path).
+  - `kernels.vulkan.moe_small_m` (`INFR_MOE_SMALL_M`): `moe.small_m`, which
+    refuses a value past 64 where the old knob clamped it.
+  - `kernels.vulkan.canvas_chunk_n` (`INFR_CANVAS_CHUNK_N`):
+    `attn_canvas.chunks`, which refuses 0 where the old knob floored it at 1.
+  - `kernels.vulkan.flash_splits` (`INFR_FLASH_SPLITS`): `attn_flash.splits`.
+  - `kernels.vulkan.flash_bm32` (`INFR_FLASH_BM=32`): `attn_flash.force_bm32`.
+  - `kernels.vulkan.flash_min_rows` (`INFR_FLASH_MIN_ROWS`):
+    `attn_flash.min_rows`.
+  - `kernels.vulkan.pv_splits` (`INFR_PV_SPLITS`): `attn_pv.splits`.
+
+  `infr_core::config::manifest::Grammar` loses `PresenceClears`, which only
+  `INFR_NO_GEMV_REG` used.
+
 - **`kernels.vulkan.mmv_mw_warps` (`INFR_MMV_MW_WARPS`) is removed**, with
   `infr_core::config::VulkanCfg::mmv_mw_warps`. It was an alias of the
   `mmv_mw.warps` tuning parameter, which no dispatch reads today: the decode
@@ -609,11 +637,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   hash of the set (`tune:…`). A value you set that is unknown or out of range
   refuses the device naming its source. **No default changed on any device**:
   the defaults are the previous rules verbatim (the kernel set dispatched for
-  prefill and decode is identical on the RX 7900 XTX and the Raphael iGPU), and
-  the older knobs — `INFR_SG`, `INFR_FLASH_SPLITS`, `INFR_PV_SPLITS`,
-  `INFR_FLASH_MIN_ROWS`, `INFR_FLASH_BM`, `INFR_MOE_SMALL_M`,
-  `INFR_CANVAS_CHUNK_N` and the `INFR_GEMV_*` group with their config paths —
-  keep working as aliases with their old meanings.
+  prefill and decode is identical on the RX 7900 XTX and the Raphael iGPU). The
+  older knobs these parameters replace are removed (see Breaking).
 
 - **`infr_core::math`**: binary32 `exp`, `ln`, `ln_1p`, `tanh`, `sin`, `cos` and
   `sin_cos`, correctly rounded on every input (each checked on all 2^32 against
@@ -2104,12 +2129,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   family is now held to its scalar kernel's bits at every tier the host has
   (`kernels/tier_tests.rs`).
 
-- **`INFR_FLASH_SPLITS` / `INFR_PV_SPLITS` above 8 are refused** instead of
-  dispatched: the coopmat attention prefill sizes its split partials for 8
-  splits, so a larger count wrote past the end of that buffer. The startup error
-  names the variable; 0, unparseable values and values past 2³²−1 still select
-  the split policy, as before. The new `attn_flash.splits`, `attn_pv.splits` and
-  `*.max_splits` tuning parameters carry the same bound.
+- **A fixed attention split count above 8 is refused** instead of dispatched:
+  the coopmat attention prefill sizes its split partials for 8 splits, so a
+  larger count wrote past the end of that buffer. The `attn_flash.splits`,
+  `attn_pv.splits` and `*.max_splits` tuning parameters carry the bound, and the
+  startup error names the setting; 0 selects the split policy.
 
 - **Q5_0 weights give the same result on the CPU at one row as at several.** A
   one-row `Op::Linear` on a Q5_0 weight (every decode step, and the prompt's

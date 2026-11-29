@@ -362,29 +362,24 @@ fn defaults_are_the_pre_table_rules() {
             let want = if dt == infr_core::DType::Q4K { 1 } else { 8 };
             assert_eq!(t.mmv_mw_warps(dt), Some(want), "{id} {dt:?}");
         }
-        // The config defaults the old read sites used.
-        let d = Config::default();
-        let g = &d.kernels.vulkan.gemv;
-        assert_eq!(t.gemv_variant, g.variant, "{id}");
-        assert_eq!(t.gemv_rm_enabled, !g.no_rm);
+        // The defaults the old read sites used, which their config fields held.
+        assert_eq!(t.gemv_variant.as_deref(), Some("reg"), "{id}");
+        assert!(t.gemv_rm_enabled, "{id}");
         assert_eq!(
             (t.gemv_rm_rows, t.gemv_rm_min_out, t.gemv_rm_max_out),
-            (g.rm, g.rm_minout, g.rm_maxout),
+            (2, 2048, usize::MAX),
             "{id}"
         );
-        assert_eq!(
-            (t.gemv_sg_enabled, t.gemv_id_sg_enabled),
-            (!g.no_sg, !g.no_id_sg)
-        );
+        assert!(t.gemv_sg_enabled && t.gemv_id_sg_enabled, "{id}");
         assert_eq!(
             (t.gemv_sg_rows, t.gemv_sg_min_out, t.gemv_sg_max_out),
-            (g.sg_nr, g.sg_minout, g.sg_maxout)
+            (2, 2048, 8192),
+            "{id}"
         );
-        let v = &d.kernels.vulkan;
-        assert_eq!(t.flash_min_rows, v.flash_min_rows);
-        assert_eq!(t.flash_force_bm32, v.flash_bm32);
-        assert_eq!(t.moe_small_m, v.moe_small_m);
-        assert_eq!(t.canvas_chunks, v.canvas_chunk_n);
+        assert_eq!(t.flash_min_rows, 24, "{id}");
+        assert!(!t.flash_force_bm32, "{id}");
+        assert_eq!(t.moe_small_m, 8, "{id}");
+        assert_eq!(t.canvas_chunks, 3, "{id}");
         assert_eq!((t.flash.splits, t.pv.splits), (0, 0));
         assert!(t.rmsnorm_wide && t.rmsnorm_wide_min_dim == 2048);
     }
@@ -621,25 +616,14 @@ params = { "moe.small_m" = 65, "gemv_sg.rows" = 4, "no_such.param" = 1, "quant_q
     assert!(e.contains("takes no qualifier"), "{e}");
     let e = err(resolve_with(
         &facts,
-        &env_cfg(&[("INFR_SG", "16")]).tap_sg(17),
+        &env_cfg(&[("INFR_TUNE", "device.sg_pref=17")]),
         &[],
         None,
     ));
     assert!(
-        e.contains("must be 16 or 32") && e.contains("INFR_SG"),
+        e.contains("must be 16 or 32") && e.contains("INFR_TUNE (device.sg_pref)"),
         "{e}"
     );
-}
-
-trait TapSg {
-    fn tap_sg(self, v: u32) -> Self;
-}
-impl TapSg for Config {
-    /// Put a value the env layer would refuse onto the field directly, as a TOML file can.
-    fn tap_sg(mut self, v: u32) -> Self {
-        self.device.subgroup_pref = Some(v);
-        self
-    }
 }
 
 /// `(name, value)` pairs: an environment, or the parameter values it must resolve to.
@@ -664,234 +648,6 @@ fn alias_table_matches_the_config_list() {
     }
 }
 
-/// Every alias, set through the env layer exactly as a user sets it today, writes the parameter
-/// the old read site read, with the value it computed (its clamp and its fallback included), and
-/// labels the source with the alias's name.
-#[test]
-fn every_alias_writes_the_old_value() {
-    let facts = fixture("rx7900xtx-amdwin");
-    // (env pairs, [(parameter key, resolved value)]).
-    let cases: &[(Pairs, Pairs)] = &[
-        // The 7900 XTX cannot pin 16: the width in use is 32, as the backend always fell back to.
-        (&[("INFR_SG", "16")], &[("device.sg_pref", "32")]),
-        (&[("INFR_SG", "32")], &[("device.sg_pref", "32")]),
-        (&[("INFR_NO_GEMV_RM", "")], &[("gemv_rm.enabled", "false")]),
-        (&[("INFR_GEMV_RM", "4")], &[("gemv_rm.rows", "4")]),
-        (&[("INFR_GEMV_RM", "3")], &[("gemv_rm.rows", "3")]),
-        (
-            &[("INFR_GEMV_RM_MAXOUT", "9000")],
-            &[("gemv_rm.max_out", "9000")],
-        ),
-        (
-            &[("INFR_GEMV_RM_MINOUT", "1000")],
-            &[("gemv_rm.min_out", "1000")],
-        ),
-        (&[("INFR_NO_GEMV_SG", "")], &[("gemv_sg.enabled", "false")]),
-        (
-            &[("INFR_NO_GEMV_ID_SG", "")],
-            &[("gemv_id_sg.enabled", "false")],
-        ),
-        (
-            &[("INFR_GEMV_SG_MINOUT", "512")],
-            &[("gemv_sg.min_out", "512")],
-        ),
-        (
-            &[("INFR_GEMV_SG_MAXOUT", "4096")],
-            &[("gemv_sg.max_out", "4096")],
-        ),
-        (&[("INFR_GEMV_SG_NR", "8")], &[("gemv_sg.rows", "8")]),
-        (&[("INFR_GEMV_VARIANT", "sg")], &[("gemv.variant", "sg")]),
-        (&[("INFR_NO_GEMV_REG", "")], &[("gemv.variant", "none")]),
-        (
-            &[("INFR_NO_GEMV_REG", ""), ("INFR_GEMV_VARIANT", "sg")],
-            &[("gemv.variant", "none")],
-        ),
-        (&[("INFR_MOE_SMALL_M", "16")], &[("moe.small_m", "16")]),
-        (&[("INFR_MOE_SMALL_M", "100000")], &[("moe.small_m", "64")]),
-        (
-            &[("INFR_CANVAS_CHUNK_N", "5")],
-            &[("attn_canvas.chunks", "5")],
-        ),
-        (
-            &[("INFR_CANVAS_CHUNK_N", "0")],
-            &[("attn_canvas.chunks", "1")],
-        ),
-        (&[("INFR_FLASH_SPLITS", "4")], &[("attn_flash.splits", "4")]),
-        (&[("INFR_FLASH_SPLITS", "0")], &[("attn_flash.splits", "0")]),
-        (
-            &[("INFR_FLASH_SPLITS", "5000000000")],
-            &[("attn_flash.splits", "0")],
-        ),
-        (
-            &[("INFR_FLASH_BM", "32")],
-            &[("attn_flash.force_bm32", "true")],
-        ),
-        (
-            &[("INFR_FLASH_BM", "64")],
-            &[("attn_flash.force_bm32", "false")],
-        ),
-        (
-            &[("INFR_FLASH_MIN_ROWS", "8")],
-            &[("attn_flash.min_rows", "8")],
-        ),
-        (&[("INFR_PV_SPLITS", "2")], &[("attn_pv.splits", "2")]),
-    ];
-    let mut covered: Vec<&str> = Vec::new();
-    for (env, want) in cases {
-        let cfg = env_cfg(env);
-        let r = resolve_with(&facts, &cfg, table::builtin(), None)
-            .unwrap_or_else(|e| panic!("{env:?}: {e}"));
-        for (key, v) in *want {
-            let (got, src) = value_of(&r, key);
-            assert_eq!(&got, v, "{env:?} → {key}");
-            assert!(
-                src.starts_with("env alias ") && env.iter().any(|(k, _)| src.contains(k)),
-                "{env:?} → {key}: source {src:?} does not name the alias"
-            );
-        }
-        for (k, _) in *env {
-            covered.push(k);
-        }
-    }
-    // Every alias's every env spelling is exercised above.
-    for a in ALIASES {
-        for env in families::alias_env_names(a.path).split('/') {
-            assert!(covered.contains(&env), "alias env `{env}` has no case");
-        }
-    }
-}
-
-/// An alias set by a hand-built config (no layer recorded it, as `be_with` builds them) still
-/// applies, labelled as a config alias; one set to its own default through a layer still counts
-/// as set.
-#[test]
-fn aliases_apply_without_a_layer_record() {
-    let mut cfg = Config::default();
-    cfg.kernels.vulkan.flash_splits = Some(4);
-    cfg.kernels.vulkan.gemv.sg_nr = 4;
-    let r = resolve_with(&fixture("unknown"), &cfg, &[], None).unwrap();
-    assert_eq!(
-        value_of(&r, "attn_flash.splits"),
-        (
-            "4".into(),
-            "config alias kernels.vulkan.flash_splits (INFR_FLASH_SPLITS)".into()
-        )
-    );
-    assert_eq!(value_of(&r, "gemv_sg.rows").0, "4");
-    // Set to the default value through a layer: still that layer's setting, and it outranks a
-    // lower layer's tuning key.
-    let cfg = Config::load_from_layers(&[
-        file_layer("[kernels.vulkan.tune]\n\"gemv_sg.rows\" = 4\n"),
-        env_layer(&[("INFR_GEMV_SG_NR", "2")]),
-    ]);
-    let r = resolve_with(&fixture("unknown"), &cfg, &[], None).unwrap();
-    assert_eq!(
-        value_of(&r, "gemv_sg.rows"),
-        ("2".into(), "env alias INFR_GEMV_SG_NR".into())
-    );
-}
-
-/// Precedence between an alias and the new key: at the SAME level the new key wins; across
-/// levels the higher level wins whichever spelling it uses.
-#[test]
-fn alias_and_key_precedence() {
-    let facts = fixture("unknown");
-    let same_level = env_cfg(&[
-        ("INFR_FLASH_SPLITS", "4"),
-        ("INFR_TUNE", "attn_flash.splits=2"),
-    ]);
-    let r = resolve_with(&facts, &same_level, &[], None).unwrap();
-    assert_eq!(value_of(&r, "attn_flash.splits").0, "2");
-    let same_file = Config::load_from_layers(&[file_layer(
-        "[kernels.vulkan]\nflash_splits = 4\n[kernels.vulkan.tune]\n\"attn_flash.splits\" = 2\n",
-    )]);
-    let r = resolve_with(&facts, &same_file, &[], None).unwrap();
-    assert_eq!(value_of(&r, "attn_flash.splits").0, "2");
-    // Env alias over a config-file key.
-    let cfg = Config::load_from_layers(&[
-        file_layer("[kernels.vulkan.tune]\n\"attn_flash.splits\" = 2\n"),
-        env_layer(&[("INFR_FLASH_SPLITS", "4")]),
-    ]);
-    let r = resolve_with(&facts, &cfg, &[], None).unwrap();
-    assert_eq!(
-        value_of(&r, "attn_flash.splits"),
-        ("4".into(), "env alias INFR_FLASH_SPLITS".into())
-    );
-    // Cli key over an env alias.
-    let cfg = Config::load_from_layers(&[
-        env_layer(&[("INFR_FLASH_SPLITS", "4")]),
-        cli_layer(&["kernels.vulkan.tune.attn_flash.splits=8"]),
-    ]);
-    let r = resolve_with(&facts, &cfg, &[], None).unwrap();
-    assert_eq!(value_of(&r, "attn_flash.splits").0, "8");
-    // Cli alias over an env key.
-    let cfg = Config::load_from_layers(&[
-        env_layer(&[("INFR_TUNE", "attn_flash.splits=8")]),
-        cli_layer(&["kernels.vulkan.flash_splits=3"]),
-    ]);
-    let r = resolve_with(&facts, &cfg, &[], None).unwrap();
-    assert_eq!(
-        value_of(&r, "attn_flash.splits"),
-        (
-            "3".into(),
-            "cli alias --set kernels.vulkan.flash_splits".into()
-        )
-    );
-}
-
-/// The `kernels.vulkan.gemv` group resolves, for any env state, to tuning values that make the
-/// GEMV dispatchers choose exactly what the pre-config per-call env reads chose (the same states
-/// as `recorder.rs`'s `gemv_knobs_resolve_matches_env_reads`).
-#[test]
-fn gemv_aliases_resolve_like_the_old_env_reads() {
-    let states: &[&[(&str, &str)]] = &[
-        &[],
-        &[
-            ("INFR_NO_GEMV_RM", ""),
-            ("INFR_NO_GEMV_SG", ""),
-            ("INFR_NO_GEMV_ID_SG", ""),
-            ("INFR_NO_GEMV_REG", ""),
-        ],
-        &[
-            ("INFR_GEMV_RM", "4"),
-            ("INFR_GEMV_RM_MAXOUT", "9000"),
-            ("INFR_GEMV_RM_MINOUT", "1000"),
-            ("INFR_GEMV_SG_MINOUT", "512"),
-            ("INFR_GEMV_SG_MAXOUT", "4096"),
-            ("INFR_GEMV_SG_NR", "8"),
-            ("INFR_GEMV_VARIANT", "o4"),
-        ],
-        &[("INFR_GEMV_RM", "xx"), ("INFR_GEMV_SG_NR", "yy")],
-    ];
-    for st in states {
-        let get = |k: &str| st.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
-        let t = resolve_with(&fixture("unknown"), &env_cfg(st), &[], None)
-            .unwrap()
-            .tuning;
-        let num = |k: &str, d: u64| get(k).and_then(|s| s.parse::<u64>().ok()).unwrap_or(d);
-        let variant = if get("INFR_NO_GEMV_REG").is_some() {
-            None
-        } else {
-            get("INFR_GEMV_VARIANT").or_else(|| Some("reg".to_string()))
-        };
-        // A name with no build (`o4` here) found nothing and took the RM path: `None`.
-        let variant = variant.filter(|v| crate::gemm::GEMV_RM_V2_VARIANTS.contains(&v.as_str()));
-        assert_eq!(t.gemv_variant, variant, "{st:?}");
-        assert_eq!(t.gemv_rm_enabled, get("INFR_NO_GEMV_RM").is_none());
-        assert_eq!(u64::from(t.gemv_rm_rows), num("INFR_GEMV_RM", 2));
-        assert_eq!(
-            t.gemv_rm_max_out as u64,
-            num("INFR_GEMV_RM_MAXOUT", u64::MAX)
-        );
-        assert_eq!(t.gemv_rm_min_out as u64, num("INFR_GEMV_RM_MINOUT", 2048));
-        assert_eq!(t.gemv_sg_enabled, get("INFR_NO_GEMV_SG").is_none());
-        assert_eq!(t.gemv_id_sg_enabled, get("INFR_NO_GEMV_ID_SG").is_none());
-        assert_eq!(t.gemv_sg_min_out as u64, num("INFR_GEMV_SG_MINOUT", 2048));
-        assert_eq!(t.gemv_sg_max_out as u64, num("INFR_GEMV_SG_MAXOUT", 8192));
-        assert_eq!(u64::from(t.gemv_sg_rows), num("INFR_GEMV_SG_NR", 2));
-    }
-}
-
 // ── the report ───────────────────────────────────────────────────────────────
 
 /// Equal sets hash equal and a one-value change moves the hash.
@@ -900,7 +656,11 @@ fn hash_tracks_the_values() {
     let a = resolve_fixture("rx7900xtx-amdwin", &Config::default()).report;
     let b = resolve_fixture("rx7900xtx-amdwin", &Config::default()).report;
     assert_eq!(a.hash(), b.hash());
-    let c = resolve_fixture("rx7900xtx-amdwin", &env_cfg(&[("INFR_GEMV_SG_NR", "4")])).report;
+    let c = resolve_fixture(
+        "rx7900xtx-amdwin",
+        &env_cfg(&[("INFR_TUNE", "gemv_sg.rows=4")]),
+    )
+    .report;
     assert_ne!(a.hash(), c.hash());
     assert_eq!(a.hash().len(), 8);
 }
@@ -1157,186 +917,13 @@ fn a_split_count_past_the_scratch_panics() {
     .count(1, 1);
 }
 
-// ── old knobs at their edges: exactly the old behaviour ──────────────────────
-
-/// What a resolved alias must give, for one raw environment value.
-#[derive(Debug, PartialEq)]
-enum Old {
-    /// The parameter's value (what the old read site used, or an equivalent the kernels treat
-    /// identically).
-    Is(String),
-    /// Refused with an error naming the knob (only values that wrote out of bounds before).
-    Refused,
-}
-
-/// For every old environment knob and the edge inputs — empty, whitespace, malformed, negative,
-/// zero, at and past each bound, past `u32` and past `u64` — the resolved parameter is exactly
-/// what the old read site at the merge base computed from the same input. Each `old` closure
-/// transcribes that read site: the env layer's `num`/`opt_num`/presence grammar (`s.parse()`,
-/// untrimmed), then the site's own fallback or clamp.
-#[test]
-fn old_knobs_at_their_edges_behave_as_before() {
-    let inputs = [
-        "",
-        " ",
-        " 4",
-        "abc",
-        "-1",
-        "0",
-        "1",
-        "2",
-        "3",
-        "4",
-        "8",
-        "9",
-        "32",
-        "64",
-        "65",
-        "100000",
-        "4294967296",
-        "99999999999999999999",
-        "sg",
-        "none",
-        "reg",
-    ];
-    let num32 = |raw: &str, d: u64| raw.parse::<u32>().map(u64::from).ok().unwrap_or(d);
-    let numz = |raw: &str, d: u64| raw.parse::<usize>().map(|v| v as u64).ok().unwrap_or(d);
-    let splits = |raw: &str| match raw.parse::<usize>() {
-        Err(_) => Old::Is("0".into()),
-        Ok(v) => match u32::try_from(v).ok().filter(|&n| n > 0) {
-            None => Old::Is("0".into()),
-            Some(n) if n <= super::ATTN_PREFILL_MAX_SPLITS => Old::Is(n.to_string()),
-            Some(_) => Old::Refused,
-        },
-    };
-    let show = |v: u64| {
-        if v == u64::MAX {
-            "max".to_string()
-        } else {
-            v.to_string()
-        }
-    };
-    type OldFn<'a> = Box<dyn Fn(&str) -> Old + 'a>;
-    let specs: Vec<(&str, &str, OldFn)> = vec![
-        (
-            "INFR_GEMV_RM",
-            "gemv_rm.rows",
-            Box::new(|r| Old::Is(num32(r, 2).to_string())),
-        ),
-        (
-            "INFR_GEMV_RM_MAXOUT",
-            "gemv_rm.max_out",
-            Box::new(|r| Old::Is(show(numz(r, u64::MAX)))),
-        ),
-        (
-            "INFR_GEMV_RM_MINOUT",
-            "gemv_rm.min_out",
-            Box::new(|r| Old::Is(numz(r, 2048).to_string())),
-        ),
-        (
-            "INFR_GEMV_SG_MINOUT",
-            "gemv_sg.min_out",
-            Box::new(|r| Old::Is(numz(r, 2048).to_string())),
-        ),
-        (
-            "INFR_GEMV_SG_MAXOUT",
-            "gemv_sg.max_out",
-            Box::new(|r| Old::Is(numz(r, 8192).to_string())),
-        ),
-        (
-            "INFR_GEMV_SG_NR",
-            "gemv_sg.rows",
-            Box::new(|r| Old::Is(num32(r, 2).to_string())),
-        ),
-        // An unknown name, the empty one included, found no build: the RM path, as `none`.
-        (
-            "INFR_GEMV_VARIANT",
-            "gemv.variant",
-            Box::new(|r| {
-                Old::Is(
-                    if crate::gemm::GEMV_RM_V2_VARIANTS.contains(&r) {
-                        r
-                    } else {
-                        "none"
-                    }
-                    .into(),
-                )
-            }),
-        ),
-        (
-            "INFR_NO_GEMV_REG",
-            "gemv.variant",
-            Box::new(|_| Old::Is("none".into())),
-        ),
-        (
-            "INFR_NO_GEMV_RM",
-            "gemv_rm.enabled",
-            Box::new(|_| Old::Is("false".into())),
-        ),
-        (
-            "INFR_NO_GEMV_SG",
-            "gemv_sg.enabled",
-            Box::new(|_| Old::Is("false".into())),
-        ),
-        (
-            "INFR_NO_GEMV_ID_SG",
-            "gemv_id_sg.enabled",
-            Box::new(|_| Old::Is("false".into())),
-        ),
-        (
-            "INFR_MOE_SMALL_M",
-            "moe.small_m",
-            Box::new(|r| Old::Is(numz(r, 8).min(64).to_string())),
-        ),
-        (
-            "INFR_CANVAS_CHUNK_N",
-            "attn_canvas.chunks",
-            Box::new(|r| Old::Is(numz(r, 3).max(1).to_string())),
-        ),
-        ("INFR_FLASH_SPLITS", "attn_flash.splits", Box::new(splits)),
-        ("INFR_PV_SPLITS", "attn_pv.splits", Box::new(splits)),
-        (
-            "INFR_FLASH_BM",
-            "attn_flash.force_bm32",
-            Box::new(|r| Old::Is((r == "32").to_string())),
-        ),
-        (
-            "INFR_FLASH_MIN_ROWS",
-            "attn_flash.min_rows",
-            Box::new(|r| Old::Is(numz(r, 24).to_string())),
-        ),
-    ];
-    let facts = fixture("rx7900xtx-amdwin");
-    for (env, key, old) in &specs {
-        for raw in inputs {
-            let want = old(raw);
-            let got = match resolve_with(&facts, &env_cfg(&[(env, raw)]), table::builtin(), None) {
-                Ok(r) => Old::Is(value_of(&r, key).0),
-                Err(e) => {
-                    assert!(e.contains(env), "{env}={raw:?}: error names no knob: {e}");
-                    Old::Refused
-                }
-            };
-            assert_eq!(got, want, "{env}={raw:?} → `{key}`");
-        }
-    }
-    // `INFR_SG` keeps its loud env grammar: anything but 16 or 32 is refused by the env layer.
-    for raw in ["", " ", "16 ", "17", "64", "abc"] {
-        let get = |k: &str| (k == "INFR_SG").then(|| raw.to_string());
-        assert!(
-            infr_core::config::env::parse(&get).is_err(),
-            "INFR_SG={raw:?}"
-        );
-    }
-}
-
-/// The subgroup width the report (and its hash) carries is the one IN USE: `INFR_SG=16` on a
-/// device that cannot pin 16 resolves to 32, and says why; where 16 is pinnable it stays 16.
+/// The subgroup width the report (and its hash) carries is the one IN USE:
+/// `INFR_TUNE=device.sg_pref=16` on a device that cannot pin 16 resolves to 32, and says why; where 16 is pinnable it stays 16.
 #[test]
 fn an_unpinnable_sg_pref_reports_the_width_in_use() {
     let r = resolve_with(
         &fixture("unknown"),
-        &env_cfg(&[("INFR_SG", "16")]),
+        &env_cfg(&[("INFR_TUNE", "device.sg_pref=16")]),
         &[],
         None,
     )
@@ -1344,7 +931,7 @@ fn an_unpinnable_sg_pref_reports_the_width_in_use() {
     let (v, src) = value_of(&r, "device.sg_pref");
     assert_eq!(v, "32");
     assert!(
-        src.contains("INFR_SG") && src.contains("cannot pin 16"),
+        src.contains("INFR_TUNE") && src.contains("cannot pin 16"),
         "{src}"
     );
     assert_eq!(r.tuning.sg_pref, 32);
@@ -1356,7 +943,7 @@ fn an_unpinnable_sg_pref_reports_the_width_in_use() {
     );
     let r = resolve_with(
         &fixture("intel-arc-a770-anv"),
-        &env_cfg(&[("INFR_SG", "16")]),
+        &env_cfg(&[("INFR_TUNE", "device.sg_pref=16")]),
         &[],
         None,
     )
@@ -1365,32 +952,6 @@ fn an_unpinnable_sg_pref_reports_the_width_in_use() {
 }
 
 // ── precedence edge cases ────────────────────────────────────────────────────
-
-/// An alias set at a higher level to a value with no effect (its unset spelling) resets the
-/// parameter to what the table gives, beating a lower level's tuning key: the higher level wins
-/// whichever spelling it uses.
-#[test]
-fn an_unset_alias_at_a_higher_level_wins() {
-    let facts = fixture("rx7900xtx-amdwin");
-    let cfg = Config::load_from_layers(&[
-        file_layer("[kernels.vulkan.tune]\n\"attn_flash.splits\" = 4\n"),
-        cli_layer(&["kernels.vulkan.flash_splits=none"]),
-    ]);
-    let r = resolve_with(&facts, &cfg, table::builtin(), None).unwrap();
-    let (v, src) = value_of(&r, "attn_flash.splits");
-    assert_eq!(v, "0");
-    assert!(
-        src.contains("cli alias") && src.contains("(unset)"),
-        "{src}"
-    );
-    // At the SAME level the new key still wins over the alias's unset.
-    let cfg = Config::load_from_layers(&[cli_layer(&[
-        "kernels.vulkan.flash_splits=none",
-        "kernels.vulkan.tune.attn_flash.splits=4",
-    ])]);
-    let r = resolve_with(&facts, &cfg, table::builtin(), None).unwrap();
-    assert_eq!(value_of(&r, "attn_flash.splits").0, "4");
-}
 
 /// Within one command line the whole-map spelling and per-key spellings of `tune` merge.
 #[test]
@@ -1402,33 +963,6 @@ fn tune_spellings_on_one_command_line_merge() {
     let r = resolve_with(&fixture("unknown"), &cfg, &[], None).unwrap();
     assert_eq!(value_of(&r, "gemv_sg.rows").0, "8");
     assert_eq!(value_of(&r, "moe.small_m").0, "4");
-}
-
-/// A `Config` built in code records no layers, so a numeric alias field equal to its config
-/// default cannot be told from an unset one and counts as unset (a tuning key in the same config
-/// then wins); a different value counts as set at the config level.
-#[test]
-fn a_code_built_alias_at_its_default_is_unset() {
-    let mut cfg = Config::default();
-    cfg.kernels.vulkan.gemv.sg_nr = 2;
-    cfg.kernels
-        .vulkan
-        .tune
-        .entries
-        .push(infr_core::config::TuneEntry {
-            key: "gemv_sg.rows".into(),
-            value: "4".into(),
-            level: infr_core::config::TuneLevel::Config,
-        });
-    let r = resolve_with(&fixture("unknown"), &cfg, &[], None).unwrap();
-    assert_eq!(value_of(&r, "gemv_sg.rows").0, "4");
-    cfg.kernels.vulkan.gemv.sg_nr = 8;
-    let r = resolve_with(&fixture("unknown"), &cfg, &[], None).unwrap();
-    // Same level: the key beats the alias.
-    assert_eq!(value_of(&r, "gemv_sg.rows").0, "4");
-    cfg.kernels.vulkan.tune.entries.clear();
-    let r = resolve_with(&fixture("unknown"), &cfg, &[], None).unwrap();
-    assert_eq!(value_of(&r, "gemv_sg.rows").0, "8");
 }
 
 // ── row match keys ───────────────────────────────────────────────────────────

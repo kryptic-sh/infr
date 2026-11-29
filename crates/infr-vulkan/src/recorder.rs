@@ -146,8 +146,7 @@ const MAX_DISPATCH_BINDINGS: usize = 16;
 /// to hide DRAM latency — the big GEMVs (lm_head/gate+up, out_f ≥ ~16k) already saturate on RM=1
 /// so they stay there. Only Q4_K/Q6_K have RM builds ([`crate::gemm::native_rm_streamed_build_spv`]).
 /// Tunable for A/B through the `gemv_rm.*` tuning parameters (`gemv_rm.enabled = false` forces
-/// the RM=1 path, `gemv_rm.rows` = 2|4 the factor, `gemv_rm.min_out`/`max_out` the out_f gate;
-/// `INFR_NO_GEMV_RM`, `INFR_GEMV_RM`, `INFR_GEMV_RM_MINOUT`/`_MAXOUT` are their aliases).
+/// the RM=1 path, `gemv_rm.rows` = 2|4 the factor, `gemv_rm.min_out`/`max_out` the out_f gate).
 ///
 /// `t` is the backend's resolved tuning set, borrowed — a field read per GEMV, never a lookup.
 fn native_rm_choice(
@@ -178,8 +177,7 @@ fn native_rm_choice(
 /// gate+up GEMVs (out_f ≥ ~16k) already saturate on the tree kernel and subgroupAdd measured a ~20%
 /// occupancy regression there. Q6_K ONLY (see below) — no Q4_K SG build exists.
 /// Tuning: `gemv_sg.enabled = false` forces the tree/RM path; `gemv_sg.rows`=2|4|8 sets NR;
-/// `gemv_sg.min_out`/`max_out` set the band (aliases `INFR_NO_GEMV_SG`, `INFR_GEMV_SG_NR`,
-/// `INFR_GEMV_SG_MINOUT`/`_MAXOUT`).
+/// `gemv_sg.min_out`/`max_out` set the band.
 fn native_sg_choice(
     dtype: infr_core::DType,
     in_f: usize,
@@ -215,9 +213,8 @@ fn native_sg_choice(
 /// largest SG win of all decode shapes) AND Q5_K (Qwen3.6-A3B UD-quant stores most expert downs as
 /// Q5_K at the same out_f≈2048 shape; A/B-confirmed a win — Q4_K idm already saturates and stays on
 /// the tree). Kept independent of `native_sg_choice` so the byte-identical dense SG path is untouched.
-/// Tuning: `gemv_id_sg.enabled = false` forces the tree id path (id-only escape, alias
-/// `INFR_NO_GEMV_ID_SG`); `gemv_sg.enabled = false` (`INFR_NO_GEMV_SG`) disables BOTH the dense and
-/// id SG routes; `gemv_sg.min_out`/`max_out`/`rows` are the shared knobs.
+/// Tuning: `gemv_id_sg.enabled = false` forces the tree id path (id-only escape);
+/// `gemv_sg.enabled = false` disables BOTH the dense and id SG routes; `gemv_sg.min_out`/`max_out`/`rows` are the shared knobs.
 fn native_id_sg_choice(
     dtype: infr_core::DType,
     in_f: usize,
@@ -6494,9 +6491,8 @@ impl<'a> Recorder<'a> {
         // capacity while each grinds a huge kv reduction → split the kv dim across gl_WorkGroupID.y
         // into partials, then sum them.
         let pv_base_wg = (mpad / 64) * (hdu / 64) * nh as u32;
-        // The `attn_pv.*` tuning parameters: a fixed count (`attn_pv.splits`, alias
-        // `INFR_PV_SPLITS`, never 0 here — 0 selects the policy, and the `pv_splits` alias maps
-        // 0 and a value past u32 to it, as the old env read did), else the adaptive policy.
+        // The `attn_pv.*` tuning parameters: a fixed count (`attn_pv.splits`, never 0 here — 0
+        // selects the policy), else the adaptive policy.
         let n_splits = self.be.tuning().pv.count(pv_base_wg, kv_pad);
         let ksplit = kv_pad.div_ceil(n_splits).div_ceil(32) * 32;
         // 8-warp/256-thread PV warptile (BN=128=hd, matches ollama's mul_mm) when hd%128; else the
@@ -6606,7 +6602,7 @@ impl<'a> Recorder<'a> {
             );
         }
         let base_wg = (mpad / 64) * nh as u32;
-        // `attn_flash.splits` (alias `INFR_FLASH_SPLITS`), else the `attn_flash.*` policy.
+        // `attn_flash.splits`, else the `attn_flash.*` policy.
         let n_splits = self.be.tuning().flash.count(base_wg, kv_len as u32);
         // hd=128 → register-blocked partial (always via partial+combine). Other hd → the
         // 4-subgroup path: single fused kernel for n_splits==1, else the scalar partial.
@@ -6617,8 +6613,7 @@ impl<'a> Recorder<'a> {
         // skips flash entirely when even bm=32 won't fit, so one of these always fits here.
         let shared_limit = self.be.max_shared_memory_bytes();
         let bm64_shared = 64 * crate::FLASH_SHARED_PER_ROW; // 58112 B
-                                                            // `INFR_FLASH_BM=32` (`kernels.vulkan.flash_bm32` — compared to the LITERAL "32")
-                                                            // forces the small (29056 B) tile even on a 64 KB device, so the bm=32 shaders get
+                                                            // `attn_flash.force_bm32` forces the small (29056 B) tile even on a 64 KB device, so the bm=32 shaders get
                                                             // numeric-parity coverage on any GPU (they otherwise only run on sub-64 KB ones).
         let force_bm32 = self.be.tuning().flash_force_bm32;
         // Partial tiles (rows < 64, the small-m deep-kv tier) take BM=32: half the padded-row
@@ -6856,7 +6851,7 @@ impl<'a> Recorder<'a> {
             64
         };
         let base_wg = (mpad / br) * nh as u32;
-        // `attn_flash.splits` (alias `INFR_FLASH_SPLITS`), else the `attn_flash.*` policy.
+        // `attn_flash.splits`, else the `attn_flash.*` policy.
         let n_splits = self.be.tuning().flash.count(base_wg, kv_len as u32);
         let ksplit = (kv_len as u32).div_ceil(n_splits).div_ceil(64) * 64;
         let bda = kv_addr.is_some();
@@ -12772,7 +12767,7 @@ mod tests {
 
     /// A backend built on an EXPLICIT Vulkan kernel-tier configuration.
     ///
-    /// This is what replaced `EnvGuard::with([("INFR_FLASH_SPLITS", "4"), …])` in every test below:
+    /// This is what replaced `EnvGuard::with([("INFR_NO_FLASH_WARP", "1"), …])` in every test below:
     /// the tier knobs are a VALUE handed to `VulkanBackend::new_with`, so nothing is process-global,
     /// nothing has to be restored, and two backends with different tiers can be live at once (R7).
     /// The cost is one device per configuration — these tests already built one per case.
@@ -13763,7 +13758,7 @@ mod tests {
             ),
         ];
         // Pinned to two PV splits so the non-flash prefill attention reaches `attn_pv_reduce`.
-        let be = be_with(|v| v.pv_splits = Some(2));
+        let be = be_with(|v| v.tune.set_cli("attn_pv.splits", "2"));
         // These two reach their reduce pass only through a GEMM tier the device may lack.
         if be.caps().f16_coopmat() {
             cases.extend::<Vec<(&str, Bufs, Op)>>(vec![
@@ -14587,96 +14582,6 @@ mod tests {
         );
     }
 
-    /// #1 drift guard: `kernels.vulkan.gemv` must resolve, for any env state, EXACTLY what the
-    /// pre-config per-call `std::env::var` reads in the GEMV dispatchers would have returned — so
-    /// neither the (deleted) `OnceLock<GemvKnobs>` memo nor its replacement can change a
-    /// kernel-selection decision.
-    ///
-    /// The struct under test is now `infr_core::config::GemvCfg`, resolved through the config
-    /// ENV LAYER with an injected reader — the same `HashMap` states as before, and still zero
-    /// contact with the process environment (R7).
-    #[test]
-    fn gemv_knobs_resolve_matches_env_reads() {
-        use std::collections::HashMap;
-        let states: Vec<HashMap<&str, &str>> = vec![
-            // all defaults
-            HashMap::new(),
-            // every disable flag set (value present, even empty)
-            HashMap::from([
-                ("INFR_NO_GEMV_RM", ""),
-                ("INFR_NO_GEMV_SG", ""),
-                ("INFR_NO_GEMV_ID_SG", ""),
-                ("INFR_NO_GEMV_REG", ""),
-            ]),
-            // explicit overrides on the numeric knobs + a variant
-            HashMap::from([
-                ("INFR_GEMV_RM", "4"),
-                ("INFR_GEMV_RM_MAXOUT", "9000"),
-                ("INFR_GEMV_RM_MINOUT", "1000"),
-                ("INFR_GEMV_SG_MINOUT", "512"),
-                ("INFR_GEMV_SG_MAXOUT", "4096"),
-                ("INFR_GEMV_SG_NR", "8"),
-                ("INFR_GEMV_VARIANT", "o4"),
-            ]),
-            // unparseable values must fall back to the defaults, same as `.parse().ok()` did
-            HashMap::from([("INFR_GEMV_RM", "xx"), ("INFR_GEMV_SG_NR", "yy")]),
-        ];
-        for st in states {
-            let get = |name: &str| st.get(name).map(|s| s.to_string());
-            let layer = infr_core::config::env::parse(&get).expect("gemv keys never error");
-            let k = &infr_core::config::Config::load_from_layers(&[layer])
-                .kernels
-                .vulkan
-                .gemv;
-            // The OLD inline reads, replicated verbatim against the same env map:
-            let old_variant = if get("INFR_NO_GEMV_REG").is_some() {
-                None
-            } else {
-                get("INFR_GEMV_VARIANT").or_else(|| Some("reg".to_string()))
-            };
-            assert_eq!(k.no_rm, get("INFR_NO_GEMV_RM").is_some());
-            assert_eq!(
-                k.rm_maxout,
-                get("INFR_GEMV_RM_MAXOUT")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(usize::MAX)
-            );
-            assert_eq!(
-                k.rm_minout,
-                get("INFR_GEMV_RM_MINOUT")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(2048usize)
-            );
-            assert_eq!(
-                k.rm,
-                get("INFR_GEMV_RM")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(2u32)
-            );
-            assert_eq!(k.no_sg, get("INFR_NO_GEMV_SG").is_some());
-            assert_eq!(k.no_id_sg, get("INFR_NO_GEMV_ID_SG").is_some());
-            assert_eq!(
-                k.sg_minout,
-                get("INFR_GEMV_SG_MINOUT")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(2048usize)
-            );
-            assert_eq!(
-                k.sg_maxout,
-                get("INFR_GEMV_SG_MAXOUT")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(8192usize)
-            );
-            assert_eq!(
-                k.sg_nr,
-                get("INFR_GEMV_SG_NR")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(2u32)
-            );
-            assert_eq!(k.variant, old_variant);
-        }
-    }
-
     /// #4 drift guard: the ONE unified [`moe_mmq_desc`] table must produce, for every dtype in
     /// `MOE_MMQ_DTYPES`, the SAME `(kernel_name, nbind)` the two old hand-synced match tables did —
     /// resident (`_xp`/`_xp32` + Q4_K/Q6_K wide `_xp128`/`_xp32w`) and paged (`_xpg`/`_xpg32`,
@@ -15274,7 +15179,7 @@ mod tests {
         run_attn_prefill_nonfa(&be, 70, 400, 16, 8, 256, 64, 1.0); // SWA, non-64-aligned q
                                                                    // Force the split-K PV path (n_splits>1) and verify the partial-sum reduce is correct,
                                                                    // incl. with a window (split reduce must respect the softmax mask) and hd=512.
-        let split = be_with(|v| v.pv_splits = Some(4));
+        let split = be_with(|v| v.tune.set_cli("attn_pv.splits", "4"));
         run_attn_prefill_nonfa(&split, 70, 300, 4, 2, 128, 0, 0.0);
         run_attn_prefill_nonfa(&split, 128, 500, 2, 1, 128, 0, 0.0);
         run_attn_prefill_nonfa(&split, 128, 3000, 16, 8, 256, 200, 1.0); // SWA, long kv, split-K
@@ -15287,8 +15192,8 @@ mod tests {
     #[ignore = "requires a Vulkan GPU"]
     fn attention_zero_split_override_falls_back() {
         let zero = be_with(|v| {
-            v.pv_splits = Some(0);
-            v.flash_splits = Some(0);
+            v.tune.set_cli("attn_pv.splits", "0");
+            v.tune.set_cli("attn_flash.splits", "0");
         });
         if !crate::test_has_f16_coopmat(&zero, "attention_zero_split_override_falls_back") {
             return;
@@ -15408,19 +15313,19 @@ mod tests {
             run_attn_prefill_flash(&be, q, kv, nh, nkv, hd);
         }
         // force the split-K flash path (partial+combine) and verify the merge is correct
-        let split = be_with(|v| v.flash_splits = Some(4));
+        let split = be_with(|v| v.tune.set_cli("attn_flash.splits", "4"));
         run_attn_prefill_flash(&split, 64, 2000, 16, 8, 128);
         run_attn_prefill_flash(&split, 128, 500, 2, 1, 128);
         // Force the bm=32 tile (otherwise only selected on sub-64 KB-shared devices like NVIDIA /
         // MoltenVK) so the small shaders get numeric-parity coverage on any GPU: the fused kernel
         // (hd=64), the warp split-K partial+combine (hd=128), and the non-warp partial
         // (`flash_warp = false`). Without this, a 64 KB device only ever exercises the bm=64 build.
-        let bm32 = be_with(|v| v.flash_bm32 = true);
+        let bm32 = be_with(|v| v.tune.set_cli("attn_flash.force_bm32", "true"));
         run_attn_prefill_flash(&bm32, 80, 300, 9, 3, 64); // fused attn_flash_bm32
         run_attn_prefill_flash(&bm32, 128, 200, 4, 2, 128); // warp partial+combine (bm32)
         run_attn_prefill_flash(&bm32, 448, 2000, 16, 8, 128); // warp, multi-block kv
         let bm32_nowarp = be_with(|v| {
-            v.flash_bm32 = true;
+            v.tune.set_cli("attn_flash.force_bm32", "true");
             v.flash_warp = false;
         });
         run_attn_prefill_flash(&bm32_nowarp, 128, 500, 2, 1, 128); // non-warp attn_flash_partial_bm32
@@ -15569,12 +15474,12 @@ mod tests {
         // no register warp, forced split-K partial+combine (n_splits==1 else takes the fused
         // attn_flash). Staged/Dequant force the partial path themselves but read the same splits.
         // A per-backend `Config` value, not an `EnvGuard`: this test and
-        // `attn_flash_warp_dequant_parity` both drive `flash_splits`, and while they were env-global
+        // `attn_flash_warp_dequant_parity` both drive `attn_flash.splits`, and while they were env-global
         // one would clear the knob the other was still running under (both failed together, both
         // passed individually). Two backends, two values, no lock, no restore (R7).
         let be = be_with(|v| {
             v.flash_warp = false;
-            v.flash_splits = Some(2);
+            v.tune.set_cli("attn_flash.splits", "2");
         });
         if !crate::test_has_f16_coopmat(&be, "attn_flash_stage_dequant_parity") {
             return;
@@ -15740,7 +15645,7 @@ mod tests {
         // Leave warp ON (`flash_warp` default `true`). Force split-K so the warp partial+combine
         // reduce is covered in addition to the n_splits==1 warp path. Its own backend, so the knob
         // cannot collide with `attn_flash_stage_dequant_parity` running in parallel.
-        let be = be_with(|v| v.flash_splits = Some(2));
+        let be = be_with(|v| v.tune.set_cli("attn_flash.splits", "2"));
         if !crate::test_has_f16_coopmat(&be, "attn_flash_warp_dequant_parity") {
             return;
         }
@@ -15933,20 +15838,20 @@ mod tests {
         let cases: Vec<(VulkanBackend, &str)> = vec![
             (be_with(|_| {}), "warp (n_splits default)"),
             (
-                be_with(|v| v.flash_splits = Some(2)),
+                be_with(|v| v.tune.set_cli("attn_flash.splits", "2")),
                 "warp split-K partial+combine",
             ),
             (
                 be_with(|v| {
                     v.flash_warp = false;
-                    v.flash_splits = Some(2);
+                    v.tune.set_cli("attn_flash.splits", "2");
                 }),
                 "non-warp attn_flash_partial",
             ),
             (
                 be_with(|v| {
-                    v.flash_bm32 = true;
-                    v.flash_splits = Some(2);
+                    v.tune.set_cli("attn_flash.force_bm32", "true");
+                    v.tune.set_cli("attn_flash.splits", "2");
                 }),
                 "bm=32 tile",
             ),
@@ -16407,7 +16312,7 @@ mod tests {
         ] {
             run_attn_flash_reg(&be, q, kv, nh, nkv, 128);
         }
-        let split = be_with(|v| v.flash_splits = Some(4));
+        let split = be_with(|v| v.tune.set_cli("attn_flash.splits", "4"));
         run_attn_flash_reg(&split, 128, 2000, 16, 8, 128);
         run_attn_flash_reg(&split, 200, 600, 2, 1, 128);
     }

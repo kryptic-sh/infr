@@ -25,7 +25,7 @@ struct Cli {
     #[arg(long, value_name = "PATH", global = true)]
     config: Option<PathBuf>,
 
-    /// Set one config field: `--set kernels.vulkan.flash_splits=2`. Repeatable. The path is the
+    /// Set one config field: `--set kernels.vulkan.tune.attn_flash.splits=2`. Repeatable. The path is the
     /// CONFIG path (the same one the TOML file uses), never the `INFR_*` name — they are not 1:1.
     /// ADDITIVE to the dedicated flags: where both name the same field the dedicated flag wins and
     /// says so; the same path twice, or an unknown path, is an error.
@@ -5714,9 +5714,17 @@ mod tests {
         let cfg = resolve_cfg(
             &[],
             PartialConfig::default(),
-            &["kernels.vulkan.flash_splits=2"],
+            &["kernels.vulkan.tune.attn_flash.splits=2"],
         );
-        assert_eq!(cfg.kernels.vulkan.flash_splits, Some(2));
+        let tune: Vec<(&str, &str)> = cfg
+            .kernels
+            .vulkan
+            .tune
+            .entries
+            .iter()
+            .map(|e| (e.key.as_str(), e.value.as_str()))
+            .collect();
+        assert_eq!(tune, [("attn_flash.splits", "2")]);
         // …it beats the environment…
         let cfg = resolve_cfg(
             &[("INFR_TEMP", "0.6")],
@@ -5951,7 +5959,7 @@ mod tests {
         let overrides = ConfigOverrides {
             config_path: Some("bench.toml".into()),
             sets: vec![
-                "kernels.vulkan.flash_splits=2".into(),
+                "kernels.vulkan.tune.attn_flash.splits=2".into(),
                 "debug.chat=true".into(),
             ],
             flags: PartialConfig::default(),
@@ -5968,7 +5976,7 @@ mod tests {
                 "--config",
                 "bench.toml",
                 "--set",
-                "kernels.vulkan.flash_splits=2",
+                "kernels.vulkan.tune.attn_flash.splits=2",
                 "--set",
                 "debug.chat=true",
                 "bench"

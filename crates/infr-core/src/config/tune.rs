@@ -101,25 +101,7 @@ impl TuneMap {
 
 /// The config paths whose knobs are now aliases of a Vulkan tuning parameter. The backend's
 /// alias table names the parameter each one writes; its test holds the two lists equal.
-pub const TUNE_ALIASES: &[&str] = &[
-    "device.subgroup_pref",
-    "kernels.vulkan.gemv.no_rm",
-    "kernels.vulkan.gemv.rm",
-    "kernels.vulkan.gemv.rm_maxout",
-    "kernels.vulkan.gemv.rm_minout",
-    "kernels.vulkan.gemv.no_sg",
-    "kernels.vulkan.gemv.no_id_sg",
-    "kernels.vulkan.gemv.sg_minout",
-    "kernels.vulkan.gemv.sg_maxout",
-    "kernels.vulkan.gemv.sg_nr",
-    "kernels.vulkan.gemv.variant",
-    "kernels.vulkan.moe_small_m",
-    "kernels.vulkan.canvas_chunk_n",
-    "kernels.vulkan.flash_splits",
-    "kernels.vulkan.flash_bm32",
-    "kernels.vulkan.flash_min_rows",
-    "kernels.vulkan.pv_splits",
-];
+pub const TUNE_ALIASES: &[&str] = &[];
 
 /// Check a tuning key's shape: `family.param` or `family.param@qualifier`, each part made of
 /// lowercase ASCII letters, digits and `_`, and not empty.

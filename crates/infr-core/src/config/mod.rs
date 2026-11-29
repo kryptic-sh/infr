@@ -85,8 +85,6 @@ cfg_struct! {
         /// (`0` = wait forever, for debugging). `None` = the backend's default; the Vulkan backend
         /// refuses any other value under its minimum at creation.
         gpu_wait_timeout_ms: Option<u64> = None,
-        /// `INFR_SG`: subgroup-size preference, exactly 16 or 32. `None` = vendor-derived.
-        subgroup_pref: Option<u32> = None,
         /// Worker threads. Sourced from the CLI's `-t`; still PUBLISHED as `RAYON_NUM_THREADS`
         /// because rayon has no other input. Not an `INFR_*` knob.
         threads: Option<usize> = None,
@@ -245,37 +243,6 @@ cfg_struct! {
 }
 
 cfg_struct! {
-    /// The native GEMV knob family. Every field is an ALIAS of a Vulkan tuning parameter
-    /// (`gemv.*`, `gemv_rm.*`, `gemv_sg.*`, `gemv_id_sg.*`; `infr tune list` names them): the
-    /// backend's tuning resolver reads these fields and writes the parameter at the level that set
-    /// them ([`tune::TUNE_ALIASES`]), and the kernels read the parameter.
-    GemvCfg / PartialGemvCfg {
-        /// `INFR_NO_GEMV_RM`: force the RM=1 path.
-        no_rm: bool = false,
-        /// `INFR_GEMV_RM`: the RM factor.
-        rm: u32 = 2,
-        /// `INFR_GEMV_RM_MAXOUT`.
-        rm_maxout: usize = usize::MAX,
-        /// `INFR_GEMV_RM_MINOUT`.
-        rm_minout: usize = 2048,
-        /// `INFR_NO_GEMV_SG`.
-        no_sg: bool = false,
-        /// `INFR_NO_GEMV_ID_SG`.
-        no_id_sg: bool = false,
-        /// `INFR_GEMV_SG_MINOUT`.
-        sg_minout: usize = 2048,
-        /// `INFR_GEMV_SG_MAXOUT`.
-        sg_maxout: usize = 8192,
-        /// `INFR_GEMV_SG_NR`.
-        sg_nr: u32 = 2,
-        /// The selected GEMV variant, COMPUTED from two keys exactly as `GemvKnobs::resolve`
-        /// does it: `INFR_NO_GEMV_REG` present ⇒ `None` (and it silently wins over
-        /// `INFR_GEMV_VARIANT`); otherwise `INFR_GEMV_VARIANT`, else `Some("reg")`.
-        variant: Option<String> = Some("reg".to_string()),
-    }
-}
-
-cfg_struct! {
     /// How the Vulkan backend resolves its per-device tuning parameters (`infr-vulkan`'s `tuning`
     /// module; `infr tune show` prints the result). The values themselves are set under
     /// [`VulkanCfg::tune`].
@@ -301,14 +268,8 @@ cfg_struct! {
     /// `true` when the feature is on; the env layer inverts the `INFR_NO_*` spellings. The four
     /// `no_*` fields are the sanctioned exceptions — their EFFECT is negative, so a positive
     /// name would be a lie.
-    ///
-    /// The fields listed in [`tune::TUNE_ALIASES`] (`flash_splits`, `pv_splits`,
-    /// `flash_min_rows`, `flash_bm32`, `moe_small_m`, `canvas_chunk_n`, the `gemv` group) are aliases of Vulkan tuning parameters: they keep their spelling and
-    /// meaning, and the backend's tuning resolver turns them into the parameter.
     VulkanCfg / PartialVulkanCfg {
         subs {
-            /// The GEMV family.
-            gemv: GemvCfg => PartialGemvCfg,
             /// How the per-device tuning parameters are resolved.
             tuning: TuningCfg => PartialTuningCfg,
         }
@@ -381,18 +342,7 @@ cfg_struct! {
         f32_mrow: bool = true,
         /// `INFR_NO_F32_V4` (inverted).
         f32_v4: bool = true,
-        /// `INFR_MOE_SMALL_M` (`tier::EnvRows`, clamped 0..=64 by the accessor — an unclamped
-        /// override trips the amdgpu ring watchdog).
-        moe_small_m: usize = 8,
-        /// `INFR_CANVAS_CHUNK_N` (`tier::EnvRows`, floored at 1).
-        canvas_chunk_n: usize = 3,
 
-        /// `INFR_FLASH_SPLITS`.
-        flash_splits: Option<usize> = None,
-        /// `INFR_FLASH_BM`: compared to the LITERAL `"32"`, not parsed as an int.
-        flash_bm32: bool = false,
-        /// `INFR_FLASH_MIN_ROWS`.
-        flash_min_rows: usize = 24,
         /// `INFR_FLASH_STAGE`.
         flash_stage: bool = false,
         /// `INFR_FLASH_DEQUANT`.
@@ -405,8 +355,6 @@ cfg_struct! {
         qk_warp: bool = true,
         /// `INFR_NO_PV_WARP` (inverted).
         pv_warp: bool = true,
-        /// `INFR_PV_SPLITS`.
-        pv_splits: Option<usize> = None,
         /// `INFR_NO_ATTN_HD`: a `presence` knob despite the `NO_` spelling — sanctioned negative
         /// field.
         no_attn_hd_spec: bool = false,
@@ -979,9 +927,9 @@ pub enum ConfigError {
         /// The repeated path.
         path: String,
     },
-    /// An environment variable held a value the engine rejects LOUDLY (`INFR_SG`,
-    /// `INFR_SUBMIT_DISPATCHES`, the three multi-GPU device lists, and `INFR_TUNE`, which was born
-    /// strict). Those keep erroring — that is the behaviour being preserved, not an
+    /// An environment variable held a value the engine rejects LOUDLY (`INFR_SUBMIT_DISPATCHES`,
+    /// the three multi-GPU device lists, and `INFR_TUNE`, which was born strict, among them:
+    /// `manifest::BadValue::Error` marks every one). Those keep erroring — that is the behaviour being preserved, not an
     /// `unwrap_or` (R1).
     #[error("{key}: {message}")]
     Env {
@@ -1041,9 +989,9 @@ impl Config {
     /// `Config::default()`.
     ///
     /// That infallibility is exactly why `VulkanBackend::new` and
-    /// `MetalBackend::new` do NOT use this: all six loud keys are `Config`-sourced, so
-    /// swallowing the layer error there would silently drop an `INFR_SG` /
-    /// `INFR_SUBMIT_DISPATCHES` / device-list / `INFR_TUNE` rejection a caller gets today. They build the same
+    /// `MetalBackend::new` do NOT use this: every loud key is `Config`-sourced, so swallowing the
+    /// layer error there would silently drop an `INFR_SUBMIT_DISPATCHES` / device-list /
+    /// `INFR_TUNE` rejection a caller gets today. They build the same
     /// fold with `ConfigLayer::env()?` instead.
     pub fn load_from_env() -> Config {
         let layer = ConfigLayer::env().unwrap_or_default();

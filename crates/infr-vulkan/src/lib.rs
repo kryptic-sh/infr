@@ -2394,8 +2394,8 @@ impl VulkanBackend {
 
     /// Default-device constructor for callers that have no [`Config`] to hand in — this crate's own
     /// `#[cfg(test)]` GPU tests and external library users. Resolves `Default` < environment once
-    /// (the same fold [`Config::load_from_env`] performs, but FALLIBLE, so `INFR_SG` /
-    /// `INFR_SUBMIT_DISPATCHES` / the device lists still reject a bad value LOUDLY here exactly as
+    /// (the same fold [`Config::load_from_env`] performs, but FALLIBLE, so
+    /// `INFR_SUBMIT_DISPATCHES` / the device lists / `INFR_TUNE` still reject a bad value LOUDLY here exactly as
     /// the old read sites did) and forwards to [`new_with`](Self::new_with). Every caller
     /// inside `infr-llama` and `infr-cli` passes its own `Arc<Config>` instead.
     pub fn new() -> Result<Self> {
@@ -2420,7 +2420,7 @@ impl VulkanBackend {
     ///
     /// Deliberately NOT [`Config::load_from_env`]: that one is infallible (it needed to be, when
     /// the loud keys were still read — and still rejected — at their own sites). The last two of
-    /// those five (`INFR_SG`, `INFR_SUBMIT_DISPATCHES`) have since moved onto `Config`, so
+    /// those five (`INFR_SG`, since removed, and `INFR_SUBMIT_DISPATCHES`) moved onto `Config`, so
     /// swallowing a layer error here would SILENTLY drop an error a `VulkanBackend::new()` caller
     /// gets today (R1). No file layer either — these knobs were env-only, and a second diagnostics
     /// banner would print.
@@ -2479,7 +2479,7 @@ impl VulkanBackend {
         // otherwise leak the `VkInstance` — and, once they exist, the `VkDevice` + command pool —
         // for the whole process life. That is a RECOVERABLE path (the seam catches the `Err` and
         // falls back to CPU), so the leak is permanent per launch: the subgroup-32 rejection, the
-        // `INFR_SG`/`INFR_SUBMIT_DISPATCHES` env guards, `!has_bda`, a failed `create_command_pool`
+        // `INFR_SUBMIT_DISPATCHES` env guard, `!has_bda`, a failed `create_command_pool`
         // or allocator build all return here. Mirror `enumerate_devices`, which destroys its
         // instance unconditionally on the way out. Holds independent handle CLONES (ash handles are
         // trivially copyable and their `Drop` is a no-op), so the success path — which DISARMS this
@@ -3353,10 +3353,10 @@ impl VulkanBackend {
         cleanup.pool = cmd_pool;
 
         // ── sg_pref: pinned subgroup size for the decode GEMV/reduction family ────────────────
-        // `device.sg_pref`: its generic default is the capability rule in `tuning::families`, and
-        // `device.subgroup_pref` (`INFR_SG`) is its alias; a value other than 16 or 32 was refused
-        // by the resolver above, which names the setting. A 16 the device cannot pin (e.g.
-        // INFR_SG=16 on RADV wave32: subgroup_min == 32) already came back as 32, with a warning,
+        // `device.sg_pref`: its generic default is the capability rule in `tuning::families`; a
+        // value other than 16 or 32 was refused by the resolver above, which names the setting. A
+        // 16 the device cannot pin (e.g. `INFR_TUNE=device.sg_pref=16` on RADV wave32:
+        // subgroup_min == 32) already came back as 32, with a warning,
         // so the report and its hash carry the width in use (`tuning::families::in_use`). 32 is
         // always pinnable here (hard-required above).
         let sg_pref = tuned.sg_pref;
@@ -6993,7 +6993,7 @@ mod tests {
         );
     }
 
-    /// `device.subgroup_pref` (`INFR_SG`) reaches `caps.sg_pref`, and a value the kernel set has no
+    /// The `device.sg_pref` tuning parameter reaches `caps.sg_pref`, and a value the kernel set has no
     /// builds for is still refused LOUDLY — the policy moved to the consumer (R5) but did not
     /// vanish. `16` is only pinnable where the device's subgroup range admits it; on RADV wave32
     /// the documented fallback to 32 applies, so assert the reachable outcome rather than the
@@ -7003,7 +7003,12 @@ mod tests {
     fn config_subgroup_pref_drives_sg_pref() {
         let build = |sg: Option<u32>| {
             let mut cfg = test_config();
-            cfg.device.subgroup_pref = sg;
+            if let Some(sg) = sg {
+                cfg.kernels
+                    .vulkan
+                    .tune
+                    .set_cli("device.sg_pref", &sg.to_string());
+            }
             VulkanBackend::new_with(Arc::new(cfg))
         };
         let be32 = build(Some(32)).expect("sg_pref 32 is always pinnable");
@@ -7021,11 +7026,11 @@ mod tests {
         drop(be16);
 
         let msg = match build(Some(17)) {
-            Ok(_) => panic!("subgroup_pref 17 must be refused: no subgroup-17 kernel builds exist"),
+            Ok(_) => panic!("sg_pref 17 must be refused: no subgroup-17 kernel builds exist"),
             Err(e) => e.to_string(),
         };
         assert!(
-            msg.contains("must be 16 or 32") && msg.contains("INFR_SG"),
+            msg.contains("must be 16 or 32") && msg.contains("device.sg_pref"),
             "the loud rejection kept its wording: {msg}"
         );
     }

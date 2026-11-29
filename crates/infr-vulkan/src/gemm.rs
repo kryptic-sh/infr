@@ -159,7 +159,7 @@ pub(crate) fn native_mrow_spv(dtype: infr_core::DType) -> Option<(&'static str, 
 /// GEMV) — kernel-cache name + SPIR-V, the ONLY weight build for this family (the bound-SSBO
 /// resident build died with the eager `Recorder::linear_native_rm` caller, its sole consumer). `rm`
 /// is 2 or 4; `res`: `linear_add_native`'s fallback route (RM=1..8 out_f band, reached when the SG
-/// route and the default "reg" variant route both miss — e.g. `INFR_NO_GEMV_REG`) dispatches this
+/// route and the default "reg" variant route both miss — e.g. `gemv.variant = none`) dispatches this
 /// table with `res = true`, so the residual arm is load-bearing for
 /// [`crate::recorder::Recorder::linear_add_native_at`], not just a parity convenience. Only
 /// the K-quant formats that dominate decode (Q4_K/Q6_K) have RM builds; everything else stays on
@@ -204,7 +204,7 @@ pub(crate) const GEMV_RM_V2_VARIANTS: &[&str] = &["reg", "sg", "dbuf", "wg128"];
 /// weight build for this family (the bound-SSBO resident build died with the eager
 /// `Recorder::linear_native_rm_v2` caller, its sole consumer). Returns (kernel_name, spv) for the
 /// given variant + dtype + res combination. `res`: `linear_add_native`'s default route (the "reg"
-/// variant, `INFR_GEMV_VARIANT`/`INFR_NO_GEMV_REG` escapes aside) dispatches THIS table with
+/// variant, the `gemv.variant` escapes aside) dispatches THIS table with
 /// `res = true`, so the residual arm is load-bearing for
 /// [`crate::recorder::Recorder::linear_add_native_at`], not just a parity convenience.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
@@ -2286,7 +2286,7 @@ pub(crate) fn attn_flash_warp_bm32_spv() -> &'static [u32] {
 /// register-tiled warp path — decodes the quantized GGUF block cache (Q4_0/Q4_1/Q5_0/Q5_1) to f16
 /// in the QK/PV stage (native_decode `dqblk`), skipping the dequant_kv_f16 prepass without dropping
 /// to the ~2x-slower `attn_flash_partial`. `None` for a format without a build. `bm32` picks the
-/// small-tile twin (small-m deep-kv split tiles / INFR_FLASH_BM=32 coverage).
+/// small-tile twin (small-m deep-kv split tiles / `attn_flash.force_bm32` coverage).
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn attn_flash_warp_deq_spv(
     dt: infr_core::DType,

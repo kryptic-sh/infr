@@ -16,8 +16,7 @@
 //!   warns and ignores.
 //!
 //! **`--set` takes the CONFIG path, never the env name.** They are not 1:1:
-//! `INFR_NO_GEMM_WARP` maps to `gemm_warp=false`, `INFR_NO_GEMV_REG` and `INFR_GEMV_VARIANT` both
-//! map to one `variant` field, and `INFR_MMV_MW` is tri-state. One grammar, copy-pasteable
+//! `INFR_NO_GEMM_WARP` maps to `gemm_warp=false`, and `INFR_MMV_MW` is tri-state. One grammar, copy-pasteable
 //! between `--set` and the config file in both directions.
 
 use std::path::PathBuf;

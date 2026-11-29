@@ -150,17 +150,18 @@ ctx = "32k"
 type_k = "q8_0"
 
 [kernels.vulkan]
-flash_splits = 2
 gemm_warp = false     # the file speaks the POSITIVE field names
 ```
 
-**Every documented `INFR_*` variable still works** — nothing was renamed; the
-variables now feed the same resolved value the file and the flags do. Knobs
-without a dedicated flag are reachable with `--set <config.path>=<value>`, which
-takes the same paths as the file:
+**The `INFR_*` variables feed the same resolved value the file and the flags
+do.** The Vulkan kernel numbers (split counts, thresholds, rows per workgroup,
+subgroup pins) are tuning parameters, set through `INFR_TUNE` or
+`[kernels.vulkan.tune]`; see [`docs/config.md`](docs/config.md). Knobs without a
+dedicated flag are reachable with `--set <config.path>=<value>`, which takes the
+same paths as the file:
 
 ```bash
-infr bench "$M" -p 512 -n 0 --set kernels.vulkan.flash_splits=2
+infr bench "$M" -p 512 -n 0 --set kernels.vulkan.tune.attn_flash.splits=2
 ```
 
 Where a bespoke flag and a `--set` name the same field, the flag wins and says

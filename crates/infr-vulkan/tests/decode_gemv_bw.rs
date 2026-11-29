@@ -17,7 +17,7 @@ fn blk_bytes(dt: DType) -> usize {
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn decode_gemv_bw() {
-    // `kernels.vulkan.gemv.*` (`INFR_GEMV_*` / `INFR_NO_GEMV_*`) is resolved at backend
+    // The `gemv_rm.*` / `gemv_sg.*` tuning parameters are resolved at backend
     // construction — the routing knobs are a VALUE, not process env — so each mode is its
     // own backend and the six stay live together (the interleaved best-of-3 below needs that).
     // Each mode fully specifies the group so precedence is explicit (SG > RM > tree in the
@@ -27,36 +27,37 @@ fn decode_gemv_bw() {
     // holding a shape's ~200 MiB cache-busting weight set is 6x the old per-backend footprint, and
     // holding that across all 18 shapes trips the VRAM guard on a 24 GiB part; per-shape devices
     // bound the peak to one shape (worst case: lm_head, 6 x 3 x 511 MB).
-    let mode_cfg = |mode: &str| -> infr_core::config::GemvCfg {
-        let mut g = infr_core::config::GemvCfg {
-            rm_maxout: 999_999,
-            sg_minout: 0,
-            sg_maxout: 999_999,
-            ..Default::default()
-        };
+    let mode_tune = |mode: &str| -> Vec<(&'static str, String)> {
+        let mut t = vec![
+            ("gemv_rm.max_out", "999999".to_string()),
+            ("gemv_sg.min_out", "0".to_string()),
+            ("gemv_sg.max_out", "999999".to_string()),
+        ];
         match mode {
             "1" => {
-                g.no_rm = true;
-                g.no_sg = true;
+                t.push(("gemv_rm.enabled", "false".into()));
+                t.push(("gemv_sg.enabled", "false".into()));
             }
             "R2" | "R4" => {
-                g.no_sg = true;
-                g.rm = mode[1..].parse().unwrap();
+                t.push(("gemv_sg.enabled", "false".into()));
+                t.push(("gemv_rm.rows", mode[1..].to_string()));
             }
             _ => {
                 // SG NR = mode[1..]
-                g.no_rm = true;
-                g.sg_nr = mode[1..].parse().unwrap();
+                t.push(("gemv_rm.enabled", "false".into()));
+                t.push(("gemv_sg.rows", mode[1..].to_string()));
             }
         }
-        g
+        t
     };
     let be_for = |mode: &str| -> VulkanBackend {
         // Deliberately the default device, not `INFR_DEV`: this bench's one-submit rep loop runs
         // past the integrated GPU's watchdog and resets it (`ring gfx_0.0.0 timeout`).
         let mut cfg = infr_core::config::Config::default();
-        cfg.kernels.vulkan.gemv = mode_cfg(mode);
         infr_testkit::honour_env(&mut cfg);
+        for (key, value) in mode_tune(mode) {
+            cfg.kernels.vulkan.tune.set_cli(key, &value);
+        }
         VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap()
     };
     let modes = ["1", "R2", "R4", "S2", "S4", "S8"];

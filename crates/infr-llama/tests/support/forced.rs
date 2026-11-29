@@ -412,7 +412,7 @@ pub const DIAGNOSIS_CONFIGS: &[GpuConfig] = &[
         edit: |c| {
             int8_on(c);
             c.device.ubatch = Some(SMALL_UBATCH);
-            c.kernels.vulkan.moe_small_m = SMALL_UBATCH;
+            tune(c, "moe.small_m", &SMALL_UBATCH.to_string());
             tune_off(c, "mmv_mw.moe_float");
         },
         reference_kv: None,
@@ -524,7 +524,7 @@ fn tune(c: &mut EngineConfig, key: &str, value: &str) {
 /// `gpu-ub32-both-float`'s edit: [`dense_float_ub32`] with every row on the small-batch MoE path.
 fn both_float_ub32(c: &mut EngineConfig) {
     dense_float_ub32(c);
-    c.kernels.vulkan.moe_small_m = SMALL_UBATCH;
+    tune(c, "moe.small_m", &SMALL_UBATCH.to_string());
 }
 
 /// `gpu-ub32-dense-float`'s edit: [`vulkan_float`] with `i8_dot` left on, at [`SMALL_UBATCH`], the

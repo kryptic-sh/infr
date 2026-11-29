@@ -119,7 +119,8 @@ pub struct Capabilities {
     /// `subgroup_min <= 16` (SIMD8/SIMD16 EUs — Intel Arc, future small-subgroup GPUs) default
     /// to 16, everything else (RADV wave32, NVIDIA warp32) defaults to 32. Every OTHER pinned-32
     /// kernel (rmsnorm/softmax/coopmat GEMM/attention…) is unaffected by this field.
-    /// `INFR_SG=16|32` overrides for A/B; a request the device can't pin falls back to 32.
+    /// `INFR_TUNE=device.sg_pref=16|32` overrides for A/B; a request the device can't pin falls
+    /// back to 32.
     /// 0 on backends without subgroup pinning (CPU/Metal — the field gates Vulkan shader picks).
     pub sg_pref: u32,
     /// `VkPhysicalDeviceProperties.deviceType == INTEGRATED_GPU` — an iGPU/APU sharing the CPU's

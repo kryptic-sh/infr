@@ -73,7 +73,6 @@ fn default_config_matches_documented_defaults() {
     assert_eq!(d.device.ubatch, None);
     assert_eq!(d.device.ubatch_parallel, 256);
     assert_eq!(d.device.submit_dispatches, None);
-    assert_eq!(d.device.subgroup_pref, None);
     // kv.
     assert_eq!(d.kv.slots, 4);
     assert!(d.kv.ring);
@@ -83,21 +82,10 @@ fn default_config_matches_documented_defaults() {
     assert!(d.kernels.vulkan.mmv);
     assert!(!d.kernels.vulkan.mmv_decode);
     assert_eq!(d.kernels.vulkan.mmv_mw, None);
-    assert_eq!(d.kernels.vulkan.flash_min_rows, 24);
-    assert_eq!(d.kernels.vulkan.moe_small_m, 8);
-    assert_eq!(d.kernels.vulkan.canvas_chunk_n, 3);
     assert!(
         d.kernels.vulkan.dn_chunk_scan,
         "positively spelled, read is_err()"
     );
-    // `variant` is COMPUTED and defaults to Some("reg"), not None.
-    assert_eq!(d.kernels.vulkan.gemv.variant.as_deref(), Some("reg"));
-    assert_eq!(d.kernels.vulkan.gemv.rm, 2);
-    assert_eq!(d.kernels.vulkan.gemv.rm_maxout, usize::MAX);
-    assert_eq!(d.kernels.vulkan.gemv.rm_minout, 2048);
-    assert_eq!(d.kernels.vulkan.gemv.sg_minout, 2048);
-    assert_eq!(d.kernels.vulkan.gemv.sg_maxout, 8192);
-    assert_eq!(d.kernels.vulkan.gemv.sg_nr, 2);
     // cpu, serve.
     assert_eq!(d.kernels.cpu.spin, 1 << 15);
     assert!(d.kernels.cpu.spinpool);
@@ -127,35 +115,35 @@ fn default_config_matches_documented_defaults() {
 #[test]
 fn env_overrides_file() {
     let cfg = Config::load_from_layers(&[
-        file_layer("[kernels.vulkan]\nflash_splits = 2\n"),
-        env_layer(&[("INFR_FLASH_SPLITS", "4")]),
+        file_layer("[device]\nsubmit_dispatches = 2\n"),
+        env_layer(&[("INFR_SUBMIT_DISPATCHES", "4")]),
     ]);
-    assert_eq!(cfg.kernels.vulkan.flash_splits, Some(4));
+    assert_eq!(cfg.device.submit_dispatches, Some(4));
 }
 
 /// A CLI flag beats the environment.
 #[test]
 fn cli_overrides_env() {
     let cfg = Config::load_from_layers(&[
-        env_layer(&[("INFR_FLASH_SPLITS", "4")]),
-        cli_layer(&["kernels.vulkan.flash_splits=8"]),
+        env_layer(&[("INFR_SUBMIT_DISPATCHES", "4")]),
+        cli_layer(&["device.submit_dispatches=8"]),
     ]);
-    assert_eq!(cfg.kernels.vulkan.flash_splits, Some(8));
+    assert_eq!(cfg.device.submit_dispatches, Some(8));
 }
 
 /// A layer only overrides what it actually specifies — a `None` never clobbers a `Some`.
 #[test]
 fn absent_layer_does_not_clobber() {
     let cfg = Config::load_from_layers(&[
-        env_layer(&[("INFR_FLASH_SPLITS", "4"), ("INFR_NO_GEMM_WARP", "1")]),
+        env_layer(&[("INFR_SUBMIT_DISPATCHES", "4"), ("INFR_NO_GEMM_WARP", "1")]),
         // The file mentions ONLY [kv]; it must not reset the Vulkan section.
         file_layer("[kv]\nslots = 9\n"),
     ]);
     assert_eq!(cfg.kv.slots, 9);
-    assert_eq!(cfg.kernels.vulkan.flash_splits, Some(4));
+    assert_eq!(cfg.device.submit_dispatches, Some(4));
     assert!(!cfg.kernels.vulkan.gemm_warp);
     // …and everything neither layer mentioned is still the default.
-    assert_eq!(cfg.kernels.vulkan.flash_min_rows, 24);
+    assert_eq!(cfg.device.ubatch_parallel, 256);
     assert!(cfg.kernels.vulkan.mmv);
 }
 
@@ -194,25 +182,25 @@ fn duplicate_set_is_an_error() {
 #[test]
 fn unknown_toml_key_warns_and_is_ignored() {
     let (partial, warnings) = file::parse_str(
-        "[kernels.vulkan]\nflash_splt = 2\nflash_splits = 3\n",
+        "[kernels.vulkan]\nbda_chunk_elem = 2\nbda_chunk_elems = 3\n",
         Path::new("infr.toml"),
     )
     .expect("an unknown key must NOT fail the load");
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("unknown key"), "{}", warnings[0]);
     assert!(
-        warnings[0].contains("kernels.vulkan.flash_splt"),
+        warnings[0].contains("kernels.vulkan.bda_chunk_elem"),
         "{}",
         warnings[0]
     );
     assert!(
-        warnings[0].contains("flash_splits"),
+        warnings[0].contains("bda_chunk_elems"),
         "the warning is the typo protection, so it must suggest: {}",
         warnings[0]
     );
     // The rest of the document still applies.
     let cfg = Config::load_from_layers(&[partial]);
-    assert_eq!(cfg.kernels.vulkan.flash_splits, Some(3));
+    assert_eq!(cfg.kernels.vulkan.bda_chunk_elems, Some(3));
 }
 
 /// A whole unknown SECTION warns once, not once per key inside it.
@@ -278,10 +266,7 @@ fn bad_value_is_an_error_not_a_silent_default() {
     assert!(try_env_layer(&[("INFR_VRAM_LIMIT", "0g")]).is_err());
     assert!(try_env_layer(&[("INFR_VRAM_LIMIT", "1536m")]).is_ok());
 
-    // `INFR_SG` is the string-literal member of the Error class.
-    assert!(try_env_layer(&[("INFR_SG", "8")]).is_err());
-    assert!(try_env_layer(&[("INFR_SG", "16")]).is_ok());
-    // …and the device lists enforce their (DIFFERENT) minimum device counts.
+    // The device lists enforce their (DIFFERENT) minimum device counts.
     assert!(try_env_layer(&[("INFR_PIPELINE", "0")]).is_err(), "min 2");
     assert!(
         try_env_layer(&[("INFR_TENSOR_PARALLEL", "0")]).is_err(),
@@ -454,19 +439,6 @@ fn non_presence_grammars_are_preserved() {
         let cfg = Config::load_from_layers(&[env_layer(&[("INFR_MMV_MW", value)])]);
         assert_eq!(cfg.kernels.vulkan.mmv_mw, want, "INFR_MMV_MW={value:?}");
     }
-    // Exact string literals: `INFR_FLASH_BM` is compared to "32", not parsed.
-    assert!(
-        Config::load_from_layers(&[env_layer(&[("INFR_FLASH_BM", "32")])])
-            .kernels
-            .vulkan
-            .flash_bm32
-    );
-    assert!(
-        !Config::load_from_layers(&[env_layer(&[("INFR_FLASH_BM", "64")])])
-            .kernels
-            .vulkan
-            .flash_bm32
-    );
     // `INFR_MTP=true` does nothing today — only "1" enables it.
     assert!(
         Config::load_from_layers(&[env_layer(&[("INFR_MTP", "1")])])
@@ -612,18 +584,6 @@ fn mrows_attn_pair_is_asymmetric() {
     let opt_in = Config::load_from_layers(&[env_layer(&[("INFR_MROWS_ATTN", "1")])]);
     assert_eq!(opt_in.kernels.vulkan.mrows_attn, Some(true));
     assert_eq!(Config::default().kernels.vulkan.mrows_attn, None);
-}
-
-/// `INFR_NO_GEMV_REG` silently wins over `INFR_GEMV_VARIANT` — R1-frozen.
-#[test]
-fn gemv_variant_is_computed_from_two_keys() {
-    let cfg = Config::load_from_layers(&[env_layer(&[
-        ("INFR_NO_GEMV_REG", "1"),
-        ("INFR_GEMV_VARIANT", "rm"),
-    ])]);
-    assert_eq!(cfg.kernels.vulkan.gemv.variant, None);
-    let cfg = Config::load_from_layers(&[env_layer(&[("INFR_GEMV_VARIANT", "rm")])]);
-    assert_eq!(cfg.kernels.vulkan.gemv.variant.as_deref(), Some("rm"));
 }
 
 /// An unparseable KV dtype still counts as SPECIFIED (so it keeps suppressing auto-q8) while
@@ -905,14 +865,17 @@ fn scan_file_for_env_reads(path: &Path, out: &mut Vec<String>) {
 #[test]
 fn dotted_path_setter_rejects_unknown_paths() {
     let err = cli::parse_reporting(&ConfigOverrides {
-        sets: vec!["kernels.vulkan.flash_splt=2".to_string()],
+        sets: vec!["kernels.vulkan.bda_chunk_elem=2".to_string()],
         ..Default::default()
     })
     .unwrap_err();
     match err {
         ConfigError::UnknownPath { path, suggestion } => {
-            assert_eq!(path, "kernels.vulkan.flash_splt");
-            assert_eq!(suggestion.as_deref(), Some("kernels.vulkan.flash_splits"));
+            assert_eq!(path, "kernels.vulkan.bda_chunk_elem");
+            assert_eq!(
+                suggestion.as_deref(),
+                Some("kernels.vulkan.bda_chunk_elems")
+            );
         }
         other => panic!("expected an unknown-path error, got {other:?}"),
     }
@@ -943,15 +906,15 @@ fn dotted_path_setter_rejects_unknown_paths() {
 #[test]
 fn set_path_covers_every_value_grammar() {
     let cfg = Config::load_from_layers(&[cli_layer(&[
-        "kernels.vulkan.gemm_warp=false",   // bool
-        "kv.slots=7",                       // usize
-        "sampling.temp=0.6",                // f32
-        "device.ctx=32k",                   // SizeSpec
-        "kv.type_k=q8_0",                   // DType
-        "spec.draft=/tmp/draft.gguf",       // PathBuf
-        "multi.pipeline=Vulkan0,Vulkan1",   // Vec<usize>
-        "kernels.vulkan.gemv.variant=none", // Option<String> → cleared
-        "serve.api_key=hunter2",            // Option<String> → set
+        "kernels.vulkan.gemm_warp=false", // bool
+        "kv.slots=7",                     // usize
+        "sampling.temp=0.6",              // f32
+        "device.ctx=32k",                 // SizeSpec
+        "kv.type_k=q8_0",                 // DType
+        "spec.draft=/tmp/draft.gguf",     // PathBuf
+        "multi.pipeline=Vulkan0,Vulkan1", // Vec<usize>
+        "device.dev=none",                // Option<String> → cleared
+        "serve.api_key=hunter2",          // Option<String> → set
     ])]);
     assert!(!cfg.kernels.vulkan.gemm_warp);
     assert_eq!(cfg.kv.slots, 7);
@@ -963,7 +926,7 @@ fn set_path_covers_every_value_grammar() {
         Some(Path::new("/tmp/draft.gguf"))
     );
     assert_eq!(cfg.multi.pipeline.as_deref(), Some(&[0usize, 1][..]));
-    assert_eq!(cfg.kernels.vulkan.gemv.variant, None);
+    assert_eq!(cfg.device.dev, None);
     assert_eq!(cfg.serve.api_key.as_deref(), Some("hunter2"));
 }
 
@@ -1008,11 +971,11 @@ fn toml_sections_mirror_the_struct_paths() {
          type_k = \"q8_0\"\n\
          \n\
          [kernels.vulkan]\n\
-         flash_splits = 2\n\
+         bda_chunk_elems = 2\n\
          gemm_warp = false\n\
          \n\
-         [kernels.vulkan.gemv]\n\
-         rm = 4\n\
+         [kernels.vulkan.tuning]\n\
+         rows = false\n\
          \n\
          [multi]\n\
          pipeline = [0, 1]\n",
@@ -1020,9 +983,9 @@ fn toml_sections_mirror_the_struct_paths() {
     assert_eq!(cfg.device.dev.as_deref(), Some("vulkan1"));
     assert_eq!(cfg.device.ctx, Some(crate::SizeSpec::Bytes(32 * 1024)));
     assert_eq!(cfg.kv.type_k, Some(crate::DType::Q8_0));
-    assert_eq!(cfg.kernels.vulkan.flash_splits, Some(2));
+    assert_eq!(cfg.kernels.vulkan.bda_chunk_elems, Some(2));
     assert!(!cfg.kernels.vulkan.gemm_warp);
-    assert_eq!(cfg.kernels.vulkan.gemv.rm, 4);
+    assert!(!cfg.kernels.vulkan.tuning.rows);
     assert_eq!(cfg.multi.pipeline.as_deref(), Some(&[0usize, 1][..]));
 }
 
@@ -1129,11 +1092,9 @@ fn migrated_keys_are_exactly_the_landed_slices() {
     /// S2 — `infr-core`'s own knobs: the two `tier::EnvRows` tables, the six `budget` spill knobs,
     /// the pager ring, and the three `fusion` escape hatches.
     const S2: &[&str] = &[
-        "INFR_CANVAS_CHUNK_N",
         "INFR_KV_OVERFLOW",
         "INFR_KV_OVERFLOW_RESERVE_MB",
         "INFR_KV_OVERFLOW_VRAM_MB",
-        "INFR_MOE_SMALL_M",
         "INFR_NO_FUSE_ADD",
         "INFR_PAGER_RING",
     ];
@@ -1202,8 +1163,8 @@ fn migrated_keys_are_exactly_the_landed_slices() {
     /// S5a — `infr-vulkan`'s CONSTRUCTION-time tier: everything `VulkanBackend::new_with` resolves
     /// once, at device selection / capability probing / allocator setup. The six capability
     /// maskers fold into the PROBE (they are NOT `Capabilities` fields and nothing downstream
-    /// re-reads them), `device.subgroup_pref` + `device.submit_dispatches` are the last two of the
-    /// five loud keys, and `device.dev` reaches `pick_default_device` as a parameter.
+    /// re-reads them), `device.subgroup_pref` (since removed: an alias of the `device.sg_pref`
+    /// tuning parameter) + `device.submit_dispatches` are the last two of the five loud keys, and `device.dev` reaches `pick_default_device` as a parameter.
     ///
     /// NOT here, deliberately: `paging.stats` (`INFR_PAGER_STATS`) — the Vulkan pager reads it
     /// from `Config` now, and the rest of the pager plumbing landed in S6; and the
@@ -1220,7 +1181,6 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_NO_PUSH_DESC",
         "INFR_NO_VRAM_GUARD",
         "INFR_POISON_UNINIT",
-        "INFR_SG",
         "INFR_SUBMIT_DISPATCHES",
         "INFR_PROF_VRAM",
     ];
@@ -1249,21 +1209,11 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_DN_CHUNK_SCAN",
         "INFR_F8_COOPMAT",
         "INFR_F8_PREPACK",
-        "INFR_FLASH_BM",
         "INFR_FLASH_DEQUANT",
-        "INFR_FLASH_MIN_ROWS",
-        "INFR_FLASH_SPLITS",
         "INFR_FLASH_STAGE",
         "INFR_FULLBARRIER",
         "INFR_GEMM_DIRECT_A",
         "INFR_GEMM_WIDE_TILE",
-        "INFR_GEMV_RM",
-        "INFR_GEMV_RM_MAXOUT",
-        "INFR_GEMV_RM_MINOUT",
-        "INFR_GEMV_SG_MAXOUT",
-        "INFR_GEMV_SG_MINOUT",
-        "INFR_GEMV_SG_NR",
-        "INFR_GEMV_VARIANT",
         "INFR_I8_COOPMAT",
         "INFR_I8_ROW_SCALE",
         "INFR_KV_COOPMAT_BDA",
@@ -1282,10 +1232,6 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_NO_F32_V4",
         "INFR_NO_FLASH_WARP",
         "INFR_NO_GEMM_WARP",
-        "INFR_NO_GEMV_ID_SG",
-        "INFR_NO_GEMV_REG",
-        "INFR_NO_GEMV_RM",
-        "INFR_NO_GEMV_SG",
         "INFR_NO_GPU_POS",
         "INFR_NO_MMQ",
         "INFR_NO_MMQ_FALLBACK",
@@ -1302,7 +1248,6 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_NO_SMALL_BM",
         "INFR_PROF_OPS",
         "INFR_PROF_OP_SHAPES",
-        "INFR_PV_SPLITS",
         "INFR_SEAM_NO_REPLAY",
     ];
 
@@ -1558,6 +1503,56 @@ fn removed_mmv_mw_warps_spellings_are_not_read() {
     );
 }
 
+/// The removed aliases of tuning parameters that v0.3.0 shipped — `device.subgroup_pref`
+/// (`INFR_SG`), the `[kernels.vulkan.gemv]` group (the `INFR_GEMV_*` and `INFR_NO_GEMV_*`
+/// variables), and `kernels.vulkan.moe_small_m`, `canvas_chunk_n`, `flash_splits`, `flash_bm32`,
+/// `flash_min_rows` and `pv_splits` with their variables — are not read in any layer. Turns red if
+/// an alias for one reappears.
+#[test]
+fn removed_shipped_tuning_aliases_are_not_read() {
+    assert_not_read(
+        &[
+            "INFR_SG",
+            "INFR_NO_GEMV_RM",
+            "INFR_GEMV_RM",
+            "INFR_GEMV_RM_MAXOUT",
+            "INFR_GEMV_RM_MINOUT",
+            "INFR_NO_GEMV_SG",
+            "INFR_NO_GEMV_ID_SG",
+            "INFR_GEMV_SG_MINOUT",
+            "INFR_GEMV_SG_MAXOUT",
+            "INFR_GEMV_SG_NR",
+            "INFR_NO_GEMV_REG",
+            "INFR_GEMV_VARIANT",
+            "INFR_MOE_SMALL_M",
+            "INFR_CANVAS_CHUNK_N",
+            "INFR_FLASH_SPLITS",
+            "INFR_FLASH_BM",
+            "INFR_FLASH_MIN_ROWS",
+            "INFR_PV_SPLITS",
+        ],
+        &[
+            ("device.subgroup_pref", "16"),
+            ("kernels.vulkan.gemv.no_rm", "true"),
+            ("kernels.vulkan.gemv.rm", "4"),
+            ("kernels.vulkan.gemv.rm_maxout", "9000"),
+            ("kernels.vulkan.gemv.rm_minout", "1000"),
+            ("kernels.vulkan.gemv.no_sg", "true"),
+            ("kernels.vulkan.gemv.no_id_sg", "true"),
+            ("kernels.vulkan.gemv.sg_minout", "512"),
+            ("kernels.vulkan.gemv.sg_maxout", "4096"),
+            ("kernels.vulkan.gemv.sg_nr", "4"),
+            ("kernels.vulkan.gemv.variant", "\"sg\""),
+            ("kernels.vulkan.moe_small_m", "16"),
+            ("kernels.vulkan.canvas_chunk_n", "5"),
+            ("kernels.vulkan.flash_splits", "2"),
+            ("kernels.vulkan.flash_bm32", "true"),
+            ("kernels.vulkan.flash_min_rows", "8"),
+            ("kernels.vulkan.pv_splits", "2"),
+        ],
+    );
+}
+
 /// `kernels.cpu.max_tier` takes a tier name in every layer and refuses anything else at load
 /// time, as a config error naming the key, rather than letting a typo silently run the widest
 /// tier. Turns red if the `SimdTier` value grammar accepts an unknown name.
@@ -1668,28 +1663,10 @@ fn tune_key_shape_is_checked() {
     assert!(try_env_layer(&[("INFR_TUNE", "no_such.param=1")]).is_ok());
 }
 
-/// Each layer records which alias knobs it set, at its own level, so the resolver can order an
-/// alias against a tuning key from another layer; a layer that set none records none.
+/// A layer that sets no tuning key gets no tuning map from being stamped, and an empty layer stays
+/// empty.
 #[test]
-fn alias_knobs_record_their_layer() {
-    use super::TuneLevel;
-    let cfg = Config::load_from_layers(&[
-        file_layer("[kernels.vulkan]\nflash_splits = 2\n"),
-        env_layer(&[("INFR_FLASH_SPLITS", "4"), ("INFR_SG", "16")]),
-        cli_layer(&["kernels.vulkan.gemv.sg_nr=2"]),
-    ]);
-    let t = &cfg.kernels.vulkan.tune;
-    assert_eq!(
-        t.alias_level("kernels.vulkan.flash_splits"),
-        Some(TuneLevel::Env)
-    );
-    assert_eq!(t.alias_level("device.subgroup_pref"), Some(TuneLevel::Env));
-    assert_eq!(
-        t.alias_level("kernels.vulkan.gemv.sg_nr"),
-        Some(TuneLevel::Cli)
-    );
-    assert_eq!(t.alias_level("kernels.vulkan.pv_splits"), None);
-    // Knobs that are not aliases are not recorded, and an empty layer stays empty.
+fn a_layer_without_tuning_keys_has_no_tuning_map() {
     assert!(env_layer(&[("INFR_NO_MMV", "1")])
         .kernels
         .vulkan

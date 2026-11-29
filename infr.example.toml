@@ -55,10 +55,6 @@ ubatch_parallel = 256
 # not a fallback.
 # gpu_wait_timeout_ms = 120000
 
-# Subgroup-size preference — exactly 16 or 32; anything else is a HARD error.
-# Default: unset = vendor-derived.
-# subgroup_pref = 32
-
 # ── sampling ─────────────────────────────────────────────────────────────────
 #
 # CAUTION: temp / top_k / top_p / max_new are PROVENANCE-sensitive. `infr run`
@@ -162,13 +158,9 @@ force_wave64 = false # testing only: run the wave64 (AMD GCN) path on a wave32 d
 gemm_warp = true
 mmv = true
 mrow = true
-moe_small_m = 8 # alias of the moe.small_m tuning parameter; clamped to 0..=64
 
 # Attention.
 flash_warp = true
-flash_min_rows = 24
-# flash_splits = 2   # default: unset = the engine's split heuristic
-# pv_splits = 2      # default: unset
 
 # Misc.
 push_desc = true

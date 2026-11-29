@@ -42,8 +42,8 @@ Finding no file at all is a no-op, never an error.
 ### Format
 
 TOML. The section path is the struct path, so a key's full name is exactly what
-`--set` takes: `[kernels.vulkan] flash_splits = 2` is
-`--set kernels.vulkan.flash_splits=2`.
+`--set` takes: `[kernels.vulkan] gemm_warp = false` is
+`--set kernels.vulkan.gemm_warp=false`.
 
 The file speaks the **positive** field names. Where the environment has an
 `INFR_NO_*` disable-switch, the config has the thing being enabled, defaulting
@@ -62,7 +62,6 @@ type_v = "q8_0"
 cache = "8g"         # force the paged expert cache with an 8 GiB budget
 
 [kernels.vulkan]
-flash_splits = 2
 gemm_warp = false    # NOT `no_gemm_warp` — INFR_NO_GEMM_WARP's field, inverted
 
 [multi]
@@ -85,7 +84,7 @@ stderr and ignored**, with a did-you-mean:
 
 ```
 [infr] config: unknown key `bogus` (ignored)
-[infr] config: unknown key `kernels.vulkan.flash_split` (ignored) — did you mean `kernels.vulkan.flash_splits`?
+[infr] config: unknown key `kernels.vulkan.gemm_wrap` (ignored) — did you mean `kernels.vulkan.gemm_warp`?
 ```
 
 That is deliberate: a config file written for a newer infr must not hard-fail on
@@ -100,8 +99,8 @@ Error: config `device.ctx`: expected a size/count like 8192, 256k or 50% (got "b
 
 Note the asymmetry with the environment, which is frozen at today's behaviour:
 `ctx = "banana"` in a file fails to load, while `INFR_CTX=banana` is silently
-ignored and falls back. Seven environment keys do reject a bad value loudly, at
-startup, on every subcommand: `INFR_SG`, `INFR_SUBMIT_DISPATCHES`,
+ignored and falls back. These environment keys do reject a bad value loudly, at
+startup, on every subcommand: `INFR_SUBMIT_DISPATCHES`,
 `INFR_GPU_WAIT_TIMEOUT_MS`, `INFR_PIPELINE`, `INFR_TENSOR_PARALLEL`,
 `INFR_EXPERT_PARALLEL`, and `INFR_TUNE` (see
 [Vulkan kernel tuning](#vulkan-kernel-tuning)).
@@ -124,19 +123,18 @@ Most knobs have no dedicated flag. `--set <config.path>=<value>` reaches all of
 them, using the same path grammar as the TOML file:
 
 ```bash
-infr bench "$M" -p 512 -n 0 --set kernels.vulkan.flash_splits=2
+infr bench "$M" -p 512 -n 0 --set kernels.vulkan.tune.attn_flash.splits=2
 infr run "$M" "hi" --set kv.type_k=q8_0 --set kv.type_v=q8_0
 ```
 
 - The path is the **config path**, never the `INFR_*` name. They are not 1:1:
-  `INFR_NO_GEMM_WARP` is `kernels.vulkan.gemm_warp=false`, `INFR_NO_GEMV_REG`
-  and `INFR_GEMV_VARIANT` are both `kernels.vulkan.gemv.variant`, and
-  `INFR_MMV_MW` is tri-state.
+  `INFR_NO_GEMM_WARP` is `kernels.vulkan.gemm_warp=false`, and `INFR_MMV_MW` is
+  tri-state.
 - An **unknown** path is a hard error with a did-you-mean (unlike the file layer
   — you typed it for this run, so silently ignoring it would give you a wrong
   answer with no second chance to notice):
   ```
-  Error: unknown config path `kernels.vulkan.flash_split` — did you mean `kernels.vulkan.flash_splits`?
+  Error: unknown config path `kernels.vulkan.gemm_wrap` — did you mean `kernels.vulkan.gemm_warp`?
   ```
 - The **same path twice** is an error, not a silent last-wins:
   ```
@@ -179,10 +177,11 @@ table that the tests check against the tree. `Config::all_paths()` is the full
 path list. What follows is the shape plus the knobs people actually reach for.
 
 **`[device]`** — which GPU (`dev`), how much context (`ctx`), the prefill
-micro-batch (`ubatch`, `ubatch_parallel`), CPU `threads`, and three low-level
+micro-batch (`ubatch`, `ubatch_parallel`), CPU `threads`, and two low-level
 device knobs (`submit_dispatches`, the submit splitter's starting cap and kill
-switch, see [Vulkan kernel tuning](#vulkan-kernel-tuning); `subgroup_pref` to
-force subgroup 16 or 32, and `gpu_wait_timeout_ms`, below).
+switch, see [Vulkan kernel tuning](#vulkan-kernel-tuning), and
+`gpu_wait_timeout_ms`, below). The subgroup width is the `device.sg_pref` tuning
+parameter.
 
 **`device.gpu_wait_timeout_ms`** (`INFR_GPU_WAIT_TIMEOUT_MS`, default 120000) is
 the longest the Vulkan backend waits for one piece of submitted GPU work. A wait
@@ -265,15 +264,13 @@ and these exist to force one off when bisecting a correctness or perf problem.
 - **`[kernels.vulkan]`** (the biggest section): capability masks (`coopmat`,
   `f16`, `i8_dot`, `coopmat_8x8`, `i8_coopmat`), the `force_wave64` testing knob
   (runs the wave64 path that AMD GCN takes on a device that can pin 32),
-  GEMM/GEMV tiers (`gemm_warp`, `mmq`, `mmv`, `mrow`, `moe_small_m`, the
-  `[kernels.vulkan.gemv]` sub-table), attention (`flash_warp`, `flash_splits`,
-  `flash_min_rows`, `pv_splits`), DeltaNet (`dn_chunk_scan`, `dn_chunk`,
-  `dn_split`), and the plumbing switches (`push_desc`, `pipeline_cache_disk`,
-  `no_replay`, `no_vram_guard`, the BDA chunk caps). Note `f16 = false` also
-  disables coopmat regardless of `coopmat`, matching `INFR_NO_F16`'s effect
-  today. The hardware-shaped numbers (split counts, thresholds, rows per
-  workgroup, subgroup pins) are per-device tuning parameters, set under
-  `[kernels.vulkan.tune]`; see the next section.
+  GEMM/GEMV tiers (`gemm_warp`, `mmq`, `mmv`, `mrow`), attention (`flash_warp`),
+  DeltaNet (`dn_chunk_scan`, `dn_chunk`, `dn_split`), and the plumbing switches
+  (`push_desc`, `pipeline_cache_disk`, `no_replay`, `no_vram_guard`, the BDA
+  chunk caps). Note `f16 = false` also disables coopmat regardless of `coopmat`,
+  matching `INFR_NO_F16`'s effect today. The hardware-shaped numbers (split
+  counts, thresholds, rows per workgroup, subgroup pins) are per-device tuning
+  parameters, set under `[kernels.vulkan.tune]`; see the next section.
 - **`[kernels.metal]`** — the Apple backend's native/CMM/RT kernel families per
   dtype, plus `deltanet`, `moe` and `pipeline_cache` (persist the compiled
   `MTLComputePipelineState`s as an `MTLBinaryArchive` under `~/.cache/infr`, so
@@ -673,26 +670,6 @@ working directory.
 **What the device can use wins over what was asked.** A `device.sg_pref` of 16
 on a device that cannot pin a 16-wide subgroup runs at 32, as it always has;
 `infr tune show` reports 32 with the reason, and the banner hash is of 32.
-
-**The older knobs are aliases.** `device.subgroup_pref` (`INFR_SG`),
-`kernels.vulkan.flash_splits`, `pv_splits`, `flash_min_rows`, `flash_bm32`,
-`moe_small_m`, `canvas_chunk_n` and the whole `[kernels.vulkan.gemv]` group keep
-their names, grammars and meanings — including their old clamps and fallbacks —
-and write the matching parameter at the level that set them (`infr tune show`
-labels it, e.g. `env alias INFR_FLASH_SPLITS`). At the same level the new `tune`
-key wins over the alias; across levels the higher level wins whichever spelling
-it uses. An alias set to a value that has no effect — its unset spelling
-(`--set kernels.vulkan.flash_splits=none`), `no_rm = false`, a `gemv.variant`
-name with no build — resets the parameter at its level to what the defaults,
-rows and tuning file give, so it still beats a lower level's `tune` key. Two
-changes to old spellings, both where the old value was unsafe or meaningless:
-`INFR_FLASH_SPLITS` / `INFR_PV_SPLITS` above 8 are now refused (they wrote split
-partials past the end of an 8-split scratch buffer); 0, an unparseable value and
-one past 2³²−1 still mean "the policy", as before. And an `INFR_GEMV_VARIANT`
-naming no build, the empty value included, still takes the RM path, now shown as
-`none`. A `Config` built in code (no layers) cannot say whether an alias field
-equal to its default was set, so such a field counts as unset; through the file,
-environment or command line, setting a knob to its default value counts as set.
 
 **`[spec]`** — MTP / speculative decode: `mtp`, `k`, `decode_chain`, `draft` (a
 draft-model path), the GPU-side sampling steps (`gpu_argmax`, `gpu_sample`,

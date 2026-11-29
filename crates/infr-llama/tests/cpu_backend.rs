@@ -4968,7 +4968,7 @@ fn tensor_parallel_matches_single_device() {
 // computes only its band, and all-reduces the partial MoE outputs per layer. Ideally token-identical;
 // the cross-rank sum reassociates the per-expert weighted accumulate vs a single-device accumulate, so
 // a mismatch (if any) must stay at reduction-order tolerance — asserted as token-identity, which
-// greedy decode holds in practice. `kernels.vulkan.moe_small_m = 64` forces the id-indexed small-m
+// greedy decode holds in practice. `moe.small_m = 64` forces the id-indexed small-m
 // expert path for both the short prefill and decode so the run is deterministic and light. Run:
 //   INFR_TEMP=0 cargo test --release -p infr-llama --test cpu_backend \
 //     expert_parallel_matches_single_device -- --include-ignored --nocapture
@@ -4999,11 +4999,11 @@ fn expert_parallel_matches_single_device() {
     // Force the id-indexed small-m expert path for both prefill and decode (light + deterministic),
     // and drop the <think> span so the answer settles within `n` tokens.
     // A VALUE on this model's own `Config`: the EP backends are opened by `SeamModel` through
-    // `VulkanBackend::new_on_with`, so `kernels.vulkan.moe_small_m` reaches `tier::EnvRows::clamped`
+    // `VulkanBackend::new_on_with`, so the `moe.small_m` tuning entry reaches the EP backends
     // without an env write (closing the recorded R7 exception); `sampling.no_think` joined it
     // later, when `infr-chat`'s renderer stopped reading `INFR_NO_THINK` from the environment.
     let model = model_cfg(&path, |c| {
-        c.kernels.vulkan.moe_small_m = 64;
+        c.kernels.vulkan.tune.set_cli("moe.small_m", "64");
         c.sampling.no_think = true;
     });
     let prompt = model

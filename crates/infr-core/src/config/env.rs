@@ -155,23 +155,6 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
         })?;
         p.device.gpu_wait_timeout_ms = Some(Some(ms));
     }
-    // Exactly "16" or "32"; anything else is an error, not a silent fallback.
-    if let Some(v) = get("INFR_SG") {
-        let sg = match v.as_str() {
-            "16" => 16u32,
-            "32" => 32,
-            other => {
-                return Err(ConfigError::Env {
-                    key: "INFR_SG",
-                    message: format!(
-                        "must be 16 or 32 (got {other:?}) — the decode GEMV family only has \
-                         subgroup-16 and subgroup-32 builds"
-                    ),
-                })
-            }
-        };
-        p.device.subgroup_pref = Some(Some(sg));
-    }
 
     // ── sampling ─────────────────────────────────────────────────────────────
     p.sampling.temp = num(get, "INFR_TEMP");
@@ -240,22 +223,13 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     v.mrow16 = presence_inv(get, "INFR_NO_MROW16");
     v.f32_mrow = presence_inv(get, "INFR_NO_F32_MROW");
     v.f32_v4 = presence_inv(get, "INFR_NO_F32_V4");
-    // `tier::EnvRows` clamps (0..=64 / 1..) — that is policy and stays in the accessor (R5).
-    v.moe_small_m = num(get, "INFR_MOE_SMALL_M");
-    v.canvas_chunk_n = num(get, "INFR_CANVAS_CHUNK_N");
 
-    v.flash_splits = opt_num(get, "INFR_FLASH_SPLITS");
-    // Compared to the LITERAL "32"; any other value reads as unset at the site, so it maps to
-    // `Some(false)` — same resolved value, and the layer still records that it was mentioned.
-    v.flash_bm32 = get("INFR_FLASH_BM").map(|s| s == "32");
-    v.flash_min_rows = num(get, "INFR_FLASH_MIN_ROWS");
     v.flash_stage = presence(get, "INFR_FLASH_STAGE");
     v.flash_dequant = presence(get, "INFR_FLASH_DEQUANT");
     v.flash_warp = presence_inv(get, "INFR_NO_FLASH_WARP");
     v.nc_fa = presence_inv(get, "INFR_NO_NC_FA");
     v.qk_warp = presence_inv(get, "INFR_NO_QK_WARP");
     v.pv_warp = presence_inv(get, "INFR_NO_PV_WARP");
-    v.pv_splits = opt_num(get, "INFR_PV_SPLITS");
     v.no_attn_hd_spec = presence(get, "INFR_NO_ATTN_HD");
     v.attn_decode = presence_inv(get, "INFR_NO_ATTN_DECODE");
     v.mla_sg = presence_inv(get, "INFR_NO_MLA_SG");
@@ -321,24 +295,6 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
             entries,
             aliases: Vec::new(),
         });
-    }
-
-    // `GemvKnobs::resolve`, verbatim — this whole group is already a pure resolver today.
-    let g = &mut v.gemv;
-    g.no_rm = presence(get, "INFR_NO_GEMV_RM");
-    g.rm = num(get, "INFR_GEMV_RM");
-    g.rm_maxout = num(get, "INFR_GEMV_RM_MAXOUT");
-    g.rm_minout = num(get, "INFR_GEMV_RM_MINOUT");
-    g.no_sg = presence(get, "INFR_NO_GEMV_SG");
-    g.no_id_sg = presence(get, "INFR_NO_GEMV_ID_SG");
-    g.sg_minout = num(get, "INFR_GEMV_SG_MINOUT");
-    g.sg_maxout = num(get, "INFR_GEMV_SG_MAXOUT");
-    g.sg_nr = num(get, "INFR_GEMV_SG_NR");
-    // `INFR_NO_GEMV_REG` silently WINS over `INFR_GEMV_VARIANT` — R1-frozen.
-    if get("INFR_NO_GEMV_REG").is_some() {
-        g.variant = Some(None);
-    } else if let Some(s) = get("INFR_GEMV_VARIANT") {
-        g.variant = Some(Some(s));
     }
 
     // ── kernels.metal ────────────────────────────────────────────────────────

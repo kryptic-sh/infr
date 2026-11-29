@@ -12,7 +12,6 @@
 //! type_k = "q8_0"
 //!
 //! [kernels.vulkan]
-//! flash_splits = 2
 //! gemm_warp = false
 //! ```
 //!

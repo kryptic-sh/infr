@@ -158,14 +158,13 @@ fn is_kv_inline_decode(dt: infr_core::DType) -> bool {
 /// path re-reads a shared expert's weight once per occurrence, so it degrades faster). `8` sits
 /// right at the edge of the small path's win region with headroom to spare.
 ///
-/// The threshold is the `moe.small_m` tuning parameter (alias `INFR_MOE_SMALL_M`), whose range
+/// The threshold is the `moe.small_m` tuning parameter, whose range
 /// stops at 64: the small path's GEMV dispatches one workgroup PER (row, slot, out-column) with no
 /// row-tile batching, so at the seam's normal prefill chunk size (`INFR_UBATCH`, 1024 rows by
 /// default) an UNBOUNDED value turns every prefill chunk into a multi-second single dispatch — this
 /// isn't just slow, it trips the amdgpu ring watchdog and device-losts the whole process
 /// (reproduced: `INFR_MOE_SMALL_M=100000` on a 1024-row chunk hangs the GPU; see `runner.rs`'s
-/// UBATCH doc for the same failure class with an unchunked prefill). The alias still clamps an
-/// over-range value to 64, as the old read site did.
+/// UBATCH doc for the same failure class with an unchunked prefill). A value past 64 is refused.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 fn moe_small_m_threshold(be_: &VulkanBackend) -> usize {
     be_.tuning().moe_small_m
@@ -2965,7 +2964,7 @@ fn lower_op(
                 // the per-row split kernel well below a full 64-row tile. Measured crossover
                 // (0.6B, 7900 XTX): flash wins from rows>=24 at kv>=8192 (pp24@8k +13%,
                 // pp32@16k +55%) but LOSES to split at kv=4096 up through rows=32 — hence the
-                // two-tier floor. INFR_FLASH_MIN_ROWS overrides the deep-kv tier (A/B); it is read
+                // two-tier floor. `attn_flash.min_rows` sets the deep-kv tier (A/B); it is read
                 // once above (`flash_min_rows`) and shared with `flash_geom`.
                 // attn_flash*/attn_qk*/attn_pv* are ALL coopmat SPIR-V (see the module doc / audit
                 // for this fallback ladder) — `flash_ok`/`nonfa_ok` additionally require
@@ -9311,13 +9310,12 @@ mod tests {
     #[test]
     fn tier_knob_defaults_and_clamps() {
         let d = infr_core::config::Config::default();
-        // `moe.small_m` (alias `INFR_MOE_SMALL_M`): measured crossover 8, hard ceiling 64 (past
-        // it a prefill chunk becomes one multi-second dispatch and trips the amdgpu watchdog).
-        // `attn_canvas.chunks` (alias `INFR_CANVAS_CHUNK_N`): a divisor, so it floors at 1. The
-        // aliases' clamps are `tuning::tests::every_alias_writes_the_old_value`'s.
+        // `moe.small_m`: measured crossover 8, hard ceiling 64 (past it a prefill chunk becomes
+        // one multi-second dispatch and trips the amdgpu watchdog). `attn_canvas.chunks`: a
+        // divisor, so it floors at 1.
         let t = crate::tuning::tests::fixture_tuning("unknown");
-        assert_eq!((t.moe_small_m, d.kernels.vulkan.moe_small_m), (8, 8));
-        assert_eq!((t.canvas_chunks, d.kernels.vulkan.canvas_chunk_n), (3, 3));
+        assert_eq!(t.moe_small_m, 8);
+        assert_eq!(t.canvas_chunks, 3);
         let range = |key: &str| {
             crate::tuning::families::find(key)
                 .expect("a parameter")

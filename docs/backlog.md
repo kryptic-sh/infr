@@ -8891,7 +8891,7 @@ tracks the reference's greedy text better on these prompts.
 **Tests that score it:** `gpu_seam_int8_prefill_tracks_cpu` (Qwen3-0.6B, f16 KV,
 default path) holds the shipped prefill's logit cosine against the CPU reference
 to 0.995 (measured 0.9984) and fails if the int8 GEMM did not run;
-`gpu_seam_kv_formats_track_cpu` pins `kernels.vulkan.i8cm_kq = false` so its
+`gpu_seam_kv_formats_track_cpu` pins `gemm_i8cm_kq.enabled = false` so its
 floors score the cache format alone (with the int8 GEMM its turbo2 case measured
 0.9213 against a 0.93 floor). `seam_op_parity`'s
 `kquant_linear_*_within_int8_bound` hold each K-quant Linear to a worst-case
@@ -11448,32 +11448,6 @@ Status (2026-11-29): the AMD session has run all three devices and sent the
 worst values per configuration (`main` at `d12f8835`, reference cache on); it
 keeps the raw logs and the extraction script, so ask it to resend them. Left:
 the Intel measurement, `gpu_planted_llama32`, then the rows.
-
-### B-ALIAS-STRUCT-LEVEL — an alias set on a config struct by hand resolves at the lowest level (2026-11-29)
-
-**Kind:** finding, not fixed (needs a design call).
-
-A tuning alias written straight into a `VulkanCfg` (not through the file, the
-environment or `--set`) has no recorded level, so the resolver
-(`crates/infr-vulkan/src/tuning/resolve.rs`, `recorded.unwrap_or_default()`)
-takes it at `TuneLevel::Config`, the lowest. `INFR_TUNE` or a `--set` of the
-parameter then wins over it. So a test or configuration that switches a kernel
-off this way can be turned back on by the environment. The sites, all
-`kernels.vulkan.i8cm_kq = false` (the alias of `gemm_i8cm_kq.enabled`):
-`crates/infr-llama/tests/int8_prefill_accuracy.rs` (its int8-off model),
-`crates/infr-llama/tests/cpu_backend.rs` (the prefill pinned to f16
-activations), and the tolerance gate's `vulkan_float` in
-`crates/infr-llama/src/tolerance/gate.rs`: the int8 coopmat GEMM's gate
-(`VulkanBackend::i8cm_kq_ready`) reads the tuning and the layout probe's result,
-not `i8_dot`, so `INFR_TUNE=gemm_i8cm_kq.enabled=true` turns it back on inside
-the gate's float configurations. `vulkan_float` sets nothing for the dp4a
-K-quant GEMM (`gemm.dp4a_kq`, which has no alias): its `i8_dot = false` keeps
-the whole non-coopmat int8 tier off, that GEMM with it. `forced.rs` has a
-`tune_off` helper that writes a parameter at the command line's level, and its
-`gpu-no-dp4a-kq` uses it. Not a case: `kernels.vulkan.mmv_mw`, which is no alias
-(the adapter reads it from the config directly). Raised by the review of the
-`gemm.dp4a_kq` change; the options are `tune_off` at each such site, or a level
-the struct literal can carry so no site can get it wrong.
 
 ### B-TURBO3V-LLAMA — llama32-1b's turbo3v run matches its plain int8 run (2026-11-29)
 

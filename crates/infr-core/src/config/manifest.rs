@@ -171,7 +171,6 @@ knobs! {
     "INFR_F8_PREPACK"   => "kernels.vulkan.f8_prepack",   Presence,    Ignored, "1", migrated;
     "INFR_I8_COOPMAT"   => "kernels.vulkan.i8_coopmat",   Presence,    Ignored, "1", migrated;
     "INFR_I8_ROW_SCALE" => "kernels.vulkan.i8_row_scale", Presence,    Ignored, "1", migrated;
-    "INFR_NO_I8CM_KQ"   => "kernels.vulkan.i8cm_kq",      PresenceInv, Ignored, "1", migrated;
     "INFR_NO_F16"       => "kernels.vulkan.f16",          PresenceInv, Ignored, "1", migrated;
     "INFR_NO_I8DOT"     => "kernels.vulkan.i8_dot",       PresenceInv, Ignored, "1", migrated;
     "INFR_FORCE_WAVE64" => "kernels.vulkan.force_wave64", Presence,    Ignored, "1", migrated;
@@ -184,11 +183,9 @@ knobs! {
     "INFR_NO_BM16"          => "kernels.vulkan.bm16",           PresenceInv, Ignored, "1",  migrated;
     "INFR_NO_MMQ"           => "kernels.vulkan.mmq",            PresenceInv, Ignored, "1",  migrated;
     "INFR_NO_MMQ_FALLBACK"  => "kernels.vulkan.mmq_fallback",   PresenceInv, Ignored, "1",  migrated;
-    "INFR_KQ_FMA_GEMV"      => "kernels.vulkan.kq_fma_gemv",    TriState,    Ignored, "1",  migrated;
     "INFR_NO_MMV"           => "kernels.vulkan.mmv",            PresenceInv, Ignored, "1",  migrated;
     "INFR_MMV_DECODE"       => "kernels.vulkan.mmv_decode",     Presence,    Ignored, "1",  migrated;
     "INFR_NO_MMV_M4"        => "kernels.vulkan.mmv_m4",         PresenceInv, Ignored, "1",  migrated;
-    "INFR_MMV_Q4K_META"     => "kernels.vulkan.mmv_q4k_meta",   TriState,    Ignored, "1",  migrated;
     "INFR_NO_MMV_O4"        => "kernels.vulkan.mmv_o4",         PresenceInv, Ignored, "1",  migrated;
     "INFR_MMV_MW"           => "kernels.vulkan.mmv_mw",         TriState,    Ignored, "0",  migrated;
     "INFR_MMV_MW_WARPS"     => "kernels.vulkan.mmv_mw_warps",   Int,         Ignored, "4",  migrated;
@@ -223,7 +220,6 @@ knobs! {
     "INFR_NO_DN_SPLIT"        => "kernels.vulkan.dn_split",           PresenceInv, Ignored, "1", migrated;
     "INFR_DELTA_STRIDED"      => "kernels.vulkan.delta_strided",      Presence,    Ignored, "1", migrated;
     "INFR_NO_PUSH_DESC"       => "kernels.vulkan.push_desc",          PresenceInv, Ignored, "1", migrated;
-    "INFR_GFX_QUEUE"          => "kernels.vulkan.gfx_queue",          Presence,    Ignored, "1", migrated;
     "INFR_NO_PIPELINE_CACHE"  => "kernels.vulkan.pipeline_cache_disk", PresenceInv, Ignored, "1", migrated;
     "INFR_NO_VRAM_GUARD"      => "kernels.vulkan.no_vram_guard",      Presence,    Ignored, "1", migrated;
     "INFR_VRAM_LIMIT"         => "kernels.vulkan.vram_limit",         Size,        Error,   "4g", migrated;
@@ -404,6 +400,12 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
 ///   (`INFR_TUNE=gemm.dp4a_kq=false`) replaced it and `kernels.vulkan.dp4a_kq`. The only reference
 ///   left is `config::tests::removed_dp4a_kq_spellings_are_not_read`, which holds both unread. Do
 ///   not add either to `Config`.
+/// - `INFR_NO_I8CM_KQ`, `INFR_KQ_FMA_GEMV`, `INFR_MMV_Q4K_META`, `INFR_GFX_QUEUE` — DEAD, never
+///   released: aliases of the Vulkan tuning parameters `gemm_i8cm_kq.enabled`, `gemv.kq_fma`,
+///   `mmv_mrow.q4k_packed_meta` and `queue.family`, removed with their `kernels.vulkan.*` keys
+///   (`i8cm_kq`, `kq_fma_gemv`, `mmv_q4k_meta`, `gfx_queue`). The only reference left is
+///   `config::tests::removed_unreleased_tuning_aliases_are_not_read`, which holds them unread. Do
+///   not add them to `Config`.
 pub const NOT_KNOBS: &[&str] = &[
     "INFR_TP",
     "INFR_EP",
@@ -411,4 +413,8 @@ pub const NOT_KNOBS: &[&str] = &[
     "INFR_METAL",
     "INFR_CPU_MATH_TIER",
     "INFR_NO_DP4A_KQ",
+    "INFR_NO_I8CM_KQ",
+    "INFR_KQ_FMA_GEMV",
+    "INFR_MMV_Q4K_META",
+    "INFR_GFX_QUEUE",
 ];

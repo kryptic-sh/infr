@@ -23,8 +23,7 @@ bit-identical.
 a discrete GPU below `mmv_mrow.o4_max_in_f` (2048 by default), an integrated GPU
 at every width through `o4_all_widths` — the tuning parameter
 `mmv_mrow.q4k_packed_meta` selects the packed build instead of the scalar one.
-`INFR_TUNE=mmv_mrow.q4k_packed_meta=true|false` sets it, and
-`kernels.vulkan.mmv_q4k_meta` (`INFR_MMV_Q4K_META=0|1`) is its alias.
+`INFR_TUNE=mmv_mrow.q4k_packed_meta=true|false` sets it.
 
 It is **on by default on the AMD RDNA2 integrated GPUs it was measured on, and
 off everywhere else.** The generic default is off, and two tuning-table rows
@@ -77,9 +76,9 @@ critical path by default and the knob changes nothing there. Forcing the tier
 the change acts on is what actually compares the two kernels:
 
 ```sh
-E="INFR_KQ_FMA_GEMV=0 INFR_KQ_FMA_TIER=0"
-env $E INFR_MMV_Q4K_META=1 infr --config /dev/null bench "$M" -p 0 -n 128 -r 3 --dev Vulkan0
-env $E infr --config /dev/null bench "$M" -p 0 -n 128 -r 3 --dev Vulkan0
+T=gemv.kq_fma=false
+env INFR_TUNE=$T,mmv_mrow.q4k_packed_meta=true infr --config /dev/null bench "$M" -p 0 -n 128 -r 3 --dev Vulkan0
+env INFR_TUNE=$T infr --config /dev/null bench "$M" -p 0 -n 128 -r 3 --dev Vulkan0
 # and the same pair with -d 4096
 ```
 

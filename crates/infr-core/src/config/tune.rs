@@ -77,6 +77,18 @@ impl TuneMap {
         self.entries.is_empty() && self.aliases.is_empty()
     }
 
+    /// Set the tuning parameter `key` to `value` at the command line's level, the highest, as
+    /// `--set kernels.vulkan.tune.<key>=<value>` does: for code that pins a parameter on a config
+    /// it built itself, so that neither a table row nor a lower layer overrides it. Like every
+    /// tuning entry, the key and value are checked by the Vulkan backend's resolver, not here.
+    pub fn set_cli(&mut self, key: &str, value: &str) {
+        self.entries.push(TuneEntry {
+            key: key.to_string(),
+            value: value.to_string(),
+            level: TuneLevel::Cli,
+        });
+    }
+
     /// The highest layer that set the alias at `path`, if any layer recorded setting it.
     pub fn alias_level(&self, path: &str) -> Option<TuneLevel> {
         self.aliases
@@ -101,10 +113,6 @@ pub const TUNE_ALIASES: &[&str] = &[
     "kernels.vulkan.gemv.sg_maxout",
     "kernels.vulkan.gemv.sg_nr",
     "kernels.vulkan.gemv.variant",
-    "kernels.vulkan.i8cm_kq",
-    "kernels.vulkan.kq_fma_gemv",
-    "kernels.vulkan.mmv_q4k_meta",
-    "kernels.vulkan.gfx_queue",
     "kernels.vulkan.mmv_mw_warps",
     "kernels.vulkan.moe_small_m",
     "kernels.vulkan.canvas_chunk_n",

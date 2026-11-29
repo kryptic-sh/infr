@@ -36,10 +36,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   every `qk_norm_rope` form and `mla`. Pass
   `VulkanBackend::rope_freq_table(theta, rope_dim)` (`qk_rope_dim` for `mla`),
   the per-pair frequencies the kernels now read instead of deriving them.
-- **`infr_core::config::VulkanCfg` gains `mmv_q4k_meta: Option<bool>`** (unset
-  by default, `INFR_MMV_Q4K_META=0|1`), the alias of the
-  `mmv_mrow.q4k_packed_meta` tuning parameter, so a struct literal of it must
-  set it or use `..Default::default()`.
 - **`infr_core::graph::Op` gains `AttnTemp`**, the position-dependent attention
   temperature, so an exhaustive match on `Op` must handle it.
 - **`infr_cpu::op_tap::TappedOp` gains `Mla`, `MulVec` and `AttnTemp`**, so an
@@ -178,9 +174,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   integrated GPU at every width. On the Ryzen integrated GPU under the AMD
   Windows driver it makes Qwen3 Q4_K_M decode 5.7% to 20.7% faster; on an RX
   7900 XTX and an RX 580 it changes decode by at most 0.4%.
-  `INFR_TUNE=mmv_mrow.q4k_packed_meta=true|false` sets it either way, and
-  `kernels.vulkan.mmv_q4k_meta` (`INFR_MMV_Q4K_META=0|1`) is an alias. Figures
-  in `docs/perf/vulkan-q4k-packed-meta.md`.
+  `INFR_TUNE=mmv_mrow.q4k_packed_meta=true|false` sets it either way. Figures in
+  `docs/perf/vulkan-q4k-packed-meta.md`.
 - **Tuning parameter `gemm.mmq_lo`: two int8 codes per activation in the Vulkan
   non-coopmat tier's prefill GEMMs.** On a device without cooperative matrices
   but with a packed int8 dot, every quantized `Linear` of a prefill chunk runs
@@ -436,14 +431,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the environment (`INFR_TUNE=queue.family=graphics`) or on the command line
   (`--set kernels.vulkan.tune.queue.family=graphics`, on `infr run`, `bench`,
   `serve` and `tune show`); any other word is an error that lists the three.
-  `kernels.vulkan.gfx_queue = true` (`INFR_GFX_QUEUE`) is an alias of
-  `graphics`. `infr tune show` prints the value, where it came from and the
-  family picked, and the startup log says the same. A COMPUTE-only family that
-  writes no timestamps is passed over for the universal one, with a warning,
-  since the submit splitter, the work bound, the dropped-work check and
-  `INFR_PROF_OPS` read timestamps from the submit queue; it is taken only where
-  no other family can compute. The generation golden and the tolerance tests run
-  on both devices pass unchanged on the compute-only family.
+  `infr tune show` prints the value, where it came from and the family picked,
+  and the startup log says the same. A COMPUTE-only family that writes no
+  timestamps is passed over for the universal one, with a warning, since the
+  submit splitter, the work bound, the dropped-work check and `INFR_PROF_OPS`
+  read timestamps from the submit queue; it is taken only where no other family
+  can compute. The generation golden and the tolerance tests run on both devices
+  pass unchanged on the compute-only family.
 
 - **Tuning parameter `gemv.kq_fma`: fp32 decode GEMVs for GPUs without an
   accelerated int8 dot.** Three decode (one-row) kernels, on by default where
@@ -457,8 +451,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Qwen2.5-Coder-3B from 55.4 to 62.9 t/s and of Gemma 4 E4B at depth 4096 from
   30.9 to 36.8 t/s (the contributor's figures, PR 107). Devices with an
   accelerated dot keep the kernels they were tuned with, so their output is
-  unchanged; `INFR_TUNE=gemv.kq_fma=true|false` sets it either way,
-  `kernels.vulkan.kq_fma_gemv` (`INFR_KQ_FMA_GEMV=0|1`) is an alias, and
+  unchanged; `INFR_TUNE=gemv.kq_fma=true|false` sets it either way, and
   `infr tune show` says which a device runs. A verify batch takes the multi-row
   twin wherever the decode row takes the fp32 kernel, at any output width, so a
   verify row is bit-identical to its decode row; the Q4_K and Q6_K kernels' dot
@@ -613,9 +606,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   prefill and decode is identical on the RX 7900 XTX and the Raphael iGPU), and
   the older knobs — `INFR_SG`, `INFR_FLASH_SPLITS`, `INFR_PV_SPLITS`,
   `INFR_FLASH_MIN_ROWS`, `INFR_FLASH_BM`, `INFR_MMV_MW_WARPS`,
-  `INFR_MOE_SMALL_M`, `INFR_CANVAS_CHUNK_N`, `INFR_NO_I8CM_KQ` and the
-  `INFR_GEMV_*` group with their config paths — keep working as aliases with
-  their old meanings.
+  `INFR_MOE_SMALL_M`, `INFR_CANVAS_CHUNK_N` and the `INFR_GEMV_*` group with
+  their config paths — keep working as aliases with their old meanings.
 
 - **`infr_core::math`**: binary32 `exp`, `ln`, `ln_1p`, `tanh`, `sin`, `cos` and
   `sin_cos`, correctly rounded on every input (each checked on all 2^32 against
@@ -1540,24 +1532,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   raw, where the f16 coopmat GEMM rounded activations to f16 and dequantized
   every weight. The device must also pass the int8 accumulator-layout check at
   init, which now runs by default there. RADV and every other device keep their
-  GEMMs. Turn it off with `INFR_NO_I8CM_KQ=1`
-  (`kernels.vulkan.i8cm_kq = false`). pp512 on the RX 7900 XTX, two interleaved
-  runs of three reps each against the previous build: Qwen3-1.7B Q4_K_M 7580.6
-  and 7504.5 t/s to 11901.5 and 11869.9; LFM3-1.7B Q4_K_M 7165.3 and 7045.8 to
-  12098.1 and 12075.9; SmolLM3-3B Q4_K_M 4000.9 and 3994.2 to 6258.9 and 6253.3
-  (llama.cpp on the same files: 9612.77, 10172.32, 5437.08). Per call on LFM3
-  the fused gate/up went from 1.1 ms to 576.2 us and `ffn_down` from 794.7 /
-  820.5 us (Q4_K / Q6_K) to 397.6 / 457.4 us. Decode and the integrated GPU are
-  unchanged (Qwen3-1.7B there: 126.2 t/s pp512 before and after). **What it
-  costs in accuracy**, over 1530 positions of wikitext-2 against the f32 CPU
-  reference: next-token top-1 agreement falls from 0.9987 to 0.9765 (Qwen3-1.7B)
-  and from 0.9987 to 0.9863 (SmolLM3-3B), mean KL divergence rises from 0.000003
-  to 0.001722 and from 0.000002 to 0.000730, and perplexity from 16.3126 to
-  16.3407 (+0.17%) and from 8.2475 to 8.2575 (+0.12%). llama.cpp's Vulkan
-  backend on the same tokens: top-1 0.9824 and 0.9863, KL divergence 0.001792
-  and 0.000328 as scored from its `--kl-divergence-base` dump, whose 16-nat
-  floor biases that score low; infr's logits scored through the same encoding
-  give 0.001479 and 0.000335. Details in `docs/backlog.md` B192.
+  GEMMs. Turn it off with `INFR_TUNE=gemm_i8cm_kq.enabled=false`. pp512 on the
+  RX 7900 XTX, two interleaved runs of three reps each against the previous
+  build: Qwen3-1.7B Q4_K_M 7580.6 and 7504.5 t/s to 11901.5 and 11869.9;
+  LFM3-1.7B Q4_K_M 7165.3 and 7045.8 to 12098.1 and 12075.9; SmolLM3-3B Q4_K_M
+  4000.9 and 3994.2 to 6258.9 and 6253.3 (llama.cpp on the same files: 9612.77,
+  10172.32, 5437.08). Per call on LFM3 the fused gate/up went from 1.1 ms to
+  576.2 us and `ffn_down` from 794.7 / 820.5 us (Q4_K / Q6_K) to 397.6 / 457.4
+  us. Decode and the integrated GPU are unchanged (Qwen3-1.7B there: 126.2 t/s
+  pp512 before and after). **What it costs in accuracy**, over 1530 positions of
+  wikitext-2 against the f32 CPU reference: next-token top-1 agreement falls
+  from 0.9987 to 0.9765 (Qwen3-1.7B) and from 0.9987 to 0.9863 (SmolLM3-3B),
+  mean KL divergence rises from 0.000003 to 0.001722 and from 0.000002 to
+  0.000730, and perplexity from 16.3126 to 16.3407 (+0.17%) and from 8.2475 to
+  8.2575 (+0.12%). llama.cpp's Vulkan backend on the same tokens: top-1 0.9824
+  and 0.9863, KL divergence 0.001792 and 0.000328 as scored from its
+  `--kl-divergence-base` dump, whose 16-nat floor biases that score low; infr's
+  logits scored through the same encoding give 0.001479 and 0.000335. Details in
+  `docs/backlog.md` B192.
 - **`quant_q8` quantizes eight blocks per workgroup** instead of one, with the
   same per-block arithmetic, so its results are unchanged. On a Qwen3-1.7B pp512
   forward on the RX 7900 XTX the quant passes took 3.35 ms over six per layer

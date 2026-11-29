@@ -303,10 +303,9 @@ cfg_struct! {
     /// name would be a lie.
     ///
     /// The fields listed in [`tune::TUNE_ALIASES`] (`flash_splits`, `pv_splits`,
-    /// `flash_min_rows`, `flash_bm32`, `mmv_mw_warps`, `moe_small_m`, `canvas_chunk_n`,
-    /// `i8cm_kq`, `kq_fma_gemv`, `mmv_q4k_meta`, `gfx_queue`, the `gemv` group) are aliases of
-    /// Vulkan tuning parameters: they keep their spelling and meaning, and the backend's tuning
-    /// resolver turns them into the parameter.
+    /// `flash_min_rows`, `flash_bm32`, `mmv_mw_warps`, `moe_small_m`, `canvas_chunk_n`, the
+    /// `gemv` group) are aliases of Vulkan tuning parameters: they keep their spelling and
+    /// meaning, and the backend's tuning resolver turns them into the parameter.
     VulkanCfg / PartialVulkanCfg {
         subs {
             /// The GEMV family.
@@ -335,9 +334,6 @@ cfg_struct! {
         i8_coopmat: bool = false,
         /// `INFR_I8_ROW_SCALE`.
         i8_row_scale: bool = false,
-        /// `INFR_NO_I8CM_KQ` (inverted): the int8 cooperative-matrix K-quant prefill GEMM
-        /// (`native_gemm_i8cm_kq.comp`) on the devices it was measured faster on.
-        i8cm_kq: bool = true,
         /// `INFR_NO_F16` (inverted).
         f16: bool = true,
         /// `INFR_NO_I8DOT` (inverted).
@@ -363,10 +359,6 @@ cfg_struct! {
         mmq: bool = true,
         /// `INFR_NO_MMQ_FALLBACK` (inverted).
         mmq_fallback: bool = true,
-        /// `INFR_KQ_FMA_GEMV`, TRI-state: an alias of the Vulkan tuning parameter `gemv.kq_fma`
-        /// (the fp32 decode GEMVs for devices without an accelerated int8 dot). `Some` sets the
-        /// parameter, `None` leaves the device rule in charge.
-        kq_fma_gemv: Option<bool> = None,
         /// `INFR_NO_MMV` (inverted). NOT a presence knob — both sites are `is_err()`. Getting
         /// this backwards disables the mmv tier for everyone.
         mmv: bool = true,
@@ -374,11 +366,6 @@ cfg_struct! {
         mmv_decode: bool = false,
         /// `INFR_NO_MMV_M4` (inverted).
         mmv_m4: bool = true,
-        /// `INFR_MMV_Q4K_META`, TRI-state: an alias of the Vulkan tuning parameter
-        /// `mmv_mrow.q4k_packed_meta` (one packed 16-byte Q4_K header load per sub-block in the
-        /// four-output int8 decode/verify kernel). `Some` sets the parameter, `None` leaves the
-        /// device rule in charge.
-        mmv_q4k_meta: Option<bool> = None,
         /// `INFR_NO_MMV_O4` (inverted).
         mmv_o4: bool = true,
         /// `INFR_MMV_MW`, TRI-state: `None` = vendor default, `Some(false)` = `"0"` (force off),
@@ -453,10 +440,6 @@ cfg_struct! {
         delta_strided: bool = false,
         /// `INFR_NO_PUSH_DESC` (inverted).
         push_desc: bool = true,
-        /// `INFR_GFX_QUEUE` — submit on the universal (graphics) family even where the device
-        /// rule would pick a COMPUTE-only one. An alias of the Vulkan tuning parameter
-        /// `queue.family`, which it sets to `graphics`.
-        gfx_queue: bool = false,
         /// `INFR_NO_PIPELINE_CACHE` (inverted).
         pipeline_cache_disk: bool = true,
         /// `INFR_NO_VRAM_GUARD` — sanctioned negative field.

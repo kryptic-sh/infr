@@ -329,7 +329,7 @@ not run here:
 Since then `main` took the fork's compute-ring change (PR 106), now the tuning
 parameter `queue.family`: `auto`, which takes a compute-only family, on every
 discrete device by default, this card included, and on an integrated GPU under
-the AMD Windows driver (`kernels.vulkan.gfx_queue` turns it off). amdgpu
+the AMD Windows driver (`INFR_TUNE=queue.family=graphics` turns it off). amdgpu
 documents a longer job timeout for compute rings than for the graphics ring [R:
 the kernel's `lockup_timeout` parameter], so the 2 s above may no longer be the
 limit that applies to that card by default. **The work bound's 2 s assumption is

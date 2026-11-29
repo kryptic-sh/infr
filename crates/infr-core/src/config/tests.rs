@@ -1255,7 +1255,6 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_FLASH_SPLITS",
         "INFR_FLASH_STAGE",
         "INFR_FULLBARRIER",
-        "INFR_KQ_FMA_GEMV",
         "INFR_GEMM_DIRECT_A",
         "INFR_GEMM_WIDE_TILE",
         "INFR_GEMV_RM",
@@ -1265,7 +1264,6 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_GEMV_SG_MINOUT",
         "INFR_GEMV_SG_NR",
         "INFR_GEMV_VARIANT",
-        "INFR_GFX_QUEUE",
         "INFR_I8_COOPMAT",
         "INFR_I8_ROW_SCALE",
         "INFR_KV_COOPMAT_BDA",
@@ -1274,7 +1272,6 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_MMV_FUSE_QUANT",
         "INFR_MMV_MW",
         "INFR_MMV_MW_WARPS",
-        "INFR_MMV_Q4K_META",
         "INFR_MROWS_ATTN",
         "INFR_NOBARRIER",
         "INFR_NO_ATTN_DECODE",
@@ -1291,7 +1288,6 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_NO_GEMV_RM",
         "INFR_NO_GEMV_SG",
         "INFR_NO_GPU_POS",
-        "INFR_NO_I8CM_KQ",
         "INFR_NO_MMQ",
         "INFR_NO_MMQ_FALLBACK",
         "INFR_NO_MMV",
@@ -1480,36 +1476,75 @@ fn removed_math_tier_env_is_not_read() {
     }
 }
 
-/// The removed `kernels.vulkan.dp4a_kq` and its `INFR_NO_DP4A_KQ` (never released; the tuning
-/// parameter `gemm.dp4a_kq` replaced them) are not read in any layer: the environment specifies
-/// nothing, `--set` refuses the path, and a config file ignores the key with the unknown-key
-/// warning. Turns red if an alias for either reappears.
-#[test]
-fn removed_dp4a_kq_spellings_are_not_read() {
-    for v in ["", "0", "1"] {
+/// Hold removed spellings unread in every layer: each of `envs`, set to `""`, `"0"` or `"1"`,
+/// specifies nothing; `--set <path>=<value>` refuses each of `sets` as an unknown path; and a
+/// config file setting it ignores the key with the unknown-key warning (naming the key, or the
+/// section above it once no key is left there).
+fn assert_not_read(envs: &[&str], sets: &[(&str, &str)]) {
+    for env in envs {
+        for v in ["", "0", "1"] {
+            assert!(env_layer(&[(env, v)]).is_empty(), "{env}={v} was read");
+        }
+    }
+    for (path, value) in sets {
+        let err = cli::parse_reporting(&ConfigOverrides {
+            sets: vec![format!("{path}={value}")],
+            ..Default::default()
+        })
+        .unwrap_err();
         assert!(
-            env_layer(&[("INFR_NO_DP4A_KQ", v)]).is_empty(),
-            "INFR_NO_DP4A_KQ={v} was read"
+            matches!(&err, ConfigError::UnknownPath { path: p, .. } if p == path),
+            "--set {path}: {err:?}"
+        );
+        let (table, key) = path.rsplit_once('.').expect("a dotted path");
+        let (layer, warnings) = file::parse_str(
+            &format!(
+                "[{table}]
+{key} = {value}
+"
+            ),
+            Path::new("infr.toml"),
+        )
+        .expect("an unknown key is a warning, not an error");
+        assert!(layer.is_empty(), "{path} was read from a file");
+        let named = match &warnings[..] {
+            [w] => w.split('`').nth(1).filter(|_| w.contains("unknown key `")),
+            _ => None,
+        };
+        assert!(
+            named.is_some_and(|n| *path == n || path.starts_with(&format!("{n}."))),
+            "{path}: {warnings:?}"
         );
     }
-    let err = cli::parse_reporting(&ConfigOverrides {
-        sets: vec!["kernels.vulkan.dp4a_kq=false".to_string()],
-        ..Default::default()
-    })
-    .unwrap_err();
-    assert!(
-        matches!(&err, ConfigError::UnknownPath { path, .. } if path == "kernels.vulkan.dp4a_kq"),
-        "{err:?}"
-    );
-    let (layer, warnings) = file::parse_str(
-        "[kernels.vulkan]\ndp4a_kq = false\n",
-        Path::new("infr.toml"),
-    )
-    .expect("an unknown key is a warning, not an error");
-    assert!(layer.is_empty(), "kernels.vulkan.dp4a_kq was read");
-    assert!(
-        matches!(&warnings[..], [w] if w.contains("unknown key `kernels.vulkan.dp4a_kq`")),
-        "{warnings:?}"
+}
+
+/// The removed `kernels.vulkan.dp4a_kq` and its `INFR_NO_DP4A_KQ` (never released; the tuning
+/// parameter `gemm.dp4a_kq` replaced them) are not read in any layer. Turns red if an alias for
+/// either reappears.
+#[test]
+fn removed_dp4a_kq_spellings_are_not_read() {
+    assert_not_read(&["INFR_NO_DP4A_KQ"], &[("kernels.vulkan.dp4a_kq", "false")]);
+}
+
+/// The removed aliases of tuning parameters that no release had — `kernels.vulkan.i8cm_kq`
+/// (`INFR_NO_I8CM_KQ`), `kq_fma_gemv` (`INFR_KQ_FMA_GEMV`), `mmv_q4k_meta` (`INFR_MMV_Q4K_META`)
+/// and `gfx_queue` (`INFR_GFX_QUEUE`) — are not read in any layer. Turns red if an alias for one
+/// reappears.
+#[test]
+fn removed_unreleased_tuning_aliases_are_not_read() {
+    assert_not_read(
+        &[
+            "INFR_NO_I8CM_KQ",
+            "INFR_KQ_FMA_GEMV",
+            "INFR_MMV_Q4K_META",
+            "INFR_GFX_QUEUE",
+        ],
+        &[
+            ("kernels.vulkan.i8cm_kq", "false"),
+            ("kernels.vulkan.kq_fma_gemv", "true"),
+            ("kernels.vulkan.mmv_q4k_meta", "true"),
+            ("kernels.vulkan.gfx_queue", "true"),
+        ],
     );
 }
 

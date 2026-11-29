@@ -605,7 +605,7 @@ struct VulkanKvReference {
 
 /// The Vulkan seam's last-row logits for each prefix, on a `(K, V)` cache.
 ///
-/// The prefill GEMMs are pinned to f16 activations (`kernels.vulkan.i8cm_kq = false`): these
+/// The prefill GEMMs are pinned to f16 activations (`gemm_i8cm_kq.enabled = false`): these
 /// checks score the cache format, and the int8 coopmat GEMM's activation rounding would be a
 /// second error source under the same floors. `gpu_seam_int8_prefill_tracks_cpu` scores the
 /// shipped default instead.
@@ -617,7 +617,10 @@ fn kv_vulkan_rows(
 ) -> Vec<Vec<f32>> {
     let model = model_cfg(path, |c| {
         kv_types(c, k, v);
-        c.kernels.vulkan.i8cm_kq = false;
+        c.kernels
+            .vulkan
+            .tune
+            .set_cli("gemm_i8cm_kq.enabled", "false");
     });
     r.prefixes
         .iter()

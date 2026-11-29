@@ -707,23 +707,8 @@ fn every_alias_writes_the_old_value() {
             &[("gemv.variant", "none")],
         ),
         (
-            &[("INFR_NO_I8CM_KQ", "")],
-            &[("gemm_i8cm_kq.enabled", "false")],
-        ),
-        (
             &[("INFR_MMV_MW_WARPS", "4")],
             &[("mmv_mw.warps@q4_k", "4"), ("mmv_mw.warps@q6_k", "4")],
-        ),
-        (&[("INFR_GFX_QUEUE", "1")], &[("queue.family", "graphics")]),
-        (&[("INFR_KQ_FMA_GEMV", "1")], &[("gemv.kq_fma", "true")]),
-        (&[("INFR_KQ_FMA_GEMV", "0")], &[("gemv.kq_fma", "false")]),
-        (
-            &[("INFR_MMV_Q4K_META", "1")],
-            &[("mmv_mrow.q4k_packed_meta", "true")],
-        ),
-        (
-            &[("INFR_MMV_Q4K_META", "0")],
-            &[("mmv_mrow.q4k_packed_meta", "false")],
         ),
         (&[("INFR_MOE_SMALL_M", "16")], &[("moe.small_m", "16")]),
         (&[("INFR_MOE_SMALL_M", "100000")], &[("moe.small_m", "64")]),
@@ -778,22 +763,8 @@ fn every_alias_writes_the_old_value() {
             assert!(covered.contains(&env), "alias env `{env}` has no case");
         }
     }
-    // Unsettable spellings stay no-ops, as they were: `i8cm_kq = true` does not force the
-    // tier on where the driver row is off, `INFR_MMV_MW_WARPS` past u32 keeps the defaults.
-    let r = resolve_with(
-        &fixture("rx7900xtx-radv"),
-        &Config::load_from_layers(&[cli_layer(&["kernels.vulkan.i8cm_kq=true"])]),
-        table::builtin(),
-        None,
-    )
-    .unwrap();
-    // (An explicitly set no-op spelling is recorded as an "unset" at its level.)
-    let (v, src) = value_of(&r, "gemm_i8cm_kq.enabled");
-    assert_eq!(v, "false");
-    assert!(
-        src.starts_with("default; cli alias") && src.ends_with("(unset)"),
-        "{src}"
-    );
+    // An unsettable spelling stays a no-op, as it was: `INFR_MMV_MW_WARPS` past u32 keeps the
+    // defaults.
     let r = resolve_with(
         &facts,
         &env_cfg(&[("INFR_MMV_MW_WARPS", "5000000000")]),
@@ -1329,11 +1300,6 @@ fn old_knobs_at_their_edges_behave_as_before() {
             Box::new(|_| Old::Is("false".into())),
         ),
         (
-            "INFR_NO_I8CM_KQ",
-            "gemm_i8cm_kq.enabled",
-            Box::new(|_| Old::Is("false".into())),
-        ),
-        (
             "INFR_MOE_SMALL_M",
             "moe.small_m",
             Box::new(|r| Old::Is(numz(r, 8).min(64).to_string())),
@@ -1447,14 +1413,6 @@ fn an_unset_alias_at_a_higher_level_wins() {
         src.contains("cli alias") && src.contains("(unset)"),
         "{src}"
     );
-    // `i8cm_kq = true` was always "let the driver decide": over a lower key turning the GEMM off,
-    // it restores the row's value on the driver the row names.
-    let cfg = Config::load_from_layers(&[
-        env_layer(&[("INFR_TUNE", "gemm_i8cm_kq.enabled=false")]),
-        cli_layer(&["kernels.vulkan.i8cm_kq=true"]),
-    ]);
-    let r = resolve_with(&facts, &cfg, table::builtin(), None).unwrap();
-    assert_eq!(value_of(&r, "gemm_i8cm_kq.enabled").0, "true");
     // At the SAME level the new key still wins over the alias's unset.
     let cfg = Config::load_from_layers(&[cli_layer(&[
         "kernels.vulkan.mmv_mw_warps=none",
@@ -1661,8 +1619,11 @@ fn queue_family_follows_the_device_facts() {
     radv.driver = Some("MESA_RADV".to_string());
     let r = resolve_with(&radv, &Config::default(), table::builtin(), None).unwrap();
     assert_eq!(r.tuning.queue_family, Graphics);
-    // The alias, and a user's value on an integrated device.
-    let r = resolve_fixture("rx580-gcn-radv", &env_cfg(&[("INFR_GFX_QUEUE", "1")]));
+    // A user's value, on a discrete device and on an integrated one.
+    let r = resolve_fixture(
+        "rx580-gcn-radv",
+        &env_cfg(&[("INFR_TUNE", "queue.family=graphics")]),
+    );
     assert_eq!(r.tuning.queue_family, Graphics);
     let r = resolve_with(
         &radv,
@@ -1765,8 +1726,7 @@ fn decode_chunk_floor_follows_the_device_facts() {
 
 /// `gemv.kq_fma` is on only where the driver does not report an accelerated packed int8 dot,
 /// which is where the fp32 decode GEMVs were measured (an RX 580 under RADV). The RX 7900 XTX and
-/// the integrated GPU keep the kernels they were tuned with; `INFR_KQ_FMA_GEMV` and `INFR_TUNE`
-/// set it either way.
+/// the integrated GPU keep the kernels they were tuned with; `INFR_TUNE` sets it either way.
 #[test]
 fn kq_fma_follows_the_dot_fact() {
     let on = |id: &str| fixture_tuning(id).gemv_kq_fma;
@@ -1790,7 +1750,10 @@ fn kq_fma_follows_the_dot_fact() {
             .tuning
             .gemv_kq_fma
     );
-    let r = resolve_fixture("rx7900xtx-amdwin", &env_cfg(&[("INFR_KQ_FMA_GEMV", "1")]));
+    let r = resolve_fixture(
+        "rx7900xtx-amdwin",
+        &env_cfg(&[("INFR_TUNE", "gemv.kq_fma=true")]),
+    );
     assert!(r.tuning.gemv_kq_fma);
     let r = resolve_fixture(
         "rx580-gcn-radv",

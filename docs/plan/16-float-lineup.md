@@ -177,8 +177,8 @@ Each ships alone through coder then reviewer.
    warning naming the device that forced it and what it costs the others, and it
    is documented in `docs/config.md` and the multi-GPU docs.
 3. **`gemv.kq_fma` and `gemm.kq_fma` are retired** when `linear.lineup` lands,
-   with the config alias `kernels.vulkan.kq_fma_gemv`; a removed key is a load
-   error naming `linear.lineup`. A `Breaking` changelog entry.
+   and a removed key is a load error naming `linear.lineup`. A `Breaking`
+   changelog entry.
 4. **Class (b)'s decode mix today is decided from its measurement** (taken with
    the PR #112 follow-up): failing a tolerance row means default off at once;
    passing everywhere means it stays until the lineup replaces it; inside its

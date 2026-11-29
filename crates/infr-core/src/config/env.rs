@@ -218,7 +218,6 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     v.f8_prepack = presence(get, "INFR_F8_PREPACK");
     v.i8_coopmat = presence(get, "INFR_I8_COOPMAT");
     v.i8_row_scale = presence(get, "INFR_I8_ROW_SCALE");
-    v.i8cm_kq = presence_inv(get, "INFR_NO_I8CM_KQ");
     v.f16 = presence_inv(get, "INFR_NO_F16");
     v.i8_dot = presence_inv(get, "INFR_NO_I8DOT");
     v.force_wave64 = presence(get, "INFR_FORCE_WAVE64");
@@ -230,12 +229,9 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     v.bm16 = presence_inv(get, "INFR_NO_BM16");
     v.mmq = presence_inv(get, "INFR_NO_MMQ");
     v.mmq_fallback = presence_inv(get, "INFR_NO_MMQ_FALLBACK");
-    // Tri-state: "0" ⇒ force off, any other value ⇒ force on, unset ⇒ auto.
-    v.kq_fma_gemv = get("INFR_KQ_FMA_GEMV").map(|s| Some(s != "0"));
     v.mmv = presence_inv(get, "INFR_NO_MMV");
     v.mmv_decode = presence(get, "INFR_MMV_DECODE");
     v.mmv_m4 = presence_inv(get, "INFR_NO_MMV_M4");
-    v.mmv_q4k_meta = get("INFR_MMV_Q4K_META").map(|s| Some(s != "0"));
     v.mmv_o4 = presence_inv(get, "INFR_NO_MMV_O4");
     // Tri-state: "0" ⇒ force off, any other value ⇒ force on, unset ⇒ the vendor default.
     v.mmv_mw = get("INFR_MMV_MW").map(|s| Some(s != "0"));
@@ -279,7 +275,6 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     v.dn_split = presence_inv(get, "INFR_NO_DN_SPLIT");
     v.delta_strided = presence(get, "INFR_DELTA_STRIDED");
     v.push_desc = presence_inv(get, "INFR_NO_PUSH_DESC");
-    v.gfx_queue = presence(get, "INFR_GFX_QUEUE");
     v.pipeline_cache_disk = presence_inv(get, "INFR_NO_PIPELINE_CACHE");
     v.no_vram_guard = presence(get, "INFR_NO_VRAM_GUARD");
     // A limit that silently fell back to none would run a pressure test against the whole device.

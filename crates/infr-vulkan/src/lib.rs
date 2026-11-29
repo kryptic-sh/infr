@@ -3906,8 +3906,8 @@ impl VulkanBackend {
     /// like the Q8_0 one), and the `gemm_i8cm_kq.enabled` tuning parameter is on. Its generic
     /// default is off; the built-in table's `amd-proprietary-i8cm-kq` row turns it on under the AMD
     /// proprietary driver (`DriverId::AMD_PROPRIETARY`, which Linux AMDGPU-PRO reports as well as
-    /// the Windows driver; only the Windows driver was measured, CHANGELOG), and `INFR_NO_I8CM_KQ`
-    /// (`kernels.vulkan.i8cm_kq = false`) is its alias for off. RADV stays on the f16 coopmat GEMM
+    /// the Windows driver; only the Windows driver was measured, CHANGELOG), and
+    /// `INFR_TUNE=gemm_i8cm_kq.enabled=false` turns it off. RADV stays on the f16 coopmat GEMM
     /// until someone measures it there: int8 coopmat hung an older Mesa (commit ad82a77), and the
     /// earlier Q8_0 int8 coopmat kernel lost to f16 on RDNA4 RADV (docs/perf/playbook.md).
     pub(crate) fn i8cm_kq_ready(&self) -> bool {

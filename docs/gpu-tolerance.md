@@ -189,11 +189,12 @@ What it says:
 - **Float**: f32/f16 weights, or quantized weights with every int8-activation
   kernel off (`vulkan_float`: `i8_dot` gates every packed-int8 dot kernel,
   including the non-coopmat `mmq` tier that wave64 and devices without
-  cooperative matrices take; `i8cm_kq`, `mmq`, `mrow` and `mmv_mw = Some(false)`
-  name the rest), f16 KV cache. That the class is int8-free is a test
-  (`gpu_seam_tolerance_float_runs_build_no_int8_kernel`: the Float run builds no
-  int8-activation kernel, the shipped run on the same model does; on a device
-  whose shipped run is int8-free as well, the two build the same kernels).
+  cooperative matrices take; `gemm_i8cm_kq.enabled`, `mmq`, `mrow` and
+  `mmv_mw = Some(false)` name the rest), f16 KV cache. That the class is
+  int8-free is a test (`gpu_seam_tolerance_float_runs_build_no_int8_kernel`: the
+  Float run builds no int8-activation kernel, the shipped run on the same model
+  does; on a device whose shipped run is int8-free as well, the two build the
+  same kernels).
 - **FloatNoCoopmat**: the Float configuration with the whole cooperative-matrix
   tier off as well (`vulkan_float_nocoopmat`: `kernels.vulkan.coopmat`, what
   `INFR_NO_COOPMAT` sets), so the batched prefill's GEMMs take f32 operands on
@@ -2212,7 +2213,8 @@ only):
 ```text
 INFR_DEV=Vulkan0 infr bench -p 512 -n 128 -r 5 <model.gguf>
 INFR_DEV=Vulkan0 infr bench -p 512 -n 128 -r 5 <model.gguf> \
-  --set kernels.vulkan.i8_dot=false --set kernels.vulkan.i8cm_kq=false \
+  --set kernels.vulkan.i8_dot=false \
+  --set kernels.vulkan.tune.gemm_i8cm_kq.enabled=false \
   --set kernels.vulkan.mmq=false \
   --set kernels.vulkan.mmv_mw=false --set kernels.vulkan.mrow=false
 ```

@@ -161,11 +161,6 @@ force_wave64 = false # testing only: run the wave64 (AMD GCN) path on a wave32 d
 # GEMM / GEMV tiers.
 gemm_warp = true
 mmv = true
-# Packed 16-byte Q4_K header loads in the four-output int8 decode GEMV
-# (INFR_MMV_Q4K_META=0|1): an alias of the mmv_mrow.q4k_packed_meta tuning
-# parameter, on by default on AMD RDNA2 integrated GPUs (a tuning-table row).
-# Bit-identical. Unset leaves the device rule in charge. See docs/perf/vulkan-q4k-packed-meta.md.
-# mmv_q4k_meta = true
 mrow = true
 moe_small_m = 8 # alias of the moe.small_m tuning parameter; clamped to 0..=64
 
@@ -178,9 +173,6 @@ flash_min_rows = 24
 # Misc.
 push_desc = true
 pipeline_cache_disk = true
-# Submit on the universal (graphics) queue family instead of a compute-only one.
-# Alias of `"queue.family" = "graphics"` under [kernels.vulkan.tune] below.
-gfx_queue = false
 gpu_pos = true
 fuse_add = true
 no_replay = false # sanctioned negative: true DISABLES the decode replay tape

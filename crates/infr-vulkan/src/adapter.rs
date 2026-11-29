@@ -14433,8 +14433,7 @@ mod tests {
 
     /// Who gets the packed-metadata build: by default the AMD integrated fixture, through its
     /// table row, and neither the discrete one nor the Intel integrated one; the generic default
-    /// alone (`INFR_TUNE_NO_ROWS`) is off; and either way round when the parameter or its
-    /// `INFR_MMV_Q4K_META` alias says so.
+    /// alone (`INFR_TUNE_NO_ROWS`) is off; and either way round when the parameter says so.
     #[test]
     fn mmv_q4k_packed_meta_default_and_overrides() {
         use crate::tuning::tests::fixture_tuning_env;
@@ -14456,7 +14455,7 @@ mod tests {
         };
         // (fixture, environment layer, the parameter it should resolve to)
         type Case = (&'static str, &'static [(&'static str, &'static str)], bool);
-        let cases: [Case; 8] = [
+        let cases: [Case; 6] = [
             (IGPU, &[], true),
             (DGPU, &[], false),
             (INTEL_IGPU, &[], false),
@@ -14471,8 +14470,6 @@ mod tests {
                 &[("INFR_TUNE", "mmv_mrow.q4k_packed_meta=true")],
                 true,
             ),
-            (IGPU, &[("INFR_MMV_Q4K_META", "0")], false),
-            (DGPU, &[("INFR_MMV_Q4K_META", "1")], true),
         ];
         for (id, env, want) in cases {
             let t = fixture_tuning_env(id, env);

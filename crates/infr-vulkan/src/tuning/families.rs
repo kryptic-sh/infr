@@ -1205,45 +1205,6 @@ pub(crate) static ALIASES: &[Alias] = &[
         },
     },
     Alias {
-        path: "kernels.vulkan.i8cm_kq",
-        params: &["gemm_i8cm_kq.enabled"],
-        // Only OFF ever meant anything: `true` (the default) left the driver gate in charge.
-        read: |c, _| {
-            (!c.kernels.vulkan.i8cm_kq).then(|| vec![("gemm_i8cm_kq.enabled", Value::Bool(false))])
-        },
-    },
-    Alias {
-        path: "kernels.vulkan.kq_fma_gemv",
-        params: &["gemv.kq_fma"],
-        read: |c, _| {
-            c.kernels
-                .vulkan
-                .kq_fma_gemv
-                .map(|v| vec![("gemv.kq_fma", Value::Bool(v))])
-        },
-    },
-    Alias {
-        path: "kernels.vulkan.mmv_q4k_meta",
-        params: &["mmv_mrow.q4k_packed_meta"],
-        read: |c, _| {
-            c.kernels
-                .vulkan
-                .mmv_q4k_meta
-                .map(|v| vec![("mmv_mrow.q4k_packed_meta", Value::Bool(v))])
-        },
-    },
-    Alias {
-        path: "kernels.vulkan.gfx_queue",
-        params: &["queue.family"],
-        // Only ON ever meant anything: unset leaves the device rule and the table in charge.
-        read: |c, _| {
-            c.kernels
-                .vulkan
-                .gfx_queue
-                .then(|| vec![("queue.family", Value::Text("graphics".to_string()))])
-        },
-    },
-    Alias {
         path: "kernels.vulkan.mmv_mw_warps",
         params: &["mmv_mw.warps"],
         // A count with no build (or past u32) never reached a dispatch: the old read site fell

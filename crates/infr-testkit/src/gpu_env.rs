@@ -41,9 +41,9 @@ pub fn force_wave64() -> bool {
 /// `INFR_TUNE_FILE` (`kernels.vulkan.tuning.file`), a tuning file of rows applied above the
 /// built-in table's, and `INFR_TUNE_DISABLE` (`kernels.vulkan.tuning.disable`), the ids of table
 /// rows to ignore, each replacing the helper's own value when set, as a higher config layer does;
-/// every older knob that is an alias of a tuning parameter ([`TUNE_ALIASES`]: `INFR_KQ_FMA_GEMV`,
-/// `INFR_GFX_QUEUE` and the rest), so the alias spelling selects the same kernels here as it does
-/// in a backend opened from the environment; and `INFR_NO_COOPMAT` (`kernels.vulkan.coopmat`),
+/// every older knob that is an alias of a tuning parameter ([`TUNE_ALIASES`]: `INFR_FLASH_SPLITS`
+/// and the rest), so the alias spelling selects the same kernels here as it does in a backend
+/// opened from the environment; and `INFR_NO_COOPMAT` (`kernels.vulkan.coopmat`),
 /// `INFR_NO_F16` (`kernels.vulkan.f16`) and `INFR_NO_I8DOT` (`kernels.vulkan.i8_dot`), which mask
 /// the cooperative-matrix tiers, float16 and the packed int8 dot, so a run with them set tests the
 /// kernels a device without them gets. They only mask: unset, they leave a helper's own `false`
@@ -203,14 +203,9 @@ pub fn gpu_devices_but_cpu_noted<D, E: Display>(
 /// `env_config_with_tune(&[("gemv.kq_fma", "true")])`. Every other knob of the environment
 /// (`INFR_DEV`, the capability masks, `INFR_FORCE_WAVE64`) still applies.
 pub fn env_config_with_tune(settings: &[(&str, &str)]) -> Config {
-    use infr_core::config::tune::{TuneEntry, TuneLevel};
     let mut cfg = env_config();
     for (key, value) in settings {
-        cfg.kernels.vulkan.tune.entries.push(TuneEntry {
-            key: (*key).to_string(),
-            value: (*value).to_string(),
-            level: TuneLevel::Cli,
-        });
+        cfg.kernels.vulkan.tune.set_cli(key, value);
     }
     cfg
 }
@@ -327,19 +322,6 @@ mod tests {
             assert_eq!(named(none), None, "{none:?}");
         }
         assert_eq!(named_vulkan_device_in(&env_layer(&[])), None, "unset");
-    }
-
-    /// The aliases the PR follow-ups added select their side of the parameter: a value that
-    /// differs from the default arrives, not only the record of it.
-    #[test]
-    fn honour_env_carries_the_kq_fma_and_queue_aliases() {
-        let mut cfg = Config::default();
-        carry_gpu_knobs(
-            &env_layer(&[("INFR_KQ_FMA_GEMV", "0"), ("INFR_GFX_QUEUE", "1")]),
-            &mut cfg,
-        );
-        assert_eq!(cfg.kernels.vulkan.kq_fma_gemv, Some(false));
-        assert!(cfg.kernels.vulkan.gfx_queue);
     }
 
     /// `INFR_TUNE`, `INFR_TUNE_NO_ROWS` and `INFR_FORCE_WAVE64` arrive, after what the helper set

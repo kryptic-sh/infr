@@ -265,17 +265,15 @@ and these exist to force one off when bisecting a correctness or perf problem.
 - **`[kernels.vulkan]`** (the biggest section): capability masks (`coopmat`,
   `f16`, `i8_dot`, `coopmat_8x8`, `i8_coopmat`), the `force_wave64` testing knob
   (runs the wave64 path that AMD GCN takes on a device that can pin 32),
-  GEMM/GEMV tiers (`gemm_warp`, `mmq`, `mmv`, `mmv_q4k_meta` — an alias of the
-  `mmv_mrow.q4k_packed_meta` tuning parameter, see below — `mrow`,
-  `moe_small_m`, the `[kernels.vulkan.gemv]` sub-table), attention
-  (`flash_warp`, `flash_splits`, `flash_min_rows`, `pv_splits`), DeltaNet
-  (`dn_chunk_scan`, `dn_chunk`, `dn_split`), and the plumbing switches
-  (`push_desc`, `pipeline_cache_disk`, `no_replay`, `no_vram_guard`, `gfx_queue`
-  — an alias that turns the `queue.family` tuning parameter to `graphics` — the
-  BDA chunk caps). Note `f16 = false` also disables coopmat regardless of
-  `coopmat`, matching `INFR_NO_F16`'s effect today. The hardware-shaped numbers
-  (split counts, thresholds, rows per workgroup, subgroup pins) are per-device
-  tuning parameters, set under `[kernels.vulkan.tune]`; see the next section.
+  GEMM/GEMV tiers (`gemm_warp`, `mmq`, `mmv`, `mrow`, `moe_small_m`, the
+  `[kernels.vulkan.gemv]` sub-table), attention (`flash_warp`, `flash_splits`,
+  `flash_min_rows`, `pv_splits`), DeltaNet (`dn_chunk_scan`, `dn_chunk`,
+  `dn_split`), and the plumbing switches (`push_desc`, `pipeline_cache_disk`,
+  `no_replay`, `no_vram_guard`, the BDA chunk caps). Note `f16 = false` also
+  disables coopmat regardless of `coopmat`, matching `INFR_NO_F16`'s effect
+  today. The hardware-shaped numbers (split counts, thresholds, rows per
+  workgroup, subgroup pins) are per-device tuning parameters, set under
+  `[kernels.vulkan.tune]`; see the next section.
 - **`[kernels.metal]`** — the Apple backend's native/CMM/RT kernel families per
   dtype, plus `deltanet`, `moe` and `pipeline_cache` (persist the compiled
   `MTLComputePipelineState`s as an `MTLBinaryArchive` under `~/.cache/infr`, so
@@ -379,8 +377,7 @@ device runs what it ran before them; `gemm.kq_fma` is off everywhere unless set;
 - `gemv.kq_fma` turns on the fp32 decode GEMVs (`native_gemv_kq_fma` for
   Q4_K/Q6_K with its MTP verify twin, `linear_f32_mo`, one-row bf16). Default:
   on where the driver does not report an accelerated packed int8 dot
-  (`dot_accelerated` in `infr tune show --json`). `kernels.vulkan.kq_fma_gemv`
-  (`INFR_KQ_FMA_GEMV=0|1`) is its alias.
+  (`dot_accelerated` in `infr tune show --json`).
 - `gemm.kq_fma` turns on the fp32 K-quant prefill GEMM (`native_gemm_kq_fma`:
   Q4_0/Q4_K/Q6_K weights dequantized in-shader, f32 activations) on a device
   without cooperative matrices, in place of the int8 GEMMs where the int8 dot is
@@ -411,7 +408,6 @@ with one 16-byte load instead of six or eight byte reads, by sub-block; the
 output is bit-identical. Default: off, and on for AMD RDNA2 integrated GPUs
 under the AMD Windows driver and RADV by two table rows, where it was measured
 faster ([`perf/vulkan-q4k-packed-meta.md`](perf/vulkan-q4k-packed-meta.md)).
-`kernels.vulkan.mmv_q4k_meta` (`INFR_MMV_Q4K_META=0|1`) is its alias.
 
 `attn_nc_fa.pv_unroll8` picks the P·V loop of the non-coopmat flash prefill
 attention (`attn_nc_fa_hd128`, `_hd256`, `_hd512`, the path a device without a
@@ -602,8 +598,7 @@ infr bench model.gguf --set kernels.vulkan.tune.queue.family=graphics
 ```
 
 `--set` is accepted by `infr run`, `infr bench`, `infr serve` and
-`infr tune show`. Any other word is an error that lists the three. The older
-`kernels.vulkan.gfx_queue = true` (`INFR_GFX_QUEUE`) is an alias of `graphics`.
+`infr tune show`. Any other word is an error that lists the three.
 `infr tune show` prints the value, where it came from and the family that was
 picked, and the startup log has the same line:
 
@@ -681,26 +676,24 @@ on a device that cannot pin a 16-wide subgroup runs at 32, as it always has;
 
 **The older knobs are aliases.** `device.subgroup_pref` (`INFR_SG`),
 `kernels.vulkan.flash_splits`, `pv_splits`, `flash_min_rows`, `flash_bm32`,
-`mmv_mw_warps`, `moe_small_m`, `canvas_chunk_n`, `i8cm_kq` (`INFR_NO_I8CM_KQ`),
-`kq_fma_gemv` (`INFR_KQ_FMA_GEMV`), `mmv_q4k_meta` (`INFR_MMV_Q4K_META`),
-`gfx_queue` (`INFR_GFX_QUEUE`) and the whole `[kernels.vulkan.gemv]` group keep
-their names, grammars and meanings — including their old clamps and fallbacks —
-and write the matching parameter at the level that set them (`infr tune show`
-labels it, e.g. `env alias INFR_FLASH_SPLITS`). At the same level the new `tune`
-key wins over the alias; across levels the higher level wins whichever spelling
-it uses. An alias set to a value that has no effect — its unset spelling
-(`--set kernels.vulkan.mmv_mw_warps=none`), `i8cm_kq = true`, `no_rm = false`, a
-`gemv.variant` name with no build — resets the parameter at its level to what
-the defaults, rows and tuning file give, so it still beats a lower level's
-`tune` key. Two changes to old spellings, both where the old value was unsafe or
-meaningless: `INFR_FLASH_SPLITS` / `INFR_PV_SPLITS` above 8 are now refused
-(they wrote split partials past the end of an 8-split scratch buffer); 0, an
-unparseable value and one past 2³²−1 still mean "the policy", as before. And an
-`INFR_GEMV_VARIANT` naming no build, the empty value included, still takes the
-RM path, now shown as `none`. A `Config` built in code (no layers) cannot say
-whether an alias field equal to its default was set, so such a field counts as
-unset; through the file, environment or command line, setting a knob to its
-default value counts as set.
+`mmv_mw_warps`, `moe_small_m`, `canvas_chunk_n` and the whole
+`[kernels.vulkan.gemv]` group keep their names, grammars and meanings —
+including their old clamps and fallbacks — and write the matching parameter at
+the level that set them (`infr tune show` labels it, e.g.
+`env alias INFR_FLASH_SPLITS`). At the same level the new `tune` key wins over
+the alias; across levels the higher level wins whichever spelling it uses. An
+alias set to a value that has no effect — its unset spelling
+(`--set kernels.vulkan.mmv_mw_warps=none`), `no_rm = false`, a `gemv.variant`
+name with no build — resets the parameter at its level to what the defaults,
+rows and tuning file give, so it still beats a lower level's `tune` key. Two
+changes to old spellings, both where the old value was unsafe or meaningless:
+`INFR_FLASH_SPLITS` / `INFR_PV_SPLITS` above 8 are now refused (they wrote split
+partials past the end of an 8-split scratch buffer); 0, an unparseable value and
+one past 2³²−1 still mean "the policy", as before. And an `INFR_GEMV_VARIANT`
+naming no build, the empty value included, still takes the RM path, now shown as
+`none`. A `Config` built in code (no layers) cannot say whether an alias field
+equal to its default was set, so such a field counts as unset; through the file,
+environment or command line, setting a knob to its default value counts as set.
 
 **`[spec]`** — MTP / speculative decode: `mtp`, `k`, `decode_chain`, `draft` (a
 draft-model path), the GPU-side sampling steps (`gpu_argmax`, `gpu_sample`,

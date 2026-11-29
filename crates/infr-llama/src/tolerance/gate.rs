@@ -299,7 +299,7 @@ pub fn score_routing(
 /// arm); the rest name the tiers it does not.
 pub fn vulkan_float(c: &mut EngineConfig) {
     let v = &mut c.kernels.vulkan;
-    v.i8cm_kq = false;
+    v.tune.set_cli("gemm_i8cm_kq.enabled", "false");
     v.mmq = false;
     v.mmv_mw = Some(false);
     v.mrow = false;

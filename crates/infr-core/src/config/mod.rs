@@ -303,8 +303,7 @@ cfg_struct! {
     /// name would be a lie.
     ///
     /// The fields listed in [`tune::TUNE_ALIASES`] (`flash_splits`, `pv_splits`,
-    /// `flash_min_rows`, `flash_bm32`, `mmv_mw_warps`, `moe_small_m`, `canvas_chunk_n`, the
-    /// `gemv` group) are aliases of Vulkan tuning parameters: they keep their spelling and
+    /// `flash_min_rows`, `flash_bm32`, `moe_small_m`, `canvas_chunk_n`, the `gemv` group) are aliases of Vulkan tuning parameters: they keep their spelling and
     /// meaning, and the backend's tuning resolver turns them into the parameter.
     VulkanCfg / PartialVulkanCfg {
         subs {
@@ -371,8 +370,6 @@ cfg_struct! {
         /// `INFR_MMV_MW`, TRI-state: `None` = vendor default, `Some(false)` = `"0"` (force off),
         /// `Some(true)` = any other value (force on). Three different dtype lists.
         mmv_mw: Option<bool> = None,
-        /// `INFR_MMV_MW_WARPS`.
-        mmv_mw_warps: Option<usize> = None,
         /// `INFR_MMV_FUSE_QUANT` — fuse the per-Linear `quant_q8` dispatch into the decode
         /// GEMV kernel (inline f32→int8 quantization per 32-block). Q4_K/Q6_K only, opt-in.
         mmv_fuse_quant: bool = false,

@@ -104,7 +104,7 @@ fn mrow_matches_mmv_mw_q2k_q3k() {
                     rec.quant_q8(xr.as_ref(), qar.as_ref(), dar.as_ref(), sar.as_ref(), 1, k);
                     rec.linear_mmv_mw(
                         dt,
-                        8, // WARPS=8: adapter.rs's default INFR_MMV_MW_WARPS
+                        8, // WARPS=8: the `mmv_mw.warps` default for this format
                         w.as_ref(),
                         0,
                         qar.as_ref(),

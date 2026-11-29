@@ -113,7 +113,6 @@ pub const TUNE_ALIASES: &[&str] = &[
     "kernels.vulkan.gemv.sg_maxout",
     "kernels.vulkan.gemv.sg_nr",
     "kernels.vulkan.gemv.variant",
-    "kernels.vulkan.mmv_mw_warps",
     "kernels.vulkan.moe_small_m",
     "kernels.vulkan.canvas_chunk_n",
     "kernels.vulkan.flash_splits",

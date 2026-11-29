@@ -676,14 +676,13 @@ on a device that cannot pin a 16-wide subgroup runs at 32, as it always has;
 
 **The older knobs are aliases.** `device.subgroup_pref` (`INFR_SG`),
 `kernels.vulkan.flash_splits`, `pv_splits`, `flash_min_rows`, `flash_bm32`,
-`mmv_mw_warps`, `moe_small_m`, `canvas_chunk_n` and the whole
-`[kernels.vulkan.gemv]` group keep their names, grammars and meanings —
-including their old clamps and fallbacks — and write the matching parameter at
-the level that set them (`infr tune show` labels it, e.g.
-`env alias INFR_FLASH_SPLITS`). At the same level the new `tune` key wins over
-the alias; across levels the higher level wins whichever spelling it uses. An
-alias set to a value that has no effect — its unset spelling
-(`--set kernels.vulkan.mmv_mw_warps=none`), `no_rm = false`, a `gemv.variant`
+`moe_small_m`, `canvas_chunk_n` and the whole `[kernels.vulkan.gemv]` group keep
+their names, grammars and meanings — including their old clamps and fallbacks —
+and write the matching parameter at the level that set them (`infr tune show`
+labels it, e.g. `env alias INFR_FLASH_SPLITS`). At the same level the new `tune`
+key wins over the alias; across levels the higher level wins whichever spelling
+it uses. An alias set to a value that has no effect — its unset spelling
+(`--set kernels.vulkan.flash_splits=none`), `no_rm = false`, a `gemv.variant`
 name with no build — resets the parameter at its level to what the defaults,
 rows and tuning file give, so it still beats a lower level's `tune` key. Two
 changes to old spellings, both where the old value was unsafe or meaningless:

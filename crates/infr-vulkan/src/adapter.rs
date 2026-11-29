@@ -695,8 +695,8 @@ fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
 /// already unconditionally on for these dtypes and unaffected by this env); `INFR_MMV_MW=0`
 /// force-off everywhere (decode + verify only; prefill is instead controlled by the general
 /// `INFR_NO_MMV`/`INFR_NO_MROW` kill switches, same as any other mrow dtype). Both flow through
-/// [`mmv_int8_decode_dtypes`], so the A/B escapes stay symmetric too. `INFR_MMV_MW_WARPS` ∈
-/// {1,2,4,8,16} only affects Intel now (AMD's decode tier no longer reads WARPS — see
+/// [`mmv_int8_decode_dtypes`], so the A/B escapes stay symmetric too. The `mmv_mw.warps` tuning
+/// parameter ({1,2,4,8,16}) reaches no dispatch now (no decode tier reads WARPS — see
 /// [`unified_mmv_row1`]); {1,2,16} are Q4_K-only dispatch-shape sweep builds (see
 /// `native_mmv_mw_kernel_name`), not shipped for Q6_K/Q2_K/Q3_K/Q5_K.
 ///
@@ -939,8 +939,7 @@ fn mmv_mw_choice(
     // WARPS is the per-dtype `mmv_mw.warps` tuning parameter: Q4_K defaults to 1 (llama.cpp's
     // rm_kq_int=1 shape — one output row per workgroup / single-subgroup reduce, the
     // dispatch-shape sweep winner on AMD), every other dtype to 8. Q4_K warps=1 beats {4,8} and
-    // beats the f32 path. `INFR_MMV_MW_WARPS` is its alias (every dtype at once). Every dtype the
-    // decode set can hold has a qualifier (`mmv_mw_dtypes_have_a_warps_qualifier`).
+    // beats the f32 path. Every dtype the decode set can hold has a qualifier (`mmv_mw_dtypes_have_a_warps_qualifier`).
     let warps = t.mmv_mw_warps(dt)?;
     // SPIR-V existence gate: the unified rows=1 path dispatches exactly the build this lookup
     // names (same knobs, same residual flag), so a `Some` here can never reach a variant the

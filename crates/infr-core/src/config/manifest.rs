@@ -188,7 +188,6 @@ knobs! {
     "INFR_NO_MMV_M4"        => "kernels.vulkan.mmv_m4",         PresenceInv, Ignored, "1",  migrated;
     "INFR_NO_MMV_O4"        => "kernels.vulkan.mmv_o4",         PresenceInv, Ignored, "1",  migrated;
     "INFR_MMV_MW"           => "kernels.vulkan.mmv_mw",         TriState,    Ignored, "0",  migrated;
-    "INFR_MMV_MW_WARPS"     => "kernels.vulkan.mmv_mw_warps",   Int,         Ignored, "4",  migrated;
     "INFR_MMV_FUSE_QUANT"   => "kernels.vulkan.mmv_fuse_quant", Presence,    Ignored, "1",  migrated;
     "INFR_NO_MROW"          => "kernels.vulkan.mrow",           PresenceInv, Ignored, "1",  migrated;
     "INFR_NO_MROW16"        => "kernels.vulkan.mrow16",         PresenceInv, Ignored, "1",  migrated;
@@ -406,6 +405,10 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
 ///   (`i8cm_kq`, `kq_fma_gemv`, `mmv_q4k_meta`, `gfx_queue`). The only reference left is
 ///   `config::tests::removed_unreleased_tuning_aliases_are_not_read`, which holds them unread. Do
 ///   not add them to `Config`.
+/// - `INFR_MMV_MW_WARPS` — DEAD, removed after v0.3.0: the alias of the Vulkan tuning parameter
+///   `mmv_mw.warps`, removed with `kernels.vulkan.mmv_mw_warps`. The only reference left is
+///   `config::tests::removed_mmv_mw_warps_spellings_are_not_read`, which holds both unread. Do not
+///   add either to `Config`.
 pub const NOT_KNOBS: &[&str] = &[
     "INFR_TP",
     "INFR_EP",
@@ -417,4 +420,5 @@ pub const NOT_KNOBS: &[&str] = &[
     "INFR_KQ_FMA_GEMV",
     "INFR_MMV_Q4K_META",
     "INFR_GFX_QUEUE",
+    "INFR_MMV_MW_WARPS",
 ];

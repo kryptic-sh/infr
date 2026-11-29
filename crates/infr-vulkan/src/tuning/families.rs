@@ -1205,18 +1205,6 @@ pub(crate) static ALIASES: &[Alias] = &[
         },
     },
     Alias {
-        path: "kernels.vulkan.mmv_mw_warps",
-        params: &["mmv_mw.warps"],
-        // A count with no build (or past u32) never reached a dispatch: the old read site fell
-        // back to the default past u32, and the multi-warp path is unreachable today. No-op.
-        read: |c, _| {
-            let w = u64::try_from(c.kernels.vulkan.mmv_mw_warps?).ok()?;
-            MMV_MW_WARPS
-                .contains(&w)
-                .then(|| vec![("mmv_mw.warps", Value::Uint(w))])
-        },
-    },
-    Alias {
         path: "kernels.vulkan.moe_small_m",
         params: &["moe.small_m"],
         // The old site clamped to 0..=64 (`tier::EnvRows`); the parameter's range is that clamp.

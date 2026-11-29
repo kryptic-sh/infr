@@ -706,10 +706,6 @@ fn every_alias_writes_the_old_value() {
             &[("INFR_NO_GEMV_REG", ""), ("INFR_GEMV_VARIANT", "sg")],
             &[("gemv.variant", "none")],
         ),
-        (
-            &[("INFR_MMV_MW_WARPS", "4")],
-            &[("mmv_mw.warps@q4_k", "4"), ("mmv_mw.warps@q6_k", "4")],
-        ),
         (&[("INFR_MOE_SMALL_M", "16")], &[("moe.small_m", "16")]),
         (&[("INFR_MOE_SMALL_M", "100000")], &[("moe.small_m", "64")]),
         (
@@ -763,18 +759,6 @@ fn every_alias_writes_the_old_value() {
             assert!(covered.contains(&env), "alias env `{env}` has no case");
         }
     }
-    // An unsettable spelling stays a no-op, as it was: `INFR_MMV_MW_WARPS` past u32 keeps the
-    // defaults.
-    let r = resolve_with(
-        &facts,
-        &env_cfg(&[("INFR_MMV_MW_WARPS", "5000000000")]),
-        &[],
-        None,
-    )
-    .unwrap();
-    let (v, src) = value_of(&r, "mmv_mw.warps@q4_k");
-    assert_eq!(v, "1");
-    assert!(src.starts_with("default;"), "{src}");
 }
 
 /// An alias set by a hand-built config (no layer recorded it, as `be_with` builds them) still
@@ -1321,20 +1305,6 @@ fn old_knobs_at_their_edges_behave_as_before() {
             "attn_flash.min_rows",
             Box::new(|r| Old::Is(numz(r, 24).to_string())),
         ),
-        // The multi-warp GEMV is unreachable (`unified_mmv_row1`), so the old WARPS value reached
-        // no dispatch whatever it was; a count with no build now leaves the default instead of
-        // carrying a number nothing reads. A built count is kept as before.
-        (
-            "INFR_MMV_MW_WARPS",
-            "mmv_mw.warps@q6_k",
-            Box::new(|r| {
-                let w = r.parse::<usize>().ok().and_then(|w| u32::try_from(w).ok());
-                Old::Is(match w {
-                    Some(w @ (1 | 2 | 4 | 8 | 16)) => w.to_string(),
-                    _ => "8".into(),
-                })
-            }),
-        ),
     ];
     let facts = fixture("rx7900xtx-amdwin");
     for (env, key, old) in &specs {
@@ -1403,23 +1373,23 @@ fn an_unpinnable_sg_pref_reports_the_width_in_use() {
 fn an_unset_alias_at_a_higher_level_wins() {
     let facts = fixture("rx7900xtx-amdwin");
     let cfg = Config::load_from_layers(&[
-        file_layer("[kernels.vulkan.tune]\n\"mmv_mw.warps\" = 4\n"),
-        cli_layer(&["kernels.vulkan.mmv_mw_warps=none"]),
+        file_layer("[kernels.vulkan.tune]\n\"attn_flash.splits\" = 4\n"),
+        cli_layer(&["kernels.vulkan.flash_splits=none"]),
     ]);
     let r = resolve_with(&facts, &cfg, table::builtin(), None).unwrap();
-    let (v, src) = value_of(&r, "mmv_mw.warps@q4_k");
-    assert_eq!(v, "1");
+    let (v, src) = value_of(&r, "attn_flash.splits");
+    assert_eq!(v, "0");
     assert!(
         src.contains("cli alias") && src.contains("(unset)"),
         "{src}"
     );
     // At the SAME level the new key still wins over the alias's unset.
     let cfg = Config::load_from_layers(&[cli_layer(&[
-        "kernels.vulkan.mmv_mw_warps=none",
-        "kernels.vulkan.tune.mmv_mw.warps=4",
+        "kernels.vulkan.flash_splits=none",
+        "kernels.vulkan.tune.attn_flash.splits=4",
     ])]);
     let r = resolve_with(&facts, &cfg, table::builtin(), None).unwrap();
-    assert_eq!(value_of(&r, "mmv_mw.warps@q4_k").0, "4");
+    assert_eq!(value_of(&r, "attn_flash.splits").0, "4");
 }
 
 /// Within one command line the whole-map spelling and per-key spellings of `tune` merge.

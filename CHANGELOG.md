@@ -12,6 +12,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `prefill_span`** (`Option<usize>`, unset by default), the prefill `Op::Linear`
   cache-blocking knobs (below, under Added), so a struct literal of it must set
   them or use `..Default::default()`.
+- **`kernels.vulkan.mmv_mw_warps` (`INFR_MMV_MW_WARPS`) is removed**, with
+  `infr_core::config::VulkanCfg::mmv_mw_warps`. It was an alias of the
+  `mmv_mw.warps` tuning parameter, which no dispatch reads today: the decode
+  always takes the unified rows=1 kernel. Set the parameter itself with
+  `INFR_TUNE=mmv_mw.warps=<n>` (or `mmv_mw.warps@<format>=<n>`). The old key is
+  an unknown key and the old variable is not read.
 - **`infr_llama::seam::ForcedLogits` gains `i8_dot`**, whether the Vulkan run
   used the packed int8 dot (`false` on the CPU), so a struct literal of it must
   set it.
@@ -605,9 +611,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the defaults are the previous rules verbatim (the kernel set dispatched for
   prefill and decode is identical on the RX 7900 XTX and the Raphael iGPU), and
   the older knobs — `INFR_SG`, `INFR_FLASH_SPLITS`, `INFR_PV_SPLITS`,
-  `INFR_FLASH_MIN_ROWS`, `INFR_FLASH_BM`, `INFR_MMV_MW_WARPS`,
-  `INFR_MOE_SMALL_M`, `INFR_CANVAS_CHUNK_N` and the `INFR_GEMV_*` group with
-  their config paths — keep working as aliases with their old meanings.
+  `INFR_FLASH_MIN_ROWS`, `INFR_FLASH_BM`, `INFR_MOE_SMALL_M`,
+  `INFR_CANVAS_CHUNK_N` and the `INFR_GEMV_*` group with their config paths —
+  keep working as aliases with their old meanings.
 
 - **`infr_core::math`**: binary32 `exp`, `ln`, `ln_1p`, `tanh`, `sin`, `cos` and
   `sin_cos`, correctly rounded on every input (each checked on all 2^32 against

@@ -6808,10 +6808,10 @@ cache dtype). Left:
   `Op::Copy` of a block-quantised dtype still sizes its bytes from
   `dense_bytes(1).unwrap_or(4)`, which is wrong; nothing emits it.
 - `linear_mmv_mw_at` is unreachable while `unified_mmv_row1` is hard-coded true,
-  so the `mmv_mw.warps` tuning parameter (alias `INFR_MMV_MW_WARPS`) reaches no
-  dispatch. Its range is the UNION of the built warps counts (1, 2, 4, 8, 16),
-  but `gemm::native_mmv_mw_spv` builds only some per format (Q4_K all five;
-  Q6_K, Q5_K, Q2_K, Q3_K 4 and 8; the 32-block formats none), so if the path is
+  so the `mmv_mw.warps` tuning parameter reaches no dispatch. Its range is the
+  UNION of the built warps counts (1, 2, 4, 8, 16), but
+  `gemm::native_mmv_mw_spv` builds only some per format (Q4_K all five; Q6_K,
+  Q5_K, Q2_K, Q3_K 4 and 8; the 32-block formats none), so if the path is
   re-enabled a per-format value with no build panics: validate per qualifier
   against that table first.
 - Two tests hold by construction and prove little:

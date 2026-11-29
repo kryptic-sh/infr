@@ -1271,7 +1271,6 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_MMV_DECODE",
         "INFR_MMV_FUSE_QUANT",
         "INFR_MMV_MW",
-        "INFR_MMV_MW_WARPS",
         "INFR_MROWS_ATTN",
         "INFR_NOBARRIER",
         "INFR_NO_ATTN_DECODE",
@@ -1545,6 +1544,17 @@ fn removed_unreleased_tuning_aliases_are_not_read() {
             ("kernels.vulkan.mmv_q4k_meta", "true"),
             ("kernels.vulkan.gfx_queue", "true"),
         ],
+    );
+}
+
+/// The removed `kernels.vulkan.mmv_mw_warps` and its `INFR_MMV_MW_WARPS` (in v0.3.0; the alias
+/// of the tuning parameter `mmv_mw.warps`) are not read in any layer. Turns red if an alias for
+/// either reappears.
+#[test]
+fn removed_mmv_mw_warps_spellings_are_not_read() {
+    assert_not_read(
+        &["INFR_MMV_MW_WARPS"],
+        &[("kernels.vulkan.mmv_mw_warps", "4")],
     );
 }
 

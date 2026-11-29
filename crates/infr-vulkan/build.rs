@@ -1772,8 +1772,8 @@ fn main() {
         // Dispatch-shape sweep (Q4_K only, root cause #2 in README footnote 3): WARPS ∈ {1,2,16}
         // extends the {4,8} set above. WARPS=1 is llama.cpp's rm_kq_int=1 shape (one output row
         // per workgroup, single-subgroup reduce, no cross-warp anything) — the AMD non-GCN mmvq
-        // config footnote 3 names as the untried lever. Gated through the same INFR_MMV_MW_WARPS
-        // env escape as {4,8}; not part of the default policy set.
+        // config footnote 3 names as the untried lever. Selected through the same `mmv_mw.warps`
+        // tuning parameter as {4,8}; not part of the default policy set.
         (
             "native_mmv_mw",
             "native_mmv_mw_q4k_w1",

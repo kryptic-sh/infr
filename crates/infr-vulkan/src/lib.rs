@@ -14,6 +14,8 @@ mod attn_chunk;
 mod caps;
 pub mod ep;
 mod gemm;
+#[cfg(test)]
+mod gemv_variant_tests;
 mod gpu_wait;
 #[cfg(test)]
 mod kq_gemm_tests;

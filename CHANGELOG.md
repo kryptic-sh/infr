@@ -1840,6 +1840,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`gemv.variant = wg128` computes the right Q4_K decode GEMV**, in both its
+  plain build and the fused-residual build the decode Linear+Add takes. Its
+  128-thread workgroup reduced its partial sums through a 64-slot shared array
+  starting at stride 32, so threads 64 to 127 wrote past the array and their
+  half of the dot product was dropped. The reduction in `native_gemv_rm_v2.comp`
+  now spans the workgroup. The default variant (`reg`) and the other variants
+  compile to the same SPIR-V as before.
 - **The Vulkan memory guard counts an allocation from the moment it is made on
   Mesa ANV.** On a unified-memory Intel iGPU, ANV reports
   `VK_EXT_memory_budget`'s budget as about nine tenths of the host's available

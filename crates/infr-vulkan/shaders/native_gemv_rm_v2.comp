@@ -74,7 +74,7 @@ shared float reg_part[THREADS / 16u];
 #elif defined(VARIANT_SG)
 shared float red[8]; // up to 8 subgroups with 256-thread WG
 #elif !defined(VARIANT_SG) && !defined(VARIANT_REG)
-shared float red[64];
+shared float red[THREADS];
 #endif
 
 void main() {
@@ -166,7 +166,7 @@ void main() {
     [[unroll]] for (uint rr = 0u; rr < uint(RM); rr++) {
         red[t] = acc[rr];
         barrier();
-        for (uint stride = 32u; stride > 0u; stride /= 2u) {
+        for (uint stride = THREADS / 2u; stride > 0u; stride /= 2u) {
             if (t < stride) { red[t] += red[t + stride]; }
             barrier();
         }

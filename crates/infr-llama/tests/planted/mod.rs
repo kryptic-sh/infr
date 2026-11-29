@@ -146,6 +146,23 @@ const QWEN3: Target = Target {
     fine_misses: &[],
 };
 
+/// Llama-3.2-1B-Instruct: NORM (interleaved) rope and no per-head q/k norm, and a Q4_K_M file
+/// whose `ffn_down` tensors mix `Q4_K` and `Q6_K`; the layer named here holds a `Q4_K` one, which
+/// [`Bug::NibbleMap`] needs.
+const LLAMA32: Target = Target {
+    key: "llama32-1b",
+    table: "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+    ffn_layer: 6,
+    ffn_last: "ffn_down",
+    resid_layer: 8,
+    neox: false,
+    synthetic: false,
+    batched_prefill: true,
+    smoke: &[],
+    gate_up: ("ffn_gate", "ffn_up"),
+    fine_misses: &[],
+};
+
 /// gemma-3-1b: the fused per-head norm and rope of Qwen3 (so the same pairing), and a Q4_K_M file
 /// whose `ffn_down` tensors alternate between `Q4_K` and `Q6_K`; the layer named here holds a
 /// `Q4_K` one, which [`Bug::NibbleMap`] needs. Its sandwich norms renormalize each sublayer's
@@ -517,18 +534,31 @@ fn planted_bugs_fail_the_gate_on_the_cpu() {
     demonstrate(&MOE, ForcedOn::CpuReference, runs, MOE_BUGS);
 }
 
-/// Qwen3-0.6B Q4_K_M, the shipped int8 kernels and the int8-free ones.
-#[test]
-#[ignore = "needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
-fn gpu_planted_qwen3() {
+/// A Q4_K_M dense model with an Int8 and a fine Float row, on the GPU: the shipped int8 kernels
+/// and the int8-free ones, every dense bug and the nibble map.
+fn demonstrate_quant_on_the_gpu(t: &Target) {
     let mut bugs = DENSE_BUGS.to_vec();
     bugs.push(Bug::NibbleMap);
     demonstrate(
-        &QWEN3,
+        t,
         ForcedOn::Vulkan,
         &[("gpu", Int8), ("gpu-float", Float)],
         &bugs,
     );
+}
+
+/// Qwen3-0.6B Q4_K_M, the shipped int8 kernels and the int8-free ones.
+#[test]
+#[ignore = "needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
+fn gpu_planted_qwen3() {
+    demonstrate_quant_on_the_gpu(&QWEN3);
+}
+
+/// Llama-3.2-1B-Instruct Q4_K_M, the same: the llama architecture's NORM rope.
+#[test]
+#[ignore = "needs Llama-3.2-1B-Instruct Q4_K_M and a Vulkan GPU"]
+fn gpu_planted_llama32() {
+    demonstrate_quant_on_the_gpu(&LLAMA32);
 }
 
 /// The planted bugs' own size on gemma-3-1b: each planted copy on the CPU reference against the

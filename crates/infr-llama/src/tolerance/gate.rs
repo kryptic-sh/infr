@@ -1139,8 +1139,9 @@ mod tests {
         assert_eq!(runs_for("not-in-the-table.gguf"), None);
     }
 
-    /// The lists themselves, name and class of every run, for every model the gate's tests were
-    /// written against by hand before the lists were derived.
+    /// The lists themselves, name and class of every run, for every model the gate scores: the
+    /// ones its tests were written against by hand before the lists were derived, and the two
+    /// rows added since (Llama-3.2-1B, Qwen3-1.7B).
     #[test]
     fn run_lists_of_the_gated_models() {
         let quant = vec![
@@ -1155,8 +1156,8 @@ mod tests {
             ("gpu-ub32", Float),
             ("gpu-float-static", Float),
         ];
-        let mut qwen3 = quant.clone();
-        qwen3.push(("gpu-kv-q8-float", KvQ8));
+        let mut quant_kv = quant.clone();
+        quant_kv.push(("gpu-kv-q8-float", KvQ8));
         let mut gemma = quant.clone();
         gemma.extend([
             ("gpu-float-nocoopmat", FloatNoCoopmat),
@@ -1165,7 +1166,9 @@ mod tests {
         ]);
         let moe = vec![("gpu", Float), ("gpu-float-static", Float)];
         let expected = [
-            ("Qwen3-0.6B-Q4_K_M.gguf", &qwen3),
+            ("Qwen3-0.6B-Q4_K_M.gguf", &quant_kv),
+            ("Qwen3-1.7B-Q4_K_M.gguf", &quant_kv),
+            ("Llama-3.2-1B-Instruct-Q4_K_M.gguf", &quant_kv),
             ("gemma-3-1b-it-Q4_K_M.gguf", &gemma),
             ("Qwen3.5-0.8B-Q4_K_M.gguf", &quant),
             ("LFM3-1.7B-Q4_K_M.gguf", &quant),

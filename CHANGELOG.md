@@ -180,6 +180,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   weight rows a task holds, the tokens it runs over them at a time, and the
   tokens one pass over the whole weight takes. Unset, each is sized from the
   caches. They change speed only.
+- **GPU tolerance rows for Llama-3.2-1B-Instruct Q4_K_M and Qwen3-1.7B Q4_K_M**
+  (Float, Int8 and KvQ8 each, in `infr_llama::tolerance::TABLE`), so
+  `infr tune check` scores both models instead of refusing them with "the GPU
+  tolerance table has no row". Set from `measure_gpu_tolerance` on the RX 7900
+  XTX (at its defaults and with `INFR_NO_COOPMAT=1`) and the Ryzen integrated
+  GPU under the AMD Windows driver, and the Intel Raptor Lake-U integrated GPU
+  under Mesa ANV. With them comes `gpu_planted_llama32`, the planted-bug
+  demonstration for the llama architecture (`--features mutations`, ignored:
+  needs the model and a GPU).
 - **Tuning parameter `attn_nc_fa.pv_unroll8`: the P·V loop shape of the Vulkan
   non-coopmat flash prefill attention.** On, the default on every device,
   `attn_nc_fa_hd128`, `_hd256` and `_hd512` unroll the P·V loop `PV_UNROLL` keys

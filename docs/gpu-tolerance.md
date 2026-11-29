@@ -917,11 +917,18 @@ Q4_K_M in each class its rows are scored in (`gpu` Int8, `gpu-float` Float,
 `planted_gemma3_bugs_fail_the_fine_row_on_the_cpu` (ignored: it needs the model,
 not a GPU) runs them on the CPU reference against the clean model's reference,
 which gives each bug's own size on gemma with no GPU's noise in it;
-`gpu_planted_ernie_f16` runs ERNIE-4.5-0.3B F16 (a float-weight model: no
-nibbles, so no (h)) in Float; `gpu_planted_router_bias` runs (i), and (d) and
-(e) in the routed expert banks, on a synthetic ERNIE-4.5 MoE (eight f32 experts,
-two used, a softmax router with a selection bias) against its own row. No bug
-has been planted in a real MoE model.
+`gpu_planted_llama32` runs Llama-3.2-1B-Instruct Q4_K_M in Int8 and Float, the
+same bugs as Qwen3, with (d), (d1) and (h) in `blk.6.ffn_down` (a Q4_K one), (f)
+at layer 8, and (g) reordering the rows the other way, its rope being NORM. On
+the Intel Raptor Lake-U iGPU (Mesa 26.3.1 ANV, 2026-11-29) its clean runs sit at
+0.17 (Int8) and 0.22 (Float) of the rows' KL bound; every bug but (d) in Int8
+and (d1) in both classes is caught, (d) in Float at 3.19x the KL bound and 4.24x
+the mean; the AMD devices have not run it yet. `gpu_planted_ernie_f16` runs
+ERNIE-4.5-0.3B F16 (a float-weight model: no nibbles, so no (h)) in Float;
+`gpu_planted_router_bias` runs (i), and (d) and (e) in the routed expert banks,
+on a synthetic ERNIE-4.5 MoE (eight f32 experts, two used, a softmax router with
+a selection bias) against its own row. No bug has been planted in a real MoE
+model.
 
 **Measured 2026-11-23**, Linux 7.3.5-arch1-1, Mesa RADV 26.3.1, headless (no
 compositor running), on the final test code: `Vulkan0` RX 7900 XTX (RADV
@@ -1122,11 +1129,13 @@ row (from position 2 on) moves a long way between the paths measured — the RX
 7900 XTX native, its wave64 path, its generic tuning (rows off) and the
 integrated GPU: within about 4x for most rows, but 9x to 22x for gemma-3's Float
 and Int8 rows and LFM3's Float and Int8 rows, and 83x for Qwen3.5's Float row
-(whose integrated-GPU figure scores one prefill row per chunk). A row's bound is
-its worst path's, so it is loose for the paths far below that. The margin of 2
-on top is headroom for a device or driver not measured here, kept small because
-the planted bugs sit only 3 to 4.5 times above the Float tolerance (6.4x on KL
-and 9.2x on mean KL above the legitimate worst).
+(whose integrated-GPU figure scores one prefill row per chunk); across the four
+setups measured 2026-11-29, Qwen3-1.7B's Int8 row spreads 9.3x (the 7900 XTX
+without coopmat against the Intel iGPU) and its Float row about 7x. A row's
+bound is its worst path's, so it is loose for the paths far below that. The
+margin of 2 on top is headroom for a device or driver not measured here, kept
+small because the planted bugs sit only 3 to 4.5 times above the Float tolerance
+(6.4x on KL and 9.2x on mean KL above the legitimate worst).
 
 **Both sides of each gap, on Qwen3-0.6B** (from the first measurement, on
 Windows; the committed demonstrations above agree with it), from position 2 on,
@@ -1250,6 +1259,31 @@ also pass. The row is from RADV alone: Windows has run none of this. It is a toy
 model with f32 experts: it runs the per-token expert kernels (`native_idm_f32`)
 and never the batched expert GEMMs or an int8 path, which only a real MoE model
 reaches (below, and B207).
+
+**Llama-3.2-1B-Instruct's and Qwen3-1.7B's rows were set 2026-11-29**, Float,
+Int8 and KvQ8 for each (Qwen3-0.6B's set), from `measure_gpu_tolerance` at the
+prompts' own ends, native lanes, tuning rows on, reference cache `on`, every
+configuration of the three classes. On Windows, AMD proprietary driver 2.0.353,
+`main` at `d12f8835`: `Vulkan0` RX 7900 XTX at its defaults and with
+`INFR_NO_COOPMAT=1`, and `Vulkan1` the Ryzen 9950X3D's integrated GPU (RDNA2).
+On Linux, Mesa ANV 26.3.1, at `5fe54a84`'s kernels (measured at `08465124`, the
+same tree but for `docs/backlog.md`): the Intel Raptor Lake-U integrated GPU
+(Xe-LP). Each row's comment in `TABLE` says which device and configuration set
+each worst value. Two things stand beside them:
+
+- **Qwen3-1.7B's Int8 steady KL bound is set by one run**, the RX 7900 XTX with
+  `INFR_NO_COOPMAT=1` (one int8 code per activation on the non-coopmat tier,
+  `gemm.mmq_lo` off there): a worst KL of 7.993e-2, where the integrated RDNA2
+  GPU measures 6.33e-2, the RX 7900 XTX at its defaults 4.29e-2 and the Intel
+  GPU 8.55e-3. The bound, 0.16, is loose for those.
+- **Llama-3.2-1B's heads are 64 wide**, so `gpu-kv-turbo3v` runs on an f16 V
+  cache by design (`kv_turbo_align_ok` in `crates/infr-llama/src/seam/mod.rs`
+  wants whole 128-element groups) and measures exactly what `gpu` does on every
+  device. That configuration is no gated class.
+
+Qwen3-1.7B has no planted-bug test of its own: it is the architecture of
+Qwen3-0.6B, which `gpu_planted_qwen3` covers. `gpu_planted_llama32` is the llama
+architecture's ("Mutations"), run on the Intel iGPU so far.
 
 For every row but Qwen3-0.6B's, gemma-3's and the synthetic MoE's, the gap is
 unmeasured: the tolerances are set from legitimate runs only.
@@ -1823,11 +1857,11 @@ the `gpu` and `gpu-float` configurations made no decode recording, and the
 failure list says so for every prompt). `gpu-kv-q8-float` still passes there,
 and says why: `ran with kv.type_v = Q8_0, not the Q4_0 that was set`. A model
 with no row exits 1 with the error naming it, whether it is in the cache
-(`unsloth/Qwen3-1.7B-GGUF:Q4_K_M`) or named by an explicit file of a repository
-that is not (`…:Some-Model-Q4_K_M.gguf`, refused with nothing fetched);
-`--against gpu` exits 2, `--dev cpu` exits 1. On `Vulkan0` a run takes about 75
-s (the forced runs 49.4 s, the greedy check 25.1 s), on `Vulkan1` about 160 s
-(81.4 s and 76.6 s).
+(`unsloth/Qwen3-1.7B-GGUF:Q4_K_M`, which had no row then) or named by an
+explicit file of a repository that is not (`…:Some-Model-Q4_K_M.gguf`, refused
+with nothing fetched); `--against gpu` exits 2, `--dev cpu` exits 1. On
+`Vulkan0` a run takes about 75 s (the forced runs 49.4 s, the greedy check 25.1
+s), on `Vulkan1` about 160 s (81.4 s and 76.6 s).
 
 **What it does not do.** It has no watchdog and no host-memory check (the tests
 have both: a hang is the user's to interrupt, and on an integrated GPU the model
@@ -1904,25 +1938,25 @@ retiring one is a measurement on both GPUs with `measure_gpu_tolerance`, a row
 by the table's rule, the planted bugs re-run, and a `gpu_seam_tolerance_*` case;
 the greedy check then comes with the case.
 
-| Test                                               | Model file                   | Path beyond production greedy                                                    | Here    | Note                                                                                                                                                          |
-| -------------------------------------------------- | ---------------------------- | -------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gpu_seam_matches_cpu_gemma3`                      | gemma-3-1b Q4_K_M            | sliding-window layers, dual rope, sandwich norms                                 | ran     | The one kept although its model has rows and `gpu_seam_tolerance_gemma3` runs its path: those rows were re-set under RADV and Windows has not run them (B207) |
-| `gpu_seam_matches_cpu_gemma3_q2k_iq4nl`            | gemma-3-1b Q2_K              | the IQ4_NL GEMM family and its decode GEMV                                       | ran     | A common prefix, not equality                                                                                                                                 |
-| `gpu_seam_matches_cpu_qwen2`                       | Qwen2.5-0.5B Q4_K_M          | q/k/v biases                                                                     | ran     | Measured on Windows, no row: its float prefill is twenty times further than the other Qwens' (B207)                                                           |
-| `gpu_seam_matches_cpu_qwen3_iq4xs`                 | Qwen3-0.6B IQ4_XS            | the IQ4_XS kernels                                                               | skipped |                                                                                                                                                               |
-| `gpu_seam_matches_cpu_qwen3_q2k`                   | Qwen3-0.6B Q2_K              | the Q2_K and Q3_K kernels                                                        | skipped |                                                                                                                                                               |
-| `gpu_seam_matches_cpu_qwen3_q8_0_i8coopmat`        | Qwen3-0.6B Q8_0              | the int8 cooperative-matrix Q8_0 prefill GEMM (`kernels.vulkan.i8_coopmat`)      | skipped | An opt-in kernel                                                                                                                                              |
-| `gpu_seam_bf16_matches_cpu`                        | Qwen3-0.6B BF16              | bf16 projections converted to f16                                                | skipped | Against the production CPU, not the reference                                                                                                                 |
-| `gpu_seam_matches_cpu_llama`                       | Llama-3.2-1B Q8_0            | interleaved rope, its replayed f16 rope                                          | skipped | The cache here holds the Q4_K_M file only, which this test does not load; the Q4_K_M file was measured on Windows (the three-way table) and has no row        |
-| `gpu_seam_matches_cpu_smollm3`                     | SmolLM3-3B Q4_K_M            | NoPE layers; the static decode, which records nothing                            | ran     | Measured on Windows, no row                                                                                                                                   |
-| `gpu_seam_matches_cpu_gemma4`                      | gemma-4-12b Q4_K_M           | heterogeneous head widths                                                        | ran     |                                                                                                                                                               |
-| `gpu_seam_matches_cpu_gemma4_e2b`                  | gemma-4-E2B Q4_K_M           | per-layer token embeddings (no chain)                                            | ran     | Its prompt takes no batched prefill, so a forced run would score its decode rows only                                                                         |
-| `gpu_seam_matches_cpu_ernie4_5_moe_tokens`         | ERNIE-4.5-21B-A3B Q4_K_M     | a real MoE model on its own routers                                              | ran     | Measured forced along the reference's routing, no row (B207)                                                                                                  |
-| `gpu_seam_paged_moe_matches_resident_and_cpu`      | Qwen3-30B-A3B Q4_K_M         | paged expert cache, one-row prefill chunks, against the resident run and the CPU | ran     | A paged MoE model cannot be forced (B207)                                                                                                                     |
-| `gpu_seam_paged_moe_matches_scout_oracle`          | Llama-4-Scout                | paged expert cache with real eviction, against a recorded prefix                 | skipped |                                                                                                                                                               |
-| `gpu_seam_dense_stream_matches_resident_and_cpu`   | Qwen3-1.7B Q4_K_M            | streamed dense weights, against the resident run and the CPU                     | ran     | The GPU-against-GPU half needs no row                                                                                                                         |
-| `gpu_seam_dense_stream_matches_resident_qwen3_14b` | Qwen3-14B Q8_0               | the same on the fused q/k/v form                                                 | not run | The gate filter leaves it out (`not test(qwen3_14b)`), and the file is not cached here                                                                        |
-| `mtp_head_cpu_vulkan_parity`                       | Qwen3.5-4B (UD-Q4_K_XL, MTP) | the MTP head's draft ids, CPU against Vulkan                                     | ran     | No forced run drives the head                                                                                                                                 |
+| Test                                               | Model file                   | Path beyond production greedy                                                    | Here    | Note                                                                                                                                                                                                    |
+| -------------------------------------------------- | ---------------------------- | -------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gpu_seam_matches_cpu_gemma3`                      | gemma-3-1b Q4_K_M            | sliding-window layers, dual rope, sandwich norms                                 | ran     | The one kept although its model has rows and `gpu_seam_tolerance_gemma3` runs its path: those rows were re-set under RADV and Windows has not run them (B207)                                           |
+| `gpu_seam_matches_cpu_gemma3_q2k_iq4nl`            | gemma-3-1b Q2_K              | the IQ4_NL GEMM family and its decode GEMV                                       | ran     | A common prefix, not equality                                                                                                                                                                           |
+| `gpu_seam_matches_cpu_qwen2`                       | Qwen2.5-0.5B Q4_K_M          | q/k/v biases                                                                     | ran     | Measured on Windows, no row: its float prefill is twenty times further than the other Qwens' (B207)                                                                                                     |
+| `gpu_seam_matches_cpu_qwen3_iq4xs`                 | Qwen3-0.6B IQ4_XS            | the IQ4_XS kernels                                                               | skipped |                                                                                                                                                                                                         |
+| `gpu_seam_matches_cpu_qwen3_q2k`                   | Qwen3-0.6B Q2_K              | the Q2_K and Q3_K kernels                                                        | skipped |                                                                                                                                                                                                         |
+| `gpu_seam_matches_cpu_qwen3_q8_0_i8coopmat`        | Qwen3-0.6B Q8_0              | the int8 cooperative-matrix Q8_0 prefill GEMM (`kernels.vulkan.i8_coopmat`)      | skipped | An opt-in kernel                                                                                                                                                                                        |
+| `gpu_seam_bf16_matches_cpu`                        | Qwen3-0.6B BF16              | bf16 projections converted to f16                                                | skipped | Against the production CPU, not the reference                                                                                                                                                           |
+| `gpu_seam_matches_cpu_llama`                       | Llama-3.2-1B Q8_0            | interleaved rope, its replayed f16 rope                                          | skipped | The cache here holds the Q4_K_M file only, which this test does not load; the Q4_K_M file was measured on Windows (the three-way table) and has rows since 2026-11-29 ("The table"), the Q8_0 file none |
+| `gpu_seam_matches_cpu_smollm3`                     | SmolLM3-3B Q4_K_M            | NoPE layers; the static decode, which records nothing                            | ran     | Measured on Windows, no row                                                                                                                                                                             |
+| `gpu_seam_matches_cpu_gemma4`                      | gemma-4-12b Q4_K_M           | heterogeneous head widths                                                        | ran     |                                                                                                                                                                                                         |
+| `gpu_seam_matches_cpu_gemma4_e2b`                  | gemma-4-E2B Q4_K_M           | per-layer token embeddings (no chain)                                            | ran     | Its prompt takes no batched prefill, so a forced run would score its decode rows only                                                                                                                   |
+| `gpu_seam_matches_cpu_ernie4_5_moe_tokens`         | ERNIE-4.5-21B-A3B Q4_K_M     | a real MoE model on its own routers                                              | ran     | Measured forced along the reference's routing, no row (B207)                                                                                                                                            |
+| `gpu_seam_paged_moe_matches_resident_and_cpu`      | Qwen3-30B-A3B Q4_K_M         | paged expert cache, one-row prefill chunks, against the resident run and the CPU | ran     | A paged MoE model cannot be forced (B207)                                                                                                                                                               |
+| `gpu_seam_paged_moe_matches_scout_oracle`          | Llama-4-Scout                | paged expert cache with real eviction, against a recorded prefix                 | skipped |                                                                                                                                                                                                         |
+| `gpu_seam_dense_stream_matches_resident_and_cpu`   | Qwen3-1.7B Q4_K_M            | streamed dense weights, against the resident run and the CPU                     | ran     | The GPU-against-GPU half needs no row                                                                                                                                                                   |
+| `gpu_seam_dense_stream_matches_resident_qwen3_14b` | Qwen3-14B Q8_0               | the same on the fused q/k/v form                                                 | not run | The gate filter leaves it out (`not test(qwen3_14b)`), and the file is not cached here                                                                                                                  |
+| `mtp_head_cpu_vulkan_parity`                       | Qwen3.5-4B (UD-Q4_K_XL, MTP) | the MTP head's draft ids, CPU against Vulkan                                     | ran     | No forced run drives the head                                                                                                                                                                           |
 
 **Kept, a whole-vocabulary logit cosine against the CPU** (B60: such a cosine
 cannot separate a match from a mismatch; each also asserts something else):
@@ -3108,8 +3142,11 @@ on the integrated GPU they measure higher with two codes than with one (1.51e-2
 against 6.35e-3, still under the row's 2.7e-2 mean bound): the decode attends to
 a more exact KV through the same one-code GEMVs, and these figures move by that
 much between computations of equal accuracy ("How unsteady these figures are").
-Qwen3-1.7B (Q4_K/Q6_K, the dp4a K-quant GEMM) has no tolerance row; it was
-within the Int8 bounds of the other models on one code already.
+Qwen3-1.7B (Q4_K/Q6_K, the dp4a K-quant GEMM) had no tolerance row then; it was
+within the Int8 bounds of the other models on one code already in mean KL (its
+worst KL, below, is above them). Its Int8 row, set 2026-11-29 ("The table"),
+takes its steady KL bound from the same one-code path on the 7900 XTX without
+coopmat, which measured the same 7.99e-2 on 2026-11-29.
 
 **The fused builds against the two-pass ones.** The first build ran gemma-3 3 to
 7 times worse with its fused tiles than with two plain passes, but that build

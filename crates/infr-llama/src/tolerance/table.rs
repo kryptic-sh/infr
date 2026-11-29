@@ -151,6 +151,15 @@ use PathClass::{Float, FloatNoCoopmat, Int8, KvQ8};
 /// the two Float rows and not toward the Int8 row. The comment above each gemma row says which
 /// figures it was set from.
 ///
+/// **Llama-3.2-1B's and Qwen3-1.7B's rows, 2026-11-29**, from `measure_gpu_tolerance` at the
+/// prompts' own ends, native lanes, tuning rows on, reference cache `on`, every configuration of
+/// the three classes: on Windows, AMD proprietary driver 2.0.353, `main` at `d12f8835`, `Vulkan0`
+/// RX 7900 XTX at its defaults and with `INFR_NO_COOPMAT=1`, and `Vulkan1` the Ryzen 9950X3D's
+/// integrated GPU (RDNA2); and on Linux, Mesa ANV 26.3.1, at `5fe54a84`'s kernels (measured at
+/// `08465124`, the same tree but for `docs/backlog.md`), the Intel Raptor Lake-U integrated GPU
+/// (Xe-LP). The comment above each row says which device and configuration set each worst
+/// value.
+///
 /// **How each value was set**, separately for the first rows and for the rest, from the worst
 /// legitimate value over every device, configuration, prompt and phase: KL max and mean times 2;
 /// the top-k cosine's distance from 1 times 2 (floored at 0.01 where a row has no usable cosine);
@@ -256,6 +265,44 @@ pub const TABLE: &[Entry] = &[
         t(4.9e-2, 3.8e-3, 0.9591, 6.5e-2, 1.00, 3),
         t(5.8e-2, 3.3e-2, 0.9591, 1.4e-1, 1.00, 3),
     ),
+    // Every worst value from the RX 7900 XTX at its defaults, `gpu-float-ub32`, prefill: KL
+    // 2.675e-5, mean 2.48e-6, cosine 0.999983, logit deviation 1.615e-3, no top-1 miss and
+    // nothing ranked above the reference's choice. The first rows measure less (KL 1.6e-6) and
+    // take the steady bound. `gpu_planted_llama32` on the Intel iGPU (2026-11-29): (d) caught at
+    // 3.2x the KL bound, only (d1) missed, as the table allows; not yet run on the AMD devices.
+    row(
+        "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+        Float,
+        t(5.4e-5, 5.0e-6, 0.9999, 2.5e-3, 0.25, 1),
+        t(5.4e-5, 5.0e-6, 0.9999, 2.5e-3, 0.25, 1),
+    ),
+    // From position 2 on: KL 5.767e-3 (RX 7900 XTX at its defaults, `gpu` and `gpu-ub32`,
+    // prefill), mean 9.72e-4 (the same, `gpu`), cosine 0.995762 (the same, `gpu-ub32`, decode),
+    // logit deviation 3.322e-2 (the integrated RDNA2 GPU, `gpu` and `gpu-ub32`, prefill), one
+    // token at most ranked above the reference's choice (decode, on every device), and the widest
+    // top-1 miss at a 0.042-nat margin (Intel, `gpu`, decode), under the 1-nat floor. The first
+    // rows: mean 1.693e-3 (the integrated RDNA2 GPU, both configurations), which sets their mean
+    // bound; every other value is under the steady bound, which they take.
+    row(
+        "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+        Int8,
+        t(1.2e-2, 2.0e-3, 0.9915, 5.0e-2, 1.00, 3),
+        t(1.2e-2, 3.4e-3, 0.9915, 5.0e-2, 1.00, 3),
+    ),
+    // From position 2 on: KL 5.863e-3, cosine 0.995769 and logit deviation 1.533e-2 (RX 7900 XTX
+    // at its defaults, prefill), mean 6.65e-4 (RX 7900 XTX with `INFR_NO_COOPMAT=1`, decode), one
+    // token at most ranked above the reference's choice, and the widest top-1 miss at a
+    // 0.117-nat margin (that device, and the integrated RDNA2 GPU, decode). The first rows measure
+    // less (KL 2.79e-4, RX 7900 XTX with `INFR_NO_COOPMAT=1`) and take the steady bound. The
+    // model's heads are 64 wide, so `gpu-kv-turbo3v`, which is no gated class, runs on an f16 V
+    // cache by design (`kv_turbo_align_ok` wants whole 128-element groups) and measures what `gpu`
+    // does.
+    row(
+        "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+        KvQ8,
+        t(1.2e-2, 1.4e-3, 0.9915, 2.3e-2, 1.00, 3),
+        t(1.2e-2, 1.4e-3, 0.9915, 2.3e-2, 1.00, 3),
+    ),
     row(
         "Qwen3-0.6B-Q4_K_M.gguf",
         Float,
@@ -273,6 +320,45 @@ pub const TABLE: &[Entry] = &[
         KvQ8,
         t(3.9e-2, 2.5e-3, 0.9479, 3.1e-2, 1.00, 3),
         t(3.9e-2, 2.5e-3, 0.9479, 3.1e-2, 1.00, 3),
+    ),
+    // Qwen3-1.7B's rows have no planted bug of their own: the architecture is Qwen3-0.6B's,
+    // whose rows `gpu_planted_qwen3` holds to its bugs. Every steady worst value here is from the
+    // RX 7900 XTX at its defaults, `gpu-float-ub32`, prefill: KL 5.357e-5, mean 3.20e-6, cosine
+    // 0.999942, logit deviation 8.511e-4, no top-1 miss and nothing ranked above the reference's
+    // choice. The first rows: mean 3.452e-6 (the same configuration), which sets their mean
+    // bound; every other value is under the steady bound, which they take.
+    row(
+        "Qwen3-1.7B-Q4_K_M.gguf",
+        Float,
+        t(1.1e-4, 6.5e-6, 0.9998, 1.3e-3, 0.25, 1),
+        t(1.1e-4, 7.0e-6, 0.9998, 1.3e-3, 0.25, 1),
+    ),
+    // From position 2 on: KL 7.993e-2, mean 2.04e-3 and logit deviation 4.233e-2 (RX 7900 XTX
+    // with `INFR_NO_COOPMAT=1`, `gpu`, prefill), cosine 0.97009 (RX 7900 XTX at its defaults,
+    // `gpu-ub32`, prefill), one token at most ranked above the reference's choice, and the widest
+    // top-1 miss at a 0.252-nat margin (the `INFR_NO_COOPMAT=1` run's `gpu` prefill), under the
+    // 1-nat floor. The KL bound is set by that run alone: one int8 code per activation on the
+    // non-coopmat tier, whose worst is 7.993e-2 where the integrated RDNA2 GPU measures 6.33e-2,
+    // the RX 7900 XTX at its defaults 4.29e-2 and the Intel GPU 8.55e-3, so the bound is loose for
+    // them. The first rows: mean 4.138e-3 (the integrated RDNA2 GPU, `gpu-ub32`), which sets their
+    // mean bound; every other value is under the steady bound, which they take.
+    row(
+        "Qwen3-1.7B-Q4_K_M.gguf",
+        Int8,
+        t(1.6e-1, 4.1e-3, 0.9401, 6.4e-2, 1.00, 3),
+        t(1.6e-1, 8.3e-3, 0.9401, 6.4e-2, 1.00, 3),
+    ),
+    // From position 2 on: KL 3.098e-2 and mean 1.18e-3 (the integrated RDNA2 GPU, prefill),
+    // cosine 0.98140 (Intel, prefill), logit deviation 2.369e-2 (the integrated RDNA2 GPU,
+    // decode), two tokens at most ranked above the reference's choice (prefill, that GPU and the
+    // RX 7900 XTX with `INFR_NO_COOPMAT=1`), and the widest top-1 miss at a 0.066-nat margin (the
+    // integrated RDNA2 GPU, prefill), under the 1-nat floor. The first rows measure less (KL
+    // 1.60e-4, Intel) and take the steady bound.
+    row(
+        "Qwen3-1.7B-Q4_K_M.gguf",
+        KvQ8,
+        t(6.2e-2, 2.4e-3, 0.9628, 3.6e-2, 1.00, 5),
+        t(6.2e-2, 2.4e-3, 0.9628, 3.6e-2, 1.00, 5),
     ),
     row(
         "Qwen3.5-0.8B-Q4_K_M.gguf",

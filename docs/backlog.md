@@ -10399,11 +10399,12 @@ Linux machine as well as on the Windows box.
   `docs/gpu-tolerance.md` lists them one by one): `gpu_seam_golden_qwen3moe`,
   the last text hash, and the real-MoE token and cosine tests (the Int8 routing
   near tie of a real MoE model is undecided, B207); the exact-token tests of
-  Qwen2.5, Llama-3.2-1B and SmolLM3 (measured on Windows, no row); the KV-format
-  cosine tests (only the coupled q8_0 cache has a row; turbo3's distance is
-  unexplained, B207); the models not cached on the Linux machine.
-  `gpu_seam_matches_cpu_gemma3` goes once `gpu_seam_tolerance_gemma3` has passed
-  on the Windows box against the rows re-set under RADV.
+  Qwen2.5, Llama-3.2-1B Q8_0 and SmolLM3 (no row; the Llama-3.2-1B Q4_K_M file
+  has rows since 2026-11-29); the KV-format cosine tests (only the coupled q8_0
+  cache has a row; turbo3's distance is unexplained, B207); the models not
+  cached on the Linux machine. `gpu_seam_matches_cpu_gemma3` goes once
+  `gpu_seam_tolerance_gemma3` has passed on the Windows box against the rows
+  re-set under RADV.
 - **Owed on the Windows box:** the `gpu_seam_tolerance_*` tests on both GPUs
   with the greedy check in them, which has run under RADV only.
 - **What the retired golden unblocks:** `attn_split.decode_min_chunk` on the RX
@@ -11457,45 +11458,29 @@ queue against two, tokens per second and the pager's upload time.
   leaked one.
 - **Metal's waits were not reviewed** for the same unbounded-wait pattern.
 
-### B-TOL-ROWS-LLAMA-QWEN3-1.7B — two benchmark models have no GPU tolerance row (2026-11-29)
+### B-TOL-ROWS-LLAMA-QWEN3-1.7B — what the new Llama-3.2-1B and Qwen3-1.7B rows leave (2026-11-29)
 
 **Kind:** coverage gap, being closed.
 
-`infr tune check` refuses Llama-3.2-1B-Instruct Q4_K_M and Qwen3-1.7B Q4_K_M
-("the GPU tolerance table has no row for … nothing was scored and this is not a
-pass"): the table in `crates/infr-llama/src/tolerance/table.rs` has rows for
-ERNIE-4.5-0.3B (F16, Q4_K_M), gemma-3-1b Q4_K_M, LFM3-1.7B (F16, Q4_K_M),
-Qwen3-0.6B Q4_K_M and Qwen3.5-0.8B Q4_K_M only. So no llama-architecture model
-is held to the gate, although both files are the speed benchmarks of the Intel
-and AMD work. Both are already registered as tolerance cases in
-`crates/infr-llama/tests/support/forced.rs` (`llama32-1b`, `qwen3-1.7b`).
+Llama-3.2-1B-Instruct Q4_K_M and Qwen3-1.7B Q4_K_M have Float, Int8 and KvQ8
+rows in `TABLE` (`crates/infr-llama/src/tolerance/table.rs`), set 2026-11-29
+from the AMD session's three devices and the Intel iGPU (docs/gpu-tolerance.md,
+"The table"), so `infr tune check` scores them. Left:
 
-The split agreed between the two sessions (2026-11-29): the Windows session runs
-`measure_gpu_tolerance` (`INFR_TOL_MODELS=llama32-1b,qwen3-1.7b`) on the Ryzen
-iGPU, the RX 7900 XTX at its defaults and the RX 7900 XTX with
-`INFR_NO_COOPMAT=1`, and sends the per-configuration figures; the Intel session
-measures the Raptor Lake-U iGPU, sets the rows from the worst device by the
-doc's rule (docs/gpu-tolerance.md, "The table"), and lands them. Planted bugs:
-Qwen3-1.7B relies on `gpu_planted_qwen3` (Qwen3-0.6B, the same architecture);
-the llama architecture has none, so a `gpu_planted_llama32` is to be added and
-run on every device before its row lands.
-
-Status (2026-11-29): the AMD session has run all three devices and sent the
-worst values per configuration (`main` at `d12f8835`, reference cache on); it
-keeps the raw logs and the extraction script, so ask it to resend them. Left:
-the Intel measurement, `gpu_planted_llama32`, then the rows.
-
-### B-TURBO3V-LLAMA — llama32-1b's turbo3v run matches its plain int8 run (2026-11-29)
-
-**Kind:** finding, not investigated.
-
-In the AMD session's `measure_gpu_tolerance` runs for the new tolerance rows,
-`llama32-1b`'s `gpu-kv-turbo3v-ref` was identical to `gpu-ref` in every phase on
-the RX 7900 XTX (with and without coopmat) and on the Ryzen iGPU, while
-`qwen3-1.7b`'s two differ. Either the turbo3v V cache is never selected for the
-llama architecture, or the configuration's edit does not reach that model's run.
-Check which KV format the llama run actually allocates under `gpu-kv-turbo3v`
-before its tolerance row is set.
+- **`gpu_planted_llama32` has run on the Intel iGPU only** (2026-11-29: passed;
+  (d) caught in Float at 3.19x, (d1) missed, as allowed). The AMD devices are to
+  run it
+  (`INFR_DEV=VulkanN cargo nextest run -p infr-llama --release --features mutations --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(gpu_planted_llama32)'`)
+  and its `PLANTED` lines go in docs/gpu-tolerance.md ("Mutations"). Qwen3-1.7B
+  relies on `gpu_planted_qwen3`, the same architecture.
+- **No `gpu_seam_tolerance_*` test runs the two models**; only `infr tune check`
+  scores them. A test calling `forced::gate("llama32-1b")` and
+  `forced::gate("qwen3-1.7b")`, beside `gpu_seam_tolerance_qwen3`, would put
+  them under the gate filter.
+- **Qwen3-1.7B's Int8 steady KL bound is set by one run** (RX 7900 XTX with
+  `INFR_NO_COOPMAT=1`, one int8 code on the non-coopmat tier), so it is loose
+  for the other devices. Needs a call: keep it, or turn on two int8 codes
+  (`gemm.mmq_lo`) for that tier and re-set the row without the one-code run.
 
 ### B235 — CPU prefill cache blocking: what it does not cover, and what was not run (2026-11-29)
 

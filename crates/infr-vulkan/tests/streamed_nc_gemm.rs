@@ -38,7 +38,6 @@
 //!
 //! Run: `cargo test -p infr-vulkan --release --test streamed_nc_gemm -- --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
-use infr_core::config::Config;
 use infr_core::{DType, Graph, Op, TensorDesc};
 use infr_vulkan::pager::{
     buffer_identity, DenseBytes, DensePagerLayout, DensePoolSpec, DenseSource,
@@ -391,11 +390,9 @@ fn streamed_breaching_weight_keeps_the_gemv() {
             return;
         }
     };
-    let mut cfg = Config::default();
-    cfg.device.dev = infr_testkit::env_config().device.dev;
+    let mut cfg = infr_testkit::env_device_config();
     // The whole weight is exactly the cap, so it breaches; a 64-row chunk of it does not.
     cfg.kernels.vulkan.bda_chunk_elems = Some((c.out_f * IN_F) as u64);
-    infr_testkit::honour_env(&mut cfg);
     let be = VulkanBackend::new_with(Arc::new(cfg)).expect("Vulkan device");
     let label = label(&c);
     let wb = weight_bytes(c.dt, c.out_f);
@@ -749,10 +746,8 @@ fn breaching_weight_in_the_multi_row_band_takes_the_gemv() {
         out_f: 192,
         skip_rows: 0,
     };
-    let mut cfg = Config::default();
-    cfg.device.dev = infr_testkit::env_config().device.dev;
+    let mut cfg = infr_testkit::env_device_config();
     cfg.kernels.vulkan.bda_chunk_elems = Some((c.out_f * c.in_f) as u64);
-    infr_testkit::honour_env(&mut cfg);
     let be = VulkanBackend::new_with(Arc::new(cfg)).expect("Vulkan device");
     let wb = infr_testkit::synth_weight(c.dt, c.out_f * c.in_f, 7);
     let x = infr_testkit::gen_f32(c.m * c.in_f, 11);

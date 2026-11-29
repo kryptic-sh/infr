@@ -265,11 +265,7 @@ pub fn find_model(key: &str) -> Option<std::path::PathBuf> {
 /// config's environment layer as the CLI reads it, and [`infr_testkit::honour_env`]'s (the forced
 /// wave64 path, the tuning settings and the capability masks).
 pub fn env_cfg() -> EngineConfig {
-    let env = infr_testkit::env_config();
-    let mut cfg = EngineConfig::default();
-    cfg.device.dev = env.device.dev;
-    infr_testkit::honour_env(&mut cfg);
-    cfg
+    infr_testkit::env_device_config()
 }
 
 pub fn load(path: &std::path::Path) -> SeamModel {

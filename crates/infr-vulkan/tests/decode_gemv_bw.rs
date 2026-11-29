@@ -3,7 +3,7 @@
 //! GB/s is TRUE DRAM bandwidth (the in-model INFR_PROF_OPS numbers for small tensors are cache-
 //! contaminated). A/Bs the RM=1 grid vs the multi-output-row (RM=2/4) grid, and asserts the RM
 //! path is BIT-IDENTICAL to RM=1 (per-row math is unchanged). Runs on the device `INFR_DEV` names
-//! and prints it; skips an integrated GPU (its hang watchdog). Run:
+//! and prints it; skips an integrated GPU (its hang watchdog) and a non-Vulkan `INFR_DEV`. Run:
 //!   INFR_DEV=Vulkan0 cargo test -p infr-vulkan --test decode_gemv_bw -- --ignored --nocapture
 use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
@@ -51,12 +51,18 @@ fn decode_gemv_bw() {
         }
         t
     };
-    // The device the environment names (`INFR_DEV`; unset keeps the backend's default).
-    let dev = infr_testkit::env_config().device.dev;
+    // The device the environment names (`INFR_DEV`; unset keeps the backend's default). A name
+    // that is not a Vulkan device (`cpu`, `metal`) would open the default Vulkan device instead.
+    let dev = infr_testkit::env_device_config().device.dev;
+    if let Some(name) = dev
+        .as_deref()
+        .filter(|d| !d.trim().is_empty() && infr_core::config::vulkan_dev_spec(Some(d)).is_none())
+    {
+        eprintln!("skip: INFR_DEV={name:?} is not a Vulkan device; this bench measures one");
+        return;
+    }
     let be_for = |mode: &str| -> VulkanBackend {
-        let mut cfg = infr_core::config::Config::default();
-        cfg.device.dev = dev.clone();
-        infr_testkit::honour_env(&mut cfg);
+        let mut cfg = infr_testkit::env_device_config();
         for (key, value) in mode_tune(mode) {
             cfg.kernels.vulkan.tune.pin(key, &value);
         }

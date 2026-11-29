@@ -32,7 +32,6 @@
 //!
 //! Run: `cargo test --release -p infr-vulkan --test attn_decode_parity`
 use infr_core::backend::{Backend, Buffer, BufferUsage};
-use infr_core::config::Config;
 use infr_vulkan::VulkanBackend;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -541,10 +540,8 @@ fn run_shape(be: &VulkanBackend, s: &Shape) -> Legs {
 /// legs go through the production selector rather than a test-only entry point. The device is
 /// still the one `INFR_DEV` names.
 fn backend(attn_decode: bool) -> Option<VulkanBackend> {
-    let mut cfg = Config::default();
-    cfg.device.dev = infr_testkit::env_config().device.dev;
+    let mut cfg = infr_testkit::env_device_config();
     cfg.kernels.vulkan.attn_decode = attn_decode;
-    infr_testkit::honour_env(&mut cfg);
     infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg)))
 }
 

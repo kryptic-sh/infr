@@ -22,11 +22,8 @@ fn find_gguf(repo: &str, file: &str) -> Option<PathBuf> {
 
 /// The device these tests load on (`INFR_DEV`, else the default pick).
 fn engine_cfg(release: bool) -> infr_llama::EngineConfig {
-    let env = infr_testkit::env_config();
-    let mut cfg = infr_llama::EngineConfig::default();
-    cfg.device.dev = env.device.dev;
+    let mut cfg = infr_testkit::env_device_config();
     cfg.paging.release_uploaded = release;
-    infr_testkit::honour_env(&mut cfg);
     cfg
 }
 

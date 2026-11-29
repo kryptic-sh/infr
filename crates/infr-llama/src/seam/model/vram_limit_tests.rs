@@ -60,10 +60,7 @@ mod tests {
         ctx: Option<usize>,
         edit: impl FnOnce(&mut EngineConfig),
     ) -> Arc<EngineConfig> {
-        let env = infr_testkit::env_config();
-        let mut cfg = EngineConfig::default();
-        cfg.device.dev = env.device.dev;
-        infr_testkit::honour_env(&mut cfg);
+        let mut cfg = infr_testkit::env_device_config();
         cfg.kernels.vulkan.vram_limit = Some(SizeSpec::Bytes(limit));
         cfg.device.ctx = ctx.map(|c| SizeSpec::Bytes(c as u64));
         edit(&mut cfg);

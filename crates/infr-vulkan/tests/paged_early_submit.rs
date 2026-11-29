@@ -40,11 +40,9 @@ const SLOTS: usize = 3;
 /// A backend on the `INFR_DEV` device with the given early-submit cadence and, optionally, a
 /// forced submit-splitter cap.
 fn backend(early_submit: usize, submit_dispatches: Option<usize>) -> VulkanBackend {
-    let mut cfg = Config::default();
-    cfg.device.dev = infr_testkit::env_config().device.dev;
+    let mut cfg = infr_testkit::env_device_config();
     cfg.paging.early_submit = early_submit;
     cfg.device.submit_dispatches = submit_dispatches;
-    infr_testkit::honour_env(&mut cfg);
     VulkanBackend::new_with(Arc::new(cfg)).expect("Vulkan device")
 }
 

@@ -49,6 +49,24 @@ pub fn honour_env(cfg: &mut Config) {
     carry_gpu_knobs(&ConfigLayer::env().expect("test environment config"), cfg);
 }
 
+/// The config a GPU test helper starts from: the shipped defaults, on the device the environment
+/// names (`INFR_DEV`, `device.dev`; unset keeps the backend's default pick), with [`honour_env`]'s
+/// GPU knobs. No other environment knob reaches it, so a test's own settings are the only ones
+/// that differ from the defaults; set them on the result.
+pub fn env_device_config() -> Config {
+    env_device_config_in(&ConfigLayer::env().expect("test environment config"))
+}
+
+/// [`env_device_config`] over an environment layer the caller parsed.
+fn env_device_config_in(layer: &PartialConfig) -> Config {
+    let mut cfg = Config::default();
+    cfg.device.dev = Config::load_from_layers(std::slice::from_ref(layer))
+        .device
+        .dev;
+    carry_gpu_knobs(layer, &mut cfg);
+    cfg
+}
+
 /// The tuning-resolution settings [`carry_gpu_knobs`] carries as a layer over the helper's config:
 /// the built-in rows switch (`INFR_TUNE_NO_ROWS`), the tuning file (`INFR_TUNE_FILE`) and the
 /// ids of the table rows to ignore (`INFR_TUNE_DISABLE`).
@@ -246,6 +264,21 @@ mod tests {
         assert!(!cfg.kernels.vulkan.tuning.rows);
         assert!(cfg.kernels.vulkan.force_wave64);
         assert_eq!(cfg.device.dev, None);
+    }
+
+    /// The device and the GPU knobs arrive; a knob that is neither does not.
+    #[test]
+    fn env_device_config_takes_the_device_and_the_gpu_knobs_only() {
+        let cfg = env_device_config_in(&env_layer(&[
+            ("INFR_DEV", "Vulkan7"),
+            ("INFR_FORCE_WAVE64", "1"),
+            ("INFR_SEAM_NO_REPLAY", "1"),
+        ]));
+        assert_eq!(cfg.device.dev.as_deref(), Some("Vulkan7"));
+        assert!(cfg.kernels.vulkan.force_wave64);
+        assert!(!cfg.kernels.vulkan.no_replay, "not a GPU-path knob");
+        let unset = env_device_config_in(&env_layer(&[]));
+        assert_eq!(unset.device.dev, None, "unset keeps the default pick");
     }
 
     /// `INFR_TUNE_NO_ROWS` turns the built-in rows off in a hand-built config as a config loaded

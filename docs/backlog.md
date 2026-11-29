@@ -46,6 +46,32 @@ timing- or watchdog-sensitive test that a loaded CPU pushes past a bound. Next
 time, write the full output to a file and keep it, so the failing test's name
 and message survive.
 
+### B-PROF-METAL-TAPE — Metal's decode tape is a profiling blind spot with no notice (2026-11-29)
+
+**Kind:** gap, found by reading; not fixed, and not testable here (no Metal
+device). Vulkan's decode replay now logs one warning and counts its replays into
+the `INFR_PROF_OPS` exit report (`infr_core::prof::note_untimed_replay`, called
+from `adapter::execute` and `execute_chain`). Metal's tape (`infr-metal`
+`exec.rs`, `replay_tape`) says nothing: under `prof.metal_device_time=flush` a
+replayed token is never walked op by op, so the device rows are a sample of the
+one recorded token, as `docs/metal.md` says, but the run itself gives no sign.
+Fix: call `infr_core::prof::note_untimed_replay` from `replay_tape` when the
+device-time mode is `flush` (`counters` already disables the tape), with wording
+that fits "attributed to one token" rather than "not timed", and check it on a
+Mac.
+
+### B-PROF-BENCH-LAST-TEST — `infr bench -p X -n Y` profiles only the last test on Vulkan (2026-11-29)
+
+**Kind:** surprising behaviour, confirmed by a run; not changed.
+`SeamModel::bench_vulkan` calls `infr_prof_rt::gpu_reset` after each test's
+warmup, so with both `-p` and `-n` set the `INFR_PROF_OPS` exit report covers
+the decode test alone: the prefill rows are dropped. Seen on the iGPU (Vulkan1,
+Qwen3-0.6B Q4_K_M, `-p 64 -n 16`), where the report was empty because the decode
+replayed. `docs/perf/benchmarking.md` says to profile prefill and decode in
+separate runs. Options: reset only before the first test, or print the per-op
+report per test (a heading each) instead of one at exit. Needs a call on which
+report shape the bench should have.
+
 ### B-BRANCHES-IN-FLIGHT — branches in progress and who owns them (2026-11-29)
 
 **Kind:** a record of work not yet on `main`, kept so none is forgotten. The
@@ -287,10 +313,9 @@ What is confirmed: the RX 9060 XT advertises `VK_EXT_shader_float8` with
   2026-12-05 (B-IMAGE-INPUT). #120's `nc_fa` unroll cap comes as its own PR, to
   be measured here on the iGPU and on the XTX with `INFR_NO_COOPMAT=1`
   (B-GQA-DECODE-PARKED).
-- **Next in the queue:** B233 (`%Z` strftime on Windows), B-SYNTH-GPU-DEVICE,
-  plan 11 G3/G4, the `TILE_BKS` per-device tuning candidate, the f32 `slo`
-  staging cost, B-GEMMA3-FLOAT-GREEDY-WIN-IGPU, B-MOE-FLOAT-BITS-WIN-XTX and
-  B-WIN-VRAM-LIMIT.
+- **Next in the queue:** B233 (`%Z` strftime on Windows), plan 11 G3/G4, the
+  `TILE_BKS` per-device tuning candidate, the f32 `slo` staging cost,
+  B-GEMMA3-FLOAT-GREEDY-WIN-IGPU, B-MOE-FLOAT-BITS-WIN-XTX and B-WIN-VRAM-LIMIT.
 
 ### B-CI-PR-SCOPE — scope pull request CI runs to the jobs a change needs (asked by the owner, 2026-11-28)
 
@@ -3698,28 +3723,6 @@ Still on a flat or tiled grid, each needing real shader rework:
 
 Only the GEMM tiles are near today's shapes. `decode_gemv_bw` (a bench) skips an
 integrated device: its single-submit loop reset the iGPU when pointed at it.
-
-### B-SYNTH-GPU-DEVICE — whole-model synthetic GPU tests ignore `INFR_DEV` (2026-11-16)
-
-**Tag:** test coverage · **Blocked on:** nothing
-
-`crates/infr-llama/tests/synthetic_deepseek2.rs` loads every model through its
-`load` helper with `EngineConfig::default()`, and
-`SeamModel::prefill_logits_vulkan` builds its backend from that config, so
-`INFR_DEV` is never read: the whole-model GPU tests there
-(`gpu_synthetic_deepseek4_*`, `gpu_synthetic_deepseek2_*` and the rest) have
-only ever run on the default device (the discrete GPU here), never on the
-integrated GPU, whatever the run was told. The op-level tests in
-`seam_op_parity.rs` do honour it (they build `VulkanBackend::new()`, which reads
-the environment). Verified 2026-11-16: a capture run with `INFR_DEV=Vulkan1`
-produced logits bit-identical to Vulkan0 through `load`, and different ones once
-the config came from `EngineConfig::load_from_env()`. Fix: build the test config
-with `EngineConfig::load_from_env()` (or copy just the device field from it) in
-`load`, and check the other synthetic test files for the same helper.
-
-**Also open:** S2's ratio-0 logits check was done once by hand (see
-`docs/plan/09-deepseek-v4-compressed.md` § 3); a permanent V4 lock needs
-llama.cpp to bless the synthetic file, per `docs/synthetic-models.md` rule 2.
 
 ### B-DSV4-WIRING — what the V4 graph slice still owes (2026-08-10)
 

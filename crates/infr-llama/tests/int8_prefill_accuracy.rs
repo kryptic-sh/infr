@@ -211,10 +211,7 @@ impl Score {
 }
 
 fn model(path: &Path, f: impl FnOnce(&mut infr_llama::EngineConfig)) -> infr_llama::SeamModel {
-    let env = infr_testkit::env_config();
-    let mut cfg = infr_llama::EngineConfig::default();
-    cfg.device.dev = env.device.dev;
-    infr_testkit::honour_env(&mut cfg);
+    let mut cfg = infr_testkit::env_device_config();
     f(&mut cfg);
     infr_llama::SeamModel::load_with(path, None, std::sync::Arc::new(cfg)).expect("model load")
 }

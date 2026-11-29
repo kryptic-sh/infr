@@ -15,7 +15,6 @@
 //!
 //! Run: `cargo test -p infr-vulkan --release --test first_forward_split -- --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
-use infr_core::config::Config;
 use infr_core::{DType, Graph, Op, TensorDesc};
 use infr_vulkan::VulkanBackend;
 use std::sync::Arc;
@@ -32,11 +31,9 @@ const ROWS: usize = 8;
 
 /// A backend on the `INFR_DEV` device; `wave64` forces the slow class.
 fn backend(wave64: bool, submit_dispatches: Option<usize>) -> VulkanBackend {
-    let mut cfg = Config::default();
-    cfg.device.dev = infr_testkit::env_config().device.dev;
+    let mut cfg = infr_testkit::env_device_config();
     cfg.device.submit_dispatches = submit_dispatches;
-    infr_testkit::honour_env(&mut cfg);
-    // After `honour_env`, which copies the environment's `force_wave64` over the config's.
+    // After `env_device_config`, which copies the environment's `force_wave64` over the default.
     cfg.kernels.vulkan.force_wave64 |= wave64;
     VulkanBackend::new_with(Arc::new(cfg)).expect("Vulkan device")
 }

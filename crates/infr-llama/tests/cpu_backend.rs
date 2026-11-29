@@ -412,14 +412,12 @@ fn model_cfg(
 /// cache blocking (`kernels.cpu.prefill_*`), which must not move them.
 fn env_cfg() -> infr_llama::EngineConfig {
     let env = infr_testkit::env_config();
-    let mut cfg = infr_llama::EngineConfig::default();
-    cfg.device.dev = env.device.dev;
+    let mut cfg = infr_testkit::env_device_config();
     cfg.debug.cpu_op_hash = env.debug.cpu_op_hash;
     cfg.kernels.cpu.max_tier = env.kernels.cpu.max_tier;
     cfg.kernels.cpu.prefill_rows = env.kernels.cpu.prefill_rows;
     cfg.kernels.cpu.prefill_tokens = env.kernels.cpu.prefill_tokens;
     cfg.kernels.cpu.prefill_span = env.kernels.cpu.prefill_span;
-    infr_testkit::honour_env(&mut cfg);
     cfg
 }
 

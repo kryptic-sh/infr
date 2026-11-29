@@ -80,6 +80,20 @@ configured path with the model's short name added, passed through
 `prof.out` holds the parent's report and profile the ordinary models in a
 separate run.
 
+### B-BARE-PRINT-CUT — the bare-print guard skips most of `infr-vulkan/src/lib.rs` (2026-11-30)
+
+**Kind:** gap in a check, found by reading; not fixed.
+`no_bare_print_outside_the_sanctioned_categories`
+(`crates/infr-core/tests/no_bare_print.rs`, `scan_file`) cuts each file at its
+first line starting with `#[cfg(test)]` and treats the rest as test output. In
+`infr-vulkan/src/lib.rs` the first such line is the attribute on a test module
+declaration among the `mod` lines at the top (`#[cfg(test)] mod kq_gemm_tests;`,
+and `mod gemv_variant_tests;` beside it), so none of the file's production code
+below them is scanned. Any other file that declares a test module before its
+code has the same hole. Fix: cut only at a `#[cfg(test)]` followed by an inline
+`mod … {` (or skip just the item an attribute covers), then count what the guard
+newly reports.
+
 ### B-BRANCHES-IN-FLIGHT — branches in progress and who owns them (2026-11-29)
 
 **Kind:** a record of work not yet on `main`, kept so none is forgotten. The

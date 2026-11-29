@@ -434,6 +434,48 @@ read and agree. Not read: the `attn_flash_warp*`, `attn_partial*` and combine
 kernel internals, the KV store kernels, serve's prefix reuse, the pager paths,
 and Metal and CPU.
 
+### B-IMAGE-VIDEO-GEN — image and video generation: considered, deferred (owner, 2026-11-30)
+
+**Kind:** considered and deferred, by the owner's decision. Not started.
+
+**What it would need.** Modern image and video generators (Flux, SD3, and
+Wan-style video models) are diffusion transformers, built from the same blocks
+as an LLM: GEMMs, attention, norms, SiLU/GELU and RoPE-style positions, over
+GGML-style quantized weights, with a text encoder that is itself a small
+transformer. What differs:
+
+- **No decode and no KV cache.** A generation runs the whole latent through the
+  network for 20 to 50 denoising steps, each like one large prefill. So it is
+  compute-bound GEMM and attention work, and infr's decode GEMVs, KV formats,
+  paging and append path do not apply.
+- **Very long non-causal attention.** A 1024x1024 image is about 4K patches, and
+  a few seconds of video is hundreds of thousands of tokens across space and
+  time, with full (not causal) masks.
+- **New parts:** conv2d/conv3d kernels for the VAE (and older UNet models),
+  schedulers and samplers, classifier-free guidance (about twice the batch), new
+  model formats, image and video I/O, and a new server API.
+
+**Why deferred.** It is a different product from infr's current priorities: LLM
+serving for coding agents (B-LONG-CONTEXT-PRIORITY) and plan 20's reference
+kernels. Most of what those build would not serve it, and it would take effort
+from them. Its accuracy rule also needs a reference infr does not have:
+llama.cpp does not generate images, so stable-diffusion.cpp (or diffusers) would
+be the oracle, with a new image tolerance harness. Output that looks right is
+not evidence here. Video is harder still, and practical only once the streaming
+and long-attention work matures.
+
+**What carries over:** the prefill GEMMs (int8 and coopmat), flash attention at
+long sequence lengths, the quantized weight formats, and the diffusion-gemma
+canvas path (`AttnMask::Canvas`, its bidirectional `[lo, kv_len)` attention and
+step loop).
+
+**When to pick it up:** after the long-context work and plan 20 have landed,
+write a plan under `docs/plan/` for one recent image model people run (a Flux or
+SD3.5 variant), with stable-diffusion.cpp as the reference. Its first slice
+would be the VAE conv kernels and the denoising loop through the seam, so it
+runs on CPU, Vulkan and Metal with a CPU reference. Video only after image
+generation is solid.
+
 ### B-UNTESTED-HW-KERNELS — research kernels and math paths for hardware we do not have (asked by the owner, 2026-11-29)
 
 **Kind:** research, then deferred work. Not started; to be picked up after plan

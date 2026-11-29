@@ -793,6 +793,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The non-coopmat flash prefill attention unrolls P·V in 8-key groups**
+  instead of over all 64 keys of a block (`attn_nc_fa.comp`), which stops the
+  register spill that a full unroll causes on RADV GCN. Measured on an RX 580
+  (RADV POLARIS10, Mesa 26.2.7): Qwen2.5-Coder-3B Q4_K_M pp512 124.0 to 124.4
+  t/s over three alternated runs and pp2048 122.85 to 124.3 over two. Not
+  measured on any other device.
 - **A MoE model's prefill chunk on a Vulkan device that uses no packed int8 dot
   is capped at `infr_core::tensor::MOE_SMALL_M_CHUNK_CAP` rows**, as it already
   was for a model whose expert widths the batched expert GEMMs cannot cover.

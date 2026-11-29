@@ -542,8 +542,7 @@ fn run_shape(be: &VulkanBackend, s: &Shape) -> Legs {
 /// still the one `INFR_DEV` names.
 fn backend(attn_decode: bool) -> Option<VulkanBackend> {
     let mut cfg = Config::default();
-    let env = infr_core::config::ConfigLayer::env().expect("test environment config");
-    cfg.device.dev = Config::load_from_layers(&[env]).device.dev;
+    cfg.device.dev = infr_testkit::env_config().device.dev;
     cfg.kernels.vulkan.attn_decode = attn_decode;
     infr_testkit::honour_env(&mut cfg);
     infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg)))

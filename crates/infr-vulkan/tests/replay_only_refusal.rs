@@ -12,13 +12,12 @@
 use std::sync::Arc;
 
 use infr_core::backend::{Backend, Bindings, BufferUsage};
-use infr_core::config::{Config, ConfigLayer};
 use infr_core::{AttnMask, DType, Graph, Op, TensorDesc};
 use infr_vulkan::VulkanBackend;
 
 /// A backend on the environment's device with record-once replay allowed or forced off.
 fn backend(no_replay: bool) -> Option<VulkanBackend> {
-    let mut cfg = Config::load_from_layers(&[ConfigLayer::env().expect("environment config")]);
+    let mut cfg = infr_testkit::env_config();
     cfg.kernels.vulkan.no_replay = no_replay;
     let be = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg)));
     if be.is_none() {

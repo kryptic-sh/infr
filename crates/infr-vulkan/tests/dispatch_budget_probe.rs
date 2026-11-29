@@ -22,7 +22,6 @@
 //! PROBE_ROWS=640 cargo test -p infr-vulkan --release --test dispatch_budget_probe -- --ignored
 //! --nocapture`
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
-use infr_core::config::{Config, ConfigLayer};
 use infr_core::{DType, Graph, Op, TensorDesc};
 use infr_vulkan::VulkanBackend;
 use std::sync::Arc;
@@ -52,8 +51,7 @@ fn probe_heavy_dispatch_duration() {
         "PROBE_ROWS must divide by PROBE_PIECES"
     );
     assert!(iters > 0, "PROBE_ITERS=0 measures nothing");
-    let env = ConfigLayer::env().expect("environment config");
-    let cfg = Config::load_from_layers(&[env]);
+    let cfg = infr_testkit::env_config();
     let be = VulkanBackend::new_with(Arc::new(cfg)).expect("Vulkan device");
     let part = rows / pieces;
 

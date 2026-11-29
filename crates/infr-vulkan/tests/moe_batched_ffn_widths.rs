@@ -63,8 +63,7 @@ fn is_expert_gemm(kernel: &str) -> bool {
 /// A fresh backend on the environment's device (`INFR_DEV`) with the small-m threshold at
 /// [`SMALL_M`]. Fresh per run, so its built-kernel list is that run's alone.
 fn backend() -> Option<VulkanBackend> {
-    let env = infr_core::config::ConfigLayer::env().expect("test environment config");
-    let mut cfg = infr_core::config::Config::load_from_layers(&[env]);
+    let mut cfg = infr_testkit::env_config();
     cfg.kernels.vulkan.moe_small_m = SMALL_M;
     infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
 }

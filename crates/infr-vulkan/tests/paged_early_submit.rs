@@ -22,7 +22,7 @@
 //!
 //! Run: `cargo test -p infr-vulkan --release --test paged_early_submit -- --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
-use infr_core::config::{Config, ConfigLayer};
+use infr_core::config::Config;
 use infr_core::{DType, Graph, Op, TensorDesc};
 use infr_vulkan::pager::{
     buffer_identity, DenseBytes, DensePagerLayout, DensePoolSpec, DenseSource,
@@ -41,8 +41,7 @@ const SLOTS: usize = 3;
 /// forced submit-splitter cap.
 fn backend(early_submit: usize, submit_dispatches: Option<usize>) -> VulkanBackend {
     let mut cfg = Config::default();
-    let env = ConfigLayer::env().expect("test environment config");
-    cfg.device.dev = Config::load_from_layers(&[env]).device.dev;
+    cfg.device.dev = infr_testkit::env_config().device.dev;
     cfg.paging.early_submit = early_submit;
     cfg.device.submit_dispatches = submit_dispatches;
     infr_testkit::honour_env(&mut cfg);

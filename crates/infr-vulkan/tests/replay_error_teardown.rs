@@ -16,7 +16,6 @@ use std::io::Write;
 use std::sync::Arc;
 
 use infr_core::backend::{Backend, Bindings, BufferUsage};
-use infr_core::config::{Config, ConfigLayer};
 use infr_core::{AttnMask, DType, Graph, Op, TensorDesc};
 use infr_vulkan::VulkanBackend;
 
@@ -24,7 +23,7 @@ use infr_vulkan::VulkanBackend;
 #[ignore = "requires a Vulkan GPU"]
 fn failed_replay_recording_frees_its_segment() {
     let log = gpuav_support::enable("replay-error");
-    let mut cfg = Config::load_from_layers(&[ConfigLayer::env().expect("environment config")]);
+    let mut cfg = infr_testkit::env_config();
     cfg.kernels.vulkan.push_desc = false;
     // The leak under test is the replay path's; `INFR_SEAM_NO_REPLAY` in the environment would
     // quietly route the execute through the static path instead.

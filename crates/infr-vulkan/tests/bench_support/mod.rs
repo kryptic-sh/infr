@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use infr_core::backend::Backend;
-use infr_core::config::{Config, ConfigLayer, VulkanCfg};
+use infr_core::config::{Config, VulkanCfg};
 use infr_vulkan::{Recorder, VulkanBackend};
 
 const BATCH_BUDGET: Duration = Duration::from_millis(50);
@@ -37,10 +37,7 @@ fn configure(mut cfg: Config, f: impl FnOnce(&mut VulkanCfg)) -> Config {
 }
 
 fn initialize(optional: bool, f: impl FnOnce(&mut VulkanCfg)) -> Option<VulkanBackend> {
-    let cfg = configure(
-        Config::load_from_layers(&[ConfigLayer::env().expect("benchmark environment config")]),
-        f,
-    );
+    let cfg = configure(infr_testkit::env_config(), f);
     let selected = cfg.device.dev.clone();
     let be = match VulkanBackend::new_with(Arc::new(cfg)) {
         Ok(be) => be,

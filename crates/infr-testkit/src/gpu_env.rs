@@ -9,6 +9,9 @@
 //! it instead. [`gpu_or_skip_noted`] also writes the skip line, [`gpu_devices_or_skip_noted`]
 //! is its twin for a test that lists the devices, and [`gpu_devices_but_cpu_noted`] leaves the
 //! CPU devices out of that listing.
+//!
+//! It also hosts [`env_config`], the config the environment alone loads, which GPU and CPU tests
+//! alike take their `INFR_*` knobs from, so each holds the value the CLI resolves.
 
 use std::fmt::Display;
 use std::io::Write;
@@ -32,27 +35,29 @@ pub fn force_wave64() -> bool {
 /// Apply the GPU-path knobs of the test environment to a config a helper built by hand: the forced
 /// wave64 path; `INFR_TUNE_NO_ROWS` (`kernels.vulkan.tuning.rows`), which runs every tuning
 /// parameter at its generic default, so a run with it set tests the kernels a device with no table
-/// row gets; `INFR_TUNE` (`kernels.vulkan.tune`), which forces single tuning parameters, so
-/// a run with `INFR_TUNE=gemv.kq_fma=true` tests the kernels a device without an accelerated int8
-/// dot gets; `INFR_TUNE_FILE` (`kernels.vulkan.tuning.file`), a tuning file of rows applied above
-/// the built-in table's, and `INFR_TUNE_DISABLE` (`kernels.vulkan.tuning.disable`), the ids of
-/// table rows to ignore, each replacing the helper's own value when set, as a higher config layer
-/// does; every older knob that is an alias of a tuning parameter ([`TUNE_ALIASES`]:
-/// `INFR_KQ_FMA_GEMV`, `INFR_GFX_QUEUE` and the rest), so the alias spelling selects the same
-/// kernels here as it does in a backend opened from the environment; and `INFR_NO_COOPMAT`
-/// (`kernels.vulkan.coopmat`), `INFR_NO_F16` (`kernels.vulkan.f16`) and `INFR_NO_I8DOT`
-/// (`kernels.vulkan.i8_dot`), which mask the cooperative-matrix tiers, float16 and the packed
-/// int8 dot, so a run with them set tests the kernels a device without them gets. They only mask:
-/// unset, they leave a helper's own `false` alone. A test that pins a parameter itself adds its
-/// setting after this, at a higher level (see [`env_config_with_tune`]).
+/// row gets, and which unset leaves a helper's own `false` alone; `INFR_TUNE`
+/// (`kernels.vulkan.tune`), which forces single tuning parameters, so a run with
+/// `INFR_TUNE=gemv.kq_fma=true` tests the kernels a device without an accelerated int8 dot gets;
+/// `INFR_TUNE_FILE` (`kernels.vulkan.tuning.file`), a tuning file of rows applied above the
+/// built-in table's, and `INFR_TUNE_DISABLE` (`kernels.vulkan.tuning.disable`), the ids of table
+/// rows to ignore, each replacing the helper's own value when set, as a higher config layer does;
+/// every older knob that is an alias of a tuning parameter ([`TUNE_ALIASES`]: `INFR_KQ_FMA_GEMV`,
+/// `INFR_GFX_QUEUE` and the rest), so the alias spelling selects the same kernels here as it does
+/// in a backend opened from the environment; and `INFR_NO_COOPMAT` (`kernels.vulkan.coopmat`),
+/// `INFR_NO_F16` (`kernels.vulkan.f16`) and `INFR_NO_I8DOT` (`kernels.vulkan.i8_dot`), which mask
+/// the cooperative-matrix tiers, float16 and the packed int8 dot, so a run with them set tests the
+/// kernels a device without them gets. They only mask: unset, they leave a helper's own `false`
+/// alone. A test that pins a parameter itself adds its setting after this, at a higher level (see
+/// [`env_config_with_tune`]).
 pub fn honour_env(cfg: &mut Config) {
     carry_gpu_knobs(&ConfigLayer::env().expect("test environment config"), cfg);
 }
 
 /// The tuning-resolution settings [`carry_gpu_knobs`] carries as a layer over the helper's config:
-/// the tuning file (`INFR_TUNE_FILE`) and the ids of the table rows to ignore
-/// (`INFR_TUNE_DISABLE`).
+/// the built-in rows switch (`INFR_TUNE_NO_ROWS`), the tuning file (`INFR_TUNE_FILE`) and the
+/// ids of the table rows to ignore (`INFR_TUNE_DISABLE`).
 const TUNING_LAYERED: &[&str] = &[
+    "kernels.vulkan.tuning.rows",
     "kernels.vulkan.tuning.file",
     "kernels.vulkan.tuning.disable",
 ];
@@ -61,13 +66,12 @@ const TUNING_LAYERED: &[&str] = &[
 fn carry_gpu_knobs(layer: &PartialConfig, cfg: &mut Config) {
     let env = Config::load_from_layers(std::slice::from_ref(layer));
     cfg.kernels.vulkan.force_wave64 = env.kernels.vulkan.force_wave64;
-    cfg.kernels.vulkan.tuning.rows = env.kernels.vulkan.tuning.rows;
     cfg.kernels.vulkan.coopmat &= env.kernels.vulkan.coopmat;
     cfg.kernels.vulkan.f16 &= env.kernels.vulkan.f16;
     cfg.kernels.vulkan.i8_dot &= env.kernels.vulkan.i8_dot;
-    // The tuning file, the disabled rows and the alias knobs the environment set, each by its
-    // config path as a typed value, so each replaces the helper's own value as a higher layer does
-    // and leaves it alone when unset.
+    // The rows switch, the tuning file, the disabled rows and the alias knobs the environment set,
+    // each by its config path as a typed value, so each replaces the helper's own value as a higher
+    // layer does and leaves it alone when unset.
     let mut layered = PartialConfig::default();
     for &path in TUNING_LAYERED.iter().chain(TUNE_ALIASES) {
         layer.copy_path_to(path, &mut layered);
@@ -369,6 +373,25 @@ mod tests {
         assert!(!cfg.kernels.vulkan.tuning.rows);
         assert!(cfg.kernels.vulkan.force_wave64);
         assert_eq!(cfg.device.dev, None);
+    }
+
+    /// `INFR_TUNE_NO_ROWS` turns the built-in rows off in a hand-built config as a config loaded
+    /// from the environment does; unset, it leaves a helper that turned them off itself alone.
+    #[test]
+    fn honour_env_carries_the_rows_switch() {
+        let layer = env_layer(&[("INFR_TUNE_NO_ROWS", "1")]);
+        let want = Config::load_from_layers(std::slice::from_ref(&layer));
+        assert!(!want.kernels.vulkan.tuning.rows);
+        let mut cfg = Config::default();
+        carry_gpu_knobs(&layer, &mut cfg);
+        assert_eq!(
+            cfg.kernels.vulkan.tuning.rows,
+            want.kernels.vulkan.tuning.rows
+        );
+        let mut cfg = Config::default();
+        cfg.kernels.vulkan.tuning.rows = false;
+        carry_gpu_knobs(&env_layer(&[]), &mut cfg);
+        assert!(!cfg.kernels.vulkan.tuning.rows);
     }
 
     /// `INFR_TUNE_FILE` reaches a hand-built config as the path a config loaded from the

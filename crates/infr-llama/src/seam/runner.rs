@@ -8776,9 +8776,7 @@ mod tests {
         cfg: &Config,
         prompt: &[u32],
     ) -> Option<(Vec<f32>, u64, usize)> {
-        let mut ec = EngineConfig::load_from_layers(&[
-            infr_core::config::ConfigLayer::env().expect("environment config")
-        ]);
+        let mut ec = infr_testkit::env_config();
         ec.kernels.vulkan.no_replay = false;
         ec.sampling.ignore_eos = true;
         let vk = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new_with(

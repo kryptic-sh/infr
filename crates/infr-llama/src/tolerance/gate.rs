@@ -299,7 +299,7 @@ pub fn score_routing(
 pub fn vulkan_float(c: &mut EngineConfig) {
     let v = &mut c.kernels.vulkan;
     v.i8cm_kq = false;
-    v.dp4a_kq = false;
+    v.dp4a_kq = Some(false);
     v.mmq = false;
     v.mmv_mw = Some(false);
     v.mrow = false;

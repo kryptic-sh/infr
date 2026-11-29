@@ -11368,3 +11368,29 @@ Also open from the same session:
 - **Not run yet:** `attention_prefill_nc_fa_matches_cpu` on Intel at `f7aaa80a`
   against `d0c9ab18`, to show PR 123's P·V change left the output unchanged on
   Xe1 (the AMD session asked for it).
+
+### B-ALIAS-STRUCT-LEVEL — an alias set on a config struct by hand resolves at the lowest level (2026-11-29)
+
+**Kind:** finding, not fixed (needs a design call).
+
+A tuning alias written straight into a `VulkanCfg` (not through the file, the
+environment or `--set`) has no recorded level, so the resolver
+(`crates/infr-vulkan/src/tuning/resolve.rs`, `recorded.unwrap_or_default()`)
+takes it at `TuneLevel::Config`, the lowest. `INFR_TUNE` or a `--set` of the
+parameter then wins over it. So a test or configuration that switches a kernel
+off this way can be turned back on by the environment. The sites, all
+`kernels.vulkan.i8cm_kq = false` (the alias of `gemm_i8cm_kq.enabled`):
+`crates/infr-llama/tests/int8_prefill_accuracy.rs` (its int8-off model),
+`crates/infr-llama/tests/cpu_backend.rs` (the prefill pinned to f16
+activations), and the tolerance gate's `vulkan_float` in
+`crates/infr-llama/src/tolerance/gate.rs`: the int8 coopmat GEMM's gate
+(`VulkanBackend::i8cm_kq_ready`) reads the tuning and the layout probe's result,
+not `i8_dot`, so `INFR_TUNE=gemm_i8cm_kq.enabled=true` turns it back on inside
+the gate's float configurations. `vulkan_float` also sets
+`dp4a_kq = Some(false)`, and that one is harmless: its `i8_dot = false` keeps
+the whole non-coopmat int8 tier off. `forced.rs` has a `tune_off` helper that
+writes a parameter at the command line's level, and its `gpu-no-dp4a-kq` uses
+it. Not a case: `kernels.vulkan.mmv_mw`, which is no alias (the adapter reads it
+from the config directly). Raised by the review of the `gemm.dp4a_kq` change;
+the options are `tune_off` at each such site, or a level the struct literal can
+carry so no site can get it wrong.

@@ -36,6 +36,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   by default, `INFR_MMV_Q4K_META=0|1`), the alias of the
   `mmv_mrow.q4k_packed_meta` tuning parameter, so a struct literal of it must
   set it or use `..Default::default()`.
+- **`infr_core::config::VulkanCfg::dp4a_kq` is now `Option<bool>`** (unset by
+  default), the alias of the new `gemm.dp4a_kq` tuning parameter: code that set
+  it to `false` sets `Some(false)`, and `None` leaves the device's tuning in
+  charge, which code outside the Vulkan backend cannot read (`infr tune show`
+  prints it). `kernels.vulkan.dp4a_kq = false`,
+  `--set kernels.vulkan.dp4a_kq=false` and `INFR_NO_DP4A_KQ` still turn the GEMM
+  off.
 - **`infr_core::graph::Op` gains `AttnTemp`**, the position-dependent attention
   temperature, so an exhaustive match on `Op` must handle it.
 - **`infr_cpu::op_tap::TappedOp` gains `Mla`, `MulVec` and `AttnTemp`**, so an
@@ -136,6 +143,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   PR 123. `INFR_TUNE=attn_nc_fa.pv_unroll8=false` (or
   `--set kernels.vulkan.tune.attn_nc_fa.pv_unroll8=false`) turns it off; no
   table row sets it.
+- **Tuning parameter `gemm.dp4a_kq`: the dp4a K-quant prefill GEMM, per device
+  class.** It decides whether the non-coopmat tier's Q4_K, Q5_K and Q6_K prefill
+  GEMMs above the dp4a tile's row floor (`DP4A_KQ_MIN_ROWS`) take the
+  register-blocked `native_gemm_dp4a_kq.comp` or the per-dtype
+  `native_gemm_mmq_*` tile, on one int8 code or two (`gemm.mmq_lo`) alike, so a
+  tuning-table row can turn it off for a device class. On by default everywhere,
+  as before. `INFR_TUNE=gemm.dp4a_kq=false` turns it off, and
+  `kernels.vulkan.dp4a_kq` (`INFR_NO_DP4A_KQ`) is its alias.
 - **Tuning parameter `mmv_mrow.q4k_packed_meta`: packed Q4_K header loads in the
   four-output int8 decode GEMV.** It selects a twin of `native_mmv_mrow_q4k_o4`,
   `_o4_m4` and `_o4_m4_res` that reads each super-block header with one 16-byte

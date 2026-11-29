@@ -7043,7 +7043,7 @@ fn nc_prefill_gemm(
                 // add its output scaled down to the second code's step.
                 // A format whose GEMM reads the block sum needs a fused build (the plain GEMM
                 // cannot take the second code's sum on its scale): every such format has one.
-                let kq = dp4a_kq_ok(&be_.cfg().kernels.vulkan, dt, m, in_f, out_f, w_off);
+                let kq = dp4a_kq_ok(be_.tuning(), dt, m, in_f, out_f, w_off);
                 let kq_lo = kq
                     && crate::gemm::native_gemm_dp4a_kq_lo_spv(dt).is_some()
                     && crate::gemm::dp4a_kq_lo_shared_bytes(dt)
@@ -7226,11 +7226,12 @@ fn kq_fma_split_plan(m: usize, in_f: usize, out_f: usize, bn: usize, cu: usize) 
 
 /// Does the non-coopmat tier's dp4a GEMM for `(dt, m, in_f, out_f, w_off)` take the K-quant
 /// register-blocked kernel (`native_gemm_dp4a_kq.comp`) rather than the per-dtype
-/// `native_gemm_mmq_*` tile? Its shape contract is whole superblocks along k, whole tiles along
-/// n, and a 1-D grid inside the guaranteed `maxComputeWorkGroupCount[0]`; at or below
+/// `native_gemm_mmq_*` tile? Only where the tuning parameter `gemm.dp4a_kq` (alias
+/// `kernels.vulkan.dp4a_kq`) is on. Its shape contract is whole superblocks along k, whole tiles
+/// along n, and a 1-D grid inside the guaranteed `maxComputeWorkGroupCount[0]`; at or below
 /// [`DP4A_KQ_MIN_ROWS`] the smaller mmq tile wastes less.
 fn dp4a_kq_ok(
-    vk: &infr_core::config::VulkanCfg,
+    t: &crate::tuning::Tuning,
     dt: infr_core::DType,
     m: usize,
     in_f: usize,
@@ -7238,7 +7239,7 @@ fn dp4a_kq_ok(
     w_off: usize,
 ) -> bool {
     let tile = crate::gemm::DP4A_KQ_TILE;
-    vk.dp4a_kq
+    t.gemm_dp4a_kq
         && m > DP4A_KQ_MIN_ROWS
         && crate::gemm::native_gemm_dp4a_kq_spv(dt).is_some()
         && in_f.is_multiple_of(256)
@@ -8810,26 +8811,30 @@ mod tests {
 
     /// The dp4a K-quant GEMM takes a K-quant Linear past one half token tile whose k, weight
     /// offset and width fit its tile and whose grid a 1-D workgroup id reaches; everything else
-    /// keeps the per-dtype mmq tile, as does every shape with the switch off.
+    /// keeps the per-dtype mmq tile, as does every shape with `gemm.dp4a_kq` off, whether the
+    /// parameter or its `kernels.vulkan.dp4a_kq` alias turned it off.
     #[test]
     fn dp4a_kq_ok_gates_dtype_shape_and_rows() {
+        use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
         use infr_core::DType::{Q4K, Q5K, Q6K, Q8_0};
-        let vk = infr_core::config::VulkanCfg::default();
-        assert!(dp4a_kq_ok(&vk, Q4K, 128, 2048, 12288, 0));
-        assert!(dp4a_kq_ok(&vk, Q5K, 512, 2048, 1024, 0));
-        assert!(dp4a_kq_ok(&vk, Q6K, 128, 6144, 2048, 0));
-        assert!(dp4a_kq_ok(&vk, Q4K, DP4A_KQ_MIN_ROWS + 1, 2048, 2048, 0));
-        assert!(!dp4a_kq_ok(&vk, Q4K, DP4A_KQ_MIN_ROWS, 2048, 2048, 0));
-        assert!(!dp4a_kq_ok(&vk, Q8_0, 128, 2048, 2048, 0));
-        assert!(!dp4a_kq_ok(&vk, Q4K, 128, 2080, 2048, 0));
-        assert!(!dp4a_kq_ok(&vk, Q4K, 128, 2048, 2048, 128));
-        assert!(!dp4a_kq_ok(&vk, Q4K, 128, 2048, 2016, 0));
-        assert!(!dp4a_kq_ok(&vk, Q4K, 128 * 1024, 2048, 151_936, 0));
-        let off = infr_core::config::VulkanCfg {
-            dp4a_kq: false,
-            ..vk
-        };
-        assert!(!dp4a_kq_ok(&off, Q4K, 128, 2048, 12288, 0));
+        let on = fixture_tuning("unknown");
+        assert!(dp4a_kq_ok(&on, Q4K, 128, 2048, 12288, 0));
+        assert!(dp4a_kq_ok(&on, Q5K, 512, 2048, 1024, 0));
+        assert!(dp4a_kq_ok(&on, Q6K, 128, 6144, 2048, 0));
+        assert!(dp4a_kq_ok(&on, Q4K, DP4A_KQ_MIN_ROWS + 1, 2048, 2048, 0));
+        assert!(!dp4a_kq_ok(&on, Q4K, DP4A_KQ_MIN_ROWS, 2048, 2048, 0));
+        assert!(!dp4a_kq_ok(&on, Q8_0, 128, 2048, 2048, 0));
+        assert!(!dp4a_kq_ok(&on, Q4K, 128, 2080, 2048, 0));
+        assert!(!dp4a_kq_ok(&on, Q4K, 128, 2048, 2048, 128));
+        assert!(!dp4a_kq_ok(&on, Q4K, 128, 2048, 2016, 0));
+        assert!(!dp4a_kq_ok(&on, Q4K, 128 * 1024, 2048, 151_936, 0));
+        for env in [
+            &[("INFR_TUNE", "gemm.dp4a_kq=false")][..],
+            &[("INFR_NO_DP4A_KQ", "1")],
+        ] {
+            let off = fixture_tuning_env("unknown", env);
+            assert!(!dp4a_kq_ok(&off, Q4K, 128, 2048, 12288, 0), "{env:?}");
+        }
     }
 
     /// [`split_k_window`] for `cu` compute units at the defaults, with the CU scaling on (`true`,

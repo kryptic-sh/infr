@@ -102,6 +102,7 @@ pub const TUNE_ALIASES: &[&str] = &[
     "kernels.vulkan.gemv.sg_nr",
     "kernels.vulkan.gemv.variant",
     "kernels.vulkan.i8cm_kq",
+    "kernels.vulkan.dp4a_kq",
     "kernels.vulkan.kq_fma_gemv",
     "kernels.vulkan.mmv_q4k_meta",
     "kernels.vulkan.gfx_queue",

@@ -390,13 +390,13 @@ pub fn line(tag: &str, s: &Scored) -> String {
 /// ([`int8_on`]), so that a `device.i8_dot` override in the environment or a user's tuning
 /// cannot leave nothing int8 to split.
 pub const DIAGNOSIS_CONFIGS: &[GpuConfig] = &[
-    // The shipped configuration without the dp4a K-quant prefill GEMM (`kernels.vulkan.dp4a_kq`):
-    // its weights then take the `mmq` GEMM, still on int8 activations.
+    // The shipped configuration without the dp4a K-quant prefill GEMM (`gemm.dp4a_kq`): its
+    // weights then take the `mmq` GEMM, still on int8 activations.
     GpuConfig {
         name: "gpu-no-dp4a-kq",
         edit: |c| {
             int8_on(c);
-            c.kernels.vulkan.dp4a_kq = false;
+            tune_off(c, "gemm.dp4a_kq");
         },
         reference_kv: None,
     },

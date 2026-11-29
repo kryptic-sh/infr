@@ -304,9 +304,9 @@ cfg_struct! {
     ///
     /// The fields listed in [`tune::TUNE_ALIASES`] (`flash_splits`, `pv_splits`,
     /// `flash_min_rows`, `flash_bm32`, `mmv_mw_warps`, `moe_small_m`, `canvas_chunk_n`,
-    /// `i8cm_kq`, `kq_fma_gemv`, `mmv_q4k_meta`, `gfx_queue`, the `gemv` group) are aliases of
-    /// Vulkan tuning parameters: they keep their spelling and meaning, and the backend's tuning
-    /// resolver turns them into the parameter.
+    /// `i8cm_kq`, `dp4a_kq`, `kq_fma_gemv`, `mmv_q4k_meta`, `gfx_queue`, the `gemv` group) are
+    /// aliases of Vulkan tuning parameters: they keep their spelling and meaning, and the
+    /// backend's tuning resolver turns them into the parameter.
     VulkanCfg / PartialVulkanCfg {
         subs {
             /// The GEMV family.
@@ -338,10 +338,12 @@ cfg_struct! {
         /// `INFR_NO_I8CM_KQ` (inverted): the int8 cooperative-matrix K-quant prefill GEMM
         /// (`native_gemm_i8cm_kq.comp`) on the devices it was measured faster on.
         i8cm_kq: bool = true,
-        /// `INFR_NO_DP4A_KQ` (inverted): the packed-int8-dot K-quant prefill GEMM
-        /// (`native_gemm_dp4a_kq.comp`) as the non-coopmat tier's K-quant GEMM; off, those
-        /// shapes take the per-dtype `native_gemm_mmq_*` tile.
-        dp4a_kq: bool = true,
+        /// `INFR_NO_DP4A_KQ` (set ⇒ `Some(false)`): an alias of the Vulkan tuning parameter
+        /// `gemm.dp4a_kq` (the packed-int8-dot K-quant prefill GEMM, `native_gemm_dp4a_kq.comp`,
+        /// as the non-coopmat tier's K-quant GEMM; off, those shapes take the per-dtype
+        /// `native_gemm_mmq_*` tile). `Some` sets the parameter, `None` leaves the device rule
+        /// in charge.
+        dp4a_kq: Option<bool> = None,
         /// `INFR_NO_F16` (inverted).
         f16: bool = true,
         /// `INFR_NO_I8DOT` (inverted).

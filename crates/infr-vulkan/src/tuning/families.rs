@@ -919,6 +919,23 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "gemm",
+        name: "dp4a_kq",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc:
+            "the non-coopmat tier's K-quant prefill GEMMs (Q4_K/Q5_K/Q6_K, past half a token tile \
+              of rows) on the register-blocked packed-int8-dot kernel (native_gemm_dp4a_kq), where \
+              its shape contract holds; off, they take the per-dtype native_gemm_mmq_* tile, on \
+              one code or two (gemm.mmq_lo) alike",
+        rule: "true: it ran those GEMMs faster than the mmq tile on the integrated RDNA2 GPU it \
+               was measured on; a table row turns it off for a class where it is not",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.gemm_dp4a_kq),
+        set: |t, _, v| t.gemm_dp4a_kq = v.flag(),
+    },
+    Param {
+        family: "gemm",
         name: "mmq_lo",
         kind: Kind::Variant,
         ty: Ty::Bool,
@@ -1193,6 +1210,16 @@ pub(crate) static ALIASES: &[Alias] = &[
         // Only OFF ever meant anything: `true` (the default) left the driver gate in charge.
         read: |c, _| {
             (!c.kernels.vulkan.i8cm_kq).then(|| vec![("gemm_i8cm_kq.enabled", Value::Bool(false))])
+        },
+    },
+    Alias {
+        path: "kernels.vulkan.dp4a_kq",
+        params: &["gemm.dp4a_kq"],
+        read: |c, _| {
+            c.kernels
+                .vulkan
+                .dp4a_kq
+                .map(|v| vec![("gemm.dp4a_kq", Value::Bool(v))])
         },
     },
     Alias {

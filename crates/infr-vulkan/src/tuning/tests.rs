@@ -710,6 +710,8 @@ fn every_alias_writes_the_old_value() {
             &[("INFR_NO_I8CM_KQ", "")],
             &[("gemm_i8cm_kq.enabled", "false")],
         ),
+        (&[("INFR_NO_DP4A_KQ", "")], &[("gemm.dp4a_kq", "false")]),
+        (&[("INFR_NO_DP4A_KQ", "0")], &[("gemm.dp4a_kq", "false")]),
         (
             &[("INFR_MMV_MW_WARPS", "4")],
             &[("mmv_mw.warps@q4_k", "4"), ("mmv_mw.warps@q6_k", "4")],
@@ -1817,6 +1819,60 @@ fn the_kq_fma_gemm_is_off_unless_set() {
         let r = resolve_with(f, &env_cfg(&[("INFR_TUNE", "gemm.kq_fma=true")]), &[], None).unwrap();
         assert!(r.tuning.gemm_kq_fma, "{id}: INFR_TUNE did not set it");
     }
+}
+
+/// `gemm.dp4a_kq` is on by default on every fixture, built-in rows included, and `INFR_TUNE`
+/// turns it off. Its `kernels.vulkan.dp4a_kq` alias sets it either way, over a table row: `true`
+/// turns back on what a row turned off, `false` turns off what the default left on.
+#[test]
+fn dp4a_kq_gemm_is_on_unless_turned_off() {
+    for (id, f) in fixtures() {
+        let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
+        assert!(r.tuning.gemm_dp4a_kq, "{id}: off by default");
+        let cfg = env_cfg(&[("INFR_TUNE", "gemm.dp4a_kq=false")]);
+        let r = resolve_with(&f, &cfg, table::builtin(), None).unwrap();
+        assert!(
+            !r.tuning.gemm_dp4a_kq,
+            "{id}: INFR_TUNE did not turn it off"
+        );
+    }
+    let facts = fixture("intel-rplu-igpu-anv");
+    let off_row = rows(
+        r#"
+[[row]]
+id = "dp4a-kq-off"
+match = { vendor = "intel" }
+params = { "gemm.dp4a_kq" = false }
+"#,
+    );
+    let resolve = |cfg: &Config| resolve_with(&facts, cfg, &off_row, None).unwrap();
+    let (v, src) = value_of(&resolve(&Config::default()), "gemm.dp4a_kq");
+    assert_eq!((v.as_str(), src.as_str()), ("false", "row dp4a-kq-off"));
+    for (sets, want) in [
+        (&["kernels.vulkan.dp4a_kq=true"][..], true),
+        (&["kernels.vulkan.dp4a_kq=false"], false),
+    ] {
+        let r = resolve(&Config::load_from_layers(&[cli_layer(sets)]));
+        assert_eq!(r.tuning.gemm_dp4a_kq, want, "{sets:?} over the row");
+        let r = resolve_with(
+            &facts,
+            &Config::load_from_layers(&[cli_layer(sets)]),
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(r.tuning.gemm_dp4a_kq, want, "{sets:?} over the default");
+    }
+    // A config file's alias, and the environment's, reach it too.
+    let file = Config::load_from_layers(&[file_layer("[kernels.vulkan]\ndp4a_kq = true\n")]);
+    assert!(resolve(&file).tuning.gemm_dp4a_kq);
+    let env = env_cfg(&[("INFR_NO_DP4A_KQ", "1")]);
+    assert!(
+        !resolve_with(&facts, &env, &[], None)
+            .unwrap()
+            .tuning
+            .gemm_dp4a_kq
+    );
 }
 
 /// `device.i8_dot` is on everywhere, and `gemm.mmq_lo` only on the class its table row names,

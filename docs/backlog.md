@@ -158,15 +158,22 @@ needs a decode profile under `INFR_SEAM_NO_REPLAY=1`, which was not run.
 
 ### B-RAPHAEL-DEPTH-FILL — half of the Raphael iGPU's 32K depth fill is unaccounted for (2026-11-29)
 
-**Kind:** measured, not diagnosed. On the Raphael iGPU (RDNA2, 2 CUs) under the
-AMD Windows driver, `infr bench Qwen3-1.7B-Q4_K_M.gguf -p 512 -n 0 -d 32768`
-spent about 41 minutes of wall time in its untimed depth fill. Summing the timed
-pp512's per-dispatch costs over the fill's 256 chunks of 128 rows gives about 21
-minutes (`docs/perf/rdna4-amdwin/README.md`, "Raphael iGPU"). The fill counts as
-warmup, so the per-op report leaves it out. Profile the fill itself (it is the
-long-context KV append the owner ranks next to prefill, B-LONG-CONTEXT-PRIORITY)
-on an RDNA2 iGPU: the Windows box's own iGPU or linux-9060xt-infr's Raphael. One
-run, one driver; nothing says whether RADV shows the same gap.
+**Kind:** measured, likely explained by reading; not yet confirmed by a run. On
+the Raphael iGPU (RDNA2, 2 CUs) under the AMD Windows driver,
+`infr bench Qwen3-1.7B-Q4_K_M.gguf -p 512 -n 0 -d 32768 -r 1` took about 41
+minutes of wall time, while the timed pp512's per-dispatch costs summed over the
+fill's 256 chunks of 128 rows give about 21 minutes
+(`docs/perf/rdna4-amdwin/README.md`, "Raphael iGPU").
+
+**Likely cause, read 2026-11-30:** `SeamModel::bench_vulkan`'s `one_rep` resets
+the cache and refills `depth` rows (`unprofiled(depth + 1, 0, …)`) on every rep,
+and the untimed warm rep at the measured shape is one more `one_rep`. So `-r 1`
+fills the depth twice, about 42 minutes at the estimate above. The measurement
+itself is right, since each timed rep starts from the same state; the cost is
+only bench wall time. To close: time one `-r 1` run and one `-r 2` run of the
+same cell; a gap of one fill between them confirms it. A cheaper bench (fill
+once, then snapshot or truncate the cache back to `depth` between reps) is a
+separate choice, worth it only if deep cells are run often.
 
 ### B-MMV-MW-WARPS-PARAM — delete the dead `mmv_mw.warps` parameter in S13d (2026-11-29)
 
@@ -251,6 +258,75 @@ In order:
 Accuracy rules still apply: a long-context speedup is held to the tolerance gate
 at depth, and the gate's prompts are short today, so a deep-context tolerance
 prompt is part of step 1.
+
+### B-LONG-CONTEXT-AUDIT — what grows with depth on the Vulkan prefill-at-depth path (2026-11-30)
+
+**Kind:** findings from a read-only audit of the path a prefill chunk takes onto
+a long KV cache (prompt continuation and `infr bench -d`), for
+B-LONG-CONTEXT-PRIORITY items 2 and 3. Nothing was run; each item says how sure
+it is. Ranked by likely effect on long-context wall time.
+
+1. **A quantized KV cache is dequantized in full on every chunk, in every layer
+   (read, certain).** In `adapter.rs` `lower_op`'s attention arm, a Q8_0 side
+   takes the f16 prepass whenever `rows > 1` (`deq_k`/`deq_v`), and the scratch
+   (`kvdeq_k`/`kvdeq_v`, `deq_rows`) covers the whole cached prefix up to
+   `kv_len`. Other quant formats do the same unless the coopmat-only
+   `flash_dequant` path takes them; the non-coopmat `nc_fa` kernel reads f16
+   only, so it always pays. Appending N rows to a cache of depth D therefore
+   costs work in D every chunk, so a long prompt's total grows as D²/ubatch:
+   exactly the re-quantization of the cached prefix the owner ruled out for
+   appends. Auto Q8 KV (`kv_auto_q8`) turns on precisely when a long context
+   does not fit in f16. Fix direction: attention kernels that read the quant
+   cache directly (as `flash_dequant` does for coopmat), or a persistent f16
+   shadow of the prefix updated only for new rows where memory allows; either is
+   held to the tolerance gate at depth.
+2. **`attn_nc_fa` has no split over the KV length (read, certain; cost likely,
+   not profiled).** The non-coopmat flash prefill (`recorder.rs`
+   `attention_prefill_nc_fa`, `shaders/attn_nc_fa.comp`) launches
+   `ceil(rows/32) × nh` workgroups, each walking its whole causal prefix in
+   64-key blocks; every 32-row tile re-reads the whole K/V prefix, and q-heads
+   sharing a KV head read it separately. It is 78.7% of prefill at d8192 and
+   94.1% at d32768 on Raphael, at an estimated 109 GFLOP/s (its FLOP formula
+   over the profiled time, not a measurement). Its shared memory sits just under
+   a 32 KiB limit, which caps occupancy. A split-K form (partials plus the
+   existing combine, as the coopmat flash path does) and GQA-shared K/V tiles
+   are the candidates; measured on Raphael and the RX 580-class devices plan 20
+   sends to the reference tier.
+3. **On the AMD Windows driver the coopmat flash prefill is held to its 32-row
+   tile (read, certain; cost not measured).** `attention_prefill_flash` picks
+   `bm` 64 only when its shared memory fits, and that driver reports
+   `max_shared_memory` 32768 on the RX 9060 XT too, so `attn_flash_warp_bm32`
+   runs even at 1024-row chunks (81.8% of pp512 at d32768 there), reusing each
+   K/V tile over half as many rows. A 64-row tile that fits 32 KiB, or a
+   different staging split, is the candidate; compare with RADV's limit on the
+   same card first.
+4. **The coopmat `nonfa` tier materializes the whole score matrix per chunk
+   (read, certain; cost likely).** For hd ≠ 128 (gemma, qwen35) and windowed
+   layers, `attention_prefill_nonfa` computes `[mpad × kv_pad]` scores including
+   keys outside the causal or window range (masked only in softmax), writes and
+   rereads them in f16, and allocates a larger tile (`nonfa_s`) each chunk. A
+   window layer on a full-context cache therefore pays for the whole depth. A
+   flash kernel for hd 256, or limiting the QK pass to the window, is the
+   candidate.
+5. **The submit splitter caps a reset-prone device's learned rate (read, likely;
+   modest).** In `work.rs`, `max_prior_gain` bounds a learned rate to a multiple
+   of the prior, so Raphael's `nc_fa` estimate stays far above its measured cost
+   and a d32K chunk is cut into more submits than its budget needs; the
+   attention FLOP tag also ignores the sliding window, so window layers' piece
+   counts grow with depth while their work does not. Inside the timed figures
+   already, so it is not the missing half of B-RAPHAEL-DEPTH-FILL.
+6. **Fixed host work per chunk (read, certain; small).** The runner rebuilds and
+   compiles the graph and re-records the forward per chunk, allocates its
+   internal buffers fresh with a zero-fill submit and wait, and blocks at the
+   end; milliseconds per chunk, visible on a discrete GPU at small ubatch
+   (serve's parallel cap) more than on an iGPU. At `max_new == 0` the decode
+   replay plan is still built after prefill.
+
+No correctness defect was found on this path: chunk positions, RoPE offsets, the
+causal end and window masks at chunk boundaries, and ring-cache clamping were
+read and agree. Not read: the `attn_flash_warp*`, `attn_partial*` and combine
+kernel internals, the KV store kernels, serve's prefix reuse, the pager paths,
+and Metal and CPU.
 
 ### B-UNTESTED-HW-KERNELS — research kernels and math paths for hardware we do not have (asked by the owner, 2026-11-29)
 

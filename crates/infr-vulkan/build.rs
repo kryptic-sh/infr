@@ -1232,8 +1232,7 @@ fn main() {
         // Reassociation-tolerant subgroup + NUM_ROWS decode GEMV (wave32, subgroupAdd, no shared
         // reduce) for the latency-STARVED out_f≈2048-8192 Q6_K projections (ffn_down / o / attn_qkv).
         // NOT bit-identical to the tree GEMV (reordered accumulation); gated to that band only. Q6_K
-        // ONLY — on Q4_K the tree/RM kernel already saturates and SG regressed at every measured shape
-        // (decode_gemv_bw A/B), so no Q4_K SG build exists. NR ∈ {2,4,8} × {plain,res}.
+        // ONLY: no Q4_K SG build exists (see `native_sg_choice`). NR ∈ {2,4,8} × {plain,res}.
         ("native_gemv_sg", "native_q6k_sg2", &["-DFMT_Q6K", "-DNR=2"]),
         (
             "native_gemv_sg",

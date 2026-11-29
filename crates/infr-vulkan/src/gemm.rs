@@ -246,7 +246,7 @@ pub(crate) fn native_rm_v2_streamed_build_spv(
 /// this family (the bound-SSBO resident build died with the eager `Recorder::linear_native_sg`
 /// caller, its sole consumer). NOT bit-identical to the tree GEMV — reordered accumulation; the
 /// caller must gate to the projection band and re-bless any changed golden. Only Q6_K has an SG
-/// build (on Q4_K the tree/RM kernel already saturates — SG regressed). `nr` ∈ {2,4,8}; `res`:
+/// build (see `native_sg_choice` on Q4_K). `nr` ∈ {2,4,8}; `res`:
 /// `linear_add_native`'s SG route ([`crate::recorder::Recorder::linear_add_native`]) dispatches this
 /// with `res = true` before ever falling to RM, so the residual arm is load-bearing for
 /// [`crate::recorder::Recorder::linear_add_native_at`], not just a parity convenience. `sg16`

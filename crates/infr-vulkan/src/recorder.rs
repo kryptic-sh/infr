@@ -186,11 +186,12 @@ fn native_sg_choice(
 ) -> Option<u32> {
     use infr_core::DType::*;
     // Q6_K ONLY: the heavier Q6_K decode (210-byte super-blocks, more unpack ALU) is where wave32 +
-    // subgroupAdd's lower register/barrier overhead nets out. On Q4_K the tree/RM kernel already
-    // saturates and SG regressed at every measured shape (decode_gemv_bw A/B). Q6_K also loses below
-    // out_f≈2048 (attn_v, out_f=1024: grid too shallow) and above the band (lm_head, out_f=151936:
-    // already peak on the tree kernel + subgroupAdd occupancy regression) — so the band is the
-    // out_f≈4096 Q6_K projections (ffn_down / o). Default NR=2 (best at every winning shape).
+    // subgroupAdd's lower register/barrier overhead nets out. SG regressed against the tree/RM
+    // kernel on Q4_K; it has not been measured against the `gemv.variant` builds (no Q4_K SG build
+    // ships, though the shader takes any `FMT_*`). Q6_K also loses below out_f≈2048 (attn_v,
+    // out_f=1024: grid too shallow) and above the band (lm_head, out_f=151936: already peak on the
+    // tree kernel + subgroupAdd occupancy regression) — so the band is the out_f≈4096 Q6_K
+    // projections (ffn_down / o). Default NR=2 (best at every winning shape).
     if !matches!(dtype, Q6K) || !t.gemv_sg_enabled {
         return None;
     }

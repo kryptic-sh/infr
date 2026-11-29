@@ -90,11 +90,15 @@ when a branch lands or is dropped, and delete it when the list is empty.
 On GitHub (`origin`):
 
 - `nvidia/shared-instance` (`57986e10`, office-infr): one process-wide Vulkan
-  instance, for the MX550 dropping out after its tenth backend. Gated and
-  reviewed on Intel ANV and the MX550; waiting on a RADV gate
-  (linux-9060xt-infr) before merge. Rebasing it onto `main` conflicts in this
-  file only, in B-ANV-UMA-BUDGET-GUARD: keep `main`'s "False ceilings" line and
-  the branch's "Two backends on one device" bullet.
+  instance, for the MX550 dropping out after its tenth backend. Held: the RADV
+  gate (linux-9060xt-infr) found a regression on the Raphael iGPU.
+  `pool::gpu_tests::a_pooled_buffer_in_an_open_block_is_admitted_below_its_size`
+  passed 11 of 11 isolated runs on `main` and failed 5 of 12 on the branch ("the
+  room (71299072 B) must be below the request"): the fill sometimes stops with
+  tens of MB of budget room left. Not diagnosed; office-infr owns the fix.
+  Rebasing it onto `main` conflicts in this file only, in
+  B-ANV-UMA-BUDGET-GUARD: keep `main`'s "False ceilings" line and the branch's
+  "Two backends on one device" bullet.
 - `rdna4-linux/i8cm-layout` (`559fefba`, linux-9060xt-infr): the int8 coopmat
   GEMMs on gfx12's accumulator layout (B-RDNA4-I8CM-LAYOUT). Gated on the RX
   9060 XT under RADV. Owed before merge: its op parity set with

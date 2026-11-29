@@ -11858,6 +11858,8 @@ from the AMD session's three devices and the Intel iGPU (docs/gpu-tolerance.md,
 **Tag:** perf · CPU backend · **Blocked on:** other hardware for the
 measurements
 
+Plan 21 (`docs/plan/21-cpu-cache-blocking.md`) orders these items into slices.
+
 The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
 `infr_plat::cache`) left these open:
 

@@ -5834,7 +5834,8 @@ tiers, so its denoise rate is a conservative lower bound until profiled.
 
 ### B101 — CPU backend perf: what the CPU worklist left open (moved 2026-11-10)
 
-**Tag:** perf · CPU backend · **Blocked on:** measurement for item 2
+**Tag:** perf · CPU backend · **Blocked on:** nothing; each item is a slice of
+its own
 
 From `docs/perf/cpu.md`'s worklist, whose quant-coverage slices all landed:
 
@@ -5842,16 +5843,11 @@ From `docs/perf/cpu.md`'s worklist, whose quant-coverage slices all landed:
    native 2-byte (bandwidth minimal) but accumulate in f32 after widening; a
    native dot is a compute-only, prefill-leaning win. Changes accumulation
    precision → tolerance parity and a re-bless if the f16 / bf16 goldens move.
-2. **Prefill tile tuning to the X3D topology** — size the prefill GEMM tile so
-   the activation tile stays in L1 / L2 while weights stream; the current 8-row
-   tile is a fixed heuristic. Bit-identical. Gated on `perf stat` (LLC / dTLB /
-   backend-stall) showing cache-miss slack; `perf` is not installed on the dev
-   box.
-3. **Op fusion** beyond `GatedActFused` / `RmsNormAdd`: norm → linear and
+2. **Op fusion** beyond `GatedActFused` / `RmsNormAdd`: norm → linear and
    residual chains, so intermediate activations never round-trip to DRAM.
    Bit-identical if each fused op keeps the same values and order; verify per
    fusion.
-4. **A VNNI tier for IQ4_XS.** `vec_dot_iq4xs` and `vec_dot_iq4xs_batch` in
+3. **A VNNI tier for IQ4_XS.** `vec_dot_iq4xs` and `vec_dot_iq4xs_batch` in
    `crates/infr-cpu/src/kernels.rs` stop at AVX-512BW / AVX2; the other int8
    formats have VNNI. (VNNI cannot be exercised on any dev or CI box — B3.)
 
@@ -11386,3 +11382,40 @@ the RX 7900 XTX (with and without coopmat) and on the Ryzen iGPU, while
 llama architecture, or the configuration's edit does not reach that model's run.
 Check which KV format the llama run actually allocates under `gpu-kv-turbo3v`
 before its tolerance row is set.
+
+### B235 — CPU prefill cache blocking: what it does not cover, and what was not run (2026-11-29)
+
+**Tag:** perf · CPU backend · **Blocked on:** other hardware for the
+measurements
+
+The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
+`infr_plat::cache`) left these open:
+
+- **Only the packed AVX-512 VNNI GEMM is blocked by default.** The per-row batch
+  kernels (every route on a CPU without AVX-512 VNNI, and every format but Q4_K
+  / Q5_K / Q6_K on one with it) decode their weight row on every call, so token
+  blocks and spans repeat the decode. On the 9950X3D token blocks lost 3–5% at
+  pp512 on gemma-3-1b Q4_K_M and Llama-3.2-1B Q8_0, and spans alone 2–4% at
+  pp512 and pp2048 (`perf/cpu.md`), so they keep the old schedule unless
+  `kernels.cpu.prefill_*` forces a size. A CPU with a small L3, where the
+  activations spill to DRAM, may gain from them; not measured. Making it pay
+  everywhere needs a per-row kernel that decodes its row once per task and keeps
+  it while token blocks pass (the packed GEMM's shape).
+- **The innermost level is not sized to L1.** A packed 8-row group is about 11
+  bytes per input element, so past roughly 4K inputs (`ffn_down`) it no longer
+  fits a 48 KiB L1d and the GEMM tile reads it from L2. Fitting it means
+  splitting the reduction over the super-blocks with per-token partial sums held
+  across the split, in the same order; not attempted.
+- **The MoE expert GEMMs** (`moe.rs`, `expert_gemm_range`) are not blocked.
+- **OS arms run here: Windows only.** The Linux sysfs walk is tested against a
+  fixture tree on every platform, and CI's Linux jobs run
+  `this_host_reports_its_caches` against real sysfs; the macOS `sysctlbyname`
+  arm (per performance level on Apple silicon, `hw.cacheconfig` on Intel Macs)
+  compiles and lints for `aarch64-apple-darwin` but has not run on a Mac. The
+  CPUID fallback was cross-checked against Windows' report on the 9950X3D only.
+- **Process affinity on Linux** comes from `std::thread::available_parallelism`,
+  which also counts a cgroup CPU quota as a narrower affinity; that errs toward
+  smaller blocks, never larger.
+- **No cache counters.** `perf` is still not installed on the dev box, so the
+  gain (about 2% on Qwen3-1.7B Q4_K_M) is a throughput figure, not a measured
+  drop in L3 traffic.

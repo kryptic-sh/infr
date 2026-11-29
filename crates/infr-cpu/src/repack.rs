@@ -262,6 +262,19 @@ impl<'a> GemmOut<'a> {
         }
     }
 
+    /// The same output seen from token `r0` on: its token `r` is this one's `r0 + r`, so a GEMM
+    /// over a block of tokens that starts at `r0` stores where a GEMM over all of them would.
+    pub(crate) fn tokens_from(self, r0: usize) -> Self {
+        let skip = r0 * self.r_stride;
+        assert!(skip <= self.len, "GemmOut: token {r0} is past the end");
+        GemmOut {
+            // SAFETY: `skip <= len`, so the offset pointer stays inside (or one past) the buffer.
+            ptr: SendPtr::new(unsafe { self.ptr.get().add(skip) }),
+            len: self.len - skip,
+            ..self
+        }
+    }
+
     /// Store one token's eight results, given in PERM lane order, at rows `o0..o0 + 8`.
     ///
     /// # Safety
@@ -303,6 +316,21 @@ impl<'a> GemmOut<'a> {
                 .get()
                 .add((o0 + j) * self.o_stride + r * self.r_stride) += v;
         }
+    }
+}
+
+/// The bytes one packed 8-row group of `nb` super-blocks holds ([`Q4kPackGroup`] for Q4_K and
+/// Q5_K, [`Q6kPackGroup`] for Q6_K): what a GEMM task keeps in cache per group while its token
+/// blocks pass over it.
+// Only the x86 packed GEMM reads it outside the tests.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub(crate) fn packed_group_bytes(dt: DType, nb: usize) -> usize {
+    match dt {
+        // ilv, sc16 and msc, then d and dmin.
+        DType::Q4K | DType::Q5K => nb * (2048 + 4 * (128 + 64) + 4 * (8 + 8)),
+        // ilv and sc16, then d.
+        DType::Q6K => nb * (2048 + 4 * 256 + 4 * 8),
+        _ => panic!("packed_group_bytes: {dt:?} has no packed GEMM"),
     }
 }
 
@@ -581,6 +609,88 @@ pub(crate) unsafe fn q6k_pack_and_gemm_group(
     });
 }
 
+thread_local! {
+    /// Each pool thread's scratch groups for [`pack_and_gemm_groups`], one per group a task holds.
+    #[cfg(target_arch = "x86_64")]
+    static Q4K_GROUPS_SCRATCH: std::cell::RefCell<Vec<Q4kPackGroup>> =
+        std::cell::RefCell::default();
+    /// [`Q4K_GROUPS_SCRATCH`]'s Q6_K twin.
+    #[cfg(target_arch = "x86_64")]
+    static Q6K_GROUPS_SCRATCH: std::cell::RefCell<Vec<Q6kPackGroup>> =
+        std::cell::RefCell::default();
+}
+
+/// The packed GEMM over the 8-row groups `groups` of a Q4_K, Q5_K or Q6_K (`dt`) weight, cache
+/// blocked: pack every group into this thread's scratch once, then for each token block of
+/// `blocks` run every group's GEMM over that block, so the block's activations are read from
+/// cache once per group rather than streamed from further out. `rows(g)` gives group `g`'s
+/// eight weight rows; `blocks` are ranges of `q8s`, stored at their own tokens of `out`.
+///
+/// Every value is still one [`q4k_gemm_group_out`] / [`q6k_gemm_group_out`] call's, whose
+/// per-token result does not depend on which tokens share its call, so the blocking changes
+/// only the order values are produced in, not their bits.
+///
+/// # Safety
+/// As [`q4k_gemm_group_out`], for rows `8 * groups.start..8 * groups.end` of `out`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512bw,avx512vnni")]
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+pub(crate) unsafe fn pack_and_gemm_groups<'w>(
+    dt: DType,
+    rows: &dyn Fn(usize) -> [&'w [u8]; 8],
+    groups: std::ops::Range<usize>,
+    nb: usize,
+    q8s: &[Q8],
+    blocks: impl Iterator<Item = std::ops::Range<usize>>,
+    out: GemmOut<'_>,
+) {
+    /// Size `scratch` to the task's groups, pack each, then run the block-outer GEMM loop.
+    unsafe fn blocked<P: Default>(
+        scratch: &mut Vec<P>,
+        groups: std::ops::Range<usize>,
+        pack: impl Fn(&mut P, usize),
+        gemm: impl Fn(&P, &[Q8], GemmOut<'_>, usize),
+        q8s: &[Q8],
+        blocks: impl Iterator<Item = std::ops::Range<usize>>,
+        out: GemmOut<'_>,
+    ) {
+        scratch.resize_with(scratch.len().max(groups.len()), P::default);
+        for (pg, g) in scratch.iter_mut().zip(groups.clone()) {
+            pack(pg, g);
+        }
+        for t in blocks {
+            for (pg, g) in scratch.iter().zip(groups.clone()) {
+                gemm(pg, &q8s[t.clone()], out.tokens_from(t.start), 8 * g);
+            }
+        }
+    }
+    match dt {
+        DType::Q4K | DType::Q5K => Q4K_GROUPS_SCRATCH.with_borrow_mut(|sc| {
+            blocked(
+                sc,
+                groups,
+                |pg, g| q4k_pack_group_into(pg, dt, rows(g), nb),
+                |pg, q, o, o0| q4k_gemm_group_out(pg, nb, q, o, o0),
+                q8s,
+                blocks,
+                out,
+            )
+        }),
+        DType::Q6K => Q6K_GROUPS_SCRATCH.with_borrow_mut(|sc| {
+            blocked(
+                sc,
+                groups,
+                |pg, g| q6k_pack_group_into(pg, rows(g), nb),
+                |pg, q, o, o0| q6k_gemm_group_out(pg, nb, q, o, o0),
+                q8s,
+                blocks,
+                out,
+            )
+        }),
+        _ => panic!("pack_and_gemm_groups: {dt:?} has no packed GEMM"),
+    }
+}
+
 /// [`q6k_gemm_group_out`]'s core for `T` tokens at once, returning each token's eight sums in
 /// PERM lane order. Same integer core as `vec_dot_q6k_batch_vnni` (dpbusd on biased codes,
 /// `-32·bsum16` split as `-16·bsum16` per pair lane — exact) and the same per-super-block f32
@@ -679,6 +789,34 @@ pub(crate) unsafe fn q6k_gemm_group_out(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`packed_group_bytes`] is what a packed group really holds, for each packed dtype.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn packed_group_bytes_matches_a_real_pack() {
+        if !is_x86_feature_detected!("avx2") {
+            eprintln!("SKIP packed_group_bytes_matches_a_real_pack: no AVX2");
+            return;
+        }
+        let nb = 3;
+        for (dt, blk) in [(DType::Q4K, 144usize), (DType::Q5K, 176)] {
+            let w = vec![0u8; 8 * nb * blk];
+            let rows = std::array::from_fn(|i| &w[i * nb * blk..(i + 1) * nb * blk]);
+            let mut pg = Q4kPackGroup::default();
+            // SAFETY: AVX2 checked above.
+            unsafe { q4k_pack_group_into(&mut pg, dt, rows, nb) };
+            let held =
+                pg.ilv.len() + 4 * (pg.sc16.len() + pg.msc.len() + pg.d.len() + pg.dmin.len());
+            assert_eq!(packed_group_bytes(dt, nb), held, "{dt:?}");
+        }
+        let w = vec![0u8; 8 * nb * 210];
+        let rows = std::array::from_fn(|i| &w[i * nb * 210..(i + 1) * nb * 210]);
+        let mut pg = Q6kPackGroup::default();
+        // SAFETY: AVX2 checked above.
+        unsafe { q6k_pack_group_into(&mut pg, rows, nb) };
+        let held = pg.ilv.len() + 4 * (pg.sc16.len() + pg.d.len());
+        assert_eq!(packed_group_bytes(DType::Q6K, nb), held);
+    }
 
     // #4: `cache_insert_if_absent` closes the check-then-insert race — the re-check under the lock
     // must (a) insert + count bytes exactly once for a fresh key, (b) NOT re-count or overwrite when

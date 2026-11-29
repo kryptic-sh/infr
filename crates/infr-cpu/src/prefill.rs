@@ -1,0 +1,427 @@
+//! Cache blocking for the prefill `Op::Linear` (`m > 1` tokens), sized from the caches one compute
+//! thread actually gets ([`infr_plat::cache`]).
+//!
+//! Every route runs a weight "unit" (one row, or an 8-row group on the grouped kernels) over the
+//! tokens' activations. Without blocking a task takes one unit and runs it over every token, so
+//! the unit stays in cache and the activations stream past it once per unit, from as far out as
+//! they spill. The blocking here reverses that at two levels:
+//!
+//! - **Per thread, in L2:** a task holds [`Blocks::units`] units and runs them over the tokens
+//!   [`Blocks::tokens`] at a time, every unit over one block before the next block. The block is
+//!   then read from L2 once per unit instead of from further out. The units take a quarter of
+//!   the thread's L2 share ([`L2_PARTS`]) and the block another quarter; the other half is left
+//!   for what the kernels touch besides (the output, the raw rows being packed, the prefetchers'
+//!   lines), so the two do not evict each other.
+//! - **Shared, in the last-level cache:** the tokens go through the weight [`Blocks::span`] at
+//!   a time, a whole pass over every unit per span. Every thread on a last-level instance reads
+//!   the same activations, so the span is sized to half of the smallest instance
+//!   ([`LLC_PARTS`]), not to a per-thread share; the other half carries the units every thread
+//!   streams through on its way in.
+//!
+//! The units per task are also capped so every thread gets [`TASKS_PER_THREAD`] tasks: a task
+//! big enough to hold a whole weight's worth of rows would leave threads idle.
+//!
+//! **Only where the unit is decoded once per task.** A route whose kernel decodes its unit again
+//! on every call ([`Shape::redecodes`]: the per-row batch kernels) keeps the fixed schedule
+//! unless a size is forced: [`REDECODE_ROWS`] rows a task, every token in one call. There each
+//! token block and each span repeats the decode, and the unit, one row, already stays in L1
+//! across the whole token run, so the blocking has nothing to win back the decode with.
+//!
+//! **Bit identity.** Each output value is still computed by one kernel call, whose per-token
+//! result does not depend on which other tokens or rows share the call (every batch kernel is
+//! the single-token one per token, bit for bit). Blocking only reorders which values are
+//! produced when, so any blocking, automatic or forced, gives the same bits.
+
+use infr_core::config::CpuCfg;
+use infr_plat::cache::ThreadShare;
+use std::ops::Range;
+
+use crate::pool::SpinPool;
+
+/// A task's units, and separately its token block, each get `1 / L2_PARTS` of its thread's L2.
+const L2_PARTS: usize = 4;
+/// The span's activations get `1 / LLC_PARTS` of the smallest last-level instance.
+const LLC_PARTS: usize = 2;
+/// Weight rows one task of a [`Shape::redecodes`] route takes when nothing is forced: enough
+/// that claiming a task stays cheap beside the rows' dots.
+const REDECODE_ROWS: usize = 8;
+/// The fewest tasks each compute thread should get: with tasks claimed dynamically, the last
+/// one to finish leaves the others idle for up to a task's time, which this bounds to a small
+/// share of the whole.
+const TASKS_PER_THREAD: usize = 8;
+
+/// What a prefill Linear's blocking is sized from: one compute thread's cache share, the thread
+/// count, and any sizes `kernels.cpu.prefill_*` forces. Built once per compute pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Tiling {
+    share: ThreadShare,
+    threads: usize,
+    rows: Option<usize>,
+    tokens: Option<usize>,
+    span: Option<usize>,
+}
+
+/// One Linear route's sizes, in the units its kernel takes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Shape {
+    /// Weight units the Linear has (rows, or 8-row groups).
+    pub(crate) units: usize,
+    /// Weight rows per unit.
+    pub(crate) unit_rows: usize,
+    /// The bytes one unit keeps in cache while token blocks pass over it.
+    pub(crate) unit_bytes: usize,
+    /// The bytes of one token's activation as the kernel reads it.
+    pub(crate) token_bytes: usize,
+    /// The tokens the kernel takes at once: an automatic token block is a multiple of it.
+    pub(crate) tile: usize,
+    /// Whether the kernel decodes the unit again on every call (the per-row batch kernels),
+    /// rather than once per task (the packed GEMM).
+    pub(crate) redecodes: bool,
+}
+
+/// The blocking of one prefill Linear (see the module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Blocks {
+    /// Weight units one task holds.
+    pub(crate) units: usize,
+    /// Tokens a task runs over its units at a time.
+    pub(crate) tokens: usize,
+    /// Tokens one pass over the whole weight takes.
+    pub(crate) span: usize,
+}
+
+impl Tiling {
+    /// The tiling for a pool of `threads` threads whose each gets `share` of the caches, with
+    /// `cfg`'s forced sizes.
+    pub(crate) fn new(share: ThreadShare, threads: usize, cfg: &CpuCfg) -> Self {
+        Tiling {
+            share,
+            threads: threads.max(1),
+            rows: cfg.prefill_rows,
+            tokens: cfg.prefill_tokens,
+            span: cfg.prefill_span,
+        }
+    }
+
+    /// The blocking for a route of shape `s` (see the module doc). A forced size is taken as
+    /// given, rounded down to whole units and at least one of each.
+    pub(crate) fn blocks(&self, s: Shape) -> Blocks {
+        let l2_part = self.share.l2 / L2_PARTS;
+        let units = match self.rows {
+            Some(rows) => (rows / s.unit_rows.max(1)).max(1),
+            None if s.redecodes => (REDECODE_ROWS / s.unit_rows.max(1)).max(1),
+            None => {
+                let fit = l2_part / s.unit_bytes.max(1);
+                let balance = s.units / (self.threads * TASKS_PER_THREAD);
+                fit.min(balance).max(1)
+            }
+        };
+        let tile = s.tile.max(1);
+        let token_bytes = s.token_bytes.max(1);
+        let llc_tokens = self.share.llc / LLC_PARTS / token_bytes;
+        let tokens = match self.tokens {
+            Some(t) => t.max(1),
+            None if s.redecodes => usize::MAX,
+            None => (l2_part / token_bytes / tile * tile).max(tile),
+        };
+        let span = match self.span {
+            Some(t) => t.max(1),
+            None if s.redecodes => usize::MAX,
+            None => (llc_tokens / tokens * tokens).max(tokens),
+        };
+        Blocks {
+            units,
+            tokens,
+            span,
+        }
+    }
+}
+
+impl Blocks {
+    /// The tasks a weight of `n_units` units splits into.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub(crate) fn tasks(&self, n_units: usize) -> usize {
+        n_units.div_ceil(self.units)
+    }
+
+    /// The units of task `task` of a weight of `n_units` units.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub(crate) fn task_units(&self, task: usize, n_units: usize) -> Range<usize> {
+        task * self.units..((task + 1) * self.units).min(n_units)
+    }
+
+    /// The spans of `m` tokens, in order.
+    pub(crate) fn spans(&self, m: usize) -> impl Iterator<Item = Range<usize>> {
+        ranges(0..m, self.span)
+    }
+
+    /// The token blocks of `span`, in order.
+    pub(crate) fn token_blocks(&self, span: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+        ranges(span, self.tokens)
+    }
+}
+
+/// `r` cut into consecutive ranges of `step` (the last one shorter).
+fn ranges(r: Range<usize>, step: usize) -> impl Iterator<Item = Range<usize>> {
+    let end = r.end;
+    r.step_by(step.max(1))
+        .map(move |a| a..a.saturating_add(step).min(end))
+}
+
+/// What [`for_blocks_mut`] runs per unit and token block: `f(unit, tokens, out)`.
+pub(crate) type BlockFn<'a> = dyn Fn(usize, Range<usize>, &mut [f32]) + Sync + 'a;
+
+/// Run `f(unit, tokens, out)` over every unit and token of an o-major prefill output `out_t`
+/// (`out_t[(unit * unit_rows + i) * m + r]` for row `i` of `unit`, token `r`), in `b`'s
+/// blocking: `out` is the unit's `unit_rows * m` values, of which `f` writes the `tokens`
+/// columns. Each value is written by exactly one call.
+pub(crate) fn for_blocks_mut(
+    pool: &SpinPool,
+    out_t: &mut [f32],
+    m: usize,
+    unit_rows: usize,
+    b: Blocks,
+    f: &BlockFn<'_>,
+) {
+    let unit_len = unit_rows * m;
+    for span in b.spans(m) {
+        pool.for_chunk_runs_mut(out_t, unit_len, b.units, &|u0, run| {
+            for t in b.token_blocks(span.clone()) {
+                for (i, out) in run.chunks_mut(unit_len).enumerate() {
+                    f(u0 + i, t.clone(), out);
+                }
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use infr_plat::cache::{Caches, Instance, Source};
+
+    const K: usize = 1 << 10;
+    const M: usize = 1 << 20;
+
+    fn inst(bytes: usize, logical: usize) -> Instance {
+        Instance { bytes, logical }
+    }
+
+    /// The tiling `threads` threads get on `c`, nothing forced.
+    fn auto(c: &Caches, threads: usize) -> Tiling {
+        Tiling::new(
+            c.per_thread(threads, c.logical),
+            threads,
+            &CpuCfg::default(),
+        )
+    }
+
+    /// A Qwen3-1.7B-like gate/up projection on the packed Q4_K route: 2048 inputs, 12288 rows
+    /// (1536 groups of 8), the Q8 activation's bytes, the packed group's bytes.
+    fn packed_q4k() -> Shape {
+        let nb = 2048 / 256;
+        Shape {
+            units: 12288 / 8,
+            unit_rows: 8,
+            unit_bytes: crate::repack::packed_group_bytes(infr_core::tensor::DType::Q4K, nb),
+            token_bytes: 2048 + 4 * (nb + 8 * nb + 16 * nb),
+            tile: crate::repack::TILE_TOKENS,
+            redecodes: false,
+        }
+    }
+
+    fn x3d() -> Caches {
+        Caches {
+            l1d: vec![inst(48 * K, 2); 16],
+            l2: vec![inst(M, 2); 16],
+            l3: vec![inst(96 * M, 16), inst(32 * M, 16)],
+            logical: 32,
+            source: Source::Os,
+        }
+    }
+
+    /// Every automatic blocking keeps its units and its token block inside the thread's L2
+    /// budget, its token block a whole number of the kernel's tiles, and its span a whole number
+    /// of token blocks inside half the last level, on each of the parts below. The numbers are
+    /// the formula's for each part, worked by hand.
+    #[test]
+    fn auto_blocking_fits_each_part() {
+        let s = packed_q4k();
+        // Zen 5 X3D, one worker per core: 1M L2 each, 32M smallest L3 (the CCD without V-cache).
+        let b = auto(&x3d(), 16).blocks(s);
+        // Units: 256K / 23040 = 11 fit, 1536 / 128 = 12 for balance → 11. Tokens: 256K / 2848
+        // = 92 → 92 (a multiple of 4). Span: 16M / 2848 = 5890 → 5888 (64 blocks of 92).
+        assert_eq!(
+            b,
+            Blocks {
+                units: 11,
+                tokens: 92,
+                span: 5888
+            }
+        );
+        // Both SMT siblings working: half the L2 each, so about half of each block.
+        let b = auto(&x3d(), 32).blocks(s);
+        assert_eq!((b.units, b.tokens), (5, 44));
+        // A laptop part: 8 cores x 2, 256K L2 per core, 16M L3, all 16 threads working.
+        let laptop = Caches {
+            l1d: vec![inst(48 * K, 2); 8],
+            l2: vec![inst(256 * K, 2); 8],
+            l3: vec![inst(16 * M, 16)],
+            logical: 16,
+            source: Source::Os,
+        };
+        let b = auto(&laptop, 16).blocks(s);
+        // 32K per part: 1 unit (the floor), 32K / 2848 = 11 → 8 tokens; span 8M / 2848 = 2945
+        // → 2944.
+        assert_eq!(
+            b,
+            Blocks {
+                units: 1,
+                tokens: 8,
+                span: 2944
+            }
+        );
+        // Apple M-series: 16M L2 per 4 P-cores, 4M per 4 E-cores, no L3; 8 threads.
+        let apple = Caches {
+            l1d: vec![inst(128 * K, 1), inst(64 * K, 1)],
+            l2: vec![inst(16 * M, 4), inst(4 * M, 4)],
+            l3: Vec::new(),
+            logical: 8,
+            source: Source::Os,
+        };
+        let b = auto(&apple, 8).blocks(s);
+        // 1M per thread (the E cluster's 4M over four): 256K → 11 units, but 1536 / 64 = 24 for
+        // balance → 11; 92 tokens; the span from the smallest L2 (4M): 2M / 2848 = 736 → 736.
+        assert_eq!(
+            b,
+            Blocks {
+                units: 11,
+                tokens: 92,
+                span: 736
+            }
+        );
+        // An unknown part: the fallback's private 256K L2 and no L3.
+        let b = auto(&Caches::fallback(4), 4).blocks(s);
+        assert_eq!(
+            b,
+            Blocks {
+                units: 2,
+                tokens: 20,
+                span: 40
+            }
+        );
+        for (c, t) in [(x3d(), 16), (x3d(), 32), (laptop, 16), (apple, 8)] {
+            let tl = auto(&c, t);
+            let b = tl.blocks(s);
+            let budget = tl.share.l2 / L2_PARTS;
+            assert!(b.units == 1 || b.units * s.unit_bytes <= budget, "{b:?}");
+            assert!(
+                b.tokens.is_multiple_of(s.tile)
+                    && b.tokens * s.token_bytes <= budget.max(s.tile * s.token_bytes)
+            );
+            assert!(b.span.is_multiple_of(b.tokens), "{b:?}");
+        }
+    }
+
+    /// A small weight on many threads is capped for balance however much cache there is.
+    #[test]
+    fn units_are_capped_for_balance() {
+        let s = Shape {
+            units: 2048,
+            unit_rows: 1,
+            unit_bytes: 1088,
+            token_bytes: 2048 + 4 * 8 * 25,
+            tile: 1,
+            redecodes: false,
+        };
+        // 1M L2 / 4 / 1088 = 240 rows fit; 2048 / (16 * 8) = 16 for balance.
+        assert_eq!(auto(&x3d(), 16).blocks(s).units, 16);
+    }
+
+    /// A route that decodes per call keeps the fixed schedule (eight rows a task, every token
+    /// at once) unless a size is forced, and then takes the forced sizes as given.
+    #[test]
+    fn a_redecoding_route_keeps_the_fixed_schedule() {
+        let s = Shape {
+            redecodes: true,
+            ..packed_q4k()
+        };
+        let fixed = Blocks {
+            units: 1,
+            tokens: usize::MAX,
+            span: usize::MAX,
+        };
+        assert_eq!(auto(&x3d(), 16).blocks(s), fixed);
+        let per_row = Shape { unit_rows: 1, ..s };
+        assert_eq!(auto(&x3d(), 16).blocks(per_row).units, REDECODE_ROWS);
+        let cfg = CpuCfg {
+            prefill_tokens: Some(30),
+            prefill_span: Some(100),
+            ..CpuCfg::default()
+        };
+        let tl = Tiling::new(x3d().per_thread(16, 32), 16, &cfg);
+        assert_eq!(
+            tl.blocks(s),
+            Blocks {
+                units: 1,
+                tokens: 30,
+                span: 100
+            }
+        );
+    }
+
+    /// Forced sizes are taken as given, in rows rounded down to whole units, at least one.
+    #[test]
+    fn forced_sizes_override_auto() {
+        let c = x3d();
+        let mut cfg = CpuCfg {
+            prefill_rows: Some(20),
+            prefill_tokens: Some(7),
+            prefill_span: Some(15),
+            ..CpuCfg::default()
+        };
+        let tl = Tiling::new(c.per_thread(16, 32), 16, &cfg);
+        assert_eq!(
+            tl.blocks(packed_q4k()),
+            Blocks {
+                units: 2,
+                tokens: 7,
+                span: 15
+            }
+        );
+        cfg.prefill_rows = Some(0);
+        cfg.prefill_tokens = Some(0);
+        cfg.prefill_span = Some(0);
+        let tl = Tiling::new(c.per_thread(16, 32), 16, &cfg);
+        assert_eq!(
+            tl.blocks(packed_q4k()),
+            Blocks {
+                units: 1,
+                tokens: 1,
+                span: 1
+            }
+        );
+    }
+
+    /// The spans and token blocks cover their range once, in order, the last one short.
+    #[test]
+    fn ranges_cover_once() {
+        let b = Blocks {
+            units: 1,
+            tokens: 3,
+            span: 7,
+        };
+        let spans: Vec<_> = b.spans(16).collect();
+        assert_eq!(spans, vec![0..7, 7..14, 14..16]);
+        let blocks: Vec<_> = b.token_blocks(7..14).collect();
+        assert_eq!(blocks, vec![7..10, 10..13, 13..14]);
+        assert_eq!(b.tasks(10), 10);
+        let b = Blocks {
+            units: 4,
+            tokens: usize::MAX,
+            span: usize::MAX,
+        };
+        assert_eq!(b.spans(5).collect::<Vec<_>>(), vec![0..5]);
+        assert_eq!(b.task_units(2, 10), 8..10);
+    }
+}

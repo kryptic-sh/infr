@@ -562,6 +562,19 @@ cfg_struct! {
         spinpool: bool = true,
         /// `INFR_CPU_REPACK_MB`: repack-cache byte budget, in MiB.
         repack_mb: usize = 4096,
+        /// `INFR_CPU_PREFILL_ROWS`: weight rows one prefill `Op::Linear` task holds while its
+        /// token blocks pass over them, rounded down to the route's row group (eight rows on the
+        /// grouped kernels) and at least one group. Unset: sized from the caches one compute
+        /// thread gets (`infr_plat::cache`). Speed only: every blocking gives the same bits.
+        prefill_rows: Option<usize> = None,
+        /// `INFR_CPU_PREFILL_TOKENS`: tokens in one block of a prefill `Op::Linear` task, the
+        /// activations it keeps in cache across its weight rows (at least one). Unset: sized
+        /// from the caches, as [`CpuCfg::prefill_rows`].
+        prefill_tokens: Option<usize> = None,
+        /// `INFR_CPU_PREFILL_SPAN`: tokens one pass over the whole weight takes before the next
+        /// pass starts, the activations every compute thread shares in the last-level cache (at
+        /// least one). Unset: sized from the caches, as [`CpuCfg::prefill_rows`].
+        prefill_span: Option<usize> = None,
         /// `INFR_CPU_MAX_TIER`: the widest SIMD tier the CPU backend's kernels and
         /// `infr_core::math`'s slice functions may run (`scalar`; `avx2`, `avx512` or
         /// `avx512vnni` on x86-64; `dotprod` on aarch64: a [`crate::simd::SimdTier`] name; any

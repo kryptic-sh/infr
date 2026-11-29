@@ -103,16 +103,63 @@ does **not** rescue decode (weights still ≫ 128 MB).
   **8-row cache-blocking tiles** (activation loaded once, reused across 8 weight
   rows). This is already the "native format, lossy-but-fast, cache- friendly"
   strategy; it is why a Q4_K_M model is already tight.
+- **Prefill `Op::Linear` blocked for the caches one thread gets**
+  (`crates/infr-cpu/src/prefill.rs`). On the packed VNNI GEMM a task holds
+  several 8-row groups and runs them over the tokens a block at a time, so a
+  block's activations are read from L2 once per group instead of streaming from
+  L3 or DRAM once per group; on every route tokens go through the whole weight a
+  span at a time sized to the smallest last-level instance. The per-row batch
+  kernels decode their row on every call and keep the fixed schedule (eight rows
+  a task, every token in one call) unless a size is forced: token blocks or
+  spans there repeat the decode, and both measured slower (below). The sizes
+  come from `infr_plat::cache` (the OS's cache report, each instance divided
+  among the workers on it), with the formula and its constants in the module
+  doc; `kernels.cpu.prefill_*` force them. Bit-identical under any blocking
+  (`linear_prefill_is_bit_identical_under_every_blocking`). Measured below.
 - **Prefill conv1d parallelized** over the virtual `[state‖x]` sequence
   (`ac9c228`). Bit-identical; isolated kernel ~7.3× but end-to-end flat (conv1d
   is <1% of GEMM-bound prefill).
+
+## Prefill cache blocking: measured (2026-11-29)
+
+Ryzen 9 9950X3D, Windows 11, 16 compute threads (one per core),
+`infr --config <empty file> bench --dev cpu MODEL -p {512,2048} -n 0 -r 3`,
+`main` at `30effffb` (A) against the change (B), six rounds with the order
+flipped each round, under `agent-lock perf`. Each cell is the mean of the six
+rounds' 3-rep averages, in t/s, with the range across rounds. Load is
+`\Processor(_Total)\% Processor Time` averaged over each run, the bench itself
+included.
+
+| Model                      | Route       | pp512 A           | pp512 B            | pp2048 A        | pp2048 B        | Load A / B      |
+| -------------------------- | ----------- | ----------------- | ------------------ | --------------- | --------------- | --------------- |
+| Qwen3-1.7B Q4_K_M          | packed GEMM | 1081.9 (998–1149) | 1131.1 (1122–1146) | 643.3 (637–650) | 656.0 (635–665) | 34–40% / 41–45% |
+| gemma-3-1b-it Q4_K_M       | per-row     | 574.0 (563–592)   | 577.2 (565–596)    | 496.7 (482–513) | 504.9 (494–514) | 48–53% / 49–52% |
+| Llama-3.2-1B-Instruct Q8_0 | per-row     | 352.4 (341–360)   | 355.1 (344–363)    | 303.7 (295–307) | 305.6 (303–309) | 46–50% / 46–48% |
+
+On the packed route the gain is about 2% at pp2048, and it repeated in two
+earlier six-round runs of the same packed code (+1.6%, +2.0%); A's pp512 spread
+here is wide, and the earlier runs put pp512 at +0.5% and +2.0%. The per-row
+routes are within noise: they keep the fixed schedule. Two earlier versions also
+blocked them. With L2 token blocks they lost 5.0% (gemma) and 3.2% (Llama) at
+pp512 and gained 1.9% and 0.6% at pp2048; with spans only they lost 2.3% and
+2.9% at pp512 and 3.8% and 3.5% at pp2048. A three-round check of the spans-only
+build forced back to the fixed schedule (`prefill_rows = 8`, tokens and span
+unbounded) matched A, so the loss was the blocking, not the code path.
+
+Forced sizes on Qwen3-1.7B (three rounds each, two runs): the fixed schedule
+matched A (pp2048 643.1 and 644.4); 16 rows and 32 tokens gave 657.6 and 647.8;
+256 rows and 256 tokens lost badly (pp2048 561.7 and 564.9, pp512 801.7 and
+820.9). The automatic sizes (11 groups of 8 rows and 92 tokens on the
+2048-input, 12288-row gate/up projection) land with the best of them. The X3D
+part's large L3 already serves the activations quickly, so a part with a smaller
+L3 may gain more; that is not measured (`backlog.md` § B235).
 
 ## The bottleneck ranking (why the list is ordered as it is)
 
 1. **Fewer bytes (native quant coverage)** — dominant decode lever.
 2. **Hugepages / madvise on the weight mmap** — real TLB win on the GB stream.
 3. **Op fusion** — cuts intermediate DRAM round-trips.
-4. **Prefill tile tuning** to the X3D topology — real but measure-first.
+4. **Prefill cache blocking** — landed, sized per CPU (above).
 5. **Software prefetch** — micro-opt, usually a wash. Not a strategy.
 
 ---
@@ -121,8 +168,8 @@ does **not** rescue decode (weights still ≫ 128 MB).
 
 The worklist's quant-coverage, madvise and DeltaNet head-parallel slices all
 landed (results snapshot above). What it left open — native AVX-512 f16/bf16
-dots, prefill tile tuning to the X3D topology, broader op fusion, and the
-deferred DeltaNet input-clone elimination — is in `backlog.md` § B101.
+dots, broader op fusion, a VNNI tier for IQ4_XS, and the declined DeltaNet
+input-clone elimination — is in `backlog.md` § B101.
 
 **Re-bless discipline** for any CPU slice that changes precision: a golden only
 gets re-blessed after the new output is _verified correct/coherent_ — never
@@ -132,13 +179,13 @@ path) AND that the CPU result matches the GPU int8 result within tolerance. A
 golden diff that changes _which_ tokens are produced in a way that looks like
 garbage is a bug, not a precision flip.
 
-## Measurement (prerequisite for prefill tile tuning, useful throughout)
+## Measurement (useful throughout)
 
 "Should help in theory" gets verified with counters, not intuition. `perf` is
 **not installed** on the dev box; installing it (or an equivalent that reads
 `LLC-load-misses`, `dTLB-load-misses`, `stalled-cycles-backend`) lets us
 classify each stall as DRAM-bound (→ only fewer bytes helps), TLB-bound (→
-madvise / hugepages), or cache-miss slack (→ prefill tile tuning). For hotspot
+madvise / hugepages), or cache-miss slack (→ cache blocking). For hotspot
 attribution use `samply` (never ad-hoc timers); for A/B throughput use
 `infr bench --dev cpu` / `infr compare`.
 

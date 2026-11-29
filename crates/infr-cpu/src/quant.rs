@@ -38,6 +38,14 @@ pub(crate) struct Q8 {
     pub(crate) hi: Vec<HiPart>,
 }
 
+impl Q8 {
+    /// The bytes a kernel streams from this row: its codes, scales and sub-block sums. The sparse
+    /// part is left out: it is a few entries per block, read once per weight row.
+    pub(crate) fn bytes(&self) -> usize {
+        self.qs.len() + 4 * (self.d.len() + self.bsums.len() + self.bsums16.len())
+    }
+}
+
 /// One sparse part of a split block ([`Q8::hi`]): the one-block activation whose codes are
 /// [`Self::codes`] at their indices and zero everywhere else, on the scale [`Self::d`].
 #[derive(Clone, Debug)]
@@ -291,6 +299,13 @@ pub(crate) struct Q8x32 {
     pub(crate) qs: Vec<i8>,
     pub(crate) d: Vec<f32>,
     pub(crate) bsum: Vec<i32>,
+}
+
+impl Q8x32 {
+    /// The bytes a kernel streams from this row: its codes, scales and block sums.
+    pub(crate) fn bytes(&self) -> usize {
+        self.qs.len() + 4 * (self.d.len() + self.bsum.len())
+    }
 }
 
 #[cfg_attr(infr_profile, infr_prof::instrument)]

@@ -423,6 +423,24 @@ impl SpinPool {
         grain: usize,
         f: &(dyn Fn(usize, &mut [T]) + Sync),
     ) {
+        self.for_chunk_runs_mut(data, chunk, grain, &|c0, run| {
+            for (i, piece) in run.chunks_mut(chunk).enumerate() {
+                f(c0 + i, piece);
+            }
+        });
+    }
+
+    /// [`Self::for_chunks_mut`] handing each task its whole run at once: `f(first, run)` where
+    /// `run` is chunks `first..first + grain` of `data` back to back (the last task's run may
+    /// hold fewer, and its last chunk be shorter). For a task that loops over its chunks more
+    /// than once, in an order of its own.
+    pub(crate) fn for_chunk_runs_mut<T: Send>(
+        &self,
+        data: &mut [T],
+        chunk: usize,
+        grain: usize,
+        f: &(dyn Fn(usize, &mut [T]) + Sync),
+    ) {
         let len = data.len();
         if len == 0 {
             return;
@@ -433,15 +451,11 @@ impl SpinPool {
         let base = SendPtr(data.as_mut_ptr());
         self.run(n_tasks, &move |task| {
             let c0 = task * grain;
-            let c1 = (c0 + grain).min(n_chunks);
-            for c in c0..c1 {
-                let start = c * chunk;
-                let end = (start + chunk).min(len);
-                // SAFETY: chunk ranges are disjoint across tasks and in-bounds by construction.
-                let piece =
-                    unsafe { std::slice::from_raw_parts_mut(base.get().add(start), end - start) };
-                f(c, piece);
-            }
+            let start = c0 * chunk;
+            let end = ((c0 + grain) * chunk).min(len);
+            // SAFETY: task runs are disjoint and in-bounds by construction.
+            let run = unsafe { std::slice::from_raw_parts_mut(base.get().add(start), end - start) };
+            f(c0, run);
         });
     }
 
@@ -664,6 +678,22 @@ mod tests {
         assert!(v.iter().enumerate().all(|(i, &x)| x == i as u32));
         let got = pool.collect(257, &|i| i * 2);
         assert!(got.iter().enumerate().all(|(i, &x)| x == i * 2));
+    }
+
+    /// Each task's run is its `grain` chunks back to back, the last run short; together they
+    /// cover the data once.
+    #[test]
+    fn spin_pool_chunk_runs_cover_the_data_once() {
+        let pool = SpinPool::new(&CpuCfg::default());
+        let mut v = vec![0u32; 1000];
+        pool.for_chunk_runs_mut(&mut v, 16, 3, &|c0, run| {
+            assert_eq!(c0 % 3, 0);
+            assert_eq!(run.len(), (48).min(1000 - c0 * 16), "run from chunk {c0}");
+            for (i, x) in run.iter_mut().enumerate() {
+                *x += (c0 * 16 + i) as u32 + 1;
+            }
+        });
+        assert!(v.iter().enumerate().all(|(i, &x)| x == i as u32 + 1));
     }
 
     #[test]

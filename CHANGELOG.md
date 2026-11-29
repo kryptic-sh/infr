@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::config::CpuCfg` gains `prefill_rows`, `prefill_tokens` and
+  `prefill_span`** (`Option<usize>`, unset by default), the prefill `Op::Linear`
+  cache-blocking knobs (below, under Added), so a struct literal of it must set
+  them or use `..Default::default()`.
 - **`infr_llama::seam::ForcedLogits` gains `i8_dot`**, whether the Vulkan run
   used the packed int8 dot (`false` on the CPU), so a struct literal of it must
   set it.
@@ -137,6 +141,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   level: an instance is divided among the workers spread over it (both SMT
   siblings working halve a core's L1d and L2), and a hybrid part answers with
   its smaller core type's share.
+- **`kernels.cpu.prefill_rows`, `prefill_tokens` and `prefill_span`**
+  (`INFR_CPU_PREFILL_ROWS`, `INFR_CPU_PREFILL_TOKENS`, `INFR_CPU_PREFILL_SPAN`)
+  force the CPU prefill `Op::Linear` cache blocking (below, under Changed): the
+  weight rows a task holds, the tokens it runs over them at a time, and the
+  tokens one pass over the whole weight takes. Unset, each is sized from the
+  caches. They change speed only.
 - **Tuning parameter `attn_nc_fa.pv_unroll8`: the P·V loop shape of the Vulkan
   non-coopmat flash prefill attention.** On, the default on every device,
   `attn_nc_fa_hd128`, `_hd256` and `_hd512` unroll the P·V loop `PV_UNROLL` keys
@@ -821,6 +831,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The CPU prefill `Op::Linear` on the packed AVX-512 VNNI GEMM (Q4_K, Q5_K,
+  Q6_K) is cache-blocked for the CPU it runs on.** A task holds several 8-row
+  groups and runs them over the tokens a block at a time, so the block's
+  activations are read from L2 once per group, and the tokens go through the
+  whole weight in spans sized to the smallest last-level cache instance. The
+  sizes come from `infr_plat::cache` (above, under Added) for the compute pool's
+  thread count, and `kernels.cpu.prefill_*` force them. The per-row batch
+  kernels keep their schedule unless forced: they decode the row on every call,
+  and blocking them measured up to 5% slower. Output is bit-identical under
+  every blocking. On a Ryzen 9 9950X3D (16 threads, six alternated rounds)
+  Qwen3-1.7B Q4_K_M pp2048 went from 643.3 to 656.0 t/s and pp512 from 1081.9 to
+  1131.1 t/s; gemma-3-1b-it Q4_K_M and Llama-3.2-1B-Instruct Q8_0 are unchanged
+  within noise.
 - **The non-coopmat flash prefill attention unrolls P·V in 8-key groups** by
   default, instead of leaving its loop over all 64 keys of a block for the
   driver to unroll whole (`attn_nc_fa.comp`, contributed in PR 123), which stops

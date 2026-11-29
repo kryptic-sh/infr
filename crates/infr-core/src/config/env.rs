@@ -372,6 +372,9 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     p.kernels.cpu.spin = num(get, "INFR_CPU_SPIN");
     p.kernels.cpu.spinpool = set_not_zero_inv(get, "INFR_CPU_NO_SPINPOOL");
     p.kernels.cpu.repack_mb = num(get, "INFR_CPU_REPACK_MB");
+    p.kernels.cpu.prefill_rows = opt_num(get, "INFR_CPU_PREFILL_ROWS");
+    p.kernels.cpu.prefill_tokens = opt_num(get, "INFR_CPU_PREFILL_TOKENS");
+    p.kernels.cpu.prefill_span = opt_num(get, "INFR_CPU_PREFILL_SPAN");
     // A debug switch whose whole point is the tier it names: a misspelt one is refused rather
     // than silently running the default.
     if let Some(raw) = get("INFR_CPU_MAX_TIER") {

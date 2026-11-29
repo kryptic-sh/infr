@@ -145,9 +145,10 @@ softmax before and after on both systems.
   per-row routes everywhere (its `per_row_only` pin reaches them on a VNNI host
   and changes nothing elsewhere). **[ran]** The CPU goldens under a forced
   blocking (`INFR_CPU_PREFILL_ROWS=24`, `_TOKENS=5`, `_SPAN=13`), on a Ryzen 9
-  9950X3D under Windows at `738f8a87`: `cpu_golden_qwen3` (Qwen3-0.6B),
-  `cpu_golden_gemma3` (gemma-3-1b) and `cpu_golden_qwen35` (Qwen3.5-0.8B), all
-  Q4_K_M, and `cpu_golden_qwen3_quants` (the Qwen3-0.6B quants in the cache),
+  9950X3D under Windows at the commit "docs: measure the prefill span, note
+  invariance": `cpu_golden_qwen3` (Qwen3-0.6B), `cpu_golden_gemma3` (gemma-3-1b)
+  and `cpu_golden_qwen35` (Qwen3.5-0.8B), all Q4_K_M, and
+  `cpu_golden_qwen3_quants` (the Qwen3-0.6B quants in the cache),
   `4 passed; 0 failed; 1 ignored`.
 - **L3 — identical across architectures.** aarch64 runs the scalar kernels and
   `mul_add` is exact on both, so this should follow from L1 **[I]**; it needs

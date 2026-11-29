@@ -35,6 +35,12 @@ numbers that matter are prefill at 32K to 128K tokens, decode at that depth, and
 the time to the first token of each new turn. Every figure this repo records
 today is short-context (B63).
 
+**What matters most, in the owner's words:** "low latency input processing (fast
+prefill) and then good performing decode on output". So the first target is
+prefill throughput at depth, the time an agent waits before any output, and the
+second is decode throughput at that depth; both are measured and optimized
+together, prefill first.
+
 In order:
 
 1. **Measure first (B63).** Per model that fits on the RX 7900 XTX, and on the

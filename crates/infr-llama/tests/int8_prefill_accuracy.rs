@@ -247,10 +247,7 @@ fn int8_prefill_accuracy_against_the_cpu_reference() {
     }
     let reference = model(gguf, |c| c.kernels.cpu.reference = true);
     let int8_off = model(gguf, |c| {
-        c.kernels
-            .vulkan
-            .tune
-            .set_cli("gemm_i8cm_kq.enabled", "false")
+        c.kernels.vulkan.tune.pin("gemm_i8cm_kq.enabled", "false")
     });
     let int8_on = model(gguf, |_| {});
 

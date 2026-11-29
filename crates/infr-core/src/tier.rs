@@ -13,9 +13,11 @@
 //!
 //! What is here:
 //!
-//! - [`EnvRows`] — the numeric row/count knob (`INFR_MOE_SMALL_M`, `INFR_CANVAS_CHUNK_N`): the
-//!   measured default plus the safe clamp range the configured value is bounded into. (An
-//!   UNCLAMPED override is not a slow run but a dead GPU — see Vulkan's `INFR_MOE_SMALL_M` doc.)
+//! - [`EnvRows`] — a numeric row/count knob: the measured default plus the safe clamp range the
+//!   configured value is bounded into. (An UNCLAMPED override is not a slow run but a dead GPU —
+//!   see the Vulkan adapter's `moe_small_m_threshold` doc.) Nothing calls it today: the Vulkan
+//!   row knobs it served became tuning parameters, whose ranges carry the clamp
+//!   (`docs/backlog.md` B-ENVROWS-DEAD).
 //! - [`linear_tier`] / [`MultiRowBand`] — the dense `Linear` m-ladder: single-row decode GEMV,
 //!   the small-m multi-row GEMV band(s), the tiled prefill GEMM.
 //! - [`adaptive_chunk`] / [`cap_chunk_count`] / [`baked_chunk`] / [`n_chunks`] — the flash-decoding
@@ -36,12 +38,11 @@
 /// answers to. `usize`-valued (rows, chunk counts) — byte-valued knobs use [`crate::parse_size`]
 /// instead.
 ///
-/// The VALUE comes from the [`Config`](crate::config::Config) the backend was built with; this
-/// table is the accessor's policy half ([`clamped`](Self::clamped)) plus the shipped default,
-/// which must equal the corresponding `Config::default()` field (the backends pin that).
+/// The VALUE comes from the caller; this table is the accessor's policy half
+/// ([`clamped`](Self::clamped)) plus the shipped default.
 ///
 /// The clamp is not cosmetic. A tier threshold pushed far past its measured range does not just
-/// mis-schedule: an unclamped `INFR_MOE_SMALL_M` turns a 1024-row prefill chunk into one
+/// mis-schedule: an unclamped small-batch MoE threshold turns a 1024-row prefill chunk into one
 /// multi-second dispatch and trips the amdgpu ring watchdog, taking the process down with a device
 /// loss. Every knob therefore names its own ceiling.
 #[derive(Debug, Clone, Copy)]
@@ -63,9 +64,7 @@ pub struct EnvRows {
 impl EnvRows {
     /// The knob's value as CONFIGURED, clamped into `[min, max]` — the accessor half of the
     /// migrated knob (R5: the config layer only parses, the clamp is policy and lives here). The
-    /// caller passes `cfg.kernels.vulkan.moe_small_m` (etc.), whose
-    /// `Config::default()` is this table's [`default`](Self::default) — pinned by the backend's
-    /// own knob-table test, since the two spellings must not drift.
+    /// caller passes the knob's configured value.
     pub fn clamped(&self, value: usize) -> usize {
         value.clamp(self.min, self.max)
     }

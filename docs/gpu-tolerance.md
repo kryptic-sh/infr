@@ -1396,13 +1396,13 @@ arithmetic. One configuration is for diagnosis only (`DIAGNOSIS_CONFIGS`): no
 gate scores it, and `measure_gpu_tolerance` runs it only when `INFR_TOL_ONLY`
 names it. `gpu-no-dp4a-kq` is the shipped configuration without the dp4a K-quant
 prefill GEMM. Every diagnosis configuration splits the int8 kernels, so each
-sets the packed int8 dot on (`device.i8_dot = true` at the command line's level,
-over any lower layer that turns it off; `forced::int8_on`): where the
-environment or a user's tuning turns it off, they score int8 kernels that a run
-with that setting does not take. The three `gpu-float-nocoopmat*` configurations
-(the Float ones with the whole cooperative-matrix tier off) were diagnosis too
-until 2026-11-23; they are gated now, for gemma-3, and a default measurement
-runs them for every model.
+sets the packed int8 dot on (`device.i8_dot = true` pinned in code, over any
+config layer that turns it off; `forced::int8_on`): where the environment or a
+user's tuning turns it off, they score int8 kernels that a run with that setting
+does not take. The three `gpu-float-nocoopmat*` configurations (the Float ones
+with the whole cooperative-matrix tier off) were diagnosis too until 2026-11-23;
+they are gated now, for gemma-3, and a default measurement runs them for every
+model.
 
 **A tuning value left in the environment changes a gate verdict.** `INFR_TUNE`,
 `INFR_TUNE_FILE`, `INFR_TUNE_DISABLE`, `INFR_TUNE_NO_ROWS` and

@@ -1,5 +1,6 @@
 //! The tuning table's tests (`docs/plan/10-tunable-kernels.md` §3.6): the schema, the rows'
-//! hygiene, parameter ranges, the resolution order and failure handling, the shader inventory, and the snapshot of every fixture device's resolved set.
+//! hygiene, parameter ranges, the resolution order and failure handling, the shader inventory, and
+//! the snapshot of every fixture device's resolved set.
 
 use std::path::{Path, PathBuf};
 
@@ -895,7 +896,8 @@ fn a_split_count_past_the_scratch_panics() {
 }
 
 /// The subgroup width the report (and its hash) carries is the one IN USE:
-/// `INFR_TUNE=device.sg_pref=16` on a device that cannot pin 16 resolves to 32, and says why; where 16 is pinnable it stays 16.
+/// `INFR_TUNE=device.sg_pref=16` on a device that cannot pin 16 resolves to 32, and says why; where
+/// 16 is pinnable it stays 16.
 #[test]
 fn an_unpinnable_sg_pref_reports_the_width_in_use() {
     let r = resolve_with(
@@ -929,6 +931,29 @@ fn an_unpinnable_sg_pref_reports_the_width_in_use() {
 }
 
 // ── precedence edge cases ────────────────────────────────────────────────────
+
+/// A code pin (`TuneMap::pin`, as the tolerance gate's float runs write `gemm_i8cm_kq.enabled =
+/// false`) wins over the same parameter from `INFR_TUNE` and from `--set`, and over the table row
+/// that turns it on, and is labelled as a pin.
+#[test]
+fn a_code_pin_wins_over_every_user_level() {
+    let mut cfg = Config::load_from_layers(&[
+        env_layer(&[("INFR_TUNE", "gemm_i8cm_kq.enabled=true")]),
+        cli_layer(&["kernels.vulkan.tune.gemm_i8cm_kq.enabled=true"]),
+    ]);
+    assert!(
+        resolve_fixture("rx7900xtx-amdwin", &cfg)
+            .tuning
+            .i8cm_kq_enabled
+    );
+    cfg.kernels.vulkan.tune.pin("gemm_i8cm_kq.enabled", "false");
+    let r = resolve_fixture("rx7900xtx-amdwin", &cfg);
+    assert!(!r.tuning.i8cm_kq_enabled);
+    assert_eq!(
+        value_of(&r, "gemm_i8cm_kq.enabled"),
+        ("false".into(), "code pin gemm_i8cm_kq.enabled".into())
+    );
+}
 
 /// Within one command line the whole-map spelling and per-key spellings of `tune` merge.
 #[test]

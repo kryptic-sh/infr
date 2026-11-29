@@ -929,8 +929,8 @@ pub enum ConfigError {
     },
     /// An environment variable held a value the engine rejects LOUDLY (`INFR_SUBMIT_DISPATCHES`,
     /// the three multi-GPU device lists, and `INFR_TUNE`, which was born strict, among them:
-    /// `manifest::BadValue::Error` marks every one). Those keep erroring — that is the behaviour being preserved, not an
-    /// `unwrap_or` (R1).
+    /// `manifest::BadValue::Error` marks every one). Those keep erroring — that is the behaviour
+    /// being preserved, not an `unwrap_or` (R1).
     #[error("{key}: {message}")]
     Env {
         /// The `INFR_*` variable.

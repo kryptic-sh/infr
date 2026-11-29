@@ -25,10 +25,10 @@ struct Cli {
     #[arg(long, value_name = "PATH", global = true)]
     config: Option<PathBuf>,
 
-    /// Set one config field: `--set kernels.vulkan.tune.attn_flash.splits=2`. Repeatable. The path is the
-    /// CONFIG path (the same one the TOML file uses), never the `INFR_*` name — they are not 1:1.
-    /// ADDITIVE to the dedicated flags: where both name the same field the dedicated flag wins and
-    /// says so; the same path twice, or an unknown path, is an error.
+    /// Set one config field: `--set kernels.vulkan.tune.attn_flash.splits=2`. Repeatable. The path
+    /// is the CONFIG path (the same one the TOML file uses), never the `INFR_*` name — they are not
+    /// 1:1. ADDITIVE to the dedicated flags: where both name the same field the dedicated flag wins
+    /// and says so; the same path twice, or an unknown path, is an error.
     #[arg(long = "set", value_name = "PATH=VALUE", global = true)]
     set: Vec<String>,
 

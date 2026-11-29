@@ -67,7 +67,7 @@ fn backend() -> Option<VulkanBackend> {
     cfg.kernels
         .vulkan
         .tune
-        .set_cli("moe.small_m", &SMALL_M.to_string());
+        .pin("moe.small_m", &SMALL_M.to_string());
     infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
 }
 

@@ -364,7 +364,8 @@ fn main() {
         // f16 in the stage via native_decode's coalesced `dqblk`, skipping the dequant_kv_f16
         // prepass (Lever 2, INFR_FLASH_DEQUANT). Both keep the default path (above) untouched — the
         // staging code is entirely under `#ifdef STAGE`, so the base .spv is byte-identical. bm32
-        // twins mirror the base tile pick (small-m split tiles / `attn_flash.force_bm32` parity coverage).
+        // twins mirror the base tile pick (small-m split tiles / `attn_flash.force_bm32` parity
+        // coverage).
         (
             "attn_flash_partial",
             "attn_flash_partial_stage",
@@ -441,8 +442,9 @@ fn main() {
         // register-tiled warp path (unlike attn_flash_partial's Lever-2 arm, which forfeits warp).
         // The quantized GGUF block cache is decoded to f16 in the QK/PV stage via native_decode's
         // coalesced `dqblk` (32-wide KVstg slab, +4096 B), skipping the dequant_kv_f16 prepass. The
-        // staging is entirely under `#ifdef STAGE`, so the base warp .spv above stays byte-identical.
-        // bm32 twins mirror the small-m deep-kv split tiles (rows 24..64) / `attn_flash.force_bm32` parity.
+        // staging is entirely under `#ifdef STAGE`, so the base warp .spv above stays
+        // byte-identical. bm32 twins mirror the small-m deep-kv split tiles (rows 24..64) /
+        // `attn_flash.force_bm32` parity.
         (
             "attn_flash_warp",
             "attn_flash_warp_deq_q4_0",

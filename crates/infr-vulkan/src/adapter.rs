@@ -936,9 +936,10 @@ fn mmv_mw_choice(
         return None;
     }
     // WARPS is the per-dtype `mmv_mw.warps` tuning parameter: Q4_K defaults to 1 (llama.cpp's
-    // rm_kq_int=1 shape — one output row per workgroup / single-subgroup reduce, the
-    // dispatch-shape sweep winner on AMD), every other dtype to 8. Q4_K warps=1 beats {4,8} and
-    // beats the f32 path. Every dtype the decode set can hold has a qualifier (`mmv_mw_dtypes_have_a_warps_qualifier`).
+    // rm_kq_int=1 shape — one output row per workgroup / single-subgroup reduce, the dispatch-shape
+    // sweep winner on AMD), every other dtype to 8. Q4_K warps=1 beats {4,8} and beats the f32
+    // path. Every dtype the decode set can hold has a qualifier
+    // (`mmv_mw_dtypes_have_a_warps_qualifier`).
     let warps = t.mmv_mw_warps(dt)?;
     // SPIR-V existence gate: the unified rows=1 path dispatches exactly the build this lookup
     // names (same knobs, same residual flag), so a `Some` here can never reach a variant the

@@ -24,7 +24,7 @@ pub struct ParamReport {
     /// The value, as a setting would spell it.
     pub value: String,
     /// The level it came from: `default`, `row <id>`, `device row <id>`, `tuning file … row
-    /// <id>`, or the config / environment / command-line setting that set it.
+    /// <id>`, or the config / environment / command-line setting or code pin that set it.
     pub source: String,
     /// `host`, `variant`, `pin` or `fixed`.
     pub kind: &'static str,

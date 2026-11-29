@@ -7,8 +7,9 @@ use super::metrics::RunScore;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathClass {
     /// Float activations end to end: f32 or f16 weights, or quantized weights with every
-    /// int8-activation kernel off (`kernels.vulkan` `i8_dot`, `i8cm_kq`, `mmq`, `mrow` off and
-    /// `mmv_mw = Some(false)`), and the f16 KV cache. What is left is the GPU's own float
+    /// int8-activation kernel off (`kernels.vulkan` `i8_dot`, `mmq`, `mrow` off,
+    /// `mmv_mw = Some(false)` and the tuning parameter `gemm_i8cm_kq.enabled` pinned off), and
+    /// the f16 KV cache. What is left is the GPU's own float
     /// rounding: f16 activations into the coopmat GEMMs, f16 attention, reduction order.
     Float,
     /// Quantized weights through the int8-activation kernels (the production default): the int8

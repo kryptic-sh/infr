@@ -2394,10 +2394,10 @@ impl VulkanBackend {
 
     /// Default-device constructor for callers that have no [`Config`] to hand in — this crate's own
     /// `#[cfg(test)]` GPU tests and external library users. Resolves `Default` < environment once
-    /// (the same fold [`Config::load_from_env`] performs, but FALLIBLE, so
-    /// `INFR_SUBMIT_DISPATCHES` / the device lists / `INFR_TUNE` still reject a bad value LOUDLY here exactly as
-    /// the old read sites did) and forwards to [`new_with`](Self::new_with). Every caller
-    /// inside `infr-llama` and `infr-cli` passes its own `Arc<Config>` instead.
+    /// (the same fold [`Config::load_from_env`] performs, but FALLIBLE, so `INFR_SUBMIT_DISPATCHES`
+    /// / the device lists / `INFR_TUNE` still reject a bad value LOUDLY here exactly as the old
+    /// read sites did) and forwards to [`new_with`](Self::new_with). Every caller inside
+    /// `infr-llama` and `infr-cli` passes its own `Arc<Config>` instead.
     pub fn new() -> Result<Self> {
         Self::new_with(Self::cfg_from_env()?)
     }
@@ -6993,21 +6993,21 @@ mod tests {
         );
     }
 
-    /// The `device.sg_pref` tuning parameter reaches `caps.sg_pref`, and a value the kernel set has no
-    /// builds for is still refused LOUDLY — the policy moved to the consumer (R5) but did not
+    /// The `device.sg_pref` tuning parameter reaches `caps.sg_pref`, and a value the kernel set has
+    /// no builds for is still refused LOUDLY — the policy moved to the consumer (R5) but did not
     /// vanish. `16` is only pinnable where the device's subgroup range admits it; on RADV wave32
     /// the documented fallback to 32 applies, so assert the reachable outcome rather than the
     /// request.
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
-    fn config_subgroup_pref_drives_sg_pref() {
+    fn tuned_sg_pref_drives_caps_sg_pref() {
         let build = |sg: Option<u32>| {
             let mut cfg = test_config();
             if let Some(sg) = sg {
                 cfg.kernels
                     .vulkan
                     .tune
-                    .set_cli("device.sg_pref", &sg.to_string());
+                    .pin("device.sg_pref", &sg.to_string());
             }
             VulkanBackend::new_with(Arc::new(cfg))
         };

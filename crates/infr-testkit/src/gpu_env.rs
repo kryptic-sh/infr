@@ -195,15 +195,15 @@ pub fn gpu_devices_but_cpu_noted<D, E: Display>(
     Some(gpus)
 }
 
-/// The test environment's config with Vulkan tuning parameters forced on top of it, at
-/// command-line level, so each wins over the table, a tuning file and `INFR_TUNE`. For a test
+/// The test environment's config with Vulkan tuning parameters pinned on top of it, in code, so
+/// each wins over the table, a tuning file, `INFR_TUNE` and `--set`. For a test
 /// that must run one side of a tuning parameter on every device, whatever the device's default:
 /// `env_config_with_tune(&[("gemv.kq_fma", "true")])`. Every other knob of the environment
 /// (`INFR_DEV`, the capability masks, `INFR_FORCE_WAVE64`) still applies.
 pub fn env_config_with_tune(settings: &[(&str, &str)]) -> Config {
     let mut cfg = env_config();
     for (key, value) in settings {
-        cfg.kernels.vulkan.tune.set_cli(key, value);
+        cfg.kernels.vulkan.tune.pin(key, value);
     }
     cfg
 }

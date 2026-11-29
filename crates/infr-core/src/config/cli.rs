@@ -15,9 +15,9 @@
 //! - an unknown `--set` path is a HARD error with a did-you-mean, unlike the file layer, which
 //!   warns and ignores.
 //!
-//! **`--set` takes the CONFIG path, never the env name.** They are not 1:1:
-//! `INFR_NO_GEMM_WARP` maps to `gemm_warp=false`, and `INFR_MMV_MW` is tri-state. One grammar, copy-pasteable
-//! between `--set` and the config file in both directions.
+//! **`--set` takes the CONFIG path, never the env name.** They are not 1:1: `INFR_NO_GEMM_WARP`
+//! maps to `gemm_warp=false`, and `INFR_MMV_MW` is tri-state. One grammar, copy-pasteable between
+//! `--set` and the config file in both directions.
 
 use std::path::PathBuf;
 

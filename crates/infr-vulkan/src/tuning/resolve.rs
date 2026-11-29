@@ -1,13 +1,15 @@
 //! Resolution: most specific wins, per parameter (`docs/plan/10-tunable-kernels.md` §3.2).
 //!
 //! Levels, lowest first: the generic default (derived from the device's facts), class rows,
-//! device rows, the user's tuning file, config, environment, command line. A setting replaces the
+//! device rows, the user's tuning file, config, environment, command line, a pin in code
+//! (`TuneMap::pin`). A setting replaces the
 //! value below it only for the parameter (and qualifier) it names. Within one level:
 //!
 //! - rows apply in order of how many match fields they name, so the more specific row wins; an
 //!   unqualified setting (`mmv_mw.warps`) applies before a qualified one (`mmv_mw.warps@q4_k`);
-//! - at a config, environment or command-line level, tuning keys apply unqualified before
-//!   qualified, as rows do, and otherwise in the order the layers gave them, so the later wins.
+//! - at a config, environment, command-line or code-pin level, tuning keys apply unqualified
+//!   before qualified, as rows do, and otherwise in the order the layers gave them, so the later
+//!   wins.
 //!
 //! A built-in row value that fails validation is dropped with a warning and the parameter falls
 //! through to the level below; a value the USER wrote (tuning file, config, environment, command
@@ -267,5 +269,6 @@ fn key_label(level: TuneLevel, key: &str) -> String {
         TuneLevel::Config => format!("config kernels.vulkan.tune.{key}"),
         TuneLevel::Env => format!("env INFR_TUNE ({key})"),
         TuneLevel::Cli => format!("cli --set kernels.vulkan.tune.{key}"),
+        TuneLevel::Code => format!("code pin {key}"),
     }
 }

@@ -204,12 +204,11 @@ fn packed_metadata_matches_scalar_exact() {
         (true, false, false),
     ] {
         let configure = |vk: &mut infr_core::config::VulkanCfg, packed: bool| {
-            vk.tune
-                .set_cli("mmv_mrow.q4k_packed_meta", &packed.to_string());
+            vk.tune.pin("mmv_mrow.q4k_packed_meta", &packed.to_string());
             vk.mmv_m4 = m4;
             vk.mmv_o4 = o4;
             if wide {
-                vk.tune.set_cli("mmv_mrow.o4_all_widths", "true");
+                vk.tune.pin("mmv_mrow.o4_all_widths", "true");
             }
         };
         let old = bench_support::backend_with(|vk| configure(vk, false));
@@ -305,11 +304,11 @@ fn packed_metadata_matches_scalar_exact() {
 fn packed_metadata_bw() {
     use std::cell::Cell;
     let old = bench_support::backend_with(|vk| {
-        vk.tune.set_cli("mmv_mrow.q4k_packed_meta", "false");
+        vk.tune.pin("mmv_mrow.q4k_packed_meta", "false");
         vk.mmv_o4 = true;
     });
     let new = bench_support::backend_with(|vk| {
-        vk.tune.set_cli("mmv_mrow.q4k_packed_meta", "true");
+        vk.tune.pin("mmv_mrow.q4k_packed_meta", "true");
         vk.mmv_o4 = true;
     });
     let shapes = if old.capabilities().integrated {

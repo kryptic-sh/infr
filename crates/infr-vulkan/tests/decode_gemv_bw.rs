@@ -56,7 +56,7 @@ fn decode_gemv_bw() {
         let mut cfg = infr_core::config::Config::default();
         infr_testkit::honour_env(&mut cfg);
         for (key, value) in mode_tune(mode) {
-            cfg.kernels.vulkan.tune.set_cli(key, &value);
+            cfg.kernels.vulkan.tune.pin(key, &value);
         }
         VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap()
     };

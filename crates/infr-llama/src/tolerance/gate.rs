@@ -299,7 +299,7 @@ pub fn score_routing(
 /// arm); the rest name the tiers it does not.
 pub fn vulkan_float(c: &mut EngineConfig) {
     let v = &mut c.kernels.vulkan;
-    v.tune.set_cli("gemm_i8cm_kq.enabled", "false");
+    v.tune.pin("gemm_i8cm_kq.enabled", "false");
     v.mmq = false;
     v.mmv_mw = Some(false);
     v.mrow = false;
@@ -424,13 +424,15 @@ pub struct Overridden {
 /// `user` is not the shipped default and is not what the run ran with. Read by walking every
 /// path of the configuration before and after the edit, so it follows the edits as they change.
 /// A setting given at its default value is not listed: nothing distinguishes it from one not
-/// given.
+/// given. The tuning map is compared per key (`kernels.vulkan.tune.<key>`), so an edit that pins
+/// one parameter overrides only a user setting of that parameter, not every other one.
 pub fn overridden(config: &GpuConfig, user: &EngineConfig) -> Vec<Overridden> {
     let default = EngineConfig::default();
     let mut ran = user.clone();
     (config.edit)(&mut ran);
-    EngineConfig::all_paths()
+    let mut out: Vec<Overridden> = EngineConfig::all_paths()
         .into_iter()
+        .filter(|path| path != TUNE_PATH)
         .filter_map(|path| {
             let set = user.get_path(&path)?;
             let after = ran.get_path(&path)?;
@@ -440,7 +442,41 @@ pub fn overridden(config: &GpuConfig, user: &EngineConfig) -> Vec<Overridden> {
                 ran: after,
             })
         })
-        .collect()
+        .collect();
+    let ran_tune = effective_tune(&ran.kernels.vulkan.tune);
+    for (key, set) in effective_tune(&user.kernels.vulkan.tune) {
+        let after = ran_tune
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone())
+            .expect("an edit only adds tuning entries");
+        if after != set {
+            out.push(Overridden {
+                path: format!("{TUNE_PATH}.{key}"),
+                set,
+                ran: after,
+            });
+        }
+    }
+    out
+}
+
+/// The config path of the tuning map, which [`overridden`] compares key by key.
+const TUNE_PATH: &str = "kernels.vulkan.tune";
+
+/// The value each key of `tune` resolves to, as the Vulkan resolver orders the entries: by level,
+/// then in the order given, the last one winning. In first-set order.
+fn effective_tune(tune: &infr_core::config::TuneMap) -> Vec<(String, String)> {
+    let mut entries: Vec<&infr_core::config::TuneEntry> = tune.entries.iter().collect();
+    entries.sort_by_key(|e| e.level);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for e in entries {
+        match out.iter_mut().find(|(k, _)| *k == e.key) {
+            Some(slot) => slot.1 = e.value.clone(),
+            None => out.push((e.key.clone(), e.value.clone())),
+        }
+    }
+    out
 }
 
 use PathClass::{Float, FloatNoCoopmat, Int8, KvQ8};
@@ -1176,6 +1212,35 @@ mod tests {
         assert!(entry("not-in-the-table.gguf", Float).is_err());
     }
 
+    /// The float runs keep the int8 coopmat K-quant GEMM off whatever a user layer set: their pin
+    /// is what the resolver's order (level, then given order) picks over `INFR_TUNE` and `--set`
+    /// turning it on. `tuning::tests::a_code_pin_wins_over_every_user_level` holds the resolver
+    /// to the same order.
+    #[test]
+    fn the_float_runs_pin_the_int8_coopmat_gemm_off_over_the_user() {
+        let user = EngineConfig::load_from_layers(&[
+            infr_core::config::env::parse(&|k| {
+                (k == "INFR_TUNE").then(|| "gemm_i8cm_kq.enabled=true".to_string())
+            })
+            .expect("environment layer"),
+            infr_core::config::cli::parse_reporting(&infr_core::config::ConfigOverrides {
+                sets: vec!["kernels.vulkan.tune.gemm_i8cm_kq.enabled=true".to_string()],
+                ..Default::default()
+            })
+            .expect("command-line layer")
+            .0,
+        ]);
+        for name in ["gpu-float", "gpu-float-nocoopmat"] {
+            let mut ran = user.clone();
+            (gpu_config(name).expect("a configuration").edit)(&mut ran);
+            let tune = effective_tune(&ran.kernels.vulkan.tune);
+            assert!(
+                tune.contains(&("gemm_i8cm_kq.enabled".to_string(), "false".to_string())),
+                "{name}: {tune:?}"
+            );
+        }
+    }
+
     /// What a configuration's edit writes over a setting is reported, with both values; a
     /// setting the edit leaves alone, one at its default, and one the edit sets to the same
     /// value are not.
@@ -1216,5 +1281,19 @@ mod tests {
         let mut user = EngineConfig::default();
         user.kernels.vulkan.mmq = false;
         assert_eq!(over("gpu-float", &user), []);
+        // A user's tuning value is overridden only where the edit pins that same parameter: the
+        // float runs pin `gemm_i8cm_kq.enabled` and leave `attn_flash.splits` in effect.
+        let mut user = EngineConfig::default();
+        user.kernels.vulkan.tune.pin("attn_flash.splits", "2");
+        assert_eq!(over("gpu-float", &user), []);
+        user.kernels.vulkan.tune.pin("gemm_i8cm_kq.enabled", "true");
+        assert_eq!(
+            over("gpu-float", &user),
+            [(
+                "kernels.vulkan.tune.gemm_i8cm_kq.enabled".to_string(),
+                "true".to_string(),
+                "false".to_string()
+            )]
+        );
     }
 }

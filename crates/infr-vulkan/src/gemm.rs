@@ -159,11 +159,11 @@ pub(crate) fn native_mrow_spv(dtype: infr_core::DType) -> Option<(&'static str, 
 /// GEMV) — kernel-cache name + SPIR-V, the ONLY weight build for this family (the bound-SSBO
 /// resident build died with the eager `Recorder::linear_native_rm` caller, its sole consumer). `rm`
 /// is 2 or 4; `res`: `linear_add_native`'s fallback route (RM=1..8 out_f band, reached when the SG
-/// route and the default "reg" variant route both miss — e.g. `gemv.variant = none`) dispatches this
-/// table with `res = true`, so the residual arm is load-bearing for
-/// [`crate::recorder::Recorder::linear_add_native_at`], not just a parity convenience. Only
-/// the K-quant formats that dominate decode (Q4_K/Q6_K) have RM builds; everything else stays on
-/// the RM=1 path.
+/// route and the default "reg" variant route both miss — e.g. `gemv.variant = none`) dispatches
+/// this table with `res = true`, so the residual arm is load-bearing for
+/// [`crate::recorder::Recorder::linear_add_native_at`], not just a parity convenience. Only the
+/// K-quant formats that dominate decode (Q4_K/Q6_K) have RM builds; everything else stays on the
+/// RM=1 path.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn native_rm_streamed_build_spv(
     dtype: infr_core::DType,

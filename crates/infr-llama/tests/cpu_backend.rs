@@ -617,10 +617,7 @@ fn kv_vulkan_rows(
 ) -> Vec<Vec<f32>> {
     let model = model_cfg(path, |c| {
         kv_types(c, k, v);
-        c.kernels
-            .vulkan
-            .tune
-            .set_cli("gemm_i8cm_kq.enabled", "false");
+        c.kernels.vulkan.tune.pin("gemm_i8cm_kq.enabled", "false");
     });
     r.prefixes
         .iter()
@@ -5003,7 +5000,7 @@ fn expert_parallel_matches_single_device() {
     // without an env write (closing the recorded R7 exception); `sampling.no_think` joined it
     // later, when `infr-chat`'s renderer stopped reading `INFR_NO_THINK` from the environment.
     let model = model_cfg(&path, |c| {
-        c.kernels.vulkan.tune.set_cli("moe.small_m", "64");
+        c.kernels.vulkan.tune.pin("moe.small_m", "64");
         c.sampling.no_think = true;
     });
     let prompt = model

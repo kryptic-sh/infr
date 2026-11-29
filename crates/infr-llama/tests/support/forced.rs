@@ -515,10 +515,10 @@ fn tune_off(c: &mut EngineConfig, key: &str) {
     tune(c, key, "false");
 }
 
-/// The tuning parameter `key` set to `value` at the command line's level, the highest, so neither
-/// a table row nor another layer of the test environment overrides it.
+/// The tuning parameter `key` pinned to `value` in code, above every config layer, so neither a
+/// table row nor another layer of the test environment overrides it.
 fn tune(c: &mut EngineConfig, key: &str, value: &str) {
-    c.kernels.vulkan.tune.set_cli(key, value);
+    c.kernels.vulkan.tune.pin(key, value);
 }
 
 /// `gpu-ub32-both-float`'s edit: [`dense_float_ub32`] with every row on the small-batch MoE path.

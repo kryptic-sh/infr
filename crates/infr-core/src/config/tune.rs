@@ -25,6 +25,10 @@ pub enum TuneLevel {
     Env,
     /// The command line (`--set`).
     Cli,
+    /// A pin written in code on a config it built ([`TuneMap::pin`]): a test, or a forced
+    /// configuration such as the tolerance gate's float runs, which must hold whatever a user
+    /// layer set.
+    Code,
 }
 
 impl std::fmt::Display for TuneLevel {
@@ -33,6 +37,7 @@ impl std::fmt::Display for TuneLevel {
             Self::Config => "config",
             Self::Env => "env",
             Self::Cli => "cli",
+            Self::Code => "code",
         })
     }
 }
@@ -64,15 +69,15 @@ impl TuneMap {
         self.entries.is_empty()
     }
 
-    /// Set the tuning parameter `key` to `value` at the command line's level, the highest, as
-    /// `--set kernels.vulkan.tune.<key>=<value>` does: for code that pins a parameter on a config
-    /// it built itself, so that neither a table row nor a lower layer overrides it. Like every
-    /// tuning entry, the key and value are checked by the Vulkan backend's resolver, not here.
-    pub fn set_cli(&mut self, key: &str, value: &str) {
+    /// Pin the tuning parameter `key` to `value` at [`TuneLevel::Code`], above every config layer:
+    /// for code that pins a parameter on a config it built itself, so that neither a table row
+    /// nor the file, the environment or the command line overrides it. Like every tuning entry,
+    /// the key and value are checked by the Vulkan backend's resolver, not here.
+    pub fn pin(&mut self, key: &str, value: &str) {
         self.entries.push(TuneEntry {
             key: key.to_string(),
             value: value.to_string(),
-            level: TuneLevel::Cli,
+            level: TuneLevel::Code,
         });
     }
 }
@@ -168,12 +173,9 @@ impl ConfigValue for TuneMap {
 /// Stamp a freshly parsed layer with its level: every tuning entry it holds. Each layer parser
 /// calls this once, on its own layer, before the layers are folded.
 pub fn stamp_layer(layer: &mut PartialConfig, level: TuneLevel) {
-    let had_map = layer.kernels.vulkan.tune.is_some();
-    let mut map = layer.kernels.vulkan.tune.take().unwrap_or_default();
-    for e in &mut map.entries {
-        e.level = level;
-    }
-    if had_map || !map.is_empty() {
-        layer.kernels.vulkan.tune = Some(map);
+    if let Some(map) = &mut layer.kernels.vulkan.tune {
+        for e in &mut map.entries {
+            e.level = level;
+        }
     }
 }

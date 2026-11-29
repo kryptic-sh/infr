@@ -905,17 +905,21 @@ fn dotted_path_setter_rejects_unknown_paths() {
 /// `--set` reaches the knobs with no dedicated flag, across every value grammar.
 #[test]
 fn set_path_covers_every_value_grammar() {
-    let cfg = Config::load_from_layers(&[cli_layer(&[
-        "kernels.vulkan.gemm_warp=false", // bool
-        "kv.slots=7",                     // usize
-        "sampling.temp=0.6",              // f32
-        "device.ctx=32k",                 // SizeSpec
-        "kv.type_k=q8_0",                 // DType
-        "spec.draft=/tmp/draft.gguf",     // PathBuf
-        "multi.pipeline=Vulkan0,Vulkan1", // Vec<usize>
-        "device.dev=none",                // Option<String> → cleared
-        "serve.api_key=hunter2",          // Option<String> → set
-    ])]);
+    // `device.dev` is set by a lower layer first, so clearing it is observable.
+    let cfg = Config::load_from_layers(&[
+        file_layer("[device]\ndev = \"vulkan1\"\n"),
+        cli_layer(&[
+            "kernels.vulkan.gemm_warp=false", // bool
+            "kv.slots=7",                     // usize
+            "sampling.temp=0.6",              // f32
+            "device.ctx=32k",                 // SizeSpec
+            "kv.type_k=q8_0",                 // DType
+            "spec.draft=/tmp/draft.gguf",     // PathBuf
+            "multi.pipeline=Vulkan0,Vulkan1", // Vec<usize>
+            "device.dev=none",                // Option<String> → cleared
+            "serve.api_key=hunter2",          // Option<String> → set
+        ]),
+    ]);
     assert!(!cfg.kernels.vulkan.gemm_warp);
     assert_eq!(cfg.kv.slots, 7);
     assert!((cfg.sampling.temp - 0.6).abs() < 1e-6);
@@ -1161,10 +1165,11 @@ fn migrated_keys_are_exactly_the_landed_slices() {
     ];
 
     /// S5a — `infr-vulkan`'s CONSTRUCTION-time tier: everything `VulkanBackend::new_with` resolves
-    /// once, at device selection / capability probing / allocator setup. The six capability
-    /// maskers fold into the PROBE (they are NOT `Capabilities` fields and nothing downstream
-    /// re-reads them), `device.subgroup_pref` (since removed: an alias of the `device.sg_pref`
-    /// tuning parameter) + `device.submit_dispatches` are the last two of the five loud keys, and `device.dev` reaches `pick_default_device` as a parameter.
+    /// once, at device selection / capability probing / allocator setup. The six capability maskers
+    /// fold into the PROBE (they are NOT `Capabilities` fields and nothing downstream re-reads
+    /// them), `device.subgroup_pref` (since removed: an alias of the `device.sg_pref` tuning
+    /// parameter) + `device.submit_dispatches` are the last two of the five loud keys, and
+    /// `device.dev` reaches `pick_default_device` as a parameter.
     ///
     /// NOT here, deliberately: `paging.stats` (`INFR_PAGER_STATS`) — the Vulkan pager reads it
     /// from `Config` now, and the rest of the pager plumbing landed in S6; and the
@@ -1420,13 +1425,13 @@ fn removed_math_tier_env_is_not_read() {
     }
 }
 
-/// Hold removed spellings unread in every layer: each of `envs`, set to `""`, `"0"` or `"1"`,
-/// specifies nothing; `--set <path>=<value>` refuses each of `sets` as an unknown path; and a
-/// config file setting it ignores the key with the unknown-key warning (naming the key, or the
-/// section above it once no key is left there).
-fn assert_not_read(envs: &[&str], sets: &[(&str, &str)]) {
-    for env in envs {
-        for v in ["", "0", "1"] {
+/// Hold removed spellings unread in every layer: each of `envs`, set to `""`, `"0"`, `"1"` or the
+/// value it took when it was read, specifies nothing; `--set <path>=<value>` refuses each of `sets`
+/// as an unknown path; and a config file setting it ignores the key with the unknown-key warning
+/// (naming the key, or the section above it once no key is left there).
+fn assert_not_read(envs: &[(&str, &str)], sets: &[(&str, &str)]) {
+    for (env, sample) in envs {
+        for v in ["", "0", "1", sample] {
             assert!(env_layer(&[(env, v)]).is_empty(), "{env}={v} was read");
         }
     }
@@ -1467,7 +1472,10 @@ fn assert_not_read(envs: &[&str], sets: &[(&str, &str)]) {
 /// either reappears.
 #[test]
 fn removed_dp4a_kq_spellings_are_not_read() {
-    assert_not_read(&["INFR_NO_DP4A_KQ"], &[("kernels.vulkan.dp4a_kq", "false")]);
+    assert_not_read(
+        &[("INFR_NO_DP4A_KQ", "1")],
+        &[("kernels.vulkan.dp4a_kq", "false")],
+    );
 }
 
 /// The removed aliases of tuning parameters that no release had — `kernels.vulkan.i8cm_kq`
@@ -1478,10 +1486,10 @@ fn removed_dp4a_kq_spellings_are_not_read() {
 fn removed_unreleased_tuning_aliases_are_not_read() {
     assert_not_read(
         &[
-            "INFR_NO_I8CM_KQ",
-            "INFR_KQ_FMA_GEMV",
-            "INFR_MMV_Q4K_META",
-            "INFR_GFX_QUEUE",
+            ("INFR_NO_I8CM_KQ", "1"),
+            ("INFR_KQ_FMA_GEMV", "1"),
+            ("INFR_MMV_Q4K_META", "1"),
+            ("INFR_GFX_QUEUE", "1"),
         ],
         &[
             ("kernels.vulkan.i8cm_kq", "false"),
@@ -1498,7 +1506,7 @@ fn removed_unreleased_tuning_aliases_are_not_read() {
 #[test]
 fn removed_mmv_mw_warps_spellings_are_not_read() {
     assert_not_read(
-        &["INFR_MMV_MW_WARPS"],
+        &[("INFR_MMV_MW_WARPS", "4")],
         &[("kernels.vulkan.mmv_mw_warps", "4")],
     );
 }
@@ -1512,24 +1520,24 @@ fn removed_mmv_mw_warps_spellings_are_not_read() {
 fn removed_shipped_tuning_aliases_are_not_read() {
     assert_not_read(
         &[
-            "INFR_SG",
-            "INFR_NO_GEMV_RM",
-            "INFR_GEMV_RM",
-            "INFR_GEMV_RM_MAXOUT",
-            "INFR_GEMV_RM_MINOUT",
-            "INFR_NO_GEMV_SG",
-            "INFR_NO_GEMV_ID_SG",
-            "INFR_GEMV_SG_MINOUT",
-            "INFR_GEMV_SG_MAXOUT",
-            "INFR_GEMV_SG_NR",
-            "INFR_NO_GEMV_REG",
-            "INFR_GEMV_VARIANT",
-            "INFR_MOE_SMALL_M",
-            "INFR_CANVAS_CHUNK_N",
-            "INFR_FLASH_SPLITS",
-            "INFR_FLASH_BM",
-            "INFR_FLASH_MIN_ROWS",
-            "INFR_PV_SPLITS",
+            ("INFR_SG", "16"),
+            ("INFR_NO_GEMV_RM", "1"),
+            ("INFR_GEMV_RM", "4"),
+            ("INFR_GEMV_RM_MAXOUT", "16384"),
+            ("INFR_GEMV_RM_MINOUT", "1024"),
+            ("INFR_NO_GEMV_SG", "1"),
+            ("INFR_NO_GEMV_ID_SG", "1"),
+            ("INFR_GEMV_SG_MINOUT", "1024"),
+            ("INFR_GEMV_SG_MAXOUT", "4096"),
+            ("INFR_GEMV_SG_NR", "4"),
+            ("INFR_NO_GEMV_REG", "1"),
+            ("INFR_GEMV_VARIANT", "rm"),
+            ("INFR_MOE_SMALL_M", "16"),
+            ("INFR_CANVAS_CHUNK_N", "5"),
+            ("INFR_FLASH_SPLITS", "2"),
+            ("INFR_FLASH_BM", "32"),
+            ("INFR_FLASH_MIN_ROWS", "8"),
+            ("INFR_PV_SPLITS", "2"),
         ],
         &[
             ("device.subgroup_pref", "16"),
@@ -1661,6 +1669,38 @@ fn tune_key_shape_is_checked() {
     .is_err());
     // A well-formed key for a parameter that does not exist passes here.
     assert!(try_env_layer(&[("INFR_TUNE", "no_such.param=1")]).is_ok());
+}
+
+/// [`TuneMap::pin`] appends a [`TuneLevel::Code`] entry, the level above every config layer, after
+/// whatever the layers set, and leaves their entries as they were.
+#[test]
+fn a_code_pin_is_the_highest_level_and_appends() {
+    use super::{TuneLevel, TuneMap};
+    let mut cfg = Config::load_from_layers(&[
+        env_layer(&[("INFR_TUNE", "gemm_i8cm_kq.enabled=true")]),
+        cli_layer(&["kernels.vulkan.tune.gemm_i8cm_kq.enabled=true"]),
+    ]);
+    cfg.kernels.vulkan.tune.pin("gemm_i8cm_kq.enabled", "false");
+    let got: Vec<(&str, &str, TuneLevel)> = cfg
+        .kernels
+        .vulkan
+        .tune
+        .entries
+        .iter()
+        .map(|e| (e.key.as_str(), e.value.as_str(), e.level))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("gemm_i8cm_kq.enabled", "true", TuneLevel::Env),
+            ("gemm_i8cm_kq.enabled", "true", TuneLevel::Cli),
+            ("gemm_i8cm_kq.enabled", "false", TuneLevel::Code),
+        ]
+    );
+    assert!(TuneLevel::Code > TuneLevel::Cli);
+    let mut map = TuneMap::default();
+    map.pin("a.b", "1");
+    assert!(!map.is_empty());
 }
 
 /// A layer that sets no tuning key gets no tuning map from being stamped, and an empty layer stays

@@ -291,10 +291,7 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
             key: "INFR_TUNE",
             message,
         })?;
-        v.tune = Some(super::TuneMap {
-            entries,
-            aliases: Vec::new(),
-        });
+        v.tune = Some(super::TuneMap { entries });
     }
 
     // ── kernels.metal ────────────────────────────────────────────────────────

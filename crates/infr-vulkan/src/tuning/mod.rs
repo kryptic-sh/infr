@@ -2,8 +2,7 @@
 //! number each kernel family runs with on this device, and why.
 //!
 //! - `families` declares every parameter: its family, kind, type and range, the qualifier axis
-//!   it is keyed on, its generic default as a function of the device's [`DeviceFacts`], and the
-//!   older config knobs that are now aliases of it.
+//!   it is keyed on, and its generic default as a function of the device's [`DeviceFacts`].
 //! - `table.toml` (compiled in) holds tuned VALUES as rows that match device classes or specific
 //!   devices, each with its provenance. A user's tuning file uses the same schema
 //!   (`kernels.vulkan.tuning.file`).

@@ -11,9 +11,10 @@ throwaway `glslc`/`spirv-opt` experiments (shaderc 2026.3). Tags: **[R]** read
 or run, **[I]** inferred, **[U]** unknown until measured.
 
 **S1 is done (2026-11-17):** the table, the resolver, `infr tune show/list`, the
-aliases and the fixtures exist (`crates/infr-vulkan/src/tuning/`), and every
-existing runtime value reads through them; §0 below describes the tree as it was
-scoped, and S1's section in §5 says what it found that differs.
+aliases (removed again in S13b) and the fixtures exist
+(`crates/infr-vulkan/src/tuning/`), and every existing runtime value reads
+through them; §0 below describes the tree as it was scoped, and S1's section in
+§5 says what it found that differs.
 
 ## 0. Where things stand
 
@@ -355,18 +356,18 @@ the removed variable is not read, a GPU bit-identity test for an A/B switch (or
 tolerance rows where it changes accuracy), and the docs, with a `Breaking` entry
 for anything v0.3.0 shipped. In order:
 
-| #    | Slice                                                                                                                                                                                                                                                                               |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| S13a | **Done.** `honour_env` carries `INFR_TUNE_FILE`, `INFR_TUNE_DISABLE` and `INFR_NO_F16`; test helpers read `INFR_DEV` through the env layer                                                                                                                                          |
-| S13b | Remove the 22 aliases in batches (`device.subgroup_pref`; the gemv group; `i8cm_kq`, `kq_fma_gemv`, `mmv_q4k_meta`, `gfx_queue`; `mmv_mw_warps`, which is dead, with its parameter; `moe_small_m`, `canvas_chunk_n`; the flash and pv four), then the alias machinery and its tests |
-| S13c | `nc_fa` → `attn_nc_fa.enabled`                                                                                                                                                                                                                                                      |
-| S13d | The gate's int8 set: `gemm.mmq`, `mmv_mrow.enabled`, `mmv_mw.decode_int8@dtype` (today's per-format vendor policy as its default)                                                                                                                                                   |
-| S13e | Delete `mmv_o4` (the `o4_*` parameters already express it); the mrow sub-switches `mmv_mrow.m4`, `.m16`, `.int8`, `.decode`, `.fuse_quant`                                                                                                                                          |
-| S13f | GEMM tiles: a `gemm_tile` family (`warp`, `wide`, `small_bm`, `bm16`, `direct_a`, `mmq_fallback`)                                                                                                                                                                                   |
-| S13g | Attention: `attn_flash.warp`/`stage`/`dequant`/`kv_bda`, `attn_pv.qk_warp`/`warp`, `attn_split.mrows` with its thresholds, `decode_spec`, `hd_spec`, `kv_inline`, `mla.sg` (tolerance, not bit-identical)                                                                           |
-| S13h | DeltaNet: `deltanet.chunked`, `.split_prep`, `.seq_scan` (and `dn_chunk_scan`'s documented polarity checked against the code)                                                                                                                                                       |
-| S13i | Fold `device.submit_dispatches` into `submit.initial_dispatches`, once a `0` kill switch is shown to be expressible                                                                                                                                                                 |
-| S13j | The f32 GEMV switches and the default-off coopmat opt-ins                                                                                                                                                                                                                           |
+| #    | Slice                                                                                                                                                                                                                                                                 |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S13a | **Done.** `honour_env` carries `INFR_TUNE_FILE`, `INFR_TUNE_DISABLE` and `INFR_NO_F16`; test helpers read `INFR_DEV` through the env layer                                                                                                                            |
+| S13b | **Done, but for one item.** The 22 aliases and the alias machinery are removed. Left: the `mmv_mw.warps@dtype` parameter itself, the only dtype-qualified parameter, whose removal would leave the qualifier axis unused (see `docs/backlog.md` B-MMV-MW-WARPS-PARAM) |
+| S13c | `nc_fa` → `attn_nc_fa.enabled`                                                                                                                                                                                                                                        |
+| S13d | The gate's int8 set: `gemm.mmq`, `mmv_mrow.enabled`, `mmv_mw.decode_int8@dtype` (today's per-format vendor policy as its default)                                                                                                                                     |
+| S13e | Delete `mmv_o4` (the `o4_*` parameters already express it); the mrow sub-switches `mmv_mrow.m4`, `.m16`, `.int8`, `.decode`, `.fuse_quant`                                                                                                                            |
+| S13f | GEMM tiles: a `gemm_tile` family (`warp`, `wide`, `small_bm`, `bm16`, `direct_a`, `mmq_fallback`)                                                                                                                                                                     |
+| S13g | Attention: `attn_flash.warp`/`stage`/`dequant`/`kv_bda`, `attn_pv.qk_warp`/`warp`, `attn_split.mrows` with its thresholds, `decode_spec`, `hd_spec`, `kv_inline`, `mla.sg` (tolerance, not bit-identical)                                                             |
+| S13h | DeltaNet: `deltanet.chunked`, `.split_prep`, `.seq_scan` (and `dn_chunk_scan`'s documented polarity checked against the code)                                                                                                                                         |
+| S13i | Fold `device.submit_dispatches` into `submit.initial_dispatches`, once a `0` kill switch is shown to be expressible                                                                                                                                                   |
+| S13j | The f32 GEMV switches and the default-off coopmat opt-ins                                                                                                                                                                                                             |
 
 Stay config, not tuning: the device masks applied before tuning resolves
 (`coopmat`, `f16`, `i8_dot`, `force_wave64`, `push_desc`), graph switches read

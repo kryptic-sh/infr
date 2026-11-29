@@ -5,8 +5,6 @@
 //! before the table did, migrated VERBATIM — the generic defaults below reproduce exactly what the
 //! code chose before, on every device. Moving a default is a later, separate step.
 
-use infr_core::config::Config;
-
 use super::{DeviceFacts, Tuning, MMV_MW_DTYPES};
 
 /// How a parameter acts on the kernels.
@@ -1063,28 +1061,6 @@ pub(crate) fn lookup(key: &str) -> Result<(&'static Param, Qual), String> {
     Ok((p, q))
 }
 
-/// The parameter writes an alias makes: `(parameter key, value)`.
-pub(crate) type Writes = Vec<(&'static str, Value)>;
-
-/// An older config knob that is now an alias of one or more tuning parameters.
-pub(crate) struct Alias {
-    /// Its config path (`infr_core::config::tune::TUNE_ALIASES` lists the same paths).
-    pub path: &'static str,
-    /// The parameter(s) it writes, and the values, for the knob's current setting in `cfg` —
-    /// exactly the value the old read site computed from it (its clamp, its fallback). `None`
-    /// when the setting has no effect on the parameter (unset, or a value the old site treated
-    /// as "use the default").
-    pub read: fn(&Config, bool) -> Option<Writes>,
-    /// Every parameter it can write. A layer that sets the knob to a value with no effect (its
-    /// unset spelling, or one the old read site ignored) RESETS these at its level to what the
-    /// levels below config give (default, rows, tuning file), so a higher level always wins.
-    pub params: &'static [&'static str],
-}
-
-/// Every alias. The `bool` passed to `read` says whether a config layer recorded setting the
-/// knob, so a knob set to its own default still counts as set (and keeps its level).
-pub(crate) static ALIASES: &[Alias] = &[];
-
 /// The value a device can actually USE for `p` when the resolved value is `v`, if different, with
 /// the reason: a 16-wide `device.sg_pref` on a device that cannot pin 16 runs at 32 (the rule the
 /// backend has always applied, now part of resolution so the report and its hash show the width in
@@ -1103,16 +1079,6 @@ pub(crate) fn in_use(p: &Param, f: &DeviceFacts, v: &Value) -> Option<(Value, St
         }
     }
     None
-}
-
-/// The `INFR_*` name(s) of the alias at `path`, for a source label.
-pub(crate) fn alias_env_names(path: &str) -> String {
-    infr_core::config::manifest::KEYS
-        .iter()
-        .filter(|k| k.path == path)
-        .map(|k| k.env)
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 /// The qualifier spelled for index `q` of `p`'s axis (`None` for an unqualified slot).

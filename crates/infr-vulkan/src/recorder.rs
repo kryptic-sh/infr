@@ -16234,7 +16234,6 @@ mod tests {
             cfg.kernels.vulkan.force_wave64 |= infr_testkit::gpu_env::force_wave64();
             cfg.kernels.vulkan.tune = infr_core::config::tune::TuneMap {
                 entries: infr_core::config::tune::parse_list(tune).expect("tune list"),
-                aliases: Vec::new(),
             };
             VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap()
         };

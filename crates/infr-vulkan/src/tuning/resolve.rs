@@ -6,9 +6,8 @@
 //!
 //! - rows apply in order of how many match fields they name, so the more specific row wins; an
 //!   unqualified setting (`mmv_mw.warps`) applies before a qualified one (`mmv_mw.warps@q4_k`);
-//! - at a config level, an alias knob (`flash_splits`) applies before a tuning key
-//!   (`kernels.vulkan.tune`), so the new spelling wins over the old one at the same level, and
-//!   a higher level wins over both.
+//! - at a config, environment or command-line level, tuning keys apply unqualified before
+//!   qualified, as rows do, and otherwise in the order the layers gave them, so the later wins.
 //!
 //! A built-in row value that fails validation is dropped with a warning and the parameter falls
 //! through to the level below; a value the USER wrote (tuning file, config, environment, command
@@ -18,7 +17,7 @@ use std::path::Path;
 
 use infr_core::config::{Config, TuneLevel};
 
-use super::families::{self, Kind, Param, Qual, Value, ALIASES, PARAMS};
+use super::families::{self, Kind, Param, Qual, Value, PARAMS};
 use super::report::{ParamReport, RowReport, TuningReport};
 use super::table::{self, Row, Verified};
 use super::{DeviceFacts, Tuning};
@@ -46,9 +45,7 @@ struct Setting {
     rank: (usize, bool, usize),
     param: &'static Param,
     qual: Qual,
-    /// `None` resets the parameter to what the levels below config gave it (an alias set to a
-    /// value with no effect, at a level above a tuning key).
-    value: Option<Value>,
+    value: Value,
     label: String,
 }
 
@@ -124,62 +121,16 @@ pub(crate) fn resolve_with(
 
     // ── config, environment, command line ────────────────────────────────────
     let tune = &cfg.kernels.vulkan.tune;
-    for (i, alias) in ALIASES.iter().enumerate() {
-        let recorded = tune.alias_level(alias.path);
-        let Some(writes) = (alias.read)(cfg, recorded.is_some()) else {
-            // Set by a layer, but to a value with no effect: that layer's word is "the default",
-            // which must still beat a tuning key from a LOWER layer.
-            if let Some(level) = recorded {
-                let label = format!("{} (unset)", alias_label(level, alias.path));
-                for key in alias.params {
-                    let (param, qual) =
-                        families::lookup(key).expect("alias names a real parameter");
-                    settings.push(Setting {
-                        stage: Stage::User(level),
-                        rank: (0, qual.is_some(), i),
-                        param,
-                        qual,
-                        value: None,
-                        label: label.clone(),
-                    });
-                }
-            }
-            continue;
-        };
-        let level = recorded.unwrap_or_default();
-        let label = alias_label(level, alias.path);
-        for (key, value) in writes {
-            let (param, qual) = families::lookup(key).expect("alias names a real parameter");
-            if param.kind == Kind::Fixed || !param.ty.admits(&value) {
-                return Err(format!(
-                    "{label}: `{key}` {}",
-                    param
-                        .ty
-                        .parse(&value.to_string())
-                        .err()
-                        .unwrap_or_else(|| "is fixed".to_string())
-                ));
-            }
-            settings.push(Setting {
-                stage: Stage::User(level),
-                rank: (0, qual.is_some(), i),
-                param,
-                qual,
-                value: Some(value),
-                label: label.clone(),
-            });
-        }
-    }
     for (i, e) in tune.entries.iter().enumerate() {
         let label = key_label(e.level, &e.key);
         let (param, qual) = families::lookup(&e.key).map_err(|m| format!("{label}: {m}"))?;
         let value = validate(param, &e.value).map_err(|m| format!("{label}: `{}` {m}", e.key))?;
         settings.push(Setting {
             stage: Stage::User(e.level),
-            rank: (1, qual.is_some(), i),
+            rank: (0, qual.is_some(), i),
             param,
             qual,
-            value: Some(value),
+            value,
             label,
         });
     }
@@ -197,26 +148,12 @@ pub(crate) fn resolve_with(
                 "default"
             }
             .to_string();
-            // What the levels below config give: an alias's "unset" goes back to it.
-            let mut base: Option<(Value, String)> = None;
             for s in settings
                 .iter()
                 .filter(|s| std::ptr::eq(s.param, p) && (s.qual.is_none() || s.qual == slot))
             {
-                if matches!(s.stage, Stage::User(_)) && base.is_none() {
-                    base = Some((value.clone(), source.clone()));
-                }
-                match &s.value {
-                    Some(v) => {
-                        value = v.clone();
-                        source = s.label.clone();
-                    }
-                    None => {
-                        let (v, src) = base.clone().expect("set on entering the user levels");
-                        value = v;
-                        source = format!("{src}; {}", s.label);
-                    }
-                }
+                value = s.value.clone();
+                source = s.label.clone();
             }
             if let Some((used, why)) = families::in_use(p, facts, &value) {
                 tracing::warn!("[infr] tuning: `{}` {why} — using {used}", p.key());
@@ -297,7 +234,7 @@ fn row_settings(
                     rank: (row.matcher.fields(), qual.is_some(), index),
                     param,
                     qual,
-                    value: Some(value),
+                    value,
                     label: label.clone(),
                 });
                 set.push(key.clone());
@@ -322,16 +259,6 @@ fn note_row(row: &Row, set: &[String], out: &mut Vec<RowReport>, stage: Stage) {
         },
         params: set.to_vec(),
     });
-}
-
-/// The source label of an alias knob set at `level`.
-fn alias_label(level: TuneLevel, path: &str) -> String {
-    let env = families::alias_env_names(path);
-    match level {
-        TuneLevel::Config => format!("config alias {path} ({env})"),
-        TuneLevel::Env => format!("env alias {env}"),
-        TuneLevel::Cli => format!("cli alias --set {path}"),
-    }
 }
 
 /// The source label of a tuning key set at `level`.

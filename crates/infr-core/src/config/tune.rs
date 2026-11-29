@@ -1,17 +1,15 @@
 //! The Vulkan kernel tuning settings as the config layers see them: `[kernels.vulkan.tune]`,
-//! `INFR_TUNE` and `--set kernels.vulkan.tune.<key>=<value>`, plus the record of which layer set
-//! each older knob that is now an ALIAS of a tuning parameter.
+//! `INFR_TUNE` and `--set kernels.vulkan.tune.<key>=<value>`.
 //!
 //! The config layers only check the SHAPE of a key (`family.param[@qualifier]`). Whether that
 //! parameter exists, and whether its value is in range, is decided by the Vulkan backend's tuning
 //! resolver (`infr-vulkan`'s `tuning` module), which owns the parameter list; an unknown key or a
 //! bad value is a hard error there, naming the key.
 //!
-//! Why the layer is recorded here at all: a resolved `Config` is a fold of every layer, so it no
-//! longer says whether `flash_splits` came from the file or from `INFR_FLASH_SPLITS`. The tuning
-//! resolver has to know, because the file, the environment and the command line are three
-//! different levels of the tuning order and a tuning key at one level must lose to an alias at a
-//! higher one. Each layer parser therefore stamps its own level onto its entries
+//! Why each entry records its layer: a resolved `Config` is a fold of every layer, so it no longer
+//! says whether a setting came from the file or from `INFR_TUNE`. The tuning resolver has to know,
+//! because the file, the environment and the command line are three different levels of the
+//! tuning order. Each layer parser therefore stamps its own level onto its entries
 //! ([`stamp_layer`]).
 
 use super::partial::ConfigValue;
@@ -50,15 +48,6 @@ pub struct TuneEntry {
     pub level: TuneLevel,
 }
 
-/// One alias knob (see [`TUNE_ALIASES`]) that a layer set, and which layer that was.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AliasSet {
-    /// The alias's config path, e.g. `kernels.vulkan.flash_splits`.
-    pub path: String,
-    /// The layer that set it.
-    pub level: TuneLevel,
-}
-
 /// The `kernels.vulkan.tune` leaf: an OPEN map, whose keys the schema does not fix.
 ///
 /// Folding two layers keeps both layers' entries (a later layer adds to an earlier one), in
@@ -67,14 +56,12 @@ pub struct AliasSet {
 pub struct TuneMap {
     /// Explicit tuning settings, lowest-precedence layer first, each layer in typed order.
     pub entries: Vec<TuneEntry>,
-    /// The alias knobs each layer set (see the module docs for why this is recorded).
-    pub aliases: Vec<AliasSet>,
 }
 
 impl TuneMap {
-    /// Nothing set, by either spelling.
+    /// Nothing set.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.aliases.is_empty()
+        self.entries.is_empty()
     }
 
     /// Set the tuning parameter `key` to `value` at the command line's level, the highest, as
@@ -88,20 +75,7 @@ impl TuneMap {
             level: TuneLevel::Cli,
         });
     }
-
-    /// The highest layer that set the alias at `path`, if any layer recorded setting it.
-    pub fn alias_level(&self, path: &str) -> Option<TuneLevel> {
-        self.aliases
-            .iter()
-            .filter(|a| a.path == path)
-            .map(|a| a.level)
-            .max()
-    }
 }
-
-/// The config paths whose knobs are now aliases of a Vulkan tuning parameter. The backend's
-/// alias table names the parameter each one writes; its test holds the two lists equal.
-pub const TUNE_ALIASES: &[&str] = &[];
 
 /// Check a tuning key's shape: `family.param` or `family.param@qualifier`, each part made of
 /// lowercase ASCII letters, digits and `_`, and not empty.
@@ -158,7 +132,6 @@ impl ConfigValue for TuneMap {
     fn parse_set(raw: &str) -> Result<Self, String> {
         Ok(TuneMap {
             entries: parse_list(raw)?,
-            aliases: Vec::new(),
         })
     }
 
@@ -189,26 +162,16 @@ impl ConfigValue for TuneMap {
     fn fold(slot: &mut Option<Self>, other: Self) {
         let map = slot.get_or_insert_with(TuneMap::default);
         map.entries.extend(other.entries);
-        map.aliases.extend(other.aliases);
     }
 }
 
-/// Stamp a freshly parsed layer with its level: every tuning entry it holds, plus a record of each
-/// [`TUNE_ALIASES`] knob it set. Each layer parser calls this once, on its own layer, before the
-/// layers are folded.
+/// Stamp a freshly parsed layer with its level: every tuning entry it holds. Each layer parser
+/// calls this once, on its own layer, before the layers are folded.
 pub fn stamp_layer(layer: &mut PartialConfig, level: TuneLevel) {
     let had_map = layer.kernels.vulkan.tune.is_some();
     let mut map = layer.kernels.vulkan.tune.take().unwrap_or_default();
     for e in &mut map.entries {
         e.level = level;
-    }
-    for &path in TUNE_ALIASES {
-        if layer.is_path_set(path) {
-            map.aliases.push(AliasSet {
-                path: path.to_string(),
-                level,
-            });
-        }
     }
     if had_map || !map.is_empty() {
         layer.kernels.vulkan.tune = Some(map);

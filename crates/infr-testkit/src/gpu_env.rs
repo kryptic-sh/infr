@@ -16,7 +16,6 @@
 use std::fmt::Display;
 use std::io::Write;
 
-use infr_core::config::tune::TUNE_ALIASES;
 use infr_core::config::{Config, ConfigLayer, PartialConfig};
 
 /// The config the test environment alone loads: the shipped defaults under the environment
@@ -41,9 +40,7 @@ pub fn force_wave64() -> bool {
 /// `INFR_TUNE_FILE` (`kernels.vulkan.tuning.file`), a tuning file of rows applied above the
 /// built-in table's, and `INFR_TUNE_DISABLE` (`kernels.vulkan.tuning.disable`), the ids of table
 /// rows to ignore, each replacing the helper's own value when set, as a higher config layer does;
-/// every older knob that is an alias of a tuning parameter ([`TUNE_ALIASES`]: `INFR_FLASH_SPLITS`
-/// and the rest), so the alias spelling selects the same kernels here as it does in a backend
-/// opened from the environment; and `INFR_NO_COOPMAT` (`kernels.vulkan.coopmat`),
+/// and `INFR_NO_COOPMAT` (`kernels.vulkan.coopmat`),
 /// `INFR_NO_F16` (`kernels.vulkan.f16`) and `INFR_NO_I8DOT` (`kernels.vulkan.i8_dot`), which mask
 /// the cooperative-matrix tiers, float16 and the packed int8 dot, so a run with them set tests the
 /// kernels a device without them gets. They only mask: unset, they leave a helper's own `false`
@@ -69,19 +66,20 @@ fn carry_gpu_knobs(layer: &PartialConfig, cfg: &mut Config) {
     cfg.kernels.vulkan.coopmat &= env.kernels.vulkan.coopmat;
     cfg.kernels.vulkan.f16 &= env.kernels.vulkan.f16;
     cfg.kernels.vulkan.i8_dot &= env.kernels.vulkan.i8_dot;
-    // The rows switch, the tuning file, the disabled rows and the alias knobs the environment set,
-    // each by its config path as a typed value, so each replaces the helper's own value as a higher
-    // layer does and leaves it alone when unset.
+    // The rows switch, the tuning file and the disabled rows the environment set, each by its
+    // config path as a typed value, so each replaces the helper's own value as a higher layer does
+    // and leaves it alone when unset.
     let mut layered = PartialConfig::default();
-    for &path in TUNING_LAYERED.iter().chain(TUNE_ALIASES) {
+    for &path in TUNING_LAYERED {
         layer.copy_path_to(path, &mut layered);
     }
     layered.apply(cfg);
-    // The tuning settings, and the record of which aliases this layer set, which the tuning
-    // resolver orders them by.
-    let tune = &mut cfg.kernels.vulkan.tune;
-    tune.entries.extend(env.kernels.vulkan.tune.entries);
-    tune.aliases.extend(env.kernels.vulkan.tune.aliases);
+    // The tuning settings, each stamped with the environment's level.
+    cfg.kernels
+        .vulkan
+        .tune
+        .entries
+        .extend(env.kernels.vulkan.tune.entries);
 }
 
 /// The Vulkan device the environment layer names (`INFR_DEV`, `device.dev`), if it names one,
@@ -213,7 +211,6 @@ pub fn env_config_with_tune(settings: &[(&str, &str)]) -> Config {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use infr_core::config::manifest::KEYS;
     use infr_core::config::{TuneEntry, TuneLevel};
 
     /// The environment layer of `vars`, parsed as the process environment is.
@@ -224,44 +221,6 @@ mod tests {
                 .map(|(_, v)| (*v).to_string())
         })
         .expect("environment layer")
-    }
-
-    /// Every alias of a tuning parameter that the environment can set reaches a hand-built
-    /// config with the value a config loaded from that environment holds, and with the record
-    /// that the environment set it. The variables come from the config manifest, so an alias
-    /// added there or to [`TUNE_ALIASES`] is held to this without a list here.
-    #[test]
-    fn honour_env_carries_every_tuning_alias() {
-        let mut carried = Vec::new();
-        for key in KEYS.iter().filter(|k| TUNE_ALIASES.contains(&k.path)) {
-            let layer = env_layer(&[(key.env, key.sample)]);
-            assert!(layer.is_path_set(key.path), "{} sets {}", key.env, key.path);
-            let want = Config::load_from_layers(std::slice::from_ref(&layer));
-            let mut cfg = Config::default();
-            carry_gpu_knobs(&layer, &mut cfg);
-            assert_eq!(
-                cfg.get_path(key.path),
-                want.get_path(key.path),
-                "{}={}",
-                key.env,
-                key.sample
-            );
-            assert_eq!(
-                cfg.kernels.vulkan.tune.alias_level(key.path),
-                Some(TuneLevel::Env),
-                "{}",
-                key.env
-            );
-            // Nothing else moved: the whole config is the one the environment loads.
-            assert_eq!(cfg, want, "{}={}", key.env, key.sample);
-            carried.push(key.path);
-        }
-        for path in TUNE_ALIASES {
-            assert!(
-                carried.contains(path),
-                "{path}: no environment variable in the manifest sets this alias"
-            );
-        }
     }
 
     /// A listed CPU device is left out, so it is never counted as another GPU, and every other

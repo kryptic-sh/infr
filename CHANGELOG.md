@@ -12,6 +12,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `prefill_span`** (`Option<usize>`, unset by default), the prefill `Op::Linear`
   cache-blocking knobs (below, under Added), so a struct literal of it must set
   them or use `..Default::default()`.
+- **`infr_core::config::tune` loses its alias record**: `AliasSet`,
+  `TUNE_ALIASES`, `TuneMap::aliases` and `TuneMap::alias_level` are removed, so
+  a `TuneMap` literal holds only `entries`. Code that pins a tuning parameter on
+  a config it built calls the new `TuneMap::set_cli(key, value)`, which writes
+  it at the command line's level. `infr tune show` no longer labels a source
+  `config alias`, `env alias` or `cli alias`.
 - **The config keys and variables that were aliases of Vulkan tuning parameters
   are removed**, with the fields that held them; set the parameter instead
   (`INFR_TUNE=<param>=<value>`, `[kernels.vulkan.tune]` or

@@ -1,13 +1,12 @@
 //! The tuning table's tests (`docs/plan/10-tunable-kernels.md` §3.6): the schema, the rows'
-//! hygiene, parameter ranges, the resolution order and failure handling, the aliases, the shader
-//! inventory, and the snapshot of every fixture device's resolved set.
+//! hygiene, parameter ranges, the resolution order and failure handling, the shader inventory, and the snapshot of every fixture device's resolved set.
 
 use std::path::{Path, PathBuf};
 
 use infr_core::config::{Config, ConfigLayer, ConfigOverrides, PartialConfig};
 
 use super::classes::{ShaderClass, SHADER_CLASSES};
-use super::families::{self, Kind, Value, ALIASES, PARAMS};
+use super::families::{self, Kind, Value, PARAMS};
 use super::resolve::{resolve_with, Resolved};
 use super::table::{self, Row};
 use super::{DeviceFacts, Tuning};
@@ -624,28 +623,6 @@ params = { "moe.small_m" = 65, "gemv_sg.rows" = 4, "no_such.param" = 1, "quant_q
         e.contains("must be 16 or 32") && e.contains("INFR_TUNE (device.sg_pref)"),
         "{e}"
     );
-}
-
-/// `(name, value)` pairs: an environment, or the parameter values it must resolve to.
-type Pairs<'a> = &'a [(&'a str, &'a str)];
-
-// ── aliases ──────────────────────────────────────────────────────────────────
-
-/// The alias table names exactly the config paths the config layers record as aliases.
-#[test]
-fn alias_table_matches_the_config_list() {
-    let mut ours: Vec<&str> = ALIASES.iter().map(|a| a.path).collect();
-    let mut theirs: Vec<&str> = infr_core::config::tune::TUNE_ALIASES.to_vec();
-    ours.sort_unstable();
-    theirs.sort_unstable();
-    assert_eq!(ours, theirs);
-    for a in ALIASES {
-        assert!(
-            !families::alias_env_names(a.path).is_empty(),
-            "alias `{}` has no INFR_* name",
-            a.path
-        );
-    }
 }
 
 // ── the report ───────────────────────────────────────────────────────────────

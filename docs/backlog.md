@@ -365,7 +365,14 @@ it is. Ranked by likely effect on long-context wall time.
    does not fit in f16. Fix direction: attention kernels that read the quant
    cache directly (as `flash_dequant` does for coopmat), or a persistent f16
    shadow of the prefix updated only for new rows where memory allows; either is
-   held to the tolerance gate at depth.
+   held to the tolerance gate at depth. **Measured 2026-11-30, smaller than this
+   item's rank implied** (same runs as item 3): with a Q8_0 cache,
+   `dequant_q8_f16` is 1.2 to 1.5% of the device time of one 512-row chunk at
+   d8192 and d32768 on the RX 7900 XTX (about 115 µs a dispatch at d32768, two
+   per layer), and pp512 was no slower than with f16 KV. It grows with depth and
+   with the number of chunks, so it matters more for long prompts cut into small
+   chunks (an iGPU's 128-row ubatch, serve's parallel cap) than here; attention
+   (item 3) dominates first.
 2. **`attn_nc_fa` has no split over the KV length (read, certain; cost likely,
    not profiled).** The non-coopmat flash prefill (`recorder.rs`
    `attention_prefill_nc_fa`, `shaders/attn_nc_fa.comp`) launches
@@ -385,7 +392,14 @@ it is. Ranked by likely effect on long-context wall time.
    runs even at 1024-row chunks (81.8% of pp512 at d32768 there), reusing each
    K/V tile over half as many rows. A 64-row tile that fits 32 KiB, or a
    different staging split, is the candidate; compare with RADV's limit on the
-   same card first.
+   same card first. **Measured 2026-11-30** on the RX 7900 XTX under that driver
+   (Qwen3-1.7B Q4_K_M, `infr bench -p 512 -n 0 -d D -r 2`, `INFR_PROF_OPS=1`,
+   f16 and Q8_0 KV alternated twice under `agent-lock perf`):
+   `attn_flash_warp_bm32` is 80 to 82% of the device time at d8192 and 93 to 94%
+   at d32768, about 17.3 to 18.2 ms a dispatch there; pp512 runs 2900.5 to
+   3030.7 t/s at d8192 and 933.7 to 964.8 t/s at d32768. So on this card the
+   32-row flash tile is the long-context prefill cost, and the lever this list
+   ranks first in effect.
 4. **The coopmat `nonfa` tier materializes the whole score matrix per chunk
    (read, certain; cost likely).** For hd ≠ 128 (gemma, qwen35) and windowed
    layers, `attention_prefill_nonfa` computes `[mpad × kv_pad]` scores including

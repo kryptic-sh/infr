@@ -44,15 +44,22 @@ pub struct Caches {
     pub source: Source,
 }
 
-/// The cache bytes one worker thread can count on, at each level (see [`Caches::per_thread`]).
+/// A cache level, for [`Caches::share`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    /// The level-1 data caches.
+    L1d,
+    /// The level-2 caches.
+    L2,
+    /// The level-3 caches.
+    L3,
+}
+
+/// What a kernel sizes its blocking from (see [`Caches::per_thread`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThreadShare {
-    /// Its share of a level-1 data cache.
-    pub l1d: usize,
-    /// Its share of a level-2 cache.
+    /// One worker thread's share of a level-2 cache.
     pub l2: usize,
-    /// Its share of a level-3 cache; 0 when there is none.
-    pub l3: usize,
     /// The smallest whole instance of the last level (L3, or L2 where there is no L3): the
     /// cache the threads on it share, so data every one of them reads is held there once.
     pub llc: usize,
@@ -95,8 +102,9 @@ impl Caches {
         ok(&self.l1d) && ok(&self.l2) && self.l3.iter().all(|i| i.bytes > 0 && i.logical > 0)
     }
 
-    /// The bytes of each level one of `threads` worker threads can count on, when the workers
-    /// may run on `allowed` logical processors (the process affinity: [`allowed_logical`]).
+    /// The bytes of `level` one of `threads` worker threads can count on, when the workers may
+    /// run on `allowed` logical processors (the process affinity:
+    /// [`crate::cpu::allowed_logical`]), or `None` when the part has no such level.
     ///
     /// The workers are taken to spread evenly over the allowed processors, one per core before
     /// any core gets a second (what the OS scheduler and `infr_plat::cpu::spread_placement` do),
@@ -109,23 +117,35 @@ impl Caches {
     /// per-thread share among them: the workers run on every core type, and blocking that fits
     /// the smallest share fits all of them, where blocking sized for the bigger core overflows
     /// the smaller one's cache.
-    pub fn per_thread(&self, threads: usize, allowed: usize) -> ThreadShare {
+    pub fn share(&self, level: Level, threads: usize, allowed: usize) -> Option<usize> {
         let threads = threads.max(1);
         let allowed = allowed.clamp(1, self.logical.max(1));
-        let share = |v: &[Instance]| {
-            v.iter()
-                .map(|i| {
-                    let users = (threads * i.logical).div_ceil(allowed).clamp(1, i.logical);
-                    i.bytes / users
-                })
-                .min()
+        let instances = match level {
+            Level::L1d => &self.l1d,
+            Level::L2 => &self.l2,
+            Level::L3 => &self.l3,
         };
+        instances
+            .iter()
+            .map(|i| {
+                let users = threads
+                    .saturating_mul(i.logical)
+                    .div_ceil(allowed)
+                    .clamp(1, i.logical.max(1));
+                i.bytes / users
+            })
+            .min()
+    }
+
+    /// One of `threads` workers' [`Self::share`] of the L2 (else [`FALLBACK_L2`]), and the
+    /// smallest whole last-level instance, on `allowed` logical processors.
+    pub fn per_thread(&self, threads: usize, allowed: usize) -> ThreadShare {
         let smallest = |v: &[Instance]| v.iter().map(|i| i.bytes).min();
-        let l2 = share(&self.l2).unwrap_or(FALLBACK_L2);
+        let l2 = self
+            .share(Level::L2, threads, allowed)
+            .unwrap_or(FALLBACK_L2);
         ThreadShare {
-            l1d: share(&self.l1d).unwrap_or(FALLBACK_L1D),
             l2,
-            l3: share(&self.l3).unwrap_or(0),
             llc: smallest(&self.l3)
                 .or_else(|| smallest(&self.l2))
                 .unwrap_or(l2),
@@ -133,14 +153,7 @@ impl Caches {
     }
 }
 
-/// The logical processors this process may run on: the process affinity on Windows and Linux
-/// (`std::thread::available_parallelism` reads `sched_getaffinity` there; on Windows it does
-/// not, so the affinity mask is read here), the logical count elsewhere.
-pub fn allowed_logical() -> usize {
-    crate::cpu::allowed_logical().unwrap_or_else(available)
-}
-
-fn available() -> usize {
+pub(crate) fn available() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
@@ -183,6 +196,9 @@ fn sort(raws: impl IntoIterator<Item = Raw>, logical: usize, source: Source) -> 
 /// 16-byte `GROUP_AFFINITY`s (`Mask` a `u64`, `Group` a `u16`) from 40. A `GroupCount` of 0 is
 /// a Windows 10 record, which has exactly one mask. The logical count is the processors the
 /// level-1 data caches cover.
+///
+/// This is the 64-bit layout (`KAFFINITY` is 8 bytes); a 32-bit Windows build does not call it
+/// and goes on to CPUID (`imp::os`).
 #[cfg(any(windows, test))]
 fn parse_cache_records(buf: &[u8]) -> Option<Caches> {
     const MASKS: usize = 40;
@@ -382,6 +398,9 @@ mod imp {
     };
 
     pub(super) fn os() -> Option<Caches> {
+        if cfg!(not(target_pointer_width = "64")) {
+            return None; // `parse_cache_records` reads the 64-bit record layout
+        }
         let mut len = 0u32;
         // SAFETY: a size query — no buffer; the call writes the length needed to `len` and fails
         // with ERROR_INSUFFICIENT_BUFFER by design.
@@ -535,6 +554,12 @@ mod tests {
     const K: usize = 1 << 10;
     const M: usize = 1 << 20;
 
+    /// `(L1d, L2, L3)` shares for `threads` workers on `allowed` processors (L3 0 when none).
+    fn levels(c: &Caches, threads: usize, allowed: usize) -> (usize, usize, usize) {
+        let at = |l| c.share(l, threads, allowed).unwrap_or(0);
+        (at(Level::L1d), at(Level::L2), at(Level::L3))
+    }
+
     /// A homogeneous part: `cores` cores of `smt` threads, private L1d / L2, and `l3s` L3
     /// instances of `l3` bytes splitting the cores evenly.
     fn part(cores: usize, smt: usize, l1d: usize, l2: usize, l3: usize, l3s: usize) -> Caches {
@@ -555,21 +580,13 @@ mod tests {
         // Zen 5 X3D: 16 cores x 2, 48K L1d, 1M L2, 96M + 32M L3 (one per CCD of 8 cores).
         let mut x3d = part(16, 2, 48 * K, M, 96 * M, 2);
         x3d.l3[1].bytes = 32 * M;
-        let one_per_core = x3d.per_thread(16, 32);
-        assert_eq!(
-            one_per_core,
-            ThreadShare {
-                l1d: 48 * K,
-                l2: M,
-                l3: 4 * M, // the smaller CCD's 32M over its 8 workers
-                llc: 32 * M,
-            }
-        );
-        let both = x3d.per_thread(32, 32);
-        assert_eq!((both.l1d, both.l2, both.l3), (24 * K, 512 * K, 2 * M));
+        // The smaller CCD's 32M over its 8 workers is the L3 share.
+        assert_eq!(levels(&x3d, 16, 32), (48 * K, M, 4 * M));
+        assert_eq!(x3d.per_thread(16, 32), ThreadShare { l2: M, llc: 32 * M });
+        assert_eq!(levels(&x3d, 32, 32), (24 * K, 512 * K, 2 * M));
         // SMT off in firmware: 16 logical, the same caches per logical processor.
-        let no_smt = part(16, 1, 48 * K, M, 32 * M, 2).per_thread(16, 16);
-        assert_eq!((no_smt.l1d, no_smt.l2, no_smt.l3), (48 * K, M, 4 * M));
+        let no_smt = part(16, 1, 48 * K, M, 32 * M, 2);
+        assert_eq!(levels(&no_smt, 16, 16), (48 * K, M, 4 * M));
     }
 
     /// A many-core part with a small L3 per thread gets a far smaller L3 share than an X3D part
@@ -577,12 +594,11 @@ mod tests {
     #[test]
     fn l3_share_follows_cache_per_thread() {
         // 64 cores x 2, 32M L3 per 8-core CCX, all 128 threads working: 2M / 16 workers.
-        let server = part(64, 2, 48 * K, M, 32 * M, 8).per_thread(128, 128);
-        assert_eq!(server.l3, 2 * M);
-        assert_eq!(server.l2, 512 * K);
-        let x3d = part(8, 2, 48 * K, M, 96 * M, 1).per_thread(8, 16);
-        assert_eq!(x3d.l3, 12 * M);
-        assert!(x3d.l3 >= 6 * server.l3);
+        let (_, l2, server_l3) = levels(&part(64, 2, 48 * K, M, 32 * M, 8), 128, 128);
+        assert_eq!((l2, server_l3), (512 * K, 2 * M));
+        let (_, _, x3d_l3) = levels(&part(8, 2, 48 * K, M, 96 * M, 1), 8, 16);
+        assert_eq!(x3d_l3, 12 * M);
+        assert!(x3d_l3 >= 6 * server_l3);
     }
 
     /// A hybrid part answers with the smaller core type's share at each level.
@@ -599,12 +615,11 @@ mod tests {
         };
         c.l1d.extend(vec![inst(32 * K, 1); 16]);
         c.l2.extend(vec![inst(4 * M, 4); 4]);
-        let all = c.per_thread(32, 32);
-        // P: 2M over its two siblings; E: 4M over four cores — 1M either way. L1d: the E-core.
-        assert_eq!((all.l1d, all.l2), (24 * K, M));
-        let eight = c.per_thread(8, 32);
+        // P: 2M over its two siblings; E: 4M over four cores — 1M either way. L1d: the P-core's
+        // 48K over its two siblings.
+        assert_eq!(levels(&c, 32, 32), (24 * K, M, 36 * M / 32));
         // 8 workers on 32: one per P-core (2M), one per E cluster (4M); the smaller wins.
-        assert_eq!((eight.l1d, eight.l2, eight.l3), (32 * K, 2 * M, 36 * M / 8));
+        assert_eq!(levels(&c, 8, 32), (32 * K, 2 * M, 36 * M / 8));
         // Apple M-series: 128K L1d per P-core, 16M L2 per 4-core P cluster; 64K L1d, 4M L2 per
         // 4-core E cluster; no L3, so the L2 is the last level.
         let apple = Caches {
@@ -614,16 +629,9 @@ mod tests {
             logical: 8,
             source: Source::Os,
         };
-        let a = apple.per_thread(8, 8);
-        assert_eq!(
-            a,
-            ThreadShare {
-                l1d: 64 * K,
-                l2: M,
-                l3: 0,
-                llc: 4 * M
-            }
-        );
+        assert_eq!(apple.share(Level::L1d, 8, 8), Some(64 * K));
+        assert_eq!(apple.share(Level::L3, 8, 8), None);
+        assert_eq!(apple.per_thread(8, 8), ThreadShare { l2: M, llc: 4 * M });
     }
 
     /// A narrower affinity puts more workers on each shared instance; more workers than
@@ -634,6 +642,7 @@ mod tests {
         // 16 workers held to 16 of the 32 processors: both siblings of eight cores.
         assert_eq!(c.per_thread(16, 16).l2, 512 * K);
         assert_eq!(c.per_thread(64, 32).l2, 512 * K);
+        assert_eq!(c.share(Level::L2, usize::MAX, 32), Some(512 * K));
     }
 
     /// The fallback is the documented sizes, private, with no L3; its last level is the L2.
@@ -644,12 +653,11 @@ mod tests {
         assert_eq!(
             f.per_thread(4, 4),
             ThreadShare {
-                l1d: FALLBACK_L1D,
                 l2: FALLBACK_L2,
-                l3: 0,
                 llc: FALLBACK_L2,
             }
         );
+        assert_eq!(f.share(Level::L1d, 4, 4), Some(FALLBACK_L1D));
         assert!(f.usable());
     }
 
@@ -774,6 +782,15 @@ mod tests {
     #[test]
     fn this_host_reports_its_caches() {
         let c = Caches::detect();
+        if cfg!(target_os = "linux") && c.source != Source::Os {
+            eprintln!(
+                "SKIP this_host_reports_its_caches: no cache information under \
+                 /sys/devices/system/cpu (a container or VM that hides it); detection fell back \
+                 to {:?}",
+                c.source
+            );
+            return;
+        }
         assert_eq!(c.source, Source::Os, "{c:?}");
         assert!(c.usable(), "{c:?}");
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

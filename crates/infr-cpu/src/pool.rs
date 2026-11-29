@@ -452,7 +452,8 @@ impl SpinPool {
         self.run(n_tasks, &move |task| {
             let c0 = task * grain;
             let start = c0 * chunk;
-            let end = ((c0 + grain) * chunk).min(len);
+            // Saturating: a caller's `grain` may be far past the chunk count.
+            let end = c0.saturating_add(grain).saturating_mul(chunk).min(len);
             // SAFETY: task runs are disjoint and in-bounds by construction.
             let run = unsafe { std::slice::from_raw_parts_mut(base.get().add(start), end - start) };
             f(c0, run);
@@ -694,6 +695,13 @@ mod tests {
             }
         });
         assert!(v.iter().enumerate().all(|(i, &x)| x == i as u32 + 1));
+        // A grain far past the chunk count is one run of everything, not an empty one.
+        let mut w = vec![0u32; 100];
+        pool.for_chunk_runs_mut(&mut w, 32, usize::MAX, &|c0, run| {
+            assert_eq!((c0, run.len()), (0, 100));
+            run.fill(7);
+        });
+        assert!(w.iter().all(|&x| x == 7));
     }
 
     #[test]

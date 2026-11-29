@@ -645,7 +645,7 @@ pub(crate) unsafe fn pack_and_gemm_groups<'w>(
     out: GemmOut<'_>,
 ) {
     /// Size `scratch` to the task's groups, pack each, then run the block-outer GEMM loop.
-    unsafe fn blocked<P: Default>(
+    fn blocked<P: Default>(
         scratch: &mut Vec<P>,
         groups: std::ops::Range<usize>,
         pack: impl Fn(&mut P, usize),
@@ -669,8 +669,10 @@ pub(crate) unsafe fn pack_and_gemm_groups<'w>(
             blocked(
                 sc,
                 groups,
-                |pg, g| q4k_pack_group_into(pg, dt, rows(g), nb),
-                |pg, q, o, o0| q4k_gemm_group_out(pg, nb, q, o, o0),
+                // SAFETY (both closures): this function's contract, which they run under:
+                // AVX-512BW + VNNI (so AVX2), and `out` writable at this task's groups' rows.
+                |pg, g| unsafe { q4k_pack_group_into(pg, dt, rows(g), nb) },
+                |pg, q, o, o0| unsafe { q4k_gemm_group_out(pg, nb, q, o, o0) },
                 q8s,
                 blocks,
                 out,
@@ -680,8 +682,9 @@ pub(crate) unsafe fn pack_and_gemm_groups<'w>(
             blocked(
                 sc,
                 groups,
-                |pg, g| q6k_pack_group_into(pg, rows(g), nb),
-                |pg, q, o, o0| q6k_gemm_group_out(pg, nb, q, o, o0),
+                // SAFETY (both closures): as for the Q4_K arm.
+                |pg, g| unsafe { q6k_pack_group_into(pg, rows(g), nb) },
+                |pg, q, o, o0| unsafe { q6k_gemm_group_out(pg, nb, q, o, o0) },
                 q8s,
                 blocks,
                 out,

@@ -344,6 +344,10 @@ pub struct CpuBackend {
     /// stride, so its upper experts slice past the bank's end inside the pool's tasks.
     #[cfg(test)]
     double_whole_bank_stride: std::sync::atomic::AtomicBool,
+    /// A test's route pin: prefill `Op::Linear` skips the packed GEMM, so a host that has it can
+    /// still run the per-row and 8-row Q4_K / Q5_K / Q6_K routes.
+    #[cfg(test)]
+    per_row_only: std::sync::atomic::AtomicBool,
 }
 
 /// `default()` is `new()` — the env-sourced bridge, NOT `Config::default()`. Keeping them the same
@@ -390,6 +394,8 @@ impl CpuBackend {
             op_hash: op_hash::TapCounter::default(),
             #[cfg(test)]
             double_whole_bank_stride: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            per_row_only: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -453,7 +459,7 @@ impl CpuBackend {
         self.tiling.get_or_init(|| {
             let caches = infr_plat::cache::Caches::detect();
             let threads = self.pool().threads();
-            let share = caches.per_thread(threads, infr_plat::cache::allowed_logical());
+            let share = caches.per_thread(threads, infr_plat::cpu::allowed_logical());
             static LOGGED: std::sync::Once = std::sync::Once::new();
             LOGGED.call_once(|| {
                 tracing::debug!(
@@ -620,6 +626,7 @@ impl CpuBackend {
             token_bytes: q8s[0].bytes(),
             tile: repack::TILE_TOKENS,
             redecodes: false,
+            m,
         });
         let rows = |g: usize| -> [&[u8]; 8] {
             std::array::from_fn(|i| &wbytes[(8 * g + i) * bpr..(8 * g + i + 1) * bpr])
@@ -1917,7 +1924,12 @@ impl CpuBackend {
                         };
                         // AVX-512 VNNI: Q4_K, Q5_K and Q6_K run the packed 8-row GEMM straight
                         // into the row-major output, with no o-major temp to transpose after.
-                        if linear_packed_ok::<CAP>(dt, in_f, out_f, m) {
+                        #[cfg(test)]
+                        let packed = linear_packed_ok::<CAP>(dt, in_f, out_f, m)
+                            && !self.per_row_only.load(std::sync::atomic::Ordering::Relaxed);
+                        #[cfg(not(test))]
+                        let packed = linear_packed_ok::<CAP>(dt, in_f, out_f, m);
+                        if packed {
                             #[cfg(target_arch = "x86_64")]
                             self.linear_packed::<CAP>(dt, wbytes, in_f, out_f, &q8s, &mut out);
                             #[cfg(not(target_arch = "x86_64"))]
@@ -1934,6 +1946,7 @@ impl CpuBackend {
                                     token_bytes,
                                     tile: 1,
                                     redecodes: true,
+                                    m,
                                 })
                             };
                             let row = |o: usize| &wbytes[o * bpr..o * bpr + bpr];
@@ -1954,6 +1967,7 @@ impl CpuBackend {
                                     token_bytes: q8s[0].bytes(),
                                     tile: 1,
                                     redecodes: true,
+                                    m,
                                 });
                                 prefill::for_blocks_mut(
                                     self.pool(),
@@ -6144,36 +6158,41 @@ mod tests {
 
     /// The prefill `Op::Linear` gives the same bits under every cache blocking
     /// (`kernels.cpu.prefill_*`, [`prefill`]) as under the fixed one it replaced (a task per
-    /// eight rows, every token in one block, one span), on every route: the packed GEMM, the
-    /// per-row int8 kernels on both activation layouts (Q8_0 also at a sub-256 `in_f`), the
+    /// eight rows, every token in one block, one span), on every route: the packed GEMM where
+    /// the host has AVX-512 VNNI, and on every host the per-row int8 kernels on both activation
+    /// layouts (Q8_0 also at a sub-256 `in_f`), the 8-row Q4_K kernel, the per-row Q5_K and
+    /// Q6_K kernels (a host with the packed GEMM is pinned off it with `per_row_only`), the
     /// float dots, and the Q6_K count below its packed threshold. The blockings include odd
-    /// sizes, one token and one row at a time, blocks that do not divide the token count, and
-    /// the automatic one. Activations carry sparse parts, and the weight has a row tail past its
-    /// last full group.
+    /// sizes, one token and one row at a time, blocks that do not divide the token count, sizes
+    /// far past the shape (which once wrapped the task arithmetic and left output rows
+    /// unwritten), and the automatic one. Activations carry sparse parts, and the weight has a row
+    /// tail past its last full group.
     #[test]
     fn linear_prefill_is_bit_identical_under_every_blocking() {
         use crate::test_util::{spiky_row, synth_weights, Q8_DTYPES};
         let out_f = 37usize;
-        let blockings: [(Option<usize>, Option<usize>, Option<usize>); 7] = [
+        let blockings: [(Option<usize>, Option<usize>, Option<usize>); 8] = [
             (Some(16), Some(5), Some(11)),
             (Some(24), Some(3), Some(7)),
             (Some(1), Some(1), Some(1)),
             (Some(1000), Some(4), Some(9)),
             (Some(40), Some(23), Some(2)),
             (Some(8), Some(6), None),
+            (Some(1 << 62), Some(usize::MAX), Some(usize::MAX)),
             (None, None, None),
         ];
-        let backend = |b: (Option<usize>, Option<usize>, Option<usize>)| {
+        let backend = |b: (Option<usize>, Option<usize>, Option<usize>), per_row: bool| {
             let mut cfg = Config::default();
             (
                 cfg.kernels.cpu.prefill_rows,
                 cfg.kernels.cpu.prefill_tokens,
                 cfg.kernels.cpu.prefill_span,
             ) = b;
-            CpuBackend::new_with(Arc::new(cfg))
+            let be = CpuBackend::new_with(Arc::new(cfg));
+            be.per_row_only
+                .store(per_row, std::sync::atomic::Ordering::Relaxed);
+            be
         };
-        let fixed = backend((Some(8), Some(usize::MAX), Some(usize::MAX)));
-        let others: Vec<CpuBackend> = blockings.iter().map(|&b| backend(b)).collect();
         // Three super-blocks a row, so a change in the order they are summed in shows.
         let mut cases: Vec<(DType, usize)> = Q8_DTYPES.iter().map(|&d| (d, 768)).collect();
         cases.extend(
@@ -6214,18 +6233,32 @@ mod tests {
             } else {
                 synth_weights(dt, out_f, in_f, 0x3c, &[(1.0, 1.0), (-0.5, 2.0)])
             };
-            let counts: &[usize] = if dt == DType::Q6K { &[2, 29] } else { &[29] };
-            for &m in counts {
+            // Four tokens make the absurd blocking's task arithmetic wrap without the caps.
+            let counts: &[usize] = if dt == DType::Q6K {
+                &[2, 4, 29]
+            } else {
+                &[4, 29]
+            };
+            // The packed dtypes also run pinned to the per-row routes.
+            let pins: &[bool] = if matches!(dt, DType::Q4K | DType::Q5K | DType::Q6K) {
+                &[false, true]
+            } else {
+                &[false]
+            };
+            for (&m, &per_row) in counts.iter().flat_map(|m| pins.iter().map(move |p| (m, p))) {
                 let x: Vec<f32> = (0..m).flat_map(|r| spiky_row(r, in_f)).collect();
+                let fixed = backend((Some(8), Some(usize::MAX), Some(usize::MAX)), per_row);
                 let want = run_linear_on(&fixed, dt, &w, &x, m, in_f, out_f);
-                for (be, b) in others.iter().zip(&blockings) {
-                    let got = run_linear_on(be, dt, &w, &x, m, in_f, out_f);
+                drop(fixed);
+                for b in blockings {
+                    // One backend (and its pool) alive at a time.
+                    let got = run_linear_on(&backend(b, per_row), dt, &w, &x, m, in_f, out_f);
                     for (i, (g, e)) in got.iter().zip(&want).enumerate() {
                         assert_eq!(
                             g.to_bits(),
                             e.to_bits(),
-                            "{dt:?} in_f={in_f} m={m} blocking {b:?}: token {} row {}: got {g}, \
-                             fixed {e}",
+                            "{dt:?} in_f={in_f} m={m} per_row={per_row} blocking {b:?}: token {} \
+                             row {}: got {g}, fixed {e}",
                             i / out_f,
                             i % out_f
                         );

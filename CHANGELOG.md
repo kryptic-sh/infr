@@ -137,10 +137,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   on Linux, `sysctlbyname` on macOS, per performance level on Apple silicon),
   then from CPUID leaf 4 / `0x8000001D` on x86, then falls back to a stated 32
   KiB L1d and 256 KiB L2 per processor; `Caches::source` says which answered.
-  `Caches::per_thread` gives the bytes one of _n_ worker threads gets at each
-  level: an instance is divided among the workers spread over it (both SMT
-  siblings working halve a core's L1d and L2), and a hybrid part answers with
-  its smaller core type's share.
+  `Caches::share` gives the bytes of a level one of _n_ worker threads gets: an
+  instance is divided among the workers spread over it (both SMT siblings
+  working halve a core's L1d and L2), and a hybrid part answers with its smaller
+  core type's share. `infr_plat::cpu::allowed_logical` counts the processors
+  inside the process affinity, which `std::thread::available_parallelism` does
+  not read on Windows.
 - **`kernels.cpu.prefill_rows`, `prefill_tokens` and `prefill_span`**
   (`INFR_CPU_PREFILL_ROWS`, `INFR_CPU_PREFILL_TOKENS`, `INFR_CPU_PREFILL_SPAN`)
   force the CPU prefill `Op::Linear` cache blocking (below, under Changed): the
@@ -841,9 +843,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   kernels keep their schedule unless forced: they decode the row on every call,
   and blocking them measured up to 5% slower. Output is bit-identical under
   every blocking. On a Ryzen 9 9950X3D (16 threads, six alternated rounds)
-  Qwen3-1.7B Q4_K_M pp2048 went from 643.3 to 656.0 t/s and pp512 from 1081.9 to
-  1131.1 t/s; gemma-3-1b-it Q4_K_M and Llama-3.2-1B-Instruct Q8_0 are unchanged
-  within noise.
+  Qwen3-1.7B Q4_K_M pp2048 went from 643.3 to 656.0 t/s, about 2%, as in two
+  earlier runs (+1.6%, +2.0%); pp512 read 1081.9 to 1131.1, but the old build's
+  rounds spread wide there and the earlier runs gave +0.5% and +2.0%;
+  gemma-3-1b-it Q4_K_M and Llama-3.2-1B-Instruct Q8_0 are unchanged within
+  noise.
 - **The non-coopmat flash prefill attention unrolls P·V in 8-key groups** by
   default, instead of leaving its loop over all 64 keys of a block for the
   driver to unroll whole (`attn_nc_fa.comp`, contributed in PR 123), which stops

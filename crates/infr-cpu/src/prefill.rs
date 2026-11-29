@@ -8,14 +8,14 @@
 //!
 //! - **Per thread, in L2:** a task holds [`Blocks::units`] units and runs them over the tokens
 //!   [`Blocks::tokens`] at a time, every unit over one block before the next block. The block is
-//!   then read from L2 once per unit instead of from further out. The units take a quarter of
-//!   the thread's L2 share ([`L2_PARTS`]) and the block another quarter; the other half is left
-//!   for what the kernels touch besides (the output, the raw rows being packed, the prefetchers'
-//!   lines), so the two do not evict each other.
+//!   then read from L2 once per unit instead of from further out. The units take
+//!   `1 / L2_PARTS` of the thread's L2 share ([`L2_PARTS`]) and the block as much again; the
+//!   rest is left for what the kernels touch besides (the output, the raw rows being packed,
+//!   the prefetchers' lines), so the two do not evict each other.
 //! - **Shared, in the last-level cache:** the tokens go through the weight [`Blocks::span`] at
 //!   a time, a whole pass over every unit per span. Every thread on a last-level instance reads
-//!   the same activations, so the span is sized to half of the smallest instance
-//!   ([`LLC_PARTS`]), not to a per-thread share; the other half carries the units every thread
+//!   the same activations, so the span is sized to `1 / LLC_PARTS` of the smallest instance
+//!   ([`LLC_PARTS`]), not to a per-thread share; the rest carries the units every thread
 //!   streams through on its way in.
 //!
 //! The units per task are also capped so every thread gets [`TASKS_PER_THREAD`] tasks: a task
@@ -77,6 +77,8 @@ pub(crate) struct Shape {
     /// Whether the kernel decodes the unit again on every call (the per-row batch kernels),
     /// rather than once per task (the packed GEMM).
     pub(crate) redecodes: bool,
+    /// The tokens the Linear runs: no block or span is larger.
+    pub(crate) m: usize,
 }
 
 /// The blocking of one prefill Linear (see the module doc).
@@ -104,7 +106,9 @@ impl Tiling {
     }
 
     /// The blocking for a route of shape `s` (see the module doc). A forced size is taken as
-    /// given, rounded down to whole units and at least one of each.
+    /// given, rounded down to whole units and at least one of each. Every size is then capped to
+    /// what the shape has (its units, its `m` tokens), so none is large enough to overflow the
+    /// index arithmetic downstream.
     pub(crate) fn blocks(&self, s: Shape) -> Blocks {
         let l2_part = self.share.l2 / L2_PARTS;
         let units = match self.rows {
@@ -129,10 +133,11 @@ impl Tiling {
             None if s.redecodes => usize::MAX,
             None => (llc_tokens / tokens * tokens).max(tokens),
         };
+        let m = s.m.max(1);
         Blocks {
-            units,
-            tokens,
-            span,
+            units: units.min(s.units.max(1)),
+            tokens: tokens.min(m),
+            span: span.min(m),
         }
     }
 }
@@ -147,7 +152,8 @@ impl Blocks {
     /// The units of task `task` of a weight of `n_units` units.
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     pub(crate) fn task_units(&self, task: usize, n_units: usize) -> Range<usize> {
-        task * self.units..((task + 1) * self.units).min(n_units)
+        let start = task.saturating_mul(self.units).min(n_units);
+        start..start.saturating_add(self.units).min(n_units)
     }
 
     /// The spans of `m` tokens, in order.
@@ -227,6 +233,7 @@ mod tests {
             token_bytes: 2048 + 4 * (nb + 8 * nb + 16 * nb),
             tile: crate::repack::TILE_TOKENS,
             redecodes: false,
+            m: 8192,
         }
     }
 
@@ -333,6 +340,7 @@ mod tests {
             token_bytes: 2048 + 4 * 8 * 25,
             tile: 1,
             redecodes: false,
+            m: 512,
         };
         // 1M L2 / 4 / 1088 = 240 rows fit; 2048 / (16 * 8) = 16 for balance.
         assert_eq!(auto(&x3d(), 16).blocks(s).units, 16);
@@ -348,8 +356,8 @@ mod tests {
         };
         let fixed = Blocks {
             units: 1,
-            tokens: usize::MAX,
-            span: usize::MAX,
+            tokens: s.m,
+            span: s.m,
         };
         assert_eq!(auto(&x3d(), 16).blocks(s), fixed);
         let per_row = Shape { unit_rows: 1, ..s };
@@ -401,6 +409,40 @@ mod tests {
                 span: 1
             }
         );
+    }
+
+    /// Absurd forced sizes are capped to the shape: a task holds at most every unit, a block and
+    /// a span at most every token, and the task arithmetic does not wrap.
+    #[test]
+    fn absurd_forced_sizes_are_capped_to_the_shape() {
+        let cfg = CpuCfg {
+            prefill_rows: Some(1 << 62),
+            prefill_tokens: Some(usize::MAX),
+            prefill_span: Some(usize::MAX),
+            ..CpuCfg::default()
+        };
+        let s = Shape {
+            units: 37,
+            m: 4,
+            ..packed_q4k()
+        };
+        let b = Tiling::new(x3d().per_thread(16, 32), 16, &cfg).blocks(s);
+        assert_eq!(
+            b,
+            Blocks {
+                units: 37,
+                tokens: 4,
+                span: 4
+            }
+        );
+        assert_eq!((b.tasks(37), b.task_units(0, 37)), (1, 0..37));
+        let huge = Blocks {
+            units: usize::MAX,
+            tokens: 1,
+            span: 1,
+        };
+        assert_eq!(huge.task_units(0, 5), 0..5);
+        assert_eq!(huge.task_units(3, 5), 5..5);
     }
 
     /// The spans and token blocks cover their range once, in order, the last one short.

@@ -1684,7 +1684,11 @@ was set, and the report says so under that configuration: one line per setting,
 with the value set and the value the run ran with (`overridden` in the JSON).
 The list is read by walking every config path before and after the edit
 (`gate::overridden`), so it follows the edits; a setting given at its default
-value is not listed, since nothing distinguishes it from one not given.
+value is not listed, since nothing distinguishes it from one not given. The
+tuning map is compared per key, by the resolver's qualifier rule, and a tuning
+setting the edit pins over is reported as `kernels.vulkan.tune.<key>`: a user's
+`attn_flash.splits` stays out of the list of a float run, which pins only
+`gemm_i8cm_kq.enabled`.
 
 **The model** is required, given as `infr run` takes one. Only a model with rows
 can be checked: any other is an error that names the file and the models that do

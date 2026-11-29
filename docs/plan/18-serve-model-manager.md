@@ -143,17 +143,17 @@ with, for its whole life:
 So today **every edit forces a new backend and a new upload**. What each would
 need to stay resident:
 
-| Run setting                                                           | Gate configurations                   | Weights can stay?                                                       |
-| --------------------------------------------------------------------- | ------------------------------------- | ----------------------------------------------------------------------- |
-| None (same configuration, another prompt)                             | every prompt of every configuration   | yes, with no code change to the backend                                 |
-| `device.ubatch`                                                       | `*-ub32`                              | yes once the chunk is a per-run input (it is seam state already)        |
-| `kv.type_k` / `kv.type_v`                                             | `gpu-kv-*`                            | yes: KV is allocated per run                                            |
-| `no_replay`, `mmq`, `mrow`, `mmv_mw`, `gemm_i8cm_kq.enabled` (tuning) | `*-static`, the float configurations  | yes once the backend's dispatch knobs are per run; audit each read site |
-| `i8_dot`, `coopmat`, `f16` (capability masks)                         | float (masks `i8_dot`), `*-nocoopmat` | **no**: another device instance with other capabilities                 |
-| Tuning parameters, queue family, `device.sg_pref`                     | `infr tune check`, tuning-mode runs   | **no**: resolved at creation                                            |
-| `kernels.qkv_fuse`                                                    | none                                  | **no**: changes the uploaded layout                                     |
-| Another device (`device.dev`)                                         | the same gate on the other GPU        | **no**: another device                                                  |
-| CPU reference, CPU production                                         | the reference, `Cpu` runs             | each its own backend; CPU weights are bound from the mapping            |
+| Run setting                                                                           | Gate configurations                                           | Weights can stay?                                                       |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| None (same configuration, another prompt)                                             | every prompt of every configuration                           | yes, with no code change to the backend                                 |
+| `device.ubatch`                                                                       | `*-ub32`                                                      | yes once the chunk is a per-run input (it is seam state already)        |
+| `kv.type_k` / `kv.type_v`                                                             | `gpu-kv-*`                                                    | yes: KV is allocated per run                                            |
+| `no_replay`, `mmq`, `mrow`, `mmv_mw`                                                  | `*-static`, the float configurations                          | yes once the backend's dispatch knobs are per run; audit each read site |
+| `i8_dot`, `coopmat`, `f16` (capability masks)                                         | float (masks `i8_dot`), `*-nocoopmat`                         | **no**: another device instance with other capabilities                 |
+| Tuning parameters (`gemm_i8cm_kq.enabled` among them), queue family, `device.sg_pref` | `infr tune check`, tuning-mode runs, the float configurations | **no**: resolved at creation                                            |
+| `kernels.qkv_fuse`                                                                    | none                                                          | **no**: changes the uploaded layout                                     |
+| Another device (`device.dev`)                                                         | the same gate on the other GPU                                | **no**: another device                                                  |
+| CPU reference, CPU production                                                         | the reference, `Cpu` runs                                     | each its own backend; CPU weights are bound from the mapping            |
 
 With per-run knobs split off, the gate's configurations (`GPU_CONFIGS`) fall
 into three backend keys per device: default capabilities, `i8_dot` masked, and

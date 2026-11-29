@@ -1037,10 +1037,7 @@ pub(crate) fn find(key: &str) -> Option<&'static Param> {
 
 /// A setting's key split into its parameter and qualifier index.
 pub(crate) fn lookup(key: &str) -> Result<(&'static Param, Qual), String> {
-    let (name, qual) = match key.split_once('@') {
-        Some((n, q)) => (n, Some(q)),
-        None => (key, None),
-    };
+    let (name, qual) = infr_core::config::tune::split_key(key);
     let p = find(name).ok_or_else(|| {
         format!("`{name}` is not a tuning parameter (`infr tune list` names every one)")
     })?;

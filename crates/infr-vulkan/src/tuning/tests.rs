@@ -932,6 +932,82 @@ fn an_unpinnable_sg_pref_reports_the_width_in_use() {
 
 // ── precedence edge cases ────────────────────────────────────────────────────
 
+/// The resolver and `TuneMap::value_for` (which `infr tune check` reads the user's tuning with)
+/// apply the same entries in the same order: for configs that mix levels, qualified and
+/// unqualified keys, and repeated keys within one level, every slot an entry reaches resolves to
+/// the value `value_for` reads for it.
+#[test]
+fn the_resolver_and_value_for_agree() {
+    let pin = |cfg: &mut Config, key: &str, value: &str| cfg.kernels.vulkan.tune.pin(key, value);
+    let mut mixed = Config::load_from_layers(&[
+        file_layer(
+            "[kernels.vulkan.tune]
+\"mmv_mw.warps@q6_k\" = 2
+\"mmv_mw.warps\" = 8
+",
+        ),
+        env_layer(&[(
+            "INFR_TUNE",
+            "mmv_mw.warps=4,moe.small_m=4,moe.small_m=16,attn_flash.splits=4",
+        )]),
+        cli_layer(&["kernels.vulkan.tune.mmv_mw.warps@q4_k=16"]),
+    ]);
+    pin(&mut mixed, "attn_flash.splits", "2");
+    // Within one level a qualified key applies after an unqualified one, wherever it is listed.
+    let same_level = env_cfg(&[("INFR_TUNE", "mmv_mw.warps@q6_k=2,mmv_mw.warps=4")]);
+    // A pin listed before a command-line setting still wins, by its level.
+    let mut pin_first = Config::default();
+    pin(&mut pin_first, "mmv_mw.warps", "1");
+    pin_first.kernels.vulkan.tune.entries.extend(
+        cli_layer(&["kernels.vulkan.tune.mmv_mw.warps=16"])
+            .kernels
+            .vulkan
+            .tune
+            .unwrap()
+            .entries,
+    );
+    let mut compared = 0;
+    for cfg in [&mixed, &same_level, &pin_first] {
+        let r = resolve_with(&fixture("unknown"), cfg, &[], None).unwrap();
+        for p in &r.report.params {
+            if let Some(want) = cfg.kernels.vulkan.tune.value_for(&p.key) {
+                assert_eq!(p.value, want, "{}: {:?}", p.key, cfg.kernels.vulkan.tune);
+                compared += 1;
+            }
+        }
+    }
+    assert!(compared >= 10, "only {compared} slots compared");
+    // The cases the configs exist for, read the same way both sides.
+    assert_eq!(
+        mixed.kernels.vulkan.tune.value_for("mmv_mw.warps@q6_k"),
+        Some("4")
+    );
+    assert_eq!(
+        mixed.kernels.vulkan.tune.value_for("mmv_mw.warps@q4_k"),
+        Some("16")
+    );
+    assert_eq!(
+        mixed.kernels.vulkan.tune.value_for("moe.small_m"),
+        Some("16")
+    );
+    assert_eq!(
+        mixed.kernels.vulkan.tune.value_for("attn_flash.splits"),
+        Some("2")
+    );
+    assert_eq!(
+        same_level
+            .kernels
+            .vulkan
+            .tune
+            .value_for("mmv_mw.warps@q6_k"),
+        Some("2")
+    );
+    assert_eq!(
+        pin_first.kernels.vulkan.tune.value_for("mmv_mw.warps@q4_k"),
+        Some("1")
+    );
+}
+
 /// A code pin (`TuneMap::pin`, as the tolerance gate's float runs write `gemm_i8cm_kq.enabled =
 /// false`) wins over the same parameter from `INFR_TUNE` and from `--set`, and over the table row
 /// that turns it on, and is labelled as a pin.

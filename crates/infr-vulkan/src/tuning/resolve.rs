@@ -127,9 +127,12 @@ pub(crate) fn resolve_with(
         let label = key_label(e.level, &e.key);
         let (param, qual) = families::lookup(&e.key).map_err(|m| format!("{label}: {m}"))?;
         let value = validate(param, &e.value).map_err(|m| format!("{label}: `{}` {m}", e.key))?;
+        // The order `TuneMap::value_for` reads the same entries in (`tuning::tests` holds the two
+        // equal).
+        let (level, qualified, index) = infr_core::config::tune::apply_order(e, i);
         settings.push(Setting {
-            stage: Stage::User(e.level),
-            rank: (0, qual.is_some(), i),
+            stage: Stage::User(level),
+            rank: (0, qualified, index),
             param,
             qual,
             value,

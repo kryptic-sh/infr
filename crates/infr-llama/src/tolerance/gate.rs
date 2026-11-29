@@ -14,6 +14,7 @@ use super::{lookup, Check, Entry, PathClass, RouteScore, RunScore, FIRST_ROWS, M
 use crate::seam::{ForcedLogits, ForcedOn, PrefillHead, Routing};
 use crate::{EngineConfig, SeamModel};
 use anyhow::{anyhow, Context, Result};
+use infr_core::config::tune::split_key;
 
 /// One thing an evaluation reports while it runs.
 #[derive(Clone, Copy, Debug)]
@@ -445,12 +446,14 @@ pub fn overridden(config: &GpuConfig, user: &EngineConfig) -> Vec<Overridden> {
         .collect();
     let (set_tune, ran_tune) = (&user.kernels.vulkan.tune, &ran.kernels.vulkan.tune);
     for slot in tune_slots(set_tune, ran_tune) {
-        let Some(set) = tune_value(set_tune, &slot) else {
+        let Some(set) = set_tune.value_for(&slot).map(str::to_string) else {
             continue;
         };
         // The edit only adds entries, so the run always holds a value where the user did; were
         // it ever not to, the user's setting was still overridden.
-        let after = tune_value(ran_tune, &slot).unwrap_or_else(|| "(not set)".to_string());
+        let after = ran_tune
+            .value_for(&slot)
+            .map_or_else(|| "(not set)".to_string(), str::to_string);
         if after != set {
             out.push(Overridden {
                 path: format!("{TUNE_PATH}.{slot}"),
@@ -481,32 +484,6 @@ fn tune_slots(user: &infr_core::config::TuneMap, ran: &infr_core::config::TuneMa
         }
     }
     slots
-}
-
-/// A tuning key split into its parameter and qualifier (`family.param@qualifier`).
-fn split_key(key: &str) -> (&str, Option<&str>) {
-    match key.split_once('@') {
-        Some((name, qual)) => (name, Some(qual)),
-        None => (key, None),
-    }
-}
-
-/// The value `tune` gives the slot `key` names, by the Vulkan resolver's rule
-/// (`infr-vulkan`'s `tuning::resolve`): an entry applies to the slot when it names the same
-/// parameter and either no qualifier or the slot's own; entries apply by level, then unqualified
-/// before qualified, then in the order given, and the last one applied wins. An unqualified `key`
-/// is read as its unqualified entries alone.
-fn tune_value(tune: &infr_core::config::TuneMap, key: &str) -> Option<String> {
-    let (name, qual) = split_key(key);
-    tune.entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| {
-            let (n, q) = split_key(&e.key);
-            n == name && (q.is_none() || q == qual)
-        })
-        .max_by_key(|(i, e)| (e.level, split_key(&e.key).1.is_some(), *i))
-        .map(|(_, e)| e.value.clone())
 }
 
 use PathClass::{Float, FloatNoCoopmat, Int8, KvQ8};
@@ -1264,7 +1241,7 @@ mod tests {
             let mut ran = user.clone();
             (gpu_config(name).expect("a configuration").edit)(&mut ran);
             assert_eq!(
-                tune_value(&ran.kernels.vulkan.tune, "gemm_i8cm_kq.enabled").as_deref(),
+                ran.kernels.vulkan.tune.value_for("gemm_i8cm_kq.enabled"),
                 Some("false"),
                 "{name}"
             );

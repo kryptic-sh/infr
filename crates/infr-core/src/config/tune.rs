@@ -69,6 +69,24 @@ impl TuneMap {
         self.entries.is_empty()
     }
 
+    /// The value these entries give the slot `key` names, as the Vulkan resolver applies them: an
+    /// entry applies to the slot when it names the same parameter with no qualifier or with the
+    /// slot's own, and the one last in [`apply_order`] wins. An unqualified `key` is read from
+    /// the unqualified entries alone. `None` when no entry applies (the levels below the config
+    /// decide).
+    pub fn value_for(&self, key: &str) -> Option<&str> {
+        let (name, qual) = split_key(key);
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                let (n, q) = split_key(&e.key);
+                n == name && (q.is_none() || q == qual)
+            })
+            .max_by_key(|&(i, e)| apply_order(e, i))
+            .map(|(_, e)| e.value.as_str())
+    }
+
     /// Pin the tuning parameter `key` to `value` at [`TuneLevel::Code`], above every config layer:
     /// for code that pins a parameter on a config it built itself, so that neither a table row
     /// nor the file, the environment or the command line overrides it. Like every tuning entry,
@@ -82,6 +100,24 @@ impl TuneMap {
     }
 }
 
+/// A tuning key split into its `family.param` name and its qualifier (`family.param@qualifier`),
+/// the one split every reader of a key uses: [`check_key`], [`TuneMap::value_for`] and the Vulkan
+/// resolver.
+pub fn split_key(key: &str) -> (&str, Option<&str>) {
+    match key.split_once('@') {
+        Some((name, qual)) => (name, Some(qual)),
+        None => (key, None),
+    }
+}
+
+/// The order in which the user's tuning entries apply, for the entry at `index` of a
+/// [`TuneMap`]: by level, then an unqualified key before a qualified one, then in list order. The
+/// entry applied last wins. The Vulkan resolver sorts its user-level settings by this key, and
+/// [`TuneMap::value_for`] picks by it, so the two cannot disagree.
+pub fn apply_order(entry: &TuneEntry, index: usize) -> (TuneLevel, bool, usize) {
+    (entry.level, split_key(&entry.key).1.is_some(), index)
+}
+
 /// Check a tuning key's shape: `family.param` or `family.param@qualifier`, each part made of
 /// lowercase ASCII letters, digits and `_`, and not empty.
 pub fn check_key(key: &str) -> Result<(), String> {
@@ -90,10 +126,7 @@ pub fn check_key(key: &str) -> Result<(), String> {
             && s.bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
     };
-    let (name, qual) = match key.split_once('@') {
-        Some((n, q)) => (n, Some(q)),
-        None => (key, None),
-    };
+    let (name, qual) = split_key(key);
     let ok = match name.split_once('.') {
         Some((family, param)) => ident(family) && ident(param) && qual.is_none_or(ident),
         None => false,

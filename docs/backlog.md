@@ -54,11 +54,6 @@ when a branch lands or is dropped, and delete it when the list is empty.
 
 On GitHub (`origin`):
 
-- `s13b` (`d00db587`, orchestrator): S13b of plan 10, every tuning alias and the
-  alias machinery removed, `TuneMap::pin` at a code level, the shared
-  `apply_order` / `value_for` rule. The review loop ended with nothing found;
-  the orchestrator's landing gate is owed (its first run was stopped by the
-  harness when the machine ran short of memory, not by a failure).
 - `intel/tol-rows-llama-qwen17b` (`b9b3444d`, office-infr): tolerance rows for
   Llama-3.2-1B and Qwen3-1.7B Q4_K_M and `gpu_planted_llama32`. Owed before
   merge: `gpu_planted_llama32` and `infr tune check` on the AMD devices (the
@@ -129,8 +124,6 @@ lm_head reaches 311. Compare with RADV on the same card before choosing a
 kernel: if RADV is near the peak, the gap is the driver's compiler, not the
 kernel. Runs 2 and 3 and the `INFR_PROF_OPS` per-op summary are in that box's
 raw logs and were not summarised.
-
-### B-MMV-MW-WARPS-PARAM — removing the dead `mmv_mw.warps` parameter needs a call (2026-11-29)
 
 ### B-MMV-MW-WARPS-PARAM — delete the dead `mmv_mw.warps` parameter in S13d (2026-11-29)
 

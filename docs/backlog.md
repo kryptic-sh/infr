@@ -61,18 +61,6 @@ counting `n`), when the device-time mode is `flush` (`counters` already disables
 both), with wording that fits "attributed to one token" rather than "not timed",
 and check it on a Mac.
 
-### B-PROF-BENCH-LAST-TEST — `infr bench -p X -n Y` profiles only the last test on Vulkan (2026-11-29)
-
-**Kind:** surprising behaviour, confirmed by a run; not changed.
-`SeamModel::bench_vulkan` calls `infr_prof_rt::gpu_reset` after each test's
-warmup, so with both `-p` and `-n` set the `INFR_PROF_OPS` exit report covers
-the decode test alone: the prefill rows are dropped. Seen on the iGPU (Vulkan1,
-Qwen3-0.6B Q4_K_M, `-p 64 -n 16`), where the report was empty because the decode
-replayed. `docs/perf/benchmarking.md` says to profile prefill and decode in
-separate runs. Options: reset only before the first test, or print the per-op
-report per test (a heading each) instead of one at exit. Needs a call on which
-report shape the bench should have.
-
 ### B-BRANCHES-IN-FLIGHT — branches in progress and who owns them (2026-11-29)
 
 **Kind:** a record of work not yet on `main`, kept so none is forgotten. The

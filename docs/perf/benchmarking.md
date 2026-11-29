@@ -43,9 +43,10 @@ once in place of the table at exit
 (`== per-op device report: empty. N replayed forwards ran from the replay tape …`).
 When prefill was timed and decode replayed in one run (`infr run`,
 `infr serve`), the table covers prefill alone and a line under it counts the
-replayed forwards it is missing. On Vulkan, `infr bench` resets the aggregate
-after each test's warmup, so with both `-p` and `-n` set the report covers only
-the last test, decode: profile prefill and decode in separate runs.
+replayed forwards it is missing. `infr bench` measures one test per invocation:
+the `--pg` turn when set, else decode when `-n` is above 0 (`-p` is then
+ignored), else prefill of `-p` tokens. So profile prefill and decode in separate
+runs, as above.
 
 **Validate Vulkan work** — any change touching `infr-vulkan` (kernels, recorder,
 adapter, pager) must run its GPU tests and at least one end-to-end generation

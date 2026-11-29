@@ -5240,8 +5240,8 @@ pub(crate) fn execute(be_: &VulkanBackend, plan: &dyn Plan, bindings: &Bindings)
         pbytes[4..8].copy_from_slice(&kv_len.to_le_bytes());
         be_.upload(replay.params.as_ref(), &pbytes)?;
     }
-    infr_core::prof::note_untimed_replay(&be_.cfg().prof, 1);
     replay.recorded.replay()?;
+    infr_core::prof::note_untimed_replay(&be_.cfg().prof, 1);
     Ok(())
 }
 
@@ -5303,8 +5303,8 @@ pub(crate) fn execute_chain(
     }
     // The chunk decodes positions p0+1 ..= p0+n (params[0] = the last decoded position).
     let p0 = read_pos0(be_, replay.params.as_ref())?;
-    infr_core::prof::note_untimed_replay(&be_.cfg().prof, n as u64);
     replay.recorded.replay_n(n)?;
+    infr_core::prof::note_untimed_replay(&be_.cfg().prof, n as u64);
     let mut rbytes = vec![0u8; 64 * 4];
     be_.download(ring.as_ref(), &mut rbytes)?;
     let ring_u32: &[u32] = bytemuck::cast_slice(&rbytes);

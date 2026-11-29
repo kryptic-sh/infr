@@ -285,11 +285,11 @@ accident.
 
 - `infr bench` excludes its untimed warmup + depth-warm turns from the profile
   on **every** backend (they run suppressed; on Vulkan the exit aggregate is
-  also reset after each test's warmup), so the report covers only timed reps.
-  With both `-p` and `-n` set it covers the last test alone, decode: the reset
-  drops the prefill rows (backlog B-PROF-BENCH-LAST-TEST). A profile whose
-  `Linear` rows include an `m=1` or `m=8` shape you did not ask for is warmup
-  leaking in.
+  also reset after the discarded warm rep), so the report covers only timed
+  reps. One invocation times one test: the `--pg` turn when set, else decode
+  when `-n` is above 0 (`-p` is then ignored), else prefill of `-p` tokens. A
+  profile whose `Linear` rows include an `m=1` or `m=8` shape you did not ask
+  for is warmup leaking in.
 - Sum GEMM-ish labels vs elementwise labels vs attention. Then look at **op
   counts**: 50k dispatches per chunk is a finding in itself, regardless of what
   any one op costs.

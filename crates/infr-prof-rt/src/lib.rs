@@ -229,8 +229,9 @@ static DEVICE_REPORT_ARMED: AtomicBool = AtomicBool::new(false);
 
 /// Forwards replayed from a recorded decode tape while profiling was on, since the last
 /// [`gpu_reset`]: decode steps (a chain of `n` counts `n`) and MTP draft-head forwards. A replay
-/// carries no timestamps, so its dispatches are missing from the aggregate. A decode split across devices adds nothing:
-/// `infr-vulkan`'s multi-device wrappers run every segment on the static path, which is timed.
+/// carries no timestamps, so its dispatches are missing from the aggregate. A decode split across
+/// devices adds nothing: `infr-vulkan`'s multi-device wrappers run every segment on the static
+/// path, which is timed.
 static UNTIMED_REPLAYS: AtomicU64 = AtomicU64::new(0);
 
 /// Whether [`note_untimed_replay`] has already told its caller to log the notice.

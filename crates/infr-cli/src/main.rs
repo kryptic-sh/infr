@@ -996,24 +996,33 @@ fn publish_profile_out(cfg: &Config) {
 /// `prof.ops` → the profiler runtime's exit report, armed here once for every backend, so a run
 /// that times nothing (Metal without `prof.metal_device_time`, a decode that only replays) says so
 /// at exit instead of printing nothing. Pushed for the same reason as [`publish_profile_out`].
-/// Only for a command that runs a model in this process ([`runs_a_model`]): one that does not
-/// would report "nothing timed" about work it never meant to do.
 fn arm_device_report(cfg: &Config, cmd: &Cmd) {
-    if cfg.prof.ops && runs_a_model(cmd) {
+    if wants_device_report(cfg, cmd) {
         infr_prof_rt::arm_device_report();
     }
 }
 
-/// Does `cmd` run model forwards in this process? `compare` does not: its `infr bench` children
-/// each run their own, and report for themselves.
+/// Whether [`arm_device_report`] arms: `prof.ops` is on and `cmd` can run a model in this process
+/// ([`runs_a_model`]). A command that cannot would report "nothing timed" about work it never
+/// meant to do.
+fn wants_device_report(cfg: &Config, cmd: &Cmd) -> bool {
+    cfg.prof.ops && runs_a_model(cmd)
+}
+
+/// Can `cmd` run model forwards in this process? `compare` can: its `infr bench` children report
+/// for themselves, but a diffusion-gemma model is measured in-process (`dg_bench_run`).
 fn runs_a_model(cmd: &Cmd) -> bool {
     match cmd {
-        Cmd::Run { .. } | Cmd::Serve { .. } | Cmd::Multi { .. } | Cmd::Bench { .. } => true,
+        Cmd::Run { .. }
+        | Cmd::Serve { .. }
+        | Cmd::Multi { .. }
+        | Cmd::Bench { .. }
+        | Cmd::Compare { .. } => true,
         Cmd::Tune { action } => match action {
             TuneCmd::Check { .. } => true,
             TuneCmd::Show { .. } | TuneCmd::List { .. } => false,
         },
-        Cmd::Pull { .. } | Cmd::Devices | Cmd::Compare { .. } => false,
+        Cmd::Pull { .. } | Cmd::Devices => false,
     }
 }
 
@@ -5317,13 +5326,17 @@ mod tests {
     use super::*;
     use infr_llama::arch::*;
 
-    /// The exit report is armed for the commands that run a model here, and for no other, so an
-    /// exported `INFR_PROF_OPS=1` does not make `infr pull` report that it timed nothing.
+    /// The exit report is armed with `prof.ops` on, for the commands that can run a model here,
+    /// and for no other, so an exported `INFR_PROF_OPS=1` does not make `infr pull` report that it
+    /// timed nothing.
     #[test]
     fn only_commands_that_run_a_model_arm_the_device_report() {
-        let runs = |argv: &[&str]| {
+        let mut on = Config::default();
+        on.prof.ops = true;
+        let off = Config::default();
+        let arms = |cfg: &Config, argv: &[&str]| {
             let cli = Cli::try_parse_from(["infr"].iter().chain(argv)).expect("parses");
-            runs_a_model(&cli.cmd.expect("a subcommand"))
+            wants_device_report(cfg, &cli.cmd.expect("a subcommand"))
         };
         for argv in [
             &["run", "m.gguf"][..],
@@ -5331,17 +5344,18 @@ mod tests {
             &["multi", "a.gguf", "b.gguf"],
             &["bench", "m.gguf"],
             &["tune", "check", "m.gguf"],
+            &["compare", "m.gguf"],
         ] {
-            assert!(runs(argv), "{argv:?} runs a model");
+            assert!(arms(&on, argv), "{argv:?} runs a model");
+            assert!(!arms(&off, argv), "{argv:?} with prof.ops off");
         }
         for argv in [
             &["pull", "m.gguf"][..],
             &["devices"],
             &["tune", "show"],
             &["tune", "list"],
-            &["compare", "m.gguf"],
         ] {
-            assert!(!runs(argv), "{argv:?} runs no model in this process");
+            assert!(!arms(&on, argv), "{argv:?} runs no model in this process");
         }
     }
 

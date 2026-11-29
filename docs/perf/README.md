@@ -27,6 +27,9 @@ headline.
   GEMV's packed 16-byte header load: what it buys on an AMD integrated GPU,
   where it is on by default, and why decode on a discrete card gains nothing
   from it.
+- **[rdna4-amdwin/](rdna4-amdwin/README.md)** — the RX 9060 XT (RDNA4) and a
+  Raphael iGPU on the AMD proprietary Windows driver: `infr tune show`, the
+  tolerance gate, kernel microbenchmarks and long-context prefill profiles.
 - **[cpu.md](cpu.md)** — the CPU backend's perf notes: the two-regime model
   (decode DRAM-bound, prefill cache-bound) and the native int8-quant landing
   history. Open items are in `backlog.md` § B101.

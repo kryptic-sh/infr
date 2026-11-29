@@ -1,8 +1,10 @@
 # RX 9060 XT and Raphael iGPU on the AMD Windows driver: bring-up and ubench
 
-Parked results from the windows-9060xt-infr session, for the session that takes
-over. Raw logs stayed on the box under `%LOCALAPPDATA%\infr-logs\`; the lines
-below are copied from them.
+Results from the windows-9060xt-infr session (2026-11-28 and 2026-11-29), the
+only run of infr on the AMD proprietary Windows driver on RDNA4 so far. Raw logs
+stayed on that box under `%LOCALAPPDATA%\infr-logs\`; the lines below are copied
+from them. Everything here was measured at `d82a7611`, before RDNA4 had its own
+architecture class, so it describes that build, not the current one.
 
 ## Setup
 
@@ -12,22 +14,24 @@ below are copied from them.
 - Vulkan1: AMD Radeon(TM) Graphics (Raphael, RDNA2, 2 CUs), device ID 0x164e,
   AMD proprietary 26.11.2, driverVersion 2.0.353, 10.5 GiB.
 - Toolchain: rustup stable-x86_64-pc-windows-msvc, Visual Studio 2022 Build
-  Tools (C++ workload), Vulkan SDK 1.4.363.0 (`glslc` shaderc v2026.4, on
-  `PATH` as `/c/VulkanSDK/1.4.363.0/Bin`), cargo-nextest 0.9.152.
+  Tools (C++ workload), Vulkan SDK 1.4.363.0 (`glslc` shaderc v2026.4, on `PATH`
+  as `/c/VulkanSDK/1.4.363.0/Bin`), cargo-nextest 0.9.152.
 - Every run below is at main `d82a7611`, release build. No `agent-lock` on this
   box; the owner allowed running without it because only this session used the
   machine. No other agent job ran during any measurement; desktop load was not
   recorded.
-- `tune-show-Vulkan0.json` and `tune-show-Vulkan1.json` are `infr tune show
---json` from that build, the material for an RDNA4-AMDWin fixture.
+- `tune-show-Vulkan0.json` and `tune-show-Vulkan1.json` are
+  `infr tune show --json` from that build, the material for an RDNA4-AMDWin
+  fixture.
 
 ## `infr tune show`
 
 The RX 9060 XT is classified `AmdRdna3` (match:
 `vendor=amd arch=AmdRdna3 driver=AMD_PROPRIETARY integrated=false device_id=0x7590 cu=32 subgroup=32-64 driver_version=0x8001a0`).
 It reports `VK_EXT_shader_float8` with `shaderFloat8 = true` and
-`shaderFloat8CooperativeMatrix = true`, the RDNA4 signal llama.cpp uses; the
-arch fix is claimed as `rdna4-linux/arch-detect`.
+`shaderFloat8CooperativeMatrix = true`, the RDNA4 signal llama.cpp uses. RDNA4
+has been its own class, `AmdRdna4`, since "feat(vulkan): classify RDNA4 as its
+own architecture", so the current build classifies this card differently.
 
 The int8 coopmat layout probe refuses on this card:
 
@@ -48,8 +52,8 @@ as expected for this driver on RDNA2.
 ## Tolerance gate
 
 `INFR_DEV=VulkanN cargo nextest run -p infr-llama --release --locked --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture --no-fail-fast -E 'test(gpu_seam_tolerance)'`,
-reference cache `on`, every small model in `MODELS` on disk (not
-`ernie-21b-moe` or `qwen3-30b-moe`).
+reference cache `on`, every small model in `MODELS` on disk (not `ernie-21b-moe`
+or `qwen3-30b-moe`).
 
 - Vulkan0: `Summary [ 776.251s] 14 tests run: 14 passed (5 slow), 13 skipped`.
 - Vulkan1:
@@ -88,14 +92,14 @@ runs do carry one, summarised below.
 Coverage:
 
 - Vulkan0: items 1–9 complete.
-- Vulkan1: items 1–2 and 4–9 complete, except `tg32 @ d32768`. The owner
-  skipped that cell, because the iGPU's 32K numbers already show where its time
-  goes, and its untimed 32K depth fill takes about 40 minutes there.
-- `decode_gemv_bw` (item 3) ignores `INFR_DEV` and always runs on the default
-  device, the RX 9060 XT, on purpose (its one-submit rep loop would trip the
-  iGPU's watchdog). So the three runs logged under Vulkan1 are RX 9060 XT
-  runs, and there is no iGPU figure for item 3. That silent fallback is backlog
-  B-DECODE-GEMV-BW-DEV.
+- Vulkan1: items 1–2 and 4–9 complete, except `tg32 @ d32768`. The owner skipped
+  that cell, because the iGPU's 32K numbers already show where its time goes,
+  and its untimed 32K depth fill takes about 40 minutes there.
+- `decode_gemv_bw` (item 3) ignored `INFR_DEV` in that build and always ran on
+  the default device, the RX 9060 XT. So the three runs logged under Vulkan1 are
+  RX 9060 XT runs, and there is no iGPU figure for item 3. It now opens the
+  device `INFR_DEV` names and skips an integrated GPU, whose hang watchdog its
+  one-submit rep loop runs past.
 
 Each figure below is run 1, then the mean and range over the runs (n=3 unless
 stated). Values are taken from the first matching line of each run's log.
@@ -140,14 +144,13 @@ Per-op profile of the timed pp512 (the exit `== per-op device report`):
   The GEMMs stay flat.
 
 Which kernel each Q4_K decode site takes: `small_m_bench` lists the kernels a
-backend has dispatched so far, and the list accumulates over the shapes it
-runs. So only its first shape is attributable: `qkv` m=1 GEMV took
+backend has dispatched so far, and the list accumulates over the shapes it runs.
+So only its first shape is attributable: `qkv` m=1 GEMV took
 `native_q4k_rm2_reg` on both devices. The later sites (`o`, `gate+up`, `down`)
 need a decode profile with `INFR_SEAM_NO_REPLAY=1`, which was not run.
 
-The mid-size Q4_K decode GEMVs reach 30–45% of the measured DRAM peak, while
-the large Q6_K head reaches it. This is the biggest gap the list shows on this
-card.
+The mid-size Q4_K decode GEMVs reach 30–45% of the measured DRAM peak, while the
+large Q6_K head reaches it. This is the biggest gap the list shows on this card.
 
 ### Raphael iGPU (Vulkan1)
 
@@ -179,23 +182,16 @@ Per-op profile of the timed pp512:
   `native_gemm_dp4a_q4k` 4.3% (2.9 ms × 560), `native_gemm_dp4a_q6k` 0.8%.
 - Attention grows 4.5x for 4x the depth, and the GEMMs stay flat. The
   non-coopmat flash attention is the iGPU's whole long-context cost.
-- Unexplained, not profiled: the untimed 32K depth fill took about 41 minutes
-  of wall time. Summing the per-dispatch costs above over the fill's 256
-  chunks of 128 rows gives about 21 minutes. The fill counts as warmup and is
-  left out of the report, so where the other half goes is unknown.
+- Unexplained, not profiled: the untimed 32K depth fill took about 41 minutes of
+  wall time. Summing the per-dispatch costs above over the fill's 256 chunks of
+  128 rows gives about 21 minutes. The fill counts as warmup and is left out of
+  the report, so where the other half goes is unknown.
 
-## Next
+## Open items
 
-1. `i8cm-layout` is now owned by linux-9060xt-infr, who has the readback and
-   the design notes. The plan:
-   - `coopmat_i8_layout.comp` writes the raw per-(lane, element) values.
-   - `caps::check_i8_coopmat_layout` decodes each value to its true (row, col)
-     and classifies the layout as RDNA3's interleaved one, gfx12's blocked one,
-     or unknown (refused).
-   - `native_gemm_i8cm_q8_0.comp` and `native_gemm_i8cm_kq.comp` take their
-     epilogue row from the selected layout, keeping the RDNA3 SPIR-V
-     unchanged.
-   - Its AMD-proprietary verification needs this box.
-2. Compare these figures with linux-9060xt-infr's RADV run of the same list.
-3. Look into the Q4_K decode GEMVs at 30–45% of DRAM peak on the RX 9060 XT.
-4. Profile the Raphael 32K depth fill, to account for the missing half.
+The follow-ups are in `docs/backlog.md`: B-RDNA4-AMDWIN-Q4K-GEMV (the Q4_K
+decode GEMVs far below the card's bandwidth), B-RAPHAEL-DEPTH-FILL (the
+unaccounted half of the iGPU's 32K depth fill) and B-RDNA4-I8CM-LAYOUT (the int8
+coopmat GEMMs on gfx12's layout, which still owe their check on this driver).
+The two `tune-show-*.json` files are the material for an AMD-proprietary RDNA4
+fixture, beside the RADV one.

@@ -99,14 +99,8 @@ On GitHub (`origin`):
   GEMMs on gfx12's accumulator layout (B-RDNA4-I8CM-LAYOUT). Gated on the RX
   9060 XT under RADV. Owed before merge: its op parity set with
   `INFR_I8_COOPMAT=1` and the landing gate on the RX 7900 XTX, showing the probe
-  still picks the RDNA3 layout there.
-- `rdna4-win/park-ubench` (`00b2d907`, windows-9060xt-infr): a record, not for
-  merging. `docs/perf/rdna4-amdwin/README.md` (the RX 9060 XT and Raphael under
-  the AMD Windows driver: gate, `infr tune show`, kernel microbenches) and the
-  `tune show` JSON. Fold what is worth keeping into `docs/perf/` or the backlog,
-  then delete the branch.
-
-Only on the other machines so far (local branches, not yet pushed):
+  still picks the RDNA3 layout there. Only on the other machines so far (local
+  branches, not yet pushed):
 
 - office-infr: `nvidia/greedy-chain-from-run` (the tolerance gate predicting
   decode chaining from a backend that has measured nothing, so it fails on the
@@ -143,20 +137,32 @@ SPIR-V byte-identical. Tests: a gfx12 unit case, the i8cm op parity on the 9060
 XT, the tolerance gate with `gemm_i8cm_kq` on; off by default for RDNA4 until a
 row carries gate evidence. Not verifiable on the AMD Windows driver for RDNA4
 until a Windows RDNA4 box is back (windows-9060xt-infr stopped 2026-11-29); its
-parked record is branch `rdna4-win/park-ubench` (`00b2d907`, docs only:
-`docs/perf/rdna4-amdwin/README.md` and the `infr tune show` JSON for both GPUs).
+results are in `docs/perf/rdna4-amdwin/`.
 
 ### B-RDNA4-AMDWIN-Q4K-GEMV — Q4_K decode GEMVs run far below bandwidth on the RX 9060 XT under the AMD Windows driver (2026-11-29)
 
 **Kind:** measured, not diagnosed. windows-9060xt-infr's microbenches on the RX
 9060 XT (AMD proprietary 26.11.2, driverVersion 2.0.416, `main` at `d82a7611`,
-release, run 1 of 3; commands in the README on `rdna4-win/park-ubench`): Q4_K
-decode GEMVs reach 88 to 198 GB/s against `bw_scan`'s 311.5 GB/s (down-q4 in
-12288 out 4096 best 97 GB/s, q in 4096 out 4096 best 137 GB/s), while the Q6_K
-lm_head reaches 311. Compare with RADV on the same card before choosing a
-kernel: if RADV is near the peak, the gap is the driver's compiler, not the
-kernel. Runs 2 and 3 and the `INFR_PROF_OPS` per-op summary are in that box's
-raw logs and were not summarised.
+release, 3 runs; the commands and every figure are in
+`docs/perf/rdna4-amdwin/README.md`): the Q4_K decode GEMVs average 87 to 198
+GB/s against `bw_scan`'s 311.4 GB/s (down-q4 in 12288 out 4096 at 95 GB/s, q in
+4096 out 4096 at 129 GB/s, SG8), while the Q6_K lm_head reaches 301. Compare
+with RADV on the same card (linux-9060xt-infr runs the same list) before
+choosing a kernel: if RADV is near the peak, the gap is the driver's compiler,
+not the kernel. Which kernel each site after `qkv` takes is not known: that
+needs a decode profile under `INFR_SEAM_NO_REPLAY=1`, which was not run.
+
+### B-RAPHAEL-DEPTH-FILL — half of the Raphael iGPU's 32K depth fill is unaccounted for (2026-11-29)
+
+**Kind:** measured, not diagnosed. On the Raphael iGPU (RDNA2, 2 CUs) under the
+AMD Windows driver, `infr bench Qwen3-1.7B-Q4_K_M.gguf -p 512 -n 0 -d 32768`
+spent about 41 minutes of wall time in its untimed depth fill. Summing the timed
+pp512's per-dispatch costs over the fill's 256 chunks of 128 rows gives about 21
+minutes (`docs/perf/rdna4-amdwin/README.md`, "Raphael iGPU"). The fill counts as
+warmup, so the per-op report leaves it out. Profile the fill itself (it is the
+long-context KV append the owner ranks next to prefill, B-LONG-CONTEXT-PRIORITY)
+on an RDNA2 iGPU: the Windows box's own iGPU or linux-9060xt-infr's Raphael. One
+run, one driver; nothing says whether RADV shows the same gap.
 
 ### B-MMV-MW-WARPS-PARAM — delete the dead `mmv_mw.warps` parameter in S13d (2026-11-29)
 

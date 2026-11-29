@@ -55,6 +55,12 @@ In order:
 3. **Turn-to-turn reuse.** An agent resends the same growing prefix, so KV
    prefix reuse across requests in `infr serve` decides the time to first token:
    check what is reused today, how far it reaches, and what breaks it.
+   **Appending to a long KV cache must be fast** (owner, 2026-11-29): when a
+   context is already long and more input arrives, the cost should be the new
+   tokens' prefill only (their attention over the cached prefix), never a
+   recompute, re-upload, re-quantization or copy of the cached prefix. Measure
+   the append cost against the prefix length (e.g. 1K new tokens on 8K, 32K and
+   longer prefixes) and find any step that scales with the whole cache.
 4. **Memory.** The KV cache at long context (formats, the q8/q4 V variants'
    accuracy rows, plan 15's disk tier, plan 05's streaming) so the longest
    context fits the device.

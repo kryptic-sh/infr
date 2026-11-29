@@ -11225,3 +11225,26 @@ queue against two, tokens per second and the pager's upload time.
   long-lived embedder that recreates backends after a failure would keep the
   leaked one.
 - **Metal's waits were not reviewed** for the same unbounded-wait pattern.
+
+### B-TOL-ROWS-LLAMA-QWEN3-1.7B — two benchmark models have no GPU tolerance row (2026-11-29)
+
+**Kind:** coverage gap, being closed.
+
+`infr tune check` refuses Llama-3.2-1B-Instruct Q4_K_M and Qwen3-1.7B Q4_K_M
+("the GPU tolerance table has no row for … nothing was scored and this is not a
+pass"): the table in `crates/infr-llama/src/tolerance/table.rs` has rows for
+ERNIE-4.5-0.3B (F16, Q4_K_M), gemma-3-1b Q4_K_M, LFM3-1.7B (F16, Q4_K_M),
+Qwen3-0.6B Q4_K_M and Qwen3.5-0.8B Q4_K_M only. So no llama-architecture model
+is held to the gate, although both files are the speed benchmarks of the Intel
+and AMD work. Both are already registered as tolerance cases in
+`crates/infr-llama/tests/support/forced.rs` (`llama32-1b`, `qwen3-1.7b`).
+
+The split agreed between the two sessions (2026-11-29): the Windows session runs
+`measure_gpu_tolerance` (`INFR_TOL_MODELS=llama32-1b,qwen3-1.7b`) on the Ryzen
+iGPU, the RX 7900 XTX at its defaults and the RX 7900 XTX with
+`INFR_NO_COOPMAT=1`, and sends the per-configuration figures; the Intel session
+measures the Raptor Lake-U iGPU, sets the rows from the worst device by the
+doc's rule (docs/gpu-tolerance.md, "The table"), and lands them. Planted bugs:
+Qwen3-1.7B relies on `gpu_planted_qwen3` (Qwen3-0.6B, the same architecture);
+the llama architecture has none, so a `gpu_planted_llama32` is to be added and
+run on every device before its row lands.

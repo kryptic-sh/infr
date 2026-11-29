@@ -721,6 +721,7 @@ fn run() -> anyhow::Result<()> {
     let cfg = Arc::new(Config::load(&overrides)?);
     publish_thread_count(&cfg);
     publish_profile_out(&cfg);
+    arm_device_report(&cfg);
     // WHICH paths a layer actually specified — the one thing a resolved `Config` cannot answer,
     // and the input the model-recommended sampling defaults need (they may only fill a knob nobody
     // named). This used to be answered by re-publishing the values into the environment and
@@ -990,6 +991,15 @@ fn default_thread_count() -> Option<usize> {
 /// stderr only, exactly as an unset `INFR_PROF_OUT` did.
 fn publish_profile_out(cfg: &Config) {
     infr_prof_rt::set_profile_out(cfg.prof.out.as_deref().and_then(|p| p.to_str()));
+}
+
+/// `prof.ops` → the profiler runtime's exit report, armed here once for every backend, so a run
+/// that times nothing (Metal without `prof.metal_device_time`, a decode that only replays) says so
+/// at exit instead of printing nothing. Pushed for the same reason as [`publish_profile_out`].
+fn arm_device_report(cfg: &Config) {
+    if cfg.prof.ops {
+        infr_prof_rt::arm_device_report();
+    }
 }
 
 /// Is `path` a usable LOCAL model: an existing regular FILE whose extension is `.gguf`

@@ -190,13 +190,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **`INFR_PROF_OPS` says when it timed nothing.** Vulkan decode replays a
   recording that carries no timestamps, so a decode run printed no profile and
-  no reason. Now the first replayed decode step under `prof.ops` logs one
-  warning naming `INFR_SEAM_NO_REPLAY=1`, which times decode. The exit report
-  prints `== per-op device report: empty. …` with the reason when it has no
-  rows, and a line under its table counting the replayed decode steps it is
-  missing when it has some. New public functions carry it:
+  no reason. Now the first decode replay under `prof.ops` logs one warning
+  naming `INFR_SEAM_NO_REPLAY=1`, which times decode. With `prof.ops` on, the
+  exit report on every backend prints `== per-op device report: empty. …` with
+  the reason when it has no rows (also on Metal without
+  `prof.metal_device_time`, which used to print nothing), and a line under its
+  table counting the decode replays it is missing when it has some. The
+  `INFR_PROF_OUT` JSON gains an `untimed_replays` count, and is now written for
+  a profiled run that timed nothing. New public functions carry it:
   `infr_core::prof::note_untimed_replay` and, in `infr_prof_rt`,
-  `arm_device_report`, `note_untimed_replay` and `untimed_replays`.
+  `arm_device_report` and `note_untimed_replay`.
 - **`infr_plat::cache`: the host's data caches.** `Caches::detect` reads each
   cache level's size and the logical processors sharing each instance from the
   OS (`GetLogicalProcessorInformationEx` on Windows, `/sys/devices/system/cpu`

@@ -191,7 +191,7 @@ INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1 infr bench "$M" -p 0 -n 64 -r 1
 
 An empty exit report means no dispatch was timed, not that profiling broke. A
 run that replayed decode logs one line saying so when the first replay runs, and
-the exit report says how many decode steps it is missing.
+the exit report says how many decode replays it is missing.
 
 Every `prof.*` knob is settable three ways — `INFR_PROF_*` in the environment,
 `--set prof.<name>=<value>` on any command, or a `[prof]` section in
@@ -270,8 +270,8 @@ accident.
   timestamps (queries are baked at record time), so the replayed decode path
   reports nothing: set `INFR_SEAM_NO_REPLAY=1` to force the re-recorded path
   when profiling decode. A run that replays says so: one log line at the first
-  replay, and a line in the exit report counting the decode steps it is missing
-  (`== per-op device report: empty. …` when nothing else was timed).
+  replay, and a line in the exit report counting the decode replays it is
+  missing (`== per-op device report: empty. …` when nothing else was timed).
 - **Metal** needs a second knob for DEVICE time, because batching means it is
   never free there: `--set prof.metal_device_time=counters` samples
   stage-boundary timestamps — **the only honest per-op device mode** — and
@@ -284,10 +284,10 @@ accident.
   time, so its rows are `Unit::Device` and compare directly against a GPU's.
 
 - `infr bench` excludes its untimed warmup + depth-warm turns from the profile
-  on **every** backend (they run suppressed and the exit aggregate is reset
-  after warmup), so the report covers exactly the timed reps. A profile whose
-  `Linear` rows include an `m=1` or `m=8` shape you did not ask for is warmup
-  leaking in.
+  on **every** backend (they run suppressed; on Vulkan the exit aggregate is
+  also reset after each test's warmup), so the report covers exactly the timed
+  reps. A profile whose `Linear` rows include an `m=1` or `m=8` shape you did
+  not ask for is warmup leaking in.
 - Sum GEMM-ish labels vs elementwise labels vs attention. Then look at **op
   counts**: 50k dispatches per chunk is a finding in itself, regardless of what
   any one op costs.
@@ -380,9 +380,10 @@ above), but stays **runtime**-gated, not build-gated: the instrumentation costs
 nothing when off, and toggling profiling without a rebuild is worth keeping. The
 two compose: run an `INFR_PROFILE=1` build with `INFR_PROF_OPS=1` and the exit
 report prints the host function table AND the per-op device aggregate in one
-output (`INFR_PROF_OUT` JSON carries both as `"sites"` + `"gpu"`) — the host
-section tells you _that_ the GPU path waits in `replay_n`; the device section
-tells you which ops it spent that time on.
+output (`INFR_PROF_OUT` JSON carries both as `"sites"` + `"gpu"`, beside
+`"untimed_replays"`, the decode replays the device section is missing) — the
+host section tells you _that_ the GPU path waits in `replay_n`; the device
+section tells you which ops it spent that time on.
 
 **And do not add another per-op profiler.** A new backend gets the whole thing —
 knob, label grammar, table, exit aggregate, warmup suppression — by calling

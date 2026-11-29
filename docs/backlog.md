@@ -26,6 +26,25 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-DECODE-GEMV-BW-DEV — `decode_gemv_bw` ignores `INFR_DEV` and reports another device's numbers (2026-11-29)
+
+**Kind:** test-harness defect, confirmed by reading; not fixed. Reported by
+windows-9060xt-infr: under `INFR_DEV=Vulkan1` (a Raphael iGPU) the bench
+`crates/infr-vulkan/tests/decode_gemv_bw.rs` printed an lm_head figure of 301
+GB/s where that iGPU's `bw_scan` peak is 43 GB/s, because it measured the
+default device, the RX 9060 XT, and nothing in its output names the device.
+`be_for` builds `Config::default()` and calls `infr_testkit::honour_env`, which
+does not carry `device.dev`; its comment says the default device is deliberate,
+since the one-submit rep loop runs past an integrated GPU's watchdog. Two
+faults: a device request the bench cannot serve arrives as a pass on another
+device's numbers, and on a machine whose only or default GPU is integrated it
+resets that GPU anyway. Fix: honour `INFR_DEV` like the other benches and print
+the device it measured; on an integrated device either print a `skip:` naming
+the watchdog, or split the rep loop across submits so it measures there. Other
+`honour_env` users without a device setting (in `infr-llama`: `cpu_act_quant`,
+`synthetic_float_stream`, `synthetic_gemma4`, `synthetic_lfm3`) were found by
+grep only and not read; check whether they open a GPU.
+
 ### B-BRANCHES-IN-FLIGHT — branches in progress and who owns them (2026-11-29)
 
 **Kind:** a record of work not yet on `main`, kept so none is forgotten. The

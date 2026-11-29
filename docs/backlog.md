@@ -1660,6 +1660,14 @@ keep the speed. What is left:
 
 **Kind:** failing gate test at the shipped defaults, on `main`; not diagnosed.
 
+**Reproduced on a second machine (2026-11-29):** the windows-9060xt-infr box's
+Ryzen 5 7600 iGPU (`0x164e`, AMD proprietary 26.11.2, driverVersion 2.0.353)
+fails it with the same figures, 95 of 126 and an 8.311-nat widest miss
+(`Summary [1439.121s] 14 tests run: 13 passed, 1 failed`, `main` at `d82a7611`),
+and again with `INFR_TOL_REFCACHE=verify`, which flagged no stored reference as
+differing, so a stale cached reference is ruled out. The RX 9060 XT on the same
+machine and driver passes all 14 `gpu_seam_tolerance` tests.
+
 `INFR_DEV=Vulkan1 cargo nextest run --release --run-ignored all --test-threads 1 -E 'test(gpu_seam_tolerance_gemma3)'`
 fails on the Ryzen integrated GPU ("AMD Radeon(TM) Graphics") under the AMD
 Windows driver (AMD proprietary 2.0.353, `driverInfo` "25.10.42 (AMD proprietary

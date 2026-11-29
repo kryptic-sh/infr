@@ -42,31 +42,34 @@ the wrong count.
 
 **Kind:** gap, measured, not attributed. Ranked above most small-card work, for
 the standing goal of running any model on any hardware. On the NVIDIA MX550
-(TU117, 2 GiB, driver 620.73.04, `INFR_DEV=Vulkan1`) opening one `VulkanBackend`
-raises the driver's in-use figure from 352 MiB at idle (which matches
-`nvidia-smi`) to 557 MiB before anything loads: about 205 MiB (the owner's
-scratch probe on 2026-11-30). The GPU tests' settled readings with one reader
-backend open read 584712192 bytes (557.6 MiB) in every run of this slice. What
-the 205 MiB is has not been looked at: the staging ring, scratch buffers, query
-pools and the pipeline cache are the candidates. It matters twice on a small
-card: it comes out of every run's room, and any test or tool that holds a second
-backend (a reader, a probe) pays it again. The GPU tests now read a run's room
-on a backend opened for the reading (`hostroom::opened_room`), so the cost is
-priced, not removed. What would settle it: `vram()` before and after each
-allocation `VulkanBackend::new_with` makes, on the MX550 and on a large card.
+(TU117, a 2 GiB card whose driver reports a 2.24 GiB device-local heap, driver
+620.73.04, `INFR_DEV=Vulkan1`) opening one `VulkanBackend` raises the driver's
+in-use figure from 352 MiB at idle (which matches `nvidia-smi`) to 557 MiB
+before anything loads: about 205 MiB (the owner's scratch probe on 2026-11-30).
+The GPU tests' settled readings with one reader backend open read 584712192
+bytes (557.6 MiB) in every run of this slice. What the 205 MiB is has not been
+looked at: the staging ring, scratch buffers, query pools and the pipeline cache
+are the candidates. It matters twice on a small card: it comes out of every
+run's room, and any test or tool that holds a second backend (a reader, a probe)
+pays it again. The GPU tests now read a run's room on a backend opened for the
+reading (`hostroom::opened_room`), so the cost is priced, not removed. What
+would settle it: `vram()` before and after each allocation
+`VulkanBackend::new_with` makes, on the MX550 and on a large card.
 
 ### B-FIRST-BLOCK-COST — the first activation and the first weight open whole blocks (2026-11-30)
 
 **Kind:** gap, measured, not fixed; same ranking as B-NV-BACKEND-OPEN-COST. The
 first 16 KiB activation opens a whole 256 MiB shared block (`pool::DEVICE_BLOCK`
 in `infr-vulkan`'s `pool.rs`), and the first weight a 64 MiB BDA block
-(`BDA_BLOCK_MIN`). On a 2 GB card that is about a quarter of its memory taken
-before a small model needs it. Measured on 2026-11-30 on the MX550 with a
-scratch probe (`vram()` before and after each allocation): 557 MiB in use after
-the backend opened, 621 MiB after 8 MiB of weights, 877 MiB after a 16 KiB
-activation. B-GUARD-POOLED declined pricing the activation reserve in whole
-blocks on a 24 GB card; on a small card the question is the block size itself,
-for example sizing the first block to what the session's reserve asks for.
+(`BDA_BLOCK_MIN`). Together that is 320 MiB, about a seventh of the MX550's 2.24
+GiB heap, taken before a small model needs it; with the backend's own open cost
+(B-NV-BACKEND-OPEN-COST) it is about a quarter. Measured on 2026-11-30 on the
+MX550 with a scratch probe (`vram()` before and after each allocation): 557 MiB
+in use after the backend opened, 621 MiB after 8 MiB of weights, 877 MiB after a
+16 KiB activation. B-GUARD-POOLED declined pricing the activation reserve in
+whole blocks on a 24 GB card; on a small card the question is the block size
+itself, for example sizing the first block to what the session's reserve asks
+for.
 
 ### B-MX550-FIT-SLACK — the pre-load fit leaves 34 MiB of a small card's room unused (2026-11-30)
 

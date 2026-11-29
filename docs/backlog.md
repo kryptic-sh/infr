@@ -11401,6 +11401,11 @@ The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
   activations spill to DRAM, may gain from them; not measured. Making it pay
   everywhere needs a per-row kernel that decodes its row once per task and keeps
   it while token blocks pass (the packed GEMM's shape).
+- **The span level's gain is not measured.** On the 9950X3D the automatic span
+  is 5888 tokens, so pp512 and pp2048 never split; forced spans of 512 and 1024
+  at pp2048 on Qwen3-1.7B cost nothing measurable against no split
+  (`perf/cpu.md`), but each span repacks every group, and no case where the
+  activations outgrow the last-level cache has been measured.
 - **The innermost level is not sized to L1.** A packed 8-row group is about 11
   bytes per input element, so past roughly 4K inputs (`ffn_down`) it no longer
   fits a 48 KiB L1d and the GEMM tile reads it from L2. Fitting it means

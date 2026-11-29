@@ -107,14 +107,14 @@ does **not** rescue decode (weights still ≫ 128 MB).
   (`crates/infr-cpu/src/prefill.rs`). On the packed VNNI GEMM a task holds
   several 8-row groups and runs them over the tokens a block at a time, so a
   block's activations are read from L2 once per group instead of streaming from
-  L3 or DRAM once per group; on every route tokens go through the whole weight a
-  span at a time sized to the smallest last-level instance. The per-row batch
-  kernels decode their row on every call and keep the fixed schedule (eight rows
-  a task, every token in one call) unless a size is forced: token blocks or
-  spans there repeat the decode, and both measured slower (below). The sizes
-  come from `infr_plat::cache` (the OS's cache report, each instance divided
-  among the workers on it), with the formula and its constants in the module
-  doc; `kernels.cpu.prefill_*` force them. Bit-identical under any blocking
+  L3 or DRAM once per group, and the tokens go through the whole weight a span
+  at a time sized to the smallest last-level instance. The per-row batch kernels
+  decode their row on every call and keep the fixed schedule (eight rows a task,
+  every token in one call) unless a size is forced: token blocks or spans there
+  repeat the decode, and both measured slower (below). The sizes come from
+  `infr_plat::cache` (the OS's cache report, each instance divided among the
+  workers on it), with the formula and its constants in the module doc;
+  `kernels.cpu.prefill_*` force them. Bit-identical under any blocking
   (`linear_prefill_is_bit_identical_under_every_blocking`). Measured below.
 - **Prefill conv1d parallelized** over the virtual `[state‖x]` sequence
   (`ac9c228`). Bit-identical; isolated kernel ~7.3× but end-to-end flat (conv1d
@@ -153,6 +153,16 @@ matched A (pp2048 643.1 and 644.4); 16 rows and 32 tokens gave 657.6 and 647.8;
 2048-input, 12288-row gate/up projection) land with the best of them. The X3D
 part's large L3 already serves the activations quickly, so a part with a smaller
 L3 may gain more; that is not measured (`backlog.md` § B235).
+
+**The span level.** Here the automatic span is 5888 tokens (half the smaller
+CCD's 32 MiB L3 over 2848 bytes a token), so neither pp512 nor pp2048 ever
+splits, and the rows above do not measure it. Forced spans that do split, each
+span repacking every group, measured against no split on Qwen3-1.7B Q4_K_M
+pp2048 (six rounds, order rotated, under `agent-lock perf`): no split 661.2 t/s
+(657.9–666.1), span 1024 (two spans) 661.0 (651.8–667.6), span 512 (four spans)
+659.1 (651.0–669.0). The split costs nothing measurable, so the span stays on;
+what it gains where the activations outgrow the last-level cache is not
+measured.
 
 ## The bottleneck ranking (why the list is ordered as it is)
 

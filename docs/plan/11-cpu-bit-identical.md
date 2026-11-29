@@ -135,7 +135,13 @@ softmax before and after on both systems.
   every tier the host supports and at several thread counts, a
   tier-against-scalar kernel test for every family, and row-count identity for
   the MoE layer and attention. Cheap unless a family fails, in which case its
-  kernel is made to match the scalar expression.
+  kernel is made to match the scalar expression. The prefill `Op::Linear`'s
+  cache blocking is sized from each machine's caches and thread count
+  (`kernels.cpu.prefill_*`, `crates/infr-cpu/src/prefill.rs`), so two machines
+  run different schedules; their goldens agree only because every blocking gives
+  the same bits, which `infr-cpu`'s
+  `linear_prefill_is_bit_identical_under_every_blocking` holds on every route,
+  and the CPU goldens pass under forced blockings (`INFR_CPU_PREFILL_*`).
 - **L3 — identical across architectures.** aarch64 runs the scalar kernels and
   `mul_add` is exact on both, so this should follow from L1 **[I]**; it needs
   the same hashes asserted on macOS arm64, an audit of `f32::max` at ±0, and a

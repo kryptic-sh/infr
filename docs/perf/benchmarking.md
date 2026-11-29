@@ -15,6 +15,20 @@ infr bench "$M" -p 0 -n 64 -r 3         # decode 64 tokens
 infr bench "$M" -p 0 -n 64 -d 2048      # decode at context depth 2048 (-d warms, untimed)
 ```
 
+**Short runs can measure clock ramping, not kernels.** On the RX 9060 XT under
+Mesa RADV 25.3.5 (Qwen3-1.7B Q4_K_M, sclk read from `pp_dpm_sclk` after each
+run), a roughly one-second `-p 512 -n 0 -r 3` run never reached full clocks:
+eight such runs at a 1-min load of 0.86–0.94 read 1302–1519 MHz, the reps of one
+run spread 7–17%, and the four runs of one build ranged from 6536.5 to 7553.7
+t/s. Eight `-p 2048 -n 0 -r 10` runs of the same build read 2569–2642 MHz.
+Twelve runs at depth on another build (`14549709`; `-p 512 -d 8192` and
+`-d 32768`, `-r 2`, `INFR_PROF_OPS=1`, half of them with
+`attn_flash.force_bm32=true`), run back to back with no cooldown, read 2954–3278
+MHz. The reps of a pp2048 `-r 10` run still spread 22–26%, but the four runs of
+one build agreed within 0.2%. So on that card and driver, compare kernels with
+pp2048 and more reps, or at a depth, and read sclk after each run; this was
+measured on no other card.
+
 **Profile** per-op GPU time (timestamp queries) with `INFR_PROF_OPS=1`. Every
 dispatch is timestamped and labeled **automatically with its kernel name** (plus
 a few role overrides like `expert_gateup`/`expert_down`); no manual stamping. It

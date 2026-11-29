@@ -706,7 +706,7 @@ fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
 /// word-parallel wdec plus a 5th-bit `qh` plane. AMD MEASUREMENTS (Qwen3-14B-Q5_K_M, r=5/r=3, this
 /// box, post-unification): decode `-p0 -n64` **66.8 int8 vs 67.8 f32 — a small LOSS, -1.4%**
 /// (reproducible across 3 alternating runs); prefill `pp4@d4096` **188 int8 vs 130 f32 — +45%**.
-/// That is the same loses-at-decode, wins-big-at-prefill split Q6_K and IQ4_XS already show
+/// That is the same loses-at-decode, wins-big-at-prefill split IQ4_XS already shows
 /// (per-dispatch activation-quantize overhead is dead weight at m=1, amortized hard at m>=3). So
 /// Q5_K is **NOT** in either vendor's DECODE default set (no decode win to justify it) — but its
 /// ordinary-prefill win IS banked, unconditionally, via [`mrow_int8_prefill_dtypes`]: the
@@ -805,10 +805,11 @@ fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
 ///   independent of the decode policy.
 ///
 /// This closes a real bug: Q6_K and IQ4_XS used to take this kernel UNCONDITIONALLY at m>=3
-/// (predating this split), while their m=1 decode is f32-exact and neither is ever on the decode
-/// set (IQ4_XS has no int8 decode arm at all; Q6_K's decode is off on AMD by default) — so an MTP
-/// verify batch on either dtype could flip a greedy token vs plain decode. After this split, their
-/// MTP verify lands on the f32-exact path (matching decode) while ordinary prefill keeps the win.
+/// (predating this split), while their m=1 decode was then f32-exact (neither was on the decode
+/// set) — so an MTP verify batch on either dtype could flip a greedy token vs plain decode. After
+/// this split, verify follows the decode set: IQ4_XS, still off it, verifies on the f32-exact path
+/// (matching decode); Q6_K, on the default set since the `wdec` rewrite, verifies on int8 as its
+/// decode does. Ordinary prefill keeps the int8 win for both.
 fn mrow_int8_dtype_ok(
     caps: &infr_core::backend::Capabilities,
     vk: &infr_core::config::VulkanCfg,

@@ -573,15 +573,16 @@ ceiling vs llama's ~45-50 on wide shapes (class-6, dense pp tails); and Metal
 parity for everything above (most fast paths are Vulkan-only; Metal states its
 own capabilities, so it degrades gracefully but slowly).
 
-## Coopmat operand tiers (fp8 / int8 / bf16) — a measured dead end vs f16
+## Coopmat operand tiers (fp8 / int8 / bf16) — measured, none clearly beats the default
 
 The Vulkan backend enumerates which cooperative-matrix component types the
 device accepts and reports them in the startup banner
 (`f16cm / bf16cm / f8cm / i8cm`). On RDNA4 (RX 9060 XT / Navi 44, Mesa 26.1.4)
 all four are present; on RDNA3 (7900 XTX) only f16 + int8. It's tempting to
 route quantized-weight GEMMs through the "faster" 8-bit units. **We built and
-measured all of them on real hardware — none beat the f16 coopmat GEMM. Do not
-re-open without a native-low-bit model.**
+measured all of them on real hardware — none clearly beat the default path. Do
+not re-open without a native-low-bit model.** The closest is the int8 tier on
+RDNA4, whose +0.65% (below) is within a clock difference.
 
 - **fp8 (E4M3) coopmat GEMM** — full path built + validated on RDNA4 (per-row
   activation range-scaling into E4M3's ±448, warp-tiled to match
@@ -603,8 +604,11 @@ re-open without a native-low-bit model.**
   scale-after for free), which is what infr's Q4_K mmq + llama.cpp both use. The
   kernels since read their accumulator elements in-fragment, through the layout
   the init-time probe finds (`caps::I8cmLayout`): RDNA4 lays the fragment out
-  differently from RDNA3 and runs the `_gfx12` builds, which nobody has timed
-  yet.
+  differently from RDNA3 and runs the `_gfx12` builds. Timed on the RX 9060 XT
+  under Mesa RADV 25.3.5 (Qwen3-1.7B Q4_K_M, pp2048 `-r 10`, A B B A A B B A),
+  the tier forced on read +0.65% over the default, which is within the 2–3%
+  higher sclk its runs ended at, so it stays off (B-RDNA4-I8CM-LAYOUT in
+  `docs/backlog.md`).
 - **coopmat2 (`VK_NV_cooperative_matrix2`) per-element — tested, doesn't rescue
   int8.** Coopmat2's `coopMatPerElementNV` gives (row,col)-indexed in-fragment
   element access → apply the per-block rank-1 descale with NO store-to-shared

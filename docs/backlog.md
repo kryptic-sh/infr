@@ -347,30 +347,57 @@ Left open:
   builds; no Windows RDNA4 box is running (windows-9060xt-infr stopped
   2026-11-29). The row `amd-proprietary-rdna4-i8cm-kq-off` keeps the K-quant
   tier off there until it has.
-- **Whether to turn it on for RDNA4 at all.** It is off by default on RDNA4 (the
-  Q8_0 tier behind `INFR_I8_COOPMAT=1`, `gemm_i8cm_kq.enabled` off under RADV).
-  One unalternated run on the 9060 XT under load put pp512 slower with it on;
-  linux-9060xt-infr is repeating that alternated, with clocks and temperature
-  logged. A row turning it on needs that measurement and the tolerance gate as
-  its evidence.
+
+**Decided 2026-11-30: it stays off under RADV.** It is off by default on RDNA4
+(the Q8_0 tier behind `INFR_I8_COOPMAT=1`, `gemm_i8cm_kq.enabled` off under
+RADV), and the measurement gives no reason for a row turning it on. RX 9060 XT
+(Vulkan0), Mesa RADV 25.3.5, `main` at `5ac0d13f`, Qwen3-1.7B Q4_K_M,
+`INFR_DEV=Vulkan0 infr bench <model> -p 2048 -n 0 -r 10`; A the default, B
+`INFR_I8_COOPMAT=1 INFR_TUNE=gemm_i8cm_kq.enabled=true` (B's log reads "int8
+coopmat: accumulator fragment layout verified on this driver as gfx12 blocked");
+order A B B A A B B A, each run started once the junction was below 50 °C (46–49
+°C at each start), 1-min load 0.09–0.62, no other job (linux-9060xt-infr,
+`~/infr-logs/i8cm-abba2`):
+
+| Variant     | pp2048 t/s, the four runs      | Mean   |
+| ----------- | ------------------------------ | ------ |
+| A, i8cm off | 7896.1, 7885.1, 7880.3, 7881.4 | 7885.7 |
+| B, i8cm on  | 7942.2, 7936.7, 7932.8, 7936.5 | 7937.1 |
+
+B is +0.65% and higher in every pair. The junction read 64–68 °C after each run,
+and sclk 2569–2583 MHz after the A runs against 2637–2642 MHz after the B runs,
+about 2–3% higher. So the +0.65% cannot be told apart from a clock difference
+between the arms, and at most about +0.7% does not earn a default-on row; it
+stays off. The tolerance gate is not what holds it back: B-RDNA4-UNMEASURED's
+`gpu_seam_tolerance` run with the tier forced on ("The int8 coopmat GEMMs' gfx12
+builds") passed 13 of 14, the one failure a VRAM-budget refusal unrelated to the
+tier. What would decide it: an A/B at pinned clocks, or many more pairs.
+
+The earlier pp512 `-r 3` ABBA on the same build (`~/infr-logs/i8cm-abba`) is
+superseded. It read sclk at only 1302–1519 MHz after each run, at a 1-min load
+of 0.86–0.94, so it cannot separate clock ramping from the tier (see
+`docs/perf/benchmarking.md`); in it B was slower in all four pairs, by about 7%
+on average (A 6878.8, B 6380.2 t/s).
 
 ### B-AMDWIN-Q4K-GEMV — the float Q4_K decode GEMV runs far below bandwidth under the AMD Windows driver, on RDNA3 and RDNA4 alike (2026-11-29)
 
 **Kind:** measured for one kernel; whether model decode pays it is not known,
 and the fix is open.
 
-**What the figures measure (read 2026-11-30):** `decode_gemv_bw`'s Q4_K columns
-all dispatch one kernel, `native_q4k_rm2_reg`, whatever their labels say.
-`mode_tune` never sets `gemv.variant` (default `reg`), and
-`Recorder::linear_native_routed_at` tries SG, then `gemv.variant`, then RM,
-while `native_sg_streamed_build_spv` builds SG for Q6_K only. So the Q4_K
-"tree", RM and SG columns are the same kernel (their spread is run-to-run
-noise), and the Q6_K columns are what they say. A model's Q4_K decode on a
-device with an int8 dot may not run this kernel at all: `mmv_int8_decode_dtypes`
+**What the first table below measured (read 2026-11-30):** before `f895c2ed`,
+`decode_gemv_bw`'s Q4_K columns all dispatched one kernel, `native_q4k_rm2_reg`,
+whatever their labels said. `mode_tune` never set `gemv.variant` (default
+`reg`), and `Recorder::linear_native_routed_at` tries SG, then `gemv.variant`,
+then RM, while `native_sg_streamed_build_spv` builds SG for Q6_K only. So that
+table's Q4_K "tree", RM and SG figures are one kernel (their spread run-to-run
+noise), and its Q6_K figures are what they say. A model's Q4_K decode on a
+device with an int8 dot may not run that kernel at all: `mmv_int8_decode_dtypes`
 and `mmv_mw_choice` (`adapter.rs`) send large Q4_K layers to the int8
-`linear_mmv_mrow` path, which the bench does not measure (`kq_fma_gemv` in
+`linear_mmv_mrow` path, which the bench did not measure then (`kq_fma_gemv` in
 `docs/perf/rdna4-amdwin/README.md` put it at 270 GB/s on the 9060 XT under that
-driver, over a rotation small enough to be partly cached).
+driver, over a rotation small enough to be partly cached). Since `f895c2ed`
+every column pins its route and asserts the kernel it built, and the int8 path
+is its own column (item 1 below).
 
 For that kernel: The same `decode_gemv_bw` kernels reach a far smaller share of
 each card's measured bandwidth (`bw_scan`, 2048 MiB) under the AMD Windows
@@ -387,15 +414,19 @@ column, run 1), each as a share of that card's own `bw_scan` figure:
 
 Sources: the 9060 XT AMD Windows column is `docs/perf/rdna4-amdwin/README.md`
 (`main` at `d82a7611`); the RADV column is linux-9060xt-infr's run at `07f85355`
-(run 1; runs 2 and 3 within 1 GB/s); the XTX column was measured on the Windows
-box on 2026-11-30 at `172803d2` under `agent-lock perf`, release, `bw_scan` and
-`decode_gemv_bw` alternated three times (desktop apps open, no other agent job).
-So the XTX under the AMD Windows driver lands where the 9060 XT does on that
-driver, not where RADV takes the 9060 XT: the gap is the Windows driver's
-handling of these kernels on both architectures, not RDNA4-specific and not the
-kernels' arithmetic. No RADV figure from the same benchmark exists for the XTX
-(its RADV record, `docs/perf/results.md`, is a different measurement), so the
-RDNA3 RADV column is missing.
+(run 1; runs 2 and 3 within 1 GB/s), whose Q4_K rows are the `reg` kernel that
+the honest RADV run in item 1 puts at 249, 271 and 300 GB/s. Its "about 304
+GB/s" peak was recorded with that run; the `bw_scan` of 2026-11-29 on the same
+card and driver (item 1) read 304.4–313.3 GB/s, 308.6 on average, against which
+its four rows are 81%, 88%, 98% and 92%. The XTX column was measured on the
+Windows box on 2026-11-30 at `172803d2` under `agent-lock perf`, release,
+`bw_scan` and `decode_gemv_bw` alternated three times (desktop apps open, no
+other agent job). So the XTX under the AMD Windows driver lands where the 9060
+XT does on that driver, not where RADV takes the 9060 XT: the gap is the Windows
+driver's handling of these kernels on both architectures, not RDNA4-specific and
+not the kernels' arithmetic. No RADV figure from the same benchmark exists for
+the XTX (its RADV record, `docs/perf/results.md`, is a different measurement),
+so the RDNA3 RADV column is missing.
 
 llama.cpp (checkout `5676dfbe0`, its Vulkan backend and issues, read 2026-11-30)
 has no mat-vec choice specific to this driver: its Windows-driver checks are
@@ -438,7 +469,85 @@ To do, in order:
    decode has no int8 path, which includes plan 20's reference tier
    (`device.i8_dot` off). Choosing the float default per device is plan 20 S2/S8
    work (rank by accuracy first, then speed), and needs the same columns under
-   RADV on both AMD cards.
+   RADV on both AMD cards: the RX 9060 XT's are below; the RX 7900 XTX's are
+   still owed.
+
+   **The same columns under RADV, RX 9060 XT.**
+   `INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --locked --test decode_gemv_bw -- --ignored --nocapture --test-threads=1`
+   at `main` `5ac0d13f` (the honest bench is `f895c2ed`), device "AMD Radeon RX
+   9060 XT (RADV GFX1200)", Mesa 25.3.5, 3 runs back to back with no other job,
+   1-min load 0.72–0.89 and junction 48–59 °C at the runs' starts
+   (linux-9060xt-infr, `~/infr-logs/gemv-honest`). Means of 3 in GB/s, with the
+   range where the runs spread by more than 3 GB/s; `-` is a column with no
+   build for that dtype. `bw_scan` (2048 MiB, the same card and driver, 3 runs
+   on 2026-11-29 at a 1-min load of 4.68, `~/infr-logs/ubench/Vulkan0`) peaked
+   at 308.2, 313.3 and 304.4 GB/s, 308.6 on average.
+
+   | Shape   | tree          | RM2 | RM4 | SG2           | SG4 | SG8 | `reg` | `sg` | `dbuf`        | `wg128` | int8          |
+   | ------- | ------------- | --- | --- | ------------- | --- | --- | ----- | ---- | ------------- | ------- | ------------- |
+   | q       | 252           | 259 | 224 | -             | -   | -   | 249   | 250  | 233 (229–236) | 254     | 232           |
+   | k/v     | 180           | 189 | 163 | -             | -   | -   | 188   | 189  | 170 (168–173) | 169     | 141 (138–147) |
+   | qkv-fus | 268           | 271 | 254 | -             | -   | -   | 266   | 266  | 254           | 269     | 249 (246–253) |
+   | o       | 253           | 259 | 223 | -             | -   | -   | 249   | 250  | 232 (229–236) | 255     | 233           |
+   | gate+up | 300           | 302 | 295 | -             | -   | -   | 300   | 300  | 294           | 300     | 297           |
+   | down-q4 | 251           | 281 | 250 | -             | -   | -   | 271   | 271  | 266           | 279     | 279           |
+   | down-q6 | 189           | 186 | 181 | 177           | 169 | 157 | -     | 186  | -             | -       | 285           |
+   | v-q6    | 154           | 151 | 139 | 141           | 124 | 98  | -     | 155  | -             | -       | 168 (163–170) |
+   | v2k-q6  | 146           | 133 | 132 | 140 (138–143) | 133 | 117 | -     | 134  | -             | -       | 171 (168–173) |
+   | o2k-q6  | 173           | 161 | 160 | 159           | 149 | 131 | -     | 162  | -             | -       | 195           |
+   | o-q6    | 182           | 177 | 173 | 171           | 165 | 152 | -     | 177  | -             | -       | 245 (242–250) |
+   | lm_head | 278           | 284 | 294 | 279           | 294 | 286 | -     | 283  | -             | -       | 303           |
+   | q-iq4   | 205           | -   | -   | -             | -   | -   | -     | -    | -             | -       | -             |
+   | k/v-iq4 | 163           | -   | -   | -             | -   | -   | -     | -    | -             | -       | -             |
+   | qkv-iq4 | 213 (198–220) | -   | -   | -             | -   | -   | -     | -    | -             | -       | -             |
+   | o-iq4   | 174 (144–192) | -   | -   | -             | -   | -   | -     | -    | -             | -       | -             |
+   | g+u-iq4 | 147 (141–153) | -   | -   | -             | -   | -   | -     | -    | -             | -       | -             |
+   | dn-iq4  | 137           | -   | -   | -             | -   | -   | -     | -    | -             | -       | -             |
+
+   Q4_K under RADV is near bandwidth, and its ranking is the reverse of the AMD
+   Windows driver's:
+
+   - The best float column is at 84–98% of the 308.6 GB/s peak on every Q4_K
+     shape but k/v (2 MiB, 61%). RM2 (bit identical to tree) is the fastest
+     float column on every Q4_K shape but k/v, where it ties `sg` (189.3 each):
+     1–5% over tree, +12% on down-q4 (281 against 251), and 0.5–4% over the
+     `reg` default.
+   - The int8 column is slower than RM2 on every Q4_K shape, by 1% on down-q4 to
+     25% on k/v (141 against 189); against tree it is slower on all but down-q4,
+     by 22% on k/v. RM4 is the slowest float column on q, k/v, o and down-q4; on
+     qkv-fus and gate+up `dbuf` is lower, by 0.3 and 1.7 GB/s. On the RX 7900
+     XTX under the AMD Windows driver above, int8 was the fastest column on
+     every shape and RM4 beat `reg` two-fold on down-q4 (601 against 292).
+   - So the best decode kernel is per driver: plan 20 S2/S8's per-device
+     ranking, not one default.
+
+   A decode profile on the same card and build
+   (`INFR_DEV=Vulkan0 INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1 infr bench Qwen3-1.7B-Q4_K_M -p 0 -n 64 -r 1`,
+   one profiled run, tg64 123.8 t/s with `INFR_PROF_OPS=1` on, load and
+   temperature not recorded) runs every Q4_K and Q6_K decode GEMV on the int8
+   mrow kernels. Its per-op report (400.3 ms device total) has
+   `native_mmv_mrow_q4k_m4` at 32.80%, `native_mmv_mrow_q4k_m4_res` at 11.97%,
+   `native_mmv_mrow_q6k_m4` at 14.47% and `native_mmv_mrow_q6k_m4_res` at 9.31%,
+   and `quant_q8` at 6.48%. So on this card Q4_K decode takes the int8 path,
+   which the bench puts below float RM2. The bench's int8 column accepts any
+   `native_mmv_mrow_q4k*` build (the `mmv_*` knobs choose the suffix), so
+   whether it ran the `_m4` build the model runs is not in its log.
+
+   Open candidate: a device row choosing the float Q4_K decode path (RM2) for
+   RDNA4 under RADV. It is not bit identical to the int8 path, so it needs the
+   tolerance gate, and an end-to-end decode A/B, alternated, at a length that
+   does not leave the clocks ramping (`docs/perf/benchmarking.md`; tg64 at 124
+   t/s is about half a second).
+
+   Q6_K under RADV: already the default. The int8 column wins every Q6_K shape,
+   +9% (v-q6, lm_head) to +51% (down-q6) over tree, and Q6_K decode already
+   takes `native_mmv_mrow_q6k_m4`. The subgroup builds (the SG2, SG4 and SG8
+   columns) lose to tree on every Q6_K shape but lm_head, by up to 36% (SG8 on
+   v-q6, 98 against 154); on lm_head all three beat tree (SG2 279, SG4 294, SG8
+   286, against 278) but not int8 (303). The `sg` column is a different kernel,
+   a `gemv.variant` build, and beats tree on v-q6 (155 against 154) and lm_head
+   (283 against 278). That matters only where Q6_K decode takes the float path,
+   as in plan 20's reference tier. IQ4_XS is B-IQ4XS-DECODE-GEMV.
 
 2. **Pin the GEMV's subgroup width** (full wave64) on `AMD_PROPRIETARY`, as
    llama.cpp does everywhere; a width knob in `decode_gemv_bw` settles it.
@@ -451,6 +560,38 @@ To do, in order:
    summation order stays.
 5. **llama.cpp's lane mapping** (16 lanes a superblock, subgroup reduce):
    changes the summation order, so it goes through the tolerance harness.
+6. **Tighten the bench's int8 assertion.** `decode_gemv_bw`'s int8 column
+   accepts any `native_mmv_mrow_q4k*` build (`Col::runs` matches the stem), so
+   it does not assert that it ran the `_m4` build model decode uses. Make it
+   name the build the model's `mmv_*` choice would take.
+
+### B-IQ4XS-DECODE-GEMV — IQ4_XS decode has one GEMV build, well below Q4_K's under RADV (2026-11-30)
+
+**Kind:** measured, not investigated; the fix is open. In the RADV
+`decode_gemv_bw` run in B-AMDWIN-Q4K-GEMV (RX 9060 XT, Mesa 25.3.5, `main` at
+`5ac0d13f`, 3 runs), IQ4_XS has only its tree build (`native_iq4xs`): no RM, SG,
+`gemv.variant` or int8 column. IQ4_XS is not on the int8 decode set
+(`adapter::mmv_int8_decode_dtypes`, not even under `INFR_MMV_MW=1`), so a
+model's IQ4_XS decode runs a float kernel. Its tree means against Q4_K's tree on
+the same shapes, GB/s of weight bytes:
+
+| Shape   | IQ4_XS tree   | Q4_K tree | IQ4_XS against Q4_K |
+| ------- | ------------- | --------- | ------------------- |
+| q       | 205           | 252       | −19%                |
+| k/v     | 163           | 180       | −9%                 |
+| qkv-fus | 213 (198–220) | 268       | −21%                |
+| o       | 174 (144–192) | 253       | −31%                |
+| gate+up | 147 (141–153) | 300       | −51%                |
+| down    | 137           | 251       | −45%                |
+
+The gap is largest on the large shapes: on gate+up and down Q4_K's tree is at
+81–97% of the 308.6 GB/s `bw_scan` peak and IQ4_XS's under half of it. Not
+measured: which kernel a model's IQ4_XS decode takes in a profile, and the same
+rows under the AMD Windows driver. Candidates, each measured with the bench: an
+RM2 build for IQ4_XS (bit identical to tree, as RM is for Q4_K and Q6_K); IQ4_XS
+on the int8 decode set, whose `native_mmv_mrow_iq4xs*` builds exist for ordinary
+prefill but have no `_res` build, and which changes the result and so needs the
+tolerance gate.
 
 ### B-BENCH-DEPTH-REFILL — `infr bench -d` refills the depth on every rep, the warm rep too (2026-11-30)
 
@@ -735,10 +876,11 @@ where RDNA3 holds row `2*i + (l>>4)`. The AMD Windows driver 2.0.416 refused the
 old probe, which assumed RDNA3's layout, at the same element ((1,0) read back as
 129, expected 17). The int8 coopmat GEMMs now have a `_gfx12` build per kernel
 that the probe's result selects (`caps::I8cmLayout`), so the probe arms the tier
-on RDNA4; it stays off by default there until it is measured. An RDNA4 card
-whose driver predates `VK_EXT_shader_float8` classifies as `AmdRdna3`, so under
-the AMD proprietary driver `amd-proprietary-i8cm-kq` would turn the K-quant GEMM
-on for it, in the gfx12 build.
+on RDNA4; it stays off by default there, under RADV because a measurement put it
+at +0.65% (B-RDNA4-I8CM-LAYOUT), under the AMD Windows driver because it has not
+run there. An RDNA4 card whose driver predates `VK_EXT_shader_float8` classifies
+as `AmdRdna3`, so under the AMD proprietary driver `amd-proprietary-i8cm-kq`
+would turn the K-quant GEMM on for it, in the gfx12 build.
 
 What is confirmed: the RX 9060 XT advertises `VK_EXT_shader_float8` with
 `shaderFloat8` true under Mesa RADV 25.3.5 and under the AMD Windows driver
@@ -776,11 +918,10 @@ run:
     freed memory is still counted. It also fails intermittently on main without
     i8cm: on main f8ab22a0 the same test failed 2 of 3 back-to-back runs on this
     card.
-  - Timing, indicative only: one unalternated run while other builds loaded the
-    CPU, so not a measurement. Qwen3-1.7B Q4_K_M pp512, 3 reps, read 5849.7 t/s
-    with i8cm on and 6317.6 t/s with the default (i8cm off): the tier is slower
-    here, consistent with keeping it off by default on RDNA4. A proper
-    alternated measurement is owed.
+  - Timing: the alternated pp2048 measurement in B-RDNA4-I8CM-LAYOUT put the
+    tier at +0.65% under RADV, too little for a default-on row, so it stays off
+    there. It replaces one unalternated pp512 run under CPU load (5849.7 t/s on,
+    6317.6 off), which was not a measurement.
 
   Still owed: the probe's raw readback under the AMD Windows driver, and timing
   under it.

@@ -290,7 +290,7 @@ Each is green on Linux and Windows CI and needs no macOS verification.
 | S7  | Class 2 batch B: norms, softmax, quantization (`quant_q8`'s blocks per workgroup as the one-source group-count exemplar)                                                                                             | as S6                                                                                                                       |
 | S8  | Class 2 batch C: the small-workgroup DeltaNet kernels                                                                                                                                                                | Qwen3.5-0.8B; GCN gated                                                                                                     |
 | S9  | Rows for the two local GPUs from sweeps of everything converted so far, native 32 against native 64 against unpinned included                                                                                        | the protocol below                                                                                                          |
-| S10 | Split today's tuned values from the generic defaults (the only slice that changes behaviour, and only for hardware no row matches)                                                                                   | snapshots for the two local GPUs byte-unchanged; `infr tune show --json` and kernel-name lists identical on both            |
+| S10 | **Moved to plan 20.** Split today's tuned values from the generic defaults (the only slice that changes behaviour, and only for hardware no row matches)                                                             | snapshots for the two local GPUs byte-unchanged; `infr tune show --json` and kernel-name lists identical on both            |
 | S11 | Class 3: the attention split family (chunk policy as push constants read by `attn_live`, `SC_MAX`, workgroup size, the per-key reduction width)                                                                      | parity; the deep-context shapes of B15                                                                                      |
 | S12 | Class 5b in batches, as Intel or NVIDIA numbers ask for it                                                                                                                                                           | parity; perf guard                                                                                                          |
 
@@ -391,6 +391,11 @@ rejected for existing devices.
 
 S1 migrates everything verbatim; S10 is where generic defaults move, after the
 rows for the hardware they were tuned on hold the old values.
+
+**Superseded by [plan 20](20-reference-kernels.md)** (2026-11-29): the generic
+default of every kernel choice becomes the most accurate kernel, not a
+correctness-neutral one, after today's tuned values become rows. The table below
+is kept as the record of what S1 found.
 
 | Value today                                          | Tuned on                   | Generic default proposed                                              |
 | ---------------------------------------------------- | -------------------------- | --------------------------------------------------------------------- |

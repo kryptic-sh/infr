@@ -26,6 +26,31 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-UNTESTED-HW-KERNELS — research kernels and math paths for hardware we do not have (asked by the owner, 2026-11-29)
+
+**Kind:** research, then deferred work. Not started; to be picked up after plan
+20's reference path is fully implemented (its S12), so every new fast path has a
+reference to be ranked against.
+
+Survey which kernels and math paths infr does not support yet for hardware no
+maintainer has: what each vendor's Vulkan driver exposes and what llama.cpp
+(`ref/llama.cpp`) and other engines use there. **First priority: NVIDIA and
+Intel discrete GPUs** (the owner's example). Candidates to check, none read or
+measured yet: NVIDIA (tensor-core coopmat shapes, `VK_NV_cooperative_matrix2`,
+int8 dot on Turing and later; the `nvidia-rtx2080ti` fixture has no gate run),
+Intel Arc / Xe-HPG and Xe2 (XMX through coopmat, the `intel-arc-a770-anv`
+fixture), AMD RDNA4 WMMA and fp8, CDNA (B-NVSHAPE-AMD-NOT-HERE), Apple through
+MoltenVK, mobile GPUs (Adreno, Mali), and data types the backend lacks on any
+device (fp8, bf16 coopmat, native int4). For each: the capability check, the
+kernel or tile it would take, its accuracy class, and how a user with that
+hardware would test it (`infr tune check`, a tolerance row, a contributor row in
+`crates/infr-vulkan/src/tuning/table.toml`).
+
+The aim is fast kernels ready for testing by users with that hardware, or for us
+once we have it: each lands behind a tuning parameter that is off by default, so
+the reference stays the default on that device until a row with gate evidence
+turns it on.
+
 ### B-HANDOFF-2026-11-28 — where the Windows session of 2026-11-28 stopped
 
 - **Old branch to delete:** `origin/fix/dp4a-nc-accuracy` is a pre-rebase copy

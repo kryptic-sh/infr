@@ -17,6 +17,12 @@ Nothing here is built. Statements marked **guess** are guesses. The format
 table's "what people run" column comes from reading the tensor types of the
 cached GGUF files, not from a survey.
 
+**Relation to plan 20.** [Plan 20](20-reference-kernels.md) makes the most
+accurate kernels the default for an untested GPU. This plan's Float lineup is
+the fast path for class (a) and (b) hardware: `linear.lineup` takes the generic
+default `float`, its `auto` rule becomes a row value, and its tiles join the
+reference only by plan 20's per-op ranking (its S12).
+
 ## The rule
 
 **A model runs all-float or all-int8 on a device, never a mix.** The lineup is
@@ -157,12 +163,6 @@ Each ships alone through coder then reviewer.
   own format list (`MOE_MMQ_PAGED_DTYPES`). The K-quant tile also needs `w_off`,
   not only `in_f`, to be a multiple of 256.
 
-- **A no-int8-dot device sends full MoE prefill chunks through the small-m
-  path.** The seam caps the chunk only when the expert widths fail
-  (`moe_small_m_chunk_cap`), and `moe_batched_ok` never asks about `i8_dot`, so
-  such a device records the per-row expert path at full chunk height, the shape
-  `moe_small_m_threshold`'s doc warns can hang a GPU. Read from code, not run.
-  S1 fixes it by having the seam ask the backend.
 - **Class (b) streamed weights skip the f32 decode kernel** (`quant_linear` is
   called without a buffer on that path) and fall to int8: a second mix.
 

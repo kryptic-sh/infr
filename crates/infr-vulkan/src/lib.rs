@@ -80,19 +80,20 @@ use infr_core::{
 /// Terse local shorthand for the shared [`infr_core::error::backend`] constructor.
 use infr_core::error::backend as be;
 
-/// Resolve an `INFR_DEV` value to a Vulkan physical-device index (`None` = "use the discrete
+/// Parse an `INFR_DEV` value into the Vulkan device index it asks for (`None` = "use the discrete
 /// default"). `INFR_DEV` is the SINGLE device-selection env, sharing the CLI's `--dev` grammar, so
 /// it can hold a non-Vulkan spec:
 ///   * `None` / empty / whitespace → `None` (discrete default),
 ///   * `metal` / `cpu` (case-insensitive) → `None` — TOLERATED, not an error: a process only
 ///     reaches the Vulkan constructor when it actually built a Vulkan backend (e.g. a non-macOS
 ///     build), so a leftover non-Vulkan spec must not hard-fail device selection,
-///   * anything else is treated as a Vulkan index (`VulkanN`, `vulkanN`, or a bare `N`): parsed,
-///     and range-checked against `device_names.len()`. An unparseable or out-of-range value is a
-///     HARD ERROR — silently running on a different GPU than asked produces plausible-but-wrong
-///     numbers, so a typo must fail loudly. `device_names` (`"Vulkan0=<name>"`, …) feeds the
-///     "no such device" message.
-fn resolve_infr_dev_index(spec: Option<&str>, device_names: &[String]) -> Result<Option<usize>> {
+///   * anything else is treated as a Vulkan index (`VulkanN`, `vulkanN`, or a bare `N`). An
+///     unparseable value is a HARD ERROR — silently running on a different GPU than asked produces
+///     plausible-but-wrong numbers, so a typo must fail loudly.
+///
+/// The range check is [`resolve_snapshot_index`]'s, against the snapshot the request resolves
+/// through.
+fn resolve_infr_dev_index(spec: Option<&str>) -> Result<Option<usize>> {
     // Which specs name a Vulkan device at all is `vulkan_dev_spec`'s to say, shared with the
     // test kit's skip policy.
     let (Some(spec), Some(s)) = (spec, infr_core::config::vulkan_dev_spec(spec)) else {
@@ -105,14 +106,126 @@ fn resolve_infr_dev_index(spec: Option<&str>, device_names: &[String]) -> Result
             "INFR_DEV/--dev: expected `VulkanN` (e.g. Vulkan0, Vulkan1), got `{spec}`"
         ))
     })?;
-    if idx >= device_names.len() {
-        return Err(be(format!(
-            "INFR_DEV/--dev `{spec}`: no such Vulkan device (this system has {}: {})",
-            device_names.len(),
-            device_names.join(", ")
-        )));
-    }
     Ok(Some(idx))
+}
+
+/// What the selection rules know about one enumerated physical device.
+#[derive(Debug, Clone, PartialEq)]
+struct DeviceId {
+    kind: vk::PhysicalDeviceType,
+    uuid: Option<[u8; vk::UUID_SIZE]>,
+    name: String,
+}
+
+/// The `VulkanN` list as this process first saw it: the device behind each index for the rest of
+/// the process. An index is only a position in the loader's answer at that moment, and that answer
+/// can change mid-process when a driver stops listing its GPU, after which every index past it
+/// would name the next device in line. Resolving every index through this one list keeps
+/// `Vulkan0` and `Vulkan1` two devices for the whole run, or makes the gone one an error.
+fn device_snapshot_cell() -> &'static OnceLock<Vec<DeviceId>> {
+    static SNAPSHOT: OnceLock<Vec<DeviceId>> = OnceLock::new();
+    &SNAPSHOT
+}
+
+/// The snapshot in `cell`, taking `ids` as it when there is none yet. An empty listing is not
+/// taken, so a process that looked before its GPU was there is not left without one.
+fn device_snapshot<'a>(cell: &'a OnceLock<Vec<DeviceId>>, ids: &[DeviceId]) -> &'a [DeviceId] {
+    match cell.get() {
+        Some(snap) => snap,
+        None if ids.is_empty() => &[],
+        // Two first selections racing both land here; `get_or_init` keeps one list for both.
+        None => cell.get_or_init(|| ids.to_vec()),
+    }
+}
+
+/// `VulkanN` resolved through the snapshot `snap` to a position in today's listing `ids`. Pure, so
+/// the rule is testable without a GPU.
+///
+/// Outside the snapshot: no such device. A snapshot device with a UUID: that UUID wherever it now
+/// sits, or an error when it is gone, never the device that took its position. A device without a
+/// UUID cannot be found by identity, so it keeps its position, and only while that position still
+/// holds a device without a UUID of the same class and name; anything else there is an error, so
+/// it cannot alias a device another index names. `what` names the request in the errors.
+fn resolve_snapshot_index(
+    idx: usize,
+    snap: &[DeviceId],
+    ids: &[DeviceId],
+    what: &str,
+) -> Result<usize> {
+    let listing = |list: &[DeviceId]| {
+        let names: Vec<String> = list
+            .iter()
+            .enumerate()
+            .map(|(i, d)| format!("Vulkan{i}={}", d.name))
+            .collect();
+        format!("{}: {}", list.len(), names.join(", "))
+    };
+    let Some(dev) = snap.get(idx) else {
+        return Err(be(format!(
+            "{what}: no such Vulkan device (this process's device list has {})",
+            listing(snap)
+        )));
+    };
+    let found = match dev.uuid {
+        Some(uuid) => ids.iter().position(|d| d.uuid == Some(uuid)),
+        None => ids
+            .get(idx)
+            .filter(|d| d.uuid.is_none() && d.kind == dev.kind && d.name == dev.name)
+            .map(|_| idx),
+    };
+    found.ok_or_else(|| {
+        let id = match dev.uuid {
+            Some(uuid) => {
+                let hex: String = uuid.iter().map(|b| format!("{b:02x}")).collect();
+                format!("UUID {hex}")
+            }
+            None => format!("no UUID, position {idx}"),
+        };
+        be(format!(
+            "{what}: the selected Vulkan device {} ({id}) is no longer enumerated (this system \
+             now has {}); refusing to bind another device in its place",
+            dev.name,
+            listing(ids)
+        ))
+    })
+}
+
+/// The request `req` (`Some(N)` = `VulkanN`, `None` = the discrete default) resolved through the
+/// snapshot: `(N, position in ids)`. The default is the snapshot's first discrete GPU, else its
+/// first device, so it too stays on the device it named first.
+fn resolve_device(
+    req: Option<usize>,
+    snap: &[DeviceId],
+    ids: &[DeviceId],
+    what: &str,
+) -> Result<(usize, usize)> {
+    // No snapshot means no GPU was ever listed (one is never taken empty), whatever was asked for.
+    // The bench harness skips on exactly this message. With a snapshot, an empty listing is a GPU
+    // that went away, and resolves below to the error that names it.
+    if snap.is_empty() {
+        return Err(be("no Vulkan physical devices"));
+    }
+    let idx = match req {
+        Some(idx) => idx,
+        None => snap
+            .iter()
+            .position(|d| d.kind == vk::PhysicalDeviceType::DISCRETE_GPU)
+            .unwrap_or(0),
+    };
+    Ok((idx, resolve_snapshot_index(idx, snap, ids, what)?))
+}
+
+/// Every snapshot index still present in `ids`, as `(N, position in ids)`, in index order: what a
+/// listing reports once a snapshot exists. A device that has dropped out is left out and its index
+/// stays taken, so the indices shown are the ones `--dev` and `new_on` bind.
+fn snapshot_positions(snap: &[DeviceId], ids: &[DeviceId]) -> Vec<(usize, usize)> {
+    (0..snap.len())
+        .filter_map(|i| {
+            resolve_snapshot_index(i, snap, ids, "")
+                .ok()
+                .map(|pos| (i, pos))
+        })
+        .collect()
 }
 
 /// Downcast `&dyn Buffer` → `&VkBuffer`, CHECKED.
@@ -1616,6 +1729,21 @@ fn distinct_devices(uuids: &[Option<[u8; vk::UUID_SIZE]>]) -> Vec<usize> {
         .collect()
 }
 
+/// The indices of a raw enumeration that make up the `VulkanN` list: every GPU once
+/// ([`distinct_devices`]), in enumeration order, without the CPU devices (llvmpipe, lavapipe).
+/// The backend refuses those anyway, and listing them gave a CPU rasterizer an index that a
+/// vanished GPU's request could fall onto. llama.cpp leaves them out too.
+fn listed_devices(raw: &[DeviceId]) -> Vec<usize> {
+    let gpus: Vec<usize> = (0..raw.len())
+        .filter(|&i| raw[i].kind != vk::PhysicalDeviceType::CPU)
+        .collect();
+    let uuids: Vec<_> = gpus.iter().map(|&i| raw[i].uuid).collect();
+    distinct_devices(&uuids)
+        .into_iter()
+        .map(|k| gpus[k])
+        .collect()
+}
+
 /// A physical device as seen by [`VulkanBackend::enumerate_devices`]. `index` is the `VulkanN` /
 /// `INFR_DEV` / [`VulkanBackend::new_on`] handle. The `external_memory*` flags report whether the
 /// device could, in principle, participate in a host-less GPU↔GPU transfer (dma-buf / fd import) —
@@ -2184,67 +2312,71 @@ impl VulkanBackend {
         Ok(())
     }
 
-    /// The historical default-device rule, EXACTLY preserved for the Vulkan case: honor
-    /// `INFR_DEV=VulkanN` (the CLI's `--dev`, matching llama.cpp's naming) if set, else the first
-    /// `DISCRETE_GPU`, else device 0. An out-of-range / unparseable Vulkan index is a hard error
-    /// (silently running on a different GPU than asked produces plausible-but-wrong numbers).
-    ///
-    /// `INFR_DEV` is now the SINGLE device-selection env, so it can also hold `metal`/`cpu` (the
-    /// non-Vulkan backends). The index resolver ([`resolve_infr_dev_index`]) TOLERATES those — a
-    /// `metal`/`cpu` (or empty/unset) value falls back to the discrete default rather than erroring
-    /// — since a process that reaches this Vulkan constructor built a Vulkan backend regardless.
-    /// Split out of `new()` so `new_on` can bypass it, and so the behavior is a single named unit.
-    ///
-    /// `spec` is `device.dev` off the caller's [`Config`] — the raw string, unparsed, exactly
-    /// as `INFR_DEV` delivered it before. The CLI's `parse_dev_spec` and this
-    /// crate's [`resolve_infr_dev_index`] are two DIFFERENT parsers of that one string and are
-    /// deliberately NOT unified.
-    /// Every physical GPU once, in enumeration order: the list `VulkanN` indexes.
+    /// Every physical GPU once, in enumeration order, without the CPU devices: the list `VulkanN`
+    /// indexes ([`listed_devices`]), each with what the selection rules read of it.
     ///
     /// The loader returns one entry per ICD that claims a device, so a box with two installs of
     /// the same vendor driver (one AMD package per GPU, say) lists every card twice, and every
     /// index past the first duplicate shifts. Entries whose `deviceUUID` was already seen are
     /// dropped; the first is kept. A device that cannot report a UUID (pre-1.1, or all zeros) is
     /// always kept, since nothing proves it is a duplicate.
-    fn physical_devices(instance: &ash::Instance) -> Result<Vec<vk::PhysicalDevice>> {
+    fn physical_devices(
+        instance: &ash::Instance,
+    ) -> Result<(Vec<vk::PhysicalDevice>, Vec<DeviceId>)> {
         let all = unsafe { instance.enumerate_physical_devices() }
             .map_err(|e| be(format!("enumerate_physical_devices: {e}")))?;
-        let uuids: Vec<_> = all.iter().map(|&pd| device_uuid(instance, pd)).collect();
-        Ok(distinct_devices(&uuids)
-            .into_iter()
-            .map(|i| all[i])
-            .collect())
-    }
-
-    fn pick_default_device(
-        instance: &ash::Instance,
-        pdevices: &[vk::PhysicalDevice],
-        spec: Option<&str>,
-    ) -> Result<vk::PhysicalDevice> {
-        // A pinned Vulkan index needs the device names for the "no such device" message; build them
-        // once (cold init path, a handful of devices).
-        let names: Vec<String> = pdevices
+        let raw: Vec<DeviceId> = all
             .iter()
-            .enumerate()
-            .map(|(i, &pd)| {
+            .map(|&pd| {
                 let p = unsafe { instance.get_physical_device_properties(pd) };
-                let n = unsafe { CStr::from_ptr(p.device_name.as_ptr()) }
-                    .to_string_lossy()
-                    .into_owned();
-                format!("Vulkan{i}={n}")
+                DeviceId {
+                    kind: p.device_type,
+                    uuid: device_uuid(instance, pd),
+                    name: unsafe { CStr::from_ptr(p.device_name.as_ptr()) }
+                        .to_string_lossy()
+                        .into_owned(),
+                }
             })
             .collect();
-        match resolve_infr_dev_index(spec, &names)? {
-            Some(idx) => Ok(pdevices[idx]), // range already checked by the resolver
-            None => Ok(pdevices
-                .iter()
-                .copied()
-                .find(|&pd| {
-                    let p = unsafe { instance.get_physical_device_properties(pd) };
-                    p.device_type == vk::PhysicalDeviceType::DISCRETE_GPU
-                })
-                .unwrap_or(pdevices[0])),
-        }
+        Ok(listed_devices(&raw)
+            .into_iter()
+            .map(|i| (all[i], raw[i].clone()))
+            .unzip())
+    }
+
+    /// The device rule, as `(VulkanN, position in ids)`: an explicit index (`new_on`) if given,
+    /// else `INFR_DEV=VulkanN` (the CLI's `--dev`, matching llama.cpp's naming) if set, else the
+    /// first `DISCRETE_GPU`, else device 0. An out-of-range / unparseable Vulkan index is a hard
+    /// error (silently running on a different GPU than asked produces plausible-but-wrong numbers).
+    /// Every index, the default's included, means the device it named in the process's first
+    /// listing (`snapshot`, taken here when there is none yet), found again by UUID or an error.
+    ///
+    /// `INFR_DEV` is the SINGLE device-selection env, so it can also hold `metal`/`cpu` (the
+    /// non-Vulkan backends). The index resolver ([`resolve_infr_dev_index`]) TOLERATES those — a
+    /// `metal`/`cpu` (or empty/unset) value falls back to the discrete default rather than erroring
+    /// — since a process that reaches this Vulkan constructor built a Vulkan backend regardless.
+    ///
+    /// `spec` is `device.dev` off the caller's [`Config`] — the raw string, unparsed, exactly
+    /// as `INFR_DEV` delivered it before. The CLI's `parse_dev_spec` and this
+    /// crate's [`resolve_infr_dev_index`] are two DIFFERENT parsers of that one string and are
+    /// deliberately NOT unified.
+    fn pick_device(
+        snapshot: &OnceLock<Vec<DeviceId>>,
+        ids: &[DeviceId],
+        explicit_index: Option<usize>,
+        spec: Option<&str>,
+    ) -> Result<(usize, usize)> {
+        let (req, what) = match explicit_index {
+            Some(idx) => (Some(idx), format!("VulkanBackend::new_on({idx})")),
+            None => match resolve_infr_dev_index(spec)? {
+                Some(idx) => (
+                    Some(idx),
+                    format!("INFR_DEV/--dev `{}`", spec.unwrap_or("")),
+                ),
+                None => (None, "the default Vulkan device".to_string()),
+            },
+        };
+        resolve_device(req, device_snapshot(snapshot, ids), ids, &what)
     }
 
     /// Which queue family inference submits on, out of the device's families, and why: a pure
@@ -2298,11 +2430,13 @@ impl VulkanBackend {
             .map(|i| (i as u32, last_resort))
     }
 
-    /// Enumerate ALL Vulkan physical devices WITHOUT building a backend (a cheap instance +
+    /// Enumerate the Vulkan GPUs WITHOUT building a backend (a cheap instance +
     /// `enumerate_physical_devices`, torn down before returning). Feeds the `infr devices` listing
     /// and the interconnect probe. Each entry's `index` is the `VulkanN` / `INFR_DEV` / `new_on`
-    /// handle. Also reports the external-memory extensions each device exposes — the P2P /
-    /// host-less-transfer feasibility signal the multi-GPU campaign needs.
+    /// handle; CPU devices (llvmpipe, lavapipe) are not listed and take no index. The indices are
+    /// those of the process's first listing, so they stay stable: a GPU gone since is left out and
+    /// its index is not reused. Also reports the external-memory extensions each device exposes —
+    /// the P2P / host-less-transfer feasibility signal the multi-GPU campaign needs.
     ///
     /// Takes the caller's [`Config`] because `is_default_pick` marks the device
     /// [`new_with`](Self::new_with) WOULD bind, which `device.dev` (`INFR_DEV`) steers.
@@ -2320,15 +2454,19 @@ impl VulkanBackend {
         .map_err(|e| be(format!("create_instance: {e}")))?;
 
         let result = (|| -> Result<Vec<DeviceInfo>> {
-            let pdevices = Self::physical_devices(&instance)?;
-            let default_pick =
-                Self::pick_default_device(&instance, &pdevices, cfg.device.dev.as_deref()).ok();
-            let mut out = Vec::with_capacity(pdevices.len());
-            for (index, &pd) in pdevices.iter().enumerate() {
+            let (pdevices, ids) = Self::physical_devices(&instance)?;
+            let snapshot = device_snapshot_cell();
+            let default_pick = Self::pick_device(snapshot, &ids, None, cfg.device.dev.as_deref())
+                .ok()
+                .map(|(index, _)| index);
+            // Indexed as `--dev` and `new_on` bind them: a GPU gone since the process first looked
+            // is left out, and its index stays taken.
+            let listed = snapshot_positions(device_snapshot(snapshot, &ids), &ids);
+            let mut out = Vec::with_capacity(listed.len());
+            for (index, pos) in listed {
+                let pd = pdevices[pos];
                 let p = unsafe { instance.get_physical_device_properties(pd) };
-                let name = unsafe { CStr::from_ptr(p.device_name.as_ptr()) }
-                    .to_string_lossy()
-                    .into_owned();
+                let name = ids[pos].name.clone();
                 let mp = unsafe { instance.get_physical_device_memory_properties(pd) };
                 let vram_bytes: u64 = (0..mp.memory_heap_count as usize)
                     .filter(|&h| {
@@ -2360,7 +2498,7 @@ impl VulkanBackend {
                     device_type: device_type_str(p.device_type),
                     integrated,
                     vram_bytes,
-                    is_default_pick: default_pick == Some(pd),
+                    is_default_pick: default_pick == Some(index),
                     vram_limit: vram_cap(cfg.kernels.vulkan.vram_limit, budgeted)
                         .map(|cap| (cap, budgeted)),
                     external_memory: has(c"VK_KHR_external_memory"),
@@ -2381,7 +2519,9 @@ impl VulkanBackend {
     /// (never cloned) at each read site.
     ///
     /// Device pick: `cfg.device.dev` (`INFR_DEV`) if it names a `VulkanN`, else the first discrete
-    /// GPU, else device 0. See [`new_on_with`](Self::new_on_with) to pin a SPECIFIC index.
+    /// GPU, else device 0, all counted in the process's first device listing and found again by
+    /// UUID: a GPU that has left the enumeration since is an error, never another device. See
+    /// [`new_on_with`](Self::new_on_with) to pin a SPECIFIC index.
     pub fn new_with(cfg: Arc<Config>) -> Result<Self> {
         Self::new_selected(None, cfg)
     }
@@ -2404,10 +2544,12 @@ impl VulkanBackend {
 
     /// Construct a backend pinned to physical-device `index` (enumeration order, matching
     /// [`enumerate_devices`](Self::enumerate_devices) and `INFR_DEV=VulkanN`), IGNORING the
-    /// `device.dev` spec and the discrete-default rule. This is the multi-device foundation: two
-    /// backends built with different indices can be held live simultaneously (each owns its own
-    /// instance + logical device + allocator), enabling later tensor/expert-parallel slices. An
-    /// out-of-range `index` is a hard error, never a silent fallback.
+    /// `device.dev` spec and the discrete-default rule. Like `INFR_DEV=VulkanN`, the index names the
+    /// device that held it in this process's first listing: a later call binds that device by
+    /// UUID or fails, never a device that has since taken its position. This is the multi-device
+    /// foundation: two backends built with different indices can be held live simultaneously (each
+    /// owns its own instance + logical device + allocator), enabling later tensor/expert-parallel
+    /// slices. An out-of-range `index` is a hard error, never a silent fallback.
     ///
     /// The environment-sourced twin of [`new_on_with`](Self::new_on_with); see [`new`](Self::new).
     pub fn new_on(index: usize) -> Result<Self> {
@@ -2515,25 +2657,25 @@ impl VulkanBackend {
         };
 
         // ── physical device: `INFR_DEV` if set, else prefer discrete ──────────
-        // `INFR_DEV=VulkanN` (set by the CLI's `--dev`) pins the Nth device in ENUMERATION order,
-        // one entry per physical GPU (see `physical_devices`), meant to match llama.cpp's
-        // `--dev VulkanN` naming so the two tools address the same GPU on a multi-GPU box.
-        // Unset => the historical rule: first DISCRETE_GPU, else device 0.
+        // `INFR_DEV=VulkanN` (set by the CLI's `--dev`) names the Nth GPU of the process's device
+        // snapshot: its first listing, one entry per physical GPU and none for a CPU device (see
+        // `physical_devices`), meant to match llama.cpp's `--dev VulkanN` naming so the two tools
+        // address the same GPU on a multi-GPU box. Unset => the snapshot's first DISCRETE_GPU,
+        // else its device 0. Either way the device is found again by UUID in today's listing.
         //
         // An out-of-range / unparseable INFR_DEV is a hard error, NOT a fallback: silently running
         // on a different GPU than the one asked for produces numbers that look plausible and are
-        // wrong, which is far worse than refusing to start.
-        let pdevices = Self::physical_devices(&instance)?;
-        if pdevices.is_empty() {
-            return Err(be("no Vulkan physical devices"));
-        }
+        // wrong, which is far worse than refusing to start. So is a snapshot GPU that is gone,
+        // even when nothing at all is listed now (see `pick_device`).
+        let (pdevices, ids) = Self::physical_devices(&instance)?;
 
         // Make enumeration VISIBLE (the campaign asked for it): one line per physical device at
         // init — index (the `VulkanN` / `INFR_DEV` / `new_on` handle), name, class, device-local
         // heap. Silent-picking one GPU on a multi-GPU box is exactly what hid device selection.
-        for (i, &pd) in pdevices.iter().enumerate() {
+        let snapshot = device_snapshot_cell();
+        for (i, pos) in snapshot_positions(device_snapshot(snapshot, &ids), &ids) {
+            let (pd, name) = (pdevices[pos], &ids[pos].name);
             let p = unsafe { instance.get_physical_device_properties(pd) };
-            let name = unsafe { CStr::from_ptr(p.device_name.as_ptr()) }.to_string_lossy();
             let mp = unsafe { instance.get_physical_device_memory_properties(pd) };
             let dev_local: u64 = (0..mp.memory_heap_count as usize)
                 .filter(|&h| {
@@ -2551,31 +2693,21 @@ impl VulkanBackend {
         }
 
         // Explicit index (`new_on`) wins outright and bypasses the env/discrete rule — the
-        // multi-device path. `None` = the historical default, byte-for-byte unchanged below.
-        let physical_device = match explicit_index {
-            Some(idx) => *pdevices.get(idx).ok_or_else(|| {
-                be(format!(
-                    "VulkanBackend::new_on({idx}): no such Vulkan device (this system has {})",
-                    pdevices.len()
-                ))
-            })?,
-            None => Self::pick_default_device(&instance, &pdevices, cfg.device.dev.as_deref())?,
-        };
+        // multi-device path.
+        let (picked, pos) =
+            Self::pick_device(snapshot, &ids, explicit_index, cfg.device.dev.as_deref())?;
+        let physical_device = pdevices[pos];
 
         // Fetched once: the selection log, the queue-family choice and the timestamp period all
         // read the same properties.
         let dev_props = unsafe { instance.get_physical_device_properties(physical_device) };
 
         // Selection log: which of the enumerated devices this backend actually bound.
-        {
-            let name = unsafe { CStr::from_ptr(dev_props.device_name.as_ptr()) }.to_string_lossy();
-            let idx = pdevices.iter().position(|&pd| pd == physical_device);
-            tracing::info!(
-                "[infr] vulkan: selected {}{name} ({})",
-                idx.map(|i| format!("Vulkan{i}=")).unwrap_or_default(),
-                device_type_str(dev_props.device_type),
-            );
-        }
+        tracing::info!(
+            "[infr] vulkan: selected Vulkan{picked}={} ({})",
+            ids[pos].name,
+            device_type_str(dev_props.device_type),
+        );
 
         // ── probe device extensions ────────────────────────────────────────────
         let avail_exts = unsafe { instance.enumerate_device_extension_properties(physical_device) }
@@ -5914,10 +6046,11 @@ type PfnGetCoopmatFlexibleDimensionsNv = unsafe extern "system" fn(
 /// the gate refuse.
 ///
 /// NOT VALIDATED against a device that PASSES the gate. The only device on this machine advertising
-/// the extension is lavapipe (the software rasterizer), and it is refused; the discrete RX 7900 XTX
-/// on RADV does not advertise it at all, so this function returns at the first line there. What has
-/// been run here is the extension-absent path and lavapipe's extension-present path — never a
-/// successful one.
+/// the extension was lavapipe (the software rasterizer), which the gate refused; the discrete
+/// RX 7900 XTX on RADV does not advertise it at all, so this function returns at the first line
+/// there. What has been run here is the extension-absent path and lavapipe's extension-present
+/// path — never a successful one. lavapipe is no longer listed (CPU devices take no `VulkanN`
+/// index), so the extension-present path is not exercised any more.
 fn probe_coopmat2(
     entry: &ash::Entry,
     instance: &ash::Instance,
@@ -6153,16 +6286,14 @@ pub(crate) fn test_config() -> Config {
     cfg
 }
 
-/// The Vulkan devices the environment lists, less its CPU devices (llvmpipe, lavapipe), for the
-/// unit tests that use more than one device; `None`, saying so, when the listing fails
-/// ([`infr_testkit::gpu_devices_but_cpu_noted`]).
+/// The Vulkan devices the environment lists (GPUs only: CPU devices take no `VulkanN` index), for
+/// the unit tests that use more than one device; `None`, saying so, when the listing fails
+/// ([`infr_testkit::gpu_devices_or_skip_noted`]).
 #[cfg(test)]
 pub(crate) fn test_gpus() -> Option<Vec<DeviceInfo>> {
-    infr_testkit::gpu_devices_but_cpu_noted(
-        VulkanBackend::enumerate_devices_from_env(),
-        |d| d.is_default_pick,
-        |d| d.device_type == "cpu",
-    )
+    infr_testkit::gpu_devices_or_skip_noted(VulkanBackend::enumerate_devices_from_env(), |d| {
+        d.is_default_pick
+    })
 }
 
 /// `Capabilities::i8_dot`: the device has the packed int8 dot (`enabled`: detected, and not masked
@@ -6838,44 +6969,43 @@ mod tests {
     /// Vulkan index (typo protection preserved).
     #[test]
     fn infr_dev_index_tolerates_non_vulkan_specs() {
-        let names: Vec<String> = vec!["Vulkan0=A".into(), "Vulkan1=B".into()];
         // Unset / empty → discrete default.
-        assert_eq!(resolve_infr_dev_index(None, &names).unwrap(), None);
-        assert_eq!(resolve_infr_dev_index(Some(""), &names).unwrap(), None);
-        assert_eq!(resolve_infr_dev_index(Some("  "), &names).unwrap(), None);
+        assert_eq!(resolve_infr_dev_index(None).unwrap(), None);
+        assert_eq!(resolve_infr_dev_index(Some("")).unwrap(), None);
+        assert_eq!(resolve_infr_dev_index(Some("  ")).unwrap(), None);
         // metal / cpu (case-insensitive) → tolerated, discrete default (NOT an error).
-        assert_eq!(resolve_infr_dev_index(Some("metal"), &names).unwrap(), None);
-        assert_eq!(resolve_infr_dev_index(Some("cpu"), &names).unwrap(), None);
-        assert_eq!(resolve_infr_dev_index(Some("Metal"), &names).unwrap(), None);
-        assert_eq!(resolve_infr_dev_index(Some("CPU"), &names).unwrap(), None);
+        assert_eq!(resolve_infr_dev_index(Some("metal")).unwrap(), None);
+        assert_eq!(resolve_infr_dev_index(Some("cpu")).unwrap(), None);
+        assert_eq!(resolve_infr_dev_index(Some("Metal")).unwrap(), None);
+        assert_eq!(resolve_infr_dev_index(Some("CPU")).unwrap(), None);
         // Valid Vulkan indices (VulkanN / bare N), case-insensitive.
-        assert_eq!(
-            resolve_infr_dev_index(Some("Vulkan0"), &names).unwrap(),
-            Some(0)
-        );
-        assert_eq!(
-            resolve_infr_dev_index(Some("vulkan1"), &names).unwrap(),
-            Some(1)
-        );
-        assert_eq!(resolve_infr_dev_index(Some("1"), &names).unwrap(), Some(1));
-        // Out-of-range → HARD ERROR (typo protection).
-        assert!(resolve_infr_dev_index(Some("Vulkan99"), &names).is_err());
+        assert_eq!(resolve_infr_dev_index(Some("Vulkan0")).unwrap(), Some(0));
+        assert_eq!(resolve_infr_dev_index(Some("vulkan1")).unwrap(), Some(1));
+        assert_eq!(resolve_infr_dev_index(Some("1")).unwrap(), Some(1));
         // Unparseable Vulkan spec → HARD ERROR.
-        assert!(resolve_infr_dev_index(Some("VulkanX"), &names).is_err());
+        assert!(resolve_infr_dev_index(Some("VulkanX")).is_err());
+        // Out-of-range → HARD ERROR (typo protection), against the listing it is matched with.
+        let ids = [gpu(DISCRETE, 1, "A"), gpu(DISCRETE, 2, "B")];
+        let err = resolve_device(Some(99), &ids, &ids, "INFR_DEV/--dev `Vulkan99`")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("no such Vulkan device") && err.contains("Vulkan1=B"),
+            "{err}"
+        );
     }
 
-    /// A `Config` built as a VALUE reaches `pick_default_device`: `device.dev` is threaded in
+    /// A `Config` built as a VALUE reaches `pick_device`: `device.dev` is threaded in
     /// as a parameter, so the two consumers of the one raw string (`infr-cli`'s `parse_dev_spec`
     /// and this crate's index resolver) each keep their own parse and neither reads the
     /// environment. No GPU needed — this pins the plumbing, `dev_from_config_selects_the_device`
     /// below pins the effect.
     #[test]
     fn config_device_dev_feeds_the_index_resolver() {
-        let names: Vec<String> = vec!["Vulkan0=A".into(), "Vulkan1=B".into()];
         let spec = |v: Option<&str>| {
             let mut cfg = Config::default();
             cfg.device.dev = v.map(str::to_string);
-            resolve_infr_dev_index(cfg.device.dev.as_deref(), &names)
+            resolve_infr_dev_index(cfg.device.dev.as_deref())
         };
         assert_eq!(spec(None).unwrap(), None, "unset ⇒ the discrete default");
         assert_eq!(spec(Some("Vulkan1")).unwrap(), Some(1));
@@ -6884,7 +7014,226 @@ mod tests {
             None,
             "tolerated, not an error"
         );
-        assert!(spec(Some("Vulkan99")).is_err(), "typo protection preserved");
+        assert!(spec(Some("VulkanX")).is_err(), "typo protection preserved");
+    }
+
+    const DISCRETE: vk::PhysicalDeviceType = vk::PhysicalDeviceType::DISCRETE_GPU;
+    const INTEGRATED: vk::PhysicalDeviceType = vk::PhysicalDeviceType::INTEGRATED_GPU;
+    const CPU: vk::PhysicalDeviceType = vk::PhysicalDeviceType::CPU;
+
+    /// A listed device of class `kind` whose UUID is `tag` repeated.
+    fn gpu(kind: vk::PhysicalDeviceType, tag: u8, name: &str) -> DeviceId {
+        DeviceId {
+            kind,
+            uuid: Some([tag; vk::UUID_SIZE]),
+            name: name.into(),
+        }
+    }
+
+    /// A CPU device (llvmpipe) takes no `VulkanN` index, wherever the loader puts it, and the
+    /// UUID dedupe still applies to what is left. The laptop this was found on enumerates
+    /// Intel iGPU, llvmpipe, MX550; llama.cpp lists only the two GPUs.
+    #[test]
+    fn listed_devices_leave_out_cpu_devices() {
+        let (igpu, cpu, dgpu) = (
+            gpu(INTEGRATED, 1, "Intel"),
+            gpu(CPU, 2, "llvmpipe"),
+            gpu(DISCRETE, 3, "MX550"),
+        );
+        let raw = [igpu.clone(), cpu.clone(), dgpu.clone()];
+        assert_eq!(listed_devices(&raw), vec![0, 2]);
+        assert_eq!(
+            listed_devices(std::slice::from_ref(&cpu)),
+            Vec::<usize>::new()
+        );
+        // The dedupe runs over the GPUs: a repeated GPU UUID is still dropped.
+        assert_eq!(listed_devices(&[cpu, dgpu.clone(), igpu, dgpu]), vec![1, 2]);
+    }
+
+    /// A snapshot device that has since dropped out of the enumeration is an error naming it —
+    /// never the device that slid into its position (on the laptop, llvmpipe took `Vulkan1` when
+    /// the MX550 vanished). Covers an index request and the discrete default.
+    #[test]
+    fn a_snapshot_device_that_vanished_is_an_error() {
+        let snap = [gpu(INTEGRATED, 1, "Intel"), gpu(DISCRETE, 3, "MX550")];
+        let later = [gpu(INTEGRATED, 1, "Intel"), gpu(INTEGRATED, 4, "Other")];
+        for req in [Some(1), None] {
+            assert_eq!(resolve_device(req, &snap, &snap, "r").unwrap(), (1, 1));
+            let err = resolve_device(req, &snap, &later, "r")
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("MX550")
+                    && err.contains(&"03".repeat(vk::UUID_SIZE))
+                    && err.contains("no longer enumerated"),
+                "{err}"
+            );
+        }
+    }
+
+    /// Two indices never alias one GPU. With `[A, B, C]` first seen, `B` bound as `Vulkan1`, and
+    /// then `A` dropping out, `Vulkan0` must fail rather than take position 0, which is `B` now:
+    /// the multi-device paths (`infr multi`, the pipeline and expert-parallel backends) would
+    /// otherwise put two "devices" on one GPU.
+    #[test]
+    fn an_index_never_aliases_another_snapshot_device() {
+        let (a, b, c) = (
+            gpu(DISCRETE, 1, "A"),
+            gpu(DISCRETE, 2, "B"),
+            gpu(DISCRETE, 3, "C"),
+        );
+        let snap = [a, b.clone(), c.clone()];
+        let later = [b, c];
+        assert_eq!(resolve_device(Some(1), &snap, &later, "r").unwrap(), (1, 0));
+        let err = resolve_device(Some(0), &snap, &later, "r")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("no longer enumerated") && err.contains(" A "),
+            "{err}"
+        );
+        assert_eq!(resolve_device(Some(2), &snap, &later, "r").unwrap(), (2, 1));
+        // Past the snapshot is no such device, even where today's listing is longer.
+        let err = resolve_device(Some(3), &snap, &snap, "r")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no such Vulkan device"), "{err}");
+    }
+
+    /// The normal case: a snapshot device is found by UUID wherever it now sits.
+    #[test]
+    fn a_snapshot_device_is_found_after_a_reorder() {
+        let (a, b) = (gpu(INTEGRATED, 1, "Intel"), gpu(DISCRETE, 3, "MX550"));
+        let snap = [a.clone(), b.clone()];
+        let reordered = [b, a];
+        assert_eq!(
+            resolve_device(Some(0), &snap, &reordered, "r").unwrap(),
+            (0, 1)
+        );
+        assert_eq!(
+            resolve_device(Some(1), &snap, &reordered, "r").unwrap(),
+            (1, 0)
+        );
+        assert_eq!(
+            resolve_device(None, &snap, &reordered, "r").unwrap(),
+            (1, 0)
+        );
+    }
+
+    /// A device without a UUID keeps its position only while the same kind of device (no UUID,
+    /// same class and name) is still there. Snapshot `[X, A]` with today's `[A]` must not make
+    /// `Vulkan0` a second name for `A`, and another UUID-less device in its place is not it either.
+    #[test]
+    fn a_device_without_a_uuid_never_aliases_another() {
+        let anon = |name: &str| DeviceId {
+            uuid: None,
+            ..gpu(DISCRETE, 0, name)
+        };
+        let a = gpu(DISCRETE, 1, "A");
+        let snap = [anon("X"), a.clone()];
+        assert_eq!(resolve_device(Some(0), &snap, &snap, "r").unwrap(), (0, 0));
+        let later = [a.clone()];
+        let err = resolve_device(Some(0), &snap, &later, "r")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("X (no UUID, position 0) is no longer enumerated"),
+            "{err}"
+        );
+        assert_eq!(resolve_device(Some(1), &snap, &later, "r").unwrap(), (1, 0));
+        assert!(resolve_device(Some(0), &snap, &[anon("Y"), a], "r").is_err());
+    }
+
+    /// A process whose GPUs have all gone gets the error naming the device it had, not the
+    /// generic "no devices" one, which the bench harness turns into a skip; only a process that
+    /// never listed a GPU gets that.
+    #[test]
+    fn an_empty_listing_after_the_snapshot_names_the_gone_device() {
+        let cell = OnceLock::new();
+        let none: [DeviceId; 0] = [];
+        let msg = |r: Result<(usize, usize)>| r.unwrap_err().to_string();
+        let never = msg(VulkanBackend::pick_device(&cell, &none, None, None));
+        assert!(never.ends_with("no Vulkan physical devices"), "{never}");
+        let gpu0 = gpu(DISCRETE, 3, "MX550");
+        VulkanBackend::pick_device(&cell, std::slice::from_ref(&gpu0), None, None).unwrap();
+        for (explicit, spec) in [(None, None), (None, Some("Vulkan0")), (Some(0), None)] {
+            let gone = msg(VulkanBackend::pick_device(&cell, &none, explicit, spec));
+            assert!(
+                gone.contains("the selected Vulkan device MX550")
+                    && gone.contains("no longer enumerated"),
+                "{gone}"
+            );
+        }
+    }
+
+    /// What a listing reports once a snapshot exists: snapshot indices, stable after a dropout.
+    /// The gone device is left out and its index is not reused, so each index shown is one
+    /// `--dev` and `new_on` bind to the same device.
+    #[test]
+    fn listing_indices_stay_stable_after_a_dropout() {
+        let (a, b, c) = (
+            gpu(DISCRETE, 1, "A"),
+            gpu(DISCRETE, 2, "B"),
+            gpu(DISCRETE, 3, "C"),
+        );
+        let snap = [a.clone(), b.clone(), c.clone()];
+        assert_eq!(
+            snapshot_positions(&snap, &snap),
+            vec![(0, 0), (1, 1), (2, 2)]
+        );
+        assert_eq!(
+            snapshot_positions(&snap, &[b.clone(), c.clone()]),
+            vec![(1, 0), (2, 1)]
+        );
+        // A device the snapshot never saw takes no index.
+        let d = gpu(DISCRETE, 4, "D");
+        assert_eq!(snapshot_positions(&snap, &[d, c, b]), vec![(1, 2), (2, 1)]);
+    }
+
+    /// The first non-empty listing is the snapshot, and a later listing does not replace it; an
+    /// empty one is not taken.
+    #[test]
+    fn the_first_non_empty_listing_is_the_snapshot() {
+        let cell = OnceLock::new();
+        let (a, b) = (gpu(DISCRETE, 1, "A"), gpu(DISCRETE, 2, "B"));
+        assert!(device_snapshot(&cell, &[]).is_empty());
+        assert!(cell.get().is_none(), "an empty listing must not be taken");
+        assert_eq!(
+            device_snapshot(&cell, &[a.clone(), b.clone()]),
+            [a.clone(), b.clone()]
+        );
+        assert_eq!(device_snapshot(&cell, std::slice::from_ref(&b)), [a, b]);
+    }
+
+    /// `pick_device` maps each request onto the snapshot index it asks for, and names it in the
+    /// errors: `INFR_DEV=VulkanN` is `N`, `new_on(N)` is `N` whatever `INFR_DEV` says, anything
+    /// else (unset, `metal`, `cpu`) the discrete default.
+    #[test]
+    fn pick_device_maps_each_request_to_its_index() {
+        let cell = OnceLock::new();
+        let (a, b) = (gpu(INTEGRATED, 1, "A"), gpu(DISCRETE, 2, "B"));
+        let ids = [a.clone(), b];
+        let pick = |explicit, spec| VulkanBackend::pick_device(&cell, &ids, explicit, spec);
+        assert_eq!(pick(None, Some("Vulkan0")).unwrap(), (0, 0));
+        assert_eq!(pick(None, Some("vulkan1")).unwrap(), (1, 1));
+        assert_eq!(
+            pick(Some(0), Some("Vulkan1")).unwrap(),
+            (0, 0),
+            "new_on wins"
+        );
+        assert_eq!(pick(None, None).unwrap(), (1, 1), "the discrete default");
+        assert_eq!(pick(None, Some("metal")).unwrap(), (1, 1));
+        let err = |explicit, spec| pick(explicit, spec).unwrap_err().to_string();
+        assert!(err(None, Some("Vulkan5")).contains("INFR_DEV/--dev `Vulkan5`: no such"));
+        assert!(err(Some(5), None).contains("VulkanBackend::new_on(5): no such"));
+        assert!(err(None, Some("VulkanX")).contains("expected `VulkanN`"));
+        // The default's label shows once its device is gone.
+        let gone = VulkanBackend::pick_device(&cell, std::slice::from_ref(&a), None, None);
+        let msg = gone.unwrap_err().to_string();
+        assert!(
+            msg.contains("the default Vulkan device: the selected"),
+            "{msg}"
+        );
     }
 
     /// `kernels.vulkan.pipeline_cache_disk = false` (`INFR_NO_PIPELINE_CACHE`) must suppress DISK

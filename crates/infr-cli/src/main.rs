@@ -418,9 +418,10 @@ enum TuneCmd {
 enum Cmd {
     /// Download + cache a model (`org/repo[:quant]` from HuggingFace, or a path to a `.gguf`).
     Pull { model: String },
-    /// List the Vulkan physical devices infr can see — index, name, type, VRAM — marking the
-    /// device the default (no `--dev`) path binds. The index is the `--dev VulkanN` / `INFR_DEV`
-    /// handle. Reports each device's external-memory extensions (GPU↔GPU / dma-buf feasibility).
+    /// List the Vulkan GPUs infr can see — index, name, type, VRAM — marking the device the
+    /// default (no `--dev`) path binds. The index is the `--dev VulkanN` / `INFR_DEV` handle; CPU
+    /// devices (llvmpipe, lavapipe) are not listed and take no index. Reports each device's
+    /// external-memory extensions (GPU↔GPU / dma-buf feasibility).
     Devices,
     /// The per-device Vulkan kernel tuning parameters: which value each one has on a device and
     /// where it came from (`show`), every parameter with its range and default rule (`list`), or
@@ -1044,7 +1045,7 @@ fn cmd_devices(cfg: &Config) -> anyhow::Result<()> {
     let devs = infr_vulkan::VulkanBackend::enumerate_devices(cfg).map_err(|e| anyhow!("{e}"))?;
     if devs.is_empty() {
         // print-ok: program OUTPUT — the `infr devices` / `infr resolve` listing users pipe.
-        println!("no Vulkan physical devices found");
+        println!("no Vulkan GPU found (CPU devices such as llvmpipe are not listed)");
         return Ok(());
     }
     // print-ok: program OUTPUT — the `infr devices` / `infr resolve` listing users pipe.
@@ -5203,14 +5204,23 @@ fn cmd_multi(
 
     for (i, spec) in specs.iter().enumerate() {
         let (model_ref, dev_opt) = parse_model_spec(spec)?;
-        // Round-robin the pool for specs without an explicit device.
-        let dev = dev_opt.unwrap_or(i % devices.len());
-        if dev >= devices.len() {
-            anyhow::bail!(
-                "`{spec}` asks for Vulkan{dev} but this system has {} device(s) (see `infr devices`)",
-                devices.len()
-            );
-        }
+        // Round-robin the pool for specs without an explicit device. Looked up by `index`, not by
+        // position: a GPU that dropped out mid-process leaves a gap in the indices.
+        let device = match dev_opt {
+            Some(want) => devices.iter().find(|d| d.index == want).ok_or_else(|| {
+                let listed: Vec<String> = devices
+                    .iter()
+                    .map(|d| format!("Vulkan{}", d.index))
+                    .collect();
+                anyhow!(
+                    "`{spec}` asks for Vulkan{want}, which is not listed (listed: {}; see \
+                     `infr devices`)",
+                    listed.join(", ")
+                )
+            })?,
+            None => &devices[i % devices.len()],
+        };
+        let dev = device.index;
         let (gguf, tok) = resolve(model_ref, cfg)?;
         if infr_llama::diffusion::is_diffusion_gemma(&gguf) {
             anyhow::bail!(
@@ -5244,7 +5254,7 @@ fn cmd_multi(
 
         tracing::info!(
             "[multi] loading {model_id} on Vulkan{dev} ({})",
-            devices[dev].name
+            device.name
         );
         let loaded = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), hosted_cfg.clone())?;
         let engine =

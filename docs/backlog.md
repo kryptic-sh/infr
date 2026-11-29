@@ -411,7 +411,9 @@ serially: 484 run, 475 passed, 9 failed. The failures fall into four groups.
    enumerate every Vulkan device and `new_on(i).expect(..)` each. llvmpipe
    enumerates, but the backend refuses it (subgroup range 8 to 8), so the
    `expect` panics. A box whose only other device is the CPU rasterizer has one
-   usable GPU, and these tests should skip there.
+   usable GPU, and these tests should skip there. A test-kit filter that left
+   CPU devices out of these tests' listing was the first fix; it is gone now
+   that CPU devices take no `VulkanN` index anywhere (`listed_devices`).
 3. **Two slow-device tests force wave64, which Intel cannot pin.**
    `gpu_seam_first_forward_split_on_a_slow_device` and
    `gpu_seam_work_split_slow_class_forward_under_the_default_budget` set

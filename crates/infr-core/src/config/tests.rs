@@ -1169,7 +1169,7 @@ fn migrated_keys_are_exactly_the_landed_slices() {
     /// fold into the PROBE (they are NOT `Capabilities` fields and nothing downstream re-reads
     /// them), `device.subgroup_pref` (since removed: an alias of the `device.sg_pref` tuning
     /// parameter) + `device.submit_dispatches` are the last two of the five loud keys, and
-    /// `device.dev` reaches `pick_default_device` as a parameter.
+    /// `device.dev` reaches `pick_device` as a parameter.
     ///
     /// NOT here, deliberately: `paging.stats` (`INFR_PAGER_STATS`) — the Vulkan pager reads it
     /// from `Config` now, and the rest of the pager plumbing landed in S6; and the

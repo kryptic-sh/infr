@@ -8,6 +8,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`VulkanN` numbers the Vulkan GPUs only**, so an existing `INFR_DEV` /
+  `--dev VulkanN` can name a different GPU than before on a box with a CPU
+  device. CPU devices (llvmpipe, lavapipe) are left out of `infr devices`,
+  `--dev`/`INFR_DEV`, the discrete-default rule and `VulkanBackend::new_on`, as
+  llama.cpp leaves them out; every one seen here (subgroup range 8 to 8) was
+  refused by the backend anyway. On a box with a CPU device listed before a GPU,
+  that GPU's index drops by one.
+- **A `VulkanN` index names the same GPU for the whole process.** The first
+  backend creation or `enumerate_devices` takes a snapshot of the GPU list by
+  `deviceUUID`, and every later `INFR_DEV=VulkanN`, `new_on(N)` and the discrete
+  default resolve through it: the device is found again wherever it now
+  enumerates, or the backend fails with "the selected Vulkan device … is no
+  longer enumerated". Before, a GPU dropping out of the enumeration mid-run (the
+  NVIDIA driver (620.73.04) stops listing its GPU after 21 VkInstance lifetimes
+  in one process) silently moved its index, and every index after it, onto
+  another device, llvmpipe included. `infr devices` keeps the snapshot's indices
+  and leaves out a GPU that has gone, and `infr multi` finds a `MODEL@VulkanN`
+  device by that index. A device that reports no UUID keeps its position, and
+  only while the same UUID-less device (class and name) is still there;
+  otherwise it is the same error.
 - **`infr_core::config::CpuCfg` gains `prefill_rows`, `prefill_tokens` and
   `prefill_span`** (`Option<usize>`, unset by default), the prefill `Op::Linear`
   cache-blocking knobs (below, under Added), so a struct literal of it must set

@@ -498,8 +498,9 @@ const COOPMAT2_MIN_MAX_DIMENSION: u32 = 512;
 ///
 /// **NEVER EXERCISED ON QUALIFYING HARDWARE.** This machine has an RX 7900 XTX (RADV, which does not
 /// advertise the extension) and a lavapipe software device (which does). What has actually been run
-/// here is the refusal path; no device on this box has ever reached `Ok`, so the accept side is
-/// checked by the unit tests below and by nothing else.
+/// here is the refusal path, on lavapipe; no device on this box has ever reached `Ok`, so the
+/// accept side is checked by the unit tests below and by nothing else. lavapipe is no longer
+/// listed (CPU devices take no `VulkanN` index), so the refusal path is not exercised any more.
 pub(crate) fn check_coopmat2_support(p: &Coopmat2Probe) -> Result<(), String> {
     if !p.has_ext {
         return Err("VK_NV_cooperative_matrix2 is not in this device's extension list".into());

@@ -75,7 +75,9 @@ decode gain on Intel has no known cause (B-GEMMA-DECODE-ROPE-GAIN).
 ## S3. The harness failures — the first two done; the pool guard is B-ANV-UMA-BUDGET-GUARD
 
 - The multi-device tests open every enumerated device. They must skip a device
-  the backend refuses (llvmpipe here), not panic.
+  the backend refuses (llvmpipe here), not panic. Done: CPU devices are no
+  longer listed at all (`listed_devices`), which replaced the test-kit filter
+  that first left them out of these tests.
 - The slow-device tests force wave64 to make a device slow. Where 64 cannot be
   pinned they need another way to slow the device, or a skip that says why.
 - The two pool-guard tests see room the filler should have taken under ANV's

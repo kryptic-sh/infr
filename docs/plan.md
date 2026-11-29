@@ -142,7 +142,7 @@ infr/
 
 ```bash
 infr pull    <model-ref>        # download + cache (HF, or a path to a .gguf)
-infr devices                    # list the Vulkan devices, marking the default
+infr devices                    # list the Vulkan GPUs, marking the default
 infr run     <model-ref> [msg]  # interactive terminal chat (auto-pulls)
 infr serve   <model-ref>        # OpenAI-compatible HTTP API (streaming)
 infr multi   <spec>…            # data-parallel: MODEL[@VulkanN] per GPU, Vulkan only

@@ -4644,13 +4644,12 @@ fn diffusion_gemma_decode_matches_oracle() {
     );
 }
 
-/// The Vulkan devices the environment lists, less its CPU devices (llvmpipe beside a real GPU is
-/// no second GPU), for the multi-device tests below. `None`, saying so, when the listing fails.
+/// The Vulkan devices the environment lists (GPUs only: CPU devices take no `VulkanN` index), for
+/// the multi-device tests below. `None`, saying so, when the listing fails.
 fn vulkan_gpus() -> Option<Vec<infr_vulkan::DeviceInfo>> {
-    infr_testkit::gpu_devices_but_cpu_noted(
+    infr_testkit::gpu_devices_or_skip_noted(
         infr_vulkan::VulkanBackend::enumerate_devices_from_env(),
         |d| d.is_default_pick,
-        |d| d.device_type == "cpu",
     )
 }
 

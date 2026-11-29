@@ -59,7 +59,7 @@ Models are cached where `huggingface_hub` and llama.cpp put them:
 
 ## Picking a GPU
 
-`infr devices` lists every Vulkan device with the index `--dev` takes. With no
+`infr devices` lists every Vulkan GPU with the index `--dev` takes. With no
 `--dev` infr binds the first **discrete** GPU; on a desktop with an APU that is
 the add-in card, not the integrated graphics. To use the iGPU:
 
@@ -76,7 +76,12 @@ a GPU or a driver can move it. A card that several driver packages claim is
 listed once. With one AMD package per GPU, each ICD enumerates every AMD GPU,
 and infr keeps the first entry per `deviceUUID`; before that, this box listed
 each card twice and `--dev Vulkan1` bound the discrete card. The
-`vulkan: selected VulkanN=...` log line names the device actually bound.
+`vulkan: selected VulkanN=...` log line names the device actually bound. CPU
+devices (llvmpipe, lavapipe) are not listed and take no index, as in llama.cpp.
+Within one run each index means the device it named in infr's first listing: if
+that GPU drops out of the enumeration, the next backend on it fails with "no
+longer enumerated" rather than binding whichever device took its place, and the
+other indices keep their devices.
 
 `--dev cpu` runs the CPU reference backend and needs no GPU at all.
 

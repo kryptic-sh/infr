@@ -204,11 +204,32 @@ compiler handles that array and those loops worse.
 
 To do, in order:
 
-1. **Make the bench honest:** pin `gemv.variant` to none in the tree and RM
-   modes, add `reg` as its own column, and add the int8 decode path
-   (`quant_q8` + `linear_mmv_mrow`, rows 1) over the same rotation. Then take a
-   decode profile under `INFR_SEAM_NO_REPLAY=1` on both drivers, to see which
-   kernel each Q4_K site runs and what decode actually loses.
+1. **Done 2026-11-30: the bench is honest.** Every `decode_gemv_bw` column pins
+   its route and asserts the kernel it built, and the int8 decode path is its
+   own column. On the RX 7900 XTX under the AMD Windows driver, `172803d2` plus
+   that change, 3 runs under `agent-lock perf` (owner away, no other job), the
+   Q4_K means in GB/s against a `bw_scan` of 874.5:
+
+   | Shape   | tree | RM4 | `reg` (default) | `dbuf` | int8 |
+   | ------- | ---- | --- | --------------- | ------ | ---- |
+   | q       | 407  | 481 | 399             | 452    | 543  |
+   | k/v     | 334  | 303 | 315             | 348    | 369  |
+   | qkv-fus | 443  | 517 | 442             | 540    | 586  |
+   | o       | 412  | 477 | 404             | 455    | 538  |
+   | gate+up | 492  | 682 | 497             | 661    | 779  |
+   | down-q4 | 198  | 601 | 292             | 539    | 703  |
+
+   A decode profile of Qwen3-1.7B Q4_K_M on the same card
+   (`INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1 infr bench -p 0 -n 64 -r 3`, 464.8
+   t/s) ran every GEMV on the int8 `native_mmv_mrow_*` kernels, so on a device
+   with an int8 dot model decode does not pay the float gap. The float default
+   (`reg`) is at or near the bottom of the float kernels at every shape, and RM4
+   (bit identical to tree) or `dbuf` beat it by up to 2x: that matters wherever
+   decode has no int8 path, which includes plan 20's reference tier
+   (`device.i8_dot` off). Choosing the float default per device is plan 20 S2/S8
+   work (rank by accuracy first, then speed), and needs the same columns under
+   RADV on both AMD cards.
+
 2. **Pin the GEMV's subgroup width** (full wave64) on `AMD_PROPRIETARY`, as
    llama.cpp does everywhere; a width knob in `decode_gemv_bw` settles it.
 3. **Fewer rows per workgroup on `AMD_PROPRIETARY`** (`gemv.variant` none, RM

@@ -159,13 +159,14 @@ CCD's 32 MiB L3 over 2848 bytes a token), so neither pp512 nor pp2048 ever
 splits, and the rows above do not measure it. Forced spans that do split, each
 span repacking every group, measured against no split:
 `infr --config <empty file> bench --dev cpu unsloth/Qwen3-1.7B-GGUF:Q4_K_M -p 2048 -n 0 -r 3`,
-with `INFR_CPU_PREFILL_SPAN` unset, 1024 or 512, one release build of `77381177`
-(on `main` as `f81b64f0` since the rebase), six rounds of the three with their
-order rotated each round, under `agent-lock perf` (no other agent job ran; CPU
-load was not sampled for this run): no split 661.2 t/s (657.9–666.1), span 1024
-(two spans) 661.0 (651.8–667.6), span 512 (four spans) 659.1 (651.0–669.0). The
-split costs nothing measurable, so the span stays on; what it gains where the
-activations outgrow the last-level cache is not measured.
+with `INFR_CPU_PREFILL_SPAN` unset, 1024 or 512, one release build of the commit
+"feat(cpu): size the prefill Linear blocking from the caches", six rounds of the
+three with their order rotated each round, under `agent-lock perf` (no other
+agent job ran; CPU load was not sampled for this run): no split 661.2 t/s
+(657.9–666.1), span 1024 (two spans) 661.0 (651.8–667.6), span 512 (four spans)
+659.1 (651.0–669.0). The split costs nothing measurable, so the span stays on;
+what it gains where the activations outgrow the last-level cache is not
+measured.
 
 ## The bottleneck ranking (why the list is ordered as it is)
 

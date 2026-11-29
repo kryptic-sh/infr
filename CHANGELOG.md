@@ -953,6 +953,70 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   backend or listing in the process creates it. Changing it later in the process
   no longer changes the layers or drivers the next backend gets; set it before
   the first Vulkan call.
+
+- **RDNA4 under Mesa RADV takes the 32-row flash attention tile by default.** A
+  new tuning row, `radv-rdna4-flash-bm32` (vendor `amd`, arch `AmdRdna4`, driver
+  `MESA_RADV`), sets `attn_flash.force_bm32 = true`, so coopmat flash prefill
+  runs `attn_flash_warp_bm32` where it ran the 64-row `attn_flash_warp` whenever
+  shared memory allowed. The row moves the opt-in flash paths to their 32-row
+  builds too: `INFR_KV_COOPMAT_BDA` to `attn_flash_warp_bm32_bda`,
+  `INFR_FLASH_DEQUANT` to `attn_flash_warp_deq_*_bm32`, `INFR_FLASH_STAGE` to
+  `attn_flash_partial_stage_bm32` and `INFR_NO_FLASH_WARP` to
+  `attn_flash_partial_bm32` (or the fused `attn_flash_bm32` at one split); none
+  of those was measured. Measured on an RX 9060 XT (Vulkan0), Mesa RADV 25.3.5,
+  Linux, release at `main` 14549709, with
+  `INFR_DEV=Vulkan0 INFR_PROF_OPS=1 infr bench Qwen3-1.7B-Q4_K_M.gguf -p 512 -n 0 -d D -r 2`,
+  the default (A) against `INFR_TUNE=attn_flash.force_bm32=true` (B), alternated
+  A B A B A B at each depth, 12 runs, all exit 0, each run's per-op report
+  confirming its kernel (56 dispatches each):
+
+  | depth | pair | A bm64 pp512 t/s | B bm32 pp512 t/s | A flash ms | B flash ms |
+  | ----- | ---- | ---------------- | ---------------- | ---------- | ---------- |
+  | 8192  | 1    | 3487.2           | 3704.4           | 183.5      | 165.3      |
+  | 8192  | 2    | 3460.7           | 3692.1           | 184.9      | 166.5      |
+  | 8192  | 3    | 3454.1           | 3679.3           | 185.2      | 167.2      |
+  | 32768 | 1    | 1245.1           | 1368.7           | 706.0      | 631.7      |
+  | 32768 | 2    | 1246.0           | 1369.1           | 705.2      | 632.0      |
+  | 32768 | 3    | 1245.1           | 1368.4           | 705.6      | 632.7      |
+
+  The flash columns are each run's total over its 56 dispatches, about 3.30 ms
+  -> 2.97 ms a dispatch at d8192 and 12.60 -> 11.29 ms at d32768. On the means,
+  pp512 is +6.5% at d8192 and +9.9% at d32768, and the flash kernel's time is
+  9.9% and 10.4% shorter. Conditions, read between runs as point samples: the
+  1-minute load average fell from 1.89 before the first run to 0.01 after the
+  last, with no other jobs; sclk read 2954 to 3420 MHz, apart from an idle 0 MHz
+  before the first run. The junction read 36 °C before the first run and 67 °C
+  after it; the other d8192 runs started at 63 to 74 °C, and the d8192 runs
+  ended at 67 to 85 °C. At d32768 every run started at 75 to 79 °C and ended at
+  90 or 91 °C, the card's thermal limit, so both tiles ran into it there; no
+  reading was taken during a run.
+
+  Accuracy. `attention_prefill_flash_matches_cpu` holds the 32-row warp kernel
+  to the CPU, but at 200 and 2000 keys, below `attn_flash.min_kv` (4096), so at
+  one split; on this card, where the row now sets the tile, its cases with four
+  forced splits (`attn_flash.splits`) run the 32-row kernel too.
+  `attn_flash_warp_dequant_parity`, `attn_flash_stage_dequant_parity` and
+  `attn_flash_coopmat_bda_parity` compare kernels with each other, not with the
+  CPU: the first the warp dequant-in-flash build with the warp kernel on the
+  dequant prepass, the second the staged and dequant partial builds with the
+  direct partial, the third each `_bda` build with its bound twin, where only
+  its forced-bm32 case runs a 32-row build on every device. The new ignored test
+  `attn_flash_warp_bm32_matches_bm64_bitwise` compares the two tiles byte for
+  byte on one device at Qwen3-1.7B's prefill shapes (512 query rows, 16 heads
+  over 8 KV heads, hd 128, a non-zero position offset), at 2, 4 and 8 splits,
+  bound and BDA: on the RX 9060 XT under RADV 25.3.5 it passes, the two tiles
+  byte-identical at all four cases (q 512 kv 4608, 2 splits; q 512 kv 8704 and q
+  500 kv 8692, 4 splits; q 512 kv 33280, 8 splits), and it was seen to fail with
+  the 32-row build's softmax scale nudged by 5e-7. Not covered at the model
+  level: the tolerance gate's prompts, at most 185 tokens, stay far below 4096
+  keys, so no gate run takes the split-K flash prefill (`docs/backlog.md`
+  B-TOL-FLASH-SPLITK).
+
+  One model on one card; RDNA4 under the AMD proprietary driver already took the
+  32-row tile, since that driver reports 32 KiB of shared memory. Why RADV's
+  flash dispatch is still slower than that driver's on the same source is open
+  (`docs/backlog.md` B-RADV-RDNA4-FLASH).
+
 - **The CPU prefill `Op::Linear` on the packed AVX-512 VNNI GEMM (Q4_K, Q5_K,
   Q6_K) is cache-blocked for the CPU it runs on.** A task holds several 8-row
   groups and runs them over the tokens a block at a time, so the block's

@@ -9,10 +9,12 @@
 //
 // BM_TILE (query rows per workgroup) is a build-time knob: the shared scratch is Ss(BM*BN f32) +
 // Ps(BM*BN f16) + Os(BM*HD f32) + 3*BM f32 = BM*908 bytes. BM=64 → 58112 B needs a 64 KB shared
-// device (AMD RADV); BM=32 → 29056 B fits NVIDIA (48 KB) / MoltenVK (32 KB). The recorder picks the
-// largest tile the device's maxComputeSharedMemorySize allows. BM only scales WARPS_M / workgroup
-// size / shared sizes — the coopmat fragment counts (QK/PV_CMS_N) and the kv block (BN) are fixed,
-// so the online-softmax accumulation order is identical across tiles (bit-for-bit vs BM=64).
+// device (AMD RADV); BM=32 → 29056 B fits NVIDIA (48 KB) / MoltenVK (32 KB). The recorder takes
+// BM=64 for a full tile when the device's maxComputeSharedMemorySize allows it, unless the tuning
+// parameter attn_flash.force_bm32 (set by a row where BM=32 is faster) holds it to BM=32; partial
+// tiles take BM=32. BM only scales WARPS_M / workgroup size / shared sizes — the coopmat fragment
+// counts (QK/PV_CMS_N) and the kv block (BN) are fixed, so the online-softmax accumulation order is
+// identical across tiles (bit-for-bit vs BM=64).
 //
 // DEQUANT-IN-FLASH (Lever 2 on the WARP kernel, kv-decode-perf-levers). One opt-in build variant
 // (-DSTAGE -DDEQUANT -DFMT_*, INFR_FLASH_DEQUANT=1) keeps the fast register-tiled warp path AND

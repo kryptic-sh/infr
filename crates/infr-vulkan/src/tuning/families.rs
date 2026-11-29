@@ -518,7 +518,7 @@ pub(crate) static PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "always take the 32-row flash tile (else 64 rows when shared memory allows and the \
               tile is full)",
-        rule: "false",
+        rule: "false (a row turns it on for AMD RDNA4 under RADV)",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.flash_force_bm32),
         set: |t, _, v| t.flash_force_bm32 = v.flag(),

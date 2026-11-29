@@ -119,3 +119,17 @@ driver = "Mesa 25.2.7 RADV (MESA_RADV)"
 date = "2026-11-26"
 command = "infr bench gemma-4-E4B-it-Q4_K_M decode 16 tokens at depth 16, context 128, 3 repetitions per process in scalar/packed/packed/scalar order, INFR_NO_COOPMAT=1 INFR_KQ_FMA_GEMV=0 INFR_KQ_FMA_TIER=0, an empty config"
 evidence = "6.14 and 5.86 tok/s scalar (mean 6.00) against 7.66 and 7.31 packed (mean 7.49), +24.8%; one model at one depth, not reproduced by the maintainers; the date is the PR commit's, the measurement's own is not recorded; docs/perf/vulkan-q4k-packed-meta.md"
+
+[[row]]
+id = "radv-rdna4-flash-bm32"
+match = { vendor = "amd", arch = "AmdRdna4", driver = "MESA_RADV" }
+verified = "maintainer"
+params = { "attn_flash.force_bm32" = true }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 9060 XT (RADV GFX1200, 32 CUs)"
+driver = "Mesa 25.3.5 RADV (MESA_RADV)"
+date = "2026-11-30"
+command = "INFR_DEV=Vulkan0 INFR_PROF_OPS=1 infr bench Qwen3-1.7B-Q4_K_M -p 512 -n 0 -d D -r 2 at d8192 and d32768, release at main 14549709, the default (attn_flash_warp, 64 rows) against INFR_TUNE=attn_flash.force_bm32=true (attn_flash_warp_bm32), 3 alternated pairs per depth, each run's per-op report confirming its kernel (56 dispatches), point samples between runs: load average 1.89 before the first to 0.01 after the last, sclk 2954 to 3420 MHz, junction 36 C before the first run and 67 C after it, every d32768 run starting at 75 to 79 C and ending at 90 or 91 C, the card's thermal limit"
+evidence = "pp512 at d8192 3487.2/3460.7/3454.1 -> 3704.4/3692.1/3679.3 t/s (+6.5% on the means), at d32768 1245.1/1246.0/1245.1 -> 1368.7/1369.1/1368.4 (+9.9%); flash time over 56 dispatches 183.5/184.9/185.2 -> 165.3/166.5/167.2 ms at d8192 (9.9% shorter, 3.30 -> 2.97 ms a dispatch) and 706.0/705.2/705.6 -> 631.7/632.0/632.7 ms at d32768 (10.4% shorter); output against the 64-row tile: attn_flash_warp_bm32_matches_bm64_bitwise; one model, one card (CHANGELOG; docs/backlog.md B-RADV-RDNA4-FLASH)"

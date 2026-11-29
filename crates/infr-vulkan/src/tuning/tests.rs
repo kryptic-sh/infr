@@ -377,7 +377,9 @@ fn defaults_are_the_pre_table_rules() {
             "{id}"
         );
         assert_eq!(t.flash_min_rows, 24, "{id}");
-        assert!(!t.flash_force_bm32, "{id}");
+        // recorder.rs's flash tile pick; the row `radv-rdna4-flash-bm32` forces 32 rows there.
+        let rdna4_radv = f.arch == "AmdRdna4" && f.driver.as_deref() == Some("MESA_RADV");
+        assert_eq!(t.flash_force_bm32, rdna4_radv, "{id}");
         assert_eq!(t.moe_small_m, 8, "{id}");
         assert_eq!(t.canvas_chunks, 3, "{id}");
         assert_eq!((t.flash.splits, t.pv.splits), (0, 0));

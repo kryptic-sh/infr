@@ -6598,16 +6598,17 @@ impl<'a> Recorder<'a> {
         // hd=128 → register-blocked partial (always via partial+combine). Other hd → the
         // 4-subgroup path: single fused kernel for n_splits==1, else the scalar partial.
         //
-        // The warp partial's shared scratch is bm*908 B (Ss+Ps+Os+mrow/lrow/corr, BN=64/HD=128).
-        // Pick the largest tile the device's maxComputeSharedMemorySize allows: bm=64 → 58112 B (needs
-        // 64 KB, e.g. RADV); bm=32 → 29056 B (fits NVIDIA 48 KB / MoltenVK 32 KB). The transformer
-        // skips flash entirely when even bm=32 won't fit, so one of these always fits here.
+        // The warp partial's shared scratch is bm*908 B (Ss+Ps+Os+mrow/lrow/corr, BN=64/HD=128):
+        // bm=64 → 58112 B (needs 64 KB, e.g. RADV); bm=32 → 29056 B (fits NVIDIA 48 KB / MoltenVK
+        // 32 KB). A full tile takes bm=64 when the device's maxComputeSharedMemorySize allows it,
+        // unless `attn_flash.force_bm32` holds it to bm=32. The transformer skips flash entirely
+        // when even bm=32 won't fit, so one of these always fits here.
         let shared_limit = self.be.max_shared_memory_bytes();
         let bm64_shared = 64 * crate::FLASH_SHARED_PER_ROW; // 58112 B
 
-        // `attn_flash.force_bm32` forces the small (29056 B) tile even on a 64 KB device, so the
-        // bm=32 shaders get numeric-parity coverage on any GPU (they otherwise only run on sub-64
-        // KB ones).
+        // `attn_flash.force_bm32` forces the small (29056 B) tile even on a 64 KB device: a tuning
+        // row sets it where the small tile is the faster one (bit-identical output), and a test
+        // pins it so the bm=32 shaders run on any GPU.
         let force_bm32 = self.be.tuning().flash_force_bm32;
         // Partial tiles (rows < 64, the small-m deep-kv tier) take BM=32: half the padded-row
         // waste and half the shared scratch (2x resident workgroups). Measured @d16384 on a
@@ -15309,10 +15310,12 @@ mod tests {
         let split = be_with(|v| v.tune.pin("attn_flash.splits", "4"));
         run_attn_prefill_flash(&split, 64, 2000, 16, 8, 128);
         run_attn_prefill_flash(&split, 128, 500, 2, 1, 128);
-        // Force the bm=32 tile (otherwise only selected on sub-64 KB-shared devices like NVIDIA /
-        // MoltenVK) so the small shaders get numeric-parity coverage on any GPU: the fused kernel
+        // Force the bm=32 tile (otherwise selected on sub-64 KB-shared devices like NVIDIA /
+        // MoltenVK, for partial tiles, and where a tuning row sets `attn_flash.force_bm32`) so the
+        // small shaders get numeric-parity coverage on any GPU: the fused kernel
         // (hd=64), the warp split-K partial+combine (hd=128), and the non-warp partial
-        // (`flash_warp = false`). Without this, a 64 KB device only ever exercises the bm=64 build.
+        // (`flash_warp = false`). Without this, a 64 KB device that no such row matches exercises
+        // only the bm=64 build.
         let bm32 = be_with(|v| v.tune.pin("attn_flash.force_bm32", "true"));
         run_attn_prefill_flash(&bm32, 80, 300, 9, 3, 64); // fused attn_flash_bm32
         run_attn_prefill_flash(&bm32, 128, 200, 4, 2, 128); // warp partial+combine (bm32)
@@ -15442,6 +15445,144 @@ mod tests {
         let mut bytes = vec![0u8; mpad * nh * hd * 4];
         be.download(bo.as_ref(), &mut bytes).unwrap();
         bytes
+    }
+
+    /// The 32-row warp flash tile (`attn_flash_warp_bm32`, and its `_bda` twin) is bit-identical
+    /// to the 64-row one (`attn_flash_warp`, `attn_flash_warp_bda`) on the same device and input,
+    /// at the split-K shapes Qwen3-1.7B's prefill takes at depth: 512 query rows, 16 heads over 8
+    /// KV heads, hd 128, a non-zero `pos_offset`, and enough keys that the default split policy
+    /// takes 2, 4 and 8 splits. The tile only changes how many query rows a workgroup holds; the
+    /// kv blocks and fragment order are the same, so any differing byte is a tile bug. This is the
+    /// accuracy check behind the tuning rows that force the small tile (`attn_flash.force_bm32`).
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attn_flash_warp_bm32_matches_bm64_bitwise() {
+        const NAME: &str = "attn_flash_warp_bm32_matches_bm64_bitwise";
+        // Pinned off, not left at the default: a row may force the small tile on this device.
+        let big = be_with(|v| v.tune.pin("attn_flash.force_bm32", "false"));
+        if !crate::test_has_f16_coopmat(&big, NAME) {
+            return;
+        }
+        let need = 64 * crate::FLASH_SHARED_PER_ROW;
+        if big.max_shared_memory_bytes() < need {
+            eprintln!(
+                "skip: {NAME} needs {need} B of shared memory for the 64-row tile, the device has {}",
+                big.max_shared_memory_bytes()
+            );
+            return;
+        }
+        let small = be_with(|v| v.tune.pin("attn_flash.force_bm32", "true"));
+        assert!(!big.tuning().flash_force_bm32 && small.tuning().flash_force_bm32);
+        // A hashed fill, so no two heads or rows share a pattern a tile mix-up could hide behind.
+        let gen = |n: usize, salt: u64| -> Vec<f32> {
+            (0..n as u64)
+                .map(|i| {
+                    let h = (i ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                        .wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    ((h >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 2.0
+                })
+                .collect()
+        };
+        let (nh, nkv, hd) = (16usize, 8usize, 128usize);
+        let mut bda_ran = false;
+        for &(q_len, kv_len) in &[
+            (512usize, 4608usize),
+            (512, 8704),
+            (500, 8692),
+            (512, 33280),
+        ] {
+            let pos_offset = kv_len - q_len;
+            let mpad = q_len.div_ceil(64) * 64;
+            let base_wg = ((mpad / 64) * nh) as u32;
+            let splits = big.tuning().flash.count(base_wg, kv_len as u32);
+            assert_eq!(splits, small.tuning().flash.count(base_wg, kv_len as u32));
+            assert!(
+                splits > 1,
+                "q={q_len} kv={kv_len} takes {splits} split(s): the case must exercise split-K"
+            );
+            let padrows = kv_len + 128;
+            let q = r16(&gen(q_len * nh * hd, 1));
+            let k = r16(&gen(kv_len * nkv * hd, 2));
+            let v = r16(&gen(kv_len * nkv * hd, 3));
+            // Buffers belong to the backend that allocated them: each gets its own copy of the
+            // same bytes, K/V in KvCache buffers so the BDA builds can read them by address.
+            let run = |be: &VulkanBackend| -> (Vec<u8>, Option<Vec<u8>>) {
+                let mut qp = q.clone();
+                qp.resize(mpad * nh * hd, 0.0);
+                let mut kp = k.clone();
+                kp.resize(padrows * nkv * hd, 0.0);
+                let mut vp = v.clone();
+                vp.resize(padrows * nkv * hd, 0.0);
+                let (bq, bk, bv) = (upf16(be, &qp), upf16_kv(be, &kp), upf16_kv(be, &vp));
+                let flash = |addr| {
+                    run_flash_bytes(
+                        be,
+                        bq.as_ref(),
+                        bk.as_ref(),
+                        bv.as_ref(),
+                        q_len,
+                        kv_len,
+                        nh,
+                        nkv,
+                        hd,
+                        pos_offset,
+                        FlashStage::Off,
+                        addr,
+                    )
+                };
+                let bound = flash(None);
+                let addr = bk.device_addr().zip(bv.device_addr());
+                (bound, addr.map(|a| flash(Some(a))))
+            };
+            let (b64, d64) = run(&big);
+            let (b32, d32) = run(&small);
+            let out: &[f32] = bytemuck::cast_slice(&b64);
+            assert!(
+                out[..q_len * nh * hd]
+                    .iter()
+                    .any(|x| x.is_finite() && *x != 0.0),
+                "the 64-row output is degenerate (all zero or NaN) at q={q_len} kv={kv_len}"
+            );
+            assert!(
+                b64 == b32,
+                "attn_flash_warp_bm32 differs from attn_flash_warp at q={q_len} kv={kv_len} \
+                 ({splits} splits)"
+            );
+            match (d64, d32) {
+                (Some(d64), Some(d32)) => {
+                    assert!(
+                        d64 == d32,
+                        "attn_flash_warp_bm32_bda differs from attn_flash_warp_bda at q={q_len} \
+                         kv={kv_len} ({splits} splits)"
+                    );
+                    assert!(d64 == b64, "the BDA build differs from the bound one");
+                    bda_ran = true;
+                }
+                _ => eprintln!("skip: {NAME} BDA leg, the KV buffers have no device address"),
+            }
+            println!("{NAME}: q={q_len} kv={kv_len} splits={splits} bound and BDA identical");
+        }
+        // The selector must have sent the two backends to the two tiles, or the compare above
+        // compared a kernel with itself.
+        let flash_kernels = |be: &VulkanBackend| -> Vec<&'static str> {
+            be.built_kernel_names()
+                .into_iter()
+                .filter(|n| n.starts_with("attn_flash"))
+                .collect()
+        };
+        let want = |names: &[&'static str]| -> Vec<&'static str> {
+            let mut v = vec!["attn_flash_combine"];
+            v.extend_from_slice(if bda_ran { names } else { &names[..1] });
+            v
+        };
+        assert_eq!(
+            flash_kernels(&big),
+            want(&["attn_flash_warp", "attn_flash_warp_bda"])
+        );
+        assert_eq!(
+            flash_kernels(&small),
+            want(&["attn_flash_warp_bm32", "attn_flash_warp_bm32_bda"])
+        );
     }
 
     /// Levers 2 & 5 (kv-decode-perf-levers): the shmem-staged `attn_flash_partial` builds compute

@@ -253,7 +253,8 @@ Choices that become rows plus a reference default:
   same;
 - already rows: `split_k.scale_by_cu`, `gemm_i8cm_kq.enabled`,
   `mmv_mrow.q4k_packed_meta`, `gemm.mmq_lo`, `gemm.dp4a_kq` (off by the Xe1
-  row), the amdwin integrated queue.
+  row), the amdwin integrated queue, `attn_flash.force_bm32` (on by the RDNA4
+  RADV row).
 
 A parameter whose tested value equals the reference value needs no row (today
 `mmv_mw.moe_float`, `quant_q8.experts_hi`, the coopmat-only attention policy

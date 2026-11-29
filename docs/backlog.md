@@ -678,6 +678,81 @@ on the int8 decode set, whose `native_mmv_mrow_iq4xs*` builds exist for ordinary
 prefill but have no `_res` build, and which changes the result and so needs the
 tolerance gate.
 
+### B-RADV-RDNA4-FLASH — RADV's flash prefill dispatch on the RX 9060 XT takes about 40% longer than the AMD Windows driver's on the same kernel source (2026-11-30)
+
+**Kind:** measured gap, cause not investigated. With the row
+`radv-rdna4-flash-bm32` RDNA4 under RADV runs `attn_flash_warp_bm32`, the kernel
+the AMD Windows driver already ran there (it reports 32 KiB of shared memory),
+and still takes 2.97 ms a dispatch at d8192 against about 2.1 ms under that
+driver: about 40% longer per dispatch on the same source (2.97 ms is the A/B's
+three bm32 runs, 165.3 to 167.2 ms over 56 dispatches each; the AMD figure is
+55.1% of 108.8 ms over 28, 2.14 ms, so the ratio is 1.39, or 1.41 against the
+rounded 2.1). The prefill GEMM is within about 6% across the two drivers. That
+is the reverse of the Q4_K decode GEMV result (B-AMDWIN-Q4K-GEMV), where RADV is
+the faster driver.
+
+Qwen3-1.7B Q4_K_M, pp512 at d8192, on the RX 9060 XT:
+
+|                                | RADV 25.3.5                                                                     | AMD-prop 2.0.416                           |
+| ------------------------------ | ------------------------------------------------------------------------------- | ------------------------------------------ |
+| pp512 @ d8192 t/s              | 3444.8                                                                          | 4502.3                                     |
+| device total                   | 146.0 ms                                                                        | 108.8 ms                                   |
+| flash                          | bm64 `attn_flash_warp` 3.3 ms × 28 (63.9%); bm32 2.97 ms (A/B in the CHANGELOG) | `attn_flash_warp_bm32` 2.1 ms × 28 (55.1%) |
+| `native_gemm_warp_q4k_n128_ag` | 298.8 µs × 98                                                                   | 280.9 µs × 98                              |
+
+Sources: the RADV column is linux-9060xt-infr's ubench run 1 at `main`
+`07f85355` (Vulkan0, default config, so the 64-row tile;
+`prof_pp512_d8192.run1.log`), and its bm32 figure is the A/B that landed the row
+(release at `14549709`; between runs the junction read 63 to 85 °C at d8192,
+below the card's 91 °C limit, which the d32768 runs reached). The AMD-prop
+column is `docs/perf/rdna4-amdwin/README.md` (`main` at `d82a7611`, driver
+26.11.2, driverVersion 2.0.416), its d8192 per-op profile.
+
+First step: compare `attn_flash_warp_bm32`'s pipeline statistics (VGPRs,
+scratch, occupancy) as each compiler builds it. Under RADV through
+`VK_KHR_pipeline_executable_properties`, or `RADV_DEBUG=shaders` / `ACO_DEBUG`;
+on the AMD side through Radeon GPU Analyzer. A register or occupancy difference
+there would point at the change to try; equal statistics would send the search
+to memory access and scheduling instead.
+
+### B-TOL-FLASH-SPLITK — no tolerance-gate run reaches the split-K flash prefill (2026-11-30)
+
+**Kind:** coverage gap, found by reading; the one-split half is not confirmed by
+a kernel list. The coopmat flash prefill splits the keys only from
+`attn_flash.min_kv` (4096) keys: `AttnSplit::count`
+(`crates/infr-vulkan/src/tuning/mod.rs`) returns one split when `kv < min_kv`,
+or when the grid is already `full_wg` (1024) workgroups. The gate's prompts are
+at most 185 tokens (`gate::PROMPTS`; 180 for the synthetic models), so every
+gate run prefills at one split, and the split-K partials and their
+`attn_flash_combine` merge over 2 to 8 splits, which Qwen3-1.7B takes at d8192
+and beyond, are held only by op tests (the CPU check at a forced four splits,
+and `attn_flash_warp_bm32_matches_bm64_bitwise` against the other tile).
+
+Read from `adapter.rs` (`flash_geom`), a prefill chunk takes the flash tier at
+64 or more rows with hd 128, a causal mask, the standard scale, f16 coopmat and
+a cache that covers the 64-key padded read. ERNIE-4.5-0.3B and Qwen3-0.6B have
+hd 128 (their GGUF `attention.key_length`), so their long prompt (182 to 185
+tokens) on the `gpu` and `gpu-float*` configurations (one default chunk) should
+take `attn_flash_warp`, or `attn_flash_warp_bm32` where a row forces it, as
+`docs/gpu-tolerance.md` says. `gpu-ub32` (32-row chunks under 8192 keys) does
+not. The kernel lists printed by the 2026-11-30 run on the RX 9060 XT under RADV
+(`gpu_seam_tolerance_float_runs_build_no_int8_kernel`,
+`..._moe_decode_float_reaches_moe_models_only`,
+`..._nocoopmat_runs_build_no_coopmat_gemm`) show no `attn_flash*`, but each of
+those tests runs prompt 1 (36 tokens) for 4 steps, below the 64-row floor, so
+they neither show nor contradict the long prompt's path.
+
+To do:
+
+1. Confirm the one-split path on the card: a `gpu_seam_tolerance_qwen3` run with
+   `INFR_TOL_ROWS=1 INFR_TOL_PROMPTS=2` (the long prompt only) prints each
+   configuration's kernel list.
+2. Give the gate a split-K flash case: a forced configuration that pins
+   `attn_flash.splits` (2 and 8) on the long prompt, scored against the same
+   rows, reaches the partial-and-combine path at the gate's lengths without a
+   4096-token prompt. A prompt past 4096 tokens would test the policy itself, at
+   the cost of a much longer CPU reference.
+
 ### B-BENCH-DEPTH-REFILL — `infr bench -d` refills the depth on every rep, the warm rep too (2026-11-30)
 
 **Kind:** behaviour that surprised us, not a bug; a cheaper bench is an option,
@@ -835,15 +910,17 @@ it is. Ranked by likely effect on long-context wall time.
    in the flash kernel at d8192 and d32768 (Qwen3-1.7B pp512,
    `attn_flash.force_bm32` against the default, 3 alternated pairs,
    linux-9060xt-infr). So a 64-row tile in 32 KiB (output kept in the coopmat
-   accumulators, about 25 KB, bit-identical by design) was not built. Not
-   measured: the test-only `attn_flash_reg` BR64 build against bm32. **Measured
-   2026-11-30** on the RX 7900 XTX under that driver (Qwen3-1.7B Q4_K_M,
-   `infr bench -p 512 -n 0 -d D -r 2`, `INFR_PROF_OPS=1`, f16 and Q8_0 KV
-   alternated twice under `agent-lock perf`): `attn_flash_warp_bm32` is 80 to
-   82% of the device time at d8192 and 93 to 94% at d32768, about 17.3 to 18.2
-   ms a dispatch there; pp512 runs 2900.5 to 3030.7 t/s at d8192 and 933.7 to
-   964.8 t/s at d32768. So on this card the 32-row flash tile is the
-   long-context prefill cost, and the lever this list ranks first in effect.
+   accumulators, about 25 KB, bit-identical by design) was not built. The row
+   `radv-rdna4-flash-bm32` now makes the 32-row tile RADV's default on RDNA4
+   (CHANGELOG). Not measured: the test-only `attn_flash_reg` BR64 build against
+   bm32. **Measured 2026-11-30** on the RX 7900 XTX under that driver
+   (Qwen3-1.7B Q4_K_M, `infr bench -p 512 -n 0 -d D -r 2`, `INFR_PROF_OPS=1`,
+   f16 and Q8_0 KV alternated twice under `agent-lock perf`):
+   `attn_flash_warp_bm32` is 80 to 82% of the device time at d8192 and 93 to 94%
+   at d32768, about 17.3 to 18.2 ms a dispatch there; pp512 runs 2900.5 to
+   3030.7 t/s at d8192 and 933.7 to 964.8 t/s at d32768. So on this card the
+   32-row flash tile is the long-context prefill cost, and the lever this list
+   ranks first in effect.
 4. **The coopmat `nonfa` tier materializes the whole score matrix per chunk
    (read, certain; cost likely).** For hd ≠ 128 (gemma, qwen35) and windowed
    layers, `attention_prefill_nonfa` computes `[mpad × kv_pad]` scores including
@@ -946,9 +1023,11 @@ turns it on.
 
 RDNA4 resolves as `DeviceArch::AmdRdna4` (`caps::device_architecture`, keyed on
 `VK_EXT_shader_float8`). A driver too old to advertise that extension still
-classifies an RDNA4 card as `AmdRdna3`, as upstream does. The one row in
-`crates/infr-vulkan/src/tuning/table.toml` that names `AmdRdna4`,
-`amd-proprietary-rdna4-i8cm-kq-off`, keeps the int8 coopmat K-quant GEMM off.
+classifies an RDNA4 card as `AmdRdna3`, as upstream does. The two rows in
+`crates/infr-vulkan/src/tuning/table.toml` that name `AmdRdna4` are
+`amd-proprietary-rdna4-i8cm-kq-off`, which keeps the int8 coopmat K-quant GEMM
+off under the AMD proprietary driver, and `radv-rdna4-flash-bm32`, which holds
+the coopmat flash prefill to its 32-row tile under RADV (B-RADV-RDNA4-FLASH).
 Otherwise an RDNA4 card gets the generic defaults, except that under the AMD
 proprietary driver (Windows and amdgpu-pro) the driver-wide row
 `amd-proprietary-split-k` still applies: it matches on vendor and driver only,

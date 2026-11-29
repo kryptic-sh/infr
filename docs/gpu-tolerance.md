@@ -2824,8 +2824,8 @@ Each row is `infr tune check` on the gemma file with `--set` the switch, the
 debug log's per-prompt values of the `gpu` (Int8) configuration, the gate's
 33-token chat prompt (prompt 1): mean and worst KL. The switches' config paths
 are `kernels.vulkan.<name>`; `kq_fma` is the tuning parameter
-`kernels.vulkan.tune.gemv.kq_fma` and `dp4a_kq` the tuning parameter
-`kernels.vulkan.tune.gemm.dp4a_kq`. Reference cache on.
+`kernels.vulkan.tune.gemv.kq_fma`; `dp4a_kq` was `kernels.vulkan.dp4a_kq` then,
+now the tuning parameter `gemm.dp4a_kq`. Reference cache on.
 
 | Switches                            | integrated, prefill | integrated, decode | 7900 XTX no coopmat, prefill | 7900 XTX no coopmat, decode |
 | ----------------------------------- | ------------------- | ------------------ | ---------------------------- | --------------------------- |

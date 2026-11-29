@@ -7226,9 +7226,10 @@ fn kq_fma_split_plan(m: usize, in_f: usize, out_f: usize, bn: usize, cu: usize) 
 
 /// Does the non-coopmat tier's dp4a GEMM for `(dt, m, in_f, out_f, w_off)` take the K-quant
 /// register-blocked kernel (`native_gemm_dp4a_kq.comp`) rather than the per-dtype
-/// `native_gemm_mmq_*` tile? Only where the tuning parameter `gemm.dp4a_kq` is on. Its shape contract is whole superblocks along k, whole tiles
-/// along n, and a 1-D grid inside the guaranteed `maxComputeWorkGroupCount[0]`; at or below
-/// [`DP4A_KQ_MIN_ROWS`] the smaller mmq tile wastes less.
+/// `native_gemm_mmq_*` tile? Only where the tuning parameter `gemm.dp4a_kq` is on. Its shape
+/// contract is whole superblocks along k, whole tiles along n, and a 1-D grid inside the
+/// guaranteed `maxComputeWorkGroupCount[0]`; at or below [`DP4A_KQ_MIN_ROWS`] the smaller mmq
+/// tile wastes less.
 fn dp4a_kq_ok(
     t: &crate::tuning::Tuning,
     dt: infr_core::DType,

@@ -304,9 +304,9 @@ cfg_struct! {
     ///
     /// The fields listed in [`tune::TUNE_ALIASES`] (`flash_splits`, `pv_splits`,
     /// `flash_min_rows`, `flash_bm32`, `mmv_mw_warps`, `moe_small_m`, `canvas_chunk_n`,
-    /// `i8cm_kq`, `kq_fma_gemv`, `mmv_q4k_meta`, `gfx_queue`, the `gemv` group) are
-    /// aliases of Vulkan tuning parameters: they keep their spelling and meaning, and the
-    /// backend's tuning resolver turns them into the parameter.
+    /// `i8cm_kq`, `kq_fma_gemv`, `mmv_q4k_meta`, `gfx_queue`, the `gemv` group) are aliases of
+    /// Vulkan tuning parameters: they keep their spelling and meaning, and the backend's tuning
+    /// resolver turns them into the parameter.
     VulkanCfg / PartialVulkanCfg {
         subs {
             /// The GEMV family.

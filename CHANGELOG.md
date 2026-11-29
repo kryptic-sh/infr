@@ -874,13 +874,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   kernels first): pp512 on Qwen3-1.7B 13.09/13.08 to 81.38/79.46 t/s,
   Llama-3.2-1B 22.15/21.83 to 116.27/115.33, gemma-3-1b 15.78/15.72 to
   251.17/249.71; tg128 10.22/10.11 to 16.61/15.79, 14.20/13.98 to 21.74/20.85
-  and 9.02/9.03 to 17.29/17.41. Against one code (the int8 kernels as 0.3.0 ran
-  them here), two codes cost prefill and leave decode as it was (same command,
-  its own two rounds, load average 0.28 to 3.27): pp512 146.31/145.47 to
-  79.25/79.21, 209.12/209.76 to 114.75/114.61 and 343.29/343.21 to
-  247.82/247.13; tg128 15.33/15.93 to 15.21/15.99, 20.01/20.85 to 20.14/20.85
-  and 16.53/16.60 to 16.48/16.53. Every other device, the discrete Arc A770
-  under the same driver included, is unchanged. `INFR_TUNE=gemm.mmq_lo=false` or
+  and 9.02/9.03 to 17.29/17.41. Against one code on the dp4a K-quant tile (the
+  int8 kernels with `device.i8_dot=true` forced, one code on the dp4a tile in
+  this release's tree; 0.3.0 had no dp4a tile and was not measured here), two
+  codes cost prefill and leave decode as it was (same command, its own two
+  rounds, load average 0.28 to 3.27): pp512 146.31/145.47 to 79.25/79.21,
+  209.12/209.76 to 114.75/114.61 and 343.29/343.21 to 247.82/247.13; tg128
+  15.33/15.93 to 15.21/15.99, 20.01/20.85 to 20.14/20.85 and 16.53/16.60 to
+  16.48/16.53. Every other device, the discrete Arc A770 under the same driver
+  included, is unchanged. `INFR_TUNE=gemm.mmq_lo=false` or
   `kernels.vulkan.tuning.rows = false` turns the row off.
 - **On the same Intel class the K-quant prefill GEMMs take the per-dtype `mmq`
   tiles instead of `native_gemm_dp4a_kq`** (table row
@@ -894,12 +896,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   16.00/16.50, 21.67/21.79 to 21.78/21.79, 17.01/16.97 to 17.01/16.94).
   `infr tune check` passes gemma-3-1b, Qwen3-0.6B and LFM3-1.7B with it, no
   further from the CPU reference than without it on any metric (gemma-3-1b's
-  first-row KL max 4.729e-5 to 2.618e-5, Qwen3-0.6B's prefill KL max 7.773e-6 to
-  6.801e-6, every other figure equal), and the two-code op tests pass. Against
-  0.3.0, which ran one code on the dp4a tile here, prefill is faster in all,
-  roughly (from different windows): pp512 about 146 to 306 t/s on Qwen3-1.7B,
-  209 to 442 on Llama-3.2-1B and 343 to 371 on gemma-3-1b, so the two-code cost
-  in the entry above is more than won back. Every other device is unchanged.
+  first-row KL max 4.729e-5 to 2.618e-5 and mean 2.573e-5 to 2.059e-5,
+  Qwen3-0.6B's prefill KL max 7.773e-6 to 6.801e-6, every other figure equal),
+  and the two-code op tests pass. Every other device is unchanged.
   `INFR_TUNE=gemm.dp4a_kq=true` turns the dp4a tile back on.
 - **A context whose RoPE angles would pass 2^24 rad is refused at session
   sizing**, on every backend, where it used to be accepted. The largest angle is

@@ -62,6 +62,12 @@
   runs on any hardware. That includes the cache eviction logic in every tier,
   which should be as fast as it can be made.
 
+- No backward compatibility before 1.0. A change may rename or remove a config
+  key, `INFR_*` variable, CLI flag, tuning parameter, public API or file format
+  outright: do not keep the old name as an alias, a deprecated path or a
+  fallback. Remove it, update every caller, test and doc that used it, and list
+  the change under `Breaking` in `CHANGELOG.md`.
+
 ## Before opening a pull request
 
 Outside contributions come as pull requests against `main`. Each of these was

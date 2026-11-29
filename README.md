@@ -40,6 +40,11 @@ e.g. `infr run unsloth/Qwen3-14B-GGUF:Q4_K_M`). Models share the standard
 **HuggingFace Hub cache** (`~/.cache/huggingface/hub`) with llama.cpp and
 `huggingface_hub` — one download, used by both.
 
+**Pre-1.0: no backward compatibility.** Until 1.0, any release may rename or
+remove a config key, `INFR_*` variable, CLI flag, tuning parameter, API or file
+format without keeping the old one working: there are no aliases or deprecation
+periods. Each such change is listed under `Breaking` in `CHANGELOG.md`.
+
 ## Supported models
 
 All run on the Vulkan GPU backend unless noted. The chat template (turn markers,

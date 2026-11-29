@@ -132,7 +132,9 @@ raw logs and were not summarised.
 
 ### B-MMV-MW-WARPS-PARAM — removing the dead `mmv_mw.warps` parameter needs a call (2026-11-29)
 
-**Kind:** decision needed (S13b's one item left).
+### B-MMV-MW-WARPS-PARAM — delete the dead `mmv_mw.warps` parameter in S13d (2026-11-29)
+
+**Kind:** deferred to S13d, decided 2026-11-29 (option 2).
 
 `mmv_mw.warps@<format>` reaches no dispatch: `adapter::unified_mmv_row1` returns
 `true` unconditionally, so the decode takes `linear_mmv_mrow` at rows=1 and the
@@ -140,21 +142,23 @@ raw logs and were not summarised.
 `linear_mmv_mw_at`, which never run (read on the S13b tree; `mmv_mw_choice`
 returns it only for those arms). S13b removed its alias
 (`kernels.vulkan.mmv_mw_warps`, `INFR_MMV_MW_WARPS`) but not the parameter,
-because it is the only parameter on `Axis::Dtype`: deleting it leaves the
+because it is the only parameter on `Axis::Dtype`: deleting it alone leaves the
 qualifier axis (`Axis::Dtype`, `@<format>` keys, `MMV_MW_DTYPES`, the
 qualified-before-unqualified ordering) with no user, and an unconstructed
-`Axis::Dtype` fails `clippy -D warnings`. Options:
+`Axis::Dtype` fails `clippy -D warnings`.
 
-1. Delete the parameter, the dead `else` arms and `unified_mmv_row1`, and the
-   qualifier axis with them; S13d re-adds the axis for
-   `mmv_mw.decode_int8@dtype`. Moves the tuning hash on every device (the
-   parameter's rows leave the resolved set) and every snapshot.
-2. Keep it until S13d adds `mmv_mw.decode_int8@dtype`, then delete it in that
-   slice, so the axis never goes unused.
+**Decision:** keep it until S13d (`docs/plan/10-tunable-kernels.md`), which adds
+`mmv_mw.decode_int8@dtype` on the same axis; S13d deletes `mmv_mw.warps` in the
+same slice, so the axis never goes unused. The other option, deleting the
+parameter, the dead `else` arms, `unified_mmv_row1` and the axis now and
+re-adding the axis in S13d, was declined. S13d's deletion takes the parameter's
+rows out of every fixture's resolved set, so it moves the tuning hash and every
+snapshot; regenerate them there and say so. The dead `else` arms and
+`unified_mmv_row1` go with it.
 
 The recorder's `linear_mmv_mw` is still called by its parity tests
 (`mmv_mw_parity`, `weight_addr_parity`, `mmv_mrow_symmetric_q2k_q3k`) with an
-explicit count, so either way that kernel stays.
+explicit count, so that kernel stays either way.
 
 ### B-ENVROWS-DEAD — `infr_core::tier::EnvRows` has no caller (2026-11-29)
 

@@ -9,6 +9,7 @@ use half::f16;
 use infr_core::{backend::BufferUsage, error::Result, Backend};
 
 use super::{as_vk_buf, VulkanBackend};
+use crate::caps::I8cmLayout;
 
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn spv_words(bytes: &[u8]) -> Vec<u32> {
@@ -1178,13 +1179,34 @@ pub(crate) fn attn_nc_fa_spv(
         _ => return None,
     })
 }
+/// `(kernel cache name, spv)` of one of the int8 coopmat GEMM builds named `$name`: the default
+/// build for [`I8cmLayout::Rdna3Interleaved`], its `_gfx12` twin (`-DI8CM_GFX12`, build.rs) for
+/// [`I8cmLayout::Gfx12Blocked`]. The two names differ, so the kernel cache never hands one
+/// layout's pipeline to the other.
+macro_rules! i8cm_spv {
+    ($layout:expr, $name:literal) => {{
+        match $layout {
+            I8cmLayout::Rdna3Interleaved => {
+                const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
+                static S: OnceLock<Vec<u32>> = OnceLock::new();
+                ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
+            }
+            I8cmLayout::Gfx12Blocked => {
+                const NAME: &str = concat!($name, "_gfx12");
+                const BYTES: &[u8] =
+                    include_bytes!(concat!(env!("OUT_DIR"), "/", $name, "_gfx12.spv"));
+                static S: OnceLock<Vec<u32>> = OnceLock::new();
+                (NAME, S.get_or_init(|| spv_words(BYTES)).as_slice())
+            }
+        }
+    }};
+}
 /// SPIR-V for the int8 cooperative-matrix (WMMA) prefill GEMM, Q8_0 only — measurement kernel
-/// gated behind `INFR_I8_COOPMAT=1` (see `native_gemm_i8cm_q8_0.comp` for the design doc).
+/// gated behind `INFR_I8_COOPMAT=1` (see `native_gemm_i8cm_q8_0.comp` for the design doc), in
+/// the build that reads `layout`: `(kernel cache name, spv)`.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
-pub(crate) fn native_gemm_i8cm_q8_0_spv() -> &'static [u32] {
-    const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_i8cm_q8_0.spv"));
-    static S: OnceLock<Vec<u32>> = OnceLock::new();
-    S.get_or_init(|| spv_words(BYTES))
+pub(crate) fn native_gemm_i8cm_q8_0_spv(layout: I8cmLayout) -> (&'static str, &'static [u32]) {
+    i8cm_spv!(layout, "native_gemm_i8cm_q8_0")
 }
 /// `-DSTREAMED` twin of [`native_gemm_i8cm_q8_0_spv`]: the raw Q8_0 weight bytes read through an
 /// inline 64-bit buffer_reference into the resident arena instead of the bound binding-2 SSBO —
@@ -1192,13 +1214,33 @@ pub(crate) fn native_gemm_i8cm_q8_0_spv() -> &'static [u32] {
 /// `native_gemm_i8cm_q8_0_rowscale_streamed.spv` also compiles — same `rb()`/`NW()` seam, only the
 /// activation-scale binding differs — but isn't wired into Rust yet; covered by composition).
 #[cfg_attr(infr_profile, infr_prof::instrument)]
-pub(crate) fn native_gemm_i8cm_q8_0_streamed_spv() -> &'static [u32] {
-    const BYTES: &[u8] = include_bytes!(concat!(
-        env!("OUT_DIR"),
-        "/native_gemm_i8cm_q8_0_streamed.spv"
-    ));
-    static S: OnceLock<Vec<u32>> = OnceLock::new();
-    S.get_or_init(|| spv_words(BYTES))
+pub(crate) fn native_gemm_i8cm_q8_0_streamed_spv(
+    layout: I8cmLayout,
+) -> (&'static str, &'static [u32]) {
+    match layout {
+        I8cmLayout::Rdna3Interleaved => {
+            const BYTES: &[u8] = include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/native_gemm_i8cm_q8_0_streamed.spv"
+            ));
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            (
+                "native_gemm_i8cm_q8_0_streamed",
+                S.get_or_init(|| spv_words(BYTES)),
+            )
+        }
+        I8cmLayout::Gfx12Blocked => {
+            const BYTES: &[u8] = include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/native_gemm_i8cm_q8_0_gfx12_streamed.spv"
+            ));
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            (
+                "native_gemm_i8cm_q8_0_gfx12_streamed",
+                S.get_or_init(|| spv_words(BYTES)),
+            )
+        }
+    }
 }
 /// SPIR-V + cache name for the row-wise (whole-K) activation quant pass — int8-coopmat GEMM
 /// "Idea 2" measurement variant (see `quant_q8_row.comp`), gated behind `INFR_I8_ROW_SCALE=1`.
@@ -1344,18 +1386,18 @@ impl I8cmTile {
 }
 
 /// SPIR-V for the int8 cooperative-matrix K-quant prefill GEMM (`native_gemm_i8cm_kq.comp`):
-/// `(kernel cache name, spv)` for `dtype` at `tile`, `None` for a dtype it has no build for.
+/// `(kernel cache name, spv)` for `dtype` at `tile` in the build that reads `layout`, `None` for a
+/// dtype it has no build for.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn native_gemm_i8cm_kq_spv(
     dtype: infr_core::DType,
     tile: I8cmTile,
+    layout: I8cmLayout,
 ) -> Option<(&'static str, &'static [u32])> {
     macro_rules! spv {
-        ($name:literal) => {{
-            const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
-            static S: OnceLock<Vec<u32>> = OnceLock::new();
-            ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
-        }};
+        ($name:literal) => {
+            i8cm_spv!(layout, $name)
+        };
     }
     use infr_core::DType::*;
     Some(match (dtype, tile) {
@@ -1455,15 +1497,13 @@ pub(crate) fn native_gemm_dp4a_kq_lo_spv(
 }
 
 /// SPIR-V for the int8-coopmat GEMM's "Idea 2" whole-row-activation-scale measurement variant
-/// (see `native_gemm_i8cm_q8_0.comp` #ifdef ROW_SCALE), gated behind `INFR_I8_ROW_SCALE=1`.
+/// (see `native_gemm_i8cm_q8_0.comp` #ifdef ROW_SCALE), gated behind `INFR_I8_ROW_SCALE=1`, in the
+/// build that reads `layout`: `(kernel cache name, spv)`.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
-pub(crate) fn native_gemm_i8cm_q8_0_rowscale_spv() -> &'static [u32] {
-    const BYTES: &[u8] = include_bytes!(concat!(
-        env!("OUT_DIR"),
-        "/native_gemm_i8cm_q8_0_rowscale.spv"
-    ));
-    static S: OnceLock<Vec<u32>> = OnceLock::new();
-    S.get_or_init(|| spv_words(BYTES))
+pub(crate) fn native_gemm_i8cm_q8_0_rowscale_spv(
+    layout: I8cmLayout,
+) -> (&'static str, &'static [u32]) {
+    i8cm_spv!(layout, "native_gemm_i8cm_q8_0_rowscale")
 }
 /// SPIR-V for the MoE weighted-accumulate (sum of selected experts' down outputs into hidden).
 #[cfg_attr(infr_profile, infr_prof::instrument)]
@@ -2464,8 +2504,8 @@ pub(crate) fn mla_kernel(sg: bool, ff: bool, bias: bool) -> (&'static str, &'sta
     }
 }
 /// SPIR-V for the int8 coopmat accumulator-layout known-answer probe (`coopmat_i8_layout.comp`) —
-/// dispatched once at init when the i8 coopmat tier is opted into, to check that this driver lays a
-/// 16x16 SINT32 accumulator fragment out the way `native_gemm_i8cm_q8_0.comp` reads it.
+/// dispatched once at init when an int8 coopmat tier could run, to find which layout this driver
+/// gives a 16x16 SINT32 accumulator fragment, and so which int8 coopmat GEMM build it gets.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn coopmat_i8_layout_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -4237,7 +4277,13 @@ mod tests {
             (infr_core::DType::Q6K, "Q6K"),
         ] {
             for tile in [I8cmTile::L, I8cmTile::M] {
-                let (name, _) = native_gemm_i8cm_kq_spv(dtype, tile).expect("i8cm build");
+                let (name, _) = native_gemm_i8cm_kq_spv(dtype, tile, I8cmLayout::Rdna3Interleaved)
+                    .expect("i8cm build");
+                // The gfx12 build is the same entry with `-DI8CM_GFX12` added (build.rs's twin
+                // expansion), so it shares these defines.
+                let (gfx12, _) = native_gemm_i8cm_kq_spv(dtype, tile, I8cmLayout::Gfx12Blocked)
+                    .expect("i8cm gfx12 build");
+                assert_eq!(gfx12, format!("{name}_gfx12"));
                 let at = build
                     .find(&format!("\"{name}\""))
                     .unwrap_or_else(|| panic!("{name} not in build.rs"));
@@ -4251,6 +4297,39 @@ mod tests {
                     assert!(entry.contains(&want), "{name}: {entry} lacks {want}");
                 }
             }
+        }
+    }
+
+    /// Each int8 coopmat GEMM has a distinct build per accumulator layout, under its own kernel
+    /// name: a gfx12 lookup that fell back to the RDNA3 SPIR-V (a define that never reached the
+    /// shader, a twin wired to the wrong file) would read the wrong rows on RDNA4.
+    #[test]
+    fn i8cm_layout_builds_are_distinct() {
+        use infr_core::DType::{Q4K, Q5K, Q6K};
+        let (r, g) = (I8cmLayout::Rdna3Interleaved, I8cmLayout::Gfx12Blocked);
+        let mut pairs = vec![
+            (native_gemm_i8cm_q8_0_spv(r), native_gemm_i8cm_q8_0_spv(g)),
+            (
+                native_gemm_i8cm_q8_0_streamed_spv(r),
+                native_gemm_i8cm_q8_0_streamed_spv(g),
+            ),
+            (
+                native_gemm_i8cm_q8_0_rowscale_spv(r),
+                native_gemm_i8cm_q8_0_rowscale_spv(g),
+            ),
+        ];
+        for dt in [Q4K, Q5K, Q6K] {
+            for tile in [I8cmTile::L, I8cmTile::M] {
+                pairs.push((
+                    native_gemm_i8cm_kq_spv(dt, tile, r).expect("build"),
+                    native_gemm_i8cm_kq_spv(dt, tile, g).expect("build"),
+                ));
+            }
+        }
+        for ((rn, rs), (gn, gs)) in pairs {
+            assert_ne!(rn, gn, "one kernel cache name for both layouts");
+            assert!(gn.contains("_gfx12"), "{gn}");
+            assert_ne!(rs, gs, "{rn} and {gn} are the same SPIR-V");
         }
     }
 

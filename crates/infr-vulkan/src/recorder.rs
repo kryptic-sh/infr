@@ -3158,8 +3158,9 @@ impl<'a> Recorder<'a> {
     /// int8 cooperative-matrix prefill GEMM for a K-quant weight (`native_gemm_i8cm_kq.comp`):
     /// `c[m, n] = qa·Wᵀ` with `qa`/`dact`/`sact` from [`Self::quant_q8`] and the weight read by
     /// its 64-bit device address `w_addr` from element `w_base`. Writes only the `m` real rows of
-    /// `c`. The adapter dispatches it only once the accumulator-layout probe has passed
-    /// (`VulkanBackend::i8cm_kq_ready`); the shape contract is asserted here.
+    /// `c`. The adapter dispatches it only once the accumulator-layout probe has recognised
+    /// this device's layout (`VulkanBackend::i8cm_kq_ready`), which picks the build; the shape
+    /// contract is asserted here.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn matmul_i8cm_kq(
         &self,
@@ -3175,8 +3176,9 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        let (name, spv) = crate::gemm::native_gemm_i8cm_kq_spv(dtype, tile)
-            .unwrap_or_else(|| panic!("matmul_i8cm_kq: no int8 coopmat build for {dtype:?}"));
+        let (name, spv) =
+            crate::gemm::native_gemm_i8cm_kq_spv(dtype, tile, self.be.i8cm_build_layout())
+                .unwrap_or_else(|| panic!("matmul_i8cm_kq: no int8 coopmat build for {dtype:?}"));
         assert!(
             k.is_multiple_of(256) && w_base.is_multiple_of(256),
             "{name}: k ({k}) and w_base ({w_base}) must be whole K-quant superblocks"
@@ -3216,7 +3218,7 @@ impl<'a> Recorder<'a> {
 
     /// int8 cooperative-matrix (WMMA) prefill GEMM for Q8_0 weights — MEASUREMENT kernel, gated by
     /// the adapter behind `VulkanBackend::i8_coopmat_ready` (`INFR_I8_COOPMAT=1` +
-    /// `caps.i8_coopmat` + this driver having PASSED the accumulator-layout probe; see
+    /// `caps.i8_coopmat` + the accumulator-layout probe having RECOGNISED this driver's layout; see
     /// `native_gemm_i8cm_q8_0.comp` for the design doc: 16x16 tile per workgroup, per-Q8_0-block
     /// int32 WMMA dot + in-fragment scale epilogue). The layout gate is the ADAPTER's, not this
     /// method's — a direct caller (the `parity`-feature resident-vs-streamed test) dispatches the
@@ -3237,14 +3239,9 @@ impl<'a> Recorder<'a> {
         n: usize,
     ) {
         assert_native_k("matmul_i8cm_q8_0", k);
-        self.label_gemm("native_gemm_i8cm_q8_0", m, k, n);
-        let kern = self.be.kernel_sg(
-            "native_gemm_i8cm_q8_0",
-            crate::gemm::native_gemm_i8cm_q8_0_spv(),
-            4,
-            16,
-            32,
-        );
+        let (name, spv) = crate::gemm::native_gemm_i8cm_q8_0_spv(self.be.i8cm_build_layout());
+        self.label_gemm(name, m, k, n);
+        let kern = self.be.kernel_sg(name, spv, 4, 16, 32);
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
@@ -3284,14 +3281,10 @@ impl<'a> Recorder<'a> {
         n: usize,
     ) {
         assert_native_k("matmul_i8cm_q8_0_at", k);
-        self.label_gemm("native_gemm_i8cm_q8_0_streamed", m, k, n);
-        let kern = self.be.kernel_sg(
-            "native_gemm_i8cm_q8_0_streamed",
-            crate::gemm::native_gemm_i8cm_q8_0_streamed_spv(),
-            4,
-            24,
-            32,
-        );
+        let (name, spv) =
+            crate::gemm::native_gemm_i8cm_q8_0_streamed_spv(self.be.i8cm_build_layout());
+        self.label_gemm(name, m, k, n);
+        let kern = self.be.kernel_sg(name, spv, 4, 24, 32);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
@@ -3327,14 +3320,10 @@ impl<'a> Recorder<'a> {
         n: usize,
     ) {
         assert_native_k("matmul_i8cm_q8_0_rowscale", k);
-        self.label_gemm("native_gemm_i8cm_q8_0_rowscale", m, k, n);
-        let kern = self.be.kernel_sg(
-            "native_gemm_i8cm_q8_0_rowscale",
-            crate::gemm::native_gemm_i8cm_q8_0_rowscale_spv(),
-            4,
-            16,
-            32,
-        );
+        let (name, spv) =
+            crate::gemm::native_gemm_i8cm_q8_0_rowscale_spv(self.be.i8cm_build_layout());
+        self.label_gemm(name, m, k, n);
+        let kern = self.be.kernel_sg(name, spv, 4, 16, 32);
         let mut push = [0u8; 16];
         push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());

@@ -13,7 +13,8 @@
 //   Q6_K:      w = d·sc16·(q − 32), one scale per 16-element half → one int32 product per half.
 // Reading accumulator elements directly relies on the fragment layout `coopmat_i8_layout.comp`
 // verifies at init (`VulkanBackend::verify_i8_coopmat_layout`): lane `l` owns elements
-// (2·e + (l >> 4), l & 15). Nothing dispatches this kernel unless that probe passed.
+// (row, col) = (FRAG_ROW_AT(0, e, l >> 4), l & 15), FRAG_ROW_AT below being the layout the probe
+// found. Nothing dispatches this kernel unless the probe recognised the layout.
 //
 // Workgroup tile BT tokens × BW weight rows, each subgroup a 32×32 block of it (2×2 fragments),
 // k staged BK_STEP blocks of 32 at a time through shared memory, the next step's global reads
@@ -29,6 +30,16 @@
 #extension GL_KHR_shader_subgroup_basic : require
 
 #include "native_weight_addr.glsl"
+
+// The row, counted from fragment row `base`, of accumulator element `e` held by a lane in half `h`
+// (= lane>>4); its column is always lane&15. The host picks the build matching the probed layout:
+//   default:      RDNA3 interleaves the halves, row = 2*e + h.
+//   -DI8CM_GFX12: gfx12 (RDNA4) gives each half a contiguous block of 8 rows, row = 8*h + e.
+#ifdef I8CM_GFX12
+#define FRAG_ROW_AT(base, e, h) ((base) + 8u * (h) + (e))
+#else
+#define FRAG_ROW_AT(base, e, h) ((base) + 2u * (e) + (h))
+#endif
 
 #if !defined(FMT_Q4K) && !defined(FMT_Q5K) && !defined(FMT_Q6K)
 #error "native_gemm_i8cm_kq: define FMT_Q4K, FMT_Q5K or FMT_Q6K"
@@ -116,7 +127,7 @@ void main() {
                 float as_[8];
 #endif
                 [[unroll]] for (uint e = 0u; e < 8u; e++) {
-                    uint tr = wt0 + r * FRAG + 2u * e + rhalf;
+                    uint tr = FRAG_ROW_AT(wt0 + r * FRAG, e, rhalf);
                     ad[e] = Ad[ks * BT + tr];
 #ifndef FMT_Q6K
                     as_[e] = Asum[ks * BT + tr];
@@ -156,7 +167,7 @@ void main() {
             uint s = (r * 2u + cf) * 8u;
             uint oc = o0 + ww0 + cf * FRAG + col;
             [[unroll]] for (uint e = 0u; e < 8u; e++) {
-                uint tr = t0 + wt0 + r * FRAG + 2u * e + rhalf;
+                uint tr = FRAG_ROW_AT(t0 + wt0 + r * FRAG, e, rhalf);
                 if (tr < pc.m) {
                     c[tr * pc.n + oc] = sums[s + e];
                 }

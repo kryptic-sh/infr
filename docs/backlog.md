@@ -359,20 +359,30 @@ turns it on.
 
 RDNA4 resolves as `DeviceArch::AmdRdna4` (`caps::device_architecture`, keyed on
 `VK_EXT_shader_float8`). A driver too old to advertise that extension still
-classifies an RDNA4 card as `AmdRdna3`, as upstream does. No row in
-`crates/infr-vulkan/src/tuning/table.toml` names either architecture, so an
-RDNA4 card gets the generic defaults, except that under the AMD proprietary
-driver (Windows and amdgpu-pro) the two driver-wide rows
-`amd-proprietary-split-k` and `amd-proprietary-i8cm-kq` still apply: they match
-on vendor and driver only, were measured on an RX 7900 XTX, and stay as plan 20
-decides until they are measured on RDNA4. Under the AMD Windows driver the int8
-coopmat layout probe refuses on the RX 9060 XT (readback (1,0) = 129, expected
-17), so the int8 coopmat tier `amd-proprietary-i8cm-kq` turns on is off there in
-practice.
+classifies an RDNA4 card as `AmdRdna3`, as upstream does. The one row in
+`crates/infr-vulkan/src/tuning/table.toml` that names `AmdRdna4`,
+`amd-proprietary-rdna4-i8cm-kq-off`, keeps the int8 coopmat K-quant GEMM off.
+Otherwise an RDNA4 card gets the generic defaults, except that under the AMD
+proprietary driver (Windows and amdgpu-pro) the driver-wide row
+`amd-proprietary-split-k` still applies: it matches on vendor and driver only,
+was measured on an RX 7900 XTX, and stays as plan 20 decides until it is
+measured on RDNA4.
+
+The int8 coopmat accumulator layout probe found the gfx12 layout on the RX 9060
+XT under Mesa RADV 25.3.5: component `i` of lane `l` holds row `8*(l>>4) + i`,
+where RDNA3 holds row `2*i + (l>>4)`. The AMD Windows driver 2.0.416 refused the
+old probe, which assumed RDNA3's layout, at the same element ((1,0) read back as
+129, expected 17). The int8 coopmat GEMMs now have a `_gfx12` build per kernel
+that the probe's result selects (`caps::I8cmLayout`), so the probe arms the tier
+on RDNA4; it stays off by default there until it is measured. An RDNA4 card
+whose driver predates `VK_EXT_shader_float8` classifies as `AmdRdna3`, so under
+the AMD proprietary driver `amd-proprietary-i8cm-kq` would turn the K-quant GEMM
+on for it, in the gfx12 build.
 
 What is confirmed: the RX 9060 XT advertises `VK_EXT_shader_float8` with
 `shaderFloat8` true under Mesa RADV 25.3.5 and under the AMD Windows driver
-2.0.416. Nothing else below has been measured on it:
+2.0.416. Each item below is unmeasured on it except where the item says what was
+run:
 
 - **The probe on hardware.** The bucket rule is unit-tested over synthetic
   probes (`caps::tests::float8_separates_rdna4_from_rdna3`) and the
@@ -383,8 +393,41 @@ What is confirmed: the RX 9060 XT advertises `VK_EXT_shader_float8` with
   drivers' coopmat enumeration is believed on RDNA4 as on RDNA3 (llama.cpp does
   the same); the int8 layout probe above is the only coopmat dispatch recorded
   on an RDNA4 card under them.
-- **The tolerance gate.** `docs/gpu-tolerance.md` records no run on an RDNA4
-  card yet, under either driver.
+- **The int8 coopmat GEMMs' gfx12 builds.** Run on an RX 9060 XT (Vulkan0), Mesa
+  RADV 25.3.5, Linux, on this change's builds, with `INFR_I8_COOPMAT=1` and
+  `INFR_TUNE=gemm_i8cm_kq.enabled=true`:
+  - Op parity:
+    `cargo nextest run -p infr-vulkan --release --features parity --run-ignored only`
+    on `i8cm_kq_matches_its_decomposition`,
+    `i8cm_q8_0_matches_its_decomposition`, `i8cm_matches_resident`,
+    `streamed_narrow_q4k_takes_the_resident_gemm_on_coopmat` and
+    `streamed_breaching_weight_keeps_the_gemv` gave "5 tests run: 5 passed". The
+    Q8_0 test reported the `Gfx12Blocked` build, and the streamed test built
+    `native_gemm_i8cm_q4k_m_gfx12`.
+  - The init log reads "int8 coopmat: accumulator fragment layout verified on
+    this driver as gfx12 blocked (row = 8\*(lane>>4) + i)".
+  - `gpu_seam_tolerance` (reference cache on) gave "14 tests run: 13 passed, 1
+    failed". The forced runs built `native_gemm_i8cm_q4k_m_gfx12`,
+    `native_gemm_i8cm_q6k_l_gfx12` and `native_gemm_i8cm_q6k_m_gfx12`. The one
+    failure, `gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only`, was
+    refused with "VRAM budget exceeded … 15.67 GiB already in use": a 16 GB
+    drop-lag VRAM refusal, where a forced run opens while the previous backend's
+    freed memory is still counted. It also fails intermittently on main without
+    i8cm: on main f8ab22a0 the same test failed 2 of 3 back-to-back runs on this
+    card.
+  - Timing, indicative only: one unalternated run while other builds loaded the
+    CPU, so not a measurement. Qwen3-1.7B Q4_K_M pp512, 3 reps, read 5849.7 t/s
+    with i8cm on and 6317.6 t/s with the default (i8cm off): the tier is slower
+    here, consistent with keeping it off by default on RDNA4. A proper
+    alternated measurement is owed.
+
+  Still owed: the probe's raw readback under the AMD Windows driver, and timing
+  under it.
+
+- **The tolerance gate.** The one run on an RDNA4 card is the RADV
+  `gpu_seam_tolerance` run in the item above, with the reference cache mode `on`
+  (the default); `docs/gpu-tolerance.md` does not record it yet, and nothing has
+  run under the AMD Windows driver.
 - **The f8 and bf16 feature bits and tiers** (B-HWDET-FEATUREBITS).
 - **llama.cpp's RDNA4-specific choices**, none ported: the `q_in_regs` occupancy
   pad for flash attention at `hsk > 256`, the formats it keeps off the int8

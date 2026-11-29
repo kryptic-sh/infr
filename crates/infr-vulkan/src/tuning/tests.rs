@@ -573,6 +573,30 @@ params = { "gemv_sg.rows" = 2 }
     assert_eq!(source("rx9060xt-radv"), "default");
 }
 
+/// The int8 coopmat K-quant GEMM stays off on an RDNA4 card under the AMD proprietary driver,
+/// whose driver-wide row turns it on for RDNA3: the layout probe now arms it there, and nothing
+/// has measured it. RDNA3 under that driver keeps it on; a user still opts in.
+#[test]
+fn i8cm_kq_stays_off_on_rdna4_under_amd_proprietary() {
+    let mut rdna4 = fixture("rx9060xt-radv");
+    rdna4.driver = Some("AMD_PROPRIETARY".to_string());
+    let builtin = table::builtin();
+    let r = resolve_with(&rdna4, &Config::default(), builtin, None).unwrap();
+    assert_eq!(
+        value_of(&r, "gemm_i8cm_kq.enabled"),
+        (
+            "false".into(),
+            "row amd-proprietary-rdna4-i8cm-kq-off".into()
+        )
+    );
+    assert!(!r.tuning.i8cm_kq_enabled);
+    let on = env_cfg(&[("INFR_TUNE", "gemm_i8cm_kq.enabled=true")]);
+    let r = resolve_with(&rdna4, &on, builtin, None).unwrap();
+    assert!(r.tuning.i8cm_kq_enabled);
+    assert!(fixture_tuning("rx7900xtx-amdwin").i8cm_kq_enabled);
+    assert!(!fixture_tuning("rx9060xt-radv").i8cm_kq_enabled);
+}
+
 /// A qualified setting applies to its qualifier only and beats an unqualified one at its level.
 #[test]
 fn qualifiers_are_per_slot() {

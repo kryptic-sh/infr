@@ -33,6 +33,23 @@ date = "2026-11-15"
 command = "infr bench <model> -p 512 -n 0 -r 3, two interleaved runs against the previous build"
 evidence = "pp512 Qwen3-1.7B Q4_K_M 7580.6/7504.5 -> 11901.5/11869.9 t/s; LFM3-1.7B 7165.3/7045.8 -> 12098.1/12075.9; SmolLM3-3B 4000.9/3994.2 -> 6258.9/6253.3 (commit 9d197bb1, CHANGELOG)"
 
+# Keeps the row above off RDNA4: its speedup was measured on RDNA3, and RDNA4 runs the gfx12 build
+# of the kernel (a different accumulator layout), which nobody has timed or held to the tolerance
+# gate there yet. Unmeasured, so off; `INFR_TUNE=gemm_i8cm_kq.enabled=true` opts in.
+[[row]]
+id = "amd-proprietary-rdna4-i8cm-kq-off"
+match = { vendor = "amd", arch = "AmdRdna4", driver = "AMD_PROPRIETARY" }
+verified = "maintainer"
+params = { "gemm_i8cm_kq.enabled" = false }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 9060 XT (GFX1200)"
+driver = "AMD Windows driver 2.0.416 (AMD_PROPRIETARY)"
+date = "2026-11-29"
+command = "none: the row records that RDNA4 is unmeasured, not a measurement"
+evidence = "unmeasured on RDNA4 (docs/backlog.md B-RDNA4-UNMEASURED); amd-proprietary-i8cm-kq's numbers are RDNA3's"
+
 [[row]]
 id = "amd-proprietary-integrated-compute-queue"
 match = { vendor = "amd", driver = "AMD_PROPRIETARY", integrated = true }

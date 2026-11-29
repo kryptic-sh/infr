@@ -93,9 +93,9 @@ pub struct Capabilities {
     /// the adapter only dispatches it when `INFR_I8_COOPMAT=1` is also set (default off) — see
     /// adapter.rs's `Op::Linear` GEMM branch. The Vulkan backend adds a third gate the other
     /// tiers have no equivalent of: the kernel reads its accumulator elements at a (row,col)
-    /// mapping the cooperative-matrix spec fixes per IMPLEMENTATION, so that mapping is checked
-    /// against a known-answer product on the actual device before the tier is armed
-    /// (`VulkanBackend::verify_i8_coopmat_layout`).
+    /// mapping the cooperative-matrix spec fixes per IMPLEMENTATION, so that mapping is read
+    /// back from a known-answer product on the actual device, and the tier is armed only when it
+    /// is one a kernel build exists for (`VulkanBackend::verify_i8_coopmat_layout`).
     pub coopmat_i8: Option<(u32, u32, u32)>,
     /// bf16 (bfloat16) scalar storage/convert support (`VK_KHR_shader_bfloat16`-class). Distinct
     /// from `f16` (IEEE half): same 16 bits but 8 exponent / 7 mantissa. False on RDNA3.

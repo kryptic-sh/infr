@@ -6625,10 +6625,11 @@ fn quant_linear(
                 && (f8_wide || f8_narrow)
                 && be_.cfg().kernels.vulkan.f8_coopmat;
             // `i8_coopmat_ready` is `caps.i8_coopmat()` AND the `INFR_I8_COOPMAT=1` opt-in
-            // AND this driver having PASSED the accumulator-layout known-answer probe at
-            // init (see `VulkanBackend::verify_i8_coopmat_layout`): the kernel's
+            // AND the accumulator-layout known-answer probe at init having recognised this
+            // driver's layout (see `VulkanBackend::verify_i8_coopmat_layout`): the kernel's
             // in-fragment descale reads accumulator elements at a mapping that is fixed per
-            // implementation, so enumeration alone does not make it safe to dispatch.
+            // implementation, so enumeration alone does not make it safe to dispatch, and the
+            // recognised layout picks the build the recorder dispatches.
             let i8cm_ok = matches!(dt, infr_core::DType::Q8_0) && be_.i8_coopmat_ready();
             // NATIVE bf16 cooperative-matrix (WMMA) prefill GEMM — the `-DBF16CM` build of the
             // SAME production kernel (crates/infr-vulkan/shaders/native_gemm_warp.comp) that

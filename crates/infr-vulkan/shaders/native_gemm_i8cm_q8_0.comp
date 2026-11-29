@@ -39,15 +39,16 @@
 //    every block's int32 partial through `coopMatStore(...) -> barrier() -> reload` to apply the
 //    rank-1 d_act*d_w scale (coopmat's only scalar op multiplies the WHOLE matrix by one scalar).
 //    But `csub[i]` element access (`.length()`/`operator[]`) IS exposed by the extension, just with
-//    an implementation-defined i->(row,col) mapping. Empirically derived on this driver/config
-//    (16x16x16 SINT32 accumulator, wave32) via `coopmat_int8_test --fragment_layout` (loads a
-//    known matrix M[r*16+c]=r*16+c into an accumulator-use coopmat and dumps every lane's
-//    `csub[i]`): lane `lane` owns 8 elements, `csub[i]` at (row,col) = (2*i + (lane>>4), lane&15).
-//    Per the KHR_cooperative_matrix spec this component/index<->element mapping is fixed for a
-//    given (type,use,rows,cols,scope) regardless of whether the fragment was populated by
-//    coopMatLoad (as the probe does) or coopMatMulAdd (as the real kernel does), so it's safe to
-//    reuse here. Reading `csub[i]` directly and scale-accumulating removes the coopMatStore, the
-//    `Tmp` shared array, and the barrier that separated store from reload — measured +5-7% pp512
+//    an implementation-defined i->(row,col) mapping. The init-time layout probe
+//    (`coopmat_i8_layout.comp`, `VulkanBackend::verify_i8_coopmat_layout`) reads that mapping
+//    back on the device for this config (16x16x16 SINT32 accumulator, wave32): lane `lane` owns
+//    8 elements, `csub[i]` at (row,col) = (FRAG_ROW(i, lane>>4), lane&15), FRAG_ROW below being
+//    the layout the probe found, and the host dispatches the build for it. Per the
+//    KHR_cooperative_matrix spec this component/index<->element mapping is fixed for a given
+//    (type,use,rows,cols,scope) whether the fragment was populated by the probe's coopMatMulAdd
+//    or this kernel's, so the probe's answer holds here. Reading `csub[i]` directly and
+//    scale-accumulating removes the coopMatStore, the `Tmp` shared array, and the barrier that
+//    separated store from reload — measured +5-7% pp512
 //    on Qwen3-0.6B-Q8_0/RX7900XTX (9260 -> ~9800-9940 t/s), output byte-identical (greedy decode,
 //    100 tokens) to the pre-change kernel.
 //
@@ -92,6 +93,17 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #endif
 #include "wave64.glsl"
+
+// The row of accumulator element `csub[i]` held by a lane in half `h` (= lane>>4); its column is
+// always lane&15. The mapping is the hardware's, so the host verifies it at init
+// (`VulkanBackend::verify_i8_coopmat_layout`) and picks the build that matches:
+//   default:      RDNA3 interleaves the halves, row = 2*i + h.
+//   -DI8CM_GFX12: gfx12 (RDNA4) gives each half a contiguous block of 8 rows, row = 8*h + i.
+#ifdef I8CM_GFX12
+#define FRAG_ROW(i, h) (8u * (h) + (i))
+#else
+#define FRAG_ROW(i, h) (2u * (i) + (h))
+#endif
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
@@ -204,12 +216,11 @@ void main() {
             coopMatLoad(bf, Bs, kf, BK, gl_CooperativeMatrixLayoutColumnMajor);
             csub = coopMatMulAdd(af, bf, csub);
         }
-        // In-fragment epilogue (no coopMatStore/shared round trip): RDNA3's int32 16x16
-        // accumulator fragment layout was derived empirically (coopmat_int8_test --
-        // fragment_layout) and is fixed per (type,use,rows,cols,scope) per the KHR_cooperative_matrix
-        // spec, so it applies identically whether the fragment was populated by coopMatLoad (as the
-        // probe did) or by coopMatMulAdd (as here): lane `lane` owns 8 elements `csub[i]`, i in
-        // 0..8, at (row, col) = (2*i + (lane>>4), lane&15). Reading `csub[i]` directly and
+        // In-fragment epilogue (no coopMatStore/shared round trip): the int32 16x16 accumulator
+        // fragment layout is fixed per (type,use,rows,cols,scope) per the KHR_cooperative_matrix
+        // spec, so it applies identically whether the fragment was populated by coopMatLoad or by
+        // coopMatMulAdd (as here): lane `lane` owns 8 elements `csub[i]`, i in 0..8, at
+        // (row, col) = (FRAG_ROW(i, lane>>4), lane&15). Reading `csub[i]` directly and
         // scale-accumulating removes the coopMatStore + its barrier (the store/reload tax this
         // kernel's header documents) entirely.
 #ifndef ROW_SCALE
@@ -227,7 +238,7 @@ void main() {
             // dv (whole-row scale) applied ONCE after the block loop below, not per block.
             acc[i] += float(csub[i]) * wcol;
 #else
-            uint r = 2u * i + rHalf;
+            uint r = FRAG_ROW(i, rHalf);
             acc[i] += float(csub[i]) * dv[r] * wcol;
 #endif
         }
@@ -237,7 +248,7 @@ void main() {
     uint cc = lane & 15u;
     uint rHalf = lane >> 4u;
     [[unroll]] for (uint i = 0u; i < 8u; i++) {
-        uint r = 2u * i + rHalf;
+        uint r = FRAG_ROW(i, rHalf);
         uint gr = rowBase + r;
         if (gr < pc.m) {
 #ifdef ROW_SCALE

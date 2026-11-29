@@ -3648,9 +3648,10 @@ fn main() {
         ("splitk_reduce", "splitk_reduce", &[]),
         ("splitk_reduce", "splitk_reduce_kahan", &["-DKAHAN"]),
         ("bw_scan", "bw_scan", &[]),
-        // Known-answer probe for the int8 coopmat accumulator fragment layout the i8cm GEMM reads
-        // its `csub[i]` elements with — dispatched at init when that tier is opted into, and the
-        // tier is REFUSED when the readback disagrees (see caps.rs `check_i8_coopmat_layout`).
+        // Known-answer probe for the int8 coopmat accumulator fragment layout the i8cm GEMMs read
+        // their `csub[i]` elements with — dispatched at init when such a tier could run; the
+        // readback picks the GEMM build, and the tier is REFUSED when it is a layout no build
+        // reads (see caps.rs `check_i8_coopmat_layout`).
         ("coopmat_i8_layout", "coopmat_i8_layout", &[]),
         // Known-answer probe for the wave64 path's one-subgroup-per-small-workgroup assumption —
         // dispatched at init on a device that takes that path, which is REFUSED when it fails
@@ -3745,6 +3746,16 @@ fn main() {
                 let mut meta = base.2.clone();
                 meta.push("-DQ4K_PACKED_META".to_string());
                 out.push((base.0.clone(), format!("{}_packed_meta", base.1), meta));
+            }
+            // gfx12 twin of every int8 coopmat GEMM build (`-DI8CM_GFX12`): the same kernel
+            // reading its accumulator elements through the gfx12 (RDNA4) fragment layout instead
+            // of the RDNA3 one. The layout is the hardware's, so the backend picks the build the
+            // init-time probe recognised (`caps::I8cmLayout`); the define only swaps the
+            // `FRAG_ROW` macro, so the default build stays byte-identical.
+            if matches!(*src_stem, "native_gemm_i8cm_q8_0" | "native_gemm_i8cm_kq") {
+                let mut gfx12 = base.2.clone();
+                gfx12.push("-DI8CM_GFX12".to_string());
+                out.push((base.0.clone(), format!("{}_gfx12", base.1), gfx12));
             }
             if SG16_SOURCES.contains(src_stem) {
                 let mut sg_defines = base.2.clone();

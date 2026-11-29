@@ -72,7 +72,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   user row written for `AmdRdna3` stops applying to them; a row meant for both
   leaves `arch` out or is written once per name. `infr tune show` prints
   `AmdRdna4` for them in its `device:` and `match:` lines and in the
-  `device.arch` field of `--json`. No built-in row matches either name.
+  `device.arch` field of `--json`. No built-in row matches `AmdRdna3`; one
+  matches `AmdRdna4` (`amd-proprietary-rdna4-i8cm-kq-off`, under Added).
 - **`infr_llama::seam::ForcedLogits` gains `i8_dot`**, whether the Vulkan run
   used the packed int8 dot (`false` on the CPU), so a struct literal of it must
   set it.
@@ -202,6 +203,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `untimed_replays` count, and is now written for a profiled run that timed
   nothing. New public functions carry it: `infr_core::prof::note_untimed_replay`
   and, in `infr_prof_rt`, `arm_device_report` and `note_untimed_replay`.
+- **The int8 cooperative-matrix GEMMs have a build for RDNA4's accumulator
+  layout.** The init-time layout probe (`coopmat_i8_layout.comp`) now writes
+  every lane's raw accumulator components, and the host decodes them and names
+  the layout: RDNA3's, where component `i` of lane `l` is row `2*i + (l>>4)`, or
+  gfx12's, where it is row `8*(l>>4) + i` (the column is `l&15` in both). The RX
+  9060 XT's readback under Mesa RADV 25.3.5 is the gfx12 layout, and the AMD
+  Windows driver 2.0.416 refused the old probe at the same element. Each int8
+  coopmat GEMM (`native_gemm_i8cm_q8_0` with its row-scale and arena-addressed
+  builds, and the six `native_gemm_i8cm_q4k/q5k/q6k_l/_m`) gains a `_gfx12`
+  build (`-DI8CM_GFX12`), which the recorder dispatches when the probe found
+  that layout; the startup log names the layout it verified. Any other layout
+  still refuses the tier. The RDNA3 SPIR-V is byte-identical to before. RDNA4
+  does not take these GEMMs by default: the Q8_0 one stays behind
+  `INFR_I8_COOPMAT=1`, the K-quant one's `gemm_i8cm_kq.enabled` stays off under
+  RADV, and a new built-in row, `amd-proprietary-rdna4-i8cm-kq-off`, keeps it
+  off under the AMD proprietary driver, whose driver-wide
+  `amd-proprietary-i8cm-kq` row was measured on RDNA3 only.
+  `INFR_TUNE=gemm_i8cm_kq.enabled=true` opts in. One exception: an RDNA4 card
+  whose driver predates `VK_EXT_shader_float8` classifies as `AmdRdna3`, so
+  under the AMD proprietary driver `amd-proprietary-i8cm-kq` turns the K-quant
+  GEMM on there, in the gfx12 build. Its numbers are right, since the probe
+  picks the build, but its speed is unmeasured. New
+  `VulkanBackend::int8_coopmat_gfx12` says which build a backend dispatches, for
+  tests that assert the kernel a Linear took.
 - **`infr_plat::cache`: the host's data caches.** `Caches::detect` reads each
   cache level's size and the logical processors sharing each instance from the
   OS (`GetLogicalProcessorInformationEx` on Windows, `/sys/devices/system/cpu`
@@ -934,13 +959,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   startup banner and `infr tune show` name `AmdRdna4`, and a tuning row matching
   `AmdRdna3` no longer applies (see Breaking). The cooperative-matrix trust rule
   for the AMD proprietary and AMDVLK drivers believes RDNA4 as it believes
-  RDNA3, so their coopmat tiers stay live. No built-in row names either
-  architecture, but two driver-wide rows, `amd-proprietary-split-k` and
-  `amd-proprietary-i8cm-kq`, match on vendor and driver only: measured on an
-  RDNA3 RX 7900 XTX, they still apply to RDNA4 cards under the AMD proprietary
-  driver (Windows and amdgpu-pro) until they are measured there. A new tuning
-  fixture, `rx9060xt-radv`, is the RX 9060 XT's `infr tune show --json` dump
-  under Mesa RADV 25.3.5.
+  RDNA3, so their coopmat tiers stay live. No built-in row names `AmdRdna3`, but
+  two driver-wide rows, `amd-proprietary-split-k` and `amd-proprietary-i8cm-kq`,
+  match on vendor and driver only: measured on an RDNA3 RX 7900 XTX, the first
+  still applies to RDNA4 cards under the AMD proprietary driver (Windows and
+  amdgpu-pro) until it is measured there, and
+  `amd-proprietary-rdna4-i8cm-kq-off` overrides the second (above, under Added).
+  A new tuning fixture, `rx9060xt-radv`, is the RX 9060 XT's
+  `infr tune show --json` dump under Mesa RADV 25.3.5.
 - **The non-coopmat flash prefill attention unrolls P·V in 8-key groups** by
   default, instead of leaving its loop over all 64 keys of a block for the
   driver to unroll whole (`attn_nc_fa.comp`, contributed in PR 123), which stops

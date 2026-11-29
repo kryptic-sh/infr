@@ -604,11 +604,12 @@ struct VulkanShared {
     /// No matrix units and no fast int8 dot: seeds the submit splitter even on a discrete GPU.
     slow_device: bool,
     /// Set once the int8 coopmat accumulator-layout known-answer probe has run on this device:
-    /// `true` = this driver lays the fragment out the way `native_gemm_i8cm_q8_0.comp` reads it.
-    /// UNSET when the probe was never run, which is every default run — the tier it guards is
-    /// opt-in (`INFR_I8_COOPMAT=1`), so the probe's init cost is only paid by a caller asking for
-    /// it. Read through [`VulkanBackend::i8_coopmat_ready`], where unset means "not usable".
-    i8cm_layout_ok: OnceLock<bool>,
+    /// `Some(layout)` = this driver lays the fragment out in a layout an int8 coopmat GEMM build
+    /// reads, `None` = the probe refused. UNSET when the probe was never run, which is every run
+    /// that could not dispatch an int8 coopmat GEMM, so the probe's init cost is only paid by a
+    /// run that could use one. Read through [`VulkanBackend::i8cm_layout`], where unset means "not
+    /// usable".
+    i8cm_layout: OnceLock<Option<crate::caps::I8cmLayout>>,
     /// `VK_KHR_push_descriptor` loader, when the device supports it — every dispatch's
     /// descriptor binding then records via `cmd_push_descriptor_set` (recorder.rs
     /// `bind_descriptors`) instead of a pooled `alloc_set` + `update_descriptor_sets` +
@@ -2247,6 +2248,14 @@ impl VulkanBackend {
         self.i8cm_kq_ready()
     }
 
+    /// Whether the int8 cooperative-matrix GEMMs dispatch their gfx12-layout builds, whose kernel
+    /// names end in `_gfx12`: the init-time layout probe found this device's accumulator fragment
+    /// in the gfx12 (RDNA4) layout. A test that asserts which kernel a Linear took names the
+    /// build with it.
+    pub fn int8_coopmat_gfx12(&self) -> bool {
+        self.i8cm_build_layout() == crate::caps::I8cmLayout::Gfx12Blocked
+    }
+
     /// How many int8 coopmat K-quant GEMMs this backend has recorded, per tile, and how many
     /// activation quant passes their Linears recorded (one fewer per Linear that reused the
     /// previous one's). The output cannot show which GEMM or how many quant passes ran, so this
@@ -3091,7 +3100,7 @@ impl VulkanBackend {
         // on this driver, but int8 coopmat hung an OLDER Mesa (commit ad82a77) despite enumerating
         // fine there too — so detection alone does NOT make this capability a safe default; the
         // adapter requires `INFR_I8_COOPMAT=1` in addition to `caps.i8_coopmat()`, AND that the
-        // accumulator-layout known-answer probe passed on this driver
+        // accumulator-layout known-answer probe recognised this driver's layout
         // (`verify_i8_coopmat_layout`), before ever dispatching the kernel.
         let i8c = vk::ComponentTypeKHR::SINT8;
         let i32c = vk::ComponentTypeKHR::SINT32;
@@ -3790,7 +3799,7 @@ impl VulkanBackend {
                 rte_f16: AtomicBool::new(false),
                 wave64,
                 slow_device,
-                i8cm_layout_ok: OnceLock::new(),
+                i8cm_layout: OnceLock::new(),
                 push_descriptor,
                 external_memory_fd,
                 has_dma_buf: has_ext_mem_dma_buf,
@@ -4025,25 +4034,45 @@ impl VulkanBackend {
         res
     }
 
+    /// The int8 coopmat accumulator layout the init-time probe recognised on this device, which
+    /// picks the build of every int8 coopmat GEMM: `None` when the probe refused or never ran, and
+    /// then nothing may dispatch one through the adapter (see
+    /// [`Self::verify_i8_coopmat_layout`]).
+    pub(crate) fn i8cm_layout(&self) -> Option<crate::caps::I8cmLayout> {
+        self.shared.i8cm_layout.get().copied().flatten()
+    }
+
+    /// The layout whose int8 coopmat GEMM build the recorder dispatches: the probed one, else the
+    /// RDNA3 build. The fallback only reaches a direct recorder caller that skips the adapter's
+    /// gate, which is the resident-vs-streamed parity test: it compares two spellings of one
+    /// build, which holds whatever the device's layout. Every production dispatch goes through
+    /// [`Self::i8_coopmat_ready`] or [`Self::i8cm_kq_ready`], which need a probed layout.
+    pub(crate) fn i8cm_build_layout(&self) -> crate::caps::I8cmLayout {
+        self.i8cm_layout()
+            .unwrap_or(crate::caps::I8cmLayout::Rdna3Interleaved)
+    }
+
     /// The int8 cooperative-matrix GEMM tier is usable on this device: the hardware enumerates the
     /// SINT8 16x16x16 config, the caller opted in (`INFR_I8_COOPMAT=1`), AND this driver was MEASURED
-    /// to lay its accumulator fragment out the way the kernel reads it (see
+    /// to lay its accumulator fragment out in a layout the kernel has a build for (see
     /// [`Self::verify_i8_coopmat_layout`]). The adapter's dispatch gate reads exactly this.
     pub(crate) fn i8_coopmat_ready(&self) -> bool {
-        self.cfg.kernels.vulkan.i8_coopmat && self.shared.i8cm_layout_ok.get() == Some(&true)
+        self.cfg.kernels.vulkan.i8_coopmat && self.i8cm_layout().is_some()
     }
 
     /// The int8 cooperative-matrix K-quant prefill GEMM (`native_gemm_i8cm_kq.comp`) may be
-    /// dispatched: the accumulator-layout probe passed (the kernel descales in-fragment exactly
-    /// like the Q8_0 one), and the `gemm_i8cm_kq.enabled` tuning parameter is on. Its generic
-    /// default is off; the built-in table's `amd-proprietary-i8cm-kq` row turns it on under the AMD
-    /// proprietary driver (`DriverId::AMD_PROPRIETARY`, which Linux AMDGPU-PRO reports as well as
-    /// the Windows driver; only the Windows driver was measured, CHANGELOG), and
-    /// `INFR_TUNE=gemm_i8cm_kq.enabled=false` turns it off. RADV stays on the f16 coopmat GEMM
+    /// dispatched: the accumulator-layout probe recognised the layout (the kernel descales
+    /// in-fragment exactly like the Q8_0 one), and the `gemm_i8cm_kq.enabled` tuning parameter is
+    /// on. Its generic default is off; the built-in table's `amd-proprietary-i8cm-kq` row turns it
+    /// on under the AMD proprietary driver (`DriverId::AMD_PROPRIETARY`, which Linux AMDGPU-PRO
+    /// reports as well as the Windows driver; only the Windows driver was measured, CHANGELOG),
+    /// and `INFR_TUNE=gemm_i8cm_kq.enabled=false` turns it off. RADV stays on the f16 coopmat GEMM
     /// until someone measures it there: int8 coopmat hung an older Mesa (commit ad82a77), and the
-    /// earlier Q8_0 int8 coopmat kernel lost to f16 on RDNA4 RADV (docs/perf/playbook.md).
+    /// earlier Q8_0 int8 coopmat kernel lost to f16 on RDNA4 RADV (docs/perf/playbook.md). An
+    /// RDNA4 card stays off under the AMD proprietary driver too (the
+    /// `amd-proprietary-rdna4-i8cm-kq-off` row): the kernel was only timed on RDNA3.
     pub(crate) fn i8cm_kq_ready(&self) -> bool {
-        self.i8cm_kq_wanted() && self.shared.i8cm_layout_ok.get() == Some(&true)
+        self.i8cm_kq_wanted() && self.i8cm_layout().is_some()
     }
 
     /// Whether this run could dispatch the K-quant int8 coopmat GEMM, before the layout probe.
@@ -4056,12 +4085,12 @@ impl VulkanBackend {
     /// driver that lays that fragment out differently and silently wrong GEMM results.
     ///
     /// `native_gemm_i8cm_q8_0.comp` and `native_gemm_i8cm_kq.comp` apply their per-block descale
-    /// IN-FRAGMENT, reading `csub[i]` as matrix element `(2*i + (lane>>4), lane&15)`. `KHR_cooperative_matrix` fixes that mapping per
-    /// IMPLEMENTATION, not across implementations: it was derived empirically on RADV/RDNA3 and no
-    /// other device here has ever run it. So the tier is only armed once this device has multiplied
-    /// two known matrices and read the product back through that same mapping — anything else
-    /// leaves the tier OFF with a loud error, which is the one behaviour that cannot produce
-    /// plausible wrong numbers on hardware nobody can test.
+    /// IN-FRAGMENT, reading `csub[i]` as one matrix element. `KHR_cooperative_matrix` fixes that
+    /// mapping per IMPLEMENTATION, not across implementations, so each kernel has one build per
+    /// layout it was written for ([`crate::caps::I8cmLayout`]). The tier is only armed once this
+    /// device has multiplied two known matrices and its readback named one of those layouts, which
+    /// then picks the build; any other layout leaves the tier OFF with a loud error, the one
+    /// behaviour that cannot produce plausible wrong numbers on hardware nobody can test.
     ///
     /// Does nothing (and costs nothing) unless a tier is both enumerated and wanted (the Q8_0
     /// opt-in, or [`Self::i8cm_kq_wanted`]), so a run that could not use one pays no init
@@ -4073,15 +4102,16 @@ impl VulkanBackend {
         }
         match self.run_i8_coopmat_layout_probe() {
             Ok(out) => match crate::caps::check_i8_coopmat_layout(&out) {
-                Ok(()) => {
-                    let _ = self.shared.i8cm_layout_ok.set(true);
+                Ok(layout) => {
+                    let _ = self.shared.i8cm_layout.set(Some(layout));
                     tracing::info!(
                         "[infr] int8 coopmat: accumulator fragment layout verified on this driver \
-                         — int8 coopmat GEMM tiers armed"
+                         as {} — int8 coopmat GEMM tiers armed",
+                        layout.name()
                     );
                 }
                 Err(why) => {
-                    let _ = self.shared.i8cm_layout_ok.set(false);
+                    let _ = self.shared.i8cm_layout.set(None);
                     tracing::error!(
                         "[infr] int8 coopmat REFUSED: {why}. The int8 coopmat GEMMs would \
                          return plausible wrong numbers on this driver, so they stay off and the \
@@ -4090,7 +4120,7 @@ impl VulkanBackend {
                 }
             },
             Err(e) => {
-                let _ = self.shared.i8cm_layout_ok.set(false);
+                let _ = self.shared.i8cm_layout.set(None);
                 tracing::error!(
                     "[infr] int8 coopmat REFUSED: the accumulator layout probe could not run \
                      on this device ({e}) — the int8 coopmat GEMMs stay off."

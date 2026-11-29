@@ -577,19 +577,21 @@ const FRAG_ELEMS_PER_LANE: i32 = 8;
 /// The subgroup size the int8 coopmat kernel is pinned to (`kernel_sg(..., 32)`) and whose lane
 /// numbering its `lane>>4` / `lane&15` mapping is written for.
 const FRAG_SUBGROUP: i32 = 32;
-/// Header words the layout probe writes before the matrix: `[0]` elements per lane, `[1]` subgroup
-/// size.
+/// Header words the layout probe writes before the accumulator components: `[0]` elements per
+/// lane, `[1]` subgroup size.
 pub(crate) const FRAG_PROBE_HEADER: usize = 2;
-/// Total i32 words the layout probe's output buffer holds.
-pub(crate) const FRAG_PROBE_WORDS: usize = FRAG_PROBE_HEADER + 16 * 16;
+/// Total i32 words the layout probe's output buffer holds: the header, then every lane's
+/// components, lane-major.
+pub(crate) const FRAG_PROBE_WORDS: usize =
+    FRAG_PROBE_HEADER + (FRAG_SUBGROUP * FRAG_ELEMS_PER_LANE) as usize;
 
 /// The known-answer inputs for the accumulator-layout probe: `(A row-major, B column-major)`, each
 /// 16x16 int8, laid out exactly as `coopmat_i8_layout.comp` loads them.
 ///
 /// `A[r][k] = [1, r, 0…]`, `B[k][c] = [c+1, 16, 0…]`, so the product is
-/// `C[r][c] = 16*r + c + 1` — every element DISTINCT (a scrambled fragment layout cannot
-/// accidentally reproduce it) and every element NON-ZERO (an element the layout never writes stays
-/// at the output buffer's zero-init and is therefore caught too).
+/// `C[r][c] = 16*r + c + 1` — every element DISTINCT (so a component's value names the element it
+/// holds) and every element NON-ZERO (a component the probe never writes stays at the output
+/// buffer's zero-init and is therefore caught too).
 pub(crate) fn frag_probe_inputs() -> (Vec<i8>, Vec<i8>) {
     let mut a = vec![0i8; 16 * 16];
     let mut b = vec![0i8; 16 * 16];
@@ -609,17 +611,59 @@ pub(crate) fn frag_probe_expected(row: usize, col: usize) -> i32 {
     16 * row as i32 + col as i32 + 1
 }
 
-/// Verify a layout-probe readback: does this device lay its int8 coopmat accumulator out the way
-/// `native_gemm_i8cm_q8_0.comp` assumes?
+/// How a device lays out the 16x16 SINT32 accumulator fragment of an int8 cooperative matrix at
+/// subgroup size 32: which matrix element accumulator component `csub[i]` of lane `lane` holds.
+/// In both layouts the column is `lane & 15` and each half of the subgroup (`lane >> 4`) owns
+/// eight rows; they differ in which eight.
 ///
-/// The kernel reads accumulator element `csub[i]` as matrix element
-/// `(row, col) = (2*i + (lane>>4), lane&15)` — a mapping `KHR_cooperative_matrix` fixes per
-/// IMPLEMENTATION, not across implementations, and which was derived empirically on RADV/RDNA3.
-/// The probe shader multiplies [`frag_probe_inputs`] and writes each element back through that same
-/// assumed mapping, so a device that lays the fragment out differently produces a matrix that is
-/// not the known product. Returns the reason on mismatch, for a log line and a refused tier — the
-/// alternative is plausible wrong numbers on hardware nobody here can test.
-pub(crate) fn check_i8_coopmat_layout(out: &[i32]) -> Result<(), String> {
+/// The int8 coopmat GEMMs (`native_gemm_i8cm_q8_0.comp`, `native_gemm_i8cm_kq.comp`) have one
+/// build per layout: the default one for [`Self::Rdna3Interleaved`] and the `-DI8CM_GFX12` one for
+/// [`Self::Gfx12Blocked`]. The probe ([`check_i8_coopmat_layout`]) decides which a device gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum I8cmLayout {
+    /// `row = 2*i + (lane >> 4)`: the two halves interleave row by row. RDNA3, under RADV and the
+    /// AMD proprietary driver.
+    Rdna3Interleaved,
+    /// `row = 8*(lane >> 4) + i`: each half owns a contiguous block of eight rows. gfx12 (RDNA4),
+    /// under RADV and the AMD proprietary driver.
+    Gfx12Blocked,
+}
+
+impl I8cmLayout {
+    /// Every layout a GEMM build exists for, in the order the probe tries them.
+    pub(crate) const ALL: [I8cmLayout; 2] =
+        [I8cmLayout::Rdna3Interleaved, I8cmLayout::Gfx12Blocked];
+
+    /// The `(row, col)` of accumulator component `i` of `lane` under this layout.
+    pub(crate) fn element(self, lane: usize, i: usize) -> (usize, usize) {
+        let half = lane >> 4;
+        let row = match self {
+            I8cmLayout::Rdna3Interleaved => 2 * i + half,
+            I8cmLayout::Gfx12Blocked => 8 * half + i,
+        };
+        (row, lane & 15)
+    }
+
+    /// A short name for log lines.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            I8cmLayout::Rdna3Interleaved => "RDNA3 interleaved (row = 2*i + (lane>>4))",
+            I8cmLayout::Gfx12Blocked => "gfx12 blocked (row = 8*(lane>>4) + i)",
+        }
+    }
+}
+
+/// Classify a layout-probe readback: which [`I8cmLayout`] does this device lay its int8 coopmat
+/// accumulator out in, if any?
+///
+/// The probe shader multiplies [`frag_probe_inputs`] and writes each lane's raw `csub[i]` to
+/// word `FRAG_PROBE_HEADER + lane*8 + i`. Every product element is distinct and non-zero
+/// ([`frag_probe_expected`]), so a value names the `(row, col)` it came from, and the readback is
+/// the device's whole component-to-element map. `KHR_cooperative_matrix` fixes that map per
+/// IMPLEMENTATION, not across implementations, so a map that matches no layout a GEMM build exists
+/// for refuses the tier with the reason: the alternative is plausible wrong numbers on hardware
+/// nobody here has tested.
+pub(crate) fn check_i8_coopmat_layout(out: &[i32]) -> Result<I8cmLayout, String> {
     if out.len() < FRAG_PROBE_WORDS {
         return Err(format!(
             "layout probe returned {} words, expected {FRAG_PROBE_WORDS}",
@@ -640,21 +684,53 @@ pub(crate) fn check_i8_coopmat_layout(out: &[i32]) -> Result<(), String> {
             out[1]
         ));
     }
-    for row in 0..16usize {
-        for col in 0..16usize {
-            let got = out[FRAG_PROBE_HEADER + row * 16 + col];
-            let want = frag_probe_expected(row, col);
-            if got != want {
+    // Decode every component to the element it holds.
+    let lanes = FRAG_SUBGROUP as usize;
+    let per_lane = FRAG_ELEMS_PER_LANE as usize;
+    let mut held = Vec::with_capacity(lanes * per_lane);
+    for lane in 0..lanes {
+        for i in 0..per_lane {
+            let v = out[FRAG_PROBE_HEADER + lane * per_lane + i];
+            if !(1..=256).contains(&v) {
                 return Err(format!(
-                    "accumulator element ({row},{col}) read back as {got}, expected {want} — this \
-                     driver does not lay a 16x16 SINT32 accumulator fragment out as \
-                     (2*i + (lane>>4), lane&15), which is what the int8 coopmat GEMM's in-fragment \
-                     descale assumes"
+                    "lane {lane} accumulator element {i} read back as {v}, which is no element of \
+                     the probe's 16x16 product: this driver's int8 coopmat multiply is wrong or \
+                     the element was never written"
                 ));
             }
+            let at = (v as usize - 1) / 16;
+            held.push((at, (v as usize - 1) % 16));
         }
     }
-    Ok(())
+    for layout in I8cmLayout::ALL {
+        if (0..lanes * per_lane).all(|k| held[k] == layout.element(k / per_lane, k % per_lane)) {
+            return Ok(layout);
+        }
+    }
+    // Name the first component that departs from the layout closest to the readback.
+    let mismatches = |l: I8cmLayout| {
+        (0..lanes * per_lane)
+            .filter(|&k| held[k] != l.element(k / per_lane, k % per_lane))
+            .count()
+    };
+    let closest = I8cmLayout::ALL
+        .into_iter()
+        .min_by_key(|&l| mismatches(l))
+        .expect("at least one layout");
+    let k = (0..lanes * per_lane)
+        .find(|&k| held[k] != closest.element(k / per_lane, k % per_lane))
+        .expect("a mismatch, or the layout would have matched");
+    let (lane, i) = (k / per_lane, k % per_lane);
+    let (row, col) = held[k];
+    let (want_row, want_col) = closest.element(lane, i);
+    Err(format!(
+        "lane {lane} accumulator element {i} holds C[{row}][{col}], where the closest known \
+         layout, {}, puts C[{want_row}][{want_col}] ({} of {} elements differ) — this driver \
+         lays a 16x16 SINT32 accumulator fragment out in a way no int8 coopmat GEMM build reads",
+        closest.name(),
+        mismatches(closest),
+        lanes * per_lane,
+    ))
 }
 
 // ── device limits ────────────────────────────────────────────────────────────────────────────────
@@ -1437,65 +1513,271 @@ mod tests {
     // ── int8 coopmat fragment layout ────────────────────────────────────────────────────────────
 
     /// Replay what the probe shader does on a device whose TRUE accumulator layout is `truth`:
-    /// every lane writes the element it owns into the slot the kernel's ASSUMED mapping names.
-    /// `truth(lane, i) -> (row, col)` is the driver's real fragment layout.
+    /// every lane writes each component it holds, raw, to its own slot.
+    /// `truth(lane, i) -> (row, col)` is the device's real fragment layout.
     fn simulate_probe(truth: impl Fn(usize, usize) -> (usize, usize)) -> Vec<i32> {
         let mut out = vec![0i32; FRAG_PROBE_WORDS];
         out[0] = FRAG_ELEMS_PER_LANE;
         out[1] = FRAG_SUBGROUP;
+        let per_lane = FRAG_ELEMS_PER_LANE as usize;
         for lane in 0..FRAG_SUBGROUP as usize {
-            for i in 0..FRAG_ELEMS_PER_LANE as usize {
-                let (true_row, true_col) = truth(lane, i);
-                // The value this lane actually holds is the product element at its TRUE position…
-                let value = frag_probe_expected(true_row, true_col);
-                // …and the shader stores it at the ASSUMED position.
-                let (row, col) = (2 * i + (lane >> 4), lane & 15);
-                if row < 16 {
-                    out[FRAG_PROBE_HEADER + row * 16 + col] = value;
-                }
+            for i in 0..per_lane {
+                let (row, col) = truth(lane, i);
+                out[FRAG_PROBE_HEADER + lane * per_lane + i] = frag_probe_expected(row, col);
             }
         }
         out
     }
 
-    /// The layout `native_gemm_i8cm_q8_0.comp` assumes, and which RADV/RDNA3 was measured to have.
-    fn radv_layout(lane: usize, i: usize) -> (usize, usize) {
+    /// RADV and the AMD proprietary driver on RDNA3.
+    fn rdna3_layout(lane: usize, i: usize) -> (usize, usize) {
         (2 * i + (lane >> 4), lane & 15)
     }
 
+    /// The RX 9060 XT (gfx1200) under Mesa RADV 25.3.5, as the probe read it back before it wrote
+    /// raw components: each lane's `csub[i]` stored at the RDNA3 position `(2*i + (lane>>4),
+    /// lane&15)`, one probed row per line. The AMD proprietary driver refused that probe at the
+    /// same element.
+    const RX9060XT_RADV_READBACK: &str = "\
+        I8CM_READBACK row  0: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n\
+        I8CM_READBACK row  1: 129 130 131 132 133 134 135 136 137 138 139 140 141 142 143 144\n\
+        I8CM_READBACK row  2: 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32\n\
+        I8CM_READBACK row  3: 145 146 147 148 149 150 151 152 153 154 155 156 157 158 159 160\n\
+        I8CM_READBACK row  4: 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48\n\
+        I8CM_READBACK row  5: 161 162 163 164 165 166 167 168 169 170 171 172 173 174 175 176\n\
+        I8CM_READBACK row  6: 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64\n\
+        I8CM_READBACK row  7: 177 178 179 180 181 182 183 184 185 186 187 188 189 190 191 192\n\
+        I8CM_READBACK row  8: 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80\n\
+        I8CM_READBACK row  9: 193 194 195 196 197 198 199 200 201 202 203 204 205 206 207 208\n\
+        I8CM_READBACK row 10: 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96\n\
+        I8CM_READBACK row 11: 209 210 211 212 213 214 215 216 217 218 219 220 221 222 223 224\n\
+        I8CM_READBACK row 12: 97 98 99 100 101 102 103 104 105 106 107 108 109 110 111 112\n\
+        I8CM_READBACK row 13: 225 226 227 228 229 230 231 232 233 234 235 236 237 238 239 240\n\
+        I8CM_READBACK row 14: 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127 128\n\
+        I8CM_READBACK row 15: 241 242 243 244 245 246 247 248 249 250 251 252 253 254 255 256\n";
+
+    /// That readback, turned back into the raw component form the probe writes now: component
+    /// `i` of `lane` is the value the old probe stored at `(2*i + (lane>>4), lane&15)`.
+    fn rx9060xt_radv_raw() -> Vec<i32> {
+        let probed: Vec<Vec<i32>> = RX9060XT_RADV_READBACK
+            .lines()
+            .map(|l| {
+                let (_, vals) = l.split_once(':').expect("a row line");
+                vals.split_whitespace()
+                    .map(|v| v.parse().expect("an integer"))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(probed.len(), 16);
+        assert!(probed.iter().all(|r| r.len() == 16));
+        let mut out = vec![0i32; FRAG_PROBE_WORDS];
+        out[0] = FRAG_ELEMS_PER_LANE;
+        out[1] = FRAG_SUBGROUP;
+        let per_lane = FRAG_ELEMS_PER_LANE as usize;
+        for lane in 0..FRAG_SUBGROUP as usize {
+            for i in 0..per_lane {
+                let (r, c) = rdna3_layout(lane, i);
+                out[FRAG_PROBE_HEADER + lane * per_lane + i] = probed[r][c];
+            }
+        }
+        out
+    }
+
     #[test]
-    fn layout_check_accepts_the_layout_the_kernel_assumes() {
+    fn layout_check_names_rdna3() {
         assert_eq!(
-            check_i8_coopmat_layout(&simulate_probe(radv_layout)),
-            Ok(())
+            check_i8_coopmat_layout(&simulate_probe(rdna3_layout)),
+            Ok(I8cmLayout::Rdna3Interleaved)
         );
     }
 
     #[test]
-    fn layout_check_rejects_a_different_fragment_layout() {
-        // A plausible alternative an implementation is free to have: lanes own a contiguous
-        // 8-element run of one row-pair block, i.e. row = i + 8*(lane>>4), col = lane&15.
-        let alt = |lane: usize, i: usize| (i + 8 * (lane >> 4), lane & 15);
-        let err = check_i8_coopmat_layout(&simulate_probe(alt)).unwrap_err();
-        assert!(err.contains("accumulator element"), "{err}");
-        // Column-major-ish: the lane indexes the ROW and i the column block.
+    fn layout_check_names_the_gfx12_readback() {
+        assert_eq!(
+            check_i8_coopmat_layout(&rx9060xt_radv_raw()),
+            Ok(I8cmLayout::Gfx12Blocked)
+        );
+        let gfx12 = |lane: usize, i: usize| (8 * (lane >> 4) + i, lane & 15);
+        assert_eq!(simulate_probe(gfx12), rx9060xt_radv_raw());
+    }
+
+    /// The two definitions of the row macro `name` in `src`, `(gfx12, default)`: the `#define`
+    /// lines under `#ifdef I8CM_GFX12` and under its `#else`. Each is `(parameters, body)`, the
+    /// body with its whitespace removed.
+    fn frag_row_macro(src: &str, name: &str) -> [(Vec<String>, String); 2] {
+        let lines: Vec<&str> = src.lines().map(str::trim).collect();
+        let start = lines
+            .iter()
+            .position(|l| *l == "#ifdef I8CM_GFX12")
+            .expect("an #ifdef I8CM_GFX12 block");
+        let block = &lines[start..];
+        let at = |end: &str| block.iter().position(|l| *l == end).expect(end);
+        let (else_at, end_at) = (at("#else"), at("#endif"));
+        let def = |part: &[&str]| {
+            let prefix = format!("#define {name}(");
+            let line = part
+                .iter()
+                .find(|l| l.starts_with(&prefix))
+                .unwrap_or_else(|| panic!("no `#define {name}` in the branch"));
+            let rest = &line[prefix.len()..];
+            let close = rest.find(')').expect("a parameter list");
+            let params = rest[..close]
+                .split(',')
+                .map(|p| p.trim().to_string())
+                .collect();
+            let body: String = rest[close + 1..].split_whitespace().collect();
+            (params, body)
+        };
+        [def(&block[1..else_at]), def(&block[else_at + 1..end_at])]
+    }
+
+    /// Evaluate a macro body of unsigned literals (`8u`), parameters, `+`, `*` and parentheses,
+    /// with `args` bound to the parameters.
+    fn eval_frag_row(body: &str, params: &[String], args: &[usize]) -> usize {
+        fn sum(s: &[u8], p: &mut usize, env: &dyn Fn(&str) -> usize) -> usize {
+            let mut v = product(s, p, env);
+            while *p < s.len() && s[*p] == b'+' {
+                *p += 1;
+                v += product(s, p, env);
+            }
+            v
+        }
+        fn product(s: &[u8], p: &mut usize, env: &dyn Fn(&str) -> usize) -> usize {
+            let mut v = atom(s, p, env);
+            while *p < s.len() && s[*p] == b'*' {
+                *p += 1;
+                v *= atom(s, p, env);
+            }
+            v
+        }
+        fn atom(s: &[u8], p: &mut usize, env: &dyn Fn(&str) -> usize) -> usize {
+            if s[*p] == b'(' {
+                *p += 1;
+                let v = sum(s, p, env);
+                assert_eq!(s[*p], b')', "unbalanced macro body");
+                *p += 1;
+                return v;
+            }
+            let start = *p;
+            while *p < s.len() && (s[*p].is_ascii_alphanumeric() || s[*p] == b'_') {
+                *p += 1;
+            }
+            let tok = std::str::from_utf8(&s[start..*p]).unwrap();
+            assert!(
+                !tok.is_empty(),
+                "unexpected `{}` in a macro body",
+                s[*p] as char
+            );
+            match tok.strip_suffix('u').and_then(|n| n.parse().ok()) {
+                Some(n) => n,
+                None => env(tok),
+            }
+        }
+        let env = |name: &str| {
+            let k = params
+                .iter()
+                .position(|p| p == name)
+                .unwrap_or_else(|| panic!("`{name}` is no macro parameter"));
+            args[k]
+        };
+        let s = body.as_bytes();
+        let mut p = 0;
+        let v = sum(s, &mut p, &env);
+        assert_eq!(p, s.len(), "trailing text in macro body `{body}`");
+        v
+    }
+
+    #[test]
+    fn layout_element_matches_the_shaders() {
+        // The row macros the two GEMMs index their accumulator with, per build, must give the row
+        // `I8cmLayout::element` gives: the probe's answer only picks the right build if the build
+        // reads the layout the probe named.
+        let q8_0 = include_str!("../shaders/native_gemm_i8cm_q8_0.comp");
+        let kq = include_str!("../shaders/native_gemm_i8cm_kq.comp");
+        let [q8_gfx12, q8_rdna3] = frag_row_macro(q8_0, "FRAG_ROW");
+        let [kq_gfx12, kq_rdna3] = frag_row_macro(kq, "FRAG_ROW_AT");
+        for (layout, (q8_params, q8_body), (kq_params, kq_body)) in [
+            (I8cmLayout::Gfx12Blocked, &q8_gfx12, &kq_gfx12),
+            (I8cmLayout::Rdna3Interleaved, &q8_rdna3, &kq_rdna3),
+        ] {
+            for lane in 0..32 {
+                for i in 0..8 {
+                    let (row, col) = layout.element(lane, i);
+                    assert_eq!(col, lane & 15);
+                    let h = lane >> 4;
+                    assert_eq!(
+                        eval_frag_row(q8_body, q8_params, &[i, h]),
+                        row,
+                        "native_gemm_i8cm_q8_0.comp FRAG_ROW `{q8_body}` for {layout:?}"
+                    );
+                    // FRAG_ROW_AT(base, e, h) counts from fragment row `base`.
+                    assert_eq!(
+                        eval_frag_row(kq_body, kq_params, &[48, i, h]),
+                        48 + row,
+                        "native_gemm_i8cm_kq.comp FRAG_ROW_AT `{kq_body}` for {layout:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn layout_check_refuses_an_unknown_layout() {
+        // The lane indexes the row and `i` the column block.
         let transposed = |lane: usize, i: usize| (lane & 15, 2 * i + (lane >> 4));
-        assert!(check_i8_coopmat_layout(&simulate_probe(transposed)).is_err());
+        let err = check_i8_coopmat_layout(&simulate_probe(transposed)).unwrap_err();
+        assert!(err.contains("no int8 coopmat GEMM build"), "{err}");
+        // The halves swapped: every column right, the rows a permutation neither build reads.
+        let swapped = |lane: usize, i: usize| (2 * i + 1 - (lane >> 4), lane & 15);
+        assert!(check_i8_coopmat_layout(&simulate_probe(swapped)).is_err());
+        // One pair of components exchanged in an otherwise RDNA3 map.
+        let mut one_off = simulate_probe(rdna3_layout);
+        one_off.swap(FRAG_PROBE_HEADER + 3, FRAG_PROBE_HEADER + 4);
+        let err = check_i8_coopmat_layout(&one_off).unwrap_err();
+        assert!(err.contains("lane 0 accumulator element 3"), "{err}");
+        assert!(err.contains("RDNA3"), "{err}");
+        // A value outside the product: a wrong multiply, not a layout.
+        let mut wrong = simulate_probe(rdna3_layout);
+        wrong[FRAG_PROBE_HEADER + 9] = 999;
+        assert!(check_i8_coopmat_layout(&wrong)
+            .unwrap_err()
+            .contains("no element"));
+        // The all-zero buffer a never-dispatched probe leaves behind, and a valid header over
+        // components nobody wrote.
+        assert!(check_i8_coopmat_layout(&vec![0i32; FRAG_PROBE_WORDS]).is_err());
+        let mut unwritten = vec![0i32; FRAG_PROBE_WORDS];
+        unwritten[0] = FRAG_ELEMS_PER_LANE;
+        unwritten[1] = FRAG_SUBGROUP;
+        assert!(check_i8_coopmat_layout(&unwritten)
+            .unwrap_err()
+            .contains("never written"));
+    }
+
+    #[test]
+    fn layout_check_refuses_a_header_mismatch() {
         // A device that hands each lane a different element COUNT, or ran at another width.
-        let mut short = simulate_probe(radv_layout);
-        short[0] = 4;
-        assert!(check_i8_coopmat_layout(&short)
-            .unwrap_err()
-            .contains("elements"));
-        let mut wide = simulate_probe(radv_layout);
-        wide[1] = 64;
-        assert!(check_i8_coopmat_layout(&wide)
-            .unwrap_err()
-            .contains("subgroup size"));
+        for layout in [
+            rdna3_layout as fn(usize, usize) -> (usize, usize),
+            |l, i| (8 * (l >> 4) + i, l & 15),
+        ] {
+            let mut short = simulate_probe(layout);
+            short[0] = 4;
+            assert!(check_i8_coopmat_layout(&short)
+                .unwrap_err()
+                .contains("elements"));
+            let mut wide = simulate_probe(layout);
+            wide[1] = 64;
+            assert!(check_i8_coopmat_layout(&wide)
+                .unwrap_err()
+                .contains("subgroup size"));
+        }
         // A truncated readback is a failure, not a panic.
         assert!(check_i8_coopmat_layout(&[]).is_err());
-        // The all-zero buffer an unwritten (or never-dispatched) probe leaves behind.
-        assert!(check_i8_coopmat_layout(&vec![0i32; FRAG_PROBE_WORDS]).is_err());
+        assert!(
+            check_i8_coopmat_layout(&simulate_probe(rdna3_layout)[..FRAG_PROBE_WORDS - 1])
+                .unwrap_err()
+                .contains("words")
+        );
     }
 
     #[test]

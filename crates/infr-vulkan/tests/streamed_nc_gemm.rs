@@ -311,11 +311,16 @@ fn nc_mmq_q8_0(lo: bool) -> &'static str {
 }
 
 /// The GEMM a coopmat device with int8 dot takes for Q4_K with no warp tile for its `out_f` (a
-/// multiple of 64 and not of 128): the int8 coopmat K-quant GEMM where the device runs it, else
-/// the dp4a mmq GEMM — for a streamed weight the arena-addressed build of that same shader.
+/// multiple of 64 and not of 128): the int8 coopmat K-quant GEMM where the device runs it, in the
+/// build for its accumulator layout, else the dp4a mmq GEMM — for a streamed weight the
+/// arena-addressed build of that same shader.
 fn narrow_q4k_gemm(be: &VulkanBackend) -> &'static str {
     if be.int8_coopmat_prefill() {
-        "native_gemm_i8cm_q4k_m"
+        if be.int8_coopmat_gfx12() {
+            "native_gemm_i8cm_q4k_m_gfx12"
+        } else {
+            "native_gemm_i8cm_q4k_m"
+        }
     } else {
         "native_gemm_mmq_q4k_streamed"
     }

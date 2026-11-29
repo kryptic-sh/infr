@@ -600,7 +600,11 @@ re-open without a native-low-bit model.**
   rescale epilogue, still loses. Coopmat v1 has no in-flight per-element scale,
   so block-quant integer matmul pays a rescale tax f16-dequant doesn't. **The
   principled integer path is dp4a `mmq`** (each thread owns its accumulator →
-  scale-after for free), which is what infr's Q4_K mmq + llama.cpp both use.
+  scale-after for free), which is what infr's Q4_K mmq + llama.cpp both use. The
+  kernels since read their accumulator elements in-fragment, through the layout
+  the init-time probe finds (`caps::I8cmLayout`): RDNA4 lays the fragment out
+  differently from RDNA3 and runs the `_gfx12` builds, which nobody has timed
+  yet.
 - **coopmat2 (`VK_NV_cooperative_matrix2`) per-element — tested, doesn't rescue
   int8.** Coopmat2's `coopMatPerElementNV` gives (row,col)-indexed in-fragment
   element access → apply the per-block rank-1 descale with NO store-to-shared

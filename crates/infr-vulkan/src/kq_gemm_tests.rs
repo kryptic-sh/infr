@@ -1,7 +1,9 @@
 //! Kernel-level parity for the K-quant prefill GEMMs that read int8 activations: the int8
 //! cooperative-matrix one (`native_gemm_i8cm_kq.comp`,
 //! [`crate::recorder::Recorder::matmul_i8cm_kq`]) and the packed-int8-dot one
-//! (`native_gemm_dp4a_kq.comp`, [`crate::recorder::Recorder::matmul_dp4a_kq`]).
+//! (`native_gemm_dp4a_kq.comp`, [`crate::recorder::Recorder::matmul_dp4a_kq`]); and for the Q8_0
+//! int8 cooperative-matrix GEMM (`native_gemm_i8cm_q8_0.comp`), whose decomposition is the same
+//! with a zero min.
 //!
 //! The reference is the kernels' own decomposition evaluated in f64 on the host, from the GPU's
 //! downloaded int8 activation codes and their f16 scales: per 32-element block,
@@ -367,6 +369,119 @@ mod tests {
                 "{dt:?}: the two tiles disagree in {ndiff} outputs"
             );
         }
+    }
+
+    /// The Q8_0 int8 coopmat GEMM (`native_gemm_i8cm_q8_0.comp`) in every build the recorder
+    /// dispatches — the bound-weight one the adapter takes, its arena-addressed twin, and the
+    /// whole-row activation scale (`-DROW_SCALE`) — against the decomposition from the GPU's own
+    /// codes. Each runs in the build for the accumulator layout the init-time probe found, so the
+    /// in-fragment descale and store are checked on whichever layout this device has. The first
+    /// two share their arithmetic, so they must agree bit for bit.
+    #[test]
+    #[ignore = "requires a Vulkan GPU with int8 cooperative matrix"]
+    fn i8cm_q8_0_matches_its_decomposition() {
+        let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+            return;
+        };
+        if !be.i8_coopmat_ready() {
+            eprintln!(
+                "i8cm_q8_0_matches_its_decomposition: int8 coopmat GEMM not armed here \
+                 (INFR_I8_COOPMAT=1 and a recognised layout) — skipped"
+            );
+            return;
+        }
+        eprintln!(
+            "i8cm_q8_0_matches_its_decomposition: {:?} build",
+            be.i8cm_layout().expect("armed")
+        );
+        let dt = DType::Q8_0;
+        let fx = Fixture::new(be);
+        let (wbuf, w_host, mins) = fx.weights(dt);
+        let resident = fx.run(|rec, out| {
+            rec.matmul_i8cm_q8_0(
+                fx.qa.as_ref(),
+                fx.dact.as_ref(),
+                wbuf.as_ref(),
+                W_BASE,
+                out,
+                M,
+                K,
+                N,
+            )
+        });
+        fx.assert_matches_decomposition(dt, "bound weight", &resident, &w_host, &mins);
+        let w_addr = wbuf.device_addr().expect("weights carry a device address");
+        let streamed = fx.run(|rec, out| {
+            rec.matmul_i8cm_q8_0_at(
+                fx.qa.as_ref(),
+                fx.dact.as_ref(),
+                w_addr,
+                W_BASE,
+                out,
+                M,
+                K,
+                N,
+            )
+        });
+        fx.assert_matches_decomposition(dt, "arena weight", &streamed, &w_host, &mins);
+        let ndiff = resident[..M * N]
+            .iter()
+            .zip(&streamed[..M * N])
+            .filter(|(a, b)| a.to_bits() != b.to_bits())
+            .count();
+        assert_eq!(ndiff, 0, "the two weight reads disagree in {ndiff} outputs");
+
+        // Whole-row activation scale: one f16 scale per row from `quant_q8_row`.
+        let be = &fx.be;
+        let dact_row = be.alloc(M * 2, BufferUsage::Activations).unwrap();
+        let out = be.alloc(MPAD * N * 4, BufferUsage::Activations).unwrap();
+        be.upload(
+            out.as_ref(),
+            bytemuck::cast_slice(&vec![f32::NAN; MPAD * N]),
+        )
+        .unwrap();
+        let rec = be.recorder().unwrap();
+        rec.quant_q8_row(fx.xbuf.as_ref(), fx.qa.as_ref(), dact_row.as_ref(), M, K);
+        rec.matmul_i8cm_q8_0_rowscale(
+            fx.qa.as_ref(),
+            dact_row.as_ref(),
+            wbuf.as_ref(),
+            W_BASE,
+            out.as_ref(),
+            M,
+            K,
+            N,
+        );
+        rec.finish().unwrap();
+        let mut got = vec![0f32; MPAD * N];
+        be.download(out.as_ref(), bytemuck::cast_slice_mut(&mut got))
+            .unwrap();
+        let qa_h = download_bytes(be, fx.qa.as_ref());
+        let dr_h = download_bytes(be, dact_row.as_ref());
+        let mut worst = 0f64;
+        for r in 0..M {
+            let d = f16_at(&dr_h, r);
+            for o in 0..N {
+                let (mut want, mut mag) = (0f64, 0f64);
+                for i in 0..K {
+                    let t = d * qa_h[r * K + i] as i8 as f64 * w_host[o * K + i] as f64;
+                    want += t;
+                    mag += t.abs();
+                }
+                let g = got[r * N + o] as f64;
+                let err = (g - want).abs();
+                worst = worst.max(err / mag);
+                assert!(
+                    err <= 1e-5 * mag,
+                    "Q8_0 row scale: row {r} col {o}: got {g} want {want} (term sum {mag})"
+                );
+            }
+        }
+        eprintln!("Q8_0 row scale: worst error / term sum = {worst:e}");
+        assert!(
+            got[M * N..].iter().all(|v| v.is_nan()),
+            "Q8_0 row scale: wrote rows past m"
+        );
     }
 
     /// The packed-int8-dot GEMM for every K-quant, against the same decomposition. It needs only

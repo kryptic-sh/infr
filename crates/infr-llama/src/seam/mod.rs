@@ -9898,3 +9898,57 @@ mod seam_helper_tests {
         }
     }
 }
+
+// The integration tests' restatement of the residency arithmetic above, held equal to it here.
+#[cfg(test)]
+#[path = "../../tests/support/placement_room.rs"]
+mod placement_room;
+
+#[cfg(test)]
+mod placement_room_tests {
+    use super::placement_room as restated;
+    use super::Config;
+
+    /// The integration tests price a resident run with `tests/support/placement_room.rs`, which
+    /// restates private items of this module; each must stay what it restates.
+    #[test]
+    fn the_tests_restated_residency_arithmetic_is_the_placements() {
+        assert_eq!(restated::MOE_ACT_HEADROOM, super::MOE_ACT_HEADROOM);
+        assert_eq!(restated::ACT_RESERVE_PAD, super::ACT_RESERVE_PAD);
+        // (n_ff, n_embd, n_head, head_dim, head_dim_swa, swa_window): a uniform head-dim-128
+        // model, a uniform head-dim-256 sliding-window one, and one whose two head dims differ.
+        let shapes = [
+            (17408, 5120, 40, 128, 128, 0),
+            (15360, 3840, 16, 256, 256, 1024),
+            (21504, 5376, 32, 512, 256, 1024),
+            (6144, 2048, 16, 128, 128, 512),
+        ];
+        for (n_ff, n_embd, n_head, head_dim, head_dim_swa, swa_window) in shapes {
+            let cfg = Config {
+                n_ff,
+                n_embd,
+                n_head,
+                head_dim,
+                head_dim_swa,
+                swa_window,
+                ..Default::default()
+            };
+            let shape = restated::PlainShape {
+                n_ff,
+                n_embd,
+                n_head,
+                head_dim,
+                head_dim_swa,
+                swa_window,
+            };
+            for (ctx, ubatch) in [(1, 1), (39, 1024), (512, 1024), (4096, 256), (131072, 1024)] {
+                assert_eq!(
+                    restated::dense_act_reserve_at(&shape, ctx, ubatch),
+                    super::dense_act_reserve_at(&cfg, ctx, ubatch),
+                    "shape {n_ff}/{n_embd}/{n_head}/{head_dim}/{head_dim_swa}/{swa_window} at \
+                     ctx {ctx}, ubatch {ubatch}"
+                );
+            }
+        }
+    }
+}

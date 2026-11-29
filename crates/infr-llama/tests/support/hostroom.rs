@@ -1,6 +1,7 @@
 //! Whether a model test may load its model on the device it picked without starving the host: the
 //! residency rule the tolerance gate (`forced::device_for`) and `cpu_backend`'s resident-room tests
-//! check before loading.
+//! check before loading, and the device-memory rule (`device_verdict`) `cpu_backend`'s paged
+//! tests check on top of it.
 //!
 //! Shared by `cpu_backend.rs` and `support/forced.rs` (so `gpu_tolerance.rs`) through `#[path]`.
 
@@ -85,4 +86,25 @@ pub fn host_room(unified: bool, model_bytes: u64) -> Result<(), String> {
         infr_plat::mem::total(),
         model_bytes,
     )
+}
+
+/// Whether a run that takes up to `need` bytes of device memory fits the `room` the device's
+/// allocation guard would still admit (its free memory less the guard's headroom). `Err` carries
+/// why not, naming both. Unlike [`resident_verdict`] this holds on a discrete device too: an
+/// explicit `paging.cache` is allocated at the size asked, not sized down to what is free, so a
+/// device short of it refuses the run rather than paging further, and a run that must stay
+/// resident would page instead of failing.
+// Only `cpu_backend.rs` checks device memory; the tolerance gate, which includes this file
+// through `forced.rs`, does not.
+#[allow(dead_code)]
+pub fn device_verdict(need: u64, room: u64) -> Result<(), String> {
+    if need <= room {
+        return Ok(());
+    }
+    let gb = |b: u64| b as f64 / 1e9;
+    Err(format!(
+        "needs up to {:.1} GB of device memory; the device can still allocate {:.1} GB",
+        gb(need),
+        gb(room)
+    ))
 }

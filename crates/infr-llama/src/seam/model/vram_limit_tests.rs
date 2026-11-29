@@ -7,6 +7,11 @@
 //! A limit is set as the memory already in use on the device plus the room a test wants, so what
 //! other processes hold does not change what a test means.
 
+// The settled reading of the device's memory in use, which the integration tests take too.
+#[cfg(test)]
+#[path = "../../../tests/support/vram_settle.rs"]
+mod vram_settle;
+
 // Wrapped in its own `#[cfg(test)]` module, like every in-crate test, so the bare-print guard
 // (`infr-core/tests/no_bare_print.rs`) reads its per-run notices as test output.
 #[cfg(test)]
@@ -17,6 +22,7 @@ mod tests {
     use infr_core::{DType, SizeSpec};
 
     use super::super::{open_backend, DenseVulkanSession, SeamModel};
+    use super::vram_settle::{settled_use, IN_USE_SLACK};
     use crate::seam::{
         dense_act_reserve_at, kv_bytes_estimate_fmt, kv_recurrent_alloc_bytes, kv_spill_reserve,
         kv_spill_split, KvAlign, SeamKv, MIN_SESSION_CTX,
@@ -69,19 +75,6 @@ mod tests {
         SeamModel::load_with(path, None, limited_cfg(limit, ctx)).expect("model load")
     }
 
-    /// How far apart [`in_use`]'s readings are taken.
-    const IN_USE_PERIOD: std::time::Duration = std::time::Duration::from_millis(100);
-
-    /// Consecutive readings within [`IN_USE_SLACK`] of each other that [`in_use`] takes as settled.
-    const IN_USE_STEADY: usize = 5;
-
-    /// How far two readings may differ and still count as the same figure: what the desktop
-    /// sharing the device moves by between readings.
-    const IN_USE_SLACK: u64 = 16 * MIB;
-
-    /// The longest [`in_use`] waits for the figure to settle before it fails.
-    const IN_USE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
-
     /// The backend this test process reads the device's memory in use with, or `None` (with the
     /// skip line printed) when no backend opens on the test environment's device. Opened once and
     /// never dropped, so every reading and every session counts it alike, and no reader's own
@@ -91,60 +84,14 @@ mod tests {
             std::sync::OnceLock::new();
         READER
             .get_or_init(|| {
-                infr_testkit::gpu_or_skip_noted(open_backend(None, limited_cfg(u64::MAX, None)))
+                // Never dropped, so its disk pipeline cache would exit with the crash tripwire
+                // armed and the next process would discard the shared blob.
+                let cfg = limited_cfg_with(u64::MAX, None, |c| {
+                    c.kernels.vulkan.pipeline_cache_disk = false;
+                });
+                infr_testkit::gpu_or_skip_noted(open_backend(None, cfg))
             })
             .as_ref()
-    }
-
-    /// The device memory in use on the test environment's device, by this process and every other,
-    /// as `vk` reads it once the figure has settled.
-    ///
-    /// Memory this process freed keeps counting in the driver's reported usage for a while after
-    /// the free: measured on the RX 7900 XTX, the first reading after gemma-4-12b's session was
-    /// dropped was 4 456 771 584 bytes and settled at 1 832 218 624 half a second later. A limit
-    /// built on such a reading leaves far more room than the test meant, and a figure taken on
-    /// one backend and used on the next misses what the first one freed. Settled is
-    /// [`IN_USE_STEADY`] consecutive readings, [`IN_USE_PERIOD`] apart, within [`IN_USE_SLACK`]
-    /// of each other; one that does not settle within [`IN_USE_WAIT`] fails the test, since no
-    /// limit built on it would mean what the test says.
-    ///
-    /// Read off the driver's own figure (`driver_vram`), which is where every backend opened
-    /// after the reading starts from. The reader's `vram` is held at the budget the reader had
-    /// when it opened on a driver whose figure does not drop with allocations (Mesa ANV on the
-    /// integrated GPU, whose budget follows the host's available memory): read through it,
-    /// memory freed after the reader opened would never be seen to land, and memory the host
-    /// takes and gives back during a run would not be seen to move.
-    fn settled_use(vk: &infr_vulkan::VulkanBackend) -> u64 {
-        let used = || {
-            let v = vk.driver_vram();
-            v.total - v.available
-        };
-        let start = std::time::Instant::now();
-        let first = used();
-        let mut window = vec![first];
-        loop {
-            let (lo, hi) = window
-                .iter()
-                .fold((u64::MAX, 0), |(lo, hi), &u| (lo.min(u), hi.max(u)));
-            if window.len() >= IN_USE_STEADY && hi - lo <= IN_USE_SLACK {
-                let settled = *window.last().expect("a reading");
-                eprintln!(
-                    "in use: {settled} bytes, settled after {} ms from a first reading of {first}",
-                    start.elapsed().as_millis()
-                );
-                return settled;
-            }
-            assert!(
-                start.elapsed() < IN_USE_WAIT,
-                "the device's memory in use did not settle within {IN_USE_WAIT:?}: first {first}, \
-                 last readings {window:?}"
-            );
-            std::thread::sleep(IN_USE_PERIOD);
-            window.push(used());
-            if window.len() > IN_USE_STEADY {
-                window.remove(0);
-            }
-        }
     }
 
     /// [`settled_use`] on the process's [`reader`], or `None` (with the skip line printed) when no

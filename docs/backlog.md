@@ -685,12 +685,19 @@ the free at once while the free figure came back about 2 s later. Left:
   reads its ceiling before the closed one's written pages come back (about 2 s),
   and keeps the lower room for its life. `infr bench`'s MTP arm opens a fresh
   backend per repetition (`mtp::generate_mtp_spec_vulkan_timed`), so later
-  repetitions can size against less room than the first. Not measured.
+  repetitions can size against less room than the first. Not measured. RADV
+  shows the same lag on back-to-back opens (B-GUARD-POOLED, "The driver's
+  reported usage lags this process's frees"): on the RX 9060 XT on 2026-11-29 a
+  paged ERNIE-4.5-21B-A3B run opened right after the resident one dropped was
+  refused with, by the refusal's figures, about 11 to 14 GiB of freed memory
+  still counted. The engine opens backends back to back too, `infr bench`'s MTP
+  arm and a server model swap among them, and there a run sized during the lag
+  places less resident or is refused.
 - **False ceilings on honest drivers.** Unchecked, and each fails toward less
   room: another process freeing 32 MiB or more inside the probe's measurement
   window; RADV releasing freed buffers late (about half a second, per
-  `settled_use`'s doc in `vram_limit_tests`), which could hide a probe's drop;
-  and drivers whose budget updates lazily (NVIDIA, Windows).
+  B-GUARD-POOLED), which could hide a probe's drop; and drivers whose budget
+  updates lazily (NVIDIA, Windows).
 - **Two backends on one device in one process.** On ANV they do not see each
   other's unwritten allocations, since each `VkInstance` counts only its own.
   This predates the ceiling.
@@ -1116,7 +1123,32 @@ the assertion reads the gauge before the panicking stream task's unwind has
 dropped its slot, a race with the runtime's worker thread. The change under test
 that day touched only Vulkan kernels. It failed the same way again on
 2026-11-28, in a full run under load during plan 19 S5's checks (a tuning-table
-change), and passed in three re-runs of its own.
+change), and passed in three re-runs of its own. On a Linux box (Ryzen 5 7600)
+on 2026-11-29 it failed in at least 3 full-workspace runs across three worktrees
+(`cargo nextest run --workspace`), made while GPU tests or other cargo jobs
+loaded the machine, and passed when run alone and within `-p infr-server`, which
+fits the load-dependent race guessed above.
+
+### B-TOL-DROP-LAG — the tolerance gate's back-to-back runs on a 16 GB card (2026-11-29)
+
+**Kind:** open question, not measured. The tolerance gate opens a fresh Vulkan
+backend for every forced run (`tolerance::gate::forced_along` through
+`SeamModel::forced_logits`, driven from
+`crates/infr-llama/tests/support/forced.rs`), and the driver goes on counting a
+dropped backend's memory for a while (B-GUARD-POOLED, "The driver's reported
+usage lags this process's frees"). On `ernie-21b-moe` on a 16 GB card, a run
+opened during that lag is placed against less room than the card has, and the
+automatic MoE placement pages experts it would have held resident: the row then
+scores paged kernels where it means resident ones, and still passes.
+`qwen3-30b-moe` never fits resident on a 16 GB card, so every run of it pages
+there anyway; the same risk applies to it only on larger cards, where it fits.
+The paged-MoE tests in `cpu_backend.rs` wait for the figure to settle between
+runs (`settle_freed_vram`); the gate does not. What would settle it: on the RX
+9060 XT, run the gate on `ernie-21b-moe` with `paging.stats` and see whether any
+forced run after the first reports a pager. The fix's shape is library code in
+`tolerance::gate`: wait for the device's memory in use to settle before each
+forced run, or hold one backend per configuration (plan 17's slice 3), which
+removes the back-to-back opens.
 
 ### B-REFERENCE-CACHE — what slice 1 of the reference cache left (2026-11-26)
 
@@ -2683,7 +2715,8 @@ the guard's check runs under that lock, before the allocation it admits. Left:
   `clamped_default_ctx_allocates_its_estimate`, and, inferred from the same
   mechanism rather than observed, a streaming-floor error in
   `explicit_ctx_short_of_the_room_after_the_weights_is_refused` after its probe
-  backend was dropped); the module's `settled_use` now waits for the figure to
+  backend was dropped); `settled_use` (now in
+  `crates/infr-llama/tests/support/vram_settle.rs`) waits for the figure to
   settle, and every session's limit is built on a reading taken just before it,
   through one reader backend the test process never drops. Separately, other
   processes on the shared GPU moved the reading by 60 to 77 MB within one

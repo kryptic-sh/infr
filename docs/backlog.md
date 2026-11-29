@@ -26,6 +26,37 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-LONG-CONTEXT-PRIORITY — long-context performance is a priority: infr should serve coding agents (owner, 2026-11-29)
+
+**Kind:** priority, agreed with the owner; the work itself is spread over the
+entries named below. Coding agents send the longest contexts (tens of thousands
+of tokens of code, tool output and history, growing turn by turn), so the
+numbers that matter are prefill at 32K to 128K tokens, decode at that depth, and
+the time to the first token of each new turn. Every figure this repo records
+today is short-context (B63).
+
+In order:
+
+1. **Measure first (B63).** Per model that fits on the RX 7900 XTX, and on the
+   iGPU and CPU where it fits: pp at 8K, 32K and the model's longest practical
+   context, tg at those depths, and an `INFR_PROF_OPS` per-op profile at depth,
+   against llama.cpp on the same GGUF and device, under `agent-lock perf`. The
+   profile, not the throughput, says which ops degrade with depth.
+2. **Attention at depth.** B15 (`attn_decode` loses on gemma above d16384), B7
+   (decode at depth: the design still open), the split-K and flash prefill
+   policies at long `kv_len`, and B108 on the CPU (the whole KV prefix converted
+   per layer per token).
+3. **Turn-to-turn reuse.** An agent resends the same growing prefix, so KV
+   prefix reuse across requests in `infr serve` decides the time to first token:
+   check what is reused today, how far it reaches, and what breaks it.
+4. **Memory.** The KV cache at long context (formats, the q8/q4 V variants'
+   accuracy rows, plan 15's disk tier, plan 05's streaming) so the longest
+   context fits the device.
+
+Accuracy rules still apply: a long-context speedup is held to the tolerance gate
+at depth, and the gate's prompts are short today, so a deep-context tolerance
+prompt is part of step 1.
+
 ### B-UNTESTED-HW-KERNELS — research kernels and math paths for hardware we do not have (asked by the owner, 2026-11-29)
 
 **Kind:** research, then deferred work. Not started; to be picked up after plan
@@ -11283,9 +11314,9 @@ Branch `perf/intel-mmq-lo-tiles` at `33a4850b`, rebased on `c1594186`:
 - `a0a47fb0` adds the tuning parameter `gemm.dp4a_kq` (default on).
 - `9021d9aa` adds the class row `intel-xe-lp-anv-integrated-no-dp4a-kq`, which
   turns it off on integrated Intel Xe1 under Mesa ANV. Measured on the Raptor
-  Lake-U iGPU: pp512 80.3 to 306.6 t/s on Qwen3-1.7B, 116 to 442 on
-  Llama-3.2-1B and 250.7 to 371.1 on gemma-3-1b. The gate passes, and every
-  metric is equal or closer to the CPU reference.
+  Lake-U iGPU: pp512 80.3 to 306.6 t/s on Qwen3-1.7B, 116 to 442 on Llama-3.2-1B
+  and 250.7 to 371.1 on gemma-3-1b. The gate passes, and every metric is equal
+  or closer to the CPU reference.
 - `f03f0876` removes `kernels.vulkan.dp4a_kq` and `INFR_NO_DP4A_KQ`, with no
   alias.
 - `33a4850b` corrects the changelog and the dated records.
@@ -11297,16 +11328,16 @@ resolves differently.
 
 What is left before it lands on `main` as a fast-forward:
 
-1. Fix the last review nit. In `CHANGELOG.md`'s `intel-xe-lp-anv-integrated-mmq-lo`
-   entry, "the int8 kernels as this release's tree ran them before the row"
-   should read "the int8 kernels with `device.i8_dot=true` forced, one code on
-   the dp4a tile in this release's tree". Before that row the class defaulted to
-   the float kernels (the earlier `i8-dot` row, `fe3555b5`).
+1. Fix the last review nit. In `CHANGELOG.md`'s
+   `intel-xe-lp-anv-integrated-mmq-lo` entry, "the int8 kernels as this
+   release's tree ran them before the row" should read "the int8 kernels with
+   `device.i8_dot=true` forced, one code on the dp4a tile in this release's
+   tree". Before that row the class defaulted to the float kernels (the earlier
+   `i8-dot` row, `fe3555b5`).
 2. Re-review the branch, then rebase onto the latest `main` and run the gate.
 3. Ask the AMD session to rerun its gates on the new head.
-4. Push to `main`, and tell the AMD session. It holds plan 10's S13b until
-   this lands, and will then update issue 124 to
-   `INFR_TUNE=gemm.dp4a_kq=false`.
+4. Push to `main`, and tell the AMD session. It holds plan 10's S13b until this
+   lands, and will then update issue 124 to `INFR_TUNE=gemm.dp4a_kq=false`.
 
 Also open from the same session:
 
@@ -11315,13 +11346,13 @@ Also open from the same session:
   `measure_gpu_tolerance` figures. The scratch copy was on a tmpfs that a reboot
   clears, so ask that session for the logs again. Still to do: measure Intel,
   add `gpu_planted_llama32`, set and land the rows.
-- **The AMD session saw `llama32-1b`'s `gpu-kv-turbo3v-ref` come out identical to
-  `gpu-ref`** in every phase on two devices, while `qwen3-1.7b`'s differ. Either
-  the turbo3v cache never reaches llama-architecture models, or the
+- **The AMD session saw `llama32-1b`'s `gpu-kv-turbo3v-ref` come out identical
+  to `gpu-ref`** in every phase on two devices, while `qwen3-1.7b`'s differ.
+  Either the turbo3v cache never reaches llama-architecture models, or the
   configuration never reaches the run. Not investigated.
 - **On the RX 7900 XTX without coopmat, the dp4a tile off is faster with two
-  codes** (+8 to 11% pp512, passing gemma-3's gate). There is no row, because
-  no shipped default runs that path there.
+  codes** (+8 to 11% pp512, passing gemma-3's gate). There is no row, because no
+  shipped default runs that path there.
 - **Not run yet:** `attention_prefill_nc_fa_matches_cpu` on Intel at `f7aaa80a`
   against `d0c9ab18`, to show PR 123's P·V change left the output unchanged on
   Xe1 (the AMD session asked for it).

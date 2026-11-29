@@ -3,8 +3,10 @@
 //! gets rather than for the whole chip's.
 //!
 //! [`Caches::detect`] asks the OS first, then the CPU itself (CPUID, x86 only), then falls back
-//! to [`Caches::fallback`]; [`Caches::source`] says which answered. [`Caches::per_thread`] turns
-//! the instances into the bytes one of `threads` worker threads can count on at each level.
+//! to [`Caches::fallback`]; [`Caches::source`] says which answered. [`Caches::share`] turns
+//! a level's instances into the bytes one of `threads` worker threads can count on there, and
+//! [`Caches::per_thread`] gathers what a kernel's blocking reads (the L2 share and the
+//! last-level instance).
 
 /// Where a [`Caches`] came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

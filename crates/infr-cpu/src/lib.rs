@@ -1924,11 +1924,10 @@ impl CpuBackend {
                         };
                         // AVX-512 VNNI: Q4_K, Q5_K and Q6_K run the packed 8-row GEMM straight
                         // into the row-major output, with no o-major temp to transpose after.
-                        #[cfg(test)]
-                        let packed = linear_packed_ok::<CAP>(dt, in_f, out_f, m)
-                            && !self.per_row_only.load(std::sync::atomic::Ordering::Relaxed);
-                        #[cfg(not(test))]
                         let packed = linear_packed_ok::<CAP>(dt, in_f, out_f, m);
+                        #[cfg(test)]
+                        let packed =
+                            packed && !self.per_row_only.load(std::sync::atomic::Ordering::Relaxed);
                         if packed {
                             #[cfg(target_arch = "x86_64")]
                             self.linear_packed::<CAP>(dt, wbytes, in_f, out_f, &q8s, &mut out);

@@ -90,9 +90,6 @@ no_think = false
 # type_k = "q8_0"
 # type_v = "q8_0"
 
-# Legacy both-sides-q8 alias for the pair above.
-force_q8 = false
-
 # Prefix-cache slots (`infr serve` reuses a matching prefix across requests).
 slots = 4
 

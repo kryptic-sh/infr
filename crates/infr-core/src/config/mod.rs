@@ -128,8 +128,6 @@ cfg_struct! {
         type_v: Option<DType> = None,
         /// Was `INFR_KV_TYPE_V` supplied at all (see [`KvCfg::type_k_specified`])?
         type_v_specified: bool = false,
-        /// `INFR_KV_Q8`: the legacy both-sides-q8 alias.
-        force_q8: bool = false,
         /// `INFR_KV_SLOTS`: prefix-cache slots.
         slots: usize = 4,
         /// `INFR_NO_KV_RING` (inverted): the SWA ring cache.

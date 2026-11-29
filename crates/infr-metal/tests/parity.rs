@@ -2444,8 +2444,8 @@ fn writekv_f16_parity() {
     assert_eq!(cpu, mtl, "WriteKv f16 cache bytes must be identical");
 }
 
-// Q8_0 KV cache (INFR_KV_Q8): the quantization on write must be BYTE-identical between the CPU
-// reference and the Metal kernel (d = amax/127 as f16, q = rint(x/d)).
+// Q8_0 KV cache (INFR_KV_TYPE_K/V=q8_0): the quantization on write must be BYTE-identical
+// between the CPU reference and the Metal kernel (d = amax/127 as f16, q = rint(x/d)).
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn writekv_q8_parity() {
@@ -2550,7 +2550,7 @@ fn attention_q8_flash_parity() {
     q8_attention_test(17, 136, 128, 119, 5e-3, 260);
 }
 
-// hd=256 q8 decode (gemma + INFR_KV_Q8): the NSG=16 q8 vector instantiation.
+// hd=256 q8 decode (gemma + a q8_0 KV cache): the NSG=16 q8 vector instantiation.
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn attention_q8_vec_hd256_parity() {

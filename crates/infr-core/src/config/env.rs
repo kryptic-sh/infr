@@ -172,7 +172,6 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     p.kv.type_k_specified = presence(get, "INFR_KV_TYPE_K");
     p.kv.type_v = opt_kv_dtype(get, "INFR_KV_TYPE_V");
     p.kv.type_v_specified = presence(get, "INFR_KV_TYPE_V");
-    p.kv.force_q8 = presence(get, "INFR_KV_Q8");
     p.kv.slots = num_pos(get, "INFR_KV_SLOTS");
     p.kv.ring = presence_inv(get, "INFR_NO_KV_RING");
     p.kv.inline_decode = presence(get, "INFR_KV_INLINE");

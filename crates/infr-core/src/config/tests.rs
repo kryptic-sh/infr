@@ -76,7 +76,6 @@ fn default_config_matches_documented_defaults() {
     // kv.
     assert_eq!(d.kv.slots, 4);
     assert!(d.kv.ring);
-    assert!(!d.kv.force_q8);
 
     // The mmv tier is ON by default — `INFR_NO_MMV` is presence-INV.
     assert!(d.kernels.vulkan.mmv);
@@ -1137,7 +1136,6 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_PROF_DIFFUSION_TRACE",
         "INFR_EP_HOST",
         "INFR_EXPERT_PARALLEL",
-        "INFR_KV_Q8",
         "INFR_KV_SLOTS",
         "INFR_KV_TYPE_K",
         "INFR_KV_TYPE_V",
@@ -1500,9 +1498,9 @@ fn removed_unreleased_tuning_aliases_are_not_read() {
     );
 }
 
-/// The removed `kernels.vulkan.mmv_mw_warps` and its `INFR_MMV_MW_WARPS` (in v0.3.0; the alias
-/// of the tuning parameter `mmv_mw.warps`) are not read in any layer. Turns red if an alias for
-/// either reappears.
+/// The removed `kernels.vulkan.mmv_mw_warps` and its `INFR_MMV_MW_WARPS` (shipped in v0.3.0 and
+/// removed after it; the alias of the tuning parameter `mmv_mw.warps`) are not read in any layer.
+/// Turns red if an alias for either reappears.
 #[test]
 fn removed_mmv_mw_warps_spellings_are_not_read() {
     assert_not_read(
@@ -1559,6 +1557,14 @@ fn removed_shipped_tuning_aliases_are_not_read() {
             ("kernels.vulkan.pv_splits", "2"),
         ],
     );
+}
+
+/// The removed `kv.force_q8` and its `INFR_KV_Q8` (shipped in v0.3.0 and removed after it; the
+/// alias of a q8_0 fallback for each KV side `kv.type_k` / `kv.type_v` left unnamed) are not read
+/// in any layer. Turns red if an alias for either reappears.
+#[test]
+fn removed_kv_force_q8_spellings_are_not_read() {
+    assert_not_read(&[("INFR_KV_Q8", "1")], &[("kv.force_q8", "true")]);
 }
 
 /// `kernels.cpu.max_tier` takes a tier name in every layer and refuses anything else at load

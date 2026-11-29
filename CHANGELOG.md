@@ -67,6 +67,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   always takes the unified rows=1 kernel. Set the parameter itself with
   `INFR_TUNE=mmv_mw.warps=<n>` (or `mmv_mw.warps@<format>=<n>`). The old key is
   an unknown key and the old variable is not read.
+- **`kv.force_q8` (`INFR_KV_Q8`) is removed**, with
+  `infr_core::config::KvCfg::force_q8`. It made q8_0 the fallback of each KV
+  side that named no format; set `q8_0` with `kv.type_k` / `kv.type_v` (or
+  `INFR_KV_TYPE_K` / `INFR_KV_TYPE_V`) on each side you had not named instead. A
+  named turbo2/3/4 side whose rows cannot hold it but can hold q8_0 now falls
+  back to f16, where `force_q8` made it q8_0. The old key is an unknown key and
+  the old variable is not read.
 - **A tuning row's `match.arch = "AmdRdna3"` no longer matches an RDNA4 card.**
   RDNA4 parts now resolve as the new architecture name `AmdRdna4` (below), so a
   user row written for `AmdRdna3` stops applying to them; a row meant for both
@@ -1974,8 +1981,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   spill rung, dense placement, the MoE budget) and the runner now resolve the
   pair through one function, so a format the runner falls back from — turbo2/3/4
   on heads that are not a multiple of 128, q8_0 or a low-bit block quant on rows
-  that are not whole 32-element blocks, `kv.force_q8` on such rows — is priced
-  as the f16 it allocates rather than as the format named.
+  that are not whole 32-element blocks — is priced as the f16 it allocates
+  rather than as the format named.
 - **The CPU arena budget holds back an explicit KV format.** A CPU run priced
   its KV cache at f16 whatever `kv.type_k`/`kv.type_v` said, so an f32 cache was
   reserved at half its size; it is now priced in the formats the CPU runner

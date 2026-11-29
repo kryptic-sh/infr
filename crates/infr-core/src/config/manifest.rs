@@ -142,7 +142,6 @@ knobs! {
     // ── kv ───────────────────────────────────────────────────────────────────
     "INFR_KV_TYPE_K"            => "kv.type_k",              Dtype,       Ignored, "q8_0", migrated;
     "INFR_KV_TYPE_V"            => "kv.type_v",              Dtype,       Ignored, "q8_0", migrated;
-    "INFR_KV_Q8"                => "kv.force_q8",            Presence,    Ignored, "1",    migrated;
     "INFR_KV_SLOTS"             => "kv.slots",               Int,         Ignored, "8",    migrated;
     "INFR_NO_KV_RING"           => "kv.ring",                PresenceInv, Ignored, "1",    migrated;
     "INFR_KV_INLINE"            => "kv.inline_decode",       Presence,    Ignored, "1",    migrated;
@@ -397,6 +396,10 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
 ///   `flash_min_rows`, `pv_splits`). The only reference left is
 ///   `config::tests::removed_shipped_tuning_aliases_are_not_read`, which holds them unread. Do not
 ///   add them to `Config`.
+/// - `INFR_KV_Q8` — DEAD, removed after v0.3.0: a q8_0 fallback for each KV side `kv.type_k` /
+///   `kv.type_v` left unnamed, removed with its config key `kv.force_q8`. The only reference
+///   left is `config::tests::removed_kv_force_q8_spellings_are_not_read`, which holds both
+///   unread. Do not add either to `Config`.
 pub const NOT_KNOBS: &[&str] = &[
     "INFR_TP",
     "INFR_EP",
@@ -427,4 +430,5 @@ pub const NOT_KNOBS: &[&str] = &[
     "INFR_FLASH_BM",
     "INFR_FLASH_MIN_ROWS",
     "INFR_PV_SPLITS",
+    "INFR_KV_Q8",
 ];

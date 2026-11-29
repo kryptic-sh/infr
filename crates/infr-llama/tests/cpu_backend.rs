@@ -1267,9 +1267,8 @@ fn gpu_seam_kv_reuse_matches_fresh() {
 /// A broken quantize/dequant, a mis-gated kernel or a wrong planar scales base (`cap`) moves the
 /// logits off the CPU's.
 ///
-/// The session path (`kv.force_q8`, the `INFR_KV_Q8` alias, through `generate_vulkan_session`)
-/// keeps a text check: q8 tracks the CPU closely enough that a collapsed generation there is a
-/// bug, not a near-tie.
+/// The session path (a q8_0 pair through `generate_vulkan_session`) keeps a text check: q8 tracks
+/// the CPU closely enough that a collapsed generation there is a bug, not a near-tie.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_kv_q8_tracks_cpu() {
@@ -1280,7 +1279,7 @@ fn gpu_seam_kv_q8_tracks_cpu() {
         &[("q8_0", "q8_0"), ("q8_0", "f16"), ("f16", "q8_0")],
     );
 
-    let model = model_cfg(&path, |c| c.kv.force_q8 = true);
+    let model = model_cfg(&path, |c| kv_types(c, "q8_0", "q8_0"));
     let mut sess = model.vulkan_session(512).expect("q8 session");
     let mut out = String::new();
     model

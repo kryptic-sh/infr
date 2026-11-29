@@ -1578,9 +1578,9 @@ To fix, none done yet:
    non-f16 KV side (two buffers of two bytes an element, up to the full context)
    is priced by nothing (about 128 MiB for Qwen3-14B at 32768 tokens; not
    checked whether `ACT_RESERVE_PAD` absorbs it); the multi-GPU backends' names
-   fail `kv_ladder_fmts`'s backend check, so a named KV format or `kv.force_q8`
-   silently allocates f16 there; `infr bench` prints `kv f16` for an explicit
-   q8_0, f32 or turbo cache (`BenchPlacement.kv_q8` is only the auto-q8 pin).
+   fail `kv_ladder_fmts`'s backend check, so a named KV format silently
+   allocates f16 there; `infr bench` prints `kv f16` for an explicit q8_0, f32
+   or turbo cache (`BenchPlacement.kv_q8` is only the auto-q8 pin).
 
 **Second part done 2026-11-26: #111, #115, our rope follow-up and our MoE
 outlier-quantizer commits.** No wrong-result defect found. The pair nobody had
@@ -7000,8 +7000,6 @@ the Apple target but were not run.
     turbo K is quantised and no coupled low-bit K==V pair runs, so the
     `flash_dequant` path and the opt-in inline decode (`kv.inline_decode`) are
     never reached.
-  - **The `kv.force_q8` alias runs only on the session text path**; the numeric
-    check names q8_0 through `kv_types`.
   - **Only the last row of each prefix is scored**, so the batched prefill's
     attention is checked only through what it writes into later layers' cache,
     not row by row.

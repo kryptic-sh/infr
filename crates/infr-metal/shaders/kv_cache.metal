@@ -29,8 +29,8 @@ kernel void writekv_dyn_f16(device const float* src   [[buffer(0)]],
     cache[(uint)posb[0] * p.row_stride + gid] = (half)src[gid];
 }
 
-// ---- Q8_0 KV cache (INFR_KV_Q8): 34-byte blocks of 32 codes — half the f16 footprint and
-// bandwidth. Quantization matches the CPU reference bit-for-bit: d = amax/127 stored as f16,
+// ---- Q8_0 KV cache (kv.type_k/v = q8_0): 34-byte blocks of 32 codes — half the f16 footprint
+// and bandwidth. Quantization matches the CPU reference bit-for-bit: d = amax/127 stored as f16,
 // q = rint(x/d) (ties to even, matching Rust's round_ties_even). Rows are 32-aligned (the
 // runner gates on it), so a written row never straddles a block.
 inline float q8_at(device const uchar* c, ulong e) {

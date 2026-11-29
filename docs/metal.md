@@ -183,16 +183,15 @@ Metal, in descending preference:
 - **Native read — f16, Q8_0, and coupled Q4_0 / IQ4_NL**: the attention kernels
   decode the compact blocks in-kernel with f32 accumulation, and the decode
   replay tape records them (dyn kernel variants read the live position). Q8_0
-  (34 B / 32 elems, `INFR_KV_Q8=1` legacy alias): prefill rides
-  `attnflash2_q8kv` (dequant-staged 24 KB KV tiles, K pre-transposed [hd][64]),
-  decode `attnvec_q8kv`; **beats f16 at depth** (0.6B tg128@d16384 +26% over the
-  f16 cache) on half the bandwidth. Q4_0/IQ4_NL (18 B / 32 elems, quarter
-  footprint): the same vector-flash body over a KV accessor struct — decode at
-  d4096 runs in the q8 class (~3× the prepass path it replaced), and q4_0 beats
-  f16 at depth. The native route requires K and V COUPLED (same dtype); a mixed
-  pair has no native dyn kernel and the replay gate rejects it (a K-only check
-  here once taped the f16 kernel over a quant V cache — corrupt decode; the gate
-  now requires kdt == vdt).
+  (34 B / 32 elems): prefill rides `attnflash2_q8kv` (dequant-staged 24 KB KV
+  tiles, K pre-transposed [hd][64]), decode `attnvec_q8kv`; **beats f16 at
+  depth** (0.6B tg128@d16384 +26% over the f16 cache) on half the bandwidth.
+  Q4_0/IQ4_NL (18 B / 32 elems, quarter footprint): the same vector-flash body
+  over a KV accessor struct — decode at d4096 runs in the q8 class (~3× the
+  prepass path it replaced), and q4_0 beats f16 at depth. The native route
+  requires K and V COUPLED (same dtype); a mixed pair has no native dyn kernel
+  and the replay gate rejects it (a K-only check here once taped the f16 kernel
+  over a quant V cache — corrupt decode; the gate now requires kdt == vdt).
 - **Dequant→f16 prepass — Q4_1, Q5_0, Q5_1, bf16, turbo2/3/4, and any mixed
   pair**: WriteKv quantizes into the compact cache; Attention expands each
   quantized side into a transient f16 scratch and runs the f16 kernels over it

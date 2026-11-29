@@ -953,7 +953,7 @@ impl SeamModel {
     /// ([`preload_held`](Self::preload_held)) (live free bytes when
     /// VK_EXT_memory_budget is present, so call this BEFORE the weights upload while `available`
     /// still includes their space). Honors the per-layer KV geometry, the SWA ring, and the
-    /// runner's KV-dtype env overrides (INFR_KV_TYPE_K/V, INFR_KV_Q8).
+    /// runner's KV-dtype env overrides (INFR_KV_TYPE_K/V).
     ///
     /// RAW: may return a value below [`crate::seam::MIN_SESSION_CTX`] (down to `0`) when the
     /// weights leave no usable room — [`clamp_default_ctx`](Self::clamp_default_ctx)'s refuse

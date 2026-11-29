@@ -1457,7 +1457,7 @@ pub(crate) fn ubatch_rows_parallel(ec: &EngineConfig) -> usize {
 ///   - `kv_q8`: auto-q8 KV, chosen to keep a session RESIDENT (dense try-resident tier) or to avoid
 ///     shrinking a DEFAULT context (`SeamModel::clamp_default_ctx`) — the "q8 KV" rung of the VRAM
 ///     ladder. Read by the runner's per-side KV-format selection (and every KV-footprint estimate)
-///     ONLY when the user set none of INFR_KV_TYPE_K / INFR_KV_TYPE_V / INFR_KV_Q8 — an explicit
+///     ONLY when the user set neither INFR_KV_TYPE_K nor INFR_KV_TYPE_V — an explicit
 ///     setting always wins, both directions. Policy: BOTH sides go q8_0 (coupled Q8 keeps
 ///     record-once decode replay and satisfies K>=V symmetrically); never below q8_0.
 ///
@@ -1755,7 +1755,7 @@ pub(crate) fn pin_kv_auto_q8() {
 /// halves of that asymmetry are preserved. A model whose V follows K ([`kv_v_follows_k`]) has no V
 /// setting to supply.
 pub(crate) fn kv_unset(cfg: &Config, ec: &EngineConfig) -> bool {
-    !ec.kv.type_k_specified && (kv_v_follows_k(cfg) || !ec.kv.type_v_specified) && !ec.kv.force_q8
+    !ec.kv.type_k_specified && (kv_v_follows_k(cfg) || !ec.kv.type_v_specified)
 }
 
 /// Does this model's V cache format follow its K format, whatever `INFR_KV_TYPE_V` says?
@@ -2020,16 +2020,14 @@ pub(crate) fn mla_kv_fmt(
         return Ok((k_fmt, v_fmt));
     }
     let named = |dt: Option<DType>| matches!(dt, Some(dt) if dt != DType::F16);
-    if named(ec.kv.type_k) || named(ec.kv.type_v) || ec.kv.force_q8 {
+    if named(ec.kv.type_k) || named(ec.kv.type_v) {
         return Err(anyhow!(
             "deepseek2 (MLA) KV cache is f16-only on the {backend} backend: its attention kernel \
              reads the compressed KV row as f16 and would reinterpret any other dtype. Requested \
-             k={:?} (INFR_KV_TYPE_K), v={:?} (INFR_KV_TYPE_V), force_q8={} (INFR_KV_Q8) — unset \
-             them, ask for f16, or run this model on the CPU backend, which dequantizes every KV \
-             dtype.",
+             k={:?} (INFR_KV_TYPE_K), v={:?} (INFR_KV_TYPE_V) — unset them, ask for f16, or \
+             run this model on the CPU backend, which dequantizes every KV dtype.",
             ec.kv.type_k,
-            ec.kv.type_v,
-            ec.kv.force_q8
+            ec.kv.type_v
         ));
     }
     Ok((DType::F16, DType::F16))
@@ -2640,11 +2638,11 @@ pub(crate) fn resident_load_held(
 ///   f16 attention, so there an f32 cache yields the f16 cache's numerics).
 ///
 /// Every one of those runs on cpu, vulkan and metal only. A side left unset, named with a word
-/// nothing parses, or gated out falls to the default ladder: the legacy `kv.force_q8` alias, then
-/// `auto_q8` (the placement's q8 pin or a candidate it is pricing, honoured on Vulkan alone — the
-/// pin is a Vulkan placement decision and must not leak into a CPU oracle in the same process),
-/// then f16. The `*_specified` flags play no part here: an unparsed name still suppresses the
-/// auto-q8 pin ([`kv_unset`]), it just allocates f16.
+/// nothing parses, or gated out falls to the default ladder: `auto_q8` (the placement's q8 pin or
+/// a candidate it is pricing, honoured on Vulkan alone — the pin is a Vulkan placement decision
+/// and must not leak into a CPU oracle in the same process), then f16. The `*_specified` flags
+/// play no part here: an unparsed name still suppresses the auto-q8 pin ([`kv_unset`]), it just
+/// allocates f16.
 ///
 /// deepseek4's V side follows K ([`kv_v_fmt`]). Metal's q8 and f32 attention reads BOTH sides as
 /// one dtype, so there a mixed pair with either on one side is coupled to f16; the prepass formats
@@ -2671,7 +2669,6 @@ pub(crate) fn kv_ladder_fmts(
         ) if blk_ok => dt,
         Some(dt @ (DType::Bf16 | DType::F32)) if backend_ok => dt,
         Some(DType::F16) => DType::F16,
-        _ if ec.kv.force_q8 && blk_ok => DType::Q8_0,
         _ if auto_q8 && backend == "vulkan" && align_ok => DType::Q8_0,
         _ => DType::F16,
     };
@@ -6679,16 +6676,6 @@ mod seam_helper_tests {
             !super::kv_unset(&Config::default(), &nonsense),
             "an unparseable name still counts as an explicit choice"
         );
-
-        // The legacy both-sides alias counts too.
-        let q8 = EngineConfig {
-            kv: infr_core::config::KvCfg {
-                force_q8: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        assert!(!super::kv_unset(&Config::default(), &q8));
     }
 
     /// An `EngineConfig` with these KV sides named (`None` leaves a side unset).
@@ -6784,18 +6771,6 @@ mod seam_helper_tests {
             assert_eq!(fmts(&no_blocks, &both(blk)), f16, "{blk:?} on 40-wide rows");
             assert_eq!(fmts(&aligned, &both(blk)), (blk, blk), "{blk:?} aligned");
         }
-        let force_q8 = EngineConfig {
-            kv: infr_core::config::KvCfg {
-                force_q8: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        assert_eq!(
-            fmts(&no_blocks, &force_q8),
-            f16,
-            "the legacy alias is gated too"
-        );
         assert_eq!(
             super::kv_fit_fmts(&no_blocks, &EngineConfig::default(), true),
             f16,
@@ -6814,8 +6789,8 @@ mod seam_helper_tests {
     }
 
     /// The placement estimate's formats are the runner's (`kv_session_fmts` on Vulkan, which the
-    /// runner calls) for every session the runner opens, across formats, alignments, the legacy
-    /// alias, the auto-q8 candidate and the MLA and V-follows-K architectures. Both sides call
+    /// runner calls) for every session the runner opens, across formats, alignments, the
+    /// auto-q8 candidate and the MLA and V-follows-K architectures. Both sides call
     /// the one resolver today, so this holds by construction; it is here to fail the day an
     /// estimate stops going through it. That the runner calls it with its backend's name and the
     /// scope's auto-q8 pin is checked on a real run by the runner's
@@ -6850,11 +6825,7 @@ mod seam_helper_tests {
         let mut ecs = vec![unparsed];
         for k in named {
             for v in named {
-                for force_q8 in [false, true] {
-                    let mut ec = kv_ec(k, v);
-                    ec.kv.force_q8 = force_q8;
-                    ecs.push(ec);
-                }
+                ecs.push(kv_ec(k, v));
             }
         }
         let mut opened = 0;
@@ -6866,10 +6837,9 @@ mod seam_helper_tests {
                         assert_eq!(
                             super::kv_fit_fmts(cfg, ec, auto_q8),
                             runner,
-                            "{:?}/{:?} force_q8={} auto_q8={auto_q8} on {}x{}",
+                            "{:?}/{:?} auto_q8={auto_q8} on {}x{}",
                             ec.kv.type_k,
                             ec.kv.type_v,
-                            ec.kv.force_q8,
                             cfg.n_kv,
                             cfg.head_dim
                         );
@@ -6929,16 +6899,10 @@ mod seam_helper_tests {
         assert_eq!(pinned("vulkan"), (DType::Q8_0, DType::Q8_0));
         assert_eq!(pinned("cpu"), (DType::F16, DType::F16));
         assert_eq!(pinned("metal"), (DType::F16, DType::F16));
-        // The legacy alias is not the pin: it asks for q8_0 on every backend.
-        let force_q8 = EngineConfig {
-            kv: infr_core::config::KvCfg {
-                force_q8: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        // A named q8_0 pair is not the pin: it is q8_0 on every backend.
+        let q8 = kv_ec(Some(DType::Q8_0), Some(DType::Q8_0));
         assert_eq!(
-            super::kv_ladder_fmts(&cfg, &force_q8, "cpu", super::kv_auto_q8()),
+            super::kv_ladder_fmts(&cfg, &q8, "cpu", super::kv_auto_q8()),
             (DType::Q8_0, DType::Q8_0)
         );
     }
@@ -7341,17 +7305,6 @@ mod seam_helper_tests {
     fn mla_kv_fmt_forces_f16_on_gpu_and_refuses_a_named_format() {
         let mla = deepseek_v2_lite_kv();
         let unset = EngineConfig::default();
-        let q8 = |k: Option<DType>, v: Option<DType>, force: bool| EngineConfig {
-            kv: infr_core::config::KvCfg {
-                type_k: k,
-                type_k_specified: k.is_some(),
-                type_v: v,
-                type_v_specified: v.is_some(),
-                force_q8: force,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
 
         // Nothing named: whatever the ladder resolved is forced to f16 (this is the shape an
         // auto-q8 placement pin would arrive in, which `kv_q8_layout_ok` also prevents upstream).
@@ -7361,11 +7314,11 @@ mod seam_helper_tests {
                 (DType::F16, DType::F16)
             );
         }
-        // Named non-f16 — per side, and through the legacy both-sides alias — is refused.
+        // Named non-f16, on either side or both, is refused.
         for ec in [
-            q8(Some(DType::Q8_0), None, false),
-            q8(None, Some(DType::Turbo3), false),
-            q8(None, None, true),
+            kv_ec(Some(DType::Q8_0), None),
+            kv_ec(None, Some(DType::Turbo3)),
+            kv_ec(Some(DType::Q8_0), Some(DType::Q8_0)),
         ] {
             let err = super::mla_kv_fmt(&mla, "vulkan", &ec, DType::F16, DType::F16)
                 .expect_err("must refuse");
@@ -7379,7 +7332,7 @@ mod seam_helper_tests {
             super::mla_kv_fmt(
                 &mla,
                 "vulkan",
-                &q8(Some(DType::F16), Some(DType::F16), false),
+                &kv_ec(Some(DType::F16), Some(DType::F16)),
                 DType::F16,
                 DType::F16
             )
@@ -7392,7 +7345,7 @@ mod seam_helper_tests {
             super::mla_kv_fmt(
                 &mla,
                 "cpu",
-                &q8(Some(DType::Q8_0), Some(DType::Q8_0), false),
+                &kv_ec(Some(DType::Q8_0), Some(DType::Q8_0)),
                 DType::Q8_0,
                 DType::Q8_0
             )

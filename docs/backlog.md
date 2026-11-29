@@ -26,6 +26,47 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-RDNA4-I8CM-LAYOUT — the int8 coopmat GEMMs are off on RDNA4: its accumulator layout differs (2026-11-29)
+
+**Kind:** defect found by probe, safe today (refused), fix planned; owned by
+linux-9060xt-infr as `rdna4-linux/i8cm-layout`, after `rdna4-linux/arch-detect`
+(both touch `caps.rs`).
+
+On the RX 9060 XT (RDNA4, GFX1200) both the AMD proprietary driver 26.11.2
+(driverVersion 2.0.416) and Mesa RADV 25.3.5 refuse the int8 coopmat layout
+probe: "accumulator element (1,0) read back as 129, expected 17". The full
+readback (linux-9060xt-infr) is the gfx12 WMMA layout, element `i` of lane `L`
+at `(8*(L>>4) + i, L&15)`, which is the "alt" layout `caps.rs`'s layout tests
+already describe; the int8 coopmat GEMMs' in-fragment descale assumes the RDNA3
+interleaved `(2*i + (L>>4), L&15)`. So prefill on RDNA4 has no int8 coopmat path
+today; nothing computes wrong numbers.
+
+Plan: `coopmat_i8_layout.comp` writes the raw per-(lane, i) values;
+`caps::check_i8_coopmat_layout` decodes them and classifies the layout
+(RDNA3-interleaved, gfx12-blocked, or unknown, refused);
+`verify_i8_coopmat_layout` stores the layout instead of a bool; the row index in
+`native_gemm_i8cm_q8_0.comp` (`2u*i + rHalf`, three sites) and
+`native_gemm_i8cm_kq.comp` (`2u*e + rhalf`, its tr/ad sites and the store) comes
+from the layout through a build variant or a spec constant, with the RDNA3
+SPIR-V byte-identical. Tests: a gfx12 unit case, the i8cm op parity on the 9060
+XT, the tolerance gate with `gemm_i8cm_kq` on; off by default for RDNA4 until a
+row carries gate evidence. Not verifiable on the AMD Windows driver for RDNA4
+until a Windows RDNA4 box is back (windows-9060xt-infr stopped 2026-11-29); its
+parked record is branch `rdna4-win/park-ubench` (`00b2d907`, docs only:
+`docs/perf/rdna4-amdwin/README.md` and the `infr tune show` JSON for both GPUs).
+
+### B-RDNA4-AMDWIN-Q4K-GEMV — Q4_K decode GEMVs run far below bandwidth on the RX 9060 XT under the AMD Windows driver (2026-11-29)
+
+**Kind:** measured, not diagnosed. windows-9060xt-infr's microbenches on the RX
+9060 XT (AMD proprietary 26.11.2, driverVersion 2.0.416, `main` at `d82a7611`,
+release, run 1 of 3; commands in the README on `rdna4-win/park-ubench`): Q4_K
+decode GEMVs reach 88 to 198 GB/s against `bw_scan`'s 311.5 GB/s (down-q4 in
+12288 out 4096 best 97 GB/s, q in 4096 out 4096 best 137 GB/s), while the Q6_K
+lm_head reaches 311. Compare with RADV on the same card before choosing a
+kernel: if RADV is near the peak, the gap is the driver's compiler, not the
+kernel. Runs 2 and 3 and the `INFR_PROF_OPS` per-op summary are in that box's
+raw logs and were not summarised.
+
 ### B-LONG-CONTEXT-PRIORITY — long-context performance is a priority: infr should serve coding agents (owner, 2026-11-29)
 
 **Kind:** priority, agreed with the owner; the work itself is spread over the

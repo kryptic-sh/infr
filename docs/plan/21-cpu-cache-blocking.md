@@ -45,6 +45,45 @@ plan orders them. The owner asked for all of it to be finished (2026-11-30).
 | S6  | The macOS cache arm run for real: `this_host_reports_its_caches` enabled on macOS, so the `macos-15` CI runner checks the `sysctlbyname` arm on Apple silicon                                               | CI                        | the test runs and passes on the macOS job                                        |
 | S7  | Cache counters: `perf stat` L2 and L3 miss counts before and after on Linux, so the gain is shown as less cache traffic and not only as throughput                                                          | the 7600                  | miss counts in `docs/perf/cpu.md` beside the throughput                          |
 
+## S1 results
+
+**Ryzen 5 7600** (linux-9060xt-infr, 2026-11-30; Linux 6.18.9, release build of
+`4d1ec6f5`, GPUs idle, no other job):
+
+- Detection (sysfs, `source: Os`) matched `lscpu -C`: L1d 32 KiB and L2 1 MiB
+  per core, each shared by two logical CPUs; one 32 MiB L3 shared by all 12. The
+  pool ran 12 threads (SMT on), so each thread's share is
+  `ThreadShare { l2: 524288, llc: 33554432 }`.
+- Blocks on Qwen3-1.7B Q4_K_M at pp2048, read from a throwaway probe: the
+  2048→6144 gate/up (packed Q4_K) took 5 units of 44 tokens, and the 6144→2048
+  Q6_K down 1 unit of 12 tokens. The span never split: the prompt runs as
+  1024-row chunks (the ubatch), and a chunk's activations (about 2.8 MB) fit the
+  L3.
+- `bench --dev cpu -p {512,2048} -n 0 -r 3`, automatic (A) against the fixed
+  schedule (B: `prefill_rows = 8`, tokens and span unbounded), 3 rounds with the
+  order flipped, CPU busy 95–96% with the bench's own threads:
+
+  | Model                | Route       | pp512 A | pp512 B | pp2048 A | pp2048 B |
+  | -------------------- | ----------- | ------- | ------- | -------- | -------- |
+  | Qwen3-1.7B Q4_K_M    | packed GEMM | 446.0   | 445.3   | 258.2    | 254.2    |
+  | gemma-3-1b-it Q4_K_M | per-row     | 213.7   | 212.8   | 201.6    | 201.5    |
+
+  So the packed route gains about 1.6% at pp2048, as on the 9950X3D, and the
+  per-row route is unchanged (it keeps the fixed schedule).
+
+Found on the way:
+
+- **No log names the cache levels or the chosen blocks.** Only
+  `RUST_LOG=infr_cpu=debug` prints the thread share. Printing each route's
+  `Blocks` at debug level would make every later measurement checkable without a
+  probe build; it belongs with S2.
+- **The span only matters above the ubatch.** Prefill runs in ubatch-sized
+  chunks, so a span sized to the L3 splits only when a chunk's activations
+  outgrow it. S5 has to raise the ubatch, or use a model with wider activations,
+  to measure it at all.
+
+**Intel Raptor Lake-U:** pending (office-infr).
+
 S1 runs first because its figures are S2's baseline. S2 is the slice that makes
 the blocking reach most CPUs. S3 and S4 reuse S2's kernel shape. S5 to S7 close
 the measurement gaps. When the last slice lands, B235 is deleted.

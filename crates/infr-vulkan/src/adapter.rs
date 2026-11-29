@@ -13289,6 +13289,36 @@ mod tests {
         }
     }
 
+    /// Whether a kernel-cache name carries `seg` as one of its `_`-separated parts. A variant
+    /// suffix can follow the one a test looks for (`native_mmv_mrow_q4k_o4_m4_res_packed_meta` is
+    /// the fused residual GEMV), so a suffix match misses it.
+    fn has_name_segment(name: &str, seg: &str) -> bool {
+        name.split('_').any(|s| s == seg)
+    }
+
+    /// [`has_name_segment`] against Q4_K int8 decode GEMV names from their selectors, with and
+    /// without the fused residual: the four-outputs rows<=4 multi-row build, its packed-metadata
+    /// twin, its fused-quant twin, and the four-warp multi-warp build's `-DSG=16` twin. All but the
+    /// first carry a variant suffix after `_res`.
+    #[test]
+    fn name_segment_finds_res_before_a_variant_suffix() {
+        let names = |res: bool| {
+            [
+                crate::gemm::native_mmv_mrow_variant_spv(DType::Q4K, true, true, res),
+                crate::gemm::native_mmv_mrow_q4k_meta_spv(true, res),
+                crate::gemm::native_mmv_mrow_variant_fuseq_spv(DType::Q4K, true, true, res),
+                crate::gemm::native_mmv_mw_spv(DType::Q4K, res, 4, true),
+            ]
+            .map(|v| v.expect("a Q4_K build").0)
+        };
+        for n in names(true) {
+            assert!(has_name_segment(n, "res"), "{n}");
+        }
+        for n in names(false) {
+            assert!(!has_name_segment(n, "res"), "{n}");
+        }
+    }
+
     /// The tuning parameter `mmv_mw.moe_float` on two decode graphs (one row, two Q4_K `Linear`s
     /// at int8-GEMV size, one with its residual `Add` fused in): one also running a routed-expert
     /// `MoeFfn`, one without, and the MoE graph cut as the multi-GPU wrappers cut it
@@ -13346,7 +13376,9 @@ mod tests {
                 .collect::<Vec<_>>())
         };
         let (gq, uq, dq) = (bank(0.017), bank(0.023), bank(0.029));
-        let int8_gemv = |k: &str| k.starts_with("native_mmv_");
+        // The dense int8 decode GEMVs; `native_mmv_id_*` is the id-indexed expert GEMV, which no
+        // `Linear` site takes.
+        let int8_gemv = |k: &str| k.starts_with("native_mmv_") && !k.starts_with("native_mmv_id_");
 
         // `cut`: run only the segment of the first three ops (the `Linear`s and the `Add`).
         let run = |be_: &VulkanBackend, moe: bool, cut: bool| -> (Vec<u32>, Vec<&'static str>) {
@@ -13473,8 +13505,12 @@ mod tests {
             // Both lowering sites ran on the int8 GEMV with the switch off: the plain and the
             // fused one.
             assert!(
-                k_off.iter().any(|k| int8_gemv(k) && k.ends_with("_res"))
-                    && k_off.iter().any(|k| int8_gemv(k) && !k.ends_with("_res")),
+                k_off
+                    .iter()
+                    .any(|k| int8_gemv(k) && has_name_segment(k, "res"))
+                    && k_off
+                        .iter()
+                        .any(|k| int8_gemv(k) && !has_name_segment(k, "res")),
                 "{what}: switch off took no int8 GEMV at one of the decode sites: {k_off:?}"
             );
             assert!(

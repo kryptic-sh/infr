@@ -148,8 +148,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   GEMMs above the dp4a tile's row floor (`DP4A_KQ_MIN_ROWS`) take the
   register-blocked `native_gemm_dp4a_kq.comp` or the per-dtype
   `native_gemm_mmq_*` tile, on one int8 code or two (`gemm.mmq_lo`) alike, so a
-  tuning-table row can turn it off for a device class. On by default everywhere,
-  as before. `INFR_TUNE=gemm.dp4a_kq=false` turns it off, and
+  tuning-table row can turn it off for a device class. On by default, as before,
+  except on integrated Intel Xe1 under Mesa ANV, where a row turns it off (see
+  Changed). `INFR_TUNE=gemm.dp4a_kq=false` turns it off, and
   `kernels.vulkan.dp4a_kq` (`INFR_NO_DP4A_KQ`) is its alias.
 - **Tuning parameter `mmv_mrow.q4k_packed_meta`: packed Q4_K header loads in the
   four-output int8 decode GEMV.** It selects a twin of `native_mmv_mrow_q4k_o4`,
@@ -889,6 +890,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and 16.53/16.60 to 16.48/16.53. Every other device, the discrete Arc A770
   under the same driver included, is unchanged. `INFR_TUNE=gemm.mmq_lo=false` or
   `kernels.vulkan.tuning.rows = false` turns the row off.
+- **On the same Intel class the K-quant prefill GEMMs take the per-dtype `mmq`
+  tiles instead of `native_gemm_dp4a_kq`** (table row
+  `intel-xe-lp-anv-integrated-no-dp4a-kq`, which sets `gemm.dp4a_kq = false`),
+  on two codes as above: the dp4a tile took 98% of Qwen3-1.7B's pp512 device
+  time there. Measured on the Raptor Lake-U iGPU (Mesa 26.3.1 ANV) only, the row
+  on against off, `infr bench -r 3`, two rounds alternated under
+  `agent-lock perf`, load average 0.34 to 2.65, all Q4_K_M: pp512 on Qwen3-1.7B
+  80.34/80.36 to 306.73/306.43 t/s, Llama-3.2-1B 115.98/115.90 to 442.48/442.10,
+  gemma-3-1b 250.61/250.78 to 371.42/370.79; tg128 unchanged (16.07/16.60 to
+  16.00/16.50, 21.67/21.79 to 21.78/21.79, 17.01/16.97 to 17.01/16.94).
+  `infr tune check` passes gemma-3-1b, Qwen3-0.6B and LFM3-1.7B with it, no
+  further from the CPU reference than without it on any metric (gemma-3-1b's
+  first-row KL max 4.729e-5 to 2.618e-5, Qwen3-0.6B's prefill KL max 7.773e-6 to
+  6.801e-6, every other figure equal), and the two-code op tests pass. Against
+  0.3.0, which ran one code on the dp4a tile here, prefill is faster in all,
+  roughly (from different windows): pp512 about 146 to 306 t/s on Qwen3-1.7B,
+  209 to 442 on Llama-3.2-1B and 343 to 371 on gemma-3-1b, so the two-code cost
+  in the entry above is more than won back. Every other device is unchanged.
+  `INFR_TUNE=gemm.dp4a_kq=true` or `kernels.vulkan.dp4a_kq = true` turns the
+  dp4a tile back on.
 - **A context whose RoPE angles would pass 2^24 rad is refused at session
   sizing**, on every backend, where it used to be accepted. The largest angle is
   the last position over the smallest rope frequency divisor

@@ -332,12 +332,13 @@ the laptop; their gate run on the iGPU is the next result to record here.
 
 ### B-INTEL-IGPU-PERF — optimizing for Intel integrated GPUs (2026-11-27)
 
-**Kind:** performance work raised and not started. Plan 19's correctness slices
-are done, so nothing blocks it.
+**Kind:** performance work, in progress. Plan 19's correctness slices are done,
+so nothing blocks it.
 
 Plan 19 S5 covers the tuning rows: existing parameters set to measured values.
 This entry is the work beyond that, the kernels and paths themselves, each a
-candidate until measured. None of it has been measured. Each one is held to the
+candidate until measured. The baseline bullet below records what has been
+measured and landed; the other bullets are unmeasured. Each one is held to the
 rule in AGENTS.md: output unchanged or no further from the CPU reference.
 
 - **The baseline (2026-11-28).** llama.cpp 9fa7a33cb (`ref/llama.cpp`, Vulkan
@@ -371,7 +372,16 @@ rule in AGENTS.md: output unchanged or no further from the CPU reference.
   not taken in the same window as llama.cpp, so they place infr roughly, not
   exactly: prefill about 3x to 6.5x behind, decode about level on Qwen3 and
   Llama and about 1.2x behind on gemma-3. Not checked: how close llama.cpp's
-  output is to the CPU reference here, so this compares speed only.
+  output is to the CPU reference here, so this compares speed only. Then the
+  K-quant prefill GEMMs moved off the dp4a tile
+  (`intel-xe-lp-anv-integrated-no-dp4a-kq`, 2026-11-29): pp512 306.73/306.43 on
+  Qwen3-1.7B, 442.48/442.10 on Llama-3.2-1B and 371.42/370.79 on gemma-3-1b,
+  still on two codes, tg128 unchanged (the row's source). Placed against the
+  baseline's llama.cpp figures in the same rough way, prefill is now about 1.7x
+  behind on Qwen3 and Llama and about 2.1x on gemma-3. Where prefill time goes
+  now is not measured: the one profile was taken with the dp4a tile on. Profile
+  again with the row on next (`--set prof.ops=true --set prof.op_shapes=true` on
+  `infr bench`).
 
 - **Subgroup widths.** Xe-LP's subgroup range is 8 to 32 and `device.sg_pref`
   resolves to 16 on it. Kernels that pin 32 run SIMD32 on Intel, which can cost

@@ -439,8 +439,9 @@ activation".
 above the dp4a tile's row floor (`DP4A_KQ_MIN_ROWS` in the Vulkan adapter) on
 the register-blocked int8-dot GEMM (`native_gemm_dp4a_kq`) wherever its shape
 contract holds; off, they take the per-dtype `native_gemm_mmq_*` tile instead,
-on one int8 code or on two (`gemm.mmq_lo`) alike. Default: on everywhere; a
-table row can turn it off for a device class. `kernels.vulkan.dp4a_kq`
+on one int8 code or on two (`gemm.mmq_lo`) alike. Default: on, except on
+integrated Intel Xe1 under Mesa ANV, where the table row
+`intel-xe-lp-anv-integrated-no-dp4a-kq` turns it off. `kernels.vulkan.dp4a_kq`
 (`INFR_NO_DP4A_KQ` turns it off) is its alias: unset leaves the parameter in
 charge, and `true` or `false` sets it at its level.
 
@@ -652,9 +653,11 @@ from: on that driver it turns off the int8 cooperative-matrix K-quant prefill
 GEMM and the compute-unit-scaled split-K window, so prefill takes the f16
 coopmat GEMM — about a third slower pp512 on the RX 7900 XTX (11.9k against 7.5k
 t/s on Qwen3-1.7B Q4_K_M when that GEMM landed). On an integrated Intel Xe1 GPU
-(Xe-LP and Xe-LPG) under ANV it turns the packed int8 dot kernels back on, which
-fail gemma-3's tolerance rows there. `infr tune show` says `rows: off` when it
-is set. To drop just one row, use `disable` with its id.
+(Xe-LP and Xe-LPG) under ANV it puts the non-coopmat prefill GEMMs back on one
+int8 code, which fails gemma-3's tolerance rows there, and the K-quant ones back
+on the dp4a tile, which ran pp512 about 3.8x slower there on Qwen3-1.7B Q4_K_M.
+`infr tune show` says `rows: off` when it is set. To drop just one row, use
+`disable` with its id.
 
 **`tuning.file` paths.** A relative path in a config file is relative to that
 config file's folder; from `INFR_TUNE_FILE` or `--set` it is relative to the

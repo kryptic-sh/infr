@@ -1821,14 +1821,15 @@ fn the_kq_fma_gemm_is_off_unless_set() {
     }
 }
 
-/// `gemm.dp4a_kq` is on by default on every fixture, built-in rows included, and `INFR_TUNE`
+/// `gemm.dp4a_kq` is on on every fixture but the class its table row names, and `INFR_TUNE`
 /// turns it off. Its `kernels.vulkan.dp4a_kq` alias sets it either way, over a table row: `true`
 /// turns back on what a row turned off, `false` turns off what the default left on.
 #[test]
 fn dp4a_kq_gemm_is_on_unless_turned_off() {
+    const IGPU: &str = "intel-rplu-igpu-anv";
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
-        assert!(r.tuning.gemm_dp4a_kq, "{id}: off by default");
+        assert_eq!(r.tuning.gemm_dp4a_kq, id != IGPU, "{id}");
         let cfg = env_cfg(&[("INFR_TUNE", "gemm.dp4a_kq=false")]);
         let r = resolve_with(&f, &cfg, table::builtin(), None).unwrap();
         assert!(
@@ -1836,7 +1837,19 @@ fn dp4a_kq_gemm_is_on_unless_turned_off() {
             "{id}: INFR_TUNE did not turn it off"
         );
     }
-    let facts = fixture("intel-rplu-igpu-anv");
+    assert_eq!(
+        value_of(&resolve_fixture(IGPU, &Config::default()), "gemm.dp4a_kq"),
+        (
+            "false".into(),
+            "row intel-xe-lp-anv-integrated-no-dp4a-kq".into()
+        )
+    );
+    // The discrete Xe1 part under the same driver keeps it: the row names `integrated`.
+    assert!(fixture_tuning("intel-arc-a770-anv").gemm_dp4a_kq);
+    let mut no_rows = Config::default();
+    no_rows.kernels.vulkan.tuning.rows = false;
+    assert!(resolve_fixture(IGPU, &no_rows).tuning.gemm_dp4a_kq);
+    let facts = fixture(IGPU);
     let off_row = rows(
         r#"
 [[row]]

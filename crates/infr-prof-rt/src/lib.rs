@@ -228,8 +228,9 @@ pub fn gpu_reset() {
 static DEVICE_REPORT_ARMED: AtomicBool = AtomicBool::new(false);
 
 /// Replays of a recorded decode that ran while profiling was on, since the last [`gpu_reset`]. A
-/// replay carries no timestamps, so its dispatches are missing from the aggregate. A chain of `n`
-/// counts `n`; a decode split across devices counts one per device that replayed.
+/// replay carries no timestamps, so its dispatches are missing from the aggregate. One count is
+/// one replayed forward, so a chain of `n` counts `n`. A decode split across devices adds nothing:
+/// `infr-vulkan`'s multi-device wrappers run every segment on the static path, which is timed.
 static UNTIMED_REPLAYS: AtomicU64 = AtomicU64::new(0);
 
 /// Whether [`note_untimed_replay`] has already told its caller to log the notice.

@@ -339,21 +339,25 @@ a limit, not a choice. `docs/backlog.md` B-HWDET-NO-ARCH-BUCKET lists them.
 **S13: every kernel and perf switch through `INFR_TUNE`, with no aliases.** An
 audit of every `INFR_*` read on 2026-11-29 found the kernel switches split three
 ways: tuning parameters, aliases of them (22 config paths in `TUNE_ALIASES`),
-and plain `kernels.vulkan.*` config keys that `infr tune show`, the tuning hash
-and the tolerance harness never see (`carry_gpu_knobs` in
-`crates/infr-testkit/src/gpu_env.rs` copies only `force_wave64`, the capability
-masks and the tuning settings: the rows switch, the tuning file, the disabled
-rows, the aliases and the `INFR_TUNE` entries). Pre-1.0 there is no backward
-compatibility (`AGENTS.md`), so each slice deletes the old key, env variable and
-manifest row outright, adds the parameter, regenerates the snapshots, adds a
-default-and-override test over the fixtures plus a test that the removed
-variable is not read, a GPU bit-identity test for an A/B switch (or tolerance
-rows where it changes accuracy), and the docs, with a `Breaking` entry for
-anything v0.3.0 shipped. In order:
+and plain `kernels.vulkan.*` config keys that `infr tune show` and the tuning
+hash never see. The tolerance harness saw only part of the environment:
+`carry_gpu_knobs` in `crates/infr-testkit/src/gpu_env.rs` copied `force_wave64`,
+the rows switch, the coopmat and int8-dot masks, the aliases and the `INFR_TUNE`
+entries, and test helpers read `INFR_DEV` raw. Since S13a it also carries the
+tuning file, the disabled rows and the f16 mask, the rows switch only when the
+environment sets it, and the helpers read `INFR_DEV` (and the CPU goldens'
+`INFR_CPU_OP_HASH` and `INFR_CPU_MAX_TIER`) through the config's environment
+layer; the plain `kernels.vulkan.*` keys still do not reach it. Pre-1.0 there is
+no backward compatibility (`AGENTS.md`), so each slice deletes the old key, env
+variable and manifest row outright, adds the parameter, regenerates the
+snapshots, adds a default-and-override test over the fixtures plus a test that
+the removed variable is not read, a GPU bit-identity test for an A/B switch (or
+tolerance rows where it changes accuracy), and the docs, with a `Breaking` entry
+for anything v0.3.0 shipped. In order:
 
 | #    | Slice                                                                                                                                                                                                                                                                               |
 | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| S13a | `honour_env` carries `INFR_TUNE_FILE`, `INFR_TUNE_DISABLE` and `INFR_NO_F16`; test helpers read `INFR_DEV` through the env layer                                                                                                                                                    |
+| S13a | **Done.** `honour_env` carries `INFR_TUNE_FILE`, `INFR_TUNE_DISABLE` and `INFR_NO_F16`; test helpers read `INFR_DEV` through the env layer                                                                                                                                          |
 | S13b | Remove the 22 aliases in batches (`device.subgroup_pref`; the gemv group; `i8cm_kq`, `kq_fma_gemv`, `mmv_q4k_meta`, `gfx_queue`; `mmv_mw_warps`, which is dead, with its parameter; `moe_small_m`, `canvas_chunk_n`; the flash and pv four), then the alias machinery and its tests |
 | S13c | `nc_fa` → `attn_nc_fa.enabled`                                                                                                                                                                                                                                                      |
 | S13d | The gate's int8 set: `gemm.mmq`, `mmv_mrow.enabled`, `mmv_mw.decode_int8@dtype` (today's per-format vendor policy as its default)                                                                                                                                                   |

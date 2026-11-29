@@ -1368,9 +1368,10 @@ tuning defaults, `INFR_TUNE=family.param=value` one tuning parameter forced,
 masks `INFR_NO_COOPMAT`, `INFR_NO_F16` and `INFR_NO_I8DOT` the tiers of a device
 without matrix units, without float16 or without the int8 dot (all of them reach
 these tests through `infr_testkit::honour_env`, with the value the CLI resolves
-from the same environment; the masks only clear, never set). `INFR_DEV` picks
-the device through the same environment layer. That is how a device here stands
-in for one it is not:
+from the same environment; the masks only clear, never set). Cargo runs an
+integration test from its package's directory, not the shell's, so give
+`INFR_TUNE_FILE` an absolute path. `INFR_DEV` picks the device through the same
+environment layer. That is how a device here stands in for one it is not:
 `INFR_NO_COOPMAT=1 INFR_TUNE=gemv.kq_fma=true,attn_split.decode_min_chunk=16`
 scores every model on the prefill tier, decode kernels and attention chunking an
 RX 580 gets by default. `measure_gpu_tolerance` (also ignored) prints the full

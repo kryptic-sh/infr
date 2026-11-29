@@ -148,7 +148,7 @@ tolerance harness (`measure_gpu_tolerance`,
 the default) prints the same 450 `TOL` rows and the same per-position `ROWS` KL
 values, byte for byte, with the knob on and off, on each GPU. These runs predate
 the tuning parameter: the harness did not read the old presence key
-(`infr_testkit::honour_env` carries only the tuning parameters and capability
+(`infr_testkit::honour_env` carried only the tuning parameters and capability
 masks), so the "on" runs were made from a local build with the key's default set
 to true; their `KERNELS` lines name `native_mmv_mrow_q4k_o4_m4_packed_meta`
 (both models on the integrated GPU, Qwen3-0.6B on the RX 7900 XTX) and

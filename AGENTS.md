@@ -19,6 +19,14 @@
 - Pull the latest changes before continuing each slice of work, preserving local
   changes when integrating upstream work.
 - Commit and push each completed slice to `main`.
+- Keep the docs up to date in the same commit as the change, whether it lands on
+  `main` directly or through a pull request. Every doc that describes what
+  changed is updated: `README.md`, `docs/config.md`, `infr.example.toml`, the
+  tuning docs, `docs/perf/`, `docs/gpu-tolerance.md`, the plans under
+  `docs/plan/`, and code doc comments. A doc that no longer matches the code is
+  a defect, the same as a failing test; grep the docs for the names a change
+  touches before committing. The list in "Changelog and docs, in the same pull
+  request" below applies to direct commits too.
 - Run what CI runs before pushing: `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets --locked -- -D warnings`,
   `cargo nextest run --workspace --locked`, and

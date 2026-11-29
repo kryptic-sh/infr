@@ -26,6 +26,50 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-BRANCHES-IN-FLIGHT — branches in progress and who owns them (2026-11-29)
+
+**Kind:** a record of work not yet on `main`, kept so none is forgotten. The
+Windows orchestrator session does every final merge to `main`; the other
+sessions push their own branches (owner's rule, 2026-11-29). Update this entry
+when a branch lands or is dropped, and delete it when the list is empty.
+
+On GitHub (`origin`):
+
+- `s13b` (`d00db587`, orchestrator): S13b of plan 10, every tuning alias and the
+  alias machinery removed, `TuneMap::pin` at a code level, the shared
+  `apply_order` / `value_for` rule. The review loop ended with nothing found;
+  the orchestrator's landing gate is owed (its first run was stopped by the
+  harness when the machine ran short of memory, not by a failure).
+- `intel/tol-rows-llama-qwen17b` (`b9b3444d`, office-infr): tolerance rows for
+  Llama-3.2-1B and Qwen3-1.7B Q4_K_M and `gpu_planted_llama32`. Owed before
+  merge: `gpu_planted_llama32` and `infr tune check` on the AMD devices (the
+  iGPU, the RX 7900 XTX and the XTX with `INFR_NO_COOPMAT=1`), whose PLANTED
+  lines then go into `docs/gpu-tolerance.md` "Mutations" and the Llama row's
+  comment in `table.rs`.
+- `rdna4-win/park-ubench` (`00b2d907`, windows-9060xt-infr): a record, not for
+  merging. `docs/perf/rdna4-amdwin/README.md` (the RX 9060 XT and Raphael under
+  the AMD Windows driver: gate, `infr tune show`, kernel microbenches) and the
+  `tune show` JSON. Being extended with the last microbench item and the summary
+  of runs 2 and 3 and the per-op profiles; fold what is worth keeping into
+  `docs/perf/` or the backlog, then delete the branch.
+- `perf/intel-mmq-lo-tiles` (`08465124`): landed on `main` (its commits are on
+  `main` since `5fe54a84`); the remote branch is stale and deleting it is the
+  owner's call.
+
+Only on the other machines so far (local branches, not yet pushed):
+
+- linux-9060xt-infr: `rdna4-linux/arch-detect` (RDNA4 as its own architecture,
+  `DeviceArch::AmdRdna4` from `shaderFloat8`, the RX 9060 XT RADV fixture; GPU
+  before/after gate running), then `rdna4-linux/i8cm-layout`
+  (B-RDNA4-I8CM-LAYOUT, after arch-detect), `rdna4-linux/moe-float-switch-name`
+  (`b73c7a01`, the `moe_decode_float_switch` test's `_res` suffix match;
+  committed, owes a fail-before/pass-after run on the Raphael iGPU) and
+  `rdna4-linux/paged-moe-16gb` (two paged MoE tests that cannot fit a 16 GB
+  card; in its gate).
+- office-infr: `nvidia/device-select` (VulkanN pinned to the device's UUID, CPU
+  Vulkan devices out of the list) and `nvidia/budget` (the MX550's memory
+  budget), not started yet.
+
 ### B-RDNA4-I8CM-LAYOUT — the int8 coopmat GEMMs are off on RDNA4: its accumulator layout differs (2026-11-29)
 
 **Kind:** defect found by probe, safe today (refused), fix planned; owned by

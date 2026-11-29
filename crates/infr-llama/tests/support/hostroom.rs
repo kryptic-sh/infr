@@ -1,8 +1,9 @@
 //! Whether a model test may load its model on the device it picked without starving the host: the
-//! residency rule the tolerance gate (`forced::device_for`) and `cpu_backend`'s resident-room tests
-//! check before loading, and the device-memory rule (`device_verdict`, on the room a run's own
-//! backend has, `opened_room`) that `cpu_backend`'s paged and resident tests, the tolerance gate on
-//! a discrete device and `mapped_release` check on top of it.
+//! residency rule the tolerance gate (`forced::checked_device`, behind `device_for` and
+//! `resident_device_for`) and `cpu_backend`'s resident-room tests check before loading, and the
+//! device-memory rule (`device_verdict`, on the room a run's own backend has, `opened_room`) that
+//! `cpu_backend`'s paged and resident tests, the tolerance gate on a discrete device and
+//! `mapped_release` check on top of it (`resident_device_verdict` for a resident run).
 //!
 //! Shared by `cpu_backend.rs`, `mapped_release.rs` and `support/forced.rs` (so `gpu_tolerance.rs`)
 //! through `#[path]`.
@@ -136,4 +137,18 @@ pub fn opened_room(vk: &infr_vulkan::VulkanBackend) -> OpenedRoom {
         staging: vk.weight_load_cost().staging,
         device: infr_core::backend::Backend::capabilities(vk).name,
     }
+}
+
+/// [`device_verdict`] for a resident run of a model of `model_bytes` on `vk`'s device, priced at
+/// its floor (`placement_room::resident_floor`, which every file including this one includes
+/// beside it) against the room [`opened_room`] reads on `vk`.
+pub fn resident_device_verdict(
+    vk: &infr_vulkan::VulkanBackend,
+    model_bytes: u64,
+) -> Result<(), String> {
+    let r = opened_room(vk);
+    device_verdict(
+        super::placement_room::resident_floor(model_bytes, r.staging),
+        r.room,
+    )
 }

@@ -733,12 +733,12 @@ pub fn gpu_config_edit(name: &str) -> fn(&mut EngineConfig) {
         .edit
 }
 
-/// The device the tests load on, if a Vulkan backend opens: `(integrated, name, room)`, `room`
-/// being what a run there has, read on the backend opened here (`hostroom::opened_room`).
-fn test_device() -> Option<(bool, String, hostroom::OpenedRoom)> {
-    let room = hostroom::opened_room(&infr_testkit::gpu_or_skip(
-        infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(env_cfg())),
-    )?);
+/// The device the tests load on, if a Vulkan backend opens: `(integrated, name, backend)`, the
+/// backend being the one opened here, which nothing has allocated on yet.
+fn test_device() -> Option<(bool, String, infr_vulkan::VulkanBackend)> {
+    let vk = infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(
+        env_cfg(),
+    )))?;
     let dev = infr_vulkan::VulkanBackend::enumerate_devices(&env_cfg())
         .ok()?
         .into_iter()
@@ -746,7 +746,7 @@ fn test_device() -> Option<(bool, String, hostroom::OpenedRoom)> {
     Some((
         dev.integrated,
         format!("Vulkan{} ({})", dev.index, dev.name),
-        room,
+        vk,
     ))
 }
 
@@ -768,30 +768,31 @@ pub fn open_or_skip(key: &str) -> Option<Case> {
 /// `skip:` line, without a Vulkan device or on an integrated device without the host memory for
 /// them.
 pub fn device_for(key: &str, bytes: u64) -> Option<String> {
-    checked_device(key, bytes, None)
+    checked_device(key, bytes, false)
 }
 
 /// [`device_for`] for one model of `bytes` that runs resident, one backend at a time, as the
 /// gate's runs do: also `None`, with a printed `skip:` line, on a discrete device without the room
 /// for a resident run of it (`placement_room::resident_floor`).
 fn resident_device_for(key: &str, bytes: u64) -> Option<String> {
-    checked_device(key, bytes, Some(bytes))
+    checked_device(key, bytes, true)
 }
 
-/// [`device_for`] on `host_bytes`, and on a discrete device the resident floor of `resident_bytes`
-/// when given.
-fn checked_device(key: &str, host_bytes: u64, resident_bytes: Option<u64>) -> Option<String> {
-    let Some((integrated, device, room)) = test_device() else {
+/// [`device_for`] on `bytes`, and when `resident` on a discrete device the resident run's floor
+/// (`hostroom::resident_device_verdict`, read on the backend [`test_device`] opens).
+fn checked_device(key: &str, bytes: u64, resident: bool) -> Option<String> {
+    let Some((integrated, device, vk)) = test_device() else {
         eprintln!("skip: no Vulkan device");
         return None;
     };
-    let verdict = hostroom::host_room(integrated, host_bytes).and_then(|()| match resident_bytes {
-        Some(bytes) if !integrated => hostroom::device_verdict(
-            placement_room::resident_floor(bytes, room.staging),
-            room.room,
-        ),
-        _ => Ok(()),
+    let verdict = hostroom::host_room(integrated, bytes).and_then(|()| {
+        if resident && !integrated {
+            hostroom::resident_device_verdict(&vk, bytes)
+        } else {
+            Ok(())
+        }
     });
+    drop(vk);
     if let Err(why) = verdict {
         eprintln!("skip: {key} {why}, on {device}");
         return None;

@@ -2,8 +2,8 @@
 //! before it builds a limit on that figure, or before it opens a run that needs the memory an
 //! earlier run freed.
 //!
-//! Shared by `cpu_backend.rs` (through `#[path]`) and by `infr-llama`'s in-crate
-//! `seam::model::vram_limit_tests` (through `#[path]` from `src/`).
+//! Shared by `cpu_backend.rs` and `mapped_release.rs` (through `#[path]`) and by `infr-llama`'s
+//! in-crate `seam::model::vram_limit_tests` (through `#[path]` from `src/`).
 
 /// How far apart [`settled_use`]'s readings are taken.
 pub const IN_USE_PERIOD: std::time::Duration = std::time::Duration::from_millis(100);
@@ -70,4 +70,24 @@ pub fn settled_use(vk: &infr_vulkan::VulkanBackend) -> u64 {
             window.remove(0);
         }
     }
+}
+
+/// `f` on a backend `open` opens beside `reader`, or `None` when it does not open: what was freed
+/// before is waited for ([`settled_use`]) before it opens, and what it frees once dropped is
+/// waited for before this returns, so a run opened next is not placed beside memory that is no
+/// longer anyone's. For a reading a run's own backend would make, without leaving a second
+/// backend open during the run.
+// The in-crate limit tests read through their reader alone.
+#[allow(dead_code)]
+pub fn on_fresh_backend<T>(
+    reader: &infr_vulkan::VulkanBackend,
+    open: impl FnOnce() -> Option<infr_vulkan::VulkanBackend>,
+    f: impl FnOnce(&infr_vulkan::VulkanBackend) -> T,
+) -> Option<T> {
+    settled_use(reader);
+    let vk = open()?;
+    let out = f(&vk);
+    drop(vk);
+    settled_use(reader);
+    Some(out)
 }

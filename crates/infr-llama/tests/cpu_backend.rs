@@ -295,26 +295,26 @@ fn resident_run_need(path: &std::path::Path, ctx: usize) -> u64 {
 /// the device's name.
 struct VramRoom {
     room: u64,
-    /// The upload staging a resident weight load takes from [`room`](Self::room).
-    staging: u64,
     device: String,
 }
 
+/// `f` on a backend opened as a run's would be, beside the reader that stays open through the run
+/// ([`vram_settle::on_fresh_backend`]), or `None` when either does not open: a device that does
+/// not open decides nothing, and the load reports that failure itself.
+fn on_run_backend<T>(f: impl FnOnce(&infr_vulkan::VulkanBackend) -> T) -> Option<T> {
+    vram_settle::on_fresh_backend(
+        vram_reader(None)?,
+        || infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(env_cfg())).ok(),
+        f,
+    )
+}
+
 impl VramRoom {
-    /// The reading now, or `None` when no backend opens on the device: a device that does not
-    /// open decides nothing, and the load reports that failure itself. The reader stays open
-    /// beside the run, so the reading is taken beside it too.
+    /// The reading now ([`on_run_backend`]), or `None` when no backend opens on the device.
     fn now() -> Option<Self> {
-        let reader = vram_reader(None)?;
-        vram_settle::settled_use(reader);
-        let vk = infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(env_cfg())).ok()?;
-        let r = hostroom::opened_room(&vk);
-        drop(vk);
-        // What the reading's own backend freed lands before the run opens.
-        vram_settle::settled_use(reader);
+        let r = on_run_backend(hostroom::opened_room)?;
         Some(Self {
             room: r.room,
-            staging: r.staging,
             device: r.device,
         })
     }
@@ -374,16 +374,19 @@ macro_rules! need_vram_room {
     };
 }
 
-/// [`VramRoom::admits`] on a reading taken now for a resident run of the model at `path`, priced
-/// at its floor ([`placement_room::resident_floor`]: what any resident run of it takes, whatever
-/// its context); `Ok` when no reading can be taken.
+/// [`hostroom::resident_device_verdict`] for the model at `path` on a reading taken now
+/// ([`on_run_backend`]), with the reason naming the device; `Ok` when no reading can be taken.
 fn resident_vram_room(path: &std::path::Path) -> Result<(), String> {
-    VramRoom::now().map_or(Ok(()), |r| {
-        r.admits(placement_room::resident_floor(
-            model_file_bytes(path),
-            r.staging,
-        ))
+    let bytes = model_file_bytes(path);
+    on_run_backend(|vk| {
+        hostroom::resident_device_verdict(vk, bytes).map_err(|why| {
+            format!(
+                "{why}, on {}",
+                infr_core::backend::Backend::capabilities(vk).name
+            )
+        })
     })
+    .unwrap_or(Ok(()))
 }
 
 /// Self-skip a test with a resident run of the model at `$path` when [`resident_vram_room`] says
@@ -475,8 +478,16 @@ fn device_verdict_skips_only_past_the_room() {
     let room: u64 = 15 << 30;
     assert!(hostroom::device_verdict(room, room).is_ok());
     assert!(hostroom::device_verdict(0, 0).is_ok());
-    let why = hostroom::device_verdict(room + 1, room).expect_err("a byte past must skip");
-    assert!(why.contains("16.11 GB"), "reason names the need: {why}");
+    assert!(
+        hostroom::device_verdict(room + 1, room).is_err(),
+        "a byte past must skip"
+    );
+    // A need far enough past the room that the two print differently.
+    let why = hostroom::device_verdict(20 << 30, room).expect_err("a need past the room");
+    assert!(
+        why.contains("needs up to 21.47 GB"),
+        "reason names the need: {why}"
+    );
     assert!(
         why.contains("can still allocate 16.11 GB"),
         "reason names the room: {why}"

@@ -1493,7 +1493,8 @@ mod tests {
         };
         // Both spilled legs compare with the resident run, which must hold the whole trained
         // window beside the weights: priced by the fit the session opens with, on the device
-        // unlimited. The second runs at the room itself.
+        // unlimited. The second runs at a limit of the memory in use plus the room itself, which
+        // the device must have free for the limit to cap it (`device_holds`).
         let fits = {
             let probe =
                 SeamModel::load_with(&path, None, leg_cfg(u64::MAX, &|_| {})).expect("model load");

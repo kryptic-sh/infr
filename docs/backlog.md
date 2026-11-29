@@ -102,8 +102,9 @@ kernels or the run. Rerun it alone on `INFR_DEV=Vulkan1`
 **Kind:** coverage gap. On the MX550 the tests that need Qwen3-1.7B or LFM3-1.7B
 resident skip on `placement_room::resident_floor` (the weights, the upload
 staging, `POST_KV_DEVICE_RESERVE` and `RESIDENT_LOAD_ALLOWANCE`, beside the
-run's own backend; both models need 1.64 GB there, against 1.36 GB of room with
-`cpu_backend`'s reader open and 1.55 GB without):
+run's own backend; both models need 1.64 GB there, against an `alloc_room` of
+1.36 GB read on a probe backend beside `cpu_backend`'s reader and 1.55 GB on one
+opened alone; see the reconciliation below):
 `gpu_seam_dense_stream_matches_resident_and_cpu`,
 `gpu_seam_dense_stream_host_tier_matches_resident`,
 `gpu_seam_dense_stream_prefill_matches_resident`,
@@ -124,12 +125,23 @@ tests. The clamped-context sweeps (`clamped_sweeps`) run rooms up to 2600 and
 room past it runs at the card's own room. Not changed, since they pass there.
 
 The allowance is stated, not derived. What it was held against, on the MX550 on
-2026-11-30, from two runs (not one reading): a backend opened alone read 1.55 GB
-of room, and a resident Qwen3-1.7B Q4_K_M run (1.107 GB file, 0.134 GB staging)
-read 0.16 GiB (0.17 GB) allocatable after its weights, so about 0.14 GB of the
-load is neither the file's bytes nor the staging: slightly more than
-`RESIDENT_LOAD_ALLOWANCE`. A model whose floor fits by less than that can still
-be refused after its weights, as a failure, not a skip.
+2026-11-30, from two runs (not one reading): a backend opened alone read an
+`alloc_room` of 1.55 GB, and a resident Qwen3-1.7B Q4_K_M run (1.107 GB file,
+0.134 GB staging) read 0.16 GiB (0.17 GB) allocatable after its weights, so
+about 0.14 GB of the load is neither the file's bytes nor the staging: slightly
+more than `RESIDENT_LOAD_ALLOWANCE`. A model whose floor fits by less than that
+can still be refused after its weights, as a failure, not a skip.
+
+How the room figures reconcile. The driver reports a device-local heap of 2.24
+GiB on the MX550 (the guard's refusal: "1.99 GiB budget (2.24 GiB device-local
+minus 256 MiB headroom)"), not 2 GiB. With idle use at 352 MiB, one backend open
+puts use at about 557 MiB, and `available` read on the reader was 1736 MiB (the
+`device_holds` skip lines). `alloc_room` is `available` less the guard's
+`GUARD_HEADROOM` (256 MiB) on the backend it is read on: on a probe opened
+alone, 2.24 GiB less 352 MiB idle, about 205 MiB for the probe itself and 256
+MiB is about 1481 MiB (1.55 GB, as read); on a probe beside the reader, a
+further 205 MiB less, about 1276 MiB (1.34 GB against the 1.36 GB read, so the
+second backend cost a little under 205 MiB there).
 
 ### B-LLAMA-BUILD-ALWAYS-DIRTY — `infr-llama` rebuilds on every cargo invocation (2026-11-30)
 
@@ -1646,9 +1658,9 @@ Re-checked 2026-11-30: still open, and not seen on the MX550, where the gate's
 only failing case for want of memory (`lfm3-q4`) did not fit even one resident
 run and now skips on a discrete device whose room, read on the backend
 `forced::test_device` opens, is short of `placement_room::resident_floor`. That
-probe backend is dropped just before the CPU reference runs, so its own release
-is a new back-to-back drop; with the reference cache warm the first forced run
-may open within the lag. Not measured.
+probe backend was opened and dropped there before this change too; only the
+reading is new. It is dropped just before the CPU reference runs, so with the
+reference cache warm the first forced run may open within its lag. Not measured.
 
 ### B-REFERENCE-CACHE — what slice 1 of the reference cache left (2026-11-26)
 

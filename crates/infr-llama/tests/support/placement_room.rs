@@ -23,12 +23,14 @@ pub const POST_KV_DEVICE_RESERVE: u64 = 256 * 1024 * 1024;
 pub const RESIDENT_LOAD_ALLOWANCE: u64 = 128 << 20;
 
 /// A floor on the device memory a resident run of a model of `model_bytes` takes besides what
-/// opening its backend takes, with no KV cache or activations at all: its weights, which the file's bytes
-/// stand in for (they hold every tensor's upload size; a BitNet `I2S` model, which the loader
-/// widens, uploads more), the upload `staging` the backend reports
+/// opening its backend takes, with no KV cache or activations at all: its weights, which the
+/// file's bytes stand in for (they hold every tensor's upload size; a BitNet `I2S` model, which
+/// the loader widens, uploads more), the upload `staging` the backend reports
 /// (`WeightLoadCost::staging`, still live when the runner reads the room after the weights),
-/// [`POST_KV_DEVICE_RESERVE`] and [`RESIDENT_LOAD_ALLOWANCE`]. Short of it the runner refuses a
-/// resident run after its weights load, whatever its context, so a test that needs one skips.
+/// [`POST_KV_DEVICE_RESERVE`] and [`RESIDENT_LOAD_ALLOWANCE`]. Short of it no run of the model is
+/// resident at any context: the automatic placement streams or pages the weights where it sees
+/// the shortfall before the load, and the runner refuses the session after the weights load where
+/// it does not, so a test that needs a resident run skips.
 // Not every file that includes this one prices a resident run by its floor.
 #[allow(dead_code)]
 pub fn resident_floor(model_bytes: u64, staging: u64) -> u64 {

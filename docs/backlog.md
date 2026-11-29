@@ -46,6 +46,69 @@ timing- or watchdog-sensitive test that a loaded CPU pushes past a bound. Next
 time, write the full output to a file and keep it, so the failing test's name
 and message survive.
 
+The first is probably B-SERVER-PANIC-GAUGE-FLAKE: the first failure was in the
+same suite (`cargo nextest run --workspace --exclude infr-llama`), and on
+2026-11-30 a run of that suite named
+`infr-server tests::streaming_panic_is_reported_as_a_failure` failing once, then
+passing 5 of 5 reruns alone. Not merged with that entry until a run names it.
+
+### B-GREEDY-CHAIN-SPLITTER — the greedy check compares no chain on a device whose submit splitter arms (2026-11-30)
+
+**Kind:** coverage gap, by design. The greedy check
+(`infr_llama::tolerance::greedy::greedy`) now takes whether a run could chain
+from the run's own backend: `GenStats::decode_chain_allowed`, the smallest
+`Backend::max_decode_chain` the runner saw where it clamped a chain, carried to
+`GreedyTail::chain_allowed`. Before, `device_chains` asked a fresh
+`VulkanBackend`, which has measured nothing and so allows an unbounded chain,
+while the run's backend had ratcheted its submit splitter cap
+(`observe_forward`) and allowed a chain of 1; on the NVIDIA MX550 the gate then
+failed with "took 0 of its 33 tokens from chained submits". Where the run allows
+less than 2 the check now names the run under not-exercised, with the bound and
+the splitter's cap (`chain_verdict`). The cost: on a device whose splitter
+always arms during a generation, such as the MX550 on the gate's float
+configurations (B-MX550-FLOAT-FORWARD), the chained decode is never compared
+there. A chain that ran before the cap tightened mid-generation is reported in
+that line, not judged. Closing the gap on such a device takes either a forward
+fast enough not to arm the splitter (B-MX550-FLOAT-FORWARD), or a chain that
+splits across submits. Also by design: the production generation now runs on
+every device, since only the run can say whether it chains, so on a device that
+does not chain the check makes one generation more per prompt and configuration
+than before.
+
+### B-MX550-FLOAT-FORWARD — one Qwen3-0.6B forward on the MX550's float path takes seconds of GPU time (2026-11-30)
+
+**Kind:** suspected performance defect, measured, not investigated. On the
+NVIDIA MX550 (TU117, no tensor cores, driver 620.73.04), one forward of
+Qwen3-0.6B Q4_K_M on the gate's float path (`gpu-float`, `gpu-kv-q8-float`: the
+int8-activation kernels off, the coopmat tier left on, though the MX550 has no
+cooperative matrices) took 6.1 to 8.4 s of GPU time, across 421 to 507
+dispatches. Those are `observe_forward`'s `busy_ns`: a probe on 2026-11-30
+logged `busy_ms=8428.8 dispatches=507`, `8331.9/423`, `8319.5/423`,
+`6208.5/505`, `6208.3/421`, `6151.3/421` and `6144.8/505`. Whether those
+forwards were prefills or decode steps was not recorded. The int8 `gpu` runs on
+the same card chained unbounded, so the int8 path does not arm the splitter; the
+float path being that much slower is suspected to be a defect (one op off its
+path, a pathological dispatch shape, or a fallback), not the card. It is what
+arms the submit splitter there and leaves the greedy check with no chain to
+compare (B-GREEDY-CHAIN-SPLITTER). Next: profile one forward under
+`INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`, find which op dominates, and check
+whether the default path is as slow (the int8 path is not: its runs chained
+unbounded, so its forwards stayed under the splitter's threshold). Report before
+fixing.
+
+### B-EP-SYNTHETIC-DEVICE-LOST — `ep_matches_single_device_synthetic` loses the device on the Linux laptop (2026-11-30)
+
+**Kind:** GPU test failure, not investigated.
+`adapter::tests::ep_matches_single_device_synthetic`
+(`crates/infr-vulkan/src/adapter.rs`) fails on the Linux laptop with "the GPU
+device was lost: submitting a one-shot command buffer (copy, fill or probe)
+failed; VK_EXT_device_fault: not offered by this device", in
+`INFR_DEV=Vulkan1 cargo nextest run --release --locked --run-ignored all --test-threads 1 -E 'test(ep_matches_single_device_synthetic)'`,
+both before and after the shared-instance change (`nvidia/shared-instance`,
+57986e10, not yet on main). It is a multi-device expert-parallel test, so the
+Intel iGPU and the MX550 are possibly both in the one test; which device was
+lost is not known.
+
 ### B-PROF-METAL-TAPE — Metal's decode tape is a profiling blind spot with no notice (2026-11-29)
 
 **Kind:** gap, found by reading; not fixed, and not testable here (no Metal
@@ -1423,6 +1486,11 @@ on 2026-11-29 it failed in at least 3 full-workspace runs across three worktrees
 (`cargo nextest run --workspace`), made while GPU tests or other cargo jobs
 loaded the machine, and passed when run alone and within `-p infr-server`, which
 fits the load-dependent race guessed above.
+
+It failed once more on 2026-11-30, in
+`cargo nextest run --workspace --locked --exclude infr-llama --no-fail-fast` on
+the Linux laptop (nvidia/shared-instance's gate), and passed five of five reruns
+alone.
 
 ### B-TOL-DROP-LAG — the tolerance gate's back-to-back runs on a 16 GB card (2026-11-29)
 

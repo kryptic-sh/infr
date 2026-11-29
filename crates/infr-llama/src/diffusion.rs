@@ -663,6 +663,7 @@ pub fn diffusion_generate(
             ctx_full: false,
             natural_stop: false,
             n_chained: 0,
+            decode_chain_allowed: None,
         },
         steps: steps_total,
         blocks: blocks_run,

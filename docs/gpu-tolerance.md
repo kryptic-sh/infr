@@ -662,9 +662,10 @@ the forced runs keep `N_DECODE`, which the rows were measured at.
 - **chained**: `SeamModel::greedy_tail_vulkan` on the configuration as it is,
   which calls the function `generate_dense_vulkan` is
   (`generate_dense_vulkan_session`: the production placement, prefill and
-  decode) and chains `spec.decode_chain` steps per submit. Run only on a device
-  that chains (`Backend::max_decode_chain`); an integrated GPU runs one step per
-  submit, and its production decode is the next one.
+  decode) and chains `spec.decode_chain` steps per submit, as far as the run's
+  own backend allows (`Backend::max_decode_chain`). Where that backend allows no
+  chain, as on an integrated GPU, it runs one replay per token, which is then
+  the production decode.
 - **replayed**: the same with `spec.decode_chain = 1`: one recording, replayed
   once per token with its position advancing.
 - **stepped**: the teacher-forced driver left to its own argmax
@@ -686,14 +687,23 @@ left behind, which the chain itself never hands back.
   One cut short and one that runs past its end token both fail.
 - **Each generation ran the path it stands for.** Each made exactly one decode
   recording; the replayed one reports no token from a chained submit
-  (`GenStats::n_chained`); the chained one reports exactly the count its length
-  and the chain imply, and a full-length one must hold both chained tokens and a
-  token that is not, or the hand-off was not exercised. Whether a model chains
-  is a property the test states of the case (`Case::chains`), as
-  `Case::batched_prefill` is: the synthetic models are marked as not chaining
-  (their token embedding is gathered on the host, so every step has host work
-  before the next) and must then chain nothing. A case none of whose runs is in
-  `GREEDY_CONFIGS` fails, instead of passing with nothing compared.
+  (`GenStats::n_chained`) and never reached a chain
+  (`GenStats::decode_chain_allowed` unset); the chained one reports exactly the
+  count its length and the chain imply, and a full-length one must hold both
+  chained tokens and a token that is not, or the hand-off was not exercised. The
+  chain is the shorter of `spec.decode_chain` and the bound the generation's own
+  backend reported where the runner clamped it (`GreedyTail::chain_allowed`),
+  not a fresh backend's: the Vulkan submit splitter tightens its cap as it
+  measures forwards, and a backend that splits its decode allows a chain of 1.
+  Where the run's backend allowed less than 2, no chained run is compared, and
+  the check says so in what it did not exercise, naming the bound and the
+  splitter's cap; where it allowed 2 or more and the count is wrong, the check
+  fails. Whether a model chains is a property the test states of the case
+  (`Case::chains`), as `Case::batched_prefill` is: the synthetic models are
+  marked as not chaining (their token embedding is gathered on the host, so
+  every step has host work before the next) and must then chain nothing. A case
+  none of whose runs is in `GREEDY_CONFIGS` fails, instead of passing with
+  nothing compared.
 - **The three choose the same tokens, and each tail row is the stepped run's row
   at that position bit for bit.** One device compared with itself: no tolerance,
   no table row, and a tuning change that moves the arithmetic moves all three
@@ -718,6 +728,15 @@ left behind, which the chain itself never hands back.
   that flips no token is invisible.
 - **Fine bugs, through the tokens.** The token rule sees far less than the logit
   rows (the table below); the forced runs are what catch those.
+- **A chain, on a device whose submit splitter arms.** Once the backend measures
+  a forward that tightens its splitter (on a device that has never split, a
+  forward past the splitter's danger threshold; on a slow-class device seeded to
+  split prefill only, any tightening at all), that backend allows a chain of 1
+  for the rest of its life, so the greedy check compares no chained decode in
+  that run. On a device where it always arms during the generation, such as the
+  NVIDIA MX550 on the gate's float configurations (B-MX550-FLOAT-FORWARD in the
+  backlog), chaining is never exercised; the verdict names that run among what
+  it did not exercise.
 - **Not exercised:** the chained sampler (`Op::Sample`, temperature above 0), a
   chain length other than the shipped `spec.decode_chain`, a chain or a replay
   on a KV format other than f16 and coupled q8_0, on a session continued from an
@@ -785,8 +804,9 @@ Qwen3-0.6B Q4_K_M, `gpu` and `gpu-float`):
   forced run is the clean model's bit for bit, which each test asserts by
   digest, and the gate's rows pass. The greedy check passes on the clean model
   in the same test and must then fail on every prompt (the chat prompt included)
-  and configuration, for the replayed generation and, on a device that chains,
-  for the chained one, each failure naming its generation:
+  and configuration, for the replayed generation and for the chained one (one
+  replay per token where its backend allows no chain), each failure naming its
+  generation:
   - **The token half** (`gpu_planted_replay_feeds_stale_token`, (j)): on the RX
     7900 XTX the chained generation parts from the per-token path at step 8, the
     first token of its second submit, and the replayed one at step 1; on the
@@ -797,6 +817,9 @@ Qwen3-0.6B Q4_K_M, `gpu` and `gpu-float`):
     failure names a token, and the row one step later differs from the per-token
     path's at every token of the vocabulary or all but one. This is the
     comparison that reads what a chain left behind, failing on its own.
+  - On 2026-11-30 both passed on the Intel Raptor Lake-U iGPU (Mesa 26.3.1 ANV),
+    a device whose backend allows no chain, with the production generation run
+    as one replay per token.
 - **The stop and the chained count**, by throwaway edits on ERNIE-4.5-0.3B
   (`gpu_seam_tolerance_ernie`, `Vulkan0`; restored after). With the runner
   returning after its first chained submit, the chained generation fails as "8
@@ -1765,15 +1788,16 @@ what the verdict does not cover on this device and model; then the verdict. The
 verdict is the evaluation's failure list, the one the tests assert empty, so a
 failure with no line of its own (a row that could not be scored, a chained
 decode that left other KV behind) still fails the command and is listed. **What
-was not exercised** is part of the verdict block, not a log line: on a device
-that runs one decode step per submit (an integrated GPU) no chained decode
-exists to compare, and a PASS there says so right above itself; a model that
-takes no batched prefill, a routed-expert model's greedy tokens, and an Int8 run
-(`gpu`, `gpu-ub32`) on a device that uses no packed int8 dot (`caps.i8_dot` off:
-`kernels.vulkan.i8_dot`, the `device.i8_dot` tuning parameter, or the device;
-the integrated Intel Xe1 row turns it off), whose Int8 row the float kernels
-then met, are named the same way (`not_exercised` in the JSON). The log goes to
-stderr; `RUST_LOG=debug` adds every prompt's values.
+was not exercised** is part of the verdict block, not a log line: where a greedy
+configuration's run allowed no chain (an integrated GPU, or a device whose
+submit splitter armed during the run) no chained decode exists to compare, and a
+PASS there says so right above itself, naming the bound and the splitter's cap;
+a model that takes no batched prefill, a routed-expert model's greedy tokens,
+and an Int8 run (`gpu`, `gpu-ub32`) on a device that uses no packed int8 dot
+(`caps.i8_dot` off: `kernels.vulkan.i8_dot`, the `device.i8_dot` tuning
+parameter, or the device; the integrated Intel Xe1 row turns it off), whose Int8
+row the float kernels then met, are named the same way (`not_exercised` in the
+JSON). The log goes to stderr; `RUST_LOG=debug` adds every prompt's values.
 
 ```text
 row:      Qwen3-0.6B-Q4_K_M.gguf (matched by file name only)
@@ -1840,11 +1864,15 @@ parameter alone moves the values and stays inside the rows; they were taken
 before the report gained its row, file, override and not-exercised lines, the
 other four after.
 
-The `Vulkan1` pass ends with what it does not cover, above the verdict:
+The `Vulkan1` pass ends with what it does not cover, above the verdict. This is
+the line's current form, an excerpt (a run prints one such line for each greedy
+configuration and splitter cap; the recorded runs above printed one line for the
+device, before the bound was read from the run); `<cap>` is the splitter's cap
+the run reported:
 
 ```text
 not exercised (the verdict says nothing of these):
-  Qwen3-0.6B-Q4_K_M.gguf: this device runs one decode step per submit; its greedy decode is one replay per token, and no chained run is compared
+  Qwen3-0.6B-Q4_K_M.gguf gpu: the run's backend allowed a chain of 1 (the submit splitter's cap is <cap> after measuring), so its production greedy decode is one replay per token and no chained run is compared
 verdict:  PASS
 ```
 

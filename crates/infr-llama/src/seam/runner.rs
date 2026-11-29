@@ -5697,6 +5697,7 @@ pub(crate) fn generate_dense_backend_bound(
                 ctx_full: false,
                 natural_stop: false,
                 n_chained: 0,
+                decode_chain_allowed: None,
             },
         ));
     }
@@ -5866,6 +5867,7 @@ pub(crate) fn generate_dense_backend_bound(
                 ctx_full: false,
                 natural_stop: false,
                 n_chained: 0,
+                decode_chain_allowed: None,
             },
         ));
     }
@@ -5942,6 +5944,8 @@ pub(crate) fn generate_dense_backend_bound(
     let mut decode_n = 0usize;
     // Of `decode_n`, the tokens that came back from chained submits (`GenStats::n_chained`).
     let mut chained_n = 0usize;
+    // The smallest chain the backend allowed at the clamp (`GenStats::decode_chain_allowed`).
+    let mut chain_allowed: Option<usize> = None;
     // Set where the decode loop ends because the model finished (EOS, or a constrained span
     // completing) rather than on the budget or an abort — see `GenStats::natural_stop`.
     let mut natural_stop = false;
@@ -6635,10 +6639,9 @@ pub(crate) fn generate_dense_backend_bound(
             // backend may return fewer ids than that (see `Backend::execute_chain`); the draws for
             // the steps it did not run are then spent, and later tokens sample further along the
             // stream than a per-token run would.
-            let n = chain_n
-                .min(max_new - out.len())
-                .min(64)
-                .min(be.max_decode_chain());
+            let allowed = be.max_decode_chain();
+            chain_allowed = Some(chain_allowed.map_or(allowed, |a| a.min(allowed)));
+            let n = chain_n.min(max_new - out.len()).min(64).min(allowed);
             if n >= 2 {
                 let step_t0 = std::time::Instant::now();
                 // Seed the shared id slot with the token to feed (the previous chunk's last
@@ -7097,6 +7100,7 @@ pub(crate) fn generate_dense_backend_bound(
         ctx_full: false,
         natural_stop,
         n_chained: chained_n,
+        decode_chain_allowed: chain_allowed,
     };
     Ok((out, stats))
 }

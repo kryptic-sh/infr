@@ -4,7 +4,7 @@
 //! A teacher-forced run builds, records and executes a fresh decode plan for every step, so it
 //! never replays one recording at advancing positions and never chains several steps into one
 //! submit (`docs/gpu-tolerance.md`). Here the same prompt is generated greedily on one device and
-//! configuration by the production call (chained where the device chains), by the same call with
+//! configuration by the production call (chained where its backend allows), by the same call with
 //! the chain off (one replay of a single recording per token), and by the teacher-forced driver
 //! left to its own argmax. They must stop at the same step, choose the same tokens and leave the
 //! same KV behind, bit for bit: one more per-token step after each generation, which attends over
@@ -20,7 +20,6 @@ use super::gate::{argmax, entry, gpu_config, Case, Event, GpuConfig, Log, Refere
 use super::oracle::{Pick, Query};
 use super::{Check, PathClass, TokenScore, MIN_TOP1_SCORED};
 use crate::seam::{ForcedLogits, ForcedOn, GreedyTail, PrefillHead};
-use crate::EngineConfig;
 use anyhow::{Context, Result};
 
 /// The configurations of a gate's runs the greedy check drives as well: one per set of decode
@@ -30,11 +29,11 @@ use anyhow::{Context, Result};
 pub const GREEDY_CONFIGS: &[&str] = &["gpu", "gpu-float", "gpu-kv-q8-float"];
 
 /// Tokens each generation is asked for. One more than a whole number of chained submits at the
-/// shipped `spec.decode_chain`, so that on a device that chains the call ends with a single
-/// replayed step after its last chain: the hand-off from a chain to one replay inside a call,
-/// which a multiple of the chain length never reaches ([`greedy`] fails a length that leaves no
-/// such step). It is not the forced runs' `N_DECODE`, which the table's rows were measured at
-/// and which this leaves alone.
+/// shipped `spec.decode_chain`, so that where the backend allows that chain the call ends with a
+/// single replayed step after its last chain: the hand-off from a chain to one replay inside a
+/// call, which a multiple of the chain length never reaches ([`greedy`] fails a length that
+/// leaves no such step). It is not the forced runs' `N_DECODE`, which the table's rows were
+/// measured at and which this leaves alone.
 pub const GREEDY_STEPS: usize = 33;
 
 /// The user message of the chat prompt every real model also generates from, rendered through
@@ -47,15 +46,6 @@ const CHAT_MESSAGE: &str = "The capital of France is";
 pub fn chat_prompt(model: &crate::SeamModel) -> Result<Vec<u32>> {
     let rendered = model.render_chat(CHAT_MESSAGE).context("render chat")?;
     model.encode(&rendered).context("encode")
-}
-
-/// Whether the Vulkan device `cfg` selects packs several decode steps into one submit
-/// (`Backend::max_decode_chain`): an integrated GPU, which has to keep each submit short, does
-/// not, and its production greedy decode is one replay per token.
-pub fn device_chains(cfg: &std::sync::Arc<EngineConfig>) -> Result<bool> {
-    let vk = infr_vulkan::VulkanBackend::new_with(cfg.clone())
-        .map_err(|e| anyhow::anyhow!("the gate's Vulkan device: {e}"))?;
-    Ok(infr_core::backend::Backend::max_decode_chain(&vk) >= 2)
 }
 
 /// The most steps the runner puts in one chained submit, whatever `spec.decode_chain` asks.
@@ -74,6 +64,117 @@ fn chained_of(asked: usize, chain: usize, kept: usize) -> usize {
         left -= n;
     }
     kept.min(asked - left)
+}
+
+/// A chain bound as a report shows it: `usize::MAX` is a backend that bounds nothing.
+fn chain_bound(n: usize) -> String {
+    if n == usize::MAX {
+        "an unbounded chain".to_string()
+    } else {
+        format!("a chain of {n}")
+    }
+}
+
+/// What a production generation's chained count says of its path.
+#[derive(Debug, PartialEq)]
+enum ChainVerdict {
+    /// The generation chained exactly as its length, the chain and its backend's bound imply.
+    Ok,
+    /// The generation's backend allowed no chain, so none was compared; described.
+    NotExercised(String),
+    /// What does not hold, described.
+    Fail(Vec<String>),
+}
+
+/// Judge `t`, a production generation asked for `asked` tokens at `spec.decode_chain = chain`
+/// whose first `kept` the per-token path also generates, by how many it took from chained
+/// submits, for a model that chains when `model_chains` ([`Case::chains`]). Whether the run could
+/// chain is [`GreedyTail::chain_allowed`], the bound the run's own backend set, not a fresh
+/// backend's: a backend tightens it as it measures its forwards.
+fn chain_verdict(
+    t: &GreedyTail,
+    model_chains: bool,
+    asked: usize,
+    chain: usize,
+    kept: usize,
+) -> ChainVerdict {
+    let (chained, sampled) = (t.chained, t.ids.len());
+    if !model_chains {
+        return if chained == 0 {
+            ChainVerdict::Ok
+        } else {
+            ChainVerdict::Fail(vec![format!(
+                "the production generation took {chained} of its {sampled} tokens from \
+                 chained submits, where the case's model is marked as one that does not chain"
+            )])
+        };
+    }
+    let Some(allowed) = t.chain_allowed else {
+        return ChainVerdict::Fail(vec![format!(
+            "the production generation never reached a chained submit at spec.decode_chain = \
+             {chain}, though the case's model chains"
+        )]);
+    };
+    if allowed < 2 {
+        let before = if chained == 0 {
+            String::new()
+        } else {
+            format!(
+                "; {chained} of its {sampled} tokens came from chained submits before the bound \
+                 tightened"
+            )
+        };
+        return ChainVerdict::NotExercised(format!(
+            "the run's backend allowed {} (the submit splitter's cap is {} after measuring), \
+             so its production greedy decode is one replay per token and no chained run is \
+             compared{before}",
+            chain_bound(allowed),
+            t.submit_cap
+        ));
+    }
+    let mut failures = Vec::new();
+    let step = chain.min(allowed);
+    let implied = chained_of(asked, step, kept);
+    if chained != implied {
+        failures.push(format!(
+            "the production generation took {chained} of its {sampled} tokens from chained \
+             submits, where a chain of {step} over {asked} steps implies {implied} of {kept} \
+             (spec.decode_chain = {chain}; the run's backend allowed {})",
+            chain_bound(allowed)
+        ));
+    }
+    if kept == asked && (implied == 0 || implied == kept) {
+        failures.push(format!(
+            "a chain of {step} over {asked} steps leaves {implied} chained and {} single steps, so \
+             the hand-off from a chain to one replay is not exercised",
+            kept - implied
+        ));
+    }
+    if failures.is_empty() {
+        ChainVerdict::Ok
+    } else {
+        ChainVerdict::Fail(failures)
+    }
+}
+
+/// What does not hold of a generation run with the chain off, which took `chained` tokens from
+/// chained submits and whose runner reported the bound `allowed` where it clamped a chain: it
+/// must never have reached one.
+fn chain_off_failures(chained: usize, allowed: Option<usize>) -> Vec<String> {
+    let mut failures = Vec::new();
+    if chained != 0 {
+        failures.push(format!(
+            "with the chain off, {chained} tokens still came from chained submits"
+        ));
+    }
+    if let Some(a) = allowed {
+        failures.push(format!(
+            "with the chain off, the runner still reached a chained submit (its backend allowed \
+             {})",
+            chain_bound(a)
+        ));
+    }
+    failures
 }
 
 /// Where two logit rows first differ in their bits, and at how many indices.
@@ -116,8 +217,8 @@ impl GreedyRun {
 pub struct GreedyOutcome {
     pub runs: Vec<GreedyRun>,
     pub failures: Vec<String>,
-    /// What the check could not compare on this device or model, described (a device that does
-    /// not chain, a routed-expert model's tokens): a pass says nothing about these.
+    /// What the check could not compare on this device or model, described (a run whose backend
+    /// allowed no chain, a routed-expert model's tokens): a pass says nothing about these.
     pub not_exercised: Vec<String>,
 }
 
@@ -133,9 +234,12 @@ pub struct GreedyOutcome {
 ///   the driver's last of them is an end token, so one cut short, and one that ran past its end
 ///   token, both fail.
 /// - Each generation ran the path it stands for: one decode recording; with the chain off no
-///   chained token; on a device that chains, for a model [`Case::chains`] marks as chaining,
-///   exactly the tokens the length and the chain imply (`chained_of`), and a full-length
-///   generation must hold chained tokens and at least one that is not.
+///   chained token and no chain reached; for a model [`Case::chains`] marks as chaining, where the
+///   production generation's own backend allowed a chain of two or more
+///   ([`GreedyTail::chain_allowed`]), exactly the tokens the length and the chain imply
+///   (`chained_of`), and a full-length generation must hold chained tokens and at least one that
+///   is not. Where that backend allowed less, no chain is compared, and the check says so in
+///   [`GreedyOutcome::not_exercised`].
 /// - Each generation's tokens are the driver's, and its tail row is the driver's row at that
 ///   position bit for bit.
 ///
@@ -165,15 +269,7 @@ pub fn greedy(
     let mut failures = Vec::new();
     let mut outcomes = Vec::new();
     let mut not_exercised = Vec::new();
-    let ecfg = test.model.engine_config();
-    let chains = device_chains(ecfg)?;
-    if !chains {
-        not_exercised.push(format!(
-            "{key}: this device runs one decode step per submit; its greedy decode is one replay \
-             per token, and no chained run is compared"
-        ));
-    }
-    let chain = ecfg.spec.decode_chain;
+    let chain = test.model.engine_config().spec.decode_chain;
     let cfg = test.model.config();
     let is_end = |id: u32| cfg.eos_ids.contains(&id) || id == cfg.eos;
     let prompts: Vec<(String, &Vec<u32>)> = test
@@ -219,7 +315,7 @@ pub fn greedy(
                     .with_context(|| format!("{at}, {what}"))
             };
             let replayed = tail("one replay per token", Some(1))?;
-            let chained = chains.then(|| tail("chained", None)).transpose()?;
+            let chained = tail("chained", None)?;
             // One step more than the generations sample, so the driver has a row at the position
             // of each generation's tail row.
             let stepped = test
@@ -243,43 +339,22 @@ pub fn greedy(
             let want = end.map_or(GREEDY_STEPS, |s| s + 1);
             let own = &own[..want];
 
-            if replayed.chained != 0 {
-                failures.push(format!(
-                    "{at}: with the chain off, {} tokens still came from chained submits",
-                    replayed.chained
-                ));
+            for f in chain_off_failures(replayed.chained, replayed.chain_allowed) {
+                failures.push(format!("{at}: {f}"));
             }
-            if let Some(c) = &chained {
-                let implied = if test.chains {
-                    chained_of(GREEDY_STEPS, chain, want)
-                } else {
-                    0
-                };
-                if c.chained != implied {
-                    failures.push(format!(
-                        "{at}: the production generation took {} of its {} tokens from chained \
-                         submits, where a chain of {chain} over {GREEDY_STEPS} steps implies \
-                         {implied} of {want}{}",
-                        c.chained,
-                        c.ids.len(),
-                        if test.chains {
-                            ""
-                        } else {
-                            " (the case's model is marked as one that does not chain)"
-                        }
-                    ));
+            match chain_verdict(&chained, test.chains, GREEDY_STEPS, chain, want) {
+                ChainVerdict::Ok => {}
+                ChainVerdict::NotExercised(why) => {
+                    let line = format!("{key} {name}: {why}");
+                    if !not_exercised.contains(&line) {
+                        not_exercised.push(line);
+                    }
                 }
-                if test.chains && want == GREEDY_STEPS && (implied == 0 || implied == want) {
-                    failures.push(format!(
-                        "{at}: a chain of {chain} over {GREEDY_STEPS} steps leaves {implied} \
-                         chained and {} single steps, so the hand-off from a chain to one replay \
-                         is not exercised",
-                        want - implied
-                    ));
+                ChainVerdict::Fail(fs) => {
+                    failures.extend(fs.into_iter().map(|f| format!("{at}: {f}")))
                 }
             }
-            let named = [("chained", chained.as_ref()), ("replayed", Some(&replayed))];
-            for (what, t) in named.iter().filter_map(|(w, t)| t.map(|t| (*w, t))) {
+            for (what, t) in [("chained", &chained), ("replayed", &replayed)] {
                 if t.recordings != 1 {
                     failures.push(format!(
                         "{at}: the {what} generation made {} decode recordings, not one replayed \
@@ -323,13 +398,16 @@ pub fn greedy(
                     ));
                 }
             }
+            let bound = chained
+                .chain_allowed
+                .map_or("the runner never reached a chain".to_string(), |a| {
+                    format!("the backend allowed {}", chain_bound(a))
+                });
             log(Event::Values(&format!(
-                "GREEDY {key} {name} {label} ({plen} tokens): {}; {} decode recording(s) for the \
-                 per-token generation's {} tokens{}",
-                match &chained {
-                    Some(c) => format!("chained {} of {} tokens", c.chained, c.ids.len()),
-                    None => "no chained run".to_string(),
-                },
+                "GREEDY {key} {name} {label} ({plen} tokens): chained {} of {} tokens ({bound}); \
+                 {} decode recording(s) for the per-token generation's {} tokens{}",
+                chained.chained,
+                chained.ids.len(),
                 replayed.recordings,
                 replayed.ids.len(),
                 if end.is_some() {
@@ -343,7 +421,7 @@ pub fn greedy(
                 continue;
             }
             // The production path's tokens against the reference forced along them.
-            let chosen = &chained.as_ref().unwrap_or(&replayed).ids;
+            let chosen = &chained.ids;
             let m = chosen.len().min(GREEDY_STEPS);
             let seq = (pi, kv, chosen[..m].to_vec());
             let k = match along.iter().position(|(have, _)| *have == seq) {
@@ -418,4 +496,121 @@ pub fn greedy(
         failures,
         not_exercised,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{chain_off_failures, chain_verdict, ChainVerdict, GreedyTail, GREEDY_STEPS};
+
+    /// The shipped chain the verdicts below are judged at.
+    const CHAIN: usize = 8;
+
+    /// A generation of `n` tokens, `chained` of them from chained submits, whose backend reported
+    /// the bound `allowed` at the clamp and the submit splitter cap `cap`.
+    fn tail(n: usize, chained: usize, allowed: Option<usize>, cap: usize) -> GreedyTail {
+        GreedyTail {
+            ids: vec![0; n],
+            chained,
+            chain_allowed: allowed,
+            submit_cap: cap,
+            recordings: 1,
+            natural_stop: false,
+            row: Vec::new(),
+        }
+    }
+
+    /// `chain_verdict` for a model that chains, over a full-length generation of
+    /// [`GREEDY_STEPS`] tokens at [`CHAIN`].
+    fn full(allowed: Option<usize>, cap: usize, chained: usize) -> ChainVerdict {
+        let t = tail(GREEDY_STEPS, chained, allowed, cap);
+        chain_verdict(&t, true, GREEDY_STEPS, CHAIN, GREEDY_STEPS)
+    }
+
+    fn failures(v: ChainVerdict) -> Vec<String> {
+        match v {
+            ChainVerdict::Fail(fs) => fs,
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    fn not_exercised(v: ChainVerdict) -> String {
+        match v {
+            ChainVerdict::NotExercised(why) => why,
+            other => panic!("expected not exercised, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unbounded_backend_must_chain_what_the_length_implies() {
+        assert_eq!(full(Some(usize::MAX), 0, 32), ChainVerdict::Ok);
+        let fs = failures(full(Some(usize::MAX), 0, 0));
+        assert_eq!(fs.len(), 1, "{fs:?}");
+        assert!(
+            fs[0].contains("took 0 of its 33 tokens") && fs[0].contains("implies 32 of 33"),
+            "{fs:?}"
+        );
+    }
+
+    #[test]
+    fn a_bounded_chain_of_two_or_more_is_still_held_to_its_count() {
+        // A chain of 4 over 33 steps chains 32 and leaves the last step on its own.
+        assert_eq!(full(Some(4), 0, 32), ChainVerdict::Ok);
+        let fs = failures(full(Some(2), 0, 0));
+        assert!(fs[0].contains("implies 32 of 33"), "{fs:?}");
+    }
+
+    #[test]
+    fn a_backend_that_allows_no_chain_is_named_not_passed() {
+        let why = not_exercised(full(Some(1), 20, 0));
+        assert!(
+            why.contains("allowed a chain of 1") && why.contains("cap is 20"),
+            "{why}"
+        );
+        // Chained submits from before the bound tightened are reported, not judged.
+        let why = not_exercised(full(Some(1), 20, 8));
+        assert!(
+            why.contains("8 of its 33 tokens came from chained"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_chaining_model_that_never_reached_the_chain_fails() {
+        let fs = failures(full(None, 0, 0));
+        assert!(fs[0].contains("never reached a chained submit"), "{fs:?}");
+    }
+
+    #[test]
+    fn a_model_marked_as_not_chaining_must_chain_nothing() {
+        let v = |chained| {
+            let t = tail(GREEDY_STEPS, chained, None, 0);
+            chain_verdict(&t, false, GREEDY_STEPS, CHAIN, GREEDY_STEPS)
+        };
+        assert_eq!(v(0), ChainVerdict::Ok);
+        assert!(failures(v(3))[0].contains("does not chain"));
+    }
+
+    #[test]
+    fn a_length_that_leaves_no_hand_off_fails() {
+        let t = tail(32, 32, Some(usize::MAX), 0);
+        let fs = failures(chain_verdict(&t, true, 32, CHAIN, 32));
+        assert_eq!(fs.len(), 1, "{fs:?}");
+        assert!(fs[0].contains("hand-off"), "{fs:?}");
+    }
+
+    #[test]
+    fn a_generation_that_stops_itself_is_held_to_the_tokens_it_kept() {
+        let t = tail(9, 9, Some(usize::MAX), 0);
+        assert_eq!(
+            chain_verdict(&t, true, GREEDY_STEPS, CHAIN, 9),
+            ChainVerdict::Ok
+        );
+    }
+
+    #[test]
+    fn the_chain_off_must_reach_no_chain() {
+        assert!(chain_off_failures(0, None).is_empty());
+        assert!(chain_off_failures(2, None)[0].contains("2 tokens still came"));
+        assert!(chain_off_failures(0, Some(1))[0].contains("still reached a chained submit"));
+    }
 }

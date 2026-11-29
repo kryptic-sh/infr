@@ -35,15 +35,9 @@ fn token_failures(failures: &[String]) -> Vec<&str> {
         .collect()
 }
 
-/// The generations the greedy check compares with the per-token path on this device: the chained
-/// one only where the device chains.
-fn generations() -> Vec<&'static str> {
-    let mut g = vec!["replayed"];
-    if forced::greedy::device_chains() {
-        g.push("chained");
-    }
-    g
-}
+/// The generations the greedy check compares with the per-token path. Both replay a recording:
+/// the production one ("chained") is one replay per token where its backend allows no chain.
+const GENERATIONS: &[&str] = &["replayed", "chained"];
 
 /// The prompts the greedy check labels its failures with, for a case of a real model.
 fn prompt_labels(case: &forced::Case) -> Vec<String> {
@@ -57,8 +51,8 @@ fn prompt_labels(case: &forced::Case) -> Vec<String> {
 /// what the doc says of it. Every teacher-forced run must be the clean model's bit for bit and
 /// pass the gate (a forced run executes each recording once). The greedy check must pass on the
 /// clean model and, on the planted one, fail on every prompt and configuration for every
-/// generation this device compares, each failure naming that generation and saying `says`; no
-/// failure may say `never`.
+/// generation, each failure naming that generation and saying `says`; no failure may say
+/// `never`.
 fn recording_bug_fails_the_greedy_check(bug: Bug, says: &str, never: &str) {
     let t = &QWEN3;
     let Some(clean) = open_clean(t) else {
@@ -112,7 +106,7 @@ fn recording_bug_fails_the_greedy_check(bug: Bug, says: &str, never: &str) {
     let mut passed = Vec::new();
     for &(run, _) in RUNS {
         for label in prompt_labels(&clean) {
-            for generation in generations() {
+            for generation in GENERATIONS {
                 let at = format!("{run} {label} greedy: ");
                 let the = format!("the {generation} generation");
                 let caught = red
@@ -132,8 +126,8 @@ fn recording_bug_fails_the_greedy_check(bug: Bug, says: &str, never: &str) {
     );
 }
 
-/// The token half: with [`Bug::ReplayFeedsStaleToken`] planted, the chained generation (on a
-/// device that chains) and the replayed one each choose another token than the per-token path.
+/// The token half: with [`Bug::ReplayFeedsStaleToken`] planted, the chained generation and the
+/// replayed one each choose another token than the per-token path.
 #[test]
 #[ignore = "needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
 fn gpu_planted_replay_feeds_stale_token() {
@@ -142,7 +136,7 @@ fn gpu_planted_replay_feeds_stale_token() {
 
 /// The KV half: with [`Bug::ReplayRewritesLastRow`] planted, every generation samples the
 /// per-token path's tokens, so nothing is caught by a token; the row one step later must differ
-/// in its bits, for the chained generation (on a device that chains) and for the replayed one.
+/// in its bits, for the chained generation and for the replayed one.
 #[test]
 #[ignore = "needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
 fn gpu_planted_replay_rewrites_last_row() {

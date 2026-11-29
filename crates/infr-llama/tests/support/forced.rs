@@ -30,13 +30,6 @@ pub mod greedy {
     use infr_llama::tolerance::greedy as check;
     use infr_llama::tolerance::PathClass;
 
-    /// Whether the test device packs several decode steps into one submit
-    /// ([`check::device_chains`] on the test environment's configuration).
-    pub fn device_chains() -> bool {
-        check::device_chains(&std::sync::Arc::new(super::env_cfg()))
-            .unwrap_or_else(|e| panic!("{e:#}"))
-    }
-
     /// The library's greedy check ([`check::greedy`]) on a test case: its report lines printed,
     /// its failures returned, a run that could not be made a panic.
     pub fn greedy(

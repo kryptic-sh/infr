@@ -2194,6 +2194,7 @@ impl SeamModel {
             ctx_full: false,
             natural_stop: false,
             n_chained: 0,
+            decode_chain_allowed: None,
         })
     }
 

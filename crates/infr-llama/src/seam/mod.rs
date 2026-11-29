@@ -5997,6 +5997,14 @@ pub struct GreedyTail {
     pub ids: Vec<u32>,
     /// How many of them came back from chained submits ([`GenStats::n_chained`]).
     pub chained: usize,
+    /// The longest chain the generation's backend allowed ([`GenStats::decode_chain_allowed`]):
+    /// what decides whether this generation could chain, which a fresh backend for the same
+    /// device cannot say, since the bound tightens as the backend measures its forwards.
+    pub chain_allowed: Option<usize>,
+    /// The generation's backend's submit splitter cap after the generation (`0`: forwards are not
+    /// split; a backend seeded to split prefill only can report a cap here and still not split
+    /// decode), reported beside a chain that backend bounded.
+    pub submit_cap: usize,
     /// The record-once decode recordings the generation made: one where the whole decode replayed
     /// a single recording, none where the backend does not replay the model.
     pub recordings: u64,
@@ -6048,6 +6056,7 @@ pub(crate) fn greedy_tail_vulkan(
         None,
     )?;
     let recordings = vk.decode_recordings();
+    let submit_cap = vk.submit_cap_now();
     let seq: Vec<u32> = prompt.iter().chain(&ids).copied().collect();
     let mut row = Vec::new();
     let (_, tail) = runner::generate_dense_backend(
@@ -6091,6 +6100,8 @@ pub(crate) fn greedy_tail_vulkan(
     Ok(GreedyTail {
         ids,
         chained: stats.n_chained,
+        chain_allowed: stats.decode_chain_allowed,
+        submit_cap,
         recordings,
         natural_stop: stats.natural_stop,
         row,

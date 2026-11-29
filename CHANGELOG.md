@@ -32,6 +32,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `prefill_span`** (`Option<usize>`, unset by default), the prefill `Op::Linear`
   cache-blocking knobs (below, under Added), so a struct literal of it must set
   them or use `..Default::default()`.
+- **`infr_llama::GenStats` gains `n_chained` and `decode_chain_allowed`**: the
+  tokens that came back from chained decode submits, and the longest chain the
+  backend allowed where the runner clamped one (`Backend::max_decode_chain`, the
+  smallest it reported over the generation; `None` where no chain was reached).
+  A struct literal of it must set them or use `..Default::default()`.
 - **The config keys and variables that were aliases of Vulkan tuning parameters
   are removed**, with the fields that held them; set the parameter instead
   (`INFR_TUNE=<param>=<value>`, `[kernels.vulkan.tune]` or
@@ -471,18 +476,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tests run, for a changed tuning parameter or a new driver, without the test
   suite. The report also says which of your settings a configuration ran without
   (each configuration sets the ones it is about), what the verdict does not
-  cover on the device (an integrated GPU has no chained decode to compare), and
-  which row it matched: rows are found by the GGUF's file name alone, so a
-  renamed or re-quantized file is scored against another file's rows, and only a
-  float file under a quantized model's name (or the reverse) is refused.
-  `--json` prints one document; the exit status is 0 within tolerance, 3 outside
-  it, 1 when the check could not run (a model with no row is an error, never a
-  pass, and is refused before any download when the reference names its file)
-  and 2 on a usage error. `--against cpu-reference` is the default and the only
-  reference. See `docs/gpu-tolerance.md`, "The command". For developers, the
-  evaluation is public as `infr_llama::tolerance::gate` and
-  `infr_llama::tolerance::greedy`, with `SeamModel::engine_config`,
-  `tolerance::lookup` and `tolerance::{Check, Limit}`.
+  cover on the device (a run whose backend allowed no chain has no chained
+  decode to compare), and which row it matched: rows are found by the GGUF's
+  file name alone, so a renamed or re-quantized file is scored against another
+  file's rows, and only a float file under a quantized model's name (or the
+  reverse) is refused. `--json` prints one document; the exit status is 0 within
+  tolerance, 3 outside it, 1 when the check could not run (a model with no row
+  is an error, never a pass, and is refused before any download when the
+  reference names its file) and 2 on a usage error. `--against cpu-reference` is
+  the default and the only reference. See `docs/gpu-tolerance.md`, "The
+  command". For developers, the evaluation is public as
+  `infr_llama::tolerance::gate` and `infr_llama::tolerance::greedy`, with
+  `SeamModel::engine_config`, `tolerance::lookup` and
+  `tolerance::{Check, Limit}`.
 - **`response_format` is enforced by `infr serve`.** `{"type":"json_object"}`
   constrains the reply to a JSON object and
   `{"type":"json_schema","json_schema":{"schema":…}}` to that schema, streamed

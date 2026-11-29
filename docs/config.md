@@ -694,6 +694,12 @@ through host RAM.
 | `metal_device_time` | `off` / `flush` / `counters` — how Metal obtains per-op device time                                                     |
 | `metal_debug`       | extra Metal profiler output                                                                                             |
 
+`ops` prints its process-exit aggregate under `== per-op device report: …`.
+Vulkan decode replays a recording that carries no timestamps, so a decode run
+needs `kernels.vulkan.no_replay` (`INFR_SEAM_NO_REPLAY=1`) to be timed; without
+it the run logs one line saying so and the report says how many decode steps it
+is missing.
+
 Two consolidations are worth knowing if you have old scripts. Per-op profiling
 answered to a different knob on each backend (`INFR_PROF2` on vulkan,
 `INFR_PROF_OPS` on cpu, `INFR_METAL_PROFILE` on metal) — it is all `ops` now.

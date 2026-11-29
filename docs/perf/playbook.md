@@ -182,6 +182,17 @@ INFR_PROF_OPS=1    infr bench "$M" -p 512 -n 0 -r 1  # per-op device time, any -
 INFR_PROF_STAGES=1 infr bench ...                    # host-side stage timing
 ```
 
+Decode on Vulkan replays a recording that carries no timestamps, so profile it
+with `INFR_SEAM_NO_REPLAY=1`:
+
+```bash
+INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1 infr bench "$M" -p 0 -n 64 -r 1
+```
+
+An empty exit report means no dispatch was timed, not that profiling broke. A
+run that replayed decode logs one line saying so when the first replay runs, and
+the exit report says how many decode steps it is missing.
+
 Every `prof.*` knob is settable three ways — `INFR_PROF_*` in the environment,
 `--set prof.<name>=<value>` on any command, or a `[prof]` section in
 `infr.toml`. There are eight, all prefixed `INFR_PROF_`:
@@ -257,8 +268,10 @@ accident.
   the percentages and per-op relative times; the absolute µs totals can
   overflow.** Decode's record-once replay tape cannot carry per-replay
   timestamps (queries are baked at record time), so the replayed decode path
-  reports nothing — set `INFR_SEAM_NO_REPLAY=1` to force the re-recorded path
-  when profiling decode.
+  reports nothing: set `INFR_SEAM_NO_REPLAY=1` to force the re-recorded path
+  when profiling decode. A run that replays says so: one log line at the first
+  replay, and a line in the exit report counting the decode steps it is missing
+  (`== per-op device report: empty. …` when nothing else was timed).
 - **Metal** needs a second knob for DEVICE time, because batching means it is
   never free there: `--set prof.metal_device_time=counters` samples
   stage-boundary timestamps — **the only honest per-op device mode** — and

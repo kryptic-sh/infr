@@ -55,9 +55,29 @@ use std::collections::BTreeMap;
 ///
 /// Read this ONCE per forward (or per recorder construction), not per op — every backend's op walk
 /// is hot enough that a config indirection per op would show.
+///
+/// With the knob on, this also arms the exit report ([`infr_prof_rt::arm_device_report`]), so a run
+/// that timed nothing still gets a line saying so rather than silence.
 #[inline]
 pub fn enabled(cfg: &ProfCfg) -> bool {
-    cfg.ops && !suppressed()
+    if !cfg.ops {
+        return false;
+    }
+    infr_prof_rt::arm_device_report();
+    !suppressed()
+}
+
+/// Account for `steps` decode steps that a backend ran from a recorded replay, which carries no
+/// per-op timestamps, while profiling is [`enabled`]. Logs one notice per process naming the knob
+/// that times them, and counts the steps for the exit report's note. A no-op with profiling off or
+/// suppressed, so warmup replays neither log nor count.
+pub fn note_untimed_replay(cfg: &ProfCfg, steps: u64) {
+    if enabled(cfg) && infr_prof_rt::note_untimed_replay(steps) {
+        tracing::warn!(
+            "INFR_PROF_OPS: decode runs from the replay tape, which carries no timestamps, so its \
+             dispatches are not timed; set INFR_SEAM_NO_REPLAY=1 to time them"
+        );
+    }
 }
 
 /// Is per-op profiling currently suppressed by a warmup / untimed-work scope?
@@ -271,6 +291,23 @@ mod tests {
         assert!(!enabled(&cfg.prof), "suppression must beat the knob");
         infr_prof_rt::set_profiling_suppressed(prev);
         assert!(enabled(&cfg.prof), "and restore must un-suppress");
+    }
+
+    /// Replayed decode steps count against the profile only while it is on: never with the knob
+    /// off, and never under a warmup's suppression, so the exit note covers the timed reps alone.
+    #[test]
+    fn untimed_replays_count_only_while_profiling() {
+        let mut cfg = Config::default();
+        let before = infr_prof_rt::untimed_replays();
+        note_untimed_replay(&cfg.prof, 3);
+        assert_eq!(infr_prof_rt::untimed_replays(), before, "knob off");
+        cfg.prof.ops = true;
+        let prev = infr_prof_rt::set_profiling_suppressed(true);
+        note_untimed_replay(&cfg.prof, 3);
+        infr_prof_rt::set_profiling_suppressed(prev);
+        assert_eq!(infr_prof_rt::untimed_replays(), before, "suppressed");
+        note_untimed_replay(&cfg.prof, 3);
+        assert_eq!(infr_prof_rt::untimed_replays(), before + 3, "profiling on");
     }
 
     #[test]

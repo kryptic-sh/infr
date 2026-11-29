@@ -216,9 +216,68 @@ pub fn gpu_add(label: &str, us: f64, count: u64) {
 }
 
 /// Clear the GPU aggregate. Benches call this after their untimed warmup so warmup dispatches
-/// (pipeline compiles' first submits, cache-warming turns) don't pollute the exit report.
+/// (pipeline compiles' first submits, cache-warming turns) don't pollute the exit report. The
+/// untimed-replay count goes with it, so the report's note covers the same window as its rows.
 pub fn gpu_reset() {
     GPU.lock().unwrap().clear();
+    UNTIMED_REPLAYS.store(0, Relaxed);
+}
+
+/// Set once per-op profiling has been asked for (see [`arm_device_report`]), so an exit report
+/// with no device rows can say why instead of printing nothing.
+static DEVICE_REPORT_ARMED: AtomicBool = AtomicBool::new(false);
+
+/// Decode steps that ran from a recorded replay while profiling was on, since the last
+/// [`gpu_reset`]. A replay carries no timestamps, so these steps are missing from the aggregate.
+static UNTIMED_REPLAYS: AtomicU64 = AtomicU64::new(0);
+
+/// Whether [`note_untimed_replay`] has already told its caller to log the notice.
+static UNTIMED_REPLAY_NOTICED: AtomicBool = AtomicBool::new(false);
+
+/// Record that per-op profiling was asked for: registers the exit report, which then prints a
+/// device section even when no backend timed a dispatch. Cheap after the first call (one load).
+pub fn arm_device_report() {
+    if !DEVICE_REPORT_ARMED.load(Relaxed) {
+        let _ = global(); // ensure the atexit report hook exists
+        DEVICE_REPORT_ARMED.store(true, Relaxed);
+    }
+}
+
+/// Count `steps` decode steps run from a recorded replay, which the per-op profile cannot time.
+/// Returns true on the first call in the process, so the caller logs its notice exactly once.
+pub fn note_untimed_replay(steps: u64) -> bool {
+    arm_device_report();
+    UNTIMED_REPLAYS.fetch_add(steps, Relaxed);
+    !UNTIMED_REPLAY_NOTICED.swap(true, Relaxed)
+}
+
+/// Untimed replayed decode steps counted since the last [`gpu_reset`].
+pub fn untimed_replays() -> u64 {
+    UNTIMED_REPLAYS.load(Relaxed)
+}
+
+/// The exit report's one line about what its device section is missing, or `None` when it
+/// misses nothing worth saying. `has_rows` is whether the device section has any rows.
+fn device_report_note(armed: bool, has_rows: bool, untimed: u64) -> Option<String> {
+    if !armed {
+        return None;
+    }
+    match (has_rows, untimed) {
+        (true, 0) => None,
+        (true, n) => Some(format!(
+            "  ({n} replayed decode steps are not in this table: the replay tape carries no \
+             timestamps. INFR_SEAM_NO_REPLAY=1 times them.)"
+        )),
+        (false, 0) => Some(
+            "== per-op device report: empty. No dispatch was device-timed after warmup \
+             (Metal times the device only with prof.metal_device_time set) =="
+                .to_string(),
+        ),
+        (false, n) => Some(format!(
+            "== per-op device report: empty. {n} decode steps ran from the replay tape, which \
+             carries no timestamps. INFR_SEAM_NO_REPLAY=1 times them =="
+        )),
+    }
 }
 
 /// Runtime "suppress per-op GPU profiling" flag — the non-env replacement for the old
@@ -395,8 +454,9 @@ fn fmt_ns(ns: u64) -> String {
 /// Print the merged profile to stderr and, if `INFR_PROF_OUT` is set, write the full table
 /// as JSON to that path. Two sections, each printed only when it has data: the host function
 /// table (build-time instrumentation, `INFR_PROFILE=1` builds) and the GPU op aggregate
-/// (runtime `INFR_PROF_OPS` timestamps fed via [`gpu_add`]). Runs automatically at process exit;
-/// may also be called on demand.
+/// (runtime `INFR_PROF_OPS` timestamps fed via [`gpu_add`]). Once profiling was asked for
+/// ([`arm_device_report`]), one more line says why the device section is empty, or which replayed
+/// decode steps it is missing. Runs automatically at process exit; may also be called on demand.
 pub fn report() {
     // atexit may fire in odd states; never run twice.
     static DONE: AtomicBool = AtomicBool::new(false);
@@ -412,7 +472,12 @@ pub fn report() {
     // panicking here would abort the whole process from inside the atexit reporter. total_cmp
     // is a total order (NaN sorts deterministically) so the report always prints.
     gpu.sort_by(|a, b| b.1.total_cmp(&a.1));
-    if rows.is_empty() && gpu.is_empty() {
+    let note = device_report_note(
+        DEVICE_REPORT_ARMED.load(Relaxed),
+        !gpu.is_empty(),
+        untimed_replays(),
+    );
+    if rows.is_empty() && gpu.is_empty() && note.is_none() {
         return;
     }
     if !rows.is_empty() {
@@ -483,6 +548,14 @@ pub fn report() {
                 fmt_ns((us * 1e3) as u64 / count.max(&1)),
             );
         }
+    }
+    if let Some(note) = note {
+        if gpu.is_empty() {
+            // print-ok: report line, see above.
+            eprintln!();
+        }
+        // print-ok: report line, see above.
+        eprintln!("{note}");
     }
     if let Some(path) = profile_out() {
         if !path.is_empty() {
@@ -640,6 +713,51 @@ mod tests {
         assert!(d.count >= 1 && d.total_ns == 0 && d.self_ns == 0);
         // Restore the registry (drops the padding and OVER's over-cap registration).
         global().names.lock().unwrap().truncate(saved_len);
+    }
+
+    /// The one-line note says why the device section is empty or short, and stays silent when
+    /// profiling was never asked for or nothing is missing.
+    #[test]
+    fn device_report_note_explains_an_empty_or_short_table() {
+        assert_eq!(device_report_note(false, false, 7), None, "never asked for");
+        assert_eq!(device_report_note(true, true, 0), None, "nothing missing");
+        let empty_replay = device_report_note(true, false, 7).unwrap();
+        assert!(empty_replay.starts_with("== per-op device report: empty."));
+        assert!(empty_replay.contains("7 decode steps ran from the replay tape"));
+        assert!(empty_replay.contains("INFR_SEAM_NO_REPLAY=1"));
+        let empty_other = device_report_note(true, false, 0).unwrap();
+        assert!(empty_other.starts_with("== per-op device report: empty."));
+        assert!(!empty_other.contains("replay"));
+        let short = device_report_note(true, true, 3).unwrap();
+        assert!(short.contains("3 replayed decode steps are not in this table"));
+        assert!(short.contains("INFR_SEAM_NO_REPLAY=1"));
+        for line in [empty_replay, empty_other, short] {
+            assert!(!line.contains('\n'), "one line: {line:?}");
+        }
+    }
+
+    /// The notice fires once per process, and every call counts its steps into the window that
+    /// [`gpu_reset`] clears with the aggregate.
+    #[test]
+    fn untimed_replay_notice_fires_once_and_counts_every_step() {
+        gpu_reset();
+        assert!(
+            note_untimed_replay(1),
+            "the first replay asks for the notice"
+        );
+        assert!(!note_untimed_replay(4), "later replays do not");
+        assert_eq!(UNTIMED_REPLAYS.load(Relaxed), 5);
+        assert!(
+            DEVICE_REPORT_ARMED.load(Relaxed),
+            "a noted replay arms the report"
+        );
+        gpu_reset();
+        assert_eq!(UNTIMED_REPLAYS.load(Relaxed), 0, "reset with the aggregate");
+        assert!(
+            !note_untimed_replay(2),
+            "still once per process after a reset"
+        );
+        assert_eq!(UNTIMED_REPLAYS.load(Relaxed), 2);
     }
 
     /// `prof.out` reaches the reporter by being PUSHED at startup — the report itself

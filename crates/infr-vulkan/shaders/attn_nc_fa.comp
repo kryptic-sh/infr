@@ -54,6 +54,10 @@
 #endif
 
 const uint BN = 64u;            // kv positions per block
+const uint PV_UNROLL = 8u;      // keys the P·V loop unrolls at a time
+// GLSL has no static_assert, so a negative array size is the compile-time check: BN must be a
+// multiple of the unroll step, or the inner loop reads past the block.
+uint pv_unroll_guard[BN % PV_UNROLL == 0u ? 1 : -1];
 const uint THREADS = 256u;
 const uint KC = 32u;            // dims per QK chunk
 const uint VC = 64u;            // dims per PV chunk
@@ -259,8 +263,13 @@ void main() {
                 [[unroll]] for (uint i = 0u; i < RO; i++) {
                     uint r = rp * RO + i;
                     vec4 part = vec4(0.0);
-                    for (uint j = 0u; j < BN; j++) {
-                        part += Ss[r * SP + j] * KVs[j * VP4 + dq];
+                    // Unrolled PV_UNROLL keys at a time: a full BN-key unroll hoists every load
+                    // and spills past 256 VGPRs on RADV GCN, which costs more than the hoisting
+                    // buys.
+                    [[dont_unroll]] for (uint j = 0u; j < BN; j += PV_UNROLL) {
+                        [[unroll]] for (uint jj = 0u; jj < PV_UNROLL; jj++) {
+                            part += Ss[r * SP + j + jj] * KVs[(j + jj) * VP4 + dq];
+                        }
                     }
                     acc_o[i][c] = acc_o[i][c] * corr[r] + part;
                 }

@@ -317,6 +317,12 @@ prefill throughput at depth, the time an agent waits before any output, and the
 second is decode throughput at that depth; both are measured and optimized
 together, prefill first.
 
+**Next after plan 21 (owner, 2026-11-30):** once the CPU cache blocking of plan
+21 is finished, attention at depth is the next focus. B-LONG-CONTEXT-AUDIT has
+what is measured and read so far; the first steps are the llama.cpp comparison
+at 32K (step 1 below) and a deep-context tolerance prompt, so every attention
+change can be held to the accuracy rules.
+
 In order:
 
 1. **Measure first (B63).** Per model that fits on the RX 7900 XTX, and on the

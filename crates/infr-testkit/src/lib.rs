@@ -41,8 +41,8 @@ pub mod gpu_env;
 pub mod llama_cpp;
 
 pub use gpu_env::{
-    gpu_devices_but_cpu_noted, gpu_devices_or_skip_noted, gpu_or_skip, gpu_or_skip_noted,
-    honour_env,
+    env_config, gpu_devices_but_cpu_noted, gpu_devices_or_skip_noted, gpu_or_skip,
+    gpu_or_skip_noted, honour_env,
 };
 
 use infr_core::backend::{Backend, Bindings, BufferUsage};

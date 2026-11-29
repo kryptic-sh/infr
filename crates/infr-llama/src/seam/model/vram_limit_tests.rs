@@ -54,9 +54,7 @@ mod tests {
         ctx: Option<usize>,
         edit: impl FnOnce(&mut EngineConfig),
     ) -> Arc<EngineConfig> {
-        let env = EngineConfig::load_from_layers(&[
-            infr_core::config::ConfigLayer::env().expect("test environment config")
-        ]);
+        let env = infr_testkit::env_config();
         let mut cfg = EngineConfig::default();
         cfg.device.dev = env.device.dev;
         infr_testkit::honour_env(&mut cfg);

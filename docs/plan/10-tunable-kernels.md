@@ -341,14 +341,15 @@ audit of every `INFR_*` read on 2026-11-29 found the kernel switches split three
 ways: tuning parameters, aliases of them (22 config paths in `TUNE_ALIASES`),
 and plain `kernels.vulkan.*` config keys that `infr tune show`, the tuning hash
 and the tolerance harness never see (`carry_gpu_knobs` in
-`crates/infr-testkit/src/gpu_env.rs` copies only `force_wave64`, the rows
-switch, the coopmat and int8-dot masks, the aliases and the `INFR_TUNE`
-entries). Pre-1.0 there is no backward compatibility (`AGENTS.md`), so each
-slice deletes the old key, env variable and manifest row outright, adds the
-parameter, regenerates the snapshots, adds a default-and-override test over the
-fixtures plus a test that the removed variable is not read, a GPU bit-identity
-test for an A/B switch (or tolerance rows where it changes accuracy), and the
-docs, with a `Breaking` entry for anything v0.3.0 shipped. In order:
+`crates/infr-testkit/src/gpu_env.rs` copies only `force_wave64`, the capability
+masks and the tuning settings: the rows switch, the tuning file, the disabled
+rows, the aliases and the `INFR_TUNE` entries). Pre-1.0 there is no backward
+compatibility (`AGENTS.md`), so each slice deletes the old key, env variable and
+manifest row outright, adds the parameter, regenerates the snapshots, adds a
+default-and-override test over the fixtures plus a test that the removed
+variable is not read, a GPU bit-identity test for an A/B switch (or tolerance
+rows where it changes accuracy), and the docs, with a `Breaking` entry for
+anything v0.3.0 shipped. In order:
 
 | #    | Slice                                                                                                                                                                                                                                                                               |
 | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -16,11 +16,17 @@ use std::io::Write;
 use infr_core::config::tune::TUNE_ALIASES;
 use infr_core::config::{Config, ConfigLayer, PartialConfig};
 
+/// The config the test environment alone loads: the shipped defaults under the environment
+/// layer, so each `INFR_*` knob a helper takes from it holds the value the CLI resolves from the
+/// same environment.
+pub fn env_config() -> Config {
+    Config::load_from_layers(&[ConfigLayer::env().expect("test environment config")])
+}
+
 /// Whether `INFR_FORCE_WAVE64` is set, read through the config's environment layer like every
 /// other `INFR_*` knob.
 pub fn force_wave64() -> bool {
-    let env = ConfigLayer::env().expect("test environment config");
-    Config::load_from_layers(&[env]).kernels.vulkan.force_wave64
+    env_config().kernels.vulkan.force_wave64
 }
 
 /// Apply the GPU-path knobs of the test environment to a config a helper built by hand: the forced
@@ -28,17 +34,28 @@ pub fn force_wave64() -> bool {
 /// parameter at its generic default, so a run with it set tests the kernels a device with no table
 /// row gets; `INFR_TUNE` (`kernels.vulkan.tune`), which forces single tuning parameters, so
 /// a run with `INFR_TUNE=gemv.kq_fma=true` tests the kernels a device without an accelerated int8
-/// dot gets; and every older knob that is an alias of a tuning parameter ([`TUNE_ALIASES`]:
+/// dot gets; `INFR_TUNE_FILE` (`kernels.vulkan.tuning.file`), a tuning file of rows applied above
+/// the built-in table's, and `INFR_TUNE_DISABLE` (`kernels.vulkan.tuning.disable`), the ids of
+/// table rows to ignore, each replacing the helper's own value when set, as a higher config layer
+/// does; every older knob that is an alias of a tuning parameter ([`TUNE_ALIASES`]:
 /// `INFR_KQ_FMA_GEMV`, `INFR_GFX_QUEUE` and the rest), so the alias spelling selects the same
 /// kernels here as it does in a backend opened from the environment; and `INFR_NO_COOPMAT`
-/// (`kernels.vulkan.coopmat`) and `INFR_NO_I8DOT` (`kernels.vulkan.i8_dot`), which mask the
-/// cooperative-matrix tiers and the packed int8 dot, so a run with them set tests the kernels a
-/// device without them gets. They only mask: unset, they leave a helper's own `false` alone. A
-/// test that pins a parameter itself adds its setting after this, at a higher level (see
-/// [`env_config_with_tune`]).
+/// (`kernels.vulkan.coopmat`), `INFR_NO_F16` (`kernels.vulkan.f16`) and `INFR_NO_I8DOT`
+/// (`kernels.vulkan.i8_dot`), which mask the cooperative-matrix tiers, float16 and the packed
+/// int8 dot, so a run with them set tests the kernels a device without them gets. They only mask:
+/// unset, they leave a helper's own `false` alone. A test that pins a parameter itself adds its
+/// setting after this, at a higher level (see [`env_config_with_tune`]).
 pub fn honour_env(cfg: &mut Config) {
     carry_gpu_knobs(&ConfigLayer::env().expect("test environment config"), cfg);
 }
+
+/// The tuning-resolution settings [`carry_gpu_knobs`] carries as a layer over the helper's config:
+/// the tuning file (`INFR_TUNE_FILE`) and the ids of the table rows to ignore
+/// (`INFR_TUNE_DISABLE`).
+const TUNING_LAYERED: &[&str] = &[
+    "kernels.vulkan.tuning.file",
+    "kernels.vulkan.tuning.disable",
+];
 
 /// [`honour_env`] over an environment layer the caller parsed.
 fn carry_gpu_knobs(layer: &PartialConfig, cfg: &mut Config) {
@@ -46,13 +63,16 @@ fn carry_gpu_knobs(layer: &PartialConfig, cfg: &mut Config) {
     cfg.kernels.vulkan.force_wave64 = env.kernels.vulkan.force_wave64;
     cfg.kernels.vulkan.tuning.rows = env.kernels.vulkan.tuning.rows;
     cfg.kernels.vulkan.coopmat &= env.kernels.vulkan.coopmat;
+    cfg.kernels.vulkan.f16 &= env.kernels.vulkan.f16;
     cfg.kernels.vulkan.i8_dot &= env.kernels.vulkan.i8_dot;
-    // The alias knobs the environment set, each by its config path, as typed values.
-    let mut aliases = PartialConfig::default();
-    for &path in TUNE_ALIASES {
-        layer.copy_path_to(path, &mut aliases);
+    // The tuning file, the disabled rows and the alias knobs the environment set, each by its
+    // config path as a typed value, so each replaces the helper's own value as a higher layer does
+    // and leaves it alone when unset.
+    let mut layered = PartialConfig::default();
+    for &path in TUNING_LAYERED.iter().chain(TUNE_ALIASES) {
+        layer.copy_path_to(path, &mut layered);
     }
-    aliases.apply(cfg);
+    layered.apply(cfg);
     // The tuning settings, and the record of which aliases this layer set, which the tuning
     // resolver orders them by.
     let tune = &mut cfg.kernels.vulkan.tune;
@@ -180,7 +200,7 @@ pub fn gpu_devices_but_cpu_noted<D, E: Display>(
 /// (`INFR_DEV`, the capability masks, `INFR_FORCE_WAVE64`) still applies.
 pub fn env_config_with_tune(settings: &[(&str, &str)]) -> Config {
     use infr_core::config::tune::{TuneEntry, TuneLevel};
-    let mut cfg = Config::load_from_layers(&[ConfigLayer::env().expect("test environment config")]);
+    let mut cfg = env_config();
     for (key, value) in settings {
         cfg.kernels.vulkan.tune.entries.push(TuneEntry {
             key: (*key).to_string(),
@@ -351,13 +371,61 @@ mod tests {
         assert_eq!(cfg.device.dev, None);
     }
 
-    /// `INFR_NO_COOPMAT` and `INFR_NO_I8DOT` mask their capability in a helper-built config, and
-    /// their absence does not undo a helper that masked it itself.
+    /// `INFR_TUNE_FILE` reaches a hand-built config as the path a config loaded from the
+    /// environment holds, over the helper's own; unset, it leaves the helper's own alone.
+    #[test]
+    fn honour_env_carries_the_tuning_file() {
+        let layer = env_layer(&[("INFR_TUNE_FILE", "env-tune.toml")]);
+        let want = Config::load_from_layers(std::slice::from_ref(&layer));
+        assert_eq!(
+            want.kernels.vulkan.tuning.file.as_deref(),
+            Some(std::path::Path::new("env-tune.toml"))
+        );
+        let mut cfg = Config::default();
+        cfg.kernels.vulkan.tuning.file = Some("own-tune.toml".into());
+        carry_gpu_knobs(&layer, &mut cfg);
+        assert_eq!(
+            cfg.kernels.vulkan.tuning.file,
+            want.kernels.vulkan.tuning.file
+        );
+        let mut cfg = Config::default();
+        cfg.kernels.vulkan.tuning.file = Some("own-tune.toml".into());
+        carry_gpu_knobs(&env_layer(&[]), &mut cfg);
+        assert_eq!(
+            cfg.kernels.vulkan.tuning.file.as_deref(),
+            Some(std::path::Path::new("own-tune.toml"))
+        );
+    }
+
+    /// `INFR_TUNE_DISABLE` reaches a hand-built config as the row ids a config loaded from the
+    /// environment holds, replacing the helper's own list as a higher layer does; unset, it leaves
+    /// the helper's own alone.
+    #[test]
+    fn honour_env_carries_the_disabled_tuning_rows() {
+        let layer = env_layer(&[("INFR_TUNE_DISABLE", "row-a, row-b")]);
+        let want = Config::load_from_layers(std::slice::from_ref(&layer));
+        assert_eq!(want.kernels.vulkan.tuning.disable, ["row-a", "row-b"]);
+        let mut cfg = Config::default();
+        cfg.kernels.vulkan.tuning.disable = vec!["own-row".to_string()];
+        carry_gpu_knobs(&layer, &mut cfg);
+        assert_eq!(
+            cfg.kernels.vulkan.tuning.disable,
+            want.kernels.vulkan.tuning.disable
+        );
+        let mut cfg = Config::default();
+        cfg.kernels.vulkan.tuning.disable = vec!["own-row".to_string()];
+        carry_gpu_knobs(&env_layer(&[]), &mut cfg);
+        assert_eq!(cfg.kernels.vulkan.tuning.disable, ["own-row"]);
+    }
+
+    /// `INFR_NO_COOPMAT`, `INFR_NO_F16` and `INFR_NO_I8DOT` mask their capability in a
+    /// helper-built config, and their absence does not undo a helper that masked it itself.
     #[test]
     fn honour_env_carries_the_capability_masks() {
         type Field = fn(&mut Config) -> &mut bool;
-        let cases: [(&str, Field); 2] = [
+        let cases: [(&str, Field); 3] = [
             ("INFR_NO_COOPMAT", |c| &mut c.kernels.vulkan.coopmat),
+            ("INFR_NO_F16", |c| &mut c.kernels.vulkan.f16),
             ("INFR_NO_I8DOT", |c| &mut c.kernels.vulkan.i8_dot),
         ];
         for (env, field) in cases {

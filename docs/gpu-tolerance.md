@@ -1362,11 +1362,15 @@ own. `infr-vulkan`'s bench and probe binaries stay out on purpose: some of them
 have lost the device on the integrated GPU.
 
 `INFR_FORCE_WAVE64=1` runs the wave64 path, `INFR_TUNE_NO_ROWS=1` the generic
-tuning defaults, `INFR_TUNE=family.param=value` one tuning parameter forced, and
-the capability masks `INFR_NO_COOPMAT` and `INFR_NO_I8DOT` the tiers of a device
-without matrix units or without the int8 dot (all of them reach these tests
-through `infr_testkit::honour_env`; the masks only clear, never set). That is
-how a device here stands in for one it is not:
+tuning defaults, `INFR_TUNE=family.param=value` one tuning parameter forced,
+`INFR_TUNE_FILE` a tuning file's rows above the built-in table's,
+`INFR_TUNE_DISABLE=<row ids>` the table without those rows, and the capability
+masks `INFR_NO_COOPMAT`, `INFR_NO_F16` and `INFR_NO_I8DOT` the tiers of a device
+without matrix units, without float16 or without the int8 dot (all of them reach
+these tests through `infr_testkit::honour_env`, with the value the CLI resolves
+from the same environment; the masks only clear, never set). `INFR_DEV` picks
+the device through the same environment layer. That is how a device here stands
+in for one it is not:
 `INFR_NO_COOPMAT=1 INFR_TUNE=gemv.kq_fma=true,attn_split.decode_min_chunk=16`
 scores every model on the prefill tier, decode kernels and attention chunking an
 RX 580 gets by default. `measure_gpu_tolerance` (also ignored) prints the full
@@ -1400,11 +1404,12 @@ until 2026-11-23; they are gated now, for gemma-3, and a default measurement
 runs them for every model.
 
 **A tuning value left in the environment changes a gate verdict.** `INFR_TUNE`,
-`INFR_TUNE_NO_ROWS` and `INFR_FORCE_WAVE64` reach these tests on purpose, so a
-stray one is not ignored: with `INFR_TUNE=split_k.fixed_grid=0` set, gemma-3's
-Float worst KL on the RX 7900 XTX under RADV went from 1.02e-2 to 4.18e-3,
-across the row's bound of the time (below). Check the environment before reading
-a gate run as the default path's.
+`INFR_TUNE_FILE`, `INFR_TUNE_DISABLE`, `INFR_TUNE_NO_ROWS` and
+`INFR_FORCE_WAVE64` reach these tests on purpose, so a stray one is not ignored:
+with `INFR_TUNE=split_k.fixed_grid=0` set, gemma-3's Float worst KL on the RX
+7900 XTX under RADV went from 1.02e-2 to 4.18e-3, across the row's bound of the
+time (below). Check the environment before reading a gate run as the default
+path's.
 
 **Results, 2026-11-18** (the ten `gpu_seam_tolerance_*` tests: seven model
 cases, the red path, the prefill-head check and the int8-free check). On the RX

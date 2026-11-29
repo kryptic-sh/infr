@@ -261,11 +261,13 @@ pub fn find_model(key: &str) -> Option<std::path::PathBuf> {
     infr_hub::Store::discover().ok()?.snapshot_file(repo, file)
 }
 
-/// The shipped defaults plus the test environment's GPU knobs (`INFR_DEV`, and through
-/// [`infr_testkit::honour_env`] the forced wave64 path and the tuning table's rows).
+/// The shipped defaults plus the test environment's GPU knobs: `INFR_DEV`, read through the
+/// config's environment layer as the CLI reads it, and [`infr_testkit::honour_env`]'s (the forced
+/// wave64 path, the tuning settings and the capability masks).
 pub fn env_cfg() -> EngineConfig {
+    let env = infr_testkit::env_config();
     let mut cfg = EngineConfig::default();
-    cfg.device.dev = std::env::var("INFR_DEV").ok();
+    cfg.device.dev = env.device.dev;
     infr_testkit::honour_env(&mut cfg);
     cfg
 }

@@ -357,11 +357,17 @@ fn defaults_are_the_pre_table_rules() {
             (2048, f.integrated),
             "{id}"
         );
-        // adapter.rs's per-dtype mmv WARPS default.
-        for &(_, dt) in super::MMV_MW_DTYPES {
-            let want = if dt == infr_core::DType::Q4K { 1 } else { 8 };
-            assert_eq!(t.mmv_mw_warps(dt), Some(want), "{id} {dt:?}");
-        }
+        // The per-format int8 decode set adapter.rs chose before the parameter (`OLD_DECODE_INT8`),
+        // but for the one row that moves it.
+        assert_eq!(
+            decode_int8_set(&t),
+            if id == "rx9060xt-radv" {
+                OLD_DECODE_INT8_NO_Q4K.to_vec()
+            } else {
+                OLD_DECODE_INT8.to_vec()
+            },
+            "{id}"
+        );
         // The defaults the old read sites used, which their config fields held.
         assert_eq!(t.gemv_variant.as_deref(), Some("reg"), "{id}");
         assert!(t.gemv_rm_enabled, "{id}");
@@ -602,12 +608,131 @@ fn i8cm_kq_stays_off_on_rdna4_under_amd_proprietary() {
 /// A qualified setting applies to its qualifier only and beats an unqualified one at its level.
 #[test]
 fn qualifiers_are_per_slot() {
-    let cfg = env_cfg(&[("INFR_TUNE", "mmv_mw.warps@q6_k=4,mmv_mw.warps=2")]);
+    let cfg = env_cfg(&[(
+        "INFR_TUNE",
+        "mmv_mw.decode_int8@q6_k=false,mmv_mw.decode_int8=true",
+    )]);
     let r = resolve_with(&fixture("unknown"), &cfg, &[], None).unwrap();
-    assert_eq!(value_of(&r, "mmv_mw.warps@q6_k").0, "4");
-    assert_eq!(value_of(&r, "mmv_mw.warps@q4_k").0, "2");
-    assert_eq!(r.tuning.mmv_mw_warps(infr_core::DType::Q6K), Some(4));
-    assert_eq!(r.tuning.mmv_mw_warps(infr_core::DType::Q5K), Some(2));
+    assert_eq!(value_of(&r, "mmv_mw.decode_int8@q6_k").0, "false");
+    assert_eq!(value_of(&r, "mmv_mw.decode_int8@q5_k").0, "true");
+    assert!(!r.tuning.mmv_decode_int8(infr_core::DType::Q6K));
+    assert!(r.tuning.mmv_decode_int8(infr_core::DType::Q5K));
+}
+
+/// The int8 decode set before `mmv_mw.decode_int8` existed: `adapter::mmv_int8_decode_dtypes`'
+/// `None` arm (`kernels.vulkan.mmv_mw` unset), in `MMV_MW_DTYPES` order.
+const OLD_DECODE_INT8: &[infr_core::DType] = {
+    use infr_core::DType::*;
+    &[Q4K, Q6K, Q2K, Q4_0, Q5_0, Q5_1, Iq4Nl]
+};
+
+/// [`OLD_DECODE_INT8`] without Q4_K: what the row `radv-rdna4-q4k-decode-float` leaves.
+const OLD_DECODE_INT8_NO_Q4K: &[infr_core::DType] = {
+    use infr_core::DType::*;
+    &[Q6K, Q2K, Q4_0, Q5_0, Q5_1, Iq4Nl]
+};
+
+/// The formats `t` puts on the int8 decode tier, in `MMV_MW_DTYPES` order.
+fn decode_int8_set(t: &Tuning) -> Vec<infr_core::DType> {
+    super::MMV_MW_DTYPES
+        .iter()
+        .map(|&(_, d)| d)
+        .filter(|&d| t.mmv_decode_int8(d))
+        .collect()
+}
+
+/// `mmv_mw.decode_int8` at its generic defaults is the int8 decode set of the old unset
+/// `kernels.vulkan.mmv_mw` on every fixture; every format off is the old `mmv_mw = false` (the
+/// empty set) and every format on the old `mmv_mw = true` (all eleven), whether set unqualified
+/// from the environment or the command line, pinned in code per format, or pinned in code once
+/// unqualified as the tolerance gate's float runs do (`vulkan_float`), and over the table rows as
+/// well as without them: the unqualified pin beats the qualified RDNA4 RADV row, so the gate's
+/// Float class on that card still takes Q4_K off int8 with every other format.
+#[test]
+fn decode_int8_defaults_and_overrides() {
+    let all: Vec<_> = super::MMV_MW_DTYPES.iter().map(|&(_, d)| d).collect();
+    assert_eq!(all.len(), 11);
+    let mut no_rows = Config::default();
+    no_rows.kernels.vulkan.tuning.rows = false;
+    for (id, f) in fixtures() {
+        let generic = resolve_with(&f, &no_rows, table::builtin(), None).unwrap();
+        assert_eq!(decode_int8_set(&generic.tuning), OLD_DECODE_INT8, "{id}");
+        for (on, want) in [(false, Vec::new()), (true, all.clone())] {
+            let mut unqualified = Config::default();
+            unqualified
+                .kernels
+                .vulkan
+                .tune
+                .pin("mmv_mw.decode_int8", &on.to_string());
+            let mut pinned = Config::default();
+            for &(q, _) in super::MMV_MW_DTYPES {
+                pinned
+                    .kernels
+                    .vulkan
+                    .tune
+                    .pin(&format!("mmv_mw.decode_int8@{q}"), &on.to_string());
+            }
+            let cfgs = [
+                env_cfg(&[("INFR_TUNE", &format!("mmv_mw.decode_int8={on}"))]),
+                Config::load_from_layers(&[cli_layer(&[&format!(
+                    "kernels.vulkan.tune.mmv_mw.decode_int8={on}"
+                )])]),
+                pinned,
+                unqualified,
+            ];
+            for cfg in &cfgs {
+                for rows in [table::builtin(), &[][..]] {
+                    let r = resolve_with(&f, cfg, rows, None).unwrap();
+                    assert_eq!(decode_int8_set(&r.tuning), want, "{id} {on}");
+                }
+            }
+        }
+    }
+    // The gate's exact case: its unqualified pin over the qualified row, rows on, on the card the
+    // row matches.
+    let mut gate = Config::default();
+    gate.kernels.vulkan.tune.pin("mmv_mw.decode_int8", "false");
+    let r = resolve_fixture("rx9060xt-radv", &gate);
+    assert!(decode_int8_set(&r.tuning).is_empty());
+    assert_eq!(
+        value_of(&r, "mmv_mw.decode_int8@q4_k").1,
+        value_of(&r, "mmv_mw.decode_int8@q6_k").1
+    );
+}
+
+/// The row `radv-rdna4-q4k-decode-float` turns Q4_K's int8 decode off on the RDNA4 card under
+/// RADV, and no other fixture or format moves; `rows = false` and a user setting take it back.
+#[test]
+fn rdna4_radv_takes_float_q4k_decode() {
+    const RDNA4: &str = "rx9060xt-radv";
+    for (id, _) in fixtures() {
+        let t = fixture_tuning(&id);
+        for &(q, dt) in super::MMV_MW_DTYPES {
+            let want = OLD_DECODE_INT8.contains(&dt) && !(id == RDNA4 && q == "q4_k");
+            assert_eq!(t.mmv_decode_int8(dt), want, "{id} {q}");
+        }
+    }
+    assert_eq!(
+        value_of(
+            &resolve_fixture(RDNA4, &Config::default()),
+            "mmv_mw.decode_int8@q4_k"
+        ),
+        ("false".into(), "row radv-rdna4-q4k-decode-float".into())
+    );
+    // The RDNA4 card under the AMD Windows driver keeps int8: the row names RADV.
+    let mut amdwin = fixture(RDNA4);
+    amdwin.driver = Some("AMD_PROPRIETARY".into());
+    let r = resolve_with(&amdwin, &Config::default(), table::builtin(), None).unwrap();
+    assert!(r.tuning.mmv_decode_int8(infr_core::DType::Q4K));
+    let mut cfg = Config::default();
+    cfg.kernels.vulkan.tuning.rows = false;
+    assert!(resolve_fixture(RDNA4, &cfg)
+        .tuning
+        .mmv_decode_int8(infr_core::DType::Q4K));
+    let back = env_cfg(&[("INFR_TUNE", "mmv_mw.decode_int8@q4_k=true")]);
+    assert!(resolve_fixture(RDNA4, &back)
+        .tuning
+        .mmv_decode_int8(infr_core::DType::Q4K));
 }
 
 /// A built-in row value that fails validation is dropped and the parameter falls through; a
@@ -869,8 +994,8 @@ fn values_past_each_bound_are_refused() {
         ("attn_canvas.chunks", "0", "1..="),
         ("moe.small_m", "65", "0..=64"),
         ("device.sg_pref", "64", "16 or 32"),
-        ("mmv_mw.warps", "3", "1|2|4|8|16"),
-        ("mmv_mw.warps@q4_k", "32", "1|2|4|8|16"),
+        ("mmv_mw.decode_int8", "2", "true or false"),
+        ("mmv_mw.decode_int8@q4_k", "maybe", "true or false"),
         ("gemv.variant", "bogus", "reg|sg|dbuf|wg128|none"),
         ("gemv.variant", "REG", "reg|sg|dbuf|wg128|none"),
     ];
@@ -891,7 +1016,7 @@ fn values_past_each_bound_are_refused() {
         "attn_pv.splits=8",
         "attn_pv.max_splits=8",
         "moe.small_m=64",
-        "mmv_mw.warps=16",
+        "mmv_mw.decode_int8@iq4_nl=off",
         "gemv.variant=none",
         "gemv.variant=wg128",
     ] {
@@ -998,24 +1123,27 @@ fn the_resolver_and_value_for_agree() {
     let mut mixed = Config::load_from_layers(&[
         file_layer(
             "[kernels.vulkan.tune]
-\"mmv_mw.warps@q6_k\" = 2
-\"mmv_mw.warps\" = 8
+\"mmv_mw.decode_int8@q6_k\" = false
+\"mmv_mw.decode_int8\" = false
 ",
         ),
         env_layer(&[(
             "INFR_TUNE",
-            "mmv_mw.warps=4,moe.small_m=4,moe.small_m=16,attn_flash.splits=4",
+            "mmv_mw.decode_int8=true,moe.small_m=4,moe.small_m=16,attn_flash.splits=4",
         )]),
-        cli_layer(&["kernels.vulkan.tune.mmv_mw.warps@q4_k=16"]),
+        cli_layer(&["kernels.vulkan.tune.mmv_mw.decode_int8@q4_k=false"]),
     ]);
     pin(&mut mixed, "attn_flash.splits", "2");
     // Within one level a qualified key applies after an unqualified one, wherever it is listed.
-    let same_level = env_cfg(&[("INFR_TUNE", "mmv_mw.warps@q6_k=2,mmv_mw.warps=4")]);
+    let same_level = env_cfg(&[(
+        "INFR_TUNE",
+        "mmv_mw.decode_int8@q6_k=false,mmv_mw.decode_int8=true",
+    )]);
     // A pin listed before a command-line setting still wins, by its level.
     let mut pin_first = Config::default();
-    pin(&mut pin_first, "mmv_mw.warps", "1");
+    pin(&mut pin_first, "mmv_mw.decode_int8", "false");
     pin_first.kernels.vulkan.tune.entries.extend(
-        cli_layer(&["kernels.vulkan.tune.mmv_mw.warps=16"])
+        cli_layer(&["kernels.vulkan.tune.mmv_mw.decode_int8=true"])
             .kernels
             .vulkan
             .tune
@@ -1035,12 +1163,20 @@ fn the_resolver_and_value_for_agree() {
     assert!(compared >= 10, "only {compared} slots compared");
     // The cases the configs exist for, read the same way both sides.
     assert_eq!(
-        mixed.kernels.vulkan.tune.value_for("mmv_mw.warps@q6_k"),
-        Some("4")
+        mixed
+            .kernels
+            .vulkan
+            .tune
+            .value_for("mmv_mw.decode_int8@q6_k"),
+        Some("true")
     );
     assert_eq!(
-        mixed.kernels.vulkan.tune.value_for("mmv_mw.warps@q4_k"),
-        Some("16")
+        mixed
+            .kernels
+            .vulkan
+            .tune
+            .value_for("mmv_mw.decode_int8@q4_k"),
+        Some("false")
     );
     assert_eq!(
         mixed.kernels.vulkan.tune.value_for("moe.small_m"),
@@ -1055,12 +1191,16 @@ fn the_resolver_and_value_for_agree() {
             .kernels
             .vulkan
             .tune
-            .value_for("mmv_mw.warps@q6_k"),
-        Some("2")
+            .value_for("mmv_mw.decode_int8@q6_k"),
+        Some("false")
     );
     assert_eq!(
-        pin_first.kernels.vulkan.tune.value_for("mmv_mw.warps@q4_k"),
-        Some("1")
+        pin_first
+            .kernels
+            .vulkan
+            .tune
+            .value_for("mmv_mw.decode_int8@q4_k"),
+        Some("false")
     );
 }
 

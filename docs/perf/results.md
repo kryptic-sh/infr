@@ -217,9 +217,9 @@ it saves. At m=1 (decode) the quantize is dead weight amortized over one row, so
 a dtype with a cheap unpack (Q8*0 — at 8 bits the stored byte already IS the
 dp4a operand) \_loses*. At m≥3 (prefill) it amortizes hard and every integer
 dtype wins, by +21% to +67%. So a dtype can lose decode and win prefill by a
-mile, and infr ships two separate policy sets to say so —
-`mmv_int8_decode_dtypes` (m=1) and `mrow_int8_prefill_dtypes` (m≥3), in
-`crates/infr-vulkan/src/adapter.rs`. Conflating them is what used to keep
+mile, and infr ships two separate policy sets to say so — the tuning parameter
+`mmv_mw.decode_int8@<format>` (m=1) and `mrow_int8_prefill_dtypes` (m≥3, in
+`crates/infr-vulkan/src/adapter.rs`). Conflating them is what used to keep
 Q3_K/Q5_K/Q6_K's large prefill wins unreachable: they were tied to an
 off-by-default decode tier.
 
@@ -228,6 +228,35 @@ llama.cpp's table — the two engines have different kernel overheads, so a win 
 one does not imply a win on the other. (llama.cpp's `ggml_vk_should_use_mmvq`
 returns true for every quant on AMD at `k >= 2048`, carving out only Q6_K and
 Q8_0, so taking this trade is parity with the oracle, not a quality regression.)
+
+The per-format decode figures behind `mmv_mw.decode_int8`'s default, moved here
+from the adapter's `mmv_mw_choice` doc (AMD RDNA3 under RADV, Qwen3-14B, the
+`llama-bench` oracle at b9957, unless named):
+
+- **Why dp4a at all:** on an RTX 2080 Ti the scalar-dequant decode GEMV ran at
+  about 30 of 616 GB/s, and a scalar multi-warp variant measured slower than the
+  tree; the int8 dot took Qwen3-1.7B Q4_K_M tg128 from 17.9 to 61.7 t/s in
+  isolation (3.4×), from 0.11× to about 0.5× of llama.cpp.
+- **Q2_K:** `-p0 -n64` 86.4 → 104.0 t/s (+20.4%), so on by default.
+- **Q4_K:** first a regression at four and eight warps per block (78.5 → 71.0
+  t/s, −9.6%). A word-parallel nibble unpack in place of the byte loop (+5.8%,
+  bit-identical) and one output row per workgroup (WARPS = 1, llama.cpp's
+  `rm_kq_int=1` shape; tg64 78.3 → 80.1, tg128 78.0 → 79.8, tg64@d4096 68.2 →
+  69.3) made it beat the float path, and it went on by default once decode took
+  the verify kernel at one row, which closed the decode-against-verify
+  reassociation gap (`mmv_mw_choice`'s doc in
+  `crates/infr-vulkan/src/adapter.rs` explains it).
+- **Q6_K:** on since the `wdec` rewrite (footnote 1).
+- **Q5_K:** decode `-p0 -n64` 66.8 int8 against 67.8 float (−1.4%, three
+  alternated runs), prefill `pp4@d4096` 188 against 130 (+45%): off at decode,
+  on at prefill.
+- **Q8_0:** −4.2% at decode; **Q4_1:** no difference; both prefill-only.
+- **Intel:** Q4_K, Q6_K, Q2_K and Q3_K measured wins on an Arc A770 before the
+  per-format table existed (git history); the unified default since leaves Q3_K
+  off on every vendor: int8 decode degrades the Q3_K tensors of mixed Q2_K files
+  on a small model (`gpu_seam_matches_cpu_qwen3_q2k`).
+- **RDNA4 under RADV:** Q4_K is off by the row `radv-rdna4-q4k-decode-float`,
+  where the float GEMV measured 2.4% to 5.0% faster (`CHANGELOG.md`).
 
 **Q3_K stays OFF at decode** — and this is an accuracy result, not a perf one.
 Flipping it broke `gpu_seam_matches_cpu_qwen3_q2k` into **degenerate** output

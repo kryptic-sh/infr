@@ -243,10 +243,6 @@ const fn uint(min: u64, max: u64) -> Ty {
 const U32: u64 = u32::MAX as u64;
 const USIZE: u64 = usize::MAX as u64;
 
-/// The warps counts `native_mmv_mw.comp` is built at (`gemm::native_mmv_mw_spv`; not every
-/// format has every count, see docs/backlog.md on `linear_mmv_mw_at`).
-const MMV_MW_WARPS: &[u64] = &[1, 2, 4, 8, 16];
-
 fn fixed_set(_: &mut Tuning, _: Qual, _: &Value) {
     unreachable!("a fixed parameter is never set")
 }
@@ -432,16 +428,22 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "mmv_mw",
-        name: "warps",
+        name: "decode_int8",
         kind: Kind::Variant,
-        ty: Ty::Set(MMV_MW_WARPS),
+        ty: Ty::Bool,
         axis: Axis::Dtype,
-        doc: "warps per workgroup of the multi-warp int8 decode GEMV (native_mmv_mw), when the \
-              decode does not take the unified rows=1 kernel",
-        rule: "1 for q4_k, 8 for every other format",
-        default: |_, q| Value::Uint(if q == Some(0) { 1 } else { 8 }),
-        get: |t, q| Value::Uint(u64::from(t.mmv_mw_warps[q.expect("qualified")])),
-        set: |t, q, v| t.mmv_mw_warps[q.expect("qualified")] = v.u32(),
+        doc: "a one-row Linear of this weight format takes the int8 decode GEMV (activations \
+              quantized to int8) on a device with an int8 dot, and an MTP verify batch the int8 \
+              multi-row GEMV, so the two streams match; false keeps both on the dequantizing \
+              float GEMVs",
+        rule: "true for q2_k, q4_k, q6_k, q4_0, q5_0, q5_1 and iq4_nl, measured decode wins on \
+               RDNA3; false for q3_k (int8 decode degrades the Q3_K tensors of mixed Q2_K files \
+               on a small model), q5_k (no decode win; its prefill win is taken without it), \
+               q8_0 (an 8-bit weight leaves no dequantizing work for the int8 dot to save, a \
+               decode loss) and q4_1 (no decode difference)",
+        default: |_, q| Value::Bool(decode_int8_default(dtype_of(q.expect("qualified")))),
+        get: |t, q| Value::Bool(t.mmv_mw_decode_int8[q.expect("qualified")]),
+        set: |t, q, v| t.mmv_mw_decode_int8[q.expect("qualified")] = v.flag(),
     },
     Param {
         family: "mmv_mw",
@@ -450,8 +452,8 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: Ty::Bool,
         axis: Axis::None,
         doc: "on a graph with routed experts, every one-row Linear takes the dequantizing \
-              GEMVs instead of the int8 ones, exactly as kernels.vulkan.mmv_mw = false does on \
-              every graph",
+              GEMVs instead of the int8 ones, exactly as mmv_mw.decode_int8 = false does for \
+              every format on every graph",
         rule: "true on every device: float activations keep a MoE model's routers closer to \
                the CPU reference, at some decode speed on some devices (accuracy first)",
         default: |_, _| Value::Bool(true),
@@ -1092,7 +1094,12 @@ pub(crate) fn slots(p: &Param) -> Vec<Qual> {
 }
 
 /// The `DType` a `mmv_mw` qualifier index stands for.
-#[cfg(test)]
 pub(crate) fn dtype_of(q: usize) -> infr_core::DType {
     MMV_MW_DTYPES[q].1
+}
+
+/// `mmv_mw.decode_int8`'s generic default for `dt` (its rule says why each format is on or off).
+fn decode_int8_default(dt: infr_core::DType) -> bool {
+    use infr_core::DType::{Iq4Nl, Q2K, Q4K, Q4_0, Q5_0, Q5_1, Q6K};
+    matches!(dt, Q2K | Q4K | Q6K | Q4_0 | Q5_0 | Q5_1 | Iq4Nl)
 }

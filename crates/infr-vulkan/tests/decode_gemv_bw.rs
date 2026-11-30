@@ -108,8 +108,8 @@ impl Col {
             (Col::Variant(v), DType::Q4K) | (Col::Variant(v @ "sg"), DType::Q6K) => {
                 Some(format!("native_{f}_rm2_{v}"))
             }
-            // The int8 decode set (`adapter::mmv_int8_decode_dtypes`' default) holds Q4_K and
-            // Q6_K of these three; IQ4_XS decodes on the f32 path.
+            // The int8 decode set (`mmv_mw.decode_int8`'s generic default) holds Q4_K and Q6_K
+            // of these three; IQ4_XS decodes on the f32 path.
             (Col::Int8, DType::Q4K | DType::Q6K) => Some(format!("native_mmv_mrow_{f}")),
             _ => None,
         }

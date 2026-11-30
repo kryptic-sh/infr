@@ -1748,8 +1748,8 @@ fn main() {
             &["-DFMT_Q6K", "-DUSE_RES"],
         ),
         // Multi-warp int8 dp4a decode GEMV (llama mul_mat_vec_q block, warp-per-row subgroupAdd).
-        // WARPS ∈ {4,8} rows/block × {plain,res}. Gated by adapter.rs `mmv_mw_choice`
-        // (default-on Intel, INFR_MMV_MW=1 opt-in elsewhere).
+        // WARPS ∈ {4,8} rows/block × {plain,res}. No decode tier dispatches it (the decode takes
+        // native_mmv_mrow at rows=1); its parity tests do.
         (
             "native_mmv_mw",
             "native_mmv_mw_q4k_w4",
@@ -1773,8 +1773,8 @@ fn main() {
         // Dispatch-shape sweep (Q4_K only, root cause #2 in README footnote 3): WARPS ∈ {1,2,16}
         // extends the {4,8} set above. WARPS=1 is llama.cpp's rm_kq_int=1 shape (one output row
         // per workgroup, single-subgroup reduce, no cross-warp anything) — the AMD non-GCN mmvq
-        // config footnote 3 names as the untried lever. Selected through the same `mmv_mw.warps`
-        // tuning parameter as {4,8}; not part of the default policy set.
+        // config footnote 3 names as the untried lever. Reached by the parity tests only, like
+        // {4,8}.
         (
             "native_mmv_mw",
             "native_mmv_mw_q4k_w1",
@@ -1869,7 +1869,7 @@ fn main() {
             &["-DFMT_Q3K", "-DWARPS=8", "-DUSE_RES"],
         ),
         // Q5_K mmv_mw: NEW int8 decode arm (previously no int8 tier in either stream — see
-        // adapter.rs's `mmv_int8_decode_dtypes` doc). Same {plain,res} × WARPS∈{4,8} set as
+        // adapter.rs's `mmv_mw_choice` doc). Same {plain,res} × WARPS∈{4,8} set as
         // Q2_K/Q3_K; no dispatch-shape sweep (AMD-only measurement). `native_mmv_mw` is in
         // SG16_SOURCES below, so a `_sg16` twin gets auto-compiled too, but `gemm.rs`
         // deliberately leaves the sg16 match arms unwired — Q5_K isn't in Intel's decode-dtype
@@ -1935,9 +1935,9 @@ fn main() {
             &["-DFMT_Q6K", "-DOUTS4"],
         ),
         // rows=1 DECODE builds (-DUSE_RES, always -DMRV=4 since decode's rows is always 1): the fix
-        // for the mmv_mw/mrow reassociation gap (README footnote 3) — on AMD, decode (m=1) now
-        // dispatches THIS shader, not native_mmv_mw.comp, for the dtypes that need decode/verify
-        // bit-identity (see adapter.rs; Intel keeps mmv_mw, unchanged, untested here).
+        // for the mmv_mw/mrow reassociation gap (README footnote 3) — decode (m=1) now
+        // dispatches THIS shader, not native_mmv_mw.comp, on every vendor, for the dtypes that
+        // need decode/verify bit-identity (see adapter.rs's `mmv_mw_choice`).
         (
             "native_mmv_mrow",
             "native_mmv_mrow_q4k_m4_res",
@@ -2013,7 +2013,7 @@ fn main() {
         ),
         // rows=1 DECODE builds (-DUSE_RES) — see the Q4_K/Q6_K -DUSE_RES block above; same
         // reasoning, needed here too since Q2_K/Q3_K's decode tier is policy-gated symmetric with
-        // their mrow tier (`mmv_int8_decode_dtypes`/`mrow_int8_dtype_ok`).
+        // their mrow tier (`mmv_mw.decode_int8`/`mrow_int8_dtype_ok`).
         (
             "native_mmv_mrow",
             "native_mmv_mrow_q2k_m4_res",

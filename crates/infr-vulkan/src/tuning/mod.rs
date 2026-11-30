@@ -136,8 +136,9 @@ pub(crate) fn arch_from_name(s: &str) -> Option<DeviceArch> {
     .find(|&a| arch_name(a) == s)
 }
 
-/// The quant formats the `mmv_mw.warps` parameter is qualified by, in its storage order, with the
-/// qualifier spelling a key uses (`mmv_mw.warps@q4_k`): every format with an int8 decode arm.
+/// The quant formats the `mmv_mw.decode_int8` parameter is qualified by, in its storage order,
+/// with the qualifier spelling a key uses (`mmv_mw.decode_int8@q4_k`): every format with an int8
+/// decode arm.
 pub(crate) const MMV_MW_DTYPES: &[(&str, infr_core::DType)] = {
     use infr_core::DType::*;
     &[
@@ -269,10 +270,12 @@ pub(crate) struct Tuning {
     pub gemv_sg_rows: u32,
     pub gemv_sg_min_out: usize,
     pub gemv_sg_max_out: usize,
-    /// `mmv_mw.warps@<format>`, in [`MMV_MW_DTYPES`] order.
-    pub mmv_mw_warps: [u32; MMV_MW_DTYPES.len()],
+    /// `mmv_mw.decode_int8@<format>`, in [`MMV_MW_DTYPES`] order: the formats whose one-row
+    /// `Linear` (and MTP verify batch) take the int8 decode GEMVs ([`Tuning::mmv_decode_int8`]).
+    pub mmv_mw_decode_int8: [bool; MMV_MW_DTYPES.len()],
     /// `mmv_mw.moe_float`: a graph with routed experts keeps every one-row `Linear` off the int8
-    /// decode GEMVs, exactly as `kernels.vulkan.mmv_mw = false` does (`adapter::moe_decode_float`).
+    /// decode GEMVs, exactly as `mmv_mw.decode_int8 = false` does for every format
+    /// (`adapter::moe_decode_float`).
     pub mmv_mw_moe_float: bool,
     /// `mmv_mrow.*`: when the int8 multi-row GEMV takes its four-outputs-per-workgroup build.
     pub mmv_o4_max_in_f: usize,
@@ -333,11 +336,13 @@ pub(crate) struct Tuning {
 }
 
 impl Tuning {
-    /// `mmv_mw.warps` for `dt`, or `None` for a format the parameter has no qualifier for.
-    pub fn mmv_mw_warps(&self, dt: infr_core::DType) -> Option<u32> {
+    /// `mmv_mw.decode_int8` for `dt`: whether its one-row `Linear` takes the int8 decode GEMVs,
+    /// and an MTP verify batch the int8 multi-row GEMV, so the two streams agree. `false` for a
+    /// format the parameter has no qualifier for, which has no int8 decode arm.
+    pub fn mmv_decode_int8(&self, dt: infr_core::DType) -> bool {
         MMV_MW_DTYPES
             .iter()
             .position(|&(_, d)| d == dt)
-            .map(|i| self.mmv_mw_warps[i])
+            .is_some_and(|i| self.mmv_mw_decode_int8[i])
     }
 }

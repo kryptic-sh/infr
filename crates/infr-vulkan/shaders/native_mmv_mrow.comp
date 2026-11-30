@@ -14,8 +14,8 @@
 // on `rows`, so decode (m=1) and verify (m=2..16) are bit-identical at the same weight/activation/
 // position by construction — same threads, same sub-block striding, same accumulation order, same
 // subgroupAdd width, whether `rows` is 1 or 16. This is the fix for the mmv_mw/mrow reassociation
-// gap README footnote 3 described (mmv_mw is retired from the AMD decode path for the dtypes that
-// need the symmetry guarantee; Intel keeps mmv_mw, untouched, see adapter.rs). `-DUSE_RES` fuses a
+// gap README footnote 3 described (no decode tier dispatches mmv_mw on any vendor; only its parity
+// tests do, see adapter.rs's `mmv_mw_choice`). `-DUSE_RES` fuses a
 // residual add (`y = residual + x·Wᵀ`) — only ever dispatched at rows=1 (the decode Linear+Add
 // fusion); the shader does not special-case this, it just adds `r_buf` unconditionally, which is
 // only reached by row 0 when rows=1.

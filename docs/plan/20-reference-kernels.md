@@ -244,10 +244,11 @@ Choices that become rows plus a reference default:
 - `device.i8_dot`: reference false, rows true for every maintainer class;
 - `gemv.kq_fma = !dot_accelerated`, `attn_split.decode_min_chunk` (16 on a
   discrete slow-class device), `mmv_mrow.o4_all_widths = integrated`, the int8
-  dtype sets (`mmv_int8_decode_dtypes`, `mrow_int8_prefill_dtypes`, S13d's
-  `mmv_mw.decode_int8@dtype`), `gemv.variant`, `gemv_rm.*`, `gemv_sg.*`,
-  `gemv_id_sg.enabled`, `rmsnorm.wide`: reference per S2, rows with today's
-  values for the tested classes;
+  dtype sets (`mmv_mw.decode_int8@dtype`, which the RDNA4 RADV row
+  `radv-rdna4-q4k-decode-float` already sets, and `mrow_int8_prefill_dtypes`),
+  `gemv.variant`, `gemv_rm.*`, `gemv_sg.*`, `gemv_id_sg.enabled`,
+  `rmsnorm.wide`: reference per S2, rows with today's values for the tested
+  classes;
 - the attention ladder (`nc_fa`, `mrows_attn`, `mla_sg`), DeltaNet (`dn_chunk`,
   `dn_chunk_scan`, `dn_split`) and the f32 `mrow`: converted by S13, then the
   same;

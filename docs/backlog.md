@@ -516,13 +516,15 @@ whatever their labels said. `mode_tune` never set `gemv.variant` (default
 then RM, while `native_sg_streamed_build_spv` builds SG for Q6_K only. So that
 table's Q4_K "tree", RM and SG figures are one kernel (their spread run-to-run
 noise), and its Q6_K figures are what they say. A model's Q4_K decode on a
-device with an int8 dot may not run that kernel at all: `mmv_int8_decode_dtypes`
-and `mmv_mw_choice` (`adapter.rs`) send large Q4_K layers to the int8
+device with an int8 dot may not run that kernel at all: `mmv_mw.decode_int8` and
+`mmv_mw_choice` (`adapter.rs`) send large Q4_K layers to the int8
 `linear_mmv_mrow` path, which the bench did not measure then (`kq_fma_gemv` in
 `docs/perf/rdna4-amdwin/README.md` put it at 270 GB/s on the 9060 XT under that
 driver, over a rotation small enough to be partly cached). Since `f895c2ed`
 every column pins its route and asserts the kernel it built, and the int8 path
-is its own column (item 1 below).
+is its own column (item 1 below). On RDNA4 under RADV the row
+`radv-rdna4-q4k-decode-float` turns Q4_K's int8 decode off, so model decode
+there does run `native_q4k_rm2_reg`; the AMD Windows driver keeps int8.
 
 For that kernel: The same `decode_gemv_bw` kernels reach a far smaller share of
 each card's measured bandwidth (`bw_scan`, 2048 MiB) under the AMD Windows
@@ -808,34 +810,6 @@ Windows driver (about 41 minutes against about 21 from the per-op costs). Worth
 changing only if deep cells are run often: fill once, then snapshot or truncate
 the cache back to `depth` between reps.
 
-### B-MMV-MW-WARPS-PARAM — delete the dead `mmv_mw.warps` parameter in S13d (2026-11-29)
-
-**Kind:** deferred to S13d, decided 2026-11-29 (option 2).
-
-`mmv_mw.warps@<format>` reaches no dispatch: `adapter::unified_mmv_row1` returns
-`true` unconditionally, so the decode takes `linear_mmv_mrow` at rows=1 and the
-`warps` value only feeds the `else` arms that call `linear_mmv_mw` /
-`linear_mmv_mw_at`, which never run (read on the S13b tree; `mmv_mw_choice`
-returns it only for those arms). S13b removed its alias
-(`kernels.vulkan.mmv_mw_warps`, `INFR_MMV_MW_WARPS`) but not the parameter,
-because it is the only parameter on `Axis::Dtype`: deleting it alone leaves the
-qualifier axis (`Axis::Dtype`, `@<format>` keys, `MMV_MW_DTYPES`, the
-qualified-before-unqualified ordering) with no user, and an unconstructed
-`Axis::Dtype` fails `clippy -D warnings`.
-
-**Decision:** keep it until S13d (`docs/plan/10-tunable-kernels.md`), which adds
-`mmv_mw.decode_int8@dtype` on the same axis; S13d deletes `mmv_mw.warps` in the
-same slice, so the axis never goes unused. The other option, deleting the
-parameter, the dead `else` arms, `unified_mmv_row1` and the axis now and
-re-adding the axis in S13d, was declined. S13d's deletion takes the parameter's
-rows out of every fixture's resolved set, so it moves the tuning hash and every
-snapshot; regenerate them there and say so. The dead `else` arms and
-`unified_mmv_row1` go with it.
-
-The recorder's `linear_mmv_mw` is still called by its parity tests
-(`mmv_mw_parity`, `weight_addr_parity`, `mmv_mrow_symmetric_q2k_q3k`) with an
-explicit count, so that kernel stays either way.
-
 ### B-ENVROWS-DEAD — `infr_core::tier::EnvRows` has no caller (2026-11-29)
 
 **Kind:** finding, not fixed (out of S13b's scope).
@@ -1063,16 +1037,17 @@ turns it on.
 
 RDNA4 resolves as `DeviceArch::AmdRdna4` (`caps::device_architecture`, keyed on
 `VK_EXT_shader_float8`). A driver too old to advertise that extension still
-classifies an RDNA4 card as `AmdRdna3`, as upstream does. The two rows in
-`crates/infr-vulkan/src/tuning/table.toml` that name `AmdRdna4` are
+classifies an RDNA4 card as `AmdRdna3`, as upstream does. Three rows in
+`crates/infr-vulkan/src/tuning/table.toml` name `AmdRdna4`:
 `amd-proprietary-rdna4-i8cm-kq-off`, which keeps the int8 coopmat K-quant GEMM
-off under the AMD proprietary driver, and `radv-rdna4-flash-bm32`, which holds
-the coopmat flash prefill to its 32-row tile under RADV (B-RADV-RDNA4-FLASH).
-Otherwise an RDNA4 card gets the generic defaults, except that under the AMD
-proprietary driver (Windows and amdgpu-pro) the driver-wide row
-`amd-proprietary-split-k` still applies: it matches on vendor and driver only,
-was measured on an RX 7900 XTX, and stays as plan 20 decides until it is
-measured on RDNA4.
+off under the AMD proprietary driver; `radv-rdna4-flash-bm32`, which holds the
+coopmat flash prefill to its 32-row tile under RADV (B-RADV-RDNA4-FLASH); and
+`radv-rdna4-q4k-decode-float`, which takes Q4_K decode off the int8 GEMV under
+RADV (measured on the RX 9060 XT, `CHANGELOG.md`). Otherwise an RDNA4 card gets
+the generic defaults, except that under the AMD proprietary driver (Windows and
+amdgpu-pro) the driver-wide row `amd-proprietary-split-k` still applies: it
+matches on vendor and driver only, was measured on an RX 7900 XTX, and stays as
+plan 20 decides until it is measured on RDNA4.
 
 The int8 coopmat accumulator layout probe found the gfx12 layout on the RX 9060
 XT under Mesa RADV 25.3.5: component `i` of lane `l` holds row `8*(l>>4) + i`,
@@ -2893,31 +2868,32 @@ Queue order (the owner's): MoE routing first, then the rest in the order below.
    XTX, but leaves the routing gap: forced, the selections differing fall by 1%
    to 21% (Qwen3-30B-A3B on the RX 7900 XTX: 339 to 318), where the Float runs
    differ at only 13 to 20 selections. The dense decode GEMVs on float
-   (`kernels.vulkan.mmv_mw = false`, measured, not built as a MoE-only switch)
-   take 7% to 19% off the selections differing and 5% to 44% off the mean KL.
-   Timed on the RX 7900 XTX (the doc's Speed tables): the parameter costs 8.7%
-   of pp512 on Qwen3-30B-A3B and 8.0% on ERNIE-21B-A3B; float dense decode GEMVs
-   cost nothing on Qwen3-30B-A3B (+0.4%) and 3.4% of tg128 on ERNIE. **Decided
-   2026-11-25 (superseded 2026-11-26, both on):** (i) `quant_q8.experts_hi`
-   stays off; make the remainder load cheaper and re-time; (ii) build a MoE-only
-   float dense decode switch, default off. **Both built 2026-11-25** (the doc's
-   Speed section and "(d)"): (i) a split block is now marked by the sign bit of
-   its f16 scale, so the expert GEMMs read a remainder only for marked blocks;
-   output is bit-identical to the first build's, and pp512 now costs 1.1% on
-   Qwen3-30B-A3B and 1.4% on ERNIE (was 8.7% and 8.0%; RX 7900 XTX; measured
-   before the PR #111 staging rewrite, re-measurement owed), what is left mostly
-   the quantizer's two extra reductions. (ii) is the tuning parameter
-   `mmv_mw.moe_float` (harness configuration `gpu-moe-decode-float`): on a MoE
-   model it runs exactly what `mmv_mw = false` runs, so its accuracy rows are
-   `gpu-dense-decode-float`'s; tg128 +0.2% on Qwen3-30B-A3B and -3.3% on ERNIE
-   on the RX 7900 XTX, -18.4% on ERNIE on the integrated GPU (Qwen3-30B-A3B not
-   timed there). **The owner decided both defaults on (2026-11-26, built):**
-   `quant_q8.experts_hi` (first rows 3.8e-2 to 2.5e-4 on Qwen3-30B-A3B for about
-   1% of prefill) and `mmv_mw.moe_float` (7% to 19% fewer forced selections
-   differing, free on Qwen3-30B-A3B's decode, 3% of ERNIE's on the RX 7900 XTX
-   and 18% on the integrated GPU; a device-specific default is possible, it is a
-   tuning parameter). Still open: (iii) whether the routing gap is worth more
-   (the simulation's only lever was finer blocks, 8 elements: about 40% fewer
+   (`kernels.vulkan.mmv_mw = false`, now `mmv_mw.decode_int8 = false`; measured,
+   not built as a MoE-only switch) take 7% to 19% off the selections differing
+   and 5% to 44% off the mean KL. Timed on the RX 7900 XTX (the doc's Speed
+   tables): the parameter costs 8.7% of pp512 on Qwen3-30B-A3B and 8.0% on
+   ERNIE-21B-A3B; float dense decode GEMVs cost nothing on Qwen3-30B-A3B (+0.4%)
+   and 3.4% of tg128 on ERNIE. **Decided 2026-11-25 (superseded 2026-11-26, both
+   on):** (i) `quant_q8.experts_hi` stays off; make the remainder load cheaper
+   and re-time; (ii) build a MoE-only float dense decode switch, default off.
+   **Both built 2026-11-25** (the doc's Speed section and "(d)"): (i) a split
+   block is now marked by the sign bit of its f16 scale, so the expert GEMMs
+   read a remainder only for marked blocks; output is bit-identical to the first
+   build's, and pp512 now costs 1.1% on Qwen3-30B-A3B and 1.4% on ERNIE (was
+   8.7% and 8.0%; RX 7900 XTX; measured before the PR #111 staging rewrite,
+   re-measurement owed), what is left mostly the quantizer's two extra
+   reductions. (ii) is the tuning parameter `mmv_mw.moe_float` (harness
+   configuration `gpu-moe-decode-float`): on a MoE model it runs exactly what
+   `mmv_mw = false` runs, so its accuracy rows are `gpu-dense-decode-float`'s;
+   tg128 +0.2% on Qwen3-30B-A3B and -3.3% on ERNIE on the RX 7900 XTX, -18.4% on
+   ERNIE on the integrated GPU (Qwen3-30B-A3B not timed there). **The owner
+   decided both defaults on (2026-11-26, built):** `quant_q8.experts_hi` (first
+   rows 3.8e-2 to 2.5e-4 on Qwen3-30B-A3B for about 1% of prefill) and
+   `mmv_mw.moe_float` (7% to 19% fewer forced selections differing, free on
+   Qwen3-30B-A3B's decode, 3% of ERNIE's on the RX 7900 XTX and 18% on the
+   integrated GPU; a device-specific default is possible, it is a tuning
+   parameter). Still open: (iii) whether the routing gap is worth more (the
+   simulation's only lever was finer blocks, 8 elements: about 40% fewer
    selections differing, a change to every int8 kernel family). The real MoE
    models still have no tolerance table row; with the defaults decided, rows can
    be set from the shipped configuration's figures (`docs/gpu-tolerance.md`, "On
@@ -7784,13 +7760,6 @@ cache dtype). Left:
   wrap); `Op::Copy` between dtypes other than identity and F32→F16. A same-dtype
   `Op::Copy` of a block-quantised dtype still sizes its bytes from
   `dense_bytes(1).unwrap_or(4)`, which is wrong; nothing emits it.
-- `linear_mmv_mw_at` is unreachable while `unified_mmv_row1` is hard-coded true,
-  so the `mmv_mw.warps` tuning parameter reaches no dispatch. Its range is the
-  UNION of the built warps counts (1, 2, 4, 8, 16), but
-  `gemm::native_mmv_mw_spv` builds only some per format (Q4_K all five; Q6_K,
-  Q5_K, Q2_K, Q3_K 4 and 8; the 32-block formats none), so if the path is
-  re-enabled a per-format value with no build panics: validate per qualifier
-  against that table first.
 - Two tests hold by construction and prove little:
   `mmv_choice_offers_only_built_variants`' "offered ⇒ built" half, and the new
   gate-vs-table asserts for `native_mrow` / `native_gemm_fma` in `linear.rs`.
@@ -9642,7 +9611,8 @@ Vulkan1 126.3 against 186.83; CPU tg128 49.6 against 56.64).
     declined item below for why. The Q6_K lm_head is behind too: 7.6 ms (LFM3)
     and 9.0 ms (Qwen3) against 7319.04 and 8460.76 us; llama.cpp runs Q6_K on
     its dequant GEMV on AMD, infr's scalar Q6_K GEMV is far slower there (19.5
-    ms for the LFM3 lm_head with `kernels.vulkan.mmv_mw=false`).
+    ms for the LFM3 lm_head with `kernels.vulkan.mmv_mw=false`, now
+    `mmv_mw.decode_int8=false`).
   - Not measured: any other non-coopmat GPU. Intel Arc, a discrete RDNA1/RDNA2
     card or anything else without an f16 cooperative matrix now takes the dp4a
     GEMM and the new attention unmeasured; the four-output GEMV change is gated

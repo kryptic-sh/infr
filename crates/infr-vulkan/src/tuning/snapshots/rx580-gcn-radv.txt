@@ -1,6 +1,6 @@
 device:  AMD Radeon RX 580 Series (RADV POLARIS10) (AmdGcn, MESA_RADV, wave64 emulation)
 match:   vendor=amd arch=AmdGcn driver=MESA_RADV integrated=false device_id=0x67df cu=36 subgroup=64-64 driver_version=0x0
-hash:    c2e8f290
+hash:    1513647c
 rows: none
 
 device.sg_pref               32     default
@@ -16,17 +16,17 @@ gemv_sg.rows                 2      default
 gemv_sg.min_out              2048   default
 gemv_sg.max_out              8192   default
 gemv_id_sg.enabled           true   default
-mmv_mw.warps@q4_k            1      default
-mmv_mw.warps@q6_k            8      default
-mmv_mw.warps@q2_k            8      default
-mmv_mw.warps@q3_k            8      default
-mmv_mw.warps@q5_k            8      default
-mmv_mw.warps@q8_0            8      default
-mmv_mw.warps@q4_0            8      default
-mmv_mw.warps@q5_0            8      default
-mmv_mw.warps@q4_1            8      default
-mmv_mw.warps@q5_1            8      default
-mmv_mw.warps@iq4_nl          8      default
+mmv_mw.decode_int8@q4_k      true   default
+mmv_mw.decode_int8@q6_k      true   default
+mmv_mw.decode_int8@q2_k      true   default
+mmv_mw.decode_int8@q3_k      false  default
+mmv_mw.decode_int8@q5_k      false  default
+mmv_mw.decode_int8@q8_0      false  default
+mmv_mw.decode_int8@q4_0      true   default
+mmv_mw.decode_int8@q5_0      true   default
+mmv_mw.decode_int8@q4_1      false  default
+mmv_mw.decode_int8@q5_1      true   default
+mmv_mw.decode_int8@iq4_nl    true   default
 mmv_mw.moe_float             true   default
 mmv_mrow.o4_max_in_f         2048   default
 mmv_mrow.o4_all_widths       false  default

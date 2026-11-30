@@ -80,7 +80,6 @@ fn default_config_matches_documented_defaults() {
     // The mmv tier is ON by default — `INFR_NO_MMV` is presence-INV.
     assert!(d.kernels.vulkan.mmv);
     assert!(!d.kernels.vulkan.mmv_decode);
-    assert_eq!(d.kernels.vulkan.mmv_mw, None);
     assert!(
         d.kernels.vulkan.dn_chunk_scan,
         "positively spelled, read is_err()"
@@ -431,12 +430,6 @@ fn non_presence_grammars_are_preserved() {
             cfg.kernels.cpu.spinpool, want,
             "INFR_CPU_NO_SPINPOOL={value:?}"
         );
-    }
-    // Tri-state: unset = vendor default, "0" = force off, anything else = force on.
-    assert_eq!(Config::default().kernels.vulkan.mmv_mw, None);
-    for (value, want) in [("0", Some(false)), ("1", Some(true)), ("", Some(true))] {
-        let cfg = Config::load_from_layers(&[env_layer(&[("INFR_MMV_MW", value)])]);
-        assert_eq!(cfg.kernels.vulkan.mmv_mw, want, "INFR_MMV_MW={value:?}");
     }
     // `INFR_MTP=true` does nothing today — only "1" enables it.
     assert!(
@@ -1223,7 +1216,6 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_KV_INLINE",
         "INFR_MMV_DECODE",
         "INFR_MMV_FUSE_QUANT",
-        "INFR_MMV_MW",
         "INFR_MROWS_ATTN",
         "INFR_NOBARRIER",
         "INFR_NO_ATTN_DECODE",
@@ -1383,7 +1375,7 @@ fn migrated_keys_are_exactly_the_landed_slices() {
 fn tune_map_reaches_every_layer_with_its_level() {
     use super::TuneLevel;
     let file = file_layer(
-        "[kernels.vulkan.tune]\n\"gemv_sg.rows\" = 4\n\"mmv_mw.warps@q4_k\" = 2\n\
+        "[kernels.vulkan.tune]\n\"gemv_sg.rows\" = 4\n\"mmv_mw.decode_int8@q4_k\" = false\n\
          [kernels.vulkan.tune.moe]\nsmall_m = 16\n",
     );
     let env = env_layer(&[("INFR_TUNE", "attn_flash.splits=2, moe.small_m=4")]);
@@ -1401,7 +1393,7 @@ fn tune_map_reaches_every_layer_with_its_level() {
         got,
         vec![
             ("gemv_sg.rows", "4", TuneLevel::Config),
-            ("mmv_mw.warps@q4_k", "2", TuneLevel::Config),
+            ("mmv_mw.decode_int8@q4_k", "false", TuneLevel::Config),
             ("moe.small_m", "16", TuneLevel::Config),
             ("attn_flash.splits", "2", TuneLevel::Env),
             ("moe.small_m", "4", TuneLevel::Env),
@@ -1499,13 +1491,24 @@ fn removed_unreleased_tuning_aliases_are_not_read() {
 }
 
 /// The removed `kernels.vulkan.mmv_mw_warps` and its `INFR_MMV_MW_WARPS` (shipped in v0.3.0 and
-/// removed after it; the alias of the tuning parameter `mmv_mw.warps`) are not read in any layer.
-/// Turns red if an alias for either reappears.
+/// removed after it; the alias of the tuning parameter `mmv_mw.warps`, removed since) are not read
+/// in any layer. Turns red if an alias for either reappears.
 #[test]
 fn removed_mmv_mw_warps_spellings_are_not_read() {
     assert_not_read(
         &[("INFR_MMV_MW_WARPS", "4")],
         &[("kernels.vulkan.mmv_mw_warps", "4")],
+    );
+}
+
+/// The removed `kernels.vulkan.mmv_mw` and its `INFR_MMV_MW` (shipped in v0.3.0 and removed after
+/// it; the tuning parameter `mmv_mw.decode_int8@<format>` replaced them) are not read in any
+/// layer. Turns red if either reappears.
+#[test]
+fn removed_mmv_mw_spellings_are_not_read() {
+    assert_not_read(
+        &[("INFR_MMV_MW", "0")],
+        &[("kernels.vulkan.mmv_mw", "false")],
     );
 }
 

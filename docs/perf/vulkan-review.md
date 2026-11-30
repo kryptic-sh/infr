@@ -7,8 +7,9 @@
 > and tables that build on it describe a `vendor_intel` flag on `Capabilities`
 > and four vendor-keyed routing decisions. **That flag no longer exists** —
 > `vendor_intel` has no occurrences anywhere in `crates/`, `Capabilities` has no
-> vendor field, and `adapter.rs`'s `unified_mmv_row1` comment records the
-> removal as deliberate ("new hardware needs no vendor quirk here"). The
+> vendor field, and the decode tier takes the same rows=1 kernel on every vendor
+> (`unified_mmv_row1`, which recorded the removal as deliberate, has since been
+> deleted with the dead branch it guarded; see `mmv_mw_choice`). The
 > recommendation was carried out; treat #2, the "Architectural note" section and
 > the "What the unified defaults would look like" table as a record of what was
 > decided, not as a description of the current tree.

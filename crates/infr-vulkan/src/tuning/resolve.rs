@@ -6,7 +6,8 @@
 //! value below it only for the parameter (and qualifier) it names. Within one level:
 //!
 //! - rows apply in order of how many match fields they name, so the more specific row wins; an
-//!   unqualified setting (`mmv_mw.warps`) applies before a qualified one (`mmv_mw.warps@q4_k`);
+//!   unqualified setting (`mmv_mw.decode_int8`) applies before a qualified one
+//!   (`mmv_mw.decode_int8@q4_k`);
 //! - at a config, environment, command-line or code-pin level, tuning keys apply unqualified
 //!   before qualified, as rows do, and otherwise in the order the layers gave them, so the later
 //!   wins.

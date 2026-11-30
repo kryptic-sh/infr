@@ -326,9 +326,6 @@ cfg_struct! {
         mmv_m4: bool = true,
         /// `INFR_NO_MMV_O4` (inverted).
         mmv_o4: bool = true,
-        /// `INFR_MMV_MW`, TRI-state: `None` = vendor default, `Some(false)` = `"0"` (force off),
-        /// `Some(true)` = any other value (force on). Three different dtype lists.
-        mmv_mw: Option<bool> = None,
         /// `INFR_MMV_FUSE_QUANT` — fuse the per-Linear `quant_q8` dispatch into the decode
         /// GEMV kernel (inline f32→int8 quantization per 32-block). Q4_K/Q6_K only, opt-in.
         mmv_fuse_quant: bool = false,

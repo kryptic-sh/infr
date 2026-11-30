@@ -133,3 +133,17 @@ driver = "Mesa 25.3.5 RADV (MESA_RADV)"
 date = "2026-11-30"
 command = "INFR_DEV=Vulkan0 INFR_PROF_OPS=1 infr bench Qwen3-1.7B-Q4_K_M -p 512 -n 0 -d D -r 2 at d8192 and d32768, release at main 14549709, the default (attn_flash_warp, 64 rows) against INFR_TUNE=attn_flash.force_bm32=true (attn_flash_warp_bm32), 3 alternated pairs per depth, each run's per-op report confirming its kernel (56 dispatches), point samples between runs: load average 1.89 before the first to 0.01 after the last, sclk 2954 to 3420 MHz, junction 36 C before the first run and 67 C after it, every d32768 run starting at 75 to 79 C and ending at 90 or 91 C, the card's thermal limit"
 evidence = "pp512 at d8192 3487.2/3460.7/3454.1 -> 3704.4/3692.1/3679.3 t/s (+6.5% on the means), at d32768 1245.1/1246.0/1245.1 -> 1368.7/1369.1/1368.4 (+9.9%); flash time over 56 dispatches 183.5/184.9/185.2 -> 165.3/166.5/167.2 ms at d8192 (9.9% shorter, 3.30 -> 2.97 ms a dispatch) and 706.0/705.2/705.6 -> 631.7/632.0/632.7 ms at d32768 (10.4% shorter); output against the 64-row tile: attn_flash_warp_bm32_matches_bm64_bitwise; one model, one card (CHANGELOG; docs/backlog.md B-RADV-RDNA4-FLASH)"
+
+[[row]]
+id = "radv-rdna4-q4k-decode-float"
+match = { vendor = "amd", arch = "AmdRdna4", driver = "MESA_RADV" }
+verified = "maintainer"
+params = { "mmv_mw.decode_int8@q4_k" = false }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 9060 XT (RADV GFX1200, 32 CUs)"
+driver = "Mesa 25.3.5 RADV (MESA_RADV)"
+date = "2026-11-30"
+command = "INFR_DEV=Vulkan0 infr bench <model> -p 0 -n 256 -d D -r 3 at d0 and d4096 on Qwen3-1.7B and Llama-3.2-1B Q4_K_M, release at main 5ac0d13f (Q4_K decode on the int8 native_mmv_mrow_q4k_m4/_res) against the same commit with Q4_K out of the default int8 decode set (Q4_K decode on the float native_q4k_rm2_reg/_res, Q6_K still int8, profile-confirmed), A B B A A B B A per cell, 32 runs, all exit 0; before each run the script waited until the junction read below 50 C and then sampled it, 45 to 50 C (one reading of 50 C); the 1-minute load average 0.99 before the first run and falling to 0.00, no other jobs, sclk sampled after each run"
+evidence = "tg256, the mean of 4 runs (their range): Qwen3-1.7B d0 203.2 (202.4-203.7) -> 213.2 (212.4-214.5) t/s (+5.0%), d4096 155.8 (155.6-155.9) -> 161.5 (161.3-161.7) (+3.7%); Llama-3.2-1B d0 267.1 (265.6-267.6) -> 277.2 (276.8-277.4) (+3.8%), d4096 192.8 (192.7-192.9) -> 197.5 (197.4-197.5) (+2.4%); the throughput ranges never overlap; the clocks were comparable, sclk after each run, mean (range), int8/float: 3022 (2970-3053)/2953 (2921-2983), 3088 (3062-3117)/3044 (3024-3063), 3005 (2669-3120)/3001 (2861-3057), 3229 (3213-3260)/3176 (3172-3179) MHz, the float mean lower in three cells and level in the fourth; float Q4_K is not bit-identical to int8: its tolerance run is in the CHANGELOG"

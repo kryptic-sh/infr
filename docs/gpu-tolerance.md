@@ -190,11 +190,11 @@ What it says:
   kernel off (`vulkan_float`: `i8_dot` gates every packed-int8 dot kernel,
   including the non-coopmat `mmq` tier that wave64 and devices without
   cooperative matrices take; `gemm_i8cm_kq.enabled`, `mmq`, `mrow` and
-  `mmv_mw = Some(false)` name the rest), f16 KV cache. That the class is
-  int8-free is a test (`gpu_seam_tolerance_float_runs_build_no_int8_kernel`: the
-  Float run builds no int8-activation kernel, the shipped run on the same model
-  does; on a device whose shipped run is int8-free as well, the two build the
-  same kernels).
+  `mmv_mw.decode_int8` pinned off for every format name the rest), f16 KV cache.
+  That the class is int8-free is a test
+  (`gpu_seam_tolerance_float_runs_build_no_int8_kernel`: the Float run builds no
+  int8-activation kernel, the shipped run on the same model does; on a device
+  whose shipped run is int8-free as well, the two build the same kernels).
 - **FloatNoCoopmat**: the Float configuration with the whole cooperative-matrix
   tier off as well (`vulkan_float_nocoopmat`: `kernels.vulkan.coopmat`, what
   `INFR_NO_COOPMAT` sets), so the batched prefill's GEMMs take f32 operands on
@@ -2293,7 +2293,8 @@ INFR_DEV=Vulkan0 infr bench -p 512 -n 128 -r 5 <model.gguf> \
   --set kernels.vulkan.i8_dot=false \
   --set kernels.vulkan.tune.gemm_i8cm_kq.enabled=false \
   --set kernels.vulkan.mmq=false \
-  --set kernels.vulkan.mmv_mw=false --set kernels.vulkan.mrow=false
+  --set kernels.vulkan.tune.mmv_mw.decode_int8=false \
+  --set kernels.vulkan.mrow=false
 ```
 
 **The routing near tie each option would need** (the table's rule: 1.5 times the
@@ -2475,14 +2476,15 @@ stale value and the adapter test's massive rows come out NaN.
 26.3.1, headless, native lanes, tuning rows on), the configurations
 `DIAGNOSIS_CONFIGS` then added: `gpu-experts-hi` and `gpu-ub32-experts-hi` (the
 parameter on, at the shipped chunk height and at 32 rows),
-`gpu-dense-decode-float` (`kernels.vulkan.mmv_mw = false`, which empties the
-int8 decode set: a decode row's dense `Linear`s take the dequantizing GEMVs, a
-prefill chunk keeps its int8 kernels, (d) below) and the two together. The
-kernel lists (`INFR_TOL_ROWS=1`) show each configuration swapping exactly what
-it names: `quant_q8_gather`, `native_gemm_mmq_q4k_xp32w` and
-`native_gemm_mmq_q6k_xp32w` for their `_hi` builds plus `quant_q8_hi`; and the
-`native_mmv_mrow_*` decode GEMVs for `native_q4k_rm2_reg_res`, `native_q6k_rm2`
-(and on ERNIE `native_q6k_sg2_res`).
+`gpu-dense-decode-float` (`kernels.vulkan.mmv_mw = false` then, the tuning
+parameter `mmv_mw.decode_int8` pinned off now, which empties the int8 decode
+set: a decode row's dense `Linear`s take the dequantizing GEMVs, a prefill chunk
+keeps its int8 kernels, (d) below) and the two together. The kernel lists
+(`INFR_TOL_ROWS=1`) show each configuration swapping exactly what it names:
+`quant_q8_gather`, `native_gemm_mmq_q4k_xp32w` and `native_gemm_mmq_q6k_xp32w`
+for their `_hi` builds plus `quant_q8_hi`; and the `native_mmv_mrow_*` decode
+GEMVs for `native_q4k_rm2_reg_res`, `native_q6k_rm2` (and on ERNIE
+`native_q6k_sg2_res`).
 
 Each cell sums the three prompts (selections) or takes their worst; the CPU
 production and Float rows are this run's and repeat the first measurement's.
@@ -2604,13 +2606,14 @@ dequantizing GEMVs, everything else shipped):
 
 Decode speed with the dense GEMVs float is under Speed below (the same on
 Qwen3-30B-A3B, 3.3% slower on ERNIE on the RX 7900 XTX, 18% slower on ERNIE on
-the integrated GPU). `kernels.vulkan.mmv_mw = false` takes the int8 decode GEMVs
-off for every model; its MoE-only form is the tuning parameter
-**`mmv_mw.moe_float`**, on by default on every device since 2026-11-26 ("On by
-default" below; off: `--set kernels.vulkan.tune.mmv_mw.moe_float=false` or
+the integrated GPU). `mmv_mw.decode_int8 = false` (then
+`kernels.vulkan.mmv_mw = false`) takes the int8 decode GEMVs off for every
+model; its MoE-only form is the tuning parameter **`mmv_mw.moe_float`**, on by
+default on every device since 2026-11-26 ("On by default" below; off:
+`--set kernels.vulkan.tune.mmv_mw.moe_float=false` or
 `INFR_TUNE=mmv_mw.moe_float=false`). With it on, a graph that runs an
 `Op::MoeFfn` lowers every one-row `Linear`, and an MTP verify batch's (which
-must score as one row does), exactly as `mmv_mw = false` does
+must score as one row does), exactly as `mmv_mw.decode_int8 = false` does
 (`moe_decode_float` in `adapter.rs`); a graph without routed experts is
 untouched. A part of a forward compiled on its own (a multi-GPU segment, a
 layer-major prefill's layer span) answers for the whole forward
@@ -2624,9 +2627,9 @@ the off side instead (below).
 Tests: `moe_decode_float_switch` (adapter, both GPUs) builds two one-row decode
 graphs with two Q4_K `Linear`s at int8-GEMV size, one fused with its residual
 `Add`, one graph also running a `MoeFfn`: by default and with the parameter set
-on, the MoE graph builds exactly the kernels of `mmv_mw = false` and gets its
-output bits, the dense graph those of the parameter set off; set off, both take
-the int8 GEMV at both decode sites.
+on, the MoE graph builds exactly the kernels of `mmv_mw.decode_int8 = false` and
+gets its output bits, the dense graph those of the parameter set off; set off,
+both take the int8 GEMV at both decode sites.
 `gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only` does the same on
 the real models (ERNIE-4.5-21B-A3B against Qwen3-0.6B), on whole forced runs'
 logits bits: the shipped run against `gpu-dense-decode-float` and
@@ -2904,7 +2907,9 @@ debug log's per-prompt values of the `gpu` (Int8) configuration, the gate's
 33-token chat prompt (prompt 1): mean and worst KL. The switches' config paths
 are `kernels.vulkan.<name>`; `kq_fma` is the tuning parameter
 `kernels.vulkan.tune.gemv.kq_fma`; `dp4a_kq` was `kernels.vulkan.dp4a_kq` then,
-now the tuning parameter `gemm.dp4a_kq`. Reference cache on.
+now the tuning parameter `gemm.dp4a_kq`, and `mmv_mw` was
+`kernels.vulkan.mmv_mw`, now `mmv_mw.decode_int8` for every format. Reference
+cache on.
 
 | Switches                            | integrated, prefill | integrated, decode | 7900 XTX no coopmat, prefill | 7900 XTX no coopmat, decode |
 | ----------------------------------- | ------------------- | ------------------ | ---------------------------- | --------------------------- |

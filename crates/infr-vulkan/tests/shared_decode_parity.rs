@@ -29,7 +29,7 @@ use infr_vulkan::VulkanBackend;
 /// dp4a decode kernels, so no activation quantization enters the comparison at all.
 ///
 /// The bound is nonetheless set at the same `2e-2` ceiling the Metal sweep carries, deliberately:
-/// the m-tier and per-dtype int8 routing (`adapter::mmv_int8_decode_dtypes`,
+/// the m-tier and per-dtype int8 routing (the tuning parameter `mmv_mw.decode_int8`,
 /// `infr_core::tier::linear_tier`) is a POLICY that legitimately moves, and when a shape here
 /// lands on `quant_q8` → `linear_mmv_mw`/`linear_mmv_mrow` its error jumps to the ~5e-3 band that
 /// int8 activations cost (that is exactly what the Metal sweep measures on the same formats). A

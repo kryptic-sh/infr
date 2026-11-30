@@ -618,137 +618,16 @@ fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
     vk.mmv_decode && vk.mmv
 }
 
-/// Multi-warp int8 dp4a decode GEMV route (`native_mmv_mw.comp`, llama's mul_mat_vec_q block:
-/// warp-per-row subgroupAdd, WARPS warps/block) for wave32-native GPUs (NVIDIA/Intel — on Intel
-/// the warps are pinned SG=16 via `caps.sg_pref`). There the AMD-tuned scalar-dequant decode GEMV
-/// runs memory-LATENCY-starved (~30 GB/s of 616 on an RTX 2080 Ti) — a per-op dead end for the
-/// scalar path, since it is the f32 dequant ALU + the `v[32]` register pressure (not the
-/// reduction) that cap it (a scalar multi-warp variant measured SLOWER than the tree). Only dp4a
-/// (raw int8 blocks, no f32 dequant) breaks the ceiling: Qwen3-1.7B Q4_K_M tg128 17.9 → 61.7 t/s
-/// isolated (3.4x), 0.11x → ~0.5x of llama.cpp.
-///
-/// Per-(dtype, vendor) decode-int8 DEFAULT policy — a llama.cpp-style table
-/// (`ggml_vk_should_use_mmvq`, `ggml-vulkan.cpp:8877`), but each entry is a number MEASURED on
-/// infr's own kernels/hardware, not assumed from llama.cpp's table (their dp4a mmvq kernel and
-/// infr's mmv_mw are different code with different per-dispatch overhead, so a win on one engine
-/// doesn't imply a win on the other):
-///
-/// - **Intel**: Q4_K/Q6_K/Q2_K/Q3_K all measured wins (unchanged from before this table existed —
-///   `mmv_mw_parity`'s host-reference tests cover the numerics; the Intel A770 throughput deltas
-///   predate this doc, see git blame).
-/// - **AMD RDNA3/RADV** (this box, `llama-bench` oracle b9957): **Q2_K** measured
-///   `infr bench Qwen3-14B-GGUF:Q2_K -p0 -n64` 86.4 → 104.0 t/s (**+20.4%**) — DEFAULT-ON. **Q4_K**
-///   was measured a regression at the {4,8}-warps/block shape (78.5 → 71.0 t/s, **−9.6%**) and
-///   stayed OFF. Root-caused and the THROUGHPUT half FIXED (README footnote 3): (1) the m=1
-///   `dpsub` unpacked Q4_K quants byte-at-a-time instead of the word-parallel nibble-mask
-///   `native_mmv_mrow.comp` already used (+5.8%, bit-identical, `mmv_mw_parity`); (2) a
-///   dispatch-shape sweep over `INFR_MMV_MW_WARPS` ∈ {1,2,4,8,16} found WARPS=1 (llama.cpp's
-///   `rm_kq_int=1` shape — one output row per workgroup, single-subgroup reduce) the clear winner:
-///   `Qwen3-14B-GGUF:Q4_K_M` tg64 78.3 → 80.1 t/s (**+2.3%**), tg128 78.0 → 79.8 (+2.3%), tg64@d4096
-///   68.2 → 69.3 (+1.6%) — int8 Q4_K now genuinely beats infr's own f32 path in isolation.
-///
-///   **NOW FLIPPED ON by default on AMD** (was off): turning it on used to break
-///   `mtp_spec_matches_target_only_greedy` (`crates/infr-llama/tests/cpu_backend.rs`) — the m=1
-///   decode stream (`mmv_mw`) and the m>=3 verify stream (`mrow`, unconditionally int8 for Q4_K
-///   already — see `mrow_int8_dtype_ok`) disagreed on the occasional greedy token even though BOTH
-///   were int8. Root cause: the two kernels were different code (warp-per-row subgroupAdd vs
-///   row-tile accumulation) that both quantized activations to int8 and both dotted the same
-///   integers per sub-block, but the cross-sub-block SUMMATION ORDER differed — the same
-///   reassociation class `mmv_mw_parity` tolerates at 5e-3 for throughput purposes, but wide enough
-///   to occasionally flip a greedy argmax. "Both streams int8" is necessary but not sufficient for
-///   token-identity — it also needs the two kernels bit-identical at the same position. THE FIX:
-///   AMD's m=1 decode no longer dispatches `native_mmv_mw.comp` at all for these dtypes — it
-///   dispatches [`crate::Recorder::linear_mmv_mrow`] with `rows=1`, i.e. the literal same
-///   shader/reduction the m>=3 verify tier uses (see [`unified_mmv_row1`] and
-///   `native_mmv_mrow.comp`'s header). A row's math depends only on its own activation slice, never
-///   on `rows`, so decode and verify are bit-identical by construction — proved by
-///   `mmv_row1_bit_identical` (`tests/mmv_row1_bit_identical.rs`). Intel is UNCHANGED (still
-///   `native_mmv_mw.comp`, SG=16-pinned, WARPS-tuned) — no Intel GPU in this validation
-///   environment, so its already-shipped, already-tuned kernel is left alone rather than swapped
-///   blind; see [`unified_mmv_row1`]. **Q6_K is now ON** (`de987d7`) — the word-parallel `wdec`
-///   rewrite turned its decode loss into a win, and the `mtp_spec_matches_target_only_greedy`
-///   failure that used to block it no longer gates anything: the MTP speculative path is PARKED
-///   (`infr_llama::mtp::mtp_enabled` returns false). **Q3_K stays OFF** — not for MTP reasons but
-///   for a real coherence cliff on mixed GGUFs; see the dedicated note in the `None` arm below.
-///
-/// Symmetry (MTP-verify only): this policy set is ALSO what gates every dtype's entry into the
-/// m>=3 int8 `mrow` kernel for an MTP-VERIFY batch (`Graph::mtp_verify`, see
-/// [`mrow_int8_dtype_ok`]'s `verify` arm) — a dtype added here is int8 in BOTH the decode stream
-/// and the verify stream, or in NEITHER. That is the invariant whose violation broke Q5_K
-/// token-identity (decode int8, verify f32-exact, or vice versa: the occasional greedy argmax
-/// flips between the spec and non-spec streams). ORDINARY prefill is NOT gated by this set at all
-/// — see [`mrow_int8_prefill_dtypes`], which every dtype below is also a member of (this decode
-/// set is always a subset of the prefill set: prefill has no bit-identity partner to protect, so
-/// it never needs to be MORE conservative than decode). Concretely on AMD today: Q2_K/Q4_K/Q6_K/
-/// Q4_0/Q5_0/Q5_1/IQ4_NL int8 in both decode AND verify (the unified kernel makes them
-/// bit-identical, not just both-int8 — see [`unified_mmv_row1`]); Q3_K/Q5_K/IQ4_XS/Q8_0/Q4_1
-/// f32-exact in both decode AND verify, while ALL of them take the int8 `mrow` kernel at ordinary
-/// prefill (every integer dtype is a measured prefill win — see [`mrow_int8_prefill_dtypes`]).
-/// NOTE: the MTP-verify half of this symmetry is currently DORMANT, not load-bearing — the
-/// speculative path is parked (`infr_llama::mtp::mtp_enabled`), so nothing dispatches a verify
-/// batch today. The invariant and its unit guard are kept green so re-enabling MTP is a policy
-/// question, not an archaeology exercise.
-///
-/// `INFR_MMV_MW=1` force-enables EVERY dtype with an int8 decode arm (all 11) on ANY vendor for
-/// A/B measurement (of the DECODE + MTP-verify tier only — ordinary prefill is
-/// already unconditionally on for these dtypes and unaffected by this env); `INFR_MMV_MW=0`
-/// force-off everywhere (decode + verify only; prefill is instead controlled by the general
-/// `INFR_NO_MMV`/`INFR_NO_MROW` kill switches, same as any other mrow dtype). Both flow through
-/// [`mmv_int8_decode_dtypes`], so the A/B escapes stay symmetric too. The `mmv_mw.warps` tuning
-/// parameter ({1,2,4,8,16}) reaches no dispatch now (no decode tier reads WARPS — see
-/// [`unified_mmv_row1`]); {1,2,16} are Q4_K-only dispatch-shape sweep builds (see
-/// `native_mmv_mw_kernel_name`), not shipped for Q6_K/Q2_K/Q3_K/Q5_K.
-///
-/// **Q5_K** — a NEW int8 arm this session; it previously had no int8 kernel in EITHER stream, which
-/// is why the historical Q5_K attempt (verify-int8 / decode-f32-exact) broke MTP token-identity.
-/// Both `native_mmv_mrow.comp` (FMT_Q5K, the unified AMD decode+verify kernel) and
-/// `native_mmv_mw.comp` (FMT_Q5K, Intel's decode kernel) now have one, mirroring Q4_K's
-/// word-parallel wdec plus a 5th-bit `qh` plane. AMD MEASUREMENTS (Qwen3-14B-Q5_K_M, r=5/r=3, this
-/// box, post-unification): decode `-p0 -n64` **66.8 int8 vs 67.8 f32 — a small LOSS, -1.4%**
-/// (reproducible across 3 alternating runs); prefill `pp4@d4096` **188 int8 vs 130 f32 — +45%**.
-/// That is the same loses-at-decode, wins-big-at-prefill split IQ4_XS already shows
-/// (per-dispatch activation-quantize overhead is dead weight at m=1, amortized hard at m>=3). So
-/// Q5_K is **NOT** in either vendor's DECODE default set (no decode win to justify it) — but its
-/// ordinary-prefill win IS banked, unconditionally, via [`mrow_int8_prefill_dtypes`]: the
-/// MTP-verify/decode split (`Graph::mtp_verify`) is exactly the "clean way to bank it" this doc
-/// used to defer to, and it is now in place. MTP verify still runs Q5_K f32-exact (matching
-/// decode), so token-identity holds; only ordinary prefill takes the win.
-fn mmv_int8_decode_dtypes(
-    _caps: &infr_core::backend::Capabilities,
-    vk: &infr_core::config::VulkanCfg,
-) -> &'static [infr_core::DType] {
-    use infr_core::DType::{Iq4Nl, Q2K, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q5_1, Q6K, Q8_0};
-    // `INFR_MMV_MW` is TRI-state — `mmv_mw: Option<bool>`, where `Some(false)` is the exact
-    // string `"0"`, `Some(true)` any other value, and `None` (unset) the unified default below.
-    match vk.mmv_mw {
-        Some(false) => &[], // force-off everywhere
-        // Explicit opt-in: every dtype with an int8 decode arm, any vendor (the A/B measurement
-        // escape). The legacy 32-block set is included so its decode tier is measurable without a
-        // rebuild — none of them are on the DEFAULT set (see the `None` arm).
-        Some(true) => &[Q4K, Q6K, Q2K, Q3K, Q5K, Q8_0, Q4_0, Q5_0, Q4_1, Q5_1, Iq4Nl],
-        // Unified default: the safe intersection of the old per-vendor sets — every dtype here is a
-        // measured win on AMD (7900 XTX, Qwen3-14B). Unmeasured on Intel/NVIDIA but the kernels exist
-        // for all vendors (unified rows=1 path) and `INFR_MMV_MW=1`/`INFR_MMV_MW=0` override for A/B.
-        //
-        // Q3_K is OFF: coherence cliff on mixed GGUFs (gpu_seam_matches_cpu_qwen3_q2k — Q2_K files
-        // carry Q3_K tensors, flipping them to int8 on a 0.6B model degrades output).
-        // Q5_K is OFF: decode -1.4% (noise) on AMD, prefill +45% is banked via mrow_int8_prefill_dtypes.
-        // Q8_0 is OFF: -4.2% decode loss, structural (8-bit weight already fits dp4a, no ALU to save).
-        // Q4_1 is OFF: ±0% wash on AMD decode.
-        None => &[Q2K, Q4K, Q6K, Q4_0, Q5_0, Q5_1, Iq4Nl],
-    }
-}
-
 /// Per-dtype int8 PREFILL policy for the m>=3 ORDINARY (non-MTP-verify) batched forward — the
 /// chunked batched-prefill path and the small-multi-row shapes (spec-decode-shaped verify batches
 /// aside, see [`mrow_int8_dtype_ok`]'s `verify` arm). Ordinary prefill has no partner dispatch it
 /// must bit-match (see `infr_core::graph::Graph::mtp_verify`'s doc) — it is one path through the
 /// model, so it is free to take whichever kernel measures fastest, independent of the m=1 decode
-/// policy ([`mmv_int8_decode_dtypes`]) entirely. Every dtype here is a MEASURED win on
-/// Qwen3-14B (AMD RDNA3/RADV, `pp4@d4096`, r=3-5): Q6_K +67% (137.9 vs 82.8) at the time this table
-/// was written — since improved further to ~183-184 vs 72.8 f32 (+~150%) by the FMT_Q6K
-/// word-parallel `wdec` rewrite (see the dedicated note in `mmv_int8_decode_dtypes`'s `None` arm;
-/// same numerics, bit-identical, just less unpack ALU per element), IQ4_XS +81% (155.1
+/// policy ([`mmv_mw_choice`], the tuning parameter `mmv_mw.decode_int8`) entirely. Every dtype
+/// here is a MEASURED win on Qwen3-14B (AMD RDNA3/RADV, `pp4@d4096`, r=3-5): Q6_K +67% (137.9 vs
+/// 82.8) at the time this table was written — since improved further to ~183-184 vs 72.8 f32
+/// (+~150%) by the FMT_Q6K word-parallel `wdec` rewrite (`docs/perf/results.md`; same
+/// numerics, bit-identical, just less unpack ALU per element), IQ4_XS +81% (155.1
 /// vs 85.6), Q5_K +45% (188 vs 130), Q3_K +29% (211 vs 161) — Q2_K/Q4_K's wins predate this table
 /// (footnote 3). Q4_K/Q6_K/IQ4_XS were already unconditional mrow dtypes before this split (this
 /// is not a behavior change for them at prefill); Q2_K/Q3_K/Q5_K are newly unconditional here
@@ -763,7 +642,7 @@ fn mmv_int8_decode_dtypes(
 /// **Q4_0 +66.9%** (139.1 → 232.1), **Q5_0 +64.0%** (130.7 → 214.4), **Q5_1 +42.2%** (145.3 →
 /// 206.6), **Q4_1 +32.9%** (152.2 → 202.3), **Q8_0 +28.8%** (127.5 → 164.2), **IQ4_NL +20.7%**
 /// (132.2 → 159.5). Four of them ALSO win at decode and are on the decode default; Q8_0 and Q4_1
-/// are prefill-ONLY (they lose / wash at m=1 — see [`mmv_int8_decode_dtypes`]'s legacy note for
+/// are prefill-ONLY (they lose / wash at m=1 — see `mmv_mw.decode_int8`'s rule for
 /// why, it is structural at 8 bits, not a fixable kernel wart). This split is the whole point of
 /// having two policies: a dtype that loses decode still banks its prefill win here.
 ///
@@ -773,14 +652,14 @@ fn mmv_int8_decode_dtypes(
 /// MIXED and carries Q3_K tensors, so the flip moved a 0.6B model's layers to int8 where
 /// accumulated quant error is worst). This session bisected which side of the split caused it by
 /// running the SAME test three ways: (1) PREFILL-int8-only (this set has Q3_K, decode tier
-/// untouched — Q3_K stays OFF `mmv_int8_decode_dtypes`) — **coherent, matches the CPU oracle
-/// token-for-token**; (2) DECODE-int8-only (`INFR_MMV_MW=1` with Q3_K temporarily pulled out of
-/// this prefill set) — **reproduces the exact same divergent generation** as (3); (3) both-on
-/// (`INFR_MMV_MW=1` at head, unmodified) — the original historical failure. (1) alone stayed
-/// coherent; (2) alone reproduced the failure bit-for-bit identically to (3) — conclusively
-/// isolating the cliff to the DECODE tier, not this one. Ordinary prefill's int8 win for Q3_K is
-/// therefore safe to ship unconditionally; Q3_K's DECODE default stays off (its own accuracy
-/// question is still open — this only clears prefill).
+/// untouched — Q3_K stays OFF `mmv_mw.decode_int8`) — **coherent, matches the CPU oracle
+/// token-for-token**; (2) DECODE-int8-only (every format on the int8 decode tier, with Q3_K
+/// temporarily pulled out of this prefill set) — **reproduces the exact same divergent
+/// generation** as (3); (3) both-on (every format on the decode tier, at head, unmodified) — the
+/// original historical failure. (1) alone stayed coherent; (2) alone reproduced the failure
+/// bit-for-bit identically to (3) — conclusively isolating the cliff to the DECODE tier, not this
+/// one. Ordinary prefill's int8 win for Q3_K is therefore safe to ship unconditionally; Q3_K's
+/// DECODE default stays off (its own accuracy question is still open — this only clears prefill).
 fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
     use infr_core::DType::{Iq4Nl, Iq4Xs, Q2K, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q5_1, Q6K, Q8_0};
     matches!(
@@ -794,13 +673,12 @@ fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
 /// why they must differ):
 ///
 /// - **MTP-verify batch** (`verify == true`): gated to the EXACT SAME dtype set as the m=1 decode
-///   tier ([`mmv_int8_decode_dtypes`]) on this (vendor, env) combination — no exceptions, not even
+///   tier (`mmv_mw.decode_int8`, [`mmv_mw_choice`]) on this device — no exceptions, not even
 ///   for Q4_K/Q6_K/IQ4_XS. Verify's greedy output must bit-match plain decode at the same position
 ///   (`mtp_spec_matches_target_only_greedy`'s contract); letting a dtype run int8 in verify while
-///   decode stays f32-exact (or vice versa) is the exact Q5_K token-divergence bug class. On AMD,
-///   where decode dispatches the unified `linear_mmv_mrow(rows=1)` kernel (see
-///   [`unified_mmv_row1`]), a dtype on the decode set is bit-identical in both streams by
-///   construction, not merely both-int8.
+///   decode stays f32-exact (or vice versa) is the exact Q5_K token-divergence bug class. Decode
+///   dispatches the same `linear_mmv_mrow` kernel at rows=1, so a dtype on the decode set is
+///   bit-identical in both streams by construction, not merely both-int8.
 /// - **Ordinary prefill** (`verify == false`): [`mrow_int8_prefill_dtypes`] — every measured win,
 ///   independent of the decode policy.
 ///
@@ -810,31 +688,12 @@ fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
 /// this split, verify follows the decode set: IQ4_XS, still off it, verifies on the f32-exact path
 /// (matching decode); Q6_K, on the default set since the `wdec` rewrite, verifies on int8 as its
 /// decode does. Ordinary prefill keeps the int8 win for both.
-fn mrow_int8_dtype_ok(
-    caps: &infr_core::backend::Capabilities,
-    vk: &infr_core::config::VulkanCfg,
-    dt: infr_core::DType,
-    verify: bool,
-) -> bool {
+fn mrow_int8_dtype_ok(t: &crate::tuning::Tuning, dt: infr_core::DType, verify: bool) -> bool {
     if verify {
-        mmv_int8_decode_dtypes(caps, vk).contains(&dt)
+        t.mmv_decode_int8(dt)
     } else {
         mrow_int8_prefill_dtypes(dt)
     }
-}
-
-/// Does the m=1 decode tier dispatch through the unified `linear_mmv_mrow(rows=1)` kernel (the
-/// SAME reduction as the m>=3 verify tier — bit-identical at the same position by construction,
-/// see `native_mmv_mrow.comp`'s header) instead of the legacy `native_mmv_mw.comp`
-/// (warp-per-row, reassociation-tolerant only)?
-///
-/// YES, always, for every vendor and every dtype `mmv_mw_choice` gates on — the unified kernel
-/// exists for all dtypes, is bit-identical by construction (proved by `mmv_row1_bit_identical`),
-/// and paths not covered by `mmv_mw_choice` (Intel's legacy set, any future dtype) fall through
-/// the same gate. The Intel-specific carve-out was removed as part of the capability-first
-/// architecture: new hardware needs no vendor quirk here.
-fn unified_mmv_row1(_caps: &infr_core::backend::Capabilities) -> bool {
-    true
 }
 
 /// Which fp32 K-quant GEMV a resident `Linear` takes ([`kq_fma_choice`]).
@@ -907,7 +766,7 @@ fn kq_fma_gemv(
 
 /// The tuning parameter `mmv_mw.moe_float` on a graph with routed experts (an `Op::MoeFfn`): every
 /// one-row `Linear` of it, and an MTP verify batch's (which must score as one row does), then skips
-/// the int8 decode GEMVs, exactly as `kernels.vulkan.mmv_mw = false` makes every graph do. Off,
+/// the int8 decode GEMVs, exactly as `mmv_mw.decode_int8 = false` makes every graph do. Off,
 /// the graph is not asked; on, the answer is memoized on the graph
 /// (`Graph::has_routed_experts`), so a path that lowers every token does not rescan its ops.
 ///
@@ -919,6 +778,54 @@ fn moe_decode_float(be_: &VulkanBackend, graph: &Graph) -> bool {
     be_.tuning().mmv_mw_moe_float && graph.has_routed_experts()
 }
 
+/// The int8 decode GEMV tier: whether a one-row `Linear` of `dt` quantizes its activations to
+/// int8 and takes `linear_mmv_mrow` at rows=1, the same kernel and reduction as the m>=3 verify
+/// tier (`native_mmv_mrow.comp`), or falls through to the dequantizing float GEMVs. `true` only on
+/// a device with an int8 dot, for a format the tuning parameter `mmv_mw.decode_int8` turns on
+/// ([`crate::tuning::Tuning::mmv_decode_int8`]), at a shape past the size floor that has a build.
+///
+/// Why an int8 decode tier: on wave32-native GPUs (NVIDIA/Intel) the scalar-dequant decode GEMV is
+/// bound by its f32 dequant ALU and register pressure, not by the reduction, so no reshaping of
+/// it reaches the memory bandwidth; dotting the raw int8 blocks does.
+///
+/// Why per format: the int8 tier pays a per-dispatch activation-quantize pass and saves the
+/// weight-unpack ALU. At one row the quantize is not amortized, so a format whose unpack is cheap
+/// (Q8_0, whose stored byte already is the dot operand) loses and Q4_1 measured no difference,
+/// while the K-quants with a word-parallel unpack (Q2_K, Q4_K, Q6_K) and the 32-block Q4_0, Q5_0,
+/// Q5_1 and IQ4_NL gain. `mmv_mw.decode_int8`'s default follows that, on infr's own kernels rather
+/// than llama.cpp's table (`ggml_vk_should_use_mmvq`): its dp4a kernel has a different
+/// per-dispatch cost. Q5_K has no decode gain; Q3_K stays off for accuracy, since int8 decode
+/// degrades the Q3_K tensors of mixed Q2_K files on a small model
+/// (`gpu_seam_matches_cpu_qwen3_q2k`); both keep their prefill gain through
+/// [`mrow_int8_prefill_dtypes`]. Table rows override the default per device class:
+/// `radv-rdna4-q4k-decode-float` turns Q4_K off on RDNA4 under RADV, where the float GEMV is the
+/// faster one (`tuning/table.toml`). The measurements behind each choice are in the CHANGELOG and
+/// `docs/perf/results.md`.
+///
+/// Why rows=1 of the verify kernel and not `native_mmv_mw.comp`: two int8 kernels that quantize
+/// the same activations and dot the same integers still differ when their cross-sub-block
+/// summation order differs, enough to flip an occasional greedy argmax between plain decode and
+/// an MTP verify batch. "Both streams int8" is necessary but not sufficient; the two must be
+/// bit-identical at the same position. A row's math in `native_mmv_mrow.comp` depends only on its
+/// own activation slice, never on `rows`, so decode and verify are bit-identical by construction
+/// (`mmv_row1_bit_identical`). No decode tier dispatches `native_mmv_mw.comp` on any vendor; only
+/// its parity tests do.
+///
+/// Symmetry (MTP verify only): the same parameter gates every format's entry into the m>=3 int8
+/// `mrow` kernel for an MTP-verify batch (`Graph::mtp_verify`, see [`mrow_int8_dtype_ok`]'s
+/// `verify` arm), so a format is int8 in both the decode and the verify stream or in neither; one
+/// int8 and the other float is the bug class that broke Q5_K token identity. Ordinary prefill is
+/// not gated by it at all (see [`mrow_int8_prefill_dtypes`], a superset: prefill has no
+/// bit-identity partner to protect). The MTP-verify half is dormant while the speculative path is
+/// parked (`infr_llama::mtp::mtp_enabled`); the invariant and its unit guard stay green so
+/// re-enabling MTP is a policy question.
+///
+/// `INFR_TUNE=mmv_mw.decode_int8=true` puts every format with an int8 decode arm (all 11) on the
+/// tier on any device, for A/B measurement of the decode and MTP-verify tier only (ordinary
+/// prefill is unaffected); `mmv_mw.decode_int8=false` takes every one off (prefill is controlled
+/// by the general `INFR_NO_MMV`/`INFR_NO_MROW` kill switches instead), and
+/// `mmv_mw.decode_int8@<format>` one format. Both streams read the one parameter, so the A/B
+/// escapes stay symmetric too.
 fn mmv_mw_choice(
     caps: &infr_core::backend::Capabilities,
     vk: &infr_core::config::VulkanCfg,
@@ -927,28 +834,19 @@ fn mmv_mw_choice(
     in_f: usize,
     out_f: usize,
     res: bool,
-) -> Option<u32> {
-    if !caps.i8_dot || !mmv_int8_decode_dtypes(caps, vk).contains(&dt) {
-        return None;
+) -> bool {
+    if !caps.i8_dot || !t.mmv_decode_int8(dt) {
+        return false;
     }
     // Skip tiny GEMVs where per-dispatch overhead dominates (k/v projections); the projection band
     // and lm_head are all well above 2M elements.
     if !in_f.is_multiple_of(32) || in_f * out_f < (2usize << 20) {
-        return None;
+        return false;
     }
-    // WARPS is the per-dtype `mmv_mw.warps` tuning parameter: Q4_K defaults to 1 (llama.cpp's
-    // rm_kq_int=1 shape — one output row per workgroup / single-subgroup reduce, the dispatch-shape
-    // sweep winner on AMD), every other dtype to 8. Q4_K warps=1 beats {4,8} and beats the f32
-    // path. Every dtype the decode set can hold has a qualifier
-    // (`mmv_mw_dtypes_have_a_warps_qualifier`).
-    let warps = t.mmv_mw_warps(dt)?;
-    // SPIR-V existence gate: the unified rows=1 path dispatches exactly the build this lookup
-    // names (same knobs, same residual flag), so a `Some` here can never reach a variant the
-    // recorder lacks — the residual builds exist only under `mmv_m4`, and not for every dtype.
-    let have_spv =
-        crate::recorder::mmv_mrow_variant(vk, dt, 1, in_f, res, crate::recorder::MmvO4::of(t))
-            .is_some();
-    have_spv.then_some(warps)
+    // SPIR-V existence gate: the rows=1 path dispatches exactly the build this lookup names (same
+    // knobs, same residual flag), so `true` here can never reach a variant the recorder lacks —
+    // the residual builds exist only under `mmv_m4`, and not for every dtype.
+    crate::recorder::mmv_mrow_variant(vk, dt, 1, in_f, res, crate::recorder::MmvO4::of(t)).is_some()
 }
 
 /// Get-or-alloc the pool buffer for (tag, bytes); returns the map key so callers can hold several
@@ -1625,12 +1523,10 @@ fn lower_op(
                         rec.linear_kq_fma(dt, w, 0, xb, Some(rr), yf, in_f, out_f);
                         return Ok(());
                     }
-                    // Multi-warp dp4a decode GEMV (wave32-native GPUs) takes precedence — see
-                    // `mmv_mw_choice`. AMD returns None here and falls to the scalar/old-mmv path.
-                    let mw = if moe_decode_float(be_, graph) {
-                        None
-                    } else {
-                        mmv_mw_choice(
+                    // The int8 decode GEMV takes precedence where `mmv_mw_choice` offers it;
+                    // otherwise the scalar/old-mmv path.
+                    let mw = !moe_decode_float(be_, graph)
+                        && mmv_mw_choice(
                             be_.caps(),
                             &be_.cfg().kernels.vulkan,
                             be_.tuning(),
@@ -1638,9 +1534,8 @@ fn lower_op(
                             in_f,
                             out_f,
                             true,
-                        )
-                    };
-                    if let Some(warps) = mw {
+                        );
+                    if mw {
                         // FUSE_QUANT opt-in: inline activation quantization, skip the
                         // separate quant_q8 dispatch. Only some dtypes have that build.
                         if be_.cfg().kernels.vulkan.mmv_fuse_quant
@@ -1668,39 +1563,23 @@ fn lower_op(
                             1,
                             in_f,
                         );
-                        if unified_mmv_row1(be_.caps()) {
-                            // Decode (m=1) dispatches the SAME kernel/reduction as the m>=3 verify
-                            // tier (`linear_mmv_mrow`, rows=1) — see `unified_mmv_row1`'s doc. This
-                            // is the fix for the mmv_mw/mrow reassociation gap (README footnote 3):
-                            // bit-identical to `mmv_mw_choice`'s m>=3 twin at the same position.
-                            rec.linear_mmv_mrow(
-                                dt,
-                                w,
-                                0,
-                                pool[&qa].as_ref(),
-                                pool[&dact].as_ref(),
-                                pool[&sact].as_ref(),
-                                Some(rr),
-                                yf,
-                                1,
-                                in_f,
-                                out_f,
-                            );
-                        } else {
-                            rec.linear_mmv_mw(
-                                dt,
-                                warps,
-                                w,
-                                0,
-                                pool[&qa].as_ref(),
-                                pool[&dact].as_ref(),
-                                pool[&sact].as_ref(),
-                                Some(rr),
-                                yf,
-                                in_f,
-                                out_f,
-                            );
-                        }
+                        // Decode (m=1) dispatches the SAME kernel/reduction as the m>=3 verify
+                        // tier (`linear_mmv_mrow`, rows=1) — see `mmv_mw_choice`'s doc. This is
+                        // the fix for the mmv_mw/mrow reassociation gap (README footnote 3):
+                        // bit-identical to its m>=3 twin at the same position.
+                        rec.linear_mmv_mrow(
+                            dt,
+                            w,
+                            0,
+                            pool[&qa].as_ref(),
+                            pool[&dact].as_ref(),
+                            pool[&sact].as_ref(),
+                            Some(rr),
+                            yf,
+                            1,
+                            in_f,
+                            out_f,
+                        );
                     } else if mmv_decode_enabled(&be_.cfg().kernels.vulkan)
                         && be_.caps().i8_dot
                         && in_f % 32 == 0
@@ -6392,7 +6271,7 @@ fn quant_linear(
         && in_f * out_f >= 8 << 20
         && out_f < 65536
         && crate::gemm::native_mmv_mrow_kernel_name(dt).is_some()
-        && mrow_int8_dtype_ok(be_.caps(), &be_.cfg().kernels.vulkan, dt, graph.mtp_verify)
+        && mrow_int8_dtype_ok(be_.tuning(), dt, graph.mtp_verify)
         && !(graph.mtp_verify && moe_decode_float(be_, graph))
         && be_.cfg().kernels.vulkan.mmv;
     // rows 9..=16 int8 mrow tier (INFR_NO_MROW16 A/B escape): the MTP spec-verify batch
@@ -6442,9 +6321,9 @@ fn quant_linear(
         // integer-dot the raw weight blocks against ALL rows — the dequant mrow's
         // per-sub-block scalar byte-extract dequant is the m-batch GEMV cost on ALU-bound
         // shapes (E2B pp4@d4096: GEMV class 21.0 → 17.0us/op, pp4 366 → 383 t/s). Dtype
-        // eligibility is `mrow_int8_dtype_ok(caps, dt, graph.mtp_verify)`: an MTP-verify
+        // eligibility is `mrow_int8_dtype_ok(tuning, dt, graph.mtp_verify)`: an MTP-verify
         // batch (`Graph::mtp_verify`) is gated to the SAME dtype set as the m=1 decode
-        // tier (`mmv_int8_decode_dtypes`) — int8 in both streams or in neither, never
+        // tier (`mmv_mw.decode_int8`) — int8 in both streams or in neither, never
         // split (that split IS the Q5_K token-divergence bug; `mmv_mrow_symmetric_q2k_q3k`
         // proves the two kernels agree once both are on). Ordinary prefill instead reads
         // `mrow_int8_prefill_dtypes` — every measured win, independent of the decode set.
@@ -6867,18 +6746,17 @@ fn quant_linear(
         )?;
     } else if native_dense_supported(dt) {
         // Decode (m=1) on int-dot-capable K-quants → mmv (see the fused-add branch above).
-        // Wave32-native GPUs take the multi-warp dp4a route first (`mmv_mw_choice`); AMD
-        // falls through to the scalar GEMV (default) or the old mmv (INFR_MMV_DECODE=1).
+        // The int8 decode GEMV goes first where `mmv_mw_choice` offers it; otherwise the
+        // scalar GEMV (default) or the old mmv (INFR_MMV_DECODE=1).
         // A `>= 2^32`-element lm_head is chunk-covered on the native dequant GEMV
         // (`linear_native`, the `else` below) but NOT on this multi-warp int8 dp4a mmv
         // route — route a breaching weight to the chunked path rather than wrap its u32
         // index (issue #77). Only lm_head/embed can breach; the tier skipped here matters
         // only for a 256k-vocab model's single vocab GEMV.
-        let mw = if m == 1
+        let mw = m == 1
             && !crate::recorder::bda_weight_breaches(dt, in_f, out_f, &be_.cfg().kernels.vulkan)
             && !moe_decode_float(be_, graph)
-        {
-            mmv_mw_choice(
+            && mmv_mw_choice(
                 be_.caps(),
                 &be_.cfg().kernels.vulkan,
                 be_.tuning(),
@@ -6886,11 +6764,8 @@ fn quant_linear(
                 in_f,
                 out_f,
                 false,
-            )
-        } else {
-            None
-        };
-        if let Some(warps) = mw {
+            );
+        if mw {
             // FUSE_QUANT opt-in: inline activation quantization, skip the
             // separate quant_q8 dispatch. Only some dtypes have that build.
             if be_.cfg().kernels.vulkan.mmv_fuse_quant
@@ -6921,37 +6796,21 @@ fn quant_linear(
                 );
             }
             *mmv_memo = Some((*x, 1, in_f, "mmv"));
-            if unified_mmv_row1(be_.caps()) {
-                // Same kernel/reduction as the m>=3 verify tier, dispatched at rows=1 — see
-                // the fused-add branch above and `unified_mmv_row1`'s doc.
-                rec.linear_mmv_mrow_at(
-                    dt,
-                    w.addr,
-                    w_off,
-                    pool[&qa].as_ref(),
-                    pool[&dact].as_ref(),
-                    pool[&sact].as_ref(),
-                    None,
-                    y,
-                    1,
-                    in_f,
-                    out_f,
-                );
-            } else {
-                rec.linear_mmv_mw_at(
-                    dt,
-                    warps,
-                    w.addr,
-                    w_off,
-                    pool[&qa].as_ref(),
-                    pool[&dact].as_ref(),
-                    pool[&sact].as_ref(),
-                    None,
-                    y,
-                    in_f,
-                    out_f,
-                );
-            }
+            // Same kernel/reduction as the m>=3 verify tier, dispatched at rows=1 — see the
+            // fused-add branch above and `mmv_mw_choice`'s doc.
+            rec.linear_mmv_mrow_at(
+                dt,
+                w.addr,
+                w_off,
+                pool[&qa].as_ref(),
+                pool[&dact].as_ref(),
+                pool[&sact].as_ref(),
+                None,
+                y,
+                1,
+                in_f,
+                out_f,
+            );
         } else if m == 1
             && mmv_decode_enabled(&be_.cfg().kernels.vulkan)
             && be_.caps().i8_dot
@@ -9415,8 +9274,8 @@ mod tests {
     }
 
     /// THE symmetry invariant (the Q5_K token-divergence bug class, guarded at the policy level):
-    /// for EVERY dtype, the m=1 DECODE tier (`mmv_int8_decode_dtypes`) and the m>=3 MTP-VERIFY
-    /// tier (`mrow_int8_dtype_ok(.., verify: true)`) must agree on EVERY (vendor × env)
+    /// for EVERY dtype, the m=1 DECODE tier (`mmv_mw.decode_int8`) and the m>=3 MTP-VERIFY
+    /// tier (`mrow_int8_dtype_ok(.., verify: true)`) must agree on EVERY (vendor × setting)
     /// combination — int8 in both streams or in neither. A dtype that is int8 in one stream and
     /// f32-exact in the other flips the occasional greedy argmax between the spec and non-spec
     /// streams (this is precisely how the Q5_K attempt broke `mtp_spec_matches_target_only_greedy`,
@@ -9445,27 +9304,6 @@ mod tests {
         DType::Iq4Nl,
     ];
 
-    /// `mmv_mw_choice` reads WARPS with `?`: a format in the int8 decode set without a
-    /// `mmv_mw.warps` qualifier would silently drop off the tier. Every format any setting of the
-    /// tri-state can put on the decode set must have one.
-    #[test]
-    fn mmv_mw_dtypes_have_a_warps_qualifier() {
-        let caps = infr_core::backend::Capabilities::default();
-        let t = crate::tuning::tests::fixture_tuning("unknown");
-        for mmv_mw in [None, Some(true), Some(false)] {
-            let vk = infr_core::config::VulkanCfg {
-                mmv_mw,
-                ..Default::default()
-            };
-            for &dt in mmv_int8_decode_dtypes(&caps, &vk) {
-                assert!(
-                    t.mmv_mw_warps(dt).is_some(),
-                    "{dt:?} is on the int8 decode set but has no `mmv_mw.warps` qualifier"
-                );
-            }
-        }
-    }
-
     #[test]
     fn int8_decode_and_mrow_tiers_agree_on_policy_dtypes() {
         // The two vendors differ where the hardware does: wave64 RDNA3 against SIMD8/16 Arc, whose
@@ -9492,131 +9330,125 @@ mod tests {
             i8_dot: false,
             ..intel.clone()
         };
-        // `kernels.vulkan.mmv_mw`, the tri-state: `None` = unset (the shipping default),
-        // `Some(true)` = `INFR_MMV_MW=1` (any non-"0" value), `Some(false)` = `INFR_MMV_MW=0`.
-        // A VALUE per sweep step — no process env, no guard, no serialization needed.
-        let vkcfg = |mmv_mw: Option<bool>| infr_core::config::VulkanCfg {
-            mmv_mw,
-            ..Default::default()
+        // `mmv_mw.decode_int8` at its defaults, every format on, and every format off. A VALUE per
+        // sweep step — no process env, no guard, no serialization needed. The decode set reads
+        // no capability, so one device's tuning serves both vendors.
+        let set = |v: &str| {
+            let tune = format!("mmv_mw.decode_int8={v}");
+            crate::tuning::tests::fixture_tuning_env("unknown", &[("INFR_TUNE", &tune)])
         };
-        for mmv_mw in [None, Some(true), Some(false)] {
-            let vk = vkcfg(mmv_mw);
-            for (caps, vendor) in [(&amd, "amd"), (&intel, "intel")] {
-                for dt in POLICY_DTYPES {
-                    let decode_int8 = mmv_int8_decode_dtypes(caps, &vk).contains(&dt);
-                    let verify_int8 = mrow_int8_dtype_ok(caps, &vk, dt, true);
-                    assert_eq!(
-                        decode_int8, verify_int8,
-                        "{vendor} mmv_mw={mmv_mw:?} {dt:?}: decode int8={decode_int8} but \
-                         MTP-verify int8={verify_int8} — ASYMMETRIC (the Q5_K bug class)"
-                    );
-                    // Ordinary prefill is NEVER more conservative than MTP-verify (the decode set
-                    // is always a subset of the prefill set) — prefill has no partner to protect,
-                    // so it can only be equal or more permissive.
-                    let prefill_int8 = mrow_int8_dtype_ok(caps, &vk, dt, false);
-                    assert!(
-                        prefill_int8 || !verify_int8,
-                        "{vendor} mmv_mw={mmv_mw:?} {dt:?}: verify int8={verify_int8} but \
-                         prefill int8={prefill_int8} — prefill is stricter than verify, backwards"
-                    );
-                }
+        let settings = [
+            ("default", crate::tuning::tests::fixture_tuning("unknown")),
+            ("true", set("true")),
+            ("false", set("false")),
+        ];
+        for (setting, t) in &settings {
+            for dt in POLICY_DTYPES {
+                let decode_int8 = t.mmv_decode_int8(dt);
+                let verify_int8 = mrow_int8_dtype_ok(t, dt, true);
+                assert_eq!(
+                    decode_int8, verify_int8,
+                    "decode_int8={setting} {dt:?}: decode int8={decode_int8} but MTP-verify \
+                     int8={verify_int8} — ASYMMETRIC (the Q5_K bug class)"
+                );
+                // Ordinary prefill is NEVER more conservative than MTP-verify (the decode set is
+                // always a subset of the prefill set) — prefill has no partner to protect, so it
+                // can only be equal or more permissive.
+                let prefill_int8 = mrow_int8_dtype_ok(t, dt, false);
+                assert!(
+                    prefill_int8 || !verify_int8,
+                    "decode_int8={setting} {dt:?}: verify int8={verify_int8} but prefill \
+                     int8={prefill_int8} — prefill is stricter than verify, backwards"
+                );
             }
         }
-        // The rest of the assertions are on the SHIPPING default (`mmv_mw: None`).
-        let vk = vkcfg(None);
+        // The rest of the assertions are on the SHIPPING default.
+        let vk = infr_core::config::VulkanCfg::default();
+        let t = &settings[0].1;
         // The shipping AMD default, spelled out so a policy edit has to face it: Q2_K int8 in BOTH
         // decode and verify (the measured +20% win), Q3_K f32-exact in both. Q3_K's DECODE stays
         // off despite the accuracy isolation (see `mrow_int8_prefill_dtypes`'s doc) finding the
         // cliff was decode-side, not prefill-side — decode was never proven safe, just not (yet)
         // re-attempted, so it stays conservatively off pending its own measurement.
-        // Q3_K: OFF on every vendor — coherence cliff on mixed GGUFs (see
-        // mmv_int8_decode_dtypes). Intel previously had it default-on; the unified set
-        // drops it for safety. INFR_MMV_MW=1 still enables it for A/B.
-        assert!(!mmv_int8_decode_dtypes(&amd, &vk).contains(&DType::Q3K));
-        assert!(!mrow_int8_dtype_ok(&amd, &vk, DType::Q3K, true));
-        assert!(!mmv_int8_decode_dtypes(&intel, &vk).contains(&DType::Q3K));
-        // Q4_K is ON in the unified decode default: the throughput win (README footnote 3) is real.
-        assert!(mmv_int8_decode_dtypes(&amd, &vk).contains(&DType::Q4K));
-        assert!(mrow_int8_dtype_ok(&amd, &vk, DType::Q4K, true));
-        assert!(mmv_int8_decode_dtypes(&intel, &vk).contains(&DType::Q4K));
-        assert!(unified_mmv_row1(&amd), "rows=1 unified path must be on");
-        // Q2_K is ON in the unified decode default (+20.4% measured win on AMD).
-        assert!(mmv_int8_decode_dtypes(&amd, &vk).contains(&DType::Q2K));
-        assert!(mrow_int8_dtype_ok(&amd, &vk, DType::Q2K, true));
-        assert!(mmv_int8_decode_dtypes(&intel, &vk).contains(&DType::Q2K));
-        // Q5_K: decode measured a small LOSS on AMD (66.8 int8 vs 67.8 f32, -1.4%; see
-        // mmv_int8_decode_dtypes's doc) — OFF the decode/verify default on every vendor.
-        // Its ordinary-prefill win (+45%) IS banked below regardless.
-        assert!(!mmv_int8_decode_dtypes(&amd, &vk).contains(&DType::Q5K));
-        assert!(!mrow_int8_dtype_ok(&amd, &vk, DType::Q5K, true));
-        // Q6_K: decode-ON since the word-parallel `wdec` rewrite (see `mmv_int8_decode_dtypes`).
-        // Unified across all vendors.
-        assert!(mmv_int8_decode_dtypes(&amd, &vk).contains(&DType::Q6K));
-        assert!(mmv_int8_decode_dtypes(&intel, &vk).contains(&DType::Q6K));
-        assert!(!mrow_int8_dtype_ok(&amd, &vk, DType::Iq4Xs, true));
-        // The legacy 32-block set's decode default is a MEASURED split (see
-        // `mmv_int8_decode_dtypes`): Q4_0/Q5_0/Q5_1/IQ4_NL win at m=1 and are ON; Q8_0 LOSES
-        // (−4.2%) and Q4_1 washes, so both are decode-OFF and prefill-ONLY. Unified across all
-        // vendors — spelled out so a "finish the set" edit has to face the numbers.
-        for caps in [&amd, &intel] {
-            for dt in [DType::Q4_0, DType::Q5_0, DType::Q5_1, DType::Iq4Nl] {
-                assert!(
-                    mmv_int8_decode_dtypes(caps, &vk).contains(&dt),
-                    "{dt:?} decode"
-                );
-            }
-            for dt in [DType::Q8_0, DType::Q4_1] {
-                assert!(
-                    !mmv_int8_decode_dtypes(caps, &vk).contains(&dt),
-                    "{dt:?}: decode measured a loss/wash — prefill-only, do not flip without a number"
-                );
-                assert!(mrow_int8_prefill_dtypes(dt), "{dt:?} prefill win must stay");
-            }
+        // Q3_K: OFF by default — coherence cliff on mixed GGUFs (see `mmv_mw.decode_int8`'s
+        // rule). `INFR_TUNE=mmv_mw.decode_int8@q3_k=true` still enables it for A/B.
+        assert!(!t.mmv_decode_int8(DType::Q3K));
+        assert!(!mrow_int8_dtype_ok(t, DType::Q3K, true));
+        // Q4_K is ON in the default decode set: the throughput win (README footnote 3) is real.
+        assert!(t.mmv_decode_int8(DType::Q4K));
+        assert!(mrow_int8_dtype_ok(t, DType::Q4K, true));
+        // Q2_K is ON in the default decode set.
+        assert!(t.mmv_decode_int8(DType::Q2K));
+        assert!(mrow_int8_dtype_ok(t, DType::Q2K, true));
+        // Q5_K: no decode win on AMD — OFF the decode/verify default. Its ordinary-prefill win
+        // IS banked below regardless.
+        assert!(!t.mmv_decode_int8(DType::Q5K));
+        assert!(!mrow_int8_dtype_ok(t, DType::Q5K, true));
+        // Q6_K: decode-ON since the word-parallel `wdec` rewrite.
+        assert!(t.mmv_decode_int8(DType::Q6K));
+        // IQ4_XS has no int8 decode arm, so no qualifier: never on the decode set.
+        assert!(!t.mmv_decode_int8(DType::Iq4Xs));
+        assert!(!mrow_int8_dtype_ok(t, DType::Iq4Xs, true));
+        assert!(!settings[1].1.mmv_decode_int8(DType::Iq4Xs));
+        // The legacy 32-block set's decode default is a MEASURED split (see `mmv_mw.decode_int8`'s
+        // rule): Q4_0/Q5_0/Q5_1/IQ4_NL win at m=1 and are ON; Q8_0 loses and Q4_1 washes, so both
+        // are decode-OFF and prefill-ONLY — spelled out so a "finish the set" edit has to face it.
+        for dt in [DType::Q4_0, DType::Q5_0, DType::Q5_1, DType::Iq4Nl] {
+            assert!(t.mmv_decode_int8(dt), "{dt:?} decode");
+        }
+        for dt in [DType::Q8_0, DType::Q4_1] {
+            assert!(
+                !t.mmv_decode_int8(dt),
+                "{dt:?}: decode measured a loss/wash — prefill-only, do not flip without a number"
+            );
+            assert!(mrow_int8_prefill_dtypes(dt), "{dt:?} prefill win must stay");
         }
         // Every dtype's ORDINARY PREFILL is unconditionally on regardless of the decode/verify
         // policy above — this is the actual point of the split: prefill has no partner to protect.
-        // Unified across all vendors.
-        for caps in [&amd, &intel] {
+        for (setting, t) in &settings {
             for dt in POLICY_DTYPES {
                 assert!(
-                    mrow_int8_dtype_ok(caps, &vk, dt, false),
-                    "{dt:?} ordinary-prefill mrow must stay on"
+                    mrow_int8_dtype_ok(t, dt, false),
+                    "decode_int8={setting} {dt:?} ordinary-prefill mrow must stay on"
                 );
             }
         }
-        // Intel now takes the same unified rows=1 path (unconditional, part of the
-        // capability-first architecture).
-        assert!(unified_mmv_row1(&intel));
-        // The int8 mmv_mw tier itself, at a projection-sized GEMV: both vendors are offered the
-        // same build for every decode dtype, and the device without dp4a is offered none — the
-        // f32 path — even though the dtype is on the decode list.
+        // The int8 decode tier itself, at a projection-sized GEMV: both vendors are offered it for
+        // the same formats, and the device without dp4a is offered none — the f32 path — even
+        // though the dtype is on the decode list.
         let (in_f, out_f) = (4096, 4096);
-        // The per-dtype WARPS default is the same tuning parameter on every vendor.
-        let tuned = crate::tuning::tests::fixture_tuning("unknown");
         let mut offered = 0;
         for dt in POLICY_DTYPES {
-            let pick = mmv_mw_choice(&amd, &vk, &tuned, dt, in_f, out_f, false);
+            let pick = mmv_mw_choice(&amd, &vk, t, dt, in_f, out_f, false);
             assert_eq!(
                 pick,
-                mmv_mw_choice(&intel, &vk, &tuned, dt, in_f, out_f, false),
-                "{dt:?}: the mmv_mw tier differs by vendor"
+                mmv_mw_choice(&intel, &vk, t, dt, in_f, out_f, false),
+                "{dt:?}: the int8 decode tier differs by vendor"
             );
-            assert_eq!(
-                mmv_mw_choice(&no_dp4a, &vk, &tuned, dt, in_f, out_f, false),
-                None,
+            assert!(
+                !mmv_mw_choice(&no_dp4a, &vk, t, dt, in_f, out_f, false),
                 "{dt:?}: an int8 GEMV offered to a device without packed int8 dot"
             );
-            offered += usize::from(pick.is_some());
+            offered += usize::from(pick);
         }
         assert!(
             offered > 0,
             "no dtype reached the int8 tier — the comparison above proved nothing"
         );
-        // Q4_K takes its single-subgroup shape on both vendors.
-        assert_eq!(
-            mmv_mw_choice(&intel, &vk, &tuned, DType::Q4K, in_f, out_f, false),
-            Some(1)
-        );
+        // Every format off: no format reaches the tier, on either vendor.
+        for dt in POLICY_DTYPES {
+            for caps in [&amd, &intel] {
+                assert!(!mmv_mw_choice(
+                    caps,
+                    &vk,
+                    &settings[2].1,
+                    dt,
+                    in_f,
+                    out_f,
+                    false
+                ));
+            }
+        }
     }
 
     /// The drift guard the SSOT lists promise (`infr_core::tensor::MOE_MMQ_DTYPES`'s doc): every
@@ -13328,14 +13160,14 @@ mod tests {
     /// `MoeFfn`, one without, and the MoE graph cut as the multi-GPU wrappers cut it
     /// (`crate::multi::segment`) to a segment holding the `Linear`s and not the `MoeFfn`. On (the
     /// default, and set on explicitly), the MoE graph and its segment build exactly the kernels of
-    /// `kernels.vulkan.mmv_mw = false` (no int8 GEMV) and get its output bits; the dense graph
+    /// `mmv_mw.decode_int8 = false` (no int8 GEMV) and get its output bits; the dense graph
     /// builds the kernels of the switch set off and gets its bits. Set off, every graph takes the
     /// int8 GEMV at both decode sites.
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn moe_decode_float_switch() {
-        // `None`: the default configuration; `Some(on)`: the parameter set; `mmv_mw = false`
-        // when `off_everywhere`.
+        // `None`: the default configuration; `Some(on)`: the parameter set; `mmv_mw.decode_int8`
+        // pinned off for every format when `off_everywhere`.
         let backend = |moe_float: Option<bool>, off_everywhere: bool| {
             let mut cfg = crate::test_config();
             if let Some(on) = moe_float {
@@ -13350,7 +13182,7 @@ mod tests {
                     });
             }
             if off_everywhere {
-                cfg.kernels.vulkan.mmv_mw = Some(false);
+                cfg.kernels.vulkan.tune.pin("mmv_mw.decode_int8", "false");
             }
             infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
         };
@@ -13519,7 +13351,7 @@ mod tests {
             );
             assert!(
                 !k_f32.iter().any(|k| int8_gemv(k)),
-                "{what}: mmv_mw = false built an int8 GEMV: {k_f32:?}"
+                "{what}: mmv_mw.decode_int8 = false built an int8 GEMV: {k_f32:?}"
             );
             assert_eq!(k_on, k_def, "{what}: switch on built other kernels");
             assert!(y_on == y_def, "{what}: switch on changed the output bits");
@@ -14264,7 +14096,7 @@ mod tests {
 
     /// The decode tier offers the int8 mrow kernel only when the EXACT build the recorder will
     /// request exists: for every int8 decode dtype, layout knob and residual flag, on a discrete
-    /// and an integrated device, a `Some` from `mmv_mw_choice` must name a variant
+    /// and an integrated device, a `true` from `mmv_mw_choice` must name a variant
     /// `mmv_mrow_variant` can load. The residual builds exist only at `mmv_m4`, so with that knob
     /// off a fused decode must be declined, not offered.
     #[test]
@@ -14284,11 +14116,17 @@ mod tests {
                                 let vk = infr_core::config::VulkanCfg {
                                     mmv_m4: m4,
                                     mmv_o4: o4,
-                                    mmv_mw: Some(true),
                                     ..Default::default()
                                 };
                                 let out_f = 4096;
-                                let t = tuned_for(integrated);
+                                let t = crate::tuning::tests::fixture_tuning_env(
+                                    if integrated {
+                                        "raphael-igpu-amdwin"
+                                    } else {
+                                        "rx7900xtx-amdwin"
+                                    },
+                                    &[("INFR_TUNE", "mmv_mw.decode_int8=true")],
+                                );
                                 let offered = mmv_mw_choice(&caps, &vk, &t, dt, in_f, out_f, res);
                                 let built = crate::recorder::mmv_mrow_variant(
                                     &vk,
@@ -14299,7 +14137,7 @@ mod tests {
                                     crate::recorder::MmvO4::of(&t),
                                 )
                                 .is_some();
-                                if offered.is_some() {
+                                if offered {
                                     assert!(
                                         built,
                                         "{dt:?} integrated={integrated} m4={m4} o4={o4} \

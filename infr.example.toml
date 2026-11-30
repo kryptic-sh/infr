@@ -176,7 +176,9 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # universal family; a little faster on some devices, see docs/config.md).
 # "queue.family" = "auto"
 # "gemv_sg.rows" = 4
-# "mmv_mw.warps@q4_k" = 1
+# Whether a one-row Linear of a weight format takes the int8 decode GEMV; false
+# keeps it on the float GEMV. Unqualified ("mmv_mw.decode_int8") sets every format.
+# "mmv_mw.decode_int8@q4_k" = false
 # "submit.budget_ms" = 250   # estimated GPU time, in ms, past which work is cut:
 #                            # a heavier prefill GEMM is recorded as ranges,
 #                            # each its own submit, and a submit closes at the

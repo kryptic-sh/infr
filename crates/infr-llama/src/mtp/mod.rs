@@ -90,7 +90,7 @@ pub struct MtpHeadWeights {
 ///
 /// TO RE-ENABLE: return `true` here, then make `mtp_spec_matches_target_only_greedy` pass again.
 /// The real fix is an accuracy mitigation (e.g. re-verify in f32 when the top-2 logit margin is
-/// below a threshold), NOT faster kernels — see `infr_vulkan`'s `mmv_int8_decode_dtypes` doc.
+/// below a threshold), NOT faster kernels — see `infr_vulkan`'s `mmv_mw_choice` doc.
 pub fn mtp_enabled() -> bool {
     false
 }

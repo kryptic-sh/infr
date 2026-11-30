@@ -18,8 +18,8 @@ fn blk_bytes(dt: DType) -> usize {
 #[ignore = "requires a Vulkan GPU"]
 fn mmv_mw_matches_native_mmv() {
     // No wave32-native gate: the kernel pins requiredSubgroupSize = sg_pref (32 outside Intel)
-    // and every device the backend accepts can pin 32 — so this validates on AMD/RADV too (the
-    // route is INFR_MMV_MW=1 opt-in there, default-on on Intel; see adapter::mmv_mw_choice).
+    // and every device the backend accepts can pin 32 — so this validates on AMD/RADV too. No
+    // decode tier dispatches this kernel (see adapter::mmv_mw_choice); this test does.
     let be = VulkanBackend::new().unwrap();
     // (in_f, out_f, dtype) — the decode projection shapes mmv_mw serves.
     let shapes = [

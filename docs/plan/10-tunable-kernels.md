@@ -242,7 +242,7 @@ id = "amd-rdna3-amdwin"
 match = { vendor = "amd", arch = "AmdRdna3", driver = "AMD_PROPRIETARY" }
 verified = "maintainer"            # or "contributor"
 source = { by = "…", device = "…", driver = "…", date = "…", command = "…", evidence = "…" }
-params = { "gemv_sg.nr" = 2, "mmv_mw.warps@q4_k" = 1 }
+params = { "gemv_sg.nr" = 2, "mmv_mw.decode_int8@q4_k" = false }
 ```
 
 Tests: schema; every parameter exists and is in range; every row names a vendor
@@ -301,15 +301,15 @@ them becomes a variant parameter in the table (S1, S10).
 **What S1 found.** Values migrated (`tuning::families`, `infr tune list`):
 `device.sg_pref` (the capability rule; alias `INFR_SG`); `gemv.variant`,
 `gemv_rm.*`, `gemv_sg.*`, `gemv_id_sg.enabled` (the `[kernels.vulkan.gemv]`
-group); `mmv_mw.warps@dtype` (per-format default, alias `mmv_mw_warps`);
-`mmv_mrow.o4_max_in_f` / `o4_all_widths` (the four-outputs GEMV rule: below 2048
-wide, or every width on an integrated GPU — not in the plan's list);
-`attn_flash.*` and `attn_pv.*` (the fixed count, `flash_min_rows`, `flash_bm32`
-and the split policy's five constants, one policy for the two flash sites and
-the PV site, which compute the same function); `attn_canvas.chunks`;
-`moe.small_m`; `split_k.fixed_grid` / `fill_per_cu` / `scale_by_cu`;
-`gemm_i8cm_kq.enabled` and `l_fill_per_cu` (the large-tile fill, not in the
-plan's list); `rmsnorm.wide` / `wide_min_dim`. Reported as `fixed`:
+group); `mmv_mw.warps@dtype` (per-format default, alias `mmv_mw_warps`; both
+deleted since, S13b and S13d); `mmv_mrow.o4_max_in_f` / `o4_all_widths` (the
+four-outputs GEMV rule: below 2048 wide, or every width on an integrated GPU —
+not in the plan's list); `attn_flash.*` and `attn_pv.*` (the fixed count,
+`flash_min_rows`, `flash_bm32` and the split policy's five constants, one policy
+for the two flash sites and the PV site, which compute the same function);
+`attn_canvas.chunks`; `moe.small_m`; `split_k.fixed_grid` / `fill_per_cu` /
+`scale_by_cu`; `gemm_i8cm_kq.enabled` and `l_fill_per_cu` (the large-tile fill,
+not in the plan's list); `rmsnorm.wide` / `wide_min_dim`. Reported as `fixed`:
 `attn_split.*` (`ATTN_SPLIT`, which `attn_live.comp` computes too),
 `mla.sg_width`, `quant_q8.blocks_per_wg`. The two rules measured on one driver
 (the split-K CU scaling and the int8 coopmat K-quant GEMM, both
@@ -319,8 +319,8 @@ change because the rows match exactly the devices the old driver check did.
 Everything else is a derive function, because it follows from a capability
 (`sg_pref`, the integrated-GPU `o4` rule) or is a plain constant.
 
-Differences from the plan as written: `mmv_mw.warps` reaches no dispatch today
-(`adapter::unified_mmv_row1` is always true, so the decode takes
+Differences from the plan as written: `mmv_mw.warps` reached no dispatch (S13d
+deleted it; `adapter::unified_mmv_row1` was always true, so the decode takes
 `native_mmv_mrow` at rows=1 and `native_mmv_mw` is never dispatched; the plan
 and the old docs said WARPS still affected Intel). The device facts S1 gathers
 omit the required-subgroup-size stages, the compute workgroup limits,
@@ -356,18 +356,18 @@ the removed variable is not read, a GPU bit-identity test for an A/B switch (or
 tolerance rows where it changes accuracy), and the docs, with a `Breaking` entry
 for anything v0.3.0 shipped. In order:
 
-| #    | Slice                                                                                                                                                                                                     |
-| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| S13a | **Done.** `honour_env` carries `INFR_TUNE_FILE`, `INFR_TUNE_DISABLE` and `INFR_NO_F16`; test helpers read `INFR_DEV` through the env layer                                                                |
-| S13b | **Done.** The 22 aliases and the alias machinery are removed; the dead `mmv_mw.warps@dtype` parameter moves to S13d (`docs/backlog.md` B-MMV-MW-WARPS-PARAM)                                              |
-| S13c | `nc_fa` → `attn_nc_fa.enabled`                                                                                                                                                                            |
-| S13d | The gate's int8 set: `gemm.mmq`, `mmv_mrow.enabled`, `mmv_mw.decode_int8@dtype` (today's per-format vendor policy as its default), and delete the dead `mmv_mw.warps@dtype` in the same slice             |
-| S13e | Delete `mmv_o4` (the `o4_*` parameters already express it); the mrow sub-switches `mmv_mrow.m4`, `.m16`, `.int8`, `.decode`, `.fuse_quant`                                                                |
-| S13f | GEMM tiles: a `gemm_tile` family (`warp`, `wide`, `small_bm`, `bm16`, `direct_a`, `mmq_fallback`)                                                                                                         |
-| S13g | Attention: `attn_flash.warp`/`stage`/`dequant`/`kv_bda`, `attn_pv.qk_warp`/`warp`, `attn_split.mrows` with its thresholds, `decode_spec`, `hd_spec`, `kv_inline`, `mla.sg` (tolerance, not bit-identical) |
-| S13h | DeltaNet: `deltanet.chunked`, `.split_prep`, `.seq_scan` (and `dn_chunk_scan`'s documented polarity checked against the code)                                                                             |
-| S13i | Fold `device.submit_dispatches` into `submit.initial_dispatches`, once a `0` kill switch is shown to be expressible                                                                                       |
-| S13j | The f32 GEMV switches and the default-off coopmat opt-ins                                                                                                                                                 |
+| #    | Slice                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S13a | **Done.** `honour_env` carries `INFR_TUNE_FILE`, `INFR_TUNE_DISABLE` and `INFR_NO_F16`; test helpers read `INFR_DEV` through the env layer                                                                                                                                                                                                                                                                                                                                                                    |
+| S13b | **Done.** The 22 aliases and the alias machinery are removed; the dead `mmv_mw.warps@dtype` parameter moves to S13d                                                                                                                                                                                                                                                                                                                                                                                           |
+| S13c | `nc_fa` → `attn_nc_fa.enabled`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| S13d | The gate's int8 set: `gemm.mmq`, `mmv_mrow.enabled`, `mmv_mw.decode_int8@dtype` (today's per-format vendor policy as its default), and delete the dead `mmv_mw.warps@dtype` in the same slice. **Partly done:** `mmv_mw.decode_int8@dtype` replaces `kernels.vulkan.mmv_mw` / `INFR_MMV_MW` (the old unset set as its default, the gate's Float class pins it off), and `mmv_mw.warps@dtype` is deleted with the dead `linear_mmv_mw` arms and `unified_mmv_row1`. `gemm.mmq` and `mmv_mrow.enabled` are open |
+| S13e | Delete `mmv_o4` (the `o4_*` parameters already express it); the mrow sub-switches `mmv_mrow.m4`, `.m16`, `.int8`, `.decode`, `.fuse_quant`                                                                                                                                                                                                                                                                                                                                                                    |
+| S13f | GEMM tiles: a `gemm_tile` family (`warp`, `wide`, `small_bm`, `bm16`, `direct_a`, `mmq_fallback`)                                                                                                                                                                                                                                                                                                                                                                                                             |
+| S13g | Attention: `attn_flash.warp`/`stage`/`dequant`/`kv_bda`, `attn_pv.qk_warp`/`warp`, `attn_split.mrows` with its thresholds, `decode_spec`, `hd_spec`, `kv_inline`, `mla.sg` (tolerance, not bit-identical)                                                                                                                                                                                                                                                                                                     |
+| S13h | DeltaNet: `deltanet.chunked`, `.split_prep`, `.seq_scan` (and `dn_chunk_scan`'s documented polarity checked against the code)                                                                                                                                                                                                                                                                                                                                                                                 |
+| S13i | Fold `device.submit_dispatches` into `submit.initial_dispatches`, once a `0` kill switch is shown to be expressible                                                                                                                                                                                                                                                                                                                                                                                           |
+| S13j | The f32 GEMV switches and the default-off coopmat opt-ins                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 Stay config, not tuning: the device masks applied before tuning resolves
 (`coopmat`, `f16`, `i8_dot`, `force_wave64`, `push_desc`), graph switches read

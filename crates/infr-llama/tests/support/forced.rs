@@ -457,8 +457,8 @@ pub const DIAGNOSIS_CONFIGS: &[GpuConfig] = &[
         },
         reference_kv: None,
     },
-    // The dense decode GEMVs on float activations, everything else as shipped:
-    // `kernels.vulkan.mmv_mw = false` empties the int8 decode set (`mmv_int8_decode_dtypes`), so
+    // The dense decode GEMVs on float activations, everything else as shipped: the tuning
+    // parameter `mmv_mw.decode_int8` pinned off empties the int8 decode set, so
     // a decode row's dense `Linear`s take the dequantizing GEMVs; a prefill chunk keeps its int8
     // multi-row GEMVs and GEMMs, and the routed experts their int8 batched GEMM. A model with
     // routed experts already runs this way as shipped (`mmv_mw.moe_float`).
@@ -466,7 +466,7 @@ pub const DIAGNOSIS_CONFIGS: &[GpuConfig] = &[
         name: "gpu-dense-decode-float",
         edit: |c| {
             int8_on(c);
-            c.kernels.vulkan.mmv_mw = Some(false);
+            tune_off(c, "mmv_mw.decode_int8");
         },
         reference_kv: None,
     },

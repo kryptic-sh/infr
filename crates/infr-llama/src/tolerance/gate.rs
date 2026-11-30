@@ -297,12 +297,13 @@ pub fn score_routing(
 /// the dp4a `mmq` GEMMs (the coopmat tier's and the non-coopmat tier's, which wave64 and devices
 /// without coopmat take), the int8 multi-row and decode GEMVs: `i8_dot` gates every packed-int8
 /// dot kernel, the dp4a K-quant GEMM with them (it runs only inside the non-coopmat tier's int8
-/// arm); the rest name the tiers it does not.
+/// arm); the rest name the tiers it does not. `mmv_mw.decode_int8` is pinned off unqualified, so
+/// every format leaves the int8 decode set, whatever a table row sets for one.
 pub fn vulkan_float(c: &mut EngineConfig) {
     let v = &mut c.kernels.vulkan;
     v.tune.pin("gemm_i8cm_kq.enabled", "false");
+    v.tune.pin("mmv_mw.decode_int8", "false");
     v.mmq = false;
-    v.mmv_mw = Some(false);
     v.mrow = false;
     v.i8_dot = false;
 }
@@ -1276,20 +1277,26 @@ mod tests {
                 ran.to_string(),
             )
         };
-        let unqualified: fn(&mut EngineConfig) = |c| c.kernels.vulkan.tune.pin("mmv_mw.warps", "4");
-        let on_q6k: fn(&mut EngineConfig) = |c| c.kernels.vulkan.tune.pin("mmv_mw.warps@q6_k", "4");
+        let unqualified: fn(&mut EngineConfig) =
+            |c| c.kernels.vulkan.tune.pin("mmv_mw.decode_int8", "false");
+        let on_q6k: fn(&mut EngineConfig) = |c| {
+            c.kernels
+                .vulkan
+                .tune
+                .pin("mmv_mw.decode_int8@q6_k", "false")
+        };
         assert_eq!(
-            over(unqualified, &user("mmv_mw.warps@q6_k=2")),
-            [row("mmv_mw.warps@q6_k", "2", "4")]
+            over(unqualified, &user("mmv_mw.decode_int8@q6_k=true")),
+            [row("mmv_mw.decode_int8@q6_k", "true", "false")]
         );
         assert_eq!(
-            over(on_q6k, &user("mmv_mw.warps=2")),
-            [row("mmv_mw.warps@q6_k", "2", "4")]
+            over(on_q6k, &user("mmv_mw.decode_int8=true")),
+            [row("mmv_mw.decode_int8@q6_k", "true", "false")]
         );
-        assert_eq!(over(on_q6k, &user("mmv_mw.warps@q4_k=2")), []);
+        assert_eq!(over(on_q6k, &user("mmv_mw.decode_int8@q4_k=true")), []);
         assert_eq!(
-            over(unqualified, &user("mmv_mw.warps=2")),
-            [row("mmv_mw.warps", "2", "4")]
+            over(unqualified, &user("mmv_mw.decode_int8=true")),
+            [row("mmv_mw.decode_int8", "true", "false")]
         );
     }
 

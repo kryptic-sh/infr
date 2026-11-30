@@ -6,6 +6,98 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Breaking
+
+- **`kernels.vulkan.mmv_mw` (`INFR_MMV_MW`) is removed**, with
+  `infr_core::config::VulkanCfg::mmv_mw`, and replaced by the Vulkan tuning
+  parameter **`mmv_mw.decode_int8@<format>`** (`q4_k`, `q6_k`, `q2_k`, `q3_k`,
+  `q5_k`, `q8_0`, `q4_0`, `q5_0`, `q4_1`, `q5_1`, `iq4_nl`): whether a one-row
+  `Linear` of that weight format takes the int8 decode GEMV, and an MTP verify
+  batch the int8 multi-row GEMV. Its default is the old unset set (on for Q2_K,
+  Q4_K, Q6_K, Q4_0, Q5_0, Q5_1 and IQ4_NL). The old `INFR_MMV_MW=0` /
+  `kernels.vulkan.mmv_mw=false` is `INFR_TUNE=mmv_mw.decode_int8=false` (or
+  `--set kernels.vulkan.tune.mmv_mw.decode_int8=false`), which sets every
+  format; `INFR_MMV_MW=1` is `mmv_mw.decode_int8=true`; one format is
+  `mmv_mw.decode_int8@q4_k=false`. The tolerance gate's Float class and the
+  `gpu-dense-decode-float` configuration pin it off and build the kernels they
+  built before. The old key is an unknown key and the old variable is not read.
+- **The Vulkan tuning parameter `mmv_mw.warps@<format>` is removed**: it reached
+  no dispatch, since every decode takes `native_mmv_mrow` at one row. A setting
+  of it is now an unknown parameter and refuses the device. The adapter's dead
+  `linear_mmv_mw` decode arms and `unified_mmv_row1` go with it; the recorder's
+  `linear_mmv_mw` stays for its parity tests. Every tuning hash and snapshot
+  changes once: each loses the `mmv_mw.warps` lines and gains the
+  `mmv_mw.decode_int8` ones.
+
+### Changed
+
+- **AMD RDNA4 under RADV decodes Q4_K on the float GEMV.** The new table row
+  `radv-rdna4-q4k-decode-float` (vendor `amd`, arch `AmdRdna4`, driver
+  `MESA_RADV`) sets `mmv_mw.decode_int8@q4_k = false`, so a Q4_K one-row
+  `Linear` takes `native_q4k_rm2_reg` / `_res` instead of the int8
+  `native_mmv_mrow_q4k_m4` / `_res`; Q6_K and the other formats keep int8
+  decode, and the AMD Windows driver is not matched. Measured on an RX 9060 XT
+  (`Vulkan0`), Mesa RADV 25.3.5, Linux, with
+  `infr bench <model> -p 0 -n 256 -d D -r 3`, A = `main` at `5ac0d13f` (int8
+  Q4_K decode) against B = the same commit with Q4_K out of the default int8
+  decode set (float Q4_K decode, Q6_K still int8, profile-confirmed), A B B A A
+  B B A per cell, 32 runs, all exit 0. Before each run the script waited until
+  the junction read below 50 °C, then sampled it: 45 to 50 °C (one reading of 50
+  °C). The 1-minute load average was 0.99 before the first run and fell to 0.00,
+  no other jobs ran, and sclk was sampled after each run. tg256 in t/s, the mean
+  of four runs (their range):
+
+  | model               | depth | A int8              | B float             | B/A   | sclk after, mean (range), A / B, MHz |
+  | ------------------- | ----- | ------------------- | ------------------- | ----- | ------------------------------------ |
+  | Qwen3-1.7B Q4_K_M   | 0     | 203.2 (202.4–203.7) | 213.2 (212.4–214.5) | +5.0% | 3022 (2970–3053) / 2953 (2921–2983)  |
+  | Qwen3-1.7B Q4_K_M   | 4096  | 155.8 (155.6–155.9) | 161.5 (161.3–161.7) | +3.7% | 3088 (3062–3117) / 3044 (3024–3063)  |
+  | Llama-3.2-1B Q4_K_M | 0     | 267.1 (265.6–267.6) | 277.2 (276.8–277.4) | +3.8% | 3005 (2669–3120) / 3001 (2861–3057)  |
+  | Llama-3.2-1B Q4_K_M | 4096  | 192.8 (192.7–192.9) | 197.5 (197.4–197.5) | +2.4% | 3229 (3213–3260) / 3176 (3172–3179)  |
+
+  The throughput ranges never overlap. The clocks were comparable: B's mean sclk
+  was lower in three cells and level in the fourth (Llama-3.2-1B at depth 0,
+  about 3005 against 3001 MHz, where B's lowest reading is above A's). Float
+  Q4_K decode is not bit-identical to int8: it no longer quantizes the
+  activations to int8, so it is held to the tolerance gate, not a bit-identity
+  check. On the same card (reference cache on, `INFR_TOL_REFCACHE` unset):
+
+  - `gpu_seam_tolerance` with the row on: 14 tests run, 14 passed, 13 skipped.
+  - The gate's Float class (`forced::vulkan_float`) builds a byte-identical
+    kernel list before (`main` at `dfbd289d`) and after this change, on
+    Qwen3-0.6B in `gpu_seam_tolerance_float_runs_build_no_int8_kernel`; the
+    `gpu-dense-decode-float` list is identical too.
+  - Decode KL against the CPU reference for the shipped `gpu` (Int8-class)
+    configuration, on the five Q4_K models of the gate and prompts 0 to 2. The
+    before run is `ba02b816` (int8 Q4_K decode, with the `radv-rdna4-flash-bm32`
+    row of the flash-tile branch, which `main` does not have); the after run is
+    this change (float Q4_K decode). The two compare because nothing else moved
+    between their logs: every `first:` and `prefill:` block of the 15 `gpu`
+    cells is identical, as are all 102 printed decode blocks (99 cells) of the
+    Float, FloatNoCoopmat and KvQ8 classes; what changed is the Int8 decode
+    blocks of `gpu` and `gpu-ub32`, and the prefill blocks of two `gpu-ub32`
+    cells (Qwen3-0.6B and Qwen3.5-0.8B prompt 1: the last prompt token goes to
+    the decode loop, so their 33 prefilled rows split into 32 and a one-row
+    chunk, which takes the decode GEMV; a true two-row chunk takes the float
+    multi-row GEMV and does not move, as LFM3 prompt 1 shows). The mean KL is
+    lower in 14 of 15 cells, often by 2 to 5 times (LFM3 prompt 1 5.39e-4 to
+    1.56e-4, Qwen3-0.6B prompt 2 1.09e-3 to 1.71e-4), and slightly higher in
+    one, gemma-3-1b prompt 0 (3.13e-4 to 3.48e-4). The worst-position KL is
+    lower in 13 of 15 and higher in ERNIE-0.3B prompt 0 (5.94e-3 to 1.095e-2,
+    while its mean fell from 1.05e-3 to 7.71e-4) and gemma-3-1b prompt 0
+    (1.02e-3 to 1.65e-3). Both worst positions are decode positions, past
+    `FIRST_ROWS`, so the Int8 rows' steady `kl_max` bounds them: ERNIE-0.3B's
+    4.9e-2, from 12.1% to 22.3% of it, and gemma-3-1b's 5.2e-1, from 0.20% to
+    0.32%. The top-1 token agreed at every scored position in every cell, before
+    and after. Among the near-tie positions, which top-1 does not score, those
+    where the GPU's top token is not the reference's went from 5 to 6 in all:
+    ERNIE-0.3B prompt 0 from 0 to 2 of 32 (reference top-1 rank worst 1, mean
+    6.25e-2), prompt 2 from 2 to 1, the other three unchanged at 1.
+  - The Float class itself (`gpu-float`, every decode GEMV float) stays far
+    below both: Qwen3-0.6B's worst decode KL is 2.6e-6 to 2.2e-5.
+
+  Not measured: any other RDNA4 card, any other model, prefill (which does not
+  read the parameter), an MTP verify batch (the speculative path is parked).
+
 ## [0.4.0] - 2026-11-30
 
 ### Breaking

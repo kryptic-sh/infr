@@ -128,8 +128,7 @@ infr run "$M" "hi" --set kv.type_k=q8_0 --set kv.type_v=q8_0
 ```
 
 - The path is the **config path**, never the `INFR_*` name. They are not 1:1:
-  `INFR_NO_GEMM_WARP` is `kernels.vulkan.gemm_warp=false`, and `INFR_MMV_MW` is
-  tri-state.
+  `INFR_NO_GEMM_WARP` is `kernels.vulkan.gemm_warp=false`.
 - An **unknown** path is a hard error with a did-you-mean (unlike the file layer
   — you typed it for this run, so silently ignoring it would give you a wrong
   answer with no second chance to notice):
@@ -335,10 +334,10 @@ without saying so.
 Every hardware-shaped number a Vulkan kernel choice depends on — a split count,
 a size threshold, rows per workgroup, a pinned subgroup width — is a **tuning
 parameter**, named `family.param` (and `family.param@qualifier` where it varies
-by quant format, e.g. `mmv_mw.warps@q4_k`). `infr tune list` names every one,
-with its range, its default rule and its value on your device; `infr tune show`
-prints the device, the key the table matched it by, the matched table rows, and
-each value with the level it came from:
+by quant format, e.g. `mmv_mw.decode_int8@q4_k`). `infr tune list` names every
+one, with its range, its default rule and its value on your device;
+`infr tune show` prints the device, the key the table matched it by, the matched
+table rows, and each value with the level it came from:
 
 ```
 $ infr tune show --dev Vulkan0
@@ -398,6 +397,20 @@ device runs what it ran before them; `gemm.kq_fma` is off everywhere unless set;
   rule, kept by the project owner's decision so that the desktop stays
   responsive), and on an integrated GPU under the AMD Windows driver by a table
   row; described under "Which queue inference runs on" below.
+
+`mmv_mw.decode_int8@<format>` decides, per weight format, whether a one-row
+`Linear` takes the int8 decode GEMV (`native_mmv_mrow_*` at one row, its
+activations quantized to int8 per 32-element block) on a device with an int8
+dot, and an MTP verify batch the int8 multi-row GEMV, so that the two streams
+match; off, both take the dequantizing float GEMVs. The formats are `q4_k`,
+`q6_k`, `q2_k`, `q3_k`, `q5_k`, `q8_0`, `q4_0`, `q5_0`, `q4_1`, `q5_1` and
+`iq4_nl`. Default: on for `q2_k`, `q4_k`, `q6_k`, `q4_0`, `q5_0`, `q5_1` and
+`iq4_nl`, off for the other four (`infr tune list` gives each reason), and
+`q4_k` off on AMD RDNA4 under RADV by the table row
+`radv-rdna4-q4k-decode-float`, where the float GEMV measured faster
+(`CHANGELOG.md`). `INFR_TUNE=mmv_mw.decode_int8=false` takes every format off
+the int8 decode GEMVs, `=true` puts every one on;
+`mmv_mw.decode_int8@q4_k=false` one format. Ordinary prefill does not read it.
 
 `mmv_mrow.q4k_packed_meta` makes the Q4_K four-output int8 decode GEMV
 (`native_mmv_mrow_q4k_o4`, `_o4_m4`, `_o4_m4_res`) read each super-block header
@@ -633,7 +646,7 @@ the last one that sets a parameter wins, per parameter:
 ```toml
 [kernels.vulkan.tune]
 "gemv_sg.rows" = 4
-"mmv_mw.warps@q4_k" = 2
+"mmv_mw.decode_int8@q4_k" = false
 
 [kernels.vulkan.tuning]
 rows = false              # INFR_TUNE_NO_ROWS: generic defaults only, no table rows

@@ -104,8 +104,9 @@ to 2.2%). With the dot back on (S2b) it no longer did (tg128 within 0.6% of 2
 rows on all three models), so that row was dropped again. The prefill chunk is
 `integrated_ubatch_rows`, not a table parameter, and 256 or 512 rows did not
 speed prefill up while the int8 dot was off. Sweep again now that prefill takes
-the int8 kernels: the chunk height, `mmv_mw.warps` and split-K become worth
-tuning. One row is in since, from a per-op profile: `gemm.dp4a_kq = false`
+the int8 kernels: the chunk height and split-K become worth tuning (the
+`mmv_mw.warps` named here then reached no dispatch and is deleted). One row is
+in since, from a per-op profile: `gemm.dp4a_kq = false`
 (`intel-xe-lp-anv-integrated-no-dp4a-kq`), which sends the K-quant prefill GEMMs
 to the per-dtype `mmq` tiles and raised pp512 3.8x on Qwen3-1.7B and
 Llama-3.2-1B and 1.5x on gemma-3-1b. The llama.cpp baseline is in

@@ -17,8 +17,8 @@
 //! Q5_K is the dtype this whole invariant is NAMED after: the historical Q5_K int8 attempt wired
 //! only the verify batch, left plain decode f32-exact, and flipped greedy tokens. It now has an
 //! int8 arm in the unified kernel, so it belongs here — even though its decode tier ships OFF (a
-//! measured throughput wash; see `adapter::mmv_int8_decode_dtypes`). This test exercises the
-//! kernels directly, so it proves bit-identity regardless of that policy switch — i.e. it stays
+//! measured throughput wash; see the tuning parameter `mmv_mw.decode_int8`). This test exercises
+//! the kernels directly, so it proves bit-identity regardless of that policy switch — i.e. it stays
 //! meaningful as the guard for whoever flips Q5_K on later.
 //!
 //! Before this fix, decode (m=1) dispatched a DIFFERENT kernel (`native_mmv_mw.comp`,
@@ -28,8 +28,7 @@
 //! that pre-fix gap (`linear_mmv_mw` WARPS=1 vs `linear_mmv_mrow` m=3 row 0, Q4_K, same exact-
 //! equality check this file uses) measured 1481/2048 output elements differing bit-for-bit (worst
 //! abs diff 1.53e-5) — plenty to flip a greedy token. `linear_mmv_mw` itself is untouched by this
-//! fix (Intel still uses it, see adapter.rs's `unified_mmv_row1`); AMD's decode tier simply no
-//! longer calls it for these dtypes.
+//! fix; no decode tier calls it any more, on any vendor (see adapter.rs's `mmv_mw_choice`).
 //!
 //! Run: cargo test -p infr-vulkan --test mmv_row1_bit_identical -- --ignored --nocapture
 use infr_core::backend::{Backend, BufferUsage};

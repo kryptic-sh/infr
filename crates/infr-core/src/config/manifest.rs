@@ -183,7 +183,6 @@ knobs! {
     "INFR_MMV_DECODE"       => "kernels.vulkan.mmv_decode",     Presence,    Ignored, "1",  migrated;
     "INFR_NO_MMV_M4"        => "kernels.vulkan.mmv_m4",         PresenceInv, Ignored, "1",  migrated;
     "INFR_NO_MMV_O4"        => "kernels.vulkan.mmv_o4",         PresenceInv, Ignored, "1",  migrated;
-    "INFR_MMV_MW"           => "kernels.vulkan.mmv_mw",         TriState,    Ignored, "0",  migrated;
     "INFR_MMV_FUSE_QUANT"   => "kernels.vulkan.mmv_fuse_quant", Presence,    Ignored, "1",  migrated;
     "INFR_NO_MROW"          => "kernels.vulkan.mrow",           PresenceInv, Ignored, "1",  migrated;
     "INFR_NO_MROW16"        => "kernels.vulkan.mrow16",         PresenceInv, Ignored, "1",  migrated;
@@ -383,9 +382,14 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
 ///   `config::tests::removed_unreleased_tuning_aliases_are_not_read`, which holds them unread. Do
 ///   not add them to `Config`.
 /// - `INFR_MMV_MW_WARPS` — DEAD, removed after v0.3.0: the alias of the Vulkan tuning parameter
-///   `mmv_mw.warps`, removed with `kernels.vulkan.mmv_mw_warps`. The only reference left is
-///   `config::tests::removed_mmv_mw_warps_spellings_are_not_read`, which holds both unread. Do not
-///   add either to `Config`.
+///   `mmv_mw.warps` (itself removed since), removed with `kernels.vulkan.mmv_mw_warps`. The only
+///   reference left is `config::tests::removed_mmv_mw_warps_spellings_are_not_read`, which holds
+///   both unread. Do not add either to `Config`.
+/// - `INFR_MMV_MW` — DEAD, removed after v0.3.0: the switch of the int8 decode GEMV set, removed
+///   with `kernels.vulkan.mmv_mw`; the Vulkan tuning parameter `mmv_mw.decode_int8@<format>`
+///   replaced both (`INFR_TUNE=mmv_mw.decode_int8=false` for every format). The only reference
+///   left is `config::tests::removed_mmv_mw_spellings_are_not_read`, which holds both unread. Do
+///   not add either to `Config`.
 /// - `INFR_SG`, `INFR_NO_GEMV_RM`, `INFR_GEMV_RM`, `INFR_GEMV_RM_MAXOUT`, `INFR_GEMV_RM_MINOUT`,
 ///   `INFR_NO_GEMV_SG`, `INFR_NO_GEMV_ID_SG`, `INFR_GEMV_SG_MINOUT`, `INFR_GEMV_SG_MAXOUT`,
 ///   `INFR_GEMV_SG_NR`, `INFR_NO_GEMV_REG`, `INFR_GEMV_VARIANT`, `INFR_MOE_SMALL_M`,
@@ -412,6 +416,7 @@ pub const NOT_KNOBS: &[&str] = &[
     "INFR_MMV_Q4K_META",
     "INFR_GFX_QUEUE",
     "INFR_MMV_MW_WARPS",
+    "INFR_MMV_MW",
     "INFR_SG",
     "INFR_NO_GEMV_RM",
     "INFR_GEMV_RM",

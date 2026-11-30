@@ -299,7 +299,7 @@ fn gpu_seam_tolerance_float_runs_build_no_int8_kernel() {
 
 /// The tuning parameter `mmv_mw.moe_float`, on as shipped, changes a routed-expert model's one-row
 /// `Linear`s and nothing else: on ERNIE-4.5-21B-A3B the shipped run builds exactly the kernels
-/// `gpu-dense-decode-float` (`kernels.vulkan.mmv_mw = false`) builds and gives the same logits
+/// `gpu-dense-decode-float` (`mmv_mw.decode_int8` pinned off) builds and gives the same logits
 /// bits; on Qwen3-0.6B (dense) it builds the kernels of `gpu-moe-decode-int8` (the parameter off)
 /// and gives its bits. Whether this device runs int8 decode GEMVs at all is read off the dense
 /// model's shipped run, which neither switch reaches: where it builds one, each model's
@@ -387,17 +387,19 @@ fn gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only() {
             );
             assert_ne!(
                 dense_float.1, moe_int8.1,
-                "{key}: mmv_mw = false changed no kernel, so this check cannot fail"
+                "{key}: mmv_mw.decode_int8 = false changed no kernel, so this check cannot fail"
             );
         } else {
             // The fp32 decode GEMVs (`gemv.kq_fma`) already serve every one-row Linear here.
             eprintln!(
                 "{key}: the dense model's shipped run builds no int8 decode GEMV on this device: \
-                 `mmv_mw = false` has nothing to turn off here, so it must change no kernel"
+                 `mmv_mw.decode_int8 = false` has nothing to turn off here, so it must change \
+                 no kernel"
             );
             assert_eq!(
                 dense_float.1, moe_int8.1,
-                "{key}: mmv_mw = false changed kernels on a run with no int8 dense decode GEMV"
+                "{key}: mmv_mw.decode_int8 = false changed kernels on a run with no int8 dense \
+                 decode GEMV"
             );
         }
         let want = if moe { &dense_float } else { &moe_int8 };
@@ -414,7 +416,7 @@ fn gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only() {
 
 /// The prefix every int8 GEMV build's name starts with (`native_mmv*`): the multi-warp
 /// (`native_mmv_mw_*`) and multi-row (`native_mmv_mrow_*`, which RADV runs at one row) builds that
-/// `kernels.vulkan.mmv_mw = false` moves off, and also the expert (`native_mmv_id_*`) and plain
+/// `mmv_mw.decode_int8 = false` moves off, and also the expert (`native_mmv_id_*`) and plain
 /// `native_mmv*` builds, which it does not. A run with none of them has no int8 decode GEMV for the
 /// switch to move. The same text is one of [`INT8_KERNEL_MARKERS`].
 const INT8_DENSE_DECODE_GEMV: &str = "native_mmv";

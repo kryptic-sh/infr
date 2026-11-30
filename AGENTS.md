@@ -65,6 +65,11 @@
   long or deep prefill and decode (long prompts, deep KV) faster: coding agents
   run at depth, and that is where speed matters most. Measure both ends, state
   the trade-off in the change, and keep the accuracy rule above.
+- Keep a correct kernel even when it is not faster on the devices we have. A
+  kernel that passes its accuracy checks (bit identity, or the tolerance rows)
+  lands behind its tuning parameter, off by default where it does not win, so
+  users on hardware we do not have can try it and report back. Record what was
+  measured and on which devices, in the parameter's docs and the backlog.
 - Do not shy away from a large refactor when it is worth it for correctness, for
   performance, or for both. Say what it buys, and verify it: a test that can
   fail for correctness, a measurement for performance.

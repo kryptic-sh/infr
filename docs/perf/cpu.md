@@ -414,6 +414,88 @@ at most, which the per-call kernels already stream from a large L3. A CPU with a
 smaller L3, or a longer chunk, may differ; both settings are kept so it can be
 tried (`backlog.md` § B235).
 
+**On the Ryzen 5 7600** (Zen 4, 32 MiB L3, Arch Linux, 6 compute threads,
+2026-12-01), the smaller L3 the paragraph above asks about. One release build at
+`9cae897b`, before `f67c4ced`, so `infr bench` still fed the old prompt (ids 0
+to 99, the one-hot-expert case) as in the table above. Both settings were
+measured through `--set`:
+
+- **Blocking:** off against `kernels.cpu.moe_blocking=true`, alternated over
+  three rounds per tier.
+- **Largest-first:** one pair at the default tier.
+
+The runs per arm and round were:
+
+- `infr --config <empty file> bench --dev cpu MODEL -p 512 -n 0 -r 3` and the
+  same at `-p 2048`;
+- the real-text run above, with the same 9000 bytes (3236 tokens on Qwen3, 3543
+  on ERNIE);
+- a shorter real-text run, the first 1500 bytes (602 and 656 tokens).
+
+Both models were Q4_K_M from the HF cache, in the page cache with about 27 GB
+free. The runs were serialized by hand with no other job (no `agent-lock` on
+this box). The busy share of all CPUs was 94 to 97% over each arm, more than six
+workers on twelve logical CPUs alone would give; why was not looked into. The
+1-minute load was 2.1 before the first arm and 10 to 12 before every later one,
+the previous arm's own.
+
+Each model's first arm (off, round 1) started from a cold mapping: its first
+pp512 rep read 55.7 t/s on ERNIE and 14.1 on Qwen3, against about 200 and 170
+warm. The pp512 column is therefore each round's fastest rep, not the mean of
+three. Each cell is the mean of the three rounds in t/s, with the number of
+rounds in which on was above off:
+
+| Model | Tier    | Cell       | Off   | On (blocking) | On/off      |
+| ----- | ------- | ---------- | ----- | ------------- | ----------- |
+| Qwen3 | default | pp512 best | 173.9 | 171.7         | −1.2% (1/3) |
+| Qwen3 | default | pp2048     | 89.9  | 90.7          | +0.9% (2/3) |
+| Qwen3 | default | real       | 62.4  | 64.2          | +3.0% (2/3) |
+| Qwen3 | default | short      | 156.4 | 155.8         | −0.4% (1/3) |
+| ERNIE | default | pp512 best | 207.4 | 204.4         | −1.4% (1/3) |
+| ERNIE | default | pp2048     | 154.0 | 149.0         | −3.2% (0/3) |
+| ERNIE | default | real       | 116.4 | 115.9         | −0.4% (1/3) |
+| ERNIE | default | short      | 198.2 | 195.5         | −1.4% (0/3) |
+| Qwen3 | AVX2    | pp512 best | 46.5  | 47.0          | +1.1% (3/3) |
+| Qwen3 | AVX2    | pp2048     | 37.0  | 37.1          | +0.3% (2/3) |
+| Qwen3 | AVX2    | real       | 31.8  | 32.6          | +2.4% (3/3) |
+| Qwen3 | AVX2    | short      | 45.6  | 45.7          | +0.2% (2/3) |
+| ERNIE | AVX2    | pp512 best | 42.0  | 42.4          | +1.0% (3/3) |
+| ERNIE | AVX2    | pp2048     | 38.4  | 39.1          | +1.8% (3/3) |
+| ERNIE | AVX2    | real       | 36.1  | 36.4          | +0.9% (3/3) |
+| ERNIE | AVX2    | short      | 41.9  | 42.1          | +0.3% (3/3) |
+
+Qwen3's default-tier real-text gain rests on its cold first round. Off read 60.0
+there, against 63.9 and 63.1 later, and that run decoded at 2.6 tok/s against
+about 11 in every other arm: the old bench prompt before it had paged in little
+more than one expert a layer. Without round 1, Qwen3's default-tier cells read
++0.1% (pp512 best), +2.1% (pp2048), +0.4% (real) and −1.7% (short), mixed signs
+around level.
+
+The largest-first pair at the default tier, one round each with largest-first
+run first (not alternated), read as follows:
+
+- **Qwen3:** −1.4% at pp512 (fastest rep), −1.1% at pp2048, +4.6% on real text
+  and +1.0% short.
+- **ERNIE:** +1.4%, +3.4%, +0.1% and −1.4%.
+
+One unalternated round decides nothing at this spread.
+
+**So on the 7600 the blocking stays off at the default tier, and may gain with
+AVX2 forced.**
+
+- **Default tier (AVX-512 VNNI):** it loses on ERNIE at every cell (−3.2% at
+  pp2048, below off in all three rounds), and on Qwen3 it is level, with mixed
+  signs, once the cold round is set aside.
+- **AVX2 forced:** it was above off in 22 of 24 rounds across both models and
+  every cell. Real text gains +0.9% and +2.4%, every round above off, and short
+  text +0.2% and +0.3%. Nothing lost.
+
+This is the result the 9950X3D did not give: there, the AVX2 real-text cells
+were +0.4% and −0.9%, inside the spread. Three rounds a cell is thin for gains
+this size. A per-tier default (blocking on at AVX2) needs it repeated over six
+rounds, on real text and the new bench prompt. AVX2-only x86 CPUs are the ones
+it would reach.
+
 ## The bench prompt's routing, before and after (2026-11-30)
 
 `infr bench` used to feed token ids 0 to 99, repeating; it now feeds seeded

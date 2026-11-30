@@ -13023,11 +13023,14 @@ The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
   Both are bit-identical. On the 9950X3D the blocking gained on `infr bench`'s
   prompt (up to +3.5% with AVX2 forced) but stayed within ±1% on real text, and
   largest-first lost about 3% on real text (gaining at most +1.2% on the bench
-  prompt) (`perf/cpu.md`, "MoE expert GEMMs"). Not measured: the 7600 and the
-  i7-1355U, whose smaller L3 may change the blocking's verdict, and chunks
-  larger than the 1024-row default. Why largest-first loses was not
-  investigated; a guess is that it puts the small, weight-bound buckets' tasks
-  together at the end, where they contend for memory bandwidth.
+  prompt) (`perf/cpu.md`, "MoE expert GEMMs"). On the Ryzen 5 7600 (32 MiB L3,
+  three rounds per tier), the blocking loses at the default tier on ERNIE (−3.2%
+  at pp2048) and is level on Qwen3. With AVX2 forced it gained in 22 of 24
+  rounds, real text +0.9% and +2.4%. A per-tier default (on at AVX2) wants a
+  six-round repeat on real text and the new bench prompt first. Not measured:
+  the i7-1355U and chunks larger than the 1024-row default. Why largest-first
+  loses was not investigated; a guess is that it puts the small, weight-bound
+  buckets' tasks together at the end, where they contend for memory bandwidth.
 - **OS arms run here: Windows, Linux and Apple silicon.** The Linux sysfs walk
   is tested against a fixture tree on every platform, and CI's Linux jobs run
   `this_host_reports_its_caches` against real sysfs. The macOS `sysctlbyname`

@@ -178,6 +178,13 @@ figures in `perf/cpu.md`, "MoE expert GEMMs: blocking and task order".
 - **Largest bucket first** (`kernels.cpu.moe_largest_first`): the task list in
   descending bucket size. It lost about 3% on real text on both models at the
   default tier, against at most +1.2% on the bench prompt, so it is off.
+- **On the Ryzen 5 7600** (2026-12-01, three alternated rounds per tier, the old
+  bench prompt, real text and a short real text): the blocking loses at the
+  default tier on ERNIE (−3.2% at pp2048, every round) and is level on Qwen3
+  once a cold first round is set aside. With AVX2 forced it was above off in 22
+  of 24 rounds, with real text +0.9% and +2.4%. **Open:** a per-tier default (on
+  at AVX2) once a six-round repeat on real text and the new bench prompt
+  confirms it. One largest-first pair settled nothing.
 - **Found on the way:** `infr bench`'s prompt then (ids 0 to 99, repeating)
   routed MoE models pathologically (one expert took nearly every token), so MoE
   work was measured on real text too, and every "bench prompt" figure above is

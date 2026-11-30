@@ -792,6 +792,9 @@ pub(crate) unsafe fn q6k_gemm_group_out(
     }
 }
 
+#[cfg(all(test, target_arch = "x86_64"))]
+mod bench;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -54,7 +54,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   row turns it on. It measured no gain at a shallow, an 8K and a 32K context
   (`attention_prefill_nc_fa_bench`): within about 1% of 1 on the Raphael iGPU
   and within about 4% on the RX 9060 XT, both under RADV (3 and 6 alternated
-  runs per value; `docs/backlog.md` B-LONG-CONTEXT-AUDIT).
+  runs per value), nor end to end on an Intel Xe1 or an NVIDIA MX550
+  (`infr bench` pp512 and tg64, 2 against 1; `docs/backlog.md`
+  B-LONG-CONTEXT-AUDIT).
 - **A microbenchmark of the Vulkan non-coopmat flash prefill attention.** The
   ignored test `attention_prefill_nc_fa_bench` (`crates/infr-vulkan`) times
   `attn_nc_fa` on Qwen3-1.7B-, Qwen3-8B- and windowed Gemma-shaped heads at a

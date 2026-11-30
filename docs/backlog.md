@@ -1152,9 +1152,47 @@ it is. Ranked by likely effect on long-context wall time.
 
    Under the depth rule as revised (a change that matches at depth and is faster
    shallow is taken), the MX550's G = 2 (+21% at d512 on the Qwen3-1.7B shape,
-   matching at depth) and Xe1's G = 2 are row candidates: the office runs an
-   end-to-end A/B (pp512 at d0, d8192 and d32768, G = 2 against 1) on each
-   before proposing one. No row for the two AMD Windows devices or RADV.
+   matching at depth) and Xe1's G = 2 were row candidates, so each got an
+   end-to-end A/B. Neither won, so neither device gets a row; nor do the two AMD
+   Windows devices or RADV. The A/B:
+   `infr bench <gguf> --dev D -p 512 -n 0 -d DEPTH -r REPS` (pp512) and
+   `-p 0 -n 64` (tg64), with `INFR_TUNE=attn_nc_fa.gqa_heads=G`, G = 1 and 2 in
+   three rounds ordered 1 2 / 2 1 / 1 2. Each model ran under its own
+   `agent-lock perf` lock, with no other agent jobs. It used a release build of
+   main from 2026-11-30 carrying the tiles as they landed. The figures are t/s:
+   the mean of the three rounds' results, then G = 2 against G = 1, with each
+   value's range over the rounds in brackets.
+
+   - **Intel Xe1** (Vulkan0, i7-1355U, Mesa ANV 26.3.1; 128-row prefill chunks;
+     pp reps 3 / 2 / 1 at d0 / d8192 / d32768, tg reps 3 / 2):
+     - Qwen3-1.7B (16/8 heads):
+       - pp512 d0: 296.8 → 287.4, −3.2% (291.9 to 305.1 against 271.5 to 298.0,
+         so noise).
+       - pp512 d8192: 114.1 → 115.1, +0.9%.
+       - pp512 d32768: 34.1 → 34.5, +1.1%.
+       - tg64 d0 and d8192: +0.0% and +0.3%.
+     - gemma-3-1b: every cell within 0.6%. pp512 gains +0.3%, +0.3% and +0.1% at
+       the three depths (379.5 → 380.5 at d0, 180.9 → 181.0 at d32768), with
+       ranges clear of G = 1's at d0 and d8192; a row is per device, though, and
+       Qwen3-4B below loses at depth.
+     - Qwen3-4B (32/8 heads):
+       - pp512 d0: 123.4 → 123.5, +0.1%.
+       - pp512 d8192: 44.3 → 44.4, +0.3%.
+       - pp512 d32768: 13.4 → 13.2, −1.5%. The ranges do not overlap (13.4 to
+         13.4 against 13.2 to 13.2).
+       - tg64 flat.
+
+     So the 32/8 model loses at depth, and no model wins shallow outside the
+     noise.
+
+   - **NVIDIA MX550** (Vulkan1, TU117, driver 620.73.04). Qwen3-1.7B does not
+     fit its 2.24 GiB, so Qwen3-0.6B and gemma-3-1b at depths each fits:
+     - Qwen3-0.6B: pp512 d0 898.3 → 901.1 (+0.3%), d4096 381.9 → 385.6 (+1.0%);
+       tg64 d0 and d4096 +0.1%.
+     - gemma-3-1b: pp512 d0 +0.0%, d8192 535.7 → 532.6 (−0.6%, one low G = 2
+       round), d16384 +0.0%; tg64 within 0.5%.
+
+     The microbench's shallow gain does not reach the end-to-end rate.
 
 3. **On the AMD Windows driver the coopmat flash prefill is held to its 32-row
    tile (read, certain; cost not measured).** `attention_prefill_flash` picks

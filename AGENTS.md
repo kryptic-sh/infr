@@ -63,8 +63,10 @@
 - Depth outweighs shallow work. A performance change that makes shallow prefill
   or decode (short prompts, small KV depth) slower is acceptable when it makes
   long or deep prefill and decode (long prompts, deep KV) faster: coding agents
-  run at depth, and that is where speed matters most. Measure both ends, state
-  the trade-off in the change, and keep the accuracy rule above.
+  run at depth, and that is where speed matters most. Take wins where they are:
+  a change that matches at depth (within the run-to-run spread) and is faster
+  shallow is accepted too. Measure both ends, state the trade-off in the change,
+  and keep the accuracy rule above.
 - Keep a correct kernel even when it is not faster on the devices we have. A
   kernel that passes its accuracy checks (bit identity, or the tolerance rows)
   lands behind its tuning parameter, off by default where it does not win, so

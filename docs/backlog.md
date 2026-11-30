@@ -599,6 +599,16 @@ use, where the earlier reading (in `docs/perf/cpu.md`, "MoE expert GEMMs") had
 1010 to 1023 in every layer and about half the experts idle; the two readings
 were not reconciled.
 
+### B-NCFA-TEST-MESSAGES — `run_attn_nc_fa`'s failures do not name the shape (2026-12-01)
+
+**Kind:** test diagnostics, not fixed. In `crates/infr-vulkan/src/recorder.rs`,
+`run_attn_nc_fa`'s finiteness and nondeterminism asserts name only `q_len`,
+`kv_len`, `hd` (and the ring), not `nh`, `nkv` or `window`, and its final
+mismatch assert names no shape at all; the `println!` before it does. A failure
+in `attention_prefill_nc_fa_matches_cpu` therefore has to be matched to its
+shape through the printed lines. Fix: put the full shape and the backend's
+`pv_unroll8` / `gqa_heads` in every assert message.
+
 ### B-UNNAMED-FLAKE — an unidentified flaky test (2026-11-29)
 
 **Kind:** flaky test, not identified and not investigated. Twice on 2026-11-29,

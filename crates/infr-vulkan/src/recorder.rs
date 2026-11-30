@@ -16940,12 +16940,29 @@ mod tests {
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attention_prefill_nc_fa_matches_cpu() {
-        for pv_unroll8 in [true, false] {
-            for gqa_heads in [1, 2, 4] {
-                let be = nc_fa_backend(pv_unroll8, gqa_heads);
-                for &shape in NC_FA_SHAPES {
-                    run_attn_nc_fa(&be, shape);
-                }
+        // Every configuration sees the same inputs, so each shape's host reference is computed
+        // once and checked against all of them.
+        let backends: Vec<VulkanBackend> = [true, false]
+            .into_iter()
+            .flat_map(|pv_unroll8| [1, 2, 4].map(|gqa_heads| nc_fa_backend(pv_unroll8, gqa_heads)))
+            .collect();
+        for &shape in NC_FA_SHAPES {
+            let (q_len, kv_len, nh, nkv, hd, window, scale, _) = shape;
+            let (q, k, v) = nc_fa_inputs(shape);
+            let want = attn_kv_cpu(
+                &q,
+                &k,
+                &v,
+                q_len,
+                nh,
+                nkv,
+                hd,
+                kv_len - q_len,
+                window,
+                scale,
+            );
+            for be in &backends {
+                run_attn_nc_fa(be, shape, (&q, &k, &v), &want);
             }
         }
     }
@@ -17371,15 +17388,19 @@ mod tests {
             .collect()
     }
 
-    /// Runs one [`NcFaShape`] on `be` three times and checks the three outputs agree bit for bit
-    /// and the first is within the host reference's bound.
-    fn run_attn_nc_fa(be: &VulkanBackend, shape: NcFaShape) {
-        let (q_len, kv_len, nh, nkv, hd, window, scale, ring_rows) = shape;
+    /// Runs one [`NcFaShape`] on `be` three times over `inputs` (its [`nc_fa_inputs`]) and checks
+    /// the three outputs agree bit for bit and the first is within the bound of `want`, the host
+    /// reference over the logical (position-ordered) K/V: the ring layout must be invisible.
+    fn run_attn_nc_fa(
+        be: &VulkanBackend,
+        shape: NcFaShape,
+        (q, k, v): (&[f32], &[f32], &[f32]),
+        want: &[f32],
+    ) {
+        let (q_len, kv_len, nh, nkv, hd, window, _, ring_rows) = shape;
         let pv_unroll8 = be.tuning().attn_nc_fa_pv_unroll8;
         let gqa_heads = be.tuning().attn_nc_fa_gqa_heads;
-        let pos_offset = kv_len - q_len;
-        let (q, k, v) = nc_fa_inputs(shape);
-        let outs = nc_fa_dispatch(be, shape, &q, &k, &v, 3);
+        let outs = nc_fa_dispatch(be, shape, q, k, v, 3);
         let got = &outs[0];
         assert!(
             got.iter().all(|x| x.is_finite()),
@@ -17393,11 +17414,9 @@ mod tests {
                  nondeterministic — dispatch 0 vs {run}: {ndiff} differ"
             );
         }
-        // reference over the LOGICAL (position-ordered) K/V — the ring layout must be invisible
-        let want = attn_kv_cpu(&q, &k, &v, q_len, nh, nkv, hd, pos_offset, window, scale);
         let err = got
             .iter()
-            .zip(&want)
+            .zip(want)
             .map(|(a, b)| (a - b).abs())
             .fold(0f32, infr_testkit::nan_max);
         println!(

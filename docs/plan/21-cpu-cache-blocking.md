@@ -154,6 +154,34 @@ S1 runs first because its figures are S2's baseline. S2 is the slice that makes
 the blocking reach most CPUs. S3 and S4 reuse S2's kernel shape. S5 to S7 close
 the measurement gaps. When the last slice lands, B235 is deleted.
 
+## S3 status
+
+**Done 2026-11-30** on the Ryzen 9 9950X3D, **both parts off by default**;
+figures in `perf/cpu.md`, "MoE expert GEMMs: blocking and task order".
+
+- **The blocking** (`kernels.cpu.moe_blocking`): the expert GEMMs take the
+  prefill blocking per bucket of routed tokens (`moe::stage_blocking`,
+  `moe::expert_route`), on the packed GEMM, the cached Q4_K pack and the
+  decode-once kernels, with no span level. Bit-identical:
+  `moe::tests::expert_gemm_range_is_bit_identical_under_every_blocking` (every
+  x86-64 tier, every route that holds rows, with a route check),
+  `moe_prefill_is_bit_identical_under_every_blocking` (the whole op, host tier
+  and AVX2, with a route check and the switch off) and `moe_batch_identity`'s
+  forced-blocking batch, seen red against a token-block offset on the cached
+  pack, a doubled sparse add, a skipped first token on the decode-once rows, and
+  the blocked branch disabled (route checks red). Six rounds on Qwen3-30B-A3B
+  and ERNIE-4.5-21B-A3B Q4_K_M (three with AVX2 forced): up to +3.5% on
+  `infr bench`'s prompt with AVX2 forced, but within ±1% on real text at both
+  tiers, so it is off. A task holds up to its own rows
+  (`Tiling::blocks_for_task`), with no balance cap.
+- **Largest bucket first** (`kernels.cpu.moe_largest_first`): the task list in
+  descending bucket size. It lost about 3% on real text on both models at the
+  default tier, against at most +1.2% on the bench prompt, so it is off.
+- **Found on the way:** `infr bench`'s prompt routes MoE models pathologically
+  (one expert takes nearly every token), so MoE work is measured on real text
+  too (`backlog.md` § B-BENCH-PROMPT-ROUTING). Not measured: the 7600 and the
+  laptop, whose smaller L3 is where the blocking might pay.
+
 ## S5 and S7 status
 
 **Done 2026-11-30** on the Ryzen 5 7600; figures in `perf/cpu.md`, "The span at

@@ -9,7 +9,11 @@
 //! steps after it) only if every one of those routes gives a row the bits it gets alone. This
 //! file pins that through the public op: one `execute` over `R` rows against `R` executes of one
 //! row each, on the same bytes, at every SIMD tier the host has (`kernels.cpu.max_tier`) and
-//! uncapped, and in reference mode (f32 activations at every row count).
+//! uncapped, and in reference mode (f32 activations at every row count). The production batch
+//! also runs with its expert GEMMs cache blocked (`kernels.cpu.moe_blocking`) at forced sizes
+//! small enough that every route holding rows splits its buckets into token blocks, and its tasks
+//! claimed largest bucket first, against the same one-row runs; each bank whose format has such a
+//! route at some tier of the host must have run blocked (`CpuBackend::moe_blocked_tasks`).
 //!
 //! It also checks that one row really takes the int8 path: on a quantized bank the one-row
 //! production output differs from the one-row reference output, and on a bank with no int8
@@ -18,8 +22,9 @@
 //! The ceiling is process-wide, so every case runs inside one test.
 //!
 //! What it cannot see: a wrong sparse-part add (`Q8::hi`, `kernels::vec_dot_hi`) in the expert
-//! GEMM. Both sides of each comparison take the same `moe::expert_gemm_range` route, so a fault
-//! there moves both alike. `moe::tests::expert_gemm_range_matches_the_single_token_kernels_bitwise`
+//! GEMM. The one-row runs and the unblocked batch take the same `moe::expert_gemm_range` add,
+//! and the blocked batch adds it after its blocked dense part the same way, so a fault there
+//! moves every side alike. `moe::tests::expert_gemm_range_matches_the_single_token_kernels_bitwise`
 //! catches it (its rows split, and it holds the GEMM to the one-row kernel plus `vec_dot_hi`), and
 //! `op_hashes`' spiky `MoeFfn` cases pin the value across tiers, thread counts and systems.
 //!
@@ -208,21 +213,54 @@ fn run(be: &CpuBackend, bank: &Bank, x: &[f32], rows: usize) -> Vec<f32> {
         .collect()
 }
 
-/// A backend at `tier` (`None`: no ceiling, the uncapped interpreter), in reference mode or not.
-fn backend(tier: Option<SimdTier>, reference: bool) -> CpuBackend {
+/// Whether the forced blocking must run blocked on `bank` at some tier this host has: where its
+/// format has a route that holds rows (the packed GEMM at AVX-512 VNNI, the decode-once kernels
+/// at AVX2), which the 32-element Q8_0 bank, the float bank and the bank with no int8 kernel do
+/// not have, and nowhere off x86-64.
+fn blocks_somewhere(bank: &Bank) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        match bank.name {
+            "Q5_K" => SimdTier::Avx512Vnni.supported(),
+            "Q8_0 32-block" | "Q2_K" | "F16" => false,
+            _ => SimdTier::Avx2.supported(),
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = bank;
+        false
+    }
+}
+
+/// The forced expert GEMM blocking the production batch also runs at (with its tasks claimed
+/// largest bucket first): rows a task holds, and tokens a block, both below the buckets the
+/// larger row counts give.
+const BLOCKED: (usize, usize) = (16, 3);
+
+/// A backend at `tier` (`None`: no ceiling, the uncapped interpreter), in reference mode or not,
+/// with the [`BLOCKED`] expert blocking forced or not.
+fn backend(tier: Option<SimdTier>, reference: bool, blocked: bool) -> CpuBackend {
     let mut cfg = Config::default();
     cfg.kernels.cpu.max_tier = tier;
     cfg.kernels.cpu.reference = reference;
+    if blocked {
+        cfg.kernels.cpu.prefill_rows = Some(BLOCKED.0);
+        cfg.kernels.cpu.prefill_tokens = Some(BLOCKED.1);
+        cfg.kernels.cpu.moe_blocking = true;
+        cfg.kernels.cpu.moe_largest_first = true;
+    }
     let be = CpuBackend::new_with(Arc::new(cfg));
     assert_eq!(simd::active(), tier.unwrap_or_else(SimdTier::best));
     be
 }
 
 /// Each row of an `R`-row `Op::MoeFfn` equals that row run alone, bit for bit, for every bank
-/// format, at every tier the host has and uncapped, in production and in reference mode; and one
-/// row takes int8 activations exactly where a batch does. Turns red if a row's activations are
-/// quantized with anything but their own scale, if an expert kernel's per-row result depends on
-/// its bucket's size or tile, or if one row and several take different activation paths.
+/// format, at every tier the host has and uncapped, in production (unblocked and with the
+/// [`BLOCKED`] expert blocking) and in reference mode; and one row takes int8 activations exactly
+/// where a batch does. Turns red if a row's activations are quantized with anything but their own
+/// scale, if an expert kernel's per-row result depends on its bucket's size, tile or token block,
+/// or if one row and several take different activation paths.
 #[test]
 fn prefill_moe_matches_one_row_moe_bitwise_for_every_bank_format() {
     let mut tiers: Vec<Option<SimdTier>> = SimdTier::ALL
@@ -236,14 +274,17 @@ fn prefill_moe_matches_one_row_moe_bitwise_for_every_bank_format() {
     for bank in banks() {
         let rmax = *ROWS.iter().max().unwrap();
         let x: Vec<f32> = (0..rmax * bank.ne).map(|i| val(7, i)).collect();
+        let mut blocked_tasks = 0usize;
         for &tier in &tiers {
             let tname = tier.map_or("uncapped", |t| t.name());
             let mut alone = [Vec::new(), Vec::new()];
-            for (k, reference) in [false, true].into_iter().enumerate() {
-                let be = backend(tier, reference);
-                alone[k] = (0..rmax)
-                    .map(|r| run(&be, &bank, &x[r * bank.ne..(r + 1) * bank.ne], 1))
-                    .collect::<Vec<_>>();
+            for (k, reference, blocked) in [(0, false, false), (0, false, true), (1, true, false)] {
+                let be = backend(tier, reference, blocked);
+                if !blocked {
+                    alone[k] = (0..rmax)
+                        .map(|r| run(&be, &bank, &x[r * bank.ne..(r + 1) * bank.ne], 1))
+                        .collect::<Vec<_>>();
+                }
                 for &rows in &ROWS {
                     let batch = run(&be, &bank, &x[..rows * bank.ne], rows);
                     for (r, one) in alone[k][..rows].iter().enumerate() {
@@ -257,13 +298,20 @@ fn prefill_moe_matches_one_row_moe_bitwise_for_every_bank_format() {
                                 "{} at {tname}{}: row {r} of {rows}, element {i}: {:e} in the \
                                  batch, {:e} alone",
                                 bank.name,
-                                if reference { " (reference)" } else { "" },
+                                match (reference, blocked) {
+                                    (true, _) => " (reference)",
+                                    (false, true) => " (blocked)",
+                                    (false, false) => "",
+                                },
                                 got[i],
                                 one[i]
                             ));
                         }
                         checked += 1;
                     }
+                }
+                if blocked {
+                    blocked_tasks += be.moe_blocked_tasks();
                 }
             }
             // One row is on the int8 path exactly where the format has one: production and
@@ -282,6 +330,12 @@ fn prefill_moe_matches_one_row_moe_bitwise_for_every_bank_format() {
                 if same { "equals" } else { "differs from" }
             );
         }
+        assert_eq!(
+            blocked_tasks > 0,
+            blocks_somewhere(&bank),
+            "{}: the forced blocking ran {blocked_tasks} tasks blocked",
+            bank.name
+        );
     }
     assert!(
         failures.is_empty(),
@@ -290,6 +344,6 @@ fn prefill_moe_matches_one_row_moe_bitwise_for_every_bank_format() {
         failures.join("\n")
     );
     let per: usize = ROWS.iter().sum();
-    assert_eq!(checked, banks().len() * tiers.len() * 2 * per);
+    assert_eq!(checked, banks().len() * tiers.len() * 3 * per);
     simd::set_max(None);
 }

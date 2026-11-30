@@ -32,6 +32,12 @@
 //! [`PER_ROW_ROWS`] rows a task, every token in one call, since each token block and each span
 //! would repeat the decode.
 //!
+//! **MoE experts.** The staged `Op::MoeFfn` GEMMs (`moe::expert_gemm_range`) take the same sizes
+//! on their packed and decode-once routes (`moe::stage_blocking`): a task there is one bucket's
+//! fixed range of rows, which holds [`Blocks::units`] of them at a time while the bucket's tokens
+//! pass [`Blocks::tokens`] at a time. A bucket no larger than one token block runs unblocked, and
+//! there is no span level (a bucket holds at most one chunk's tokens).
+//!
 //! **Bit identity.** Each output value is still computed by one kernel call, whose per-token
 //! result does not depend on which other tokens or rows share the call (every batch kernel is
 //! the single-token one per token, bit for bit). Blocking only reorders which values are
@@ -185,6 +191,30 @@ impl Tiling {
     /// is left out of the key, so the set stays as small as the model's set of weight shapes.
     pub(crate) fn blocks_for(&self, route: &'static str, dt: DType, s: Shape) -> Blocks {
         let b = self.blocks(s);
+        self.log_blocks(route, dt, s, b);
+        b
+    }
+
+    /// [`Self::blocks_for`] for a route whose tasks are already cut, `s.units` units each (the
+    /// MoE expert GEMMs, a task per fixed run of one bucket's rows, `moe::gemm_tasks`): the
+    /// units a task holds are capped to the task, not for balance, since the task count is set
+    /// already and holding fewer of a task's units would only add passes over its token
+    /// blocks. Logged once per route, format and unit shape.
+    pub(crate) fn blocks_for_task(&self, route: &'static str, dt: DType, s: Shape) -> Blocks {
+        // Units far past any balance share, so only the cache fit (or a forced size) and the
+        // task itself bound what a task holds.
+        let mut b = self.blocks(Shape {
+            units: usize::MAX,
+            ..s
+        });
+        b.units = b.units.min(s.units.max(1));
+        self.log_blocks(route, dt, s, b);
+        b
+    }
+
+    /// Log route `route`'s blocks `b` for shape `s` over a `dt` weight at debug level, the first
+    /// time the route, format and shape (its token count left out) are seen in the process.
+    fn log_blocks(&self, route: &'static str, dt: DType, s: Shape, b: Blocks) {
         if tracing::enabled!(tracing::Level::DEBUG) {
             use std::collections::HashSet;
             use std::sync::{Mutex, OnceLock};
@@ -209,7 +239,6 @@ impl Tiling {
                 );
             }
         }
-        b
     }
 }
 
@@ -239,7 +268,7 @@ impl Blocks {
 }
 
 /// `r` cut into consecutive ranges of `step` (the last one shorter).
-fn ranges(r: Range<usize>, step: usize) -> impl Iterator<Item = Range<usize>> {
+pub(crate) fn ranges(r: Range<usize>, step: usize) -> impl Iterator<Item = Range<usize>> {
     let end = r.end;
     r.step_by(step.max(1))
         .map(move |a| a..a.saturating_add(step).min(end))
@@ -296,22 +325,43 @@ pub(crate) fn for_decoded_rows_mut<'w, K: RowDots>(
     let b = tiling.blocks_for("per-row decode-once", dt, shape);
     for span in b.spans(m) {
         pool.for_chunk_runs_mut(out_t, m, b.units, &|o0, run| {
-            let mut decs: Vec<K::Dec> = Vec::new();
-            decs.resize_with(run.len() / m, K::Dec::default);
-            // Each row is decoded just before the first block's dot over it, while it is still
-            // in L1; the later blocks find it in the task's buffers.
-            let mut blocks = b.token_blocks(span.clone());
-            let first = blocks.next().expect("a span holds a token");
-            for (i, (dec, out)) in decs.iter_mut().zip(run.chunks_mut(m)).enumerate() {
-                k.decode(row(o0 + i), dec);
-                k.dot(dec, &acts[first.clone()], &mut out[first.clone()]);
-            }
-            for t in blocks {
-                for (dec, out) in decs.iter().zip(run.chunks_mut(m)) {
-                    k.dot(dec, &acts[t.clone()], &mut out[t.clone()]);
-                }
-            }
+            let blocks = b.token_blocks(span.clone());
+            decoded_rows_run(k, row, o0, acts, blocks, run, &mut Vec::new());
         });
+    }
+}
+
+/// One task of a decode-once route, without the pool: decode rows `o0..` (`row(o)` gives row
+/// `o`'s raw bytes), one for each `acts.len()` values of the o-major `run`, into `decs` (grown to
+/// as many as the run has rows, and reused across calls), and run `k` over every token block of
+/// `blocks` on them, every row over one block before the next. Each row is decoded just before
+/// the first block's dot over it, while it is still in L1; the later blocks find it in `decs`.
+/// [`for_decoded_rows_mut`] runs one per task and span; the MoE expert GEMMs
+/// (`moe::expert_gemm_range`) one per run of held rows.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn decoded_rows_run<'w, K: RowDots>(
+    k: &K,
+    row: &dyn Fn(usize) -> &'w [u8],
+    o0: usize,
+    acts: &[K::Act],
+    mut blocks: impl Iterator<Item = Range<usize>>,
+    run: &mut [f32],
+    decs: &mut Vec<K::Dec>,
+) {
+    let m = acts.len();
+    let rows = run.len() / m;
+    if decs.len() < rows {
+        decs.resize_with(rows, K::Dec::default);
+    }
+    let first = blocks.next().expect("a span holds a token");
+    for (i, (dec, out)) in decs.iter_mut().zip(run.chunks_mut(m)).enumerate() {
+        k.decode(row(o0 + i), dec);
+        k.dot(dec, &acts[first.clone()], &mut out[first.clone()]);
+    }
+    for t in blocks {
+        for (dec, out) in decs.iter().zip(run.chunks_mut(m)) {
+            k.dot(dec, &acts[t.clone()], &mut out[t.clone()]);
+        }
     }
 }
 

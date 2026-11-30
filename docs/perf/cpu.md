@@ -334,6 +334,82 @@ So the automatic blocks gain from L2 reuse: about 6% fewer L2 demand misses and
 same instructions. DRAM fills are within about 4%, slightly higher under the
 automatic blocks in every round (the weights stream once a pass either way).
 
+## MoE expert GEMMs: blocking and task order, measured (2026-11-30)
+
+Plan 21 S3. The staged `Op::MoeFfn` runs each expert's GEMM over the bucket of
+tokens routed to it, as a flat list of 64-row tasks (`moe::gemm_tasks`). Two
+changes were measured, both bit-identical and both now behind a setting, off by
+default:
+
+- **`kernels.cpu.moe_blocking`**: the expert GEMMs take the prefill blocking
+  (`moe::stage_blocking`). A bucket larger than one token block holds its rows
+  (packed 8-row groups at AVX-512 VNNI, the cached Q4_K pack, or decode-once
+  rows below it) while its tokens pass a block at a time. The blocks logged
+  (`RUST_LOG=infr_cpu=debug`, `cpu prefill blocks: MoE …`): on Qwen3-30B-A3B 92
+  tokens a block on the Q4_K gate/up and 244 on the `ffn_down`, every group of a
+  task held; on ERNIE-4.5-21B-A3B 72 and 120.
+- **`kernels.cpu.moe_largest_first`**: the tasks are claimed largest bucket
+  first (longest processing time first) instead of in expert order.
+
+**The routing.** `infr bench`'s prompt (token ids 0 to 99, repeating) sends
+nearly every token to one expert: on Qwen3-30B-A3B at 1024-row chunks one expert
+takes 1010 to 1023 tokens in every layer and about half get none. Real text
+spreads them: on 9 KB of markdown the hottest expert takes 330 to 834, the
+median 13 to 44, the 90th percentile 144 to 196, and 100 to 128 of 128 experts
+get some (`backlog.md` § B-BENCH-PROMPT-ROUTING). So every cell below was also
+measured on real text:
+`infr --config <empty file> run --dev cpu --max-new 1 MODEL "<prompt>"` with the
+first 9000 bytes of this file (at `74d3b272`) as the prompt, 3236 tokens on
+Qwen3 and 3543 on ERNIE, timed from the prefill line it prints (tokens over
+milliseconds).
+
+**Setup.** Ryzen 9 9950X3D, Windows 11, 16 compute threads, both models Q4_K_M
+from the HF cache and resident in the page cache (about 44 GB free).
+`infr --config <empty file> bench --dev cpu MODEL -p {512,2048} -n 0 -r 3` and
+the real-text run, per build, the three builds rotated through all six orders
+across six rounds (three at AVX2), under `agent-lock perf`, no other agent job;
+`\Processor(_Total)\% Processor Time` averaged 21 to 36% over each run. A0 is
+`main` at `74d3b272`. A is A0 with the largest-first order always on, and B is
+A0 with the blocking always on: the measured builds predate the two settings, so
+each ran its change unconditionally, with the same automatic sizes the setting
+gives (on these two models the cache fit already held every group of a task, as
+the setting's per-task cap now does). Each cell is the mean of the rounds in
+t/s, with their range; each change against A0, with the rounds it was above A0
+in.
+
+| Model | Tier    | Cell   | A0                  | A (largest first)   | B (blocking)        | A/A0        | B/A0        |
+| ----- | ------- | ------ | ------------------- | ------------------- | ------------------- | ----------- | ----------- |
+| Qwen3 | default | pp512  | 417.8 (415.2–419.9) | 415.6 (407.8–418.6) | 415.2 (409.3–418.9) | −0.5% (1/6) | −0.6% (1/6) |
+| Qwen3 | default | pp2048 | 239.4 (238.7–240.2) | 240.0 (236.0–241.5) | 240.8 (237.3–243.0) | +0.3% (5/6) | +0.6% (4/6) |
+| Qwen3 | default | real   | 71.7 (67.9–73.5)    | 69.3 (68.5–70.4)    | 71.7 (70.3–73.6)    | −3.2% (1/6) | +0.1% (3/6) |
+| ERNIE | default | pp512  | 482.1 (470.0–487.1) | 484.8 (481.8–488.4) | 484.0 (482.3–485.6) | +0.6% (2/6) | +0.4% (3/6) |
+| ERNIE | default | pp2048 | 382.7 (381.3–383.9) | 383.7 (382.0–385.1) | 383.1 (375.1–385.5) | +0.3% (4/6) | +0.1% (5/6) |
+| ERNIE | default | real   | 117.3 (114.1–119.9) | 113.7 (100.5–120.5) | 117.9 (116.7–119.8) | −3.0% (1/6) | +0.6% (5/6) |
+| Qwen3 | AVX2    | pp512  | 128.6 (127.6–129.3) | 129.8 (129.1–130.2) | 130.8 (130.6–130.9) | +1.0% (3/3) | +1.7% (3/3) |
+| Qwen3 | AVX2    | pp2048 | 103.4 (103.3–103.5) | 104.5 (104.4–104.7) | 106.5 (106.5–106.6) | +1.1% (3/3) | +3.0% (3/3) |
+| Qwen3 | AVX2    | real   | 53.0 (52.2–54.5)    | 52.2 (51.6–52.8)    | 53.2 (52.8–53.7)    | −1.4% (2/3) | +0.4% (2/3) |
+| ERNIE | AVX2    | pp512  | 115.7 (111.5–117.9) | 117.1 (114.4–118.8) | 119.8 (119.7–119.9) | +1.2% (2/3) | +3.5% (3/3) |
+| ERNIE | AVX2    | pp2048 | 106.0 (105.7–106.3) | 106.4 (106.0–106.8) | 108.2 (106.3–109.2) | +0.3% (3/3) | +2.0% (3/3) |
+| ERNIE | AVX2    | real   | 69.4 (69.2–69.7)    | 68.8 (67.7–69.9)    | 68.8 (67.4–70.1)    | −1.0% (1/3) | −0.9% (1/3) |
+
+"AVX2" runs every build with `INFR_CPU_MAX_TIER=avx2`, where the blocked routes
+are the decode-once kernels instead of the packed GEMM. An earlier six-round run
+on Qwen3 at the default tier measured a third build, the blocking and the
+largest-first order both always on, in place of B: A against A0 −0.8% / +0.8% /
+−3.6% (pp512, pp2048, real; 2, 6 and 1 of 6 rounds above), and that build
+against A −0.6% on real text (2 of 6) and +0.9% at pp2048 (6 of 6).
+
+**So both stay off.** The largest-first order lost on real text on both models
+at both tiers (about 3% at the default tier, below A0 in five rounds of six),
+while gaining up to +1.2% on the bench prompt (at AVX2), whose one hot expert is
+the case it was meant for. The blocking gained on the bench prompt, up to +3.0%
+at pp2048 and +3.5% at pp512 with AVX2 forced and every round above A0 there,
+but not on real text (+0.1% and +0.6% at the default tier, +0.4% and −0.9% at
+AVX2, inside the spread): real text's buckets are a few hundred tokens at most,
+which the per-call kernels already stream from a large L3. A CPU with a smaller
+L3, or a longer chunk, may differ; both settings are kept so it can be tried
+(`backlog.md` § B235).
+
 ## The bottleneck ranking (why the list is ordered as it is)
 
 1. **Fewer bytes (native quant coverage)** — dominant decode lever.

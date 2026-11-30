@@ -340,9 +340,12 @@ pub(crate) fn packed_group_bytes(dt: DType, nb: usize) -> usize {
 /// kernels' (`vec_dot_q*k_batch`) time, best of 5, three runs: Q6_K m=1 1.02-1.04, m=2
 /// 0.98-1.01, m=3 0.91-0.94, m=4 0.74-0.79. Q4_K (0.79 at m=1) and Q5_K (0.75 at m=1, with
 /// its fifth bit expanded in AVX2) win at every count.
+// The packed GEMM, whose routes read it, is x86-64 only.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub(crate) const Q6K_PACKED_MIN_TOKENS: usize = 3;
 
 /// [`Q6K_PACKED_MIN_TOKENS`] by dtype: the packed GEMM's break-even token count (1 = always).
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub(crate) fn packed_min_tokens(dt: DType) -> usize {
     match dt {
         DType::Q6K => Q6K_PACKED_MIN_TOKENS,

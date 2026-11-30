@@ -486,19 +486,35 @@ cfg_struct! {
         /// `INFR_CPU_REPACK_MB`: repack-cache byte budget, in MiB.
         repack_mb: usize = 4096,
         /// `INFR_CPU_PREFILL_ROWS`: weight rows one prefill `Op::Linear` task holds while its
-        /// token blocks pass over them, rounded down to the route's row group (eight rows on the
-        /// grouped kernels) and at least one group. Unset: sized from the caches one compute
-        /// thread gets (`infr_plat::cache`) on the packed GEMM, eight on the per-row kernels.
-        /// Speed only: every blocking gives the same bits.
+        /// token blocks pass over them (with [`CpuCfg::moe_blocking`], also one `Op::MoeFfn`
+        /// expert GEMM task, up to its own rows), rounded down to the route's row group (eight
+        /// rows on the grouped kernels) and at least one group. Unset: sized from the caches one
+        /// compute thread gets (`infr_plat::cache`) on the packed GEMM, eight on the per-row
+        /// kernels. Speed only: every blocking gives the same bits.
         prefill_rows: Option<usize> = None,
-        /// `INFR_CPU_PREFILL_TOKENS`: tokens in one block of a prefill `Op::Linear` task, the
-        /// activations it keeps in cache across its weight rows (at least one). Unset: sized
-        /// from the caches, as [`CpuCfg::prefill_rows`].
+        /// `INFR_CPU_PREFILL_TOKENS`: tokens in one block of a prefill `Op::Linear` task (with
+        /// [`CpuCfg::moe_blocking`], also of an `Op::MoeFfn` expert GEMM task), the activations
+        /// it keeps in cache across its weight rows (at least one). Unset: sized from the caches,
+        /// as [`CpuCfg::prefill_rows`].
         prefill_tokens: Option<usize> = None,
         /// `INFR_CPU_PREFILL_SPAN`: tokens one pass over the whole weight takes before the next
         /// pass starts, the activations every compute thread shares in the last-level cache (at
         /// least one). Unset: sized from the caches, as [`CpuCfg::prefill_rows`].
         prefill_span: Option<usize> = None,
+        /// Cache-block the prefill `Op::MoeFfn` expert GEMMs as the prefill `Op::Linear` is
+        /// ([`CpuCfg::prefill_rows`] and [`CpuCfg::prefill_tokens`], per bucket of the tokens
+        /// routed to one expert; no span level). Speed only: every blocking gives the same bits.
+        /// Off: on a Ryzen 9 9950X3D it gained on `infr bench`'s prompt, whose routing sends
+        /// nearly every token to one expert, but not on real text (`docs/perf/cpu.md`, "MoE
+        /// expert GEMMs"). No env key, like [`CpuCfg::reference`]:
+        /// `--set kernels.cpu.moe_blocking=true` or the TOML file.
+        moe_blocking: bool = false,
+        /// Claim the prefill `Op::MoeFfn` expert GEMM tasks largest bucket first (longest
+        /// processing time first) instead of in expert order. Speed only: every output is
+        /// written by one task either way. Off: it lost on real text on a Ryzen 9 9950X3D
+        /// (`docs/perf/cpu.md`, "MoE expert GEMMs"). No env key, like [`CpuCfg::reference`]:
+        /// `--set kernels.cpu.moe_largest_first=true` or the TOML file.
+        moe_largest_first: bool = false,
         /// `INFR_CPU_MAX_TIER`: the widest SIMD tier the CPU backend's kernels and
         /// `infr_core::math`'s slice functions may run (`scalar`; `avx2`, `avx512` or
         /// `avx512vnni` on x86-64; `dotprod` on aarch64: a [`crate::simd::SimdTier`] name; any

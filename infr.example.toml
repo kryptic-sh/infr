@@ -205,6 +205,8 @@ core_spread = true # pool threads off each other's SMT siblings (Windows; no env
 # prefill_rows = 64     # weight rows a task holds (INFR_CPU_PREFILL_ROWS)
 # prefill_tokens = 32   # tokens per block over them (INFR_CPU_PREFILL_TOKENS)
 # prefill_span = 512    # tokens per pass over the whole weight (INFR_CPU_PREFILL_SPAN)
+moe_blocking = false      # MoE expert GEMMs take the sizes above too (no env twin)
+moe_largest_first = false # MoE expert GEMM tasks largest bucket first (no env twin)
 # max_tier = "scalar" # SIMD ceiling for the kernels and math slices (scalar; x86-64: avx2/
 #                     # avx512/avx512vnni; aarch64: dotprod; another arch's tier = no ceiling);
 #                     # debug only, same bits at every tier; process-wide: the last CPU

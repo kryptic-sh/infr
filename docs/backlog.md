@@ -12692,7 +12692,16 @@ The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
   fits a 48 KiB L1d and the GEMM tile reads it from L2. Fitting it means
   splitting the reduction over the super-blocks with per-token partial sums held
   across the split, in the same order; not attempted.
-- **The MoE expert GEMMs** (`moe.rs`, `expert_gemm_range`) are not blocked.
+- **The MoE expert GEMMs' blocking and largest-first order are off by default**
+  (`kernels.cpu.moe_blocking`, `kernels.cpu.moe_largest_first`; plan 21 S3).
+  Both are bit-identical. On the 9950X3D the blocking gained on `infr bench`'s
+  prompt (up to +3.5% with AVX2 forced) but stayed within ±1% on real text, and
+  largest-first lost about 3% on real text (gaining at most +1.2% on the bench
+  prompt) (`perf/cpu.md`, "MoE expert GEMMs"). Not measured: the 7600 and the
+  i7-1355U, whose smaller L3 may change the blocking's verdict, and chunks
+  larger than the 1024-row default. Why largest-first loses was not
+  investigated; a guess is that it puts the small, weight-bound buckets' tasks
+  together at the end, where they contend for memory bandwidth.
 - **OS arms run here: Windows, Linux and Apple silicon.** The Linux sysfs walk
   is tested against a fixture tree on every platform, and CI's Linux jobs run
   `this_host_reports_its_caches` against real sysfs. The macOS `sysctlbyname`

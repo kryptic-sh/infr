@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::config::CpuCfg` has two new public fields**, `moe_blocking` and
+  `moe_largest_first` (see Added), so a struct literal that names every field no
+  longer compiles.
 - **`kernels.vulkan.mmv_mw` (`INFR_MMV_MW`) is removed**, with
   `infr_core::config::VulkanCfg::mmv_mw`, and replaced by the Vulkan tuning
   parameter **`mmv_mw.decode_int8@<format>`** (`q4_k`, `q6_k`, `q2_k`, `q3_k`,
@@ -51,6 +54,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   over the live keys, and the live rate as a fraction of an estimated fp32 peak
   (compute units × 64 lanes × 2 × the highest shader clock amdgpu lists; "peak
   unknown" where that cannot be read).
+- **`kernels.cpu.moe_blocking` and `kernels.cpu.moe_largest_first`**, both off
+  by default (no env twins). With `moe_blocking` the prefill `Op::MoeFfn` expert
+  GEMMs take the prefill cache blocking (`prefill_rows`, `prefill_tokens`) per
+  bucket of tokens routed to one expert, on the packed AVX-512 VNNI GEMM, the
+  cached Q4_K pack and the decode-once kernels; with `moe_largest_first` their
+  tasks are claimed largest bucket first instead of in expert order. Both give
+  the same bits. On a Ryzen 9 9950X3D the blocking gained up to +3.5% on
+  `infr bench`'s prompt (AVX2 forced) but stayed within ±1% on real-text prefill
+  of Qwen3-30B-A3B and ERNIE-4.5-21B-A3B, and largest-first lost about 3% on
+  real text against at most +1.2% on the bench prompt, so both are off and kept
+  for other CPUs to try (`docs/perf/cpu.md`, "MoE expert GEMMs").
+  `CpuBackend::moe_blocked_tasks` counts the tasks that ran blocked.
+  `infr_core::config::CpuCfg` gains the two public fields (see Breaking).
 - **Two tuning fixtures and a `tested` field.** `raphael-igpu-radv` (the Ryzen
   RDNA2 iGPU under Mesa RADV) and `rx9060xt-amdwin` (the RX 9060 XT under the
   AMD Windows driver) are measured fixtures with snapshots, and every fixture in

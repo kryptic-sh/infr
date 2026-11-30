@@ -352,6 +352,12 @@ pub struct CpuBackend {
     /// a test can tell which route a weight took.
     #[cfg(test)]
     decoded_linears: std::sync::atomic::AtomicUsize,
+    /// How many prefill `Op::MoeFfn` expert GEMM tasks ran cache blocked
+    /// ([`Self::moe_blocked_tasks`]).
+    moe_blocked_tasks: std::sync::atomic::AtomicUsize,
+    /// The same tasks by the route each ran blocked on, so a test can tell which routes ran.
+    #[cfg(test)]
+    moe_blocked_routes: Mutex<HashMap<moe::ExpertRoute, usize>>,
 }
 
 /// `default()` is `new()` — the env-sourced bridge, NOT `Config::default()`. Keeping them the same
@@ -402,6 +408,9 @@ impl CpuBackend {
             per_row_only: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             decoded_linears: std::sync::atomic::AtomicUsize::new(0),
+            moe_blocked_tasks: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            moe_blocked_routes: Mutex::default(),
         }
     }
 
@@ -445,6 +454,14 @@ impl CpuBackend {
     pub fn release_pool(&mut self) {
         self.pool = std::sync::OnceLock::new();
         self.tiling = std::sync::OnceLock::new();
+    }
+
+    /// How many prefill `Op::MoeFfn` expert GEMM tasks this backend has run cache blocked
+    /// (`kernels.cpu.moe_blocking`) over its whole life, cumulative across graphs, so a caller
+    /// can confirm the blocking reached its buckets.
+    pub fn moe_blocked_tasks(&self) -> usize {
+        self.moe_blocked_tasks
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The number of threads a job on this backend's pool runs on (the caller and the workers),
@@ -762,6 +779,26 @@ impl CpuBackend {
         false
     }
 
+    /// Note a staged `Op::MoeFfn` GEMM task's [`moe::expert_gemm_range`] result: the route it
+    /// ran cache blocked on, or [`moe::ExpertRoute::Fixed`] where it did not.
+    #[inline]
+    fn note_expert_task(&self, route: moe::ExpertRoute) {
+        if route == moe::ExpertRoute::Fixed {
+            return;
+        }
+        self.moe_blocked_tasks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        {
+            *self
+                .moe_blocked_routes
+                .lock()
+                .unwrap()
+                .entry(route)
+                .or_default() += 1;
+        }
+    }
+
     /// Wrap a zero-copy GGUF mmap view as a read-only weight buffer (no allocation, no `memcpy`).
     pub fn map_weight(&self, bytes: TensorBytes) -> Box<dyn Buffer> {
         Box::new(CpuBuffer::mapped_buf(bytes))
@@ -1038,7 +1075,7 @@ fn blk32_batch<const CAP: bool>(dt: DType, in_f: usize, q8_0_blk32: bool) -> Opt
 /// more. At AVX-512 it lost at both prompt sizes on a Ryzen 5 7600, so it keeps the batch
 /// kernel's fixed schedule there. The figures are in `docs/perf/cpu.md`.
 #[cfg(target_arch = "x86_64")]
-fn q8_0_decodes_once<const CAP: bool>() -> bool {
+pub(crate) fn q8_0_decodes_once<const CAP: bool>() -> bool {
     !simd::avx512::<CAP>()
 }
 
@@ -3629,21 +3666,16 @@ impl CpuBackend {
                     for (b, &(_, _, count)) in buckets.iter().enumerate() {
                         gu_off[b + 1] = gu_off[b] + out_gu * count;
                     }
-                    // 8-aligned o-chunks (64 rows) per bucket — the flat GEMM task list. Dynamic
-                    // claiming spreads a straggler expert's chunks over every idle thread, which
-                    // replaces both the old per-expert fan-out AND its nested straggler split.
-                    let gemm_tasks = |out_f: usize| -> Vec<(u32, u32, u32)> {
-                        let mut t = Vec::new();
-                        for b in 0..buckets.len() as u32 {
-                            let mut o = 0u32;
-                            while (o as usize) < out_f {
-                                let o1 = (o + 64).min(out_f as u32);
-                                t.push((b, o, o1));
-                                o = o1;
-                            }
-                        }
-                        t
-                    };
+                    // Each bucket's token count, which sizes its blocking (`moe::stage_blocking`)
+                    // and, with `kernels.cpu.moe_largest_first`, orders its tasks.
+                    let counts: Vec<usize> = buckets.iter().map(|&(_, _, n)| n).collect();
+                    let moe_blocking = self.cfg.kernels.cpu.moe_blocking;
+                    // 8-aligned o-chunks (`moe::GEMM_TASK_ROWS`) per bucket — the flat GEMM task
+                    // list. Dynamic claiming spreads a straggler expert's chunks over every idle
+                    // thread, which replaces both the old per-expert fan-out AND its nested
+                    // straggler split.
+                    let largest_first = self.cfg.kernels.cpu.moe_largest_first;
+                    let gemm_tasks = |out_f: usize| moe::gemm_tasks(&counts, out_f, largest_first);
 
                     // ── Stage A: gate/up activations, quantized ONCE per distinct row (the old
                     // per-expert gather re-quantized a row for every expert it routed to), then
@@ -3726,8 +3758,26 @@ impl CpuBackend {
                     } else {
                         rc.for_overwrite(gu_off[buckets.len()])
                     };
+                    // The bytes of one token's activation in a stage's `kind`, which size its token
+                    // blocks. The f32 activations' sizing is never used: `Raw` is not blocked.
+                    let token_bytes =
+                        |kind: ActsKind, q8: &[Q8], q832: &[Q8x32], in_f: usize| match kind {
+                            ActsKind::Super => q8.first().map_or(0, Q8::bytes),
+                            ActsKind::Blk32 => q832.first().map_or(0, Q8x32::bytes),
+                            ActsKind::Raw => 4 * in_f,
+                        };
                     {
                         let tasks = gemm_tasks(out_gu);
+                        let g_blk = moe::stage_blocking::<CAP>(
+                            self.tiling(),
+                            gdt,
+                            g_kind,
+                            ne,
+                            token_bytes(g_kind, &q8_pairs, &q832_pairs, ne),
+                            &counts,
+                            &|b| gu_packs[b].is_some(),
+                            moe_blocking,
+                        );
                         let gu_ptr = pool::SendPtr::new(gu_all.as_mut_ptr());
                         pool.run(tasks.len(), &|t| {
                             let (b, o0, o1) = tasks[t];
@@ -3740,20 +3790,31 @@ impl CpuBackend {
                                     (o1 - o0) * count,
                                 )
                             };
-                            expert_gemm_range::<CAP>(
+                            self.note_expert_task(expert_gemm_range::<CAP>(
                                 gb.expert(e),
                                 gdt,
                                 ne,
                                 out_gu,
                                 &acts_for(g_kind, b),
                                 gu_packs[b].as_deref(),
+                                g_blk[b],
                                 o0,
                                 o1,
                                 dst,
-                            );
+                            ));
                         });
                         if !fused_gate_up {
                             let ub = ub.as_ref().expect("split gate/up: up_exps missing");
+                            let u_blk = moe::stage_blocking::<CAP>(
+                                self.tiling(),
+                                udt,
+                                u_kind,
+                                ne,
+                                token_bytes(u_kind, &q8_pairs, &q832_pairs, ne),
+                                &counts,
+                                &|_| false,
+                                moe_blocking,
+                            );
                             let up_ptr = pool::SendPtr::new(up_all.as_mut_ptr());
                             pool.run(tasks.len(), &|t| {
                                 let (b, o0, o1) = tasks[t];
@@ -3766,17 +3827,18 @@ impl CpuBackend {
                                         (o1 - o0) * count,
                                     )
                                 };
-                                expert_gemm_range::<CAP>(
+                                self.note_expert_task(expert_gemm_range::<CAP>(
                                     ub.expert(e),
                                     udt,
                                     ne,
                                     nffx,
                                     &acts_for(u_kind, b),
                                     None,
+                                    u_blk[b],
                                     o0,
                                     o1,
                                     dst,
-                                );
+                                ));
                             });
                         }
                     }
@@ -3860,6 +3922,16 @@ impl CpuBackend {
                     let mut y_pairs = rc.for_overwrite(n_pairs * ne);
                     {
                         let tasks = gemm_tasks(ne);
+                        let d_blk = moe::stage_blocking::<CAP>(
+                            self.tiling(),
+                            ddt,
+                            d_kind,
+                            nffx,
+                            token_bytes(d_kind, &dq8_pairs, &dq832_pairs, nffx),
+                            &counts,
+                            &|_| false,
+                            moe_blocking,
+                        );
                         let y_ptr = pool::SendPtr::new(y_pairs.as_mut_ptr());
                         pool.run(tasks.len(), &|t| {
                             let (b, o0, o1) = tasks[t];
@@ -3867,17 +3939,18 @@ impl CpuBackend {
                             let (e, p0, count) = buckets[b];
                             let s_e = dscale.as_ref().map(|ds| ds[e]);
                             moe::with_block_scratch((o1 - o0) * count, |blk| {
-                                expert_gemm_range::<CAP>(
+                                self.note_expert_task(expert_gemm_range::<CAP>(
                                     db.expert(e),
                                     ddt,
                                     nffx,
                                     ne,
                                     &dacts_for(b),
                                     None,
+                                    d_blk[b],
                                     o0,
                                     o1,
                                     blk,
-                                );
+                                ));
                                 for i in 0..count {
                                     // SAFETY: pair rows `p0..p0 + count` belong to bucket `b`
                                     // alone and columns `o0..o1` to this task, so tasks write
@@ -6454,6 +6527,245 @@ mod tests {
                              blocking {b:?}: token {} row {}: got {g}, fixed {e}",
                             i / out_f,
                             i % out_f
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A prefill `Op::MoeFfn` gives the same bits under every cache blocking of its expert GEMMs
+    /// (`kernels.cpu.prefill_rows` / `prefill_tokens`, [`moe::ExpertBlocking`]) as with every
+    /// bucket in one token block, on every bank format with a route that holds rows: a split and
+    /// a fused (cached pack at AVX-512 VNNI) Q4_K gate/up, Q5_K, Q6_K (buckets on both sides of
+    /// its packed threshold), Q8_0 and Q5_0, at the host's tier and at AVX2 where the host has
+    /// more (the decode-once routes differ between them). The activations carry sparse parts, so
+    /// the sparse add runs after the blocked dense part (the rows past a bank's last 8-row group
+    /// are `moe::tests`' to check). With many rows a bucket, the forced blockings must have run
+    /// blocked on exactly the routes the rules, written here apart from `moe::expert_route`, give
+    /// the op's stages (the gate stage on the cached pack where there is one), and with
+    /// `kernels.cpu.moe_blocking` off on none. The tier ceiling is process-wide, as in
+    /// `linear_prefill_is_bit_identical_under_every_blocking`.
+    #[test]
+    fn moe_prefill_is_bit_identical_under_every_blocking() {
+        use crate::test_util::{spiky_row, synth_weights};
+        use infr_core::simd::SimdTier;
+        use infr_core::tensor::TensorDesc;
+        let (ne, nff, n_expert, n_used) = (768usize, 256usize, 4usize, 2usize);
+        struct ResetCeiling;
+        impl Drop for ResetCeiling {
+            fn drop(&mut self) {
+                infr_core::simd::set_max(None);
+            }
+        }
+        let _reset = ResetCeiling;
+        let mut tiers: Vec<Option<SimdTier>> = vec![None];
+        if cfg!(target_arch = "x86_64")
+            && SimdTier::Avx2.supported()
+            && infr_core::simd::active() > SimdTier::Avx2
+        {
+            tiers.push(Some(SimdTier::Avx2));
+        }
+        let backend =
+            |tier: Option<SimdTier>, rows: Option<usize>, tokens: Option<usize>, on: bool| {
+                let mut cfg = Config::default();
+                cfg.kernels.cpu.max_tier = tier;
+                cfg.kernels.cpu.prefill_rows = rows;
+                cfg.kernels.cpu.prefill_tokens = tokens;
+                cfg.kernels.cpu.moe_blocking = on;
+                let be = CpuBackend::new_with(Arc::new(cfg));
+                if let Some(t) = tier {
+                    assert_eq!(infr_core::simd::active(), t, "the ceiling did not hold");
+                }
+                be
+            };
+        let run = |be: &CpuBackend, dt: DType, fused: bool, w: &[Vec<u8>; 4], x: &[f32]| {
+            let rows = x.len() / ne;
+            let mut g = Graph::new();
+            let xi = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+            let ri = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+            let gu_rows = if fused { 2 * nff } else { nff };
+            let gi = g.weight(TensorDesc::new(vec![n_expert, gu_rows, ne], dt));
+            let ui = g.weight(TensorDesc::new(vec![n_expert, nff, ne], dt));
+            let di = g.weight(TensorDesc::new(vec![n_expert, ne, nff], dt));
+            let yi = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+            g.push(Op::MoeFfn {
+                x: xi,
+                router_x: xi,
+                router: ri,
+                gate_exps: gi,
+                up_exps: if fused { gi } else { ui },
+                down_exps: di,
+                down_scale: None,
+                fused_gate_up: fused,
+                dst: yi,
+                ne: ne as u32,
+                n_expert: n_expert as u32,
+                n_used: n_used as u32,
+                n_ff_exp: nff as u32,
+                scale: 1.0,
+                act: Activation::Silu,
+                gating: MoeGating::Softmax,
+                norm_w: true,
+                weight_before: false,
+                ep_band: None,
+                exp_probs_b: None,
+                n_expert_groups: 0,
+                n_expert_groups_used: 0,
+                swiglu_clamp: None,
+                expert_ids: None,
+            });
+            let mut bind = Bindings::new();
+            let mut bufs = Vec::new();
+            let x_bytes: Vec<u8> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
+            for (id, bytes, usage) in [
+                (xi, &x_bytes, BufferUsage::Activations),
+                (ri, &w[0], BufferUsage::Weights),
+                (gi, &w[1], BufferUsage::Weights),
+                (ui, &w[2], BufferUsage::Weights),
+                (di, &w[3], BufferUsage::Weights),
+            ] {
+                if fused && id == ui {
+                    continue;
+                }
+                let b = be.alloc(bytes.len(), usage).unwrap();
+                be.upload(b.as_ref(), bytes).unwrap();
+                bufs.push((id, b));
+            }
+            for (id, b) in &bufs {
+                bind.bind(*id, b.as_ref());
+            }
+            let yb = be.alloc(rows * ne * 4, BufferUsage::Readback).unwrap();
+            bind.bind(yi, yb.as_ref());
+            let plan = be.compile(&g).unwrap();
+            be.execute(plan.as_ref(), &bind).unwrap();
+            let mut o = vec![0u8; rows * ne * 4];
+            be.download(yb.as_ref(), &mut o).unwrap();
+            o.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32::from_le_bytes(*c))
+                .collect::<Vec<f32>>()
+        };
+        // The route a bucket of many tokens runs blocked on, on a `dt` bank (with a resident
+        // pack or not) at the active tier, from the routes' rules rather than `moe::expert_route`:
+        // the packed GEMM at VNNI (Q4_K, Q5_K, Q6_K; Q4_K on its pack where there is one), Q6_K's
+        // decode-once kernel from AVX2, Q4_K's and Q8_0's below AVX-512, Q5_0's below VNNI.
+        use moe::ExpertRoute;
+        let route_of = |dt: DType, pack: bool| -> Option<ExpertRoute> {
+            #[cfg(target_arch = "x86_64")]
+            {
+                let (avx2, avx512, vnni) = (
+                    simd::avx2::<true>(),
+                    simd::avx512::<true>(),
+                    simd::vnni::<true>(),
+                );
+                match dt {
+                    DType::Q4K if vnni && pack => Some(ExpertRoute::PackedCached),
+                    DType::Q4K | DType::Q5K | DType::Q6K if vnni => Some(ExpertRoute::Packed),
+                    DType::Q4K | DType::Q8_0 if avx2 && !avx512 => {
+                        Some(ExpertRoute::DecodeOnce(dt))
+                    }
+                    DType::Q6K if avx2 => Some(ExpertRoute::DecodeOnce(dt)),
+                    DType::Q5_0 if avx2 && !vnni => Some(ExpertRoute::DecodeOnce(dt)),
+                    _ => None,
+                }
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                let _ = (dt, pack);
+                None
+            }
+        };
+        let ran_routes = |be: &CpuBackend| -> std::collections::BTreeSet<String> {
+            let map = be.moe_blocked_routes.lock().unwrap();
+            map.iter()
+                .filter(|(_, &n)| n > 0)
+                .map(|(r, _)| format!("{r:?}"))
+                .collect()
+        };
+        let blockings: [(Option<usize>, Option<usize>); 5] = [
+            (Some(8), Some(1)),
+            (Some(16), Some(3)),
+            (Some(64), Some(5)),
+            (None, Some(2)),
+            (None, None),
+        ];
+        let cases = [
+            (DType::Q4K, false),
+            (DType::Q4K, true),
+            (DType::Q5K, false),
+            (DType::Q6K, false),
+            (DType::Q8_0, false),
+            (DType::Q5_0, false),
+        ];
+        let router: Vec<u8> = (0..n_expert * ne)
+            .flat_map(|i| ((((i * 37) % 101) as f32 - 50.0) / 400.0).to_le_bytes())
+            .collect();
+        for (tier, (dt, fused)) in tiers
+            .iter()
+            .flat_map(|&t| cases.iter().map(move |&c| (t, c)))
+        {
+            let scales = [(1.0, 1.0), (-0.5, 2.0)];
+            let gu_rows = if fused { 2 * nff } else { nff };
+            let w = [
+                router.clone(),
+                synth_weights(dt, n_expert * gu_rows, ne, 0x41, &scales),
+                synth_weights(dt, n_expert * nff, ne, 0x42, &scales),
+                synth_weights(dt, n_expert * ne, nff, 0x43, &scales),
+            ];
+            // A few rows give buckets of one to three tokens (Q6_K's packed threshold); many give
+            // buckets past every forced token block.
+            for rows in [3usize, 61] {
+                let x: Vec<f32> = (0..rows).flat_map(|r| spiky_row(r, ne)).collect();
+                let fixed = backend(tier, None, Some(usize::MAX), true);
+                let want = run(&fixed, dt, fused, &w, &x);
+                assert_eq!(
+                    fixed.moe_blocked_tasks(),
+                    0,
+                    "{dt:?}: one token block ran blocked"
+                );
+                drop(fixed);
+                // `kernels.cpu.moe_blocking = false` blocks nothing, whatever is forced.
+                let off = backend(tier, Some(8), Some(1), false);
+                let got = run(&off, dt, fused, &w, &x);
+                let ran = off.moe_blocked_tasks();
+                assert_eq!(
+                    ran, 0,
+                    "{dt:?} rows={rows}: blocking off, {ran} tasks ran blocked"
+                );
+                assert!(
+                    got.iter()
+                        .map(|v| v.to_bits())
+                        .eq(want.iter().map(|v| v.to_bits())),
+                    "{dt:?} rows={rows}: blocking off"
+                );
+                drop(off);
+                for (held, tokens) in blockings {
+                    let be = backend(tier, held, tokens, true);
+                    let got = run(&be, dt, fused, &w, &x);
+                    let at = format!(
+                        "{dt:?} fused={fused} rows={rows} tier {tier:?} rows {held:?} tokens \
+                         {tokens:?}"
+                    );
+                    // Many rows a bucket: every stage's buckets pass every forced token block, so
+                    // each stage ran blocked on its route (the gate stage on the pack, if any).
+                    if rows > 3 && tokens.is_some() {
+                        let want: std::collections::BTreeSet<String> =
+                            [route_of(dt, fused), route_of(dt, false)]
+                                .into_iter()
+                                .flatten()
+                                .map(|r| format!("{r:?}"))
+                                .collect();
+                        assert_eq!(ran_routes(&be), want, "{at}: the routes that ran blocked");
+                    }
+                    for (i, (g, e)) in got.iter().zip(&want).enumerate() {
+                        assert_eq!(
+                            g.to_bits(),
+                            e.to_bits(),
+                            "{at}: row {} element {}: got {g}, unblocked {e}",
+                            i / ne,
+                            i % ne
                         );
                     }
                 }

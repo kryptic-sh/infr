@@ -294,22 +294,32 @@ and these exist to force one off when bisecting a correctness or perf problem.
   debug switch: every CPU backend applies it when built, unset meaning no
   ceiling, so the last backend built decides for the whole process. A misspelt
   name is a config error at load; see [`math.md`](math.md)). And the prefill
-  `Op::Linear` cache blocking: `prefill_rows` (`INFR_CPU_PREFILL_ROWS`: weight
-  rows one task holds while its token blocks pass over them, rounded down to the
-  route's eight-row group where it has one), `prefill_tokens`
-  (`INFR_CPU_PREFILL_TOKENS`: tokens a task runs over those rows at a time) and
-  `prefill_span` (`INFR_CPU_PREFILL_SPAN`: tokens one pass over the whole weight
-  takes). Each unset is sized from the caches one compute thread gets, read from
-  the OS (`infr_plat::cache`: L1d, L2 and L3 with how many logical processors
-  share each, divided among the workers on it), so the defaults follow the CPU;
-  set, it is taken as given, at least one. Unset, the packed AVX-512 VNNI GEMM
-  (Q4_K, Q5_K, Q6_K) is blocked at every level; the decode-once per-row kernels
-  (x86-64 at AVX2 and up: Q6_K, Q5_0, and Q8_0 and Q4_K below AVX-512) keep
-  eight rows a task and take the automatic token blocks and spans; every other
-  per-row kernel keeps eight rows a task and every token in one call, since it
-  decodes a row again per call. Every blocking gives the same bits; they change
-  only speed. `RUST_LOG=infr_cpu=debug` logs each route's chosen sizes once per
-  route, format and weight shape (`cpu prefill blocks: …`). See
+  cache blocking of `Op::Linear` and of the `Op::MoeFfn` expert GEMMs:
+  `prefill_rows` (`INFR_CPU_PREFILL_ROWS`: weight rows one task holds while its
+  token blocks pass over them, rounded down to the route's eight-row group where
+  it has one), `prefill_tokens` (`INFR_CPU_PREFILL_TOKENS`: tokens a task runs
+  over those rows at a time) and `prefill_span` (`INFR_CPU_PREFILL_SPAN`: tokens
+  one pass over the whole weight takes). Each unset is sized from the caches one
+  compute thread gets, read from the OS (`infr_plat::cache`: L1d, L2 and L3 with
+  how many logical processors share each, divided among the workers on it), so
+  the defaults follow the CPU; set, it is taken as given, at least one. Unset,
+  the packed AVX-512 VNNI GEMM (Q4_K, Q5_K, Q6_K) is blocked at every level; the
+  decode-once per-row kernels (x86-64 at AVX2 and up: Q6_K, Q5_0, and Q8_0 and
+  Q4_K below AVX-512) keep eight rows a task and take the automatic token blocks
+  and spans; every other per-row kernel keeps eight rows a task and every token
+  in one call, since it decodes a row again per call. With `moe_blocking` (no
+  env twin; off by default) the MoE expert GEMMs take the same sizes on the same
+  kinds of route (the packed GEMM, the cached Q4_K pack, the decode-once
+  kernels), per bucket of the tokens routed to one expert; a bucket no larger
+  than one token block runs unblocked, and there is no span level. It is off
+  because on a Ryzen 9 9950X3D it gained on `infr bench`'s prompt (up to +3.5%
+  with AVX2 forced) but not on real text, where the experts' buckets are
+  smaller. `moe_largest_first` (no env twin; off by default) has those GEMMs
+  claim their tasks largest bucket first instead of in expert order; it lost
+  about 3% on real text there, against at most +1.2% on the bench prompt. Both
+  are kept for other CPUs to try. Every blocking and order gives the same bits;
+  they change only speed. `RUST_LOG=infr_cpu=debug` logs each route's chosen
+  sizes once per route, format and weight shape (`cpu prefill blocks: …`). See
   [`perf/cpu.md`](perf/cpu.md).
 
 **`kernels.vulkan.vram_limit`** (`INFR_VRAM_LIMIT`, the size grammar: `4g`,

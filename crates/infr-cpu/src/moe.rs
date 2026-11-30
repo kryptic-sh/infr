@@ -8,13 +8,15 @@ use crate::kernels::{
     vec_dot_q5k_batch, vec_dot_q6k_batch, vec_dot_q8_0_32_batch, vec_dot_q8_0_batch, Dots, HiBatch,
 };
 use crate::pool::SpinPool;
+use crate::prefill::{Kernel, Shape, Tiling};
 use crate::quant::{quantize_q8, quantize_q8_32};
 use crate::quant::{Q8x32, Q8};
-use crate::repack::{packed_min_tokens, Q4kPack};
 #[cfg(target_arch = "x86_64")]
 use crate::repack::{
-    q4k_gemm_group_out, q4k_pack_and_gemm_group, q6k_pack_and_gemm_group, GemmOut,
+    pack_and_gemm_groups, packed_min_tokens, q4k_gemm_group_out, q4k_pack_and_gemm_group,
+    q6k_pack_and_gemm_group, GemmOut,
 };
+use crate::repack::{packed_group_bytes, Q4kPack, TILE_TOKENS};
 use infr_core::graph::MoeGating;
 use infr_core::math;
 use infr_core::tensor::DType;
@@ -94,7 +96,18 @@ pub(crate) fn router_logits<const CAP: bool>(
     pool.for_chunks_mut(&mut lt, 8 * rows, 1, &|c, dst| {
         let o0 = c * 8;
         let o1 = (o0 + 8).min(n_expert);
-        expert_gemm_range::<CAP>(rbytes, rdt, ne, n_expert, &racts, None, o0, o1, dst);
+        expert_gemm_range::<CAP>(
+            rbytes,
+            rdt,
+            ne,
+            n_expert,
+            &racts,
+            None,
+            ExpertBlocking::NONE,
+            o0,
+            o1,
+            dst,
+        );
     });
     let mut logits = vec![0f32; rows * n_expert];
     pool.for_chunks_mut(&mut logits, n_expert, 4, &|r, lrow| {
@@ -216,6 +229,330 @@ pub(crate) fn top_experts(scores: &[f32], n_used: usize) -> Vec<usize> {
     idx
 }
 
+/// How [`expert_gemm_range`] runs a bank's 256-element (`Super`) or 32-element (`Blk32`) rows
+/// at this tier, by how its kernel treats a weight unit, which decides whether the GEMM can hold
+/// rows while blocks of the bucket's tokens pass over them (the dense prefill's blocking,
+/// [`crate::prefill`]). [`expert_route`] picks it; the unblocked kernels make the same choices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ExpertRoute {
+    /// The packed AVX-512 VNNI GEMM, each 8-row group packed per call (Q4_K and Q5_K, and Q6_K
+    /// at its packed threshold): blocked like the dense packed GEMM.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    Packed,
+    /// The packed GEMM on a resident [`Q4kPack`] (a fused Q4_K gate/up bank): its groups are
+    /// held as they are.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    PackedCached,
+    /// The decode-once per-row kernels of this format (`kernels::rows`): rows decoded once a
+    /// task and held.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    DecodeOnce(DType),
+    /// A kernel that decodes again on every call (the AVX-512 Q4_K and VNNI 32-block 8-row tiles,
+    /// the per-row Q5_K kernel, the 256-element Q8_0 kernel at AVX-512 and the 32-element one,
+    /// the scalar tier, every other architecture) or the f32 dots
+    /// (`Raw`): every token in one call, as before blocking.
+    Fixed,
+}
+
+/// The [`ExpertRoute`] of a `dt` bank of `in_f` inputs on `kind` activations, for a bucket of
+/// `count` tokens, with a resident pack (`has_pack`) or not: the same choices
+/// [`expert_gemm_range`]'s kernels make for the bank's 8-row groups.
+#[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
+pub(crate) fn expert_route<const CAP: bool>(
+    dt: DType,
+    kind: ActsKind,
+    in_f: usize,
+    count: usize,
+    has_pack: bool,
+) -> ExpertRoute {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use crate::kernels::rows::{Q4kRows, Q5_0Rows, Q6kRows, Q8_0Rows};
+        use crate::simd;
+        let vnni = simd::vnni::<CAP>();
+        match (kind, dt) {
+            (ActsKind::Super, DType::Q4K) if vnni && has_pack => ExpertRoute::PackedCached,
+            (ActsKind::Super, DType::Q4K | DType::Q5K) if vnni => ExpertRoute::Packed,
+            (ActsKind::Super, DType::Q6K) if vnni && count >= packed_min_tokens(dt) => {
+                ExpertRoute::Packed
+            }
+            (ActsKind::Super, DType::Q4K)
+                if !simd::avx512::<CAP>() && Q4kRows::<CAP>::new(in_f).is_some() =>
+            {
+                ExpertRoute::DecodeOnce(dt)
+            }
+            (ActsKind::Super, DType::Q6K) if Q6kRows::<CAP>::new(in_f).is_some() => {
+                ExpertRoute::DecodeOnce(dt)
+            }
+            (ActsKind::Super, DType::Q8_0)
+                if crate::q8_0_decodes_once::<CAP>() && Q8_0Rows::<CAP>::new(in_f).is_some() =>
+            {
+                ExpertRoute::DecodeOnce(dt)
+            }
+            (ActsKind::Blk32, DType::Q5_0) if !vnni && Q5_0Rows::<CAP>::new(in_f).is_some() => {
+                ExpertRoute::DecodeOnce(dt)
+            }
+            _ => ExpertRoute::Fixed,
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    ExpertRoute::Fixed
+}
+
+/// How one [`expert_gemm_range`] call blocks its bucket's tokens: a task holds `held_rows` of
+/// its weight rows (a whole number of 8-row groups on the packed routes) and runs them over the
+/// tokens `tokens` at a time, every held row over one block before the next. A bucket of at most
+/// `tokens` tokens runs as before blocking. The dense prefill's span level is not applied: a
+/// bucket holds at most one chunk's tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ExpertBlocking {
+    /// Tokens a task runs over its held rows at a time.
+    pub(crate) tokens: usize,
+    /// Weight rows a task holds while the token blocks pass.
+    pub(crate) held_rows: usize,
+}
+
+impl ExpertBlocking {
+    /// No blocking: every token in one call.
+    pub(crate) const NONE: Self = ExpertBlocking {
+        tokens: usize::MAX,
+        held_rows: usize::MAX,
+    };
+}
+
+/// The bytes one row of a decode-once `dt` bank of `in_f` inputs holds decoded.
+#[cfg(target_arch = "x86_64")]
+fn decoded_row_bytes<const CAP: bool>(dt: DType, in_f: usize) -> usize {
+    use crate::kernels::rows::{Q4kRows, Q5_0Rows, Q6kRows, Q8_0Rows, RowDots};
+    let bytes = match dt {
+        DType::Q4K => Q4kRows::<CAP>::new(in_f).map(|k| k.dec_bytes()),
+        DType::Q6K => Q6kRows::<CAP>::new(in_f).map(|k| k.dec_bytes()),
+        DType::Q8_0 => Q8_0Rows::<CAP>::new(in_f).map(|k| k.dec_bytes()),
+        DType::Q5_0 => Q5_0Rows::<CAP>::new(in_f).map(|k| k.dec_bytes()),
+        _ => None,
+    };
+    bytes.unwrap_or_else(|| panic!("{dt:?} has no decode-once kernel at this tier"))
+}
+
+/// The [`ExpertBlocking`] of each bucket of one staged `Op::MoeFfn` GEMM stage: buckets of
+/// `counts` tokens of `token_bytes` each over a `dt` bank of `in_f` inputs on `kind` activations,
+/// `has_pack(b)` whether bucket `b` has a resident pack. Each route that holds rows is sized once
+/// for the stage by `tiling`, as the dense prefill's route of the same kind is, for one task's
+/// rows ([`GEMM_TASK_ROWS`]; [`Tiling::blocks_for_task`]) and the stage's largest bucket on that
+/// route. A bucket no larger than its token block then runs unblocked, as it would sized alone
+/// (a block is capped to the tokens there are). A [`ExpertRoute::Fixed`] bucket gets
+/// [`ExpertBlocking::NONE`], and so does every bucket unless `on` (`kernels.cpu.moe_blocking`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stage_blocking<const CAP: bool>(
+    tiling: &Tiling,
+    dt: DType,
+    kind: ActsKind,
+    in_f: usize,
+    token_bytes: usize,
+    counts: &[usize],
+    has_pack: &dyn Fn(usize) -> bool,
+    on: bool,
+) -> Vec<ExpertBlocking> {
+    let n = counts.len();
+    if !on {
+        return vec![ExpertBlocking::NONE; n];
+    }
+    let routes: Vec<ExpertRoute> = (0..n)
+        .map(|b| expert_route::<CAP>(dt, kind, in_f, counts[b], has_pack(b)))
+        .collect();
+    // The largest bucket on the routes `on` picks.
+    let most = |on: &dyn Fn(ExpertRoute) -> bool| -> usize {
+        (0..n)
+            .filter(|&b| on(routes[b]))
+            .map(|b| counts[b])
+            .max()
+            .unwrap_or(0)
+    };
+    let packed = |r: ExpertRoute| matches!(r, ExpertRoute::Packed | ExpertRoute::PackedCached);
+    let packed_blk = match most(&packed) {
+        0 => ExpertBlocking::NONE,
+        m => {
+            let s = Shape {
+                units: GEMM_TASK_ROWS / 8,
+                unit_rows: 8,
+                unit_bytes: packed_group_bytes(dt, in_f / 256),
+                token_bytes,
+                tile: TILE_TOKENS,
+                kernel: Kernel::Packed,
+                m,
+            };
+            let bl = tiling.blocks_for_task("MoE packed GEMM", dt, s);
+            ExpertBlocking {
+                tokens: bl.tokens,
+                held_rows: 8 * bl.units,
+            }
+        }
+    };
+    let decoded = |r: ExpertRoute| matches!(r, ExpertRoute::DecodeOnce(_));
+    let decoded_blk = match most(&decoded) {
+        0 => ExpertBlocking::NONE,
+        #[cfg(target_arch = "x86_64")]
+        m => {
+            let dec = decoded_row_bytes::<CAP>(dt, in_f);
+            let s = Shape::decode_once(GEMM_TASK_ROWS, dec, token_bytes, m);
+            let bl = tiling.blocks_for_task("MoE decode-once", dt, s);
+            ExpertBlocking {
+                tokens: bl.tokens,
+                held_rows: bl.units,
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        _ => unreachable!("no decode-once route off x86-64"),
+    };
+    routes
+        .into_iter()
+        .map(|r| {
+            if packed(r) {
+                packed_blk
+            } else if decoded(r) {
+                decoded_blk
+            } else {
+                ExpertBlocking::NONE
+            }
+        })
+        .collect()
+}
+
+/// Run a decode-once kernel (`k`, `None` where the format has none at this tier) over rows
+/// `o0..o1` of a bank (`row(o)` its raw row `o`) for the tokens of `acts`, in `blk`'s blocking,
+/// into the o-major `out_t`: each run of `blk.held_rows` rows decoded once and held while the
+/// token blocks pass (`prefill::decoded_rows_run`). Returns false, writing nothing, without `k`.
+#[cfg(target_arch = "x86_64")]
+fn decode_once_rows<'w, K: crate::kernels::rows::RowDots>(
+    k: Option<K>,
+    row: &dyn Fn(usize) -> &'w [u8],
+    acts: &[K::Act],
+    blk: ExpertBlocking,
+    o0: usize,
+    o1: usize,
+    out_t: &mut [f32],
+) -> bool {
+    let Some(k) = k else { return false };
+    let count = acts.len();
+    let held = blk.held_rows.max(1);
+    let mut decs = Vec::new();
+    for (i, run) in out_t[..(o1 - o0) * count]
+        .chunks_mut(held * count)
+        .enumerate()
+    {
+        let blocks = crate::prefill::ranges(0..count, blk.tokens);
+        crate::prefill::decoded_rows_run(&k, row, o0 + i * held, acts, blocks, run, &mut decs);
+    }
+    true
+}
+
+/// The dense part of [`expert_gemm_range`]'s `Super` arm for rows `o0..o1`, blocked by `blk`,
+/// where `route` holds rows (see [`ExpertRoute`]); returns false, writing nothing, where it does
+/// not. The packed routes run each run of `blk.held_rows` rows' 8-row groups over the token
+/// blocks (the groups anchored at absolute multiples of eight, as unblocked), and the rows past
+/// the last full group on the per-row kernel (`dot_col`) as unblocked; the decode-once route
+/// runs every row through [`decode_once_rows`].
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
+fn super_blocked<const CAP: bool>(
+    route: ExpertRoute,
+    wbytes: &[u8],
+    dt: DType,
+    in_f: usize,
+    out_f: usize,
+    q8s: &[Q8],
+    q4k_pack: Option<&Q4kPack>,
+    blk: ExpertBlocking,
+    o0: usize,
+    o1: usize,
+    out_t: &mut [f32],
+    dot_col: &dyn Fn(usize, &mut [f32]),
+) -> bool {
+    use crate::kernels::rows::{Q4kRows, Q6kRows, Q8_0Rows};
+    let bpr = wbytes.len() / out_f;
+    let count = q8s.len();
+    let row = |o: usize| &wbytes[o * bpr..o * bpr + bpr];
+    match route {
+        ExpertRoute::Packed | ExpertRoute::PackedCached => {
+            let tiled_end = o1.min(out_f / 8 * 8).max(o0);
+            let groups = (tiled_end - o0) / 8;
+            let held = (blk.held_rows / 8).max(1);
+            let gout = GemmOut::o_major(&mut out_t[..8 * groups * count], count);
+            let rows = |g: usize| -> [&[u8]; 8] { std::array::from_fn(|i| row(o0 + 8 * g + i)) };
+            for g0 in (0..groups).step_by(held) {
+                let run = g0..(g0 + held).min(groups);
+                let blocks = crate::prefill::ranges(0..count, blk.tokens);
+                match (route, q4k_pack) {
+                    (ExpertRoute::PackedCached, Some(pack)) => {
+                        for t in blocks {
+                            for g in run.clone() {
+                                let pg = &pack.groups[o0 / 8 + g];
+                                let out = gout.tokens_from(t.start);
+                                // SAFETY: both packed routes are picked only at the AVX-512 VNNI
+                                // tier (`expert_route`); `gout` is this call's own block, of
+                                // which group `g` writes its rows `8g..8g + 8`.
+                                unsafe {
+                                    q4k_gemm_group_out(pg, pack.nb, &q8s[t.clone()], out, 8 * g)
+                                };
+                            }
+                        }
+                    }
+                    // SAFETY: as above, for the groups of `run`.
+                    _ => unsafe {
+                        pack_and_gemm_groups(dt, &rows, run, in_f / 256, q8s, blocks, gout)
+                    },
+                }
+            }
+            for o in tiled_end..o1 {
+                dot_col(o, &mut out_t[(o - o0) * count..(o - o0 + 1) * count]);
+            }
+            true
+        }
+        ExpertRoute::DecodeOnce(DType::Q4K) => {
+            decode_once_rows(Q4kRows::<CAP>::new(in_f), &row, q8s, blk, o0, o1, out_t)
+        }
+        ExpertRoute::DecodeOnce(DType::Q6K) => {
+            decode_once_rows(Q6kRows::<CAP>::new(in_f), &row, q8s, blk, o0, o1, out_t)
+        }
+        ExpertRoute::DecodeOnce(DType::Q8_0) => {
+            decode_once_rows(Q8_0Rows::<CAP>::new(in_f), &row, q8s, blk, o0, o1, out_t)
+        }
+        _ => false,
+    }
+}
+
+/// Output rows one task of a staged `Op::MoeFfn` GEMM computes ([`gemm_tasks`]): a multiple of
+/// eight, so every task starts on an 8-row tile.
+pub(crate) const GEMM_TASK_ROWS: usize = 64;
+
+/// The flat task list of one staged `Op::MoeFfn` GEMM stage over buckets of `counts` tokens:
+/// each bucket's `out_f` output rows cut into 8-aligned chunks of [`GEMM_TASK_ROWS`], as
+/// `(bucket, o0, o1)`, each bucket's chunks in row order. Dynamic claiming spreads a hot
+/// expert's chunks over every idle thread.
+///
+/// The buckets come in expert order, or with `largest_first` (`kernels.cpu.moe_largest_first`)
+/// by token count, largest first (a stable sort, so equal buckets keep their order): a task's
+/// time grows with its bucket's tokens and the pool claims tasks in list order, so a hot
+/// expert's chunks start early instead of running last (longest processing time first). Every
+/// output is written by exactly one task, so the order changes no value.
+pub(crate) fn gemm_tasks(
+    counts: &[usize],
+    out_f: usize,
+    largest_first: bool,
+) -> Vec<(u32, u32, u32)> {
+    let mut order: Vec<usize> = (0..counts.len()).collect();
+    if largest_first {
+        order.sort_by_key(|&b| std::cmp::Reverse(counts[b]));
+    }
+    let mut t = Vec::with_capacity(counts.len() * out_f.div_ceil(GEMM_TASK_ROWS));
+    for b in order {
+        for o0 in (0..out_f).step_by(GEMM_TASK_ROWS) {
+            t.push((b as u32, o0 as u32, (o0 + GEMM_TASK_ROWS).min(out_f) as u32));
+        }
+    }
+    t
+}
+
 thread_local! {
     /// Each pool thread's buffer for one GEMM task's o-major block — see [`with_block_scratch`].
     static BLOCK_SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -241,6 +578,12 @@ pub(crate) fn with_block_scratch<R>(n: usize, f: impl FnOnce(&mut [f32]) -> R) -
 /// exact tile boundaries (and therefore bit-identical per-element results) of a whole-bank call,
 /// no matter how a task list splits the range. The kernels and their dispatch mirror the old
 /// `expert_matvec_batch` fast paths 1/2 + fallback one-for-one.
+///
+/// A bucket of more than `blk.tokens` tokens on a route that can hold rows ([`ExpertRoute`]) runs
+/// in `blk`'s blocking, and the call returns that route; otherwise every token goes through each
+/// kernel call at once, and it returns [`ExpertRoute::Fixed`]. Each value is still one kernel
+/// call's, whose per-token result does not depend on which tokens share the call, so the
+/// blocking changes no bits.
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
 #[cfg_attr(infr_profile, infr_prof::instrument)]
@@ -251,13 +594,26 @@ pub(crate) fn expert_gemm_range<const CAP: bool>(
     out_f: usize,
     acts: &ExpertActs,
     q4k_pack: Option<&Q4kPack>,
+    blk: ExpertBlocking,
     o0: usize,
     o1: usize,
     out_t: &mut [f32],
-) {
+) -> ExpertRoute {
     debug_assert!(o0.is_multiple_of(8) && o0 <= o1 && o1 <= out_f);
     let bpr = wbytes.len() / out_f;
     let count = if o1 > o0 { out_t.len() / (o1 - o0) } else { 0 };
+    let kind = match acts {
+        ExpertActs::Super(_) => ActsKind::Super,
+        ExpertActs::Blk32(_) => ActsKind::Blk32,
+        ExpertActs::Raw(_) => ActsKind::Raw,
+    };
+    let route = expert_route::<CAP>(dt, kind, in_f, count, q4k_pack.is_some());
+    // Only a bucket past one token block is blocked.
+    let held = if count > blk.tokens {
+        route
+    } else {
+        ExpertRoute::Fixed
+    };
     match acts {
         ExpertActs::Super(q8s) => {
             let dot_col = |o: usize, col: &mut [f32]| {
@@ -270,27 +626,32 @@ pub(crate) fn expert_gemm_range<const CAP: bool>(
                     _ => unreachable!("Super acts imply a 256-super-block quant dtype"),
                 }
             };
-            // 8-row tiles: Q4_K always (the cached ilv pack when the caller has one, else the
-            // per-call pack or `vec_dot_q4k_batch8`), Q5_K and Q6_K on the packed VNNI GEMM.
-            // Q8_0 runs per-row.
             #[cfg(target_arch = "x86_64")]
-            let vnni = crate::simd::vnni::<CAP>();
+            let blocked = super_blocked::<CAP>(
+                held, wbytes, dt, in_f, out_f, q8s, q4k_pack, blk, o0, o1, out_t, &dot_col,
+            );
             #[cfg(not(target_arch = "x86_64"))]
-            let vnni = false;
-            let tiled_end = match dt {
-                DType::Q4K => out_f / 8 * 8,
-                DType::Q5K | DType::Q6K if vnni && count >= packed_min_tokens(dt) => out_f / 8 * 8,
-                _ => 0,
+            let blocked = false;
+            // 8-row tiles: Q4_K always (the cached ilv pack when the caller has one, else the
+            // per-call pack or `vec_dot_q4k_batch8`), Q5_K and Q6_K on the packed VNNI GEMM
+            // (`route`). Q8_0 runs per-row.
+            let packed = matches!(route, ExpertRoute::Packed | ExpertRoute::PackedCached);
+            let tiled_end = if dt == DType::Q4K || packed {
+                out_f / 8 * 8
+            } else {
+                0
             };
-            let mut o = o0;
+            // A blocked call has written every row already.
+            let mut o = if blocked { o1 } else { o0 };
             while o + 8 <= o1.min(tiled_end) {
                 let cols = &mut out_t[(o - o0) * count..(o - o0 + 8) * count];
                 let rows: [&[u8]; 8] =
                     std::array::from_fn(|i| &wbytes[(o + i) * bpr..(o + i) * bpr + bpr]);
                 #[cfg(target_arch = "x86_64")]
-                if vnni {
+                if packed {
                     let gout = GemmOut::o_major(cols, count);
-                    // SAFETY: VNNI checked above; `cols` is this tile's own block.
+                    // SAFETY: the packed routes are picked only at the AVX-512 VNNI tier
+                    // (`expert_route`); `cols` is this tile's own block.
                     unsafe {
                         match (dt, q4k_pack) {
                             (DType::Q4K, Some(pack)) => {
@@ -318,6 +679,11 @@ pub(crate) fn expert_gemm_range<const CAP: bool>(
             if let Some(hb) = HiBatch::new(dt, in_f, q8s) {
                 hb.add_o_major(wbytes, bpr, o0, o1 - o0, out_t, count);
             }
+            if blocked {
+                held
+            } else {
+                ExpertRoute::Fixed
+            }
         }
         ExpertActs::Blk32(q8s) => {
             let q5 = dt == DType::Q5_0;
@@ -329,9 +695,23 @@ pub(crate) fn expert_gemm_range<const CAP: bool>(
                     _ => unreachable!("Blk32 acts imply Q8_0/Q5_0"),
                 }
             };
-            // Both Q8_0 and Q5_0 ride the interleaved 8-row tile (old fast path 2).
+            #[cfg(target_arch = "x86_64")]
+            let blocked = held == ExpertRoute::DecodeOnce(DType::Q5_0)
+                && decode_once_rows(
+                    crate::kernels::rows::Q5_0Rows::<CAP>::new(in_f),
+                    &|o: usize| &wbytes[o * bpr..o * bpr + bpr],
+                    q8s,
+                    blk,
+                    o0,
+                    o1,
+                    out_t,
+                );
+            #[cfg(not(target_arch = "x86_64"))]
+            let blocked = false;
+            // Both Q8_0 and Q5_0 ride the interleaved 8-row tile (old fast path 2). A blocked
+            // call has written every row already.
             let tiled_end = out_f / 8 * 8;
-            let mut o = o0;
+            let mut o = if blocked { o1 } else { o0 };
             while o + 8 <= o1.min(tiled_end) {
                 let cols = &mut out_t[(o - o0) * count..(o - o0 + 8) * count];
                 let rows: [&[u8]; 8] =
@@ -344,6 +724,11 @@ pub(crate) fn expert_gemm_range<const CAP: bool>(
             while o < o1 {
                 dot_col(o, &mut out_t[(o - o0) * count..(o - o0 + 1) * count]);
                 o += 1;
+            }
+            if blocked {
+                held
+            } else {
+                ExpertRoute::Fixed
             }
         }
         ExpertActs::Raw(xin) => {
@@ -384,6 +769,7 @@ pub(crate) fn expert_gemm_range<const CAP: bool>(
                     _ => dequant_dot_rows(dots, row, dt, xin, in_f, col, &mut accs),
                 }
             }
+            ExpertRoute::Fixed
         }
     }
 }
@@ -393,8 +779,181 @@ mod tests {
     use super::*;
     use crate::kernels::{vec_dot_hi, vec_dot_q4k, vec_dot_q5k, vec_dot_q6k};
     use crate::quant::quantize_q8;
-    use crate::repack::TILE_TOKENS;
+    use crate::repack::{packed_min_tokens, TILE_TOKENS};
     use crate::test_util::det_quant_rows;
+
+    /// Each task list covers every output row of every bucket exactly once, in 8-aligned chunks
+    /// of at most [`GEMM_TASK_ROWS`] rows, each bucket's chunks in row order; the buckets in
+    /// expert order, or largest first with equal ones in expert order.
+    #[test]
+    fn gemm_tasks_cover_every_row_once_in_either_order() {
+        let counts = [3usize, 50, 1, 50, 0, 7];
+        let out_f = 150usize;
+        for (largest_first, want) in [
+            (false, vec![0, 1, 2, 3, 4, 5]),
+            (true, vec![1, 3, 5, 0, 2, 4]),
+        ] {
+            let tasks = gemm_tasks(&counts, out_f, largest_first);
+            let mut seen = vec![vec![0u8; out_f]; counts.len()];
+            for &(b, o0, o1) in &tasks {
+                let (b, o0, o1) = (b as usize, o0 as usize, o1 as usize);
+                assert!(o0.is_multiple_of(8) && o0 < o1 && o1 - o0 <= GEMM_TASK_ROWS);
+                for s in &mut seen[b][o0..o1] {
+                    *s += 1;
+                }
+            }
+            assert!(seen.iter().flatten().all(|&n| n == 1), "{seen:?}");
+            let mut runs: Vec<usize> = tasks.iter().map(|&(b, ..)| b as usize).collect();
+            runs.dedup();
+            assert_eq!(runs, want, "largest_first={largest_first}");
+            for w in tasks.windows(2) {
+                if w[0].0 == w[1].0 {
+                    assert_eq!(w[0].2, w[1].1, "a bucket's chunks run in row order");
+                }
+            }
+        }
+    }
+
+    /// An expert bank's GEMM gives the same bits under every token blocking and every count of
+    /// held rows as unblocked ([`ExpertBlocking::NONE`], whose bits the tests below hold to the
+    /// single-token kernels), at every x86-64 tier the host has, on every route that holds rows:
+    /// the packed GEMM (Q4_K, Q5_K, and Q6_K at its threshold) and the cached Q4_K pack at AVX-512
+    /// VNNI, and the decode-once kernels (Q6_K from AVX2, Q4_K and Q8_0 below AVX-512, Q5_0 below
+    /// VNNI). The blockings take one token at a time, sizes that do not divide the bucket, and the
+    /// whole bucket; the held rows one group, two, and more than the o-range has. The o-range
+    /// starts past the first 8-row group and ends in a partial one, and the activations carry
+    /// sparse parts. `expert_route` must pick the route a table of the rules written here gives,
+    /// and each call must report blocking on that route exactly where its bucket is past one
+    /// token block.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn expert_gemm_range_is_bit_identical_under_every_blocking() {
+        use crate::quant::quantize_q8_32;
+        use crate::simd::with_tier;
+        use crate::test_util::{spiky_row, synth_weights};
+        use infr_core::simd::SimdTier;
+        let out_f = 44usize;
+        let (o0, o1) = (8usize, out_f);
+        let plain = |r: usize, in_f: usize| -> Vec<f32> {
+            (0..in_f)
+                .map(|i| (((i * 29 + r * 13) % 97) as f32 - 48.0) / 31.0)
+                .collect()
+        };
+        let has_avx2 = is_x86_feature_detected!("avx2");
+        let mut ran = 0usize;
+        for tier in SimdTier::ALL.into_iter().filter(|t| t.supported()) {
+            let (avx2, avx512, vnni) = (
+                tier >= SimdTier::Avx2,
+                tier >= SimdTier::Avx512,
+                tier >= SimdTier::Avx512Vnni,
+            );
+            for (dt, kind, in_f, pack) in [
+                (DType::Q4K, ActsKind::Super, 768usize, false),
+                (DType::Q4K, ActsKind::Super, 768, true),
+                (DType::Q5K, ActsKind::Super, 768, false),
+                (DType::Q6K, ActsKind::Super, 768, false),
+                (DType::Q8_0, ActsKind::Super, 768, false),
+                (DType::Q5_0, ActsKind::Blk32, 288, false),
+                (DType::Q8_0, ActsKind::Blk32, 288, false),
+            ] {
+                if pack && !has_avx2 {
+                    continue;
+                }
+                let w = synth_weights(dt, out_f, in_f, 0x5d, &[(1.0, 1.0), (-0.5, 2.0)]);
+                // SAFETY: AVX2 checked above.
+                let q4k_pack = pack.then(|| unsafe { crate::repack::q4k_pack(&w, in_f, out_f) });
+                for count in [2usize, 19] {
+                    let (q8s, q832): (Vec<Q8>, Vec<Q8x32>) = match kind {
+                        ActsKind::Super => (
+                            (0..count)
+                                .map(|r| quantize_q8(&spiky_row(r, in_f)))
+                                .collect(),
+                            Vec::new(),
+                        ),
+                        _ => (
+                            Vec::new(),
+                            (0..count)
+                                .map(|r| quantize_q8_32(&plain(r, in_f)))
+                                .collect(),
+                        ),
+                    };
+                    let acts = match kind {
+                        ActsKind::Super => ExpertActs::Super(&q8s),
+                        _ => ExpertActs::Blk32(&q832),
+                    };
+                    // The route, from the rules: the packed GEMM at VNNI (Q6_K from its threshold,
+                    // Q4_K on its pack where it has one), the decode-once kernels of Q6_K from
+                    // AVX2, Q4_K and Q8_0 below AVX-512, and Q5_0 below VNNI.
+                    let want_route = match (kind, dt) {
+                        (ActsKind::Super, DType::Q4K) if vnni && pack => ExpertRoute::PackedCached,
+                        (ActsKind::Super, DType::Q4K | DType::Q5K) if vnni => ExpertRoute::Packed,
+                        (ActsKind::Super, DType::Q6K)
+                            if vnni && count >= crate::repack::Q6K_PACKED_MIN_TOKENS =>
+                        {
+                            ExpertRoute::Packed
+                        }
+                        (ActsKind::Super, DType::Q4K | DType::Q8_0) if avx2 && !avx512 => {
+                            ExpertRoute::DecodeOnce(dt)
+                        }
+                        (ActsKind::Super, DType::Q6K) if avx2 => ExpertRoute::DecodeOnce(dt),
+                        (ActsKind::Blk32, DType::Q5_0) if avx2 && !vnni => {
+                            ExpertRoute::DecodeOnce(dt)
+                        }
+                        _ => ExpertRoute::Fixed,
+                    };
+                    let (route, _) = with_tier(tier, || {
+                        expert_route::<true>(dt, kind, in_f, count, q4k_pack.is_some())
+                    });
+                    let at = format!("{dt:?} pack={pack} {tier:?} count={count}");
+                    assert_eq!(route, want_route, "{at}: route");
+                    let gemm = |blk: ExpertBlocking| {
+                        let mut out_t = vec![f32::NAN; (o1 - o0) * count];
+                        let (blocked, _) = with_tier(tier, || {
+                            expert_gemm_range::<true>(
+                                &w,
+                                dt,
+                                in_f,
+                                out_f,
+                                &acts,
+                                q4k_pack.as_ref(),
+                                blk,
+                                o0,
+                                o1,
+                                &mut out_t,
+                            )
+                        });
+                        (out_t, blocked)
+                    };
+                    let (want, blocked) = gemm(ExpertBlocking::NONE);
+                    assert_eq!(blocked, ExpertRoute::Fixed, "{at}: unblocked");
+                    for (tokens, held_rows) in [1usize, 2, 3, 5, count]
+                        .into_iter()
+                        .flat_map(|t| [8usize, 16, 64].map(|h| (t, h)))
+                    {
+                        let (got, blocked) = gemm(ExpertBlocking { tokens, held_rows });
+                        let at = format!("{at} tokens={tokens} held={held_rows}");
+                        let want_blocked = if count > tokens {
+                            want_route
+                        } else {
+                            ExpertRoute::Fixed
+                        };
+                        assert_eq!(blocked, want_blocked, "{at}: the route it ran blocked on");
+                        ran += usize::from(blocked != ExpertRoute::Fixed);
+                        for (i, (g, e)) in got.iter().zip(&want).enumerate() {
+                            assert_eq!(
+                                g.to_bits(),
+                                e.to_bits(),
+                                "{at}: row {} token {}: got {g}, unblocked {e}",
+                                o0 + i / count,
+                                i % count
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(ran > 0, "no call ran blocked");
+    }
 
     /// An expert bank's GEMM on `Q8` activations (Q4_K, Q5_K, Q6_K, Q8_0) gives, on every
     /// element, the one-row dense kernel plus the sparse part dotted the way it was before the
@@ -423,6 +982,7 @@ mod tests {
                     out_f,
                     &ExpertActs::Super(&q8s),
                     None,
+                    ExpertBlocking::NONE,
                     o0,
                     o1,
                     &mut out_t,
@@ -495,6 +1055,7 @@ mod tests {
                     out_f,
                     &ExpertActs::Super(&q8s),
                     None,
+                    ExpertBlocking::NONE,
                     o0,
                     o1,
                     &mut out_t,

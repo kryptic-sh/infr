@@ -314,14 +314,52 @@ staging, or the backend's own allocations, B-NV-BACKEND-OPEN-COST). Look at
 `SeamModel::preload_held` against the session's `room_after_weights` on the
 MX550.
 
-### B-MX550-SYNTH-MOE-TOL — the synthetic MoE is outside tolerance on the MX550 (2026-11-30)
+### B-MX550-SYNTH-MOE-TOL — the synthetic MoE's greedy check fails on the MX550: paged and resident experts differ in bits (2026-12-01)
 
-**Kind:** finding, not investigated. `gpu_seam_tolerance_synthetic_moe`
-(`forced::SYNTHETIC_MOE`) was outside its tolerance rows on the MX550 in the
-owner's gate run with nvidia/shared-instance on 2026-11-30. Not rerun on this
-tree and not looked at: which rows, by how much, and whether it is the device's
-kernels or the run. Rerun it alone on `INFR_DEV=Vulkan1`
-(`-E 'test(=gpu_seam_tolerance_synthetic_moe)'`) and read the failing rows.
+**Kind:** finding, cause narrowed, not fixed. `gpu_seam_tolerance_synthetic_moe`
+(`forced::SYNTHETIC_MOE`) fails on the MX550 (`INFR_DEV=Vulkan1`, NVIDIA
+620.73.04), rerun alone on a release build of `f30c3229`; it passes on the Intel
+Xe1 (`INFR_DEV=Vulkan0`).
+
+**Every tolerance row passes.** Across its runs the worst KL is 1.09e-4, the
+worst top-k cosine 0.999945 and the worst logit deviation 2.88e-3. At most 1 of
+422 routing selections differs from the CPU reference, and none past the 3.3e-4
+near tie.
+
+**What fails is the greedy check's bit comparison.** On prompts 1 and 2, after
+both the chained and the replayed generation, the next step's logits differ from
+the per-token path's at 60 to 63 of the 64 vocabulary entries ("it left other KV
+behind"). Each generation also "made 0 decode recordings, not one replayed for
+every step". Prompt 0 matches. On the Xe1 each generation makes its one
+recording.
+
+**The cause, from a probe printing `replays`' inputs on every plan execution**
+(one run): the check's backends do not place the experts alike.
+
+- 642 executions had `moe_paged = true` and an eligible plan. A paged MoE model
+  is never replayed (`replays` in `adapter.rs`), which is why the generations
+  made no recording.
+- 848 had the experts resident.
+- 319 were the per-token driver's (`INFR_SEAM_NO_REPLAY`), resident.
+
+So on this 2 GiB card the generations run with paged experts while the per-token
+path they are held to bit for bit runs resident. The two placements' decodes
+differ in their low bits; both stay inside the tolerance rows.
+
+These do not change it (every run still fails the same way): `gemv.kq_fma`,
+`mmv_mw.decode_int8` and `device.i8_dot` off, `mmv_mw.moe_float` on, and
+`quant_q8.experts_hi` either way.
+
+**Next:**
+
+- Find why one backend of the check pages a model this small: the fit on a 2 GiB
+  card with the other backends of the run open.
+- Decide which of two things is the defect:
+  - The check comparing a paged generation with a resident per-token path. The
+    fix there: place both alike, or skip the bit comparison when the placements
+    differ, and say so.
+  - The paged expert path not matching the resident one bit for bit. That is
+    worth knowing, since it moves output with VRAM headroom.
 
 ### B-SMALL-CARD-COVERAGE — what the GPU tests skip on a 2 GB card (2026-11-30)
 

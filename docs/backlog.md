@@ -118,8 +118,13 @@ MX550 the fixed probe prices every tested size exactly.
   allocation; `kv_alloc_cost_from` now takes the overhead as the least any probe
   committed past its size, and can split the classes just past a new probe a
   word past 32 KiB (`KV_PROBE_MID`), where it was measured and committed less
-  than 64 KiB and that split prices the probes lower than the one at 2 MiB. Not
-  yet rerun on the XTX.
+  than 64 KiB and that split prices the probes lower than the one at 2 MiB. At
+  `9f7e52c4` on the XTX (2026-11-30) all three checks passed, with
+  `KvAllocCost { small_step: 4, large_step: 262144, large_from: 32773, overhead: 4092 }`.
+  A known small over-price there: the 4092-byte overhead is the 4-byte probe's
+  rounding, so a buffer that commits exactly its size is priced that much past
+  it (eight 4096-byte buffers at 65504 B against 32768 committed); it errs high
+  and stays inside the test's slack.
 - **A probe size that fails every attempt:** `kv_alloc_cost_from` drops just
   that probe, and a class with no measured probe takes its unmeasured guess. The
   overhead is the least over the probes that remain, so a missing probe can only

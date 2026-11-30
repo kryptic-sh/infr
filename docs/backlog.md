@@ -69,7 +69,7 @@ and to the tolerance gate. A test plants an infinity in V at a masked position
 inside `kv_len` and at one past it, and checks the output stays finite and
 matches the CPU reference.
 
-### B-MX550-SLOW-MODE — the MX550 drops into a slow mode under the fp32 K-quant GEMM; not infr's split-K (2026-12-01)
+### B-MX550-SLOW-MODE — the MX550 drops into a slow mode under sustained prefill, default config included (2026-12-01)
 
 **Kind:** device or driver behaviour, cause outside infr not pinned down; worked
 around by the submit splitter, which bounds it. On the NVIDIA MX550 (TU117,
@@ -89,9 +89,26 @@ to 0.8 s, and the splitter arms. All runs were alternated under
   of 3 (233 to 327 t/s). So a long submit is not the trigger either.
 - **One k slice** (the parked `gemm.kq_fma_split_k = false`): 0 of 4 at `-r 3`
   but 3 of 3 at `-r 6`. Split-K brings it on sooner; it does not cause it.
-- **The default int8 path:** 0 of 3 at `-r 3` and 0 of 3 at `-r 6`. One `-r 6`
-  run stalled for 6.1 s; two short processes had opened the device during it,
-  and the stall started about 5 s after the second exited.
+- **The default int8 path, pp2048:** 0 of 3 at `-r 3` and 0 of 3 at `-r 6`. One
+  `-r 6` run stalled for 6.1 s; two short processes had opened the device during
+  it, and the stall started about 5 s after the second exited.
+- **The default int8 path, a deep fill:** it stalled in 7 of 7 processes:
+  - The command: `infr bench -p 0 -n 512 -d 4096 -r 3` (and once `-n 16 -r 1`),
+    whose fill runs in 128-row chunks.
+  - Settings: the default config, or the same with `gemv.kq_fma` off as well.
+    That leaves nothing fp32 in the run.
+  - One chunk's forward took 1577 to 4651 ms of busy time, against 203 to 319 ms
+    for its neighbours.
+  - In the logged run the chunks after it took 1107, 491 and 326 ms before
+    returning to normal.
+
+  So the default config meets it on any long prompt; only the splitter keeps
+  that bounded.
+
+- **Decode at depth:** `-n 512 -d 4096 -r 3`, three processes each way, the row
+  `nvidia-mx550-gemv-kq-fma` against `gemv.kq_fma` off. No slow rep, every
+  spread 0.1 to 0.2%. tg512 was 65.0 to 65.3 t/s with the row against 56.9 to
+  57.3 without, so the decode row is not what brings it on.
 
 What the slow mode looks like:
 
@@ -121,12 +138,17 @@ time-slicing or stalling under its own power or firmware control, not like
 anything infr records. infr opens one queue on one device, and no other thread
 submits work to it when the model is resident.
 
-- **Next:** run the same alternation with the GSP firmware off
-  (`NVreg_EnableGpuFirmware=0`, a module option that needs the owner's go-ahead
-  and a module reload), under NVK (B-MX550-NVK), and at a lower power limit
-  (`nvidia-smi -pl`, root). Whether the decode-only row
-  `nvidia-mx550-gemv-kq-fma` ever triggers it in a long decode has not been
-  tested.
+- **Next:** each of these is a system change, so each waits for the owner:
+  - **GSP off:** the laptop runs the `nvidia-open` kernel modules, which always
+    use the GSP firmware, so `NVreg_EnableGpuFirmware=0` needs the closed
+    modules instead.
+  - **NVK (B-MX550-NVK):** `vulkan-nouveau` is installed, but it runs only with
+    the GPU bound to the `nouveau` kernel driver.
+  - **A lower power limit:** `nvidia-smi -pl`, root.
+
+  The same alternation then shows which of them, if any, removes the stall. The
+  deep fill above is the quickest repro: it stalls within one process.
+
 - **The parked branch `nvidia/kq-fma-split-k`** (`gemm.kq_fma_split_k`) was
   meant to avoid this. One slice stalls too, so its premise is gone. It is kept
   until the owner decides whether the knob is still wanted.
@@ -509,7 +531,8 @@ run with them.
 **The splitter at pp2048:** in 8 of 9 bench processes with both on, one of the
 three pp2048 reps ran slow, with one forward of 561 dispatches busy for 6.6 to
 22.7 s, past the splitter's danger threshold. That is the device's slow mode
-(B-MX550-SLOW-MODE), which the fp32 GEMM brings on whether or not it splits k.
+(B-MX550-SLOW-MODE), which the default int8 path meets too on a deep fill; the
+fp32 GEMM brings it on sooner, split or not.
 
 **No row (2026-11-30).** With split-K off as well (the parked
 `gemm.kq_fma_split_k`, B-MX550-SLOW-MODE), `infr tune check --dev Vulkan1` on

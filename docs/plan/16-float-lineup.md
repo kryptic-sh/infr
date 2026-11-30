@@ -37,11 +37,11 @@ the `kernels.vulkan.i8_dot` mask) and `DeviceFacts.dot_accelerated` (the
 driver's `integerDotProduct4x8BitPackedSignedAccelerated`; false when the
 extension is absent).
 
-| Class | Facts                                         | Today                                                                                                                                                                                 |
-| ----- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| (a)   | no int8 dot                                   | all-float already: every activation quantize sits behind `i8_dot`. Slow: quantized prefill takes the per-row GEMV unless `gemm.kq_fma` is set, and MoE prefill takes the small-m path |
-| (b)   | dot present, not accelerated (RX 580 fixture) | a **partial** lineup by default: decode runs Q4_K/Q6_K on f32 (`gemv.kq_fma`) and Q5_0, Q4_0, Q2_K, Q5_1, IQ4_NL on int8; prefill is int8                                             |
-| (c)   | dot accelerated (both GPUs here)              | int8 where gated, coopmat where present; out of scope                                                                                                                                 |
+| Class | Facts                                                            | Today                                                                                                                                                                                 |
+| ----- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| (a)   | no int8 dot                                                      | all-float already: every activation quantize sits behind `i8_dot`. Slow: quantized prefill takes the per-row GEMV unless `gemm.kq_fma` is set, and MoE prefill takes the small-m path |
+| (b)   | dot present, not accelerated (RX 580 fixture)                    | a **partial** lineup by default: decode runs Q4_K/Q6_K on f32 (`gemv.kq_fma`) and Q5_0, Q4_0, Q2_K, Q5_1, IQ4_NL on int8; prefill is int8                                             |
+| (c)   | dot accelerated (RX 7900 XTX, RX 9060 XT, Raphael, Intel, MX550) | int8 where gated, coopmat where present; out of scope                                                                                                                                 |
 
 Other facts (wave64, integrated, shared memory) change submit budgets and
 whether a tile fits, not the routing. A device with f16 matrix units and an
@@ -160,8 +160,9 @@ Each ships alone through coder then reviewer.
   follow-up: the int8 cooperative-matrix arms (`i8cm_q8_0`, `i8cm_kq`) are gated
   by the coopmat probe, not `i8_dot`; class (b) runs the int8 multi-row GEMV at
   small row counts (`mrow_int8_prefill_dtypes`); the paged expert path has its
-  own format list (`MOE_MMQ_PAGED_DTYPES`). The K-quant tile also needs `w_off`,
-  not only `in_f`, to be a multiple of 256.
+  own format list (`MOE_MMQ_PAGED_DTYPES`), which now mirrors `MOE_MMQ_DTYPES`
+  in full. The K-quant tile also needs `w_off`, not only `in_f`, to be a
+  multiple of 256.
 
 - **Class (b) streamed weights skip the f32 decode kernel** (`quant_linear` is
   called without a buffer on that path) and fall to int8: a second mix.

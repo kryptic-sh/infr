@@ -26,6 +26,18 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-PRECISION-COMMENTS — two code comments the precision review found stale (2026-11-30)
+
+**Kind:** stale text in code, not fixed (docs-only commit; these need a code
+commit). `gemm.kq_fma`'s `rule` string in
+`crates/infr-vulkan/src/tuning/families.rs` says the tile put gemma-3 outside
+its FloatNoCoopmat row; that predates the Kahan fix (gemma-3 now measures
+3.4e-4, `docs/gpu-tolerance.md`, "The fp32 K-quant prefill GEMM in the float
+runs"). The header of `crates/infr-vulkan/shaders/native_gemm_warp.comp` calls
+the bf16 build "f16-clamped", but nothing clamps: the bf16 `dqblk` is exact and
+`CMTYPE(v[kk])` casts straight to f16. Fix both with the first slice of plan 22,
+or alone. The rest of the review is plan 22.
+
 ### B-KQ-FMA-SPLITK-STALL — the fp32 K-quant GEMM's split-K slices stall one submit on the MX550 (2026-11-30)
 
 **Kind:** defect, bounded on the MX550, cause not found. With `gemm.kq_fma` on,

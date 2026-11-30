@@ -71,7 +71,10 @@ Candidates, in `quant_linear` / `nc_gemm_choice` / `float_linear` order:
 - **Int8, two codes** (`gemm.mmq_lo`, non-coopmat tier only): prefill mean KL at
   the float runs' order (gemma-3 1e-6 to 3e-5), but still int8.
 - **f16 coopmat:** `native_gemm_warp*` and `gemm_proj*`, with activations and
-  weights in f16 and bf16 weights clamped to f16.
+  weights in f16. bf16 weights are cast to f16 with no clamp
+  (`native_gemm_warp.comp`, `CMTYPE(v[kk])` after the exact bf16 `dqblk`), so a
+  value past 65504 becomes inf; the f16 activation cast in `store_f16.comp` does
+  not saturate either.
 - **f32:** the Kahan K-quant tile (`native_gemm_kq_fma`, `gemm.kq_fma`); the
   per-row f32 dequant GEMV (`native_gemv`, through
   `Recorder::linear_native_routed_at` at rows = m); the f32 dequant multi-row
@@ -102,18 +105,23 @@ against an f64 reference, and none of the f32 variants is compensated;
 
 ### 1.3 Attention, prefill and decode
 
-**Every attention kernel reads Q in f16.** `attention_kv`, `attn_partial`,
-`attn_decode`, `attn_nc_fa`, `attn_flash*` and `attn_qk*` declare `float16_t` or
-`f16vec4` Q bindings, and `rope.comp` / `qk_norm_rope.comp` write f16 **[R]**.
-The CPU reference keeps Q in f32 and widens the f16 KV cache exactly
-(`infr_cpu::attn_kv::kv_prefix_f32`) **[R]**. The f32 `attention.comp` exists,
-but only the op tests call it, with one thread per (token, head) and
-`hd <= 128`.
+**Every attention kernel but MLA reads Q in f16** (`mla.comp` binds Q as f32).
+`attention_kv`, `attn_partial`, `attn_decode`, `attn_nc_fa`, `attn_flash*` and
+`attn_qk*` declare `float16_t` or `f16vec4` Q bindings, and `rope.comp` /
+`qk_norm_rope.comp` write f16 **[R]**. The CPU reference keeps Q in f32 and
+widens the f16 KV cache exactly (`infr_cpu::attn_kv::kv_prefix_f32`) **[R]**.
+The f32 `attention.comp` exists, but only the op tests call it, with one thread
+per (token, head) and `hd <= 128`.
 
 - **Prefill ladder** (adapter `Op::Attention` arm): coopmat flash `attn_flash*`
   and non-flash coopmat `attn_qk` / `softmax` / `attn_pv`; `attn_nc_fa`; the
   rows-batched split (`attn_partial_mrows`); split-K `attn_partial` +
   `attn_combine`; `attention_kv`. **Decode:** `attn_decode`, or split-K.
+- **f16 scores and probabilities in the non-flash coopmat path:** `attn_qk.comp`
+  writes S to global memory as `float16_t`, and `attn_softmax.comp` writes P
+  back as f16, which `attn_pv` reads. This path serves every prefill at
+  `hd != 128` with at least 64 rows on a coopmat device (gemma-3, Qwen3.5), and
+  no switch isolates it from the coopmat GEMMs.
 - **Measured:** only through model runs (gemma-3 FloatNoCoopmat 8.8e-4 against
   1.03e-2 with coopmat, coopmat attention and GEMMs not separated).
 - **Reference pick:** the non-coopmat ladder as FloatNoCoopmat runs it today,
@@ -137,7 +145,11 @@ The batched dp4a expert GEMMs (`moe_mmq`) need `caps.i8_dot`; with it off the
 seam caps the chunk (`moe_small_m_chunk_cap`) and every row takes the f32 id
 GEMVs (`native_gemv_id`, `_id_multi`, `_id_multi_sg`). Decode is f32 through
 `mmv_mw.moe_float`. Pick: the plain `native_gemv_id` until S2 ranks the subgroup
-twin. Gap: speed only (no batched f32 expert GEMM, plan 16 S4).
+twin. With `i8_dot` on, batched expert prefill is int8 on every device, coopmat
+devices included, where the dense Linears run f16. Paged experts, and every
+format but resident Q4_K and Q6_K, get the plain int8 quantizer, not the outlier
+one (`quant_q8.experts_hi`). Gap: speed (no batched f32 expert GEMM, plan 16 S4)
+and the int8 accuracy of batched experts, which no class isolates.
 
 ### 1.6 DeltaNet
 
@@ -150,9 +162,12 @@ serial prefill is the single-row kernel per token **[I: slow]**.
 
 ### 1.7 Logits head
 
-A `Linear` like any other; at vocabulary width the int8 multi-row tier already
-declines, and a weight past 2^32 elements takes the chunked `native_gemv`. Pick:
-`native_gemv` (chunked). No gap.
+A `Linear` like any other. At vocabulary width the int8 multi-row tier (m =
+3..16) declines, and a weight past 2^32 elements takes the chunked
+`native_gemv`; but at decode a Q4_K or Q6_K head takes the int8 decode GEMV like
+any other Linear, since the decode tier has no width cap. Pick: `native_gemv`
+(chunked). No gap for the reference pick; the shipped default runs the head int8
+at decode.
 
 ### 1.8 Where no fully accurate kernel exists
 

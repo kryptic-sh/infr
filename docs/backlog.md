@@ -3357,15 +3357,17 @@ measured it. Left:
   integrated GPU only: 4096 in both classes, no overhead; every dedicated
   allocation from 4 bytes to 100 MiB + 4 committed its size rounded up to 4096
   (a throwaway measurement, four allocations per size, and the test above at
-  eight per size). Not probed on the RX 7900 XTX, Windows drivers, NVIDIA, Intel
-  or any other driver, so the step and overhead are unverified on all of them. A
-  device without `VK_EXT_memory_budget`, or whose heap usage does not move, gets
-  a guess: a 64 KiB small step and a 2 MiB large one, no overhead. Blind spots:
-  a driver that rounds only allocations larger than 2 MiB + 4 further (a probe a
-  word past `DEDICATED_MIN` would see more, but on the integrated GPU the pages
-  a probe frees stayed counted as in use by the live budget, about 80 MiB of
-  reported room for that one, so it was dropped); a class whose step changes
-  between probes; and the host-visible memory type the UMA spill and
+  eight per size). Probed since on the RX 7900 XTX under the AMD Windows driver,
+  where it over-prices each buffer (a first-use chunk, and a transient in a
+  process that just dropped a backend; the fix is branch `nvidia/kv-probe`, its
+  backlog item B-KV-PROBE-CHUNK); not probed on other drivers. A device without
+  `VK_EXT_memory_budget`, or whose heap usage does not move, gets a guess: a 64
+  KiB small step and a 2 MiB large one, no overhead. Blind spots: a driver that
+  rounds only allocations larger than 2 MiB + 4 further (a probe a word past
+  `DEDICATED_MIN` would see more, but on the integrated GPU the pages a probe
+  frees stayed counted as in use by the live budget, about 80 MiB of reported
+  room for that one, so it was dropped); a class whose step changes between
+  probes; and the host-visible memory type the UMA spill and
   `INFR_KV_OVERFLOW`'s host KV allocate in. Its cost: about 0.1 ms in-process on
   the integrated GPU (a throwaway timing of an earlier, larger probe set, ten
   runs, median 115 us), and backend open (`infr tune show`, ten runs alternated

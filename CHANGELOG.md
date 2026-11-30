@@ -31,6 +31,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **A microbenchmark of the Vulkan non-coopmat flash prefill attention.** The
+  ignored test `attention_prefill_nc_fa_bench` (`crates/infr-vulkan`) times
+  `attn_nc_fa` on Qwen3-1.7B-, Qwen3-8B- and windowed Gemma-shaped heads at a
+  shallow, an 8K and a 32K context, and prints the milliseconds per dispatch
+  (recording, submit and the fence wait included), GFLOP/s over all keys and
+  over the live keys, and the live rate as a fraction of an estimated fp32 peak
+  (compute units × 64 lanes × 2 × the highest shader clock amdgpu lists; "peak
+  unknown" where that cannot be read).
 - **Two tuning fixtures and a `tested` field.** `raphael-igpu-radv` (the Ryzen
   RDNA2 iGPU under Mesa RADV) and `rx9060xt-amdwin` (the RX 9060 XT under the
   AMD Windows driver) are measured fixtures with snapshots, and every fixture in

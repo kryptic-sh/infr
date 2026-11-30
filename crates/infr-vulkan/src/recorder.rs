@@ -16429,6 +16429,205 @@ mod tests {
         );
     }
 
+    /// One `attn_nc_fa` microbenchmark cell: `(label, rows, kv_len, nh, nkv, hd, window, ring
+    /// rows)`; the query rows sit at the end of the context (`pos = kv_len - rows`).
+    type NcFaBenchCell = (
+        &'static str,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        usize,
+        Option<usize>,
+    );
+
+    /// The `attn_nc_fa` microbenchmark's cells: each model shape at a shallow, an 8K-deep and a
+    /// 32K-deep context, 512 query rows (one prefill ubatch). The windowed shape reads a ring
+    /// cache sized as the runner sizes it (window plus ubatch, rounded up to 64 rows).
+    const NC_FA_BENCH_CELLS: &[NcFaBenchCell] = &[
+        ("qwen3-1.7b nh16/8 hd128", 512, 512, 16, 8, 128, 0, None),
+        ("qwen3-1.7b nh16/8 hd128", 512, 8192, 16, 8, 128, 0, None),
+        ("qwen3-1.7b nh16/8 hd128", 512, 32768, 16, 8, 128, 0, None),
+        ("qwen3-8b nh32/8 hd128", 512, 512, 32, 8, 128, 0, None),
+        ("qwen3-8b nh32/8 hd128", 512, 8192, 32, 8, 128, 0, None),
+        ("qwen3-8b nh32/8 hd128", 512, 32768, 32, 8, 128, 0, None),
+        ("gemma-swa nh16/8 hd256", 512, 512, 16, 8, 256, 1024, None),
+        (
+            "gemma-swa nh16/8 hd256",
+            512,
+            8192,
+            16,
+            8,
+            256,
+            1024,
+            Some(1536),
+        ),
+        (
+            "gemma-swa nh16/8 hd256",
+            512,
+            32768,
+            16,
+            8,
+            256,
+            1024,
+            Some(1536),
+        ),
+    ];
+
+    /// An ESTIMATED fp32 FMA peak of `be`'s device in GFLOP/s, or `None` when it cannot be
+    /// derived: compute units × 64 lanes × 2 FLOPs × the highest shader clock the kernel driver
+    /// lists. Single-issue: it does not count RDNA3/RDNA4 dual issue. Vulkan reports no clock, so
+    /// this reads Linux amdgpu's `pp_dpm_sclk` of the one DRM card whose PCI vendor and device
+    /// ids match the Vulkan device's (two matching cards, another OS or another driver: `None`).
+    fn nc_fa_bench_peak_estimate(be: &VulkanBackend) -> Option<f64> {
+        let cu = be.caps().compute_units;
+        if cu == 0 {
+            return None;
+        }
+        // SAFETY: the backend owns a live instance and physical device for its whole lifetime.
+        let props = unsafe {
+            be.shared
+                .instance
+                .get_physical_device_properties(be.shared.physical_device)
+        };
+        let hex = |p: &std::path::Path| -> Option<u32> {
+            let s = std::fs::read_to_string(p).ok()?;
+            u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()
+        };
+        let mut clocks = Vec::new();
+        for card in std::fs::read_dir("/sys/class/drm").ok()?.flatten() {
+            let name = card.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("card") || name.contains('-') {
+                continue;
+            }
+            let dev = card.path().join("device");
+            if hex(&dev.join("vendor")) != Some(props.vendor_id)
+                || hex(&dev.join("device")) != Some(props.device_id)
+            {
+                continue;
+            }
+            let sclk = std::fs::read_to_string(dev.join("pp_dpm_sclk")).ok()?;
+            let mhz = sclk
+                .lines()
+                .filter_map(|l| {
+                    let v = l.split(':').nth(1)?.trim();
+                    v.split("Mhz").next()?.trim().parse::<f64>().ok()
+                })
+                .fold(0f64, f64::max);
+            clocks.push(mhz);
+        }
+        match clocks[..] {
+            [mhz] if mhz > 0.0 => Some(f64::from(cu) * 64.0 * 2.0 * mhz / 1e3),
+            _ => None,
+        }
+    }
+
+    /// Times `attention_prefill_nc_fa` on [`NC_FA_BENCH_CELLS`] and prints, per cell, the median
+    /// wall time of one dispatch in its own submit (after a warm-up dispatch) and two rates: one
+    /// over the recorder's `work_next` count, `4 · rows · kv_len · hd · nh`, which counts the keys
+    /// the causal and window masks leave dead as well, and one over the live keys alone, given as
+    /// a fraction of an ESTIMATED device peak ([`nc_fa_bench_peak_estimate`]). The wall time
+    /// covers creating the recorder, recording, submitting and waiting on the fence as well as
+    /// the kernel, a fixed cost that weighs most on the shallow cells. The work bound is off
+    /// (`submit.budget_ms = 0`) so each dispatch runs whole; other tuning comes from the
+    /// environment (`INFR_TUNE`), which is how two builds are compared. A measurement, not a
+    /// check: it asserts nothing.
+    #[test]
+    #[ignore = "requires a Vulkan GPU; a microbenchmark"]
+    fn attention_prefill_nc_fa_bench() {
+        let cfg = infr_testkit::gpu_env::env_config_with_tune(&[("submit.budget_ms", "0")]);
+        let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+        let peak = nc_fa_bench_peak_estimate(&be);
+        println!(
+            "attn_nc_fa bench on {} ({} CU), pv_unroll8={}; peak ESTIMATE {}",
+            be.caps().name,
+            be.caps().compute_units,
+            be.tuning().attn_nc_fa_pv_unroll8,
+            match peak {
+                Some(p) => format!("{p:.0} GFLOP/s (CU x 64 lanes x 2 x max sclk, single-issue)"),
+                None => "unknown".to_string(),
+            }
+        );
+        println!(
+            "ms: wall time of record + submit + fence wait for one dispatch (host overhead \
+             included); first rate: 4*rows*kv_len*hd*nh FLOPs (counts masked-dead keys); live \
+             keys: 4*hd*nh per attended key; median of the timed runs"
+        );
+        for &(label, rows, kv_len, nh, nkv, hd, window, ring_rows) in NC_FA_BENCH_CELLS {
+            let rcap = ring_rows.unwrap_or(kv_len);
+            let gen = |n: usize, salt: usize| -> Vec<f32> {
+                (0..n)
+                    .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
+                    .collect()
+            };
+            let up = |v: &[f32], usage| {
+                let bits: Vec<u16> = v
+                    .iter()
+                    .map(|&x| half::f16::from_f32(x).to_bits())
+                    .collect();
+                let b = be.alloc(bits.len() * 2, usage).unwrap();
+                be.upload(b.as_ref(), bytemuck::cast_slice(&bits)).unwrap();
+                b
+            };
+            let bq = up(&gen(rows * nh * hd, 1), BufferUsage::Activations);
+            let bk = up(&gen(rcap * nkv * hd, 2), BufferUsage::KvCache);
+            let bv = up(&gen(rcap * nkv * hd, 3), BufferUsage::KvCache);
+            let out = be
+                .alloc(rows * nh * hd * 4, BufferUsage::Activations)
+                .unwrap();
+            let once = || {
+                let rec = be.recorder().unwrap();
+                let t0 = std::time::Instant::now();
+                rec.attention_prefill_nc_fa(
+                    bq.as_ref(),
+                    bk.as_ref(),
+                    bv.as_ref(),
+                    out.as_ref(),
+                    rows,
+                    kv_len,
+                    nh,
+                    nkv,
+                    hd,
+                    kv_len - rows,
+                    window,
+                    0.0,
+                    rcap * nkv * hd,
+                );
+                rec.finish().unwrap();
+                t0.elapsed().as_secs_f64() * 1e3
+            };
+            once();
+            let runs = if kv_len >= 32768 { 3 } else { 5 };
+            let mut ms: Vec<f64> = (0..runs).map(|_| once()).collect();
+            ms.sort_by(f64::total_cmp);
+            let med = ms[runs / 2];
+            let gflop = 4.0 * (rows * kv_len * hd * nh) as f64 / 1e9;
+            let rate = gflop / (med / 1e3);
+            // The keys each row attends to (causal end, window base), for a rate a windowed cell
+            // can be compared by.
+            let live: usize = (kv_len - rows..kv_len)
+                .map(|p| {
+                    if window > 0 {
+                        (p + 1).min(window)
+                    } else {
+                        p + 1
+                    }
+                })
+                .sum();
+            let live_rate = 4.0 * (live * hd * nh) as f64 / 1e9 / (med / 1e3);
+            println!(
+                "{label:<24} rows {rows:>4} kv {kv_len:>5} pos {:>5}: {med:>9.2} ms  \
+                 {rate:>7.1} GFLOP/s  live keys {live_rate:>6.1} GFLOP/s {}  (runs {ms:.2?})",
+                kv_len - rows,
+                match peak {
+                    Some(p) => format!("{:>5.1}% of est. peak", 100.0 * live_rate / p),
+                    None => "peak unknown".to_string(),
+                },
+            );
+        }
+    }
+
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attention_prefill_flash_reg_matches_cpu() {

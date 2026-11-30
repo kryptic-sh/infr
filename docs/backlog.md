@@ -241,6 +241,15 @@ whole blocks on a 24 GB card; on a small card the question is the block size
 itself, for example sizing the first block to what the session's reserve asks
 for.
 
+What it costs a real model (`infr bench --dev Vulkan1`, 2026-11-30, the same
+MX550): Qwen3-1.7B Q4_K_M, a 1.1 GB file, logs "post-load vram in use: 1.59 GiB
+of 2.24 GiB" and leaves 0.16 GiB allocatable, so it is refused at every context
+(the smallest, 528 tokens at a 1024-row chunk, asks 0.58 GiB). Llama-3.2-1B
+Q4_K_M, 0.77 GB, leaves 0.45 GiB free after its weights and clamps to 2048
+tokens. Qwen3-0.6B Q4_K_M, 0.38 GB, reaches a 5120-token context. Not split into
+this entry's blocks, the backend's open cost and the weights' own arena padding;
+the runs only read the totals.
+
 ### B-MX550-FIT-SLACK — the pre-load fit leaves 34 MiB of a small card's room unused (2026-11-30)
 
 **Kind:** finding, not fixed and not traced; a test fails on it, which this

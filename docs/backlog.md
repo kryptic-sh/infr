@@ -279,10 +279,35 @@ those flips, and no flip lands while K-quant prefill would fall to the GEMV.
 against no override): pp512 1308.5 / 1290.7 / 1279.2 against 898.9 / 876.2 /
 876.2 t/s, tg64 113.1 / 111.9 / 111.9 against 94.1 / 92.4 / 92.5, and pp2048
 1046.7 against 814.9 in round 1, but in rounds 2 and 3 one pp2048 rep armed the
-submit splitter (110.2 and 84.6 t/s, `submit split/16`). The candidate is a
-tuning-table row turning both on for the class this can be shown on, held back
-until `infr tune check` and the tolerance gate pass with both on and the
-splitter at pp2048 is understood and fixed or bounded (`nvidia/mx550-kq-fma`).
+submit splitter (110.2 and 84.6 t/s, `submit split/16`). **Accuracy with both
+on**, `infr tune check --dev Vulkan1` on `unsloth/Qwen3-0.6B-GGUF:Q4_K_M`
+(release build of `909fa2f8`, 2026-11-30): both runs pass every row. On the
+`gpu` configuration, the one users run, the fp32 tiles are far closer to the CPU
+reference than the int8 path (prefill `kl_max` 0.0211 to 8.0e-06, `topk_cos_min`
+0.99295 to 0.999995, decode `kl_max` 0.00359 to 8.3e-06). The float
+configurations move by summation order only, both ways, at the 1e-7 level of
+`kl`. `gpu-kv-q8-float` prefill moves away (`topk_cos_min` 0.989731 to 0.978804
+against a 0.9479 bound, `logit_dev_max` 0.01677 to 0.02116) while its decode
+moves closer (`kl_max` 0.00849 to 0.00532). With both on, the gate's float runs
+chained their greedy decode (`not_exercised` empty), where the default build
+named four float runs with a chain of 1. The tolerance-test suite itself was not
+run with them.
+
+**The splitter at pp2048, not a cause found:** in 8 of 9 bench processes with
+both on, one of the three pp2048 reps ran slow, with one forward of 561
+dispatches busy for 6.6 to 22.7 s, past the splitter's danger threshold. Under
+`INFR_PROF_OPS=1` that forward's `native_gemm_kq_fma_q4k_t128` dispatches took
+about 172 ms each against about 1.9 ms in every other forward of the same run,
+and in one process `attn_nc_fa_hd128` took 147 ms against 5 ms. `nvidia-smi`
+sampled every 100 ms through two such processes showed P0, 1.4 to 1.8 GHz, about
+29 W and 1.1 GB in use throughout: not clocks, power state or memory. What makes
+that forward's dispatches slow (a `kq_fma_plan` for a different `m`, or
+something else in that forward) is the next thing to find.
+
+The candidate is a tuning-table row turning both on for the class this can be
+shown on, held back until `infr tune check` and the tolerance gate pass with
+both on and the splitter at pp2048 is understood and fixed or bounded
+(`nvidia/mx550-kq-fma`).
 
 ### B-EP-SYNTHETIC-DEVICE-LOST — `ep_matches_single_device_synthetic` loses the device on the Linux laptop (2026-11-30)
 

@@ -15,6 +15,8 @@ use infr_gguf::dequant::{
     e8m0_to_fp32_half, k4, rdf16, ue4m3_to_fp32, KVALUES_IQ4NL, KVALUES_MXFP4,
 };
 #[cfg(target_arch = "x86_64")]
+use rows::RowDots;
+#[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::{
     __m128i, __m256i, __m512i, _mm256_loadu_si256, _mm512_loadu_si512, _mm_loadu_si128,
 };
@@ -1576,7 +1578,7 @@ fn vec_dot_q4k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]
     }
 }
 
-/// Decode one Q4_K weight row into the batch kernels' shared scratch: per-block `d`/`dmin`, the
+/// Decode one Q4_K weight row into `dec`, sized for `nb` super-blocks: per-block `d`/`dmin`, the
 /// eight `sc`/`m` sub-block scales, and nibble-expanded `q4_flat` in the pair-interleaved layout
 /// `flat[b*256 + k*64 .. +64] = [lo_nib(sub-block 2k) (32 B), hi_nib(sub-block 2k+1) (32 B)]`,
 /// directly loadable as a ymm/zmm per pair `k`. This is the exact decode the AVX2/AVX512BW/VNNI
@@ -1585,17 +1587,21 @@ fn vec_dot_q4k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn q4k_decode_row(
-    row: &[u8],
-    nb: usize,
-    d_arr: &mut [f32],
-    dmin_arr: &mut [f32],
-    sc_arr: &mut [[u32; 8]],
-    m_arr: &mut [[u32; 8]],
-    q4_flat: &mut [u8],
-) {
+unsafe fn q4k_decode_row(row: &[u8], nb: usize, dec: &mut rows::Q4kDec) {
     use std::arch::x86_64::*;
     let mask_lo = _mm256_set1_epi8(0x0F_u8 as i8);
+    dec.d.resize(nb, 0.0);
+    dec.dmin.resize(nb, 0.0);
+    dec.sc.resize(nb, [0; 8]);
+    dec.m.resize(nb, [0; 8]);
+    dec.q4.resize(nb * 256, 0);
+    let rows::Q4kDec {
+        d: d_arr,
+        dmin: dmin_arr,
+        sc: sc_arr,
+        m: m_arr,
+        q4: q4_flat,
+    } = dec;
     for b in 0..nb {
         let blk = &row[b * 144..b * 144 + 144];
         d_arr[b] = rdf16(&blk[0..2]);
@@ -1619,31 +1625,19 @@ unsafe fn q4k_decode_row(
     }
 }
 
+/// The AVX2 per-token dots of [`vec_dot_q4k_batch`] over a row [`q4k_decode_row`] decoded.
+///
+/// # Safety
+/// The CPU must have `avx2`, and `dec` must be a whole decoded row.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(infr_profile, infr_prof::instrument)]
-unsafe fn vec_dot_q4k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+unsafe fn vec_dot_q4k_dec_avx2(dec: &rows::Q4kDec, q8s: &[Q8], out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = dec.nb();
     let ones = _mm256_set1_epi16(1i16);
-
-    // Pre-expand nibbles into flat[b*256..b*256+256] once (see q4k_decode_row for the layout).
-    let mut d_arr = vec![0f32; nb];
-    let mut dmin_arr = vec![0f32; nb];
-    let mut sc_arr = vec![[0u32; 8]; nb];
-    let mut m_arr = vec![[0u32; 8]; nb];
-    let mut q4_flat = vec![0u8; nb * 256];
-
-    q4k_decode_row(
-        row,
-        nb,
-        &mut d_arr,
-        &mut dmin_arr,
-        &mut sc_arr,
-        &mut m_arr,
-        &mut q4_flat,
-    );
+    let (d_arr, dmin_arr, sc_arr, m_arr, q4_flat) = (&dec.d, &dec.dmin, &dec.sc, &dec.m, &dec.q4);
 
     // Per-token dots: load pre-expanded q4 ymm + q8 ymm, maddubs → madd → hadd.
     // Accumulation order identical to single-token AVX2 kernel → bit-identical result.
@@ -1670,32 +1664,19 @@ unsafe fn vec_dot_q4k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
     }
 }
 
+/// The AVX-512BW per-token dots of [`vec_dot_q4k_batch`] over a row [`q4k_decode_row`] decoded.
+///
+/// # Safety
+/// The CPU must have `avx512bw`, and `dec` must be a whole decoded row.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
 #[cfg_attr(infr_profile, infr_prof::instrument)]
-unsafe fn vec_dot_q4k_batch_avx512bw(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+unsafe fn vec_dot_q4k_dec_avx512bw(dec: &rows::Q4kDec, q8s: &[Q8], out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
-    let nb = in_f / 256;
+    let nb = dec.nb();
     let ones512 = _mm512_set1_epi16(1i16);
-
-    // Pre-expand nibbles (same layout as AVX2 batch, see q4k_decode_row): flat[b*256 + k*64..+64]
-    // = [lo_nib_2k (32 B), hi_nib_2k+1 (32 B)], directly loadable as a zmm per pair k.
-    let mut d_arr = vec![0f32; nb];
-    let mut dmin_arr = vec![0f32; nb];
-    let mut sc_arr = vec![[0u32; 8]; nb];
-    let mut m_arr = vec![[0u32; 8]; nb];
-    let mut q4_flat = vec![0u8; nb * 256];
-
-    q4k_decode_row(
-        row,
-        nb,
-        &mut d_arr,
-        &mut dmin_arr,
-        &mut sc_arr,
-        &mut m_arr,
-        &mut q4_flat,
-    );
+    let (d_arr, dmin_arr, sc_arr, m_arr, q4_flat) = (&dec.d, &dec.dmin, &dec.sc, &dec.m, &dec.q4);
 
     // Per-token: one zmm load per pair (64 pre-expanded bytes) + one zmm q8 load.
     // maddubs512 → madd512 → split ymm → hadd×2. Identical to single-token avx512bw kernel.
@@ -1729,34 +1710,23 @@ unsafe fn vec_dot_q4k_batch_avx512bw(row: &[u8], q8s: &[Q8], in_f: usize, out: &
     }
 }
 
-/// AVX512-VNNI variant of [`vec_dot_q4k_batch_avx512bw`]: `_mm512_dpbusd_epi32` fuses the
-/// maddubs+madd pair into ONE u8×s8→i32 dot-accumulate. Bit-identical — the i32 lanes hold the
-/// same per-4-byte-group sums the madd chain produced (q4 nibbles ≤15 × |q8| ≤127 never
-/// saturated maddubs' i16 either), and the hadd/scale order is unchanged.
+/// The AVX-512 VNNI per-token dots of [`vec_dot_q4k_batch`] over a row [`q4k_decode_row`] decoded.
+///
+/// # Safety
+/// The CPU must have `avx512bw,avx512vnni`, and `dec` must be a whole decoded row.
+///
+/// `_mm512_dpbusd_epi32` fuses the AVX-512BW form's maddubs+madd pair into ONE u8×s8→i32
+/// dot-accumulate. Bit-identical — the i32 lanes hold the same per-4-byte-group sums the madd
+/// chain produced (q4 nibbles ≤15 × |q8| ≤127 never saturated maddubs' i16 either), and the
+/// hadd/scale order is unchanged.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
 #[cfg_attr(infr_profile, infr_prof::instrument)]
-unsafe fn vec_dot_q4k_batch_vnni(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+unsafe fn vec_dot_q4k_dec_vnni(dec: &rows::Q4kDec, q8s: &[Q8], out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
-    let nb = in_f / 256;
-
-    // Pre-expand nibbles (same layout as AVX2 batch, see q4k_decode_row).
-    let mut d_arr = vec![0f32; nb];
-    let mut dmin_arr = vec![0f32; nb];
-    let mut sc_arr = vec![[0u32; 8]; nb];
-    let mut m_arr = vec![[0u32; 8]; nb];
-    let mut q4_flat = vec![0u8; nb * 256];
-
-    q4k_decode_row(
-        row,
-        nb,
-        &mut d_arr,
-        &mut dmin_arr,
-        &mut sc_arr,
-        &mut m_arr,
-        &mut q4_flat,
-    );
+    let nb = dec.nb();
+    let (d_arr, dmin_arr, sc_arr, m_arr, q4_flat) = (&dec.d, &dec.dmin, &dec.sc, &dec.m, &dec.q4);
 
     for r in 0..m {
         let q8 = &q8s[r];
@@ -1801,16 +1771,8 @@ pub(crate) fn vec_dot_q4k_batch<const CAP: bool>(
         "vec_dot_q4k_batch: in_f must be a multiple of 256"
     );
     #[cfg(target_arch = "x86_64")]
-    {
-        if crate::simd::vnni::<CAP>() {
-            return unsafe { vec_dot_q4k_batch_vnni(row, q8s, in_f, out) };
-        }
-        if crate::simd::avx512::<CAP>() {
-            return unsafe { vec_dot_q4k_batch_avx512bw(row, q8s, in_f, out) };
-        }
-        if crate::simd::avx2::<CAP>() {
-            return unsafe { vec_dot_q4k_batch_avx2(row, q8s, in_f, out) };
-        }
+    if let Some(k) = rows::Q4kRows::<CAP>::new(in_f) {
+        return k.batch(row, q8s, out);
     }
     #[cfg(target_arch = "aarch64")]
     if crate::simd::dotprod::<CAP>() {
@@ -1945,7 +1907,7 @@ unsafe fn vec_dot_q4k_batch2_avx512bw(
 }
 
 /// AVX512-VNNI variant of [`vec_dot_q4k_batch2_avx512bw`] (2-row tile, q8 loaded once per pair,
-/// dpbusd replacing maddubs+madd — see [`vec_dot_q4k_batch_vnni`]'s bit-identity note).
+/// dpbusd replacing maddubs+madd — see [`vec_dot_q4k_dec_vnni`]'s bit-identity note).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
 #[cfg_attr(infr_profile, infr_prof::instrument)]
@@ -2313,24 +2275,24 @@ fn vec_dot_q6k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]
     }
 }
 
+/// Decode one Q6_K weight row into `dec` with AVX2 shifts: per-block `d`, the sixteen i8
+/// sub-block scales, and the 6-bit codes (0..63) in column order, `q6[b*256 + half*128 + ci*32
+/// .. +32]` for column `ci` of `half`. The same bytes as [`q6k_decode_vnni`] and the scalar
+/// batch kernel's decode.
+///
+/// # Safety
+/// AVX2 must be available.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
-unsafe fn vec_dot_q6k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+unsafe fn q6k_decode_avx2(row: &[u8], nb: usize, dec: &mut rows::Q6kDec) {
     use std::arch::x86_64::*;
-    let m = q8s.len();
-    let nb = in_f / 256;
-
     let mask_0f = _mm256_set1_epi8(0x0F_u8 as i8);
     let mask_30 = _mm256_set1_epi8(0x30_u8 as i8);
     let mask_03 = _mm256_set1_epi8(0x03_u8 as i8);
-    let ones_u8 = _mm256_set1_epi8(1i8);
-    let ones_i16 = _mm256_set1_epi16(1i16);
-
-    // Pre-expand all Q6 nibbles using AVX2 shifts (same ops as single-token, done once).
-    let mut d_arr = vec![0f32; nb];
-    let mut scales_arr = vec![0i8; nb * 16];
-    let mut q6_flat = vec![0u8; nb * 256];
+    dec.d.resize(nb, 0.0);
+    dec.scales.resize(nb * 16, 0);
+    dec.q6.resize(nb * 256, 0);
+    let (d_arr, scales_arr, q6_flat) = (&mut dec.d, &mut dec.scales, &mut dec.q6);
 
     for b in 0..nb {
         let blk = &row[b * 210..b * 210 + 210];
@@ -2377,6 +2339,23 @@ unsafe fn vec_dot_q6k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
             _mm256_storeu_si256(flat[half * 128 + 96..].as_mut_ptr() as *mut __m256i, q6_c6);
         }
     }
+}
+
+/// The AVX2 per-token dots of [`vec_dot_q6k_batch`] over a row [`q6k_decode_avx2`] (or
+/// [`q6k_decode_vnni`]) decoded.
+///
+/// # Safety
+/// AVX2 must be available, and `dec` must be a whole decoded row.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+unsafe fn vec_dot_q6k_dec_avx2(dec: &rows::Q6kDec, q8s: &[Q8], out: &mut [f32]) {
+    use std::arch::x86_64::*;
+    let m = q8s.len();
+    let nb = dec.nb();
+    let ones_u8 = _mm256_set1_epi8(1i8);
+    let ones_i16 = _mm256_set1_epi16(1i16);
+    let (d_arr, scales_arr, q6_flat) = (&dec.d, &dec.scales, &dec.q6);
 
     // Per-token: dot each column (32 elements) with q8, compute bsum simultaneously.
     // Identical column/scale accumulation order as single-token AVX2 Q6K → bit-identical.
@@ -2424,23 +2403,22 @@ unsafe fn vec_dot_q6k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
     }
 }
 
+/// [`q6k_decode_avx2`] with both halves of a block expanded at once in zmm registers: the same
+/// bytes.
+///
+/// # Safety
+/// AVX-512BW must be available.
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512bw,avx512vnni")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
-unsafe fn vec_dot_q6k_batch_vnni(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+#[target_feature(enable = "avx512bw")]
+unsafe fn q6k_decode_vnni(row: &[u8], nb: usize, dec: &mut rows::Q6kDec) {
     use std::arch::x86_64::*;
-    let m = q8s.len();
-    let nb = in_f / 256;
-
     let mask_0f_z = _mm512_set1_epi8(0x0F_u8 as i8);
     let mask_30_z = _mm512_set1_epi8(0x30_u8 as i8);
     let mask_03_z = _mm512_set1_epi8(0x03_u8 as i8);
-
-    // Pre-expand Q6 both halves simultaneously via zmm, store to q6_flat.
-    // flat[b*256 + half*128 + ci*32..+32] = q6 column ci for half.
-    let mut d_arr = vec![0f32; nb];
-    let mut scales_arr = vec![0i8; nb * 16];
-    let mut q6_flat = vec![0u8; nb * 256];
+    dec.d.resize(nb, 0.0);
+    dec.scales.resize(nb * 16, 0);
+    dec.q6.resize(nb * 256, 0);
+    let (d_arr, scales_arr, q6_flat) = (&mut dec.d, &mut dec.scales, &mut dec.q6);
 
     for b in 0..nb {
         let blk = &row[b * 210..b * 210 + 210];
@@ -2491,6 +2469,21 @@ unsafe fn vec_dot_q6k_batch_vnni(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
             _mm256_storeu_si256(flat[128 + ci * 32..].as_mut_ptr() as *mut __m256i, h1);
         }
     }
+}
+
+/// The AVX-512 VNNI per-token dots of [`vec_dot_q6k_batch`] over a row [`q6k_decode_vnni`] (or
+/// [`q6k_decode_avx2`]) decoded.
+///
+/// # Safety
+/// AVX-512BW and AVX-512 VNNI must be available, and `dec` must be a whole decoded row.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512bw,avx512vnni")]
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+unsafe fn vec_dot_q6k_dec_vnni(dec: &rows::Q6kDec, q8s: &[Q8], out: &mut [f32]) {
+    use std::arch::x86_64::*;
+    let m = q8s.len();
+    let nb = dec.nb();
+    let (d_arr, scales_arr, q6_flat) = (&dec.d, &dec.scales, &dec.q6);
 
     // Per-token: `flat` is plain linear element order (see the store above: sub-block s = elems
     // 16s..16s+16), so each super-block is 4 straight 64-byte chunks. Each chunk's madd yields
@@ -2558,7 +2551,7 @@ unsafe fn vec_dot_q6k_batch_vnni(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
             let w1 = load512(flat, 64);
             let w2 = load512(flat, 128);
             let w3 = load512(flat, 192);
-            let sc_z = _mm512_cvtepi8_epi32(load128(&scales_arr, b * 16));
+            let sc_z = _mm512_cvtepi8_epi32(load128(scales_arr, b * 16));
             let sumi_a = q6k_sumi16!(q8a, b, w0, w1, w2, w3);
             let sumi_b = q6k_sumi16!(q8b, b, w0, w1, w2, w3);
             q6k_epilogue!(q8a, b, sumi_a, sc_z, sumf_a);
@@ -2577,7 +2570,7 @@ unsafe fn vec_dot_q6k_batch_vnni(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
             let w1 = load512(flat, 64);
             let w2 = load512(flat, 128);
             let w3 = load512(flat, 192);
-            let sc_z = _mm512_cvtepi8_epi32(load128(&scales_arr, b * 16));
+            let sc_z = _mm512_cvtepi8_epi32(load128(scales_arr, b * 16));
             let sumi = q6k_sumi16!(q8, b, w0, w1, w2, w3);
             q6k_epilogue!(q8, b, sumi, sc_z, sumf);
         }
@@ -2598,13 +2591,8 @@ pub(crate) fn vec_dot_q6k_batch<const CAP: bool>(
         "vec_dot_q6k_batch: in_f must be a multiple of 256"
     );
     #[cfg(target_arch = "x86_64")]
-    {
-        if crate::simd::vnni::<CAP>() {
-            return unsafe { vec_dot_q6k_batch_vnni(row, q8s, in_f, out) };
-        }
-        if crate::simd::avx2::<CAP>() {
-            return unsafe { vec_dot_q6k_batch_avx2(row, q8s, in_f, out) };
-        }
+    if let Some(k) = rows::Q6kRows::<CAP>::new(in_f) {
+        return k.batch(row, q8s, out);
     }
     #[cfg(target_arch = "aarch64")]
     if crate::simd::dotprod::<CAP>() {
@@ -3900,30 +3888,38 @@ fn vec_dot_q8_0_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32
     }
 }
 
+/// Decode one Q8_0 weight row (`nb_super` super-blocks of eight 32-blocks) into `dec`: each
+/// block's scale as `f32`, and its codes copied out contiguously so a super-block's 256 are one
+/// run. Integer and f16 copies only, so every tier's dot reads the same values.
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
-unsafe fn vec_dot_q8_0_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
-    use std::arch::x86_64::*;
-    let m = q8s.len();
-    let nb_super = in_f / 256;
+fn q8_0_decode(row: &[u8], nb_super: usize, dec: &mut rows::Q8_0Dec) {
     let bpr = 34usize;
-    let ones = _mm256_set1_epi16(1i16);
-
-    // Pre-read weight scales + abs(qw) (u8) + sign bytes (for _mm256_sign_epi8 per token).
-    // Storing qw as raw i8 and applying abs+sign per token avoids two extra arrays.
-    let mut dw_arr = vec![0f32; nb_super * 8];
-    let mut qw_flat = vec![0u8; nb_super * 256]; // i8 as u8 bytes, to be cast per-kernel call
-
+    dec.dw.resize(nb_super * 8, 0.0);
+    dec.qw.resize(nb_super * 256, 0);
     for b in 0..nb_super {
         for s in 0..8usize {
             let wb = b * 8 + s;
             let blk = &row[wb * bpr..wb * bpr + bpr];
-            dw_arr[b * 8 + s] = rdf16(&blk[0..2]);
-            let src = &blk[2..34];
-            qw_flat[b * 256 + s * 32..b * 256 + s * 32 + 32].copy_from_slice(src);
+            dec.dw[b * 8 + s] = rdf16(&blk[0..2]);
+            dec.qw[b * 256 + s * 32..b * 256 + s * 32 + 32].copy_from_slice(&blk[2..34]);
         }
     }
+}
+
+/// The AVX2 per-token dots of [`vec_dot_q8_0_batch`] over a row [`q8_0_decode`] decoded. The codes
+/// stay raw i8; `abs` and `sign` are applied per token.
+///
+/// # Safety
+/// AVX2 must be available, and `dec` must hold whole super-blocks ([`rows::Q8_0Dec::nb`]).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+unsafe fn vec_dot_q8_0_dec_avx2(dec: &rows::Q8_0Dec, q8s: &[Q8], out: &mut [f32]) {
+    use std::arch::x86_64::*;
+    let m = q8s.len();
+    let nb_super = dec.nb();
+    let (dw_arr, qw_flat) = (&dec.dw, &dec.qw);
+    let ones = _mm256_set1_epi16(1i16);
 
     for r in 0..m {
         let q8 = &q8s[r];
@@ -3931,7 +3927,7 @@ unsafe fn vec_dot_q8_0_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut
         for b in 0..nb_super {
             let d8 = q8.d[b];
             for s in 0..8usize {
-                let qw = load256(&qw_flat, b * 256 + s * 32);
+                let qw = load256(qw_flat, b * 256 + s * 32);
                 let qx = load256(&q8.qs, b * 256 + s * 32);
                 let qw_abs = _mm256_abs_epi8(qw);
                 let qx_signed = _mm256_sign_epi8(qx, qw);
@@ -3945,27 +3941,19 @@ unsafe fn vec_dot_q8_0_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut
     }
 }
 
+/// The AVX-512BW per-token dots of [`vec_dot_q8_0_batch`] over a row [`q8_0_decode`] decoded.
+///
+/// # Safety
+/// AVX-512BW must be available, and `dec` must hold whole super-blocks.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
 #[cfg_attr(infr_profile, infr_prof::instrument)]
-unsafe fn vec_dot_q8_0_batch_avx512bw(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
+unsafe fn vec_dot_q8_0_dec_avx512bw(dec: &rows::Q8_0Dec, q8s: &[Q8], out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
-    let nb_super = in_f / 256;
-    let bpr = 34usize;
+    let nb_super = dec.nb();
+    let (dw_arr, qw_flat) = (&dec.dw, &dec.qw);
     let ones512 = _mm512_set1_epi16(1i16);
-
-    let mut dw_arr = vec![0f32; nb_super * 8];
-    let mut qw_flat = vec![0u8; nb_super * 256];
-
-    for b in 0..nb_super {
-        for s in 0..8usize {
-            let wb = b * 8 + s;
-            let blk = &row[wb * bpr..wb * bpr + bpr];
-            dw_arr[b * 8 + s] = rdf16(&blk[0..2]);
-            qw_flat[b * 256 + s * 32..b * 256 + s * 32 + 32].copy_from_slice(&blk[2..34]);
-        }
-    }
 
     for r in 0..m {
         let q8 = &q8s[r];
@@ -3976,8 +3964,8 @@ unsafe fn vec_dot_q8_0_batch_avx512bw(row: &[u8], q8s: &[Q8], in_f: usize, out: 
             for k in 0..4usize {
                 let s0 = 2 * k;
                 let s1 = 2 * k + 1;
-                let qw0 = load256(&qw_flat, b * 256 + s0 * 32);
-                let qw1 = load256(&qw_flat, b * 256 + s1 * 32);
+                let qw0 = load256(qw_flat, b * 256 + s0 * 32);
+                let qw1 = load256(qw_flat, b * 256 + s1 * 32);
                 // Load 64 contiguous activation bytes
                 let qx_z = load512(&q8.qs, b * 256 + s0 * 32);
                 let qx0 = _mm512_castsi512_si256(qx_z);
@@ -4016,13 +4004,8 @@ pub(crate) fn vec_dot_q8_0_batch<const CAP: bool>(
         "vec_dot_q8_0_batch: in_f must be a multiple of 256"
     );
     #[cfg(target_arch = "x86_64")]
-    {
-        if crate::simd::avx512::<CAP>() {
-            return unsafe { vec_dot_q8_0_batch_avx512bw(row, q8s, in_f, out) };
-        }
-        if crate::simd::avx2::<CAP>() {
-            return unsafe { vec_dot_q8_0_batch_avx2(row, q8s, in_f, out) };
-        }
+    if let Some(k) = rows::Q8_0Rows::<CAP>::new(in_f) {
+        return k.batch(row, q8s, out);
     }
     #[cfg(target_arch = "aarch64")]
     if crate::simd::dotprod::<CAP>() {
@@ -5044,14 +5027,8 @@ pub(crate) fn vec_dot_q5_0_32_batch<const CAP: bool>(
         "vec_dot_q5_0_32_batch: in_f must be a multiple of 32"
     );
     #[cfg(target_arch = "x86_64")]
-    {
-        if crate::simd::vnni::<CAP>() {
-            // SAFETY: features detected at runtime; pointer bounds checked by slice indexing.
-            return unsafe { vec_dot_q5_0_32_batch_vnni(row, q8s, in_f, out) };
-        }
-        if crate::simd::avx2::<CAP>() {
-            return unsafe { vec_dot_q5_0_32_batch_avx2(row, q8s, in_f, out) };
-        }
+    if let Some(k) = rows::Q5_0Rows::<CAP>::new(in_f) {
+        return k.batch(row, q8s, out);
     }
     vec_dot_q5_0_32_batch_scalar(row, q8s, in_f, out);
 }
@@ -5203,22 +5180,24 @@ pub(crate) fn vec_dot_q32_batch8<const CAP: bool>(
     per(r7, mut_o7);
 }
 
-/// Expand one weight row's Q5_0 codes (5-bit, 0..31, the UNSIGNED pre-`−16` values) into a flat
-/// `[nb*32]` u8 buffer ONCE per row — the scalar kernel re-decoded nibble+high-bit per
-/// (activation-row, block), which multiplied the decode cost by the batch size. Shared by the
-/// SIMD kernels; layout `flat[b*32 + j]` = code j of block b (j 0..15 = lo nibbles, 16..31 = hi).
+/// Expand one weight row's Q5_0 codes (5-bit, 0..31, the UNSIGNED pre-`−16` values) into a
+/// flat `[nb*32]` u8 buffer (`dec.codes`, with each block's scale in `dec.d`) ONCE per row
+/// — the scalar kernel re-decoded nibble+high-bit per (activation-row, block), which
+/// multiplied the decode cost by the batch size. Shared by the SIMD kernels; layout
+/// `flat[b*32 + j]` = code j of block b (j 0..15 = lo nibbles, 16..31 = hi).
 #[cfg(target_arch = "x86_64")] // only the x86 SIMD kernels call this — dead code on aarch64
 #[inline]
 #[cfg_attr(infr_profile, infr_prof::instrument)]
-fn q5_0_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<u8>, Vec<f32>) {
-    let mut flat = vec![0u8; nb * 32];
-    let mut d_arr = vec![0f32; nb];
+fn q5_0_expand_codes(row: &[u8], nb: usize, dec: &mut rows::Q5_0Dec) {
+    let bpr = 22usize;
+    dec.codes.resize(nb * 32, 0);
+    dec.d.resize(nb, 0.0);
     for b in 0..nb {
         let blk = &row[b * bpr..b * bpr + bpr];
-        d_arr[b] = rdf16(&blk[0..2]);
+        dec.d[b] = rdf16(&blk[0..2]);
         let qh = u32::from_le_bytes(blk[2..6].try_into().unwrap());
         let qs = &blk[6..22];
-        let f = &mut flat[b * 32..b * 32 + 32];
+        let f = &mut dec.codes[b * 32..b * 32 + 32];
         for j in 0..16 {
             let xh0 = ((qh >> j) << 4) & 0x10;
             let xh1 = (qh >> (j + 12)) & 0x10;
@@ -5226,26 +5205,29 @@ fn q5_0_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<u8>, Vec<f32>) {
             f[j + 16] = (qs[j] as u32 >> 4 | xh1) as u8;
         }
     }
-    (flat, d_arr)
 }
 
-/// AVX2 kernel for `vec_dot_q5_0_32_batch`: codes pre-expanded once (see [`q5_0_expand_codes`]),
-/// then one `maddubs(code_u8, q8_s8)` block dot per (row, block) — codes ≤31 × |q8| ≤127 can't
+/// The AVX2 per-token dots of [`vec_dot_q5_0_32_batch`] over a row
+/// [`q5_0_expand_codes`] decoded.
+///
+/// # Safety
+/// The CPU must have `avx2`, and `dec` must be a whole decoded row.
+///
+/// One `maddubs(code_u8, q8_s8)` block dot per (row, block) — codes ≤31 × |q8| ≤127 can't
 /// saturate the i16 pair sums. Bit-identical to the scalar oracle (integer dot exact; the
 /// per-block f32 accumulation expression and order are unchanged).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(infr_profile, infr_prof::instrument)]
-unsafe fn vec_dot_q5_0_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
+unsafe fn vec_dot_q5_0_32_dec_avx2(dec: &rows::Q5_0Dec, q8s: &[Q8x32], out: &mut [f32]) {
     use std::arch::x86_64::*;
-    let nb = in_f / 32;
-    let bpr = 22usize;
+    let nb = dec.nb();
     let ones = _mm256_set1_epi16(1i16);
-    let (flat, d_arr) = q5_0_expand_codes(row, nb, bpr);
+    let (flat, d_arr) = (&dec.codes, &dec.d);
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
         for b in 0..nb {
-            let code = load256(&flat, b * 32);
+            let code = load256(flat, b * 32);
             let q8v = load256(&q8.qs, b * 32);
             let prod = _mm256_maddubs_epi16(code, q8v);
             let sum32 = _mm256_madd_epi16(prod, ones);
@@ -5256,23 +5238,27 @@ unsafe fn vec_dot_q5_0_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out
     }
 }
 
-/// AVX512-VNNI kernel for `vec_dot_q5_0_32_batch`: two blocks per zmm, `dpbusd` in place of the
-/// maddubs+madd pair (see the AVX2 variant's bit-identity note; the two per-block f32 adds stay
-/// SEPARATE and in scalar order).
+/// The AVX-512 VNNI per-token dots of [`vec_dot_q5_0_32_batch`] over a row
+/// [`q5_0_expand_codes`] decoded.
+///
+/// # Safety
+/// The CPU must have `avx512bw,avx512vnni,avx512vl`, and `dec` must be a whole decoded row.
+///
+/// Two blocks per zmm, `dpbusd` in place of the maddubs+madd pair (see the AVX2 variant's
+/// bit-identity note; the two per-block f32 adds stay SEPARATE and in scalar order).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
 #[cfg_attr(infr_profile, infr_prof::instrument)]
-unsafe fn vec_dot_q5_0_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
+unsafe fn vec_dot_q5_0_32_dec_vnni(dec: &rows::Q5_0Dec, q8s: &[Q8x32], out: &mut [f32]) {
     use std::arch::x86_64::*;
-    let nb = in_f / 32;
-    let bpr = 22usize;
+    let nb = dec.nb();
     let pairs = nb / 2;
-    let (flat, d_arr) = q5_0_expand_codes(row, nb, bpr);
+    let (flat, d_arr) = (&dec.codes, &dec.d);
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
         for k in 0..pairs {
             let (b0, b1) = (2 * k, 2 * k + 1);
-            let code_z = load512(&flat, b0 * 32);
+            let code_z = load512(flat, b0 * 32);
             let qx_z = load512(&q8.qs, b0 * 32);
             let sum32_z = _mm512_dpbusd_epi32(_mm512_setzero_si512(), code_z, qx_z);
             let lo_ymm = _mm512_castsi512_si256(sum32_z);
@@ -5284,7 +5270,7 @@ unsafe fn vec_dot_q5_0_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out
         }
         if nb % 2 == 1 {
             let b = nb - 1;
-            let code = load256(&flat, b * 32);
+            let code = load256(flat, b * 32);
             let q8v = load256(&q8.qs, b * 32);
             let sum32 = _mm256_dpbusd_epi32(_mm256_setzero_si256(), code, q8v);
             let iprod = hadd_i32_ymm(sum32);
@@ -5380,7 +5366,7 @@ fn q4_0_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<u8>, Vec<f32>) {
 /// then one `maddubs(code_u8, q8_s8)` block dot per (row, block) — codes ≤15 × |q8| ≤127 can't
 /// saturate the i16 pair sums. Bit-identical to the scalar oracle (integer dot exact; the
 /// per-block f32 accumulation expression and order are unchanged). Mirrors
-/// [`vec_dot_q5_0_32_batch_avx2`] with offset 8 instead of 16.
+/// [`vec_dot_q5_0_32_dec_avx2`] with offset 8 instead of 16.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(infr_profile, infr_prof::instrument)]
@@ -5406,7 +5392,7 @@ unsafe fn vec_dot_q4_0_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out
 
 /// AVX512-VNNI kernel for `vec_dot_q4_0_32_batch`: two blocks per zmm, `dpbusd` in place of the
 /// maddubs+madd pair (see the AVX2 variant's bit-identity note; the two per-block f32 adds stay
-/// SEPARATE and in scalar order). Mirrors [`vec_dot_q5_0_32_batch_vnni`] with offset 8.
+/// SEPARATE and in scalar order). Mirrors [`vec_dot_q5_0_32_dec_vnni`] with offset 8.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
 #[cfg_attr(infr_profile, infr_prof::instrument)]
@@ -5836,8 +5822,8 @@ fn q5_1_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<u8>, Vec<f32>, V
 /// AVX2 kernel for `vec_dot_q5_1_32_batch`: codes pre-expanded once, one `maddubs(code_u8, q8_s8)`
 /// block dot per (row, block) — codes ≤31 × |q8| ≤127 can't saturate the i16 pair sums.
 /// Bit-identical to the scalar oracle (integer dot exact; the affine per-block f32 accumulation
-/// expression `as·(d·iprod + m·bsum)` and order are unchanged). Mirrors [`vec_dot_q5_0_32_batch_avx2`]
-/// with `+m·bsum` in place of `−16·bsum`.
+/// expression `as·(d·iprod + m·bsum)` and order are unchanged). Mirrors
+/// [`vec_dot_q5_0_32_dec_avx2`] with `+m·bsum` in place of `−16·bsum`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(infr_profile, infr_prof::instrument)]
@@ -5863,7 +5849,7 @@ unsafe fn vec_dot_q5_1_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out
 
 /// AVX512-VNNI kernel for `vec_dot_q5_1_32_batch`: two blocks per zmm, `dpbusd` in place of the
 /// maddubs+madd pair (see the AVX2 variant's bit-identity note; the two per-block f32 adds stay
-/// SEPARATE and in scalar order). Mirrors [`vec_dot_q5_0_32_batch_vnni`] with the affine form.
+/// SEPARATE and in scalar order). Mirrors [`vec_dot_q5_0_32_dec_vnni`] with the affine form.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
 #[cfg_attr(infr_profile, infr_prof::instrument)]
@@ -6961,6 +6947,8 @@ pub(crate) fn gated_act_row(
 mod hi;
 #[cfg(target_arch = "aarch64")]
 mod neon;
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod rows;
 #[cfg(test)]
 pub(crate) use hi::vec_dot_hi_reference;
 pub(crate) use hi::{vec_dot_hi, HiBatch};
@@ -9689,22 +9677,10 @@ mod kernel_tests {
             put_f16(&mut row[b * 144..b * 144 + 2], 0.05);
             put_f16(&mut row[b * 144 + 2..b * 144 + 4], 0.015);
         }
-        let mut d_arr = vec![0f32; nb];
-        let mut dmin_arr = vec![0f32; nb];
-        let mut sc_arr = vec![[0u32; 8]; nb];
-        let mut m_arr = vec![[0u32; 8]; nb];
-        let mut q4_flat = vec![0u8; nb * 256];
-        unsafe {
-            q4k_decode_row(
-                &row,
-                nb,
-                &mut d_arr,
-                &mut dmin_arr,
-                &mut sc_arr,
-                &mut m_arr,
-                &mut q4_flat,
-            );
-        }
+        let mut dec = rows::Q4kDec::default();
+        // SAFETY: AVX2 was detected above.
+        unsafe { q4k_decode_row(&row, nb, &mut dec) };
+        let (d_arr, dmin_arr, sc_arr, m_arr, q4_flat) = (dec.d, dec.dmin, dec.sc, dec.m, dec.q4);
         for b in 0..nb {
             let blk = &row[b * 144..b * 144 + 144];
             assert_eq!(d_arr[b].to_bits(), rdf16(&blk[0..2]).to_bits());

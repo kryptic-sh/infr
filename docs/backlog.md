@@ -12482,16 +12482,31 @@ Plan 21 (`docs/plan/21-cpu-cache-blocking.md`) orders these items into slices.
 The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
 `infr_plat::cache`) left these open:
 
-- **Only the packed AVX-512 VNNI GEMM is blocked by default.** The per-row batch
-  kernels (every route on a CPU without AVX-512 VNNI, and every format but Q4_K
-  / Q5_K / Q6_K on one with it) decode their weight row on every call, so token
-  blocks and spans repeat the decode. On the 9950X3D token blocks lost 3–5% at
-  pp512 on gemma-3-1b Q4_K_M and Llama-3.2-1B Q8_0, and spans alone 2–4% at
-  pp512 and pp2048 (`perf/cpu.md`), so they keep the old schedule unless
-  `kernels.cpu.prefill_*` forces a size. A CPU with a small L3, where the
-  activations spill to DRAM, may gain from them; not measured. Making it pay
-  everywhere needs a per-row kernel that decodes its row once per task and keeps
-  it while token blocks pass (the packed GEMM's shape).
+- **The decode-once route covers three formats on x86-64 only.** Q8_0
+  (256-element activation), Q4_K, Q6_K and Q5_0 at AVX2 and up are split into a
+  decode and a per-token dot (`kernels/rows.rs`); the route
+  (`prefill::for_decoded_rows_mut`) takes Q6_K and Q5_0 at every tier from AVX2
+  and Q4_K below AVX-512, where its tiles do not take it. Q8_0 keeps the batch
+  kernel's fixed schedule at every tier (`q8_0_decodes_once` in
+  `crates/infr-cpu/src/lib.rs`): its route lost at pp512 on Llama-3.2-1B on the
+  Ryzen 5 7600 (AVX-512, −2.8%) and the i7-1355U (AVX2, −0.65%); see B236. Q5_0,
+  Q4_K and Q6_K gained 2–14% on the 9950X3D, the 7600 and the i7-1355U
+  (`perf/cpu.md`, "Decode-once per-row kernels, blocked"). Still on the fixed
+  schedule, since their kernels decode per call: Q5_K, Q2_K, Q3_K, the IQ and TQ
+  formats, the other 32-element formats (Q8_0 at a sub-256 `in_f`, Q4_0, Q4_1,
+  Q5_1, IQ4_NL, MXFP4, Q2_0, NVFP4), the float dots, the AVX-512 Q4_K 8- and
+  2-row tiles, the scalar tier and every NEON kernel. Each is the same split,
+  one format at a time, measured before its default turns on.
+- **On the 9950X3D the AVX2 Q8_0 prefill beats the AVX-512 one.** Llama-3.2-1B
+  Q8_0 with `INFR_CPU_MAX_TIER=avx2` ran pp512 at 395.6 t/s against 361.8 at the
+  default tier on `main` (same six rounds, `perf/cpu.md`), and 334.6 against
+  307.5 at pp2048. Both are bit-identical, so this is a free speed-up if it
+  holds; not investigated (the AVX-512 kernel's 256-to-512 lane inserts and its
+  two dependent adds a pair are the first suspects).
+- **The dense prefill does not use the 8-row interleaved Q8_0/Q5_0 VNNI tile**
+  (`vec_dot_q32_batch8`), which the MoE expert GEMMs do: gemma-3-1b's Q5_0
+  projections run one row at a time. Whether the tile beats the decode-once
+  per-row kernel there is not measured.
 - **The span level's gain is not measured.** On the 9950X3D the automatic span
   is 5888 tokens, so pp512 and pp2048 never split; forced spans of 512 and 1024
   at pp2048 on Qwen3-1.7B cost nothing measurable against no split
@@ -12519,3 +12534,29 @@ The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
 - **No cache counters.** `perf` is still not installed on the dev box, so the
   gain (about 2% on Qwen3-1.7B Q4_K_M) is a throughput figure, not a measured
   drop in L3 traffic.
+
+### B236 — Q8_0 prefill on the decode-once route, gated on prompt size: declined for now (2026-11-30)
+
+**Tag:** perf · CPU backend · **Needs:** its own A/B
+
+Q8_0 has a decode-once kernel (`kernels/rows.rs`, `Q8_0Rows`), but its prefill
+route is off at every tier (`q8_0_decodes_once` in
+`crates/infr-cpu/src/lib.rs`), because it lost at the short prompt. Six
+alternated rounds each, Llama-3.2-1B-Instruct Q8_0, `main` against the route
+(`perf/cpu.md`, "Decode-once per-row kernels, blocked"):
+
+- Ryzen 9 9950X3D, AVX-512: +0.9% pp512, +3.5% pp2048; with
+  `INFR_CPU_MAX_TIER=avx2` +3.9% and +6.5%.
+- Ryzen 5 7600, AVX-512: −2.8% pp512, −1.9% pp2048, every round.
+- Intel i7-1355U, AVX2 only: −0.65% pp512 (B lower in all five clean rounds),
+  +4.9% pp2048.
+
+So on AVX2 the route loses a little at 512 tokens and gains at 2048; on the
+7600's AVX-512 it loses at both. **The open question:** would a token-count
+threshold (the route only past some `m`, the batch kernel's fixed schedule below
+it) keep the large-prompt gain without the small-prompt loss? Possibly only at
+AVX2, given the 7600. That needs its own A/B, with prompt sizes around the
+threshold, on the i7-1355U and the 7600 at least. Prefill runs in ubatch-sized
+chunks, so a threshold would see the chunk's `m`, not the prompt's. Not
+attempted: the threshold, and why the AVX-512 Q8_0 dot loses in token blocks on
+Zen 4.

@@ -695,7 +695,7 @@ pub(crate) unsafe fn pack_and_gemm_groups<'w>(
 }
 
 /// [`q6k_gemm_group_out`]'s core for `T` tokens at once, returning each token's eight sums in
-/// PERM lane order. Same integer core as `vec_dot_q6k_batch_vnni` (dpbusd on biased codes,
+/// PERM lane order. Same integer core as `vec_dot_q6k_dec_vnni` (dpbusd on biased codes,
 /// `-32·bsum16` split as `-16·bsum16` per pair lane — exact) and the same per-super-block f32
 /// sequence (`(d · q8.d) · isum`) per token, so results are bit-identical to the batch/single
 /// kernels.

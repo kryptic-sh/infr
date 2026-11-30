@@ -1194,21 +1194,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   flash dispatch is still slower than that driver's on the same source is open
   (`docs/backlog.md` B-RADV-RDNA4-FLASH).
 
-- **The CPU prefill `Op::Linear` on the packed AVX-512 VNNI GEMM (Q4_K, Q5_K,
-  Q6_K) is cache-blocked for the CPU it runs on.** A task holds several 8-row
-  groups and runs them over the tokens a block at a time, so the block's
-  activations are read from L2 once per group, and the tokens go through the
+- **The CPU prefill `Op::Linear` is cache-blocked for the CPU it runs on, on the
+  packed AVX-512 VNNI GEMM (Q4_K, Q5_K, Q6_K) and on new decode-once per-row
+  kernels for Q6_K and Q5_0 (x86-64, AVX2 and up) and Q4_K (x86-64, AVX2 below
+  AVX-512, where its 8- and 2-row tiles do not run).** A packed task holds
+  several 8-row groups and runs them over the tokens a block at a time, so the
+  block's activations are read from L2 once per group; a decode-once task
+  decodes its eight rows once per span and runs the token blocks over them,
+  where the batch kernels decoded a row on every call. The tokens go through the
   whole weight in spans sized to the smallest last-level cache instance. The
   sizes come from `infr_plat::cache` (above, under Added) for the compute pool's
-  thread count, and `kernels.cpu.prefill_*` force them. The per-row batch
-  kernels keep their schedule unless forced: they decode the row on every call,
-  and blocking them measured up to 5% slower. Output is bit-identical under
-  every blocking. On a Ryzen 9 9950X3D (16 threads, six alternated rounds)
+  thread count, and `kernels.cpu.prefill_*` force them;
+  `RUST_LOG=infr_cpu=debug` logs each route's chosen sizes once per route,
+  format and weight shape (`cpu prefill blocks: …`). The other per-row kernels,
+  Q8_0's among them, keep their schedule unless forced. Output is bit-identical
+  under every blocking. Six alternated rounds each: on a Ryzen 9 9950X3D
   Qwen3-1.7B Q4_K_M pp2048 went from 643.3 to 656.0 t/s, about 2%, as in two
-  earlier runs (+1.6%, +2.0%); pp512 read 1081.9 to 1131.1, but the old build's
-  rounds spread wide there and the earlier runs gave +0.5% and +2.0%;
-  gemma-3-1b-it Q4_K_M and Llama-3.2-1B-Instruct Q8_0 are unchanged within
-  noise.
+  earlier runs (+1.6%, +2.0%; pp512 read 1081.9 to 1131.1, but the old build's
+  rounds spread wide there and the earlier runs gave +0.5% and +2.0%), and
+  gemma-3-1b-it Q4_K_M from 593.8 to 644.8 t/s at pp512 and 517.7 to 589.3 at
+  pp2048 (+8.6%, +13.8%; its Q5_0 projections); on a Ryzen 5 7600 gemma-3-1b-it
+  from 212.4 to 228.1 and 200.8 to 215.6 (+7.4%, +7.3%); on an AVX2-only Intel
+  i7-1355U gemma-3-1b-it from 79.23 to 84.63 and 74.35 to 80.78 (+6.8%, +8.7%)
+  and Qwen3-1.7B from 46.35 to 47.32 and 34.35 to 35.72 (+2.1%, +4.0%). Q8_0 has
+  a decode-once kernel too, but its route lost at pp512 on Llama-3.2-1B on the
+  7600 (AVX-512, −2.8%) and the i7-1355U (AVX2, −0.65%), so Q8_0 keeps the batch
+  kernel's fixed schedule at every tier: its prefill runs the same kernels on
+  the same schedule as before, with the same bits.
 - **AMD RDNA4 cards resolve as their own architecture, `AmdRdna4`**, instead of
   `AmdRdna3`. The bucket is told apart by `VK_EXT_shader_float8` in the device's
   extension list, checked before the mixed-signedness packed-dot bit RDNA4

@@ -108,10 +108,13 @@ does **not** rescue decode (weights still ≫ 128 MB).
   several 8-row groups and runs them over the tokens a block at a time, so a
   block's activations are read from L2 once per group instead of streaming from
   L3 or DRAM once per group, and the tokens go through the whole weight a span
-  at a time sized to the smallest last-level instance. The per-row batch kernels
-  decode their row on every call and keep the fixed schedule (eight rows a task,
-  every token in one call) unless a size is forced: token blocks or spans there
-  repeat the decode, and both measured slower (below). The sizes come from
+  at a time sized to the smallest last-level instance. The decode-once per-row
+  kernels (Q6_K, Q5_0 on x86-64 at AVX2 and up, and Q4_K below AVX-512, where
+  its 8-row tile does not take it) decode a task's eight rows once and take the
+  same token blocks and spans. The other per-row batch kernels decode their row
+  on every call and keep the fixed schedule (eight rows a task, every token in
+  one call) unless a size is forced: token blocks or spans there repeat the
+  decode, and both measured slower (below). The sizes come from
   `infr_plat::cache` (the OS's cache report, each instance divided among the
   workers on it), with the formula and its constants in the module doc;
   `kernels.cpu.prefill_*` force them. Bit-identical under any blocking
@@ -168,12 +171,102 @@ agent job ran; CPU load was not sampled for this run): no split 661.2 t/s
 what it gains where the activations outgrow the last-level cache is not
 measured.
 
+## Decode-once per-row kernels, blocked: measured (2026-11-30)
+
+The per-row batch kernels for Q8_0, Q4_K, Q6_K and Q5_0 (x86-64, AVX2 and up;
+Q4_K takes them only below AVX-512, where its 8- and 2-row tiles do not run) are
+split into a decode and a per-token dot (`kernels/rows.rs`), so a prefill task
+decodes its eight rows once per span and runs the automatic token blocks over
+them (`prefill::for_decoded_rows_mut`). **Q8_0's route is now off at every tier,
+after these measurements** (see the conclusion at the end of this section); its
+rows below describe the decode-once build. Ryzen 9 9950X3D, Windows 11, 16
+compute threads,
+`infr --config <empty file> bench --dev cpu MODEL -p {512,2048} -n 0 -r 3`,
+`main` at `4d1ec6f5` (A) against the change (B), six rounds with the order
+flipped each round, under `agent-lock perf`; "AVX2" runs both builds with
+`INFR_CPU_MAX_TIER=avx2`, which keeps every kernel's dispatch to its AVX2 code
+(the build is still `target-cpu=native`, so it emulates an AVX2-only CPU only in
+the kernels). Each cell is the mean of the six rounds' 3-rep averages, in t/s,
+with the range across rounds. Load is `\Processor(_Total)\% Processor Time`
+averaged over each run, the bench included: 31–50% throughout, no other agent
+job.
+
+| Model                      | Tier    | pp512 A         | pp512 B         | pp2048 A        | pp2048 B        |
+| -------------------------- | ------- | --------------- | --------------- | --------------- | --------------- |
+| gemma-3-1b-it Q4_K_M       | default | 593.8 (582–605) | 644.8 (640–650) | 517.7 (515–519) | 589.3 (573–595) |
+| Llama-3.2-1B-Instruct Q8_0 | default | 361.8 (349–367) | 365.0 (363–367) | 307.5 (301–310) | 318.2 (315–320) |
+| gemma-3-1b-it Q4_K_M       | AVX2    | 410.4 (408–415) | 442.1 (432–451) | 377.0 (375–379) | 419.7 (405–425) |
+| Llama-3.2-1B-Instruct Q8_0 | AVX2    | 395.6 (391–399) | 410.9 (406–416) | 334.6 (333–337) | 356.2 (355–357) |
+
+So +8.6% and +13.8% on gemma (its Q5_0 gate/up/q/k/v; its Q4_K and Q6_K
+`ffn_down` takes the packed GEMM at the default tier), +0.9% and +3.5% on Llama
+at the default tier (the AVX-512 Q8_0 dot), and +3.9% to +11.3% with AVX2
+forced, every round of every cell but one Llama pp512 round (−0.4%) above A.
+
+Two earlier schedules of the same kernels, each measured the same way, lost on
+Llama pp512 at the default tier (a third build, meant to fix the first, ran the
+first schedule by mistake and measured the same as it):
+
+- **The cache-fit row count** (the packed GEMM's rule: as many rows as fit a
+  quarter of L2, capped for balance: 4 to 64 rows a task on Llama): −1.0% (six
+  rounds; −1.0% again in ten rounds of that cell alone), with gains elsewhere.
+  Forcing 8 rows recovered it and forcing every token into one block lost 4.7%,
+  so the task count, not the token blocks, was the cost: a per-row task's rows
+  share nothing, and fewer tasks balance worse.
+- **Eight rows a task, every row decoded before the first dot:** −1.5% at pp512
+  (six rounds), and −2 to −3% at both counts with the token blocks off. Main's
+  kernel dots each row straight after decoding it, while it is in L1, and so
+  does the measured build (the table above): it decodes each row just before its
+  first token block's dot.
+
+**The same build on a Ryzen 5 7600** (Zen 4, AVX-512 VNNI, 32 MB L3, Linux, 12
+compute threads; run by the Linux session): `main` at `f9048cc8` (A) against
+`a9af7c58` (B, kernel-identical to the table above), the same command, six
+rounds flipped, CPU 90–97% busy with the bench's own threads, no other job:
+
+| Model                      | Route            | pp512 A | pp512 B | pp2048 A | pp2048 B |
+| -------------------------- | ---------------- | ------- | ------- | -------- | -------- |
+| Qwen3-1.7B Q4_K_M          | packed GEMM      | 443.2   | 442.9   | 257.7    | 258.5    |
+| gemma-3-1b-it Q4_K_M       | decode-once Q5_0 | 212.4   | 228.1   | 200.8    | 215.6    |
+| Llama-3.2-1B-Instruct Q8_0 | decode-once Q8_0 | 118.2   | 114.9   | 104.1    | 102.1    |
+
+gemma gained 7.4% and 7.3%, above A in 6 of 6 rounds; Llama lost 2.8% and 1.9%,
+below A in every round, with the ranges disjoint (46 tokens a block, 11 on the
+9216-byte `ffn_down` rows).
+
+**The same routes on an Intel i7-1355U** (Raptor Lake-U, AVX2 and AVX-VNNI, no
+AVX-512, 12 threads, Arch Linux; run by the laptop's session): `main` at
+`5d976bac` (A) against `6f5547ae` (B, the same AVX2 routes as `a9af7c58`), the
+same command, six rounds alternated under `agent-lock perf`. Means in t/s:
+
+| Model                      | Route            | pp512 A | pp512 B | pp2048 A | pp2048 B |
+| -------------------------- | ---------------- | ------- | ------- | -------- | -------- |
+| Qwen3-1.7B Q4_K_M          | decode-once Q4_K | 46.35   | 47.32   | 34.35    | 35.72    |
+| gemma-3-1b-it Q4_K_M       | decode-once Q5_0 | 79.23   | 84.63   | 74.35    | 80.78    |
+| Llama-3.2-1B-Instruct Q8_0 | decode-once Q8_0 | 78.25   | 77.74   | 61.05    | 64.04    |
+
+Qwen3 gained 2.1% and 4.0% (every route there is per-row: Q4_K and Q6_K below
+AVX-512), gemma 6.8% and 8.7%. Llama's means leave out round 3, whose B cells
+had desktop interference: over the five clean rounds it lost 0.65% at pp512, B
+lower in all five, and gained 4.9% at pp2048.
+
+**So Q8_0 keeps the batch kernel's fixed schedule at every tier**
+(`q8_0_decodes_once` in `crates/infr-cpu/src/lib.rs` returns false): it lost at
+pp512 on the 7600 (AVX-512) and on the i7-1355U (AVX2), consistently if by
+little on the second, and plan 21 turns a default on only where it gains and
+loses nowhere. Llama then runs `main`'s kernels and schedule, with the same
+bits, through the refactored `Q8_0Rows::batch` (which adds the activation length
+checks); the 9950X3D's Llama rows above describe the decode-once build, not the
+shipped one. Whether a token-count threshold keeps the pp2048 gain is
+`backlog.md` § B236.
+
 ## The bottleneck ranking (why the list is ordered as it is)
 
 1. **Fewer bytes (native quant coverage)** — dominant decode lever.
 2. **Hugepages / madvise on the weight mmap** — real TLB win on the GB stream.
 3. **Op fusion** — cuts intermediate DRAM round-trips.
-4. **Prefill cache blocking** — landed, sized per CPU (above).
+4. **Prefill cache blocking** — landed, sized per CPU, on the packed GEMM and
+   the decode-once per-row kernels (above).
 5. **Software prefetch** — micro-opt, usually a wash. Not a strategy.
 
 ---

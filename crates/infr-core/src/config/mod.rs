@@ -488,7 +488,8 @@ cfg_struct! {
         /// `INFR_CPU_PREFILL_ROWS`: weight rows one prefill `Op::Linear` task holds while its
         /// token blocks pass over them, rounded down to the route's row group (eight rows on the
         /// grouped kernels) and at least one group. Unset: sized from the caches one compute
-        /// thread gets (`infr_plat::cache`). Speed only: every blocking gives the same bits.
+        /// thread gets (`infr_plat::cache`) on the packed GEMM, eight on the per-row kernels.
+        /// Speed only: every blocking gives the same bits.
         prefill_rows: Option<usize> = None,
         /// `INFR_CPU_PREFILL_TOKENS`: tokens in one block of a prefill `Op::Linear` task, the
         /// activations it keeps in cache across its weight rows (at least one). Unset: sized

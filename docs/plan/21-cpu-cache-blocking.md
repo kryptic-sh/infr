@@ -11,10 +11,11 @@ plan orders them. The owner asked for all of it to be finished (2026-11-30).
   each (Windows, Linux sysfs, macOS `sysctlbyname`, a CPUID fallback), and each
   compute thread's share of them sizes the prefill `Op::Linear` blocks: rows a
   task holds, tokens it runs over them at a time, and the span one pass takes.
-- Only the packed AVX-512 VNNI GEMM (Q4_K, Q5_K, Q6_K) is blocked by default.
-  The per-row kernels, which every route on a CPU without AVX-512 VNNI and every
-  other format take, keep the fixed schedule: blocking them lost 2 to 5% on the
-  Ryzen 9 9950X3D because they decode a weight row again on every call.
+- By default the packed AVX-512 VNNI GEMM (Q4_K, Q5_K, Q6_K) is blocked, and so
+  are the decode-once per-row kernels (on x86-64, Q6_K and Q5_0 at AVX2 and up,
+  and Q4_K below AVX-512; S2). The other per-row kernels keep the fixed
+  schedule: blocking them lost 2 to 5% on the Ryzen 9 9950X3D because they
+  decode a weight row again on every call.
 - Every blocking gives the same bits
   (`linear_prefill_is_bit_identical_under_every_blocking`); the blocking only
   changes speed.
@@ -97,6 +98,53 @@ logical; office-infr, 2026-11-30, Arch Linux, release build of `485f7bce`, under
   46.77 against 48.03 t/s (−2.6%, lower in every round), pp2048 36.07 against
   35.83 (within noise). The same shape as the 9950X3D's per-row token blocking,
   on a 12 MiB L3: S2's baseline here is 48.0 and 35.8 t/s.
+
+## S2 results
+
+**Ryzen 9 9950X3D** (Windows 11, 2026-11-30): done. Q6_K and Q5_0 at AVX2 and
+up, and Q4_K below AVX-512, decode their rows once per task and span
+(`kernels/rows.rs`, `prefill::for_decoded_rows_mut`), eight rows a task, with
+the automatic token blocks and spans. Bit-identical:
+`split_kernels_match_the_scalar_kernel_under_every_token_blocking` (every tier,
+against the scalar kernel) and
+`linear_prefill_is_bit_identical_under_every_blocking` (with a check of which
+route ran). The kernel test was seen red against two planted reorderings: the
+Q6_K VNNI dot's odd-token tail summed in reverse, and two adds of the AVX-512
+Q8_0 dot swapped. The Linear test was seen red against the first, which its
+token blocks reach differently from its one-call reference, and stays green on
+the second, which changes the reference the same way; disabling the route turned
+its route check red. Six alternated rounds against `main`: gemma-3-1b-it Q4_K_M
++8.6% / +13.8% (pp512 / pp2048), Llama-3.2-1B-Instruct Q8_0 +0.9% / +3.5% on the
+decode-once route at AVX-512, and with `INFR_CPU_MAX_TIER=avx2` +7.7% / +11.3%
+and +3.9% / +6.5%; the table and the two schedules that lost are in
+`perf/cpu.md`. `RUST_LOG=infr_cpu=debug` now logs each route's chosen blocks
+(`cpu prefill blocks: …`), once per route, format and weight shape.
+
+**Ryzen 5 7600** (Linux, 12 threads, 2026-11-30; `main` `f9048cc8` against
+`a9af7c58`, six rounds flipped): gemma-3-1b-it +7.4% / +7.3% (6 of 6 rounds),
+Qwen3-1.7B (packed) unchanged, and Llama-3.2-1B Q8_0 on the decode-once route at
+AVX-512 −2.8% / −1.9% (0 of 6 rounds above `main`, ranges disjoint). By the rule
+above, **Q8_0 at AVX-512 keeps the batch kernel's fixed schedule**
+(`q8_0_decodes_once` in `crates/infr-cpu/src/lib.rs`,
+`linear_prefill_is_bit_identical_under_every_blocking` checks the route and was
+seen red with the route re-enabled), so Llama there runs `main`'s kernels and
+schedule, with the same bits, through the refactored `Q8_0Rows::batch` (which
+adds the activation length checks); Q6_K and Q5_0 keep the route. Figures in
+`perf/cpu.md`.
+
+**Intel i7-1355U** (Raptor Lake-U, AVX2 and AVX-VNNI, no AVX-512, Arch Linux,
+2026-11-30; `main` `5d976bac` against `6f5547ae`, six rounds alternated under
+`agent-lock perf`): Qwen3-1.7B Q4_K_M +2.1% / +4.0% (every route per-row there),
+gemma-3-1b-it +6.8% / +8.7%, and Llama-3.2-1B Q8_0 on the decode-once route at
+AVX2 −0.65% / +4.9% over the five rounds without desktop interference (B lower
+at pp512 in all five). A loss at pp512 again, so **Q8_0 keeps the fixed schedule
+at every tier** (`q8_0_decodes_once` returns false; the route check expects it
+and was seen red with it returning true). Figures in `perf/cpu.md`.
+
+**S2 is done:** the decode-once route is the default for Q6_K and Q5_0 at AVX2
+and up and for Q4_K below AVX-512; Q8_0 is declined for now (`backlog.md` §
+B236, a token-count threshold). The formats S2 did not cover are in `backlog.md`
+§ B235.
 
 S1 runs first because its figures are S2's baseline. S2 is the slice that makes
 the blocking reach most CPUs. S3 and S4 reuse S2's kernel shape. S5 to S7 close

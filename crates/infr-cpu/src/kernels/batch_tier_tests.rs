@@ -18,6 +18,7 @@
 
 use super::*;
 use crate::quant::quantize_q8;
+use crate::simd::{with_tier, SimdTier};
 use infr_core::tensor::DType;
 
 /// A one-row tier kernel.
@@ -69,6 +70,21 @@ macro_rules! per_row {
             }
         }
     };
+    // A batch dispatcher run at one tier on this thread: what it dispatches on a host whose
+    // widest tier that is (the decode-once forms, `kernels::rows`, choose their tier there). It
+    // must have run `$ran`, the widest form it has at that tier, so a pairing that fell through
+    // to another form fails.
+    (at $tier:expr => $ran:expr, $f:ident) => {
+        |w: &[u8], bpr: usize, q8s: &[Q8], in_f: usize, out: &mut [f32]| {
+            let m = q8s.len();
+            let ((), took) = with_tier($tier, || {
+                for (o, row) in w.chunks(bpr).enumerate() {
+                    $f::<true>(row, q8s, in_f, &mut out[o * m..(o + 1) * m])
+                }
+            });
+            assert_eq!(took, Some($ran), "{} at {:?}", stringify!($f), $tier);
+        }
+    };
 }
 
 /// A one-row tier kernel; SAFETY as for [`per_row`].
@@ -89,8 +105,11 @@ fn q4k_pairs(pair: Pair2, w: &[u8], bpr: usize, q8s: &[Q8], in_f: usize, out: &m
     let rows: Vec<&[u8]> = w.chunks(bpr).collect();
     for (p, outs) in out.chunks_mut(2 * m).enumerate() {
         if outs.len() == m {
-            // SAFETY: the caller runs this pairing only on an AVX-512BW host.
-            unsafe { vec_dot_q4k_batch_avx512bw(rows[2 * p], q8s, in_f, outs) };
+            // The caller runs this pairing only on an AVX-512BW host.
+            let ((), took) = with_tier(SimdTier::Avx512, || {
+                vec_dot_q4k_batch::<true>(rows[2 * p], q8s, in_f, outs)
+            });
+            assert_eq!(took, Some(SimdTier::Avx512), "the odd row's per-row kernel");
             continue;
         }
         let (a, b) = outs.split_at_mut(m);
@@ -133,21 +152,21 @@ fn pairings() -> Vec<Pairing> {
             Avx2,
             "batch",
             dot!(vec_dot_q4k_avx2),
-            per_row!(vec_dot_q4k_batch_avx2),
+            per_row!(at SimdTier::Avx2 => SimdTier::Avx2, vec_dot_q4k_batch),
         ),
         (
             DType::Q4K,
             Avx512bw,
             "batch",
             dot!(vec_dot_q4k_avx512bw),
-            per_row!(vec_dot_q4k_batch_avx512bw),
+            per_row!(at SimdTier::Avx512 => SimdTier::Avx512, vec_dot_q4k_batch),
         ),
         (
             DType::Q4K,
             Vnni,
             "batch",
             dot!(vec_dot_q4k_avx512bw),
-            per_row!(vec_dot_q4k_batch_vnni),
+            per_row!(at SimdTier::Avx512Vnni => SimdTier::Avx512Vnni, vec_dot_q4k_batch),
         ),
         (
             DType::Q4K,
@@ -204,7 +223,7 @@ fn pairings() -> Vec<Pairing> {
             Avx2,
             "batch",
             dot!(vec_dot_q6k_avx2),
-            per_row!(vec_dot_q6k_batch_avx2),
+            per_row!(at SimdTier::Avx2 => SimdTier::Avx2, vec_dot_q6k_batch),
         ),
         // No AVX-512BW batch form: without VNNI the batch drops to AVX2.
         (
@@ -212,14 +231,14 @@ fn pairings() -> Vec<Pairing> {
             Avx512bw,
             "batch",
             dot!(vec_dot_q6k_avx512bw),
-            per_row!(vec_dot_q6k_batch_avx2),
+            per_row!(at SimdTier::Avx512 => SimdTier::Avx2, vec_dot_q6k_batch),
         ),
         (
             DType::Q6K,
             Vnni,
             "batch",
             dot!(vec_dot_q6k_avx512bw),
-            per_row!(vec_dot_q6k_batch_vnni),
+            per_row!(at SimdTier::Avx512Vnni => SimdTier::Avx512Vnni, vec_dot_q6k_batch),
         ),
         (
             DType::Q2K,
@@ -289,7 +308,7 @@ fn pairings() -> Vec<Pairing> {
             Avx2,
             "batch",
             dot!(vec_dot_q8_0_avx2),
-            per_row!(vec_dot_q8_0_batch_avx2),
+            per_row!(at SimdTier::Avx2 => SimdTier::Avx2, vec_dot_q8_0_batch),
         ),
         // No VNNI form: both AVX-512 hosts run this one.
         (
@@ -297,7 +316,7 @@ fn pairings() -> Vec<Pairing> {
             Avx512bw,
             "batch",
             dot!(vec_dot_q8_0_avx512bw),
-            per_row!(vec_dot_q8_0_batch_avx512bw),
+            per_row!(at SimdTier::Avx512 => SimdTier::Avx512, vec_dot_q8_0_batch),
         ),
         (
             DType::Iq4Xs,

@@ -21,11 +21,16 @@
 //! The units per task are also capped so every thread gets [`TASKS_PER_THREAD`] tasks: a task
 //! big enough to hold a whole weight's worth of rows would leave threads idle.
 //!
-//! **Only where the unit is decoded once per task.** A route whose kernel decodes its unit again
-//! on every call ([`Shape::redecodes`]: the per-row batch kernels) keeps the fixed schedule
-//! unless a size is forced: [`REDECODE_ROWS`] rows a task, every token in one call. There each
-//! token block and each span repeats the decode, and the unit, one row, already stays in L1
-//! across the whole token run, so the blocking has nothing to win back the decode with.
+//! **What each kind of kernel gets** ([`Kernel`]). The packed GEMM packs its groups once per task
+//! and span, and is blocked at every level. The decode-once per-row kernels
+//! (`for_decoded_rows_mut`, on x86-64 at AVX2 and up: Q6_K, Q5_0, and Q4_K below AVX-512)
+//! decode their rows once per task and span, and get the automatic token blocks and spans, but keep
+//! [`PER_ROW_ROWS`] rows a task: their rows share nothing within a task (each row's dots load the
+//! activations again), so more rows a task only make the tasks fewer and the load balance coarser.
+//! A route whose kernel decodes its unit again on every call (the other per-row batch kernels, the
+//! AVX-512 Q4_K tiles) keeps the fixed schedule unless a size is forced ([`Kernel::Fixed`]):
+//! [`PER_ROW_ROWS`] rows a task, every token in one call, since each token block and each span
+//! would repeat the decode.
 //!
 //! **Bit identity.** Each output value is still computed by one kernel call, whose per-token
 //! result does not depend on which other tokens or rows share the call (every batch kernel is
@@ -33,18 +38,21 @@
 //! produced when, so any blocking, automatic or forced, gives the same bits.
 
 use infr_core::config::CpuCfg;
+use infr_core::tensor::DType;
 use infr_plat::cache::ThreadShare;
 use std::ops::Range;
 
+#[cfg(target_arch = "x86_64")]
+use crate::kernels::rows::RowDots;
 use crate::pool::SpinPool;
 
 /// A task's units, and separately its token block, each get `1 / L2_PARTS` of its thread's L2.
 const L2_PARTS: usize = 4;
 /// The span's activations get `1 / LLC_PARTS` of the smallest last-level instance.
 const LLC_PARTS: usize = 2;
-/// Weight rows one task of a [`Shape::redecodes`] route takes when nothing is forced: enough
-/// that claiming a task stays cheap beside the rows' dots.
-const REDECODE_ROWS: usize = 8;
+/// Weight rows one task of a per-row route ([`Kernel::DecodeOnce`], [`Kernel::Fixed`]) takes
+/// when nothing is forced: enough that claiming a task stays cheap beside the rows' dots.
+const PER_ROW_ROWS: usize = 8;
 /// The fewest tasks each compute thread should get: with tasks claimed dynamically, the last
 /// one to finish leaves the others idle for up to a task's time, which this bounds to a small
 /// share of the whole.
@@ -62,7 +70,7 @@ pub(crate) struct Tiling {
 }
 
 /// One Linear route's sizes, in the units its kernel takes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Shape {
     /// Weight units the Linear has (rows, or 8-row groups).
     pub(crate) units: usize,
@@ -74,11 +82,39 @@ pub(crate) struct Shape {
     pub(crate) token_bytes: usize,
     /// The tokens the kernel takes at once: an automatic token block is a multiple of it.
     pub(crate) tile: usize,
-    /// Whether the kernel decodes the unit again on every call (the per-row batch kernels),
-    /// rather than once per task (the packed GEMM).
-    pub(crate) redecodes: bool,
+    /// What kind of kernel runs the units, which decides the levels it is blocked at.
+    pub(crate) kernel: Kernel,
     /// The tokens the Linear runs: no block or span is larger.
     pub(crate) m: usize,
+}
+
+impl Shape {
+    /// A decode-once per-row route's shape (`for_decoded_rows_mut`): `rows` rows of
+    /// `dec_bytes` decoded bytes each, over `m` tokens of `token_bytes`.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub(crate) fn decode_once(rows: usize, dec_bytes: usize, token_bytes: usize, m: usize) -> Self {
+        Shape {
+            units: rows,
+            unit_rows: 1,
+            unit_bytes: dec_bytes,
+            token_bytes,
+            tile: 1,
+            kernel: Kernel::DecodeOnce,
+            m,
+        }
+    }
+}
+
+/// The kinds of kernel a Linear route runs, by how they treat a unit (see the module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Kernel {
+    /// The packed GEMM: units packed once per task and shared by a tile of tokens.
+    Packed,
+    /// A per-row kernel that decodes its rows once per task and span (`for_decoded_rows_mut`).
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    DecodeOnce,
+    /// A per-row batch kernel that decodes its row again on every call: the fixed schedule.
+    Fixed,
 }
 
 /// The blocking of one prefill Linear (see the module doc).
@@ -113,7 +149,7 @@ impl Tiling {
         let l2_part = self.share.l2 / L2_PARTS;
         let units = match self.rows {
             Some(rows) => (rows / s.unit_rows.max(1)).max(1),
-            None if s.redecodes => (REDECODE_ROWS / s.unit_rows.max(1)).max(1),
+            None if s.kernel != Kernel::Packed => (PER_ROW_ROWS / s.unit_rows.max(1)).max(1),
             None => {
                 let fit = l2_part / s.unit_bytes.max(1);
                 let balance = s.units / (self.threads * TASKS_PER_THREAD);
@@ -125,12 +161,12 @@ impl Tiling {
         let llc_tokens = self.share.llc / LLC_PARTS / token_bytes;
         let tokens = match self.tokens {
             Some(t) => t.max(1),
-            None if s.redecodes => usize::MAX,
+            None if s.kernel == Kernel::Fixed => usize::MAX,
             None => (l2_part / token_bytes / tile * tile).max(tile),
         };
         let span = match self.span {
             Some(t) => t.max(1),
-            None if s.redecodes => usize::MAX,
+            None if s.kernel == Kernel::Fixed => usize::MAX,
             None => (llc_tokens / tokens * tokens).max(tokens),
         };
         let m = s.m.max(1);
@@ -139,6 +175,41 @@ impl Tiling {
             tokens: tokens.min(m),
             span: span.min(m),
         }
+    }
+}
+
+impl Tiling {
+    /// [`Self::blocks`] for the route named `route` over a `dt` weight, logged at debug level the
+    /// first time each route, format and weight shape is seen in the process (with the token
+    /// count of that first call), so a run's blocking can be read from its log. The token count
+    /// is left out of the key, so the set stays as small as the model's set of weight shapes.
+    pub(crate) fn blocks_for(&self, route: &'static str, dt: DType, s: Shape) -> Blocks {
+        let b = self.blocks(s);
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            use std::collections::HashSet;
+            use std::sync::{Mutex, OnceLock};
+            type Key = (&'static str, DType, Shape);
+            static SEEN: OnceLock<Mutex<HashSet<Key>>> = OnceLock::new();
+            let new = SEEN
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert((route, dt, Shape { m: 0, ..s }));
+            if new {
+                tracing::debug!(
+                    "cpu prefill blocks: {route} {dt:?}: {} units of {} rows \
+                     ({} bytes each), m={}: {} units a task, {} tokens a block, {} tokens a span",
+                    s.units,
+                    s.unit_rows,
+                    s.unit_bytes,
+                    s.m,
+                    b.units,
+                    b.tokens,
+                    b.span
+                );
+            }
+        }
+        b
     }
 }
 
@@ -201,6 +272,49 @@ pub(crate) fn for_blocks_mut(
     }
 }
 
+/// Run `k` over every row and token of an o-major prefill output `out_t` (`out_t[o * m + r]` for
+/// row `o`, token `r`, `m = acts.len()`) over a `dt` weight, one row a unit, in the blocking
+/// `tiling` gives a [`Kernel::DecodeOnce`] route of that shape: each task decodes its rows once
+/// per span into buffers of its own and runs every token block of the span over them. Each value
+/// is written by exactly one `k.dot` call, whose per-token result does not depend on the call's
+/// other tokens ([`RowDots`]), so every blocking gives the same bits.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn for_decoded_rows_mut<'w, K: RowDots>(
+    pool: &SpinPool,
+    tiling: &Tiling,
+    dt: DType,
+    k: &K,
+    row: &(dyn Fn(usize) -> &'w [u8] + Sync),
+    acts: &[K::Act],
+    out_t: &mut [f32],
+) {
+    let m = acts.len();
+    if m == 0 {
+        return;
+    }
+    let shape = Shape::decode_once(out_t.len() / m, k.dec_bytes(), K::act_bytes(&acts[0]), m);
+    let b = tiling.blocks_for("per-row decode-once", dt, shape);
+    for span in b.spans(m) {
+        pool.for_chunk_runs_mut(out_t, m, b.units, &|o0, run| {
+            let mut decs: Vec<K::Dec> = Vec::new();
+            decs.resize_with(run.len() / m, K::Dec::default);
+            // Each row is decoded just before the first block's dot over it, while it is still
+            // in L1; the later blocks find it in the task's buffers.
+            let mut blocks = b.token_blocks(span.clone());
+            let first = blocks.next().expect("a span holds a token");
+            for (i, (dec, out)) in decs.iter_mut().zip(run.chunks_mut(m)).enumerate() {
+                k.decode(row(o0 + i), dec);
+                k.dot(dec, &acts[first.clone()], &mut out[first.clone()]);
+            }
+            for t in blocks {
+                for (dec, out) in decs.iter().zip(run.chunks_mut(m)) {
+                    k.dot(dec, &acts[t.clone()], &mut out[t.clone()]);
+                }
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,7 +346,7 @@ mod tests {
             unit_bytes: crate::repack::packed_group_bytes(infr_core::tensor::DType::Q4K, nb),
             token_bytes: 2048 + 4 * (nb + 8 * nb + 16 * nb),
             tile: crate::repack::TILE_TOKENS,
-            redecodes: false,
+            kernel: Kernel::Packed,
             m: 8192,
         }
     }
@@ -339,7 +453,7 @@ mod tests {
             unit_bytes: 1088,
             token_bytes: 2048 + 4 * 8 * 25,
             tile: 1,
-            redecodes: false,
+            kernel: Kernel::Packed,
             m: 512,
         };
         // 1M L2 / 4 / 1088 = 240 rows fit; 2048 / (16 * 8) = 16 for balance.
@@ -351,7 +465,7 @@ mod tests {
     #[test]
     fn a_redecoding_route_keeps_the_fixed_schedule() {
         let s = Shape {
-            redecodes: true,
+            kernel: Kernel::Fixed,
             ..packed_q4k()
         };
         let fixed = Blocks {
@@ -361,7 +475,7 @@ mod tests {
         };
         assert_eq!(auto(&x3d(), 16).blocks(s), fixed);
         let per_row = Shape { unit_rows: 1, ..s };
-        assert_eq!(auto(&x3d(), 16).blocks(per_row).units, REDECODE_ROWS);
+        assert_eq!(auto(&x3d(), 16).blocks(per_row).units, PER_ROW_ROWS);
         let cfg = CpuCfg {
             prefill_tokens: Some(30),
             prefill_span: Some(100),
@@ -374,6 +488,24 @@ mod tests {
                 units: 1,
                 tokens: 30,
                 span: 100
+            }
+        );
+    }
+
+    /// A decode-once per-row route ([`Shape::decode_once`], the shape `for_decoded_rows_mut`
+    /// runs) keeps eight rows a task, however many would fit, and takes the automatic token block
+    /// and span: a Llama-3.2-1B-like gate projection (2048 inputs, 8192 rows) on the Q8_0 kernel.
+    #[test]
+    fn a_decode_once_route_keeps_eight_rows_and_blocks_its_tokens() {
+        let s = Shape::decode_once(8192, 2048 + 4 * 64, 2048 + 4 * (8 + 64 + 128), 8192);
+        // 256K / 2304 = 113 rows would fit and 64 balance; it takes eight. Tokens: 256K / 2848
+        // = 92. Span: 16M / 2848 = 5890 → 5888 (64 blocks of 92).
+        assert_eq!(
+            auto(&x3d(), 16).blocks(s),
+            Blocks {
+                units: PER_ROW_ROWS,
+                tokens: 92,
+                span: 5888
             }
         );
     }

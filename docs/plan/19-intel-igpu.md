@@ -103,14 +103,38 @@ With the int8 dot off, one value beat the defaults: `gemv_rm.rows = 4` (tg128 up
 to 2.2%). With the dot back on (S2b) it no longer did (tg128 within 0.6% of 2
 rows on all three models), so that row was dropped again. The prefill chunk is
 `integrated_ubatch_rows`, not a table parameter, and 256 or 512 rows did not
-speed prefill up while the int8 dot was off. Sweep again now that prefill takes
-the int8 kernels: the chunk height and split-K become worth tuning (the
-`mmv_mw.warps` named here then reached no dispatch and is deleted). One row is
-in since, from a per-op profile: `gemm.dp4a_kq = false`
+speed prefill up while the int8 dot was off. With prefill on the int8 kernels
+the chunk height was swept again, flat, and split-K does not reach this class
+(below; the `mmv_mw.warps` once named here reached no dispatch and is deleted).
+One row is in since, from a per-op profile: `gemm.dp4a_kq = false`
 (`intel-xe-lp-anv-integrated-no-dp4a-kq`), which sends the K-quant prefill GEMMs
 to the per-dtype `mmq` tiles and raised pp512 3.8x on Qwen3-1.7B and
 Llama-3.2-1B and 1.5x on gemma-3-1b. The llama.cpp baseline is in
 B-INTEL-IGPU-PERF.
+
+The chunk height, swept again with prefill on the int8 kernels (2026-12-01).
+Qwen3-1.7B Q4_K_M, `infr bench --dev Vulkan0 -u U`, U = 128, 256 and 512. Two
+rounds were run, in the orders 128 256 512 and 512 256 128, under
+`agent-lock perf` on a release build of `f30c3229`, in t/s:
+
+| Test  | Depth | Reps | 128 rows      | 256 rows      | 512 rows      |
+| ----- | ----- | ---- | ------------- | ------------- | ------------- |
+| pp512 | 0     | 3    | 312.1 / 312.7 | 314.8 / 314.8 | 313.6 / 313.2 |
+| tg64  | 0     | 3    | 17.5 / 17.5   | 17.5 / 17.5   | 17.5 / 17.5   |
+| pp512 | 8192  | 2    | 114.6 / 114.2 | 113.7 / 114.0 | 114.2 / 113.9 |
+| pp512 | 32768 | 1    | 34.2 / 34.3   | 34.3 / 34.3   | 34.2 / 34.2   |
+
+Every cell is within 0.9% of 128 rows. The kernel log showed no i915 hang or
+reset at 512 rows; the driver's `rcs0` engine has a `preempt_timeout_ms` of 7500
+and a `heartbeat_interval_ms` of 2500. The chunk height does not change the
+attention's K/V reads, because each query tile reads the whole prefix whatever
+the chunk height. So the 128-row default stays.
+
+Split-K has nothing to tune on this class:
+
+- The `split_k.*` parameters steer only the cooperative-matrix prefill GEMM,
+  which this device lacks.
+- The fp32 K-quant GEMM's k slices come with `gemm.kq_fma`, which is off here.
 
 ## Not in this plan
 

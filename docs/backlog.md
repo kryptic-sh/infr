@@ -12696,11 +12696,16 @@ The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
   the ubatch raised to the prompt (`perf/cpu.md`). Attention is most of those
   runs, so a few-percent effect inside the Linears is not resolved; a per-op
   profile of the Linears at depth would settle it.
-- **The innermost level is not sized to L1.** A packed 8-row group is about 11
-  bytes per input element, so past roughly 4K inputs (`ffn_down`) it no longer
-  fits a 48 KiB L1d and the GEMM tile reads it from L2. Fitting it means
-  splitting the reduction over the super-blocks with per-token partial sums held
-  across the split, in the same order; not attempted.
+- **The innermost level is not sized to L1, and need not be.** A packed 8-row
+  group is about 11 bytes per input element, so past roughly 4K inputs it no
+  longer fits L1d; but the single-thread microbench
+  (`repack::bench::packed_gemm_time_by_reduction_length`) shows no rise in time
+  per super-block per token up to 303 KiB groups on the Ryzen 9 9950X3D or 145
+  KiB on the Ryzen 5 7600 (solo and with the SMT sibling busy), so splitting the
+  reduction has nothing to win (plan 21 S4, closed). The token tile it ran with
+  is now `kernels.cpu.packed_tile`, default eight (S4b); the 7600 favours six on
+  Q6_K in that microbench, and its end-to-end A/B of six against eight is not
+  run.
 - **The MoE expert GEMMs' blocking and largest-first order are off by default**
   (`kernels.cpu.moe_blocking`, `kernels.cpu.moe_largest_first`; plan 21 S3).
   Both are bit-identical. On the 9950X3D the blocking gained on `infr bench`'s

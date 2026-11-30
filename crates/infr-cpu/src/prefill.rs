@@ -22,7 +22,9 @@
 //! big enough to hold a whole weight's worth of rows would leave threads idle.
 //!
 //! **What each kind of kernel gets** ([`Kernel`]). The packed GEMM packs its groups once per task
-//! and span, and is blocked at every level. The decode-once per-row kernels
+//! and span, and is blocked at every level; its automatic token blocks are whole numbers of its
+//! token tile (`kernels.cpu.packed_tile`, [`Shape::tile`]), so only a span's or a call's last block
+//! runs a narrower remainder pass. The decode-once per-row kernels
 //! (`for_decoded_rows_mut`, on x86-64 at AVX2 and up: Q6_K, Q5_0, and Q8_0 and Q4_K below AVX-512)
 //! decode their rows once per task and span, and get the automatic token blocks and spans, but keep
 //! [`PER_ROW_ROWS`] rows a task: their rows share nothing within a task (each row's dots load the
@@ -228,10 +230,12 @@ impl Tiling {
             if new {
                 tracing::debug!(
                     "cpu prefill blocks: {route} {dt:?}: {} units of {} rows \
-                     ({} bytes each), m={}: {} units a task, {} tokens a block, {} tokens a span",
+                     ({} bytes each), {}-token tiles, m={}: {} units a task, {} tokens a block, \
+                     {} tokens a span",
                     s.units,
                     s.unit_rows,
                     s.unit_bytes,
+                    s.tile,
                     s.m,
                     b.units,
                     b.tokens,
@@ -395,7 +399,7 @@ mod tests {
             unit_rows: 8,
             unit_bytes: crate::repack::packed_group_bytes(infr_core::tensor::DType::Q4K, nb),
             token_bytes: 2048 + 4 * (nb + 8 * nb + 16 * nb),
-            tile: crate::repack::TILE_TOKENS,
+            tile: crate::repack::PackedTile::T4.tokens(),
             kernel: Kernel::Packed,
             m: 8192,
         }

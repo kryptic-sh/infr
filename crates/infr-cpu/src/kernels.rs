@@ -6971,7 +6971,7 @@ mod kernel_tests {
     // on aarch64.
     #[cfg(target_arch = "x86_64")]
     use crate::repack::{
-        q4k_gemm_group_out, q4k_pack, q6k_pack_and_gemm_group, GemmOut, TILE_TOKENS,
+        q4k_gemm_group_out, q4k_pack, q6k_pack_and_gemm_group, GemmOut, PackedTile, MAX_TILE_TOKENS,
     };
     use infr_core::tensor::DType;
     use infr_gguf::dequant::{dequant_block, dequant_codebook};
@@ -7170,9 +7170,11 @@ mod kernel_tests {
                 eprintln!("SKIP: this CPU lacks AVX-512BW + AVX-512 VNNI");
                 return;
             }
-            let (in_f, out_f, m) = (512usize, 16usize, 11usize);
-            // Several full token tiles of the GEMM and a remainder, so both loops run.
-            assert!(m > 2 * TILE_TOKENS && m % TILE_TOKENS != 0);
+            let (in_f, out_f, m) = (512usize, 16usize, 2 * MAX_TILE_TOKENS + 1);
+            // Several full token tiles of every width and a remainder, so both passes run.
+            assert!(PackedTile::ALL
+                .iter()
+                .all(|t| m > 2 * t.tokens() && m % t.tokens() != 0));
             let nb256 = in_f / 256;
             let mut w = det_bytes(out_f * nb256 * 210, 90);
             for o in 0..out_f {
@@ -7187,11 +7189,11 @@ mod kernel_tests {
                 .map(|r| quantize_q8(&det_x(in_f, 91 + r as u64)))
                 .collect();
             let bpr = w.len() / out_f;
-            for g in 0..out_f / 8 {
+            for (g, tile) in (0..out_f / 8).flat_map(|g| PackedTile::ALL.map(|t| (g, t))) {
                 let rows = std::array::from_fn(|i| &w[(8 * g + i) * bpr..(8 * g + i + 1) * bpr]);
                 let mut cols = vec![0f32; 8 * m];
                 let gout = GemmOut::o_major(&mut cols, m);
-                unsafe { q6k_pack_and_gemm_group(rows, nb256, &q8s, gout, 0) };
+                unsafe { q6k_pack_and_gemm_group(rows, nb256, &q8s, gout, 0, tile) };
                 for i in 0..8 {
                     let o = g * 8 + i;
                     let mut want = vec![0f32; m];
@@ -7200,7 +7202,7 @@ mod kernel_tests {
                         assert_eq!(
                             cols[i * m + r].to_bits(),
                             want[r].to_bits(),
-                            "q6k pack/gemm g={g} i={i} r={r}: got {}, want {}",
+                            "q6k pack/gemm g={g} tile={tile} i={i} r={r}: got {}, want {}",
                             cols[i * m + r],
                             want[r],
                         );
@@ -7220,9 +7222,11 @@ mod kernel_tests {
                 eprintln!("SKIP: this CPU lacks AVX-512BW + AVX-512 VNNI");
                 return;
             }
-            let (in_f, out_f, m) = (512usize, 16usize, 11usize);
-            // Several full token tiles of the GEMM and a remainder, so both loops run.
-            assert!(m > 2 * TILE_TOKENS && m % TILE_TOKENS != 0);
+            let (in_f, out_f, m) = (512usize, 16usize, 2 * MAX_TILE_TOKENS + 1);
+            // Several full token tiles of every width and a remainder, so both passes run.
+            assert!(PackedTile::ALL
+                .iter()
+                .all(|t| m > 2 * t.tokens() && m % t.tokens() != 0));
             let nb256 = in_f / 256;
             let mut w = det_bytes(out_f * nb256 * 144, 80);
             for o in 0..out_f {
@@ -7242,9 +7246,11 @@ mod kernel_tests {
                 .collect();
             let pack = unsafe { q4k_pack(&w, in_f, out_f) };
             let bpr = w.len() / out_f;
-            for (g, pg) in pack.groups.iter().enumerate() {
+            let groups = pack.groups.iter().enumerate();
+            for ((g, pg), tile) in groups.flat_map(|gp| PackedTile::ALL.map(|t| (gp, t))) {
                 let mut cols = vec![0f32; 8 * m];
-                unsafe { q4k_gemm_group_out(pg, pack.nb, &q8s, GemmOut::o_major(&mut cols, m), 0) };
+                let gout = GemmOut::o_major(&mut cols, m);
+                unsafe { q4k_gemm_group_out(pg, pack.nb, &q8s, gout, 0, tile) };
                 for i in 0..8 {
                     let o = g * 8 + i;
                     let mut want = vec![0f32; m];
@@ -7253,7 +7259,7 @@ mod kernel_tests {
                         assert_eq!(
                             cols[i * m + r].to_bits(),
                             want[r].to_bits(),
-                            "pack/gemm g={g} i={i} r={r}: got {}, want {}",
+                            "pack/gemm g={g} tile={tile} i={i} r={r}: got {}, want {}",
                             cols[i * m + r],
                             want[r]
                         );

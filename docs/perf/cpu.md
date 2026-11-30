@@ -410,6 +410,105 @@ which the per-call kernels already stream from a large L3. A CPU with a smaller
 L3, or a longer chunk, may differ; both settings are kept so it can be tried
 (`backlog.md` § B235).
 
+## Packed GEMM token tiles, measured (2026-11-30)
+
+Plan 21 S4b. The packed AVX-512 VNNI GEMM (`repack::q4k_gemm_group_out`,
+`repack::q6k_gemm_group_out`) runs a tile of tokens through each pass over a
+packed 8-row group, so one 64-byte weight load feeds a dpbusd chain per token of
+the tile. The tile was four tokens. It is now `kernels.cpu.packed_tile` (4, 6 or
+8; unset 8), on the dense `Op::Linear`, the MoE expert GEMMs and the MoE router
+alike; a call's remainder runs as one narrower pass instead of one pass per
+token, and the automatic token blocks are whole numbers of the tile. Every width
+gives the same bits: each token's sums are its own
+(`repack::bench::every_tile_width_gives_the_single_token_bits`, and the Linear
+and MoE blocking tests run every width against the four-token tile).
+
+**The microbench.** `repack::bench::packed_gemm_time_by_reduction_length` (an
+ignored test, run by hand in release) times one 8-row group over 96 tokens on
+one thread, every width interleaved over 15 rounds after a warm-up, in ns per
+super-block per token. Ryzen 9 9950X3D, Windows 11, pinned to logical CPU 0
+(`start /affinity 1`), under `agent-lock perf`, three runs; the tile-4 column is
+the median of the three runs' medians, the ratios their range:
+
+| Format | nb  | Group KiB | Tile 4 (ns) | 6/4         | 8/4         | Faster of 6 and 8 |
+| ------ | --- | --------- | ----------- | ----------- | ----------- | ----------------- |
+| Q4_K   | 3   | 8.4       | 7.63        | 0.899–0.910 | 0.880–0.899 | 8 (3/3)           |
+| Q4_K   | 4   | 11.2      | 7.17        | 0.919–0.925 | 0.914–0.923 | 8 (2/3)           |
+| Q4_K   | 8   | 22.5      | 6.98        | 0.933–0.935 | 0.916–0.922 | 8 (3/3)           |
+| Q4_K   | 10  | 28.1      | 6.42        | 0.937–0.969 | 0.914–0.960 | 8 (3/3)           |
+| Q4_K   | 12  | 33.8      | 7.16        | 0.919–0.925 | 0.892–0.895 | 8 (3/3)           |
+| Q4_K   | 16  | 45.0      | 7.24        | 0.916–0.918 | 0.894–0.896 | 8 (3/3)           |
+| Q4_K   | 24  | 67.5      | 6.39        | 0.947–0.949 | 0.922–0.940 | 8 (3/3)           |
+| Q4_K   | 32  | 90.0      | 7.27        | 0.902–0.928 | 0.886–0.918 | 8 (3/3)           |
+| Q4_K   | 40  | 112.5     | 7.05        | 0.922–0.937 | 0.901–0.920 | 8 (3/3)           |
+| Q4_K   | 48  | 135.0     | 6.53        | 0.961–0.966 | 0.970–0.978 | 6 (3/3)           |
+| Q4_K   | 56  | 157.5     | 7.21        | 0.935–0.937 | 0.921–0.930 | 8 (3/3)           |
+| Q4_K   | 64  | 180.0     | 6.78        | 0.954–0.968 | 0.965–0.981 | 6 (3/3)           |
+| Q4_K   | 80  | 225.0     | 7.21        | 0.940–0.954 | 0.948–0.966 | 6 (3/3)           |
+| Q4_K   | 100 | 281.2     | 7.24        | 0.929–0.941 | 0.928–0.942 | 8 (2/3)           |
+| Q6_K   | 3   | 9.1       | 8.30        | 0.975–0.981 | 0.960–0.963 | 8 (3/3)           |
+| Q6_K   | 4   | 12.1      | 8.10        | 0.973–0.995 | 0.953–0.964 | 8 (3/3)           |
+| Q6_K   | 8   | 24.2      | 8.23        | 0.960–0.966 | 0.932–0.938 | 8 (3/3)           |
+| Q6_K   | 10  | 30.3      | 8.37        | 0.955–0.973 | 0.915–0.928 | 8 (3/3)           |
+| Q6_K   | 12  | 36.4      | 8.04        | 0.983–0.986 | 0.923–0.926 | 8 (3/3)           |
+| Q6_K   | 16  | 48.5      | 8.38        | 0.943–0.946 | 0.903–0.904 | 8 (3/3)           |
+| Q6_K   | 24  | 72.8      | 8.26        | 0.941–0.948 | 0.896–0.905 | 8 (3/3)           |
+| Q6_K   | 32  | 97.0      | 8.31        | 0.948–0.961 | 0.911–0.929 | 8 (3/3)           |
+| Q6_K   | 40  | 121.2     | 8.33        | 0.956–0.957 | 0.922–0.929 | 8 (3/3)           |
+| Q6_K   | 48  | 145.5     | 8.34        | 0.957–0.965 | 0.950–0.963 | 8 (3/3)           |
+| Q6_K   | 56  | 169.8     | 8.72        | 0.938–0.954 | 0.912–0.935 | 8 (3/3)           |
+| Q6_K   | 64  | 194.0     | 8.47        | 0.962–0.978 | 0.948–0.966 | 8 (2/3)           |
+| Q6_K   | 80  | 242.5     | 8.65        | 0.965–0.976 | 0.968–0.983 | 6 (2/3)           |
+| Q6_K   | 100 | 303.1     | 8.41        | 0.987–0.994 | 0.943–0.978 | 8 (3/3)           |
+
+Every wider tile beats four at every `nb`, on both formats: 2 to 12% on Q4_K,
+0.5 to 10% on Q6_K. Eight beats six almost everywhere; on Q4_K six wins at nb
+48, 64 and 80 by about 1% but loses at 56 and 100, a pattern with no trend in
+the group's size, so no break point by `nb` was taken. The time per super-block
+per token does not rise as the group outgrows L1d (8.4 to 303 KiB): there is no
+L1 ceiling for S4's reduction split to win back.
+
+On a Ryzen 5 7600 (Zen 4, Linux), the same microbench at `9a03ac20`, pinned,
+median of three runs solo and of six with the SMT sibling busy: Q6_K six tokens
+6 to 8% faster than four at every `nb` and eight 5 to 6%, so six is best there;
+Q4_K eight 0.5 to 5% faster (mostly 1.5 to 3% from nb 8 up), six 0 to 2%. No L1
+ceiling either, solo or paired; the paired run took about 1.95× the solo time,
+flat in `nb`, so the shared VNNI and load ports limit it, not L1.
+
+**End to end.** One release build of this change, the setting at 4, 6 and 8 (and
+unset, then a variant that chose six for Q4_K rows of 48 or more super-blocks,
+which matched eight within the spread), rotated each round, six rounds, under
+`agent-lock perf` with no other agent job; CPU load was not sampled.
+`infr --config <empty file> --set kernels.cpu.packed_tile=N bench --dev cpu MODEL -p {512,2048} -n 0 -r 3`
+and real text, `infr run --dev cpu --max-new 1 MODEL "<prompt>"` with the first
+9000 bytes of this file at `9a03ac20` (3236 tokens on the Qwen3 models, 3244 on
+SmolLM3), timed from its prefill line. Ryzen 9 9950X3D, 16 compute threads, all
+models Q4_K_M from the HF cache. Each cell is the mean of the six rounds in t/s,
+with their range; each wider tile against four, with the rounds it was above
+four in:
+
+| Model         | Cell   | 4                      | 6                      | 8                      | 6/4         | 8/4         |
+| ------------- | ------ | ---------------------- | ---------------------- | ---------------------- | ----------- | ----------- |
+| Qwen3-1.7B    | pp512  | 1146.8 (1069.2–1172.5) | 1185.0 (1171.1–1200.6) | 1172.8 (1085.9–1202.9) | +3.3% (6/6) | +2.3% (5/6) |
+| Qwen3-1.7B    | pp2048 | 663.5 (654.5–679.2)    | 680.1 (669.1–696.0)    | 680.4 (664.9–696.8)    | +2.5% (6/6) | +2.5% (6/6) |
+| Qwen3-1.7B    | real   | 398.0 (380.4–405.4)    | 401.5 (392.7–406.5)    | 409.0 (403.4–421.7)    | +0.9% (5/6) | +2.8% (6/6) |
+| SmolLM3-3B    | pp512  | 679.5 (647.3–716.4)    | 688.8 (649.2–743.7)    | 700.1 (678.4–757.5)    | +1.4% (3/6) | +3.0% (5/6) |
+| SmolLM3-3B    | pp2048 | 466.8 (463.5–472.0)    | 479.0 (476.8–482.2)    | 481.8 (477.8–485.4)    | +2.6% (6/6) | +3.2% (6/6) |
+| SmolLM3-3B    | real   | 278.2 (272.4–283.0)    | 284.3 (281.3–285.3)    | 278.7 (268.4–285.9)    | +2.2% (6/6) | +0.2% (3/6) |
+| Qwen3-8B      | pp512  | 319.8 (308.4–323.6)    | 335.7 (334.7–337.1)    | 344.0 (342.7–345.6)    | +5.0% (6/6) | +7.6% (6/6) |
+| Qwen3-8B      | pp2048 | 214.8 (212.0–217.0)    | 221.8 (219.8–223.4)    | 225.2 (224.1–226.0)    | +3.2% (6/6) | +4.8% (6/6) |
+| Qwen3-8B      | real   | 149.5 (147.0–151.4)    | 152.8 (149.5–154.7)    | 153.0 (149.4–155.7)    | +2.2% (6/6) | +2.4% (6/6) |
+| Qwen3-30B-A3B | real   | 69.2 (68.4–70.0)       | 70.5 (69.0–73.6)       | 70.2 (67.8–72.1)       | +2.0% (4/6) | +1.6% (5/6) |
+
+**So the default is eight.** Both wider tiles gain over four at depth on every
+dense model (pp2048 +2.5 to +4.8% at eight, every round above four), and
+shallow; eight is ahead of six or level at pp2048 on all three and at pp512 on
+two, and on real text the two trade places (six +2.2% against +0.2% on SmolLM3,
+eight +2.8% against +0.9% on Qwen3-1.7B, level on Qwen3-8B and the MoE). Four,
+six and eight stay behind the setting. Zen 4's microbench prefers six on Q6_K,
+so the 7600's end-to-end A/B (`kernels.cpu.packed_tile=6` against unset) decides
+whether its default should differ; not run yet.
+
 ## The bottleneck ranking (why the list is ordered as it is)
 
 1. **Fewer bytes (native quant coverage)** — dominant decode lever.

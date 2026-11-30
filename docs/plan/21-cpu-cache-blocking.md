@@ -42,6 +42,7 @@ plan orders them. The owner asked for all of it to be finished (2026-11-30).
 | S2  | Per-row kernels decode their weight rows once per task and keep them while token blocks pass, then blocking on for those routes where it gains                                                              | Windows, then both others | bit identity on every covered format; six alternated rounds; AVX2 forced as well |
 | S3  | The MoE expert GEMMs (`moe.rs`, `expert_gemm_range`) take the same blocking                                                                                                                                 | Windows, 7600             | bit identity on the expert path; an MoE model measured                           |
 | S4  | The innermost level sized to L1: split the reduction over super-blocks with per-token partial sums held across the split, in the same order, where a packed group no longer fits L1d (past about 4K inputs) | Windows, 7600             | bit identity; measured on `ffn_down`-shaped layers                               |
+| S4b | The packed GEMM's token tile a setting (`kernels.cpu.packed_tile`: 4, 6 or 8), with a default wider than four where it gains                                                                                | Windows, 7600             | bit identity at every width; six alternated rounds                               |
 | S5  | The span level measured where the activations outgrow the last-level cache (a long prompt on the 7600's smaller L3), and its sizing corrected if it loses                                                   | the 7600                  | forced spans against no split at a prompt past the L3                            |
 | S6  | The macOS cache arm run for real: `this_host_reports_its_caches` enabled on macOS, so the `macos-15` CI runner checks the `sysctlbyname` arm on Apple silicon                                               | CI                        | the test runs and passes on the macOS job                                        |
 | S7  | Cache counters: `perf stat` L2 and L3 miss counts before and after on Linux, so the gain is shown as less cache traffic and not only as throughput                                                          | the 7600                  | miss counts in `docs/perf/cpu.md` beside the throughput                          |
@@ -181,6 +182,31 @@ figures in `perf/cpu.md`, "MoE expert GEMMs: blocking and task order".
   (one expert takes nearly every token), so MoE work is measured on real text
   too (`backlog.md` § B-BENCH-PROMPT-ROUTING). Not measured: the 7600 and the
   laptop, whose smaller L3 is where the blocking might pay.
+
+## S4 and S4b status
+
+**S4 is closed on the Ryzen 9 9950X3D and the Ryzen 5 7600: there is no L1
+ceiling.** `repack::bench::packed_gemm_time_by_reduction_length` (one thread,
+one packed 8-row group, 96 tokens) shows no rise in time per super-block per
+token as the group grows past L1d, to 303 KiB on the 9950X3D and 145 KiB on the
+7600 (the earlier bench's largest `nb`); on the 7600 also with the SMT sibling
+busy, where the time doubles flat in `nb` (the shared VNNI and load ports, not
+L1). Splitting the reduction has nothing to win back. Tables in `perf/cpu.md`,
+"Packed GEMM token tiles".
+
+**S4b, done 2026-11-30 on the 9950X3D:** the packed GEMM's token tile is
+`kernels.cpu.packed_tile` (4, 6 or 8), default eight, on the dense Linear, the
+MoE expert GEMMs and the router, with a call's remainder as one narrower pass
+and the automatic token blocks whole numbers of the tile. Bit-identical at every
+width (`repack::bench::every_tile_width_gives_the_single_token_bits`,
+`linear_prefill_is_bit_identical_under_every_blocking`,
+`moe::tests::expert_gemm_range_is_bit_identical_under_every_blocking`,
+`moe_prefill_is_bit_identical_under_every_blocking`), seen red against a planted
+token swap in the eight-token Q4_K tile and a planted skipped remainder token on
+the Q6_K path. Six rounds against four: eight gained +2.5 to +4.8% at pp2048 and
++2.3 to +7.6% at pp512 on Qwen3-1.7B, SmolLM3-3B and Qwen3-8B, and +0.2 to +2.8%
+on real text, Qwen3-30B-A3B included. **Open:** the 7600's microbench prefers
+six on Q6_K, so its end-to-end A/B (`packed_tile=6` against unset) is owed.
 
 ## S5 and S7 status
 

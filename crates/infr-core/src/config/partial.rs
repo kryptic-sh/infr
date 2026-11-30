@@ -141,6 +141,20 @@ impl ConfigValue for super::MetalDeviceTime {
     }
 }
 
+impl ConfigValue for super::PackedTile {
+    /// A tile width the packed GEMM is built for; anything else is refused, since a setting that
+    /// silently ran another width would measure the wrong thing.
+    fn parse_set(raw: &str) -> Result<Self, String> {
+        raw.parse().map_err(|()| {
+            let widths: Vec<String> = Self::ALL.iter().map(Self::to_string).collect();
+            format!("expected one of {} (got {raw:?})", widths.join(", "))
+        })
+    }
+    fn to_display(&self) -> String {
+        self.to_string()
+    }
+}
+
 impl ConfigValue for crate::simd::SimdTier {
     /// A tier name as [`crate::simd::SimdTier::name`] spells it, of any architecture; anything
     /// else is refused, since a debug switch that silently ran the default tier would measure

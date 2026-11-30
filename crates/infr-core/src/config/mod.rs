@@ -515,6 +515,13 @@ cfg_struct! {
         /// (`docs/perf/cpu.md`, "MoE expert GEMMs"). No env key, like [`CpuCfg::reference`]:
         /// `--set kernels.cpu.moe_largest_first=true` or the TOML file.
         moe_largest_first: bool = false,
+        /// The token tile of the packed AVX-512 VNNI GEMM (Q4_K, Q5_K, Q6_K prefill and MoE
+        /// expert GEMMs): how many tokens one pass over a packed 8-row weight group feeds, `4`,
+        /// `6` or `8` ([`PackedTile`]; any other value is a config error). Unset: eight
+        /// (`docs/perf/cpu.md`, "Packed GEMM token tiles"). Speed only: every width gives the
+        /// same bits. No env key, like [`CpuCfg::reference`]: `--set kernels.cpu.packed_tile=4`
+        /// or the TOML file.
+        packed_tile: Option<PackedTile> = None,
         /// `INFR_CPU_MAX_TIER`: the widest SIMD tier the CPU backend's kernels and
         /// `infr_core::math`'s slice functions may run (`scalar`; `avx2`, `avx512` or
         /// `avx512vnni` on x86-64; `dotprod` on aarch64: a [`crate::simd::SimdTier`] name; any
@@ -610,6 +617,48 @@ cfg_struct! {
         tp_p2p: bool = true,
         /// `INFR_EP_HOST` (inverted).
         ep_p2p: bool = true,
+    }
+}
+
+/// The token tile of the CPU backend's packed AVX-512 VNNI GEMM ([`CpuCfg::packed_tile`]): how
+/// many tokens one pass over a packed 8-row weight group feeds. A wider tile reads the group
+/// fewer times per token and holds more accumulators; every width gives the same bits, since
+/// each token's sums are its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PackedTile {
+    /// Four tokens a pass.
+    T4,
+    /// Six tokens a pass.
+    T6,
+    /// Eight tokens a pass.
+    T8,
+}
+
+impl PackedTile {
+    /// Every width, narrowest first.
+    pub const ALL: [PackedTile; 3] = [PackedTile::T4, PackedTile::T6, PackedTile::T8];
+
+    /// The tokens one pass feeds.
+    pub const fn tokens(self) -> usize {
+        match self {
+            PackedTile::T4 => 4,
+            PackedTile::T6 => 6,
+            PackedTile::T8 => 8,
+        }
+    }
+}
+
+impl std::str::FromStr for PackedTile {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, ()> {
+        let n: usize = s.trim().parse().map_err(|_| ())?;
+        Self::ALL.into_iter().find(|t| t.tokens() == n).ok_or(())
+    }
+}
+
+impl std::fmt::Display for PackedTile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.tokens())
     }
 }
 

@@ -1641,6 +1641,50 @@ max_tier = \"avx3\"
     );
 }
 
+/// `kernels.cpu.packed_tile` takes a width the packed GEMM is built for, from the file and the
+/// command line, and refuses any other at load time as a config error naming the key. Turns red
+/// if the `PackedTile` value grammar accepts a width with no kernel.
+#[test]
+fn packed_tile_is_checked_at_load() {
+    use super::PackedTile;
+    for t in PackedTile::ALL {
+        let ok = file::parse_str(
+            &format!(
+                "[kernels.cpu]
+packed_tile = {t}
+"
+            ),
+            Path::new("infr.toml"),
+        )
+        .expect("a tile width")
+        .0;
+        assert_eq!(ok.kernels.cpu.packed_tile, Some(Some(t)));
+    }
+    let err = file::parse_str(
+        "[kernels.cpu]
+packed_tile = 5
+",
+        Path::new("infr.toml"),
+    )
+    .unwrap_err();
+    match err {
+        ConfigError::Value { path, message } => {
+            assert_eq!(path, "kernels.cpu.packed_tile");
+            assert!(message.contains("4, 6, 8"), "{message}");
+        }
+        other => panic!("expected a value error, got {other:?}"),
+    }
+    let err = cli::parse_reporting(&ConfigOverrides {
+        sets: vec!["kernels.cpu.packed_tile=16".to_string()],
+        ..Default::default()
+    })
+    .unwrap_err();
+    assert!(
+        matches!(&err, ConfigError::Value { path, .. } if path == "kernels.cpu.packed_tile"),
+        "{err:?}"
+    );
+}
+
 /// A malformed key or value is refused at the layer: loudly from the environment and the command
 /// line, as a value error from the file. (Whether the parameter EXISTS is the Vulkan resolver's
 /// call — it owns the list.)

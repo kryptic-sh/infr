@@ -4,6 +4,7 @@
 use crate::pool::SendPtr;
 #[cfg(target_arch = "x86_64")]
 use crate::quant::Q8;
+pub(crate) use infr_core::config::PackedTile;
 use infr_core::tensor::DType;
 #[cfg(target_arch = "x86_64")]
 use infr_gguf::dequant::{k4, rdf16};
@@ -353,11 +354,45 @@ pub(crate) fn packed_min_tokens(dt: DType) -> usize {
     }
 }
 
-/// Tokens a GEMM tile carries through one pass over a packed group's weights: each 64-byte
-/// weight load then feeds this many independent dpbusd chains instead of one. Defined on every
-/// arch because the route tests size their token counts by it.
-#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
-pub(crate) const TILE_TOKENS: usize = 4;
+/// The widest token tile the packed GEMM runs: each 64-byte weight load of a pass over a packed
+/// group feeds up to this many independent dpbusd chains, and `with_width!` has an arm for every
+/// width from one to it. Every [`PackedTile`] must fit (checked below, at compile time). Defined
+/// on every arch because the route tests size their token counts past it, so every tile width
+/// also runs a remainder.
+pub(crate) const MAX_TILE_TOKENS: usize = 8;
+
+// A `PackedTile` wider than `MAX_TILE_TOKENS` fails the build here, rather than reaching
+// `with_width!`'s unreachable arm at run time.
+const _: () = {
+    let mut i = 0;
+    while i < PackedTile::ALL.len() {
+        assert!(PackedTile::ALL[i].tokens() <= MAX_TILE_TOKENS);
+        i += 1;
+    }
+};
+
+/// The packed GEMM's token tile when `kernels.cpu.packed_tile` is unset (`docs/perf/cpu.md`,
+/// "Packed GEMM token tiles"). A wider tile reads a packed group fewer times per token.
+pub(crate) const DEFAULT_PACKED_TILE: PackedTile = PackedTile::T8;
+
+/// Expands `$f::<W>(args)` for the const width `W` equal to the runtime `$w`, 1 to
+/// [`MAX_TILE_TOKENS`]: one arm per width, so raising that bound means adding arms here.
+#[cfg(target_arch = "x86_64")]
+macro_rules! with_width {
+    ($w:expr, $f:ident($($a:expr),* $(,)?)) => {
+        match $w {
+            1 => $f::<1>($($a),*),
+            2 => $f::<2>($($a),*),
+            3 => $f::<3>($($a),*),
+            4 => $f::<4>($($a),*),
+            5 => $f::<5>($($a),*),
+            6 => $f::<6>($($a),*),
+            7 => $f::<7>($($a),*),
+            8 => $f::<8>($($a),*),
+            w => unreachable!("no {w}-token tile"),
+        }
+    };
+}
 
 /// [`q4k_gemm_group_out`]'s core for `T` tokens at once, returning each token's eight sums in
 /// PERM lane order. Per token the integer sums and the f32 sequence are exactly the
@@ -437,9 +472,37 @@ unsafe fn q4k_gemm_tile<const T: usize>(
     out
 }
 
+/// [`q4k_gemm_tile`] over the tokens of `q8s` from `r0` in whole `T`-token tiles, stored at their
+/// own tokens of `out`; returns the first token no whole tile reached.
+///
+/// # Safety
+/// As [`q4k_gemm_group_out`].
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512bw,avx512vnni")]
+#[inline]
+unsafe fn q4k_gemm_tiles<const T: usize>(
+    pg: &Q4kPackGroup,
+    nb: usize,
+    q8s: &[Q8],
+    out: GemmOut<'_>,
+    o0: usize,
+    r0: usize,
+) -> usize {
+    let mut r = r0;
+    while r + T <= q8s.len() {
+        let sums = q4k_gemm_tile::<T>(pg, nb, std::array::from_fn(|t| &q8s[r + t]));
+        for (t, s) in sums.into_iter().enumerate() {
+            out.store8(o0, r + t, s);
+        }
+        r += T;
+    }
+    r
+}
+
 /// The GEMM over a packed [`Q4kPackGroup`]: its eight output rows for every token of `q8s`,
-/// stored at rows `o0..o0 + 8` of `out`. Bit-identical to the scalar oracles `vec_dot_q4k` and
-/// `vec_dot_q5k` (whichever dtype the group was packed from).
+/// stored at rows `o0..o0 + 8` of `out`, `tile` tokens a pass over the group and the remainder in
+/// one narrower pass. Bit-identical to the scalar oracles `vec_dot_q4k` and `vec_dot_q5k`
+/// (whichever dtype the group was packed from), at every tile width.
 ///
 /// # Safety
 /// The CPU must have AVX-512BW and AVX-512 VNNI, and `out` must satisfy [`GemmOut::store8`]'s
@@ -453,18 +516,11 @@ pub(crate) unsafe fn q4k_gemm_group_out(
     q8s: &[Q8],
     out: GemmOut<'_>,
     o0: usize,
+    tile: PackedTile,
 ) {
-    let mut r = 0;
-    while r + TILE_TOKENS <= q8s.len() {
-        let sums = q4k_gemm_tile::<TILE_TOKENS>(pg, nb, std::array::from_fn(|t| &q8s[r + t]));
-        for (t, s) in sums.into_iter().enumerate() {
-            out.store8(o0, r + t, s);
-        }
-        r += TILE_TOKENS;
-    }
-    for (rr, q8) in q8s.iter().enumerate().skip(r) {
-        let [s] = q4k_gemm_tile::<1>(pg, nb, [q8]);
-        out.store8(o0, rr, s);
+    let r = with_width!(tile.tokens(), q4k_gemm_tiles(pg, nb, q8s, out, o0, 0));
+    if r < q8s.len() {
+        with_width!(q8s.len() - r, q4k_gemm_tiles(pg, nb, q8s, out, o0, r));
     }
 }
 
@@ -492,10 +548,11 @@ pub(crate) unsafe fn q4k_pack_and_gemm_group(
     q8s: &[Q8],
     out: GemmOut<'_>,
     o0: usize,
+    tile: PackedTile,
 ) {
     Q4K_GROUP_SCRATCH.with_borrow_mut(|pg| {
         q4k_pack_group_into(pg, dt, rows, nb);
-        q4k_gemm_group_out(pg, nb, q8s, out, o0);
+        q4k_gemm_group_out(pg, nb, q8s, out, o0, tile);
     });
 }
 
@@ -605,10 +662,11 @@ pub(crate) unsafe fn q6k_pack_and_gemm_group(
     q8s: &[Q8],
     out: GemmOut<'_>,
     o0: usize,
+    tile: PackedTile,
 ) {
     Q6K_GROUP_SCRATCH.with_borrow_mut(|pg| {
         q6k_pack_group_into(pg, rows, nb);
-        q6k_gemm_group_out(pg, nb, q8s, out, o0);
+        q6k_gemm_group_out(pg, nb, q8s, out, o0, tile);
     });
 }
 
@@ -625,9 +683,10 @@ thread_local! {
 
 /// The packed GEMM over the 8-row groups `groups` of a Q4_K, Q5_K or Q6_K (`dt`) weight, cache
 /// blocked: pack every group into this thread's scratch once, then for each token block of
-/// `blocks` run every group's GEMM over that block, so the block's activations are read from
-/// cache once per group rather than streamed from further out. `rows(g)` gives group `g`'s
-/// eight weight rows; `blocks` are ranges of `q8s`, stored at their own tokens of `out`.
+/// `blocks` run every group's GEMM over that block, `tile` tokens a pass, so the block's
+/// activations are read from cache once per group rather than streamed from further out.
+/// `rows(g)` gives group `g`'s eight weight rows; `blocks` are ranges of `q8s`, stored at their
+/// own tokens of `out`.
 ///
 /// Every value is still one [`q4k_gemm_group_out`] / [`q6k_gemm_group_out`] call's, whose
 /// per-token result does not depend on which tokens share its call, so the blocking changes
@@ -638,6 +697,7 @@ thread_local! {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
 #[cfg_attr(infr_profile, infr_prof::instrument)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn pack_and_gemm_groups<'w>(
     dt: DType,
     rows: &dyn Fn(usize) -> [&'w [u8]; 8],
@@ -646,6 +706,7 @@ pub(crate) unsafe fn pack_and_gemm_groups<'w>(
     q8s: &[Q8],
     blocks: impl Iterator<Item = std::ops::Range<usize>>,
     out: GemmOut<'_>,
+    tile: PackedTile,
 ) {
     /// Size `scratch` to the task's groups, pack each, then run the block-outer GEMM loop.
     fn blocked<P: Default>(
@@ -675,7 +736,7 @@ pub(crate) unsafe fn pack_and_gemm_groups<'w>(
                 // SAFETY (both closures): this function's contract, which they run under:
                 // AVX-512BW + VNNI (so AVX2), and `out` writable at this task's groups' rows.
                 |pg, g| unsafe { q4k_pack_group_into(pg, dt, rows(g), nb) },
-                |pg, q, o, o0| unsafe { q4k_gemm_group_out(pg, nb, q, o, o0) },
+                |pg, q, o, o0| unsafe { q4k_gemm_group_out(pg, nb, q, o, o0, tile) },
                 q8s,
                 blocks,
                 out,
@@ -687,7 +748,7 @@ pub(crate) unsafe fn pack_and_gemm_groups<'w>(
                 groups,
                 // SAFETY (both closures): as for the Q4_K arm.
                 |pg, g| unsafe { q6k_pack_group_into(pg, rows(g), nb) },
-                |pg, q, o, o0| unsafe { q6k_gemm_group_out(pg, nb, q, o, o0) },
+                |pg, q, o, o0| unsafe { q6k_gemm_group_out(pg, nb, q, o, o0, tile) },
                 q8s,
                 blocks,
                 out,
@@ -762,8 +823,36 @@ unsafe fn q6k_gemm_tile<const T: usize>(
     out
 }
 
+/// [`q6k_gemm_tile`] over the tokens of `q8s` from `r0` in whole `T`-token tiles, as
+/// [`q4k_gemm_tiles`].
+///
+/// # Safety
+/// As [`q6k_gemm_group_out`].
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512bw,avx512vnni")]
+#[inline]
+unsafe fn q6k_gemm_tiles<const T: usize>(
+    pg: &Q6kPackGroup,
+    nb: usize,
+    q8s: &[Q8],
+    out: GemmOut<'_>,
+    o0: usize,
+    r0: usize,
+) -> usize {
+    let mut r = r0;
+    while r + T <= q8s.len() {
+        let sums = q6k_gemm_tile::<T>(pg, nb, std::array::from_fn(|t| &q8s[r + t]));
+        for (t, s) in sums.into_iter().enumerate() {
+            out.store8(o0, r + t, s);
+        }
+        r += T;
+    }
+    r
+}
+
 /// The GEMM over a prebuilt [`Q6kPackGroup`]: its eight output rows for every token of `q8s`,
-/// stored at rows `o0..o0 + 8` of `out`. Bit-identical to the batch/single Q6_K kernels.
+/// stored at rows `o0..o0 + 8` of `out`, tiled as [`q4k_gemm_group_out`]. Bit-identical to the
+/// batch/single Q6_K kernels, at every tile width.
 ///
 /// # Safety
 /// The CPU must have AVX-512BW and AVX-512 VNNI, and `out` must satisfy [`GemmOut::store8`]'s
@@ -777,18 +866,11 @@ pub(crate) unsafe fn q6k_gemm_group_out(
     q8s: &[Q8],
     out: GemmOut<'_>,
     o0: usize,
+    tile: PackedTile,
 ) {
-    let mut r = 0;
-    while r + TILE_TOKENS <= q8s.len() {
-        let sums = q6k_gemm_tile::<TILE_TOKENS>(pg, nb, std::array::from_fn(|t| &q8s[r + t]));
-        for (t, s) in sums.into_iter().enumerate() {
-            out.store8(o0, r + t, s);
-        }
-        r += TILE_TOKENS;
-    }
-    for (rr, q8) in q8s.iter().enumerate().skip(r) {
-        let [s] = q6k_gemm_tile::<1>(pg, nb, [q8]);
-        out.store8(o0, rr, s);
+    let r = with_width!(tile.tokens(), q6k_gemm_tiles(pg, nb, q8s, out, o0, 0));
+    if r < q8s.len() {
+        with_width!(q8s.len() - r, q6k_gemm_tiles(pg, nb, q8s, out, o0, r));
     }
 }
 

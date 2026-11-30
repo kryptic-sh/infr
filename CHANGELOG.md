@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::config::CpuCfg` has a new public field, `packed_tile`**, of the
+  new public type `infr_core::config::PackedTile` (see Added), so a struct
+  literal that names every field no longer compiles.
 - **`infr_core::config::CpuCfg` has two new public fields**, `moe_blocking` and
   `moe_largest_first` (see Added), so a struct literal that names every field no
   longer compiles.
@@ -34,6 +37,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`kernels.cpu.packed_tile`** (no env twin; `4`, `6` or `8`, any other value a
+  config error at load): the token tile of the packed AVX-512 VNNI GEMM (Q4_K,
+  Q5_K, Q6_K prefill `Op::Linear`, MoE expert GEMMs and router), how many tokens
+  one pass over a packed 8-row weight group feeds. Unset it is eight (see
+  Changed). Every width gives the same bits. `RUST_LOG=infr_cpu=debug`'s
+  `cpu prefill blocks:` line now names the tile.
 - **Tuning parameter `attn_nc_fa.gqa_heads`: GQA-shared tiles in the Vulkan
   non-coopmat flash prefill attention.** At 2 or 4, one `attn_nc_fa` workgroup
   takes 16 or 8 query rows (8 or 4 at head dim 512) of each of 2 or 4 heads that
@@ -75,6 +84,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The packed AVX-512 VNNI GEMM runs eight tokens a pass over a weight group
+  instead of four**, and a call's last few tokens as one narrower pass instead
+  of one pass each; its automatic token blocks are whole numbers of the tile.
+  Same bits. On a Ryzen 9 9950X3D, six alternated rounds on Qwen3-1.7B,
+  SmolLM3-3B and Qwen3-8B Q4_K_M: +2.5 to +4.8% at pp2048, +2.3 to +7.6% at
+  pp512, and +0.2 to +2.8% on real-text prefill (Qwen3-30B-A3B included).
+  `kernels.cpu.packed_tile = 4` runs four-token tiles again (`docs/perf/cpu.md`,
+  "Packed GEMM token tiles").
 - **The NVIDIA MX550 runs Q4_K and Q6_K decode on the fp32 GEMVs.** A device
   row, `nvidia-mx550-gemv-kq-fma` (vendor `nvidia`, driver `NVIDIA_PROPRIETARY`,
   device id 0x1f9f), sets `gemv.kq_fma = true` there; prefill is unchanged.

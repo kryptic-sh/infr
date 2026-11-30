@@ -495,6 +495,16 @@ impl CpuBackend {
         })
     }
 
+    /// The packed GEMM's token tile: `kernels.cpu.packed_tile`, else
+    /// [`repack::DEFAULT_PACKED_TILE`].
+    fn packed_tile(&self) -> repack::PackedTile {
+        self.cfg
+            .kernels
+            .cpu
+            .packed_tile
+            .unwrap_or(repack::DEFAULT_PACKED_TILE)
+    }
+
     /// Add each activation row's sparse part ([`Q8::hi`], [`vec_dot_hi`]) into a prefill
     /// `Op::Linear`'s o-major output `out` (`out[o * m + r]`) over the weight rows `wbytes`
     /// (`bpr` bytes each). Each value becomes `dense + vec_dot_hi(..)`, the one-row route's
@@ -642,6 +652,7 @@ impl CpuBackend {
         assert_eq!(out.len(), m * out_f);
         let (nb, bpr, groups) = (in_f / 256, wbytes.len() / out_f, out_f / 8);
         let gout = repack::GemmOut::row_major(out, out_f);
+        let tile = self.packed_tile();
         let b = self.tiling().blocks_for(
             "packed GEMM",
             dt,
@@ -650,7 +661,7 @@ impl CpuBackend {
                 unit_rows: 8,
                 unit_bytes: repack::packed_group_bytes(dt, nb),
                 token_bytes: q8s[0].bytes(),
-                tile: repack::TILE_TOKENS,
+                tile: tile.tokens(),
                 kernel: prefill::Kernel::Packed,
                 m,
             },
@@ -677,6 +688,7 @@ impl CpuBackend {
                         q8span,
                         b.token_blocks(0..span.len()),
                         sout,
+                        tile,
                     )
                 };
                 if let Some(hb) = &hb {
@@ -3450,7 +3462,15 @@ impl CpuBackend {
                     let int8_ok = !reference;
                     let pool = self.pool();
                     let logits_all: Vec<f32> = moe::router_logits::<CAP>(
-                        pool, &rbytes, rdt, ne, n_expert, &rxs, rows, int8_ok,
+                        pool,
+                        &rbytes,
+                        rdt,
+                        ne,
+                        n_expert,
+                        &rxs,
+                        rows,
+                        int8_ok,
+                        self.packed_tile(),
                     );
                     struct RouteRow {
                         /// Selected experts, sorted by DESCENDING router prob — the same order the
@@ -3676,6 +3696,7 @@ impl CpuBackend {
                     // straggler split.
                     let largest_first = self.cfg.kernels.cpu.moe_largest_first;
                     let gemm_tasks = |out_f: usize| moe::gemm_tasks(&counts, out_f, largest_first);
+                    let tile = self.packed_tile();
 
                     // ── Stage A: gate/up activations, quantized ONCE per distinct row (the old
                     // per-expert gather re-quantized a row for every expert it routed to), then
@@ -3777,6 +3798,7 @@ impl CpuBackend {
                             &counts,
                             &|b| gu_packs[b].is_some(),
                             moe_blocking,
+                            tile,
                         );
                         let gu_ptr = pool::SendPtr::new(gu_all.as_mut_ptr());
                         pool.run(tasks.len(), &|t| {
@@ -3798,6 +3820,7 @@ impl CpuBackend {
                                 &acts_for(g_kind, b),
                                 gu_packs[b].as_deref(),
                                 g_blk[b],
+                                tile,
                                 o0,
                                 o1,
                                 dst,
@@ -3814,6 +3837,7 @@ impl CpuBackend {
                                 &counts,
                                 &|_| false,
                                 moe_blocking,
+                                tile,
                             );
                             let up_ptr = pool::SendPtr::new(up_all.as_mut_ptr());
                             pool.run(tasks.len(), &|t| {
@@ -3835,6 +3859,7 @@ impl CpuBackend {
                                     &acts_for(u_kind, b),
                                     None,
                                     u_blk[b],
+                                    tile,
                                     o0,
                                     o1,
                                     dst,
@@ -3931,6 +3956,7 @@ impl CpuBackend {
                             &counts,
                             &|_| false,
                             moe_blocking,
+                            tile,
                         );
                         let y_ptr = pool::SendPtr::new(y_pairs.as_mut_ptr());
                         pool.run(tasks.len(), &|t| {
@@ -3947,6 +3973,7 @@ impl CpuBackend {
                                     &dacts_for(b),
                                     None,
                                     d_blk[b],
+                                    tile,
                                     o0,
                                     o1,
                                     blk,
@@ -4048,6 +4075,7 @@ impl CpuBackend {
                             &rxs,
                             rows,
                             !reference,
+                            self.packed_tile(),
                         )
                     };
                     let bias = exp_probs_b.map(weight);
@@ -5881,55 +5909,64 @@ mod tests {
 
     /// The packed prefill Linear writes the row-major output directly, with an `out_f % 8` tail
     /// on the per-row kernels: every element must be the single-token kernel's bits, for every
-    /// dtype it takes, a token count that is not a whole number of GEMM tiles, and a scratch
-    /// group reused across calls of different widths (it must not leak the previous call's rows).
+    /// dtype it takes, every token tile (`kernels.cpu.packed_tile`, unset and each width), a
+    /// token count that is not a whole number of any width's tiles, and a scratch group reused
+    /// across calls of different widths (it must not leak the previous call's rows).
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn linear_packed_matches_the_single_token_kernels_bitwise() {
-        let (out_f, m) = (20usize, 7usize);
-        assert!(out_f % 8 != 0 && m > repack::TILE_TOKENS && m % repack::TILE_TOKENS != 0);
-        let be = CpuBackend::new();
-        for (dt, in_f) in [
-            (DType::Q4K, 512usize),
-            (DType::Q4K, 256),
-            (DType::Q4K, 768),
-            (DType::Q5K, 512),
-            (DType::Q5K, 256),
-            (DType::Q6K, 512),
-        ] {
-            if !linear_packed_ok::<false>(dt, in_f, out_f, m) {
-                // Only AVX-512 VNNI hosts take this route; others run the per-row kernels,
-                // which `linear_prefill_matches_the_single_token_kernels_bitwise` covers.
-                eprintln!("SKIP linear_packed: this CPU lacks AVX-512BW + AVX-512 VNNI");
-                return;
-            }
-            let nb = in_f / 256;
-            let w = match dt {
-                DType::Q4K => det_quant_rows(out_f, nb, 144, &[0, 2], in_f as u64),
-                DType::Q5K => det_quant_rows(out_f, nb, 176, &[0, 2], in_f as u64),
-                _ => det_quant_rows(out_f, nb, 210, &[208], in_f as u64),
-            };
-            let x: Vec<f32> = (0..m * in_f)
-                .map(|i| ((i * 37 % 101) as f32 - 50.0) / 17.0)
-                .collect();
-            let q8s: Vec<Q8> = x.chunks(in_f).map(quantize_q8).collect();
-            let mut out = vec![f32::NAN; m * out_f];
-            be.linear_packed::<false>(dt, &w, in_f, out_f, &q8s, &mut out);
-            let bpr = w.len() / out_f;
-            for o in 0..out_f {
-                let row = &w[o * bpr..(o + 1) * bpr];
-                for (r, q8) in q8s.iter().enumerate() {
-                    let want = match dt {
-                        DType::Q4K => vec_dot_q4k::<false>(row, q8, in_f),
-                        DType::Q5K => vec_dot_q5k::<false>(row, q8, in_f),
-                        _ => vec_dot_q6k::<false>(row, q8, in_f),
-                    };
-                    let got = out[r * out_f + o];
-                    assert_eq!(
-                        got.to_bits(),
-                        want.to_bits(),
-                        "{dt:?} in_f={in_f} o={o} r={r}: got {got}, want {want}"
-                    );
+        let (out_f, m) = (20usize, 2 * repack::MAX_TILE_TOKENS + 1);
+        assert!(out_f % 8 != 0);
+        assert!(repack::PackedTile::ALL
+            .iter()
+            .all(|t| m > t.tokens() && m % t.tokens() != 0));
+        for tile in std::iter::once(None).chain(repack::PackedTile::ALL.map(Some)) {
+            // One backend per tile, so its pool threads' scratch groups serve every call below.
+            let mut cfg = Config::default();
+            cfg.kernels.cpu.packed_tile = tile;
+            let be = CpuBackend::new_with(Arc::new(cfg));
+            for (dt, in_f) in [
+                (DType::Q4K, 512usize),
+                (DType::Q4K, 256),
+                (DType::Q4K, 768),
+                (DType::Q5K, 512),
+                (DType::Q5K, 256),
+                (DType::Q6K, 512),
+            ] {
+                if !linear_packed_ok::<false>(dt, in_f, out_f, m) {
+                    // Only AVX-512 VNNI hosts take this route; others run the per-row kernels,
+                    // which `linear_prefill_matches_the_single_token_kernels_bitwise` covers.
+                    eprintln!("SKIP linear_packed: this CPU lacks AVX-512BW + AVX-512 VNNI");
+                    return;
+                }
+                let nb = in_f / 256;
+                let w = match dt {
+                    DType::Q4K => det_quant_rows(out_f, nb, 144, &[0, 2], in_f as u64),
+                    DType::Q5K => det_quant_rows(out_f, nb, 176, &[0, 2], in_f as u64),
+                    _ => det_quant_rows(out_f, nb, 210, &[208], in_f as u64),
+                };
+                let x: Vec<f32> = (0..m * in_f)
+                    .map(|i| ((i * 37 % 101) as f32 - 50.0) / 17.0)
+                    .collect();
+                let q8s: Vec<Q8> = x.chunks(in_f).map(quantize_q8).collect();
+                let mut out = vec![f32::NAN; m * out_f];
+                be.linear_packed::<false>(dt, &w, in_f, out_f, &q8s, &mut out);
+                let bpr = w.len() / out_f;
+                for o in 0..out_f {
+                    let row = &w[o * bpr..(o + 1) * bpr];
+                    for (r, q8) in q8s.iter().enumerate() {
+                        let want = match dt {
+                            DType::Q4K => vec_dot_q4k::<false>(row, q8, in_f),
+                            DType::Q5K => vec_dot_q5k::<false>(row, q8, in_f),
+                            _ => vec_dot_q6k::<false>(row, q8, in_f),
+                        };
+                        let got = out[r * out_f + o];
+                        assert_eq!(
+                            got.to_bits(),
+                            want.to_bits(),
+                            "{dt:?} in_f={in_f} tile {tile:?} o={o} r={r}: got {got}, want {want}"
+                        );
+                    }
                 }
             }
         }
@@ -6299,8 +6336,8 @@ mod tests {
             let min = repack::packed_min_tokens(dt);
             let w = det_quant_rows(out_f, nb, blk, d_offs, blk as u64);
             // Below the threshold (when there is a below: prefill starts at two tokens), at it,
-            // and past a whole number of GEMM tiles.
-            let mut counts = vec![min.max(2), 2 * repack::TILE_TOKENS + 1];
+            // and past a whole number of the widest GEMM tiles.
+            let mut counts = vec![min.max(2), 2 * repack::MAX_TILE_TOKENS + 1];
             if min > 2 {
                 counts.push(min - 1);
             }
@@ -6382,7 +6419,10 @@ mod tests {
     /// test checks each weight took the route it should. The blockings include odd sizes, one token
     /// and one row at a time, blocks that do not divide the token count, sizes far past the shape
     /// (which once wrapped the task arithmetic and left output rows unwritten), and the automatic
-    /// one. Activations carry sparse parts, and the weight has a row tail past its last full group.
+    /// one. On the packed dtypes every blocking also runs at every packed token tile
+    /// (`kernels.cpu.packed_tile`, unset and each width), against the fixed blocking at the
+    /// narrowest. Activations carry sparse parts, and the weight has a row tail past its last
+    /// full group.
     #[test]
     fn linear_prefill_is_bit_identical_under_every_blocking() {
         use crate::test_util::{spiky_row, synth_weights, Q8_DTYPES};
@@ -6429,9 +6469,11 @@ mod tests {
         }
         let backend = |tier: Option<SimdTier>,
                        b: (Option<usize>, Option<usize>, Option<usize>),
+                       tile: Option<repack::PackedTile>,
                        per_row: bool| {
             let mut cfg = Config::default();
             cfg.kernels.cpu.max_tier = tier;
+            cfg.kernels.cpu.packed_tile = tile;
             (
                 cfg.kernels.cpu.prefill_rows,
                 cfg.kernels.cpu.prefill_tokens,
@@ -6492,22 +6534,34 @@ mod tests {
             } else {
                 &[4, 29]
             };
-            // The packed dtypes also run pinned to the per-row routes.
-            let pins: &[bool] = if matches!(dt, DType::Q4K | DType::Q5K | DType::Q6K) {
-                &[false, true]
+            // The packed dtypes also run pinned to the per-row routes, and at every token tile.
+            let packed_dt = matches!(dt, DType::Q4K | DType::Q5K | DType::Q6K);
+            let pins: &[bool] = if packed_dt { &[false, true] } else { &[false] };
+            let tiles: Vec<Option<repack::PackedTile>> = if packed_dt {
+                std::iter::once(None)
+                    .chain(repack::PackedTile::ALL.map(Some))
+                    .collect()
             } else {
-                &[false]
+                vec![None]
             };
             for (&m, &per_row) in counts.iter().flat_map(|m| pins.iter().map(move |p| (m, p))) {
                 let x: Vec<f32> = (0..m).flat_map(|r| spiky_row(r, in_f)).collect();
-                let fixed = backend(tier, (Some(8), Some(usize::MAX), Some(usize::MAX)), per_row);
+                let fixed = backend(
+                    tier,
+                    (Some(8), Some(usize::MAX), Some(usize::MAX)),
+                    Some(repack::PackedTile::T4),
+                    per_row,
+                );
                 let want = run_linear_on(&fixed, dt, &w, &x, m, in_f, out_f);
                 ceiling_held(tier);
                 drop(fixed);
                 let decoded = decodes_once(dt, in_f, out_f, m, per_row);
-                for b in blockings {
+                for (b, tile) in blockings
+                    .into_iter()
+                    .flat_map(|b| tiles.iter().map(move |&t| (b, t)))
+                {
                     // One backend (and its pool) alive at a time.
-                    let be = backend(tier, b, per_row);
+                    let be = backend(tier, b, tile, per_row);
                     let got = run_linear_on(&be, dt, &w, &x, m, in_f, out_f);
                     ceiling_held(tier);
                     let ran = be
@@ -6524,7 +6578,7 @@ mod tests {
                             g.to_bits(),
                             e.to_bits(),
                             "{dt:?} in_f={in_f} m={m} per_row={per_row} tier {tier:?} \
-                             blocking {b:?}: token {} row {}: got {g}, fixed {e}",
+                             blocking {b:?} tile {tile:?}: token {} row {}: got {g}, fixed {e}",
                             i / out_f,
                             i % out_f
                         );
@@ -6544,7 +6598,9 @@ mod tests {
     /// are `moe::tests`' to check). With many rows a bucket, the forced blockings must have run
     /// blocked on exactly the routes the rules, written here apart from `moe::expert_route`, give
     /// the op's stages (the gate stage on the cached pack where there is one), and with
-    /// `kernels.cpu.moe_blocking` off on none. The tier ceiling is process-wide, as in
+    /// `kernels.cpu.moe_blocking` off on none. The packed formats also run every blocking at
+    /// every packed token tile (`kernels.cpu.packed_tile`), against the unblocked op at the
+    /// narrowest. The tier ceiling is process-wide, as in
     /// `linear_prefill_is_bit_identical_under_every_blocking`.
     #[test]
     fn moe_prefill_is_bit_identical_under_every_blocking() {
@@ -6566,19 +6622,23 @@ mod tests {
         {
             tiers.push(Some(SimdTier::Avx2));
         }
-        let backend =
-            |tier: Option<SimdTier>, rows: Option<usize>, tokens: Option<usize>, on: bool| {
-                let mut cfg = Config::default();
-                cfg.kernels.cpu.max_tier = tier;
-                cfg.kernels.cpu.prefill_rows = rows;
-                cfg.kernels.cpu.prefill_tokens = tokens;
-                cfg.kernels.cpu.moe_blocking = on;
-                let be = CpuBackend::new_with(Arc::new(cfg));
-                if let Some(t) = tier {
-                    assert_eq!(infr_core::simd::active(), t, "the ceiling did not hold");
-                }
-                be
-            };
+        let backend = |tier: Option<SimdTier>,
+                       rows: Option<usize>,
+                       tokens: Option<usize>,
+                       tile: Option<repack::PackedTile>,
+                       on: bool| {
+            let mut cfg = Config::default();
+            cfg.kernels.cpu.max_tier = tier;
+            cfg.kernels.cpu.prefill_rows = rows;
+            cfg.kernels.cpu.prefill_tokens = tokens;
+            cfg.kernels.cpu.packed_tile = tile;
+            cfg.kernels.cpu.moe_blocking = on;
+            let be = CpuBackend::new_with(Arc::new(cfg));
+            if let Some(t) = tier {
+                assert_eq!(infr_core::simd::active(), t, "the ceiling did not hold");
+            }
+            be
+        };
         let run = |be: &CpuBackend, dt: DType, fused: bool, w: &[Vec<u8>; 4], x: &[f32]| {
             let rows = x.len() / ne;
             let mut g = Graph::new();
@@ -6714,11 +6774,20 @@ mod tests {
                 synth_weights(dt, n_expert * nff, ne, 0x42, &scales),
                 synth_weights(dt, n_expert * ne, nff, 0x43, &scales),
             ];
+            let tiles: Vec<Option<repack::PackedTile>> =
+                if matches!(dt, DType::Q4K | DType::Q5K | DType::Q6K) {
+                    std::iter::once(None)
+                        .chain(repack::PackedTile::ALL.map(Some))
+                        .collect()
+                } else {
+                    vec![None]
+                };
             // A few rows give buckets of one to three tokens (Q6_K's packed threshold); many give
             // buckets past every forced token block.
             for rows in [3usize, 61] {
                 let x: Vec<f32> = (0..rows).flat_map(|r| spiky_row(r, ne)).collect();
-                let fixed = backend(tier, None, Some(usize::MAX), true);
+                let narrowest = Some(repack::PackedTile::T4);
+                let fixed = backend(tier, None, Some(usize::MAX), narrowest, true);
                 let want = run(&fixed, dt, fused, &w, &x);
                 assert_eq!(
                     fixed.moe_blocked_tasks(),
@@ -6727,7 +6796,7 @@ mod tests {
                 );
                 drop(fixed);
                 // `kernels.cpu.moe_blocking = false` blocks nothing, whatever is forced.
-                let off = backend(tier, Some(8), Some(1), false);
+                let off = backend(tier, Some(8), Some(1), None, false);
                 let got = run(&off, dt, fused, &w, &x);
                 let ran = off.moe_blocked_tasks();
                 assert_eq!(
@@ -6741,12 +6810,15 @@ mod tests {
                     "{dt:?} rows={rows}: blocking off"
                 );
                 drop(off);
-                for (held, tokens) in blockings {
-                    let be = backend(tier, held, tokens, true);
+                for ((held, tokens), tile) in blockings
+                    .into_iter()
+                    .flat_map(|b| tiles.iter().map(move |&t| (b, t)))
+                {
+                    let be = backend(tier, held, tokens, tile, true);
                     let got = run(&be, dt, fused, &w, &x);
                     let at = format!(
                         "{dt:?} fused={fused} rows={rows} tier {tier:?} rows {held:?} tokens \
-                         {tokens:?}"
+                         {tokens:?} tile {tile:?}"
                     );
                     // Many rows a bucket: every stage's buckets pass every forced token block, so
                     // each stage ran blocked on its route (the gate stage on the pack, if any).

@@ -105,6 +105,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   buffer), so a cache priced far past its rows shows that the allocation probe's
   figure, not the context, is what refused it.
 
+### Fixed
+
+- **The Vulkan KV allocation-cost probe measures beside a held allocation.** It
+  measured each allocation as the only one in its heap, freeing it before the
+  next round, so memory a driver sets up for a heap's first allocation was
+  priced into every KV buffer. On the RX 7900 XTX (AMD Windows driver) the probe
+  measured about 18 MiB for every allocation while eight live 16-byte KV buffers
+  committed 32 KiB, so a cache of small buffers was priced far past what it
+  commits and contexts that fit were refused. The probe now holds a warm-up
+  allocation of the same size and type while it measures, counts an attempt only
+  when its rounds agree, and takes the largest of them. Not yet run on that
+  driver.
+
 ## [0.4.0] - 2026-11-30
 
 ### Breaking

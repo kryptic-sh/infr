@@ -44,7 +44,7 @@ allocation, the pooled `kq_splitk_part` partials of 8 MiB included, landed in
 plain `DEVICE_LOCAL` memory). With the plan forced to one slice the stall did
 not occur in 3 of 3 processes, and one slice was faster besides (pp2048 1079.8
 to 1117.2 t/s against 1021.2 to 1037.7 on split-K's clean reps, pp512 1394.4 to
-1402.0 against 1282.2 to 1290.5), A tuning parameter turning split-K off
+1402.0 against 1282.2 to 1290.5). A tuning parameter turning split-K off
 (`gemm.kq_fma_split_k`, default on) is parked on `nvidia/kq-fma-split-k` with
 the MX550's device fixture, unused because no row can take `gemm.kq_fma` there
 (B-MX550-FLOAT-FORWARD).
@@ -81,6 +81,45 @@ and back with
 (a reboot also restores the NVIDIA driver). Plan: with the MX550 idle, run
 `gpu_tolerance`, `infr tune check` and a short bench beside the NVIDIA driver's
 figures, then switch back.
+
+### B-KV-PROBE-CHUNK — what the KV allocation-cost probe fix leaves open (2026-11-30)
+
+**Kind:** follow-ups of the probe fix on `nvidia/kv-probe`; not done. On the RX
+7900 XTX (AMD Windows driver) `probe_kv_alloc_cost` measured
+`KvAllocCost { small_step: 4, large_step: 65536, large_from: 2097152, overhead: 19136512 }`,
+the same in three runs, while `kv_buffers_commit_no_more_than_their_price`
+showed eight live KV buffers committing 0 to 256 KiB each past their size (the
+orchestrator's runs, 2026-11-30): the 18.25 MiB is, on that evidence, memory the
+driver sets up for a heap's first allocation, which each probe round paid
+because it freed its allocation before the next. `dedicated_commit` now holds a
+warm-up allocation for the whole measurement, counts an attempt only when its
+rounds agree within `KV_COST_PROBE_SPREAD`, and takes the largest; the test now
+also fails a price more than a slack past the commitment (planted: an 18 MiB
+overhead added to the probe failed it on the MX550). On the Intel Xe and the
+MX550 the fixed probe prices every tested size exactly.
+
+- **Unconfirmed:** that the 305.94 GB refusal of
+  `gpu_seam_lfm3_session_extends_past_the_window` on the XTX was this probe. A
+  steady 18 MiB overhead gives well under 1 GB for that cache, so that process's
+  probe measured far more; the refusal now prints the `KvAllocCost`
+  (`feat(llama): name the KV buffer price in refusals`), and one XTX run of the
+  test with it settles which.
+- **Not run on the XTX:** the fixed probe. The test and the six `vram_limit`
+  refusals that fail on `main` there are the check.
+- **A probe size that fails every attempt:** `kv_alloc_cost_from` drops just
+  that probe; a class with no measured probe takes its unmeasured guess, but a
+  failed `KV_PROBE_EXACT` sets `overhead` to 0 while the others stand, which
+  under-prices every buffer on a driver with a real per-allocation overhead. The
+  retries make a failed size likelier than the old median did, most of all on a
+  server reload, where a dropped backend's frees can land in the rounds. Not
+  fixed: pricing the whole cost by the guess when the exact probe fails would
+  close it.
+- **The test's small-buffer slack is tight on a coarse driver:**
+  `kv_buffers_commit_no_more_than_their_price` lets a small buffer be priced one
+  `KV_PROBE_EXACT` past its commitment. On a driver whose small step is that
+  size, a 16-byte buffer already uses nearly all of it, and the up to
+  `KV_COST_PROBE_SPREAD` that taking the largest round adds to `overhead` could
+  fail honest pricing. None of the Xe, the MX550 or the XTX has that step.
 
 ### B-HUB-SPARE-CONN-FLAKE — `files_starting_together_share_the_spare_connections` failed once on Windows CI (2026-11-30)
 

@@ -1370,8 +1370,17 @@ const KV_PROBE_EXACT: u64 = 64 * 1024;
 /// seen; sizes between probes are priced by the step their class measured.
 const KV_COST_PROBES: [u64; 4] = [4, KV_PROBE_EXACT, KV_PROBE_EXACT + 4, KV_LARGE_FROM + 4];
 
-/// Allocations [`dedicated_commit`] makes per probe size; odd, so the median is one of them.
+/// Allocations [`dedicated_commit`] measures per attempt at a probe size.
 const KV_COST_PROBE_ROUNDS: usize = 3;
+
+/// How far one attempt's rounds may disagree and still count as one figure
+/// ([`dedicated_commit`]): one [`KV_PROBE_EXACT`]. The driver commits the same for each round of
+/// one size, so rounds that differ saw something else land in the usage between their readings;
+/// when any of them was not, the attempt's figure is off by no more than this.
+const KV_COST_PROBE_SPREAD: u64 = KV_PROBE_EXACT;
+
+/// Attempts [`dedicated_commit`] makes before it calls a probe size unmeasured.
+const KV_COST_PROBE_ATTEMPTS: usize = 3;
 
 /// The small-class step [`kv_alloc_cost_from`] assumes where it measured none (no
 /// `VK_EXT_memory_budget`, a heap usage that does not move, or probes the device refused):
@@ -1554,13 +1563,21 @@ fn probe_budget_ceiling(s: &VulkanShared) -> Option<Vec<u64>> {
 }
 
 /// What the driver commits for a dedicated allocation of `buffer`'s memory requirements `req`,
-/// measured as the process heap usage it adds: the median of [`KV_COST_PROBE_ROUNDS`] allocations
-/// made one after the other, each freed before the next, so neither memory the driver sets up on
-/// its first allocation nor another thread allocating or freeing meanwhile (the usage is the whole
-/// process's) decides it alone. Made in the first device-local type the buffer accepts, the one
-/// gpu-allocator picks for `MemoryLocation::GpuOnly`, with the flags a KV buffer's memory carries.
-/// `None` without a heap usage to read, when the usage does not move, or when the device refuses
-/// the allocation.
+/// measured as the process heap usage it adds, made in the first device-local type the buffer
+/// accepts (the one gpu-allocator picks for `MemoryLocation::GpuOnly`) with the flags a KV
+/// buffer's memory carries.
+///
+/// Measured beside a warm-up allocation of the same size and type, held for the whole
+/// measurement: a driver can set memory up for the first allocation a heap holds and release it
+/// with the last, and a KV buffer is never a heap's only allocation, since the weights and
+/// activations are there first, so priced on such a reading every buffer of a cache would carry
+/// that memory. Each attempt makes [`KV_COST_PROBE_ROUNDS`] allocations one after the other, each
+/// freed before the next; an attempt counts only when its rounds agree within
+/// [`KV_COST_PROBE_SPREAD`], and then gives the largest, since the usage is the whole process's
+/// and a free landing between two readings lowers a round as an allocation raises one, and a
+/// price below the commitment lets the guard admit what the device then refuses. After
+/// [`KV_COST_PROBE_ATTEMPTS`] attempts that disagree, or without a heap usage to read, when the
+/// usage does not move, or when the device refuses the allocations: `None`.
 fn dedicated_commit(
     s: &VulkanShared,
     buffer: vk::Buffer,
@@ -1576,24 +1593,35 @@ fn dedicated_commit(
                 .property_flags
                 .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
     })?;
-    let mut added = Vec::with_capacity(KV_COST_PROBE_ROUNDS);
-    for _ in 0..KV_COST_PROBE_ROUNDS {
+    let allocate = |dedicated_to: Option<vk::Buffer>| {
         let mut flags =
             vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
-        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(buffer);
-        let info = vk::MemoryAllocateInfo::default()
+        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default();
+        let mut info = vk::MemoryAllocateInfo::default()
             .allocation_size(req.size)
             .memory_type_index(ty)
-            .push_next(&mut flags)
-            .push_next(&mut dedicated);
-        let before = process_heap_usage(s)?;
-        let memory = unsafe { s.device.allocate_memory(&info, None) }.ok()?;
-        let after = process_heap_usage(s);
-        unsafe { s.device.free_memory(memory, None) };
-        added.push(after?.saturating_sub(before));
-    }
-    added.sort_unstable();
-    Some(added[KV_COST_PROBE_ROUNDS / 2]).filter(|&c| c > 0)
+            .push_next(&mut flags);
+        if let Some(b) = dedicated_to {
+            dedicated = dedicated.buffer(b);
+            info = info.push_next(&mut dedicated);
+        }
+        unsafe { s.device.allocate_memory(&info, None) }.ok()
+    };
+    let warm = allocate(None)?;
+    let measured = (0..KV_COST_PROBE_ATTEMPTS).find_map(|_| {
+        let mut added = Vec::with_capacity(KV_COST_PROBE_ROUNDS);
+        for _ in 0..KV_COST_PROBE_ROUNDS {
+            let before = process_heap_usage(s)?;
+            let memory = allocate(Some(buffer))?;
+            let after = process_heap_usage(s);
+            unsafe { s.device.free_memory(memory, None) };
+            added.push(after?.saturating_sub(before));
+        }
+        let (lo, hi) = (*added.iter().min()?, *added.iter().max()?);
+        (hi - lo <= KV_COST_PROBE_SPREAD).then_some(hi)
+    });
+    unsafe { s.device.free_memory(warm, None) };
+    measured.filter(|&c| c > 0)
 }
 
 /// The smallest power of two, at least `floor`, that rounds `size` up to at least `committed`
@@ -1667,7 +1695,7 @@ fn kv_alloc_cost_from(probes: &[KvProbe]) -> (KvAllocCost, bool) {
 /// is built and before anything reads its memory budget: on a unified-memory device the probes'
 /// freed pages lower the live budget for a while, and a probe run between two budget reads of one
 /// sizing decision (as running it on first use did) moved a run on the integrated GPU from an
-/// f16 to a q8_0 cache at the same limit. About 0.1 ms there. Logged at debug level.
+/// f16 to a q8_0 cache at the same limit. Logged at debug level.
 fn probe_kv_alloc_cost(s: &VulkanShared) -> (KvAllocCost, bool) {
     let probes: Vec<KvProbe> = KV_COST_PROBES
         .iter()
@@ -8453,6 +8481,11 @@ mod tests {
     /// measured; where it was, a buffer must move the usage. Before KV buffers were dedicated, the
     /// first small one opened a shared block of gpu-allocator's, far past its price, and several
     /// shared one allocation.
+    ///
+    /// Nor is a buffer priced far past what it commits: a small one by no more than
+    /// `KV_PROBE_EXACT`, a large one by no more than `KV_LARGE_FROM` and a `PRICE_SLACK_PART`th
+    /// of its size. A price past that is a probe that measured something other than the buffer, and
+    /// it refuses contexts that fit.
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn kv_buffers_commit_no_more_than_their_price() {
@@ -8469,6 +8502,10 @@ mod tests {
         }
         const N: u64 = 8;
         const ROUNDS: usize = 5;
+        /// The share of its size a large buffer may be priced past what it commits, on top of
+        /// one `KV_LARGE_FROM` (the most a large-page step rounds it up by), for steps coarser
+        /// than a large page.
+        const PRICE_SLACK_PART: u64 = 16;
         let usage = || process_heap_usage(&be.shared).expect("measured, so the usage is read");
         // Memory the driver sets up on a first allocation is not this test's subject.
         drop(
@@ -8520,6 +8557,16 @@ mod tests {
             assert!(
                 committed <= priced,
                 "{size} B: {N} KV buffers committed {committed} B, past the {priced} B priced"
+            );
+            let slack = N * if (size as u64) < KV_LARGE_FROM {
+                KV_PROBE_EXACT
+            } else {
+                KV_LARGE_FROM + size as u64 / PRICE_SLACK_PART
+            };
+            assert!(
+                priced <= committed + slack,
+                "{size} B: {N} KV buffers committed {committed} B and are priced {priced} B by \
+                 {cost:?}, more than {slack} B past it"
             );
         }
     }

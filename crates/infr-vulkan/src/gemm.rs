@@ -1155,12 +1155,17 @@ pub(crate) fn native_gemm_fma_kernel_name(dtype: infr_core::DType) -> Option<&'s
 /// `attn_nc_fa.comp`): fused QK^T → online softmax → PV for devices without a usable f16 coopmat
 /// (adapter.rs `nc_fa_ok`). One build per head-dim ceiling, each in two P·V loop shapes:
 /// `pv_unroll8` (`attn_nc_fa.pv_unroll8`) takes the loop unrolled `PV_UNROLL` keys at a time, else
-/// the `-DPV_FULL_UNROLL` twin whose plain loop the driver may unroll whole. Returns the smallest
-/// head build that fits `hd` as `(kernel_cache_name, spv, BM row tile)`, or `None` for hd > 512.
+/// the `-DPV_FULL_UNROLL` twin whose plain loop the driver may unroll whole. `gqa_heads` is the
+/// heads of one kv group a workgroup takes (`attn_nc_fa.gqa_heads`, already narrowed by
+/// [`attn_nc_fa_gqa_heads`]): 1 is the one-head build, 2 and 4 the `-DGQA_G` `_g2`/`_g4` twins.
+/// Returns the smallest head build that fits `hd` as `(kernel_cache_name, spv, BM row tile)`,
+/// where a workgroup covers BM / `gqa_heads` query rows of each of its heads; `None` for
+/// hd > 512 or a `gqa_heads` other than 1, 2 or 4.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn attn_nc_fa_spv(
     hd: usize,
     pv_unroll8: bool,
+    gqa_heads: usize,
 ) -> Option<(&'static str, &'static [u32], usize)> {
     macro_rules! spv {
         ($name:literal, $bm:literal) => {{
@@ -1169,15 +1174,38 @@ pub(crate) fn attn_nc_fa_spv(
             ($name, S.get_or_init(|| spv_words(BYTES)).as_slice(), $bm)
         }};
     }
-    Some(match (hd, pv_unroll8) {
-        (..=128, true) => spv!("attn_nc_fa_hd128", 32),
-        (..=128, false) => spv!("attn_nc_fa_hd128_pvfull", 32),
-        (..=256, true) => spv!("attn_nc_fa_hd256", 32),
-        (..=256, false) => spv!("attn_nc_fa_hd256_pvfull", 32),
-        (..=512, true) => spv!("attn_nc_fa_hd512", 16),
-        (..=512, false) => spv!("attn_nc_fa_hd512_pvfull", 16),
+    Some(match (hd, pv_unroll8, gqa_heads) {
+        (..=128, true, 1) => spv!("attn_nc_fa_hd128", 32),
+        (..=128, false, 1) => spv!("attn_nc_fa_hd128_pvfull", 32),
+        (..=256, true, 1) => spv!("attn_nc_fa_hd256", 32),
+        (..=256, false, 1) => spv!("attn_nc_fa_hd256_pvfull", 32),
+        (..=512, true, 1) => spv!("attn_nc_fa_hd512", 16),
+        (..=512, false, 1) => spv!("attn_nc_fa_hd512_pvfull", 16),
+        (..=128, true, 2) => spv!("attn_nc_fa_hd128_g2", 32),
+        (..=128, false, 2) => spv!("attn_nc_fa_hd128_pvfull_g2", 32),
+        (..=256, true, 2) => spv!("attn_nc_fa_hd256_g2", 32),
+        (..=256, false, 2) => spv!("attn_nc_fa_hd256_pvfull_g2", 32),
+        (..=512, true, 2) => spv!("attn_nc_fa_hd512_g2", 16),
+        (..=512, false, 2) => spv!("attn_nc_fa_hd512_pvfull_g2", 16),
+        (..=128, true, 4) => spv!("attn_nc_fa_hd128_g4", 32),
+        (..=128, false, 4) => spv!("attn_nc_fa_hd128_pvfull_g4", 32),
+        (..=256, true, 4) => spv!("attn_nc_fa_hd256_g4", 32),
+        (..=256, false, 4) => spv!("attn_nc_fa_hd256_pvfull_g4", 32),
+        (..=512, true, 4) => spv!("attn_nc_fa_hd512_g4", 16),
+        (..=512, false, 4) => spv!("attn_nc_fa_hd512_pvfull_g4", 16),
         _ => return None,
     })
+}
+/// The heads a non-coopmat flash prefill workgroup shares (see [`attn_nc_fa_spv`]) for a layer
+/// of `nh` query heads over `nkv` kv heads when `attn_nc_fa.gqa_heads` asks for `want`: the
+/// largest of 4, 2 and 1 that is at most `want` and divides the heads per kv head, so a tile's
+/// heads always read one kv head. MHA (`nh == nkv`) and an odd heads-per-kv count take 1.
+pub(crate) fn attn_nc_fa_gqa_heads(want: usize, nh: usize, nkv: usize) -> usize {
+    let hpk = nh.checked_div(nkv).unwrap_or(1).max(1);
+    [4, 2]
+        .into_iter()
+        .find(|&g| g <= want && hpk.is_multiple_of(g))
+        .unwrap_or(1)
 }
 /// `(kernel cache name, spv)` of one of the int8 coopmat GEMM builds named `$name`: the default
 /// build for [`I8cmLayout::Rdna3Interleaved`], its `_gfx12` twin (`-DI8CM_GFX12`, build.rs) for
@@ -4246,6 +4274,44 @@ impl VulkanBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `attn_nc_fa.gqa_heads` narrows to a head count dividing the heads per kv head, so a GQA
+    /// tile never spans two kv heads, and every count it can return has a build at every head
+    /// dim, with the same row tile as the one-head build.
+    #[test]
+    fn attn_nc_fa_gqa_heads_divides_the_kv_group() {
+        // (want, nh, nkv, taken)
+        for (want, nh, nkv, g) in [
+            (1, 32, 8, 1),
+            (2, 32, 8, 2),
+            (4, 32, 8, 4),
+            (4, 16, 8, 2),
+            (2, 16, 8, 2),
+            (4, 16, 16, 1),
+            (2, 40, 8, 1),
+            (4, 48, 8, 2),
+            (4, 16, 1, 4),
+            (4, 4, 8, 1),
+            (4, 4, 0, 1),
+        ] {
+            assert_eq!(
+                attn_nc_fa_gqa_heads(want, nh, nkv),
+                g,
+                "want {want}, nh {nh}, nkv {nkv}"
+            );
+        }
+        for hd in [64, 128, 256, 512] {
+            for pv in [true, false] {
+                let one = attn_nc_fa_spv(hd, pv, 1).expect("one-head build").2;
+                for g in [2, 4] {
+                    let (name, _, bm) = attn_nc_fa_spv(hd, pv, g).expect("GQA build");
+                    assert!(name.ends_with(&format!("_g{g}")), "{name}");
+                    assert_eq!(bm, one, "{name}: row tile");
+                }
+            }
+            assert!(attn_nc_fa_spv(hd, true, 3).is_none());
+        }
+    }
 
     /// Every name the `gemv.variant` tuning parameter accepts has a build, and no build is
     /// missing from the list (a name probed over every dtype the family covers).

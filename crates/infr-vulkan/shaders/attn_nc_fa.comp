@@ -35,6 +35,20 @@
 //    newer) K value is always masked to −1e30 before softmax;
 //  • scale: caller-supplied (gemma4 pushes 1.0); 0 → the 1/√hd default;
 //  • GQA: head h reads kv head h/(nh/nkv).
+//
+// GQA-shared tiles (`-DGQA_G=2|4`, `attn_nc_fa.gqa_heads`): one workgroup takes GQA_G heads of
+// one kv group, BM/GQA_G query rows each, so every staged K/V block serves GQA_G heads' rows
+// instead of one; the G=1 build re-reads the group's K/V prefix once per head. The host only
+// takes a G that divides nh/nkv, so the GQA_G heads of a tile always share a kv head. The output
+// is bit-identical to the G=1 build: every row's sums run in the same order, and the tile walks
+// the same 64-key blocks G=1 walks for that row. The block start is the window base of the G=1
+// tile the row would sit in (its rows floor(row/BM)·BM ..), not of this tile's first row, so a
+// windowed layer folds the online softmax at the same block boundaries; the block end is this
+// tile's own causal end, which only drops trailing blocks wholly past every row's position. Such
+// a block is an exact no-op on a row (p = 0, rmax = mold, corr = exp(0) = 1, part = +0) while its
+// V values are finite, so dropping it changes no bit. A non-finite V in such a block (0·inf =
+// NaN) poisons the row in the G=1 build, which walks it, and not here; a masked key inside a
+// block both builds walk poisons both (docs/backlog.md B-MASKED-V-NAN).
 // Q/K/V f16, O f32. hd%4 (vec4 loads), hd ≤ HD_MAX. q/dst rows NOT required padded: q rows ≥
 // q_len stage as zeros and dst pad rows are never written (no Internal-buffer requirement).
 // KV dtype scope: f16 only — at prefill rows>1 the adapter already dequants q8/block-quant KV
@@ -51,6 +65,11 @@
 #define BM 16u // hd=512: halve the row tile to keep the output registers per thread
 #else
 #define BM 32u
+#endif
+#ifdef GQA_G
+// Query rows per head in a tile; the tile's rows are head-major (r / BMG is the head).
+#define BMG (BM / GQA_G)
+uint gqa_guard[BM % GQA_G == 0u ? 1 : -1];
 #endif
 
 const uint BN = 64u;            // kv positions per block
@@ -103,10 +122,19 @@ shared float lrow[BM];          // running row sum
 shared float corr[BM];          // per-row rescale for the current block
 
 void main() {
+#ifdef GQA_G
+    uint ngrp = pc.nh / GQA_G;
+    uint qt = gl_WorkGroupID.x / ngrp;
+    uint h0 = (gl_WorkGroupID.x % ngrp) * GQA_G; // first of the tile's heads
+    uint qr0 = qt * BMG;                          // first query row of every head here
+    uint tbase = (qr0 / BM) * BM;                 // first row of the G=1 tile holding these rows
+    uint kvh = h0 / (pc.nh / pc.nkv);
+#else
     uint qt = gl_WorkGroupID.x / pc.nh;
     uint h = gl_WorkGroupID.x % pc.nh;
     uint qr0 = qt * BM;
     uint kvh = h / (pc.nh / pc.nkv);
+#endif
     uint li = gl_LocalInvocationIndex;
     uint hd = pc.hd;
     uint hd4 = hd >> 2u;
@@ -134,7 +162,11 @@ void main() {
     uint qpos[RS];
     uint lo_r[RS];
     [[unroll]] for (uint i = 0u; i < RS; i++) {
+#ifdef GQA_G
+        qpos[i] = pc.pos + qr0 + (rg * RS + i) % BMG;
+#else
         qpos[i] = pc.pos + qr0 + rg * RS + i;
+#endif
         lo_r[i] = (pc.window > 0u && qpos[i] + 1u > pc.window) ? qpos[i] + 1u - pc.window : 0u;
     }
 
@@ -147,10 +179,17 @@ void main() {
 
     // kv block range: [row 0's window base, last row's causal end). Later rows' window bases are
     // at most BM-1 > 0 positions above the base — always inside the first block (BM <= 32 < BN).
+#ifdef GQA_G
+    uint lo_tile = (pc.window > 0u && pc.pos + tbase + 1u > pc.window)
+                       ? pc.pos + tbase + 1u - pc.window
+                       : 0u;
+    uint kvend = min(pc.kv_len, pc.pos + qr0 + BMG);
+#else
     uint lo_tile = (pc.window > 0u && pc.pos + qr0 + 1u > pc.window)
                        ? pc.pos + qr0 + 1u - pc.window
                        : 0u;
     uint kvend = min(pc.kv_len, pc.pos + qr0 + BM);
+#endif
 
     for (uint b0 = lo_tile; b0 < kvend; b0 += BN) {
         // ── S = Q·Kᵀ over KC-dim chunks ──
@@ -165,7 +204,12 @@ void main() {
             for (uint idx = li; idx < BM * (KC / 4u); idx += THREADS) {
                 uint r = idx / (KC / 4u);
                 uint c4 = idx % (KC / 4u);
+#ifdef GQA_G
+                uint gr = qr0 + r % BMG;
+                uint h = h0 + r / BMG;
+#else
                 uint gr = qr0 + r;
+#endif
                 uint d = k0 + c4 * 4u;
                 Qs[r * QP4 + c4] = (gr < pc.q_len && d < hd)
                                        ? vec4(q4[(gr * pc.nh + h) * hd4 + (d >> 2u)])
@@ -288,7 +332,12 @@ void main() {
 
     [[unroll]] for (uint i = 0u; i < RO; i++) {
         uint r = rp * RO + i;
+#ifdef GQA_G
+        uint gr = qr0 + r % BMG;
+        uint h = h0 + r / BMG;
+#else
         uint gr = qr0 + r;
+#endif
         float l = lrow[r];
         [[unroll]] for (uint c = 0u; c < NVC; c++) {
             uint d = c * VC + dq * 4u;

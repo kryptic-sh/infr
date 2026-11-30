@@ -289,7 +289,7 @@ with it on.
 
 A parameter whose tested value equals the reference value needs no row (today
 `mmv_mw.moe_float`, `quant_q8.experts_hi`, the coopmat-only attention policy
-constants, `attn_nc_fa.pv_unroll8`).
+constants, `attn_nc_fa.pv_unroll8`, `attn_nc_fa.gqa_heads`).
 
 ### 3.3 What must hold
 

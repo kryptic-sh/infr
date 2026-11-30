@@ -434,6 +434,16 @@ the full unroll causes on RADV GCN; off, it takes the `_pvfull` twins
 whole. Both sum the same products in the same order. Default: on, on every
 device; no table row turns it off yet (`CHANGELOG.md` has the measurements).
 
+`attn_nc_fa.gqa_heads` (1, 2 or 4) is how many query heads of one KV group a
+workgroup of the non-coopmat flash prefill attention takes. At 1 each workgroup
+takes one head's 32-row query tile (16 rows at head dim 512), so the heads that
+share a KV head each read the whole K/V prefix; at 2 or 4 (the `_g2` and `_g4`
+builds) it takes 16 or 8 rows of each of 2 or 4 heads, 8 or 4 at head dim 512,
+so each K/V block it stages serves that many heads. A layer whose heads per KV
+head the value does not divide takes the largest of 2 and 1 that does (MHA takes
+1). The output is bit-identical to 1. Default: 1, on every device; no table row
+turns it on yet.
+
 `device.i8_dot` lets the packed int8 dot kernels run: the dp4a decode GEMVs and
 prefill GEMMs, and every other kernel choice that needs the device's int8 dot.
 Off, the device runs what a device without the dot runs. Default: on wherever

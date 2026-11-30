@@ -698,6 +698,21 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.attn_nc_fa_pv_unroll8 = v.flag(),
     },
     Param {
+        family: "attn_nc_fa",
+        name: "gqa_heads",
+        kind: Kind::Variant,
+        ty: Ty::Set(&[1, 2, 4]),
+        axis: Axis::None,
+        doc: "heads of one kv group a non-coopmat flash prefill (attn_nc_fa) workgroup takes, \
+              so each staged K/V block serves that many heads' query rows (the _g2/_g4 builds, \
+              bit-identical to 1); a layer whose heads per kv head it does not divide takes \
+              the largest of 2 and 1 that does",
+        rule: "1 on every device (no table row turns it on yet)",
+        default: |_, _| Value::Uint(1),
+        get: |t, _| Value::Uint(t.attn_nc_fa_gqa_heads as u64),
+        set: |t, _, v| t.attn_nc_fa_gqa_heads = v.usize(),
+    },
+    Param {
         family: "attn_split",
         name: "target_chunks",
         kind: Kind::Fixed,

@@ -31,6 +31,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Tuning parameter `attn_nc_fa.gqa_heads`: GQA-shared tiles in the Vulkan
+  non-coopmat flash prefill attention.** At 2 or 4, one `attn_nc_fa` workgroup
+  takes 16 or 8 query rows (8 or 4 at head dim 512) of each of 2 or 4 heads that
+  share a KV head (the new `_g2` and `_g4` builds of `attn_nc_fa_hd128`,
+  `_hd256`, `_hd512` and their `_pvfull` twins), so each K/V block it stages
+  serves that many heads instead of one. The output is bit-identical to the
+  one-head tiles. A layer whose heads per KV head the value does not divide
+  takes the largest of 2 and 1 that does. Default 1 on every device; no table
+  row turns it on. It measured no gain at a shallow, an 8K and a 32K context
+  (`attention_prefill_nc_fa_bench`): within about 1% of 1 on the Raphael iGPU
+  and within about 4% on the RX 9060 XT, both under RADV (3 and 6 alternated
+  runs per value; `docs/backlog.md` B-LONG-CONTEXT-AUDIT).
 - **A microbenchmark of the Vulkan non-coopmat flash prefill attention.** The
   ignored test `attention_prefill_nc_fa_bench` (`crates/infr-vulkan`) times
   `attn_nc_fa` on Qwen3-1.7B-, Qwen3-8B- and windowed Gemma-shaped heads at a

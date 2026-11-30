@@ -1,6 +1,6 @@
 device:  Intel(R) Graphics (RPL-U) (IntelXe1, INTEL_OPEN_SOURCE_MESA, integrated)
 match:   vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=true device_id=0xa721 cu=0 subgroup=8-32 driver_version=0x6803001
-hash:    29a38006
+hash:    b635f418
 rows:
   intel-xe-lp-anv-integrated-mmq-lo [class row, maintainer] sets gemm.mmq_lo
   intel-xe-lp-anv-integrated-no-dp4a-kq [class row, maintainer] sets gemm.dp4a_kq
@@ -49,6 +49,7 @@ attn_pv.min_kv               4096      default
 attn_pv.kv_per_split         2048      default
 attn_canvas.chunks           3         default
 attn_nc_fa.pv_unroll8        true      default
+attn_nc_fa.gqa_heads         1         default
 attn_split.target_chunks     32        fixed
 attn_split.min_chunk         64        fixed
 attn_split.decode_min_chunk  64        default

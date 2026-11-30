@@ -38,6 +38,49 @@ the bf16 build "f16-clamped", but nothing clamps: the bf16 `dqblk` is exact and
 `CMTYPE(v[kk])` casts straight to f16. Fix both with the first slice of plan 22,
 or alone. The rest of the review is plan 22.
 
+### B-MASKED-V-NAN — masked keys still multiply V in the prefill attention kernels (2026-11-30)
+
+**Kind:** an accuracy gap found by reading code during the `attn_nc_fa` GQA tile
+review; not fixed, not observed in a model run. A key the causal, window or
+`kv_len` mask removes gets probability exactly 0, but several kernels still add
+`0 · V` for it, so a non-finite V value at such a position (`0 · inf = NaN`,
+`0 · NaN = NaN`) turns the whole output row into NaN, where the reference never
+reads that value.
+
+- **`attn_nc_fa`, every build** (`attn_nc_fa_hd128`, `_hd256`, `_hd512`, their
+  `_pvfull` twins and the `_g2`/`_g4` GQA builds). The V stage
+  (`crates/infr-vulkan/shaders/attn_nc_fa.comp:302`) zeroes only positions at or
+  past `kv_len`; the P·V loop (`attn_nc_fa.comp:314` and `:322`) multiplies
+  every key of the 64-key block, including keys past the row's causal end and
+  below its window base. The exposure is any non-finite V at a key inside
+  `kv_len` that the row's causal or window mask removes: a later position of the
+  same ubatch, a key below a windowed row's base in its first block, or on a
+  ring a recycled row now holding a newer position. The GQA builds skip trailing
+  blocks wholly past every row of their tile, so where such a value sits only in
+  a skipped block they and the one-head build differ.
+- **The coopmat flash prefill** has the same pattern and a wider window. The
+  direct-read (non-`STAGE`) arms load V straight from the buffer for the whole
+  block, past `kv_len` up to the cache's row capacity, and multiply it by the
+  masked P: `attn_flash.comp:123-127`, `attn_flash_warp.comp:310-313`,
+  `attn_flash_reg.comp:175-179`, `attn_flash_partial.comp:278-281`. Rows past
+  `kv_len` are zero on a fresh cache (`Backend::alloc` zero-fills), else
+  whatever an earlier, longer sequence or a rewind left there. The `-DSTAGE`
+  arms zero rows past `kv_len` (`attn_flash_warp.comp:256-267`,
+  `attn_flash_partial.comp:233-244`) but still multiply the causally masked keys
+  inside it.
+- **Not exposed:** the split-K decode and small-batch kernels walk only each
+  row's live keys: `attn_partial.comp:325-326` clamps the chunk to
+  `[max(base, lo), qpos1)` and `attn_decode.comp:149` and `:373` loop over
+  `[j0, j1)` inside `[lo, kv_len)`. The CPU attention
+  (`crates/infr-cpu/src/lib.rs:2640-2653`) scores and sums only `[lo, abs]` per
+  query row.
+
+Fix direction: select instead of multiply (`p > 0 ? p · v : 0`, or zero the
+staged V of a masked key) in the P·V step, held to bit identity on finite inputs
+and to the tolerance gate. A test plants an infinity in V at a masked position
+inside `kv_len` and at one past it, and checks the output stays finite and
+matches the CPU reference.
+
 ### B-KQ-FMA-SPLITK-STALL — the fp32 K-quant GEMM's split-K slices stall one submit on the MX550 (2026-11-30)
 
 **Kind:** defect, bounded on the MX550, cause not found. With `gemm.kq_fma` on,
@@ -1010,7 +1053,52 @@ it is. Ranked by likely effect on long-context wall time.
    a 32 KiB limit, which caps occupancy. A split-K form (partials plus the
    existing combine, as the coopmat flash path does) and GQA-shared K/V tiles
    are the candidates; measured on Raphael and the RX 580-class devices plan 20
-   sends to the reference tier.
+   sends to the reference tier. **Split-K not built; GQA-shared tiles built, no
+   gain (2026-11-30).** The rate above is `attn_nc_fa`'s own, falling with
+   depth: one `INFR_PROF_OPS` profile per depth
+   (`INFR_DEV=Vulkan1 INFR_PROF_OPS=1 infr bench unsloth/Qwen3-1.7B-GGUF:Q4_K_M -p 512 -n 0 -d D -r 1`,
+   `main` at 07f85355, Raphael under RADV, Mesa 25.3.5, the iGPU's 128-row
+   ubatch, nh 16 / nkv 8 / hd 128, each depth profiled once) put
+   `attn_nc_fa_hd128` at 80.1% of device time at d8192 (112 dispatches × 75.6
+   ms) and 95.2% at d32768 (112 × 380.2 ms): about 117 and 91 GFLOP/s by
+   `4 · rows · kv · hd · nh`, about 21% and 16% of an estimated 563 GFLOP/s
+   peak. At that ubatch the grid is 4 tiles × 16 heads = 64 workgroups, 32 for
+   each of Raphael's 2 CUs, many more than either holds at once, so there is no
+   occupancy shortfall for a K split to fill, and split-K was not built.
+   GQA-shared tiles are now the tuning parameter `attn_nc_fa.gqa_heads` (1, 2 or
+   4; default 1): a workgroup takes 2 or 4 heads of one KV group, 16 or 8 rows
+   each (8 or 4 at head dim 512), so each staged K/V block serves that many
+   heads (`_g2`/`_g4` builds, bit-identical to the one-head tiles,
+   `attention_prefill_nc_fa_gqa_is_bit_identical`). Neither device gained from
+   them at 512 rows:
+   - Raphael (RADV, Mesa 25.3.5), `attention_prefill_nc_fa_bench`, 3 alternated
+     runs per value: within about 1% of the one-head tiles at every cell
+     (Qwen3-1.7B shape 243.6 / 245.7 / 246.2 ms at d8192 and 993 / 1002 / 1002
+     ms at d32768 for 1 / 2 / 4; Qwen3-8B shape 2010 / 2006 / 2023 ms at d32768;
+     about 136 GFLOP/s over live keys, 24% of the estimated peak).
+   - RX 9060 XT (RDNA4, RADV, Mesa 25.3.5), where `nc_fa` would run on RDNA4
+     without its coopmat path, as evidence only:
+     `INFR_DEV=Vulkan0 INFR_TUNE=attn_nc_fa.gqa_heads=G cargo test -p infr-vulkan --release --lib -- --ignored --exact recorder::tests::attention_prefill_nc_fa_bench --nocapture`,
+     6 rounds per value in rotating order (1 2 4, 4 1 2, 2 4 1, twice), each
+     round's cell the median of 5 dispatches (3 at d32768). Medians of the six
+     rounds, ms, G = 1 / 2 / 4, range over the rounds in brackets: Qwen3-1.7B
+     shape d512 0.64 [0.59–0.82] / 0.66 [0.59–0.75] / 0.61 [0.58–0.67], d8192
+     14.41 [13.98–18.22] / 14.27 [14.01–18.29] / 14.41 [13.99–16.35], d32768
+     65.44 [63.02–75.16] / 64.09 [62.25–75.22] / 66.53 [62.83–75.32]; Qwen3-8B
+     shape d512 1.13 [1.13–1.46] / 1.13 [1.10–1.34] / 1.18 [1.14–1.34], d8192
+     27.73 [27.19–36.09] / 27.05 [26.82–32.28] / 28.07 [26.94–31.16], d32768
+     104.39 [103.36–145.99] / 102.27 [100.76–116.19] / 104.43 [100.58–108.48];
+     windowed Gemma shape (hd 256, window 1024) d512 0.95 / 0.95 / 0.92, d8192
+     3.10 / 3.08 / 3.09, d32768 3.13 / 3.15 / 3.15. Every median is within about
+     4% of G = 1 and inside G = 1's range; an earlier 3-run pass that showed 10
+     to 17% gains was noise.
+
+   So the kernel is not bound by its K/V reads; the lever is inside the tile
+   (fewer shared-memory reads per FMA, occupancy under the 32 KiB shared limit).
+   A default-on row for `gqa_heads` would need an A/B that shows a gain on that
+   class plus the tolerance gate's run; the office can check Intel Xe1, the
+   other device class that takes this kernel.
+
 3. **On the AMD Windows driver the coopmat flash prefill is held to its 32-row
    tile (read, certain; cost not measured).** `attention_prefill_flash` picks
    `bm` 64 only when its shared memory fits, and that driver reports

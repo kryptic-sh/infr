@@ -2413,6 +2413,60 @@ fn main() {
             "attn_nc_fa_hd512_pvfull",
             &["-DHD_MAX=512", "-DPV_FULL_UNROLL"],
         ),
+        // Each of the six again with GQA-shared tiles (`-DGQA_G`): 2 or 4 heads of one kv group
+        // per workgroup, the builds `attn_nc_fa.gqa_heads` selects.
+        ("attn_nc_fa", "attn_nc_fa_hd128_g2", &["-DGQA_G=2u"]),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd128_pvfull_g2",
+            &["-DPV_FULL_UNROLL", "-DGQA_G=2u"],
+        ),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd256_g2",
+            &["-DHD_MAX=256", "-DGQA_G=2u"],
+        ),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd256_pvfull_g2",
+            &["-DHD_MAX=256", "-DPV_FULL_UNROLL", "-DGQA_G=2u"],
+        ),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd512_g2",
+            &["-DHD_MAX=512", "-DGQA_G=2u"],
+        ),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd512_pvfull_g2",
+            &["-DHD_MAX=512", "-DPV_FULL_UNROLL", "-DGQA_G=2u"],
+        ),
+        ("attn_nc_fa", "attn_nc_fa_hd128_g4", &["-DGQA_G=4u"]),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd128_pvfull_g4",
+            &["-DPV_FULL_UNROLL", "-DGQA_G=4u"],
+        ),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd256_g4",
+            &["-DHD_MAX=256", "-DGQA_G=4u"],
+        ),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd256_pvfull_g4",
+            &["-DHD_MAX=256", "-DPV_FULL_UNROLL", "-DGQA_G=4u"],
+        ),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd512_g4",
+            &["-DHD_MAX=512", "-DGQA_G=4u"],
+        ),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd512_pvfull_g4",
+            &["-DHD_MAX=512", "-DPV_FULL_UNROLL", "-DGQA_G=4u"],
+        ),
         // int8 coopmat (WMMA) prefill GEMM, Q8_0 only — measurement kernel gated behind
         // INFR_I8_COOPMAT=1 (see adapter.rs / docs in the .comp file). Default-off; correctness
         // validated against native_gemm_mmq_q8_0/native_gemm_warp_q8_0.

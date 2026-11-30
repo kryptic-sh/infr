@@ -6761,7 +6761,9 @@ impl<'a> Recorder<'a> {
     /// constant, attn_partial's mapping), caller scale (0 → 1/√hd) and GQA. f16 KV only (the
     /// adapter dequants quantized KV to the f16 ring-layout scratch before rows>1 attention).
     /// `q`/`attn` rows need NOT be tile-padded: pad rows stage zeros / are never written. The
-    /// P·V loop's shape is the backend's `attn_nc_fa.pv_unroll8`.
+    /// P·V loop's shape is the backend's `attn_nc_fa.pv_unroll8`; `attn_nc_fa.gqa_heads` lets a
+    /// workgroup take 2 or 4 heads of one kv group (narrowed by `gemm::attn_nc_fa_gqa_heads`),
+    /// bit-identical to the one-head tiles.
     #[allow(clippy::too_many_arguments)]
     pub fn attention_prefill_nc_fa(
         &self,
@@ -6779,8 +6781,10 @@ impl<'a> Recorder<'a> {
         scale: f32,
         cap: usize,
     ) {
-        let (name, spv, bm) = crate::gemm::attn_nc_fa_spv(hd, self.tuning().attn_nc_fa_pv_unroll8)
-            .expect("attention_prefill_nc_fa: hd gated <= 512");
+        let gqa = crate::gemm::attn_nc_fa_gqa_heads(self.tuning().attn_nc_fa_gqa_heads, nh, nkv);
+        let (name, spv, bm) =
+            crate::gemm::attn_nc_fa_spv(hd, self.tuning().attn_nc_fa_pv_unroll8, gqa)
+                .expect("attention_prefill_nc_fa: hd gated <= 512");
         let k = self.be.kernel(name, spv, 4, 36);
         let mut p = [0u8; 36];
         p[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -6792,9 +6796,10 @@ impl<'a> Recorder<'a> {
         p[24..28].copy_from_slice(&(window as u32).to_ne_bytes());
         p[28..32].copy_from_slice(&scale.to_ne_bytes());
         p[32..36].copy_from_slice(&(cap as u32).to_ne_bytes());
-        let groups = (rows.div_ceil(bm) * nh) as u32;
-        // One workgroup per (query tile, head), reading only `gl_WorkGroupID`: QK^T and PV over
-        // at most `kv_len` keys, two FLOPs per multiply-add.
+        // One workgroup per (query tile of bm / gqa rows, group of gqa heads; gqa divides nh),
+        // reading only `gl_WorkGroupID`.
+        let groups = (rows.div_ceil(bm / gqa) * (nh / gqa)) as u32;
+        // QK^T and PV over at most `kv_len` keys, two FLOPs per multiply-add.
         if rows > 1 {
             self.work_next(
                 crate::work::Family::FloatTile,
@@ -16156,32 +16161,134 @@ mod tests {
         (256, 1536, 16, 8, 256, 1024, 1.0, Some(1280)),
         // …and the paired global layer (hd 512, BM=16 build, full-context cache, deep pos)
         (256, 1536, 16, 1, 512, 0, 1.0, None),
+        // GQA-shared tiles (`attn_nc_fa.gqa_heads`). Four heads per kv head, rows a multiple of
+        // neither 8 nor 16 and kv_len of no 64-key block
+        (100, 300, 8, 2, 128, 0, 0.0, None),
+        // four heads per kv head, windowed: the window base of a 16- or 8-row tile differs from
+        // the one-head 32-row tile's, so the block start must come from the latter
+        (130, 700, 8, 2, 128, 50, 0.0, None),
+        // four heads per kv head on a wrapped ring
+        (100, 260, 8, 2, 128, 64, 0.0, Some(192)),
+        // hd256 build, four heads per kv head, windowed on a wrapped ring: window + rows = 224
+        // <= 256 ring rows, so no row's window reaches a recycled row (the runner's invariant)
+        (96, 400, 8, 2, 256, 128, 1.0, Some(256)),
+        // hd512 build (BM=16: 4- and 8-row tiles), four heads per kv head, windowed
+        (37, 211, 4, 1, 512, 48, 1.0, None),
+        // six heads per kv head (gqa_heads 4 narrows to 2), a short partial tile
+        (21, 333, 12, 2, 64, 0, 0.0, None),
+        // MHA: every gqa_heads value narrows to 1
+        (50, 130, 4, 4, 128, 0, 0.0, None),
     ];
 
     /// A backend opened from the test environment with `attn_nc_fa.pv_unroll8` forced to
-    /// `pv_unroll8`.
-    fn nc_fa_backend(pv_unroll8: bool) -> VulkanBackend {
-        let cfg = infr_testkit::gpu_env::env_config_with_tune(&[(
-            "attn_nc_fa.pv_unroll8",
-            if pv_unroll8 { "true" } else { "false" },
-        )]);
+    /// `pv_unroll8` and `attn_nc_fa.gqa_heads` to `gqa_heads`.
+    fn nc_fa_backend(pv_unroll8: bool, gqa_heads: usize) -> VulkanBackend {
+        let gqa = gqa_heads.to_string();
+        let cfg = infr_testkit::gpu_env::env_config_with_tune(&[
+            (
+                "attn_nc_fa.pv_unroll8",
+                if pv_unroll8 { "true" } else { "false" },
+            ),
+            ("attn_nc_fa.gqa_heads", gqa.as_str()),
+        ]);
         let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
         assert_eq!(be.tuning().attn_nc_fa_pv_unroll8, pv_unroll8);
+        assert_eq!(be.tuning().attn_nc_fa_gqa_heads, gqa_heads);
         be
     }
 
+    /// The `attn_nc_fa` builds `be` has created, sorted.
+    fn nc_fa_built(be: &VulkanBackend) -> Vec<&'static str> {
+        let mut v: Vec<&str> = be
+            .shared
+            .kernels
+            .lock()
+            .unwrap()
+            .keys()
+            .copied()
+            .filter(|n| n.starts_with("attn_nc_fa"))
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
     /// Non-coopmat fma flash prefill (`attn_nc_fa`): host-reference parity over
-    /// [`NC_FA_SHAPES`], in both P·V loop shapes (`attn_nc_fa.pv_unroll8` on and off), PLUS
-    /// same-dispatch-3x bitwise determinism (the mmq barrier-race lesson — goldens can't catch
-    /// intra-dispatch races). Runs on any GPU: the kernel uses no coopmat and no subgroup ops.
+    /// [`NC_FA_SHAPES`], in both P·V loop shapes (`attn_nc_fa.pv_unroll8` on and off) and at
+    /// every `attn_nc_fa.gqa_heads`, PLUS same-dispatch-3x bitwise determinism (the mmq
+    /// barrier-race lesson — goldens can't catch intra-dispatch races). Runs on any GPU: the
+    /// kernel uses no coopmat and no subgroup ops.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attention_prefill_nc_fa_matches_cpu() {
         for pv_unroll8 in [true, false] {
-            let be = nc_fa_backend(pv_unroll8);
-            for &shape in NC_FA_SHAPES {
-                run_attn_nc_fa(&be, shape);
+            for gqa_heads in [1, 2, 4] {
+                let be = nc_fa_backend(pv_unroll8, gqa_heads);
+                for &shape in NC_FA_SHAPES {
+                    run_attn_nc_fa(&be, shape);
+                }
             }
+        }
+    }
+
+    /// GQA-shared tiles (`attn_nc_fa.gqa_heads` 2 and 4, the `_g2`/`_g4` builds) agree with the
+    /// one-head tiles bit for bit on one device and one input, over every shape in
+    /// [`NC_FA_SHAPES`] (partial tiles, kv lengths off the 64-key block, windows, wrapped rings,
+    /// every head-dim build, two to sixteen heads per kv head and MHA), in both P·V loop shapes.
+    /// Each row's sums run in the same order in both, and the shared tile walks the one-head
+    /// tile's key blocks, so no tolerance is owed. It also checks which builds ran: a shape whose
+    /// heads per kv head the count does not divide narrows it (`gemm::attn_nc_fa_gqa_heads`).
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attention_prefill_nc_fa_gqa_is_bit_identical() {
+        for pv_unroll8 in [true, false] {
+            let one = nc_fa_backend(pv_unroll8, 1);
+            for gqa_heads in [2, 4] {
+                let shared = nc_fa_backend(pv_unroll8, gqa_heads);
+                for &shape in NC_FA_SHAPES {
+                    let (q, k, v) = nc_fa_inputs(shape);
+                    let want = nc_fa_dispatch(&one, shape, &q, &k, &v, 1).remove(0);
+                    let got = nc_fa_dispatch(&shared, shape, &q, &k, &v, 1).remove(0);
+                    let mismatch = got
+                        .iter()
+                        .zip(&want)
+                        .position(|(a, b)| a.to_bits() != b.to_bits());
+                    let ndiff = got
+                        .iter()
+                        .zip(&want)
+                        .filter(|(a, b)| a.to_bits() != b.to_bits())
+                        .count();
+                    assert_eq!(
+                        mismatch,
+                        None,
+                        "attn_nc_fa {shape:?} pv_unroll8={pv_unroll8}: gqa_heads={gqa_heads} \
+                         differs from 1 at element {mismatch:?} ({ndiff} of {} differ)",
+                        got.len()
+                    );
+                }
+                // Every head-dim ceiling ran in its GQA build, some shape fell back to the one-head
+                // build, and with 4 some shape narrowed to 2.
+                let built = nc_fa_built(&shared);
+                let suffix = format!("_g{gqa_heads}");
+                let pv = if pv_unroll8 { "" } else { "_pvfull" };
+                for ceil in [128, 256, 512] {
+                    let name = format!("attn_nc_fa_hd{ceil}{pv}{suffix}");
+                    assert!(
+                        built.contains(&name.as_str()),
+                        "gqa_heads={gqa_heads}: {name} never ran: {built:?}"
+                    );
+                }
+                assert!(
+                    built.iter().any(|n| !n.contains("_g")),
+                    "gqa_heads={gqa_heads}: no shape fell back to the one-head build: {built:?}"
+                );
+                if gqa_heads == 4 {
+                    assert!(
+                        built.iter().any(|n| n.ends_with("_g2")),
+                        "gqa_heads=4: no shape narrowed to 2: {built:?}"
+                    );
+                }
+            }
+            assert!(nc_fa_built(&one).iter().all(|n| !n.contains("_g")));
         }
     }
 
@@ -16199,7 +16306,7 @@ mod tests {
             unroll8.tuning().attn_nc_fa_pv_unroll8,
             "attn_nc_fa.pv_unroll8 is off by default here; unset INFR_TUNE"
         );
-        let full = nc_fa_backend(false);
+        let full = nc_fa_backend(false, 1);
         for &shape in NC_FA_SHAPES {
             let (q, k, v) = nc_fa_inputs(shape);
             let want = nc_fa_dispatch(&unroll8, shape, &q, &k, &v, 1).remove(0);
@@ -16214,19 +16321,7 @@ mod tests {
             );
         }
         // Which builds each backend created: every head-dim ceiling ran, in its own loop shape.
-        let built = |be: &VulkanBackend| {
-            let mut v: Vec<&str> = be
-                .shared
-                .kernels
-                .lock()
-                .unwrap()
-                .keys()
-                .copied()
-                .filter(|n| n.starts_with("attn_nc_fa"))
-                .collect();
-            v.sort_unstable();
-            v
-        };
+        let built = nc_fa_built;
         assert_eq!(
             built(&unroll8),
             ["attn_nc_fa_hd128", "attn_nc_fa_hd256", "attn_nc_fa_hd512"]
@@ -16322,6 +16417,7 @@ mod tests {
     fn run_attn_nc_fa(be: &VulkanBackend, shape: NcFaShape) {
         let (q_len, kv_len, nh, nkv, hd, window, scale, ring_rows) = shape;
         let pv_unroll8 = be.tuning().attn_nc_fa_pv_unroll8;
+        let gqa_heads = be.tuning().attn_nc_fa_gqa_heads;
         let pos_offset = kv_len - q_len;
         let (q, k, v) = nc_fa_inputs(shape);
         let outs = nc_fa_dispatch(be, shape, &q, &k, &v, 3);
@@ -16346,19 +16442,20 @@ mod tests {
             .map(|(a, b)| (a - b).abs())
             .fold(0f32, infr_testkit::nan_max);
         println!(
-            "attn_nc_fa pv_unroll8={pv_unroll8} q={q_len} kv={kv_len} nh={nh}/{nkv} hd={hd} \
-             win={window} ring={ring_rows:?} max_err={err:e}"
+            "attn_nc_fa pv_unroll8={pv_unroll8} gqa_heads={gqa_heads} q={q_len} kv={kv_len} \
+             nh={nh}/{nkv} hd={hd} win={window} ring={ring_rows:?} max_err={err:e}"
         );
         assert!(
             err < 5e-3,
-            "attn_nc_fa pv_unroll8={pv_unroll8}: mismatch: {err}"
+            "attn_nc_fa pv_unroll8={pv_unroll8} gqa_heads={gqa_heads}: mismatch: {err}"
         );
     }
 
     /// The work bound cuts the non-coopmat flash prefill (`attn_nc_fa`, one workgroup per query
-    /// tile and head) into ranges of its grid, each in a submit of its own, bit-identical to the
-    /// whole dispatch: one backend with the bound off, one with a budget and prior so small that
-    /// the dispatch is cut. Runs on any GPU, natively and under `INFR_FORCE_WAVE64`.
+    /// tile and head group) into ranges of its grid, each in a submit of its own, bit-identical to
+    /// the whole dispatch: one backend with the bound off, one with a budget and prior so small
+    /// that the dispatch is cut, with one head per workgroup and with GQA-shared tiles. Runs on
+    /// any GPU, natively and under `INFR_FORCE_WAVE64`.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attention_prefill_nc_fa_cut_is_bit_identical() {
@@ -16407,26 +16504,32 @@ mod tests {
             be.download(out.as_ref(), &mut bytes).unwrap();
             bytemuck::cast_slice(&bytes).to_vec()
         };
-        let whole = tuned("submit.budget_ms=0");
-        let want = run(&whole);
-        assert_eq!(whole.work_splits(), 0);
-        let cut = tuned("submit.budget_ms=1,submit.prior_gflops=1");
-        let got = run(&cut);
-        println!(
-            "attn_nc_fa cut: {} dispatch(es) cut, {} submit(s) opened",
-            cut.work_splits(),
-            cut.segment_cuts().work
-        );
-        assert_eq!(cut.split_kernels().len(), 1, "{:?}", cut.split_kernels());
-        assert!(cut.segment_cuts().work > 0, "the ranges shared one submit");
-        let mismatch = got
-            .iter()
-            .zip(&want)
-            .position(|(a, b)| a.to_bits() != b.to_bits());
-        assert_eq!(
-            mismatch, None,
-            "cut attn_nc_fa differs at element {mismatch:?}"
-        );
+        // Both tilings: one head per workgroup, and GQA-shared tiles (4 narrows to the `_g2`
+        // build here, two heads per kv head).
+        for gqa in ["1", "4"] {
+            let whole = tuned(&format!("submit.budget_ms=0,attn_nc_fa.gqa_heads={gqa}"));
+            let want = run(&whole);
+            assert_eq!(whole.work_splits(), 0);
+            let cut = tuned(&format!(
+                "submit.budget_ms=1,submit.prior_gflops=1,attn_nc_fa.gqa_heads={gqa}"
+            ));
+            let got = run(&cut);
+            println!(
+                "attn_nc_fa gqa_heads={gqa} cut: {} dispatch(es) cut, {} submit(s) opened",
+                cut.work_splits(),
+                cut.segment_cuts().work
+            );
+            assert_eq!(cut.split_kernels().len(), 1, "{:?}", cut.split_kernels());
+            assert!(cut.segment_cuts().work > 0, "the ranges shared one submit");
+            let mismatch = got
+                .iter()
+                .zip(&want)
+                .position(|(a, b)| a.to_bits() != b.to_bits());
+            assert_eq!(
+                mismatch, None,
+                "cut attn_nc_fa gqa_heads={gqa} differs at element {mismatch:?}"
+            );
+        }
     }
 
     /// One `attn_nc_fa` microbenchmark cell: `(label, rows, kv_len, nh, nkv, hd, window, ring
@@ -16540,10 +16643,11 @@ mod tests {
         let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
         let peak = nc_fa_bench_peak_estimate(&be);
         println!(
-            "attn_nc_fa bench on {} ({} CU), pv_unroll8={}; peak ESTIMATE {}",
+            "attn_nc_fa bench on {} ({} CU), pv_unroll8={} gqa_heads={}; peak ESTIMATE {}",
             be.caps().name,
             be.caps().compute_units,
             be.tuning().attn_nc_fa_pv_unroll8,
+            be.tuning().attn_nc_fa_gqa_heads,
             match peak {
                 Some(p) => format!("{p:.0} GFLOP/s (CU x 64 lanes x 2 x max sclk, single-issue)"),
                 None => "unknown".to_string(),

@@ -14388,7 +14388,8 @@ mod tests {
                     "{id} {env:?}: resolved parameter"
                 );
                 for (hd, unroll8) in heads {
-                    let pick = |on| crate::gemm::attn_nc_fa_spv(hd, on).map(|(n, _, bm)| (n, bm));
+                    let pick =
+                        |on| crate::gemm::attn_nc_fa_spv(hd, on, 1).map(|(n, _, bm)| (n, bm));
                     let (name, bm) = pick(t.attn_nc_fa_pv_unroll8).expect("hd <= 512 has a build");
                     let want_name = if want {
                         unroll8.to_string()
@@ -14405,11 +14406,11 @@ mod tests {
             }
         }
         assert_eq!(
-            crate::gemm::attn_nc_fa_spv(513, true).map(|(n, _, _)| n),
+            crate::gemm::attn_nc_fa_spv(513, true, 1).map(|(n, _, _)| n),
             None
         );
         assert_eq!(
-            crate::gemm::attn_nc_fa_spv(513, false).map(|(n, _, _)| n),
+            crate::gemm::attn_nc_fa_spv(513, false, 1).map(|(n, _, _)| n),
             None
         );
     }

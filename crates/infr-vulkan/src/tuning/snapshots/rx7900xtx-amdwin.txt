@@ -1,6 +1,6 @@
 device:  AMD Radeon RX 7900 XTX (AmdRdna3, AMD_PROPRIETARY)
 match:   vendor=amd arch=AmdRdna3 driver=AMD_PROPRIETARY integrated=false device_id=0x744c cu=96 subgroup=32-64 driver_version=0x800161
-hash:    c6990b5f
+hash:    d0dd478e
 rows:
   amd-proprietary-split-k [class row, maintainer] sets split_k.scale_by_cu
   amd-proprietary-i8cm-kq [class row, maintainer] sets gemm_i8cm_kq.enabled
@@ -49,6 +49,7 @@ attn_pv.min_kv               4096   default
 attn_pv.kv_per_split         2048   default
 attn_canvas.chunks           3      default
 attn_nc_fa.pv_unroll8        true   default
+attn_nc_fa.gqa_heads         1      default
 attn_split.target_chunks     32     fixed
 attn_split.min_chunk         64     fixed
 attn_split.decode_min_chunk  64     default

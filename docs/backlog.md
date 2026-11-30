@@ -26,6 +26,38 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-KQ-FMA-SPLITK-STALL — the fp32 K-quant GEMM's split-K slices stall one submit on the MX550 (2026-11-30)
+
+**Kind:** defect, bounded on the MX550, cause not found. With `gemm.kq_fma` on,
+on the NVIDIA MX550 (TU117, driver 620.73.04), Qwen3-0.6B Q4_K_M
+`infr bench -p 2048 -n 0 -r 3`: in 8 of 9 processes one rep had one forward of
+561 dispatches busy for 6.6 to 22.7 s and armed the submit splitter. The bench
+runs the same submit sequence twice; in one profiled process the 16th submit of
+the second pass took 6618 ms where the first pass's 16th took 108.7 ms, the same
+dispatches. A per-dispatch log (since removed) showed every kq_fma dispatch of
+the run at `m = 512` with one fixed plan per shape, the same in every forward,
+so the plan is not what changes. Its split slice dispatches
+(`native_gemm_kq_fma_q4k_t128`) took about 172 ms each in that submit against
+about 1.9 ms elsewhere. Ruled out: clocks and power (P0, 1.4 to 1.8 GHz, about
+29 W throughout, sampled every 100 ms) and memory placement (every activation
+allocation, the pooled `kq_splitk_part` partials of 8 MiB included, landed in
+plain `DEVICE_LOCAL` memory). With the plan forced to one slice the stall did
+not occur in 3 of 3 processes, and one slice was faster besides (pp2048 1079.8
+to 1117.2 t/s against 1021.2 to 1037.7 on split-K's clean reps, pp512 1394.4 to
+1402.0 against 1282.2 to 1290.5), A tuning parameter turning split-K off
+(`gemm.kq_fma_split_k`, default on) is parked on `nvidia/kq-fma-split-k` with
+the MX550's device fixture, unused because no row can take `gemm.kq_fma` there
+(B-MX550-FLOAT-FORWARD).
+
+- **Risk elsewhere:** `gemm.kq_fma` was written for GCN (an RX 580 under RADV,
+  PRs 105 to 107 and 112), where split-K is on whenever the tile is. Whether
+  that card stalls the same way at pp2048 is not known; the RX 580 contributor's
+  issue (#124) is the place to ask for an `infr bench -p 2048 -n 0 -r 3` with
+  `gemm.kq_fma` on.
+- **Next:** what in one submit makes the same slice dispatches about 90 times
+  slower: the partials buffer's reuse across executes, the reduce's ordering
+  against the next slice pass, or the driver's handling of that submit.
+
 ### B-MX550-NVK — run the MX550 under NVK, Mesa's NVIDIA driver (2026-11-30)
 
 **Kind:** test run deferred by the owner ("We can visit nvk later", 2026-11-30).
@@ -304,10 +336,18 @@ sampled every 100 ms through two such processes showed P0, 1.4 to 1.8 GHz, about
 that forward's dispatches slow (a `kq_fma_plan` for a different `m`, or
 something else in that forward) is the next thing to find.
 
-The candidate is a tuning-table row turning both on for the class this can be
-shown on, held back until `infr tune check` and the tolerance gate pass with
-both on and the splitter at pp2048 is understood and fixed or bounded
-(`nvidia/mx550-kq-fma`).
+**No row (2026-11-30).** With split-K off as well (B-KQ-FMA-SPLITK-STALL),
+`infr tune check --dev Vulkan1` on six models, the default against both on:
+Qwen3-0.6B, Llama-3.2-1B, Qwen3.5-0.8B and ERNIE-4.5-0.3B (Q4_K_M and F16) pass
+every row, the `gpu` configuration closer on every changed check but Qwen3.5's
+prefill `logit_dev_max` (0.01306 to 0.0139, bound 0.027); gemma-3-1b-it Q4_K_M
+fails its `gpu` and `gpu-ub32` rows, "gpu prompt 1 prefill: KL 1.1933e0 at
+position 13 over 5.2000e-1", mean KL 0.1081 over 0.027 and top-k cosine 0.604233
+under 0.710600, against the default's 0.3724, 0.02006 and 0.8679, which pass.
+Its float configurations pass with both on. That is the int8 mix of
+B-KQ-FMA-GEMM-UNVERIFIED, now seen on the MX550 too, so no row takes
+`gemm.kq_fma` there. Not measured yet: `gemv.kq_fma` alone (decode only, prefill
+left on int8), its speed and the same six-model check.
 
 ### B-EP-SYNTHETIC-DEVICE-LOST — `ep_matches_single_device_synthetic` loses the device on the Linux laptop (2026-11-30)
 
@@ -2382,6 +2422,11 @@ per-Linear figures and every gated model's before and after are in
 paths to the GEMV's error against an f64 host reference, and to a bound against
 that reference itself (`KQ_FMA_REL_BOUND_EPS`). What still keeps the default off
 is the int8 mix below.
+
+**On the NVIDIA MX550 too (2026-11-30):** with `gemm.kq_fma` on where int8 arms
+run, gemma-3-1b-it Q4_K_M's `gpu` rows fail at prefill KL 1.19 against a 0.52
+bound, while its float configurations, where no int8 arm runs, pass
+(B-MX550-FLOAT-FORWARD has the figures).
 
 **Under the AMD Windows driver, on both GPUs (2026-11-27):** the
 `nc_gemm_parity` tests and the split-K, reduce and `kq_fma` tests of the

@@ -256,6 +256,13 @@ Choices that become rows plus a reference default:
   row), the amdwin integrated queue, `attn_flash.force_bm32` (on by the RDNA4
   RADV row).
 
+`gemm.kq_fma` is safe to rank for the reference tier, where `device.i8_dot` is
+off and every prefill Linear runs f32, but must never be turned on in a tier or
+row that keeps int8 arms for some formats: with that mix gemma-3-1b-it Q4_K_M
+fails its rows (prefill KL 1.19 against 0.52 on the NVIDIA MX550, 2026-11-30;
+`docs/backlog.md` B-KQ-FMA-GEMM-UNVERIFIED), while its float configurations pass
+with it on.
+
 A parameter whose tested value equals the reference value needs no row (today
 `mmv_mw.moe_float`, `quant_q8.experts_hi`, the coopmat-only attention policy
 constants, `attn_nc_fa.pv_unroll8`).

@@ -148,8 +148,8 @@ softmax before and after on both systems.
   9950X3D under Windows at the commit "docs: measure the prefill span, note
   invariance": `cpu_golden_qwen3` (Qwen3-0.6B), `cpu_golden_gemma3` (gemma-3-1b)
   and `cpu_golden_qwen35` (Qwen3.5-0.8B), all Q4_K_M, and
-  `cpu_golden_qwen3_quants` (the Qwen3-0.6B quants in the cache),
-  `4 passed; 0 failed; 1 ignored`.
+  `cpu_golden_qwen3_quants` (now `cpu_golden_qwen3_quant_*`; the Qwen3-0.6B
+  quants in the cache), `4 passed; 0 failed; 1 ignored`.
 - **L3 — identical across architectures.** aarch64 runs the scalar kernels and
   `mul_add` is exact on both, so this should follow from L1 **[I]**; it needs
   the same hashes asserted on macOS arm64, an audit of `f32::max` at ±0, and a

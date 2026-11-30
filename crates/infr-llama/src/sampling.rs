@@ -2169,54 +2169,74 @@ mod tests {
         );
     }
 
-    /// **`top_p >= 1` with no top-k keeps the whole distribution, and gets it right**, on a row the
-    /// size of a real vocabulary: a large random row, a masked one (the shape a grammar leaves),
-    /// a heavily tied one, and a flat one, at several temperatures. A support that dropped or
-    /// duplicated a token, kept a masked one, or normalized over anything but the full row fails
+    /// The vocabulary size [`top_p_one_keeps_the_whole_distribution`]'s rows have: a real one.
+    const TOP_P_ONE_VOCAB: usize = 128_256;
+
+    /// **`top_p >= 1` with no top-k keeps the whole distribution, and gets it right**, on the row
+    /// `row` (named `shape`) at several temperatures. A support that dropped or duplicated a
+    /// token, kept a masked one, or normalized over anything but the full row fails
     /// [`assert_full_support`]. Draws over many seeds must also land only on tokens with mass,
     /// through both [`sample_logits`] and [`truncated_dist`]/[`sample_from_dist`].
     ///
     /// That the fast path is FASTER is measured, not asserted (timing in a unit test is noise);
     /// [`top_p_one_without_top_k_sorts_nothing`] asserts the mechanism that makes it so.
-    #[test]
-    fn top_p_one_without_top_k_keeps_the_whole_distribution() {
-        const VOCAB: usize = 128_256;
-        let rows = [
-            ("random", seeded_logits(VOCAB, 5, 8.0, 0, false)),
-            ("masked", seeded_logits(VOCAB, 6, 8.0, 0, true)),
-            ("tied", seeded_logits(VOCAB, 7, 4.0, 2, false)),
-            ("flat", vec![0.0f32; VOCAB]),
-        ];
-        for (shape, row) in &rows {
-            for &temp in &[0.05f32, 0.6, 1.0, 2.5] {
-                let what = format!("{shape} temp={temp}");
-                let support = assert_full_support(row, temp, &what);
-                if *shape == "masked" {
-                    assert!(
-                        support.iter().all(|&i| row[i].is_finite()),
-                        "{what}: a masked token is in the support"
-                    );
-                }
-                let s = Sampler {
-                    temp,
-                    top_k: 0,
-                    top_p: 1.0,
-                    min_p: 0.0,
-                };
-                let dist = truncated_dist(row, s);
-                assert_eq!(dist.len(), support.len(), "{what}: MTP support differs");
-                let mut rng = legal_xorshift_state(0xC0FFEE);
-                for _ in 0..64 {
-                    let t = sample_logits(row, s, &mut rng) as usize;
-                    assert!(support.contains(&t), "{what}: drew {t}, which has no mass");
-                    let t = sample_from_dist(&dist, &mut rng) as usize;
-                    assert!(
-                        support.contains(&t),
-                        "{what}: MTP drew {t}, which has no mass"
-                    );
-                }
+    fn top_p_one_keeps_the_whole_distribution(shape: &str, row: &[f32]) {
+        for &temp in &[0.05f32, 0.6, 1.0, 2.5] {
+            let what = format!("{shape} temp={temp}");
+            let support = assert_full_support(row, temp, &what);
+            if shape == "masked" {
+                assert!(
+                    support.iter().all(|&i| row[i].is_finite()),
+                    "{what}: a masked token is in the support"
+                );
+            }
+            let s = Sampler {
+                temp,
+                top_k: 0,
+                top_p: 1.0,
+                min_p: 0.0,
+            };
+            let dist = truncated_dist(row, s);
+            assert_eq!(dist.len(), support.len(), "{what}: MTP support differs");
+            let mut rng = legal_xorshift_state(0xC0FFEE);
+            for _ in 0..64 {
+                let t = sample_logits(row, s, &mut rng) as usize;
+                assert!(support.contains(&t), "{what}: drew {t}, which has no mass");
+                let t = sample_from_dist(&dist, &mut rng) as usize;
+                assert!(
+                    support.contains(&t),
+                    "{what}: MTP drew {t}, which has no mass"
+                );
             }
         }
+    }
+
+    /// [`top_p_one_keeps_the_whole_distribution`] on a large random row.
+    #[test]
+    fn top_p_one_without_top_k_keeps_a_random_distribution() {
+        let row = seeded_logits(TOP_P_ONE_VOCAB, 5, 8.0, 0, false);
+        top_p_one_keeps_the_whole_distribution("random", &row);
+    }
+
+    /// [`top_p_one_keeps_the_whole_distribution`] on a masked row, the shape a grammar leaves:
+    /// no masked token may be in the support.
+    #[test]
+    fn top_p_one_without_top_k_keeps_a_masked_distribution() {
+        let row = seeded_logits(TOP_P_ONE_VOCAB, 6, 8.0, 0, true);
+        top_p_one_keeps_the_whole_distribution("masked", &row);
+    }
+
+    /// [`top_p_one_keeps_the_whole_distribution`] on a heavily tied row.
+    #[test]
+    fn top_p_one_without_top_k_keeps_a_tied_distribution() {
+        let row = seeded_logits(TOP_P_ONE_VOCAB, 7, 4.0, 2, false);
+        top_p_one_keeps_the_whole_distribution("tied", &row);
+    }
+
+    /// [`top_p_one_keeps_the_whole_distribution`] on a flat row.
+    #[test]
+    fn top_p_one_without_top_k_keeps_a_flat_distribution() {
+        top_p_one_keeps_the_whole_distribution("flat", &vec![0.0f32; TOP_P_ONE_VOCAB]);
     }
 
     /// **The mechanism: `top_p >= 1` with no top-k sorts nothing.** The widening loop would end in

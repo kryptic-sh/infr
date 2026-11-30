@@ -847,37 +847,35 @@ fn kv_reference(path: &std::path::Path) -> &'static KvReference {
     })
 }
 
-/// Every `(K, V)` cache format must (a) actually reach the cache — its logits differ from both the
-/// f16 cache's and the f32 cache's, so neither default nor a silent fall-back to f32 passes — and
-/// (b) rank the f32 cache's greedy token in its top [`KV_TOP_K`] on at least
+/// The `(K, V)` cache format `k`, `v` must (a) actually reach the cache — its logits differ from
+/// both the f16 cache's and the f32 cache's, so neither default nor a silent fall-back to f32
+/// passes — and (b) rank the f32 cache's greedy token in its top [`KV_TOP_K`] on at least
 /// [`KV_ROW_AGREEMENT_MIN`] of [`kv_check_prompt`]'s rows, every one of which writes the cache and
 /// then attends over it.
-fn assert_kv_formats_track_the_f32_cache(path: &std::path::Path, formats: &[(&str, &str)]) {
+fn assert_kv_format_tracks_the_f32_cache(path: &std::path::Path, k: &str, v: &str) {
     let reference = kv_reference(path);
     let rows = reference.ids.len();
-    for &(k, v) in formats {
-        let got = kv_rows(path, k, v, &reference.ids);
-        let digest = logits_digest(&got);
-        assert!(
-            digest != reference.f16,
-            "K={k} V={v} produced the f16 cache's logits bit for bit — the dtype never reached the cache"
-        );
-        assert!(
-            digest != reference.f32,
-            "K={k} V={v} produced the f32 cache's logits bit for bit — the dtype fell back to f32"
-        );
-        let tops = kv_tops(&got, rows);
-        let agree = tops
-            .iter()
-            .zip(&reference.picks)
-            .filter(|(top, pick)| pick.is_some_and(|p| top.contains(&p)))
-            .count();
-        eprintln!("KV K={k} V={v}: {agree} of {rows} rows agree with the f32 cache");
-        assert!(
-            agree as f64 >= KV_ROW_AGREEMENT_MIN * rows as f64,
-            "K={k} V={v} agrees with the f32 cache on {agree} of {rows} rows (floor {KV_ROW_AGREEMENT_MIN})"
-        );
-    }
+    let got = kv_rows(path, k, v, &reference.ids);
+    let digest = logits_digest(&got);
+    assert!(
+        digest != reference.f16,
+        "K={k} V={v} produced the f16 cache's logits bit for bit — the dtype never reached the cache"
+    );
+    assert!(
+        digest != reference.f32,
+        "K={k} V={v} produced the f32 cache's logits bit for bit — the dtype fell back to f32"
+    );
+    let tops = kv_tops(&got, rows);
+    let agree = tops
+        .iter()
+        .zip(&reference.picks)
+        .filter(|(top, pick)| pick.is_some_and(|p| top.contains(&p)))
+        .count();
+    eprintln!("KV K={k} V={v}: {agree} of {rows} rows agree with the f32 cache");
+    assert!(
+        agree as f64 >= KV_ROW_AGREEMENT_MIN * rows as f64,
+        "K={k} V={v} agrees with the f32 cache on {agree} of {rows} rows (floor {KV_ROW_AGREEMENT_MIN})"
+    );
 }
 
 /// How many prefixes of [`kv_check_prompt`] the Vulkan KV-format check scores. The Vulkan seam
@@ -1026,7 +1024,7 @@ fn assert_vulkan_kv_rows_track_the_cpu(
     );
 }
 
-/// The Vulkan twin of [`assert_kv_formats_track_the_f32_cache`]: every `(K, V)` cache format must
+/// The Vulkan twin of [`assert_kv_format_tracks_the_f32_cache`]: every `(K, V)` cache format must
 /// (a) actually reach the cache — its logits differ from the Vulkan f16 cache's — and (b) track the
 /// CPU reference running the same format (see [`assert_vulkan_kv_rows_track_the_cpu`]).
 ///
@@ -1080,83 +1078,72 @@ fn cpu_no_garbage_on_repeated_forward() {
     assert_eq!(g1, g2, "repeated CPU forward diverged");
 }
 
-/// KV-cache Q8_0 quantization (CPU reference): the KV cache stores Q8_0 blocks (34 B / 32 elems)
-/// INDEPENDENTLY for K and V (`INFR_KV_TYPE_K` / `INFR_KV_TYPE_V` ∈ {f16, q8_0}). Q8 KV shifts the
-/// numerics, so it won't match the f16 golden hash — but a correct per-block quantize/dequant must
-/// still yield coherent (non-degenerate) greedy output on a long prompt whose decode reads a deep
-/// cache. Exercises all three quantized combos (q8/q8, q8/f16, f16/q8) to prove K and V decouple.
-#[test]
-fn cpu_kv_q8_coherent() {
+/// One `(K, V)` cache format on the CPU reference (one test each, from `kv_format_tests!`):
+/// greedy output on a long prompt whose decode reads a deep cache stays coherent
+/// (non-degenerate), and the format tracks the f32 cache
+/// ([`assert_kv_format_tracks_the_f32_cache`]) unless it is the f32 cache itself.
+fn cpu_kv_coherent(k: &str, v: &str) {
     let path = need_model!(qwen3_06b(), "Qwen3-0.6B");
     let mut _tlk = test_serial_lock();
-    let prompt = repeat_prompt();
-    // Each K/V quant mix on its own model: the KV dtype is read at graph build, off the config the
-    // model was loaded with.
-    let formats = [("q8_0", "q8_0"), ("q8_0", "f16"), ("f16", "q8_0")];
-    for (k, v) in formats {
-        let model = model_cfg(&path, |c| kv_types(c, k, v));
-        let out = cpu_gen(&model, &prompt, 24);
-        assert!(
-            !is_degenerate(&out),
-            "KV K={k} V={v} degenerate: {:?}",
-            out.chars().take(48).collect::<String>()
-        );
-    }
-    assert_kv_formats_track_the_f32_cache(&path, &formats);
-}
-
-/// TurboQuant KV cache (CPU reference): WHT-rotated 2/3/4-bit PolarQuant, 128-elem blocks. The
-/// per-vector error (turbo2 ~30%, turbo3 ~20%, turbo4 ~12%) is what V tolerates but K does not
-/// (llama.cpp: "keep K at higher precision than V"), so the coherent config is K=f16 with V=turbo*.
-/// Exercises the full quantize (WriteKv) + dequant-with-inverse-WHT (Attention) path for every width;
-/// a broken WHT / centroid table / packing / norm-correction would garble even the V-only cache.
-#[test]
-fn cpu_kv_turbo_coherent() {
-    let path = need_model!(qwen3_06b(), "Qwen3-0.6B");
-    let mut _tlk = test_serial_lock();
-    let widths = ["turbo2", "turbo3", "turbo4"];
-    for v in widths {
-        let model = model_cfg(&path, |c| kv_types(c, "f16", v));
-        let out = cpu_gen(&model, &repeat_prompt(), 24);
-        assert!(
-            !is_degenerate(&out),
-            "K=f16 V={v} degenerate: {:?}",
-            out.chars().take(48).collect::<String>()
-        );
-    }
-    let formats = widths.map(|v| ("f16", v));
-    assert_kv_formats_track_the_f32_cache(&path, &formats);
-}
-
-/// Mainline llama.cpp KV cache types (CPU reference): f32/bf16 (dense) + the low-bit round quants
-/// q4_0/q4_1/q5_0/q5_1 and the non-linear iq4_nl, quantized on the fly per 32-elem block on write and
-/// dequantized via the shared GGUF path on read. f32/bf16 run coupled; the low-bit quants run on V
-/// (K=f16) since K needs higher precision. Every config must stay coherent.
-#[test]
-fn cpu_kv_mainline_quants_coherent() {
-    let path = need_model!(qwen3_06b(), "Qwen3-0.6B");
-    let mut _tlk = test_serial_lock();
-    let prompt = repeat_prompt();
-    let formats = [
-        ("f32", "f32"),
-        ("bf16", "bf16"),
-        ("f16", "q4_0"),
-        ("f16", "q4_1"),
-        ("f16", "q5_0"),
-        ("f16", "q5_1"),
-        ("f16", "iq4_nl"),
-    ];
-    for (k, v) in formats {
-        let model = model_cfg(&path, |c| kv_types(c, k, v));
-        let out = cpu_gen(&model, &prompt, 24);
-        assert!(
-            !is_degenerate(&out),
-            "KV K={k} V={v} degenerate: {:?}",
-            out.chars().take(48).collect::<String>()
-        );
-    }
+    // The format on its own model: the KV dtype is read at graph build, off the config the model
+    // was loaded with.
+    let model = model_cfg(&path, |c| kv_types(c, k, v));
+    let out = cpu_gen(&model, &repeat_prompt(), 24);
+    assert!(
+        !is_degenerate(&out),
+        "KV K={k} V={v} degenerate: {:?}",
+        out.chars().take(48).collect::<String>()
+    );
     // The f32 cache is the reference itself.
-    assert_kv_formats_track_the_f32_cache(&path, &formats[1..]);
+    if (k, v) != ("f32", "f32") {
+        assert_kv_format_tracks_the_f32_cache(&path, k, v);
+    }
+}
+
+/// One test per KV cache format, so the formats run in parallel. The invocation below is the
+/// only list of the formats checked.
+macro_rules! kv_format_tests {
+    ($($test:ident => ($k:literal, $v:literal),)*) => {
+        $(
+            #[doc = concat!("[`cpu_kv_coherent`] with K=`", $k, "` and V=`", $v, "`.")]
+            #[test]
+            fn $test() {
+                cpu_kv_coherent($k, $v);
+            }
+        )*
+    };
+}
+
+kv_format_tests! {
+    // KV-cache Q8_0 quantization: the KV cache stores Q8_0 blocks (34 B / 32 elems)
+    // INDEPENDENTLY for K and V (`INFR_KV_TYPE_K` / `INFR_KV_TYPE_V` ∈ {f16, q8_0}). Q8 KV shifts
+    // the numerics, so it won't match the f16 golden hash — but a correct per-block
+    // quantize/dequant must still yield coherent (non-degenerate) greedy output on a long prompt
+    // whose decode reads a deep cache. All three quantized combos (q8/q8, q8/f16, f16/q8) prove K
+    // and V decouple.
+    cpu_kv_q8_q8_coherent => ("q8_0", "q8_0"),
+    cpu_kv_q8_f16_coherent => ("q8_0", "f16"),
+    cpu_kv_f16_q8_coherent => ("f16", "q8_0"),
+    // TurboQuant KV cache: WHT-rotated 2/3/4-bit PolarQuant, 128-elem blocks. The per-vector
+    // error (turbo2 ~30%, turbo3 ~20%, turbo4 ~12%) is what V tolerates but K does not
+    // (llama.cpp: "keep K at higher precision than V"), so the coherent config is K=f16 with
+    // V=turbo*. Exercises the full quantize (WriteKv) + dequant-with-inverse-WHT (Attention) path
+    // for every width; a broken WHT / centroid table / packing / norm-correction would garble
+    // even the V-only cache.
+    cpu_kv_turbo2_coherent => ("f16", "turbo2"),
+    cpu_kv_turbo3_coherent => ("f16", "turbo3"),
+    cpu_kv_turbo4_coherent => ("f16", "turbo4"),
+    // Mainline llama.cpp KV cache types: f32/bf16 (dense) + the low-bit round quants
+    // q4_0/q4_1/q5_0/q5_1 and the non-linear iq4_nl, quantized on the fly per 32-elem block on
+    // write and dequantized via the shared GGUF path on read. f32/bf16 run coupled; the low-bit
+    // quants run on V (K=f16) since K needs higher precision. Every config must stay coherent.
+    cpu_kv_f32_coherent => ("f32", "f32"),
+    cpu_kv_bf16_coherent => ("bf16", "bf16"),
+    cpu_kv_q4_0_coherent => ("f16", "q4_0"),
+    cpu_kv_q4_1_coherent => ("f16", "q4_1"),
+    cpu_kv_q5_0_coherent => ("f16", "q5_0"),
+    cpu_kv_q5_1_coherent => ("f16", "q5_1"),
+    cpu_kv_iq4_nl_coherent => ("f16", "iq4_nl"),
 }
 
 /// IQ4_XS (non-linear 4-bit codebook quant: 4-bit codes index KV_IQ4NL → signed int8, per-32 scale)
@@ -1972,37 +1959,71 @@ const QWEN3_QUANT_GOLDEN: &[(&str, usize, u64, bool)] = &[
     ("BF16", 32, 0xb68f96c3aa8d22fe, false),
 ];
 
-#[test]
-fn cpu_golden_qwen3_quants() {
+/// The [`QWEN3_QUANT_GOLDEN`] row for `quant`: the prompt through that quantization of
+/// Qwen3-0.6B on the CPU gives the row's golden hash.
+fn cpu_golden_qwen3_quant(quant: &str) {
     let mut _tlk = test_serial_lock();
+    let &(_, n, want, required) = QWEN3_QUANT_GOLDEN
+        .iter()
+        .find(|r| r.0 == quant)
+        .unwrap_or_else(|| panic!("no golden row {quant}"));
     let bless = std::env::var("INFR_BLESS").is_ok();
     let require = std::env::var_os("INFR_TEST_REQUIRE_MODELS").is_some();
     let prompt = "The capital of France is";
     // A row whose file is not cached is skipped, not failed, unless it is required and
-    // `INFR_TEST_REQUIRE_MODELS` is set. The ran/skipped line below shows only with
-    // `--nocapture` (a passing test's output is hidden), so it is for a person running the
-    // test by hand; the required row is what CI enforces.
-    let (mut ran, mut skipped) = (Vec::new(), Vec::new());
-    for (quant, n, want, required) in QWEN3_QUANT_GOLDEN {
-        let Some(path) = qwen3_quant(quant) else {
-            assert!(
-                !(require && *required),
-                "Qwen3-0.6B {quant} is not in the HF cache, and INFR_TEST_REQUIRE_MODELS requires it"
-            );
-            skipped.push(*quant);
-            continue;
-        };
-        let model = model_default(&path);
-        let out = cpu_gen(&model, prompt, *n);
-        let h = fnv1a(&out);
-        if bless {
-            println!("    ({quant:?}, {n}, 0x{h:016x}, {required}),  // {out:?}");
-        } else {
-            assert_eq!(h, *want, "quant {quant} golden changed\n  out: {out:?}");
-        }
-        ran.push(*quant);
+    // `INFR_TEST_REQUIRE_MODELS` is set. The skip line below shows only with `--nocapture` (a
+    // passing test's output is hidden), so it is for a person running the test by hand; the
+    // required row is what CI enforces.
+    let Some(path) = qwen3_quant(quant) else {
+        assert!(
+            !(require && required),
+            "Qwen3-0.6B {quant} is not in the HF cache, and INFR_TEST_REQUIRE_MODELS requires it"
+        );
+        eprintln!("qwen3 quant golden {quant}: skipped (not in the HF cache)");
+        return;
+    };
+    let model = model_default(&path);
+    let out = cpu_gen(&model, prompt, n);
+    let h = fnv1a(&out);
+    if bless {
+        println!("    ({quant:?}, {n}, 0x{h:016x}, {required}),  // {out:?}");
+    } else {
+        assert_eq!(h, want, "quant {quant} golden changed\n  out: {out:?}");
     }
-    eprintln!("qwen3 quant goldens: ran {ran:?}, skipped (not in the HF cache) {skipped:?}");
+}
+
+/// One test per [`QWEN3_QUANT_GOLDEN`] row, so the quants run in parallel;
+/// `QWEN3_QUANT_TESTS` lists the rows they cover.
+macro_rules! qwen3_quant_tests {
+    ($($test:ident => $quant:literal,)*) => {
+        $(
+            #[doc = concat!("[`cpu_golden_qwen3_quant`] on the ", $quant, " row.")]
+            #[test]
+            fn $test() {
+                cpu_golden_qwen3_quant($quant);
+            }
+        )*
+        const QWEN3_QUANT_TESTS: &[&str] = &[$($quant),*];
+    };
+}
+
+qwen3_quant_tests! {
+    cpu_golden_qwen3_quant_iq4_xs => "IQ4_XS",
+    cpu_golden_qwen3_quant_q2_k => "Q2_K",
+    cpu_golden_qwen3_quant_q4_0 => "Q4_0",
+    cpu_golden_qwen3_quant_q4_k_m => "Q4_K_M",
+    cpu_golden_qwen3_quant_q5_k_m => "Q5_K_M",
+    cpu_golden_qwen3_quant_q6_k => "Q6_K",
+    cpu_golden_qwen3_quant_q8_0 => "Q8_0",
+    cpu_golden_qwen3_quant_bf16 => "BF16",
+}
+
+/// Every [`QWEN3_QUANT_GOLDEN`] row has exactly one test above, so a row added to the table
+/// cannot go unchecked.
+#[test]
+fn every_qwen3_quant_golden_has_one_test() {
+    let rows: Vec<&str> = QWEN3_QUANT_GOLDEN.iter().map(|r| r.0).collect();
+    assert_eq!(QWEN3_QUANT_TESTS, rows);
 }
 
 // ─── Gemma 3 (dense) ────────────────────────────────────────────────────────────

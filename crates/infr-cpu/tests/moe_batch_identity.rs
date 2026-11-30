@@ -19,7 +19,8 @@
 //! production output differs from the one-row reference output, and on a bank with no int8
 //! kernel (Q2_K, F16) it equals it.
 //!
-//! The ceiling is process-wide, so every case runs inside one test.
+//! The ceiling is process-wide, so each bank's test holds a lock while it runs (one test per
+//! bank, so nextest runs the banks in parallel processes).
 //!
 //! What it cannot see: a wrong sparse-part add (`Q8::hi`, `kernels::vec_dot_hi`) in the expert
 //! GEMM. The one-row runs and the unblocked batch take the same `moe::expert_gemm_range` add,
@@ -30,7 +31,7 @@
 //!
 //! Run: `cargo nextest run -p infr-cpu --test moe_batch_identity`
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use infr_core::backend::{Backend, Bindings, BufferUsage};
 use infr_core::config::Config;
@@ -255,14 +256,22 @@ fn backend(tier: Option<SimdTier>, reference: bool, blocked: bool) -> CpuBackend
     be
 }
 
-/// Each row of an `R`-row `Op::MoeFfn` equals that row run alone, bit for bit, for every bank
-/// format, at every tier the host has and uncapped, in production (unblocked and with the
-/// [`BLOCKED`] expert blocking) and in reference mode; and one row takes int8 activations exactly
-/// where a batch does. Turns red if a row's activations are quantized with anything but their own
-/// scale, if an expert kernel's per-row result depends on its bucket's size, tile or token block,
-/// or if one row and several take different activation paths.
-#[test]
-fn prefill_moe_matches_one_row_moe_bitwise_for_every_bank_format() {
+/// Each row of an `R`-row `Op::MoeFfn` equals that row run alone, bit for bit, on the bank named
+/// `name` ([`banks`]; one test each below), at every tier the host has and uncapped, in
+/// production (unblocked and with the [`BLOCKED`] expert blocking) and in reference mode; and one
+/// row takes int8 activations exactly where a batch does. Turns red if a row's activations are
+/// quantized with anything but their own scale, if an expert kernel's per-row result depends on
+/// its bucket's size, tile or token block, or if one row and several take different activation
+/// paths.
+fn prefill_moe_matches_one_row_moe_bitwise(name: &str) {
+    // The tier ceiling is process-wide: nextest runs each test in a process of its own, but
+    // `cargo test` runs them as threads of one, and a case must not see another's ceiling.
+    static CEILING: Mutex<()> = Mutex::new(());
+    let _ceiling = CEILING.lock().unwrap_or_else(|e| e.into_inner());
+    let bank = banks()
+        .into_iter()
+        .find(|b| b.name == name)
+        .unwrap_or_else(|| panic!("no bank {name}"));
     let mut tiers: Vec<Option<SimdTier>> = SimdTier::ALL
         .into_iter()
         .filter(|t| t.supported())
@@ -271,72 +280,70 @@ fn prefill_moe_matches_one_row_moe_bitwise_for_every_bank_format() {
     tiers.push(None);
     let mut checked = 0usize;
     let mut failures = Vec::new();
-    for bank in banks() {
-        let rmax = *ROWS.iter().max().unwrap();
-        let x: Vec<f32> = (0..rmax * bank.ne).map(|i| val(7, i)).collect();
-        let mut blocked_tasks = 0usize;
-        for &tier in &tiers {
-            let tname = tier.map_or("uncapped", |t| t.name());
-            let mut alone = [Vec::new(), Vec::new()];
-            for (k, reference, blocked) in [(0, false, false), (0, false, true), (1, true, false)] {
-                let be = backend(tier, reference, blocked);
-                if !blocked {
-                    alone[k] = (0..rmax)
-                        .map(|r| run(&be, &bank, &x[r * bank.ne..(r + 1) * bank.ne], 1))
-                        .collect::<Vec<_>>();
-                }
-                for &rows in &ROWS {
-                    let batch = run(&be, &bank, &x[..rows * bank.ne], rows);
-                    for (r, one) in alone[k][..rows].iter().enumerate() {
-                        let got = &batch[r * bank.ne..(r + 1) * bank.ne];
-                        let diff = got
-                            .iter()
-                            .zip(one)
-                            .position(|(a, b)| a.to_bits() != b.to_bits());
-                        if let Some(i) = diff {
-                            failures.push(format!(
-                                "{} at {tname}{}: row {r} of {rows}, element {i}: {:e} in the \
-                                 batch, {:e} alone",
-                                bank.name,
-                                match (reference, blocked) {
-                                    (true, _) => " (reference)",
-                                    (false, true) => " (blocked)",
-                                    (false, false) => "",
-                                },
-                                got[i],
-                                one[i]
-                            ));
-                        }
-                        checked += 1;
+    let rmax = *ROWS.iter().max().unwrap();
+    let x: Vec<f32> = (0..rmax * bank.ne).map(|i| val(7, i)).collect();
+    let mut blocked_tasks = 0usize;
+    for &tier in &tiers {
+        let tname = tier.map_or("uncapped", |t| t.name());
+        let mut alone = [Vec::new(), Vec::new()];
+        for (k, reference, blocked) in [(0, false, false), (0, false, true), (1, true, false)] {
+            let be = backend(tier, reference, blocked);
+            if !blocked {
+                alone[k] = (0..rmax)
+                    .map(|r| run(&be, &bank, &x[r * bank.ne..(r + 1) * bank.ne], 1))
+                    .collect::<Vec<_>>();
+            }
+            for &rows in &ROWS {
+                let batch = run(&be, &bank, &x[..rows * bank.ne], rows);
+                for (r, one) in alone[k][..rows].iter().enumerate() {
+                    let got = &batch[r * bank.ne..(r + 1) * bank.ne];
+                    let diff = got
+                        .iter()
+                        .zip(one)
+                        .position(|(a, b)| a.to_bits() != b.to_bits());
+                    if let Some(i) = diff {
+                        failures.push(format!(
+                            "{} at {tname}{}: row {r} of {rows}, element {i}: {:e} in the \
+                             batch, {:e} alone",
+                            bank.name,
+                            match (reference, blocked) {
+                                (true, _) => " (reference)",
+                                (false, true) => " (blocked)",
+                                (false, false) => "",
+                            },
+                            got[i],
+                            one[i]
+                        ));
                     }
-                }
-                if blocked {
-                    blocked_tasks += be.moe_blocked_tasks();
+                    checked += 1;
                 }
             }
-            // One row is on the int8 path exactly where the format has one: production and
-            // reference then differ, and elsewhere they are the same computation.
-            let same = alone[0] == alone[1];
-            assert!(
-                alone[0].iter().flatten().any(|v| *v != 0.0),
-                "{}: the op wrote only zeros",
-                bank.name
-            );
-            assert_eq!(
-                !same,
-                bank.int8,
-                "{} at {tname}: one-row production {} one-row reference",
-                bank.name,
-                if same { "equals" } else { "differs from" }
-            );
+            if blocked {
+                blocked_tasks += be.moe_blocked_tasks();
+            }
         }
-        assert_eq!(
-            blocked_tasks > 0,
-            blocks_somewhere(&bank),
-            "{}: the forced blocking ran {blocked_tasks} tasks blocked",
+        // One row is on the int8 path exactly where the format has one: production and
+        // reference then differ, and elsewhere they are the same computation.
+        let same = alone[0] == alone[1];
+        assert!(
+            alone[0].iter().flatten().any(|v| *v != 0.0),
+            "{}: the op wrote only zeros",
             bank.name
         );
+        assert_eq!(
+            !same,
+            bank.int8,
+            "{} at {tname}: one-row production {} one-row reference",
+            bank.name,
+            if same { "equals" } else { "differs from" }
+        );
     }
+    assert_eq!(
+        blocked_tasks > 0,
+        blocks_somewhere(&bank),
+        "{}: the forced blocking ran {blocked_tasks} tasks blocked",
+        bank.name
+    );
     assert!(
         failures.is_empty(),
         "{} rows differ from their one-row run:\n{}",
@@ -344,6 +351,41 @@ fn prefill_moe_matches_one_row_moe_bitwise_for_every_bank_format() {
         failures.join("\n")
     );
     let per: usize = ROWS.iter().sum();
-    assert_eq!(checked, banks().len() * tiers.len() * 3 * per);
+    assert_eq!(checked, tiers.len() * 3 * per);
     simd::set_max(None);
+}
+
+/// One test per bank, so the banks run in parallel; [`BANK_TESTS`] lists the banks they cover.
+macro_rules! bank_tests {
+    ($($test:ident => $name:literal,)*) => {
+        $(
+            #[doc = concat!("[`prefill_moe_matches_one_row_moe_bitwise`] on the ", $name, " bank.")]
+            #[test]
+            fn $test() {
+                prefill_moe_matches_one_row_moe_bitwise($name);
+            }
+        )*
+        const BANK_TESTS: &[&str] = &[$($name),*];
+    };
+}
+
+bank_tests! {
+    prefill_moe_matches_one_row_moe_bitwise_q4_k => "Q4_K",
+    prefill_moe_matches_one_row_moe_bitwise_q4_k_fused_gate_up => "Q4_K fused gate/up",
+    prefill_moe_matches_one_row_moe_bitwise_q5_k => "Q5_K",
+    prefill_moe_matches_one_row_moe_bitwise_q6_k => "Q6_K",
+    prefill_moe_matches_one_row_moe_bitwise_q8_0 => "Q8_0",
+    prefill_moe_matches_one_row_moe_bitwise_q8_0_32_block => "Q8_0 32-block",
+    prefill_moe_matches_one_row_moe_bitwise_q5_0 => "Q5_0",
+    prefill_moe_matches_one_row_moe_bitwise_q4_k_q8_0_router => "Q4_K, Q8_0 router",
+    prefill_moe_matches_one_row_moe_bitwise_q2_k => "Q2_K",
+    prefill_moe_matches_one_row_moe_bitwise_f16 => "F16",
+}
+
+/// Every bank in [`banks`] has exactly one test above, so a bank added to the list cannot go
+/// unchecked.
+#[test]
+fn every_bank_has_one_test() {
+    let names: Vec<&str> = banks().iter().map(|b| b.name).collect();
+    assert_eq!(BANK_TESTS, names);
 }

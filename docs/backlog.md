@@ -26,6 +26,39 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-TEST-SUITE-CPU-BOUND — the workspace suite's wall time is set by its CPU work, not its slowest test (2026-12-01)
+
+**Kind:** test-suite speed, scoped out of the slice that split the slowest
+tests; plus one pre-existing CI coverage gap.
+
+- **What the split bought.** The slowest looping tests were split into one test
+  per case (MoE bank formats, CPU KV formats, the Qwen3 quant goldens, the DSV4
+  prefill layouts by prompt length, the grammar replies and checks, the top-p
+  rows). Measured under `agent-lock perf` on the 32-thread Windows box (Ryzen 9
+  9950X3D), nextest archives of both builds alternated, two runs each:
+  `cargo nextest run --workspace` took 108.7 and 109.0 s before, 102.9 and 103.2
+  s after. The summed per-test time went from about 2400 to 3000 test-seconds:
+  the box is saturated, so wall time follows total CPU work and further
+  splitting mostly adds duplicated setup.
+- **Duplicated setup the split added.** Under nextest each test is its own
+  process, so each of the `cpu_kv_<format>_coherent` tests in
+  `crates/infr-llama/tests/cpu_backend.rs` loads Qwen3-0.6B and recomputes
+  `kv_reference` (the f32 and f16 caches' rows) that three tests used to share.
+  Run one at a time (`-j 1`, not under the perf lock), `cpu_kv_f32_coherent` (no
+  reference) took 4.1 s and `cpu_kv_bf16_coherent` 8.2 s. The grammar tests
+  re-open the GGUF and rebuild the tokenizer per test, and every `build_tok_env`
+  call re-serializes it; the DSV4 prefill tests re-open their synthetic models
+  per prompt length.
+- **The next gain is less work, not more tests.** Share the expensive references
+  across tests: an on-disk cache of `kv_reference` like the GPU tolerance gate's
+  reference cache (`INFR_TOL_REFCACHE`, `docs/gpu-tolerance.md`), and one built
+  `TokEnv` per tokenizer for the grammar tests. Not tried.
+- **CI gap (pre-existing).** The `cpu-goldens` job in `.github/workflows/ci.yml`
+  runs `cpu_backend` with `INFR_TEST_REQUIRE_MODELS` and greps the output for
+  `cpu_golden_qwen3`, `cpu_golden_gemma3` and `cpu_golden_qwen35` only. The
+  required Q4_K_M quant golden (now `cpu_golden_qwen3_quant_q4_k_m`) fails if
+  its file is missing, but nothing checks by name that it ran.
+
 ### B-DEEP-IGPU-FLOAT — the integrated GPU's int8-free prefill is wrong past about 12K tokens of KV (2026-12-01)
 
 **Kind:** a defect the deep-context tolerance check found; not fixed here.
@@ -619,7 +652,8 @@ passed on every rerun, both times under heavy concurrent CPU load from an
 - once in `cargo nextest run --workspace --exclude infr-llama`, which fails fast
   and stopped at 1016 of 1325;
 - once in
-  `cargo nextest run -p infr-llama -E 'not test(cpu_kv_mainline_quants_coherent)'`.
+  `cargo nextest run -p infr-llama -E 'not test(cpu_kv_mainline_quants_coherent)'`
+  (that test is now split into one `cpu_kv_<format>_coherent` test per format).
 
 The test names were not captured: the output went to a pipe that kept only the
 summary. Whether it was the same test both times is unknown; the first run's
@@ -8679,12 +8713,13 @@ symlinks; a backslash in a repo id escaped the cache on Windows;
   it has and reports the rest as ignored. The CPU `decode_parity` sweeps use the
   decoder the kernels share, so they prove the GEMV path and cannot see a decode
   bug: `infr-gguf` gained known-answer tests for Q8_0, Q3_K, Q4_K, Q5_K and Q6_K
-  transcribed from `ggml-quants.c`. `cpu_golden_qwen3_quants` runs only its
-  Q4_K_M row in CI. Still open from the test read: several Metal attention
-  parity tests use a tolerance about as wide as one key's contribution, so they
-  cannot catch an off-by-one mask; `pcache.rs`'s round-trip test returns before
-  any assertion on a device without binary archives; the Metal `*_probe` and
-  `*_wall` tests assert nothing and run in CI under `--include-ignored`.
+  transcribed from `ggml-quants.c`. Of the `cpu_golden_qwen3_quant_*` tests, CI
+  runs only the Q4_K_M one. Still open from the test read: several Metal
+  attention parity tests use a tolerance about as wide as one key's
+  contribution, so they cannot catch an off-by-one mask; `pcache.rs`'s
+  round-trip test returns before any assertion on a device without binary
+  archives; the Metal `*_probe` and `*_wall` tests assert nothing and run in CI
+  under `--include-ignored`.
 
 ### B150 — Metal shaders and tests, 2026-11-12: fixed on Linux, first run in CI (2026-11-12)
 
@@ -8804,15 +8839,15 @@ Windows 11 dev box (Ryzen 9 9950X3D, AMD proprietary driver) with
 - `infr-llama`: `seam_op_parity` and `synthetic_deepseek2` with
   `--include-ignored`, the library tests, and from `cpu_backend` the tests whose
   model is cached: `cpu_golden_qwen3`, `cpu_golden_gemma3`, `cpu_golden_qwen35`,
-  `cpu_golden_qwen3_quants` (the rows whose file is cached), the
-  `cpu_kv_*_coherent` tests, the CPU paging tests, `gpu_seam_golden_qwen3`,
-  `gpu_seam_flash_matches_cpu`, `gpu_seam_kv_mainline_quants_coherent` and
-  `gpu_seam_kv_q8_coherent` (since replaced by `gpu_seam_kv_formats_track_cpu`
-  and `gpu_seam_kv_q8_tracks_cpu`), `gpu_seam_kv_reuse_matches_fresh`,
-  `gpu_seam_matches_cpu_gemma3`, `gpu_seam_matches_cpu_qwen2`,
-  `gpu_seam_multi_slot_prefix_sharing`, `h_tap_matches_lm_head`,
-  `qwen35_trunk_unaffected`, `unified_qwen35_gpu_seam_matches_cpu` and
-  `unified_qwen35_session_no_rewind`.
+  `cpu_golden_qwen3_quants` (now `cpu_golden_qwen3_quant_*`; the rows whose file
+  is cached), the `cpu_kv_*_coherent` tests, the CPU paging tests,
+  `gpu_seam_golden_qwen3`, `gpu_seam_flash_matches_cpu`,
+  `gpu_seam_kv_mainline_quants_coherent` and `gpu_seam_kv_q8_coherent` (since
+  replaced by `gpu_seam_kv_formats_track_cpu` and `gpu_seam_kv_q8_tracks_cpu`),
+  `gpu_seam_kv_reuse_matches_fresh`, `gpu_seam_matches_cpu_gemma3`,
+  `gpu_seam_matches_cpu_qwen2`, `gpu_seam_multi_slot_prefix_sharing`,
+  `h_tap_matches_lm_head`, `qwen35_trunk_unaffected`,
+  `unified_qwen35_gpu_seam_matches_cpu` and `unified_qwen35_session_no_rewind`.
 
 Notes and gaps:
 
@@ -12125,13 +12160,13 @@ tasks).
 
 **Tag:** cpu · tests · goldens · **Kind:** verification gaps
 
-- **`QWEN3_QUANT_GOLDEN`** (`cpu_golden_qwen3_quants`) skips a row whose file is
-  not cached, and that is how three rows went stale unseen (all eight were
-  re-checked on 2026-11-19, Windows and WSL agreeing). CI's golden job caches
-  only Q4_K_M, so CI runs that one row; the other seven run only on a machine
-  that has their files (3.8 GB in all). The test now prints which rows ran and
-  which were skipped. Closing the gap means caching the seven files in CI (cache
-  cost, B204) or accepting a local-only check.
+- **`QWEN3_QUANT_GOLDEN`** (`cpu_golden_qwen3_quant_*`, one test per row) skips
+  a row whose file is not cached, and that is how three rows went stale unseen
+  (all eight were re-checked on 2026-11-19, Windows and WSL agreeing). CI's
+  golden job caches only Q4_K_M, so CI runs that one row; the other seven run
+  only on a machine that has their files (3.8 GB in all). A skipped row's test
+  prints that it skipped. Closing the gap means caching the seven files in CI
+  (cache cost, B204) or accepting a local-only check.
 - CI does not run the MoE goldens (`cpu_golden_qwen3moe`,
   `cpu_golden_ernie4_5_moe`); both give the same hash on Windows and under WSL
   (`qwen3moe` checked 2026-11-19).

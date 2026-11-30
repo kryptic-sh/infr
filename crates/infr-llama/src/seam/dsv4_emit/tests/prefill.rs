@@ -318,6 +318,34 @@ fn lens(layout: &Layout) -> &'static [usize] {
 /// and longer than a CSA ring, longer than an HCA block and its ring, and the whole prompt.
 const CHUNKS: [usize; 4] = [3, 37, 150, SESSION_CTX];
 
+/// The layout named `name`, checked to be prefilled at `len` (one of its [`lens`]).
+fn layout(name: &str, len: usize) -> Layout {
+    let layout = layouts()
+        .into_iter()
+        .find(|l| l.name == name)
+        .unwrap_or_else(|| panic!("no layout {name}"));
+    assert!(lens(&layout).contains(&len), "{name} is not run at {len}");
+    layout
+}
+
+/// One test per layout and prompt length, so they run in parallel: each calls `$helper` on its
+/// pair, and `$list` lists the pairs they cover.
+macro_rules! per_layout_length {
+    ($helper:ident, $list:ident: $($test:ident => ($name:literal, $len:literal),)*) => {
+        $(
+            #[doc = concat!(
+                "[`", stringify!($helper), "`] on the `", $name, "` layout at ",
+                stringify!($len), " tokens."
+            )]
+            #[test]
+            fn $test() {
+                $helper($name, $len);
+            }
+        )*
+        const $list: &[(&str, usize)] = &[$(($name, $len)),*];
+    };
+}
+
 /// What differs between `a` and `b`, one line per field, prefixed by `what`.
 fn report(what: &str, a: &Observed, b: &Observed) -> Vec<String> {
     let max = |x: &[f32], y: &[f32]| {
@@ -379,10 +407,11 @@ fn report(what: &str, a: &Observed, b: &Observed) -> Vec<String> {
 /// for bit**: the last position's logits, every row's indexer selection, every compressed cache
 /// and ring after the prompt, and the greedy decode after it with its logits and buffers. On the
 /// layout named `name` ([`layouts`]: each tier alone, all of them in one model, hash and bias
-/// routing, the oracle's and the canonical hyper-connection stream counts; one test each below),
-/// at [`lens`], at every [`CHUNKS`] height. A chunk boundary lands inside blocks of both tiers; a
-/// chunk holds rows that see no block yet beside rows that do, commits several blocks, mixes ring
-/// rows earlier graphs persisted with its own rows and persists more rows than the ring holds.
+/// routing, the oracle's and the canonical hyper-connection stream counts), at the prompt length
+/// `len` (one of its [`lens`]; one test each in [`BATCHED_TESTS`]), at every [`CHUNKS`] height.
+/// A chunk boundary lands inside blocks of both tiers; a chunk holds rows that see no block yet
+/// beside rows that do, commits several blocks, mixes ring rows earlier graphs persisted with its
+/// own rows and persists more rows than the ring holds.
 /// Every layout is hash-routed on its first layers, so each also runs with the embedding table
 /// gathered in the graph ([`layout_file`]): there the token ids the hash routing reads are the
 /// chunk's only input.
@@ -391,11 +420,8 @@ fn report(what: &str, a: &Observed, b: &Observed) -> Vec<String> {
 /// whatever the graph's row count (the f32 weights take one dot per output and row), so equal
 /// visibility, selection and routing give equal bits. A difference of any size is a row seeing
 /// what it should not, or missing what it should see.
-fn batched_equals_one_position_per_graph(name: &str) {
-    let layout = layouts()
-        .into_iter()
-        .find(|l| l.name == name)
-        .unwrap_or_else(|| panic!("no layout {name}"));
+fn batched_equals_one_position_per_graph(name: &str, len: usize) {
+    let layout = layout(name, len);
     assert!(
         layout.dims.hash_layer_count > 0,
         "{name} is not hash-routed"
@@ -420,46 +446,35 @@ fn batched_equals_one_position_per_graph(name: &str) {
         ),
     ];
     let mut diffs = Vec::new();
-    for &len in lens(&layout) {
-        let prompt = ids(len, 11);
-        for (what, gathered, one, runs) in &cases {
-            let want = observe(one, &prompt, 1, *gathered);
-            for (k, m) in runs {
-                let got = observe(m, &prompt, *k, *gathered);
-                diffs.extend(report(
-                    &format!("{name} at {len} tokens, {what}, chunk {k}"),
-                    &got,
-                    &want,
-                ));
-            }
+    let prompt = ids(len, 11);
+    for (what, gathered, one, runs) in &cases {
+        let want = observe(one, &prompt, 1, *gathered);
+        for (k, m) in runs {
+            let got = observe(m, &prompt, *k, *gathered);
+            diffs.extend(report(
+                &format!("{name} at {len} tokens, {what}, chunk {k}"),
+                &got,
+                &want,
+            ));
         }
     }
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
 }
 
-#[test]
-fn batched_prefill_equals_one_position_per_graph_ratio0() {
-    batched_equals_one_position_per_graph("ratio0");
-}
-
-#[test]
-fn batched_prefill_equals_one_position_per_graph_hca() {
-    batched_equals_one_position_per_graph("hca");
-}
-
-#[test]
-fn batched_prefill_equals_one_position_per_graph_csa() {
-    batched_equals_one_position_per_graph("csa");
-}
-
-#[test]
-fn batched_prefill_equals_one_position_per_graph_mixed() {
-    batched_equals_one_position_per_graph("mixed");
-}
-
-#[test]
-fn batched_prefill_equals_one_position_per_graph_canonical() {
-    batched_equals_one_position_per_graph("canonical");
+per_layout_length! {
+    batched_equals_one_position_per_graph, BATCHED_TESTS:
+    batched_prefill_equals_one_position_per_graph_ratio0_70 => ("ratio0", 70),
+    batched_prefill_equals_one_position_per_graph_ratio0_300 => ("ratio0", 300),
+    batched_prefill_equals_one_position_per_graph_hca_70 => ("hca", 70),
+    batched_prefill_equals_one_position_per_graph_hca_300 => ("hca", 300),
+    batched_prefill_equals_one_position_per_graph_hca_520 => ("hca", 520),
+    batched_prefill_equals_one_position_per_graph_csa_70 => ("csa", 70),
+    batched_prefill_equals_one_position_per_graph_csa_200 => ("csa", 200),
+    batched_prefill_equals_one_position_per_graph_mixed_70 => ("mixed", 70),
+    batched_prefill_equals_one_position_per_graph_mixed_300 => ("mixed", 300),
+    batched_prefill_equals_one_position_per_graph_mixed_520 => ("mixed", 520),
+    batched_prefill_equals_one_position_per_graph_canonical_70 => ("canonical", 70),
+    batched_prefill_equals_one_position_per_graph_canonical_300 => ("canonical", 300),
 }
 
 /// The layer-major orders every layout is prefilled in, as (chunk height, segment rows): one
@@ -478,8 +493,9 @@ const LAYER_MAJOR: [(usize, usize); 6] = [
 /// **A prompt prefilled layer-major equals the same prompt prefilled one position per graph, bit
 /// for bit** — and so equals the chunk-major prefill of [`batched_equals_one_position_per_graph`]:
 /// the last position's logits, every row's indexer selection, every compressed cache and ring
-/// after the prompt, and the greedy decode after it. On the layout named `name`, at [`lens`], in
-/// every [`LAYER_MAJOR`] order, with the embedding on the host and gathered in the graph.
+/// after the prompt, and the greedy decode after it. On the layout named `name`, at the prompt
+/// length `len` (one of its [`lens`]; one test each in [`LAYER_MAJOR_TESTS`]), in every
+/// [`LAYER_MAJOR`] order, with the embedding on the host and gathered in the graph.
 ///
 /// Layer-major runs one layer for every chunk of a segment before the next layer, carrying each
 /// chunk's `hc_mult`-wide residual stream between the layer spans (`DecodeHandles::hc_resid`).
@@ -487,11 +503,8 @@ const LAYER_MAJOR: [(usize, usize); 6] = [
 /// indexer cache — and each layer still sees its chunks in ascending order, so each layer's
 /// state receives the same writes in the same order as chunk-major, and each op the same rows:
 /// equal bits, not merely close ones. The op tap checks every run took the order it names.
-fn layer_major_equals_one_position_per_graph(name: &str) {
-    let layout = layouts()
-        .into_iter()
-        .find(|l| l.name == name)
-        .unwrap_or_else(|| panic!("no layout {name}"));
+fn layer_major_equals_one_position_per_graph(name: &str, len: usize) {
+    let layout = layout(name, len);
     let host = layout_file(&layout, false);
     let gathered = layout_file(&layout, true);
     let lm =
@@ -511,46 +524,48 @@ fn layer_major_equals_one_position_per_graph(name: &str) {
         ),
     ];
     let mut diffs = Vec::new();
-    for &len in lens(&layout) {
-        let prompt = ids(len, 11);
-        for (what, gathered, one, runs) in &cases {
-            let want = observe(one, &prompt, 1, *gathered);
-            for (k, seg, m) in runs {
-                let got = observe_as(m, &prompt, *k, Some(*seg), *gathered);
-                diffs.extend(report(
-                    &format!("{name} at {len} tokens, {what}, layer-major chunk {k} segment {seg}"),
-                    &got,
-                    &want,
-                ));
-            }
+    let prompt = ids(len, 11);
+    for (what, gathered, one, runs) in &cases {
+        let want = observe(one, &prompt, 1, *gathered);
+        for (k, seg, m) in runs {
+            let got = observe_as(m, &prompt, *k, Some(*seg), *gathered);
+            diffs.extend(report(
+                &format!("{name} at {len} tokens, {what}, layer-major chunk {k} segment {seg}"),
+                &got,
+                &want,
+            ));
         }
     }
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
 }
 
-#[test]
-fn layer_major_prefill_equals_one_position_per_graph_ratio0() {
-    layer_major_equals_one_position_per_graph("ratio0");
+per_layout_length! {
+    layer_major_equals_one_position_per_graph, LAYER_MAJOR_TESTS:
+    layer_major_prefill_equals_one_position_per_graph_ratio0_70 => ("ratio0", 70),
+    layer_major_prefill_equals_one_position_per_graph_ratio0_300 => ("ratio0", 300),
+    layer_major_prefill_equals_one_position_per_graph_hca_70 => ("hca", 70),
+    layer_major_prefill_equals_one_position_per_graph_hca_300 => ("hca", 300),
+    layer_major_prefill_equals_one_position_per_graph_hca_520 => ("hca", 520),
+    layer_major_prefill_equals_one_position_per_graph_csa_70 => ("csa", 70),
+    layer_major_prefill_equals_one_position_per_graph_csa_200 => ("csa", 200),
+    layer_major_prefill_equals_one_position_per_graph_mixed_70 => ("mixed", 70),
+    layer_major_prefill_equals_one_position_per_graph_mixed_300 => ("mixed", 300),
+    layer_major_prefill_equals_one_position_per_graph_mixed_520 => ("mixed", 520),
+    layer_major_prefill_equals_one_position_per_graph_canonical_70 => ("canonical", 70),
+    layer_major_prefill_equals_one_position_per_graph_canonical_300 => ("canonical", 300),
 }
 
+/// Every layout's every prompt length has exactly one test in [`BATCHED_TESTS`] and one in
+/// [`LAYER_MAJOR_TESTS`], so a layout or length added to [`layouts`] or [`lens`] cannot go
+/// unchecked.
 #[test]
-fn layer_major_prefill_equals_one_position_per_graph_hca() {
-    layer_major_equals_one_position_per_graph("hca");
-}
-
-#[test]
-fn layer_major_prefill_equals_one_position_per_graph_csa() {
-    layer_major_equals_one_position_per_graph("csa");
-}
-
-#[test]
-fn layer_major_prefill_equals_one_position_per_graph_mixed() {
-    layer_major_equals_one_position_per_graph("mixed");
-}
-
-#[test]
-fn layer_major_prefill_equals_one_position_per_graph_canonical() {
-    layer_major_equals_one_position_per_graph("canonical");
+fn every_layout_length_has_one_test_of_each_order() {
+    let all: Vec<(&str, usize)> = layouts()
+        .iter()
+        .flat_map(|l| lens(l).iter().map(|&len| (l.name, len)))
+        .collect();
+    assert_eq!(BATCHED_TESTS, all, "chunk-major");
+    assert_eq!(LAYER_MAJOR_TESTS, all, "layer-major");
 }
 
 /// **One position per graph through the batched prefill is the decode loop's own computation**:

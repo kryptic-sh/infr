@@ -914,16 +914,10 @@ c: \"a\" | \"b\""
         assert!(exact.iter().all(|&l| l == 2.0));
     }
 
-    /// **Finding 3 — constrained decoding honours the `Sampler`.** At `temp==0` `constrained_step`
-    /// stays deterministic (greedy within the mask); at `temp>0` with a fixed seed it draws — and a
-    /// masked token has probability 0, so every emitted token is still grammar-legal. Model-gated
-    /// (needs the real GGUF tokenizer); self-skips when the model isn't cached.
-    #[test]
-    fn constrained_step_honours_sampler_and_stays_in_grammar() {
-        let Some(path) = qwen3_06b() else {
-            eprintln!("skip: Qwen3-0.6B not cached");
-            return;
-        };
+    /// Qwen3-0.6B's tokenizer and config, with the one tool [`constrained_run`] forces a call
+    /// to; `None` when the model isn't cached.
+    fn forced_weather_call() -> Option<(Tokenizer, crate::Config, Value)> {
+        let path = qwen3_06b()?;
         let g = infr_gguf::Gguf::open(&path).expect("open gguf");
         let cfg = crate::Config::from_gguf(&g).expect("config");
         let tok = crate::build_tokenizer(&g).expect("tokenizer");
@@ -938,41 +932,58 @@ c: \"a\" | \"b\""
                 },
             },
         }]);
+        Some((tok, cfg, tools))
+    }
 
-        // Deterministic (temp==0) run — collapses to greedy within the mask.
-        let run = |sampler: crate::sampling::Sampler, seed: u64| -> Vec<u32> {
-            let env = build_tok_env(&tok, cfg.vocab, &[cfg.eos]).expect("tok env");
-            let grammar = forced_tool_call_grammar(&tools).expect("grammar");
-            let mut c = Constraint::new(env, grammar).expect("constraint");
-            let mut rng = seed;
-            let mut out = Vec::new();
-            for _ in 0..40 {
-                if c.stopped() {
-                    break;
-                }
-                let mut logits: Vec<f32> =
-                    (0..cfg.vocab).map(|i| (i as f32 * 0.01).sin()).collect();
-                let (step, done) = constrained_step(
-                    &mut c,
-                    &mut logits,
-                    &[cfg.eos],
-                    sampler,
-                    &mut rng,
-                    usize::MAX,
-                    None,
-                )
-                .expect("constrained step");
-                if step.is_empty() {
-                    break;
-                }
-                out.extend(step);
-                if done {
-                    break;
-                }
+    /// Up to 40 [`constrained_step`]s under the forced call to `tools`, on fixed logits, drawn by
+    /// `sampler` from `seed`.
+    fn constrained_run(
+        tok: &Tokenizer,
+        cfg: &crate::Config,
+        tools: &Value,
+        sampler: crate::sampling::Sampler,
+        seed: u64,
+    ) -> Vec<u32> {
+        let env = build_tok_env(tok, cfg.vocab, &[cfg.eos]).expect("tok env");
+        let grammar = forced_tool_call_grammar(tools).expect("grammar");
+        let mut c = Constraint::new(env, grammar).expect("constraint");
+        let mut rng = seed;
+        let mut out = Vec::new();
+        for _ in 0..40 {
+            if c.stopped() {
+                break;
             }
-            out
-        };
+            let mut logits: Vec<f32> = (0..cfg.vocab).map(|i| (i as f32 * 0.01).sin()).collect();
+            let (step, done) = constrained_step(
+                &mut c,
+                &mut logits,
+                &[cfg.eos],
+                sampler,
+                &mut rng,
+                usize::MAX,
+                None,
+            )
+            .expect("constrained step");
+            if step.is_empty() {
+                break;
+            }
+            out.extend(step);
+            if done {
+                break;
+            }
+        }
+        out
+    }
 
+    /// **Finding 3 — constrained decoding honours the `Sampler`**, greedy half: at `temp==0`
+    /// `constrained_step` stays deterministic (greedy within the mask), whatever the seed.
+    /// Model-gated (needs the real GGUF tokenizer); self-skips when the model isn't cached.
+    #[test]
+    fn constrained_step_is_greedy_at_temp_zero() {
+        let Some((tok, cfg, tools)) = forced_weather_call() else {
+            eprintln!("skip: Qwen3-0.6B not cached");
+            return;
+        };
         let greedy = crate::sampling::Sampler {
             temp: 0.0,
             top_k: 0,
@@ -981,11 +992,22 @@ c: \"a\" | \"b\""
         };
         // temp==0 is deterministic regardless of seed.
         assert_eq!(
-            run(greedy, 1),
-            run(greedy, 999),
+            constrained_run(&tok, &cfg, &tools, greedy, 1),
+            constrained_run(&tok, &cfg, &tools, greedy, 999),
             "temp==0 must stay greedy/deterministic"
         );
+    }
 
+    /// **Finding 3 — constrained decoding honours the `Sampler`**, sampled half: at `temp>0` with
+    /// a fixed seed it draws reproducibly — and a masked token has probability 0, so every emitted
+    /// token is still grammar-legal. Model-gated (needs the real GGUF tokenizer); self-skips when
+    /// the model isn't cached.
+    #[test]
+    fn constrained_step_samples_at_temp_and_stays_in_grammar() {
+        let Some((tok, cfg, tools)) = forced_weather_call() else {
+            eprintln!("skip: Qwen3-0.6B not cached");
+            return;
+        };
         // temp>0, seeded: reproducible, AND every emitted token is grammar-legal (a masked token
         // could never be drawn). We re-validate the run against a fresh grammar to prove the tokens
         // stayed inside the constraint.
@@ -995,8 +1017,8 @@ c: \"a\" | \"b\""
             top_p: 0.95,
             min_p: 0.0,
         };
-        let a = run(sampled, 12345);
-        let b = run(sampled, 12345);
+        let a = constrained_run(&tok, &cfg, &tools, sampled, 12345);
+        let b = constrained_run(&tok, &cfg, &tools, sampled, 12345);
         assert_eq!(a, b, "a seeded temp>0 constrained run must be reproducible");
         let env = build_tok_env(&tok, cfg.vocab, &[cfg.eos]).expect("tok env");
         let grammar = forced_tool_call_grammar(&tools).expect("grammar");
@@ -1862,21 +1884,24 @@ c: \"a\" | \"b\""
         assert!(r.in_tools && r.message.contains("function.name"), "{r:?}");
     }
 
-    /// On Qwen3's tokenizer `<tool_call>` is one special token, which no byte literal matches: the
-    /// call branch must spell it as that token, and EOS must be legal after the last call and the
-    /// whitespace that may follow it. Also the one-step check behind the digit cap: right after an
-    /// integer's first digit, `}` (and `,` where the schema allows another key) are in the mask
-    /// AND accepted — so a run of digits is the model's choice, which the cap bounds.
-    #[test]
-    fn qwen_markers_end_states_and_the_mask_after_a_digit() {
-        let Some(path) = qwen3_06b() else {
-            eprintln!("skip: Qwen3-0.6B not cached");
-            return;
-        };
+    /// Qwen3-0.6B's tokenizer, vocabulary size and EOS; `None` when the model isn't cached.
+    fn qwen3_tokenizer() -> Option<(Tokenizer, usize, u32)> {
+        let path = qwen3_06b()?;
         let g = infr_gguf::Gguf::open(&path).expect("open gguf");
         let cfg = crate::Config::from_gguf(&g).expect("config");
         let tok = crate::build_tokenizer(&g).expect("tokenizer");
-        let (vocab, eos) = (cfg.vocab, cfg.eos);
+        Some((tok, cfg.vocab, cfg.eos))
+    }
+
+    /// On Qwen3's tokenizer `<tool_call>` is one special token, which no byte literal matches: the
+    /// call branch must spell it as that token, and EOS must be legal after the last call and the
+    /// whitespace that may follow it.
+    #[test]
+    fn qwen_markers_and_end_states() {
+        let Some((tok, vocab, eos)) = qwen3_tokenizer() else {
+            eprintln!("skip: Qwen3-0.6B not cached");
+            return;
+        };
         let tools = weather_tools();
         let call =
             "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\"}}\n\
@@ -1890,37 +1915,56 @@ c: \"a\" | \"b\""
                 "{text:?}"
             );
         }
+    }
 
+    /// The one-step check behind the digit cap, on Qwen3's tokenizer: right after an integer's
+    /// first digit, `}` (and `,` when `comma`, where the schema allows another key) are in the
+    /// mask AND accepted — so a run of digits is the model's choice, which the cap bounds.
+    fn qwen_mask_after_a_digit(schema: Value, comma: bool) {
+        let Some((tok, vocab, eos)) = qwen3_tokenizer() else {
+            eprintln!("skip: Qwen3-0.6B not cached");
+            return;
+        };
         let id = |s: &str| {
             let e = tok.encode(s, false).expect("encode");
             assert_eq!(e.get_ids().len(), 1, "{s:?}");
             e.get_ids()[0]
         };
+        let fresh = || {
+            let mut c = ToolConstrainer::default()
+                .response_constraint(&tok, vocab, &[eos], &schema, None)
+                .expect("constraint");
+            for t in tok.encode(r#"{"age": 3"#, false).expect("encode").get_ids() {
+                assert!(c.try_accept(*t).expect("try_accept"));
+            }
+            c
+        };
+        let mut logits = vec![0.0f32; vocab];
+        fresh().apply_mask(&mut logits).expect("mask");
+        for (s, want) in [("}", true), (",", comma), ("4", true)] {
+            let t = id(s);
+            let in_mask = logits[t as usize].is_finite();
+            let accepted = fresh().try_accept(t).expect("try_accept");
+            eprintln!("after {{\"age\": 3, {s:?}: in mask {in_mask}, accepted {accepted}");
+            assert_eq!((in_mask, accepted), (want, want), "{s:?} in {schema}");
+        }
+    }
+
+    /// [`qwen_mask_after_a_digit`] where the schema allows another key, so `,` is legal too.
+    #[test]
+    fn qwen_mask_after_a_digit_in_an_open_object() {
         let open_age =
             serde_json::json!({"type": "object", "properties": {"age": {"type": "integer"}}});
+        qwen_mask_after_a_digit(open_age, true);
+    }
+
+    /// [`qwen_mask_after_a_digit`] where `age` is the only key allowed, so `,` is not.
+    #[test]
+    fn qwen_mask_after_a_digit_in_a_closed_object() {
         let closed_age = serde_json::json!({"type": "object",
             "properties": {"age": {"type": "integer"}},
             "required": ["age"], "additionalProperties": false});
-        for (schema, comma) in [(open_age, true), (closed_age, false)] {
-            let fresh = || {
-                let mut c = ToolConstrainer::default()
-                    .response_constraint(&tok, vocab, &[eos], &schema, None)
-                    .expect("constraint");
-                for t in tok.encode(r#"{"age": 3"#, false).expect("encode").get_ids() {
-                    assert!(c.try_accept(*t).expect("try_accept"));
-                }
-                c
-            };
-            let mut logits = vec![0.0f32; vocab];
-            fresh().apply_mask(&mut logits).expect("mask");
-            for (s, want) in [("}", true), (",", comma), ("4", true)] {
-                let t = id(s);
-                let in_mask = logits[t as usize].is_finite();
-                let accepted = fresh().try_accept(t).expect("try_accept");
-                eprintln!("after {{\"age\": 3, {s:?}: in mask {in_mask}, accepted {accepted}");
-                assert_eq!((in_mask, accepted), (want, want), "{s:?} in {schema}");
-            }
-        }
+        qwen_mask_after_a_digit(closed_age, false);
     }
 
     /// One `response_format` reply from Qwen3-0.6B on the CPU, greedy, generated the way serve
@@ -1962,58 +2006,137 @@ c: \"a\" | \"b\""
         Some((out, stats, tok, cfg.vocab, cfg.eos))
     }
 
-    /// A real model's `response_format` replies, judged by what the grammar guarantees rather
-    /// than by what the model happens to choose: the text is grammar-valid; a reply the grammar
-    /// ended (`natural_stop`) is complete and matches its schema (or is calls to an offered tool);
-    /// a reply the budget ended used the whole budget and is a valid prefix.
-    #[test]
-    fn real_replies_are_grammar_valid_and_complete_when_they_stop() {
+    /// One `response_format` request [`real_reply_is_grammar_valid_and_complete_when_it_stops`]
+    /// makes.
+    struct RealReply {
+        /// What its test names it by.
+        name: &'static str,
+        /// The user turn.
+        user: &'static str,
+        /// Whether the schema is [`person_schema`]; otherwise any object.
+        person: bool,
+        /// Whether [`weather_tools`] are offered.
+        tools: bool,
+        /// The token budget.
+        max_new: usize,
+    }
+
+    /// The requests, one test each below.
+    const REAL_REPLIES: [RealReply; 4] = [
+        RealReply {
+            name: "person",
+            user: "Describe a famous scientist.",
+            person: true,
+            tools: false,
+            max_new: 96,
+        },
+        RealReply {
+            name: "object",
+            user: "List three primary colours.",
+            person: false,
+            tools: false,
+            max_new: 96,
+        },
+        RealReply {
+            name: "tool_call",
+            user: "What is the weather in Oslo? Use the get_weather tool.",
+            person: true,
+            tools: true,
+            max_new: 96,
+        },
+        RealReply {
+            name: "four_token_budget",
+            user: "Describe a famous scientist.",
+            person: true,
+            tools: false,
+            max_new: 4,
+        },
+    ];
+
+    /// A real model's `response_format` reply to the [`REAL_REPLIES`] request `name`, judged by
+    /// what the grammar guarantees rather than by what the model happens to choose: the text is
+    /// grammar-valid; a reply the grammar ended (`natural_stop`) is complete and matches its
+    /// schema (or is calls to an offered tool); a reply the budget ended used the whole budget
+    /// and is a valid prefix.
+    fn real_reply_is_grammar_valid_and_complete_when_it_stops(name: &str) {
+        let &RealReply {
+            user,
+            person,
+            tools: offer,
+            max_new,
+            ..
+        } = REAL_REPLIES
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("no reply {name}"));
         let tools = weather_tools();
         let object = serde_json::json!({"type": "object"});
-        let cases: [(&str, &Value, Option<&Value>, usize); 4] = [
-            ("Describe a famous scientist.", &person_schema(), None, 96),
-            ("List three primary colours.", &object, None, 96),
-            (
-                "What is the weather in Oslo? Use the get_weather tool.",
-                &person_schema(),
-                Some(&tools),
-                96,
-            ),
-            ("Describe a famous scientist.", &person_schema(), None, 4),
-        ];
-        for (user, schema, tools, max_new) in cases {
-            let Some((out, stats, tok, vocab, eos)) =
-                qwen3_json_reply(user, schema, tools, max_new)
-            else {
-                eprintln!("skip: Qwen3-0.6B not cached");
-                return;
-            };
-            let verdict = judge(&tok, vocab, eos, schema, tools, &out);
-            assert!(verdict.is_some(), "grammar-invalid output: {out:?}");
-            if stats.natural_stop {
-                assert_eq!(verdict, Some(true), "stopped incomplete: {out:?}");
-                let (_, calls) = infr_chat::parse_hermes_tool_calls(&out);
-                if calls.is_empty() {
-                    let v: Value = serde_json::from_str(&out)
-                        .unwrap_or_else(|e| panic!("not JSON ({e}): {out:?}"));
-                    if schema == &object {
-                        assert!(v.is_object(), "{out:?}");
-                    } else {
-                        assert!(is_person(&v), "off-schema: {out:?}");
-                    }
+        let schema = if person { person_schema() } else { object };
+        let tools = offer.then_some(&tools);
+        let Some((out, stats, tok, vocab, eos)) = qwen3_json_reply(user, &schema, tools, max_new)
+        else {
+            eprintln!("skip: Qwen3-0.6B not cached");
+            return;
+        };
+        let verdict = judge(&tok, vocab, eos, &schema, tools, &out);
+        assert!(verdict.is_some(), "grammar-invalid output: {out:?}");
+        if stats.natural_stop {
+            assert_eq!(verdict, Some(true), "stopped incomplete: {out:?}");
+            let (_, calls) = infr_chat::parse_hermes_tool_calls(&out);
+            if calls.is_empty() {
+                let v: Value = serde_json::from_str(&out)
+                    .unwrap_or_else(|e| panic!("not JSON ({e}): {out:?}"));
+                if person {
+                    assert!(is_person(&v), "off-schema: {out:?}");
                 } else {
-                    assert!(tools.is_some(), "a call with no tool offered: {out:?}");
-                    assert!(
-                        calls
-                            .iter()
-                            .all(|c| c.name == "get_weather" && c.arguments["city"].is_string()),
-                        "{out:?}"
-                    );
+                    assert!(v.is_object(), "{out:?}");
                 }
             } else {
-                assert_eq!(stats.n_gen, max_new, "{out:?}");
+                assert!(tools.is_some(), "a call with no tool offered: {out:?}");
+                assert!(
+                    calls
+                        .iter()
+                        .all(|c| c.name == "get_weather" && c.arguments["city"].is_string()),
+                    "{out:?}"
+                );
             }
+        } else {
+            assert_eq!(stats.n_gen, max_new, "{out:?}");
         }
+    }
+
+    /// One test per [`REAL_REPLIES`] request, so the requests run in parallel; `REAL_REPLY_TESTS`
+    /// lists the requests they cover.
+    macro_rules! real_reply_tests {
+        ($($test:ident => $name:literal,)*) => {
+            $(
+                #[doc = concat!(
+                    "[`real_reply_is_grammar_valid_and_complete_when_it_stops`] on the `",
+                    $name,
+                    "` request."
+                )]
+                #[test]
+                fn $test() {
+                    real_reply_is_grammar_valid_and_complete_when_it_stops($name);
+                }
+            )*
+            const REAL_REPLY_TESTS: &[&str] = &[$($name),*];
+        };
+    }
+
+    real_reply_tests! {
+        real_person_reply_is_grammar_valid_and_complete_when_it_stops => "person",
+        real_object_reply_is_grammar_valid_and_complete_when_it_stops => "object",
+        real_tool_call_reply_is_grammar_valid_and_complete_when_it_stops => "tool_call",
+        real_reply_on_a_four_token_budget_is_valid => "four_token_budget",
+    }
+
+    /// Every [`REAL_REPLIES`] request has exactly one test above, so a request added to the list
+    /// cannot go unchecked.
+    #[test]
+    fn every_real_reply_has_one_test() {
+        let names: Vec<&str> = REAL_REPLIES.iter().map(|c| c.name).collect();
+        assert_eq!(REAL_REPLY_TESTS, names);
     }
 
     // --- schemas deep enough to overflow a compile stack ----------------------------------------

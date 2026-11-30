@@ -111,9 +111,10 @@ those 33, **6 self-skip** for a missing fixture and report as passed —
 `cpu_diffusion_gemma_denoise_step`. A seventh,
 `cpu_prefill_matches_llama_debug_dump`, skips for a missing env var.
 
-Worse, `cpu_golden_qwen3_quants` skips **inside a loop**: only the `Q4_K_M` file
-is present locally, so 7 of its 8 quant cases are dark while the test reads
-green. That is the "guard whose scope silently matches nothing" shape.
+Worse, the `cpu_golden_qwen3_quant_*` tests (one per `QWEN3_QUANT_GOLDEN` row)
+skip the same way: only the `Q4_K_M` file is present locally, so 7 of the 8
+quant tests are dark while they read green. That is the "guard whose scope
+silently matches nothing" shape.
 
 **Synthetic fixtures never self-skip.** That alone is a coverage upgrade
 independent of disk space.

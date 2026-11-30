@@ -119,17 +119,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the allocation's size, and takes the largest of them. Inside one GPU test on
   the same card it had measured 3.85 GiB per buffer, which priced a 2015-token
   cache at 305.94 GB; agreeing rounds can carry such a figure, so the cap, not
-  the agreement, refuses it. Not yet run on that driver.
-- **The Vulkan KV allocation-cost probe measures beside a held allocation.** It
-  measured each allocation as the only one in its heap, freeing it before the
-  next round, so memory a driver sets up for a heap's first allocation was
-  priced into every KV buffer. On the RX 7900 XTX (AMD Windows driver) the probe
-  measured about 18 MiB for every allocation while eight live 16-byte KV buffers
-  committed 32 KiB, so a cache of small buffers was priced far past what it
-  commits and contexts that fit were refused. The probe now holds a warm-up
-  allocation of the same size and type while it measures, counts an attempt only
-  when its rounds agree, and takes the largest of them. Not yet run on that
-  driver.
+  the agreement, refuses it. The cost it derives also no longer reads a driver's
+  coarser page for larger allocations as a cost per allocation: the size classes
+  split just past a probe a word past 32 KiB where that probe was measured,
+  committed less than 64 KiB, and the split prices the probes lower, and the
+  overhead is the least any probe committed past its size, which a cost every
+  allocation pays can never exceed. That last change is not yet run on the XTX.
 
 ## [0.4.0] - 2026-11-30
 

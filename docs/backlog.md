@@ -108,18 +108,27 @@ MX550 the fixed probe prices every tested size exactly.
   refuses an attempt with a round past `KV_COST_PROBE_MAX_OVER` over the
   allocation's size (`probe_attempt_commit`, unit-tested). What landed, and why
   in every round, is not known.
-- **Not run on the XTX:** the fixed probe. The test and the six `vram_limit`
-  refusals that fail on `main` there are the check.
+- **On the XTX at `23ede5f8`:** `gpu_seam_lfm3_session_extends_past_the_window`
+  and every `vram_limit` test passed (17 of 17, where `main` fails 7), every
+  backend priced by
+  `KvAllocCost { small_step: 4, large_step: 65536, large_from: 2097152, overhead: 196608 }`;
+  `kv_buffers_commit_no_more_than_their_price` failed its upper bound, eight
+  16-byte buffers committing 32 KiB and priced 1572992 B. The 192 KiB was that
+  driver rounding the 64 KiB probe up to a 256 KiB page, read as a cost per
+  allocation; `kv_alloc_cost_from` now takes the overhead as the least any probe
+  committed past its size, and can split the classes just past a new probe a
+  word past 32 KiB (`KV_PROBE_MID`), where it was measured and committed less
+  than 64 KiB and that split prices the probes lower than the one at 2 MiB. Not
+  yet rerun on the XTX.
 - **A probe size that fails every attempt:** `kv_alloc_cost_from` drops just
-  that probe; a class with no measured probe takes its unmeasured guess, but a
-  failed `KV_PROBE_EXACT` sets `overhead` to 0 while the others stand, which
-  under-prices every buffer on a driver with a real per-allocation overhead. The
-  retries make a failed size likelier than the old median did, most of all on a
-  server reload, where a dropped backend's frees can land in the rounds. Since
-  `KV_COST_PROBE_MAX_OVER`, a round like the XTX's 3.85 GiB one reaches this
-  path: where it hits the exact probe alone, `overhead` is 0. Falling back to
-  the guesses would not close it, since their `overhead` is 0 too; what would is
-  a probe retried later, or a refusal to price at all. Not fixed.
+  that probe, and a class with no measured probe takes its unmeasured guess. The
+  overhead is the least over the probes that remain, so a missing probe can only
+  raise it; a step from fewer probes can be finer than the device's, which
+  under-prices sizes its class's lost probe would have caught. A lost
+  `KV_PROBE_MID` keeps the split at 2 MiB. The retries and
+  `KV_COST_PROBE_MAX_OVER` make a failed size likelier than the old median did,
+  most of all on a server reload, where a dropped backend's frees can land in
+  the rounds. Not measured how often.
 - **The test's small-buffer slack is tight on a coarse driver:**
   `kv_buffers_commit_no_more_than_their_price` lets a small buffer be priced one
   `KV_PROBE_EXACT` past its commitment. On a driver whose small step is that

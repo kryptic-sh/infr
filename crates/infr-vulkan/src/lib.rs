@@ -1350,25 +1350,36 @@ const GUARD_HEADROOM: u64 = 256 * 1024 * 1024;
 /// dedicated whatever their size (see `make_alloc`).
 const DEDICATED_MIN: u64 = 32 * 1024 * 1024;
 
-/// The size from which a KV buffer is in the large class of [`KvAllocCost`]: 2 MiB, the large
-/// page GPU MMUs map big allocations with. The probes measure each class separately
+/// One of the two sizes [`kv_alloc_cost_from`] can split [`KvAllocCost`]'s classes at: 2 MiB,
+/// the large page GPU MMUs map big allocations with. The probes measure each class separately
 /// ([`KV_COST_PROBES`]), so a driver that maps large allocations with large pages does not have
 /// that step charged to every small buffer.
 const KV_LARGE_FROM: u64 = 2 * 1024 * 1024;
 
-/// The probe whose size is an exact multiple of every page up to its own size, so what it commits
-/// past its size is a cost per allocation rather than rounding ([`kv_alloc_cost_from`]).
+/// A probe size that is an exact multiple of every page up to its own size, so what a driver
+/// commits past it is a cost per allocation, or a page coarser than it.
 const KV_PROBE_EXACT: u64 = 64 * 1024;
 
-/// The dedicated allocations [`probe_kv_alloc_cost`] measures, chosen so each size class has a
-/// one-word buffer past a page boundary and the small class an exact page multiple: a word (the
-/// placeholder's size), [`KV_PROBE_EXACT`] and a word past it, and a word past [`KV_LARGE_FROM`].
+/// A probe size a word past half of [`KV_PROBE_EXACT`]: a driver commits less than
+/// [`KV_PROBE_EXACT`] for it only with a page of a quarter of that or less, past whose multiple it
+/// then sits a word, so the step its class must take covers that page; [`kv_alloc_cost_from`] can
+/// split the classes just past it.
+const KV_PROBE_MID: u64 = KV_PROBE_EXACT / 2 + 4;
+
+/// The dedicated allocations [`probe_kv_alloc_cost`] measures: a word (the placeholder's size),
+/// [`KV_PROBE_MID`], [`KV_PROBE_EXACT`] and a word past it, and a word past [`KV_LARGE_FROM`].
 /// Kept small on purpose: on a unified-memory device the pages a probe frees stay counted as in
 /// use by the live budget for a while, so every probed byte is room the context fit does not see
 /// (a probe a word past `DEDICATED_MIN` cost about 80 MiB of reported room on the integrated GPU
 /// here). A driver that rounds only allocations larger than the largest probe further is not
 /// seen; sizes between probes are priced by the step their class measured.
-const KV_COST_PROBES: [u64; 4] = [4, KV_PROBE_EXACT, KV_PROBE_EXACT + 4, KV_LARGE_FROM + 4];
+const KV_COST_PROBES: [u64; 5] = [
+    4,
+    KV_PROBE_MID,
+    KV_PROBE_EXACT,
+    KV_PROBE_EXACT + 4,
+    KV_LARGE_FROM + 4,
+];
 
 /// Allocations [`dedicated_commit`] measures per attempt at a probe size.
 const KV_COST_PROBE_ROUNDS: usize = 3;
@@ -1661,48 +1672,75 @@ struct KvProbe {
     committed: Option<u64>,
 }
 
-/// The [`KvAllocCost`] the probes support. The per-allocation overhead is what the exact-multiple
-/// probe ([`KV_PROBE_EXACT`]) committed past its size (0 if it was not measured). Each class's
-/// step is the smallest power of two, at least the class's memory-requirements alignment, that
-/// prices every measured probe of the class, overhead added, at no less than it committed; a class
-/// with no measured probe takes its unmeasured guess. Returns whether anything was measured.
+/// The [`KvAllocCost`] the probes support. Returns whether anything was measured.
+///
+/// The per-allocation overhead is the least any measured probe committed past its size: a cost
+/// every allocation pays is never more than that, and a driver's rounding only adds to it, so the
+/// figure can over-state the cost by a probe's rounding but never under-state it. 0 where nothing
+/// was measured.
+///
+/// The classes split just past [`KV_PROBE_MID`] or at [`KV_LARGE_FROM`], whichever prices the
+/// measured probes lower in all (a tie keeps [`KV_LARGE_FROM`]): a driver whose pages grow
+/// between [`KV_PROBE_MID`] and [`KV_PROBE_EXACT`] would otherwise have the coarser page charged
+/// to every small buffer. The finer split is a candidate only where [`KV_PROBE_MID`] was
+/// measured and committed less than [`KV_PROBE_EXACT`]: then, as the largest probe of its small
+/// class, it sets a step that covers the page at its size, and so every smaller size's, and every
+/// size past it takes the large class's step, which over-prices a size between the two probes
+/// rather than under-pricing it. Both rest on a driver's pages being powers of two that do not
+/// shrink as the size grows. Each class's step is the smallest power of two, at least the class's
+/// memory-requirements alignment, that prices every measured probe of the class, overhead added,
+/// at no less than it committed; a class with no measured probe takes its unmeasured guess.
 fn kv_alloc_cost_from(probes: &[KvProbe]) -> (KvAllocCost, bool) {
-    let overhead = probes
-        .iter()
-        .find(|p| p.size == KV_PROBE_EXACT)
-        .and_then(|p| p.committed)
-        .map_or(0, |c| c.saturating_sub(KV_PROBE_EXACT));
-    let step = |large: bool, unmeasured: u64| {
-        let class = || {
-            probes
-                .iter()
-                .filter(move |p| (p.size >= KV_LARGE_FROM) == large)
+    let measured = || probes.iter().filter_map(|p| Some((p.size, p.committed?)));
+    let overhead = measured()
+        .map(|(size, c)| c.saturating_sub(size))
+        .min()
+        .unwrap_or(0);
+    let cost_at = |large_from: u64| {
+        let step = |large: bool, unmeasured: u64| {
+            let class = || {
+                probes
+                    .iter()
+                    .filter(move |p| (p.size >= large_from) == large)
+            };
+            let floor = class()
+                .map(|p| p.alignment)
+                .fold(fill_span(1), u64::max)
+                .next_power_of_two();
+            let covering = class()
+                .filter_map(|p| {
+                    let c = p.committed?;
+                    Some(rounding_that_covers(
+                        p.size,
+                        floor,
+                        c.saturating_sub(overhead),
+                    ))
+                })
+                .max();
+            (
+                covering.unwrap_or(unmeasured).max(floor),
+                covering.is_some(),
+            )
         };
-        let floor = class()
-            .map(|p| p.alignment)
-            .fold(fill_span(1), u64::max)
-            .next_power_of_two();
-        let measured = class()
-            .filter_map(|p| {
-                let c = p.committed?;
-                Some(rounding_that_covers(
-                    p.size,
-                    floor,
-                    c.saturating_sub(overhead),
-                ))
-            })
-            .max();
+        let (small, small_measured) = step(false, KV_SMALL_STEP_UNMEASURED);
+        let (large, large_measured) = step(true, KV_LARGE_STEP_UNMEASURED);
         (
-            measured.unwrap_or(unmeasured).max(floor),
-            measured.is_some(),
+            KvAllocCost::new(small, large, large_from, overhead),
+            small_measured || large_measured,
         )
     };
-    let (small, small_measured) = step(false, KV_SMALL_STEP_UNMEASURED);
-    let (large, large_measured) = step(true, KV_LARGE_STEP_UNMEASURED);
-    (
-        KvAllocCost::new(small, large, KV_LARGE_FROM, overhead),
-        small_measured || large_measured,
-    )
+    let priced =
+        |cost: &KvAllocCost| -> u64 { measured().map(|(size, _)| cost.committed(size)).sum() };
+    let default = cost_at(KV_LARGE_FROM);
+    if !measured().any(|(size, c)| size == KV_PROBE_MID && c < KV_PROBE_EXACT) {
+        return default;
+    }
+    let finer = cost_at(KV_PROBE_MID + 1);
+    if priced(&finer.0) < priced(&default.0) {
+        finer
+    } else {
+        default
+    }
 }
 
 /// [`Backend::kv_alloc_cost`] for this device, measured off dedicated allocations of
@@ -8411,69 +8449,148 @@ mod tests {
         assert_eq!(probe_attempt_commit(&[], size), None, "no rounds");
     }
 
-    /// The cost the probes support, on hand-made drivers, each probe at memory-requirements
-    /// alignment 16. Every measured probe is priced at no less than it committed, and:
+    /// The most a KV buffer of `size` bytes may be priced past what it commits by `cost`: a small
+    /// one (below `cost`'s split) one [`KV_PROBE_EXACT`], a large one one [`KV_LARGE_FROM`] (the
+    /// most a large-page step rounds it up by) and a [`KV_PRICE_SLACK_PART`]th of its size, for
+    /// steps coarser than a large page. A price past that is a probe that measured something
+    /// other than the buffer.
+    fn kv_price_slack(size: u64, cost: &KvAllocCost) -> u64 {
+        if size < cost.large_from() {
+            KV_PROBE_EXACT
+        } else {
+            KV_LARGE_FROM + size / KV_PRICE_SLACK_PART
+        }
+    }
+
+    /// The share of its size [`kv_price_slack`] lets a large buffer be priced past what it
+    /// commits beyond one large page.
+    const KV_PRICE_SLACK_PART: u64 = 16;
+
+    /// The cost the probes support, on hand-made drivers, each a commitment for every size and
+    /// each probe at memory-requirements alignment 16. Every size of a sweep through both
+    /// classes and across both splits, not only the probes, is priced at no less than its driver
+    /// commits, and at no more than the GPU test's slack past it; and:
     /// - the figures RADV gave on the integrated GPU (every allocation rounded up to 4 KiB) price
     ///   both classes at 4 KiB with no overhead;
     /// - a driver mapping large allocations with 2 MiB pages charges that step to the large class
     ///   only, so a placeholder still costs a page, not 2 MiB;
-    /// - a driver using 64 KiB pages past 64 KiB charges that step to the whole small class, a
-    ///   placeholder included: the classes are no finer than the probes;
-    /// - a fixed cost per allocation is read off the exact-multiple probe and added to every
-    ///   buffer, an exact page multiple included;
+    /// - a driver whose pages grow past `KV_PROBE_MID` splits the classes just past it, so a
+    ///   placeholder still costs the smaller page, and that growth is not read as a cost per
+    ///   allocation; one whose pages grow below it prices its small class at the page there;
+    /// - a fixed cost per allocation is added to every buffer, an exact page multiple included,
+    ///   also where it is larger than a page;
     /// - nothing measured takes the guesses.
     #[test]
     fn kv_alloc_cost_prices_every_probe_by_its_class() {
         const KIB: u64 = 1 << 10;
         const MIB: u64 = 1 << 20;
-        let probes = |committed: [Option<u64>; 4]| -> Vec<KvProbe> {
-            KV_COST_PROBES
-                .iter()
-                .zip(committed)
-                .map(|(&size, committed)| KvProbe {
-                    size,
-                    alignment: 16,
-                    committed,
-                })
-                .collect()
+        let pages = |small: u64, large: u64, from: u64, overhead: u64| {
+            move |size: u64| {
+                size.next_multiple_of(if size < from { small } else { large }) + overhead
+            }
         };
-        // In `KV_COST_PROBES` order: 4 B, 64 KiB, 64 KiB + 4, 2 MiB + 4.
-        let cases = [
+        // A hand-made driver: its name, what it commits for every size, and the cost pinned for it.
+        type Driver = (&'static str, Box<dyn Fn(u64) -> u64>, Option<KvAllocCost>);
+        let cases: [Driver; 9] = [
             (
                 "4 KiB pages",
-                [4 * KIB, 64 * KIB, 68 * KIB, 2 * MIB + 4 * KIB],
-                KvAllocCost::new(4 * KIB, 4 * KIB, 2 * MIB, 0),
+                Box::new(pages(4 * KIB, 4 * KIB, 0, 0)),
+                Some(KvAllocCost::new(4 * KIB, 4 * KIB, 2 * MIB, 0)),
             ),
             (
                 "2 MiB pages from 2 MiB",
-                [4 * KIB, 64 * KIB, 68 * KIB, 4 * MIB],
-                KvAllocCost::new(4 * KIB, 2 * MIB, 2 * MIB, 0),
+                Box::new(pages(4 * KIB, 2 * MIB, 2 * MIB, 0)),
+                Some(KvAllocCost::new(4 * KIB, 2 * MIB, 2 * MIB, 0)),
             ),
             (
                 "64 KiB pages past 64 KiB",
-                [4 * KIB, 64 * KIB, 128 * KIB, 2 * MIB + 64 * KIB],
-                KvAllocCost::new(64 * KIB, 64 * KIB, 2 * MIB, 0),
+                Box::new(pages(4 * KIB, 64 * KIB, 64 * KIB + 1, 0)),
+                Some(KvAllocCost::new(4 * KIB, 64 * KIB, KV_PROBE_MID + 1, 0)),
+            ),
+            (
+                "64 KiB pages from 32 KiB",
+                Box::new(pages(4 * KIB, 64 * KIB, 32 * KIB, 0)),
+                Some(KvAllocCost::new(64 * KIB, 64 * KIB, 2 * MIB, 0)),
+            ),
+            (
+                "32 KiB pages from 16 KiB",
+                Box::new(pages(4 * KIB, 32 * KIB, 16 * KIB, 0)),
+                None,
+            ),
+            (
+                "4 KiB pages below 64 KiB, 256 KiB from it (the AMD Windows driver)",
+                Box::new(pages(4 * KIB, 256 * KIB, 64 * KIB, 0)),
+                Some(KvAllocCost::new(16, 256 * KIB, KV_PROBE_MID + 1, 4092)),
+            ),
+            (
+                "64 KiB pages, 2 MiB from 2 MiB (the NVIDIA MX550)",
+                Box::new(pages(64 * KIB, 2 * MIB, 2 * MIB, 0)),
+                Some(KvAllocCost::new(64 * KIB, 2 * MIB, 2 * MIB, 0)),
             ),
             (
                 "512 B per allocation",
-                [
-                    4 * KIB + 512,
-                    64 * KIB + 512,
-                    68 * KIB + 512,
-                    2 * MIB + 4 * KIB + 512,
-                ],
-                KvAllocCost::new(4 * KIB, 4 * KIB, 2 * MIB, 512),
+                Box::new(pages(4 * KIB, 4 * KIB, 0, 512)),
+                Some(KvAllocCost::new(4 * KIB, 4 * KIB, 2 * MIB, 512)),
+            ),
+            (
+                "8 KiB per allocation, past the page",
+                Box::new(pages(4 * KIB, 4 * KIB, 0, 8 * KIB)),
+                Some(KvAllocCost::new(4 * KIB, 4 * KIB, 2 * MIB, 8 * KIB)),
             ),
         ];
-        for (name, committed, want) in cases {
-            let (cost, measured) = kv_alloc_cost_from(&probes(committed.map(Some)));
+        let sweep = [
+            4,
+            16,
+            100,
+            4096,
+            4100,
+            20_000,
+            30_000,
+            33_000,
+            40_000,
+            KV_PROBE_EXACT / 2,
+            KV_PROBE_MID,
+            KV_PROBE_EXACT - 4,
+            KV_PROBE_EXACT,
+            KV_PROBE_EXACT + 4,
+            73_728,
+            100_000,
+            MIB,
+            MIB + 4,
+            2 * MIB - 4,
+            2 * MIB,
+            2 * MIB + 4,
+            3 * MIB,
+            5 * MIB + 12,
+            48 * MIB + 8,
+        ];
+        let probes = |commit: &dyn Fn(u64) -> u64| -> Vec<KvProbe> {
+            KV_COST_PROBES
+                .iter()
+                .map(|&size| KvProbe {
+                    size,
+                    alignment: 16,
+                    committed: Some(commit(size)),
+                })
+                .collect()
+        };
+        for (name, commit, want) in &cases {
+            let (cost, measured) = kv_alloc_cost_from(&probes(commit.as_ref()));
             assert!(measured, "{name}");
-            assert_eq!(cost, want, "{name}");
-            for (&size, c) in KV_COST_PROBES.iter().zip(committed) {
+            if let Some(want) = want {
+                assert_eq!(cost, *want, "{name}");
+            }
+            for size in sweep {
+                let (priced, c) = (cost.committed(size), commit(size));
+                let slack = kv_price_slack(size, &cost);
                 assert!(
-                    cost.committed(size) >= c,
-                    "{name}: {size} B priced {} under the {c} committed",
-                    cost.committed(size)
+                    priced >= c,
+                    "{name}: {size} B priced {priced} under the {c} committed, by {cost:?}"
+                );
+                assert!(
+                    priced <= c + slack,
+                    "{name}: {size} B priced {priced}, more than {slack} B past the {c} committed, \
+                     by {cost:?}"
                 );
             }
         }
@@ -8481,8 +8598,16 @@ mod tests {
             KvAllocCost::new(4 * KIB, 4 * KIB, 2 * MIB, 512).committed(64 * KIB),
             64 * KIB + 512
         );
+        let unmeasured: Vec<KvProbe> = KV_COST_PROBES
+            .iter()
+            .map(|&size| KvProbe {
+                size,
+                alignment: 16,
+                committed: None,
+            })
+            .collect();
         assert_eq!(
-            kv_alloc_cost_from(&probes([None; 4])),
+            kv_alloc_cost_from(&unmeasured),
             (
                 KvAllocCost::new(
                     KV_SMALL_STEP_UNMEASURED,
@@ -8530,10 +8655,9 @@ mod tests {
     /// first small one opened a shared block of gpu-allocator's, far past its price, and several
     /// shared one allocation.
     ///
-    /// Nor is a buffer priced far past what it commits: a small one by no more than
-    /// `KV_PROBE_EXACT`, a large one by no more than `KV_LARGE_FROM` and a `PRICE_SLACK_PART`th
-    /// of its size. A price past that is a probe that measured something other than the buffer, and
-    /// it refuses contexts that fit.
+    /// Nor is a buffer priced further past what it commits than [`kv_price_slack`] allows: a price
+    /// past that is a probe that measured something other than the buffer, and it refuses
+    /// contexts that fit.
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn kv_buffers_commit_no_more_than_their_price() {
@@ -8550,10 +8674,6 @@ mod tests {
         }
         const N: u64 = 8;
         const ROUNDS: usize = 5;
-        /// The share of its size a large buffer may be priced past what it commits, on top of
-        /// one `KV_LARGE_FROM` (the most a large-page step rounds it up by), for steps coarser
-        /// than a large page.
-        const PRICE_SLACK_PART: u64 = 16;
         let usage = || process_heap_usage(&be.shared).expect("measured, so the usage is read");
         // Memory the driver sets up on a first allocation is not this test's subject.
         drop(
@@ -8606,11 +8726,7 @@ mod tests {
                 committed <= priced,
                 "{size} B: {N} KV buffers committed {committed} B, past the {priced} B priced"
             );
-            let slack = N * if (size as u64) < KV_LARGE_FROM {
-                KV_PROBE_EXACT
-            } else {
-                KV_LARGE_FROM + size as u64 / PRICE_SLACK_PART
-            };
+            let slack = N * kv_price_slack(size as u64, &cost);
             assert!(
                 priced <= committed + slack,
                 "{size} B: {N} KV buffers committed {committed} B and are priced {priced} B by \

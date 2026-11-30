@@ -401,6 +401,11 @@ impl KvAllocCost {
         }
     }
 
+    /// The size from which a buffer is in the large class.
+    pub fn large_from(&self) -> u64 {
+        self.large_from
+    }
+
     /// Bytes the device commits for a KV buffer of `bytes` bytes. Zero bytes is no buffer and
     /// commits nothing: the KV allocation lists pair a buffer with a 0 where a slot has only one.
     pub fn committed(&self, bytes: u64) -> u64 {

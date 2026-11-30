@@ -426,8 +426,15 @@ position 13 over 5.2000e-1", mean KL 0.1081 over 0.027 and top-k cosine 0.604233
 under 0.710600, against the default's 0.3724, 0.02006 and 0.8679, which pass.
 Its float configurations pass with both on. That is the int8 mix of
 B-KQ-FMA-GEMM-UNVERIFIED, now seen on the MX550 too, so no row takes
-`gemm.kq_fma` there. Not measured yet: `gemv.kq_fma` alone (decode only, prefill
-left on int8), its speed and the same six-model check.
+`gemm.kq_fma` there. `gemv.kq_fma` alone (decode only, prefill left on int8) is
+on there since 2026-11-30 by the device row `nvidia-mx550-gemv-kq-fma`: tg64
++20.4% (d0) and +14.5% (d4096) on Qwen3-0.6B, +3.2% and +2.9% on gemma-3, every
+row passing, the moved checks in its evidence and the CHANGELOG. gemma-3's
+decode moves away with it whether or not its other formats stay on int8: with
+every decode format off int8 its `gpu-ub32` `topk_cos_min` read 0.953 against
+0.946 with the row alone, and tg64 fell to 14.7 t/s against 25.7 for the default
+in the same run, so that drift is the f32 GEMV's, not a mix; the tuning table
+has no scope finer than a device, so the row cannot leave gemma out.
 
 ### B-EP-SYNTHETIC-DEVICE-LOST — `ep_matches_single_device_synthetic` loses the device on the Linux laptop (2026-11-30)
 

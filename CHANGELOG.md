@@ -39,6 +39,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The NVIDIA MX550 runs Q4_K and Q6_K decode on the fp32 GEMVs.** A device
+  row, `nvidia-mx550-gemv-kq-fma` (vendor `nvidia`, driver `NVIDIA_PROPRIETARY`,
+  device id 0x1f9f), sets `gemv.kq_fma = true` there; prefill is unchanged.
+  Measured on the MX550 (driver 620.73.04), `infr bench -p 0 -n 64 -r 3` at
+  depth 0 and 4096, three alternated rounds, means: Qwen3-0.6B Q4_K_M tg64 93.77
+  to 112.87 t/s (+20.4%) at d0 and 57.77 to 66.17 (+14.5%) at d4096;
+  gemma-3-1b-it Q4_K_M 26.07 to 26.90 (+3.2%) and 24.87 to 25.60 (+2.9%); pp512
+  within noise. `infr tune check` passes every row with it on six models
+  (Qwen3-0.6B, gemma-3-1b-it, Llama-3.2-1B, Qwen3.5-0.8B and ERNIE-4.5-0.3B at
+  Q4_K_M, and ERNIE-4.5-0.3B at F16), and only decode checks move. Checks that
+  moved away from the CPU reference, with their bounds: on `gpu`, Qwen3-0.6B
+  decode `kl_max` 0.003585 to 0.004248 (0.045) and gemma-3 decode `kl_mean`
+  0.009955 to 0.01121 (0.027); gemma-3's `gpu-ub32` decode on all four, `kl_max`
+  0.07575 to 0.0822 (0.52), `kl_mean` 0.008155 to 0.01121 (0.027),
+  `topk_cos_min` 0.9618 to 0.946 (at least 0.7106), `logit_dev_max` 0.05826 to
+  0.06922 (0.15); Llama-3.2-1B's `gpu-kv-q8-float` decode on all four, `kl_max`
+  0.002822 to 0.002852 (0.012), `kl_mean` 0.000562 to 0.0006105 (0.0014),
+  `topk_cos_min` 0.9982 to 0.9977 (at least 0.9915), `logit_dev_max` 0.009066 to
+  0.01068 (0.023); Qwen3-0.6B's `gpu-kv-q8-float` decode `kl_mean` 0.0008096 to
+  0.0008192 (0.0025); on the float `-static` configurations, Qwen3-0.6B decode
+  `kl_max` 1.095e-05 to 1.332e-05 (8.5e-05) and `kl_mean` 1.186e-06 to 1.557e-06
+  (7.3e-06), and gemma-3 decode `kl_max` 3.073e-04 to 3.463e-04 (0.0018 without
+  coopmat); the other float configurations by less, both ways. On `gpu`,
+  Llama-3.2-1B, Qwen3.5-0.8B and ERNIE Q4 decode are closer on every changed
+  check.
 - **AMD RDNA4 under RADV decodes Q4_K on the float GEMV.** The new table row
   `radv-rdna4-q4k-decode-float` (vendor `amd`, arch `AmdRdna4`, driver
   `MESA_RADV`) sets `mmv_mw.decode_int8@q4_k = false`, so a Q4_K one-row

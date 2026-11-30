@@ -371,13 +371,15 @@ needs a model that has rows in the tolerance table, exits 0 within tolerance and
 Four parameters carry kernels and choices contributed from an RX 580 under RADV
 (PRs 105 to 107 and 112). `gemv.kq_fma` and `attn_split.decode_min_chunk`
 default to what was measured there on that class of device only, so every other
-device runs what it ran before them; `gemm.kq_fma` is off everywhere unless set;
-`queue.family` is on wherever it applies:
+device runs what it ran before them (but for the NVIDIA MX550's `gemv.kq_fma`
+row below); `gemm.kq_fma` is off everywhere unless set; `queue.family` is on
+wherever it applies:
 
 - `gemv.kq_fma` turns on the fp32 decode GEMVs (`native_gemv_kq_fma` for
   Q4_K/Q6_K with its MTP verify twin, `linear_f32_mo`, one-row bf16). Default:
   on where the driver does not report an accelerated packed int8 dot
-  (`dot_accelerated` in `infr tune show --json`).
+  (`dot_accelerated` in `infr tune show --json`), and on the NVIDIA MX550 by a
+  device row (`nvidia-mx550-gemv-kq-fma`).
 - `gemm.kq_fma` turns on the fp32 K-quant prefill GEMM (`native_gemm_kq_fma`:
   Q4_0/Q4_K/Q6_K weights dequantized in-shader, f32 activations) on a device
   without cooperative matrices, in place of the int8 GEMMs where the int8 dot is

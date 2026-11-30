@@ -1095,9 +1095,33 @@ it is. Ranked by likely effect on long-context wall time.
 
    So the kernel is not bound by its K/V reads; the lever is inside the tile
    (fewer shared-memory reads per FMA, occupancy under the 32 KiB shared limit).
-   A default-on row for `gqa_heads` would need an A/B that shows a gain on that
-   class plus the tolerance gate's run; the office can check Intel Xe1, the
-   other device class that takes this kernel.
+   The tiles land at `gqa_heads = 1` under the keep-kernels rule (AGENTS.md).
+   Four more devices were measured the same way (the bench above; ms G = 1 / 2 /
+   4, the mean over rounds of each run's median; bit identity, `matches_cpu` and
+   the cut test passed on each):
+
+   - **Intel Xe1** (i7-1355U, Mesa ANV 26.3.1, the office laptop; four rounds
+     rotated): Qwen3-1.7B shape d512 4.94 / 4.45 / 4.49 (G = 1's range 4.25 to
+     6.26, so not trusted), d8192 93.00 / 92.08 / 92.02, d32768 378.02 / 374.61
+     / 374.91; the nh 32/8 shape d32768 744.96 / 738.64 / 739.36; the windowed
+     Gemma shape flat. About +1% at depth.
+   - **NVIDIA MX550** (TU117, driver 620.73.04; four rounds rotated): Qwen3-1.7B
+     shape d512 1.64 / 1.35 / 1.30, d8192 36.13 (one first-run outlier of 47.36
+     dropped) / 35.62 / 35.60, d32768 146.60 / 144.61 / 144.75; the nh 32/8
+     shape d512 2.81 / 2.91 / 2.72, d8192 69.47 / 69.58 / 70.68 (G = 4's range
+     clear of G = 1's), d32768 284.03 / 286.57 / 287.50; the windowed Gemma
+     shape d512 2.90 / 2.64 / 2.80, flat at depth.
+   - **RX 7900 XTX and Raphael iGPU under the AMD Windows driver** (this box,
+     three rounds, G order 1 2 4 / 4 2 1 / 1 2 4): every XTX cell within about
+     3% of G = 1 and inside its spread (Qwen3-1.7B shape d32768 25.31 / 25.58 /
+     25.78); on the iGPU G > 1 is 0.5 to 0.9% slower with ranges that do not
+     overlap (Qwen3-1.7B shape d32768 976.37 / 981.71 / 981.26).
+
+   Under the depth rule as revised (a change that matches at depth and is faster
+   shallow is taken), the MX550's G = 2 (+21% at d512 on the Qwen3-1.7B shape,
+   matching at depth) and Xe1's G = 2 are row candidates: the office runs an
+   end-to-end A/B (pp512 at d0, d8192 and d32768, G = 2 against 1) on each
+   before proposing one. No row for the two AMD Windows devices or RADV.
 
 3. **On the AMD Windows driver the coopmat flash prefill is held to its 32-row
    tile (read, certain; cost not measured).** `attention_prefill_flash` picks

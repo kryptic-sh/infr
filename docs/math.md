@@ -29,9 +29,8 @@ allowlist.
 **Platforms.** The bits depend on nothing but IEEE 754 arithmetic, so they
 should be the same everywhere. What has been run: Windows (MSVC) and Linux
 (glibc, under WSL) on one AVX-512 Ryzen, each with `target-cpu=native` and with
-a baseline `x86-64` build, all giving identical grid hashes. aarch64 has only
-been compiled (`cargo clippy --target aarch64-apple-darwin`); CI's macOS job is
-the first run there, and its grid hashes will say.
+a baseline `x86-64` build, all giving identical grid hashes. aarch64 runs in
+CI's macOS job, where `grid_hashes` holds the same checked-in values.
 
 **`powf`.** The fast path's error bound and the exact-result handling are argued
 in `crates/infr-core/src/math/pow.rs`: `x^y` can be exactly a rounding boundary

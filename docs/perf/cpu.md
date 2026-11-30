@@ -549,9 +549,50 @@ dense model (pp2048 +2.5 to +4.8% at eight, every round above four), and
 shallow; eight is ahead of six or level at pp2048 on all three and at pp512 on
 two, and on real text the two trade places (six +2.2% against +0.2% on SmolLM3,
 eight +2.8% against +0.9% on Qwen3-1.7B, level on Qwen3-8B and the MoE). Four,
-six and eight stay behind the setting. Zen 4's microbench prefers six on Q6_K,
-so the 7600's end-to-end A/B (`kernels.cpu.packed_tile=6` against unset) decides
-whether its default should differ; not run yet.
+six and eight stay behind the setting.
+
+**End to end on the Ryzen 5 7600** (Zen 4, Arch Linux, 6 cores). Zen 4's
+microbench preferred six on Q6_K, so this checks whether that holds end to end.
+It used a release build at `9cae897b`, which has this change, and the same
+commands as above with the setting at 4, 6 and 8. That build is from before
+`f67c4ced`, so the bench prompt was the old ids 0 to 99; on a dense model the
+work does not depend on the ids. The order was rotated each round over six
+rounds, serialized by hand with no other agent job started (no `agent-lock` on
+this box). The busy share of all CPUs over each run was 94 to 96%, and the
+1-minute load stayed at 11 to 12 on 12 threads, which is the run itself.
+
+The models were Qwen3-1.7B Q4_K_M (Q4_K except half its `attn_v` and `ffn_down`
+layers and the tied embedding, which are Q6_K) and Qwen3-1.7B Q6_K, both from
+the HF cache. The real text was the same 3236-token prompt. The pp512/pp2048
+rounds and the real-text rounds were two separate six-round runs; a bench cell
+is three reps a round, a real-text cell one prefill a round. Each cell is the
+mean in t/s, with the range across rounds. The ratio columns give the rounds the
+first tile was ahead in:
+
+| Model             | Cell   | 4                   | 6                   | 8                   | 6/4         | 8/4         | 6/8         |
+| ----------------- | ------ | ------------------- | ------------------- | ------------------- | ----------- | ----------- | ----------- |
+| Qwen3-1.7B Q4_K_M | pp512  | 437.7 (433.9–448.1) | 443.7 (439.4–454.0) | 439.5 (437.5–443.5) | +1.4% (6/6) | +0.4% (5/6) | +1.0% (6/6) |
+| Qwen3-1.7B Q4_K_M | pp2048 | 254.1 (251.2–257.3) | 255.2 (251.1–258.9) | 254.9 (252.3–259.7) | +0.4% (3/6) | +0.3% (4/6) | +0.1% (4/6) |
+| Qwen3-1.7B Q4_K_M | real   | 193.8 (186.4–197.6) | 195.1 (188.2–201.0) | 190.8 (186.6–198.4) | +0.7% (5/6) | −1.6% (2/6) | +2.3% (6/6) |
+| Qwen3-1.7B Q6_K   | pp512  | 378.6 (377.2–381.6) | 383.3 (382.0–385.2) | 383.1 (382.0–384.7) | +1.2% (6/6) | +1.2% (6/6) | +0.1% (4/6) |
+| Qwen3-1.7B Q6_K   | pp2048 | 231.7 (230.5–232.6) | 234.3 (232.5–238.6) | 233.5 (232.1–236.5) | +1.1% (6/6) | +0.8% (6/6) | +0.3% (4/6) |
+| Qwen3-1.7B Q6_K   | real   | 175.7 (170.5–181.7) | 182.3 (176.5–187.0) | 176.2 (175.3–178.3) | +3.7% (6/6) | +0.2% (4/6) | +3.5% (6/6) |
+
+On the 7600 six is never behind eight. At pp512 and pp2048 the two are within
+about 1%. On real text six leads by 3.5% on the Q6_K file, at least 0.6% in
+every round, and by 2.3% on the Q4_K_M file, where the rounds range from +0.1%
+(a near tie) to +4.9%. Eight gains much less over four here than on the 9950X3D:
+at most 1.2% on the benches, against 2.3 to 7.6% there.
+
+Six is ahead on the Q6_K file at every cell, so the microbench's preference
+holds end to end there. On the Q4_K_M file the picture is weaker: six leads only
+on real text, and that file's Q6_K tensors are about a fifth of its linear
+weight bytes, enough to carry part of the gain; the microbench found eight 0.5
+to 5% faster than six on Q4_K. So the data supports six for Q6_K on Zen 4 and
+does not settle whether Q4_K should follow, nor whether a per-format default
+would hold on the 9950X3D, where no Q6_K-heavy model was measured. The default
+stays eight until that is decided. On a 7600, `--set kernels.cpu.packed_tile=6`
+is faster or level in every cell measured.
 
 ## The bottleneck ranking (why the list is ordered as it is)
 

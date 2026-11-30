@@ -12835,8 +12835,10 @@ The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
   KiB on the Ryzen 5 7600 (solo and with the SMT sibling busy), so splitting the
   reduction has nothing to win (plan 21 S4, closed). The token tile it ran with
   is now `kernels.cpu.packed_tile`, default eight (S4b); the 7600 favours six on
-  Q6_K in that microbench, and its end-to-end A/B of six against eight is not
-  run.
+  Q6_K in that microbench. End to end on the 7600, six is level with eight at
+  pp512/pp2048 and ahead on real text, by 3.5% on Qwen3-1.7B Q6_K (every round)
+  and 2.3% on Q4_K_M (`perf/cpu.md`). Open: six for Q6_K on Zen 4, and whether
+  Q4_K or the 9950X3D should follow.
 - **The MoE expert GEMMs' blocking and largest-first order are off by default**
   (`kernels.cpu.moe_blocking`, `kernels.cpu.moe_largest_first`; plan 21 S3).
   Both are bit-identical. On the 9950X3D the blocking gained on `infr bench`'s

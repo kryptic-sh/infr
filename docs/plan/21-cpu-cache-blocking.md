@@ -208,8 +208,13 @@ width (`repack::bench::every_tile_width_gives_the_single_token_bits`,
 token swap in the eight-token Q4_K tile and a planted skipped remainder token on
 the Q6_K path. Six rounds against four: eight gained +2.5 to +4.8% at pp2048 and
 +2.3 to +7.6% at pp512 on Qwen3-1.7B, SmolLM3-3B and Qwen3-8B, and +0.2 to +2.8%
-on real text, Qwen3-30B-A3B included. **Open:** the 7600's microbench prefers
-six on Q6_K, so its end-to-end A/B (`packed_tile=6` against unset) is owed.
+on real text, Qwen3-30B-A3B included. **On the 7600** (2026-12-01, six rotated
+rounds, Qwen3-1.7B Q4_K_M and Q6_K), six is never behind eight. It is level at
+pp512/pp2048, within about 1%, and ahead on real text by 3.5% (Q6_K, every
+round) and 2.3% (Q4_K_M, one round a near tie). **Open:** six for Q6_K on Zen 4
+is supported; whether Q4_K follows (its microbench preferred eight) and whether
+a per-format default holds on the 9950X3D, where no Q6_K-heavy model was
+measured, are not settled.
 
 ## S5 and S7 status
 

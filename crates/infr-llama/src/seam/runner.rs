@@ -601,12 +601,40 @@ pub(crate) fn generate_dense_backend(
 /// `generate_dense_backend_bound`'s `prefill_logits`), and what it got back.
 #[derive(Default)]
 pub(crate) struct PrefillTap {
-    /// Run the head over each chunk's last row only, rather than over every row.
-    pub(crate) last_only: bool,
+    /// Which of each chunk's rows the head runs over.
+    pub(crate) rows: TapRows,
     /// `[positions.len() * vocab]` logits.
     pub(crate) logits: Vec<f32>,
     /// The position each row of `logits` is the next-token distribution after.
     pub(crate) positions: Vec<usize>,
+    /// The first position of each batched-prefill chunk, in order, whether or not the head ran
+    /// over any of its rows.
+    pub(crate) chunk_starts: Vec<usize>,
+}
+
+/// Which rows of a batched-prefill chunk [`PrefillTap`]'s head runs over: always a run of the
+/// chunk's trailing rows, which is what the graph's head takes (`logits_rows`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TapRows {
+    /// Every row.
+    #[default]
+    All,
+    /// The last row.
+    LastOfChunk,
+    /// The rows at this prompt position and after; none in a chunk that ends before it.
+    From(usize),
+}
+
+impl TapRows {
+    /// How many trailing rows of the `m`-row chunk starting at position `start` the head runs
+    /// over.
+    pub(crate) fn head_rows(self, start: usize, m: usize) -> usize {
+        match self {
+            TapRows::All => m,
+            TapRows::LastOfChunk => 1,
+            TapRows::From(p) => (start + m).saturating_sub(p).min(m),
+        }
+    }
 }
 
 /// The dense forward. `prebound`, when given, is what an earlier call on this same `be` bound (see
@@ -671,11 +699,12 @@ pub(crate) fn generate_dense_backend_bound(
     // the pre-existing behavior.
     req: Option<&crate::sampling::RequestCtx>,
     // Teacher-forced scoring (`crate::tolerance`): when `Some`, every ORDINARY batched-prefill
-    // chunk also runs the LM head over all of its rows, or over its last row only
-    // (`PrefillTap::last_only`), and appends their logits and positions to the tap, in position
-    // order. The layer ops are the production prefill's unchanged; only the head is added. Left
-    // empty when the prompt takes no batched prefill (a suffix of two tokens or fewer, or a model
-    // without one). `None` everywhere but that harness: no head, no buffer, no download.
+    // chunk also runs the LM head over the trailing rows `PrefillTap::rows` names (all of them,
+    // the last, or those from a position on), and appends their logits and positions to the
+    // tap, in position order. The layer ops are the production prefill's unchanged; only the
+    // head is added. Left empty when the prompt takes no batched prefill (a suffix of two tokens
+    // or fewer, or a model without one). `None` everywhere but that harness: no head, no
+    // buffer, no download.
     mut prefill_logits: Option<&mut PrefillTap>,
     // Teacher-forced scoring of a routed-expert model: when `Some`, every graph the ordinary
     // prefill and the per-token decode build also reads back each router-selected layer's own
@@ -1882,7 +1911,8 @@ pub(crate) fn generate_dense_backend_bound(
     // `batch = 1` is the normal decode path; `batch > 1` is the batched-prefill path.
     // Scratch tensors scale by `batch`; the LM head runs on the last `logits_rows` tokens —
     // 1 everywhere except speculative VERIFY, which needs the distribution after every
-    // candidate (logits output = [logits_rows, vocab], logits_rows ∈ {0, 1, batch}).
+    // candidate, and the teacher-forced harness's prefill head, which may ask for any trailing
+    // run of a chunk's rows (logits output = [logits_rows, vocab], 0 <= logits_rows <= batch).
     // `logits_rows == 0` builds a HEADLESS graph (no logits Output, no LM-head tail at all) —
     // the batched-prefill chunks, whose logits nothing consumes (task #27).
     // `denoise`: build the DiffusionGemma canvas-denoise variant of this layer stack instead of
@@ -3177,6 +3207,8 @@ pub(crate) fn generate_dense_backend_bound(
             } else {
                 AttnMask::Causal
             };
+            #[cfg(feature = "mutations")]
+            let mask = crate::mutation::attention_mask(c, mask);
             // gemma4: attn scale 1.0 (QK-norm controls magnitude); everyone else 1/√hd.
             let scale = if gemma4 {
                 1.0
@@ -5139,18 +5171,18 @@ pub(crate) fn generate_dense_backend_bound(
                 dim: ne as u32,
                 eps,
             });
-            // For batch > 1 with logits_rows == 1: the LM head runs only on the LAST token's
-            // hidden state — extract it via Op::Copy before the projection so the logits output is
-            // [vocab]. Speculative verify passes logits_rows == batch and runs the head over every
-            // row instead (no Copy).
-            let lm_in = if batch > 1 && logits_rows == 1 {
-                let hn_last = g.internal(f32d(ne));
+            // For logits_rows < batch: the LM head runs only on the LAST `logits_rows` tokens'
+            // hidden states — extract them via Op::Copy before the projection so the logits output
+            // is [logits_rows, vocab] (production decode asks for one row). Speculative verify
+            // passes logits_rows == batch and runs the head over every row instead (no Copy).
+            let lm_in = if logits_rows < batch {
+                let hn_last = g.internal(f32d(ne * logits_rows));
                 g.push(Op::Copy {
                     src: hn,
-                    src_off: ((batch - 1) * ne) as u32,
+                    src_off: ((batch - logits_rows) * ne) as u32,
                     dst: hn_last,
                     dst_off: 0,
-                    n: ne as u32,
+                    n: (ne * logits_rows) as u32,
                 });
                 hn_last
             } else {
@@ -6247,15 +6279,15 @@ pub(crate) fn generate_dense_backend_bound(
                     // The teacher-forced harness's head (see `prefill_logits`), on the span that
                     // ends the stack: a partial span has no finished residual to run it on.
                     let head_rows = match &prefill_logits {
-                        Some(tap) if span.end == c.n_layer => {
-                            if tap.last_only {
-                                1
-                            } else {
-                                ch.m
-                            }
-                        }
+                        Some(tap) if span.end == c.n_layer => tap.rows.head_rows(cstart, ch.m),
                         _ => 0,
                     };
+                    if let Some(tap) = prefill_logits
+                        .as_deref_mut()
+                        .filter(|_| span.end == c.n_layer)
+                    {
+                        tap.chunk_starts.push(cstart);
+                    }
                     let (mut pf_g, pf_h) = build(
                         ch.m,
                         cstart,

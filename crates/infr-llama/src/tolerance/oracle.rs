@@ -17,8 +17,9 @@
 //!   its marker holds the fingerprint whole and an open with any other is refused. Within it,
 //!   each entry's key is stored verbatim and compared on read
 //!   ([`infr_core::kernel_cache::unseal`]): a content hash of every model shard's bytes; the
-//!   prompt, the step count, the prefill head, how each next token is picked and a digest of any
-//!   forced routing; every path of the engine configuration as text; the architecture and OS. A
+//!   prompt's length and a SHA-256 of its ids, the step count, the prefill head, how each next
+//!   token is picked (the forced tokens as a length and digest too) and a digest of any forced
+//!   routing; every path of the engine configuration as text; the architecture and OS. A
 //!   build with no fingerprint (no sibling sources to hash) cannot open a cache at all.
 //! - **The library reads no environment.** A caller hands an opened [`RefCache`] to the cached
 //!   constructors ([`super::gate::Reference::cached`], [`super::gate::check_cached`]); the plain
@@ -317,6 +318,14 @@ fn generation_name(fingerprint: &str) -> String {
     format!("{GEN_PREFIX}{}", &h[..GEN_HEX])
 }
 
+/// A token list as a key writes it: its length and a SHA-256 of its ids. A deep prompt's ids
+/// written out would pass the envelope's key limit, and the digest tells two lists apart as
+/// surely as the entry's own name does.
+fn token_list(t: &[u32]) -> String {
+    let bytes: Vec<u8> = t.iter().flat_map(|v| v.to_le_bytes()).collect();
+    format!("{} {}", t.len(), hex(&Sha256::digest(&bytes)))
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -329,7 +338,8 @@ fn unix_secs(t: SystemTime) -> u64 {
 // ─── what a reference run is, as bytes ───────────────────────────────────────────
 
 /// A [`ForcedLogits`] of the CPU reference in a defined encoding, field by field, little-endian:
-/// `vocab`, `prefill_rows`, the positions, the sequence, the logits' bits, the routing (a tag,
+/// `vocab`, `prefill_rows`, the chunk starts, the positions, the sequence, the logits' bits, the
+/// routing (a tag,
 /// then its layers, `n_used`, `n_expert`, ids and scores' bits). An error for a run that built
 /// kernels or used the packed int8 dot: the CPU does neither, and neither is read back.
 fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
@@ -341,6 +351,10 @@ fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
     let u = |out: &mut Vec<u8>, v: u64| out.extend_from_slice(&v.to_le_bytes());
     u(&mut out, f.vocab as u64);
     u(&mut out, f.prefill_rows as u64);
+    u(&mut out, f.chunk_starts.len() as u64);
+    for &p in &f.chunk_starts {
+        u(&mut out, p as u64);
+    }
     u(&mut out, f.positions.len() as u64);
     for &p in &f.positions {
         u(&mut out, p as u64);
@@ -380,6 +394,8 @@ fn decode(b: &[u8]) -> Result<ForcedLogits> {
     let vocab = r.usize()?;
     let prefill_rows = r.usize()?;
     let n = r.usize()?;
+    let chunk_starts = (0..n).map(|_| r.usize()).collect::<Result<_>>()?;
+    let n = r.usize()?;
     let positions = (0..n).map(|_| r.usize()).collect::<Result<_>>()?;
     let seq = r.u32s()?;
     let logits = r.f32s()?;
@@ -408,6 +424,7 @@ fn decode(b: &[u8]) -> Result<ForcedLogits> {
         kernels: Vec::new(),
         i8_dot: false,
         routing,
+        chunk_starts,
     })
 }
 
@@ -714,7 +731,6 @@ impl<'a> Oracle<'a> {
     /// in, and that directory's marker holds it whole and refuses any other.
     fn key(&self, weights: &str, q: &Query) -> Vec<u8> {
         use std::fmt::Write;
-        let ids = |t: &[u32]| t.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
         let mut k = String::new();
         let _ = writeln!(k, "infr tolerance reference");
         let _ = writeln!(
@@ -725,13 +741,13 @@ impl<'a> Oracle<'a> {
         );
         k.push_str(weights);
         let _ = writeln!(k, "backend cpu-reference");
-        let _ = writeln!(k, "prompt {}", ids(q.prompt));
+        let _ = writeln!(k, "prompt {}", token_list(q.prompt));
         let _ = writeln!(k, "steps {}", q.steps);
         let _ = writeln!(k, "head {:?}", q.head);
         match q.pick {
             Pick::Greedy => k.push_str("pick greedy\n"),
             Pick::Along(t) => {
-                let _ = writeln!(k, "pick along {}", ids(&t[..q.steps.min(t.len())]));
+                let _ = writeln!(k, "pick along {}", token_list(&t[..q.steps.min(t.len())]));
             }
         }
         match q.route {

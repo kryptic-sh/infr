@@ -22,6 +22,6 @@ pub mod table;
 
 pub use metrics::{score_row, RouteFlip, RouteScore, RowError, RowScore, RunScore, TokenScore};
 pub use table::{
-    lookup, tolerance, Check, Entry, Limit, PathClass, Tolerance, FIRST_ROWS, MIN_TOP1_SCORED,
-    TABLE,
+    lookup, lookup_in, tolerance, Check, Entry, Limit, PathClass, Tolerance, DEEP_TABLE,
+    FIRST_ROWS, MIN_TOP1_SCORED, TABLE,
 };

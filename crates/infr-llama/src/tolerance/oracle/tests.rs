@@ -37,6 +37,7 @@ fn run(seed: u32) -> ForcedLogits {
             ids: (0..8).map(|i| (i + seed) % 4).collect(),
             scores: vec![0.25; 32],
         }),
+        chunk_starts: vec![0, 1],
     }
 }
 
@@ -72,6 +73,20 @@ fn tree(root: &Path) -> Vec<String> {
     out
 }
 
+/// A token list takes the same short line in a key whatever its length, so a deep prompt's key
+/// stays under the envelope's limit, and one id changed anywhere in it changes the line.
+#[test]
+fn a_token_list_keys_by_length_and_digest() {
+    let deep: Vec<u32> = (0..40_000).collect();
+    let line = token_list(&deep);
+    assert!(line.len() < 80, "{line}");
+    assert!(line.starts_with("40000 "), "{line}");
+    let mut other = deep.clone();
+    other[23_456] += 1;
+    assert_ne!(token_list(&other), line);
+    assert_ne!(token_list(&deep[..39_999]), line);
+}
+
 #[test]
 fn a_run_round_trips_through_its_encoding() {
     for r in [
@@ -86,6 +101,7 @@ fn a_run_round_trips_through_its_encoding() {
         assert_eq!(back.positions, r.positions);
         assert_eq!(back.seq, r.seq);
         assert_eq!(back.routing, r.routing);
+        assert_eq!(back.chunk_starts, r.chunk_starts);
     }
     let bytes = encode(&run(1)).unwrap();
     assert!(decode(&bytes[..bytes.len() - 1]).is_err(), "a short tail");

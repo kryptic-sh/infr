@@ -10,7 +10,10 @@
 
 use super::greedy::{greedy, GreedyOutcome};
 use super::oracle::{Oracle, Query, RefCache};
-use super::{lookup, Check, Entry, PathClass, RouteScore, RunScore, FIRST_ROWS, MIN_TOP1_SCORED};
+use super::table::{lookup_in, DEEP_TABLE};
+use super::{
+    lookup, Check, Entry, PathClass, RouteScore, RunScore, FIRST_ROWS, MIN_TOP1_SCORED, TABLE,
+};
 use crate::seam::{ForcedLogits, ForcedOn, PrefillHead, Routing};
 use crate::{EngineConfig, SeamModel};
 use anyhow::{anyhow, Context, Result};
@@ -42,10 +45,14 @@ impl std::fmt::Display for Event<'_> {
 /// diagnostics by kind.
 pub type Log<'a> = &'a mut dyn FnMut(Event<'_>);
 
-/// The table's entry for `table` and `class`, or the error a caller-supplied pair with no row
-/// gets.
-pub(super) fn entry(table: &str, class: PathClass) -> Result<&'static Entry> {
-    lookup(table, class)
+/// The entry of `rows` (a case's table, [`Case::rows`]) for `table` and `class`, or the error a
+/// caller-supplied pair with no row gets.
+pub(super) fn entry(
+    rows: &'static [Entry],
+    table: &str,
+    class: PathClass,
+) -> Result<&'static Entry> {
+    lookup_in(rows, table, class)
         .ok_or_else(|| anyhow!("the tolerance table has no {class:?} row for {table}"))
 }
 
@@ -76,6 +83,27 @@ pub const PROMPTS: [&str; 3] = [
      one give a concrete example from a real processor:",
 ];
 
+/// How deep into its prompt a deep case's tail starts: the KV depth the deep rows
+/// ([`DEEP_TABLE`]) were measured at.
+pub const DEEP_DEPTH: usize = 16384;
+
+/// The prefill rows a deep case scores, at the end of its prompt ([`Case::tail`]).
+pub const DEEP_TAIL: usize = 128;
+
+/// The prompt length, in tokens, that makes a deep case's batched prefill run half a
+/// [`DEEP_TAIL`] past `depth`: the scored tail then reaches back across the chunk boundary at
+/// `depth` for every chunk height that divides it, and the decode reads a cache that deep. A run
+/// whose chunk height puts no boundary inside the tail is reported as not exercising one
+/// ([`evaluate_with`]).
+pub fn deep_prompt_len(depth: usize) -> usize {
+    depth + DEEP_TAIL / 2 + 1
+}
+
+/// The tokens of a deep case's prompt kept as its canary ([`Reference::cached`]): a prompt as
+/// short as the gate's own, of the same model and code, so that a gap in the reference cache's
+/// key shows without recomputing a reference that takes minutes.
+const DEEP_CANARY_TOKENS: usize = 64;
+
 /// A model to score and the token ids of its prompts.
 pub struct Case {
     pub model: SeamModel,
@@ -92,6 +120,10 @@ pub struct Case {
     /// ([`super::greedy::chat_prompt`]), for a model with a chat template. `None` for the
     /// synthetic models, whose vocabulary spells nothing.
     pub chat_prompt: Option<Vec<u32>>,
+    /// `Some(n)` for a deep case: each prompt is scored on its last `n` prefill rows
+    /// ([`PrefillHead::From`]) and its decode rows, against the deep rows ([`DEEP_TABLE`]), and
+    /// no greedy check runs. `None`: every prefill row, against [`TABLE`].
+    pub tail: Option<usize>,
 }
 
 impl Case {
@@ -105,7 +137,25 @@ impl Case {
             model,
             batched_prefill: true,
             chains: true,
+            tail: None,
         })
+    }
+
+    /// The prefill rows a run of `prompt` scores: every one, or a deep case's tail.
+    pub fn head(&self, prompt: &[u32]) -> PrefillHead {
+        match self.tail {
+            None => PrefillHead::All,
+            Some(n) => PrefillHead::From(prompt.len().saturating_sub(n + 1)),
+        }
+    }
+
+    /// The table this case is held to: [`DEEP_TABLE`] for a deep case, else [`TABLE`].
+    pub fn rows(&self) -> &'static [Entry] {
+        if self.tail.is_some() {
+            DEEP_TABLE
+        } else {
+            TABLE
+        }
     }
 }
 
@@ -183,7 +233,7 @@ fn check_along(
 ) -> Result<ForcedLogits> {
     // The two runs may be of models loaded apart (another configuration, a planted bug), so
     // these are answers about the caller's pair, not invariants.
-    if head != PrefillHead::All {
+    if !matches!(head, PrefillHead::All | PrefillHead::From(_)) {
         anyhow::ensure!(
             got.positions
                 .iter()
@@ -550,6 +600,36 @@ pub fn runs_for(table: &str) -> Option<Vec<(&'static str, PathClass)>> {
     Some(runs)
 }
 
+/// The runs of a deep case of the model named `table`, read off its [`DEEP_TABLE`] rows as
+/// [`runs_for`] reads the short prompts' rows, but fewer: the attention and decode kernels at
+/// depth are the same on the static and the replayed decode, and the same at either chunk height
+/// of the int8 prefill, and every run at depth costs a long prefill.
+///
+/// - the Int8 and Float rows every deep model has: the shipped kernels (`gpu`), and the
+///   int8-free ones at both chunk heights;
+/// - a FloatNoCoopmat row adds the int8-free run with the cooperative-matrix tier off, and a KvQ8
+///   row the int8-free run on the q8 KV cache.
+///
+/// `None` for a model without both an Int8 and a Float deep row: no float-weight model has deep
+/// rows yet, and its runs are decided when one does.
+pub fn deep_runs_for(table: &str) -> Option<Vec<(&'static str, PathClass)>> {
+    let deep = |class| lookup_in(DEEP_TABLE, table, class);
+    deep(Float)?;
+    deep(Int8)?;
+    let mut runs = vec![
+        ("gpu", Int8),
+        ("gpu-float", Float),
+        ("gpu-float-ub32", Float),
+    ];
+    if deep(FloatNoCoopmat).is_some() {
+        runs.push(("gpu-float-nocoopmat", FloatNoCoopmat));
+    }
+    if deep(KvQ8).is_some() {
+        runs.push(("gpu-kv-q8-float", KvQ8));
+    }
+    Some(runs)
+}
+
 /// What a model file says of itself, beside the name its rows were found by.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileIdentity {
@@ -635,15 +715,41 @@ impl<'a> Reference<'a> {
         let oracle = Oracle::new(&case.model, cache)?;
         let mut runs = Vec::with_capacity(case.prompts.len());
         let mut served = Vec::new();
+        // A deep prompt's reference takes minutes, so its canary is a prefix as short as the gate's
+        // prompts, which asks the same question of the key and the code, when the cache serves
+        // that prefix. When it does not (stored now, or no cache), a served deep entry is
+        // canaried below instead.
+        let mut canaried = false;
+        if let (Some(_), Some(_), Some(ids)) = (case.tail, cache, case.prompts.first()) {
+            let q = Query::greedy(&ids[..DEEP_CANARY_TOKENS.min(ids.len())], N_DECODE);
+            let (run, hit) = oracle.lookup(&q)?;
+            if hit {
+                oracle.canary(&q, &run)?;
+                canaried = true;
+            }
+        }
         for (pi, ids) in case.prompts.iter().enumerate() {
-            let (run, hit) = oracle.lookup(&Query::greedy(ids, N_DECODE))?;
+            let q = Query {
+                head: case.head(ids),
+                ..Query::greedy(ids, N_DECODE)
+            };
+            let (run, hit) = oracle.lookup(&q)?;
             if hit {
                 served.push(pi);
             }
             runs.push(run);
         }
-        if let Some(&pi) = served.iter().min_by_key(|&&pi| case.prompts[pi].len()) {
-            oracle.canary(&Query::greedy(&case.prompts[pi], N_DECODE), &runs[pi])?;
+        let shortest = served
+            .iter()
+            .filter(|_| !canaried)
+            .min_by_key(|&&pi| case.prompts[pi].len());
+        if let Some(&pi) = shortest {
+            let ids = &case.prompts[pi];
+            let q = Query {
+                head: case.head(ids),
+                ..Query::greedy(ids, N_DECODE)
+            };
+            oracle.canary(&q, &runs[pi])?;
         }
         Ok(Self { case, runs, oracle })
     }
@@ -659,16 +765,13 @@ impl<'a> Reference<'a> {
     /// oracle.
     pub fn along_kv(&self, run: &ForcedLogits, kv: (&str, &str)) -> Result<ForcedLogits> {
         let on = ForcedOn::CpuReference;
+        let steps = run.positions.len() - run.prefill_rows;
+        let head = self.case.head(&run.seq[..run.seq.len() - steps]);
         let got = self
             .oracle
-            .run(&Query::along(
-                run,
-                PrefillHead::All,
-                run.routing.as_ref(),
-                Some(kv),
-            ))
+            .run(&Query::along(run, head, run.routing.as_ref(), Some(kv)))
             .with_context(|| format!("forced run on {on:?}"))?;
-        check_along(on, PrefillHead::All, run, got)
+        check_along(on, head, run, got)
     }
 
     /// Hold the reference's prefill rows to what the case says of its model, adding to
@@ -856,6 +959,7 @@ pub fn evaluate_with(
         on,
     } = *cmp;
     let mut failures = Vec::new();
+    let mut not_exercised = Vec::new();
     let mut outcomes = Vec::with_capacity(runs.len());
     // Per run: an Int8-class run that went without the packed int8 dot on some prompt.
     let mut int8_off = vec![false; runs.len()];
@@ -863,7 +967,7 @@ pub fn evaluate_with(
         outcomes.push(RunOutcome {
             name: name.to_string(),
             class,
-            entry: entry(table, class)?,
+            entry: entry(reference.case.rows(), table, class)?,
             overridden: overridden(gpu_config(name)?, test.model.engine_config()),
             prompts: Vec::new(),
             prefill: None,
@@ -887,7 +991,10 @@ pub fn evaluate_with(
                 None => r.clone(),
                 Some(kv) => reference.along_kv(r, kv)?,
             };
-            let g = forced_with(&test.model, on, edit, PrefillHead::All, r)?;
+            let g = forced_with(&test.model, on, edit, reference.case.head(ids), r)?;
+            if let Some(line) = tail_without_boundary(name, pi, &g) {
+                not_exercised.push(line);
+            }
             int8_off[ri] |= on == ForcedOn::Vulkan && class == Int8 && !g.i8_dot;
             match (entry.route_near_tie, g.routing.is_some()) {
                 (Some(near), true) => {
@@ -984,24 +1091,41 @@ pub fn evaluate_with(
     }
     // A device or setting that turns the packed int8 dot off runs such a configuration on the
     // float kernels, so its Int8 row is met without one int8 kernel being scored.
-    let not_exercised = outcomes
-        .iter()
-        .zip(&int8_off)
-        .filter(|&(_, &off)| off)
-        .map(|(o, _)| {
-            format!(
-                "{}: ran without the packed int8 dot (`caps.i8_dot` off: `kernels.vulkan.i8_dot`, \
-                 the `device.i8_dot` tuning parameter or the device), so its Int8 row scored \
-                 the float kernels, not the int8 ones",
-                o.name
-            )
-        })
-        .collect();
+    for (o, _) in outcomes.iter().zip(&int8_off).filter(|&(_, &off)| off) {
+        not_exercised.push(format!(
+            "{}: ran without the packed int8 dot (`caps.i8_dot` off: `kernels.vulkan.i8_dot`, \
+             the `device.i8_dot` tuning parameter or the device), so its Int8 row scored the \
+             float kernels, not the int8 ones",
+            o.name
+        ));
+    }
     Ok(Evaluation {
         runs: outcomes,
         failures,
         not_exercised,
     })
+}
+
+/// For a run `g` that scored a tail of its prompt ([`PrefillHead::From`]), the line saying it did
+/// not score a chunk's first row appended onto the cache before it, when its chunk height put no
+/// chunk boundary inside the tail; `None` when one did, or when the run scored no tail.
+fn tail_without_boundary(name: &str, pi: usize, g: &ForcedLogits) -> Option<String> {
+    let tail = &g.positions[..g.prefill_rows];
+    let (&first, &last) = (tail.first()?, tail.last()?);
+    if first == 0 || g.chunk_starts.iter().any(|&s| first <= s && s <= last) {
+        return None;
+    }
+    Some(format!(
+        "{name} prompt {pi}: no prefill chunk starts inside the scored tail (positions {first} \
+         to {last}; the last chunks start at {:?}), so no scored row is a chunk's first \
+         appended onto the cache before it",
+        g.chunk_starts
+            .iter()
+            .rev()
+            .take(3)
+            .rev()
+            .collect::<Vec<_>>()
+    ))
 }
 
 /// What [`check`] found: the teacher-forced evaluation and the greedy check.
@@ -1094,7 +1218,17 @@ pub fn check_cached(
         seconds: t0.elapsed().as_secs_f64(),
     });
     let t0 = std::time::Instant::now();
-    let greedy = greedy(key, table, &reference, test, runs, &mut *log)?;
+    let greedy = if test.tail.is_some() {
+        GreedyOutcome {
+            not_exercised: vec![format!(
+                "{key}: a deep case runs no greedy check, so its chained and replayed decode at \
+                 depth are not held to the per-token path"
+            )],
+            ..GreedyOutcome::default()
+        }
+    } else {
+        greedy(key, table, &reference, test, runs, &mut *log)?
+    };
     log(Event::Time {
         key,
         what: "the greedy check",
@@ -1193,6 +1327,92 @@ mod tests {
         }
     }
 
+    /// The deep runs are read off the deep rows as the short ones are off theirs: every deep row
+    /// is scored by a run, every run names a configuration and has a deep row, and the lists of
+    /// the models with deep rows are the ones written here.
+    #[test]
+    fn every_deep_row_is_scored_by_its_models_deep_runs() {
+        for e in DEEP_TABLE {
+            let runs = deep_runs_for(e.model).expect("a model with a deep row has deep runs");
+            assert!(
+                runs.iter().any(|r| r.1 == e.class),
+                "no deep run of {} is scored against its {:?} row: {runs:?}",
+                e.model,
+                e.class
+            );
+            for (name, class) in runs {
+                assert!(gpu_config(name).is_ok(), "{name} names no configuration");
+                assert!(
+                    lookup_in(DEEP_TABLE, e.model, class).is_some(),
+                    "{}: the deep run {name} has no {class:?} row",
+                    e.model
+                );
+            }
+        }
+        let quant = [
+            ("gpu", Int8),
+            ("gpu-float", Float),
+            ("gpu-float-ub32", Float),
+        ];
+        let with = |extra: (&'static str, PathClass)| {
+            let mut v = quant.to_vec();
+            v.push(extra);
+            v
+        };
+        let expected = [
+            ("Qwen3-0.6B-Q4_K_M.gguf", with(("gpu-kv-q8-float", KvQ8))),
+            (
+                "gemma-3-1b-it-Q4_K_M.gguf",
+                with(("gpu-float-nocoopmat", FloatNoCoopmat)),
+            ),
+            ("Qwen3.5-0.8B-Q4_K_M.gguf", quant.to_vec()),
+        ];
+        for (model, runs) in &expected {
+            assert_eq!(deep_runs_for(model).as_ref(), Some(runs), "{model}");
+        }
+        for e in DEEP_TABLE {
+            assert!(
+                expected.iter().any(|(m, _)| *m == e.model),
+                "{} has deep rows and no pinned run list",
+                e.model
+            );
+        }
+        assert_eq!(deep_runs_for("synthetic-f32"), None);
+    }
+
+    /// A tail with a chunk boundary inside it is exercised, one without is reported, and a run that
+    /// scored its whole prompt is never reported.
+    #[test]
+    fn a_tail_without_a_chunk_boundary_is_reported() {
+        let run = |positions: std::ops::Range<usize>, chunk_starts: Vec<usize>| ForcedLogits {
+            prefill_rows: positions.len(),
+            positions: positions.collect(),
+            logits: Vec::new(),
+            vocab: 0,
+            seq: Vec::new(),
+            kernels: Vec::new(),
+            i8_dot: false,
+            routing: None,
+            chunk_starts,
+        };
+        let line = tail_without_boundary("gpu", 0, &run(100..120, vec![0, 64]));
+        assert!(line.is_some_and(|l| l.contains("100") && l.contains("119")));
+        assert_eq!(
+            tail_without_boundary("gpu", 0, &run(100..120, vec![0, 64, 110])),
+            None
+        );
+        // A chunk that starts at the tail's first row has its first row scored too.
+        assert_eq!(
+            tail_without_boundary("gpu", 0, &run(100..120, vec![0, 100])),
+            None
+        );
+        assert!(tail_without_boundary("gpu", 0, &run(100..120, vec![0, 120])).is_some());
+        assert_eq!(
+            tail_without_boundary("gpu", 0, &run(0..120, vec![0, 64])),
+            None
+        );
+    }
+
     /// A file is held to what its name's rows say of the weights: quantized for a model with an
     /// Int8 row, float for one without.
     #[test]
@@ -1218,9 +1438,9 @@ mod tests {
     fn unknown_names_are_errors() {
         assert!(gpu_config("gpu").is_ok());
         assert!(gpu_config("gpu-nope").is_err());
-        assert!(entry("synthetic-f32", Float).is_ok());
-        assert!(entry("synthetic-f32", Int8).is_err());
-        assert!(entry("not-in-the-table.gguf", Float).is_err());
+        assert!(entry(TABLE, "synthetic-f32", Float).is_ok());
+        assert!(entry(TABLE, "synthetic-f32", Int8).is_err());
+        assert!(entry(TABLE, "not-in-the-table.gguf", Float).is_err());
     }
 
     /// The float runs keep the int8 coopmat K-quant GEMM off whatever a user layer set: their pin

@@ -8,6 +8,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_llama::seam::PrefillHead` has a new variant, `From(usize)`**: a
+  teacher-forced run that scores the prompt rows from a position on, the head
+  running over only those rows of each prefill chunk. A `match` that names every
+  variant no longer compiles. **`infr_llama::tolerance::gate::Case` has a new
+  public field, `tail`** (the deep case's scored tail; `None` for every case
+  before it), so a struct literal that names every field no longer compiles.
+  **`infr_llama::seam::ForcedLogits` has a new public field, `chunk_starts`**
+  (where each batched-prefill chunk began), which the reference cache stores
+  too. With the `mutations` feature, `infr_llama::mutation::Planted` has a new
+  variant, `FullAttentionWindow(usize)`.
 - **`infr_core::config::CpuCfg` has a new public field, `packed_tile`**, of the
   new public type `infr_core::config::PackedTile` (see Added), so a struct
   literal that names every field no longer compiles.
@@ -42,6 +52,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **A deep-context tolerance check**: the `gpu_deep_tolerance_*` tests (ignored,
+  opt-in, outside the GPU gate's `test(gpu_seam)` filter; select them with
+  `-E 'test(gpu_deep_tolerance)'`) score Qwen3-0.6B, gemma-3-1b and Qwen3.5-0.8B
+  on a prompt `DEEP_DEPTH` tokens deep against the CPU reference: the last
+  `DEEP_TAIL` prefill rows and the decode after them, where attention reads a
+  cache that deep, held to new rows (`infr_llama::tolerance::DEEP_TABLE`,
+  `lookup_in`, `gate::deep_runs_for`) without touching the short prompts' rows.
+  The prompt is a frozen in-tree text, `tests/fixtures/deep_context.txt`. A
+  change to the attention kernels, the KV formats or paths, or the chunked
+  prefill runs them on the devices it reaches (`docs/gpu-tolerance.md`, "At
+  depth"). `measure_gpu_tolerance` measures at any depth with `INFR_TOL_DEPTH`.
+  The reference cache's key now holds a prompt and the tokens forced along it as
+  a length and a SHA-256 of their ids, not the ids themselves, so a deep
+  prompt's entry fits the envelope's key limit; existing entries go cold once.
 - **`kernels.cpu.packed_tile`** (no env twin; `4`, `6` or `8`, any other value a
   config error at load): the token tile of the packed AVX-512 VNNI GEMM (Q4_K,
   Q5_K, Q6_K prefill `Op::Linear`, MoE expert GEMMs and router), how many tokens

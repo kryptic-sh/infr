@@ -14,7 +14,7 @@
 //! (`docs/gpu-tolerance.md`, "The greedy check").
 
 use crate::Config;
-use infr_core::graph::Graph;
+use infr_core::graph::{AttnMask, Graph};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 
 /// A bug in the graph a model builds.
@@ -33,6 +33,11 @@ pub enum Planted {
     RmsEpsScaled(f32),
     /// The attention sublayer's output of this layer is never added to the residual stream.
     AttnResidualDropped { layer: usize },
+    /// Every full-attention layer reads only the last this-many keys, a sliding window the model
+    /// does not have: what a length clamp or a window applied to the wrong layers does. A
+    /// sequence no longer than the window computes exactly what it did, so only a prompt deeper
+    /// than it can show the bug (the deep case, `docs/gpu-tolerance.md`, "At depth").
+    FullAttentionWindow(usize),
     /// Not a bug of the graph but of how one decode recording is driven: every execution of it
     /// after the first within a generation is fed the token before the one it should be (a
     /// replayed step's, and the first step's of every chained submit after the first). A plan
@@ -90,6 +95,15 @@ pub(crate) fn query_positions(
 pub(crate) fn attention_span(c: &Config, start_pos: usize, batch: usize) -> (u32, u32) {
     let drop = usize::from(c.planted == Some(Planted::MaskDropsLastKey) && start_pos > 0);
     ((start_pos - drop) as u32, (start_pos + batch - drop) as u32)
+}
+
+/// The mask an attention is built with: `mask`, or for [`Planted::FullAttentionWindow`] a
+/// full-attention layer's causal mask narrowed to the planted window.
+pub(crate) fn attention_mask(c: &Config, mask: AttnMask) -> AttnMask {
+    match (c.planted, mask) {
+        (Some(Planted::FullAttentionWindow(w)), AttnMask::Causal) => AttnMask::SlidingWindow(w),
+        _ => mask,
+    }
 }
 
 /// Whether layer `l`'s attention output is added to the residual stream.

@@ -31,6 +31,10 @@ after it: an unticked box means work still owed.
 - [ ] New GPU tests use tolerance testing against a reference (the tolerance
       harness, or a host reference for one op), not a stored hash or golden
       value
+- [ ] A change to the attention kernels, the KV formats or paths, or the chunked
+      prefill also ran the deep-context tolerance tests
+      (`-E 'test(gpu_deep_tolerance)'`, `docs/gpu-tolerance.md`, "At depth") on
+      each device it reaches, named in "How it was checked"
 - [ ] Model math is compared with llama.cpp on the same input
 - [ ] A server feature is tested against a real small model
 - [ ] Every site with the same defect is fixed, and shared code is reused

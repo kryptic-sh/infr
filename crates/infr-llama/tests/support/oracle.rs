@@ -274,6 +274,32 @@ fn the_canary_catches_a_tampered_entry() {
     assert!(e.contains("canary") && e.contains(&name), "{e}");
 }
 
+/// A deep case whose short canary prefix is not in the cache canaries the deep entry it was
+/// served instead: with only the deep entry stored, and tampered with, the cached reference
+/// fails, naming it.
+#[test]
+fn a_deep_case_canaries_its_deep_entry_without_a_stored_prefix() {
+    let root = Root::new("deep-canary");
+    let mut case = synthetic();
+    case.prompts = vec![case.prompts[2].clone()];
+    case.tail = Some(16);
+    let (cache, _) = open(&root, FP, Mode::On);
+    let ids = &case.prompts[0];
+    Oracle::new(&case.model, Some(&cache))
+        .unwrap()
+        .run(&Query {
+            head: case.head(ids),
+            ..Query::greedy(ids, N_DECODE)
+        })
+        .unwrap();
+    let name = tamper_the_only_entry(&cache);
+    let e = match Reference::cached(&case, &cache) {
+        Ok(_) => panic!("a tampered deep entry was served without a canary"),
+        Err(e) => format!("{e:#}"),
+    };
+    assert!(e.contains("canary") && e.contains(&name), "{e}");
+}
+
 /// `CI` turns the cache off whatever is asked; unset, it is `on` by default and not asked for;
 /// each named mode is asked for; an unknown value is an error naming it.
 #[test]

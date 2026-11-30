@@ -873,10 +873,13 @@ in the same process, with nothing global (`crates/infr-llama/tests/planted/`).
   in every graph that does not start at position 0, so each row loses its own
   key (decode and every prefill chunk after the first; the first chunk starts at
   0 and is untouched); (c) the model's `rms_eps` is multiplied by 10 (Qwen3:
-  1e-5 for 1e-6); (f) one layer's attention residual add is not emitted. (a) and
-  (b) depend on the position a graph was built at, so their graphs opt out of
-  the replayed decode (`Graph::no_decode_replay`) and every decode step runs the
-  static path at its own position; the others reach the replayed decode too.
+  1e-5 for 1e-6); (f) one layer's attention residual add is not emitted; (l)
+  every full-attention layer's causal mask is narrowed to a sliding window
+  (`Planted::FullAttentionWindow`), which only a prompt longer than the window
+  can show, so it is demonstrated against the deep case alone ("At depth"). (a)
+  and (b) depend on the position a graph was built at, so their graphs opt out
+  of the replayed decode (`Graph::no_decode_replay`) and every decode step runs
+  the static path at its own position; the others reach the replayed decode too.
 - **Weight bugs** are written into a copy of the model file (the tensor's bytes
   edited at its own offset, everything else as it was), so the backend runs its
   production code on wrong weights: (d) every block of one `ffn_down` times 1.01
@@ -1401,8 +1404,13 @@ INFR_DEV=Vulkan0 cargo nextest run --release --run-ignored all --test-threads 1 
   | test(mtp_head_cpu_vulkan_parity)
   | test(vram_limit_tests))
   & not test(qwen3_14b) & not binary(gemm_bench)
-  & not (test(/_bw$/) | test(logits_tail_time))'
+  & not (test(/_bw$/) | test(logits_tail_time))
+  & not test(gpu_deep_tolerance)'
 ```
+
+The last line keeps the deep-context tests out ("At depth" below): `test(gemma)`
+and `test(qwen35)` would select them, and each runs a prefill thousands of
+tokens deep per configuration.
 
 The second line of `infr-vulkan` binaries came with the kernels of PRs 105 to
 107 (2026-11-22): the float decode GEMVs' streamed parity, decode split-K
@@ -1457,20 +1465,21 @@ short for a batched prefill). On a routed-expert model each comparison against
 the reference also prints a `ROUTE` line: how many of the run's own selections
 differ from the reference's, the widest margin among them, and each one as
 `position/layer:margin`, which is what a row's routing near tie is set from.
-`INFR_TOL_OWN_ROUTING=1` leaves the Vulkan runs on their own routers'
-selections, the comparison as it was before the routing was forced: a distance
-that goes away without it was a routing difference, one that stays is
-arithmetic. One configuration is for diagnosis only (`DIAGNOSIS_CONFIGS`): no
-gate scores it, and `measure_gpu_tolerance` runs it only when `INFR_TOL_ONLY`
-names it. `gpu-no-dp4a-kq` is the shipped configuration without the dp4a K-quant
-prefill GEMM. Every diagnosis configuration splits the int8 kernels, so each
-sets the packed int8 dot on (`device.i8_dot = true` pinned in code, over any
-config layer that turns it off; `forced::int8_on`): where the environment or a
-user's tuning turns it off, they score int8 kernels that a run with that setting
-does not take. The three `gpu-float-nocoopmat*` configurations (the Float ones
-with the whole cooperative-matrix tier off) were diagnosis too until 2026-11-23;
-they are gated now, for gemma-3, and a default measurement runs them for every
-model.
+`INFR_TOL_DEPTH=<tokens>` measures the deep case at that depth instead of the
+three prompts ("At depth" below). `INFR_TOL_OWN_ROUTING=1` leaves the Vulkan
+runs on their own routers' selections, the comparison as it was before the
+routing was forced: a distance that goes away without it was a routing
+difference, one that stays is arithmetic. One configuration is for diagnosis
+only (`DIAGNOSIS_CONFIGS`): no gate scores it, and `measure_gpu_tolerance` runs
+it only when `INFR_TOL_ONLY` names it. `gpu-no-dp4a-kq` is the shipped
+configuration without the dp4a K-quant prefill GEMM. Every diagnosis
+configuration splits the int8 kernels, so each sets the packed int8 dot on
+(`device.i8_dot = true` pinned in code, over any config layer that turns it off;
+`forced::int8_on`): where the environment or a user's tuning turns it off, they
+score int8 kernels that a run with that setting does not take. The three
+`gpu-float-nocoopmat*` configurations (the Float ones with the whole
+cooperative-matrix tier off) were diagnosis too until 2026-11-23; they are gated
+now, for gemma-3, and a default measurement runs them for every model.
 
 **A tuning value left in the environment changes a gate verdict.** `INFR_TUNE`,
 `INFR_TUNE_FILE`, `INFR_TUNE_DISABLE`, `INFR_TUNE_NO_ROWS` and
@@ -1668,15 +1677,16 @@ target, profile, opt level, debug info, flags and features, and every
 target features). It names the generation directory, whose marker holds it
 whole: an open whose fingerprint differs from the marker's is refused. Within a
 generation, each entry's key is stored in the entry verbatim and compared on
-read: a SHA-256 over every shard of the model file; the prompt ids, the step
-count, the prefill head, the tokens forced along (or greedy), a digest of any
-forced routing; every path of the engine configuration as text; the architecture
-and OS. `infr-vulkan` and `infr-metal` are not hashed, so a shader edit keeps
-the cache warm; an edit to any hashed crate starts a new generation cold. A
-build with no fingerprint (no sibling sources) refuses to open the cache. The
-reference case is the model file loaded again under the shipped defaults
-(`forced::reference_case`), as `infr tune check` loads its own, so the key does
-not split by device or mode.
+read: a SHA-256 over every shard of the model file; the prompt's length and a
+SHA-256 of its ids (written out, a deep prompt's ids would pass the envelope's
+key limit), the step count, the prefill head, the tokens forced along (or
+greedy, likewise as a length and digest), a digest of any forced routing; every
+path of the engine configuration as text; the architecture and OS. `infr-vulkan`
+and `infr-metal` are not hashed, so a shader edit keeps the cache warm; an edit
+to any hashed crate starts a new generation cold. A build with no fingerprint
+(no sibling sources) refuses to open the cache. The reference case is the model
+file loaded again under the shipped defaults (`forced::reference_case`), as
+`infr tune check` loads its own, so the key does not split by device or mode.
 
 **When it cannot open.** A cache directory that is read-only or full, or a
 cleanup lock that cannot be made, does not fail the gate: one line,
@@ -1713,6 +1723,146 @@ is `Reference::new`), the `cpu_act_quant` tests, the CPU goldens, the int8
 prefill accuracy test, `measure_gpu_tolerance` — and every test that calls
 `gate::forced_reference` directly. `infr tune check` stays uncached; it logs the
 same three timing lines.
+
+## At depth
+
+The gate's prompts end within a couple of hundred tokens, so nothing above holds
+GPU attention to the CPU reference where a coding agent runs it: thousands of
+tokens deep. The deep case does. It is opt-in, outside the GPU gate's filter,
+because each of its runs is a prefill `DEEP_DEPTH` tokens long:
+
+```text
+INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --test gpu_tolerance \
+  --run-ignored all --test-threads 1 --no-capture -E 'test(gpu_deep_tolerance)'
+```
+
+**A change to the attention kernels, the KV formats or paths, or the chunked
+prefill runs it** on each device the change reaches, and says so in its pull
+request (the template has the box).
+
+**The prompt.** `crates/infr-llama/tests/fixtures/deep_context.txt`: files of
+this repository (its README and `docs/config.md`, two modules of the tolerance
+code, plan 11), joined in a fixed order at a fixed commit, both named on its
+first line. Real prose and code, as an agent's context is, and no repetition: a
+prompt that repeats itself turns attention into copying, whose confident rows
+hide errors. It is frozen (`the_deep_text_is_the_frozen_one` pins its SHA-256
+and its LF line ends, which `.gitattributes` keeps on a Windows checkout), so
+the rows below stay measured on the prompt they are scored on. A model's prompt
+is the text's first `gate::deep_prompt_len(DEEP_DEPTH)` tokens, so its batched
+prefill ends half a `DEEP_TAIL` past `DEEP_DEPTH`; a text shorter than that in a
+model's tokens fails the test by name.
+
+**What is scored.** The last `DEEP_TAIL` prefill rows and the `N_DECODE` decode
+rows after them, nothing earlier: every row of a prompt that deep would be
+gigabytes of logits. Both runs take the head over those rows only
+(`PrefillHead::From`; a chunk that straddles the tail's start runs the head over
+its rows from there, `forced_run_scores_exactly_the_tail_it_names`). The tail
+reaches back across the chunk boundary at `DEEP_DEPTH`, which every chunk height
+that divides it puts there, so the scored rows include a chunk's first rows
+appended onto a deep cache, and the decode reads every row of it. A chunk height
+that puts no boundary inside the tail (a device's default can be one) is not an
+error: the verdict lists that run as not exercising one, naming where its chunks
+start (`ForcedLogits::chunk_starts`). Every scored position is far past
+`FIRST_ROWS`, so a deep case has the `prefill` and `decode` phases only, each
+held to `MIN_TOP1_SCORED` as above. No greedy check runs at depth (the verdict
+lists that as not exercised): the chained and replayed decode are compared with
+the per-token path bit for bit, which does not depend on the depth.
+
+**Runs and rows.** `gate::deep_runs_for` reads a model's runs off its rows in
+`DEEP_TABLE` (`crates/infr-llama/src/tolerance/table.rs`), fewer than the
+gate's: the shipped kernels (`gpu`), and the int8-free ones at both chunk
+heights (`gpu-float`, `gpu-float-ub32`); the int8-free ones with the
+cooperative-matrix tier off for gemma-3 (`gpu-float-nocoopmat`); the q8 KV cache
+(`gpu-kv-q8-float`) for Qwen3, the format the automatic placement turns on when
+a long context does not fit in f16. The static decode and the int8 kernels at
+`SMALL_UBATCH` run the same attention as the replayed decode and the int8 ones
+at the default chunk. The rows are set by the rule "The table" gives, from
+`measure_gpu_tolerance` at `INFR_TOL_DEPTH=16384` on the devices their comments
+name, and nothing in `TABLE` moved for them. A deep row looser than the same
+model's short row is an accuracy gap at depth, recorded in `docs/backlog.md` to
+be closed.
+
+The rows' sources, all at 16K on the Windows box's two AMD GPUs (`DEEP_TABLE`'s
+comments say which run set each value), against the same model's short row:
+
+| Model, class              | Worst KL at 16K (where)                       | Short row's steady KL bound | Deep row's KL bound |
+| ------------------------- | --------------------------------------------- | --------------------------- | ------------------- |
+| Qwen3-0.6B Float          | 9.66e-5 (RX 7900 XTX, `gpu-float-ub32`)       | 8.5e-5                      | 2.0e-4              |
+| Qwen3-0.6B Int8           | 1.96e-2 (RX 7900 XTX without coopmat)         | 4.5e-2                      | 4.0e-2              |
+| Qwen3-0.6B KvQ8           | 7.26e-2 (RX 7900 XTX without coopmat, decode) | 3.9e-2                      | 1.5e-1              |
+| gemma-3-1b Float (smoke)  | 2.32e-4 (RX 7900 XTX, `gpu-float`)            | 2.1e-2                      | 4.7e-4              |
+| gemma-3-1b Int8 (smoke)   | 9.76e-2 (integrated GPU, decode)              | 5.2e-1                      | 2.0e-1              |
+| gemma-3-1b FloatNoCoopmat | 2.03e-5 (RX 7900 XTX)                         | 1.8e-3                      | 4.1e-5              |
+| Qwen3.5-0.8B Float        | 2.12e-5 (RX 7900 XTX, `gpu-float`)            | 1.8e-5                      | 4.3e-5              |
+| Qwen3.5-0.8B Int8         | 5.17e-3 (integrated GPU)                      | 2.0e-2                      | 1.1e-2              |
+
+Four rows come out looser than the short ones' steady bounds: Qwen3-0.6B's Float
+and KvQ8 rows and Qwen3.5-0.8B's Float row, whose worst KL at depth is past the
+short bound, and Qwen3-0.6B's Int8 cosine bound, which the rule's margin alone
+puts below the short row's. Each is an accuracy gap at depth, in
+`docs/backlog.md` (B-DEEP-TOLERANCE-GAPS). gemma-3's rows are far tighter than
+its short ones: the short rows are set by the first positions and by prompts
+ended early, which the deep case does not score.
+
+**What the iGPU shows at depth.** Every int8-free run of Qwen3-0.6B and gemma-3
+on the integrated GPU is wrong at 16K (NaN logits, or logits about 1e6 off), on
+the `attn_nc_fa` path, from somewhere between 12K and 16K tokens of KV on; the
+shipped int8 configuration on the same device, and Qwen3.5 in every
+configuration, are clean. Those runs set no row, and the deep tests of those two
+models fail on that GPU until it is fixed (B-DEEP-IGPU-FLOAT). The short gate
+passes the same configurations there: this is the failure the deep case exists
+to catch.
+
+**The planted window.** `Planted::FullAttentionWindow` narrows every
+full-attention layer's causal mask to a window of `DEEP_DEPTH / 4` keys, as a
+length clamp or a window applied to the wrong layers would. Every gate prompt
+fits inside the window and computes what it did, so the short prompts cannot see
+it; that is the defect class this case exists for.
+`gpu_deep_tolerance_planted_window_qwen3` (built with `--features mutations`)
+holds it to both: the planted copy passes the short prompts' Float row and fails
+the deep one, after the clean copy passes both.
+
+**Measured 2026-12-01** on the RX 7900 XTX (`Vulkan0`, AMD proprietary driver
+`driver_version=0x800161`, Windows 11), Qwen3-0.6B, `gpu-float`, a window of
+4096 keys: on the gate's three prompts the planted copy's worst KL is 5.85e-5
+(prompt 2, position 155), under the short Float row's 8.5e-5, and it passes; at
+16K it fails every limit of the deep Float row, worst KL 14.5 in the tail
+(position 16362, mean 2.14) and 17.3 in the decode (position 16462, mean 2.58),
+with top-1 tokens lost across the tail. The clean copy passed both first.
+
+**Cost.** The CPU reference at 16K takes about 6 minutes for Qwen3-0.6B (and as
+long again for its q8-cache reference), 3.4 for gemma-3-1b and 2.9 for
+Qwen3.5-0.8B on the Ryzen 9950X3D, once; the reference cache keeps it after
+that, about 100 to 170 MB an entry (`DEEP_TAIL` plus `N_DECODE` rows of the
+vocabulary). A run on the RX 7900 XTX takes under a minute; an int8-free run of
+Qwen3-0.6B on the integrated GPU about 12 minutes, so a deep test there runs for
+most of an hour, inside `DEEP_GATE_TIMEOUT`.
+
+**Memory.** The CPU reference holds the model and its KV cache at depth in host
+memory, and so does a run on an integrated device. Before anything runs,
+`forced::deep_device_for` prices both (the model at `UNIFIED_RESIDENT_FACTOR`
+per file byte and an upper bound on the KV cache: every layer at full attention,
+f32 rows of the wider head), the logit rows of both runs, and the margin
+`hostroom` keeps free for the machine's other sessions, and skips the case,
+saying why, when the host does not have it, on a discrete device too
+(`the_deep_host_check_refuses_a_host_without_the_room` holds the check to that).
+
+**The reference cache.** A deep case goes through the cache like the gate's own
+cases (its entries hold the tail and decode rows only). Its canary is not the
+deep prompt, which would recompute minutes of reference every run, but the
+prompt's first 64 tokens, of the same model and code, when the cache serves
+them; a run that had to store that prefix canaries the deep entry it was served
+instead (`a_deep_case_canaries_its_deep_entry_without_a_stored_prefix`).
+
+**Measuring at another depth.** `INFR_TOL_DEPTH=<tokens>` makes
+`measure_gpu_tolerance` score the deep case at that depth (8192 and 32768 are
+the ones in use; no rows hold either), with the same knobs as above.
+
+**Not covered.** The deep rows were measured on two GPUs of one machine, without
+forced wave64 or the tuning rows off; Qwen3-1.7B, Llama-3.2-1B, LFM3, ERNIE and
+the MoE models have no deep rows; the int8 kernels at `SMALL_UBATCH`, the static
+decode and the greedy check do not run at depth. B-DEEP-TOLERANCE-GAPS keeps the
+list.
 
 ## The command: `infr tune check`
 

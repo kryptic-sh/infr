@@ -8,3 +8,7 @@
 # that use LF; a CRLF checkout (core.autocrlf=true, the Windows runners' default)
 # would turn those tests red.
 crates/infr-chat/tests/fixtures/** text eol=lf
+
+# The deep-context tolerance prompt is tokenized as it is: a CRLF checkout would make
+# it another prompt on Windows than elsewhere.
+crates/infr-llama/tests/fixtures/deep_context.txt text eol=lf

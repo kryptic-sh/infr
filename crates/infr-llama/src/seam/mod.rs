@@ -5731,6 +5731,10 @@ pub enum PrefillHead {
     /// No prefill row: the batched prefill runs exactly as in production, and only the decode
     /// rows are scored.
     Off,
+    /// Every prompt row from this position on, to the frontier: the tail of a long prompt, so a
+    /// run at depth reads back as many vocabulary-wide rows as it scores and no more. A chunk
+    /// that straddles the position runs the head over its rows from there on.
+    From(usize),
 }
 
 /// What a teacher-forced run produced: the logits at every position it scored, in position
@@ -5759,6 +5763,9 @@ pub struct ForcedLogits {
     /// the run was forced along another run's selection; `None` for a model with no
     /// router-selected expert layer.
     pub routing: Option<Routing>,
+    /// The first position of each chunk of the batched prefill, in order; empty when the run
+    /// scored no prefill row ([`PrefillHead::Off`]) or took no batched prefill.
+    pub chunk_starts: Vec<usize>,
 }
 
 /// Drive `prompt` and then `n_steps` forced tokens through `be`, capturing the logits at every
@@ -5821,7 +5828,11 @@ pub(crate) fn forced_run(
     let want_ctx = prompt.len() + n_steps + 2;
     let mut state = None;
     let mut tap = runner::PrefillTap {
-        last_only: head == PrefillHead::LastOfChunk,
+        rows: match head {
+            PrefillHead::LastOfChunk => runner::TapRows::LastOfChunk,
+            PrefillHead::From(p) => runner::TapRows::From(p),
+            PrefillHead::All | PrefillHead::Off => runner::TapRows::All,
+        },
         ..Default::default()
     };
     runner::generate_dense_backend_bound(
@@ -5855,19 +5866,26 @@ pub(crate) fn forced_run(
             "prefill logits are not one row of {vocab} per position"
         ));
     }
-    // Every row the head ran must be a prompt position before the frontier, in order, and an
-    // every-row head must have covered all of them.
+    // Every row the head ran must be a prompt position before the frontier, in order; an
+    // every-row head must have covered all of them, and a tail head exactly its tail.
     let in_order = tap.positions.windows(2).all(|w| w[0] < w[1])
         && tap.positions.last().is_none_or(|&p| p + 2 == prompt.len());
-    if !in_order
-        || (head == PrefillHead::All && prefill_rows != 0 && prefill_rows != prompt.len() - 1)
-    {
+    let covered = match head {
+        PrefillHead::All => prefill_rows == 0 || prefill_rows == prompt.len() - 1,
+        PrefillHead::From(p) => {
+            prefill_rows == 0
+                || (tap.positions.first() == Some(&p) && p + 1 + prefill_rows == prompt.len())
+        }
+        PrefillHead::LastOfChunk | PrefillHead::Off => true,
+    };
+    if !in_order || !covered {
         return Err(anyhow!(
             "the batched prefill returned rows at {:?} for a {}-token prompt",
             tap.positions,
             prompt.len()
         ));
     }
+    let chunk_starts = tap.chunk_starts;
     let mut positions = tap.positions;
     let mut logits = tap.logits;
     let mut seq = prompt.to_vec();
@@ -5937,6 +5955,7 @@ pub(crate) fn forced_run(
         kernels: Vec::new(),
         i8_dot: false,
         routing,
+        chunk_starts,
     })
 }
 

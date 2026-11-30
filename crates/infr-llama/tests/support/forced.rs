@@ -220,6 +220,7 @@ pub fn open_file(file: TempGguf, synthetic: bool, batched_prefill: bool) -> Case
             model,
             batched_prefill,
             chains: false,
+            tail: None,
         }
     } else {
         gate::Case {
@@ -544,19 +545,40 @@ fn dense_float_ub32(c: &mut EngineConfig) {
 /// leaves the CPU production and Vulkan runs on their own routers' selections instead (what a user
 /// gets), the comparison a router near tie throws off (`docs/gpu-tolerance.md`), for telling a
 /// routing difference from an arithmetic one. The `{name}-cpuprod` lines then compare two runs that
-/// each followed their own routers, not one routing.
+/// each followed their own routers, not one routing. `INFR_TOL_DEPTH` (a token count) scores the
+/// deep case at that depth instead ([`open_deep_case`]): its tail and decode rows, against the
+/// reference alone (no CPU production run), once the host has the memory for it
+/// ([`deep_host_verdict`]).
 pub fn measure(key: &str) {
-    let Some(case) = open_case(key) else {
+    let env_usize = |k: &str| std::env::var(k).ok().map(|v| v.parse::<usize>().expect(k));
+    let depth = env_usize("INFR_TOL_DEPTH");
+    let opened = match depth {
+        Some(d) => open_deep_case(key, d),
+        None => open_case(key),
+    };
+    let Some(case) = opened else {
         eprintln!("skip: {key} not in the HF cache");
         return;
     };
+    if depth.is_some() {
+        let dev = test_device().map(|(integrated, _, _)| integrated);
+        let host = deep_host_verdict(
+            &case,
+            dev.unwrap_or(true),
+            infr_core::hostmem::available_bytes(),
+            infr_plat::mem::total(),
+        );
+        if let Err(why) = host {
+            eprintln!("skip: {key} {why}");
+            return;
+        }
+    }
     let only: Option<Vec<String>> = std::env::var("INFR_TOL_ONLY")
         .ok()
         .map(|v| v.split(',').map(str::to_string).collect());
     let no_replay = std::env::var_os("INFR_TOL_NO_REPLAY").is_some();
     // Diagnosis knobs: the submit-splitter cap, the prefill chunk height, which prefill rows get
     // the harness's head, and which prompts run.
-    let env_usize = |k: &str| std::env::var(k).ok().map(|v| v.parse::<usize>().expect(k));
     let submit = env_usize("INFR_TOL_SUBMIT");
     let ubatch = env_usize("INFR_TOL_UBATCH");
     let head = match std::env::var("INFR_TOL_HEAD").as_deref() {
@@ -577,8 +599,29 @@ pub fn measure(key: &str) {
         if prompts.as_ref().is_some_and(|p| !p.contains(&pi)) {
             continue;
         }
+        // A deep prompt scores its tail, whatever INFR_TOL_HEAD says: every row of it would be
+        // gigabytes of logits.
+        let head = if depth.is_some() {
+            case.head(ids)
+        } else {
+            head
+        };
         let t0 = std::time::Instant::now();
-        let mut r = forced_reference(model, ids, N_DECODE);
+        let mut r = if depth.is_some() {
+            model
+                .forced_logits(
+                    ForcedOn::CpuReference,
+                    |_| {},
+                    ids,
+                    N_DECODE,
+                    head,
+                    None,
+                    |_, row| argmax(row),
+                )
+                .expect("cpu reference run of the deep prompt")
+        } else {
+            forced_reference(model, ids, N_DECODE)
+        };
         if let Some(p) = split {
             // The same sequence with the prompt ending at `p`: on the CPU reference the rows are
             // the greedy run's (`forced_run_reproduces_the_cpu_reference_on_every_path`); only
@@ -599,22 +642,27 @@ pub fn measure(key: &str) {
         }
         let t_ref = t0.elapsed();
         let t0 = std::time::Instant::now();
-        let prod = forced_along(
-            model,
-            ForcedOn::Cpu,
-            |_| {},
-            PrefillHead::All,
-            &r,
-            r.routing.as_ref().filter(|_| !own_routing),
-        );
+        // At depth the CPU production run costs minutes and sets no row, so it is left out.
+        let prod = depth.is_none().then(|| {
+            forced_along(
+                model,
+                ForcedOn::Cpu,
+                |_| {},
+                PrefillHead::All,
+                &r,
+                r.routing.as_ref().filter(|_| !own_routing),
+            )
+        });
         let t_prod = t0.elapsed();
         let tag = |what: &str| format!("model={key} prompt={pi} len={} {what}", ids.len());
-        println!(
-            "{}",
-            line(&tag("pair=cpuprod-ref"), &score(&r, &prod, 0.0, 0.0))
-        );
-        if let Some(l) = route_line(&tag("pair=cpuprod-ref"), &r, &prod) {
-            println!("{l}");
+        if let Some(prod) = &prod {
+            println!(
+                "{}",
+                line(&tag("pair=cpuprod-ref"), &score(&r, prod, 0.0, 0.0))
+            );
+            if let Some(l) = route_line(&tag("pair=cpuprod-ref"), &r, prod) {
+                println!("{l}");
+            }
         }
         let named = |name: &str| only.as_ref().is_some_and(|o| o.iter().any(|n| n == name));
         let diagnosis = DIAGNOSIS_CONFIGS.iter().filter(|c| named(c.name));
@@ -629,7 +677,17 @@ pub fn measure(key: &str) {
         {
             let reference = match kv {
                 None => r.clone(),
-                Some((k, v)) => forced(model, ForcedOn::CpuReference, |c| kv_types(c, k, v), &r),
+                Some((k, v)) => forced_with(
+                    model,
+                    ForcedOn::CpuReference,
+                    |c| kv_types(c, k, v),
+                    if depth.is_some() {
+                        head
+                    } else {
+                        PrefillHead::All
+                    },
+                    &r,
+                ),
             };
             let t0 = std::time::Instant::now();
             let g = forced_along(
@@ -657,13 +715,15 @@ pub fn measure(key: &str) {
                     &score(&reference, &g, 0.0, 0.0)
                 )
             );
-            println!(
-                "{}",
-                line(
-                    &tag(&format!("pair={name}-cpuprod")),
-                    &score(&prod, &g, 0.0, 0.0)
-                )
-            );
+            if let Some(prod) = &prod {
+                println!(
+                    "{}",
+                    line(
+                        &tag(&format!("pair={name}-cpuprod")),
+                        &score(prod, &g, 0.0, 0.0)
+                    )
+                );
+            }
             if let Some(l) = route_line(&tag(&format!("pair={name}-ref")), &r, &g) {
                 println!("{l}");
             }
@@ -839,6 +899,167 @@ pub fn gate(key: &str) {
     );
 }
 
+/// The text of the deep case's prompt: a frozen concatenation of files of this repository, its
+/// first line naming them and the commit they were taken at. Real text, not a repetition: a
+/// prompt that repeats itself turns attention into copying, whose confident rows hide errors.
+pub const DEEP_TEXT: &str = include_str!("../fixtures/deep_context.txt");
+
+/// The deep case's prompt for `model`: the first [`gate::deep_prompt_len`]`(depth)` tokens of
+/// [`DEEP_TEXT`].
+///
+/// # Panics
+///
+/// When the text is shorter than that in `model`'s tokens, naming both lengths.
+pub fn deep_prompt(model: &SeamModel, depth: usize) -> Vec<u32> {
+    let mut ids = model.encode(DEEP_TEXT).expect("encode the deep text");
+    let want = gate::deep_prompt_len(depth);
+    assert!(
+        ids.len() >= want,
+        "the deep text is {} tokens of this model, short of the {want} a depth of {depth} needs",
+        ids.len()
+    );
+    ids.truncate(want);
+    ids
+}
+
+/// The deep case of a [`MODELS`] key ([`open_case`] with its prompts replaced by
+/// [`deep_prompt`] at `depth`, scored on its tail of [`gate::DEEP_TAIL`] rows), or `None` when
+/// the model is not downloaded.
+pub fn open_deep_case(key: &str, depth: usize) -> Option<Case> {
+    let mut case = open_case(key)?;
+    make_deep(&mut case, depth);
+    Some(case)
+}
+
+/// Turn `case` into its deep case at `depth`: [`deep_prompt`] its one prompt, scored on its tail
+/// of [`gate::DEEP_TAIL`] rows, with no chat prompt.
+pub fn make_deep(case: &mut Case, depth: usize) {
+    case.prompts = vec![deep_prompt(&case.model, depth)];
+    case.chat_prompt = None;
+    case.tail = Some(gate::DEEP_TAIL);
+}
+
+/// An upper bound on the KV cache `case`'s longest prompt and its decode steps take, in bytes:
+/// every layer at full attention with f32 rows of the wider head, so that no format, sliding
+/// window or recurrent layer makes the bound short.
+pub fn kv_upper_bytes(case: &Case) -> u64 {
+    let c = case.model.config();
+    let ctx = case.prompts.iter().map(Vec::len).max().unwrap_or(0) + N_DECODE;
+    let row = c.n_layer * 2 * c.n_kv.max(c.n_kv_swa) * c.head_dim.max(c.head_dim_swa) * 4;
+    (ctx * row) as u64
+}
+
+/// Whether the host has the memory for a deep case of `case` on a device that is `integrated`
+/// or not, with `available` and `total` the host's memory: the CPU reference holds the model
+/// ([`hostroom::UNIFIED_RESIDENT_FACTOR`] per file byte) and its KV cache at depth
+/// ([`kv_upper_bytes`]) and so does a run on an integrated device, whose memory is the host's;
+/// both hold their logit rows; and [`hostroom::unified_host_margin`] stays free for the other
+/// sessions on the machine. Unlike the short prompts' rule this holds on a discrete device too,
+/// for the reference's sake. `Err` says why not.
+pub fn deep_host_verdict(
+    case: &Case,
+    integrated: bool,
+    available: Option<u64>,
+    total: Option<u64>,
+) -> Result<(), String> {
+    let one = deep_reference_bytes(case);
+    let rows = (gate::DEEP_TAIL + N_DECODE) * case.model.config().vocab * 4;
+    let need =
+        one * (1 + u64::from(integrated)) + 2 * rows as u64 + hostroom::unified_host_margin(total);
+    let gb = |b: u64| b as f64 / 1e9;
+    match available {
+        None => Err("no figure for free host memory, so nothing shows the deep case fits".into()),
+        Some(a) if a < need => {
+            Err(format!(
+            "the deep case needs {:.1} GB of host memory (the reference{}: model and KV at depth, \
+             the logit rows, the margin); {:.1} GB available",
+            gb(need),
+            if integrated { " and the device run" } else { "" },
+            gb(a)
+        ))
+        }
+        Some(_) => Ok(()),
+    }
+}
+
+/// The device a deep case of the `key` model runs on, named; `None`, with a printed `skip:`
+/// line, without a Vulkan device, without the host memory for `refs` CPU references of `case` at
+/// depth beside the run ([`deep_host_verdict`] per reference), or without the device room for a
+/// resident run ([`resident_device_for`]). Checked before anything runs.
+pub fn deep_device_for(key: &str, case: &Case, refs: u64) -> Option<String> {
+    let Some((integrated, device, vk)) = test_device() else {
+        eprintln!("skip: no Vulkan device");
+        return None;
+    };
+    drop(vk);
+    let host = deep_host_verdict(
+        case,
+        integrated,
+        infr_core::hostmem::available_bytes()
+            .map(|a| a.saturating_sub((refs - 1) * deep_reference_bytes(case))),
+        infr_plat::mem::total(),
+    );
+    if let Err(why) = host {
+        eprintln!("skip: {key} {why}, on {device}");
+        return None;
+    }
+    resident_device_for(key, case.bytes)
+}
+
+/// What one CPU reference of `case` at depth holds in host memory, as [`deep_host_verdict`]
+/// prices it: the model ([`hostroom::UNIFIED_RESIDENT_FACTOR`] per file byte) and its KV cache
+/// ([`kv_upper_bytes`]).
+pub fn deep_reference_bytes(case: &Case) -> u64 {
+    case.bytes * hostroom::UNIFIED_RESIDENT_FACTOR + kv_upper_bytes(case)
+}
+
+/// The longest one [`gate_deep`] call may run: a prefill thousands of tokens deep per run, on
+/// the integrated GPU most of all, where a run is minutes long.
+pub const DEEP_GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90 * 60);
+
+/// The deep-context gate (`docs/gpu-tolerance.md`, "At depth"): the `key` model's prompt
+/// [`gate::DEEP_DEPTH`] tokens deep, each run of [`gate::deep_runs_for`] held to the model's
+/// [`DEEP_TABLE`](infr_llama::tolerance::DEEP_TABLE) rows on the prompt's tail and the decode
+/// after it. Skips as [`gate`] does, and also when the host lacks the memory for the reference
+/// and run at depth ([`deep_host_verdict`]), which is checked before anything runs.
+pub fn gate_deep(key: &str) {
+    let _guard = watchdog(&format!("the {key} deep tolerance case"), DEEP_GATE_TIMEOUT);
+    if open_or_skip(key).is_none() {
+        return;
+    }
+    let case = open_deep_case(key, gate::DEEP_DEPTH).expect("the model just opened");
+    let Some(device) = deep_device_for(key, &case, 1) else {
+        return;
+    };
+    let reference = reference_case(&case);
+    let t_case = std::time::Instant::now();
+    let table = table_name(key);
+    let runs = gate::deep_runs_for(table).unwrap_or_else(|| panic!("no deep row for {table}"));
+    let verdict = gate::check_cached(
+        key,
+        table,
+        &reference,
+        &case,
+        &runs,
+        ref_cache(),
+        &mut |e| println!("{e}"),
+    )
+    .unwrap_or_else(|e| panic!("{e:#}"));
+    for n in verdict.not_exercised() {
+        eprintln!("{n}");
+    }
+    let failures = verdict.failures();
+    eprintln!(
+        "time {key} deep: {:.1}s on {device}",
+        t_case.elapsed().as_secs_f64()
+    );
+    assert!(
+        failures.is_empty(),
+        "{key} at depth is outside the GPU tolerance of the CPU reference:\n  {}",
+        failures.join("\n  ")
+    );
+}
+
 /// The case the gate's CPU reference runs on: `case`'s model file loaded again under the shipped
 /// defaults, with `case`'s prompts. Nothing of the test environment's GPU configuration reaches
 /// it, so one reference serves every device and mode, and its cache key does not split by them;
@@ -853,6 +1074,7 @@ pub fn reference_case(case: &Case) -> gate::Case {
         chat_prompt: case.chat_prompt.clone(),
         batched_prefill: case.batched_prefill,
         chains: case.chains,
+        tail: case.tail,
     }
 }
 
@@ -1171,4 +1393,78 @@ pub fn self_check_on_a_synthetic_llama() {
         s.phases().iter().any(|(_, p)| p.kl.worst.value > 0.0),
         "production CPU matched the reference bit for bit"
     );
+}
+
+/// A tail head (`PrefillHead::From`) scores exactly the rows it names: on the CPU reference, whose
+/// rows do not depend on how they are batched, its prefill rows are the positions from its start
+/// to the frontier, and each is the every-row run's row at that position bit for bit, whether the
+/// start falls on a chunk boundary, inside a chunk or in the first chunk; the decode rows follow.
+/// A forced run with a tail head is held to a reference with the same tail, and refused against
+/// an every-row one.
+pub fn self_check_tail_head() {
+    let tmp = TempGguf::write(
+        "forced-run-tail",
+        &synthetic_llama(Fill::Quant(infr_core::DType::Q8_0)),
+    );
+    let model = SeamModel::load_with(
+        tmp.path(),
+        None,
+        std::sync::Arc::new(EngineConfig::default()),
+    )
+    .expect("synthetic model load");
+    let prompt: Vec<u32> = (0..24).map(|i| (i * 5 + 1) % 64).collect();
+    let n = 6;
+    let all = forced_reference(&model, &prompt, n);
+    let v = all.vocab;
+    // (chunk height, tail start): on a boundary, inside a chunk, inside the first chunk, the
+    // frontier row alone, and the whole prompt in one chunk.
+    for (ub, from) in [(5, 10), (5, 12), (5, 3), (5, 22), (64, 9)] {
+        let tail = model
+            .forced_logits(
+                ForcedOn::CpuReference,
+                |c| c.device.ubatch = Some(ub),
+                &prompt,
+                n,
+                PrefillHead::From(from),
+                None,
+                |s, _| all.seq[prompt.len() + s],
+            )
+            .unwrap_or_else(|e| panic!("ubatch {ub}, from {from}: {e:#}"));
+        let want: Vec<usize> = (from..prompt.len() - 1 + n).collect();
+        assert_eq!(tail.positions, want, "ubatch {ub}, from {from}");
+        assert_eq!(tail.prefill_rows, prompt.len() - 1 - from);
+        assert_same_bits(
+            &tail.logits,
+            &all.logits[from * v..],
+            v,
+            &format!("the tail from {from} at chunks of {ub}"),
+        );
+    }
+    // A forced run with a tail head is held to a reference with the same tail, which it
+    // reproduces; against an every-row reference its positions are not the reference's, and
+    // the forced run says so rather than scoring a subset.
+    let from = PrefillHead::From(12);
+    let tail = model
+        .forced_logits(
+            ForcedOn::CpuReference,
+            |_| {},
+            &prompt,
+            n,
+            from,
+            None,
+            |_, row| argmax(row),
+        )
+        .expect("tail reference");
+    assert_eq!(tail.seq, all.seq);
+    let small = |c: &mut EngineConfig| c.device.ubatch = Some(5);
+    let along = forced_with(&model, ForcedOn::CpuReference, small, from, &tail);
+    assert_same_bits(
+        &along.logits,
+        &tail.logits,
+        v,
+        "forced along the tail reference",
+    );
+    let e = gate::forced_along(&model, ForcedOn::CpuReference, small, from, &all, None)
+        .expect_err("a tail run passed against an every-row reference");
+    assert!(format!("{e:#}").contains("other positions"), "{e:#}");
 }

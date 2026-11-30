@@ -26,6 +26,99 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-DEEP-IGPU-FLOAT — the integrated GPU's int8-free prefill is wrong past about 12K tokens of KV (2026-12-01)
+
+**Kind:** a defect the deep-context tolerance check found; not fixed here.
+Measured with `measure_gpu_tolerance` (`INFR_TOL_DEPTH`, `INFR_DEV=Vulkan1`, the
+Ryzen 9950X3D's RDNA2 iGPU, AMD proprietary driver `driver_version=0x800161`,
+Windows 11, `main` at `f67c4ced` plus the deep case).
+
+- **What.** At `INFR_TOL_DEPTH=16384` every int8-free configuration of
+  Qwen3-0.6B Q4_K_M on the iGPU is garbage from the first scored row
+  (position 16320) on: `gpu-float` and `gpu-float-ub32` score infinite KL, a
+  centred logit deviation of about 1.9e6 and no top-1 agreement in 160 rows;
+  `gpu-kv-q8-float` returns a NaN logit at 16320. gemma-3-1b's `gpu-float`
+  returns a NaN logit at 16320 too. On the same device and depth the shipped
+  int8 configuration (`gpu`) is inside its rows for both models, and
+  Qwen3.5-0.8B is clean in every configuration (int8-free KL under 1e-6). The RX
+  7900 XTX, with and without `INFR_NO_COOPMAT=1`, is clean for all three.
+- **Where it starts.** Qwen3-0.6B `gpu-float` on the iGPU is clean (KL at most
+  7.6e-5) at depths 1024, 2048, 4096, 8192 and 12288 and broken at 16384, so the
+  onset is between 12288 and 16320 tokens of KV.
+- **Which path.** With `INFR_NO_NC_FA=1` (the non-coopmat flash prefill
+  `attn_nc_fa` off, the split/scalar floor instead) the same 16K run is clean:
+  KL 1.6e-4, mean 4.5e-6. So the defect is on the `attn_nc_fa` path, which every
+  int8-free prefill chunk on a device without f16 cooperative matrices takes.
+  Not yet explained: why the int8 configuration, whose prefill attention takes
+  the same `nc_fa` arm, is clean; and why Qwen3.5 (head dim 256, six attention
+  layers) is too.
+- **Not B-MASKED-V-NAN's fix alone.** With that fix applied (`fd975c04`, which
+  landed on `main` as `2abb2dab` with the same shaders), the same 16K
+  `gpu-float` run on the iGPU still scores infinite KL and a logit deviation of
+  about 1.9e6 (measured by another session, 2026-12-01).
+- **Hypotheses, not checked.** Whether the failure needs a freshly allocated
+  (uninitialised) KV buffer or also appears on a reused one was not tried. The
+  iGPU's submit cut (`submit.budget_ms`), which cuts long dispatches into grid
+  ranges and whose cut points move as attention grows with depth, was not ruled
+  out either.
+- **Reproduce** (about 20 minutes, 6 of them the CPU reference):
+  `INFR_DEV=Vulkan1 INFR_TOL_MODELS=qwen3-0.6b INFR_TOL_DEPTH=16384 INFR_TOL_ONLY=gpu-float cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored all --no-capture -E 'test(measure_gpu_tolerance)'`.
+- **Effect on the deep gate.** `gpu_deep_tolerance_qwen3` and
+  `gpu_deep_tolerance_gemma3` fail on the iGPU until this is fixed; those runs
+  set no deep row (`DEEP_TABLE`'s doc). Re-run both there after the fix.
+
+### B-DEEP-TOLERANCE-GAPS — what the deep-context tolerance check leaves (2026-12-01)
+
+**Kind:** accuracy gaps at depth, coverage gaps. The check is
+`gpu_deep_tolerance_*` (`docs/gpu-tolerance.md`, "At depth"); its rows are
+`tolerance::DEEP_TABLE`.
+
+- **Accuracy gaps at depth: every limit of a deep row looser than the same
+  model's short row** (its steady bound). "Measured past" means the worst value
+  at 16K is itself outside the short bound; "margin only" means it is inside,
+  and only the rule's margin puts the deep bound past the short one. Each that
+  is measured past grows with the depth of the cache, where agents run, so it is
+  a defect to investigate, not a cost to keep (B-LONG-CONTEXT-PRIORITY,
+  B-LONG-CONTEXT-AUDIT, whose item 1 is the q8 cache's dequant prepass):
+  - **Qwen3-0.6B KvQ8 (`gpu-kv-q8-float`)**, the largest. KL 7.26e-2 (short
+    3.9e-2, deep 1.5e-1), cosine 0.927 (short 0.9479, deep 0.8539) and logit
+    deviation 5.42e-2 (short 3.1e-2, deep 8.2e-2) on the RX 7900 XTX with
+    `INFR_NO_COOPMAT=1` (the KL and cosine in the decode, the deviation in the
+    prefill), and mean 3.19e-3 (short 2.5e-3, deep 6.4e-3) on the card at its
+    defaults, decode, where the KL is 3.25e-2: all measured past. The reference
+    runs the same q8 cache, so this is the GPU's q8 path (the f16 dequant
+    prepass and f16 attention) drifting from the CPU's with depth. The q8 cache
+    is what `kv_auto_q8` turns on when a long context does not fit in f16.
+  - **Qwen3-0.6B Float.** KL 9.66e-5, measured past (short 8.5e-5, deep 2.0e-4;
+    RX 7900 XTX at its defaults, `gpu-float-ub32`, decode; without its
+    cooperative matrices at most 6.4e-5). Margin only: mean 6.56e-6 (short
+    7.3e-6, deep 1.4e-5), cosine 0.999917 (short 0.9999, deep 0.9998), logit
+    deviation 1.61e-3 (short 1.9e-3, deep 2.5e-3).
+  - **Qwen3-0.6B Int8.** Margin only, the cosine: 0.9757 (short 0.9687, deep
+    0.9514; `INFR_NO_COOPMAT=1`, decode).
+  - **Qwen3.5-0.8B Float.** KL 2.12e-5, measured past (short 1.8e-5, deep
+    4.3e-5; RX 7900 XTX at its defaults, `gpu-float`, prefill). Margin only:
+    mean 1.78e-6 (short 2.5e-6, deep 3.6e-6), logit deviation 8.08e-4 (short
+    1.1e-3, deep 1.3e-3), and the rank, 1 at an exact tie (short 1, deep 3).
+    Without the cooperative matrices, and on the iGPU, the same runs measure
+    below 1e-6, so the distance is the cooperative-matrix f16 prefill path's at
+    depth.
+  - Every other limit of every deep row is at or inside the short row's.
+- **Not measured for the deep rows**: forced wave64, the tuning rows off, and
+  any device but the Windows box's two AMD GPUs (no RADV, Intel or RDNA4 run).
+- **Not covered by the deep case**: Qwen3-1.7B, Llama-3.2-1B, LFM3, ERNIE and
+  every MoE model (no deep rows); the int8 kernels at `SMALL_UBATCH` and the
+  static per-token decode (`deep_runs_for` leaves them out as running the same
+  attention); the greedy check at depth (chained and replayed decode reading a
+  deep cache), which the deep verdict reports as not exercised; 8K and 32K,
+  which `INFR_TOL_DEPTH` measures and no row holds.
+- **Cost.** The CPU reference at 16K took 345 to 349 s for Qwen3-0.6B (another
+  6.5 minutes for its q8-cache reference), 204 s for gemma-3-1b and 171 s for
+  Qwen3.5-0.8B, on the Ryzen 9950X3D: the first figure under `agent-lock perf`,
+  the others timed inside the measurement runs, under `agent-lock job`. The
+  reference cache keeps them after the first run. An int8-free run of Qwen3-0.6B
+  at 16K takes about 12 minutes on the iGPU.
+
 ### B-MASKED-V-NAN — masked keys still multiply V in the prefill attention kernels (2026-11-30)
 
 **Kind:** an accuracy gap found by reading code during the `attn_nc_fa` GQA tile
@@ -34,7 +127,8 @@ review, not observed in a model run. **Mostly fixed**
 key the causal, window or `kv_len` mask removes gets probability exactly 0, but
 the kernels added `0 · V` for it, so a non-finite V value at such a position
 (`0 · inf = NaN`, `0 · NaN = NaN`) turned the whole output row into NaN, where
-the reference never reads that value.
+the reference never reads that value. B-DEEP-IGPU-FLOAT is an `attn_nc_fa`
+failure at depth on the iGPU that this entry's fix does not clear.
 
 - **Fixed: `attn_nc_fa`, every build** (`_hd128`, `_hd256`, `_hd512`, their
   `_pvfull` twins and the `_g2`/`_g4` GQA builds). A row's P·V sum over a block
@@ -1140,9 +1234,11 @@ together, prefill first.
 
 **Next after plan 21 (owner, 2026-11-30):** once the CPU cache blocking of plan
 21 is finished, attention at depth is the next focus. B-LONG-CONTEXT-AUDIT has
-what is measured and read so far; the first steps are the llama.cpp comparison
-at 32K (step 1 below) and a deep-context tolerance prompt, so every attention
-change can be held to the accuracy rules.
+what is measured and read so far; the first step is the llama.cpp comparison at
+32K (step 1 below). The deep-context tolerance check is built
+(`gpu_deep_tolerance_*`, `docs/gpu-tolerance.md`, "At depth"; what it leaves is
+B-DEEP-TOLERANCE-GAPS), so every attention change can be held to the accuracy
+rules at 16K.
 
 In order:
 
@@ -1169,15 +1265,17 @@ In order:
    context fits the device.
 
 Accuracy rules still apply: a long-context speedup is held to the tolerance gate
-at depth, and the gate's prompts are short today, so a deep-context tolerance
-prompt is part of step 1.
+and to the deep-context tolerance tests (`-E 'test(gpu_deep_tolerance)'`).
 
 ### B-LONG-CONTEXT-AUDIT — what grows with depth on the Vulkan prefill-at-depth path (2026-11-30)
 
 **Kind:** findings from a read-only audit of the path a prefill chunk takes onto
 a long KV cache (prompt continuation and `infr bench -d`), for
 B-LONG-CONTEXT-PRIORITY items 2 and 3. Nothing was run; each item says how sure
-it is. Ranked by likely effect on long-context wall time.
+it is. Ranked by likely effect on long-context wall time. The deep-context
+tolerance check measures what this costs in accuracy: B-DEEP-TOLERANCE-GAPS has
+the distances that grow with depth (Qwen3 on the q8 cache above all),
+B-DEEP-IGPU-FLOAT the `attn_nc_fa` failure past 12K.
 
 1. **A quantized KV cache is dequantized in full on every chunk, in every layer
    (read, certain).** In `adapter.rs` `lower_op`'s attention arm, a Q8_0 side

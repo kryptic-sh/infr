@@ -36,6 +36,62 @@ fn forced_run_reads_back_and_takes_a_routing_on_the_cpu() {
     forced::self_check_on_a_synthetic_moe();
 }
 
+#[test]
+fn forced_run_scores_exactly_the_tail_it_names() {
+    forced::self_check_tail_head();
+}
+
+/// The deep case's host-memory check refuses a host without the room and admits one with it, on
+/// a discrete device and more so on an integrated one, whose run holds a second copy.
+#[test]
+fn the_deep_host_check_refuses_a_host_without_the_room() {
+    let mut case = forced::open_case("synthetic-f32").expect("synthetic model");
+    case.prompts = vec![(0..4096).map(|i| (i % 64) as u32).collect()];
+    let total = Some(64 << 30);
+    // The least free memory the check admits, by bisection.
+    let need = |integrated| {
+        let ok = |a| forced::deep_host_verdict(&case, integrated, Some(a), total).is_ok();
+        let (mut lo, mut hi) = (0u64, u64::MAX);
+        // A check that admitted no memory at all, or refused all of it, could not go either way.
+        assert!(
+            ok(hi) && !ok(lo),
+            "the check does not depend on the memory free"
+        );
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if ok(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        hi
+    };
+    let (discrete, integrated) = (need(false), need(true));
+    assert!(forced::deep_host_verdict(&case, false, None, total).is_err());
+    assert!(
+        integrated > discrete,
+        "an integrated device needs no more: {integrated} against {discrete}"
+    );
+}
+
+/// The deep case's text is the frozen one: a byte changed, or a checkout that turned its line
+/// ends into CRLF, makes it another prompt than the one its rows were measured on.
+#[test]
+fn the_deep_text_is_the_frozen_one() {
+    use sha2::{Digest, Sha256};
+    let text = forced::DEEP_TEXT;
+    assert!(!text.contains('\r'), "the deep text has CR line ends");
+    let digest: String = Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(digest, DEEP_TEXT_SHA256, "the deep text changed");
+}
+
+/// SHA-256 of `tests/fixtures/deep_context.txt` as committed.
+const DEEP_TEXT_SHA256: &str = "65254c1eaae79ce8b9a2fc929fc78d35c21c6eccf1aaa50897da9b70ab790763";
+
 /// A measurement, not a gate: CPU production and every Vulkan configuration against the CPU
 /// reference on the models named in `INFR_TOL_MODELS` (keys of [`forced::MODELS`]), printed as one
 /// line per pair and phase (see [`forced::measure`]).
@@ -188,7 +244,8 @@ fn gpu_seam_tolerance_goes_red_on_a_scaled_weight() {
 
 /// The prefill head the harness adds is a vocabulary-wide GEMM production never runs; it must not
 /// change anything else: the decode rows, which read the KV the prefill wrote, are bit-identical
-/// with the head on every row, on each chunk's last row (`INFR_TOL_HEAD=last`) and off.
+/// with the head on every row, on each chunk's last row (`INFR_TOL_HEAD=last`), on a tail that
+/// starts inside a chunk (the deep case's) and off.
 /// The chunk height is forced to [`forced::SMALL_UBATCH`] so the prompt spans several chunks and
 /// the first decode row follows a multi-chunk prefill.
 #[test]
@@ -213,8 +270,26 @@ fn gpu_seam_tolerance_prefill_head_leaves_decode_unchanged() {
     );
     let small_chunks =
         |c: &mut infr_llama::EngineConfig| c.device.ubatch = Some(forced::SMALL_UBATCH);
+    // A tail head is held to a reference with the same tail (a forced run scores exactly the
+    // reference's positions); the CPU reference's rows, and so its greedy tokens, are the same
+    // whichever rows its head ran over.
+    let tail = PrefillHead::From(ids.len() - 2 - forced::SMALL_UBATCH - forced::SMALL_UBATCH / 2);
+    let r_tail = case
+        .model
+        .forced_logits(
+            ForcedOn::CpuReference,
+            |_| {},
+            ids,
+            forced::N_DECODE,
+            tail,
+            None,
+            |_, row| forced::argmax(row),
+        )
+        .expect("the reference's tail run");
+    assert_eq!(r_tail.seq, r.seq, "the tail reference fed other tokens");
     let decode = |head| {
-        let g = forced::forced_with(&case.model, ForcedOn::Vulkan, small_chunks, head, &r);
+        let reference = if head == tail { &r_tail } else { &r };
+        let g = forced::forced_with(&case.model, ForcedOn::Vulkan, small_chunks, head, reference);
         let v = g.vocab;
         g.logits[g.prefill_rows * v..]
             .iter()
@@ -237,7 +312,7 @@ fn gpu_seam_tolerance_prefill_head_leaves_decode_unchanged() {
         "two runs WITHOUT the prefill head differ (first at decode row, token {again:?}): the \
          GPU decode is not deterministic here"
     );
-    for head in [PrefillHead::All, PrefillHead::LastOfChunk] {
+    for head in [PrefillHead::All, PrefillHead::LastOfChunk, tail] {
         let d = first_diff(&decode(head));
         assert!(
             d.is_none(),
@@ -581,4 +656,27 @@ fn gpu_seam_tolerance_lfm3() {
 fn gpu_seam_tolerance_ernie() {
     forced::gate("ernie-0.3b-q4");
     forced::gate("ernie-0.3b-f16");
+}
+
+// ─── at depth (`docs/gpu-tolerance.md`, "At depth") ─────────────────────────────
+// Opt-in, not in the GPU gate's filter: each runs a prefill `gate::DEEP_DEPTH` tokens deep per
+// configuration. A change to the attention kernels, the KV formats or paths, or the chunked
+// prefill runs them on the devices it reaches: `-E 'test(gpu_deep_tolerance)'`.
+
+#[test]
+#[ignore = "deep: needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
+fn gpu_deep_tolerance_qwen3() {
+    forced::gate_deep("qwen3-0.6b");
+}
+
+#[test]
+#[ignore = "deep: needs gemma-3-1b-it Q4_K_M and a Vulkan GPU"]
+fn gpu_deep_tolerance_gemma3() {
+    forced::gate_deep("gemma3-1b");
+}
+
+#[test]
+#[ignore = "deep: needs Qwen3.5-0.8B Q4_K_M and a Vulkan GPU"]
+fn gpu_deep_tolerance_qwen35() {
+    forced::gate_deep("qwen35-0.8b");
 }

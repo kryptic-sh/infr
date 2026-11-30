@@ -406,9 +406,110 @@ pub const TABLE: &[Entry] = &[
     ),
 ];
 
+/// The rows of the deep-context case (`docs/gpu-tolerance.md`, "At depth"): the same models
+/// and classes as [`TABLE`], scored on the last `gate::DEEP_TAIL` prefill rows and the decode
+/// rows of one prompt `gate::DEEP_DEPTH` tokens deep, where the attention reads a cache that
+/// long. Every position scored is far past [`FIRST_ROWS`], so each row's `first` bound is its
+/// `steady` one, which nothing reads.
+///
+/// **Provenance.** `measure_gpu_tolerance` at `INFR_TOL_DEPTH=16384`, native lanes, tuning rows
+/// on, reference never cached, on Windows 11 with the AMD proprietary driver
+/// (`driver_version=0x800161`), `main` at `f67c4ced` plus this case: `Vulkan0` the RX 7900 XTX
+/// at its defaults and with `INFR_NO_COOPMAT=1`, and `Vulkan1` the Ryzen 9950X3D's integrated
+/// GPU (RDNA2). Each row's comment names the device and configuration that set its worst
+/// values. Set by the rule [`TABLE`]'s doc gives (KL max and mean times 2, the cosine's distance
+/// from 1 times 2, the logit deviation times 1.5, the rank at twice the worst plus one, the near
+/// tie at 1.5 times the widest legitimate top-1 miss with the floors of 0.25 and 1 nat), each
+/// rounded outward. Not measured: forced wave64 and the tuning rows off. Left out, as a defect
+/// rather than a legitimate value: every int8-free run of Qwen3-0.6B and gemma-3-1b on the
+/// integrated GPU at this depth, whose logits are NaN or off by about 1e6 (`docs/backlog.md`,
+/// B-DEEP-IGPU-FLOAT); those runs fail these rows.
+///
+/// **No ratchet**, as for [`TABLE`]. A row here looser than the same model's [`TABLE`] row is an
+/// accuracy gap at depth, recorded in `docs/backlog.md` (B-DEEP-TOLERANCE-GAPS) to be closed, not
+/// a cost accepted.
+pub const DEEP_TABLE: &[Entry] = &[
+    // KL 9.66e-5, mean 6.56e-6, cosine 0.999917 and logit deviation 1.61e-3 (RX 7900 XTX at its
+    // defaults, `gpu-float-ub32`; the cosine its prefill, the rest its decode), no top-1 miss.
+    row(
+        "Qwen3-0.6B-Q4_K_M.gguf",
+        Float,
+        t(2.0e-4, 1.4e-5, 0.9998, 2.5e-3, 0.25, 1),
+        t(2.0e-4, 1.4e-5, 0.9998, 2.5e-3, 0.25, 1),
+    ),
+    // KL 1.96e-2, mean 1.19e-3 and cosine 0.97572 (RX 7900 XTX with `INFR_NO_COOPMAT=1`, decode),
+    // logit deviation 1.89e-2 (the same, prefill), no top-1 miss.
+    row(
+        "Qwen3-0.6B-Q4_K_M.gguf",
+        Int8,
+        t(4.0e-2, 2.4e-3, 0.9514, 2.9e-2, 1.00, 1),
+        t(4.0e-2, 2.4e-3, 0.9514, 2.9e-2, 1.00, 1),
+    ),
+    // KL 7.26e-2, cosine 0.92698 and one token ranked above the reference's choice (RX 7900 XTX
+    // with `INFR_NO_COOPMAT=1`, decode, its one top-1 miss at a 0.151-nat margin), mean 3.19e-3
+    // (at its defaults, decode), logit deviation 5.42e-2 (`INFR_NO_COOPMAT=1`, prefill).
+    row(
+        "Qwen3-0.6B-Q4_K_M.gguf",
+        KvQ8,
+        t(1.5e-1, 6.4e-3, 0.8539, 8.2e-2, 1.00, 3),
+        t(1.5e-1, 6.4e-3, 0.8539, 8.2e-2, 1.00, 3),
+    ),
+    // A smoke check of the cooperative-matrix f16 prefill path, as in [`TABLE`]: KL 2.32e-4, mean
+    // 6.78e-6, cosine 0.999827 and logit deviation 3.12e-3 (RX 7900 XTX at its defaults,
+    // `gpu-float`, prefill), no top-1 miss.
+    row(
+        "gemma-3-1b-it-Q4_K_M.gguf",
+        Float,
+        t(4.7e-4, 1.4e-5, 0.9996, 4.7e-3, 0.25, 1),
+        t(4.7e-4, 1.4e-5, 0.9996, 4.7e-3, 0.25, 1),
+    ),
+    // KL 9.76e-2 (the integrated GPU, decode), mean 3.25e-3 (the same), cosine 0.95656 and one
+    // token ranked above the reference's choice (RX 7900 XTX with `INFR_NO_COOPMAT=1`, prefill,
+    // its one top-1 miss at a 0.189-nat margin), logit deviation 6.18e-2 (the integrated GPU,
+    // prefill).
+    row(
+        "gemma-3-1b-it-Q4_K_M.gguf",
+        Int8,
+        t(2.0e-1, 6.6e-3, 0.9131, 9.3e-2, 1.00, 3),
+        t(2.0e-1, 6.6e-3, 0.9131, 9.3e-2, 1.00, 3),
+    ),
+    // gemma-3's fine check: KL 2.03e-5 (decode), mean 8.31e-7, cosine 0.999989 and logit
+    // deviation 8.65e-4 (prefill), the RX 7900 XTX with and without `INFR_NO_COOPMAT=1` alike, no
+    // top-1 miss. No run of it on the integrated GPU counts (B-DEEP-IGPU-FLOAT).
+    row(
+        "gemma-3-1b-it-Q4_K_M.gguf",
+        FloatNoCoopmat,
+        t(4.1e-5, 1.7e-6, 0.99997, 1.3e-3, 0.25, 1),
+        t(4.1e-5, 1.7e-6, 0.99997, 1.3e-3, 0.25, 1),
+    ),
+    // KL 2.12e-5, mean 1.78e-6, cosine 0.999982, logit deviation 8.08e-4 and one token ranked
+    // above the reference's choice at an exact tie (RX 7900 XTX at its defaults, `gpu-float`,
+    // prefill); the same device without the tier and the integrated GPU measure below 1e-6.
+    row(
+        "Qwen3.5-0.8B-Q4_K_M.gguf",
+        Float,
+        t(4.3e-5, 3.6e-6, 0.99996, 1.3e-3, 0.25, 3),
+        t(4.3e-5, 3.6e-6, 0.99996, 1.3e-3, 0.25, 3),
+    ),
+    // KL 5.17e-3, cosine 0.99592 and logit deviation 1.56e-2 (the integrated GPU, prefill), mean
+    // 5.17e-4 (RX 7900 XTX at its defaults, prefill), one token at most ranked above the
+    // reference's choice, the widest top-1 miss at a 0.069-nat margin (`INFR_NO_COOPMAT=1`).
+    row(
+        "Qwen3.5-0.8B-Q4_K_M.gguf",
+        Int8,
+        t(1.1e-2, 1.1e-3, 0.9918, 2.4e-2, 1.00, 3),
+        t(1.1e-2, 1.1e-3, 0.9918, 2.4e-2, 1.00, 3),
+    ),
+];
+
 /// The [`TABLE`] entry for `model` and `class`, if the table has one.
 pub fn lookup(model: &str, class: PathClass) -> Option<&'static Entry> {
-    TABLE.iter().find(|e| e.model == model && e.class == class)
+    lookup_in(TABLE, model, class)
+}
+
+/// The entry of `rows` ([`TABLE`] or [`DEEP_TABLE`]) for `model` and `class`, if it has one.
+pub fn lookup_in(rows: &'static [Entry], model: &str, class: PathClass) -> Option<&'static Entry> {
+    rows.iter().find(|e| e.model == model && e.class == class)
 }
 
 /// The [`TABLE`] entry for `model` and `class`, for a caller that has already established the
@@ -690,8 +791,24 @@ mod tests {
     /// The table is well formed: one row per (model, class), every limit in its range.
     #[test]
     fn the_table_is_well_formed() {
-        assert!(!TABLE.is_empty());
-        for (i, e) in TABLE.iter().enumerate() {
+        for rows in [TABLE, DEEP_TABLE] {
+            assert!(!rows.is_empty());
+            well_formed(rows);
+        }
+        // Every deep row is of a model and class the short prompts hold too.
+        for e in DEEP_TABLE {
+            assert!(
+                lookup(e.model, e.class).is_some(),
+                "{} {:?}",
+                e.model,
+                e.class
+            );
+        }
+    }
+
+    /// The checks of [`the_table_is_well_formed`] on one table.
+    fn well_formed(rows: &'static [Entry]) {
+        for (i, e) in rows.iter().enumerate() {
             for t in [&e.steady, &e.first] {
                 assert!(
                     t.kl_mean > 0.0 && t.kl_mean <= t.kl_max,
@@ -721,14 +838,14 @@ mod tests {
             );
             assert!(e.route_near_tie.is_none_or(|t| t > 0.0), "{}", e.model);
             assert!(
-                TABLE[..i]
+                rows[..i]
                     .iter()
                     .all(|o| (o.model, o.class) != (e.model, e.class)),
                 "{} {:?} listed twice",
                 e.model,
                 e.class
             );
-            assert_eq!(tolerance(e.model, e.class), e);
+            assert_eq!(lookup_in(rows, e.model, e.class), Some(e));
         }
     }
 }

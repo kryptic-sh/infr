@@ -295,7 +295,7 @@ pub fn greedy(
             reference_kv: kv,
             ..
         } = gpu_config(name)?;
-        let near = entry(table, class)?.steady.near_tie;
+        let near = entry(reference.case.rows(), table, class)?.steady.near_tie;
         let mut tokens = TokenScore::new(near);
         let mut routed = false;
         for (pi, (label, ids)) in prompts.iter().enumerate() {

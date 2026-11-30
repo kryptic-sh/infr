@@ -86,7 +86,7 @@ impl Limits {
     /// What every cache outside the tests runs with; each field's value is its own.
     pub const DEFAULT: Limits = Limits {
         max_age: Duration::from_secs(3 * 24 * 3600),
-        size_cap: 6_000_000_000,
+        size_cap: 16_000_000_000,
         grace: Duration::from_secs(3600),
     };
 }

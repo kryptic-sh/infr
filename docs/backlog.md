@@ -2525,9 +2525,10 @@ reference cache warm the first forced run may open within its lag. Not measured.
 - **Known limits:** the canary recomputes one run per case, so a key gap that
   only affects longer prompts or the KV-format and forced-along runs is caught
   by `INFR_TOL_REFCACHE=verify`, not by `on`. The fingerprint does not cover
-  external crates' feature unification or a local `[patch]`. A generation is
-  about 2.2 GB and a new one starts with most commits that touch the hashed
-  crates; old ones go after three days or past the 6 GB cap.
+  external crates' feature unification or a local `[patch]`. A generation was
+  about 2.2 GB before the 16K deep cases, which add their 100 to 170 MB entries,
+  and a new one starts with most commits that touch the hashed crates; old ones
+  go after three days or past the 16 GB cap.
 
 ### B-SERVE-COMPLETIONS-LOGPROBS — what the `/v1/completions` and logprobs follow-ups left (2026-11-26)
 

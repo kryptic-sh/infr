@@ -1712,7 +1712,7 @@ last-used stamp, each entry one file in `infr_core::kernel_cache`'s envelope
 failure deletes the entry. When a process first opens the cache, and only if it
 wins the cleanup lock, it removes another generation unused for three days, an
 entry of the current one unused that long, the least recently used entries past
-6 GB in all, and files of an older layout. It never deletes a file modified in
+16 GB in all, and files of an older layout. It never deletes a file modified in
 the last hour, a symlink, anything outside its directory, or a file it cannot
 prove its own by name and header, and removes a directory only once it is empty.
 

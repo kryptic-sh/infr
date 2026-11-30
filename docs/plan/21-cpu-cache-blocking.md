@@ -98,19 +98,28 @@ logical; office-infr, 2026-11-30, Arch Linux, release build of `485f7bce`, under
   35.83 (within noise). The same shape as the 9950X3D's per-row token blocking,
   on a 12 MiB L3: S2's baseline here is 48.0 and 35.8 t/s.
 
-## S6 status
-
-Wired to run, not yet seen green on the macOS job. The `sysctlbyname` reading is
-now `infr_plat::cache::sysctl`, fed a value lookup, so
-`macos_sysctl_values_read` checks it on every platform against recorded values
-from an M1 (two performance levels) and an Intel Mac (`hw.cacheconfig`); it was
-seen red against a misspelt `sysctl` name and an off-by-one `hw.cacheconfig`
-index. `this_host_reports_its_caches` now runs on macOS too, where the `test`
-matrix's `macos-15` leg runs the workspace's nextest suite: it asserts an OS
-answer with plausible sizes and sharing, and on Apple silicon one L1d and one L2
-per performance level, matching `hw.perflevelN.l1dcachesize`. S6 is done when
-that leg passes.
-
 S1 runs first because its figures are S2's baseline. S2 is the slice that makes
 the blocking reach most CPUs. S3 and S4 reuse S2's kernel shape. S5 to S7 close
 the measurement gaps. When the last slice lands, B235 is deleted.
+
+## S6 status
+
+Wired to run, not yet seen green on the macOS job. The `sysctlbyname` reading is
+now `sysctl` in `crates/infr-plat/src/cache.rs`, fed a value lookup, so
+`macos_sysctl_values_read` checks it on every platform: against values recorded
+on an M1 Mac mini (two performance levels), and against synthetic ones for a
+level with an L3, a guest reporting a cluster wider than itself, and an Intel
+Mac (`hw.cacheconfig`, with a level reported as zero bytes). It was seen red
+against a misspelt `sysctl` name, a wrong or swapped `hw.cacheconfig` index, a
+dropped zero-size filter and an optional `hw.logicalcpu`.
+`this_host_reports_its_caches` now runs on macOS too, where the `test` matrix's
+`macos-15` leg runs the workspace's nextest suite: it asserts an OS answer with
+plausible sizes, sharing within the processors there are, and on Apple silicon
+one L1d and one L2 per performance level, matching `hw.perflevelN.l1dcachesize`.
+S6 is done when that leg passes.
+
+Found on the way, and fixed with it: a VM guest can report its host's cluster,
+wider than the guest, so the reader now holds every instance's sharing to the
+processors there are; and `Caches::share` counted every processor on an instance
+as a user even when fewer workers were allowed there (two workers on a 16-way L3
+each got a sixteenth), so it now counts at most the workers.

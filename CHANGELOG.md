@@ -115,6 +115,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`Caches::share` no longer counts more users of a cache than there are
+  workers.** Workers held to fewer processors than share an instance (a narrow
+  cpuset or affinity mask) were each given the instance's whole sharing count:
+  two workers on two processors of a 16-way L3 got a sixteenth of it each, not a
+  half, so their prefill blocks were sized far smaller than the cache they had.
+  `Caches::detect` also holds each instance's sharing count to the processors it
+  reports, so a VM guest that reports its host's wider cluster, or CPUID's upper
+  bound under a narrow affinity, no longer overcounts.
 - **The Vulkan KV allocation-cost probe measures beside a held allocation.** It
   measured each allocation as the only one in its heap, freeing it before the
   next round, so memory a driver sets up for a heap's first allocation was

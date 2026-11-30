@@ -111,9 +111,9 @@ impl Caches {
     /// The workers are taken to spread evenly over the allowed processors, one per core before
     /// any core gets a second (what the OS scheduler and `infr_plat::cpu::spread_placement` do),
     /// so an instance shared by `l` of them has `ceil(threads · l / allowed)` workers on it,
-    /// at least one and at most `l`. Each gets that fraction of it. With SMT on and both
-    /// siblings running workers, a core's L1d and L2 are split two ways; with one worker per
-    /// core, not at all.
+    /// at least one and at most `l` or `threads`, whichever is fewer. Each gets that fraction of
+    /// it. With SMT on and both siblings running workers, a core's L1d and L2 are split two
+    /// ways; with one worker per core, not at all.
     ///
     /// A level whose instances differ (a hybrid part's core types) answers with the SMALLEST
     /// per-thread share among them: the workers run on every core type, and blocking that fits
@@ -133,7 +133,8 @@ impl Caches {
                 let users = threads
                     .saturating_mul(i.logical)
                     .div_ceil(allowed)
-                    .clamp(1, i.logical.max(1));
+                    .clamp(1, i.logical.max(1))
+                    .min(threads);
                 i.bytes / users
             })
             .min()
@@ -176,9 +177,11 @@ fn sort(raws: impl IntoIterator<Item = Raw>, logical: usize, source: Source) -> 
         source,
     };
     for r in raws {
+        // No instance is shared by more processors than there are: a VM guest can report the
+        // host's cluster, wider than itself, and `Caches::share` counts users from this.
         let i = Instance {
             bytes: r.bytes,
-            logical: r.logical,
+            logical: r.logical.min(c.logical),
         };
         match r.level {
             1 => c.l1d.push(i),
@@ -702,12 +705,18 @@ mod tests {
             buf.extend(record(1, 1, 32 << 10, &[(sibs, 0)], 1)); // L1i: dropped
             buf.extend(record(2, 0, 1 << 20, &[(sibs, 0)], 0)); // Windows 10 shape
         }
+        // A fifth processor, alone in group 1.
+        buf.extend(record(1, 2, 48 << 10, &[(0b1, 1)], 1));
+        buf.extend(record(2, 0, 1 << 20, &[(0b1, 1)], 1));
         buf.extend(record(3, 0, 32 << 20, &[(0b1111, 0), (0b1, 1)], 2));
         let c = parse_cache_records(&buf).expect("parses");
-        assert_eq!(c.l1d, vec![inst(48 * K, 2); 2]);
-        assert_eq!(c.l2, vec![inst(M, 2); 2]);
+        assert_eq!(
+            c.l1d,
+            [vec![inst(48 * K, 2); 2], vec![inst(48 * K, 1)]].concat()
+        );
+        assert_eq!(c.l2, [vec![inst(M, 2); 2], vec![inst(M, 1)]].concat());
         assert_eq!(c.l3, vec![inst(32 * M, 5)]);
-        assert_eq!(c.logical, 4);
+        assert_eq!(c.logical, 5);
         // A record claiming more bytes than the buffer has is refused, not read past.
         let mut short = record(1, 2, 1, &[(1, 0)], 1);
         short[4..8].copy_from_slice(&999u32.to_ne_bytes());
@@ -789,11 +798,13 @@ mod tests {
         assert_eq!(decode_cpuid_cache(0, 0, 0), None);
     }
 
-    /// The macOS reading over recorded `sysctl` values, keyed by the names macOS uses: an M1
-    /// (4 P-cores with 128K L1d and one 12M L2, 4 E-cores with 64K L1d and one 4M L2, no L3)
-    /// reads one instance per performance level, P first, and never asks for `hw.cacheconfig`;
-    /// an Intel Mac (4 cores x 2, 32K L1d and 256K L2 per core, one 8M L3) reads the flat names
-    /// with `hw.cacheconfig`'s sharing.
+    /// The macOS reading over `sysctl` values keyed by the names macOS uses. An M1 Mac mini's
+    /// recorded values read as one instance per performance level, P-cores first, without asking
+    /// for `hw.cacheconfig` or reading the flat names (which carry the E-cores' values there). A
+    /// synthetic level with an L3 reads its per-level L3 names, and a synthetic guest reporting
+    /// a cluster wider than itself is held to its own processors. A synthetic Intel Mac reads the
+    /// flat names with `hw.cacheconfig`'s sharing for each level, and drops a level reported as
+    /// zero bytes.
     #[test]
     fn macos_sysctl_values_read() {
         let lookup = |values: &[(&str, u64)]| {
@@ -801,40 +812,83 @@ mod tests {
                 values.iter().map(|&(k, v)| (k.to_owned(), v)).collect();
             move |name: &str| map.get(name).copied()
         };
+        let no_cacheconfig = || panic!("a performance-level reading read hw.cacheconfig");
+        // Recorded: `sysctl hw` on an M1 Mac mini.
         let m1 = lookup(&[
             ("hw.logicalcpu", 8),
             ("hw.nperflevels", 2),
-            ("hw.perflevel0.l1dcachesize", 128 << 10),
-            ("hw.perflevel0.l2cachesize", 12 << 20),
+            ("hw.perflevel0.l1dcachesize", 131072),
+            ("hw.perflevel0.l2cachesize", 12582912),
             ("hw.perflevel0.cpusperl2", 4),
-            ("hw.perflevel1.l1dcachesize", 64 << 10),
-            ("hw.perflevel1.l2cachesize", 4 << 20),
+            ("hw.perflevel1.l1dcachesize", 65536),
+            ("hw.perflevel1.l2cachesize", 4194304),
             ("hw.perflevel1.cpusperl2", 4),
-            // The flat names Apple silicon also reports (the P-cores'): not what is read.
-            ("hw.l1dcachesize", 128 << 10),
-            ("hw.l2cachesize", 12 << 20),
+            ("hw.l1dcachesize", 65536),
+            ("hw.l2cachesize", 4194304),
         ]);
-        let c = sysctl(&m1, || panic!("Apple silicon read hw.cacheconfig")).expect("reads");
+        let c = sysctl(&m1, no_cacheconfig).expect("reads");
         assert_eq!(c.l1d, vec![inst(128 * K, 1), inst(64 * K, 1)]);
         assert_eq!(c.l2, vec![inst(12 * M, 4), inst(4 * M, 4)]);
         assert_eq!(c.l3, Vec::new());
         assert_eq!((c.logical, c.source), (8, Source::Os));
         assert!(c.usable());
 
-        let intel = lookup(&[
+        // Synthetic: one performance level with an L3.
+        let with_l3 = lookup(&[
+            ("hw.logicalcpu", 8),
+            ("hw.nperflevels", 1),
+            ("hw.perflevel0.l1dcachesize", 64 << 10),
+            ("hw.perflevel0.l2cachesize", 2 << 20),
+            ("hw.perflevel0.cpusperl2", 2),
+            ("hw.perflevel0.l3cachesize", 16 << 20),
+            ("hw.perflevel0.cpusperl3", 8),
+        ]);
+        let c = sysctl(&with_l3, no_cacheconfig).expect("reads");
+        assert_eq!(c.l2, vec![inst(2 * M, 2)]);
+        assert_eq!(c.l3, vec![inst(16 * M, 8)]);
+
+        // Synthetic: a three-processor guest that reports its host's four-core cluster.
+        let guest = lookup(&[
+            ("hw.logicalcpu", 3),
+            ("hw.nperflevels", 1),
+            ("hw.perflevel0.l1dcachesize", 128 << 10),
+            ("hw.perflevel0.l2cachesize", 16 << 20),
+            ("hw.perflevel0.cpusperl2", 4),
+        ]);
+        let c = sysctl(&guest, no_cacheconfig).expect("reads");
+        assert_eq!(c.l2, vec![inst(16 * M, 3)]);
+        assert_eq!(c.logical, 3);
+
+        // Synthetic: an Intel Mac, with a different sharing at each level.
+        let intel = [
             ("hw.logicalcpu", 8),
             ("hw.l1dcachesize", 32 << 10),
             ("hw.l2cachesize", 256 << 10),
             ("hw.l3cachesize", 8 << 20),
-        ]);
-        let c = sysctl(&intel, || Some([8, 2, 2, 8])).expect("reads");
+        ];
+        let c = sysctl(lookup(&intel), || Some([8, 2, 4, 8])).expect("reads");
         assert_eq!(c.l1d, vec![inst(32 * K, 2)]);
-        assert_eq!(c.l2, vec![inst(256 * K, 2)]);
+        assert_eq!(c.l2, vec![inst(256 * K, 4)]);
         assert_eq!(c.l3, vec![inst(8 * M, 8)]);
         assert_eq!(c.logical, 8);
-        // Neither performance levels nor `hw.cacheconfig`, or no processor count: no answer.
-        assert_eq!(sysctl(&intel, || None), None);
-        assert_eq!(sysctl(lookup(&[]), || Some([1, 1, 1, 1])), None);
+        let mut no_l3 = intel;
+        no_l3[3].1 = 0;
+        let c = sysctl(lookup(&no_l3), || Some([8, 2, 4, 8])).expect("reads");
+        assert_eq!((c.l2.len(), c.l3.len()), (1, 0));
+        // No performance levels and no `hw.cacheconfig`: no answer.
+        assert_eq!(sysctl(lookup(&intel), || None), None);
+        // No processor count, with everything else there: no answer.
+        assert_eq!(sysctl(lookup(&intel[1..]), || Some([8, 2, 4, 8])), None);
+    }
+
+    /// Workers held to fewer processors than share an instance are its only users: two workers
+    /// on two processors of a sixteen-way L3 each get half of it, not a sixteenth. A worker on
+    /// every processor still splits it sixteen ways.
+    #[test]
+    fn narrow_affinity_counts_only_the_workers() {
+        let c = part(8, 2, 48 * K, M, 32 * M, 1);
+        assert_eq!(c.share(Level::L3, 2, 2), Some(16 * M));
+        assert_eq!(c.share(Level::L3, 16, 16), Some(2 * M));
     }
 
     /// This host's detection answers from the OS (Windows, Linux and macOS always report caches)
@@ -848,7 +902,9 @@ mod tests {
         let c = Caches::detect();
         if cfg!(target_os = "linux") && c.source != Source::Os {
             eprintln!(
-                "SKIP this_host_reports_its_caches: no cache information under                  /sys/devices/system/cpu (a container or VM that hides it); detection fell back                  to {:?}",
+                "SKIP this_host_reports_its_caches: no cache information under \
+                 /sys/devices/system/cpu (a container or VM that hides it); detection fell back \
+                 to {:?}",
                 c.source
             );
             return;

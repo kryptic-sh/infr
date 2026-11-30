@@ -60,6 +60,11 @@
   accuracy costs speed, take the accuracy, then look for a way to win the speed
   back without giving it up. An accuracy gap that exists today is a defect to
   investigate and close, not a cost that was accepted.
+- Depth outweighs shallow work. A performance change that makes shallow prefill
+  or decode (short prompts, small KV depth) slower is acceptable when it makes
+  long or deep prefill and decode (long prompts, deep KV) faster: coding agents
+  run at depth, and that is where speed matters most. Measure both ends, state
+  the trade-off in the change, and keep the accuracy rule above.
 - Do not shy away from a large refactor when it is worth it for correctness, for
   performance, or for both. Say what it buys, and verify it: a test that can
   fail for correctness, a measurement for performance.

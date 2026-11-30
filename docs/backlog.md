@@ -246,26 +246,43 @@ every device, since only the run can say whether it chains, so on a device that
 does not chain the check makes one generation more per prompt and configuration
 than before.
 
-### B-MX550-FLOAT-FORWARD — one Qwen3-0.6B forward on the MX550's float path takes seconds of GPU time (2026-11-30)
+### B-MX550-FLOAT-FORWARD — the non-coopmat tier has no tiled K-quant GEMM without int8 dot or `gemm.kq_fma` (2026-11-30)
 
-**Kind:** suspected performance defect, measured, not investigated. On the
-NVIDIA MX550 (TU117, no tensor cores, driver 620.73.04), one forward of
-Qwen3-0.6B Q4_K_M on the gate's float path (`gpu-float`, `gpu-kv-q8-float`: the
-int8-activation kernels off, the coopmat tier left on, though the MX550 has no
-cooperative matrices) took 6.1 to 8.4 s of GPU time, across 421 to 507
-dispatches. Those are `observe_forward`'s `busy_ns`: a probe on 2026-11-30
-logged `busy_ms=8428.8 dispatches=507`, `8331.9/423`, `8319.5/423`,
-`6208.5/505`, `6208.3/421`, `6151.3/421` and `6144.8/505`. Whether those
-forwards were prefills or decode steps was not recorded. The int8 `gpu` runs on
-the same card chained unbounded, so the int8 path does not arm the splitter; the
-float path being that much slower is suspected to be a defect (one op off its
-path, a pathological dispatch shape, or a fallback), not the card. It is what
-arms the submit splitter there and leaves the greedy check with no chain to
-compare (B-GREEDY-CHAIN-SPLITTER). Next: profile one forward under
-`INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`, find which op dominates, and check
-whether the default path is as slow (the int8 path is not: its runs chained
-unbounded, so its forwards stayed under the splitter's threshold). Report before
-fixing.
+**Kind:** performance defect, cause found, not fixed. On the NVIDIA MX550
+(TU117, no tensor cores, driver 620.73.04), one Qwen3-0.6B Q4_K_M forward on the
+gate's float path (`gpu-float`, `gpu-kv-q8-float`) took seconds of GPU time and
+armed the submit splitter. An `INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1` profile on
+2026-11-30 (release build of `485f7bce`, the float config given as a config
+file) put pp512 at 29.5 t/s against 886 t/s on the default path: every prefill
+matmul was `native_q4k` / `native_q6k`, the one-row GEMV run over all 512 tokens
+at about 100 to 120 ms a dispatch, where the default path's
+`native_gemm_dp4a_q4k` took 3.2 ms; the forward was busy 17.3 s over 421
+dispatches. So the slow forwards are prefills. Decode on the float path was 20.8
+t/s against 84.9, with `lin_vocab_out` at 12.8 ms a token.
+
+The cause is `adapter::nc_gemm_choice`, the non-coopmat tiled tier: with no f16
+coopmat and `i8_dot` off, `Mmq` is out; `gemm.kq_fma` is off by default there;
+`Fma` covers only float weights. So it returns `None` for Q4_K and Q6_K and the
+Linear falls to the per-row GEMV. Decode has the same shape: with `mrow` and the
+int8 kernels off there is no fast float decode GEMV unless `gemv.kq_fma` is on.
+
+**Not only the MX550's float config.** That combination (no coopmat, no int8
+dot, `gemm.kq_fma` off) is plan 20's reference tier: `device.i8_dot` off, and
+`device.coopmat` off once its S7 flips. On every untested GPU, K-quant prefill
+would then fall to the one-row GEMV, about 30 times slower in the profile above.
+Plan 20's S2/S8 must rank `gemm.kq_fma` and `gemv.kq_fma` for accuracy before
+those flips, and no flip lands while K-quant prefill would fall to the GEMV.
+
+**With both on**, on the default config, three rounds alternated under
+`agent-lock perf`
+(`--set kernels.vulkan.tune.gemm.kq_fma=true --set kernels.vulkan.tune.gemv.kq_fma=true`
+against no override): pp512 1308.5 / 1290.7 / 1279.2 against 898.9 / 876.2 /
+876.2 t/s, tg64 113.1 / 111.9 / 111.9 against 94.1 / 92.4 / 92.5, and pp2048
+1046.7 against 814.9 in round 1, but in rounds 2 and 3 one pp2048 rep armed the
+submit splitter (110.2 and 84.6 t/s, `submit split/16`). The candidate is a
+tuning-table row turning both on for the class this can be shown on, held back
+until `infr tune check` and the tolerance gate pass with both on and the
+splitter at pp2048 is understood and fixed or bounded (`nvidia/mx550-kq-fma`).
 
 ### B-EP-SYNTHETIC-DEVICE-LOST — `ep_matches_single_device_synthetic` loses the device on the Linux laptop (2026-11-30)
 

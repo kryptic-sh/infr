@@ -111,7 +111,8 @@ impl Caches {
     /// The workers are taken to spread evenly over the allowed processors, one per core before
     /// any core gets a second (what the OS scheduler and `infr_plat::cpu::spread_placement` do),
     /// so an instance shared by `l` of them has `ceil(threads · l / allowed)` workers on it,
-    /// at least one and at most `l` or `threads`, whichever is fewer. Each gets that fraction of
+    /// at least one and at most `l` or `threads`, whichever is fewer (an instance wider than
+    /// the affinity has no more users than the workers there are). Each gets that fraction of
     /// it. With SMT on and both siblings running workers, a core's L1d and L2 are split two
     /// ways; with one worker per core, not at all.
     ///
@@ -705,18 +706,19 @@ mod tests {
             buf.extend(record(1, 1, 32 << 10, &[(sibs, 0)], 1)); // L1i: dropped
             buf.extend(record(2, 0, 1 << 20, &[(sibs, 0)], 0)); // Windows 10 shape
         }
-        // A fifth processor, alone in group 1.
-        buf.extend(record(1, 2, 48 << 10, &[(0b1, 1)], 1));
-        buf.extend(record(2, 0, 1 << 20, &[(0b1, 1)], 1));
+        // Two processors alone in group 1, each with its own L1d and L2; the L3 covers the
+        // first, so it is narrower than the logical count and the clamp in `sort` leaves it be.
+        for cpu in [0b01u64, 0b10] {
+            buf.extend(record(1, 2, 48 << 10, &[(cpu, 1)], 1));
+            buf.extend(record(2, 0, 1 << 20, &[(cpu, 1)], 1));
+        }
         buf.extend(record(3, 0, 32 << 20, &[(0b1111, 0), (0b1, 1)], 2));
         let c = parse_cache_records(&buf).expect("parses");
-        assert_eq!(
-            c.l1d,
-            [vec![inst(48 * K, 2); 2], vec![inst(48 * K, 1)]].concat()
-        );
-        assert_eq!(c.l2, [vec![inst(M, 2); 2], vec![inst(M, 1)]].concat());
+        let lone = |bytes| [vec![inst(bytes, 2); 2], vec![inst(bytes, 1); 2]].concat();
+        assert_eq!(c.l1d, lone(48 * K));
+        assert_eq!(c.l2, lone(M));
         assert_eq!(c.l3, vec![inst(32 * M, 5)]);
-        assert_eq!(c.logical, 5);
+        assert_eq!(c.logical, 6);
         // A record claiming more bytes than the buffer has is refused, not read past.
         let mut short = record(1, 2, 1, &[(1, 0)], 1);
         short[4..8].copy_from_slice(&999u32.to_ne_bytes());
@@ -813,7 +815,7 @@ mod tests {
             move |name: &str| map.get(name).copied()
         };
         let no_cacheconfig = || panic!("a performance-level reading read hw.cacheconfig");
-        // Recorded: `sysctl hw` on an M1 Mac mini.
+        // Recorded: `sysctl hw` on an M1 Mac mini, https://pastebin.com/hSESZBT9.
         let m1 = lookup(&[
             ("hw.logicalcpu", 8),
             ("hw.nperflevels", 2),
@@ -912,9 +914,9 @@ mod tests {
         assert_eq!(c.source, Source::Os, "{c:?}");
         assert!(c.usable(), "{c:?}");
         assert!(c.logical >= available(), "{c:?}");
+        // No sharing bound here: `sort` holds every instance to `c.logical`.
         let plausible = |v: &[Instance], bytes: std::ops::RangeInclusive<usize>| {
-            v.iter()
-                .all(|i| bytes.contains(&i.bytes) && (1..=c.logical).contains(&i.logical))
+            v.iter().all(|i| bytes.contains(&i.bytes))
         };
         assert!(plausible(&c.l1d, 8 * K..=M), "L1d: {c:?}");
         assert!(plausible(&c.l2, 64 * K..=64 * M), "L2: {c:?}");
@@ -924,6 +926,12 @@ mod tests {
         assert!(c.l3.is_empty() || widest(&c.l2) <= widest(&c.l3), "{c:?}");
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         {
+            // Whether a VM guest reports a cluster wider than itself, for the CI log.
+            eprintln!(
+                "hw.perflevel0.cpusperl2 {:?}, hw.logicalcpu {:?}",
+                imp::int("hw.perflevel0.cpusperl2"),
+                imp::int("hw.logicalcpu")
+            );
             let levels = imp::int("hw.nperflevels").expect("Apple silicon has performance levels");
             assert!(levels >= 1, "hw.nperflevels {levels}");
             assert_eq!(

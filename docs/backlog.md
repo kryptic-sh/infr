@@ -12536,11 +12536,12 @@ The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
   (`vec_dot_q32_batch8`), which the MoE expert GEMMs do: gemma-3-1b's Q5_0
   projections run one row at a time. Whether the tile beats the decode-once
   per-row kernel there is not measured.
-- **The span level's gain is not measured.** On the 9950X3D the automatic span
-  is 5888 tokens, so pp512 and pp2048 never split; forced spans of 512 and 1024
-  at pp2048 on Qwen3-1.7B cost nothing measurable against no split
-  (`perf/cpu.md`), but each span repacks every group, and no case where the
-  activations outgrow the last-level cache has been measured.
+- **The span level shows no gain yet.** Forced spans at pp2048 cost nothing
+  measurable on the 9950X3D, and on a Ryzen 5 7600 (plan 21 S5) automatic,
+  unsplit and 4096-token spans ran within 1% at pp8192 and equal at pp16384 with
+  the ubatch raised to the prompt (`perf/cpu.md`). Attention is most of those
+  runs, so a few-percent effect inside the Linears is not resolved; a per-op
+  profile of the Linears at depth would settle it.
 - **The innermost level is not sized to L1.** A packed 8-row group is about 11
   bytes per input element, so past roughly 4K inputs (`ffn_down`) it no longer
   fits a 48 KiB L1d and the GEMM tile reads it from L2. Fitting it means

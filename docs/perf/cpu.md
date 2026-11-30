@@ -167,9 +167,10 @@ with `INFR_CPU_PREFILL_SPAN` unset, 1024 or 512, one release build of the commit
 three with their order rotated each round, under `agent-lock perf` (no other
 agent job ran; CPU load was not sampled for this run): no split 661.2 t/s
 (657.9–666.1), span 1024 (two spans) 661.0 (651.8–667.6), span 512 (four spans)
-659.1 (651.0–669.0). The split costs nothing measurable, so the span stays on;
-what it gains where the activations outgrow the last-level cache is not
-measured.
+659.1 (651.0–669.0). The split costs nothing measurable, so the span stays on.
+With the ubatch raised so the span splits, up to activations past the last-level
+cache, it moved no end-to-end figure on a Ryzen 5 7600 either (see "The span at
+long prompts, and cache counters").
 
 ## Decode-once per-row kernels, blocked: measured (2026-11-30)
 
@@ -260,6 +261,78 @@ the 7600, so there Llama runs `main`'s kernels and schedule, with the same bits,
 through the refactored `Q8_0Rows::batch` (which adds the activation length
 checks); the 9950X3D's default-tier Llama row above describes the decode-once
 build, not the shipped one. The AVX-512 question is `backlog.md` § B236.
+
+## The span at long prompts, and cache counters (2026-11-30)
+
+Plan 21 S5 and S7, on a Ryzen 5 7600 (Zen 4, AVX-512 VNNI, one 32 MiB L3, Linux
+6.18.9, 12 compute threads; run by the Linux session, GPUs idle, no other job).
+The pool reports `ThreadShare { l2: 524288, llc: 33554432 }`: the L2 is a
+per-thread share, the last level the smallest whole instance, and a route's span
+is half of that over its activation bytes a token, rounded down to whole token
+blocks. On Qwen3-1.7B that is 5852 tokens on the 2048-input projections (2848
+bytes a token) and 1956 on the 6144-input `ffn_down` (8544 bytes), as
+`cpu prefill blocks` logs them. Prefill runs in ubatch-sized chunks, so a span
+only splits when `-u` is raised past it.
+
+**The span (S5).**
+`infr --config <empty file> bench --dev cpu unsloth/Qwen3-1.7B-GGUF:Q4_K_M -p P -n 0 -u P -r 2`,
+automatic span against `prefill_span = 1000000` (no split) and
+`prefill_span = 4096`, in t/s; CPU 99–100% busy system-wide, no other job:
+
+| Prompt  | Build      | Rounds                | auto | spans under auto (2048-in / `ffn_down`) | no split | span 4096 |
+| ------- | ---------- | --------------------- | ---- | --------------------------------------- | -------- | --------- |
+| pp8192  | `8a4813e6` | 3, order rotated      | 43.4 | 2 / 5 (logged)                          | 43.1     | 43.0      |
+| pp16384 | `d9211b2a` | 1 (about 44 min each) | 18.5 | 3 / 9 (computed, not logged)            | 18.5     | 18.5      |
+
+The forced 4096 is smaller than the automatic span on the 2048-input projections
+and larger on `ffn_down`. Unsplit, a pp8192 chunk's 2048-input activations
+(about 23 MB) still fit the L3 and only `ffn_down`'s (about 70 MB) outgrow it;
+at pp16384 both do (about 47 and 140 MB).
+
+At pp8192 the per-round means are auto 43.7, 43.1, 43.3; no split 43.2, 43.5,
+42.7; span 4096 43.0, 42.8, 43.1: auto +0.5% and span 4096 −0.4% against no
+split, inside the round-to-round spread. At pp16384 all three ran 18.5 t/s
+(spreads at most 0.3%); a second round was started and stopped, since one run
+takes 44 minutes. Neither prompt measures the span well: at pp2048 a token takes
+3.9 ms (258.6 t/s, below), which bounds the Linear work a token, against 23.1 ms
+at pp8192 and 54 ms at pp16384, so the Linears are at most about 17% and 7% of
+those runs and attention, which grows with depth, is the rest (pp16384 ran an
+earlier build: the commit between them changed the per-row kernels, and every
+Linear in these runs logged the packed GEMM). So the span has no end-to-end
+effect at these depths, and its sizing stays; a change of a few percent inside
+the Linears (about ±3% at pp8192) is below what these runs resolve.
+
+**Cache counters (S7).** Automatic blocking (A) against the fixed schedule (B:
+`prefill_rows = 8`, `prefill_tokens` and `prefill_span` 1000000), Qwen3-1.7B
+Q4_K_M, `bench --dev cpu -p 2048 -n 0 -r 3` under `perf stat -x,`, release build
+of `8a4813e6`, three rounds with the order alternated and two event groups of
+five (the NMI watchdog holds the sixth counter, so nothing was multiplexed): six
+runs per arm. At pp2048 the automatic span does not split, so this measures the
+row groups and token blocks, not the span. Throughput: A 258.6 t/s
+(255.0–261.1), B 252.4 (249.2–257.3), A +2.4%.
+
+The counters cover the whole process, model load and the warm-up pass included,
+so the ratios understate the blocked Linear's own change. The `amd_l3` uncore
+PMU is not loaded on this host, so L3 misses are read from the core side: the L2
+prefetches that also missed the L3, and the fills served from DRAM. Means over
+each arm's three runs, in billions:
+
+| Event                                                | A      | B      | B/A   |
+| ---------------------------------------------------- | ------ | ------ | ----- |
+| `cycles`                                             | 1649.3 | 1695.3 | 1.028 |
+| `instructions`                                       | 2219.6 | 2216.1 | 0.998 |
+| `l2_cache_req_stat.dc_access_in_l2`                  | 197.7  | 201.2  | 1.018 |
+| `l2_cache_req_stat.ls_rd_blk_c` (L2 demand miss)     | 43.8   | 46.5   | 1.061 |
+| `l2_pf_miss_l2_hit_l3.all` (L2 prefetch, L3 hit)     | 115.1  | 126.8  | 1.102 |
+| `ls_dmnd_fills_from_sys.local_ccx` (demand fill, L3) | 37.6   | 37.8   | 1.005 |
+| `l2_pf_miss_l2_l3.all` (L2 prefetch, L3 miss)        | 1.33   | 1.35   | 1.015 |
+| `ls_any_fills_from_sys.dram_io_all` (any fill, DRAM) | 0.353  | 0.341  | 0.967 |
+| `ls_dmnd_fills_from_sys.dram_io_near` (demand, DRAM) | 0.124  | 0.119  | 0.962 |
+
+So the automatic blocks gain from L2 reuse: about 6% fewer L2 demand misses and
+9% fewer L2 prefetches served from the L3, for about 3% fewer cycles and the
+same instructions. DRAM fills are within about 4%, slightly higher under the
+automatic blocks in every round (the weights stream once a pass either way).
 
 ## The bottleneck ranking (why the list is ordered as it is)
 

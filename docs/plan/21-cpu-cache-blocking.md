@@ -154,6 +154,30 @@ S1 runs first because its figures are S2's baseline. S2 is the slice that makes
 the blocking reach most CPUs. S3 and S4 reuse S2's kernel shape. S5 to S7 close
 the measurement gaps. When the last slice lands, B235 is deleted.
 
+## S5 and S7 status
+
+**Done 2026-11-30** on the Ryzen 5 7600; figures in `perf/cpu.md`, "The span at
+long prompts, and cache counters".
+
+- **S5:** the automatic span (on Qwen3-1.7B 5852 tokens on the 2048-input
+  projections and 1956 on `ffn_down`: half the 32 MiB L3 over each route's
+  activation bytes a token) against no split and a forced 4096, with the ubatch
+  raised to the prompt so the span splits. At pp8192 (three rotated rounds; only
+  `ffn_down`'s unsplit activations outgrow the L3 there) all three are within 1%
+  (auto 43.4, no split 43.1, span 4096 43.0 t/s), inside the spread; at pp16384
+  (one round, 44 minutes a run, where every route's activations outgrow it) all
+  three ran 18.5 t/s. The Linears are at most about 17% and 7% of those runs,
+  attention the rest, so the span has no end-to-end effect at these depths and
+  its sizing is unchanged; a few percent inside the Linears is below what the
+  runs resolve.
+- **S7:** `perf stat` over automatic against fixed blocking at pp2048, where the
+  span does not split, so it measures the row groups and token blocks: +2.4%
+  throughput, with about 6% fewer L2 demand misses, 9% fewer L2 prefetches
+  served from the L3, 3% fewer cycles, and DRAM fills within about 4%. The
+  counters cover the whole process (load and warm-up diluting the ratios), and
+  L3 misses are read from the core side, since the `amd_l3` uncore PMU is not
+  loaded on that host.
+
 ## S6 status
 
 **Done 2026-11-30.** The `macos-15` leg passed at `51b56aee` (run 46355270242)

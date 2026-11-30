@@ -69,7 +69,9 @@
   kernel that passes its accuracy checks (bit identity, or the tolerance rows)
   lands behind its tuning parameter, off by default where it does not win, so
   users on hardware we do not have can try it and report back. Record what was
-  measured and on which devices, in the parameter's docs and the backlog.
+  measured and on which devices, in the parameter's docs and the backlog. A
+  kernel is removed only once the hardware it could serve is well covered and it
+  is known for a fact to be of no use there.
 - Do not shy away from a large refactor when it is worth it for correctness, for
   performance, or for both. Say what it buys, and verify it: a test that can
   fail for correctness, a measurement for performance.

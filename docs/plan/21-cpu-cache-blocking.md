@@ -104,8 +104,13 @@ the measurement gaps. When the last slice lands, B235 is deleted.
 
 ## S6 status
 
-Wired to run, not yet seen green on the macOS job. The `sysctlbyname` reading is
-now `sysctl` in `crates/infr-plat/src/cache.rs`, fed a value lookup, so
+**Done 2026-11-30.** The `macos-15` leg passed at `51b56aee` (run 46355270242)
+and printed
+`Caches { l1d: [Instance { bytes: 131072, logical: 1 }], l2: [Instance { bytes: 12582912, logical: 3 }], l3: [], logical: 3, source: Os }`
+with `hw.perflevel0.cpusperl2 Some(3), hw.logicalcpu Some(3)`: a one-level
+Apple-silicon guest that reports its L2 shared by exactly its own processors, so
+the clamp in `sort` does not fire there. The `sysctlbyname` reading is now
+`sysctl` in `crates/infr-plat/src/cache.rs`, fed a value lookup, so
 `macos_sysctl_values_read` checks it on every platform: against values recorded
 on an M1 Mac mini (two performance levels), and against synthetic ones for a
 level with an L3, a guest reporting a cluster wider than itself, and an Intel

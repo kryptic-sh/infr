@@ -12503,15 +12503,16 @@ The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
   splitting the reduction over the super-blocks with per-token partial sums held
   across the split, in the same order; not attempted.
 - **The MoE expert GEMMs** (`moe.rs`, `expert_gemm_range`) are not blocked.
-- **OS arms run here: Windows only.** The Linux sysfs walk is tested against a
-  fixture tree on every platform, and CI's Linux jobs run
+- **OS arms run here: Windows, Linux and Apple silicon.** The Linux sysfs walk
+  is tested against a fixture tree on every platform, and CI's Linux jobs run
   `this_host_reports_its_caches` against real sysfs. The macOS `sysctlbyname`
   reading (per performance level on Apple silicon, `hw.cacheconfig` on Intel
   Macs) is tested against recorded M1 and Intel Mac values on every platform
-  (`macos_sysctl_values_read`), and `this_host_reports_its_caches` is wired to
-  run on CI's `macos-15` leg, but no run of it on a Mac has been seen yet (plan
-  21 S6). Intel Macs have no runner here, so that arm stays fixture-only. The
-  CPUID fallback was cross-checked against Windows' report on the 9950X3D only.
+  (`macos_sysctl_values_read`), and `this_host_reports_its_caches` passed on
+  CI's `macos-15` leg (a one-level Apple-silicon guest, its L2 shared by its 3
+  processors; plan 21 S6). Intel Macs have no runner here, so that arm stays
+  fixture-only. The CPUID fallback was cross-checked against Windows' report on
+  the 9950X3D only.
 - **Process affinity on Linux** comes from `std::thread::available_parallelism`,
   which also counts a cgroup CPU quota as a narrower affinity; that errs toward
   smaller blocks, never larger.

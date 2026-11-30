@@ -1,7 +1,9 @@
 #version 460
 // Non-FA prefill attention, stage 3: O[m,h,:] = sum_n P[h,m,n] · V[n,kvh,:]. A clean coopmat GEMM
 // (A=P, B=V, C=A·B) per head, batched over heads via gl_WorkGroupID.z. P is f16 (softmax output,
-// 0 on masked keys so we sum the full padded kv width), V is f16, O is f32 ([m, nh*hd]).
+// 0 on masked keys), V is f16, O is f32 ([m, nh*hd]). Keys masked for every row of a tile are
+// neither read nor summed (see `vlo`/`vhi`); the rest are summed with their P, 0 where a row
+// masks them.
 // Split-K: gl_WorkGroupID.y = split; each split reduces its [split*ksplit, +ksplit) slice of the kv
 // dim and writes a PARTIAL O into o[split*(m*nh*hd) + ...]; a reduce pass sums the splits. This adds
 // workgroups + shortens the serial K-loop (attn_pv at high ctx is occupancy/latency-bound: few
@@ -29,6 +31,9 @@ layout(push_constant) uniform PC {
     uint nkv;
     uint n_splits;
     uint ksplit;   // kv elements per split (multiple of BK)
+    uint kv_len;   // live keys; V rows from here to kv_pad are never read
+    uint pos;      // absolute position of query row 0
+    uint window;   // sliding-window span (0 = full causal), as attn_softmax
 } pc;
 layout(binding = 0) readonly buffer PB { float16_t p[]; }; // [nh, m, kv_pad]
 layout(binding = 1) readonly buffer VB { float16_t v[]; }; // [kv, nkv, hd]
@@ -51,7 +56,16 @@ void main() {
     uint pbase = h * pc.m * pc.kv_pad;
     uint split = gl_WorkGroupID.y;
     uint kstart = split * pc.ksplit;
-    uint kend = min(kstart + pc.ksplit, pc.kv_pad);
+    // Keys outside [vlo, vhi) are masked for every row of this tile (past kv_len, past the last
+    // row's causal end, or below the first row's window base): P is 0 there, but 0·V is NaN where
+    // V is not finite, so those V rows are staged as 0 and whole BK blocks of them skipped. The
+    // accumulators start at +0 and are never rescaled, so they are never -0, and adding the +0
+    // products in place of ±0 ones, or none, leaves every bit as it was wherever V is finite.
+    uint vhi = min(pc.kv_len, pc.pos + wgRow + BM);
+    uint vlo = (pc.window > 0u && pc.pos + wgRow + 1u > pc.window) ? pc.pos + wgRow + 1u - pc.window
+                                                                   : 0u;
+    uint kend = min(min(kstart + pc.ksplit, pc.kv_pad), vhi);
+    kstart = max(kstart, vlo / BK * BK);
 
     coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc00 =
         coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
@@ -68,7 +82,10 @@ void main() {
         for (uint idx = li; idx < BK * BN; idx += 128u) {
             uint kk = idx / BN;
             uint cc = idx % BN;
-            Bs[kk * SBN + cc] = v[(k0 + kk) * pc.nkv * hd + kvh * hd + (wgCol + cc)];
+            uint kpos = k0 + kk;
+            Bs[kk * SBN + cc] = (kpos >= vlo && kpos < vhi)
+                                    ? v[kpos * pc.nkv * hd + kvh * hd + (wgCol + cc)]
+                                    : float16_t(0.0);
         }
         barrier();
         for (uint kf = 0u; kf < BK; kf += 16u) {

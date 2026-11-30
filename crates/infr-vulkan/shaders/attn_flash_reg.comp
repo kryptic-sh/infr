@@ -6,8 +6,9 @@
 // multiply (thread owns its row). hd=128 specialized. Split-K over kv via gl_WorkGroupID.y; emits
 // un-normalized partials (Of, m, l) for attn_flash_combine. sg32.
 // BR_TILE (query rows/tile) is a build knob: shared = sfsh(BR*BC f32) + Psh(BR*BC f16) +
-// pvsh((BR/16)*256 f32) + 3*BR = BR*460 B. BR=128 → 58880 B (needs a 64 KB device); BR=64 →
-// 29440 B (fits NVIDIA 48 KB / MoltenVK 32 KB). The recorder picks the tile from
+// pvsh((BR/16)*256 f32) + 3*BR + Vt((BR/16)*256 f16, flash_vtile.glsl) = BR*492 B. BR=128 →
+// 62976 B (needs a 64 KB device); BR=64 → 31488 B (fits NVIDIA 48 KB / MoltenVK 32 KB). The
+// recorder picks the tile from
 // maxComputeSharedMemorySize. BR only scales WARPS_M / workgroup size / shared arrays — the
 // per-warp 32×32 coopmat work (sacc[2][2]) and BC are fixed, so results are identical across tiles.
 #ifndef BR_TILE
@@ -21,6 +22,7 @@
 #extension GL_KHR_shader_subgroup_clustered : require
 #extension GL_EXT_control_flow_attributes : require
 #include "wave64.glsl"
+#include "flash_vtile.glsl"
 
 // workgroup = WARPS_M*WARPS_N subgroups of 32 = (BR/32)*2*32 = BR*2 threads.
 layout(local_size_x = (BR_TILE * 2), local_size_y = 1, local_size_z = 1) in;
@@ -72,6 +74,53 @@ shared float pvsh[(BR_TILE / 16u) * 256u]; // per-subgroup PV tile (16×16), one
 shared float mrow[BR];
 shared float lrow[BR];
 shared float corr[BR];
+shared float16_t Vt[(BR_TILE / 16u) * 256u]; // a masked V tile per subgroup (flash_vtile.glsl)
+
+// The P·V of one block: subgroup sg computes panel sg (rows [sg*16,+16)) × HD, 8 col-tiles,
+// loading each 16-key V tile with LOADV(Vm, bc, ct) and summing only the tiles LIVE(bc) keeps.
+#define REG_V_DIRECT(VM, BC0, CT)                                                              \
+    coopMatLoad(VM, VMAT, (kv0 + (BC0)) * nkvhd + kvh * HD + (CT) * 16u, nkvhd,                \
+                gl_CooperativeMatrixLayoutRowMajor);
+#define REG_V_MASKED(VM, BC0, CT)                                                              \
+    if (kv0 + (BC0) + 16u > vlim) {                                                            \
+        VT_STAGE(VMAT, kv0 + (BC0), vlim, kvh * HD + (CT) * 16u, nkvhd)                        \
+        coopMatLoad(VM, Vt, sg * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);               \
+    } else {                                                                                   \
+        REG_V_DIRECT(VM, BC0, CT)                                                              \
+    }
+#define REG_ALL(BC0) true
+#define REG_BELOW_VLIM(BC0) (kv0 + (BC0) < vlim)
+#define REG_PV(LOADV, LIVE)                                                                    \
+    [[unroll]] for (uint ct = 0u; ct < HD / 16u; ct++) {                                       \
+        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> pacc =               \
+            coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);            \
+        [[unroll]] for (uint bc = 0u; bc < BC; bc += 16u) {                                    \
+            if (LIVE(bc)) {                                                                    \
+                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> Pm;                \
+                coopMatLoad(Pm, Psh, (sg * 16u) * BC + bc, BC,                                 \
+                            gl_CooperativeMatrixLayoutRowMajor);                               \
+                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> Vm;                \
+                LOADV(Vm, bc, ct)                                                              \
+                pacc = coopMatMulAdd(Pm, Vm, pacc);                                            \
+            }                                                                                  \
+        }                                                                                      \
+        coopMatStore(pacc, pvsh, pvb, 16u, gl_CooperativeMatrixLayoutRowMajor);                \
+        subgroupMemoryBarrierShared();                                                         \
+        subgroupBarrier();                                                                     \
+        /* owned lanes (cw matches this ct) add the 16 dims of this tile into register O */    \
+        if (ct >= cw * 4u && ct < cw * 4u + 4u) {                                              \
+            uint rl = lane / 2u; /* row within panel */                                        \
+            uint base = (ct - cw * 4u) * 16u; /* local dim offset 0..63 */                     \
+            [[unroll]] for (uint q4 = 0u; q4 < 4u; q4++) {                                     \
+                uint ld = base + q4 * 4u;                                                      \
+                Of[ld / 4u] += vec4(pvsh[pvb + rl * 16u + q4 * 4u + 0u],                       \
+                                    pvsh[pvb + rl * 16u + q4 * 4u + 1u],                       \
+                                    pvsh[pvb + rl * 16u + q4 * 4u + 2u],                       \
+                                    pvsh[pvb + rl * 16u + q4 * 4u + 3u]);                      \
+            }                                                                                  \
+        }                                                                                      \
+        subgroupBarrier();                                                                     \
+    }
 
 void main() {
     uint qt = gl_WorkGroupID.x / pc.nh;
@@ -165,35 +214,16 @@ void main() {
 
         // ---- PV: subgroup sg computes panel sg (rows [sg*16,+16)) × HD, 8 col-tiles ----
         uint pvb = sg * 256u;
-        [[unroll]] for (uint ct = 0u; ct < HD / 16u; ct++) {
-            coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> pacc =
-                coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
-            [[unroll]] for (uint bc = 0u; bc < BC; bc += 16u) {
-                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> Pm;
-                coopMatLoad(Pm, Psh, (sg * 16u) * BC + bc, BC, gl_CooperativeMatrixLayoutRowMajor);
-                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> Vm;
-                // Direct global V read: same bounded over-read as the K load above — rows past kv_len
-                // stay inside the row-capacity allocation and carry a 0 P weight (Psh masked).
-                coopMatLoad(Vm, VMAT, (kv0 + bc) * nkvhd + kvh * HD + ct * 16u, nkvhd,
-                            gl_CooperativeMatrixLayoutRowMajor);
-                pacc = coopMatMulAdd(Pm, Vm, pacc);
-            }
-            coopMatStore(pacc, pvsh, pvb, 16u, gl_CooperativeMatrixLayoutRowMajor);
-            subgroupMemoryBarrierShared();
-            subgroupBarrier();
-            // owned lanes (cw matches this ct) add the 16 dims of this tile into register O
-            if (ct >= cw * 4u && ct < cw * 4u + 4u) {
-                uint rl = lane / 2u; // row within panel
-                uint base = (ct - cw * 4u) * 16u; // local dim offset 0..63
-                [[unroll]] for (uint q4 = 0u; q4 < 4u; q4++) {
-                    uint ld = base + q4 * 4u;
-                    Of[ld / 4u] += vec4(pvsh[pvb + rl * 16u + q4 * 4u + 0u],
-                                        pvsh[pvb + rl * 16u + q4 * 4u + 1u],
-                                        pvsh[pvb + rl * 16u + q4 * 4u + 2u],
-                                        pvsh[pvb + rl * 16u + q4 * 4u + 3u]);
-                }
-            }
-            subgroupBarrier();
+        // Keys from vlim on are masked for all 16 rows of this panel.
+        uint vlim = min(pc.kv_len, pc.pos_offset + qr0 + sg * 16u + 16u);
+        if (kv0 + BC <= vlim) {
+            REG_PV(REG_V_DIRECT, REG_ALL)
+        } else {
+            // A block holding keys masked for every row of this panel (past kv_len, or past its
+            // rows' causal ends): their P is 0, but their V must not be read in. The same sums
+            // in the same order, with the tile straddling vlim staged and the tiles past it
+            // skipped (flash_vtile.glsl).
+            REG_PV(REG_V_MASKED, REG_BELOW_VLIM)
         }
         barrier();
     }

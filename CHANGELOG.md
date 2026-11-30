@@ -11,6 +11,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_core::config::CpuCfg` has a new public field, `packed_tile`**, of the
   new public type `infr_core::config::PackedTile` (see Added), so a struct
   literal that names every field no longer compiles.
+- **`infr_vulkan::FLASH_SHARED_PER_ROW` is 972 (was 908) and
+  `infr_vulkan::FLASH_REG_SHARED_PER_ROW` 492 (was 460)**: the flash prefill
+  tiles hold a shared-memory slot per subgroup for the masked V tiles (see
+  Fixed), so a 64-row flash tile needs 62208 B and a 128-row register-O tile
+  62976 B.
 - **`infr_core::config::CpuCfg` has two new public fields**, `moe_blocking` and
   `moe_largest_first` (see Added), so a struct literal that names every field no
   longer compiles.
@@ -227,6 +232,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   from corrupt data. `p2p_import` now refuses memory from a device on another
   driver, or from one that reports no driver, and each transport stages through
   host RAM instead, as it already did when an import was rejected.
+- **A masked key's non-finite V no longer turns a prefill attention row into
+  NaN.** A key the causal, window or `kv_len` mask removes gets probability
+  exactly 0, but the Vulkan prefill kernels still added `0 · V` for it, and
+  `0 · inf` and `0 · NaN` are NaN, so a non-finite V there poisoned rows the CPU
+  reference computes finite (it never reads that V). Fixed in full for
+  `attn_nc_fa` (every build, `_pvfull` and `_g2`/`_g4` included) and the
+  rows-batched split-K pass `attn_partial_mrows` (opt-in `INFR_MROWS_ATTN=1`): a
+  row's P·V sum that comes out non-finite is summed again with 0 in place of its
+  masked keys' V. Fixed for keys masked for a whole tile in the other coopmat
+  prefill kernels, which no longer read V past `kv_len`:
+  - the flash direct-read arms (`attn_flash`, `attn_flash_warp`,
+    `attn_flash_partial`, `attn_flash_reg`, with their `_bm32`, `_br64` and
+    `_bda` builds) stage the 16-key V tile that straddles the end of a
+    subgroup's live keys through shared memory with zeros, and skip the tiles
+    past it: keys at or past `kv_len` (rows a rewind or an earlier, longer
+    sequence left) and keys past the causal end of all 16 rows of the subgroup;
+  - the flash `-DSTAGE` builds (`attn_flash_partial_stage*`,
+    `attn_flash_partial_deq_*`, `attn_flash_warp_deq_*`) zero the keys past the
+    last row of the tile;
+  - the non-FA P·V (`attn_pv`, `attn_pv_warp`) stages zeros for, and skips the
+    blocks of, keys past `kv_len`, past the causal end of all 64 rows of its
+    tile, or below their window base.
+
+  The output is bit-identical wherever V is finite (on the flash path up to the
+  sign of an exact zero, see `flash_vtile.glsl`). Left open: a key masked for
+  some rows of a tile and live for others (a flash subgroup's 16 rows, a
+  `-DSTAGE` or `attn_pv` tile's) still multiplies its V by P = 0
+  (docs/backlog.md B-MASKED-V-NAN).
+
 - **`Caches::share` no longer counts more users of a cache than there are
   workers.** An instance shared by more processors than the affinity allows was
   divided by its whole sharing count: two workers on two processors of a 16-way

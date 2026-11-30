@@ -31,9 +31,11 @@ fn main() {
                 shared / 1024
             );
             println!("  subgroupSize               = {}", sub.subgroup_size);
+            let need = 64 * infr_vulkan::FLASH_SHARED_PER_ROW;
             println!(
-                "  flash-warp shared need     = 58112 bytes (56.75 KB)  -> {}",
-                if 58112 > shared {
+                "  flash-warp shared need     = {need} bytes ({:.2} KB)  -> {}",
+                f64::from(need) / 1024.0,
+                if need > shared {
                     "OVER LIMIT (device-lost)"
                 } else {
                     "ok"

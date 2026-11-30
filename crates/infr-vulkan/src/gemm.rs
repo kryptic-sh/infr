@@ -2251,7 +2251,7 @@ pub(crate) fn attn_qk_warp_spv() -> &'static [u32] {
 pub(crate) fn attn_flash_spv() -> &'static [u32] {
     ATTN_FLASH_SPV.get_or_init(|| spv_words(ATTN_FLASH_SPV_BYTES))
 }
-/// BM=32 build of the fused flash prefill (29056 B shared) for sub-64 KB shared devices.
+/// BM=32 build of the fused flash prefill (30080 B shared) for sub-64 KB shared devices.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn attn_flash_bm32_spv() -> &'static [u32] {
     ATTN_FLASH_BM32_SPV.get_or_init(|| spv_words(ATTN_FLASH_BM32_SPV_BYTES))
@@ -2261,7 +2261,7 @@ pub(crate) fn attn_flash_bm32_spv() -> &'static [u32] {
 pub(crate) fn attn_flash_partial_spv() -> &'static [u32] {
     ATTN_FLASH_PARTIAL_SPV.get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_SPV_BYTES))
 }
-/// BM=32 build of the split-K flash partial (29056 B shared) for sub-64 KB shared devices.
+/// BM=32 build of the split-K flash partial (30080 B shared) for sub-64 KB shared devices.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn attn_flash_partial_bm32_spv() -> &'static [u32] {
     ATTN_FLASH_PARTIAL_BM32_SPV.get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_BM32_SPV_BYTES))
@@ -2344,7 +2344,7 @@ pub(crate) fn attn_flash_partial_deq_spv(
 pub(crate) fn attn_flash_warp_spv() -> &'static [u32] {
     ATTN_FLASH_WARP_SPV.get_or_init(|| spv_words(ATTN_FLASH_WARP_SPV_BYTES))
 }
-/// BM=32 build of the flash partial (29056 B shared vs 58112 B): for devices whose
+/// BM=32 build of the flash partial (31104 B shared vs 62208 B): for devices whose
 /// maxComputeSharedMemorySize is under the 64 KB the default BM=64 tile needs (NVIDIA, MoltenVK).
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn attn_flash_warp_bm32_spv() -> &'static [u32] {
@@ -2411,7 +2411,7 @@ pub(crate) fn attn_flash_warp_deq_spv(
 pub(crate) fn attn_flash_reg_spv() -> &'static [u32] {
     ATTN_FLASH_REG_SPV.get_or_init(|| spv_words(ATTN_FLASH_REG_SPV_BYTES))
 }
-/// BR=64 build of the register-O flash partial (29440 B shared) for sub-64 KB shared devices.
+/// BR=64 build of the register-O flash partial (31488 B shared) for sub-64 KB shared devices.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn attn_flash_reg_br64_spv() -> &'static [u32] {
     ATTN_FLASH_REG_BR64_SPV.get_or_init(|| spv_words(ATTN_FLASH_REG_BR64_SPV_BYTES))

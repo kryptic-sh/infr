@@ -1262,10 +1262,52 @@ fn intern_label(s: String) -> &'static str {
     leaked
 }
 
-/// K/V rows per tile the flash prefill kernels load (their BN): they read up to `kv_len` rounded
-/// up to this.
+/// K/V rows per tile the flash prefill kernels load (their BN): they read K up to `kv_len`
+/// rounded up to this (V past `kv_len` they stage as zeros instead).
 pub(crate) const FLASH_KV_TILE: usize = 64;
-/// K/V rows the non-FA prefill pads `kv_len` to (the 8-warp `attn_qk`'s BN).
+
+/// The shared-memory slab the `-DSTAGE` flash builds hold in place of the masked V tiles
+/// (`KVstg[BN*32]` f16).
+const FLASH_STAGE_SLAB_BYTES: u32 = 64 * 32 * 2;
+
+/// Shared memory a `bm`-row coopmat flash prefill tile needs: the default builds' bound
+/// ([`crate::FLASH_SHARED_PER_ROW`] a row), or the `-DSTAGE` builds' 908 a row plus their slab.
+pub(crate) fn flash_tile_shared_bytes(bm: u32, staged: bool) -> u32 {
+    if staged {
+        908 * bm + FLASH_STAGE_SLAB_BYTES
+    } else {
+        bm * crate::FLASH_SHARED_PER_ROW
+    }
+}
+
+/// Shared memory a `br`-row register-O flash tile (`attn_flash_reg`) needs.
+pub(crate) fn flash_reg_tile_shared_bytes(br: u32) -> u32 {
+    br * crate::FLASH_REG_SHARED_PER_ROW
+}
+
+/// The query-row tile `attention_prefill_flash` takes for `n` rows on a device with `shared`
+/// bytes of shared memory: 64 where the default 64-row tile fits, the rows fill it and
+/// `attn_flash.force_bm32` is off, else 32 (with no check that 32 fits: docs/backlog.md
+/// B-FLASH-STAGE-32K).
+pub(crate) fn flash_bm(shared: u32, n: usize, force_bm32: bool) -> u32 {
+    if !force_bm32 && shared >= flash_tile_shared_bytes(64, false) && n >= 64 {
+        64
+    } else {
+        32
+    }
+}
+
+/// The query-row tile `attention_prefill_flash_reg` takes on a device with `shared` bytes of
+/// shared memory: 128 where it fits, else 64 (with no check that 64 fits).
+pub(crate) fn flash_reg_br(shared: u32) -> u32 {
+    if shared >= flash_reg_tile_shared_bytes(128) {
+        128
+    } else {
+        64
+    }
+}
+/// K/V rows the non-FA prefill pads `kv_len` to (the 8-warp `attn_qk`'s BN). `attn_qk` reads K up
+/// to it; `attn_pv` reads no V row at or past `kv_len`.
 pub(crate) const NONFA_KV_TILE: usize = 256;
 
 /// Source of [`Recorder::serial`].
@@ -6416,18 +6458,17 @@ impl<'a> Recorder<'a> {
         scale: f32,
     ) {
         let mpad = (n.div_ceil(64) * 64) as u32;
-        // kv padded to NONFA_KV_TILE; extra cols are masked in softmax. Still %64 so the 4-warp
-        // fallback + softmax + attn_pv are unaffected.
+        // kv padded to NONFA_KV_TILE; extra cols are masked in softmax (and their V is not read by
+        // attn_pv). Still %64 so the 4-warp fallback + softmax + attn_pv are unaffected.
         let kv_pad = (kv_len.div_ceil(NONFA_KV_TILE) * NONFA_KV_TILE) as u32;
-        // attn_qk and attn_pv load every K/V row up to kv_pad unguarded. Past the buffer that is
-        // undefined, and inside it a non-finite V row still poisons the PV product (0 × NaN).
+        // attn_qk loads every K row up to kv_pad unguarded (softmax masks the scores past kv_len);
+        // past the buffer that is undefined. attn_pv reads no V row at or past kv_len.
         let kv_bytes = kv_pad as usize * nkv * hd * 2;
         debug_assert!(
-            kc.len_bytes() >= kv_bytes && vc.len_bytes() >= kv_bytes,
-            "attention_prefill_nonfa: K/V ({} / {} B) must cover the {kv_pad}-row padded read \
+            kc.len_bytes() >= kv_bytes,
+            "attention_prefill_nonfa: K ({} B) must cover the {kv_pad}-row padded read \
              ({kv_bytes} B)",
             kc.len_bytes(),
-            vc.len_bytes()
         );
         let hdu = hd as u32;
         // scale override: >0 uses the caller's value (gemma4 = 1.0, QK-norm controls magnitude);
@@ -6501,8 +6542,8 @@ impl<'a> Recorder<'a> {
             hdu.is_multiple_of(pv_bn),
             "attn_pv: hd ({hdu}) must be a multiple of BN ({pv_bn}); tilesN=hd/BN would truncate dims / div-by-zero"
         );
-        let kpv = self.be.kernel_sg(pv_name, pv_spv, 3, 28, 32);
-        let mut pp = [0u8; 28];
+        let kpv = self.be.kernel_sg(pv_name, pv_spv, 3, 40, 32);
+        let mut pp = [0u8; 40];
         pp[0..4].copy_from_slice(&mpad.to_ne_bytes());
         pp[4..8].copy_from_slice(&kv_pad.to_ne_bytes());
         pp[8..12].copy_from_slice(&hdu.to_ne_bytes());
@@ -6510,6 +6551,9 @@ impl<'a> Recorder<'a> {
         pp[16..20].copy_from_slice(&(nkv as u32).to_ne_bytes());
         pp[20..24].copy_from_slice(&n_splits.to_ne_bytes());
         pp[24..28].copy_from_slice(&ksplit.to_ne_bytes());
+        pp[28..32].copy_from_slice(&(kv_len as u32).to_ne_bytes());
+        pp[32..36].copy_from_slice(&(pos_offset as u32).to_ne_bytes());
+        pp[36..40].copy_from_slice(&(window as u32).to_ne_bytes());
         let pv_tiles = (mpad / 64) * (hdu / pv_bn);
         let pv_out = if n_splits == 1 { attn } else { pv_part };
         self.dispatch3(
@@ -6580,16 +6624,15 @@ impl<'a> Recorder<'a> {
         kv_addr: Option<(u64, u64)>,
     ) {
         let mpad = (n.div_ceil(64) * 64) as u32;
-        // The `Off` builds load whole K/V tiles straight from the bound buffers with no kv_len
-        // guard (the staged builds guard theirs), so those buffers must cover the padded rows.
+        // The `Off` builds load whole K tiles straight from the bound buffer with no kv_len guard
+        // (their V tiles past kv_len are staged as zeros, flash_vtile.glsl; the staged builds
+        // guard both), so K must cover the padded rows.
         if matches!(stage, FlashStage::Off) {
             let kv_bytes = kv_len.div_ceil(FLASH_KV_TILE) * FLASH_KV_TILE * nkv * hd * 2;
             debug_assert!(
-                kc.len_bytes() >= kv_bytes && vc.len_bytes() >= kv_bytes,
-                "attention_prefill_flash: K/V ({} / {} B) must cover the tile-padded read \
-                 ({kv_bytes} B)",
+                kc.len_bytes() >= kv_bytes,
+                "attention_prefill_flash: K ({} B) must cover the tile-padded read ({kv_bytes} B)",
                 kc.len_bytes(),
-                vc.len_bytes()
             );
         }
         let base_wg = (mpad / 64) * nh as u32;
@@ -6598,15 +6641,13 @@ impl<'a> Recorder<'a> {
         // hd=128 → register-blocked partial (always via partial+combine). Other hd → the
         // 4-subgroup path: single fused kernel for n_splits==1, else the scalar partial.
         //
-        // The warp partial's shared scratch is bm*908 B (Ss+Ps+Os+mrow/lrow/corr, BN=64/HD=128):
-        // bm=64 → 58112 B (needs 64 KB, e.g. RADV); bm=32 → 29056 B (fits NVIDIA 48 KB / MoltenVK
-        // 32 KB). A full tile takes bm=64 when the device's maxComputeSharedMemorySize allows it,
-        // unless `attn_flash.force_bm32` holds it to bm=32. The transformer skips flash entirely
-        // when even bm=32 won't fit, so one of these always fits here.
-        let shared_limit = self.be.max_shared_memory_bytes();
-        let bm64_shared = 64 * crate::FLASH_SHARED_PER_ROW; // 58112 B
-
-        // `attn_flash.force_bm32` forces the small (29056 B) tile even on a 64 KB device: a tuning
+        // The warp partial's shared scratch is bm*972 B (Ss+Ps+Os+mrow/lrow/corr and the masked
+        // V tiles, BN=64/HD=128): bm=64 → 62208 B (needs 64 KB, e.g. RADV); bm=32 → 31104 B (fits
+        // NVIDIA 48 KB / MoltenVK 32 KB). A full tile takes bm=64 when the device's
+        // maxComputeSharedMemorySize allows it, unless `attn_flash.force_bm32` holds it to bm=32;
+        // anything else takes bm=32, with no check that it fits (the `-DSTAGE` bm=32 builds need
+        // 33152 B: docs/backlog.md B-FLASH-STAGE-32K).
+        // `attn_flash.force_bm32` forces the small (31104 B) tile even on a 64 KB device: a tuning
         // row sets it where the small tile is the faster one (bit-identical output), and a test
         // pins it so the bm=32 shaders run on any GPU.
         let force_bm32 = self.be.tuning().flash_force_bm32;
@@ -6614,16 +6655,12 @@ impl<'a> Recorder<'a> {
         // waste and half the shared scratch (2x resident workgroups). Measured @d16384 on a
         // 7900 XTX: pp24 1122 -> 1312 t/s, pp32 1510 -> 1734 (llama.cpp: 1313/1933). Full
         // tiles (rows >= 64) keep the device-based pick — BM=64 wins there when shared fits.
-        let bm: u32 = if !force_bm32 && shared_limit >= bm64_shared && n >= 64 {
-            64
-        } else {
-            32
-        };
+        let bm = flash_bm(self.be.max_shared_memory_bytes(), n, force_bm32);
         // Each workgroup covers `bm` query rows → mpad/bm×nh groups (mpad is 64-aligned → /32 exact).
         let tile_wg = (mpad / bm) * nh as u32;
         // INFR_NO_FLASH_WARP routes to the non-warp partial. Both warp and non-warp paths have a
-        // bm=32 build (29056 B) that fits sub-64 KB devices, so the knob is honored everywhere —
-        // no longer forced back to warp on NVIDIA / MoltenVK.
+        // bm=32 build (at most 31104 B) that fits sub-64 KB devices, so the knob is honored
+        // everywhere — no longer forced back to warp on NVIDIA / MoltenVK.
         // Dequant-in-flash (Lever 2) now has a WARP build (attn_flash_warp_deq_*), so `Dequant` also
         // keeps the fast register-tiled warp path here — it no longer forfeits warp to the ~2x-slower
         // `attn_flash_partial` (kv-decode-perf-levers). `Stage` (Lever 5, f16) still has builds only
@@ -6660,7 +6697,7 @@ impl<'a> Recorder<'a> {
         // no `_bda` twin (a separate, mutually-exclusive flag family). So opt into BDA only when Off.
         let bda = kv_addr.is_some() && matches!(stage, FlashStage::Off);
         // hd=128 → register-blocked warp partial; else the 4-subgroup partial. Each picks its
-        // bm-sized shared build (warp/partial share the bm*908 B footprint) and covers tile_wg groups.
+        // bm-sized shared build (at most bm*972 B, FLASH_SHARED_PER_ROW) and covers tile_wg groups.
         let (pname, pspv): (&'static str, &[u32]) = match stage {
             FlashStage::Stage => crate::gemm::attn_flash_partial_stage_spv(bm == 32),
             // Dequant on the warp-eligible geometry keeps the register-tiled warp path; otherwise
@@ -6839,16 +6876,38 @@ impl<'a> Recorder<'a> {
         // builds (kc/vc stay bound inert for the store→read hazard edge); None → bound, as before.
         kv_addr: Option<(u64, u64)>,
     ) {
+        // Register-O shared = BR*FLASH_REG_SHARED_PER_ROW: BR=128 → 62976 B (needs 64 KB); BR=64 →
+        // 31488 B (NVIDIA 48 KB / MoltenVK 32 KB). BR=128 where it fits, else BR=64, with no
+        // check that BR=64 fits.
+        let br = flash_reg_br(self.be.max_shared_memory_bytes());
+        self.attention_prefill_flash_reg_br(
+            q, kc, vc, attn, po, pm, pl, n, kv_len, nh, nkv, hd, pos_offset, kv_addr, br,
+        );
+    }
+
+    /// [`Self::attention_prefill_flash_reg`] with the row tile `br` (128 or 64) given, so a test
+    /// can run the BR=64 build on a device whose shared memory would pick 128.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn attention_prefill_flash_reg_br(
+        &self,
+        q: &dyn Buffer,
+        kc: &dyn Buffer,
+        vc: &dyn Buffer,
+        attn: &dyn Buffer,
+        po: &dyn Buffer,
+        pm: &dyn Buffer,
+        pl: &dyn Buffer,
+        n: usize,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        pos_offset: usize,
+        kv_addr: Option<(u64, u64)>,
+        br: u32,
+    ) {
         // mpad is 128-aligned → divisible by both BR tiles.
         let mpad = (n.div_ceil(128) * 128) as u32;
-        // Register-O shared = BR*FLASH_REG_SHARED_PER_ROW: BR=128 → 58880 B (needs 64 KB); BR=64 →
-        // 29440 B (NVIDIA 48 KB / MoltenVK 32 KB). Largest that fits; transformer skips reg if neither.
-        let br: u32 = if self.be.max_shared_memory_bytes() >= 128 * crate::FLASH_REG_SHARED_PER_ROW
-        {
-            128
-        } else {
-            64
-        };
         let base_wg = (mpad / br) * nh as u32;
         // `attn_flash.splits`, else the `attn_flash.*` policy.
         let n_splits = self.be.tuning().flash.count(base_wg, kv_len as u32);
@@ -15918,6 +15977,27 @@ mod tests {
         pos_offset: usize,
         kv_addr: Option<(u64, u64)>,
     ) -> Vec<u8> {
+        run_flash_reg_bytes_br(
+            be, bq, bk, bv, q_len, kv_len, nh, nkv, hd, pos_offset, kv_addr, None,
+        )
+    }
+
+    /// [`run_flash_reg_bytes`] with the row tile forced to `br` when given.
+    #[allow(clippy::too_many_arguments)]
+    fn run_flash_reg_bytes_br(
+        be: &VulkanBackend,
+        bq: &dyn Buffer,
+        bk: &dyn Buffer,
+        bv: &dyn Buffer,
+        q_len: usize,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        pos_offset: usize,
+        kv_addr: Option<(u64, u64)>,
+        br: Option<u32>,
+    ) -> Vec<u8> {
         let mpad = q_len.div_ceil(128) * 128;
         let bo = be.alloc(mpad * nh * hd * 4, BufferUsage::Readback).unwrap();
         let po = be
@@ -15930,22 +16010,42 @@ mod tests {
             .alloc(8 * mpad * nh * 4, BufferUsage::Activations)
             .unwrap();
         let rec = be.recorder().unwrap();
-        rec.attention_prefill_flash_reg(
-            bq,
-            bk,
-            bv,
-            bo.as_ref(),
-            po.as_ref(),
-            pmb.as_ref(),
-            plb.as_ref(),
-            q_len,
-            kv_len,
-            nh,
-            nkv,
-            hd,
-            pos_offset,
-            kv_addr,
-        );
+        // Unforced, the recorder picks the tile itself, as a model's run does.
+        match br {
+            None => rec.attention_prefill_flash_reg(
+                bq,
+                bk,
+                bv,
+                bo.as_ref(),
+                po.as_ref(),
+                pmb.as_ref(),
+                plb.as_ref(),
+                q_len,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                pos_offset,
+                kv_addr,
+            ),
+            Some(br) => rec.attention_prefill_flash_reg_br(
+                bq,
+                bk,
+                bv,
+                bo.as_ref(),
+                po.as_ref(),
+                pmb.as_ref(),
+                plb.as_ref(),
+                q_len,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                pos_offset,
+                kv_addr,
+                br,
+            ),
+        }
         rec.finish().unwrap();
         let mut bytes = vec![0u8; mpad * nh * hd * 4];
         be.download(bo.as_ref(), &mut bytes).unwrap();
@@ -16125,6 +16225,626 @@ mod tests {
             );
             println!("flash_reg coopmat BDA parity OK q={q_len} kv={kv_len} nh={nh} nkv={nkv}");
         }
+    }
+
+    /// The non-FA coopmat prefill (`attn_qk` → `attn_softmax` → `attn_pv{,_warp}`) gives a
+    /// non-finite V at a masked key no weight wherever the key is masked for all 64 rows of an
+    /// `attn_pv` workgroup's tile: at or past `kv_len` (the P·V reads up to `kv_len` rounded to
+    /// 256, and a rewind leaves stale rows there), past the causal end of every row of the tile,
+    /// or below the window base of every row. Planted: `+inf` and NaN rows of V inside `kv_len`
+    /// (past some rows' causal end, below some rows' window base) and non-finite K and V rows
+    /// past it. Every row whose reference is finite and whose whole 64-row tile has the planted
+    /// keys masked must match the host reference; a key masked for some rows of a tile and live
+    /// for others still multiplies its V by P = 0 (docs/backlog.md B-MASKED-V-NAN). Runs
+    /// `attn_pv` and `attn_pv_warp`, unsplit and split-K, and checks which kernel ran.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attention_prefill_nonfa_masked_nonfinite_v() {
+        const NAME: &str = "attention_prefill_nonfa_masked_nonfinite_v";
+        let be = |splits: &str, warp: bool| {
+            be_with(|v| {
+                v.tune.pin("attn_pv.splits", splits);
+                v.pv_warp = warp;
+            })
+        };
+        if !crate::test_has_f16_coopmat(&be("1", true), NAME) {
+            return;
+        }
+        // (kernel that must run, backend, head dim)
+        let cases: Vec<(&str, VulkanBackend, usize)> = vec![
+            ("attn_pv", be("1", false), 128),
+            ("attn_pv", be("3", false), 64),
+            ("attn_pv_warp", be("1", true), 256),
+            ("attn_pv_warp", be("3", true), 128),
+        ];
+        for (kernel, be, hd) in &cases {
+            let hd = *hd;
+            // (q_len, kv_len, nh, nkv, window)
+            for &(q_len, kv_len, nh, nkv, window) in &[
+                (100usize, 300usize, 4usize, 2usize, 0usize),
+                (192, 500, 2, 1, 0),
+                (130, 700, 4, 2, 100),
+            ] {
+                let pos = kv_len - q_len;
+                let rw = nkv * hd;
+                let mpad = q_len.div_ceil(64) * 64;
+                let kv_pad = kv_len.div_ceil(256) * 256;
+                let rows = kv_pad + 64;
+                let lo = |r: usize| {
+                    if window > 0 {
+                        (pos + r + 1).saturating_sub(window)
+                    } else {
+                        0
+                    }
+                };
+                let masked = |r: usize, p: usize| p > pos + r || p < lo(r);
+                let (q, k, v) = nc_fa_inputs((q_len, kv_len, nh, nkv, hd, 0, 0.0, None));
+                let mut qp = q.clone();
+                qp.resize(mpad * nh * hd, 0.0);
+                let bq = upf16(be, &qp);
+                // Inside kv_len: past the causal end of the first tile's rows, or (windowed)
+                // below the window base of the second tile's rows. One kind at a time, so the
+                // rows one poisons do not hide the rows the other is masked for.
+                let mut kinds = vec![(pos + 70, f32::INFINITY)];
+                if window > 0 {
+                    kinds.push((pos + 64 - window - 5, f32::NAN));
+                }
+                for (planted, inside, stale) in kinds
+                    .iter()
+                    .flat_map(|&kind| [(Some(kind), false), (Some(kind), true)])
+                    .chain([(None, true)])
+                    .map(|(kind, stale)| (kind, kind.is_some(), stale))
+                {
+                    let mut kc = k.clone();
+                    let mut vc = v.clone();
+                    if let Some((p, x)) = planted {
+                        plant_row(&mut vc, rw, p, x);
+                    }
+                    let want = attn_kv_cpu(&q, &kc, &vc, q_len, nh, nkv, hd, pos, window, 0.0);
+                    kc.resize(rows * rw, 0.0);
+                    vc.resize(rows * rw, 0.0);
+                    if stale {
+                        for j in kv_len..rows {
+                            let x = if j % 2 == 0 { f32::NAN } else { f32::INFINITY };
+                            plant_row(&mut kc, rw, j, x);
+                            plant_row(&mut vc, rw, j, x);
+                        }
+                    }
+                    let bk = upf16(be, &kc);
+                    let bv = upf16(be, &vc);
+                    let bo = be.alloc(mpad * nh * hd * 4, BufferUsage::Readback).unwrap();
+                    let bs = be
+                        .alloc(nh * mpad * kv_pad * 2, BufferUsage::Activations)
+                        .unwrap();
+                    let bpv = be
+                        .alloc(8 * mpad * nh * hd * 4, BufferUsage::Activations)
+                        .unwrap();
+                    let rec = be.recorder().unwrap();
+                    rec.attention_prefill_nonfa(
+                        bq.as_ref(),
+                        bk.as_ref(),
+                        bv.as_ref(),
+                        bo.as_ref(),
+                        bs.as_ref(),
+                        bpv.as_ref(),
+                        q_len,
+                        kv_len,
+                        nh,
+                        nkv,
+                        hd,
+                        pos,
+                        window,
+                        0.0,
+                    );
+                    rec.finish().unwrap();
+                    let mut bytes = vec![0u8; mpad * nh * hd * 4];
+                    be.download(bo.as_ref(), &mut bytes).unwrap();
+                    let got: &[f32] = bytemuck::cast_slice(&bytes);
+                    let label = format!(
+                        "{kernel} q={q_len} kv={kv_len} nh={nh}/{nkv} hd={hd} win={window} \
+                         inside={inside} stale={stale}"
+                    );
+                    // A planted key must be masked for every row of the row's 64-row tile.
+                    let skip = |row: usize| {
+                        let t0 = row / 64 * 64;
+                        planted.is_some_and(|(p, _)| (t0..t0 + 64).any(|r| !masked(r, p)))
+                    };
+                    let (compared, poisoned) = finite_rows_match(
+                        &label,
+                        &got[..q_len * nh * hd],
+                        &want,
+                        hd,
+                        nh,
+                        5e-3,
+                        skip,
+                    );
+                    println!("{label}: {compared} slices match, {poisoned} poisoned");
+                    assert!(compared > 0, "{label}: no row compared");
+                    assert_eq!(poisoned > 0, inside, "{label}: planting");
+                }
+            }
+            let built = be.shared.kernels.lock().unwrap().contains_key(kernel);
+            assert!(built, "{kernel} never ran");
+        }
+    }
+
+    /// The coopmat flash prefill gives a non-finite V at a masked key no weight wherever the
+    /// key is masked for every row a subgroup's P·V tile holds: past `kv_len` (a rewind leaves
+    /// stale rows there, and the direct-read arms load whole 16-key tiles), and past the
+    /// causal end of all 16 rows of a subgroup. Planted: `+inf` and NaN rows of V inside
+    /// `kv_len`, and non-finite K and V rows past it, alone and together. Every row whose
+    /// reference is finite and whose 16-row group (the whole tile for the `-DSTAGE` builds,
+    /// whose staged block every subgroup shares) ends before the first planted position must
+    /// match the host reference. A key inside that group's own causal span still multiplies
+    /// its V by P = 0 (docs/backlog.md B-MASKED-V-NAN). Every build is forced through the
+    /// knobs: each tile of the direct-read kernels and their `-DKV_COOPMAT_BDA` twins, the
+    /// staged f16 and dequant builds, and the register-O kernel. Each case asserts the build
+    /// routing really made, which on a device short of shared memory is the small tile
+    /// ([`flash_routed_build`]); a build the device cannot hold is listed, not run.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attention_prefill_flash_masked_nonfinite_v() {
+        const NAME: &str = "attention_prefill_flash_masked_nonfinite_v";
+        #[derive(Clone, Copy)]
+        enum Path {
+            Flash(FlashStage, bool),
+            Reg(bool, Option<u32>),
+        }
+        use infr_core::DType;
+        // Every knob the build pick reads is pinned: a tuning row may force the small tile.
+        let be = |splits: &str, bm32: bool, warp: bool| {
+            be_with(|v| {
+                v.tune.pin("attn_flash.splits", splits);
+                v.tune
+                    .pin("attn_flash.force_bm32", if bm32 { "true" } else { "false" });
+                v.flash_warp = warp;
+            })
+        };
+        if !crate::test_has_f16_coopmat(&be("1", false, true), NAME) {
+            return;
+        }
+        let (off, stage) = (FlashStage::Off, FlashStage::Stage);
+        let deq = |dt| Path::Flash(FlashStage::Dequant(dt), false);
+        let reg = |bda, br| Path::Reg(bda, br);
+        let flash = |stage, bda| Path::Flash(stage, bda);
+        // (the build the case covers on a device with 64 KB of shared memory, backend, head
+        // dim, path). Every tile, BDA, staged, dequant and register-O build is forced through
+        // the knobs rather than left to the device's tuning.
+        #[allow(clippy::type_complexity)]
+        let cases: Vec<(&str, VulkanBackend, usize, Path)> = vec![
+            ("attn_flash", be("1", false, true), 64, flash(off, false)),
+            (
+                "attn_flash_bm32",
+                be("1", true, true),
+                64,
+                flash(off, false),
+            ),
+            (
+                "attn_flash_warp",
+                be("2", false, true),
+                128,
+                flash(off, false),
+            ),
+            (
+                "attn_flash_warp_bda",
+                be("2", false, true),
+                128,
+                flash(off, true),
+            ),
+            (
+                "attn_flash_warp_bm32",
+                be("2", true, true),
+                128,
+                flash(off, false),
+            ),
+            (
+                "attn_flash_warp_bm32_bda",
+                be("2", true, true),
+                128,
+                flash(off, true),
+            ),
+            (
+                "attn_flash_partial",
+                be("3", false, false),
+                128,
+                flash(off, false),
+            ),
+            (
+                "attn_flash_partial_bda",
+                be("3", false, false),
+                128,
+                flash(off, true),
+            ),
+            (
+                "attn_flash_partial_bm32",
+                be("2", true, false),
+                64,
+                flash(off, false),
+            ),
+            (
+                "attn_flash_partial_bm32_bda",
+                be("2", true, false),
+                128,
+                flash(off, true),
+            ),
+            (
+                "attn_flash_partial_stage",
+                be("2", false, true),
+                128,
+                flash(stage, false),
+            ),
+            (
+                "attn_flash_partial_stage_bm32",
+                be("2", true, true),
+                128,
+                flash(stage, false),
+            ),
+            (
+                "attn_flash_warp_deq_q4_0",
+                be("2", false, true),
+                128,
+                deq(DType::Q4_0),
+            ),
+            (
+                "attn_flash_warp_deq_q5_1_bm32",
+                be("2", true, true),
+                128,
+                deq(DType::Q5_1),
+            ),
+            (
+                "attn_flash_partial_deq_q4_1",
+                be("2", false, false),
+                128,
+                deq(DType::Q4_1),
+            ),
+            (
+                "attn_flash_partial_deq_q5_0_bm32",
+                be("2", true, false),
+                128,
+                deq(DType::Q5_0),
+            ),
+            (
+                "attn_flash_reg",
+                be("2", false, true),
+                128,
+                reg(false, None),
+            ),
+            (
+                "attn_flash_reg_bda",
+                be("2", false, true),
+                128,
+                reg(true, None),
+            ),
+            (
+                "attn_flash_reg_br64",
+                be("2", false, true),
+                128,
+                reg(false, Some(64)),
+            ),
+            (
+                "attn_flash_reg_br64_bda",
+                be("2", false, true),
+                128,
+                reg(true, Some(64)),
+            ),
+        ];
+        let mut covered = Vec::new();
+        let mut not_buildable = Vec::new();
+        for (intended, be, hd, path) in &cases {
+            let (be, hd) = (be, *hd);
+            let shared = be.max_shared_memory_bytes();
+            // Every shape below has at least 64 rows, so one tile pick serves them all.
+            let kernel = flash_routed_build(intended, shared, 64, be.tuning().flash_force_bm32);
+            // On a 64 KB device every case runs the build it names.
+            if shared >= 64 * 1024 {
+                assert_eq!(
+                    kernel, *intended,
+                    "{intended}: the case's knobs route elsewhere"
+                );
+            }
+            // A build whose shared memory the device lacks cannot be created on it (the
+            // `-DSTAGE` 32-row tile on a 32 KB device: docs/backlog.md B-FLASH-STAGE-32K).
+            if flash_build_shared_bytes(&kernel) > shared {
+                not_buildable.push(kernel);
+                continue;
+            }
+            // Rows a masked key must span to be zeroed: a subgroup's 16, or the whole tile for
+            // the `-DSTAGE` builds, whose staged block every subgroup shares.
+            let group = if kernel.contains("_stage") || kernel.contains("_deq_") {
+                if kernel.contains("_bm32") {
+                    32
+                } else {
+                    64
+                }
+            } else {
+                16
+            };
+            for &(q_len, kv_len, nh, nkv) in &[
+                (100usize, 300usize, 4usize, 2usize),
+                (192, 500, 2, 1),
+                (64, 200, 4, 4),
+            ] {
+                let pos = kv_len - q_len;
+                let rw = nkv * hd;
+                let (q, k, v) = nc_fa_inputs((q_len, kv_len, nh, nkv, hd, 0, 0.0, None));
+                let mut qp = q.clone();
+                qp.resize(q_len.div_ceil(128) * 128 * nh * hd, 0.0);
+                let bq = upf16(be, &qp);
+                let rows = kv_len + 128;
+                for (inside, stale) in [(true, false), (false, true), (true, true)] {
+                    let mut kc = k.clone();
+                    let mut vc = v.clone();
+                    let first = pos + q_len * 3 / 4;
+                    if inside {
+                        plant_row(&mut vc, rw, first, f32::INFINITY);
+                        plant_row(&mut vc, rw, pos + q_len - 1, f32::NAN);
+                    }
+                    let want = attn_kv_cpu(&q, &kc, &vc, q_len, nh, nkv, hd, pos, 0, 0.0);
+                    kc.resize(rows * rw, 0.0);
+                    vc.resize(rows * rw, 0.0);
+                    if stale {
+                        for j in kv_len..rows {
+                            let x = if j % 2 == 0 { f32::NAN } else { f32::INFINITY };
+                            plant_row(&mut kc, rw, j, x);
+                            plant_row(&mut vc, rw, j, x);
+                        }
+                    }
+                    let (bk, bv, want) = match *path {
+                        // A quantized cache: plant a non-finite scale in every block of a row,
+                        // and take the reference from the prepass dequant of the same blocks.
+                        Path::Flash(FlashStage::Dequant(dt), _) => {
+                            let mut kq = quant_rows(dt, rows * rw, 1);
+                            let mut vq = quant_rows(dt, rows * rw, 2);
+                            if inside {
+                                plant_quant_row(&mut vq, dt, rw, first);
+                                plant_quant_row(&mut vq, dt, rw, pos + q_len - 1);
+                            }
+                            if stale {
+                                for j in kv_len..rows {
+                                    plant_quant_row(&mut kq, dt, rw, j);
+                                    plant_quant_row(&mut vq, dt, rw, j);
+                                }
+                            }
+                            let up = |b: &[u8]| {
+                                let buf = be.alloc(b.len(), BufferUsage::KvCache).unwrap();
+                                be.upload(buf.as_ref(), b).unwrap();
+                                buf
+                            };
+                            let (bk, bv) = (up(&kq), up(&vq));
+                            let kf = dequant_to_host(be, dt, bk.as_ref(), kv_len * rw);
+                            let vf = dequant_to_host(be, dt, bv.as_ref(), kv_len * rw);
+                            let want = attn_kv_cpu(&q, &kf, &vf, q_len, nh, nkv, hd, pos, 0, 0.0);
+                            (bk, bv, want)
+                        }
+                        _ => (upf16_kv(be, &kc), upf16_kv(be, &vc), want),
+                    };
+                    let addr = Some((bk.device_addr().unwrap(), bv.device_addr().unwrap()));
+                    let bytes = match *path {
+                        Path::Flash(stage, bda) => run_flash_bytes(
+                            be,
+                            bq.as_ref(),
+                            bk.as_ref(),
+                            bv.as_ref(),
+                            q_len,
+                            kv_len,
+                            nh,
+                            nkv,
+                            hd,
+                            pos,
+                            stage,
+                            addr.filter(|_| bda),
+                        ),
+                        Path::Reg(bda, br) => run_flash_reg_bytes_br(
+                            be,
+                            bq.as_ref(),
+                            bk.as_ref(),
+                            bv.as_ref(),
+                            q_len,
+                            kv_len,
+                            nh,
+                            nkv,
+                            hd,
+                            pos,
+                            addr.filter(|_| bda),
+                            br,
+                        ),
+                    };
+                    let got: &[f32] = bytemuck::cast_slice(&bytes);
+                    let label = format!(
+                        "{kernel} q={q_len} kv={kv_len} nh={nh}/{nkv} hd={hd} inside={inside} \
+                         stale={stale}"
+                    );
+                    let skip = |row: usize| inside && (row | (group - 1)) + pos >= first;
+                    let (compared, poisoned) = finite_rows_match(
+                        &label,
+                        &got[..q_len * nh * hd],
+                        &want,
+                        hd,
+                        nh,
+                        5e-3,
+                        skip,
+                    );
+                    println!("{label}: {compared} slices match, {poisoned} poisoned");
+                    assert_eq!(
+                        compared > 0,
+                        (0..q_len).any(|r| !skip(r)),
+                        "{label}: rows compared"
+                    );
+                    assert_eq!(poisoned > 0, inside, "{label}: planting");
+                }
+            }
+            // The build routing picked: the only flash prefill kernel this case's backend made.
+            let built = flash_builds(be);
+            assert_eq!(
+                built,
+                std::slice::from_ref(&kernel),
+                "{intended}: routing built {built:?}, expected {kernel}"
+            );
+            covered.push(kernel);
+        }
+        println!("covered: {covered:?}");
+        println!("not buildable on this device: {not_buildable:?}");
+        // Only a device short of shared memory may leave a case out, so an over-estimate of a
+        // build's size cannot hide cases where every build fits.
+        let shared = cases[0].1.max_shared_memory_bytes();
+        assert!(
+            not_buildable.is_empty() || shared < 64 * 1024,
+            "{not_buildable:?} left out on a {shared} B device"
+        );
+        assert!(!covered.is_empty());
+    }
+
+    /// The flash prefill kernels (not the combine) `be` has built, sorted.
+    fn flash_builds(be: &VulkanBackend) -> Vec<String> {
+        let mut v: Vec<String> = be
+            .shared
+            .kernels
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|n| n.starts_with("attn_flash") && **n != "attn_flash_combine")
+            .map(|n| n.to_string())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// The build `attention_prefill_flash{,_reg}` routes `intended` to for `n` rows on a device
+    /// with `shared` bytes of shared memory and `attn_flash.force_bm32` at `force_bm32`, by the
+    /// recorder's own tile picks ([`flash_bm`], [`flash_reg_br`]). `intended` names the build on
+    /// a 64 KB device; a `_br64` register-O name is a forced tile and kept.
+    fn flash_routed_build(intended: &str, shared: u32, n: usize, force_bm32: bool) -> String {
+        if let Some(rest) = intended.strip_prefix("attn_flash_reg") {
+            if rest.starts_with("_br64") || flash_reg_br(shared) == 128 {
+                intended.to_string()
+            } else {
+                format!("attn_flash_reg_br64{rest}")
+            }
+        } else {
+            let base = intended.replace("_bm32", "");
+            if flash_bm(shared, n, force_bm32) == 64 {
+                base
+            } else if let Some(stem) = base.strip_suffix("_bda") {
+                format!("{stem}_bm32_bda")
+            } else {
+                format!("{base}_bm32")
+            }
+        }
+    }
+
+    /// The shared memory the flash prefill build `name` needs, by the recorder's tile sizes
+    /// ([`flash_tile_shared_bytes`], [`flash_reg_tile_shared_bytes`]).
+    fn flash_build_shared_bytes(name: &str) -> u32 {
+        if name.starts_with("attn_flash_reg") {
+            flash_reg_tile_shared_bytes(if name.contains("_br64") { 64 } else { 128 })
+        } else {
+            let bm = if name.contains("_bm32") { 32 } else { 64 };
+            flash_tile_shared_bytes(bm, name.contains("_stage") || name.contains("_deq_"))
+        }
+    }
+
+    /// The recorder's flash tile picks ([`flash_bm`], [`flash_reg_br`]) and sizes on a 32 KB
+    /// device (the AMD Windows driver's limit) and a 64 KB one, and [`flash_routed_build`]'s
+    /// names for them: the small tiles at 32 KB, the staged 32-row tile unbuildable there.
+    #[test]
+    fn flash_tile_picks_follow_the_shared_limit() {
+        let (k32, k64) = (32 * 1024, 64 * 1024);
+        assert_eq!(flash_bm(k64, 64, false), 64);
+        assert_eq!(flash_bm(k64, 63, false), 32);
+        assert_eq!(flash_bm(k64, 512, true), 32);
+        assert_eq!(flash_bm(k32, 512, false), 32);
+        assert_eq!(flash_reg_br(k64), 128);
+        assert_eq!(flash_reg_br(k32), 64);
+        let small = |n| flash_routed_build(n, k32, 64, false);
+        assert_eq!(small("attn_flash"), "attn_flash_bm32");
+        assert_eq!(small("attn_flash_warp_bda"), "attn_flash_warp_bm32_bda");
+        assert_eq!(
+            small("attn_flash_partial_stage"),
+            "attn_flash_partial_stage_bm32"
+        );
+        assert_eq!(
+            small("attn_flash_warp_deq_q4_0"),
+            "attn_flash_warp_deq_q4_0_bm32"
+        );
+        assert_eq!(small("attn_flash_reg"), "attn_flash_reg_br64");
+        assert_eq!(small("attn_flash_reg_bda"), "attn_flash_reg_br64_bda");
+        assert_eq!(small("attn_flash_reg_br64"), "attn_flash_reg_br64");
+        for n in ["attn_flash", "attn_flash_warp_bda", "attn_flash_reg"] {
+            assert_eq!(flash_routed_build(n, k64, 64, false), n);
+        }
+        assert_eq!(
+            flash_routed_build("attn_flash_partial_bm32_bda", k64, 64, true),
+            "attn_flash_partial_bm32_bda"
+        );
+        assert!(flash_build_shared_bytes("attn_flash_partial_stage_bm32") > k32);
+        assert!(flash_build_shared_bytes("attn_flash_warp_bm32_bda") <= k32);
+        assert!(flash_build_shared_bytes("attn_flash_reg_br64") <= k32);
+        for n in [
+            "attn_flash_warp",
+            "attn_flash_partial_stage",
+            "attn_flash_reg",
+        ] {
+            assert!(flash_build_shared_bytes(n) <= k64, "{n}");
+        }
+    }
+
+    /// `n` elements of a GGUF block cache of `dt` (Q4_0, Q4_1, Q5_0 or Q5_1) with finite, small
+    /// values: a scale of 0.03, a minimum of -0.1 where the format has one, pseudo-random codes.
+    fn quant_rows(dt: infr_core::DType, n: usize, salt: usize) -> Vec<u8> {
+        use infr_core::DType;
+        let (blk, has_m, has_qh) = match dt {
+            DType::Q4_0 => (18, false, false),
+            DType::Q4_1 => (20, true, false),
+            DType::Q5_0 => (22, false, true),
+            DType::Q5_1 => (24, true, true),
+            _ => unreachable!("quant_rows: {dt:?}"),
+        };
+        let mut out = Vec::with_capacity(n / 32 * blk);
+        for b in 0..n / 32 {
+            out.extend_from_slice(&half::f16::from_f32(0.03).to_bits().to_le_bytes());
+            if has_m {
+                out.extend_from_slice(&half::f16::from_f32(-0.1).to_bits().to_le_bytes());
+            }
+            // qh (Q5 formats) and the packed codes.
+            for i in 0..if has_qh { 20 } else { 16 } {
+                out.push((((b * 31 + i * 7 + salt * 13) * 2654435761usize) >> 9) as u8);
+            }
+        }
+        out
+    }
+
+    /// Sets the scale of every block of cache row `j` (`rw` elements a row) to `+inf`, so the
+    /// row dequantizes to infinities and NaNs.
+    fn plant_quant_row(cache: &mut [u8], dt: infr_core::DType, rw: usize, j: usize) {
+        let blk = match dt {
+            infr_core::DType::Q4_0 => 18,
+            infr_core::DType::Q4_1 => 20,
+            infr_core::DType::Q5_0 => 22,
+            _ => 24,
+        };
+        for b in j * rw / 32..(j + 1) * rw / 32 {
+            cache[b * blk..b * blk + 2]
+                .copy_from_slice(&half::f16::INFINITY.to_bits().to_le_bytes());
+        }
+    }
+
+    /// The first `n` elements of the block cache `src`, through the prepass dequant, on the host.
+    fn dequant_to_host(
+        be: &VulkanBackend,
+        dt: infr_core::DType,
+        src: &dyn Buffer,
+        n: usize,
+    ) -> Vec<f32> {
+        let dst = be.alloc(n * 2, BufferUsage::Readback).unwrap();
+        let rec = be.recorder().unwrap();
+        rec.dequant_kv_f16(dt, src, dst.as_ref(), n);
+        rec.finish().unwrap();
+        let mut bytes = vec![0u8; n * 2];
+        be.download(dst.as_ref(), &mut bytes).unwrap();
+        bytemuck::cast_slice::<u8, u16>(&bytes)
+            .iter()
+            .map(|&b| half::f16::from_bits(b).to_f32())
+            .collect()
     }
 
     /// One `attn_nc_fa` test shape: `(q_len, kv_len, nh, nkv, hd, window, scale, ring rows)`.
@@ -16336,6 +17056,231 @@ mod tests {
         );
     }
 
+    /// Sets every element of cache position `p` (all kv heads, all dims; `rw` = nkv·hd) to `x`.
+    fn plant_row(cache: &mut [f32], rw: usize, p: usize, x: f32) {
+        cache[p * rw..(p + 1) * rw].fill(x);
+    }
+
+    /// Checks `got` against the host reference `want` per (row, head) slice of `hd`: a slice
+    /// whose reference is finite must be finite on the GPU and within `tol`; a slice for which
+    /// `skip(row)` holds is not compared. Returns how many slices were compared and how many
+    /// reference slices are non-finite (the planted values reach those rows legitimately).
+    fn finite_rows_match(
+        label: &str,
+        got: &[f32],
+        want: &[f32],
+        hd: usize,
+        nh: usize,
+        tol: f32,
+        skip: impl Fn(usize) -> bool,
+    ) -> (usize, usize) {
+        let (mut compared, mut poisoned) = (0, 0);
+        for (s, (g, w)) in got.chunks(hd).zip(want.chunks(hd)).enumerate() {
+            if !w.iter().all(|x| x.is_finite()) {
+                poisoned += 1;
+                continue;
+            }
+            if skip(s / nh) {
+                continue;
+            }
+            compared += 1;
+            let err = g
+                .iter()
+                .zip(w)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0f32, infr_testkit::nan_max);
+            assert!(
+                err < tol,
+                "{label}: row {} head {}: max_err {err:e} (non-finite: {})",
+                s / nh,
+                s % nh,
+                g.iter().any(|x| !x.is_finite())
+            );
+        }
+        (compared, poisoned)
+    }
+
+    /// A key the causal, window or `kv_len` mask removes contributes exactly nothing to
+    /// `attn_nc_fa`'s output, so a non-finite V there leaves the row finite, as it leaves the
+    /// host reference (which never reads it). Planted: `+inf` and NaN rows of V inside `kv_len`
+    /// past some rows' causal end, NaN below a windowed row's base, and non-finite K and V rows
+    /// past `kv_len` (what a rewind leaves). Every row whose reference is finite must match it.
+    /// Runs every head-dim build in both P·V loop shapes and at every `attn_nc_fa.gqa_heads`,
+    /// and checks those builds ran.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attention_prefill_nc_fa_masked_nonfinite_v() {
+        const SHAPES: &[NcFaShape] = &[
+            (100, 300, 4, 2, 128, 0, 0.0, None),
+            (100, 300, 4, 2, 128, 64, 1.0, None),
+            (130, 700, 8, 2, 128, 50, 0.0, None),
+            (96, 400, 8, 2, 256, 128, 1.0, None),
+            (37, 211, 4, 1, 512, 48, 1.0, None),
+            (100, 260, 8, 2, 128, 64, 0.0, Some(192)),
+        ];
+        for pv_unroll8 in [true, false] {
+            for gqa_heads in [1, 2, 4] {
+                let be = nc_fa_backend(pv_unroll8, gqa_heads);
+                for &shape in SHAPES {
+                    let (q_len, kv_len, nh, nkv, hd, window, scale, ring_rows) = shape;
+                    let pos = kv_len - q_len;
+                    let rw = nkv * hd;
+                    let (q, k, v0) = nc_fa_inputs(shape);
+                    for (windowed, stale) in
+                        [(false, false), (false, true), (true, false), (true, true)]
+                    {
+                        if windowed && window == 0 {
+                            continue;
+                        }
+                        let mut v = v0.clone();
+                        if windowed {
+                            // Nine positions below the last row's window base: masked for the
+                            // last nine rows, inside the first block their tiles walk, and live
+                            // (poisoning them) for the rows from it to nine before the end.
+                            plant_row(&mut v, rw, pos + q_len - window - 9, f32::NAN);
+                        } else {
+                            // Masked for the rows before each, live for the rows from it on.
+                            plant_row(&mut v, rw, pos + q_len / 2, f32::INFINITY);
+                            plant_row(&mut v, rw, pos + q_len / 4, f32::NAN);
+                        }
+                        let want = attn_kv_cpu(&q, &k, &v, q_len, nh, nkv, hd, pos, window, scale);
+                        // A full-context cache gets 64 rows past kv_len, zero when fresh and
+                        // non-finite after a rewind; a ring has no rows past it.
+                        let rcap = ring_rows.unwrap_or(kv_len + 64);
+                        if stale && ring_rows.is_some() {
+                            continue;
+                        }
+                        let mut kr = vec![0f32; rcap * rw];
+                        let mut vr = vec![0f32; rcap * rw];
+                        for j in 0..kv_len {
+                            let r = j % rcap;
+                            kr[r * rw..(r + 1) * rw].copy_from_slice(&k[j * rw..(j + 1) * rw]);
+                            vr[r * rw..(r + 1) * rw].copy_from_slice(&v[j * rw..(j + 1) * rw]);
+                        }
+                        if stale {
+                            for j in kv_len..rcap {
+                                let x = if j % 2 == 0 {
+                                    f32::NAN
+                                } else {
+                                    f32::NEG_INFINITY
+                                };
+                                plant_row(&mut kr, rw, j, x);
+                                plant_row(&mut vr, rw, j, x);
+                            }
+                        }
+                        let got =
+                            nc_fa_dispatch_cache(&be, shape, &q, &kr, &vr, rcap * rw, 1).remove(0);
+                        let label = format!(
+                            "attn_nc_fa pv_unroll8={pv_unroll8} gqa_heads={gqa_heads} \
+                             {shape:?} windowed={windowed} stale={stale}"
+                        );
+                        let (compared, poisoned) =
+                            finite_rows_match(&label, &got, &want, hd, nh, 5e-3, |_| false);
+                        println!("{label}: {compared} slices match, {poisoned} poisoned");
+                        assert!(compared > 0 && poisoned > 0, "{label}: nothing planted");
+                    }
+                }
+                let built = nc_fa_built(&be);
+                let pv = if pv_unroll8 { "" } else { "_pvfull" };
+                let g = if gqa_heads > 1 {
+                    format!("_g{gqa_heads}")
+                } else {
+                    String::new()
+                };
+                for ceil in [128, 256, 512] {
+                    let name = format!("attn_nc_fa_hd{ceil}{pv}{g}");
+                    assert!(
+                        built.contains(&name.as_str()),
+                        "{name} never ran: {built:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The rows-batched split-K pass (`attn_partial_mrows_c256`, opt-in `INFR_MROWS_ATTN=1`)
+    /// sums one V stream into four rows' accumulators, so a key one row masks (past its causal
+    /// end, or below its window base) is still read for it with p = 0. A non-finite V there must
+    /// leave that row finite, as it leaves the host reference. Planted: `+inf` and NaN rows of V
+    /// inside the groups' spans; every row whose reference is finite must match it. Checks the
+    /// batched kernel ran.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attention_kv_split_mrows_masked_nonfinite_v() {
+        let be = be_with(|_| {});
+        let (rows, kv_len, nh, nkv, hd, chunk) = (8usize, 600usize, 4usize, 2usize, 128usize, 256);
+        let n_chunks = kv_len.div_ceil(chunk);
+        let pos = kv_len - rows;
+        let rw = nkv * hd;
+        for window in [0usize, 64] {
+            // Causal: masked for rows 0-1 of group 0 and row 4 of group 1, live for the rest.
+            // Windowed: one below row 5's window base, live for row 4 only.
+            let mut plants = vec![(pos + 2, f32::NAN), (pos + 5, f32::INFINITY)];
+            if window > 0 {
+                plants.push((pos + 5 - window, f32::NAN));
+            }
+            for &(p, x) in &plants {
+                let (q, k, mut v) = nc_fa_inputs((rows, kv_len, nh, nkv, hd, 0, 0.0, None));
+                plant_row(&mut v, rw, p, x);
+                let want = attn_kv_cpu(&q, &k, &v, rows, nh, nkv, hd, pos, window, 0.0);
+                let bq = upf16(&be, &q);
+                let bk = upf16(&be, &k);
+                let bv = upf16(&be, &v);
+                let o = be.alloc(rows * nh * hd * 4, BufferUsage::Readback).unwrap();
+                let pm = be
+                    .alloc(rows * nh * n_chunks * 4, BufferUsage::Activations)
+                    .unwrap();
+                let pl = be
+                    .alloc(rows * nh * n_chunks * 4, BufferUsage::Activations)
+                    .unwrap();
+                let pacc = be
+                    .alloc(rows * nh * n_chunks * hd * 4, BufferUsage::Activations)
+                    .unwrap();
+                let rec = be.recorder().unwrap();
+                rec.attention_kv_split(
+                    bq.as_ref(),
+                    bk.as_ref(),
+                    bv.as_ref(),
+                    o.as_ref(),
+                    pm.as_ref(),
+                    pl.as_ref(),
+                    pacc.as_ref(),
+                    rows,
+                    pos,
+                    kv_len,
+                    nh,
+                    nkv,
+                    hd,
+                    chunk,
+                    n_chunks,
+                    0.0,
+                    window,
+                    None,
+                    false,
+                    false,
+                    0,
+                    true,
+                );
+                rec.finish().unwrap();
+                let mut bytes = vec![0u8; rows * nh * hd * 4];
+                be.download(o.as_ref(), &mut bytes).unwrap();
+                let got: &[f32] = bytemuck::cast_slice(&bytes);
+                let label = format!("attn_partial_mrows_c256 window={window} planted={p}");
+                let (compared, poisoned) =
+                    finite_rows_match(&label, got, &want, hd, nh, 5e-3, |_| false);
+                println!("{label}: {compared} slices match, {poisoned} poisoned");
+                assert!(compared > 0 && poisoned > 0, "{label}: nothing planted");
+            }
+        }
+        let built = be
+            .shared
+            .kernels
+            .lock()
+            .unwrap()
+            .contains_key("attn_partial_mrows_c256");
+        assert!(built, "attn_partial_mrows_c256 never ran");
+    }
+
     /// The logical (position-ordered) Q, K and V of one [`NcFaShape`], rounded to f16.
     fn nc_fa_inputs((q_len, kv_len, nh, nkv, hd, ..): NcFaShape) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
         let gen = |n: usize, salt: usize| -> Vec<f32> {
@@ -16354,13 +17299,13 @@ mod tests {
     /// `attention_prefill_nc_fa` dispatches on `be` into separate outputs, and returns each output.
     fn nc_fa_dispatch(
         be: &VulkanBackend,
-        (q_len, kv_len, nh, nkv, hd, window, scale, ring_rows): NcFaShape,
+        shape: NcFaShape,
         q: &[f32],
         k: &[f32],
         v: &[f32],
         runs: usize,
     ) -> Vec<Vec<f32>> {
-        let pos_offset = kv_len - q_len;
+        let (_, kv_len, _, nkv, hd, _, _, ring_rows) = shape;
         // Build the cache buffers in RING layout: position j lives at row j % rcap, ascending j
         // so later positions overwrite recycled rows (exactly what the runner's ring writes do).
         // rcap = kv_len for the full-context configs (the modulo is an identity there).
@@ -16373,9 +17318,24 @@ mod tests {
             kr[r * rw..(r + 1) * rw].copy_from_slice(&k[j * rw..(j + 1) * rw]);
             vr[r * rw..(r + 1) * rw].copy_from_slice(&v[j * rw..(j + 1) * rw]);
         }
+        nc_fa_dispatch_cache(be, shape, q, &kr, &vr, rcap * rw, runs)
+    }
+
+    /// [`nc_fa_dispatch`] over caches already in their cache layout: `kr`/`vr` hold whole cache
+    /// rows (position `j` at row `j % (cap / (nkv·hd))`), and may run past `kv_len`.
+    fn nc_fa_dispatch_cache(
+        be: &VulkanBackend,
+        (q_len, kv_len, nh, nkv, hd, window, scale, _): NcFaShape,
+        q: &[f32],
+        kr: &[f32],
+        vr: &[f32],
+        cap: usize,
+        runs: usize,
+    ) -> Vec<Vec<f32>> {
+        let pos_offset = kv_len - q_len;
         let bq = upf16(be, q);
-        let bk = upf16(be, &kr);
-        let bv = upf16(be, &vr);
+        let bk = upf16(be, kr);
+        let bv = upf16(be, vr);
         // dst is NOT tile-padded — the kernel guards pad-row writes (no Internal requirement)
         let outs: Vec<_> = (0..runs)
             .map(|_| {
@@ -16383,7 +17343,6 @@ mod tests {
                     .unwrap()
             })
             .collect();
-        let cap = rcap * rw;
         let rec = be.recorder().unwrap();
         for o in &outs {
             rec.attention_prefill_nc_fa(

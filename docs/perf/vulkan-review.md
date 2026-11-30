@@ -162,9 +162,9 @@ can be replaced by capabilities or a unified default.
   shared)
 
 **What happens:** NVIDIA GPUs expose `maxComputeSharedMemorySize = 48 KB` (vs
-RADV's 64 KB). The flash-warp kernel's bm=64 tile needs 58112 B (~57 KB), so
-NVIDIA falls to bm=32 (29056 B). The register-O kernel's BR=128 tile needs 58880
-B, so NVIDIA falls to BR=64 (29440 B).
+RADV's 64 KB). The flash-warp kernel's bm=64 tile needs 62208 B (~61 KB), so
+NVIDIA falls to bm=32 (31104 B). The register-O kernel's BR=128 tile needs 62976
+B, so NVIDIA falls to BR=64 (31488 B).
 
 Smaller tiles → **2× the workgroups** for the same row count. The workgroups are
 independent (no cross-WG sync in the split-K reduce), so the extra WGs fill the
@@ -289,7 +289,7 @@ second question is better answered by a single unified default table with
   Under `subgroup_min <= 16` it gets 16 automatically.
 - A future NVIDIA GPU with 64 KB shared memory would get bm=32 flash tiles under
   vendor detection (if we keyed bm on vendor), but under
-  `max_shared_memory_bytes >= 58112` it gets bm=64 automatically — which is what
+  `max_shared_memory_bytes >= 62208` it gets bm=64 automatically — which is what
   the existing flash tile selection already does.
 - A future Intel dGPU with subgroup_min=32 would get `sg_pref=16` under vendor
   detection (Intel → 16), which is wrong. Under `subgroup_min <= 16` it gets 32
@@ -389,8 +389,8 @@ All four are overrideable via `INFR_SG`, `INFR_MMV_MW`, `INFR_MMV_MW_WARPS`.
 | Decode GEMV: `unified_mmv_row1` (mrow, bit-identical)                  | ✓                                               |
 | Decode int8 dtypes: inherits AMD's {Q4K,Q6K,Q2K,Q4_0,Q5_0,Q5_1,IQ4_NL} | ⚠ Unmeasured — same as proposed unified default |
 | Coopmat: `f16_coopmat()` = true (16×16×16)                             | ✓ (Turing+)                                     |
-| Flash bm=32 (48 KB shared → 29056 B fits, 58112 B doesn't)             | ✓ (capability: `max_shared_memory_bytes`)       |
-| Flash BR=64 (48 KB shared → 29440 B fits, 58880 B doesn't)             | ✓ (capability: `max_shared_memory_bytes`)       |
+| Flash bm=32 (48 KB shared → 31104 B fits, 62208 B doesn't)             | ✓ (capability: `max_shared_memory_bytes`)       |
+| Flash BR=64 (48 KB shared → 31488 B fits, 62976 B doesn't)             | ✓ (capability: `max_shared_memory_bytes`)       |
 | Flash warp path available                                              | ✓ (bm=32 build exists; `recorder.rs:4448`)      |
 | Shared memory tile selection: `max_shared_memory_bytes()` check        | ✓                                               |
 | Pipeline cache: keyed per `(vendor_id, device_id)`                     | ✓                                               |
@@ -403,8 +403,8 @@ All four are overrideable via `INFR_SG`, `INFR_MMV_MW`, `INFR_MMV_MW_WARPS`.
 | Decode GEMV: `unified_mmv_row1` (mrow, bit-identical)   | ✓                                         |
 | Decode int8 dtypes: {Q4K,Q6K,Q2K,Q4_0,Q5_0,Q5_1,IQ4_NL} | ✓ (measured on 7900 XTX)                  |
 | Coopmat: `f16_coopmat()` = true (16×16×16)              | ✓ (RDNA3+)                                |
-| Flash bm=64 (64 KB shared → 58112 B fits)               | ✓ (capability: `max_shared_memory_bytes`) |
-| Flash BR=128 (64 KB shared → 58880 B fits)              | ✓ (capability: `max_shared_memory_bytes`) |
+| Flash bm=64 (64 KB shared → 62208 B fits)               | ✓ (capability: `max_shared_memory_bytes`) |
+| Flash BR=128 (64 KB shared → 62976 B fits)              | ✓ (capability: `max_shared_memory_bytes`) |
 | Flash warp path available (bm=64 + bm=32 builds)        | ✓                                         |
 | Compute unit count probe (shader engine count)          | ✓ (`VK_AMD_shader_core_properties`)       |
 | Integrated GPU detection + chunk sizing                 | ✓                                         |

@@ -33,6 +33,9 @@
 //    the same `cap` push-constant mapping as attn_partial's RROW (identity on full-ctx caches).
 //    The ring only recycles rows the window mask already excludes, so a recycled row's (real,
 //    newer) K value is always masked to −1e30 before softmax;
+//  • a masked key contributes nothing even where its V is not finite (0·inf would be NaN): a
+//    row's P·V sum that comes out non-finite is summed again with 0 in place of its masked keys'
+//    V (PV_TERM_MASKED), as attn_partial never reads them;
 //  • scale: caller-supplied (gemma4 pushes 1.0); 0 → the 1/√hd default;
 //  • GQA: head h reads kv head h/(nh/nkv).
 //
@@ -45,10 +48,9 @@
 // tile the row would sit in (its rows floor(row/BM)·BM ..), not of this tile's first row, so a
 // windowed layer folds the online softmax at the same block boundaries; the block end is this
 // tile's own causal end, which only drops trailing blocks wholly past every row's position. Such
-// a block is an exact no-op on a row (p = 0, rmax = mold, corr = exp(0) = 1, part = +0) while its
-// V values are finite, so dropping it changes no bit. A non-finite V in such a block (0·inf =
-// NaN) poisons the row in the G=1 build, which walks it, and not here; a masked key inside a
-// block both builds walk poisons both (docs/backlog.md B-MASKED-V-NAN).
+// a block is an exact no-op on a row (p = 0, rmax = mold, corr = exp(0) = 1, part = +0), so
+// dropping it changes no bit; its keys are masked for every row, so a non-finite V there is
+// summed as 0 (PV_TERM_MASKED) and leaves the row finite in both builds.
 // Q/K/V f16, O f32. hd%4 (vec4 loads), hd ≤ HD_MAX. q/dst rows NOT required padded: q rows ≥
 // q_len stage as zeros and dst pad rows are never written (no Internal-buffer requirement).
 // KV dtype scope: f16 only — at prefill rows>1 the adapter already dequants q8/block-quant KV
@@ -86,6 +88,38 @@ const uint SP = BN + 4u;        // float pitch of a score row (+4 keeps rows 16-
 // QK: thread (rg, cg) owns rows rg·RS .. +RS and key columns cg, cg + BN/2.
 const uint QK_COLS = BN / 2u;
 const uint RS = BM / (THREADS / QK_COLS);
+
+// The P·V sum over one block's keys, TERM(j) per key j in ascending order.
+#ifdef PV_FULL_UNROLL
+// The driver may unroll all BN keys (`attn_nc_fa.pv_unroll8 = false`), for a device where
+// hoisting every load does not spill.
+#define PV_KEYS(TERM)                                                                          \
+    for (uint j = 0u; j < BN; j++) {                                                           \
+        TERM(j);                                                                               \
+    }
+#else
+// Unrolled PV_UNROLL keys at a time: a full BN-key unroll hoists every load and spills past
+// 256 VGPRs on RADV GCN, which costs more than the hoisting buys. Same keys in the same order
+// as the PV_FULL_UNROLL loop.
+#define PV_KEYS(TERM)                                                                          \
+    [[dont_unroll]] for (uint j = 0u; j < BN; j += PV_UNROLL) {                                \
+        [[unroll]] for (uint jj = 0u; jj < PV_UNROLL; jj++) {                                  \
+            TERM(j + jj);                                                                      \
+        }                                                                                      \
+    }
+#endif
+#define PV_TERM(j) part += Ss[r * SP + (j)] * KVs[(j) * VP4 + dq]
+// The same sum with 0 in place of V wherever key b0+j lies outside the row's live keys
+// [klo, khi]. There p is exactly +0, and so is the product: `part` starts at +0 and a sum is -0
+// only if both terms are, so `part` is never -0 and part + (±0) == part. The two forms therefore
+// add the same bits wherever every V is finite, and this one also where a masked key's V is not.
+#define PV_TERM_MASKED(j)                                                                      \
+    part += Ss[r * SP + (j)] * ((b0 + (j) >= klo && b0 + (j) <= khi) ? KVs[(j) * VP4 + dq]     \
+                                                                     : vec4(0.0))
+// A sum is finite only if every term is (p·inf and 0·inf are not), so a finite PV_TERM sum
+// read no non-finite V. Tested on the exponent bits, which no float-math assumption can drop.
+#define PV_FINITE(x) all(lessThan(floatBitsToUint(x) & 0x7f800000u, uvec4(0x7f800000u)))
+
 // PV: thread (rp, dq) owns rows rp·RO .. +RO and dims dq·4 .. +4 of each V chunk.
 const uint PV_DQ = VC / 4u;
 const uint RO = BM / (THREADS / PV_DQ);
@@ -307,22 +341,22 @@ void main() {
                 [[unroll]] for (uint i = 0u; i < RO; i++) {
                     uint r = rp * RO + i;
                     vec4 part = vec4(0.0);
-#ifdef PV_FULL_UNROLL
-                    // The driver may unroll all BN keys (`attn_nc_fa.pv_unroll8 = false`), for a
-                    // device where hoisting every load does not spill.
-                    for (uint j = 0u; j < BN; j++) {
-                        part += Ss[r * SP + j] * KVs[j * VP4 + dq];
-                    }
+                    PV_KEYS(PV_TERM)
+                    if (!PV_FINITE(part)) {
+                        // A non-finite V: where its key is masked for this row, its p = 0 made
+                        // the sum NaN (0·inf), though the row never attends it. Sum again with
+                        // the masked keys' V replaced by 0, as attn_partial never reads them.
+#ifdef GQA_G
+                        uint qp = pc.pos + qr0 + r % BMG;
 #else
-                    // Unrolled PV_UNROLL keys at a time: a full BN-key unroll hoists every load
-                    // and spills past 256 VGPRs on RADV GCN, which costs more than the hoisting
-                    // buys. Same keys in the same order as the PV_FULL_UNROLL loop.
-                    [[dont_unroll]] for (uint j = 0u; j < BN; j += PV_UNROLL) {
-                        [[unroll]] for (uint jj = 0u; jj < PV_UNROLL; jj++) {
-                            part += Ss[r * SP + j + jj] * KVs[(j + jj) * VP4 + dq];
-                        }
-                    }
+                        uint qp = pc.pos + qr0 + r;
 #endif
+                        uint klo = (pc.window > 0u && qp + 1u > pc.window) ? qp + 1u - pc.window
+                                                                           : 0u;
+                        uint khi = min(qp, pc.kv_len - 1u);
+                        part = vec4(0.0);
+                        PV_KEYS(PV_TERM_MASKED)
+                    }
                     acc_o[i][c] = acc_o[i][c] * corr[r] + part;
                 }
                 barrier();

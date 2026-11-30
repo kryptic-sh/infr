@@ -1,9 +1,10 @@
 #version 460
 // Non-FA prefill attention, stage 2: row-wise softmax of S[h,m,:] with causal masking, in place
 // (S → P). One workgroup per (head, query-row); 256 threads reduce over the kv dimension. Keys are
-// valid for n in [lo, min(qpos+1, kv_real)); padded/causally-masked/out-of-window keys get P=0 (so
-// the PV GEMM can sum over the full padded width without masking). `window`>0 adds a sliding-window
-// LOWER bound lo (gemma SWA layers): keys older than `window` back from the query are masked.
+// valid for n in [lo, min(qpos+1, kv_real)); padded/causally-masked/out-of-window keys get P=0
+// (attn_pv skips the keys masked for its whole tile and multiplies the rest by their P).
+// `window`>0 adds a sliding-window LOWER bound lo (gemma SWA layers): keys older than `window`
+// back from the query are masked.
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
 

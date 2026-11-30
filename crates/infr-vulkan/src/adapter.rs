@@ -2796,14 +2796,15 @@ fn lower_op(
                 let nonfa_read_rows = kv_len.div_ceil(NONFA_KV_TILE) * NONFA_KV_TILE;
                 let flash_geom = (rows >= 64 || (rows >= flash_min_rows && kv_len >= 8192))
                     && hd == 128
-                    // The flash kernels read K/V in BN=64 column tiles, so the last tile over-reads up
+                    // The flash kernels read K in BN=64 column tiles, so the last tile over-reads up
                     // to kv_len.div_ceil(64)*64 rows (masked in softmax, but a real global read the
-                    // direct coopMatLoad arm can't guard). Require the PADDED read width to fit the
-                    // cache's row capacity — the flash analogue of `cap_short` below (nonfa's 256-row
-                    // guard). Byte-identical to the old `kv_len <= att_cap_rows` whenever att_cap_rows
-                    // is 64-aligned / has >=64 slack (the golden ctx sizes); only a tightly-sized,
-                    // non-64-aligned cache (e.g. MTP whole-prompt verify) reroutes to the safe split-K
-                    // path instead of over-reading past the allocation.
+                    // direct coopMatLoad arm can't guard; V past kv_len is staged as zeros
+                    // instead). Require the PADDED read width to fit the cache's row capacity —
+                    // the flash analogue of `cap_short` below (nonfa's 256-row guard).
+                    // Byte-identical to the old `kv_len <= att_cap_rows` whenever att_cap_rows is
+                    // 64-aligned / has >=64 slack (the golden ctx sizes); only a tightly-sized,
+                    // non-64-aligned cache (e.g. MTP whole-prompt verify) reroutes to the safe
+                    // split-K path instead of over-reading past the allocation.
                     && flash_read_rows <= att_cap_rows
                     && matches!(mask, AttnMask::Causal)
                     && (*scale - 1.0 / (hd as f32).sqrt()).abs() < 1e-6
@@ -2905,11 +2906,12 @@ fn lower_op(
                 // Ring cache: only att_cap_rows rows exist — dequant the WHOLE ring (element i →
                 // element i keeps the ring layout, so the f16 scratch is read with the same
                 // row-modulo mapping as the cache itself). Identity on full-context caches.
-                // The coopmat tier picked above reads K/V in whole tiles past kv_len (its gate
-                // bounds that padded read by att_cap_rows), and a non-finite pad row of V turns its
-                // zero softmax weight into a NaN output. So the scratch covers exactly that padded
-                // read, filled from the cache's own rows past kv_len (zero from allocation, or
-                // stale store output). Every other tier reads only up to kv_len.
+                // The coopmat tier picked above reads K in whole tiles past kv_len (its gate bounds
+                // that padded read by att_cap_rows; softmax masks those scores), so the scratch
+                // covers exactly that padded read, filled from the cache's own rows past kv_len
+                // (zero from allocation, or stale store output). Its V reads stop at kv_len (the
+                // flash kernels stage V past it as zeros, attn_pv neither reads nor sums it); the
+                // V scratch is sized the same. Every other tier reads only up to kv_len.
                 let deq_rows = if flash_ok {
                     flash_read_rows
                 } else if nonfa_ok {

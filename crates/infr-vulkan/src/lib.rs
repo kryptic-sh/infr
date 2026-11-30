@@ -47,13 +47,18 @@ pub use tp_allreduce::{AllReduce, AllReduceMode};
 pub use tp_sem::{TpExportSemaphore, TpImportSemaphore};
 
 /// Shared-memory bytes consumed per query row of a flash-attention prefill tile
-/// (`Ss` + `Ps` + `Os` + softmax state, at `BN=64` / `HD=128`). The tile height is chosen so
-/// `rows * FLASH_SHARED_PER_ROW <= maxComputeSharedMemorySize`; `use_flash` needs the smallest
-/// tile (`BM=32`) to fit. Keep in sync with `attn_flash{,_warp,_partial}.comp`.
-pub const FLASH_SHARED_PER_ROW: u32 = 908;
-/// Same, for the register-O flash tile (`sfsh` + `Psh` + `pvsh` + state); smallest tile is `BR=64`.
+/// (`Ss` + `Ps` + `Os` + softmax state + the masked V tiles, at `BN=64` / `HD=128`) of the default
+/// builds: the most of `attn_flash` and `attn_flash_partial` (940) and `attn_flash_warp` (972).
+/// The opt-in `-DSTAGE` builds hold 908 per row plus a 4096-byte slab instead, 1036 per row at
+/// `BM=32` (33152 B), which this does not cover. The tile height is chosen so
+/// `rows * FLASH_SHARED_PER_ROW <= maxComputeSharedMemorySize`, else the smallest tile
+/// (`BM=32`) is taken; nothing checks that one fits (docs/backlog.md B-FLASH-STAGE-32K). Keep in
+/// sync with `attn_flash{,_warp,_partial}.comp`.
+pub const FLASH_SHARED_PER_ROW: u32 = 972;
+/// Same, for the register-O flash tile (`sfsh` + `Psh` + `pvsh` + state + the masked V tiles);
+/// smallest tile is `BR=64`.
 /// Keep in sync with `attn_flash_reg.comp`.
-pub const FLASH_REG_SHARED_PER_ROW: u32 = 460;
+pub const FLASH_REG_SHARED_PER_ROW: u32 = 492;
 
 use rayon::prelude::*;
 use std::collections::HashMap;

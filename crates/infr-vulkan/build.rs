@@ -422,7 +422,7 @@ fn main() {
         // needs a bespoke planar decoder + a `cap` push constant; out of scope for the GGUF-block
         // substrate. iq4_nl (codebook gather) is likewise left on the prepass.
         ("attn_flash_warp", "attn_flash_warp", &[]),
-        // BM=32 tile: 29056 B shared (vs 58112 B), fits NVIDIA (48 KB) / MoltenVK (32 KB) devices
+        // BM=32 tile: 31104 B shared (vs 62208 B), fits NVIDIA (48 KB) / MoltenVK (32 KB) devices
         // whose maxComputeSharedMemorySize is under the 64 KB the default BM=64 tile needs.
         ("attn_flash_warp", "attn_flash_warp_bm32", &["-DBM_TILE=32"]),
         // KV-cache u64/BDA twins (#74 slice 4 resurrection): the hd==128 register-O DEFAULT prefill
@@ -486,7 +486,7 @@ fn main() {
             &["-DSTAGE", "-DDEQUANT", "-DFMT_Q5_1", "-DBM_TILE=32"],
         ),
         ("attn_flash_reg", "attn_flash_reg", &[]),
-        // BR=64 tile: 29440 B shared (vs 58880 B) for sub-64 KB shared devices (NVIDIA, MoltenVK).
+        // BR=64 tile: 31488 B shared (vs 62976 B) for sub-64 KB shared devices (NVIDIA, MoltenVK).
         ("attn_flash_reg", "attn_flash_reg_br64", &["-DBR_TILE=64"]),
         // KV-cache u64/BDA twins (#74 slice 4 resurrection): K/V by device address (INFR_KV_COOPMAT_BDA
         // =1, default OFF). See the attn_flash_partial_bda note; base .spv byte-identical.

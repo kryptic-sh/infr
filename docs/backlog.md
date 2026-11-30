@@ -29,45 +29,80 @@ Provenance tags point at the finding that opened the item:
 ### B-MASKED-V-NAN — masked keys still multiply V in the prefill attention kernels (2026-11-30)
 
 **Kind:** an accuracy gap found by reading code during the `attn_nc_fa` GQA tile
-review; not fixed, not observed in a model run. A key the causal, window or
-`kv_len` mask removes gets probability exactly 0, but several kernels still add
-`0 · V` for it, so a non-finite V value at such a position (`0 · inf = NaN`,
-`0 · NaN = NaN`) turns the whole output row into NaN, where the reference never
-reads that value.
+review, not observed in a model run. **Mostly fixed**
+(`rdna4-linux/masked-v-nan`); one case is left on the coopmat paths, below. A
+key the causal, window or `kv_len` mask removes gets probability exactly 0, but
+the kernels added `0 · V` for it, so a non-finite V value at such a position
+(`0 · inf = NaN`, `0 · NaN = NaN`) turned the whole output row into NaN, where
+the reference never reads that value.
 
-- **`attn_nc_fa`, every build** (`attn_nc_fa_hd128`, `_hd256`, `_hd512`, their
-  `_pvfull` twins and the `_g2`/`_g4` GQA builds). The V stage
-  (`crates/infr-vulkan/shaders/attn_nc_fa.comp:302`) zeroes only positions at or
-  past `kv_len`; the P·V loop (`attn_nc_fa.comp:314` and `:322`) multiplies
-  every key of the 64-key block, including keys past the row's causal end and
-  below its window base. The exposure is any non-finite V at a key inside
-  `kv_len` that the row's causal or window mask removes: a later position of the
-  same ubatch, a key below a windowed row's base in its first block, or on a
-  ring a recycled row now holding a newer position. The GQA builds skip trailing
-  blocks wholly past every row of their tile, so where such a value sits only in
-  a skipped block they and the one-head build differ.
-- **The coopmat flash prefill** has the same pattern and a wider window. The
-  direct-read (non-`STAGE`) arms load V straight from the buffer for the whole
-  block, past `kv_len` up to the cache's row capacity, and multiply it by the
-  masked P: `attn_flash.comp:123-127`, `attn_flash_warp.comp:310-313`,
-  `attn_flash_reg.comp:175-179`, `attn_flash_partial.comp:278-281`. Rows past
-  `kv_len` are zero on a fresh cache (`Backend::alloc` zero-fills), else
-  whatever an earlier, longer sequence or a rewind left there. The `-DSTAGE`
-  arms zero rows past `kv_len` (`attn_flash_warp.comp:256-267`,
-  `attn_flash_partial.comp:233-244`) but still multiply the causally masked keys
-  inside it.
-- **Not exposed:** the split-K decode and small-batch kernels walk only each
-  row's live keys: `attn_partial.comp:325-326` clamps the chunk to
-  `[max(base, lo), qpos1)` and `attn_decode.comp:149` and `:373` loop over
-  `[j0, j1)` inside `[lo, kv_len)`. The CPU attention
-  (`crates/infr-cpu/src/lib.rs:2640-2653`) scores and sums only `[lo, abs]` per
-  query row.
+- **Fixed: `attn_nc_fa`, every build** (`_hd128`, `_hd256`, `_hd512`, their
+  `_pvfull` twins and the `_g2`/`_g4` GQA builds). A row's P·V sum over a block
+  that comes out non-finite is summed again with 0 in place of the V of its
+  masked keys (`PV_TERM_MASKED`); a finite sum read no non-finite V and is kept.
+  Bit-identical to the kernel before wherever V is finite, and the one-head and
+  GQA builds now agree where a non-finite V sits in a block only one of them
+  walks. `attention_prefill_nc_fa_masked_nonfinite_v` plants the values.
+- **Fixed: the coopmat flash prefill, keys masked for a whole subgroup.** The
+  direct-read arms of `attn_flash`, `attn_flash_warp`, `attn_flash_partial` and
+  `attn_flash_reg` (every tile and `_bda` build) stage a 16-key V tile through
+  shared memory (`flash_vtile.glsl`) with zeros for keys at or past `kv_len` or
+  past the causal end of all 16 rows of the subgroup, so they no longer read V
+  past `kv_len`; a tile wholly past them is skipped. The `-DSTAGE` builds (f16
+  and dequant) zero the keys past the last row of the whole tile.
+  `attention_prefill_flash_masked_nonfinite_v` plants the values, in f16 caches
+  and in quantized ones (a non-finite block scale).
+- **Fixed: the non-FA P·V, keys masked for a whole tile.** `attn_pv` and
+  `attn_pv_warp` read and summed V up to `kv_len` rounded to 256. They now stage
+  zeros for, and skip the 32-key blocks of, keys at or past `kv_len`, past the
+  causal end of all 64 rows of the tile, or below the window base of all of them
+  (`kv_len`, `pos` and `window` are new push constants).
+  `attention_prefill_nonfa_masked_nonfinite_v` plants the values.
+- **Left open: the coopmat prefill, a key masked for part of a tile.** P is a
+  coopmat operand, so a key masked for some rows of a flash subgroup's 16 rows
+  and live for others (in the flash `-DSTAGE` builds, of the whole tile; in
+  `attn_pv`, of its 64-row tile, which includes a window edge inside the tile)
+  still multiplies its V by P = 0 in the rows it is masked for. A non-finite V
+  there makes those rows NaN although the reference computes them finite; the
+  rows it is live for are non-finite in the reference too. The split-K partials
+  hit the same span another way: a row with no live key in a split (its position
+  before the split's start) gets p = exp(0) = 1 for every key of the split, and
+  the combine's weight of 0 does not cancel a NaN. Closing it needs a per-row
+  select in the P·V step, which coopmat does not give: a scalar P·V for the
+  diagonal tile (not bit-identical to the coopmat sum), or a recompute of such a
+  tile on a non-finite result.
+- **Left open, not looked at: the Metal flash prefill.** `flash_kv_rows_read`
+  (`crates/infr-metal/src/policy.rs`) records that its f16 flash kernels read KV
+  rows past the newest key with P = 0 and need them finite (`0 × NaN`), the same
+  pattern; this slice changed only the Vulkan kernels and had no Metal device to
+  test on.
+- **Fixed: the rows-batched split-K pass** (`attn_partial_mrows_c256`, opt-in
+  `INFR_MROWS_ATTN=1`). It sums one V stream into four rows' accumulators, so a
+  key one row masks was read for it with p = 0. A row whose sum comes out
+  non-finite is summed again with 0 in place of its masked keys' V, as in
+  `attn_nc_fa`; bit-identical wherever V is finite.
+  `attention_kv_split_mrows_masked_nonfinite_v` plants the values.
+- **Not exposed:** the per-row split-K decode and small-batch kernels walk only
+  each row's live keys: `attn_partial.comp` clamps the chunk to
+  `[max(base, lo), qpos1)` and `attn_decode.comp` loops over `[j0, j1)` inside
+  `[lo, kv_len)`. The CPU attention (`crates/infr-cpu/src/lib.rs`, `attend`)
+  scores and sums only `[lo, abs]` per query row.
 
-Fix direction: select instead of multiply (`p > 0 ? p · v : 0`, or zero the
-staged V of a masked key) in the P·V step, held to bit identity on finite inputs
-and to the tolerance gate. A test plants an infinity in V at a masked position
-inside `kv_len` and at one past it, and checks the output stays finite and
-matches the CPU reference.
+### B-FLASH-STAGE-32K — the staged flash builds' 32-row tile does not fit 32 KB of shared memory (2026-11-30)
+
+**Kind:** defect, found by review, predates `B-MASKED-V-NAN`'s fix, not seen on
+hardware. The opt-in `-DSTAGE` flash builds (`attn_flash_partial_stage_bm32`,
+`attn_flash_partial_deq_*_bm32`, `attn_flash_warp_deq_*_bm32`, taken with
+`INFR_FLASH_STAGE` or `INFR_FLASH_DEQUANT`) hold 908 B of tile scratch per row
+plus a 4096 B slab: 33152 B at `BM=32`, past the 32 KB a MoltenVK device offers.
+The tile pick (`attention_prefill_flash`) sizes the tile with
+`FLASH_SHARED_PER_ROW` (972, the default builds' need) and falls back to the
+32-row tile without checking that it fits; the `use_flash` gate the constant's
+doc used to name, and the recorder comment's "the transformer skips flash
+entirely when even bm=32 won't fit", are not in the tree. So on such a device
+the staged build is chosen and its pipeline would fail to create. Gate the flash
+path on the tile it will take fitting, the staged builds on their own need, or
+shrink the slab for the 32-row tile.
 
 ### B-MX550-SLOW-MODE — the MX550 drops into a slow mode under sustained prefill, default config included (2026-12-01)
 

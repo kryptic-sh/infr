@@ -147,6 +147,7 @@ void main() {
     }
 
     // V: lane owns dim-vec4 `lane`; subgroups split keys; ONE V load per key serves all rows.
+    // Keys masked for a row carry p = 0 for it (see the masked re-sum below).
     vec4 acc[RB];
     for (uint i = 0u; i < RB; i++) { acc[i] = vec4(0.0); }
     if (lane < hd4) {
@@ -158,6 +159,21 @@ void main() {
             acc[1] += sc[1u * SC + (j - j0)] * vv;
             acc[2] += sc[2u * SC + (j - j0)] * vv;
             acc[3] += sc[3u * SC + (j - j0)] * vv;
+        }
+        // A key one row of the group masks has p = 0 for that row, but 0·V is NaN where V is not
+        // finite, though the row never attends it. A finite sum read no non-finite V; a row whose
+        // sum is not finite is summed again with 0 in place of its masked keys' V. Its acc starts
+        // at +0 and is never -0, so adding +0 in place of ±0 keeps every bit where V is finite.
+        for (uint i = 0u; i < RB; i++) {
+            if (any(equal(floatBitsToUint(acc[i]) & 0x7f800000u, uvec4(0x7f800000u)))) {
+                uint qpos1 = pc.pos + row0 + i + 1u;
+                uint lo_i = (pc.window > 0u && qpos1 > pc.window) ? qpos1 - pc.window : 0u;
+                acc[i] = vec4(0.0);
+                for (uint j = j0 + sg; j < j1; j += nsg) {
+                    bool live = j >= lo_i && j < qpos1;
+                    acc[i] += sc[i * SC + (j - j0)] * (live ? VVEC4(j * stride + base) : vec4(0.0));
+                }
+            }
         }
     }
     if (sg == 1u && lane < hd4) {

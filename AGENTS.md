@@ -36,6 +36,10 @@
   considering the slice complete. A successful push alone is not verification. A
   push cancels the run before it, so let a run finish before pushing the next
   slice when its verdict is still owed.
+- macOS CI blocks a release, not a slice. On a push to `main`, a macOS job that
+  fails or never gets a runner does not hold the slice back unless the change is
+  macOS- or Metal-specific; do not wait for it or rerun it. On a `v*` tag every
+  macOS job must pass before anything is published.
 
 ## How work is run
 
@@ -43,6 +47,14 @@
   separate reviewer agent that reads the diff without being told what to
   conclude; the orchestrator re-checks both reports against the tree before
   committing.
+- Between review rounds the coder runs a light gate:
+  `cargo fmt --all -- --check`, clippy, and the tests of the crates the change
+  touches. The full gate above (what CI runs) runs once, on the final tree,
+  before the slice is pushed.
+- Keep incremental builds on, and reuse one checkout per stream of work, reset
+  to `origin/main` between slices, rather than a fresh worktree per slice: a
+  cold build costs minutes and tens of gigabytes. A target that a full disk or a
+  crash corrupted gets one `cargo clean`.
 - While sub-agents are working, the orchestrator plans what comes next rather
   than waiting: plans under `docs/plan/`, findings in `docs/backlog.md`.
 - When the backlog's actionable items run out, have a reviewer read a part of

@@ -45,9 +45,9 @@ plain `DEVICE_LOCAL` memory). With the plan forced to one slice the stall did
 not occur in 3 of 3 processes, and one slice was faster besides (pp2048 1079.8
 to 1117.2 t/s against 1021.2 to 1037.7 on split-K's clean reps, pp512 1394.4 to
 1402.0 against 1282.2 to 1290.5). A tuning parameter turning split-K off
-(`gemm.kq_fma_split_k`, default on) is parked on `nvidia/kq-fma-split-k` with
-the MX550's device fixture, unused because no row can take `gemm.kq_fma` there
-(B-MX550-FLOAT-FORWARD).
+(`gemm.kq_fma_split_k`, default on) is parked on `nvidia/kq-fma-split-k` (the
+MX550's device fixture is on `main` as `mx550-nvidia`), unused because no row
+can take `gemm.kq_fma` there (B-MX550-FLOAT-FORWARD).
 
 - **Risk elsewhere:** `gemm.kq_fma` was written for GCN (an RX 580 under RADV,
   PRs 105 to 107 and 112), where split-K is on whenever the tile is. Whether

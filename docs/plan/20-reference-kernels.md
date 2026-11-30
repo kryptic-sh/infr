@@ -215,19 +215,20 @@ fail]**, so the reference is no weaker than the backend's real floor.
 
 ### 3.1 Tested device classes (the fixtures)
 
-| Fixture               | Hardware, driver                | Evidence                                                                    | Status                                      |
-| --------------------- | ------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------- |
-| `rx7900xtx-amdwin`    | RX 7900 XTX, AMD Windows driver | tolerance table provenance, table.toml rows, CHANGELOG                      | maintainer, measured fixture                |
-| `rx7900xtx-radv`      | the same card, RADV             | gemma-3 rows (2026-11-23), the kq_fma figures (2026-11-26)                  | maintainer; the fixture is `measured=false` |
-| `raphael-igpu-amdwin` | Ryzen RDNA2 iGPU, AMD Windows   | tolerance table, four table.toml rows                                       | maintainer, measured fixture                |
-| `raphael-igpu-radv`   | the same iGPU, RADV             | gemma-3 rows, the kq_fma figures, contributor row `radv-rdna2-integrated-*` | maintainer, contributor; measured fixture   |
-| `rx9060xt-radv`       | RX 9060 XT (RDNA4), RADV        | gfx12 layout readback, RADV `gpu_seam_tolerance` run (B-RDNA4-UNMEASURED)   | maintainer, measured fixture                |
-| `rx9060xt-amdwin`     | the same card, AMD Windows      | tolerance gate run in `docs/perf/rdna4-amdwin/README.md`                    | maintainer, measured fixture                |
-| `intel-rplu-igpu-anv` | RPL-U Xe-LP iGPU, ANV           | plan 19, the `intel-xe-lp-anv-integrated-*` rows                            | maintainer, measured fixture                |
-| `rx580-gcn-radv`      | RX 580, RADV                    | contributor speed figures, no tolerance run                                 | goes to the reference (decision 3)          |
-| `intel-arc-a770-anv`  | Arc A770, ANV                   | code comments, older field figures, no gate run                             | untested                                    |
-| `nvidia-rtx2080ti`    | RTX 2080 Ti                     | `mmv_mw` notes in `adapter.rs`, no gate run                                 | untested                                    |
-| `unknown`             | –                               | –                                                                           | untested                                    |
+| Fixture               | Hardware, driver                                   | Evidence                                                                                          | Status                                      |
+| --------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| `rx7900xtx-amdwin`    | RX 7900 XTX, AMD Windows driver                    | tolerance table provenance, table.toml rows, CHANGELOG                                            | maintainer, measured fixture                |
+| `rx7900xtx-radv`      | the same card, RADV                                | gemma-3 rows (2026-11-23), the kq_fma figures (2026-11-26)                                        | maintainer; the fixture is `measured=false` |
+| `raphael-igpu-amdwin` | Ryzen RDNA2 iGPU, AMD Windows                      | tolerance table, four table.toml rows                                                             | maintainer, measured fixture                |
+| `raphael-igpu-radv`   | the same iGPU, RADV                                | gemma-3 rows, the kq_fma figures, contributor row `radv-rdna2-integrated-*`                       | maintainer, contributor; measured fixture   |
+| `rx9060xt-radv`       | RX 9060 XT (RDNA4), RADV                           | gfx12 layout readback, RADV `gpu_seam_tolerance` run (B-RDNA4-UNMEASURED)                         | maintainer, measured fixture                |
+| `rx9060xt-amdwin`     | the same card, AMD Windows                         | tolerance gate run in `docs/perf/rdna4-amdwin/README.md`                                          | maintainer, measured fixture                |
+| `intel-rplu-igpu-anv` | RPL-U Xe-LP iGPU, ANV                              | plan 19, the `intel-xe-lp-anv-integrated-*` rows                                                  | maintainer, measured fixture                |
+| `mx550-nvidia`        | MX550 (TU117, no tensor cores), NVIDIA proprietary | `gpu_seam_tolerance` and `infr tune check` runs on the laptop (2026-11-30), B-MX550-FLOAT-FORWARD | maintainer, measured fixture                |
+| `rx580-gcn-radv`      | RX 580, RADV                                       | contributor speed figures, no tolerance run                                                       | goes to the reference (decision 3)          |
+| `intel-arc-a770-anv`  | Arc A770, ANV                                      | code comments, older field figures, no gate run                                                   | untested                                    |
+| `nvidia-rtx2080ti`    | RTX 2080 Ti                                        | `mmv_mw` notes in `adapter.rs`, no gate run                                                       | untested                                    |
+| `unknown`             | –                                                  | –                                                                                                 | untested                                    |
 
 Each fixture's `tested` field in `fixtures.toml` carries the first word of its
 Status: `maintainer` for every class a maintainer runs (the RADV iGPU too, which

@@ -200,6 +200,26 @@ matrix_units = false
 dot_accelerated = true
 
 [[device]]
+id = "mx550-nvidia"
+measured = true
+tested = "maintainer"
+source = "Vulkan1 on the Intel laptop (NVIDIA GeForce MX550, TU117, no tensor cores), proprietary driver 620.73.04, `infr tune show --dev Vulkan1 --json`, 2026-11-30; cross-checked against `vulkaninfo` (device id, driver 620.73.04, 48 KB shared memory, subgroup 32, and no VK_KHR_cooperative_matrix, which is why a Turing die reads NvidiaPreTuring); the core count comes from the dump alone"
+name = "NVIDIA GeForce MX550"
+vendor_id = 0x10de
+device_id = 0x1f9f
+driver = "NVIDIA_PROPRIETARY"
+driver_version = 0x9b124100
+arch = "NvidiaPreTuring"
+integrated = false
+compute_units = 16
+subgroup_min = 32
+subgroup_max = 32
+wave64 = false
+max_shared_memory = 49152
+matrix_units = false
+dot_accelerated = true
+
+[[device]]
 id = "nvidia-rtx2080ti"
 measured = false
 tested = "no"

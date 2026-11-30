@@ -1382,6 +1382,13 @@ const KV_COST_PROBE_SPREAD: u64 = KV_PROBE_EXACT;
 /// Attempts [`dedicated_commit`] makes before it calls a probe size unmeasured.
 const KV_COST_PROBE_ATTEMPTS: usize = 3;
 
+/// The most one probe allocation may add to the usage past its own size and still be taken as
+/// what the driver commits for it ([`dedicated_commit`]): far past any per-allocation cost or
+/// memory a driver sets up for a heap. A round past it saw something other than the probe's
+/// allocation in the process-wide usage, and every round of an attempt can see the same, so
+/// agreement alone does not rule it out.
+const KV_COST_PROBE_MAX_OVER: u64 = 64 << 20;
+
 /// The small-class step [`kv_alloc_cost_from`] assumes where it measured none (no
 /// `VK_EXT_memory_budget`, a heap usage that does not move, or probes the device refused):
 /// D3D12's default resource placement alignment, taken as a plausible driver granule. A guess, not
@@ -1576,8 +1583,9 @@ fn probe_budget_ceiling(s: &VulkanShared) -> Option<Vec<u64>> {
 /// [`KV_COST_PROBE_SPREAD`], and then gives the largest, since the usage is the whole process's
 /// and a free landing between two readings lowers a round as an allocation raises one, and a
 /// price below the commitment lets the guard admit what the device then refuses. After
-/// [`KV_COST_PROBE_ATTEMPTS`] attempts that disagree, or without a heap usage to read, when the
-/// usage does not move, or when the device refuses the allocations: `None`.
+/// [`KV_COST_PROBE_ATTEMPTS`] attempts that disagree or saw a round past
+/// [`KV_COST_PROBE_MAX_OVER`], or without a heap usage to read, when the usage does not move, or
+/// when the device refuses the allocations: `None`.
 fn dedicated_commit(
     s: &VulkanShared,
     buffer: vk::Buffer,
@@ -1617,11 +1625,20 @@ fn dedicated_commit(
             unsafe { s.device.free_memory(memory, None) };
             added.push(after?.saturating_sub(before));
         }
-        let (lo, hi) = (*added.iter().min()?, *added.iter().max()?);
-        (hi - lo <= KV_COST_PROBE_SPREAD).then_some(hi)
+        probe_attempt_commit(&added, req.size)
     });
     unsafe { s.device.free_memory(warm, None) };
     measured.filter(|&c| c > 0)
+}
+
+/// What one attempt of [`dedicated_commit`] at an allocation of `size` bytes, whose rounds added
+/// `rounds` to the usage, says the driver commits: the largest round, when every round lies within
+/// [`KV_COST_PROBE_MAX_OVER`] past `size` and they agree within [`KV_COST_PROBE_SPREAD`];
+/// otherwise `None`, for the next attempt.
+fn probe_attempt_commit(rounds: &[u64], size: u64) -> Option<u64> {
+    let (lo, hi) = (*rounds.iter().min()?, *rounds.iter().max()?);
+    (hi <= size.saturating_add(KV_COST_PROBE_MAX_OVER) && hi - lo <= KV_COST_PROBE_SPREAD)
+        .then_some(hi)
 }
 
 /// The smallest power of two, at least `floor`, that rounds `size` up to at least `committed`
@@ -8361,6 +8378,37 @@ mod tests {
         ] {
             assert!(!budget_probe_applies(&probe(other, true), true));
         }
+    }
+
+    /// An attempt's rounds are taken at their largest when they agree, and not at all when they
+    /// disagree or any lies past what one allocation can commit: rounds that all saw the same
+    /// gigabytes of another backend's memory land agree, and must still be refused.
+    #[test]
+    fn a_probe_attempt_takes_agreeing_plausible_rounds_at_their_largest() {
+        let size = KV_PROBE_EXACT;
+        assert_eq!(
+            probe_attempt_commit(&[size, size + 4096, size], size),
+            Some(size + 4096)
+        );
+        assert_eq!(
+            probe_attempt_commit(&[size, size + KV_COST_PROBE_SPREAD + 1, size], size),
+            None,
+            "rounds further apart than the spread"
+        );
+        let past = size + KV_COST_PROBE_MAX_OVER + 1;
+        assert_eq!(
+            probe_attempt_commit(&[past, past, past], size),
+            None,
+            "agreeing rounds past what an allocation can commit"
+        );
+        assert_eq!(
+            probe_attempt_commit(&[size, size + KV_COST_PROBE_SPREAD], size),
+            Some(size + KV_COST_PROBE_SPREAD),
+            "rounds exactly the spread apart"
+        );
+        let edge = size + KV_COST_PROBE_MAX_OVER;
+        assert_eq!(probe_attempt_commit(&[edge, edge, edge], size), Some(edge));
+        assert_eq!(probe_attempt_commit(&[], size), None, "no rounds");
     }
 
     /// The cost the probes support, on hand-made drivers, each probe at memory-requirements

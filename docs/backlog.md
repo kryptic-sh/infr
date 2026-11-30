@@ -98,12 +98,16 @@ also fails a price more than a slack past the commitment (planted: an 18 MiB
 overhead added to the probe failed it on the MX550). On the Intel Xe and the
 MX550 the fixed probe prices every tested size exactly.
 
-- **Unconfirmed:** that the 305.94 GB refusal of
-  `gpu_seam_lfm3_session_extends_past_the_window` on the XTX was this probe. A
-  steady 18 MiB overhead gives well under 1 GB for that cache, so that process's
-  probe measured far more; the refusal now prints the `KvAllocCost`
-  (`feat(llama): name the KV buffer price in refusals`), and one XTX run of the
-  test with it settles which.
+- **The 305.94 GB refusal, confirmed:** at `323833ea` the refusal of
+  `gpu_seam_lfm3_session_extends_past_the_window` on the XTX printed
+  `overhead: 4133953536` (3.85 GiB per buffer) for that process's probe, against
+  the steady 18.25 MiB the CLI measures there: something other than the probe's
+  allocation in the process-wide usage during its rounds; another backend's
+  allocations or a budget reading the driver refreshes lazily are equally
+  likely. Rounds that all saw it would agree, so `dedicated_commit` now also
+  refuses an attempt with a round past `KV_COST_PROBE_MAX_OVER` over the
+  allocation's size (`probe_attempt_commit`, unit-tested). What landed, and why
+  in every round, is not known.
 - **Not run on the XTX:** the fixed probe. The test and the six `vram_limit`
   refusals that fail on `main` there are the check.
 - **A probe size that fails every attempt:** `kv_alloc_cost_from` drops just
@@ -111,9 +115,11 @@ MX550 the fixed probe prices every tested size exactly.
   failed `KV_PROBE_EXACT` sets `overhead` to 0 while the others stand, which
   under-prices every buffer on a driver with a real per-allocation overhead. The
   retries make a failed size likelier than the old median did, most of all on a
-  server reload, where a dropped backend's frees can land in the rounds. Not
-  fixed: pricing the whole cost by the guess when the exact probe fails would
-  close it.
+  server reload, where a dropped backend's frees can land in the rounds. Since
+  `KV_COST_PROBE_MAX_OVER`, a round like the XTX's 3.85 GiB one reaches this
+  path: where it hits the exact probe alone, `overhead` is 0. Falling back to
+  the guesses would not close it, since their `overhead` is 0 too; what would is
+  a probe retried later, or a refusal to price at all. Not fixed.
 - **The test's small-buffer slack is tight on a coarse driver:**
   `kv_buffers_commit_no_more_than_their_price` lets a small buffer be priced one
   `KV_PROBE_EXACT` past its commitment. On a driver whose small step is that

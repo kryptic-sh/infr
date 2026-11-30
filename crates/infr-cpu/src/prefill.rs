@@ -23,7 +23,7 @@
 //!
 //! **What each kind of kernel gets** ([`Kernel`]). The packed GEMM packs its groups once per task
 //! and span, and is blocked at every level. The decode-once per-row kernels
-//! (`for_decoded_rows_mut`, on x86-64 at AVX2 and up: Q6_K, Q5_0, and Q4_K below AVX-512)
+//! (`for_decoded_rows_mut`, on x86-64 at AVX2 and up: Q6_K, Q5_0, and Q8_0 and Q4_K below AVX-512)
 //! decode their rows once per task and span, and get the automatic token blocks and spans, but keep
 //! [`PER_ROW_ROWS`] rows a task: their rows share nothing within a task (each row's dots load the
 //! activations again), so more rows a task only make the tasks fewer and the load balance coarser.

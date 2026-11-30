@@ -13,7 +13,7 @@ plan orders them. The owner asked for all of it to be finished (2026-11-30).
   task holds, tokens it runs over them at a time, and the span one pass takes.
 - By default the packed AVX-512 VNNI GEMM (Q4_K, Q5_K, Q6_K) is blocked, and so
   are the decode-once per-row kernels (on x86-64, Q6_K and Q5_0 at AVX2 and up,
-  and Q4_K below AVX-512; S2). The other per-row kernels keep the fixed
+  and Q8_0 and Q4_K below AVX-512; S2). The other per-row kernels keep the fixed
   schedule: blocking them lost 2 to 5% on the Ryzen 9 9950X3D because they
   decode a weight row again on every call.
 - Every blocking gives the same bits
@@ -137,14 +137,18 @@ adds the activation length checks); Q6_K and Q5_0 keep the route. Figures in
 `agent-lock perf`): Qwen3-1.7B Q4_K_M +2.1% / +4.0% (every route per-row there),
 gemma-3-1b-it +6.8% / +8.7%, and Llama-3.2-1B Q8_0 on the decode-once route at
 AVX2 −0.65% / +4.9% over the five rounds without desktop interference (B lower
-at pp512 in all five). A loss at pp512 again, so **Q8_0 keeps the fixed schedule
-at every tier** (`q8_0_decodes_once` returns false; the route check expects it
-and was seen red with it returning true). Figures in `perf/cpu.md`.
+at pp512 in all five). A loss at pp512 again, so by the rule above Q8_0 first
+kept the fixed schedule at every tier. **The owner then accepted the AVX2
+trade** (2026-11-30): the small loss is on short prompts, and deep prefill,
+where it gains, is where speed matters more. So **Q8_0 takes the route below
+AVX-512 and keeps the fixed schedule at AVX-512**, where the 7600 lost at both
+sizes (`q8_0_decodes_once`; the route check runs at the host tier and at AVX2
+and was seen red with the gate forced on and forced off). Figures in
+`perf/cpu.md`.
 
 **S2 is done:** the decode-once route is the default for Q6_K and Q5_0 at AVX2
-and up and for Q4_K below AVX-512; Q8_0 is declined for now (`backlog.md` §
-B236, a token-count threshold). The formats S2 did not cover are in `backlog.md`
-§ B235.
+and up and for Q8_0 and Q4_K below AVX-512; Q8_0 at AVX-512 is declined for now
+(`backlog.md` § B236). The formats S2 did not cover are in `backlog.md` § B235.
 
 S1 runs first because its figures are S2's baseline. S2 is the slice that makes
 the blocking reach most CPUs. S3 and S4 reuse S2's kernel shape. S5 to S7 close

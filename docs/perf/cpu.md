@@ -177,10 +177,10 @@ The per-row batch kernels for Q8_0, Q4_K, Q6_K and Q5_0 (x86-64, AVX2 and up;
 Q4_K takes them only below AVX-512, where its 8- and 2-row tiles do not run) are
 split into a decode and a per-token dot (`kernels/rows.rs`), so a prefill task
 decodes its eight rows once per span and runs the automatic token blocks over
-them (`prefill::for_decoded_rows_mut`). **Q8_0's route is now off at every tier,
-after these measurements** (see the conclusion at the end of this section); its
-rows below describe the decode-once build. Ryzen 9 9950X3D, Windows 11, 16
-compute threads,
+them (`prefill::for_decoded_rows_mut`). **Q8_0 takes the route only below
+AVX-512** (see the conclusion at the end of this section), so its default-tier
+rows below describe the decode-once build, not the shipped one. Ryzen 9 9950X3D,
+Windows 11, 16 compute threads,
 `infr --config <empty file> bench --dev cpu MODEL -p {512,2048} -n 0 -r 3`,
 `main` at `4d1ec6f5` (A) against the change (B), six rounds with the order
 flipped each round, under `agent-lock perf`; "AVX2" runs both builds with
@@ -250,15 +250,16 @@ AVX-512), gemma 6.8% and 8.7%. Llama's means leave out round 3, whose B cells
 had desktop interference: over the five clean rounds it lost 0.65% at pp512, B
 lower in all five, and gained 4.9% at pp2048.
 
-**So Q8_0 keeps the batch kernel's fixed schedule at every tier**
-(`q8_0_decodes_once` in `crates/infr-cpu/src/lib.rs` returns false): it lost at
-pp512 on the 7600 (AVX-512) and on the i7-1355U (AVX2), consistently if by
-little on the second, and plan 21 turns a default on only where it gains and
-loses nowhere. Llama then runs `main`'s kernels and schedule, with the same
-bits, through the refactored `Q8_0Rows::batch` (which adds the activation length
-checks); the 9950X3D's Llama rows above describe the decode-once build, not the
-shipped one. Whether a token-count threshold keeps the pp2048 gain is
-`backlog.md` § B236.
+**So Q8_0 takes the decode-once route below AVX-512 only** (`q8_0_decodes_once`
+in `crates/infr-cpu/src/lib.rs`). At AVX2 it lost 0.65% at pp512 on the i7-1355U
+and gained 4.9% at pp2048 there, and 3.9% and 6.5% on the 9950X3D held to AVX2.
+By plan 21's rule (a gain and no loss) that was first declined, then accepted by
+the owner (2026-11-30): the small loss is on short prompts, and deep prefill,
+where it gains, is where speed matters more. At AVX-512 it lost at both sizes on
+the 7600, so there Llama runs `main`'s kernels and schedule, with the same bits,
+through the refactored `Q8_0Rows::batch` (which adds the activation length
+checks); the 9950X3D's default-tier Llama row above describes the decode-once
+build, not the shipped one. The AVX-512 question is `backlog.md` § B236.
 
 ## The bottleneck ranking (why the list is ordered as it is)
 

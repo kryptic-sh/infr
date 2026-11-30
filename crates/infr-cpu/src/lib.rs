@@ -701,7 +701,7 @@ impl CpuBackend {
 
     /// Prefill per-row `Op::Linear` on the decode-once kernels ([`kernels::rows`]) where `dt` has
     /// one at this tier and it pays: Q4_K and Q6_K (and Q8_0 where [`q8_0_decodes_once`] says so,
-    /// which is off at every tier) on `q8s` (the 256-element activation, empty when the route took
+    /// below AVX-512) on `q8s` (the 256-element activation, empty when the route took
     /// the 32-element one), Q5_0 on `q8s32`. Writes every value of the o-major `out_t` in
     /// [`prefill::for_decoded_rows_mut`]'s blocking and returns true; returns false, writing
     /// nothing, where there is no such kernel, and the caller runs the batch kernels.
@@ -732,7 +732,7 @@ impl CpuBackend {
             true
         }
         match dt {
-            DType::Q8_0 if !q8s.is_empty() && q8_0_decodes_once() => {
+            DType::Q8_0 if !q8s.is_empty() && q8_0_decodes_once::<CAP>() => {
                 go(self, dt, Q8_0Rows::<CAP>::new(in_f), row, q8s, out_t)
             }
             DType::Q4K if !q8s.is_empty() => {
@@ -1032,13 +1032,14 @@ fn blk32_batch<const CAP: bool>(dt: DType, in_f: usize, q8_0_blk32: bool) -> Opt
     })
 }
 
-/// Whether Q8_0 prefill takes the decode-once route ([`CpuBackend::linear_rows`]). It does not,
-/// at any tier: on Llama-3.2-1B the route lost to the batch kernel's fixed schedule at AVX-512 on
-/// a Ryzen 5 7600 and at pp512 at AVX2 on a Raptor Lake-U, and gained little at AVX-512 on the
-/// 9950X3D (`docs/perf/cpu.md`). Q8_0 keeps the batch kernel and its fixed schedule everywhere.
+/// Whether Q8_0 prefill takes the decode-once route ([`CpuBackend::linear_rows`]) at this tier:
+/// below AVX-512 only. On Llama-3.2-1B at AVX2 it trades a small loss on short prompts for a
+/// larger gain on long ones, which the owner accepted, since deep prefill is where speed matters
+/// more. At AVX-512 it lost at both prompt sizes on a Ryzen 5 7600, so it keeps the batch
+/// kernel's fixed schedule there. The figures are in `docs/perf/cpu.md`.
 #[cfg(target_arch = "x86_64")]
-fn q8_0_decodes_once() -> bool {
-    false
+fn q8_0_decodes_once<const CAP: bool>() -> bool {
+    !simd::avx512::<CAP>()
 }
 
 /// Whether a prefill `Op::Linear` of `m` tokens over this weight runs on
@@ -6267,8 +6268,8 @@ mod tests {
     /// Whether a prefill `Op::Linear` of `m` tokens over a `dt` weight of `in_f` inputs and
     /// `out_f` rows runs on the decode-once kernels (`CpuBackend::linear_rows`), at the tier this
     /// process runs at (so under `INFR_CPU_MAX_TIER` too), written from the route's rules rather
-    /// than its code: not on the packed GEMM, Q4_K only where its tiles do not take it, and never
-    /// Q8_0 (`q8_0_decodes_once`).
+    /// than its code: not on the packed GEMM, Q4_K only where its tiles do not take it, and Q8_0
+    /// only below AVX-512 (`q8_0_decodes_once`).
     fn decodes_once(dt: DType, in_f: usize, out_f: usize, m: usize, per_row: bool) -> bool {
         #[cfg(target_arch = "x86_64")]
         {
@@ -6281,6 +6282,7 @@ mod tests {
             simd::avx2::<true>()
                 && !packed
                 && match dt {
+                    DType::Q8_0 => in_f.is_multiple_of(256) && !simd::avx512::<true>(),
                     DType::Q6K => in_f.is_multiple_of(256),
                     DType::Q5_0 => in_f.is_multiple_of(32),
                     DType::Q4K => {
@@ -6303,7 +6305,7 @@ mod tests {
     /// (Q8_0 also at a sub-256 `in_f`), the 8-row Q4_K kernel, the per-row Q5_K and Q6_K kernels (a
     /// host with the packed GEMM is pinned off it with `per_row_only`), the float dots, and the
     /// Q6_K count below its packed threshold. Where the host has them, the decode-once kernels
-    /// (`kernels::rows`: Q5_0, Q6_K, and Q4_K below AVX-512) take their formats, and the
+    /// (`kernels::rows`: Q5_0, Q6_K, and Q8_0 and Q4_K below AVX-512) take their formats, and the
     /// test checks each weight took the route it should. The blockings include odd sizes, one token
     /// and one row at a time, blocks that do not divide the token count, sizes far past the shape
     /// (which once wrapped the task arithmetic and left output rows unwritten), and the automatic
@@ -6325,14 +6327,45 @@ mod tests {
             (Some(1 << 62), Some(usize::MAX), Some(usize::MAX)),
             (None, None, None),
         ];
-        let backend = |b: (Option<usize>, Option<usize>, Option<usize>), per_row: bool| {
+        use infr_core::simd::SimdTier;
+        // The host's widest tier, then AVX2 where the host has more: the decode-once routes
+        // differ between them (Q8_0's, Q4_K's), and `INFR_CPU_MAX_TIER` does not reach a backend
+        // built from its own config. The ceiling is process-wide, and any backend another test
+        // builds resets it, so the AVX2 pass is reliable only under nextest (one process per
+        // test); the checks after every run make a reset fail loudly under plain `cargo test`
+        // rather than pass at the host's tier. It cannot move to a binary of its own: it reads
+        // the backend's `#[cfg(test)]` fields (`per_row_only`, `decoded_linears`).
+        struct ResetCeiling;
+        impl Drop for ResetCeiling {
+            fn drop(&mut self) {
+                infr_core::simd::set_max(None);
+            }
+        }
+        let _reset = ResetCeiling;
+        let ceiling_held = |tier: Option<SimdTier>| {
+            if let Some(t) = tier {
+                assert_eq!(infr_core::simd::active(), t, "the ceiling did not hold");
+            }
+        };
+        let mut tiers: Vec<Option<SimdTier>> = vec![None];
+        if cfg!(target_arch = "x86_64")
+            && SimdTier::Avx2.supported()
+            && infr_core::simd::active() > SimdTier::Avx2
+        {
+            tiers.push(Some(SimdTier::Avx2));
+        }
+        let backend = |tier: Option<SimdTier>,
+                       b: (Option<usize>, Option<usize>, Option<usize>),
+                       per_row: bool| {
             let mut cfg = Config::default();
+            cfg.kernels.cpu.max_tier = tier;
             (
                 cfg.kernels.cpu.prefill_rows,
                 cfg.kernels.cpu.prefill_tokens,
                 cfg.kernels.cpu.prefill_span,
             ) = b;
             let be = CpuBackend::new_with(Arc::new(cfg));
+            ceiling_held(tier);
             be.per_row_only
                 .store(per_row, std::sync::atomic::Ordering::Relaxed);
             be
@@ -6371,7 +6404,10 @@ mod tests {
             (DType::Bf16, 512),
         ];
         cases.append(&mut floats);
-        for (dt, in_f) in cases {
+        for (tier, (dt, in_f)) in tiers
+            .iter()
+            .flat_map(|&t| cases.iter().map(move |&c| (t, c)))
+        {
             let w = if matches!(dt, DType::F32 | DType::F16 | DType::Bf16) {
                 float(dt, in_f)
             } else {
@@ -6391,28 +6427,31 @@ mod tests {
             };
             for (&m, &per_row) in counts.iter().flat_map(|m| pins.iter().map(move |p| (m, p))) {
                 let x: Vec<f32> = (0..m).flat_map(|r| spiky_row(r, in_f)).collect();
-                let fixed = backend((Some(8), Some(usize::MAX), Some(usize::MAX)), per_row);
+                let fixed = backend(tier, (Some(8), Some(usize::MAX), Some(usize::MAX)), per_row);
                 let want = run_linear_on(&fixed, dt, &w, &x, m, in_f, out_f);
+                ceiling_held(tier);
                 drop(fixed);
                 let decoded = decodes_once(dt, in_f, out_f, m, per_row);
                 for b in blockings {
                     // One backend (and its pool) alive at a time.
-                    let be = backend(b, per_row);
+                    let be = backend(tier, b, per_row);
                     let got = run_linear_on(&be, dt, &w, &x, m, in_f, out_f);
+                    ceiling_held(tier);
                     let ran = be
                         .decoded_linears
                         .load(std::sync::atomic::Ordering::Relaxed);
                     assert_eq!(
                         ran > 0,
                         decoded,
-                        "{dt:?} in_f={in_f} m={m} per_row={per_row}: decode-once route ran {ran}x"
+                        "{dt:?} in_f={in_f} m={m} per_row={per_row} tier {tier:?}: \
+                         decode-once route ran {ran}x"
                     );
                     for (i, (g, e)) in got.iter().zip(&want).enumerate() {
                         assert_eq!(
                             g.to_bits(),
                             e.to_bits(),
-                            "{dt:?} in_f={in_f} m={m} per_row={per_row} blocking {b:?}: token {} \
-                             row {}: got {g}, fixed {e}",
+                            "{dt:?} in_f={in_f} m={m} per_row={per_row} tier {tier:?} \
+                             blocking {b:?}: token {} row {}: got {g}, fixed {e}",
                             i / out_f,
                             i % out_f
                         );

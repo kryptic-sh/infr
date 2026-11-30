@@ -1196,8 +1196,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **The CPU prefill `Op::Linear` is cache-blocked for the CPU it runs on, on the
   packed AVX-512 VNNI GEMM (Q4_K, Q5_K, Q6_K) and on new decode-once per-row
-  kernels for Q6_K and Q5_0 (x86-64, AVX2 and up) and Q4_K (x86-64, AVX2 below
-  AVX-512, where its 8- and 2-row tiles do not run).** A packed task holds
+  kernels for Q6_K and Q5_0 (x86-64, AVX2 and up) and Q8_0 and Q4_K (x86-64,
+  AVX2 below AVX-512).** With AVX-512, Q4_K keeps its 8- and 2-row tiles and
+  Q8_0 its batch kernel on the fixed schedule (below). A packed task holds
   several 8-row groups and runs them over the tokens a block at a time, so the
   block's activations are read from L2 once per group; a decode-once task
   decodes its eight rows once per span and runs the token blocks over them,
@@ -1206,21 +1207,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   sizes come from `infr_plat::cache` (above, under Added) for the compute pool's
   thread count, and `kernels.cpu.prefill_*` force them;
   `RUST_LOG=infr_cpu=debug` logs each route's chosen sizes once per route,
-  format and weight shape (`cpu prefill blocks: …`). The other per-row kernels,
-  Q8_0's among them, keep their schedule unless forced. Output is bit-identical
-  under every blocking. Six alternated rounds each: on a Ryzen 9 9950X3D
-  Qwen3-1.7B Q4_K_M pp2048 went from 643.3 to 656.0 t/s, about 2%, as in two
-  earlier runs (+1.6%, +2.0%; pp512 read 1081.9 to 1131.1, but the old build's
-  rounds spread wide there and the earlier runs gave +0.5% and +2.0%), and
-  gemma-3-1b-it Q4_K_M from 593.8 to 644.8 t/s at pp512 and 517.7 to 589.3 at
-  pp2048 (+8.6%, +13.8%; its Q5_0 projections); on a Ryzen 5 7600 gemma-3-1b-it
-  from 212.4 to 228.1 and 200.8 to 215.6 (+7.4%, +7.3%); on an AVX2-only Intel
-  i7-1355U gemma-3-1b-it from 79.23 to 84.63 and 74.35 to 80.78 (+6.8%, +8.7%)
-  and Qwen3-1.7B from 46.35 to 47.32 and 34.35 to 35.72 (+2.1%, +4.0%). Q8_0 has
-  a decode-once kernel too, but its route lost at pp512 on Llama-3.2-1B on the
-  7600 (AVX-512, −2.8%) and the i7-1355U (AVX2, −0.65%), so Q8_0 keeps the batch
-  kernel's fixed schedule at every tier: its prefill runs the same kernels on
-  the same schedule as before, with the same bits.
+  format and weight shape (`cpu prefill blocks: …`). The other per-row kernels
+  keep their schedule unless forced. Output is bit-identical under every
+  blocking. Six alternated rounds each: on a Ryzen 9 9950X3D Qwen3-1.7B Q4_K_M
+  pp2048 went from 643.3 to 656.0 t/s, about 2%, as in two earlier runs (+1.6%,
+  +2.0%; pp512 read 1081.9 to 1131.1, but the old build's rounds spread wide
+  there and the earlier runs gave +0.5% and +2.0%), and gemma-3-1b-it Q4_K_M
+  from 593.8 to 644.8 t/s at pp512 and 517.7 to 589.3 at pp2048 (+8.6%, +13.8%;
+  its Q5_0 projections); on a Ryzen 5 7600 gemma-3-1b-it from 212.4 to 228.1 and
+  200.8 to 215.6 (+7.4%, +7.3%); on an AVX2-only Intel i7-1355U gemma-3-1b-it
+  from 79.23 to 84.63 and 74.35 to 80.78 (+6.8%, +8.7%) and Qwen3-1.7B from
+  46.35 to 47.32 and 34.35 to 35.72 (+2.1%, +4.0%). Q8_0 below AVX-512 trades a
+  small loss on short prompts for a larger gain on long ones, which is where
+  prefill speed matters more: Llama-3.2-1B-Instruct Q8_0 on the i7-1355U went
+  from 78.25 to 77.74 t/s at pp512 (−0.65%) and 61.05 to 64.04 at pp2048
+  (+4.9%), and on the 9950X3D held to AVX2 (`INFR_CPU_MAX_TIER=avx2`) from 395.6
+  to 410.9 and 334.6 to 356.2 (+3.9%, +6.5%). At AVX-512 the route lost at both
+  sizes on the 7600 (pp512 118.2 to 114.9, pp2048 104.1 to 102.1), so Q8_0 keeps
+  the batch kernel's fixed schedule there, with the same kernels and bits as
+  before.
 - **AMD RDNA4 cards resolve as their own architecture, `AmdRdna4`**, instead of
   `AmdRdna3`. The bucket is told apart by `VK_EXT_shader_float8` in the device's
   extension list, checked before the mixed-signedness packed-dot bit RDNA4

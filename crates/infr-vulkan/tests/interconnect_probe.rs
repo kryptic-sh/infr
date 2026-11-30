@@ -22,6 +22,11 @@ use std::time::Instant;
 
 const MIB: usize = 1024 * 1024;
 
+/// The words of `p2p_import`'s refusal of an export from a device on another driver. A copy of the
+/// message's text, not a shared constant: rewording the message there means rewording it here, or
+/// a mixed pair stops being recognised and fails on the `any_ok` assert below.
+const CROSS_DRIVER_REFUSAL: &str = "refused unless both report the same driver";
+
 fn gbs(bytes: usize, secs: f64) -> f64 {
     (bytes as f64 / secs) / 1e9
 }
@@ -384,6 +389,7 @@ fn p2p_external_memory_probe() {
     ];
 
     let mut any_ok = false;
+    let mut refusals = Vec::new();
     eprintln!("\n── P2P transfer (256 MiB, verified byte-correct across the device boundary) ──");
     for (producer, consumer, ht, label) in runs {
         match p2p_move(producer, consumer, ht, block, label) {
@@ -391,14 +397,31 @@ fn p2p_external_memory_probe() {
                 any_ok = true;
                 eprintln!("  {report}");
             }
-            Err(why) => eprintln!("  {label}: {why}"),
+            Err(why) => {
+                eprintln!("  {label}: {why}");
+                refusals.push(why);
+            }
         }
+    }
+    // A pair on different drivers is refused at import (`p2p_import`), before any copy can lose a
+    // device or read wrong bytes: there, no run may move bytes. A run can still fail before the
+    // import (an export error, a handle type one device lacks), so only one refusal is required.
+    if refusals
+        .iter()
+        .any(|why| why.contains(CROSS_DRIVER_REFUSAL))
+    {
+        assert!(
+            !any_ok,
+            "a pair refused as cross-driver moved bytes on another run: {refusals:#?}"
+        );
+        eprintln!("\n[p2p] the two GPUs are on different drivers: imports refused, as intended");
+        return;
     }
 
     eprintln!(
         "\n[p2p] done — a '✓' line beating {HOST_BOUNCE_GBS:.2} GB/s means host-less P2P is the \
          viable cross-device transport on this box; a rejection line is the equally-valid finding \
-         that this handle type/direction is not usable on RADV here."
+         that this handle type/direction is not usable on this device pair."
     );
     // At least ONE path must have moved bytes correctly for the capability to be real; a total
     // rejection is reported above (not silently swallowed) and is itself the deliverable finding.

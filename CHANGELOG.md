@@ -160,6 +160,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Multi-GPU runs no longer share memory between GPUs on different drivers.**
+  The pipeline, tensor-parallel and expert-parallel transports moved data
+  between two GPUs by importing one's dma-buf on the other whenever both offered
+  the extensions. Between the NVIDIA proprietary driver and Intel's ANV, the
+  import succeeded but using it lost the Intel GPU in one direction and read
+  wrong bytes in the other, so a run on such a pair crashed or could compute
+  from corrupt data. `p2p_import` now refuses memory from a device on another
+  driver, or from one that reports no driver, and each transport stages through
+  host RAM instead, as it already did when an import was rejected.
 - **`Caches::share` no longer counts more users of a cache than there are
   workers.** An instance shared by more processors than the affinity allows was
   divided by its whole sharing count: two workers on two processors of a 16-way

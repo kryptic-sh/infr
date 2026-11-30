@@ -33,13 +33,14 @@
 //! # The all-reduce (the optimization-critical piece)
 //!
 //! Data crosses devices via the host-LESS P2P dma-buf transport ([`crate::VulkanBackend::p2p_export`]
-//! / [`p2p_import`](crate::VulkanBackend::p2p_import)), never a host bounce. Cross-device ordering is
-//! by `VK_KHR_external_semaphore_fd` when the device pair supports it (device B's read waits on
-//! device A's GPU-side signal with NO host round-trip — see [`crate::tp_allreduce`]); a device pair
-//! that can't import an external semaphore falls back to the host-fence (`queue_wait_idle`) path,
-//! which is reported as the per-layer host-stall perf gap. Two sync points per layer (one after
-//! attn-O, one after FFN-down); the reduction is a fixed device-order sum so it is deterministic
-//! run-to-run.
+//! / [`p2p_import`](crate::VulkanBackend::p2p_import)) when the pair can share memory, else through
+//! host RAM (a device without the external-memory extensions, or a pair on different drivers,
+//! whose import is refused). Cross-device ordering is by `VK_KHR_external_semaphore_fd` when the
+//! device pair supports it (device B's read waits on device A's GPU-side signal with NO host
+//! round-trip — see [`crate::tp_allreduce`]); a device pair that can't import an external
+//! semaphore falls back to the host-fence (`queue_wait_idle`) path, which is reported as the
+//! per-layer host-stall perf gap. Two sync points per layer (one after attn-O, one after
+//! FFN-down); the reduction is a fixed device-order sum so it is deterministic run-to-run.
 //!
 //! # Scope (v1, correctness-first)
 //!

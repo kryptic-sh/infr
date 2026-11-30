@@ -714,6 +714,10 @@ struct VulkanShared {
     /// True when this device enabled `VK_EXT_external_memory_dma_buf`, so the P2P export/import may
     /// use the dma-buf handle type (the cross-GPU-portable one on Linux) in addition to opaque-fd.
     has_dma_buf: bool,
+    /// The device's `VkPhysicalDeviceDriverProperties::driverID`, `None` when the device does not
+    /// report one. A P2P import is refused unless both devices report the same driver
+    /// (`p2p::import_same_driver`).
+    driver_id: Option<vk::DriverId>,
     /// `VK_KHR_external_semaphore_fd` loader — exports/imports a semaphore fd so a tensor-parallel
     /// all-reduce can order a peer's read after this device's GPU-side signal with no host round-trip
     /// (`AllReduceMode::P2pSemaphore`). `None` = the all-reduce uses the host fence (`queue_wait_idle`)
@@ -3940,6 +3944,9 @@ impl VulkanBackend {
                 push_descriptor,
                 external_memory_fd,
                 has_dma_buf: has_ext_mem_dma_buf,
+                driver_id: device_probe
+                    .driver_id_reported
+                    .then_some(device_probe.driver_id),
                 external_semaphore_fd,
                 kernels: Mutex::new(HashMap::new()),
                 base_pipelines: Mutex::new(HashMap::new()),

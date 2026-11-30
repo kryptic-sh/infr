@@ -10,7 +10,9 @@
 //!
 //! This is a gated, ADDITIVE capability: a device without `VK_KHR_external_memory_fd` (and, for the
 //! dma-buf handle type, `VK_EXT_external_memory_dma_buf`) simply reports [`VulkanBackend::p2p_supported`]
-//! `false` and offers no P2P path. Nothing on the default single-device path changes.
+//! `false` and offers no P2P path. A pair of devices on different Vulkan drivers offers none either:
+//! [`VulkanBackend::p2p_import`] refuses an export from another driver. Nothing on the default
+//! single-device path changes.
 //!
 //! ## Synchronization (correctness first)
 //! Device A writes the shared buffer, device B reads it — an ordering the caller establishes with
@@ -53,7 +55,8 @@ use std::sync::Arc;
 pub enum P2pHandleType {
     /// `VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT` — the Linux dma-buf handle. The portable
     /// choice for CROSS-GPU sharing: a dma-buf can be imported by a different physical device
-    /// (needs `VK_EXT_external_memory_dma_buf` on both sides).
+    /// (needs `VK_EXT_external_memory_dma_buf` on both sides, and both devices on the same
+    /// driver: an import across drivers is refused).
     DmaBuf,
     /// `VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT` — the driver's opaque fd. Meant for
     /// cross-process / cross-API sharing on the SAME device; a driver may reject importing it on a
@@ -93,6 +96,9 @@ pub struct P2pExport {
     /// rejecting a valid cross-device import.
     mem_type: u32,
     handle_type: P2pHandleType,
+    /// The exporting device's driver (`None` when it reports none): an import is refused unless
+    /// the importing device reports the same one ([`import_same_driver`]).
+    driver_id: Option<vk::DriverId>,
 }
 
 // The fd + VkBuffer are Send/Sync under the same whole-backend mutex discipline as VkBuffer.
@@ -262,6 +268,7 @@ impl VulkanBackend {
             size,
             mem_type: ty,
             handle_type,
+            driver_id: self.shared.driver_id,
         })
     }
 
@@ -270,7 +277,8 @@ impl VulkanBackend {
     /// PCIe — no host copy. The caller MUST ensure device A's writes are complete before device B
     /// reads (host-side sync: `A.sync()` before B's submit — see the module docs).
     ///
-    /// The `export` must outlive the returned buffer (it owns the underlying pages).
+    /// The `export` must outlive the returned buffer (it owns the underlying pages). An export from
+    /// a device on another Vulkan driver, or from one that reports no driver, is refused.
     pub fn p2p_import(&self, export: &P2pExport) -> Result<Box<dyn Buffer>> {
         if !self.p2p_supported(export.handle_type) {
             return Err(be(format!(
@@ -278,6 +286,7 @@ impl VulkanBackend {
                 export.handle_type
             )));
         }
+        import_same_driver(export.driver_id, self.shared.driver_id)?;
         let ext_fd = self.shared.external_memory_fd.as_ref().unwrap();
         let device = &self.shared.device;
         let ht = export.handle_type.vk();
@@ -410,6 +419,35 @@ impl VulkanBackend {
     }
 }
 
+/// Whether memory exported by a device on the `exporter` driver may be imported by a device on the
+/// `importer` driver (`None` for a device that reports none): only when both report the same one.
+/// Sharing a dma-buf between two kernel drivers needs each to support the other's side of the
+/// attach, and Vulkan reports nothing about it: the import succeeds and the failure comes at use.
+/// Between the NVIDIA proprietary driver and ANV, a copy from the imported buffer loses the
+/// importing device in one direction and reads wrong bytes in the other. Refusing every pair across
+/// drivers returns the error each transport already answers with its host-bounce fallback.
+fn import_same_driver(
+    exporter: Option<vk::DriverId>,
+    importer: Option<vk::DriverId>,
+) -> Result<()> {
+    if exporter.is_none() || exporter != importer {
+        let name = |d: Option<vk::DriverId>| {
+            d.map_or_else(
+                || "no reported driver".to_string(),
+                crate::tuning::driver_name,
+            )
+        };
+        return Err(be(format!(
+            "p2p_import: exporting device on {}, importing device on {}; sharing memory is \
+             refused unless both report the same driver, since an import across drivers \
+             succeeds but using it can lose the device or read wrong bytes",
+            name(exporter),
+            name(importer)
+        )));
+    }
+    Ok(())
+}
+
 /// Whether an import of an exported allocation of `exported` bytes can back a buffer whose
 /// importing-device requirement is `required` bytes. The import binds the exporter's whole
 /// allocation at offset 0, which meets any alignment the importer asks for, but the importer sizes
@@ -428,7 +466,28 @@ fn import_fits(required: u64, exported: u64) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::import_fits;
+    use super::{import_fits, import_same_driver};
+    use ash::vk::DriverId;
+
+    #[test]
+    fn an_import_across_drivers_is_refused() {
+        let (radv, nvidia, anv) = (
+            Some(DriverId::MESA_RADV),
+            Some(DriverId::NVIDIA_PROPRIETARY),
+            Some(DriverId::INTEL_OPEN_SOURCE_MESA),
+        );
+        import_same_driver(radv, radv).expect("one driver shares");
+        let err = import_same_driver(nvidia, anv)
+            .expect_err("NVIDIA to ANV is refused")
+            .to_string();
+        assert!(
+            err.contains("NVIDIA_PROPRIETARY") && err.contains("INTEL_OPEN_SOURCE_MESA"),
+            "{err}"
+        );
+        import_same_driver(anv, nvidia).expect_err("ANV to NVIDIA is refused");
+        import_same_driver(None, None).expect_err("an unreported driver is not known to match");
+        import_same_driver(radv, None).expect_err("nor is one side unreported");
+    }
 
     #[test]
     fn an_import_smaller_than_the_importers_requirement_is_refused() {

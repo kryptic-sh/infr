@@ -707,7 +707,8 @@ draft-model path), the GPU-side sampling steps (`gpu_argmax`, `gpu_sample`,
 **`[multi]`** — multi-GPU splits: `pipeline`, `tensor_parallel` (both need ≥ 2
 devices) and `expert_parallel` (≥ 1); too few devices is a hard error. The three
 `*_p2p` flags choose GPU-to-GPU transport (`true`, the default) over staging
-through host RAM.
+through host RAM. Two GPUs on different Vulkan drivers always stage through host
+RAM: sharing memory across drivers is refused.
 
 **`[prof]`** — every key is `INFR_PROF_*`, and every one is settable three ways
 (env, `--set prof.<name>=…`, or a `[prof]` section in the file):

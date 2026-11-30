@@ -288,6 +288,27 @@ reboot. Options: a per-run directory under the target directory, or a sweep of
 stale files at start. Meanwhile `TMPDIR` pointed at a disk directory keeps them
 off the tmpfs (`std::env::temp_dir` reads it).
 
+### B-BENCH-PROMPT-ROUTING — `infr bench`'s synthetic prompt routes MoE models pathologically (2026-11-30)
+
+**Kind:** measurement defect, not fixed. `SeamModel::bench_vulkan` (and the CPU
+bench through it) feeds the prompt `(0..n).map(|i| (i % 100) as u32)`: token ids
+0 to 99, repeating, which are special and byte tokens in most vocabularies. On
+an MoE model they all route to the same few experts. Measured on the 9950X3D
+with `INFR_MOE_COUNTS_DEBUG=1`, Qwen3-30B-A3B Q4_K_M at 1024-row chunks: under
+`infr bench -p 2048` one expert takes 1010 to 1023 of 1024 tokens in every
+layer, the median expert 0 to 12, and about half the experts none; under
+`infr run` on 9 KB of real text the same model's hottest expert takes 330 to
+834, the median 13 to 44, the 90th percentile 144 to 196, and 100 to 128 of 128
+experts get some. So every MoE prefill figure from `infr bench` measures a load
+the real workload never has, and comparisons against `llama-bench` (which feeds
+random token ids) are not like for like for MoE. Dense models are unaffected in
+their arithmetic, though embedding reads of a 100-token cycle are also
+cache-friendlier than real text. Fix options: feed seeded random ids across the
+vocabulary (as `llama-bench` does), or a fixed real-text sample tokenized at
+load; either changes every MoE bench figure once, so record before and after.
+Plan 21 S3 measures MoE prefill on real text as well as the bench for this
+reason.
+
 ### B-UNNAMED-FLAKE — an unidentified flaky test (2026-11-29)
 
 **Kind:** flaky test, not identified and not investigated. Twice on 2026-11-29,

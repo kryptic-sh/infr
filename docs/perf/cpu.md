@@ -351,13 +351,17 @@ default:
 - **`kernels.cpu.moe_largest_first`**: the tasks are claimed largest bucket
   first (longest processing time first) instead of in expert order.
 
-**The routing.** `infr bench`'s prompt (token ids 0 to 99, repeating) sends
-nearly every token to one expert: on Qwen3-30B-A3B at 1024-row chunks one expert
-takes 1010 to 1023 tokens in every layer and about half get none. Real text
-spreads them: on 9 KB of markdown the hottest expert takes 330 to 834, the
-median 13 to 44, the 90th percentile 144 to 196, and 100 to 128 of 128 experts
-get some (`backlog.md` § B-BENCH-PROMPT-ROUTING). So every cell below was also
-measured on real text:
+**The routing.** `infr bench`'s prompt at the time (token ids 0 to 99,
+repeating) sent nearly every token to one expert: on Qwen3-30B-A3B at 1024-row
+chunks one expert took 1010 to 1023 tokens in every layer and about half got
+none (`INFR_MOE_COUNTS_DEBUG=1`). Real text spreads them: on 9 KB of markdown
+the hottest expert takes 330 to 834, the median 13 to 44, the 90th percentile
+144 to 196, and 100 to 128 of 128 experts get some. So every cell below was also
+measured on real text. `infr bench` has since moved to seeded random ids across
+the vocabulary (random ids, as `llama-bench` feeds; it draws
+`rand() % n_vocab`), so the pp512 and pp2048 rows below are not comparable with
+MoE bench figures taken after that change (see "The bench prompt's routing,
+before and after" below). The real-text runs were:
 `infr --config <empty file> run --dev cpu --max-new 1 MODEL "<prompt>"` with the
 first 9000 bytes of this file (at `74d3b272`) as the prompt, 3236 tokens on
 Qwen3 and 3543 on ERNIE, timed from the prefill line it prints (tokens over
@@ -401,14 +405,54 @@ against A −0.6% on real text (2 of 6) and +0.9% at pp2048 (6 of 6).
 
 **So both stay off.** The largest-first order lost on real text on both models
 at both tiers (about 3% at the default tier, below A0 in five rounds of six),
-while gaining up to +1.2% on the bench prompt (at AVX2), whose one hot expert is
-the case it was meant for. The blocking gained on the bench prompt, up to +3.0%
-at pp2048 and +3.5% at pp512 with AVX2 forced and every round above A0 there,
-but not on real text (+0.1% and +0.6% at the default tier, +0.4% and −0.9% at
-AVX2, inside the spread): real text's buckets are a few hundred tokens at most,
-which the per-call kernels already stream from a large L3. A CPU with a smaller
-L3, or a longer chunk, may differ; both settings are kept so it can be tried
-(`backlog.md` § B235).
+while gaining up to +1.2% on the old bench prompt (at AVX2), whose one hot
+expert is the case it was meant for. The blocking gained on that prompt, up to
++3.0% at pp2048 and +3.5% at pp512 with AVX2 forced and every round above A0
+there, but not on real text (+0.1% and +0.6% at the default tier, +0.4% and
+−0.9% at AVX2, inside the spread): real text's buckets are a few hundred tokens
+at most, which the per-call kernels already stream from a large L3. A CPU with a
+smaller L3, or a longer chunk, may differ; both settings are kept so it can be
+tried (`backlog.md` § B235).
+
+## The bench prompt's routing, before and after (2026-11-30)
+
+`infr bench` used to feed token ids 0 to 99, repeating; it now feeds seeded
+random ids across the vocabulary (`SeamModel::bench_prompt`). Measured on
+Qwen3-30B-A3B Q4_K_M, CPU backend, Ryzen 9 9950X3D, Windows 11, 16 compute
+threads, the model in the page cache. A is `97b7a379` (the old prompt), B is
+this change; both release builds made beforehand, then one
+`agent-lock perf --what "bench prompt routing before/after"` run with no other
+agent job (CPU load not sampled).
+
+**Routing.** One run per build of
+`INFR_MOE_COUNTS_DEBUG=1 infr --config <empty file> bench --dev cpu MODEL -p 2048 -n 0 -r 1`,
+the 48 layers' `MOE_COUNTS` lines of the first 1024-row chunk (128 experts, 8 a
+token), summarized across layers as min / quartiles / max:
+
+| Prompt         | Hottest expert's tokens        | Median expert's tokens | Experts with any token   |
+| -------------- | ------------------------------ | ---------------------- | ------------------------ |
+| A: ids 0 to 99 | 668 / 926 / 1000 / 1019 / 1023 | 0 / 0 / 0 / 0 / 12     | 44 / 54 / 57 / 61 / 93   |
+| B: random ids  | 685 / 928 / 974 / 1017 / 1023  | 0 / 2 / 5 / 12 / 40    | 61 / 79 / 91 / 104 / 126 |
+
+Random ids reach more experts (a median layer has 91 of 128 in use against 57)
+and lift the median expert, but they do not spread the load the way real text
+does: the hottest expert still takes more than 900 of 1024 tokens in 39 of 48
+layers (38 with A), where on 9 KB of real text (above) it takes 330 to 834. This
+run's A reads lower than the earlier figure for the same prompt quoted above
+(1010 to 1023 in every layer, about half the experts idle); what differs between
+the two readings was not looked into. A random sequence is not text either, and
+this model sends most of it to one expert per layer. The new prompt is random
+ids, as `llama-bench` feeds (it draws `rand() % n_vocab`; an MSVC build's
+`RAND_MAX` of 32767 keeps a Windows `llama-bench` to ids below 32768).
+`llama-bench`'s own routing was not measured. The prompt is not a stand-in for
+real text, so MoE work is still measured on real text as well (`backlog.md` §
+B-BENCH-PROMPT-REAL-TEXT).
+
+**Throughput.**
+`infr --config <empty file> bench --dev cpu MODEL -p 2048 -n 0 -r 3`, counts
+off, A and B alternated over three rounds: A 242.0, 241.7, 241.8 t/s (mean
+241.8), B 239.3, 239.6, 238.7 (mean 239.2), B −1.1% and below A in all three
+rounds.
 
 ## Packed GEMM token tiles, measured (2026-11-30)
 

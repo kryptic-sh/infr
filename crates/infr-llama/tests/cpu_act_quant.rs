@@ -430,9 +430,9 @@ fn localise_the_position_0_error() {
     let reference = load(&path, true);
     let production = load(&path, false);
     // `INFR_AQ_SEQ`: a prompt's index (with the reference's greedy continuation), or `bench` for
-    // `infr bench`'s prompt (ids `i % 100`).
+    // `infr bench`'s prompt (`SeamModel::bench_prompt`).
     let toks = &match std::env::var("INFR_AQ_SEQ").as_deref() {
-        Ok("bench") => (0..128u32).map(|i| i % 100).collect(),
+        Ok("bench") => production.bench_prompt(128),
         v => {
             let i = v.map_or(0, |v| v.parse::<usize>().expect("INFR_AQ_SEQ"));
             reference_run(&production, &prompts(&production)[i], N_DECODE).seq

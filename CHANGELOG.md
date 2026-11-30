@@ -70,9 +70,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   cached Q4_K pack and the decode-once kernels; with `moe_largest_first` their
   tasks are claimed largest bucket first instead of in expert order. Both give
   the same bits. On a Ryzen 9 9950X3D the blocking gained up to +3.5% on
-  `infr bench`'s prompt (AVX2 forced) but stayed within ±1% on real-text prefill
-  of Qwen3-30B-A3B and ERNIE-4.5-21B-A3B, and largest-first lost about 3% on
-  real text against at most +1.2% on the bench prompt, so both are off and kept
+  `infr bench`'s old prompt, which sent nearly every token to one expert (see
+  Changed), with AVX2 forced, but stayed within ±1% on real-text prefill of
+  Qwen3-30B-A3B and ERNIE-4.5-21B-A3B, and largest-first lost about 3% on real
+  text against at most +1.2% on the old bench prompt, so both are off and kept
   for other CPUs to try (`docs/perf/cpu.md`, "MoE expert GEMMs").
   `CpuBackend::moe_blocked_tasks` counts the tasks that ran blocked.
   `infr_core::config::CpuCfg` gains the two public fields (see Breaking).
@@ -84,6 +85,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`infr bench` feeds seeded random token ids across the model's whole
+  vocabulary** (every row of `token_embd.weight`) instead of ids 0 to 99
+  repeating: random ids, as `llama-bench` feeds (it draws `rand() % n_vocab`).
+  An MoE model routes by token, so those 100 ids gave a routing load of their
+  own (`llama-bench`'s routing was not measured; an MSVC build's `RAND_MAX` of
+  32767 keeps a Windows `llama-bench` to ids below 32768). The seed is fixed, so
+  runs stay reproducible; special ids are not excluded. Every arm takes it: CPU,
+  Vulkan and Metal. **MoE bench figures change once and are not comparable with
+  earlier ones**: on Qwen3-30B-A3B Q4_K_M (CPU, Ryzen 9 9950X3D) a median layer
+  now routes to 91 of 128 experts instead of 57, and pp2048 moved −1.1% (239.2
+  against 241.8 t/s, three alternated rounds). Random ids are still not real
+  text: the hottest expert takes more than 900 of 1024 tokens in 39 of 48
+  layers, where real text's takes 330 to 834, so MoE work is still measured on
+  real text as well (`docs/perf/cpu.md`, "The bench prompt's routing, before and
+  after"). Dense models do the same arithmetic. `SeamModel::bench_prompt`
+  returns the ids.
 - **The packed AVX-512 VNNI GEMM runs eight tokens a pass over a weight group
   instead of four**, and a call's last few tokens as one narrower pass instead
   of one pass each; its automatic token blocks are whole numbers of the tile.
@@ -193,6 +210,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A Gemma-4 E2B file whose `per_layer_token_embd.weight` has fewer rows than
+  `token_embd.weight` is refused at load**, naming both counts. Every token id
+  is gathered from that table, so a short one (llama.cpp's gemma4 loader
+  requires `n_vocab` rows) would be read past its end, and the host gather
+  panicked on such an id. The host gather also checks each row and errors
+  instead of panicking.
 - **Multi-GPU runs no longer share memory between GPUs on different drivers.**
   The pipeline, tensor-parallel and expert-parallel transports moved data
   between two GPUs by importing one's dma-buf on the other whenever both offered

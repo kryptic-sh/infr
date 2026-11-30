@@ -312,24 +312,24 @@ and these exist to force one off when bisecting a correctness or perf problem.
   kinds of route (the packed GEMM, the cached Q4_K pack, the decode-once
   kernels), per bucket of the tokens routed to one expert; a bucket no larger
   than one token block runs unblocked, and there is no span level. It is off
-  because on a Ryzen 9 9950X3D it gained on `infr bench`'s prompt (up to +3.5%
-  with AVX2 forced) but not on real text, where the experts' buckets are
-  smaller. `moe_largest_first` (no env twin; off by default) has those GEMMs
-  claim their tasks largest bucket first instead of in expert order; it lost
-  about 3% on real text there, against at most +1.2% on the bench prompt. Both
-  are kept for other CPUs to try. `packed_tile` (no env twin; `4`, `6` or `8`,
-  any other value a config error) forces the token tile of the packed AVX-512
-  VNNI GEMM, dense and MoE alike: how many tokens one pass over a packed 8-row
-  weight group feeds. Unset, it is eight tokens; the automatic token blocks are
-  whole numbers of the tile, and a call's last few tokens run as one narrower
-  pass. On a Ryzen 9 9950X3D eight tokens ran 2.3 to 7.6% faster at pp512, 2.5
-  to 4.8% at pp2048 and 0.2 to 2.8% on real text than the four-token tile the
-  GEMM used before, and six tokens about as fast; on a Ryzen 5 7600 the
-  single-thread microbench favours six on Q6_K (`perf/cpu.md`, "Packed GEMM
-  token tiles"). Every blocking, order and tile gives the same bits; they change
-  only speed. `RUST_LOG=infr_cpu=debug` logs each route's chosen sizes and tile
-  once per route, format and weight shape (`cpu prefill blocks: …`). See
-  [`perf/cpu.md`](perf/cpu.md).
+  because on a Ryzen 9 9950X3D it gained on `infr bench`'s old prompt, which
+  sent nearly every token to one expert (up to +3.5% with AVX2 forced), but not
+  on real text, where the experts' buckets are smaller. `moe_largest_first` (no
+  env twin; off by default) has those GEMMs claim their tasks largest bucket
+  first instead of in expert order; it lost about 3% on real text there, against
+  at most +1.2% on the old bench prompt. Both are kept for other CPUs to try.
+  `packed_tile` (no env twin; `4`, `6` or `8`, any other value a config error)
+  forces the token tile of the packed AVX-512 VNNI GEMM, dense and MoE alike:
+  how many tokens one pass over a packed 8-row weight group feeds. Unset, it is
+  eight tokens; the automatic token blocks are whole numbers of the tile, and a
+  call's last few tokens run as one narrower pass. On a Ryzen 9 9950X3D eight
+  tokens ran 2.3 to 7.6% faster at pp512, 2.5 to 4.8% at pp2048 and 0.2 to 2.8%
+  on real text than the four-token tile the GEMM used before, and six tokens
+  about as fast; on a Ryzen 5 7600 the single-thread microbench favours six on
+  Q6_K (`perf/cpu.md`, "Packed GEMM token tiles"). Every blocking, order and
+  tile gives the same bits; they change only speed. `RUST_LOG=infr_cpu=debug`
+  logs each route's chosen sizes and tile once per route, format and weight
+  shape (`cpu prefill blocks: …`). See [`perf/cpu.md`](perf/cpu.md).
 
 **`kernels.vulkan.vram_limit`** (`INFR_VRAM_LIMIT`, the size grammar: `4g`,
 `1536m`, or a percentage of the device's own figure) makes a Vulkan device

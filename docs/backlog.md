@@ -340,26 +340,41 @@ reboot. Options: a per-run directory under the target directory, or a sweep of
 stale files at start. Meanwhile `TMPDIR` pointed at a disk directory keeps them
 off the tmpfs (`std::env::temp_dir` reads it).
 
-### B-BENCH-PROMPT-ROUTING — `infr bench`'s synthetic prompt routes MoE models pathologically (2026-11-30)
+### B-PLE-SHAPE-CHECKS — the per-layer token table's width is not checked (2026-11-30)
 
-**Kind:** measurement defect, not fixed. `SeamModel::bench_vulkan` (and the CPU
-bench through it) feeds the prompt `(0..n).map(|i| (i % 100) as u32)`: token ids
-0 to 99, repeating, which are special and byte tokens in most vocabularies. On
-an MoE model they all route to the same few experts. Measured on the 9950X3D
-with `INFR_MOE_COUNTS_DEBUG=1`, Qwen3-30B-A3B Q4_K_M at 1024-row chunks: under
-`infr bench -p 2048` one expert takes 1010 to 1023 of 1024 tokens in every
-layer, the median expert 0 to 12, and about half the experts none; under
-`infr run` on 9 KB of real text the same model's hottest expert takes 330 to
-834, the median 13 to 44, the 90th percentile 144 to 196, and 100 to 128 of 128
-experts get some. So every MoE prefill figure from `infr bench` measures a load
-the real workload never has, and comparisons against `llama-bench` (which feeds
-random token ids) are not like for like for MoE. Dense models are unaffected in
-their arithmetic, though embedding reads of a 100-token cycle are also
-cache-friendlier than real text. Fix options: feed seeded random ids across the
-vocabulary (as `llama-bench` does), or a fixed real-text sample tokenized at
-load; either changes every MoE bench figure once, so record before and after.
-Plan 21 S3 measures MoE prefill on real text as well as the bench for this
-reason.
+**Kind:** defect, not fixed (found in review, not this change's to fix).
+`build_per_layer_embd` (`crates/infr-llama/src/util.rs`) refuses a
+`per_layer_token_embd.weight` with fewer rows than `token_embd.weight`, but
+never checks its `ne[0]` against `n_embd_per_layer * n_layer`: a wrong width
+silently gives a wrong `tok_embd_row_bytes` (`nbytes / rows`), and every gather
+then reads rows at the wrong stride. A table of zero rows divides by zero at
+that same `nbytes / rows`; the rows check refuses it whenever `token_embd` has
+any rows, so it is reachable only with a zero `cfg.vocab`, which was not checked
+for. Fix: refuse a width other than `n_embd_per_layer * n_layer`, and a zero row
+count, at load, each with a synthetic-GGUF test like `per_layer_embd_tests`.
+
+### B-BENCH-PROMPT-REAL-TEXT — `infr bench`'s random prompt still does not route like real text (2026-11-30)
+
+**Kind:** measurement gap, not fixed. `SeamModel::bench_prompt` feeds seeded
+random ids across the vocabulary: random ids, as `llama-bench` feeds (it draws
+`rand() % n_vocab`, and an MSVC build's `RAND_MAX` of 32767 keeps a Windows
+`llama-bench` to ids below 32768; its routing was not measured). The figures are
+still not a real workload: on Qwen3-30B-A3B Q4_K_M (CPU, 9950X3D,
+`INFR_MOE_COUNTS_DEBUG=1`, first 1024-row chunk) the hottest expert takes more
+than 900 of 1024 tokens in 39 of 48 layers, against 330 to 834 on 9 KB of real
+text, though a median layer uses 91 of 128 experts instead of the old prompt's
+57 (`docs/perf/cpu.md`, "The bench prompt's routing, before and after"). Until
+something changes, MoE prefill work is measured on real text as well as the
+bench (as plan 21 S3 did). The option left: a fixed real-text sample tokenized
+at load, as a separate `infr bench` mode beside the `llama-bench`-comparable
+random one; it needs a decision on the text (shipped in the binary, or a file)
+and changes no existing figure if it is a separate mode. Not measured: any other
+MoE model, and the GPU backends (the routing is the model's, so the same skew is
+expected there but was not read). Unexplained: re-measured on `97b7a379`, the
+old prompt's hottest expert took 668 to 1023 tokens and 44 to 93 experts were in
+use, where the earlier reading (in `docs/perf/cpu.md`, "MoE expert GEMMs") had
+1010 to 1023 in every layer and about half the experts idle; the two readings
+were not reconciled.
 
 ### B-UNNAMED-FLAKE — an unidentified flaky test (2026-11-29)
 
@@ -11687,29 +11702,30 @@ rows.
 `quant::HI_RATIO` is 16 (`docs/cpu-activations.md`). The figure that costs is
 the per-row one on the FFN-down inputs, where the split fires all through a
 sequence (measured by the review: 5.4% / 16.1% of rows on Qwen3-1.7B's Q4_K /
-Q6_K down inputs on the bench prompt, 32% / 38% on gemma-3-1b; about 1,930 and
-7,100 split blocks per forward), not the per-block rate this entry first quoted
-(0 to 1.1% of all projection-input blocks past position 0 on the bench prompt).
-As first landed, each split block cost a one-block kernel call per weight row
-(about 70 to 90 ns, 15 to 20 times a block of the packed GEMM): 3.5% of
-Qwen3-1.7B pp512 and 1.9% of gemma-3-1b's on a native build, 1.65% and 1.5% on a
-baseline build, and 2.9% of ERNIE-4.5-21B-A3B's MoE prefill (quiet machine,
-2026-11-19). The exact sparse dot (`kernels/hi.rs`, 2026-11-19) evaluates the
-same expression from the codes' weight elements alone, with no output bit
-changed, and brought every prefill back to within the noise of the build before
-the split, native and baseline (`docs/cpu-activations.md`, "Speed with the exact
-sparse dot": medians -0.69% to +1.43% against `1b16e66b`, against an A-against-A
-noise of up to 1.22%). What is left: gemma-3-1b's FFN-down layers at about 5 ms
-of an 850 ms forward in the per-op profile, and the grid formats (B223). At 8
-the split is somewhat better (ERNIE-4.5-0.3B's position 1, which attends to
-position 0's value row, reaches 0.029 against 0.13 at 16 and 0.19 before) but
-measured 14 to 17% slower Qwen3-1.7B pp512 in three disturbed pairs with the
-one-block kernel calls; it fires on several times as many blocks, and what that
-costs with the exact sparse dot is not measured. At 32 Qwen3-1.7B pp512 was
-level in this branch's rounds, but 32 is the last ratio that still fixes ERNIE's
-and SmolLM3's first tokens (64 leaves them at 0.61 and 0.30), so it has no
-margin. Do not raise the ratio; whether 8 is now affordable is open (a
-measurement, then the owner's call: it changes output bits).
+Q6_K down inputs on the bench prompt (ids 0 to 99 then), 32% / 38% on
+gemma-3-1b; about 1,930 and 7,100 split blocks per forward), not the per-block
+rate this entry first quoted (0 to 1.1% of all projection-input blocks past
+position 0 on that bench prompt). As first landed, each split block cost a
+one-block kernel call per weight row (about 70 to 90 ns, 15 to 20 times a block
+of the packed GEMM): 3.5% of Qwen3-1.7B pp512 and 1.9% of gemma-3-1b's on a
+native build, 1.65% and 1.5% on a baseline build, and 2.9% of
+ERNIE-4.5-21B-A3B's MoE prefill (quiet machine, 2026-11-19). The exact sparse
+dot (`kernels/hi.rs`, 2026-11-19) evaluates the same expression from the codes'
+weight elements alone, with no output bit changed, and brought every prefill
+back to within the noise of the build before the split, native and baseline
+(`docs/cpu-activations.md`, "Speed with the exact sparse dot": medians -0.69% to
++1.43% against `1b16e66b`, against an A-against-A noise of up to 1.22%). What is
+left: gemma-3-1b's FFN-down layers at about 5 ms of an 850 ms forward in the
+per-op profile, and the grid formats (B223). At 8 the split is somewhat better
+(ERNIE-4.5-0.3B's position 1, which attends to position 0's value row, reaches
+0.029 against 0.13 at 16 and 0.19 before) but measured 14 to 17% slower
+Qwen3-1.7B pp512 in three disturbed pairs with the one-block kernel calls; it
+fires on several times as many blocks, and what that costs with the exact sparse
+dot is not measured. At 32 Qwen3-1.7B pp512 was level in this branch's rounds,
+but 32 is the last ratio that still fixes ERNIE's and SmolLM3's first tokens (64
+leaves them at 0.61 and 0.30), so it has no margin. Do not raise the ratio;
+whether 8 is now affordable is open (a measurement, then the owner's call: it
+changes output bits).
 
 **One position the split made worse, looked at (2026-11-19).** Qwen3-0.6B
 position 18 of `cpu_act_quant`'s first prompt (KL 0.109 before the split, 0.402

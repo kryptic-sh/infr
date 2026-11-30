@@ -182,12 +182,13 @@ pub struct StepView<'a> {
 
 /// Deterministic xorshift64 PRNG (seeded per block — see [`diffusion_generate`]'s doc). Stands in
 /// for the reference's `std::mt19937`: same *role* (canvas init, per-step multinomial draw,
-/// renoise), not bit-identical output — see this module's doc comment.
-struct Rng(u64);
+/// renoise), not bit-identical output — see this module's doc comment. `infr bench`'s synthetic
+/// prompt ([`crate::seam::model::bench_prompt_ids`]) draws its token ids from it too.
+pub(crate) struct Rng(u64);
 
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 impl Rng {
-    fn new(seed: u64) -> Self {
+    pub(crate) fn new(seed: u64) -> Self {
         // The sampler's zero-seed policy, not `seed | 1`: that collapsed every even seed onto the
         // odd one above it, so `--seed 2` and `--seed 3` produced the same output.
         Self(crate::sampling::legal_xorshift_state(seed))
@@ -205,7 +206,7 @@ impl Rng {
         (self.next_u64() >> 40) as f32 / (1u64 << 24) as f32
     }
     /// Uniform token id in `[0, vocab)` (`diffusion.cpp:469`'s `vocab_dist`).
-    fn next_token(&mut self, vocab: usize) -> u32 {
+    pub(crate) fn next_token(&mut self, vocab: usize) -> u32 {
         (self.next_u64() % vocab as u64) as u32
     }
 }

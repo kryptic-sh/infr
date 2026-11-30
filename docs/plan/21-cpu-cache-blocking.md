@@ -178,10 +178,13 @@ figures in `perf/cpu.md`, "MoE expert GEMMs: blocking and task order".
 - **Largest bucket first** (`kernels.cpu.moe_largest_first`): the task list in
   descending bucket size. It lost about 3% on real text on both models at the
   default tier, against at most +1.2% on the bench prompt, so it is off.
-- **Found on the way:** `infr bench`'s prompt routes MoE models pathologically
-  (one expert takes nearly every token), so MoE work is measured on real text
-  too (`backlog.md` § B-BENCH-PROMPT-ROUTING). Not measured: the 7600 and the
-  laptop, whose smaller L3 is where the blocking might pay.
+- **Found on the way:** `infr bench`'s prompt then (ids 0 to 99, repeating)
+  routed MoE models pathologically (one expert took nearly every token), so MoE
+  work was measured on real text too, and every "bench prompt" figure above is
+  that old prompt's. `infr bench` now feeds seeded random ids across the
+  vocabulary: random ids, as `llama-bench` feeds (it draws `rand() % n_vocab`).
+  Not measured: the 7600 and the laptop, whose smaller L3 is where the blocking
+  might pay.
 
 ## S4 and S4b status
 

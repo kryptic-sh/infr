@@ -1510,12 +1510,20 @@ impl SeamModel {
         })
     }
 
-    /// Token-level bench on the CPU reference backend (no GPU): prefill `n_prompt` dummy tokens, then
-    /// decode `n_gen`, returning the timing ([`crate::GenStats`] has `prompt_secs`/`decode_secs`). Lets
-    /// `infr bench -ngl 0` measure prefill (pp = n_prompt/prompt_secs) and decode (tg = n_gen/decode_secs)
-    /// directly comparable to `llama-bench -ngl 0`. Dummy tokens — timing is data-independent.
+    /// The `n` token ids every `infr bench` arm feeds as its prompt: drawn uniformly from this
+    /// model's whole vocabulary by a fixed-seed generator, so a run is reproducible and a shorter
+    /// prompt is always a prefix of a longer one.
+    pub fn bench_prompt(&self, n: usize) -> Vec<u32> {
+        bench_prompt_ids(n, self.cfg.vocab)
+    }
+
+    /// Token-level bench on the CPU reference backend (no GPU): prefill `n_prompt` synthetic tokens
+    /// ([`Self::bench_prompt`]), then decode `n_gen`, returning the timing ([`crate::GenStats`] has
+    /// `prompt_secs`/`decode_secs`). Lets `infr bench -ngl 0` measure prefill
+    /// (pp = n_prompt/prompt_secs) and decode (tg = n_gen/decode_secs) directly comparable to
+    /// `llama-bench -ngl 0`.
     pub fn bench(&self, n_prompt: usize, n_gen: usize) -> Result<crate::GenStats> {
-        let prompt: Vec<u32> = (0..n_prompt.max(1)).map(|i| (i % 100) as u32).collect();
+        let prompt = self.bench_prompt(n_prompt.max(1));
         let (_, stats) = self.with_cpu(|res| {
             crate::seam::generate_dense_cpu(
                 res,
@@ -1763,7 +1771,9 @@ impl SeamModel {
         // KV must fit it even when the measured shape is tiny (pp2 with +8 sized the cache to 10
         // and the warmup itself overflowed it).
         let want = depth + p_eff.max(1) + g_eff + 16;
-        let dummy = |n: usize| -> Vec<u32> { (0..n.max(1)).map(|i| (i % 100) as u32).collect() };
+        // The depth warm's ids must be a prefix of the timed run's, so the session reuses the warm
+        // KV and times only the suffix; `bench_prompt` is one seeded stream, so they are.
+        let dummy = |n: usize| -> Vec<u32> { self.bench_prompt(n.max(1)) };
         let mut state: Option<crate::seam::SeamKv> = None;
         let run = |prompt_len: usize,
                    gen: usize,
@@ -2199,7 +2209,8 @@ impl SeamModel {
     }
 
     /// Token-level bench on the **Metal** backend through the agnostic seam (the Apple-GPU twin of
-    /// [`bench`](Self::bench)): prefill `n_prompt` dummy tokens, decode `n_gen`, return the timing.
+    /// [`bench`](Self::bench)): prefill `n_prompt` synthetic tokens ([`Self::bench_prompt`]),
+    /// decode `n_gen`, return the timing.
     /// Lets `infr bench` (with `INFR_METAL=1`) measure pp/tg directly comparable to `llama-bench`
     /// on the Metal build.
     /// Runs through a persistent [`DenseMetalSession`] so backend, uploaded weights, compiled
@@ -2217,7 +2228,7 @@ impl SeamModel {
         reset_tokens: bool,
         profile: bool,
     ) -> Result<crate::GenStats> {
-        let prompt: Vec<u32> = (0..n_prompt.max(1)).map(|i| (i % 100) as u32).collect();
+        let prompt = self.bench_prompt(n_prompt.max(1));
         if reset_tokens {
             if let Some(s) = session.pool.single().as_mut() {
                 s.reset_tokens();
@@ -2845,6 +2856,62 @@ fn warn_ctx_cap(cfg: &Config, ecfg: &crate::EngineConfig) {
 /// errors cleanly in the runner (its `prompt + gen + 1 > max_ctx` guard stays).
 pub(crate) fn reply_budget(max_new: usize, max_ctx: usize, prompt_len: usize) -> usize {
     max_new.min(max_ctx.saturating_sub(prompt_len + 1))
+}
+
+/// Seed of [`bench_prompt_ids`]'s stream. Any fixed value does; changing it changes every MoE
+/// bench figure, so it stays put.
+const BENCH_PROMPT_SEED: u64 = 0x1B3D_5EED;
+
+/// `n` token ids drawn uniformly from `[0, vocab)`: random ids, as `llama-bench` feeds (it draws
+/// `rand() % n_vocab`, whose range is bounded by the C library's `RAND_MAX` as well).
+///
+/// Why random ids and not a short repeating run such as `0..100`: an MoE router sends every copy
+/// of one token to the same experts, so a handful of distinct ids is a load shaped by those few
+/// ids alone, and not the load `llama-bench` measures. Random ids reach more experts, though a
+/// random sequence is not text either and its routing is not real text's (`docs/perf/cpu.md`,
+/// "The bench prompt's routing").
+///
+/// Special and control ids are not excluded: `llama-bench` draws from the whole vocabulary too,
+/// and those ids are a negligible share of a large vocabulary. No BOS is prepended (`llama-bench`
+/// adds one only for a model that asks for it): one token does not move a timing.
+pub(crate) fn bench_prompt_ids(n: usize, vocab: usize) -> Vec<u32> {
+    let mut rng = crate::diffusion::Rng::new(BENCH_PROMPT_SEED);
+    (0..n).map(|_| rng.next_token(vocab)).collect()
+}
+
+#[cfg(test)]
+mod bench_prompt_tests {
+    use super::bench_prompt_ids;
+
+    /// The prompt is reproducible, prefix-stable (the depth warm relies on it), in range, and
+    /// spread over the vocabulary rather than confined to a short run of ids.
+    #[test]
+    fn bench_prompt_spans_the_vocabulary() {
+        let vocab = 151_936;
+        let ids = bench_prompt_ids(2048, vocab);
+        assert_eq!(ids.len(), 2048);
+        assert_eq!(ids, bench_prompt_ids(2048, vocab));
+        assert_eq!(ids[..512], bench_prompt_ids(512, vocab)[..]);
+        assert!(ids.iter().all(|&t| (t as usize) < vocab));
+        let distinct: std::collections::BTreeSet<u32> = ids.iter().copied().collect();
+        assert!(
+            distinct.len() > 1900,
+            "{} distinct ids of 2048",
+            distinct.len()
+        );
+        // Every eighth of the vocabulary gets a share.
+        for b in 0..8 {
+            let lo = vocab * b / 8;
+            let hi = vocab * (b + 1) / 8;
+            let k = ids
+                .iter()
+                .filter(|&&t| (lo..hi).contains(&(t as usize)))
+                .count();
+            assert!(k > 128, "ids in [{lo}, {hi}): {k} of 2048");
+        }
+        // A vocabulary smaller than the prompt still stays in range.
+        assert!(bench_prompt_ids(64, 3).iter().all(|&t| t < 3));
+    }
 }
 
 #[cfg(test)]

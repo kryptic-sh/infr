@@ -3651,7 +3651,7 @@ struct DgBenchResult {
 ///
 /// `-p P`/`-d D` behave like every other bench arm: `D` extra prompt tokens are prefilled UNTIMED
 /// first, then `P` more (an exact-prefix extension of the same real-text token sequence — see the
-/// in-body comment on why NOT the AR arms' `i % 100` dummy ids) through the SAME session — its
+/// in-body comment on why NOT the AR arms' random dummy ids) through the SAME session — its
 /// reuse forwards only the new `P` suffix, so `prompt_secs` times exactly that, matching the
 /// `-d`/`-p` split every other arch's bench reports. `-n N` then times the block-diffusion decode of
 /// N tokens (`ceil(N / canvas_length)` whole canvas blocks — a `-n 64` request still denoises a
@@ -3736,14 +3736,15 @@ fn dg_bench_run(
     };
     let max_ctx = depth + p_eff + blocks_wanted * canvas_len + 64;
 
-    // Unlike the AR bench arms' `i % 100` dummy ids (matmul timing there truly IS
-    // content-independent), DG's entropy-bound sampler converges (steps run, trim point) on the
-    // ACTUAL logits — an out-of-distribution raw-id prompt made the model collapse the whole
-    // canvas to one repeated token in 2 steps (`trim_canvas` then cut it to 0 committed tokens),
-    // which measures a degenerate path instead of the shape `-n` asks for. Encode a real repeated
-    // sentence instead (same "fixed synthetic prompt" convention `bench_mtp_tg` uses) and slice
-    // it: `dummy(depth)` is then an exact prefix of `dummy(depth + p_eff)` by construction, so the
-    // untimed depth warm + timed suffix prefill still gets the session's prefix-diff reuse.
+    // Unlike the AR bench arms' random dummy ids (`SeamModel::bench_prompt`: an AR forward does
+    // the same work whatever the logits say), DG's entropy-bound sampler converges (steps run,
+    // trim point) on the ACTUAL logits — an out-of-distribution raw-id prompt made the model
+    // collapse the whole canvas to one repeated token in 2 steps (`trim_canvas` then cut it to 0
+    // committed tokens), which measures a degenerate path instead of the shape `-n` asks for.
+    // Encode a real repeated sentence instead (same "fixed synthetic prompt" convention
+    // `bench_mtp_tg` uses) and slice it: `dummy(depth)` is then an exact prefix of
+    // `dummy(depth + p_eff)` by construction, so the untimed depth warm + timed suffix prefill
+    // still gets the session's prefix-diff reuse.
     let full_ids = match prompt_ids {
         Some(ids) => ids,
         None => {

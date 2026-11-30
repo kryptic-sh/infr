@@ -6239,17 +6239,44 @@ fn e2b_ipl_rows(g: &Gguf, ple: &PerLayerEmbd, tokens: &[u32]) -> AResult<Vec<f32
         .try_for_each(|(dst, &tok)| -> AResult<()> {
             let tok = tok as usize;
             let r0 = tok * ple.tok_embd_row_bytes;
-            let pl_tok = dequant_block(
-                ple.tok_embd_dtype,
-                &te_bytes[r0..r0 + ple.tok_embd_row_bytes],
-            )
-            .map_err(|e| anyhow!("{e}"))?;
+            let row = te_bytes
+                .get(r0..r0 + ple.tok_embd_row_bytes)
+                .ok_or_else(|| anyhow!("token {tok} is past per_layer_token_embd.weight's rows"))?;
+            let pl_tok = dequant_block(ple.tok_embd_dtype, row).map_err(|e| anyhow!("{e}"))?;
             for (d, s) in dst.iter_mut().zip(pl_tok.iter()) {
                 *d = s * sqrt_npl;
             }
             Ok(())
         })?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod e2b_ipl_rows_tests {
+    use super::{e2b_ipl_rows, Gguf, PerLayerEmbd};
+
+    /// The host gather reads each id's row, scaled by √npl, and an id past the table's last row
+    /// is an error, not a panic.
+    #[test]
+    fn an_id_past_the_table_is_an_error() {
+        let (npl, n_layer, rows) = (4, 2, 8);
+        let tmp = crate::util::per_layer_table_gguf(npl * n_layer, rows);
+        let g = Gguf::open(tmp.path()).expect("open GGUF fixture");
+        let ple = PerLayerEmbd {
+            npl,
+            n_layer,
+            tok_embd_dtype: infr_core::DType::F32,
+            tok_embd_row_bytes: npl * n_layer * 4,
+        };
+        let out = e2b_ipl_rows(&g, &ple, &[0, rows as u32 - 1]).expect("ids in range");
+        let scale = (npl as f32).sqrt();
+        assert!(out[..npl * n_layer].iter().all(|&v| v == 0.0));
+        assert!(out[npl * n_layer..]
+            .iter()
+            .all(|&v| v == (rows - 1) as f32 * scale));
+        let e = e2b_ipl_rows(&g, &ple, &[1, rows as u32]).unwrap_err();
+        assert!(e.to_string().contains("past"), "{e}");
+    }
 }
 
 /// Longest shared prefix of the cached tokens and the new prompt (the KV rows that stay valid).

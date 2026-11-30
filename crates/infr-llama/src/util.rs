@@ -82,12 +82,73 @@ pub(crate) fn build_per_layer_embd(g: &Gguf, cfg: &Config) -> Result<Option<PerL
         .ok_or_else(|| anyhow!("per_layer_token_embd.weight not found"))?;
     // Bytes per token row = total bytes / vocab (te shape is GGUF [npl*n_layer, vocab]).
     let te_vocab = *te.shape.last().unwrap();
+    // Every id the model accepts is gathered from this table, on the host and on the GPU alike,
+    // so a table shorter than `token_embd.weight` would be read past its end. llama.cpp's gemma4
+    // loader requires `n_vocab` rows, so such a file is malformed.
+    if te_vocab < cfg.vocab {
+        anyhow::bail!(
+            "per_layer_token_embd.weight has {te_vocab} rows, fewer than the {} of \
+             token_embd.weight",
+            cfg.vocab
+        );
+    }
     Ok(Some(PerLayerEmbd {
         npl: cfg.n_embd_per_layer,
         n_layer: cfg.n_layer,
         tok_embd_dtype: te.dtype,
         tok_embd_row_bytes: te.nbytes / te_vocab,
     }))
+}
+
+/// A GGUF holding only an f32 `per_layer_token_embd.weight` of `rows` rows, `width` wide, each
+/// row filled with its own index, for the tests of the per-layer table's loader and gather.
+#[cfg(test)]
+pub(crate) fn per_layer_table_gguf(width: usize, rows: usize) -> infr_testkit::gguf::TempGguf {
+    use infr_testkit::gguf::{Fill, SyntheticModel, TempGguf, TensorSpec};
+    let values = (0..rows).flat_map(|r| vec![r as f32; width]).collect();
+    TempGguf::write(
+        "per-layer-table",
+        &SyntheticModel {
+            meta: vec![],
+            tensors: vec![TensorSpec::new(
+                "per_layer_token_embd.weight",
+                vec![width, rows],
+                Fill::Exact(values),
+            )],
+        },
+    )
+}
+
+#[cfg(test)]
+mod per_layer_embd_tests {
+    use super::*;
+
+    /// A per-layer table one row short of `token_embd.weight` is refused at load, naming both
+    /// counts; one as long loads.
+    #[test]
+    fn a_short_per_layer_table_is_refused() {
+        let (npl, n_layer, vocab) = (4, 2, 16);
+        let cfg = Config {
+            n_embd_per_layer: npl,
+            n_layer,
+            vocab,
+            ..Config::default()
+        };
+        let full = per_layer_table_gguf(npl * n_layer, vocab);
+        let g = Gguf::open(full.path()).expect("open GGUF fixture");
+        let ple = build_per_layer_embd(&g, &cfg)
+            .expect("a full table loads")
+            .expect("gemma4 E2B has a per-layer table");
+        assert_eq!(ple.tok_embd_row_bytes, npl * n_layer * 4);
+
+        let short = per_layer_table_gguf(npl * n_layer, vocab - 1);
+        let g = Gguf::open(short.path()).expect("open GGUF fixture");
+        let Err(e) = build_per_layer_embd(&g, &cfg) else {
+            panic!("a short per-layer table loaded");
+        };
+        let msg = e.to_string();
+        assert!(msg.contains("15 rows") && msg.contains("16"), "{msg}");
+    }
 }
 
 /// Where a streaming decode stands in its accumulator: the HF `TextStreamer` / vLLM

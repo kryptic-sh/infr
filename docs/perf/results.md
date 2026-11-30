@@ -154,6 +154,16 @@ absolutes moved by up to +26% from that alone (the IQ3_S MoE, 232 → 290 t/s), 
 diffing this column against any earlier snapshot measures the bench fix, not the
 engine. The other three columns are comparable modulo the oracle change.
 
+**The MoE rows' prefill columns (`pp512`, `pp4@d4096`) predate `infr bench`'s
+prompt change.** This snapshot's infr side fed token ids 0 to 99, repeating,
+while `llama-bench` fed random ids, and an MoE model routes the two differently
+(`docs/perf/cpu.md`, "The bench prompt's routing, before and after");
+`infr bench` now feeds seeded random ids across the vocabulary. So those cells
+of the four MoE rows (Gemma-4-26B-A4B, Qwen3-30B-A3B, both Qwen3.6-35B-A3B) are
+not like for like and will move when the table is next measured. The dense rows
+do the same arithmetic either way, and the decode columns time generated tokens,
+not the prompt.
+
 **Column by column.** `pp4@d4096` — multi-turn ingest, the shape a coding agent
 actually runs — is the strongest column at **34 of 35** rows and up to
 **2.19×**, with the sub-1B rows (1.7×–2.2× on Qwen3-0.6B) the clearest wins.

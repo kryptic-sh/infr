@@ -139,15 +139,15 @@ from the weight elements at the codes alone, so every value keeps its bits:
 
 In a prefill (`kernels::HiBatch`) the element factors every part needs are
 decoded once per weight row into a small table: outlier channels repeat across
-rows, so an FFN-down op of Qwen3-1.7B's bench prompt needs about 30 distinct
-elements in about 18 blocks for over 500 parts. Each part is then two integer
-multiply-adds and the epilogue, run across eight weight rows at once. The packed
-VNNI GEMM adds the parts inside each 8-row group's task, right after the group's
-results are stored and while its weight rows are in cache. The o-major routes
-(the other formats, and every format without VNNI) add them in a pass of their
-own, 64 weight rows a task; an MoE bank's task adds them over its own weight
-rows after its dense dot. The first form (each part made whole and dotted by
-`vec_dot_q8_any`) stays in the tests as `vec_dot_hi_reference`, and
+rows, so an FFN-down op of Qwen3-1.7B's bench prompt (ids 0 to 99 then) needs
+about 30 distinct elements in about 18 blocks for over 500 parts. Each part is
+then two integer multiply-adds and the epilogue, run across eight weight rows at
+once. The packed VNNI GEMM adds the parts inside each 8-row group's task, right
+after the group's results are stored and while its weight rows are in cache. The
+o-major routes (the other formats, and every format without VNNI) add them in a
+pass of their own, 64 weight rows a task; an MoE bank's task adds them over its
+own weight rows after its dense dot. The first form (each part made whole and
+dotted by `vec_dot_q8_any`) stays in the tests as `vec_dot_hi_reference`, and
 `the_fast_sparse_dot_gives_the_one_row_kernels_bits`,
 `linear_routes_add_the_reference_sparse_dot_bitwise` and
 `expert_gemm_range_adds_the_reference_sparse_dot_bitwise` hold the new path to
@@ -161,16 +161,16 @@ is mostly a row-0 event, but on the inputs of the FFN down projections it fires
 all through the sequence. Rows of the down-projection input with at least one
 split block, Q4_K / Q6_K down weights:
 
-| Prompt               | Qwen3-1.7B   | gemma-3-1b | SmolLM3-3B  |
-| -------------------- | ------------ | ---------- | ----------- |
-| `infr bench`'s pp512 | 5.4% / 16.1% | 32% / 38%  | not counted |
-| a real chat prompt   | 6.6% / 13.5% | 16% / 23%  | 1.6% / 3.9% |
+| Prompt                                  | Qwen3-1.7B   | gemma-3-1b | SmolLM3-3B  |
+| --------------------------------------- | ------------ | ---------- | ----------- |
+| `infr bench`'s pp512 (ids 0 to 99 then) | 5.4% / 16.1% | 32% / 38%  | not counted |
+| a real chat prompt                      | 6.6% / 13.5% | 16% / 23%  | 1.6% / 3.9% |
 
 That is about 1,930 split blocks per forward on Qwen3-1.7B and about 7,100 on
-gemma-3-1b (bench prompt). No block anywhere had three spikes, and about six
-times as many unsplit blocks sit at 8 to 16 times their next magnitude as split.
-So on FFN-down inputs the split acts as a general two-scale quantizer, and that
-is where all of its cost is (below).
+gemma-3-1b (bench prompt, ids 0 to 99 then). No block anywhere had three spikes,
+and about six times as many unsplit blocks sit at 8 to 16 times their next
+magnitude as split. So on FFN-down inputs the split acts as a general two-scale
+quantizer, and that is where all of its cost is (below).
 
 ### Identity
 

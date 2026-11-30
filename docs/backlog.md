@@ -69,37 +69,71 @@ and to the tolerance gate. A test plants an infinity in V at a masked position
 inside `kv_len` and at one past it, and checks the output stays finite and
 matches the CPU reference.
 
-### B-KQ-FMA-SPLITK-STALL — the fp32 K-quant GEMM's split-K slices stall one submit on the MX550 (2026-11-30)
+### B-MX550-SLOW-MODE — the MX550 drops into a slow mode under the fp32 K-quant GEMM; not infr's split-K (2026-12-01)
 
-**Kind:** defect, bounded on the MX550, cause not found. With `gemm.kq_fma` on,
-on the NVIDIA MX550 (TU117, driver 620.73.04), Qwen3-0.6B Q4_K_M
-`infr bench -p 2048 -n 0 -r 3`: in 8 of 9 processes one rep had one forward of
-561 dispatches busy for 6.6 to 22.7 s and armed the submit splitter. The bench
-runs the same submit sequence twice; in one profiled process the 16th submit of
-the second pass took 6618 ms where the first pass's 16th took 108.7 ms, the same
-dispatches. A per-dispatch log (since removed) showed every kq_fma dispatch of
-the run at `m = 512` with one fixed plan per shape, the same in every forward,
-so the plan is not what changes. Its split slice dispatches
-(`native_gemm_kq_fma_q4k_t128`) took about 172 ms each in that submit against
-about 1.9 ms elsewhere. Ruled out: clocks and power (P0, 1.4 to 1.8 GHz, about
-29 W throughout, sampled every 100 ms) and memory placement (every activation
-allocation, the pooled `kq_splitk_part` partials of 8 MiB included, landed in
-plain `DEVICE_LOCAL` memory). With the plan forced to one slice the stall did
-not occur in 3 of 3 processes, and one slice was faster besides (pp2048 1079.8
-to 1117.2 t/s against 1021.2 to 1037.7 on split-K's clean reps, pp512 1394.4 to
-1402.0 against 1282.2 to 1290.5). A tuning parameter turning split-K off
-(`gemm.kq_fma_split_k`, default on) is parked on `nvidia/kq-fma-split-k` (the
-MX550's device fixture is on `main` as `mx550-nvidia`), unused because no row
-can take `gemm.kq_fma` there (B-MX550-FLOAT-FORWARD).
+**Kind:** device or driver behaviour, cause outside infr not pinned down; worked
+around by the submit splitter, which bounds it. On the NVIDIA MX550 (TU117,
+proprietary driver 620.73.04 with its GSP firmware on, 30 W power limit, runtime
+D3 off, kernel 7.3.6), Qwen3-0.6B Q4_K_M, `INFR_DEV=Vulkan1`,
+`infr bench -p 2048 -n 0` with
+`--set kernels.vulkan.tune.gemm.kq_fma=true --set kernels.vulkan.tune.gemv.kq_fma=true`,
+one forward of a process can run for 17.2 to 24.0 s of GPU busy time against 0.4
+to 0.8 s, and the splitter arms. All runs were alternated under
+`agent-lock perf`, on a release build of `f67c4ced` and a probe build of it:
 
+- **Split-K, as on `main`, `-r 3`:** 10 of 15 processes.
+- **The same with the partials buffer kept alive for the whole process**
+  (probe): 3 of 3. So the per-forward `kq_splitk_part` allocation is not the
+  trigger.
+- **The same with `INFR_SUBMIT_DISPATCHES=16` from the start:** a slow rep in 3
+  of 3 (233 to 327 t/s). So a long submit is not the trigger either.
+- **One k slice** (the parked `gemm.kq_fma_split_k = false`): 0 of 4 at `-r 3`
+  but 3 of 3 at `-r 6`. Split-K brings it on sooner; it does not cause it.
+- **The default int8 path:** 0 of 3 at `-r 3` and 0 of 3 at `-r 6`. One `-r 6`
+  run stalled for 6.1 s; two short processes had opened the device during it,
+  and the stall started about 5 s after the second exited.
+
+What the slow mode looks like:
+
+- **Per dispatch** (a probe printing each dispatch's timestamps): a heavy
+  dispatch takes a whole number of quanta. Attention took 203.5 to 205.2 ms, 3 ×
+  about 68 ms, against 6.8 to 8.5 ms. kq_fma slices took 68.0, 135.5, 202.6 and
+  405.0 ms. On the int8 path the GEMMs took 16.4, 32.9, 49.7 and 100.5 ms, steps
+  of about 16.6 ms.
+- **Light kernels keep their speed:** `splitk_reduce_kahan` at about 120 µs,
+  `add`, `rmsnorm` and `silu_mul_fused`.
+- **Timing:** in the one traced stall it started abruptly in the middle of a
+  forward, held for about 6.5 s, then tailed off over a second or so.
+- **`nvidia-smi` through it:**
+  - The SM clock sits at 1785 to 1815 MHz with only the `reliability` clock
+    event reason set (bit 0x400). Outside it, the clock is 1395 to 1500 MHz with
+    `sw_power_cap`.
+  - Power is about 29.5 W in both states. `hw_slowdown`, `hw_power_brake` and
+    both thermal reasons stay off.
+  - `dmon` memory utilisation is 72 to 73% against 26 to 27%, with SM at 100%.
+  - `pmon` shows infr as the only process.
+  - One stall happened at 68 to 71 °C, so it is not thermal.
+  - The kernel log has no Xid or NVRM line in those windows.
+
+So the GPU sits at its top clock with no throttle reason while heavy kernels
+advance in fixed quanta and memory traffic triples. That looks like the device
+time-slicing or stalling under its own power or firmware control, not like
+anything infr records. infr opens one queue on one device, and no other thread
+submits work to it when the model is resident.
+
+- **Next:** run the same alternation with the GSP firmware off
+  (`NVreg_EnableGpuFirmware=0`, a module option that needs the owner's go-ahead
+  and a module reload), under NVK (B-MX550-NVK), and at a lower power limit
+  (`nvidia-smi -pl`, root). Whether the decode-only row
+  `nvidia-mx550-gemv-kq-fma` ever triggers it in a long decode has not been
+  tested.
+- **The parked branch `nvidia/kq-fma-split-k`** (`gemm.kq_fma_split_k`) was
+  meant to avoid this. One slice stalls too, so its premise is gone. It is kept
+  until the owner decides whether the knob is still wanted.
 - **Risk elsewhere:** `gemm.kq_fma` was written for GCN (an RX 580 under RADV,
-  PRs 105 to 107 and 112), where split-K is on whenever the tile is. Whether
-  that card stalls the same way at pp2048 is not known; the RX 580 contributor's
-  issue (#124) is the place to ask for an `infr bench -p 2048 -n 0 -r 3` with
-  `gemm.kq_fma` on.
-- **Next:** what in one submit makes the same slice dispatches about 90 times
-  slower: the partials buffer's reuse across executes, the reduce's ordering
-  against the next slice pass, or the driver's handling of that submit.
+  PRs 105 to 107 and 112). Whether any other device shows a slow mode like this
+  is not known; the RX 580 contributor's issue (#124) is the place to ask for an
+  `infr bench -p 2048 -n 0 -r 6` with `gemm.kq_fma` on.
 
 ### B-MX550-NVK — run the MX550 under NVK, Mesa's NVIDIA driver (2026-11-30)
 
@@ -472,36 +506,31 @@ chained their greedy decode (`not_exercised` empty), where the default build
 named four float runs with a chain of 1. The tolerance-test suite itself was not
 run with them.
 
-**The splitter at pp2048, not a cause found:** in 8 of 9 bench processes with
-both on, one of the three pp2048 reps ran slow, with one forward of 561
-dispatches busy for 6.6 to 22.7 s, past the splitter's danger threshold. Under
-`INFR_PROF_OPS=1` that forward's `native_gemm_kq_fma_q4k_t128` dispatches took
-about 172 ms each against about 1.9 ms in every other forward of the same run,
-and in one process `attn_nc_fa_hd128` took 147 ms against 5 ms. `nvidia-smi`
-sampled every 100 ms through two such processes showed P0, 1.4 to 1.8 GHz, about
-29 W and 1.1 GB in use throughout: not clocks, power state or memory. What makes
-that forward's dispatches slow (a `kq_fma_plan` for a different `m`, or
-something else in that forward) is the next thing to find.
+**The splitter at pp2048:** in 8 of 9 bench processes with both on, one of the
+three pp2048 reps ran slow, with one forward of 561 dispatches busy for 6.6 to
+22.7 s, past the splitter's danger threshold. That is the device's slow mode
+(B-MX550-SLOW-MODE), which the fp32 GEMM brings on whether or not it splits k.
 
-**No row (2026-11-30).** With split-K off as well (B-KQ-FMA-SPLITK-STALL),
-`infr tune check --dev Vulkan1` on six models, the default against both on:
-Qwen3-0.6B, Llama-3.2-1B, Qwen3.5-0.8B and ERNIE-4.5-0.3B (Q4_K_M and F16) pass
-every row, the `gpu` configuration closer on every changed check but Qwen3.5's
-prefill `logit_dev_max` (0.01306 to 0.0139, bound 0.027); gemma-3-1b-it Q4_K_M
-fails its `gpu` and `gpu-ub32` rows, "gpu prompt 1 prefill: KL 1.1933e0 at
-position 13 over 5.2000e-1", mean KL 0.1081 over 0.027 and top-k cosine 0.604233
-under 0.710600, against the default's 0.3724, 0.02006 and 0.8679, which pass.
-Its float configurations pass with both on. That is the int8 mix of
-B-KQ-FMA-GEMM-UNVERIFIED, now seen on the MX550 too, so no row takes
-`gemm.kq_fma` there. `gemv.kq_fma` alone (decode only, prefill left on int8) is
-on there since 2026-11-30 by the device row `nvidia-mx550-gemv-kq-fma`: tg64
-+20.4% (d0) and +14.5% (d4096) on Qwen3-0.6B, +3.2% and +2.9% on gemma-3, every
-row passing, the moved checks in its evidence and the CHANGELOG. gemma-3's
-decode moves away with it whether or not its other formats stay on int8: with
-every decode format off int8 its `gpu-ub32` `topk_cos_min` read 0.953 against
-0.946 with the row alone, and tg64 fell to 14.7 t/s against 25.7 for the default
-in the same run, so that drift is the f32 GEMV's, not a mix; the tuning table
-has no scope finer than a device, so the row cannot leave gemma out.
+**No row (2026-11-30).** With split-K off as well (the parked
+`gemm.kq_fma_split_k`, B-MX550-SLOW-MODE), `infr tune check --dev Vulkan1` on
+six models, the default against both on: Qwen3-0.6B, Llama-3.2-1B, Qwen3.5-0.8B
+and ERNIE-4.5-0.3B (Q4_K_M and F16) pass every row, the `gpu` configuration
+closer on every changed check but Qwen3.5's prefill `logit_dev_max` (0.01306 to
+0.0139, bound 0.027); gemma-3-1b-it Q4_K_M fails its `gpu` and `gpu-ub32` rows,
+"gpu prompt 1 prefill: KL 1.1933e0 at position 13 over 5.2000e-1", mean KL
+0.1081 over 0.027 and top-k cosine 0.604233 under 0.710600, against the
+default's 0.3724, 0.02006 and 0.8679, which pass. Its float configurations pass
+with both on. That is the int8 mix of B-KQ-FMA-GEMM-UNVERIFIED, now seen on the
+MX550 too, so no row takes `gemm.kq_fma` there. `gemv.kq_fma` alone (decode
+only, prefill left on int8) is on there since 2026-11-30 by the device row
+`nvidia-mx550-gemv-kq-fma`: tg64 +20.4% (d0) and +14.5% (d4096) on Qwen3-0.6B,
++3.2% and +2.9% on gemma-3, every row passing, the moved checks in its evidence
+and the CHANGELOG. gemma-3's decode moves away with it whether or not its other
+formats stay on int8: with every decode format off int8 its `gpu-ub32`
+`topk_cos_min` read 0.953 against 0.946 with the row alone, and tg64 fell to
+14.7 t/s against 25.7 for the default in the same run, so that drift is the f32
+GEMV's, not a mix; the tuning table has no scope finer than a device, so the row
+cannot leave gemma out.
 
 ### B-P2P-CROSS-DRIVER — dma-buf sharing across Vulkan drivers is refused; evidence for an upstream report (2026-11-30)
 

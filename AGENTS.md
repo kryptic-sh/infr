@@ -50,10 +50,12 @@
 
 ## What to work on
 
-- Accuracy comes first. A performance change is accepted only when it has no
-  accuracy drawback: its output is unchanged, or at least as close to the CPU
-  reference as before, and the change shows that with a bit-identity check or
-  the tolerance harness. Fast and wrong is not an option.
+- Accuracy comes first. A performance change is accepted when its output stays
+  within the accuracy bounds: unchanged (shown by a bit-identity check), or held
+  to the CPU reference within the tolerance harness's rows on every model and
+  configuration it touches. Moving closer to the reference is not required, but
+  the change states what moved and by how much, and it never widens a bound to
+  fit. Fast and wrong, past a bound, is not an option.
 - Performance comes next, ahead of everything else in improvement work. Where
   accuracy costs speed, take the accuracy, then look for a way to win the speed
   back without giving it up. An accuracy gap that exists today is a defect to
@@ -113,9 +115,10 @@ missed in a pull request we then had to correct by hand:
 
 **Tests**
 
-- A performance change shows that its output did not change, or did not move
-  away from the CPU reference: the bit-identity check or the tolerance rows it
-  was held to. See "What to work on".
+- A performance change shows that its output did not change, or stays within the
+  tolerance rows on every model and configuration it touches, and states which
+  checks moved away from the CPU reference and by how much. See "What to work
+  on".
 - A fix comes with a test that fails without it, and the test exercises the line
   that changed. Say in the pull request that you saw it fail.
 - GPU tests are `#[ignore]`d and CI has no GPU, so a green run says nothing

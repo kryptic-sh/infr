@@ -25,8 +25,9 @@ after it: an unticked box means work still owed.
       config key, the README for a server route or request field, the tuning
       docs for a tuning parameter
 - [ ] A fix has a test that fails without it, and I saw it fail
-- [ ] A performance change shows its output is unchanged, or no further from the
-      CPU reference than before
+- [ ] A performance change shows its output is unchanged, or within the
+      tolerance rows on every model and configuration it touches, and states
+      what moved away from the CPU reference
 - [ ] New GPU tests use tolerance testing against a reference (the tolerance
       harness, or a host reference for one op), not a stored hash or golden
       value

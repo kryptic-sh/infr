@@ -1,0 +1,7 @@
+# `this_host_reports_its_caches` prints what each CI host reported (on Apple
+# silicon, `hw.perflevel0.cpusperl2` against `hw.logicalcpu`; on Linux, the
+# SKIP line when sysfs hides the caches). nextest hides a passing test's
+# output, so show this one's even when it passes.
+[[profile.default.overrides]]
+filter = 'package(infr-plat) & test(=cache::tests::this_host_reports_its_caches)'
+success-output = "immediate"

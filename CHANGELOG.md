@@ -120,11 +120,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   divided by its whole sharing count: two workers on two processors of a 16-way
   L3 were each given a sixteenth of it, not half. For prefill, which reads
   `Caches::per_thread`, that share is the L2's: a process allowed one SMT
-  sibling of a core had its L2 share halved, and one allowed two E-cores of a
-  four-core cluster had it quartered, so its prefill blocks were sized for less
-  cache than it had. `Caches::detect` also holds each instance's sharing count
-  to the processors it reports, so a VM guest that reports its host's wider
-  cluster no longer overcounts.
+  sibling of a core had its L2 share halved, now whole, and one allowed two
+  E-cores of a four-core cluster had that cluster's share quartered, now halved
+  (a hybrid part still takes its smallest share across core types), so prefill
+  blocks could be sized for less cache than the process had. `Caches::detect`
+  also holds each instance's sharing count to the processors it reports, so a VM
+  guest that reports its host's wider cluster no longer overcounts.
 - **The Vulkan KV allocation-cost probe measures beside a held allocation.** It
   measured each allocation as the only one in its heap, freeing it before the
   next round, so memory a driver sets up for a heap's first allocation was

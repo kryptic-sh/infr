@@ -114,9 +114,13 @@ against a misspelt `sysctl` name, a wrong or swapped `hw.cacheconfig` index, a
 dropped zero-size filter and an optional `hw.logicalcpu`.
 `this_host_reports_its_caches` now runs on macOS too, where the `test` matrix's
 `macos-15` leg runs the workspace's nextest suite: it asserts an OS answer with
-plausible sizes, sharing within the processors there are, and on Apple silicon
-one L1d and one L2 per performance level, matching `hw.perflevelN.l1dcachesize`.
-S6 is done when that leg passes.
+plausible sizes, sharing that widens level by level (`sort` holds it to the
+processors there are; the test does not assert that), and on Apple silicon one
+L1d and one L2 per performance level, matching `hw.perflevelN.l1dcachesize`. S6
+is done when that leg passes; record the line it prints
+(`hw.perflevel0.cpusperl2` against `hw.logicalcpu`, shown on success by
+`.config/nextest.toml`) beside the pass, to settle whether the guest reports a
+cluster wider than itself.
 
 Found on the way, and fixed with it: a VM guest can report its host's cluster,
 wider than the guest, so the reader now holds every instance's sharing to the

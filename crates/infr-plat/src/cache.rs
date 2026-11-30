@@ -894,8 +894,8 @@ mod tests {
     }
 
     /// This host's detection answers from the OS (Windows, Linux and macOS always report caches)
-    /// with sizes each level plausibly has and sharing within the processors there are. On
-    /// Apple silicon the answer is the performance-level reading, one instance per level and
+    /// with sizes each level plausibly has and sharing that widens level by level (`sort`, not
+    /// this test, holds the sharing to the processors there are). On Apple silicon the answer is the performance-level reading, one instance per level and
     /// performance level. On x86 CPUID agrees with it on the L1d and L2 sizes where every core
     /// has the same ones (CPUID describes only the core it runs on).
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -911,6 +911,8 @@ mod tests {
             );
             return;
         }
+        // Printed on success too (`.config/nextest.toml`), so each CI host's report is logged.
+        eprintln!("{c:?}");
         assert_eq!(c.source, Source::Os, "{c:?}");
         assert!(c.usable(), "{c:?}");
         assert!(c.logical >= available(), "{c:?}");
@@ -926,7 +928,7 @@ mod tests {
         assert!(c.l3.is_empty() || widest(&c.l2) <= widest(&c.l3), "{c:?}");
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         {
-            // Whether a VM guest reports a cluster wider than itself, for the CI log.
+            // Whether a VM guest reports a cluster wider than itself.
             eprintln!(
                 "hw.perflevel0.cpusperl2 {:?}, hw.logicalcpu {:?}",
                 imp::int("hw.perflevel0.cpusperl2"),

@@ -12,14 +12,14 @@
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_EXT_control_flow_attributes : require
 // -DBF16CM (opt-in, RDNA4 bf16 WMMA; see adapter.rs `bf16cm_ok`): swaps the coopmat A/B operand
-// type float16_t -> bfloat16_t and drops the f16 clamp on FMT_BF16 weights — bf16 keeps its full
-// 8-bit exponent range end to end (no value narrowed to f16's tighter max-normal 65504) since the
-// weight bits (already bf16-truncated f32, an exact decode) and f32 activations both cast
-// straight to bfloat16_t instead of routing through float16_t. Every OTHER structural choice
+// type float16_t -> bfloat16_t, so FMT_BF16 weights keep bf16's full 8-bit exponent range end
+// to end: the weight bits (already bf16-truncated f32, an exact decode) and f32 activations both
+// cast straight to bfloat16_t. The default build casts them to float16_t and nothing saturates
+// the cast, so it loses bf16's range beyond f16's. Every OTHER structural choice
 // (staging, tiling, A_GLOBAL, dqblk, epilogue) is untouched: CMTYPE is a pure token substitution
 // for the coopmat operand type, so the default (non-BF16CM) build is byte-identical to before
 // this existed. Replaces the old standalone native_gemm_bf16cm.comp measurement kernel (retired —
-// this is the SAME tuned production warptile as the f16-clamped native_gemm_warp_bf16, so it
+// this is the SAME tuned production warptile as the f16-operand native_gemm_warp_bf16, so it
 // should match that kernel's speed while keeping bf16's accuracy).
 #ifdef BF16CM
 #extension GL_EXT_bfloat16 : require

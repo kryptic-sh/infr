@@ -628,12 +628,12 @@ RDNA4, whose +0.65% (below) is within a clock difference.
 - **bf16 coopmat GEMM** — `native_gemm_warp.comp` `-DBF16CM` variant
   (`INFR_BF16_COOPMAT=1`, default-off): the PRODUCTION warptile with
   `bfloat16_t` operands instead of `float16_t` (a `CMTYPE` macro; default build
-  byte-identical, verified via .spv md5), reading bf16 weights exactly (no f16
-  clamp). Its value is **precision faithfulness** — preserves bf16's exponent
-  range instead of clamping to f16 (max 65504). **But it is ~12-27% SLOWER than
-  the f16-clamp path, and that gap is the bf16 WMMA itself, not a missing
-  optimization.** Per-op profiling (RDNA4 Qwen3-0.6B-BF16, pp512, SAME shape +
-  SAME non-A_GLOBAL variant): `native_gemm_warp_bf16` (f16) 769.9µs vs
+  byte-identical, verified via .spv md5), reading bf16 weights exactly (never
+  narrowed to f16). Its value is **precision faithfulness** — preserves bf16's
+  exponent range instead of narrowing to f16 (max 65504). **But it is ~12-27%
+  SLOWER than the f16-operand path, and that gap is the bf16 WMMA itself, not a
+  missing optimization.** Per-op profiling (RDNA4 Qwen3-0.6B-BF16, pp512, SAME
+  shape + SAME non-A_GLOBAL variant): `native_gemm_warp_bf16` (f16) 769.9µs vs
   `native_gemm_warp_bf16cm` (bf16) 865.1µs @ 1024×6144 (+12%; +27% on narrow).
   Identical kernel/staging/ tiling — only the coopmat operand type differs →
   **RDNA4's `bfloat16_t` coopMatMulAdd runs slower than `float16_t`'s** (likely

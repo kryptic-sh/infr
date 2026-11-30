@@ -20,7 +20,8 @@
 //  • Shared: (64+64)*(32+1)*4B = 16.5 KB « the 64 KB Arc SLM budget (no double buffer — the
 //    barrier discipline below is the mmq family's, race lesson included).
 //  • bf16 stays NATIVE end to end: FMT_BF16 reads the raw bf16 bits and shifts <<16 into f32
-//    registers — no f16 clamp (full exponent range), no f32 upconvert of the weight buffer.
+//    registers — never narrowed to f16 (full exponent range), no f32 upconvert of the weight
+//    buffer.
 //  • No f16 arithmetic/storage extensions at all: f16 words unpack via the CORE
 //    unpackHalf2x16, so the kernel is dispatchable even where shaderFloat16 is off.
 //

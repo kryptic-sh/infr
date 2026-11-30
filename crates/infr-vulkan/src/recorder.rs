@@ -3404,10 +3404,10 @@ impl<'a> Recorder<'a> {
     /// NATIVE bf16 cooperative-matrix (WMMA) prefill GEMM: `c = a · Wᵀ`, `a` f32 activations, `w`
     /// raw bf16 weight (native_decode.glsl FMT_BF16), gated by the adapter behind
     /// `INFR_BF16_COOPMAT=1` + `caps.bf16_coopmat`. This is the `-DBF16CM` build of the SAME
-    /// production `native_gemm_warp.comp` kernel `native_gemm_warp_bf16` (the f16-clamped path)
-    /// uses — only the coopmat A/B operand type differs (bfloat16_t, no f16 clamp on FMT_BF16
-    /// weights); staging/tiling/epilogue are byte-for-byte the same tuned warptile, so this should
-    /// match `native_gemm_warp_bf16`'s speed while keeping bf16's full exponent range (see
+    /// production `native_gemm_warp.comp` kernel `native_gemm_warp_bf16` (the f16-operand path)
+    /// uses — only the coopmat A/B operand type differs (bfloat16_t, so FMT_BF16 weights are not
+    /// narrowed to f16); staging/tiling/epilogue are byte-for-byte the same tuned warptile, so this
+    /// should match `native_gemm_warp_bf16`'s speed while keeping bf16's full exponent range (see
     /// `native_gemm_warp.comp`'s BF16CM doc). `c` is `ceil(m/64)*64` rows (same padding convention
     /// as `matmul_native`). Picks the WIDE (BN=256, BK=32) tile when `n%256==0`, else the NARROW_N
     /// (BN=128, BK=64) tile — mirrors `matmul_f8cm_q8_0`'s wide/narrow pick; the caller
@@ -4106,8 +4106,8 @@ impl<'a> Recorder<'a> {
     }
     /// Non-coopmat float-weight prefill GEMM (the "fma-warp" tier): `c = a·W[w_base]ᵀ`, `a` f32
     /// activations, `w` raw f16/bf16/f32 words read NATIVELY (bf16 keeps its full exponent
-    /// range — bits shifted `<<16` into f32 registers, no f16 clamp and no upconverted weight
-    /// copy). Shared-memory fma warptile (BM=64×BN=64×BK=32, 256 threads, TM=TN=4 register
+    /// range — bits shifted `<<16` into f32 registers, never narrowed to f16, and no upconverted
+    /// weight copy). Shared-memory fma warptile (BM=64×BN=64×BK=32, 256 threads, TM=TN=4 register
     /// block — see `native_gemm_fma.comp` for the Intel Arc design constraints: no subgroup
     /// ops, no f16 extensions, 16.5 KB LDS, modest registers). Beats the per-row scalar GEMVs by
     /// amortizing each weight element across the 64-row tile, does NOT need to beat coopmat.

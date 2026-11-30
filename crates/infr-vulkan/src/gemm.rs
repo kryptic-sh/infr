@@ -1339,7 +1339,7 @@ pub(crate) fn native_gemm_f8cm_q8_0_prepack_n128_spv() -> &'static [u32] {
 /// SPIR-V for the NATIVE bf16 cooperative-matrix (WMMA) variant of the production
 /// `native_gemm_warp` kernel, WIDE tile (BM=64xBN=256) — `-DFMT_BF16 -DBF16CM`, gated behind
 /// `INFR_BF16_COOPMAT=1` + `caps.bf16_coopmat` (see `native_gemm_warp.comp`'s BF16CM doc). Same
-/// tuned warptile as `native_gemm_warp_bf16_spv`'s f16-clamped path, just bf16-typed coopmat
+/// tuned warptile as `native_gemm_warp_bf16_spv`'s f16-operand path, just bf16-typed coopmat
 /// operands — replaces the old standalone `native_gemm_bf16cm.comp` measurement kernel.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn native_gemm_warp_bf16cm_spv() -> &'static [u32] {

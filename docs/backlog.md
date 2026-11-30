@@ -26,18 +26,6 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
-### B-PRECISION-COMMENTS — two code comments the precision review found stale (2026-11-30)
-
-**Kind:** stale text in code, not fixed (docs-only commit; these need a code
-commit). `gemm.kq_fma`'s `rule` string in
-`crates/infr-vulkan/src/tuning/families.rs` says the tile put gemma-3 outside
-its FloatNoCoopmat row; that predates the Kahan fix (gemma-3 now measures
-3.4e-4, `docs/gpu-tolerance.md`, "The fp32 K-quant prefill GEMM in the float
-runs"). The header of `crates/infr-vulkan/shaders/native_gemm_warp.comp` calls
-the bf16 build "f16-clamped", but nothing clamps: the bf16 `dqblk` is exact and
-`CMTYPE(v[kk])` casts straight to f16. Fix both with the first slice of plan 22,
-or alone. The rest of the review is plan 22.
-
 ### B-MASKED-V-NAN — masked keys still multiply V in the prefill attention kernels (2026-11-30)
 
 **Kind:** an accuracy gap found by reading code during the `attn_nc_fa` GQA tile
@@ -2352,11 +2340,10 @@ when a pull request forced them:
 - **The emulated-dot tier** (drivers that do not report the packed int8 dot as
   accelerated: Polaris, Vega, older Intel): `gemm.kq_fma` (PR #112) failed
   gemma-3's row when forced and is now default off on every device (with no int8
-  arm running it also fails gemma-3's FloatNoCoopmat row on the integrated GPU);
-  `gemv.kq_fma` (PR #107, default on there) passes the whole gate forced but is
-  further from the reference on gemma-3, inside its bound, so it stays on (the
-  owner's rule: a kernel that passes its rows stays on). The figures are in
-  B-KQ-FMA-GEMM-UNVERIFIED.
+  arm running, its float-row gap is fixed); `gemv.kq_fma` (PR #107, default on
+  there) passes the whole gate forced but is further from the reference on
+  gemma-3, inside its bound, so it stays on (the owner's rule: a kernel that
+  passes its rows stays on). The figures are in B-KQ-FMA-GEMM-UNVERIFIED.
 - **To do:** for every default that depends on a device fact (the tuning
   parameters in `tuning/families.rs` whose default is a rule, and every kernel
   tier chosen from capabilities: no f16 matrix units, no int8 dot at all,

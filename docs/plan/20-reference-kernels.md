@@ -71,10 +71,11 @@ Candidates, in `quant_linear` / `nc_gemm_choice` / `float_linear` order:
 - **Int8, two codes** (`gemm.mmq_lo`, non-coopmat tier only): prefill mean KL at
   the float runs' order (gemma-3 1e-6 to 3e-5), but still int8.
 - **f16 coopmat:** `native_gemm_warp*` and `gemm_proj*`, with activations and
-  weights in f16. bf16 weights are cast to f16 with no clamp
-  (`native_gemm_warp.comp`, `CMTYPE(v[kk])` after the exact bf16 `dqblk`), so a
-  value past 65504 becomes inf; the f16 activation cast in `store_f16.comp` does
-  not saturate either.
+  weights in f16. bf16 weights are cast to f16 with nothing to saturate them
+  (`native_gemm_warp.comp`, `CMTYPE(v[kk])` after the exact bf16 `dqblk`), so
+  they lose bf16's range beyond f16's (a value from 65520 up becomes inf under
+  round-to-nearest; the cast's rounding mode is the driver's); the f16
+  activation cast in `store_f16.comp` does not saturate either.
 - **f32:** the Kahan K-quant tile (`native_gemm_kq_fma`, `gemm.kq_fma`); the
   per-row f32 dequant GEMV (`native_gemv`, through
   `Recorder::linear_native_routed_at` at rows = m); the f32 dequant multi-row

@@ -1600,8 +1600,9 @@ fn kq_fma_follows_the_dot_fact() {
 }
 
 /// `gemm.kq_fma` is off by default on every device. Where int8 arms run, a prefill with only its
-/// Q4_0/Q4_K/Q6_K Linears on f32 measured further from the CPU reference than all-int8 (gemma-3);
-/// where none run, the tile put gemma-3 outside its FloatNoCoopmat row on the integrated GPU.
+/// Q4_0/Q4_K/Q6_K Linears on f32 measured further from the CPU reference than all-int8 (gemma-3,
+/// outside its Int8 row); where none run, the tile meets the float rows, but the default waits
+/// for that tier's prefill to be f32 throughout.
 /// `INFR_TUNE` turns it on, on any device; whether the device can then take the kernel (shared
 /// memory, grid width) is `kq_fma_plan`'s check.
 #[test]

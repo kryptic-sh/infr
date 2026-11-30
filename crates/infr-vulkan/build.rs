@@ -3324,14 +3324,14 @@ fn main() {
         // NATIVE bf16 cooperative-matrix (WMMA) variant of the SAME production warptile above —
         // gated behind INFR_BF16_COOPMAT=1 + caps.bf16_coopmat (RDNA4 native bf16 WMMA; see
         // adapter.rs `bf16cm_ok` / native_gemm_warp.comp's BF16CM doc). -DBF16CM swaps ONLY the
-        // coopmat A/B operand type (float16_t -> bfloat16_t, dropping the f16 clamp on FMT_BF16
-        // weights) — every other structural choice (staging, tiling, dqblk, epilogue) is the
-        // IDENTICAL tuned production kernel `native_gemm_warp_bf16` uses, so this should match its
-        // speed while keeping bf16's full exponent range. Replaces the old standalone
+        // coopmat A/B operand type (float16_t -> bfloat16_t, so FMT_BF16 weights are not
+        // narrowed to f16) — every other structural choice (staging, tiling, dqblk, epilogue) is
+        // the IDENTICAL tuned production kernel `native_gemm_warp_bf16` uses, so this should match
+        // its speed while keeping bf16's full exponent range. Replaces the old standalone
         // native_gemm_bf16cm.comp measurement kernel (retired: this variant subsumes it).
         // Default-off; correctness UNVALIDATED on this box (no bf16 coopmat hardware here —
         // compile-checked only), pending an RDNA4 run. No A_GLOBAL variant: the existing
-        // `native_gemm_warp_bf16` f16-clamp path doesn't use A_GLOBAL either (Bf16 isn't in
+        // `native_gemm_warp_bf16` f16-operand path doesn't use A_GLOBAL either (Bf16 isn't in
         // `native_gemm_warp_ag_build_spv`'s dtype match), so there's nothing to mirror there.
         (
             "native_gemm_warp",

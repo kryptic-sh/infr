@@ -330,6 +330,63 @@ fn sysfs(root: &std::path::Path) -> Option<Caches> {
     (!raws.is_empty()).then(|| sort(raws, cpus, Source::Os))
 }
 
+/// The caches macOS reports through `sysctlbyname`, read with `int` (an integer value by name,
+/// `None` when the name is unknown) and `cacheconfig` (`hw.cacheconfig`'s first four entries:
+/// the logical processors sharing each level, `[1]` = L1, `[2]` = L2, ...). Apple silicon: one
+/// representative instance per level and performance level (`hw.perflevelN.*`: P-cores are 0).
+/// Where no performance level reports a cache (Intel Macs): `hw.l{1d,2,3}cachesize` with
+/// `hw.cacheconfig`'s sharing.
+#[cfg(any(target_os = "macos", test))]
+fn sysctl(
+    int: impl Fn(&str) -> Option<u64>,
+    cacheconfig: impl FnOnce() -> Option<[u64; 4]>,
+) -> Option<Caches> {
+    let logical = int("hw.logicalcpu")? as usize;
+    let mut raws = Vec::new();
+    let levels = int("hw.nperflevels").unwrap_or(0);
+    for p in 0..levels {
+        let key = |k: &str| int(&format!("hw.perflevel{p}.{k}")).map(|v| v as usize);
+        if let Some(b) = key("l1dcachesize") {
+            raws.push(Raw {
+                level: 1,
+                bytes: b,
+                logical: 1,
+            });
+        }
+        if let (Some(b), Some(n)) = (key("l2cachesize"), key("cpusperl2")) {
+            raws.push(Raw {
+                level: 2,
+                bytes: b,
+                logical: n,
+            });
+        }
+        if let (Some(b), Some(n)) = (key("l3cachesize"), key("cpusperl3")) {
+            raws.push(Raw {
+                level: 3,
+                bytes: b,
+                logical: n,
+            });
+        }
+    }
+    if raws.is_empty() {
+        let share = cacheconfig()?;
+        for (level, name) in [
+            (1u8, "hw.l1dcachesize"),
+            (2, "hw.l2cachesize"),
+            (3, "hw.l3cachesize"),
+        ] {
+            if let Some(b) = int(name).filter(|&b| b > 0) {
+                raws.push(Raw {
+                    level,
+                    bytes: b as usize,
+                    logical: (share[level as usize] as usize).max(1),
+                });
+            }
+        }
+    }
+    (!raws.is_empty()).then(|| sort(raws, logical, Source::Os))
+}
+
 /// One CPUID deterministic-cache-parameters subleaf (leaf 4 on Intel, `0x8000001D` on AMD, same
 /// layout) as `(level, bytes, logical processors sharing it)`, or `None` for the terminating
 /// null subleaf. Instruction caches come back as level 0, which [`sort`] drops. The sharing
@@ -438,10 +495,10 @@ mod imp {
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use super::{sort, Caches, Raw, Source};
+    use super::Caches;
 
     /// An integer `sysctlbyname` value (4 or 8 bytes wide), or `None` when the name is unknown.
-    fn int(name: &str) -> Option<u64> {
+    pub(super) fn int(name: &str) -> Option<u64> {
         let c = std::ffi::CString::new(name).ok()?;
         let mut v = [0u8; 8];
         let mut len = v.len();
@@ -481,54 +538,9 @@ mod imp {
         (rc == 0 && len >= 32).then(|| [v[0], v[1], v[2], v[3]])
     }
 
-    /// Apple silicon: one representative instance per level and performance level
-    /// (`hw.perflevelN.*`: P-cores are 0). Intel Macs: `hw.l{1d,2,3}cachesize` with
-    /// `hw.cacheconfig`'s sharing.
+    /// [`super::sysctl`] over this host's live values.
     pub(super) fn os() -> Option<Caches> {
-        let logical = int("hw.logicalcpu")? as usize;
-        let mut raws = Vec::new();
-        let levels = int("hw.nperflevels").unwrap_or(0);
-        for p in 0..levels {
-            let key = |k: &str| int(&format!("hw.perflevel{p}.{k}")).map(|v| v as usize);
-            if let Some(b) = key("l1dcachesize") {
-                raws.push(Raw {
-                    level: 1,
-                    bytes: b,
-                    logical: 1,
-                });
-            }
-            if let (Some(b), Some(n)) = (key("l2cachesize"), key("cpusperl2")) {
-                raws.push(Raw {
-                    level: 2,
-                    bytes: b,
-                    logical: n,
-                });
-            }
-            if let (Some(b), Some(n)) = (key("l3cachesize"), key("cpusperl3")) {
-                raws.push(Raw {
-                    level: 3,
-                    bytes: b,
-                    logical: n,
-                });
-            }
-        }
-        if raws.is_empty() {
-            let share = cacheconfig()?;
-            for (level, name) in [
-                (1u8, "hw.l1dcachesize"),
-                (2, "hw.l2cachesize"),
-                (3, "hw.l3cachesize"),
-            ] {
-                if let Some(b) = int(name).filter(|&b| b > 0) {
-                    raws.push(Raw {
-                        level,
-                        bytes: b as usize,
-                        logical: (share[level as usize] as usize).max(1),
-                    });
-                }
-            }
-        }
-        (!raws.is_empty()).then(|| sort(raws, logical, Source::Os))
+        super::sysctl(int, cacheconfig)
     }
 }
 
@@ -777,24 +789,102 @@ mod tests {
         assert_eq!(decode_cpuid_cache(0, 0, 0), None);
     }
 
-    /// This host's detection answers from the OS (Windows and Linux always report caches), and
-    /// on x86 CPUID agrees with it on the L1d and L2 sizes where every core has the same ones
-    /// (CPUID describes only the core it runs on).
-    #[cfg(any(windows, target_os = "linux"))]
+    /// The macOS reading over recorded `sysctl` values, keyed by the names macOS uses: an M1
+    /// (4 P-cores with 128K L1d and one 12M L2, 4 E-cores with 64K L1d and one 4M L2, no L3)
+    /// reads one instance per performance level, P first, and never asks for `hw.cacheconfig`;
+    /// an Intel Mac (4 cores x 2, 32K L1d and 256K L2 per core, one 8M L3) reads the flat names
+    /// with `hw.cacheconfig`'s sharing.
+    #[test]
+    fn macos_sysctl_values_read() {
+        let lookup = |values: &[(&str, u64)]| {
+            let map: std::collections::HashMap<String, u64> =
+                values.iter().map(|&(k, v)| (k.to_owned(), v)).collect();
+            move |name: &str| map.get(name).copied()
+        };
+        let m1 = lookup(&[
+            ("hw.logicalcpu", 8),
+            ("hw.nperflevels", 2),
+            ("hw.perflevel0.l1dcachesize", 128 << 10),
+            ("hw.perflevel0.l2cachesize", 12 << 20),
+            ("hw.perflevel0.cpusperl2", 4),
+            ("hw.perflevel1.l1dcachesize", 64 << 10),
+            ("hw.perflevel1.l2cachesize", 4 << 20),
+            ("hw.perflevel1.cpusperl2", 4),
+            // The flat names Apple silicon also reports (the P-cores'): not what is read.
+            ("hw.l1dcachesize", 128 << 10),
+            ("hw.l2cachesize", 12 << 20),
+        ]);
+        let c = sysctl(&m1, || panic!("Apple silicon read hw.cacheconfig")).expect("reads");
+        assert_eq!(c.l1d, vec![inst(128 * K, 1), inst(64 * K, 1)]);
+        assert_eq!(c.l2, vec![inst(12 * M, 4), inst(4 * M, 4)]);
+        assert_eq!(c.l3, Vec::new());
+        assert_eq!((c.logical, c.source), (8, Source::Os));
+        assert!(c.usable());
+
+        let intel = lookup(&[
+            ("hw.logicalcpu", 8),
+            ("hw.l1dcachesize", 32 << 10),
+            ("hw.l2cachesize", 256 << 10),
+            ("hw.l3cachesize", 8 << 20),
+        ]);
+        let c = sysctl(&intel, || Some([8, 2, 2, 8])).expect("reads");
+        assert_eq!(c.l1d, vec![inst(32 * K, 2)]);
+        assert_eq!(c.l2, vec![inst(256 * K, 2)]);
+        assert_eq!(c.l3, vec![inst(8 * M, 8)]);
+        assert_eq!(c.logical, 8);
+        // Neither performance levels nor `hw.cacheconfig`, or no processor count: no answer.
+        assert_eq!(sysctl(&intel, || None), None);
+        assert_eq!(sysctl(lookup(&[]), || Some([1, 1, 1, 1])), None);
+    }
+
+    /// This host's detection answers from the OS (Windows, Linux and macOS always report caches)
+    /// with sizes each level plausibly has and sharing within the processors there are. On
+    /// Apple silicon the answer is the performance-level reading, one instance per level and
+    /// performance level. On x86 CPUID agrees with it on the L1d and L2 sizes where every core
+    /// has the same ones (CPUID describes only the core it runs on).
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn this_host_reports_its_caches() {
         let c = Caches::detect();
         if cfg!(target_os = "linux") && c.source != Source::Os {
             eprintln!(
-                "SKIP this_host_reports_its_caches: no cache information under \
-                 /sys/devices/system/cpu (a container or VM that hides it); detection fell back \
-                 to {:?}",
+                "SKIP this_host_reports_its_caches: no cache information under                  /sys/devices/system/cpu (a container or VM that hides it); detection fell back                  to {:?}",
                 c.source
             );
             return;
         }
         assert_eq!(c.source, Source::Os, "{c:?}");
         assert!(c.usable(), "{c:?}");
+        assert!(c.logical >= available(), "{c:?}");
+        let plausible = |v: &[Instance], bytes: std::ops::RangeInclusive<usize>| {
+            v.iter()
+                .all(|i| bytes.contains(&i.bytes) && (1..=c.logical).contains(&i.logical))
+        };
+        assert!(plausible(&c.l1d, 8 * K..=M), "L1d: {c:?}");
+        assert!(plausible(&c.l2, 64 * K..=64 * M), "L2: {c:?}");
+        assert!(plausible(&c.l3, M..=1 << 30), "L3: {c:?}");
+        let widest = |v: &[Instance]| v.iter().map(|i| i.logical).max().unwrap_or(0);
+        assert!(widest(&c.l1d) <= widest(&c.l2), "{c:?}");
+        assert!(c.l3.is_empty() || widest(&c.l2) <= widest(&c.l3), "{c:?}");
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            let levels = imp::int("hw.nperflevels").expect("Apple silicon has performance levels");
+            assert!(levels >= 1, "hw.nperflevels {levels}");
+            assert_eq!(
+                c.l1d.len() as u64,
+                levels,
+                "one L1d per performance level: {c:?}"
+            );
+            assert_eq!(
+                c.l2.len() as u64,
+                levels,
+                "one L2 per performance level: {c:?}"
+            );
+            for (p, i) in c.l1d.iter().enumerate() {
+                let read = imp::int(&format!("hw.perflevel{p}.l1dcachesize"));
+                assert_eq!(read, Some(i.bytes as u64), "perflevel{p} L1d: {c:?}");
+            }
+        }
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if let Some(id) = cpuid() {
             let one_size = |v: &[Instance]| v.iter().all(|i| i.bytes == v[0].bytes);

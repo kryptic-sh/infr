@@ -69,6 +69,41 @@ probe (`uma_probe.rs`; results in `perf/vulkan-uma-memory.md`).
   forced `staged` arm; turning Resizable BAR off is the owner's call). The XTX
   drives the desktop, so its read spreads reached 49%.
 
+### B-MULTI-GPU-GAPS — multi-GPU modes infr does not have yet (2026-12-02)
+
+**Kind:** features to support later (owner, 2026-12-02: "we will need to support
+those later as well"). **Blocked on:** nothing; each is its own plan.
+
+What infr has (Vulkan only): pipeline layer split (`multi.pipeline`), tensor
+parallel (`multi.tensor_parallel`), expert parallel with a replicated router and
+one all-reduce per MoE layer (`multi.expert_parallel`), and `infr multi`, which
+hosts several models, each on its own device, routed by model id. Transport is
+dma-buf P2P with a host-RAM fallback. What the common serving stacks (vLLM,
+SGLang, TensorRT-LLM; llama.cpp locally) do that infr does not, from general
+knowledge as of 2026-12, not re-checked against their current releases:
+
+- **Tensor parallel has never run end to end in a test** (B4): a two-GPU smoke
+  run is owed; this box has the RX 7900 XTX and the Raphael iGPU, on one driver.
+- **Data-parallel replicas of one model behind one endpoint.** `infr multi`
+  routes a request by its `model` field to one entry (`AppState::multi`); no
+  load balancing across several copies of the same model was found (read in
+  code, not run). Wanted: N replicas on N devices, a router spreading requests
+  by load, and later by KV-prefix locality (send a request where its prefix is
+  already cached).
+- **Prefill/decode disaggregation:** prefill on one device or pool, decode on
+  another, with the KV cache moved between them over P2P.
+- **All-to-all MoE dispatch:** expert parallel that sends each token only to the
+  ranks owning its experts, instead of replicating attention and routing on
+  every rank; scales further at the cost of dispatch traffic.
+- **Context / sequence parallel:** one very long sequence's attention split
+  across devices.
+- **Host stalls in the all-reduce:** where a device pair lacks the external
+  semaphore path, tensor parallel host-waits twice a layer
+  (`AllReduceMode::P2pHostFence`, `tp_allreduce.rs`).
+- **Mixed devices:** plans 25 and 26 resolve memory paths and cache sizing per
+  device; each mode above must keep doing so (no figure of one card applied to
+  another), and a multi-model or multi-device run is part of their gates.
+
 ### B-IGPU-STAGED-UPLOAD-CORRUPT — large staged uploads land wrong on the Raphael iGPU (2026-12-01)
 
 **Kind:** data corruption, pre-existing, cause not proven. **Blocked on:** the

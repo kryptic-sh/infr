@@ -269,6 +269,13 @@ fn decode_refusal(be_: &VulkanBackend, graph: &Graph) -> Option<DecodeRefusal> {
     if be_.cfg().kernels.vulkan.no_replay {
         return Some(DecodeRefusal::NoReplayKnob);
     }
+    graph_decode_refusal(graph)
+}
+
+/// Why `graph` itself could not replay, whatever the configuration says: [`decode_refusal`] less
+/// the `no_replay` knob. `None` for a single-token decode the replay lowering serves, which
+/// [`execute_static`] then lowers the same way when it runs one.
+fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
     // Producer opt-out (see `Graph::no_decode_replay`): the replay tape's `_dyn` kernels are only
     // reassociation-equivalent to the static recording, and some consumers (DiffusionGemma's
     // entropy-bound denoise, which chaotically amplifies a 1-ULP KV delta on the prefill frontier
@@ -973,7 +980,9 @@ fn fusion_cfg(be_: &VulkanBackend) -> infr_core::fusion::FusionCfg<'static> {
 /// - `Static`: the classic per-execute recording — the pos is a push constant (read from the
 ///   `positions` tensor up front into `rope_pos`), the graph's baked `pos`/`kv_len` drive the rest.
 /// - `Dynamic`: the record-once path — the `_dyn` kernels read pos/kv_len from the `params` SSBO, so
-///   the SAME recording replays across tokens. Only reachable for a [`decode_eligible`] graph.
+///   the SAME recording replays across tokens. Taken for a [`decode_eligible`] graph, and by
+///   [`execute_static`] for a graph only the configuration keeps off the replay
+///   ([`graph_decode_refusal`] is `None`), so its decode has the replay's bits.
 enum RopeMode<'a> {
     Static(&'a HashMap<u32, usize>),
     Dynamic(&'a dyn Buffer),
@@ -5049,9 +5058,10 @@ pub(crate) fn decode_replay_ready(be_: &VulkanBackend, plan: &dyn Plan) -> bool 
         .is_some_and(|plan| replays(be_, plan))
 }
 
-/// The error for a plan that will not be replayed but was built to be (`Graph::replay_only`):
-/// recording it statically would decode every token at the position baked into it. `Ok` for
-/// every other graph.
+/// The error for a plan that will not be replayed but was built to be (`Graph::replay_only`). A
+/// static walk decodes such a graph at its live position only where it lowers it in the replay's
+/// mode ([`graph_decode_refusal`] is `None`); this backstop refuses the plan either way, and the
+/// caller builds per-token graphs instead. `Ok` for every other graph.
 fn refuse_replay_only(be_: &VulkanBackend, plan: &VkDecodePlan) -> Result<()> {
     if !plan.graph.replay_only {
         return Ok(());
@@ -5071,8 +5081,8 @@ fn refuse_replay_only(be_: &VulkanBackend, plan: &VkDecodePlan) -> Result<()> {
     };
     Err(be(format!(
         "vulkan adapter: refusing to run a graph built for record-once decode replay \
-         (Graph::replay_only) statically, which would decode every token at its baked position: \
-         this backend will not replay it ({why})"
+         (Graph::replay_only) on a backend that will not replay it ({why}); build per-token \
+         graphs instead"
     )))
 }
 
@@ -5482,59 +5492,9 @@ fn record_decode_replay(
                 );
             }
             let wsub = streamed_addr(op)?;
-            // Peephole: fuse Op::Linear (f32, m<=4) + Op::GatedAct (Gelu, strided up) into one
-            // e2b_gate dispatch for E2B per-layer inp_gate projections. `e2b_gate` binds a
-            // resident weight, so a streamed one keeps the plain Linear.
-            if let (
-                None,
-                Op::Linear {
-                    x,
-                    weight,
-                    dst,
-                    m,
-                    in_f,
-                    out_f,
-                    ..
-                },
-            ) = (wsub, op)
-            {
-                if graph.desc(*weight).dtype == infr_core::DType::F32
-                    && *m <= 4
-                    && op_idx + 1 < graph.ops.len()
-                {
-                    if let Op::GatedAct {
-                        gate: g_gate,
-                        up: g_up,
-                        dst: g_dst,
-                        act: Activation::Gelu,
-                        up_off: g_off,
-                        up_stride: g_stride,
-                        ..
-                    } = &graph.ops[op_idx + 1]
-                    {
-                        if *g_gate == *dst && *g_dst == *dst && *g_stride > 0 {
-                            let (w_, x_, up_, y_) = (
-                                resolve(&scratch, bindings, *weight)?,
-                                resolve(&scratch, bindings, *x)?,
-                                resolve(&scratch, bindings, *g_up)?,
-                                resolve(&scratch, bindings, *dst)?,
-                            );
-                            rec.e2b_gate(
-                                w_,
-                                x_,
-                                up_,
-                                *g_off as usize,
-                                *g_stride as usize,
-                                y_,
-                                *m as usize,
-                                *in_f as usize,
-                                *out_f as usize,
-                            );
-                            skip_op.insert(op_idx + 1);
-                            continue;
-                        }
-                    }
-                }
+            if lower_e2b_gate(graph, op_idx, op, &rec, &scratch, bindings, wsub.is_some())? {
+                skip_op.insert(op_idx + 1);
+                continue;
             }
             lower_op(
                 be_,
@@ -5684,9 +5644,75 @@ fn submit_nowait(
     })
 }
 
-/// Per-execute static recording: allocate `Internal` scratch fresh, record every op via `lower_op`
-/// (Static mode — pos as a push constant read from `positions[0]`), submit + wait. Used for prefill
-/// batches and every ineligible decode (gemma/E2B/MoE/qwen35).
+/// The decode replay's one fusion beyond `plan_fusions`: an f32 `Op::Linear` of at most four rows
+/// whose output the next op gates (`Op::GatedAct`, Gelu, strided up: E2B's per-layer inp_gate
+/// projection) records as one `e2b_gate` dispatch. Returns whether it fused, in which case the
+/// caller skips that next op. The replay recording and [`execute_static`]'s replay-mode walk both
+/// call it, so a decode lowers this pair alike whichever of them runs it. `e2b_gate` binds a
+/// resident weight, so a `streamed` one keeps the plain Linear.
+#[allow(clippy::too_many_arguments)]
+fn lower_e2b_gate(
+    graph: &Graph,
+    op_idx: usize,
+    op: &Op,
+    rec: &Recorder<'_>,
+    scratch: &[Option<Box<dyn Buffer>>],
+    bindings: &Bindings,
+    streamed: bool,
+) -> Result<bool> {
+    let Op::Linear {
+        x,
+        weight,
+        dst,
+        m,
+        in_f,
+        out_f,
+        ..
+    } = op
+    else {
+        return Ok(false);
+    };
+    if streamed
+        || graph.desc(*weight).dtype != infr_core::DType::F32
+        || *m > 4
+        || op_idx + 1 >= graph.ops.len()
+    {
+        return Ok(false);
+    }
+    let Op::GatedAct {
+        gate: g_gate,
+        up: g_up,
+        dst: g_dst,
+        act: Activation::Gelu,
+        up_off: g_off,
+        up_stride: g_stride,
+        ..
+    } = &graph.ops[op_idx + 1]
+    else {
+        return Ok(false);
+    };
+    if *g_gate != *dst || *g_dst != *dst || *g_stride == 0 {
+        return Ok(false);
+    }
+    rec.e2b_gate(
+        resolve(scratch, bindings, *weight)?,
+        resolve(scratch, bindings, *x)?,
+        resolve(scratch, bindings, *g_up)?,
+        *g_off as usize,
+        *g_stride as usize,
+        resolve(scratch, bindings, *dst)?,
+        *m as usize,
+        *in_f as usize,
+        *out_f as usize,
+    );
+    Ok(true)
+}
+
+/// Per-execute static recording: allocate `Internal` scratch fresh, record every op via `lower_op`,
+/// submit + wait. Used for prefill batches, every decode the replay cannot serve, and a decode it
+/// could serve but is kept off (the `no_replay` knob, a paged MoE model). The first two lower in
+/// Static mode (pos as a push constant read from `positions[0]`); the last in the replay's own
+/// Dynamic mode, its `params` written from that position.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Result<()> {
     be_.note_static_execute();
@@ -5732,7 +5758,38 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     // `PagedStream`'s doc. Every non-paged graph (the overwhelming common case) never touches any
     // of this and records exactly like before — one recorder, one submit.
     let mut rec = Some(be_.recorder()?);
-    let mode = RopeMode::Static(&rope_pos);
+    // A decode the replay could serve, run here because the `no_replay` knob is set or a pager
+    // forbids replay, takes the replay's own lowering, executed once with `params` set from the
+    // host as the replay's host fallback sets them. The static `rope`/`store`/`attention` builds
+    // are only reassociation-equivalent to the `_dyn` ones, so without this the decode's bits
+    // would depend on which path ran it (a paged MoE model's on its VRAM headroom).
+    let live_params = match graph_decode_refusal(graph) {
+        None => {
+            // The first positions tensor in graph order, as the replay takes it.
+            let pos = graph
+                .ops
+                .iter()
+                .find_map(|op| match op {
+                    Op::QkNormRope { positions, .. } | Op::Rope { positions, .. } => {
+                        rope_pos.get(&positions.0).copied()
+                    }
+                    _ => None,
+                })
+                .ok_or_else(|| be("vulkan adapter: a replayable decode has no positions tensor"))?
+                as u32;
+            let params = be_.alloc(8, BufferUsage::Staging)?;
+            let mut pbytes = [0u8; 8];
+            pbytes[0..4].copy_from_slice(&pos.to_le_bytes());
+            pbytes[4..8].copy_from_slice(&(pos + 1).to_le_bytes());
+            be_.upload(params.as_ref(), &pbytes)?;
+            Some(params)
+        }
+        Some(_) => None,
+    };
+    let mode = match &live_params {
+        Some(params) => RopeMode::Dynamic(params.as_ref()),
+        None => RopeMode::Static(&rope_pos),
+    };
     let mut dyn_args: Vec<DynAttnCtx> = Vec::new();
     let mut pool: ScratchPool = HashMap::new();
     let mut mmv_memo: Option<(TensorId, usize, usize, &'static str)> = None;
@@ -5786,9 +5843,15 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     // (`infr_core::exec::live_ops`). Only the WALK is shared: everything between ops below (the
     // submit splitter, the shutdown poll, the paged-MoE hand-off, the dense-streaming stage) is
     // device-specific and stays here, so this path keeps its own loop body rather than an
-    // `OpDispatch`. `record_decode_replay` can't even use this much — its skip set is MUTATED
-    // mid-walk by the E2B `Linear`+`GatedAct` peephole.
+    // `OpDispatch`.
+    //
+    // The op `lower_e2b_gate` folded into the one before it, in a replay-mode walk: `live_ops`
+    // borrows the skip set for the whole walk, so the fold is held here rather than added to it.
+    let mut fused_away: Option<usize> = None;
     for (op_idx, op) in infr_core::exec::live_ops(&graph.ops, &skip_op) {
+        if fused_away == Some(op_idx) {
+            continue;
+        }
         be_.op_math_begin(graph, op);
         // ── shutdown (SIGINT/SIGTERM) ─────────────────────────────────────────────────────────
         // Polled HERE — at the op/submit boundary INSIDE the forward — and not merely between
@@ -5854,6 +5917,31 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         }
         // Every error exit below goes through `abort_segment`: the segment being recorded has no
         // `Drop`, so a bare `?` here would leak its descriptor pools.
+        if live_params.is_some() {
+            let streamed = match op {
+                Op::Linear { weight, .. } => match resolve(&scratch, bindings, *weight) {
+                    Ok(w) => {
+                        let wid = crate::pager::buffer_identity(w);
+                        be_.dense_pager()
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .is_some_and(|s| s.is_streamed(wid))
+                    }
+                    Err(e) => return Err(abort_segment(be_, rec.take(), e)),
+                },
+                _ => false,
+            };
+            let segment = rec.as_ref().expect("segment always Some between ops");
+            match lower_e2b_gate(graph, op_idx, op, segment, &scratch, bindings, streamed) {
+                Ok(true) => {
+                    fused_away = Some(op_idx + 1);
+                    continue;
+                }
+                Ok(false) => {}
+                Err(e) => return Err(abort_segment(be_, rec.take(), e)),
+            }
+        }
         if let Op::MoeFfn { gate_exps, .. } = op {
             let gbuf = match resolve(&scratch, bindings, *gate_exps) {
                 Ok(b) => b,

@@ -610,53 +610,67 @@ staging, or the backend's own allocations, B-NV-BACKEND-OPEN-COST). Look at
 `SeamModel::preload_held` against the session's `room_after_weights` on the
 MX550.
 
-### B-MX550-SYNTH-MOE-TOL — the synthetic MoE's greedy check fails on the MX550: paged and resident experts differ in bits (2026-12-01)
+### B-MX550-SYNTH-MOE-TOL — the synthetic MoE's greedy check still fails on the MX550: the card pages it (2026-12-01)
 
-**Kind:** finding, cause narrowed, not fixed. `gpu_seam_tolerance_synthetic_moe`
-(`forced::SYNTHETIC_MOE`) fails on the MX550 (`INFR_DEV=Vulkan1`, NVIDIA
-620.73.04), rerun alone on a release build of `f30c3229`; it passes on the Intel
-Xe1 (`INFR_DEV=Vulkan0`).
+**Kind:** finding, half fixed. `gpu_seam_tolerance_synthetic_moe`
+(`forced::SYNTHETIC_MOE`) passes every tolerance row on the MX550
+(`INFR_DEV=Vulkan1`, NVIDIA 620.73.04), where it fails the greedy check, and
+passes on the Intel Xe1.
 
-**Every tolerance row passes.** Across its runs the worst KL is 1.09e-4, the
-worst top-k cosine 0.999945 and the worst logit deviation 2.88e-3. At most 1 of
-422 routing selections differs from the CPU reference, and none past the 3.3e-4
-near tie.
+**Fixed: the bits of a paged decode.** Every greedy generation on this card ran
+with its experts paged, and a paged model never replays (`replays` in
+`adapter.rs`). It therefore took the static per-token decode, whose `rope`,
+`store` and attention builds are only reassociation-equivalent to the replay's
+`_dyn` ones. With paging forced (`paging.cache`) the Xe1 showed the same: the
+next step's logits differed at 63 of 64 entries. A resident run with
+`kernels.vulkan.no_replay` differed the same way, so paging was not the cause.
+`execute_static` now lowers a decode the replay could serve
+(`graph_decode_refusal` is `None`) the way the replay does, with `params` set
+from the host. `gpu_seam_tolerance_static_decode_is_the_replayed_bits` and
+`gpu_seam_tolerance_paged_experts_are_the_resident_bits` hold this; both failed
+without the change (1943 of 2048 logits and 63 of 64).
 
-**What fails is the greedy check's bit comparison.** On prompts 1 and 2, after
-both the chained and the replayed generation, the next step's logits differ from
-the per-token path's at 60 to 63 of the 64 vocabulary entries ("it left other KV
-behind"). Each generation also "made 0 decode recordings, not one replayed for
-every step". Prompt 0 matches. On the Xe1 each generation makes its one
-recording.
+**Left: the card pages a 6 MB MoE model.** `moe_expert_budget` holds back
+`MOE_ACT_HEADROOM`, a fixed 2 GiB sized on Llama 4 Scout's 37 GB placement,
+whatever the model or the card. On the MX550, 1551433728 bytes were allocatable
+against 2511936 of dense weights, 262144 of KV and 6291456 of experts (a probe,
+2026-12-01). The budget came out 0, so every MoE model pages there and never
+replays. The greedy check then fails with "made 0 decode recordings, not one
+replayed for every step". On this card the paged-experts test skips, saying why.
+Wanted: a headroom sized from what the pager and the activations actually take
+for this model, so a small model on a small card stays resident.
 
-**The cause, from a probe printing `replays`' inputs on every plan execution**
-(one run): the check's backends do not place the experts alike.
+### B-DECODE-ATTN-REPLAY-DEPTH — the static decode attention was faster at depth than the replay's (2026-12-01)
 
-- 642 executions had `moe_paged = true` and an eligible plan. A paged MoE model
-  is never replayed (`replays` in `adapter.rs`), which is why the generations
-  made no recording.
-- 848 had the experts resident.
-- 319 were the per-token driver's (`INFR_SEAM_NO_REPLAY`), resident.
+**Kind:** performance lead, not investigated. Before the static path took the
+replay's lowering (B-MX550-SYNTH-MOE-TOL), Qwen3-0.6B tg64 at d4096 on that path
+ran 20.1 to 20.2 t/s on the Intel Xe1 and 64.2 to 64.3 on the NVIDIA MX550. With
+the replay's kernels (`attn_live`, `attn_partial_dynac_bda`,
+`attn_combine_live`) it runs 19.7 to 19.9 and 63.7 to 63.8. Those were three
+alternated rounds under `agent-lock perf`, `INFR_SEAM_NO_REPLAY=1`. The replayed
+decode is the default, so whatever the static path's own split did better at
+depth (its chunk policy, `attn_chunk::static_chunk` against the self-chunking
+prologue, or its kernel choice) is a lead for the default decode at depth. It
+must keep the replayed and static paths on one lowering.
 
-So on this 2 GiB card the generations run with paged experts while the per-token
-path they are held to bit for bit runs resident. The two placements' decodes
-differ in their low bits; both stay inside the tolerance rows.
+### B-REPLAY-ONLY-STATIC — a paged MoE model could run its one replay plan statically (2026-12-01)
 
-These do not change it (every run still fails the same way): `gemv.kq_fma`,
-`mmv_mw.decode_int8` and `device.i8_dot` off, `mmv_mw.moe_float` on, and
-`quant_q8.experts_hi` either way.
+**Kind:** performance lead, not built. A `Graph::replay_only` plan is refused on
+a backend that will not replay it (`refuse_replay_only`), so a paged MoE model
+builds a fresh graph per token. `execute_static` now lowers a graph the replay
+could serve (`graph_decode_refusal` is `None`) in the replay's mode, at the
+position read that execute. Such a plan would decode correctly there, without a
+rebuild per token. Before lifting the refusal for those graphs, check that
+nothing else in the static walk reads a baked position.
 
-**Next:**
+### B-E2B-GATE-BITS — `e2b_gate` claims bit identity with the unfused pair, untested (2026-12-01)
 
-- Find why one backend of the check pages a model this small: the fit on a 2 GiB
-  card with the other backends of the run open.
-- **Decided (owner, 2026-12-01): paged MoE must be bit-identical to fully
-  resident MoE.** The check is right to compare them, and the paged expert path
-  not matching the resident one bit for bit is the defect: output must not move
-  with VRAM headroom. Find which kernel, precision or summation order the paged
-  path takes that the resident one does not, make them agree, and add a test
-  that holds a paged and a resident run of the same model bit for bit (it fails
-  today on the MX550).
+**Kind:** doc claim not verified. `Recorder::e2b_gate`'s doc says it is
+bit-identical to a separate f32 `Linear` and `GatedAct`. Its shader reduces each
+output over 64 threads in a shared-memory tree, while the f32 GEMV it replaces
+(`linear_f32_mo`, `linear_f32r_*`) has its own reduction, so that is unlikely.
+The replay and the static path's replay-mode walk now share the fusion
+(`lower_e2b_gate`), so neither path depends on the claim. Test it or reword it.
 
 ### B-SMALL-CARD-COVERAGE — what the GPU tests skip on a 2 GB card (2026-11-30)
 

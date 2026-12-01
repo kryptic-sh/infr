@@ -1904,8 +1904,9 @@ pub struct Graph {
     /// The producer built this graph for record-once decode replay, and it is correct ONLY when
     /// replayed: its positions and KV lengths are baked for the first decoded token, and the
     /// caller executes the one compiled plan for every later token, advancing only the bound
-    /// positions. Run statically, each of those tokens would write its KV row at the baked
-    /// position and attend the baked length, which is wrong output with no error.
+    /// positions. Run statically by a walk that reads the baked positions, each of those tokens
+    /// would write its KV row at the baked position and attend the baked length, which is wrong
+    /// output with no error.
     ///
     /// A backend asked to execute such a plan in a way that would not decode each position
     /// correctly (it will not replay the plan, and its static walk would read the baked

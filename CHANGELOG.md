@@ -283,7 +283,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   E2B per-layer gate; the logit softcap takes the same clamp) now clamps its
   argument to where `tanh` is already exactly ±1, which changes no value on a
   correct driver.
-
+- **A Vulkan decode no longer changes its bits with the path that ran it.** A
+  decode the record-once replay could serve, run on the static per-token path
+  instead (`kernels.vulkan.no_replay`, or a paged MoE model, which never
+  replays), now takes the replay's own lowering, its E2B gate fusion included.
+  Before, its RoPE, KV write and attention kernels were only
+  reassociation-equivalent to the replay's, so a paged MoE model's output moved
+  with the device's VRAM headroom. Against the static path's own kernels before
+  this, Qwen3-0.6B tg64 on that path measured +2.3% at d0 and −1.5% at d4096 on
+  the Intel Xe1, and within the noise at d0 and −0.8% at d4096 on the NVIDIA
+  MX550; on the RX 7900 XTX +18% at d0 and level at d4096, on the Raphael iGPU
+  +8% at d0 and −0.6% at d4096 (both under the AMD Windows driver, three
+  alternated rounds). A paged MoE model's decode was not measured. The replayed
+  path, the default, is unchanged.
 - **A Gemma-4 E2B file whose `per_layer_token_embd.weight` has fewer rows than
   `token_embd.weight` is refused at load**, naming both counts. Every token id
   is gathered from that table, so a short one (llama.cpp's gemma4 loader

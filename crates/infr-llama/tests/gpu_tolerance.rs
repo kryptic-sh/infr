@@ -875,6 +875,150 @@ fn gpu_seam_tolerance_own_routing_is_the_selection_it_runs() {
     }
 }
 
+/// Paging moves expert weights; it does not change the arithmetic. On every run of the synthetic
+/// MoE's rows, a production greedy generation with every expert layer paged (`paging.cache` set,
+/// which pages the experts whatever room the device has) samples the resident generation's tokens
+/// and leaves the same KV behind: the step after it gives the same logits bit for bit, as the
+/// greedy check demands of a generation against the per-token path. The control: a paged model is
+/// never replayed, so the paged generation made no decode recording and the resident one made its
+/// one, and a generation that silently stayed resident cannot pass for a paged one. A run whose
+/// own configuration turns the replay off (`kernels.vulkan.no_replay`) leaves the control nothing
+/// to tell the two apart by, so it is left out; the static decode is held to the replayed one by
+/// `gpu_seam_tolerance_static_decode_is_the_replayed_bits`.
+/// A card short of room pages a model on its own, so while the two paths differed a model's
+/// output moved with the device's headroom.
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn gpu_seam_tolerance_paged_experts_are_the_resident_bits() {
+    let _guard = forced::watchdog("the paged-experts check", forced::GATE_TIMEOUT);
+    let case = forced::open_case(forced::SYNTHETIC_MOE).expect("synthetic model");
+    if infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(
+        forced::env_cfg(),
+    )))
+    .is_none()
+    {
+        eprintln!("skip: no Vulkan device");
+        return;
+    }
+    let prompt = &case.prompts[2];
+    let runs = infr_llama::tolerance::gate::runs_for(forced::SYNTHETIC_MOE).expect("its row");
+    for (name, _) in runs {
+        let edit = forced::gpu_config_edit(name);
+        let mut probe = (**case.model.engine_config()).clone();
+        edit(&mut probe);
+        if probe.kernels.vulkan.no_replay {
+            continue;
+        }
+        let generate = |paged: bool| {
+            case.model
+                .greedy_tail_vulkan(
+                    |c: &mut infr_llama::EngineConfig| {
+                        edit(c);
+                        if paged {
+                            c.paging.cache = Some(infr_core::SizeSpec::Bytes(PAGED_CACHE));
+                        }
+                    },
+                    prompt,
+                    forced::N_DECODE,
+                )
+                .unwrap_or_else(|e| panic!("{name}, paged {paged}: {e:#}"))
+        };
+        let resident = generate(false);
+        if resident.recordings == 0 {
+            // No recording without paging.cache: the device paged the model on its own (a card
+            // whose MoE expert budget leaves the experts no room), so there is no resident run
+            // here to hold the paged one to. A resident decode that stopped replaying for another
+            // reason fails the gate's greedy check, which counts recordings, on every other device.
+            eprintln!(
+                "skip: {name}: the resident generation made no decode recording; this device \
+                 pages the synthetic MoE without paging.cache"
+            );
+            continue;
+        }
+        let paged = generate(true);
+        assert_eq!(
+            (resident.recordings, paged.recordings),
+            (1, 0),
+            "{name}: the resident generation must replay one recording and the paged one none"
+        );
+        assert_eq!(
+            paged.ids, resident.ids,
+            "{name}: paging changed the sampled tokens"
+        );
+        let differ = paged
+            .row
+            .iter()
+            .zip(&resident.row)
+            .filter(|(a, b)| a.to_bits() != b.to_bits())
+            .count();
+        assert!(
+            differ == 0,
+            "{name}: after a paged generation the next step's logits differ from the resident \
+             one's at {differ} of {} tokens",
+            paged.row.len()
+        );
+    }
+}
+
+/// The decode's bits do not depend on which path ran it. On the synthetic MoE and the synthetic
+/// dense model, a forced run on the static per-token decode (`kernels.vulkan.no_replay`) gives the
+/// replayed decode's logits bit for bit at every position: a decode the replay could serve takes
+/// the replay's own lowering when it runs statically. The control: the replayed run built the
+/// replay's position advance (`params_advance`) and the static run did not, so each ran its own
+/// path.
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn gpu_seam_tolerance_static_decode_is_the_replayed_bits() {
+    use infr_llama::seam::{ForcedOn, PrefillHead};
+    let _guard = forced::watchdog("the static-decode check", forced::GATE_TIMEOUT);
+    if infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(
+        forced::env_cfg(),
+    )))
+    .is_none()
+    {
+        eprintln!("skip: no Vulkan device");
+        return;
+    }
+    for key in [forced::SYNTHETIC_MOE, "synthetic-f32"] {
+        let case = forced::open_case(key).expect("synthetic model");
+        let r = forced::forced_reference(&case.model, &case.prompts[2], forced::N_DECODE);
+        let run = |no_replay: bool| {
+            forced::forced_along(
+                &case.model,
+                ForcedOn::Vulkan,
+                |c: &mut infr_llama::EngineConfig| {
+                    forced::gpu_config_edit("gpu")(c);
+                    c.kernels.vulkan.no_replay = no_replay;
+                },
+                PrefillHead::All,
+                &r,
+                r.routing.as_ref(),
+            )
+        };
+        let (replayed, stat) = (run(false), run(true));
+        let advance = |g: &infr_llama::seam::ForcedLogits| g.kernels.contains(&"params_advance");
+        assert!(
+            advance(&replayed) && !advance(&stat),
+            "{key}: the replayed run must advance its params on the device and the static run not"
+        );
+        let differ = replayed
+            .logits
+            .iter()
+            .zip(&stat.logits)
+            .filter(|(a, b)| a.to_bits() != b.to_bits())
+            .count();
+        assert!(
+            differ == 0,
+            "{key}: the static decode changed {differ} of {} logits from the replayed one",
+            replayed.logits.len()
+        );
+    }
+}
+
+/// The paged-experts check's pager budget: far more than the synthetic MoE's experts, so the
+/// pager holds them all and the check compares arithmetic, not eviction.
+const PAGED_CACHE: u64 = 64 << 20;
+
 #[test]
 #[ignore = "needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
 fn gpu_seam_tolerance_qwen3() {

@@ -35,7 +35,7 @@ probe (`uma_probe.rs`; results in `perf/vulkan-uma-memory.md`).
   this probe.** Placement (`device_local` / `system`, integrated GPUs) and
   upload mode (`direct` / `staged`, any device-local placement), each `auto` by
   detection plus tuning-table rows, each forceable. Measured under the AMD
-  Windows driver only:
+  Windows driver and, since 2026-12-02, RADV:
   - Raphael iGPU: `device_local` stays the default. The int8 decode GEMV is 2.0
     to 3.4 times slower from allocated or imported anonymous system memory and
     1.6 to 2.1 times slower from an imported file mapping; no `system` arm
@@ -47,12 +47,20 @@ probe (`uma_probe.rs`; results in `perf/vulkan-uma-memory.md`).
     staged ring and reads at device speed afterwards (int8 GEMV within 8%,
     inside the spread). A row for `direct` where Resizable BAR is detected
     follows.
+  - Raphael iGPU under RADV: system memory reads as fast as device-local and
+    every allocated-`system` GEMV is within about 1%, so `system` costs no speed
+    there. It is capped by the 5.24 GiB system heap (half the device-local one),
+    and file-mapping imports are refused, so there is no zero copy.
+  - RX 9060 XT under RADV (Resizable BAR on): system memory over PCIe is 3.0 to
+    4.9 times slower; `direct` fills fastest.
 - **What the zero-copy refactor needs:** `VK_EXT_external_memory_host` (offered
-  on both devices, alignment 4096, types 1 and 3 importable). The loader's
-  read-only `Mmap::map` is refused (`ERROR_INVALID_EXTERNAL_HANDLE`, both host
-  handle types); a copy-on-write mapping imports at about 0.5 s per GiB. Whether
-  that pins private copies of the pages (doubling memory) is not measured.
-  Fallback per allocation: allocated `system` plus a memcpy.
+  on every device measured, alignment 4096; types 1 and 3 importable under the
+  AMD Windows driver, type 5 only under RADV). The loader's read-only
+  `Mmap::map` is refused (`ERROR_INVALID_EXTERNAL_HANDLE`, both host handle
+  types); a copy-on-write mapping imports at about 0.5 s per GiB under the AMD
+  Windows driver, and is refused under RADV. Whether that pins private copies of
+  the pages (doubling memory) is not measured. Fallback per allocation:
+  allocated `system` plus a memcpy.
 - **Today's UMA spill pays the system rate under the AMD Windows driver.**
   `probe_uma_overflow_type` picks type 1 on the Raphael iGPU, the
   `system/uncached` arm. Only a model past the 31.56 GiB device-local heap
@@ -62,12 +70,10 @@ probe (`uma_probe.rs`; results in `perf/vulkan-uma-memory.md`).
   arms' (same kernel, bit-identical output, every round). Allocating an extra 1
   GiB of weights first changed nothing, so it is not arena-block order. The int8
   path decode takes on that card is not affected. Not investigated further.
-- **Owed:** the same probe under RADV on the Raphael iGPU (where the
-  device-local heap was shown to be GTT by placement, not by a read-bandwidth
-  measurement, so `system` may tie there), Intel and NVIDIA integrated GPUs, and
-  a discrete card without Resizable BAR (not measurable here except as the
-  forced `staged` arm; turning Resizable BAR off is the owner's call). The XTX
-  drives the desktop, so its read spreads reached 49%.
+- **Owed:** Intel and NVIDIA integrated GPUs, other RADV integrated GPUs (one
+  Raphael measured), and a discrete card without Resizable BAR (not measurable
+  here except as the forced `staged` arm; turning Resizable BAR off is the
+  owner's call). The XTX drives the desktop, so its read spreads reached 49%.
 
 ### B-MULTI-GPU-GAPS — multi-GPU modes infr does not have yet (2026-12-02)
 
@@ -140,9 +146,10 @@ the upload, not the readback. Never seen on the RX 7900 XTX.
   which supports the driver reading.
 - **Options:** (a) on integrated devices take staging from system RAM (the same
   DRAM), with the 40 MiB round-trip as a test that is red today; (b) find the
-  cause first: the same probe under RADV on the Raphael tells driver from infr,
-  and a minimal reproduction would go to AMD. The iGPU zero-copy placement work
-  (the probe on `umaprobe`) may remove staging on integrated devices altogether.
+  cause first: RADV on the Raphael (above) points at the driver, so a minimal
+  reproduction would go to AMD. The iGPU zero-copy placement work (plan 25) may
+  remove staging on integrated devices under the AMD Windows driver, where file
+  mappings import; under RADV they are refused, so staging stays there.
 - **The placement probe did not reproduce it:** in `uma_probe.rs` the staging
   ring in type 2 (6 fills of 512 MiB, every read checked) and the 40 MiB
   one-shot round trip (20 of 20 right) were clean on Raphael, so the trigger

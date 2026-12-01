@@ -2,17 +2,37 @@
 // Probe-only: reads a buffer the way bw_scan.comp does (every thread streams consecutive words, so
 // DRAM sees one linear stream), but folds the words into an integer checksum that depends on each
 // word's position, so the host can tell whether the device read exactly the bytes it wrote: a block
-// read from the wrong offset changes the result, which a float sum would not. Nothing in production
-// dispatches it.
+// read from the wrong offset changes the result, which a float sum would not.
+//
+// -DSWEEP (`bw_sweep`) reads the buffer `passes` times in one dispatch, for the last-level cache
+// sweep (`llc.rs`): a buffer that fits a cache is served from it on every pass after the first,
+// and one dispatch keeps the dispatch cost out of a small buffer's time. Each pass starts one
+// workgroup further into the buffer, so a thread does not find its own words of the last pass in
+// its compute unit's private cache. Nothing in production dispatches the plain build; the sweep
+// runs when `device.llc_bytes` is first read and no setting, row or kept file gives it.
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+#ifdef SWEEP
+layout(push_constant) uniform PC { uint n_vec4; uint passes; } pc;
+#else
 layout(push_constant) uniform PC { uint n_vec4; } pc;
+#endif
 layout(binding = 0) readonly buffer SB { uvec4 s[]; };
 layout(binding = 1) writeonly buffer OB { uvec4 o[]; };
 
 void main() {
-    uint i = gl_GlobalInvocationID.x;
     uint stride = gl_NumWorkGroups.x * 256u;
     uvec4 acc = uvec4(0u);
-    for (; i < pc.n_vec4; i += stride) acc ^= s[i] + uvec4(i);
+#ifdef SWEEP
+    for (uint p = 0u; p < pc.passes; ++p) {
+        uint shift = (p * 256u) % pc.n_vec4;
+        for (uint i = gl_GlobalInvocationID.x; i < pc.n_vec4; i += stride) {
+            uint j = i + shift;
+            if (j >= pc.n_vec4) j -= pc.n_vec4;
+            acc ^= s[j] + uvec4(j + p);
+        }
+    }
+#else
+    for (uint i = gl_GlobalInvocationID.x; i < pc.n_vec4; i += stride) acc ^= s[i] + uvec4(i);
+#endif
     o[gl_GlobalInvocationID.x] = acc;
 }

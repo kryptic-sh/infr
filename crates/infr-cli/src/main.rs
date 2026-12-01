@@ -343,7 +343,9 @@ enum Against {
 enum TuneCmd {
     /// The device, the key the tuning table matches it by, the rows that matched, then every
     /// parameter's value and the level it came from (default, a table row, the tuning file, or a
-    /// config / environment / command-line setting).
+    /// config / environment / command-line setting). Settles the last-level cache figure
+    /// (`device.llc_bytes`), running the bandwidth sweep once if no setting, row or kept
+    /// measurement gives it.
     Show {
         /// Vulkan device (`Vulkan0`, `Vulkan1`, …). Unset = the default device.
         #[arg(long)]
@@ -421,7 +423,9 @@ enum Cmd {
     /// List the Vulkan GPUs infr can see — index, name, type, VRAM — marking the device the
     /// default (no `--dev`) path binds. The index is the `--dev VulkanN` / `INFR_DEV` handle; CPU
     /// devices (llvmpipe, lavapipe) are not listed and take no index. Reports each device's
-    /// external-memory extensions (GPU↔GPU / dma-buf feasibility).
+    /// external-memory extensions (GPU↔GPU / dma-buf feasibility) and its last-level cache
+    /// figure (`device.llc_bytes`) where a setting, a table row or a kept measurement gives it,
+    /// without opening the device; `infr tune show` measures a device that has none.
     Devices,
     /// The per-device Vulkan kernel tuning parameters: which value each one has on a device and
     /// where it came from (`show`), every parameter with its range and default rule (`list`), or
@@ -1085,7 +1089,8 @@ fn resolve(model: &str, cfg: &Config) -> anyhow::Result<(PathBuf, Option<PathBuf
 }
 
 /// `infr devices` — enumerate the Vulkan physical devices (index/name/type/VRAM), mark the default
-/// pick, and report external-memory extensions so the multi-GPU campaign can see the P2P surface.
+/// pick, and report external-memory extensions so the multi-GPU campaign can see the P2P surface,
+/// and each device's last-level cache figure as far as it is known without opening the device.
 fn cmd_devices(cfg: &Config) -> anyhow::Result<()> {
     let devs = infr_vulkan::VulkanBackend::enumerate_devices(cfg).map_err(|e| anyhow!("{e}"))?;
     if devs.is_empty() {
@@ -1140,8 +1145,23 @@ fn cmd_devices(cfg: &Config) -> anyhow::Result<()> {
                 ext.join(", ")
             }
         );
+        // print-ok: program OUTPUT — the `infr devices` / `infr resolve` listing users pipe.
+        println!("           last-level cache: {}", llc_line(&d.llc));
     }
     Ok(())
+}
+
+/// `infr devices`' last-level cache line: the figure and where it came from.
+fn llc_line(f: &infr_vulkan::LlcFigure) -> String {
+    match f.bytes {
+        None => f.source.clone(),
+        Some(0) => format!("not known ({})", f.source),
+        Some(b) => format!(
+            "{:.1} MiB, {b} bytes ({})",
+            b as f64 / (1u64 << 20) as f64,
+            f.source
+        ),
+    }
 }
 
 /// `infr tune`: `show` and `list` print the tuning parameter set of one Vulkan device, resolved
@@ -1151,7 +1171,9 @@ fn cmd_tune(action: &TuneCmd, cfg: &Arc<Config>) -> anyhow::Result<()> {
     match action {
         TuneCmd::Show { json, .. } => {
             let be = tune_backend(cfg)?;
-            let report = be.tuning_report();
+            // Settles `device.llc_bytes`, measuring it if nothing gives it yet: this is where a
+            // user looks for the figure.
+            let report = &be.tuning_report_measured();
             if *json {
                 // print-ok: program OUTPUT — the `infr tune show --json` document.
                 println!("{}", serde_json::to_string_pretty(&tune_json(report))?);

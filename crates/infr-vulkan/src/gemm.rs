@@ -1020,6 +1020,12 @@ pub(crate) fn bw_check_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/bw_check.spv"))))
 }
+/// SPIR-V for the last-level cache sweep's read (`bw_check.comp` built with `-DSWEEP`); see
+/// `llc.rs`.
+pub(crate) fn bw_sweep_spv() -> &'static [u32] {
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    S.get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/bw_sweep.spv"))))
+}
 /// SPIR-V (kernel-cache name + words) for [`native_gemm_fma_kernel_name`]'s pick; the sole weight
 /// build — production dispatches it via [`crate::recorder::Recorder::matmul_fma_at`] (the
 /// adapter's `nc_prefill_gemm`, resident or streamed); [`crate::recorder::Recorder::matmul_fma`]

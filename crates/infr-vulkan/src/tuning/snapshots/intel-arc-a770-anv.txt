@@ -5,6 +5,7 @@ rows: none
 
 device.sg_pref               16     default
 device.i8_dot                true   default
+device.llc_bytes             0      default
 gemv.variant                 reg    default
 gemv.kq_fma                  false  default
 gemv_rm.enabled              true   default

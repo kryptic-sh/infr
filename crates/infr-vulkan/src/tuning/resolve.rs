@@ -16,7 +16,7 @@
 //! through to the level below; a value the USER wrote (tuning file, config, environment, command
 //! line) that fails is a hard error naming where it came from.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use infr_core::config::{Config, TuneLevel};
 
@@ -52,13 +52,76 @@ struct Setting {
     label: String,
 }
 
+/// The user's tuning file, read and parsed once by [`read_tuning_file`].
+pub(crate) type TuningFile = (PathBuf, Vec<Row>);
+
+/// Read and parse the tuning file `cfg` names, if any: a listing that resolves several devices
+/// reads it once rather than once per device.
+pub(crate) fn read_tuning_file(cfg: &Config) -> Result<Option<TuningFile>, String> {
+    match &cfg.kernels.vulkan.tuning.file {
+        Some(path) => Ok(Some((path.clone(), read_file(path)?))),
+        None => Ok(None),
+    }
+}
+
 /// Resolve against the built-in table and the tuning file `cfg` names.
 pub(crate) fn resolve(facts: &DeviceFacts, cfg: &Config) -> Result<Resolved, String> {
-    let file = match &cfg.kernels.vulkan.tuning.file {
-        Some(path) => Some((path.as_path(), read_file(path)?)),
-        None => None,
-    };
-    resolve_with(facts, cfg, table::builtin(), file)
+    let file = read_tuning_file(cfg)?;
+    resolve_with_file(facts, cfg, file.as_ref())
+}
+
+/// [`resolve`], over a tuning file [`read_tuning_file`] already returned.
+pub(crate) fn resolve_with_file(
+    facts: &DeviceFacts,
+    cfg: &Config,
+    file: Option<&TuningFile>,
+) -> Result<Resolved, String> {
+    check_file(cfg, file);
+    resolve_with_file_quiet(facts, cfg, file)
+}
+
+/// [`resolve_with_file`] without the tuning file's and the config's own warnings: a listing that
+/// resolves several devices gives those once through [`check_file`].
+pub(crate) fn resolve_with_file_quiet(
+    facts: &DeviceFacts,
+    cfg: &Config,
+    file: Option<&TuningFile>,
+) -> Result<Resolved, String> {
+    resolve_only(
+        facts,
+        cfg,
+        table::builtin(),
+        file.map(|(path, rows)| (path.as_path(), rows.clone())),
+    )
+}
+
+/// The warnings that are a property of the tuning file and the config rather than of one device:
+/// a row conflict in the file, and a `disable` id that names no row. A listing that resolves
+/// several devices runs this once instead of repeating each warning per device.
+pub(crate) fn check_file(cfg: &Config, file: Option<&TuningFile>) {
+    check_scope(
+        cfg,
+        table::builtin(),
+        file.map(|(path, rows)| (path.as_path(), rows.as_slice())),
+    );
+}
+
+fn check_scope(cfg: &Config, builtin: &[Row], file: Option<(&Path, &[Row])>) {
+    if let Some((path, rows)) = file {
+        for c in table::conflicts(rows) {
+            tracing::warn!(
+                "[infr] tuning file {}: {c} — the later row wins",
+                path.display()
+            );
+        }
+    }
+    for id in &cfg.kernels.vulkan.tuning.disable {
+        let known = builtin.iter().any(|r| &r.id == id)
+            || file.is_some_and(|(_, rows)| rows.iter().any(|r| &r.id == id));
+        if !known {
+            tracing::warn!("[infr] tuning: kernels.vulkan.tuning.disable names no row `{id}`");
+        }
+    }
 }
 
 fn read_file(path: &Path) -> Result<Vec<Row>, String> {
@@ -69,6 +132,22 @@ fn read_file(path: &Path) -> Result<Vec<Row>, String> {
 
 /// [`resolve`] over explicit rows, for the tests: `builtin` stands in for the compiled-in table.
 pub(crate) fn resolve_with(
+    facts: &DeviceFacts,
+    cfg: &Config,
+    builtin: &[Row],
+    file: Option<(&Path, Vec<Row>)>,
+) -> Result<Resolved, String> {
+    check_scope(
+        cfg,
+        builtin,
+        file.as_ref().map(|(path, rows)| (*path, rows.as_slice())),
+    );
+    resolve_only(facts, cfg, builtin, file)
+}
+
+/// The resolution itself: what a device's facts and the settings make of the table and the file,
+/// with [`check_scope`]'s warnings left to the caller.
+fn resolve_only(
     facts: &DeviceFacts,
     cfg: &Config,
     builtin: &[Row],
@@ -97,12 +176,6 @@ pub(crate) fn resolve_with(
         note_row(row, &set, &mut rows_report, stage);
     }
     if let Some((path, rows)) = &file {
-        for c in table::conflicts(rows) {
-            tracing::warn!(
-                "[infr] tuning file {}: {c} — the later row wins",
-                path.display()
-            );
-        }
         for (i, row) in rows.iter().enumerate() {
             if disabled(&row.id) || !row.matcher.matches(facts) {
                 continue;
@@ -110,15 +183,6 @@ pub(crate) fn resolve_with(
             let label = format!("tuning file {} row", path.display());
             let set = row_settings(row, Stage::File, i, &label, &mut settings, Err)?;
             note_row(row, &set, &mut rows_report, Stage::File);
-        }
-    }
-    for id in &tcfg.disable {
-        let known = builtin.iter().any(|r| &r.id == id)
-            || file
-                .as_ref()
-                .is_some_and(|(_, rows)| rows.iter().any(|r| &r.id == id));
-        if !known {
-            tracing::warn!("[infr] tuning: kernels.vulkan.tuning.disable names no row `{id}`");
         }
     }
 

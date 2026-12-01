@@ -217,3 +217,62 @@ driver = "NVIDIA proprietary 620.73.04 (NVIDIA_PROPRIETARY)"
 date = "2026-12-02"
 command = "infr bench --dev Vulkan1 Qwen3-0.6B-Q4_K_M -p 0 -n 64 -d D -r 1 --set kernels.vulkan.tune.attn_split.decode_gqa_heads=G at d0 and d4096, G=1 against 2, 3 rounds with the order flipped each round, under agent-lock perf, release at main d586cbea; f16 KV, the default llama-bench workload"
 evidence = "tg64, G=1 -> G=2: d0 109.9/110.5/110.6 -> 108.3/108.9/110.1 t/s (-1.1%), d4096 67.7/66.7/66.8 -> 69.6/69.4/69.2 (+3.5%); d4096 is the deepest this 2 GiB card holds for this model (d8192 exceeds the session's KV capacity), so the depth gain is measured at one depth only; a shallow cost taken for the depth gain (AGENTS.md); output bit-identical (attn_decode_gqa_heads_are_bit_identical on this device); docs/perf/vulkan-long-context.md"
+# The last-level cache figures below are AMD's published Infinity Cache sizes, which are binary
+# megabytes. A row per driver, like every other row, though the figure is the card's: PCI id
+# 0x744c is also the RX 7900 XT (84 CUs, a smaller cache) and 0x7590 the RX 9060 (28 CUs), so the
+# rows also match on the compute-unit count.
+[[row]]
+id = "amd-proprietary-rx7900xtx-llc"
+match = { vendor = "amd", driver = "AMD_PROPRIETARY", device_id = "0x744c", cu_min = 96 }
+verified = "maintainer"
+params = { "device.llc_bytes" = 100663296 }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (Navi 31, 96 CUs)"
+driver = "AMD Windows driver (AMD_PROPRIETARY)"
+date = "2026-12-02"
+command = "none: AMD's published figure, read from https://www.amd.com/en/products/graphics/desktops/radeon/7000-series/amd-radeon-rx-7900xtx.html on 2026-12-02"
+evidence = "AMD Infinity Cache Technology: 96 MB (the product page's specifications)"
+
+[[row]]
+id = "radv-rx7900xtx-llc"
+match = { vendor = "amd", driver = "MESA_RADV", device_id = "0x744c", cu_min = 96 }
+verified = "maintainer"
+params = { "device.llc_bytes" = 100663296 }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (Navi 31, 96 CUs)"
+driver = "Mesa RADV (MESA_RADV)"
+date = "2026-12-02"
+command = "none: AMD's published figure, read from https://www.amd.com/en/products/graphics/desktops/radeon/7000-series/amd-radeon-rx-7900xtx.html on 2026-12-02"
+evidence = "AMD Infinity Cache Technology: 96 MB (the product page's specifications)"
+
+[[row]]
+id = "amd-proprietary-rx9060xt-llc"
+match = { vendor = "amd", driver = "AMD_PROPRIETARY", device_id = "0x7590", cu_min = 32 }
+verified = "maintainer"
+params = { "device.llc_bytes" = 33554432 }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 9060 XT (Navi 44, 32 CUs)"
+driver = "AMD Windows driver (AMD_PROPRIETARY)"
+date = "2026-12-02"
+command = "none: AMD's published figure, read from https://www.amd.com/en/products/graphics/desktops/radeon/9000-series/amd-radeon-rx-9060xt.html on 2026-12-02"
+evidence = "AMD Infinity Cache Technology: 32 MB (the product page's specifications)"
+
+[[row]]
+id = "radv-rx9060xt-llc"
+match = { vendor = "amd", driver = "MESA_RADV", device_id = "0x7590", cu_min = 32 }
+verified = "maintainer"
+params = { "device.llc_bytes" = 33554432 }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 9060 XT (Navi 44, 32 CUs)"
+driver = "Mesa RADV (MESA_RADV)"
+date = "2026-12-02"
+command = "none: AMD's published figure, read from https://www.amd.com/en/products/graphics/desktops/radeon/9000-series/amd-radeon-rx-9060xt.html on 2026-12-02"
+evidence = "AMD Infinity Cache Technology: 32 MB (the product page's specifications)"

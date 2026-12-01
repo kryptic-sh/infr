@@ -1,7 +1,10 @@
 # 26 — GPU work sized by the last-level cache
 
 **Status:** planned 2026-12-02 (owner, 2026-12-02: size GPU workloads by cache
-size, as the CPU side does). Queued after plan 25 S1.
+size, as the CPU side does). Queued after plan 25 S1. S1 (`device.llc_bytes`) is
+done ("S1, as built" below); its sweep's knee is checked against the published
+96 MiB on the RX 7900 XTX, and the RX 9060 XT (32 MiB), the Intel and NVIDIA
+devices are owed (B-LLC-SWEEP-LEFT in the backlog).
 
 ## Why
 
@@ -33,8 +36,8 @@ source.
 
 ## Design
 
-**A cache-size figure per device,** `device.llc_bytes`, resolved once at device
-open, in order:
+**A cache-size figure per device,** `device.llc_bytes`, settled per device, in
+order:
 
 1. a tuning-table row (device and driver keyed, like every other row), holding a
    published or measured figure;
@@ -43,6 +46,13 @@ open, in order:
    cache. It runs once and is kept with the other per-device results, so a later
    run does not pay for it;
 3. always overridable through `INFR_TUNE`, like any tuning value.
+
+As built (S1), a row or setting resolves at device open with every other
+parameter, but the measurement is settled the first time something reads the
+figure, not at open: until a decision reads it (S2), only `infr tune show` does,
+so an open costs nothing for a figure no decision uses yet. The measured figure
+is left out of the tuning hash, so the hash says whether two runs were set up
+alike, not how a measurement came out.
 
 A GPU cache is shared by every compute unit and by whatever else runs, so a
 "fits in cache" test is a threshold, not a guarantee: each decision that reads
@@ -83,14 +93,99 @@ devices), each with its own cache. So:
 
 ## Slices, in order
 
-| #   | Slice                                                                                                                                                                                                                                                                                                                                                                                                                                         | Note                                                            |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| S1  | `device.llc_bytes`: the table rows for the devices we know, the bandwidth-sweep fallback and where its result is kept, `infr tune show` and `infr devices` print it                                                                                                                                                                                                                                                                           | the sweep's knee checked against the published 96 MB and 32 MB  |
-| S2  | Cache-aware grouped decode: `attn_split.decode_gqa_heads` gains `auto` (the default), which groups a layer only when its K/V (`kv_len · nkv · hd` at the element size) exceeds `llc_bytes`, and only for a group ratio that wins there (under RADV on the 9060 XT, Qwen3-8B's four query heads a KV head gain 25.5% at d32768 while Qwen3-1.7B's two lose 1.8% at the same K/V size, so size alone does not decide); fixed values still force | A/B on the XTX, the Raphael, the 9060 XT, the Xe1 and the MX550 |
-| S3  | The decode attention chunk sized from `llc_bytes`, where the depth profile shows it matters (the Xe1's replay gap at depth is not the chunk: both builds run one chunk plan there, B-DECODE-ATTN-REPLAY-DEPTH)                                                                                                                                                                                                                                |                                                                 |
-| S4  | Prefill: the flash tile and the prefill chunk's re-read of the K/V prefix, after plan-flash slice B lands                                                                                                                                                                                                                                                                                                                                     | the flash rewrite changes what is worth sizing                  |
-| S5  | GEMM split-K and tile defaults for an unknown card from `llc_bytes`, beside the measured rows                                                                                                                                                                                                                                                                                                                                                 | default only; existing rows win                                 |
-| S6  | MoE: batching routed tokens per expert so each expert's weights are read once a batch, sized by `llc_bytes`                                                                                                                                                                                                                                                                                                                                   | after the whole-token MoE decode profile (B184)                 |
+| #   | Slice                                                                                                                                                                                                                                                                                                                                                                                                                                         | Note                                                                              |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| S1  | `device.llc_bytes`: the table rows for the devices we know, the bandwidth-sweep fallback and where its result is kept, `infr tune show` and `infr devices` print it                                                                                                                                                                                                                                                                           | the sweep's knee checked against the published 96 MB; the 32 MB (9060 XT) is owed |
+| S2  | Cache-aware grouped decode: `attn_split.decode_gqa_heads` gains `auto` (the default), which groups a layer only when its K/V (`kv_len · nkv · hd` at the element size) exceeds `llc_bytes`, and only for a group ratio that wins there (under RADV on the 9060 XT, Qwen3-8B's four query heads a KV head gain 25.5% at d32768 while Qwen3-1.7B's two lose 1.8% at the same K/V size, so size alone does not decide); fixed values still force | A/B on the XTX, the Raphael, the 9060 XT, the Xe1 and the MX550                   |
+| S3  | The decode attention chunk sized from `llc_bytes`, where the depth profile shows it matters (the Xe1's replay gap at depth is not the chunk: both builds run one chunk plan there, B-DECODE-ATTN-REPLAY-DEPTH)                                                                                                                                                                                                                                |                                                                                   |
+| S4  | Prefill: the flash tile and the prefill chunk's re-read of the K/V prefix, after plan-flash slice B lands                                                                                                                                                                                                                                                                                                                                     | the flash rewrite changes what is worth sizing                                    |
+| S5  | GEMM split-K and tile defaults for an unknown card from `llc_bytes`, beside the measured rows                                                                                                                                                                                                                                                                                                                                                 | default only; existing rows win                                                   |
+| S6  | MoE: batching routed tokens per expert so each expert's weights are read once a batch, sized by `llc_bytes`                                                                                                                                                                                                                                                                                                                                   | after the whole-token MoE decode profile (B184)                                   |
+
+**S2 reads the figure at a quiet point.** `VulkanBackend::llc` may run the
+sweep, and the sweep's segments and a forward's are added to one backend-wide
+GPU-time counter that both the submit splitter and the sweep read as a
+difference: a sweep inside a forward's window is charged to that forward and
+skews the splitter's learned throughput, and a forward completing inside the
+sweep's window is charged to the sweep and lowers the rate it measures. While a
+sweep runs (up to about a second on an integrated GPU) every other reader
+blocks. So S2 reads the figure after the open, or before or between forwards,
+never with segments in flight: a forward that needs it settles it before
+recording.
+
+## S1, as built
+
+- **The parameter.** `device.llc_bytes` (bytes, 0 = not known) is a tuning
+  parameter like any other, so a setting (`INFR_TUNE`, config, command line)
+  wins over a row. Its default, 0, stands for the measured figure. Read through
+  `VulkanBackend::llc`, which settles it once per backend: the setting or row,
+  else the kept file, else a sweep run then (`llc::settle`). Nothing reads it
+  yet but `infr tune show` (`VulkanBackend::tuning_report_measured`). The tuning
+  hash leaves the parameter out while it is at its default
+  (`families::MEASURED`), so a measurement's noise never moves the banner's
+  hash.
+- **The rows.** Device rows keyed by vendor, driver, PCI id and compute-unit
+  count, under both the AMD Windows driver and RADV: the RX 7900 XTX at 96 MiB
+  (`amd-proprietary-rx7900xtx-llc`, `radv-rx7900xtx-llc`) and the RX 9060 XT at
+  32 MiB (`amd-proprietary-rx9060xt-llc`, `radv-rx9060xt-llc`), from AMD's
+  product pages (read 2026-12-02, cited in each row). The CU count keeps them
+  off the RX 7900 XT and RX 9060, which share the PCI ids with smaller caches.
+  No other row: the Raphael iGPU, the Intel Xe1 and the MX550 take the sweep.
+- **The sweep** (`crates/infr-vulkan/src/llc.rs`). `bw_check.comp`'s `-DSWEEP`
+  build (`bw_sweep`) reads a buffer a given number of passes in one dispatch,
+  each pass starting one workgroup further in so no compute unit finds its own
+  words in its private cache. Sizes run from 64 KiB to 1 GiB, capped by fixed
+  limits (a quarter of the largest device-local heap, `maxStorageBufferRange`,
+  `maxMemoryAllocationSize`) and by a quarter of the device memory free to the
+  process (after `kernels.vulkan.vram_limit`), which moves with load; four to a
+  doubling; each is read once to warm, then three times for at least 256 MiB
+  each, timed by the segment timestamps on a queue family that writes them, the
+  fastest counting; a queue without timestamps falls back to the wall time from
+  before recording through the submit and wait, which includes the recording and
+  the submit's fixed cost and so reads the small sizes low. Its buffers are
+  plain device buffers, not activations, so they leave the activation high-water
+  mark alone, and a buffer that is not in device-local memory refuses the sweep
+  (0 for that process). The knee (`llc::knee`) takes the memory rate as the
+  median of the top octave, the last size reading at least 1.5 times that as the
+  end of the last cache level, that level's rate as the best within two octaves
+  below it (so a faster L2 under an Infinity Cache does not count), and the
+  effective size as where the rate crosses halfway between the two, interpolated
+  on log size.
+- **Where it is kept.** Beside the pipeline cache, in the infr cache directory:
+  `vk-llc-<vendor>-<device>-<name-hash>.bin` (the name hash keeps two cards that
+  share a PCI id, the RX 7900 XT and XTX at 0x744c, in separate files), sealed
+  with the shared `kernel_cache` envelope, keyed by driver version and device
+  name, payload the figure. A figure is kept only from a sweep that found a
+  positive knee and read up to the fixed limits (`Sweep::to_keep`): one the free
+  memory cut short could have stopped short of the memory plateau, and either
+  that or a sweep with no knee would otherwise stand until the next driver
+  version. Such a sweep's figure holds for its process only, and the next
+  process to read the figure measures again. Once kept, a figure stands until a
+  new driver version or until the file is deleted. The pipeline cache's switch,
+  `kernels.vulkan.pipeline_cache_disk`, turns it off too.
+- **Where it shows.** `infr tune show` (and `--json`) prints the settled figure
+  and its source. `infr devices` prints it without opening the device: the
+  listing reads the facts a row can match on from the physical device
+  (`listing_facts`) and resolves the tuning with them, then takes a setting, a
+  row or the kept file, else prints `not measured yet`.
+
+Measured with the rows bypassed (`llc::tests::llc_sweep`, release, 2026-12-02,
+nothing else on the GPU, AMD Windows driver):
+
+| Device       | Knee, each run                         | Published | Cache rate     | Memory rate  | Sweep time  |
+| ------------ | -------------------------------------- | --------- | -------------- | ------------ | ----------- |
+| RX 7900 XTX  | 99.90, 99.46, 99.84, 98.67, 100.50 MiB | 96 MiB    | 3326–3359 GB/s | 839–851 GB/s | 0.08–0.47 s |
+| Raphael iGPU | 0.41, 0.40, 0.33, 0.38, 0.40, 0.40 MiB | not known | 192–193 GB/s   | 63 GB/s      | 0.93–0.97 s |
+
+The first XTX run (0.47 s) built the sweep's pipeline; the later ones took 0.08
+to 0.10 s. On the XTX the curve shows both levels: about 5,700 to 6,000 GB/s up
+to 6.7 MiB (the L2), about 3,300 GB/s from 9.5 to 90.5 MiB, 1,162 GB/s at 107.6
+MiB and 840 GB/s from 128 MiB on. The knee lands 3% to 5% above the published 96
+MiB, within one step of the sweep. On the Raphael the rate is about 190 GB/s up
+to 0.25 MiB, falls through 134 to 125 GB/s by 0.5 MiB, holds about 85 to 90 GB/s
+from 0.7 to 1.4 MiB (1.4 times memory, under the 1.5 a cache level needs) and 63
+GB/s from 2.8 MiB on; the knee is the first drop, and moves within that shallow
+step from run to run.
 
 ## Not in this plan
 

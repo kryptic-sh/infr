@@ -20,6 +20,7 @@ mod gpu_wait;
 #[cfg(test)]
 mod kq_gemm_tests;
 pub mod linear;
+mod llc;
 mod matmul;
 mod multi;
 mod op_math;
@@ -42,6 +43,7 @@ mod work;
 
 pub use ep::{EpBuffer, ExpertParallelBackend};
 pub use gpu_wait::DEFAULT_GPU_WAIT_TIMEOUT_MS;
+pub use llc::LlcFigure;
 pub use p2p::{P2pExport, P2pHandleType};
 pub use pipeline::{PipelineBackend, PipelineBuffer};
 pub use recorder::{FlashStage, RecordedCmd, Recorder};
@@ -843,6 +845,13 @@ struct VulkanShared {
     tuning: tuning::Tuning,
     /// Where each of [`Self::tuning`]'s values came from, for `infr tune show`.
     tuning_report: tuning::TuningReport,
+    /// The directory the last-level cache figure is kept in (`crate::llc`): the infr cache
+    /// directory, `None` when `kernels.vulkan.pipeline_cache_disk` is off or there is none.
+    llc_store: Option<std::path::PathBuf>,
+    /// `device.llc_bytes` as settled on first read ([`VulkanBackend::llc`]): a setting or row, a
+    /// kept measurement, or a sweep run then. Unset until something reads it, so an open costs
+    /// nothing for a figure no decision reads yet.
+    llc: OnceLock<llc::LlcFigure>,
     /// UNIFIED-MEMORY parts only (`None` on every discrete GPU): the host-visible memory type on
     /// the non-device-local heap that `GpuOnly` allocations SPILL into once the device-local heap
     /// is full. See [`probe_uma_overflow_type`] for why counting that heap in the budget is not
@@ -2061,6 +2070,9 @@ pub struct DeviceInfo {
     pub external_memory: bool,
     pub external_memory_fd: bool,
     pub external_memory_dma_buf: bool,
+    /// `device.llc_bytes` as far as a listing can tell without opening the device: a setting, a
+    /// table row or a kept measurement, else not measured yet ([`LlcFigure`]).
+    pub llc: LlcFigure,
 }
 
 /// Copy `src` into a persistently-mapped destination, in PARALLEL for large buffers.
@@ -2783,6 +2795,12 @@ impl VulkanBackend {
         // Indexed as `--dev` and `new_on` bind them: a GPU gone since the process first looked
         // is left out, and its index stays taken.
         let listed = snapshot_positions(device_snapshot(snapshot, &ids), &ids);
+        // One read of the user's tuning file for the whole listing, not one per device, and its
+        // file- and config-level warnings once too (`llc::listed` resolves each device quietly).
+        let tuning_file = tuning::resolve::read_tuning_file(cfg);
+        if let Ok(file) = &tuning_file {
+            tuning::resolve::check_file(cfg, file.as_ref());
+        }
         let mut out = Vec::with_capacity(listed.len());
         for (index, pos) in listed {
             let pd = pdevices[pos];
@@ -2825,6 +2843,11 @@ impl VulkanBackend {
                 external_memory: has(c"VK_KHR_external_memory"),
                 external_memory_fd: has(c"VK_KHR_external_memory_fd"),
                 external_memory_dma_buf: has(c"VK_EXT_external_memory_dma_buf"),
+                llc: llc::listed(
+                    &listing_facts(instance, pd, &p, cfg, &has),
+                    cfg,
+                    &tuning_file,
+                ),
             });
         }
         Ok(out)
@@ -3286,7 +3309,7 @@ impl VulkanBackend {
         // `caps::coopmat_trust` for both rules and their upstream citation. The verdict is applied
         // as a FILTER over the enumerated shape list below, so a shape this driver may not be
         // believed about never reaches the tile preference order.
-        let device_probe = probe_device_facts(instance, physical_device, &has_ext);
+        let device_probe = probe_device_facts(instance, physical_device, &dev_props, &has_ext);
         let device_arch = crate::caps::device_architecture(&device_probe);
         // A driver that never reported an id must not be PRINTED as one either (ash's `DriverId`
         // default is `AMD_PROPRIETARY`).
@@ -4054,6 +4077,7 @@ impl VulkanBackend {
         cleanup.armed = false;
 
         let vram_limit = cfg.kernels.vulkan.vram_limit;
+        let llc_store = llc::store_dir(&cfg);
         let backend = Self {
             moe_pager: Mutex::new(None),
             dense_pager: Mutex::new(None),
@@ -4124,6 +4148,8 @@ impl VulkanBackend {
                 host_query_reset,
                 tuning: tuned,
                 tuning_report,
+                llc_store,
+                llc: OnceLock::new(),
                 segment_gpu_ns: AtomicU64::new(0),
                 untimed_segments: AtomicU64::new(0),
                 segment_cuts: [const { AtomicU64::new(0) }; SegmentCut::COUNT],
@@ -6546,6 +6572,51 @@ fn probe_coopmat2(
     probe
 }
 
+/// The tuning facts of a device that is listed but not opened (`infr devices`), for
+/// [`llc::listed`]. The facts a table row can match on are read from the physical device as an
+/// open reads them, but for the subgroup range: an open takes it from the subgroup-size-control
+/// properties only when the device enables that feature, and the listing takes it whenever the
+/// properties can be chained. `matrix_units` (the cooperative-matrix tier, which an open settles
+/// from the device's enumerated shapes, its trust rules and the config's masks) is left `false`,
+/// and `wave64` (the subgroup path) is `true` only where the config forces it. None of these
+/// changes what a listing resolves: no row that sets `device.llc_bytes` matches on the subgroup
+/// range (`llc::tests::rows_giving_the_figure_match_only_on_listed_facts` holds that), no row can
+/// match on the other two, and the figure's default reads no fact.
+fn listing_facts(
+    instance: &ash::Instance,
+    physical_device: vk::PhysicalDevice,
+    props: &vk::PhysicalDeviceProperties,
+    cfg: &Config,
+    has_ext: &dyn Fn(&CStr) -> bool,
+) -> tuning::DeviceFacts {
+    let probe = probe_device_facts(instance, physical_device, props, has_ext);
+    let (subgroup_min, subgroup_max) = if cfg.kernels.vulkan.force_wave64 {
+        (64, 64)
+    } else {
+        (probe.subgroup_min, probe.subgroup_max)
+    };
+    tuning::DeviceFacts {
+        name: unsafe { CStr::from_ptr(props.device_name.as_ptr()) }
+            .to_string_lossy()
+            .into_owned(),
+        vendor_id: probe.vendor_id,
+        device_id: probe.device_id,
+        driver: probe
+            .driver_id_reported
+            .then(|| tuning::driver_name(probe.driver_id)),
+        driver_version: props.driver_version,
+        arch: tuning::arch_name(crate::caps::device_architecture(&probe)),
+        integrated: probe.integrated,
+        compute_units: crate::caps::shader_core_count(&probe),
+        subgroup_min,
+        subgroup_max,
+        wave64: cfg.kernels.vulkan.force_wave64,
+        max_shared_memory: props.limits.max_compute_shared_memory_size,
+        matrix_units: false,
+        dot_accelerated: probe.dot4x8_signed_accelerated,
+    }
+}
+
 /// Read the device facts [`crate::caps`]'s decisions are stated over — the PROBE half of the
 /// capability split. No policy here: every field is a straight copy of a Vulkan query result.
 ///
@@ -6557,9 +6628,9 @@ fn probe_coopmat2(
 fn probe_device_facts(
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
+    base: &vk::PhysicalDeviceProperties,
     has_ext: &dyn Fn(&CStr) -> bool,
 ) -> crate::caps::DeviceProbe {
-    let base = unsafe { instance.get_physical_device_properties(physical_device) };
     let (major, minor) = (
         vk::api_version_major(base.api_version),
         vk::api_version_minor(base.api_version),
@@ -6821,7 +6892,7 @@ pub(crate) struct ForwardClock {
 impl ForwardClock {
     /// The time this forward is judged by: its summed GPU segment time, or its wall time when any
     /// of its segments went untimed.
-    fn busy_ns(&self, be_: &VulkanBackend) -> u64 {
+    pub(crate) fn busy_ns(&self, be_: &VulkanBackend) -> u64 {
         let untimed = be_.shared.untimed_segments.load(Ordering::Relaxed) - self.untimed;
         if untimed > 0 {
             self.wall.elapsed().as_nanos() as u64

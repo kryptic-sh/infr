@@ -26,6 +26,84 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-LLC-SWEEP-LEFT — what `device.llc_bytes` (plan 26 S1) leaves (2026-12-02)
+
+**Kind:** measurements owed by other machines, and coverage gaps of S1
+(`crates/infr-vulkan/src/llc.rs`; results in
+`plan/26-cache-aware-gpu-sizing.md`, "S1, as built").
+
+- **Sweep runs owed, with the rows bypassed.** Run `llc::tests::llc_sweep`
+  (`INFR_DEV=VulkanN cargo test -p infr-vulkan --release --lib llc::tests::llc_sweep -- --ignored --nocapture`),
+  which bypasses every row giving the figure and turns the store off, so it
+  always measures:
+  - RX 9060 XT under RADV (the Linux 9060 XT box) and under the AMD Windows
+    driver (the Windows 9060 XT box): the knee against the published 32 MiB. Its
+    rows are the published figure only.
+  - RX 7900 XTX under RADV: its row is the published figure; only the AMD
+    Windows driver's sweep was run (98.7 to 100.5 MiB).
+  - Intel Xe1 under ANV and the NVIDIA MX550 (office): no rows, so they take the
+    sweep. What it finds there is unchecked, and so is whether either shows a
+    drop the knee rule (1.5 times the memory rate) sees, and whether the Xe1's
+    figure is its own L3 or the CPU's last-level cache it shares.
+- **The Raphael iGPU's curve has two steps.** About 190 GB/s up to 0.25 MiB,
+  then about 85 to 90 GB/s from 0.7 to 1.4 MiB, then 63 GB/s from 2.8 MiB. The
+  knee rule takes the first drop (0.33 to 0.41 MiB over six runs), since the
+  middle level is under 1.5 times memory. Which of the two S2's grouped decode
+  should compare against is for S2's A/B to settle; a row or setting overrides
+  the sweep either way.
+- **Few runs per device.** The run-to-run spread is from five XTX runs (98.67 to
+  100.50 MiB) and six Raphael runs (0.33 to 0.41 MiB), no more. The Raphael knee
+  moves within its shallow step between 0.25 and 0.6 MiB. The XTX knee sits
+  between two steps of the sweep (90.5 and 107.6 MiB), so a step finer than four
+  to a doubling would place it closer.
+- **No forcing switch.** Measuring again means deleting the kept file
+  (`vk-llc-<vendor>-<device>-<name-hash>.bin` in the infr cache directory);
+  there is no `INFR_TUNE`-style switch to force a sweep. A new driver version
+  measures again on its own.
+- **With the store off, every reading process sweeps.** With
+  `kernels.vulkan.pipeline_cache_disk = false` nothing is kept, so each process
+  that reads the figure sweeps (about 1 s on the Raphael iGPU, 0.1 s on the XTX
+  with its row bypassed). Today only `infr tune show` reads it; once S2 reads it
+  in a forward, a run with the store off pays this at its first decode. Reading
+  the kept figure while writing nothing was considered and not done, to keep the
+  switch's meaning (no cache file touched) whole.
+- **Sweeps that keep nothing.** A sweep refused for memory that is not
+  device-local, one the free memory cut short of its fixed limits, and one that
+  found no knee each give a figure for that process only (`Sweep::to_keep`), so
+  every later process that reads the figure sweeps again. Not seen on either
+  device here; a device that never shows a knee (possibly the Intel or NVIDIA
+  ones above) would pay the sweep in every such process.
+- **`infr tune check` and `infr multi` repeat the file-level warning.** The
+  listing warns once for the whole listing, but `infr tune check` opens a
+  backend (which warns) and then lists devices (which warns again), so a
+  conflicting tuning-file row prints twice; `infr multi` prints it once plus
+  once per hosted model. Both counts are below what they were before the listing
+  change (2 and 2N). Process-wide once needs `check_file` lifted to the listing
+  command and dropped from `enumerate_devices`; not done, as the listing itself
+  is now exactly once.
+- **The warning-count fix has no test.** Nothing in the suite observes it: the
+  workspace has no tracing capture (`tracing_subscriber` is only installed in
+  the CLI), so a later change could reintroduce a per-device warning with every
+  test still green. Stated as unverified rather than covered.
+- **S2 constraint: read the figure at a quiet point.** `VulkanBackend::llc` may
+  sweep, and the sweep submits its own command buffers without waiting for a
+  forward's pipelined segments, so it would time them too; while it runs (up to
+  about 1 s on the Raphael iGPU) its `OnceLock` blocks every other reader. S2
+  reads it after open, or before or between forwards, never with segments in
+  flight; a forward that needs it settles it before recording.
+- **`infr devices` resolves from partial facts.** It reads the facts a row can
+  match on from the physical device without opening it (`listing_facts`), but
+  the subgroup range as the properties report it, where an open takes it only
+  with the subgroup-size-control feature enabled; it leaves `matrix_units` false
+  and `wave64` at the forced setting, which no row can match on. No built-in row
+  that sets the figure matches on the subgroup range
+  (`llc::tests::rows_giving_the_figure_match_only_on_listed_facts`), so the
+  listed figure is exact for them; a user tuning file's row that does could list
+  another figure than an open settles.
+- **A shared card.** The sweep measures the whole cache with nothing else
+  running; the share a model can count on with other models or processes on the
+  card is the design's concern (plan 26, "A shared card"), not S1's.
+
 ### B-UMA-PROBE-LEFT — what the placement probe decides and leaves (2026-12-01)
 
 **Kind:** decision input for plan 25 (S3, S4, S5) and coverage gaps of its S0

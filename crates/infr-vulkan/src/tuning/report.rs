@@ -38,6 +38,14 @@ pub struct ParamReport {
     pub doc: &'static str,
 }
 
+impl ParamReport {
+    /// The value is the parameter's generic default: its source is `default`, alone or with a
+    /// note after it (what the device made of it, or a measurement settled on it).
+    pub(crate) fn is_default(&self) -> bool {
+        self.source == "default" || self.source.starts_with("default;")
+    }
+}
+
 /// A resolved parameter set, as the tools print it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TuningReport {
@@ -81,6 +89,23 @@ impl TuningReport {
         p.source = format!("{}; {note}", p.source);
     }
 
+    /// Set the value of the parameter `key` that the device measured after resolution (the
+    /// last-level cache figure, `crate::llc`), with `note` on its source. The key is one of
+    /// [`super::families::MEASURED`], so the hash does not change.
+    pub(crate) fn settle(&mut self, key: &str, value: &str, note: &str) {
+        debug_assert!(
+            super::families::MEASURED.contains(&key),
+            "`{key}` is not a measured parameter"
+        );
+        self.note(key, note);
+        let p = self
+            .params
+            .iter_mut()
+            .find(|p| p.key == key)
+            .expect("noted above");
+        p.value = value.to_string();
+    }
+
     /// The facts a row can match on, as `key=value` pairs.
     pub fn match_key(&self) -> String {
         let d = &self.device;
@@ -100,11 +125,17 @@ impl TuningReport {
     }
 
     /// A short hash of the resolved values (every key and value, in table order): equal sets hash
-    /// equal on every machine, so a bug report's banner says whether two runs tuned alike. The
+    /// equal on every machine, so a bug report's banner says whether two runs tuned alike. A
+    /// measured parameter at its default (`device.llc_bytes`) is left out, so the hash covers the
+    /// defaults the facts decide, the rows and the settings, never a measurement's noise. The
     /// first 8 hex digits of FNV-1a 64.
     pub fn hash(&self) -> String {
         let mut text = String::new();
-        for p in &self.params {
+        for p in self
+            .params
+            .iter()
+            .filter(|p| !(super::families::MEASURED.contains(&p.key.as_str()) && p.is_default()))
+        {
             text.push_str(&p.key);
             text.push('=');
             text.push_str(&p.value);

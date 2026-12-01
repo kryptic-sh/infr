@@ -179,6 +179,11 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # Whether a one-row Linear of a weight format takes the int8 decode GEMV; false
 # keeps it on the float GEMV. Unqualified ("mmv_mw.decode_int8") sets every format.
 # "mmv_mw.decode_int8@q4_k" = false
+# The GPU's last-level cache in bytes (0 = not known, and no measurement).
+# Default: the card's published figure from a table row, else a bandwidth sweep
+# run the first time the figure is read (`infr tune show` reads it), kept beside
+# the pipeline cache (pipeline_cache_disk = false turns that file off too).
+# "device.llc_bytes" = 100663296
 # "submit.budget_ms" = 250   # estimated GPU time, in ms, past which work is cut:
 #                            # a heavier prefill GEMM is recorded as ranges,
 #                            # each its own submit, and a submit closes at the

@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_vulkan::DeviceInfo` has a new public field, `llc`**, of the new public
+  type `infr_vulkan::LlcFigure` (the device's last-level cache figure as a
+  listing knows it, see Added), so a struct literal that names every field no
+  longer compiles.
 - **`infr_vulkan::Recorder::attn_live_prologue`'s `nh` parameter is now
   `wg_per_chunk`**, the pass-1 workgroups per chunk: the query heads divided by
   the new `Recorder::attn_split_replay_gqa_heads` for the same shape. A caller
@@ -68,6 +72,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `mmv_mw.decode_int8` ones.
 
 ### Added
+
+- **Tuning parameter `device.llc_bytes`: the GPU's last-level cache size**, in
+  bytes (0 = not known), for the Vulkan choices that will size their work by it
+  (plan 26; none reads it yet). A setting (`INFR_TUNE=device.llc_bytes=<bytes>`)
+  wins; else a device row with the card's published figure, under the AMD
+  Windows driver and RADV: the RX 7900 XTX's 96 MiB and the RX 9060 XT's 32 MiB
+  (`amd-proprietary-rx7900xtx-llc`, `radv-rx7900xtx-llc`,
+  `amd-proprietary-rx9060xt-llc`, `radv-rx9060xt-llc`); else a measurement: a
+  read-bandwidth sweep over buffers from 64 KiB to 1 GiB, which takes the size
+  where the rate falls halfway from the last cache level's to the memory's. A
+  setting or row resolves at device open; the measurement is settled the first
+  time the figure is read (`VulkanBackend::llc`, new), so an open never sweeps,
+  and, when the sweep found a positive drop and read up to its fixed size limits
+  (not cut short by the memory free at the time), is kept beside the pipeline
+  cache (`vk-llc-<vendor>-<device>-<name-hash>.bin` in the infr cache directory;
+  delete it to measure again; `kernels.vulkan.pipeline_cache_disk = false` turns
+  it off too). With the rows bypassed, under the AMD Windows driver, it found
+  98.7 to 100.5 MiB on the RX 7900 XTX over five runs (about 3,330 GB/s in cache
+  and 845 GB/s from memory, 0.08 to 0.47 s a sweep) and 0.33 to 0.41 MiB on the
+  Raphael iGPU over six (192 and 63 GB/s, about 1 s). `infr tune show` settles
+  the figure, measuring it if needed (`VulkanBackend::tuning_report_measured`,
+  new), and prints it with its source. The tuning hash leaves a measured figure
+  out, so it changes only on the devices whose rows give the figure (the RX 7900
+  XTX and RX 9060 XT).
+- **`infr devices` prints each device's last-level cache figure** and where it
+  came from (a setting, a row or the kept measurement), without opening the
+  device; a device with none reads `not measured yet`.
 
 - **Tuning parameter `attn_split.decode_gqa_heads` (1, 2 or 4)**: one Vulkan
   decode split-K attention workgroup takes that many query heads of one KV head

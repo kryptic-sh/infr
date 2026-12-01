@@ -247,6 +247,12 @@ fn fixed_set(_: &mut Tuning, _: Qual, _: &Value) {
     unreachable!("a fixed parameter is never set")
 }
 
+/// The parameters whose default stands for a figure measured on the device rather than one the
+/// facts decide (`device.llc_bytes`, see `crate::llc`). Their default is left out of the tuning
+/// hash ([`super::TuningReport::hash`]), so a measurement's run-to-run noise never makes two
+/// runs on the same card, driver and settings hash apart; a row or setting of them still counts.
+pub(crate) const MEASURED: &[&str] = &["device.llc_bytes"];
+
 /// Every parameter. `infr tune list` prints them in this order.
 pub(crate) static PARAMS: &[Param] = &[
     // ── device ───────────────────────────────────────────────────────────────
@@ -283,6 +289,23 @@ pub(crate) static PARAMS: &[Param] = &[
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.i8_dot),
         set: |t, _, v| t.i8_dot = v.flag(),
+    },
+    Param {
+        family: "device",
+        name: "llc_bytes",
+        kind: Kind::Host,
+        ty: uint(0, u64::MAX),
+        axis: Axis::None,
+        doc: "the GPU's last-level cache, in bytes, for the choices that size work by it; a \
+              setting of 0 means not known and turns the measurement off",
+        rule: "0 here, standing for the measured figure: a read-bandwidth sweep over growing \
+               buffers, taking the size where the rate falls halfway from the cache's to the \
+               memory's, run when the figure is first read (`infr tune show` reads it) and kept \
+               per device and driver in the infr cache directory; a device row with the card's \
+               published figure is used instead where one matches",
+        default: |_, _| Value::Uint(0),
+        get: |t, _| Value::Uint(t.llc_bytes),
+        set: |t, _, v| t.llc_bytes = v.uint(),
     },
     // ── decode GEMV ──────────────────────────────────────────────────────────
     Param {

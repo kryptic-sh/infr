@@ -370,18 +370,24 @@ table rows, and each value with the level it came from:
 $ infr tune show --dev Vulkan0
 device:  AMD Radeon RX 7900 XTX (AmdRdna3, AMD_PROPRIETARY)
 match:   vendor=amd arch=AmdRdna3 driver=AMD_PROPRIETARY integrated=false device_id=0x744c cu=96 subgroup=32-64 driver_version=0x800161
-hash:    7751091e
+hash:    0d6200b5
 rows:
   amd-proprietary-split-k [class row, maintainer] sets split_k.scale_by_cu
   amd-proprietary-i8cm-kq [class row, maintainer] sets gemm_i8cm_kq.enabled
+  amd-proprietary-rdna3-decode-gqa2 [class row, maintainer] sets attn_split.decode_gqa_heads
+  amd-proprietary-rx7900xtx-llc [device row, maintainer] sets device.llc_bytes
 
-device.sg_pref              32     default
-gemv_sg.rows                2      default
+device.sg_pref               32         default
+device.i8_dot                true       default
+device.llc_bytes             100663296  device row amd-proprietary-rx7900xtx-llc
 ...
 ```
 
 `--json` prints the same as a document. The `hash` is also in the device banner
-(`tune:7751091e`), so a log says whether two runs tuned alike.
+(`tune:0d6200b5`), so a log says whether two runs tuned alike. It covers every
+value the facts, the rows and the settings decide, and leaves out a measured
+figure at its default (`device.llc_bytes`, below), so the same card, driver and
+settings hash alike however a measurement came out.
 
 `infr tune check <model>` says whether the device, with the values in effect, is
 still within tolerance of the CPU reference on that model: run it after forcing
@@ -517,6 +523,61 @@ off on every device, and either one off is enough. Unlike that switch, the
 parameter leaves `VK_KHR_shader_integer_dot_product` enabled on the device. The
 device banner shows `i8dot:y(off)` where the device has the dot and either
 switch keeps the backend from using it.
+
+`device.llc_bytes` is the GPU's last-level cache size in bytes, for the kernel
+choices that size their work by it; 0 means not known. On an RDNA2 or later
+discrete AMD card that is the Infinity Cache. Elsewhere the sweep below finds
+whatever level the GPU's reads fall from last: on the Raphael iGPU a level below
+1 MiB; on NVIDIA and Intel GPUs which level that is has not been checked, and an
+Intel integrated GPU, which shares the CPU's last-level cache, may show that
+cache. No choice reads the figure yet
+([`plan/26-cache-aware-gpu-sizing.md`](plan/26-cache-aware-gpu-sizing.md)). It
+comes from the first of:
+
+1. a setting: `INFR_TUNE=device.llc_bytes=<bytes>`,
+   `--set kernels.vulkan.tune.device.llc_bytes=<bytes>` or
+   `[kernels.vulkan.tune]` (0 says not known and turns the measurement off);
+2. a device row holding the card's published figure: the RX 7900 XTX's 96 MiB
+   and the RX 9060 XT's 32 MiB, under the AMD Windows driver and RADV, from
+   AMD's product specifications (each row cites its page);
+3. a measurement: a read-bandwidth sweep over buffers from 64 KiB to 1 GiB (or
+   less: a quarter of the largest device-local heap, the device's largest
+   storage buffer and allocation, and a quarter of the device memory free to the
+   process after `kernels.vulkan.vram_limit`), four sizes to a doubling, each
+   read until 256 MiB have gone by, the fastest of three reads counting. The
+   figure is the size where the rate crosses halfway from the last cache level's
+   to the memory's; 0 when the rates show no such drop inside the sweep. A sweep
+   whose buffer does not land in device-local memory is refused (0 for that
+   process).
+
+A setting or row resolves when the device opens, with every other parameter. The
+measurement does not: it is settled the first time something reads the figure,
+so opening a device costs nothing for it. `infr tune show` reads it; no other
+command does yet. A figure is kept in
+`~/.cache/infr/vk-llc-<vendor>-<device>-<name-hash>.bin` (beside the pipeline
+cache, keyed by the driver version and the device name) only when the sweep
+found a positive drop and read up to its fixed limits, the ones that do not move
+with load: a sweep the free memory cut short, or one that found no drop, holds
+for that process only, and the next process to read the figure measures again.
+Once a figure is kept, a later read takes it from there until a new driver
+version, or until the file is deleted, which measures again.
+`kernels.vulkan.pipeline_cache_disk = false` (`INFR_NO_PIPELINE_CACHE`) turns
+the file off too: every process that reads the figure then sweeps.
+
+`infr tune show` prints the figure and where it came from: the row, the setting,
+or `default; measured by the bandwidth sweep` with the file it is kept in (or,
+when that run measured it, the knee and the two rates). `infr devices` prints it
+without opening the device, from a setting, a row or the kept file, and says
+`not measured yet` otherwise, or `not known: the tuning does not resolve (…)`
+when the tuning file does. It resolves the tuning per device as an open does: a
+conflicting tuning-file row and an unmatched `disable` id are a property of the
+file and the config, so it warns about each once for the whole listing, and a
+dropped row value or a contributed row in use once per device, where it applies.
+To measure a card that has a row, bypass the row
+(`--set kernels.vulkan.tuning.disable=<row id>`). The tuning hash leaves the
+measured figure out (see above). The sweep reads the whole device's cache while
+nothing else runs, so on a card shared with other work the cache a model can
+count on is smaller; a fixed value is the override for that.
 
 `gemm.mmq_lo` runs the non-coopmat tier's int8 prefill GEMMs (the dense `mmq`
 tiles and the dp4a K-quant GEMM) on two int8 codes per activation: the quantizer

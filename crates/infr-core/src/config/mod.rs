@@ -247,8 +247,10 @@ cfg_struct! {
     TuningCfg / PartialTuningCfg {
         /// `INFR_TUNE_FILE`: a tuning file of rows in the built-in table's schema, applied above
         /// the built-in rows and below every config, environment and command-line setting. A
-        /// value in it that fails validation is a hard error. Relative to the config file's folder
-        /// when set in a config file, to the working directory from the environment or `--set`.
+        /// value in it that fails validation is a hard error, but for a device listing, which
+        /// prints `not known: the tuning does not resolve (…)` for the figure instead. Relative
+        /// to the config file's folder when set in a config file, to the working directory from
+        /// the environment or `--set`.
         file: Option<PathBuf> = None,
         /// `INFR_TUNE_NO_ROWS` (inverted): apply the built-in table's device-class and device
         /// rows. `false` resolves every parameter from its generic default (and the user's

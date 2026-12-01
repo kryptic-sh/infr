@@ -2719,6 +2719,32 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// The last-level cache sweep's read (`bw_check.comp` built with `-DSWEEP`): `passes` reads of
+    /// the first `n_vec4` words of `src` in one dispatch (see `crate::llc`).
+    pub(crate) fn bw_sweep_at(
+        &self,
+        src: &dyn Buffer,
+        dst: &dyn Buffer,
+        n_vec4: usize,
+        passes: usize,
+        groups: usize,
+    ) {
+        let kern = self
+            .be
+            .kernel("bw_sweep", crate::gemm::bw_sweep_spv(), 2, 8);
+        let mut push = [0u8; 8];
+        push[0..4].copy_from_slice(&(n_vec4 as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(passes as u32).to_ne_bytes());
+        self.neutral();
+        self.dispatch(
+            kern,
+            &[Self::vkb(src), Self::vkb(dst)],
+            1,
+            &push,
+            groups as u32,
+        );
+    }
+
     /// Native-block projection GEMM `c = a · Wᵀ` for prefill: raw GGUF blocks dequantized in-shader
     /// during coopmat tiled staging (decode-once per weight element, reused across the 64-row tile).
     /// `c` is allocated `ceil(m/64)*64` rows. Requires `n%64==0`, `k%32==0`.

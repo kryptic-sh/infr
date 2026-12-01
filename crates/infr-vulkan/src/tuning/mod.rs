@@ -251,6 +251,9 @@ impl QueueFamily {
 pub(crate) struct Tuning {
     /// `device.sg_pref`: the subgroup width the decode GEMV/reduction family pins.
     pub sg_pref: u32,
+    /// `device.llc_bytes` as a setting or row gives it. Its default, 0, stands for the measured
+    /// figure, which is settled on first read: read it through `VulkanBackend::llc`, not here.
+    pub llc_bytes: u64,
     /// `device.i8_dot`: the packed int8 dot kernels may run where the device has the dot. ANDed
     /// into `Capabilities::i8_dot`, so every arm gated on it follows.
     pub i8_dot: bool,

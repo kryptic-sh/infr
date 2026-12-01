@@ -757,6 +757,11 @@ Tests, in `crates/infr-vulkan`:
   fewer, so the list only shrinks. Its doc lists what it does not lint and what
   its scanner does not see.
 
+**Devices that pass all three GPU tests:** the RX 7900 XTX and a Raphael iGPU on
+the AMD Windows driver, and the RX 9060 XT and a Raphael iGPU under RADV (Mesa
+25.3.5). On all four the correction probe reports at most 2 steps in `math_div`
+and 4 in `math_sqrt`. Not run yet: Intel, NVIDIA and Apple.
+
 The quick tests, then the exhaustive one (`test(=...)` matches one test by its
 full name, so the first command leaves the exhaustive test out):
 

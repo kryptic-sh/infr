@@ -63,11 +63,21 @@ the plan covers names it.
   `RoundingModeRTE` for 32-bit floats on the shaders that include `math.glsl`,
   where the device reports `shaderRoundingModeRTEFloat32`, belongs to plan 24
   S9.
-- **One driver tested.** Every GPU run of the S2 tests (`math_glsl_matches_cpu`,
+- **Two drivers tested, both AMD.** Every S2 test (`math_glsl_matches_cpu`,
   `math_corrections_stay_below_their_bound`,
-  `math_glsl_matches_cpu_on_every_input`, and the rope and mla parity tests) was
-  on the AMD Windows driver: the RX 7900 XTX and the Raphael iGPU. A RADV (Mesa)
-  run is owed; the Linux RX 9060 XT session runs it after this lands.
+  `math_glsl_matches_cpu_on_every_input`, and the rope and mla parity tests)
+  passes on the AMD Windows driver (RX 7900 XTX, Raphael iGPU) and under RADV,
+  Mesa 25.3.5 (RX 9060 XT, Raphael iGPU). Intel, NVIDIA and Apple are not run.
+- **No timing.** S2 showed the rotary shaders' bits unchanged but measured no
+  speed, and no benchmark times a `math.glsl` function. Wanted before S3 swaps
+  `exp` and `tanh` (S8 puts `math_exp` in attention's softmax): an ignored
+  `math_bench` in `crates/infr-vulkan/tests`, on `bench_support`'s timing,
+  setting each library function against the built-in or the code it replaces
+  (`math_div` and `/`, `math_sqrt` and `sqrt`, `math_rsqrt` and `inversesqrt`,
+  the RoPE angle against the old `rope_div`), in a throughput form (independent
+  values) and a latency form (a dependent chain), over inputs from the real
+  ranges, since the correction steps depend on the input. S3 adds its functions
+  to it.
 - **The lint's scanner limits**, none reached by a shader today (its doc lists
   them): a macro naming a built-in without calling it; a call in a macro body
   counted once per definition, not per use, and a call in a macro argument

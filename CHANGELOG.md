@@ -204,12 +204,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Qwen3-1.7B Q4_K_M moved +4.8% at d8192 and +10.6% at d32768 (d0 within its
   run-to-run spread), and Qwen3-8B Q4_K_M +11.6% at d32768;
   `attn_flash_warp_bm32` went from 11.2 to 9.9 ms a dispatch at d32768
-  (`docs/perf/vulkan-long-context.md`). Bit identity and speed were shown only
-  on the RX 9060 XT under RADV; the conditional pass and barrier reach every
-  device that runs these kernels (the AMD Windows driver, NVIDIA, Intel), where
-  they are not yet verified. `attn_flash_reg` keeps O in registers and rescales
-  it in a register loop with no barrier, and `attn_nc_fa` folds the rescale into
-  its O update, so neither has a pass to skip and both are unchanged.
+  (`docs/perf/vulkan-long-context.md`). Bit identity and speed were shown on the
+  RX 9060 XT under RADV. The 8 ignored flash tests also pass on the RX 7900 XTX
+  under the AMD Windows driver (tested, not timed). NVIDIA and Intel, which also
+  run these kernels, are not yet verified. `attn_flash_reg` keeps O in registers
+  and rescales it in a register loop with no barrier, and `attn_nc_fa` folds the
+  rescale into its O update, so neither has a pass to skip and both are
+  unchanged.
 - **`infr bench` feeds `llama-bench`'s workload by default: random token ids for
   the prefill, the depth fill and every decode step** (`--workload llama-bench`,
   see Added for the alternative). The ids are seeded random ids across the

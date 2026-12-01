@@ -376,8 +376,67 @@ for the 64 tokens. Here even Qwen3-1.7B gains (+7.0% at d8192): the iGPU's cache
 is far smaller than a layer's K/V. The table row
 `amd-proprietary-rdna2-integrated-decode-gqa2` sets 2 on it.
 
-Every other device keeps 1 until it is measured; the RX 9060 XT, where the gap
-above was found, is the first to measure (`backlog.md`, B-DECODE-GQA-LEFT).
+### RX 9060 XT under RADV
+
+Measured on `main` at `93f4ce23`, release, on Vulkan0 under RADV (Mesa 25.3.5).
+The command was
+`INFR_TUNE=attn_split.decode_gqa_heads=G infr --config <empty file> bench --dev Vulkan0 MODEL -p 0 -n 64 -d D -r 3`,
+the default llama-bench workload, with G = 1, 2 and 4 rotated (1 2 4, 2 4 1, 4
+1 2) over three rounds. Every run waited until the card showed under 1 GiB in
+use. Means in t/s, with the range over rounds:
+
+| Model      | Depth | G=1                 | G=2                       | G=4                       |
+| ---------- | ----- | ------------------- | ------------------------- | ------------------------- |
+| Qwen3-1.7B | 0     | 209.0 (202.8–212.2) | 209.3 (205.7–211.2) +0.1% | 208.7 (203.4–211.9) −0.2% |
+| Qwen3-1.7B | 8192  | 129.3 (129.1–129.4) | 130.4 (130.2–130.6) +0.9% | 130.1 (129.7–130.5) +0.7% |
+| Qwen3-1.7B | 32768 | 57.2 (57.1–57.2)    | 56.1 (56.1–56.2) −1.8%    | 56.2 (56.2–56.2) −1.7%    |
+| Qwen3-8B   | 0     | 59.8 (59.7–59.8)    | 59.7 (59.7–59.7) −0.1%    | 59.4 (59.3–59.5) −0.7%    |
+| Qwen3-8B   | 8192  | 47.9 (47.8–47.9)    | 46.8 (46.7–46.8) −2.3%    | 45.8 (45.8–45.9) −4.2%    |
+| Qwen3-8B   | 32768 | 20.8 (20.8–20.8)    | 26.1 (26.1–26.1) +25.5%   | 26.8 (26.8–26.8) +28.8%   |
+
+Rounds in which G beat G=1:
+
+- **Qwen3-1.7B:** G=2 and G=4 were ahead in every round at d8192 and behind in
+  every round at d32768; d0 is inside its spread.
+- **Qwen3-8B:** both were behind in every round at d8192 and ahead in every
+  round at d32768. At d0, G=4 was behind in every round, and G=2 was behind in
+  two and tied in one.
+- Qwen3-1.7B has two query heads per KV head, so G=4 runs the G=2 build there.
+
+Per-op profiles at d32768 (`INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`, one run
+each, 64 tokens):
+
+- **Qwen3-8B:** `attn_decode` went from 867.5 µs a layer at G=1 to 596.7 at G=2
+  (`attn_decode_g2_dynac`) and 569.4 at G=4 (`attn_decode_g4_dynac`).
+- **Qwen3-1.7B:** it went from 447.8 µs to 460.1 µs at G=2, 2.7% slower. Its
+  one-head pass already reads about 300 GB/s against the card's 320 GB/s, so
+  there is nothing for the grouping to save, and the grouped build costs a
+  little more.
+
+**No row on this card.** The Qwen3-8B win at d32768 is large, but two cells lose
+outside the spread: Qwen3-1.7B at d32768 (−1.8%), and Qwen3-8B at d8192 (−2.3%
+and −4.2%). Read conservatively, AGENTS.md's depth rule trades shallow losses
+for deep gains, but it does not cover one model losing at depth while another
+gains there. So the conservative call is no row.
+
+A rule on layer size alone would not separate these cases. At d32768 both models
+have a 134 MB layer (8 KV heads × 128 × 32768 × 2 × 2 bytes), far past the
+card's 32 MB, yet one gains and the other loses. Qwen3-8B has 4 query heads per
+KV head and Qwen3-1.7B has 2, so the group ratio looks like the other input.
+
+d8192 runs the other way, though. Both models have a 33.5 MB (32 MiB) layer
+there, about the cache's size, and Qwen3-1.7B (ratio 2) gains 0.9% while
+Qwen3-8B (ratio 4) loses. So neither input settles it alone. Plan 26 S2
+(`plan/26-cache-aware-gpu-sizing.md`) is the slice for that rule; see
+B-DECODE-GQA-LEFT. RADV on the Raphael and the RX 9060 XT under the AMD Windows
+driver are not timed.
+
+The parity tests (`attn_decode_parity`, `attn_split_host`, `--include-ignored`)
+pass in parallel on both GPUs under RADV: once on the RX 9060 XT (`INFR_DEV=0`),
+and in six logged runs on the Raphael iGPU (`INFR_DEV=1`). The tests do not
+print the device; `infr devices` maps 0 and 1 to those cards. Under the AMD
+Windows driver the same tests fail in parallel on the Raphael
+(B-IGPU-STAGED-UPLOAD-CORRUPT).
 
 ## Flash prefill at depth: what limits the kernel (2026-12-01)
 
@@ -484,11 +543,11 @@ now skips the pass and its barrier. That deep in a prefix most blocks raise no
 row's max is inferred from the speedup below, not counted. The output is
 unchanged: every build's output bits were compared against `main`'s shaders on
 the same inputs, and `gpu_deep_tolerance_qwen3` (reference cache `on`) reads the
-same figures (CHANGELOG). Bit identity and speed were shown only on the RX 9060
-XT under RADV; the conditional pass and barrier reach every device that runs
-these kernels (the AMD Windows driver on the RX 7900 XTX, NVIDIA, Intel), where
-they are not yet verified. The ignored flash tests that passed on the RX 9060
-XT: `attention_prefill_flash_matches_cpu`,
+same figures (CHANGELOG). Bit identity and speed were shown on the RX 9060 XT
+under RADV. The 8 ignored flash tests also pass on the RX 7900 XTX under the AMD
+Windows driver (tested, not timed; run on the Windows box). NVIDIA and Intel,
+which also run these kernels, are not yet verified. The ignored flash tests that
+passed on the RX 9060 XT: `attention_prefill_flash_matches_cpu`,
 `attention_prefill_flash_masked_nonfinite_v`,
 `attention_prefill_flash_reg_matches_cpu`, `attn_flash_coopmat_bda_parity`,
 `attn_flash_stage_dequant_parity`, `attn_flash_warp_bm32_matches_bm64_bitwise`,

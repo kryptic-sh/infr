@@ -155,29 +155,42 @@ the upload, not the readback. Never seen on the RX 7900 XTX.
 attention with GQA groups").
 
 - **Unmeasured devices keep 1.** Measured: the RX 7900 XTX and the Raphael iGPU
-  under the AMD Windows driver, which have table rows setting 2. The RX 9060 XT
-  (RDNA4, RADV and the AMD Windows driver), where Qwen3-8B at d32768 is 33.5%
-  behind llama.cpp, is the first to measure: tg64 at d0, d8192 and d32768 with
-  `INFR_TUNE=attn_split.decode_gqa_heads=1`, `2` and `4`, alternated, plus the
-  per-op profile at d32768; then a row per driver if it wins. RADV on any card,
-  NVIDIA, Intel and Apple are unmeasured too.
+  under the AMD Windows driver, which have table rows setting 2, and the RX 9060
+  XT under RADV (2026-12-02; `perf/vulkan-long-context.md`, "RX 9060 XT under
+  RADV"). On that card Qwen3-8B tg64 gains 25.5% (G=2) and 28.8% (G=4) at
+  d32768, but loses 2.3% and 4.2% at d8192, and Qwen3-1.7B loses 1.8% at d32768
+  (447.8 to 460.1 µs a layer). Two cells lose outside the spread (Qwen3-1.7B at
+  d32768, Qwen3-8B at d8192), and the depth rule does not cover one model losing
+  at depth while another gains, so no row was added
+  (`perf/vulkan-long-context.md`, "RX 9060 XT under RADV"). Unmeasured: the RX
+  9060 XT under the AMD Windows driver, RADV on the Raphael (not timed), NVIDIA,
+  Intel and Apple.
 - **Raphael at d32768 was not run**: one Qwen3-8B run at d8192 takes 14 minutes
   there. Its d8192 profile already shows the gain (4.1 to 2.7 ms a layer).
 - **Shallow cost on the RX 7900 XTX:** 0.8% (Qwen3-8B) and 1.1% (Qwen3-1.7B) at
   d0, and Qwen3-1.7B gains nothing at any depth there (its one-head pass already
   reads near memory bandwidth). Taken under the depth rule. A rule that groups
-  only where a layer's K/V outgrows the cache (from `kv_len · nkv · hd`) could
-  keep 1 shallow; not built.
+  only where a layer's K/V outgrows the cache (from `kv_len · nkv · hd` against
+  the device's last-level cache) could keep 1 shallow; not built. The RX 9060 XT
+  now needs it too: Qwen3-1.7B at d32768 (a 134 MB layer) loses with grouping,
+  Qwen3-8B at d32768 (the same per-layer size, twice the query heads per KV
+  head) gains 25 to 29%. So size alone does not separate the two, and the group
+  ratio looks like the other input. d8192 runs the other way, though: there both
+  have a 33.5 MB (32 MiB) layer, about the cache's size, and Qwen3-1.7B
+  (ratio 2) gains 0.9% while Qwen3-8B (ratio 4) loses 2.3 to 4.2%. Plan 26 S2 is
+  the slice that builds the rule; it now has to account for both.
 - **G=4 is behind G=2 on both devices measured** (234 against 240 µs a layer on
   the XTX, 2.7 against 2.8 ms on Raphael). Kept under keep-kernels: a device
   with more registers per lane or a larger group ratio may differ.
 - **Not covered by the grouped builds:** head dims 256 and 512 and
   sliding-window layers (gemma's global layers are hd 256 with GQA), the planar
   Q8 and mainline-quant KV caches, and the bound-SSBO dispatch. Each takes 1.
-- **Bit identity on Raphael holds only run serially.** The parity tests
-  (`attn_decode_parity`, `attn_split_host`) pass on the RX 7900 XTX in parallel
-  and on the Raphael iGPU with `--test-threads 1` (18 of 18). In parallel on
-  Raphael they fail on random shapes, one-head legs included, because the parity
+- **Bit identity on Raphael holds only run serially under the AMD Windows
+  driver.** The parity tests (`attn_decode_parity`, `attn_split_host`) pass on
+  the RX 7900 XTX in parallel and on the Raphael iGPU with `--test-threads 1`
+  (18 of 18). Under RADV they pass in parallel on the Raphael (6 of 6 logged
+  runs) and on the RX 9060 XT. In parallel on Raphael under the AMD Windows
+  driver they fail on random shapes, one-head legs included, because the parity
   binary now holds two GPU tests: see B-IGPU-STAGED-UPLOAD-CORRUPT, which is not
   a decode-attention defect.
 - **No hd-128 model without GQA is cached here**, so "a model without GQA is not
@@ -1668,7 +1681,8 @@ In order:
      - Qwen3-8B at d32768, −33.5%: `attn_decode` at about 155 GB/s, likely its 4
        query heads per KV head each reading K/V. Grouping them
        (`attn_split.decode_gqa_heads`) gained 24% at that cell on the RX 7900
-       XTX; the 9060 XT is still to measure (B-DECODE-GQA-LEFT).
+       XTX, and 25.5% (G=2) and 28.8% (G=4) on the 9060 XT under RADV. No row
+       was added on the 9060 XT: it loses elsewhere (B-DECODE-GQA-LEFT).
    - At d32768 the coopmat flash kernel (`attn_flash_warp_bm32`) is 76 to 85% of
      prefill on the two Qwen3 models, at about 12 TFLOP/s where llama.cpp's
      attention runs at least 1.9 and an estimated 2.7 to 3.6 times faster (cf.

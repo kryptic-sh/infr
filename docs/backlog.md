@@ -516,12 +516,13 @@ These do not change it (every run still fails the same way): `gemv.kq_fma`,
 
 - Find why one backend of the check pages a model this small: the fit on a 2 GiB
   card with the other backends of the run open.
-- Decide which of two things is the defect:
-  - The check comparing a paged generation with a resident per-token path. The
-    fix there: place both alike, or skip the bit comparison when the placements
-    differ, and say so.
-  - The paged expert path not matching the resident one bit for bit. That is
-    worth knowing, since it moves output with VRAM headroom.
+- **Decided (owner, 2026-12-01): paged MoE must be bit-identical to fully
+  resident MoE.** The check is right to compare them, and the paged expert path
+  not matching the resident one bit for bit is the defect: output must not move
+  with VRAM headroom. Find which kernel, precision or summation order the paged
+  path takes that the resident one does not, make them agree, and add a test
+  that holds a paged and a resident run of the same model bit for bit (it fails
+  today on the MX550).
 
 ### B-SMALL-CARD-COVERAGE — what the GPU tests skip on a 2 GB card (2026-11-30)
 

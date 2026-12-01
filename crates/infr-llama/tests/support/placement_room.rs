@@ -5,10 +5,6 @@
 //! and by `seam`'s own tests (through `#[path]` from `src/`), which hold every item here that
 //! restates an original equal to it, so the two cannot drift apart unnoticed.
 
-/// `seam::MOE_ACT_HEADROOM`: what the MoE placement holds back beside the dense weights and the KV
-/// cache before it keeps the experts resident (`seam::moe_expert_budget`).
-pub const MOE_ACT_HEADROOM: u64 = 2 * 1024 * 1024 * 1024;
-
 /// `seam::ACT_RESERVE_PAD`: the factor `dense_act_reserve_at` scales its per-row sum by.
 pub const ACT_RESERVE_PAD: (u64, u64) = (3, 2);
 
@@ -37,9 +33,8 @@ pub fn resident_floor(model_bytes: u64, staging: u64) -> u64 {
     model_bytes + staging + POST_KV_DEVICE_RESERVE + RESIDENT_LOAD_ALLOWANCE
 }
 
-/// The model shape `seam::dense_act_reserve_at` reads, for a model with none of its
-/// architecture-specific terms: no MoE expert scratch, no DeltaNet mixer (qwen35), no short
-/// convolution (lfm3).
+/// The model shape `seam::dense_act_reserve_at` reads, for a model without its DeltaNet mixer
+/// (qwen35) or short convolution (lfm3) terms. `experts` is an MoE model's `(n_used, n_ff_exp)`.
 pub struct PlainShape {
     pub n_ff: usize,
     pub n_embd: usize,
@@ -47,6 +42,7 @@ pub struct PlainShape {
     pub head_dim: usize,
     pub head_dim_swa: usize,
     pub swa_window: usize,
+    pub experts: Option<(usize, usize)>,
 }
 
 /// `seam::dense_act_reserve_at` for a [`PlainShape`]: the activation reserve the dense placement
@@ -70,6 +66,11 @@ pub fn dense_act_reserve_at(s: &PlainShape, want_ctx: usize, ubatch: usize) -> u
         };
         2 * s.n_head * kv_span.next_multiple_of(256)
     };
-    let per_row = (12 * s.n_ff + 96 * s.n_embd + attn_pv + attn_s) as u64;
+    // The expert scratch, per (row, expert) pair: gate+up and the activated intermediate in f32,
+    // the down-projection's f32 result, and the int8 activation-quant pools on both sides.
+    let moe = s.experts.map_or(0, |(n_used, n_ff_exp)| {
+        n_used * (3 * n_ff_exp * 4 + s.n_embd * 4 + n_ff_exp + s.n_embd)
+    });
+    let per_row = (12 * s.n_ff + 96 * s.n_embd + attn_pv + attn_s + moe) as u64;
     rows * per_row * ACT_RESERVE_PAD.0 / ACT_RESERVE_PAD.1
 }

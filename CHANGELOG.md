@@ -302,6 +302,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **An MoE model's experts stay resident wherever its own activations leave them
+  room.** The Vulkan placement held back a fixed 2 GiB beside an MoE model's
+  dense weights and KV cache before keeping its experts resident. That left a 2
+  GiB card no room for any expert: the NVIDIA MX550 paged even a few-MB model,
+  which then never replays its decode. It now holds back the model's own
+  activation reserve at the session's context and prefill chunk, the reserve the
+  dense placement charges, expert scratch included. Where the session's chunk
+  would page the experts, it takes the tallest shorter chunk that keeps them
+  resident, as the dense placement does. At a 1024-row chunk the reserve is
+  about 1.51 GB for Llama 4 Scout's shape and 1.03 GB for ERNIE-4.5-21B-A3B's at
+  a 32K context. Neither model was re-run on hardware.
 - **Gemma models no longer turn NaN on the AMD Windows driver's Raphael
   integrated GPU** when a GELU gate is large. That driver's `tanh` returns NaN
   for a large argument (a gemma-3-1b gate value of 16.8 on real text was

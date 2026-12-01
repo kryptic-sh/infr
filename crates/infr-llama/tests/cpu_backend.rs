@@ -255,11 +255,13 @@ fn kv_bound(cfg: &infr_llama::Config, ctx: usize) -> u64 {
 /// caches, and the recurrent state of qwen35's DeltaNet and lfm3's short convolution.
 ///
 /// - MoE (`vulkan_moe_binder`'s automatic tier): the experts stay resident only when the room
-///   covers the dense weights, the KV cache and `MOE_ACT_HEADROOM` on top of every expert
+///   covers the dense weights, the KV cache and the activation reserve on top of every expert
 ///   (`moe_expert_budget`).
-/// - Dense (`dense_placement_fits`): the weights, the KV cache and the activation reserve at the
-///   run's prefill chunk (`dense_act_reserve_at`, bounded here at a chunk of the whole run), with
-///   no headroom beyond them; plus [`DENSE_RESIDENT_ALLOWANCE`].
+/// - Dense (`dense_placement_fits`): the weights, the KV cache and the activation reserve, plus
+///   [`DENSE_RESIDENT_ALLOWANCE`].
+///
+/// Both price the reserve at the run's prefill chunk (`dense_act_reserve_at`), bounded here at a
+/// chunk of the whole run.
 fn resident_run_need(path: &std::path::Path, ctx: usize) -> u64 {
     let g = infr_gguf::Gguf::open(path).expect("open gguf");
     let cfg = infr_llama::Config::from_gguf(&g).expect("model config");
@@ -273,12 +275,6 @@ fn resident_run_need(path: &std::path::Path, ctx: usize) -> u64 {
         "the KV bound and the restated activation reserve cover GQA/MHA attention models only"
     );
     let base = model_file_bytes(path) + kv_bound(&cfg, ctx);
-    if cfg.moe.is_some() {
-        // Mirrors `moe_expert_budget` (seam/mod.rs): the drift test pins only its headroom, so a
-        // change to what that function charges (say, `POST_KV_DEVICE_RESERVE`) means revisiting
-        // this branch.
-        return base + placement_room::MOE_ACT_HEADROOM;
-    }
     let shape = placement_room::PlainShape {
         n_ff: cfg.n_ff,
         n_embd: cfg.n_embd,
@@ -286,8 +282,15 @@ fn resident_run_need(path: &std::path::Path, ctx: usize) -> u64 {
         head_dim: cfg.head_dim,
         head_dim_swa: cfg.head_dim_swa,
         swa_window: cfg.swa_window,
+        experts: cfg.moe.map(|m| (m.n_used, m.n_ff_exp)),
     };
-    base + placement_room::dense_act_reserve_at(&shape, ctx, ctx) + DENSE_RESIDENT_ALLOWANCE
+    let act = placement_room::dense_act_reserve_at(&shape, ctx, ctx);
+    if cfg.moe.is_some() {
+        // Mirrors `moe_expert_budget` (seam/mod.rs): it charges the reserve and nothing else on
+        // top of the weights and the cache, so a change to what it charges means revisiting this.
+        return base + act;
+    }
+    base + act + DENSE_RESIDENT_ALLOWANCE
 }
 
 /// What the allocation guard on the device these tests load on would still admit to a run's own

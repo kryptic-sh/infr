@@ -610,48 +610,52 @@ staging, or the backend's own allocations, B-NV-BACKEND-OPEN-COST). Look at
 `SeamModel::preload_held` against the session's `room_after_weights` on the
 MX550.
 
-### B-MX550-SYNTH-MOE-TOL — the synthetic MoE's greedy check still fails on the MX550: the card pages it (2026-12-01)
+### B-MOE-RESERVE-GAPS — what the MoE expert budget still does not charge (2026-12-01)
 
-**Kind:** finding, half fixed. `gpu_seam_tolerance_synthetic_moe`
-(`forced::SYNTHETIC_MOE`) passes every tolerance row on the MX550
-(`INFR_DEV=Vulkan1`, NVIDIA 620.73.04), where it fails the greedy check, and
-passes on the Intel Xe1.
+**Kind:** coverage gaps and one inconsistency, left by the change that made
+`moe_expert_budget` hold back the model's activation reserve
+(`dense_act_reserve_at` at the session's context and chunk, walking the
+`ubatch_candidates` ladder, `moe_resident_rung`) instead of a fixed 2 GiB.
 
-**Fixed: the bits of a paged decode.** Every greedy generation on this card ran
-with its experts paged, and a paged model never replays (`replays` in
-`adapter.rs`). It therefore took the static per-token decode, whose `rope`,
-`store` and attention builds are only reassociation-equivalent to the replay's
-`_dyn` ones. With paging forced (`paging.cache`) the Xe1 showed the same: the
-next step's logits differed at 63 of 64 entries. A resident run with
-`kernels.vulkan.no_replay` differed the same way, so paging was not the cause.
-`execute_static` now lowers a decode the replay could serve
-(`graph_decode_refusal` is `None`) the way the replay does, with `params` set
-from the host. `gpu_seam_tolerance_static_decode_is_the_replayed_bits` and
-`gpu_seam_tolerance_paged_experts_are_the_resident_bits` hold this; both failed
-without the change (1943 of 2048 logits and 63 of 64).
-
-**Left: the card pages a 6 MB MoE model.** `moe_expert_budget` holds back
-`MOE_ACT_HEADROOM`, a fixed 2 GiB sized on Llama 4 Scout's 37 GB placement,
-whatever the model or the card. On the MX550, 1551433728 bytes were allocatable
-against 2511936 of dense weights, 262144 of KV and 6291456 of experts (a probe,
-2026-12-01). The budget came out 0, so every MoE model pages there and never
-replays. The greedy check then fails with "made 0 decode recordings, not one
-replayed for every step". On this card the paged-experts test skips, saying why.
-Wanted: a headroom sized from what the pager and the activations actually take
-for this model, so a small model on a small card stays resident.
+- **Not charged:** `POST_KV_DEVICE_RESERVE`, the upload staging kept after the
+  load, and the arenas' block tails. The dense resident and streaming budgets do
+  not charge them either; the runner's post-load re-clamp measures them. So a
+  paged MoE session's context always shrinks a little after the load, and an
+  explicit `--ctx` has only the alloc-time VRAM guard behind it.
+- **The MoE term of `dense_act_reserve_at`** leaves out the int8 scale pools its
+  own comment names, the bucket arrays (`bucket_rows`, `bucket_wts`, `inv_pos`,
+  ids, weights) and the expert GEMM's row padding. A few percent of the term,
+  inside `ACT_RESERVE_PAD`.
+- **The context fit still uses `total / 12`** for an MoE model
+  (`kv_fit_ctx_for`), where the placement now charges the activation reserve.
+  Where the reserve is larger (score tiles at long context) the fit admits a
+  context the placement then pages at.
+- **`moe_expert_budget`'s `None` arm** tests the dense weights and the cache
+  without the reserve, so a session they fit and the reserve does not gets a
+  budget of 0 and pages at the floor slot count instead of the clear error.
+- **The binder's pin path has no unit test.** `moe_resident_rung` is tested on
+  its own; the pin and the re-read through it live in the Vulkan MoE binder,
+  which needs a device, and the MX550 runs fit at the first rung.
+- **A paged session stays at the session's chunk.** When no rung keeps the
+  experts resident, a shorter chunk would still leave the pager more room, the
+  trade the dense streaming sweep's pick makes. Not tried.
+- **Not re-run on hardware:** Llama 4 Scout's pager placement on a 24 GB card,
+  and ERNIE-4.5-21B-A3B Q4_K_M at a 32K context on the RX 9060 XT (16 GB), which
+  paged every expert layer before the change; the Linux session was asked to
+  re-check it.
 
 ### B-DECODE-ATTN-REPLAY-DEPTH — the static decode attention was faster at depth than the replay's (2026-12-01)
 
 **Kind:** performance lead, not investigated. Before the static path took the
-replay's lowering (B-MX550-SYNTH-MOE-TOL), Qwen3-0.6B tg64 at d4096 on that path
-ran 20.1 to 20.2 t/s on the Intel Xe1 and 64.2 to 64.3 on the NVIDIA MX550. With
-the replay's kernels (`attn_live`, `attn_partial_dynac_bda`,
-`attn_combine_live`) it runs 19.7 to 19.9 and 63.7 to 63.8. Those were three
-alternated rounds under `agent-lock perf`, `INFR_SEAM_NO_REPLAY=1`. The replayed
-decode is the default, so whatever the static path's own split did better at
-depth (its chunk policy, `attn_chunk::static_chunk` against the self-chunking
-prologue, or its kernel choice) is a lead for the default decode at depth. It
-must keep the replayed and static paths on one lowering.
+replay's lowering, Qwen3-0.6B tg64 at d4096 on that path ran 20.1 to 20.2 t/s on
+the Intel Xe1 and 64.2 to 64.3 on the NVIDIA MX550. With the replay's kernels
+(`attn_live`, `attn_partial_dynac_bda`, `attn_combine_live`) it runs 19.7 to
+19.9 and 63.7 to 63.8. Those were three alternated rounds under
+`agent-lock perf`, `INFR_SEAM_NO_REPLAY=1`. The replayed decode is the default,
+so whatever the static path's own split did better at depth (its chunk policy,
+`attn_chunk::static_chunk` against the self-chunking prologue, or its kernel
+choice) is a lead for the default decode at depth. It must keep the replayed and
+static paths on one lowering.
 
 ### B-REPLAY-ONLY-STATIC — a paged MoE model could run its one replay plan statically (2026-12-01)
 

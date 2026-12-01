@@ -1,0 +1,189 @@
+# Vulkan at depth against llama.cpp (2026-12-01)
+
+B-LONG-CONTEXT-PRIORITY step 1 (`backlog.md`, B63): prefill and decode at depth
+against llama.cpp on the same GGUF and device, and a per-op profile at depth.
+Measurement only; no code changed.
+
+## Setup
+
+- **Devices.**
+  - RX 9060 XT (RDNA4, 32 CUs, 16 GB) as Vulkan0.
+  - Under Mesa 25.3.5 RADV, Arch Linux.
+  - The Ryzen 5 7600's Raphael iGPU (Vulkan1) follows in a later change.
+- **Builds.**
+  - infr: a release build at `cf9a274b`.
+  - llama.cpp: `llama-bench` built with Vulkan at `db11654`.
+- **Models.** All Q4_K_M from the HF cache:
+  - Qwen3-1.7B;
+  - Qwen3-8B;
+  - gemma-3-4b-it;
+  - ERNIE-4.5-21B-A3B-PT (13.3 GB). It fits whole in 16 GB at d0 and d8192. At
+    d32768 infr pages its experts (`MoE pager: 28/28 expert layers PAGED` in the
+    logs; `native_idm_*_paged` and 1201 `copy_buffer` dispatches in the prefill
+    profile, 1908 in the decode one), while llama.cpp keeps the whole model and
+    its KV on the card. That is one reason ERNIE's figures are not like for
+    like; the other is under "Workload" below. ERNIE's rows are kept for the
+    record, out of every headline figure.
+  - Qwen3-30B-A3B (18.6 GB) does not fit.
+- **Commands.** Each tool ran with its own defaults:
+  - infr: its adaptive ubatch, 1024 here; f16 KV; flash attention where the
+    device takes it. Prefill and decode ran separately, because `infr bench`
+    with both `-p` and `-n` reports only decode:
+    - `infr --config <empty file> bench --dev VulkanN MODEL -p 512 -n 0 -d D -r 3`
+    - `infr --config <empty file> bench --dev VulkanN MODEL -p 0 -n 64 -d D -r 3`
+  - llama.cpp: ubatch 512, f16 KV, `-fa` auto:
+    `llama-bench -m GGUF -dev VulkanN -ngl 99 -p 512 -n 64 -d D -r 3`.
+- **Workload.** Both tools prefill, and fill the depth, with random ids. Decode
+  differs: `llama-bench` feeds random ids, while `infr bench` at this build
+  decodes the model's own tokens. For the dense models that is the same work,
+  since the token ids do not change what a decode step computes. For ERNIE, an
+  MoE, the ids pick the experts, so its tg figures are not like for like at any
+  depth. The queued bench change (default decode on random ids, the llama-bench
+  workload) makes them comparable.
+- **Rounds.**
+  - Three rounds on the 9060 XT, with the tool order flipped each round.
+  - Each cell below is the mean of the three rounds' 3-rep averages, in t/s,
+    with the range across rounds.
+  - Nothing else ran on the machine; runs were serialized by hand, with no
+    `agent-lock` on this box. Clocks and temperatures were not recorded; the
+    card reaches its 91 °C limit at d32768 (`radv-rdna4-flash-bm32`'s source).
+
+## RX 9060 XT
+
+| Model             | Depth | pp512 infr             | pp512 llama.cpp        | infr/llama | tg64 infr           | tg64 llama.cpp      | infr/llama |
+| ----------------- | ----- | ---------------------- | ---------------------- | ---------- | ------------------- | ------------------- | ---------- |
+| Qwen3-1.7B        | 0     | 7754.1 (6481.9–8415.3) | 6267.6 (6152.2–6492.7) | +23.7%     | 210.1 (205.6–212.7) | 196.7 (195.9–197.8) | +6.8%      |
+| Qwen3-1.7B        | 8192  | 3760.5 (3745.1–3790.4) | 5729.3 (4913.6–6140.9) | −34.4%     | 130.1 (130.0–130.3) | 126.5 (125.7–127.0) | +2.8%      |
+| Qwen3-1.7B        | 32768 | 1384.2 (1383.1–1386.3) | 3021.4 (3007.1–3034.4) | −54.2%     | 58.3 (58.2–58.3)    | 59.5 (59.5–59.5)    | −2.1%      |
+| Qwen3-8B          | 0     | 1872.4 (1859.1–1880.1) | 2264.1 (2262.8–2266.3) | −17.3%     | 60.9 (60.9–60.9)    | 60.3 (60.2–60.3)    | +1.1%      |
+| Qwen3-8B          | 8192  | 1077.6 (1077.1–1078.0) | 1660.4 (1565.9–1707.8) | −35.1%     | 48.6 (48.6–48.6)    | 48.8 (48.8–48.9)    | −0.5%      |
+| Qwen3-8B          | 32768 | 475.4 (475.3–475.6)    | 987.8 (985.3–990.2)    | −51.9%     | 20.8 (20.8–20.8)    | 31.3 (31.2–31.3)    | −33.5%     |
+| gemma-3-4b-it     | 0     | 3548.4 (3209.6–3744.1) | 4132.6 (4127.6–4139.7) | −14.1%     | 100.3 (100.1–100.4) | 99.8 (99.6–100.1)   | +0.5%      |
+| gemma-3-4b-it     | 8192  | 2480.6 (2478.2–2483.1) | 3937.5 (3929.9–3949.6) | −37.0%     | 91.9 (91.9–92.0)    | 90.8 (90.7–90.8)    | +1.3%      |
+| gemma-3-4b-it     | 32768 | 1772.8 (1772.2–1773.4) | 3414.5 (3370.3–3439.9) | −48.1%     | 79.8 (79.8–79.8)    | 78.8 (78.7–78.9)    | +1.3%      |
+| gemma-3-4b-it     | 65536 | 1246.3 (1245.0–1247.8) | 2715.3 (2242.4–2967.2) | −54.1%     | 67.2 (67.2–67.2)    | 66.9 (66.8–66.9)    | +0.5%      |
+| ERNIE-4.5-21B-A3B | 0     | 2003.2 (1981.3–2015.8) | 2450.7 (2320.2–2625.8) | −18.3%     | 96.9 (96.9–96.9)    | 106.7 (106.4–106.9) | −9.2%      |
+| ERNIE-4.5-21B-A3B | 8192  | 1503.2 (1501.3–1504.2) | 2188.9 (2186.2–2193.2) | −31.3%     | 78.3 (78.3–78.3)    | 91.2 (91.1–91.3)    | −14.1%     |
+| ERNIE-4.5-21B-A3B | 32768 | 787.8 (787.8–787.9)    | 1330.7 (1329.3–1331.5) | −40.8%     | 36.3 (36.3–36.3)    | 34.9 (34.8–35.0)    | +4.0%      |
+
+gemma-3-4b-it at d65536 ran two reps a round instead of three. In every cell the
+infr/llama sign held in all three rounds, except Qwen3-1.7B pp512 at d0, where
+infr was ahead in two rounds of three.
+
+Round 1 read low in a few cells:
+
+- **Qwen3-1.7B at d0:** infr's round 1 was 6482 t/s against about 8400 in the
+  next two.
+- **llama.cpp's round 1:** 4914 against about 6137 on Qwen3-1.7B at d8192, and
+  2242 against about 2950 on gemma at d65536.
+
+Without those llama.cpp rounds, the d8192 cell reads −38.7% and the d65536 cell
+−57.8%. infr's d0 pp512 reps also spread 10 to 30% within a run on Qwen3-8B,
+gemma and ERNIE (under 8% on Qwen3-1.7B). llama.cpp's Qwen3-1.7B d0 round 1 read
+high instead (6493 against about 6155); without it that cell is about +26%.
+
+**Prefill falls behind with depth on every model, decode mostly does not.**
+
+Headline figures are the three dense models; ERNIE's are listed after them.
+
+- **Prefill.**
+  - At d0 infr is ahead on Qwen3-1.7B (+23.7%) and behind on Qwen3-8B and
+    gemma-3-4b (−17.3% and −14.1%).
+  - At d8192 it loses 34 to 37%.
+  - At d32768 it loses 48 to 54%.
+- **Decode.**
+  - Qwen3-1.7B: +6.8% at d0, within 3% deeper.
+  - gemma-3-4b: within 1.3% at every depth.
+  - Qwen3-8B: level until d32768, where it loses 33.5%.
+  - **ERNIE (not like for like).** Prefill reads −18.3%, −31.3% and −40.8%
+    (paged) at d0, d8192 and d32768. Decode reads −9.2%, −14.1% and +4.0%
+    (paged), but on different tokens from llama.cpp's.
+
+## Where the time goes (RX 9060 XT)
+
+The command was:
+
+```sh
+INFR_PROF_OPS=1 infr --config <empty file> bench --dev Vulkan0 MODEL -p 512 -n 0 -d D -r 1
+```
+
+Decode used the same with `-p 0 -n 64` and `INFR_SEAM_NO_REPLAY=1`, so each op
+dispatches visibly. Replay off can change decode timing, but at d32768 the
+profiled device time matched the timed runs' wall time: 47.8 ms a token on
+Qwen3-8B against 48.1 ms timed. So at d32768 the per-op times can be read as
+absolute; at d0, where profiled device time runs 5 to 40% above the timed wall
+time, only their ranking. Each run was profiled once, at d0 and d32768. The
+figures below are each run's aggregate per-op report: device time, all submits.
+"Q4_K GEMM" and "Q4_K GEMV" name the single largest kernel; their `_sk_ag` and
+`_res` variants add more (Qwen3-8B d0 decode: 48.6% for the one kernel, 66.1%
+with its variants).
+
+| Model             | Phase   | d0: device time, top op                                           | d32768: device time, top ops                                                                                    |
+| ----------------- | ------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Qwen3-1.7B        | prefill | 69.9 ms; Q4_K GEMM 52.7%, `attn_flash_warp_bm32` 6.9%             | 369.4 ms; `attn_flash_warp_bm32` 85.2% (11.2 ms a layer), Q4_K GEMM 7.9%                                        |
+| Qwen3-8B          | prefill | 293.1 ms; Q4_K GEMM 62.0%, `attn_flash_warp_bm32` 4.2%            | 1.07 s; `attn_flash_warp_bm32` 76.0% (22.6 ms a layer), Q4_K GEMM 14.5%                                         |
+| gemma-3-4b-it     | prefill | 153.3 ms; Q4_K GEMM 54.7%                                         | 287.3 ms; Q4_K GEMM 21.6%, `attn_partial_bda` 21.5% (window layers), `attn_qk_warp` 21.0%, `attn_pv_warp` 12.7% |
+| ERNIE-4.5-21B-A3B | prefill | 281.3 ms; `expert_gateup` 40.5%, `expert_down` 25.4%              | 661.9 ms; `attn_flash_warp_bm32` 62.6% (14.8 ms a layer), `expert_gateup` 13.5%                                 |
+| Qwen3-1.7B        | decode  | 427.5 ms for 64 tokens; Q4_K GEMV 34.7%, `attention_kv_bda` 18.3% | 1.11 s; `attn_decode` 72.2% (448 µs a layer per token)                                                          |
+| Qwen3-8B          | decode  | 1.10 s; Q4_K GEMV 48.6%                                           | 3.06 s; `attn_decode` 65.2% (865 µs a layer per token)                                                          |
+| gemma-3-4b-it     | decode  | 746.2 ms; Q4_K GEMV 49.4%                                         | 828.4 ms; Q4_K GEMV 44.2%, `attn_decode_hd256` 16.9% (global layers)                                            |
+| ERNIE-4.5-21B-A3B | decode  | 724.0 ms; `native_idm_q4k` 30.3%                                  | 1.78 s; `attn_decode` 42.5% (421 µs a layer per token)                                                          |
+
+What the profiles say, step 2's inputs (`backlog.md`, B-LONG-CONTEXT-PRIORITY
+and B-LONG-CONTEXT-AUDIT):
+
+1. **The prefill gap at depth is the coopmat flash kernel.**
+   - On Qwen3-1.7B at d32768, `attn_flash_warp_bm32` alone takes 315 ms of the
+     forward's 369 ms. llama.cpp's whole pp512 at that depth takes 169 ms (3021
+     t/s).
+   - By `4 · rows · kv · hd · nh`, the kernel runs at about 12 TFLOP/s on the
+     9060 XT (12.2 on Qwen3-8B). llama.cpp's whole forward being 169 ms puts its
+     attention at least 1.9 times faster. It is about 2.7 to 3.6 times faster if
+     llama.cpp's non-attention time there is like infr's (54 ms) or like its own
+     d0 forward (82 ms), an estimate.
+   - The 32-row tile is a measured choice, not a fallback: the
+     `radv-rdna4-flash-bm32` tuning row took it as 6.5 to 10% faster than the
+     64-row tile at depth (B-RADV-RDNA4-FLASH).
+   - So the lever is not the tile choice. It is inside the kernel or in how RADV
+     compiles it: the same source takes about 40% longer per dispatch under RADV
+     than under the AMD Windows driver (B-RADV-RDNA4-FLASH, whose first step is
+     to compare the compilers' statistics).
+2. **gemma-3-4b's global layers take the non-flash path.**
+   - Its 5 global layers run `attn_qk_warp` and `attn_pv_warp`, materializing
+     the score matrix (audit item 4). They take 12.1 and 7.3 ms a layer at
+     d32768, and use the same path at d0.
+   - Its 29 window layers run `attn_partial_bda`; every layer has head dim 256.
+   - Flash for those global layers on this card is the candidate.
+3. **Decode attention is bandwidth-bound on Qwen3-1.7B, but not on Qwen3-8B.**
+   - Qwen3-1.7B: at d32768 one layer's f16 K and V are 134 MB (8 KV heads × 128
+     × 32768 × 2 × 2 bytes). `attn_decode` reads them in 448 µs, about 300 GB/s,
+     near the card's 320 GB/s.
+   - Qwen3-8B has the same KV per layer but takes 865 µs, about 155 GB/s. Over
+     its 36 layers that is 31.1 ms a token, about llama.cpp's whole token (32
+     ms), so the 33.5% loss is this kernel.
+   - The likely cause is GQA. `attn_decode.comp`'s header gives one workgroup
+     per query head and chunk, the heads of one KV group kept consecutive, so
+     each query head reads its group's K/V.
+     - Qwen3-8B has 4 query heads per KV head. Qwen3-1.7B has 2, and its repeats
+       must be served from cache: counted per query head it would be reading 600
+       GB/s.
+     - ERNIE, with 5 query heads per KV head, reads about 159 GB/s.
+   - That the repeated reads cause the loss is an inference from the figures and
+     that header; it was not measured.
+4. **The submit splitter arms at depth on the discrete card, at little cost.**
+   - On Qwen3-8B and ERNIE at d32768, a forward kept the GPU busy past the 1000
+     ms danger threshold. On ERNIE that forward included expert page-ins.
+   - So the timed runs and the profiles both ran split: 92 or 93 dispatches a
+     submit on Qwen3-8B, and 379 to 395 on ERNIE.
+   - Device time matches the timed wall time within about 1% (1.07 s against
+     1077 ms for Qwen3-8B's prefill, 47.8 against 48.1 ms a token for its
+     decode), so the split costs about that much.
+5. **ERNIE: an inference, not shown.** At d0 the expert GEMMs (`expert_gateup`,
+   `expert_down`) are 66% of its prefill, and `native_idm_*` leads its decode.
+   Neither was profiled against llama.cpp, so these are the top ops, not shown
+   to be the cause of the gap. The decode loss grows from 9.2% at d0 to 14.1% at
+   d8192, which MoE work alone does not explain.
+
+## Raphael iGPU
+
+Not measured yet; it follows in a later change.

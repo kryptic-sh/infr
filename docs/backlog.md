@@ -1375,7 +1375,26 @@ In order:
    iGPU and CPU where it fits: pp at 8K, 32K and the model's longest practical
    context, tg at those depths, and an `INFR_PROF_OPS` per-op profile at depth,
    against llama.cpp on the same GGUF and device, under `agent-lock perf`. The
-   profile, not the throughput, says which ops degrade with depth.
+   profile, not the throughput, says which ops degrade with depth. **RX 9060 XT
+   done 2026-12-01** (`perf/vulkan-long-context.md`):
+   - Prefill against llama.cpp on Qwen3-1.7B, Qwen3-8B and gemma-3-4b is −34 to
+     −37% at d8192 and −48 to −54% at d32768. ERNIE-4.5-21B-A3B is not like for
+     like: it runs paged at d32768, and infr bench decodes the model's own
+     tokens where llama-bench feeds random ids, which changes an MoE's routing.
+     Its figures are recorded but kept out of these ranges.
+   - Decode on the dense models is level or ahead at d0 and within about 3%
+     deeper, except in one place:
+     - Qwen3-8B at d32768, −33.5%: `attn_decode` at about 155 GB/s, likely its 4
+       query heads per KV head each reading K/V.
+   - At d32768 the coopmat flash kernel (`attn_flash_warp_bm32`) is 76 to 85% of
+     prefill on the two Qwen3 models, at about 12 TFLOP/s where llama.cpp's
+     attention runs at least 1.9 and an estimated 2.7 to 3.6 times faster (cf.
+     B-RADV-RDNA4-FLASH).
+   - gemma's global layers take the non-flash path.
+
+   Raphael under RADV follows. The RX 7900 XTX and the CPU are not measured
+   here.
+
 2. **Attention at depth.** B15 (`attn_decode` loses on gemma above d16384), B7
    (decode at depth: the design still open), the split-K and flash prefill
    policies at long `kv_len`, and B108 on the CPU (the whole KV prefix converted

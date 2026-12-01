@@ -1607,9 +1607,14 @@ per CU), and almost none of it is in use. In order:
    build of `native_gemm_warp`): never validated on RDNA4 hardware. Correctness
    first (its parity tests), then speed against the f16-operand path on bf16
    models.
-3. **FP8:** a scoping study before any kernel: where FP8 could help (KV cache,
-   weights, activations), what it costs in accuracy against the CPU reference,
-   and how it fits plan 23's data-type classes and plan 22.
+3. **FP8 kernels** (`VK_EXT_shader_float8`, FP8 cooperative matrices): build
+   kernels that use them, so they can be tested on this hardware (owner,
+   2026-12-01). Start with the most promising site (an FP8 cooperative-matrix
+   prefill GEMM with FP8 activations, or an FP8 KV-cache format with its
+   attention read), each behind its own tuning parameter and off by default,
+   with correctness tests, speed at depth and shallow, and accuracy against the
+   CPU reference on the short and deep checks. FP8 is a new data type: plan 23
+   gives it its own class.
 
 Each lands under the keep-kernels rule: a correct kernel behind its tuning
 parameter, on by default only where it wins.

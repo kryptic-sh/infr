@@ -32,12 +32,13 @@ The owner's decisions (2026-12-01):
 
 **Classes by the math a run actually performed**, not by its configuration name:
 
-| Class       | What it covers                                                          |
-| ----------- | ----------------------------------------------------------------------- |
-| F32         | f32 operands, f32 accumulation (`attn_nc_fa`, the fp32 GEMVs and GEMMs) |
-| F16 operand | f16 or bf16 operands, f32 accumulation (the cooperative-matrix paths)   |
-| Int8        | activations quantized to 8 bits (MMQ / packed-dot GEMMs and GEMVs)      |
-| KV8         | K and V stored as q8_0 (an add-on to whichever compute class runs)      |
+| Class       | What it covers                                                                                  |
+| ----------- | ----------------------------------------------------------------------------------------------- |
+| F32         | f32 operands, f32 accumulation (`attn_nc_fa`, the fp32 GEMVs and GEMMs)                         |
+| F16 operand | f16 or bf16 operands, f32 accumulation (the cooperative-matrix paths)                           |
+| Int8        | activations quantized to 8 bits (MMQ / packed-dot GEMMs and GEMVs)                              |
+| KV8         | K and V stored as q8_0 (an add-on to whichever compute class runs)                              |
+| FP8         | FP8 operands or storage (RDNA4's `VK_EXT_shader_float8` kernels, being built: B-RDNA4-NEW-MATH) |
 
 A phase (prefill, decode) is judged by its coarsest class (Int8 over F16 operand
 over F32), with the KV format applied on top.
@@ -52,6 +53,8 @@ exactly as the GPU kernels apply it:
 - F16 operand: GEMM and attention operands rounded to f16 (to add).
 - KV8: K and V quantized to q8_0 as they are written to the cache, from the same
   source values the GPU quantizes (to add).
+- FP8: the FP8 rounding of whatever the FP8 kernels store or multiply in FP8 (to
+  add once those kernels exist).
 
 The simulated run's distance from the f32 reference is that data type's inherent
 error for that model and prompt. A GPU run's bound is that distance times one

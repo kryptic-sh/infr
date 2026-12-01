@@ -275,18 +275,24 @@ void select_topk(uint t, uint lbase, uint obase) {
         // the per-subgroup combine below lost the second 64-lane subgroup's candidates. Every
         // lane publishes its own candidate and every lane scans all of them: the same
         // lexicographic (max score, min id) winner with no dependence on how the driver forms
-        // subgroups.
+        // subgroups. The candidates are combined by a shared-memory tree (7 halvings) rather than
+        // every lane walking all 128 — (max score, min id) is associative and commutative, so the
+        // winner is the same; the serial walk cost ~146 us a layer on Adreno 830.
         sval[t] = bv;
         sidx[t] = be;
         barrier();
-        float wv = sval[0];
-        uint winner = sidx[0];
-        for (uint g = 1u; g < 128u; g++) {
-            if (sval[g] > wv || (sval[g] == wv && sidx[g] < winner)) {
-                wv = sval[g];
-                winner = sidx[g];
+        for (uint s = 64u; s > 0u; s >>= 1u) {
+            if (t < s) {
+                float ov = sval[t + s];
+                uint oi = sidx[t + s];
+                if (ov > sval[t] || (ov == sval[t] && oi < sidx[t])) {
+                    sval[t] = ov;
+                    sidx[t] = oi;
+                }
             }
+            barrier();
         }
+        uint winner = sidx[0];
 #else
         float sm = subgroupMax(bv);
         uint si = subgroupMin(bv == sm ? be : 0xFFFFFFFFu);

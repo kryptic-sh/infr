@@ -418,6 +418,19 @@ enum TuneCmd {
 enum Cmd {
     /// Download + cache a model (`org/repo[:quant]` from HuggingFace, or a path to a `.gguf`).
     Pull { model: String },
+    /// Write a MoE model's expert pack: each routed expert's gate_up and down slices of each
+    /// layer copied into one contiguous, page-aligned blob (`experts.bin` + `layout.json`), so
+    /// the runtime reads one expert with one read. Fused `ffn_gate_up_exps` banks only.
+    PackExperts {
+        /// Path to the model's `.gguf`.
+        model: PathBuf,
+        /// Pack directory. Default: `<model>.experts` beside the model.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Replace an existing pack directory.
+        #[arg(long)]
+        force: bool,
+    },
     /// List the Vulkan GPUs infr can see — index, name, type, VRAM — marking the device the
     /// default (no `--dev`) path binds. The index is the `--dev VulkanN` / `INFR_DEV` handle; CPU
     /// devices (llvmpipe, lavapipe) are not listed and take no index. Reports each device's
@@ -784,7 +797,7 @@ fn cli_flag_layer(cmd: &Cmd) -> anyhow::Result<PartialConfig> {
                 }
             }
         }
-        Cmd::Pull { .. } | Cmd::Devices | Cmd::Compare { .. } => {}
+        Cmd::Pull { .. } | Cmd::PackExperts { .. } | Cmd::Devices | Cmd::Compare { .. } => {}
     }
     Ok(layer)
 }
@@ -804,6 +817,7 @@ fn dispatch(
 ) -> anyhow::Result<()> {
     match cmd {
         Cmd::Pull { model } => cmd_pull(&model, cfg),
+        Cmd::PackExperts { model, out, force } => cmd_pack_experts(&model, out, force),
         Cmd::Devices => cmd_devices(cfg),
         Cmd::Tune { action } => cmd_tune(&action, cfg),
         Cmd::Run {
@@ -1022,7 +1036,7 @@ fn runs_a_model(cmd: &Cmd) -> bool {
             TuneCmd::Check { .. } => true,
             TuneCmd::Show { .. } | TuneCmd::List { .. } => false,
         },
-        Cmd::Pull { .. } | Cmd::Devices | Cmd::Compare { .. } => false,
+        Cmd::Pull { .. } | Cmd::PackExperts { .. } | Cmd::Devices | Cmd::Compare { .. } => false,
     }
 }
 
@@ -1235,6 +1249,23 @@ fn cmd_pull(model: &str, cfg: &Config) -> anyhow::Result<()> {
     let path = infr_hub::ensure_latest(&r, cfg).map_err(|e| anyhow!("{e}"))?;
     // print-ok: program OUTPUT — the `infr devices` / `infr resolve` listing users pipe.
     println!("{}", path.display());
+    Ok(())
+}
+
+fn cmd_pack_experts(model: &Path, out: Option<PathBuf>, force: bool) -> anyhow::Result<()> {
+    use infr_llama::expert_pack;
+    let out = out.unwrap_or_else(|| expert_pack::default_dir(model));
+    expert_pack::pack_experts(model, &out, force, |done, total| {
+        // print-ok: the command's progress, one line per MoE layer.
+        eprintln!("packed MoE layer {done}/{total}");
+    })?;
+    let bytes = std::fs::metadata(out.join("experts.bin"))?.len();
+    // print-ok: program OUTPUT — where the pack went and how big it is.
+    println!(
+        "{} ({bytes} bytes, {:.2} GiB)",
+        out.display(),
+        bytes as f64 / f64::from(1u32 << 30)
+    );
     Ok(())
 }
 

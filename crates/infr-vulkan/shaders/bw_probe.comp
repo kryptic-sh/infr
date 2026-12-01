@@ -1,0 +1,42 @@
+#version 460
+// Probe-only read-pattern kernels (see tests/adreno_read_probe.rs): the same 256 MiB read through
+// a 64-bit buffer address, varying only the load width and pattern. Nothing in production
+// dispatches them.
+//   MODE 1: uvec4 per thread, consecutive threads consecutive 16 B (bw_scan through an address)
+//   MODE 2: uint per thread, consecutive threads consecutive 4 B
+//   MODE 3: 18-byte "blocks": thread reads the 5 words covering its block, threads 18 B apart
+//   MODE 4: uvec4 x4 per thread (64 B consecutive per thread, unrolled)
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout(push_constant) uniform PC { uint n_bytes; uint lo; uint hi; } pc;
+layout(binding = 0) writeonly buffer OB { uint o[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer W1 { uint v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer W4 { uvec4 v[]; };
+
+void main() {
+    uint64_t base = (uint64_t(pc.hi) << 32) | uint64_t(pc.lo);
+    uint i = gl_GlobalInvocationID.x;
+    uint stride = gl_NumWorkGroups.x * 256u;
+    uint acc = 0u;
+#if MODE == 1
+    W4 p = W4(base);
+    for (uint k = i; k < pc.n_bytes / 16u; k += stride) { uvec4 v = p.v[k]; acc += v.x ^ v.y ^ v.z ^ v.w; }
+#elif MODE == 2
+    W1 p = W1(base);
+    for (uint k = i; k < pc.n_bytes / 4u; k += stride) { acc += p.v[k]; }
+#elif MODE == 3
+    W1 p = W1(base);
+    for (uint k = i; k < pc.n_bytes / 18u - 1u; k += stride) {
+        uint w = (k * 18u) >> 2u;
+        acc += p.v[w] ^ p.v[w + 1u] ^ p.v[w + 2u] ^ p.v[w + 3u] ^ p.v[w + 4u];
+    }
+#elif MODE == 4
+    W4 p = W4(base);
+    for (uint k = i; k < pc.n_bytes / 64u; k += stride) {
+        uvec4 a = p.v[4u * k], b = p.v[4u * k + 1u], c = p.v[4u * k + 2u], d = p.v[4u * k + 3u];
+        acc += (a.x ^ b.y ^ c.z ^ d.w) + (a.y ^ b.z ^ c.w ^ d.x) + (a.z ^ b.w ^ c.x ^ d.y) + (a.w ^ b.x ^ c.y ^ d.z);
+    }
+#endif
+    o[gl_GlobalInvocationID.x] = acc;
+}

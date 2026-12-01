@@ -318,6 +318,43 @@ pub fn pad_to_u32_align(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     std::borrow::Cow::Owned(v)
 }
 
+/// Q4_0 / Q8_0 blocks rewritten in the split layout the split kernels read (`mrow_gemv_soa.comp`,
+/// `native_gemm_mmq_q4_0.comp -DSPLIT`, `embed_gather_split.comp`): every block's quants back to
+/// back (block `i` at byte `QB i`, QB = 16 or 32), then every block's f16 scale (block `i` at byte
+/// `QB n + 2 i`, `n` blocks). Same size; each block's quants land 16-byte aligned, so a block is
+/// one (two) aligned 16-byte loads instead of five (nine) unaligned words — Adreno 830: 38–40 →
+/// 50–63 GB/s at Gemma 4 26B-A4B's decode GEMVs. `None` for any other dtype.
+pub fn split_blocks(dtype: infr_core::DType, bytes: &[u8]) -> Option<Vec<u8>> {
+    let block = match dtype {
+        infr_core::DType::Q4_0 => 18,
+        infr_core::DType::Q8_0 => 34,
+        _ => return None,
+    };
+    let qb = block - 2;
+    let n = bytes.len() / block;
+    let mut out = vec![0u8; n * block];
+    let (quants, scales) = out.split_at_mut(n * qb);
+    for (i, blk) in bytes.chunks_exact(block).enumerate() {
+        quants[i * qb..(i + 1) * qb].copy_from_slice(&blk[2..]);
+        scales[i * 2..i * 2 + 2].copy_from_slice(&blk[..2]);
+    }
+    Some(out)
+}
+
+/// On unless `INFR_SPLIT_HEAD=0`: a Q8_0 vocabulary table (the output projection, and the
+/// embedding table that shares it) is uploaded in the split layout of [`split_blocks`].
+pub fn split_head_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("INFR_SPLIT_HEAD").map_or(true, |v| v != "0"))
+}
+
+/// On unless `INFR_SPLIT_DENSE=0`: resident Q4_0 weights (attention, shared expert) are
+/// uploaded in the split layout of [`split_blocks`].
+pub fn split_dense_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("INFR_SPLIT_DENSE").map_or(true, |v| v != "0"))
+}
+
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 impl VulkanBackend {
     /// Upload an `[out, in]` f32 weight to a persistent device buffer.
@@ -366,6 +403,21 @@ impl VulkanBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_blocks_puts_quants_then_scales() {
+        for (dt, qb) in [(infr_core::DType::Q8_0, 32usize), (infr_core::DType::Q4_0, 16)] {
+            let block =
+                |s: u8| -> Vec<u8> { [vec![s, s + 1], (0..qb as u8).map(|q| s + q).collect()].concat() };
+            let aos = [block(10), block(100)].concat();
+            let soa = split_blocks(dt, &aos).unwrap();
+            assert_eq!(soa.len(), aos.len());
+            assert_eq!(&soa[0..qb], &aos[2..qb + 2]);
+            assert_eq!(&soa[qb..2 * qb], &aos[qb + 4..2 * qb + 4]);
+            assert_eq!(&soa[2 * qb..2 * qb + 4], &[10, 11, 100, 101]);
+        }
+        assert!(split_blocks(infr_core::DType::Q4K, &[0; 144]).is_none());
+    }
 
     /// The drift guard the task's step 4 asks for: every dtype `infr_core::tensor::MOE_MMQ_DTYPES`
     /// lists (the batched-MoE dp4a mmq expert-GEMM family's SINGLE SOURCE OF TRUTH — see its doc)

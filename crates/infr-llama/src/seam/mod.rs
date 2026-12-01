@@ -361,6 +361,124 @@ const CPU_ACTIVATION_RESERVE: u64 = 1 << 30;
 /// The tier is priced before it is built ([`price_host_tier`]): a KV cache spilled to system RAM
 /// (`kv.overflow`) is mandatory and the arena elastic, so an automatic budget is what the spill
 /// leaves, and the spill is refused beside the arena when the two do not fit together.
+/// One GPU buffer this driver addresses safely: the Adreno 830 fails a forward once one arena
+/// passes 2 GiB (a 2.02 GB arena runs, a 3.21 GB one fails at the first decode token).
+const MAX_PACK_ARENA_BYTES: u64 = 2_000_000_000;
+
+/// How many pools the expert pack's slots are split over, by runs of whole layers, so that no
+/// pool's arena passes [`MAX_PACK_ARENA_BYTES`].
+fn pack_pool_groups(n_paged: usize, budget_bytes: u64) -> usize {
+    (budget_bytes.div_ceil(MAX_PACK_ARENA_BYTES) as usize).clamp(1, n_paged.max(1))
+}
+
+/// The expert pack `INFR_EXPERT_PACK` names: unset or `0` = none, `1` = the default directory
+/// beside the model (`<model>.gguf.experts`), anything else = that directory. A named pack that
+/// does not match the model is an error, never a silent fallback to the model file.
+fn open_expert_pack(g: &Gguf) -> AResult<Option<crate::expert_pack::ExpertPack>> {
+    let dir = match std::env::var("INFR_EXPERT_PACK").ok().as_deref() {
+        None | Some("") | Some("0") => return Ok(None),
+        Some("1") => {
+            let handles = g.shard_handles();
+            let first = handles
+                .first()
+                .ok_or_else(|| anyhow!("expert pack: the model has no file"))?;
+            crate::expert_pack::default_dir(first.path)
+        }
+        Some(d) => std::path::PathBuf::from(d),
+    };
+    let pack = crate::expert_pack::open(&dir, g)
+        .map_err(|e| anyhow!("expert pack {}: {e}", dir.display()))?;
+    Ok(Some(pack))
+}
+
+/// Register one paged bank of a layer whose experts come from the expert pack: the gate_up bank
+/// owns the slot (one block per expert = its whole blob, read in one extent), and the down bank
+/// is an alias at the blob's down offset.
+#[allow(clippy::too_many_arguments)]
+fn register_packed_bank(
+    vk: &infr_vulkan::VulkanBackend,
+    pack: &crate::expert_pack::ExpertPack,
+    moe_host: &[(
+        infr_vulkan::pager::Role,
+        usize,
+        Option<std::sync::Arc<infr_core::hostpager::HostPager>>,
+    )],
+    pack_gate: &std::sync::Mutex<std::collections::HashMap<usize, usize>>,
+    name: &str,
+    role: infr_vulkan::pager::Role,
+    layer: usize,
+    buf_id: usize,
+    slice_bytes: usize,
+    n_expert: usize,
+    layer_base: u32,
+) -> AResult<()> {
+    use infr_vulkan::pager::Role;
+    let pack_base = pack
+        .layer_offsets
+        .iter()
+        .find(|&&(l, _)| l == layer)
+        .map(|&(_, off)| off)
+        .ok_or_else(|| anyhow!("expert pack: no layer {layer} for {name}"))?;
+    if n_expert != pack.n_expert {
+        return Err(anyhow!(
+            "expert pack: {name} has {n_expert} experts, the pack {}",
+            pack.n_expert
+        ));
+    }
+    match role {
+        Role::Gate => {
+            if slice_bytes != pack.gate_up_len {
+                return Err(anyhow!(
+                    "expert pack: {name} is {slice_bytes} B per expert, the pack's gate_up {}",
+                    pack.gate_up_len
+                ));
+            }
+            let host = moe_host
+                .iter()
+                .find(|&&(r, sb, _)| r == Role::Gate && sb == pack.stride)
+                .and_then(|(_, _, h)| h.as_ref())
+                .ok_or_else(|| anyhow!("expert pack: no gate_up pool with a host tier"))?;
+            for e in 0..n_expert {
+                host.register(infr_core::blockio::BlockDesc {
+                    id: layer_base + e as u32,
+                    extents: vec![infr_core::blockio::BlockExtent {
+                        offset: pack_base + (e * pack.stride) as u64,
+                        len: pack.stride,
+                    }],
+                })
+                .map_err(|e| anyhow!("{e}"))?;
+            }
+            vk.register_paged_expert(
+                Role::Gate,
+                buf_id,
+                infr_vulkan::pager::ExpertSource {
+                    bytes: infr_vulkan::pager::ExpertBytes::Host,
+                    stride_bytes: pack.stride,
+                    layer_base,
+                },
+                n_expert,
+            )
+            .map_err(|e| anyhow!("{e}"))?;
+            pack_gate.lock().unwrap().insert(layer, buf_id);
+        }
+        Role::Down => {
+            if slice_bytes != pack.down_len {
+                return Err(anyhow!(
+                    "expert pack: {name} is {slice_bytes} B per expert, the pack's down {}",
+                    pack.down_len
+                ));
+            }
+            let host_buf = *pack_gate.lock().unwrap().get(&layer).ok_or_else(|| {
+                anyhow!("expert pack: {name} bound before its layer's gate_up bank")
+            })?;
+            vk.register_paged_alias(Role::Down, buf_id, host_buf, pack.down_off, pack.down_len)
+                .map_err(|e| anyhow!("{e}"))?;
+        }
+        other => return Err(anyhow!("expert pack: no slice for a {other:?} bank ({name})")),
+    }
+    Ok(())
+}
+
 fn vulkan_host_tier(
     g: &Gguf,
     what: &str,
@@ -3798,8 +3916,10 @@ pub(crate) fn vulkan_moe_binder<'a>(
         usize,
         Option<std::sync::Arc<infr_core::hostpager::HostPager>>,
     )> = Vec::new();
+    let mut expert_pack: Option<crate::expert_pack::ExpertPack> = None;
     if first_load && n_paged > 0 {
         use infr_vulkan::pager::Role;
+        expert_pack = open_expert_pack(g)?;
         let moe = cfg.moe.as_ref().expect("n_paged > 0 implies MoE");
         let n_expert = moe.n_expert.max(1);
         // Enumerate every paged `_exps` weight bank's (role, per-expert bytes): one arena POOL
@@ -3824,6 +3944,23 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 Some((_, _, n)) => *n += n_expert,
                 None => pool_blocks.push((role, sb, n_expert)),
             }
+        }
+        if let Some(pack) = &expert_pack {
+            // One pool of whole-expert blobs (gate_up | down): the down bank becomes an alias
+            // inside it (see `MoePagerSession::register_alias`).
+            let gates = pool_blocks.iter().filter(|(r, ..)| *r == Role::Gate).count();
+            if gates != 1 || pool_blocks.iter().any(|(r, ..)| *r == Role::Up) {
+                return Err(anyhow!(
+                    "expert pack: needs exactly one fused gate_up pool, the model has {pool_blocks:?}"
+                ));
+            }
+            pool_blocks.retain(|(r, ..)| *r == Role::Gate);
+            pool_blocks[0].1 = pack.stride;
+            let groups = pack_pool_groups(n_paged, pager_budget_bytes);
+            let per = n_paged.div_ceil(groups);
+            pool_blocks = (0..groups)
+                .map(|i| (Role::Gate, pack.stride, (per.min(n_paged - i * per)) * n_expert))
+                .collect();
         }
         if pool_blocks.is_empty() {
             // Defensive: an MoE config with NO pageable `_exps` weight banks (no arch this crate
@@ -3869,7 +4006,29 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 &classes,
                 None,
             )?;
-            let host_tier = vulkan_host_tier(g, "MoE", &classes, &priced)?;
+            let host_tier = match &expert_pack {
+                Some(pack) => {
+                    let io = std::sync::Arc::new(
+                        infr_core::blockio::FileBlockIo::open(&pack.path)
+                            .map_err(|e| anyhow!("expert pack {}: {e}", pack.path.display()))?,
+                    );
+                    let tier = infr_core::hostpager::HostPager::stream_only(pack.stride, io)
+                        .map_err(|e| anyhow!("{e}"))?;
+                    tracing::info!(
+                        "MoE expert pack: {} ({} B per expert: gate_up and down in one read)",
+                        pack.path.display(),
+                        pack.stride
+                    );
+                    vec![Some(std::sync::Arc::new(tier))]
+                }
+                None => vulkan_host_tier(g, "MoE", &classes, &priced)?,
+            };
+            // Every group of the pack shares the one reader of experts.bin.
+            let host_tier: Vec<_> = if expert_pack.is_some() {
+                vec![host_tier[0].clone(); pool_blocks.len()]
+            } else {
+                host_tier
+            };
             moe_host = pool_blocks
                 .iter()
                 .zip(&host_tier)
@@ -3925,6 +4084,15 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 ring_bytes,
             })
             .map_err(|e| anyhow!("{e}"))?;
+            if expert_pack.is_some() {
+                // Pool i takes the i-th run of layers (see `pack_pool_groups`).
+                let mut first = 0u32;
+                for (i, &(_, _, nb)) in pool_blocks.iter().enumerate() {
+                    let end = first + nb as u32;
+                    vk.restrict_moe_pool(i, first..end).map_err(|e| anyhow!("{e}"))?;
+                    first = end;
+                }
+            }
         }
     }
 
@@ -4468,6 +4636,8 @@ pub(crate) fn vulkan_moe_binder<'a>(
     let releaser =
         (ec.paging.release_uploaded && !vk.capabilities().unified_memory).then(PageReleaser::new);
 
+    // Expert pack: each layer's gate_up bank placeholder, which its down bank aliases.
+    let pack_gate = std::sync::Mutex::new(std::collections::HashMap::<usize, usize>::new());
     Ok(Box::new(move |name, tb, dt, numel| {
         // Raw upload for EVERY dtype — the file's bytes go straight to VRAM (u32-padded) and the
         // kernel reads/dequants the native dtype in-shader. F16 → f16 coopmat GEMM / f16 GEMV;
@@ -4563,6 +4733,13 @@ pub(crate) fn vulkan_moe_binder<'a>(
                     .map_err(|e| anyhow!("{e}"))?;
                 let buf_id = infr_vulkan::pager::buffer_identity(placeholder.as_ref());
                 let layer_base = (l * n_expert) as u32;
+                if let Some(pack) = &expert_pack {
+                    register_packed_bank(
+                        vk, pack, &moe_host, &pack_gate, name, role, l, buf_id, stride_bytes,
+                        n_expert, layer_base,
+                    )?;
+                    return Ok((placeholder, dt));
+                }
                 // With a host tier under this pool, register the bank's experts INDIVIDUALLY — one
                 // block per expert, at its own file offset within the bank, under the same global
                 // id the arena uses. That is what lets a routed miss read one expert instead of
@@ -4635,7 +4812,16 @@ pub(crate) fn vulkan_moe_binder<'a>(
             check_bda_element_cap(name, "tensor", numel)?;
         }
         let bytes = tb.materialize();
-        let padded = infr_vulkan::linear::pad_to_u32_align(&bytes);
+        // A Q8_0 vocabulary table and the resident Q4_0 weights go up in the split block layout
+        // their readers (decode GEMV, Q4_0 prefill GEMM, embedding gather) read fastest; the
+        // backend records the address so they take their split builds
+        // (`infr_vulkan::linear::split_blocks`).
+        let split = (dt == DType::Q8_0
+            && matches!(name, "output.weight" | "token_embd.weight")
+            && infr_vulkan::linear::split_head_enabled())
+            || (dt == DType::Q4_0 && infr_vulkan::linear::split_dense_enabled());
+        let split_bytes = split.then(|| infr_vulkan::linear::split_blocks(dt, &bytes)).flatten();
+        let padded = infr_vulkan::linear::pad_to_u32_align(split_bytes.as_deref().unwrap_or(&bytes));
         // alloc_uninit: the `upload` right below writes the buffer's FULL extent (it is sized to
         // exactly `padded.len()`), so the calloc contract's zero-fill is dead work — and an
         // expensive kind: on the device-local path it costs a `vkCmdFillBuffer` over the whole
@@ -4645,7 +4831,11 @@ pub(crate) fn vulkan_moe_binder<'a>(
             .map_err(|e| anyhow!("{e}"))?;
         vk.upload(buf.as_ref(), &padded)
             .map_err(|e| anyhow!("{e}"))?;
+        if split {
+            vk.mark_split_weight(buf.as_ref(), dt).map_err(|e| anyhow!("{e}"))?;
+        }
         drop(padded);
+        drop(split_bytes);
         drop(bytes);
         if let Some(r) = &releaser {
             r.release(name, tb);

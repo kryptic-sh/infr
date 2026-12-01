@@ -1623,6 +1623,18 @@ fn lower_op(
                     return Err(be("vulkan adapter: Linear w_off with fused residual"));
                 }
                 let (rr, yf) = (r(*residual)?, r(*final_dst)?);
+                let w_addr = w.device_addr();
+                if let Some(n_blocks) = w_addr.and_then(|a| be_.split_weight_blocks(a)) {
+                    if m != 1 || !Recorder::mrow_gemv_fits(dt, 0, in_f, false) {
+                        return Err(be(format!(
+                            "vulkan adapter: no split-layout Linear+Add kernel for {dt:?} \
+                             {out_f}x{in_f} at m={m}; set INFR_SPLIT_DENSE=0"
+                        )));
+                    }
+                    let (q, s) = split_weight_addrs(dt, w_addr.unwrap_or(0), n_blocks, 0);
+                    rec.mrow_gemv_soa_res_at(dt, q, s, xb, rr, yf, in_f, out_f);
+                    return Ok(());
+                }
                 if native_dense_supported(dt) {
                     if kq_fma_gemv(be_, graph, dt, 1, in_f, out_f, 0) == Some(KqFma::Decode) {
                         rec.linear_kq_fma(dt, w, 0, xb, Some(rr), yf, in_f, out_f);
@@ -6350,6 +6362,19 @@ fn nc_gemm_choice(
     }
 }
 
+/// The most prompt rows a split-layout Q4_0 Linear reads with the row-batched decode GEMV
+/// (`Recorder::mrow_gemv_soa_rows_at`); more rows take the dp4a GEMM.
+const SPLIT_ROWS_GEMV_MAX_M: usize = 48;
+
+/// The quant and scale addresses of the block `w_off / 32` of a split-layout weight
+/// (`linear::split_blocks`) of `n_blocks` blocks starting at `base`. `w_off` must be a whole even
+/// number of blocks (`Recorder::mrow_gemv_fits`) so the scale run starts on a word.
+fn split_weight_addrs(dt: infr_core::DType, base: u64, n_blocks: usize, w_off: usize) -> (u64, u64) {
+    let quant_bytes = (infr_gguf::block_layout(dt).1 - 2) as u64;
+    let first = (w_off / 32) as u64;
+    (base + first * quant_bytes, base + n_blocks as u64 * quant_bytes + first * 2)
+}
+
 /// A quantised `Op::Linear` weight: where its bytes start, and the buffer holding them when it
 /// is resident.
 #[derive(Clone, Copy)]
@@ -6405,6 +6430,40 @@ fn quant_linear(
     memo_prev: Option<(TensorId, usize, usize, &'static str)>,
     mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
 ) -> Result<()> {
+    // A weight uploaded in the split block layout (`linear::split_blocks`: the vocabulary head
+    // and the resident Q4_0 weights) has its own readers: the split decode GEMV, and for a Q4_0
+    // weight the split prefill GEMM. Anything else would read the blocks in the GGUF layout, so
+    // it is refused rather than run.
+    if let Some(n_blocks) = be_.split_weight_blocks(w.addr) {
+        if m == 1 && Recorder::mrow_gemv_fits(dt, w_off, in_f, false) {
+            let (q, s) = split_weight_addrs(dt, w.addr, n_blocks, w_off);
+            rec.mrow_gemv_soa_at(dt, q, s, xb, y, in_f, out_f);
+            return Ok(());
+        }
+        // A short prompt: the decode GEMV over 8 rows at a time, the same bits per row as
+        // decode. Measured on the Adreno 830 (tests/adreno_split_dense.rs), it beats the dp4a
+        // GEMM at every dense shape up to 47 rows (o 4096x2816: 1.25 vs 4.4 ms at 14 rows,
+        // 3.3 vs 4.4 ms at 47); its cost grows with the rows and the GEMM's does not.
+        if m > 1
+            && m <= SPLIT_ROWS_GEMV_MAX_M
+            && dt == infr_core::DType::Q4_0
+            && Recorder::mrow_gemv_fits(dt, w_off, in_f, false)
+        {
+            let (q, s) = split_weight_addrs(dt, w.addr, n_blocks, w_off);
+            rec.mrow_gemv_soa_rows_at(q, s, xb, y, m, in_f, out_f, 8);
+            return Ok(());
+        }
+        if m > 1 && dt == infr_core::DType::Q4_0 && out_f % 64 == 0 && in_f % 32 == 0 {
+            return nc_prefill_gemm(
+                be_, graph, NcGemm::Mmq, dt, w.addr, w_off, x, xb, y, dst, m, in_f, out_f, rec,
+                pool, transient, memo_prev, mmv_memo,
+            );
+        }
+        return Err(be(format!(
+            "vulkan adapter: no split-layout kernel for {dt:?} {out_f}x{in_f} at m={m}, w_off \
+             {w_off}; set INFR_SPLIT_DENSE=0 / INFR_SPLIT_HEAD=0"
+        )));
+    }
     // Prefill (m>1): a TILED GEMM writes ceil(m/64)*64 rows DIRECTLY into `y` (Internal
     // buffers are row-padded to 64 up front, so no temp/copy). Needs n%64==0, k%32==0.
     //  • Q4_K → mmq (dp4a int8): quantize activations once, integer matmul on the raw
@@ -6924,7 +6983,13 @@ fn quant_linear(
                 out_f,
                 false,
             );
-        if mw {
+        let mrow = m == 1
+            && mrow_gemv_enabled()
+            && Recorder::mrow_gemv_fits(dt, w_off, in_f, false)
+            && !crate::recorder::bda_weight_breaches(dt, in_f, out_f, &be_.cfg().kernels.vulkan);
+        if mrow {
+            rec.mrow_gemv_at(dt, w.addr, w_off, xb, y, in_f, out_f);
+        } else if mw {
             // FUSE_QUANT opt-in: inline activation quantization, skip the
             // separate quant_q8 dispatch. Only some dtypes have that build.
             if be_.cfg().kernels.vulkan.mmv_fuse_quant
@@ -7121,6 +7186,13 @@ fn nc_prefill_gemm(
                     pool[&dact].as_ref(),
                     pool[&sact].as_ref(),
                 );
+                let split_blocks = be_.split_weight_blocks(w_addr);
+                if split_blocks.is_some() && (fused || dt != infr_core::DType::Q4_0) {
+                    return Err(be(format!(
+                        "vulkan adapter: a split-layout {dt:?} weight has only the plain Q4_0 \
+                         prefill GEMM (fused two-code: {fused}); set INFR_SPLIT_DENSE=0"
+                    )));
+                }
                 if let (true, Some((qlo, slo))) = (fused, &lo_bufs) {
                     let (ql, sl) = (pool[qlo].as_ref(), pool[slo].as_ref());
                     if kq {
@@ -7150,7 +7222,10 @@ fn nc_prefill_gemm(
                     return Ok(());
                 }
                 let gemm = |q: &dyn Buffer, d: &dyn Buffer, s: &dyn Buffer, o: &dyn Buffer| {
-                    if kq {
+                    if let Some(n_blocks) = split_blocks {
+                        let s_off = (n_blocks * 16) as u32;
+                        rec.matmul_mmq_q4_0_split_at(q, d, w_addr, w_off, s_off, o, m, in_f, out_f);
+                    } else if kq {
                         rec.matmul_dp4a_kq(dt, q, d, s, w_addr, w_off, o, m, in_f, out_f);
                     } else {
                         rec.matmul_mmq_at(dt, q, d, s, w_addr, w_off, o, m, in_f, out_f);
@@ -7474,6 +7549,20 @@ fn stage_and_window<'a>(
         let sess = guard.as_mut().expect("paged execution requires a session");
         sess.begin_batch(buf_id)?;
     }
+    stage_window_in_batch(be_, rec, ps, buf_id, ids, n_expert, scan)
+}
+
+/// [`stage_and_window`] inside a batch the caller already opened: a second call in the same batch
+/// cannot evict what the first one staged or touched.
+fn stage_window_in_batch<'a>(
+    be_: &'a VulkanBackend,
+    rec: &mut Option<Recorder<'a>>,
+    ps: &mut PagedStream,
+    buf_id: usize,
+    ids: &[u32],
+    n_expert: usize,
+    scan: bool,
+) -> Result<u32> {
     let mut start = 0;
     while start < ids.len() {
         let done = {
@@ -7650,7 +7739,13 @@ fn execute_paged_moe<'a>(
         n_slots * 4,
         BufferUsage::Staging,
     )?;
-    let wts = pooled(pool, be_, "moe_paged_wts", n_slots * 4)?;
+    let wts = pooled_usage(
+        pool,
+        be_,
+        "moe_paged_wts",
+        n_slots * 4,
+        BufferUsage::Staging,
+    )?;
     {
         let rc = rec.as_ref().expect("segment always Some between ops");
         let rxb = r(*router_x)?;
@@ -7699,7 +7794,17 @@ fn execute_paged_moe<'a>(
     // Whether this layer fills its experts no token has routed to (see below), and its roles'
     // tensors (a fused gate_up bank has no Up source).
     let mut fill = false;
-    let roles: &[usize] = if *fused_gate_up {
+    // An expert pack stores each expert's down slice inside its gate_up slot (one read per
+    // expert): the down bank is then an alias, resident and staged with gate_up.
+    let down_alias = be_
+        .moe_pager()
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|s| s.alias_of(down_id) == Some(gate_id));
+    let roles: &[usize] = if *fused_gate_up && down_alias {
+        &[gate_id]
+    } else if *fused_gate_up {
         &[gate_id, down_id]
     } else {
         &[gate_id, up_id, down_id]
@@ -7726,7 +7831,9 @@ fn execute_paged_moe<'a>(
             if !*fused_gate_up {
                 sess.touch_all_hits(up_id, n_expert)?;
             }
-            sess.touch_all_hits(down_id, n_expert)?;
+            if !down_alias {
+                sess.touch_all_hits(down_id, n_expert)?;
+            }
         } else {
             // Fill the layer's other absent experts so that it becomes wholly resident and takes
             // the inline arm above — but only where every role's pool has a slot for every expert
@@ -7782,6 +7889,88 @@ fn execute_paged_moe<'a>(
     rec.as_ref()
         .expect("segment always Some between ops")
         .arena_stream_barrier();
+    let part = SmallMPart {
+        gdt,
+        udt,
+        ddt,
+        gate_id,
+        up_id,
+        down_id,
+        fused_gate_up: *fused_gate_up,
+        act: *act,
+        swiglu_clamp: *swiglu_clamp,
+        weight_before: *weight_before,
+        rows,
+        ne,
+        nff,
+        gu_width,
+        x: r(*x)?,
+        dst: r(*dst)?,
+        down_scale: match down_scale {
+            Some(ds) => Some(r(*ds)?),
+            None => None,
+        },
+    };
+    // Overlap (decode, expert pack): the GPU computes the routed experts already resident while
+    // the disk reads the absent ones, as TurboFieldfare does; the absent ones are added after.
+    if moe_overlap_enabled() && rows == 1 && down_alias && !touch_all && !stage_ids.is_empty() {
+        let resident = {
+            let guard = be_.moe_pager().lock().unwrap();
+            guard
+                .as_ref()
+                .expect("checked above")
+                .resident_mask(gate_id, &stage_ids)?
+        };
+        if resident.iter().any(|&r| r) && resident.iter().any(|&r| !r) {
+            let t_diag_stage = std::time::Instant::now();
+            let mut wbytes = vec![0u8; n_slots * 4];
+            be_.download(pool[&wts].as_ref(), &mut wbytes)
+                .map_err(|e| be(e.to_string()))?;
+            let routed_w: &[f32] = bytemuck::cast_slice(&wbytes);
+            let pick = |want: bool| -> (Vec<u32>, Vec<f32>) {
+                (0..n_slots)
+                    .filter(|&s| resident[s] == want)
+                    .map(|s| (stage_ids[s], routed_w[s]))
+                    .unzip()
+            };
+            let (hit_ids, hit_w) = pick(true);
+            let (miss_ids, miss_w) = pick(false);
+            let ids_h = pooled_usage(pool, be_, "moe_ov_ids_h", n_slots * 4, BufferUsage::Staging)?;
+            let wts_h = pooled_usage(pool, be_, "moe_ov_wts_h", n_slots * 4, BufferUsage::Staging)?;
+            let ids_m = pooled_usage(pool, be_, "moe_ov_ids_m", n_slots * 4, BufferUsage::Staging)?;
+            let wts_m = pooled_usage(pool, be_, "moe_ov_wts_m", n_slots * 4, BufferUsage::Staging)?;
+            be_.upload(pool[&ids_h].as_ref(), bytemuck::cast_slice(&hit_ids))?;
+            be_.upload(pool[&wts_h].as_ref(), bytemuck::cast_slice(&hit_w))?;
+            be_.upload(pool[&ids_m].as_ref(), bytemuck::cast_slice(&miss_ids))?;
+            be_.upload(pool[&wts_m].as_ref(), bytemuck::cast_slice(&miss_w))?;
+            {
+                let mut guard = be_.moe_pager().lock().unwrap();
+                guard.as_mut().expect("checked above").begin_batch(gate_id)?;
+            }
+            // Hits: nothing to copy, so the window is ready now. Submitted without waiting.
+            let hit_win = stage_window_in_batch(be_, rec, ps, gate_id, &hit_ids, n_expert, false)?;
+            part.record(be_, rec, pool, ids_h, wts_h, hit_ids.len(), hit_win, &HIT_PART, true)?;
+            rotate_stream(be_, rec, ps)?;
+            // Misses: their reads (asked for by `prefetch_routed` above) run while the GPU works.
+            let miss_win =
+                stage_window_in_batch(be_, rec, ps, gate_id, &miss_ids, n_expert, false)?;
+            rec.as_ref()
+                .expect("segment always Some between ops")
+                .arena_stream_barrier();
+            crate::pager::diag_add(2, t_diag_stage);
+            return part.record(
+                be_,
+                rec,
+                pool,
+                ids_m,
+                wts_m,
+                miss_ids.len(),
+                miss_win,
+                &MISS_PART,
+                false,
+            );
+        }
+    }
     let t_diag_stage = std::time::Instant::now();
     let gate_w = stage_and_window(be_, rec, ps, gate_id, &stage_ids, n_expert, touch_all)?;
     let up_w = if *fused_gate_up {
@@ -7789,7 +7978,11 @@ fn execute_paged_moe<'a>(
     } else {
         stage_and_window(be_, rec, ps, up_id, &stage_ids, n_expert, touch_all)?
     };
-    let down_w = stage_and_window(be_, rec, ps, down_id, &stage_ids, n_expert, touch_all)?;
+    let down_w = if down_alias {
+        gate_w
+    } else {
+        stage_and_window(be_, rec, ps, down_id, &stage_ids, n_expert, touch_all)?
+    };
     crate::pager::diag_add(2, t_diag_stage);
     if fill {
         // Ask the reader for this layer's absent experts, now that its routed ones are staged.
@@ -8043,163 +8236,310 @@ fn execute_paged_moe<'a>(
 
     // ── Small-m id-GEMV arm: the paged expert GEMVs (arena + frozen tape window, LOCAL ids)
     // through the rest of this MoeFfn's math — activation, down-projection, weighted accumulate —
-    // exactly mirroring the non-paged small-m arm (including its fused-gate_up shape: one
-    // double-width GEMV into a gate|up buffer, split by the fused activation kernel). Recorded
-    // inline into the ambient segment like the batched arm above.
-    let gbuf = pooled(pool, be_, "moe_paged_g", n_slots * gu_width * 4)?;
-    let ubuf = if *fused_gate_up {
-        None
+    // exactly mirroring the non-paged small-m arm (see `SmallMPart::record`). Recorded inline into
+    // the ambient segment like the batched arm above.
+    let _ = (up_w, down_w);
+    part.record_windows(
+        be_, rec, pool, ids_key, wts, n_used, gate_w, up_w, down_w, &MAIN_PART, true,
+    )?;
+    Ok(()) // recorded inline — the ambient segment stays open
+}
+
+/// INFR_MOE_OVERLAP=1: a decode layer with both resident and absent routed experts computes the
+/// resident ones while the absent ones are read (`execute_paged_moe`). Off by default until it is
+/// measured on the phone.
+fn moe_overlap_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("INFR_MOE_OVERLAP").is_ok_and(|v| v == "1"))
+}
+
+/// On unless `INFR_MROW_GEMV=0`: decode GEMVs that fit (`Recorder::mrow_gemv_fits`) take
+/// `mrow_gemv.comp`, which keeps many weight loads in flight (Adreno 830: about 1.4x the bandwidth
+/// of the block-per-thread GEMVs at Gemma 4 26B-A4B's shapes, +7–10% tok/s in the model).
+fn mrow_gemv_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("INFR_MROW_GEMV").map_or(true, |v| v != "0"))
+}
+
+/// One paged-expert GEMV of a small-m MoE window (the contract of
+/// [`Recorder::linear_native_id_multi_paged`]), on `mrow_gemv.comp` where [`mrow_gemv_enabled`]
+/// and the weight fits it.
+#[allow(clippy::too_many_arguments)]
+fn paged_expert_gemv(
+    rec: &Recorder<'_>,
+    dt: infr_core::DType,
+    arena_addr: u64,
+    slot_bytes: u32,
+    lut: &dyn Buffer,
+    ids: &dyn Buffer,
+    n_used: usize,
+    lut_base: usize,
+    x: &dyn Buffer,
+    x_per_slot: bool,
+    y: &dyn Buffer,
+    in_f: usize,
+    out_f: usize,
+    rows: usize,
+) {
+    if mrow_gemv_enabled() && Recorder::mrow_gemv_fits(dt, 0, in_f, true) {
+        rec.mrow_gemv_paged(
+            arena_addr, slot_bytes, lut, ids, n_used, lut_base, x, x_per_slot, y, in_f, out_f, rows,
+        );
     } else {
-        Some(pooled(pool, be_, "moe_paged_u", n_slots * nff * 4)?)
-    };
-    let abuf = pooled(pool, be_, "moe_paged_a", n_slots * nff * 4)?;
-    let ybuf = pooled(pool, be_, "moe_paged_y", n_slots * ne * 4)?;
-    let n_act = n_slots * nff;
-    let rec2 = rec.as_ref().expect("segment always Some between ops");
-    let xb = r(*x)?;
-    {
-        let guard = be_.moe_pager().lock().unwrap();
-        let sess = guard.as_ref().expect("checked above");
-        rec2.linear_native_id_multi_paged(
-            gdt,
-            sess.arena_addr(gate_id)?,
-            sess.slot_bytes(gate_id)? as u32,
-            sess.tape(),
-            pool[&ids_key].as_ref(),
-            n_used,
-            gate_w as usize,
-            xb,
-            false,
-            pool[&gbuf].as_ref(),
-            ne,
-            gu_width,
+        rec.linear_native_id_multi_paged(
+            dt, arena_addr, slot_bytes, lut, ids, n_used, lut_base, x, x_per_slot, y, in_f, out_f,
             rows,
         );
-        if let Some(ubuf) = &ubuf {
-            rec2.linear_native_id_multi_paged(
-                udt,
-                sess.arena_addr(up_id)?,
-                sess.slot_bytes(up_id)? as u32,
+    }
+}
+
+/// Scratch tags of one [`SmallMPart::record`] call. The two halves of an overlapped layer use their
+/// own, so the second never writes what the first, possibly still running, reads.
+struct PartTags {
+    g: &'static str,
+    u: &'static str,
+    a: &'static str,
+    y: &'static str,
+}
+const MAIN_PART: PartTags = PartTags {
+    g: "moe_paged_g",
+    u: "moe_paged_u",
+    a: "moe_paged_a",
+    y: "moe_paged_y",
+};
+const HIT_PART: PartTags = PartTags {
+    g: "moe_ov_g_h",
+    u: "moe_ov_u_h",
+    a: "moe_ov_a_h",
+    y: "moe_ov_y_h",
+};
+const MISS_PART: PartTags = PartTags {
+    g: "moe_ov_g_m",
+    u: "moe_ov_u_m",
+    a: "moe_ov_a_m",
+    y: "moe_ov_y_m",
+};
+
+/// What a paged small-m (decode) `Op::MoeFfn` needs to record its expert math over some of its
+/// routed slots: gate(/up) GEMV, activation, down GEMV, weighted accumulate into `dst`.
+struct SmallMPart<'b> {
+    gdt: infr_core::DType,
+    udt: infr_core::DType,
+    ddt: infr_core::DType,
+    gate_id: usize,
+    up_id: usize,
+    down_id: usize,
+    fused_gate_up: bool,
+    act: Activation,
+    swiglu_clamp: Option<f32>,
+    weight_before: bool,
+    rows: usize,
+    ne: usize,
+    nff: usize,
+    gu_width: usize,
+    x: &'b dyn Buffer,
+    dst: &'b dyn Buffer,
+    down_scale: Option<&'b dyn Buffer>,
+}
+
+impl SmallMPart<'_> {
+    /// [`Self::record_windows`] for a fused gate_up bank whose down bank is an alias inside the
+    /// same slot: one window serves every role.
+    #[allow(clippy::too_many_arguments)]
+    fn record<'a>(
+        &self,
+        be_: &'a VulkanBackend,
+        rec: &mut Option<Recorder<'a>>,
+        pool: &mut ScratchPool,
+        ids: (&'static str, usize),
+        wts: (&'static str, usize),
+        n_part: usize,
+        window: u32,
+        tags: &PartTags,
+        zero_dst: bool,
+    ) -> Result<()> {
+        self.record_windows(
+            be_, rec, pool, ids, wts, n_part, window, window, window, tags, zero_dst,
+        )
+    }
+
+    /// Record the expert math over the `n_part` slots `ids`/`wts` name (per row). `zero_dst`
+    /// clears `dst` first; otherwise the result is ADDED to what `dst` holds (the accumulate
+    /// kernels add).
+    #[allow(clippy::too_many_arguments)]
+    fn record_windows<'a>(
+        &self,
+        be_: &'a VulkanBackend,
+        rec: &mut Option<Recorder<'a>>,
+        pool: &mut ScratchPool,
+        ids: (&'static str, usize),
+        wts: (&'static str, usize),
+        n_part: usize,
+        gate_w: u32,
+        up_w: u32,
+        down_w: u32,
+        tags: &PartTags,
+        zero_dst: bool,
+    ) -> Result<()> {
+        let (rows, ne, nff, gu_width) = (self.rows, self.ne, self.nff, self.gu_width);
+        let n_slots = rows * n_part;
+        let gbuf = pooled(pool, be_, tags.g, n_slots * gu_width * 4)?;
+        let ubuf = if self.fused_gate_up {
+            None
+        } else {
+            Some(pooled(pool, be_, tags.u, n_slots * nff * 4)?)
+        };
+        let abuf = pooled(pool, be_, tags.a, n_slots * nff * 4)?;
+        let ybuf = pooled(pool, be_, tags.y, n_slots * ne * 4)?;
+        let n_act = n_slots * nff;
+        let rec2 = rec.as_ref().expect("segment always Some between ops");
+        {
+            let guard = be_.moe_pager().lock().unwrap();
+            let sess = guard.as_ref().expect("paged execution requires a session");
+            paged_expert_gemv(
+                rec2,
+                self.gdt,
+                sess.arena_addr(self.gate_id)?,
+                sess.slot_bytes(self.gate_id)? as u32,
                 sess.tape(),
-                pool[&ids_key].as_ref(),
-                n_used,
-                up_w as usize,
-                xb,
+                pool[&ids].as_ref(),
+                n_part,
+                gate_w as usize,
+                self.x,
                 false,
-                pool[ubuf].as_ref(),
+                pool[&gbuf].as_ref(),
                 ne,
+                gu_width,
+                rows,
+            );
+            if let Some(ubuf) = &ubuf {
+                paged_expert_gemv(
+                rec2,
+                    self.udt,
+                    sess.arena_addr(self.up_id)?,
+                    sess.slot_bytes(self.up_id)? as u32,
+                    sess.tape(),
+                    pool[&ids].as_ref(),
+                    n_part,
+                    up_w as usize,
+                    self.x,
+                    false,
+                    pool[ubuf].as_ref(),
+                    ne,
+                    nff,
+                    rows,
+                );
+            }
+        }
+        if self.weight_before {
+            rec2.moe_weight_scale(pool[&gbuf].as_ref(), pool[&wts].as_ref(), n_slots, gu_width);
+            if let Some(ubuf) = &ubuf {
+                rec2.moe_weight_scale(pool[ubuf].as_ref(), pool[&wts].as_ref(), n_slots, nff);
+            }
+        }
+        match &ubuf {
+            Some(ubuf) => match self.act {
+                Activation::Silu => rec2.silu_mul(
+                    pool[&gbuf].as_ref(),
+                    pool[ubuf].as_ref(),
+                    pool[&abuf].as_ref(),
+                    n_act,
+                    self.swiglu_clamp,
+                ),
+                Activation::Sigmoid => rec2.mul_sigmoid(
+                    pool[&gbuf].as_ref(),
+                    pool[ubuf].as_ref(),
+                    pool[&abuf].as_ref(),
+                    n_act,
+                    0,
+                    0,
+                    0,
+                ),
+                Activation::Gelu => rec2.gelu_mul_off(
+                    pool[&gbuf].as_ref(),
+                    pool[ubuf].as_ref(),
+                    0,
+                    0,
+                    nff,
+                    0,
+                    nff,
+                    0,
+                    pool[&abuf].as_ref(),
+                    n_act,
+                ),
+            },
+            // Fused: `gbuf` is [n_slots, 2*nff] gate|up rows; the fused activation kernels split
+            // it (gate half first, up half second per row — `Op::GatedActFused`'s convention).
+            None => match self.act {
+                Activation::Silu => rec2.silu_mul_fused(
+                    pool[&gbuf].as_ref(),
+                    pool[&abuf].as_ref(),
+                    n_slots,
+                    nff,
+                    self.swiglu_clamp,
+                ),
+                Activation::Gelu => rec2.gelu_mul_fused(
+                    pool[&gbuf].as_ref(),
+                    pool[&abuf].as_ref(),
+                    n_slots,
+                    nff,
+                    self.swiglu_clamp,
+                ),
+                Activation::Sigmoid => {
+                    return Err(be(
+                        "vulkan adapter: fused_gate_up paged MoeFfn Sigmoid unsupported",
+                    ))
+                }
+            },
+        }
+        {
+            let guard = be_.moe_pager().lock().unwrap();
+            let sess = guard.as_ref().expect("paged execution requires a session");
+            paged_expert_gemv(
+                rec2,
+                self.ddt,
+                sess.arena_addr(self.down_id)?,
+                sess.slot_bytes(self.down_id)? as u32,
+                sess.tape(),
+                pool[&ids].as_ref(),
+                n_part,
+                down_w as usize,
+                pool[&abuf].as_ref(),
+                true,
+                pool[&ybuf].as_ref(),
                 nff,
+                ne,
                 rows,
             );
         }
-    }
-    if *weight_before {
-        rec2.moe_weight_scale(pool[&gbuf].as_ref(), pool[&wts].as_ref(), n_slots, gu_width);
-        if let Some(ubuf) = &ubuf {
-            rec2.moe_weight_scale(pool[ubuf].as_ref(), pool[&wts].as_ref(), n_slots, nff);
+        if zero_dst {
+            rec2.zero(self.dst, rows * ne);
         }
-    }
-    match &ubuf {
-        Some(ubuf) => match act {
-            Activation::Silu => rec2.silu_mul(
-                pool[&gbuf].as_ref(),
-                pool[ubuf].as_ref(),
-                pool[&abuf].as_ref(),
-                n_act,
-                *swiglu_clamp,
-            ),
-            Activation::Sigmoid => rec2.mul_sigmoid(
-                pool[&gbuf].as_ref(),
-                pool[ubuf].as_ref(),
-                pool[&abuf].as_ref(),
-                n_act,
-                0,
-                0,
-                0,
-            ),
-            Activation::Gelu => rec2.gelu_mul_off(
-                pool[&gbuf].as_ref(),
-                pool[ubuf].as_ref(),
-                0,
-                0,
-                nff,
-                0,
-                nff,
-                0,
-                pool[&abuf].as_ref(),
-                n_act,
-            ),
-        },
-        // Fused: `gbuf` is [n_slots, 2*nff] gate|up rows; the fused activation kernels split it
-        // (gate half first, up half second per row — `Op::GatedActFused`'s convention), exactly
-        // like the resident small-m fused arm.
-        None => match act {
-            Activation::Silu => rec2.silu_mul_fused(
-                pool[&gbuf].as_ref(),
-                pool[&abuf].as_ref(),
-                n_slots,
-                nff,
-                *swiglu_clamp,
-            ),
-            Activation::Gelu => rec2.gelu_mul_fused(
-                pool[&gbuf].as_ref(),
-                pool[&abuf].as_ref(),
-                n_slots,
-                nff,
-                *swiglu_clamp,
-            ),
-            Activation::Sigmoid => {
-                return Err(be(
-                    "vulkan adapter: fused_gate_up paged MoeFfn Sigmoid unsupported",
-                ))
-            }
-        },
-    }
-    {
-        let guard = be_.moe_pager().lock().unwrap();
-        let sess = guard.as_ref().expect("checked above");
-        rec2.linear_native_id_multi_paged(
-            ddt,
-            sess.arena_addr(down_id)?,
-            sess.slot_bytes(down_id)? as u32,
-            sess.tape(),
-            pool[&ids_key].as_ref(),
-            n_used,
-            down_w as usize,
-            pool[&abuf].as_ref(),
-            true,
-            pool[&ybuf].as_ref(),
-            nff,
-            ne,
-            rows,
-        );
-    }
-    let dstb = r(*dst)?;
-    rec2.zero(dstb, rows * ne);
-    match down_scale {
-        Some(ds) => rec2.moe_accumulate_scaled(
-            pool[&ybuf].as_ref(),
-            pool[&wts].as_ref(),
+        match self.down_scale {
             // `down_scale[expert_id]` indexes by the LOCAL id (the layer's own [n_expert] scale
             // array) — the same local-ids buffer the windowed GEMVs read.
-            pool[&ids_key].as_ref(),
-            r(*ds)?,
-            dstb,
-            ne,
-            n_used,
-            rows,
-        ),
-        None => rec2.moe_accumulate(
-            pool[&ybuf].as_ref(),
-            pool[&wts].as_ref(),
-            dstb,
-            ne,
-            n_used,
-            rows,
-            *weight_before,
-        ),
+            Some(ds) => rec2.moe_accumulate_scaled(
+                pool[&ybuf].as_ref(),
+                pool[&wts].as_ref(),
+                pool[&ids].as_ref(),
+                ds,
+                self.dst,
+                ne,
+                n_part,
+                rows,
+            ),
+            None => rec2.moe_accumulate(
+                pool[&ybuf].as_ref(),
+                pool[&wts].as_ref(),
+                self.dst,
+                ne,
+                n_part,
+                rows,
+                self.weight_before,
+            ),
+        }
+        Ok(())
     }
-    Ok(()) // recorded inline — the ambient segment stays open
 }
 
 #[cfg(test)]

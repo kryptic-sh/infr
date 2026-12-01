@@ -3732,7 +3732,21 @@ fn main() {
         ("splitk_reduce", "splitk_reduce", &[]),
         ("splitk_reduce", "splitk_reduce_kahan", &["-DKAHAN"]),
         ("bw_scan", "bw_scan", &[]),
-        // Known-answer probe for the int8 coopmat accumulator fragment layout the i8cm GEMMs read
+        ("bw_probe", "bw_probe_1", &["-DMODE=1"]),
+        ("bw_probe", "bw_probe_2", &["-DMODE=2"]),
+        ("bw_probe", "bw_probe_3", &["-DMODE=3"]),
+        ("bw_probe", "bw_probe_4", &["-DMODE=4"]),
+        ("mrow_gemv", "mrow_gemv", &[]),
+        ("mrow_gemv", "mrow_gemv_q8_0", &["-DFMT_Q8_0"]),
+        ("mrow_gemv", "mrow_gemv_paged", &["-DPAGED"]),
+        ("mrow_gemv_soa", "mrow_gemv_soa", &[]),
+        ("mrow_gemv_soa", "mrow_gemv_soa_q8_0", &["-DFMT_Q8_0"]),
+        ("embed_gather_split", "embed_gather_split", &[]),
+        ("mrow_gemv_soa", "mrow_gemv_soa_res", &["-DRES"]),
+        ("mrow_gemv_soa", "mrow_gemv_soa_q8_0_res", &["-DFMT_Q8_0", "-DRES"]),
+        ("mrow_gemv_soa", "mrow_gemv_soa_mt8", &["-DMT=8"]),
+        ("mrow_gemv_soa", "mrow_gemv_soa_mt4", &["-DMT=4"]),
+        ("native_gemm_mmq_q4_0", "native_gemm_mmq_q4_0_split", &["-DSPLIT"]),        // Known-answer probe for the int8 coopmat accumulator fragment layout the i8cm GEMMs read
         // their `csub[i]` elements with — dispatched at init when such a tier could run; the
         // readback picks the GEMM build, and the tier is REFUSED when it is a layout no build
         // reads (see caps.rs `check_i8_coopmat_layout`).

@@ -1,0 +1,132 @@
+#version 460
+// mrow_gemv.comp over a split ("structure of arrays") Q4_0 / Q8_0 (-DFMT_Q8_0) weight: the quants
+// of every block stored back to back, 16-byte aligned (QB bytes a block), and the f16 scales in a
+// separate array. A block then costs one (Q8_0: two) aligned 16-byte loads plus a share of a scale
+// word, instead of 5 (9) unaligned u32 loads. Block i (row-major, row * nb + b) has its quants at
+// q + i*QB and its scale at s + i*2.
+//
+// -DMT=n: a short prompt's rows (pc.m of them, row-major in x and y): each workgroup takes n of
+// them and dots every block it loads against all n, in the same order as the one-row build, so a
+// prompt row gets the bits the decode GEMV would give it. The flat workgroup index is
+// (row group) + (token chunk) * (row groups).
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#ifndef LS
+#define LS 256
+#endif
+#ifndef TPR
+#define TPR 16
+#endif
+#ifndef R
+#define R 4
+#endif
+#ifndef MT
+#define MT 1
+#endif
+#define TEAMS (LS / TPR)
+layout(local_size_x = LS, local_size_y = 1, local_size_z = 1) in;
+
+#ifdef FMT_Q8_0
+#define QV 2u
+#else
+#define QV 1u
+#endif
+
+#if MT > 1
+layout(push_constant) uniform PC {
+    uint in_f; uint out_f; uint q_lo; uint q_hi; uint s_lo; uint s_hi; uint m;
+} pc;
+#else
+layout(push_constant) uniform PC { uint in_f; uint out_f; uint q_lo; uint q_hi; uint s_lo; uint s_hi; } pc;
+#endif
+layout(binding = 0) readonly buffer XB { vec4 x4[]; };
+#ifdef RES
+// -DRES: y = residual + x·Wᵀ (the decode Linear+Add fusion).
+layout(binding = 1) readonly buffer RB { float res[]; };
+layout(binding = 2) writeonly buffer YB { float y_buf[]; };
+#else
+layout(binding = 1) writeonly buffer YB { float y_buf[]; };
+#endif
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer WQ { uvec4 v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer WS { uint v[]; };
+
+// An index shift the compiler cannot fold (see mrow_gemv.comp's SH).
+#define Z (gl_NumWorkGroups.x >> 31u)
+shared float red[R * LS];
+
+void main() {
+    uint t = gl_LocalInvocationID.x;
+    uint team = t / TPR;
+    uint lane = t % TPR;
+    uint nb = pc.in_f >> 5u;
+    uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+#if MT > 1
+    uint row_groups = (pc.out_f + TEAMS * R - 1u) / (TEAMS * R);
+    uint tok0 = (wg / row_groups) * MT;
+    if (tok0 >= pc.m) { return; }
+    wg = wg % row_groups;
+    uint last_tok = pc.m - 1u;
+#else
+    const uint tok0 = 0u;
+    const uint last_tok = 0u;
+#endif
+    if (wg * TEAMS * R >= pc.out_f) { return; }
+    WQ q = WQ((uint64_t(pc.q_hi) << 32) | uint64_t(pc.q_lo));
+    WS s = WS((uint64_t(pc.s_hi) << 32) | uint64_t(pc.s_lo));
+    uint row0 = (wg * TEAMS + team) * R;
+    uint last = pc.out_f - 1u;
+    uint xrow = pc.in_f >> 2u;
+    float acc[R * MT];
+    for (uint a = 0u; a < R * MT; a++) { acc[a] = 0.0; }
+    for (uint b = lane; b < nb; b += TPR) {
+        uvec4 qv[R * QV];
+        uint sw[R];
+        for (uint r = 0u; r < R; r++) {
+            uint i = min(row0 + r, last) * nb + b;
+            for (uint k = 0u; k < QV; k++) { qv[r * QV + k] = q.v[(i * QV + k) >> Z]; }
+            sw[r] = s.v[(i >> 1u) >> Z];
+        }
+        for (uint tk = 0u; tk < MT; tk++) {
+            uint xo = min(tok0 + tk, last_tok) * xrow + b * 8u;
+            vec4 xs[8];
+            for (uint k = 0u; k < 8u; k++) { xs[k] = x4[xo + k]; }
+            for (uint r = 0u; r < R; r++) {
+                uint i = min(row0 + r, last) * nb + b;
+                float d = (i & 1u) == 0u ? unpackHalf2x16(sw[r]).x : unpackHalf2x16(sw[r]).y;
+                float sum = 0.0;
+#ifdef FMT_Q8_0
+                for (uint k = 0u; k < 8u; k++) {
+                    ivec4 v = ivec4(qv[r * 2u + (k >> 2u)][k & 3u]) << ivec4(24, 16, 8, 0) >> 24;
+                    sum += dot(vec4(v), xs[k]);
+                }
+#else
+                for (uint k = 0u; k < 4u; k++) {
+                    uvec4 by = uvec4(qv[r][k]) >> uvec4(0u, 8u, 16u, 24u);
+                    sum += dot(vec4(by & 0xFu) - 8.0, xs[k]) + dot(vec4((by >> 4u) & 0xFu) - 8.0, xs[k + 4u]);
+                }
+#endif
+                acc[tk * R + r] += d * sum;
+            }
+        }
+    }
+    for (uint tk = 0u; tk < MT; tk++) {
+        if (tk > 0u) { barrier(); }
+        for (uint r = 0u; r < R; r++) { red[r * LS + t] = acc[tk * R + r]; }
+        barrier();
+        for (uint st = TPR / 2u; st > 0u; st >>= 1u) {
+            if (lane < st) {
+                for (uint r = 0u; r < R; r++) { red[r * LS + t] += red[r * LS + t + st]; }
+            }
+            barrier();
+        }
+        uint tok = tok0 + tk;
+        if (lane < R && row0 + lane < pc.out_f && tok <= last_tok) {
+            uint o = tok * pc.out_f + row0 + lane;
+#ifdef RES
+            y_buf[o] = res[row0 + lane] + red[lane * LS + team * TPR];
+#else
+            y_buf[o] = red[lane * LS + team * TPR];
+#endif
+        }
+    }
+}

@@ -1,0 +1,53 @@
+#version 460
+// embed_gather.comp over a Q8_0 table in the split layout (`linear::split_blocks`): block i
+// (row-major, id * ne/32 + s) has its 32 quants at q + 32 i and its f16 scale at s + 2 i.
+// dst[r, :] = table[ids[r], :] * scale; an id at or past `n_rows` gathers zeros.
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(push_constant) uniform PC {
+    uint rows; uint ne; float scale; uint q_lo; uint q_hi; uint s_lo; uint s_hi; uint n_rows;
+} pc;
+layout(binding = 0) readonly buffer IB { int ids[]; };
+layout(binding = 1) writeonly buffer YB { float y_buf[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer WQ { uvec4 v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer WS { uint v[]; };
+
+// An index shift the compiler cannot fold (see mrow_gemv.comp's SH).
+#define Z (gl_NumWorkGroups.x >> 31u)
+
+void main() {
+    uint row = gl_WorkGroupID.x;
+    if (row >= pc.rows) { return; }
+    uint t = gl_LocalInvocationID.x;
+    uint nsub = pc.ne / 32u;
+    uint id = uint(ids[row]);
+    WQ q = WQ((uint64_t(pc.q_hi) << 32) | uint64_t(pc.q_lo));
+    WS s = WS((uint64_t(pc.s_hi) << 32) | uint64_t(pc.s_lo));
+    for (uint b = t; b < nsub; b += 64u) {
+        uint o = row * pc.ne + b * 32u;
+        if (id >= pc.n_rows) {
+            for (uint w = 0u; w < 32u; w++) { y_buf[o + w] = 0.0; }
+            continue;
+        }
+        uint i = id * nsub + b;
+        uint sw = s.v[(i >> 1u) >> Z];
+        float d = (i & 1u) == 0u ? unpackHalf2x16(sw).x : unpackHalf2x16(sw).y;
+        // (d * q) * scale, in embed_gather.comp's order, so the two layouts give the same bits.
+        // `precise`: without it the Adreno compiler hoists d * scale out of the loop (measured:
+        // every element then rounds as q * (d * scale), up to 1 ulp off the GGUF-layout gather).
+        for (uint h = 0u; h < 2u; h++) {
+            uvec4 qv = q.v[(i * 2u + h) >> Z];
+            for (uint k = 0u; k < 4u; k++) {
+                vec4 v = vec4(ivec4(qv[k]) << ivec4(24, 16, 8, 0) >> 24);
+                precise vec4 dq = d * v;
+                precise vec4 r = dq * pc.scale;
+                uint e = o + h * 16u + k * 4u;
+                y_buf[e] = r.x;
+                y_buf[e + 1u] = r.y;
+                y_buf[e + 2u] = r.z;
+                y_buf[e + 3u] = r.w;
+            }
+        }
+    }
+}

@@ -1,0 +1,138 @@
+#version 460
+// Q4_0 / Q8_0 (-DFMT_Q8_0) decode GEMV y = x·Wᵀ built for many weight loads in flight. The
+// one-row-per-workgroup GEMV keeps too few loads outstanding to cover an integrated GPU's DRAM
+// latency (Adreno 830: about half the streaming-read ceiling, whatever the decode costs). Here a
+// workgroup of LS threads is split into LS/TPR teams; a team owns R consecutive rows and its TPR
+// threads walk the row's blocks b = lane, lane+TPR, …. For each block a thread first issues the
+// loads of all R rows' blocks, then loads the block's 32 activations once and dots them against
+// the R rows.
+//
+// Requires in_f/32 even (rows a whole number of u32 words). Weight words are indexed by a byte
+// offset shifted by an amount the compiler cannot fold (SH), the same guard native_weight_addr
+// takes with WREAD=6 against the Adreno compiler mis-reading folded word indices.
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+// Defaults: the shape measured best overall on Adreno 830 across Gemma 4 26B-A4B's decode GEMVs
+// (tests/adreno_mrow_gemv.rs).
+#ifndef LS
+#define LS 256
+#endif
+#ifndef TPR
+#define TPR 16
+#endif
+#ifndef R
+#define R 4
+#endif
+#define TEAMS (LS / TPR)
+layout(local_size_x = LS, local_size_y = 1, local_size_z = 1) in;
+
+// A block is an f16 scale and 32 quants; its bytes start 2-byte aligned (even blocks per row), so
+// WPB words cover it from the word holding its first byte.
+#ifdef FMT_Q8_0
+#define BLOCK_BYTES 34u
+#define WPB 9
+#else
+#define BLOCK_BYTES 18u
+#define WPB 5
+#endif
+// Two blocks per thread (one run of 2*WPB-1 words) measured at half the speed on Adreno 830.
+
+#ifdef PAGED
+// MoE experts in the pager arena: one GEMV per (token row, routed slot), the slot's expert found
+// as lut[lut_base + ids[slot]] (see native_gemv_id_multi.comp -DPAGED for the LUT window).
+layout(push_constant) uniform PC {
+    uint in_f; uint out_f; uint arena_lo; uint arena_hi;
+    uint n_used; uint lut_base; uint x_per_slot; uint rows; uint slot_bytes;
+} pc;
+layout(binding = 1) readonly buffer IDB { uint ids[]; };
+layout(binding = 2) readonly buffer LUTB { uint lut[]; };
+#define Y_BINDING 3
+#else
+layout(push_constant) uniform PC { uint in_f; uint out_f; uint arena_lo; uint arena_hi; } pc;
+#define Y_BINDING 1
+#endif
+layout(binding = 0) readonly buffer XB { vec4 x4[]; };
+layout(binding = Y_BINDING) writeonly buffer YB { float y_buf[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer W1 { uint v[]; };
+
+#define SH (2u + (gl_NumWorkGroups.x >> 31u))
+shared float red[R * LS];
+
+uint wv[R * WPB]; // the R rows' block words of the current block
+vec4 xs[8];       // the block's 32 activations
+
+// Quant word k (bytes 4k..4k+3 after the scale) of the block whose words start at wv[w] and
+// whose first byte sits at `o`: the scale's 2 bytes shift the quants by half a word when `o` is
+// word-aligned.
+uint qword(uint o, uint w, uint k) {
+    return (o & 2u) == 0u ? (wv[w + k] >> 16u) | (wv[w + k + 1u] << 16u) : wv[w + k + 1u];
+}
+
+// The block whose first byte is `o`, its words from wv[w], against xs[xo..xo+8).
+float block_dot(uint o, uint w, uint xo) {
+    float d = (o & 2u) == 0u ? unpackHalf2x16(wv[w]).x : unpackHalf2x16(wv[w]).y;
+    float s = 0.0;
+#ifdef FMT_Q8_0
+    for (uint k = 0u; k < 8u; k++) {
+        ivec4 q = ivec4(qword(o, w, k)) << ivec4(24, 16, 8, 0) >> 24;
+        s += dot(vec4(q), xs[xo + k]);
+    }
+#else
+    // Byte k of a quant word holds weight k (low nibble) and weight k+16 (high nibble).
+    for (uint k = 0u; k < 4u; k++) {
+        uvec4 b = uvec4(qword(o, w, k)) >> uvec4(0u, 8u, 16u, 24u);
+        s += dot(vec4(b & 0xFu) - 8.0, xs[xo + k]) + dot(vec4((b >> 4u) & 0xFu) - 8.0, xs[xo + k + 4u]);
+    }
+#endif
+    return d * s;
+}
+
+void main() {
+    uint t = gl_LocalInvocationID.x;
+    uint team = t / TPR;
+    uint lane = t % TPR;
+    uint nb = pc.in_f >> 5u;
+    uint row_bytes = nb * BLOCK_BYTES;
+    // Flat workgroup index over a possibly-2-D grid; whole padding workgroups return before any
+    // barrier.
+    uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint64_t addr = (uint64_t(pc.arena_hi) << 32) | uint64_t(pc.arena_lo);
+#ifdef PAGED
+    uint groups_per_slot = (pc.out_f + TEAMS * R - 1u) / (TEAMS * R);
+    uint slot = wg / groups_per_slot;
+    if (slot >= pc.rows * pc.n_used) { return; }
+    wg -= slot * groups_per_slot;
+    addr += uint64_t(lut[pc.lut_base + ids[slot]]) * uint64_t(pc.slot_bytes);
+    uint x0v = (pc.x_per_slot != 0u ? slot : slot / pc.n_used) * (pc.in_f >> 2u);
+    uint y0 = slot * pc.out_f;
+#else
+    if (wg * TEAMS * R >= pc.out_f) { return; }
+    uint x0v = 0u;
+    uint y0 = 0u;
+#endif
+    uint row0 = (wg * TEAMS + team) * R;
+    // Rows past the end re-read the last row (no branch around the loads); their sums are dropped.
+    uint last = pc.out_f - 1u;
+    W1 p = W1(addr);
+    float acc[R];
+    for (uint r = 0u; r < R; r++) { acc[r] = 0.0; }
+    for (uint b = lane; b < nb; b += TPR) {
+        uint off[R];
+        for (uint r = 0u; r < R; r++) {
+            off[r] = min(row0 + r, last) * row_bytes + b * BLOCK_BYTES;
+            uint wi = off[r] >> SH;
+            for (uint k = 0u; k < uint(WPB); k++) { wv[r * WPB + k] = p.v[wi + k]; }
+        }
+        for (uint k = 0u; k < 8u; k++) { xs[k] = x4[x0v + b * 8u + k]; }
+        for (uint r = 0u; r < R; r++) { acc[r] += block_dot(off[r], r * WPB, 0u); }
+    }
+    for (uint r = 0u; r < R; r++) { red[r * LS + t] = acc[r]; }
+    barrier();
+    for (uint s = TPR / 2u; s > 0u; s >>= 1u) {
+        if (lane < s) {
+            for (uint r = 0u; r < R; r++) { red[r * LS + t] += red[r * LS + t + s]; }
+        }
+        barrier();
+    }
+    if (lane < R && row0 + lane < pc.out_f) { y_buf[y0 + row0 + lane] = red[lane * LS + team * TPR]; }
+}

@@ -29,11 +29,19 @@ const uint THREADS = (BM / TM) * (BN / TN); // 256
 const uint SP = WPB + 1u;
 
 layout(local_size_x = THREADS, local_size_y = 1, local_size_z = 1) in;
+// -DSPLIT: the weight is in the split block layout (`linear::split_q4_0_blocks`): block i's 16
+// quant bytes at 16 i, its f16 scale at pc.s_off + 2 i (byte offsets from the weight's base).
+#ifdef SPLIT
+#define S_OFF_FIELD uint s_off;
+#else
+#define S_OFF_FIELD
+#endif
 #ifdef PAGED
 // -DPAGED appends the arena's 64-bit base address (lo/hi) + per-slot byte stride — see
 // native_weight_addr.glsl. pc.w_base carries the layer's LUT window base; pc.m is unused.
 layout(push_constant) uniform PC {
     uint m; uint n; uint k; uint w_base; uint arena_lo; uint arena_hi; uint slot_bytes;
+    S_OFF_FIELD
 } pc;
 #elif defined(STREAMED)
 // -DSTREAMED (resident-BDA): the stacked weight tensor lives in a resident BDA arena at the 64-bit
@@ -43,6 +51,7 @@ layout(push_constant) uniform PC {
 // Additive: non-STREAMED builds are byte-identical.
 layout(push_constant) uniform PC {
     uint m; uint n; uint k; uint w_base; uint arena_lo; uint arena_hi;
+    S_OFF_FIELD
 } pc;
 #else
 layout(push_constant) uniform PC { uint m; uint n; uint k; uint w_base; } pc;
@@ -115,6 +124,14 @@ uint ru16(uint byte) {
 uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
 #endif
 float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
+// Byte offsets of block i's scale and of its first quant byte, in either layout.
+#ifdef SPLIT
+uint scale_byte(uint i) { return pc.s_off + i * 2u; }
+uint quant_byte(uint i) { return i * 16u; }
+#else
+uint scale_byte(uint i) { return i * 18u; }
+uint quant_byte(uint i) { return i * 18u + 2u; }
+#endif
 
 void main() {
 #ifdef STREAMED
@@ -173,8 +190,7 @@ void main() {
         // per-col scale for this block (Q4_0: one f16 scale per 32-element block, no sub-scale)
         for (uint cc = li; cc < BN; cc += THREADS) {
             uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
-            uint bd = (gelem / 32u) * 18u;
-            Bdl[cc] = f16tof32(ru16(bd));
+            Bdl[cc] = f16tof32(ru16(scale_byte(gelem / 32u)));
         }
         // stage weights: BN cols × WPB words — unpack nibble, center by -8 into signed int8 (same
         // convention as Q6_K's `q-32`/Q5_0's `q5-16` centering; no highbit field to OR in).
@@ -187,8 +203,7 @@ void main() {
             uint cc = idx / (WPB / 2u);
             uint p = idx % (WPB / 2u);
             uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
-            uint bd = (gelem / 32u) * 18u;
-            uint q = rw32(bd + 2u + p * 4u);
+            uint q = rw32(quant_byte(gelem / 32u) + p * 4u);
             uint lo = (q & 0x0F0F0F0Fu) ^ 0x08080808u;
             uint hi = ((q >> 4u) & 0x0F0F0F0Fu) ^ 0x08080808u;
             Bs[cc * SP + p] = lo | ((lo & 0x08080808u) * 0x1Eu);
@@ -199,11 +214,11 @@ void main() {
             uint cc = idx / WPB;
             uint p = idx % WPB;
             uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
-            uint bd = (gelem / 32u) * 18u;
+            uint qb = quant_byte(gelem / 32u);
             uint packed = 0u;
             [[unroll]] for (uint b = 0u; b < 4u; b++) {
                 uint j = p * 4u + b;
-                uint val = (j < 16u) ? (rb(bd + 2u + j) & 0xFu) : (rb(bd + 2u + j - 16u) >> 4u);
+                uint val = (j < 16u) ? (rb(qb + j) & 0xFu) : (rb(qb + j - 16u) >> 4u);
                 packed |= (uint(int(val) - 8) & 0xFFu) << (b * 8u);
             }
             Bs[cc * SP + p] = packed;

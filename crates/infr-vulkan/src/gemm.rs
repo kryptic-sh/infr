@@ -1063,6 +1063,101 @@ pub(crate) fn linear_res_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
+/// Output rows one `mrow_gemv.comp` workgroup computes (its LS/TPR teams × R rows).
+pub const MROW_GEMV_ROWS_PER_WG: usize = 256 / 16 * 4;
+/// SPIR-V for the many-loads-in-flight decode GEMV (`mrow_gemv.comp`): the dense Q4_0 build, the
+/// dense Q8_0 build (`q8`), or the paged-MoE Q4_0 build that finds each slot's expert through the
+/// pager LUT (`paged`; there is no paged Q8_0 build).
+pub fn mrow_gemv_spv(q8: bool, paged: bool) -> (&'static str, &'static [u32]) {
+    macro_rules! spv {
+        ($n:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let words = S.get_or_init(|| {
+                spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $n, ".spv")))
+            });
+            ($n, words.as_slice())
+        }};
+    }
+    match (q8, paged) {
+        (false, false) => spv!("mrow_gemv"),
+        (true, false) => spv!("mrow_gemv_q8_0"),
+        (false, true) => spv!("mrow_gemv_paged"),
+        (true, true) => panic!("mrow_gemv has no paged Q8_0 build"),
+    }
+}
+/// SPIR-V for `native_gemm_mmq_q4_0.comp -DSPLIT` (dense prefill GEMM over a split Q4_0 weight).
+pub fn native_gemm_mmq_q4_0_split_spv() -> (&'static str, &'static [u32]) {
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    let words = S.get_or_init(|| {
+        spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q4_0_split.spv")))
+    });
+    ("native_gemm_mmq_q4_0_split", words.as_slice())
+}
+/// SPIR-V for `mrow_gemv_soa.comp -DRES` (y = residual + x·Wᵀ), Q4_0 or Q8_0 (`q8`).
+pub fn mrow_gemv_soa_res_spv(q8: bool) -> (&'static str, &'static [u32]) {
+    macro_rules! spv {
+        ($n:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let words = S.get_or_init(|| {
+                spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $n, ".spv")))
+            });
+            ($n, words.as_slice())
+        }};
+    }
+    if q8 { spv!("mrow_gemv_soa_q8_0_res") } else { spv!("mrow_gemv_soa_res") }
+}
+/// SPIR-V for `mrow_gemv_soa.comp` (split quants/scales weight layout), Q4_0 or Q8_0 (`q8`).
+pub fn mrow_gemv_soa_spv(q8: bool) -> (&'static str, &'static [u32]) {
+    macro_rules! spv {
+        ($n:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let words = S.get_or_init(|| {
+                spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $n, ".spv")))
+            });
+            ($n, words.as_slice())
+        }};
+    }
+    if q8 { spv!("mrow_gemv_soa_q8_0") } else { spv!("mrow_gemv_soa") }
+}
+/// SPIR-V for `mrow_gemv_soa.comp -DMT=n` (Q4_0): n prompt rows per workgroup (n = 4 or 8).
+pub fn mrow_gemv_soa_mt_spv(tokens: usize) -> (&'static str, &'static [u32]) {
+    macro_rules! spv {
+        ($n:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let words = S.get_or_init(|| {
+                spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $n, ".spv")))
+            });
+            ($n, words.as_slice())
+        }};
+    }
+    if tokens == 4 { spv!("mrow_gemv_soa_mt4") } else { spv!("mrow_gemv_soa_mt8") }
+}
+/// SPIR-V for `embed_gather_split.comp` (Q8_0 table in the split layout).
+pub fn embed_gather_split_spv() -> (&'static str, &'static [u32]) {
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    let words = S.get_or_init(|| {
+        spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/embed_gather_split.spv")))
+    });
+    ("embed_gather_split", words.as_slice())
+}
+/// SPIR-V for the probe-only read-pattern kernel `bw_probe.comp` built with `MODE=mode` (1..=4).
+pub fn bw_probe_spv(mode: u32) -> (&'static str, &'static [u32]) {
+    macro_rules! spv {
+        ($n:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let words = S.get_or_init(|| {
+                spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $n, ".spv")))
+            });
+            ($n, words.as_slice())
+        }};
+    }
+    match mode {
+        1 => spv!("bw_probe_1"),
+        2 => spv!("bw_probe_2"),
+        3 => spv!("bw_probe_3"),
+        _ => spv!("bw_probe_4"),
+    }
+}
 /// SPIR-V for the probe-only sequential-read kernel (`bw_scan.comp`); see `tests/bw_scan.rs`.
 /// Nothing in production dispatches it.
 pub fn bw_scan_spv() -> &'static [u32] {

@@ -306,6 +306,11 @@ fn expert_stride_bytes(dtype: infr_core::DType, stride: usize) -> u32 {
 /// tail block across the whole shader family. A hard `assert!` and not a `debug_assert!`: the
 /// failure being guarded is a plausible-looking RELEASE-build result, which is exactly what a
 /// debug-only check does not catch. Cost is two integer ops in front of a GPU dispatch.
+/// Push-constant bytes of `N` u32 words in native byte order.
+fn pack_u32s<const N: usize>(words: [u32; N]) -> Vec<u8> {
+    words.iter().flat_map(|w| w.to_ne_bytes()).collect()
+}
+
 #[track_caller]
 fn assert_native_k(kernel: &str, in_f: usize) {
     assert!(
@@ -2598,6 +2603,245 @@ impl<'a> Recorder<'a> {
             &push,
             groups as u32,
         );
+    }
+
+    /// Probe-only read-pattern kernel (`bw_probe.comp`, `MODE=mode`) over `n_bytes` at `addr`.
+    pub fn bw_probe_at(&self, mode: u32, addr: u64, n_bytes: usize, out: &dyn Buffer, groups: usize) {
+        let (name, spv) = crate::gemm::bw_probe_spv(mode);
+        let kern = self.be.kernel(name, spv, 1, 12);
+        let push = pack_u32s([n_bytes as u32, addr as u32, (addr >> 32) as u32]);
+        self.dispatch(kern, &[Self::vkb(out)], 1, &push, groups as u32);
+    }
+
+    /// Whether the many-loads-in-flight GEMV takes a decode GEMV of this weight: Q4_0 (or, for the
+    /// dense [`Self::mrow_gemv_at`], Q8_0) rows of a whole number of u32 words (`in_f/32` even)
+    /// starting on a word (`w_base` a whole even number of blocks).
+    pub fn mrow_gemv_fits(dtype: infr_core::DType, w_base: usize, in_f: usize, paged: bool) -> bool {
+        let format = match dtype {
+            infr_core::DType::Q4_0 => true,
+            infr_core::DType::Q8_0 => !paged,
+            _ => false,
+        };
+        format && in_f.is_multiple_of(64) && w_base.is_multiple_of(64)
+    }
+
+    /// Many-loads-in-flight Q4_0/Q8_0 decode GEMV (`mrow_gemv.comp`): `y[..out_f] = x · Wᵀ` for
+    /// the weight at `arena_addr`, starting `w_base` elements in. See [`Self::mrow_gemv_fits`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn mrow_gemv_at(
+        &self,
+        dtype: infr_core::DType,
+        arena_addr: u64,
+        w_base: usize,
+        x: &dyn Buffer,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        let q8 = dtype == infr_core::DType::Q8_0;
+        let block_bytes = infr_gguf::block_layout(dtype).1;
+        let addr = arena_addr + (w_base / 32 * block_bytes) as u64;
+        let (name, spv) = crate::gemm::mrow_gemv_spv(q8, false);
+        let kern = self.be.kernel(name, spv, 2, 16);
+        let push = pack_u32s([in_f as u32, out_f as u32, addr as u32, (addr >> 32) as u32]);
+        let groups = out_f.div_ceil(crate::gemm::MROW_GEMV_ROWS_PER_WG) as u32;
+        self.dispatch_wide(kern, &[Self::vkb(x), Self::vkb(y)], 1, &push, groups);
+    }
+
+    /// [`Self::embed_gather`] over a Q8_0 table in the split layout (`embed_gather_split.comp`,
+    /// see `linear::split_blocks`).
+    #[allow(clippy::too_many_arguments)]
+    fn embed_gather_split(
+        &self,
+        dtype: infr_core::DType,
+        table: &dyn Buffer,
+        ids: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: usize,
+        ne: usize,
+        scale: f32,
+    ) -> Result<()> {
+        if dtype != infr_core::DType::Q8_0 || !ne.is_multiple_of(32) {
+            return Err(be(format!(
+                "embed_gather: a split-layout table must be Q8_0 rows of whole blocks, got \
+                 {dtype:?} ne={ne}"
+            )));
+        }
+        let n_blocks = table.len_bytes() / 34;
+        let vocab = n_blocks / (ne / 32);
+        let q = table.device_addr().expect("split table address");
+        let s = q + (n_blocks * 32) as u64;
+        let (name, spv) = crate::gemm::embed_gather_split_spv();
+        let kern = self.be.kernel(name, spv, 2, 32);
+        let mut push = pack_u32s([
+            rows as u32,
+            ne as u32,
+            0,
+            q as u32,
+            (q >> 32) as u32,
+            s as u32,
+            (s >> 32) as u32,
+            vocab as u32,
+        ]);
+        push[8..12].copy_from_slice(&scale.to_ne_bytes());
+        self.dispatch(kern, &[Self::vkb(ids), Self::vkb(dst)], 1, &push, rows as u32);
+        Ok(())
+    }
+
+    /// [`Self::mrow_gemv_at`] over a split weight (`mrow_gemv_soa.comp`): the blocks' quants at
+    /// `q_addr` (16 or 32 bytes each, row-major) and their f16 scales at `s_addr`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mrow_gemv_soa_at(
+        &self,
+        dtype: infr_core::DType,
+        q_addr: u64,
+        s_addr: u64,
+        x: &dyn Buffer,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        let (name, spv) = crate::gemm::mrow_gemv_soa_spv(dtype == infr_core::DType::Q8_0);
+        let kern = self.be.kernel(name, spv, 2, 24);
+        let push = pack_u32s([
+            in_f as u32,
+            out_f as u32,
+            q_addr as u32,
+            (q_addr >> 32) as u32,
+            s_addr as u32,
+            (s_addr >> 32) as u32,
+        ]);
+        let groups = out_f.div_ceil(crate::gemm::MROW_GEMV_ROWS_PER_WG) as u32;
+        self.dispatch_wide(kern, &[Self::vkb(x), Self::vkb(y)], 1, &push, groups);
+    }
+
+    /// [`Self::mrow_gemv_soa_at`] over `m` rows of `x` (row-major, `in_f` apart) into `m` rows of
+    /// `y` (`out_f` apart), `tokens` (4 or 8) rows per workgroup: Q4_0 only. Each row gets the
+    /// bits the one-row kernel would give it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mrow_gemv_soa_rows_at(
+        &self,
+        q_addr: u64,
+        s_addr: u64,
+        x: &dyn Buffer,
+        y: &dyn Buffer,
+        m: usize,
+        in_f: usize,
+        out_f: usize,
+        tokens: usize,
+    ) {
+        let (name, spv) = crate::gemm::mrow_gemv_soa_mt_spv(tokens);
+        let kern = self.be.kernel(name, spv, 2, 28);
+        let push = pack_u32s([
+            in_f as u32,
+            out_f as u32,
+            q_addr as u32,
+            (q_addr >> 32) as u32,
+            s_addr as u32,
+            (s_addr >> 32) as u32,
+            m as u32,
+        ]);
+        let row_groups = out_f.div_ceil(crate::gemm::MROW_GEMV_ROWS_PER_WG);
+        let groups = (row_groups * m.div_ceil(tokens)) as u32;
+        self.dispatch_wide(kern, &[Self::vkb(x), Self::vkb(y)], 1, &push, groups);
+    }
+
+    /// [`Self::mrow_gemv_soa_at`] with the residual added in-kernel: `y = residual + x·Wᵀ`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mrow_gemv_soa_res_at(
+        &self,
+        dtype: infr_core::DType,
+        q_addr: u64,
+        s_addr: u64,
+        x: &dyn Buffer,
+        residual: &dyn Buffer,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        let (name, spv) = crate::gemm::mrow_gemv_soa_res_spv(dtype == infr_core::DType::Q8_0);
+        let kern = self.be.kernel(name, spv, 3, 24);
+        let push = pack_u32s([
+            in_f as u32,
+            out_f as u32,
+            q_addr as u32,
+            (q_addr >> 32) as u32,
+            s_addr as u32,
+            (s_addr >> 32) as u32,
+        ]);
+        let groups = out_f.div_ceil(crate::gemm::MROW_GEMV_ROWS_PER_WG) as u32;
+        let bufs = [Self::vkb(x), Self::vkb(residual), Self::vkb(y)];
+        self.dispatch_wide(kern, &bufs, 1, &push, groups);
+    }
+
+    /// [`Self::matmul_mmq_at`] for a Q4_0 weight in the split block layout
+    /// (`native_gemm_mmq_q4_0.comp -DSPLIT`): the scales start `s_off` bytes past `arena_addr`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn matmul_mmq_q4_0_split_at(
+        &self,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        arena_addr: u64,
+        w_base: usize,
+        s_off: u32,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        assert_native_k("matmul_mmq_q4_0_split_at", k);
+        let (name, spv) = crate::gemm::native_gemm_mmq_q4_0_split_spv();
+        self.label_gemm(name, m, k, n);
+        let kern = self.be.kernel(name, spv, 4, 28);
+        let push = pack_u32s([
+            m as u32,
+            n as u32,
+            k as u32,
+            w_base as u32,
+            arena_addr as u32,
+            (arena_addr >> 32) as u32,
+            s_off,
+        ]);
+        let groups = nc_gemm_groups(m, n) as u32;
+        self.tag_gemm_wide(crate::work::Family::Int8, m, k, n);
+        let bufs = [Self::vkb(qa), Self::vkb(dact), Self::vkb(qa), Self::vkb(c)];
+        self.dispatch_wide(kern, &bufs, 1, &push, groups);
+    }
+
+    /// [`Self::mrow_gemv_at`] over paged MoE experts — the same contract as
+    /// [`Self::linear_native_id_multi_paged`] (Q4_0 weights only; see [`Self::mrow_gemv_fits`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn mrow_gemv_paged(
+        &self,
+        arena_addr: u64,
+        slot_bytes: u32,
+        lut: &dyn Buffer,
+        ids: &dyn Buffer,
+        n_used: usize,
+        lut_base: usize,
+        x: &dyn Buffer,
+        x_per_slot: bool,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        rows: usize,
+    ) {
+        let (name, spv) = crate::gemm::mrow_gemv_spv(false, true);
+        let kern = self.be.kernel(name, spv, 4, 36);
+        let push = pack_u32s([
+            in_f as u32,
+            out_f as u32,
+            arena_addr as u32,
+            (arena_addr >> 32) as u32,
+            n_used as u32,
+            lut_base as u32,
+            x_per_slot as u32,
+            rows as u32,
+            slot_bytes,
+        ]);
+        let bufs = [Self::vkb(x), Self::vkb(ids), Self::vkb(lut), Self::vkb(y)];
+        let groups = rows * n_used * out_f.div_ceil(crate::gemm::MROW_GEMV_ROWS_PER_WG);
+        self.dispatch_wide(kern, &bufs, 1, &push, groups as u32);
     }
 
     /// Native-block projection GEMM `c = a · Wᵀ` for prefill: raw GGUF blocks dequantized in-shader
@@ -4989,6 +5233,9 @@ impl<'a> Recorder<'a> {
         let arena_addr = table
             .device_addr()
             .expect("resident-BDA weight: embed_gather requires a u64 BDA embedding table address");
+        if self.be.is_split_weight(arena_addr) {
+            return self.embed_gather_split(dtype, table, ids, dst, rows, ne, scale);
+        }
         // A table past the u32 addressing caps (a 256k-vocab frontier model; see
         // `embed_gather_folds`) would wrap the shader's u32 row base or its byte offsets — pass the
         // row byte stride so it folds `ids` into the 64-bit table base instead (issue #77). Every

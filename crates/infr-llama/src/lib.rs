@@ -19,6 +19,7 @@ mod config;
 pub mod seam;
 pub use seam::model::{BenchPlacement, SeamModel};
 pub mod diffusion;
+pub mod expert_pack;
 mod util;
 pub(crate) use util::*;
 mod kv;

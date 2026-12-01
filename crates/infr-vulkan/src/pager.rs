@@ -74,6 +74,13 @@ fn par_read_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("INFR_PAR_READ").map_or(true, |v| v != "0"))
 }
+/// On unless `INFR_DIRECT_CACHE=0`: MoE pools streamed from the disk keep their arena host-mapped, and a
+/// routed decode miss is read straight into its slot (`GpuPager::touch_direct`) instead of through
+/// a buffer, the staging ring and a GPU copy — the way the TurboFieldfare expert cache reads.
+fn direct_cache_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("INFR_DIRECT_CACHE").map_or(true, |v| v != "0"))
+}
 pub fn diag_add(i: usize, t: std::time::Instant) {
     DIAG_NS[i].fetch_add(
         t.elapsed().as_nanos() as u64,
@@ -171,12 +178,39 @@ impl GpuPager {
         n_slots: usize,
         slot_bytes: usize,
     ) -> Result<Self> {
+        Self::with_arena(vk, n_blocks, n_slots, slot_bytes, false)
+    }
+
+    /// [`Self::new`] with the arena persistently mapped, so a miss can be read from the disk
+    /// straight into its slot ([`Self::touch_direct`]). Meant for unified memory, where the GPU
+    /// reads such memory as fast as device-only memory (Adreno 830: 59-60 GB/s either way).
+    pub fn new_host_mapped(
+        vk: &VulkanBackend,
+        n_blocks: usize,
+        n_slots: usize,
+        slot_bytes: usize,
+    ) -> Result<Self> {
+        Self::with_arena(vk, n_blocks, n_slots, slot_bytes, true)
+    }
+
+    fn with_arena(
+        vk: &VulkanBackend,
+        n_blocks: usize,
+        n_slots: usize,
+        slot_bytes: usize,
+        host_visible: bool,
+    ) -> Result<Self> {
         // Both are reachable from a too-small seam VRAM budget (0 slots) or a sizing bug, i.e.
         // recoverable input — return `Err` rather than aborting the process.
         validate_pager_dims(n_slots, slot_bytes)?;
         // Pointer-addressed: no per-arena binding cap — a pool spans as much VRAM as the budget
         // allows (the alloc-time VRAM budget guard is the only backstop).
-        let (arena, arena_addr) = vk.alloc_arena_bda(n_slots * slot_bytes)?;
+        let bytes = n_slots * slot_bytes;
+        let (arena, arena_addr) = if host_visible {
+            vk.alloc_arena_bda_mapped(bytes)?
+        } else {
+            vk.alloc_arena_bda(bytes)?
+        };
         let lut_dev = vk.alloc_uninit(n_blocks.max(1) * 4, BufferUsage::Staging)?;
         let lut_host = vec![NOT_RESIDENT; n_blocks.max(1)];
         // Seed the device LUT with the same all-absent state (arena/LUT start coherent).
@@ -440,12 +474,86 @@ impl GpuPager {
         evicted: Option<u32>,
         fill: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        fill().inspect_err(|_| {
-            self.pager.evict(id);
-            apply_placement(&mut self.lut_host, id, NOT_RESIDENT, evicted);
-            self.lut_dirty = true;
-            self.placements += 1;
-        })
+        let filled = fill();
+        if filled.is_err() {
+            self.roll_back(id, evicted);
+        }
+        filled
+    }
+
+    /// Take back a miss whose bytes could not be produced (see [`Self::fill_or_roll_back`]).
+    fn roll_back(&mut self, id: BlockId, evicted: Option<u32>) {
+        self.pager.evict(id);
+        apply_placement(&mut self.lut_host, id, NOT_RESIDENT, evicted);
+        self.lut_dirty = true;
+        self.placements += 1;
+    }
+
+    /// Whether the arena is host-mapped, so [`Self::touch_direct`] can write its slots.
+    pub fn is_host_mapped(&self) -> bool {
+        self.arena_ptr().is_some()
+    }
+
+    fn arena_ptr(&self) -> Option<*mut u8> {
+        as_vk_buf(self.arena.as_ref()).ok()?.mapped_ptr()
+    }
+
+    /// Resolve `ids` in order against a host-mapped arena, writing each miss's bytes straight into
+    /// its slot — no staging ring, no recorded copy. A miss whose bytes `ready` already holds (the
+    /// read-ahead's) is copied from them; the rest are read by `read` in parallel, each into its own
+    /// slot. A miss whose read fails is taken back, as [`Self::fill_or_roll_back`] does, and the
+    /// first error is returned once every read has finished.
+    ///
+    /// Contract: no GPU work still in flight may read a slot this call can evict. The routed decode
+    /// path meets it: its router readback waited for everything submitted before, and the blocks
+    /// touched earlier in the same batch (the overlapped hits, the only work submitted since) are
+    /// protected from eviction for the batch. Host writes to the (coherent) mapping are visible to
+    /// every later submission.
+    pub fn touch_direct(
+        &mut self,
+        ids: &[BlockId],
+        scan: bool,
+        mut ready: impl FnMut(BlockId) -> Option<Vec<u8>>,
+        read: impl Fn(BlockId, &mut [u8]) -> Result<()> + Sync,
+    ) -> Result<()> {
+        use rayon::prelude::*;
+        let base = self
+            .arena_ptr()
+            .ok_or_else(|| be("pager: direct staging needs a host-mapped arena"))?
+            as usize;
+        let slot_bytes = self.slot_bytes;
+        // SAFETY: every slot index the pager hands out is < n_slots, so the region lies inside the
+        // mapped arena; each miss owns a distinct slot, so no two writers alias.
+        let slot_mem = |slot: u32| unsafe {
+            std::slice::from_raw_parts_mut((base + slot as usize * slot_bytes) as *mut u8, slot_bytes)
+        };
+        let mut to_read: Vec<(BlockId, u32, Option<u32>)> = Vec::new();
+        for &id in ids {
+            let resolution = if scan { self.pager.touch_cold(id) } else { self.pager.touch(id) };
+            let Resolution::Miss { slot, evicted } = resolution else {
+                continue;
+            };
+            match ready(id) {
+                Some(bytes) if bytes.len() <= slot_bytes => {
+                    slot_mem(slot)[..bytes.len()].copy_from_slice(&bytes);
+                    self.record_placement(id, slot, evicted);
+                }
+                _ => to_read.push((id, slot, evicted)),
+            }
+        }
+        let results: Vec<Result<()>> =
+            to_read.par_iter().map(|&(id, slot, _)| read(id, slot_mem(slot))).collect();
+        let mut first_err = None;
+        for ((id, slot, evicted), result) in to_read.into_iter().zip(results) {
+            match result {
+                Ok(()) => self.record_placement(id, slot, evicted),
+                Err(e) => {
+                    self.roll_back(id, evicted);
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        first_err.map_or(Ok(()), Err)
     }
 
     /// [`Self::record_placement`] for a miss whose copy goes into `rec` rather than an immediate
@@ -862,6 +970,10 @@ struct Pool {
     /// Blocks registered into this pool: the experts of every layer [`MoePagerSession::register`]
     /// placed here.
     registered: usize,
+    /// The global block ids (`layer_base` of the layers) this pool takes. Every id by default;
+    /// narrowed by [`MoePagerSession::restrict_pool`] when one role's slots are split over several
+    /// pools so that no single arena grows past what the driver can address.
+    blocks: std::ops::Range<u32>,
 }
 
 impl Pool {
@@ -888,6 +1000,12 @@ pub struct MoePagerSession {
     /// non-paged layer's gate/up/down buffer is never registered here — the adapter's lookup
     /// simply misses and falls through to the ordinary resident-weight path.
     sources: HashMap<usize, (Role, usize, ExpertSource, u32)>,
+    /// Banks that live INSIDE another registered bank's slots (an expert pack's blob holds a
+    /// layer's gate_up AND down slices of one expert): `buf_id` -> (its role, the registered
+    /// bank's `buf_id`, the byte offset of this bank's slice within that bank's slot). Such a bank
+    /// is never staged on its own: it is resident exactly when its host bank is, and its kernels
+    /// read `arena_addr + slot * slot_bytes + offset`.
+    aliases: HashMap<usize, (Role, usize, usize)>,
     /// Pinned staging RING for the recorded-upload path ([`GpuPager::touch_staged`]): two
     /// fence-rotated halves of [`Self::ring_half_bytes`] each, so the CPU stages the next
     /// segment's misses while the GPU executes the previous one (see
@@ -1386,11 +1504,11 @@ struct Prefetch {
 }
 
 impl Prefetch {
-    /// The read-ahead the environment asks for: `INFR_PREFETCH_MB` (default 256; 0 = none),
-    /// `INFR_PREFETCH_THREADS` (default 4), `INFR_PREFETCH_HISTORY` (tokens of routing a
+    /// The read-ahead the environment asks for: `INFR_PREFETCH_MB` (default `default_mb`; 0 =
+    /// none), `INFR_PREFETCH_THREADS` (default 4), `INFR_PREFETCH_HISTORY` (tokens of routing a
     /// prediction looks back over; default 1, 0 = pair reads only).
-    fn from_env() -> Option<Self> {
-        let budget = env_usize("INFR_PREFETCH_MB", 256).saturating_mul(1 << 20);
+    fn from_env(default_mb: usize) -> Option<Self> {
+        let budget = env_usize("INFR_PREFETCH_MB", default_mb).saturating_mul(1 << 20);
         (budget > 0).then(|| {
             Self::new(
                 budget,
@@ -1676,7 +1794,14 @@ impl MoePagerSession {
         let trace = TraceFile::for_config(vk.cfg().paging.trace.as_deref())?;
         for spec in &layout.pools {
             // MoE pools are pointer-addressed (`bufferDeviceAddress`) — no per-arena SSBO cap.
-            let mut pager = GpuPager::new(vk, layout.n_blocks, spec.n_slots, spec.slot_bytes)?;
+            // A pool streamed straight from the disk (no host cache below it) can take its misses
+            // straight into a mapped arena (`direct_cache_enabled`).
+            let streams = spec.host.as_ref().is_some_and(|h| !h.caches());
+            let mut pager = if streams && direct_cache_enabled() {
+                GpuPager::new_host_mapped(vk, layout.n_blocks, spec.n_slots, spec.slot_bytes)?
+            } else {
+                GpuPager::new(vk, layout.n_blocks, spec.n_slots, spec.slot_bytes)?
+            };
             if let Some(t) = &trace {
                 let label = format!("moe {}/{}B", spec.role.name(), spec.slot_bytes);
                 if let Some(h) = &spec.host {
@@ -1697,9 +1822,14 @@ impl MoePagerSession {
                 pager,
                 host: spec.host.clone(),
                 registered: 0,
+                blocks: 0..u32::MAX,
             });
             max_slot = max_slot.max(spec.slot_bytes);
         }
+        // Read-ahead into Vecs only adds a copy when misses land straight in a mapped arena
+        // (measured on Adreno 830: 5.5 → 6.2 tok/s without it), so it is off there by default.
+        let prefetch_default_mb =
+            if pools.iter().any(|p: &Pool| p.pager.is_host_mapped()) { 0 } else { 256 };
         // Each ring half must hold the largest slot, or `touch_staged` could never make progress
         // on that pool (the adapter rotates halves when one fills; a slot bigger than a half
         // would fit in neither).
@@ -1719,6 +1849,7 @@ impl MoePagerSession {
         Ok(Self {
             pools,
             sources: HashMap::new(),
+            aliases: HashMap::new(),
             ring,
             ring_half_bytes,
             tape,
@@ -1726,7 +1857,7 @@ impl MoePagerSession {
             print_stats: vk.cfg().paging.stats,
             trace_failure_reported: false,
             fills: Fills::default(),
-            prefetch: Prefetch::from_env(),
+            prefetch: Prefetch::from_env(prefetch_default_mb),
         })
     }
 
@@ -1838,7 +1969,11 @@ impl MoePagerSession {
         let pool = self
             .pools
             .iter()
-            .position(|p| p.role == role && p.slot_bytes == source.stride_bytes)
+            .position(|p| {
+                p.role == role
+                    && p.slot_bytes == source.stride_bytes
+                    && p.blocks.contains(&source.layer_base)
+            })
             .ok_or_else(|| {
                 be(format!(
                     "moe pager: no ({:?}, {} B/expert) pool in the layout for this tensor",
@@ -1890,6 +2025,60 @@ impl MoePagerSession {
     /// adapter's per-`MoeFfn` dispatch check.
     pub fn is_paged(&self, role: Role, buf_id: usize) -> bool {
         self.sources.get(&buf_id).is_some_and(|(r, ..)| *r == role)
+            || self.aliases.get(&buf_id).is_some_and(|(r, ..)| *r == role)
+    }
+
+    /// For each of `local_ids` (one layer's routed experts), whether it is resident in
+    /// `buf_id`'s pool right now — what splits a decode layer's experts into the ones the GPU can
+    /// compute at once and the ones it must wait for.
+    pub fn resident_mask(&self, buf_id: usize, local_ids: &[u32]) -> Result<Vec<bool>> {
+        let (_, pool, src, _) = self
+            .sources
+            .get(&buf_id)
+            .ok_or_else(|| be("moe pager: residency query on an unregistered buffer"))?;
+        let pager = &self.pools[*pool].pager;
+        Ok(local_ids
+            .iter()
+            .map(|&lid| pager.is_resident(src.layer_base + lid))
+            .collect())
+    }
+
+    /// Make pool `pool` take only the layers whose `layer_base` lies in `blocks` (see the
+    /// `Pool::blocks` field). Call before registering any bank.
+    pub fn restrict_pool(&mut self, pool: usize, blocks: std::ops::Range<u32>) -> Result<()> {
+        let p = self
+            .pools
+            .get_mut(pool)
+            .ok_or_else(|| be(format!("moe pager: no pool {pool} to restrict")))?;
+        p.blocks = blocks;
+        Ok(())
+    }
+
+    /// Register `buf_id` as a bank stored inside `host_buf_id`'s slots at `byte_offset` (see the
+    /// `aliases` field). `host_buf_id` must already be registered, and the slice must fit its
+    /// slot.
+    pub fn register_alias(
+        &mut self,
+        role: Role,
+        buf_id: usize,
+        host_buf_id: usize,
+        byte_offset: usize,
+        slice_bytes: usize,
+    ) -> Result<()> {
+        let slot = self.pool_of(host_buf_id)?.slot_bytes;
+        if byte_offset % 4 != 0 || byte_offset + slice_bytes > slot {
+            return Err(be(format!(
+                "moe pager: a {slice_bytes}-byte slice at {byte_offset} does not fit a \
+                 {slot}-byte slot (or is not word aligned)"
+            )));
+        }
+        self.aliases.insert(buf_id, (role, host_buf_id, byte_offset));
+        Ok(())
+    }
+
+    /// The registered bank `buf_id` lives inside, if it is an alias (see `aliases`).
+    pub fn alias_of(&self, buf_id: usize) -> Option<usize> {
+        self.aliases.get(&buf_id).map(|&(_, host, _)| host)
     }
 
     /// The shared upload ring / its per-half capacity (see the `ring` field's doc). The CURSOR
@@ -1913,6 +2102,7 @@ impl MoePagerSession {
     /// block group of its pool, whose resident count the pager keeps (`Pager::group_is_resident`).
     /// `false` for an unregistered buffer, or an `n_expert` other than the layer registered with.
     pub fn all_resident(&self, buf_id: usize, n_expert: usize) -> bool {
+        let buf_id = self.alias_of(buf_id).unwrap_or(buf_id);
         match self.sources.get(&buf_id) {
             Some((_, pool, src, n)) if *n as usize == n_expert => {
                 self.pools[*pool].pager.is_group_resident(src.layer_base)
@@ -2035,6 +2225,21 @@ impl MoePagerSession {
         //     them through `fill_stream_miss`.
         //   - Read-ahead off (INFR_PREFETCH_MB=0): they are read here with rayon into `preread`,
         //     and the loop copies each from memory. INFR_PAR_READ=0 turns that off too.
+        // Host-mapped arena (INFR_DIRECT_CACHE): the routed decode misses are read from the disk
+        // straight into their slots, in parallel; nothing goes through the ring.
+        if bank.is_none() && local_ids.len() <= ROUTED_DECODE_MAX_IDS && pager.is_host_mapped() {
+            if let Some(h) = host.as_ref().filter(|h| !h.caches()) {
+                let ids: Vec<BlockId> = local_ids.iter().map(|&lid| layer_base + lid).collect();
+                let prefetch = prefetch.as_ref();
+                pager.touch_direct(
+                    &ids,
+                    scan,
+                    |id| prefetch.and_then(|p| p.take((pool_idx, id))),
+                    |id, dst| h.fill(id, dst).map(|_| ()),
+                )?;
+                return Ok(local_ids.len());
+            }
+        }
         let mut preread: HashMap<u32, Vec<u8>> = HashMap::new();
         if bank.is_none() && local_ids.len() <= ROUTED_DECODE_MAX_IDS {
             if let Some(h) = host.as_ref().filter(|h| !h.caches()) {
@@ -2527,6 +2732,7 @@ impl MoePagerSession {
     }
 
     fn pool_of(&self, buf_id: usize) -> Result<&Pool> {
+        let buf_id = self.alias_of(buf_id).unwrap_or(buf_id);
         let (_, pool, ..) = self
             .sources
             .get(&buf_id)
@@ -2543,7 +2749,8 @@ impl MoePagerSession {
     /// `buf_id`'s pool arena's 64-bit `VkDeviceAddress` — the base the paged kernels scale the LUT
     /// slot index onto (`arena_addr + slot * slot_bytes`). Passed to the shader as a push constant.
     pub fn arena_addr(&self, buf_id: usize) -> Result<u64> {
-        Ok(self.pool_of(buf_id)?.pager.arena_addr())
+        let offset = self.aliases.get(&buf_id).map_or(0, |&(_, _, off)| off as u64);
+        Ok(self.pool_of(buf_id)?.pager.arena_addr() + offset)
     }
 
     /// `buf_id`'s pool per-slot byte stride — the multiplier the paged kernels apply to the LUT

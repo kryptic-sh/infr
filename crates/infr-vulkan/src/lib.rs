@@ -2142,6 +2142,9 @@ pub struct VulkanBackend {
     unused_binding: OnceLock<Box<dyn Buffer>>,
     /// RoPE frequency tables on the device — see [`Self::rope_freq_table`].
     rope_freq_tables: Mutex<RopeFreqTables>,
+    /// Device addresses of the weights uploaded in the split block layout (see
+    /// [`linear::split_blocks`]) and their block counts — see [`Self::mark_split_weight`].
+    split_weights: Mutex<HashMap<u64, usize>>,
     /// The engine configuration this backend reads its knobs from — one value, held for the
     /// backend's whole life, borrowed (never cloned) at every read site.
     ///
@@ -2273,6 +2276,30 @@ thread_local! {
 
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 impl VulkanBackend {
+    /// Records that `buf` holds `dtype` blocks in the split layout ([`linear::split_blocks`]), so
+    /// the kernels that read it take their split builds. Only the decode GEMV (plain and with the
+    /// residual), the Q4_0 prefill GEMM and the Q8_0 embedding gather have them; any other reader
+    /// of a marked weight fails loudly.
+    pub fn mark_split_weight(&self, buf: &dyn Buffer, dtype: infr_core::DType) -> Result<()> {
+        let addr = buf
+            .device_addr()
+            .ok_or_else(|| be("mark_split_weight: the weight has no device address"))?;
+        let n_blocks = buf.len_bytes() / infr_gguf::block_layout(dtype).1;
+        self.split_weights.lock().unwrap().insert(addr, n_blocks);
+        Ok(())
+    }
+
+    /// The block count of the split-layout weight starting at `addr` (its scales start that many
+    /// quant runs in), or `None` for a weight in the GGUF layout.
+    pub fn split_weight_blocks(&self, addr: u64) -> Option<usize> {
+        self.split_weights.lock().unwrap().get(&addr).copied()
+    }
+
+    /// Whether the weight starting at `addr` was uploaded in the split block layout.
+    pub fn is_split_weight(&self, addr: u64) -> bool {
+        self.split_weight_blocks(addr).is_some()
+    }
+
     /// The limits every kernel is built against and every wide-vs-narrow kernel choice consults.
     pub(crate) fn kernel_limits(&self) -> caps::KernelLimits {
         #[cfg(test)]
@@ -3910,6 +3937,7 @@ impl VulkanBackend {
             bda_weight_arena: Mutex::new(None),
             unused_binding: OnceLock::new(),
             rope_freq_tables: Mutex::new(HashMap::new()),
+            split_weights: Mutex::new(HashMap::new()),
             cfg,
             shared: Arc::new(VulkanShared {
                 instance,
@@ -4543,6 +4571,35 @@ impl VulkanBackend {
             .register(role, buf_id, source, n_expert)
     }
 
+    /// [`crate::pager::MoePagerSession::restrict_pool`]: pool `pool` takes only the layers whose
+    /// global block base lies in `blocks`.
+    pub fn restrict_moe_pool(&self, pool: usize, blocks: std::ops::Range<u32>) -> Result<()> {
+        self.moe_pager
+            .lock()
+            .unwrap()
+            .as_mut()
+            .expect("restrict_moe_pool called before init_moe_pager")
+            .restrict_pool(pool, blocks)
+    }
+
+    /// [`crate::pager::MoePagerSession::register_alias`]: `buf_id`'s bank lives inside
+    /// `host_buf_id`'s slots at `byte_offset`.
+    pub fn register_paged_alias(
+        &self,
+        role: crate::pager::Role,
+        buf_id: usize,
+        host_buf_id: usize,
+        byte_offset: usize,
+        slice_bytes: usize,
+    ) -> Result<()> {
+        self.moe_pager
+            .lock()
+            .unwrap()
+            .as_mut()
+            .expect("register_paged_alias called before init_moe_pager")
+            .register_alias(role, buf_id, host_buf_id, byte_offset, slice_bytes)
+    }
+
     /// `INFR_PAGER_STATS=1` reporting hook — a no-op when no paged model is loaded. Also where
     /// `paging.trace` is flushed, so the trace on disk covers what the printed counters cover.
     pub fn print_moe_pager_stats(&self) {
@@ -5064,9 +5121,23 @@ impl VulkanBackend {
     /// the `SHADER_DEVICE_ADDRESS` usage + the allocator's DEVICE_ADDRESS memory flag are what let
     /// `get_buffer_device_address` succeed.
     pub fn alloc_arena_bda(&self, bytes: usize) -> Result<(Box<dyn Buffer>, u64)> {
+        self.alloc_arena_bda_at(bytes, MemoryLocation::GpuOnly)
+    }
+
+    /// [`Self::alloc_arena_bda`] in host-visible memory, persistently mapped (`Buffer::mapped_ptr`
+    /// is `Some`), so the host can write slots directly — see `GpuPager::new_host_mapped`.
+    pub fn alloc_arena_bda_mapped(&self, bytes: usize) -> Result<(Box<dyn Buffer>, u64)> {
+        self.alloc_arena_bda_at(bytes, MemoryLocation::CpuToGpu)
+    }
+
+    fn alloc_arena_bda_at(
+        &self,
+        bytes: usize,
+        location: MemoryLocation,
+    ) -> Result<(Box<dyn Buffer>, u64)> {
         // A poisoned backend allocates nothing (see `gpu_wait`).
         self.shared.live()?;
-        let buf = self.make_buf_ex(bytes, MemoryLocation::GpuOnly, "moe-arena", true, true)?;
+        let buf = self.make_buf_ex(bytes, location, "moe-arena", true, true)?;
         // `make_buf_ex(device_address=true)` already queried + stored this handle's address in
         // `own_addr` — reuse it rather than issuing a second identical `get_buffer_device_address`.
         let addr = buf

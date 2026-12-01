@@ -374,8 +374,20 @@ fn pack_pool_groups(n_paged: usize, budget_bytes: u64) -> usize {
 /// The expert pack `INFR_EXPERT_PACK` names: unset or `0` = none, `1` = the default directory
 /// beside the model (`<model>.gguf.experts`), anything else = that directory. A named pack that
 /// does not match the model is an error, never a silent fallback to the model file.
+/// A single-file model's own pack (`infr pack-experts --single`) is always the one read, and a
+/// pack named beside it is refused.
 fn open_expert_pack(g: &Gguf) -> AResult<Option<crate::expert_pack::ExpertPack>> {
-    let dir = match std::env::var("INFR_EXPERT_PACK").ok().as_deref() {
+    let named = std::env::var("INFR_EXPERT_PACK").ok();
+    if crate::expert_pack::has_embedded_pack(g) {
+        if let Some(d) = named.as_deref().filter(|d| !matches!(*d, "" | "0" | "1")) {
+            return Err(anyhow!(
+                "INFR_EXPERT_PACK names {d}, but this single-file model carries its own expert \
+                 pack and no other"
+            ));
+        }
+        return Ok(Some(crate::expert_pack::open_embedded(g)?));
+    }
+    let dir = match named.as_deref() {
         None | Some("") | Some("0") => return Ok(None),
         Some("1") => {
             let handles = g.shard_handles();
@@ -3918,6 +3930,9 @@ pub(crate) fn vulkan_moe_binder<'a>(
         usize,
         Option<std::sync::Arc<infr_core::hostpager::HostPager>>,
     )> = Vec::new();
+    if first_load && n_paged == 0 && crate::expert_pack::has_embedded_pack(g) {
+        crate::expert_pack::embedded_pack_refusal(g)?;
+    }
     let mut expert_pack: Option<crate::expert_pack::ExpertPack> = None;
     if first_load && n_paged > 0 {
         use infr_vulkan::pager::Role;

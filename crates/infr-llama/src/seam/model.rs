@@ -543,6 +543,7 @@ impl SeamModel {
             slot: own.then_some(&self.cpu),
             res: None,
         };
+        crate::expert_pack::embedded_pack_refusal(&self.gguf)?;
         let res = lease.res.insert(match taken {
             Some(res) => res,
             None => crate::seam::CpuResident::open(

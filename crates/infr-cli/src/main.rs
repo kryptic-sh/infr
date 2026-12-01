@@ -433,6 +433,11 @@ enum Cmd {
         /// Write each Q4_0 expert matrix split (quants, then scales) for aligned GPU reads.
         #[arg(long)]
         split: bool,
+        /// Write one GGUF holding the model and its pack, each expert stored once, instead of a
+        /// pack directory beside the model. Default `--out`: `<model stem>.experts.gguf`. Only the
+        /// Vulkan MoE pager runs it (`--set paging.cache=<size>`).
+        #[arg(long)]
+        single: bool,
     },
     /// List the Vulkan GPUs infr can see — index, name, type, VRAM — marking the device the
     /// default (no `--dev`) path binds. The index is the `--dev VulkanN` / `INFR_DEV` handle; CPU
@@ -494,6 +499,16 @@ enum Cmd {
         /// multi-slot engine, ignored" note) from the default (silent).
         #[arg(long = "parallel", visible_alias = "np", short = 'n', value_name = "N")]
         parallel: Option<usize>,
+        /// The start every conversation shares, as JSON: `{"system": "...", "tools": [...]}` — the
+        /// first system message's text and the request's `tools` array. Its processed KV state is
+        /// kept in `--prefix-cache`, so a conversation whose first system message is this text
+        /// (followed by more messages) and that offers these tools does not prefill it. Vulkan only.
+        #[arg(long, value_name = "JSON", requires = "prefix_cache")]
+        prefix_request: Option<PathBuf>,
+        /// The file that keeps `--prefix-request`'s processed state: read at startup when it was
+        /// written for the same prompt, model and settings, otherwise computed and written.
+        #[arg(long, value_name = "FILE", requires = "prefix_request")]
+        prefix_cache: Option<PathBuf>,
         /// `--ctx` here is the PER-SLOT window (divided from the VRAM fit by `--parallel` when
         /// unset); see the shared `DeviceOpts` flags below.
         #[command(flatten)]
@@ -825,7 +840,8 @@ fn dispatch(
             out,
             force,
             split,
-        } => cmd_pack_experts(&model, out, force, split),
+            single,
+        } => cmd_pack_experts(&model, out, force, split, single),
         Cmd::Devices => cmd_devices(cfg),
         Cmd::Tune { action } => cmd_tune(&action, cfg),
         Cmd::Run {
@@ -844,8 +860,13 @@ fn dispatch(
             model,
             addr,
             parallel,
+            prefix_request,
+            prefix_cache,
             ..
-        } => cmd_serve(&model, &addr, parallel, cfg, specified),
+        } => {
+            let prefix = prefix_request.zip(prefix_cache);
+            cmd_serve(&model, &addr, parallel, prefix, cfg, specified)
+        }
         Cmd::Multi {
             models,
             addr,
@@ -1265,8 +1286,24 @@ fn cmd_pack_experts(
     out: Option<PathBuf>,
     force: bool,
     split: bool,
+    single: bool,
 ) -> anyhow::Result<()> {
     use infr_llama::expert_pack;
+    if single {
+        let out = out.unwrap_or_else(|| model.with_extension("experts.gguf"));
+        expert_pack::pack_single(model, &out, force, split, |done, total| {
+            // print-ok: the command's progress, one line per MoE layer.
+            eprintln!("packed MoE layer {done}/{total}");
+        })?;
+        let bytes = std::fs::metadata(&out)?.len();
+        // print-ok: program OUTPUT — where the model went and how big it is.
+        println!(
+            "{} ({bytes} bytes, {:.2} GiB)",
+            out.display(),
+            bytes as f64 / f64::from(1u32 << 30)
+        );
+        return Ok(());
+    }
     let out = out.unwrap_or_else(|| expert_pack::default_dir(model));
     expert_pack::pack_experts(model, &out, force, split, |done, total| {
         // print-ok: the command's progress, one line per MoE layer.
@@ -2094,6 +2131,50 @@ impl ParallelGenerator {
             renderer: infr_llama::chat::OaiRenderer::open_with_tokenizer(gguf_path, tok, cfg)?,
             watch: infr_llama::WeightWatch::open_model(gguf_path)?,
         })
+    }
+
+    /// `serve --prefix-request`: find the tokens every conversation starting with `request`'s system
+    /// text and tools shares, and keep them processed in `cache` ([`ParallelSeam::pin_prefix`]).
+    ///
+    /// The shared tokens are found by rendering the request twice, each time followed by a
+    /// different second system message, and keeping what the two renderings have in common. A few
+    /// tokens are given back at the end, because a tokenizer can merge the last characters of the
+    /// shared text with whatever follows them.
+    fn pin_prefix(&mut self, request: &Path, cache: &Path, gguf: &Path) -> anyhow::Result<()> {
+        /// Tokens given back at the end of the shared start (see the doc above).
+        const BOUNDARY_TOKENS: usize = 4;
+        let text = std::fs::read_to_string(request)
+            .with_context(|| format!("reading --prefix-request {}", request.display()))?;
+        let req: serde_json::Value = serde_json::from_str(&text)
+            .with_context(|| format!("parsing --prefix-request {}", request.display()))?;
+        let system = req["system"]
+            .as_str()
+            .ok_or_else(|| anyhow!("--prefix-request has no \"system\" text"))?;
+        let tools = req.get("tools").filter(|t| !t.is_null());
+        let message = |role: &str, content: &str| infr_engine::ChatMessage {
+            role: role.to_string(),
+            content: content.to_string(),
+            tool_calls: None,
+            tool_call_id: None,
+            name: None,
+        };
+        let render = |follow: &str| -> anyhow::Result<Vec<u32>> {
+            let prompt = self
+                .renderer
+                .render(&[message("system", system), message("system", follow)], tools)?;
+            self.engine.model().encode(&prompt)
+        };
+        let (a, b) = (render("a")?, render("b")?);
+        let shared = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+        let tokens = a[..shared.saturating_sub(BOUNDARY_TOKENS)].to_vec();
+        anyhow::ensure!(!tokens.is_empty(), "--prefix-request renders to no shared tokens");
+        let model_bytes = std::fs::metadata(gguf).map(|m| m.len()).unwrap_or(0);
+        let identity = format!(
+            "infr {} model {} {model_bytes} bytes",
+            env!("CARGO_PKG_VERSION"),
+            gguf.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
+        );
+        self.engine.pin_prefix(tokens, cache, identity)
     }
 }
 
@@ -5102,6 +5183,7 @@ fn cmd_serve(
     model: &str,
     addr: &str,
     parallel: Option<usize>,
+    prefix: Option<(PathBuf, PathBuf)>,
     cfg: &Arc<Config>,
     specified: &PartialConfig,
 ) -> anyhow::Result<()> {
@@ -5144,9 +5226,13 @@ fn cmd_serve(
         );
         let n_slots = engine.n_slots();
         let max_ctx = engine.max_ctx();
-        let generator: std::sync::Arc<dyn infr_server::ChatGenerator> = std::sync::Arc::new(
-            ParallelGenerator::new(&gguf, tok.as_deref(), engine, cfg.clone())?,
-        );
+        let mut parallel_generator =
+            ParallelGenerator::new(&gguf, tok.as_deref(), engine, cfg.clone())?;
+        if let Some((request, cache)) = &prefix {
+            parallel_generator.pin_prefix(request, cache, &gguf)?;
+        }
+        let generator: std::sync::Arc<dyn infr_server::ChatGenerator> =
+            std::sync::Arc::new(parallel_generator);
         let rt = tokio::runtime::Runtime::new()?;
         // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
         println!(
@@ -5163,6 +5249,9 @@ fn cmd_serve(
     }
 
     // ── the SERIALISED path: CPU / Metal / diffusion-gemma ────────────────────────────
+    if prefix.is_some() {
+        anyhow::bail!("--prefix-request needs the Vulkan seam (the concurrent serve engine)");
+    }
     // These have no multi-slot engine (one `&mut` ChatModel, one KV session), so concurrent
     // requests would only queue behind a Mutex. Warn ONLY when the user EXPLICITLY asked for
     // parallelism (`--parallel N>1`) — the default (unset) must stay silent, since every

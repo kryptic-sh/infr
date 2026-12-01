@@ -176,6 +176,31 @@ fn seed_unlocked<'a>(
     (p, r)
 }
 
+/// A prompt start whose processed KV state is kept in a file, so a conversation that starts with it
+/// reads the rows back instead of prefilling them.
+struct PinnedPrefix {
+    tokens: Vec<u32>,
+    path: std::path::PathBuf,
+    /// What produced the file (model and settings); a file written by anything else is not read.
+    identity: String,
+}
+
+/// Read a slot state from `path` into `kv` if the file holds exactly `tokens` for `identity`.
+fn read_pinned_state(
+    be: &dyn infr_core::backend::Backend,
+    kv: &mut SeamKv,
+    identity: &str,
+    tokens: &[u32],
+    path: &std::path::Path,
+) -> Result<bool> {
+    let file = std::fs::File::open(path)?;
+    let mut r = std::io::BufReader::with_capacity(PREFIX_IO_BUFFER, file);
+    kv.read_state(be, identity, tokens, &mut r)
+}
+
+/// The read/write buffer for the pinned-prefix file: large reads, since the file is hundreds of MB.
+const PREFIX_IO_BUFFER: usize = 8 << 20;
+
 /// The concurrent seam engine. `Sync`: `&self` is all a request needs, so N of them run at once.
 pub struct ParallelSeam {
     model: SeamModel,
@@ -187,6 +212,8 @@ pub struct ParallelSeam {
     /// token, and single-request decode speed is a hard non-regression requirement.
     gate: Option<Arc<StepGate>>,
     max_ctx: usize,
+    /// The prompt start every conversation shares, kept processed in a file ([`Self::pin_prefix`]).
+    pinned: Option<PinnedPrefix>,
     /// This model's OWN placement pins (pinned prefill chunk / auto-q8 KV — see
     /// [`crate::seam::PlacementPins`]). Per-engine so a multi-model host (`infr multi` runs N of
     /// these concurrently) never leaks one model's ladder decision to another. Entered as the
@@ -248,6 +275,7 @@ impl ParallelSeam {
             // path `infr run` takes (see `RequestCtx::gate_pass`: `None` constructs nothing).
             gate: (n_slots > 1).then(|| Arc::new(StepGate::new())),
             max_ctx,
+            pinned: None,
             pins,
         };
         engine.init_slots(n_slots)?;
@@ -482,6 +510,128 @@ impl ParallelSeam {
         }
     }
 
+    /// Keep `tokens`, the start every conversation's prompt shares, processed in the file at `path`:
+    /// read the file into slot 0 when it holds exactly these tokens for `identity`, otherwise
+    /// prefill them on slot 0 and write it. From then on a request whose prompt starts with them
+    /// and that does not continue a slot reads the rows back from the file instead of prefilling
+    /// them ([`Self::generate`]). `&mut self` — this runs at startup, before the engine is shared.
+    pub fn pin_prefix(
+        &mut self,
+        tokens: Vec<u32>,
+        path: &std::path::Path,
+        identity: String,
+    ) -> Result<()> {
+        let cfg = self.model.config().clone();
+        let mut slot = self.pool.get_mut().expect("fresh pool").slots[0].kv.take();
+        let result = self.fill_pinned_slot(&mut slot, &cfg, &tokens, path, &identity);
+        self.pool.get_mut().expect("fresh pool").slots[0].kv = slot;
+        result?;
+        self.pinned = Some(PinnedPrefix {
+            tokens,
+            path: path.to_path_buf(),
+            identity,
+        });
+        Ok(())
+    }
+
+    fn fill_pinned_slot(
+        &self,
+        slot: &mut Option<SeamKv>,
+        cfg: &Config,
+        tokens: &[u32],
+        path: &std::path::Path,
+        identity: &str,
+    ) -> Result<()> {
+        let kv = slot.as_mut().ok_or_else(|| anyhow!("slot 0 has no KV cache"))?;
+        if !kv.state_is_saveable(cfg) {
+            anyhow::bail!("this model's KV state cannot be saved to a file (recurrent or compressed layers)");
+        }
+        let t0 = std::time::Instant::now();
+        if path.exists() {
+            match read_pinned_state(&self.vk, kv, identity, tokens, path) {
+                Ok(true) => {
+                    tracing::info!(
+                        "prefix: {} tokens read from {} in {:.1}s",
+                        tokens.len(),
+                        path.display(),
+                        t0.elapsed().as_secs_f32()
+                    );
+                    return Ok(());
+                }
+                Ok(false) => tracing::info!("prefix: {} is for another prompt or model; recomputing", path.display()),
+                Err(e) => tracing::warn!("prefix: could not read {} ({e}); recomputing", path.display()),
+            }
+        }
+        kv.reset();
+        let _scope = crate::seam::PlacementScope::enter(self.pins.clone());
+        crate::seam::generate_dense_vulkan_session(
+            &self.vk,
+            self.model.gguf(),
+            cfg,
+            self.model.engine_cfg(),
+            self.model.embd(),
+            self.model.per_layer_embd(),
+            tokens,
+            1,
+            |_| {},
+            slot,
+            self.max_ctx,
+            None,
+            None,
+        )?;
+        let kv = slot.as_mut().ok_or_else(|| anyhow!("prefill dropped slot 0's KV cache"))?;
+        kv.keep_tokens(tokens.len());
+        let prefilled = t0.elapsed();
+        let tmp = path.with_extension("tmp");
+        {
+            let file = std::fs::File::create(&tmp)?;
+            let mut w = std::io::BufWriter::with_capacity(PREFIX_IO_BUFFER, file);
+            kv.write_state(&self.vk, identity, &mut w)?;
+            std::io::Write::flush(&mut w)?;
+        }
+        std::fs::rename(&tmp, path)?;
+        tracing::info!(
+            "prefix: {} tokens prefilled in {:.1}s and written to {} ({} MB) in {:.1}s",
+            tokens.len(),
+            prefilled.as_secs_f32(),
+            path.display(),
+            std::fs::metadata(path).map(|m| m.len() >> 20).unwrap_or(0),
+            (t0.elapsed() - prefilled).as_secs_f32()
+        );
+        Ok(())
+    }
+
+    /// Before a prompt that starts with the pinned prefix runs on a slot that does not already hold
+    /// it as a continuation, read the prefix's rows back from its file. A failed read only costs the
+    /// reuse: the slot is left empty and the prompt prefills from row 0.
+    fn restore_pinned(&self, prompt: &[u32], slot: &mut Option<SeamKv>, req: &RequestCtx) {
+        let (Some(pin), Some(kv)) = (&self.pinned, slot.as_mut()) else {
+            return;
+        };
+        if prompt.len() <= pin.tokens.len() || !prompt.starts_with(&pin.tokens) {
+            tracing::debug!("prefix: prompt does not start with the pinned prefix");
+            return;
+        }
+        let reuse = kv.prefix_score(prompt);
+        if reuse == kv.cached_len() && reuse >= pin.tokens.len() {
+            return;
+        }
+        let _gp = req.gate_pass();
+        let t0 = std::time::Instant::now();
+        match read_pinned_state(&self.vk, kv, &pin.identity, &pin.tokens, &pin.path) {
+            Ok(true) => tracing::info!(
+                "prefix: {} tokens restored in {} ms",
+                pin.tokens.len(),
+                t0.elapsed().as_millis()
+            ),
+            Ok(false) => tracing::warn!("prefix: {} no longer matches; prefilling", pin.path.display()),
+            Err(e) => {
+                kv.reset();
+                tracing::warn!("prefix: could not read {} ({e}); prefilling", pin.path.display());
+            }
+        }
+    }
+
     /// Render an OpenAI conversation through the model's own chat template.
     pub fn render_chat_messages(&self, messages: &[(&str, &str)]) -> Result<String> {
         self.model.render_chat_messages(messages)
@@ -499,6 +649,7 @@ impl ParallelSeam {
     ) -> Result<GenStats> {
         let prompt_tokens = self.model.encode(prompt)?;
         let mut guard = self.checkout(&prompt_tokens, req)?;
+        self.restore_pinned(&prompt_tokens, &mut guard.kv, req);
         // Cap the reply to the context actually left in THIS slot (a per-slot ctx is smaller than
         // the model's trained window under `-np N`), mirroring the sequential session path: a
         // generation ceiling is a default, not a demand. An over-long PROMPT still errors cleanly

@@ -563,6 +563,34 @@ pub(super) fn delta_snapshot_len(ckpt: &Option<MtpDeltaCkpt>) -> Option<usize> {
 }
 
 /// Mark `ckpt` unusable: the tokens it consumed are no longer the slot's prefix.
+/// The first bytes of a saved slot state ([`SeamKv::write_state`]).
+pub(crate) const PREFIX_STATE_MAGIC: &[u8; 8] = b"INFRKV01";
+
+/// The longest length field a saved state may hold — more than any KV buffer, so a length read
+/// from a damaged file cannot ask for an absurd allocation.
+const MAX_SAVED_BYTES: u64 = 1 << 34;
+
+fn write_bytes(w: &mut dyn std::io::Write, bytes: &[u8]) -> std::io::Result<()> {
+    w.write_all(&(bytes.len() as u64).to_le_bytes())?;
+    w.write_all(bytes)
+}
+
+fn read_u64(r: &mut dyn std::io::Read) -> std::io::Result<u64> {
+    let mut b = [0u8; 8];
+    r.read_exact(&mut b)?;
+    Ok(u64::from_le_bytes(b))
+}
+
+fn read_bytes(r: &mut dyn std::io::Read) -> AResult<Vec<u8>> {
+    let n = read_u64(r)?;
+    if n > MAX_SAVED_BYTES {
+        return Err(anyhow!("saved KV state has a {n}-byte field: the file is damaged"));
+    }
+    let mut bytes = vec![0u8; n as usize];
+    r.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
 pub(super) fn invalidate_delta(ckpt: &mut Option<MtpDeltaCkpt>) {
     if let Some(ck) = ckpt.as_mut() {
         ck.valid = false;
@@ -683,6 +711,97 @@ impl SeamKv {
     pub(crate) fn reset(&mut self) {
         self.cached.clear();
         invalidate_delta(&mut self.mtp_delta_ckpt);
+    }
+
+    /// Keep only the first `n` materialized tokens. The rows past `n` stay written (`written_end`
+    /// still says so, which is what the SWA ring check reads), they are just no longer claimed.
+    pub(crate) fn keep_tokens(&mut self, n: usize) {
+        self.cached.truncate(n);
+        invalidate_delta(&mut self.mtp_delta_ckpt);
+    }
+
+    /// Whether this slot's state can be written to a file and read back: every KV row is a plain
+    /// per-position cache row. A recurrent state or a compressed-cache layer is not.
+    pub(crate) fn state_is_saveable(&self, cfg: &Config) -> bool {
+        !cfg.has_unrewindable_state() && self.cbufs.iter().all(|c| c.is_empty())
+    }
+
+    /// The buffer layout a saved state must match to be read back into this slot.
+    fn state_layout(&self) -> String {
+        let lens: Vec<usize> = self.kbufs.iter().chain(&self.vbufs).map(|b| b.len_bytes()).collect();
+        format!(
+            "ctx={} k={:?} v={:?} ring={} ubatch={} bufs={lens:?}",
+            self.max_ctx, self.k_fmt, self.v_fmt, self.kv_ring, self.ubatch
+        )
+    }
+
+    /// Write this slot's whole KV state (every K and V buffer, the materialized tokens and how far
+    /// the buffers were written) after [`PREFIX_STATE_MAGIC`] and `identity`, which names what
+    /// produced it (the model file and its settings). [`Self::read_state`] reads it back.
+    pub(crate) fn write_state(
+        &self,
+        be: &dyn Backend,
+        identity: &str,
+        w: &mut dyn std::io::Write,
+    ) -> AResult<()> {
+        let header = format!("{identity}\n{}", self.state_layout());
+        w.write_all(PREFIX_STATE_MAGIC)?;
+        write_bytes(w, header.as_bytes())?;
+        w.write_all(&(self.cached.len() as u64).to_le_bytes())?;
+        for t in &self.cached {
+            w.write_all(&t.to_le_bytes())?;
+        }
+        w.write_all(&(self.written_end as u64).to_le_bytes())?;
+        let mut bytes = Vec::new();
+        for buf in self.kbufs.iter().chain(&self.vbufs) {
+            bytes.resize(buf.len_bytes(), 0);
+            be.download(buf.as_ref(), &mut bytes).map_err(|e| anyhow!("{e}"))?;
+            write_bytes(w, &bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Read a state [`Self::write_state`] wrote, if it was written by `identity`, for this slot's
+    /// buffer layout and for exactly `tokens`. `Ok(false)` when it is for something else, leaving
+    /// the slot as it was. A read that fails midway leaves the slot empty (`cached` cleared), so it
+    /// re-prefills instead of reading half-restored rows.
+    pub(crate) fn read_state(
+        &mut self,
+        be: &dyn Backend,
+        identity: &str,
+        tokens: &[u32],
+        r: &mut dyn std::io::Read,
+    ) -> AResult<bool> {
+        let mut magic = [0u8; 8];
+        r.read_exact(&mut magic)?;
+        let header = format!("{identity}\n{}", self.state_layout());
+        if magic != *PREFIX_STATE_MAGIC || read_bytes(r)? != header.as_bytes() {
+            return Ok(false);
+        }
+        let n = read_u64(r)? as usize;
+        if n != tokens.len() {
+            return Ok(false);
+        }
+        for &want in tokens {
+            let mut t = [0u8; 4];
+            r.read_exact(&mut t)?;
+            if u32::from_le_bytes(t) != want {
+                return Ok(false);
+            }
+        }
+        let written_end = read_u64(r)? as usize;
+        self.cached.clear();
+        invalidate_delta(&mut self.mtp_delta_ckpt);
+        for buf in self.kbufs.iter().chain(&self.vbufs) {
+            let bytes = read_bytes(r)?;
+            if bytes.len() != buf.len_bytes() {
+                return Err(anyhow!("saved KV buffer has {} bytes, slot has {}", bytes.len(), buf.len_bytes()));
+            }
+            be.upload(buf.as_ref(), &bytes).map_err(|e| anyhow!("{e}"))?;
+        }
+        self.cached = tokens.to_vec();
+        self.written_end = written_end;
+        Ok(true)
     }
 
     /// Snapshot the recurrent state (both state buffers of every recurrent layer:

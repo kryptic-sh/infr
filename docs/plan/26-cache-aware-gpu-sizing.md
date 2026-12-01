@@ -54,6 +54,33 @@ the devices we have and output kept bit-identical (these choices change which
 build runs, not the arithmetic of a head, a tile or a sum, unless a slice says
 otherwise and runs the tolerance gate).
 
+**A shared card, and several cards (owner, 2026-12-02).** One card can run
+several models at once (`infr multi`, and plan 18's model manager with
+`serve.max_resident`), or several sessions of one model, and their working sets
+share the one last-level cache. Several cards can also serve the same models and
+endpoints (tensor and expert parallel, and `infr multi` placing models across
+devices), each with its own cache. So:
+
+- The figure a decision compares against is the cache share this work can
+  expect, not the whole cache: `llc_bytes` divided among the streams active on
+  that device. The process knows its own resident models and live sessions per
+  device; other processes on the card are not visible and stay a documented
+  limit, covered by the tuning override.
+- Decisions follow the live count, not a figure frozen at load: a second model
+  arriving or leaving moves them, at the next point a plan is built (a recorded
+  replay plan is re-recorded when the count it was sized for changes). A choice
+  that depends on the count must not change output bits: it picks a build, never
+  the arithmetic.
+- Throughput, not only single-stream latency, is what a shared card is judged
+  on. Each slice measures both: one stream alone, and two concurrent streams on
+  one card (two models, and two sessions of one model) reporting each stream's
+  rate and the sum.
+- Every device resolves its own `llc_bytes`. A tensor- or expert-parallel model
+  sizes each rank's work against that rank's device, and a mixed set of cards
+  (the XTX and the Raphael iGPU here) must not apply one card's figure to the
+  other. The multi-GPU tests run under each slice that touches a dispatch they
+  use.
+
 ## Slices, in order
 
 | #   | Slice                                                                                                                                                                                                                | Note                                                            |

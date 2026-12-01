@@ -68,7 +68,7 @@ void loadRaw(uint k0) {
     uint kh = li / BM;
     uint gr = wgRow + row;
     if (gr < pc.m) {
-        uint base = (gr * pc.k + k0 + kh * 16u) >> 2u;
+        uint base = (gr * pc.k + k0 + kh * 16u) >> WORD_SHIFT;
         [[unroll]] for (uint j = 0u; j < 4u; j++) ar[j] = a4[base + j];
     } else {
         [[unroll]] for (uint j = 0u; j < 4u; j++) ar[j] = vec4(0.0);
@@ -80,8 +80,8 @@ void loadRaw(uint k0) {
 #if defined(FMT_Q4K)
     uint bd = (elem >> 8u) * 144u;
     uint sub = (elem >> 5u) & 7u;
-    wh = NW4(bd >> 2u);
-    uint qw = ((bd + 16u + (sub >> 1u) * 32u) >> 2u) + part * (EPT / 4u);
+    wh = NW4(bd >> WORD_SHIFT);
+    uint qw = ((bd + 16u + (sub >> 1u) * 32u) >> WORD_SHIFT) + part * (EPT / 4u);
 #if BN == 128
     wq = NW4(qw);
 #else
@@ -93,8 +93,8 @@ void loadRaw(uint k0) {
     uint hf = p0 >> 7u;
     uint og = (p0 >> 5u) & 3u;
     uint lo = part * EPT;
-    uint qlb = (bd + hf * 64u + (og & 1u) * 32u + lo) >> 2u;
-    uint qhb = (bd + 128u + hf * 32u + lo) >> 2u;
+    uint qlb = (bd + hf * 64u + (og & 1u) * 32u + lo) >> WORD_SHIFT;
+    uint qhb = (bd + 128u + hf * 32u + lo) >> WORD_SHIFT;
 #if BN == 128
     uvec4 x = NW4(qlb); wl[0] = x.x; wl[1] = x.y; wl[2] = x.z; wl[3] = x.w; wl[4] = NW(qlb + 4u);
     uvec4 y = NW4(qhb); wqh[0] = y.x; wqh[1] = y.y; wqh[2] = y.z; wqh[3] = y.w; wqh[4] = NW(qhb + 4u);
@@ -102,21 +102,21 @@ void loadRaw(uint k0) {
     uvec2 x = NW2(qlb); wl[0] = x.x; wl[1] = x.y; wl[2] = NW(qlb + 2u);
     uvec2 y = NW2(qhb); wqh[0] = y.x; wqh[1] = y.y; wqh[2] = NW(qhb + 2u);
 #endif
-    wsc = NW((bd + 192u + hf * 8u + og * 2u + lo / 16u) >> 2u);
-    wd = NW((bd + 208u) >> 2u);
+    wsc = NW((bd + 192u + hf * 8u + og * 2u + lo / 16u) >> WORD_SHIFT);
+    wd = NW((bd + 208u) >> WORD_SHIFT);
 #elif defined(FMT_Q4_0)
     // Block index is exact: w_base/k0/col*k are all 32-aligned (gate + BK stride),
     // so elem % 32 == 0 and one block covers the thread's whole run.
     uint bd = (elem >> 5u) * 18u;
     uint eblk = part * EPT;
     uint qoff = bd + 2u + (eblk & 15u);
-    uint qw = qoff >> 2u;
+    uint qw = qoff >> WORD_SHIFT;
 #if BN == 128
     uvec4 x = NW4(qw); wq[0] = x.x; wq[1] = x.y; wq[2] = x.z; wq[3] = x.w; wq[4] = NW(qw + 4u);
 #else
     uvec2 x = NW2(qw); wq[0] = x.x; wq[1] = x.y; wq[2] = NW(qw + 2u);
 #endif
-    wd = NW(bd >> 2u);
+    wd = NW(bd >> WORD_SHIFT);
 #endif
 }
 
@@ -125,7 +125,7 @@ void storeTile(uint k0) {
     uint kh = li / BM;
     [[unroll]] for (uint j = 0u; j < 4u; j++) {
         [[unroll]] for (uint c = 0u; c < 4u; c++) {
-            As[kh * 16u + j * 4u + c][row >> 2u][row & 3u] = ar[j][c];
+            As[kh * 16u + j * 4u + c][row >> WORD_SHIFT][row & 3u] = ar[j][c];
         }
     }
 
@@ -142,7 +142,7 @@ void storeTile(uint k0) {
     [[unroll]] for (uint w = 0u; w < EPT / 4u; w++) {
         uint q = (wq[w] >> nsh) & 0x0F0F0F0Fu;
         [[unroll]] for (uint b = 0u; b < 4u; b++) {
-            Ws[part * EPT + w * 4u + b][col >> 2u][col & 3u] = dl * float((q >> (8u * b)) & 0xFFu) - mm;
+            Ws[part * EPT + w * 4u + b][col >> WORD_SHIFT][col & 3u] = dl * float((q >> (8u * b)) & 0xFFu) - mm;
         }
     }
 #elif defined(FMT_Q6K)
@@ -162,7 +162,7 @@ void storeTile(uint k0) {
         uint h = ((fun(wqh[w], wqh[w + 1u], sh) >> qsh) & 0x03030303u) << 4u;
         uint qq = q | h;
         [[unroll]] for (uint b = 0u; b < 4u; b++) {
-            Ws[part * EPT + w * 4u + b][col >> 2u][col & 3u] =
+            Ws[part * EPT + w * 4u + b][col >> WORD_SHIFT][col & 3u] =
                 dsc * (float((qq >> (8u * b)) & 0xFFu) - 32.0);
         }
     }
@@ -176,7 +176,7 @@ void storeTile(uint k0) {
     [[unroll]] for (uint w = 0u; w < EPT / 4u; w++) {
         uint q = (fun(wq[w], wq[w + 1u], sh) >> nsh) & 0x0F0F0F0Fu;
         [[unroll]] for (uint b = 0u; b < 4u; b++) {
-            Ws[part * EPT + w * 4u + b][col >> 2u][col & 3u] =
+            Ws[part * EPT + w * 4u + b][col >> WORD_SHIFT][col & 3u] =
                 d * (float((q >> (8u * b)) & 0xFFu) - 8.0);
         }
     }
@@ -271,7 +271,7 @@ void main() {
                 // The last carry folded in: a k slice's sum is otherwise short by it. A plain
                 // add: neither operand is a product, so there is nothing to contract, and a
                 // `precise` here would spread back over the whole kernel (see `kahanStep`).
-                c4[pbase + ((r * pc.n + wgCol + j * 64u + tc * 4u) >> 2u)] =
+                c4[pbase + ((r * pc.n + wgCol + j * 64u + tc * 4u) >> WORD_SHIFT)] =
                     acc[i][j] + part[i][j];
             }
         }

@@ -144,7 +144,8 @@ uint64_t w_ptr = 0ul;
 #define NW(i) nw[i]
 #endif
 
-uint rb(uint bo) { return (NW(bo >> 2u) >> ((bo & 3u) << 3u)) & 0xFFu; }
+#include "word_shift.glsl"
+uint rb(uint bo) { return (NW(bo >> WORD_SHIFT) >> ((bo & 3u) << 3u)) & 0xFFu; }
 uint ru16(uint bo) { return rb(bo) | (rb(bo + 1u) << 8u); }
 float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
 int sgn8(uint byte) { return int(byte) - int(byte >= 128u ? 256u : 0u); }

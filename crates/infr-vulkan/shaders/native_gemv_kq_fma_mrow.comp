@@ -59,14 +59,14 @@ void wload(uint row0, uint sb, uint g, uint h, out uvec4 hdr[4], out uvec4 qq[4]
     [[unroll]] for (uint r = 0u; r < 4u; r++) {
         uint row = min(row0 + r, pc.out_f - 1u);
         uint bd = ((pc.w_base + row * pc.in_f) / 256u + sb) * 144u;
-        hdr[r] = NW4(bd >> 2u);
-        qq[r] = NW4((bd + 16u + 32u * g + 16u * h) >> 2u);
+        hdr[r] = NW4(bd >> WORD_SHIFT);
+        qq[r] = NW4((bd + 16u + 32u * g + 16u * h) >> WORD_SHIFT);
     }
 }
 // Dots the preloaded words against activation row `xo` (word offset into x4). The float op order
 // matches the m=1 kernel's item() exactly.
 vec4 vdot(uint sb, uint g, uint h, uint xo, uvec4 hdr[4], uvec4 qq[4]) {
-    uint xb = ((sb * 256u + 64u * g + 16u * h) >> 2u) + xo;
+    uint xb = ((sb * 256u + 64u * g + 16u * h) >> WORD_SHIFT) + xo;
     vec4 xa[4];
     vec4 xc[4];
     [[unroll]] for (uint w = 0u; w < 4u; w++) {
@@ -97,9 +97,9 @@ void wload(uint row0, uint sb, uint hf, uint j,
         uint row = min(row0 + r, pc.out_f - 1u);
         uint bd = ((pc.w_base + row * pc.in_f) / 256u + sb) * 210u;
         uint sh = (bd & 3u) * 8u;
-        uint qa = (bd + hf * 64u + 8u * j) >> 2u;
-        uint qh = (bd + 128u + hf * 32u + 8u * j) >> 2u;
-        uint sc = (bd + 192u + hf * 8u) >> 2u;
+        uint qa = (bd + hf * 64u + 8u * j) >> WORD_SHIFT;
+        uint qh = (bd + 128u + hf * 32u + 8u * j) >> WORD_SHIFT;
+        uint sc = (bd + 192u + hf * 8u) >> WORD_SHIFT;
         uvec2 a0 = NW2(qa); uint a2 = NW(qa + 2u);
         uvec2 b0 = NW2(qa + 8u); uint b2 = NW(qa + 10u);
         uvec2 h0 = NW2(qh); uint h2 = NW(qh + 2u);
@@ -108,12 +108,12 @@ void wload(uint row0, uint sb, uint hf, uint j,
         lb[2u * r] = fun(b0.x, b0.y, sh); lb[2u * r + 1u] = fun(b0.y, b2, sh);
         hh[2u * r] = fun(h0.x, h0.y, sh); hh[2u * r + 1u] = fun(h0.y, h2, sh);
         sw[2u * r] = fun(s0.x, s0.y, sh); sw[2u * r + 1u] = fun(s0.y, s2, sh);
-        dd[r] = unpackHalf2x16((NW((bd + 208u) >> 2u) >> (((bd + 208u) & 3u) * 8u)) & 0xFFFFu).x;
+        dd[r] = unpackHalf2x16((NW((bd + 208u) >> WORD_SHIFT) >> (((bd + 208u) & 3u) * 8u)) & 0xFFFFu).x;
     }
 }
 vec4 vdot(uint hf, uint j, uint xo,
           uint la[8], uint lb[8], uint hh[8], uint sw[8], float dd[4]) {
-    uint xb = ((hf * 128u + 8u * j) >> 2u) + xo;
+    uint xb = ((hf * 128u + 8u * j) >> WORD_SHIFT) + xo;
     vec4 xv[8];
     float sx[4];
     [[unroll]] for (uint og = 0u; og < 4u; og++) {
@@ -135,7 +135,7 @@ vec4 vdot(uint hf, uint j, uint xo,
                 s += dot4b(q, xv[og * 2u + w]);
             }
             uint si = og * 2u + (j >> 1u);
-            float scv = float(sgn8((sw[2u * r + (si >> 2u)] >> ((si & 3u) * 8u)) & 0xFFu));
+            float scv = float(sgn8((sw[2u * r + (si >> WORD_SHIFT)] >> ((si & 3u) * 8u)) & 0xFFu));
             acc += scv * (s - 32.0 * sx[og]);
         }
         out4[r] = dd[r] * acc;
@@ -157,7 +157,7 @@ void main() {
     if (tile >= tiles || grp >= groups) { return; }
     uint o0 = tile * uint(NR);
     uint g0 = grp * MR;
-    uint in_f4 = pc.in_f >> 2u;
+    uint in_f4 = pc.in_f >> WORD_SHIFT;
     // Activation row word-offsets for the MR rows (xo already includes the superblock stride for
     // Q4K; the Q6K vdot takes the sb part separately — see below).
     uint nsb = pc.in_f / 256u;
@@ -179,7 +179,7 @@ void main() {
         }
     }
 #elif defined(FMT_Q6K)
-    uint hf = l8 >> 2u;
+    uint hf = l8 >> WORD_SHIFT;
     uint j = l8 & 3u;
     for (uint it = slot; it < RG * nsb; it += 8u) {
         uint gg = it / nsb;
@@ -188,7 +188,7 @@ void main() {
         wload(o0 + 4u * gg, sb, hf, j, la, lb, hh, sw, dd);
         [[unroll]] for (uint mr = 0u; mr < MR; mr++) {
             if (g0 + mr < pc.rows) {
-                acc[mr][gg] += vdot(hf, j, (g0 + mr) * in_f4 + (sb * 256u >> 2u),
+                acc[mr][gg] += vdot(hf, j, (g0 + mr) * in_f4 + (sb * 256u >> WORD_SHIFT),
                                     la, lb, hh, sw, dd);
             }
         }

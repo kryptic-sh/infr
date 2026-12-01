@@ -106,9 +106,11 @@ shared float Bdh[BN]; // scale of the HI 16-elem sub-block (words 4..7)
 // this expert's slot byte base; rb() reads a byte through it. The LUT stores the SLOT INDEX,
 // scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
-uint rb(uint byte) { return (arena_word(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+#include "word_shift.glsl"
+uint rb(uint byte) { return (arena_word(byte >> WORD_SHIFT) >> ((byte & 3u) * 8u)) & 0xFFu; }
 #else
-uint rb(uint byte) { return (nw[byte >> 2] >> ((byte & 3u) * 8u)) & 0xFFu; }
+#include "word_shift.glsl"
+uint rb(uint byte) { return (nw[byte >> WORD_SHIFT] >> ((byte & 3u) * 8u)) & 0xFFu; }
 #endif
 uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
 float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
@@ -208,7 +210,7 @@ void main() {
             uint p = idx % WPB;
             uint gstart = wbase + (wgCol + cc) * pc.k + blk * BLK;
             uint bd = (gstart / 256u) * 82u;
-            uint si = ((gstart >> 4u) & 15u) + (p >> 2u); // +1 for the hi sub-block
+            uint si = ((gstart >> 4u) & 15u) + (p >> WORD_SHIFT); // +1 for the hi sub-block
             uint pw = p & 3u;                             // word index within that sub-block
             uint ib32 = si / 2u;
             uint l = (si & 1u) * 2u + pw / 2u;

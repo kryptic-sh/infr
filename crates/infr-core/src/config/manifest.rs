@@ -342,6 +342,12 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
          A runtime Config cannot exist when it is read.",
     ),
     (
+        "INFR_NO_CLUSTERED",
+        "build-time input: read by infr-vulkan's build.rs to compile every shader with \
+         -DNO_CLUSTERED and set cfg(infr_no_clustered). The SPIR-V is fixed at build time, so a \
+         runtime Config cannot choose it.",
+    ),
+    (
         "INFR_LLAMA_DIFFUSION_CLI",
         "test/dev fixture: points at a llama.cpp binary on disk (cli/main.rs).",
     ),

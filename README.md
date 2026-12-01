@@ -349,6 +349,10 @@ compile it stops with one message naming the shader, the `glslc` and its
 version. At runtime only a GPU driver with Vulkan is required. Windows setup,
 step by step: [`docs/windows.md`](docs/windows.md).
 
+A driver without clustered subgroup operations (Qualcomm Adreno) is refused at
+start-up; build with `INFR_NO_CLUSTERED=1` to emulate them with shuffles
+instead (see `docs/config.md`).
+
 ## Documentation
 
 Deeper design docs, backend architecture, and performance material live in

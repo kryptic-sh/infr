@@ -122,7 +122,8 @@ uint rword(uint wi) { return arena_word(wi); }
 #else
 uint rword(uint wi) { return nw[wi]; }
 #endif
-uint rb(uint byte) { return (rword(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+#include "word_shift.glsl"
+uint rb(uint byte) { return (rword(byte >> WORD_SHIFT) >> ((byte & 3u) * 8u)) & 0xFFu; }
 // Four bytes starting at any byte offset, little-endian. A Q6_K block is 210 bytes, so a block
 // base is only 2-byte aligned; within it the ql/qh runs a word covers start 4-aligned relative
 // to that base, so the unaligned case funnels two words. Never reads past the block's own
@@ -130,9 +131,9 @@ uint rb(uint byte) { return (rword(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
 // the same block.
 uint rw(uint byte) {
     uint sh = (byte & 3u) * 8u;
-    uint w0 = rword(byte >> 2);
+    uint w0 = rword(byte >> WORD_SHIFT);
     if (sh == 0u) { return w0; }
-    return (w0 >> sh) | (rword((byte >> 2) + 1u) << (32u - sh));
+    return (w0 >> sh) | (rword((byte >> WORD_SHIFT) + 1u) << (32u - sh));
 }
 uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
 float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
@@ -316,7 +317,7 @@ void main() {
                     uint e = uint(hr.y) & 31u;
                     [[unroll]] for (uint j = 0u; j < TN; j++) {
                         uint cc = tc * TN + j;
-                        int q6 = int(Bs[cc * SP + (e >> 2u)] << (24u - (e & 3u) * 8u)) >> 24;
+                        int q6 = int(Bs[cc * SP + (e >> WORD_SHIFT)] << (24u - (e & 3u) * 8u)) >> 24;
                         acc[i][j] += hr.x * (Bdl[2u * cc + (e >> 4u)] * float(q6));
                     }
                 }

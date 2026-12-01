@@ -88,9 +88,11 @@ shared float Bdl[BN];
 // this expert's slot byte base; rb() reads a byte through it. The LUT stores the SLOT INDEX,
 // scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
-uint rb(uint byte) { return (arena_word(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+#include "word_shift.glsl"
+uint rb(uint byte) { return (arena_word(byte >> WORD_SHIFT) >> ((byte & 3u) * 8u)) & 0xFFu; }
 #else
-uint rb(uint byte) { return (nw[byte >> 2] >> ((byte & 3u) * 8u)) & 0xFFu; }
+#include "word_shift.glsl"
+uint rb(uint byte) { return (nw[byte >> WORD_SHIFT] >> ((byte & 3u) * 8u)) & 0xFFu; }
 #endif
 uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
 float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
@@ -99,7 +101,7 @@ float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
 // mmq shaders are self-contained, no #include).
 const uint KV_IQ4NL_W[4] = uint[](0xBFAD9881u, 0xF6EADDCFu, 0x26190D01u, 0x71594535u);
 int kv_iq4nl(uint idx) {
-    return bitfieldExtract(int(KV_IQ4NL_W[idx >> 2u]), int((idx & 3u) << 3u), 8);
+    return bitfieldExtract(int(KV_IQ4NL_W[idx >> WORD_SHIFT]), int((idx & 3u) << 3u), 8);
 }
 
 void main() {

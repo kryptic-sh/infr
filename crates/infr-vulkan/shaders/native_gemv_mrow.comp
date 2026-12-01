@@ -53,7 +53,7 @@ void main() {
     w_addr = arena_base(pc.arena_lo, pc.arena_hi); // resident slot base byte address; NO slot multiply
     uint wbase = pc.w_base + o * pc.in_f;
     uint nsub = pc.in_f / 32u;
-    uint in_f4 = pc.in_f >> 2u;
+    uint in_f4 = pc.in_f >> WORD_SHIFT;
     float acc[MR];
     for (uint r = 0u; r < MR; r++) { acc[r] = 0.0; }
     for (uint s = t; s < nsub; s += 64u) {

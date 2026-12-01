@@ -63,6 +63,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Build switch `INFR_NO_CLUSTERED=1`: the Vulkan backend on drivers without
+  clustered subgroup operations (Qualcomm Adreno)**. `main` refuses such a
+  device at start-up ("requires the basic, arithmetic and clustered subgroup
+  operations"). Built with the switch, infr-vulkan compiles every shader with
+  `-DNO_CLUSTERED` and asks the device for shuffle instead of clustered
+  operations; three shader changes, all inside that build, make the output
+  right on an Adreno 830 (Galaxy S25 Ultra):
+  - `wave64.glsl` emulates the clustered reductions with a
+    `subgroupShuffleXor` butterfly.
+  - `moe_topk` combines the 128 lanes' candidates with a shared-memory tree.
+    The per-subgroup combine lost the second 64-lane subgroup there, so the
+    router never picked ids 64..127 of a chunk
+    (`moe_topk_selects_by_score_then_lowest_id` got
+    `[3, 130, 40, 159, 157, 140]`).
+  - The byte-addressed weight readers (`native_decode.glsl`, `kq_stage.glsl`,
+    `native_mmv*`, `native_gemv_mrow`, `native_gemv_kq_fma*`,
+    `native_gemm_kq_fma`, the `native_gemm_mmq_*` family,
+    `native_gemm_i8cm_q8_0`) take their byte-to-word shift from the new
+    `word_shift.glsl`, a count the compiler cannot fold. Qualcomm's compiler
+    mis-simplifies a constant `>> 2` of a lane-varying product: NaN in
+    `mmv_mrow_legacy_formats` (Q4_0 at m = 3) and in `nc_gemm_parity`'s Q4_0
+    `kq_fma` cases. Without the switch the shift stays the literal 2.
+
+  Gemma 4 26B-A4B Q4_0 on that phone now produces the CPU reference's tokens.
+  Not run through the tolerance harness on the device. `INFR_NO_CLUSTERED` is a
+  build-time input like `INFR_PROFILE`, listed with it in `docs/config.md`.
 - **`infr bench --workload text` and `--workload text:FILE`**: prefill, and fill
   the depth, from real text, and decode the model's own greedy tokens, as a real
   session does, for MoE figures that route like real use. `text` is a built-in

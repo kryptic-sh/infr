@@ -73,7 +73,7 @@ uint wblock(uint o0, uint row, uint kb, uint ks) {
 // Eight bytes at a 2-byte-aligned offset: three words read raw; `join8` shifts them into place
 // once the loads have landed, so the shift costs nothing while the reads are in flight.
 uvec3 read8(uint byte_off) {
-    uint wi = byte_off >> 2u;
+    uint wi = byte_off >> WORD_SHIFT;
     return uvec3(arena_word(wi), arena_word(wi + 1u), arena_word(wi + 2u));
 }
 uvec2 join8(uvec3 w, uint byte_off) {
@@ -132,7 +132,7 @@ void prefetch(uint t0, uint o0, uint kb, uint tid) {
         uvec2 qh = arena_word2(sb * SB_WORDS + 4u + lr * 2u);
         pre_b[i] = uvec4(qs, qh);
 #else
-        uint g = sub >> 2u;
+        uint g = sub >> WORD_SHIFT;
         uint j = sub & 3u;
         uint base = sb * SB_BYTES;
         pre_bl[i] = read8(base + g * 64u + (j & 1u) * 32u + lr * 8u);
@@ -149,8 +149,8 @@ void prefetch(uint t0, uint o0, uint kb, uint tid) {
 #if defined(FMT_Q6K)
             uint base = sb * SB_BYTES;
             uint sub = gb & 7u;
-            pre_bs[i] = uvec2(arena_word((base + 192u + sub * 2u) >> 2u),
-                              arena_word((base + 208u) >> 2u));
+            pre_bs[i] = uvec2(arena_word((base + 192u + sub * 2u) >> WORD_SHIFT),
+                              arena_word((base + 208u) >> WORD_SHIFT));
 #else
             pre_bs[i] = arena_word4(sb * SB_WORDS);
 #endif
@@ -204,7 +204,7 @@ void store_to_shared(uint o0, uint kb, uint tid) {
 #else
         uint gb = wblock(o0, r, kb, ks);
         uint base = (gb >> 3u) * SB_BYTES;
-        uint g = sub >> 2u;
+        uint g = sub >> WORD_SHIFT;
         uint j = sub & 3u;
         uvec2 ql = join8(pre_bl[i], base + g * 64u + (j & 1u) * 32u + lr * 8u);
         uvec2 qh = join8(pre_bh[i], base + 128u + g * 32u + lr * 8u);

@@ -112,9 +112,11 @@ shared float Bmm[BN];
 // this expert's slot byte base; rb() reads a byte through it. The LUT stores the SLOT INDEX,
 // scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
-uint rb(uint byte) { return (arena_word(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+#include "word_shift.glsl"
+uint rb(uint byte) { return (arena_word(byte >> WORD_SHIFT) >> ((byte & 3u) * 8u)) & 0xFFu; }
 #else
-uint rb(uint byte) { return (nw[byte >> 2] >> ((byte & 3u) * 8u)) & 0xFFu; }
+#include "word_shift.glsl"
+uint rb(uint byte) { return (nw[byte >> WORD_SHIFT] >> ((byte & 3u) * 8u)) & 0xFFu; }
 #endif
 uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
 float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
@@ -125,7 +127,7 @@ uvec4 w4(uint wi) { return arena_word4(wi); }
 uvec4 w4(uint wi) { return uvec4(nw[wi], nw[wi + 1u], nw[wi + 2u], nw[wi + 3u]); }
 #endif
 // k4() over a Q4_K block's 12 scale bytes already in registers (header words 1..3).
-uint sbyte(uvec3 sw, uint i) { return (sw[i >> 2u] >> ((i & 3u) * 8u)) & 0xFFu; }
+uint sbyte(uvec3 sw, uint i) { return (sw[i >> WORD_SHIFT] >> ((i & 3u) * 8u)) & 0xFFu; }
 uvec2 k4r(uint i, uvec3 sw) {
     if (i < 4u) { return uvec2(sbyte(sw, i) & 63u, sbyte(sw, i + 4u) & 63u); }
     uint sc = (sbyte(sw, i + 4u) & 0xFu) | ((sbyte(sw, i - 4u) >> 6u) << 4u);
@@ -242,7 +244,7 @@ void main() {
         if (cc < BN) { \
             uint gelem = wbase + (wgCol + cc) * pc.k + (b) * BLK; \
             rsub[u] = (gelem / 32u) & 7u; \
-            rh[u] = w4(((gelem / 256u) * 144u) >> 2u); \
+            rh[u] = w4(((gelem / 256u) * 144u) >> WORD_SHIFT); \
         } \
     } \
     [[unroll]] for (uint u = 0u; u < NB; u++) { \
@@ -254,7 +256,7 @@ void main() {
             uint sub = (gelem / 32u) & 7u; \
             uint qbase = (gelem / 256u) * 144u + 16u + (sub >> 1u) * 32u; \
             rsh[u] = (sub & 1u) * 4u; \
-            rbw[u] = w4((qbase >> 2u) + h * 4u); \
+            rbw[u] = w4((qbase >> WORD_SHIFT) + h * 4u); \
         } \
     }
     PREFETCH(0u)
@@ -360,7 +362,7 @@ void main() {
                     uint e = uint(h.y) & 31u;
                     [[unroll]] for (uint j = 0u; j < TN; j++) {
                         uint cc = tc * TN + j;
-                        float q4 = float((Bs[cc * SP + (e >> 2u)] >> ((e & 3u) * 8u)) & 0xFFu);
+                        float q4 = float((Bs[cc * SP + (e >> WORD_SHIFT)] >> ((e & 3u) * 8u)) & 0xFFu);
                         acc[i][j] += h.x * (Bdl[cc] * q4 - Bmm[cc]);
                     }
                 }

@@ -30,15 +30,16 @@
 #define NW2(wbase) uvec2(nw[(wbase)], nw[(wbase) + 1u])
 #endif
 
-uint rb(uint bo) { return (NW(bo >> 2u) >> ((bo & 3u) << 3u)) & 0xFFu; }
+#include "word_shift.glsl"
+uint rb(uint bo) { return (NW(bo >> WORD_SHIFT) >> ((bo & 3u) << 3u)) & 0xFFu; }
 uint ru16(uint bo) { return rb(bo) | (rb(bo + 1u) << 8u); }
 uint ru32b(uint bo) { return rb(bo) | (rb(bo + 1u) << 8u) | (rb(bo + 2u) << 16u) | (rb(bo + 3u) << 24u); }
 // Unaligned u32 via two word loads + funnel shift (vs ru32b's four byte-extract chains).
 uint ru32u(uint bo) {
-    uint w0 = NW(bo >> 2u);
+    uint w0 = NW(bo >> WORD_SHIFT);
     uint sh = (bo & 3u) << 3u;
     if (sh == 0u) { return w0; }
-    return (w0 >> sh) | (NW((bo >> 2u) + 1u) << (32u - sh));
+    return (w0 >> sh) | (NW((bo >> WORD_SHIFT) + 1u) << (32u - sh));
 }
 float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
 int sgn8(uint byte) { return int(byte) - int(byte >= 128u ? 256u : 0u); }
@@ -53,7 +54,7 @@ int sgn8(uint byte) { return int(byte) - int(byte >= 128u ? 256u : 0u); }
 // Q4_0, Q5_0/1, IQ4_NL) to get the descriptor path's b128 vectorization on the arena path too;
 // word-aligned formats (Q2_K, Q4_K/Q5_K/Q6_K, IQ4_XS) call NW4 directly.
 uvec4 rw4(uint bo) {
-    uint wb = bo >> 2u; uint sh = (bo & 3u) << 3u;
+    uint wb = bo >> WORD_SHIFT; uint sh = (bo & 3u) << 3u;
     uvec4 a = NW4(wb);
     if (sh == 0u) { return a; }
     uint t = NW(wb + 4u);
@@ -68,7 +69,7 @@ uvec4 rw4(uint bo) {
 // i-quants (IQ3_S/IQ3_XXS/IQ2_XS) read exactly such an 8-byte qs pair per 32-elem sub-block;
 // their 2-mod-4 block strides make the pair aligned on odd blocks, +2-misaligned on even.
 uvec2 rw2(uint bo) {
-    uint wb = bo >> 2u; uint sh = (bo & 3u) << 3u;
+    uint wb = bo >> WORD_SHIFT; uint sh = (bo & 3u) << 3u;
     if (sh == 0u) { return NW2(wb); }
     uvec4 a = NW4(wb);
     return uvec2((a.x >> sh) | (a.y << (32u - sh)), (a.y >> sh) | (a.z << (32u - sh)));
@@ -81,7 +82,7 @@ uvec2 rw2(uint bo) {
 // format); this form is one load and no divergent load path either way. The select (not a shift
 // by 32-sh, which is undefined at sh==0) keeps the aligned result exact.
 uint rw1(uint bo) {
-    uint wb = bo >> 2u; uint sh = (bo & 3u) << 3u;
+    uint wb = bo >> WORD_SHIFT; uint sh = (bo & 3u) << 3u;
     uvec2 a = NW2(wb);
     return (sh == 0u) ? a.x : ((a.x >> sh) | (a.y << (32u - sh)));
 }
@@ -122,7 +123,7 @@ void dqblk(uint gstart, out float v[32]) {
     uint bd = (gstart / 32u) * 34u;
     float d = f16tof32(ru16(bd));
     uint qoff = bd + 2u;              // qs base byte
-    uint qwb = qoff >> 2u;            // qs base word
+    uint qwb = qoff >> WORD_SHIFT;            // qs base word
     uint qsh = (qoff & 3u) << 3u;     // funnel shift: 0 (odd block, aligned) or 16 (even block, +2)
     uvec4 qA = NW4(qwb); uvec4 qB = NW4(qwb + 4u);
     if (qsh == 0u) {                  // aligned: word w8 IS ru32u(qoff + w8*4)
@@ -206,7 +207,7 @@ void dqblk(uint gstart, out float v[32]) {
     uvec4 q = rw4(bd + 2u);
     for (uint w = 0u; w < 32u; w++) {
         uint jj = (w < 16u) ? w : (w - 16u);
-        uint byteq = (q[jj >> 2u] >> ((jj & 3u) * 8u)) & 0xFFu;
+        uint byteq = (q[jj >> WORD_SHIFT] >> ((jj & 3u) * 8u)) & 0xFFu;
         uint nib = (w < 16u) ? (byteq & 0xFu) : (byteq >> 4u);
         v[w] = d * (float(nib) - 8.0);
     }
@@ -300,7 +301,7 @@ void dqblk(uint gstart, out float v[32]) {
     float dl0 = d * float(sb0 & 0xFu); float ml0 = dmin * float(sb0 >> 4u);
     float dl1 = d * float(sb1 & 0xFu); float ml1 = dmin * float(sb1 >> 4u);
     uint shift = 2u * ((p0 % 128u) / 32u);
-    uint qw = (bd + 16u + 32u * (p0 / 128u)) >> 2u; // 84-byte blocks are word-aligned; +16+32n too
+    uint qw = (bd + 16u + 32u * (p0 / 128u)) >> WORD_SHIFT; // 84-byte blocks are word-aligned; +16+32n too
     // b128 the 8 quant words as two NW4 quads — the streamed arena path gets the descriptor path's
     // buffer_load_b128 instead of 8 unfused scalar NW() loads. Same words — bit-identical.
     uvec4 qA = NW4(qw); uvec4 qB = NW4(qw + 4u);
@@ -329,9 +330,9 @@ float dq(uint g) {
     aux[2] = ((a0 >> 4u) & k2) | (((tmp >> 4u) & k1) << 4u);
     aux[3] = ((a1 >> 4u) & k2) | (((tmp >> 6u) & k1) << 4u);
     aux[0] = (a0 & k2) | ((tmp & k1) << 4u);
-    aux[1] = (a1 & k2) | (((tmp >> 2u) & k1) << 4u);
+    aux[1] = (a1 & k2) | (((tmp >> WORD_SHIFT) & k1) << 4u);
     uint is = p / 16u;
-    uint sc_byte = (aux[is >> 2u] >> ((is & 3u) * 8u)) & 0xFFu;
+    uint sc_byte = (aux[is >> WORD_SHIFT] >> ((is & 3u) * 8u)) & 0xFFu;
     int sc = int(sc_byte) - int(sc_byte >= 128u ? 256u : 0u) - 32;
     float dl = d_all * float(sc);
     uint n = p / 128u; uint p_half = p % 128u; uint jj = p_half / 32u; uint p_j = p_half % 32u;
@@ -355,10 +356,10 @@ void dqblk(uint gstart, out float v[32]) {
     aux[2] = ((a0 >> 4u) & k2) | (((tmp >> 4u) & k1) << 4u);
     aux[3] = ((a1 >> 4u) & k2) | (((tmp >> 6u) & k1) << 4u);
     aux[0] = (a0 & k2) | ((tmp & k1) << 4u);
-    aux[1] = (a1 & k2) | (((tmp >> 2u) & k1) << 4u);
+    aux[1] = (a1 & k2) | (((tmp >> WORD_SHIFT) & k1) << 4u);
     uint is0 = p0 / 16u;
-    uint sb0 = (aux[is0 >> 2u] >> ((is0 & 3u) * 8u)) & 0xFFu;
-    uint sb1 = (aux[(is0 + 1u) >> 2u] >> (((is0 + 1u) & 3u) * 8u)) & 0xFFu;
+    uint sb0 = (aux[is0 >> WORD_SHIFT] >> ((is0 & 3u) * 8u)) & 0xFFu;
+    uint sb1 = (aux[(is0 + 1u) >> WORD_SHIFT] >> (((is0 + 1u) & 3u) * 8u)) & 0xFFu;
     float dl0 = d_all * float(sgn8(sb0) - 32);
     float dl1 = d_all * float(sgn8(sb1) - 32);
     uint n = p0 / 128u;
@@ -434,7 +435,7 @@ void dqblk(uint gstart, out float v[32]) {  // decode d/dmin/6-bit scale once fo
     uint bd = super * 144u;
     // One b128 header quad (bd is 16B-aligned: 144%16==0) instead of byte-chokepoint rb()/ru16()
     // reads — same bytes, bit-identical (see k4w).
-    uvec4 hdr = NW4(bd >> 2u);
+    uvec4 hdr = NW4(bd >> WORD_SHIFT);
     float d = f16tof32(hdr.x); float dmin = f16tof32(hdr.x >> 16u);
     uvec2 k = k4w(sub, hdr);
     float dl = d * float(k.x); float mm = dmin * float(k.y);
@@ -442,7 +443,7 @@ void dqblk(uint gstart, out float v[32]) {  // decode d/dmin/6-bit scale once fo
     // — load 8 whole u32s instead of 32 rb() byte-extract chains; nibble select hoisted (constant
     // per sub-block). The staging loop of the warptile GEMM is decode-ALU-bound, so this is
     // directly visible in prefill GEMM throughput.
-    uint qw = (bd + 16u + (sub / 2u) * 32u) >> 2u;
+    uint qw = (bd + 16u + (sub / 2u) * 32u) >> WORD_SHIFT;
     uint nsh = ((sub & 1u) == 0u) ? 0u : 4u;
     // b128 the two qs quads (qw is 16B-aligned: 144%16==0, +16, sub-stride 32). Matches the
     // descriptor path's buffer_load_b128; the streamed NW4 keeps a saddr base. Same words as
@@ -477,7 +478,7 @@ void dqblk(uint gstart, out float v[32]) {  // decode d/dmin/6-bit scale once fo
     uint sblk = gstart / 32u; uint super = sblk / 8u; uint sub = sblk % 8u;
     uint bd = super * 176u;
     // One b128 header quad (bd is 16B-aligned: 176%16==0) — same bytes, bit-identical (see k4w).
-    uvec4 hdr = NW4(bd >> 2u);
+    uvec4 hdr = NW4(bd >> WORD_SHIFT);
     float d = f16tof32(hdr.x); float dmin = f16tof32(hdr.x >> 16u);
     uvec2 k = k4w(sub, hdr);
     float dl = d * float(k.x); float mm = dmin * float(k.y);
@@ -485,8 +486,8 @@ void dqblk(uint gstart, out float v[32]) {  // decode d/dmin/6-bit scale once fo
     // 16 whole-u32 loads instead of 64 rb() byte-extract chains, nibble/high-bit selects hoisted
     // (constant per sub-block). Same `nib | (h<<4)` value as the scalar loop — bit-identical.
     uint j = sub / 2u;
-    uint qw = (bd + 48u + j * 32u) >> 2u;
-    uint hw = (bd + 16u) >> 2u;
+    uint qw = (bd + 48u + j * 32u) >> WORD_SHIFT;
+    uint hw = (bd + 16u) >> WORD_SHIFT;
     uint nsh = ((sub & 1u) == 0u) ? 0u : 4u;      // low/high nibble of qs
     uint hsh = 2u * j + (((sub & 1u) == 0u) ? 0u : 1u); // qh bit index for this sub-block
     // SWAR the 5-bit rebuild across all four byte-lanes at once. The per-element form
@@ -529,7 +530,7 @@ float dq(uint g) {
     uint qa = rb(bd + qlo + l); uint qb = rb(bd + qlo + l + 32u); uint qh = rb(bd + 128u + qho + l);
     uint q;
     if (og == 0u) { q = (qa & 0xFu) | ((qh & 3u) << 4u); }
-    else if (og == 1u) { q = (qb & 0xFu) | (((qh >> 2u) & 3u) << 4u); }
+    else if (og == 1u) { q = (qb & 0xFu) | (((qh >> WORD_SHIFT) & 3u) << 4u); }
     else if (og == 2u) { q = (qa >> 4u) | (((qh >> 4u) & 3u) << 4u); }
     else { q = (qb >> 4u) | (((qh >> 6u) & 3u) << 4u); }
     uint sc_idx = hf * 8u + l / 16u + 2u * og;
@@ -559,8 +560,8 @@ void dqblk(uint gstart, out float v[32]) {  // hf/og/d constant; hoist branch, o
     // of ru32u recomputing (off+w8*4)>>2 and doing two loads per element (32). Same funnel integers
     // as the old ru32u form — bit-identical. Matters under -DSTREAMED: each NW() is a 64-bit BDA
     // load, so the base+w8 word index and the halved odd-block load count both cut address ALU.
-    uint qwb = qoff >> 2u; uint qsh = (qoff & 3u) << 3u;
-    uint qhb = qhoff >> 2u; uint hsh = (qhoff & 3u) << 3u;
+    uint qwb = qoff >> WORD_SHIFT; uint qsh = (qoff & 3u) << 3u;
+    uint qhb = qhoff >> WORD_SHIFT; uint hsh = (qhoff & 3u) << 3u;
     // Pull the 8 ql + 8 qh words as four b128 quads (see NW4). Same words as NW(base+w8), so the
     // funnel integers below are identical — bit-identical to the scalar form.
     uvec4 qA = NW4(qwb); uvec4 qB = NW4(qwb + 4u);
@@ -606,7 +607,7 @@ void dqblk(uint gstart, out float v[32]) {  // hf/og/d constant; hoist branch, o
 // gather ALU, not DRAM bandwidth.
 const uint KV_IQ4NL_W[4] = uint[](0xBFAD9881u, 0xF6EADDCFu, 0x26190D01u, 0x71594535u);
 int kv_iq4nl(uint idx) {
-    return bitfieldExtract(int(KV_IQ4NL_W[idx >> 2u]), int((idx & 3u) << 3u), 8);
+    return bitfieldExtract(int(KV_IQ4NL_W[idx >> WORD_SHIFT]), int((idx & 3u) << 3u), 8);
 }
 #endif
 #if defined(FMT_MXFP4) || defined(FMT_NVFP4)
@@ -689,7 +690,7 @@ void dqblk(uint gstart, out float v[32]) {
     uint lo = (rb(bd + 4u + (ib / 2u)) >> (4u * (ib & 1u))) & 0xFu;
     uint hi = (scales_h >> (2u * ib)) & 3u;
     float dl = d * float(int(lo | (hi << 4u)) - 32);
-    uint qw = (bd + 8u + 16u * ib) >> 2u;
+    uint qw = (bd + 8u + 16u * ib) >> WORD_SHIFT;
     // b128 the 4 qs words as one NW4 quad (word-aligned: 136%4==0, +8, stride 16) instead of 4
     // scalar NW() loads — the streamed arena path's fusion. Same words — bit-identical.
     uvec4 qv = NW4(qw);
@@ -769,7 +770,7 @@ float dq(uint g) {
 void dqblk(uint gstart, out float v[32]) {
     uint bd = (gstart / 64u) * 18u;
     float d = f16tof32(ru16(bd));
-    uint qoff = bd + 2u + ((gstart % 64u) >> 2u); // 0 or 8 bytes into qs
+    uint qoff = bd + 2u + ((gstart % 64u) >> WORD_SHIFT); // 0 or 8 bytes into qs
     for (uint w = 0u; w < 2u; w++) {
         uint bits = ru32u(qoff + w * 4u);
         for (uint b = 0u; b < 16u; b++) {
@@ -897,7 +898,7 @@ void dqblk(uint gstart, out float v[32]) {
     // of needed bytes are always inside align4(size) <= block size. Same bytes as the scalar
     // rb()/ru32u chain — bit-identical. 8 scalar global_load_b32 -> 4 fused loads (b32+b64+b64+b128).
     uint scb = bd + 74u + ib32;                      // sc byte address
-    uint scw = scb >> 2u;                            // sc word; qh word is exactly scw - 2
+    uint scw = scb >> WORD_SHIFT;                            // sc word; qh word is exactly scw - 2
     uvec4 tail = NW4(scw - 3u);
     uint bsh = (scb & 3u) << 3u;                     // qh/sc share the in-word byte lane (8 apart)
     uint qh = (tail[1] >> bsh) & 0xFFu;

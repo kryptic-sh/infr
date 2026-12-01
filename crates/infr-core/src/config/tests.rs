@@ -765,8 +765,8 @@ fn scan_file_for_keys(path: &Path, out: &mut Vec<String>) {
 /// This is the shell grep `env::var(_os)?("INFR_` over `crates/*/src` + `crates/*/build.rs`, in
 /// Rust, minus comments. The allowed hits are exactly the permanent exclusions below:
 ///
-/// * `INFR_PROFILE` in the five `build.rs` — a BUILD-time input; a runtime `Config` cannot exist
-///   when it is read.
+/// * `INFR_PROFILE` in the five `build.rs`, and `INFR_NO_CLUSTERED` in infr-vulkan's — BUILD-time
+///   inputs; a runtime `Config` cannot exist when they are read.
 /// * `INFR_TEST_GGUF` / `INFR_TEST_MODEL` / `INFR_LLAMA_DIFFUSION_CLI` — test/dev fixtures that
 ///   point at files on disk, deliberately left on the environment; `INFR_TEST_REQUIRE_MODELS`,
 ///   which makes a test whose model is missing fail instead of skip (CI's golden jobs).
@@ -797,8 +797,8 @@ fn no_infr_env_reads_outside_the_config_layer() {
         if FIXTURE_KEYS.contains(&key) {
             return false;
         }
-        // `INFR_PROFILE` is the build scripts' alone.
-        !(key == "INFR_PROFILE" && path.ends_with("build.rs"))
+        // `INFR_PROFILE` and `INFR_NO_CLUSTERED` are the build scripts' alone.
+        !((key == "INFR_PROFILE" || key == "INFR_NO_CLUSTERED") && path.ends_with("build.rs"))
     });
     assert!(
         offenders.is_empty(),

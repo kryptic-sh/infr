@@ -876,15 +876,16 @@ the first op that differs).
 
 ## The `INFR_*` keys that are deliberately NOT config
 
-Four keys keep reading the environment directly, for reasons a runtime `Config`
+Five keys keep reading the environment directly, for reasons a runtime `Config`
 cannot fix:
 
-| Key                        | Why                                                                                                                                         |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `INFR_PROFILE`             | **Build-time** input: read by `build.rs` in core/cpu/gguf/llama/vulkan to set `cfg(infr_profile)`. No runtime value exists when it is read. |
-| `INFR_TEST_GGUF`           | Test fixture: points `infr-gguf`'s tests at a `.gguf` on disk.                                                                              |
-| `INFR_TEST_MODEL`          | Test fixture: overrides the HF-cache lookup for the model-backed tests.                                                                     |
-| `INFR_LLAMA_DIFFUSION_CLI` | Dev fixture: points `infr compare` at a `llama-diffusion-cli` binary on disk.                                                               |
+| Key                        | Why                                                                                                                                                                                                                                                                                                                                |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `INFR_PROFILE`             | **Build-time** input: read by `build.rs` in core/cpu/gguf/llama/vulkan to set `cfg(infr_profile)`. No runtime value exists when it is read.                                                                                                                                                                                        |
+| `INFR_NO_CLUSTERED`        | **Build-time** input: `INFR_NO_CLUSTERED=1` makes infr-vulkan's `build.rs` compile every shader with `-DNO_CLUSTERED` for drivers without clustered subgroup operations (Qualcomm Adreno), and set `cfg(infr_no_clustered)`, which asks the device for shuffle instead of clustered operations. The SPIR-V is fixed at build time. |
+| `INFR_TEST_GGUF`           | Test fixture: points `infr-gguf`'s tests at a `.gguf` on disk.                                                                                                                                                                                                                                                                     |
+| `INFR_TEST_MODEL`          | Test fixture: overrides the HF-cache lookup for the model-backed tests.                                                                                                                                                                                                                                                            |
+| `INFR_LLAMA_DIFFUSION_CLI` | Dev fixture: points `infr compare` at a `llama-diffusion-cli` binary on disk.                                                                                                                                                                                                                                                      |
 
 Two related notes. `INFR_DIFFUSION_VISUAL` is also not a `Config` field — since
 it only steers CLI presentation it became the plain flag

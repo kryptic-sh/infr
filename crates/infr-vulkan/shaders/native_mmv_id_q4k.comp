@@ -28,7 +28,8 @@ shared float red[64];
 // Weight-byte read chokepoint — this file carries its own Q4_K dp4a decode (not
 // native_decode.glsl), so it declares the arena seam locally like the native_mmv family.
 #include "native_weight_addr.glsl"
-uint rb(uint byte) { return (arena_word(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+#include "word_shift.glsl"
+uint rb(uint byte) { return (arena_word(byte >> WORD_SHIFT) >> ((byte & 3u) * 8u)) & 0xFFu; }
 uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
 float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
 // Q4_K 6-bit scale/min for sub-block i from the 12-byte scales field at sb.

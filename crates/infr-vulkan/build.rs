@@ -14,6 +14,13 @@ fn main() {
     if std::env::var("INFR_PROFILE").is_ok_and(|v| !v.is_empty() && v != "0") {
         println!("cargo:rustc-cfg=infr_profile");
     }
+    // INFR_NO_CLUSTERED=1 -> shaders built with -DNO_CLUSTERED (wave64.glsl emulates clustered
+    // subgroup operations with shuffles) and cfg(infr_no_clustered) relaxes the device check.
+    println!("cargo:rerun-if-env-changed=INFR_NO_CLUSTERED");
+    println!("cargo:rustc-check-cfg=cfg(infr_no_clustered)");
+    if no_clustered() {
+        println!("cargo:rustc-cfg=infr_no_clustered");
+    }
     println!("cargo:rerun-if-changed=shaders");
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
     gen_grids(&out);
@@ -4195,6 +4202,11 @@ enum GlslcError {
 
 type Build = (String, String, Vec<String>);
 
+/// Whether INFR_NO_CLUSTERED asks for the shuffle-based emulation of clustered subgroup operations.
+fn no_clustered() -> bool {
+    std::env::var("INFR_NO_CLUSTERED").is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
 /// Compile every `(source stem, output stem, defines)` build to `{out}/{output stem}.spv`, the
 /// [`CANARIES`] first, and return the message to stop the build with if any compile fails.
 fn compile_shaders(glslc: &Path, out: &str, builds: &[Build]) -> Result<(), String> {
@@ -4246,6 +4258,7 @@ fn compile_parallel(glslc: &Path, out: &str, builds: &[&Build]) -> Result<(), St
                     let run = Command::new(glslc)
                         .args(GLSLC_FLAGS)
                         .arg(format!("-I{out}"))
+                        .args(no_clustered().then_some("-DNO_CLUSTERED"))
                         .args(defines)
                         .arg(&src)
                         .arg("-o")

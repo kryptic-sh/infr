@@ -86,16 +86,18 @@ shared float Bdl1[BN]; // second half's
 // this expert's slot byte base; rb() reads a byte through it. The LUT stores the SLOT INDEX,
 // scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
-uint rb(uint byte) { return (arena_word(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+#include "word_shift.glsl"
+uint rb(uint byte) { return (arena_word(byte >> WORD_SHIFT) >> ((byte & 3u) * 8u)) & 0xFFu; }
 #else
-uint rb(uint byte) { return (nw[byte >> 2] >> ((byte & 3u) * 8u)) & 0xFFu; }
+#include "word_shift.glsl"
+uint rb(uint byte) { return (nw[byte >> WORD_SHIFT] >> ((byte & 3u) * 8u)) & 0xFFu; }
 #endif
 
 // kvalues_mxfp4, byte-packed 4-per-u32 — same table as native_gemm_mmq_mxfp4.comp (NVFP4 shares
 // the E2M1 codebook; kept local, these mmq shaders are self-contained).
 const uint KV_MXFP4_W[4] = uint[](0x03020100u, 0x0C080604u, 0xFDFEFF00u, 0xF4F8FAFCu);
 int kv_mxfp4(uint idx) {
-    return bitfieldExtract(int(KV_MXFP4_W[idx >> 2u]), int((idx & 3u) << 3u), 8);
+    return bitfieldExtract(int(KV_MXFP4_W[idx >> WORD_SHIFT]), int((idx & 3u) << 3u), 8);
 }
 // UE4M3 sub-block scale with the E2M1-doubling ×0.5 folded in — same math as
 // native_decode.glsl's ue4m3.

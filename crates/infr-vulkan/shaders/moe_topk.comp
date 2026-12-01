@@ -269,6 +269,28 @@ void select_topk(uint t, uint lbase, uint obase) {
         // barriers per round instead of the log2(128)-step shared tree (a round per selected
         // expert sits on decode's critical path once per MoE layer). Same winner as the tree:
         // both are the lexicographic (max score, min id) over all lanes.
+#ifdef NO_CLUSTERED
+        // Qualcomm's driver loses the second 64-lane subgroup's candidate in the per-subgroup
+        // combine below, so ids 64..127 of each chunk are never picked. Every lane publishes its
+        // own candidate instead and a shared-memory tree combines them: the same (max score, min
+        // id) winner, since that order is associative and commutative, with no dependence on how
+        // the driver forms subgroups.
+        sval[t] = bv;
+        sidx[t] = be;
+        barrier();
+        for (uint s = 64u; s > 0u; s >>= 1u) {
+            if (t < s) {
+                float ov = sval[t + s];
+                uint oi = sidx[t + s];
+                if (ov > sval[t] || (ov == sval[t] && oi < sidx[t])) {
+                    sval[t] = ov;
+                    sidx[t] = oi;
+                }
+            }
+            barrier();
+        }
+        uint winner = sidx[0];
+#else
         float sm = subgroupMax(bv);
         uint si = subgroupMin(bv == sm ? be : 0xFFFFFFFFu);
         if (subgroupElect()) {
@@ -284,6 +306,7 @@ void select_topk(uint t, uint lbase, uint obase) {
                 winner = sidx[g];
             }
         }
+#endif
         // Clamp to the valid expert range. NaN logits make every `>` comparison false, so the
         // selection can end on the 0xFFFFFFFF sentinel (or any out-of-range slot); the downstream
         // idm indexes weights by this id, and an OOB id reads past the weight buffer → GPU fault.

@@ -93,9 +93,11 @@ shared float Bdl[BN];
 // this expert's slot byte base; rb() reads a byte through it. The LUT stores the SLOT INDEX,
 // scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
-uint rb(uint byte) { return (arena_word(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+#include "word_shift.glsl"
+uint rb(uint byte) { return (arena_word(byte >> WORD_SHIFT) >> ((byte & 3u) * 8u)) & 0xFFu; }
 #else
-uint rb(uint byte) { return (nw[byte >> 2] >> ((byte & 3u) * 8u)) & 0xFFu; }
+#include "word_shift.glsl"
+uint rb(uint byte) { return (nw[byte >> WORD_SHIFT] >> ((byte & 3u) * 8u)) & 0xFFu; }
 #endif
 uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
 float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
@@ -104,7 +106,7 @@ float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
 // Direct byte-wise port of llama.cpp's aux[0..3] bit-interleave (dequantize_row_q3_K): k = si/4
 // selects which reconstructed 32-bit "aux" word, bi = si%4 the byte within it.
 int sc3(uint sr, uint si) {
-    uint k = si >> 2u;
+    uint k = si >> WORD_SHIFT;
     uint bi = si & 3u;
     uint a = rb(sr + bi);
     uint b = rb(sr + 4u + bi);
@@ -113,7 +115,7 @@ int sc3(uint sr, uint si) {
     if (k == 0u) {
         val = (a & 0xFu) | ((c & 3u) << 4u);
     } else if (k == 1u) {
-        val = (b & 0xFu) | (((c >> 2u) & 3u) << 4u);
+        val = (b & 0xFu) | (((c >> WORD_SHIFT) & 3u) << 4u);
     } else if (k == 2u) {
         val = ((a >> 4u) & 0xFu) | (((c >> 4u) & 3u) << 4u);
     } else {

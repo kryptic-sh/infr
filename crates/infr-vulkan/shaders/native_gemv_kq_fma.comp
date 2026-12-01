@@ -61,7 +61,7 @@ const uint BLK = 144u;
 vec4 item(uvec4 rb, uint sb, uint sbb, uint l8) {
     uint g = l8 >> 1u;
     uint h = l8 & 1u;
-    uint xb = (sb * 256u + 64u * g + 16u * h) >> 2u;
+    uint xb = (sb * 256u + 64u * g + 16u * h) >> WORD_SHIFT;
     vec4 xa[4];
     vec4 xc[4];
     [[unroll]] for (uint w = 0u; w < 4u; w++) {
@@ -74,8 +74,8 @@ vec4 item(uvec4 rb, uint sb, uint sbb, uint l8) {
     uvec4 qs[4];
     [[unroll]] for (uint r = 0u; r < 4u; r++) {
         uint bd = rb[r] + sbb;
-        hdrs[r] = NW4(bd >> 2u);
-        qs[r] = NW4((bd + 16u + 32u * g + 16u * h) >> 2u);
+        hdrs[r] = NW4(bd >> WORD_SHIFT);
+        qs[r] = NW4((bd + 16u + 32u * g + 16u * h) >> WORD_SHIFT);
     }
     bool hi = g >= 2u;
     uint s = ((2u * g) & 3u) * 8u;
@@ -99,9 +99,9 @@ vec4 item(uvec4 rb, uint sb, uint sbb, uint l8) {
 #elif defined(FMT_Q6K)
 const uint BLK = 210u;
 vec4 item(uvec4 rb, uint sb, uint sbb, uint l8) {
-    uint hf = l8 >> 2u;
+    uint hf = l8 >> WORD_SHIFT;
     uint j = l8 & 3u;
-    uint xb = (sb * 256u + hf * 128u + 8u * j) >> 2u;
+    uint xb = (sb * 256u + hf * 128u + 8u * j) >> WORD_SHIFT;
     vec4 xv[8];
     float sx[4];
     [[unroll]] for (uint og = 0u; og < 4u; og++) {
@@ -115,14 +115,14 @@ vec4 item(uvec4 rb, uint sb, uint sbb, uint l8) {
     uint wd[4];
     [[unroll]] for (uint r = 0u; r < 4u; r++) {
         uint bd = rb[r] + sbb;
-        uint qa = (bd + hf * 64u + 8u * j) >> 2u;
-        uint qh = (bd + 128u + hf * 32u + 8u * j) >> 2u;
-        uint sc = (bd + 192u + hf * 8u) >> 2u;
+        uint qa = (bd + hf * 64u + 8u * j) >> WORD_SHIFT;
+        uint qh = (bd + 128u + hf * 32u + 8u * j) >> WORD_SHIFT;
+        uint sc = (bd + 192u + hf * 8u) >> WORD_SHIFT;
         wa[r] = uvec3(NW2(qa), NW(qa + 2u));
         wb[r] = uvec3(NW2(qa + 8u), NW(qa + 10u));
         wh[r] = uvec3(NW2(qh), NW(qh + 2u));
         ws[r] = uvec3(NW2(sc), NW(sc + 2u));
-        wd[r] = NW((bd + 208u) >> 2u);
+        wd[r] = NW((bd + 208u) >> WORD_SHIFT);
     }
     precise vec4 out4;
     [[unroll]] for (uint r = 0u; r < 4u; r++) {
@@ -142,7 +142,7 @@ vec4 item(uvec4 rb, uint sb, uint sbb, uint l8) {
                 s += dot4b(q, xv[og * 2u + w]);
             }
             uint si = og * 2u + (j >> 1u);
-            float scv = float(bitfieldExtract(int(sw[si >> 2u]), int((si & 3u) * 8u), 8));
+            float scv = float(bitfieldExtract(int(sw[si >> WORD_SHIFT]), int((si & 3u) * 8u), 8));
             acc += scv * (s - 32.0 * sx[og]);
         }
         out4[r] = d * acc;

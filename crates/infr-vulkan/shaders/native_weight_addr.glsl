@@ -21,6 +21,7 @@
 // `nw[nw_base + wi]` SSBO read.
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#include "word_shift.glsl"
 
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ArenaWords { uint v[]; };
 

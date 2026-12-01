@@ -1,4 +1,5 @@
-//! `INFR_HEAD_Q4=1` (opt-in, default off): upload a TIED `Q8_0` `token_embd.weight` as `Q4_0`.
+//! `INFR_HEAD_Q4` (on by default on Android, opt-in elsewhere): upload a TIED `Q8_0`
+//! `token_embd.weight` as `Q4_0`.
 //!
 //! The tied table is the output projection (one matvec over the whole table per generated token,
 //! memory-bandwidth bound) and the input embedding gather table. Re-quantized on the host at load,
@@ -30,11 +31,21 @@ const Q4_BLOCK_BYTES: usize = 18;
 /// Blocks one parallel task converts (about 140 KiB read, 72 KiB written).
 const BLOCKS_PER_TASK: usize = 4096;
 
-/// Whether `INFR_HEAD_Q4` is exactly `1`. Read once: the upload, the graph and the accounting of a
+/// On by default on Android only: on the Adreno 830 the Q8_0 head of Gemma 4 26B-A4B took
+/// 12.7 ms of GPU per generated token, all of it on the token's critical path (the end-of-token
+/// wait fell 6 to 9 ms with the Q4_0 head, same tokens). Elsewhere it stays opt-in, so the
+/// parity tests and the desktop backends keep the file's head.
+const ON_BY_DEFAULT: bool = cfg!(target_os = "android");
+
+/// Whether the switch is on: `INFR_HEAD_Q4=1` turns it on, `INFR_HEAD_Q4=0` off, and without the
+/// variable [`ON_BY_DEFAULT`] decides. Read once: the upload, the graph and the accounting of a
 /// process must all see the same answer.
 fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("INFR_HEAD_Q4").is_ok_and(|v| v == "1"))
+    *ON.get_or_init(|| match std::env::var("INFR_HEAD_Q4") {
+        Ok(v) => v == "1",
+        Err(_) => ON_BY_DEFAULT,
+    })
 }
 
 /// The table to re-quantize among `tensors`, were the switch on: `token_embd.weight` when it is

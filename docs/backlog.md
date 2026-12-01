@@ -10211,6 +10211,14 @@ ms against llama.cpp's 129.4 ms; what is left, largest first:
   replay) is below the wall time (5.35 ms), so part of the rest is host/submit
   side and was not profiled. Qwen3-30B-A3B decode per-op is at or below
   llama.cpp's.
+- **Decode, like for like (2026-12-01).** Those decode figures came from infr
+  decoding the model's own tokens. Since `infr bench` decodes llama-bench's
+  random ids (`docs/perf/benchmarking.md`), the gap still stands: Qwen3-30B-A3B
+  tg64 d0 on the XTX is 165.0 against 202.7 (−18.6%), and ERNIE on the RX 9060
+  XT under RADV is −9.8% at d0 and −15.5% at d8192 (three alternated rounds,
+  main `440c828e`). The per-op parity above says the remainder is outside the
+  expert GEMVs: profile a whole decode token against llama.cpp's, host and
+  submit side included, before choosing a kernel.
 
 **Paged decode throughput** is no longer here: the early-submit cadence
 (`paging.early_submit`) replaced the overlap the accidental watchdog split used

@@ -56,10 +56,16 @@ mod tests {
     use std::time::Instant;
 
     const MIB: usize = 1 << 20;
-    /// The smallest arm: past the largest GEMV slice ([`SHAPES`]' down projection, about 39 MiB)
-    /// and the end of the last one-shot round trip's window (59 MiB), so every arm has a slice to
-    /// rotate through and every slice of the source exists.
+    /// The smallest arm: at least the largest GEMV slice of [`SHAPES`], so every arm has a slice
+    /// to rotate through, and past the end of the last one-shot round trip's window
+    /// ([`ROUND_TRIPS`] windows of [`ROUND_TRIP`] bytes, a MiB apart), so every window of the
+    /// source exists. The test asserts both before any GPU work.
     const MIN_ARM: usize = 64 * MIB;
+    /// The one-shot `Backend::upload` round trip's buffer size (B-IGPU-STAGED-UPLOAD-CORRUPT's
+    /// reproduction).
+    const ROUND_TRIP: usize = 40 * MIB;
+    /// How many round trips run, each on a window of the source a MiB further in.
+    const ROUND_TRIPS: usize = 20;
     /// The AMD-only property bits: allocating such a type needs the `deviceCoherentMemory`
     /// feature, which the backend does not enable, so no arm may land on one.
     const AMD_BITS: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::from_raw(
@@ -610,6 +616,15 @@ mod tests {
     #[test]
     #[ignore = "requires a Vulkan GPU (memory placement probe)"]
     fn uma_placement_probe() {
+        let largest_slice = SHAPES
+            .iter()
+            .map(|&(_, in_f, out_f, dt)| in_f * out_f / 256 * infr_gguf::block_layout(dt).1)
+            .max()
+            .unwrap();
+        assert!(
+            MIN_ARM >= largest_slice && MIN_ARM >= (ROUND_TRIPS - 1) * MIB + ROUND_TRIP,
+            "MIN_ARM ({MIN_ARM}) must cover the largest GEMV slice ({largest_slice}) and the last              round trip's window"
+        );
         let cfg = infr_testkit::env_device_config();
         let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
         else {
@@ -1189,8 +1204,6 @@ mod tests {
         // `Backend::upload` path (its own dedicated `CpuToGpu` staging, outside a weight-load
         // scope) and downloaded again, with different bytes each time. Reported, not asserted:
         // it is a known defect of today's path, which none of the arms above replaces yet.
-        const ROUND_TRIP: usize = 40 * MIB;
-        const ROUND_TRIPS: usize = 20;
         let rt = be.alloc(ROUND_TRIP, BufferUsage::Activations).unwrap();
         let mut back = vec![0u8; ROUND_TRIP];
         let rt_bad = (0..ROUND_TRIPS)

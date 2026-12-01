@@ -22,9 +22,9 @@ Measurement only; no code changed.
     d32768 infr pages its experts (`MoE pager: 28/28 expert layers PAGED` in the
     logs; `native_idm_*_paged` and 1201 `copy_buffer` dispatches in the prefill
     profile, 1908 in the decode one), while llama.cpp keeps the whole model and
-    its KV on the card. That is one reason ERNIE's figures are not like for
-    like; the other is under "Workload" below. ERNIE's rows are kept for the
-    record, out of every headline figure.
+    its KV on the card. That, and the decode workload below, made the table's
+    ERNIE rows not like for like. Both are fixed on `main`, and ERNIE was
+    re-measured: see "ERNIE re-measured" below.
   - Qwen3-30B-A3B (18.6 GB) does not fit.
 - **Commands.** Each tool ran with its own defaults:
   - infr: its adaptive ubatch, 1024 here; f16 KV; flash attention where the
@@ -52,21 +52,23 @@ Measurement only; no code changed.
 
 ## RX 9060 XT
 
-| Model             | Depth | pp512 infr             | pp512 llama.cpp        | infr/llama | tg64 infr           | tg64 llama.cpp      | infr/llama |
-| ----------------- | ----- | ---------------------- | ---------------------- | ---------- | ------------------- | ------------------- | ---------- |
-| Qwen3-1.7B        | 0     | 7754.1 (6481.9–8415.3) | 6267.6 (6152.2–6492.7) | +23.7%     | 210.1 (205.6–212.7) | 196.7 (195.9–197.8) | +6.8%      |
-| Qwen3-1.7B        | 8192  | 3760.5 (3745.1–3790.4) | 5729.3 (4913.6–6140.9) | −34.4%     | 130.1 (130.0–130.3) | 126.5 (125.7–127.0) | +2.8%      |
-| Qwen3-1.7B        | 32768 | 1384.2 (1383.1–1386.3) | 3021.4 (3007.1–3034.4) | −54.2%     | 58.3 (58.2–58.3)    | 59.5 (59.5–59.5)    | −2.1%      |
-| Qwen3-8B          | 0     | 1872.4 (1859.1–1880.1) | 2264.1 (2262.8–2266.3) | −17.3%     | 60.9 (60.9–60.9)    | 60.3 (60.2–60.3)    | +1.1%      |
-| Qwen3-8B          | 8192  | 1077.6 (1077.1–1078.0) | 1660.4 (1565.9–1707.8) | −35.1%     | 48.6 (48.6–48.6)    | 48.8 (48.8–48.9)    | −0.5%      |
-| Qwen3-8B          | 32768 | 475.4 (475.3–475.6)    | 987.8 (985.3–990.2)    | −51.9%     | 20.8 (20.8–20.8)    | 31.3 (31.2–31.3)    | −33.5%     |
-| gemma-3-4b-it     | 0     | 3548.4 (3209.6–3744.1) | 4132.6 (4127.6–4139.7) | −14.1%     | 100.3 (100.1–100.4) | 99.8 (99.6–100.1)   | +0.5%      |
-| gemma-3-4b-it     | 8192  | 2480.6 (2478.2–2483.1) | 3937.5 (3929.9–3949.6) | −37.0%     | 91.9 (91.9–92.0)    | 90.8 (90.7–90.8)    | +1.3%      |
-| gemma-3-4b-it     | 32768 | 1772.8 (1772.2–1773.4) | 3414.5 (3370.3–3439.9) | −48.1%     | 79.8 (79.8–79.8)    | 78.8 (78.7–78.9)    | +1.3%      |
-| gemma-3-4b-it     | 65536 | 1246.3 (1245.0–1247.8) | 2715.3 (2242.4–2967.2) | −54.1%     | 67.2 (67.2–67.2)    | 66.9 (66.8–66.9)    | +0.5%      |
-| ERNIE-4.5-21B-A3B | 0     | 2003.2 (1981.3–2015.8) | 2450.7 (2320.2–2625.8) | −18.3%     | 96.9 (96.9–96.9)    | 106.7 (106.4–106.9) | −9.2%      |
-| ERNIE-4.5-21B-A3B | 8192  | 1503.2 (1501.3–1504.2) | 2188.9 (2186.2–2193.2) | −31.3%     | 78.3 (78.3–78.3)    | 91.2 (91.1–91.3)    | −14.1%     |
-| ERNIE-4.5-21B-A3B | 32768 | 787.8 (787.8–787.9)    | 1330.7 (1329.3–1331.5) | −40.8%     | 36.3 (36.3–36.3)    | 34.9 (34.8–35.0)    | +4.0%      |
+| Model               | Depth | pp512 infr             | pp512 llama.cpp        | infr/llama | tg64 infr           | tg64 llama.cpp      | infr/llama |
+| ------------------- | ----- | ---------------------- | ---------------------- | ---------- | ------------------- | ------------------- | ---------- |
+| Qwen3-1.7B          | 0     | 7754.1 (6481.9–8415.3) | 6267.6 (6152.2–6492.7) | +23.7%     | 210.1 (205.6–212.7) | 196.7 (195.9–197.8) | +6.8%      |
+| Qwen3-1.7B          | 8192  | 3760.5 (3745.1–3790.4) | 5729.3 (4913.6–6140.9) | −34.4%     | 130.1 (130.0–130.3) | 126.5 (125.7–127.0) | +2.8%      |
+| Qwen3-1.7B          | 32768 | 1384.2 (1383.1–1386.3) | 3021.4 (3007.1–3034.4) | −54.2%     | 58.3 (58.2–58.3)    | 59.5 (59.5–59.5)    | −2.1%      |
+| Qwen3-8B            | 0     | 1872.4 (1859.1–1880.1) | 2264.1 (2262.8–2266.3) | −17.3%     | 60.9 (60.9–60.9)    | 60.3 (60.2–60.3)    | +1.1%      |
+| Qwen3-8B            | 8192  | 1077.6 (1077.1–1078.0) | 1660.4 (1565.9–1707.8) | −35.1%     | 48.6 (48.6–48.6)    | 48.8 (48.8–48.9)    | −0.5%      |
+| Qwen3-8B            | 32768 | 475.4 (475.3–475.6)    | 987.8 (985.3–990.2)    | −51.9%     | 20.8 (20.8–20.8)    | 31.3 (31.2–31.3)    | −33.5%     |
+| gemma-3-4b-it       | 0     | 3548.4 (3209.6–3744.1) | 4132.6 (4127.6–4139.7) | −14.1%     | 100.3 (100.1–100.4) | 99.8 (99.6–100.1)   | +0.5%      |
+| gemma-3-4b-it       | 8192  | 2480.6 (2478.2–2483.1) | 3937.5 (3929.9–3949.6) | −37.0%     | 91.9 (91.9–92.0)    | 90.8 (90.7–90.8)    | +1.3%      |
+| gemma-3-4b-it       | 32768 | 1772.8 (1772.2–1773.4) | 3414.5 (3370.3–3439.9) | −48.1%     | 79.8 (79.8–79.8)    | 78.8 (78.7–78.9)    | +1.3%      |
+| gemma-3-4b-it       | 65536 | 1246.3 (1245.0–1247.8) | 2715.3 (2242.4–2967.2) | −54.1%     | 67.2 (67.2–67.2)    | 66.9 (66.8–66.9)    | +0.5%      |
+| ERNIE-4.5-21B-A3B † | 0     | 2003.2 (1981.3–2015.8) | 2450.7 (2320.2–2625.8) | −18.3%     | 96.9 (96.9–96.9)    | 106.7 (106.4–106.9) | −9.2%      |
+| ERNIE-4.5-21B-A3B † | 8192  | 1503.2 (1501.3–1504.2) | 2188.9 (2186.2–2193.2) | −31.3%     | 78.3 (78.3–78.3)    | 91.2 (91.1–91.3)    | −14.1%     |
+| ERNIE-4.5-21B-A3B † | 32768 | 787.8 (787.8–787.9)    | 1330.7 (1329.3–1331.5) | −40.8%     | 36.3 (36.3–36.3)    | 34.9 (34.8–35.0)    | +4.0%      |
+
+† Superseded: not like for like at `cf9a274b`; see "ERNIE re-measured" below.
 
 gemma-3-4b-it at d65536 ran two reps a round instead of three. In every cell the
 infr/llama sign held in all three rounds, except Qwen3-1.7B pp512 at d0, where
@@ -97,9 +99,44 @@ Headline figures are the three dense models; ERNIE's are listed after them.
   - Qwen3-1.7B: +6.8% at d0, within 3% deeper.
   - gemma-3-4b: within 1.3% at every depth.
   - Qwen3-8B: level until d32768, where it loses 33.5%.
-  - **ERNIE (not like for like).** Prefill reads −18.3%, −31.3% and −40.8%
-    (paged) at d0, d8192 and d32768. Decode reads −9.2%, −14.1% and +4.0%
-    (paged), but on different tokens from llama.cpp's.
+  - **ERNIE**, re-measured like for like (below): prefill −18.5%, −31.3% and
+    −38.7% at d0, d8192 and d32768; decode −9.8%, −15.5% and +30.2%.
+
+### ERNIE re-measured (2026-12-01)
+
+The table's ERNIE rows are from `cf9a274b`. There ERNIE ran paged at d32768, and
+decode ran on its own tokens. Both are fixed on `main`:
+
+- `a105c29b` makes default `infr bench` decode random ids, as `llama-bench`
+  does.
+- `d1b25939` holds back the MoE model's own activation reserve instead of a
+  fixed 2 GiB, so ERNIE stays resident at d32768 on 16 GB. No `MoE pager` line
+  appears in any log; ubatch is 512 there, and the submit splitter does not arm.
+
+The re-measure used a release build at `440c828e`, with the same commands, three
+alternated rounds and `[workload llama-bench]`.
+
+| Depth | pp512 infr             | pp512 llama.cpp        | infr/llama | tg64 infr        | tg64 llama.cpp      | infr/llama |
+| ----- | ---------------------- | ---------------------- | ---------- | ---------------- | ------------------- | ---------- |
+| 0     | 2044.0 (2008.1–2115.6) | 2507.4 (2279.4–2622.2) | −18.5%     | 96.6 (96.4–96.7) | 107.0 (106.7–107.6) | −9.8%      |
+| 8192  | 1503.9 (1497.3–1509.9) | 2188.9 (2185.5–2194.1) | −31.3%     | 77.1 (77.0–77.1) | 91.2 (91.1–91.2)    | −15.5%     |
+| 32768 | 812.1 (811.7–812.6)    | 1325.8 (1320.4–1330.8) | −38.7%     | 45.6 (45.5–45.6) | 35.0 (35.0–35.0)    | +30.2%     |
+
+llama.cpp was ahead in every round, except tg64 at d32768, where infr was ahead
+in every round. The d32768 rounds were run again after a first attempt failed,
+for the reason below.
+
+- **The decode win at d32768 comes from staying resident.** Before the fix, at
+  `a105c29b`, it paged there and read 36.4 t/s; B-PP-SLOW-RUNS has the bisect
+  over both builds.
+- **Why the first d32768 attempt failed.** Its tg runs refused at startup in all
+  three rounds: the dense weights and KV "exceed the allocatable VRAM" (1.53 to
+  2.56 GB). They had started right after the same depth's pp run exited, and the
+  card still showed that process's VRAM as used (B-PP-SLOW-RUNS, which has the
+  readings). With every run waiting until the card shows under 1 GiB in use,
+  which took at most a second, all rounds ran.
+- **The random-id decode moved d0 and d8192 little** against the own-token
+  figures: −9.8% against −9.2%, and −15.5% against −14.1%.
 
 ## Where the time goes (RX 9060 XT)
 
@@ -114,11 +151,12 @@ dispatches visibly. Replay off can change decode timing, but at d32768 the
 profiled device time matched the timed runs' wall time: 47.8 ms a token on
 Qwen3-8B against 48.1 ms timed. So at d32768 the per-op times can be read as
 absolute; at d0, where profiled device time runs 5 to 40% above the timed wall
-time, only their ranking. Each run was profiled once, at d0 and d32768. The
-figures below are each run's aggregate per-op report: device time, all submits.
-"Q4_K GEMM" and "Q4_K GEMV" name the single largest kernel; their `_sk_ag` and
-`_res` variants add more (Qwen3-8B d0 decode: 48.6% for the one kernel, 66.1%
-with its variants).
+time, only their ranking. Each run was profiled once, at d0 and d32768, at
+`cf9a274b`; ERNIE's d32768 profiles are therefore of paged runs. The figures
+below are each run's aggregate per-op report: device time, all submits. "Q4_K
+GEMM" and "Q4_K GEMV" name the single largest kernel; their `_sk_ag` and `_res`
+variants add more (Qwen3-8B d0 decode: 48.6% for the one kernel, 66.1% with its
+variants).
 
 | Model             | Phase   | d0: device time, top op                                           | d32768: device time, top ops                                                                                    |
 | ----------------- | ------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
@@ -176,15 +214,17 @@ and B-LONG-CONTEXT-AUDIT):
    - On Qwen3-8B and ERNIE at d32768, a forward kept the GPU busy past the 1000
      ms danger threshold. On ERNIE that forward included expert page-ins.
    - So the timed runs and the profiles both ran split: 92 or 93 dispatches a
-     submit on Qwen3-8B, and 379 to 395 on ERNIE.
+     submit on Qwen3-8B, and 379 to 395 on ERNIE (at `cf9a274b`, paged; on
+     `main` ERNIE stays resident and the splitter does not arm).
    - Device time matches the timed wall time within about 1% (1.07 s against
      1077 ms for Qwen3-8B's prefill, 47.8 against 48.1 ms a token for its
      decode), so the split costs about that much.
 5. **ERNIE: an inference, not shown.** At d0 the expert GEMMs (`expert_gateup`,
    `expert_down`) are 66% of its prefill, and `native_idm_*` leads its decode.
    Neither was profiled against llama.cpp, so these are the top ops, not shown
-   to be the cause of the gap. The decode loss grows from 9.2% at d0 to 14.1% at
-   d8192, which MoE work alone does not explain.
+   to be the cause of the gap. The decode loss grows from 9.8% at d0 to 15.5% at
+   d8192 (re-measured above; 9.2% and 14.1% at `cf9a274b`), which MoE work alone
+   does not explain.
 
 ## Raphael iGPU
 

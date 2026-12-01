@@ -49,7 +49,10 @@ Each ships alone, through coder then reviewer, with a test that can fail.
    readings: fits at once, no live budget, shortfall larger than the others,
    frees on poll k, never frees, others grow mid-wait, capped snapshot. Measure:
    the twelve back-to-back `-p 512 -n 0` runs (none paged), and the start-up
-   delay under real pressure.
+   delay under real pressure. It must also cover the binder's refusal arm, where
+   `moe_expert_budget` returns `None` because the dense weights and KV alone
+   exceed the reading. On a 16 GB card the same lag refused ERNIE-4.5-21B-A3B at
+   d32768 outright (B-PP-SLOW-RUNS, re-check 2026-12-01).
 3. **M0: measure, no code.** Qwen3-30B-A3B Q4_K_M, RX 7900 XTX, quiet window,
    interleaved: resident against `INFR_CACHE` holding every expert, pp512 and
    tg128; and the time to upload one layer's banks. This decides whether

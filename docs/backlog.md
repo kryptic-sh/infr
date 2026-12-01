@@ -1487,11 +1487,10 @@ In order:
    profile, not the throughput, says which ops degrade with depth. **RX 9060 XT
    done 2026-12-01** (`perf/vulkan-long-context.md`):
    - Prefill against llama.cpp on Qwen3-1.7B, Qwen3-8B and gemma-3-4b is −34 to
-     −37% at d8192 and −48 to −54% at d32768. ERNIE-4.5-21B-A3B is not like for
-     like: it runs paged at d32768, and infr bench then decoded the model's own
-     tokens where llama-bench feeds random ids, which changes an MoE's routing
-     (the default bench workload decodes random ids since 2026-12-01). Its
-     figures are recorded but kept out of these ranges.
+     −37% at d8192 and −48 to −54% at d32768. ERNIE-4.5-21B-A3B, re-measured
+     like for like on `440c828e` (resident at d32768, random-id decode), reads
+     pp512 −18.5%, −31.3% and −38.7% and tg64 −9.8%, −15.5% and +30.2% at d0,
+     d8192 and d32768.
    - Decode on the dense models is level or ahead at d0 and within about 3%
      deeper, except in one place:
      - Qwen3-8B at d32768, −33.5%: `attn_decode` at about 155 GB/s, likely its 4
@@ -8729,6 +8728,27 @@ t/s against 217.5 (decode) on Qwen3-30B-A3B Q4_K_M, RX 7900 XTX, RADV.
 - **Until fixed:** leave a second between benchmark runs, and keep stderr: the
   pager line prints at the default log level and a `grep t/s` pipe drops it. The
   same thing would hit a server restarted at once.
+- **Re-checked 2026-12-01 on the RX 9060 XT (16 GB, RADV, Mesa 25.3.5): the lag
+  can refuse a run outright, not only page it.**
+  - ERNIE-4.5-21B-A3B Q4_K_M, `infr bench -p 0 -n 64 -d 32768` at `440c828e`,
+    started straight after the same model's pp512 run at that depth exited. It
+    was refused at start-up in all 3 rounds by the MoE binder's other arm: "this
+    MoE model's dense weights (1.02 GB) + KV cache (1.88 GB) exceed the
+    allocatable VRAM" (`moe_expert_budget` returning `None`, `seam/mod.rs`).
+  - The allocatable read 1.53, 2.56 and 1.94 GB. Those logs were overwritten by
+    the rerun, so the figures come from reading them before it.
+  - Option 1 as written arms only when the budget falls short of the expert
+    bytes. It would have to cover this refusal too.
+- **Readings** (`mem_info_vram_used` from sysfs; a bisect of `c95d6166` to
+  `440c828e`, two back-to-back runs per build):
+  - The first run started from 401 to 403 MiB in use.
+  - The second, read within milliseconds of the first one's exit, read 13.6 to
+    13.8 GiB where the first had held ERNIE resident, and 1.6 to 3.0 GiB where
+    it had paged.
+  - Every run still started, so the start-up read is a race.
+  - No build regressed.
+  - Polling once a second, the card was below 1 GiB within a second every time.
+  - The AMD Windows driver was not checked.
 
 ### B-MOE-EXPERT-TILE — batched expert GEMMs take only whole 64-column tiles (2026-11-25)
 

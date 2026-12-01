@@ -132,6 +132,12 @@ the upload, not the readback. Never seen on the RX 7900 XTX.
   grouped decode landed, and fails on Raphael when they run in parallel. Weight
   loads use the staging ring, also `CpuToGpu`; no corruption was shown there,
   and the tolerance gate passes on Raphael, but that is unproven.
+- **Not under RADV (2026-12-02):** on the same Raphael iGPU under RADV (Mesa
+  25.3.5) the parity binary passes in parallel, 6 of 6, and the placement
+  probe's 40 MiB round trip came back right 20 of 20; there RADV's device-local
+  host-visible type covers the whole device-local heap rather than a 256 MiB
+  window. So the corruption is tied to the AMD Windows driver's small heap,
+  which supports the driver reading.
 - **Options:** (a) on integrated devices take staging from system RAM (the same
   DRAM), with the 40 MiB round-trip as a test that is red today; (b) find the
   cause first: the same probe under RADV on the Raphael tells driver from infr,

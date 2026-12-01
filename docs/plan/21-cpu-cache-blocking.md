@@ -218,10 +218,12 @@ the Q6_K path. Six rounds against four: eight gained +2.5 to +4.8% at pp2048 and
 on real text, Qwen3-30B-A3B included. **On the 7600** (2026-12-01, six rotated
 rounds, Qwen3-1.7B Q4_K_M and Q6_K), six is never behind eight. It is level at
 pp512/pp2048, within about 1%, and ahead on real text by 3.5% (Q6_K, every
-round) and 2.3% (Q4_K_M, one round a near tie). **Open:** six for Q6_K on Zen 4
-is supported; whether Q4_K follows (its microbench preferred eight) and whether
-a per-format default holds on the 9950X3D, where no Q6_K-heavy model was
-measured, are not settled.
+round) and 2.3% (Q4_K_M, one round a near tie). **On the 9950X3D with Q6_K
+files** (2026-12-01, six rotated rounds, Qwen3-1.7B and Qwen3-8B Q6_K), eight is
+ahead of six in every cell, by 0.5 to 2.7%, so a per-format default (six for
+Q6_K) would lose on Zen 5; the default stays eight. **Open:** a per-CPU choice
+of six for Q6_K on Zen 4, and whether Q4_K follows there (its microbench
+preferred eight).
 
 ## S5 and S7 status
 

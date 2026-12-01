@@ -671,10 +671,34 @@ holds end to end there. On the Q4_K_M file the picture is weaker: six leads only
 on real text, and that file's Q6_K tensors are about a fifth of its linear
 weight bytes, enough to carry part of the gain; the microbench found eight 0.5
 to 5% faster than six on Q4_K. So the data supports six for Q6_K on Zen 4 and
-does not settle whether Q4_K should follow, nor whether a per-format default
-would hold on the 9950X3D, where no Q6_K-heavy model was measured. The default
-stays eight until that is decided. On a 7600, `--set kernels.cpu.packed_tile=6`
-is faster or level in every cell measured.
+does not settle whether Q4_K should follow. On a 7600,
+`--set kernels.cpu.packed_tile=6` is faster or level in every cell measured.
+
+**Q6_K end to end on the 9950X3D** (2026-12-01). The same question on Zen 5,
+with Q6_K files: a release build of `c5fc26ce`, the setting at 4, 6 and 8
+rotated each round over six rounds, the commands above, pp512/pp2048 three reps
+a round and one real-text prefill a round (the same 3236-token prompt), all in
+one `agent-lock perf` run with no other agent job (34 minutes); desktop load was
+not sampled. Ryzen 9 9950X3D, 16 compute threads; Qwen3-1.7B Q6_K and Qwen3-8B
+Q6_K from unsloth's repos in the HF cache. Columns as in the 7600 table:
+
+| Model           | Cell   | 4                      | 6                      | 8                      | 6/4         | 8/4         | 6/8         |
+| --------------- | ------ | ---------------------- | ---------------------- | ---------------------- | ----------- | ----------- | ----------- |
+| Qwen3-1.7B Q6_K | pp512  | 1081.6 (1060.3–1096.1) | 1098.3 (1085.1–1110.1) | 1104.0 (1087.0–1116.2) | +1.5% (6/6) | +2.1% (5/6) | −0.5% (2/6) |
+| Qwen3-1.7B Q6_K | pp2048 | 655.2 (648.8–662.2)    | 660.7 (654.7–664.8)    | 665.4 (652.3–670.9)    | +0.8% (5/6) | +1.5% (5/6) | −0.7% (1/6) |
+| Qwen3-1.7B Q6_K | real   | 381.6 (349.0–416.7)    | 389.4 (362.9–419.3)    | 395.8 (385.4–418.7)    | +2.0% (4/6) | +3.7% (6/6) | −1.6% (1/6) |
+| Qwen3-8B Q6_K   | pp512  | 291.7 (288.4–292.7)    | 299.6 (297.3–301.6)    | 307.9 (306.6–308.3)    | +2.7% (6/6) | +5.6% (6/6) | −2.7% (0/6) |
+| Qwen3-8B Q6_K   | pp2048 | 198.2 (197.0–198.6)    | 203.4 (202.5–204.3)    | 205.8 (200.5–207.3)    | +2.6% (6/6) | +3.9% (6/6) | −1.2% (1/6) |
+| Qwen3-8B Q6_K   | real   | 132.8 (131.5–134.1)    | 135.5 (134.0–136.5)    | 137.0 (135.7–138.2)    | +2.0% (6/6) | +3.1% (6/6) | −1.1% (0/6) |
+
+On Zen 5 eight is ahead of six on Q6_K in every cell, by 0.5 to 2.7%, and on
+Qwen3-8B in at least five of six rounds per cell (every round at pp512 and on
+real text). Both beat four everywhere. The 1.7B real-text rounds were noisy (the
+four-tile range spans 349 to 417), but eight still won five of six there. So the
+two CPUs disagree: Zen 4 favours six for Q6_K, Zen 5 eight, which a per-format
+default cannot serve. The default stays eight; a per-CPU choice (six on Zen 4
+for Q6_K) is the open option, and `--set kernels.cpu.packed_tile=6` remains the
+setting to use on a 7600.
 
 ## The bottleneck ranking (why the list is ordered as it is)
 

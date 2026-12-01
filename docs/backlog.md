@@ -13087,8 +13087,11 @@ The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
   is now `kernels.cpu.packed_tile`, default eight (S4b); the 7600 favours six on
   Q6_K in that microbench. End to end on the 7600, six is level with eight at
   pp512/pp2048 and ahead on real text, by 3.5% on Qwen3-1.7B Q6_K (every round)
-  and 2.3% on Q4_K_M (`perf/cpu.md`). Open: six for Q6_K on Zen 4, and whether
-  Q4_K or the 9950X3D should follow.
+  and 2.3% on Q4_K_M (`perf/cpu.md`). On the 9950X3D the same Q6_K comparison
+  (Qwen3-1.7B and Qwen3-8B Q6_K, six rounds) has eight ahead of six in every
+  cell by 0.5 to 2.7%, so a per-format default is ruled out. Open: a per-CPU
+  default (six for Q6_K on Zen 4), which needs a CPU property to key it on that
+  the two measured boxes actually differ by, and whether Q4_K follows on Zen 4.
 - **The MoE expert GEMMs' blocking and largest-first order are off by default**
   (`kernels.cpu.moe_blocking`, `kernels.cpu.moe_largest_first`; plan 21 S3).
   Both are bit-identical. On the 9950X3D the blocking gained on `infr bench`'s

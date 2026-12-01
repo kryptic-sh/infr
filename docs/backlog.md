@@ -96,6 +96,13 @@ Windows 11, `main` at `f67c4ced` plus the deep case).
   out either.
 - **Reproduce** (about 20 minutes, 6 of them the CPU reference):
   `INFR_DEV=Vulkan1 INFR_TOL_MODELS=qwen3-0.6b INFR_TOL_DEPTH=16384 INFR_TOL_ONLY=gpu-float cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored all --no-capture -E 'test(measure_gpu_tolerance)'`.
+- **Not on Intel or NVIDIA.** Neither the Intel Xe1 (Mesa ANV) nor the NVIDIA
+  MX550 has f16 cooperative matrices, so int8-free prefill there takes the same
+  `attn_nc_fa` path. At 16K gemma-3-1b's `gpu-float`, `gpu-float-ub32` and
+  `gpu-float-nocoopmat` pass on both, at a worst KL of 2.72e-5
+  (B-DEEP-TOLERANCE-GAPS). So the defect follows the AMD iGPU or its driver, not
+  the kernel on every device. Qwen3-0.6B, the model that shows it most, did not
+  run on either: host memory on the Xe1, the card's KV capacity on the MX550.
 - **Effect on the deep gate.** `gpu_deep_tolerance_qwen3` and
   `gpu_deep_tolerance_gemma3` fail on the iGPU until this is fixed; those runs
   set no deep row (`DEEP_TABLE`'s doc). Re-run both there after the fix.
@@ -139,6 +146,31 @@ Windows 11, `main` at `f67c4ced` plus the deep case).
   - Every other limit of every deep row is at or inside the short row's.
 - **Not measured for the deep rows**: forced wave64, the tuning rows off, and
   any device but the Windows box's two AMD GPUs (no RADV, Intel or RDNA4 run).
+- **Run on the Intel laptop (2026-12-01).** `gpu_deep_tolerance_*` on `main` at
+  `83f34846` or later, one test at a time:
+  - **Intel Xe1** (`INFR_DEV=Vulkan0`, Mesa ANV 26.3.1): gemma-3-1b and
+    Qwen3.5-0.8B pass.
+    - gemma-3's worst KL is 1.56e-5 Float (decode) and 1.08e-3 Int8 (decode).
+    - Qwen3.5's worst is 5.1e-7 Float (prefill) and 9.47e-4 Int8 (decode).
+    - Qwen3-0.6B skips: "the deep case needs 13.4 GB of host memory … 11.5 GB
+      available" on the 15 GiB laptop.
+  - **NVIDIA MX550** (`INFR_DEV=Vulkan1`, 620.73.04): gemma-3-1b and
+    Qwen3.5-0.8B pass.
+    - gemma-3's worst KL is 2.72e-5 Float and 4.59e-2 Int8 (prefill).
+    - Qwen3.5's worst is 8.8e-7 Float and 4.12e-3 Int8.
+    - Qwen3-0.6B fails without being scored, after its 16K CPU reference had
+      taken 3437.8 s: "prompt 16449 + gen 0 exceeds the session KV capacity
+      5120". The card's placement clamps that model's context to 5120.
+  - Neither device showed a "tail without a chunk boundary" line. The only line
+    the deep verdict reports as not exercised is its greedy check.
+  - The laptop's CPU took 883.9 s for gemma-3's 16K reference and 793.7 s for
+    Qwen3.5's.
+- **The deep case checks the host, not the device.** It skips a model the host's
+  memory cannot hold. On a device whose placement cannot hold `DEEP_DEPTH`
+  tokens of KV it computes the CPU reference anyway, then panics in the forced
+  run. Wanted: the same skip, decided from the device's resolved context before
+  the reference is built, so a small card says why it cannot run a model instead
+  of failing an hour in.
 - **Not covered by the deep case**: Qwen3-1.7B, Llama-3.2-1B, LFM3, ERNIE and
   every MoE model (no deep rows); the int8 kernels at `SMALL_UBATCH` and the
   static per-token decode (`deep_runs_for` leaves them out as running the same

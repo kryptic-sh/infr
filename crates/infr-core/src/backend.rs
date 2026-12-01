@@ -722,6 +722,13 @@ pub trait Backend: Send + Sync {
 
     fn sync(&self) -> Result<()>;
 
+    /// Mark the forwards recorded from now on as part of `phase`, for a backend that reports what
+    /// each dispatch computed in ([`crate::op_math`]). Ignored by default. The phase is backend
+    /// state that stays until the next call: the dense runner calls it before the batched prefill
+    /// and before the per-token forwards, and nothing else does, so a forward recorded on another
+    /// path (an MTP verify, a speculative draft) is filed under whichever phase was set last.
+    fn op_phase(&self, _phase: crate::op_math::Phase) {}
+
     /// Whether the currently loaded model is running any MoE expert layer through a paged VRAM
     /// cache (an expert bank too big to keep fully resident — see `infr_vulkan::pager::GpuPager`).
     /// Paged execution needs a host readback of the router's chosen expert ids BETWEEN a layer's

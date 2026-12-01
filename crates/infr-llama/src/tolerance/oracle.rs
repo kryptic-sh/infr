@@ -341,11 +341,13 @@ fn unix_secs(t: SystemTime) -> u64 {
 /// `vocab`, `prefill_rows`, the chunk starts, the positions, the sequence, the logits' bits, the
 /// routing (a tag,
 /// then its layers, `n_used`, `n_expert`, ids and scores' bits). An error for a run that built
-/// kernels or used the packed int8 dot: the CPU does neither, and neither is read back.
+/// kernels, used the packed int8 dot or reported what its dispatches computed in: the CPU does
+/// none of these, and none is read back.
 fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
     ensure!(
-        f.kernels.is_empty() && !f.i8_dot,
-        "a run that built kernels or used the int8 dot is not a CPU reference run"
+        f.kernels.is_empty() && !f.i8_dot && f.op_math.is_none(),
+        "a run that built kernels, used the int8 dot or reported its op math is not a CPU \
+         reference run"
     );
     let mut out = Vec::with_capacity(f.logits.len() * 4 + f.seq.len() * 4 + 64);
     let u = |out: &mut Vec<u8>, v: u64| out.extend_from_slice(&v.to_le_bytes());
@@ -425,6 +427,7 @@ fn decode(b: &[u8]) -> Result<ForcedLogits> {
         i8_dot: false,
         routing,
         chunk_starts,
+        op_math: None,
     })
 }
 

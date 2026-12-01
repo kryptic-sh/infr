@@ -21,6 +21,7 @@ use super::oracle::{Pick, Query};
 use super::{Check, PathClass, TokenScore, MIN_TOP1_SCORED};
 use crate::seam::{ForcedLogits, ForcedOn, GreedyTail, PrefillHead};
 use anyhow::{Context, Result};
+use infr_core::op_math::OpMathReport;
 
 /// The configurations of a gate's runs the greedy check drives as well: one per set of decode
 /// kernels a recording can hold (the shipped ones, the int8-free ones, and the q8 KV cache's).
@@ -193,6 +194,9 @@ pub struct GreedyRun {
     pub name: String,
     pub class: PathClass,
     pub tokens: Option<TokenScore>,
+    /// What the production generations (chained and one replay per token) computed in, over
+    /// every prompt: `docs/gpu-tolerance.md`, "The op-math report".
+    pub op_math: OpMathReport,
 }
 
 impl GreedyRun {
@@ -297,6 +301,7 @@ pub fn greedy(
         } = gpu_config(name)?;
         let near = entry(reference.case.rows(), table, class)?.steady.near_tie;
         let mut tokens = TokenScore::new(near);
+        let mut op_math = OpMathReport::default();
         let mut routed = false;
         for (pi, (label, ids)) in prompts.iter().enumerate() {
             let at = format!("{name} {label} greedy");
@@ -316,6 +321,8 @@ pub fn greedy(
             };
             let replayed = tail("one replay per token", Some(1))?;
             let chained = tail("chained", None)?;
+            op_math.merge(&replayed.op_math);
+            op_math.merge(&chained.op_math);
             // One step more than the generations sample, so the driver has a row at the position
             // of each generation's tail row.
             let stepped = test
@@ -464,11 +471,12 @@ pub fn greedy(
                 name: name.to_string(),
                 class,
                 tokens: None,
+                op_math,
             });
             continue;
         }
         log(Event::Values(&format!(
-            "{key} {name} ({class:?}), greedy:\n{}",
+            "{key} {name} ({class:?}), greedy:\n{}\nop math:\n{op_math}",
             tokens.report()
         )));
         if tokens.scored < MIN_TOP1_SCORED {
@@ -483,6 +491,7 @@ pub fn greedy(
             name: name.to_string(),
             class,
             tokens: Some(tokens),
+            op_math,
         });
     }
     if ran == 0 {
@@ -516,6 +525,7 @@ mod tests {
             recordings: 1,
             natural_stop: false,
             row: Vec::new(),
+            op_math: Default::default(),
         }
     }
 

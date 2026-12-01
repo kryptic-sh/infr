@@ -26,6 +26,75 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-OPMATH-MIXED — gate configurations whose phases mix data types (2026-12-01)
+
+Plan 23 S1's op-math report (`docs/gpu-tolerance.md`, "The op-math report") over
+every configuration the gate runs (`gate::runs_for`), from `measure_op_math` on
+all three gate prompts with four decode steps, short prompts only (no deep case
+was inventoried). Per plan 23 a phase whose Linears mix data types is a known
+defect: S5 lists these, S6 fails them. Report only: nothing here changed a bound
+or a verdict.
+
+Measured on the Windows box, 2026-12-01: Vulkan0 RX 7900 XTX and Vulkan1 Raphael
+iGPU, both on the AMD Windows driver.
+
+| Model, configuration (class)                       | RX 7900 XTX prefill   | RX 7900 XTX decode | Raphael prefill | Raphael decode |
+| -------------------------------------------------- | --------------------- | ------------------ | --------------- | -------------- |
+| Qwen3-0.6B `gpu` (Int8)                            | Int8                  | Int8 **mixed**     | Int8            | Int8 **mixed** |
+| Qwen3-0.6B `gpu-ub32` (Int8)                       | Int8 **mixed**        | Int8 **mixed**     | Int8 **mixed**  | Int8 **mixed** |
+| Qwen3-0.6B `gpu-float` (Float)                     | F16-operand           | F32                | F32             | F32            |
+| Qwen3-0.6B `gpu-float-ub32` (Float)                | F16-operand **mixed** | F32                | F32             | F32            |
+| Qwen3-0.6B `gpu-float-static` (Float)              | F16-operand           | F32                | F32             | F32            |
+| Qwen3-0.6B `gpu-kv-q8-float` (KvQ8)                | F16-operand, KV q8_0  | F32, KV q8_0       | F32, KV q8_0    | F32, KV q8_0   |
+| gemma-3-1b `gpu` (Int8)                            | Int8 **mixed**        | Int8 **mixed**     | Int8            | Int8 **mixed** |
+| gemma-3-1b `gpu-ub32` (Int8)                       | Int8 **mixed**        | Int8 **mixed**     | Int8            | Int8 **mixed** |
+| gemma-3-1b `gpu-float`, `-ub32`, `-static`         | F16-operand           | F32                | F32             | F32            |
+| gemma-3-1b `gpu-float-nocoopmat*` (FloatNoCoopmat) | F32                   | F32                | F32             | F32            |
+
+Attention computed in F32 in every phase of every run here (short prompts: no
+cooperative-matrix attention tile ran), and the KV format was f16 except in
+`gpu-kv-q8-float`. No dispatch went untagged under the per-dispatch check (a
+dispatch carrying neither a data type nor a neutral mark): the table is from the
+runs re-taken under it, which reproduced the first runs' report line for line.
+
+The mixed phases, with the Linear kernels of each data type the report named:
+
+- **Shipped int8 decode, both models, both devices**: f32 dequant GEMVs
+  (`native_q4k_rm2_reg`, `native_q6k`; on gemma-3 also `native_q5_0`,
+  `native_q8_0`) beside the int8 GEMVs (`native_mmv_mrow_*`). For the same
+  weight formats both classes run, so some decode Linears of a format miss the
+  int8 tier. Not established which: by code reading, the int8 decode tier's
+  gates in `mmv_mw_choice` (`infr-vulkan/src/adapter.rs`) are the candidates:
+  its size floor (a weight under 2 Mi elements, such as Qwen3-0.6B's 1024 by
+  1024 K and V projections, keeps the f32 GEMV) and the per-format
+  `mmv_mw.decode_int8` (off for Q8_0 by default). Next: record the shapes per
+  tag, or read them off `INFR_PROF_OP_SHAPES`.
+- **Qwen3-0.6B `gpu-ub32` prefill, both devices, and `gpu-float-ub32` prefill on
+  the RX 7900 XTX**: the same f32 GEMVs (`native_q4k_rm2_reg`, `native_q6k`, and
+  their `_res`/`_rm2` builds in the float run) beside the int8 or
+  cooperative-matrix GEMMs. Likely a prefill chunk of one or a few rows at the
+  32-row chunk height taking the GEMV route; not confirmed.
+- **gemma-3-1b `gpu` and `gpu-ub32` prefill on the RX 7900 XTX**: the
+  cooperative-matrix GEMMs for the Q5_0 and Q8_0 Linears
+  (`native_gemm_warp_q5_0*`, `native_gemm_warp_q8_0*`, F16 operands) beside the
+  int8 cooperative-matrix GEMMs for Q4_K and Q6_K (`native_gemm_i8cm_q4k_m`,
+  `native_gemm_i8cm_q6k_m`). The Int8 row is held to a prefill whose q/k/v,
+  gate/up and head Linears do not run int8 there.
+- **Forced `gemv.kq_fma` on gemma-3-1b** (the test
+  `gpu_seam_tolerance_op_math_reports_a_mixed_decode`): decode
+  `native_gemv_kq_fma_q4k*`/`_q6k*` and `native_q5_0`/`native_q8_0` (F32) beside
+  `native_mmv_mrow_q5_0_o4_m4` (Int8) on both devices; on the RX 7900 XTX its
+  prefill is the mixed one above.
+
+By code reading only, to confirm on that device (plan 23's expected list):
+`gemv.kq_fma` decode on devices whose int8 dot is not accelerated (it is on by
+default there: K-quant decode Linears on f32, the rest int8; the RX 580 class
+and any device the tuning table marks so), the RX 9060 XT RADV Q4_K float-decode
+row, and possibly the RDNA4 Windows int8 cooperative-matrix row. Not
+inventoried: the deep (16K) cases, whose attention may take other kernels; the
+Xe1 and the MX550; routed-expert models (whose f32 router reads as mixed beside
+int8 experts by construction, a question for S5).
+
 ### B-TEST-SUITE-CPU-BOUND — the workspace suite's wall time is set by its CPU work, not its slowest test (2026-12-01)
 
 **Kind:** test-suite speed, scoped out of the slice that split the slowest

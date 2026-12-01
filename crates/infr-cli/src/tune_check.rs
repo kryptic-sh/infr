@@ -4,6 +4,7 @@
 use super::{resolve, selected_backend, tune_backend, Backend};
 use anyhow::anyhow;
 use infr_core::config::Config;
+use infr_core::op_math::{OpMathReport, PhaseMath};
 use infr_llama::tolerance::gate::{self, Event, FileIdentity, Overridden};
 use infr_llama::tolerance::{Check, Limit, PathClass};
 use std::path::{Path, PathBuf};
@@ -39,6 +40,8 @@ struct CheckSection {
     /// `(phase, check)`. The phase is where the rows came from (`first`, `prefill`, `decode`),
     /// or what else was compared (`routing`, `tokens`).
     checks: Vec<(String, Check)>,
+    /// What the configuration's dispatches computed in, per phase (the op-math report).
+    op_math: Option<OpMathReport>,
 }
 
 /// What `infr tune check` reports: the same content for the text table and the JSON document.
@@ -128,6 +131,11 @@ impl CheckReport {
                         if c.pass { "ok" } else { "FAIL" }
                     ));
                 }
+                if let Some(om) = &s.op_math {
+                    for l in om.to_string().lines() {
+                        line(format_args!("  op math  {l}"));
+                    }
+                }
             }
         };
         section("", &self.runs);
@@ -169,6 +177,10 @@ impl CheckReport {
                             "set": o.set,
                             "ran": o.ran,
                         })).collect::<Vec<_>>(),
+                        "op_math": s.op_math.as_ref().map(|om| serde_json::json!({
+                            "prefill": phase_json(&om.prefill),
+                            "decode": phase_json(&om.decode),
+                        })),
                         "checks": s.checks.iter().map(|(phase, c)| {
                             let (limit, bound) = match c.limit {
                                 Limit::AtMost(b) => ("at_most", b),
@@ -209,6 +221,28 @@ impl CheckReport {
             "not_exercised": self.not_exercised,
         })
     }
+}
+
+/// One phase of an op-math report in `infr tune check --json`: the effective class, whether its
+/// Linears mixed classes, the data types and KV formats, and any op that went untagged.
+fn phase_json(p: &PhaseMath) -> serde_json::Value {
+    let names =
+        |v: &[infr_core::op_math::Math]| v.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+    serde_json::json!({
+        "effective": p.effective().map(|c| c.to_string()),
+        "mixed": p.mixed(),
+        "linear": names(&p.linear),
+        "attention": names(&p.attention),
+        "kv": p.kv.iter().map(|d| format!("{d:?}")).collect::<Vec<_>>(),
+        "linear_kernels": p.linear_kernels().iter().map(|(m, k)| serde_json::json!({
+            "kernel": k,
+            "math": m.to_string(),
+        })).collect::<Vec<_>>(),
+        "untagged": p.untagged.iter().map(|(_, op, kernel)| serde_json::json!({
+            "op": op,
+            "kernel": kernel,
+        })).collect::<Vec<_>>(),
+    })
 }
 
 /// A measured value or a bound as the check table prints it: a whole number as one, a value of
@@ -376,6 +410,7 @@ pub(crate) fn run(model: &str, json: bool, cfg: &Arc<Config>) -> anyhow::Result<
                 .into_iter()
                 .map(|(phase, c)| (phase.to_string(), c))
                 .collect(),
+            op_math: r.op_math.clone(),
         })
         .collect();
     report.greedy = verdict
@@ -398,6 +433,7 @@ pub(crate) fn run(model: &str, json: bool, cfg: &Arc<Config>) -> anyhow::Result<
                 .into_iter()
                 .map(|c| ("tokens".to_string(), c))
                 .collect(),
+            op_math: Some(r.op_math.clone()),
         })
         .collect();
     report.failures = verdict.failures();
@@ -570,6 +606,25 @@ mod tests {
         assert!(e.to_string().contains("no row for"), "{e}");
     }
 
+    /// An op-math report whose decode Linears mixed int8 and f32.
+    fn mixed_decode() -> OpMathReport {
+        use infr_core::op_math::{DispatchTag, Int8Act, Math, OpRole, Phase};
+        let tag = |math, kernel| DispatchTag {
+            phase: Phase::Decode,
+            role: OpRole::Linear,
+            math: Some(math),
+            kv: None,
+            kernel,
+        };
+        OpMathReport::from_tags(
+            &[
+                tag(Math::Int8(Int8Act::Block32), "native_mmv_mrow_q5_0"),
+                tag(Math::F32, "native_gemv_kq_fma_q4k"),
+            ],
+            &[],
+        )
+    }
+
     fn report(measured: f64, failures: Vec<String>) -> CheckReport {
         CheckReport {
             row: "M.gguf".into(),
@@ -591,12 +646,14 @@ mod tests {
                     ("decode".into(), Check::at_most("kl_max", measured, 1e-4)),
                     ("decode".into(), Check::at_least("top1_scored", 90.0, 16.0)),
                 ],
+                op_math: Some(mixed_decode()),
             }],
             greedy: vec![CheckSection {
                 config: "gpu".into(),
                 class: "Int8".into(),
                 overridden: Vec::new(),
                 checks: vec![("tokens".into(), Check::at_most("token_misses", 0.0, 0.0))],
+                op_math: None,
             }],
             failures,
             not_exercised: Vec::new(),
@@ -641,6 +698,17 @@ mod tests {
         assert_eq!(j["greedy"][0]["config"], "gpu");
         assert_eq!(j["not_exercised"], serde_json::json!([]));
         assert_eq!(j["runs"][0]["overridden"], serde_json::json!([]));
+        // The op-math report: in the text under its configuration, and per phase in the JSON.
+        assert!(
+            text.contains("  op math  decode: Int8 MIXED; linear F32 Int8/b32;"),
+            "{text}"
+        );
+        assert!(text.contains("native_gemv_kq_fma_q4k=F32"), "{text}");
+        let om = &j["runs"][0]["op_math"];
+        assert_eq!(om["decode"]["mixed"], true);
+        assert_eq!(om["decode"]["effective"], "Int8");
+        assert_eq!(om["prefill"]["effective"], serde_json::Value::Null);
+        assert_eq!(j["greedy"][0]["op_math"], serde_json::Value::Null);
 
         let red = report(
             3.0e-3,

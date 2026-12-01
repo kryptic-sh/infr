@@ -25,6 +25,8 @@ pub mod iquant_grids;
 pub mod kernel_cache;
 pub mod loader;
 pub mod math;
+/// Which data type each GPU dispatch computed in, per phase of a run (the op-math report).
+pub mod op_math;
 pub mod pager;
 /// The per-op profiling seam every backend reports through — one collector, one label grammar,
 /// one report, one on/off predicate (`prof.per_op()` ANDed with the warmup-suppression flag).

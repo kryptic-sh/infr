@@ -5766,6 +5766,9 @@ pub struct ForcedLogits {
     /// The first position of each chunk of the batched prefill, in order; empty when the run
     /// scored no prefill row ([`PrefillHead::Off`]) or took no batched prefill.
     pub chunk_starts: Vec<usize>,
+    /// Which data type each phase's Linear and attention dispatches computed in (Vulkan; `None`
+    /// on the CPU): `docs/gpu-tolerance.md`, "The op-math report".
+    pub op_math: Option<infr_core::op_math::OpMathReport>,
 }
 
 /// Drive `prompt` and then `n_steps` forced tokens through `be`, capturing the logits at every
@@ -5956,6 +5959,7 @@ pub(crate) fn forced_run(
         i8_dot: false,
         routing,
         chunk_starts,
+        op_math: None,
     })
 }
 
@@ -6001,6 +6005,7 @@ pub(crate) fn forced_run_vulkan(
 ) -> AResult<ForcedLogits> {
     let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
         .map_err(|e| anyhow!("vulkan init: {e}"))?;
+    vk.record_op_math();
     let _scope = enter_model_scope(&vk, cfg);
     let bind = vulkan_upload_bind(&vk);
     // `moe_topk` writes a selection, not the scores it ranked by (`Op::MoeRoute::dst_scores`).
@@ -6009,6 +6014,7 @@ pub(crate) fn forced_run_vulkan(
     )?;
     out.kernels = vk.built_kernel_names();
     out.i8_dot = vk.capabilities().i8_dot;
+    out.op_math = Some(vk.op_math());
     Ok(out)
 }
 
@@ -6094,6 +6100,9 @@ pub struct GreedyTail {
     /// The logits after `prompt ++ ids`: one more per-token step on the same session, which feeds
     /// the last sampled token and attends over every KV row the generation wrote.
     pub row: Vec<f32>,
+    /// Which data type each phase of the generation and the step after it computed in:
+    /// `docs/gpu-tolerance.md`, "The op-math report".
+    pub op_math: infr_core::op_math::OpMathReport,
 }
 
 /// Generate `n` greedy tokens after `prompt` on a fresh Vulkan backend for `ec`'s device through
@@ -6116,6 +6125,7 @@ pub(crate) fn greedy_tail_vulkan(
 ) -> AResult<GreedyTail> {
     let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
         .map_err(|e| anyhow!("vulkan init: {e}"))?;
+    vk.record_op_math();
     // One scope over the generation and the step after it, which reuses its session.
     let _scope = enter_model_scope(&vk, cfg);
     let want_ctx = prompt.len() + n + 2;
@@ -6185,6 +6195,7 @@ pub(crate) fn greedy_tail_vulkan(
         recordings,
         natural_stop: stats.natural_stop,
         row,
+        op_math: vk.op_math(),
     })
 }
 

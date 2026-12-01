@@ -5465,6 +5465,7 @@ fn record_decode_replay(
             if skip_op.contains(&op_idx) {
                 continue;
             }
+            be_.op_math_begin(graph, op);
             // Split BETWEEN ops, never inside one (a single op can lower to several dispatches sharing
             // transient scratch whose ordering is per-recorder): once the current segment reaches the
             // cap, close it and open a fresh persistent recorder. Its leading `seed_barrier` seeds the
@@ -5553,6 +5554,7 @@ fn record_decode_replay(
                 wsub,
             )?;
         }
+        be_.op_math_end();
         for c in dyn_args.drain(..) {
             transient.extend([c.args, c.pm, c.pl, c.pacc]);
         }
@@ -5787,6 +5789,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     // `OpDispatch`. `record_decode_replay` can't even use this much — its skip set is MUTATED
     // mid-walk by the E2B `Linear`+`GatedAct` peephole.
     for (op_idx, op) in infr_core::exec::live_ops(&graph.ops, &skip_op) {
+        be_.op_math_begin(graph, op);
         // ── shutdown (SIGINT/SIGTERM) ─────────────────────────────────────────────────────────
         // Polled HERE — at the op/submit boundary INSIDE the forward — and not merely between
         // tokens, because on the devices that split (§ the splitter above) a single forward is
@@ -5945,6 +5948,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
             return Err(abort_segment(be_, rec.take(), e));
         }
     }
+    be_.op_math_end();
     for c in dyn_args.drain(..) {
         transient.extend([c.args, c.pm, c.pl, c.pacc]);
     }

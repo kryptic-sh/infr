@@ -6033,6 +6033,7 @@ pub(crate) fn generate_dense_backend_bound(
         c.moe.is_none() || moe_batched_ok
     };
     let decode_start = if prompt.len() - start > 2 && batched_prefill_ok {
+        be.op_phase(infr_core::op_math::Phase::Prefill);
         // Batch-prefill the un-cached suffix, all but the last prompt token (positions
         // start..plen-1; rows 0..start are reused from the session cache) — in UBATCH CHUNKS.
         // One giant graph would scale the internal activation/attention scratch with the whole
@@ -6628,6 +6629,9 @@ pub(crate) fn generate_dense_backend_bound(
             );
         }
     }
+    // Every forward from here on feeds one position: the decode phase of the op-math report, a
+    // prompt this call did not batch-prefill included.
+    be.op_phase(infr_core::op_math::Phase::Decode);
     let end = prompt.len() + max_new;
     let mut pos = decode_start;
     // Highest absolute position whose KV row was actually WRITTEN by a kept token this call — the

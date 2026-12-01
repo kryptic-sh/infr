@@ -18,6 +18,7 @@ use crate::seam::{ForcedLogits, ForcedOn, PrefillHead, Routing};
 use crate::{EngineConfig, SeamModel};
 use anyhow::{anyhow, Context, Result};
 use infr_core::config::tune::split_key;
+use infr_core::op_math::OpMathReport;
 
 /// One thing an evaluation reports while it runs.
 #[derive(Clone, Copy, Debug)]
@@ -853,6 +854,9 @@ pub struct RunOutcome {
     pub decode: Option<RunScore>,
     /// A routed-expert model's routing comparison, merged over every prompt.
     pub routing: Option<RouteScore>,
+    /// What the run's dispatches computed in, per phase, merged over every prompt
+    /// (`docs/gpu-tolerance.md`, "The op-math report"); `None` for a run on the CPU.
+    pub op_math: Option<OpMathReport>,
 }
 
 impl RunOutcome {
@@ -989,6 +993,7 @@ pub fn evaluate_with(
             prefill: None,
             decode: None,
             routing: None,
+            op_math: None,
         });
     }
     for (pi, (ids, r)) in reference
@@ -1012,6 +1017,16 @@ pub fn evaluate_with(
                 not_exercised.push(line);
             }
             int8_off[ri] |= on == ForcedOn::Vulkan && class == Int8 && !g.i8_dot;
+            if let Some(om) = &g.op_math {
+                log(Event::Values(&format!(
+                    "{key} {name} ({class:?}) prompt {pi} ({} tokens), op math:\n{om}",
+                    ids.len()
+                )));
+                match &mut outcomes[ri].op_math {
+                    Some(m) => m.merge(om),
+                    slot => *slot = Some(om.clone()),
+                }
+            }
             match (entry.route_near_tie, g.routing.is_some()) {
                 (Some(near), true) => {
                     let rs = score_routing(r, &g, near)
@@ -1427,6 +1442,7 @@ mod tests {
             i8_dot: false,
             routing: None,
             chunk_starts,
+            op_math: None,
         };
         let line = tail_without_boundary("gpu", 0, &run(100..120, vec![0, 64]));
         assert!(line.is_some_and(|l| l.contains("100") && l.contains("119")));

@@ -38,6 +38,7 @@ fn run(seed: u32) -> ForcedLogits {
             scores: vec![0.25; 32],
         }),
         chunk_starts: vec![0, 1],
+        op_math: None,
     }
 }
 

@@ -235,6 +235,98 @@ change the RX 7900 XTX's native prefill and change nothing measured under wave64
 (the wave64 rows-off combination was therefore not re-measured after the
 first-row split).
 
+## The op-math report
+
+For every Vulkan run the gate scores, which data type each phase actually
+computed in: plan 23's first slice, the ground the data-type bounds will stand
+on. It is a report and nothing more: no bound, row or verdict reads it.
+
+**Where the tags come from.** The Vulkan backend tags a dispatch where it
+chooses the kernel, never from a kernel name afterwards. The adapter opens each
+graph op before lowering it, with the op's role (a projection: `Linear`, a
+routed-expert FFN's router and expert GEMMs in `MoeFfn`, or a router lowered on
+its own in `MoeRoute`; attention: `Attention`, `Mla`; a KV store: `WriteKv`) and
+the KV cache formats it touches. Every recorder dispatch is marked where its
+kernel is chosen: one of matrix or attention arithmetic with its data type
+(`Recorder::math`), any other as neutral (`Recorder::neutral`: an activation
+quantize, a split-K reduce, a softmax combine, a KV dequantize, a router's
+top-k). The recorder's dispatch chokepoint files each dispatch under the open op
+and the phase the runner last marked (`Backend::op_phase`, which the dense
+runner calls before the batched prefill and before the per-token forwards; it is
+backend state, so a forward recorded on another path, an MTP verify say, is
+filed under the phase set last). Every other op is not filed at all: norms,
+RoPE, activations, residual adds, sampling; the recurrent ops (DeltaNet, short
+convolutions); DeepSeek's lightning indexer and compressed pooling, whose scores
+only select keys and pool rows; and the hyper-connection mixes, small weighted
+sums of the residual streams. A dispatch of a Linear or attention op that
+carried neither mark is kept as **untagged** with its kernel, also beside tagged
+dispatches of the same op, and so is such an op none of whose dispatches carried
+a data type: a kernel added without its mark shows instead of reading as one
+without arithmetic.
+
+**The data types** (`infr_core::op_math::Math`), by the shaders that compute in
+them:
+
+| Tag                 | What computes in it                                                                                                                                                                                                                                                                                |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `F32`               | f32 arithmetic, activations not rounded on the way in: the dequantizing GEMVs (`linear_*`, `native_gemv*`), the fp32 GEMMs (`native_gemm_fma`, `native_gemm_kq_fma`), the scalar attention kernels (`attention_kv`, `attn_partial*`, `attn_decode`, `attn_nc_fa`), `mla`                           |
+| `F16-operand`       | f16 operands, f32 accumulation: the cooperative-matrix GEMMs (`gemm_proj*`, `native_gemm`, `native_gemm_warp`, bf16 weights included, whose operands are f16) and attention tiles (`attn_qk*`, `attn_pv`, `attn_pv_warp`, `attn_flash`, `attn_flash_partial`, `attn_flash_warp`, `attn_flash_reg`) |
+| `BF16-operand`      | bf16 operands, f32 accumulation: the opt-in bf16 cooperative-matrix GEMM (`kernels.vulkan.bf16_coopmat`)                                                                                                                                                                                           |
+| `Int8/b32`          | activations quantized in 32-element blocks: `native_mmv*`, `native_gemm_mmq_*`, `native_gemm_dp4a_kq`, `native_gemm_i8cm_*`                                                                                                                                                                        |
+| `Int8/b32-outlier`  | the outlier quantizer's expert GEMMs (`quant_q8.experts_hi`)                                                                                                                                                                                                                                       |
+| `Int8/b32-two-code` | the two-code tiles (`gemm.mmq_lo`)                                                                                                                                                                                                                                                                 |
+| `Int8/row`          | the per-row-scale int8 cooperative-matrix GEMM (`kernels.vulkan.i8_row_scale`)                                                                                                                                                                                                                     |
+| `FP8`               | the opt-in FP8 cooperative-matrix GEMMs (`native_gemm_f8cm_q8_0`, `kernels.vulkan.f8_coopmat`)                                                                                                                                                                                                     |
+
+A weight stored narrower than f32 and widened exactly (a dequantized block, an
+f16 weight) is `F32`. Attention's operands are not all f32 even there: every
+attention kernel reads an f16 Q (the runner stores the RoPE output in f16) and
+the KV cache in its storage format; the tag says what the kernel's own
+arithmetic rounds, and those inputs are left to plan 23's S2 simulation. Every
+Vulkan activation quantizer works on 32-element blocks or whole rows; the CPU's
+256-element blocks have no GPU kernel.
+
+**Per phase** (`PhaseMath`): the data types of the Linears and of the attention,
+the KV formats read and written, the **effective class** (the coarsest the phase
+ran, Linears and attention together: FP8 over Int8 over BF16-operand over
+F16-operand over F32; the places of bf16 and FP8 are provisional until a
+simulation of each says where they belong) and **`mixed`**: the phase's Linears
+computed in more than one class (int8 beside float, or f16 operands beside f32;
+int8 Linears with different activation quantizers are one class). A model whose
+prompt takes no batched prefill feeds it through per-token forwards, which
+report as decode. A routed-expert model's f32 router counts as a Linear, so a
+phase whose experts run int8 reads as mixed.
+
+**Where it shows.** `ForcedLogits::op_math` and `GreedyTail::op_math` carry each
+run's report, and `RunOutcome::op_math` and `GreedyRun::op_math` the union over
+a configuration's prompts. The gate logs one block per run and prompt
+(`… op math:`); `infr tune check` prints `op math  prefill: …` and
+`op math  decode: …` under each configuration, with the Linear kernels of each
+data type under a mixed phase, and its `--json` has an `op_math` object per
+configuration. A mixed phase reads, for instance:
+
+```text
+decode: Int8 MIXED; linear F32 Int8/b32; attention F32; KV F16
+  decode linear kernels: <kernel>=F32 … <kernel>=Int8/b32
+```
+
+**Tests.** `gpu_seam_tolerance_op_math_float_runs_compute_in_no_int8`
+(Qwen3-0.6B): the Float run reports no int8 in either phase, the shipped run
+reports int8 exactly where it built an int8-activation kernel, and neither has
+an untagged op. `gpu_seam_tolerance_op_math_reports_a_mixed_decode` (gemma-3-1b,
+`gemv.kq_fma` forced on): the decode Linears are int8 and f32, and the decode
+reports mixed. `measure_op_math` (`INFR_OPMATH_MODELS`, keys of the tests' model
+list) prints the report of every configuration the gate runs. The aggregation's
+own tests are unit tests in `infr_core::op_math` and `infr_vulkan`'s `op_math`
+(a dispatch left unmarked beside a tagged one is reported; a mark still pending
+at an op boundary is dropped; every dispatch in the recorder's source is marked,
+which a test reads off the source since no device reaches them all).
+`gpu_seam_tolerance_op_math_nocoopmat_reports_no_f16_operand` (gemma-3-1b): the
+FloatNoCoopmat run reports no F16-operand dispatch, and the Float run does on a
+device with the cooperative-matrix tier. What the gate's configurations computed
+in on the devices here, and every mixed phase found, is `docs/backlog.md`
+B-OPMATH-MIXED.
+
 ## Mixing f32 and int8 prefill Linears
 
 Measured 2026-11-26 on the RX 7900 XTX under RADV with the cooperative-matrix
@@ -1946,13 +2038,15 @@ not carry.
 
 **Output.** stdout has the row and the file, then per configuration and phase
 each limit with the worst value measured over the prompts, its bound and `ok` or
-`FAIL`; then the greedy check's token counts; then, when anything failed, the
-evaluation's own description of each failure (the position, the prompt); then
-what the verdict does not cover on this device and model; then the verdict. The
-verdict is the evaluation's failure list, the one the tests assert empty, so a
-failure with no line of its own (a row that could not be scored, a chained
-decode that left other KV behind) still fails the command and is listed. **What
-was not exercised** is part of the verdict block, not a log line: where a greedy
+`FAIL`, and the configuration's op-math report over the prompts (`op math`
+lines: "The op-math report" above); then the greedy check's token counts and its
+generations' op-math report; then, when anything failed, the evaluation's own
+description of each failure (the position, the prompt); then what the verdict
+does not cover on this device and model; then the verdict. The verdict is the
+evaluation's failure list, the one the tests assert empty, so a failure with no
+line of its own (a row that could not be scored, a chained decode that left
+other KV behind) still fails the command and is listed. **What was not
+exercised** is part of the verdict block, not a log line: where a greedy
 configuration's run allowed no chain (an integrated GPU, or a device whose
 submit splitter armed during the run) no chained decode exists to compare, and a
 PASS there says so right above itself, naming the bound and the splitter's cap;
@@ -1996,10 +2090,13 @@ verdict:  PASS
 `--json` prints one document instead: `against`, `model`, `row` (`model`,
 `matched_by`), `file` (`path`, `architecture`, `name`, `quantized`, `tensors`,
 `tensor_bytes`), `device`, `tune_hash`, `pass`, `runs` and `greedy` (each an
-array of `config`, `class`, `overridden` (`path`, `set`, `ran`) and `checks`,
-and each check `phase`, `metric`, `measured`, `limit` (`at_most` or `at_least`),
-`bound` and `pass`), `failures` and `not_exercised`. The metric names are
-`kl_max`, `kl_mean`, `topk_cos_min`, `logit_dev_max`, `top1_misses`, `rank_max`,
+array of `config`, `class`, `overridden` (`path`, `set`, `ran`), `op_math`
+(`prefill` and `decode`, each `effective`, `mixed`, `linear`, `attention`, `kv`,
+`linear_kernels` (`kernel`, `math`) and `untagged` (`op`, `kernel`, the latter
+`null` for a whole op); `null` where a run had none) and `checks`, and each
+check `phase`, `metric`, `measured`, `limit` (`at_most` or `at_least`), `bound`
+and `pass`), `failures` and `not_exercised`. The metric names are `kl_max`,
+`kl_mean`, `topk_cos_min`, `logit_dev_max`, `top1_misses`, `rank_max`,
 `top1_scored`, `route_misses`, `route_scored`, `token_misses` and
 `token_scored`.
 

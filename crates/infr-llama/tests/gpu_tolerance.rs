@@ -545,6 +545,255 @@ fn gpu_seam_tolerance_nocoopmat_runs_build_no_coopmat_gemm() {
     }
 }
 
+// ─── the op-math report (`docs/gpu-tolerance.md`, "The op-math report") ──────────────
+
+/// One forced run of `case` per prompt in `prompts`, on its own argmax for [`OP_MATH_STEPS`]
+/// decode steps, scoring the prefill rows the gate scores: the op-math report merged over the
+/// prompts, and every kernel the runs built.
+fn op_math_runs(
+    case: &forced::Case,
+    edit: impl Fn(&mut infr_llama::EngineConfig),
+    prompts: &[usize],
+) -> (infr_core::op_math::OpMathReport, Vec<&'static str>) {
+    use infr_llama::seam::ForcedOn;
+    let mut report = infr_core::op_math::OpMathReport::default();
+    let mut kernels = Vec::new();
+    for &pi in prompts {
+        let ids = &case.prompts[pi];
+        let g = case
+            .model
+            .forced_logits(
+                ForcedOn::Vulkan,
+                &edit,
+                ids,
+                OP_MATH_STEPS,
+                case.head(ids),
+                None,
+                |_, row| infr_llama::tolerance::gate::argmax(row),
+            )
+            .unwrap_or_else(|e| panic!("prompt {pi}: {e:#}"));
+        report.merge(
+            g.op_math
+                .as_ref()
+                .expect("a Vulkan run reports its op math"),
+        );
+        for k in g.kernels {
+            if !kernels.contains(&k) {
+                kernels.push(k);
+            }
+        }
+    }
+    (report, kernels)
+}
+
+/// Decode steps of each [`op_math_runs`] run: the report is a set, which the first steps fill.
+const OP_MATH_STEPS: usize = 4;
+
+/// The short prompt (its prefill takes the multi-row GEMVs) and the long one (the tiled GEMMs).
+const OP_MATH_PROMPTS: &[usize] = &[0, 2];
+
+/// `phase` ran a dispatch computing in int8.
+fn int8_math(phase: &infr_core::op_math::PhaseMath) -> bool {
+    use infr_core::op_math::MathClass;
+    phase
+        .linear
+        .iter()
+        .chain(&phase.attention)
+        .any(|m| m.class() == MathClass::Int8)
+}
+
+/// Every dispatch of `report`'s Linear and attention ops was either tagged with a data type or
+/// marked as doing no arithmetic, every such op had a tagged dispatch, and both phases ran
+/// Linears and attention: a report with a phase missing says nothing of it.
+fn assert_op_math_complete(what: &str, report: &infr_core::op_math::OpMathReport) {
+    let untagged: Vec<_> = report.untagged().collect();
+    assert!(
+        untagged.is_empty(),
+        "{what}: ops ran a kernel that carried no data type: {untagged:?}"
+    );
+    for (phase, p) in [("prefill", &report.prefill), ("decode", &report.decode)] {
+        assert!(
+            !p.linear.is_empty() && !p.attention.is_empty(),
+            "{what}: the {phase} phase reports no Linear or no attention: {p}"
+        );
+    }
+}
+
+/// The op-math report says what a run computed in, and holds against the kernels it built: on
+/// Qwen3-0.6B a Float run computes in no int8 data type in either phase, the shipped run does
+/// wherever it built an int8-activation kernel and does not where it built none, and no Linear or
+/// attention op of either goes untagged. Taken with the packed int8 dot set on over a table row
+/// that turns it off (`forced::int8_on`), as the int8-free kernel check is.
+#[test]
+#[ignore = "needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
+fn gpu_seam_tolerance_op_math_float_runs_compute_in_no_int8() {
+    let _guard = forced::watchdog("the op-math float check", forced::GATE_TIMEOUT);
+    let Some(case) = forced::open_or_skip("qwen3-0.6b") else {
+        return;
+    };
+    let Some(device) = forced::device_for("qwen3-0.6b", case.bytes) else {
+        return;
+    };
+    let int8_kernel = |k: &&str| INT8_KERNEL_MARKERS.iter().any(|m| k.contains(m));
+    let (shipped, shipped_k) = op_math_runs(&case, forced::int8_on, OP_MATH_PROMPTS);
+    let (float, float_k) = op_math_runs(
+        &case,
+        |c| {
+            forced::int8_on(c);
+            forced::gpu_config_edit("gpu-float")(c);
+        },
+        OP_MATH_PROMPTS,
+    );
+    eprintln!("{device}\nshipped:\n{shipped}\nfloat:\n{float}");
+    assert_op_math_complete("shipped", &shipped);
+    assert_op_math_complete("float", &float);
+    for (phase, p) in [("prefill", &float.prefill), ("decode", &float.decode)] {
+        assert!(
+            !int8_math(p),
+            "the Float run's {phase} computed in int8: {p}"
+        );
+    }
+    let built = shipped_k.iter().any(int8_kernel);
+    let reported = int8_math(&shipped.prefill) || int8_math(&shipped.decode);
+    assert_eq!(
+        reported,
+        built,
+        "the shipped run {} an int8-activation kernel and its report {} int8: the tags and the \
+         kernels disagree",
+        if built { "built" } else { "built no" },
+        if reported { "has" } else { "has no" },
+    );
+    assert!(
+        !float_k.iter().any(int8_kernel),
+        "the Float run built int8 kernels"
+    );
+    if !built {
+        eprintln!(
+            "this device's shipped run builds no int8 kernel: the shipped report could not show \
+             int8 here"
+        );
+    }
+}
+
+/// The F16-operand tag follows the cooperative-matrix tier: on gemma-3-1b the FloatNoCoopmat run
+/// reports no F16-operand dispatch in either phase, while the Float run does on a device with the
+/// tier (its prefill GEMMs), so the check can fail there; on a device without it the two report
+/// the same data types, which is printed and is all that can be said.
+#[test]
+#[ignore = "needs gemma-3-1b-it Q4_K_M and a Vulkan GPU"]
+fn gpu_seam_tolerance_op_math_nocoopmat_reports_no_f16_operand() {
+    use infr_core::op_math::{MathClass, PhaseMath};
+    let _guard = forced::watchdog("the op-math coopmat check", forced::GATE_TIMEOUT);
+    let Some(case) = forced::open_or_skip("gemma3-1b") else {
+        return;
+    };
+    let Some(device) = forced::device_for("gemma3-1b", case.bytes) else {
+        return;
+    };
+    let f16 = |p: &PhaseMath| {
+        p.linear
+            .iter()
+            .chain(&p.attention)
+            .any(|m| m.class() == MathClass::F16Operand)
+    };
+    let edit = |name: &'static str| {
+        move |c: &mut infr_llama::EngineConfig| forced::gpu_config_edit(name)(c)
+    };
+    let (float, _) = op_math_runs(&case, edit("gpu-float"), OP_MATH_PROMPTS);
+    let (without, _) = op_math_runs(&case, edit("gpu-float-nocoopmat"), OP_MATH_PROMPTS);
+    eprintln!("{device}\nfloat:\n{float}\nwithout the tier:\n{without}");
+    assert_op_math_complete("float", &float);
+    assert_op_math_complete("without the tier", &without);
+    for (phase, p) in [("prefill", &without.prefill), ("decode", &without.decode)] {
+        assert!(
+            !f16(p),
+            "the run with the cooperative-matrix tier off computed in f16 operands in its \
+             {phase}: {p}"
+        );
+    }
+    if f16(&float.prefill) || f16(&float.decode) {
+        assert_ne!(float, without, "the tier's switch changed no data type");
+    } else {
+        eprintln!(
+            "this device's Float run reports no F16-operand dispatch: the check above could not \
+             have failed here"
+        );
+        assert_eq!(
+            (&float.prefill.linear, &float.decode.linear),
+            (&without.prefill.linear, &without.decode.linear),
+            "the tier's switch changed the Linears' data types on a device without the tier"
+        );
+    }
+}
+
+/// A configuration known to mix data types in a phase reports it: gemma-3-1b with the fp32
+/// K-quant decode GEMV forced on (`gemv.kq_fma`, `docs/backlog.md` B-OPMATH-MIXED) runs its
+/// K-quant decode Linears on the fp32 GEMVs while its Q5_0 Linears, whose rows are not whole
+/// K-quant superblocks, keep the int8 GEMV, so its decode is mixed, with both classes among the
+/// decode Linears' data types. Skipped with a printed line on a device whose decode runs no
+/// int8 kernel at all.
+#[test]
+#[ignore = "needs gemma-3-1b-it Q4_K_M and a Vulkan GPU"]
+fn gpu_seam_tolerance_op_math_reports_a_mixed_decode() {
+    use infr_core::op_math::MathClass;
+    let _guard = forced::watchdog("the op-math mixed check", forced::GATE_TIMEOUT);
+    let Some(case) = forced::open_or_skip("gemma3-1b") else {
+        return;
+    };
+    let Some(device) = forced::device_for("gemma3-1b", case.bytes) else {
+        return;
+    };
+    let (r, _) = op_math_runs(
+        &case,
+        |c| {
+            forced::int8_on(c);
+            c.kernels.vulkan.tune.pin("gemv.kq_fma", "true");
+        },
+        &[1],
+    );
+    eprintln!("{device}, gemv.kq_fma forced on:\n{r}");
+    assert_op_math_complete("gemv.kq_fma", &r);
+    if !int8_math(&r.decode) {
+        eprintln!("skip: this device's decode runs no int8 kernel, so nothing mixes with f32");
+        return;
+    }
+    let classes: Vec<MathClass> = r.decode.linear.iter().map(|m| m.class()).collect();
+    assert!(
+        classes.contains(&MathClass::F32) && classes.contains(&MathClass::Int8),
+        "the decode Linears are not int8 and f32: {}",
+        r.decode
+    );
+    assert!(r.decode.mixed(), "a mixed decode is not reported mixed");
+    assert!(r.mixed());
+}
+
+/// A measurement, not a gate: the op-math report of every configuration the gate runs
+/// ([`infr_llama::tolerance::gate::runs_for`]) on the models named in `INFR_OPMATH_MODELS`
+/// (keys of [`forced::MODELS`]), over all three prompts, one block per configuration.
+#[test]
+#[ignore = "measurement: needs cached models and a Vulkan GPU"]
+fn measure_op_math() {
+    let Ok(keys) = std::env::var("INFR_OPMATH_MODELS") else {
+        eprintln!("skip: INFR_OPMATH_MODELS unset");
+        return;
+    };
+    for key in keys.split(',') {
+        let Some(case) = forced::open_or_skip(key) else {
+            continue;
+        };
+        let Some(device) = forced::device_for(key, case.bytes) else {
+            continue;
+        };
+        let table = forced::table_name(key);
+        let runs = infr_llama::tolerance::gate::runs_for(table)
+            .unwrap_or_else(|| panic!("{table} has no row"));
+        for (name, class) in runs {
+            let (r, _) = op_math_runs(&case, forced::gpu_config_edit(name), &[0, 1, 2]);
+            eprintln!("OPMATH {key} on {device}: {name} ({class:?})\n{r}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_tolerance_synthetic_f32() {

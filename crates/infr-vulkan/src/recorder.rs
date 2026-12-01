@@ -11,6 +11,7 @@ use std::collections::HashSet;
 
 use ash::vk;
 
+use infr_core::op_math::{Int8Act, Math};
 use infr_core::{backend::Buffer, error::Result};
 
 use super::gpu_wait::SubmitDesc;
@@ -1227,6 +1228,9 @@ pub struct Recorder<'a> {
     /// Dispatches in every command buffer this recorder submitted itself, whether still in
     /// `flushed` or already waited for.
     flushed_dispatches: std::cell::Cell<usize>,
+    /// The backend records what each dispatch computes in (`op_math`): read once here, so a
+    /// recorder of a backend that does not pays one bool per dispatch.
+    math_on: bool,
 }
 
 /// Intern a profiling shape label, leaking each DISTINCT string at most ONCE and handing back the
@@ -1439,6 +1443,7 @@ impl<'a> Recorder<'a> {
             failed: RefCell::new(None),
             flushed: RefCell::new(std::collections::VecDeque::new()),
             flushed_dispatches: std::cell::Cell::new(0),
+            math_on: backend.op_math_log().on(),
         })
     }
 
@@ -1549,6 +1554,28 @@ impl<'a> Recorder<'a> {
         self.suppress.set(on);
     }
 
+    /// The next dispatch computes in `m` (the op-math report, `crate::op_math`). Each dispatch of
+    /// matrix or attention arithmetic is preceded by it where its kernel is chosen; the mark is
+    /// taken by the one dispatch after it.
+    pub(crate) fn math(&self, m: Math) {
+        if self.math_on {
+            self.be
+                .op_math_log()
+                .mark_next(crate::op_math::Mark::Math(m));
+        }
+    }
+
+    /// The next dispatch does no matrix or attention arithmetic of its own (an activation
+    /// quantize, a reduce or combine, plumbing): [`Self::math`]'s counterpart, so a dispatch with
+    /// neither mark shows as untagged in the op-math report.
+    pub(crate) fn neutral(&self) {
+        if self.math_on {
+            self.be
+                .op_math_log()
+                .mark_next(crate::op_math::Mark::Neutral);
+        }
+    }
+
     /// Override the label of the NEXT dispatch's timestamp (INFR_PROF_OPS). Consumed once — a
     /// pre-set override wins over the automatic kernel-name label AND over the shape itemizers
     /// below. No-op without prof_ops.
@@ -1641,8 +1668,11 @@ impl<'a> Recorder<'a> {
     fn stamp(&self, label: &'static str) {
         // Every dispatch funnels through here, so this is also where the recorder counts them —
         // the submit splitter (`Recorder::dispatches`) needs the count whether or not INFR_PROF_OPS
-        // is on.
+        // is on — and where the op-math log files them.
         self.dispatches.set(self.dispatches.get() + 1);
+        if self.math_on {
+            self.be.op_math_log().dispatched(label);
+        }
         if self.first_op.get().is_none() {
             self.first_op.set(Some(label));
         }
@@ -2126,9 +2156,18 @@ impl<'a> Recorder<'a> {
                 chunks.len(),
             );
         }
-        push[0..4].copy_from_slice(&1u32.to_ne_bytes()); // each sub-dispatch is a single input row
+        // Each sub-dispatch is a single input row.
+        push[0..4].copy_from_slice(&1u32.to_ne_bytes());
+        // Every sub-dispatch runs the one kernel the caller marked (the op-math report).
+        let mark = self
+            .math_on
+            .then(|| self.be.op_math_log().pending())
+            .flatten();
         for r in 0..rows {
             for c in &chunks {
+                if let Some(m) = mark {
+                    self.be.op_math_log().mark_next(m);
+                }
                 let base = arena_addr + c.byte_off;
                 push[8..12].copy_from_slice(&(c.n as u32).to_ne_bytes());
                 push[16..20].copy_from_slice(&(base as u32).to_ne_bytes());
@@ -2258,6 +2297,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
@@ -2290,6 +2330,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
@@ -2338,6 +2379,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
@@ -2405,6 +2447,7 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         let per_wg = 256usize >> tpo_log2;
+        self.math(Math::F32);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
@@ -2462,6 +2505,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
@@ -2494,6 +2538,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch_wide(
             k,
             &[
@@ -2560,6 +2605,7 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[24..28].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         let groups = out_f as u32 * (m as u32).div_ceil(4);
+        self.math(Math::F32);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(up), Self::vkb(y)],
@@ -2617,6 +2663,7 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         let groups = (m.div_ceil(64) * tiles_n) as u32; // both kernels use BM=64
+        self.math(Math::F16Operand);
         self.dispatch(
             kern,
             &[Self::vkb(a), Self::vkb(a), Self::vkb(c)],
@@ -2633,6 +2680,7 @@ impl<'a> Recorder<'a> {
         let kern = self.be.kernel("bw_scan", crate::gemm::bw_scan_spv(), 2, 4);
         let mut push = [0u8; 4];
         push[0..4].copy_from_slice(&(n_vec4 as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch(
             kern,
             &[Self::vkb(src), Self::vkb(dst)],
@@ -2754,6 +2802,7 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&((w_addr >> 32) as u32).to_ne_bytes());
         let groups = (m.div_ceil(64) * groups_n) as u32;
         self.tag_gemm(crate::work::Family::Matrix, m, k, n);
+        self.math(Math::F16Operand);
         self.dispatch(
             kern,
             &[Self::vkb(a), Self::vkb(a), Self::vkb(c)],
@@ -2795,6 +2844,7 @@ impl<'a> Recorder<'a> {
         // warptiles).
         let groups = (m.div_ceil(32) * (n / 128)) as u32;
         self.tag_gemm(crate::work::Family::Matrix, m, k, n);
+        self.math(Math::F16Operand);
         self.dispatch(
             kern,
             &[Self::vkb(a), Self::vkb(w), Self::vkb(c)],
@@ -2900,6 +2950,7 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&((w_addr >> 32) as u32).to_ne_bytes());
         let groups = (m.div_ceil(bm) * (n / bn)) as u32;
         self.tag_gemm(crate::work::Family::Matrix, m, k, n);
+        self.math(Math::F16Operand);
         self.dispatch(
             kern,
             &[Self::vkb(a16), Self::vkb(a16), Self::vkb(c)],
@@ -2969,6 +3020,7 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&((w_addr >> 32) as u32).to_ne_bytes());
         let groups = (m.div_ceil(bm) * (n / 128)) as u32;
         self.tag_gemm(crate::work::Family::Matrix, m, k, n);
+        self.math(Math::F16Operand);
         self.dispatch(
             kern,
             // Binding 0 is the f32 activation buffer; binding 1 filler bound to a (inert, the
@@ -3039,6 +3091,7 @@ impl<'a> Recorder<'a> {
         push[28..32].copy_from_slice(&((w_addr >> 32) as u32).to_ne_bytes());
         let groups = ((mpad / 64) * (n / 128) * splits) as u32;
         self.tag_gemm(crate::work::Family::Matrix, m, k, n);
+        self.math(Math::F16Operand);
         self.dispatch(
             kern,
             &[Self::vkb(a), Self::vkb(a), Self::vkb(partials)],
@@ -3056,6 +3109,7 @@ impl<'a> Recorder<'a> {
         rp[0..4].copy_from_slice(&(n_elems as u32).to_ne_bytes());
         rp[4..8].copy_from_slice(&(splits as u32).to_ne_bytes());
         rp[8..12].copy_from_slice(&(n_elems as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             rk,
             &[Self::vkb(partials), Self::vkb(c)],
@@ -3096,6 +3150,7 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
         let groups = nc_gemm_groups(m, n) as u32;
         self.tag_gemm_wide(crate::work::Family::Int8, m, k, n);
+        self.math(Math::Int8(Int8Act::Block32));
         self.dispatch_wide(
             kern,
             &[
@@ -3195,6 +3250,11 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&((w_addr >> 32) as u32).to_ne_bytes());
         let groups = (m.div_ceil(tile.tokens) * (n / tile.rows)) as u32;
         self.tag_gemm(crate::work::Family::Int8, m, k, n);
+        self.math(Math::Int8(if lo.is_some() {
+            Int8Act::Block32TwoCode
+        } else {
+            Int8Act::Block32
+        }));
         self.dispatch(kern, &bufs, 1, &push, groups);
     }
 
@@ -3245,6 +3305,7 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&((w_addr >> 32) as u32).to_ne_bytes());
         let groups = (m.div_ceil(tile.tokens()) * (n / tile.rows())) as u32;
         self.tag_gemm(crate::work::Family::Matrix, m, k, n);
+        self.math(Math::Int8(Int8Act::Block32));
         self.dispatch(
             kern,
             &[
@@ -3292,6 +3353,7 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
         // BM=128 (see the shader header): one workgroup covers 128 rows x 16 cols.
         let groups = (m.div_ceil(128) * (n / 16)) as u32;
+        self.math(Math::Int8(Int8Act::Block32));
         self.dispatch(
             kern,
             &[Self::vkb(qa), Self::vkb(dact), Self::vkb(w), Self::vkb(c)],
@@ -3337,6 +3399,7 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         // BM=128 (see the shader header): one workgroup covers 128 rows x 16 cols.
         let groups = (m.div_ceil(128) * (n / 16)) as u32;
+        self.math(Math::Int8(Int8Act::Block32));
         self.dispatch(
             kern,
             &[Self::vkb(qa), Self::vkb(dact), Self::vkb(qa), Self::vkb(c)],
@@ -3373,6 +3436,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&(k as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
         let groups = (m.div_ceil(128) * (n / 16)) as u32;
+        self.math(Math::Int8(Int8Act::Row));
         self.dispatch(
             kern,
             &[
@@ -3434,6 +3498,7 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
         // BM=64 (both tiles): one workgroup covers 64 rows x `bn` cols.
         let groups = (m.div_ceil(64) * (n / bn)) as u32;
+        self.math(Math::Fp8);
         self.dispatch(
             kern,
             &[Self::vkb(qa), Self::vkb(w), Self::vkb(srow), Self::vkb(c)],
@@ -3491,6 +3556,7 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
         // BM=64 (both tiles): one workgroup covers 64 rows x `bn` cols.
         let groups = (m.div_ceil(64) * (n / bn)) as u32;
+        self.math(Math::Bf16Operand);
         self.dispatch(
             kern,
             &[Self::vkb(a), Self::vkb(w), Self::vkb(c)],
@@ -3547,6 +3613,7 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&0u32.to_ne_bytes()); // w_base: unused under -DPREPACK
                                                            // BM=64 (both tiles): one workgroup covers 64 rows x `bn` cols.
         let groups = (m.div_ceil(64) * (n / bn)) as u32;
+        self.math(Math::Fp8);
         self.dispatch(
             kern,
             &[Self::vkb(qa), Self::vkb(w8), Self::vkb(srow), Self::vkb(c)],
@@ -3582,6 +3649,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&(w_base as u32).to_ne_bytes());
         let total_blocks = ((n * k) / 32) as u32;
         let groups = total_blocks.div_ceil(256);
+        self.neutral();
         self.dispatch_wide(kern, &[Self::vkb(w), Self::vkb(w8)], 1, &push, groups);
     }
 
@@ -3618,6 +3686,7 @@ impl<'a> Recorder<'a> {
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         let total_blocks = ((n * k) / 32) as u32;
         let groups = total_blocks.div_ceil(256);
+        self.neutral();
         self.dispatch_wide(kern, &[Self::vkb(w8), Self::vkb(w8)], 1, &push, groups);
     }
 
@@ -3640,6 +3709,7 @@ impl<'a> Recorder<'a> {
         let mut p = [0u8; 8];
         p[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         p[4..8].copy_from_slice(&(k as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch(
             kq,
             &[Self::vkb(a), Self::vkb(qa), Self::vkb(srow)],
@@ -3667,6 +3737,7 @@ impl<'a> Recorder<'a> {
         let mut p = [0u8; 8];
         p[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         p[4..8].copy_from_slice(&(k as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch(
             kq,
             &[Self::vkb(a), Self::vkb(qa), Self::vkb(dact_row)],
@@ -3709,6 +3780,7 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
         let groups = nc_gemm_groups(m, n) as u32;
         self.tag_gemm_wide(crate::work::Family::Int8, m, k, n);
+        self.math(Math::Int8(Int8Act::Block32));
         self.dispatch_wide(
             kern,
             &[Self::vkb(qa), Self::vkb(dact), Self::vkb(w), Self::vkb(c)],
@@ -3756,6 +3828,7 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         let groups = nc_gemm_groups(m, n) as u32;
         self.tag_gemm_wide(crate::work::Family::Int8, m, k, n);
+        self.math(Math::Int8(Int8Act::Block32TwoCode));
         self.dispatch_wide(kern, &bufs, 1, &push, groups);
     }
 
@@ -3831,6 +3904,7 @@ impl<'a> Recorder<'a> {
             bufs.push(Self::vkb(sact));
         }
         bufs.extend_from_slice(&[Self::vkb(qa), Self::vkb(c)]);
+        self.math(Math::Int8(Int8Act::Block32));
         self.dispatch_wide(kern, &bufs, 1, &push, groups);
     }
 
@@ -3883,6 +3957,7 @@ impl<'a> Recorder<'a> {
         push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&(splits as u32).to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch(
             kern,
             &[Self::vkb(a), Self::vkb(a), Self::vkb(dst)],
@@ -3955,6 +4030,7 @@ impl<'a> Recorder<'a> {
         rp[8..12].copy_from_slice(&(n_elems as u32).to_ne_bytes());
         // One thread per output element: a tall chunk of a wide output passes the guaranteed
         // `maxComputeWorkGroupCount[0]` even where the GEMM's own tile grid stays inside it.
+        self.neutral();
         self.dispatch_wide(
             rk,
             &[Self::vkb(partials), Self::vkb(c)],
@@ -3994,6 +4070,7 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         let groups = nc_gemm_groups(m, n) as u32;
         self.tag_gemm_wide(crate::work::Family::FloatTile, m, k, n);
+        self.math(Math::F32);
         self.dispatch_wide(
             kern,
             &[Self::vkb(a), Self::vkb(a), Self::vkb(c)],
@@ -4067,6 +4144,7 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         let r = residual.unwrap_or(x);
+        self.math(Math::F32);
         self.dispatch_wide(
             kern,
             &[Self::vkb(x), Self::vkb(r), Self::vkb(y)],
@@ -4138,6 +4216,7 @@ impl<'a> Recorder<'a> {
                 crate::work::Split::WideGrid,
             );
         }
+        self.math(Math::F32);
         self.dispatch_wide(
             kern,
             &[Self::vkb(x), Self::vkb(y)],
@@ -4360,6 +4439,7 @@ impl<'a> Recorder<'a> {
         // lm_head/embed); the always-on check is `false` for every current model, taking the
         // literal single dispatch below unchanged.
         if bda_gemv_needs_chunk(dtype, in_f, out_f, w_base, self.chunk_caps()) {
+            self.math(Math::F32);
             self.dispatch_gemv_chunked(
                 k,
                 dtype,
@@ -4385,6 +4465,7 @@ impl<'a> Recorder<'a> {
         }
         // Binding 0 = `x` (small filler, unread by the STREAMED shader); 1 = x; 2 = y (the sole
         // write, kept LAST so `dispatch_wide`'s tail-n_out split marks it the write).
+        self.math(Math::F32);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
@@ -4450,6 +4531,7 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
@@ -4488,6 +4570,7 @@ impl<'a> Recorder<'a> {
         push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         if bda_gemv_needs_chunk(dtype, in_f, out_f, w_base, self.chunk_caps()) {
+            self.math(Math::F32);
             self.dispatch_gemv_chunked(
                 k,
                 dtype,
@@ -4504,6 +4587,7 @@ impl<'a> Recorder<'a> {
             );
             return;
         }
+        self.math(Math::F32);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
@@ -4542,6 +4626,7 @@ impl<'a> Recorder<'a> {
         push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         if bda_gemv_needs_chunk(dtype, in_f, out_f, w_base, self.chunk_caps()) {
+            self.math(Math::F32);
             self.dispatch_gemv_chunked(
                 k,
                 dtype,
@@ -4558,6 +4643,7 @@ impl<'a> Recorder<'a> {
             );
             return;
         }
+        self.math(Math::F32);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
@@ -4596,6 +4682,7 @@ impl<'a> Recorder<'a> {
         push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         if bda_gemv_needs_chunk(dtype, in_f, out_f, w_base, self.chunk_caps()) {
+            self.math(Math::F32);
             self.dispatch_gemv_chunked(
                 k,
                 dtype,
@@ -4612,6 +4699,7 @@ impl<'a> Recorder<'a> {
             );
             return;
         }
+        self.math(Math::F32);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
@@ -4652,6 +4740,7 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        self.math(Math::Int8(Int8Act::Block32));
         self.dispatch_wide(
             k,
             &[
@@ -4736,6 +4825,7 @@ impl<'a> Recorder<'a> {
             bufs.push(Self::vkb(r));
         }
         bufs.push(Self::vkb(y));
+        self.math(Math::Int8(Int8Act::Block32));
         self.dispatch_wide(k, &bufs, 1, &push, groups);
     }
 
@@ -4785,6 +4875,7 @@ impl<'a> Recorder<'a> {
             bufs.push(Self::vkb(r));
         }
         bufs.push(Self::vkb(y));
+        self.math(Math::Int8(Int8Act::Block32));
         self.dispatch_wide(k, &bufs, 1, &push, (out_f as u32).div_ceil(warps));
     }
 
@@ -4901,6 +4992,7 @@ impl<'a> Recorder<'a> {
         bufs.push(Self::vkb(y));
         // FILLER: the fused kernel has only 2-3 bindings but the BDA-read weight's SSBO slot
         // (binding 0) must still be a legal descriptor. x is already at binding 0 — ok.
+        self.math(Math::Int8(Int8Act::Block32));
         self.dispatch_wide(k, &bufs, 1, &push, groups);
     }
 
@@ -4966,6 +5058,7 @@ impl<'a> Recorder<'a> {
                     crate::gemm::native_sg_streamed_build_spv(dtype, true, nr, self.sg16())
                 {
                     let k = self.be.kernel_sg(name, spv, 4, 24, self.sgp());
+                    self.math(Math::F32);
                     self.dispatch_wide(k, &bufs, 1, &push, (out_f as u32).div_ceil(nr));
                     return;
                 }
@@ -4979,6 +5072,7 @@ impl<'a> Recorder<'a> {
                 {
                     let rm: u32 = 2;
                     let k = self.be.kernel(name, spv, 4, 24);
+                    self.math(Math::F32);
                     self.dispatch_wide(k, &bufs, 1, &push, (out_f as u32).div_ceil(rm));
                     return;
                 }
@@ -4988,6 +5082,7 @@ impl<'a> Recorder<'a> {
                     crate::gemm::native_rm_streamed_build_spv(dtype, true, rm)
                 {
                     let k = self.be.kernel(name, spv, 4, 24);
+                    self.math(Math::F32);
                     self.dispatch_wide(k, &bufs, 1, &push, (out_f as u32).div_ceil(rm));
                     return;
                 }
@@ -4996,6 +5091,7 @@ impl<'a> Recorder<'a> {
         let (name, spv) = crate::gemm::native_streamed_build_spv(dtype, true)
             .expect("native streamed GEMV res spv");
         let k = self.be.kernel(name, spv, 4, 24);
+        self.math(Math::F32);
         self.dispatch_wide(k, &bufs, 1, &push, (rows * out_f) as u32);
     }
 
@@ -5096,6 +5192,7 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&row_bytes.to_ne_bytes());
         // Saturating: a table of 2^32 rows or more is never out of range by this test.
         push[24..28].copy_from_slice(&u32::try_from(n_rows).unwrap_or(u32::MAX).to_ne_bytes());
+        self.neutral();
         self.dispatch(
             k,
             &[Self::vkb(ids), Self::vkb(ids), Self::vkb(dst)],
@@ -5129,6 +5226,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(ne as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&u32::try_from(n_rows).unwrap_or(u32::MAX).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(table), Self::vkb(ids), Self::vkb(dst)],
@@ -5214,6 +5312,7 @@ impl<'a> Recorder<'a> {
         // push[12..16] = w_base, 0 (the residual GEMV never reads stacked experts).
         push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        self.math(Math::Int8(Int8Act::Block32));
         self.dispatch_wide(
             k,
             &[
@@ -5291,6 +5390,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&eps.to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(w), Self::vkb(dst)],
@@ -5386,6 +5486,7 @@ impl<'a> Recorder<'a> {
         } else {
             self.be.kernel(name, spv, bufs.len(), 60)
         };
+        self.math(Math::F32);
         self.dispatch_wide(k, &bufs, 1, &push, rows * n_head);
     }
 
@@ -5407,6 +5508,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&rows.to_ne_bytes());
         push[4..8].copy_from_slice(&kv_len.to_ne_bytes());
         push[8..12].copy_from_slice(&top_k.to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(k, &[Self::vkb(idx), Self::vkb(dst)], 1, &push, rows);
     }
 
@@ -5454,6 +5556,7 @@ impl<'a> Recorder<'a> {
         push[16..20].copy_from_slice(&n_iter.to_ne_bytes());
         // `pre` and (with gates) `post` + `comb` are the writes — the trailing bindings.
         let n_out = if gates.is_some() { 3 } else { 1 };
+        self.neutral();
         self.dispatch(k, &bufs, n_out, &push, rows.div_ceil(64));
     }
 
@@ -5476,6 +5579,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&hc.to_ne_bytes());
         push[4..8].copy_from_slice(&n_embd.to_ne_bytes());
         push[8..12].copy_from_slice(&total.to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(w), Self::vkb(dst)],
@@ -5508,6 +5612,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&hc.to_ne_bytes());
         push[4..8].copy_from_slice(&n_embd.to_ne_bytes());
         push[8..12].copy_from_slice(&total.to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[
@@ -5566,6 +5671,7 @@ impl<'a> Recorder<'a> {
         {
             push[i * 4..i * 4 + 4].copy_from_slice(&v.to_ne_bytes());
         }
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(src), Self::vkb(idx), Self::vkb(dst)],
@@ -5598,6 +5704,7 @@ impl<'a> Recorder<'a> {
         // `dispatch_wide`, not `dispatch`: one thread per output element puts `blocks*n_embd`
         // over `MAX_GROUP_COUNT_X` on a real V4 context (a CSA layer's block count is
         // `ceil(n_ctx/4)`), and the shader recovers the flat index across the 2-D split.
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(values), Self::vkb(scores), Self::vkb(dst)],
@@ -5647,6 +5754,7 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&scale.to_ne_bytes());
         push[24..28].copy_from_slice(&pos.to_ne_bytes());
         push[28..32].copy_from_slice(&block_ratio.to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[
@@ -5705,6 +5813,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&eps.to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(w), Self::vkb(y)],
@@ -5725,6 +5834,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&eps.to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(y)],
@@ -5755,6 +5865,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&eps.to_ne_bytes());
+        self.neutral();
         self.dispatch(
             k,
             &[Self::vkb(x), Self::vkb(w), Self::vkb(b), Self::vkb(y)],
@@ -5783,6 +5894,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&eps.to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(w), Self::vkb(y)],
@@ -5818,6 +5930,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&eps.to_ne_bytes());
         // Binding order MUST be x, w, z, y (matches the shader's -DGATE layout) — `y` last so the
         // hazard tracker's `n_out=1` marks only the true output as written (see the shader's doc).
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(w), Self::vkb(z), Self::vkb(y)],
@@ -5839,6 +5952,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&scale.to_ne_bytes());
+        self.neutral();
         self.dispatch(k, &[Self::vkb(x), Self::vkb(y)], 1, &push, rows as u32);
     }
 
@@ -5861,6 +5975,7 @@ impl<'a> Recorder<'a> {
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch(
             k,
             &[Self::vkb(x), Self::vkb(scale_buf), Self::vkb(y)],
@@ -5918,6 +6033,7 @@ impl<'a> Recorder<'a> {
                 } else {
                     self.be.kernel("rope_ff", crate::gemm::rope_ff_spv(), 4, 28)
                 };
+                self.neutral();
                 self.dispatch_wide(
                     k,
                     // ff BEFORE y: the trailing `n_out` bindings are the hazard-tracked writes,
@@ -5939,6 +6055,7 @@ impl<'a> Recorder<'a> {
                 } else {
                     self.be.kernel("rope", crate::gemm::rope_spv(), 3, 28)
                 };
+                self.neutral();
                 self.dispatch_wide(
                     k,
                     &[Self::vkb(x), Self::vkb(freqs), Self::vkb(y)],
@@ -5985,6 +6102,7 @@ impl<'a> Recorder<'a> {
                 let k = self
                     .be
                     .kernel("rope_f16_ff", crate::gemm::rope_f16_ff_spv(), 4, 28);
+                self.neutral();
                 self.dispatch_wide(
                     k,
                     &[Self::vkb(x), Self::vkb(freqs), Self::vkb(ff), Self::vkb(y)],
@@ -5997,6 +6115,7 @@ impl<'a> Recorder<'a> {
                 let k = self
                     .be
                     .kernel("rope_f16", crate::gemm::rope_f16_spv(), 3, 28);
+                self.neutral();
                 self.dispatch_wide(
                     k,
                     &[Self::vkb(x), Self::vkb(freqs), Self::vkb(y)],
@@ -6041,6 +6160,7 @@ impl<'a> Recorder<'a> {
                 let k =
                     self.be
                         .kernel("rope_f16_dyn_ff", crate::gemm::rope_f16_dyn_ff_spv(), 5, 28);
+                self.neutral();
                 self.dispatch_wide(
                     k,
                     &[
@@ -6059,6 +6179,7 @@ impl<'a> Recorder<'a> {
                 let k = self
                     .be
                     .kernel("rope_f16_dyn", crate::gemm::rope_f16_dyn_spv(), 4, 28);
+                self.neutral();
                 self.dispatch_wide(
                     k,
                     &[
@@ -6118,6 +6239,7 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(window as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&scale.to_ne_bytes());
         push[32..36].copy_from_slice(&(cap as u32).to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch_wide(
             kern,
             &[Self::vkb(q), Self::vkb(kc), Self::vkb(vc), Self::vkb(o)],
@@ -6168,6 +6290,7 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(window as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&scale.to_ne_bytes());
         push[32..36].copy_from_slice(&(cap as u32).to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch_wide(
             kern,
             // `o` LAST: the trailing `n_out` bindings are the hazard-tracked writes, so the sinks
@@ -6223,6 +6346,7 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(window as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&scale.to_ne_bytes());
         push[32..36].copy_from_slice(&(cap as u32).to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch_wide(
             kern,
             &[
@@ -6277,6 +6401,7 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(window as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&scale.to_ne_bytes());
         push[32..36].copy_from_slice(&(cap as u32).to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch_wide(
             kern,
             &[
@@ -6357,6 +6482,7 @@ impl<'a> Recorder<'a> {
         push[32..36].copy_from_slice(&(cap as u32).to_ne_bytes());
         push[36..40].copy_from_slice(&comp_len.to_ne_bytes());
         push[40..44].copy_from_slice(&comp_ratio.to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch_wide(kern, &bufs, 1, &push, (q_len * nh) as u32);
     }
 
@@ -6426,6 +6552,7 @@ impl<'a> Recorder<'a> {
         push[40..44].copy_from_slice(&((k_addr >> 32) as u32).to_ne_bytes());
         push[44..48].copy_from_slice(&(v_addr as u32).to_ne_bytes());
         push[48..52].copy_from_slice(&((v_addr >> 32) as u32).to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch_wide(
             kern,
             &[Self::vkb(q), Self::vkb(kc), Self::vkb(vc), Self::vkb(o)],
@@ -6496,6 +6623,7 @@ impl<'a> Recorder<'a> {
         p[16..20].copy_from_slice(&(nkv as u32).to_ne_bytes());
         p[20..24].copy_from_slice(&scale.to_ne_bytes());
         let qk_tiles = (mpad / 64) * (kv_pad / qk_bn);
+        self.math(Math::F16Operand);
         self.dispatch3(
             kqk,
             &[Self::vkb(q), Self::vkb(kc), Self::vkb(s)],
@@ -6516,6 +6644,7 @@ impl<'a> Recorder<'a> {
         ps[8..12].copy_from_slice(&(kv_len as u32).to_ne_bytes());
         ps[12..16].copy_from_slice(&(pos_offset as u32).to_ne_bytes());
         ps[16..20].copy_from_slice(&(window as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch3(ksm, &[Self::vkb(s)], 1, &ps, mpad, 1, nh as u32);
 
         // stage 3: O = P·V  (one coopmat GEMM per head). Split-K when under-occupied: at high ctx
@@ -6556,6 +6685,7 @@ impl<'a> Recorder<'a> {
         pp[36..40].copy_from_slice(&(window as u32).to_ne_bytes());
         let pv_tiles = (mpad / 64) * (hdu / pv_bn);
         let pv_out = if n_splits == 1 { attn } else { pv_part };
+        self.math(Math::F16Operand);
         self.dispatch3(
             kpv,
             &[Self::vkb(s), Self::vkb(vc), Self::vkb(pv_out)],
@@ -6574,6 +6704,7 @@ impl<'a> Recorder<'a> {
             let mut pr = [0u8; 8];
             pr[0..4].copy_from_slice(&total.to_ne_bytes());
             pr[4..8].copy_from_slice(&n_splits.to_ne_bytes());
+            self.neutral();
             self.dispatch_wide(
                 kr,
                 &[Self::vkb(pv_part), Self::vkb(attn)],
@@ -6682,6 +6813,7 @@ impl<'a> Recorder<'a> {
             p[12..16].copy_from_slice(&(nkv as u32).to_ne_bytes());
             p[16..20].copy_from_slice(&(hd as u32).to_ne_bytes());
             p[20..24].copy_from_slice(&(pos_offset as u32).to_ne_bytes());
+            self.math(Math::F16Operand);
             self.dispatch(
                 k,
                 &[Self::vkb(q), Self::vkb(kc), Self::vkb(vc), Self::vkb(attn)],
@@ -6753,6 +6885,7 @@ impl<'a> Recorder<'a> {
             pp[40..44].copy_from_slice(&(v_addr as u32).to_ne_bytes());
             pp[44..48].copy_from_slice(&((v_addr >> 32) as u32).to_ne_bytes());
         }
+        self.math(Math::F16Operand);
         self.dispatch3(
             kp,
             &[
@@ -6782,6 +6915,7 @@ impl<'a> Recorder<'a> {
         pc2[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());
         pc2[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
         pc2[12..16].copy_from_slice(&n_splits.to_ne_bytes());
+        self.neutral();
         self.dispatch(
             kc2,
             &[Self::vkb(po), Self::vkb(pm), Self::vkb(pl), Self::vkb(attn)],
@@ -6844,6 +6978,7 @@ impl<'a> Recorder<'a> {
                 crate::work::Split::Flat,
             );
         }
+        self.math(Math::F32);
         self.dispatch(
             k,
             &[Self::vkb(q), Self::vkb(kc), Self::vkb(vc), Self::vkb(attn)],
@@ -6942,6 +7077,7 @@ impl<'a> Recorder<'a> {
             pp[40..44].copy_from_slice(&(v_addr as u32).to_ne_bytes());
             pp[44..48].copy_from_slice(&((v_addr >> 32) as u32).to_ne_bytes());
         }
+        self.math(Math::F16Operand);
         self.dispatch3(
             kp,
             &[
@@ -6970,6 +7106,7 @@ impl<'a> Recorder<'a> {
         pc2[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());
         pc2[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
         pc2[12..16].copy_from_slice(&n_splits.to_ne_bytes());
+        self.neutral();
         self.dispatch(
             kc2,
             &[Self::vkb(po), Self::vkb(pm), Self::vkb(pl), Self::vkb(attn)],
@@ -7002,6 +7139,7 @@ impl<'a> Recorder<'a> {
         push[4..8].copy_from_slice(&(off as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(src_off as u32).to_ne_bytes());
         // [12..16] cap: dyn-only (ring row modulo), zero here.
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(src), Self::vkb(dst)],
@@ -7044,6 +7182,7 @@ impl<'a> Recorder<'a> {
         // [12..16] cap: dyn-only, zero here.
         push[16..20].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(src), Self::vkb(dst)],
@@ -7075,6 +7214,7 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(src), Self::vkb(params), Self::vkb(dst)],
@@ -7117,6 +7257,7 @@ impl<'a> Recorder<'a> {
                 let k =
                     self.be
                         .kernel("rope_f16_ff_bda", crate::gemm::rope_f16_ff_bda_spv(), 4, 36);
+                self.neutral();
                 self.dispatch_wide(
                     k,
                     &[Self::vkb(x), Self::vkb(freqs), Self::vkb(ff), Self::vkb(y)],
@@ -7129,6 +7270,7 @@ impl<'a> Recorder<'a> {
                 let k = self
                     .be
                     .kernel("rope_f16_bda", crate::gemm::rope_f16_bda_spv(), 3, 36);
+                self.neutral();
                 self.dispatch_wide(
                     k,
                     &[Self::vkb(x), Self::vkb(freqs), Self::vkb(y)],
@@ -7176,6 +7318,7 @@ impl<'a> Recorder<'a> {
                     5,
                     36,
                 );
+                self.neutral();
                 self.dispatch_wide(
                     k,
                     &[
@@ -7197,6 +7340,7 @@ impl<'a> Recorder<'a> {
                     4,
                     36,
                 );
+                self.neutral();
                 self.dispatch_wide(
                     k,
                     &[
@@ -7253,6 +7397,7 @@ impl<'a> Recorder<'a> {
                     5,
                     44,
                 );
+                self.neutral();
                 self.dispatch_wide(
                     k,
                     &[
@@ -7274,6 +7419,7 @@ impl<'a> Recorder<'a> {
                     4,
                     44,
                 );
+                self.neutral();
                 self.dispatch_wide(
                     k,
                     &[Self::vkb(x), Self::vkb(nw), Self::vkb(freqs), Self::vkb(y)],
@@ -7323,6 +7469,7 @@ impl<'a> Recorder<'a> {
         push[32..36].copy_from_slice(&(src_stride as u32).to_ne_bytes());
         push[36..40].copy_from_slice(&(y_addr as u32).to_ne_bytes());
         push[40..44].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(qg), Self::vkb(nw), Self::vkb(freqs), Self::vkb(y)],
@@ -7379,6 +7526,7 @@ impl<'a> Recorder<'a> {
         push[32..36].copy_from_slice(&(kcap as u32).to_ne_bytes());
         push[36..40].copy_from_slice(&(y_addr as u32).to_ne_bytes());
         push[40..44].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        self.neutral();
         match ff {
             Some(f) => self.dispatch_wide(
                 k,
@@ -7448,6 +7596,7 @@ impl<'a> Recorder<'a> {
         push[32..36].copy_from_slice(&(src_stride as u32).to_ne_bytes());
         push[36..40].copy_from_slice(&(y_addr as u32).to_ne_bytes());
         push[40..44].copy_from_slice(&((y_addr >> 32) as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[
@@ -7499,6 +7648,7 @@ impl<'a> Recorder<'a> {
         push[16..20].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
         // One workgroup (32 lanes) per 32-element block.
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(src), Self::vkb(dst)],
@@ -7537,6 +7687,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&(cap as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(src), Self::vkb(params), Self::vkb(dst)],
@@ -7563,6 +7714,7 @@ impl<'a> Recorder<'a> {
         push[4..8].copy_from_slice(&(cap as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(src_addr as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&((src_addr >> 32) as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(src), Self::vkb(dst)],
@@ -7595,6 +7747,7 @@ impl<'a> Recorder<'a> {
         push[4..8].copy_from_slice(&(off as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(src), Self::vkb(dst)],
@@ -7620,6 +7773,7 @@ impl<'a> Recorder<'a> {
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(off as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(src), Self::vkb(dst)],
@@ -7642,6 +7796,7 @@ impl<'a> Recorder<'a> {
         let k = self.be.kernel(name, spv, 2, 4);
         let mut push = [0u8; 4];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(src), Self::vkb(dst)],
@@ -7674,6 +7829,7 @@ impl<'a> Recorder<'a> {
         push[4..8].copy_from_slice(&(off as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(dst_addr as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&((dst_addr >> 32) as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(src), Self::vkb(dst)],
@@ -7703,6 +7859,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(src_addr as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&((src_addr >> 32) as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(src), Self::vkb(dst)],
@@ -7751,6 +7908,7 @@ impl<'a> Recorder<'a> {
                 let k =
                     self.be
                         .kernel("qk_norm_rope_ff", crate::gemm::qk_norm_rope_ff_spv(), 5, 36);
+                self.neutral();
                 self.dispatch_wide(
                     k,
                     &[
@@ -7769,6 +7927,7 @@ impl<'a> Recorder<'a> {
                 let k = self
                     .be
                     .kernel("qk_norm_rope", crate::gemm::qk_norm_rope_spv(), 4, 36);
+                self.neutral();
                 self.dispatch_wide(
                     k,
                     &[Self::vkb(x), Self::vkb(nw), Self::vkb(freqs), Self::vkb(y)],
@@ -7817,6 +7976,7 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(out_base as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&eps.to_ne_bytes());
         push[32..36].copy_from_slice(&(src_stride as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(qg), Self::vkb(nw), Self::vkb(freqs), Self::vkb(y)],
@@ -7861,6 +8021,7 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(out_base_mul as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&eps.to_ne_bytes());
         push[32..36].copy_from_slice(&(src_stride as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[
@@ -8173,6 +8334,7 @@ impl<'a> Recorder<'a> {
         }
         // Batched: workgroup y = 4-row group; per-row: y = row.
         let gy = if batched { rows.div_ceil(4) } else { rows };
+        self.math(Math::F32);
         self.dispatch3(
             k1,
             &[
@@ -8207,6 +8369,7 @@ impl<'a> Recorder<'a> {
         p2[4..8].copy_from_slice(&(hd as u32).to_ne_bytes());
         p2[8..12].copy_from_slice(&(n_chunks as u32).to_ne_bytes());
         p2[12..16].copy_from_slice(&ntile.to_ne_bytes());
+        self.neutral();
         self.dispatch(
             k2,
             &[Self::vkb(pm), Self::vkb(pl), Self::vkb(pacc), Self::vkb(o)],
@@ -8286,6 +8449,7 @@ impl<'a> Recorder<'a> {
         p1[48..52].copy_from_slice(&((k_addr >> 32) as u32).to_ne_bytes());
         p1[52..56].copy_from_slice(&(v_addr as u32).to_ne_bytes());
         p1[56..60].copy_from_slice(&((v_addr >> 32) as u32).to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch3(
             k1,
             &[
@@ -8312,6 +8476,7 @@ impl<'a> Recorder<'a> {
         p2[4..8].copy_from_slice(&(hd as u32).to_ne_bytes());
         p2[8..12].copy_from_slice(&(n_chunks as u32).to_ne_bytes());
         p2[12..16].copy_from_slice(&ntile.to_ne_bytes());
+        self.neutral();
         self.dispatch(
             k2,
             &[Self::vkb(pm), Self::vkb(pl), Self::vkb(pacc), Self::vkb(o)],
@@ -8414,6 +8579,7 @@ impl<'a> Recorder<'a> {
         p1[48..52].copy_from_slice(&((k_addr >> 32) as u32).to_ne_bytes());
         p1[52..56].copy_from_slice(&(v_addr as u32).to_ne_bytes());
         p1[56..60].copy_from_slice(&((v_addr >> 32) as u32).to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch3(
             k1,
             &[
@@ -8440,6 +8606,7 @@ impl<'a> Recorder<'a> {
         p2[4..8].copy_from_slice(&(hd as u32).to_ne_bytes());
         p2[8..12].copy_from_slice(&(n_chunks as u32).to_ne_bytes());
         p2[12..16].copy_from_slice(&ntile.to_ne_bytes());
+        self.neutral();
         self.dispatch(
             k2,
             &[Self::vkb(pm), Self::vkb(pl), Self::vkb(pacc), Self::vkb(o)],
@@ -8506,6 +8673,7 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(out_base_mul as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&eps.to_ne_bytes());
         push[32..36].copy_from_slice(&(kcap as u32).to_ne_bytes());
+        self.neutral();
         match ff {
             Some(f) => self.dispatch_wide(
                 k,
@@ -8555,6 +8723,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         // [4..8] off: unused (computed as (pos % cap)*n from params). [8..12] src_off: 0.
         push[12..16].copy_from_slice(&(cap_rows as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(src), Self::vkb(params), Self::vkb(dst)],
@@ -8603,6 +8772,7 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(window as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&scale.to_ne_bytes());
         push[32..36].copy_from_slice(&(cap as u32).to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch_wide(
             kern,
             &[
@@ -8668,6 +8838,7 @@ impl<'a> Recorder<'a> {
         push[40..44].copy_from_slice(&((k_addr >> 32) as u32).to_ne_bytes());
         push[44..48].copy_from_slice(&(v_addr as u32).to_ne_bytes());
         push[48..52].copy_from_slice(&((v_addr >> 32) as u32).to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch_wide(
             kern,
             &[
@@ -8772,6 +8943,7 @@ impl<'a> Recorder<'a> {
         p0[0..4].copy_from_slice(&(nh as u32).to_ne_bytes());
         p0[4..8].copy_from_slice(&(chunk as u32).to_ne_bytes());
         p0[8..12].copy_from_slice(&(window as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch(kl, &[Self::vkb(params), Self::vkb(args)], 1, &p0, 1);
     }
 
@@ -8970,6 +9142,7 @@ impl<'a> Recorder<'a> {
             p1[52..56].copy_from_slice(&(v_addr as u32).to_ne_bytes());
             p1[56..60].copy_from_slice(&((v_addr >> 32) as u32).to_ne_bytes());
         }
+        self.math(Math::F32);
         self.dispatch_indirect(
             k1,
             &[
@@ -9007,6 +9180,7 @@ impl<'a> Recorder<'a> {
         p2[4..8].copy_from_slice(&(hd as u32).to_ne_bytes());
         p2[8..12].copy_from_slice(&(n_chunks as u32).to_ne_bytes());
         p2[12..16].copy_from_slice(&ntile.to_ne_bytes());
+        self.neutral();
         self.dispatch(
             k2,
             &[
@@ -9080,6 +9254,7 @@ impl<'a> Recorder<'a> {
             p1[52..56].copy_from_slice(&(v_addr as u32).to_ne_bytes());
             p1[56..60].copy_from_slice(&((v_addr >> 32) as u32).to_ne_bytes());
         }
+        self.math(Math::F32);
         self.dispatch(
             k1,
             &[
@@ -9112,6 +9287,7 @@ impl<'a> Recorder<'a> {
         p2[4..8].copy_from_slice(&(hd as u32).to_ne_bytes());
         p2[8..12].copy_from_slice(&(n_chunks as u32).to_ne_bytes());
         p2[12..16].copy_from_slice(&ntile.to_ne_bytes());
+        self.neutral();
         self.dispatch(
             k2,
             &[Self::vkb(pm), Self::vkb(pl), Self::vkb(pacc), Self::vkb(o)],
@@ -9132,6 +9308,7 @@ impl<'a> Recorder<'a> {
     ) {
         // Transfer chokepoint: previously un-stamped, so copy time silently landed in the
         // preceding label's bucket. Distinct from the `copy_strided` compute kernel.
+        self.neutral();
         self.stamp("copy_buffer");
         let device = &self.be.shared.device;
         // `cmd_copy_buffer` takes raw handles + explicit byte offsets, not a descriptor — go
@@ -9178,6 +9355,7 @@ impl<'a> Recorder<'a> {
         push[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(nkv as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(hd as u32).to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch_wide(
             kern,
             &[Self::vkb(q), Self::vkb(k), Self::vkb(v), Self::vkb(o)],
@@ -9206,6 +9384,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&(u32::from(clamp.is_some())).to_ne_bytes());
         push[12..16].copy_from_slice(&clamp.unwrap_or(0.0).to_ne_bytes());
         // Thread-per-element kernel (local_size 64) — dispatch element-count/64 workgroups.
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(gu), Self::vkb(y)],
@@ -9234,6 +9413,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&(u32::from(clamp.is_some())).to_ne_bytes());
         push[12..16].copy_from_slice(&clamp.unwrap_or(0.0).to_ne_bytes());
         // Thread-per-element kernel (local_size 64) — dispatch element-count/64 workgroups.
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(gu), Self::vkb(y)],
@@ -9260,6 +9440,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&(u32::from(clamp.is_some())).to_ne_bytes());
         push[32..36].copy_from_slice(&clamp.unwrap_or(0.0).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(gate), Self::vkb(up), Self::vkb(y)],
@@ -9311,6 +9492,7 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(1.0f32 / (kd as f32).sqrt()).to_ne_bytes());
         // One workgroup per (value head, block of 32 state columns); local_size_x=32.
         let n_blk = vd.div_ceil(32);
+        self.neutral();
         self.dispatch(
             kern,
             &[
@@ -9369,6 +9551,7 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(1.0f32 / (kd as f32).sqrt()).to_ne_bytes());
         push[28..32].copy_from_slice(&(src_stride as u32).to_ne_bytes());
         let n_blk = vd.div_ceil(32);
+        self.neutral();
         self.dispatch(
             kern,
             &[
@@ -9436,6 +9619,7 @@ impl<'a> Recorder<'a> {
         // (COLS=16 was tried for occupancy and REGRESSED 2670→3668µs — the per-block duplicated
         // A/Wq dots dominate; that's what the split prep+scan variant hoists out.)
         let n_blk = vd.div_ceil(32);
+        self.neutral();
         self.dispatch(
             kern,
             &[
@@ -9504,6 +9688,7 @@ impl<'a> Recorder<'a> {
         p1[8..12].copy_from_slice(&(kd as u32).to_ne_bytes());
         p1[12..16].copy_from_slice(&eps.to_ne_bytes());
         p1[16..20].copy_from_slice(&(1.0f32 / (kd as f32).sqrt()).to_ne_bytes());
+        self.neutral();
         self.dispatch(
             kp,
             &[
@@ -9531,6 +9716,7 @@ impl<'a> Recorder<'a> {
         let mut p2 = [0u8; 8];
         p2[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         p2[4..8].copy_from_slice(&(nv as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch(
             kg,
             &[
@@ -9556,6 +9742,7 @@ impl<'a> Recorder<'a> {
         p3[12..16].copy_from_slice(&(kd as u32).to_ne_bytes());
         p3[16..20].copy_from_slice(&(vd as u32).to_ne_bytes());
         let n_blk = vd.div_ceil(8); // COLS=8, keep in sync with deltanet_scan.comp
+        self.neutral();
         self.dispatch(
             ks,
             &[
@@ -9630,6 +9817,7 @@ impl<'a> Recorder<'a> {
         p1[8..12].copy_from_slice(&(kd as u32).to_ne_bytes());
         p1[12..16].copy_from_slice(&eps.to_ne_bytes());
         p1[16..20].copy_from_slice(&(1.0f32 / (kd as f32).sqrt()).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             kn_k,
             &[Self::vkb(q), Self::vkb(k), Self::vkb(kn), Self::vkb(qn)],
@@ -9647,6 +9835,7 @@ impl<'a> Recorder<'a> {
         let mut p2 = [0u8; 8];
         p2[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         p2[4..8].copy_from_slice(&(nv as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             kg,
             &[
@@ -9671,6 +9860,7 @@ impl<'a> Recorder<'a> {
         p3[8..12].copy_from_slice(&(nk as u32).to_ne_bytes());
         p3[12..16].copy_from_slice(&(kd as u32).to_ne_bytes());
         p3[16..20].copy_from_slice(&(vd as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch(
             ks,
             &[
@@ -9834,6 +10024,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&(kconv as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch(
             kern,
             &[
@@ -9898,6 +10089,7 @@ impl<'a> Recorder<'a> {
                     .kernel("shortconv_par", crate::gemm::shortconv_par_spv(), 4, 20)
             }
         };
+        self.neutral();
         self.dispatch_wide(
             k1,
             &[
@@ -9924,6 +10116,7 @@ impl<'a> Recorder<'a> {
                     .kernel("shortconv_shift", crate::gemm::shortconv_shift_spv(), 2, 12)
             }
         };
+        self.neutral();
         self.dispatch_wide(
             k2,
             &[Self::vkb(qkv), Self::vkb(state)],
@@ -9959,6 +10152,7 @@ impl<'a> Recorder<'a> {
         {
             push[i * 4..i * 4 + 4].copy_from_slice(&(*v as u32).to_ne_bytes());
         }
+        self.neutral();
         self.dispatch_wide(
             kern,
             &[Self::vkb(src), Self::vkb(dst)],
@@ -9989,6 +10183,7 @@ impl<'a> Recorder<'a> {
         push[4..8].copy_from_slice(&(gate_stride_el as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(gate_row_width as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(gate_block_width as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             kern,
             &[Self::vkb(a), Self::vkb(b), Self::vkb(y)],
@@ -10014,6 +10209,7 @@ impl<'a> Recorder<'a> {
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(head_dim as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             kern,
             &[Self::vkb(x), Self::vkb(g), Self::vkb(y)],
@@ -10056,6 +10252,7 @@ impl<'a> Recorder<'a> {
         push[16..20].copy_from_slice(&((gate_stride_bytes / 4) as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&(gate_row_width as u32).to_ne_bytes());
         push[24..28].copy_from_slice(&((gate_block_width / 4) as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(gate), Self::vkb(up), Self::vkb(y)],
@@ -10143,6 +10340,7 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&n_expert_groups.to_ne_bytes());
         push[28..32].copy_from_slice(&n_expert_groups_used.to_ne_bytes());
         push[32..36].copy_from_slice(&(hash as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch(
             k,
             &[
@@ -10185,6 +10383,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&hi.to_ne_bytes());
         // ids + wts are both read-modify-write — bind both in the WRITE slots (n_out = 2) so the
         // downstream expert GEMVs get a RAW barrier against this rewrite.
+        self.neutral();
         self.dispatch(
             k,
             &[Self::vkb(ids), Self::vkb(wts)],
@@ -10212,6 +10411,7 @@ impl<'a> Recorder<'a> {
         // w first, y LAST: dispatch3 hazard-tracks the last n_out buffers as writes — y is the
         // read-modify-write target, so it must sit in the write slot or the downstream activation
         // kernel races the in-place scale (shader bindings match this order).
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(w), Self::vkb(y)],
@@ -10246,10 +10446,12 @@ impl<'a> Recorder<'a> {
             let mut p1 = [0u8; 8];
             p1[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
             p1[4..8].copy_from_slice(&((row * n) as u32).to_ne_bytes());
+            self.neutral();
             self.dispatch(k1, &[Self::vkb(logits), Self::vkb(part)], 1, &p1, 256);
             let mut p2 = [0u8; 8];
             p2[0..4].copy_from_slice(&256u32.to_ne_bytes());
             p2[4..8].copy_from_slice(&(row as u32).to_ne_bytes());
+            self.neutral();
             self.dispatch(k2, &[Self::vkb(part), Self::vkb(out_id)], 1, &p2, 1);
         }
     }
@@ -10280,6 +10482,7 @@ impl<'a> Recorder<'a> {
             .be
             .kernel("argmax_prob", crate::gemm::argmax_prob_spv(), 3, 4);
         let p1 = (n as u32).to_ne_bytes();
+        self.neutral();
         self.dispatch(k1, &[Self::vkb(logits), Self::vkb(part)], 1, &p1, 256);
         let p2 = 256u32.to_ne_bytes();
         // TWO output buffers (`out_id` AND `out_prob`) — `n_out` must be 2, not 1, or the hazard
@@ -10289,6 +10492,7 @@ impl<'a> Recorder<'a> {
         // previously harmless because nothing downstream of a fused `id_prob` ever read `out_id`
         // within the same `execute()` call (the caller always downloaded it after a full
         // queue-idle `execute`), until `build_mtp_draft_chain_graph` did exactly that.
+        self.neutral();
         self.dispatch(
             k2,
             &[Self::vkb(part), Self::vkb(out_id), Self::vkb(out_prob)],
@@ -10368,6 +10572,7 @@ impl<'a> Recorder<'a> {
     /// whole chunk's ids from the ring after ONE n-replay submission.
     pub fn id_log(&self, params: &dyn Buffer, id: &dyn Buffer, ring: &dyn Buffer) {
         let k = self.be.kernel("id_log", crate::gemm::id_log_spv(), 3, 0);
+        self.neutral();
         self.dispatch(
             k,
             &[Self::vkb(params), Self::vkb(id), Self::vkb(ring)],
@@ -10383,6 +10588,7 @@ impl<'a> Recorder<'a> {
         let k = self
             .be
             .kernel("params_advance", crate::gemm::params_advance_spv(), 1, 0);
+        self.neutral();
         self.dispatch(k, &[Self::vkb(params)], 1, &[], 1);
     }
 
@@ -10417,6 +10623,7 @@ impl<'a> Recorder<'a> {
             2,
             16,
         );
+        self.neutral();
         self.dispatch(k1, &[Self::vkb(logits), Self::vkb(cand)], 1, &push, 256);
         let mut push2 = [0u8; 16];
         push2[0..4].copy_from_slice(&(256u32 * top_k as u32).to_ne_bytes());
@@ -10424,6 +10631,7 @@ impl<'a> Recorder<'a> {
         let k2 = self
             .be
             .kernel("sample_topk", crate::gemm::sample_topk_spv(), 3, 16);
+        self.neutral();
         self.dispatch(
             k2,
             &[Self::vkb(cand), Self::vkb(u), Self::vkb(out_id)],
@@ -10464,6 +10672,7 @@ impl<'a> Recorder<'a> {
             2,
             16,
         );
+        self.neutral();
         self.dispatch(k1, &[Self::vkb(logits), Self::vkb(cand)], 1, &push, 256);
         let mut push2 = [0u8; 16];
         push2[0..4].copy_from_slice(&(256u32 * top_k as u32).to_ne_bytes());
@@ -10477,6 +10686,7 @@ impl<'a> Recorder<'a> {
             4,
             16,
         );
+        self.neutral();
         self.dispatch(
             k2,
             &[
@@ -10513,6 +10723,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&temp.to_ne_bytes());
         push[12..16].copy_from_slice(&top_p.to_ne_bytes());
         push[16..20].copy_from_slice(&u.to_ne_bytes());
+        self.neutral();
         self.dispatch(k, &[Self::vkb(logits), Self::vkb(out_id)], 1, &push, 1);
     }
 
@@ -10539,6 +10750,7 @@ impl<'a> Recorder<'a> {
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(dim as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&temp_inv.to_ne_bytes());
+        self.neutral();
         self.dispatch(
             k,
             &[
@@ -10557,6 +10769,7 @@ impl<'a> Recorder<'a> {
     /// Zero a buffer's first `n` 4-byte elements (cmd_fill_buffer) — clears the bucket counters.
     pub fn zero(&self, buf: &dyn Buffer, n: usize) {
         // Transfer chokepoint (see `copy`): previously an un-stamped blind spot.
+        self.neutral();
         self.stamp("zero_fill");
         // `cmd_fill_buffer` takes a raw handle + explicit byte offset, not a descriptor — go
         // through `vk_handle`, not `vkb`. The fill starts at the buffer's `sub_offset` (0 for every
@@ -10585,6 +10798,7 @@ impl<'a> Recorder<'a> {
             2,
             4,
         );
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(tok_ids), Self::vkb(counts)],
@@ -10601,6 +10815,7 @@ impl<'a> Recorder<'a> {
         let k = self
             .be
             .kernel("moe_bucket_scan", crate::gemm::moe_bucket_scan_spv(), 2, 4);
+        self.neutral();
         self.dispatch(
             k,
             &[Self::vkb(counts), Self::vkb(offsets)],
@@ -10653,6 +10868,7 @@ impl<'a> Recorder<'a> {
             Self::vkb(bucket_wts),
             Self::vkb(inv_pos),
         ]);
+        self.neutral();
         self.dispatch_wide(k, &bufs, 4, &push, (n_pairs as u32).div_ceil(64));
     }
 
@@ -10709,6 +10925,7 @@ impl<'a> Recorder<'a> {
         p[0..4].copy_from_slice(&(n_slots as u32).to_ne_bytes());
         p[4..8].copy_from_slice(&(k_dim as u32).to_ne_bytes());
         p[8..12].copy_from_slice(&32u32.to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             kq,
             bufs,
@@ -10930,6 +11147,11 @@ impl<'a> Recorder<'a> {
         bufs.extend_from_slice(&[Self::vkb(qa), Self::vkb(counts), Self::vkb(offsets)]);
         bufs.extend(hres.map(Self::vkb));
         bufs.push(Self::vkb(c));
+        self.math(Math::Int8(if hres.is_some() {
+            Int8Act::Block32Outlier
+        } else {
+            Int8Act::Block32
+        }));
         self.dispatch3(kern, &bufs, 1, &push, gx, n_expert as u32, 1);
     }
 
@@ -11020,6 +11242,7 @@ impl<'a> Recorder<'a> {
             Self::vkb(offsets),
             Self::vkb(c),
         ]);
+        self.math(Math::Int8(Int8Act::Block32));
         self.dispatch3(kern, &bufs, 1, &push, gx, n_expert as u32, 1);
     }
 
@@ -11051,6 +11274,7 @@ impl<'a> Recorder<'a> {
         push[4..8].copy_from_slice(&(ne as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(n_used as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(prescaled as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[
@@ -11176,6 +11400,7 @@ impl<'a> Recorder<'a> {
         push[16..20].copy_from_slice(&stride_bytes.to_ne_bytes());
         push[20..24].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[24..28].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        self.math(Math::F32);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(ids), Self::vkb(y)],
@@ -11224,6 +11449,7 @@ impl<'a> Recorder<'a> {
                 {
                     let k = self.be.kernel_sg(name, spv, 4, 32, self.sgp());
                     let groups = (n_used * out_f.div_ceil(nr as usize)) as u32;
+                    self.math(Math::F32);
                     self.dispatch_wide(k, &bufs, 1, &push, groups);
                     return;
                 }
@@ -11232,6 +11458,7 @@ impl<'a> Recorder<'a> {
         let (name, spv) =
             crate::gemm::native_idm_build_spv(dtype).expect("native idm streamed spv");
         let k = self.be.kernel(name, spv, 4, 32);
+        self.math(Math::F32);
         self.dispatch_wide(k, &bufs, 1, &push, (rows * n_used * out_f) as u32);
     }
 
@@ -11284,6 +11511,7 @@ impl<'a> Recorder<'a> {
         // mis-tracked as a read, silently dropping the barrier a later dispatch needs. Binding 0
         // (the old arena SSBO) is now unread by the shader; it takes a harmless filler (`lut`
         // again — a valid, small, read-only buffer) so the descriptor set stays fully written.
+        self.math(Math::F32);
         self.dispatch_wide(
             k,
             &[
@@ -11346,6 +11574,7 @@ impl<'a> Recorder<'a> {
             crate::linear::native_idm_paged_kernel_name(dtype).expect("native idm paged kernel");
         let spv = crate::gemm::native_idm_paged_build_spv(dtype).expect("native idm paged spv");
         let k = self.be.kernel(name, spv, 5, 36);
+        self.math(Math::F32);
         self.dispatch_wide(k, &bufs, 1, &push, (rows * n_used * out_f) as u32);
     }
 
@@ -11394,6 +11623,7 @@ impl<'a> Recorder<'a> {
         p[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         p[4..8].copy_from_slice(&(k as u32).to_ne_bytes());
         p[8..12].copy_from_slice(&32u32.to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             kq,
             bufs,
@@ -11439,6 +11669,7 @@ impl<'a> Recorder<'a> {
         p[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         p[4..8].copy_from_slice(&(k as u32).to_ne_bytes());
         p[8..12].copy_from_slice(&32u32.to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             kq,
             &bufs,
@@ -11516,6 +11747,7 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&stride_bytes.to_ne_bytes());
         push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        self.math(Math::Int8(Int8Act::Block32));
         self.dispatch_wide(
             k,
             &[
@@ -11557,6 +11789,7 @@ impl<'a> Recorder<'a> {
         push[0..4].copy_from_slice(&(ne as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n_used as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(prescaled as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch3(
             k,
             &[Self::vkb(down), Self::vkb(wts), Self::vkb(hidden)],
@@ -11584,6 +11817,7 @@ impl<'a> Recorder<'a> {
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(slot as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(wts), Self::vkb(acc)],
@@ -11601,6 +11835,7 @@ impl<'a> Recorder<'a> {
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&scale.to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(k, &[Self::vkb(y)], 1, &push, (n as u32).div_ceil(64));
     }
 
@@ -11611,6 +11846,7 @@ impl<'a> Recorder<'a> {
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&cap.to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(y)],
@@ -11627,6 +11863,7 @@ impl<'a> Recorder<'a> {
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&scale.to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(acc)],
@@ -11639,6 +11876,7 @@ impl<'a> Recorder<'a> {
     /// Elementwise add; in place allowed (`a` may equal `y`).
     pub fn add(&self, a: &dyn Buffer, b: &dyn Buffer, y: &dyn Buffer, n: usize) {
         let k = self.be.kernel("add", crate::gemm::add_spv(), 3, 4);
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(a), Self::vkb(b), Self::vkb(y)],
@@ -11663,6 +11901,7 @@ impl<'a> Recorder<'a> {
             .kernel("add_bias", crate::gemm::add_bias_spv(), 3, 8);
         let mut pc = (n as u32).to_ne_bytes().to_vec();
         pc.extend_from_slice(&total.to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(bias), Self::vkb(y)],
@@ -11679,6 +11918,7 @@ impl<'a> Recorder<'a> {
         let k = self.be.kernel("mul_vec", crate::gemm::mul_vec_spv(), 3, 8);
         let mut pc = (n as u32).to_ne_bytes().to_vec();
         pc.extend_from_slice(&total.to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(vec), Self::vkb(y)],
@@ -11715,6 +11955,7 @@ impl<'a> Recorder<'a> {
         for w in [n as u32, total, pos, floor_scale, scale.to_bits(), offset] {
             pc.extend_from_slice(&w.to_ne_bytes());
         }
+        self.neutral();
         self.dispatch_wide(k, &[Self::vkb(x), Self::vkb(y)], 1, &pc, total.div_ceil(64));
         Ok(())
     }
@@ -11742,6 +11983,7 @@ impl<'a> Recorder<'a> {
         );
         let mut pc = (n as u32).to_ne_bytes().to_vec();
         pc.extend_from_slice(&total.to_ne_bytes());
+        self.neutral();
         self.dispatch_wide(
             k,
             &[
@@ -11783,6 +12025,7 @@ impl<'a> Recorder<'a> {
         let mut push = [0u8; 8];
         push[0..4].copy_from_slice(&(ne as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n_used as u32).to_ne_bytes());
+        self.neutral();
         self.dispatch3(
             k,
             &[

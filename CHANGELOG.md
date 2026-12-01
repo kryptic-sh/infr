@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **The GPU tolerance gate's run results carry an op-math report**: new public
+  fields `op_math` on `infr_llama::seam::ForcedLogits` (`Option`, `None` on the
+  CPU), `infr_llama::seam::GreedyTail`,
+  `infr_llama::tolerance::gate::RunOutcome` (`Option`) and
+  `infr_llama::tolerance::greedy::GreedyRun`, of the new type
+  `infr_core::op_math::OpMathReport` (see Added), so a struct literal that names
+  every field no longer compiles.
 - **`infr_llama::seam::PrefillHead` has a new variant, `From(usize)`**: a
   teacher-forced run that scores the prompt rows from a position on, the head
   running over only those rows of each prefill chunk. A `match` that names every
@@ -59,6 +66,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Qwen3-0.6B, one slice measured about 8% faster at pp512, took longer to reach
   the card's slow mode at pp2048 (B-MX550-SLOW-MODE), and kept every
   `infr tune check` row passing (`docs/config.md`).
+- **The op-math report** (`docs/gpu-tolerance.md`, "The op-math report"): for
+  every Vulkan run the tolerance gate scores, which data type each phase's
+  Linear and attention dispatches computed in (F32, F16 operand, BF16 operand,
+  Int8 with its activation quantizer, FP8), the KV cache formats read and
+  written, the phase's effective class (the coarsest it ran) and whether its
+  Linears mixed classes. The Vulkan backend marks each dispatch where it chooses
+  the kernel, with its data type or as doing no arithmetic, and reports a
+  dispatch carrying neither as untagged rather than as one without arithmetic.
+  New: `infr_core::op_math`, `VulkanBackend::record_op_math` and
+  `VulkanBackend::op_math`, and `Backend::op_phase` (a provided method, a no-op
+  by default), which the runner calls before the batched prefill and before the
+  per-token forwards. The gate logs each run's report, and `infr tune check`
+  prints an `op math` line per phase under each configuration and adds an
+  `op_math` object per configuration to `--json`. Report only: no bound, row or
+  verdict changes.
+
 - **A deep-context tolerance check**: the `gpu_deep_tolerance_*` tests (ignored,
   opt-in, outside the GPU gate's `test(gpu_seam)` filter; select them with
   `-E 'test(gpu_deep_tolerance)'`) score Qwen3-0.6B, gemma-3-1b and Qwen3.5-0.8B

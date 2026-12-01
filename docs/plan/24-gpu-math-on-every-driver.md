@@ -1,8 +1,9 @@
 # 24 — GPU math that behaves the same on every driver
 
-**Status:** planned (owner, 2026-12-01: "we need to make them behave the same on
-all hardware"). Its first slices feed plan 23, which assumes the GPU computes
-the same functions everywhere; the order below says where.
+**Status:** in progress: S1 (the `tanh` clamp) landed 2026-12-01 (owner,
+2026-12-01: "we need to make them behave the same on all hardware"). Its first
+slices feed plan 23, which assumes the GPU computes the same functions
+everywhere; the order below says where.
 
 ## Why
 
@@ -77,7 +78,7 @@ as a further-ignored test. A lint bans the built-ins in shaders outside
 
 | #   | Slice                                                                                                                                  | Note                                                                |
 | --- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| S1  | The `safe_tanh` clamp lands (stopgap for the NaN)                                                                                      | in review                                                           |
+| S1  | The `safe_tanh` clamp lands (stopgap for the NaN)                                                                                      | done                                                                |
 | S2  | `gpu_math.glsl` core (`gm_two_prod`, `gm_two_sum`, `gm_div`, `gm_sqrt`), the CPU-comparison harness and the built-in lint              |                                                                     |
 | S3  | `gm_exp`, `gm_expm1`, `gm_tanh`; GELU and the softcap switch over, `safe_tanh` retires                                                 |                                                                     |
 | S4  | Quantizer determinism: half-away-from-zero rounding, `gm_div` for the scales, an exact NVFP4 `exp2`                                    | before plan 23 S2 (its int8 simulation assumes it)                  |

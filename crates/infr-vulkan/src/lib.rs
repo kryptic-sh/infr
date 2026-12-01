@@ -22,6 +22,7 @@ mod kq_gemm_tests;
 pub mod linear;
 mod matmul;
 mod multi;
+mod op_math;
 mod ops;
 pub mod p2p;
 pub mod pager;
@@ -765,6 +766,9 @@ struct VulkanShared {
     /// Record-once decode recordings made since this backend was built
     /// ([`VulkanBackend::decode_recordings`]).
     decode_recordings: AtomicU64,
+    /// What each dispatch computed in, once a caller asks for it
+    /// ([`VulkanBackend::record_op_math`]).
+    op_math: op_math::OpMathLog,
     /// Countdown to a forced dense placement-epoch move
     /// ([`VulkanBackend::force_dense_epoch_move_after`]); `0` = none pending.
     dense_epoch_move_in: AtomicU64,
@@ -2373,6 +2377,33 @@ impl VulkanBackend {
         v
     }
 
+    /// Start recording which data type each dispatch computes in, for [`Self::op_math`]. Call it
+    /// on a fresh backend: a recording made before it is not seen. Off by default, where it costs
+    /// one bool per dispatch.
+    pub fn record_op_math(&self) {
+        self.shared.op_math.enable();
+    }
+
+    /// Which data type the dispatches recorded since [`Self::record_op_math`] computed in, per
+    /// phase the runner marked (`Backend::op_phase`); empty when recording is off.
+    pub fn op_math(&self) -> infr_core::op_math::OpMathReport {
+        self.shared.op_math.report()
+    }
+
+    /// Open `op` of `graph` in the op-math log before it is lowered (a no-op while it is off).
+    pub(crate) fn op_math_begin(&self, graph: &infr_core::Graph, op: &infr_core::Op) {
+        self.shared.op_math.begin_op(graph, op);
+    }
+
+    /// Close the last op of a forward in the op-math log.
+    pub(crate) fn op_math_end(&self) {
+        self.shared.op_math.end_op();
+    }
+
+    pub(crate) fn op_math_log(&self) -> &op_math::OpMathLog {
+        &self.shared.op_math
+    }
+
     /// How many record-once decode recordings this backend has made. A caller that compiles one
     /// decode plan and executes it for every token records it once (again only if a bound buffer
     /// changes); one that compiles a plan per token records once per token on an eligible graph,
@@ -3963,6 +3994,7 @@ impl VulkanBackend {
                 act_live: AtomicU64::new(0),
                 act_peak: AtomicU64::new(0),
                 decode_recordings: AtomicU64::new(0),
+                op_math: op_math::OpMathLog::default(),
                 dense_epoch_move_in: AtomicU64::new(0),
                 i8cm_kq_counts: [const { AtomicU64::new(0) }; 3],
                 linear_tier_counts: [const { AtomicU64::new(0) }; 3],
@@ -6107,6 +6139,10 @@ impl Backend for VulkanBackend {
     fn sync(&self) -> Result<()> {
         self.shared
             .wait_queue_idle(&|| "the backend's outstanding work (`sync`)".to_string())
+    }
+
+    fn op_phase(&self, phase: infr_core::op_math::Phase) {
+        self.shared.op_math.set_phase(phase);
     }
 
     fn moe_paged(&self) -> bool {

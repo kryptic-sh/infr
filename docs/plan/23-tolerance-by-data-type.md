@@ -1,6 +1,7 @@
 # 23 — GPU tolerance bounds by data type, generated from the CPU
 
-**Status:** planned. Starts after plan 21 (the CPU perf pass) is finished, as
+**Status:** in progress: S1 (the op-math report) is done, its inventory in
+`docs/backlog.md` B-OPMATH-MIXED. Started after plan 21 (the CPU perf pass), as
 the owner ordered on 2026-12-01; it comes before plan 22, whose per-format and
 per-model precision work it feeds.
 
@@ -53,6 +54,13 @@ exactly as the GPU kernels apply it:
 - F16 operand: GEMM and attention operands rounded to f16 (to add).
 - KV8: K and V quantized to q8_0 as they are written to the cache, from the same
   source values the GPU quantizes (to add).
+- Attention's own inputs, whatever the class: every Vulkan attention kernel
+  reads an f16 Q (the RoPE output is stored in f16) and the KV cache in its
+  storage format, so even an `F32`-tagged attention rounds Q and K/V on the way
+  in; the simulation rounds them the same way.
+- bf16 operands have their own tag (`BF16-operand`: the opt-in bf16
+  cooperative-matrix GEMM) and need their own rounding; the bf16-weight warptile
+  GEMM computes in f16 operands and is `F16-operand`.
 - FP8: the FP8 rounding of whatever the FP8 kernels store or multiply in FP8 (to
   add once those kernels exist).
 
@@ -74,9 +82,12 @@ routing flips count only past a margin stated in units of the uniform share
 depth is a defect, not a looser deep row.
 
 **Known defects:** a list keyed by configuration and the op report's mixing
-signature, each entry naming its `docs/backlog.md` item. A match is reported as
-"known, B-…" and does not block unrelated work; a test fails any entry whose run
-no longer mixes or no longer fails, so entries leave when the path is fixed.
+signature, each entry naming its `docs/backlog.md` item. Open question for S5: a
+routed-expert model's router is an f32 Linear, so every phase whose experts run
+int8 reads as mixed by construction; S5 decides whether the router counts toward
+`mixed`. A match is reported as "known, B-…" and does not block unrelated work;
+a test fails any entry whose run no longer mixes or no longer fails, so entries
+leave when the path is fixed.
 
 ## Gaps found since (2026-12-01)
 

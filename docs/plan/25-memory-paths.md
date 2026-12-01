@@ -1,7 +1,9 @@
 # 25 — Memory paths: placement and upload mode, chosen per device
 
 **Status:** planned 2026-12-01 (owner, 2026-12-01). S0 (the placement and upload
-probe) is in progress.
+probe) is measured under the AMD Windows driver on the Raphael iGPU and the RX
+7900 XTX ([vulkan-uma-memory.md](../perf/vulkan-uma-memory.md)); its RADV, Intel
+and NVIDIA runs are owed.
 
 ## Why
 
@@ -32,8 +34,11 @@ says so nowhere. A read-only review of every host-device path (2026-12-01, at
   once the device-local heaps fill, so a zero-copy placement half exists, keyed
   on heap fullness rather than a policy; the dGPU KV overflow is a second
   mechanism for the same thing.
-- [to check] The AMD Windows driver may list the BAR heap as a separate
-  device-local heap, which `vram_info` would count on top of VRAM.
+- The AMD Windows driver lists the Raphael iGPU's 256 MiB window as a third,
+  device-local heap beside a 31.56 GiB device-local one (S0); with Resizable BAR
+  the RX 7900 XTX has no separate one. On an integrated GPU `vram_info` counts
+  every heap, the window included; whether that overstates what weights can use
+  is S2's check.
 
 The owner's direction: two independent settings, each detected and each
 forceable through a tuning parameter, with every path kept, so devices and
@@ -81,7 +86,7 @@ choices.
 
 | #   | Slice                                                                                                                                                                                                                                            | Note                                               |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------- |
-| S0  | Probe: GPU read bandwidth and GEMV time per placement on the Raphael iGPU, upload throughput `direct` against `staged` on the RX 7900 XTX and the Raphael, data integrity in every arm, Resizable BAR detection                                  | in progress; RADV, Intel and NVIDIA runs owed      |
+| S0  | Probe: GPU read bandwidth and GEMV time per placement on the Raphael iGPU, upload throughput `direct` against `staged` on the RX 7900 XTX and the Raphael, data integrity in every arm, Resizable BAR detection                                  | AMD Windows measured; RADV, Intel and NVIDIA owed  |
 | S1  | Correctness with no change of placement: host barriers before every host read, a barrier and drain rule for the staging ring, `Staging` outputs the host reads move to `Readback`, mapped non-coherent memory refused or flushed and invalidated | first, whatever S0 finds                           |
 | S2  | `MemoryPlan`: one decision point, pinned memory types, heap accounting per heap (the double-count check on the AMD Windows driver), placements unchanged                                                                                         | shown unchanged by a placement dump on each device |
 | S3  | Axis B: `upload` = `auto`/`direct`/`staged`, detection, per-allocation fallback, staging in system RAM only; the 40 MiB round trip as a test, red today on the Raphael                                                                           | fixes the iGPU upload corruption's trigger         |

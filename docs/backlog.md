@@ -26,6 +26,46 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-UMA-PROBE-LEFT — what the placement probe decides and leaves (2026-12-01)
+
+**Kind:** decision input for plan 25 (S3, S4, S5) and coverage gaps of its S0
+probe (`uma_probe.rs`; results in `perf/vulkan-uma-memory.md`).
+
+- **Decision it supports: add both parameters with every path kept; rows from
+  this probe.** Placement (`device_local` / `system`, integrated GPUs) and
+  upload mode (`direct` / `staged`, any device-local placement), each `auto` by
+  detection plus tuning-table rows, each forceable. Measured under the AMD
+  Windows driver only:
+  - Raphael iGPU: `device_local` stays the default. The int8 decode GEMV is 2.0
+    to 3.4 times slower from allocated or imported anonymous system memory and
+    1.6 to 2.1 times slower from an imported file mapping; no `system` arm
+    matches device-local within the spread on any shape. `direct` into the 256
+    MiB window fills 2.4 times faster than `staged` but fits only small buffers.
+  - RX 7900 XTX (Resizable BAR on): `direct` fills 24% to 30% faster than either
+    staged ring and reads at device speed afterwards (int8 GEMV within 8%,
+    inside the spread). A row for `direct` where Resizable BAR is detected
+    follows.
+- **What the zero-copy refactor needs:** `VK_EXT_external_memory_host` (offered
+  on both devices, alignment 4096, types 1 and 3 importable). The loader's
+  read-only `Mmap::map` is refused (`ERROR_INVALID_EXTERNAL_HANDLE`, both host
+  handle types); a copy-on-write mapping imports at about 0.5 s per GiB. Whether
+  that pins private copies of the pages (doubling memory) is not measured.
+  Fallback per allocation: allocated `system` plus a memcpy.
+- **Today's UMA spill pays the system rate under the AMD Windows driver.**
+  `probe_uma_overflow_type` picks type 1 on the Raphael iGPU, the
+  `system/uncached` arm. Only a model past the 31.56 GiB device-local heap
+  spills there on this box; S4 folds the spill into the placement.
+- **Unexplained: the XTX's f32 GEMV is 1.4 to 2.1 times faster on the
+  `device_local/staged` arm's buffer** than on the `staged_today` and `direct`
+  arms' (same kernel, bit-identical output, every round). Allocating an extra 1
+  GiB of weights first changed nothing, so it is not arena-block order. The int8
+  path decode takes on that card is not affected. Not investigated further.
+- **Owed:** the same probe under RADV on the Raphael iGPU (where the spill's "no
+  bandwidth cost" was measured, so `system` may tie there), Intel and NVIDIA
+  integrated GPUs, and a discrete card without Resizable BAR (not measurable
+  here except as the forced `staged` arm; turning Resizable BAR off is the
+  owner's call). The XTX drives the desktop, so its read spreads reached 49%.
+
 ### B-IGPU-STAGED-UPLOAD-CORRUPT — large staged uploads land wrong on the Raphael iGPU (2026-12-01)
 
 **Kind:** data corruption, pre-existing, cause not proven. **Blocked on:** the
@@ -57,6 +97,10 @@ the upload, not the readback. Never seen on the RX 7900 XTX.
   cause first: the same probe under RADV on the Raphael tells driver from infr,
   and a minimal reproduction would go to AMD. The iGPU zero-copy placement work
   (the probe on `umaprobe`) may remove staging on integrated devices altogether.
+- **The placement probe did not reproduce it:** in `uma_probe.rs` the staging
+  ring in type 2 (6 fills of 512 MiB, every read checked) and the 40 MiB
+  one-shot round trip (20 of 20 right) were clean on Raphael, so the trigger
+  depends on state the probe does not set up.
 
 ### B-DECODE-GQA-LEFT — what the grouped decode attention leaves (2026-12-01)
 

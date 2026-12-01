@@ -35,6 +35,8 @@ pub mod tp;
 pub mod tp_allreduce;
 pub mod tp_sem;
 pub mod tuning;
+#[cfg(test)]
+mod uma_probe;
 mod vkext;
 mod work;
 
@@ -720,6 +722,10 @@ struct VulkanShared {
     /// True when this device enabled `VK_EXT_external_memory_dma_buf`, so the P2P export/import may
     /// use the dma-buf handle type (the cross-GPU-portable one on Linux) in addition to opaque-fd.
     has_dma_buf: bool,
+    /// True when this device enabled `VK_EXT_external_memory_host`, which only a test build asks
+    /// for (the host-pointer import `uma_probe.rs` measures).
+    #[cfg(test)]
+    external_memory_host: bool,
     /// The device's `VkPhysicalDeviceDriverProperties::driverID`, `None` when the device does not
     /// report one. A P2P import is refused unless both devices report the same driver
     /// (`p2p::import_same_driver`).
@@ -1225,7 +1231,9 @@ const ARENA_OVERFLOW_BLOCK: u64 = 64 * 1024 * 1024;
 ///
 /// So the overflow must be PLACED, not just counted. On an APU heap 0 is the same DDR at the same
 /// bandwidth as the synthetic device-local heap — the weights are read out of GTT either way
-/// (`mem_info_gtt_used` accounts for them on both paths) — so spilling there costs no bandwidth.
+/// (`mem_info_gtt_used` accounts for them on both paths) — so spilling there costs no bandwidth
+/// under RADV. The AMD Windows driver differs: its host-visible types read at a fraction of its
+/// device-local one, so a spilled weight decodes slower there (`docs/perf/vulkan-uma-memory.md`).
 /// It is only on a DISCRETE card that the non-device-local heap means "across PCIe", which is why
 /// this is probed for UMA parts alone.
 fn probe_uma_overflow_type(mp: &vk::PhysicalDeviceMemoryProperties) -> Option<u32> {
@@ -2948,6 +2956,9 @@ impl VulkanBackend {
         // default single-device path is untouched, and no P2P handle type is offered.
         let has_ext_mem_fd = has_ext(c"VK_KHR_external_memory_fd");
         let has_ext_mem_dma_buf = has_ext(c"VK_EXT_external_memory_dma_buf");
+        // Host-pointer import, for the unified-memory placement probe (`uma_probe.rs`) alone: no
+        // production path imports host memory, so only a test build enables it.
+        let has_ext_mem_host = cfg!(test) && has_ext(c"VK_EXT_external_memory_host");
         // External SEMAPHORE fd — the tensor-parallel all-reduce orders a peer's cross-device read
         // after this device's GPU-side signal with NO host round-trip: export a timeline semaphore as
         // an fd here, import it on the peer, signal a value on this device's submit and wait it on the
@@ -3417,6 +3428,9 @@ impl VulkanBackend {
         }
         if has_ext_mem_dma_buf {
             ext_ptrs.push(c"VK_EXT_external_memory_dma_buf".as_ptr());
+        }
+        if has_ext_mem_host {
+            ext_ptrs.push(c"VK_EXT_external_memory_host".as_ptr());
         }
         // External-semaphore fd ops for the tensor-parallel all-reduce's GPU-side cross-device sync
         // (gated). `VK_KHR_external_semaphore` is core in 1.1 (no enable); the timeline-semaphore
@@ -3980,6 +3994,8 @@ impl VulkanBackend {
                 push_descriptor,
                 external_memory_fd,
                 has_dma_buf: has_ext_mem_dma_buf,
+                #[cfg(test)]
+                external_memory_host: has_ext_mem_host,
                 driver_id: device_probe
                     .driver_id_reported
                     .then_some(device_probe.driver_id),
@@ -5686,6 +5702,14 @@ impl VulkanBackend {
 
     /// Allocate the staging ring's slots, command buffers and fences — ONCE per load.
     fn make_staging_ring(&self) -> Result<StagingRing> {
+        self.staging_ring_with(|| {
+            self.make_buf(RING_SLOT_BYTES, MemoryLocation::CpuToGpu, "upload_staging")
+        })
+    }
+
+    /// [`Self::make_staging_ring`] with each slot's buffer made by `slot`, so the placement probe
+    /// (`uma_probe.rs`) can put the slots in a memory type of its choosing.
+    fn staging_ring_with(&self, mut slot: impl FnMut() -> Result<VkBuffer>) -> Result<StagingRing> {
         let device = &self.shared.device;
         let pool = *self.shared.cmd_pool.lock().unwrap();
         let cmds = unsafe {
@@ -5701,11 +5725,7 @@ impl VulkanBackend {
         let mut bufs = Vec::with_capacity(RING_SLOTS);
         let mut fences = Vec::with_capacity(RING_SLOTS);
         for _ in 0..RING_SLOTS {
-            bufs.push(self.make_buf(
-                RING_SLOT_BYTES,
-                MemoryLocation::CpuToGpu,
-                "upload_staging",
-            )?);
+            bufs.push(slot()?);
             fences.push(
                 unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) }
                     .map_err(|e| be(format!("staging ring create_fence: {e}")))?,

@@ -30,6 +30,11 @@ headline.
   GEMV's packed 16-byte header load: what it buys on an AMD integrated GPU,
   where it is on by default, and why decode on a discrete card gains nothing
   from it.
+- **[vulkan-uma-memory.md](vulkan-uma-memory.md)** — memory placement
+  (device-local or system memory) and upload mode (direct or staged) on the
+  Raphael iGPU and the RX 7900 XTX under the AMD Windows driver: read bandwidth
+  and decode GEMV time per placement, upload throughput, Resizable BAR, and what
+  each would need as a selectable path (plan 25, S0).
 - **[rdna4-amdwin/](rdna4-amdwin/README.md)** — the RX 9060 XT (RDNA4) and a
   Raphael iGPU on the AMD proprietary Windows driver: `infr tune show`, the
   tolerance gate, kernel microbenchmarks and long-context prefill profiles.

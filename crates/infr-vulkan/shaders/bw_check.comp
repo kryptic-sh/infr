@@ -1,0 +1,18 @@
+#version 460
+// Probe-only: reads a buffer the way bw_scan.comp does (every thread streams consecutive words, so
+// DRAM sees one linear stream), but folds the words into an integer checksum that depends on each
+// word's position, so the host can tell whether the device read exactly the bytes it wrote: a block
+// read from the wrong offset changes the result, which a float sum would not. Nothing in production
+// dispatches it.
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout(push_constant) uniform PC { uint n_vec4; } pc;
+layout(binding = 0) readonly buffer SB { uvec4 s[]; };
+layout(binding = 1) writeonly buffer OB { uvec4 o[]; };
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint stride = gl_NumWorkGroups.x * 256u;
+    uvec4 acc = uvec4(0u);
+    for (; i < pc.n_vec4; i += stride) acc ^= s[i] + uvec4(i);
+    o[gl_GlobalInvocationID.x] = acc;
+}

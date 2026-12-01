@@ -2690,6 +2690,33 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Probe-only checksum read (`bw_check.comp`): [`Self::bw_scan_at`]'s linear read, folded into
+    /// a position-dependent integer checksum per thread, so the placement probe (`uma_probe.rs`)
+    /// can check what the device read while it times the read. Nothing in production dispatches
+    /// it.
+    #[cfg(test)]
+    pub(crate) fn bw_check_at(
+        &self,
+        src: &dyn Buffer,
+        dst: &dyn Buffer,
+        n_vec4: usize,
+        groups: usize,
+    ) {
+        let kern = self
+            .be
+            .kernel("bw_check", crate::gemm::bw_check_spv(), 2, 4);
+        let mut push = [0u8; 4];
+        push[0..4].copy_from_slice(&(n_vec4 as u32).to_ne_bytes());
+        self.neutral();
+        self.dispatch(
+            kern,
+            &[Self::vkb(src), Self::vkb(dst)],
+            1,
+            &push,
+            groups as u32,
+        );
+    }
+
     /// Native-block projection GEMM `c = a · Wᵀ` for prefill: raw GGUF blocks dequantized in-shader
     /// during coopmat tiled staging (decode-once per weight element, reused across the 64-row tile).
     /// `c` is allocated `ceil(m/64)*64` rows. Requires `n%64==0`, `k%32==0`.

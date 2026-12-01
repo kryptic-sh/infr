@@ -1013,6 +1013,13 @@ pub fn bw_scan_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/bw_scan.spv"))))
 }
+/// SPIR-V for the probe-only checksum read kernel (`bw_check.comp`); see `uma_probe.rs`. Nothing
+/// in production dispatches it.
+#[cfg(test)]
+pub(crate) fn bw_check_spv() -> &'static [u32] {
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    S.get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/bw_check.spv"))))
+}
 /// SPIR-V (kernel-cache name + words) for [`native_gemm_fma_kernel_name`]'s pick; the sole weight
 /// build — production dispatches it via [`crate::recorder::Recorder::matmul_fma_at`] (the
 /// adapter's `nc_prefill_gemm`, resident or streamed); [`crate::recorder::Recorder::matmul_fma`]

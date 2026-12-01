@@ -1,0 +1,99 @@
+# 25 — Memory paths: placement and upload mode, chosen per device
+
+**Status:** planned 2026-12-01 (owner, 2026-12-01). S0 (the placement and upload
+probe) is in progress.
+
+## Why
+
+Where a buffer lives and how its bytes get there are not decided anywhere in
+infr today. They fall out of gpu-allocator's memory-type search order plus a few
+unified-memory special cases, so the same code does different things on a
+discrete card with Resizable BAR, one without it, and an integrated GPU, and
+says so nowhere. A read-only review of every host-device path (2026-12-01, at
+`ea994aad`) found:
+
+- No path takes a host-domain barrier before the host reads GPU-written memory
+  (`download`, the `Staging` buffers the host reads, `read_pos0`). The Vulkan
+  specification requires one; AMD and NVIDIA work without it.
+- The staging ring's copies carry no barrier and are drained only when the
+  weight-load scope ends; nothing stops a recorder in that scope from reading a
+  buffer still being copied.
+- Mapped memory is assumed coherent everywhere; there is no flush or invalidate.
+- The ~256 MiB device-local host-visible heap (the BAR window on a card without
+  Resizable BAR, memory type 2 on the Raphael iGPU) is shared, without a budget,
+  by the staging ring, temporary upload staging and every `Staging` buffer. On
+  the Raphael iGPU, staging placed there corrupts large uploads
+  (B-IGPU-STAGED-UPLOAD-CORRUPT).
+- GPU-written outputs the host reads are allocated as `Staging` (uncached,
+  possibly across PCIe) instead of `Readback`.
+- With Resizable BAR, a weight load copies host → VRAM ring → VRAM arena: two
+  copies where one write would do. There is no Resizable BAR path at all.
+- On an integrated GPU, buffers already spill into a mapped system-memory type
+  once the device-local heaps fill, so a zero-copy placement half exists, keyed
+  on heap fullness rather than a policy; the dGPU KV overflow is a second
+  mechanism for the same thing.
+- [to check] The AMD Windows driver may list the BAR heap as a separate
+  device-local heap, which `vram_info` would count on top of VRAM.
+
+The owner's direction: two independent settings, each detected and each
+forceable through a tuning parameter, with every path kept, so devices and
+drivers where one path loses can take the other.
+
+## Design
+
+**Axis A, placement (integrated GPUs only).**
+
+| Value          | Weights, KV and arenas live in                                                |
+| -------------- | ----------------------------------------------------------------------------- |
+| `device_local` | the device-local heap; bytes are copied in (today)                            |
+| `system`       | host-visible system memory the kernels read directly (allocated, or imported) |
+
+`system` may import a file mapping (`VK_EXT_external_memory_host`) for true zero
+copy, falling back per allocation to allocated system memory plus a memcpy when
+the extension, the handle type, the alignment
+(`minImportedHostPointerAlignment`) or the size limit does not allow it. Under
+`system` the pager, dense streaming and the host tier have nothing to move. The
+default comes from a tuning-table row per device and driver.
+
+**Axis B, upload mode (any device-local placement: every discrete card, and an
+integrated GPU under `device_local`).**
+
+| Value    | How bytes reach a device-local buffer                                                |
+| -------- | ------------------------------------------------------------------------------------ |
+| `direct` | the CPU writes through a mapping of a device-local host-visible type (Resizable BAR) |
+| `staged` | the CPU writes system-RAM staging, the GPU copies it (no Resizable BAR, or forced)   |
+
+`auto` picks `direct` where a device-local host-visible heap can hold the
+allocation within its budget (Resizable BAR: that heap is about the size of
+VRAM), and `staged` otherwise, per allocation. `staged` never puts its staging
+in the small device-local host-visible heap. No row enables `direct` on an
+integrated GPU whose such heap is small until B-IGPU-STAGED-UPLOAD-CORRUPT is
+understood.
+
+**One decision point.** A `MemoryPlan`, resolved once when the device opens,
+answers every allocation: memory type, whether it is mapped, and its upload
+mode. It pins memory types itself instead of relying on gpu-allocator's search
+order, charges each allocation to the heap it actually lands in, and replaces
+`uma_overflow_type`, `host_overflow_type` and the scattered `MemoryLocation`
+choices.
+
+## Slices, in order
+
+| #   | Slice                                                                                                                                                                                                                                            | Note                                               |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------- |
+| S0  | Probe: GPU read bandwidth and GEMV time per placement on the Raphael iGPU, upload throughput `direct` against `staged` on the RX 7900 XTX and the Raphael, data integrity in every arm, Resizable BAR detection                                  | in progress; RADV, Intel and NVIDIA runs owed      |
+| S1  | Correctness with no change of placement: host barriers before every host read, a barrier and drain rule for the staging ring, `Staging` outputs the host reads move to `Readback`, mapped non-coherent memory refused or flushed and invalidated | first, whatever S0 finds                           |
+| S2  | `MemoryPlan`: one decision point, pinned memory types, heap accounting per heap (the double-count check on the AMD Windows driver), placements unchanged                                                                                         | shown unchanged by a placement dump on each device |
+| S3  | Axis B: `upload` = `auto`/`direct`/`staged`, detection, per-allocation fallback, staging in system RAM only; the 40 MiB round trip as a test, red today on the Raphael                                                                           | fixes the iGPU upload corruption's trigger         |
+| S4  | Axis A: `placement` = `device_local`/`system` on integrated GPUs, rows from S0, the spill folded in                                                                                                                                              |                                                    |
+| S5  | Import a file mapping under `system` (zero copy from the GGUF), with its fallbacks                                                                                                                                                               | after S4 measures the allocated `system` path      |
+| S6  | The pager, dense streaming and the KV overflow through the plan: what each mode covers or skips; the dGPU KV overflow as `place(KvCache)` in system memory                                                                                       |                                                    |
+
+Each slice states, per device it ran on, which placement and upload mode every
+buffer class took, and keeps output bit-identical: these slices move bytes, not
+arithmetic.
+
+## Not in this plan
+
+- Choosing which weights stay resident: plans 05, 06 and 08.
+- Multi-GPU peer memory.

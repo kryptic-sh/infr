@@ -1547,7 +1547,6 @@ pub(crate) fn generate_dense_backend_bound(
                     c,
                     ec,
                     budget,
-                    None,
                     &[ubatch],
                     crate::seam::KvAlign::of(be),
                     k_fmt,

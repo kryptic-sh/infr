@@ -880,7 +880,7 @@ mod tests {
             let placed = crate::seam::kv_fit_ctx_for(
                 &probe.cfg,
                 &probe.ecfg,
-                probe.footprint().total(),
+                crate::weights::weight_footprint(&probe.gguf).total(),
                 &vk.vram(),
                 KvAlign::of(&vk),
                 DType::F16,

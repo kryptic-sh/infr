@@ -68,10 +68,6 @@ pub struct SeamModel {
     token_embd: std::sync::OnceLock<Vec<f32>>,
     per_layer_embd: Option<PerLayerEmbd>,
     tokenizer: Tokenizer,
-    /// Memoized resident weight footprint (a full tensor-metadata scan). The session-open clamp
-    /// path recomputes this 2-3× (`kv_fit_ctx` → `kv_fit_ctx_fmt`, the auto-q8 re-probe, then the
-    /// clamp log line) — cache it so the scan runs once per model. See [`SeamModel::footprint`].
-    footprint: std::sync::OnceLock<crate::weights::WeightFootprint>,
     /// The CPU backend and the weights bound for it, kept between CPU generations (see
     /// [`crate::seam::CpuResident`] and [`SeamModel::with_cpu`]).
     cpu: std::sync::Mutex<CpuSlot>,
@@ -494,7 +490,6 @@ impl SeamModel {
             token_embd: std::sync::OnceLock::new(),
             per_layer_embd,
             tokenizer,
-            footprint: std::sync::OnceLock::new(),
             cpu: std::sync::Mutex::new(CpuSlot::default()),
         })
     }
@@ -585,14 +580,6 @@ impl SeamModel {
         self.cfg
             .faithful_ctx_limit()
             .map_or(want, |limit| want.min(limit))
-    }
-
-    /// The model's resident weight footprint, computed once and memoized (see the `footprint`
-    /// field). `WeightFootprint` is `Copy`, so callers get it by value.
-    fn footprint(&self) -> crate::weights::WeightFootprint {
-        *self
-            .footprint
-            .get_or_init(|| crate::weights::weight_footprint(&self.gguf))
     }
 
     /// Open a persistent Vulkan seam session: weights uploaded ONCE, the KV cache sized to
@@ -1008,17 +995,10 @@ impl SeamModel {
     /// only of what neither can know before the load: arena tails first-fit strands past the
     /// bound, and memory the driver takes during the load.
     ///
-    /// An MoE model keeps its bare footprint: its fit holds back a flat share of the device
-    /// (`kv_fit_ctx_for`'s MoE arm) where the re-clamp holds the dense activation reserve and this
-    /// reserve, a share meant to cover them both (not measured against them).
+    /// An MoE model is priced the same way, experts included: the fit assumes its experts
+    /// resident, and the binder uploads resident expert banks into the same arena through the same
+    /// staging ring.
     fn preload_held(&self, vk: &infr_vulkan::VulkanBackend) -> PreloadHeld {
-        if self.cfg.moe.is_some() {
-            return PreloadHeld {
-                weights: self.footprint().total(),
-                staging: 0,
-                reserve: 0,
-            };
-        }
         let (weights, staging) =
             crate::seam::resident_load_held(vk, &self.gguf, &self.cfg, &self.ecfg);
         PreloadHeld {

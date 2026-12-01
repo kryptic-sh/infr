@@ -302,6 +302,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **An MoE model's default context is sized the way its placement prices it.**
+  Before the load, the Vulkan context fit held back a flat
+  `max(total / 12, 1 GiB)` for an MoE model, while its placement held back the
+  model's activation reserve. On a model whose reserve grows with the context,
+  the fit could admit a window at which the placement then paged every expert
+  layer. The fit now prices an MoE model as it prices a dense one: the weights
+  as the arena commits them, the upload staging, the post-KV reserve and the
+  activation reserve on the same chunk ladder (a forced layer-major prefill's
+  residual stream included, for dense models too). What users see is the default
+  MoE context changing. It is smaller where the reserve grows with the context
+  and VRAM is moderate (a gemma-4 MoE, ERNIE-4.5-21B on 16 GB), and larger on
+  big cards for head-dim-128 MoE models (Qwen3-MoE, Llama 4 Scout), whose
+  reserve is below the old flat share.
 - **An MoE model's experts stay resident wherever its own activations leave them
   room.** The Vulkan placement held back a fixed 2 GiB beside an MoE model's
   dense weights and KV cache before keeping its experts resident. That left a 2

@@ -612,10 +612,10 @@ MX550.
 
 ### B-MOE-RESERVE-GAPS — what the MoE expert budget still does not charge (2026-12-01)
 
-**Kind:** coverage gaps and one inconsistency, left by the change that made
-`moe_expert_budget` hold back the model's activation reserve
-(`dense_act_reserve_at` at the session's context and chunk, walking the
-`ubatch_candidates` ladder, `moe_resident_rung`) instead of a fixed 2 GiB.
+**Kind:** coverage gaps, left by the change that made `moe_expert_budget` hold
+back the model's activation reserve (`dense_act_reserve_at` at the session's
+context and chunk, walking the `ubatch_candidates` ladder, `moe_resident_rung`)
+instead of a fixed 2 GiB.
 
 - **Not charged:** `POST_KV_DEVICE_RESERVE`, the upload staging kept after the
   load, and the arenas' block tails. The dense resident and streaming budgets do
@@ -626,10 +626,6 @@ MX550.
   own comment names, the bucket arrays (`bucket_rows`, `bucket_wts`, `inv_pos`,
   ids, weights) and the expert GEMM's row padding. A few percent of the term,
   inside `ACT_RESERVE_PAD`.
-- **The context fit still uses `total / 12`** for an MoE model
-  (`kv_fit_ctx_for`), where the placement now charges the activation reserve.
-  Where the reserve is larger (score tiles at long context) the fit admits a
-  context the placement then pages at.
 - **`moe_expert_budget`'s `None` arm** tests the dense weights and the cache
   without the reserve, so a session they fit and the reserve does not gets a
   budget of 0 and pages at the floor slot count instead of the clear error.
@@ -639,6 +635,21 @@ MX550.
 - **A paged session stays at the session's chunk.** When no rung keeps the
   experts resident, a shorter chunk would still leave the pager more room, the
   trade the dense streaming sweep's pick makes. Not tried.
+- **A model paged by design gets no context from the fit.** The pre-load fit
+  prices an MoE model with every expert resident (`preload_held`), so a model
+  whose weights exceed the device, which the placement pages on purpose, has no
+  room left after its weights. A default or percentage context then lands on the
+  refuse rung, or spills where `kv.overflow` allows. Older than this change;
+  pricing such a model at its dense weights plus the pager's budget would fix
+  it.
+- **The re-clamp of a streamed session does not charge its layer-major stream.**
+  Unverified, read in code. The post-load re-clamp also runs for a session that
+  streams its dense layers (`be.dense_paged()`), where layer-major prefill is
+  the default and the streaming budget held room for its residual stream. The
+  re-clamp's walk charges that stream only when it is forced
+  (`forced_layer_major_bytes`), so the cache could take its room. That is rare,
+  since the re-clamp only shrinks, but it could bite with an explicit `--ctx`.
+  Older than this change.
 - **Not re-run on hardware:** Llama 4 Scout's pager placement on a 24 GB card,
   and ERNIE-4.5-21B-A3B Q4_K_M at a 32K context on the RX 9060 XT (16 GB), which
   paged every expert layer before the change; the Linux session was asked to
@@ -4427,11 +4438,12 @@ and otherwise refuses (`seam::post_load_ctx`). Left:
   `preload_held`'s weights and staging, so such a window streams or takes q8_0
   instead; or `refuse_explicit_ctx` folds the weights in for a model placement
   keeps resident. Not done: the same budgets size the streaming and MoE tiers.
-- **MoE: the minimum applies after the load, the pre-load fit is unchanged.**
-  The re-clamp's minimum and refusal reach an MoE session (its q8_0 retry does
-  not: `may_auto_q8` excludes MoE), but the MoE pre-load fit still prices the
-  bare footprint and holds back `max(total / 12, 1 GiB)` in place of the
-  reserve, staging and floor, which was not measured against them (no MoE run).
+- **MoE: priced like dense before the load, not measured.** The re-clamp's
+  minimum and refusal reach an MoE session (its q8_0 retry does not:
+  `may_auto_q8` excludes MoE). Its pre-load fit now goes through the same
+  `preload_held` as a dense model's (the arena floor, the staging,
+  `POST_KV_DEVICE_RESERVE`) and the same activation reserve; not measured
+  against an MoE run.
 - **Not verified:** Windows drivers, Metal (no `device_alloc_room`, unchanged),
   the multi-device wrappers (they never call the pre-load fit, read in code),
   and `infr serve --parallel N`, whose per-slot window is now divided from the

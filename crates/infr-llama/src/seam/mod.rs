@@ -1049,6 +1049,23 @@ pub(crate) fn dense_act_reserve_at(cfg: &Config, want_ctx: usize, ubatch: usize)
     rows * per_row * ACT_RESERVE_PAD.0 / ACT_RESERVE_PAD.1
 }
 
+/// What a forced layer-major prefill (`paging.layer_major = true`) holds on top of the
+/// activation reserve: [`layer_major_act_bytes`] when the user forced it, else nothing. Unset
+/// means "layer-major iff streaming", and the budgets that add this price a session that does not
+/// stream. Every place that prices a session's reserve adds it, so they agree.
+pub(crate) fn forced_layer_major_bytes(
+    cfg: &Config,
+    ec: &EngineConfig,
+    want_ctx: usize,
+    ubatch: usize,
+) -> u64 {
+    if ec.paging.layer_major == Some(true) {
+        layer_major_act_bytes(cfg, want_ctx, ubatch)
+    } else {
+        0
+    }
+}
+
 /// Activation bytes LAYER-MAJOR prefill holds ON TOP of [`dense_act_reserve_at`]: the residual
 /// stream for the WHOLE prompt at once — one `[ubatch, n_embd]` f32 buffer per chunk, all live
 /// across the layer boundary — where chunk-major keeps only the chunk it is running.
@@ -2278,13 +2295,8 @@ pub(crate) fn dense_placement_fits(
     // whole-prompt residual stream is priced only for the forced case. `Some(true)` is the sole
     // value that reaches here as layer-major: unset means "on iff streaming", and a session that
     // fits does not stream.
-    let lm = if ec.paging.layer_major == Some(true) {
-        layer_major_act_bytes(cfg, want_ctx, ubatch)
-    } else {
-        0
-    };
     dense_resident_need(cfg, weights, want_ctx, ring, ubatch, align, k_fmt, v_fmt)
-        .saturating_add(lm)
+        .saturating_add(forced_layer_major_bytes(cfg, ec, want_ctx, ubatch))
         <= vram.alloc_room()
 }
 
@@ -2422,14 +2434,10 @@ pub(crate) fn moe_kv_and_act_at(
     align: KvAlign,
 ) -> (u64, u64) {
     let kv = moe_kv_estimate(cfg, ec, want_ctx, kv_ring_wanted(cfg, ec), ubatch, align);
-    let lm = if ec.paging.layer_major == Some(true) {
-        layer_major_act_bytes(cfg, want_ctx, ubatch)
-    } else {
-        0
-    };
     (
         kv,
-        dense_act_reserve_at(cfg, want_ctx, ubatch).saturating_add(lm),
+        dense_act_reserve_at(cfg, want_ctx, ubatch)
+            .saturating_add(forced_layer_major_bytes(cfg, ec, want_ctx, ubatch)),
     )
 }
 
@@ -2490,8 +2498,9 @@ const CTX_FIT_SEARCH_CAP: usize = 1 << 22;
 /// Returns the RAW fit, which may be below [`MIN_SESSION_CTX`] (or `0`) — that is the signal the
 /// refuse rung reads. `None` for a pure recurrent-state arch: no per-token KV to size.
 ///
-/// MoE models keep the plain `total/12` heuristic: their placement budgets pager arenas
-/// separately from this and never walks the dense chunk ladder.
+/// An MoE model is priced the same way: its placement charges the same reserve on the same ladder
+/// ([`moe_resident_rung`]), so a context this admits beside its whole footprint is one at which its
+/// experts stay resident.
 pub(crate) fn kv_fit_ctx_for(
     cfg: &Config,
     ec: &EngineConfig,
@@ -2503,17 +2512,10 @@ pub(crate) fn kv_fit_ctx_for(
 ) -> Option<usize> {
     // The ALLOCATOR's ceiling, derived by the same function the placement sweeps use, so the two
     // decide against one budget (see the `budgets_agree_with_the_allocator_ceiling` drift test).
-    // MoE keeps the plain `total/12` heuristic here, although `moe_expert_budget` now charges the
-    // dense activation reserve: the two can disagree about a context (see the backlog).
-    let moe_reserve = cfg
-        .moe
-        .is_some()
-        .then(|| (vram.total / 12).max(1024 * 1024 * 1024));
     kv_fit_ctx_in_budget(
         cfg,
         ec,
         vram.alloc_room().saturating_sub(weights),
-        moe_reserve,
         &ubatch_candidates(ec),
         align,
         k_fmt,
@@ -2525,22 +2527,17 @@ pub(crate) fn kv_fit_ctx_for(
 /// the largest context whose KV cache plus its activation reserve fit `budget` bytes.
 ///
 /// Split out because the two callers know the weight bytes with very different confidence. Before
-/// the load, [`kv_fit_ctx_for`] can only subtract an ESTIMATE of them (for a dense model
-/// `SeamModel::preload_held`: the arena's commitment at the least ([`weight_arena_floor`]), the
-/// upload staging and [`POST_KV_DEVICE_RESERVE`], but not the tails first-fit strands past that
-/// floor nor the driver's own memory; for an MoE model the bare `weight_footprint`). After the
-/// load, the runner asks the device what is left (`Backend::device_alloc_room`) and passes that
-/// here — a budget with the tails, the retained staging and the driver's own memory already
-/// netted out, because they have been allocated. Same arithmetic either way; only the confidence
-/// in the input differs.
-///
-/// `moe_reserve` is the MoE arm's flat headroom in place of the dense activation reserve (`None`
-/// for a dense model).
+/// the load, [`kv_fit_ctx_for`] can only subtract an ESTIMATE of them (`SeamModel::preload_held`:
+/// the arena's commitment at the least ([`weight_arena_floor`]), the upload staging and
+/// [`POST_KV_DEVICE_RESERVE`], but not the tails first-fit strands past that floor nor the driver's
+/// own memory). After the load, the runner asks the device what is left
+/// (`Backend::device_alloc_room`) and passes that here — a budget with the tails, the retained
+/// staging and the driver's own memory already netted out, because they have been allocated. Same
+/// arithmetic either way; only the confidence in the input differs.
 pub(crate) fn kv_fit_ctx_in_budget(
     cfg: &Config,
     ec: &EngineConfig,
     budget: u64,
-    moe_reserve: Option<u64>,
     cands: &[usize],
     align: KvAlign,
     k_fmt: DType,
@@ -2554,7 +2551,8 @@ pub(crate) fn kv_fit_ctx_in_budget(
     let fits = |ctx: usize| -> bool {
         cands.iter().any(|&ubatch| {
             let kv = kv_bytes_estimate_fmt(cfg, ctx, ring, ubatch, align, k_fmt, v_fmt);
-            let reserve = moe_reserve.unwrap_or_else(|| dense_act_reserve_at(cfg, ctx, ubatch));
+            let reserve = dense_act_reserve_at(cfg, ctx, ubatch)
+                .saturating_add(forced_layer_major_bytes(cfg, ec, ctx, ubatch));
             kv.saturating_add(reserve) <= budget
         })
     };
@@ -2822,10 +2820,8 @@ pub(crate) fn kv_spill_reserve_terms(
 ) -> KvSpillReserve {
     let layer_major = if streamed {
         stream_layer_major_bytes(cfg, ec, ctx, ubatch)
-    } else if ec.paging.layer_major == Some(true) {
-        layer_major_act_bytes(cfg, ctx, ubatch)
     } else {
-        0
+        forced_layer_major_bytes(cfg, ec, ctx, ubatch)
     };
     KvSpillReserve {
         activations: dense_act_reserve_at(cfg, ctx, ubatch),
@@ -3128,17 +3124,16 @@ fn reclamp_ctx_with_host(
     // taller one genuinely cannot serve the window.
     let cands = ubatch_candidates(ec);
     // MoE: the pager's arenas are already allocated by the binder at this point, so the live room
-    // has them netted out and the flat `total/12` stand-in would double-count. The dense reserve
-    // is what an MoE forward's activations actually need beside them.
+    // has them netted out; the dense reserve is what an MoE forward's activations need beside
+    // them.
     //
     // The fit prices a session the same whether or not its cache can spill (`kv.overflow` only
     // decides what happens to a window that does not fit), so arming the spill changes no window
     // served whole; a spilled one is held to the spill reserve below.
     let spill = be.kv_spill_armed();
     let streamed = be.dense_paged();
-    let at = |ub: usize, k: DType, v: DType| {
-        kv_fit_ctx_in_budget(cfg, ec, budget, None, &[ub], align, k, v)
-    };
+    let at =
+        |ub: usize, k: DType, v: DType| kv_fit_ctx_in_budget(cfg, ec, budget, &[ub], align, k, v);
     // The tallest rung that serves the whole window, else the rung that serves the most of it:
     // `(chunk, fit)` for one format pair, or `None` for a pure recurrent-state arch, which has no
     // per-token KV to size.
@@ -3181,7 +3176,8 @@ fn reclamp_ctx_with_host(
     tracing::debug!(
         room_bytes = room,
         post_kv_reserve_bytes = POST_KV_DEVICE_RESERVE,
-        act_reserve_bytes = dense_act_reserve_at(cfg, fit, ubatch),
+        act_reserve_bytes =
+            dense_act_reserve_at(cfg, fit, ubatch) + forced_layer_major_bytes(cfg, ec, fit, ubatch),
         kv_bytes = kv_bytes_estimate_fmt(cfg, fit, ring, ubatch, align, k_fmt, v_fmt),
         ubatch,
         want_ctx,
@@ -3215,7 +3211,8 @@ fn reclamp_ctx_with_host(
                  but not the driver's own memory; set INFR_CTX to override",
                 gib(room),
                 gib(kv_bytes_estimate_fmt(cfg, ctx, ring, ubatch, align, k_fmt, v_fmt)),
-                gib(dense_act_reserve_at(cfg, ctx, ubatch)),
+                gib(dense_act_reserve_at(cfg, ctx, ubatch)
+                    + forced_layer_major_bytes(cfg, ec, ctx, ubatch)),
                 gib(POST_KV_DEVICE_RESERVE),
             );
             Ok(served(ctx, k_fmt, v_fmt))
@@ -8130,6 +8127,76 @@ mod seam_helper_tests {
             super::moe_resident_rung(&cfg, &ec, dense, experts, &short_of, ctx, align),
             None
         );
+    }
+
+    /// A forced layer-major prefill holds the whole prompt's residual stream beside the reserve, so
+    /// the context fit prices it: the same budget admits a shorter context with it forced than
+    /// with the order left to placement, and exactly the context whose cache, reserve and stream
+    /// fit.
+    #[test]
+    fn a_forced_layer_major_prefill_admits_a_shorter_context() {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let cfg = gemma3_12b();
+        let free = EngineConfig::default();
+        let mut forced = EngineConfig::default();
+        forced.paging.layer_major = Some(true);
+        let (budget, ub) = (8u64 << 30, 512usize);
+        let (k, v) = (DType::F16, DType::F16);
+        let align = super::KvAlign::NONE;
+        let fit = |ec: &EngineConfig| {
+            super::kv_fit_ctx_in_budget(&cfg, ec, budget, &[ub], align, k, v).expect("attention")
+        };
+        let (unforced, layer_major) = (fit(&free), fit(&forced));
+        assert!(layer_major < unforced, "{layer_major} !< {unforced}");
+        let ring = super::placement_ring(&cfg, &forced, k, v);
+        let need = |ctx| {
+            super::kv_bytes_estimate_fmt(&cfg, ctx, ring, ub, align, k, v)
+                + super::dense_act_reserve_at(&cfg, ctx, ub)
+                + super::layer_major_act_bytes(&cfg, ctx, ub)
+        };
+        assert!(need(layer_major) <= budget && need(layer_major + 1) > budget);
+    }
+
+    /// The context the pre-load fit admits for an MoE model is one at which its placement keeps
+    /// the experts resident: both price the activation reserve on the same chunk ladder. The model
+    /// is one whose reserve, not its cache, bounds the context: a small cache per token (few
+    /// layers, one KV head) and many query heads at head dim 256, whose score tiles grow with the
+    /// context; on cards of several sizes.
+    #[test]
+    fn an_moe_context_the_fit_admits_keeps_its_experts_resident() {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let cfg = Config {
+            n_layer: 4,
+            n_head: 128,
+            n_kv: 1,
+            head_dim: 256,
+            n_embd: 2816,
+            n_ff: 2112,
+            moe: Some(test_moe(128, 8, 704)),
+            ..Default::default()
+        };
+        let ec = EngineConfig::default();
+        let align = super::KvAlign::NONE;
+        let (dense, experts) = (2 * (1u64 << 30), 12 * (1u64 << 30));
+        let weights = dense + experts + super::POST_KV_DEVICE_RESERVE;
+        for gib in [16u64, 20, 24, 32] {
+            let free = gib << 30;
+            let vram = infr_vulkan::VramInfo {
+                total: free,
+                available: free,
+                live: true,
+                uma: false,
+                limited_from: None,
+            };
+            let fit =
+                super::kv_fit_ctx_for(&cfg, &ec, weights, &vram, align, DType::F16, DType::F16)
+                    .expect("an attention model");
+            assert!(fit > 0, "{gib} GiB: nothing fits");
+            assert!(
+                super::moe_resident_rung(&cfg, &ec, dense, experts, &vram, fit, align).is_some(),
+                "{gib} GiB: the fit admits {fit} tokens, at which the placement pages the experts"
+            );
+        }
     }
 
     /// Segments are runs of whole consecutive chunks of at most `max_rows` rows, a chunk taller

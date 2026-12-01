@@ -13035,12 +13035,39 @@ from the AMD session's three devices and the Intel iGPU (docs/gpu-tolerance.md,
   for the other devices. Needs a call: keep it, or turn on two int8 codes
   (`gemm.mmq_lo`) for that tier and re-set the row without the one-code run.
 
+### B-CPU-TUNING-TABLE — tuning per CPU and per data type on the CPU backend (2026-12-01)
+
+**Tag:** perf · CPU backend · **Kind:** design needed, owner direction
+2026-12-01 ("we might have to support both per CPU and per data type tuning on
+CPU").
+
+The CPU backend's kernel settings are single global values
+(`kernels.cpu.packed_tile`, `kernels.cpu.moe_blocking`,
+`kernels.cpu.moe_largest_first`, the decode-once route choices in
+`crates/infr-cpu/src/lib.rs`), so a setting that wins on one CPU and loses on
+another, or wins for one weight format and not another, has no home. Two
+measured cases need one (B235): the packed GEMM's token tile, where six beats
+eight for Q6_K on the Ryzen 5 7600 (Zen 4) and loses to it on the Ryzen 9
+9950X3D (Zen 5); and the MoE expert blocking, which may pay at the AVX2 tier
+only. The Vulkan backend already has the shape: a table of rows keyed by device
+facts, with per-format parameters (`mmv_mw.decode_int8@q4_k`) and recorded
+evidence (`crates/infr-vulkan/src/tuning/table.toml`). The CPU equivalent
+mirrors the GPU's per device, per driver and per data type rows: rows keyed on
+the CPU (vendor, family and model or microarchitecture, cache sizes), on the
+code path in use (the ISA tier, the CPU's counterpart of a driver), and
+parameters that can differ per data type (e.g. the tile for Q6_K alone), each
+row backed by a recorded measurement, with `INFR_TUNE`-style overrides. Not
+designed: which CPU facts are stable enough to key on (the two measured Ryzens
+differ in microarchitecture, not in ISA tier), and whether to share the Vulkan
+table's machinery.
+
 ### B235 — CPU prefill cache blocking: what it does not cover, and what was not run (2026-11-29)
 
 **Tag:** perf · CPU backend · **Blocked on:** other hardware for the
 measurements
 
-Plan 21 (`docs/plan/21-cpu-cache-blocking.md`) orders these items into slices.
+Plan 21 (CPU prefill cache blocking) shipped and was closed on 2026-12-01; what
+it left open is below, with its results in `docs/perf/cpu.md`.
 
 The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
 `infr_plat::cache`) left these open:

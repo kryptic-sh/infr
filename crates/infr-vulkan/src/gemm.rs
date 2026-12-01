@@ -1162,9 +1162,16 @@ pub fn mrow_gemv_soa_mt_spv(tokens: usize) -> (&'static str, &'static [u32]) {
     }
     if tokens == 4 { spv!("mrow_gemv_soa_mt4") } else { spv!("mrow_gemv_soa_mt8") }
 }
-/// SPIR-V for `embed_gather_split.comp` (Q8_0 table in the split layout).
-pub fn embed_gather_split_spv() -> (&'static str, &'static [u32]) {
+/// SPIR-V for `embed_gather_split.comp`: a Q8_0 table in the split layout, or a Q4_0 one when `q4`.
+pub fn embed_gather_split_spv(q4: bool) -> (&'static str, &'static [u32]) {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
+    static S4: OnceLock<Vec<u32>> = OnceLock::new();
+    if q4 {
+        let words = S4.get_or_init(|| {
+            spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/embed_gather_split_q4_0.spv")))
+        });
+        return ("embed_gather_split_q4_0", words.as_slice());
+    }
     let words = S.get_or_init(|| {
         spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/embed_gather_split.spv")))
     });

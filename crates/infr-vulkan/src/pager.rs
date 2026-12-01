@@ -81,6 +81,22 @@ fn direct_cache_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("INFR_DIRECT_CACHE").map_or(true, |v| v != "0"))
 }
+/// The default of [`protected_fraction`]. Measured on the phone (Gemma 4 26B-A4B, 3500m expert
+/// cache, three 200-token answers): 3.9% to 15.7% fewer bytes read than plain LRU, same text.
+const DEFAULT_PROTECTED_FRACTION: f64 = 0.7;
+
+/// `INFR_PAGER_SLRU`: the share of each pool's slots kept for blocks used more than once
+/// (`infr_core::pager::Pager::set_protected_fraction`). Unset or unparsable is
+/// [`DEFAULT_PROTECTED_FRACTION`]; `0` is plain LRU.
+fn protected_fraction() -> f64 {
+    static F: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *F.get_or_init(|| {
+        std::env::var("INFR_PAGER_SLRU")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(DEFAULT_PROTECTED_FRACTION)
+    })
+}
 pub fn diag_add(i: usize, t: std::time::Instant) {
     DIAG_NS[i].fetch_add(
         t.elapsed().as_nanos() as u64,
@@ -215,8 +231,10 @@ impl GpuPager {
         let lut_host = vec![NOT_RESIDENT; n_blocks.max(1)];
         // Seed the device LUT with the same all-absent state (arena/LUT start coherent).
         vk.upload(lut_dev.as_ref(), bytemuck::cast_slice(&lut_host))?;
+        let mut pager = Pager::new(n_slots);
+        pager.set_protected_fraction(protected_fraction());
         Ok(Self {
-            pager: Pager::new(n_slots),
+            pager,
             slot_bytes,
             arena,
             arena_addr,

@@ -3742,6 +3742,7 @@ fn main() {
         ("mrow_gemv_soa", "mrow_gemv_soa", &[]),
         ("mrow_gemv_soa", "mrow_gemv_soa_q8_0", &["-DFMT_Q8_0"]),
         ("embed_gather_split", "embed_gather_split", &[]),
+        ("embed_gather_split", "embed_gather_split_q4_0", &["-DQ4"]),
         ("mrow_gemv_soa", "mrow_gemv_soa_res", &["-DRES"]),
         ("mrow_gemv_soa", "mrow_gemv_soa_q8_0_res", &["-DFMT_Q8_0", "-DRES"]),
         ("mrow_gemv_soa", "mrow_gemv_soa_mt8", &["-DMT=8"]),

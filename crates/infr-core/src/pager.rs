@@ -315,8 +315,27 @@ impl Pager {
         self.resident.get(&id).copied()
     }
 
+    /// Keep this share of the slots for blocks used more than once (SLRU; see `lru`'s module
+    /// doc). 0 is plain LRU, the default.
+    pub fn set_protected_fraction(&mut self, fraction: f64) {
+        let cap = (self.n_slots as f64 * fraction.clamp(0.0, 1.0)) as usize;
+        self.lru.set_protected_cap(cap);
+    }
+
     /// Move slot `s` to the most-recently-used end without changing residency.
     fn mark_mru(&mut self, s: u32) {
+        let n = self.unlink_for_move(s);
+        self.lru.push_hot(n);
+    }
+
+    /// Place a just-admitted slot `s` at the hot end of probation.
+    fn mark_probation(&mut self, s: u32) {
+        let n = self.unlink_for_move(s);
+        self.lru.push_probation(n);
+    }
+
+    /// Take slot `s` out of the recency order (and out of its group's run) before a move.
+    fn unlink_for_move(&mut self, s: u32) -> u32 {
         if let Some(g) = self.groups.as_mut() {
             g.leave_run(s, self.slots[s as usize].id);
         }
@@ -325,7 +344,7 @@ impl Pager {
         if self.lru.is_linked(n) {
             self.lru.unlink(n);
         }
-        self.lru.push_hot(n);
+        n
     }
 
     /// Take a pin on the block in slot `s`.
@@ -410,7 +429,7 @@ impl Pager {
         self.stats.misses += 1;
         let (slot, evicted) = self.take_slot();
         self.admit(id, slot);
-        self.mark_mru(slot);
+        self.mark_probation(slot);
         Resolution::Miss { slot, evicted }
     }
 
@@ -452,7 +471,7 @@ impl Pager {
         self.stats.misses += 1;
         self.admit(id, slot);
         match insert {
-            Insert::Mru => self.mark_mru(slot),
+            Insert::Mru => self.mark_probation(slot),
             Insert::Cold => self.lru.push_cold(Lru::slot(slot)),
         }
         self.pin(slot);
@@ -871,6 +890,25 @@ mod tests {
         assert_eq!(p.slot_of(3), Some(slot));
         assert_eq!(p.slot_of(2), None);
         assert_eq!(p.stats().evictions, 1);
+    }
+
+    #[test]
+    fn slru_keeps_reused_blocks_through_a_run_of_first_uses() {
+        let mut lru = Pager::new(4);
+        let mut slru = Pager::new(4);
+        slru.set_protected_fraction(0.5);
+        for p in [&mut lru, &mut slru] {
+            for id in [1, 2, 1, 2] {
+                p.touch(id);
+            }
+            for id in 10..14 {
+                p.touch(id);
+            }
+        }
+        // LRU let the four one-off blocks push out 1 and 2; SLRU took them from probation.
+        assert_eq!((lru.slot_of(1), lru.slot_of(2)), (None, None));
+        assert!(slru.slot_of(1).is_some() && slru.slot_of(2).is_some());
+        assert_eq!(slru.resident_count(), 4);
     }
 
     #[test]

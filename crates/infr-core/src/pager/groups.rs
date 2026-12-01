@@ -194,7 +194,11 @@ impl Pager {
         if g.touched[i] {
             self.lru.unlink(node);
         }
-        self.lru.push_hot(node);
+        // Probation, not protected: one node ranks the whole group, so under SLRU a protected
+        // group would hold `len` slots against a cap that counts it as one, and squeeze probation
+        // (seen on a 65-token prompt's prefill: 22% more misses than LRU). Without SLRU this is
+        // the hot end, as before.
+        self.lru.push_probation(node);
         g.touched[i] = true;
         g.generation[i] += 1;
         g.epoch[i] = self.cur_epoch;

@@ -2648,8 +2648,8 @@ impl<'a> Recorder<'a> {
         self.dispatch_wide(kern, &[Self::vkb(x), Self::vkb(y)], 1, &push, groups);
     }
 
-    /// [`Self::embed_gather`] over a Q8_0 table in the split layout (`embed_gather_split.comp`,
-    /// see `linear::split_blocks`).
+    /// [`Self::embed_gather`] over a Q8_0 or Q4_0 table in the split layout
+    /// (`embed_gather_split.comp`, see `linear::split_blocks`).
     #[allow(clippy::too_many_arguments)]
     fn embed_gather_split(
         &self,
@@ -2661,17 +2661,19 @@ impl<'a> Recorder<'a> {
         ne: usize,
         scale: f32,
     ) -> Result<()> {
-        if dtype != infr_core::DType::Q8_0 || !ne.is_multiple_of(32) {
+        let q4 = dtype == infr_core::DType::Q4_0;
+        if !(q4 || dtype == infr_core::DType::Q8_0) || !ne.is_multiple_of(32) {
             return Err(be(format!(
-                "embed_gather: a split-layout table must be Q8_0 rows of whole blocks, got \
-                 {dtype:?} ne={ne}"
+                "embed_gather: a split-layout table must be Q8_0 or Q4_0 rows of whole blocks, \
+                 got {dtype:?} ne={ne}"
             )));
         }
-        let n_blocks = table.len_bytes() / 34;
+        let (block_bytes, quant_bytes) = if q4 { (18, 16) } else { (34, 32) };
+        let n_blocks = table.len_bytes() / block_bytes;
         let vocab = n_blocks / (ne / 32);
         let q = table.device_addr().expect("split table address");
-        let s = q + (n_blocks * 32) as u64;
-        let (name, spv) = crate::gemm::embed_gather_split_spv();
+        let s = q + (n_blocks * quant_bytes) as u64;
+        let (name, spv) = crate::gemm::embed_gather_split_spv(q4);
         let kern = self.be.kernel(name, spv, 2, 32);
         let mut push = pack_u32s([
             rows as u32,

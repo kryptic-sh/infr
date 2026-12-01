@@ -1,6 +1,8 @@
 #version 460
 // embed_gather.comp over a Q8_0 table in the split layout (`linear::split_blocks`): block i
 // (row-major, id * ne/32 + s) has its 32 quants at q + 32 i and its f16 scale at s + 2 i.
+// -DQ4: a Q4_0 table (INFR_HEAD_Q4): 16 quant bytes per block at q + 16 i, byte j holding element
+// j in its low nibble and element j + 16 in its high one; y = d * (nibble - 8).
 // dst[r, :] = table[ids[r], :] * scale; an id at or past `n_rows` gathers zeros.
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
@@ -36,6 +38,17 @@ void main() {
         // (d * q) * scale, in embed_gather.comp's order, so the two layouts give the same bits.
         // `precise`: without it the Adreno compiler hoists d * scale out of the loop (measured:
         // every element then rounds as q * (d * scale), up to 1 ulp off the GGUF-layout gather).
+#ifdef Q4
+        uvec4 qv = q.v[i >> Z];
+        for (uint w = 0u; w < 32u; w++) {
+            uint j = w & 15u;
+            uint qb = (qv[j >> 2u] >> ((j & 3u) * 8u)) & 0xFFu;
+            uint nib = w < 16u ? (qb & 0xFu) : (qb >> 4u);
+            precise float dq = d * (float(nib) - 8.0);
+            precise float r = dq * pc.scale;
+            y_buf[o + w] = r;
+        }
+#else
         for (uint h = 0u; h < 2u; h++) {
             uvec4 qv = q.v[(i * 2u + h) >> Z];
             for (uint k = 0u; k < 4u; k++) {
@@ -49,5 +62,6 @@ void main() {
                 y_buf[e + 3u] = r.w;
             }
         }
+#endif
     }
 }

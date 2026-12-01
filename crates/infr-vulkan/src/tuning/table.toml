@@ -51,6 +51,34 @@ command = "none: the row records that RDNA4 is unmeasured, not a measurement"
 evidence = "unmeasured on RDNA4 (docs/backlog.md B-RDNA4-UNMEASURED); amd-proprietary-i8cm-kq's numbers are RDNA3's"
 
 [[row]]
+id = "amd-proprietary-rdna3-decode-gqa2"
+match = { vendor = "amd", arch = "AmdRdna3", driver = "AMD_PROPRIETARY", integrated = false }
+verified = "maintainer"
+params = { "attn_split.decode_gqa_heads" = 2 }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (96 CUs)"
+driver = "AMD Windows driver (AMD_PROPRIETARY)"
+date = "2026-12-01"
+command = "infr --config <empty file> bench --dev Vulkan0 MODEL -p 0 -n 64 -d D -r 3 at d0, d8192 and d32768, release at a105c29b (base) against the decodegqa build with INFR_TUNE=attn_split.decode_gqa_heads=1/2/4, 3 alternated rounds under agent-lock perf; per-op profile INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1 at d32768, 1 run per value"
+evidence = "Qwen3-8B Q6_K (32 query heads over 8 kv heads) tg64 at d32768 47.4/47.4/47.3 -> 58.9/58.9/58.9 t/s with 2 (+24.3%), 58.3 with 4; d8192 99.5/100.0/99.6 -> 98.9/99.7/99.5, d0 116.8/117.4/117.3 -> 116.2/117.0/115.6; attn_decode_dynac 353.0 -> 234.3 us a layer at d32768 (239.9 with 4). Qwen3-1.7B Q6_K (16 over 8) level at d8192 and d32768, d0 382.0/383.1/382.3 -> 377.6/379.7/377.7; output bit-identical (attn_decode_gqa_heads_are_bit_identical); docs/perf/vulkan-long-context.md"
+
+[[row]]
+id = "amd-proprietary-rdna2-integrated-decode-gqa2"
+match = { vendor = "amd", arch = "AmdRdna2", driver = "AMD_PROPRIETARY", integrated = true }
+verified = "maintainer"
+params = { "attn_split.decode_gqa_heads" = 2 }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Ryzen 9 9950X3D integrated GPU (Raphael, RDNA2, 2 CUs)"
+driver = "AMD Windows driver (AMD_PROPRIETARY)"
+date = "2026-12-01"
+command = "infr --config <empty file> bench --dev Vulkan1 MODEL -p 0 -n 64 -d D, release at a105c29b (base) against the decodegqa build with INFR_TUNE=attn_split.decode_gqa_heads=2/4, alternated under agent-lock perf: Qwen3-1.7B at d0 and d8192 (2 rounds, -r 2), Qwen3-8B at d0 (3 rounds, -r 3); per-op profile INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1 of Qwen3-8B at d8192, 1 run per value"
+evidence = "Qwen3-1.7B Q6_K tg64 at d8192 11.5/11.5 -> 12.3/12.3 t/s with 2 and with 4 (+7.0%), d0 19.5/19.4 -> 19.4/19.4; Qwen3-8B Q6_K d0 3.3/3.0/2.9 -> 3.2/2.9/2.9 (4: 3.0/2.9/2.9); Qwen3-8B attn_decode_dynac 4.1 -> 2.7 ms a layer at d8192 (2.8 with 4), device total 33.6 -> 30.1 s; d32768 not run (one d8192 run takes 14 minutes here); output bit-identical on the RX 7900 XTX (attn_decode_gqa_heads_are_bit_identical); docs/perf/vulkan-long-context.md"
+
+[[row]]
 id = "amd-proprietary-integrated-compute-queue"
 match = { vendor = "amd", driver = "AMD_PROPRIETARY", integrated = true }
 verified = "maintainer"

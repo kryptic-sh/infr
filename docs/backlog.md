@@ -26,6 +26,39 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-DECODE-GQA-LEFT — what the grouped decode attention leaves (2026-12-01)
+
+**Kind:** follow-ups and coverage gaps of `attn_split.decode_gqa_heads` (the
+`-DGQA_G` builds of `attn_decode.comp`; `perf/vulkan-long-context.md`, "Decode
+attention with GQA groups").
+
+- **Unmeasured devices keep 1.** Measured: the RX 7900 XTX and the Raphael iGPU
+  under the AMD Windows driver, which have table rows setting 2. The RX 9060 XT
+  (RDNA4, RADV and the AMD Windows driver), where Qwen3-8B at d32768 is 33.5%
+  behind llama.cpp, is the first to measure: tg64 at d0, d8192 and d32768 with
+  `INFR_TUNE=attn_split.decode_gqa_heads=1`, `2` and `4`, alternated, plus the
+  per-op profile at d32768; then a row per driver if it wins. RADV on any card,
+  NVIDIA, Intel and Apple are unmeasured too.
+- **Raphael at d32768 was not run**: one Qwen3-8B run at d8192 takes 14 minutes
+  there. Its d8192 profile already shows the gain (4.1 to 2.7 ms a layer).
+- **Shallow cost on the RX 7900 XTX:** 0.8% (Qwen3-8B) and 1.1% (Qwen3-1.7B) at
+  d0, and Qwen3-1.7B gains nothing at any depth there (its one-head pass already
+  reads near memory bandwidth). Taken under the depth rule. A rule that groups
+  only where a layer's K/V outgrows the cache (from `kv_len · nkv · hd`) could
+  keep 1 shallow; not built.
+- **G=4 is behind G=2 on both devices measured** (234 against 240 µs a layer on
+  the XTX, 2.7 against 2.8 ms on Raphael). Kept under keep-kernels: a device
+  with more registers per lane or a larger group ratio may differ.
+- **Not covered by the grouped builds:** head dims 256 and 512 and
+  sliding-window layers (gemma's global layers are hd 256 with GQA), the planar
+  Q8 and mainline-quant KV caches, and the bound-SSBO dispatch. Each takes 1.
+- **Bit identity was run on the RX 7900 XTX only**
+  (`attn_decode_gqa_heads_are_bit_identical`); the Raphael numbers come from the
+  same builds, not a parity run there.
+- **No hd-128 model without GQA is cached here**, so "a model without GQA is not
+  slower" rests on the narrowing (such a layer takes the unchanged one-head
+  build) and on G=1 matching the base build within the spread on the XTX.
+
 ### B-GPU-MATH-LEFT — what plan 24 S2 left outside its slices (2026-12-01)
 
 **Kind:** scoped out of plan 24 S2 (`math.glsl`'s exact core, the
@@ -1494,7 +1527,9 @@ In order:
    - Decode on the dense models is level or ahead at d0 and within about 3%
      deeper, except in one place:
      - Qwen3-8B at d32768, −33.5%: `attn_decode` at about 155 GB/s, likely its 4
-       query heads per KV head each reading K/V.
+       query heads per KV head each reading K/V. Grouping them
+       (`attn_split.decode_gqa_heads`) gained 24% at that cell on the RX 7900
+       XTX; the 9060 XT is still to measure (B-DECODE-GQA-LEFT).
    - At d32768 the coopmat flash kernel (`attn_flash_warp_bm32`) is 76 to 85% of
      prefill on the two Qwen3 models, at about 12 TFLOP/s where llama.cpp's
      attention runs at least 1.9 and an estimated 2.7 to 3.6 times faster (cf.
@@ -3635,11 +3670,13 @@ so not caused by that change; not re-run since.
 
 ### B-GQA-DECODE-PARKED — a GQA-batched decode attention pass, parked (2026-11-28)
 
-**Kind:** considered and declined for now. PR #120's contributor wrote a decode
-attention pass that batches the query heads of one KV group, and measured it
-1.8% slower on their RX 580; our notes record grouped decode attention as 1.87x
-slower on RDNA3. Asked on the PR (2026-11-28) to keep it on their branch. If it
-comes back, it should be a per-device tuning parameter in
+**Kind:** considered and declined for now. Grouped decode attention has since
+landed in-tree as `attn_split.decode_gqa_heads` (B-DECODE-GQA-LEFT); what
+follows is about the contributor's separate kernel. PR #120's contributor wrote
+a decode attention pass that batches the query heads of one KV group, and
+measured it 1.8% slower on their RX 580; our notes record grouped decode
+attention as 1.87x slower on RDNA3. Asked on the PR (2026-11-28) to keep it on
+their branch. If it comes back, it should be a per-device tuning parameter in
 `crates/infr-vulkan/src/tuning/` rather than a global `kernels.vulkan.*` key,
 and needs: a test running every (head dim, group) build it adds, with a
 per-shape check that the batched kernel ran; timings out of code comments;
@@ -3899,7 +3936,13 @@ they were correct, just slower:
   re-run at matched parallelism it measured 359 µs, with `attn_combine` going
   24.5 → 146 µs on the 8× larger `pacc`. Fewer keys per workgroup also loses
   (chunk 256 on the ungrouped kernel: 314 µs). So neither traffic nor occupancy
-  is the lever. Reverted; the tree is unchanged.
+  is the lever. Reverted; the tree is unchanged. **That verdict holds only while
+  a layer's K/V fits the last-level cache** (67 MB a layer there, against 96 MB
+  of Infinity Cache). Past it the repeated loads reach memory: Qwen3-8B (134 MB
+  a layer at d32768) gained 24% from grouping on the same card, with each head's
+  arithmetic kept so the output is bit-identical; it is the tuning parameter
+  `attn_split.decode_gqa_heads` (B-DECODE-GQA-LEFT,
+  `perf/vulkan-long-context.md`).
 - **The LDS-staged K-tile** — the design `recorder.rs`'s
   `attention_kv_split_impl` comment names ("per-thread full dots, no cross-lane
   reductions, which is how llama.cpp wins that cell"). Best of four configs is

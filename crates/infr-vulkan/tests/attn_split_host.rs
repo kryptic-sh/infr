@@ -160,7 +160,8 @@ fn check(be: &VulkanBackend, kv_len: usize, chunk: usize) {
     let args = be.alloc(16, BufferUsage::Activations).unwrap();
     let o_rep = scratch(NH * HD);
     let rec = be.recorder().unwrap();
-    rec.attn_live_prologue(params.as_ref(), args.as_ref(), NH, chunk, 0);
+    let gqa = rec.attn_split_replay_gqa_heads(NH, NKV, HD, chunk, 0, false, true);
+    rec.attn_live_prologue(params.as_ref(), args.as_ref(), NH / gqa, chunk, 0);
     rec.attention_kv_split_dynac_at(
         qb.as_ref(),
         kb.as_ref(),

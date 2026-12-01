@@ -199,6 +199,21 @@ fn main() {
             "attn_decode_dynac",
             &["-DUSE_PARAMS", "-DSELF_CHUNK"],
         ),
+        // `attn_split.decode_gqa_heads`: one workgroup takes 2 or 4 query heads of one kv head, so
+        // each K/V row it loads serves them all (hd 128 without a window; bit-identical to the
+        // one-head builds above).
+        ("attn_decode", "attn_decode_g2", &["-DGQA_G=2"]),
+        (
+            "attn_decode",
+            "attn_decode_g2_dynac",
+            &["-DGQA_G=2", "-DUSE_PARAMS", "-DSELF_CHUNK"],
+        ),
+        ("attn_decode", "attn_decode_g4", &["-DGQA_G=4"]),
+        (
+            "attn_decode",
+            "attn_decode_g4_dynac",
+            &["-DGQA_G=4", "-DUSE_PARAMS", "-DSELF_CHUNK"],
+        ),
         // B7 slice 3b — the same decode-only kernel widened to the shapes that were falling back,
         // as a FAMILY of build-time specializations (one kernel handling every axis at runtime is
         // just `attn_partial` again, and the whole win was deleting arms). Two axes:

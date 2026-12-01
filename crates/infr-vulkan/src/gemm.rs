@@ -1157,7 +1157,7 @@ pub(crate) fn native_gemm_fma_kernel_name(dtype: infr_core::DType) -> Option<&'s
 /// `pv_unroll8` (`attn_nc_fa.pv_unroll8`) takes the loop unrolled `PV_UNROLL` keys at a time, else
 /// the `-DPV_FULL_UNROLL` twin whose plain loop the driver may unroll whole. `gqa_heads` is the
 /// heads of one kv group a workgroup takes (`attn_nc_fa.gqa_heads`, already narrowed by
-/// [`attn_nc_fa_gqa_heads`]): 1 is the one-head build, 2 and 4 the `-DGQA_G` `_g2`/`_g4` twins.
+/// [`attn_gqa_heads`]): 1 is the one-head build, 2 and 4 the `-DGQA_G` `_g2`/`_g4` twins.
 /// Returns the smallest head build that fits `hd` as `(kernel_cache_name, spv, BM row tile)`,
 /// where a workgroup covers BM / `gqa_heads` query rows of each of its heads; `None` for
 /// hd > 512 or a `gqa_heads` other than 1, 2 or 4.
@@ -1196,11 +1196,12 @@ pub(crate) fn attn_nc_fa_spv(
         _ => return None,
     })
 }
-/// The heads a non-coopmat flash prefill workgroup shares (see [`attn_nc_fa_spv`]) for a layer
-/// of `nh` query heads over `nkv` kv heads when `attn_nc_fa.gqa_heads` asks for `want`: the
-/// largest of 4, 2 and 1 that is at most `want` and divides the heads per kv head, so a tile's
-/// heads always read one kv head. MHA (`nh == nkv`) and an odd heads-per-kv count take 1.
-pub(crate) fn attn_nc_fa_gqa_heads(want: usize, nh: usize, nkv: usize) -> usize {
+/// The query heads an attention workgroup shares (`attn_nc_fa.gqa_heads` for [`attn_nc_fa_spv`],
+/// `attn_split.decode_gqa_heads` for [`attn_decode_kernel`]) for a layer of `nh` query heads over
+/// `nkv` kv heads when the parameter asks for `want`: the largest of 4, 2 and 1 that is at most
+/// `want` and divides the heads per kv head, so a workgroup's heads always read one kv head. MHA
+/// (`nh == nkv`) and an odd heads-per-kv count take 1.
+pub(crate) fn attn_gqa_heads(want: usize, nh: usize, nkv: usize) -> usize {
     let hpk = nh.checked_div(nkv).unwrap_or(1).max(1);
     [4, 2]
         .into_iter()
@@ -3897,6 +3898,11 @@ dyn_spv!(
 // (`kernels.vulkan.attn_decode`) forces `attn_partial` back for the A/B.
 dyn_spv!(attn_decode_spv, "attn_decode");
 dyn_spv!(attn_decode_dynac_spv, "attn_decode_dynac");
+// `-DGQA_G=2|4`: a workgroup takes that many query heads of one kv head (`attn_split.decode_gqa_heads`).
+dyn_spv!(attn_decode_g2_spv, "attn_decode_g2");
+dyn_spv!(attn_decode_g2_dynac_spv, "attn_decode_g2_dynac");
+dyn_spv!(attn_decode_g4_spv, "attn_decode_g4");
+dyn_spv!(attn_decode_g4_dynac_spv, "attn_decode_g4_dynac");
 // B7 slice 3b: the same kernel, widened by build-time specialization to the two exclusions that
 // actually cost throughput — sliding-window layers (gemma3/gemma4 run SWA on most layers, and their
 // SWA caches are RINGS: position j at row j % (cap/(nkv*hd))) and hd 256/512 (gemma4's per-layer
@@ -3925,38 +3931,61 @@ pub(crate) fn attn_decode_disabled(vk: &infr_core::config::VulkanCfg) -> bool {
     !vk.attn_decode
 }
 
-/// The decode-only split-K pass-1 build for `(hd, swa, dynac)`, or `None` when no member of the
-/// family covers the shape (the caller then keeps its general `attn_partial` selection).
+/// The decode-only split-K pass-1 build for `(hd, swa, dynac)` with `gqa_heads` query heads per
+/// workgroup, or `None` when no member of the family covers the shape (the caller then keeps its
+/// general `attn_partial` selection).
 ///
 /// `swa` is `window > 0`: those builds carry BOTH the window mask floor and the ring-row modulo,
 /// so they are correct on a ring cache and on a full-context one. `hd` must be exactly 128, 256 or
-/// 512 — every other head dim keeps `attn_partial`'s runtime `hd4` loops.
+/// 512 — every other head dim keeps `attn_partial`'s runtime `hd4` loops. `gqa_heads` 2 and 4
+/// (the `-DGQA_G` builds, see [`attn_decode_gqa_heads`]) exist for hd 128 without a window only.
 pub(crate) fn attn_decode_kernel(
     hd: usize,
     swa: bool,
     dynac: bool,
+    gqa_heads: usize,
 ) -> Option<(&'static str, &'static [u32])> {
-    Some(match (hd, swa, dynac) {
-        (128, false, false) => ("attn_decode", attn_decode_spv()),
-        (128, false, true) => ("attn_decode_dynac", attn_decode_dynac_spv()),
-        (128, true, false) => ("attn_decode_swa", attn_decode_swa_spv()),
-        (128, true, true) => ("attn_decode_swa_dynac", attn_decode_swa_dynac_spv()),
-        (256, false, false) => ("attn_decode_hd256", attn_decode_hd256_spv()),
-        (256, false, true) => ("attn_decode_hd256_dynac", attn_decode_hd256_dynac_spv()),
-        (256, true, false) => ("attn_decode_hd256_swa", attn_decode_hd256_swa_spv()),
-        (256, true, true) => (
+    Some(match (hd, swa, dynac, gqa_heads) {
+        (128, false, false, 1) => ("attn_decode", attn_decode_spv()),
+        (128, false, true, 1) => ("attn_decode_dynac", attn_decode_dynac_spv()),
+        (128, false, false, 2) => ("attn_decode_g2", attn_decode_g2_spv()),
+        (128, false, true, 2) => ("attn_decode_g2_dynac", attn_decode_g2_dynac_spv()),
+        (128, false, false, 4) => ("attn_decode_g4", attn_decode_g4_spv()),
+        (128, false, true, 4) => ("attn_decode_g4_dynac", attn_decode_g4_dynac_spv()),
+        (128, true, false, 1) => ("attn_decode_swa", attn_decode_swa_spv()),
+        (128, true, true, 1) => ("attn_decode_swa_dynac", attn_decode_swa_dynac_spv()),
+        (256, false, false, 1) => ("attn_decode_hd256", attn_decode_hd256_spv()),
+        (256, false, true, 1) => ("attn_decode_hd256_dynac", attn_decode_hd256_dynac_spv()),
+        (256, true, false, 1) => ("attn_decode_hd256_swa", attn_decode_hd256_swa_spv()),
+        (256, true, true, 1) => (
             "attn_decode_hd256_swa_dynac",
             attn_decode_hd256_swa_dynac_spv(),
         ),
-        (512, false, false) => ("attn_decode_hd512", attn_decode_hd512_spv()),
-        (512, false, true) => ("attn_decode_hd512_dynac", attn_decode_hd512_dynac_spv()),
-        (512, true, false) => ("attn_decode_hd512_swa", attn_decode_hd512_swa_spv()),
-        (512, true, true) => (
+        (512, false, false, 1) => ("attn_decode_hd512", attn_decode_hd512_spv()),
+        (512, false, true, 1) => ("attn_decode_hd512_dynac", attn_decode_hd512_dynac_spv()),
+        (512, true, false, 1) => ("attn_decode_hd512_swa", attn_decode_hd512_swa_spv()),
+        (512, true, true, 1) => (
             "attn_decode_hd512_swa_dynac",
             attn_decode_hd512_swa_dynac_spv(),
         ),
         _ => return None,
     })
+}
+/// The query heads one `attn_decode` workgroup takes for a layer of `nh` heads over `nkv` kv heads
+/// when `attn_split.decode_gqa_heads` asks for `want`: [`attn_gqa_heads`] for hd 128 without a
+/// window, where the `-DGQA_G` builds exist, else 1.
+pub(crate) fn attn_decode_gqa_heads(
+    want: usize,
+    nh: usize,
+    nkv: usize,
+    hd: usize,
+    window: usize,
+) -> usize {
+    if hd == 128 && window == 0 {
+        attn_gqa_heads(want, nh, nkv)
+    } else {
+        1
+    }
 }
 // PROBE (B7 slice 1): LDS-staged K-tile decode pass 1 — one whole 128-dim dot per THREAD out of
 // shared memory instead of attn_partial's per-key cross-lane `subgroupAdd`. Reachable ONLY from
@@ -4279,7 +4308,7 @@ mod tests {
     /// tile never spans two kv heads, and every count it can return has a build at every head
     /// dim, with the same row tile as the one-head build.
     #[test]
-    fn attn_nc_fa_gqa_heads_divides_the_kv_group() {
+    fn attn_gqa_heads_divides_the_kv_group() {
         // (want, nh, nkv, taken)
         for (want, nh, nkv, g) in [
             (1, 32, 8, 1),
@@ -4295,7 +4324,7 @@ mod tests {
             (4, 4, 0, 1),
         ] {
             assert_eq!(
-                attn_nc_fa_gqa_heads(want, nh, nkv),
+                attn_gqa_heads(want, nh, nkv),
                 g,
                 "want {want}, nh {nh}, nkv {nkv}"
             );
@@ -4311,6 +4340,39 @@ mod tests {
             }
             assert!(attn_nc_fa_spv(hd, true, 3).is_none());
         }
+    }
+
+    /// `attn_split.decode_gqa_heads` narrows like `attn_nc_fa.gqa_heads`, but only where the
+    /// `-DGQA_G` decode builds exist (hd 128 without a window), and every count it returns there
+    /// has a build in both form factors.
+    #[test]
+    fn attn_decode_gqa_heads_takes_only_built_shapes() {
+        // (want, nh, nkv, hd, window, taken)
+        for (want, nh, nkv, hd, window, g) in [
+            (4, 32, 8, 128, 0, 4),
+            (2, 32, 8, 128, 0, 2),
+            (1, 32, 8, 128, 0, 1),
+            (4, 16, 8, 128, 0, 2),
+            (4, 8, 8, 128, 0, 1),
+            (4, 32, 8, 128, 512, 1),
+            (4, 32, 8, 256, 0, 1),
+            (4, 32, 8, 64, 0, 1),
+        ] {
+            let taken = attn_decode_gqa_heads(want, nh, nkv, hd, window);
+            assert_eq!(
+                taken, g,
+                "want {want}, nh {nh}, nkv {nkv}, hd {hd}, window {window}"
+            );
+            for dynac in [false, true] {
+                if [128, 256, 512].contains(&hd) {
+                    let (name, _) = attn_decode_kernel(hd, window > 0, dynac, taken)
+                        .expect("a build for every narrowed count");
+                    assert_eq!(name.contains(&format!("_g{taken}")), taken > 1, "{name}");
+                }
+            }
+        }
+        assert!(attn_decode_kernel(128, true, false, 2).is_none());
+        assert!(attn_decode_kernel(256, false, true, 4).is_none());
     }
 
     /// Every name the `gemv.variant` tuning parameter accepts has a build, and no build is
@@ -4581,11 +4643,16 @@ mod tests {
         for hd in [128usize, 256, 512] {
             for swa in [false, true] {
                 for dynac in [false, true] {
-                    family.push(attn_decode_kernel(hd, swa, dynac).expect("family member"));
+                    family.push(attn_decode_kernel(hd, swa, dynac, 1).expect("family member"));
                 }
             }
         }
-        assert_eq!(family.len(), 12, "the attn_decode family lost a member");
+        for gqa in [2, 4] {
+            for dynac in [false, true] {
+                family.push(attn_decode_kernel(128, false, dynac, gqa).expect("GQA member"));
+            }
+        }
+        assert_eq!(family.len(), 16, "the attn_decode family lost a member");
         // The kernels being matched, so the invariant is pinned to a real reference rather
         // than to a remembered fact about them.
         family.push(("attn_partial_bda", attn_partial_bda_spv()));

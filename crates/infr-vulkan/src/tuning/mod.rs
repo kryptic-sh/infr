@@ -292,11 +292,14 @@ pub(crate) struct Tuning {
     /// (`crate::gemm::attn_nc_fa_spv`), else their `-DPV_FULL_UNROLL` twins.
     pub attn_nc_fa_pv_unroll8: bool,
     /// `attn_nc_fa.gqa_heads`: the heads of one kv group a non-coopmat flash prefill workgroup
-    /// takes (1, 2 or 4; narrowed per layer by `crate::gemm::attn_nc_fa_gqa_heads`).
+    /// takes (1, 2 or 4; narrowed per layer by `crate::gemm::attn_gqa_heads`).
     pub attn_nc_fa_gqa_heads: usize,
     /// `attn_split.decode_min_chunk`: the chunk floor of decode split-K attention
     /// (`crate::attn_chunk`).
     pub attn_decode_min_chunk: usize,
+    /// `attn_split.decode_gqa_heads`: the query heads of one kv group a decode split-K workgroup
+    /// takes (1, 2 or 4; narrowed per layer by `crate::gemm::attn_decode_gqa_heads`).
+    pub attn_decode_gqa_heads: usize,
     /// `attn_canvas.chunks`: the canvas-mask split-K chunk divisor.
     pub canvas_chunks: usize,
     /// `moe.small_m`: the small-batch MoE path's row ceiling.

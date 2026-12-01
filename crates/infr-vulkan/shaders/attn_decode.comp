@@ -33,6 +33,14 @@
 //   * `-DRING`          SWA ring cache: position j lives at cache row `j % (cap/(nkv*hd))`. Only
 //                       ever paired with `-DSWA` (a full-context cache makes the map the identity).
 //   * `-DUSE_PARAMS -DSELF_CHUNK`  record-once replay (what real decode runs).
+//   * `-DGQA_G=2|4`     (hd=128, no window only; `attn_split.decode_gqa_heads`) one workgroup takes GQA_G
+//                       query heads of ONE kv head, so each K/V row it loads serves GQA_G heads
+//                       instead of being loaded again by each head's own workgroup. Every head
+//                       keeps the one-head build's arithmetic statement for statement (its own
+//                       `subgroupAdd` per key, the same thread→key maps, the same reduction
+//                       trees), only interleaved, so the output is bit-identical to GQA_G = 1.
+//                       The grid shrinks to nh/GQA_G workgroups per chunk; the host narrows
+//                       GQA_G to a divisor of nh/nkv (`gemm::attn_gqa_heads`).
 //
 // SPECIALIZED HARD in every build (the host gate in `Recorder::attention_kv_split_impl` /
 // `attention_kv_split_dynac_impl` falls back to `attn_partial` for anything else):
@@ -40,14 +48,17 @@
 //   no planar-Q8 · no mainline-inline quant KV · chunk <= 512 (the `sc[]` score slab) ·
 //   hd exactly 4*DHD4.
 //
-// The grid (one workgroup per query head × chunk, g heads sharing a kv-head/chunk kept CONSECUTIVE),
+// The grid (one workgroup per query head × chunk — per GQA_G heads under -DGQA_G — the workgroups
+// sharing a kv-head/chunk kept CONSECUTIVE),
 // the adaptive chunk policy, the pm/pl/pacc layout and pass 2 (`attn_combine` / `attn_combine_live`)
 // are all `attn_partial`'s unchanged — this is a drop-in for pass 1 only, and the `attn_live`
-// prologue that writes the indirect grid needs no change because the grid shape is the same.
+// prologue that writes the indirect grid needs no change: under -DGQA_G the host passes it
+// nh/GQA_G as its head count.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
 #include "wave64.glsl"
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -56,6 +67,15 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #endif
 #if DHD4 != 32 && DHD4 != 64 && DHD4 != 128
 #error "DHD4 must be 32 (hd=128), 64 (hd=256) or 128 (hd=512)"
+#endif
+#ifndef GQA_G
+#define GQA_G 1
+#endif
+#if GQA_G != 1 && GQA_G != 2 && GQA_G != 4
+#error "GQA_G must be 1, 2 or 4"
+#endif
+#if GQA_G != 1 && (DHD4 != 32 || defined(SWA))
+#error "GQA_G > 1 is built for hd=128 without a window only"
 #endif
 
 // EXACTLY `attn_partial.comp`'s `-DKV_BDA` push block (15 words = 60 B) so the recorder's existing
@@ -93,10 +113,14 @@ layout(binding = 5) buffer PACC { float pacc[]; };           // [nh, n_chunks, h
 // by the SELF_CHUNK policy's own `min(.., 512)`), and the host gate refuses a larger `chunk`. Halving
 // the slab takes the workgroup's LDS from 4.75 KB to 2.75 KB, which is what stops LDS from capping
 // occupancy below the 16 waves/SIMD the 96-VGPR footprint allows.
-shared float sc[512];
-shared float red[64];
+// Head i of the workgroup's GQA_G keeps its scores at sc[i*SC_MAX + (j-j0)] and its reduction
+// lanes at red[i*64 + t], so a -DGQA_G build holds GQA_G times this LDS.
+#define SC_MAX 512u
+shared float sc[GQA_G * SC_MAX];
+shared float red[GQA_G * 64];
 #if DHD4 == 32
-shared vec4 vsh[32];   // one subgroup's V partial, summed into the other (full-occupancy V pass)
+// One subgroup's V partial per head, summed into the other (full-occupancy V pass).
+shared vec4 vsh[GQA_G * 32];
 #endif
 
 // f16 K/V vec4 by device address: one f16vec4 (8 B) = two adjacent u32 words = ONE KV2 b64 read with
@@ -140,11 +164,12 @@ void main() {
     uint span = kv_len - lo;
     uint chunkv = max(pc.chunk, min(max(span / 32u, 1u), 512u));
     uint live = (span + chunkv - 1u) / chunkv;
-    uint hh = gl_WorkGroupID.x % g;
-    uint rest = gl_WorkGroupID.x / g;
+    uint ng = g / GQA_G;
+    uint hh = gl_WorkGroupID.x % ng;
+    uint rest = gl_WorkGroupID.x / ng;
     uint c = rest % live;
     uint kvh = rest / live;
-    uint h = kvh * g + hh;
+    uint h = kvh * g + hh * GQA_G;   // the first of the workgroup's GQA_G heads
     uint j0 = lo + c * chunkv;
     uint j1 = min(j0 + chunkv, kv_len);
 #else
@@ -152,11 +177,12 @@ void main() {
     // end is pos+1. No canvas → `attn_partial`'s chunk-grid `base` and its mask floor `lo` are the
     // SAME expression at rows == 1 (both `pos+1-window`, or both 0 without a window), so one `lo`
     // serves for both and `max(base + c*chunk, lo)` folds to `lo + c*chunk`.
-    uint hh = gl_WorkGroupID.x % g;
-    uint rest = gl_WorkGroupID.x / g;
+    uint ng = g / GQA_G;
+    uint hh = gl_WorkGroupID.x % ng;
+    uint rest = gl_WorkGroupID.x / ng;
     uint c = rest % pc.n_chunks;
     uint kvh = rest / pc.n_chunks;
-    uint h = kvh * g + hh;
+    uint h = kvh * g + hh * GQA_G;   // the first of the workgroup's GQA_G heads
     uint qpos1 = pc.pos + 1u;
 #ifdef SWA
     uint lo = (pc.window > 0u && qpos1 > pc.window) ? qpos1 - pc.window : 0u;
@@ -187,8 +213,11 @@ void main() {
     uint lane = gl_SubgroupInvocationID;  // 0..31
     uint nsg = gl_NumSubgroups;           // 2 (local_size 64, requiredSubgroupSize 32)
 #if DHD4 == 32
-    // hd4 == 32 means ONE loop-invariant q vec4 per lane, held in a register.
-    vec4 qreg = vec4(q4[h * 32u + lane]);
+    // hd4 == 32 means ONE loop-invariant q vec4 per lane and head, held in a register.
+    vec4 qreg[GQA_G];
+    [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+        qreg[i] = vec4(q4[(h + i) * 32u + lane]);
+    }
 #else
     // hd4 == 64/128: DHD4/32 loop-invariant q vec4s per lane. The trip count is a compile-time
     // constant, so `qreg[]` stays in registers (attn_partial's dynamic `qreg[nq++]` index is what
@@ -199,7 +228,8 @@ void main() {
         qreg[i] = vec4(q4[qbase + lane + 32u * i]);
     }
 #endif
-    float lmax = -3.0e38;
+    float lmax[GQA_G];
+    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { lmax[i] = -3.0e38; }
     uint j = j0 + sg;
 #if DHD4 == 32
     // hd=128 fast path: one vec4/lane per key → software-pipeline 4 keys per iteration. Issue all 4
@@ -210,17 +240,20 @@ void main() {
         vec4 a1 = kread4(RROW(j + nsg) * kb + kvh * 32u + lane);
         vec4 a2 = kread4(RROW(j + 2u * nsg) * kb + kvh * 32u + lane);
         vec4 a3 = kread4(RROW(j + 3u * nsg) * kb + kvh * 32u + lane);
-        float d0 = subgroupAdd(dot(qreg, a0)) * scale;
-        float d1 = subgroupAdd(dot(qreg, a1)) * scale;
-        float d2 = subgroupAdd(dot(qreg, a2)) * scale;
-        float d3 = subgroupAdd(dot(qreg, a3)) * scale;
-        if (lane == 0u) {
-            sc[j - j0] = d0;
-            sc[j + nsg - j0] = d1;
-            sc[j + 2u * nsg - j0] = d2;
-            sc[j + 3u * nsg - j0] = d3;
+        [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+            float d0 = subgroupAdd(dot(qreg[i], a0)) * scale;
+            float d1 = subgroupAdd(dot(qreg[i], a1)) * scale;
+            float d2 = subgroupAdd(dot(qreg[i], a2)) * scale;
+            float d3 = subgroupAdd(dot(qreg[i], a3)) * scale;
+            uint si = i * SC_MAX;
+            if (lane == 0u) {
+                sc[si + j - j0] = d0;
+                sc[si + j + nsg - j0] = d1;
+                sc[si + j + 2u * nsg - j0] = d2;
+                sc[si + j + 3u * nsg - j0] = d3;
+            }
+            lmax[i] = max(max(max(max(lmax[i], d0), d1), d2), d3);
         }
-        lmax = max(max(max(max(lmax, d0), d1), d2), d3);
     }
 #elif DHD4 == 64
     // hd=256: 2 vec4/lane per key, software-pipeline 2 keys → 4 loads in flight per lane.
@@ -239,7 +272,7 @@ void main() {
             sc[j - j0] = d0;
             sc[j + nsg - j0] = d1;
         }
-        lmax = max(lmax, max(d0, d1));
+        lmax[0] = max(lmax[0], max(d0, d1));
     }
 #else
     // hd=512: 4 vec4/lane per key, software-pipeline 2 keys → 8 loads in flight per lane.
@@ -264,7 +297,7 @@ void main() {
             sc[j - j0] = d0;
             sc[j + nsg - j0] = d1;
         }
-        lmax = max(lmax, max(d0, d1));
+        lmax[0] = max(lmax[0], max(d0, d1));
     }
 #endif
 #if DHD4 != 32
@@ -274,7 +307,12 @@ void main() {
 #endif
     for (; j < j1; j += nsg) {
 #if DHD4 == 32
-        float part = dot(qreg, kread4((RROW(j) * pc.nkv + kvh) * 32u + lane));
+        vec4 a = kread4((RROW(j) * pc.nkv + kvh) * 32u + lane);
+        [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+            float d = subgroupAdd(dot(qreg[i], a)) * scale;
+            if (lane == 0u) { sc[i * SC_MAX + j - j0] = d; }
+            lmax[i] = max(lmax[i], d);
+        }
 #else
         // `attn_partial`'s tail, guard included. The `if (r < hd4)` is REDUNDANT here — with a
         // literal DHD4 every iteration of this loop is in range — but it must stay, and `hd4r`
@@ -290,60 +328,87 @@ void main() {
             uint r = lane + 32u * i;
             if (r < hd4r) { part += dot(qreg[i], kread4(kbase4 + r)); }
         }
-#endif
         float d = subgroupAdd(part) * scale;
         if (lane == 0u) { sc[j - j0] = d; }
-        lmax = max(lmax, d);
+        lmax[0] = max(lmax[0], d);
+#endif
     }
-    red[t] = lmax;
+    // The reductions below run once per head over that head's slice of `sc`/`red`, each with the
+    // one-head build's tree; the GQA_G heads only share the barriers.
+    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { red[i * 64u + t] = lmax[i]; }
     barrier();
     for (uint s = 32u; s > 0u; s >>= 1u) {
-        if (t < s) { red[t] = max(red[t], red[t + s]); }
+        if (t < s) {
+            [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                red[i * 64u + t] = max(red[i * 64u + t], red[i * 64u + t + s]);
+            }
+        }
         barrier();
     }
-    float m = red[0];
+    float m[GQA_G];
+    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { m[i] = red[i * 64u]; }
     barrier();
 
     // exp(s - m) → sc, sum l
-    float lsum = 0.0;
+    float lsum[GQA_G];
+    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { lsum[i] = 0.0; }
     for (uint jj = j0 + t; jj < j1; jj += 64u) {
-        float p = exp(sc[jj - j0] - m);
-        sc[jj - j0] = p;
-        lsum += p;
+        [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+            float p = exp(sc[i * SC_MAX + jj - j0] - m[i]);
+            sc[i * SC_MAX + jj - j0] = p;
+            lsum[i] += p;
+        }
     }
-    red[t] = lsum;
+    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { red[i * 64u + t] = lsum[i]; }
     barrier();
     for (uint s = 32u; s > 0u; s >>= 1u) {
-        if (t < s) { red[t] += red[t + s]; }
+        if (t < s) {
+            [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+                red[i * 64u + t] += red[i * 64u + t + s];
+            }
+        }
         barrier();
     }
-    float l = red[0];
+    float l[GQA_G];
+    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { l[i] = red[i * 64u]; }
 
     // ── P·V ──────────────────────────────────────────────────────────────────────────────────────
     uint pbase = (h * pc.n_chunks + c) * uint(DHD4 * 4);
 #if DHD4 == 32
     // Each lane owns dim-vec4 `lane` and the TWO subgroups split the key range (one wide coalesced
-    // load per key, 2-key software pipeline); the partials meet through `vsh`.
-    vec4 acc = vec4(0.0);
+    // load per key, 2-key software pipeline); the partials meet through `vsh`. Each loaded V row
+    // feeds every one of the workgroup's heads.
+    vec4 acc[GQA_G];
+    [[unroll]] for (uint i = 0u; i < GQA_G; i++) { acc[i] = vec4(0.0); }
     uint vbase = kvh * 32u + lane;
     uint jv = j0 + sg;
     for (; jv + nsg < j1; jv += 2u * nsg) {
         vec4 b0 = vread4(RROW(jv) * kb + vbase);
         vec4 b1 = vread4(RROW(jv + nsg) * kb + vbase);
-        acc += sc[jv - j0] * b0;
-        acc += sc[jv + nsg - j0] * b1;
+        [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+            acc[i] += sc[i * SC_MAX + jv - j0] * b0;
+            acc[i] += sc[i * SC_MAX + jv + nsg - j0] * b1;
+        }
     }
     for (; jv < j1; jv += nsg) {
-        acc += sc[jv - j0] * vread4(RROW(jv) * kb + vbase);
+        vec4 b = vread4(RROW(jv) * kb + vbase);
+        [[unroll]] for (uint i = 0u; i < GQA_G; i++) { acc[i] += sc[i * SC_MAX + jv - j0] * b; }
     }
-    if (sg == 1u) { vsh[lane] = acc; }
+    if (sg == 1u) {
+        [[unroll]] for (uint i = 0u; i < GQA_G; i++) { vsh[i * 32u + lane] = acc[i]; }
+    }
     barrier();
     if (sg == 0u) {
-        acc += vsh[lane];
-        pacc[pbase + 4u * lane] = acc.x;
-        pacc[pbase + 4u * lane + 1u] = acc.y;
-        pacc[pbase + 4u * lane + 2u] = acc.z;
-        pacc[pbase + 4u * lane + 3u] = acc.w;
+        [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+            // Head h+i's slice: the heads are consecutive, so it starts one head's
+            // n_chunks*hd further on.
+            uint pb = pbase + i * pc.n_chunks * 128u;
+            vec4 o = acc[i] + vsh[i * 32u + lane];
+            pacc[pb + 4u * lane] = o.x;
+            pacc[pb + 4u * lane + 1u] = o.y;
+            pacc[pb + 4u * lane + 2u] = o.z;
+            pacc[pb + 4u * lane + 3u] = o.w;
+        }
     }
 #elif DHD4 == 64
     // hd=256: every one of the 64 threads owns exactly one dim-vec4 and walks the whole key range
@@ -388,7 +453,9 @@ void main() {
     pacc[pbase + 4u * (t + 64u) + 3u] = acc1.w;
 #endif
     if (t == 0u) {
-        pm[h * pc.n_chunks + c] = m;
-        pl[h * pc.n_chunks + c] = l;
+        [[unroll]] for (uint i = 0u; i < GQA_G; i++) {
+            pm[(h + i) * pc.n_chunks + c] = m[i];
+            pl[(h + i) * pc.n_chunks + c] = l[i];
+        }
     }
 }

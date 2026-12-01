@@ -6933,7 +6933,7 @@ impl<'a> Recorder<'a> {
     /// adapter dequants quantized KV to the f16 ring-layout scratch before rows>1 attention).
     /// `q`/`attn` rows need NOT be tile-padded: pad rows stage zeros / are never written. The
     /// P·V loop's shape is the backend's `attn_nc_fa.pv_unroll8`; `attn_nc_fa.gqa_heads` lets a
-    /// workgroup take 2 or 4 heads of one kv group (narrowed by `gemm::attn_nc_fa_gqa_heads`),
+    /// workgroup take 2 or 4 heads of one kv group (narrowed by `gemm::attn_gqa_heads`),
     /// bit-identical to the one-head tiles.
     #[allow(clippy::too_many_arguments)]
     pub fn attention_prefill_nc_fa(
@@ -6952,7 +6952,7 @@ impl<'a> Recorder<'a> {
         scale: f32,
         cap: usize,
     ) {
-        let gqa = crate::gemm::attn_nc_fa_gqa_heads(self.tuning().attn_nc_fa_gqa_heads, nh, nkv);
+        let gqa = crate::gemm::attn_gqa_heads(self.tuning().attn_nc_fa_gqa_heads, nh, nkv);
         let (name, spv, bm) =
             crate::gemm::attn_nc_fa_spv(hd, self.tuning().attn_nc_fa_pv_unroll8, gqa)
                 .expect("attention_prefill_nc_fa: hd gated <= 512");
@@ -8278,7 +8278,7 @@ impl<'a> Recorder<'a> {
         // garbage rather than a crash. `window > 0` needs no such check: those builds carry the
         // modulo, which is the identity when the cache happens to be full-context.
         let ring_safe = window > 0 || cap == 0 || pos < cap / (nkv * hd);
-        let fast = if !batched
+        let decode_only = !batched
             && !crate::gemm::attn_decode_disabled(self.vk())
             && bda
             && kv_ml.is_none()
@@ -8292,12 +8292,26 @@ impl<'a> Recorder<'a> {
             // runtime-hd4 loops; the family's hd256/hd512 builds ARE that specialization, so honor
             // the knob by falling back to `attn_partial_nohd_bda` for those dims. hd == 128 is
             // unaffected by NO_HD_SPEC either way.
-            && (hd == 128 || !crate::gemm::attn_hd_spec_disabled(self.vk()))
-        {
-            crate::gemm::attn_decode_kernel(hd, window > 0, false)
+            && (hd == 128 || !crate::gemm::attn_hd_spec_disabled(self.vk()));
+        // Query heads per workgroup: the `-DGQA_G` builds take several heads of one kv head, so
+        // the grid below has nh/gqa workgroups per chunk.
+        let gqa = if decode_only {
+            crate::gemm::attn_decode_gqa_heads(
+                self.tuning().attn_decode_gqa_heads,
+                nh,
+                nkv,
+                hd,
+                window,
+            )
+        } else {
+            1
+        };
+        let fast = if decode_only {
+            crate::gemm::attn_decode_kernel(hd, window > 0, false, gqa)
         } else {
             None
         };
+        let gqa = if fast.is_some() { gqa } else { 1 };
         let (p1name, p1spv) = fast.unwrap_or((p1name, p1spv));
         // The -DKV_BDA push grows by k_lo/k_hi/v_lo/v_hi (uvec2 splits) → 60 bytes; the bound push is
         // the base 44. n_buf stays 6 (q, kc, vc, pm, pl, pacc): kc/vc are inert-but-bound under BDA.
@@ -8347,7 +8361,7 @@ impl<'a> Recorder<'a> {
             ],
             3,
             &p1[..plen],
-            (nh * n_chunks) as u32,
+            (nh / gqa * n_chunks) as u32,
             gy as u32,
             1,
         );
@@ -8927,7 +8941,9 @@ impl<'a> Recorder<'a> {
     /// Record the split-K replay prologue ONCE per execute: derives the live chunk count from the
     /// params SSBO's kv_len and writes `args = [nh·live, 1, 1, live]` — the indirect dispatch args
     /// and combine loop bound that every subsequent [`Self::attention_kv_split_dynac`] in the same
-    /// execute shares (kv_len is the same for every layer of a token).
+    /// execute shares (kv_len is the same for every layer of a token). `nh` is the pass-1
+    /// workgroups per chunk: the query heads divided by
+    /// [`Self::attn_split_replay_gqa_heads`] for those passes.
     pub fn attn_live_prologue(
         &self,
         params: &dyn Buffer,
@@ -9102,19 +9118,8 @@ impl<'a> Recorder<'a> {
         // cannot check the row bound the static gate does, because the replayed kv_len is not known
         // at record time, so covering the ring is a precondition for covering SWA at all) and to
         // hd 256/512 (the `-DDHD4=64/128` builds). Anything else still falls back.
-        let fast = if !crate::gemm::attn_decode_disabled(self.vk())
-            && bda
-            && !q8
-            && chunk <= 512
-            // INFR_NO_ATTN_HD=1 A/Bs the hd 256/512 specialization; the family's hd256/hd512
-            // builds ARE it, so leave those dims on `attn_partial_dynac_nohd_bda` when it is set.
-            && (hd == 128 || !crate::gemm::attn_hd_spec_disabled(self.vk()))
-        {
-            crate::gemm::attn_decode_kernel(hd, window > 0, true)
-        } else {
-            None
-        };
-        let (p1name, p1spv) = fast.unwrap_or((p1name, p1spv));
+        let fast = self.attn_decode_replay_kernel(nh, nkv, hd, chunk, window, q8, bda);
+        let (p1name, p1spv) = fast.map_or((p1name, p1spv), |(name, spv, _)| (name, spv));
         // attn_partial.comp's `layout(push_constant) uniform PC {...}` block is declared
         // UNCONDITIONALLY (11 x 4-byte members = 44 bytes) — `pos`/`rows` (offsets 36..44) are
         // dead code under `-DUSE_PARAMS` (never read in the compiled SPIR-V for this variant, see
@@ -9194,6 +9199,60 @@ impl<'a> Recorder<'a> {
             &p2,
             nh as u32 * ntile,
         );
+    }
+
+    /// The replay pass 1's decode-only `attn_decode` build and the query heads each of its
+    /// workgroups takes, or `None` when the shape keeps the general `attn_partial` builds. The one
+    /// place that decision is made, so the kernel [`Self::attention_kv_split_dynac_impl`] records
+    /// and the grid [`Self::attn_live_prologue`] writes for it cannot disagree.
+    #[allow(clippy::too_many_arguments)]
+    fn attn_decode_replay_kernel(
+        &self,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        chunk: usize,
+        window: usize,
+        q8: bool,
+        bda: bool,
+    ) -> Option<(&'static str, &'static [u32], usize)> {
+        if crate::gemm::attn_decode_disabled(self.vk())
+            || !bda
+            || q8
+            || chunk > 512
+            // INFR_NO_ATTN_HD=1 A/Bs the hd 256/512 specialization; the family's hd256/hd512
+            // builds ARE it, so leave those dims on `attn_partial_dynac_nohd_bda` when it is set.
+            || (hd != 128 && crate::gemm::attn_hd_spec_disabled(self.vk()))
+        {
+            return None;
+        }
+        let gqa = crate::gemm::attn_decode_gqa_heads(
+            self.tuning().attn_decode_gqa_heads,
+            nh,
+            nkv,
+            hd,
+            window,
+        );
+        crate::gemm::attn_decode_kernel(hd, window > 0, true, gqa).map(|(n, s)| (n, s, gqa))
+    }
+
+    /// The query heads one replay split-K pass-1 workgroup takes for this shape (1 unless the
+    /// `attn_split.decode_gqa_heads` builds serve it): the prologue recorded for those passes
+    /// ([`Self::attn_live_prologue`]) gets `nh` divided by it. `q8` is a Q8_0 KV cache, `bda`
+    /// whether the pass reads K/V by device address ([`Self::attention_kv_split_dynac_at`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn attn_split_replay_gqa_heads(
+        &self,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        chunk: usize,
+        window: usize,
+        q8: bool,
+        bda: bool,
+    ) -> usize {
+        self.attn_decode_replay_kernel(nh, nkv, hd, chunk, window, q8, bda)
+            .map_or(1, |(_, _, gqa)| gqa)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -17275,7 +17334,7 @@ mod tests {
     /// every head-dim build, two to sixteen heads per kv head and MHA), in both P·V loop shapes.
     /// Each row's sums run in the same order in both, and the shared tile walks the one-head
     /// tile's key blocks, so no tolerance is owed. It also checks which builds ran: a shape whose
-    /// heads per kv head the count does not divide narrows it (`gemm::attn_nc_fa_gqa_heads`).
+    /// heads per kv head the count does not divide narrows it (`gemm::attn_gqa_heads`).
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attention_prefill_nc_fa_gqa_is_bit_identical() {

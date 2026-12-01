@@ -209,7 +209,10 @@ and B-LONG-CONTEXT-AUDIT):
        GB/s.
      - ERNIE, with 5 query heads per KV head, reads about 159 GB/s.
    - That the repeated reads cause the loss is an inference from the figures and
-     that header; it was not measured.
+     that header; it was not measured on this card. On the RX 7900 XTX, grouping
+     the query heads of a KV head into one workgroup took `attn_decode` on
+     Qwen3-8B at d32768 from 353 to 234 µs a layer ("Decode attention with GQA
+     groups" below).
 4. **The submit splitter arms at depth on the discrete card, at little cost.**
    - On Qwen3-8B and ERNIE at d32768, a forward kept the GPU busy past the 1000
      ms danger threshold. On ERNIE that forward included expert page-ins.
@@ -281,3 +284,93 @@ Vulkan1):
   here) is the cause is an inference, not shown: 22 GB/s is well below the
   memory bandwidth this iGPU shares with the CPU. A fix that shares the read
   across a KV group would reach this path too.
+
+## Decode attention with GQA groups (2026-12-01)
+
+`attn_decode.comp` ran one workgroup per query head and chunk, so each query
+head of a KV group loaded that group's K and V rows again: four loads of every
+row on Qwen3-8B (32 query heads over 8 KV heads), two on Qwen3-1.7B (16 over 8).
+The tuning parameter `attn_split.decode_gqa_heads` (`docs/config.md`) has one
+workgroup take 2 or 4 heads of a KV head, loading each row once for all of them,
+with each head's arithmetic unchanged: the output is bit-identical
+(`attn_decode_gqa_heads_are_bit_identical`). llama.cpp's Vulkan flash attention
+does the same at decode: it makes the query rows of a workgroup the `gqa_ratio`
+heads of one KV head (`ggml_vk_flash_attn`, `flash_attn_decode_phase_1.comp`).
+
+The earlier attempt at grouping (`backlog.md`, B7) measured 1.87 times slower on
+the RX 7900 XTX with Qwen3-30B-A3B. That model's K/V is 67 MB a layer at d32768
+and fits the card's 96 MB Infinity Cache, so the repeated loads were nearly
+free. Qwen3-8B's is 134 MB a layer, past the cache, and there the repeated loads
+reach memory.
+
+### RX 7900 XTX
+
+- **Setup.** AMD Windows driver; infr release at `a105c29b` (base) against this
+  change's build with `INFR_TUNE=attn_split.decode_gqa_heads=G`; Q6_K models
+  from the HF cache; f16 KV; the default llama-bench workload;
+  `infr --config <empty file> bench --dev Vulkan0 MODEL -p 0 -n 64 -d D -r 3`.
+  Three rounds, the legs alternated within each round, under `agent-lock perf`;
+  another session's builds ran between the measurements, none during them.
+- **Cells.** The mean of the three rounds' 3-rep means, in t/s.
+
+| Model      | Depth | base  | G=1   | G=2   | G=4   |
+| ---------- | ----- | ----- | ----- | ----- | ----- |
+| Qwen3-8B   | 0     | 117.2 | 117.3 | 116.3 | 114.7 |
+| Qwen3-8B   | 8192  | 99.7  | 99.1  | 99.4  | 98.0  |
+| Qwen3-8B   | 32768 | 47.4  | 47.3  | 58.9  | 58.3  |
+| Qwen3-1.7B | 0     | 382.5 | —     | 378.3 | 376.7 |
+| Qwen3-1.7B | 8192  | 267.0 | —     | 268.2 | 268.2 |
+| Qwen3-1.7B | 32768 | 142.3 | —     | 142.4 | 142.4 |
+
+Per-op profile at d32768
+(`INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1 ... -p 0 -n 64 -d 32768 -r 1`, one run
+per value):
+
+| Model      | G   | pass 1 kernel          | µs a layer | K/V read (134 MB a layer) |
+| ---------- | --- | ---------------------- | ---------- | ------------------------- |
+| Qwen3-8B   | 1   | `attn_decode_dynac`    | 353.0      | 380 GB/s                  |
+| Qwen3-8B   | 2   | `attn_decode_g2_dynac` | 234.3      | 573 GB/s                  |
+| Qwen3-8B   | 4   | `attn_decode_g4_dynac` | 239.9      | 559 GB/s                  |
+| Qwen3-1.7B | 1   | `attn_decode_dynac`    | 158.5      | 847 GB/s                  |
+| Qwen3-1.7B | 2   | `attn_decode_g2_dynac` | 159.7      | 840 GB/s                  |
+
+(Qwen3-1.7B at G=4 takes 2, its heads per KV head.)
+
+- **Qwen3-8B at d32768 gains 24.3% at G=2** and pass 1 runs a third shorter.
+  llama.cpp (`llama-bench` at `5676dfbe0`, `-ngl 99 -p 0 -n 64 -d D -r 3`, run
+  once with the baseline) read 111.86, 82.84 and 47.96 t/s at d0, d8192 and
+  d32768, so infr goes from level to 23% ahead there.
+- **Qwen3-1.7B does not gain**: its single-head pass already reads at about 850
+  GB/s, near the card's memory bandwidth, so its two loads of each row were
+  served by cache. Nor does Qwen3-8B at d8192, where a layer's K/V (34 MB) fits
+  the Infinity Cache.
+- **The cost is shallow**: G=2 is 0.8% (Qwen3-8B) and 1.1% (Qwen3-1.7B) behind
+  at d0, where fewer workgroups cover a short cache. G=4 is behind G=2 at every
+  cell.
+- So the table row `amd-proprietary-rdna3-decode-gqa2` sets 2 on discrete RDNA3
+  under the AMD Windows driver.
+
+### Raphael iGPU
+
+- **Setup.** The Ryzen 9 9950X3D's integrated RDNA2 GPU (2 CUs) as Vulkan1, AMD
+  Windows driver, same builds and command with `--dev Vulkan1`, under
+  `agent-lock perf`. Qwen3-1.7B: 2 rounds of `-r 2` at d0 and d8192. Qwen3-8B: 3
+  rounds of `-r 3` at d0, and a per-op profile at d8192 per value. d32768 was
+  not run: one Qwen3-8B run at d8192 takes 14 minutes here, most of it filling
+  the depth.
+
+| Model      | Depth | base  | G=2   | G=4   |
+| ---------- | ----- | ----- | ----- | ----- |
+| Qwen3-8B   | 0     | 3.07  | 3.00  | 2.93  |
+| Qwen3-1.7B | 0     | 19.45 | 19.40 | 19.45 |
+| Qwen3-1.7B | 8192  | 11.5  | 12.3  | 12.3  |
+
+The Qwen3-8B d0 rounds drifted (base 3.3, 3.0, 2.9 t/s; G=2 3.2, 2.9, 2.9), so
+that row is within its spread. Qwen3-8B's profile at d8192: `attn_decode` 4.1 ms
+a layer at G=1, 2.7 ms at G=2, 2.8 ms at G=4; device total 33.6, 30.1 and 30.9 s
+for the 64 tokens. Here even Qwen3-1.7B gains (+7.0% at d8192): the iGPU's cache
+is far smaller than a layer's K/V. The table row
+`amd-proprietary-rdna2-integrated-decode-gqa2` sets 2 on it.
+
+Every other device keeps 1 until it is measured; the RX 9060 XT, where the gap
+above was found, is the first to measure (`backlog.md`, B-DECODE-GQA-LEFT).

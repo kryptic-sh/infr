@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_vulkan::Recorder::attn_live_prologue`'s `nh` is now the pass-1
+  workgroups per chunk**: the query heads divided by the new
+  `Recorder::attn_split_replay_gqa_heads` for the same shape. A caller pairing
+  it with `attention_kv_split_dynac_at` on a device where
+  `attn_split.decode_gqa_heads` is above 1 (see Added) must pass `nh / gqa`, or
+  the grid launches the wrong number of workgroups.
 - **`SeamModel::bench`, `SeamModel::bench_vulkan` and `SeamModel::bench_metal`
   take a `&infr_llama::BenchWorkload`** (new; see Added) ahead of their shape
   arguments, saying what the run feeds. `BenchWorkload::LlamaBench` is the old
@@ -63,6 +69,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Tuning parameter `attn_split.decode_gqa_heads` (1, 2 or 4)**: one Vulkan
+  decode split-K attention workgroup takes that many query heads of one KV head
+  (the new `attn_decode_g2` and `attn_decode_g4` builds, and their replay
+  twins), so each K and V row it loads serves them all instead of being loaded
+  once per query head. Head dim 128 without a sliding window; the output is
+  bit-identical to 1. Default: 1, and 2 under the AMD Windows driver on discrete
+  AMD RDNA3 and integrated RDNA2 (table rows
+  `amd-proprietary-rdna3-decode-gqa2`,
+  `amd-proprietary-rdna2-integrated-decode-gqa2`): on the RX 7900 XTX, Qwen3-8B
+  Q6_K tg64 at depth 32768 goes from 47.4 to 58.9 t/s (`attn_decode` 353 to 234
+  µs a layer), level at depth 8192 and within 1% at depth 0; Qwen3-1.7B is level
+  at depth and about 1% slower at depth 0. On the Raphael integrated GPU
+  Qwen3-1.7B at depth 8192 goes from 11.5 to 12.3 t/s
+  (`docs/perf/vulkan-long-context.md`). `Recorder::attn_split_replay_gqa_heads`
+  gives the heads per workgroup a replay pass takes.
 - **`infr bench --workload text` and `--workload text:FILE`**: prefill, and fill
   the depth, from real text, and decode the model's own greedy tokens, as a real
   session does, for MoE figures that route like real use. `text` is a built-in

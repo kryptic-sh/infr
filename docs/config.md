@@ -488,6 +488,22 @@ head the value does not divide takes the largest of 2 and 1 that does (MHA takes
 1). The output is bit-identical to 1. Default: 1, on every device; no table row
 turns it on yet.
 
+`attn_split.decode_gqa_heads` (1, 2 or 4) is how many query heads of one KV
+group a workgroup of the decode split-K attention (`attn_decode`) takes. At 1
+each workgroup takes one head and one chunk of keys, so the heads that share a
+KV head each load that chunk's K and V rows; at 2 or 4 (the `attn_decode_g2` and
+`attn_decode_g4` builds) each K and V row a workgroup loads serves that many
+heads. It applies at head dim 128 without a sliding window, where those builds
+exist; other layers take 1, and a layer whose heads per KV head the value does
+not divide takes the largest of 2 and 1 that does. The output is bit-identical
+to 1. It pays where a layer's K/V no longer fits the device's last-level cache:
+on the RX 7900 XTX, Qwen3-8B decode at depth 32768 is 24% faster at 2, while
+Qwen3-1.7B and shallower contexts stay level within about 1%
+([`perf/vulkan-long-context.md`](perf/vulkan-long-context.md)). Default: 1, and
+2 under the AMD Windows driver on discrete AMD RDNA3 and integrated RDNA2 by the
+table rows `amd-proprietary-rdna3-decode-gqa2` and
+`amd-proprietary-rdna2-integrated-decode-gqa2`.
+
 `device.i8_dot` lets the packed int8 dot kernels run: the dp4a decode GEMVs and
 prefill GEMMs, and every other kernel choice that needs the device's int8 dot.
 Off, the device runs what a device without the dot runs. Default: on wherever

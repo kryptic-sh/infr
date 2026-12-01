@@ -925,7 +925,7 @@ fn sm_buf(
 }
 
 /// Per-execute Dynamic-attention shared state: ONE attn_live prologue + ONE pm/pl/pacc split
-/// scratch set per distinct (nh, hd, chunk, n_chunks, window) attention shape (see `lower_op`'s
+/// scratch set per distinct (nh, hd, chunk, n_chunks, window, gqa) attention shape (see `lower_op`'s
 /// `dyn_args`). Uniform models (qwen3) have exactly one; gemma alternates SWA/global layers (and
 /// gemma4-12b alternates hd 256/512), so the contexts live in a small Vec looked up by key —
 /// same-key layers share one prologue dispatch and one scratch set.
@@ -935,6 +935,9 @@ struct DynAttnCtx {
     n_chunks: usize,
     hd: usize,
     window: usize,
+    /// Query heads per pass-1 workgroup (`Recorder::attn_split_replay_gqa_heads`): the prologue's
+    /// grid has nh/gqa workgroups per chunk.
+    gqa: usize,
     args: Box<dyn Buffer>,
     pm: Box<dyn Buffer>,
     pl: Box<dyn Buffer>,
@@ -2611,7 +2614,19 @@ fn lower_op(
                 // A cache past `ATTN_PARTIAL_MAX_CHUNK * ATTN_MAX_CHUNKS` rows bakes a chunk the
                 // partial kernel cannot stage; it takes the scalar decode instead.
                 if hd % 4 == 0 && hd <= 512 && n_chunks > 1 && chunk <= ATTN_PARTIAL_MAX_CHUNK {
-                    // ONE prologue + ONE scratch set per (nh, hd, chunk, n_chunks, window) key:
+                    let kb = r(*k_cache)?;
+                    let vb = r(*v_cache)?;
+                    let kv_addrs = kb.device_addr().zip(vb.device_addr());
+                    let gqa = rec.attn_split_replay_gqa_heads(
+                        nh,
+                        nkv,
+                        hd,
+                        chunk,
+                        window,
+                        kv_q8,
+                        kv_addrs.is_some(),
+                    );
+                    // ONE prologue + ONE scratch set per (nh, hd, chunk, n_chunks, window, gqa) key:
                     // the first Dynamic attention op of a shape records/allocates; every later
                     // same-shape layer reuses (kv_len is per-token, and the layers' attention ops
                     // are serialized by dataflow — pm/pl/pacc hazards are ordinary RAW/WAW
@@ -2623,16 +2638,18 @@ fn lower_op(
                             && c.n_chunks == n_chunks
                             && c.hd == hd
                             && c.window == window
+                            && c.gqa == gqa
                     };
                     if !dyn_args.iter().any(key) {
                         let args = be_.alloc_uninit(16, BufferUsage::Activations)?;
-                        rec.attn_live_prologue(*params, args.as_ref(), nh, chunk, window);
+                        rec.attn_live_prologue(*params, args.as_ref(), nh / gqa, chunk, window);
                         dyn_args.push(DynAttnCtx {
                             nh,
                             chunk,
                             n_chunks,
                             hd,
                             window,
+                            gqa,
                             args,
                             pm: be_.alloc_uninit(nh * n_chunks * 4, BufferUsage::Activations)?,
                             pl: be_.alloc_uninit(nh * n_chunks * 4, BufferUsage::Activations)?,
@@ -2646,10 +2663,8 @@ fn lower_op(
                     // resident decode path, KV is never the dequant scratch here). The caches persist
                     // across replay, so their addresses are stable in the baked push. Bit-identical to
                     // the bound dispatch (kept dual-arm: attn_partial's .comp also serves prefill).
-                    let kb = r(*k_cache)?;
-                    let vb = r(*v_cache)?;
-                    match (kb.device_addr(), vb.device_addr()) {
-                        (Some(ka), Some(va)) => rec.attention_kv_split_dynac_at(
+                    match kv_addrs {
+                        Some((ka, va)) => rec.attention_kv_split_dynac_at(
                             r(*q)?,
                             kb,
                             vb,

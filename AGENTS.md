@@ -104,6 +104,36 @@
   fallback. Remove it, update every caller, test and doc that used it, and list
   the change under `Breaking` in `CHANGELOG.md`.
 
+## Naming
+
+Name new things the way the code around them already is; these are the
+conventions in use.
+
+- **Rust:** rustfmt and clippy's: `snake_case` functions and modules,
+  `CamelCase` types, `SCREAMING_SNAKE_CASE` constants.
+- **Tests:** a sentence stating the property checked, so a failure reads as the
+  broken claim: `attention_prefill_nc_fa_matches_cpu`,
+  `a_short_per_layer_table_is_refused`.
+- **Shaders:** a kernel is `<op>.comp`, a shared include `<topic>.glsl`. A
+  kernel name is the op followed by its variant suffixes
+  (`native_gemm_warp_bf16`, `attn_flash_warp_bm32`, `attn_nc_fa_hd128_g2`,
+  `_bda`, `_pvfull`). GLSL has no namespaces, so every helper function carries
+  its domain as a prefix (`rope_sincos`). Shared numeric functions are
+  `math_<name>` in `math.glsl`, with `<name>` the name of the CPU function in
+  `infr_core::math` they port (`math_tanh`, `math_ln_1p`), so each GPU function
+  names the CPU one its test holds it to.
+- **Settings:** a tuning parameter is `family.param` (`gemm.kq_fma`,
+  `attn_nc_fa.gqa_heads`), with `@format` for a per-format value
+  (`mmv_mw.decode_int8@q4_k`); a config key is a dotted path
+  (`kernels.cpu.packed_tile`); an environment variable is `INFR_` plus upper
+  snake case (`INFR_DEV`).
+- **Docs:** a backlog entry's id is `B-UPPER-KEBAB` with its date in the
+  heading; a plan is `docs/plan/NN-kebab-name.md`, numbered in build order and
+  listed in `docs/plan/00-index.md`.
+- **Branches and commits:** a session that hands work over pushes
+  `<machine-or-vendor>/<slice>` (`rdna4-linux/…`, `intel/…`, `nvidia/…`);
+  commits follow Conventional Commits, as below.
+
 ## Before opening a pull request
 
 Outside contributions come as pull requests against `main`. Each of these was

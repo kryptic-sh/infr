@@ -500,9 +500,11 @@ to 1. It pays where a layer's K/V no longer fits the device's last-level cache:
 on the RX 7900 XTX, Qwen3-8B decode at depth 32768 is 24% faster at 2, while
 Qwen3-1.7B and shallower contexts stay level within about 1%
 ([`perf/vulkan-long-context.md`](perf/vulkan-long-context.md)). Default: 1, and
-2 under the AMD Windows driver on discrete AMD RDNA3 and integrated RDNA2 by the
-table rows `amd-proprietary-rdna3-decode-gqa2` and
-`amd-proprietary-rdna2-integrated-decode-gqa2`.
+2 under the AMD Windows driver on discrete AMD RDNA3 and integrated RDNA2, on an
+integrated Intel Xe1 GPU under Mesa ANV, and on the NVIDIA MX550, by the table
+rows `amd-proprietary-rdna3-decode-gqa2`,
+`amd-proprietary-rdna2-integrated-decode-gqa2`,
+`intel-xe-lp-anv-integrated-decode-gqa2` and `nvidia-mx550-decode-gqa2`.
 
 `device.i8_dot` lets the packed int8 dot kernels run: the dp4a decode GEMVs and
 prefill GEMMs, and every other kernel choice that needs the device's int8 dot.

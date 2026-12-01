@@ -81,7 +81,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Q6_K tg64 at depth 32768 goes from 47.4 to 58.9 t/s (`attn_decode` 353 to 234
   µs a layer), level at depth 8192 and within 1% at depth 0; Qwen3-1.7B is level
   at depth and about 1% slower at depth 0. On the Raphael integrated GPU
-  Qwen3-1.7B at depth 8192 goes from 11.5 to 12.3 t/s
+  Qwen3-1.7B at depth 8192 goes from 11.5 to 12.3 t/s. Also 2 on an integrated
+  Intel Xe1 GPU under Mesa ANV and on the NVIDIA MX550 (table rows
+  `intel-xe-lp-anv-integrated-decode-gqa2`, `nvidia-mx550-decode-gqa2`). On the
+  Xe1, Qwen3-0.6B Q4_K_M tg64 goes from 3.6 to 5.1 t/s at depth 32768 and from
+  8.2 to 9.1 at depth 16384, and Qwen3-1.7B from 6.6 to 7.1 at depth 16384. The
+  cost is shallow: 2.7% (Qwen3-0.6B) and 1.9% (Qwen3-1.7B) slower at depth 0,
+  1.7% at depth 4096. On the MX550, Qwen3-0.6B goes from 67.1 to 69.4 t/s at
+  depth 4096, the deepest that card holds, and is 1.1% slower at depth 0
   (`docs/perf/vulkan-long-context.md`). `Recorder::attn_split_replay_gqa_heads`
   gives the heads per workgroup a replay pass takes.
 - **`infr bench --workload text` and `--workload text:FILE`**: prefill, and fill

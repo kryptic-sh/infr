@@ -267,9 +267,17 @@ attention with GQA groups").
   (447.8 to 460.1 µs a layer). Two cells lose outside the spread (Qwen3-1.7B at
   d32768, Qwen3-8B at d8192), and the depth rule does not cover one model losing
   at depth while another gains, so no row was added
-  (`perf/vulkan-long-context.md`, "RX 9060 XT under RADV"). Unmeasured: the RX
-  9060 XT under the AMD Windows driver, RADV on the Raphael (not timed), NVIDIA,
-  Intel and Apple.
+  (`perf/vulkan-long-context.md`, "RX 9060 XT under RADV"). The Intel Xe1 iGPU
+  under ANV and the NVIDIA MX550 have rows setting 2 (2026-12-02;
+  `perf/vulkan-long-context.md`, "Intel Xe1 iGPU and NVIDIA MX550"). Both rows
+  take a shallow cost: Xe1 −2.7% at d0 and −1.7% at d4096 (Qwen3-0.6B), −1.9% at
+  d0 (Qwen3-1.7B); MX550 −1.1% at d0. Against that, both gain at depth: Xe1 +11%
+  and +43% at d16384 and d32768, +7.0% for Qwen3-1.7B at d16384; MX550 +3.5% at
+  d4096. G=4 is unmeasured on both: the models that ran have two query heads per
+  KV head, and Qwen3-4B did not run cleanly in the 15 GiB host's shared memory.
+  The MX550 holds Qwen3-0.6B only to d4096. Unmeasured devices: the RX 9060 XT
+  under the AMD Windows driver, RADV on the Raphael (not timed), other NVIDIA
+  and Intel parts, and Apple.
 - **Raphael at d32768 was not run**: one Qwen3-8B run at d8192 takes 14 minutes
   there. Its d8192 profile already shows the gain (4.1 to 2.7 ms a layer).
 - **Shallow cost on the RX 7900 XTX:** 0.8% (Qwen3-8B) and 1.1% (Qwen3-1.7B) at
@@ -284,9 +292,11 @@ attention with GQA groups").
   have a 33.5 MB (32 MiB) layer, about the cache's size, and Qwen3-1.7B
   (ratio 2) gains 0.9% while Qwen3-8B (ratio 4) loses 2.3 to 4.2%. Plan 26 S2 is
   the slice that builds the rule; it now has to account for both.
-- **G=4 is behind G=2 on both devices measured** (234 against 240 µs a layer on
-  the XTX, 2.7 against 2.8 ms on Raphael). Kept under keep-kernels: a device
-  with more registers per lane or a larger group ratio may differ.
+- **G=4 is behind G=2 on the XTX and Raphael** (234 against 240 µs a layer on
+  the XTX, 2.7 against 2.8 ms on Raphael), but ahead on the RX 9060 XT under
+  RADV at d32768 (+28.8% against +25.5% over G=1, Qwen3-8B). Not measured on the
+  Xe1 or the MX550. Kept under keep-kernels: a device with more registers per
+  lane or a larger group ratio may differ.
 - **Not covered by the grouped builds:** head dims 256 and 512 and
   sliding-window layers (gemma's global layers are hd 256 with GQA), the planar
   Q8 and mainline-quant KV caches, and the bound-SSBO dispatch. Each takes 1.
@@ -941,18 +951,50 @@ instead of a fixed 2 GiB.
   paged every expert layer before the change; the Linux session was asked to
   re-check it.
 
-### B-DECODE-ATTN-REPLAY-DEPTH — the static decode attention was faster at depth than the replay's (2026-12-01)
+### B-DECODE-ATTN-REPLAY-DEPTH — the one-head replay build of `attn_decode` is slow at depth on ANV (2026-12-02)
 
-**Kind:** performance lead, not investigated. Before the static path took the
-replay's lowering, Qwen3-0.6B tg64 at d4096 on that path ran 20.1 to 20.2 t/s on
-the Intel Xe1 and 64.2 to 64.3 on the NVIDIA MX550. With the replay's kernels
-(`attn_live`, `attn_partial_dynac_bda`, `attn_combine_live`) it runs 19.7 to
-19.9 and 63.7 to 63.8. Those were three alternated rounds under
-`agent-lock perf`, `INFR_SEAM_NO_REPLAY=1`. The replayed decode is the default,
-so whatever the static path's own split did better at depth (its chunk policy,
-`attn_chunk::static_chunk` against the self-chunking prologue, or its kernel
-choice) is a lead for the default decode at depth. It must keep the replayed and
-static paths on one lowering.
+**Kind:** performance lead, located, not fixed. On the Intel Xe1 (Mesa 26.3.1
+ANV) the replay's split-K pass 1, `attn_decode_dynac` (`attn_decode.comp` with
+`-DUSE_PARAMS -DSELF_CHUNK`), is slower at depth than the static build of the
+same source (`attn_decode`), at the same chunk plan and grid. The NVIDIA MX550's
+two builds run level (the isolated probe below).
+
+- **End to end.** Qwen3-0.6B Q4_K_M tg64, f16 KV, three alternated rounds under
+  `agent-lock perf`: the static split at `c34d1e8c` (before the static path took
+  the replay's lowering, `INFR_SEAM_NO_REPLAY=1`) against the replayed default
+  at `440c828e`. Xe1 d16384 8.1/8.2/7.6 against 7.3/7.4/7.3 t/s, d32768
+  3.8/4.4/4.4 against 3.5/3.5/3.5, d4096 18.8/19.2/19.0 against 19.8/19.3/19.2
+  (the replay ahead there); MX550 d4096 64.1/63.8/63.9 against 66.9/67.0/66.7,
+  so end to end the replay is ahead on that card.
+- **Per op** (`INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`, both binaries, one run):
+  Xe1 d32768 pass 1 is 7.2 ms a call as `attn_decode` and 9.0 ms as
+  `attn_decode_dynac`; the combine is 58 against 59 µs. `attn_decode.comp` did
+  not change between the two trees, and the chunk is 512 rows for both
+  (`attn_chunk::static_chunk` and the shader's self-chunk agree there).
+- **Isolated**, one backend and one input, 28 layers' caches at Qwen3-0.6B's
+  shape (16 query heads, 8 KV heads, hd 128), the two call paths alternated, µs
+  a call, static against replay: Xe1 d32768 7564/7655/7770 against
+  9751/9810/9740 (+28%), d16384 3572/3476/3479 against 3727/3644/3704, d4096
+  792/772/786 against 790/795/825. With `attn_split.decode_gqa_heads` 2 the gap
+  is gone (d32768 6538/6400/6380 against 6374/6450/6430). MX550 d4096 and d8192
+  level.
+
+The two builds differ only in the `USE_PARAMS` and `SELF_CHUNK` arms. Under
+`USE_PARAMS` a params buffer takes binding 3 and the outputs move to 4 to 6.
+Under `SELF_CHUNK` the shader reads `kv_len` from that buffer and derives the
+chunk and the live chunk count from it, so the divisor of the workgroup's
+`(head, chunk)` split comes from a memory read instead of a push constant. The
+replay's grid also comes from the prologue's indirect dispatch. Which of these
+ANV compiles worse is not known: compare the two builds' ISA (`INTEL_DEBUG=cs`)
+at the same shape. It still matters after the table row
+`intel-xe-lp-anv-integrated-decode-gqa2` sets 2: every layer the grouped builds
+do not cover still decodes through a one-head `SELF_CHUNK` build at depth. Head
+dims 256 and 512, sliding-window layers and a heads-per-KV ratio no grouped
+build divides (1, or an odd ratio; `gemm::attn_gqa_heads`) take `attn_decode`'s
+own `_dynac` builds. Other head dims, a quantized KV cache and the bound-SSBO
+dispatch take `attn_partial`'s (`attn_partial_dynac_bda`,
+`attn_partial_dynac_q8_bda` and the like), not measured for the same gap
+(B-DECODE-GQA-LEFT).
 
 ### B-REPLAY-ONLY-STATIC — a paged MoE model could run its one replay plan statically (2026-12-01)
 

@@ -438,6 +438,51 @@ print the device; `infr devices` maps 0 and 1 to those cards. Under the AMD
 Windows driver the same tests fail in parallel on the Raphael
 (B-IGPU-STAGED-UPLOAD-CORRUPT).
 
+### Intel Xe1 iGPU and NVIDIA MX550
+
+- **Setup.** A laptop with 15 GiB of RAM: the Raptor Lake-U integrated Xe1 (Mesa
+  26.3.1 ANV) as Vulkan0, and the NVIDIA MX550 (2 GiB, driver 620.73.04) as
+  Vulkan1. Command:
+  `infr bench --dev VulkanN MODEL -p 0 -n 64 -d D -r 1 --set kernels.vulkan.tune.attn_split.decode_gqa_heads=G`.
+  Settings: Q4_K_M models, f16 KV, the default llama-bench workload. G=1 and G=2
+  ran in three rounds, with the order flipped each round, under
+  `agent-lock perf`.
+- **Builds.** Qwen3-0.6B ran on `main` at `d586cbea`, Qwen3-1.7B at `138ae757`.
+- **Cells.** The three runs, in t/s, and the change in the means.
+
+| Device | Model      | Depth | G=1               | G=2               | Change |
+| ------ | ---------- | ----- | ----------------- | ----------------- | ------ |
+| Xe1    | Qwen3-0.6B | 0     | 38.8/38.9/39.0    | 37.9/37.9/37.8    | −2.7%  |
+| Xe1    | Qwen3-0.6B | 4096  | 21.5/21.6/21.6    | 21.2/21.2/21.2    | −1.7%  |
+| Xe1    | Qwen3-0.6B | 16384 | 8.4/8.1/8.1       | 9.1/9.1/9.1       | +11%   |
+| Xe1    | Qwen3-0.6B | 32768 | 3.5/3.6/3.6       | 5.1/5.1/5.1       | +43%   |
+| Xe1    | Qwen3-1.7B | 0     | 17.8/17.3/17.6    | 17.3/17.0/17.4    | −1.9%  |
+| Xe1    | Qwen3-1.7B | 16384 | 6.7/6.6/6.6       | 7.1/7.1/7.1       | +7.0%  |
+| MX550  | Qwen3-0.6B | 0     | 109.9/110.5/110.6 | 108.3/108.9/110.1 | −1.1%  |
+| MX550  | Qwen3-0.6B | 4096  | 67.7/66.7/66.8    | 69.6/69.4/69.2    | +3.5%  |
+
+At d16384 and d32768 on the Xe1 and at d4096 on the MX550, every G=2 run beat
+every G=1 run; at d0 on both devices and at d4096 on the Xe1, G=2 lost. Unlike
+the RX 9060 XT, no model loses at depth here. So the table rows
+`intel-xe-lp-anv-integrated-decode-gqa2` and `nvidia-mx550-decode-gqa2` set 2
+and take the shallow cost under the depth rule.
+`attn_decode_gqa_heads_are_bit_identical` passes on both devices.
+
+What was not measured:
+
+- **G=4.** Both models have two query heads per KV head. Qwen3-4B (four) did not
+  run cleanly in the shared memory this host leaves the iGPU: one run was
+  refused by the unified-memory budget, and the others spread from 5.7 to 8.0
+  t/s at d0.
+- **The MX550 past d4096.** At d8192 Qwen3-0.6B exceeds the session's KV
+  capacity on its 2 GiB.
+
+On the Xe1, part of the d32768 gain makes up for a slow one-head replay build.
+At that depth the one-head pass 1 runs 7.7 ms a call as the static build
+(`attn_decode`) and 9.8 ms as the replay's (`attn_decode_dynac`). At G=2 both
+grouped builds run 6.4 ms. Where the one-head build is slow is
+B-DECODE-ATTN-REPLAY-DEPTH.
+
 ## Flash prefill at depth: what limits the kernel (2026-12-01)
 
 B-LONG-CONTEXT-PRIORITY step 2 on the RX 9060 XT: what in the coopmat flash

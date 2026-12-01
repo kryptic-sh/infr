@@ -72,7 +72,9 @@ probe (`uma_probe.rs`; results in `perf/vulkan-uma-memory.md`).
 ### B-MULTI-GPU-GAPS — multi-GPU modes infr does not have yet (2026-12-02)
 
 **Kind:** features to support later (owner, 2026-12-02: "we will need to support
-those later as well"). **Blocked on:** nothing; each is its own plan.
+those later as well"). **Blocked on:** the owner's order: multi-GPU work starts
+after the single-GPU performance and correctness work is closed (owner,
+2026-12-02). Each item is then its own plan.
 
 What infr has (Vulkan only): pipeline layer split (`multi.pipeline`), tensor
 parallel (`multi.tensor_parallel`), expert parallel with a replicated router and

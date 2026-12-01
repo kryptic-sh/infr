@@ -104,8 +104,6 @@ no longer mixes or no longer fails, so entries leave when the path is fixed.
 - Qwen3-0.6B KvQ8 at depth (KL 0.189 on the Raphael iGPU under RADV, 0.073 on
   the RX 7900 XTX): likely the GPU quantizing the f16 RoPE output where the CPU
   quantizes f32; S2's simulation decides.
-- gemma-3-1b's float path at 16K on the Raphael iGPU under the AMD Windows
-  driver (NaN; B-DEEP-IGPU-FLOAT), not on `attn_nc_fa`.
 - Mixed configurations on by default: `gemv.kq_fma` decode on devices without an
   accelerated int8 dot, the RX 9060 XT RADV Q4_K float-decode row, possibly the
   RDNA4 Windows int8 cooperative-matrix row; `gemm.kq_fma` with int8 arms when

@@ -252,6 +252,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Gemma models no longer turn NaN on the AMD Windows driver's Raphael
+  integrated GPU** when a GELU gate is large. That driver's `tanh` returns NaN
+  for a large argument (a gemma-3-1b gate value of 16.8 on real text was
+  enough), and one NaN in an early position's K/V spread to every later row.
+  Every Vulkan shader that takes a `tanh` (the fused and strided GeGLU and the
+  E2B per-layer gate; the logit softcap takes the same clamp) now clamps its
+  argument to where `tanh` is already exactly ±1, which changes no value on a
+  correct driver.
+
 - **A Gemma-4 E2B file whose `per_layer_token_embd.weight` has fewer rows than
   `token_embd.weight` is refused at load**, naming both counts. Every token id
   is gathered from that table, so a short one (llama.cpp's gemma4 loader

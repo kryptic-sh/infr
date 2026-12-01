@@ -1804,14 +1804,17 @@ puts below the short row's. Each is an accuracy gap at depth, in
 its short ones: the short rows are set by the first positions and by prompts
 ended early, which the deep case does not score.
 
-**What the iGPU shows at depth.** Every int8-free run of Qwen3-0.6B and gemma-3
-on the integrated GPU is wrong at 16K (NaN logits, or logits about 1e6 off), on
-the `attn_nc_fa` path, from somewhere between 12K and 16K tokens of KV on; the
-shipped int8 configuration on the same device, and Qwen3.5 in every
-configuration, are clean. Those runs set no row, and the deep tests of those two
-models fail on that GPU until it is fixed (B-DEEP-IGPU-FLOAT). The short gate
-passes the same configurations there: this is the failure the deep case exists
-to catch.
+**What the iGPU showed at depth.** When the rows were set, every int8-free run
+of Qwen3-0.6B and gemma-3 on the integrated GPU under the AMD Windows driver was
+wrong at 16K (NaN logits, or logits about 1e6 off), while the shipped int8
+configuration and Qwen3.5 were clean; those runs set no row. gemma-3's cause was
+that driver's `tanh`, which returns NaN for a large argument: a GELU gate of
+16.8 at position 74 of the deep text, which the short prompts never reach, put a
+NaN into the K/V every later row reads. With `tanh`'s argument clamped
+(`safe_tanh.glsl`) gemma-3's deep test passes there (float runs at worst KL
+1.8e-5). Qwen3's failure did not reproduce on a later tree and has not been
+re-run since (B-DEEP-IGPU-FLOAT). The short gate passed the same configurations:
+this is the kind of failure the deep case exists to catch.
 
 **The planted window.** `Planted::FullAttentionWindow` narrows every
 full-attention layer's causal mask to a window of `DEEP_DEPTH / 4` keys, as a

@@ -421,9 +421,10 @@ pub const TABLE: &[Entry] = &[
 /// from 1 times 2, the logit deviation times 1.5, the rank at twice the worst plus one, the near
 /// tie at 1.5 times the widest legitimate top-1 miss with the floors of 0.25 and 1 nat), each
 /// rounded outward. Not measured: forced wave64 and the tuning rows off. Left out, as a defect
-/// rather than a legitimate value: every int8-free run of Qwen3-0.6B and gemma-3-1b on the
-/// integrated GPU at this depth, whose logits are NaN or off by about 1e6 (`docs/backlog.md`,
-/// B-DEEP-IGPU-FLOAT); those runs fail these rows.
+/// rather than a legitimate value: the int8-free runs of Qwen3-0.6B and gemma-3-1b on the
+/// integrated GPU, whose logits were NaN or off by about 1e6 when these rows were set
+/// (`docs/backlog.md`, B-DEEP-IGPU-FLOAT). gemma-3's cause was that driver's `tanh`, since clamped
+/// (`safe_tanh.glsl`), and its runs there now pass these rows; Qwen3's has not been re-run.
 ///
 /// **No ratchet**, as for [`TABLE`]. A row here looser than the same model's [`TABLE`] row is an
 /// accuracy gap at depth, recorded in `docs/backlog.md` (B-DEEP-TOLERANCE-GAPS) to be closed, not
@@ -475,7 +476,8 @@ pub const DEEP_TABLE: &[Entry] = &[
     ),
     // gemma-3's fine check: KL 2.03e-5 (decode), mean 8.31e-7, cosine 0.999989 and logit
     // deviation 8.65e-4 (prefill), the RX 7900 XTX with and without `INFR_NO_COOPMAT=1` alike, no
-    // top-1 miss. No run of it on the integrated GPU counts (B-DEEP-IGPU-FLOAT).
+    // top-1 miss. No run of it on the integrated GPU set a value: those were NaN until the `tanh`
+    // clamp (B-DEEP-IGPU-FLOAT), and pass since.
     row(
         "gemma-3-1b-it-Q4_K_M.gguf",
         FloatNoCoopmat,

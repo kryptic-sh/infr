@@ -16932,6 +16932,65 @@ mod tests {
         v
     }
 
+    /// The kernels that take a hyperbolic tangent (`safe_tanh.glsl`) stay finite and match the
+    /// host at gate and logit values far past tanh's saturation: the fused GeGLU
+    /// (`gelu_mul_fused`), the strided GeGLU (`gelu_mul_off`, `silu_mul.comp -DGELU`) and the
+    /// logit softcap. A driver whose `tanh` overflows for a large argument fails it without the
+    /// clamp. The E2B gate (`e2b_gate.comp`) is not driven: it reads its weight through a
+    /// resident arena this test does not build, and it calls the same helper on the same GELU
+    /// expression.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn safe_tanh_saturates_like_tanh() {
+        let be = VulkanBackend::new_with(std::sync::Arc::new(crate::test_config())).unwrap();
+        let g = [
+            0.0f32, 1.0, -1.0, 5.0, 9.0, 12.0, 16.8, -16.8, 30.0, -30.0, 100.0, -100.0,
+        ];
+        let n = g.len();
+        let gelu = |x: f32| 0.5 * x * (1.0 + (0.797_884_6f32 * (x + 0.044715 * x * x * x)).tanh());
+        let read = |y: &dyn Buffer| -> Vec<f32> {
+            let mut bytes = vec![0u8; n * 4];
+            be.download(y, &mut bytes).unwrap();
+            bytemuck::cast_slice(&bytes).to_vec()
+        };
+        let check = |name: &str, got: &[f32], want: &[f32]| {
+            for ((x, a), b) in g.iter().zip(got).zip(want) {
+                assert!(a.is_finite(), "{name} at {x}: non-finite {a}");
+                let err = (a - b).abs() / b.abs().max(1.0);
+                assert!(err < 1e-5, "{name} at {x}: GPU {a}, host {b}");
+            }
+        };
+        let want_gelu: Vec<f32> = g.iter().map(|&x| gelu(x)).collect();
+
+        // Fused GeGLU over gate||up, up = 1.
+        let mut gu = g.to_vec();
+        gu.extend(std::iter::repeat_n(1.0f32, n));
+        let gu = upf32(&be, &gu);
+        let y = be.alloc(n * 4, BufferUsage::Readback).unwrap();
+        let rec = be.recorder().unwrap();
+        rec.gelu_mul_fused(gu.as_ref(), y.as_ref(), 1, n, None);
+        rec.finish().unwrap();
+        check("gelu_mul_fused", &read(y.as_ref()), &want_gelu);
+
+        // Strided GeGLU over separate gate and up buffers, read flat.
+        let gate = upf32(&be, &g);
+        let up = upf32(&be, &vec![1.0f32; n]);
+        let y = be.alloc(n * 4, BufferUsage::Readback).unwrap();
+        let rec = be.recorder().unwrap();
+        rec.gelu_mul_off(gate.as_ref(), up.as_ref(), 0, 0, n, 0, 0, 0, y.as_ref(), n);
+        rec.finish().unwrap();
+        check("gelu_mul_off", &read(y.as_ref()), &want_gelu);
+
+        // Softcap: cap = 1 puts the tanh argument at the values themselves.
+        let x = upf32(&be, &g);
+        let y = be.alloc(n * 4, BufferUsage::Readback).unwrap();
+        let rec = be.recorder().unwrap();
+        rec.softcap(x.as_ref(), y.as_ref(), 1.0, n);
+        rec.finish().unwrap();
+        let want_cap: Vec<f32> = g.iter().map(|x| x.tanh()).collect();
+        check("softcap", &read(y.as_ref()), &want_cap);
+    }
+
     /// Non-coopmat fma flash prefill (`attn_nc_fa`): host-reference parity over
     /// [`NC_FA_SHAPES`], in both P·V loop shapes (`attn_nc_fa.pv_unroll8` on and off) and at
     /// every `attn_nc_fa.gqa_heads`, PLUS same-dispatch-3x bitwise determinism (the mmq

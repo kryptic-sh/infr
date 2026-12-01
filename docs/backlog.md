@@ -59,53 +59,37 @@ tests; plus one pre-existing CI coverage gap.
   required Q4_K_M quant golden (now `cpu_golden_qwen3_quant_q4_k_m`) fails if
   its file is missing, but nothing checks by name that it ran.
 
-### B-DEEP-IGPU-FLOAT — the integrated GPU's int8-free prefill is wrong past about 12K tokens of KV (2026-12-01)
+### B-DEEP-IGPU-FLOAT — the integrated GPU's int8-free runs went NaN on the deep prompt (2026-12-01)
 
-**Kind:** a defect the deep-context tolerance check found; not fixed here.
-Measured with `measure_gpu_tolerance` (`INFR_TOL_DEPTH`, `INFR_DEV=Vulkan1`, the
-Ryzen 9950X3D's RDNA2 iGPU, AMD proprietary driver `driver_version=0x800161`,
-Windows 11, `main` at `f67c4ced` plus the deep case).
+**Kind:** found by the deep-context tolerance check; gemma-3's cause fixed,
+Qwen3's earlier failure not reproduced. On the Ryzen 9950X3D's RDNA2 iGPU under
+the AMD Windows driver (`driver_version=0x800161`), the deep case's int8-free
+runs returned NaN or garbage logits from the first scored row.
 
-- **What.** At `INFR_TOL_DEPTH=16384` every int8-free configuration of
-  Qwen3-0.6B Q4_K_M on the iGPU is garbage from the first scored row
-  (position 16320) on: `gpu-float` and `gpu-float-ub32` score infinite KL, a
-  centred logit deviation of about 1.9e6 and no top-1 agreement in 160 rows;
-  `gpu-kv-q8-float` returns a NaN logit at 16320. gemma-3-1b's `gpu-float`
-  returns a NaN logit at 16320 too. On the same device and depth the shipped
-  int8 configuration (`gpu`) is inside its rows for both models, and
-  Qwen3.5-0.8B is clean in every configuration (int8-free KL under 1e-6). The RX
-  7900 XTX, with and without `INFR_NO_COOPMAT=1`, is clean for all three.
-- **Where it starts.** Qwen3-0.6B `gpu-float` on the iGPU is clean (KL at most
-  7.6e-5) at depths 1024, 2048, 4096, 8192 and 12288 and broken at 16384, so the
-  onset is between 12288 and 16320 tokens of KV.
-- **Which path.** With `INFR_NO_NC_FA=1` (the non-coopmat flash prefill
-  `attn_nc_fa` off, the split/scalar floor instead) the same 16K run is clean:
-  KL 1.6e-4, mean 4.5e-6. So the defect is on the `attn_nc_fa` path, which every
-  int8-free prefill chunk on a device without f16 cooperative matrices takes.
-  Not yet explained: why the int8 configuration, whose prefill attention takes
-  the same `nc_fa` arm, is clean; and why Qwen3.5 (head dim 256, six attention
-  layers) is too.
-- **Not B-MASKED-V-NAN's fix alone.** With that fix applied (`fd975c04`, which
-  landed on `main` as `2abb2dab` with the same shaders), the same 16K
-  `gpu-float` run on the iGPU still scores infinite KL and a logit deviation of
-  about 1.9e6 (measured by another session, 2026-12-01).
-- **Hypotheses, not checked.** Whether the failure needs a freshly allocated
-  (uninitialised) KV buffer or also appears on a reused one was not tried. The
-  iGPU's submit cut (`submit.budget_ms`), which cuts long dispatches into grid
-  ranges and whose cut points move as attention grows with depth, was not ruled
-  out either.
-- **Reproduce** (about 20 minutes, 6 of them the CPU reference):
-  `INFR_DEV=Vulkan1 INFR_TOL_MODELS=qwen3-0.6b INFR_TOL_DEPTH=16384 INFR_TOL_ONLY=gpu-float cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored all --no-capture -E 'test(measure_gpu_tolerance)'`.
-- **Not on Intel or NVIDIA.** Neither the Intel Xe1 (Mesa ANV) nor the NVIDIA
-  MX550 has f16 cooperative matrices, so int8-free prefill there takes the same
-  `attn_nc_fa` path. At 16K gemma-3-1b's `gpu-float`, `gpu-float-ub32` and
-  `gpu-float-nocoopmat` pass on both, at a worst KL of 2.72e-5
-  (B-DEEP-TOLERANCE-GAPS). So the defect follows the AMD iGPU or its driver, not
-  the kernel on every device. Qwen3-0.6B, the model that shows it most, did not
-  run on either: host memory on the Xe1, the card's KV capacity on the MX550.
-- **Effect on the deep gate.** `gpu_deep_tolerance_qwen3` and
-  `gpu_deep_tolerance_gemma3` fail on the iGPU until this is fixed; those runs
-  set no deep row (`DEEP_TABLE`'s doc). Re-run both there after the fix.
+- **gemma-3-1b: found and fixed.** An op-level finiteness probe put the first
+  NaN in layer 0's fused GeGLU (`gelu_mul_fused`) at position 74 of the first
+  prefill chunk, from a finite gate value of 16.8: this driver's `tanh` returns
+  NaN for a large argument (correct up to a gate of 12, NaN at 16.8, 30, 100 and
+  −30; the RX 7900 XTX under the same driver family and RADV on the same chip
+  return ±1). The NaN reached position 74's K/V, so every later row read it and
+  the first scored row (16320) was already NaN; only the deep text produces such
+  a gate value; Int8 runs passed because the down projection's quantizer turns
+  NaN into 0; attention (`attn_nc_fa`) is not involved. Fixed by
+  `safe_tanh.glsl` (every `tanh` call clamps its argument);
+  `safe_tanh_saturates_like_tanh` fails on the iGPU without the clamp, and
+  `gpu_deep_tolerance_gemma3` passes there with it (float runs at worst KL
+  1.8e-5).
+- **Qwen3-0.6B: not reproduced.** Its 16K `gpu-float` run on the iGPU fails
+  under the development version of the deep harness at `f67c4ced` and is clean
+  on `main` with and without the masked-V fix (KL 1.6e-4), at both submit
+  budgets. Qwen3 uses SiLU, not GELU, so the `tanh` defect does not explain it;
+  the old harness's whole-prompt logits read-back on the shared-memory iGPU is a
+  guess. `gpu_deep_tolerance_qwen3` has not been run on the iGPU on the current
+  tree.
+- **Ruled out on the way:** a 12K–16K size or index limit (every index and
+  buffer checked by arithmetic), `attn_nc_fa` itself (correct at every deep
+  shape in isolation, gemma's sliding-window rings included), the submit work
+  cut (Qwen3 is cut the same way and clean), and the masked-V defect.
 
 ### B-DEEP-TOLERANCE-GAPS — what the deep-context tolerance check leaves (2026-12-01)
 
@@ -187,8 +171,8 @@ review, not observed in a model run. **Mostly fixed**
 key the causal, window or `kv_len` mask removes gets probability exactly 0, but
 the kernels added `0 · V` for it, so a non-finite V value at such a position
 (`0 · inf = NaN`, `0 · NaN = NaN`) turned the whole output row into NaN, where
-the reference never reads that value. B-DEEP-IGPU-FLOAT is an `attn_nc_fa`
-failure at depth on the iGPU that this entry's fix does not clear.
+the reference never reads that value. B-DEEP-IGPU-FLOAT, the iGPU's deep-prompt
+NaN, turned out not to be this: it is the AMD Windows driver's `tanh`.
 
 - **Fixed: `attn_nc_fa`, every build** (`_hd128`, `_hd256`, `_hd512`, their
   `_pvfull` twins and the `_g2`/`_g4` GQA builds). A row's P·V sum over a block
@@ -1351,7 +1335,8 @@ B-LONG-CONTEXT-PRIORITY items 2 and 3. Nothing was run; each item says how sure
 it is. Ranked by likely effect on long-context wall time. The deep-context
 tolerance check measures what this costs in accuracy: B-DEEP-TOLERANCE-GAPS has
 the distances that grow with depth (Qwen3 on the q8 cache above all),
-B-DEEP-IGPU-FLOAT the `attn_nc_fa` failure past 12K.
+B-DEEP-IGPU-FLOAT the iGPU's deep-prompt NaN (the AMD Windows driver's `tanh`,
+not attention).
 
 1. **A quantized KV cache is dequantized in full on every chunk, in every layer
    (read, certain).** In `adapter.rs` `lower_op`'s attention arm, a Q8_0 side

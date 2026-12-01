@@ -18,6 +18,8 @@ layout(binding = 1) readonly buffer XB { float x[]; };
 layout(binding = 2) readonly buffer UB { float up[]; };
 layout(binding = 3) buffer YB { float y[]; };
 
+#include "safe_tanh.glsl"
+
 #define MROW 4
 shared float red[64 * MROW];
 
@@ -53,7 +55,7 @@ void main() {
             uint r = r0 + j;
             if (r < pc.m) {
                 float v = red[j * 64u];
-                float g = 0.5 * v * (1.0 + tanh(0.7978845608028654 * (v + 0.044715 * v * v * v)));
+                float g = 0.5 * v * (1.0 + safe_tanh(0.7978845608028654 * (v + 0.044715 * v * v * v)));
                 uint up_idx = pc.up_off + r * pc.up_stride + o;
                 y[r * pc.out_f + o] = g * up[up_idx];
             }

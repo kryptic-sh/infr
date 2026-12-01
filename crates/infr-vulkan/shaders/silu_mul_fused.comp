@@ -10,6 +10,8 @@ layout(push_constant) uniform PC { uint rows; uint nff; uint do_clamp; float lim
 layout(binding = 0) readonly buffer GU { float gu[]; };
 layout(binding = 1) buffer YB { float y[]; };
 
+#include "safe_tanh.glsl"
+
 void main() {
     // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
     // `maxComputeWorkGroupCount[0]`; equal to `gl_GlobalInvocationID.x` when unsplit.
@@ -23,7 +25,7 @@ void main() {
     if (pc.do_clamp != 0u) { g = min(g, pc.limit); }
 #ifdef GELU
     // gelu_pytorch_tanh: 0.5*g*(1+tanh(sqrt(2/pi)*(g+0.044715*g^3)))
-    float a = 0.5 * g * (1.0 + tanh(0.7978845608028654 * (g + 0.044715 * g * g * g)));
+    float a = 0.5 * g * (1.0 + safe_tanh(0.7978845608028654 * (g + 0.044715 * g * g * g)));
 #else
     float a = g / (1.0 + exp(-g));
 #endif

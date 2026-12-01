@@ -304,8 +304,9 @@ submits work to it when the model is resident.
   - **GSP off:** the laptop runs the `nvidia-open` kernel modules, which always
     use the GSP firmware, so `NVreg_EnableGpuFirmware=0` needs the closed
     modules instead.
-  - **NVK (B-MX550-NVK):** `vulkan-nouveau` is installed, but it runs only with
-    the GPU bound to the `nouveau` kernel driver.
+  - **NVK (B-MX550-NVK), deferred by the owner (2026-12-01):** `vulkan-nouveau`
+    is installed, but it runs only with the GPU bound to the `nouveau` kernel
+    driver.
   - **A lower power limit:** `nvidia-smi -pl`, root.
 
   The same alternation then shows which of them, if any, removes the stall. The
@@ -321,17 +322,19 @@ submits work to it when the model is resident.
 
 ### B-MX550-NVK — run the MX550 under NVK, Mesa's NVIDIA driver (2026-11-30)
 
-**Kind:** test run deferred by the owner ("We can visit nvk later", 2026-11-30).
-Worth it mainly for correctness: NVK compiles shaders through Mesa's own
-compiler, not NVIDIA's, so the tolerance harness on it is a third driver on the
-laptop beside ANV and the NVIDIA driver. It also shows whether the NVIDIA
-driver's 21-instance limit (why `SharedVk` exists) is NVIDIA's alone, and
-whether NVK lags this process's frees the way RADV and ANV do
-(B-SHARED-VK-FOLLOWUPS, B-GUARD-POOLED, B-ANV-UMA-BUDGET-GUARD). Speed figures
-from it say little: a 2 GB laptop card, and a gap would mostly measure NVK. Not
-checked: whether NVK exposes `VK_EXT_memory_budget` and the subgroup sizes
-infr's paths key on for TU117, and whether it reaches full clocks;
-`infr devices` and `vulkaninfo` under it come first.
+**Kind:** test run deferred by the owner ("We can visit nvk later", 2026-11-30;
+deferred again on 2026-12-01, no rush, including as a test of
+B-MX550-SLOW-MODE). It also needs the GPU unbound from `nvidia-open` and bound
+to `nouveau`, a system change on the laptop. Worth it mainly for correctness:
+NVK compiles shaders through Mesa's own compiler, not NVIDIA's, so the tolerance
+harness on it is a third driver on the laptop beside ANV and the NVIDIA driver.
+It also shows whether the NVIDIA driver's 21-instance limit (why `SharedVk`
+exists) is NVIDIA's alone, and whether NVK lags this process's frees the way
+RADV and ANV do (B-SHARED-VK-FOLLOWUPS, B-GUARD-POOLED, B-ANV-UMA-BUDGET-GUARD).
+Speed figures from it say little: a 2 GB laptop card, and a gap would mostly
+measure NVK. Not checked: whether NVK exposes `VK_EXT_memory_budget` and the
+subgroup sizes infr's paths key on for TU117, and whether it reaches full
+clocks; `infr devices` and `vulkaninfo` under it come first.
 
 The laptop can switch without a reboot (checked 2026-11-30: `vulkan-nouveau`
 26.3.1 and `linux-firmware-nvidia` installed, `nvidia_drm` with no users,

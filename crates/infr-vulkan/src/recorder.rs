@@ -8258,12 +8258,14 @@ impl<'a> Recorder<'a> {
         } else {
             (p1name, p1spv)
         };
-        // B7 slice 3a — DECODE-ONLY pass 1 (`attn_decode.comp`). Same grid, same chunk policy, same
-        // pm/pl/pacc layout, same 60-byte BDA push, same 6 bindings, so this is a pure kernel swap;
-        // pass 2 below is untouched. It is `attn_partial_bda`'s hd=128 f16 inner loop with every
-        // other arm deleted, which is worth 120 → 96 VGPRs and 4.75 → 2.75 KB LDS (occupancy 12 →
-        // 16 waves/SIMD). The reduction is the same plain `subgroupAdd`, so the output is
-        // BIT-identical — `tests/attn_decode_parity.rs` asserts that on raw bits.
+        // B7 slice 3a — DECODE-ONLY pass 1 (`attn_decode.comp`). Same chunk policy, same pm/pl/pacc
+        // layout, same 60-byte BDA push, same 6 bindings, so this is a kernel swap; pass 2 below is
+        // untouched. The grid is attn_partial's unless a `-DGQA_G` build takes several heads per
+        // workgroup (`gqa` below), which divides its head count. It is `attn_partial_bda`'s hd=128
+        // f16 inner loop with every other arm deleted, which is worth 120 → 96 VGPRs and 4.75 →
+        // 2.75 KB LDS (occupancy 12 → 16 waves/SIMD). The reduction is the same plain
+        // `subgroupAdd`, so the output is BIT-identical — `tests/attn_decode_parity.rs` asserts
+        // that on raw bits.
         //
         // Every condition below is an arm no member of the specialized family has. Two axes ARE
         // covered (slice 3b): the head dim, via the `hd` argument to `attn_decode_kernel` (128 /
@@ -8939,16 +8941,16 @@ impl<'a> Recorder<'a> {
     }
 
     /// Record the split-K replay prologue ONCE per execute: derives the live chunk count from the
-    /// params SSBO's kv_len and writes `args = [nh·live, 1, 1, live]` — the indirect dispatch args
-    /// and combine loop bound that every subsequent [`Self::attention_kv_split_dynac`] in the same
-    /// execute shares (kv_len is the same for every layer of a token). `nh` is the pass-1
-    /// workgroups per chunk: the query heads divided by
-    /// [`Self::attn_split_replay_gqa_heads`] for those passes.
+    /// params SSBO's kv_len and writes `args = [wg_per_chunk·live, 1, 1, live]` — the indirect
+    /// dispatch args and combine loop bound that every subsequent
+    /// [`Self::attention_kv_split_dynac`] in the same execute shares (kv_len is the same for every
+    /// layer of a token). `wg_per_chunk` is the pass-1 workgroups per chunk: the query heads
+    /// divided by [`Self::attn_split_replay_gqa_heads`] for those passes.
     pub fn attn_live_prologue(
         &self,
         params: &dyn Buffer,
         args: &dyn Buffer,
-        nh: usize,
+        wg_per_chunk: usize,
         chunk: usize,
         window: usize,
     ) {
@@ -8956,7 +8958,7 @@ impl<'a> Recorder<'a> {
             .be
             .kernel("attn_live", crate::gemm::attn_live_spv(), 2, 12);
         let mut p0 = [0u8; 12];
-        p0[0..4].copy_from_slice(&(nh as u32).to_ne_bytes());
+        p0[0..4].copy_from_slice(&(wg_per_chunk as u32).to_ne_bytes());
         p0[4..8].copy_from_slice(&(chunk as u32).to_ne_bytes());
         p0[8..12].copy_from_slice(&(window as u32).to_ne_bytes());
         self.neutral();
@@ -8966,8 +8968,9 @@ impl<'a> Recorder<'a> {
     /// SELF-CHUNKING variant for record-once REPLAY over a growing kv_len. A one-thread prologue
     /// (`attn_live`) derives the adaptive chunk (~32 chunks/head, 64..512, floored by the baked
     /// minimum `chunk`) from the LIVE kv_len and writes the partial pass's INDIRECT dispatch args
-    /// (`args`, ≥16 bytes: \[gx,gy,gz,live\]) — so one recorded plan launches exactly nh·live
-    /// workgroups at every depth (no dead workgroups shallow, no re-record deep). The combine
+    /// (`args`, ≥16 bytes: \[gx,gy,gz,live\]) — so one recorded plan launches exactly one
+    /// workgroup per live chunk and per pass-1 head group at every depth (no dead workgroups
+    /// shallow, no re-record deep). The combine
     /// loops the prologue's live count. `n_chunks` is only the pm/pl/pacc scratch STRIDE/capacity
     /// (cap.div_ceil(chunk), ≤1024).
     #[allow(clippy::too_many_arguments)]
@@ -9078,8 +9081,8 @@ impl<'a> Recorder<'a> {
     ) {
         let bda = kv_addr.is_some();
         // pass 1: self-chunking partials, workgroup count from `args` (the caller records ONE
-        // `attn_live_prologue` per (nh, chunk, window) key — kv_len is identical for every layer
-        // of a token, so the args buffer is shared across same-key attention ops instead of
+        // `attn_live_prologue` per (nh, chunk, window, gqa) key — kv_len is identical for every
+        // layer of a token, so the args buffer is shared across same-key attention ops instead of
         // re-derived per layer). Each f16 variant has a `_bda` device-address twin.
         let (p1name, p1spv) = match (q8, crate::gemm::attn_hd_spec_disabled(self.vk()), bda) {
             (true, _, false) => (
@@ -9109,9 +9112,10 @@ impl<'a> Recorder<'a> {
         // tape, so a specialization wired only into the static path above measures as zero gain.
         // Its SELF_CHUNK arm re-derives the identical adaptive chunk (`max(pc.chunk,
         // min(max(span/32,64),512))`) from the live kv_len, so the `attn_live` prologue's indirect
-        // grid — nh·live workgroups, one per (query head, chunk) — is unchanged and the prologue
-        // needs no edit. `chunk <= 512` keeps the derived chunk inside the kernel's `sc[512]` slab
-        // (the policy's own `min(.., 512)` only binds above the baked floor).
+        // grid — one workgroup per (query head, chunk), or per (GQA_G heads, chunk) for the
+        // `-DGQA_G` builds, whose prologue gets nh/GQA_G — matches the kernel's decomposition.
+        // `chunk <= 512` keeps the derived chunk inside the kernel's `sc[512]` slab (the policy's
+        // own `min(.., 512)` only binds above the baked floor).
         //
         // Slice 3b widens this to `window > 0` (the `-DSWA -DRING` builds: the window mask floor
         // AND the ring row modulo an SWA layer's `window + ubatch`-row cache needs — this path

@@ -8,10 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
-- **`infr_vulkan::Recorder::attn_live_prologue`'s `nh` is now the pass-1
-  workgroups per chunk**: the query heads divided by the new
-  `Recorder::attn_split_replay_gqa_heads` for the same shape. A caller pairing
-  it with `attention_kv_split_dynac_at` on a device where
+- **`infr_vulkan::Recorder::attn_live_prologue`'s `nh` parameter is now
+  `wg_per_chunk`**, the pass-1 workgroups per chunk: the query heads divided by
+  the new `Recorder::attn_split_replay_gqa_heads` for the same shape. A caller
+  pairing it with `attention_kv_split_dynac_at` on a device where
   `attn_split.decode_gqa_heads` is above 1 (see Added) must pass `nh / gqa`, or
   the grid launches the wrong number of workgroups.
 - **`SeamModel::bench`, `SeamModel::bench_vulkan` and `SeamModel::bench_metal`

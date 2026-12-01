@@ -2,11 +2,13 @@
 // Record-once replay prologue for the self-chunking split-K decode attention: ONE thread reads the
 // live kv_len from the params SSBO, computes the SAME adaptive chunk policy as attn_partial's
 // SELF_CHUNK path (~32 chunks/head, adaptive part capped at 512, never below the baked min chunk),
-// and writes the partial pass's INDIRECT dispatch args (nh·live workgroups — no dead workgroups at
-// shallow kv, no re-record at deep kv) plus the live-chunk count the combine loops over.
+// and writes the partial pass's INDIRECT dispatch args (wg_per_chunk·live workgroups: one per
+// query head and chunk, or per GQA_G heads under attn_decode's -DGQA_G builds — no dead
+// workgroups at shallow kv, no re-record at deep kv) plus the live-chunk count the combine loops
+// over.
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
 
-layout(push_constant) uniform PC { uint nh; uint min_chunk; uint window; } pc;
+layout(push_constant) uniform PC { uint wg_per_chunk; uint min_chunk; uint window; } pc;
 
 layout(binding = 0) readonly buffer PB { uint p_pos; uint p_kvlen; };
 layout(binding = 1) writeonly buffer IA { uint gx; uint gy; uint gz; uint live; };
@@ -19,7 +21,7 @@ void main() {
     uint span = kv - lo;
     uint chunkv = max(pc.min_chunk, min(max(span / 32u, 1u), 512u));
     uint lv = (span + chunkv - 1u) / chunkv;
-    gx = pc.nh * lv;
+    gx = pc.wg_per_chunk * lv;
     gy = 1u;
     gz = 1u;
     live = lv;

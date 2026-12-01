@@ -764,8 +764,12 @@ pub(crate) static PARAMS: &[Param] = &[
         kind: Kind::Variant,
         ty: Ty::Set(&[1, 2, 4]),
         axis: Axis::None,
-        doc: "query heads of one kv group a decode split-K workgroup (attn_decode) takes, so               each K/V row it loads serves that many heads (the _g2/_g4 builds, bit-identical               to 1; hd 128 without a window only); a layer whose heads per kv head it does not               divide takes the largest of 2 and 1 that does",
-        rule: "1 (rows set 2 for discrete AMD RDNA3 and integrated RDNA2 under the AMD Windows \n               driver)",
+        doc: "query heads of one kv group a decode split-K workgroup (attn_decode) takes, so \
+              each K/V row it loads serves that many heads (the _g2/_g4 builds, bit-identical \
+              to 1; hd 128 without a window only); a layer whose heads per kv head it does not \
+              divide takes the largest of 2 and 1 that does",
+        rule: "1 (rows set 2 for discrete AMD RDNA3 and integrated RDNA2 under the AMD Windows \
+               driver)",
         default: |_, _| Value::Uint(1),
         get: |t, _| Value::Uint(t.attn_decode_gqa_heads as u64),
         set: |t, _, v| t.attn_decode_gqa_heads = v.usize(),

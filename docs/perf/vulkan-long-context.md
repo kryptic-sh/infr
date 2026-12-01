@@ -345,8 +345,8 @@ per value):
   served by cache. Nor does Qwen3-8B at d8192, where a layer's K/V (34 MB) fits
   the Infinity Cache.
 - **The cost is shallow**: G=2 is 0.8% (Qwen3-8B) and 1.1% (Qwen3-1.7B) behind
-  at d0, where fewer workgroups cover a short cache. G=4 is behind G=2 at every
-  cell.
+  at d0, where fewer workgroups cover a short cache. On Qwen3-8B G=4 is behind
+  G=2 at every cell; Qwen3-1.7B takes the same `_g2` build at both.
 - So the table row `amd-proprietary-rdna3-decode-gqa2` sets 2 on discrete RDNA3
   under the AMD Windows driver.
 

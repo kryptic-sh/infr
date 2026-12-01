@@ -150,8 +150,9 @@ void main() {
     // SAME adaptive policy the `attn_live` prologue and `attn_partial`'s SELF_CHUNK arm use (~32
     // chunks/head, adaptive part capped at 512, never below the baked pc.chunk) from the LIVE
     // kv_len. The
-    // prologue dispatches EXACTLY nh·live workgroups (indirect), so the workgroup → (head, chunk)
-    // decomposition must use the live count, NOT pc.n_chunks (only the pm/pl/pacc scratch stride).
+    // prologue dispatches EXACTLY (nh/GQA_G)·live workgroups (indirect), so the workgroup →
+    // (head, chunk) decomposition must use the live count, NOT pc.n_chunks (only the pm/pl/pacc
+    // scratch stride).
     uint kv_len = p_kvlen;
     uint qpos1 = kv_len;
     // Sliding window: this row attends only keys j >= lo. The chunk grid is offset by `lo` and

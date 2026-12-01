@@ -49,9 +49,12 @@ dequant GEMV (`linear_native_routed_at`) and, where the device has the int8 dot,
 `quant_q8` + `linear_mmv_mrow_at`. Each GEMV submit rotates through every slice
 of the arm (at least the arm's size per submit), so the weights come from
 memory, not a cache. Each arm's GEMV output on its first and last slice is
-compared bit for bit with the first arm's. Five timed rounds after a warm-up
-round interleave the arms, starting one arm later each round; a figure below is
-the median of the five, and the spread is (max − min) / median.
+compared bit for bit with the first arm's; the first arm is that reference, its
+own reads checked by the checksum. Five timed rounds after a warm-up round
+interleave the arms, starting one arm later each round. A read or GEMV figure
+below is the median of the five rounds; a fill figure is the median of all six
+fills of the arm (its creation and the five rounds' refills), and an import arm
+is filled once. The spread is (max − min) / median over the same samples.
 
 ## Raphael iGPU, AMD Windows driver
 
@@ -102,16 +105,20 @@ What this says for the iGPU under this driver:
 - **Today's UMA spill reads at the system rate.** `probe_uma_overflow_type`
   places a buffer that does not fit the device-local heap in the first
   host-visible coherent type off that heap: type 1 here, `system/uncached`. Its
-  doc says spilling there costs no bandwidth on an APU, which was measured under
-  RADV; under this driver a spilled weight decodes 2.0 to 3.2 times slower. On
-  this box the device-local heap is 31.56 GiB, so only a very large model
-  spills.
+  doc reasoned that the spill costs nothing on an APU from RADV's placement
+  evidence (the device-local heap is itself GTT, by `mem_info_gtt_used`), not
+  from a read-bandwidth measurement; under this driver a spilled weight decodes
+  2.0 to 3.2 times slower. On this box the device-local heap is 31.56 GiB, so
+  only a very large model spills.
 - **Upload mode:** `direct` into the 256 MiB window fills at 26 GB/s against
   10.8 (ring in the window) and 9.5 (ring in system memory), and reads the same
-  afterwards, but the window is 256 MiB (a 243 MiB budget), which today's
-  staging ring and every `Staging` buffer share. A 320 MiB allocation of that
-  type was refused cleanly (`vkAllocateMemory` failed), so a per-allocation
-  fallback to `staged` sees a refusal, not corruption.
+  afterwards, but the window is 256 MiB (a 243 MiB budget, as `vulkaninfo`
+  reported it on the day of the runs), which today's staging ring and every
+  `Staging` buffer share. Allocating past a heap's size is out of spec
+  (VUID-vkAllocateMemory-pAllocateInfo-01713), so a production `direct` path
+  checks the allocation against the heap's size and budget before allocating and
+  takes `staged` when it does not fit; a refusal from the driver is not a signal
+  to rely on.
 - **Integrity:** every checksum (5 of 5 per arm) and every GEMV comparison
   matched, including the staging ring in type 2. The one-shot `Backend::upload`
   round trip of B-IGPU-STAGED-UPLOAD-CORRUPT (40 MiB, 20 times) came back right
@@ -154,7 +161,7 @@ trip came back right 20 of 20.
   against 17.0 to 17.7 for either staged ring, a 24% to 30% faster load, and the
   data then reads at device speed: the int8 GEMV, which decode takes on this
   card, is within 8% across the three device-local arms, inside its spread.
-- **The f32 GEMV is 1.4 to 2.1 times as fast on the `device_local/staged` arm's
+- **The f32 GEMV is 1.2 to 2.1 times as fast on the `device_local/staged` arm's
   buffer** as on the other two device-local arms, on the same kernel, with
   bit-identical output, in every round. Allocating an extra 1 GiB of weights
   first (to move which arena block each arm gets) changed nothing, so it is not
@@ -166,12 +173,12 @@ trip came back right 20 of 20.
 
 ## What each arm needs to be a selectable path
 
-| Value                | Allocation                                                                                                                                            | Limits and refusals measured                                                                                                                                                                                                              | Fallback                               |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| `staged`             | the device-local buffer as today; the ring's slots pinned to a system-memory type                                                                     | none here; the ring's slot size is `RING_SLOT_BYTES`                                                                                                                                                                                      | none needed                            |
-| `direct`             | a device-local host-visible type, mapped; the CPU writes it                                                                                           | Resizable BAR: all of VRAM. Without it, and on the Raphael iGPU: a 256 MiB heap, shared today with the staging ring and every `Staging` buffer; 320 MiB refused                                                                           | `staged`, per allocation, on a refusal |
-| `system` (allocated) | a host-visible type off the device-local heap, mapped                                                                                                 | heap 1 is 15.78 GiB on this iGPU, half the device-local heap                                                                                                                                                                              | `device_local`                         |
-| `system` (import)    | `VK_EXT_external_memory_host`; pointer and size aligned to `minImportedHostPointerAlignment` (4096 on both devices); importable types 1 and 3 on both | a read-only file mapping (`Mmap::map`, what `infr-gguf` uses) is refused with `ERROR_INVALID_EXTERNAL_HANDLE` for both `HOST_ALLOCATION` and `HOST_MAPPED_FOREIGN_MEMORY`; a copy-on-write mapping (`map_copy`) imports, at 0.5 s per GiB | allocated `system` plus a memcpy       |
+| Value                | Allocation                                                                                                                                            | Limits and refusals measured                                                                                                                                                                                                                         | Fallback                                                      |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `staged`             | the device-local buffer as today; the ring's slots pinned to a system-memory type                                                                     | none here; the ring's slot size is `RING_SLOT_BYTES`                                                                                                                                                                                                 | none needed                                                   |
+| `direct`             | a device-local host-visible type, mapped; the CPU writes it                                                                                           | Resizable BAR: all of VRAM. Without it, and on the Raphael iGPU: a 256 MiB heap, shared today with the staging ring and every `Staging` buffer. Never allocated past the heap's size (out of spec); checked against the heap's size and budget first | `staged`, per allocation, when the check says it does not fit |
+| `system` (allocated) | a host-visible type off the device-local heap, mapped                                                                                                 | heap 1 is 15.78 GiB on this iGPU, half the device-local heap                                                                                                                                                                                         | `device_local`                                                |
+| `system` (import)    | `VK_EXT_external_memory_host`; pointer and size aligned to `minImportedHostPointerAlignment` (4096 on both devices); importable types 1 and 3 on both | a read-only file mapping (`Mmap::map`, what `infr-gguf` uses) is refused with `ERROR_INVALID_EXTERNAL_HANDLE` for both `HOST_ALLOCATION` and `HOST_MAPPED_FOREIGN_MEMORY`; a copy-on-write mapping (`map_copy`) imports, at 0.5 s per GiB            | allocated `system` plus a memcpy                              |
 
 ## Paging and budgets, per arm
 
@@ -200,9 +207,10 @@ budgets read.
 
 ## Owed
 
-- **RADV on the Raphael iGPU**: the same probe (the Linux session). The UMA
-  spill's "no bandwidth cost" was measured there, so `system` may win or tie
-  under RADV, which is what would make it a row.
+- **RADV on the Raphael iGPU**: the same probe (the Linux session). RADV's
+  device-local heap is itself GTT (placement evidence; no read bandwidth was
+  measured there), so `system` may tie under RADV, which is what would make it a
+  row.
 - Intel and NVIDIA integrated GPUs; a discrete card without Resizable BAR.
 - Whether importing a copy-on-write mapping pins private copies of its pages
   (doubling the model's memory) was not measured.

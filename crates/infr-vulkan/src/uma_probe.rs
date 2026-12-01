@@ -12,7 +12,8 @@
 //!   not device-local (write-combined where the device offers it).
 //! - `device_local/direct`: a device-local, host-visible type the CPU writes straight into. With
 //!   Resizable BAR this is the whole of VRAM; without it (and on an integrated GPU) it is a small
-//!   window, so the arm is capped by its heap, and a buffer past the window is tried once.
+//!   window, so the arm is capped by its heap (and left out below [`MIN_ARM`]). Nothing here
+//!   allocates past a heap's size, which Vulkan does not allow.
 //! - `system/uncached`, `system/cached`: host-visible system memory, not device-local, without
 //!   and with `HOST_CACHED`, written by the CPU and read by the GPU in place.
 //! - `system/import_anon_t<type>`, `system/import_file`: host memory imported with
@@ -26,7 +27,9 @@
 //! `device_local/staged_today` arm's on the same bytes, bit for bit. A last check repeats the
 //! one-shot `Backend::upload` round trip of B-IGPU-STAGED-UPLOAD-CORRUPT.
 //!
-//! The rounds interleave the arms, so drift lands on all of them. `UMA_PROBE_MIB` sets the size
+//! The rounds interleave the arms, so drift lands on all of them. An arm's fill figure is the
+//! median of all its fills: its creation and each timed round's refill; an import arm is filled
+//! once, at its creation. `UMA_PROBE_MIB` sets the size
 //! (512 MiB on an integrated GPU, 1024 on a discrete one when unset), `UMA_PROBE_ROUNDS` the timed
 //! rounds (5), `UMA_PROBE_DIR` the directory the file arm's file is written to (a new directory
 //! under `~/.cache` when unset). Run on the device `INFR_DEV` names:
@@ -53,6 +56,10 @@ mod tests {
     use std::time::Instant;
 
     const MIB: usize = 1 << 20;
+    /// The smallest arm: past the largest GEMV slice ([`SHAPES`]' down projection, about 39 MiB)
+    /// and the end of the last one-shot round trip's window (59 MiB), so every arm has a slice to
+    /// rotate through and every slice of the source exists.
+    const MIN_ARM: usize = 64 * MIB;
     /// The AMD-only property bits: allocating such a type needs the `deviceCoherentMemory`
     /// feature, which the backend does not enable, so no arm may land on one.
     const AMD_BITS: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::from_raw(
@@ -542,7 +549,12 @@ mod tests {
             let ring = be
                 .staging_ring_with(|| mapped(be, RING_SLOT_BYTES, ty))
                 .expect("system-memory staging ring");
-            *be.shared.staging_ring.lock().unwrap() = Some(ring);
+            let mut slot = be.shared.staging_ring.lock().unwrap();
+            assert!(
+                slot.is_none(),
+                "a staging ring outlived its weight-load scope"
+            );
+            *slot = Some(ring);
         }
         let vk_dst = as_vk_buf(dst).unwrap();
         for (off, n) in blocks(src.len()) {
@@ -688,6 +700,12 @@ mod tests {
 
         let bytes =
             env_usize("UMA_PROBE_MIB").unwrap_or(if caps.integrated { 512 } else { 1024 }) * MIB;
+        assert!(
+            bytes >= MIN_ARM,
+            "UMA_PROBE_MIB: at least {} MiB (got {})",
+            MIN_ARM / MIB,
+            bytes / MIB
+        );
         let rounds = env_usize("UMA_PROBE_ROUNDS").unwrap_or(5);
         let words = content(bytes);
         let src: &[u8] = bytemuck::cast_slice(&words);
@@ -696,6 +714,9 @@ mod tests {
             bytes / MIB
         );
 
+        // Declared before the arms, so on a panic the file arm's mapping is released before its
+        // file is removed.
+        let mut scratch = None;
         let mut arms: Vec<Arm> = Vec::new();
         let mut skipped: Vec<String> = Vec::new();
 
@@ -737,7 +758,16 @@ mod tests {
                     .filter(|&r| mp.memory_types[r as usize].heap_index == heap_ix)
                     .map_or(0, |_| RING_SLOTS * RING_SLOT_BYTES);
                 let n = bytes.min((heap / 4 * 3).saturating_sub(ring) / MIB * MIB);
-                match mapped(&be, n, ty) {
+                let made = if n < MIN_ARM {
+                    Err(err(format!(
+                        "{} MiB fit its heap beside the ring, under the {} MiB an arm needs",
+                        n / MIB,
+                        MIN_ARM / MIB
+                    )))
+                } else {
+                    mapped(&be, n, ty)
+                };
+                match made {
                     Ok(b) => {
                         let mut mem = describe(&mp, ty);
                         if n < bytes {
@@ -817,7 +847,6 @@ mod tests {
         }
 
         // import_file: the bytes in a file, mapped, imported without a copy.
-        let mut scratch = None;
         if let Some(align) = align {
             let (dir, made_dir) = match std::env::var_os("UMA_PROBE_DIR") {
                 Some(d) => (std::path::PathBuf::from(d), false),
@@ -992,34 +1021,6 @@ mod tests {
                 .or_insert_with(|| checksum(&words, a.bytes / 16, groups));
         }
 
-        // Past the window: what the device-local host-visible type does with a buffer larger
-        // than its heap, when that heap is a window and not all of VRAM. Refused is the answer a
-        // direct-upload path can plan around; accepted, the bytes must still read back intact.
-        if let (Some(ty), Some(w)) = (dl_mapped, window.filter(|&w| w < dl_heap_max)) {
-            let n = w as usize + 64 * MIB;
-            if n <= bytes {
-                match mapped(&be, n, ty) {
-                    Err(e) => println!(
-                        "device_local/direct past its heap ({} MiB): refused: {e}",
-                        n / MIB
-                    ),
-                    Ok(b) => {
-                        let ptr = b.mapped_ptr().expect("a mapped buffer");
-                        copy_to_mapped(&src[..n], ptr);
-                        let probe = Arm::new("past", String::new(), Store::Mapped(b), n);
-                        let (gbs, got) = scan(&probe, groups);
-                        let ok = got == checksum(&words, n / 16, groups);
-                        println!(
-                            "device_local/direct past its heap ({} MiB): accepted; read {gbs:.1} GB/s, \
-                             checksum {}",
-                            n / MIB,
-                            if ok { "ok" } else { "MISMATCH" }
-                        );
-                    }
-                }
-            }
-        }
-
         // The decode GEMV, rotated through every slice of the arm.
         let xs: Vec<f32> = (0..12288)
             .map(|i| ((i % 61) as f32 - 30.0) * 0.01)
@@ -1125,7 +1126,11 @@ mod tests {
             arms[ai].gemv_ok = vec![String::new(); kerns.len()];
             for k in 0..kerns.len() {
                 let last = arms[ai].bytes / wbytes(k) - 1;
-                let mut verdict = "bit-identical".to_string();
+                let mut verdict = if ai == 0 {
+                    "the reference (its reads are checked by the checksum)".to_string()
+                } else {
+                    "bit-identical".to_string()
+                };
                 for slice in [0, last] {
                     let want = gemv_once(&arms[0], k, slice);
                     let got = gemv_once(&arms[ai], k, slice);
@@ -1240,7 +1245,7 @@ mod tests {
         }
         let corrupt: Vec<String> = arms
             .iter()
-            .filter(|a| a.scan_bad > 0 || a.gemv_ok.iter().any(|v| v != "bit-identical"))
+            .filter(|a| a.scan_bad > 0 || a.gemv_ok.iter().any(|v| v.starts_with("MISMATCH")))
             .map(|a| a.name.clone())
             .collect();
         drop(arms);

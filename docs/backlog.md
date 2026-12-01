@@ -40,7 +40,9 @@ probe (`uma_probe.rs`; results in `perf/vulkan-uma-memory.md`).
     to 3.4 times slower from allocated or imported anonymous system memory and
     1.6 to 2.1 times slower from an imported file mapping; no `system` arm
     matches device-local within the spread on any shape. `direct` into the 256
-    MiB window fills 2.4 times faster than `staged` but fits only small buffers.
+    MiB window fills 2.4 times faster than `staged` but fits only small buffers;
+    a production `direct` checks the heap's size and budget before allocating
+    (allocating past a heap is out of spec) and falls back to `staged`.
   - RX 7900 XTX (Resizable BAR on): `direct` fills 24% to 30% faster than either
     staged ring and reads at device speed afterwards (int8 GEMV within 8%,
     inside the spread). A row for `direct` where Resizable BAR is detected
@@ -55,16 +57,17 @@ probe (`uma_probe.rs`; results in `perf/vulkan-uma-memory.md`).
   `probe_uma_overflow_type` picks type 1 on the Raphael iGPU, the
   `system/uncached` arm. Only a model past the 31.56 GiB device-local heap
   spills there on this box; S4 folds the spill into the placement.
-- **Unexplained: the XTX's f32 GEMV is 1.4 to 2.1 times faster on the
+- **Unexplained: the XTX's f32 GEMV is 1.2 to 2.1 times faster on the
   `device_local/staged` arm's buffer** than on the `staged_today` and `direct`
   arms' (same kernel, bit-identical output, every round). Allocating an extra 1
   GiB of weights first changed nothing, so it is not arena-block order. The int8
   path decode takes on that card is not affected. Not investigated further.
-- **Owed:** the same probe under RADV on the Raphael iGPU (where the spill's "no
-  bandwidth cost" was measured, so `system` may tie there), Intel and NVIDIA
-  integrated GPUs, and a discrete card without Resizable BAR (not measurable
-  here except as the forced `staged` arm; turning Resizable BAR off is the
-  owner's call). The XTX drives the desktop, so its read spreads reached 49%.
+- **Owed:** the same probe under RADV on the Raphael iGPU (where the
+  device-local heap was shown to be GTT by placement, not by a read-bandwidth
+  measurement, so `system` may tie there), Intel and NVIDIA integrated GPUs, and
+  a discrete card without Resizable BAR (not measurable here except as the
+  forced `staged` arm; turning Resizable BAR off is the owner's call). The XTX
+  drives the desktop, so its read spreads reached 49%.
 
 ### B-IGPU-STAGED-UPLOAD-CORRUPT — large staged uploads land wrong on the Raphael iGPU (2026-12-01)
 

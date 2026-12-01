@@ -1229,12 +1229,13 @@ const ARENA_OVERFLOW_BLOCK: u64 = 64 * 1024 * 1024;
 /// device-local heap's 21.47 GiB and the guard sits there reporting 10.70 GiB "available" (which
 /// is precisely heap 0's size — capacity nothing could reach) while the submit fails.
 ///
-/// So the overflow must be PLACED, not just counted. On an APU heap 0 is the same DDR at the same
-/// bandwidth as the synthetic device-local heap — the weights are read out of GTT either way
-/// (`mem_info_gtt_used` accounts for them on both paths) — so spilling there costs no bandwidth
-/// under RADV. The AMD Windows driver differs: its host-visible types read at a fraction of its
-/// device-local one, so a spilled weight decodes slower there (`docs/perf/vulkan-uma-memory.md`).
-/// It is only on a DISCRETE card that the non-device-local heap means "across PCIe", which is why
+/// So the overflow must be PLACED, not just counted. On an APU heap 0 is the same DDR as the
+/// synthetic device-local heap — the weights are read out of GTT either way
+/// (`mem_info_gtt_used` accounts for them on both paths, under RADV) — so the spill moves no
+/// bytes out of DDR. That is placement evidence, not a read-bandwidth measurement: under the AMD
+/// Windows driver the host-visible types read at a fraction of the device-local one, so a spilled
+/// weight decodes slower there (`docs/perf/vulkan-uma-memory.md`); RADV's read bandwidth per heap
+/// is not measured. It is only on a DISCRETE card that the non-device-local heap means "across PCIe", which is why
 /// this is probed for UMA parts alone.
 fn probe_uma_overflow_type(mp: &vk::PhysicalDeviceMemoryProperties) -> Option<u32> {
     let want = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
@@ -2187,8 +2188,11 @@ pub struct VulkanBackend {
 /// the guard budgets device-local alone. THIS IS THE PRE-EXISTING BEHAVIOR AND MUST NOT CHANGE.
 ///
 /// UNIFIED-MEMORY part (an APU — see [`Capabilities::unified_memory`]) — ALL heaps. There is no
-/// VRAM here to spill out of; both heaps are the same DDR at the same bandwidth, and the driver's
-/// split between them is bookkeeping, not physics. MEASURED on RADV RAPHAEL_MENDOCINO: it
+/// VRAM here to spill out of; both heaps are the same DDR, and for capacity the driver's split
+/// between them is bookkeeping, not physics. How fast each heap reads is the driver's: the AMD
+/// Windows driver reads its host-visible types at a fraction of its device-local one
+/// (`docs/perf/vulkan-uma-memory.md`), and no read bandwidth was measured under RADV. MEASURED on
+/// RADV RAPHAEL_MENDOCINO: it
 /// advertises a 21.47 GiB "DEVICE_LOCAL" heap and a 10.73 GiB host-visible one, which sum to
 /// EXACTLY `mem_info_vram_total` (2 GiB carveout) + `mem_info_gtt_total` (30.20 GiB) — RADV
 /// synthesizes the device-local heap as 2/3 of (carveout + GTT). The same 41 GiB device-local probe
@@ -5301,7 +5305,8 @@ impl VulkanBackend {
         // before). Once the synthetic device-local heap is full, gpu-allocator would keep resolving
         // GpuOnly to it and RADV would keep saying yes, right up until the kernel can't validate
         // the buffer list and the SUBMIT dies. Place the overflow on the non-device-local heap
-        // instead: same DDR, same bandwidth on an APU. See `probe_uma_overflow_type`. Decided
+        // instead: the same DDR on an APU, though not read as fast under every driver (see
+        // `probe_uma_overflow_type`). Decided
         // before the guard, which charges a spilled buffer the memory of its own it takes.
         let spill = match (location, self.shared.uma_overflow_type) {
             (MemoryLocation::GpuOnly, Some(ty)) => {

@@ -8097,7 +8097,8 @@ fn execute_paged_moe<'a>(
                 // Same `MOE_MMQ_SACT_DTYPES` split as the resident arm (gate/up can each
                 // independently be any `paged_mmq_ok` member).
                 let gate_needs_sact = infr_core::tensor::moe_mmq_needs_sact(gdt);
-                rec2.matmul_mmq_experts_paged(
+                rec2.matmul_mmq_experts_paged_as(
+                    sess.experts_split(),
                     gdt,
                     "expert_gateup",
                     pool[&qa].as_ref(),
@@ -8121,7 +8122,8 @@ fn execute_paged_moe<'a>(
                     // disjoint from the gate GEMM, no barrier needed (resident arm's pattern).
                     rec2.suppress_sync(true);
                     let up_needs_sact = infr_core::tensor::moe_mmq_needs_sact(udt);
-                    rec2.matmul_mmq_experts_paged(
+                    rec2.matmul_mmq_experts_paged_as(
+                        sess.experts_split(),
                         udt,
                         "expert_gateup",
                         pool[&qa].as_ref(),
@@ -8200,7 +8202,8 @@ fn execute_paged_moe<'a>(
                 let guard = be_.moe_pager().lock().unwrap();
                 let sess = guard.as_ref().expect("checked above");
                 let down_needs_sact = infr_core::tensor::moe_mmq_needs_sact(ddt);
-                rec2.matmul_mmq_experts_paged(
+                rec2.matmul_mmq_experts_paged_as(
+                    sess.experts_split(),
                     ddt,
                     "expert_down",
                     pool[&dqa].as_ref(),
@@ -8263,10 +8266,12 @@ fn mrow_gemv_enabled() -> bool {
 
 /// One paged-expert GEMV of a small-m MoE window (the contract of
 /// [`Recorder::linear_native_id_multi_paged`]), on `mrow_gemv.comp` where [`mrow_gemv_enabled`]
-/// and the weight fits it.
+/// and the weight fits it. `split` (experts from a split pack) takes `mrow_gemv_soa.comp`, the
+/// only kernel that reads that layout.
 #[allow(clippy::too_many_arguments)]
 fn paged_expert_gemv(
     rec: &Recorder<'_>,
+    split: bool,
     dt: infr_core::DType,
     arena_addr: u64,
     slot_bytes: u32,
@@ -8280,10 +8285,23 @@ fn paged_expert_gemv(
     in_f: usize,
     out_f: usize,
     rows: usize,
-) {
-    if mrow_gemv_enabled() && Recorder::mrow_gemv_fits(dt, 0, in_f, true) {
+) -> Result<()> {
+    let fits = Recorder::mrow_gemv_fits(dt, 0, in_f, true);
+    if split {
+        if !fits {
+            return Err(be(format!(
+                "vulkan adapter: split paged experts need a Q4_0 weight with in_f % 64 == 0, got \
+                 {dt:?} in_f {in_f}"
+            )));
+        }
         rec.mrow_gemv_paged(
-            arena_addr, slot_bytes, lut, ids, n_used, lut_base, x, x_per_slot, y, in_f, out_f, rows,
+            true, arena_addr, slot_bytes, lut, ids, n_used, lut_base, x, x_per_slot, y, in_f,
+            out_f, rows,
+        );
+    } else if mrow_gemv_enabled() && fits {
+        rec.mrow_gemv_paged(
+            false, arena_addr, slot_bytes, lut, ids, n_used, lut_base, x, x_per_slot, y, in_f,
+            out_f, rows,
         );
     } else {
         rec.linear_native_id_multi_paged(
@@ -8291,6 +8309,7 @@ fn paged_expert_gemv(
             rows,
         );
     }
+    Ok(())
 }
 
 /// Scratch tags of one [`SmallMPart::record`] call. The two halves of an overlapped layer use their
@@ -8396,8 +8415,10 @@ impl SmallMPart<'_> {
         {
             let guard = be_.moe_pager().lock().unwrap();
             let sess = guard.as_ref().expect("paged execution requires a session");
+            let split = sess.experts_split();
             paged_expert_gemv(
                 rec2,
+                split,
                 self.gdt,
                 sess.arena_addr(self.gate_id)?,
                 sess.slot_bytes(self.gate_id)? as u32,
@@ -8411,10 +8432,11 @@ impl SmallMPart<'_> {
                 ne,
                 gu_width,
                 rows,
-            );
+            )?;
             if let Some(ubuf) = &ubuf {
                 paged_expert_gemv(
-                rec2,
+                    rec2,
+                    split,
                     self.udt,
                     sess.arena_addr(self.up_id)?,
                     sess.slot_bytes(self.up_id)? as u32,
@@ -8428,7 +8450,7 @@ impl SmallMPart<'_> {
                     ne,
                     nff,
                     rows,
-                );
+                )?;
             }
         }
         if self.weight_before {
@@ -8497,6 +8519,7 @@ impl SmallMPart<'_> {
             let sess = guard.as_ref().expect("paged execution requires a session");
             paged_expert_gemv(
                 rec2,
+                sess.experts_split(),
                 self.ddt,
                 sess.arena_addr(self.down_id)?,
                 sess.slot_bytes(self.down_id)? as u32,
@@ -8510,7 +8533,7 @@ impl SmallMPart<'_> {
                 nff,
                 ne,
                 rows,
-            );
+            )?;
         }
         if zero_dst {
             rec2.zero(self.dst, rows * ne);

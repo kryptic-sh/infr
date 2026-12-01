@@ -32,7 +32,21 @@ layout(local_size_x = LS, local_size_y = 1, local_size_z = 1) in;
 #define QV 1u
 #endif
 
-#if MT > 1
+#ifdef PAGED
+// -DPAGED (Q4_0, MT 1): MoE experts in the pager arena, each expert's matrix split in its slot
+// (quants of all out_f * in_f/32 blocks, then their scales). One GEMV per (token row, routed
+// slot); the slot's expert is lut[lut_base + ids[slot]], as in mrow_gemv.comp -DPAGED, whose
+// push constants and bindings this build shares.
+#if MT > 1 || defined(FMT_Q8_0) || defined(RES)
+#error "PAGED is a Q4_0 one-row build"
+#endif
+layout(push_constant) uniform PC {
+    uint in_f; uint out_f; uint arena_lo; uint arena_hi;
+    uint n_used; uint lut_base; uint x_per_slot; uint rows; uint slot_bytes;
+} pc;
+layout(binding = 1) readonly buffer IDB { uint ids[]; };
+layout(binding = 2) readonly buffer LUTB { uint lut[]; };
+#elif MT > 1
 layout(push_constant) uniform PC {
     uint in_f; uint out_f; uint q_lo; uint q_hi; uint s_lo; uint s_hi; uint m;
 } pc;
@@ -40,7 +54,9 @@ layout(push_constant) uniform PC {
 layout(push_constant) uniform PC { uint in_f; uint out_f; uint q_lo; uint q_hi; uint s_lo; uint s_hi; } pc;
 #endif
 layout(binding = 0) readonly buffer XB { vec4 x4[]; };
-#ifdef RES
+#ifdef PAGED
+layout(binding = 3) writeonly buffer YB { float y_buf[]; };
+#elif defined(RES)
 // -DRES: y = residual + x·Wᵀ (the decode Linear+Add fusion).
 layout(binding = 1) readonly buffer RB { float res[]; };
 layout(binding = 2) writeonly buffer YB { float y_buf[]; };
@@ -70,9 +86,24 @@ void main() {
     const uint tok0 = 0u;
     const uint last_tok = 0u;
 #endif
+#ifdef PAGED
+    uint groups_per_slot = (pc.out_f + TEAMS * R - 1u) / (TEAMS * R);
+    uint slot = wg / groups_per_slot;
+    if (slot >= pc.rows * pc.n_used) { return; }
+    wg -= slot * groups_per_slot;
+    uint64_t base = ((uint64_t(pc.arena_hi) << 32) | uint64_t(pc.arena_lo))
+                    + uint64_t(lut[pc.lut_base + ids[slot]]) * uint64_t(pc.slot_bytes);
+    WQ q = WQ(base);
+    WS s = WS(base + uint64_t(pc.out_f) * uint64_t(nb) * 16ul);
+    uint x0 = (pc.x_per_slot != 0u ? slot : slot / pc.n_used) * (pc.in_f >> 2u);
+    uint y0 = slot * pc.out_f;
+#else
     if (wg * TEAMS * R >= pc.out_f) { return; }
     WQ q = WQ((uint64_t(pc.q_hi) << 32) | uint64_t(pc.q_lo));
     WS s = WS((uint64_t(pc.s_hi) << 32) | uint64_t(pc.s_lo));
+    const uint x0 = 0u;
+    const uint y0 = 0u;
+#endif
     uint row0 = (wg * TEAMS + team) * R;
     uint last = pc.out_f - 1u;
     uint xrow = pc.in_f >> 2u;
@@ -87,7 +118,7 @@ void main() {
             sw[r] = s.v[(i >> 1u) >> Z];
         }
         for (uint tk = 0u; tk < MT; tk++) {
-            uint xo = min(tok0 + tk, last_tok) * xrow + b * 8u;
+            uint xo = x0 + min(tok0 + tk, last_tok) * xrow + b * 8u;
             vec4 xs[8];
             for (uint k = 0u; k < 8u; k++) { xs[k] = x4[xo + k]; }
             for (uint r = 0u; r < R; r++) {
@@ -121,7 +152,7 @@ void main() {
         }
         uint tok = tok0 + tk;
         if (lane < R && row0 + lane < pc.out_f && tok <= last_tok) {
-            uint o = tok * pc.out_f + row0 + lane;
+            uint o = y0 + tok * pc.out_f + row0 + lane;
 #ifdef RES
             y_buf[o] = res[row0 + lane] + red[lane * LS + team * TPR];
 #else

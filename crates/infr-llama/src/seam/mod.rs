@@ -459,6 +459,8 @@ fn register_packed_bank(
                 n_expert,
             )
             .map_err(|e| anyhow!("{e}"))?;
+            // Every slot then holds this pack's layout; the paged kernels read it from here.
+            vk.set_paged_experts_split(pack.split);
             pack_gate.lock().unwrap().insert(layer, buf_id);
         }
         Role::Down => {

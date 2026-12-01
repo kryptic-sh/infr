@@ -1029,6 +1029,9 @@ pub struct MoePagerSession {
     /// Read-ahead of expert bytes for a stream-only tier's misses ([`Self::prefetch_routed`]), or
     /// `None` when it is turned off (`INFR_PREFETCH_MB=0`).
     prefetch: Option<Prefetch>,
+    /// Whether every Q4_0 expert matrix in the slots is split (its quants, then its scales) —
+    /// set from a split expert pack ([`Self::set_experts_split`]); the paged kernels read it.
+    experts_split: bool,
 }
 
 /// The background fill reader's staging buffer, in bytes: as many experts read and not yet
@@ -1858,7 +1861,18 @@ impl MoePagerSession {
             trace_failure_reported: false,
             fills: Fills::default(),
             prefetch: Prefetch::from_env(prefetch_default_mb),
+            experts_split: false,
         })
+    }
+
+    /// Mark the slots' Q4_0 expert matrices as split (an expert pack written split).
+    pub fn set_experts_split(&mut self, split: bool) {
+        self.experts_split = split;
+    }
+
+    /// Whether the slots' Q4_0 expert matrices are split ([`Self::set_experts_split`]).
+    pub fn experts_split(&self) -> bool {
+        self.experts_split
     }
 
     /// The read-ahead jobs for the experts `local_ids` of `buf_id`'s layer that are absent from

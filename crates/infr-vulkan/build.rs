@@ -3746,7 +3746,19 @@ fn main() {
         ("mrow_gemv_soa", "mrow_gemv_soa_q8_0_res", &["-DFMT_Q8_0", "-DRES"]),
         ("mrow_gemv_soa", "mrow_gemv_soa_mt8", &["-DMT=8"]),
         ("mrow_gemv_soa", "mrow_gemv_soa_mt4", &["-DMT=4"]),
-        ("native_gemm_mmq_q4_0", "native_gemm_mmq_q4_0_split", &["-DSPLIT"]),        // Known-answer probe for the int8 coopmat accumulator fragment layout the i8cm GEMMs read
+        ("native_gemm_mmq_q4_0", "native_gemm_mmq_q4_0_split", &["-DSPLIT"]),
+        // Paged MoE experts from a split expert pack (`expert_pack` with split Q4_0 slices).
+        ("mrow_gemv_soa", "mrow_gemv_soa_paged", &["-DPAGED"]),
+        (
+            "native_gemm_mmq_q4_0",
+            "native_gemm_mmq_q4_0_xpg_split",
+            &["-DEXPERT_GRID", "-DPAGED", "-DSPLIT"],
+        ),
+        (
+            "native_gemm_mmq_q4_0",
+            "native_gemm_mmq_q4_0_xpg32_split",
+            &["-DEXPERT_GRID", "-DPAGED", "-DSPLIT", "-DBM_TILE=32u"],
+        ),        // Known-answer probe for the int8 coopmat accumulator fragment layout the i8cm GEMMs read
         // their `csub[i]` elements with — dispatched at init when such a tier could run; the
         // readback picks the GEMM build, and the tier is REFUSED when it is a layout no build
         // reads (see caps.rs `check_i8_coopmat_layout`).

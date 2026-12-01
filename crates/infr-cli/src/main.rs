@@ -430,6 +430,9 @@ enum Cmd {
         /// Replace an existing pack directory.
         #[arg(long)]
         force: bool,
+        /// Write each Q4_0 expert matrix split (quants, then scales) for aligned GPU reads.
+        #[arg(long)]
+        split: bool,
     },
     /// List the Vulkan GPUs infr can see — index, name, type, VRAM — marking the device the
     /// default (no `--dev`) path binds. The index is the `--dev VulkanN` / `INFR_DEV` handle; CPU
@@ -817,7 +820,12 @@ fn dispatch(
 ) -> anyhow::Result<()> {
     match cmd {
         Cmd::Pull { model } => cmd_pull(&model, cfg),
-        Cmd::PackExperts { model, out, force } => cmd_pack_experts(&model, out, force),
+        Cmd::PackExperts {
+            model,
+            out,
+            force,
+            split,
+        } => cmd_pack_experts(&model, out, force, split),
         Cmd::Devices => cmd_devices(cfg),
         Cmd::Tune { action } => cmd_tune(&action, cfg),
         Cmd::Run {
@@ -1252,10 +1260,15 @@ fn cmd_pull(model: &str, cfg: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn cmd_pack_experts(model: &Path, out: Option<PathBuf>, force: bool) -> anyhow::Result<()> {
+fn cmd_pack_experts(
+    model: &Path,
+    out: Option<PathBuf>,
+    force: bool,
+    split: bool,
+) -> anyhow::Result<()> {
     use infr_llama::expert_pack;
     let out = out.unwrap_or_else(|| expert_pack::default_dir(model));
-    expert_pack::pack_experts(model, &out, force, |done, total| {
+    expert_pack::pack_experts(model, &out, force, split, |done, total| {
         // print-ok: the command's progress, one line per MoE layer.
         eprintln!("packed MoE layer {done}/{total}");
     })?;

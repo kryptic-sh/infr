@@ -1093,6 +1093,36 @@ pub fn native_gemm_mmq_q4_0_split_spv() -> (&'static str, &'static [u32]) {
     });
     ("native_gemm_mmq_q4_0_split", words.as_slice())
 }
+/// SPIR-V for `mrow_gemv_soa.comp -DPAGED`: paged Q4_0 experts from a split expert pack.
+pub fn mrow_gemv_soa_paged_spv() -> (&'static str, &'static [u32]) {
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    let words = S.get_or_init(|| {
+        spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/mrow_gemv_soa_paged.spv")))
+    });
+    ("mrow_gemv_soa_paged", words.as_slice())
+}
+/// SPIR-V for `native_gemm_mmq_q4_0.comp -DEXPERT_GRID -DPAGED -DSPLIT` (`small_tile`: BM 32).
+pub fn native_gemm_mmq_q4_0_xpg_split_spv(small_tile: bool) -> (&'static str, &'static [u32]) {
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    static S32: OnceLock<Vec<u32>> = OnceLock::new();
+    if small_tile {
+        let words = S32.get_or_init(|| {
+            spv_words(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/native_gemm_mmq_q4_0_xpg32_split.spv"
+            )))
+        });
+        ("native_gemm_mmq_q4_0_xpg32_split", words.as_slice())
+    } else {
+        let words = S.get_or_init(|| {
+            spv_words(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/native_gemm_mmq_q4_0_xpg_split.spv"
+            )))
+        });
+        ("native_gemm_mmq_q4_0_xpg_split", words.as_slice())
+    }
+}
 /// SPIR-V for `mrow_gemv_soa.comp -DRES` (y = residual + x·Wᵀ), Q4_0 or Q8_0 (`q8`).
 pub fn mrow_gemv_soa_res_spv(q8: bool) -> (&'static str, &'static [u32]) {
     macro_rules! spv {

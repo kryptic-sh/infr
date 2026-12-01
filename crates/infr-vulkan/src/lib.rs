@@ -4600,6 +4600,16 @@ impl VulkanBackend {
             .register_alias(role, buf_id, host_buf_id, byte_offset, slice_bytes)
     }
 
+    /// Mark the paged experts' Q4_0 matrices as split (`MoePagerSession::set_experts_split`).
+    pub fn set_paged_experts_split(&self, split: bool) {
+        self.moe_pager
+            .lock()
+            .unwrap()
+            .as_mut()
+            .expect("set_paged_experts_split called before init_moe_pager")
+            .set_experts_split(split);
+    }
+
     /// `INFR_PAGER_STATS=1` reporting hook — a no-op when no paged model is loaded. Also where
     /// `paging.trace` is flushed, so the trace on disk covers what the printed counters cover.
     pub fn print_moe_pager_stats(&self) {

@@ -2810,9 +2810,11 @@ impl<'a> Recorder<'a> {
 
     /// [`Self::mrow_gemv_at`] over paged MoE experts — the same contract as
     /// [`Self::linear_native_id_multi_paged`] (Q4_0 weights only; see [`Self::mrow_gemv_fits`]).
+    /// `split`: each slot holds the matrix split (quants, then scales; `mrow_gemv_soa.comp`).
     #[allow(clippy::too_many_arguments)]
     pub fn mrow_gemv_paged(
         &self,
+        split: bool,
         arena_addr: u64,
         slot_bytes: u32,
         lut: &dyn Buffer,
@@ -2826,7 +2828,11 @@ impl<'a> Recorder<'a> {
         out_f: usize,
         rows: usize,
     ) {
-        let (name, spv) = crate::gemm::mrow_gemv_spv(false, true);
+        let (name, spv) = if split {
+            crate::gemm::mrow_gemv_soa_paged_spv()
+        } else {
+            crate::gemm::mrow_gemv_spv(false, true)
+        };
         let kern = self.be.kernel(name, spv, 4, 36);
         let push = pack_u32s([
             in_f as u32,
@@ -11174,6 +11180,36 @@ impl<'a> Recorder<'a> {
         n_expert: usize,
         n_used: usize,
     ) {
+        self.matmul_mmq_experts_paged_as(
+            false, dtype, stage, qa, dact, sact, arena_addr, slot_bytes, lut, lut_base, counts,
+            offsets, c, rows, k, n, n_expert, n_used,
+        );
+    }
+
+    /// [`Self::matmul_mmq_experts_paged`] where `split` says the slots hold each Q4_0 expert
+    /// matrix split (its quants, then its scales — a split expert pack).
+    #[allow(clippy::too_many_arguments)]
+    pub fn matmul_mmq_experts_paged_as(
+        &self,
+        split: bool,
+        dtype: infr_core::DType,
+        stage: &'static str,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: Option<&dyn Buffer>,
+        arena_addr: u64,
+        slot_bytes: u32,
+        lut: &dyn Buffer,
+        lut_base: usize,
+        counts: &dyn Buffer,
+        offsets: &dyn Buffer,
+        c: &dyn Buffer,
+        rows: usize,
+        k: usize,
+        n: usize,
+        n_expert: usize,
+        n_used: usize,
+    ) {
         assert_native_k("matmul_mmq_experts_paged", k);
         let avg_rows = rows.saturating_mul(n_used) / n_expert.max(1);
         let small_tile = avg_rows <= MOE_EXPERT_SMALL_TILE_AVG_ROWS;
@@ -11189,15 +11225,30 @@ impl<'a> Recorder<'a> {
                  IQ3_S/MXFP4/NVFP4)"
             )
         });
-        let (name, spv) = if small_tile { desc.xpg32 } else { desc.xpg };
+        // A split expert pack holds Q4_0 only (`expert_pack`), so the split build is Q4_0's.
+        assert!(
+            !split || dtype == infr_core::DType::Q4_0,
+            "split paged experts are Q4_0, got {dtype:?}"
+        );
+        let (name, spv) = if split {
+            crate::gemm::native_gemm_mmq_q4_0_xpg_split_spv(small_tile)
+        } else if small_tile {
+            desc.xpg32
+        } else {
+            desc.xpg
+        };
         // Checked before any label is set, so a refused dispatch leaves none pending.
         let Some(gx) = self.expert_grid_x_or_refuse(name, dtype, rows, bm, n, MOE_EXPERT_BN) else {
             return;
         };
         self.label_next(stage);
         let nb = desc.resident_nb + 1;
-        let kern = self.be.kernel(name, spv, nb, 28);
-        let mut push = [0u8; 28];
+        let push_len = if split { 32 } else { 28 };
+        let kern = self.be.kernel(name, spv, nb, push_len as u32);
+        let mut push = [0u8; 32];
+        // SPLIT: the scales follow the expert's n * k/32 blocks of 16 quant bytes.
+        push[28..32].copy_from_slice(&((n * (k / 32) * 16) as u32).to_ne_bytes());
+        let push = &mut push[..push_len];
         // pc.m unused in the PAGED build (slot bases come from the LUT); pc.w_base carries the
         // layer's LUT window base.
         push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());

@@ -6,7 +6,10 @@
 //! `experts.bin` is, for every MoE layer in increasing layer order (`li` = its position among the
 //! MoE layers), `n_expert` blobs; blob `(li, e)` starts at `(li * n_expert + e) * stride`. Inside a
 //! blob: the expert's gate_up slice at 0, zeros up to `D = round_up(G, 4096)`, the down slice at
-//! `D`, zeros up to `stride = round_up(D + Dn, 4096)`. Bytes are the GGUF's, verbatim.
+//! `D`, zeros up to `stride = round_up(D + Dn, 4096)`. Bytes are the GGUF's, verbatim — or, in a
+//! split pack (`"split": true` in `layout.json`, Q4_0 banks only), each slice rewritten as its
+//! blocks' 16-byte quants back to back followed by their f16 scales: the same bytes and length,
+//! with every quant run 16-byte aligned for the GPU (`mrow_gemv_soa.comp -DPAGED`).
 //!
 //! [`open`] checks `layout.json` against the GGUF it is opened with and refuses on any mismatch,
 //! so a stale or foreign pack is never read as this model's experts.
@@ -42,6 +45,22 @@ pub struct ExpertPack {
     pub down_len: usize,
     /// Per MoE layer, in increasing layer order: `(layer, offset of its expert 0 in experts.bin)`.
     pub layer_offsets: Vec<(usize, u64)>,
+    /// Whether each slice is split: quants first, then scales (see the module doc).
+    pub split: bool,
+}
+
+/// Bytes of one Q4_0 block: an f16 scale, then 16 bytes of quants.
+const Q4_0_BLOCK: usize = 18;
+
+/// Rewrite the Q4_0 blocks `src` as their quants back to back, then their scales, into `dst`
+/// (same length).
+fn split_q4_0(src: &[u8], dst: &mut [u8]) {
+    let n = src.len() / Q4_0_BLOCK;
+    let (quants, scales) = dst.split_at_mut(n * 16);
+    for (i, block) in src.chunks_exact(Q4_0_BLOCK).enumerate() {
+        scales[i * 2..i * 2 + 2].copy_from_slice(&block[..2]);
+        quants[i * 16..i * 16 + 16].copy_from_slice(&block[2..]);
+    }
 }
 
 /// `<gguf>.experts`, the pack directory [`pack_experts`] writes by default.
@@ -69,6 +88,7 @@ struct Layout {
     down_len: usize,
     down_dtype: String,
     layers: Vec<LayerBanks>,
+    split: bool,
 }
 
 impl Layout {
@@ -159,6 +179,7 @@ impl Layout {
                 down_len: dn.nbytes / n_expert,
                 down_dtype: format!("{:?}", dn.dtype),
                 layers: Vec::new(),
+                split: false,
             };
             match &layout {
                 None => layout = Some(this),
@@ -188,7 +209,31 @@ impl Layout {
         Ok(layout)
     }
 
+    /// [`Self::of`], written split when `split` — refused unless both banks are Q4_0.
+    fn of_split(gguf: &Gguf, split: bool) -> Result<Self> {
+        let mut layout = Self::of(gguf)?;
+        if split {
+            ensure!(
+                layout.gate_up_dtype == "Q4_0" && layout.down_dtype == "Q4_0",
+                "a split expert pack needs Q4_0 expert banks; this model's are {} and {}",
+                layout.gate_up_dtype,
+                layout.down_dtype
+            );
+            layout.split = true;
+        }
+        Ok(layout)
+    }
+
     fn to_json(&self) -> Value {
+        let mut v = self.to_json_verbatim();
+        // Only a split pack names the field, so a pack written before it existed still matches.
+        if self.split {
+            v["split"] = json!(true);
+        }
+        v
+    }
+
+    fn to_json_verbatim(&self) -> Value {
         json!({
             "version": LAYOUT_VERSION,
             "gguf_bytes": self.gguf_bytes,
@@ -236,12 +281,13 @@ fn json_diffs(path: &str, found: &Value, expected: &Value, out: &mut Vec<String>
 /// (file size, expert count, per-expert lengths and types, every layer's bank offsets and pack
 /// offset, `complete`) and `experts.bin`'s size. Any difference is an error naming it.
 pub fn open(dir: &Path, gguf: &Gguf) -> Result<ExpertPack> {
-    let expected = Layout::of(gguf)?;
     let layout_path = dir.join(LAYOUT_FILE);
     let text = fs::read_to_string(&layout_path)
         .with_context(|| format!("reading {}", layout_path.display()))?;
     let found: Value = serde_json::from_str(&text)
         .with_context(|| format!("parsing {}", layout_path.display()))?;
+    let split = found.get("split").and_then(Value::as_bool).unwrap_or(false);
+    let expected = Layout::of_split(gguf, split)?;
     let mut diffs = Vec::new();
     json_diffs("layout", &found, &expected.to_json(), &mut diffs);
     ensure!(
@@ -278,6 +324,7 @@ pub fn open(dir: &Path, gguf: &Gguf) -> Result<ExpertPack> {
             .enumerate()
             .map(|(li, b)| (b.layer, expected.pack_offset(li)))
             .collect(),
+        split,
     })
 }
 
@@ -300,15 +347,42 @@ fn copy_range(
     Ok(())
 }
 
+/// [`copy_range`], or with `split` the slice read whole and written split ([`split_q4_0`]);
+/// `scratch` holds the split copy.
+fn write_slice(
+    src: &mut File,
+    offset: u64,
+    len: usize,
+    dst: &mut impl Write,
+    buf: &mut [u8],
+    split: Option<&mut Vec<u8>>,
+) -> Result<()> {
+    let Some(scratch) = split else {
+        return copy_range(src, offset, len, dst, buf);
+    };
+    ensure!(
+        len % Q4_0_BLOCK == 0 && len <= buf.len(),
+        "a split slice must be whole Q4_0 blocks of at most {} bytes, got {len}",
+        buf.len()
+    );
+    src.seek(SeekFrom::Start(offset))?;
+    src.read_exact(&mut buf[..len])?;
+    scratch.resize(len, 0);
+    split_q4_0(&buf[..len], scratch);
+    dst.write_all(scratch)?;
+    Ok(())
+}
+
 /// Write the expert pack of the GGUF at `gguf_path` into `out_dir`. The pack is built in
 /// `<out_dir>.partial/` (a leftover one from an interrupted run is replaced) and renamed to
 /// `out_dir` only once `experts.bin` is written and synced and `layout.json`, written last, is
-/// synced too. Refuses an existing `out_dir` unless `force`. `progress(done, total)` is called
-/// after each MoE layer.
+/// synced too. Refuses an existing `out_dir` unless `force`. `split` writes a split pack (Q4_0
+/// banks only; see the module doc). `progress(done, total)` is called after each MoE layer.
 pub fn pack_experts(
     gguf_path: &Path,
     out_dir: &Path,
     force: bool,
+    split: bool,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<()> {
     ensure!(
@@ -317,7 +391,7 @@ pub fn pack_experts(
         out_dir.display()
     );
     let gguf = Gguf::open(gguf_path).with_context(|| format!("opening {}", gguf_path.display()))?;
-    let layout = Layout::of(&gguf)?;
+    let layout = Layout::of_split(&gguf, split)?;
     let mut src = gguf.shard_handles()[0]
         .file
         .try_clone()
@@ -345,23 +419,26 @@ pub fn pack_experts(
         layout.stride(),
     );
     let total = layout.layers.len();
+    let mut scratch = Vec::new();
     for (li, banks) in layout.layers.iter().enumerate() {
         for e in 0..layout.n_expert {
-            copy_range(
+            write_slice(
                 &mut src,
                 banks.gate_up_offset + (e * g) as u64,
                 g,
                 &mut out,
                 &mut buf,
+                layout.split.then_some(&mut scratch),
             )
             .with_context(|| format!("layer {} expert {e}: copying gate_up", banks.layer))?;
             out.write_all(&zeros[..d - g])?;
-            copy_range(
+            write_slice(
                 &mut src,
                 banks.down_offset + (e * dn) as u64,
                 dn,
                 &mut out,
                 &mut buf,
+                layout.split.then_some(&mut scratch),
             )
             .with_context(|| format!("layer {} expert {e}: copying down", banks.layer))?;
             out.write_all(&zeros[..stride - d - dn])?;
@@ -442,7 +519,7 @@ mod tests {
         let model = TempGguf::write("expert-pack", &moe_model());
         let out = scratch("roundtrip");
         let mut seen = Vec::new();
-        pack_experts(model.path(), &out, false, |d, t| seen.push((d, t))).unwrap();
+        pack_experts(model.path(), &out, false, false, |d, t| seen.push((d, t))).unwrap();
         assert_eq!(seen, vec![(1, 2), (2, 2)]);
         assert!(!PathBuf::from(format!("{}.partial", out.display())).exists());
 
@@ -484,17 +561,83 @@ mod tests {
         }
 
         // An existing pack is refused without force and replaced with it.
-        assert!(pack_experts(model.path(), &out, false, |_, _| {}).is_err());
-        pack_experts(model.path(), &out, true, |_, _| {}).unwrap();
+        assert!(pack_experts(model.path(), &out, false, false, |_, _| {}).is_err());
+        pack_experts(model.path(), &out, true, false, |_, _| {}).unwrap();
         assert_eq!(open(&out, &gguf).unwrap(), pack);
         fs::remove_dir_all(&out).unwrap();
+    }
+
+    /// A Q4_0 model (gate_up [64 in, 8 rows], down [16 in, 64 rows]) for the split pack.
+    fn q4_0_moe_model() -> SyntheticModel {
+        let mut tensors = Vec::new();
+        for l in [0, 1] {
+            tensors.push(TensorSpec::new(
+                format!("blk.{l}.ffn_gate_up_exps.weight"),
+                vec![64, 8, N_EXPERT],
+                Fill::Quant(DType::Q4_0),
+            ));
+            tensors.push(TensorSpec::new(
+                format!("blk.{l}.ffn_down_exps.weight"),
+                vec![32, 64, N_EXPERT],
+                Fill::Quant(DType::Q4_0),
+            ));
+        }
+        SyntheticModel {
+            meta: vec![
+                ("general.architecture".into(), Meta::Str("testmoe".into())),
+                ("testmoe.expert_count".into(), Meta::U32(N_EXPERT as u32)),
+            ],
+            tensors,
+        }
+    }
+
+    #[test]
+    fn split_expert_pack_holds_quants_then_scales() {
+        let model = TempGguf::write("expert-pack-q4", &q4_0_moe_model());
+        let out = scratch("split-q4");
+        pack_experts(model.path(), &out, false, true, |_, _| {}).unwrap();
+        let gguf = Gguf::open(model.path()).unwrap();
+        let pack = open(&out, &gguf).unwrap();
+        assert!(pack.split);
+        let bin = fs::read(&pack.path).unwrap();
+        for &(l, base) in &pack.layer_offsets {
+            for (name, off, len) in [
+                ("ffn_gate_up_exps", pack.gate_up_off, pack.gate_up_len),
+                ("ffn_down_exps", pack.down_off, pack.down_len),
+            ] {
+                let bank = gguf.tensor_bytes(&format!("blk.{l}.{name}.weight")).unwrap();
+                for e in 0..N_EXPERT {
+                    let src = &bank[e * len..][..len];
+                    let got = &bin[base as usize + e * pack.stride + off..][..len];
+                    let n = len / Q4_0_BLOCK;
+                    for i in 0..n {
+                        let block = &src[i * Q4_0_BLOCK..][..Q4_0_BLOCK];
+                        assert_eq!(&got[i * 16..][..16], &block[2..], "{name} l{l} e{e} quants {i}");
+                        assert_eq!(&got[n * 16 + i * 2..][..2], &block[..2], "{name} l{l} e{e} scale {i}");
+                    }
+                }
+            }
+        }
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn split_expert_pack_refuses_non_q4_0_banks() {
+        let model = TempGguf::write("expert-pack-q8", &moe_model());
+        let out = scratch("split-q8");
+        let err = format!(
+            "{:#}",
+            pack_experts(model.path(), &out, false, true, |_, _| {}).unwrap_err()
+        );
+        assert!(err.contains("Q4_0"), "{err}");
+        assert!(!out.exists());
     }
 
     /// Rewrite one top-level number of `layout.json` and expect `open` to name it.
     fn rejects_edited(key: &str, edit: impl Fn(u64) -> u64) {
         let model = TempGguf::write("expert-pack-bad", &moe_model());
         let out = scratch(key);
-        pack_experts(model.path(), &out, false, |_, _| {}).unwrap();
+        pack_experts(model.path(), &out, false, false, |_, _| {}).unwrap();
         let lp = out.join(LAYOUT_FILE);
         let mut v: Value = serde_json::from_str(&fs::read_to_string(&lp).unwrap()).unwrap();
         let old = v[key].as_u64().unwrap();
@@ -520,7 +663,7 @@ mod tests {
     fn expert_pack_open_rejects_truncated_experts_bin() {
         let model = TempGguf::write("expert-pack-trunc", &moe_model());
         let out = scratch("trunc");
-        pack_experts(model.path(), &out, false, |_, _| {}).unwrap();
+        pack_experts(model.path(), &out, false, false, |_, _| {}).unwrap();
         let bin = out.join(EXPERTS_FILE);
         let f = fs::OpenOptions::new().write(true).open(&bin).unwrap();
         f.set_len(f.metadata().unwrap().len() - 1).unwrap();
@@ -542,7 +685,7 @@ mod tests {
         let out = scratch("split");
         let err = format!(
             "{:#}",
-            pack_experts(model.path(), &out, false, |_, _| {}).unwrap_err()
+            pack_experts(model.path(), &out, false, false, |_, _| {}).unwrap_err()
         );
         assert!(err.contains("ffn_gate_exps"), "{err}");
         assert!(!out.exists());

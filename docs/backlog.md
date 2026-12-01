@@ -300,14 +300,14 @@ time-slicing or stalling under its own power or firmware control, not like
 anything infr records. infr opens one queue on one device, and no other thread
 submits work to it when the model is resident.
 
-- **Next:** each of these is a system change, so each waits for the owner:
-  - **GSP off:** the laptop runs the `nvidia-open` kernel modules, which always
-    use the GSP firmware, so `NVreg_EnableGpuFirmware=0` needs the closed
-    modules instead.
-  - **NVK (B-MX550-NVK), deferred by the owner (2026-12-01):** `vulkan-nouveau`
-    is installed, but it runs only with the GPU bound to the `nouveau` kernel
-    driver.
-  - **A lower power limit:** `nvidia-smi -pl`, root.
+- **Next:** each of these is a system change on the laptop, and the owner
+  deferred all three (2026-12-01, no rush):
+  - **GSP off, deferred:** the laptop runs the `nvidia-open` kernel modules,
+    which always use the GSP firmware, so `NVreg_EnableGpuFirmware=0` needs the
+    closed modules instead.
+  - **NVK (B-MX550-NVK), deferred:** `vulkan-nouveau` is installed, but it runs
+    only with the GPU bound to the `nouveau` kernel driver.
+  - **A lower power limit, deferred:** `nvidia-smi -pl`, root.
 
   The same alternation then shows which of them, if any, removes the stall. The
   deep fill above is the quickest repro: it stalls within one process.

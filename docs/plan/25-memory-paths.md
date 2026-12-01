@@ -93,6 +93,35 @@ Each slice states, per device it ran on, which placement and upload mode every
 buffer class took, and keeps output bit-identical: these slices move bytes, not
 arithmetic.
 
+**Paging must not break (owner, 2026-12-01).** Streaming any model on any
+hardware is a standing goal, and these paths sit under it. Every slice keeps the
+MoE expert pager, dense layer streaming, layer-major prefill, the host tier and
+the KV overflow working in every combination of placement and upload mode it
+adds:
+
+- The pager's ring halves are reused only after the earlier segment's fence,
+  whatever mode wrote them; a `direct` slot is still a slot the GPU may be
+  reading.
+- Paged output stays bit-identical to resident, and the streamed paths to
+  resident and CPU. The gate for each slice runs, under each mode it adds,
+  forced where the device's default is another:
+  `gpu_seam_tolerance_paged_experts_are_the_resident_bits`,
+  `gpu_seam_dense_stream_matches_resident_and_cpu`,
+  `gpu_seam_dense_stream_prefill_matches_resident`,
+  `gpu_seam_dense_stream_host_tier_matches_resident`,
+  `streamed_float_decode_matches_resident`,
+  `streamed_float_prefill_matches_resident` and
+  `streamed_quant_takes_the_resident_kernels`, plus one real paged run (an MoE
+  model larger than the card, and a dense model streamed by `INFR_VRAM_LIMIT`)
+  on each device it ran on.
+- The budgets the pager and the context fit read (`alloc_room`, the expert
+  budget, the streaming ring size) must charge each mode's allocations to the
+  heap they land in, so a mode change never makes a model page that stayed
+  resident, or refuse one that fit.
+- Under `system` placement on an integrated GPU, where paging has nothing to
+  move, the paths turn themselves off explicitly and say so in the log, rather
+  than running against memory that is already where the GPU reads it.
+
 ## Not in this plan
 
 - Choosing which weights stay resident: plans 05, 06 and 08.

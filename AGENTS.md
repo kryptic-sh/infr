@@ -97,6 +97,10 @@
 - Streaming is a standing goal: disk to DRAM to VRAM, so that any model size
   runs on any hardware. That includes the cache eviction logic in every tier,
   which should be as fast as it can be made.
+- `infr bench`'s default workload stays llama-bench compatible: `rand() % n_vocab`
+  ids for prefill, the depth fill and decode, as llama-bench does, so numbers
+  compare directly. Real text in and the model's own decoded tokens out is an
+  opt-in mode.
 
 - No backward compatibility before 1.0. A change may rename or remove a config
   key, `INFR_*` variable, CLI flag, tuning parameter, public API or file format

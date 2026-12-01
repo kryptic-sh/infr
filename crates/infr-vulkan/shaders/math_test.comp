@@ -1,0 +1,55 @@
+#version 460
+// Test harness for math.glsl (the GPU tests in `ops::math_glsl_tests`): one invocation per
+// element, `pc.mode` picks the function. Values move as raw bits so no load or store can flush
+// or canonicalize them.
+// 0: math_div(x[2i], x[2i+1]) into y[i].     1: math_sqrt(x[i]) into y[i].
+// 2: math_rsqrt(x[i]) into y[i].              3: math_two_prod(x[2i], x[2i+1]) into y[2i], y[2i+1].
+// 4: math_two_sum(x[2i], x[2i+1]) likewise.   5: math_sqrt of the bits pc.base + i into y[i].
+// 6: math_div(the bits pc.base + i, x[0]).    7: math_div(x[0], the bits pc.base + i).
+// With pc.steps set, the division and square-root modes (0, 1, 5, 6, 7) write the number of
+// correction steps the function took instead of its result.
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout(push_constant) uniform PC { uint n; uint mode; uint base; uint steps; } pc;
+layout(binding = 0) readonly buffer XB { uint x[]; };
+layout(binding = 1) buffer YB { uint y[]; };
+#include "math.glsl"
+
+float arg(uint i) {
+    return uintBitsToFloat(x[i]);
+}
+
+// The result's bits, or the steps taken when pc.steps is set.
+uint pick(float v, int steps) {
+    return pc.steps != 0u ? uint(steps) : floatBitsToUint(v);
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) {
+        return;
+    }
+    int steps;
+    if (pc.mode == 0u) {
+        float v = math_div_traced(arg(2u * i), arg(2u * i + 1u), steps);
+        y[i] = pick(v, steps);
+    } else if (pc.mode == 1u) {
+        float v = math_sqrt_traced(arg(i), steps);
+        y[i] = pick(v, steps);
+    } else if (pc.mode == 2u) {
+        y[i] = floatBitsToUint(math_rsqrt(arg(i)));
+    } else if (pc.mode == 3u || pc.mode == 4u) {
+        vec2 r = pc.mode == 3u ? math_two_prod(arg(2u * i), arg(2u * i + 1u))
+                               : math_two_sum(arg(2u * i), arg(2u * i + 1u));
+        y[2u * i] = floatBitsToUint(r.x);
+        y[2u * i + 1u] = floatBitsToUint(r.y);
+    } else if (pc.mode == 5u) {
+        float v = math_sqrt_traced(uintBitsToFloat(pc.base + i), steps);
+        y[i] = pick(v, steps);
+    } else if (pc.mode == 6u) {
+        float v = math_div_traced(uintBitsToFloat(pc.base + i), arg(0u), steps);
+        y[i] = pick(v, steps);
+    } else {
+        float v = math_div_traced(arg(0u), uintBitsToFloat(pc.base + i), steps);
+        y[i] = pick(v, steps);
+    }
+}

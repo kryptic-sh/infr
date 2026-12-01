@@ -722,6 +722,9 @@ impl VulkanBackend {
 }
 
 #[cfg(test)]
+mod math_glsl_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use infr_core::backend::Buffer;
@@ -1056,13 +1059,13 @@ pub(crate) mod tests {
     /// rope_angle.glsl, which every RoPE shader takes its angle from, against the host: `sin`
     /// and `cos` against f64 over the RoPE domain (to its 2^24 limit, densely around the odd
     /// multiples of pi/4, plus tiny and negative angles, and NaN past the limit), and the divide
-    /// bit for bit against the CPU's binary32 `a / b` (the frequencies are the CPU's own table,
-    /// see `rope_freq_table_is_the_cpu_table_built_once`). The
-    /// trig bound follows from the reduction: `r` is within about 2^-24 ABSOLUTE of
-    /// `x - k*pi/2` over the domain, however small `r` is, and the polynomials and the final
-    /// rounding add about another 2^-24, so 2^-22 absolute has room; below pi/4 there is no
-    /// reduction and the bound is 2 ulp of the result. The GLSL built-ins miss it on drivers
-    /// that use the 2^-11 the spec allows.
+    /// the rotary shaders take from math.glsl (`math_div`) on RoPE's own quotients, bit for bit
+    /// against the CPU's binary32 `a / b` (the frequencies are the CPU's own table, see
+    /// `rope_freq_table_is_the_cpu_table_built_once`). The trig bound follows from the
+    /// reduction: `r` is within about 2^-24 ABSOLUTE of `x - k*pi/2` over the domain, however
+    /// small `r` is, and the polynomials and the final rounding add about another 2^-24, so 2^-22
+    /// absolute has room; below pi/4 there is no reduction and the bound is 2 ulp of the result.
+    /// The GLSL built-ins miss it on drivers that use the 2^-11 the spec allows.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn rope_angle_matches_f64() {
@@ -1110,7 +1113,7 @@ pub(crate) mod tests {
             .take(8)
             .map(|(ab, g)| (ab[0], ab[1], *g))
             .collect();
-        assert!(bad.is_empty(), "rope_div differs from a / b: {bad:?}");
+        assert!(bad.is_empty(), "math_div differs from a / b: {bad:?}");
 
         // sin and cos over the RoPE domain.
         let mut xs: Vec<f32> = (0..1 << 20)

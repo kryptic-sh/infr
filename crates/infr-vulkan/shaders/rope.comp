@@ -112,7 +112,7 @@ void main() {
     for (uint i = 0u; i < hf; i++) {
         precise float ang = float(pos) * rf[i];
 #ifdef FREQ_FACTORS
-        ang = rope_div(ang, ff[i]);
+        ang = math_div(ang, ff[i]);
 #endif
         vec2 sc = rope_sincos(ang);
 #ifdef BACKWARD

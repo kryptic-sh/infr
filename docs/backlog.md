@@ -26,6 +26,56 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-GPU-MATH-LEFT — what plan 24 S2 left outside its slices (2026-12-01)
+
+**Kind:** scoped out of plan 24 S2 (`math.glsl`'s exact core, the
+`math_glsl_matches_cpu` harness and
+`no_shader_calls_a_loose_builtin_outside_math_glsl`); an item a later slice of
+the plan covers names it.
+
+- **Division is not linted.** `/` is held only to 2.5 ulp by Vulkan, like the
+  linted built-ins, but it is in too many shaders to list call by call; the
+  lint's doc says so. A lint for it needs a way to tell a divide by a power of
+  two or an integer divide (exact) from a float one.
+- **Metal is not linted.** The lint reads `crates/infr-vulkan/shaders/` only;
+  Metal's shaders are plan 24 S10 (B-METAL-ROPE-BUILTINS).
+- **Not measured:** the cost of `math_div`, `math_sqrt` and `math_rsqrt` against
+  the built-ins, and the rotary kernels' cost since their divide moved from
+  `rope_angle.glsl`'s restoring long division (a 25-step loop) to `math_div`
+  (the same bits on RoPE's domain). Only the rotary shaders call `math_div` in
+  production; S4 and S6 measure the call sites they move.
+- **Loose operations the lint does not cover.** `dot` and `mix` (Vulkan lets a
+  driver order and contract their multiplies and adds), and the f16 conversions
+  (`packHalf2x16`, `unpackHalf2x16`, `float16_t` casts: the rounding direction
+  is the driver's unless the module declares it; `spirv::with_rte_f16` declares
+  round to nearest even only on devices seen to truncate). `round` is linted:
+  its tie direction is the driver's, and its calls (the int8 quantizers) are in
+  the allowlist until plan 24 S4 moves them. Banning `dot`, `mix` and the f16
+  conversions needs an allowlist each, or a decision that they stay: S9's
+  contraction and float-controls work is where that is settled.
+- **Rounding direction is assumed, not declared.** Vulkan's correctly rounded
+  operations round in an implementation-defined direction without
+  `RoundingModeRTE` (specification appendix "Vulkan Environment for SPIR-V",
+  "Precision and Operation of SPIR-V Instructions"). `math_div`, `math_sqrt` and
+  `math_rsqrt` do not depend on it; `math_two_prod`, `math_two_sum` and
+  `rope_angle.glsl`'s reduction need round to nearest, which both devices tested
+  have (`math_glsl_matches_cpu` fails on one that does not). Declaring
+  `RoundingModeRTE` for 32-bit floats on the shaders that include `math.glsl`,
+  where the device reports `shaderRoundingModeRTEFloat32`, belongs to plan 24
+  S9.
+- **One driver tested.** Every GPU run of the S2 tests (`math_glsl_matches_cpu`,
+  `math_corrections_stay_below_their_bound`,
+  `math_glsl_matches_cpu_on_every_input`, and the rope and mla parity tests) was
+  on the AMD Windows driver: the RX 7900 XTX and the Raphael iGPU. A RADV (Mesa)
+  run is owed; the Linux RX 9060 XT session runs it after this lands.
+- **The lint's scanner limits**, none reached by a shader today (its doc lists
+  them): a macro naming a built-in without calling it; a call in a macro body
+  counted once per definition, not per use, and a call in a macro argument
+  counted where it is written; a `//` comment ending in a backslash, which the
+  preprocessor continues onto the next line, ending at its own line; and
+  `#if`/`#else` branches both scanned, so a function header or brace that
+  differs between them can put a call under the wrong function.
+
 ### B-OPMATH-MIXED — gate configurations whose phases mix data types (2026-12-01)
 
 Plan 23 S1's op-math report (`docs/gpu-tolerance.md`, "The op-math report") over

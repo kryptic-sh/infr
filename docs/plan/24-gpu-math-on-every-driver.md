@@ -1,9 +1,10 @@
 # 24 — GPU math that behaves the same on every driver
 
-**Status:** in progress: S1 (the `tanh` clamp) landed 2026-12-01 (owner,
-2026-12-01: "we need to make them behave the same on all hardware"). Its first
-slices feed plan 23, which assumes the GPU computes the same functions
-everywhere; the order below says where.
+**Status:** in progress: S1 (the `tanh` clamp) and S2 (the exact core, its
+harness and the built-in lint) landed 2026-12-01 (owner, 2026-12-01: "we need to
+make them behave the same on all hardware"). Its first slices feed plan 23,
+which assumes the GPU computes the same functions everywhere; the order below
+says where.
 
 ## Why
 
@@ -49,16 +50,23 @@ library: plan 11 gave it correctly rounded functions of its own
 
 ## Design
 
-One shared library, `crates/infr-vulkan/shaders/gpu_math.glsl`, whose functions
-are ports of `infr_core::math`, f32 only (many GPUs lack f64):
+One shared library, `crates/infr-vulkan/shaders/math.glsl`, whose functions are
+ports of `infr_core::math`, f32 only (many GPUs lack f64), named after it:
+`math_` and the CPU function's name (`math_ln`, `math_ln_1p`, not `log`):
 
-- the exact core: `gm_two_prod` and `gm_two_sum` (moved out of
-  `rope_angle.glsl`, which then includes them), a correctly rounded `gm_div` and
-  `gm_sqrt` (a reciprocal estimate with a Dekker residual correction), and
-  `gm_rsqrt` written as the CPU's `1 / sqrt`;
-- `gm_exp`, `gm_expm1`, `gm_tanh`, `gm_log1p`, `gm_log`, and `gm_sigmoid`,
-  `gm_silu`, `gm_gelu_tanh`, `gm_softplus` copying `infr_core::math`'s
-  expressions operation for operation.
+- the exact core (S2, built): the error-free `math_two_prod` and `math_two_sum`,
+  correctly rounded `math_div` and `math_sqrt`, and `math_rsqrt` written as the
+  CPU's `1 / sqrt`. `math_two_prod` and `math_div` replace `rope_angle.glsl`'s
+  two-product and long-division `rope_div` (the same bits on RoPE's domain);
+  `rope_angle.glsl` now includes the library and keeps only RoPE's reduction and
+  sine and cosine. The division and the root take a float estimate (a reciprocal
+  or inverse-root seed and three Newton steps) and decide the result from the
+  exact integer remainder, not a Dekker residual: a faithful root's residual
+  `x - s * s` can need 25 bits, so it is not always exact in binary32, while the
+  integer remainder modulo 2^32 always is. `docs/math.md` has the details;
+- `math_exp`, `math_expm1`, `math_tanh`, `math_ln_1p`, `math_ln`, and
+  `math_sigmoid`, `math_silu`, `math_gelu_tanh`, `math_softplus` copying
+  `infr_core::math`'s expressions operation for operation.
 
 Each function is built from correctly rounded adds and multiplies under
 `precise`, with no `fma` (Mesa folds even under `precise`), as `rope_angle.glsl`
@@ -68,26 +76,32 @@ conformant driver, within 1 to 2 ulp of the CPU, about 12 to 20 operations for
 slow path for hard cases, about 50 to 70 operations). The default is the level a
 function's call sites can afford; hot paths are measured first.
 
-Tests: `gpu_math_matches_cpu`, beside `rope_angle_matches_f64`, drives one probe
-kernel per function over a dense sweep and the special values (±0, ±inf, NaN,
-large arguments) and compares with `infr_core::math`; an exhaustive 2^32 sweep
-as a further-ignored test. A lint bans the built-ins in shaders outside
-`gpu_math.glsl`, with an allowlist that shrinks slice by slice.
+Tests: `math_glsl_matches_cpu` (S2:
+`crates/infr-vulkan/src/ops/math_glsl_tests.rs`) drives one probe kernel,
+`math_test.comp`, with a mode per function, over a dense sweep and the special
+values (±0, ±inf, NaN, subnormals, large arguments) and compares with the CPU
+(`infr_core::math` for the functions later slices add);
+`math_glsl_matches_cpu_on_every_input` is the 2^32 sweep. A lint,
+`no_shader_calls_a_loose_builtin_outside_math_glsl`, bans the built-ins in every
+shader, `math.glsl` included, beyond an allowlist of call counts that shrinks
+slice by slice (87 entries, 157 calls, at S2, `round` among the built-ins).
+`math_corrections_stay_below_their_bound` holds the division's and root's
+integer correction below its bound.
 
 ## Slices, in order
 
-| #   | Slice                                                                                                                                  | Note                                                                |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| S1  | The `safe_tanh` clamp lands (stopgap for the NaN)                                                                                      | done                                                                |
-| S2  | `gpu_math.glsl` core (`gm_two_prod`, `gm_two_sum`, `gm_div`, `gm_sqrt`), the CPU-comparison harness and the built-in lint              |                                                                     |
-| S3  | `gm_exp`, `gm_expm1`, `gm_tanh`; GELU and the softcap switch over, `safe_tanh` retires                                                 |                                                                     |
-| S4  | Quantizer determinism: half-away-from-zero rounding, `gm_div` for the scales, an exact NVFP4 `exp2`                                    | before plan 23 S2 (its int8 simulation assumes it)                  |
-| S5  | `gm_sigmoid`, `gm_silu`, `gm_softplus` (DeltaNet on the `ln_1p` form), the MoE gates, the gated norms                                  |                                                                     |
-| S6  | Norms and scales: `gm_rsqrt`; attention scales always pushed from the host                                                             |                                                                     |
-| S7  | The cheap softmaxes: `softmax.comp`, MoE routing, sampling                                                                             |                                                                     |
-| S8  | The attention softmax `exp`, behind a tuning parameter (built-in, deterministic, correctly rounded), after prefill and decode measured | a correctly rounded `exp` may cost 20–40% of deep-prefill attention |
-| S9  | Float controls, contraction (`precise` coverage, the explicit `fma` sites), subnormal and NaN policy, reduction order                  | each its own slice                                                  |
-| S10 | Metal: `gpu_math.metal`, folded into B-METAL-ROPE-BUILTINS                                                                             |                                                                     |
+| #   | Slice                                                                                                                                                                                                                              | Note                                                                |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| S1  | The `safe_tanh` clamp lands (stopgap for the NaN)                                                                                                                                                                                  | done                                                                |
+| S2  | `math.glsl` core (`math_two_prod`, `math_two_sum`, `math_div`, `math_sqrt`), the CPU-comparison harness and the built-in lint                                                                                                      | done                                                                |
+| S3  | `math_exp`, `math_expm1`, `math_tanh`; GELU and the softcap switch over, `safe_tanh` retires                                                                                                                                       |                                                                     |
+| S4  | Quantizer determinism: half-away-from-zero rounding, `math_div` for the scales, an exact NVFP4 `exp2`                                                                                                                              | before plan 23 S2 (its int8 simulation assumes it)                  |
+| S5  | `math_sigmoid`, `math_silu`, `math_softplus` (DeltaNet on the `ln_1p` form), the MoE gates, the gated norms                                                                                                                        |                                                                     |
+| S6  | Norms and scales: `math_rsqrt`; attention scales always pushed from the host                                                                                                                                                       |                                                                     |
+| S7  | The cheap softmaxes: `softmax.comp`, MoE routing, sampling                                                                                                                                                                         |                                                                     |
+| S8  | The attention softmax `exp`, behind a tuning parameter (built-in, deterministic, correctly rounded), after prefill and decode measured                                                                                             | a correctly rounded `exp` may cost 20–40% of deep-prefill attention |
+| S9  | Float controls (`RoundingModeRTE` for f32, which `math_two_prod`, `math_two_sum` and RoPE's reduction assume), contraction (`precise` coverage, the explicit `fma` sites, `dot`, `mix`), subnormal and NaN policy, reduction order | each its own slice                                                  |
+| S10 | Metal: `math.metal`, folded into B-METAL-ROPE-BUILTINS                                                                                                                                                                             |                                                                     |
 
 ## Not in this plan
 

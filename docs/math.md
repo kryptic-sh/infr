@@ -673,6 +673,100 @@ the CPU has. On a Mac (or any aarch64 machine), where nothing has been measured
 yet, run it as is: the build has no `target-cpu` flags there, so `baseline` is
 the NEON path.
 
+## On the GPU: `math.glsl`
+
+The Vulkan shaders get the same guarantee one function at a time
+([plan 24](plan/24-gpu-math-on-every-driver.md)), from
+`crates/infr-vulkan/shaders/math.glsl`. Vulkan holds the GLSL built-ins (`/`,
+`sqrt`, `inversesqrt`, `exp`, `log`, `tanh`, ...) only to loose bounds, and
+drivers differ inside them; the library builds its functions from what Vulkan
+does require to be correctly rounded (binary32 add, subtract and multiply, under
+`precise`, never `fma`) and from integer arithmetic, so every conformant driver
+gives the same bits. Its functions so far:
+
+- `math_two_prod`, `math_two_sum`: the error-free product (Dekker's splitting)
+  and sum (Knuth's).
+- `math_div`, `math_sqrt`: correctly rounded, ties to even, for every input
+  (subnormal operands and results, overflow, signed zeros, infinities; NaN in,
+  or 0/0, inf/inf and the root of a negative number, gives NaN). A float
+  estimate (a reciprocal or inverse-root seed and `MATH_NEWTON_STEPS` Newton
+  steps) lands within a few ulp; the exact integer remainder of the significand
+  division or root then steps it to the truncated result (at most
+  `MATH_CORRECTION_STEPS` steps) and gives its round and sticky bits, and one
+  rounding step places them at the result's binary32 position, so a subnormal
+  result is rounded once.
+- `math_rsqrt`: `math_div(1, math_sqrt(x))`, the CPU norms' `1.0 / x.sqrt()`, so
+  the same bits as the CPU and not the correctly rounded inverse square root.
+
+The rotary shaders take their angle's two-product and divide from it
+(`rope_angle.glsl` holds only the RoPE-specific reduction and sine and cosine);
+no other production shader calls it yet, and plan 24's later slices move the
+call sites.
+
+**Names.** A public function is `math_` and the name of the CPU function its
+test holds it to (`math_ln`, not `log`). For `math_div`, `math_sqrt` and
+`math_rsqrt` that CPU function is an IEEE operation rather than an
+`infr_core::math` function: binary32 `/`, `f32::sqrt`, and the norms'
+`1.0 / x.sqrt()`. `math_unpack`, `math_round_pack`, `math_div_traced` and
+`math_sqrt_traced` (the last two report the correction steps for the probe test)
+are internal helpers.
+
+**Rounding direction.** Vulkan's "correctly rounded" does not fix the direction:
+without a `RoundingModeRTE` execution mode, which no shader declares yet (plan
+24 S9), each such operation returns either neighbour of the exact result, which
+one being implementation-defined (Vulkan specification, appendix "Vulkan
+Environment for SPIR-V", "Precision and Operation of SPIR-V Instructions").
+`math_div`, `math_sqrt` and `math_rsqrt` do not depend on it, since their float
+arithmetic is only the estimate the integer correction absorbs. `math_two_prod`,
+`math_two_sum` and RoPE's reduction need round to nearest, which every device
+tested has; `math_glsl_matches_cpu` compares their high parts with the CPU's
+round-to-nearest results, so a device that rounds otherwise fails it.
+
+**Loose operations the library does not replace yet,** recorded in
+`docs/backlog.md` (B-GPU-MATH-LEFT): division `/` outside these functions,
+`round` (its tie direction is the driver's; plan 24 S4 moves the quantizers off
+it, and the lint counts its calls), `dot` and `mix` (their multiplies and adds
+may be ordered and contracted by the driver), and the f16 conversions
+(`packHalf2x16`, `unpackHalf2x16`, `float16_t` casts), whose rounding direction
+is the driver's unless the module declares it.
+
+Tests, in `crates/infr-vulkan`:
+
+- `math_glsl_matches_cpu` (ignored, needs a GPU): each function bit for bit
+  against the CPU through the probe kernel `math_test.comp`, over every pair of
+  special values, every divisor significand against a few dividends (every
+  reciprocal estimate), every square-root significand at both exponent parities
+  (every inverse-root estimate) and every subnormal, random bit patterns, and
+  the hard cases (quotients and roots next to a rounding midpoint, quotients at
+  the subnormal and overflow boundaries). A NaN matches any NaN: the CPU's NaN
+  bits are not specified.
+- `math_corrections_stay_below_their_bound` (ignored, needs a GPU): over the
+  same division and square-root sweeps, the correction steps taken stay strictly
+  below `MATH_CORRECTION_STEPS`, which the test reads from `math.glsl`.
+- `math_glsl_matches_cpu_on_every_input` (ignored): `math_sqrt` over all 2^32
+  inputs and `math_div` over all 2^32 dividends for each of a set of divisors,
+  among them 2 and 2^24, whose exact quotients put a tie at every subnormal
+  rounding position.
+- `no_shader_calls_a_loose_builtin_outside_math_glsl` (in the normal suite,
+  `tests/shader_builtin_lint.rs`): no shader, `math.glsl` included, calls `exp`,
+  `exp2`, `log`, `log2`, `pow`, `sqrt`, `inversesqrt`, `fma`, `round`, the
+  trigonometric or hyperbolic functions or their inverses, or `length`,
+  `distance` and `normalize` (built on a square root), beyond what its `ALLOWED`
+  list still allows: a count of calls per file, function and built-in, with no
+  entry for `math.glsl`. More calls than an entry allows fail it, and so do
+  fewer, so the list only shrinks. Its doc lists what it does not lint and what
+  its scanner does not see.
+
+The quick tests, then the exhaustive one (`test(=...)` matches one test by its
+full name, so the first command leaves the exhaustive test out):
+
+```sh
+INFR_DEV=Vulkan0 cargo nextest run -p infr-vulkan --release --lib --run-ignored all \
+  --no-capture -E 'test(=ops::math_glsl_tests::tests::math_glsl_matches_cpu) | test(math_corrections)'
+INFR_DEV=Vulkan0 cargo nextest run -p infr-vulkan --release --lib --run-ignored all \
+  --no-capture -E 'test(math_glsl_matches_cpu_on_every_input)'
+```
+
 ## Regenerating the tables
 
 ```sh

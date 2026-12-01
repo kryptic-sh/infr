@@ -95,6 +95,7 @@ pub(crate) static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("linear_f32_mo", C5b),
     ("linear_f32r", C5b),
     ("linear_res", C5b),
+    ("math_test", C5a),
     ("matmul_f32", C5b),
     ("mla", C3),
     ("moe_accumulate", C5a),

@@ -266,8 +266,10 @@ RADV), every validated model × quant, both engines on matched flags. Headline:
 loses are in [`docs/perf/results.md`](docs/perf/results.md)** (the 2026-08-03
 snapshot). One caveat lives there and matters: ratios move with _both_ engines,
 so snapshots taken against different `llama-bench` builds are not comparable.
-The snapshot's MoE prefill cells also predate `infr bench`'s switch to random
-prompt ids, so those four rows' prefill ratios will move when it is re-measured.
+The snapshot's MoE cells also predate `infr bench`'s switch to random ids for
+the prompt and the decode (`llama-bench`'s workload, now the default), so those
+four rows' ratios will move when it is re-measured. `infr bench --workload text`
+measures on real text instead.
 
 To reproduce or extend the numbers — `infr bench` / `infr compare --sweep`
 flag-for-flag against `llama-bench`, plus per-op GPU profiling — see

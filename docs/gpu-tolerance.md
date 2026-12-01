@@ -1846,10 +1846,12 @@ first line. Real prose and code, as an agent's context is, and no repetition: a
 prompt that repeats itself turns attention into copying, whose confident rows
 hide errors. It is frozen (`the_deep_text_is_the_frozen_one` pins its SHA-256
 and its LF line ends, which `.gitattributes` keeps on a Windows checkout), so
-the rows below stay measured on the prompt they are scored on. A model's prompt
-is the text's first `gate::deep_prompt_len(DEEP_DEPTH)` tokens, so its batched
-prefill ends half a `DEEP_TAIL` past `DEEP_DEPTH`; a text shorter than that in a
-model's tokens fails the test by name.
+the rows below stay measured on the prompt they are scored on. It is also the
+text `infr bench --workload text` feeds (`infr_llama::BENCH_TEXT_BUILTIN`), so
+changing it changes those figures too. A model's prompt is the text's first
+`gate::deep_prompt_len(DEEP_DEPTH)` tokens, so its batched prefill ends half a
+`DEEP_TAIL` past `DEEP_DEPTH`; a text shorter than that in a model's tokens
+fails the test by name.
 
 **What is scored.** The last `DEEP_TAIL` prefill rows and the `N_DECODE` decode
 rows after them, nothing earlier: every row of a prompt that deep would be

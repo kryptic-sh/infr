@@ -17,7 +17,7 @@ pub mod arch;
 pub mod chat;
 mod config;
 pub mod seam;
-pub use seam::model::{BenchPlacement, SeamModel};
+pub use seam::model::{BenchPlacement, BenchWorkload, SeamModel, BENCH_TEXT_BUILTIN};
 pub mod diffusion;
 mod util;
 pub(crate) use util::*;

@@ -758,28 +758,48 @@ any rows, so it is reachable only with a zero `cfg.vocab`, which was not checked
 for. Fix: refuse a width other than `n_embd_per_layer * n_layer`, and a zero row
 count, at load, each with a synthetic-GGUF test like `per_layer_embd_tests`.
 
-### B-BENCH-PROMPT-REAL-TEXT — `infr bench`'s random prompt still does not route like real text (2026-11-30)
+### B-BENCH-CPU-DEPTH — `infr bench --ngl 0` ignores `-d` for pp and `--pg` (2026-12-01)
 
-**Kind:** measurement gap, not fixed. `SeamModel::bench_prompt` feeds seeded
-random ids across the vocabulary: random ids, as `llama-bench` feeds (it draws
-`rand() % n_vocab`, and an MSVC build's `RAND_MAX` of 32767 keeps a Windows
-`llama-bench` to ids below 32768; its routing was not measured). The figures are
-still not a real workload: on Qwen3-30B-A3B Q4_K_M (CPU, 9950X3D,
-`INFR_MOE_COUNTS_DEBUG=1`, first 1024-row chunk) the hottest expert takes more
-than 900 of 1024 tokens in 39 of 48 layers, against 330 to 834 on 9 KB of real
-text, though a median layer uses 91 of 128 experts instead of the old prompt's
-57 (`docs/perf/cpu.md`, "The bench prompt's routing, before and after"). Until
-something changes, MoE prefill work is measured on real text as well as the
-bench (as plan 21 S3 did). The option left: a fixed real-text sample tokenized
-at load, as a separate `infr bench` mode beside the `llama-bench`-comparable
-random one; it needs a decision on the text (shipped in the binary, or a file)
-and changes no existing figure if it is a separate mode. Not measured: any other
-MoE model, and the GPU backends (the routing is the model's, so the same skew is
-expected there but was not read). Unexplained: re-measured on `97b7a379`, the
-old prompt's hottest expert took 668 to 1023 tokens and 44 to 93 experts were in
-use, where the earlier reading (in `docs/perf/cpu.md`, "MoE expert GEMMs") had
-1010 to 1023 in every layer and about half the experts idle; the two readings
-were not reconciled.
+**Kind:** defect, not fixed (found while measuring the bench workloads, not this
+change's to fix). `cmd_bench_cpu` (`crates/infr-cli/src/main.rs`) calls
+`SeamModel::bench` with `n_prompt` alone for prefill and with `p` alone for
+`--pg`, so no depth is filled, while the result line still says `@ dD`: on
+Qwen3-1.7B, `--ngl 0 -p 512 -d 1000000 --workload text` reported a pp512 at
+d1000000 from a 52715-token text. Only the tg arm takes the depth (as its
+prompt, `depth.max(1)`). Fix: warm the depth untimed and time the suffix, as
+`bench_vulkan`'s `one_rep` does (the CPU resident would need a held KV across
+the two calls, which `generate_dense_cpu_mode` does not keep today), with a test
+that a pp at depth times only the suffix.
+
+### B-BENCH-FED-DECODE-CHAIN — the `llama-bench` workload decodes unchained on a GPU (2026-12-01)
+
+**Kind:** measurement gap, not fixed. `infr bench`'s default workload feeds its
+decode fixed random ids (`RequestCtx::with_decode_feed`), and the chained decode
+(`spec.decode_chain`, `Backend::execute_chain`) feeds each step the id the
+device sampled, so `generate_dense_backend_bound` turns the chain off for a fed
+decode (`can_chain`). The default tg figure therefore times one submit per step,
+which `infr run` does not. On Qwen3-30B-A3B Q4_K_M on the RX 7900 XTX the chain
+is worth +1.0% at tg64 d0 (`docs/perf/benchmarking.md`, "The workloads on an
+MoE"), +2.6% on dense Qwen3-1.7B and +1.6% on Qwen3-8B; other devices and depth
+were not measured. Fix, if the gap matters: a 64-slot fed-id ring the chained
+replay reads at its position (as `Op::Sample` reads its uniform ring), written
+by the host before each chain, so the embed gather takes the fed id instead of
+the sampled one; it touches the graph's decode inputs and the Vulkan and Metal
+replays.
+
+### B-BENCH-ROUTING-READINGS — two readings of the old bench prompt's routing disagree (2026-11-30)
+
+**Kind:** unexplained measurement, not investigated. On Qwen3-30B-A3B Q4_K_M
+(CPU, 9950X3D, `INFR_MOE_COUNTS_DEBUG=1`, first 1024-row chunk), `infr bench`'s
+old prompt (ids 0 to 99, repeating) re-measured on `97b7a379` had its hottest
+expert take 668 to 1023 tokens with 44 to 93 experts in use, where the earlier
+reading (`docs/perf/cpu.md`, "MoE expert GEMMs") had 1010 to 1023 in every layer
+and about half the experts idle; the two readings were not reconciled. The
+random ids the bench feeds now spread less than real text does (the hottest
+expert above 900 of 1024 in 39 of 48 layers, against 330 to 834 on real text),
+which is why `infr bench --workload text` exists. Not measured: the routing of
+any other MoE model, of `llama-bench`'s own ids, and on the GPU backends (the
+routing is the model's, so the same skew is expected there but was not read).
 
 ### B-NCFA-TEST-MESSAGES — `run_attn_nc_fa`'s failures do not name the shape (2026-12-01)
 
@@ -1443,9 +1463,10 @@ In order:
    done 2026-12-01** (`perf/vulkan-long-context.md`):
    - Prefill against llama.cpp on Qwen3-1.7B, Qwen3-8B and gemma-3-4b is −34 to
      −37% at d8192 and −48 to −54% at d32768. ERNIE-4.5-21B-A3B is not like for
-     like: it runs paged at d32768, and infr bench decodes the model's own
-     tokens where llama-bench feeds random ids, which changes an MoE's routing.
-     Its figures are recorded but kept out of these ranges.
+     like: it runs paged at d32768, and infr bench then decoded the model's own
+     tokens where llama-bench feeds random ids, which changes an MoE's routing
+     (the default bench workload decodes random ids since 2026-12-01). Its
+     figures are recorded but kept out of these ranges.
    - Decode on the dense models is level or ahead at d0 and within about 3%
      deeper, except in one place:
      - Qwen3-8B at d32768, −33.5%: `attn_decode` at about 155 GB/s, likely its 4

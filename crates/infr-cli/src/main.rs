@@ -546,6 +546,14 @@ enum Cmd {
         /// Emit `[{"avg_ts": X}]` (same shape as `llama-bench -o json`) for scripted comparison.
         #[arg(long)]
         json: bool,
+        /// What the run feeds the model. `llama-bench` (the default): random ids for the prefill,
+        /// the depth fill and every decode step, as `llama-bench` feeds, so a figure compares with
+        /// its figure. `text`: the built-in text (a frozen sample of infr's own docs and code) for
+        /// the prefill and the depth fill, and the model's own greedy tokens for the decode, as a
+        /// real session feeds; `text:FILE` does the same from FILE. A text shorter than the run
+        /// needs is refused, never repeated. Every result line names its workload.
+        #[arg(long, value_name = "WORKLOAD")]
+        workload: Option<String>,
         /// Shared device/config flags: `--dev` (Vulkan/metal/cpu), `-u`/`--ubatch`, `-t`/`--threads`
         /// (`--ctx` is accepted too; it just sets INFR_CTX).
         #[command(flatten)]
@@ -839,8 +847,11 @@ fn dispatch(
             reps,
             ngl,
             json,
+            workload,
             ..
-        } => cmd_bench(&model, n_prompt, n_gen, depth, pg, reps, ngl, json, cfg),
+        } => cmd_bench(
+            &model, n_prompt, n_gen, depth, pg, reps, ngl, json, workload, cfg,
+        ),
         Cmd::Compare {
             models,
             sweep,
@@ -3050,9 +3061,55 @@ fn context_length_exceeded(
     )
 }
 
+/// `infr bench --workload`, parsed and its text read before any model loads, so a mistyped
+/// workload or an unreadable file fails before the load does.
+enum WorkloadArg {
+    LlamaBench,
+    Text {
+        label: String,
+        text: std::borrow::Cow<'static, str>,
+    },
+}
+
+impl WorkloadArg {
+    fn parse(arg: &str) -> anyhow::Result<Self> {
+        if arg == "llama-bench" {
+            return Ok(Self::LlamaBench);
+        }
+        if arg == "text" {
+            return Ok(Self::Text {
+                label: arg.to_string(),
+                text: std::borrow::Cow::Borrowed(infr_llama::BENCH_TEXT_BUILTIN),
+            });
+        }
+        match arg.strip_prefix("text:") {
+            Some(path) if !path.is_empty() => Ok(Self::Text {
+                label: arg.to_string(),
+                text: std::borrow::Cow::Owned(
+                    std::fs::read_to_string(path)
+                        .with_context(|| format!("--workload {arg}: reading {path}"))?,
+                ),
+            }),
+            _ => {
+                anyhow::bail!("--workload takes `llama-bench`, `text` or `text:FILE`, not `{arg}`")
+            }
+        }
+    }
+
+    /// The workload `model` runs: a text tokenized by its own tokenizer.
+    fn load(&self, model: &infr_llama::SeamModel) -> anyhow::Result<infr_llama::BenchWorkload> {
+        match self {
+            Self::LlamaBench => Ok(infr_llama::BenchWorkload::LlamaBench),
+            Self::Text { label, text } => model.bench_text(label.clone(), text),
+        }
+    }
+}
+
 /// Benchmark prefill (pp) or decode (tg) tok/s with the same -p/-n/-d/-r interface as
-/// `llama-bench`, so `infr bench` and `llama-bench` are directly comparable. Dummy tokens (timing
-/// is data-independent), `prefill_chunk` policy for the prefill batching (the engine's real path).
+/// `llama-bench`, so `infr bench` and `llama-bench` are directly comparable: by default it feeds
+/// `llama-bench`'s workload (random ids everywhere, the decode included), which matters on a
+/// routed-expert model, where the ids choose the experts (`infr_llama::BenchWorkload`).
+/// `prefill_chunk` policy for the prefill batching (the engine's real path).
 #[allow(clippy::too_many_arguments)]
 fn cmd_bench(
     model: &str,
@@ -3063,6 +3120,7 @@ fn cmd_bench(
     reps: usize,
     ngl: usize,
     json: bool,
+    workload: Option<String>,
     cfg: &Arc<Config>,
 ) -> anyhow::Result<()> {
     // `--dev`/`-u`/`-t` reached the engine before the model loads: `--dev` through this `cfg`
@@ -3079,6 +3137,11 @@ fn cmd_bench(
             Ok((p.trim().parse()?, g.trim().parse()?))
         })
         .transpose()?;
+    let workload_arg = workload
+        .as_deref()
+        .map(WorkloadArg::parse)
+        .transpose()?
+        .unwrap_or(WorkloadArg::LlamaBench);
     let (gguf, tok) = resolve(model, cfg)?;
     // Stamped before the model loads and checked before any arm reports, so the timed window is
     // covered end to end. Each sub-bench arm below stamps its own for the same reason.
@@ -3095,6 +3158,12 @@ fn cmd_bench(
     // `infr bench` measures infr's OWN decode shape (block prefill + canvas denoise, see
     // `cmd_bench_diffusion_gemma`'s doc) instead of routing through the AR pp/tg arms below.
     if infr_llama::diffusion::is_diffusion_gemma(&gguf) {
+        if let Some(w) = &workload {
+            anyhow::bail!(
+                "diffusion-gemma bench feeds its own repeated sentence (its sampler needs real \
+                 text); --workload {w} does not apply to it"
+            );
+        }
         let metal = matches!(backend, Backend::Metal);
         let cpu = matches!(backend, Backend::Cpu);
         return cmd_bench_diffusion_gemma(
@@ -3128,6 +3197,7 @@ fn cmd_bench(
             pg,
             reps,
             json,
+            &workload_arg,
             cfg,
         );
     }
@@ -3144,6 +3214,7 @@ fn cmd_bench(
             pg,
             reps,
             json,
+            &workload_arg,
             cfg,
         );
     }
@@ -3151,7 +3222,8 @@ fn cmd_bench(
     // `VulkanBackend::new_with` when it picks the physical device; the prefill chunk
     // (`-u`/`device.ubatch`) rides the same config. Nothing to set here — straight to the seam.
     let model = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg.clone())?;
-    let (samples, placement) = model.bench_vulkan(n_prompt, n_gen, depth, pg, reps)?;
+    let workload = workload_arg.load(&model)?;
+    let (samples, placement) = model.bench_vulkan(&workload, n_prompt, n_gen, depth, pg, reps)?;
     let label = if let Some((p, g)) = pg {
         format!("pg{p}+{g}")
     } else if n_gen > 0 {
@@ -3185,6 +3257,7 @@ fn cmd_bench(
         "",
         reps,
         json,
+        workload.label(),
         mtp.as_ref(),
         Some(&placement),
     );
@@ -3214,6 +3287,10 @@ struct MtpBenchStats {
 /// α is content-sensitive, so cross-engine mtp ratios are only meaningful on shared
 /// un-templated content.
 const MTP_SENTENCE: &str = "The quick brown fox jumps over the lazy dog. ";
+
+/// The workload a bench reports for a decode of [`MTP_SENTENCE`] repeated: the MTP segment of a
+/// result line, and a diffusion-gemma bench ([`dg_bench_run`]).
+const SENTENCE_WORKLOAD: &str = "sentence";
 
 fn bench_mtp_tg(
     model: &infr_llama::SeamModel,
@@ -3281,18 +3358,21 @@ fn print_bench_avg_mtp(
     suffix: &str,
     reps: usize,
     json: bool,
+    workload: &str,
     mtp: Option<&MtpBenchStats>,
     placement: Option<&infr_llama::BenchPlacement>,
 ) {
     let Some(m) = mtp else {
-        print_bench_avg(samples, label, depth, suffix, reps, json, placement);
+        print_bench_avg(
+            samples, label, depth, suffix, reps, json, workload, placement,
+        );
         return;
     };
     let avg = samples.iter().sum::<f64>() / samples.len().max(1) as f64;
     let ratio = m.ts / avg.max(1e-9);
     if json {
         // print-ok: program OUTPUT — an `infr bench` result line (`--json` shape included).
-        println!("{}", bench_json_line(samples, Some(m), placement));
+        println!("{}", bench_json_line(samples, workload, Some(m), placement));
         return;
     }
     let d = if depth > 0 {
@@ -3302,10 +3382,11 @@ fn print_bench_avg_mtp(
     };
     // print-ok: program OUTPUT — an `infr bench` result line (`--json` shape included).
     println!(
-        "{label}{d}: {avg:.1} t/s | mtp{}: {:.1} t/s ({ratio:.2}x, alpha={:.2}, draft {:.0}% verify {:.0}% catchup {:.0}%)  ({reps} reps{}){}",
+        "{label}{d}: {avg:.1} t/s | mtp{}: {:.1} t/s ({ratio:.2}x, alpha={:.2}, draft {:.0}% verify {:.0}% catchup {:.0}%, workload {SENTENCE_WORKLOAD})  ({reps} reps{}){}{}",
         m.n_gen, m.ts, m.alpha, m.draft_pct, m.verify_pct, m.catchup_pct,
         spread_note(samples, avg),
         placement_note(placement),
+        workload_note(workload),
     );
 }
 
@@ -3315,11 +3396,12 @@ fn print_bench_avg_mtp(
 ///
 /// **The contract this holds:** a one-element array whose object starts with `avg_ts`, matching
 /// `llama-bench -o json` closely enough that `ModelBench::infr_json` (and any user script) reads
-/// it with `[0]["avg_ts"]`. Everything else is ADDITIVE — `reps_ts` and the placement fields — so
-/// adding a field can never break a reader. It must also be the ONLY thing on stdout: `main`
-/// pins the tracing subscriber to stderr for exactly this reason.
+/// it with `[0]["avg_ts"]`. Everything else is ADDITIVE — `reps_ts`, `workload` and the placement
+/// fields — so adding a field can never break a reader. It must also be the ONLY thing on stdout:
+/// `main` pins the tracing subscriber to stderr for exactly this reason.
 fn bench_json_line(
     samples: &[f64],
+    workload: &str,
     mtp: Option<&MtpBenchStats>,
     placement: Option<&infr_llama::BenchPlacement>,
 ) -> String {
@@ -3327,7 +3409,7 @@ fn bench_json_line(
     let reps_ts: Vec<String> = samples.iter().map(|s| format!("{s:.2}")).collect();
     let mtp_fields = match mtp {
         Some(m) => format!(
-            ", \"mtp_ts\": {:.2}, \"mtp_ratio\": {:.4}, \"alpha\": {:.4}, \"draft_pct\": {:.1}, \"verify_pct\": {:.1}, \"catchup_pct\": {:.1}",
+            ", \"mtp_ts\": {:.2}, \"mtp_ratio\": {:.4}, \"alpha\": {:.4}, \"draft_pct\": {:.1}, \"verify_pct\": {:.1}, \"catchup_pct\": {:.1}, \"mtp_workload\": \"{SENTENCE_WORKLOAD}\"",
             m.ts,
             m.ts / avg.max(1e-9),
             m.alpha,
@@ -3345,9 +3427,17 @@ fn bench_json_line(
         None => String::new(),
     };
     format!(
-        "[{{\"avg_ts\": {avg:.2}{mtp_fields}, \"reps_ts\": [{}]{place}}}]",
-        reps_ts.join(", ")
+        "[{{\"avg_ts\": {avg:.2}{mtp_fields}, \"reps_ts\": [{}], \"workload\": {}{place}}}]",
+        reps_ts.join(", "),
+        serde_json::Value::from(workload),
     )
+}
+
+/// The ` [workload llama-bench]` fragment every `infr bench` result line ends with: a figure
+/// measured on one workload does not compare with one measured on another
+/// (`infr_llama::BenchWorkload`).
+fn workload_note(workload: &str) -> String {
+    format!(" [workload {workload}]")
 }
 
 /// How the reps SPREAD, as `min-max` t/s plus the peak-to-peak percentage of the mean — the half
@@ -3390,13 +3480,15 @@ fn placement_note(p: Option<&infr_llama::BenchPlacement>) -> String {
 }
 
 /// Shared bench-result reporter: average the per-rep t/s samples and print either the JSON shape
-/// (`[{"avg_ts": ..}]`, llama-bench-comparable) or `label[ @ dN][tag]: X t/s (N reps)`. One
-/// implementation for the dense-CPU / qwen35 bench tails (they previously each had a copy).
+/// (`[{"avg_ts": ..}]`, llama-bench-comparable) or `label[ @ dN][tag]: X t/s (N reps)`, both
+/// naming the workload. One implementation for the dense-CPU / qwen35 bench tails (they
+/// previously each had a copy).
 ///
 /// Both shapes carry the per-rep spread and — on Vulkan — the [`infr_llama::BenchPlacement`] the
 /// run settled on. The JSON keeps `avg_ts` as its first key and only ADDS fields, so
 /// `llama-bench -o json` consumers (including this CLI's own `ModelBench::infr_json`) are
 /// unaffected.
+#[allow(clippy::too_many_arguments)]
 fn print_bench_avg(
     samples: &[f64],
     label: &str,
@@ -3404,12 +3496,13 @@ fn print_bench_avg(
     tag: &str,
     reps: usize,
     json: bool,
+    workload: &str,
     placement: Option<&infr_llama::BenchPlacement>,
 ) {
     let avg = samples.iter().sum::<f64>() / samples.len().max(1) as f64;
     if json {
         // print-ok: program OUTPUT — an `infr bench` result line (`--json` shape included).
-        println!("{}", bench_json_line(samples, None, placement));
+        println!("{}", bench_json_line(samples, workload, None, placement));
     } else {
         let d = if depth > 0 {
             format!(" @ d{depth}")
@@ -3418,9 +3511,10 @@ fn print_bench_avg(
         };
         // print-ok: program OUTPUT — an `infr bench` result line (`--json` shape included).
         println!(
-            "{label}{d}{tag}: {avg:.1} t/s  ({reps} reps{}){}",
+            "{label}{d}{tag}: {avg:.1} t/s  ({reps} reps{}){}{}",
             spread_note(samples, avg),
             placement_note(placement),
+            workload_note(workload),
         );
     }
 }
@@ -3485,17 +3579,21 @@ fn cmd_bench_metal(
     pg: Option<(usize, usize)>,
     reps: usize,
     json: bool,
+    workload: &WorkloadArg,
     cfg: &Arc<Config>,
 ) -> anyhow::Result<()> {
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (gguf, tok, n_prompt, n_gen, depth, pg, reps, json, cfg);
+        let _ = (
+            gguf, tok, n_prompt, n_gen, depth, pg, reps, json, workload, cfg,
+        );
         anyhow::bail!("metal bench requires macOS");
     }
     #[cfg(target_os = "macos")]
     {
         let watch = infr_llama::WeightWatch::open_model(gguf)?;
         let model = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
+        let workload = workload.load(&model)?;
         let shape = metal_bench_shape(n_prompt, n_gen, depth, pg);
         // ONE session for warmup + every rep: backend, uploaded weights, compiled pipelines and
         // the dequant/repack weight caches persist (each rep still measures a full prefill —
@@ -3503,17 +3601,18 @@ fn cmd_bench_metal(
         // one-time costs inside the measurement.
         let mut sess = model.metal_session(shape.max_ctx)?;
         // One untimed warmup: build the weight caches and compile pipelines.
-        let _ = model.bench_metal(&mut sess, 8, 2, true, false);
+        let _ = model.bench_metal(&mut sess, &workload, 8, 2, true, false);
         let mut samples = Vec::with_capacity(reps);
         for _ in 0..reps {
             let reset_measured = if let Some(warm_prompt) = shape.depth_warm_prompt {
-                let _ = model.bench_metal(&mut sess, warm_prompt, 0, true, false)?;
+                let _ = model.bench_metal(&mut sess, &workload, warm_prompt, 0, true, false)?;
                 false
             } else {
                 true
             };
             let s = model.bench_metal(
                 &mut sess,
+                &workload,
                 shape.measured_prompt,
                 shape.measured_gen,
                 reset_measured,
@@ -3557,6 +3656,7 @@ fn cmd_bench_metal(
             " [metal]",
             reps,
             json,
+            workload.label(),
             mtp.as_ref(),
             None, // Metal has no Vulkan placement ladder / submit splitter to report.
         );
@@ -3576,29 +3676,33 @@ fn cmd_bench_cpu(
     pg: Option<(usize, usize)>,
     reps: usize,
     json: bool,
+    workload: &WorkloadArg,
     cfg: &Arc<Config>,
 ) -> anyhow::Result<()> {
     let watch = infr_llama::WeightWatch::open_model(gguf)?;
     let model = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
+    let workload = workload.load(&model)?;
     let measure_tg = pg.is_none() && n_gen > 0;
     let rep = || -> anyhow::Result<f64> {
         Ok(if let Some((p, g)) = pg {
-            let s = model.bench(p, g)?; // pg: prefill p + decode g, throughput (p+g)/total
+            // pg: prefill p + decode g, throughput (p+g)/total
+            let s = model.bench(&workload, p, g)?;
             (p + g) as f64 / (s.prompt_secs + s.decode_secs)
         } else if measure_tg {
-            let s = model.bench(depth.max(1), n_gen)?; // tg@depth: decode at `depth` context
+            // tg@depth: decode at `depth` context
+            let s = model.bench(&workload, depth.max(1), n_gen)?;
             n_gen as f64 / s.decode_secs
         } else {
-            let s = model.bench(n_prompt, 0)?; // pp: prefill only
+            let s = model.bench(&workload, n_prompt, 0)?; // pp: prefill only
             n_prompt as f64 / s.prompt_secs
         })
     };
     // One untimed warmup that IS a timed rep, as llama-bench's warmup run: it builds the model's
     // CPU resident (backend, bound weights, their caches and any paged arena) that every timed rep
     // then reuses — each rep still builds its own spin pool — and faults in from the mapping every
-    // weight the reps read. Under greedy sampling (the
-    // default) its tokens are the reps' tokens, so a MoE model's decode routes through the same
-    // experts; a one-token warmup left the first tg rep paying for the experts it had not touched.
+    // weight the reps read. Its decode feeds the reps' ids (the workload's feed, or under greedy
+    // sampling the same sampled tokens), so a MoE model's decode routes through the same experts;
+    // a one-token warmup left the first tg rep paying for the experts it had not touched.
     rep()?;
     let mut samples = Vec::with_capacity(reps);
     for _ in 0..reps {
@@ -3614,7 +3718,16 @@ fn cmd_bench_cpu(
     // Numbers measured against a mapping whose file moved under it are not numbers. Checked
     // before REPORTING rather than before running, so the whole timed window is covered.
     watch.check()?;
-    print_bench_avg(&samples, &label, depth, " [cpu]", reps, json, None);
+    print_bench_avg(
+        &samples,
+        &label,
+        depth,
+        " [cpu]",
+        reps,
+        json,
+        workload.label(),
+        None,
+    );
     Ok(())
 }
 
@@ -3890,16 +4003,22 @@ fn cmd_bench_diffusion_gemma(
     if json {
         let a = if n_gen > 0 { r.gen_ts } else { r.pp_ts };
         // print-ok: program OUTPUT — an `infr bench` result line (`--json` shape included).
-        println!("[{{\"avg_ts\": {a:.2}}}]");
+        println!("[{{\"avg_ts\": {a:.2}, \"workload\": \"{SENTENCE_WORKLOAD}\"}}]");
     } else if n_gen > 0 {
         // print-ok: program OUTPUT — an `infr bench` result line (`--json` shape included).
         println!(
-            "pp{}: {:.1} t/s | gen{}: {:.1} t/s (end-to-end) | {:.1} steps | in-step parallel {:.1} t/s{tag}  ({reps} reps)",
+            "pp{}: {:.1} t/s | gen{}: {:.1} t/s (end-to-end) | {:.1} steps | in-step parallel {:.1} t/s{tag}  ({reps} reps){}",
             r.last_np, r.pp_ts, r.last_ng, r.gen_ts, r.steps, r.parallel_ts,
+            workload_note(SENTENCE_WORKLOAD),
         );
     } else {
         // print-ok: program OUTPUT — an `infr bench` result line (`--json` shape included).
-        println!("pp{}: {:.1} t/s{tag}  ({reps} reps)", r.last_np, r.pp_ts);
+        println!(
+            "pp{}: {:.1} t/s{tag}  ({reps} reps){}",
+            r.last_np,
+            r.pp_ts,
+            workload_note(SENTENCE_WORKLOAD),
+        );
     }
     Ok(())
 }
@@ -5858,6 +5977,7 @@ mod tests {
             reps: 3,
             ngl: 999,
             json: false,
+            workload: None,
             device: device_opts(None),
         }
     }
@@ -6191,10 +6311,19 @@ mod tests {
             submit_cap: 112,
         };
         for (name, line) in [
-            ("bare", bench_json_line(&samples, None, None)),
-            ("placement", bench_json_line(&samples, None, Some(&place))),
-            ("mtp", bench_json_line(&samples, Some(&mtp), None)),
-            ("both", bench_json_line(&samples, Some(&mtp), Some(&place))),
+            ("bare", bench_json_line(&samples, "llama-bench", None, None)),
+            (
+                "placement",
+                bench_json_line(&samples, "llama-bench", None, Some(&place)),
+            ),
+            (
+                "mtp",
+                bench_json_line(&samples, "llama-bench", Some(&mtp), None),
+            ),
+            (
+                "both",
+                bench_json_line(&samples, "llama-bench", Some(&mtp), Some(&place)),
+            ),
         ] {
             assert!(
                 line.starts_with("[{\"avg_ts\": "),
@@ -6211,21 +6340,67 @@ mod tests {
                 Some(3),
                 "{name}: every rep is reported"
             );
+            assert_eq!(
+                v[0]["workload"].as_str(),
+                Some("llama-bench"),
+                "{name}: the workload is named"
+            );
         }
+        // A file workload's label is a path, quoted as JSON.
+        let label = r#"text:C:\a "b".txt"#;
+        let v: serde_json::Value =
+            serde_json::from_str(&bench_json_line(&samples, label, None, None)).unwrap();
+        assert_eq!(v[0]["workload"].as_str(), Some(label));
         // The placement block is what makes an archived number attributable after the fact.
         let v: serde_json::Value =
-            serde_json::from_str(&bench_json_line(&samples, Some(&mtp), Some(&place))).unwrap();
+            serde_json::from_str(&bench_json_line(&samples, "text", Some(&mtp), Some(&place)))
+                .unwrap();
         assert_eq!(v[0]["ubatch"].as_u64(), Some(256));
         assert_eq!(v[0]["ubatch_pinned"].as_bool(), Some(true));
         assert_eq!(v[0]["kv_q8"].as_bool(), Some(true));
         assert_eq!(v[0]["submit_cap"].as_u64(), Some(112));
         assert_eq!(v[0]["mtp_ts"].as_f64(), Some(150.0));
+        // The MTP segment decodes its own sentence, whatever the baseline's workload.
+        assert_eq!(v[0]["mtp_workload"].as_str(), Some(SENTENCE_WORKLOAD));
         // The CPU/Metal arms have no Vulkan placement: those keys must be ABSENT, not zeroed —
         // a `submit_cap: 0` there would read as "measured, unlimited" instead of "not applicable".
         let bare: serde_json::Value =
-            serde_json::from_str(&bench_json_line(&samples, None, None)).unwrap();
+            serde_json::from_str(&bench_json_line(&samples, "text", None, None)).unwrap();
         assert!(bare[0]["ubatch"].is_null());
         assert!(bare[0]["submit_cap"].is_null());
+    }
+
+    /// `--workload` names one of three workloads and nothing else, and a file is read when the
+    /// flag is parsed, so a bad one fails before a model loads.
+    #[test]
+    fn bench_workload_flag_parses_its_three_forms() {
+        assert!(matches!(
+            WorkloadArg::parse("llama-bench").unwrap(),
+            WorkloadArg::LlamaBench
+        ));
+        let WorkloadArg::Text { label, text } = WorkloadArg::parse("text").unwrap() else {
+            panic!("`text` is the built-in text");
+        };
+        assert_eq!(label, "text");
+        assert_eq!(text, infr_llama::BENCH_TEXT_BUILTIN);
+        let dir = std::env::temp_dir().join(format!("infr-bench-text-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sample.txt");
+        std::fs::write(&file, "fn main() {}\n").unwrap();
+        let arg = format!("text:{}", file.display());
+        let WorkloadArg::Text { label, text } = WorkloadArg::parse(&arg).unwrap() else {
+            panic!("`text:FILE` is a text workload");
+        };
+        assert_eq!(label, arg);
+        assert_eq!(text, "fn main() {}\n");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        for bad in ["", "text:", "random", "llama_bench"] {
+            let err = WorkloadArg::parse(bad).err().expect(bad).to_string();
+            assert!(err.contains("--workload takes"), "{bad}: {err}");
+        }
+        let missing = format!("text:{}", dir.join("missing.txt").display());
+        assert!(WorkloadArg::parse(&missing).is_err());
     }
 
     /// The spread note is the anti-average: it must show the peak-to-peak range, and say nothing

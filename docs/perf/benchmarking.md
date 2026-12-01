@@ -13,7 +13,91 @@ infr bench "$M" -p 2048 -n 0 -r 3       # prefill 2048 tokens
 infr bench "$M" -p 8000 -n 0 -r 2       # prefill at depth
 infr bench "$M" -p 0 -n 64 -r 3         # decode 64 tokens
 infr bench "$M" -p 0 -n 64 -d 2048      # decode at context depth 2048 (-d warms, untimed)
+infr bench "$M" -p 0 -n 64 --workload text   # decode after real text, the model's own tokens
 ```
+
+**Workloads.** `--workload` says what a run feeds the model, and every result
+line ends with it (`[workload llama-bench]`; `"workload"` in `--json`):
+
+- **`llama-bench`** (the default) is `llama-bench`'s workload: the prefill, the
+  depth fill and every decode step feed random token ids, so no decode step's
+  input depends on what the model generated. Compare infr's figures with
+  `llama-bench`'s on this one. On a routed-expert (MoE) model the ids choose the
+  experts, so a decode fed the model's own tokens is a different load; before
+  this was the default (2026-12-01), `infr bench` decoded the model's own
+  tokens, so **earlier MoE decode figures do not compare with `llama-bench`'s**,
+  nor with later ones. Dense models compute the same either way.
+- **`text`** prefills, and fills the depth, from a built-in text (the GPU
+  tolerance gate's frozen deep-context prompt, `docs/gpu-tolerance.md`: infr's
+  own docs and code, no repetition), and decodes the model's own greedy tokens,
+  as a real session does. **`text:FILE`** does the same from FILE. A text that
+  holds fewer tokens than the run feeds is refused, never repeated; the built-in
+  text is 52715 tokens in Qwen3's tokenizer, so prompt plus depth stays below
+  that there. Use it for realistic MoE numbers: random ids load the experts
+  unlike text does (on Qwen3-30B-A3B one expert per layer takes most of a random
+  prompt, `docs/perf/cpu.md`, "The bench prompt's routing, before and after").
+
+The ids are drawn as `llama-bench` draws them (uniform over the vocabulary, one
+id per step), not the same ids: infr's are a fixed-seed xorshift stream, the
+same every rep and on every platform, where `llama-bench` runs the C library's
+unseeded `rand()` on across its warmup and reps; infr's vocabulary is the
+model's embedding rows, `llama-bench`'s the tokenizer's token count (smaller by
+any padding); a Windows `llama-bench` draws only ids below 32768 (MSVC's
+`RAND_MAX`); and on a model that asks for BOS, `llama-bench` puts one at the
+start of every prefill it runs (the depth fill, and the timed prompt after it,
+so a prefill at depth has a BOS mid-sequence) and feeds one as its decode's
+first token, which infr does not.
+
+On a GPU the `llama-bench` workload decodes one step per submit: the chained
+decode (`spec.decode_chain`) feeds each step the id the device sampled, which a
+fixed feed replaces. A `text` run chains as `infr run` does.
+
+### The workloads on an MoE, measured (2026-12-01)
+
+Qwen3-30B-A3B Q4_K_M on the RX 7900 XTX (`Vulkan0`, AMD proprietary driver,
+Windows 11), resident, tg64 at d0. infr at `c34d1e8c` plus the workload change,
+release build; llama.cpp `5676dfbe0`, its Vulkan build. One `agent-lock perf`
+run, nothing else registered; three rounds, the four arms in the same order each
+round, each arm `-r 3`:
+
+- infr default: `infr bench MODEL -p 0 -n 64 -r 3` (`INFR_DEV=Vulkan0`)
+- llama-bench: `llama-bench -m MODEL -dev Vulkan0 -ngl 99 -p 0 -n 64 -r 3`
+- infr text: the same with `--workload text`
+- infr text, unchained: also `--set spec.decode_chain=1`
+
+| Arm                                 | Round 1 | Round 2 | Round 3 |  Mean |
+| ----------------------------------- | ------: | ------: | ------: | ----: |
+| infr, `llama-bench` workload        |   165.0 |   164.0 |   165.9 | 165.0 |
+| llama-bench                         |  202.44 |  202.81 |  202.93 | 202.7 |
+| infr, `text` (chained)              |   168.5 |   168.4 |   168.5 | 168.5 |
+| infr, `text`, `spec.decode_chain=1` |   166.9 |   166.2 |   167.5 | 166.9 |
+
+Against `llama-bench` on its own workload infr's decode is −18.6% here. The
+workload moves infr's figure by little on this card: the model's own tokens read
+2.1% above random ids, about half of it the chain (text chained against
+unchained, +1.0%) and the rest the routing (text against random ids, both
+unchained, +1.2%). An MoE figure taken before this change decoded the model's
+own tokens, chained, so it compares with the `text` row, not with
+`llama-bench`'s.
+
+On dense models the ids change nothing a step computes, so what moves is the
+chain alone. The same run shape right after (one `agent-lock perf` run, nothing
+else registered, the arms in the order default, `text`, `text` unchained,
+`llama-bench`), means of three rounds in t/s:
+
+| Model             | infr default | infr `text` | `text`, `decode_chain=1` | llama-bench |
+| ----------------- | -----------: | ----------: | -----------------------: | ----------: |
+| Qwen3-1.7B Q4_K_M |        451.7 |       463.3 |                    451.5 |       380.3 |
+| Qwen3-8B Q6_K     |        117.0 |       118.3 |                    116.4 |       112.0 |
+
+Rounds: Qwen3-1.7B default 454.3 / 453.2 / 447.6, `text` 463.1 / 463.4 / 463.3,
+unchained 450.9 / 454.1 / 449.6, llama-bench 379.73 / 378.95 / 382.23; Qwen3-8B
+default 117.4 / 115.8 / 117.7, `text` 118.3 / 118.3 / 118.2, unchained 117.0 /
+115.8 / 116.5, llama-bench 111.96 / 112.08 / 112.07. The default workload reads
+as the unchained `text` run does (within 0.5%), and the chain is worth +2.6% on
+Qwen3-1.7B and +1.6% on Qwen3-8B: the default workload's GPU decode figure
+understates `infr run`'s decode by that much (`docs/backlog.md`,
+B-BENCH-FED-DECODE-CHAIN). Not measured: the iGPU, Metal, and depth.
 
 **Short runs can measure clock ramping, not kernels.** On the RX 9060 XT under
 Mesa RADV 25.3.5 (Qwen3-1.7B Q4_K_M, sclk read from `pp_dpm_sclk` after each

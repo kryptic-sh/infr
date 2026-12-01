@@ -306,7 +306,10 @@ int8 (1.21 on the raw prompt); with the split, position 0 is ordinary on both.
 **Speed.** `infr bench --dev cpu`, native release builds of `1b16e66b` (before:
 the f32 one-row path and no split) and `afbb3b14` (after: one-row int8 and the
 split), ten interleaved rounds per model on the quiet machine of the Speed
-section below, tok/s:
+section below. The tg64 rows were taken while `infr bench` decoded the model's
+own tokens, before its default workload decoded random ids (2026-12-01,
+`docs/perf/benchmarking.md`, "Workloads"), so they do not compare with later
+default-workload figures. In tok/s:
 
 | Model, run              | before                                                               | after                                                                |
 | ----------------------- | -------------------------------------------------------------------- | -------------------------------------------------------------------- |
@@ -395,7 +398,10 @@ with the one-block kernel calls) and this change (`this`), native and baseline
 (`-C target-cpu=x86-64`), and a second copy of the native `this` binary for the
 noise. Twelve rounds for the dense models, eight for the MoE models, the
 binaries' order reversed every other round. Paired medians are computed from the
-values as the tables show them.
+values as the tables show them. The MoE tg64 rows were taken while `infr bench`
+decoded the model's own tokens, before its default workload decoded random ids
+(2026-12-01, `docs/perf/benchmarking.md`, "Workloads"), so they do not compare
+with later default-workload figures.
 
 | Model, run          | native `before`                                                                                | native `main`                                                                                  | native `this`                                                                                  | native `this` (copy)                                                                           |
 | ------------------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |

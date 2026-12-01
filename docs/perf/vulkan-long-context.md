@@ -38,8 +38,9 @@ Measurement only; no code changed.
   decodes the model's own tokens. For the dense models that is the same work,
   since the token ids do not change what a decode step computes. For ERNIE, an
   MoE, the ids pick the experts, so its tg figures are not like for like at any
-  depth. The queued bench change (default decode on random ids, the llama-bench
-  workload) makes them comparable.
+  depth. `infr bench` has since decoded random ids by default (its `llama-bench`
+  workload, `docs/perf/benchmarking.md`, "Workloads"), which makes them
+  comparable; ERNIE's tg rows here predate that.
 - **Rounds.**
   - Three rounds on the 9060 XT, with the tool order flipped each round.
   - Each cell below is the mean of the three rounds' 3-rep averages, in t/s,

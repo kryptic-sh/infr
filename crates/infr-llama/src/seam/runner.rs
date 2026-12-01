@@ -88,6 +88,26 @@ fn validate_token_ids(ids: &[u32], vocab: usize) -> AResult<()> {
     Ok(())
 }
 
+/// Refuse a decode feed (`RequestCtx::with_decode_feed`) the decode loop could not honour, before
+/// any prefill is paid: one under a grammar constraint (which forces the tokens it emits), one
+/// shorter than the `max_new - 1` ids a `max_new`-token decode feeds (its last sampled token is
+/// never fed), or one holding an id outside the vocabulary.
+fn check_decode_feed(feed: &[u32], constrained: bool, max_new: usize, vocab: usize) -> AResult<()> {
+    if constrained {
+        return Err(anyhow!(
+            "a decode feed cannot run under a grammar constraint"
+        ));
+    }
+    let need = max_new.saturating_sub(1);
+    if feed.len() < need {
+        return Err(anyhow!(
+            "the decode feed holds {} ids, fewer than the {need} a {max_new}-token decode feeds",
+            feed.len()
+        ));
+    }
+    validate_token_ids(feed, vocab)
+}
+
 /// Which prompt/generated tokens' KV rows are materialized (resident) after a generation turn —
 /// the token list recorded in `SeamKv::cached` for the next turn's prefix diff.
 ///
@@ -694,9 +714,10 @@ pub(crate) fn generate_dense_backend_bound(
     // a `thread_local!`, which was only sound while one generation owned one thread; N concurrent
     // sequences make that wrong by construction — see `crate::sampling::RequestCtx`.
     //
-    // `None` on every non-serve path (run / bench / every test / both goldens / MTP): sampling then
+    // `None` on every non-serve path (run / both goldens / MTP / most tests): sampling then
     // resolves purely from the env, no abort latch is polled, and no gate is taken — byte-for-byte
-    // the pre-existing behavior.
+    // the pre-existing behavior. `infr bench`'s llama-bench workload passes one for its decode
+    // feed alone: neutral sampling and no gate, its abort latch polled but never set.
     req: Option<&crate::sampling::RequestCtx>,
     // Teacher-forced scoring (`crate::tolerance`): when `Some`, every ORDINARY batched-prefill
     // chunk also runs the LM head over the trailing rows `PrefillTap::rows` names (all of them,
@@ -1955,6 +1976,13 @@ pub(crate) fn generate_dense_backend_bound(
     // does).
     let mut penalties = crate::sampling::Penalties::resolve(req);
     let penalize = penalties.is_some();
+    // `infr bench`'s llama-bench workload: the ids each decode step feeds, in place of the
+    // sampled ones (`RequestCtx::with_decode_feed`). A grammar forces the tokens it emits, which a
+    // feed would override, so the two are never combined.
+    let decode_feed = req.and_then(crate::sampling::RequestCtx::decode_feed);
+    if let Some(feed) = decode_feed {
+        check_decode_feed(feed, constraint.is_some(), max_new, c.vocab)?;
+    }
     // GPU-resident greedy sampling (`Op::Argmax` appended to the decode graph): only the 4-byte
     // token id is read back per step — the [vocab] logits stay in VRAM (downloaded only for the
     // one-time `logits_out` hook). Grammar-constrained decodes need host logits every step
@@ -6594,6 +6622,8 @@ pub(crate) fn generate_dense_backend_bound(
         && ro.is_some()
         && chain_n >= 2
         && ipl_buf.is_none()
+        // A chain feeds each step the id the device sampled; a decode feed replaces that id.
+        && decode_feed.is_none()
         && ec.kernels.vulkan.gpu_pos;
     // A recurrent model (qwen35, LFM3): a chain runs every one of its steps on the device, so a turn
     // that stops partway leaves the recurrent state past what `cached` will record. Snapshot it
@@ -6983,7 +7013,11 @@ pub(crate) fn generate_dense_backend_bound(
                 if let Some(p) = penalties.as_mut() {
                     p.observe(next);
                 }
-                let is_eos = !ignore_eos && (c.eos_ids.contains(&next) || next == c.eos);
+                // A fed decode's length is the feed's, not the model's: its sampled ids are only
+                // read, never fed, so an EOS among them ends nothing.
+                let is_eos = !ignore_eos
+                    && decode_feed.is_none()
+                    && (c.eos_ids.contains(&next) || next == c.eos);
                 out.push(next);
                 decode_t += step_t0.elapsed();
                 decode_n += 1;
@@ -7003,7 +7037,12 @@ pub(crate) fn generate_dense_backend_bound(
                 if out.len() >= max_new || crate::sampling::abort_requested(req) {
                     break;
                 }
-                cur.push(next);
+                cur.push(match decode_feed {
+                    // In range: `check_decode_feed` refused a feed shorter than `max_new - 1`,
+                    // and this step is not the decode's last.
+                    Some(feed) => feed[out.len() - 1],
+                    None => next,
+                });
             }
         } else if is_decode {
             // feeding a queued forced token — its KV write is the whole point of this step
@@ -7829,8 +7868,10 @@ mod tests {
         );
     }
 
-    /// One Vulkan generation on the synthetic qwen35 (with its attention layer) through `be`:
-    /// `req`, when given, is aborted on the first kept token, so a chained decode stops there.
+    /// One Vulkan generation on the synthetic qwen35 (with its attention layer) through `be`,
+    /// returning the generated ids and the stats: `req`, when given without a decode feed, is
+    /// aborted on the first kept token, so a chained decode stops there; one with a feed runs its
+    /// whole decode.
     type Q35Run<'a> = dyn Fn(
             &dyn infr_core::backend::Backend,
             &[u32],
@@ -7838,7 +7879,7 @@ mod tests {
             &mut Option<SeamKv>,
             Option<&crate::sampling::RequestCtx>,
             Option<&mut Vec<f32>>,
-        ) -> crate::GenStats
+        ) -> (Vec<u32>, crate::GenStats)
         + 'a;
 
     /// Build the Vulkan fixture for the qwen35 chain tests and hand `body` the device and a runner
@@ -7882,12 +7923,26 @@ mod tests {
             );
             return;
         }
+        with_vulkan_run(&vk, tag, model, ec, ctx, check, body);
+    }
+
+    /// [`with_chain_vulkan`] on a device the caller opened, whatever its decode chain.
+    fn with_vulkan_run(
+        vk: &infr_vulkan::VulkanBackend,
+        tag: &str,
+        model: &SyntheticModel,
+        ec: EngineConfig,
+        ctx: usize,
+        check: impl FnOnce(&Config),
+        body: impl FnOnce(&infr_vulkan::VulkanBackend, &Q35Run<'_>),
+    ) {
+        let name = infr_core::backend::Backend::capabilities(vk).name;
         eprintln!("vulkan device: {name}");
         let (g, cfg) = open_synthetic(tag, model);
         check(&cfg);
         let embd = std::sync::OnceLock::new();
-        let _scope = crate::seam::enter_backend_scope(&vk);
-        let bind = crate::seam::vulkan_moe_binder(&vk, &g, &cfg, &ec, true, ctx)
+        let _scope = crate::seam::enter_backend_scope(vk);
+        let bind = crate::seam::vulkan_moe_binder(vk, &g, &cfg, &ec, true, ctx)
             .expect("vulkan weight binder");
         let run = |be: &dyn infr_core::backend::Backend,
                    prompt: &[u32],
@@ -7895,7 +7950,7 @@ mod tests {
                    state: &mut Option<SeamKv>,
                    req: Option<&crate::sampling::RequestCtx>,
                    logits: Option<&mut Vec<f32>>| {
-            let (_, stats) = super::generate_dense_backend(
+            super::generate_dense_backend(
                 be,
                 &*bind,
                 &g,
@@ -7906,7 +7961,7 @@ mod tests {
                 prompt,
                 max_new,
                 |_| {
-                    if let Some(r) = req {
+                    if let Some(r) = req.filter(|r| r.decode_feed().is_none()) {
                         r.abort();
                     }
                 },
@@ -7920,10 +7975,9 @@ mod tests {
                 None,
                 req,
             )
-            .expect("synthetic generation on Vulkan");
-            stats
+            .expect("synthetic generation on Vulkan")
         };
-        body(&vk, &run);
+        body(vk, &run);
     }
 
     /// The logits for `then` on a fresh slot that first prefilled `first` minus its last token
@@ -7943,6 +7997,104 @@ mod tests {
     }
 
     const Q35_FIRST: [u32; 8] = [3, 1, 4, 1, 5, 9, 2, 6];
+
+    /// The least gap between a reference's top two logits at which
+    /// `a_decode_feed_reaches_the_device_vulkan` compares a step's token: a batched prefill and
+    /// a decode step round differently, and on this model's logits that difference stays far
+    /// below this.
+    const FEED_ARGMAX_MARGIN: f32 = 0.05;
+
+    /// How many of that test's steps must be clear of a near tie, so it cannot pass by
+    /// comparing none.
+    const FEED_MIN_COMPARED: usize = 4;
+
+    /// The gap between the largest and the second largest of `logits`.
+    fn top_two_gap(logits: &[f32]) -> f32 {
+        let (mut a, mut b) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for &x in logits {
+            if x > a {
+                (a, b) = (x, a);
+            } else if x > b {
+                b = x;
+            }
+        }
+        a - b
+    }
+
+    /// The Vulkan half of `a_decode_feed_replaces_the_sampled_tokens`: each fed step's sampled
+    /// token is the device's greedy answer to the prompt and the feed before it, so the device
+    /// consumed the fed ids (the slot's record alone is the host's). A chain feeds each step the
+    /// id the device sampled, so a fed decode must not chain. Run on the replayed decode and on the
+    /// static one (`kernels.vulkan.no_replay`), which uploads its own fed id each step.
+    #[test]
+    #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+    fn a_decode_feed_reaches_the_device_vulkan() {
+        for no_replay in [false, true] {
+            let mut ec = infr_core::config::Config::load_from_layers(&[
+                infr_core::config::ConfigLayer::env().expect("env layer"),
+            ]);
+            ec.kernels.vulkan.no_replay = no_replay;
+            ec.sampling.ignore_eos = true;
+            let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new_with(
+                std::sync::Arc::new(ec.clone()),
+            )) else {
+                return;
+            };
+            eprintln!("no_replay = {no_replay}");
+            with_vulkan_run(
+                &vk,
+                "qwen35-feed",
+                &qwen35_gguf(true),
+                ec,
+                32,
+                |cfg| assert!(cfg.is_qwen35_attn_layer(1)),
+                |vk, run| {
+                    let first = Q35_FIRST;
+                    let n = 6;
+                    let (plain, stats) = run(vk, &first, n, &mut None, None, None);
+                    assert_eq!(plain.len(), n);
+                    let chains = infr_core::backend::Backend::max_decode_chain(vk) >= 2;
+                    if chains && !no_replay {
+                        assert!(stats.n_chained > 0, "the plain decode did not chain");
+                    }
+                    // Differs from what the model samples at every step.
+                    let feed: Vec<u32> =
+                        plain.iter().map(|&t| (t + 7) % Q35_VOCAB as u32).collect();
+                    let req = crate::sampling::RequestCtx::new(Default::default())
+                        .with_decode_feed(feed.clone());
+                    let mut slot = None;
+                    let (out, stats) = run(vk, &first, n, &mut slot, Some(&req), None);
+                    assert_eq!(out.len(), n);
+                    assert_eq!(stats.n_chained, 0, "a fed decode chained");
+                    let kv = slot.as_ref().expect("slot initialized");
+                    assert_eq!(kv.cached, [&first[..], &feed[..n - 1]].concat());
+                    // The reference prefills where the fed decode stepped, so the two may round
+                    // differently: a step is compared only where the reference's top two logits
+                    // are further apart than that rounding could close.
+                    let mut compared = 0;
+                    for i in 0..n {
+                        let seen = [&first[..], &feed[..i]].concat();
+                        let mut logits = Vec::new();
+                        let (fresh, _) = run(vk, &seen, 1, &mut None, None, Some(&mut logits));
+                        let gap = top_two_gap(&logits);
+                        eprintln!("step {i}: reference top-1/top-2 gap {gap}");
+                        if gap <= FEED_ARGMAX_MARGIN {
+                            continue;
+                        }
+                        compared += 1;
+                        assert_eq!(
+                            out[i], fresh[0],
+                            "step {i} did not answer the fed sequence on the device"
+                        );
+                    }
+                    assert!(
+                        compared >= FEED_MIN_COMPARED,
+                        "only {compared} of {n} steps were clear of a near tie"
+                    );
+                },
+            );
+        }
+    }
 
     /// A chained decode runs every step of its chain on the device, so a stop partway through
     /// leaves qwen35's recurrent state past the tokens `cached` records. A next prompt that
@@ -7970,7 +8122,7 @@ mod tests {
             );
 
             let mut after = Vec::new();
-            let stats = run(vk, &second, 1, &mut slot, None, Some(&mut after));
+            let (_, stats) = run(vk, &second, 1, &mut slot, None, Some(&mut after));
             // The first turn's prefill boundary: every prompt token but the last, which the
             // decode loop feeds.
             assert_eq!(
@@ -8002,7 +8154,7 @@ mod tests {
             assert_eq!(kv.written_end, kv.cached.len(), "the turn ended cleanly");
 
             let mut again = Vec::new();
-            let stats = run(vk, &first, 1, &mut slot, None, Some(&mut again));
+            let (_, stats) = run(vk, &first, 1, &mut slot, None, Some(&mut again));
             assert_eq!(
                 stats.n_cached,
                 first.len() - 1,
@@ -8175,7 +8327,7 @@ mod tests {
             assert!(slot.as_ref().expect("slot").delta_snapshot_refused);
 
             let mut after = Vec::new();
-            let stats = run(&be, &second, 1, &mut slot, None, Some(&mut after));
+            let (_, stats) = run(&be, &second, 1, &mut slot, None, Some(&mut after));
             assert_eq!(
                 stats.n_cached, 0,
                 "no snapshot, so the state restarts from zero"
@@ -8231,7 +8383,7 @@ mod tests {
             assert!(msg.contains("test: device copy failed"), "{msg}");
 
             let mut after = Vec::new();
-            let stats = run(&be, &then, 1, &mut slot, None, Some(&mut after));
+            let (_, stats) = run(&be, &then, 1, &mut slot, None, Some(&mut after));
             assert_eq!(
                 stats.n_cached, 0,
                 "the state after a failed resume was reused"
@@ -8320,7 +8472,7 @@ mod tests {
             );
 
             let mut after = Vec::new();
-            let stats = run(vk, &second, 1, &mut slot, None, Some(&mut after));
+            let (_, stats) = run(vk, &second, 1, &mut slot, None, Some(&mut after));
             assert_eq!(
                 stats.n_cached,
                 first.len() - 1,
@@ -8371,7 +8523,7 @@ mod tests {
             run(vk, &then, 1, &mut None, None, Some(&mut fresh));
 
             let mut after = Vec::new();
-            let stats = run(vk, &then, 1, &mut slot, None, Some(&mut after));
+            let (_, stats) = run(vk, &then, 1, &mut slot, None, Some(&mut after));
             assert_eq!(
                 stats.n_cached, 0,
                 "resumed from a snapshot whose window rows the ring had recycled"
@@ -8531,11 +8683,24 @@ mod tests {
         prompt: &[u32],
         sampling: crate::sampling::RequestSampling,
     ) -> Vec<u32> {
+        let req = crate::sampling::RequestCtx::new(sampling);
+        llama_run(g, cfg, prompt, &req, &mut None, true).expect("synthetic generation")
+    }
+
+    /// [`llama_tokens`] under a whole request, on a caller-held slot, stopping at EOS unless
+    /// `ignore_eos`.
+    fn llama_run(
+        g: &Gguf,
+        cfg: &Config,
+        prompt: &[u32],
+        req: &crate::sampling::RequestCtx,
+        state: &mut Option<SeamKv>,
+        ignore_eos: bool,
+    ) -> anyhow::Result<Vec<u32>> {
         let cpu = infr_cpu::CpuBackend::new();
         let embd = std::sync::OnceLock::new();
-        let req = crate::sampling::RequestCtx::new(sampling);
         let mut ec = EngineConfig::default();
-        ec.sampling.ignore_eos = true;
+        ec.sampling.ignore_eos = ignore_eos;
         let (out, _) = super::generate_dense_backend(
             &cpu,
             &crate::seam::cpu_upload_bind(&cpu),
@@ -8547,7 +8712,7 @@ mod tests {
             prompt,
             LLAMA_GEN,
             |_| {},
-            &mut None,
+            state,
             64,
             None,
             None,
@@ -8555,14 +8720,98 @@ mod tests {
             None,
             None,
             None,
-            Some(&req),
-        )
-        .expect("synthetic generation");
-        out
+            Some(req),
+        )?;
+        Ok(out)
     }
 
     /// Tokens [`llama_tokens`] generates.
     const LLAMA_GEN: usize = 8;
+
+    /// **A decode feed is what the decode feeds, whatever the model samples** (`infr bench`'s
+    /// llama-bench workload). The slot records what was fed: the prompt, then the feed, and not
+    /// one sampled token. Each sampled token is the model's greedy answer to the fed sequence
+    /// before it, so the feed reached the forward and did not only overwrite a record. A feed
+    /// shorter than the decode is refused.
+    #[test]
+    fn a_decode_feed_replaces_the_sampled_tokens() {
+        let (g, cfg) = open_synthetic("decode-feed", &llama_gguf("llama", None));
+        let prompt = [3u32, 1, 4, 1, 5];
+        let greedy = || crate::sampling::RequestSampling {
+            temp: Some(0.0),
+            ..Default::default()
+        };
+        let plain = llama_tokens(&g, &cfg, &prompt, greedy());
+        // Differs from what the model samples at every step.
+        let feed: Vec<u32> = plain.iter().map(|&t| (t + 7) % Q35_VOCAB as u32).collect();
+        let req = crate::sampling::RequestCtx::new(greedy()).with_decode_feed(feed.clone());
+        let mut slot = None;
+        let out = llama_run(&g, &cfg, &prompt, &req, &mut slot, true).expect("fed generation");
+        assert_eq!(out.len(), LLAMA_GEN);
+        let kv = slot.as_ref().expect("slot initialized");
+        assert_eq!(
+            kv.cached,
+            [&prompt[..], &feed[..LLAMA_GEN - 1]].concat(),
+            "the decode fed something other than its feed"
+        );
+        for i in 0..LLAMA_GEN {
+            let seen = [&prompt[..], &feed[..i]].concat();
+            assert_eq!(
+                out[i],
+                llama_tokens(&g, &cfg, &seen, greedy())[0],
+                "step {i} did not answer the fed sequence"
+            );
+        }
+        // A decode of LLAMA_GEN tokens feeds LLAMA_GEN - 1 ids: that many run, one fewer is
+        // refused.
+        let exact = crate::sampling::RequestCtx::new(greedy())
+            .with_decode_feed(feed[..LLAMA_GEN - 1].to_vec());
+        let again = llama_run(&g, &cfg, &prompt, &exact, &mut None, true).expect("exact feed");
+        assert_eq!(again, out);
+        let short = crate::sampling::RequestCtx::new(greedy())
+            .with_decode_feed(feed[..LLAMA_GEN - 2].to_vec());
+        let err = llama_run(&g, &cfg, &prompt, &short, &mut None, true).unwrap_err();
+        assert!(err.to_string().contains("decode feed holds 6 ids"), "{err}");
+    }
+
+    /// **A fed decode runs its whole length when the model samples EOS**: its sampled tokens are
+    /// never fed, so an EOS among them ends nothing, even with `ignore_eos` off. `logit_bias`
+    /// makes EOS the greedy token at every step; the same request without a feed stops at once.
+    #[test]
+    fn a_fed_decode_does_not_stop_at_eos() {
+        let (g, cfg) = open_synthetic("decode-feed-eos", &llama_gguf("llama", None));
+        let prompt = [3u32, 1, 4, 1, 5];
+        let eos = cfg.eos;
+        let eos_always = || crate::sampling::RequestSampling {
+            temp: Some(0.0),
+            logit_bias: vec![(eos, 100.0)],
+            ..Default::default()
+        };
+        let plain = crate::sampling::RequestCtx::new(eos_always());
+        let stopped = llama_run(&g, &cfg, &prompt, &plain, &mut None, false).expect("plain");
+        assert_eq!(stopped, [eos], "the unfed decode did not stop at EOS");
+        let feed: Vec<u32> = (0..LLAMA_GEN as u32).collect();
+        let fed = crate::sampling::RequestCtx::new(eos_always()).with_decode_feed(feed);
+        let out = llama_run(&g, &cfg, &prompt, &fed, &mut None, false).expect("fed");
+        assert_eq!(
+            out, [eos; LLAMA_GEN],
+            "the fed decode stopped at a sampled EOS"
+        );
+    }
+
+    /// A feed the decode loop cannot honour is refused up front: under a grammar, short of the
+    /// `max_new - 1` ids it feeds, or out of the vocabulary.
+    #[test]
+    fn a_decode_feed_it_cannot_honour_is_refused() {
+        let feed = [1u32, 2, 3];
+        assert!(super::check_decode_feed(&feed, false, 4, 16).is_ok());
+        assert!(super::check_decode_feed(&feed, false, 0, 16).is_ok());
+        let err = super::check_decode_feed(&feed, true, 4, 16).unwrap_err();
+        assert!(err.to_string().contains("grammar"), "{err}");
+        let err = super::check_decode_feed(&feed, false, 5, 16).unwrap_err();
+        assert!(err.to_string().contains("fewer than the 4"), "{err}");
+        assert!(super::check_decode_feed(&feed, false, 4, 3).is_err());
+    }
 
     /// **`logit_bias` takes the sequence off device sampling.** Greedy decode would otherwise run
     /// `Op::Argmax` and never download the row the bias patches, so the bias would be silently

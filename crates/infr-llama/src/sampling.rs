@@ -50,7 +50,7 @@ impl Sampler {
 
     /// The sampler the decode loop actually runs: ONE sequence's EXPLICIT overrides (its
     /// [`RequestCtx`], carried by the scheduler's slot) layered over [`from_cfg`](Self::from_cfg).
-    /// `req: None` (`infr run`, `bench`, every test) IS `from_cfg(cfg)` — the precedence
+    /// `req: None` (`infr run`, most of `bench`, most tests) IS `from_cfg(cfg)` — the precedence
     /// (`RequestCtx` > `Config`) is byte-for-byte what it was over `from_env()`.
     pub fn resolve(req: Option<&RequestCtx>, cfg: &infr_core::config::SamplingCfg) -> Self {
         let mut s = Self::from_cfg(cfg);
@@ -196,7 +196,7 @@ impl std::fmt::Display for UnsupportedSampling {
 impl std::error::Error for UnsupportedSampling {}
 
 /// EVERYTHING one in-flight sequence owns that is not its KV cache: its sampling config, its abort
-/// latch, and its turn on the GPU.
+/// latch, its turn on the GPU, and (for `infr bench`) the ids its decode feeds.
 ///
 /// **This used to be a `thread_local!`** (a `RequestSampling` installed by an RAII `RequestScope`),
 /// which was only sound because one generation owned one thread: `infr serve` serialised ALL
@@ -206,8 +206,9 @@ impl std::error::Error for UnsupportedSampling {}
 ///
 /// So the state is now EXPLICIT and per-sequence: the scheduler hands each in-flight sequence its
 /// own `RequestCtx`, threaded into `generate_dense_backend` as `req: Option<&RequestCtx>` and read
-/// nowhere else. `None` (`infr run`, `bench`, every test, every golden) means "inherit the process
-/// default", i.e. byte-for-byte the pre-existing behavior — there is no thread-local left on any
+/// nowhere else. `None` (`infr run`, a `bench` run that feeds no decode — a text workload, or a
+/// prefill alone — and every golden) means "inherit the process default", i.e. byte-for-byte the
+/// pre-existing behavior — there is no thread-local left on any
 /// path a decode step can reach.
 ///
 /// Shared across threads by `&`: `abort` is an atomic and `gate` is an `Arc`, so the server's
@@ -227,6 +228,10 @@ pub struct RequestCtx {
     /// Per-token log probabilities this request asked for, waiting for the text callback to take
     /// them. `None` when the request did not ask; then the decode loop computes nothing.
     logprobs: Option<std::sync::Mutex<Vec<infr_chat::TokenLogprob>>>,
+    /// Ids the decode feeds in place of the ones it samples, set by
+    /// [`with_decode_feed`](Self::with_decode_feed). `None` = the sampled ids, as every
+    /// generation that is not a benchmark feeds.
+    decode_feed: Option<Vec<u32>>,
     /// Test-only: [`aborted`](Self::aborted) answers true from this poll on, counting from zero.
     /// The prefill loop polls once before each chunk, so a test can cancel between two chunks.
     #[cfg(test)]
@@ -243,6 +248,7 @@ impl RequestCtx {
             cancel: None,
             gate: None,
             logprobs,
+            decode_feed: None,
             #[cfg(test)]
             abort_at_poll: None,
         }
@@ -258,6 +264,7 @@ impl RequestCtx {
             cancel: None,
             gate: Some(gate),
             logprobs,
+            decode_feed: None,
             #[cfg(test)]
             abort_at_poll: None,
         }
@@ -278,6 +285,25 @@ impl RequestCtx {
 
     pub fn sampling(&self) -> &RequestSampling {
         &self.sampling
+    }
+
+    /// Feed `ids` to the decode instead of the tokens it samples: after its `i`-th sampled token
+    /// the decode feeds `ids[i]`, so no step's input depends on the model's output. This is
+    /// `llama-bench`'s decode, which feeds random ids and never samples: on a routed-expert
+    /// model the fed ids choose the experts, so a decode fed its own tokens measures a different
+    /// load ([`crate::BenchWorkload`]). The decode still samples each step (its tokens come back,
+    /// they are only not fed), ignores EOS, and runs one step per submit, since a chained decode
+    /// feeds each step the id the device sampled. A decode of `n` tokens feeds `n - 1` ids (its
+    /// last sampled token is never fed); a feed shorter than that is refused before the prefill.
+    /// Only the dense decode loop (`generate_dense_backend`) honours a feed.
+    pub(crate) fn with_decode_feed(mut self, ids: Vec<u32>) -> Self {
+        self.decode_feed = Some(ids);
+        self
+    }
+
+    /// The ids set by [`with_decode_feed`](Self::with_decode_feed).
+    pub(crate) fn decode_feed(&self) -> Option<&[u32]> {
+        self.decode_feed.as_deref()
     }
 
     /// Queue one token's log probability for the text callback to attach to the piece it belongs

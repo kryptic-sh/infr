@@ -10,6 +10,9 @@ use infr_gguf::Gguf;
 use std::path::Path;
 use tokenizers::Tokenizer;
 
+mod bench;
+pub use bench::{BenchWorkload, BENCH_TEXT_BUILTIN};
+
 /// The placement/dispatch choices a Vulkan bench run actually settled on — reported next to the
 /// throughput figure by [`SeamModel::bench_vulkan`]'s caller.
 ///
@@ -1534,20 +1537,36 @@ impl SeamModel {
         })
     }
 
-    /// The `n` token ids every `infr bench` arm feeds as its prompt: drawn uniformly from this
-    /// model's whole vocabulary by a fixed-seed generator, so a run is reproducible and a shorter
-    /// prompt is always a prefix of a longer one.
+    /// The `n` token ids [`BenchWorkload::LlamaBench`] feeds as a prompt: drawn uniformly from
+    /// this model's whole vocabulary by a fixed-seed generator, so a run is reproducible and a
+    /// shorter prompt is always a prefix of a longer one.
     pub fn bench_prompt(&self, n: usize) -> Vec<u32> {
         bench_prompt_ids(n, self.cfg.vocab)
     }
 
-    /// Token-level bench on the CPU reference backend (no GPU): prefill `n_prompt` synthetic tokens
-    /// ([`Self::bench_prompt`]), then decode `n_gen`, returning the timing ([`crate::GenStats`] has
+    /// Tokenize `text` as a [`BenchWorkload::Text`] reported as `label`.
+    pub fn bench_text(&self, label: impl Into<String>, text: &str) -> Result<BenchWorkload> {
+        let label = label.into();
+        let ids = self.encode(text)?;
+        if ids.is_empty() {
+            return Err(anyhow!("the bench text ({label}) holds no tokens"));
+        }
+        Ok(BenchWorkload::Text { label, ids })
+    }
+
+    /// Token-level bench on the CPU reference backend (no GPU): prefill `n_prompt` tokens of
+    /// `workload`, then decode `n_gen` as it says, returning the timing ([`crate::GenStats`] has
     /// `prompt_secs`/`decode_secs`). Lets `infr bench -ngl 0` measure prefill
     /// (pp = n_prompt/prompt_secs) and decode (tg = n_gen/decode_secs) directly comparable to
     /// `llama-bench -ngl 0`.
-    pub fn bench(&self, n_prompt: usize, n_gen: usize) -> Result<crate::GenStats> {
-        let prompt = self.bench_prompt(n_prompt.max(1));
+    pub fn bench(
+        &self,
+        workload: &BenchWorkload,
+        n_prompt: usize,
+        n_gen: usize,
+    ) -> Result<crate::GenStats> {
+        let prompt = workload.prompt(n_prompt.max(1), self.cfg.vocab)?;
+        let req = workload.decode_req(prompt.len(), n_gen, self.cfg.vocab);
         let (_, stats) = self.with_cpu(|res| {
             crate::seam::generate_dense_cpu(
                 res,
@@ -1558,7 +1577,8 @@ impl SeamModel {
                 self.per_layer_embd.as_ref(),
                 &prompt,
                 n_gen,
-                None, // req: bench is a sole sequence — env sampling, no abort latch, no gate
+                // A sole sequence: env sampling, no abort latch, no gate; only the decode feed.
+                req.as_ref(),
                 |_| {},
             )
         })?;
@@ -1775,11 +1795,13 @@ impl SeamModel {
     /// Token-level bench on the Vulkan seam, llama-bench-comparable: ONE weight upload (a
     /// persistent session) + an untimed pipeline warmup, then per rep — reset the KV, warm it to
     /// `depth` (untimed), and time ONE metric: `pg` = a whole (P prefill + G decode) turn,
-    /// `n_gen > 0` = decode at depth, else prefill of `n_prompt` at depth. Returns the per-rep
-    /// tokens/sec samples AND the [`BenchPlacement`] the run actually used, so the number can be
-    /// attributed after the fact instead of being an unlabelled throughput figure.
+    /// `n_gen > 0` = decode at depth, else prefill of `n_prompt` at depth. Every step, warm or
+    /// timed, feeds what `workload` says. Returns the per-rep tokens/sec samples AND the
+    /// [`BenchPlacement`] the run actually used, so the number can be attributed after the fact
+    /// instead of being an unlabelled throughput figure.
     pub fn bench_vulkan(
         &self,
+        workload: &BenchWorkload,
         n_prompt: usize,
         n_gen: usize,
         depth: usize,
@@ -1796,13 +1818,15 @@ impl SeamModel {
         // and the warmup itself overflowed it).
         let want = depth + p_eff.max(1) + g_eff + 16;
         // The depth warm's ids must be a prefix of the timed run's, so the session reuses the warm
-        // KV and times only the suffix; `bench_prompt` is one seeded stream, so they are.
-        let dummy = |n: usize| -> Vec<u32> { self.bench_prompt(n.max(1)) };
+        // KV and times only the suffix; every workload's prompts are prefixes of its longer ones.
+        let vocab = self.cfg.vocab;
         let mut state: Option<crate::seam::SeamKv> = None;
         let run = |prompt_len: usize,
                    gen: usize,
                    state: &mut Option<crate::seam::SeamKv>|
          -> Result<crate::GenStats> {
+            let prompt = workload.prompt(prompt_len.max(1), vocab)?;
+            let req = workload.decode_req(prompt.len(), gen, vocab);
             let (_, stats) = crate::seam::generate_dense_vulkan_session(
                 &vk,
                 &self.gguf,
@@ -1810,13 +1834,14 @@ impl SeamModel {
                 &self.ecfg,
                 self.embd(),
                 self.per_layer_embd.as_ref(),
-                &dummy(prompt_len),
+                &prompt,
                 gen,
                 |_| {},
                 state,
                 want,
                 None, // constraint
-                None, // req: bench is a sole sequence — env sampling, no gate
+                // A sole sequence: env sampling, no gate; only the decode feed.
+                req.as_ref(),
             )?;
             Ok(stats)
         };
@@ -2233,8 +2258,8 @@ impl SeamModel {
     }
 
     /// Token-level bench on the **Metal** backend through the agnostic seam (the Apple-GPU twin of
-    /// [`bench`](Self::bench)): prefill `n_prompt` synthetic tokens ([`Self::bench_prompt`]),
-    /// decode `n_gen`, return the timing.
+    /// [`bench`](Self::bench)): prefill `n_prompt` tokens of `workload`, decode `n_gen` as it
+    /// says, return the timing.
     /// Lets `infr bench` (with `INFR_METAL=1`) measure pp/tg directly comparable to `llama-bench`
     /// on the Metal build.
     /// Runs through a persistent [`DenseMetalSession`] so backend, uploaded weights, compiled
@@ -2247,12 +2272,14 @@ impl SeamModel {
     pub fn bench_metal(
         &self,
         session: &mut DenseMetalSession,
+        workload: &BenchWorkload,
         n_prompt: usize,
         n_gen: usize,
         reset_tokens: bool,
         profile: bool,
     ) -> Result<crate::GenStats> {
-        let prompt = self.bench_prompt(n_prompt.max(1));
+        let prompt = workload.prompt(n_prompt.max(1), self.cfg.vocab)?;
+        let req = workload.decode_req(prompt.len(), n_gen, self.cfg.vocab);
         if reset_tokens {
             if let Some(s) = session.pool.single().as_mut() {
                 s.reset_tokens();
@@ -2272,7 +2299,7 @@ impl SeamModel {
             session.pool.single(),
             session.max_ctx,
             None,
-            None,
+            req.as_ref(),
         )?;
         Ok(stats)
     }
@@ -2886,18 +2913,33 @@ pub(crate) fn reply_budget(max_new: usize, max_ctx: usize, prompt_len: usize) ->
 /// bench figure, so it stays put.
 const BENCH_PROMPT_SEED: u64 = 0x1B3D_5EED;
 
-/// `n` token ids drawn uniformly from `[0, vocab)`: random ids, as `llama-bench` feeds (it draws
-/// `rand() % n_vocab`, whose range is bounded by the C library's `RAND_MAX` as well).
+/// `n` token ids drawn uniformly from `[0, vocab)`: random ids, as `llama-bench` feeds to its
+/// prefill, its depth fill and its decode ([`BenchWorkload::LlamaBench`] feeds this one stream to
+/// all three).
 ///
 /// Why random ids and not a short repeating run such as `0..100`: an MoE router sends every copy
 /// of one token to the same experts, so a handful of distinct ids is a load shaped by those few
 /// ids alone, and not the load `llama-bench` measures. Random ids reach more experts, though a
 /// random sequence is not text either and its routing is not real text's (`docs/perf/cpu.md`,
-/// "The bench prompt's routing").
+/// "The bench prompt's routing"); [`BenchWorkload::Text`] measures that.
+///
+/// The same distribution as `llama-bench`'s, not the same ids, which nothing here could
+/// reproduce:
+/// - `llama-bench` draws `rand() % n_vocab` from the C library's generator, which it never
+///   seeds, so its ids are that library's default sequence and differ between C libraries; this
+///   is a fixed-seed xorshift, the same on every platform, restarted for every rep, so each rep
+///   feeds the same ids (`llama-bench`'s stream runs on across its warmup and its reps).
+/// - `vocab` is the model's embedding rows; `llama-bench`'s `n_vocab` is the tokenizer's token
+///   count, which a padded embedding exceeds by the padding.
+/// - `rand()` is bounded by `RAND_MAX`, which is 32767 under MSVC, so a Windows `llama-bench`
+///   feeds only ids below 32768 to a model with a larger vocabulary; this stream is not bounded.
+/// - On a model that asks for BOS, `llama-bench` puts one at the start of every prefill it runs
+///   (the depth fill, and the timed prompt after it, so a prefill at depth has a BOS in the
+///   middle of the sequence) and feeds one as its decode's first token; this stream adds none,
+///   as one token does not move a timing.
 ///
 /// Special and control ids are not excluded: `llama-bench` draws from the whole vocabulary too,
-/// and those ids are a negligible share of a large vocabulary. No BOS is prepended (`llama-bench`
-/// adds one only for a model that asks for it): one token does not move a timing.
+/// and those ids are a negligible share of a large vocabulary.
 pub(crate) fn bench_prompt_ids(n: usize, vocab: usize) -> Vec<u32> {
     let mut rng = crate::diffusion::Rng::new(BENCH_PROMPT_SEED);
     (0..n).map(|_| rng.next_token(vocab)).collect()

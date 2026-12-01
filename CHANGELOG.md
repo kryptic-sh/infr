@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`SeamModel::bench`, `SeamModel::bench_vulkan` and `SeamModel::bench_metal`
+  take a `&infr_llama::BenchWorkload`** (new; see Added) ahead of their shape
+  arguments, saying what the run feeds. `BenchWorkload::LlamaBench` is the old
+  prompt with the decode on random ids (see Changed).
 - **The GPU tolerance gate's run results carry an op-math report**: new public
   fields `op_math` on `infr_llama::seam::ForcedLogits` (`Option`, `None` on the
   CPU), `infr_llama::seam::GreedyTail`,
@@ -59,6 +63,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`infr bench --workload text` and `--workload text:FILE`**: prefill, and fill
+  the depth, from real text, and decode the model's own greedy tokens, as a real
+  session does, for MoE figures that route like real use. `text` is a built-in
+  text, the GPU tolerance gate's frozen deep-context prompt
+  (`crates/infr-llama/tests/fixtures/deep_context.txt`, infr's own docs and
+  code, embedded as `infr_llama::BENCH_TEXT_BUILTIN`). A text shorter than the
+  run feeds is refused with its token count, never repeated. In the library:
+  `infr_llama::BenchWorkload` and `SeamModel::bench_text`.
 - **Tuning parameter `gemm.kq_fma_split_k`**: whether the Vulkan fp32 K-quant
   prefill GEMM (`gemm.kq_fma`) may split its k range across workgroups. Default:
   on for every device, so nothing changes unless it is set. Off, every shape
@@ -150,22 +162,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- **`infr bench` feeds seeded random token ids across the model's whole
-  vocabulary** (every row of `token_embd.weight`) instead of ids 0 to 99
-  repeating: random ids, as `llama-bench` feeds (it draws `rand() % n_vocab`).
-  An MoE model routes by token, so those 100 ids gave a routing load of their
-  own (`llama-bench`'s routing was not measured; an MSVC build's `RAND_MAX` of
-  32767 keeps a Windows `llama-bench` to ids below 32768). The seed is fixed, so
-  runs stay reproducible; special ids are not excluded. Every arm takes it: CPU,
-  Vulkan and Metal. **MoE bench figures change once and are not comparable with
-  earlier ones**: on Qwen3-30B-A3B Q4_K_M (CPU, Ryzen 9 9950X3D) a median layer
-  now routes to 91 of 128 experts instead of 57, and pp2048 moved −1.1% (239.2
-  against 241.8 t/s, three alternated rounds). Random ids are still not real
-  text: the hottest expert takes more than 900 of 1024 tokens in 39 of 48
-  layers, where real text's takes 330 to 834, so MoE work is still measured on
-  real text as well (`docs/perf/cpu.md`, "The bench prompt's routing, before and
-  after"). Dense models do the same arithmetic. `SeamModel::bench_prompt`
-  returns the ids.
+- **`infr bench` feeds `llama-bench`'s workload by default: random token ids for
+  the prefill, the depth fill and every decode step** (`--workload llama-bench`,
+  see Added for the alternative). The ids are seeded random ids across the
+  model's whole vocabulary (every row of `token_embd.weight`), where the prompt
+  was ids 0 to 99 repeating and the decode fed the model's own tokens. An MoE
+  model routes by token, so both gave a load of their own and not the one
+  `llama-bench` measures; a decode step's input now never depends on the model's
+  output. The ids are drawn as `llama-bench` draws them, not the same ids: a
+  fixed-seed xorshift where `llama-bench` runs its C library's `rand()`, the
+  embedding rows where it takes the tokenizer's count, no BOS where
+  `llama-bench` starts each prefill and its decode with one, and no `RAND_MAX`
+  bound (32767 under MSVC keeps a Windows `llama-bench` to ids below 32768).
+  Special ids are not excluded. Every arm takes it: CPU, Vulkan and Metal. On a
+  GPU this workload decodes one step per submit, since a chained decode feeds
+  each step the id the device sampled, which costs the dense figures too: tg64
+  on the RX 7900 XTX reads 2.6% lower on Qwen3-1.7B and 1.6% lower on Qwen3-8B
+  than the chained decode (`infr bench --workload text` keeps the chain). **MoE
+  bench figures change once and are not comparable with earlier ones**: on
+  Qwen3-30B-A3B Q4_K_M (CPU, Ryzen 9 9950X3D) a median layer now routes the
+  prompt to 91 of 128 experts instead of 57, and pp2048 moved −1.1% (239.2
+  against 241.8 t/s, three alternated rounds); on the RX 7900 XTX its tg64 reads
+  165.0 t/s against 168.5 decoding its own tokens (`docs/perf/benchmarking.md`,
+  "The workloads on an MoE"). Random ids are still not real text: the hottest
+  expert takes more than 900 of 1024 prompt tokens in 39 of 48 layers, where
+  real text's takes 330 to 834 (`docs/perf/cpu.md`, "The bench prompt's routing,
+  before and after"). Dense models do the same arithmetic.
+  `SeamModel::bench_prompt` returns the ids.
+- **Every `infr bench` result names its workload**: a text line ends with
+  `[workload llama-bench]` (or `text`, `text:FILE`; a diffusion-gemma run
+  reports `sentence`, as does the MTP segment of a line, `mtp_workload` in
+  JSON), and the `--json` object has a `"workload"` field after `reps_ts`.
 - **The packed AVX-512 VNNI GEMM runs eight tokens a pass over a weight group
   instead of four**, and a call's last few tokens as one narrower pass instead
   of one pass each; its automatic token blocks are whole numbers of the tile.

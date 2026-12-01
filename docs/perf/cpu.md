@@ -527,8 +527,9 @@ this model sends most of it to one expert per layer. The new prompt is random
 ids, as `llama-bench` feeds (it draws `rand() % n_vocab`; an MSVC build's
 `RAND_MAX` of 32767 keeps a Windows `llama-bench` to ids below 32768).
 `llama-bench`'s own routing was not measured. The prompt is not a stand-in for
-real text, so MoE work is still measured on real text as well (`backlog.md` §
-B-BENCH-PROMPT-REAL-TEXT).
+real text, so MoE work is still measured on real text as well: since 2026-12-01
+that is `infr bench --workload text` (`docs/perf/benchmarking.md`, "Workloads"),
+and the default workload decodes random ids too.
 
 **Throughput.**
 `infr --config <empty file> bench --dev cpu MODEL -p 2048 -n 0 -r 3`, counts

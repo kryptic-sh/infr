@@ -160,9 +160,14 @@ while `llama-bench` fed random ids, and an MoE model routes the two differently
 (`docs/perf/cpu.md`, "The bench prompt's routing, before and after");
 `infr bench` now feeds seeded random ids across the vocabulary. So those cells
 of the four MoE rows (Gemma-4-26B-A4B, Qwen3-30B-A3B, both Qwen3.6-35B-A3B) are
-not like for like and will move when the table is next measured. The dense rows
-do the same arithmetic either way, and the decode columns time generated tokens,
-not the prompt.
+not like for like and will move when the table is next measured. Their decode
+columns are not like for like either: this snapshot's infr side decoded the
+model's own tokens, where `llama-bench` decodes random ids, and the ids choose
+the experts. `infr bench` decodes random ids by default since 2026-12-01
+(`docs/perf/benchmarking.md`, "Workloads"). The dense rows do the same
+arithmetic either way, but that workload's GPU decode runs unchained, which read
+1.6% to 2.6% below this snapshot's chained decode on two dense Qwen3 models
+(`docs/perf/benchmarking.md`, "The workloads on an MoE, measured").
 
 **Column by column.** `pp4@d4096` — multi-turn ingest, the shape a coding agent
 actually runs — is the strongest column at **34 of 35** rows and up to

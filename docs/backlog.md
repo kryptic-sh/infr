@@ -26,6 +26,38 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-IGPU-STAGED-UPLOAD-CORRUPT — large staged uploads land wrong on the Raphael iGPU (2026-12-01)
+
+**Kind:** data corruption, pre-existing, cause not proven. **Blocked on:** the
+owner's choice of fix and the memory-placement probe (`umaprobe`).
+
+On the Raphael iGPU under the AMD Windows driver, a 40 MiB `Backend::upload`
+(above `DEDICATED_MIN`) comes back wrong in 19 to 20 of 40 upload-then-download
+iterations, with one backend and no compute: a 2 MiB block of the source lands
+64 KiB (or 1.6 MiB) further into the buffer. A second download and a GPU copy
+into a readback buffer return the same bad bytes, so the stored data is wrong:
+the upload, not the readback. Never seen on the RX 7900 XTX.
+
+- **What decides it:** gpu-allocator puts `upload`'s `CpuToGpu` staging in its
+  preferred type, device-local + host-visible + coherent, which on this iGPU is
+  memory type 2 on a 256 MiB heap. Taking the staging from host RAM (`GpuToCpu`,
+  type 3) instead took it to 0 of 40, alone and with two backends.
+- **Ruled out:** non-coherent memory (every host-visible type here is coherent),
+  a missing host barrier (adding one at the end of `one_shot` changed nothing;
+  infr records no `HOST` barrier anywhere, which deserves its own look), timing
+  between allocation and upload, the pipeline cache, and any kernel. Some
+  allocation and free orders pass 30 of 30; the sequence that triggers it was
+  not pinned down.
+- **Exposure:** the decode-attention parity binary holds two GPU tests since the
+  grouped decode landed, and fails on Raphael when they run in parallel. Weight
+  loads use the staging ring, also `CpuToGpu`; no corruption was shown there,
+  and the tolerance gate passes on Raphael, but that is unproven.
+- **Options:** (a) on integrated devices take staging from system RAM (the same
+  DRAM), with the 40 MiB round-trip as a test that is red today; (b) find the
+  cause first: the same probe under RADV on the Raphael tells driver from infr,
+  and a minimal reproduction would go to AMD. The iGPU zero-copy placement work
+  (the probe on `umaprobe`) may remove staging on integrated devices altogether.
+
 ### B-DECODE-GQA-LEFT — what the grouped decode attention leaves (2026-12-01)
 
 **Kind:** follow-ups and coverage gaps of `attn_split.decode_gqa_heads` (the
@@ -52,9 +84,12 @@ attention with GQA groups").
 - **Not covered by the grouped builds:** head dims 256 and 512 and
   sliding-window layers (gemma's global layers are hd 256 with GQA), the planar
   Q8 and mainline-quant KV caches, and the bound-SSBO dispatch. Each takes 1.
-- **Bit identity was run on the RX 7900 XTX only**
-  (`attn_decode_gqa_heads_are_bit_identical`); the Raphael numbers come from the
-  same builds, not a parity run there.
+- **Bit identity on Raphael holds only run serially.** The parity tests
+  (`attn_decode_parity`, `attn_split_host`) pass on the RX 7900 XTX in parallel
+  and on the Raphael iGPU with `--test-threads 1` (18 of 18). In parallel on
+  Raphael they fail on random shapes, one-head legs included, because the parity
+  binary now holds two GPU tests: see B-IGPU-STAGED-UPLOAD-CORRUPT, which is not
+  a decode-attention defect.
 - **No hd-128 model without GQA is cached here**, so "a model without GQA is not
   slower" rests on the narrowing (such a layer takes the unchanged one-head
   build) and on G=1 matching the base build within the spread on the XTX.

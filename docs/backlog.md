@@ -1585,6 +1585,35 @@ once we have it: each lands behind a tuning parameter that is off by default, so
 the reference stays the default on that device until a row with gate evidence
 turns it on.
 
+### B-RDNA4-NEW-MATH — use RDNA4's new math on the RX 9060 XT (2026-12-01)
+
+**Tag:** vulkan · amd · **Assigned:** the Linux RX 9060 XT session, after its
+attention-at-depth measurement (B-LONG-CONTEXT-AUDIT step 1). **Kind:** queued
+work, owner decision 2026-12-01.
+
+RDNA4 adds math RDNA3 lacks (the card reports `VK_EXT_shader_float8` with FP8
+cooperative matrices, native bf16 cooperative matrices, and faster matrix units
+per CU), and almost none of it is in use. In order:
+
+1. **The int8 cooperative-matrix K-quant tier** (`gemm_i8cm_kq`, its gfx12
+   build): measured on RADV at +0.65% and left off (B-RDNA4-I8CM-LAYOUT). Re-
+   measure at depth (pp512 at d0, d8192 and d32768) and on the deep tolerance
+   check, and decide by the depth rule. Also find why on RADV the `gpu` (Int8)
+   prefill gives exactly the `gpu-float` figures in the deep check: whether any
+   int8 prefill kernel runs on RDNA4 there. Under the AMD Windows driver the
+   tier has never run (B-RDNA4-UNMEASURED below); that needs a Windows RDNA4
+   box.
+2. **The bf16 cooperative-matrix GEMM** (`INFR_BF16_COOPMAT`, the `-DBF16CM`
+   build of `native_gemm_warp`): never validated on RDNA4 hardware. Correctness
+   first (its parity tests), then speed against the f16-operand path on bf16
+   models.
+3. **FP8:** a scoping study before any kernel: where FP8 could help (KV cache,
+   weights, activations), what it costs in accuracy against the CPU reference,
+   and how it fits plan 23's data-type classes and plan 22.
+
+Each lands under the keep-kernels rule: a correct kernel behind its tuning
+parameter, on by default only where it wins.
+
 ### B-RDNA4-UNMEASURED — what is still unmeasured on an RDNA4 card now that it has its own bucket (2026-11-29)
 
 **Tag:** vulkan · amd · **Blocked on:** gate runs on the RX 9060 XT

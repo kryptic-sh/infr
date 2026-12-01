@@ -44,6 +44,7 @@ reference to judge tuned values against.
 | 17    | [Cache the CPU reference](17-reference-cache.md)                                                   | in progress: slice 1 done (the cache, the gate wiring, the timing line); slices 2 and 3 not started                                                             |
 | 21    | [CPU prefill cache blocking on every CPU](21-cpu-cache-blocking.md)                                | S1 to S3 and S5 to S7 done; S4 closed (no L1 ceiling); S4b done on the 9950X3D, the 7600's end-to-end tile A/B open                                             |
 | 22    | [The right precision per op, format and model](22-precision-by-model.md)                           | parked until plan 21 and the current GPU kernel work are done                                                                                                   |
+| 23    | [GPU tolerance bounds by data type, generated from the CPU](23-tolerance-by-data-type.md)          | planned: after plan 21, before plan 22                                                                                                                          |
 
 ## Vulkan backend
 

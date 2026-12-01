@@ -66,13 +66,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `DEEP_TAIL` prefill rows and the decode after them, where attention reads a
   cache that deep, held to new rows (`infr_llama::tolerance::DEEP_TABLE`,
   `lookup_in`, `gate::deep_runs_for`) without touching the short prompts' rows.
-  The prompt is a frozen in-tree text, `tests/fixtures/deep_context.txt`. A
-  change to the attention kernels, the KV formats or paths, or the chunked
-  prefill runs them on the devices it reaches (`docs/gpu-tolerance.md`, "At
-  depth"). `measure_gpu_tolerance` measures at any depth with `INFR_TOL_DEPTH`.
-  The reference cache's key now holds a prompt and the tokens forced along it as
-  a length and a SHA-256 of their ids, not the ids themselves, so a deep
-  prompt's entry fits the envelope's key limit; existing entries go cold once.
+  The prompt is a frozen in-tree text, `tests/fixtures/deep_context.txt`. Before
+  computing a reference it skips, saying why, a model the host cannot hold at
+  that depth or one whose runs the device grants less KV context than the depth
+  asks for (`SeamModel::forced_ctx_vulkan`, `infr_llama::seam::forced_want_ctx`,
+  `gate::capacity_verdict`). A change to the attention kernels, the KV formats
+  or paths, or the chunked prefill runs them on the devices it reaches
+  (`docs/gpu-tolerance.md`, "At depth"). `measure_gpu_tolerance` measures at any
+  depth with `INFR_TOL_DEPTH`. The reference cache's key now holds a prompt and
+  the tokens forced along it as a length and a SHA-256 of their ids, not the ids
+  themselves, so a deep prompt's entry fits the envelope's key limit; existing
+  entries go cold once.
 - **`kernels.cpu.packed_tile`** (no env twin; `4`, `6` or `8`, any other value a
   config error at load): the token tile of the packed AVX-512 VNNI GEMM (Q4_K,
   Q5_K, Q6_K prefill `Op::Linear`, MoE expert GEMMs and router), how many tokens

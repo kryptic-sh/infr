@@ -1020,8 +1020,10 @@ pub const DEEP_GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// The deep-context gate (`docs/gpu-tolerance.md`, "At depth"): the `key` model's prompt
 /// [`gate::DEEP_DEPTH`] tokens deep, each run of [`gate::deep_runs_for`] held to the model's
 /// [`DEEP_TABLE`](infr_llama::tolerance::DEEP_TABLE) rows on the prompt's tail and the decode
-/// after it. Skips as [`gate`] does, and also when the host lacks the memory for the reference
-/// and run at depth ([`deep_host_verdict`]), which is checked before anything runs.
+/// after it. Skips as [`gate`] does; when the host lacks the memory for the reference and run at
+/// depth ([`deep_host_verdict`]), checked before anything runs; and when the device grants a run
+/// less KV context than the depth asks for (`gate::capacity_verdict`, each run's session sized
+/// on the device), checked before the reference is computed.
 pub fn gate_deep(key: &str) {
     let _guard = watchdog(&format!("the {key} deep tolerance case"), DEEP_GATE_TIMEOUT);
     if open_or_skip(key).is_none() {
@@ -1031,10 +1033,29 @@ pub fn gate_deep(key: &str) {
     let Some(device) = deep_device_for(key, &case, 1) else {
         return;
     };
-    let reference = reference_case(&case);
-    let t_case = std::time::Instant::now();
     let table = table_name(key);
     let runs = gate::deep_runs_for(table).unwrap_or_else(|| panic!("no deep row for {table}"));
+    let reference = reference_case(&case);
+    // Each run's context on this device, with the reference's model loaded as it will be during
+    // the runs, but before the reference is computed: a card whose placement cannot hold the
+    // depth would otherwise compute the reference and then overflow in the run.
+    let longest = case.prompts.iter().map(Vec::len).max().unwrap_or(0);
+    let need = infr_llama::seam::forced_want_ctx(longest, N_DECODE);
+    let first = case.prompts[0][0];
+    for (run, _) in &runs {
+        let edit = gate::gpu_config(run)
+            .unwrap_or_else(|e| panic!("{e:#}"))
+            .edit;
+        let granted = case
+            .model
+            .forced_ctx_vulkan(edit, first, need)
+            .unwrap_or_else(|e| panic!("{key} {run}: reading its KV context: {e:#}"));
+        if let Err(why) = gate::capacity_verdict(run, granted, need) {
+            eprintln!("skip: {key} {why}, on {device}");
+            return;
+        }
+    }
+    let t_case = std::time::Instant::now();
     let verdict = gate::check_cached(
         key,
         table,

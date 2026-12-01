@@ -160,17 +160,12 @@ Windows 11, `main` at `f67c4ced` plus the deep case).
     - Qwen3.5's worst is 8.8e-7 Float and 4.12e-3 Int8.
     - Qwen3-0.6B fails without being scored, after its 16K CPU reference had
       taken 3437.8 s: "prompt 16449 + gen 0 exceeds the session KV capacity
-      5120". The card's placement clamps that model's context to 5120.
+      5120". The card's placement clamps that model's context to 5120. It now
+      skips in under a second instead (`gate::capacity_verdict`).
   - Neither device showed a "tail without a chunk boundary" line. The only line
     the deep verdict reports as not exercised is its greedy check.
   - The laptop's CPU took 883.9 s for gemma-3's 16K reference and 793.7 s for
     Qwen3.5's.
-- **The deep case checks the host, not the device.** It skips a model the host's
-  memory cannot hold. On a device whose placement cannot hold `DEEP_DEPTH`
-  tokens of KV it computes the CPU reference anyway, then panics in the forced
-  run. Wanted: the same skip, decided from the device's resolved context before
-  the reference is built, so a small card says why it cannot run a model instead
-  of failing an hour in.
 - **Not covered by the deep case**: Qwen3-1.7B, Llama-3.2-1B, LFM3, ERNIE and
   every MoE model (no deep rows); the int8 kernels at `SMALL_UBATCH` and the
   static per-token decode (`deep_runs_for` leaves them out as running the same

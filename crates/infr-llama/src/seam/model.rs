@@ -1369,6 +1369,30 @@ impl SeamModel {
         )
     }
 
+    /// The KV context a [`forced_logits`](Self::forced_logits) run on Vulkan asking for
+    /// `want_ctx` ([`crate::seam::forced_want_ctx`]) gets on this machine's device, with `edit`
+    /// applied as that run would apply it. It costs a model load, not the run: the session is
+    /// sized on a one-token prompt (`first`, any token of the vocabulary) and nothing runs. Less
+    /// than `want_ctx`: the device's room or the model's own context limit shrank the session.
+    pub fn forced_ctx_vulkan(
+        &self,
+        edit: impl FnOnce(&mut crate::EngineConfig),
+        first: u32,
+        want_ctx: usize,
+    ) -> Result<usize> {
+        let mut ec = (*self.ecfg).clone();
+        edit(&mut ec);
+        crate::seam::forced_ctx_vulkan(
+            &self.gguf,
+            &self.cfg,
+            &std::sync::Arc::new(ec),
+            self.embd(),
+            self.per_layer_embd.as_ref(),
+            first,
+            want_ctx,
+        )
+    }
+
     /// Teacher-forced logits (see `crate::tolerance`): `prompt` through a fresh backend `on`,
     /// then `n_steps` decode steps, each feeding the token `next(step, row)` picks from the row
     /// just produced, with the logits captured at every position — the batched prefill's rows

@@ -600,6 +600,22 @@ pub fn runs_for(table: &str) -> Option<Vec<(&'static str, PathClass)>> {
     Some(runs)
 }
 
+/// Whether the run named `run` got the KV context it asks for: `granted`, what
+/// [`SeamModel::forced_ctx_vulkan`] reads, against `need`, [`crate::seam::forced_want_ctx`].
+/// `Err` says which run, what it asks for and what it got. A deep case skips with it before
+/// computing a reference rather than run a session that the device's room or the model's own
+/// context limit shrank.
+pub fn capacity_verdict(run: &str, granted: usize, need: usize) -> Result<(), String> {
+    if granted < need {
+        Err(format!(
+            "the {run} run asks for a KV context of {need} tokens and its session on this device \
+             holds {granted}"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// The runs of a deep case of the model named `table`, read off its [`DEEP_TABLE`] rows as
 /// [`runs_for`] reads the short prompts' rows, but fewer: the attention and decode kernels at
 /// depth are the same on the static and the replayed decode, and the same at either chunk height
@@ -1272,6 +1288,23 @@ mod tests {
             }
         }
         assert_eq!(runs_for("not-in-the-table.gguf"), None);
+    }
+
+    /// A run fits a granted context at least as long as the one it asks for, and is refused,
+    /// by name and with both figures, below it.
+    #[test]
+    fn capacity_verdict_refuses_a_context_short_of_the_run() {
+        let need = crate::seam::forced_want_ctx(16449, 32);
+        assert_eq!(capacity_verdict("gpu", need, need), Ok(()));
+        assert_eq!(capacity_verdict("gpu", need + 1, need), Ok(()));
+        let why = capacity_verdict("gpu-kv-q8-float", 5120, need).unwrap_err();
+        assert!(
+            why.contains("gpu-kv-q8-float")
+                && why.contains("5120")
+                && why.contains(&need.to_string()),
+            "{why}"
+        );
+        assert!(capacity_verdict("gpu", need - 1, need).is_err());
     }
 
     /// The lists themselves, name and class of every run, for every model the gate scores: the

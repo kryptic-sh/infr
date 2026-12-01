@@ -1846,6 +1846,13 @@ f32 rows of the wider head), the logit rows of both runs, and the margin
 `hostroom` keeps free for the machine's other sessions, and skips the case,
 saying why, when the host does not have it, on a discrete device too
 (`the_deep_host_check_refuses_a_host_without_the_room` holds the check to that).
+The device gets a check too, also before the reference. For each run,
+`SeamModel::forced_ctx_vulkan` loads the model on the device and sizes the run's
+session as the run would (`gate::capacity_verdict`). A run whose placement
+grants less KV context than the depth asks for skips the case, naming the run
+and both figures. On the NVIDIA MX550 the placement holds Qwen3-0.6B to 5120
+tokens, so its deep case skips in under a second; without the check it computed
+the reference for an hour and then overflowed in the run.
 
 **The reference cache.** A deep case goes through the cache like the gate's own
 cases (its entries hold the tail and decode rows only). Its canary is not the

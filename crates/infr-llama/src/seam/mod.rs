@@ -5825,7 +5825,7 @@ pub(crate) fn forced_run(
             prompt.len()
         ));
     }
-    let want_ctx = prompt.len() + n_steps + 2;
+    let want_ctx = forced_want_ctx(prompt.len(), n_steps);
     let mut state = None;
     let mut tap = runner::PrefillTap {
         rows: match head {
@@ -6010,6 +6010,63 @@ pub(crate) fn forced_run_vulkan(
     out.kernels = vk.built_kernel_names();
     out.i8_dot = vk.capabilities().i8_dot;
     Ok(out)
+}
+
+/// The KV context a forced run of a `prompt_len`-token prompt and `n_steps` forced steps asks its
+/// session for (`SeamModel::forced_logits`); a device short of room grants less
+/// (`SeamModel::forced_ctx_vulkan` reads what it grants).
+pub fn forced_want_ctx(prompt_len: usize, n_steps: usize) -> usize {
+    prompt_len + n_steps + 2
+}
+
+/// The KV context a [`forced_run_vulkan`] asking for `want_ctx` gets on this machine's Vulkan
+/// device: the same backend, weight upload and session sizing, on a one-token prompt (`first`)
+/// with nothing generated, which sizes the session and runs no forward. The session is sized
+/// against the room the uploaded weights leave (`reclamp_ctx_to_live_room`) before the prompt is
+/// read, so this is the context the real run would get, learned for the cost of a model load: a
+/// caller sees that a run would not fit before it spends anything on that run's reference.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn forced_ctx_vulkan(
+    g: &Gguf,
+    cfg: &Config,
+    ec: &std::sync::Arc<EngineConfig>,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    first: u32,
+    want_ctx: usize,
+) -> AResult<usize> {
+    let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
+        .map_err(|e| anyhow!("vulkan init: {e}"))?;
+    let _scope = enter_model_scope(&vk, cfg);
+    let bind = vulkan_upload_bind(&vk);
+    let mut state = None;
+    runner::generate_dense_backend_bound(
+        None,
+        &vk,
+        &bind,
+        g,
+        cfg,
+        ec,
+        token_embd,
+        ple,
+        &[first],
+        0,
+        |_| {},
+        &mut state,
+        want_ctx,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )?;
+    state
+        .map(|s| s.max_ctx())
+        .ok_or_else(|| anyhow!("the probe left no session to read its context from"))
 }
 
 /// What a production greedy generation on Vulkan produced, and what it left in its session

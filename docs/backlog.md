@@ -313,8 +313,9 @@ submits work to it when the model is resident.
   deep fill above is the quickest repro: it stalls within one process.
 
 - **The parked branch `nvidia/kq-fma-split-k`** (`gemm.kq_fma_split_k`) was
-  meant to avoid this. One slice stalls too, so its premise is gone. It is kept
-  until the owner decides whether the knob is still wanted.
+  meant to avoid this. One slice stalls too, so it does not fix the slow mode,
+  but the owner decided to keep it (2026-12-01) as a tuning parameter for
+  hardware where one slice wins; the office is landing it, default on.
 - **Risk elsewhere:** `gemm.kq_fma` was written for GCN (an RX 580 under RADV,
   PRs 105 to 107 and 112). Whether any other device shows a slow mode like this
   is not known; the RX 580 contributor's issue (#124) is the place to ask for an

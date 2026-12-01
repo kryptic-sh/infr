@@ -13051,15 +13051,17 @@ eight for Q6_K on the Ryzen 5 7600 (Zen 4) and loses to it on the Ryzen 9
 9950X3D (Zen 5); and the MoE expert blocking, which may pay at the AVX2 tier
 only. The Vulkan backend already has the shape: a table of rows keyed by device
 facts, with per-format parameters (`mmv_mw.decode_int8@q4_k`) and recorded
-evidence (`crates/infr-vulkan/src/tuning/table.toml`). The CPU equivalent
-mirrors the GPU's per device, per driver and per data type rows: rows keyed on
-the CPU (vendor, family and model or microarchitecture, cache sizes), on the
-code path in use (the ISA tier, the CPU's counterpart of a driver), and
-parameters that can differ per data type (e.g. the tile for Q6_K alone), each
-row backed by a recorded measurement, with `INFR_TUNE`-style overrides. Not
-designed: which CPU facts are stable enough to key on (the two measured Ryzens
-differ in microarchitecture, not in ISA tier), and whether to share the Vulkan
-table's machinery.
+evidence (`crates/infr-vulkan/src/tuning/table.toml`). The CPU equivalent is
+two-dimensional (owner, 2026-12-01): **per CPU and per data type**. A CPU has no
+driver layer, and the CPU model already determines its architecture and ISA, so
+rows key on the CPU model alone (an AVX2-only part is simply a CPU whose row
+says so), and a row's parameters can differ per data type (e.g. the tile for
+Q6_K alone). Each row is backed by a recorded measurement, with
+`INFR_TUNE`-style overrides; a tier forced by `INFR_CPU_MAX_TIER` is a test
+knob, not a tuning axis. Not designed: how to identify the CPU model portably
+(CPUID vendor, family and model on x86-64; the equivalent on Apple silicon and
+other ARM), how to match a model the table has no row for, and whether to share
+the Vulkan table's machinery.
 
 ### B235 — CPU prefill cache blocking: what it does not cover, and what was not run (2026-11-29)
 

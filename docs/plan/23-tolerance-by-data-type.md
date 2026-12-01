@@ -78,6 +78,16 @@ signature, each entry naming its `docs/backlog.md` item. A match is reported as
 "known, B-…" and does not block unrelated work; a test fails any entry whose run
 no longer mixes or no longer fails, so entries leave when the path is fixed.
 
+## Gaps found since (2026-12-01)
+
+- **The F32 class needs a floor.** It has no rounding to simulate, so its
+  simulated distance is zero and "distance × margin" gives a zero bound. The
+  floor must absorb what still differs between correct drivers: reduction order,
+  contraction into fma, and the driver math plan 24 replaces.
+- **The int8 simulation assumes the GPU's int8 codes are the CPU's.** Today the
+  GPU quantizers' `round()` tie direction and their 2.5-ulp scale divides can
+  differ; plan 24 S4 makes them the CPU's and comes before S2 here.
+
 ## Slices, in order
 
 | #   | Slice                                                                                                                                                                                                                                                        | Verified by                                                                                      |

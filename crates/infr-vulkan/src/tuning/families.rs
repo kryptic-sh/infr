@@ -934,6 +934,22 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "gemm",
+        name: "kq_fma_split_k",
+        kind: Kind::Host,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "whether the fp32 K-quant prefill GEMM (gemm.kq_fma) may split its k range across \
+              workgroups to fill the compute units, the slices summed by splitk_reduce_kahan; \
+              off, every shape runs one slice",
+        rule: "true on every device: the split fills a device whose tiles alone leave compute \
+               units idle. One slice measured faster on the NVIDIA MX550 (docs/config.md), \
+               which gets no row since gemm.kq_fma itself has none there",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.gemm_kq_fma_split_k),
+        set: |t, _, v| t.gemm_kq_fma_split_k = v.flag(),
+    },
+    Param {
+        family: "gemm",
         name: "dp4a_kq",
         kind: Kind::Variant,
         ty: Ty::Bool,

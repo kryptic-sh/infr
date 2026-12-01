@@ -417,6 +417,27 @@ wherever it applies:
   weight is past the 2³² addressing cap. Its split-k sum pass splits its grid in
   two dimensions past 65,535 workgroups, Vulkan's guaranteed minimum, on every
   device, whatever limit the device reports.
+- `gemm.kq_fma_split_k` lets that GEMM split its k range across workgroups when
+  its tiles alone would leave compute units idle; `splitk_reduce_kahan` sums the
+  slices. Off, every shape runs one slice, which changes the last bits. Default:
+  on for every device. On the NVIDIA MX550 one slice measured faster, but no row
+  sets it there, since `gemm.kq_fma` has no row on that card either
+  (B-MX550-FLOAT-FORWARD). The MX550 run used Qwen3-0.6B Q4_K_M with
+  `gemm.kq_fma` on, three alternated rounds of `infr bench -r 3` under
+  `agent-lock perf`:
+  - **pp512:** 1415.7, 1385.2 and 1373.5 t/s with one slice, against 1308.0,
+    1275.4 and 1267.6 split.
+  - **pp2048:** 1081.7 to 1093.8 t/s with one slice. Split, every round hit the
+    card's slow mode (B-MX550-SLOW-MODE) in one rep, with clean reps of 1018.7
+    to 1047.6. One slice reaches that mode too, only later: it stalled in 3 of 3
+    longer runs (`-r 6`).
+  - **Accuracy:** on Qwen3-0.6B, `infr tune check` passes every row both ways.
+    That is the only model measured with this parameter alone. gemma-3-1b fails
+    its int8 rows under `gemm.kq_fma` with one slice (B-MX550-FLOAT-FORWARD),
+    the fp32/int8 mix, not the slice count. One slice moved each configuration's
+    checks both ways, the largest moves away being decode `kl_max` 8.3e-6 to
+    1.4e-5 on `gpu-float` (bound 8.5e-5) and 5.3e-3 to 6.1e-3 on
+    `gpu-kv-q8-float` (bound 0.039).
 - `attn_split.decode_min_chunk` is the fewest keys per chunk of decode split-K
   attention. Default: 16 on a discrete device in the slow class (wave64-only, or
   neither matrix units nor an accelerated int8 dot), 64 elsewhere. It changes

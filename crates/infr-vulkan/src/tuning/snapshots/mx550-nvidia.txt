@@ -1,6 +1,6 @@
 device:  NVIDIA GeForce MX550 (NvidiaPreTuring, NVIDIA_PROPRIETARY)
 match:   vendor=nvidia arch=NvidiaPreTuring driver=NVIDIA_PROPRIETARY integrated=false device_id=0x1f9f cu=16 subgroup=32-32 driver_version=0x9b124100
-hash:    2ba57713
+hash:    c8be27c8
 rows:
   nvidia-mx550-gemv-kq-fma [device row, maintainer] sets gemv.kq_fma
 
@@ -63,6 +63,7 @@ split_k.fixed_grid           128    default
 split_k.fill_per_cu          4      default
 split_k.scale_by_cu          false  default
 gemm.kq_fma                  false  default
+gemm.kq_fma_split_k          true   default
 gemm.dp4a_kq                 true   default
 gemm.mmq_lo                  false  default
 gemm_i8cm_kq.enabled         false  default

@@ -52,6 +52,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Tuning parameter `gemm.kq_fma_split_k`**: whether the Vulkan fp32 K-quant
+  prefill GEMM (`gemm.kq_fma`) may split its k range across workgroups. Default:
+  on for every device, so nothing changes unless it is set. Off, every shape
+  runs one slice, which changes the last bits. On the NVIDIA MX550 with
+  Qwen3-0.6B, one slice measured about 8% faster at pp512, took longer to reach
+  the card's slow mode at pp2048 (B-MX550-SLOW-MODE), and kept every
+  `infr tune check` row passing (`docs/config.md`).
 - **A deep-context tolerance check**: the `gpu_deep_tolerance_*` tests (ignored,
   opt-in, outside the GPU gate's `test(gpu_seam)` filter; select them with
   `-E 'test(gpu_deep_tolerance)'`) score Qwen3-0.6B, gemma-3-1b and Qwen3.5-0.8B

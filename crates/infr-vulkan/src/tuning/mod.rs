@@ -311,6 +311,9 @@ pub(crate) struct Tuning {
     /// `gemm.kq_fma`: the fp32 K-quant prefill GEMM for devices without an accelerated int8 dot
     /// (`native_gemm_kq_fma.comp`).
     pub gemm_kq_fma: bool,
+    /// `gemm.kq_fma_split_k`: whether that GEMM may split its k range across workgroups
+    /// (`splitk_reduce_kahan` summing the slices), or always runs one slice.
+    pub gemm_kq_fma_split_k: bool,
     /// `gemm.dp4a_kq`: the non-coopmat tier's K-quant prefill GEMMs take the register-blocked
     /// packed-int8-dot kernel (`native_gemm_dp4a_kq.comp`) where its shape contract holds,
     /// rather than the per-dtype `native_gemm_mmq_*` tile.

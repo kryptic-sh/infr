@@ -6183,6 +6183,12 @@ fn nc_gemm_choice(
     })
     .flatten();
     if let Some((bn, splits)) = kq_fma {
+        // One slice always fits where the plan's did: the grid only narrows.
+        let splits = if be_.tuning().gemm_kq_fma_split_k {
+            splits
+        } else {
+            1
+        };
         Some(NcGemm::KqFma { bn, splits })
     } else if be_.caps().i8_dot && infr_core::tensor::moe_mmq_ok(dt) {
         Some(NcGemm::Mmq)
@@ -9018,6 +9024,61 @@ mod tests {
             built.iter().any(|k| k.starts_with("native_gemm_kq_fma"))
                 && built.contains(&"splitk_reduce_kahan"),
             "{splits} k slices planned, built {built:?}"
+        );
+        let off = worst_of_rms(&got, &want);
+        assert!(
+            off < KQ_FMA_BOUND,
+            "{off:.2e} of the output RMS off the host"
+        );
+    }
+
+    /// `gemm.kq_fma_split_k = false` reaches the Linear's kernel choice: on the shape of
+    /// [`kq_fma_split_k_linear_matches_host`], which this device splits, the Linear builds the
+    /// fp32 K-quant GEMM and no `splitk_reduce_kahan` pass, and still matches the host at the
+    /// tile's bound.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn kq_fma_split_k_off_runs_one_slice() {
+        let (m, in_f, out_f) = (130usize, 1024usize, 256usize);
+        let Some(be_) = kq_fma_backend(|v| {
+            v.tune.entries.push(infr_core::config::TuneEntry {
+                key: "gemm.kq_fma_split_k".into(),
+                value: "false".into(),
+                level: infr_core::config::TuneLevel::Cli,
+            });
+        }) else {
+            return; // no GPU — self-skip
+        };
+        let plan = kq_fma_plan(
+            m,
+            in_f,
+            out_f,
+            be_.caps().compute_units.max(1) as usize,
+            be_.caps().max_shared_memory_bytes,
+            be_.kernel_limits().workgroup_count_x,
+        );
+        let Some((_, splits)) = plan else {
+            eprintln!("skip: this device cannot take the fp32 K-quant GEMM at all");
+            return;
+        };
+        if splits == 1 {
+            eprintln!("skip: this device fills at one k slice, so there is no split to turn off");
+            return;
+        }
+        let (x, wq, want) = q4k_linear_case(m, in_f, out_f);
+        let (g, xi, wi, yi) = q4k_linear_graph(m, in_f, out_f);
+        let got = infr_testkit::run_graph(
+            &be_,
+            &g,
+            &[(xi, infr_testkit::f32_bytes(&x)), (wi, wq)],
+            yi,
+            m * out_f,
+        );
+        let built = be_.built_kernel_names();
+        assert!(
+            built.iter().any(|k| k.starts_with("native_gemm_kq_fma"))
+                && !built.contains(&"splitk_reduce_kahan"),
+            "split-K off, yet {splits} k slices were planned and built {built:?}"
         );
         let off = worst_of_rms(&got, &want);
         assert!(

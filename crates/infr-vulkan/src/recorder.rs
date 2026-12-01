@@ -15732,6 +15732,67 @@ mod tests {
         nkv: usize,
         hd: usize,
     ) {
+        run_attn_prefill_flash_with(be, q_len, kv_len, nh, nkv, hd, false);
+    }
+
+    /// The flash prefill kernels skip their O rescale for a key block in which every row's
+    /// correction is exactly 1.0 (no row's max moved), and take it otherwise. Planted (`run_attn_prefill_flash_with`): two keys scoring far above every
+    /// other key, the second a little higher, so the block holding it rescales by a correction
+    /// between 0.5 and 1.0 and the later blocks of every row that sees it skip; and, with two
+    /// KV heads or more, a `+inf` key in KV head 0 early in the prefix, so
+    /// that head's rows take a NaN correction in every later block: that runs the NaN path, but
+    /// those rows are NaN whether it skips or rescales, so only their confinement to KV head 0's
+    /// query heads is checked. Every row whose reference
+    /// is finite is held to the CPU reference, over the builds and splits of
+    /// `attention_prefill_flash_matches_cpu`.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attention_prefill_flash_rescale_skip_matches_cpu() {
+        const NAME: &str = "attention_prefill_flash_rescale_skip_matches_cpu";
+        let be = be_with(|_| {});
+        if !crate::test_has_f16_coopmat(&be, NAME) {
+            return;
+        }
+        let shapes: &[(usize, usize, usize, usize, usize)] = &[
+            (128, 200, 4, 2, 128),
+            (70, 700, 2, 2, 128),
+            (192, 500, 2, 1, 128),
+            (80, 300, 9, 3, 64),
+            (448, 2000, 16, 8, 128),
+        ];
+        for &(q, kv, nh, nkv, hd) in shapes {
+            run_attn_prefill_flash_with(&be, q, kv, nh, nkv, hd, true);
+        }
+        let split = be_with(|v| v.tune.pin("attn_flash.splits", "4"));
+        run_attn_prefill_flash_with(&split, 64, 2000, 16, 8, 128, true);
+        run_attn_prefill_flash_with(&split, 128, 500, 2, 1, 128, true);
+        let bm32 = be_with(|v| v.tune.pin("attn_flash.force_bm32", "true"));
+        run_attn_prefill_flash_with(&bm32, 80, 300, 9, 3, 64, true);
+        run_attn_prefill_flash_with(&bm32, 448, 2000, 16, 8, 128, true);
+        let bm32_nowarp = be_with(|v| {
+            v.tune.pin("attn_flash.force_bm32", "true");
+            v.flash_warp = false;
+        });
+        run_attn_prefill_flash_with(&bm32_nowarp, 128, 500, 2, 1, 128, true);
+        let nowarp_split = be_with(|v| {
+            v.tune.pin("attn_flash.splits", "3");
+            v.flash_warp = false;
+        });
+        run_attn_prefill_flash_with(&nowarp_split, 70, 700, 2, 2, 128, true);
+    }
+
+    /// [`run_attn_prefill_flash`], with the rescale plants of
+    /// `attention_prefill_flash_rescale_skip_matches_cpu` when `plant` is set.
+    #[allow(clippy::too_many_arguments)]
+    fn run_attn_prefill_flash_with(
+        be: &VulkanBackend,
+        q_len: usize,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        plant: bool,
+    ) {
         let pos_offset = kv_len - q_len;
         let mpad = q_len.div_ceil(64) * 64;
         let gen = |n: usize, salt: usize| -> Vec<f32> {
@@ -15739,9 +15800,32 @@ mod tests {
                 .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
                 .collect()
         };
-        let q = r16(&gen(q_len * nh * hd, 1));
-        let k = r16(&gen(kv_len * nkv * hd, 2));
+        let mut q = r16(&gen(q_len * nh * hd, 1));
+        let mut k = r16(&gen(kv_len * nkv * hd, 2));
         let v = r16(&gen(kv_len * nkv * hd, 3));
+        // The planted keys score through dimension 0 alone, where every query is 1.0.
+        // Two keys far above the rest, `mid` then `big` a few tenths higher, early enough that
+        // every row sees both and blocks follow `big` in every row's range.
+        let (mid, big) = (pos_offset / 4, pos_offset * 3 / 4);
+        let (k_mid, k_big) = (68.0f32, 72.0f32);
+        let inf = (nkv >= 2 && pos_offset >= 128).then_some(pos_offset / 2);
+        if plant {
+            for x in q.chunks_mut(hd) {
+                x[0] = 1.0;
+            }
+            for (j, x) in [(mid, k_mid), (big, k_big)] {
+                for kvh in 0..nkv {
+                    let b = (j * nkv + kvh) * hd;
+                    k[b..b + hd].fill(0.0);
+                    k[b] = x;
+                }
+            }
+            if let Some(j) = inf {
+                let b = j * nkv * hd;
+                k[b..b + hd].fill(0.0);
+                k[b] = f32::INFINITY;
+            }
+        }
         let mut qp = q.clone();
         qp.resize(mpad * nh * hd, 0.0);
         let mut kp = k.clone();
@@ -15784,6 +15868,51 @@ mod tests {
         be.download(bo.as_ref(), &mut bytes).unwrap();
         let got: &[f32] = bytemuck::cast_slice(&bytes);
         let want = attn_kv_cpu(&q, &k, &v, q_len, nh, nkv, hd, pos_offset, 0, 0.0);
+        if plant {
+            let label = format!("attn_prefill_flash planted q_len={q_len} kv_len={kv_len}");
+            // `mid` and `big` outscore every other finite key by a wide margin. So where they
+            // fall in different blocks, `big`'s block takes a correction of exp(mid - big),
+            // between 0.5 and 1.0 and weighing on `mid`'s large share of O, which a skip there
+            // would leave unscaled; and no later block moves the max of a row that sees `big`,
+            // so its correction there is exactly exp(0) = 1.0 and the block skips.
+            let scale = 1.0 / (hd as f32).sqrt();
+            let mut other = f32::NEG_INFINITY;
+            for (qi, x) in q.chunks(hd).enumerate() {
+                let kvh = (qi % nh) / (nh / nkv);
+                for j in (0..kv_len).filter(|&j| j != mid && j != big && Some(j) != inf) {
+                    let b = (j * nkv + kvh) * hd;
+                    let d: f32 = x.iter().zip(&k[b..b + hd]).map(|(a, c)| a * c).sum();
+                    other = other.max(d * scale);
+                }
+            }
+            let corr = ((k_mid - k_big) * scale).exp();
+            assert!(
+                k_mid * scale - other > 1.0 && (0.5..1.0).contains(&corr),
+                "{label}: the planted keys score {} and {} against {other}",
+                k_mid * scale,
+                k_big * scale
+            );
+            let (compared, poisoned) =
+                finite_rows_match(&label, &got[..q_len * nh * hd], &want, hd, nh, 5e-3, |_| {
+                    false
+                });
+            assert!(compared > 0, "{label}: no row was compared");
+            assert!(
+                big / 64 < (pos_offset + q_len - 1) / 64,
+                "{label}: no key block follows the big key's, so none would skip"
+            );
+            // The +inf key makes every row of KV head 0's query heads NaN, on the host too.
+            assert_eq!(
+                poisoned,
+                if inf.is_some() { q_len * (nh / nkv) } else { 0 },
+                "{label}: the +inf key poisoned an unexpected number of rows"
+            );
+            println!(
+                "{label}: compared {compared} slices, {poisoned} poisoned (keys {mid} and \
+                 {big}, +inf key {inf:?})"
+            );
+            return;
+        }
         let err = got[..q_len * nh * hd]
             .iter()
             .zip(&want)

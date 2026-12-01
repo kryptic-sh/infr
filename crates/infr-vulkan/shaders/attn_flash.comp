@@ -18,6 +18,7 @@
 #extension GL_KHR_shader_subgroup_basic : require
 #include "wave64.glsl"
 #include "flash_vtile.glsl"
+#include "flash_rescale.glsl"
 
 layout(local_size_x = (BM_TILE * 2), local_size_y = 1, local_size_z = 1) in;
 
@@ -111,8 +112,7 @@ void main() {
         }
         barrier();
 
-        for (uint i = li; i < BM * hd; i += gl_WorkGroupSize.x) { Os[i] *= corr[i / hd]; }
-        barrier();
+        FLASH_RESCALE_O(hd)
 
         // O += P·V (accumulator round-trips shared Os so the rescale carries across blocks).
         // Keys from vlim on are masked for all 16 rows of this subgroup.

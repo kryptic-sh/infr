@@ -2,7 +2,9 @@
 
 B-LONG-CONTEXT-PRIORITY step 1 (`backlog.md`, B63): prefill and decode at depth
 against llama.cpp on the same GGUF and device, and a per-op profile at depth.
-Measurement only; no code changed.
+Measurement only, except the last two sections, which record kernel changes:
+"Decode attention with GQA groups" and "Flash prefill at depth: what limits the
+kernel", which starts step 2.
 
 ## Setup
 
@@ -260,7 +262,8 @@ every depth, d0 included; `llama-bench` used its 512-row default.
   as llama.cpp's.
 - A forced `-ub 512` row at d32768 would compare the same chunk. It was not run:
   it needs another 45-minute fill, and it risks the watchdog this default
-  avoids.
+  avoids. At d8192 it was run, and the chunk height does not matter there (see
+  "Flash prefill at depth: what limits the kernel").
 - The submit splitter was armed throughout: 128, 50 to 54 and 16 dispatches a
   submit at d0, d8192 and d32768.
 
@@ -273,8 +276,9 @@ Vulkan1):
   for the gap here, since infr's other prefill work is 2.1 s against llama.cpp's
   15.4 s total. Part of its time may come from the 128-row chunk rather than the
   kernel alone: each chunk re-reads the whole 32K K/V prefix, four times for 512
-  rows, where llama.cpp reads it once. The unrun `-ub 512` row would separate
-  the two.
+  rows, where llama.cpp reads it once. At d8192 a `-ub 512` row separated the
+  two: the chunk height does not matter, the kernel does (see "Flash prefill at
+  depth: what limits the kernel"); d32768 was not run.
 - **Decode:** 14.0 s for 64 tokens, which is 219 ms a token. That run, profiled
   and with replay off, timed 4.1 t/s (244 ms); the unprofiled run above timed
   222 ms. `attn_decode` takes 77.3%, at 6.0 ms a layer per token. That is about
@@ -374,3 +378,135 @@ is far smaller than a layer's K/V. The table row
 
 Every other device keeps 1 until it is measured; the RX 9060 XT, where the gap
 above was found, is the first to measure (`backlog.md`, B-DECODE-GQA-LEFT).
+
+## Flash prefill at depth: what limits the kernel (2026-12-01)
+
+B-LONG-CONTEXT-PRIORITY step 2 on the RX 9060 XT: what in the coopmat flash
+prefill (`attn_flash_warp_bm32`, 85% of Qwen3-1.7B's pp512 at d32768 above)
+moves with the knobs, what the compiler makes of it, and how llama.cpp's kernel
+differs. Release build at `440c828e`, Vulkan0 under RADV (Mesa 25.3.5),
+Qwen3-1.7B Q4_K_M pp512, one rep per run and, on Vulkan0, two passes over every
+setting:
+
+```sh
+INFR_PROF_OPS=1 [INFR_TUNE=...] infr --config <empty file> bench --dev Vulkan0 \
+  unsloth/Qwen3-1.7B-GGUF:Q4_K_M -p 512 -n 0 -d D -r 1
+```
+
+### The split count and the tile
+
+`attn_flash_warp_bm32`'s total over its 28 dispatches, ms, pass 1 / pass 2. The
+default split count is the `attn_flash` policy's: 4 at d8192 (8704 keys, at
+least `kv_per_split` 2048 each) and 8 at d32768 (`max_splits`).
+
+| Setting                                                        | d8192       | d32768        |
+| -------------------------------------------------------------- | ----------- | ------------- |
+| default (4 splits at d8192, 8 at d32768)                       | 81.6 / 82.4 | 314.0 / 314.7 |
+| `attn_flash.splits=1`                                          | 85.4 / 85.9 | 322.5 / 322.9 |
+| `attn_flash.splits=2`                                          | 83.7 / 83.6 | 322.5 / 323.0 |
+| `attn_flash.splits=4`                                          | 82.4 / 82.9 | 320.8 / 321.0 |
+| `attn_flash.force_bm32=false` (64-row tile, `attn_flash_warp`) | 88.0 / 88.5 | 335.4 / 335.8 |
+
+- The split count moves the kernel by 1 to 5%, and the policy's pick is the
+  fastest at both depths (at d8192 the default and `splits=4` are the same
+  setting, so their 1% apart is the run-to-run spread).
+- The 64-row tile is 7 to 8% slower at d8192 and 7% at d32768, as the
+  `radv-rdna4-flash-bm32` row found.
+- So neither knob is the lever: the time is inside the kernel.
+
+### What RADV makes of it
+
+`RADV_DEBUG=shaderstats` on the d8192 run. The one pipeline with 31744 B of LDS
+(the kernel's 31104 B of shared memory, rounded up to the allocation granule) is
+`attn_flash_warp_bm32`:
+
+- 256 VGPRs (69 before scheduling), 128 SGPRs, no spills, no scratch;
+- 4 subgroups per SIMD;
+- 1880 instructions: 816 VALU, 278 SALU, 191 VMEM, 12 SMEM, 47 branches.
+
+Reading, an inference and not measured: shared memory sets the occupancy. A
+workgroup is four 32-lane subgroups, so four workgroups of 31 KiB in a WGP's 128
+KiB give 16 subgroups over its four SIMDs, 4 per SIMD. With no room for more
+waves, ACO is free to take all 256 VGPRs, though the code needs 69. The AMD
+Windows side of B-RADV-RDNA4-FLASH's comparison (Radeon GPU Analyzer) is not
+done.
+
+### The chunk height on Raphael
+
+The same command on Vulkan1 at d8192, the iGPU's default 128-row chunk against
+`INFR_UBATCH=512`, one run of one rep each (not the two passes above):
+`attn_nc_fa_hd128` took 8.09 s over 112 dispatches against 8.24 s over 28, and
+pp512 49.7 against 48.4 t/s. Re-reading the K/V prefix once per 128-row chunk
+costs nothing measurable there; the kernel's own rate is the gap. With one run
+each, a difference of a few percent would not show. d32768 was not run.
+
+### llama.cpp's kernel, read from the code
+
+Read, not measured, from `ref/llama.cpp` at `db11654`. On RDNA3 and RDNA4 under
+RADV (not the AMD proprietary driver), a prefill of at least 64 rows over an f16
+cache takes `flash_attn_cm1_flip.comp`, and on a discrete GPU with GQA its
+`FLIP_DIRECT` form, which loads K and V straight from global memory
+(`ggml-vulkan.cpp`, lines 1336 to 1357):
+
+- **Tile.** Each of 4 subgroups owns 16 query rows, so 64 rows (`Br`) against 32
+  keys (`Bc`) a step.
+- **Registers.** Q is held as coopmat A fragments (`Qa`, line 238) and O as
+  accumulator fragments (`Oacc`, line 263), so neither round-trips shared memory
+  each step. infr's kernel reloads Q from global memory every key block and
+  keeps O in shared memory (`Os`).
+- **Barriers.** Inside the key loop the direct form has only subgroup-scope
+  barriers (`fl_sg_barrier`, line 192); workgroup barriers appear only in the
+  staged form (lines 299 to 303). Its shared memory is a per-subgroup score and
+  P slab, about 10 KB. infr's kernel takes four workgroup barriers per 64-key
+  block (after the scores, after the softmax, after the O rescale, after P·V),
+  three when no row's correction differs from 1 (below).
+- **Softmax.** Row max and sum by `subgroupShuffleXor` (lines 196 to 207). The O
+  rescale is lazy: a subgroup rescales only when some row's max rises by more
+  than `FL_TAU` = 8 (lines 103 to 105 and 382), so its running max may lag the
+  true one, which changes the arithmetic. infr's skip below is the exact form
+  only.
+- **Split-K.** Chosen from the device's shader core count (from line 9356); the
+  earlier read put it at 1 for this shape, not checked at run time.
+
+The candidates this leaves, in the order the read ranks them: subgroups that own
+their rows with Q and O in registers (the largest, and the most work to keep
+bit-identical), Q in registers alone, and sharing one K/V read across the two
+query heads of a KV group.
+
+### Skipping the rescale when no row's max moved (2026-12-01)
+
+The first change from this read. The shared-memory flash kernels (`attn_flash`,
+`attn_flash_partial`, `attn_flash_warp` and all their builds) multiplied the
+whole O tile by each row's correction after every 64-key block, behind a
+workgroup barrier of its own. A row whose max held has a correction of exactly
+1.0, and O·1.0 is O bit for bit, so a block where every row's correction is 1.0
+now skips the pass and its barrier. That deep in a prefix most blocks raise no
+row's max is inferred from the speedup below, not counted. The output is
+unchanged: every build's output bits were compared against `main`'s shaders on
+the same inputs, and `gpu_deep_tolerance_qwen3` (reference cache `on`) reads the
+same figures (CHANGELOG). Bit identity and speed were shown only on the RX 9060
+XT under RADV; the conditional pass and barrier reach every device that runs
+these kernels (the AMD Windows driver on the RX 7900 XTX, NVIDIA, Intel), where
+they are not yet verified. The ignored flash tests that passed on the RX 9060
+XT: `attention_prefill_flash_matches_cpu`,
+`attention_prefill_flash_masked_nonfinite_v`,
+`attention_prefill_flash_reg_matches_cpu`, `attn_flash_coopmat_bda_parity`,
+`attn_flash_stage_dequant_parity`, `attn_flash_warp_bm32_matches_bm64_bitwise`,
+`attn_flash_warp_dequant_parity`, and the new
+`attention_prefill_flash_rescale_skip_matches_cpu`.
+
+Release builds of `main` (`62d39ce7`) and of the change, alternated, three
+rounds (round 2 ran the change first), RX 9060 XT under RADV (Mesa 25.3.5):
+`infr --config <empty file> bench --dev Vulkan0 MODEL -p 512 -n 0 -d D -r 3`.
+t/s, the mean of the rounds' 3-rep averages, range over the rounds in brackets:
+
+| Model      | Depth | main                   | change                 | change/main         |
+| ---------- | ----- | ---------------------- | ---------------------- | ------------------- |
+| Qwen3-1.7B | 0     | 7179.9 (6475.6–7688.5) | 7234.8 (6492.5–7790.5) | +0.8%, inside noise |
+| Qwen3-1.7B | 8192  | 3761.7 (3747.7–3785.8) | 3941.7 (3926.3–3968.6) | +4.8%               |
+| Qwen3-1.7B | 32768 | 1385.0 (1383.6–1387.1) | 1532.5 (1531.0–1533.8) | +10.6%              |
+| Qwen3-8B   | 32768 | 475.5 (475.4–475.6)    | 530.8 (530.7–530.9)    | +11.6%              |
+
+One `INFR_PROF_OPS=1` run each on Qwen3-1.7B at d32768 (`-r 1`):
+`attn_flash_warp_bm32` took 314.4 ms over 28 dispatches on `main` (11.2 ms each)
+and 278.2 ms with the change (9.9 ms each), 11.5% less.

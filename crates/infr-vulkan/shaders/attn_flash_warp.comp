@@ -41,6 +41,7 @@
 #extension GL_EXT_control_flow_attributes : require
 #include "wave64.glsl"
 #include "flash_vtile.glsl"
+#include "flash_rescale.glsl"
 
 // workgroup = WARPS_M*WARPS_N subgroups of 32 lanes = (BM/16)*2*32 = BM*4 threads.
 layout(local_size_x = (BM_TILE * 4), local_size_y = 1, local_size_z = 1) in;
@@ -246,8 +247,7 @@ void main() {
             }
         }
         barrier();
-        for (uint i = li; i < BM * HD; i += gl_WorkGroupSize.x) { Os[i] *= corr[i / HD]; }
-        barrier();
+        FLASH_RESCALE_O(HD)
 
         // O += P·V. warp owns rows [warp_r*16,+16), hd cols [warp_c*64, +64) → PV_CMS_N frags.
 #if defined(STAGE)

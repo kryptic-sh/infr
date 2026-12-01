@@ -1504,6 +1504,20 @@ on the AMD side through Radeon GPU Analyzer. A register or occupancy difference
 there would point at the change to try; equal statistics would send the search
 to memory access and scheduling instead.
 
+**RADV half done 2026-12-01** (`perf/vulkan-long-context.md`, "Flash prefill at
+depth: what limits the kernel"; build `440c828e`, Qwen3-1.7B pp512):
+`RADV_DEBUG=shaderstats` gives `attn_flash_warp_bm32` 256 VGPRs (69 before
+scheduling), 128 SGPRs, no spills, 4 subgroups per SIMD and 1880 instructions
+(816 VALU, 191 VMEM). Read as an inference: its 31 KiB of shared memory holds
+the WGP to 4 subgroups per SIMD, and ACO then takes all 256 VGPRs. The knobs are
+not the lever: the split count moves the kernel by 1 to 5% (the policy's pick is
+the fastest) and the 64-row tile is 7 to 8% slower. Still to do: the same
+statistics from Radeon GPU Analyzer for the AMD Windows driver. The first
+in-kernel change, skipping the O rescale for blocks where no row's max moved
+(CHANGELOG), took the dispatch from 11.2 to 9.9 ms at d32768 under RADV; the
+read of llama.cpp's `flash_attn_cm1_flip` in the same doc lists the larger
+candidates (Q and O in registers, no workgroup barriers in the key loop).
+
 ### B-TOL-FLASH-SPLITK — no tolerance-gate run reaches the split-K flash prefill (2026-11-30)
 
 **Kind:** coverage gap, found by reading; the one-split half is not confirmed by
@@ -1631,7 +1645,21 @@ In order:
 2. **Attention at depth.** B15 (`attn_decode` loses on gemma above d16384), B7
    (decode at depth: the design still open), the split-K and flash prefill
    policies at long `kv_len`, and B108 on the CPU (the whole KV prefix converted
-   per layer per token).
+   per layer per token). **Started 2026-12-01 on the RX 9060 XT**
+   (`perf/vulkan-long-context.md`, "Flash prefill at depth: what limits the
+   kernel"):
+   - The flash split count and tile are not the lever (1 to 5% and 7 to 8%); the
+     time is inside `attn_flash_warp_bm32`, which RADV runs at 4 subgroups per
+     SIMD with all 256 VGPRs (B-RADV-RDNA4-FLASH).
+   - On Raphael, `attn_nc_fa_hd128` at d8192 takes the same time in 128-row and
+     512-row chunks, so the kernel, not the chunk height, is the gap there.
+   - Done: the shared-memory flash kernels skip the O rescale and its barrier
+     for a key block where no row's max moved. Same bits; pp512 +4.8% at d8192
+     and +10.6% at d32768 on Qwen3-1.7B, +11.6% at d32768 on Qwen3-8B.
+   - Next, from the read of llama.cpp's `flash_attn_cm1_flip`: subgroups that
+     own their rows with Q and O in registers, Q in registers alone, and, for
+     the flash prefill, one K/V read shared by a KV group's query heads (decode
+     already has it: `attn_split.decode_gqa_heads`).
 3. **Turn-to-turn reuse.** An agent resends the same growing prefix, so KV
    prefix reuse across requests in `infr serve` decides the time to first token:
    check what is reused today, how far it reaches, and what breaks it.
@@ -7756,12 +7784,14 @@ migration out of proportion to the defect:
   its own effort.
 - **`attn_combine.comp` and the flash kernels (perf / DRY).** `attn_combine`
   recomputes `mm` / `l` over all `nch` in every lane; the causal-mask +
-  online-softmax rescale block is copy-pasted across the flash kernels; ring
-  `RROW` / `rcap` and the Q8 / f16 vec4 readers are duplicated. Deferred because
-  `attn_combine` is dispatched without a pinned subgroup size (a subgroup reduce
-  would be wrong on a 16-lane device without `requiredSubgroupSize = 32`), the
-  `l` reduce is only within-tolerance rather than byte-identical, and an
-  include-refactor of the flash mask / rescale would perturb their numerics.
+  online-softmax block is copy-pasted across the flash kernels (the
+  shared-memory O rescale pass after it is one include, `flash_rescale.glsl`);
+  ring `RROW` / `rcap` and the Q8 / f16 vec4 readers are duplicated. Deferred
+  because `attn_combine` is dispatched without a pinned subgroup size (a
+  subgroup reduce would be wrong on a 16-lane device without
+  `requiredSubgroupSize = 32`), the `l` reduce is only within-tolerance rather
+  than byte-identical, and an include-refactor of the flash mask / rescale would
+  perturb their numerics.
 - **The int8 dp4a decode helpers** (`rb` / `ru16` / `f16tof32` / `k4` and the
   per-format `dpsub` / `wdec`) are copy-pasted across the `native_mmv*` and
   `native_gemm_mmq_*` shaders, and the `KV_IQ4NL_W` table is duplicated. A

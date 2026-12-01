@@ -183,6 +183,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The coopmat flash prefill skips its O rescale for a key block where no row's
+  max moved.** `attn_flash`, `attn_flash_partial` and `attn_flash_warp` (every
+  tile, `_bda`, `-DSTAGE` and dequant build) multiplied the whole shared-memory
+  O tile by each row's softmax correction after every 64-key block, behind a
+  workgroup barrier. A row whose max held has a correction of exactly 1.0, so
+  each subgroup now reduces the tile's corrections and the workgroup skips the
+  pass and its barrier when all are 1.0. Same bits: every build's output was
+  compared with `main`'s shaders on the same inputs (causal, key counts off the
+  64-key block, 1 to 4 splits, a late key far above the rest, NaN in a Q row,
+  NaN and infinity in V rows, and non-finite K and V rows past the keys) and
+  matched byte for byte on the RX 9060 XT, and `gpu_deep_tolerance_qwen3`
+  (reference cache `on`) reads the same figures. The new test
+  `attention_prefill_flash_rescale_skip_matches_cpu` plants a key far above the
+  rest (blocks that rescale, then blocks that skip) and holds every finite row
+  to the CPU reference. It also plants a `+inf` key, which runs the
+  NaN-correction path but cannot tell its skip from its rescale (those rows are
+  NaN either way); it checks that the NaN stays confined to that KV head's query
+  heads. On the RX 9060 XT under RADV, three alternated rounds, pp512 on
+  Qwen3-1.7B Q4_K_M moved +4.8% at d8192 and +10.6% at d32768 (d0 within its
+  run-to-run spread), and Qwen3-8B Q4_K_M +11.6% at d32768;
+  `attn_flash_warp_bm32` went from 11.2 to 9.9 ms a dispatch at d32768
+  (`docs/perf/vulkan-long-context.md`). Bit identity and speed were shown only
+  on the RX 9060 XT under RADV; the conditional pass and barrier reach every
+  device that runs these kernels (the AMD Windows driver, NVIDIA, Intel), where
+  they are not yet verified. `attn_flash_reg` keeps O in registers and rescales
+  it in a register loop with no barrier, and `attn_nc_fa` folds the rescale into
+  its O update, so neither has a pass to skip and both are unchanged.
 - **`infr bench` feeds `llama-bench`'s workload by default: random token ids for
   the prefill, the depth fill and every decode step** (`--workload llama-bench`,
   see Added for the alternative). The ids are seeded random ids across the

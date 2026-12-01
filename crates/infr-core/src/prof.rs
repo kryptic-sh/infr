@@ -230,6 +230,30 @@ impl OpProf {
 /// Vulkan is the deliberate exception: it labels by KERNEL name, not op kind, because its walk is a
 /// recorder that lowers one op into several dispatches and the kernel is the finer, truer unit
 /// there. Its shape itemizer (`prof.prof2_shapes`) is that backend's equivalent of this function.
+/// Value summary of one f32 tensor for the cross-backend per-op taps (the CPU hash tap and the
+/// Vulkan `INFR_VK_OP_STATS` tap print the same text, so two runs diff line by line): its L2
+/// norm, sum, count of non-finite values, and first four values.
+pub fn tap_stats_f32(v: &[f32]) -> String {
+    let mut l2 = 0f64;
+    let mut sum = 0f64;
+    let mut bad = 0usize;
+    for &x in v {
+        if x.is_finite() {
+            l2 += (x as f64) * (x as f64);
+            sum += x as f64;
+        } else {
+            bad += 1;
+        }
+    }
+    let head: Vec<String> = v.iter().take(4).map(|x| format!("{x:.5e}")).collect();
+    format!(
+        "l2={:.6e} sum={:.6e} bad={bad} v=[{}]",
+        l2.sqrt(),
+        sum,
+        head.join(",")
+    )
+}
+
 pub fn op_label(op: &Op, g: &Graph) -> String {
     match *op {
         Op::Linear {

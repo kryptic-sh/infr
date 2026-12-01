@@ -269,6 +269,25 @@ void select_topk(uint t, uint lbase, uint obase) {
         // barriers per round instead of the log2(128)-step shared tree (a round per selected
         // expert sits on decode's critical path once per MoE layer). Same winner as the tree:
         // both are the lexicographic (max score, min id) over all lanes.
+#ifdef NO_CLUSTERED
+        // Adreno 830 (seen on the phone, real Gemma 4 MoE, layer 0: the CPU routed experts
+        // 102,81,6,120,58,1,100,87 and this kernel 6,58,1,38,18,15,27,32 — never an id >= 64):
+        // the per-subgroup combine below lost the second 64-lane subgroup's candidates. Every
+        // lane publishes its own candidate and every lane scans all of them: the same
+        // lexicographic (max score, min id) winner with no dependence on how the driver forms
+        // subgroups.
+        sval[t] = bv;
+        sidx[t] = be;
+        barrier();
+        float wv = sval[0];
+        uint winner = sidx[0];
+        for (uint g = 1u; g < 128u; g++) {
+            if (sval[g] > wv || (sval[g] == wv && sidx[g] < winner)) {
+                wv = sval[g];
+                winner = sidx[g];
+            }
+        }
+#else
         float sm = subgroupMax(bv);
         uint si = subgroupMin(bv == sm ? be : 0xFFFFFFFFu);
         if (subgroupElect()) {
@@ -284,6 +303,7 @@ void select_topk(uint t, uint lbase, uint obase) {
                 winner = sidx[g];
             }
         }
+#endif
         // Clamp to the valid expert range. NaN logits make every `>` comparison false, so the
         // selection can end on the 0xFFFFFFFF sentinel (or any out-of-range slot); the downstream
         // idm indexes weights by this id, and an OOB id reads past the weight buffer → GPU fault.

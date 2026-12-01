@@ -30,15 +30,38 @@
 #define NW2(wbase) uvec2(nw[(wbase)], nw[(wbase) + 1u])
 #endif
 
+#ifdef HAVE_ARENA_BYTE
+// Byte-addressed reads (see native_weight_addr.glsl: Adreno miscomputes the word index of an
+// unaligned lane-varying offset). Every unaligned reader below goes through rb().
+#define BYTE_READS
+uint rb(uint bo) { return arena_byte(bo); }
+#else
 uint rb(uint bo) { return (NW(bo >> 2u) >> ((bo & 3u) << 3u)) & 0xFFu; }
+#endif
 uint ru16(uint bo) { return rb(bo) | (rb(bo + 1u) << 8u); }
+#ifdef HAVE_ARENA_U32
+uint ru32b(uint bo) { return arena_u32(bo); }
+#else
 uint ru32b(uint bo) { return rb(bo) | (rb(bo + 1u) << 8u) | (rb(bo + 2u) << 16u) | (rb(bo + 3u) << 24u); }
+#endif
+#ifdef WSH2
+#define BW(bo) ((bo) >> WSH2)
+#else
+#define BW(bo) ((bo) >> 2u)
+#endif
+// With HAVE_ARENA_U32 the word readers below keep their word-load form (index through BW()).
+#if defined(BYTE_READS) && !defined(HAVE_ARENA_U32)
+#define BYTE_WORDS
+#endif
 // Unaligned u32 via two word loads + funnel shift (vs ru32b's four byte-extract chains).
 uint ru32u(uint bo) {
-    uint w0 = NW(bo >> 2u);
+#ifdef BYTE_WORDS
+    return ru32b(bo);
+#endif
+    uint w0 = NW(BW(bo));
     uint sh = (bo & 3u) << 3u;
     if (sh == 0u) { return w0; }
-    return (w0 >> sh) | (NW((bo >> 2u) + 1u) << (32u - sh));
+    return (w0 >> sh) | (NW(BW(bo) + 1u) << (32u - sh));
 }
 float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
 int sgn8(uint byte) { return int(byte) - int(byte >= 128u ? 256u : 0u); }
@@ -53,7 +76,10 @@ int sgn8(uint byte) { return int(byte) - int(byte >= 128u ? 256u : 0u); }
 // Q4_0, Q5_0/1, IQ4_NL) to get the descriptor path's b128 vectorization on the arena path too;
 // word-aligned formats (Q2_K, Q4_K/Q5_K/Q6_K, IQ4_XS) call NW4 directly.
 uvec4 rw4(uint bo) {
-    uint wb = bo >> 2u; uint sh = (bo & 3u) << 3u;
+#ifdef BYTE_WORDS
+    return uvec4(ru32b(bo), ru32b(bo + 4u), ru32b(bo + 8u), ru32b(bo + 12u));
+#endif
+    uint wb = BW(bo); uint sh = (bo & 3u) << 3u;
     uvec4 a = NW4(wb);
     if (sh == 0u) { return a; }
     uint t = NW(wb + 4u);
@@ -68,7 +94,10 @@ uvec4 rw4(uint bo) {
 // i-quants (IQ3_S/IQ3_XXS/IQ2_XS) read exactly such an 8-byte qs pair per 32-elem sub-block;
 // their 2-mod-4 block strides make the pair aligned on odd blocks, +2-misaligned on even.
 uvec2 rw2(uint bo) {
-    uint wb = bo >> 2u; uint sh = (bo & 3u) << 3u;
+#ifdef BYTE_WORDS
+    return uvec2(ru32b(bo), ru32b(bo + 4u));
+#endif
+    uint wb = BW(bo); uint sh = (bo & 3u) << 3u;
     if (sh == 0u) { return NW2(wb); }
     uvec4 a = NW4(wb);
     return uvec2((a.x >> sh) | (a.y << (32u - sh)), (a.y >> sh) | (a.z << (32u - sh)));
@@ -81,7 +110,10 @@ uvec2 rw2(uint bo) {
 // format); this form is one load and no divergent load path either way. The select (not a shift
 // by 32-sh, which is undefined at sh==0) keeps the aligned result exact.
 uint rw1(uint bo) {
-    uint wb = bo >> 2u; uint sh = (bo & 3u) << 3u;
+#ifdef BYTE_WORDS
+    return ru32b(bo);
+#endif
+    uint wb = BW(bo); uint sh = (bo & 3u) << 3u;
     uvec2 a = NW2(wb);
     return (sh == 0u) ? a.x : ((a.x >> sh) | (a.y << (32u - sh)));
 }
@@ -121,6 +153,21 @@ float dq(uint g) {
 void dqblk(uint gstart, out float v[32]) {
     uint bd = (gstart / 32u) * 34u;
     float d = f16tof32(ru16(bd));
+#ifdef HAVE_ARENA_U32
+    {
+        uvec4 qa = rw4(bd + 2u); uvec4 qb = rw4(bd + 18u);
+        for (uint w8 = 0u; w8 < 8u; w8++) {
+            int q4 = int((w8 < 4u) ? qa[w8] : qb[w8 - 4u]);
+            for (uint b = 0u; b < 4u; b++) {
+                v[w8 * 4u + b] = d * float(bitfieldExtract(q4, int(8u * b), 8));
+            }
+        }
+        return;
+    }
+#elif defined(BYTE_READS)
+    for (uint w = 0u; w < 32u; w++) { v[w] = d * float(sgn8(rb(bd + 2u + w))); }
+    return;
+#endif
     uint qoff = bd + 2u;              // qs base byte
     uint qwb = qoff >> 2u;            // qs base word
     uint qsh = (qoff & 3u) << 3u;     // funnel shift: 0 (odd block, aligned) or 16 (even block, +2)
@@ -145,6 +192,31 @@ void dqblk(uint gstart, out float v[32]) {
         }
     }
 }
+#ifdef DQDOT_X
+// Fused decode+dot of one Q8_0 block against DQDOT_X(xoff..xoff+32): the 34 block bytes come from
+// nine word loads (header and qs together, no per-byte reads), each qs word's four signed bytes go
+// straight to a vec4 dot (no float[32] temporary), and the block scale multiplies once at the end.
+// An even block starts on a word (d in word 0's low half, qs word i straddles words i and i+1); an
+// odd block starts 2 bytes in (d in word 0's high half, qs word i is word i+1).
+#define HAVE_DQDOT
+float dqdot(uint gstart, uint xoff) {
+    uint bd = (gstart / 32u) * 34u;
+    uint wb = BW(bd);
+    uint w[9];
+    for (uint i = 0u; i < 9u; i++) { w[i] = NW(wb + i); }
+    bool al = (bd & 2u) == 0u;   // block starts on a word: header in w[0]'s low half
+    float d = f16tof32(al ? w[0] : (w[0] >> 16u));
+    float a = 0.0;
+    for (uint i = 0u; i < 8u; i++) {
+        uint q = al ? ((w[i] >> 16u) | (w[i + 1u] << 16u)) : w[i + 1u];
+        // byte b of q, sign-extended: shift it to the top of an int, arithmetic-shift back down
+        vec4 qf = vec4((ivec4(int(q)) << ivec4(24, 16, 8, 0)) >> 24);
+        uint xo = xoff + i * 4u;
+        a += dot(qf, vec4(DQDOT_X(xo), DQDOT_X(xo + 1u), DQDOT_X(xo + 2u), DQDOT_X(xo + 3u)));
+    }
+    return d * a;
+}
+#endif
 #endif
 
 #if defined(FMT_F16)
@@ -211,6 +283,32 @@ void dqblk(uint gstart, out float v[32]) {
         v[w] = d * (float(nib) - 8.0);
     }
 }
+#ifdef DQDOT_X
+// Fused decode+dot of one Q4_0 block against DQDOT_X(xoff..xoff+32): the 18 block bytes come from
+// five word loads (header and nibbles together, no per-byte reads), nibbles go straight to vec4
+// dots (no float[32] temporary), and the block scale multiplies once at the end.
+#define HAVE_DQDOT
+float dqdot(uint gstart, uint xoff) {
+    uint bd = (gstart / 32u) * 18u;
+    uint wb = BW(bd);
+    uint w0 = NW(wb), w1 = NW(wb + 1u), w2 = NW(wb + 2u), w3 = NW(wb + 3u), w4 = NW(wb + 4u);
+    bool al = (bd & 2u) == 0u;   // block starts on a word: header in w0's low half
+    float d = f16tof32(al ? w0 : (w0 >> 16u));
+    uvec4 q = al ? uvec4((w0 >> 16u) | (w1 << 16u), (w1 >> 16u) | (w2 << 16u),
+                         (w2 >> 16u) | (w3 << 16u), (w3 >> 16u) | (w4 << 16u))
+                 : uvec4(w1, w2, w3, w4);
+    float a = 0.0;
+    for (uint i = 0u; i < 4u; i++) {
+        uvec4 qw = uvec4(q[i]);
+        vec4 lo = vec4((qw >> uvec4(0u, 8u, 16u, 24u)) & 0xFu) - 8.0;
+        vec4 hi = vec4((qw >> uvec4(4u, 12u, 20u, 28u)) & 0xFu) - 8.0;
+        uint xo = xoff + i * 4u;
+        a += dot(lo, vec4(DQDOT_X(xo), DQDOT_X(xo + 1u), DQDOT_X(xo + 2u), DQDOT_X(xo + 3u)))
+           + dot(hi, vec4(DQDOT_X(xo + 16u), DQDOT_X(xo + 17u), DQDOT_X(xo + 18u), DQDOT_X(xo + 19u)));
+    }
+    return d * a;
+}
+#endif
 #endif
 
 #if defined(FMT_Q4_1)

@@ -100,11 +100,38 @@ shared float Bdl[BN];
 // this expert's slot byte base; rb() reads a byte through it. The LUT stores the SLOT INDEX,
 // scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
+#ifdef HAVE_ARENA_BYTE
+uint rb(uint byte) { return arena_byte(byte); } // Adreno word-index miscompile, see native_weight_addr.glsl
+#else
 uint rb(uint byte) { return (arena_word(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+#endif
 #else
 uint rb(uint byte) { return (nw[byte >> 2] >> ((byte & 3u) * 8u)) & 0xFFu; }
 #endif
+#ifdef WSH2
+// Word reads for the Adreno build (-DNO_CLUSTERED -DWREAD=6, see native_weight_addr.glsl): every
+// word index is `byte offset >> WSH2`, the shift count the driver's compiler cannot fold into the
+// lane-varying `block * 34` product. Same integers as the rb() assembly, any byte alignment.
+// Unaligned u32 at `byte`: one word load when it sits on a word, else two words funnelled.
+uint rw32(uint byte) {
+    uint wi = byte >> WSH2;
+    uint sh = (byte & 3u) << 3u;
+    uint a = arena_word(wi);
+    if (sh == 0u) { return a; }
+    return (a >> sh) | (arena_word(wi + 1u) << (32u - sh));
+}
+// u16 at `byte`: one word load unless it straddles a word (byte % 4 == 3, not reached by the
+// even block offsets of this format).
+uint ru16(uint byte) {
+    uint wi = byte >> WSH2;
+    uint sh = (byte & 3u) << 3u;
+    uint a = arena_word(wi) >> sh;
+    if (sh == 24u) { a |= arena_word(wi + 1u) << 8u; }
+    return a & 0xFFFFu;
+}
+#else
 uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
+#endif
 float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
 
 void main() {
@@ -176,11 +203,15 @@ void main() {
             uint p = idx % WPB;
             uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
             uint bd = (gelem / 32u) * 34u;
+#ifdef WSH2
+            Bs[cc * SP + p] = rw32(bd + 2u + p * 4u); // the four int8 of word p, one or two word loads
+#else
             uint packed = 0u;
             [[unroll]] for (uint b = 0u; b < 4u; b++) {
                 packed |= rb(bd + 2u + p * 4u + b) << (b * 8u);
             }
             Bs[cc * SP + p] = packed;
+#endif
         }
         barrier();
 

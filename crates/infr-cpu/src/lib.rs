@@ -1575,17 +1575,20 @@ impl CpuBackend {
             .cpu_op_hash
             .as_deref()
             .map(|path| op_hash::OpHashTap::new(path, &self.op_hash));
-        let tap_hash = |vals: &[Vec<f32>], id: TensorId| -> (usize, u64) {
+        let tap_hash = |vals: &[Vec<f32>], id: TensorId| -> (usize, u64, String) {
             if g.in_place_inputs().contains(&id) {
                 match bindings.get(id) {
                     Some(b) => (
                         g.desc(id).numel(),
                         infr_core::kernel_cache::fnv1a(&cpu_buf(b).read()),
+                        "in-place".to_string(),
                     ),
-                    None => (0, infr_core::kernel_cache::fnv1a(&[])),
+                    None => (0, infr_core::kernel_cache::fnv1a(&[]), "unbound".to_string()),
                 }
             } else {
-                op_hash::hash_f32(&vals[id.0 as usize])
+                let v = &vals[id.0 as usize];
+                let (n, h) = op_hash::hash_f32(v);
+                (n, h, infr_core::prof::tap_stats_f32(v))
             }
         };
         for (op_idx, op) in g.ops.iter().enumerate() {
@@ -3582,6 +3585,12 @@ impl CpuBackend {
                             buckets.push((e, p0, pair_row.len() - p0));
                         }
                     }
+                    if self.cfg.debug.cpu_op_hash.is_some() {
+                        // DIAGNOSIS: the routing of the last row, next to the per-op tap.
+                        if let Some(rr) = routes.last() {
+                            eprintln!("MOE_ROUTE cpu op{op_idx} idx={:?} w={:?}", rr.idx, rr.w);
+                        }
+                    }
                     let n_pairs = pair_row.len();
                     // The banks, for exactly the experts routing picked. Gate first, down second,
                     // up (split banks only) last.
@@ -3999,6 +4008,33 @@ impl CpuBackend {
                         });
                     }
                     let t_down = t_d.elapsed();
+                    if self.cfg.debug.cpu_op_hash.is_some() {
+                        // DIAGNOSIS: per routed expert of the last row, the L2 norm of its down
+                        // output (per-expert scale already folded in) and that scale.
+                        if let (Some(rr), Some(sp)) = (routes.last(), slot_pair.last()) {
+                            let l2s: Vec<String> = sp
+                                .iter()
+                                .map(|&p| {
+                                    let y = &y_pairs[p * ne..(p + 1) * ne];
+                                    let l2 =
+                                        y.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>();
+                                    format!("{:.4e}", l2.sqrt())
+                                })
+                                .collect();
+                            let sc: Vec<String> = rr
+                                .idx
+                                .iter()
+                                .map(|&e| {
+                                    dscale.as_ref().map_or("-".to_string(), |ds| format!("{:.4e}", ds[e]))
+                                })
+                                .collect();
+                            eprintln!(
+                                "MOE_DOWN cpu op{op_idx} y_scaled_l2=[{}] scale=[{}]",
+                                l2s.join(","),
+                                sc.join(",")
+                            );
+                        }
+                    }
                     if prof_ops {
                         let (mut bmin, mut bmax, mut single) = (usize::MAX, 0usize, 0usize);
                         for &(_, _, c) in &buckets {

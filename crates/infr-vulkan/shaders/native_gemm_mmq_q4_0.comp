@@ -82,11 +82,38 @@ shared float Bdl[BN];
 // this expert's slot byte base; rb() reads a byte through it. The LUT stores the SLOT INDEX,
 // scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
+#ifdef HAVE_ARENA_BYTE
+uint rb(uint byte) { return arena_byte(byte); } // Adreno word-index miscompile, see native_weight_addr.glsl
+#else
 uint rb(uint byte) { return (arena_word(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+#endif
 #else
 uint rb(uint byte) { return (nw[byte >> 2] >> ((byte & 3u) * 8u)) & 0xFFu; }
 #endif
+#ifdef WSH2
+// Word reads for the Adreno build (-DNO_CLUSTERED -DWREAD=6, see native_weight_addr.glsl): every
+// word index is `byte offset >> WSH2`, the shift count the driver's compiler cannot fold into the
+// lane-varying `block * 18` product. Same integers as the rb() assembly, any byte alignment.
+// Unaligned u32 at `byte`: one word load when it sits on a word, else two words funnelled.
+uint rw32(uint byte) {
+    uint wi = byte >> WSH2;
+    uint sh = (byte & 3u) << 3u;
+    uint a = arena_word(wi);
+    if (sh == 0u) { return a; }
+    return (a >> sh) | (arena_word(wi + 1u) << (32u - sh));
+}
+// u16 at `byte`: one word load unless it straddles a word (byte % 4 == 3, not reached by the
+// even block offsets of this format).
+uint ru16(uint byte) {
+    uint wi = byte >> WSH2;
+    uint sh = (byte & 3u) << 3u;
+    uint a = arena_word(wi) >> sh;
+    if (sh == 24u) { a |= arena_word(wi + 1u) << 8u; }
+    return a & 0xFFFFu;
+}
+#else
 uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
+#endif
 float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
 
 void main() {
@@ -151,6 +178,23 @@ void main() {
         }
         // stage weights: BN cols × WPB words — unpack nibble, center by -8 into signed int8 (same
         // convention as Q6_K's `q-32`/Q5_0's `q5-16` centering; no highbit field to OR in).
+#ifdef WSH2
+        // Four qs bytes in one u32 (rw32): their low nibbles are staged word p, their high nibbles
+        // staged word p + 4, so each u32 is read once and feeds both. Per byte, `nibble - 8` as
+        // int8 is the nibble with bit 3 flipped and then sign-extended from bit 3 (0x8 * 0x1E =
+        // 0xF0, no carry between bytes) — the same value as the rb() loop below.
+        for (uint idx = li; idx < BN * (WPB / 2u); idx += THREADS) {
+            uint cc = idx / (WPB / 2u);
+            uint p = idx % (WPB / 2u);
+            uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
+            uint bd = (gelem / 32u) * 18u;
+            uint q = rw32(bd + 2u + p * 4u);
+            uint lo = (q & 0x0F0F0F0Fu) ^ 0x08080808u;
+            uint hi = ((q >> 4u) & 0x0F0F0F0Fu) ^ 0x08080808u;
+            Bs[cc * SP + p] = lo | ((lo & 0x08080808u) * 0x1Eu);
+            Bs[cc * SP + p + WPB / 2u] = hi | ((hi & 0x08080808u) * 0x1Eu);
+        }
+#else
         for (uint idx = li; idx < BN * WPB; idx += THREADS) {
             uint cc = idx / WPB;
             uint p = idx % WPB;
@@ -164,6 +208,7 @@ void main() {
             }
             Bs[cc * SP + p] = packed;
         }
+#endif
         barrier();
 
         int qsum[TM][TN];

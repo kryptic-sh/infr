@@ -24,6 +24,7 @@ pub(crate) use util::*;
 mod kv;
 pub use kv::MoeConfig;
 pub mod grammar;
+mod head_q4;
 #[cfg(feature = "mutations")]
 pub mod mutation;
 /// N-slot concurrent generation (`infr serve --parallel N`) — see [`parallel::ParallelSeam`].

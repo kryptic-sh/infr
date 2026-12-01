@@ -39,8 +39,16 @@ shared float red[2u * 64u];
 // single macro.
 #include "native_weight_addr.glsl"
 #define NW(i) arena_word(i)
+// Every "shift by 2" in this file goes through MSH: on the Adreno 830 the driver's compiler
+// mis-simplifies a constant `>> 2` of a lane-varying product (see WSH2 in native_weight_addr.glsl),
+// which sent these int8 kernels to the wrong weight word (NaN on the real model's 13-row prefill).
+#ifdef WSH2
+#define MSH WSH2
+#else
+#define MSH 2u
+#endif
 
-uint rb(uint byte) { return (NW(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+uint rb(uint byte) { return (NW(byte >> MSH) >> ((byte & 3u) * 8u)) & 0xFFu; }
 uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
 float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
 
@@ -125,7 +133,7 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
 // instead of a 16-way dynamic index — same values, bit-identical, cheaper ALU.
 const uint KV_IQ4NL_W[4] = uint[](0xBFAD9881u, 0xF6EADDCFu, 0x26190D01u, 0x71594535u);
 int kv_iq4nl(uint idx) {
-    return bitfieldExtract(int(KV_IQ4NL_W[idx >> 2u]), int((idx & 3u) << 3u), 8);
+    return bitfieldExtract(int(KV_IQ4NL_W[idx >> MSH]), int((idx & 3u) << 3u), 8);
 }
 float dpsub(uint gelem, uint qaw[8], float da, float sa) {
     uint p = gelem % 256u;
@@ -136,7 +144,7 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
     uint lo = (rb(bd + 4u + (ib >> 1u)) >> (4u * (ib & 1u))) & 0xFu;
     uint hi = (scales_h >> (2u * ib)) & 3u;
     float dl = d * float(int(lo | (hi << 4u)) - 32);
-    uint qw = (bd + 8u + 16u * ib) >> 2u;   // word-aligned qs base for this sub-block
+    uint qw = (bd + 8u + 16u * ib) >> MSH;   // word-aligned qs base for this sub-block
     int dp = 0;
     for (uint j = 0u; j < 4u; j++) {
         uint q = NW(qw + j);               // qs[4j..4j+3]

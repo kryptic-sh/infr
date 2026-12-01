@@ -53,6 +53,13 @@ layout(binding = 4) buffer YB { float y_buf[]; };
 // instead of inheriting native_decode.glsl's.
 #include "native_weight_addr.glsl"
 #define NW(i) arena_word(i)
+// Every "shift by 2" in this file goes through MSH — see native_mmv.comp (Adreno 830 mis-simplifies
+// a constant `>> 2` of a lane-varying product).
+#ifdef WSH2
+#define MSH WSH2
+#else
+#define MSH 2u
+#endif
 // Wide 4-word read: NW4 (b128, saddr) comes from native_weight_addr.glsl, letting the dp4a weight
 // loads issue one b128 instead of four b32 — the streamed-vs-resident decode gap (see the arena ref
 // doc). Same words as NW(base+j) — bit-identical.
@@ -60,17 +67,17 @@ layout(binding = 4) buffer YB { float y_buf[]; };
 #define NW4(wbase) uvec4(nw[(wbase)], nw[(wbase) + 1u], nw[(wbase) + 2u], nw[(wbase) + 3u])
 #endif
 
-uint rb(uint byte) { return (NW(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+uint rb(uint byte) { return (NW(byte >> MSH) >> ((byte & 3u) * 8u)) & 0xFFu; }
 uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
 #ifdef FMT_Q3K
 // Unaligned u32 via two word loads + funnel shift (same as native_decode.glsl's ru32u — Q3_K's
 // 110-byte blocks are only 2-aligned). #ifdef-guarded so the pre-existing Q4K/Q6K SPIR-V stays
 // byte-identical.
 uint ru32u(uint byte) {
-    uint w0 = NW(byte >> 2u);
+    uint w0 = NW(byte >> MSH);
     uint sh = (byte & 3u) << 3u;
     if (sh == 0u) { return w0; }
-    return (w0 >> sh) | (NW((byte >> 2u) + 1u) << (32u - sh));
+    return (w0 >> sh) | (NW((byte >> MSH) + 1u) << (32u - sh));
 }
 #endif
 float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
@@ -98,7 +105,7 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
     // qbase is always word-aligned (bd = sb·144, 144 % 4 == 0; +16 +32·k) — load each 4-byte
     // quant word ONCE and nibble-mask it packed, same as native_mmv_mrow.comp's wdec, instead of
     // 4 rb() byte loads + shift + re-pack per word.
-    uint qword = (bd + 16u + (sub >> 1u) * 32u) >> 2u;
+    uint qword = (bd + 16u + (sub >> 1u) * 32u) >> MSH;
     bool lo = (sub & 1u) == 0u;
     int dp = 0;
     uvec4 wA = NW4(qword); uvec4 wB = NW4(qword + 4u); // b128: qword is 16B-aligned (144%16==0)
@@ -116,7 +123,7 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
 // word-parallel unpack as `native_mmv_mrow.comp`'s FMT_Q5K wdec (see that file's doc for the qh
 // bit-plane derivation) — this is the m=1 decode twin, dot-reduced per-lane instead of packed into
 // qp[8] for a multi-row caller.
-uint qhword_q5k(uint bd) { return (bd + 16u) >> 2u; }
+uint qhword_q5k(uint bd) { return (bd + 16u) >> MSH; }
 float dpsub(uint gelem, uint qaw[8], float da, float sa) {
     uint bd = (gelem / 256u) * 176u;
     uint sub = (gelem / 32u) & 7u;
@@ -125,7 +132,7 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
     uvec2 km = k4(sub, bd + 4u);
     float dl = d * float(km.x);
     float mm = dmin * float(km.y);
-    uint qlword = (bd + 48u + (sub >> 1u) * 32u) >> 2u;
+    uint qlword = (bd + 48u + (sub >> 1u) * 32u) >> MSH;
     uint qhword = qhword_q5k(bd);
     bool lo = (sub & 1u) == 0u;
     int dp = 0;
@@ -193,7 +200,7 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
     float dl0 = d * float(sb0 & 0xFu);  float ml0 = dmin * float(sb0 >> 4u);
     float dl1 = d * float(sb1 & 0xFu);  float ml1 = dmin * float(sb1 >> 4u);
     uint shift = 2u * ((p0 % 128u) / 32u);
-    uint qw = (bd + 16u + 32u * (p0 / 128u)) >> 2u; // aligned word base of this run's 2-bit codes
+    uint qw = (bd + 16u + 32u * (p0 / 128u)) >> MSH; // aligned word base of this run's 2-bit codes
     int dp0 = 0; int dp1 = 0;   // Σ q·qa per 16-elem scale group
     int s0 = 0;  int s1 = 0;    // Σ qa per 16-elem scale group (dp4a vs packed ones)
     for (uint j = 0u; j < 8u; j++) {
@@ -228,10 +235,10 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
     aux[2] = ((a0 >> 4u) & k2) | (((tmp >> 4u) & k1) << 4u);
     aux[3] = ((a1 >> 4u) & k2) | (((tmp >> 6u) & k1) << 4u);
     aux[0] = (a0 & k2) | ((tmp & k1) << 4u);
-    aux[1] = (a1 & k2) | (((tmp >> 2u) & k1) << 4u);
+    aux[1] = (a1 & k2) | (((tmp >> MSH) & k1) << 4u);
     uint is0 = p0 / 16u;
-    uint sb0 = (aux[is0 >> 2u] >> ((is0 & 3u) * 8u)) & 0xFFu;
-    uint sb1 = (aux[(is0 + 1u) >> 2u] >> (((is0 + 1u) & 3u) * 8u)) & 0xFFu;
+    uint sb0 = (aux[is0 >> MSH] >> ((is0 & 3u) * 8u)) & 0xFFu;
+    uint sb1 = (aux[(is0 + 1u) >> MSH] >> (((is0 + 1u) & 3u) * 8u)) & 0xFFu;
     float sc0 = float(sgn8(sb0) - 32);
     float sc1 = float(sgn8(sb1) - 32);
     uint n = p0 / 128u;

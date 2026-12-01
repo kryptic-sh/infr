@@ -46,6 +46,14 @@ pub(crate) fn tensor_resident_bytes(dtype: infr_core::DType, numel: usize, nbyte
     }
 }
 
+/// Resident VRAM bytes for tensor `t` of `g`, in the form the runner uploads it: its file form for
+/// every tensor ([`tensor_resident_bytes`]) but the one `INFR_HEAD_Q4` re-quantizes at load
+/// ([`crate::head_q4`]), which counts at its re-quantized size.
+pub(crate) fn upload_resident_bytes(g: &Gguf, t: &infr_core::TensorInfo) -> u64 {
+    let (dtype, nbytes) = crate::head_q4::upload_form(g.tensors(), t);
+    tensor_resident_bytes(dtype, t.shape.iter().product(), nbytes)
+}
+
 /// Sum the resident weight footprint across all tensors (MoE-aware). Enumerating every tensor means
 /// stacked expert tensors are counted in full, so this is correct for MoE the moment the arch is
 /// supported. `token_embd` counts at its NATIVE upload size like every other tensor: the runner
@@ -54,14 +62,14 @@ pub(crate) fn tensor_resident_bytes(dtype: infr_core::DType, numel: usize, nbyte
 /// f16 copy (`numel*2`), overstating a big-vocab model by GiBs — gemma-4-31B (262k vocab, Q6_K
 /// embd) carried a phantom +1.6 GiB that alone pushed the dense placement into streaming a model
 /// whose weights fit resident. (The rare host-embed fallback paths keep the table off-VRAM, so
-/// counting it is the safe over-estimate direction there.)
+/// counting it is the safe over-estimate direction there.) Under `INFR_HEAD_Q4` a tied Q8_0 table
+/// counts at the Q4_0 size the runner uploads it as ([`upload_resident_bytes`]).
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub fn weight_footprint(g: &Gguf) -> WeightFootprint {
     let mut dense = 0u64;
     let mut expert = 0u64;
     for t in g.tensors() {
-        let numel: usize = t.shape.iter().product();
-        let bytes = tensor_resident_bytes(t.dtype, numel, t.nbytes);
+        let bytes = upload_resident_bytes(g, t);
         if t.name.contains("_exps") {
             expert += bytes;
         } else {

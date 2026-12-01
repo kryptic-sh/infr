@@ -93,7 +93,11 @@ shared float Bdl[BN];
 // this expert's slot byte base; rb() reads a byte through it. The LUT stores the SLOT INDEX,
 // scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
+#ifdef HAVE_ARENA_BYTE
+uint rb(uint byte) { return arena_byte(byte); } // Adreno word-index miscompile, see native_weight_addr.glsl
+#else
 uint rb(uint byte) { return (arena_word(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+#endif
 #else
 uint rb(uint byte) { return (nw[byte >> 2] >> ((byte & 3u) * 8u)) & 0xFFu; }
 #endif

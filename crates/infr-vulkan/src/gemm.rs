@@ -118,6 +118,62 @@ pub(crate) fn native_streamed_build_spv(
     }
 }
 
+/// Outputs one workgroup of a row-wise GEMV build ([`native_rowwise_build_spv`]) computes: its
+/// `local_size_x`, one output per thread.
+pub(crate) const GEMV_ROWWISE_OUTPUTS: u32 = 64;
+
+/// Whether `INFR_GEMV_ROWWISE=1` asks the plain decode GEMV to take its row-wise build where one
+/// exists. Experiment switch, off by default; read once per process.
+pub(crate) fn gemv_rowwise_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("INFR_GEMV_ROWWISE").is_ok_and(|v| v == "1"))
+}
+
+/// The row-wise build of [`native_streamed_build_spv`]'s kernel (`native_gemv.comp -DROWWISE`):
+/// each thread computes one whole output serially, [`GEMV_ROWWISE_OUTPUTS`] per workgroup, with no
+/// shared memory and no barrier. Same push constants and bindings; the caller dispatches
+/// `ceil(rows * out_f / GEMV_ROWWISE_OUTPUTS)` workgroups. `None` for a dtype without the build
+/// (only Q4_0 and Q8_0 have one).
+pub(crate) fn native_rowwise_build_spv(
+    dtype: infr_core::DType,
+    res: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    use infr_core::DType::*;
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            Some(($name, s))
+        }};
+    }
+    match (dtype, res) {
+        (Q4_0, false) => v!("native_q4_0_rw"),
+        (Q4_0, true) => v!("native_q4_0_rw_res"),
+        (Q8_0, false) => v!("native_q8_0_rw"),
+        (Q8_0, true) => v!("native_q8_0_rw_res"),
+        _ => None,
+    }
+}
+
+/// The plain decode GEMV to dispatch for `dtype` and how many outputs each of its workgroups
+/// computes: the row-wise build under [`gemv_rowwise_enabled`] where one exists, else the
+/// cooperative build (one output per workgroup). `None` for a dtype without a native GEMV build.
+pub(crate) fn native_plain_gemv_spv(
+    dtype: infr_core::DType,
+    res: bool,
+) -> Option<(&'static str, &'static [u32], u32)> {
+    if gemv_rowwise_enabled() {
+        if let Some((name, spv)) = native_rowwise_build_spv(dtype, res) {
+            return Some((name, spv, GEMV_ROWWISE_OUTPUTS));
+        }
+    }
+    native_streamed_build_spv(dtype, res).map(|(name, spv)| (name, spv, 1))
+}
+
 /// SPIR-V (kernel-cache name + words) for [`native_mrow_kernel_name`]'s pick — the multi-row GEMV's
 /// weight read from a `bufferDeviceAddress` arena; the sole weight build. Production dispatches it
 /// via [`crate::recorder::Recorder::linear_native_mrow`]; parity tests call the streamed entry

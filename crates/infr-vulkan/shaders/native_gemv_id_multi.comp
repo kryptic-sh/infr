@@ -76,9 +76,15 @@ shared float part[8];   // one partial per subgroup (64 threads / min 8-wide sub
 #define NW(i) arena_word(i)
 #endif
 
+#if defined(FMT_Q4_0) && defined(WSH2)
+#define DQDOT_X(i) x_buf[i]
+#endif
 #include "native_decode.glsl"
 
 float dqsub(uint gstart, uint xoff) {
+#ifdef HAVE_DQDOT
+    return dqdot(gstart, xoff);
+#endif
     float v[32];
     dqblk(gstart, v);
     float a = 0.0;

@@ -194,6 +194,19 @@ pub fn run_graph(
         };
         let b = be.alloc(bytes.len().max(4), usage).expect("alloc input");
         be.upload(b.as_ref(), bytes).expect("upload");
+        if std::env::var_os("INFR_DUMP_GOT").is_some() && usage == BufferUsage::Weights {
+            let mut back = vec![0u8; bytes.len()];
+            match be.download(b.as_ref(), &mut back) {
+                Ok(()) => {
+                    let bad: Vec<usize> = (0..bytes.len()).filter(|&i| back[i] != bytes[i]).collect();
+                    eprintln!(
+                        "DUMP weight readback len={} mismatches={} first={:?} addr={:?}",
+                        bytes.len(), bad.len(), &bad[..bad.len().min(8)], b.device_addr()
+                    );
+                }
+                Err(e) => eprintln!("DUMP weight readback failed: {e}"),
+            }
+        }
         bufs.push((*id, b));
     }
     let ob = be
@@ -374,10 +387,32 @@ pub fn check_linear(be: &dyn Backend, case: LinearCase, tol: f32) -> CaseReport 
     let got = run_graph(
         be,
         &g,
-        &[(xid, f32_bytes(&x)), (wid, w_bytes)],
+        &[(xid, f32_bytes(&x)), (wid, w_bytes.clone())],
         dst,
         m * out_f,
     );
+    if std::env::var_os("INFR_DUMP_GOT").is_some() && m == 1 {
+        let sx: f32 = x.iter().sum();
+        eprintln!("DUMP {dtype:?} sumx={sx} got={:?} want={:?}", &got[..out_f.min(8)], &want[..out_f.min(8)]);
+        // Probe expectations for formats whose f16 d sits at block byte 0.
+        let s = block_spec(dtype);
+        let nb = in_f / s.block_elems;
+        let (mut eb, mut ed) = (vec![0f64; out_f], vec![0f64; out_f]);
+        let mut bad = Vec::new();
+        for o in 0..out_f {
+            for b in 0..nb {
+                let off = (o * nb + b) * s.block_bytes;
+                let bits = u16::from_le_bytes([w_bytes[off], w_bytes[off + 1]]);
+                let d = half::f16::from_bits(bits).to_f32() as f64;
+                if !d.is_finite() || d.abs() > 1e3 { bad.push((o, b, bits)); }
+                let sx: f64 = x[b * s.block_elems..(b + 1) * s.block_elems].iter().map(|&v| v as f64).sum();
+                eb[o] += bits as f64 * sx;
+                ed[o] += d * sx;
+            }
+        }
+        eprintln!("DUMP {dtype:?} wbytes0..20={:?}", &w_bytes[..20]);
+        eprintln!("DUMP {dtype:?} probe_bits={:?} probe_d={:?} odd_d={:?}", &eb[..out_f.min(8)], &ed[..out_f.min(8)], &bad[..bad.len().min(6)]);
+    }
     score(case, &want, &got, tol)
 }
 

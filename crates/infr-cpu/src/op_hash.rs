@@ -99,7 +99,7 @@ impl OpHashTap {
         op_idx: usize,
         op: &Op,
         write: bool,
-        hash: impl Fn(TensorId) -> (usize, u64),
+        hash: impl Fn(TensorId) -> (usize, u64, String),
     ) {
         let (reads, writes) = op.io();
         let ids = if write { writes } else { reads };
@@ -109,9 +109,9 @@ impl OpHashTap {
             if !write && matches!(g.tensors[id.0 as usize].kind, TensorKind::Weight) {
                 continue;
             }
-            let (n, h) = hash(id);
+            let (n, h, stats) = hash(id);
             self.lines.push_str(&format!(
-                "b{} g{} op{op_idx} {tag} t{} n={n} {h:016x} {label}\n",
+                "b{} g{} op{op_idx} {tag} t{} n={n} {h:016x} {label} | {stats}\n",
                 self.backend, self.graph, id.0
             ));
         }

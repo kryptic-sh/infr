@@ -865,11 +865,21 @@ pub(crate) enum SubgroupMode {
 
 /// Subgroup operations every kernel module needs: `wave64.glsl` is included by every kernel that
 /// uses subgroups, and declares its clustered operations whether or not `W64` is live.
+#[cfg(not(infr_no_clustered))]
 pub(crate) const REQUIRED_SUBGROUP_OPS: vk::SubgroupFeatureFlags =
     vk::SubgroupFeatureFlags::from_raw(
         vk::SubgroupFeatureFlags::BASIC.as_raw()
             | vk::SubgroupFeatureFlags::ARITHMETIC.as_raw()
             | vk::SubgroupFeatureFlags::CLUSTERED.as_raw(),
+    );
+/// Built with INFR_NO_CLUSTERED=1: `wave64.glsl` emulates the clustered operations with
+/// subgroupShuffleXor, so shuffle replaces clustered (drivers such as Qualcomm Adreno's lack it).
+#[cfg(infr_no_clustered)]
+pub(crate) const REQUIRED_SUBGROUP_OPS: vk::SubgroupFeatureFlags =
+    vk::SubgroupFeatureFlags::from_raw(
+        vk::SubgroupFeatureFlags::BASIC.as_raw()
+            | vk::SubgroupFeatureFlags::ARITHMETIC.as_raw()
+            | vk::SubgroupFeatureFlags::SHUFFLE.as_raw(),
     );
 
 /// Decide the [`SubgroupMode`], or refuse the device with the reason.

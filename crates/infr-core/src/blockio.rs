@@ -28,13 +28,21 @@
 //! that file was mapped. A rename into place is not a change — this descriptor stays on the intact
 //! old inode, which is exactly what `infr pull` relies on (backlog B30); an in-place rewrite or a
 //! truncation is, and it fails the read by name.
+//!
+//! Those reads go through the page cache, so a block the pager keeps is in memory twice until the
+//! kernel reclaims its copy. Two opt-in experiments keep it out, both off unless asked for and
+//! both Linux/Android only ([`ReadMode`]): `INFR_DIRECT_IO=1` reads through a second, `O_DIRECT`
+//! descriptor, and `INFR_DROP_CACHE=1` tells the kernel to drop each range right after a buffered
+//! read of it.
 
 use crate::error::{Error, Result};
 use crate::pager::BlockId;
-use infr_plat::fileio::{read_exact_at, reopen_for_reads};
+use infr_plat::fileio::{
+    drop_page_cache, read_at, read_exact_at, read_exact_at_aligned, reopen_direct, reopen_for_reads,
+};
 use std::fs::File;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::SystemTime;
 
 /// One contiguous byte range of the model file.
@@ -146,6 +154,41 @@ struct ShardIo {
     /// First offset of the concatenated address space this file serves. Zero for the first shard,
     /// hence for every single-file model.
     base: u64,
+    /// The same file opened to bypass the page cache, when [`ReadMode::open_direct`] asked for it
+    /// and the open worked. Reads go through it until one fails (`direct_off`).
+    direct: Option<File>,
+    /// Set by the first direct read that failed for a reason other than the end of the file; from
+    /// then on every read of this shard takes the buffered path.
+    direct_off: AtomicBool,
+    /// [`ReadMode::drop_cache`].
+    drop_cache: bool,
+}
+
+/// Set to `1` to read blocks through an `O_DIRECT` descriptor. Any other value, or unset: off.
+const DIRECT_IO_ENV: &str = "INFR_DIRECT_IO";
+/// Set to `1` to drop each range from the page cache after a buffered read of it. Any other
+/// value, or unset: off.
+const DROP_CACHE_ENV: &str = "INFR_DROP_CACHE";
+
+/// How block bytes are kept out of the page cache, if at all. The default — both off — is the
+/// plain buffered read.
+#[derive(Clone, Copy, Default)]
+struct ReadMode {
+    /// Opens the descriptor block reads go through instead of the buffered one:
+    /// [`infr_plat::fileio::reopen_direct`] outside tests. `None` reads buffered.
+    open_direct: Option<fn(&File) -> std::io::Result<File>>,
+    /// After each buffered read, ask the OS to drop that range from its cache.
+    drop_cache: bool,
+}
+
+impl ReadMode {
+    fn from_env() -> Self {
+        let on = |key| std::env::var_os(key).is_some_and(|v| v == "1");
+        Self {
+            open_direct: on(DIRECT_IO_ENV).then_some(reopen_direct),
+            drop_cache: on(DROP_CACHE_ENV),
+        }
+    }
 }
 
 /// Reads blocks from the open model file (or shard set) with positioned reads.
@@ -179,10 +222,14 @@ impl FileBlockIo {
     /// both are reads that silently return the wrong bytes. [`BlockIo::read_block`] keeps checking
     /// the same stamp afterwards.
     pub fn from_handles(handles: &[ShardHandle<'_>]) -> Result<Self> {
+        Self::from_handles_in(handles, ReadMode::from_env())
+    }
+
+    fn from_handles_in(handles: &[ShardHandle<'_>], mode: ReadMode) -> Result<Self> {
         let mut out = Vec::with_capacity(handles.len());
         let mut base = 0u64;
         for h in handles {
-            let s = Self::open_one(h, base)?;
+            let s = Self::open_one(h, base, mode)?;
             base = base.checked_add(s.stamp.len).ok_or_else(|| {
                 Error::Loader("model shard set is larger than u64 bytes".to_string())
             })?;
@@ -191,7 +238,7 @@ impl FileBlockIo {
         Ok(Self { shards: out })
     }
 
-    fn open_one(h: &ShardHandle<'_>, base: u64) -> Result<ShardIo> {
+    fn open_one(h: &ShardHandle<'_>, base: u64, mode: ReadMode) -> Result<ShardIo> {
         let files = (0..HANDLES_PER_FILE)
             .map(|_| reopen_for_reads(h.file))
             .collect::<std::io::Result<Vec<_>>>()?;
@@ -205,13 +252,40 @@ impl FileBlockIo {
                 h.stamp.describe_change(&now)
             )));
         }
+        let direct = mode
+            .open_direct
+            .and_then(|open| Self::open_direct(open, h));
         Ok(ShardIo {
             files,
             next: AtomicUsize::new(0),
             stamp: h.stamp,
             path: h.path.display().to_string(),
             base,
+            direct,
+            direct_off: AtomicBool::new(false),
+            drop_cache: mode.drop_cache,
         })
+    }
+
+    /// The page-cache-bypassing descriptor for `h`, or `None` — with a warning, and buffered
+    /// reads from then on — when it cannot be opened or does not stamp as the mapped file.
+    fn open_direct(open: fn(&File) -> std::io::Result<File>, h: &ShardHandle<'_>) -> Option<File> {
+        let why = match open(h.file) {
+            Ok(direct) => match FileStamp::of(&direct) {
+                Ok(now) if now == h.stamp => return Some(direct),
+                Ok(now) => format!(
+                    "it is not the mapped file ({})",
+                    h.stamp.describe_change(&now)
+                ),
+                Err(e) => format!("it could not be stamped: {e}"),
+            },
+            Err(e) => e.to_string(),
+        };
+        tracing::warn!(
+            "{DIRECT_IO_ENV}: no direct descriptor for {} ({why}); reading it buffered",
+            h.path.display()
+        );
+        None
     }
 
     /// The model's total length at open — what a caller bounds-checks its extents against. The sum
@@ -260,6 +334,43 @@ impl ShardIo {
     /// different handles (see `files`).
     fn file(&self) -> &File {
         &self.files[self.next.fetch_add(1, Ordering::Relaxed) % self.files.len()]
+    }
+
+    /// Fill `buf` from this file's `offset`.
+    ///
+    /// Through the direct descriptor when there is a working one; otherwise, and whenever a direct
+    /// read fails, through a buffered handle — so the direct path can only ever fail a read the
+    /// buffered one fails too, and the error reported is the buffered one's. A direct read that
+    /// ran out of file is retried buffered without giving up on the descriptor (the file was
+    /// truncated, which the caller's stamp check reports); any other failure, `EINVAL` from a
+    /// filesystem that will not do direct I/O being the expected one, turns the direct path off
+    /// for this file for good, with one warning.
+    fn read(&self, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+        if let Some(direct) = &self.direct {
+            if !self.direct_off.load(Ordering::Relaxed) {
+                match read_exact_at_aligned(buf, offset, |b, at| read_at(direct, b, at)) {
+                    Ok(()) => return Ok(()),
+                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {}
+                    Err(e) => {
+                        if !self.direct_off.swap(true, Ordering::Relaxed) {
+                            tracing::warn!(
+                                "{DIRECT_IO_ENV}: direct read of {} bytes at {offset} of {} \
+                                 failed ({e}); reading it buffered from now on",
+                                buf.len(),
+                                self.path
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let file = self.file();
+        read_exact_at(file, buf, offset)?;
+        if self.drop_cache {
+            // Advisory, and `Unsupported` off Linux: the read succeeded either way.
+            let _ = drop_page_cache(file, offset, buf.len() as u64);
+        }
+        Ok(())
     }
 
     /// What changed in this file since it was mapped, or `None` while it still stamps the same.
@@ -457,12 +568,11 @@ fn read_pieces<'a>(
         let handles: Vec<_> = placed
             .into_iter()
             .map(|(shard, e, buf)| {
-                s.spawn(move || {
-                    read_exact_at(shard.file(), buf, e.offset).map_err(|err| (shard, e, err))
-                })
+                s.spawn(move || shard.read(buf, e.offset).map_err(|err| (shard, e, err)))
             })
             .collect();
-        first_err = read_exact_at(last_shard.file(), last_dst, last.offset)
+        first_err = last_shard
+            .read(last_dst, last.offset)
             .map_err(|err| (last_shard, last, err))
             .err();
         for h in handles {
@@ -1104,6 +1214,182 @@ mod tests {
         let mut dst = vec![0u8; 2 * each];
         let err = io.read_block(&desc, &mut dst).expect_err("must reject");
         assert!(err.to_string().contains("short read"), "unexpected: {err}");
+    }
+
+    /// A reader in direct mode whose "direct" descriptor is an ordinary one, so the aligned path
+    /// runs on a host with no `O_DIRECT`. What it would get wrong on a real direct descriptor —
+    /// an unaligned offset, length or buffer — trips the debug assertion in
+    /// `infr_plat::fileio::read_exact_at_aligned` here instead of an `EINVAL` there.
+    fn open_aligned(path: &Path) -> FileBlockIo {
+        let mapped = Mapped::open(path);
+        let mode = ReadMode {
+            open_direct: Some(reopen_for_reads),
+            drop_cache: false,
+        };
+        let io = FileBlockIo::from_handles_in(&[mapped.handle()], mode).expect("open");
+        assert!(io.shards[0].direct.is_some(), "direct mode did not engage");
+        io
+    }
+
+    fn still_direct(io: &FileBlockIo) -> bool {
+        !io.shards[0].direct_off.load(Ordering::Relaxed)
+    }
+
+    /// Extents at offsets and lengths nobody aligned — one inside a block, one crossing several,
+    /// one running to the last byte of a file whose final block is partial — laid down in the
+    /// order listed, through the direct path and not its fallback.
+    #[test]
+    fn the_direct_path_reads_unaligned_extents_in_order() {
+        let (f, bytes) = ramp_file(5 * 4096 + 123);
+        let io = open_aligned(f.path());
+        let tail_at = 3 * 4096 + 77;
+        let desc = BlockDesc {
+            id: 20,
+            extents: vec![
+                BlockExtent {
+                    offset: 4100,
+                    len: 10,
+                },
+                BlockExtent {
+                    offset: tail_at as u64,
+                    len: bytes.len() - tail_at,
+                },
+                BlockExtent {
+                    offset: 1001,
+                    len: 9000,
+                },
+                // Aligned offset and length: the no-bounce case when the slot is aligned too.
+                BlockExtent {
+                    offset: 4096,
+                    len: 8192,
+                },
+            ],
+        };
+        let want: Vec<u8> = [
+            &bytes[4100..4110],
+            &bytes[tail_at..],
+            &bytes[1001..10_001],
+            &bytes[4096..12_288],
+        ]
+        .concat();
+        // A padded slot, as the pager's are: the tail must survive the bounce copy too.
+        let mut dst = vec![0xAAu8; want.len() + 32];
+        io.read_block(&desc, &mut dst).expect("read");
+        assert_eq!(&dst[..want.len()], &want[..]);
+        assert_eq!(&dst[want.len()..], &[0xAAu8; 32], "padding was overwritten");
+        assert!(still_direct(&io), "the read fell back to the buffered path");
+    }
+
+    /// The direct path under the fan-out: pieces read on spawned threads, each with its own
+    /// bounce buffer, must land where the buffered ones do.
+    #[test]
+    fn the_direct_path_reads_a_concurrent_block() {
+        let each = 3 * MIN_CHUNK;
+        let (f, bytes) = ramp_file(2 * each + 1000);
+        let io = open_aligned(f.path());
+        let desc = BlockDesc {
+            id: 21,
+            extents: vec![
+                BlockExtent {
+                    offset: each as u64 + 1000,
+                    len: each,
+                },
+                BlockExtent {
+                    offset: 3,
+                    len: each,
+                },
+            ],
+        };
+        assert!(
+            plan_pieces(&desc.extents).len() > 1,
+            "this test must engage the concurrent path"
+        );
+        let mut dst = vec![0u8; 2 * each];
+        io.read_block(&desc, &mut dst).expect("read");
+        assert_eq!(&dst[..each], &bytes[each + 1000..2 * each + 1000]);
+        assert_eq!(&dst[each..], &bytes[3..each + 3]);
+        assert!(still_direct(&io), "the read fell back to the buffered path");
+    }
+
+    /// A direct descriptor that cannot be opened (no `O_DIRECT` here, a filesystem refusing the
+    /// flag) must cost nothing but the bypass: the reader is built and reads buffered.
+    #[test]
+    fn a_direct_open_that_fails_leaves_buffered_reads() {
+        let (f, bytes) = ramp_file(4096);
+        let mapped = Mapped::open(f.path());
+        let mode = ReadMode {
+            open_direct: Some(|_| Err(std::io::Error::from(std::io::ErrorKind::InvalidInput))),
+            drop_cache: false,
+        };
+        let io = FileBlockIo::from_handles_in(&[mapped.handle()], mode).expect("open");
+        assert!(io.shards[0].direct.is_none());
+        let mut dst = vec![0u8; 256];
+        io.read_block(&one_extent(22, 1000, 256), &mut dst)
+            .expect("read");
+        assert_eq!(dst, bytes[1000..1256]);
+    }
+
+    /// A direct descriptor whose READS fail — what a filesystem that accepts the flag and then
+    /// answers `EINVAL` looks like — must not fail the block: that read and every later one is
+    /// served buffered. A directory stands in for it: reading one is an error on every Unix.
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_direct_read_falls_back_for_good() {
+        let (f, bytes) = ramp_file(4096);
+        let mut io = open_aligned(f.path());
+        io.shards[0].direct = Some(File::open(std::env::temp_dir()).expect("open a directory"));
+        for _ in 0..2 {
+            let mut dst = vec![0u8; 256];
+            io.read_block(&one_extent(23, 1000, 256), &mut dst)
+                .expect("the buffered path must serve what the direct one could not");
+            assert_eq!(dst, bytes[1000..1256]);
+            assert!(!still_direct(&io), "the failed direct path stayed on");
+        }
+    }
+
+    /// A truncation under the direct path reports what it reports under the buffered one — the
+    /// change and the short read — and does not switch the direct path off: nothing is wrong
+    /// with the descriptor.
+    #[test]
+    fn a_truncation_under_the_direct_path_fails_the_block_by_name() {
+        let (f, _) = ramp_file(3 * 4096);
+        let io = open_aligned(f.path());
+        File::options()
+            .write(true)
+            .open(f.path())
+            .expect("reopen")
+            .set_len(4096 + 64)
+            .expect("truncate");
+        let mut dst = vec![0u8; 4096];
+        let msg = io
+            .read_block(&one_extent(24, 4096 + 10, 4096), &mut dst)
+            .expect_err("must reject")
+            .to_string();
+        assert!(
+            msg.contains("changed while it was being streamed") && msg.contains("short read"),
+            "unexpected: {msg}"
+        );
+        assert!(still_direct(&io));
+    }
+
+    /// Both switches as `from_env` sets them, on whatever this host is: a real `O_DIRECT`
+    /// descriptor where the filesystem gives one, the fallback where it does not, and the cache
+    /// drop after any buffered read. Whichever runs, the bytes are the file's.
+    #[test]
+    fn the_real_direct_and_drop_cache_modes_read_the_file() {
+        let (f, bytes) = ramp_file(5 * 4096 + 123);
+        for open_direct in [None, Some(reopen_direct as fn(&File) -> _)] {
+            let mapped = Mapped::open(f.path());
+            let mode = ReadMode {
+                open_direct,
+                drop_cache: true,
+            };
+            let io = FileBlockIo::from_handles_in(&[mapped.handle()], mode).expect("open");
+            let mut dst = vec![0u8; bytes.len() - 4001];
+            io.read_block(&one_extent(25, 4001, dst.len()), &mut dst)
+                .expect("read");
+            assert_eq!(dst, bytes[4001..]);
+        }
     }
 
     #[test]

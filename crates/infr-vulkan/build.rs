@@ -14,6 +14,14 @@ fn main() {
     if std::env::var("INFR_PROFILE").is_ok_and(|v| !v.is_empty() && v != "0") {
         println!("cargo:rustc-cfg=infr_profile");
     }
+    // INFR_NO_CLUSTERED=1 -> shaders built with -DNO_CLUSTERED (wave64.glsl emulates clustered
+    // subgroup operations with shuffles) and cfg(infr_no_clustered) relaxes the device check.
+    println!("cargo:rerun-if-env-changed=INFR_NO_CLUSTERED");
+    println!("cargo:rerun-if-env-changed=INFR_WREAD");
+    println!("cargo:rustc-check-cfg=cfg(infr_no_clustered)");
+    if no_clustered() {
+        println!("cargo:rustc-cfg=infr_no_clustered");
+    }
     println!("cargo:rerun-if-changed=shaders");
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
     gen_grids(&out);
@@ -1117,6 +1125,29 @@ fn main() {
             "native_gemv",
             "native_q4_0_res",
             &["-DFMT_Q4_0", "-DUSE_RES"],
+        ),
+        // Row-wise experiment (`-DROWWISE`, see native_gemv.comp): one whole output per thread,
+        // no shared memory, no barrier. Q4_0/Q8_0 only; picked under INFR_GEMV_ROWWISE=1
+        // (`gemm::native_rowwise_build_spv`).
+        (
+            "native_gemv",
+            "native_q4_0_rw",
+            &["-DFMT_Q4_0", "-DROWWISE"],
+        ),
+        (
+            "native_gemv",
+            "native_q4_0_rw_res",
+            &["-DFMT_Q4_0", "-DROWWISE", "-DUSE_RES"],
+        ),
+        (
+            "native_gemv",
+            "native_q8_0_rw",
+            &["-DFMT_Q8_0", "-DROWWISE"],
+        ),
+        (
+            "native_gemv",
+            "native_q8_0_rw_res",
+            &["-DFMT_Q8_0", "-DROWWISE", "-DUSE_RES"],
         ),
         ("native_gemv", "native_q4_1", &["-DFMT_Q4_1"]),
         (
@@ -4195,6 +4226,11 @@ type Build = (String, String, Vec<String>);
 
 /// Compile every `(source stem, output stem, defines)` build to `{out}/{output stem}.spv`, the
 /// [`CANARIES`] first, and return the message to stop the build with if any compile fails.
+/// Whether INFR_NO_CLUSTERED asks for the shuffle-based emulation of clustered subgroup operations.
+fn no_clustered() -> bool {
+    std::env::var("INFR_NO_CLUSTERED").is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
 fn compile_shaders(glslc: &Path, out: &str, builds: &[Build]) -> Result<(), String> {
     for (src_stem, _, _) in builds {
         println!("cargo:rerun-if-changed=shaders/{src_stem}.comp");
@@ -4244,6 +4280,13 @@ fn compile_parallel(glslc: &Path, out: &str, builds: &[&Build]) -> Result<(), St
                     let run = Command::new(glslc)
                         .args(GLSLC_FLAGS)
                         .arg(format!("-I{out}"))
+                        .args(no_clustered().then_some("-DNO_CLUSTERED"))
+                        .args(
+                            std::env::var("INFR_WREAD")
+                                .ok()
+                                .filter(|v| !v.is_empty())
+                                .map(|v| format!("-DWREAD={v}")),
+                        )
                         .args(defines)
                         .arg(&src)
                         .arg("-o")

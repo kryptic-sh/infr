@@ -38,9 +38,40 @@ uint64_t arena_base(uint lo, uint hi) { return (uint64_t(hi) << 32) | uint64_t(l
 // `w_addr` is wave-uniform by construction (push constants, or a LUT slot picked by workgroup id);
 // no explicit uniformity hint is needed — this iadd shape alone gets saddr selected (a
 // subgroupBroadcastFirst hint on w_addr was tried and measured a wash, so it was dropped).
+#if defined(WREAD) && (WREAD == 1 || WREAD == 6)
+// Experiment (Adreno 830): lane-uniform pointer, lane-varying index in the access chain.
+#define WREAD_INDEXED
+uint arena_word(uint wi) { return ArenaWords(w_addr).v[wi]; }
+#else
 uint arena_word(uint wi) {
     return ArenaWords(w_addr + uint64_t(wi << 2u)).v[0];
 }
+#endif
+
+#if defined(NO_CLUSTERED) && !(defined(WREAD) && WREAD == 1)
+// Adreno 830 (seen on the phone): with a lane-varying byte offset bo = k*18, the compiled
+// `bo >> 2` came out one word short on lanes 2+ (lane 2 read byte 32 for 36, lane 3 byte 50 for
+// 54), so every block stride that is not a multiple of 4 decoded garbage. Reading the byte at its
+// own address needs no word index at all. native_decode.glsl uses this for rb() when present.
+#extension GL_EXT_shader_8bit_storage : require
+layout(buffer_reference, std430, buffer_reference_align = 1) readonly buffer ArenaBytes { uint8_t b[]; };
+uint arena_byte(uint bo) { return uint(ArenaBytes(w_addr).b[bo]); }
+#define HAVE_ARENA_BYTE
+#if defined(WREAD) && WREAD == 6
+// Experiment: word loads again, but the byte->word shift count is a runtime value the compiler
+// cannot fold into the lane-varying product (gl_NumWorkGroups.x never reaches 2^31).
+#define WSH2 (2u + (gl_NumWorkGroups.x >> 31u))
+uint arena_wb(uint bo) { return ArenaWords(w_addr).v[bo >> WSH2]; }
+uint arena_u32(uint bo) {
+    uint wi = bo >> WSH2; uint s = (bo & 3u) << 3u;
+    ArenaWords p = ArenaWords(w_addr);
+    uint a = p.v[wi];
+    if (s == 0u) { return a; }
+    return (a >> s) | (p.v[wi + 1u] << (32u - s));
+}
+#define HAVE_ARENA_U32
+#endif
+#endif
 
 // Wide 4-word read. The descriptor-bound twin's `nw[i]` array lets ACO's load/store vectorizer
 // fuse four adjacent reads into one buffer_load_b128; the scalar `arena_word` above can't be fused
@@ -52,10 +83,17 @@ uint arena_word(uint wi) {
 // Requires the word base to be dword-aligned (all Q6K ql/qh word offsets are); b128 needs only
 // dword alignment on RDNA, matching buffer_reference_align.
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ArenaW4 { uint v[4]; };
+#ifdef WREAD_INDEXED
+uvec4 arena_word4(uint wbase) {
+    ArenaWords p = ArenaWords(w_addr);
+    return uvec4(p.v[wbase], p.v[wbase + 1u], p.v[wbase + 2u], p.v[wbase + 3u]);
+}
+#else
 uvec4 arena_word4(uint wbase) {
     ArenaW4 p = ArenaW4(w_addr + uint64_t(wbase << 2u));
     return uvec4(p.v[0], p.v[1], p.v[2], p.v[3]);
 }
+#endif
 #define NW4(wbase) arena_word4(wbase)
 
 // Wide 2-word read — the b64 twin of NW4, for formats whose natural fused unit is an 8-byte qs
@@ -63,8 +101,15 @@ uvec4 arena_word4(uint wbase) {
 // Same shape: two CONSTANT indices off ONE pointer fuse into a global_load_b64 with a saddr base,
 // where two separate arena_word() calls stay two unfused global_load_b32.
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ArenaW2 { uint v[2]; };
+#ifdef WREAD_INDEXED
+uvec2 arena_word2(uint wbase) {
+    ArenaWords p = ArenaWords(w_addr);
+    return uvec2(p.v[wbase], p.v[wbase + 1u]);
+}
+#else
 uvec2 arena_word2(uint wbase) {
     ArenaW2 p = ArenaW2(w_addr + uint64_t(wbase << 2u));
     return uvec2(p.v[0], p.v[1]);
 }
+#endif
 #define NW2(wbase) arena_word2(wbase)

@@ -2539,7 +2539,7 @@ pub(crate) fn kv_fit_ctx_in_budget(
 }
 
 /// The units a fully resident weight load uploads, in bytes: each tensor at the bytes the runner
-/// uploads it as ([`crate::weights::tensor_resident_bytes`]), except that a layer's q/k/v
+/// uploads it as ([`crate::weights::upload_resident_bytes`]), except that a layer's q/k/v
 /// projections, and its gate/up projections, are one unit each wherever the runner uploads them
 /// concatenated ([`runner::fuse_qkv_decision`], [`runner::fuse_gu_decision`]). Not covered: the
 /// tensors the runner widens to f32 by name (B193) count at their file size, and the small
@@ -2577,8 +2577,7 @@ pub(crate) fn weight_upload_units_of(
     let mut units = Vec::new();
     let mut fused: std::collections::BTreeMap<(usize, bool), u64> = Default::default();
     for t in g.tensors().iter().filter(|t| keep(&t.name)) {
-        let numel: usize = t.shape.iter().product();
-        let bytes = crate::weights::tensor_resident_bytes(t.dtype, numel, t.nbytes);
+        let bytes = crate::weights::upload_resident_bytes(g, t);
         match fused_unit(&t.name) {
             Some(key) => *fused.entry(key).or_default() += bytes,
             None => units.push(bytes),

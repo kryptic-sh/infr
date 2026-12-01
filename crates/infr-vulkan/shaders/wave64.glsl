@@ -19,6 +19,43 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_KHR_shader_subgroup_clustered : require
 
+#ifdef NO_CLUSTERED
+// Drivers without clustered subgroup operations (Qualcomm Adreno): the same reductions as a
+// butterfly over subgroupShuffleXor. A cluster is a power of two no larger than 32, aligned in the
+// hardware subgroup, so the XOR partners never leave it; every lane of it must be active, as the
+// kernels already arrange for the clustered builtins this replaces. Built with -DNO_CLUSTERED
+// (INFR_NO_CLUSTERED=1 at build time).
+#extension GL_KHR_shader_subgroup_shuffle : require
+#define VW_CLUSTER_REDUCE(T, NAME, OP) \
+    T NAME(T x, uint n) { \
+        for (uint m = 1u; m < n; m <<= 1u) { T y = subgroupShuffleXor(x, m); x = OP; } \
+        return x; \
+    }
+#define VW_CLUSTER_ARITH(T) \
+    VW_CLUSTER_REDUCE(T, vw_cl_add, x + y) \
+    VW_CLUSTER_REDUCE(T, vw_cl_mul, x * y) \
+    VW_CLUSTER_REDUCE(T, vw_cl_min, min(x, y)) \
+    VW_CLUSTER_REDUCE(T, vw_cl_max, max(x, y))
+#define VW_CLUSTER_BITS(T) \
+    VW_CLUSTER_REDUCE(T, vw_cl_and, x & y) \
+    VW_CLUSTER_REDUCE(T, vw_cl_or, x | y) \
+    VW_CLUSTER_REDUCE(T, vw_cl_xor, x ^ y)
+VW_CLUSTER_ARITH(float)
+VW_CLUSTER_ARITH(vec2)
+VW_CLUSTER_ARITH(vec4)
+VW_CLUSTER_ARITH(int)
+VW_CLUSTER_ARITH(uint)
+VW_CLUSTER_BITS(int)
+VW_CLUSTER_BITS(uint)
+#define subgroupClusteredAdd(x, n) vw_cl_add((x), (n))
+#define subgroupClusteredMul(x, n) vw_cl_mul((x), (n))
+#define subgroupClusteredMin(x, n) vw_cl_min((x), (n))
+#define subgroupClusteredMax(x, n) vw_cl_max((x), (n))
+#define subgroupClusteredAnd(x, n) vw_cl_and((x), (n))
+#define subgroupClusteredOr(x, n) vw_cl_or((x), (n))
+#define subgroupClusteredXor(x, n) vw_cl_xor((x), (n))
+#endif
+
 layout(constant_id = 1000) const bool W64 = false;
 
 // The real builtins, read before the macros below rename them.

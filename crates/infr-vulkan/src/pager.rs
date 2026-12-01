@@ -57,6 +57,30 @@ use infr_core::Backend;
 
 use super::{as_vk_buf, be, VulkanBackend};
 
+/// TEMPORARY diagnosis timers (phone miss-path investigation): cumulative nanoseconds and counts,
+/// printed with `paging.stats`. [exec, drain, stage, final_wait] ns; [exec, drain] counts.
+pub static DIAG_NS: [std::sync::atomic::AtomicU64; 4] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+pub static DIAG_N: [std::sync::atomic::AtomicU64; 2] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+/// Whether a role's absent experts are read concurrently (see `MoePagerSession::stage_role`).
+fn par_read_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("INFR_PAR_READ").map_or(true, |v| v != "0"))
+}
+pub fn diag_add(i: usize, t: std::time::Instant) {
+    DIAG_NS[i].fetch_add(
+        t.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
 /// Validate [`GpuPager::new`]'s block dimensions. Pure (no GPU) so it can be unit-tested and so a
 /// bad seam budget (0 slots) or sizing bug (misaligned stride) returns `Err` before any allocation.
 fn validate_pager_dims(n_slots: usize, slot_bytes: usize) -> Result<()> {
@@ -884,6 +908,9 @@ pub struct MoePagerSession {
     trace_failure_reported: bool,
     /// Filling experts no token routed to ([`Self::request_fills`]).
     fills: Fills,
+    /// Read-ahead of expert bytes for a stream-only tier's misses ([`Self::prefetch_routed`]), or
+    /// `None` when it is turned off (`INFR_PREFETCH_MB=0`).
+    prefetch: Option<Prefetch>,
 }
 
 /// The background fill reader's staging buffer, in bytes: as many experts read and not yet
@@ -1206,6 +1233,387 @@ struct LayerFill {
     in_flight: usize,
 }
 
+// ─── Read-ahead of expert bytes (stream-only tier) ────────────────────────────────────────────
+//
+// On a stream-only tier (`HostPager::stream_only`, unified memory) a routed-decode miss is a disk
+// read made by the forward thread while the GPU waits. `Prefetch` moves those reads onto
+// background threads: expert bytes are read into host `Vec`s ahead of the staging loop, which then
+// copies a block from memory instead of reading it. The threads read through `HostPager::read`
+// and touch nothing else: not the session (so never its lock), not the arenas, not the device.
+// Bytes are the model file's, which never change, so a block read ahead cannot go stale.
+
+/// A routed set of at most this many ids is a decode token's (`n_used` experts of one row), the
+/// case read-ahead serves. Wider sets (a small prefill chunk) are staged as before.
+const ROUTED_DECODE_MAX_IDS: usize = 16;
+
+/// A `usize` setting read from the environment, or `default` when unset or unparsable.
+fn env_usize(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(default)
+}
+
+/// `(pool index, block)`: the block ids of different pools name different bytes.
+type PrefetchKey = (usize, BlockId);
+
+/// One block the read-ahead is asked for: `len` bytes of block `key.1`, read through `host`.
+struct PrefetchJob {
+    key: PrefetchKey,
+    host: Arc<HostPager>,
+    len: usize,
+}
+
+enum PrefetchSlot {
+    /// Asked for, no thread has started it.
+    Queued,
+    /// A thread is reading it.
+    Reading,
+    /// Read, waiting to be used.
+    Ready(Vec<u8>),
+}
+
+struct PrefetchEntry {
+    slot: PrefetchSlot,
+    /// The block's length, counted against the budget from the request on.
+    len: usize,
+    /// Asked for from an earlier token's routing rather than from this layer's own.
+    predicted: bool,
+}
+
+/// Read-ahead counters since the session was created, printed in the `[moe diag]` line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PrefetchStats {
+    /// Blocks accepted for reading ahead, and how many of them were predictions.
+    pub requested: u64,
+    pub requested_predicted: u64,
+    /// Misses served from a block read ahead, and how many of those were predictions.
+    pub used: u64,
+    pub used_predicted: u64,
+    /// Blocks read and dropped unused, to make room for another.
+    pub wasted: u64,
+    /// Background reads that failed; the miss that needed one read the block itself.
+    pub failed: u64,
+    /// Requests not taken, or queued ones cancelled, because the budget was full.
+    pub refused: u64,
+    /// Blocks still queued when a miss needed them: the forward thread read them itself.
+    pub stolen: u64,
+    /// Misses that waited for a read in progress, and for how long in total.
+    pub waits: u64,
+    pub waited_ns: u64,
+}
+
+#[derive(Default)]
+struct PrefetchState {
+    entries: HashMap<PrefetchKey, PrefetchEntry>,
+    queue: std::collections::VecDeque<PrefetchJob>,
+    /// Keys of the `Ready` entries, oldest first: the order they are dropped in for room.
+    ready: std::collections::VecDeque<PrefetchKey>,
+    /// Sum of every entry's `len`, whatever its state. Never above the budget.
+    bytes: usize,
+    stop: bool,
+    stats: PrefetchStats,
+}
+
+impl PrefetchState {
+    fn remove(&mut self, key: PrefetchKey) -> Option<PrefetchEntry> {
+        let e = self.entries.remove(&key)?;
+        self.bytes -= e.len;
+        Some(e)
+    }
+
+    /// Make room for `len` more bytes under `budget`: drop blocks read and not yet used, oldest
+    /// first, then — for a block a miss is about to need (`!predicted`) — cancel queued
+    /// predictions, newest first. `false` if that is not enough; a read in progress is never
+    /// cancelled.
+    fn make_room(&mut self, len: usize, budget: usize, predicted: bool) -> bool {
+        while self.bytes + len > budget {
+            if let Some(key) = self.ready.pop_front() {
+                self.remove(key);
+                self.stats.wasted += 1;
+            } else if let Some(i) = (!predicted)
+                .then(|| {
+                    self.queue
+                        .iter()
+                        .rposition(|j| self.entries.get(&j.key).is_some_and(|e| e.predicted))
+                })
+                .flatten()
+            {
+                let job = self.queue.remove(i).expect("position just found");
+                self.remove(job.key);
+                self.stats.refused += 1;
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+struct PrefetchShared {
+    state: Mutex<PrefetchState>,
+    /// Signalled when a job is queued or the threads are told to stop.
+    work: std::sync::Condvar,
+    /// Signalled when a read ends, well or not.
+    done: std::sync::Condvar,
+}
+
+impl PrefetchShared {
+    /// The state, poison or not: no code panics while it holds this lock with the state half
+    /// changed, and a miss must never be left waiting on a lock a dead thread poisoned.
+    fn lock(&self) -> std::sync::MutexGuard<'_, PrefetchState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Which layers' routing the last tokens used, for [`MoePagerSession::prefetch_predicted`]: per
+/// layer (keyed by its first role's tensor), its roles' tensors and the routed ids of its most
+/// recent tokens, newest last.
+type RoutedHistory = HashMap<usize, (Vec<usize>, std::collections::VecDeque<Vec<u32>>)>;
+
+/// The read-ahead cache: expert bytes read by background threads, bounded by `budget` bytes.
+struct Prefetch {
+    shared: Arc<PrefetchShared>,
+    budget: usize,
+    n_threads: usize,
+    /// How many past tokens' routing a prediction looks at; 0 = no prediction.
+    history: usize,
+    routed: RoutedHistory,
+    /// Started by the first request, so a model that never streams starts none.
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Prefetch {
+    /// The read-ahead the environment asks for: `INFR_PREFETCH_MB` (default 256; 0 = none),
+    /// `INFR_PREFETCH_THREADS` (default 4), `INFR_PREFETCH_HISTORY` (tokens of routing a
+    /// prediction looks back over; default 1, 0 = pair reads only).
+    fn from_env() -> Option<Self> {
+        let budget = env_usize("INFR_PREFETCH_MB", 256).saturating_mul(1 << 20);
+        (budget > 0).then(|| {
+            Self::new(
+                budget,
+                env_usize("INFR_PREFETCH_THREADS", 4),
+                env_usize("INFR_PREFETCH_HISTORY", 1),
+            )
+        })
+    }
+
+    fn new(budget: usize, n_threads: usize, history: usize) -> Self {
+        Self {
+            shared: Arc::new(PrefetchShared {
+                state: Mutex::new(PrefetchState::default()),
+                work: std::sync::Condvar::new(),
+                done: std::sync::Condvar::new(),
+            }),
+            budget,
+            n_threads: n_threads.max(1),
+            history,
+            routed: HashMap::new(),
+            threads: Vec::new(),
+        }
+    }
+
+    /// Ask for `jobs` to be read in the background, in order. One already asked for is not asked
+    /// for twice. Blocks a miss is about to need (`!predicted`) go ahead of queued predictions.
+    /// A job that does not fit the budget is dropped: its miss reads the block itself.
+    fn request(&mut self, jobs: Vec<PrefetchJob>, predicted: bool) {
+        if jobs.is_empty() {
+            return;
+        }
+        let mut accepted = Vec::with_capacity(jobs.len());
+        let mut st = self.shared.lock();
+        for job in jobs {
+            if let Some(e) = st.entries.get_mut(&job.key) {
+                if !predicted && e.predicted && matches!(e.slot, PrefetchSlot::Queued) {
+                    // A queued prediction this layer now needs: move it to the front.
+                    e.predicted = false;
+                    if let Some(i) = st.queue.iter().position(|j| j.key == job.key) {
+                        accepted.push(st.queue.remove(i).expect("position just found"));
+                    }
+                }
+                continue;
+            }
+            if job.len > self.budget || !st.make_room(job.len, self.budget, predicted) {
+                st.stats.refused += 1;
+                continue;
+            }
+            st.entries.insert(
+                job.key,
+                PrefetchEntry {
+                    slot: PrefetchSlot::Queued,
+                    len: job.len,
+                    predicted,
+                },
+            );
+            st.bytes += job.len;
+            st.stats.requested += 1;
+            st.stats.requested_predicted += u64::from(predicted);
+            accepted.push(job);
+        }
+        if accepted.is_empty() {
+            return;
+        }
+        if predicted {
+            st.queue.extend(accepted);
+        } else {
+            for job in accepted.into_iter().rev() {
+                st.queue.push_front(job);
+            }
+        }
+        drop(st);
+        self.start_threads();
+        self.shared.work.notify_all();
+    }
+
+    /// Start the reader threads, once. If none can be started, what was queued stays queued and
+    /// each miss that needs one of those blocks takes it back and reads it itself ([`Self::take`]).
+    fn start_threads(&mut self) {
+        if !self.threads.is_empty() {
+            return;
+        }
+        for i in 0..self.n_threads {
+            let shared = Arc::clone(&self.shared);
+            match std::thread::Builder::new()
+                .name(format!("infr-moe-prefetch-{i}"))
+                .spawn(move || Self::run(&shared))
+            {
+                Ok(t) => self.threads.push(t),
+                Err(e) => {
+                    tracing::warn!("moe pager: read-ahead thread not started: {e}");
+                    break;
+                }
+            }
+        }
+    }
+
+    fn run(shared: &PrefetchShared) {
+        loop {
+            let job = {
+                let mut st = shared.lock();
+                loop {
+                    if st.stop {
+                        return;
+                    }
+                    if let Some(job) = st.queue.pop_front() {
+                        if let Some(e) = st.entries.get_mut(&job.key) {
+                            e.slot = PrefetchSlot::Reading;
+                        }
+                        break job;
+                    }
+                    st = shared
+                        .work
+                        .wait(st)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            };
+            // A read that panics counts as failed: the entry must leave `Reading` whatever
+            // happens, or the miss waiting on it would wait forever.
+            let bytes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut v = vec![0u8; job.len];
+                job.host.read(job.key.1, &mut v).map(|_| v)
+            }))
+            .ok()
+            .and_then(|r| r.ok());
+            let mut st = shared.lock();
+            match bytes {
+                Some(v) => {
+                    if let Some(e) = st.entries.get_mut(&job.key) {
+                        e.slot = PrefetchSlot::Ready(v);
+                        st.ready.push_back(job.key);
+                    }
+                }
+                None => {
+                    st.remove(job.key);
+                    st.stats.failed += 1;
+                }
+            }
+            drop(st);
+            shared.done.notify_all();
+        }
+    }
+
+    /// Take `key`'s bytes if they were read ahead, waiting for a read in progress. `None` — the
+    /// caller reads the block itself — if it was never asked for, its read failed, or no thread
+    /// had started it (it is then withdrawn, so that it is not read twice).
+    fn take(&self, key: PrefetchKey) -> Option<Vec<u8>> {
+        let mut st = self.shared.lock();
+        let mut waited: Option<std::time::Instant> = None;
+        let taken = loop {
+            match st.entries.get(&key).map(|e| &e.slot) {
+                None => break None,
+                Some(PrefetchSlot::Queued) => {
+                    st.remove(key);
+                    st.queue.retain(|j| j.key != key);
+                    st.stats.stolen += 1;
+                    break None;
+                }
+                Some(PrefetchSlot::Reading) => {
+                    waited.get_or_insert_with(std::time::Instant::now);
+                    st = self
+                        .shared
+                        .done
+                        .wait(st)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                Some(PrefetchSlot::Ready(_)) => {
+                    let e = st.remove(key).expect("entry just seen");
+                    st.ready.retain(|k| *k != key);
+                    st.stats.used += 1;
+                    st.stats.used_predicted += u64::from(e.predicted);
+                    let PrefetchSlot::Ready(v) = e.slot else {
+                        unreachable!("matched Ready under the same lock");
+                    };
+                    break Some(v);
+                }
+            }
+        };
+        if let Some(t) = waited {
+            st.stats.waits += 1;
+            st.stats.waited_ns += u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        }
+        taken
+    }
+
+    /// The counters, and the bytes held or being read right now.
+    fn stats(&self) -> (PrefetchStats, usize) {
+        let st = self.shared.lock();
+        (st.stats, st.bytes)
+    }
+}
+
+impl Drop for Prefetch {
+    fn drop(&mut self) {
+        self.shared.lock().stop = true;
+        self.shared.work.notify_all();
+        for t in self.threads.drain(..) {
+            // The threads catch a panicking read themselves; joining is all that is left.
+            let _panicked = t.join().is_err();
+        }
+    }
+}
+
+/// Produce the bytes of a stream-only miss into `dst`: from the read-ahead when it has the block
+/// (waiting for a read in progress), otherwise — never asked for, failed, not started — by the
+/// synchronous read a miss always made. Either way `dst`'s front holds exactly what
+/// `HostPager::fill` writes: the read-ahead reads the same block descriptor through
+/// `HostPager::read`, at the length the tier registered for it.
+fn fill_stream_miss(
+    prefetch: Option<&Prefetch>,
+    host: &HostPager,
+    key: PrefetchKey,
+    dst: &mut [u8],
+) -> Result<()> {
+    if let Some(bytes) = prefetch.and_then(|p| p.take(key)) {
+        if let Some(front) = dst.get_mut(..bytes.len()) {
+            front.copy_from_slice(&bytes);
+            return Ok(());
+        }
+    }
+    host.fill(key.1, dst).map(|_| ())
+}
+
 /// One pool's spec in [`MoePagerLayout`]: slot counts are INDEPENDENT per pool. Each pool's arena
 /// is a `bufferDeviceAddress` buffer (`48ad9c1`) addressed by 64-bit pointer — no per-arena
 /// `maxStorageBufferRange` ceiling — but per-pool sizing
@@ -1318,7 +1726,96 @@ impl MoePagerSession {
             print_stats: vk.cfg().paging.stats,
             trace_failure_reported: false,
             fills: Fills::default(),
+            prefetch: Prefetch::from_env(),
         })
+    }
+
+    /// The read-ahead jobs for the experts `local_ids` of `buf_id`'s layer that are absent from
+    /// its pool — none unless the layer is read through a stream-only tier, the one whose misses
+    /// are disk reads on the forward thread.
+    fn prefetch_jobs(&self, buf_id: usize, local_ids: &[u32]) -> Vec<PrefetchJob> {
+        let Some((_, pool, src, n_expert)) = self.sources.get(&buf_id) else {
+            return Vec::new();
+        };
+        let p = &self.pools[*pool];
+        let Some(host) = p.host.as_ref().filter(|h| !h.caches()) else {
+            return Vec::new();
+        };
+        if !matches!(src.bytes, ExpertBytes::Host) {
+            return Vec::new();
+        }
+        local_ids
+            .iter()
+            .filter(|&&lid| lid < *n_expert)
+            .map(|&lid| src.layer_base + lid)
+            .filter(|&id| !p.pager.is_resident(id))
+            .filter_map(|id| {
+                Some(PrefetchJob {
+                    key: (*pool, id),
+                    host: Arc::clone(host),
+                    len: host.block_bytes(id)?,
+                })
+            })
+            .collect()
+    }
+
+    /// A decode layer's routed ids are known (`local_ids`, just read back) and nothing is staged
+    /// yet: ask the read-ahead for the absent experts of EVERY role (`roles`, the layer's tensors
+    /// in staging order) at once, so that the down block of an expert is read while its gate block
+    /// is staged, and remember the routing for the next tokens' [`Self::prefetch_predicted`].
+    /// Does nothing when read-ahead is off or `local_ids` is wider than one decode token's.
+    pub fn prefetch_routed(&mut self, roles: &[usize], local_ids: &[u32]) {
+        if self.prefetch.is_none() || local_ids.len() > ROUTED_DECODE_MAX_IDS {
+            return;
+        }
+        let jobs: Vec<PrefetchJob> = roles
+            .iter()
+            .flat_map(|&buf_id| self.prefetch_jobs(buf_id, local_ids))
+            .collect();
+        let Some(prefetch) = self.prefetch.as_mut() else {
+            return;
+        };
+        prefetch.request(jobs, false);
+        let (Some(&layer), true) = (roles.first(), prefetch.history > 0) else {
+            return;
+        };
+        let (layer_roles, recent) = prefetch.routed.entry(layer).or_default();
+        *layer_roles = roles.to_vec();
+        recent.push_back(local_ids.to_vec());
+        while recent.len() > prefetch.history {
+            recent.pop_front();
+        }
+    }
+
+    /// Ask the read-ahead, ahead of any layer's blocking drain, for the experts the last tokens
+    /// routed to ([`Self::prefetch_routed`]) that are no longer resident — every layer's, in layer
+    /// order, each expert's roles together. Called once per decode forward, at its first layer
+    /// that needs a readback, so the reads run while the GPU computes the layers before theirs.
+    /// A prediction: what it reads and no token asks for is dropped when the budget needs the room.
+    pub fn prefetch_predicted(&mut self) {
+        let Some(prefetch) = self.prefetch.as_ref() else {
+            return;
+        };
+        let mut jobs: Vec<PrefetchJob> = Vec::new();
+        for (roles, recent) in prefetch.routed.values() {
+            let mut ids: Vec<u32> = recent.iter().flatten().copied().collect();
+            ids.sort_unstable();
+            ids.dedup();
+            for &buf_id in roles {
+                jobs.extend(self.prefetch_jobs(buf_id, &ids));
+            }
+        }
+        // Block ids ascend with the layer in every pool, so this is layer order, and an expert's
+        // roles (same id, different pools) end up side by side.
+        jobs.sort_by_key(|j| (j.key.1, j.key.0));
+        if let Some(prefetch) = self.prefetch.as_mut() {
+            prefetch.request(jobs, true);
+        }
+    }
+
+    /// The read-ahead's counters and the bytes it holds now, or `None` when it is off.
+    pub fn prefetch_stats(&self) -> Option<(PrefetchStats, usize)> {
+        self.prefetch.as_ref().map(Prefetch::stats)
     }
 
     /// Register one paged layer's `role` tensor — called from the seam's weight-load closure
@@ -1521,6 +2018,7 @@ impl MoePagerSession {
             pools,
             ring,
             ring_half_bytes,
+            prefetch,
             ..
         } = self;
         let Pool { pager, host, .. } = &mut pools[pool_idx];
@@ -1529,8 +2027,66 @@ impl MoePagerSession {
             half_bytes >= pager.slot_bytes(),
             "ring half smaller than a slot (construction floor violated)"
         );
+        // Stream-only tier (unified memory), routed decode: have this role's absent experts read
+        // off the disk CONCURRENTLY before the staging loop, which otherwise reads them one at a
+        // time on this thread.
+        //   - Read-ahead on (the default): they are asked of its background threads here — a
+        //     no-op for the ones `prefetch_routed` already asked for — and the loop's misses take
+        //     them through `fill_stream_miss`.
+        //   - Read-ahead off (INFR_PREFETCH_MB=0): they are read here with rayon into `preread`,
+        //     and the loop copies each from memory. INFR_PAR_READ=0 turns that off too.
+        let mut preread: HashMap<u32, Vec<u8>> = HashMap::new();
+        if bank.is_none() && local_ids.len() <= ROUTED_DECODE_MAX_IDS {
+            if let Some(h) = host.as_ref().filter(|h| !h.caches()) {
+                let mut absent: Vec<u32> = local_ids
+                    .iter()
+                    .copied()
+                    .filter(|&lid| !pager.is_resident(layer_base + lid))
+                    .collect();
+                absent.sort_unstable();
+                absent.dedup();
+                if let Some(p) = prefetch.as_mut() {
+                    let jobs = absent
+                        .iter()
+                        .map(|&lid| layer_base + lid)
+                        .filter_map(|id| {
+                            Some(PrefetchJob {
+                                key: (pool_idx, id),
+                                host: Arc::clone(h),
+                                len: h.block_bytes(id)?,
+                            })
+                        })
+                        .collect();
+                    p.request(jobs, false);
+                } else if absent.len() > 1 && par_read_enabled() {
+                    use rayon::prelude::*;
+                    let slot = pager.slot_bytes();
+                    let read: Vec<(u32, Vec<u8>)> = absent
+                        .par_iter()
+                        .map(|&lid| {
+                            let mut v = vec![0u8; slot];
+                            h.fill(layer_base + lid, &mut v).map(|_| (lid, v))
+                        })
+                        .collect::<Result<_>>()?;
+                    preread.extend(read);
+                }
+            }
+        }
+        let prefetch = prefetch.as_ref();
         for (i, &lid) in local_ids.iter().enumerate() {
             let id = layer_base + lid;
+            if let Some(v) = preread.get(&lid) {
+                if *cursor + pager.slot_bytes() > half_bytes {
+                    return Ok(i);
+                }
+                let ring_off = half_base + *cursor;
+                *cursor += pager.touch_staged(rec, ring.as_ref(), ring_off, id, scan, |dst| {
+                    let n = v.len().min(dst.len());
+                    dst[..n].copy_from_slice(&v[..n]);
+                    Ok(())
+                })?;
+                continue;
+            }
             if !pager.is_resident(id) && *cursor + pager.slot_bytes() > half_bytes {
                 return Ok(i); // half full — caller rotates and continues from here
             }
@@ -1563,9 +2119,10 @@ impl MoePagerSession {
                     } else {
                         // Unified memory: nothing is cached below, so read the expert straight
                         // into the ring rather than through an arena that does not exist — one
-                        // copy instead of the read-then-copy a host arena would cost.
+                        // copy instead of the read-then-copy a host arena would cost. If the
+                        // read-ahead already has the block, it is copied from there instead.
                         pager.touch_staged(rec, ring.as_ref(), ring_off, id, scan, |dst| {
-                            host.fill(id, dst).map(|_| ())
+                            fill_stream_miss(prefetch, host, (pool_idx, id), dst)
                         })?
                     }
                 }
@@ -2031,6 +2588,49 @@ impl MoePagerSession {
     pub fn print_stats_if_enabled(&self) {
         if !self.print_stats {
             return;
+        }
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let ms = |i: usize| DIAG_NS[i].load(Relaxed) as f64 / 1e6;
+            let read_ms: f64 = self
+                .pools
+                .iter()
+                .filter_map(|p| p.host.as_ref())
+                .map(|h| h.stats().read_ns as f64 / 1e6)
+                .sum();
+            // Read-ahead (see `Prefetch`): blocks asked for / used by a miss / read and dropped
+            // unused, the `_pred` ones being predictions from earlier tokens' routing.
+            // `disk_read_ms` includes the background reads, which overlap each other.
+            let prefetch = match self.prefetch_stats() {
+                None => "prefetch=off".to_string(),
+                Some((s, held)) => format!(
+                    "prefetch_mb={} pf_requested={} pf_requested_pred={} pf_used={} \
+                     pf_used_pred={} pf_wasted={} pf_failed={} pf_refused={} pf_stolen={} \
+                     pf_waits={} pf_waited_ms={:.0} pf_held_mb={:.0}",
+                    self.prefetch.as_ref().map_or(0, |p| p.budget >> 20),
+                    s.requested,
+                    s.requested_predicted,
+                    s.used,
+                    s.used_predicted,
+                    s.wasted,
+                    s.failed,
+                    s.refused,
+                    s.stolen,
+                    s.waits,
+                    s.waited_ns as f64 / 1e6,
+                    held as f64 / (1u64 << 20) as f64,
+                ),
+            };
+            tracing::info!(
+                "[moe diag] exec_ms={:.0} n_exec={} drain_ms={:.0} n_drain={} stage_ms={:.0} final_wait_ms={:.0} disk_read_ms={:.0} {prefetch}",
+                ms(0),
+                DIAG_N[0].load(Relaxed),
+                ms(1),
+                DIAG_N[1].load(Relaxed),
+                ms(2),
+                ms(3),
+                read_ms,
+            );
         }
         for p in &self.pools {
             let s = p.pager.stats();
@@ -2960,6 +3560,238 @@ mod tests {
     fn releasing_a_free_fill_slot_panics_in_debug() {
         let reader = FillReader::spawn(host_fill_memory(16, 2), 16, 2).unwrap();
         reader.release([1]);
+    }
+
+    /// The tier below for the read-ahead tests: block `id`'s bytes are a pattern of its id, every
+    /// read is counted, a block listed in `fail_once` fails its next read, and a read of the
+    /// block `hold` names waits (after raising `held`) until `hold` is cleared.
+    #[derive(Default)]
+    struct PatternIo {
+        reads: std::sync::atomic::AtomicUsize,
+        fail_once: Mutex<Vec<BlockId>>,
+        fail_always: Option<BlockId>,
+        /// `(block whose read waits, a read of it is waiting)`.
+        hold: Mutex<(Option<BlockId>, bool)>,
+        hold_changed: std::sync::Condvar,
+    }
+
+    const PATTERN_BLOCK: usize = 16;
+
+    fn pattern(id: BlockId) -> Vec<u8> {
+        (0..PATTERN_BLOCK)
+            .map(|i| (id as usize * 31 + i) as u8)
+            .collect()
+    }
+
+    impl infr_core::blockio::BlockIo for PatternIo {
+        fn read_block(
+            &self,
+            desc: &infr_core::blockio::BlockDesc,
+            dst: &mut [u8],
+        ) -> Result<()> {
+            self.reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut hold = self.hold.lock().unwrap();
+            while hold.0 == Some(desc.id) {
+                hold.1 = true;
+                self.hold_changed.notify_all();
+                hold = self.hold_changed.wait(hold).unwrap();
+            }
+            drop(hold);
+            let mut fail = self.fail_once.lock().unwrap();
+            let failing = fail.iter().position(|&id| id == desc.id);
+            if failing.map(|i| fail.remove(i)).is_some() || self.fail_always == Some(desc.id) {
+                return Err(infr_core::error::Error::backend(format!(
+                    "injected read failure on block {}",
+                    desc.id
+                )));
+            }
+            dst[..desc.nbytes()].copy_from_slice(&pattern(desc.id));
+            Ok(())
+        }
+    }
+
+    /// A stream-only tier over `io` with blocks `0..n` registered, as the phone's expert pools
+    /// have below them.
+    fn stream_tier(io: &Arc<PatternIo>, n: BlockId) -> Arc<HostPager> {
+        use infr_core::blockio::{BlockDesc, BlockExtent};
+        let host = HostPager::stream_only(PATTERN_BLOCK, io.clone()).unwrap();
+        for id in 0..n {
+            host.register(BlockDesc {
+                id,
+                extents: vec![BlockExtent {
+                    offset: id as u64 * PATTERN_BLOCK as u64,
+                    len: PATTERN_BLOCK,
+                }],
+            })
+            .unwrap();
+        }
+        Arc::new(host)
+    }
+
+    fn prefetch_job(host: &Arc<HostPager>, id: BlockId) -> PrefetchJob {
+        PrefetchJob {
+            key: (0, id),
+            host: Arc::clone(host),
+            len: PATTERN_BLOCK,
+        }
+    }
+
+    /// Wait until `done` holds of the read-ahead's state, or fail after a generous timeout.
+    fn poll_prefetch(p: &Prefetch, done: impl Fn(&PrefetchState) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !done(&p.shared.lock()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the read-ahead never got there"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    fn is_ready(st: &PrefetchState, id: BlockId) -> bool {
+        matches!(
+            st.entries.get(&(0, id)).map(|e| &e.slot),
+            Some(PrefetchSlot::Ready(_))
+        )
+    }
+
+    fn reads(io: &PatternIo) -> usize {
+        io.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A miss whose block was read ahead is served from memory — no second read of the tier
+    /// below — with exactly the bytes the synchronous read produces, and the block then leaves
+    /// the read-ahead.
+    #[test]
+    fn a_prefetched_block_is_used_and_equals_the_synchronous_bytes() {
+        let io = Arc::new(PatternIo::default());
+        let host = stream_tier(&io, 4);
+        let mut p = Prefetch::new(1 << 20, 2, 1);
+        p.request(vec![prefetch_job(&host, 2)], false);
+        poll_prefetch(&p, |st| is_ready(st, 2));
+        assert_eq!(reads(&io), 1);
+
+        // A slot longer than the block, as a padded stride would be: only the front is written.
+        let mut from_prefetch = vec![0xEEu8; PATTERN_BLOCK + 4];
+        fill_stream_miss(Some(&p), &host, (0, 2), &mut from_prefetch).unwrap();
+        assert_eq!(reads(&io), 1, "the miss read the block again");
+
+        let mut synchronous = vec![0xEEu8; PATTERN_BLOCK + 4];
+        host.fill(2, &mut synchronous).unwrap();
+        assert_eq!(from_prefetch, synchronous);
+        assert_eq!(&from_prefetch[..PATTERN_BLOCK], pattern(2).as_slice());
+
+        let (stats, held) = p.stats();
+        assert_eq!((stats.requested, stats.used, stats.wasted), (1, 1, 0));
+        assert_eq!(held, 0, "a used block still counts against the budget");
+        // Used once: the next miss of that block reads it.
+        fill_stream_miss(Some(&p), &host, (0, 2), &mut from_prefetch).unwrap();
+        assert_eq!(reads(&io), 3);
+    }
+
+    /// A background read that fails leaves nothing behind: the miss reads the block itself and
+    /// gets the right bytes. A block never asked for is read the same way, and a block whose
+    /// synchronous read fails too is an error, not stale or zeroed bytes.
+    #[test]
+    fn a_failed_or_absent_prefetch_falls_back_to_the_synchronous_read() {
+        let io = Arc::new(PatternIo {
+            fail_once: Mutex::new(vec![3]),
+            fail_always: Some(1),
+            ..PatternIo::default()
+        });
+        let host = stream_tier(&io, 4);
+        let mut p = Prefetch::new(1 << 20, 2, 1);
+        p.request(vec![prefetch_job(&host, 3), prefetch_job(&host, 1)], false);
+        poll_prefetch(&p, |st| st.stats.failed == 2);
+        let (stats, held) = p.stats();
+        assert_eq!((stats.requested, stats.used, held), (2, 0, 0));
+
+        let mut dst = vec![0u8; PATTERN_BLOCK];
+        fill_stream_miss(Some(&p), &host, (0, 3), &mut dst).unwrap();
+        assert_eq!(dst, pattern(3), "the fallback read the wrong bytes");
+        // Never asked for.
+        fill_stream_miss(Some(&p), &host, (0, 0), &mut dst).unwrap();
+        assert_eq!(dst, pattern(0));
+        // The same block of another pool is another block: nothing is taken for it.
+        p.request(vec![prefetch_job(&host, 2)], false);
+        poll_prefetch(&p, |st| is_ready(st, 2));
+        assert!(p.take((1, 2)).is_none());
+        // No read-ahead at all.
+        fill_stream_miss(None, &host, (0, 2), &mut dst).unwrap();
+        assert_eq!(dst, pattern(2));
+        // The synchronous read's own failure is reported.
+        assert!(fill_stream_miss(Some(&p), &host, (0, 1), &mut dst).is_err());
+        assert_eq!(p.stats().0.used, 0);
+    }
+
+    /// A miss waits for a read in progress instead of reading the block a second time, and takes
+    /// back a block no thread has started, to read it itself.
+    #[test]
+    fn a_miss_waits_for_a_read_in_progress_and_takes_back_a_queued_one() {
+        let io = Arc::new(PatternIo::default());
+        io.hold.lock().unwrap().0 = Some(0);
+        let host = stream_tier(&io, 4);
+        // One thread, held inside block 0's read: block 1 stays queued behind it.
+        let mut p = Prefetch::new(1 << 20, 1, 1);
+        p.request(vec![prefetch_job(&host, 0), prefetch_job(&host, 1)], false);
+        {
+            let mut hold = io.hold.lock().unwrap();
+            while !hold.1 {
+                hold = io.hold_changed.wait(hold).unwrap();
+            }
+        }
+        let mut dst = vec![0u8; PATTERN_BLOCK];
+        fill_stream_miss(Some(&p), &host, (0, 1), &mut dst).unwrap();
+        assert_eq!(dst, pattern(1));
+        assert_eq!(p.stats().0.stolen, 1);
+
+        std::thread::scope(|s| {
+            let waiter = s.spawn(|| {
+                let mut dst = vec![0u8; PATTERN_BLOCK];
+                fill_stream_miss(Some(&p), &host, (0, 0), &mut dst).unwrap();
+                dst
+            });
+            // Let the miss reach its wait (if it has not, it still finds the block: `Reading`
+            // until the hold is cleared, `Ready` after), then let the read finish.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            io.hold.lock().unwrap().0 = None;
+            io.hold_changed.notify_all();
+            assert_eq!(waiter.join().unwrap(), pattern(0));
+        });
+        let (stats, held) = p.stats();
+        assert_eq!((stats.used, stats.stolen, held), (1, 1, 0));
+        assert_eq!(reads(&io), 2, "block 0 or 1 was read twice");
+    }
+
+    /// The read-ahead never holds more than its budget: a request past it drops the oldest block
+    /// read and not used, and is refused when nothing can be dropped.
+    #[test]
+    fn the_prefetch_stays_within_its_budget() {
+        let io = Arc::new(PatternIo::default());
+        let host = stream_tier(&io, 4);
+        // One thread, so the blocks become ready in the order asked: block 0 is the oldest.
+        let mut p = Prefetch::new(2 * PATTERN_BLOCK, 1, 1);
+        p.request(vec![prefetch_job(&host, 0), prefetch_job(&host, 1)], true);
+        poll_prefetch(&p, |st| is_ready(st, 0) && is_ready(st, 1));
+        // Asked for twice: not read twice.
+        p.request(vec![prefetch_job(&host, 1)], false);
+        assert_eq!(p.stats().0.requested, 2);
+
+        p.request(vec![prefetch_job(&host, 2)], false);
+        poll_prefetch(&p, |st| is_ready(st, 2));
+        let (stats, held) = p.stats();
+        assert_eq!((stats.wasted, held), (1, 2 * PATTERN_BLOCK));
+        assert!(p.take((0, 0)).is_none(), "the oldest block was kept");
+        assert!(p.take((0, 1)).is_some());
+        assert!(p.take((0, 2)).is_some());
+
+        // A block larger than the whole budget is never taken on.
+        let mut big = prefetch_job(&host, 3);
+        big.len = 3 * PATTERN_BLOCK;
+        p.request(vec![big], false);
+        let (stats, held) = p.stats();
+        assert_eq!((stats.refused, held), (1, 0));
     }
 
     /// A recording discarded after background fills were admitted into it takes them back

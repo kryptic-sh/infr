@@ -4301,9 +4301,16 @@ impl<'a> Recorder<'a> {
         out_f: usize,
     ) {
         assert_native_k("linear_native_at", in_f);
-        self.label_gemv("gemv_streamed", rows, in_f, out_f);
-        let (name, spv) =
-            crate::gemm::native_streamed_build_spv(dtype, false).expect("native streamed GEMV spv");
+        // `per_wg` outputs per workgroup: 1 on the cooperative build, 64 on the row-wise one
+        // (INFR_GEMV_ROWWISE=1, Q4_0/Q8_0) — the only thing that differs between the two dispatches.
+        let (name, spv, per_wg) =
+            crate::gemm::native_plain_gemv_spv(dtype, false).expect("native streamed GEMV spv");
+        let kind = if per_wg == 1 {
+            "gemv_streamed"
+        } else {
+            "gemv_rowwise"
+        };
+        self.label_gemv(kind, rows, in_f, out_f);
         let k = self.be.kernel(name, spv, 3, 24);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -4330,7 +4337,7 @@ impl<'a> Recorder<'a> {
                 in_f,
                 out_f,
                 push,
-                |n| n,
+                |n| n.div_ceil(per_wg),
             );
             return;
         }
@@ -4348,7 +4355,7 @@ impl<'a> Recorder<'a> {
             &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
             1,
             &push,
-            (rows * out_f) as u32,
+            ((rows * out_f) as u32).div_ceil(per_wg),
         );
     }
 
@@ -4951,10 +4958,17 @@ impl<'a> Recorder<'a> {
                 }
             }
         }
-        let (name, spv) = crate::gemm::native_streamed_build_spv(dtype, true)
+        // Row-wise build under INFR_GEMV_ROWWISE=1 (Q4_0/Q8_0): `per_wg` outputs per workgroup.
+        let (name, spv, per_wg) = crate::gemm::native_plain_gemv_spv(dtype, true)
             .expect("native streamed GEMV res spv");
         let k = self.be.kernel(name, spv, 4, 24);
-        self.dispatch_wide(k, &bufs, 1, &push, (rows * out_f) as u32);
+        self.dispatch_wide(
+            k,
+            &bufs,
+            1,
+            &push,
+            ((rows * out_f) as u32).div_ceil(per_wg),
+        );
     }
 
     /// Gather + dequantize embedding rows (`Op::EmbedGather`): `dst[r,:] = table[ids[r],:] *

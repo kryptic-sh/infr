@@ -776,13 +776,17 @@ pub(crate) fn generate_dense_backend_bound(
     // was 4*n_embd*512 = ~8 MB of host-embedded f32; now it's 2 KB of ids). Tied-lm_head models
     // reuse the already-uploaded lm_head buffer (same tensor); untied models upload token_embd
     // once more (extra VRAM = its on-disk size). INFR_NO_GPU_EMBED forces the host path (A/B).
+    // The dtype tested is the one the table is UPLOADED as, which `INFR_HEAD_Q4` changes.
     let untied_lm = g.tensors().iter().any(|t| t.name == "output.weight");
     let gpu_embed = caps.embed_gather
         && c.n_embd.is_multiple_of(32)
         && g.tensors()
             .iter()
             .find(|t| t.name == "token_embd.weight")
-            .is_some_and(|t| infr_vulkan::linear::embed_gather_supported(t.dtype))
+            .is_some_and(|t| {
+                let (dtype, _) = crate::head_q4::upload_form(g.tensors(), t);
+                infr_vulkan::linear::embed_gather_supported(dtype)
+            })
         && ec.spec.gpu_embed;
     // DeepSeek V4 hash-routed MoE: `build` declares the token-id Input for its `Op::GatherI32`
     // selection gathers even when `gpu_embed` is false, so the decode loop uploads the id and the
@@ -991,6 +995,15 @@ pub(crate) fn generate_dense_backend_bound(
                             crate::dequant_block(i.dtype, &tb).map_err(|e| anyhow!("{e}"))?;
                         let bytes: Vec<u8> = f32v.iter().flat_map(|&x| x.to_le_bytes()).collect();
                         (WBytes::Owned(bytes), DType::F32, numel)
+                    } else if crate::head_q4::target(g.tensors()).is_some_and(|t| t.name == *name) {
+                        // `INFR_HEAD_Q4`: the tied Q8_0 output projection / embedding table goes up
+                        // as Q4_0, re-quantized here from the mapped bytes. `wspecs` records Q4_0,
+                        // so the head's `Op::Linear` and the `Op::EmbedGather` that shares its slot
+                        // are both declared over the bytes that are bound.
+                        let tb = g.tensor_bytes_arc(name).map_err(|e| anyhow!("{e}"))?;
+                        let numel = i.shape.iter().product();
+                        let q4 = crate::head_q4::requantize_q8_0_to_q4_0(&tb)?;
+                        (WBytes::Owned(q4), DType::Q4_0, numel)
                     } else {
                         let tb = g.tensor_bytes_arc(name).map_err(|e| anyhow!("{e}"))?;
                         let numel = i.shape.iter().product();

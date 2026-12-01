@@ -7,6 +7,11 @@
 // (format, residual) — the STREAMED weight read below is the ONLY weight build (the bound-SSBO
 // resident twin died with the eager `VulkanBackend::linear_native`/`Recorder::linear_native_{sg,rm,
 // rm_v2}` callers that were its sole consumers; see build.rs's `keep_resident`).
+//
+// -DROWWISE (experiment, the `native_*_rw` builds; Q4_0/Q8_0 only): each THREAD computes one whole
+// output serially — 64 outputs per workgroup, ceil(rows*out_f / 64) workgroups, no shared memory
+// and no barrier. Same push constants and bindings as the cooperative build; only the dispatch
+// count differs (see `Recorder::linear_native_at`).
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 // w_base: element offset into the weight grid (for stacked MoE experts: expert_id * out_f * in_f).
@@ -26,15 +31,27 @@ layout(binding = 3) buffer YB { float y_buf[]; };
 layout(binding = 2) buffer YB { float y_buf[]; };
 #endif
 
+#ifdef ROWWISE
+#ifdef USE_GRID
+#error ROWWISE has no grid build: grid_init() stages shared tables behind a barrier
+#endif
+#else
 shared float red[64];
+#endif
 
 #include "native_weight_addr.glsl"
 #define NW(i) arena_word(i)
 
+#if (defined(FMT_Q4_0) || defined(FMT_Q8_0)) && defined(WSH2)
+#define DQDOT_X(i) x_buf[i]
+#endif
 #include "native_decode.glsl"
 
 // Dot one 32-elem sub-block of weights (decoded once) against the matching activation run.
 float dqsub(uint gstart, uint xoff) {
+#ifdef HAVE_DQDOT
+    return dqdot(gstart, xoff);
+#endif
     float v[32];
     dqblk(gstart, v);
     float a = 0.0;
@@ -42,6 +59,30 @@ float dqsub(uint gstart, uint xoff) {
     return a;
 }
 
+#ifdef ROWWISE
+void main() {
+    // Flat workgroup index over a possibly-2-D dispatch grid, then one output per thread. Threads
+    // past the last output (the tail of the last workgroup, and whole padding workgroups) return.
+    uint unit = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64u
+        + gl_LocalInvocationID.x;
+    if (unit >= pc.rows * pc.out_f) { return; }
+    uint o = unit % pc.out_f;
+    uint r = unit / pc.out_f;
+    w_addr = arena_base(pc.arena_lo, pc.arena_hi);
+    uint wbase = pc.w_base + o * pc.in_f;
+    uint xbase = r * pc.in_f;
+    uint nsub = pc.in_f / 32u;
+    float acc = 0.0;
+    for (uint s = 0u; s < nsub; s++) {
+        acc += dqsub(wbase + s * 32u, xbase + s * 32u);
+    }
+#ifdef USE_RES
+    y_buf[unit] = r_buf[unit] + acc;
+#else
+    y_buf[unit] = acc;
+#endif
+}
+#else
 void main() {
     GRID_INIT; // barrier inside — must precede the (workgroup-uniform) early return below
     // Flat-index recovery for a possibly-2-D dispatch grid — see linear_f16.comp's main() for why.
@@ -70,3 +111,4 @@ void main() {
     if (t == 0u) { y_buf[unit] = red[0]; }
 #endif
 }
+#endif

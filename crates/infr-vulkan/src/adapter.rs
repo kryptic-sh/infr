@@ -509,6 +509,111 @@ fn resolve<'a>(
     }
 }
 
+/// DIAGNOSIS tap (`INFR_VK_OP_STATS=<path>`): the Vulkan twin of the CPU backend's per-op tap.
+/// After each op of a static forward it waits for the GPU, downloads every f32 tensor the op wrote
+/// and appends one line per tensor with the same value summary the CPU tap prints
+/// (`infr_core::prof::tap_stats_f32`), so a CPU run and a GPU run of the same prompt can be diffed
+/// to the first op that differs. Slow (one blocking submit per op); off unless the variable is set.
+fn vk_tap_path() -> Option<&'static str> {
+    static P: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    P.get_or_init(|| std::env::var("INFR_VK_OP_STATS").ok().filter(|v| !v.is_empty()))
+        .as_deref()
+}
+static VK_TAP_GRAPH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[allow(clippy::too_many_arguments)]
+fn vk_tap_dump<'a>(
+    be_: &'a VulkanBackend,
+    graph: &Graph,
+    scratch: &[Option<Box<dyn Buffer>>],
+    bindings: &Bindings,
+    rec: &mut Option<Recorder<'a>>,
+    ps: &mut PagedStream,
+    pool: &ScratchPool,
+    graph_no: u64,
+    op_idx: usize,
+    out: &mut String,
+) -> Result<()> {
+    sync_stream(be_, rec, ps)?;
+    let op = &graph.ops[op_idx];
+    let (_reads, writes) = op.io();
+    let label = infr_core::prof::op_label(op, graph);
+    if matches!(op, Op::MoeFfn { .. }) {
+        // The op's internal buffers (router logits, routed ids, weights, per-slot gate|up,
+        // activation and down outputs), still holding THIS layer's values right after the op.
+        let mut keys: Vec<&(&'static str, usize)> =
+            pool.keys().filter(|k| k.0.starts_with("moe_paged_")).collect();
+        keys.sort();
+        for k in keys {
+            let mut bytes = vec![0u8; k.1];
+            if be_.download(pool[k].as_ref(), &mut bytes).is_err() {
+                continue;
+            }
+            if k.0 == "moe_paged_ids" {
+                let ids: Vec<u32> = bytes
+                    .chunks_exact(4)
+                    .take(16)
+                    .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect();
+                out.push_str(&format!("vk g{graph_no} op{op_idx} MOE {} ids={ids:?}\n", k.0));
+                continue;
+            }
+            let v: Vec<f32> = bytes
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect();
+            let per = (v.len() / 8).max(1);
+            let slots: Vec<String> = v
+                .chunks(per)
+                .take(8)
+                .map(|c| {
+                    let l2 = c.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>().sqrt();
+                    format!("{l2:.4e}")
+                })
+                .collect();
+            out.push_str(&format!(
+                "vk g{graph_no} op{op_idx} MOE {} n={} {} slot_l2=[{}]\n",
+                k.0,
+                v.len(),
+                infr_core::prof::tap_stats_f32(&v),
+                slots.join(",")
+            ));
+            if v.len() <= 8 {
+                out.push_str(&format!("vk g{graph_no} op{op_idx} MOE {} all={v:?}\n", k.0));
+            }
+        }
+    }
+    for id in writes {
+        let desc = graph.desc(id);
+        let n = desc.numel();
+        let stats = if desc.dtype != infr_core::DType::F32 {
+            format!("dtype={:?}", desc.dtype)
+        } else {
+            match resolve(scratch, bindings, id) {
+                Err(_) => "unresolved".to_string(),
+                Ok(buf) => {
+                    let mut bytes = vec![0u8; n * 4];
+                    match be_.download(buf, &mut bytes) {
+                        Ok(()) => {
+                            let v: Vec<f32> = bytes
+                                .chunks_exact(4)
+                                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                                .collect();
+                            infr_core::prof::tap_stats_f32(&v)
+                        }
+                        Err(e) => format!("download-failed {e}"),
+                    }
+                }
+            }
+        };
+        out.push_str(&format!(
+            "vk g{graph_no} op{op_idx} W t{} n={n} {label} | {stats}\n",
+            id.0
+        ));
+    }
+    Ok(())
+}
+
 /// Allocate the `Internal` scratch (activations) for `graph`. The leading (row) dim is padded to a
 /// multiple of 64 so the prefill GEMM / flash kernels — which write ceil(rows/64)*64 output rows —
 /// write DIRECTLY into these buffers (no padded temp + copy). Padding rows are never read (downstream
@@ -5094,7 +5199,11 @@ pub(crate) fn execute(be_: &VulkanBackend, plan: &dyn Plan, bindings: &Bindings)
     // it is placed, so it replays (see `current_replay`).
     if !replays(be_, plan) {
         refuse_replay_only(be_, plan)?;
-        return execute_static(be_, &plan.graph, bindings);
+        let t_diag = std::time::Instant::now();
+        let r_diag = execute_static(be_, &plan.graph, bindings);
+        crate::pager::diag_add(0, t_diag);
+        crate::pager::DIAG_N[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return r_diag;
     }
 
     // Record-once replay: build the recording on the first execute (cache miss), then only refresh
@@ -5784,7 +5893,31 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     // device-specific and stays here, so this path keeps its own loop body rather than an
     // `OpDispatch`. `record_decode_replay` can't even use this much — its skip set is MUTATED
     // mid-walk by the E2B `Linear`+`GatedAct` peephole.
+    let vk_tap = vk_tap_path();
+    let vk_tap_graph = if vk_tap.is_some() {
+        VK_TAP_GRAPH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    } else {
+        0
+    };
+    let mut vk_tap_lines = String::new();
+    let mut vk_tap_prev: Option<usize> = None;
     for (op_idx, op) in infr_core::exec::live_ops(&graph.ops, &skip_op) {
+        if vk_tap.is_some() {
+            if let Some(prev) = vk_tap_prev.replace(op_idx) {
+                vk_tap_dump(
+                    be_,
+                    graph,
+                    &scratch,
+                    bindings,
+                    &mut rec,
+                    &mut pstream,
+                    &pool,
+                    vk_tap_graph,
+                    prev,
+                    &mut vk_tap_lines,
+                )?;
+            }
+        }
         // ── shutdown (SIGINT/SIGTERM) ─────────────────────────────────────────────────────────
         // Polled HERE — at the op/submit boundary INSIDE the forward — and not merely between
         // tokens, because on the devices that split (§ the splitter above) a single forward is
@@ -5946,10 +6079,31 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     for c in dyn_args.drain(..) {
         transient.extend([c.args, c.pm, c.pl, c.pacc]);
     }
+    if let Some(path) = vk_tap {
+        if let Some(prev) = vk_tap_prev {
+            vk_tap_dump(
+                be_,
+                graph,
+                &scratch,
+                bindings,
+                &mut rec,
+                &mut pstream,
+                &pool,
+                vk_tap_graph,
+                prev,
+                &mut vk_tap_lines,
+            )?;
+        }
+        use std::io::Write as _;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = f.write_all(vk_tap_lines.as_bytes());
+        }
+    }
     transient.extend(pool.into_values());
     let last = rec.take().expect("segment always Some at loop end");
     submitted_dispatches += last.total_dispatches();
     let last_serial = last.serial();
+    let t_diag = std::time::Instant::now();
     submit_wait(be_, last)?;
     // The blocking finish above waited for the last segment's own fence; waiting each pipelined
     // segment's fence here completes the forward and releases their command buffers (every buffer
@@ -5957,6 +6111,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     for seg in segments {
         seg.wait()?;
     }
+    crate::pager::diag_add(3, t_diag);
     pstream.drain()?;
     if be_.moe_paged() {
         // The session's lock is released at the end of this statement.
@@ -6065,6 +6220,10 @@ struct PagedStream {
     cursor: usize,
     /// Words used in the session's LUT tape (reset only after full drains — `sync_stream`).
     tape_cursor: usize,
+    /// Whether this forward already asked the session's read-ahead for the experts the last
+    /// tokens routed to (`MoePagerSession::prefetch_predicted`) — asked once, at the forward's
+    /// first layer that needs a router readback.
+    prefetch_predicted: bool,
 }
 
 impl PagedStream {
@@ -7584,15 +7743,34 @@ fn execute_paged_moe<'a>(
                 if fill {
                     sess.stage_ready_fills(rec.as_ref().expect("segment always Some between ops"))?;
                 }
+                // Read-ahead, before the blocking drain below: background threads start reading
+                // the experts the last tokens routed to and that are absent now — every layer's —
+                // while the GPU computes. Only a decode token's forward asks (one row).
+                if rows == 1 && !ps.prefetch_predicted {
+                    ps.prefetch_predicted = true;
+                    sess.prefetch_predicted();
+                }
             }
             // Split: the router's routing is host-unknown and some routed expert may be absent —
             // block once, read the ids off the mapped Staging buffer, stage exactly the routed
             // set into the fresh ambient segment (which then stays open for the layers after).
+            let t_diag = std::time::Instant::now();
             sync_stream(be_, rec, ps)?;
+            crate::pager::diag_add(1, t_diag);
+            crate::pager::DIAG_N[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut id_bytes = vec![0u8; n_slots * 4];
             be_.download(pool[&ids_key].as_ref(), &mut id_bytes)
                 .map_err(|e| be(e.to_string()))?;
             stage_ids = bytemuck::cast_slice(&id_bytes).to_vec();
+            // The routed experts are known: have every role's absent ones read in the background
+            // at once, before the first role is staged, so an expert's down block is read while
+            // its gate block is staged (the staging below takes them from the read-ahead).
+            be_.moe_pager()
+                .lock()
+                .unwrap()
+                .as_mut()
+                .expect("checked above")
+                .prefetch_routed(roles, &stage_ids);
         }
     }
     // WAR: order every arena read recorded so far (this layer's prior roles, or an earlier
@@ -7604,6 +7782,7 @@ fn execute_paged_moe<'a>(
     rec.as_ref()
         .expect("segment always Some between ops")
         .arena_stream_barrier();
+    let t_diag_stage = std::time::Instant::now();
     let gate_w = stage_and_window(be_, rec, ps, gate_id, &stage_ids, n_expert, touch_all)?;
     let up_w = if *fused_gate_up {
         gate_w // never dispatched (no Up GEMV on the fused shape) — placeholder
@@ -7611,6 +7790,7 @@ fn execute_paged_moe<'a>(
         stage_and_window(be_, rec, ps, up_id, &stage_ids, n_expert, touch_all)?
     };
     let down_w = stage_and_window(be_, rec, ps, down_id, &stage_ids, n_expert, touch_all)?;
+    crate::pager::diag_add(2, t_diag_stage);
     if fill {
         // Ask the reader for this layer's absent experts, now that its routed ones are staged.
         // The reads run off this thread, and a later readback layer admits them — in this

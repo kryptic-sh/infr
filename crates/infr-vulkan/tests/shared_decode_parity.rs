@@ -65,6 +65,33 @@ fn vulkan_linear_all_weight_quants_m4_match_the_host_oracle() {
     sweep_linear_on("vulkan Linear m=4", &be, &cases, |_| VK_TOL).assert_ok();
 }
 
+/// Q4_0 / Q8_0 at the widths the Gemma MoE model really uses (2816 = 88 blocks per row, so a
+/// thread takes a second block; 704 = 22 blocks). The 256-wide sweep above never reaches either.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn vulkan_linear_weight_quants_real_width_match_the_host_oracle() {
+    let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
+        eprintln!("skip: no Vulkan device");
+        return;
+    };
+    let cases = [
+        LinearCase::new(DType::Q4_0, 1, 2816, 70).with_seed(0x701),
+        LinearCase::new(DType::Q8_0, 1, 2816, 70).with_seed(0x702),
+        LinearCase::new(DType::Q4_0, 1, 704, 130).with_seed(0x703),
+        LinearCase::new(DType::Q4_0, 1, 2816, 700).with_seed(0x704),
+        // More output rows than one dispatch dimension holds (65,535): the vocabulary projection's
+        // 2-D workgroup grid.
+        LinearCase::new(DType::Q8_0, 1, 2816, 70000).with_seed(0x705),
+        LinearCase::new(DType::Q8_0, 1, 256, 70000).with_seed(0x706),
+        // Large enough to take the int8 kernels (native_mmv*): the real model's attention
+        // projections, at one row and at a 13-row prefill batch.
+        LinearCase::new(DType::Q4_0, 1, 2816, 1408).with_seed(0x707),
+        LinearCase::new(DType::Q4_0, 13, 2816, 4096).with_seed(0x708),
+        LinearCase::new(DType::Q4_0, 5, 2816, 4096).with_seed(0x709),
+    ];
+    sweep_linear_on("vulkan Linear real width", &be, &cases, |_| VK_TOL).assert_ok();
+}
+
 /// The dense float weight paths, which take no quant decode — the oracle reads the SAME bytes the
 /// GPU does, so the only gap is f32 summation order.
 #[test]

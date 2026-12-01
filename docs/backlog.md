@@ -1492,8 +1492,15 @@ In order:
      B-RADV-RDNA4-FLASH).
    - gemma's global layers take the non-flash path.
 
-   Raphael under RADV follows. The RX 7900 XTX and the CPU are not measured
-   here.
+   **Raphael under RADV done 2026-12-01** (Qwen3-1.7B; same doc). infr prefilled
+   in its 128-row iGPU chunk, `llama-bench` in 512-row chunks. Against
+   llama.cpp:
+   - pp512 was −6%, −49% and −66% at d0, d8192 and d32768;
+   - tg64 was −8%, −21% and −33%.
+
+   At d32768 `attn_nc_fa_hd128` is 95% of prefill (item 2), and `attn_decode` is
+   77% of decode (168 ms a token, more than llama.cpp's whole 150 ms token). The
+   RX 7900 XTX and the CPU are not measured here.
 
 2. **Attention at depth.** B15 (`attn_decode` loses on gemma above d16384), B7
    (decode at depth: the design still open), the split-K and flash prefill

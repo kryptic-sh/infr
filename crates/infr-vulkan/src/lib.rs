@@ -908,6 +908,44 @@ impl VulkanShared {
         }
         // `ring.bufs` drop here → the staging slots are freed.
     }
+
+    /// Wait for every staging-ring copy still in flight, keeping the ring for the rest of the load.
+    /// Every recorder calls this before it records ([`recorder::Recorder`]'s constructor), so no
+    /// compute recorded inside a weight-load scope can be submitted while a copy into a weight it
+    /// may read is outstanding: each copy's trailing barrier orders it before later work on the
+    /// queue, and this wait makes it complete, not just queued ahead, before the recording starts.
+    /// A lock and a check when no load is running.
+    fn settle_staging_ring(&self) -> Result<()> {
+        let mut guard = self.staging_ring.lock().unwrap();
+        let Some(ring) = guard.as_mut() else {
+            return Ok(());
+        };
+        let pending: Vec<vk::Fence> = (0..RING_SLOTS)
+            .filter(|&i| ring.busy[i])
+            .map(|i| ring.fences[i])
+            .collect();
+        if pending.is_empty() {
+            return Ok(());
+        }
+        self.wait_fences(&pending, &|| {
+            format!(
+                "{} weight-upload staging copies before a recording",
+                pending.len()
+            )
+        })?;
+        ring.busy.fill(false);
+        Ok(())
+    }
+
+    /// Whether a staging-ring copy is still unwaited ([`Self::settle_staging_ring`]).
+    #[cfg(test)]
+    fn staging_ring_busy(&self) -> bool {
+        self.staging_ring
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|r| r.busy.iter().any(|&b| b))
+    }
 }
 
 // ash Instances/Devices/handles are Send+Sync per the Vulkan spec when
@@ -1076,9 +1114,16 @@ impl VkBuffer {
     /// AND [`Backing::Vram`] weights (device-local VRAM the host can write through, via ReBAR).
     /// `None` for plain device-local or arena buffers, which are filled via a staging copy.
     /// Every "can I just memcpy into this?" decision (`upload`, `fill_buf`) keys off this.
+    ///
+    /// gpu-allocator maps every host-visible block, including a device-local one a `GpuOnly`
+    /// buffer lands in; a mapping on a type [`host_mappable`] rejects is not handed out, so such a
+    /// buffer takes the staging path. The other backings are refused at allocation on such a type.
     fn mapped_ptr(&self) -> Option<*mut u8> {
         match &self.backing {
-            Backing::Pooled(a) => a.mapped_ptr().map(|p| p.as_ptr() as *mut u8),
+            Backing::Pooled(a) => a
+                .mapped_ptr()
+                .filter(|_| host_mappable(a.memory_properties()))
+                .map(|p| p.as_ptr() as *mut u8),
             Backing::Vram { ptr, .. } => Some(*ptr),
             // Defensive, not currently reachable: `bda_weight_alloc`'s blocks are plain `GpuOnly`
             // dedicated allocations (never host-mapped), so `buf.mapped_ptr()` is `None` today. If a
@@ -1214,6 +1259,60 @@ const BUFFER_USAGE: vk::BufferUsageFlags = vk::BufferUsageFlags::from_raw(
 /// waste much on the tail.
 const ARENA_OVERFLOW_BLOCK: u64 = 64 * 1024 * 1024;
 
+/// Whether the host may read and write memory of a type with `flags` through a persistent mapping.
+/// Nothing in this backend calls `vkFlushMappedMemoryRanges` or `vkInvalidateMappedMemoryRanges`,
+/// so the type must be host-coherent as well as host-visible. Every mapped access
+/// ([`VkBuffer::mapped_ptr`] and its callers) relies on this: a host-accessed allocation on any
+/// other type is refused ([`check_host_mappable`]), and a device-local one is filled and read
+/// through a staging copy instead of its mapping.
+fn host_mappable(flags: vk::MemoryPropertyFlags) -> bool {
+    flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT)
+}
+
+/// Refuse a host-accessed allocation in memory with `flags` that [`host_mappable`] rejects.
+/// `what` names the allocation and, where it is known, its memory type.
+fn check_host_mappable(what: &str, flags: vk::MemoryPropertyFlags) -> Result<()> {
+    if host_mappable(flags) {
+        return Ok(());
+    }
+    Err(be(format!(
+        "{what}: memory with flags {flags:?} is not host-visible and host-coherent, and this \
+         backend reads and writes its mappings without flushing or invalidating them"
+    )))
+}
+
+/// End `cmd` with a dependency that makes every compute-shader and transfer write submitted
+/// before it available to the host. The Vulkan specification requires one (destination stage
+/// `HOST`, access `HOST_READ`) before the host reads memory the device wrote, even once the fence
+/// has signalled; the AMD drivers measured here have not needed it. Every command buffer whose
+/// writes the host reads ends through here: a `one_shot`, and every recorder segment. A barrier's
+/// first scope is everything earlier in submission order on the queue, so a host read after the
+/// wait for such a buffer covers the work queued before it too. The raw ends left are where the
+/// host reads nothing back: the staging ring's host-to-device copies, the tensor-parallel peer
+/// copies (`tp_sem.rs`), and [`Recorder::discard`](recorder::Recorder::discard), whose buffer is
+/// never submitted.
+///
+/// # Safety
+///
+/// `cmd` must be in the recording state, from a pool of `device`'s queue family.
+unsafe fn end_for_host(device: &ash::Device, cmd: vk::CommandBuffer) -> ash::prelude::VkResult<()> {
+    let mb = vk::MemoryBarrier::default()
+        .src_access_mask(vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE)
+        .dst_access_mask(vk::AccessFlags::HOST_READ);
+    unsafe {
+        device.cmd_pipeline_barrier(
+            cmd,
+            vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
+            vk::PipelineStageFlags::HOST,
+            vk::DependencyFlags::empty(),
+            &[mb],
+            &[],
+            &[],
+        );
+        device.end_command_buffer(cmd)
+    }
+}
+
 /// The UMA OVERFLOW memory type: a host-visible type on a NON-device-local heap. `None` on a
 /// discrete GPU (never probed) and on any UMA part that doesn't expose one.
 ///
@@ -1238,11 +1337,10 @@ const ARENA_OVERFLOW_BLOCK: u64 = 64 * 1024 * 1024;
 /// It is only on a DISCRETE card that the non-device-local heap means "across PCIe", which is why
 /// this is probed for UMA parts alone.
 fn probe_uma_overflow_type(mp: &vk::PhysicalDeviceMemoryProperties) -> Option<u32> {
-    let want = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
     (0..mp.memory_type_count).find(|&i| {
         let t = mp.memory_types[i as usize];
         let heap = mp.memory_heaps[t.heap_index as usize];
-        t.property_flags.contains(want)
+        host_mappable(t.property_flags)
             && !t
                 .property_flags
                 .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
@@ -2255,9 +2353,8 @@ pub struct WeightProgress {
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 impl Drop for WeightProgress {
     fn drop(&mut self) {
-        // Drain the staging ring FIRST: its copies are still in flight (we fence per slot instead
-        // of stalling the queue per tensor), and the weights must be fully resident before the
-        // loader records a forward.
+        // Drain the staging ring FIRST: its copies may still be in flight (we fence per slot
+        // instead of stalling the queue per tensor), and the ring's slots are freed here.
         self.shared.drain_staging_ring();
         if let Some(pb) = self.shared.weight_pb.lock().unwrap().take() {
             pb.finish_and_clear();
@@ -4988,6 +5085,16 @@ impl VulkanBackend {
         if budget_check {
             self.check_vram_budget(requirements.size)?;
         }
+        // The host writes and reads this memory through `ptr` with no flush or invalidate.
+        let mp = unsafe {
+            self.shared
+                .instance
+                .get_physical_device_memory_properties(self.shared.physical_device)
+        };
+        check_host_mappable(
+            &format!("a mapped allocation in memory type {ty}"),
+            mp.memory_types[ty as usize].property_flags,
+        )?;
 
         let mut flags_info =
             vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
@@ -5387,6 +5494,18 @@ impl VulkanBackend {
                 unsafe { self.shared.device.destroy_buffer(buffer, None) };
             })?;
 
+        // A host-visible location is one the host reads or writes through the mapping.
+        // gpu-allocator asks for a coherent type there; this holds the rule whatever it picks.
+        if location != MemoryLocation::GpuOnly {
+            if let Err(e) = check_host_mappable(label, allocation.memory_properties()) {
+                unsafe { self.shared.device.destroy_buffer(buffer, None) };
+                return Err(match self.shared.pool.free(allocation) {
+                    Ok(()) => e,
+                    Err(fe) => be(format!("{e} (freeing its allocation also failed: {fe})")),
+                });
+            }
+        }
+
         let bound = unsafe {
             self.shared
                 .device
@@ -5628,8 +5747,9 @@ impl VulkanBackend {
     /// copy. With `RING_SLOTS` slots in flight the host's memcpy for chunk N+1 overlaps the DMA of
     /// chunk N, instead of the old `queue_wait_idle`-after-every-tensor lockstep.
     ///
-    /// Uploads are not awaited here; [`WeightProgress::drop`] drains the ring, which happens long
-    /// before any forward is submitted.
+    /// Uploads are not awaited here. Each copy ends with a barrier to later compute and copies on
+    /// the queue; a recorder waits for the copies still in flight before it records
+    /// ([`VulkanShared::settle_staging_ring`]), and [`WeightProgress::drop`] drains the ring.
     ///
     /// `dst_base` is added to every chunk's destination offset — `0` for an ordinary weight buffer
     /// (the tensor owns `dst_buf` outright, so its region starts at byte 0), or a resident-BDA
@@ -5686,6 +5806,26 @@ impl VulkanBackend {
                         dst_offset: dst_base + off as u64,
                         size: n as u64,
                     }],
+                );
+                // Make the copy visible to every later compute read and copy on the queue: a
+                // recorder opens with no barrier of its own, and its first dispatch may read
+                // this weight.
+                let mb = vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(
+                        vk::AccessFlags::SHADER_READ
+                            | vk::AccessFlags::SHADER_WRITE
+                            | vk::AccessFlags::TRANSFER_READ
+                            | vk::AccessFlags::TRANSFER_WRITE,
+                    );
+                device.cmd_pipeline_barrier(
+                    cmd,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[mb],
+                    &[],
+                    &[],
                 );
                 device
                     .end_command_buffer(cmd)
@@ -5800,8 +5940,8 @@ impl VulkanBackend {
 
         f(cmd);
 
-        unsafe { device.end_command_buffer(cmd) }
-            .map_err(|e| be(format!("end_command_buffer: {e}")))?;
+        // `download` reads its staging copy on the host once this returns.
+        unsafe { end_for_host(device, cmd) }.map_err(|e| be(format!("end_command_buffer: {e}")))?;
 
         let cmds = [cmd];
         // The wait fence rides on this submit. A submit that failed with an ordinary error queued
@@ -5968,9 +6108,10 @@ impl Backend for VulkanBackend {
         // ── Direct write: any PERSISTENTLY MAPPED destination ─────────────────────────────────
         // Host-visible staging/readback buffers, AND a UMA overflow-spill buffer (`Backing::Vram`):
         // the host writes straight through the mapped pointer. One pass over the bytes, no staging
-        // buffer, no `vkCmdCopyBuffer`, no queue stall. The memory is HOST_COHERENT so no explicit
-        // flush is needed, and the host writes are made visible to the device by the implicit
-        // host-write domain operation that `vkQueueSubmit` performs.
+        // buffer, no `vkCmdCopyBuffer`, no queue stall. The memory is HOST_COHERENT (`mapped_ptr`
+        // hands out no other mapping) so no explicit flush is needed, and the host writes are
+        // made visible to the device by the implicit host-write domain operation that
+        // `vkQueueSubmit` performs.
         if let Some(ptr) = vk_dst.mapped_ptr() {
             copy_to_mapped(src, ptr);
             return Ok(());
@@ -6027,9 +6168,9 @@ impl Backend for VulkanBackend {
     /// one_shot copy + `queue_wait_idle` PER TOKEN — the exact per-token full-sync cost `read_pos0`
     /// already dodges for `positions`. The mapped read carries the same contract the `GpuToCpu`
     /// path always had: the caller must have completed the GPU work that wrote `src` (every decode
-    /// site does — `execute`/`replay` end in a wait on their last submit's fence; the buffers are
-    /// HOST_COHERENT so
-    /// the write is visible with no explicit invalidate).
+    /// site does — `execute`/`replay` end in a wait on their last submit's fence). That command
+    /// buffer ends with the host-read dependency (`end_for_host`), and the memory is
+    /// HOST_COHERENT, so the write is visible with no explicit invalidate.
     fn download(&self, src: &dyn Buffer, dst: &mut [u8]) -> Result<()> {
         // Poisoned: the memory may be what dropped work never wrote (see `gpu_wait`).
         self.shared.live()?;
@@ -6069,7 +6210,8 @@ impl Backend for VulkanBackend {
                 };
             })?;
 
-            // GPU→staging transfer is complete (`one_shot` waited for it).
+            // GPU→staging transfer is complete and available to the host (`one_shot` ends with
+            // `end_for_host` and waited for it).
             let ptr = staging
                 .mapped_ptr()
                 .ok_or_else(|| be("readback staging is not mapped"))?
@@ -7139,6 +7281,221 @@ mod tests {
             assert!(be_.alloc(2 * LIMIT, usage).is_ok(), "{usage:?}");
         }
         TEST_BIND_LIMIT.with(|l| l.set(None));
+    }
+
+    /// The host reads and writes mappings without flushing or invalidating them, so only memory
+    /// both host-visible and host-coherent counts as mappable.
+    #[test]
+    fn host_mappable_memory_is_host_visible_and_coherent() {
+        use vk::MemoryPropertyFlags as F;
+        let cases = [
+            (F::HOST_VISIBLE | F::HOST_COHERENT, true),
+            (F::HOST_VISIBLE | F::HOST_COHERENT | F::HOST_CACHED, true),
+            (F::DEVICE_LOCAL | F::HOST_VISIBLE | F::HOST_COHERENT, true),
+            (F::HOST_VISIBLE, false),
+            (F::HOST_VISIBLE | F::HOST_CACHED, false),
+            (F::DEVICE_LOCAL | F::HOST_VISIBLE, false),
+            (F::HOST_COHERENT, false),
+            (F::DEVICE_LOCAL, false),
+        ];
+        for (flags, want) in cases {
+            assert_eq!(host_mappable(flags), want, "{flags:?}");
+            assert_eq!(
+                check_host_mappable("probe", flags).is_ok(),
+                want,
+                "{flags:?}"
+            );
+        }
+        let err = check_host_mappable("staging", F::HOST_VISIBLE | F::HOST_CACHED)
+            .expect_err("a non-coherent type must be refused")
+            .to_string();
+        assert!(
+            err.contains("staging") && err.contains("HOST_CACHED"),
+            "the refusal names the allocation and the memory's flags: {err}"
+        );
+    }
+
+    /// The overflow and KV-overflow placements map their memory, so their type search passes over
+    /// a host-visible type that is not coherent, even when it comes first.
+    #[test]
+    fn overflow_type_skips_non_coherent_host_memory() {
+        use vk::MemoryPropertyFlags as F;
+        let mut mp = vk::PhysicalDeviceMemoryProperties {
+            memory_type_count: 3,
+            memory_heap_count: 2,
+            ..Default::default()
+        };
+        mp.memory_heaps[0].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
+        mp.memory_heaps[0].size = 1 << 30;
+        mp.memory_heaps[1].size = 1 << 30;
+        mp.memory_types[0] = vk::MemoryType {
+            property_flags: F::DEVICE_LOCAL,
+            heap_index: 0,
+        };
+        mp.memory_types[1] = vk::MemoryType {
+            property_flags: F::HOST_VISIBLE | F::HOST_CACHED,
+            heap_index: 1,
+        };
+        mp.memory_types[2] = vk::MemoryType {
+            property_flags: F::HOST_VISIBLE | F::HOST_COHERENT,
+            heap_index: 1,
+        };
+        assert_eq!(probe_uma_overflow_type(&mp), Some(2));
+        mp.memory_type_count = 2;
+        assert_eq!(probe_uma_overflow_type(&mp), None);
+    }
+
+    /// Every command buffer whose writes the host reads ends through `end_for_host`, so a host
+    /// read after its wait sees what the GPU wrote. No test can watch the missing dependency fail
+    /// on the AMD drivers here, so this holds the rule in the source: a raw `end_command_buffer`
+    /// call, in any spelling (`device.end_command_buffer(..)`,
+    /// `ash::Device::end_command_buffer(..)`, `(device.fp_v1_0().end_command_buffer)(..)`, a call
+    /// split after the method name), is allowed only in the functions listed, where the host reads
+    /// nothing back.
+    #[test]
+    fn submitted_command_buffers_end_with_the_host_read_dependency() {
+        // Split so this file's own copy of it is not counted.
+        const METHOD: &str = concat!("end_command", "_buffer");
+        // Whether a source line calls the method: `.end_command_buffer(` or a path call
+        // (`ash::Device::end_command_buffer(`) with any whitespace before the parenthesis, the raw
+        // function pointer (`(device.fp_v1_0().end_command_buffer)(..)`), or the name ending a
+        // line that continues with it.
+        fn calls(line: &str) -> bool {
+            let code = line.split("//").next().unwrap_or("");
+            code.match_indices(METHOD).any(|(i, _)| {
+                (code[..i].ends_with('.') || code[..i].ends_with("::"))
+                    && code[i + METHOD.len()..]
+                        .trim_start()
+                        .chars()
+                        .next()
+                        .is_none_or(|c| c == '(' || c == ')')
+            })
+        }
+        let m = METHOD;
+        assert!(calls(&format!(
+            "        unsafe {{ ash::Device::{m}(device, cmd) }}"
+        )));
+        assert!(calls(&format!(
+            "    unsafe {{ (device.fp_v1_0().{m})(cmd) }};"
+        )));
+        assert!(calls(&format!("            .{m} (cmd)")));
+        assert!(calls(&format!("            .{m}")));
+        assert!(!calls(&format!("        // device.{m}(cmd)")));
+        assert!(!calls(&format!(
+            "        be(format!(\"staging ring {m}: {{e}}\"))"
+        )));
+        // (file under `src/`, enclosing function, why a raw end is right there)
+        let allowed: &[(&str, &str, &str)] = &[
+            ("lib.rs", "end_for_host", "the helper itself"),
+            (
+                "lib.rs",
+                "upload_staged_ring",
+                "host-to-device weight copies; the host reads nothing back",
+            ),
+            (
+                "recorder.rs",
+                "discard",
+                "a recording abandoned unsubmitted",
+            ),
+            (
+                "tp_sem.rs",
+                "tp_record_copies",
+                "device-to-device copies between peers, never read by the host",
+            ),
+        ];
+        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).expect("read src") {
+                let p = e.expect("dir entry").path();
+                if p.is_dir() {
+                    sources(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        // The name of the nearest `fn` declared on or above `lines[at]`.
+        fn enclosing_fn(lines: &[&str], at: usize) -> String {
+            lines[..=at]
+                .iter()
+                .rev()
+                .find_map(|l| {
+                    let rest = l.split("fn ").nth(1)?;
+                    let code = l.split("//").next().unwrap_or("");
+                    code.contains("fn ").then(|| {
+                        rest.chars()
+                            .take_while(|c| c.is_alphanumeric() || *c == '_')
+                            .collect::<String>()
+                    })
+                })
+                .unwrap_or_default()
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        sources(&src, &mut files);
+        assert!(files.len() > 10, "found the crate's sources under {src:?}");
+        let mut found = Vec::new();
+        for f in &files {
+            let text = std::fs::read_to_string(f).expect("read source");
+            let lines: Vec<&str> = text.lines().collect();
+            let rel = f
+                .strip_prefix(&src)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            for (i, l) in lines.iter().enumerate() {
+                if calls(l) {
+                    found.push((rel.clone(), enclosing_fn(&lines, i)));
+                }
+            }
+        }
+        for (file, func) in &found {
+            assert!(
+                allowed.iter().any(|(f, n, _)| f == file && n == func),
+                "{file}: `{func}` ends a command buffer without end_for_host; end one whose \
+                 writes the host reads with end_for_host, or list the site here with its reason"
+            );
+        }
+        for (file, func, _) in allowed {
+            assert_eq!(
+                found.iter().filter(|(f, n)| f == file && n == func).count(),
+                1,
+                "{file}: `{func}` should hold exactly one raw end"
+            );
+        }
+    }
+
+    /// A recorder opened inside a weight-load scope waits for the staging ring's copies still in
+    /// flight, so nothing it records can run before a weight it reads has landed.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn a_recorder_in_a_load_scope_waits_for_staged_uploads() {
+        let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+            return; // no GPU — self-skip
+        };
+        let bytes: Vec<u8> = (0..RING_SLOT_BYTES + 4096)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let dst = be_.alloc(bytes.len(), BufferUsage::Activations).unwrap();
+        assert!(
+            as_vk_buf(dst.as_ref()).unwrap().mapped_ptr().is_none(),
+            "an Activations buffer is filled by a copy, not through a mapping"
+        );
+        let scope = be_.weight_progress_scope(None);
+        be_.upload(dst.as_ref(), &bytes).unwrap();
+        assert!(
+            be_.shared.staging_ring_busy(),
+            "the upload went through the staging ring and was not waited for"
+        );
+        let rec = be_.recorder().unwrap();
+        assert!(
+            !be_.shared.staging_ring_busy(),
+            "opening a recorder waits for the ring's copies"
+        );
+        rec.discard().unwrap();
+        drop(scope);
+        let mut back = vec![0u8; bytes.len()];
+        be_.download(dst.as_ref(), &mut back).unwrap();
+        assert!(back == bytes, "the staged upload landed");
     }
 
     /// `tp_record_copies` builds `vkCmdCopyBuffer` regions from caller byte counts; one that runs

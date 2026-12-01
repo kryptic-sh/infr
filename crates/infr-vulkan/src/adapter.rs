@@ -7595,9 +7595,10 @@ fn execute_paged_moe<'a>(
     }
 
     // ── Router GEMV + top-k, recorded into the AMBIENT segment (no dedicated submit). `ids` is
-    // `Staging` (ReBAR device-local host-visible): the ONE remaining readback — the small-m
-    // split path below — is then a mapped memcpy after `sync_stream`, no one-shot copy submit
-    // and no fresh readback allocation per layer.
+    // `Staging` (ReBAR device-local host-visible): the layer's bucket and expert-GEMV kernels
+    // read it on the GPU, and the ONE remaining host readback — the small-m split path below —
+    // is then a mapped memcpy after `sync_stream`, no one-shot copy submit and no fresh readback
+    // allocation per layer.
     let logits = pooled(pool, be_, "moe_paged_logits", rows * n_expert * 4)?;
     let ids_key = pooled_usage(
         pool,

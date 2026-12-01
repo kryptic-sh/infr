@@ -1333,6 +1333,8 @@ impl<'a> Recorder<'a> {
     fn new_inner(backend: &'a VulkanBackend, persistent: bool) -> Result<Self> {
         // A poisoned backend records nothing (see `gpu_wait`).
         backend.shared.live()?;
+        // Nothing recorded here may run before a weight upload still being copied in.
+        backend.shared.settle_staging_ring()?;
         let device = &backend.shared.device;
         let cmd_pool = *backend.shared.cmd_pool.lock().unwrap();
         let cmd = unsafe {
@@ -12193,7 +12195,7 @@ impl<'a> Recorder<'a> {
         }
         self.stamp_segment_end();
         // Each fallible step frees the transient objects before propagating — see `free_transient`.
-        if let Err(e) = unsafe { device.end_command_buffer(self.cmd.get()) } {
+        if let Err(e) = unsafe { crate::end_for_host(device, self.cmd.get()) } {
             self.free_transient();
             return Err(be(format!("end cmd: {e}")));
         }
@@ -12303,7 +12305,7 @@ impl<'a> Recorder<'a> {
         // On SUCCESS the cmd buffer + pools are handed to the returned `PendingSegment` (freed in
         // its `wait`); on every ERROR exit we own them still and must free them here (`Recorder`
         // has no `Drop`) — see `free_transient`.
-        if let Err(e) = unsafe { device.end_command_buffer(self.cmd.get()) } {
+        if let Err(e) = unsafe { crate::end_for_host(device, self.cmd.get()) } {
             self.free_transient();
             return Err(be(format!("end cmd: {e}")));
         }
@@ -12413,7 +12415,7 @@ impl<'a> Recorder<'a> {
         if self.stages {
             eprintln!("[prof] barriers emitted = {}", self.barriers.borrow());
         }
-        if let Err(e) = unsafe { self.be.shared.device.end_command_buffer(self.cmd.get()) } {
+        if let Err(e) = unsafe { crate::end_for_host(&self.be.shared.device, self.cmd.get()) } {
             self.free_transient();
             return Err(be(format!("end cmd: {e}")));
         }

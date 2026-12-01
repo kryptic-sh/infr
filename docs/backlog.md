@@ -130,10 +130,10 @@ the upload, not the readback. Never seen on the RX 7900 XTX.
   type 3) instead took it to 0 of 40, alone and with two backends.
 - **Ruled out:** non-coherent memory (every host-visible type here is coherent),
   a missing host barrier (adding one at the end of `one_shot` changed nothing;
-  infr records no `HOST` barrier anywhere, which deserves its own look), timing
-  between allocation and upload, the pipeline cache, and any kernel. Some
-  allocation and free orders pass 30 of 30; the sequence that triggers it was
-  not pinned down.
+  plan 25 S1 now ends every waited command buffer with one, which does not touch
+  the upload side this corrupts), timing between allocation and upload, the
+  pipeline cache, and any kernel. Some allocation and free orders pass 30 of 30;
+  the sequence that triggers it was not pinned down.
 - **Exposure:** the decode-attention parity binary holds two GPU tests since the
   grouped decode landed, and fails on Raphael when they run in parallel. Weight
   loads use the staging ring, also `CpuToGpu`; no corruption was shown there,
@@ -154,6 +154,104 @@ the upload, not the readback. Never seen on the RX 7900 XTX.
   ring in type 2 (6 fills of 512 MiB, every read checked) and the 40 MiB
   one-shot round trip (20 of 20 right) were clean on Raphael, so the trigger
   depends on state the probe does not set up.
+
+### B-VRAM-LIMIT-REFUSES-STREAM — a model past `INFR_VRAM_LIMIT` is refused instead of streamed (2026-12-02)
+
+**Kind:** behaviour against a standing goal, pre-existing, cause not found.
+Streaming any model on any hardware is a standing goal, so a model that does not
+fit should stream with the default settings.
+
+- **What happens:** under `INFR_VRAM_LIMIT`, at the model's default context and
+  with no `INFR_CACHE`, a model larger than the limit is refused at load with
+  "this model cannot be served on this device: no usable KV cache fits" (free
+  after weights 0.00 GiB). It neither pages nor streams. Seen alike on `main`
+  (`96e01131`) and with plan 25 S1, under the AMD Windows driver, greedy
+  `infr run --max-new 48`:
+  - RX 7900 XTX: Qwen3-30B-A3B Q4_K_M (17.31 GiB as loaded) at 10g, Qwen3-8B
+    Q6_K (6.28 GiB) at 3g;
+  - Raphael iGPU: Qwen3-30B-A3B Q4_K_M at 8g, Qwen3-8B Q6_K at 3g.
+
+  The runs that loaded changed two settings at once: `INFR_CACHE` (4g for the
+  MoE, 1g for the dense) and `--ctx 4096`. With both, the models paged and
+  streamed at XTX 10g (MoE) and 4g (dense) and Raphael 10g (MoE) and 6g (dense),
+  but only the XTX MoE at 10g was also run, and refused, without them. The other
+  refused configurations (the XTX dense at 3g, the Raphael MoE at 8g, the
+  Raphael dense at 3g and 4g) were refused with both set too, by the context fit
+  or the allocation guard (plan 25, "S1, as built"). So these runs do not show
+  which setting let a model load.
+
+- **Not known:** which of three causes it is, alone or together: how the limit
+  computes free memory (the limit minus what the device reports in use), so that
+  a real card of that size might not refuse the same way; the paging cache's
+  default size; or the context size (the default context's KV cache against what
+  is left).
+- **Next step:** one change at a time on the XTX MoE at 10g: `INFR_CACHE=4g`
+  alone, then `--ctx 4096` alone. Then a run without the limit on a model that
+  does not fit the card, and a read of how the context fit and the cache's
+  default size themselves under the limit.
+
+### B-MEMPATH-S1-LEFT — what plan 25 S1 leaves (2026-12-01)
+
+**Kind:** coverage gaps and follow-ups of the host-barrier, staging-ring,
+coherence and `Readback` changes (plan 25, "S1, as built").
+
+- **The host-read dependency is not observable here.** The AMD Windows driver
+  gives the right bytes without it on both GPUs here, so no test can go red on a
+  missing `end_for_host`; the unit test
+  `submitted_command_buffers_end_with_the_host_read_dependency` holds the rule
+  in the source instead (a raw `end_command_buffer` only in the functions it
+  lists). Drivers that need it are untested; RADV, NVIDIA and Intel were not
+  run.
+- **The tensor-parallel peer copies (`tp_sem.rs`, `tp_record_copies`) end
+  without it**, allow-listed because the host reads nothing they write. If a
+  peer path ever lands in a host-read buffer, move it to `end_for_host`.
+- **The non-coherent paths never ran on hardware.** Every host-visible type on
+  the RX 7900 XTX and the Raphael iGPU is coherent, so the refusal
+  (`check_host_mappable`) and the staging fallback for a mapped device-local
+  buffer (`VkBuffer::mapped_ptr`) are covered by unit tests on the flag rule
+  only. Flush and invalidate were not built: refusing is the rule until a device
+  that needs them is reported.
+- **The CPU/Metal denoise `logits_buf` move to `Readback` (`runner.rs`,
+  `DenoiseCache`) has no test.** `buffers_only_the_host_reads_are_readback`
+  covers the verify, decode-tap and prefill moves, not the diffusion denoise
+  path.
+- **Kept `Staging` on purpose:** the paged MoE router ids (`moe_paged_ids` in
+  `execute_paged_moe`: the layer's bucket and expert-GEMV kernels read them on
+  the GPU, the host only on the small-m split path); Vulkan's diffusion
+  `sc_ping` pair (the next step's kernels read it, the host only on the
+  fallback); and every buffer the host writes for the GPU (decode feeds, ids,
+  positions, the replay `params`, the expert pager's ring, tape and LUT, the
+  forced routes). They stay in the small device-local host-visible heap on the
+  Raphael iGPU until S2 budgets it. Moving the router ids would put GPU reads on
+  the pager's hot path into host memory; that needs a measurement first.
+- **Every recorder opened while ring copies are in flight waits for them.** A
+  load that records compute between staged uploads pays a fence wait at each
+  such recorder, not once per load. How often that happens, and what it costs
+  the load, was not measured.
+- **Unmeasured:** RADV on either card, NVIDIA and Intel; decode on the
+  host-tier, KV-overflow and dense-streaming paths was covered by the paging
+  gate's tests, not by a timed run.
+
+### B-ERNIE-MOE-FLOAT-BITS — ERNIE-21B's shipped decode differs from its forced-float run on the XTX (2026-12-02)
+
+**Kind:** failing GPU test, pre-existing, not investigated.
+`gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only` fails on the RX
+7900 XTX (AMD Windows driver, `INFR_TOL_REFCACHE=on`) with "ernie-21b-moe:
+mmv_mw.moe_float (shipped on) changed the logits bits": the two runs build the
+same kernels, and their logits differ. On `main` at `93f4ce23` it failed 6 of 6
+runs; with plan 25 S1 applied it failed 2 of 3 and passed 1. Qwen3-0.6B passes
+its half of the test.
+
+- **Hypothesis, not shown:** run-to-run nondeterminism in that model's MoE
+  decode (the one S1 pass says the two runs can match).
+- **Alternatives:** a deterministic difference between the shipped and forced
+  configurations that the kernel-name comparison cannot see (a tuning parameter
+  or dispatch shape that changes no kernel name), which 6 of 6 failures on
+  `main` fit better; or state one run leaves for the next in the same process (a
+  cache, a pooled buffer's contents).
+- **Next step:** run the ERNIE decode twice with the same configuration and diff
+  the logits. Identical runs point at the configuration; differing ones at the
+  op that is not deterministic.
 
 ### B-DECODE-GQA-LEFT — what the grouped decode attention leaves (2026-12-01)
 
@@ -2818,8 +2916,8 @@ prefill), not a fix to the streaming or spill paths.
 tokens (more chunks); the `INFR_VRAM_LIMIT=3g INFR_CACHE=1g` refusal from the
 handoff entry, which is a separate question. Streamed weights with a resident KV
 at chunk 128 was not run on its own: every `INFR_VRAM_LIMIT` small enough to
-stream refused a resident cache on this desktop, so it was forced with
-`INFR_CACHE=1g` at the default chunk instead.
+stream refused a resident cache on this desktop (B-VRAM-LIMIT-REFUSES-STREAM),
+so it was forced with `INFR_CACHE=1g` at the default chunk instead.
 
 ### B-DECISIONS-2026-11-26 — owner's decisions on the MoE switches and accuracy (2026-11-26)
 

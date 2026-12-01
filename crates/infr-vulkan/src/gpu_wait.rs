@@ -297,12 +297,14 @@ impl VulkanShared {
     /// - a submit that opens with a global barrier, whose first scope is everything submitted
     ///   before it: a forward's continuation segment (`Recorder::seed_barrier` after a cut, a
     ///   staging-ring rotation or a split decode recording's later segments), a self-advancing
-    ///   decode recording (its leading barrier), and every `one_shot`;
+    ///   decode recording (its leading barrier), and every `one_shot`; and the submits after a
+    ///   weight staging-ring copy, which ends with a barrier to later compute and copies;
     /// - any other submit — a forward's FIRST segment, a single-segment replay — goes out only
-    ///   after everything submitted before it has been waited: the weight staging ring is drained
-    ///   when the load scope ends (`WeightProgress::drop`), a forward's pipelined segments are
-    ///   waited before `execute_static` returns and in `sync_stream`, the tensor-parallel copies
-    ///   are followed by a full queue-idle wait, and one-shots are synchronous.
+    ///   after everything submitted before it has been waited: opening a recorder waits for the
+    ///   staging-ring copies still in flight (`VulkanShared::settle_staging_ring`), a forward's
+    ///   pipelined segments are waited before `execute_static` returns and in `sync_stream`, the
+    ///   tensor-parallel copies are followed by a full queue-idle wait, and one-shots are
+    ///   synchronous.
     ///
     /// Nothing enforces the second rule; a new path that submits work without waiting for it must
     /// open the next submit with a barrier or wait for it itself.

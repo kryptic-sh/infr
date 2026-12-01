@@ -5535,7 +5535,7 @@ pub(crate) fn generate_dense_backend_bound(
                 None
             } else {
                 Some(
-                    be.alloc(cc * c.vocab * 4, BufferUsage::Staging)
+                    be.alloc(cc * c.vocab * 4, BufferUsage::Readback)
                         .map_err(|e| anyhow!("{e}"))?,
                 )
             };
@@ -5787,7 +5787,7 @@ pub(crate) fn generate_dense_backend_bound(
             .alloc(m * 4, BufferUsage::Staging)
             .map_err(|e| anyhow!("{e}"))?;
         let vf_logits_buf = be
-            .alloc(m * c.vocab * 4, BufferUsage::Staging)
+            .alloc(m * c.vocab * 4, BufferUsage::Readback)
             .map_err(|e| anyhow!("{e}"))?;
         be.upload(vf_hidden_buf.as_ref(), bytemuck::cast_slice(&vf_hidden))
             .map_err(|e| anyhow!("{e}"))?;
@@ -5836,7 +5836,7 @@ pub(crate) fn generate_dense_backend_bound(
         let vcompile_secs = t_vcompile0.elapsed().as_secs_f64();
         let vf_h_buf = if want_h {
             Some(
-                be.alloc(m * ne * 4, BufferUsage::Staging)
+                be.alloc(m * ne * 4, BufferUsage::Readback)
                     .map_err(|e| anyhow!("{e}"))?,
             )
         } else {
@@ -6398,7 +6398,7 @@ pub(crate) fn generate_dense_backend_bound(
                     let pf_logits_buf = match pf_h.logits {
                         Some(lg) => {
                             let buf = be
-                                .alloc(head_rows * c.vocab * 4, BufferUsage::Staging)
+                                .alloc(head_rows * c.vocab * 4, BufferUsage::Readback)
                                 .map_err(|e| anyhow!("{e}"))?;
                             Some((lg, buf))
                         }
@@ -6856,7 +6856,7 @@ pub(crate) fn generate_dense_backend_bound(
         let want_h = h_out.is_some() && is_decode && at_frontier;
         let h_tap_buf = if want_h {
             Some(
-                be.alloc(ne * 4, BufferUsage::Staging)
+                be.alloc(ne * 4, BufferUsage::Readback)
                     .map_err(|e| anyhow!("{e}"))?,
             )
         } else {
@@ -9175,6 +9175,233 @@ mod tests {
                 "nope={nope}: Vulkan logits differ from the CPU's by {diff} (scale {scale})"
             );
         }
+    }
+
+    /// The CPU backend, noting the usage each buffer it hands out was allocated with and whether
+    /// the host has written it, and every download.
+    struct HostReadAudit {
+        cpu: infr_cpu::CpuBackend,
+        /// By buffer address: (usage, written by the host).
+        bufs: std::sync::Mutex<
+            std::collections::HashMap<usize, (infr_core::backend::BufferUsage, bool)>,
+        >,
+        /// The usage of every downloaded buffer, and whether the host had written it.
+        reads: std::sync::Mutex<Vec<(infr_core::backend::BufferUsage, bool)>>,
+    }
+
+    fn buf_key(b: &dyn infr_core::backend::Buffer) -> usize {
+        b as *const dyn infr_core::backend::Buffer as *const () as usize
+    }
+
+    impl HostReadAudit {
+        fn new() -> Self {
+            Self {
+                cpu: infr_cpu::CpuBackend::new(),
+                bufs: Default::default(),
+                reads: Default::default(),
+            }
+        }
+
+        fn note(
+            &self,
+            usage: infr_core::backend::BufferUsage,
+            b: infr_core::error::Result<Box<dyn infr_core::backend::Buffer>>,
+        ) -> infr_core::error::Result<Box<dyn infr_core::backend::Buffer>> {
+            let b = b?;
+            self.bufs
+                .lock()
+                .unwrap()
+                .insert(buf_key(b.as_ref()), (usage, false));
+            Ok(b)
+        }
+    }
+
+    impl infr_core::backend::Backend for HostReadAudit {
+        fn name(&self) -> &str {
+            self.cpu.name()
+        }
+        fn capabilities(&self) -> infr_core::backend::Capabilities {
+            self.cpu.capabilities()
+        }
+        fn alloc(
+            &self,
+            bytes: usize,
+            usage: infr_core::backend::BufferUsage,
+        ) -> infr_core::error::Result<Box<dyn infr_core::backend::Buffer>> {
+            self.note(usage, self.cpu.alloc(bytes, usage))
+        }
+        fn alloc_uninit(
+            &self,
+            bytes: usize,
+            usage: infr_core::backend::BufferUsage,
+        ) -> infr_core::error::Result<Box<dyn infr_core::backend::Buffer>> {
+            self.note(usage, self.cpu.alloc_uninit(bytes, usage))
+        }
+        fn upload(
+            &self,
+            dst: &dyn infr_core::backend::Buffer,
+            src: &[u8],
+        ) -> infr_core::error::Result<()> {
+            if let Some(e) = self.bufs.lock().unwrap().get_mut(&buf_key(dst)) {
+                e.1 = true;
+            }
+            self.cpu.upload(dst, src)
+        }
+        fn download(
+            &self,
+            src: &dyn infr_core::backend::Buffer,
+            dst: &mut [u8],
+        ) -> infr_core::error::Result<()> {
+            if let Some(&e) = self.bufs.lock().unwrap().get(&buf_key(src)) {
+                self.reads.lock().unwrap().push(e);
+            }
+            self.cpu.download(src, dst)
+        }
+        fn copy_buffer(
+            &self,
+            src: &dyn infr_core::backend::Buffer,
+            dst: &dyn infr_core::backend::Buffer,
+            bytes: usize,
+        ) -> infr_core::error::Result<()> {
+            self.cpu.copy_buffer(src, dst, bytes)
+        }
+        fn compile(
+            &self,
+            graph: &infr_core::graph::Graph,
+        ) -> infr_core::error::Result<Box<dyn infr_core::backend::Plan>> {
+            self.cpu.compile(graph)
+        }
+        fn execute(
+            &self,
+            plan: &dyn infr_core::backend::Plan,
+            bindings: &infr_core::backend::Bindings,
+        ) -> infr_core::error::Result<()> {
+            self.cpu.execute(plan, bindings)
+        }
+        fn sync(&self) -> infr_core::error::Result<()> {
+            self.cpu.sync()
+        }
+    }
+
+    /// A buffer the GPU writes and only the host reads is allocated `Readback`, not `Staging`:
+    /// on a discrete card `Staging` is device-local host-visible memory the host reads uncached
+    /// across PCIe, and on an integrated GPU it takes the small device-local host-visible heap.
+    /// A `Staging` buffer the host reads is one it also writes (a decode feed). Covers the
+    /// verify forward's logits and hidden state, the decode's hidden-state tap and the batched
+    /// prefill's logits.
+    #[test]
+    fn buffers_only_the_host_reads_are_readback() {
+        use infr_core::backend::BufferUsage;
+        let (g, cfg) = open_synthetic("llama-host-read", &llama_gguf("llama", None));
+        let prompt: Vec<u32> = (0..12u32).map(|i| (i * 5 + 3) % Q35_VOCAB as u32).collect();
+        let ec = EngineConfig::default();
+        let check = |what: &str, be: HostReadAudit| {
+            let reads = be.reads.into_inner().unwrap();
+            assert!(
+                reads.iter().any(|&(u, _)| u == BufferUsage::Readback),
+                "{what}: read nothing back"
+            );
+            let staged: Vec<_> = reads
+                .iter()
+                .filter(|&&(u, written)| u == BufferUsage::Staging && !written)
+                .collect();
+            assert!(
+                staged.is_empty(),
+                "{what}: {} host read(s) of a Staging buffer the host never wrote",
+                staged.len()
+            );
+        };
+
+        // The verify forward, with its hidden-state output.
+        let be = HostReadAudit::new();
+        let embd = std::sync::OnceLock::new();
+        let (mut logits, mut h) = (Vec::new(), Vec::new());
+        super::generate_dense_backend(
+            &be,
+            &crate::seam::cpu_upload_bind(&be.cpu),
+            &g,
+            &cfg,
+            &ec,
+            TokenEmbd::new(&embd, &g),
+            None,
+            &prompt,
+            0,
+            |_| {},
+            &mut None,
+            prompt.len() + 2,
+            None,
+            Some(&mut logits),
+            None,
+            None,
+            Some(&mut h),
+            None,
+            None,
+        )
+        .expect("verify forward");
+        assert!(!logits.is_empty() && !h.is_empty());
+        check("verify", be);
+
+        // A decode step with the hidden-state tap.
+        let be = HostReadAudit::new();
+        let embd = std::sync::OnceLock::new();
+        let (mut logits, mut h) = (Vec::new(), Vec::new());
+        super::generate_dense_backend(
+            &be,
+            &crate::seam::cpu_upload_bind(&be.cpu),
+            &g,
+            &cfg,
+            &ec,
+            TokenEmbd::new(&embd, &g),
+            None,
+            &prompt,
+            1,
+            |_| {},
+            &mut None,
+            prompt.len() + 2,
+            None,
+            None,
+            None,
+            Some(&mut logits),
+            Some(&mut h),
+            None,
+            None,
+        )
+        .expect("decode with the h tap");
+        assert!(!h.is_empty());
+        check("decode h tap", be);
+
+        // The batched prefill's logits.
+        let be = HostReadAudit::new();
+        let embd = std::sync::OnceLock::new();
+        let mut tap = super::PrefillTap::default();
+        super::generate_dense_backend_bound(
+            None,
+            &be,
+            &crate::seam::cpu_upload_bind(&be.cpu),
+            &g,
+            &cfg,
+            &ec,
+            TokenEmbd::new(&embd, &g),
+            None,
+            &prompt,
+            0,
+            |_| {},
+            &mut None,
+            prompt.len() + 2,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&mut tap),
+            None,
+        )
+        .expect("prefill with logits");
+        assert!(!tap.positions.is_empty());
+        assert_eq!(tap.logits.len(), tap.positions.len() * cfg.vocab);
+        check("prefill logits", be);
     }
 
     /// The CPU backend reporting another device class, counting its executes.

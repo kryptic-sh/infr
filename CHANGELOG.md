@@ -351,6 +351,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Vulkan host reads, staged weight uploads and mapped memory follow the
+  specification's rules (plan 25 S1).** Every command buffer whose writes the
+  host reads now ends with a dependency that makes the GPU's writes available to
+  the host (destination stage `HOST`, access `HOST_READ`), which the
+  specification requires before the host reads what the device wrote:
+  `download`'s staging copy, the logits and ids the runner reads through a
+  mapping, and the paged MoE router ids. Each staging-ring copy of a weight load
+  ends with a barrier to later compute and copies, and opening a recorder waits
+  for the ring's copies still in flight, so nothing recorded inside a
+  weight-load scope can read a weight before it lands. A host-accessed
+  allocation on memory that is not host-coherent is refused with an error naming
+  its flags, and a device-local buffer whose memory is mapped but not coherent
+  is filled and read through a staging copy, since nothing flushes or
+  invalidates a mapping. Buffers the GPU writes and only the host reads moved
+  from `BufferUsage::Staging` to `BufferUsage::Readback`: the speculative-verify
+  logits and hidden state, the decode hidden-state tap, the batched prefill's
+  logits, the diffusion denoise logits on the CPU and Metal. They now sit in
+  host-cached system memory instead of device-local host-visible memory (the BAR
+  window on a discrete card, the 256 MiB heap on the Raphael iGPU). Every other
+  buffer's placement is unchanged, the paged MoE router ids included (the GPU
+  reads them too). The AMD drivers measured worked without these rules; others
+  are unmeasured, and one that needs them would have read stale or partial data.
 - **An MoE model's default context is sized the way its placement prices it.**
   Before the load, the Vulkan context fit held back a flat
   `max(total / 12, 1 GiB)` for an MoE model, while its placement held back the

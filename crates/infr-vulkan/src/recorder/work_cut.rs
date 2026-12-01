@@ -302,7 +302,7 @@ impl<'a> Recorder<'a> {
         self.first_op.set(Some(k.name));
         self.last_op.set(Some(k.name));
         self.work_ns.set(0);
-        let submitted = unsafe { device.end_command_buffer(old) }
+        let submitted = unsafe { crate::end_for_host(device, old) }
             .map_err(|e| be(format!("end cmd: {e}")))
             .and_then(|()| {
                 unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) }

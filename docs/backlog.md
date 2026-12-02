@@ -1061,19 +1061,23 @@ it is the AMD Windows driver's `tanh`.
   select in the P·V step, which coopmat does not give: a scalar P·V for the
   diagonal tile (not bit-identical to the coopmat sum), or a recompute of such a
   tile on a non-finite result.
-- **Fixed: the Metal flash prefill** (2026-12-03; no Metal device on this box,
-  so the macOS CI job is the first verdict). The f16 flash kernels
-  (`attnflash_f16kv`, `attnflash2_f16kv_*` including the C=128 build) and the
-  q8_0 one (`attnflash2_q8kv_*`) multiply every key of their KV block by P, and
-  the keys no query row of the tile can read — past its newest key (the 16-row
-  block, the 8-key fragment, the clamped dequant tile) or below its window floor
-  — now stage a V of zero: `flash_v_frag` in `attention.metal`, and the V
-  staging loop of `attnflash2_q8kv_t` in `kv_cache.metal`. A non-finite V there
-  no longer turns a row non-finite, and live keys keep their exact f16 bits
-  through the staging, so live rows are unchanged. `flash_kv_rows_read` still
-  bounds the rows that must exist — it is the K fragment loads (the score stage)
-  that read them, before any mask applies — but they no longer need to be finite
-  V. `attention_prefill_flash_masked_nonfinite_v`
+- **Fixed: the Metal flash prefill** (2026-12-03; verified on the macOS CI
+  runner — `cargo test (macOS / Metal)` ran
+  `attention_prefill_flash_masked_nonfinite_v` green, so the shader compiled on
+  a real device and all six cases passed: finite output within 5e-3 of the CPU
+  backend with `inf`/`NaN` planted at the dead keys, and bit-identical output
+  when finite values sit there). The f16 flash kernels (`attnflash_f16kv`,
+  `attnflash2_f16kv_*` including the C=128 build) and the q8_0 one
+  (`attnflash2_q8kv_*`) multiply every key of their KV block by P, and the keys
+  no query row of the tile can read — past its newest key (the 16-row block, the
+  8-key fragment, the clamped dequant tile) or below its window floor — now
+  stage a V of zero: `flash_v_frag` in `attention.metal`, and the V staging loop
+  of `attnflash2_q8kv_t` in `kv_cache.metal`. A non-finite V there no longer
+  turns a row non-finite, and live keys keep their exact f16 bits through the
+  staging, so live rows are unchanged. `flash_kv_rows_read` still bounds the
+  rows that must exist — it is the K fragment loads (the score stage) that read
+  them, before any mask applies — but they no longer need to be finite V.
+  `attention_prefill_flash_masked_nonfinite_v`
   (`crates/infr-metal/tests/parity.rs`) plants an inf and a NaN V at those keys
   for every kernel (f16 caches; a non-finite block scale for q8_0), asserts the
   output is finite and matches the CPU reference, and asserts the output is

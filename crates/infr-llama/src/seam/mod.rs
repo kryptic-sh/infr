@@ -2404,6 +2404,167 @@ pub(crate) fn dense_stream_spill_budget_at(
         .saturating_sub(kv_spill_reserve(cfg, ec, want_ctx, ubatch, true))
 }
 
+/// One streamable dense weight group: the tensors the runner uploads as ONE block (a fused qkv or
+/// gate_up concat included — the shared `fuse_*_decision` helpers keep this enumeration and the
+/// runner's upload order from drifting), their shared dtype, and the mmap bytes and element count
+/// the arena prices them with.
+pub(crate) struct DenseStreamGroup {
+    /// Component tensor names in upload order. `comps[0]` is the name `bind_weight` receives for
+    /// the group, and the plan's key.
+    pub(crate) comps: Vec<String>,
+    pub(crate) dtype: DType,
+    /// Raw bytes of the group's tensors, as they sit in the file.
+    pub(crate) raw: usize,
+    /// The group's total element count.
+    pub(crate) numel: usize,
+}
+
+/// The streamable dense weight groups of a model whose per-layer projections stream, in LAYER
+/// ORDER — the cyclic-sweep schedule key. A group whose tensors are missing (DeltaNet layers,
+/// gemma4 V-less layers), whose tensors disagree on dtype, or whose dtype has no arena-addressed
+/// dispatch ([`infr_vulkan::linear::dense_stream_supported`]) stays resident and is not listed;
+/// so does the q/k pair of a NEOX-permuted model (`cfg.permute_qk_neox`), whose upload bytes are
+/// load-time rewrites of the mmap (v still uploads raw and streams). `combined_gu` is the device's
+/// fused-gate_up capability (`Capabilities::combined_gu`), which decides the ffn grouping; the
+/// fused qkv decision also reads `ec`.
+pub(crate) fn dense_stream_groups(
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    combined_gu: bool,
+) -> Vec<DenseStreamGroup> {
+    let fuse_gu = runner::fuse_gu_decision(combined_gu, g, cfg);
+    let fuse_qkv = runner::fuse_qkv_decision(combined_gu, g, cfg, ec);
+    // Candidate groups in LAYER ORDER. Key = names[0] (what `bind_weight` receives for the group).
+    let mut groups: Vec<Vec<String>> = Vec::new();
+    for l in 0..cfg.n_layer {
+        let p = |s: &str| format!("blk.{l}.{s}");
+        if !cfg.permute_qk_neox {
+            if fuse_qkv {
+                groups.push(vec![
+                    p("attn_q.weight"),
+                    p("attn_k.weight"),
+                    p("attn_v.weight"),
+                ]);
+            } else {
+                groups.push(vec![p("attn_q.weight")]);
+                groups.push(vec![p("attn_k.weight")]);
+                groups.push(vec![p("attn_v.weight")]);
+            }
+        } else if !fuse_qkv {
+            // Permuted q/k stay resident (their upload bytes are load-time rewrites of the
+            // mmap); v uploads raw and can still stream.
+            groups.push(vec![p("attn_v.weight")]);
+        }
+        groups.push(vec![p("attn_output.weight")]);
+        if fuse_gu {
+            groups.push(vec![p("ffn_gate.weight"), p("ffn_up.weight")]);
+        } else {
+            groups.push(vec![p("ffn_gate.weight")]);
+            groups.push(vec![p("ffn_up.weight")]);
+        }
+        groups.push(vec![p("ffn_down.weight")]);
+    }
+    let tinfo = |n: &str| g.tensors().iter().find(|t| t.name == n);
+    // Eligible groups with their (dtype, raw bytes, numel) — a group whose tensors are missing
+    // or whose dtype has no arena-addressed dispatch simply stays resident.
+    groups
+        .into_iter()
+        .filter_map(|comps| {
+            let infos: Vec<_> = comps.iter().map(|n| tinfo(n)).collect::<Option<_>>()?;
+            let dtype = infos[0].dtype;
+            if !infos.iter().all(|t| t.dtype == dtype)
+                || !infr_vulkan::linear::dense_stream_supported(dtype)
+            {
+                return None;
+            }
+            let raw: usize = infos.iter().map(|t| t.nbytes).sum();
+            let numel: usize = infos
+                .iter()
+                .map(|t| t.shape.iter().product::<usize>())
+                .sum();
+            Some(DenseStreamGroup {
+                comps,
+                dtype,
+                raw,
+                numel,
+            })
+        })
+        .collect()
+}
+
+/// The dense streaming pools `groups` split into, in first-seen order: one per distinct
+/// `(dtype, slot stride)` pair, with the number of blocks it holds. The stride
+/// ([`infr_vulkan::linear::dense_stream_slot_stride`]) pads a group's raw bytes to a whole number
+/// of quant blocks AND to the dtype's slot alignment (u32 words for the native kernels, the
+/// resident arena's placement for the float ones), so every slot base is block-aligned (the
+/// kernels' element-offset weight addressing needs `slot_byte_base` on whole blocks) and the arena
+/// reads as `array<u32>`.
+pub(crate) fn dense_stream_pools(groups: &[DenseStreamGroup]) -> Vec<(DType, usize, usize)> {
+    let mut pools: Vec<(DType, usize, usize)> = Vec::new(); // (dt, stride, n_blocks)
+    for grp in groups {
+        let stride = infr_vulkan::linear::dense_stream_slot_stride(grp.dtype, grp.raw);
+        match pools.iter_mut().find(|p| p.0 == grp.dtype && p.1 == stride) {
+            Some(p) => p.2 += 1,
+            None => pools.push((grp.dtype, stride, 1)),
+        }
+    }
+    pools
+}
+
+/// Every group's `(pool, block_id)`: its slot in `pools` (as [`dense_stream_pools`] assigned over
+/// the same `groups`) and its id within that pool, assigned in layer order per pool.
+pub(crate) fn dense_stream_plan(
+    groups: &[DenseStreamGroup],
+    pools: &[(DType, usize, usize)],
+) -> Vec<(usize, u32)> {
+    let mut next: Vec<u32> = vec![0; pools.len()];
+    groups
+        .iter()
+        .map(|grp| {
+            let stride = infr_vulkan::linear::dense_stream_slot_stride(grp.dtype, grp.raw);
+            let pool = pools
+                .iter()
+                .position(|&(d, s, _)| d == grp.dtype && s == stride)
+                .expect("dense_stream_pools assigned a pool to every group");
+            let block_id = next[pool];
+            next[pool] += 1;
+            (pool, block_id)
+        })
+        .collect()
+}
+
+/// The fewest slots a dense pool runs in: two when it has that many blocks, so the next block's
+/// upload overlaps the previous block's dispatch instead of serializing on one slot, and one
+/// otherwise. The floor `DensePoolSpec::n_slots` is clamped to.
+fn dense_stream_floor_slots(n_blocks: usize) -> usize {
+    2.min(n_blocks).max(1)
+}
+
+/// The least arena a set of dense pools can run in: every pool at its
+/// [`dense_stream_floor_slots`], in bytes.
+pub(crate) fn dense_stream_floor(pools: &[(DType, usize, usize)]) -> u64 {
+    pools
+        .iter()
+        .map(|&(_, stride, nb)| (dense_stream_floor_slots(nb) * stride) as u64)
+        .sum()
+}
+
+/// The largest slot stride among a set of dense pools — what `DensePagerSession::new` floors each
+/// of its ring's two halves at, so the ring a fit prices must be `max(ring_bytes, 2 * max_slot)`.
+/// The dense analogue of [`moe_max_slot`]; 0 with no pools.
+//
+// No caller yet: the fit that prices a streamed dense load is not wired, and the binder's ring
+// pricing below stays unwidened.
+#[allow(dead_code)]
+pub(crate) fn dense_stream_max_slot(pools: &[(DType, usize, usize)]) -> u64 {
+    pools
+        .iter()
+        .map(|&(_, stride, _)| stride as u64)
+        .max()
+        .unwrap_or(0)
+}
+
 /// Bytes left for the MoE expert banks after the bytes a paged placement holds back beside them:
 /// the resident weights at the arena floor they commit ([`weight_arena_floor`], not their raw
 /// footprint), the upload staging, the reserve the post-load re-clamp holds for the driver's own
@@ -4217,64 +4378,10 @@ pub(crate) fn vulkan_moe_binder<'a>(
     // The KV cache's system-RAM part priced beside the dense host tier (`0` with none).
     let mut kv_spill_host = 0u64;
     if first_load && cfg.moe.is_none() {
-        let fuse_gu = runner::fuse_gu_decision(vk.capabilities().combined_gu, g, cfg);
-        let fuse_qkv = runner::fuse_qkv_decision(vk.capabilities().combined_gu, g, cfg, ec);
-        // Candidate groups in LAYER ORDER — the cyclic-sweep schedule key. Key = names[0] (what
-        // `bind_weight` receives for the group).
-        let mut groups: Vec<Vec<String>> = Vec::new();
-        for l in 0..cfg.n_layer {
-            let p = |s: &str| format!("blk.{l}.{s}");
-            if !cfg.permute_qk_neox {
-                if fuse_qkv {
-                    groups.push(vec![
-                        p("attn_q.weight"),
-                        p("attn_k.weight"),
-                        p("attn_v.weight"),
-                    ]);
-                } else {
-                    groups.push(vec![p("attn_q.weight")]);
-                    groups.push(vec![p("attn_k.weight")]);
-                    groups.push(vec![p("attn_v.weight")]);
-                }
-            } else if !fuse_qkv {
-                // Permuted q/k stay resident (their upload bytes are load-time rewrites of the
-                // mmap); v uploads raw and can still stream.
-                groups.push(vec![p("attn_v.weight")]);
-            }
-            groups.push(vec![p("attn_output.weight")]);
-            if fuse_gu {
-                groups.push(vec![p("ffn_gate.weight"), p("ffn_up.weight")]);
-            } else {
-                groups.push(vec![p("ffn_gate.weight")]);
-                groups.push(vec![p("ffn_up.weight")]);
-            }
-            groups.push(vec![p("ffn_down.weight")]);
-        }
-        let tinfo = |n: &str| g.tensors().iter().find(|t| t.name == n);
-        // Eligible groups with their (dtype, raw bytes, numel) — a group whose tensors are
-        // missing (DeltaNet layers, gemma4 V-less layers) or whose dtype has no arena-addressed
-        // dispatch simply stays resident.
-        let eligible: Vec<(Vec<String>, infr_core::DType, usize, usize)> = groups
-            .into_iter()
-            .filter_map(|comps| {
-                let infos: Vec<_> = comps.iter().map(|n| tinfo(n)).collect::<Option<_>>()?;
-                let dt = infos[0].dtype;
-                if !infos.iter().all(|t| t.dtype == dt)
-                    || !infr_vulkan::linear::dense_stream_supported(dt)
-                {
-                    return None;
-                }
-                let raw: usize = infos.iter().map(|t| t.nbytes).sum();
-                let numel: usize = infos
-                    .iter()
-                    .map(|t| t.shape.iter().product::<usize>())
-                    .sum();
-                Some((comps, dt, raw, numel))
-            })
-            .collect();
-        let streamable_resident: u64 = eligible
+        let groups = dense_stream_groups(g, cfg, ec, vk.capabilities().combined_gu);
+        let streamable_resident: u64 = groups
             .iter()
-            .map(|(_, dt, raw, numel)| crate::weights::tensor_resident_bytes(*dt, *numel, *raw))
+            .map(|grp| crate::weights::tensor_resident_bytes(grp.dtype, grp.numel, grp.raw))
             .sum();
         let fp = crate::weights::weight_footprint(g);
         let vram = vk.vram();
@@ -4421,36 +4528,11 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 resident = true;
             }
         }
-        // Slot stride (`dense_stream_slot_stride`): the group's raw bytes padded to a whole
-        // number of quant blocks AND to the dtype's slot alignment (u32 words for the native
-        // kernels, the resident arena's placement for the float ones), so every slot base is
-        // block-aligned (the kernels' element-offset weight addressing needs `slot_byte_base =
-        // whole blocks`) and the arena reads as `array<u32>`. Hoisted above the budget decision
-        // so the streaming-chunk sweep below can price the full-arena need with the exact
-        // strides the pools use.
-        let stride_of = infr_vulkan::linear::dense_stream_slot_stride;
         // Pools keyed by (dtype, stride); blocks assigned ids in layer order per pool.
-        let mut pools: Vec<(infr_core::DType, usize, usize)> = Vec::new(); // (dt, stride, n_blocks)
-        let mut planned: Vec<(Vec<String>, usize, u32)> = Vec::new(); // (comps, pool, block_id)
-        for (comps, dt, raw, _numel) in &eligible {
-            let stride = stride_of(*dt, *raw);
-            let pool = match pools.iter().position(|&(d, s, _)| d == *dt && s == stride) {
-                Some(i) => i,
-                None => {
-                    pools.push((*dt, stride, 0));
-                    pools.len() - 1
-                }
-            };
-            let block_id = pools[pool].2 as u32;
-            pools[pool].2 += 1;
-            planned.push((comps.clone(), pool, block_id));
-        }
+        let pools = dense_stream_pools(&groups);
+        let plan = dense_stream_plan(&groups, &pools);
         // The pools' slot floor (`DensePoolSpec`s below): the least arena streaming can run in.
-        let floor_slots = |nb: usize| 2.min(nb).max(1);
-        let stream_floor: u64 = pools
-            .iter()
-            .map(|&(_, s, nb)| (floor_slots(nb) * s) as u64)
-            .sum();
+        let stream_floor = dense_stream_floor(&pools);
         // Whether a streaming budget holds the floor once its own upload ring is out of it.
         let holds_floor = |b: u64| {
             b.saturating_sub(infr_core::pager::ring_bytes(b, vk.cfg().paging.ring) as u64)
@@ -4463,9 +4545,9 @@ pub(crate) fn vulkan_moe_binder<'a>(
         // after the load, and the bare footprint left it short by the arena's block rounding
         // (Qwen3-1.7B, RX 7900 XTX: about 52 MB). Priced once, and only where the spill is armed.
         let resident_held = spill.then(|| {
-            let streamed: std::collections::HashSet<&str> = eligible
+            let streamed: std::collections::HashSet<&str> = groups
                 .iter()
-                .flat_map(|(comps, ..)| comps.iter().map(String::as_str))
+                .flat_map(|grp| grp.comps.iter().map(String::as_str))
                 .collect();
             let units = weight_upload_units_of(g, cfg, ec, vk.capabilities().combined_gu, |n| {
                 !streamed.contains(n)
@@ -4498,10 +4580,12 @@ pub(crate) fn vulkan_moe_binder<'a>(
                     let (k, v) = kv_fmts(q8);
                     dense_stream_budget_at(cfg, ec, base, &vram, want_ctx, ub, align, k, v)
                 };
-                if !user_pinned_ubatch(ec) && !eligible.is_empty() {
-                    let need: u64 = eligible
+                if !user_pinned_ubatch(ec) && !groups.is_empty() {
+                    let need: u64 = groups
                         .iter()
-                        .map(|(_, dt, raw, _)| stride_of(*dt, *raw) as u64)
+                        .map(|grp| {
+                            infr_vulkan::linear::dense_stream_slot_stride(grp.dtype, grp.raw) as u64
+                        })
                         .sum();
                     // "Covers": the budget minus its own upload-ring share holds every block.
                     let covers = |b: u64| {
@@ -4549,7 +4633,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 }
             }
         };
-        if let (Some(mut budget), false) = (budget, eligible.is_empty()) {
+        if let (Some(mut budget), false) = (budget, groups.is_empty()) {
             // The pinned upload ring lives in the same VRAM the arenas do — subtract it first.
             let ring_bytes = infr_core::pager::ring_bytes(budget, vk.cfg().paging.ring);
             budget = budget.saturating_sub(ring_bytes as u64);
@@ -4613,7 +4697,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
                     let share =
                         (budget as u128 * (stride * nb) as u128 / total_bytes as u128) as u64;
                     let budget_slots =
-                        ((share / stride as u64) as usize).clamp(floor_slots(nb), nb);
+                        ((share / stride as u64) as usize).clamp(dense_stream_floor_slots(nb), nb);
                     infr_vulkan::pager::DensePoolSpec {
                         dtype,
                         slot_bytes: stride,
@@ -4703,8 +4787,8 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 ring_bytes,
             })
             .map_err(|e| anyhow!("{e}"))?;
-            for (comps, pool, block_id) in planned {
-                dense_plan.insert(comps[0].clone(), (pool, block_id, comps));
+            for (grp, &(pool, block_id)) in groups.iter().zip(&plan) {
+                dense_plan.insert(grp.comps[0].clone(), (pool, block_id, grp.comps.clone()));
             }
         }
     }
@@ -8540,6 +8624,99 @@ mod seam_helper_tests {
         assert!(
             slots[1] > n_expert,
             "the wider pool did not grow from the excess: {slots:?}"
+        );
+    }
+
+    /// A dense pool's slot floor is two slots where it has the blocks for them (so the next block's
+    /// upload overlaps the previous block's dispatch) and one otherwise; the floor total is that per
+    /// pool, in bytes, and never more than the pools' own bytes. The exact value separates it from
+    /// a one-slot-per-pool floor (which would serialize the pool) and from a whole-pool arena.
+    #[test]
+    fn dense_pool_floor_is_two_slots_per_pool() {
+        const MIB: usize = 1 << 20;
+        // A seven-block pool, a single-block one (`2.min(1)` is why the one-slot case exists), and
+        // a two-block one whose stride makes its two slots the largest term.
+        let pools = vec![
+            (DType::Q4K, 3 * MIB, 7),
+            (DType::F16, 5 * MIB, 1),
+            (DType::Q8_0, 9 * MIB, 2),
+        ];
+        assert_eq!(
+            super::dense_stream_floor(&pools),
+            (2 * 3 * MIB + 5 * MIB + 2 * 9 * MIB) as u64
+        );
+        let total: u64 = pools.iter().map(|&(_, s, nb)| (s * nb) as u64).sum();
+        assert!(
+            super::dense_stream_floor(&pools) <= total,
+            "the floor is a lower bound on the pool bytes"
+        );
+        assert_eq!(
+            super::dense_stream_floor(&[]),
+            0,
+            "a model with no streamable group has no arena to floor"
+        );
+        // One slot per pool, and every block resident, are both different from the value above.
+        assert_ne!(
+            super::dense_stream_floor(&pools),
+            (3 * MIB + 5 * MIB + 9 * MIB) as u64
+        );
+        assert_ne!(
+            super::dense_stream_floor(&pools),
+            (7 * 3 * MIB + 5 * MIB + 2 * 9 * MIB) as u64
+        );
+    }
+
+    /// `dense_stream_max_slot` is the LARGEST pool stride — the value `DensePagerSession::new`
+    /// floors each of its ring's two halves at — not the first, the last, or a sum; 0 with no pools.
+    #[test]
+    fn dense_max_slot_is_the_largest_pool_stride() {
+        const MIB: usize = 1 << 20;
+        let pools = vec![
+            (DType::F16, 3 * MIB, 4),
+            (DType::Q8_0, 7 * MIB, 2),
+            (DType::Q4K, 5 * MIB, 7),
+        ];
+        assert_eq!(super::dense_stream_max_slot(&pools), (7 * MIB) as u64);
+        assert_eq!(super::dense_stream_max_slot(&[]), 0);
+        // The first and the last pool's strides are both different from the max.
+        assert_ne!(super::dense_stream_max_slot(&pools), (3 * MIB) as u64);
+        assert_ne!(super::dense_stream_max_slot(&pools), (5 * MIB) as u64);
+        // A pool wider than every other one alone sets it.
+        assert_eq!(
+            super::dense_stream_max_slot(&[(DType::F32, 4, 1), (DType::F16, 64, 1)]),
+            64
+        );
+    }
+
+    /// Pools key on `(dtype, stride)`: equal strides of one dtype share a pool in first-seen order
+    /// and take block ids in layer order, while another stride opens its own pool.
+    #[test]
+    fn dense_pools_share_a_pool_per_dtype_and_stride() {
+        let group = |dtype: DType, raw: usize| super::DenseStreamGroup {
+            comps: vec!["blk.0.ffn_down.weight".to_string()],
+            dtype,
+            raw,
+            numel: raw / 2,
+        };
+        let groups = vec![
+            group(DType::F16, 4096),
+            group(DType::F16, 8192),
+            group(DType::F16, 4096),
+        ];
+        let stride = infr_vulkan::linear::dense_stream_slot_stride;
+        let pools = super::dense_stream_pools(&groups);
+        assert_eq!(
+            pools,
+            vec![
+                (DType::F16, stride(DType::F16, 4096), 2),
+                (DType::F16, stride(DType::F16, 8192), 1),
+            ],
+            "equal strides share a pool, first-seen order keeps the ids stable"
+        );
+        assert_eq!(
+            super::dense_stream_plan(&groups, &pools),
+            vec![(0, 0), (1, 0), (0, 1)],
+            "block ids run in layer order within each pool"
         );
     }
 

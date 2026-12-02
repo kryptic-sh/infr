@@ -2337,13 +2337,21 @@ pub(crate) fn dense_resident_rung(
 }
 
 /// Streaming budget: what is left of the allocator's ceiling for the dense weight-streaming arenas
-/// once the always-resident weights, the KV cache and the activation reserve are paid for. Same
-/// ceiling as [`dense_placement_fits`] — every byte this over-states is a slot the arena allocates
-/// and the guard then refuses.
+/// once the always-resident weights, the upload staging, the post-load re-clamp's reserve
+/// ([`POST_KV_DEVICE_RESERVE`]), the KV cache and the activation reserve are paid for, and the
+/// layer-major prefill's residual stream is held back. Same ceiling and the same terms as the
+/// streamed fit ([`dense_stream_fit_ctx`] beside [`dense_stream_load_held`]'s weights) — every
+/// byte this over-states is a slot the arena allocates and the guard then refuses, and every byte
+/// it under-states is context the fit admits and the post-load re-clamp then cuts.
+///
+/// `resident_weights` is the resident half at the ARENA FLOOR ([`weight_arena_floor`]), not its raw
+/// footprint: the arena pads each upload unit to its alignment and its block minimum, so a budget
+/// taken against the footprint leaves the load short.
 pub(crate) fn dense_stream_budget_at(
     cfg: &Config,
     ec: &EngineConfig,
     resident_weights: u64,
+    staging: u64,
     vram: &infr_vulkan::VramInfo,
     want_ctx: usize,
     ubatch: usize,
@@ -2365,13 +2373,15 @@ pub(crate) fn dense_stream_budget_at(
             v_fmt,
         ))
         .saturating_sub(lm)
+        .saturating_sub(staging)
+        .saturating_sub(POST_KV_DEVICE_RESERVE)
 }
 
 /// What a streamed session's layer-major prefill holds beside the arenas. A streamed session
 /// prefills LAYER-MAJOR by default, which holds every chunk's residual stream at once — those
 /// bytes come out of the same VRAM the arenas want, and they are allocated later, so the arena has
 /// to leave room for them (see `layer_major_act_bytes`).
-fn stream_layer_major_bytes(
+pub(crate) fn stream_layer_major_bytes(
     cfg: &Config,
     ec: &EngineConfig,
     want_ctx: usize,
@@ -2382,6 +2392,46 @@ fn stream_layer_major_bytes(
     } else {
         layer_major_act_bytes(cfg, want_ctx, ubatch)
     }
+}
+
+/// The EXACT largest context a session whose dense weights STREAM fits: the bytes the fit holds
+/// back (`held_weights`: what [`dense_stream_load_held`] prices as weights, plus the upload staging
+/// and [`POST_KV_DEVICE_RESERVE`]), the layer-major prefill's residual stream
+/// ([`stream_layer_major_bytes`] — a streamed session prefills layer-major unless
+/// `paging.layer_major = false`, and those buffers are allocated AFTER the arenas out of the same
+/// VRAM), the KV cache ([`kv_bytes_estimate_fmt`]) and the per-chunk activation reserve
+/// ([`dense_act_reserve_at`]) must all fit [`VramInfo::alloc_room`].
+///
+/// The twin of [`kv_fit_ctx_for`] for a streamed dense load, on the same terms placement's
+/// streaming budget ([`dense_stream_budget_at`]) holds back. A context is accepted when it fits at
+/// ANY rung of the prefill-chunk ladder placement sweeps — the same walk that budget and the
+/// post-load re-clamp make — and every term is monotone in the context, so the boundary is exact.
+/// Returns the RAW fit (which may be below [`MIN_SESSION_CTX`] or `0`, the refuse rung's signal);
+/// `None` for a pure recurrent-state arch.
+pub(crate) fn dense_stream_fit_ctx(
+    cfg: &Config,
+    ec: &EngineConfig,
+    held_weights: u64,
+    vram: &infr_vulkan::VramInfo,
+    align: KvAlign,
+    k_fmt: DType,
+    v_fmt: DType,
+) -> Option<usize> {
+    if (0..cfg.n_layer).all(|l| kv_row_elems(cfg, l) == (0, 0)) {
+        return None;
+    }
+    let room = vram.alloc_room().saturating_sub(held_weights);
+    let ring = placement_ring(cfg, ec, k_fmt, v_fmt);
+    let cands = ubatch_candidates(ec);
+    let fits = |ctx: usize| -> bool {
+        cands.iter().any(|&ubatch| {
+            let kv = kv_bytes_estimate_fmt(cfg, ctx, ring, ubatch, align, k_fmt, v_fmt);
+            let act = dense_act_reserve_at(cfg, ctx, ubatch)
+                .saturating_add(stream_layer_major_bytes(cfg, ec, ctx, ubatch));
+            kv.saturating_add(act) <= room
+        })
+    };
+    Some(largest_fitting_ctx(fits))
 }
 
 /// [`dense_stream_budget_at`] for a session whose KV cache spills whole (`kv.overflow`): the
@@ -2406,8 +2456,8 @@ pub(crate) fn dense_stream_spill_budget_at(
 
 /// One streamable dense weight group: the tensors the runner uploads as ONE block (a fused qkv or
 /// gate_up concat included — the shared `fuse_*_decision` helpers keep this enumeration and the
-/// runner's upload order from drifting), their shared dtype, and the mmap bytes and element count
-/// the arena prices them with.
+/// runner's upload order from drifting), their shared dtype, and the mmap bytes the arena prices
+/// them with.
 pub(crate) struct DenseStreamGroup {
     /// Component tensor names in upload order. `comps[0]` is the name `bind_weight` receives for
     /// the group, and the plan's key.
@@ -2415,8 +2465,6 @@ pub(crate) struct DenseStreamGroup {
     pub(crate) dtype: DType,
     /// Raw bytes of the group's tensors, as they sit in the file.
     pub(crate) raw: usize,
-    /// The group's total element count.
-    pub(crate) numel: usize,
 }
 
 /// The streamable dense weight groups of a model whose per-layer projections stream, in LAYER
@@ -2479,16 +2527,7 @@ pub(crate) fn dense_stream_groups(
                 return None;
             }
             let raw: usize = infos.iter().map(|t| t.nbytes).sum();
-            let numel: usize = infos
-                .iter()
-                .map(|t| t.shape.iter().product::<usize>())
-                .sum();
-            Some(DenseStreamGroup {
-                comps,
-                dtype,
-                raw,
-                numel,
-            })
+            Some(DenseStreamGroup { comps, dtype, raw })
         })
         .collect()
 }
@@ -2551,12 +2590,9 @@ pub(crate) fn dense_stream_floor(pools: &[(DType, usize, usize)]) -> u64 {
 }
 
 /// The largest slot stride among a set of dense pools — what `DensePagerSession::new` floors each
-/// of its ring's two halves at, so the ring a fit prices must be `max(ring_bytes, 2 * max_slot)`.
-/// The dense analogue of [`moe_max_slot`]; 0 with no pools.
-//
-// No caller yet: the fit that prices a streamed dense load is not wired, and the binder's ring
-// pricing below stays unwidened.
-#[allow(dead_code)]
+/// of its ring's two halves at, so the ring a fit and the placement budget price must be
+/// `max(ring_bytes, 2 * max_slot)` ([`pager_ring_bytes`]). The dense analogue of
+/// [`moe_max_slot`]; 0 with no pools.
 pub(crate) fn dense_stream_max_slot(pools: &[(DType, usize, usize)]) -> u64 {
     pools
         .iter()
@@ -2697,6 +2733,32 @@ pub(crate) fn kv_fit_ctx_for(
     )
 }
 
+/// The largest context at which `fits` holds, by double-then-bisect: the caller's terms are
+/// monotone in the context, so doubling finds a bound and bisecting the boundary. Reaching
+/// [`CTX_FIT_SEARCH_CAP`] means the terms plateaued, and the cap is the answer.
+fn largest_fitting_ctx(fits: impl Fn(usize) -> bool) -> usize {
+    if !fits(0) {
+        return 0;
+    }
+    let (mut lo, mut hi) = (0usize, 1usize);
+    while hi < CTX_FIT_SEARCH_CAP && fits(hi) {
+        lo = hi;
+        hi = (hi * 2).min(CTX_FIT_SEARCH_CAP);
+    }
+    if fits(hi) {
+        return hi; // plateaued: the cap IS the answer.
+    }
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
 /// The search half of [`kv_fit_ctx_for`], against a budget that is ALREADY net of the weights:
 /// the largest context whose KV cache plus its activation reserve fit `budget` bytes.
 ///
@@ -2731,26 +2793,7 @@ pub(crate) fn kv_fit_ctx_in_budget(
         })
     };
     // Monotone in ctx (both terms grow with it), so double-then-bisect finds the exact boundary.
-    if !fits(0) {
-        return Some(0);
-    }
-    let (mut lo, mut hi) = (0usize, 1usize);
-    while hi < CTX_FIT_SEARCH_CAP && fits(hi) {
-        lo = hi;
-        hi = (hi * 2).min(CTX_FIT_SEARCH_CAP);
-    }
-    if fits(hi) {
-        return Some(hi); // plateaued: the cap IS the answer.
-    }
-    while hi - lo > 1 {
-        let mid = lo + (hi - lo) / 2;
-        if fits(mid) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    Some(lo)
+    Some(largest_fitting_ctx(fits))
 }
 
 /// The units a fully resident weight load uploads, in bytes: each tensor at the bytes the runner
@@ -3037,6 +3080,63 @@ pub(crate) fn paged_load_held(
         resident
             .saturating_add(floor)
             .saturating_add(pager_ring_over(floor, ec.paging.ring, max_slot)),
+        staging,
+    ))
+}
+
+/// The resident half of a streamed dense load and its upload staging: every tensor no streamable
+/// group covers ([`dense_stream_groups`]) as the arena commits them at the least
+/// ([`weight_arena_floor`]), and the staging ring the uploads copy through
+/// ([`infr_vulkan::VulkanBackend::weight_load_cost`]). Shared by the streamed fit
+/// ([`dense_stream_load_held`]) and placement's streaming budget, so the two hold back one set of
+/// bytes — the same alignment [`moe_resident_load_held`] gives the paged fit and the pager budget.
+fn dense_stream_resident_held(
+    vk: &infr_vulkan::VulkanBackend,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    groups: &[DenseStreamGroup],
+) -> (u64, u64) {
+    let streamed: std::collections::HashSet<&str> = groups
+        .iter()
+        .flat_map(|grp| grp.comps.iter().map(String::as_str))
+        .collect();
+    let cost = vk.weight_load_cost();
+    let units = weight_upload_units_of(g, cfg, ec, vk.capabilities().combined_gu, |name| {
+        !streamed.contains(name)
+    });
+    (weight_arena_floor(&units, cost), cost.staging)
+}
+
+/// [`resident_load_held`] for a model whose per-layer dense weights stream instead of staying
+/// resident: the weights that DO stay in device memory (every tensor no streamable group covers,
+/// at the arena floor, plus the streaming arenas' slot floor [`dense_stream_floor`] and their
+/// upload ring [`pager_ring_over`], widened to the largest slot as `DensePagerSession::new` sizes
+/// it) and the upload staging. `None` when the model has no streamable group. The fit that uses
+/// this prices the streamed layers through their arena, which is what placement does when the
+/// resident footprint does not fit — so a default context too large for it is still servable. The
+/// twin of [`paged_load_held`].
+pub(crate) fn dense_stream_load_held(
+    vk: &infr_vulkan::VulkanBackend,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+) -> Option<(u64, u64)> {
+    let groups = dense_stream_groups(g, cfg, ec, vk.capabilities().combined_gu);
+    if groups.is_empty() {
+        return None;
+    }
+    let pools = dense_stream_pools(&groups);
+    let floor = dense_stream_floor(&pools);
+    let (resident, staging) = dense_stream_resident_held(vk, g, cfg, ec, &groups);
+    Some((
+        resident
+            .saturating_add(floor)
+            .saturating_add(pager_ring_over(
+                floor,
+                ec.paging.ring,
+                dense_stream_max_slot(&pools),
+            )),
         staging,
     ))
 }
@@ -4379,10 +4479,6 @@ pub(crate) fn vulkan_moe_binder<'a>(
     let mut kv_spill_host = 0u64;
     if first_load && cfg.moe.is_none() {
         let groups = dense_stream_groups(g, cfg, ec, vk.capabilities().combined_gu);
-        let streamable_resident: u64 = groups
-            .iter()
-            .map(|grp| crate::weights::tensor_resident_bytes(grp.dtype, grp.numel, grp.raw))
-            .sum();
         let fp = crate::weights::weight_footprint(g);
         let vram = vk.vram();
         // Per-layer rows ring at window+ubatch rows (see `kv_rows_at`) — what lets a mostly-SWA
@@ -4489,8 +4585,8 @@ pub(crate) fn vulkan_moe_binder<'a>(
         // them and the upload staging (`resident_load_held`), as the fit before the load prices
         // them; what first-fit strands past that bound and the driver's own memory are not, so a
         // session this keeps resident can still be refused by the re-clamp's measured check.
-        let spill = vk.kv_spill_armed() && cache_override.is_none();
-        if !resident && spill {
+        let spill_armed = vk.kv_spill_armed() && cache_override.is_none();
+        if !resident && spill_armed {
             let (held, staging) = resident_load_held(vk, g, cfg, ec);
             let room = vram
                 .alloc_room()
@@ -4533,27 +4629,20 @@ pub(crate) fn vulkan_moe_binder<'a>(
         let plan = dense_stream_plan(&groups, &pools);
         // The pools' slot floor (`DensePoolSpec`s below): the least arena streaming can run in.
         let stream_floor = dense_stream_floor(&pools);
+        // The largest slot the pager's ring must hold (`DensePagerSession::new` floors each half
+        // at it), so every ring priced here is `max(ring_bytes, 2 * max_slot)` — the same ring
+        // `dense_stream_load_held` prices for the fit, not the configured fraction alone.
+        let max_slot = dense_stream_max_slot(&pools);
         // Whether a streaming budget holds the floor once its own upload ring is out of it.
         let holds_floor = |b: u64| {
-            b.saturating_sub(infr_core::pager::ring_bytes(b, vk.cfg().paging.ring) as u64)
-                >= stream_floor
+            b.saturating_sub(pager_ring_bytes(b, ec.paging.ring, max_slot)) >= stream_floor
         };
-        // The weights that stay resident beside the streamed ones, as the arena commits them at
-        // the least (`weight_arena_floor` over their `weight_upload_units_of`, as the fit before
-        // the load prices the whole set), for the budget a wholly spilled cache leaves: that cache
-        // gives the run nothing back, so the room the spill reserve needs must really be there
-        // after the load, and the bare footprint left it short by the arena's block rounding
-        // (Qwen3-1.7B, RX 7900 XTX: about 52 MB). Priced once, and only where the spill is armed.
-        let resident_held = spill.then(|| {
-            let streamed: std::collections::HashSet<&str> = groups
-                .iter()
-                .flat_map(|grp| grp.comps.iter().map(String::as_str))
-                .collect();
-            let units = weight_upload_units_of(g, cfg, ec, vk.capabilities().combined_gu, |n| {
-                !streamed.contains(n)
-            });
-            weight_arena_floor(&units, vk.weight_load_cost()).max(fp.total() - streamable_resident)
-        });
+        // The weights that stay resident beside the streamed ones and the upload staging, priced
+        // exactly as the streamed fit prices them (`dense_stream_resident_held`) — at the arena
+        // floor, not the bare footprint, which first-fit's block rounding leaves short. Shared so
+        // a budget and the fit hold back one set of bytes; the bare footprint was short by the
+        // arena's block rounding (Qwen3-1.7B, RX 7900 XTX: about 52 MB).
+        let (resident_weights, staging) = dense_stream_resident_held(vk, g, cfg, ec, &groups);
         // Set when the streaming budget below is the one a wholly spilled cache leaves.
         let mut stream_spills = false;
         let budget = match cache_override {
@@ -4573,12 +4662,26 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 // from the reserve). Pinned via `PlacementPins` like the residency sweep, so the
                 // prefill loop, the runner's ring sizing, and this budget all agree.
                 let q8 = kv_auto_q8();
-                let base = fp.total() - streamable_resident;
-                // Same ceiling as `fits` above (`VramInfo::alloc_room`): every byte this
-                // over-states is an arena slot the allocator then refuses.
+                // The same terms as the streamed fit (`dense_stream_fit_ctx` beside
+                // `dense_stream_load_held`), on the same ceiling (`VramInfo::alloc_room`): the
+                // resident half at its arena floor, the upload staging, the re-clamp's reserve,
+                // the KV cache, the activation reserve and the layer-major residual stream. Every
+                // byte this over-states is an arena slot the allocator then refuses, and every
+                // byte it under-states is context the fit admits and the re-clamp then cuts.
                 let budget_at = |ub: usize| {
                     let (k, v) = kv_fmts(q8);
-                    dense_stream_budget_at(cfg, ec, base, &vram, want_ctx, ub, align, k, v)
+                    dense_stream_budget_at(
+                        cfg,
+                        ec,
+                        resident_weights,
+                        staging,
+                        &vram,
+                        want_ctx,
+                        ub,
+                        align,
+                        k,
+                        v,
+                    )
                 };
                 if !user_pinned_ubatch(ec) && !groups.is_empty() {
                     let need: u64 = groups
@@ -4589,9 +4692,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
                         .sum();
                     // "Covers": the budget minus its own upload-ring share holds every block.
                     let covers = |b: u64| {
-                        b.saturating_sub(
-                            infr_core::pager::ring_bytes(b, vk.cfg().paging.ring) as u64
-                        ) >= need
+                        b.saturating_sub(pager_ring_bytes(b, ec.paging.ring, max_slot)) >= need
                     };
                     let ub_now = ubatch_rows(ec);
                     let cands = ubatch_candidates(ec);
@@ -4607,12 +4708,12 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 let budget = budget_at(ubatch_rows(ec));
                 // `kv.overflow`: when the cache leaves the arenas less than their floor, stream
                 // with the whole cache in system RAM instead — the spill comes after the stream.
-                let spilled = resident_held.map(|held| {
+                let spilled = spill_armed.then(|| {
                     dense_stream_spill_budget_at(
                         cfg,
                         ec,
-                        held,
-                        vk.weight_load_cost().staging,
+                        resident_weights,
+                        staging,
                         &vram,
                         want_ctx,
                         spill_ubatch(ec),
@@ -4634,8 +4735,10 @@ pub(crate) fn vulkan_moe_binder<'a>(
             }
         };
         if let (Some(mut budget), false) = (budget, groups.is_empty()) {
-            // The pinned upload ring lives in the same VRAM the arenas do — subtract it first.
-            let ring_bytes = infr_core::pager::ring_bytes(budget, vk.cfg().paging.ring);
+            // The pinned upload ring lives in the same VRAM the arenas do — subtract it first,
+            // widened to `max(ring_bytes, 2 * max_slot)` exactly as `DensePagerSession::new`
+            // allocates it and as `dense_stream_load_held` prices it for the fit.
+            let ring_bytes = pager_ring_bytes(budget, ec.paging.ring, max_slot) as usize;
             budget = budget.saturating_sub(ring_bytes as u64);
             let total_bytes: u64 = pools
                 .iter()
@@ -4729,20 +4832,18 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 // How the backend's allocation probe prices each KV buffer: a cache priced far
                 // past its rows is that probe's figure, not the context's.
                 let price = align.commit;
-                if let Some(held) = resident_held {
+                if spill_armed {
                     let spilled = dense_stream_spill_budget_at(
                         cfg,
                         ec,
-                        held,
-                        vk.weight_load_cost().staging,
+                        resident_weights,
+                        staging,
                         &vram,
                         want_ctx,
                         spill_ubatch(ec),
                     );
-                    let spilled = spilled
-                        .saturating_sub(
-                            infr_core::pager::ring_bytes(spilled, vk.cfg().paging.ring) as u64,
-                        );
+                    let spilled =
+                        spilled.saturating_sub(pager_ring_bytes(spilled, ec.paging.ring, max_slot));
                     let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
                     return Err(anyhow!(
                         "context {want_ctx} cannot be served on this device: even with its whole \
@@ -8221,17 +8322,21 @@ mod seam_helper_tests {
 
         // Streaming budget: exhausted at the ceiling, and it never offers the guard's headroom.
         // A streamed session also prefills layer-major, whose whole-prompt residual stream is
-        // allocated AFTER the arenas out of the same VRAM — so the budget holds that back too.
+        // allocated AFTER the arenas out of the same VRAM — so the budget holds that back, beside
+        // the upload staging and the post-load re-clamp's reserve.
         let lm = super::layer_major_act_bytes(&cfg, ctx, ub);
         assert!(
             lm > 0,
             "the layer-major term must be a real subtraction here"
         );
+        let staging = 16 << 20;
+        let reserve = super::POST_KV_DEVICE_RESERVE;
         let budget = |w: u64| {
             super::dense_stream_budget_at(
                 &cfg,
                 &ec,
                 w,
+                staging,
                 &vram,
                 ctx,
                 ub,
@@ -8247,9 +8352,9 @@ mod seam_helper_tests {
         );
         assert_eq!(
             budget(exact - (1 << 30)),
-            (1 << 30) - lm,
-            "and it is exactly the room below the ceiling less the residual stream, not the free \
-             figure"
+            (1 << 30) - lm - staging - reserve,
+            "and it is exactly the room below the ceiling less the residual stream, the upload \
+             staging and the re-clamp's reserve, not the free figure"
         );
         // Forcing chunk-major back on gives those bytes to the arena, which is the knob's point.
         let chunk_major = EngineConfig {
@@ -8264,6 +8369,7 @@ mod seam_helper_tests {
                 &cfg,
                 &chunk_major,
                 exact - (1 << 30),
+                staging,
                 &vram,
                 ctx,
                 ub,
@@ -8271,7 +8377,7 @@ mod seam_helper_tests {
                 f16.0,
                 f16.1
             ),
-            1 << 30,
+            (1 << 30) - staging - reserve,
             "paging.layer_major = false takes the residual-stream reserve back off the budget"
         );
 
@@ -8570,6 +8676,131 @@ mod seam_helper_tests {
         );
     }
 
+    /// Placement's streaming budget and the streamed default-context fit hold back the same bytes,
+    /// so a window the fit admits is one the post-load re-clamp keeps: at the fitted context the
+    /// grant, less the ring the pager allocates, still holds the pools' slot floor. Before the
+    /// alignment the budget priced the resident half at its raw footprint, omitted the upload
+    /// staging and the re-clamp's reserve, and took only `ring_bytes` of the ring — so it spent
+    /// bytes the fit had kept, and a pool slot wider than half the configured ring made the pager
+    /// allocate more ring than the budget had subtracted.
+    #[test]
+    fn the_streaming_budget_leaves_the_fitted_context_its_room() {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let cfg = Config {
+            n_layer: 4,
+            n_head: 8,
+            n_kv: 4,
+            head_dim: 128,
+            n_embd: 512,
+            n_ff: 1024,
+            ..Default::default()
+        };
+        let ec = EngineConfig::default();
+        let align = super::KvAlign::NONE;
+        let vram = infr_vulkan::VramInfo {
+            total: 8 << 30,
+            available: 8 << 30,
+            live: true,
+            uma: false,
+            limited_from: None,
+        };
+        // The resident half and the stream arenas, as `dense_stream_resident_held` and
+        // `dense_stream_load_held` price them; stated rather than estimated, so the room the fit
+        // leaves is what a load committing exactly these bytes leaves.
+        let resident = 1 << 30;
+        let staging = 128 << 20;
+        // One narrow and one wide pool. The wide slot exceeds half of what `ring_bytes` prices at
+        // the arena floor, so the ring the pager allocates is two slots, not the configured
+        // fraction.
+        let pools = vec![(DType::Q4K, 32 << 20, 8), (DType::F16, 400 << 20, 2)];
+        let floor = super::dense_stream_floor(&pools);
+        let max_slot = super::dense_stream_max_slot(&pools);
+        let ring = super::pager_ring_over(floor, ec.paging.ring, max_slot);
+        assert_eq!(ring, 2 * max_slot, "the wide slot sets the ring");
+        let configured = infr_core::pager::ring_bytes(floor, ec.paging.ring) as u64;
+        assert!(
+            ring > configured,
+            "the widening is not exercised: {ring} vs a configured {configured}"
+        );
+        let held = resident + floor + ring + staging + super::POST_KV_DEVICE_RESERVE;
+        let fit =
+            super::dense_stream_fit_ctx(&cfg, &ec, held, &vram, align, DType::F16, DType::F16)
+                .expect("an attention model");
+        assert!(fit >= super::MIN_SESSION_CTX, "a fit of {fit} tokens");
+        // The rung the fit priced: the tallest chunk whose KV, reserve and residual stream fit the
+        // room it left.
+        let room = vram.alloc_room() - held;
+        let ub = super::ubatch_candidates(&ec)
+            .into_iter()
+            .find(|&ub| {
+                let kv = super::kv_bytes_estimate_fmt(
+                    &cfg,
+                    fit,
+                    super::placement_ring(&cfg, &ec, DType::F16, DType::F16),
+                    ub,
+                    align,
+                    DType::F16,
+                    DType::F16,
+                );
+                let act = super::dense_act_reserve_at(&cfg, fit, ub)
+                    + super::stream_layer_major_bytes(&cfg, &ec, fit, ub);
+                kv + act <= room
+            })
+            .expect("the fit holds at a rung");
+        // The grant placement computes at the window the clamp opened.
+        let grant = super::dense_stream_budget_at(
+            &cfg,
+            &ec,
+            resident,
+            staging,
+            &vram,
+            fit,
+            ub,
+            align,
+            DType::F16,
+            DType::F16,
+        );
+        // The pager spends it: its upload ring first, then the arenas down to their floor. A
+        // grant below the ring plus the floor leaves the pager at that floor, as the MoE pager
+        // does, and the re-clamp walks the ladder again.
+        let ring_grant = super::pager_ring_bytes(grant, ec.paging.ring, max_slot);
+        assert_eq!(
+            ring_grant,
+            2 * max_slot,
+            "the pager allocates two wide slots at this grant, not the configured fraction"
+        );
+        assert!(
+            grant.saturating_sub(ring_grant) >= floor,
+            "the fit admitted {fit} tokens, but its {grant}-byte grant less a {ring_grant}-byte \
+             ring leaves less than the {floor}-byte floor"
+        );
+        // A budget priced the old way — the configured ring, unwidened — differs at this grant.
+        let unwidened = infr_core::pager::ring_bytes(grant, ec.paging.ring) as u64;
+        assert!(
+            unwidened < ring_grant,
+            "a stale budget would not differ here: {unwidened} vs {ring_grant}"
+        );
+        let streamed_total = grant.max(floor + ring_grant);
+        // What the re-clamp measures with those resident, less its own reserve.
+        let budget =
+            vram.alloc_room() - resident - staging - streamed_total - super::POST_KV_DEVICE_RESERVE;
+        let served = super::kv_fit_ctx_in_budget(
+            &cfg,
+            &ec,
+            budget,
+            &super::ubatch_candidates(&ec),
+            align,
+            DType::F16,
+            DType::F16,
+        )
+        .expect("an attention model");
+        assert!(
+            served >= fit,
+            "the fit admitted {fit} tokens, the re-clamp keeps {served}: the streaming budget \
+             spent the room the fit reserved for the cache"
+        );
+    }
+
     /// A mixed-dtype role splits an MoE's expert banks into pools of different slot sizes and
     /// block counts; when the grant is close to the floors, reserving each pool's floor first keeps
     /// the arenas inside it. The old split gave every pool a proportional share and lifted the
@@ -8696,7 +8927,6 @@ mod seam_helper_tests {
             comps: vec!["blk.0.ffn_down.weight".to_string()],
             dtype,
             raw,
-            numel: raw / 2,
         };
         let groups = vec![
             group(DType::F16, 4096),

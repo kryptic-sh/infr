@@ -163,6 +163,19 @@ impl PreloadHeld {
     }
 }
 
+/// What [`SeamModel::clamp_default_ctx`]'s refusal retake priced, for the messages and the refusal
+/// detail: a model that can keep its experts in a host tier and one that streams its dense layers
+/// hold back different bytes, and a refusal has to say which was priced.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreloadRetake {
+    /// Every weight, as the resident arena commits them.
+    Resident,
+    /// The always-resident weights, plus the pager's expert arenas and upload ring.
+    PagedExperts,
+    /// The always-resident weights, plus the dense streaming arenas and upload ring.
+    StreamedLayers,
+}
+
 /// Open a Vulkan backend on physical device `dev`: `Some(idx)` pins `VulkanN`
 /// ([`infr_vulkan::VulkanBackend::new_on_with`], bypassing `device.dev`/the discrete-default rule
 /// for the multi-device path), `None` is the historical default
@@ -717,11 +730,14 @@ impl SeamModel {
     ///     ([`refuse_unhostable_ctx`](Self::refuse_unhostable_ctx)).
     ///  6. **Nothing else** → `Err`. The weights leave no room for a usable cache on this device,
     ///     so refusing with the numbers beats a session that errors at its first activation alloc.
-    ///     Before refusing, the fit is retaken for a model whose expert banks can page
-    ///     ([`paged_preload_fit`](Self::paged_preload_fit)): with only the always-resident weights,
-    ///     the pager's arena floor and upload ring, the staging and the reserve held back, a
-    ///     context placement can serve with the experts streamed through their host tier replaces
-    ///     the refusal. A model that cannot page (dense, no pageable bank) keeps the refusal.
+    ///     Before refusing, the fit is retaken twice: for a model whose expert banks can page
+    ///     ([`paged_preload_fit`](Self::paged_preload_fit)), with only the always-resident
+    ///     weights, the pager's arena floor and upload ring, the staging and the reserve held
+    ///     back; then, for a dense model, with only its always-resident weights, the dense
+    ///     streaming arenas and their upload ring, the staging and the reserve held back
+    ///     ([`streamed_preload_fit`](Self::streamed_preload_fit)). Either way a context placement
+    ///     can serve — experts in their host tier, or the per-layer weights streamed — replaces
+    ///     the refusal. A model placement can neither page nor stream keeps it.
     ///
     /// Rung 6 is deliberately narrow. It fires on "no usable context at all", NOT on "the trained
     /// window is bigger than this card" — a 262144-token trained window on a 24 GiB card is
@@ -753,11 +769,12 @@ impl SeamModel {
             fit_q8
         });
         let mut held = self.preload_held(vk);
-        let mut paged = false;
-        // A default context the whole footprint leaves no cache for is still servable when the
-        // model's expert banks can page: placement sizes the host tier and the pager arenas at
-        // any context where the banks do not fit, so fit again holding back only what stays
-        // resident plus the pager's floor. A model that cannot page keeps the refusal it had.
+        let mut retake = PreloadRetake::Resident;
+        // A default context the whole footprint leaves no cache for is still servable when
+        // placement can stream the weights — expert banks into their host tier, or a dense model's
+        // per-layer weights through the streaming arenas. Fit again holding back only what stays
+        // resident plus those arenas' floor and upload ring. A model that can do neither keeps the
+        // refusal it had.
         if matches!(rung, CtxRung::Refuse) {
             if let Some((p_fit, p_held)) = self.paged_preload_fit(vk) {
                 let p_rung = crate::seam::preload_ctx(want, false, spill, p_fit, || None);
@@ -777,7 +794,26 @@ impl SeamModel {
                 fit = p_fit;
                 rung = p_rung;
                 held = p_held;
-                paged = true;
+                retake = PreloadRetake::PagedExperts;
+            } else if let Some((s_fit, s_held)) = self.streamed_preload_fit(vk) {
+                let s_rung = crate::seam::preload_ctx(want, false, spill, s_fit, || None);
+                if !matches!(s_rung, CtxRung::Refuse) {
+                    tracing::warn!(
+                        requested_ctx = want,
+                        fit_ctx = s_fit,
+                        resident_weights_bytes = s_held.weights,
+                        "ctx fit: the resident weights leave no usable KV cache at this model's \
+                         default context {want}, but its layer weights can stream — fitting the \
+                         context as streamed (a {s_fit}-token fit) so placement keeps the \
+                         resident half in VRAM and streams the rest instead of refusing the model"
+                    );
+                }
+                // Also on a streamed fit that still refuses: the refusal should say what a run
+                // with the layer weights streamed would have had.
+                fit = s_fit;
+                rung = s_rung;
+                held = s_held;
+                retake = PreloadRetake::StreamedLayers;
             }
         }
         let min = crate::seam::MIN_SESSION_CTX;
@@ -828,10 +864,12 @@ impl SeamModel {
                     "ctx clamp: default context {want} -> {ctx} to fit VRAM (weights {:.2} GiB {} \
                      vs {:.2} GiB available{}{}); set INFR_CTX to override",
                     gib(held.weights),
-                    if paged {
-                        "resident, with the expert banks paged"
-                    } else {
-                        "as loaded"
+                    match retake {
+                        PreloadRetake::Resident => "as loaded",
+                        PreloadRetake::PagedExperts => "resident, with the expert banks paged",
+                        PreloadRetake::StreamedLayers => {
+                            "resident, with the layer weights streamed"
+                        }
                     },
                     gib(vram.available),
                     if vram.live { ", live" } else { ", total heap" },
@@ -842,9 +880,10 @@ impl SeamModel {
             // The BEST cache this model may pick on its own (q8_0 when the user set no format,
             // else the format they did set) cannot serve even a minimally-useful window. The fit
             // prices what the post-load re-clamp will measure, so this is where a session the
-            // re-clamp would refuse is refused — before a single weight is loaded. The paged fit
-            // above has already ruled out the case this model's expert banks could stream, so
-            // reaching here means even they cannot leave a usable window.
+            // re-clamp would refuse is refused — before a single weight is loaded. The retakes
+            // above have already ruled out the case this model's expert banks could page and the
+            // case its dense layers could stream, so reaching here means even they cannot leave a
+            // usable window.
             CtxRung::Refuse => {
                 let free = vram.alloc_room().saturating_sub(held.total());
                 let (k_fmt, v_fmt) = self.kv_fit_fmts(false);
@@ -864,16 +903,18 @@ impl SeamModel {
                         None => "not priced".to_string(),
                     },
                 };
-                let paged_note = if paged {
-                    "\n  expert banks       : paged (only the resident weights above, the \
-                     pager's arena floor and its upload ring were held back)"
-                } else {
-                    ""
-                };
-                let weights_label = if paged {
-                    "resident weights"
-                } else {
-                    "weights as loaded"
+                let (retake_note, weights_label) = match retake {
+                    PreloadRetake::Resident => ("", "weights as loaded"),
+                    PreloadRetake::PagedExperts => (
+                        "\n  expert banks       : paged (only the resident weights above, the \
+                         pager's arena floor and its upload ring were held back)",
+                        "resident weights",
+                    ),
+                    PreloadRetake::StreamedLayers => (
+                        "\n  layer weights      : streamed (only the resident weights above, the \
+                         streaming arenas' floor and their upload ring were held back)",
+                        "resident weights",
+                    ),
                 };
                 Err(anyhow!(
                     "this model cannot be served on this device: no usable KV cache fits.\n  \
@@ -883,7 +924,7 @@ impl SeamModel {
                      KV cache needed     : {:.2} GiB at {want} tokens in {k_fmt:?}/{v_fmt:?}\n  \
                      free after weights  : {:.2} GiB ({:.2} GiB allocatable{}{} - {:.2} GiB \
                      {weights_label} - {:.2} GiB upload staging - {:.2} GiB held for the \
-                     driver's own later allocations){paged_note}\n\
+                     driver's own later allocations){retake_note}\n\
                      Try a smaller window (--ctx N / INFR_CTX=N), an explicitly quantized cache \
                      (INFR_KV_TYPE_K=q8_0 INFR_KV_TYPE_V=q8_0), INFR_KV_OVERFLOW=1 to place the \
                      cache in system RAM, or a smaller quant of the model.",
@@ -1092,6 +1133,45 @@ impl SeamModel {
             reserve: crate::seam::POST_KV_DEVICE_RESERVE,
         };
         let fit = self.kv_fit_ctx_held(vk, false, held.total())?;
+        Some((fit, held))
+    }
+
+    /// The fit a default context gets when the whole footprint leaves no usable cache on this
+    /// device but the model's dense layers can stream: the device holds only what stays resident
+    /// (every tensor no streamable group covers, at its arena floor, plus the streaming arenas'
+    /// slot floor and upload ring), the upload staging and the re-clamp's reserve, and the
+    /// per-layer weights stream through those arenas — which is what placement does at any context
+    /// when the resident footprint does not fit. Priced by [`crate::seam::dense_stream_fit_ctx`],
+    /// which adds the layer-major prefill's residual stream the streamed session holds beside the
+    /// arenas. `None` when no dense group can stream, and for an MoE model: placement's dense
+    /// streaming tier runs only when the model has no MoE, so a streamed fit would price a session
+    /// placement never opens.
+    ///
+    /// Returns the fit and the held bytes it was priced with.
+    fn streamed_preload_fit(
+        &self,
+        vk: &infr_vulkan::VulkanBackend,
+    ) -> Option<(usize, PreloadHeld)> {
+        if self.cfg.moe.is_some() {
+            return None;
+        }
+        let (weights, staging) =
+            crate::seam::dense_stream_load_held(vk, &self.gguf, &self.cfg, &self.ecfg)?;
+        let held = PreloadHeld {
+            weights,
+            staging,
+            reserve: crate::seam::POST_KV_DEVICE_RESERVE,
+        };
+        let (k_fmt, v_fmt) = self.kv_fit_fmts(false);
+        let fit = crate::seam::dense_stream_fit_ctx(
+            &self.cfg,
+            &self.ecfg,
+            held.total(),
+            &vk.vram(),
+            crate::seam::KvAlign::of(vk),
+            k_fmt,
+            v_fmt,
+        )?;
         Some((fit, held))
     }
 

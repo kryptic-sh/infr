@@ -413,14 +413,16 @@ fit should stream with the default settings.
   `ctx=40960` there is the placement's want, and the re-clamp kept it, so the
   served window is 40960 too (the budget was 3.18 GB before the alignment held
   back the staging and reserve) — then the reply (prefill 11 tok, decode 8 tok).
-- **Open (dense half):** a dense model larger than the limit (Qwen3-8B Q6_K at
-  3g) still reaches the same refuse rung at its default context. It has no
-  expert bank to page, but dense layer streaming could serve it the way `--ctx`
-  does at the same limit. Next step: price the streamed layer block floor beside
-  the resident weights in the fit for a dense model whose layer weights do not
-  fit, and route it to the existing dense streaming path, as the MoE half now
-  does for experts. Also re-check the Raphael iGPU rows on the AMD Windows
-  driver.
+- **Fixed (dense half, 2026-12-02):** a dense model larger than the limit is now
+  streamed at its default context instead of refused. `streamed_preload_fit`
+  prices what a streamed dense load holds (`dense_stream_load_held`: the tensors
+  no streamable group covers at their arena floor, the streaming arenas' slot
+  floor and their upload ring, the staging and the reserve) and the fit adds the
+  layer-major prefill's residual stream (`dense_stream_fit_ctx`); placement's
+  dense streaming budget was aligned to the same terms. Under Mesa RADV 26.3.1
+  with Qwen3-8B Q6_K at `INFR_VRAM_LIMIT=3g` and no `--ctx`, the RX 7900 XTX
+  opened 4144 tokens and the Raphael iGPU 3592, both streaming and decoding. The
+  AMD Windows driver's Raphael rows are still owed.
 - **Pager/fit follow-ups (from the review of the fix, 2026-12-02).**
   Pre-existing or adjacent, not proven with a failing run:
   - **The fit can admit a ctx at a shorter prefill rung than placement then
@@ -428,19 +430,18 @@ fit should stream with the default settings.
     fits, but the paged placement prices `moe_kv_and_act_at` at the session's
     chunk and pins no rung on the paged path (`moe_resident_rung` pins only the
     resident rungs). For an MoE whose activation/SWA term differs by hundreds of
-    MiB between chunks, that can drop the grant below the floors. Fix: pin or
-    price the rung the fit admitted the ctx at, or make the two terms one
-    function.
-  - **The dense streaming budget prices the ring with the unwidened
-    `ring_bytes`,** while `DensePagerSession::new` allocates
-    `2·max(ring/2, max_slot)` — the same defect this fix corrected for the MoE
-    placement, at the dense site (`seam/mod.rs`'s dense streaming budget). Fix:
-    reuse `pager_ring_bytes` with the dense pools' max stride.
+    MiB between chunks, that can drop the grant below the floors. The streamed
+    dense fit has the same shape (`dense_stream_fit_ctx` accepts any rung, while
+    placement prices the chunk it pins). Fix: pin or price the rung the fit
+    admitted the ctx at, or make the two terms one function.
   - **The paged fit's `Spill` rung is refused with the resident footprint:**
     `refuse_unhostable_ctx` → `preload_spill_split` → `preload_held` prices
     every expert bank resident, so a paged MoE under `INFR_KV_OVERFLOW` can be
     refused although its paged footprint would host the spill (conservative).
-    Fix: price `preload_spill_split` from `paged_load_held` when `paged`.
+    The streamed dense retake reaches the same rung with the resident footprint,
+    and also prices the reserve with `streamed = false`. Fix: price
+    `preload_spill_split` from `paged_load_held`/`dense_stream_load_held` when
+    the retake took that branch.
 
 ### B-MEMPATH-S1-LEFT — what plan 25 S1 leaves (2026-12-01)
 

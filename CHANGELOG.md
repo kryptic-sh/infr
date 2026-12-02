@@ -417,6 +417,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A dense model larger than `INFR_VRAM_LIMIT` now streams its layer weights at
+  its default context instead of being refused.** The refusal retake only knew
+  the paged-expert fit, which prices expert banks a dense model does not have,
+  so a dense model that did not fit resident was refused even though an explicit
+  `--ctx` streamed it. The fit now also prices a streamed dense load: the
+  tensors no streamable group covers at their arena floor, the streaming arenas'
+  slot floor and their upload ring, the upload staging and the post-load
+  reserve; a context placement can stream at is served instead. Placement's
+  dense streaming budget was aligned to the same terms (arena floor, staging,
+  reserve, and the ring `DensePagerSession::new` allocates,
+  `max(ring_bytes, 2 · max_slot)`), and a refusal now says whether expert banks
+  were paged or layer weights streamed. Measured under Mesa RADV 26.3.1,
+  `Qwen3-8B-Q6_K`, `INFR_VRAM_LIMIT=3g`, no `--ctx`: RX 7900 XTX opens 4144
+  tokens, the Raphael iGPU 3592, both streaming and decoding.
 - **A default context just past the VRAM limit is no longer accepted and then
   refused after the whole weight load.** The paged default-context fit held back
   the resident weights, the pager's arena floor and upload ring, the upload

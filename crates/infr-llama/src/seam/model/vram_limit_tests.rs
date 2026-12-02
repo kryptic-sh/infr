@@ -241,6 +241,13 @@ mod tests {
         )
     }
 
+    /// Qwen3-8B Q6_K, the dense model B-VRAM-LIMIT-REFUSES-STREAM refused at a 3 GiB limit: 6.28
+    /// GiB as loaded, larger than the limit. Deliberately outside the CI golden set, so it stays
+    /// optional under `INFR_TEST_REQUIRE_MODELS` like [`qwen3_30b`].
+    fn qwen3_8b() -> Option<std::path::PathBuf> {
+        crate::util::test_hub_gguf_optional("unsloth/Qwen3-8B-GGUF", "Qwen3-8B-Q6_K.gguf")
+    }
+
     /// The rooms a sweep runs, in MiB, ascending: `lo`, `hi` and [`SEEDED_ROOMS`] drawn between.
     fn sweep(lo: u64, hi: u64, seed: u64) -> Vec<u64> {
         let mut rooms: Vec<u64> = (0..SEEDED_ROOMS)
@@ -2027,6 +2034,11 @@ mod tests {
     /// footprint, above its 0.93 GiB of always-resident weights plus a paged expert tier.
     const PAGED_ROOM: u64 = 10 << 30;
 
+    /// The device room the streamed-default-context tests limit to: below Qwen3-8B Q6_K's 6.28
+    /// GiB footprint, above its always-resident weights plus the dense streaming arenas and a
+    /// usable window.
+    const STREAMED_ROOM: u64 = 3 << 30;
+
     /// A default context the whole footprint leaves no usable cache for is still servable when the
     /// model's expert banks can page, and the default-context fit now prices that before it
     /// refuses (`SeamModel::paged_preload_fit`). Qwen3-30B-A3B at the 10 GiB room: pricing every
@@ -2126,6 +2138,117 @@ mod tests {
             paged >= MIN_SESSION_CTX,
             "pricing the resident weights, the {floor}-byte pager floor and the pager's ring \
              leaves only {paged} tokens"
+        );
+    }
+
+    /// A dense default context the whole footprint leaves no usable cache for is still servable
+    /// when the model's per-layer weights can stream, and the default-context fit now prices that
+    /// before it refuses (`SeamModel::streamed_preload_fit`). Qwen3-8B Q6_K at the 3 GiB room:
+    /// pricing its 6.28 GiB resident leaves 0 tokens (the refusal B-VRAM-LIMIT-REFUSES-STREAM saw
+    /// for the dense half), while pricing what stays resident beside the streaming arenas leaves a
+    /// usable window.
+    ///
+    /// The streamed fit is priced exactly as `dense_stream_load_held` prices it: the tensors no
+    /// streamable group covers (`dense_stream_groups`, at their arena floor), the arenas' slot
+    /// floor and upload ring (widened to the largest slot), the upload staging and the post-load
+    /// reserve. GPU-free: the arithmetic only, from the model's real geometry.
+    #[test]
+    fn a_streamed_dense_tier_leaves_a_usable_default_context() {
+        let Some(path) = qwen3_8b() else {
+            eprintln!("skip: Qwen3-8B is not in the HF cache");
+            return;
+        };
+        let g = Gguf::open(&path).expect("open Qwen3-8B");
+        let cfg = crate::Config::from_gguf(&g).expect("its config");
+        assert!(cfg.moe.is_none(), "Qwen3-8B is not a dense model");
+        let ec = crate::EngineConfig::default();
+        let fp = crate::weights::weight_footprint(&g);
+        let groups = crate::seam::dense_stream_groups(&g, &cfg, &ec, true);
+        assert!(
+            !groups.is_empty(),
+            "Qwen3-8B has no streamable weight group"
+        );
+        let pools = crate::seam::dense_stream_pools(&groups);
+        let floor = crate::seam::dense_stream_floor(&pools);
+        let max_slot = crate::seam::dense_stream_max_slot(&pools);
+        assert!(
+            floor > 0 && floor < fp.total(),
+            "a {floor}-byte arena floor against {} weight bytes",
+            fp.total()
+        );
+        // A Vulkan load's `weight_load_cost`, whose `staging` is the 4 x 32 MiB upload ring.
+        let cost = infr_vulkan::WeightLoadCost {
+            align: 256,
+            block_min: 64 << 20,
+            staging: (4 * 32) << 20,
+        };
+        let staging = cost.staging;
+        let reserve = crate::seam::POST_KV_DEVICE_RESERVE;
+        let vram = infr_vulkan::VramInfo {
+            total: STREAMED_ROOM,
+            available: STREAMED_ROOM - MIB,
+            live: false,
+            uma: false,
+            limited_from: Some(STREAMED_ROOM),
+        };
+        let fit = |held: u64| {
+            crate::seam::kv_fit_ctx_for(
+                &cfg,
+                &ec,
+                held,
+                &vram,
+                KvAlign::NONE,
+                DType::F16,
+                DType::F16,
+            )
+            .expect("an attention model")
+        };
+        // The resident fit: every tensor, as the arena commits them, plus staging and reserve.
+        let resident_units = crate::seam::weight_upload_units(&g, &cfg, &ec, true);
+        let resident = fit(crate::seam::weight_arena_floor(&resident_units, cost)
+            .saturating_add(staging)
+            .saturating_add(reserve));
+        // The streamed fit: exactly `dense_stream_load_held`'s bytes.
+        let streamed: std::collections::HashSet<&str> = groups
+            .iter()
+            .flat_map(|grp| grp.comps.iter().map(String::as_str))
+            .collect();
+        let streamed_units = crate::seam::weight_upload_units_of(&g, &cfg, &ec, true, |name| {
+            !streamed.contains(name)
+        });
+        let resident_floor = crate::seam::weight_arena_floor(&streamed_units, cost);
+        let ring = crate::seam::pager_ring_over(floor, ec.paging.ring, max_slot);
+        let streamed_held = resident_floor
+            .saturating_add(floor)
+            .saturating_add(ring)
+            .saturating_add(staging)
+            .saturating_add(reserve);
+        let streamed_fit = crate::seam::dense_stream_fit_ctx(
+            &cfg,
+            &ec,
+            streamed_held,
+            &vram,
+            KvAlign::NONE,
+            DType::F16,
+            DType::F16,
+        )
+        .expect("an attention model");
+        eprintln!(
+            "{} weight bytes: resident fit {resident}, streamed fit {streamed_fit} \
+             ({streamed_held} held: {resident_floor} resident + {floor} arena floor + {ring} ring \
+             + {staging} staging + {reserve} reserve)",
+            fp.total()
+        );
+        assert!(
+            resident < MIN_SESSION_CTX,
+            "pricing every weight resident leaves {resident} tokens, not the refusal this test \
+             guards"
+        );
+        assert!(
+            streamed_fit >= MIN_SESSION_CTX,
+            "pricing the resident weights, the {floor}-byte arena floor (widest slot {max_slot}, \
+             {ring}-byte ring), the {staging}-byte staging and the {reserve}-byte reserve leaves \
+             only {streamed_fit} tokens against a {streamed_held}-byte held total"
         );
     }
 
@@ -2267,6 +2390,57 @@ mod tests {
             })
         };
         retry_if_moved("the paged default context", run).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// The dense half of B-VRAM-LIMIT-REFUSES-STREAM: a model larger than the device at
+    /// `INFR_VRAM_LIMIT` was refused at its DEFAULT context instead of streamed, while an explicit
+    /// `--ctx` of the same model streamed and ran. Qwen3-8B Q6_K at [`STREAMED_ROOM`] opens and
+    /// generates with its per-layer weights streamed, the same way the explicit window does, and
+    /// its default window is at least [`MIN_SESSION_CTX`].
+    ///
+    /// Heavy (loads a 6.28 GiB model) and model-gated: run it with `--include-ignored` on a GPU box
+    /// that has the model.
+    #[test]
+    #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+    fn default_ctx_streams_a_dense_model_past_the_limit_instead_of_refusing() {
+        let Some(path) = qwen3_8b() else {
+            eprintln!("skip: Qwen3-8B is not in the HF cache");
+            return;
+        };
+        let Some(reader) = reader_with_room(STREAMED_ROOM) else {
+            return;
+        };
+        let run = || -> Result<(), String> {
+            let used = settled_use(reader);
+            let model = load(&path, used + STREAMED_ROOM, None);
+            let mut default = model
+                .vulkan_session_default()
+                .map_err(|e| format!("the default session was refused instead of streamed: {e}"))?;
+            ensure(default.max_ctx >= MIN_SESSION_CTX, || {
+                format!("the default session opened with {} tokens", default.max_ctx)
+            })?;
+            model
+                .generate_vulkan_session(&mut default, "The capital of France is", 4, None, |_| {})
+                .map_err(|e| format!("the default session did not run: {e}"))?;
+            ensure(default.dense_pager_totals().is_some(), || {
+                "the default session kept every layer resident".to_string()
+            })?;
+            // The post-load re-clamp's window, not only the pre-load clamp's: a re-clamp that
+            // cut the accepted context below the minimum would refuse here.
+            let ctx = slot(&default).1.max_ctx;
+            ensure(ctx >= MIN_SESSION_CTX, || {
+                format!(
+                    "the re-clamp left a {ctx}-token slot (the clamp opened {})",
+                    default.max_ctx
+                )
+            })?;
+            eprintln!(
+                "default ctx {ctx} (clamped to {}): layer weights streamed, 4 tokens decoded",
+                default.max_ctx
+            );
+            Ok(())
+        };
+        retry_if_moved("the streamed default context", run).unwrap_or_else(|e| panic!("{e}"));
     }
 
     /// A default context whose PAGED fit lands just above [`MIN_SESSION_CTX`] is accepted by the

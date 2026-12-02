@@ -2039,6 +2039,17 @@ mod tests {
     /// usable window.
     const STREAMED_ROOM: u64 = 3 << 30;
 
+    /// The refusal retake's footprint flag: only the streamed-layers branch prices the layer-major
+    /// residual stream the post-load re-clamp prices. A paged MoE keeps its dense half chunk-major,
+    /// and the resident retake follows `preload_held`. This is the flag `clamp_default_ctx` hands
+    /// `refuse_unhostable_ctx` (and so `preload_spill_split`).
+    #[test]
+    fn only_the_streamed_retake_prices_the_residual_stream() {
+        assert!(super::super::PreloadRetake::StreamedLayers.streams());
+        assert!(!super::super::PreloadRetake::Resident.streams());
+        assert!(!super::super::PreloadRetake::PagedExperts.streams());
+    }
+
     /// A default context the whole footprint leaves no usable cache for is still servable when the
     /// model's expert banks can page, and the default-context fit now prices that before it
     /// refuses (`SeamModel::paged_preload_fit`). Qwen3-30B-A3B at the 10 GiB room: pricing every
@@ -2110,7 +2121,8 @@ mod tests {
         let resident = fit(crate::seam::weight_arena_floor(&resident_units, cost)
             .saturating_add(cost.staging)
             .saturating_add(reserve));
-        // The paged fit: exactly `paged_load_held`'s bytes.
+        // The paged fit: exactly `paged_load_held`'s bytes, at the session's chunk only — the one
+        // the paged placement prices (`SeamModel::paged_preload_fit`).
         let paged_units = crate::seam::weight_upload_units_of(&g, &cfg, &ec, true, |name| {
             !crate::seam::moe_bank_pages(name, &cfg)
         });
@@ -2123,7 +2135,16 @@ mod tests {
             ))
             .saturating_add(cost.staging)
             .saturating_add(reserve);
-        let paged = fit(paged_held);
+        let paged = crate::seam::paged_fit_ctx(
+            &cfg,
+            &ec,
+            paged_held,
+            &vram,
+            KvAlign::NONE,
+            DType::F16,
+            DType::F16,
+        )
+        .expect("an attention model");
         eprintln!(
             "{} expert + {} dense bytes: resident fit {resident}, paged fit {paged} \
              ({} held)",
@@ -2233,6 +2254,37 @@ mod tests {
             DType::F16,
         )
         .expect("an attention model");
+        // The rung the fit was admitted at, and the grant placement prices once it is pinned:
+        // the streaming budget at that rung must still hold the arenas' slot floor.
+        let rung = crate::seam::dense_stream_fit_rung(
+            &cfg,
+            &ec,
+            streamed_held,
+            streamed_fit,
+            &vram,
+            KvAlign::NONE,
+            DType::F16,
+            DType::F16,
+        )
+        .expect("the streamed fit holds at a rung");
+        let grant = crate::seam::dense_stream_budget_at(
+            &cfg,
+            &ec,
+            resident_floor,
+            staging,
+            &vram,
+            streamed_fit,
+            rung,
+            KvAlign::NONE,
+            DType::F16,
+            DType::F16,
+        );
+        let ring_grant = crate::seam::pager_ring_bytes(grant, ec.paging.ring, max_slot);
+        assert!(
+            grant.saturating_sub(ring_grant) >= floor,
+            "the grant at the fit's {rung}-row rung is {grant} bytes, less a {ring_grant}-byte \
+             ring: not the {floor}-byte arena floor the fit held back"
+        );
         eprintln!(
             "{} weight bytes: resident fit {resident}, streamed fit {streamed_fit} \
              ({streamed_held} held: {resident_floor} resident + {floor} arena floor + {ring} ring \

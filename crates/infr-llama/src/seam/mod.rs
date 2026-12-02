@@ -1691,7 +1691,8 @@ impl Drop for PlacementScope {
 
 /// Pin the placement prefill chunk (rows) for the current session scope, if nothing pinned one
 /// yet — the placement sweeps' spelling, which keeps the first decision (a racing second sweep
-/// must not move a height an earlier one already priced buffers against).
+/// must not move a height an earlier one already priced buffers against). A sweep that must be
+/// able to LOWER a height another decision pinned uses [`repin_ubatch_lower`] instead.
 fn pin_ubatch(rows: usize) {
     with_placement_pins(|p| {
         let _ = p.ubatch.compare_exchange(
@@ -2406,6 +2407,8 @@ pub(crate) fn stream_layer_major_bytes(
 /// streaming budget ([`dense_stream_budget_at`]) holds back. A context is accepted when it fits at
 /// ANY rung of the prefill-chunk ladder placement sweeps — the same walk that budget and the
 /// post-load re-clamp make — and every term is monotone in the context, so the boundary is exact.
+/// The rung it was admitted at is [`dense_stream_fit_rung`]'s answer, and placement pins it so the
+/// streaming budget prices the same chunk the fit did.
 /// Returns the RAW fit (which may be below [`MIN_SESSION_CTX`] or `0`, the refuse rung's signal);
 /// `None` for a pure recurrent-state arch.
 pub(crate) fn dense_stream_fit_ctx(
@@ -2421,17 +2424,94 @@ pub(crate) fn dense_stream_fit_ctx(
         return None;
     }
     let room = vram.alloc_room().saturating_sub(held_weights);
-    let ring = placement_ring(cfg, ec, k_fmt, v_fmt);
     let cands = ubatch_candidates(ec);
     let fits = |ctx: usize| -> bool {
-        cands.iter().any(|&ubatch| {
-            let kv = kv_bytes_estimate_fmt(cfg, ctx, ring, ubatch, align, k_fmt, v_fmt);
-            let act = dense_act_reserve_at(cfg, ctx, ubatch)
-                .saturating_add(stream_layer_major_bytes(cfg, ec, ctx, ubatch));
-            kv.saturating_add(act) <= room
-        })
+        cands
+            .iter()
+            .any(|&ubatch| dense_stream_fits_at(cfg, ec, room, ctx, ubatch, align, k_fmt, v_fmt))
     };
     Some(largest_fitting_ctx(fits))
+}
+
+/// Does a streamed dense load that holds `held` serve `ctx` at prefill chunk `ubatch`? The terms
+/// the fit ([`dense_stream_fit_ctx`]) and placement's streaming budget ([`dense_stream_budget_at`])
+/// both price: the KV cache, the chunk's activation reserve and the layer-major prefill's residual
+/// stream, against the allocator's ceiling net of `held`.
+fn dense_stream_fits_at(
+    cfg: &Config,
+    ec: &EngineConfig,
+    room: u64,
+    ctx: usize,
+    ubatch: usize,
+    align: KvAlign,
+    k_fmt: DType,
+    v_fmt: DType,
+) -> bool {
+    let ring = placement_ring(cfg, ec, k_fmt, v_fmt);
+    let kv = kv_bytes_estimate_fmt(cfg, ctx, ring, ubatch, align, k_fmt, v_fmt);
+    let act = dense_act_reserve_at(cfg, ctx, ubatch)
+        .saturating_add(stream_layer_major_bytes(cfg, ec, ctx, ubatch));
+    kv.saturating_add(act) <= room
+}
+
+/// The TALLEST [`ubatch_candidates`] rung at which a streamed dense load holding `held_weights`
+/// serves `ctx` — the rung [`dense_stream_fit_ctx`] admitted it at. [`pin_streamed_fit_rung`]
+/// pins it for the window the session serves: this one when the fit IS the served window, and the
+/// taller one `want` admits when the fit holds a larger window whole. `None` when `ctx` fits at no
+/// rung (the refused fit of `0`).
+pub(crate) fn dense_stream_fit_rung(
+    cfg: &Config,
+    ec: &EngineConfig,
+    held_weights: u64,
+    ctx: usize,
+    vram: &infr_vulkan::VramInfo,
+    align: KvAlign,
+    k_fmt: DType,
+    v_fmt: DType,
+) -> Option<usize> {
+    let room = vram.alloc_room().saturating_sub(held_weights);
+    ubatch_candidates(ec)
+        .into_iter()
+        .find(|&ubatch| dense_stream_fits_at(cfg, ec, room, ctx, ubatch, align, k_fmt, v_fmt))
+}
+
+/// Pin the prefill chunk a streamed fit's session runs: the rung [`dense_stream_fit_rung`] answers
+/// for the window the session SERVES, `fit.min(want)` — [`preload_ctx`] serves `want` when the fit
+/// holds it whole, so a fit above `want` must pin the taller rung `want` admits, not the shorter
+/// one the raw fit would (which can land on the 128-row floor and pin away the streaming sweep's
+/// own choice, costing prefill throughput). A shorter window is always admissible where the fit is
+/// — the fit terms are monotone in the context — so `want`'s rung is the fit's rung or taller.
+///
+/// Nothing is pinned when the fit cannot serve at all: the boundary is `preload_ctx`'s own
+/// `want.min(MIN_SESSION_CTX)`, so a model whose trained window is itself below the minimum still
+/// pins the rung it serves. The spill rung repins to its own chunk at placement.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pin_streamed_fit_rung(
+    cfg: &Config,
+    ec: &EngineConfig,
+    held_weights: u64,
+    fit: usize,
+    want: usize,
+    vram: &infr_vulkan::VramInfo,
+    align: KvAlign,
+    k_fmt: DType,
+    v_fmt: DType,
+) -> Option<usize> {
+    if fit < want.min(MIN_SESSION_CTX) {
+        return None;
+    }
+    let rung = dense_stream_fit_rung(
+        cfg,
+        ec,
+        held_weights,
+        fit.min(want),
+        vram,
+        align,
+        k_fmt,
+        v_fmt,
+    )?;
+    pin_ubatch(rung);
+    Some(rung)
 }
 
 /// [`dense_stream_budget_at`] for a session whose KV cache spills whole (`kv.overflow`): the
@@ -2916,12 +2996,10 @@ const CTX_FIT_SEARCH_CAP: usize = 1 << 22;
 /// Returns the RAW fit, which may be below [`MIN_SESSION_CTX`] (or `0`) — that is the signal the
 /// refuse rung reads. `None` for a pure recurrent-state arch: no per-token KV to size.
 ///
-/// An MoE model is priced the same way whether its experts stay resident ([`moe_resident_rung`])
-/// or page: placement charges the same reserve and the same KV cache, so a context this admits
-/// beside `weights` is one placement serves — beside the whole footprint for a resident model,
-/// and beside the paged footprint ([`paged_load_held`]: the resident weights at their arena floor,
-/// the pager's arenas and upload ring, the upload staging and the reserve) for one whose banks
-/// stream.
+/// An MoE model whose experts stay resident is priced here, against the ladder placement's
+/// residency sweep ([`moe_resident_rung`]) walks. One whose banks page is priced by
+/// [`paged_fit_ctx`] instead, at the session's chunk alone: the paged placement never sweeps the
+/// ladder, so pricing every rung here would admit a context the pager's grant cannot host.
 pub(crate) fn kv_fit_ctx_for(
     cfg: &Config,
     ec: &EngineConfig,
@@ -2938,6 +3016,40 @@ pub(crate) fn kv_fit_ctx_for(
         ec,
         vram.alloc_room().saturating_sub(weights),
         &ubatch_candidates(ec),
+        align,
+        k_fmt,
+        v_fmt,
+    )
+}
+
+/// The prefill-chunk rungs a default-context fit prices for a model whose expert banks PAGE:
+/// exactly one — the session's chunk ([`ubatch_rows`]). The paged branch of the placement
+/// ([`moe_expert_budget`] at [`moe_kv_and_act_at`]) prices that chunk and never walks the ladder:
+/// it pins a shorter rung only when that rung makes the experts RESIDENT, which the fit's refusal
+/// has ruled out. So a context admitted at a shorter rung would be one the pager's grant cannot
+/// host, and the fit admits it only where placement prices it.
+pub(crate) fn paged_fit_candidates(ec: &EngineConfig) -> Vec<usize> {
+    vec![ubatch_rows(ec)]
+}
+
+/// The default-context fit for a model whose expert banks page: the device holds `held` — the
+/// resident half at its arena floor, the pager's arena floor and upload ring, the upload staging
+/// and the re-clamp's reserve ([`paged_load_held`]) — and the pager's grant is priced at the
+/// session's chunk ([`paged_fit_candidates`]), so the context this admits is one the grant hosts.
+pub(crate) fn paged_fit_ctx(
+    cfg: &Config,
+    ec: &EngineConfig,
+    held: u64,
+    vram: &infr_vulkan::VramInfo,
+    align: KvAlign,
+    k_fmt: DType,
+    v_fmt: DType,
+) -> Option<usize> {
+    kv_fit_ctx_in_budget(
+        cfg,
+        ec,
+        vram.alloc_room().saturating_sub(held),
+        &paged_fit_candidates(ec),
         align,
         k_fmt,
         v_fmt,
@@ -3618,6 +3730,42 @@ pub(crate) fn kv_spill_split(
 /// ([`infr_vulkan::kv_overflow_vram_cap`]), which the allocation applies: every split passes it.
 pub(crate) fn kv_spill_cap(ec: &EngineConfig) -> Option<u64> {
     infr_vulkan::kv_overflow_vram_cap(ec)
+}
+
+/// The pre-load spill check's split for a load that holds `held_weights` and `held_staging` beside
+/// `n_slots` caches of `ctx` tokens on a device with `alloc_room` allocatable, where `streamed` is
+/// a load whose per-layer weights stream: the reserve then holds the layer-major prefill's residual
+/// stream ([`kv_spill_reserve`] at `streamed`), exactly as the post-load re-clamp prices it
+/// (`Backend::dense_paged`). The split the pre-load `kv.overflow` check
+/// (`SeamModel::refuse_unhostable_ctx`) hands the host check.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spill_split_held(
+    cfg: &Config,
+    ec: &EngineConfig,
+    ctx: usize,
+    n_slots: usize,
+    align: KvAlign,
+    k_fmt: DType,
+    v_fmt: DType,
+    alloc_room: u64,
+    held_weights: u64,
+    held_staging: u64,
+    streamed: bool,
+) -> KvSplit {
+    let ubatch = spill_ubatch(ec);
+    kv_spill_split(
+        cfg,
+        ctx,
+        placement_ring(cfg, ec, k_fmt, v_fmt),
+        ubatch,
+        align,
+        k_fmt,
+        v_fmt,
+        n_slots,
+        alloc_room.saturating_sub(held_weights.saturating_add(held_staging)),
+        kv_spill_reserve(cfg, ec, ctx, ubatch, streamed),
+        kv_spill_cap(ec),
+    )
 }
 
 /// Refuse a spilled cache whose system-RAM part does not fit the host: `Err`, naming the sizes,
@@ -4989,7 +5137,12 @@ pub(crate) fn vulkan_moe_binder<'a>(
                         .find(|&c| covers(budget_at(c)))
                         .unwrap_or(*cands.last().expect("cands is never empty"));
                     if pick != ub_now {
-                        pin_ubatch(pick);
+                        // LOWER, not pin: a default-context fit may have pinned the rung it
+                        // admitted the window at (`streamed_preload_fit`), and when the grant here
+                        // covers the pools only at a shorter chunk this sweep must still take it —
+                        // `pin_ubatch` would keep the taller rung and price an arena the grant
+                        // cannot hold.
+                        repin_ubatch_lower(pick);
                     }
                 }
                 let budget = budget_at(ubatch_rows(ec));
@@ -9295,6 +9448,421 @@ mod seam_helper_tests {
         );
     }
 
+    /// A default-context fit for a model whose experts PAGE prices the session's chunk — the one
+    /// the paged placement prices ([`super::moe_kv_and_act_at`] at [`super::ubatch_rows`]) — and
+    /// not the shortest rung a window can happen to fit at. On a shape whose activation reserve
+    /// differs by more than the pager's floor and ring between the shortest rung and the session's
+    /// chunk, a fit that walked the ladder admitted a window the grant cannot host.
+    #[test]
+    fn the_paged_fit_and_the_pager_grant_price_one_chunk() {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let cfg = Config {
+            n_layer: 4,
+            n_head: 32,
+            n_kv: 4,
+            head_dim: 192,
+            n_embd: 2048,
+            n_ff: 4096,
+            moe: Some(test_moe(8, 2, 512)),
+            ..Default::default()
+        };
+        let ec = EngineConfig::default();
+        let align = super::KvAlign::NONE;
+        let vram = infr_vulkan::VramInfo {
+            total: 8 << 30,
+            available: 8 << 30,
+            live: true,
+            uma: false,
+            limited_from: None,
+        };
+        let ub = super::ubatch_rows(&ec);
+        let short = *super::ubatch_candidates(&ec).last().expect("a ladder");
+        assert_eq!(super::paged_fit_candidates(&ec), vec![ub], "one chunk");
+        assert!(short < ub, "the ladder must be able to disagree");
+        // The floor and ring a pager holds back, stated rather than estimated, as in the
+        // `the_pager_grant_leaves_the_fitted_context_its_room` test beside.
+        let floor = 256 << 20;
+        let max_slot = 32 << 20;
+        let staging = 128 << 20;
+        let driver = super::POST_KV_DEVICE_RESERVE;
+        let ring = super::pager_ring_over(floor, ec.paging.ring, max_slot);
+        // A room that holds the minimum window at the session's chunk and not one token more.
+        let (kv, act) = super::moe_kv_and_act_at(&cfg, &ec, super::MIN_SESSION_CTX, ub, align);
+        let held = vram.alloc_room() - (kv + act);
+        assert!(
+            held > floor + ring + staging + driver,
+            "the test's resident half must be a real footprint"
+        );
+        let resident = held - floor - ring - staging - driver;
+        // The fit placement serves: the minimum window, and its grant leaves exactly the floor
+        // and ring the fit held back for the pager.
+        let fit = super::paged_fit_ctx(&cfg, &ec, held, &vram, align, DType::F16, DType::F16)
+            .expect("an attention model");
+        assert_eq!(
+            fit,
+            super::MIN_SESSION_CTX,
+            "the fit at the session's chunk"
+        );
+        let grant = super::moe_expert_budget(&vram, resident, staging, kv, act)
+            .expect("the resident half fits");
+        assert_eq!(
+            grant,
+            floor + ring,
+            "the fit and the grant must price one chunk"
+        );
+        // What the ladder acceptance used to admit: a far larger window, whose grant at the
+        // session's chunk is below the floor — the pager would take more than the fit left.
+        let budget = vram.alloc_room().saturating_sub(held);
+        let ladder = super::kv_fit_ctx_in_budget(
+            &cfg,
+            &ec,
+            budget,
+            &super::ubatch_candidates(&ec),
+            align,
+            DType::F16,
+            DType::F16,
+        )
+        .expect("an attention model");
+        assert!(
+            ladder > fit,
+            "the shape must make the ladder admit more than the session's chunk does \
+             ({ladder} vs {fit})"
+        );
+        let (kv_l, act_l) = super::moe_kv_and_act_at(&cfg, &ec, ladder, ub, align);
+        let grant_l = super::moe_expert_budget(&vram, resident, staging, kv_l, act_l)
+            .expect("the ladder window's cache still fits beside the resident half");
+        // What the ladder window costs beyond the minimum's: its extra cache and activation. More
+        // than the floors the fit left, so the grant at the session's chunk is overdrawn whole.
+        let extra = kv_l.saturating_sub(kv) + act_l.saturating_sub(act);
+        assert!(
+            extra > floor + ring,
+            "the ladder fit of {ladder} tokens costs {extra} bytes more than the minimum at the \
+             {ub}-row chunk, not more than the {floor}-byte floor + {ring}-byte ring"
+        );
+        assert_eq!(
+            grant_l, 0,
+            "the ladder fit of {ladder} tokens grants {grant_l} at the {ub}-row chunk: the \
+             {floor}-byte floor + {ring}-byte ring are not covered"
+        );
+        // The rungs disagree by more than the floors allow: the activation reserve alone, between
+        // the shortest rung and the session's chunk, exceeds them at the admitted window.
+        let act_short = super::moe_kv_and_act_at(&cfg, &ec, ladder, short, align).1;
+        let act_chunk = super::moe_kv_and_act_at(&cfg, &ec, ladder, ub, align).1;
+        assert!(
+            act_chunk - act_short > floor + ring,
+            "the rungs disagree by {} bytes, not more than the {} the floors allow",
+            act_chunk - act_short,
+            floor + ring
+        );
+    }
+
+    /// The streamed fit's rung is the chunk its grant prices. With a room that holds a window at
+    /// the shortest rung but not at the session's chunk, the fit must report that rung
+    /// ([`super::dense_stream_fit_rung`], pinned by `streamed_preload_fit`) — pricing the chunk
+    /// without the pin leaves the arenas below their floor.
+    #[test]
+    fn the_streamed_fit_pins_the_chunk_its_grant_prices() {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let cfg = Config {
+            n_layer: 4,
+            n_head: 32,
+            n_kv: 4,
+            head_dim: 128,
+            n_embd: 2048,
+            n_ff: 1024,
+            ..Default::default()
+        };
+        let ec = EngineConfig::default();
+        let align = super::KvAlign::NONE;
+        let vram = infr_vulkan::VramInfo {
+            total: 5 << 30,
+            available: 5 << 30,
+            live: true,
+            uma: false,
+            limited_from: None,
+        };
+        let ub = super::ubatch_rows(&ec);
+        let short = *super::ubatch_candidates(&ec).last().expect("a ladder");
+        assert!(short < ub, "the ladder must be able to disagree");
+        // One streamable pool: its floor is two of its slots and its ring is the pager's 256 MiB.
+        let pools = vec![(DType::F16, 4 << 20, 8)];
+        let floor = super::dense_stream_floor(&pools);
+        let max_slot = super::dense_stream_max_slot(&pools);
+        let ring = super::pager_ring_over(floor, ec.paging.ring, max_slot);
+        let staging = 128 << 20;
+        let driver = super::POST_KV_DEVICE_RESERVE;
+        // A window's terms at a rung: KV cache + activation reserve + layer-major residual stream.
+        let ctx = 4096usize;
+        let terms_at = |ubatch: usize| {
+            super::kv_bytes_estimate_fmt(
+                &cfg,
+                ctx,
+                super::placement_ring(&cfg, &ec, DType::F16, DType::F16),
+                ubatch,
+                align,
+                DType::F16,
+                DType::F16,
+            ) + super::dense_act_reserve_at(&cfg, ctx, ubatch)
+                + super::stream_layer_major_bytes(&cfg, &ec, ctx, ubatch)
+        };
+        let (req_short, req_chunk) = (terms_at(short), terms_at(ub));
+        assert!(
+            req_chunk - req_short > floor + ring,
+            "the rungs must disagree by more than the {floor}-byte floor + {ring}-byte ring \
+             ({req_chunk} vs {req_short})"
+        );
+        // The room the fit leaves is exactly what the shortest rung needs, no more.
+        let held = vram.alloc_room() - req_short;
+        assert!(
+            held > floor + ring + staging + driver,
+            "the test's resident half must be a real footprint"
+        );
+        let resident = held - floor - ring - staging - driver;
+        let fit =
+            super::dense_stream_fit_ctx(&cfg, &ec, held, &vram, align, DType::F16, DType::F16)
+                .expect("an attention model");
+        assert_eq!(
+            fit, ctx,
+            "the window fits at the shortest rung, and only there"
+        );
+        let rung = super::dense_stream_fit_rung(
+            &cfg,
+            &ec,
+            held,
+            fit,
+            &vram,
+            align,
+            DType::F16,
+            DType::F16,
+        )
+        .expect("the fit holds at a rung");
+        assert_eq!(rung, short, "the fit's own rung");
+        // Pricing that rung leaves exactly the floor and the ring the fit held back.
+        let grant = super::dense_stream_budget_at(
+            &cfg,
+            &ec,
+            resident,
+            staging,
+            &vram,
+            fit,
+            rung,
+            align,
+            DType::F16,
+            DType::F16,
+        );
+        assert_eq!(grant, floor + ring, "the grant at the fit's rung");
+        let ring_grant = super::pager_ring_bytes(grant, ec.paging.ring, max_slot);
+        assert_eq!(grant - ring_grant, floor, "the arenas keep their floor");
+        // Pricing the session's chunk instead — what placement would price without the pin —
+        // overdraws the grant whole: the fit's floors less the chunk's extra activation, which
+        // saturates to nothing.
+        let chunk_grant = super::dense_stream_budget_at(
+            &cfg,
+            &ec,
+            resident,
+            staging,
+            &vram,
+            fit,
+            ub,
+            align,
+            DType::F16,
+            DType::F16,
+        );
+        assert_eq!(
+            chunk_grant, 0,
+            "pricing the {ub}-row chunk grants {chunk_grant}, not nothing against the \
+             {floor}-byte floor + {ring}-byte ring"
+        );
+    }
+
+    /// [`super::pin_streamed_fit_rung`] pins the rung of the window the session SERVES, not of the
+    /// raw fit: when the fit holds more than `want`, [`super::preload_ctx`] serves `want`, whose
+    /// room admits a TALLER rung. Pinning the raw fit's shorter rung (often the 128-row floor)
+    /// would pin away the streaming sweep's own choice and cost prefill throughput. The pin is the
+    /// assertion's own state, so deleting it or passing the raw `fit` fails this test.
+    #[test]
+    fn the_streamed_fit_pins_the_served_windows_rung() {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let cfg = Config {
+            n_layer: 4,
+            n_head: 32,
+            n_kv: 4,
+            head_dim: 128,
+            n_embd: 2048,
+            n_ff: 1024,
+            ..Default::default()
+        };
+        let ec = EngineConfig::default();
+        let align = super::KvAlign::NONE;
+        let vram = infr_vulkan::VramInfo {
+            total: 5 << 30,
+            available: 5 << 30,
+            live: true,
+            uma: false,
+            limited_from: None,
+        };
+        let ub = super::ubatch_rows(&ec);
+        assert_eq!(ub, 1024, "the default chunk");
+        let terms_at = |ctx: usize, ubatch: usize| {
+            super::kv_bytes_estimate_fmt(
+                &cfg,
+                ctx,
+                super::placement_ring(&cfg, &ec, DType::F16, DType::F16),
+                ubatch,
+                align,
+                DType::F16,
+                DType::F16,
+            ) + super::dense_act_reserve_at(&cfg, ctx, ubatch)
+                + super::stream_layer_major_bytes(&cfg, &ec, ctx, ubatch)
+        };
+        // A room that holds `want` at 512 rows and not at the session's chunk, and a fit above
+        // `want` that only holds at a shorter rung still.
+        let (want, fit) = (2048usize, 4096usize);
+        assert!(fit > want, "the shape must make the fit exceed the window");
+        let held = vram.alloc_room() - terms_at(want, 512);
+        let want_rung = super::dense_stream_fit_rung(
+            &cfg,
+            &ec,
+            held,
+            want,
+            &vram,
+            align,
+            DType::F16,
+            DType::F16,
+        )
+        .expect("the served window holds at a rung");
+        assert_eq!(want_rung, 512, "the rung the served window admits");
+        let fit_rung = super::dense_stream_fit_rung(
+            &cfg,
+            &ec,
+            held,
+            fit,
+            &vram,
+            align,
+            DType::F16,
+            DType::F16,
+        )
+        .expect("the fit holds at a shorter rung");
+        assert!(
+            fit_rung < want_rung,
+            "the shape must make the rungs disagree ({fit_rung} vs {want_rung})"
+        );
+        assert_ne!(
+            want_rung, ub,
+            "the pinned rung must differ from the default, or a deleted pin would pass"
+        );
+        assert_eq!(
+            super::pin_streamed_fit_rung(
+                &cfg,
+                &ec,
+                held,
+                fit,
+                want,
+                &vram,
+                align,
+                DType::F16,
+                DType::F16,
+            ),
+            Some(want_rung),
+            "the served window's rung, not the raw fit's {fit_rung}"
+        );
+        assert_eq!(
+            super::ubatch_rows(&ec),
+            want_rung,
+            "the served window's rung is the one pinned"
+        );
+    }
+
+    /// The split the pre-load spill check runs prices the footprint the refusal retake took, and
+    /// the reserve the way the re-clamp prices it: a load whose layers stream holds the
+    /// layer-major residual stream back, so the same device room seats less of the cache in VRAM.
+    /// A window whose streamed footprint leaves it wholly in VRAM is admitted; the resident
+    /// footprint (what the check used to price for every model) spills the whole cache to the host
+    /// and is refused, and so is a streamed footprint that leaves too little.
+    ///
+    /// This drives `spill_split_held` and `refuse_unhostable_kv` directly, so it guards the split's
+    /// `held`/`streamed` arithmetic and NOT the wiring in `SeamModel::preload_spill_split`, which
+    /// needs a `SeamModel` and a backend to reach.
+    #[test]
+    fn a_spills_split_prices_the_retake_footprint() {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let cfg = Config {
+            n_layer: 4,
+            n_head: 8,
+            n_kv: 4,
+            head_dim: 128,
+            n_embd: 512,
+            n_ff: 1024,
+            ..Default::default()
+        };
+        let mut ec = EngineConfig::default();
+        ec.kv.overflow = true;
+        let align = super::KvAlign::NONE;
+        let ctx = 4096usize;
+        let ub = super::spill_ubatch(&ec);
+        let cache = super::kv_bytes_estimate_fmt(
+            &cfg,
+            ctx,
+            super::placement_ring(&cfg, &ec, DType::F16, DType::F16),
+            ub,
+            align,
+            DType::F16,
+            DType::F16,
+        );
+        assert_eq!(cache, 32 << 20, "4 layers x 2 sides x 4096 rows x 512 x 2B");
+        let reserve_streamed = super::kv_spill_reserve(&cfg, &ec, ctx, ub, true);
+        let reserve_resident = super::kv_spill_reserve(&cfg, &ec, ctx, ub, false);
+        assert_eq!(
+            reserve_streamed - reserve_resident,
+            super::stream_layer_major_bytes(&cfg, &ec, ctx, ub),
+            "the streamed reserve holds the layer-major prefill back, as the re-clamp does"
+        );
+        let room = 512 << 20;
+        let host_free = Some(64 << 20);
+        let split = |weights: u64, streamed: bool| {
+            super::spill_split_held(
+                &cfg,
+                &ec,
+                ctx,
+                1,
+                align,
+                DType::F16,
+                DType::F16,
+                room,
+                weights,
+                0,
+                streamed,
+            )
+        };
+        let admit = |s: super::KvSplit| {
+            super::refuse_unhostable_kv(ctx, s, host_free, 0, DType::F16, DType::F16)
+        };
+        // The streamed footprint leaves room for the whole cache in VRAM: admitted.
+        let streamed = split(128 << 20, true);
+        assert_eq!(
+            streamed.vram, cache,
+            "the streamed footprint seats the whole cache"
+        );
+        assert_eq!(streamed.host, 0, "nothing spills to the host");
+        admit(streamed).expect("the streamed footprint's spill fits the host");
+        // The resident footprint, which the check used to price regardless: the room is gone and
+        // the whole cache spills — more than the 64 MiB host can spare.
+        let resident = split(room - (16 << 20), false);
+        assert_eq!(resident.vram, 0, "the resident footprint leaves no room");
+        assert_eq!(resident.host, cache, "the whole cache spills");
+        admit(resident).expect_err("a host with no spare bytes cannot seat the spill");
+        // A streamed footprint too heavy for its own reserve: 16 MiB of the cache stay in VRAM and
+        // the other 16 MiB spill, which the host still cannot spare.
+        let tight = split(room - reserve_streamed - (16 << 20), true);
+        assert_eq!(tight.vram, 16 << 20, "four of the eight cache buffers fit");
+        assert_eq!(tight.host, cache - (16 << 20), "the rest spills");
+        admit(tight).expect_err("the tighter streamed footprint still cannot spill");
+        // The same split is admitted once the host has room for it: the spill, not the footprint,
+        // is what the check refuses on.
+        super::refuse_unhostable_kv(ctx, tight, Some(2 << 30), 0, DType::F16, DType::F16)
+            .expect("2 GiB of host seats a 16 MiB spill");
+    }
+
     /// Placement's streaming budget and the streamed default-context fit hold back the same bytes,
     /// so a window the fit admits is one the post-load re-clamp keeps: at the fitted context the
     /// grant, less the ring the pager allocates, still holds the pools' slot floor. Before the
@@ -9346,26 +9914,18 @@ mod seam_helper_tests {
             super::dense_stream_fit_ctx(&cfg, &ec, held, &vram, align, DType::F16, DType::F16)
                 .expect("an attention model");
         assert!(fit >= super::MIN_SESSION_CTX, "a fit of {fit} tokens");
-        // The rung the fit priced: the tallest chunk whose KV, reserve and residual stream fit the
-        // room it left.
-        let room = vram.alloc_room() - held;
-        let ub = super::ubatch_candidates(&ec)
-            .into_iter()
-            .find(|&ub| {
-                let kv = super::kv_bytes_estimate_fmt(
-                    &cfg,
-                    fit,
-                    super::placement_ring(&cfg, &ec, DType::F16, DType::F16),
-                    ub,
-                    align,
-                    DType::F16,
-                    DType::F16,
-                );
-                let act = super::dense_act_reserve_at(&cfg, fit, ub)
-                    + super::stream_layer_major_bytes(&cfg, &ec, fit, ub);
-                kv + act <= room
-            })
-            .expect("the fit holds at a rung");
+        // The rung the fit priced, as `streamed_preload_fit` pins it.
+        let rung = super::dense_stream_fit_rung(
+            &cfg,
+            &ec,
+            held,
+            fit,
+            &vram,
+            align,
+            DType::F16,
+            DType::F16,
+        )
+        .expect("the fit holds at a rung");
         // The grant placement computes at the window the clamp opened.
         let grant = super::dense_stream_budget_at(
             &cfg,
@@ -9374,7 +9934,7 @@ mod seam_helper_tests {
             staging,
             &vram,
             fit,
-            ub,
+            rung,
             align,
             DType::F16,
             DType::F16,
@@ -11641,6 +12201,25 @@ mod seam_helper_tests {
                 "B must NOT inherit A's chunk"
             );
         }
+    }
+
+    /// [`super::repin_ubatch_lower`] lowers a chunk another decision pinned and cannot raise one:
+    /// a taller repin is ignored, so the re-clamp can only buy context with a shorter chunk.
+    #[test]
+    fn repin_ubatch_lower_lowers_and_never_raises() {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let ec = EngineConfig::default();
+        assert_eq!(super::ubatch_rows(&ec), 1024, "nothing pinned");
+        super::pin_ubatch(512);
+        assert_eq!(super::ubatch_rows(&ec), 512, "the sweep's pin");
+        super::repin_ubatch_lower(256);
+        assert_eq!(super::ubatch_rows(&ec), 256, "a lower repin wins");
+        super::repin_ubatch_lower(1024);
+        assert_eq!(
+            super::ubatch_rows(&ec),
+            256,
+            "a taller repin must not raise the chunk"
+        );
     }
 }
 

@@ -427,6 +427,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The default-context fit and the placement that follows it now price the same
+  prefill chunk, and a spill is priced from the footprint the retake actually
+  holds.** The fit accepted a context if any height on the prefill ladder
+  fitted, while placement prices the chunk it runs, so a model whose activation
+  or sliding window differs by hundreds of MiB between chunks could have a grant
+  below the pager's floors. The paged fit now prices exactly the placement's
+  chunk, the streamed fit pins the tallest height its admitted window fits at,
+  and the streaming sweep may only lower that pin. Separately, the `Spill` rung
+  under `INFR_KV_OVERFLOW` was priced with every expert bank (or every dense
+  tensor) resident, refusing a paged or streamed model whose own footprint would
+  host the spill; it is now priced from the retake's footprint, with the
+  layer-major prefill in its reserve exactly when the dense pager runs.
 - **A paged MoE run now promotes layers back into VRAM when room frees.** A run
   that had to page its experts because another process held VRAM pages for its
   whole life, even after that memory returns: measured on the RX 7900 XTX with

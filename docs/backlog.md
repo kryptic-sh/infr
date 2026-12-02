@@ -223,6 +223,31 @@ To chase: run the test in a loop on a Windows box
 and instrument what the finished file's pool holds when the two survivors ask
 for a connection — the assertion fires when neither takes one.
 
+### B-PERF-DEEP-CELLS — every sweep carries the 16k and 32k context cells (2026-12-02)
+
+**Kind:** measurement owed; the perf columns now require it.
+
+The perf sweep records the shallow cells (`pp512`, `tg128`) and the 4096 depth
+(`tg64@d4096`, `pp4@d4096`). The project competes on coding-agent workloads —
+long context, replies at depth — so a sweep also carries **16384 and 32768**,
+both decode and short-turn prefill (AGENTS.md, "Performance claims", "Record
+both ends of the context range").
+
+- **Owed: the 2026-12-02 snapshot's deep cells.** It has 4096 only, so it says
+  nothing about long context on any of its four models. `infr compare` on one
+  model runs the coding-agent scenarios (context loads and replies at 8k / 16k /
+  32k); `infr bench -d 16384` / `-d 32768` fills a single cell. The XTX is the
+  device with the oracle built (`ref/llama.cpp/build-vulkan/bin/llama-bench`),
+  so this is the box to take them on.
+- **Watch the auto-Q8 cache at 32k.** At that depth a context may not fit in
+  f16, so `kv_auto_q8` turns the cache quantized and the row is then measuring a
+  different cache from the 4k one — record the KV dtype with the cell (the bench
+  line prints it) rather than letting two depths look comparable when they are
+  not.
+- **The 30B MoE's 32k cell will page** on a 24 GiB card at 17 GiB of weights:
+  record `experts paged N/M` from the bench line alongside the number, and do
+  not compare a paged deep cell with a resident shallow one.
+
 ### B-PERF-MODEL-SET — the perf A/B set must cover gemma and ternary models (owner, 2026-12-02)
 
 **Kind:** coverage gap in the perf testing; not started. The tuning decisions
@@ -451,25 +476,36 @@ fit should stream with the default settings.
   with Qwen3-8B Q6_K at `INFR_VRAM_LIMIT=3g` and no `--ctx`, the RX 7900 XTX
   opened 4144 tokens and the Raphael iGPU 3592, both streaming and decoding. The
   AMD Windows driver's Raphael rows are still owed.
-- **Pager/fit follow-ups (from the review of the fix, 2026-12-02).**
-  Pre-existing or adjacent, not proven with a failing run:
-  - **The fit can admit a ctx at a shorter prefill rung than placement then
-    prices.** `kv_fit_ctx_in_budget` accepts if _any_ `ubatch_candidates` rung
-    fits, but the paged placement prices `moe_kv_and_act_at` at the session's
-    chunk and pins no rung on the paged path (`moe_resident_rung` pins only the
-    resident rungs). For an MoE whose activation/SWA term differs by hundreds of
-    MiB between chunks, that can drop the grant below the floors. The streamed
-    dense fit has the same shape (`dense_stream_fit_ctx` accepts any rung, while
-    placement prices the chunk it pins). Fix: pin or price the rung the fit
-    admitted the ctx at, or make the two terms one function.
-  - **The paged fit's `Spill` rung is refused with the resident footprint:**
-    `refuse_unhostable_ctx` → `preload_spill_split` → `preload_held` prices
-    every expert bank resident, so a paged MoE under `INFR_KV_OVERFLOW` can be
-    refused although its paged footprint would host the spill (conservative).
-    The streamed dense retake reaches the same rung with the resident footprint,
-    and also prices the reserve with `streamed = false`. Fix: price
-    `preload_spill_split` from `paged_load_held`/`dense_stream_load_held` when
-    the retake took that branch.
+- **Pager/fit follow-ups: fixed 2026-12-02.** Both were priced wrong and are now
+  priced from one source; what they leave is below.
+  - _Fixed: the fit admitted a context at a shorter prefill rung than placement
+    then priced._ The paged fit now prices exactly the chunk the paged placement
+    runs (`paged_fit_ctx` over `paged_fit_candidates`), and the streamed fit
+    shares one predicate (`dense_stream_fits_at`) with a "tallest rung the
+    admitted window fits at" (`dense_stream_fit_rung`) that
+    `streamed_preload_fit` pins. Because a fit pin pre-empts the streaming
+    sweep's taller choice, the sweep's `pin_ubatch` became `repin_ubatch_lower`
+    (it may lower, never raise).
+  - _Fixed: the `Spill` rung was priced with the resident footprint._ The
+    `Spill` arm hands `preload_spill_split` the `PreloadHeld` the retake
+    computed and whether that retake streams, so a paged or streamed model under
+    `INFR_KV_OVERFLOW` is priced from its own footprint, and its reserve carries
+    the layer-major prefill exactly when the dense pager runs
+    (`spill_split_held`). `refuse_explicit_ctx` keeps the resident pricing, and
+    the `Resident` retake is byte-identical to before.
+  - **Left: a `StreamedLayers` retake that reaches `Spill` is priced
+    optimistically.** It prices the streamed footprint, but dense placement
+    tries its resident-spill rung first and its residency predicate is weaker
+    than the fit's (it omits the staging, the reserve and the arena rounding),
+    so placement can still keep the weights resident. The post-load re-clamp
+    re-checks against the measured room and refuses before any KV buffer is
+    allocated, so the cost is a wasted weight load, never a wrong session.
+  - **Left: the fit's rung pin pre-empts the residency sweeps' chunk.** A
+    session that placement could otherwise keep resident at a taller chunk now
+    runs at the fit's rung; a shorter rung is always admissible, so this is
+    throughput, not correctness. Related: a context admitted by the _resident_
+    fit can still end paged when the arena-floor rounding is the deciding byte —
+    narrow and safe in the same direction, the paged footprint being smaller.
 
 ### B-MEMPATH-S1-LEFT — what plan 25 S1 leaves (2026-12-01)
 

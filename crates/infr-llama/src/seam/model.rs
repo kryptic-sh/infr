@@ -185,6 +185,17 @@ enum PreloadRetake {
     StreamedLayers,
 }
 
+impl PreloadRetake {
+    /// Whether the layers STREAM: placement then runs the dense pager
+    /// (`Backend::dense_paged`), whose prefill is layer-major unless the user turned it off, so the
+    /// spill reserve a load of this branch leaves prices the residual stream — the same figure the
+    /// post-load re-clamp prices. A paged MoE keeps its dense half chunk-major and prices the
+    /// reserve as a resident load does.
+    fn streams(self) -> bool {
+        matches!(self, Self::StreamedLayers)
+    }
+}
+
 /// Open a Vulkan backend on physical device `dev`: `Some(idx)` pins `VulkanN`
 /// ([`infr_vulkan::VulkanBackend::new_on_with`], bypassing `device.dev`/the discrete-default rule
 /// for the multi-device path), `None` is the historical default
@@ -811,7 +822,7 @@ impl SeamModel {
                 rung = p_rung;
                 held = p_held;
                 retake = PreloadRetake::PagedExperts;
-            } else if let Some((s_fit, s_held)) = self.streamed_preload_fit(vk) {
+            } else if let Some((s_fit, s_held)) = self.streamed_preload_fit(vk, want) {
                 let s_rung = crate::seam::preload_ctx(want, false, spill, s_fit, || None);
                 if !matches!(s_rung, CtxRung::Refuse) {
                     tracing::warn!(
@@ -863,7 +874,9 @@ impl SeamModel {
                 Ok(ctx)
             }
             CtxRung::Spill(ctx) => {
-                self.refuse_unhostable_ctx(vk, ctx, 1)?;
+                // The footprint the retake took, so a paged/streamed model is checked against the
+                // room placement will actually leave it.
+                self.refuse_unhostable_ctx(vk, ctx, 1, held, retake.streams())?;
                 let (k_fmt, v_fmt) = self.kv_fit_fmts(crate::seam::kv_auto_q8());
                 tracing::warn!(
                     requested_ctx = want,
@@ -1022,7 +1035,9 @@ impl SeamModel {
     ) -> Result<()> {
         crate::seam::debug_assert_scope_for(vk);
         if let Some(crate::seam::CtxRung::Spill(ctx)) = rung {
-            self.refuse_unhostable_ctx(vk, ctx, n_slots)?;
+            // The explicit path never retakes the fit: it prices the resident footprint, and
+            // placement re-checks the spill beside the host tier it sizes.
+            self.refuse_unhostable_ctx(vk, ctx, n_slots, self.preload_held(vk), false)?;
         }
         let (k_fmt, v_fmt) = self.kv_fit_fmts(crate::seam::kv_auto_q8());
         let sizes = crate::seam::kv_floor_alloc_bytes(
@@ -1078,9 +1093,10 @@ impl SeamModel {
     }
 
     /// [`kv_fit_ctx_fmt`](Self::kv_fit_ctx_fmt) with the device memory held beside the cache given
-    /// as `held` rather than priced resident ([`preload_held`](Self::preload_held)): the fit for a
-    /// model whose experts page prices what stays in device memory plus the pager's arena floor
-    /// and upload ring ([`paged_preload_fit`](Self::paged_preload_fit)).
+    /// as `held` rather than always priced resident ([`preload_held`](Self::preload_held)): the fit
+    /// at a footprint the caller has already priced. Its only caller passes the resident footprint;
+    /// the paged and streamed retakes price their own footprints with [`crate::seam::paged_fit_ctx`]
+    /// and [`crate::seam::dense_stream_fit_ctx`] instead.
     fn kv_fit_ctx_held(
         &self,
         vk: &infr_vulkan::VulkanBackend,
@@ -1148,7 +1164,19 @@ impl SeamModel {
             staging,
             reserve: crate::seam::POST_KV_DEVICE_RESERVE,
         };
-        let fit = self.kv_fit_ctx_held(vk, false, held.total())?;
+        // At the session's chunk only: the paged placement prices `moe_kv_and_act_at` there and
+        // never walks the ladder, so a fit admitted at a shorter rung would be one the grant
+        // cannot host (`paged_fit_ctx`).
+        let (k_fmt, v_fmt) = self.kv_fit_fmts(false);
+        let fit = crate::seam::paged_fit_ctx(
+            &self.cfg,
+            &self.ecfg,
+            held.total(),
+            &vk.vram(),
+            crate::seam::KvAlign::of(vk),
+            k_fmt,
+            v_fmt,
+        )?;
         Some((fit, held))
     }
 
@@ -1159,14 +1187,19 @@ impl SeamModel {
     /// per-layer weights stream through those arenas — which is what placement does at any context
     /// when the resident footprint does not fit. Priced by [`crate::seam::dense_stream_fit_ctx`],
     /// which adds the layer-major prefill's residual stream the streamed session holds beside the
-    /// arenas. `None` when no dense group can stream, and for an MoE model: placement's dense
-    /// streaming tier runs only when the model has no MoE, so a streamed fit would price a session
-    /// placement never opens.
+    /// arenas. The rung the SERVED window (`fit.min(want)` — the fit holds `want` whole when it is
+    /// above it, and a shorter window is always admissible) was admitted at is pinned
+    /// ([`crate::seam::pin_streamed_fit_rung`]), so placement's streaming budget
+    /// ([`crate::seam::dense_stream_budget_at`]) prices the chunk the session runs rather than a
+    /// taller one it would leave without the arenas' floor. `None` when no dense group can stream,
+    /// and for an MoE model: placement's dense streaming tier runs only when the model has no MoE,
+    /// so a streamed fit would price a session placement never opens.
     ///
     /// Returns the fit and the held bytes it was priced with.
     fn streamed_preload_fit(
         &self,
         vk: &infr_vulkan::VulkanBackend,
+        want: usize,
     ) -> Option<(usize, PreloadHeld)> {
         if self.cfg.moe.is_some() {
             return None;
@@ -1179,15 +1212,34 @@ impl SeamModel {
             reserve: crate::seam::POST_KV_DEVICE_RESERVE,
         };
         let (k_fmt, v_fmt) = self.kv_fit_fmts(false);
+        let align = crate::seam::KvAlign::of(vk);
+        let vram = vk.vram();
         let fit = crate::seam::dense_stream_fit_ctx(
             &self.cfg,
             &self.ecfg,
             held.total(),
-            &vk.vram(),
-            crate::seam::KvAlign::of(vk),
+            &vram,
+            align,
             k_fmt,
             v_fmt,
         )?;
+        // Pin the rung the SERVED window was admitted at: `preload_ctx` serves `want` when the
+        // fit holds it whole, so a fit above `want` must pin the rung `want` admits, not the
+        // shorter one the raw fit would. Placement's streaming sweep prices whatever
+        // `ubatch_rows` answers and may only lower it (`repin_ubatch_lower`), so this is what makes
+        // the fit and its grant one decision. A refused fit (below the minimum) pins nothing: the
+        // spill rung repins to its own chunk at placement.
+        let _ = crate::seam::pin_streamed_fit_rung(
+            &self.cfg,
+            &self.ecfg,
+            held.total(),
+            fit,
+            want,
+            &vram,
+            align,
+            k_fmt,
+            v_fmt,
+        );
         Some((fit, held))
     }
 
@@ -1197,32 +1249,31 @@ impl SeamModel {
     }
 
     /// How `n_slots` caches of `ctx` tokens would divide between device memory and system RAM
-    /// under `kv.overflow`, priced before the load: the room [`preload_held`](Self::preload_held)'s
-    /// weights and staging leave, less the spill reserve ([`crate::seam::kv_spill_split`]), in the
-    /// formats the runner will allocate.
+    /// under `kv.overflow`, priced before the load: the room `held` leaves — the footprint the
+    /// refusal retake took, never a heavier one — less the spill reserve
+    /// ([`crate::seam::spill_split_held`]), in the formats the runner will allocate.
     fn preload_spill_split(
         &self,
         vk: &infr_vulkan::VulkanBackend,
         ctx: usize,
         n_slots: usize,
+        held: PreloadHeld,
+        streamed: bool,
     ) -> (crate::seam::KvSplit, DType, DType) {
         crate::seam::debug_assert_scope_for(vk);
-        let held = self.preload_held(vk);
         let (k_fmt, v_fmt) = self.kv_fit_fmts(crate::seam::kv_auto_q8());
-        let ubatch = crate::seam::spill_ubatch(&self.ecfg);
-        let split = crate::seam::kv_spill_split(
+        let split = crate::seam::spill_split_held(
             &self.cfg,
+            &self.ecfg,
             ctx,
-            crate::seam::placement_ring(&self.cfg, &self.ecfg, k_fmt, v_fmt),
-            ubatch,
+            n_slots,
             crate::seam::KvAlign::of(vk),
             k_fmt,
             v_fmt,
-            n_slots,
-            vk.alloc_room()
-                .saturating_sub(held.weights.saturating_add(held.staging)),
-            crate::seam::kv_spill_reserve(&self.cfg, &self.ecfg, ctx, ubatch, false),
-            crate::seam::kv_spill_cap(&self.ecfg),
+            vk.alloc_room(),
+            held.weights,
+            held.staging,
+            streamed,
         );
         (split, k_fmt, v_fmt)
     }
@@ -1230,20 +1281,25 @@ impl SeamModel {
     /// The spill rung's refusal before the load: `Err` when the part of `n_slots` caches of `ctx`
     /// tokens that would spill ([`preload_spill_split`](Self::preload_spill_split)) does not fit
     /// what a run may take of the memory the host reports free
-    /// ([`crate::seam::refuse_unhostable_kv`]). Placement checks it again beside a host tier it
-    /// sizes, and the re-clamp after the load against the measured room.
+    /// ([`crate::seam::refuse_unhostable_kv`]). Priced from the footprint the load will hold —
+    /// `held`, `streamed` — so a model whose experts page or whose layers stream is refused only
+    /// when its own footprint's spill does not fit the host. Placement checks it again beside a
+    /// host tier it sizes, and the re-clamp after the load against the measured room.
     fn refuse_unhostable_ctx(
         &self,
         vk: &infr_vulkan::VulkanBackend,
         ctx: usize,
         n_slots: usize,
+        held: PreloadHeld,
+        streamed: bool,
     ) -> Result<()> {
-        let (split, k_fmt, v_fmt) = self.preload_spill_split(vk, ctx, n_slots);
+        let (split, k_fmt, v_fmt) = self.preload_spill_split(vk, ctx, n_slots, held, streamed);
         tracing::debug!(
             ctx,
             n_slots,
             kv_vram_bytes = split.vram,
             kv_host_bytes = split.host,
+            streamed,
             "kv overflow: the spilled cache priced before the load"
         );
         // No host tier is sized yet (placement sizes one only for weights that stream, and

@@ -4,12 +4,21 @@ One summary per device, and how to reproduce any of it. The full tables — ever
 model × quant, with each sweep's own provenance and caveats — live in
 [`devices/`](devices/), one file per device, all with the same columns:
 
-| column       | what it is                                                      |
-| ------------ | --------------------------------------------------------------- |
-| `pp512`      | 512-token prefill throughput, t/s                               |
-| `tg128`      | 128-token decode throughput, t/s                                |
-| `tg64@d4096` | decode at 4096 tokens of KV depth, t/s                          |
-| `pp4@d4096`  | short-turn prefill at 4096 KV depth (the multi-turn shape), t/s |
+| column        | what it is                                                      |
+| ------------- | --------------------------------------------------------------- |
+| `pp512`       | 512-token prefill throughput, t/s (short prompt)                |
+| `tg128`       | 128-token decode throughput, t/s (short prompt)                 |
+| `tg64@d4096`  | decode at 4096 tokens of KV depth, t/s                          |
+| `pp4@d4096`   | short-turn prefill at 4096 KV depth (the multi-turn shape), t/s |
+| `tg64@d16384` | decode at 16384 tokens of KV depth, t/s                         |
+| `tg64@d32768` | decode at 32768 tokens of KV depth, t/s                         |
+| `pp4@d16384`  | short-turn prefill at 16384 KV depth, t/s                       |
+| `pp4@d32768`  | short-turn prefill at 32768 KV depth, t/s                       |
+
+A sweep carries **both ends of the context range** (AGENTS.md, "Performance
+claims"): the shallow cells and the 16384 / 32768 ones, because the project
+competes on coding-agent workloads where a shallow win that costs deep
+throughput is a loss.
 
 Every row carries **infr t/s, oracle t/s and the ratio** side by side: a ratio
 alone cannot be compared across sweeps once the oracle build, the driver or the
@@ -27,6 +36,10 @@ tree has moved (AGENTS.md, "Performance claims").
 | Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin.md`](devices/raphael-amdwin.md)     | no sweep     |
 | Intel Xe1 (RPL-U iGPU)      | Mesa ANV           | [`devices/xe1-anv.md`](devices/xe1-anv.md)                   | no sweep     |
 | NVIDIA MX550                | NVIDIA proprietary | [`devices/mx550.md`](devices/mx550.md)                       | no sweep     |
+
+**Known gap in the 2026-12-02 sweep:** it records the 4096 depth only. Its 16384
+and 32768 cells are owed (`B-PERF-DEEP-CELLS`); until they are taken, that
+snapshot says nothing about long context.
 
 RX 7900 XTX / RADV, headline from its latest sweep (2026-12-02, llama.cpp
 `89a6a470`): dense models ahead on prefill (`pp512` 1.07–1.48×) and short-turn

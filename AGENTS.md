@@ -97,10 +97,10 @@
 - Streaming is a standing goal: disk to DRAM to VRAM, so that any model size
   runs on any hardware. That includes the cache eviction logic in every tier,
   which should be as fast as it can be made.
-- `infr bench`'s default workload stays llama-bench compatible: `rand() % n_vocab`
-  ids for prefill, the depth fill and decode, as llama-bench does, so numbers
-  compare directly. Real text in and the model's own decoded tokens out is an
-  opt-in mode.
+- `infr bench`'s default workload stays llama-bench compatible:
+  `rand() % n_vocab` ids for prefill, the depth fill and decode, as llama-bench
+  does, so numbers compare directly. Real text in and the model's own decoded
+  tokens out is an opt-in mode.
 
 - No backward compatibility before 1.0. A change may rename or remove a config
   key, `INFR_*` variable, CLI flag, tuning parameter, public API or file format
@@ -218,10 +218,20 @@ missed in a pull request we then had to correct by hand:
 - State the device, the driver, the exact command and the number of runs, with
   the two builds alternated. Say which kernels and device classes the change
   reaches, and which you could not measure.
-- **Record the raw tokens per second beside every ratio.** A ratio is relative to
-  whichever oracle build, driver and tree ran that day, so once any of them moves
-  the ratio can no longer be re-read, re-derived or compared across snapshots —
-  only the absolute figures survive. Every recorded result carries both tools'
-  `t/s` next to the ratio (a column each, in the same table), and names which tool
-  each column is. `infr compare` prints both; do not drop the absolute columns
-  when copying its output into `docs/perf/`, a plan or the backlog.
+- **Record the raw tokens per second beside every ratio.** A ratio is relative
+  to whichever oracle build, driver and tree ran that day, so once any of them
+  moves the ratio can no longer be re-read, re-derived or compared across
+  snapshots — only the absolute figures survive. Every recorded result carries
+  both tools' `t/s` next to the ratio (a column each, in the same table), and
+  names which tool each column is. `infr compare` prints both; do not drop the
+  absolute columns when copying its output into `docs/perf/`, a plan or the
+  backlog.
+- **Record both ends of the context range.** A sweep covers short prompts AND
+  long context: the `pp512`/`tg128` cells, and decode and prefill cells at
+  **depth 16384 and 32768**, not only at 4096. The project competes on
+  coding-agent workloads — long context with replies at depth — so a table that
+  only shows shallow numbers cannot say whether a change helps or hurts where it
+  matters, and a shallow win that costs deep throughput is not a win.
+  `infr compare`'s single-model mode already runs context loads and replies at
+  8k/16k/32k; use it (or `infr bench -d` for a single cell), and record each
+  depth's raw `t/s` with its ratio like every other column.

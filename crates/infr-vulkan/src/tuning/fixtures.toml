@@ -41,14 +41,14 @@ dot_accelerated = true
 
 [[device]]
 id = "rx7900xtx-radv"
-measured = false
+measured = true
 tested = "maintainer"
-source = "the same card under Mesa RADV: RADV reports 64 KB of shared memory (the flash tile comment in recorder.rs); driver version unknown (0)"
+source = "infr tune show on the RX 7900 XTX under Mesa RADV 26.3.1, 2026-12-02: name, ids, driver version, CU count, subgroup range, 64 KB of shared memory and both feature bits read off the device"
 name = "AMD Radeon RX 7900 XTX (RADV NAVI31)"
 vendor_id = 0x1002
 device_id = 0x744c
 driver = "MESA_RADV"
-driver_version = 0
+driver_version = 0x6803001
 arch = "AmdRdna3"
 integrated = false
 compute_units = 96

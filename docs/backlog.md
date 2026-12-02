@@ -9345,78 +9345,18 @@ attention-factor rule (`config::yarn_mscale_ratio`).
   worktree of `824c5989` (before the `quant_q8.experts_hi` slice) reported the
   same error once in each of those three tests on the integrated GPU. Not fixed.
 
-### B-PP-SLOW-RUNS — a run started right after another pages its experts for good (2026-11-25)
+### B-PP-SLOW-RUNS — a run started right after another paged its experts (2026-11-25)
 
-**Kind:** the start-up half (a bounded re-read before deciding, and the bench's
-own placement label) is fixed — 2026-12-02, CHANGELOG. **Option 3 is still
-open.**
-
-A MoE run that starts within about 150 ms of another infr process exiting can
-read that process's VRAM as still in use, decide the experts do not fit, and
-page them through a small VRAM cache for the whole process. Seen as whole bench
-runs at 848 to 2999 t/s against about 4050 to 4500 (prefill) and 21.7 to 36.2
-t/s against 217.5 (decode) on Qwen3-30B-A3B Q4_K_M, RX 7900 XTX, RADV.
-
-- **Mechanism.** `vram_info` (infr-vulkan `lib.rs`) takes free memory as
-  `VK_EXT_memory_budget`'s heap budget minus heap usage, which counts other
-  processes. The seam reads it once on first load, before any upload; if
-  `moe_expert_budget` is below the expert bytes every expert layer is paged with
-  what is left, and placement is never looked at again (the comment above that
-  read in `seam/mod.rs` calls the case "deliberately not compensated"). After a
-  bench exits the card sometimes still reports its ~16.7 GB for 129 to 149 ms (3
-  of 12 exits polled); infr reaches the read 104 to 120 ms after launch.
-- **Evidence.** Back-to-back `-p 512 -n 0` runs with no gap: 3 of 12 slow
-  (2045.7, 910.4, 2157.6 t/s; the rest 4046 to 4061), each slow one logging
-  `MoE pager: 48/48 expert layers PAGED` and none of the fast ones; the same
-  twelve with `sleep 1` between: 0 of 12 slow. A run started 2.5 s into another
-  one's decode read 21.7 t/s. Load average 2.8 to 3.6. The smaller the budget
-  left, the slower the run (6360 cached blocks 910 t/s, about 15000 blocks about
-  2100 t/s). Ruled out: GTT spill, power state, pipeline cache.
-- **A guess, not checked:** why amdgpu frees late only sometimes (lazy buffer
-  release after process exit).
-- **Option 3 (open) is designed: `docs/plan/14-expert-placement-recovery.md`**
-  ("Expert placement that recovers"). Its slices 1 (the bench label) and 2 (the
-  bounded start-up wait) are the half fixed above; slices 3-8 are open — the
-  weight alias map, promoting one layer, the safe-point policy, and dropping the
-  pager once every layer is promoted. That plan, not arena growth, is the shape:
-  a pager pool is one contiguous arena that cannot grow in place, so promotion
-  allocates a resident buffer per layer, aliases the placeholder's
-  `buffer_identity` to it, and unregisters the layer. Two consequences to keep
-  in mind while it is unbuilt: the bench label's "a session exists means every
-  expert layer pages" (`seam/model.rs`, `BenchPlacement::experts_paged`) stops
-  being true the moment a layer is promoted, and promotion is only safe after a
-  forward's full drain. **Slices A and P landed on 2026-12-02** —
-  `pager::WeightAliases` and `VulkanBackend::promote_moe_layer`, verified on the
-  XTX under RADV by an in-crate test (the promoted run is bit-identical to the
-  resident one, and the layer leaves the pager's stats); the policy that calls
-  them (Q) as of the same day, so a run now promotes one layer per generate call
-  (and once between the bench warm-up and its reps) when the room freed since it
-  loaded holds the banks; disarmed on unified memory, no live budget and an
-  explicit `INFR_CACHE`. Plan 14's D (drop the pager once every layer is
-  promoted, so decode replay returns) is what is left, and with it the timed
-  per-layer upload M0 still owes. (Option 4, budgeting against the heap size, is
-  declined: RADV would spill past VRAM into GTT.)
-- **Re-checked 2026-12-01 on the RX 9060 XT (16 GB, RADV, Mesa 25.3.5): the lag
-  can refuse a run outright, not only page it.**
-  - ERNIE-4.5-21B-A3B Q4_K_M, `infr bench -p 0 -n 64 -d 32768` at `440c828e`,
-    started straight after the same model's pp512 run at that depth exited. It
-    was refused at start-up in all 3 rounds by the MoE binder's other arm: "this
-    MoE model's dense weights (1.02 GB) + KV cache (1.88 GB) exceed the
-    allocatable VRAM" (`moe_expert_budget` returning `None`, `seam/mod.rs`).
-  - The allocatable read 1.53, 2.56 and 1.94 GB. Those logs were overwritten by
-    the rerun, so the figures come from reading them before it.
-  - Option 1 as written arms only when the budget falls short of the expert
-    bytes. It would have to cover this refusal too.
-- **Readings** (`mem_info_vram_used` from sysfs; a bisect of `c95d6166` to
-  `440c828e`, two back-to-back runs per build):
-  - The first run started from 401 to 403 MiB in use.
-  - The second, read within milliseconds of the first one's exit, read 13.6 to
-    13.8 GiB where the first had held ERNIE resident, and 1.6 to 3.0 GiB where
-    it had paged.
-  - Every run still started, so the start-up read is a race.
-  - No build regressed.
-  - Polling once a second, the card was below 1 GiB within a second every time.
-  - The AMD Windows driver was not checked.
+**Kind:** fixed 2026-12-02 — plan 14 is complete (the bounded start-up re-read,
+the placement label, promotion at safe points, and the pager drop that restores
+decode replay). Kept as the record of the mechanism the code comments cite:
+`vram_info` reports `heapBudget - heapUsage`, which keeps counting a process
+that has just exited until the driver releases its buffers, so a first-load read
+within ~150 ms of another infr exiting could page every expert layer for the
+run's whole life or refuse it outright; on a 24 GiB card, paging every layer of
+Qwen3-30B-A3B costs 59% of decode (88.4 against 217.9 t/s), which is why the
+promotion path exists. `amdgpu.lockup_timeout` is 2000 ms by default on the
+compute ring here, which is what `submit.budget_ms`'s 500 ms assumes.
 
 ### B-MOE-EXPERT-TILE — batched expert GEMMs take only whole 64-column tiles (2026-11-25)
 

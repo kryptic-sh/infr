@@ -609,7 +609,7 @@ void fuse_quant(uint row, uint s, out int aw[8], out float da, out float sa) {
     for (uint j = 0u; j < 8u; j++) {
         int packed = 0;
         for (uint b = 0u; b < 4u; b++) {
-            int q = clamp(int(math_round(vals[j * 4u + b] * inv)), -127, 127);
+            int q = clamp(int(math_round_even(vals[j * 4u + b] * inv)), -127, 127);
             packed |= (q & 0xFF) << (b * 8u);
             sa += da * float(q);
         }

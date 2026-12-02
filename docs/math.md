@@ -679,10 +679,13 @@ gives the same bits. Its functions so far:
   driver's `round` (Vulkan leaves its tie direction implementation-defined).
   Plan 24 S4 moved the int8 activation quantizers onto it (`quant_q8.comp`,
   `quant_q8_row.comp`, `store_q8.comp` and `native_mmv_mrow.comp`'s fused
-  quantizer), together with `math_div` for their `amax / 127` and `1 / d`
-  scales. The KV quantizer (`quant_kv.comp`) takes only `math_div`: its code
-  rounding was already the CPU's expression (`int(x * id + 8.5)`, truncation),
-  not a `round`.
+  quantizer), together with `math_div` for their `amax / 127` and `1 / d` scales
+  — and then moved them off it the same day, onto `math_round_even`: the
+  correctly rounded scale and reciprocal make exact ties common, and rounding
+  every one of them away from zero biased the block (gemma-3's Int8 row went
+  2.4× over its mean bound; `B-GEMMA3-INT8-MARGIN`). The KV quantizer
+  (`quant_kv.comp`) takes only `math_div`: its code rounding was already the
+  CPU's expression (`int(x * id + 8.5)`, truncation), not a `round`.
 - `math_exp2`: `2^x` exactly for an integer-valued `x`, built from the binary32
   exponent bits, the NVFP4 scale decode's `powi(2.0, n)` on the CPU (S4). A
   non-integer is not an exponent and gives NaN; a correctly rounded general

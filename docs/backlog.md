@@ -324,17 +324,20 @@ reciprocal correctly rounded, more activations land exactly on `.5`, and
 ties-away-from-zero then rounds every one of them up, biasing the whole block;
 with either the old divisor or the driver's round, fewer exact ties are hit.
 
-**So the fix is the tie rule, not the determinism.** The next experiment is a
-deterministic **ties-to-even** rounding in `math.glsl` (exact, bit-built like
-`math_round`) used by the int8 quantizers: it removes the upward bias, keeps the
-scale on `math_div`, and stays driver-independent. If that measures near A/B, S4
-keeps its determinism with the right rule and `math_round`'s ties-away is kept
-only where a caller needs the CPU quantizer's convention. Whichever half is
-responsible, the owner's rule decides: a row that fails is not widened to fit,
-so either that half is reverted for the int8 quantizers (losing determinism
-there, which plan 24 S4 exists to provide) or the distance is fixed at its
-cause. Until then **S4's determinism and this row's accuracy are in conflict on
-the non-coopmat int8 path**, and that conflict is the top accuracy item.
+**Fixed the same night: the tie rule, not the determinism.** `math_round_even`
+(ties to even, exact for |x| < 2^23) joins `math.glsl` and replaces `math_round`
+in the int8 quantizers (`quant_q8`, `quant_q8_row`, `store_q8`,
+`native_mmv_mrow`'s fused one); the scales stay on `math_div`. Measured on this
+same cell: **worst KL 0.1443, mean 2.31e-2** — the row is inside both bounds
+again, identical to variant A because RADV's own `round` is ties-to-even, and
+the codes remain driver-independent. `math_round` (ties away, the CPU's
+`f32::round`) stays in `math.glsl` for a caller that needs that convention; the
+quantizers do not. Whichever half is responsible, the owner's rule decides: a
+row that fails is not widened to fit, so either that half is reverted for the
+int8 quantizers (losing determinism there, which plan 24 S4 exists to provide)
+or the distance is fixed at its cause. Until then **S4's determinism and this
+row's accuracy are in conflict on the non-coopmat int8 path**, and that conflict
+is the top accuracy item.
 
 `docs/gpu-tolerance.md` "Mixing f32 and int8 prefill Linears" records gemma-3-1b
 Q4_K_M's Int8 (`gpu`) row, prompt 1, prefill, on the XTX with the coopmat tier

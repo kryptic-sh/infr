@@ -174,7 +174,7 @@ void main() {
     float dread = d;
     inv = (dread > 0.0) ? math_div(1.0, dread) : 0.0;
 #endif
-    int q = int(math_round(v * inv));
+    int q = int(math_round_even(v * inv));
     q = clamp(q, -127, 127);
     qa[idx] = int8_t(q);
 #ifdef LO
@@ -205,7 +205,7 @@ void main() {
     }
 #ifdef LO
     float r = v - float(q) * dread;
-    int ql = clamp(int(math_round(r * inv * QUANT_Q8_LO_DIV)), -127, 127);
+    int ql = clamp(int(math_round_even(r * inv * QUANT_Q8_LO_DIV)), -127, 127);
     qlo[idx] = int8_t(ql);
     float sl = subgroupAdd(float(ql));
     if (t == 0u) {

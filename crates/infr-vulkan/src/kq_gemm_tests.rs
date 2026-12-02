@@ -1699,16 +1699,17 @@ mod tests {
     /// The int8 activation quantizer at exact rounding ties: each block's amax is `127 * 2^e` with
     /// `e` cycling over the f16-safe range, so the correctly rounded `amax / 127` is exactly `2^e`
     /// and every other element is `(k + 0.5) * 2^e`, whose `v * (1/d)` is exactly `k + 0.5` at
-    /// every rounding position. The CPU's `f32::round` goes away from zero there and GLSL's
-    /// `round` may go to even, so the codes and f16 scales must be the CPU quantizer's (the
-    /// `(v * id).round()` of `infr-cpu`'s `quantize_q8_32`), byte for byte.
+    /// every rounding position. The codes must be **ties-to-even** (`math_round_even`): ties-away
+    /// from zero biased the whole block and put gemma-3's Int8 row 2.4x over its mean bound
+    /// (B-GEMMA3-INT8-MARGIN), and ties-to-even is both deterministic and what the hardware unit's
+    /// own `round` does on RADV.
     ///
     /// It drives the plain `rec.quant_q8` build only. The `-DHI`/`-DLO` variants (taken where
     /// `mmq_lo` is on) run the same `math_round`/`math_div` code but are not exercised at ties
     /// here — a recorded gap, not a silent one.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
-    fn quant_q8_rounds_ties_away_from_zero_like_the_cpu() {
+    fn quant_q8_rounds_ties_to_even_like_the_host() {
         let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
             return;
         };
@@ -1753,7 +1754,10 @@ mod tests {
                 }
                 for (j, &v) in blk.iter().enumerate() {
                     let scaled = v * id;
-                    let want = scaled.round().clamp(-127.0, 127.0) as i8 as u8;
+                    // Ties to even, the rule S4 settled on: the correctly rounded scale and
+                    // reciprocal make exact ties common, and rounding them all away from zero
+                    // biased the block (B-GEMMA3-INT8-MARGIN).
+                    let want = scaled.round_ties_even().clamp(-127.0, 127.0) as i8 as u8;
                     let got = qa[r * K + b * 32 + j];
                     if got != want {
                         bad.push(format!(
@@ -1762,7 +1766,7 @@ mod tests {
                             got as i8, want as i8
                         ));
                     }
-                    if scaled.round_ties_even().clamp(-127.0, 127.0) as i8 as u8 != want {
+                    if scaled.round().clamp(-127.0, 127.0) as i8 as u8 != want {
                         ties_where_even_differs += 1;
                     }
                 }
@@ -1771,7 +1775,7 @@ mod tests {
         let bad: Vec<_> = bad.into_iter().take(16).collect();
         assert!(
             bad.is_empty(),
-            "quant_q8's codes or scales are not the CPU's at rounding ties:\n{}",
+            "quant_q8's codes or scales are not ties-to-even at rounding ties:\n{}",
             bad.join("\n")
         );
         assert!(
@@ -1779,8 +1783,8 @@ mod tests {
             "no tie in the fixture separates half-away from half-even: the test cannot fail"
         );
         eprintln!(
-            "quant_q8: {} blocks of half-way codes match the CPU; {ties_where_even_differs} \
-             elements would differ under round-half-even",
+            "quant_q8: {} blocks of half-way codes are ties-to-even; {ties_where_even_differs} \
+             elements would differ under round-half-away",
             M * nblk
         );
     }

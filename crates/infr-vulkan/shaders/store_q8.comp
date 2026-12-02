@@ -61,7 +61,7 @@ void main() {
     float amax = subgroupMax(abs(v));
     float d = math_div(amax, 127.0);
     float inv = (amax > 0.0) ? math_div(1.0, d) : 0.0;
-    int q = clamp(int(math_round(v * inv)), -127, 127);
+    int q = clamp(int(math_round_even(v * inv)), -127, 127);
     // Planar: code byte = global element index (codes region [0,cap)); scale for this block sits in
     // the scales region at byte cap + block*2 (block = (off+blk*32)/32 = off/32 + blk).
     uint elem = off + blk * 32u + t;

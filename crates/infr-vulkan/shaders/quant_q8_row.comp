@@ -67,7 +67,7 @@ void main() {
     float d = math_div(amax, 127.0);
     float inv = (amax > 0.0) ? math_div(1.0, d) : 0.0;
     for (uint i = t; i < pc.k; i += 256u) {
-        int q = clamp(int(math_round(a[base + i] * inv)), -127, 127);
+        int q = clamp(int(math_round_even(a[base + i] * inv)), -127, 127);
         qa[base + i] = int8_t(q);
     }
     if (t == 0u) {

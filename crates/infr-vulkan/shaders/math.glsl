@@ -309,6 +309,27 @@ float math_round(float x) {
     return uintBitsToFloat((u & MATH_SIGN) | floatBitsToUint(float(r)));
 }
 
+// x rounded to the nearest integer, **ties to even**: the rule a hardware unit usually applies and
+// the one the int8 quantizers want, because the correctly rounded scale and reciprocal make exact
+// ties common and ties-away then rounds every one of them up, biasing the whole block. Exact for
+// |x| < 2^23 under `precise` (the subtraction of two nearby floats is exact there); |x| >= 2^23 is
+// an integer already and comes back unchanged, NaN gives MATH_QNAN, and ±inf passes through.
+float math_round_even(float x) {
+    if (!(abs(x) < 8388608.0)) {
+        // |x| >= 2^23, NaN or inf: an integer already, or not a number.
+        return (x == x) ? x : MATH_QNAN;
+    }
+    float f = floor(x);
+    float d = x - f; // exact, 0 <= d < 1
+    if (d > 0.5) {
+        return f + 1.0;
+    }
+    if (d < 0.5) {
+        return f;
+    }
+    return (mod(f, 2.0) == 0.0) ? f : f + 1.0;
+}
+
 // 2^x exactly for an integer-valued x: the NVFP4 scale decode's `exp2`, whose CPU expression is
 // `f32::powi(2.0, exp - 7)` (or `powi(2.0, -9)` for a subnormal scale) in
 // `infr_gguf::dequant::ue4m3_to_fp32`. The result is built from the binary32 exponent bits, so it

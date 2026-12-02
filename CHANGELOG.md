@@ -267,8 +267,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   correctly rounded `math_div`, and the NVFP4 decode's `/ 8` became the exact
   `* 0.125` with `math_exp2` in place of the driver's. On a driver whose `round`
   already went away from zero the codes are unchanged; where it did not, they
-  now match the CPU's. The built-in lint's allowlist drops from 87 entries / 157
-  calls to 81 / 148, with `round` and `exp2` fully banned outside `math.glsl`.
+  now match the CPU's.
+- **The int8 activation quantizers round ties to even, not away from zero.**
+  `math_round_even` joins `math.glsl` and replaces `math_round` in `quant_q8`,
+  `quant_q8_row`, `store_q8` and `native_mmv_mrow`'s fused quantizer. With the
+  correctly rounded scale and reciprocal (above), exact ties became common, and
+  rounding each away from zero biased the block: gemma-3-1b's Int8 prefill row
+  went from KL 0.41 to 0.52 worst and 2.03e-2 to 6.38e-2 mean, 2.4× over its
+  bound. Ties-to-even is deterministic (the point of the change), returns that
+  row to 0.14 worst and 2.31e-2 mean — measured on the same cell with the scale
+  division kept — and is what the hardware's own `round` does on RADV. The
+  built-in lint's allowlist drops from 87 entries / 157 calls to 81 / 148, with
+  `round` and `exp2` fully banned outside `math.glsl`.
 - **`attn_split.decode_gqa_heads` now defaults to `auto`**, the ladder
   `1@0;2@1;4@4` over a layer's K and V bytes together against
   `device.llc_bytes`: one query head a decode workgroup while the K/V fits the

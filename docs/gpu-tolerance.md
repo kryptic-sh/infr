@@ -356,7 +356,12 @@ device the float runs with the new kernel on the same Linears pass their rows
 (next section): the distance comes from mixing f32 and int8 Linears in one
 prefill, not from either kernel. Why the mix is further from the reference than
 all-int8 is not established. That is why `gemm.kq_fma` is off by default
-wherever int8 arms can run.
+wherever int8 arms can run — and since 2026-12-03 the choice enforces it: the
+tile is selected only into a prefill that is f32 throughout
+(`prefill_is_f32_only` in `adapter.rs`), so the mix this table measures can no
+longer be built. On this device, with the gate in place, `gemm.kq_fma=true`
+builds no `native_gemm_kq_fma` kernel for gemma-3 and reproduces the default's
+numbers to the digit.
 
 ## The fp32 K-quant prefill GEMM in the float runs
 

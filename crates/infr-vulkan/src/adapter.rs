@@ -6481,12 +6481,207 @@ enum NcGemm {
     },
 }
 
+/// The device facts a non-coopmat prefill choice reads: the capability bits, the kernel switches,
+/// the resolved tuning, and the widest grid a dispatch may name. Borrowed from a backend in
+/// production, and built from plain values in tests so the choice runs without a device.
+#[derive(Clone, Copy)]
+struct NcTier<'a> {
+    caps: &'a infr_core::backend::Capabilities,
+    vk: &'a infr_core::config::VulkanCfg,
+    tuning: &'a crate::tuning::Tuning,
+    /// `maxComputeWorkGroupCount[0]`, the fp32 K-quant tile's grid cap.
+    max_x: u32,
+}
+
+impl<'a> NcTier<'a> {
+    fn of(be_: &'a VulkanBackend) -> Self {
+        Self {
+            caps: be_.caps(),
+            vk: &be_.cfg().kernels.vulkan,
+            tuning: be_.tuning(),
+            max_x: be_.kernel_limits().workgroup_count_x,
+        }
+    }
+}
+
+/// Whether the fp32 K-quant prefill tile can serve a `Linear` of `dt` at
+/// `[m, in_f] x [out_f, in_f]ᵀ` on `t`'s device: a dtype it dequantizes, whole 256-element k blocks
+/// from an aligned weight base, a weight the tiled kernels can address, and a plan whose tile and
+/// grid the device can build and dispatch.
+fn kq_fma_covers(
+    t: NcTier<'_>,
+    dt: infr_core::DType,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    w_off: usize,
+) -> bool {
+    crate::gemm::native_gemm_kq_fma_supported(dt)
+        && in_f.is_multiple_of(256)
+        && w_off.is_multiple_of(256)
+        && !crate::recorder::bda_weight_breaches(dt, in_f, out_f, t.vk)
+        && kq_fma_plan_for(t, m, in_f, out_f).is_some()
+}
+
+/// [`kq_fma_plan`] against `t`'s device.
+fn kq_fma_plan_for(t: NcTier<'_>, m: usize, in_f: usize, out_f: usize) -> Option<(usize, usize)> {
+    kq_fma_plan(
+        m,
+        in_f,
+        out_f,
+        t.caps.compute_units.max(1) as usize,
+        t.caps.max_shared_memory_bytes,
+        t.max_x,
+    )
+}
+
+/// Whether a routed-expert FFN of `rows` rows can run its expert GEMMs on int8 activations: past
+/// the small-batch threshold (`moe.small_m`), on a device with the packed int8 dot, the resident
+/// and paged batched arms dot int8-quantized activations against the raw weight blocks. At or below
+/// the threshold the small-batch path runs the dequantising f32 GEMVs. Conservative: the batched
+/// arms' own shape and activation gates only narrow where this says yes, so a graph they would
+/// decline keeps the fp32 tile off too — the safe side.
+fn moe_prefill_runs_int8(t: NcTier<'_>, rows: usize) -> bool {
+    rows > t.tuning.moe_small_m && t.caps.i8_dot
+}
+
+/// The multi-row GEMV arm a `Linear` takes, or `None` when the tiled GEMMs take it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MrowArm {
+    /// `linear_mmv_mrow_at`: activations quantized to int8, the dp4a dot over the raw weight blocks.
+    Int8,
+    /// `linear_native_mrow_at`: the f32 dequantising GEMV.
+    F32,
+}
+
+/// [`MrowArm`] for a `Linear` on `t`'s device at `[m, in_f] x [out_f, in_f]ᵀ` with a `dt` weight:
+/// the row bands ([`MROW_BANDS`]) and the int8 kernel's own gates — the packed int8 dot, the
+/// weight's size floor and output-width cutoff, the builds and switches, and which dtype set
+/// `Graph::mtp_verify` picks. `None` takes the tiled tier.
+fn mrow_arm(
+    t: NcTier<'_>,
+    graph: &Graph,
+    dt: infr_core::DType,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+) -> Option<MrowArm> {
+    let mmv_gate = t.caps.i8_dot
+        && in_f * out_f >= 8 << 20
+        && out_f < 65536
+        && crate::gemm::native_mmv_mrow_kernel_name(dt).is_some()
+        && mrow_int8_dtype_ok(t.tuning, dt, graph.mtp_verify)
+        && !(graph.mtp_verify && t.tuning.mmv_mw_moe_float && graph.has_routed_experts())
+        && t.vk.mmv;
+    let mrow_tier = infr_core::tier::linear_tier(m, out_f, &MROW_BANDS);
+    let in_band = |b: usize| mrow_tier == infr_core::tier::LinearTier::MultiRow { band: b };
+    let mrow16 = in_band(MROW16_BAND)
+        && mmv_gate
+        && crate::gemm::native_mmv_mrow_m16_kernel_name(dt).is_some()
+        && t.vk.mrow16;
+    if (in_band(MROW_BAND) || mrow16)
+        && in_f.is_multiple_of(32)
+        && crate::gemm::native_mrow_kernel_name(dt).is_some()
+        && t.vk.mrow
+        && !crate::recorder::bda_weight_breaches(dt, in_f, out_f, t.vk)
+    {
+        if m >= 3 && mmv_gate {
+            Some(MrowArm::Int8)
+        } else {
+            Some(MrowArm::F32)
+        }
+    } else {
+        None
+    }
+}
+
+/// Whether every prefill computation in `graph` runs on a float arm with the fp32 K-quant tile
+/// available: no `Linear` of more than one row takes an int8-activation kernel ([`MrowArm::Int8`],
+/// or the dp4a `mmq` tile for a weight [`kq_fma_covers`] cannot serve), and no routed-expert FFN of
+/// more than one row runs its batched int8 expert GEMMs ([`moe_prefill_runs_int8`]).
+///
+/// The fp32 K-quant tile is chosen only there. Mixing f32 prefill Linears with int8-activation ones
+/// in one phase measured further from the CPU reference than all-int8 (gemma-3-1b: prefill KL
+/// 0.7447 against the Int8 row's 0.52 bound — `docs/gpu-tolerance.md`, "Mixing f32 and int8 prefill
+/// Linears", which says the cause is not established beyond that model); plan 23 calls such a
+/// phase a defect, never a looser class. Decode rows (`m == 1`) are not part of the phase and do
+/// not count.
+///
+/// A PART of a routed forward (a multi-GPU segment, a layer span) can hold the Linears and not the
+/// `MoeFfn`; it is judged by [`Graph::has_routed_experts`] and its own token rows, so the model's
+/// int8 experts still refuse the tile there.
+fn prefill_is_f32_only(t: NcTier<'_>, graph: &Graph) -> bool {
+    let flat = graph.ops.iter().all(|op| match op {
+        Op::Linear {
+            weight,
+            m,
+            in_f,
+            out_f,
+            w_off,
+            ..
+        } => {
+            let (m, in_f, out_f, w_off) = (
+                *m as usize,
+                *in_f as usize,
+                *out_f as usize,
+                *w_off as usize,
+            );
+            if m <= 1 {
+                return true;
+            }
+            let dt = graph.desc(*weight).dtype;
+            match mrow_arm(t, graph, dt, m, in_f, out_f) {
+                // The routing sends this row to the int8 multi-row GEMV: the phase is not f32.
+                Some(MrowArm::Int8) => return false,
+                // …and to the f32 dequant multi-row GEMV when it goes the other way, which the
+                // mmq test below would otherwise re-judge (a weight the tile cannot cover, or one
+                // under the int8 floor, is f32 here and must not refuse the tile).
+                Some(MrowArm::F32) => return true,
+                None => {}
+            }
+            let gemm_ok = out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
+            !(gemm_ok
+                && t.vk.mmq_fallback
+                && !t.caps.f16_coopmat()
+                && t.caps.i8_dot
+                && infr_core::tensor::moe_mmq_ok(dt)
+                && !kq_fma_covers(t, dt, m, in_f, out_f, w_off))
+        }
+        // `x` is a flat `[batch * ne]` activation (the seam's `hn`), so the token rows are its
+        // numel over `ne` — the same division the lowering makes below. `shape.first()` would read
+        // `batch * ne` and call every real routed prefill an int8 one.
+        Op::MoeFfn { x, ne, .. } => {
+            let rows = graph.desc(*x).numel() / (*ne as usize).max(1);
+            !moe_prefill_runs_int8(t, rows)
+        }
+        _ => true,
+    });
+    if !flat {
+        return false;
+    }
+    // A PART of a routed forward can hold the Linears and not the `MoeFfn` (a multi-GPU segment, a
+    // layer span), yet the model's experts still run the batched int8 GEMM beside it. Such a graph
+    // carries `part_of_routed`, so judge it by its own token rows — every op of a part shares the
+    // batch — and refuse the tile there too.
+    if graph.has_routed_experts() && !graph.ops.iter().any(|op| matches!(op, Op::MoeFfn { .. })) {
+        let rows = graph.ops.iter().find_map(|op| match op {
+            Op::Linear { m, .. } if *m > 1 => Some(*m as usize),
+            _ => None,
+        });
+        if rows.is_some_and(|rows| moe_prefill_runs_int8(t, rows)) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Which non-coopmat tiled GEMM serves a `dt` Linear of `m` rows whose shape passed `gemm_ok`, or
 /// `None` when the device has f16 coopmat (the coopmat tier owns it), `INFR_NO_MMQ_FALLBACK`
 /// disabled the tier, or no build covers `dt`. Shared by `quant_linear` and `float_linear`.
 #[allow(clippy::too_many_arguments)]
 fn nc_gemm_choice(
-    be_: &VulkanBackend,
+    t: NcTier<'_>,
+    graph: &Graph,
     dt: infr_core::DType,
     gemm_ok: bool,
     m: usize,
@@ -6494,38 +6689,32 @@ fn nc_gemm_choice(
     out_f: usize,
     w_off: usize,
 ) -> Option<NcGemm> {
-    if !gemm_ok || be_.caps().f16_coopmat() || !be_.cfg().kernels.vulkan.mmq_fallback {
+    if !gemm_ok || t.caps.f16_coopmat() || !t.vk.mmq_fallback {
         return None;
     }
     // A K-quant tile needs whole superblocks along k and an aligned weight base, and a plan this
     // device can build and dispatch; anything else falls through to the arms below. A weight past
     // the BDA addressing cap is declined too: the tiled GEMMs cannot read it, and the caller's
-    // kernel choice for it must be the one it makes with the parameter off.
-    let kq_fma = (be_.tuning().gemm_kq_fma
-        && crate::gemm::native_gemm_kq_fma_supported(dt)
-        && in_f.is_multiple_of(256)
-        && w_off.is_multiple_of(256)
-        && !crate::recorder::bda_weight_breaches(dt, in_f, out_f, &be_.cfg().kernels.vulkan))
-    .then(|| {
-        kq_fma_plan(
-            m,
-            in_f,
-            out_f,
-            be_.caps().compute_units.max(1) as usize,
-            be_.caps().max_shared_memory_bytes,
-            be_.kernel_limits().workgroup_count_x,
-        )
-    })
-    .flatten();
+    // kernel choice for it must be the one it makes with the parameter off. The whole prefill must
+    // be f32 first: an int8-activation Linear beside an f32 one is a mixed phase, and the tile is
+    // not chosen into one (see `prefill_is_f32_only`).
+    let kq_fma = if t.tuning.gemm_kq_fma
+        && kq_fma_covers(t, dt, m, in_f, out_f, w_off)
+        && prefill_is_f32_only(t, graph)
+    {
+        kq_fma_plan_for(t, m, in_f, out_f)
+    } else {
+        None
+    };
     if let Some((bn, splits)) = kq_fma {
         // One slice always fits where the plan's did: the grid only narrows.
-        let splits = if be_.tuning().gemm_kq_fma_split_k {
+        let splits = if t.tuning.gemm_kq_fma_split_k {
             splits
         } else {
             1
         };
         Some(NcGemm::KqFma { bn, splits })
-    } else if be_.caps().i8_dot && infr_core::tensor::moe_mmq_ok(dt) {
+    } else if t.caps.i8_dot && infr_core::tensor::moe_mmq_ok(dt) {
         Some(NcGemm::Mmq)
     } else if crate::gemm::native_gemm_fma_kernel_name(dt).is_some() {
         Some(NcGemm::Fma)
@@ -6606,32 +6795,9 @@ fn quant_linear(
     // ALU-bound), so m=5..8 gates on out_f <= 8192 (<=128 tiles = the GEMM-underfill
     // regime). Writes exactly m rows (no padded-dst dance). Formats without an mrow
     // build fall through to the GEMM; INFR_NO_MROW forces the old route (A/B).
-    // The int8 dp4a mrow's own gates (see the block comment below) — hoisted so the
-    // 9..=16 tier can require them UP FRONT: unlike m<=8 there is no dequant-mrow
-    // fallback above 8 rows, so entering the tier is only legal when the int8 kernel is
-    // actually dispatchable.
-    let mmv_gate = be_.caps().i8_dot
-        && in_f * out_f >= 8 << 20
-        && out_f < 65536
-        && crate::gemm::native_mmv_mrow_kernel_name(dt).is_some()
-        && mrow_int8_dtype_ok(be_.tuning(), dt, graph.mtp_verify)
-        && !(graph.mtp_verify && moe_decode_float(be_, graph))
-        && be_.cfg().kernels.vulkan.mmv;
-    // rows 9..=16 int8 mrow tier (INFR_NO_MROW16 A/B escape): the MTP spec-verify batch
-    // once its rollback window carries a few committed rows on top of the n_max drafts.
-    // These shapes previously fell through to the split-K coopmat tile, which streams the
-    // same weight at 2-4x the per-row cost at this m (9B mtp128 measured: q4k down-proj
-    // m=11 sk_ag 148us vs mmvr m=7 67.5us; q6k 194us). Same out_f <= 8192 wide-n cutoff
-    // as m=5..8 (the GEMM tiles win on gate_up-wide shapes), same formats as the m<=8
-    // int8 tier (others keep the GEMM route — no dequant mrow above 8 rows).
-    // The two bands' SHAPE arithmetic lives in `MROW_BANDS` (shared policy); the
-    // capability half — kernel builds, dtype sets, caps, env hatches — stays here.
-    let mrow_tier = infr_core::tier::linear_tier(m, out_f, &MROW_BANDS);
-    let in_band = |b: usize| mrow_tier == infr_core::tier::LinearTier::MultiRow { band: b };
-    let mrow16 = in_band(MROW16_BAND)
-        && mmv_gate
-        && crate::gemm::native_mmv_mrow_m16_kernel_name(dt).is_some()
-        && be_.cfg().kernels.vulkan.mrow16;
+    // The multi-row GEMV tier's decision (the row bands, and the int8 kernel's own gates — see
+    // `mrow_arm`) is shared with `prefill_is_f32_only`, so the f32-only prefill gate reads the
+    // same bands this routing takes.
     // The fp32 K-quant GEMVs (`gemv.kq_fma`): the decode row and the MTP verify batch are
     // dispatched HERE, from one predicate and ahead of every int8 route, so the two cannot land
     // on different numerics. The verify twin is bit-identical to the decode kernel row for row;
@@ -6653,13 +6819,8 @@ fn quant_linear(
         }
     }
     // The multi-row GEMVs index the weight in u32 and are not chunked, so a weight past the
-    // addressing cap leaves this tier for the chunked per-row GEMV (see `bda_weight_breaches` below).
-    if (in_band(MROW_BAND) || mrow16)
-        && in_f.is_multiple_of(32)
-        && crate::gemm::native_mrow_kernel_name(dt).is_some()
-        && be_.cfg().kernels.vulkan.mrow
-        && !crate::recorder::bda_weight_breaches(dt, in_f, out_f, &be_.cfg().kernels.vulkan)
-    {
+    // addressing cap leaves this tier for the chunked per-row GEMV (`mrow_arm` declines it).
+    if let Some(arm) = mrow_arm(NcTier::of(be_), graph, dt, m, in_f, out_f) {
         // Int8 dp4a multi-row GEMV: quantize the m activation rows once (`quant_q8`), then
         // integer-dot the raw weight blocks against ALL rows — the dequant mrow's
         // per-sub-block scalar byte-extract dequant is the m-batch GEMV cost on ALU-bound
@@ -6684,7 +6845,7 @@ fn quant_linear(
         //    dequant ALU hides fully behind the stream) — the int8 form measured a hair
         //    SLOWER there (qwen3-0.6b pp4@d4096 931 vs 916 with lm_head included).
         // Same INFR_NO_MMV escape as the m=1 mmv (A/B).
-        if m >= 3 && mmv_gate {
+        if arm == MrowArm::Int8 {
             let nblk = in_f / 32;
             let qa = pooled(pool, be_, "mmvr_qa", m * in_f)?;
             let dact = pooled(pool, be_, "mmvr_dact", m * nblk * 2)?;
@@ -6773,7 +6934,7 @@ fn quant_linear(
     // Exercisable on coopmat hardware via INFR_NO_COOPMAT=1 (lib.rs's force-disable test
     // knob — drops the device feature itself, a faithful simulation). INFR_NO_MMQ_FALLBACK=1
     // disables the WHOLE tier (every arm) for A/B against the scalar floor.
-    let nc = nc_gemm_choice(be_, dt, gemm_ok, m, in_f, out_f, w_off);
+    let nc = nc_gemm_choice(NcTier::of(be_), graph, dt, gemm_ok, m, in_f, out_f, w_off);
     // A `>= 2^32`-element weight (a big-vocab lm_head/embed) can only take the CHUNKED GEMV
     // (decode m=1, or the per-input-row GEMV) — the tiled coopmat/nc GEMMs below decode a
     // 64-row weight tile that can't be split into single input rows, so a breach on this
@@ -7522,7 +7683,7 @@ fn float_linear(
     // Only f16 has a coopmat GEMM (`gemm_proj` stages the weight as f16 for the matrix cores);
     // an f32 prefill on a coopmat device keeps the row-tiled f32 GEMV.
     let is_gemm = is_f16 && gemm_ok && be_.caps().f16_coopmat();
-    let nc = nc_gemm_choice(be_, dt, gemm_ok, m, in_f, out_f, w_off);
+    let nc = nc_gemm_choice(NcTier::of(be_), graph, dt, gemm_ok, m, in_f, out_f, w_off);
     // The tiled GEMMs decode a 64-row weight tile that cannot be split into single input rows, so a
     // `>= 2^32`-element weight fails loudly there rather than wrap (issue #77).
     if (is_gemm || nc.is_some())
@@ -9341,6 +9502,259 @@ mod tests {
         assert_eq!(kq_fma_plan(2, 4096, 256, 16, big, 31), Some((64, 4)));
         assert_eq!(kq_fma_plan(2, 4096, 256, 16, big, 4), Some((64, 1)));
         assert_eq!(kq_fma_plan(2, 4096, 256, 16, big, 3), None);
+    }
+
+    /// The non-coopmat prefill tier's choice over plain device facts, so a test needs no Vulkan
+    /// device: capability bits, kernel switches and tuning are values, not a backend.
+    fn nc_tier<'a>(
+        caps: &'a infr_core::backend::Capabilities,
+        vk: &'a infr_core::config::VulkanCfg,
+        tuning: &'a crate::tuning::Tuning,
+    ) -> NcTier<'a> {
+        NcTier {
+            caps,
+            vk,
+            tuning,
+            max_x: Recorder::MAX_GROUP_COUNT_X,
+        }
+    }
+
+    /// A device without cooperative matrices (the only kind that takes the non-coopmat tier), with
+    /// the packed int8 dot on or off.
+    fn nc_caps(i8_dot: bool) -> infr_core::backend::Capabilities {
+        infr_core::backend::Capabilities {
+            i8_dot,
+            compute_units: 16,
+            max_shared_memory_bytes: 64 * 1024,
+            ..Default::default()
+        }
+    }
+
+    /// The tuning profile with `gemm.kq_fma` on and the small-batch MoE threshold at its shipped
+    /// default (`Tuning::default()` leaves every field zeroed, and `moe.small_m`'s default is not
+    /// zero).
+    fn kq_tuning() -> crate::tuning::Tuning {
+        crate::tuning::Tuning {
+            gemm_kq_fma: true,
+            moe_small_m: 8,
+            ..Default::default()
+        }
+    }
+
+    /// A graph holding one `Op::Linear` per `(dtype, m, in_f, out_f)`, in order.
+    fn prefill_graph(linears: &[(DType, usize, usize, usize)]) -> Graph {
+        let mut g = Graph::new();
+        for &(dt, m, in_f, out_f) in linears {
+            let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+            let w = g.weight(TensorDesc::new(vec![out_f, in_f], dt));
+            let y = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+            g.push(Op::Linear {
+                x,
+                weight: w,
+                dst: y,
+                m: m as u32,
+                in_f: in_f as u32,
+                out_f: out_f as u32,
+                w_off: 0,
+            });
+        }
+        g
+    }
+
+    /// `gemm.kq_fma` may be chosen only when the whole prefill is f32: a graph of Q4_K Linears the
+    /// fp32 tile covers takes the tile; the same graph with one Q5_0 Linear the tile cannot cover
+    /// (it falls to the int8 `mmq` tile) takes the int8 `mmq` for every Linear instead, the Q4_K
+    /// ones included. On a device without the packed int8 dot that Q5_0 Linear has no int8 arm, so
+    /// the phase stays f32 and the Q4_K Linears keep the tile.
+    #[test]
+    fn the_fp32_kq_tile_is_chosen_only_into_an_f32_prefill() {
+        let (caps, vk, tuning) = (
+            nc_caps(true),
+            infr_core::config::VulkanCfg::default(),
+            kq_tuning(),
+        );
+        let t = nc_tier(&caps, &vk, &tuning);
+        // Q4_K with in_f a multiple of 256: covered, so nothing here runs int8.
+        let covered = prefill_graph(&[(DType::Q4K, 32, 1024, 1024)]);
+        assert!(prefill_is_f32_only(t, &covered));
+        assert!(matches!(
+            nc_gemm_choice(t, &covered, DType::Q4K, true, 32, 1024, 1024, 0),
+            Some(NcGemm::KqFma { .. })
+        ));
+        // gemma-3-1b's mixture: Q5_0 with in_f = 1152 has no fp32 tile (in_f % 256 != 0), so it
+        // takes the int8 `mmq` tile. The Q4_K Linear beside it must not take the fp32 tile into
+        // the same phase.
+        let mixed = prefill_graph(&[(DType::Q4K, 32, 1024, 1024), (DType::Q5_0, 32, 1152, 1152)]);
+        assert!(!prefill_is_f32_only(t, &mixed));
+        assert_eq!(
+            nc_gemm_choice(t, &mixed, DType::Q4K, true, 32, 1024, 1024, 0),
+            Some(NcGemm::Mmq)
+        );
+        assert_eq!(
+            nc_gemm_choice(t, &mixed, DType::Q5_0, true, 32, 1152, 1152, 0),
+            Some(NcGemm::Mmq)
+        );
+        // Without the packed int8 dot Q5_0 has no int8 arm: the phase is f32 and the tile stays.
+        let no_dot = nc_caps(false);
+        let t = nc_tier(&no_dot, &vk, &tuning);
+        assert!(prefill_is_f32_only(t, &mixed));
+        assert!(matches!(
+            nc_gemm_choice(t, &mixed, DType::Q4K, true, 32, 1024, 1024, 0),
+            Some(NcGemm::KqFma { .. })
+        ));
+    }
+
+    /// An int8-activation multi-row GEMV in the graph keeps the fp32 tile out of the prefill, even
+    /// though the tile covers the weight: Q4_K at 4 rows, 4096x4096 (16.7M elements — past the int8
+    /// kernel's 8M floor) takes `native_mmv_mrow` on int8 activations, so every Linear in that
+    /// prefill runs int8. At 2 rows the int8 gate does not apply (`m >= 3` and the output-identical
+    /// verify rule), the f32 dequant mrow runs, and the phase stays f32.
+    #[test]
+    fn an_int8_multi_row_gemv_keeps_the_fp32_tile_out_of_the_prefill() {
+        let (caps, vk, tuning) = (
+            nc_caps(true),
+            infr_core::config::VulkanCfg::default(),
+            kq_tuning(),
+        );
+        let t = nc_tier(&caps, &vk, &tuning);
+        let int8 = prefill_graph(&[(DType::Q4K, 4, 4096, 4096)]);
+        assert_eq!(
+            mrow_arm(t, &int8, DType::Q4K, 4, 4096, 4096),
+            Some(MrowArm::Int8)
+        );
+        assert!(!prefill_is_f32_only(t, &int8));
+        assert_eq!(
+            nc_gemm_choice(t, &int8, DType::Q4K, true, 4, 4096, 4096, 0),
+            Some(NcGemm::Mmq)
+        );
+        let f32_row = prefill_graph(&[(DType::Q4K, 2, 4096, 4096)]);
+        assert_eq!(
+            mrow_arm(t, &f32_row, DType::Q4K, 2, 4096, 4096),
+            Some(MrowArm::F32)
+        );
+        assert!(prefill_is_f32_only(t, &f32_row));
+        assert!(matches!(
+            nc_gemm_choice(t, &f32_row, DType::Q4K, true, 2, 4096, 4096, 0),
+            Some(NcGemm::KqFma { .. })
+        ));
+    }
+
+    /// A routed-expert prefill past `moe.small_m` can run its batched expert GEMMs on int8
+    /// activations, so it is not an f32-only prefill; at or below the threshold the small-batch
+    /// path's dequantising GEMVs are f32, and on a device without the packed int8 dot no expert
+    /// arm is int8. Decode rows (`rows == 1`) are not a prefill phase.
+    #[test]
+    fn a_routed_expert_prefill_past_the_small_batch_threshold_is_not_f32_only() {
+        let (caps, vk, tuning) = (
+            nc_caps(true),
+            infr_core::config::VulkanCfg::default(),
+            kq_tuning(),
+        );
+        let t = nc_tier(&caps, &vk, &tuning);
+        // The threshold itself and every row down to decode's one is the small-m path.
+        assert!(!moe_prefill_runs_int8(t, 8));
+        assert!(!moe_prefill_runs_int8(t, 1));
+        assert!(moe_prefill_runs_int8(t, 9));
+        assert!(moe_prefill_runs_int8(t, 512));
+        let no_dot = nc_caps(false);
+        let t = nc_tier(&no_dot, &vk, &tuning);
+        assert!(!moe_prefill_runs_int8(t, 512));
+    }
+
+    /// A prefill graph holding one `Op::MoeFfn` over `rows` tokens of width `ne`, with `x` the
+    /// seam's FLAT `[rows * ne]` activation (the shape production builds — a 2-D `[rows, ne]`
+    /// would make `shape.first()` look like the row count and hide the bug this guards).
+    fn routed_prefill_graph(rows: usize, ne: usize) -> Graph {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![rows * ne], DType::F32));
+        let y = g.output(TensorDesc::new(vec![rows * ne], DType::F32));
+        g.push(Op::MoeFfn {
+            x,
+            router_x: x,
+            router: x,
+            gate_exps: x,
+            up_exps: x,
+            down_exps: x,
+            down_scale: None,
+            fused_gate_up: false,
+            dst: y,
+            ne: ne as u32,
+            n_expert: 128,
+            n_used: 8,
+            n_ff_exp: 256,
+            scale: 1.0,
+            act: Activation::Silu,
+            gating: infr_core::graph::MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: None,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: None,
+            expert_ids: None,
+        });
+        g
+    }
+
+    /// The routed prefill's row count is its token count, not its flat activation width: four
+    /// tokens over 128 experts is the small-batch (f32) path even though the flat width is 512,
+    /// and 512 tokens is not. Reading `shape.first()` would call every real routed prefill int8.
+    #[test]
+    fn a_routed_prefill_is_judged_by_its_token_rows_not_its_flat_width() {
+        let (caps, vk, tuning) = (
+            nc_caps(true),
+            infr_core::config::VulkanCfg::default(),
+            kq_tuning(),
+        );
+        let t = nc_tier(&caps, &vk, &tuning);
+        assert!(prefill_is_f32_only(t, &routed_prefill_graph(4, 128)));
+        assert!(!prefill_is_f32_only(t, &routed_prefill_graph(512, 128)));
+    }
+
+    /// A graph PART of a routed forward can hold the Linears and not the `MoeFfn` (a multi-GPU
+    /// segment, a layer span), while the model's experts still run the batched int8 GEMM beside
+    /// it: past `moe.small_m` such a part is not an f32-only prefill either.
+    #[test]
+    fn a_linear_part_of_a_routed_forward_is_judged_by_its_own_rows() {
+        let (caps, vk, tuning) = (
+            nc_caps(true),
+            infr_core::config::VulkanCfg::default(),
+            kq_tuning(),
+        );
+        let t = nc_tier(&caps, &vk, &tuning);
+        // A Q4_K `[1000, 1152]` at 512 rows is f32 by itself: its weight is under the int8
+        // multi-row floor and `out_f` is not a 64-multiple, so neither the mrow int8 arm nor the
+        // mmq tile takes it. Only the routed-forward rule can refuse it here.
+        let plain = prefill_graph(&[(DType::Q4K, 512, 1152, 1000)]);
+        assert!(prefill_is_f32_only(t, &plain));
+        let mut part = prefill_graph(&[(DType::Q4K, 512, 1152, 1000)]);
+        part.part_of_routed = true;
+        assert!(!prefill_is_f32_only(t, &part));
+        // At or below `moe.small_m` the same part is the small-batch (f32) path.
+        let mut small = prefill_graph(&[(DType::Q4K, 4, 1152, 1000)]);
+        small.part_of_routed = true;
+        assert!(prefill_is_f32_only(t, &small));
+    }
+
+    /// A multi-row `Linear` the routing sends to the f32 dequant GEMV (a weight under the int8
+    /// floor, or one the K-quant tile cannot cover) does not refuse the tile: the phase is f32.
+    #[test]
+    fn an_f32_multi_row_gemv_does_not_refuse_the_tile() {
+        let (caps, vk, tuning) = (
+            nc_caps(true),
+            infr_core::config::VulkanCfg::default(),
+            kq_tuning(),
+        );
+        let t = nc_tier(&caps, &vk, &tuning);
+        // gemma-3's shape: a Q5_0 `[1152, 1152]` at m = 4 — under the int8 floor and not a
+        // 256-multiple, so both the mrow arm and the mmq tile decline it.
+        let g = prefill_graph(&[(DType::Q5_0, 4, 1152, 1152)]);
+        assert_eq!(
+            mrow_arm(t, &g, DType::Q5_0, 4, 1152, 1152),
+            Some(MrowArm::F32)
+        );
+        assert!(prefill_is_f32_only(t, &g));
     }
 
     /// A backend on the `INFR_DEV` device without its coopmat tier and with the tuning parameter

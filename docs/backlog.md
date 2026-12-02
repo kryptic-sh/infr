@@ -3878,8 +3878,28 @@ per-Linear figures and every gated model's before and after are in
 `nc_kq_fma_gemm_is_as_accurate_as_the_gemv` and
 `nc_kq_fma_splitk_is_as_accurate_as_the_gemv` (`nc_gemm_parity.rs`) hold both
 paths to the GEMV's error against an f64 host reference, and to a bound against
-that reference itself (`KQ_FMA_REL_BOUND_EPS`). What still keeps the default off
-is the int8 mix below.
+that reference itself (`KQ_FMA_REL_BOUND_EPS`).
+
+**The int8 mix is closed (2026-12-03).** `nc_gemm_choice` now takes the graph
+and picks the tile only when the prefill is f32 throughout
+(`prefill_is_f32_only`: no prefill `Linear` on an int8 `mrow` arm, no dp4a `mmq`
+tile for a weight the tile cannot serve, no `Op::MoeFfn` past `moe.small_m`;
+decode rows do not count), with the multi-row decision behind one shared
+`mrow_arm` predicate. Reproduced first under RADV on the RX 7900 XTX with the
+cooperative-matrix tier masked (`INFR_NO_COOPMAT=1`, the stand-in this entry
+already used): gemma-3's `gpu` row measured prefill `kl_max` 0.7447 at position
+13 against the 0.52 bound, with `native_gemm_kq_fma_q4k_t64`/`_q6k_t64` beside
+`native_gemm_mmq_q5_0`/`_q8_0`; after the gate, `gemm.kq_fma=true` builds no
+such kernel there and reproduces the default's 0.5175 / 6.3767e-2 / 0.684093 to
+the digit. Where the prefill has no int8 arm the tile still engages: Qwen3-0.6B
+Q4_K_M prefill `kl_max` 3.0e-6, 2.7e-6 and 1.9e-5 over three prompts, and
+Qwen3-30B-A3B builds no tile (its experts are int8).
+
+**Nothing is on by default yet.** No device class has a measured row: RX 580
+(real GCN), Intel Arc without f16 cooperative matrices and the MX550 each need
+one, plus the prefill speed A/B this entry lists. The XTX under
+`INFR_NO_COOPMAT=1` is a stand-in, not a class. The entries below stay as the
+record of the mix and of the Windows `moe_float` bit-identity failure.
 
 **On the NVIDIA MX550 too (2026-11-30):** with `gemm.kq_fma` on where int8 arms
 run, gemma-3-1b-it Q4_K_M's `gpu` rows fail at prefill KL 1.19 against a 0.52
@@ -3924,6 +3944,39 @@ exact the f32 Linears, the further the mix sits from the reference, which fits
 the cancellation guess under "Also open" and does not prove it. Ruled out by
 runs that did not move the figures: the activation memo, split-K, the kernel at
 gemma-3's shapes.
+
+**The int8 mix is gated out instead (2026-12-03).** `nc_gemm_choice` now chooses
+the fp32 K-quant tile only when the whole prefill runs f32:
+`prefill_is_f32_only` refuses the graph when any `Op::Linear` of more than one
+row takes an int8-activation arm — the int8 multi-row GEMV (`mrow_arm`, the same
+predicate the Linear routing now calls) or the dp4a `mmq` tile for a weight the
+tile cannot cover (Q5_0/Q8_0, a K-quant whose `in_f` is not a multiple of 256) —
+or when any `Op::MoeFfn` past `moe.small_m` can run the batched int8 expert
+GEMMs. Decode rows are not part of the phase and do not count. The GPU-free
+tests `the_fp32_kq_tile_is_chosen_only_into_an_f32_prefill` and
+`an_int8_multi_row_gemv_keeps_the_fp32_tile_out_of_the_prefill` (plus
+`a_routed_expert_prefill_past_the_small_batch_threshold_is_not_f32_only`) assert
+the exact choices and were seen to fail on the pre-gate choice.
+
+Measured 2026-12-03 under RADV (Mesa 26.3.1, RX 7900 XTX, `INFR_NO_COOPMAT=1` as
+the non-coopmat stand-in), gemma-3-1b Q4_K_M prompt 1, the harness's `gpu`
+configuration. With `gemm.kq_fma` forced on and no gate: prefill worst KL 0.7447
+at position 13 (bound 0.52), mean 8.00e-2, cosine 0.695 — the size the entry
+records before the summation fix, not the 1.19 it records after it (the
+difference is not explained here). With the gate: the same run builds no
+`native_gemm_kq_fma` kernel and measures the default's values to the digit
+(kl_max 0.5175, mean 6.3767e-2, cosine 0.684093). **The default itself is
+outside the Int8 row's mean and cosine bounds on that forced configuration**
+(6.3767e-2 against 2.7e-2 and 0.684093 against 0.7106, with the parameter on or
+off; `infr tune check` fails it), which is a separate finding — the row's
+worst-KL bound alone (0.5175 < 0.52) does not show it. Qwen3-0.6B Q4_K_M does
+take the tile (every `in_f` a multiple of 256): prefill worst KL 3.0e-6, 2.7e-6
+and 1.9e-5 on prompts 0-2, its kernels the `native_gemm_kq_fma_*` tiles.
+Qwen3-30B-A3B with the parameter on builds no tile either (its expert GEMMs are
+int8), prefill worst KL 7.3e-4 on prompt 0. **The default stays off:** no device
+class that takes this tier has a measured row. Owed, each with the prefill speed
+A/B the entry already lists: GCN (RX 580), Intel Arc without f16 coopmat, and
+the MX550.
 
 **The owner's direction is a full float lineup on every GPU without a natively
 accelerated int8 dot** (plan 16: what each class runs today and what is

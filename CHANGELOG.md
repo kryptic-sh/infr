@@ -244,6 +244,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`gemm.kq_fma` is only selected into a prefill that is f32 throughout.**
+  Mixing its fp32 K-quant GEMM with int8 activation arms in one prefill measured
+  further from the CPU reference than either path alone (gemma-3-1b prefill KL
+  0.7447 against the row's 0.52 bound, with the fp32 tile beside the int8 `mmq`
+  tile), so the choice now refuses that graph: the tile is picked only when no
+  prefill `Linear` takes an int8 arm and no `Op::MoeFfn` past `moe.small_m` can
+  run the batched int8 experts (`prefill_is_f32_only`, with the multi-row
+  decision behind one shared `mrow_arm` predicate). Decode rows do not count.
+  The parameter stays off by default on every device — no class has a measured
+  row yet — and forcing it now simply has no effect on an int8 prefill instead
+  of making it less accurate.
 - **The GPU quantizers round and divide as the CPU does, so a quantized value is
   the same on every driver (plan 24 S4).** `math.glsl` gained `math_round` (ties
   away from zero, built from the exponent and significand bits) and `math_exp2`

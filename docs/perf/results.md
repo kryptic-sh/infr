@@ -6,6 +6,41 @@ Vulkan / RADV): correctness is checked against the CPU reference implementation
 compare) and throughput is measured against a `llama.cpp` build with
 `infr compare`.
 
+## Sweep 2026-12-02 — a second, independent snapshot
+
+Run because the bench workloads were made llama-bench-compatible (`infr bench`'s
+default now feeds the same fixed-seed ids llama-bench feeds), so the two tools'
+default numbers are directly comparable for the first time. **Do not diff this
+table against the 2026-08-03 one below**: the oracle, the driver and infr all
+moved (llama.cpp `89a6a470` built here from source, Mesa 26.3.1, infr at
+`acecae1a`), so a cross-snapshot ratio change is not an infr result — run an
+infr-vs-infr A/B for that.
+
+Provenance: `infr compare --sweep`, r=3, `--dev Vulkan0`, RX 7900 XTX under Mesa
+RADV 26.3.1, exclusive use of the GPU; oracle
+`ref/llama.cpp/build-vulkan/bin/llama-bench` (llama.cpp `89a6a470`,
+`-DGGML_VULKAN=ON -DBUILD_SHARED_LIBS=OFF`, release, static — no
+`LD_LIBRARY_PATH` shim needed, unlike the system binary the box's distro package
+breaks). Ratios are `infr / llama.cpp`, >1.0 = infr faster; the absolute t/s are
+in the run's own output, not repeated here.
+
+| Model               | Quant  | pp512     | tg128     | tg64@d4096 | pp4@d4096 |
+| ------------------- | ------ | --------- | --------- | ---------- | --------- |
+| Qwen3-0.6B          | Q4_K_M | **1.48×** | 0.92×     | **1.08×**  | **1.29×** |
+| Qwen3-1.7B          | Q4_K_M | **1.28×** | **1.02×** | **1.09×**  | **1.42×** |
+| Qwen3-8B            | Q6_K   | **1.07×** | **1.04×** | **1.04×**  | **1.39×** |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | 0.94×     | 0.90×     | 0.92×      | **1.02×** |
+
+What it says: dense prefill and the short-turn shape are comfortably ahead
+(1.07–1.48× and 1.29–1.42×); the long-context decode edge is small but positive
+on dense; two places lose — **Qwen3-0.6B `tg128` at 0.92×** and **the MoE model
+on every ar-shaped metric (0.90–0.94×)**, which is the B184 gap now measured
+under RADV instead of the AMD Windows driver. On RADV the experts' int8 prefill
+tier stays off (B231 measured it costing 7.5–11.5% there), where the Windows
+driver runs it — the first difference to explain in the MoE prefill row, and the
+reason the 30B's `pp512` is behind here while it was ahead in the Windows
+figures B184 quotes.
+
 **Throughput vs llama.cpp** — ratios are `infr / llama.cpp` (**>1.0 = infr is
 faster**); r=3, **2026-08-03** snapshot. Provenance:
 

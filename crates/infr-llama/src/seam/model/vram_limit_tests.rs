@@ -20,6 +20,7 @@ mod tests {
 
     use infr_core::backend::Backend;
     use infr_core::{DType, SizeSpec};
+    use infr_gguf::Gguf;
 
     use super::super::{open_backend, DenseVulkanSession, SeamModel};
     use super::vram_settle::settled_use;
@@ -226,6 +227,13 @@ mod tests {
 
     fn qwen35_08b() -> Option<std::path::PathBuf> {
         crate::util::test_hub_gguf("unsloth/Qwen3.5-0.8B-GGUF", "Qwen3.5-0.8B-Q4_K_M.gguf")
+    }
+
+    /// Qwen3-30B-A3B Q4_K_M, the expert-heavy MoE the paged-default-context tests use: 16.35 GiB
+    /// of stacked expert banks and 0.93 GiB of always-resident weights. Not required by
+    /// `INFR_TEST_REQUIRE_MODELS`.
+    fn qwen3_30b() -> Option<std::path::PathBuf> {
+        crate::util::test_hub_gguf("unsloth/Qwen3-30B-A3B-GGUF", "Qwen3-30B-A3B-Q4_K_M.gguf")
     }
 
     /// The rooms a sweep runs, in MiB, ascending: `lo`, `hi` and [`SEEDED_ROOMS`] drawn between.
@@ -2008,6 +2016,165 @@ mod tests {
         };
         retry_if_moved("the spill beside the host tier", run).unwrap_or_else(|e| panic!("{e}"));
         eprintln!("{SPILL_BESIDE_TIER_RAN}");
+    }
+
+    /// The device room the paged-default-context tests limit to: below Qwen3-30B-A3B's 17.28 GiB
+    /// footprint, above its 0.93 GiB of always-resident weights plus a paged expert tier.
+    const PAGED_ROOM: u64 = 10 << 30;
+
+    /// A default context the whole footprint leaves no usable cache for is still servable when the
+    /// model's expert banks can page, and the default-context fit now prices that before it
+    /// refuses (`SeamModel::paged_preload_fit`). Qwen3-30B-A3B at the 10 GiB room: pricing every
+    /// expert resident leaves 0 tokens (the refusal B-VRAM-LIMIT-REFUSES-STREAM saw), while
+    /// pricing what stays resident beside the pager's arena floor leaves a usable window.
+    ///
+    /// GPU-free: the arithmetic only, from the model's real geometry.
+    #[test]
+    fn a_paged_expert_tier_leaves_a_usable_default_context() {
+        let Some(path) = qwen3_30b() else {
+            eprintln!("skip: Qwen3-30B-A3B is not in the HF cache");
+            return;
+        };
+        let g = Gguf::open(&path).expect("open Qwen3-30B-A3B");
+        let cfg = crate::Config::from_gguf(&g).expect("its config");
+        let ec = crate::EngineConfig::default();
+        let fp = crate::weights::weight_footprint(&g);
+        assert!(fp.expert > fp.dense, "not an expert-heavy MoE: {fp:?}");
+        let floor = crate::seam::moe_page_floor(&g, &cfg).expect("pageable expert banks");
+        assert!(
+            floor > 0 && floor < fp.expert,
+            "a {floor}-byte pager floor against {} expert bytes",
+            fp.expert
+        );
+        let vram = infr_vulkan::VramInfo {
+            total: PAGED_ROOM,
+            available: PAGED_ROOM - MIB,
+            live: false,
+            uma: false,
+            limited_from: Some(PAGED_ROOM),
+        };
+        let fit = |held: u64| {
+            crate::seam::kv_fit_ctx_for(
+                &cfg,
+                &ec,
+                held,
+                &vram,
+                KvAlign::NONE,
+                DType::F16,
+                DType::F16,
+            )
+            .expect("an attention model")
+        };
+        let resident = fit(fp.total());
+        let paged = fit(fp.dense + floor);
+        eprintln!(
+            "{} expert + {} dense bytes: resident fit {resident}, paged fit {paged}",
+            fp.expert, fp.dense
+        );
+        assert!(
+            resident < MIN_SESSION_CTX,
+            "pricing every expert resident leaves {resident} tokens, not the refusal this test \
+             guards"
+        );
+        assert!(
+            paged >= MIN_SESSION_CTX,
+            "pricing the resident weights plus the {floor}-byte pager floor leaves only {paged} \
+             tokens"
+        );
+    }
+
+    /// The "no usable KV cache fits" message names why the q8_0 fit was not priced: an MoE model
+    /// never gets the auto-q8 rung, and a dense model with a type named names that. Before this,
+    /// both read "an explicit INFR_KV_TYPE_K/V wins", which was wrong for an MoE.
+    #[test]
+    fn the_refusal_names_why_q8_was_not_priced() {
+        let Some(dense) = qwen3_06b() else {
+            eprintln!("skip: Qwen3-0.6B is not in the HF cache");
+            return;
+        };
+        let g = Gguf::open(&dense).expect("open Qwen3-0.6B");
+        let cfg = crate::Config::from_gguf(&g).expect("its config");
+        // A scope of this test's own: another test thread must not leave a process-wide auto-q8
+        // pin behind that this reads as "already q8_0".
+        let pins = std::sync::Arc::new(crate::seam::PlacementPins::for_model(
+            &infr_core::backend::Capabilities::default(),
+            &cfg,
+        ));
+        let _scope = crate::seam::PlacementScope::enter(pins);
+        let ec = crate::EngineConfig::default();
+        assert_eq!(
+            crate::seam::auto_q8_unavailable(&cfg, &ec),
+            None,
+            "a dense model with no type set may auto-q8"
+        );
+        let mut explicit = ec.clone();
+        explicit.kv.type_k = Some(DType::F16);
+        explicit.kv.type_k_specified = true;
+        assert_eq!(
+            crate::seam::auto_q8_unavailable(&cfg, &explicit),
+            Some("an explicit INFR_KV_TYPE_K/V wins")
+        );
+
+        let Some(moe) = qwen3_30b() else {
+            eprintln!("skip: Qwen3-30B-A3B is not in the HF cache");
+            return;
+        };
+        let g = Gguf::open(&moe).expect("open Qwen3-30B-A3B");
+        let cfg = crate::Config::from_gguf(&g).expect("its config");
+        assert_eq!(
+            crate::seam::auto_q8_unavailable(&cfg, &ec),
+            Some("not applied to an MoE model")
+        );
+    }
+
+    /// The regression B-VRAM-LIMIT-REFUSES-STREAM reports: a model larger than the device at
+    /// `INFR_VRAM_LIMIT` is refused at its DEFAULT context instead of streamed, while an explicit
+    /// `--ctx` of the same model pages and runs. Qwen3-30B-A3B at [`PAGED_ROOM`] opens and
+    /// generates with its expert banks paged, the same way the explicit window does, and its
+    /// default window is at least [`MIN_SESSION_CTX`].
+    ///
+    /// Heavy (loads a 17 GiB model twice, sequentially) and model-gated: run it with
+    /// `--include-ignored` on a GPU box that has the model.
+    #[test]
+    #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+    fn default_ctx_pages_a_model_past_the_limit_instead_of_refusing() {
+        let Some(path) = qwen3_30b() else {
+            eprintln!("skip: Qwen3-30B-A3B is not in the HF cache");
+            return;
+        };
+        let Some(reader) = reader_with_room(PAGED_ROOM) else {
+            return;
+        };
+        let run = || -> Result<(), String> {
+            let used = settled_use(reader);
+            let model = load(&path, used + PAGED_ROOM, None);
+            let mut default = model
+                .vulkan_session_default()
+                .map_err(|e| format!("the default session was refused instead of streamed: {e}"))?;
+            ensure(default.max_ctx >= MIN_SESSION_CTX, || {
+                format!("the default session opened with {} tokens", default.max_ctx)
+            })?;
+            model
+                .generate_vulkan_session(&mut default, "The capital of France is", 4, None, |_| {})
+                .map_err(|e| format!("the default session did not run: {e}"))?;
+            ensure(default.be.moe_paged(), || {
+                "the default session kept every expert resident".to_string()
+            })?;
+            let ctx = slot(&default).1.max_ctx;
+            eprintln!("default ctx {ctx}: experts paged, 4 tokens decoded");
+            drop(default);
+
+            let mut explicit = model
+                .vulkan_session(4096)
+                .map_err(|e| format!("the explicit 4096-token session did not open: {e}"))?;
+            model
+                .generate_vulkan_session(&mut explicit, "The capital of France is", 4, None, |_| {})
+                .map_err(|e| format!("the explicit session did not run: {e}"))?;
+            ensure(explicit.be.moe_paged(), || {
+                "the explicit session kept every expert resident".to_string()
+            })
+        };
+        retry_if_moved("the paged default context", run).unwrap_or_else(|e| panic!("{e}"));
     }
 
     /// gemma-4-12b-it Q4_K_M, the largest dense model the GPU tests use, or `None` (saying so)

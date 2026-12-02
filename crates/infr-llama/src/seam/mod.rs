@@ -2667,6 +2667,94 @@ pub(crate) fn resident_load_held(
     (weight_arena_floor(&units, cost), cost.staging)
 }
 
+/// The pager pool a stacked expert-bank tensor belongs to (`None` for every other tensor, and for
+/// an `_exps` tensor that is not a weight bank, such as a per-expert `.scale` vector). A FUSED
+/// gate_up bank pages under [`Role::Gate`] with a double-width slot, so the model has no
+/// [`Role::Up`] source at all.
+///
+/// [`Role::Gate`]: infr_vulkan::pager::Role::Gate
+/// [`Role::Up`]: infr_vulkan::pager::Role::Up
+fn moe_role_of(name: &str) -> Option<infr_vulkan::pager::Role> {
+    use infr_vulkan::pager::Role;
+    if name.ends_with("ffn_gate_exps.weight") || name.ends_with("ffn_gate_up_exps.weight") {
+        Some(Role::Gate)
+    } else if name.ends_with("ffn_up_exps.weight") {
+        Some(Role::Up)
+    } else if name.ends_with("ffn_down_exps.weight") {
+        Some(Role::Down)
+    } else {
+        None
+    }
+}
+
+/// The expert pools a pager over the first `n_layers` expert layers holds, keyed as placement keys
+/// them: `(role, per-expert slot bytes, blocks in the pool)` per distinct `(role, slot bytes)`
+/// pair. Empty for a model with no pageable `_exps` weight bank.
+fn moe_pool_blocks(
+    g: &Gguf,
+    cfg: &Config,
+    n_layers: usize,
+) -> Vec<(infr_vulkan::pager::Role, usize, usize)> {
+    let Some(moe) = cfg.moe.as_ref() else {
+        return Vec::new();
+    };
+    let n_expert = moe.n_expert.max(1);
+    let mut pools: Vec<(infr_vulkan::pager::Role, usize, usize)> = Vec::new();
+    for t in g.tensors() {
+        if exps_layer(&t.name).is_none_or(|l| l >= n_layers) {
+            continue; // not a paged layer's `_exps` tensor
+        }
+        let Some(role) = moe_role_of(&t.name) else {
+            continue; // `_exps` but not a weight bank
+        };
+        let sb = (t.nbytes / n_expert).max(4);
+        match pools.iter_mut().find(|(r, s, _)| *r == role && *s == sb) {
+            Some((_, _, n)) => *n += n_expert,
+            None => pools.push((role, sb, n_expert)),
+        }
+    }
+    pools
+}
+
+/// The least device memory a MoE pager's expert arenas commit: one full bank of every pool
+/// ([`moe_pool_blocks`]) at its `n_expert.min(blocks)` floor, i.e. the bytes of one expert layer's
+/// banks — or `None` when no expert bank can page. A paged placement allocates its arenas before
+/// the KV cache, so a fit for a model whose experts page holds this back beside the resident
+/// weights.
+pub(crate) fn moe_page_floor(g: &Gguf, cfg: &Config) -> Option<u64> {
+    let n_expert = cfg.moe.as_ref()?.n_expert.max(1) as u64;
+    let pools = moe_pool_blocks(g, cfg, cfg.n_layer);
+    (!pools.is_empty()).then(|| {
+        pools
+            .iter()
+            .map(|&(_, slot_bytes, _)| n_expert * slot_bytes as u64)
+            .sum()
+    })
+}
+
+/// [`resident_load_held`] for a model whose expert banks page instead of staying resident: the
+/// weights that DO stay in device memory (every tensor but the pageable expert banks, plus the
+/// pager's arena floor, [`moe_page_floor`]) and the upload staging. `None` when no expert bank can
+/// page. The fit that uses this prices the experts as streamed through their host tier, which is
+/// what placement does when the banks do not fit — so a default context too large for the whole
+/// footprint is still servable, where pricing every expert resident refused it.
+pub(crate) fn paged_load_held(
+    vk: &infr_vulkan::VulkanBackend,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+) -> Option<(u64, u64)> {
+    let floor = moe_page_floor(g, cfg)?;
+    let cost = vk.weight_load_cost();
+    let units = weight_upload_units_of(g, cfg, ec, vk.capabilities().combined_gu, |name| {
+        moe_role_of(name).is_none()
+    });
+    Some((
+        weight_arena_floor(&units, cost).saturating_add(floor),
+        cost.staging,
+    ))
+}
+
 /// The (K, V) cache formats a session on `backend` allocates for `ec`'s KV settings, short of the
 /// MLA rule [`kv_session_fmts`] adds. The runner's choice and every footprint estimate
 /// ([`kv_fit_fmts`], [`cpu_kv_bytes`]) go through this one ladder, so a format the runner gates
@@ -3459,6 +3547,24 @@ pub(crate) fn may_auto_q8(cfg: &Config, ec: &EngineConfig) -> bool {
     cfg.moe.is_none() && !kv_auto_q8() && kv_unset(cfg, ec) && kv_q8_layout_ok(cfg)
 }
 
+/// Why [`may_auto_q8`] is false for this session — the gate it stopped at, in that function's own
+/// order — for the "no usable KV cache fits" message's `fits at q8_0 KV` line, which used to name
+/// an explicit cache format even when the q8_0 fit was simply never asked for (an MoE model, say).
+/// `None` when auto-q8 IS available (so a q8_0 fit that came back `None` is a different problem).
+pub(crate) fn auto_q8_unavailable(cfg: &Config, ec: &EngineConfig) -> Option<&'static str> {
+    if cfg.moe.is_some() {
+        Some("not applied to an MoE model")
+    } else if kv_auto_q8() {
+        Some("not priced separately: this session's cache is already q8_0")
+    } else if !kv_unset(cfg, ec) {
+        Some("an explicit INFR_KV_TYPE_K/V wins")
+    } else if !kv_q8_layout_ok(cfg) {
+        Some("this model's KV rows do not align to q8_0's 32-element blocks")
+    } else {
+        None
+    }
+}
+
 /// Bytes a recurrent layer's two state buffers allocate (`Config::recurrent_state_elems`, f32
 /// whatever the session's KV formats), or `None` for a layer that caches K/V per token. The slot's
 /// live state ([`kv_layer_alloc_bytes`]) and the one snapshot of it a slot can hold
@@ -3830,20 +3936,6 @@ pub(crate) fn vulkan_moe_binder<'a>(
             }
         }
     }
-    // A FUSED gate_up bank pages under `Role::Gate` (one double-width slot per expert; the model
-    // then has no `Role::Up` sources at all) — see `infr_vulkan::pager`'s MoE-session doc.
-    let moe_role_of = |name: &str| -> Option<infr_vulkan::pager::Role> {
-        use infr_vulkan::pager::Role;
-        if name.ends_with("ffn_gate_exps.weight") || name.ends_with("ffn_gate_up_exps.weight") {
-            Some(Role::Gate)
-        } else if name.ends_with("ffn_up_exps.weight") {
-            Some(Role::Up)
-        } else if name.ends_with("ffn_down_exps.weight") {
-            Some(Role::Down)
-        } else {
-            None
-        }
-    };
     // The session must exist (and answer `Backend::moe_paged` truthy) BEFORE `generate_dense_backend`
     // below uploads a single weight: the FIRST paged tensor the `bind_weight` closure sees still
     // has to bind a placeholder the adapter recognizes as paged the very first time a graph
@@ -3863,32 +3955,15 @@ pub(crate) fn vulkan_moe_binder<'a>(
         Option<std::sync::Arc<infr_core::hostpager::HostPager>>,
     )> = Vec::new();
     if first_load && n_paged > 0 {
-        use infr_vulkan::pager::Role;
         let moe = cfg.moe.as_ref().expect("n_paged > 0 implies MoE");
         let n_expert = moe.n_expert.max(1);
-        // Enumerate every paged `_exps` weight bank's (role, per-expert bytes): one arena POOL
-        // per distinct pair. A uniform split-bank model (Scout) yields the classic three pools;
-        // a fused-bank model (gemma-4 MoE / DiffusionGemma) yields a double-width Gate pool and
-        // no Up pool; a mixed-dtype role (UD quants) yields one pool per byte size, each holding
-        // exactly the layers whose banks match it (`MoePagerSession::register` re-derives the
-        // same key from the tensor bytes). `(slot_bytes, blocks-in-pool)` per pool.
-        let mut pool_blocks: Vec<(Role, usize, usize)> = Vec::new();
-        for t in g.tensors() {
-            if exps_layer(&t.name).is_none_or(|l| l >= n_paged) {
-                continue; // not a paged layer's `_exps` tensor
-            }
-            let Some(role) = moe_role_of(&t.name) else {
-                continue; // `_exps` but not a weight bank (e.g. the per-expert `.scale` vector)
-            };
-            let sb = (t.nbytes / n_expert).max(4);
-            match pool_blocks
-                .iter_mut()
-                .find(|(r, s, _)| *r == role && *s == sb)
-            {
-                Some((_, _, n)) => *n += n_expert,
-                None => pool_blocks.push((role, sb, n_expert)),
-            }
-        }
+        // Every paged layer's `_exps` weight bank, one arena POOL per distinct (role, per-expert
+        // bytes) pair (`moe_pool_blocks`). A uniform split-bank model (Scout) yields the classic
+        // three pools; a fused-bank model (gemma-4 MoE / DiffusionGemma) yields a double-width Gate
+        // pool and no Up pool; a mixed-dtype role (UD quants) yields one pool per byte size, each
+        // holding exactly the layers whose banks match it (`MoePagerSession::register` re-derives
+        // the same key from the tensor bytes).
+        let pool_blocks = moe_pool_blocks(g, cfg, n_paged);
         if pool_blocks.is_empty() {
             // Defensive: an MoE config with NO pageable `_exps` weight banks (no arch this crate
             // loads ships that). Nothing to page — stay fully resident and let the alloc-time

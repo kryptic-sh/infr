@@ -362,9 +362,11 @@ the upload, not the readback. Never seen on the RX 7900 XTX.
   one-shot round trip (20 of 20 right) were clean on Raphael, so the trigger
   depends on state the probe does not set up.
 
-### B-VRAM-LIMIT-REFUSES-STREAM — a model past `INFR_VRAM_LIMIT` is refused instead of streamed (2026-12-02)
+### B-VRAM-LIMIT-REFUSES-STREAM — a dense model past `INFR_VRAM_LIMIT` is still refused instead of streamed (2026-12-02)
 
-**Kind:** behaviour against a standing goal, pre-existing, cause not found.
+**Kind:** behaviour against a standing goal; the MoE half is fixed, the dense
+half is open.
+
 Streaming any model on any hardware is a standing goal, so a model that does not
 fit should stream with the default settings.
 
@@ -387,15 +389,32 @@ fit should stream with the default settings.
   or the allocation guard (plan 25, "S1, as built"). So these runs do not show
   which setting let a model load.
 
-- **Not known:** which of three causes it is, alone or together: how the limit
-  computes free memory (the limit minus what the device reports in use), so that
-  a real card of that size might not refuse the same way; the paging cache's
-  default size; or the context size (the default context's KV cache against what
-  is left).
-- **Next step:** one change at a time on the XTX MoE at 10g: `INFR_CACHE=4g`
-  alone, then `--ctx 4096` alone. Then a run without the limit on a model that
-  does not fit the card, and a read of how the context fit and the cache's
-  default size themselves under the limit.
+- **Cause (traced on the XTX, 2026-12-02):** the default-context fit ran before
+  placement pinned the automatic MoE host tier. `SeamModel::clamp_default_ctx`
+  prices the whole footprint through `preload_held` → `resident_load_held` →
+  `weight_upload_units`, so every expert bank counted as resident VRAM; the
+  16.35 GiB of Qwen3-30B-A3B's experts left no room for a cache and the fit's
+  refuse rung fired. An explicit `--ctx` bypasses the fit, so placement then
+  sized the host tier and paged the experts.
+- **Fixed (MoE half):** on the refuse rung, `clamp_default_ctx` now retakes the
+  fit with `paged_load_held` — only the always-resident weights, the pager's
+  arena floor (`moe_page_floor`: one full bank of every expert pool) and the
+  upload staging held back — and serves the context placement pages at, instead
+  of refusing, when that fit is usable. The refusal also names why the q8_0 fit
+  was not priced (`seam::auto_q8_unavailable`) instead of always blaming an
+  explicit `INFR_KV_TYPE_K/V`. Measured on the RX 7900 XTX (AMD Windows driver),
+  `INFR_VRAM_LIMIT=10g`, Qwen3-30B-A3B Q4_K_M, `--max-new 8`: before, the
+  refusal above at the default 40960-token context; after,
+  `MoE pager: 48/48 expert layers PAGED … 3.18 GB budget; ctx=40960`, then the
+  reply (prefill 11 tok, decode 8 tok).
+- **Open (dense half):** a dense model larger than the limit (Qwen3-8B Q6_K at
+  3g) still reaches the same refuse rung at its default context. It has no
+  expert bank to page, but dense layer streaming could serve it the way `--ctx`
+  does at the same limit. Next step: price the streamed layer block floor beside
+  the resident weights in the fit for a dense model whose layer weights do not
+  fit, and route it to the existing dense streaming path, as the MoE half now
+  does for experts. Also re-check the Raphael iGPU rows on the AMD Windows
+  driver.
 
 ### B-MEMPATH-S1-LEFT — what plan 25 S1 leaves (2026-12-01)
 

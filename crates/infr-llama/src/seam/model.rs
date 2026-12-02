@@ -717,6 +717,11 @@ impl SeamModel {
     ///     ([`refuse_unhostable_ctx`](Self::refuse_unhostable_ctx)).
     ///  6. **Nothing else** → `Err`. The weights leave no room for a usable cache on this device,
     ///     so refusing with the numbers beats a session that errors at its first activation alloc.
+    ///     Before refusing, the fit is retaken for a model whose expert banks can page
+    ///     ([`paged_preload_fit`](Self::paged_preload_fit)): with only the always-resident weights
+    ///     and the pager's arena floor held back, a context placement can serve with the experts
+    ///     streamed through their host tier replaces the refusal. A model that cannot page (dense,
+    ///     no pageable bank) keeps the refusal.
     ///
     /// Rung 6 is deliberately narrow. It fires on "no usable context at all", NOT on "the trained
     /// window is bigger than this card" — a 262144-token trained window on a 24 GiB card is
@@ -726,12 +731,12 @@ impl SeamModel {
     /// which gives them q8_0 when only that fits, and refused by `refuse_unallocatable_kv` when
     /// their KV cache cannot fit at all.
     ///
-    /// Extra KV slots (INFR_KV_SLOTS forks) and MoE expert host-offload aren't modeled — the
-    /// alloc-time budget guard remains the backstop for those.
+    /// Extra KV slots (INFR_KV_SLOTS forks) aren't modeled — the alloc-time budget guard remains
+    /// the backstop for those.
     fn clamp_default_ctx(&self, vk: &infr_vulkan::VulkanBackend, want: usize) -> Result<usize> {
         use crate::seam::CtxRung;
         crate::seam::debug_assert_scope_for(vk);
-        let Some(fit) = self.kv_fit_ctx(vk) else {
+        let Some(mut fit) = self.kv_fit_ctx(vk) else {
             return Ok(want); // pure recurrent-state arch: no per-token KV to size.
         };
         // The q8_0 fit, priced only when f16 falls short of `want` and kept for the messages.
@@ -740,16 +745,44 @@ impl SeamModel {
         // backend was built with), so the ladder and the allocator agree on whether the spill is
         // armed; never on a unified-memory device, where it frees nothing.
         let spill = infr_core::backend::Backend::kv_spill_armed(vk);
-        let rung = crate::seam::preload_ctx(want, false, spill, fit, || {
+        let mut rung = crate::seam::preload_ctx(want, false, spill, fit, || {
             fit_q8 = self
                 .may_auto_q8()
                 .then(|| self.kv_fit_ctx_fmt(vk, true))
                 .flatten();
             fit_q8
         });
+        let mut held = self.preload_held(vk);
+        let mut paged = false;
+        // A default context the whole footprint leaves no cache for is still servable when the
+        // model's expert banks can page: placement sizes the host tier and the pager arenas at
+        // any context where the banks do not fit, so fit again holding back only what stays
+        // resident plus the pager's floor. A model that cannot page keeps the refusal it had.
+        if matches!(rung, CtxRung::Refuse) {
+            if let Some((p_fit, p_q8, p_held)) = self.paged_preload_fit(vk) {
+                let p_rung = crate::seam::preload_ctx(want, false, spill, p_fit, || p_q8);
+                if !matches!(p_rung, CtxRung::Refuse) {
+                    tracing::warn!(
+                        requested_ctx = want,
+                        fit_ctx = p_fit,
+                        resident_weights_bytes = p_held.weights,
+                        "ctx fit: the resident weights leave no usable KV cache at this model's \
+                         default context {want}, but its expert banks can page — fitting the \
+                         context as streamed (a paged fit of {p_fit} tokens) so placement keeps \
+                         them in their host tier instead of refusing the model"
+                    );
+                }
+                // Also on a paged fit that still refuses: the refusal should say what a run
+                // with the experts paged would have had, not price them resident again.
+                fit = p_fit;
+                fit_q8 = p_q8;
+                rung = p_rung;
+                held = p_held;
+                paged = true;
+            }
+        }
         let min = crate::seam::MIN_SESSION_CTX;
         let vram = vk.vram();
-        let held = self.preload_held(vk);
         let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
         match rung {
             CtxRung::Serve(ctx) if ctx == want => Ok(want),
@@ -793,9 +826,14 @@ impl SeamModel {
             }
             CtxRung::Serve(ctx) => {
                 tracing::warn!(
-                    "ctx clamp: default context {want} -> {ctx} to fit VRAM (weights {:.2} GiB as \
-                     loaded vs {:.2} GiB available{}{}); set INFR_CTX to override",
+                    "ctx clamp: default context {want} -> {ctx} to fit VRAM (weights {:.2} GiB {} \
+                     vs {:.2} GiB available{}{}); set INFR_CTX to override",
                     gib(held.weights),
+                    if paged {
+                        "resident, with the expert banks paged"
+                    } else {
+                        "as loaded"
+                    },
                     gib(vram.available),
                     if vram.live { ", live" } else { ", total heap" },
                     vram.limit_note(),
@@ -805,7 +843,9 @@ impl SeamModel {
             // The BEST cache this model may pick on its own (q8_0 when the user set no format,
             // else the format they did set) cannot serve even a minimally-useful window. The fit
             // prices what the post-load re-clamp will measure, so this is where a session the
-            // re-clamp would refuse is refused — before a single weight is loaded.
+            // re-clamp would refuse is refused — before a single weight is loaded. The paged fit
+            // above has already ruled out the case this model's expert banks could stream, so
+            // reaching here means even they cannot leave a usable window.
             CtxRung::Refuse => {
                 let free = vram.alloc_room().saturating_sub(held.total());
                 let (k_fmt, v_fmt) = self.kv_fit_fmts(false);
@@ -818,22 +858,36 @@ impl SeamModel {
                     k_fmt,
                     v_fmt,
                 );
+                let q8 = match fit_q8 {
+                    Some(f) => format!("{f} tokens"),
+                    None => match crate::seam::auto_q8_unavailable(&self.cfg, &self.ecfg) {
+                        Some(why) => format!("not available ({why})"),
+                        None => "not priced".to_string(),
+                    },
+                };
+                let paged_note = if paged {
+                    "\n  expert banks       : paged (only the resident weights above and the \
+                     pager's arena floor were held back)"
+                } else {
+                    ""
+                };
+                let weights_label = if paged {
+                    "resident weights"
+                } else {
+                    "weights as loaded"
+                };
                 Err(anyhow!(
                     "this model cannot be served on this device: no usable KV cache fits.\n  \
                      requested context   : {want} tokens\n  \
                      fits at {k_fmt:?}/{v_fmt:?} KV : {fit} tokens\n  \
-                     fits at q8_0 KV     : {}\n  \
+                     fits at q8_0 KV     : {q8}\n  \
                      KV cache needed     : {:.2} GiB at {want} tokens in {k_fmt:?}/{v_fmt:?}\n  \
                      free after weights  : {:.2} GiB ({:.2} GiB allocatable{}{} - {:.2} GiB \
-                     weights as loaded - {:.2} GiB upload staging - {:.2} GiB held for the \
-                     driver's own later allocations)\n\
+                     {weights_label} - {:.2} GiB upload staging - {:.2} GiB held for the \
+                     driver's own later allocations){paged_note}\n\
                      Try a smaller window (--ctx N / INFR_CTX=N), an explicitly quantized cache \
                      (INFR_KV_TYPE_K=q8_0 INFR_KV_TYPE_V=q8_0), INFR_KV_OVERFLOW=1 to place the \
                      cache in system RAM, or a smaller quant of the model.",
-                    match fit_q8 {
-                        Some(f) => format!("{f} tokens"),
-                        None => "not available (an explicit INFR_KV_TYPE_K/V wins)".to_string(),
-                    },
                     gib(need),
                     gib(free),
                     gib(vram.alloc_room()),
@@ -964,6 +1018,19 @@ impl SeamModel {
     /// All the arithmetic lives in [`crate::seam::kv_fit_ctx_for`] (GPU-free, unit-tested); this
     /// only collects the device's VRAM figures, what the loaded weights will hold and the dtypes.
     fn kv_fit_ctx_fmt(&self, vk: &infr_vulkan::VulkanBackend, auto_q8: bool) -> Option<usize> {
+        self.kv_fit_ctx_held(vk, auto_q8, self.preload_held(vk).total())
+    }
+
+    /// [`kv_fit_ctx_fmt`](Self::kv_fit_ctx_fmt) with the device memory held beside the cache given
+    /// as `held` rather than priced resident ([`preload_held`](Self::preload_held)): the fit for a
+    /// model whose experts page prices what stays in device memory plus the pager's floor
+    /// ([`paged_preload_fit`](Self::paged_preload_fit)).
+    fn kv_fit_ctx_held(
+        &self,
+        vk: &infr_vulkan::VulkanBackend,
+        auto_q8: bool,
+        held: u64,
+    ) -> Option<usize> {
         // The fit walks the prefill chunk heights placement could settle on, read from the pins.
         crate::seam::debug_assert_scope_for(vk);
         let vram = vk.vram();
@@ -978,7 +1045,7 @@ impl SeamModel {
         crate::seam::kv_fit_ctx_for(
             &self.cfg,
             &self.ecfg,
-            self.preload_held(vk).total(),
+            held,
             &vram,
             crate::seam::KvAlign::of(vk),
             k_fmt,
@@ -1006,6 +1073,36 @@ impl SeamModel {
             staging,
             reserve: crate::seam::POST_KV_DEVICE_RESERVE,
         }
+    }
+
+    /// The fit a default context gets when the whole footprint leaves no usable cache on this
+    /// device but the model's expert banks can page: the device holds only what stays resident
+    /// (every non-expert weight, plus the pager's arena floor), the upload staging and the
+    /// re-clamp's reserve, and the experts stream through their host tier — which is what placement
+    /// does at any context when the banks do not fit. `None` when no expert bank can page, so a
+    /// dense model, a dense half that does not fit, or a model with no probe still refuses.
+    ///
+    /// Returns the f16 fit, the q8_0 fit where the auto-q8 policy allows one, and the held bytes
+    /// the two were priced with.
+    fn paged_preload_fit(
+        &self,
+        vk: &infr_vulkan::VulkanBackend,
+    ) -> Option<(usize, Option<usize>, PreloadHeld)> {
+        let (weights, staging) =
+            crate::seam::paged_load_held(vk, &self.gguf, &self.cfg, &self.ecfg)?;
+        let held = PreloadHeld {
+            weights,
+            staging,
+            reserve: crate::seam::POST_KV_DEVICE_RESERVE,
+        };
+        let fit = self.kv_fit_ctx_held(vk, false, held.total())?;
+        // The auto-q8 rung is never offered to an MoE model (`may_auto_q8`), so this is None
+        // for every caller of this function today; the ladder stays the shared one.
+        let fit_q8 = self
+            .may_auto_q8()
+            .then(|| self.kv_fit_ctx_held(vk, true, held.total()))
+            .flatten();
+        Some((fit, fit_q8, held))
     }
 
     /// The per-side KV dtypes a fit/footprint estimate must price ([`crate::seam::kv_fit_fmts`]).

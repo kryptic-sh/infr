@@ -992,8 +992,30 @@ prefill at depth (multi-turn ingest); `TURN P,G` is one whole turn at depth.
   is the shape a coding agent runs on every follow-up message.
 - **A whole turn at 32k is not the same measurement**: `pg...@32000` stays at
   0.76–1.13× because its 2k–8k ingest amortises whatever the suffix pays. So the
-  turn rows hide the cost; the short-turn rows are where it shows.
-- The Qwen3-30B-A3B MoE's deep cells are still owed (see `B-PERF-DEEP-CELLS`):
-  its 32k run is a multi-GB paged case and was not taken with these.
+  turn rows hide the cost; the short-turn rows are where it shows. |
+  Qwen3-30B-A3B Q4_K_M (MoE) | infr t/s | llama.cpp | ratio | |
+  -------------------------- | -------: | --------: | ----: | | pp16000 (context
+  load) | 2,140 | 2,508 | 0.85× | | pp32000 (context load) | 1,395 | 1,748 |
+  0.80× | | tg256@16000 | 122 | 154 | 0.79× | | tg256@32000 | 78 | 120 |
+  **0.65×** | | pp2 / pp4 / pp8 / pp16 (d0) | 234 / 274 / 416 / 469 | 279 / 433
+  / 543 / 430 | 0.84× / 0.63× / 0.77× / **1.09×** | | pp2 / pp4 / pp8 / pp16
+  @16000 | 134 / 159 / 182 / 202 | 158 / 209 / 284 / 288 | 0.85× / 0.76× / 0.64×
+  / 0.70× | | pp2 / pp4 / pp8 / pp16 @32000 | 90 / 102 / 113 / 143 | 130 / 172 /
+  232 / 244 | 0.69× / 0.59× / **0.49×** / 0.58× | | pg2048,256 @16000 / @32000 |
+  623 / 383 | 767 / 543 | 0.81× / 0.71× | | pg8192,512 @16000 / @32000 | 735 /
+  463 | 941 / 664 | 0.78× / 0.70× |
+
+The MoE is the exception to the picture above: it is behind at EVERY depth and
+in every shape (0.49–0.85×), where the dense models are ahead on context load
+and level on decode. Its worst cell is the 8-row turn at 32k (**0.49×**), the
+same `B-SHORT-TURN-DEPTH` shape; but unlike the dense models it also loses a
+plain 32k context load (0.80×) and decode at 32k (0.65×), which is the `B184`
+gap this file's shallow table already records — here under RADV, where the
+experts' int8 prefill tier stays off.
+
+**One caveat on this run:** the placement was not captured (the log was filtered
+to the comparison rows), so whether the 30B paged at 32k — 17.3 GiB of weights
+plus a ~3.2 GiB cache on a 24 GiB card — is not recorded here. A re-run that
+keeps the `experts paged N/M` line belongs with it.
 
 The defect this exposed is filed as `B-SHORT-TURN-DEPTH` in the backlog.

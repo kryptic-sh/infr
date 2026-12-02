@@ -233,15 +233,17 @@ long context, replies at depth — so a sweep also carries **16384 and 32768**,
 both decode and short-turn prefill (AGENTS.md, "Performance claims", "Record
 both ends of the context range").
 
-- **Partly taken (2026-12-03):** Qwen3-0.6B, -1.7B and -8B Q6_K now have their
-  16k and 32k cells in `docs/perf/devices/rx7900xtx-radv.md`, which exposed
-  `B-SHORT-TURN-DEPTH`. **Still owed: Qwen3-30B-A3B's deep cells** — its 32k run
-  is a multi-GB case (17 GiB of weights plus the cache, likely paged at 32k on
-  the 24 GiB card, so record `experts paged N/M` with it). `infr compare` on one
-  model runs the coding-agent scenarios (context loads and replies at 8k / 16k /
-  32k); `infr bench -d 16384` / `-d 32768` fills a single cell. The XTX is the
-  device with the oracle built (`ref/llama.cpp/build-vulkan/bin/llama-bench`),
-  so this is the box to take them on.
+- **All four models taken (2026-12-03)**, with their 16k and 32k cells in
+  `docs/perf/devices/rx7900xtx-radv.md`; the three dense ones exposed
+  `B-SHORT-TURN-DEPTH`, and the 30B MoE turned out behind at every depth and
+  shape (0.49–0.85×). **One gap in the 30B's row:** its placement was not
+  captured — the log was filtered to the comparison rows — so whether it paged
+  at 32k is unrecorded. Re-run it keeping `experts paged N/M`, as the rule asks.
+  `infr compare` on one model runs the coding-agent scenarios (context loads and
+  replies at 8k / 16k / 32k); `infr bench -d 16384` / `-d 32768` fills a single
+  cell. The XTX is the device with the oracle built
+  (`ref/llama.cpp/build-vulkan/bin/llama-bench`), so this is the box to take
+  them on.
 - **Watch the auto-Q8 cache at 32k.** At that depth a context may not fit in
   f16, so `kv_auto_q8` turns the cache quantized and the row is then measuring a
   different cache from the 4k one — record the KV dtype with the cell (the bench

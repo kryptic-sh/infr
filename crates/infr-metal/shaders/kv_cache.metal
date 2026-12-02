@@ -428,8 +428,13 @@ kernel void attnflash2_q8kv_t(device const half*  q   [[buffer(0)]],
             ulong eb = ((ulong)rc * p.n_kv + kvh) * hd + dsub;
             device const uchar* blk = v + (eb >> 5) * 34ul;
             float d = (float)*(device const half*)blk;
+            // A key no query row of this tile can read (past its newest key, or below its window
+            // floor) carries P = 0, and 0 x non-finite is non-finite: stage a zero for it so a
+            // non-finite V there (an inf/NaN block scale here) cannot turn a live row non-finite.
+            // Live keys stage byte-identically to before.
+            bool live = (ic + rr) >= lo_min && (ic + rr) <= abs_max;
             for (uint i = 0; i < 32u; i++)
-                kvt[rr * hd + dsub + i] = (half)(d * (float)(char)blk[2u + i]);
+                kvt[rr * hd + dsub + i] = live ? (half)(d * (float)(char)blk[2u + i]) : 0.0h;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         {

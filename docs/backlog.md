@@ -281,6 +281,37 @@ measured (Qwen3-0.6B, -1.7B, -8B Q6_K), while the same cell at 16k is
   per-op split will say whether it is the attention prepass, the GEMMs or the
   record/submit side. Then the fix, held to the tolerance gate at depth.
 
+### B-GEMMA3-INT8-MARGIN — gemma-3's int8 distance on the forced non-coopmat row moved to the edge of its bound (2026-12-03)
+
+**Kind:** suspected accuracy regression, not bisected. Found while reviewing the
+`gemm.kq_fma` gate, not caused by it.
+
+`docs/gpu-tolerance.md` "Mixing f32 and int8 prefill Linears" records gemma-3-1b
+Q4_K_M's Int8 (`gpu`) row, prompt 1, prefill, on the XTX with the coopmat tier
+masked: worst KL 0.31 and mean 1.7e-2 on 2026-11-26, inside the row's 0.52 /
+2.7e-2 bounds with room. The same configuration measured **0.5175 / 6.3767e-2**
+on 2026-12-03 — the worst-KL margin against the 0.52 bound is now half a
+percent, and the mean is 2.4× its bound (the mean breach was already recorded on
+2026-11-26 as a separate weakness of that forced configuration).
+
+- **Not this change.** With `gemm.kq_fma` off the kq branch short-circuits to
+  the old predicate, and the numbers are identical with the parameter on and
+  off.
+- **Prime suspect: plan 24 S4** (`05b2ac09`, the same day). It rewrote the int8
+  activation quantizers (`quant_q8`, `store_q8`, `native_mmv_mrow`'s fused
+  quantizer) onto `math_round`/`math_div`, which this configuration runs. That
+  change makes the GPU match the CPU's _rounding convention_, which is not the
+  same thing as moving its logits closer to the CPU **reference** (the reference
+  does not quantize): a different rounding of the same activations can land
+  further out.
+- **To settle it:** an infr-vs-infr A/B on this exact configuration at
+  `f08e9cdb` and at `05b2ac09^`, same model, prompt and `INFR_NO_COOPMAT=1`, and
+  then the row's verdict. Under the owner's rule the row is not widened to fit:
+  if S4 moved it out, the honest options are reverting the tie rule for that
+  quantizer (and losing determinism there) or fixing the reference distance.
+- **Also worth knowing:** worst-KL alone hid this — the mean and cosine bounds
+  were already outside on 2026-11-26 for the same configuration.
+
 ### B-PERF-MODEL-SET — the perf A/B set must cover gemma and ternary models (owner, 2026-12-02)
 
 **Kind:** coverage gap in the perf testing; not started. The tuning decisions
@@ -955,12 +986,13 @@ runs returned NaN or garbage logits from the first scored row.
 
 **Kind:** an accuracy gap found by reading code during the `attn_nc_fa` GQA tile
 review, not observed in a model run. **Mostly fixed**
-(`rdna4-linux/masked-v-nan`); one case is left on the coopmat paths, below. A
-key the causal, window or `kv_len` mask removes gets probability exactly 0, but
-the kernels added `0 · V` for it, so a non-finite V value at such a position
-(`0 · inf = NaN`, `0 · NaN = NaN`) turned the whole output row into NaN, where
-the reference never reads that value. B-DEEP-IGPU-FLOAT, the iGPU's deep-prompt
-NaN, turned out not to be this: it is the AMD Windows driver's `tanh`.
+(`rdna4-linux/masked-v-nan`, then the Metal half on 2026-12-03); what is left is
+a key masked for part of a tile, below. A key the causal, window or `kv_len`
+mask removes gets probability exactly 0, but the kernels added `0 · V` for it,
+so a non-finite V value at such a position (`0 · inf = NaN`, `0 · NaN = NaN`)
+turned the whole output row into NaN, where the reference never reads that
+value. B-DEEP-IGPU-FLOAT, the iGPU's deep-prompt NaN, turned out not to be this:
+it is the AMD Windows driver's `tanh`.
 
 - **Fixed: `attn_nc_fa`, every build** (`_hd128`, `_hd256`, `_hd512`, their
   `_pvfull` twins and the `_g2`/`_g4` GQA builds). A row's P·V sum over a block
@@ -997,11 +1029,43 @@ NaN, turned out not to be this: it is the AMD Windows driver's `tanh`.
   select in the P·V step, which coopmat does not give: a scalar P·V for the
   diagonal tile (not bit-identical to the coopmat sum), or a recompute of such a
   tile on a non-finite result.
-- **Left open, not looked at: the Metal flash prefill.** `flash_kv_rows_read`
-  (`crates/infr-metal/src/policy.rs`) records that its f16 flash kernels read KV
-  rows past the newest key with P = 0 and need them finite (`0 × NaN`), the same
-  pattern; this slice changed only the Vulkan kernels and had no Metal device to
-  test on.
+- **Fixed: the Metal flash prefill** (2026-12-03; no Metal device on this box,
+  so the macOS CI job is the first verdict). The f16 flash kernels
+  (`attnflash_f16kv`, `attnflash2_f16kv_*` including the C=128 build) and the
+  q8_0 one (`attnflash2_q8kv_*`) multiply every key of their KV block by P, and
+  the keys no query row of the tile can read — past its newest key (the 16-row
+  block, the 8-key fragment, the clamped dequant tile) or below its window floor
+  — now stage a V of zero: `flash_v_frag` in `attention.metal`, and the V
+  staging loop of `attnflash2_q8kv_t` in `kv_cache.metal`. A non-finite V there
+  no longer turns a row non-finite, and live keys keep their exact f16 bits
+  through the staging, so live rows are unchanged. `flash_kv_rows_read` still
+  bounds the rows that must exist — it is the K fragment loads (the score stage)
+  that read them, before any mask applies — but they no longer need to be finite
+  V. `attention_prefill_flash_masked_nonfinite_v`
+  (`crates/infr-metal/tests/parity.rs`) plants an inf and a NaN V at those keys
+  for every kernel (f16 caches; a non-finite block scale for q8_0), asserts the
+  output is finite and matches the CPU reference, and asserts the output is
+  bit-identical when the same rows hold different finite values.
+- **Left open: a key the Metal flash kernels mask for PART of a tile.** The
+  causal diagonal (live for the later rows of the 8-row tile) still multiplies
+  its V by P = 0, exactly the coopmat case above. It is smaller than it reads: a
+  key inside `[lo_min, abs_max]` is always a WRITTEN cache row
+  (`abs_max <= pos + rows - 1 <= kv_len - 1`), never an unwritten or padded one,
+  so it cannot re-open the exposure this entry reports — only a non-finite value
+  in a row the model wrote. Closing it needs a per-row mask in the V fragment.
+- **Owed to a Mac measurement: the scratch costs 512 B of threadgroup memory.**
+  The hd128/256 coop prefill kernel goes from 8 KB to 8.5 KB, which may drop it
+  from four threadgroups per core to three — the kernel was chosen on occupancy
+  (the file's own note). Measure `infr bench` on a Mac; a 128 B per-threadgroup
+  scratch is the alternative if it costs.
+- **Untested instantiations of the changed body:** the hd64 and hd256 builds and
+  `attnflash2_q8kv_hd64` share it and no test runs those compile-time shapes.
+- **Left open, not changed: the Metal vector/decode family** (`attnvec_body` in
+  `attention.metal`, `attnvec_q_body` in `kv_cache.metal`). Its 32-key block
+  clamps to the newest key and masks in the softmax, so it reads the V of keys a
+  window edge masks inside the block, and (for rows > 1) of keys after a row's
+  own causal end: the same `0 × non-finite` exposure, on the decode path. A
+  `pw == 0` skip on the V term is the shape of the fix.
 - **Fixed: the rows-batched split-K pass** (`attn_partial_mrows_c256`, opt-in
   `INFR_MROWS_ATTN=1`). It sums one V stream into four rows' accumulators, so a
   key one row masks was read for it with p = 0. A row whose sum comes out

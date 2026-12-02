@@ -452,6 +452,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Metal's flash prefill no longer turns a row into NaN from a masked key's
+  V.** The f16 flash kernels (`attnflash_f16kv`, `attnflash2_f16kv_*`, the C=128
+  build) and the q8_0 one multiplied every key of their KV block by P, including
+  keys no query row of the tile can read, so a non-finite V there (`0 × inf`)
+  poisoned the whole row where the CPU reference never reads it. Those keys now
+  stage a V of zero (`flash_v_frag` in `attention.metal`; the staging loop of
+  `attnflash2_q8kv_t` in `kv_cache.metal`), and live keys keep their exact f16
+  bits, so live rows are unchanged. The rows past the newest key must still
+  exist — the K loads read them before any mask applies — but they need not be
+  finite. A macOS-only test plants `inf`/`NaN` at those keys (a non-finite block
+  scale for q8_0) and asserts a finite result matching the CPU reference, then
+  that two different finite values there leave the output bit-identical. Two
+  cases stay open and are recorded in the backlog: a key the diagonal masks for
+  part of a tile, and the `attnvec_*` decode family.
 - **The default-context fit and the placement that follows it now price the same
   prefill chunk, and a spill is priced from the footprint the retake actually
   holds.** The fit accepted a context if any height on the prefill ladder

@@ -24,8 +24,10 @@ pub(crate) enum FlashKernel {
 }
 
 /// KV rows a causal f16 flash prefill kernel reads for `rows` queries starting at position `pos`
-/// — exactly, from the kernels' loops. The extra rows past the newest key get P = 0, but
-/// `0 × NaN` is NaN, so they must exist in the bound buffer and hold finite values.
+/// — exactly, from the kernels' loops. The extra rows past the newest key are multiplied by P = 0
+/// for their V only after `flash_v_frag` stages that V as zero, so they need not hold finite V
+/// values; they must still EXIST in the bound buffer, because it is the K fragment loads (the score
+/// stage) that read them, and a K row is read before any masking applies.
 ///
 /// - `Single`: each full 8-query tile loads 16-row blocks from a 16-aligned start while the block
 ///   start is at or before the tile's newest key, so the last full tile (newest key

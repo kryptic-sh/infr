@@ -422,11 +422,38 @@ ATTNSPLIT_CANVAS_KERNEL(attention_canvas32_f16kv, half, 32u, 128u)
 // choked occupancy on the 8 KB tiles. Scores and the output tile accumulate in f32; the online
 // softmax runs scalar in f32 on an 8x8 score tile per 8-position KV block, with the row-rescale
 // applied as a diagonal f32 MMA. P rounds to f16 (same trade as the half-fragment GEMM).
-// KV loads come in 16-row blocks, so the last one reads up to 15 rows past the causal limit; those
-// columns are masked in the softmax (P = 0, but 0 x NaN is NaN, so the rows must exist and be
-// finite). The host only selects this kernel when the bound K/V buffers hold every row it reads
-// (`policy::flash_kv_reads_fit`).
+// KV loads come in 16-row blocks, so the last one reads up to 15 rows past the causal limit. Those
+// columns are masked in the softmax (P = 0), and the V of a key no row of the tile can read — past
+// its newest key, or below its window floor — is staged as zero (`flash_v_frag`), so a non-finite
+// value there cannot turn a row non-finite. The host only selects this kernel when the bound K/V
+// buffers hold every row it reads (`policy::flash_kv_reads_fit`).
 // A partial final query tile falls back to the serial per-query path.
+
+// One 8-key V fragment for a flash kernel's P*V step, with the rows no query row of the tile can
+// read zeroed: keys below the tile's window floor or past its newest key multiply P = 0 in the
+// MMA, and 0 x non-finite is non-finite, so an inf or NaN V at such a key would turn a row
+// non-finite where the reference never reads it. Live keys keep their exact f16 bits through the
+// staging round trip, so their products are untouched. `scr` is this simdgroup's own 64-half
+// scratch (the flash kernels run several simdgroups per threadgroup).
+static inline simdgroup_half8x8 flash_v_frag(device const half* p, ulong stride, uint key0,
+                                             uint lo, uint hi, uint lane,
+                                             threadgroup half* scr) {
+    simdgroup_half8x8 vf;
+    if (key0 >= lo && key0 + 7u <= hi) {
+        simdgroup_load(vf, p, stride);
+        return vf;
+    }
+    // An edge fragment: copy the 8 keys' 8 elements in, zeroing the rows no row of the tile can
+    // read (the 32 lanes cover the 64 halves in two passes), then load the fragment from there.
+    for (uint e = lane; e < 64u; e += 32u) {
+        uint key = key0 + (e >> 3);
+        scr[e] = (key < lo || key > hi) ? 0.0h : p[(ulong)(e >> 3) * stride + (e & 7u)];
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    simdgroup_load(vf, scr, 8);
+    return vf;
+}
+
 kernel void attnflash_f16kv(device const half*  q   [[buffer(0)]],
                             device const half*  k   [[buffer(1)]],
                             device const half*  v   [[buffer(2)]],
@@ -482,6 +509,7 @@ kernel void attnflash_f16kv(device const half*  q   [[buffer(0)]],
     threadgroup float tgS16[128];
     threadgroup float tgD[64];
     threadgroup float tgM[8], tgL[8];
+    threadgroup half tgV8[64];              // one V fragment, for the masked edge keys
     uint abs0 = p.pos + r0;                 // row i sees positions <= abs0 + i
     uint abs_max = abs0 + 7u;
     uint lo_min = (p.window > 0u && abs0 + 1u > p.window) ? (abs0 + 1u - p.window) : 0u;
@@ -548,9 +576,10 @@ kernel void attnflash_f16kv(device const half*  q   [[buffer(0)]],
             simdgroup_float8x8 tmp;
             simdgroup_multiply(tmp, df, oa[i]);
             simdgroup_half8x8 vf;
-            simdgroup_load(vf, vb + i * 8u, kvstride);
+            vf = flash_v_frag(vb + i * 8u, kvstride, j0, lo_min, abs_max, lane, tgV8);
             simdgroup_multiply_accumulate(tmp, pf0, vf, tmp);
-            simdgroup_load(vf, vb + 8u * kvstride + i * 8u, kvstride);
+            vf = flash_v_frag(vb + 8u * kvstride + i * 8u, kvstride, j0 + 8u, lo_min, abs_max,
+                              lane, tgV8);
             simdgroup_multiply_accumulate(oa[i], pf1, vf, tmp);
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
@@ -588,7 +617,9 @@ kernel void attnflash_f16kv(device const half*  q   [[buffer(0)]],
 // (the fallback serial path in attnflash_f16kv is not needed here). Score/O accumulation is f32;
 // P rounds through f32 shared and enters the V MMA as an f32 fragment against half V fragments.
 // Tail KV blocks read up to 7 rows past the causal limit (same host-checked contract as above);
-// 8-row blocks entirely past it are skipped, so reads never go further.
+// 8-row blocks entirely past it are skipped, so reads never go further. Keys no row of the tile can
+// read — past its newest key, or below its window floor — have their V staged as zero
+// (`flash_v_frag`), as in the single-simdgroup kernel.
 template<uint hd, uint NSG, uint C> // compile-time shape: fully unrolled, exact shared sizing
 kernel void attnflash2_f16kv_t(device const half*  q   [[buffer(0)]],
                                device const half*  k   [[buffer(1)]],
@@ -603,6 +634,7 @@ kernel void attnflash2_f16kv_t(device const half*  q   [[buffer(0)]],
     threadgroup half  sq[QT * hd];    // Q tile (rows x hd, half)
     threadgroup float so[QT * hd];    // O accumulator (rows x hd, f32)
     threadgroup float ss[QT * SH];    // scores, then P, per KV block (rows x C, f32)
+    threadgroup half  sv8[NSG * 64];  // one V fragment per simdgroup, for the masked edge keys
 
     uint ntq = (p.rows + QT - 1u) / QT;
     uint qt = tgpig.x % ntq;          // same-head tiles adjacent (SLC — see attnflash_f16kv)
@@ -714,8 +746,11 @@ kernel void attnflash2_f16kv_t(device const half*  q   [[buffer(0)]],
                 simdgroup_load(vs[1], ss + 8u * cc + 8u, SH);
                 for (uint ii = 0; ii < no; ii++) {
                     simdgroup_half8x8 mv[2];
-                    simdgroup_load(mv[0], pv + 8u * NSG * ii, kvstride);
-                    simdgroup_load(mv[1], pv + 8u * NSG * ii + 8u * kvstride, kvstride);
+                    mv[0] = flash_v_frag(pv + 8u * NSG * ii, kvstride, ic + 8u * cc, lo_min,
+                                         abs_max, tiisg, sv8 + sgitg * 64u);
+                    mv[1] = flash_v_frag(pv + 8u * NSG * ii + 8u * kvstride, kvstride,
+                                         ic + 8u * cc + 8u, lo_min, abs_max, tiisg,
+                                         sv8 + sgitg * 64u);
                     simdgroup_multiply_accumulate(lo[ii], vs[0], mv[0], lo[ii]);
                     simdgroup_multiply_accumulate(lo[ii], vs[1], mv[1], lo[ii]);
                 }
@@ -726,7 +761,8 @@ kernel void attnflash2_f16kv_t(device const half*  q   [[buffer(0)]],
                 simdgroup_load(vs, ss + 8u * (nblk - 1u), SH);
                 for (uint ii = 0; ii < no; ii++) {
                     simdgroup_half8x8 mv;
-                    simdgroup_load(mv, pv + 8u * NSG * ii, kvstride);
+                    mv = flash_v_frag(pv + 8u * NSG * ii, kvstride, ic + 8u * (nblk - 1u), lo_min,
+                                      abs_max, tiisg, sv8 + sgitg * 64u);
                     simdgroup_multiply_accumulate(lo[ii], vs, mv, lo[ii]);
                 }
             }
@@ -749,7 +785,8 @@ kernel void attnflash2_f16kv_t(device const half*  q   [[buffer(0)]],
 typedef decltype(attnflash2_f16kv_t<64, 4, 64>) attnflash2_t;
 template [[host_name("attnflash2_f16kv_hd64")]]  kernel attnflash2_t attnflash2_f16kv_t<64, 4, 64>;
 template [[host_name("attnflash2_f16kv_hd128")]] kernel attnflash2_t attnflash2_f16kv_t<128, 4, 64>;
-// hd=256 (gemma): sq 4KB + so 8KB + ss 2KB = 14KB shared, 8 O fragments per simdgroup.
+// hd=256 (gemma): sq 4KB + so 8KB + ss 2KB + the 512B V-fragment scratch = 14.5KB shared,
+// 8 O fragments per simdgroup.
 template [[host_name("attnflash2_f16kv_hd256")]] kernel attnflash2_t attnflash2_f16kv_t<256, 4, 64>;
 typedef decltype(attnflash2_f16kv_t<128, 4, 128>) attnflash2_c128_t;
 template [[host_name("attnflash2_c128_f16kv_hd128")]]

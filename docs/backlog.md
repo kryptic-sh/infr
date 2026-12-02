@@ -9376,8 +9376,12 @@ t/s against 217.5 (decode) on Qwen3-30B-A3B Q4_K_M, RX 7900 XTX, RADV.
   in mind while it is unbuilt: the bench label's "a session exists means every
   expert layer pages" (`seam/model.rs`, `BenchPlacement::experts_paged`) stops
   being true the moment a layer is promoted, and promotion is only safe after a
-  forward's full drain. (Option 4, budgeting against the heap size, is declined:
-  RADV would spill past VRAM into GTT.)
+  forward's full drain. **Slices A and P landed on 2026-12-02** —
+  `pager::WeightAliases` and `VulkanBackend::promote_moe_layer`, verified on the
+  XTX under RADV by an in-crate test (the promoted run is bit-identical to the
+  resident one, and the layer leaves the pager's stats); the policy that calls
+  them (Q) is not built, so no run promotes yet. (Option 4, budgeting against
+  the heap size, is declined: RADV would spill past VRAM into GTT.)
 - **Re-checked 2026-12-01 on the RX 9060 XT (16 GB, RADV, Mesa 25.3.5): the lag
   can refuse a run outright, not only page it.**
   - ERNIE-4.5-21B-A3B Q4_K_M, `infr bench -p 0 -n 64 -d 32768` at `440c828e`,

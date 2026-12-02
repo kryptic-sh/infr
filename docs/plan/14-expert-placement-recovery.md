@@ -68,6 +68,7 @@ Each ships alone, through coder then reviewer, with a test that can fail.
    ring, aliases them and unregisters, all roles together (the paged check reads
    only the gate role). Test: tokens equal the resident run and the pager stats
    show the layer untouched afterwards.
+
 6. **Q: policy at safe points.** Promote the next layer when the live room
    covers its banks, the observed activation peak and a slack; two qualifying
    reads a named interval apart; back off after a refused allocation; never
@@ -82,6 +83,34 @@ Each ships alone, through coder then reviewer, with a test that can fail.
    layers. Test: replay is ready after full promotion; an injected failure
    leaves a working paged session.
 8. **U (only if M0 or serve traces call for it): upkeep inside a long call.**
+
+**Built so far (2026-12-02).**
+
+- **L** shipped as `BenchPlacement::{experts_paged, expert_layers}` plus
+  `seam::moe_expert_layers`; the CLI prints `experts paged N/M` and the JSON
+  carries both keys, for MoE models only. It reads `vk.moe_paged()`, so it must
+  grow a live paged-layer count once slice D can leave a session with some
+  layers promoted.
+- **W** shipped as `settle_vram_reading`: the wait arms on the DECISION (the
+  reading would page or refuse) rather than on a `VramInfo` field naming what
+  other processes hold, so the backends gained no field; 1 s bound, 25 ms step,
+  injected sleeper, and it covers the binder's refusal arm as this slice
+  required. Tests on scripted readings, and twelve back-to-back `pp512` runs on
+  the RX 7900 XTX under RADV (none paged; one logged the rescue).
+- **A and P** shipped together as `pager::WeightAliases` and
+  `VulkanBackend::promote_moe_layer`, with
+  `MoePagerSession::{layer_banks, layer_sources, unregister_layer, bank_bytes, stop_fills, commit_promotion}`.
+  The alias is consulted first in the paged-or-resident decision, the map is
+  read-locked for a whole forward (empty ⇒ `None` ⇒ one branch per resolution),
+  and decode replay is refused once any alias exists, because a recording bakes
+  the bound handles and the placeholders do not move. Bytes come from the
+  pager's `ExpertSource`, never the arena, so no device-to-device copy was
+  needed. Test: an in-crate GPU test that promotes one layer of a synthetic
+  paged `MoeFfn`, asserts the promoted run is bit-identical to the resident one,
+  `layer_sources` no longer returns the layer and the counters stop moving; plus
+  GPU-free tests that a refused allocation leaves the layer registered and
+  unaliased and that unregistration gives back exactly its experts. **No caller
+  yet: Q is what promotes.** M0 has not been run.
 
 ## To measure or check before the slice that needs it
 

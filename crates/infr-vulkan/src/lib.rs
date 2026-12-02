@@ -2266,6 +2266,17 @@ pub struct VulkanBackend {
     /// whole device for a paged-MoE session before `moe_pager` was moved off it — see
     /// `backend_drop_frees_device_after_moe_pager`.
     bda_weight_arena: Mutex<Option<BdaWeightArena>>,
+    /// Resident replacements for paged MoE expert banks (plan 14, slices A/P): a paged
+    /// placeholder's identity -> the owned `Weights` buffer that now holds its layer's bytes (see
+    /// `pager::WeightAliases` and [`Self::promote_moe_layer`]). Empty for every run that never
+    /// promotes a layer: [`Self::weight_aliases`] takes one uncontended read lock per forward and
+    /// hands the adapter `None`, which costs one branch per resolved tensor and no lock per
+    /// dispatch.
+    ///
+    /// Same drop-ordering/ownership story as `moe_pager`/`bda_weight_arena` above: each alias is a
+    /// BDA sub-tensor whose block holds an `Arc<VulkanShared>` clone, so it must be dropped before
+    /// `shared` (declared last) or the backend leaks the device.
+    weight_aliases: std::sync::RwLock<crate::pager::WeightAliases>,
     /// Placeholder for kernel bindings an op leaves unused — see [`Self::unused_binding`].
     unused_binding: OnceLock<Box<dyn Buffer>>,
     /// RoPE frequency tables on the device — see [`Self::rope_freq_table`].
@@ -4082,6 +4093,7 @@ impl VulkanBackend {
             moe_pager: Mutex::new(None),
             dense_pager: Mutex::new(None),
             bda_weight_arena: Mutex::new(None),
+            weight_aliases: std::sync::RwLock::new(crate::pager::WeightAliases::default()),
             unused_binding: OnceLock::new(),
             rope_freq_tables: Mutex::new(HashMap::new()),
             cfg,
@@ -4720,6 +4732,122 @@ impl VulkanBackend {
             .as_mut()
             .expect("register_paged_expert called before init_moe_pager")
             .register(role, buf_id, source, n_expert)
+    }
+
+    /// Promote ONE paged MoE layer into resident VRAM (plan 14, slice P): upload each of the
+    /// layer's role banks into an owned `BufferUsage::Weights` buffer, alias the layer's
+    /// placeholder buffers to them (see `pager::WeightAliases`) so the adapter's resident
+    /// `MoeFfn` arm reads them, and then unregister the layer from the pager — all roles
+    /// together, because the paged check reads only the gate role.
+    ///
+    /// `buf_ids` are the layer's placeholder identities (`pager::buffer_identity`), one per role
+    /// tensor — the set `register_paged_expert` was called with. A layer that is resident or
+    /// already promoted has none of them registered: `Ok(())`, nothing done.
+    ///
+    /// Call it between forwards, never during one. It stops the background fill reader first, so
+    /// nothing is read or admitted for a layer the pager is about to stop owning.
+    ///
+    /// Failure is atomic with respect to the pager: every buffer is allocated and filled before
+    /// any alias is installed or any registration removed, so a refused allocation (the VRAM
+    /// guard, the addressing cap, the driver) drops the buffers it made and leaves the aliases
+    /// untouched and the layer registered and paged exactly as before — the run keeps working the
+    /// way it did. That is the failure mode worth guaranteeing: promotion is an optimization a run
+    /// may never get.
+    ///
+    /// The bytes come from where the pager serves them (the mmap'd bank, or the pool's host tier),
+    /// never from the arena: an expert may be in either, and one copy of the source is what every
+    /// residency state needs.
+    pub fn promote_moe_layer(&self, buf_ids: &[usize]) -> Result<()> {
+        // One lock section: snapshot what to upload and stop the layer's fills. Nothing holds the
+        // session across the uploads below.
+        let (stopped, banks) = {
+            let mut guard = self.moe_pager.lock().unwrap();
+            let Some(sess) = guard.as_mut() else {
+                return Ok(()); // no paged model: nothing is paged, nothing to promote
+            };
+            let banks = sess.layer_banks(buf_ids);
+            if banks.is_empty() {
+                return Ok(()); // resident already, or promoted already
+            }
+            (sess.stop_fills(), banks)
+        };
+        // Joining the reader thread waits for its read in progress: outside the session's lock.
+        drop(stopped);
+
+        let resident = self.upload_resident_layer(&banks);
+        // Aliases before unregistration, both only once every role is resident — and under the
+        // same lock order the adapter uses (`weight_aliases` then `moe_pager`), so a forward that
+        // starts in between finds the alias and records against the resident bank.
+        let mut aliases = self.weight_aliases.write().unwrap();
+        let mut guard = self.moe_pager.lock().unwrap();
+        let sess = guard
+            .as_mut()
+            .ok_or_else(|| be("promote_moe_layer: the MoE pager session went away"))?;
+        sess.commit_promotion(&mut aliases, buf_ids, resident)?;
+        Ok(())
+    }
+
+    /// Allocate one resident `Weights` buffer per role of `banks` and fill it with that role's
+    /// whole expert bank (see [`MoePagerSession::bank_bytes`] for where the bytes come from). The
+    /// buffer is padded to a whole `u32` exactly as a resident weight upload is — the resident
+    /// kernels read the tail in 4-byte units.
+    ///
+    /// All-or-nothing: a refused allocation or upload drops whatever was made so far and returns
+    /// the error, so the caller can leave the pager untouched (see [`Self::promote_moe_layer`]).
+    fn upload_resident_layer(
+        &self,
+        banks: &[(usize, crate::pager::Role, crate::pager::ExpertSource, usize)],
+    ) -> Result<Vec<(usize, Box<dyn Buffer>)>> {
+        let mut resident = Vec::with_capacity(banks.len());
+        for (buf_id, role, source, n_expert) in banks {
+            let bytes = source.stride_bytes.checked_mul(*n_expert).ok_or_else(|| {
+                be(format!(
+                    "promote_moe_layer: a {role:?} bank of {n_expert} experts x {} bytes overflows",
+                    source.stride_bytes
+                ))
+            })?;
+            let bank = {
+                let guard = self.moe_pager.lock().unwrap();
+                guard
+                    .as_ref()
+                    .ok_or_else(|| be("promote_moe_layer: the MoE pager session went away"))?
+                    .bank_bytes(*buf_id)?
+            };
+            debug_assert_eq!(
+                bank.len(),
+                bytes,
+                "bank_bytes sized the bank it was asked for"
+            );
+            let padded = crate::linear::pad_to_u32_align(&bank);
+            let buffer = self.alloc_uninit(padded.len(), BufferUsage::Weights)?;
+            self.upload(buffer.as_ref(), &padded)?;
+            resident.push((*buf_id, buffer));
+        }
+        Ok(resident)
+    }
+
+    /// Whether any paged expert bank has been promoted into resident VRAM — `false` for every run
+    /// that never promotes a layer. The decode-replay gate reads it: a recording bakes the bound
+    /// buffers' identities, and a promotion moves a layer's bytes to a buffer the tape was not
+    /// recorded from (see `adapter::replays`).
+    pub(crate) fn has_weight_aliases(&self) -> bool {
+        !self.weight_aliases.read().unwrap().is_empty()
+    }
+
+    /// The resident replacements for promoted expert banks, held for one forward.
+    ///
+    /// The lock is taken even when the map is empty, and that is the point of returning it rather
+    /// than an `Option`: holding it is what keeps a promotion from landing between a forward's
+    /// snapshot and its paged-or-resident decision (which would leave it reading a placeholder
+    /// after the layer was unregistered). With no aliases — every run that never promotes — it is
+    /// an uncontended read lock taken once per forward, no allocation, and the caller's `None`
+    /// drops per-resolution cost to one branch.
+    pub(crate) fn weight_aliases(
+        &self,
+    ) -> std::sync::RwLockReadGuard<'_, crate::pager::WeightAliases> {
+        self.weight_aliases
+            .read()
+            .expect("weight alias lock is never poisoned")
     }
 
     /// `INFR_PAGER_STATS=1` reporting hook — a no-op when no paged model is loaded. Also where

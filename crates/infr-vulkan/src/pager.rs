@@ -803,6 +803,7 @@ fn stats_suffix(s: &PagerStats) -> String {
 /// in this codebase (`Op::MoeFfn`'s doc), so `stride_bytes` locates any expert with no
 /// quant-format-specific math — the two arms differ only in whether that slice is reached through
 /// the mapping or read from the file.
+#[derive(Clone)]
 pub enum ExpertBytes {
     /// One zero-copy view of the whole per-layer bank; expert `e` is the `e`-th equal-size slice.
     Mmap(Arc<dyn AsRef<[u8]> + Send + Sync>),
@@ -816,6 +817,7 @@ pub enum ExpertBytes {
 /// Where one paged layer's per-role expert bank lives ([`ExpertBytes`]), plus the byte stride of
 /// ONE expert within it. The mmap arm keeps the bank alive via `Arc` — see `infr_gguf::TensorBytes`,
 /// which that trait object mirrors without infr-vulkan taking a dependency on infr-gguf.
+#[derive(Clone)]
 pub struct ExpertSource {
     pub bytes: ExpertBytes,
     pub stride_bytes: usize,
@@ -835,17 +837,74 @@ struct Pool {
     /// This pool's tier BELOW VRAM, holding one block per expert (see [`ExpertBytes::Host`]), or
     /// `None` to read every miss from the mmap.
     host: Option<Arc<HostPager>>,
-    /// Blocks registered into this pool: the experts of every layer [`MoePagerSession::register`]
-    /// placed here.
-    registered: usize,
 }
 
-impl Pool {
-    /// Whether the arena has a slot for every block registered into it, so that nothing it ever
-    /// admits displaces another block — the condition under which a fill is free of eviction, now
-    /// and later (see [`MoePagerSession::request_fills`]).
-    fn holds_every_block(&self) -> bool {
-        self.registered <= self.pager.n_slots()
+/// [`MoePagerSession`]'s per-tensor registration table and the per-pool expert counts derived from
+/// it. Pure bookkeeping — no device, no buffers — so the promotion path's register/take-back
+/// arithmetic is testable without a GPU (see `commit_promotion`).
+struct Registrations {
+    /// `buffer_identity(placeholder)` -> (role, pool index, this layer's expert source, its expert
+    /// count — what `stage_role` checks a routed id against), for every PAGED `_exps` tensor. A
+    /// non-paged layer's gate/up/down buffer is never registered here — the adapter's lookup
+    /// simply misses and falls through to the ordinary resident-weight path.
+    sources: HashMap<usize, (Role, usize, ExpertSource, u32)>,
+    /// Per pool: how many experts are registered into it — the experts of every layer
+    /// [`MoePagerSession::register`] placed there. A pool with a slot for each of them never
+    /// displaces one block to admit another (see [`MoePagerSession::request_fills`]).
+    registered: Vec<usize>,
+}
+
+impl Registrations {
+    fn new(n_pools: usize) -> Self {
+        Self {
+            sources: HashMap::new(),
+            registered: vec![0; n_pools],
+        }
+    }
+
+    /// Record `buf_id` as `pool`'s, giving back the experts an earlier registration of the same
+    /// tensor held.
+    fn insert(
+        &mut self,
+        buf_id: usize,
+        role: Role,
+        pool: usize,
+        source: ExpertSource,
+        n_expert: u32,
+    ) {
+        if let Some((_, old_pool, _, old_n)) =
+            self.sources.insert(buf_id, (role, pool, source, n_expert))
+        {
+            self.registered[old_pool] -= old_n as usize;
+        }
+        self.registered[pool] += n_expert as usize;
+    }
+
+    /// Take every role of one layer out together. All of them at once, because the adapter's
+    /// paged check reads only the gate role: unregistering the gate alone would send the layer
+    /// down the resident arm while `up`/`down` were still served by the pager.
+    fn unregister_layer(&mut self, buf_ids: &[usize]) {
+        for &buf_id in buf_ids {
+            if let Some((_, pool, _, n)) = self.sources.remove(&buf_id) {
+                self.registered[pool] -= n as usize;
+            }
+        }
+    }
+
+    /// Every registered role of one layer, as `(buf_id, role, source, n_expert)`, in `buf_ids`
+    /// order. A tensor named twice in `buf_ids` (a fused gate_up bank binds the same placeholder to
+    /// `gate_exps` and `up_exps`) appears once: the session registered it once.
+    fn layer_banks(&self, buf_ids: &[usize]) -> Vec<(usize, Role, ExpertSource, usize)> {
+        let mut seen = std::collections::HashSet::new();
+        buf_ids
+            .iter()
+            .filter(|b| seen.insert(**b))
+            .filter_map(|&b| {
+                self.sources
+                    .get(&b)
+                    .map(|(role, _, src, n)| (b, *role, src.clone(), *n as usize))
+            })
+            .collect()
     }
 }
 
@@ -859,11 +918,8 @@ impl Pool {
 /// cost, zero behavior change on the common (fits-in-VRAM) path.
 pub struct MoePagerSession {
     pools: Vec<Pool>,
-    /// `buffer_identity(placeholder)` -> (role, pool index, this layer's expert source, its expert
-    /// count — what `stage_role` checks a routed id against), for every PAGED `_exps` tensor. A
-    /// non-paged layer's gate/up/down buffer is never registered here — the adapter's lookup
-    /// simply misses and falls through to the ordinary resident-weight path.
-    sources: HashMap<usize, (Role, usize, ExpertSource, u32)>,
+    /// Which placeholder tensors are paged, and each pool's expert count (see [`Registrations`]).
+    regs: Registrations,
     /// Pinned staging RING for the recorded-upload path ([`GpuPager::touch_staged`]): two
     /// fence-rotated halves of [`Self::ring_half_bytes`] each, so the CPU stages the next
     /// segment's misses while the GPU executes the previous one (see
@@ -1252,6 +1308,64 @@ pub struct MoePagerLayout {
 /// `Config` (`INFR_PAGER_RING`), so the caller passes it in.
 pub use infr_core::pager::ring_bytes;
 
+/// Resident replacements for paged expert banks (plan 14, slice A): the identity (see
+/// [`buffer_identity`]) of the placeholder buffer one paged `_exps` tensor was bound to -> the
+/// resident `BufferUsage::Weights` buffer that now holds that tensor's bytes. The adapter consults
+/// it whenever it resolves a bound tensor, so the resident arm reads the promoted bank instead of
+/// the placeholder.
+///
+/// Empty for every run that never promotes a layer, which is the whole hot path's cost: the
+/// adapter takes one uncontended read lock per forward, sees the empty map and passes `None` down,
+/// so every resolution is one `None` branch. A promotion takes the same lock for its insert, and
+/// `VulkanBackend::weight_aliases` holds the read side for a whole forward — so a bank's bytes
+/// cannot move under a dispatch that is already recording.
+#[derive(Default)]
+pub struct WeightAliases {
+    resident: HashMap<usize, Box<dyn Buffer>>,
+}
+
+impl WeightAliases {
+    /// Install `resident` (`buf_id` -> buffer) as replacements, dropping any buffer it replaces.
+    pub(crate) fn install(&mut self, resident: Vec<(usize, Box<dyn Buffer>)>) {
+        for (buf_id, buffer) in resident {
+            drop(self.resident.insert(buf_id, buffer));
+        }
+    }
+
+    /// The buffer that replaced `buf_id`'s bytes — `None` for every tensor, on every run that
+    /// never promotes a layer.
+    pub fn get(&self, buf_id: usize) -> Option<&dyn Buffer> {
+        self.resident.get(&buf_id).map(|b| b.as_ref())
+    }
+
+    /// Whether any alias is installed — the check that decides whether a forward passes the map
+    /// down to `resolve` at all.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.resident.is_empty()
+    }
+}
+
+/// Commit one promoted layer: alias each of its placeholders to the resident buffer that now holds
+/// its bytes, then take the layer out of the pager. Aliases go in FIRST — a forward that lands
+/// between the two must find the alias (resident arm) rather than the registration (paged arm) for
+/// bytes that are now in the resident buffer; the reverse order would leave the resident arm
+/// reading the placeholder.
+///
+/// `resident` is `Err` when an allocation or an upload was refused. Then nothing at all changes:
+/// no alias is installed, and the layer stays registered and paged, so the run keeps working
+/// exactly as it did before the attempt. Split out of [`MoePagerSession`] (no device in its inputs)
+/// so that rule is testable without a GPU.
+fn commit_promotion(
+    aliases: &mut WeightAliases,
+    regs: &mut Registrations,
+    buf_ids: &[usize],
+    resident: Result<Vec<(usize, Box<dyn Buffer>)>>,
+) -> Result<()> {
+    aliases.install(resident?);
+    regs.unregister_layer(buf_ids);
+    Ok(())
+}
+
 impl MoePagerSession {
     /// [`GpuPager::forget_unsubmitted`] over every pool: recording `serial` is being discarded.
     /// The fill staging slots its copies would have read are free again.
@@ -1288,7 +1402,6 @@ impl MoePagerSession {
                 slot_bytes: spec.slot_bytes,
                 pager,
                 host: spec.host.clone(),
-                registered: 0,
             });
             max_slot = max_slot.max(spec.slot_bytes);
         }
@@ -1310,7 +1423,7 @@ impl MoePagerSession {
         let tape = vk.alloc_uninit(tape_words * 4, BufferUsage::Staging)?;
         Ok(Self {
             pools,
-            sources: HashMap::new(),
+            regs: Registrations::new(layout.pools.len()),
             ring,
             ring_half_bytes,
             tape,
@@ -1379,20 +1492,144 @@ impl MoePagerSession {
                 }
             }
         }
-        if let Some((_, old_pool, _, old_n)) = self
-            .sources
-            .insert(buf_id, (role, pool, source, n_expert as u32))
-        {
-            self.pools[old_pool].registered -= old_n as usize;
-        }
-        self.pools[pool].registered += n_expert;
+        self.regs
+            .insert(buf_id, role, pool, source, n_expert as u32);
         Ok(())
+    }
+
+    /// Every registered role of one paged layer, in `buf_ids` order, with each role's placeholder
+    /// identity: `(buf_id, role, where its bytes live, n_expert)`. `buf_ids` are the layer's
+    /// `_exps` tensors' placeholder identities (see [`buffer_identity`]). A tensor named twice (a
+    /// fused gate_up bank binds one handle to `gate_exps` and `up_exps`) appears once — the layer
+    /// registered it once. Empty for a layer that is resident or already promoted.
+    pub fn layer_banks(&self, buf_ids: &[usize]) -> Vec<(usize, Role, ExpertSource, usize)> {
+        self.regs.layer_banks(buf_ids)
+    }
+
+    /// [`Self::layer_banks`] without the placeholder identity: what a caller sizing a resident
+    /// copy from needs — each role, where the pager serves its bytes, and its expert count.
+    pub fn layer_sources(&self, buf_ids: &[usize]) -> Vec<(Role, ExpertSource, usize)> {
+        self.regs
+            .layer_banks(buf_ids)
+            .into_iter()
+            .map(|(_, role, source, n_expert)| (role, source, n_expert))
+            .collect()
+    }
+
+    /// Take one layer out of the pager — every role of it together, because the adapter's paged
+    /// check reads only the gate role (`MoeFfn`'s `gate_exps`); unregistering the gate alone would
+    /// send the layer down the resident arm while `up`/`down` were still served by the pager. Each
+    /// pool's registered count drops by the experts it held, so `holds_every_expert` and
+    /// `fills_layer` see the smaller set from here on. The layer's blocks stay in their arena slots
+    /// — nothing dispatches them again, and an ordinary miss of a still-paged layer overwrites
+    /// them — and its fill cursor goes with the registration.
+    ///
+    /// Call [`Self::stop_fills`] first: a fill already posted for these blocks would otherwise be
+    /// admitted into the arena after the layer left the session.
+    pub fn unregister_layer(&mut self, buf_ids: &[usize]) {
+        for &buf_id in buf_ids {
+            if let Some((_, _, src, _)) = self.regs.sources.get(&buf_id) {
+                self.fills.layers.remove(&src.layer_base);
+            }
+        }
+        self.regs.unregister_layer(buf_ids);
+    }
+
+    /// `buf_id`'s whole expert bank in host memory, read from exactly where the pager serves it:
+    /// the mmap'd bank copied out, or the pool's host tier read one expert at a time with the same
+    /// [`HostPager::read`] a miss uses. It never reads the arena, so the bytes a promotion uploads
+    /// do not depend on which experts happen to be resident at that moment.
+    pub fn bank_bytes(&self, buf_id: usize) -> Result<Vec<u8>> {
+        let (_, pool, src, n) = self
+            .regs
+            .sources
+            .get(&buf_id)
+            .ok_or_else(|| be("moe pager: bank of an unregistered buffer"))?;
+        let total = src.stride_bytes.checked_mul(*n as usize).ok_or_else(|| {
+            be(format!(
+                "moe pager: a {n}-expert bank of {} bytes each overflows",
+                src.stride_bytes
+            ))
+        })?;
+        let mut bytes = vec![0u8; total];
+        match &src.bytes {
+            ExpertBytes::Mmap(bank) => {
+                let bank = expert_bytes(bank);
+                let got = bank.get(..total).ok_or_else(|| {
+                    be(format!(
+                        "moe pager: a layer bank of {total} bytes is longer than its {}-byte source",
+                        bank.len()
+                    ))
+                })?;
+                bytes.copy_from_slice(got);
+            }
+            ExpertBytes::Host => {
+                let host = self.pools[*pool].host.as_ref().ok_or_else(|| {
+                    be(format!(
+                        "moe pager: expert bank {buf_id} is host-backed but its pool has no host tier"
+                    ))
+                })?;
+                for e in 0..*n as usize {
+                    let at = e * src.stride_bytes;
+                    host.read(
+                        src.layer_base + e as u32,
+                        &mut bytes[at..at + src.stride_bytes],
+                    )?;
+                }
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// Stop the background fill reader and take back every fill it was asked for, because the
+    /// session is about to stop owning a layer ([`Self::unregister_layer`]): a job already posted
+    /// would be read for blocks the pager no longer holds, and the reader is writing into staging
+    /// memory the promotion is about to free.
+    ///
+    /// [`Self::end_forward`] stops the reader only when that forward asked for nothing; this stops
+    /// it regardless, which is what a promotion between forwards needs. Like `end_forward` it
+    /// hands the reader back rather than stopping it here — dropping the returned value joins its
+    /// thread, so drop it after releasing the session's lock. A recording whose staged copy may
+    /// still read that thread's memory keeps the reader (and its held slots) alive until
+    /// [`Self::fills_copied`] reports it ran.
+    pub fn stop_fills(&mut self) -> StoppedFillReader {
+        let fills = &mut self.fills;
+        if let Some(reader) = &fills.reader {
+            drop(reader.cancel_queued());
+        }
+        fills.in_flight.clear();
+        fills.layers.clear();
+        fills.asked = false;
+        if fills.staged.is_empty() {
+            StoppedFillReader(fills.reader.take())
+        } else {
+            StoppedFillReader(None)
+        }
+    }
+
+    /// Commit one promoted layer: alias each of its placeholders to the resident buffer that now
+    /// holds its bytes ([`commit_promotion`]).
+    ///
+    /// `resident` is `Err` when an allocation or an upload was refused. Then nothing at all
+    /// changes: no alias is installed, and the layer stays registered and paged, so the run keeps
+    /// working exactly as it did before the attempt — promotion is an optimization a run may
+    /// never get.
+    pub(crate) fn commit_promotion(
+        &mut self,
+        aliases: &mut WeightAliases,
+        buf_ids: &[usize],
+        resident: Result<Vec<(usize, Box<dyn Buffer>)>>,
+    ) -> Result<()> {
+        commit_promotion(aliases, &mut self.regs, buf_ids, resident)
     }
 
     /// Whether `buf_id` (see [`buffer_identity`]) is a registered paged tensor of `role` — the
     /// adapter's per-`MoeFfn` dispatch check.
     pub fn is_paged(&self, role: Role, buf_id: usize) -> bool {
-        self.sources.get(&buf_id).is_some_and(|(r, ..)| *r == role)
+        self.regs
+            .sources
+            .get(&buf_id)
+            .is_some_and(|(r, ..)| *r == role)
     }
 
     /// The shared upload ring / its per-half capacity (see the `ring` field's doc). The CURSOR
@@ -1416,7 +1653,7 @@ impl MoePagerSession {
     /// block group of its pool, whose resident count the pager keeps (`Pager::group_is_resident`).
     /// `false` for an unregistered buffer, or an `n_expert` other than the layer registered with.
     pub fn all_resident(&self, buf_id: usize, n_expert: usize) -> bool {
-        match self.sources.get(&buf_id) {
+        match self.regs.sources.get(&buf_id) {
             Some((_, pool, src, n)) if *n as usize == n_expert => {
                 self.pools[*pool].pager.is_group_resident(src.layer_base)
             }
@@ -1440,6 +1677,7 @@ impl MoePagerSession {
     /// the slots the window names are ordered against later copies by the adapter's barriers.
     pub fn touch_all_hits(&mut self, buf_id: usize, n_expert: usize) -> Result<()> {
         let (_, pool, src, n) = self
+            .regs
             .sources
             .get(&buf_id)
             .ok_or_else(|| be("moe pager: touch on an unregistered buffer"))?;
@@ -1465,6 +1703,7 @@ impl MoePagerSession {
     /// WITHIN the same batch; the epoch protection must span them).
     pub fn begin_batch(&mut self, buf_id: usize) -> Result<()> {
         let (_, pool, ..) = self
+            .regs
             .sources
             .get(&buf_id)
             .ok_or_else(|| be("moe pager: begin_batch on an unregistered buffer"))?;
@@ -1498,6 +1737,7 @@ impl MoePagerSession {
     ) -> Result<usize> {
         let (pool_idx, stride, layer_base, bytes_arc) = {
             let (_, pool, src, n_expert) = self
+                .regs
                 .sources
                 .get(&buf_id)
                 .ok_or_else(|| be("moe pager: stage on an unregistered buffer"))?;
@@ -1578,9 +1818,9 @@ impl MoePagerSession {
     /// only this one's) — the condition [`Self::request_fills`] requires. `false` for an
     /// unregistered buffer.
     pub fn holds_every_expert(&self, buf_id: usize) -> bool {
-        self.sources
-            .get(&buf_id)
-            .is_some_and(|(_, pool, ..)| self.pools[*pool].holds_every_block())
+        self.regs.sources.get(&buf_id).is_some_and(|(_, pool, ..)| {
+            self.regs.registered[*pool] <= self.pools[*pool].pager.n_slots()
+        })
     }
 
     /// Whether the layer whose roles' tensors are `buf_ids` fills: every role's pool holds every
@@ -1622,7 +1862,7 @@ impl MoePagerSession {
         // (pool, layer base, expert count, source) per role; registered, per the check above.
         let roles: Vec<(usize, u32, u32, &ExpertSource)> = buf_ids
             .iter()
-            .filter_map(|b| self.sources.get(b))
+            .filter_map(|b| self.regs.sources.get(b))
             .map(|(_, pool, src, n)| (*pool, src.layer_base, *n, src))
             .collect();
         let Some(&(_, layer, ..)) = roles.first() else {
@@ -1939,6 +2179,7 @@ impl MoePagerSession {
         n_expert: usize,
     ) -> Result<u32> {
         let (_, pool, src, _) = self
+            .regs
             .sources
             .get(&buf_id)
             .ok_or_else(|| be("moe pager: lut_window on an unregistered buffer"))?;
@@ -1971,6 +2212,7 @@ impl MoePagerSession {
 
     fn pool_of(&self, buf_id: usize) -> Result<&Pool> {
         let (_, pool, ..) = self
+            .regs
             .sources
             .get(&buf_id)
             .ok_or_else(|| be("moe pager: arena/lut lookup on an unregistered buffer"))?;
@@ -3044,5 +3286,157 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(sess.fill_slots_held(), 0);
+    }
+
+    // ─── Promotion of one paged layer (plan 14, slices A/P) ───────────────────────────────────
+
+    /// A device-free stand-in for a resident expert bank: the promotion's bookkeeping never reads
+    /// a byte, only holds the buffer.
+    struct FakeBank(Vec<u8>);
+
+    impl Buffer for FakeBank {
+        fn len_bytes(&self) -> usize {
+            self.0.len()
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    fn mmap_source(stride_bytes: usize, layer_base: u32) -> ExpertSource {
+        ExpertSource {
+            bytes: ExpertBytes::Mmap(Arc::new(vec![0u8; stride_bytes])),
+            stride_bytes,
+            layer_base,
+        }
+    }
+
+    /// The whole promotion bookkeeping of one layer: its three roles register into three pools
+    /// four experts each, and taking the layer back out must give every pool exactly those four
+    /// back — not three, not five, and never twice for a tensor named twice.
+    #[test]
+    fn unregistering_a_layer_gives_back_exactly_its_experts() {
+        let (gate, up, down) = (10usize, 11usize, 12usize);
+        let mut regs = Registrations::new(3);
+        regs.insert(gate, Role::Gate, 0, mmap_source(64, 0), 4);
+        regs.insert(up, Role::Up, 1, mmap_source(96, 0), 4);
+        regs.insert(down, Role::Down, 2, mmap_source(128, 0), 4);
+        assert_eq!(regs.registered, vec![4, 4, 4]);
+        let banks = regs.layer_banks(&[gate, up, down]);
+        assert_eq!(
+            banks
+                .iter()
+                .map(|(id, role, src, n)| (*id, *role, src.stride_bytes, *n))
+                .collect::<Vec<_>>(),
+            vec![
+                (gate, Role::Gate, 64, 4),
+                (up, Role::Up, 96, 4),
+                (down, Role::Down, 128, 4),
+            ]
+        );
+
+        regs.unregister_layer(&[gate, up, down]);
+        assert_eq!(regs.registered, vec![0, 0, 0]);
+        assert!(regs.layer_banks(&[gate, up, down]).is_empty());
+        assert!(regs.sources.is_empty());
+
+        // Taking the same layer back again is a no-op, never an underflow.
+        regs.unregister_layer(&[gate, up, down]);
+        assert_eq!(regs.registered, vec![0, 0, 0]);
+    }
+
+    /// A fused gate_up bank binds one placeholder to both `gate_exps` and `up_exps`, so the layer
+    /// names that tensor twice: it is one registration, one role, and one expert count — taking it
+    /// back twice must not decrement its pool twice.
+    #[test]
+    fn a_fused_gate_up_bank_is_one_registration() {
+        let id = 7usize;
+        let mut regs = Registrations::new(2);
+        regs.insert(id, Role::Gate, 0, mmap_source(64, 0), 4);
+        regs.insert(9, Role::Down, 1, mmap_source(128, 0), 4);
+
+        let banks = regs.layer_banks(&[id, id, 9, id]);
+        assert_eq!(
+            banks.iter().map(|(id, ..)| *id).collect::<Vec<_>>(),
+            vec![id, 9],
+            "a repeated placeholder is one role"
+        );
+        assert_eq!(regs.registered, vec![4, 4]);
+
+        regs.unregister_layer(&[id, id, 9, id]);
+        assert_eq!(regs.registered, vec![0, 0]);
+    }
+
+    /// A promotion commits only once every role's bytes are resident. Here the allocation/upload
+    /// step is refused: no alias may be installed and the layer must stay registered and paged,
+    /// so the run goes on working exactly as it did before the attempt.
+    #[test]
+    fn a_refused_allocation_leaves_the_layer_registered_and_unaliased() {
+        let (gate, up, down) = (10usize, 11usize, 12usize);
+        let ids = [gate, up, down];
+        let mut regs = Registrations::new(3);
+        regs.insert(gate, Role::Gate, 0, mmap_source(64, 0), 4);
+        regs.insert(up, Role::Up, 1, mmap_source(96, 0), 4);
+        regs.insert(down, Role::Down, 2, mmap_source(128, 0), 4);
+        let mut aliases = WeightAliases::default();
+
+        let err = commit_promotion(
+            &mut aliases,
+            &mut regs,
+            &ids,
+            Err(be("VRAM budget exceeded: 100 MiB requested")),
+        )
+        .expect_err("a refused allocation must not be reported as a promotion");
+        assert!(err.to_string().contains("VRAM budget exceeded"), "{err}");
+
+        assert!(aliases.is_empty(), "a refused promotion installed an alias");
+        assert!(
+            aliases.get(gate).is_none() && aliases.get(up).is_none() && aliases.get(down).is_none()
+        );
+        assert_eq!(
+            regs.registered,
+            vec![4, 4, 4],
+            "a refused promotion gave the layer's experts back"
+        );
+        assert_eq!(
+            regs.layer_banks(&ids).len(),
+            3,
+            "a refused promotion unregistered the layer"
+        );
+        // And the layer is still paged: the adapter's gate-role check reads the registration.
+        assert_eq!(regs.sources.get(&gate).map(|(r, ..)| *r), Some(Role::Gate));
+    }
+
+    /// The other side of the same rule, with exact values: a promotion that has every role
+    /// resident installs one alias per role — each naming its own buffer — and only then takes the
+    /// layer out of the pager, so a forward that lands in between reads the resident bytes.
+    #[test]
+    fn a_complete_promotion_aliases_every_role_then_unregisters() {
+        let (gate, up, down) = (10usize, 11usize, 12usize);
+        let ids = [gate, up, down];
+        let mut regs = Registrations::new(3);
+        regs.insert(gate, Role::Gate, 0, mmap_source(64, 0), 4);
+        regs.insert(up, Role::Up, 1, mmap_source(96, 0), 4);
+        regs.insert(down, Role::Down, 2, mmap_source(128, 0), 4);
+        let mut aliases = WeightAliases::default();
+
+        commit_promotion(
+            &mut aliases,
+            &mut regs,
+            &ids,
+            Ok(vec![
+                (gate, Box::new(FakeBank(vec![1u8; 4 * 64]))),
+                (up, Box::new(FakeBank(vec![2u8; 4 * 96]))),
+                (down, Box::new(FakeBank(vec![3u8; 4 * 128]))),
+            ]),
+        )
+        .expect("a complete promotion commits");
+
+        assert!(!aliases.is_empty());
+        assert_eq!(aliases.get(gate).map(Buffer::len_bytes), Some(4 * 64));
+        assert_eq!(aliases.get(up).map(Buffer::len_bytes), Some(4 * 96));
+        assert_eq!(aliases.get(down).map(Buffer::len_bytes), Some(4 * 128));
+        assert_eq!(regs.registered, vec![0, 0, 0]);
+        assert!(regs.layer_banks(&ids).is_empty());
     }
 }

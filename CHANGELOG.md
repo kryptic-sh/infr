@@ -76,6 +76,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`infr_vulkan::VulkanBackend::promote_moe_layer`** moves one paged MoE
+  layer's expert banks into resident `Weights` buffers and aliases the layer's
+  placeholder bindings to them, so the resident `MoeFfn` arm runs for a layer
+  the pager had been serving. It is atomic with respect to the pager: every bank
+  is allocated and filled before any alias is installed or registration removed,
+  so a refused allocation leaves the layer registered and paged exactly as
+  before. A promoted run is bit-identical to a resident one, and decode replay
+  is refused once any alias exists (a recording bakes the bound handles, which
+  do not move). **Nothing calls it yet** — plan 14's policy slice is what
+  promotes: until then it is the mechanism, exercised by its own test.
 - **Ladder-valued tuning parameters**: a parameter may now be `auto` (its
   built-in ladder), a fixed number, or a ladder written
   `value@threshold;value@threshold;…` (a threshold is a multiple of the

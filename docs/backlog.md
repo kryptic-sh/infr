@@ -308,15 +308,33 @@ _quantizer_ convention (ties away from zero) instead of whatever the driver's
 become. That convention is right for determinism and is not automatically closer
 to a reference that never quantizes — here it is measurably further.
 
-**Next step, in order of cost:** split S4's two halves in `quant_q8` (keep
-`math_div` for the scales; revert `math_round` to the driver's `round`) and
-re-measure this cell — that isolates rounding from division in one run.
-Whichever half is responsible, the owner's rule decides: a row that fails is not
-widened to fit, so either that half is reverted for the int8 quantizers (losing
-determinism there, which plan 24 S4 exists to provide) or the distance is fixed
-at its cause. Until then **S4's determinism and this row's accuracy are in
-conflict on the non-coopmat int8 path**, and that conflict is the top accuracy
-item.
+**Split measured (2026-12-03), and the answer is not "one half is wrong".** Same
+cell and command, `quant_q8.comp` edited only:
+
+| `quant_q8.comp`               | worst KL @ pos 13 |     mean KL | against 0.52 / 2.7e-2 |
+| ----------------------------- | ----------------: | ----------: | --------------------- |
+| pre-S4: driver `round`, `/`   |            0.4083 |     2.03e-2 | inside both           |
+| S4: `math_round`, `math_div`  |            0.5175 |     6.38e-2 | mean 2.4× over        |
+| A: driver `round`, `math_div` |        **0.1443** |     2.31e-2 | inside both           |
+| B: `math_round`, `/`          |        **0.1031** | **9.63e-3** | inside both, best     |
+
+Each half ALONE is better than either the old pair or S4's pair; only both
+together are bad. The mechanism is a tie-point bias: with both the scale and the
+reciprocal correctly rounded, more activations land exactly on `.5`, and
+ties-away-from-zero then rounds every one of them up, biasing the whole block;
+with either the old divisor or the driver's round, fewer exact ties are hit.
+
+**So the fix is the tie rule, not the determinism.** The next experiment is a
+deterministic **ties-to-even** rounding in `math.glsl` (exact, bit-built like
+`math_round`) used by the int8 quantizers: it removes the upward bias, keeps the
+scale on `math_div`, and stays driver-independent. If that measures near A/B, S4
+keeps its determinism with the right rule and `math_round`'s ties-away is kept
+only where a caller needs the CPU quantizer's convention. Whichever half is
+responsible, the owner's rule decides: a row that fails is not widened to fit,
+so either that half is reverted for the int8 quantizers (losing determinism
+there, which plan 24 S4 exists to provide) or the distance is fixed at its
+cause. Until then **S4's determinism and this row's accuracy are in conflict on
+the non-coopmat int8 path**, and that conflict is the top accuracy item.
 
 `docs/gpu-tolerance.md` "Mixing f32 and int8 prefill Linears" records gemma-3-1b
 Q4_K_M's Int8 (`gpu`) row, prompt 1, prefill, on the XTX with the coopmat tier

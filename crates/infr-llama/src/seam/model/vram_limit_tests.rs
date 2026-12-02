@@ -2026,7 +2026,12 @@ mod tests {
     /// model's expert banks can page, and the default-context fit now prices that before it
     /// refuses (`SeamModel::paged_preload_fit`). Qwen3-30B-A3B at the 10 GiB room: pricing every
     /// expert resident leaves 0 tokens (the refusal B-VRAM-LIMIT-REFUSES-STREAM saw), while
-    /// pricing what stays resident beside the pager's arena floor leaves a usable window.
+    /// pricing what stays resident beside the pager's arenas and upload ring leaves a usable
+    /// window.
+    ///
+    /// The paged fit is priced exactly as `paged_load_held` prices it: the resident tensors the
+    /// binder does not page (`moe_bank_pages`, the arena floor's units), the pager's arena floor
+    /// and upload ring, the upload staging and the post-load reserve.
     ///
     /// GPU-free: the arithmetic only, from the model's real geometry.
     #[test]
@@ -2046,6 +2051,24 @@ mod tests {
             "a {floor}-byte pager floor against {} expert bytes",
             fp.expert
         );
+        // The binder pages an expert bank in a model layer and nothing else; a bank past the
+        // model's layers is uploaded resident, so the fit must price it there.
+        assert!(crate::seam::moe_bank_pages(
+            "blk.0.ffn_gate_exps.weight",
+            &cfg
+        ));
+        assert!(!crate::seam::moe_bank_pages("blk.0.attn_q.weight", &cfg));
+        assert!(!crate::seam::moe_bank_pages(
+            &format!("blk.{}.ffn_gate_exps.weight", cfg.n_layer),
+            &cfg
+        ));
+        // A Vulkan load's `weight_load_cost`, whose `staging` is the 4 x 32 MiB upload ring.
+        let cost = infr_vulkan::WeightLoadCost {
+            align: 256,
+            block_min: 64 << 20,
+            staging: (4 * 32) << 20,
+        };
+        let reserve = crate::seam::POST_KV_DEVICE_RESERVE;
         let vram = infr_vulkan::VramInfo {
             total: PAGED_ROOM,
             available: PAGED_ROOM - MIB,
@@ -2065,11 +2088,25 @@ mod tests {
             )
             .expect("an attention model")
         };
-        let resident = fit(fp.total());
-        let paged = fit(fp.dense + floor);
+        // The resident fit: every tensor, as the arena commits them, plus staging and reserve.
+        let resident_units = crate::seam::weight_upload_units(&g, &cfg, &ec, true);
+        let resident = fit(crate::seam::weight_arena_floor(&resident_units, cost)
+            .saturating_add(cost.staging)
+            .saturating_add(reserve));
+        // The paged fit: exactly `paged_load_held`'s bytes.
+        let paged_units = crate::seam::weight_upload_units_of(&g, &cfg, &ec, true, |name| {
+            !crate::seam::moe_bank_pages(name, &cfg)
+        });
+        let paged_held = crate::seam::weight_arena_floor(&paged_units, cost)
+            .saturating_add(floor)
+            .saturating_add(crate::seam::pager_ring_over(floor, ec.paging.ring))
+            .saturating_add(cost.staging)
+            .saturating_add(reserve);
+        let paged = fit(paged_held);
         eprintln!(
-            "{} expert + {} dense bytes: resident fit {resident}, paged fit {paged}",
-            fp.expert, fp.dense
+            "{} expert + {} dense bytes: resident fit {resident}, paged fit {paged} \
+             ({} held)",
+            fp.expert, fp.dense, paged_held
         );
         assert!(
             resident < MIN_SESSION_CTX,
@@ -2078,14 +2115,16 @@ mod tests {
         );
         assert!(
             paged >= MIN_SESSION_CTX,
-            "pricing the resident weights plus the {floor}-byte pager floor leaves only {paged} \
-             tokens"
+            "pricing the resident weights, the {floor}-byte pager floor and the pager's ring \
+             leaves only {paged} tokens"
         );
     }
 
     /// The "no usable KV cache fits" message names why the q8_0 fit was not priced: an MoE model
-    /// never gets the auto-q8 rung, and a dense model with a type named names that. Before this,
-    /// both read "an explicit INFR_KV_TYPE_K/V wins", which was wrong for an MoE.
+    /// never gets the auto-q8 rung, a session already pinned to q8_0 prices nothing separately, a
+    /// dense model with a type named names that, and a model whose cache cannot be a q8_0 one (an
+    /// MLA model, or unaligned rows) says so instead of blaming an explicit type. Every gate of
+    /// `auto_q8_unavailable` is exercised, in its own order.
     #[test]
     fn the_refusal_names_why_q8_was_not_priced() {
         let Some(dense) = qwen3_06b() else {
@@ -2115,6 +2154,34 @@ mod tests {
             Some("an explicit INFR_KV_TYPE_K/V wins")
         );
 
+        // Gate 2: a session whose cache is already pinned to q8_0 prices no q8_0 fit.
+        {
+            let q8_pins = std::sync::Arc::new(crate::seam::PlacementPins::for_model(
+                &infr_core::backend::Capabilities::default(),
+                &cfg,
+            ));
+            let _q8_scope = crate::seam::PlacementScope::enter(q8_pins);
+            crate::seam::pin_kv_auto_q8();
+            assert_eq!(
+                crate::seam::auto_q8_unavailable(&cfg, &ec),
+                Some("not priced separately: this session's cache is already q8_0")
+            );
+        }
+
+        // Gate 4: a cache that cannot be q8_0 at all — an MLA model, whose rows are aligned but
+        // whose kernels read f16.
+        let mla = crate::Config {
+            deepseek2: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::seam::auto_q8_unavailable(&mla, &ec),
+            Some(
+                "this model's KV cache cannot use q8_0 (rows not 32-block aligned, or MLA, \
+                 which reads f16)"
+            )
+        );
+
         let Some(moe) = qwen3_30b() else {
             eprintln!("skip: Qwen3-30B-A3B is not in the HF cache");
             return;
@@ -2123,6 +2190,11 @@ mod tests {
         let cfg = crate::Config::from_gguf(&g).expect("its config");
         assert_eq!(
             crate::seam::auto_q8_unavailable(&cfg, &ec),
+            Some("not applied to an MoE model")
+        );
+        // The MoE gate comes first: an explicit type does not change the reason.
+        assert_eq!(
+            crate::seam::auto_q8_unavailable(&cfg, &explicit),
             Some("not applied to an MoE model")
         );
     }
@@ -2160,8 +2232,19 @@ mod tests {
             ensure(default.be.moe_paged(), || {
                 "the default session kept every expert resident".to_string()
             })?;
+            // The post-load re-clamp's window, not only the pre-load clamp's: a re-clamp that
+            // cut the accepted context below the minimum would refuse here.
             let ctx = slot(&default).1.max_ctx;
-            eprintln!("default ctx {ctx}: experts paged, 4 tokens decoded");
+            ensure(ctx >= MIN_SESSION_CTX, || {
+                format!(
+                    "the re-clamp left a {ctx}-token slot (the clamp opened {})",
+                    default.max_ctx
+                )
+            })?;
+            eprintln!(
+                "default ctx {ctx} (clamped to {}): experts paged, 4 tokens decoded",
+                default.max_ctx
+            );
             drop(default);
 
             let mut explicit = model
@@ -2175,6 +2258,110 @@ mod tests {
             })
         };
         retry_if_moved("the paged default context", run).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// A default context whose PAGED fit lands just above [`MIN_SESSION_CTX`] is accepted by the
+    /// pre-load clamp, and the post-load re-clamp keeps it: the room is chosen from the same
+    /// arithmetic `paged_load_held` prices, and the generation — where the re-clamp runs, after
+    /// the weights are resident — must reach its end.
+    ///
+    /// The re-clamp only shrinks, so this end-to-end run cannot separate the fit from the
+    /// re-clamp's measurement on its own: on Qwen3-30B-A3B the arena floor's conservative estimate
+    /// (tensors the run never uploads) absorbs the old budget's missed holdbacks. What this adds is
+    /// the whole path at a room near the minimum, where a re-clamp refusal would arrive only after
+    /// the full weight load; the fit-vs-measurement agreement is pinned arithmetically by
+    /// `seam_helper_tests::the_pager_grant_leaves_the_fitted_context_its_room`. Heavy (loads the
+    /// model once) and model-gated: run it with `--include-ignored` on a GPU box.
+    #[test]
+    #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+    fn a_paged_default_context_just_above_the_minimum_generates() {
+        let Some(path) = qwen3_30b() else {
+            eprintln!("skip: Qwen3-30B-A3B is not in the HF cache");
+            return;
+        };
+        let Some(reader) = reader() else {
+            return;
+        };
+        let g = Gguf::open(&path).expect("open Qwen3-30B-A3B");
+        let cfg = crate::Config::from_gguf(&g).expect("its config");
+        let ec = limited_cfg(u64::MAX, None);
+        let (weights, staging) = crate::seam::paged_load_held(reader, &g, &cfg, &ec)
+            .expect("Qwen3-30B-A3B's expert banks page");
+        let held = weights
+            .saturating_add(staging)
+            .saturating_add(crate::seam::POST_KV_DEVICE_RESERVE);
+        // The room that makes the paged default fit `target` tokens: the fit is monotone in the
+        // allocator's room, so bisect it. Two minimums is just above `MIN_SESSION_CTX` and still
+        // inside the band the staging-and-reserve overstatement used to cost.
+        let target = 2 * MIN_SESSION_CTX;
+        let align = crate::seam::KvAlign::of(reader);
+        let fit = |room: u64| {
+            crate::seam::kv_fit_ctx_for(
+                &cfg,
+                &ec,
+                held,
+                &infr_vulkan::VramInfo {
+                    total: room,
+                    available: room,
+                    live: false,
+                    uma: false,
+                    limited_from: None,
+                },
+                align,
+                DType::F16,
+                DType::F16,
+            )
+            .expect("an attention model")
+        };
+        let (mut lo, mut hi) = (1u64 << 30, 64u64 << 30);
+        assert!(
+            fit(lo) < target && fit(hi) >= target,
+            "the paged fit never reaches {target} tokens: {} .. {}",
+            fit(lo),
+            fit(hi)
+        );
+        while hi - lo > MIB {
+            let mid = lo + (hi - lo) / 2;
+            if fit(mid) >= target {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let room = hi;
+        if let Err(why) = device_holds(reader, room) {
+            eprintln!("skip: {why}");
+            return;
+        }
+        let run = || -> Result<(), String> {
+            let used = settled_use(reader);
+            let model = load(&path, used + room, None);
+            let mut default = model.vulkan_session_default().map_err(|e| {
+                format!("the {target}-token paged default session was refused: {e}")
+            })?;
+            let clamped = default.max_ctx;
+            ensure(clamped >= MIN_SESSION_CTX, || {
+                format!("the clamp accepted only {clamped} tokens")
+            })?;
+            model
+                .generate_vulkan_session(&mut default, "Say hi.", 8, None, |_| {})
+                .map_err(|e| {
+                    format!(
+                        "the {target}-token paged default session was refused after the load: {e}"
+                    )
+                })?;
+            ensure(default.be.moe_paged(), || {
+                "the default session kept every expert resident".to_string()
+            })?;
+            let ctx = slot(&default).1.max_ctx;
+            ensure(ctx >= MIN_SESSION_CTX, || {
+                format!("the re-clamp served {ctx} tokens (the clamp opened {clamped})")
+            })?;
+            eprintln!("paged fit {target}, clamped {clamped}, served {ctx}: 8 tokens decoded");
+            Ok(())
+        };
+        retry_if_moved("the just-above-minimum paged default context", run)
+            .unwrap_or_else(|e| panic!("{e}"));
     }
 
     /// gemma-4-12b-it Q4_K_M, the largest dense model the GPU tests use, or `None` (saying so)

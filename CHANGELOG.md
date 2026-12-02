@@ -417,6 +417,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A default context just past the VRAM limit is no longer accepted and then
+  refused after the whole weight load.** The paged default-context fit held back
+  the resident weights, the pager's arena floor and upload ring, the upload
+  staging and the post-load reserve, but placement's pager budget took
+  everything left after the dense weights, the KV cache and the activations — so
+  the pager arena also spent the staging and reserve the fit had kept for the
+  re-clamp, and the room the re-clamp measured came up short by them.
+  Placement's budget now holds back the same bytes the fit does (the resident
+  weights at the arena floor they commit, the upload staging and the post-load
+  reserve), and the fit also holds the pager's upload ring, so the pager gets
+  the arena floor the fit priced and the re-clamp keeps the window the clamp
+  accepted. Measured on the RX 7900 XTX at `INFR_VRAM_LIMIT=10g` on
+  Qwen3-30B-A3B Q4_K_M: the pager budget is 2.80 GB (3.18 GB before), and the
+  served window is the 40960 placement want.
 - **Vulkan host reads, staged weight uploads and mapped memory follow the
   specification's rules (plan 25 S1).** Every command buffer whose writes the
   host reads now ends with a dependency that makes the GPU's writes available to

@@ -2404,27 +2404,35 @@ pub(crate) fn dense_stream_spill_budget_at(
         .saturating_sub(kv_spill_reserve(cfg, ec, want_ctx, ubatch, true))
 }
 
-/// Bytes left for the MoE expert banks after this model's dense weights, its KV cache and its
-/// activation reserve (`act`, [`dense_act_reserve_at`] at the session's context and chunk, the
-/// same reserve the dense placement charges, its expert scratch included), against the
-/// allocator's ceiling like every other budget here. The pager's upload ring is not charged here:
-/// a paged placement takes it out of this budget before splitting the arenas. `None` when the
-/// dense half alone does not fit, which is not a paging decision but a hard error (dense layer
-/// streaming does not cover an MoE model's dense part).
+/// Bytes left for the MoE expert banks after the bytes a paged placement holds back beside them:
+/// the resident weights at the arena floor they commit ([`weight_arena_floor`], not their raw
+/// footprint), the upload staging, the reserve the post-load re-clamp holds for the driver's own
+/// later allocations ([`POST_KV_DEVICE_RESERVE`]), this model's KV cache (`kv`) and its activation
+/// reserve (`act`, [`dense_act_reserve_at`] at the session's context and chunk, the same reserve
+/// the dense placement charges, its expert scratch included), against the allocator's ceiling like
+/// every other budget here. The pager's upload ring is not charged here: a paged placement takes
+/// it out of this budget before splitting the arenas, and the fit holds it ([`paged_load_held`]),
+/// so a grant spent whole leaves exactly what the fit held back. `None` when those bytes and the
+/// cache do not fit, which is not a paging decision but a hard error (dense layer streaming does
+/// not cover an MoE model's dense part).
 pub(crate) fn moe_expert_budget(
     vram: &infr_vulkan::VramInfo,
-    dense: u64,
+    resident: u64,
+    staging: u64,
     kv: u64,
     act: u64,
 ) -> Option<u64> {
     let room = vram.alloc_room();
-    let base = dense.saturating_add(kv);
+    let base = resident
+        .saturating_add(staging)
+        .saturating_add(POST_KV_DEVICE_RESERVE)
+        .saturating_add(kv);
     (base <= room).then(|| room.saturating_sub(base.saturating_add(act)))
 }
 
 /// An MoE session's KV cache and activation reserve at a prefill chunk of `ubatch` rows, the two
-/// things [`moe_expert_budget`] charges beside the dense weights: the cache at the ring rows that
-/// chunk gives ([`moe_kv_estimate`]), and [`dense_act_reserve_at`] plus, when the user forced
+/// things [`moe_expert_budget`] charges beside the resident weights: the cache at the ring rows
+/// that chunk gives ([`moe_kv_estimate`]), and [`dense_act_reserve_at`] plus, when the user forced
 /// layer-major prefill, its whole-prompt residual stream, as [`dense_placement_fits`] prices them.
 pub(crate) fn moe_kv_and_act_at(
     cfg: &Config,
@@ -2441,15 +2449,17 @@ pub(crate) fn moe_kv_and_act_at(
     )
 }
 
-/// The tallest [`ubatch_candidates`] rung at which an MoE session's `experts` bytes fit beside its
-/// `dense` weights ([`moe_expert_budget`] at [`moe_kv_and_act_at`] that rung), or `None` when none
-/// does and its experts page. The MoE twin of [`dense_resident_rung`]: a model whose activation
-/// reserve grows with the context (score tiles, at a head dim other than 128 or with SWA) can
-/// keep its experts resident at a shorter chunk where the default chunk would page them.
+/// The tallest [`ubatch_candidates`] rung at which an MoE session's `experts` bytes fit beside the
+/// resident weights and staging ([`moe_expert_budget`] at [`moe_kv_and_act_at`] that rung), or
+/// `None` when none does and its experts page. The MoE twin of [`dense_resident_rung`]: a model
+/// whose activation reserve grows with the context (score tiles, at a head dim other than 128 or
+/// with SWA) can keep its experts resident at a shorter chunk where the default chunk would page
+/// them.
 pub(crate) fn moe_resident_rung(
     cfg: &Config,
     ec: &EngineConfig,
-    dense: u64,
+    resident: u64,
+    staging: u64,
     experts: u64,
     vram: &infr_vulkan::VramInfo,
     want_ctx: usize,
@@ -2457,7 +2467,7 @@ pub(crate) fn moe_resident_rung(
 ) -> Option<usize> {
     ubatch_candidates(ec).into_iter().find(|&ub| {
         let (kv, act) = moe_kv_and_act_at(cfg, ec, want_ctx, ub, align);
-        moe_expert_budget(vram, dense, kv, act).is_some_and(|b| b >= experts)
+        moe_expert_budget(vram, resident, staging, kv, act).is_some_and(|b| b >= experts)
     })
 }
 
@@ -2498,9 +2508,12 @@ const CTX_FIT_SEARCH_CAP: usize = 1 << 22;
 /// Returns the RAW fit, which may be below [`MIN_SESSION_CTX`] (or `0`) — that is the signal the
 /// refuse rung reads. `None` for a pure recurrent-state arch: no per-token KV to size.
 ///
-/// An MoE model is priced the same way: its placement charges the same reserve on the same ladder
-/// ([`moe_resident_rung`]), so a context this admits beside its whole footprint is one at which its
-/// experts stay resident.
+/// An MoE model is priced the same way whether its experts stay resident ([`moe_resident_rung`])
+/// or page: placement charges the same reserve and the same KV cache, so a context this admits
+/// beside `weights` is one placement serves — beside the whole footprint for a resident model,
+/// and beside the paged footprint ([`paged_load_held`]: the resident weights at their arena floor,
+/// the pager's arenas and upload ring, the upload staging and the reserve) for one whose banks
+/// stream.
 pub(crate) fn kv_fit_ctx_for(
     cfg: &Config,
     ec: &EngineConfig,
@@ -2716,11 +2729,19 @@ fn moe_pool_blocks(
     pools
 }
 
+/// Whether the binder pages `name` instead of uploading it resident: an expert weight bank
+/// ([`moe_role_of`]) in a paged layer. Placement pages every layer of the model
+/// (`n_paged = cfg.n_layer`), so a bank outside that range stays resident — the fits that price
+/// what a load keeps must count it there.
+pub(crate) fn moe_bank_pages(name: &str, cfg: &Config) -> bool {
+    moe_role_of(name).is_some() && exps_layer(name).is_some_and(|l| l < cfg.n_layer)
+}
+
 /// The least device memory a MoE pager's expert arenas commit: one full bank of every pool
-/// ([`moe_pool_blocks`]) at its `n_expert.min(blocks)` floor, i.e. the bytes of one expert layer's
-/// banks — or `None` when no expert bank can page. A paged placement allocates its arenas before
-/// the KV cache, so a fit for a model whose experts page holds this back beside the resident
-/// weights.
+/// ([`moe_pool_blocks`]) at its `n_expert.min(blocks)` floor, i.e. the bytes of one full bank of
+/// every pool (a mixed-dtype role splits into one pool per slot size, and each holds a full bank)
+/// — or `None` when no expert bank can page. A paged placement allocates its arenas before the KV
+/// cache, so a fit for a model whose experts page holds this back beside the resident weights.
 pub(crate) fn moe_page_floor(g: &Gguf, cfg: &Config) -> Option<u64> {
     let n_expert = cfg.moe.as_ref()?.n_expert.max(1) as u64;
     let pools = moe_pool_blocks(g, cfg, cfg.n_layer);
@@ -2732,12 +2753,48 @@ pub(crate) fn moe_page_floor(g: &Gguf, cfg: &Config) -> Option<u64> {
     })
 }
 
+/// The resident weights a paged MoE load keeps and its upload staging: every tensor the binder
+/// does not page ([`moe_bank_pages`]) as the arena commits them at the least
+/// ([`weight_arena_floor`]), and the staging ring the uploads copy through
+/// ([`infr_vulkan::VulkanBackend::weight_load_cost`]). Shared by the paged fit
+/// ([`paged_load_held`]) and placement's pager budget ([`moe_expert_budget`]), so the two hold
+/// back one set of bytes.
+fn moe_resident_load_held(
+    vk: &infr_vulkan::VulkanBackend,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+) -> (u64, u64) {
+    let cost = vk.weight_load_cost();
+    let units = weight_upload_units_of(g, cfg, ec, vk.capabilities().combined_gu, |name| {
+        !moe_bank_pages(name, cfg)
+    });
+    (weight_arena_floor(&units, cost), cost.staging)
+}
+
+/// The upload ring a MoE pager allocates beside its expert arenas when its grant leaves `arena`
+/// bytes for the arenas: [`infr_core::pager::ring_bytes`] of the grant itself (`arena + ring`),
+/// because placement takes the ring out of the grant before splitting the arena shares. The fixed
+/// point of `ring = ring_bytes(arena + ring)`, so the bytes a paged fit holds back for the ring are
+/// the ones the pager will actually allocate.
+pub(crate) fn pager_ring_over(arena: u64, ring: Option<infr_core::SizeSpec>) -> u64 {
+    let mut held = 0u64;
+    loop {
+        let next = infr_core::pager::ring_bytes(arena.saturating_add(held), ring) as u64;
+        if next == held {
+            return held;
+        }
+        held = next;
+    }
+}
+
 /// [`resident_load_held`] for a model whose expert banks page instead of staying resident: the
-/// weights that DO stay in device memory (every tensor but the pageable expert banks, plus the
-/// pager's arena floor, [`moe_page_floor`]) and the upload staging. `None` when no expert bank can
-/// page. The fit that uses this prices the experts as streamed through their host tier, which is
-/// what placement does when the banks do not fit — so a default context too large for the whole
-/// footprint is still servable, where pricing every expert resident refused it.
+/// weights that DO stay in device memory (every tensor the binder does not page, plus the pager's
+/// arena floor, [`moe_page_floor`], and its upload ring, [`pager_ring_over`]) and the upload
+/// staging. `None` when no expert bank can page. The fit that uses this prices the experts as
+/// streamed through their host tier, which is what placement does when the banks do not fit — so a
+/// default context too large for the whole footprint is still servable, where pricing every expert
+/// resident refused it.
 pub(crate) fn paged_load_held(
     vk: &infr_vulkan::VulkanBackend,
     g: &Gguf,
@@ -2745,13 +2802,12 @@ pub(crate) fn paged_load_held(
     ec: &EngineConfig,
 ) -> Option<(u64, u64)> {
     let floor = moe_page_floor(g, cfg)?;
-    let cost = vk.weight_load_cost();
-    let units = weight_upload_units_of(g, cfg, ec, vk.capabilities().combined_gu, |name| {
-        moe_role_of(name).is_none()
-    });
+    let (resident, staging) = moe_resident_load_held(vk, g, cfg, ec);
     Some((
-        weight_arena_floor(&units, cost).saturating_add(floor),
-        cost.staging,
+        resident
+            .saturating_add(floor)
+            .saturating_add(pager_ring_over(floor, ec.paging.ring)),
+        staging,
     ))
 }
 
@@ -3559,7 +3615,7 @@ pub(crate) fn auto_q8_unavailable(cfg: &Config, ec: &EngineConfig) -> Option<&'s
     } else if !kv_unset(cfg, ec) {
         Some("an explicit INFR_KV_TYPE_K/V wins")
     } else if !kv_q8_layout_ok(cfg) {
-        Some("this model's KV rows do not align to q8_0's 32-element blocks")
+        Some("this model's KV cache cannot use q8_0 (rows not 32-block aligned, or MLA, which reads f16)")
     } else {
         None
     }
@@ -3874,24 +3930,34 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 // pair is the one the runner will allocate) and the activation reserve at the
                 // session's chunk height (`moe_kv_and_act_at`).
                 let (kv_bytes, act) = moe_kv_and_act_at(cfg, ec, want_ctx, ubatch_rows(ec), align);
+                // What a paged load keeps resident beside its expert banks and its upload staging,
+                // priced exactly as the default-context fit prices it (`paged_load_held` →
+                // `moe_resident_load_held`): the resident weights at the arena floor they commit
+                // (not their raw footprint) and the staging ring.
+                let (resident, staging) = moe_resident_load_held(vk, g, cfg, ec);
                 // Budgeted against the ALLOCATOR's ceiling (`VramInfo::alloc_room`), like the
                 // dense sweeps below and the context-fit math: the last 256 MiB of "free" VRAM is
                 // the guard's headroom and can never be handed out, so an expert budget sized
                 // against the raw figure hands the pager 256 MiB of arena the allocator refuses.
-                // `moe_expert_budget` also holds back the activation reserve at this context and
-                // chunk, which neither `fp` nor `kv_bytes` counts.
+                // `moe_expert_budget` also holds back the staging, the post-load re-clamp's
+                // reserve and the activation reserve at this context and chunk, which neither `fp`
+                // nor `kv_bytes` counts: the pager then cannot consume the room the fit left for
+                // the cache, so the context the clamp accepted is the one the re-clamp keeps.
                 //
                 // Mixed oversize (an MoE model whose DENSE part alone doesn't fit) is out of
                 // scope for dense layer streaming — `None`, and we fail with a clear message
                 // instead of letting a degenerate expert budget stumble into the alloc-time VRAM
                 // guard's generic over-commit error.
-                let Some(mut budget) = moe_expert_budget(&vram, fp.dense, kv_bytes, act) else {
+                let Some(mut budget) = moe_expert_budget(&vram, resident, staging, kv_bytes, act)
+                else {
                     return Err(anyhow!(
-                        "this MoE model's dense weights ({:.2} GB) + KV cache ({:.2} GB) exceed \
-                         the allocatable VRAM ({:.2} GB, free minus the guard headroom) — dense \
-                         layer streaming does not cover MoE models' dense parts; reduce ctx or \
-                         run on the CPU backend (INFR_DEV=cpu)",
-                        fp.dense as f64 / 1e9,
+                        "this MoE model's resident weights ({:.2} GB) + upload staging ({:.2} GB) \
+                         + driver reserve + KV cache ({:.2} GB) exceed the allocatable VRAM \
+                         ({:.2} GB, free minus the guard headroom) — dense layer streaming does \
+                         not cover MoE models' dense parts; reduce ctx or run on the CPU backend \
+                         (INFR_DEV=cpu)",
+                        resident as f64 / 1e9,
+                        staging as f64 / 1e9,
                         kv_bytes as f64 / 1e9,
                         vram.alloc_room() as f64 / 1e9,
                     ));
@@ -3902,14 +3968,14 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 // replay their decode, so the same trade the dense sweep below makes. An explicit
                 // INFR_UBATCH is the user's height.
                 if budget < fp.expert && !user_pinned_ubatch(ec) {
-                    if let Some(rung) =
-                        moe_resident_rung(cfg, ec, fp.dense, fp.expert, &vram, want_ctx, align)
-                    {
+                    if let Some(rung) = moe_resident_rung(
+                        cfg, ec, resident, staging, fp.expert, &vram, want_ctx, align,
+                    ) {
                         pin_ubatch(rung);
                         // Re-read through the pin (a racing earlier set wins: use what stuck).
                         let (kv, act) =
                             moe_kv_and_act_at(cfg, ec, want_ctx, ubatch_rows(ec), align);
-                        if let Some(b) = moe_expert_budget(&vram, fp.dense, kv, act) {
+                        if let Some(b) = moe_expert_budget(&vram, resident, staging, kv, act) {
                             budget = b;
                         }
                         if budget >= fp.expert {
@@ -8070,17 +8136,28 @@ mod seam_helper_tests {
             "paging.layer_major = false takes the residual-stream reserve back off the budget"
         );
 
-        // MoE expert placement: same ceiling, minus the activation reserve it is handed.
+        // MoE expert placement: same ceiling, minus the resident weights, the staging ring, the
+        // post-load re-clamp's reserve and the activation reserve it is handed.
         let act = 1 << 30;
+        let held = super::POST_KV_DEVICE_RESERVE;
         assert_eq!(
-            super::moe_expert_budget(&vram, 0, 0, act),
-            Some(XTX_ROOM - act)
+            super::moe_expert_budget(&vram, 0, 0, 0, act),
+            Some(XTX_ROOM - held - act)
         );
-        assert_eq!(super::moe_expert_budget(&vram, XTX_ROOM, 0, act), Some(0));
         assert_eq!(
-            super::moe_expert_budget(&vram, XTX_ROOM + 1, 0, act),
+            super::moe_expert_budget(&vram, 0, 1 << 20, 0, act),
+            Some(XTX_ROOM - held - (1 << 20) - act),
+            "the upload staging is held back beside the weights"
+        );
+        assert_eq!(
+            super::moe_expert_budget(&vram, XTX_ROOM - held, 0, 0, act),
+            Some(0)
+        );
+        assert_eq!(
+            super::moe_expert_budget(&vram, XTX_ROOM - held + 1, 0, 0, act),
             None,
-            "a dense half past the ceiling is a hard error, not a 256 MiB overdraft"
+            "a resident half past the ceiling (staging and reserve included) is a hard error, \
+             not a 256 MiB overdraft"
         );
         assert!(
             XTX_ROOM < vram.available,
@@ -8118,12 +8195,16 @@ mod seam_helper_tests {
         };
         let (dense, kv, experts) = (2_511_936u64, 262_144u64, 6_291_456u64);
         let act = super::dense_act_reserve_at(&tiny, 214, 1024);
-        let budget = super::moe_expert_budget(&mx550, dense, kv, act).expect("dense half fits");
+        let budget =
+            super::moe_expert_budget(&mx550, dense, 0, kv, act).expect("resident half fits");
         assert!(
             budget >= experts,
             "budget {budget} < the experts' {experts}"
         );
-        assert_eq!(super::moe_expert_budget(&mx550, dense, kv, FIXED), Some(0));
+        assert_eq!(
+            super::moe_expert_budget(&mx550, dense, 0, kv, FIXED),
+            Some(0)
+        );
 
         // Llama 4 Scout 17B-16E: hidden 5120, FFN 16384, expert FFN 8192, 40 heads of 128, one
         // expert used. Its pager placement is known to need more than 512 MiB.
@@ -8181,7 +8262,9 @@ mod seam_helper_tests {
             need(short) < need(tall),
             "the reserve shrinks with the chunk"
         );
-        // A card whose room the shortest chunk fits and the tallest does not, wholly free.
+        // A card whose room the shortest chunk fits and the tallest does not, wholly free. The
+        // slack covers the allocator guard's headroom and the post-load reserve, both of which
+        // the budget holds back (and neither of which `need` counts).
         let card = |free: u64| infr_vulkan::VramInfo {
             total: free,
             available: free,
@@ -8189,17 +8272,18 @@ mod seam_helper_tests {
             uma: false,
             limited_from: None,
         };
-        let vram = card(need(short) + 256 * 1024 * 1024);
-        assert!(super::moe_expert_budget(&vram, dense, 0, 0).is_some());
-        let rung = super::moe_resident_rung(&cfg, &ec, dense, experts, &vram, ctx, align)
+        let slack = 2 * 256 * 1024 * 1024;
+        let vram = card(need(short) + slack);
+        assert!(super::moe_expert_budget(&vram, dense, 0, 0, 0).is_some());
+        let rung = super::moe_resident_rung(&cfg, &ec, dense, 0, experts, &vram, ctx, align)
             .expect("a chunk that keeps the experts resident");
         assert!(rung < tall, "rung {rung}");
         let (kv, act) = super::moe_kv_and_act_at(&cfg, &ec, ctx, rung, align);
-        assert!(super::moe_expert_budget(&vram, dense, kv, act).unwrap() >= experts);
+        assert!(super::moe_expert_budget(&vram, dense, 0, kv, act).unwrap() >= experts);
         // One byte short of the shortest chunk's need: no rung.
-        let short_of = card(need(short) + 256 * 1024 * 1024 - 1);
+        let short_of = card(need(short) + slack - 1);
         assert_eq!(
-            super::moe_resident_rung(&cfg, &ec, dense, experts, &short_of, ctx, align),
+            super::moe_resident_rung(&cfg, &ec, dense, 0, experts, &short_of, ctx, align),
             None
         );
     }
@@ -8268,10 +8352,80 @@ mod seam_helper_tests {
                     .expect("an attention model");
             assert!(fit > 0, "{gib} GiB: nothing fits");
             assert!(
-                super::moe_resident_rung(&cfg, &ec, dense, experts, &vram, fit, align).is_some(),
+                super::moe_resident_rung(&cfg, &ec, dense, 0, experts, &vram, fit, align).is_some(),
                 "{gib} GiB: the fit admits {fit} tokens, at which the placement pages the experts"
             );
         }
+    }
+
+    /// Placement's pager grant and the paged default-context fit hold back the same bytes, so a
+    /// window the fit admits is one the post-load re-clamp keeps: the grant is exactly the pager's
+    /// arenas and upload ring, and the room left after the load is the fit's own KV + activation
+    /// budget plus the reserve the re-clamp takes. Before the alignment the grant was everything
+    /// left after the resident weights, so it also spent the fit's upload staging and the
+    /// re-clamp's reserve, and the re-clamp's budget came up short by both.
+    #[test]
+    fn the_pager_grant_leaves_the_fitted_context_its_room() {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let cfg = Config {
+            n_layer: 4,
+            n_head: 8,
+            n_kv: 4,
+            head_dim: 128,
+            n_embd: 512,
+            n_ff: 1024,
+            moe: Some(test_moe(8, 2, 512)),
+            ..Default::default()
+        };
+        let ec = EngineConfig::default();
+        let align = super::KvAlign::NONE;
+        let vram = infr_vulkan::VramInfo {
+            total: 8 << 30,
+            available: 8 << 30,
+            live: true,
+            uma: false,
+            limited_from: None,
+        };
+        // The bytes a paged MoE placement commits beside its arenas, as `paged_load_held` prices
+        // them; the resident arena floor is stated rather than estimated, so the room below is
+        // what a load committing exactly these bytes leaves.
+        let resident = 1 << 30;
+        let staging = 128 << 20;
+        let floor = 256 << 20;
+        let ring = super::pager_ring_over(floor, ec.paging.ring);
+        assert!(ring > 0, "the pager's ring is a real holdback");
+        let held = resident + floor + ring + staging + super::POST_KV_DEVICE_RESERVE;
+        let fit = super::kv_fit_ctx_for(&cfg, &ec, held, &vram, align, DType::F16, DType::F16)
+            .expect("an attention model");
+        assert!(fit >= super::MIN_SESSION_CTX, "a fit of {fit} tokens");
+        // The grant placement computes at the window the clamp opened.
+        let ub = super::ubatch_rows(&ec);
+        let (kv, act) = super::moe_kv_and_act_at(&cfg, &ec, fit, ub, align);
+        let grant = super::moe_expert_budget(&vram, resident, staging, kv, act)
+            .expect("the resident half fits");
+        // The pager spends it: its upload ring first, then arenas down to their floor. A grant
+        // smaller than the ring plus the floor leaves the pager at that floor — the fit priced a
+        // shorter chunk than the placement's default one, and the re-clamp walks the ladder again.
+        let ring_grant = infr_core::pager::ring_bytes(grant, ec.paging.ring) as u64;
+        let pager_total = grant.max(floor + ring_grant);
+        // What the re-clamp measures with those resident, less its own reserve.
+        let room = vram.alloc_room() - resident - staging - pager_total;
+        let budget = room - super::POST_KV_DEVICE_RESERVE;
+        let served = super::kv_fit_ctx_in_budget(
+            &cfg,
+            &ec,
+            budget,
+            &super::ubatch_candidates(&ec),
+            align,
+            DType::F16,
+            DType::F16,
+        )
+        .expect("an attention model");
+        assert!(
+            served >= fit,
+            "the fit admitted {fit} tokens, the re-clamp keeps {served}: the pager spent the room \
+             the fit reserved for the cache"
+        );
     }
 
     /// Segments are runs of whole consecutive chunks of at most `max_rows` rows, a chunk taller

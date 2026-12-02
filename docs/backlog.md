@@ -397,16 +397,22 @@ fit should stream with the default settings.
   refuse rung fired. An explicit `--ctx` bypasses the fit, so placement then
   sized the host tier and paged the experts.
 - **Fixed (MoE half):** on the refuse rung, `clamp_default_ctx` now retakes the
-  fit with `paged_load_held` — only the always-resident weights, the pager's
-  arena floor (`moe_page_floor`: one full bank of every expert pool) and the
-  upload staging held back — and serves the context placement pages at, instead
-  of refusing, when that fit is usable. The refusal also names why the q8_0 fit
-  was not priced (`seam::auto_q8_unavailable`) instead of always blaming an
-  explicit `INFR_KV_TYPE_K/V`. Measured on the RX 7900 XTX (AMD Windows driver),
+  fit with `paged_load_held` — only the always-resident weights at their arena
+  floor, the pager's arena floor (`moe_page_floor`: one full bank of every
+  expert pool) and upload ring, and the upload staging and re-clamp reserve held
+  back — and serves the context placement pages at, instead of refusing, when
+  that fit is usable. Placement's pager budget holds back the same bytes the fit
+  does, so the arena cannot spend the staging and reserve the re-clamp needs.
+  The refusal also names why the q8_0 fit was not priced
+  (`seam::auto_q8_unavailable`) instead of always blaming an explicit
+  `INFR_KV_TYPE_K/V`. Measured on the RX 7900 XTX (AMD Windows driver),
   `INFR_VRAM_LIMIT=10g`, Qwen3-30B-A3B Q4_K_M, `--max-new 8`: before, the
-  refusal above at the default 40960-token context; after,
-  `MoE pager: 48/48 expert layers PAGED … 3.18 GB budget; ctx=40960`, then the
-  reply (prefill 11 tok, decode 8 tok).
+  refusal above at the default 40960-token context; after, a paged fit of 73216
+  tokens, then
+  `MoE pager: 48/48 expert layers PAGED … 2.80 GB budget; ctx=40960` — the
+  `ctx=40960` there is the placement's want, and the re-clamp kept it, so the
+  served window is 40960 too (the budget was 3.18 GB before the alignment held
+  back the staging and reserve) — then the reply (prefill 11 tok, decode 8 tok).
 - **Open (dense half):** a dense model larger than the limit (Qwen3-8B Q6_K at
   3g) still reaches the same refuse rung at its default context. It has no
   expert bank to page, but dense layer streaming could serve it the way `--ctx`
@@ -5037,12 +5043,22 @@ and otherwise refuses (`seam::post_load_ctx`). Left:
   `preload_held`'s weights and staging, so such a window streams or takes q8_0
   instead; or `refuse_explicit_ctx` folds the weights in for a model placement
   keeps resident. Not done: the same budgets size the streaming and MoE tiers.
-- **MoE: priced like dense before the load, not measured.** The re-clamp's
-  minimum and refusal reach an MoE session (its q8_0 retry does not:
-  `may_auto_q8` excludes MoE). Its pre-load fit now goes through the same
-  `preload_held` as a dense model's (the arena floor, the staging,
-  `POST_KV_DEVICE_RESERVE`) and the same activation reserve; not measured
-  against an MoE run.
+- **MoE: the paged fit and placement now hold back the same bytes, and a
+  boundary room was measured.** The re-clamp's minimum and refusal reach an MoE
+  session (its q8_0 retry does not: `may_auto_q8` excludes MoE). Its pre-load
+  fit goes through `paged_load_held` (the resident weights at their arena floor,
+  the pager's arenas and upload ring, the staging, `POST_KV_DEVICE_RESERVE`),
+  and placement's pager budget holds back the same bytes, so the arena cannot
+  consume the staging and reserve the fit left for the cache. Measured on the RX
+  7900 XTX: at a room whose paged fit was 2048 tokens the clamp opened 1280 (the
+  model backend's own driver memory takes the difference from the room the test
+  computed), the re-clamp kept 1280 and the generation ran; at 10 GiB the fit is
+  73216 and the served window is the 40960 placement want. The arena floor is a
+  conservative over-estimate for a model whose embedding table is not uploaded
+  (Qwen3-30B-A3B: 390 MiB here), which masked the old budget's
+  staging-and-reserve overstatement at these rooms; the arithmetic regression
+  test (`the_pager_grant_leaves_the_fitted_context_its_room`) prices the exact
+  allocations and is what fails on the old budget.
 - **Not verified:** Windows drivers, Metal (no `device_alloc_room`, unchanged),
   the multi-device wrappers (they never call the pre-load fit, read in code),
   and `infr serve --parallel N`, whose per-slot window is now divided from the

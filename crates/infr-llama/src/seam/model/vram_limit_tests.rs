@@ -2099,7 +2099,11 @@ mod tests {
         });
         let paged_held = crate::seam::weight_arena_floor(&paged_units, cost)
             .saturating_add(floor)
-            .saturating_add(crate::seam::pager_ring_over(floor, ec.paging.ring))
+            .saturating_add(crate::seam::pager_ring_over(
+                floor,
+                ec.paging.ring,
+                crate::seam::moe_max_slot(&g, &cfg),
+            ))
             .saturating_add(cost.staging)
             .saturating_add(reserve);
         let paged = fit(paged_held);

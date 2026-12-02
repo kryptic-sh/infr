@@ -865,8 +865,8 @@ impl SeamModel {
                     },
                 };
                 let paged_note = if paged {
-                    "\n  expert banks       : paged (only the resident weights above and the \
-                     pager's arena floor were held back)"
+                    "\n  expert banks       : paged (only the resident weights above, the \
+                     pager's arena floor and its upload ring were held back)"
                 } else {
                     ""
                 };

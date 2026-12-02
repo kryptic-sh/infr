@@ -421,6 +421,26 @@ fit should stream with the default settings.
   fit, and route it to the existing dense streaming path, as the MoE half now
   does for experts. Also re-check the Raphael iGPU rows on the AMD Windows
   driver.
+- **Pager/fit follow-ups (from the review of the fix, 2026-12-02).**
+  Pre-existing or adjacent, not proven with a failing run:
+  - **The fit can admit a ctx at a shorter prefill rung than placement then
+    prices.** `kv_fit_ctx_in_budget` accepts if _any_ `ubatch_candidates` rung
+    fits, but the paged placement prices `moe_kv_and_act_at` at the session's
+    chunk and pins no rung on the paged path (`moe_resident_rung` pins only the
+    resident rungs). For an MoE whose activation/SWA term differs by hundreds of
+    MiB between chunks, that can drop the grant below the floors. Fix: pin or
+    price the rung the fit admitted the ctx at, or make the two terms one
+    function.
+  - **The dense streaming budget prices the ring with the unwidened
+    `ring_bytes`,** while `DensePagerSession::new` allocates
+    `2·max(ring/2, max_slot)` — the same defect this fix corrected for the MoE
+    placement, at the dense site (`seam/mod.rs`'s dense streaming budget). Fix:
+    reuse `pager_ring_bytes` with the dense pools' max stride.
+  - **The paged fit's `Spill` rung is refused with the resident footprint:**
+    `refuse_unhostable_ctx` → `preload_spill_split` → `preload_held` prices
+    every expert bank resident, so a paged MoE under `INFR_KV_OVERFLOW` can be
+    refused although its paged footprint would host the spill (conservative).
+    Fix: price `preload_spill_split` from `paged_load_held` when `paged`.
 
 ### B-MEMPATH-S1-LEFT — what plan 25 S1 leaves (2026-12-01)
 
@@ -1145,31 +1165,27 @@ back the model's activation reserve (`dense_act_reserve_at` at the session's
 context and chunk, walking the `ubatch_candidates` ladder, `moe_resident_rung`)
 instead of a fixed 2 GiB.
 
-- **Not charged:** `POST_KV_DEVICE_RESERVE`, the upload staging kept after the
-  load, and the arenas' block tails. The dense resident and streaming budgets do
-  not charge them either; the runner's post-load re-clamp measures them. So a
-  paged MoE session's context always shrinks a little after the load, and an
-  explicit `--ctx` has only the alloc-time VRAM guard behind it.
+- **The arenas' block tails:** the paged fit and `moe_expert_budget` charge
+  `POST_KV_DEVICE_RESERVE` and the upload staging kept after the load, but not
+  the tails first-fit strands in the weight arena's blocks. The dense resident
+  and streaming budgets do not charge them either; the runner's post-load
+  re-clamp measures them, so a paged MoE session's context can still shrink a
+  little after the load, and an explicit `--ctx` has only the alloc-time VRAM
+  guard behind it.
 - **The MoE term of `dense_act_reserve_at`** leaves out the int8 scale pools its
   own comment names, the bucket arrays (`bucket_rows`, `bucket_wts`, `inv_pos`,
   ids, weights) and the expert GEMM's row padding. A few percent of the term,
   inside `ACT_RESERVE_PAD`.
-- **`moe_expert_budget`'s `None` arm** tests the dense weights and the cache
-  without the reserve, so a session they fit and the reserve does not gets a
-  budget of 0 and pages at the floor slot count instead of the clear error.
+- **`moe_expert_budget`'s `None` arm** tests the resident weights, the upload
+  staging, `POST_KV_DEVICE_RESERVE` and the cache without the activation
+  reserve, so a session those fit and the reserve does not gets a budget of 0
+  and pages at the floor slot count instead of the clear error.
 - **The binder's pin path has no unit test.** `moe_resident_rung` is tested on
   its own; the pin and the re-read through it live in the Vulkan MoE binder,
   which needs a device, and the MX550 runs fit at the first rung.
 - **A paged session stays at the session's chunk.** When no rung keeps the
   experts resident, a shorter chunk would still leave the pager more room, the
   trade the dense streaming sweep's pick makes. Not tried.
-- **A model paged by design gets no context from the fit.** The pre-load fit
-  prices an MoE model with every expert resident (`preload_held`), so a model
-  whose weights exceed the device, which the placement pages on purpose, has no
-  room left after its weights. A default or percentage context then lands on the
-  refuse rung, or spills where `kv.overflow` allows. Older than this change;
-  pricing such a model at its dense weights plus the pager's budget would fix
-  it.
 - **The re-clamp of a streamed session does not charge its layer-major stream.**
   Unverified, read in code. The post-load re-clamp also runs for a session that
   streams its dense layers (`be.dense_paged()`), where layer-major prefill is

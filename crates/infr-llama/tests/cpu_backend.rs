@@ -243,6 +243,12 @@ fn kv_bound(cfg: &infr_llama::Config, ctx: usize) -> u64 {
     buffers * (ctx as u64 * n_kv * head_dim * 4 + KV_BUFFER_STEP)
 }
 
+/// The upload staging a Vulkan load keeps live on this box (`VulkanBackend::weight_load_cost`):
+/// its fixed 4 x 32 MiB host-visible ring, which `moe_expert_budget` charges beside the resident
+/// weights. A device whose host-visible coherent memory is not device-local allocates no ring the
+/// budget counts, so this only overstates the bound there.
+const MOE_UPLOAD_STAGING: u64 = 128 << 20;
+
 /// The room the seam's placement needs to keep the model at `path` wholly resident for a `ctx`-token
 /// run, priced by the rule the placement decides with. Short of it the placement pages or streams,
 /// and a test comparing with an "all-resident" run would compare with a paged one.
@@ -255,8 +261,8 @@ fn kv_bound(cfg: &infr_llama::Config, ctx: usize) -> u64 {
 /// caches, and the recurrent state of qwen35's DeltaNet and lfm3's short convolution.
 ///
 /// - MoE (`vulkan_moe_binder`'s automatic tier): the experts stay resident only when the room
-///   covers the dense weights, the KV cache and the activation reserve on top of every expert
-///   (`moe_expert_budget`).
+///   covers the dense weights, the KV cache, the activation reserve, the upload staging and
+///   [`placement_room::POST_KV_DEVICE_RESERVE`] on top of every expert (`moe_expert_budget`).
 /// - Dense (`dense_placement_fits`): the weights, the KV cache and the activation reserve, plus
 ///   [`DENSE_RESIDENT_ALLOWANCE`].
 ///
@@ -286,9 +292,10 @@ fn resident_run_need(path: &std::path::Path, ctx: usize) -> u64 {
     };
     let act = placement_room::dense_act_reserve_at(&shape, ctx, ctx);
     if cfg.moe.is_some() {
-        // Mirrors `moe_expert_budget` (seam/mod.rs): it charges the reserve and nothing else on
-        // top of the weights and the cache, so a change to what it charges means revisiting this.
-        return base + act;
+        // Mirrors `moe_expert_budget` (seam/mod.rs): it charges the upload staging and
+        // `POST_KV_DEVICE_RESERVE` beside the weights and the cache, so a change to what it
+        // charges means revisiting this.
+        return base + act + MOE_UPLOAD_STAGING + placement_room::POST_KV_DEVICE_RESERVE;
     }
     base + act + DENSE_RESIDENT_ALLOWANCE
 }

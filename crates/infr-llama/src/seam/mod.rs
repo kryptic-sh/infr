@@ -2753,6 +2753,61 @@ pub(crate) fn moe_page_floor(g: &Gguf, cfg: &Config) -> Option<u64> {
     })
 }
 
+/// The per-expert bytes of the largest slot among the pools a pager over every expert layer holds
+/// ([`moe_pool_blocks`]): what `MoePagerSession::new` floors each of its ring's two halves at, so
+/// the ring [`pager_ring_over`] prices must be `max(ring_bytes, 2 * max_slot)`.
+pub(crate) fn moe_max_slot(g: &Gguf, cfg: &Config) -> u64 {
+    moe_pool_blocks(g, cfg, cfg.n_layer)
+        .iter()
+        .map(|&(_, sb, _)| sb as u64)
+        .max()
+        .unwrap_or(0)
+}
+
+/// The slot count each MoE expert pool's arena gets from `budget`, the bytes left after the pager's
+/// upload ring: every pool's floor (one whole bank, [`moe_page_floor`]'s per-pool term) is reserved
+/// first, and only the bytes left above the floors are split proportionally to each pool's
+/// remaining capacity. Reserving the floors first is what keeps the arenas inside the budget — a
+/// below-floor pool lifted to its floor cannot overdraw the pools the proportional split left alone,
+/// as it could when every pool took its share first and the floors were clamped on after (a
+/// mixed-dtype role gives pools of different slot sizes and block counts, so most of them fall
+/// below their floors at a grant near the floor total). A budget below the floors leaves every pool
+/// at its floor, the pager's minimum (batched prefill needs a whole bank resident), and the
+/// alloc-time VRAM guard is the backstop.
+fn moe_pool_slots(
+    pools: &[(infr_vulkan::pager::Role, usize, usize)],
+    n_expert: usize,
+    budget: u64,
+) -> Vec<usize> {
+    let floors: Vec<usize> = pools
+        .iter()
+        .map(|&(_, _, nb)| n_expert.min(nb).max(1))
+        .collect();
+    let floor_bytes: u64 = pools
+        .iter()
+        .zip(&floors)
+        .map(|(&(_, sb, _), &floor)| sb as u64 * floor as u64)
+        .sum();
+    let headroom: u64 = pools
+        .iter()
+        .zip(&floors)
+        .map(|(&(_, sb, nb), &floor)| sb as u64 * nb.saturating_sub(floor) as u64)
+        .sum();
+    let excess = budget.saturating_sub(floor_bytes);
+    pools
+        .iter()
+        .zip(&floors)
+        .map(|(&(_, sb, nb), &floor)| {
+            if headroom == 0 {
+                return floor;
+            }
+            let extra_bytes = (excess as u128 * sb as u128 * nb.saturating_sub(floor) as u128
+                / headroom as u128) as u64;
+            (floor + (extra_bytes / sb as u64) as usize).min(nb)
+        })
+        .collect()
+}
+
 /// The resident weights a paged MoE load keeps and its upload staging: every tensor the binder
 /// does not page ([`moe_bank_pages`]) as the arena commits them at the least
 /// ([`weight_arena_floor`]), and the staging ring the uploads copy through
@@ -2772,15 +2827,28 @@ fn moe_resident_load_held(
     (weight_arena_floor(&units, cost), cost.staging)
 }
 
+/// The upload ring a MoE pager allocates when its grant is `budget` bytes and its largest pool
+/// slot is `max_slot`: [`infr_core::pager::ring_bytes`] of the grant, but never less than two
+/// slots — `MoePagerSession::new` sizes each fence-rotated half to hold one, so a pool whose slot
+/// exceeds half the configured ring widens it.
+pub(crate) fn pager_ring_bytes(
+    budget: u64,
+    ring: Option<infr_core::SizeSpec>,
+    max_slot: u64,
+) -> u64 {
+    let total = infr_core::pager::ring_bytes(budget, ring) as u64;
+    2 * (total / 2).max(max_slot)
+}
+
 /// The upload ring a MoE pager allocates beside its expert arenas when its grant leaves `arena`
-/// bytes for the arenas: [`infr_core::pager::ring_bytes`] of the grant itself (`arena + ring`),
-/// because placement takes the ring out of the grant before splitting the arena shares. The fixed
-/// point of `ring = ring_bytes(arena + ring)`, so the bytes a paged fit holds back for the ring are
+/// bytes for the arenas: [`pager_ring_bytes`] of the grant itself (`arena + ring`), because
+/// placement takes the ring out of the grant before splitting the arena shares. The fixed point of
+/// `ring = pager_ring_bytes(arena + ring)`, so the bytes a paged fit holds back for the ring are
 /// the ones the pager will actually allocate.
-pub(crate) fn pager_ring_over(arena: u64, ring: Option<infr_core::SizeSpec>) -> u64 {
+pub(crate) fn pager_ring_over(arena: u64, ring: Option<infr_core::SizeSpec>, max_slot: u64) -> u64 {
     let mut held = 0u64;
     loop {
-        let next = infr_core::pager::ring_bytes(arena.saturating_add(held), ring) as u64;
+        let next = pager_ring_bytes(arena.saturating_add(held), ring, max_slot);
         if next == held {
             return held;
         }
@@ -2803,10 +2871,11 @@ pub(crate) fn paged_load_held(
 ) -> Option<(u64, u64)> {
     let floor = moe_page_floor(g, cfg)?;
     let (resident, staging) = moe_resident_load_held(vk, g, cfg, ec);
+    let max_slot = moe_max_slot(g, cfg);
     Some((
         resident
             .saturating_add(floor)
-            .saturating_add(pager_ring_over(floor, ec.paging.ring)),
+            .saturating_add(pager_ring_over(floor, ec.paging.ring, max_slot)),
         staging,
     ))
 }
@@ -4046,21 +4115,22 @@ pub(crate) fn vulkan_moe_binder<'a>(
             // The session's pinned upload ring (two fence-rotated halves — see
             // `MoePagerSession`'s `ring` doc) lives in the same VRAM the arenas do: subtract it
             // from the budget BEFORE splitting arena shares so the paged footprint stays within
-            // what the caller granted (INFR_CACHE) / what the auto tier measured as free.
-            let ring_bytes = infr_core::pager::ring_bytes(pager_budget_bytes, vk.cfg().paging.ring);
-            pager_budget_bytes = pager_budget_bytes.saturating_sub(ring_bytes as u64);
-            let total_bytes: u64 = pool_blocks
+            // what the caller granted (INFR_CACHE) / what the auto tier measured as free. The
+            // pager widens the ring to hold its largest slot, so the grant is priced the same way.
+            let max_slot = pool_blocks
                 .iter()
-                .map(|&(_, sb, nb)| (sb * nb) as u64)
-                .sum::<u64>()
-                .max(1);
+                .map(|&(_, sb, _)| sb as u64)
+                .max()
+                .unwrap_or(0);
+            let ring_bytes = pager_ring_bytes(pager_budget_bytes, vk.cfg().paging.ring, max_slot);
+            pager_budget_bytes = pager_budget_bytes.saturating_sub(ring_bytes);
             // No per-pool arena ceiling: each MoE pool is a `bufferDeviceAddress` buffer read by
             // pointer, so it is NOT capped by one SSBO binding's maxStorageBufferRange (~4 GiB on
             // RADV) the way it was when the arena was a bound SSBO. A pool now holds as many experts
             // as its budget share allows — the whole point of the u64 addressing lift. The only
             // backstop is the alloc-time VRAM budget guard (`GpuPager::new` -> `alloc_arena_bda`);
-            // the proportional split below never over-subscribes VRAM because it partitions
-            // `pager_budget_bytes`, which the caller derived from the remaining VRAM.
+            // the split below reserves every pool's floor before sharing the rest, so the arenas
+            // commit no more than `pager_budget_bytes`.
             // The tier below VRAM, one host pager per expert pool, sized before the pools so a
             // `Host` bank can name it. Pool order is preserved, so pool `i`'s tier is `moe_host[i]`.
             let classes: Vec<(usize, usize)> =
@@ -4080,34 +4150,19 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 .zip(&host_tier)
                 .map(|(&(role, sb, _), h)| (role, sb, h.clone()))
                 .collect();
+            let slots = moe_pool_slots(&pool_blocks, n_expert, pager_budget_bytes);
             let pools: Vec<infr_vulkan::pager::MoePoolSpec> = pool_blocks
                 .iter()
                 .zip(&host_tier)
-                .map(|(&(role, sb, nb), host)| {
-                    // Budget split PROPORTIONALLY to each pool's total bank bytes — the byte share is
-                    // also the access share under uniform routing (every (layer, expert) read touches
-                    // gate+up+down alike), so proportional slots equalize expected hit rates across
-                    // pools; any fancier split would need routing statistics that don't exist at
-                    // load time.
-                    let share = (pager_budget_bytes as u128 * (sb * nb) as u128
-                        / total_bytes as u128) as u64;
-                    // Floor at `min(n_expert, nb)`: a chunked batched-prefill `Op::MoeFfn` (rows>1)
-                    // runs ALL of a layer's routed buckets in ONE dispatch
-                    // (`matmul_mmq_experts_paged`), touching up to `n_expert` DISTINCT experts of
-                    // that layer that must be simultaneously resident (the within-batch safety
-                    // invariant — see `infr_core::pager::Pager::new`'s doc). Decode's rows=1 needs
-                    // only `n_used`, but the batched bound subsumes it and `n_expert` slots is tiny
-                    // next to any real budget (Scout: 16 x ~18 MB per role). Capped at `nb` (no
-                    // point holding more slots than the pool has distinct experts).
-                    let floor = n_expert.min(nb).max(1);
-                    let budget_slots = ((share / sb as u64) as usize).clamp(floor, nb);
-                    infr_vulkan::pager::MoePoolSpec {
+                .zip(&slots)
+                .map(
+                    |((&(role, sb, _), host), &n_slots)| infr_vulkan::pager::MoePoolSpec {
                         role,
                         slot_bytes: sb,
-                        n_slots: budget_slots,
+                        n_slots,
                         host: host.clone(),
-                    }
-                })
+                    },
+                )
                 .collect();
             let cached: usize = pools.iter().map(|p| p.n_slots).sum();
             let pool_desc: Vec<String> = pool_blocks
@@ -4127,7 +4182,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
             vk.init_moe_pager(infr_vulkan::pager::MoePagerLayout {
                 n_blocks,
                 pools,
-                ring_bytes,
+                ring_bytes: ring_bytes as usize,
             })
             .map_err(|e| anyhow!("{e}"))?;
         }
@@ -8392,7 +8447,10 @@ mod seam_helper_tests {
         let resident = 1 << 30;
         let staging = 128 << 20;
         let floor = 256 << 20;
-        let ring = super::pager_ring_over(floor, ec.paging.ring);
+        // A pool slot well inside half the ring, as the model this prices has; the ring is
+        // `max(ring_bytes, 2 * max_slot)`, and this keeps it at its configured fraction.
+        let max_slot = 32 << 20;
+        let ring = super::pager_ring_over(floor, ec.paging.ring, max_slot);
         assert!(ring > 0, "the pager's ring is a real holdback");
         let held = resident + floor + ring + staging + super::POST_KV_DEVICE_RESERVE;
         let fit = super::kv_fit_ctx_for(&cfg, &ec, held, &vram, align, DType::F16, DType::F16)
@@ -8406,7 +8464,7 @@ mod seam_helper_tests {
         // The pager spends it: its upload ring first, then arenas down to their floor. A grant
         // smaller than the ring plus the floor leaves the pager at that floor — the fit priced a
         // shorter chunk than the placement's default one, and the re-clamp walks the ladder again.
-        let ring_grant = infr_core::pager::ring_bytes(grant, ec.paging.ring) as u64;
+        let ring_grant = super::pager_ring_bytes(grant, ec.paging.ring, max_slot);
         let pager_total = grant.max(floor + ring_grant);
         // What the re-clamp measures with those resident, less its own reserve.
         let room = vram.alloc_room() - resident - staging - pager_total;
@@ -8425,6 +8483,93 @@ mod seam_helper_tests {
             served >= fit,
             "the fit admitted {fit} tokens, the re-clamp keeps {served}: the pager spent the room \
              the fit reserved for the cache"
+        );
+    }
+
+    /// A mixed-dtype role splits an MoE's expert banks into pools of different slot sizes and
+    /// block counts; when the grant is close to the floors, reserving each pool's floor first keeps
+    /// the arenas inside it. The old split gave every pool a proportional share and lifted the
+    /// below-floor pools afterwards, so the arenas took the grant plus every lifted pool's
+    /// shortfall — hundreds of MiB on a model whose bumped layers leave most pools below their
+    /// floor.
+    #[test]
+    fn moe_pool_floors_do_not_overdraw_the_grant() {
+        const MIB: u64 = 1 << 20;
+        let n_expert = 8usize;
+        // One narrow layer of Gate and five wider layers of Down: the narrow Gate pool's
+        // proportional share falls below its own floor, while the wider Down pool's stays above
+        // it — so the old clamp lifted Gate and overran the grant.
+        let pools = vec![
+            (infr_vulkan::pager::Role::Gate, 18 * MIB as usize, n_expert),
+            (
+                infr_vulkan::pager::Role::Down,
+                20 * MIB as usize,
+                5 * n_expert,
+            ),
+        ];
+        let floor: u64 = pools
+            .iter()
+            .map(|&(_, sb, _)| n_expert as u64 * sb as u64)
+            .sum();
+        for budget in [floor, floor + 100 * MIB] {
+            let slots = super::moe_pool_slots(&pools, n_expert, budget);
+            let committed: u64 = pools
+                .iter()
+                .zip(&slots)
+                .map(|(&(_, sb, _), &n)| sb as u64 * n as u64)
+                .sum();
+            assert!(
+                committed <= budget,
+                "{committed} bytes committed from a {budget}-byte grant: {slots:?} slots"
+            );
+            assert!(
+                slots
+                    .iter()
+                    .zip(&pools)
+                    .all(|(&n, &(_, _, nb))| n >= n_expert.min(nb).max(1) && n <= nb),
+                "a pool outside its floor..=blocks: {slots:?}"
+            );
+        }
+        assert_eq!(
+            super::moe_pool_slots(&pools, n_expert, floor),
+            vec![n_expert, n_expert],
+            "a grant at the floor total leaves every pool at its floor"
+        );
+        // The excess above the floors still gets spent, on the pool with room for it.
+        let slots = super::moe_pool_slots(&pools, n_expert, floor + 100 * MIB);
+        assert!(
+            slots[1] > n_expert,
+            "the wider pool did not grow from the excess: {slots:?}"
+        );
+    }
+
+    /// The paged fit holds back the ring the pager allocates, whose fixed point is over
+    /// `ring_bytes(arena + ring)`, not `ring_bytes` of the arena floor alone. The two differ: at a
+    /// 4 GiB floor the fixed point is over half a GiB of ring, well above the 512 MiB the floor by
+    /// itself prices.
+    #[test]
+    fn the_pager_ring_holdback_is_the_allocated_ring() {
+        let ec = EngineConfig::default();
+        let floor = 4 << 30;
+        // The smallest slot `moe_pool_blocks` can produce, so the ring is its configured fraction.
+        let max_slot = 4;
+        let r = super::pager_ring_over(floor, ec.paging.ring, max_slot);
+        assert!(
+            r > infr_core::pager::ring_bytes(floor, ec.paging.ring) as u64,
+            "the holdback {r} did not grow with the grant"
+        );
+        assert_eq!(
+            r,
+            super::pager_ring_bytes(floor + r, ec.paging.ring, max_slot),
+            "the holdback is not the ring's fixed point"
+        );
+        // A pool slot wider than half the configured ring widens it to two slots.
+        let fitted = infr_core::pager::ring_bytes(256 << 20, ec.paging.ring) as u64;
+        let wide = super::pager_ring_bytes(256 << 20, ec.paging.ring, 200 << 20);
+        assert_eq!(wide, 2 * (fitted / 2).max(200 << 20));
+        assert!(
+            wide > fitted,
+            "the slot did not widen the ring: {wide} vs {fitted}"
         );
     }
 

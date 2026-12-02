@@ -932,3 +932,68 @@ concurrent reads).
 > your `infr bench` / `infr compare` output. Intel Arc testers: include one run
 > with `INFR_DEBUG_COOPMAT=1` (the enumerated/chosen coopmat shapes), then A/B
 > `INFR_CM_8X8=1` (opt-in 8x8x16 XMX prefill GEMM) against the default.
+
+## Deep context, 2026-12-02/03 — 16k and 32k (coding-agent scenario mode)
+
+`infr compare --dev Vulkan0 --ctx 16000,32000` against llama.cpp `89a6a470`
+(`ref/llama.cpp/build-vulkan/bin/llama-bench`, static Vulkan build), Mesa RADV
+26.3.1, r=3, exclusive GPU. This is the run that gives the table its 16384 and
+32768 columns; the sweep above is depth-4096 only.
+
+`CONTEXT LOAD` is one cold prefill of N tokens; `REPLY @depth` is a 256-token
+decode with the cache already at depth; `SHORT TURN` is a 2/4/8/16-token suffix
+prefill at depth (multi-turn ingest); `TURN P,G` is one whole turn at depth.
+
+| Qwen3-0.6B Q4_K_M             |                    infr t/s |                   llama.cpp |                                     ratio |
+| ----------------------------- | --------------------------: | --------------------------: | ----------------------------------------: |
+| pp16000 (context load)        |                      10,890 |                       9,933 |                                 **1.10×** |
+| pp32000 (context load)        |                       6,190 |                       5,805 |                                 **1.07×** |
+| tg256@16000                   |                         283 |                         279 |                                 **1.02×** |
+| tg256@32000                   |                         180 |                         169 |                                 **1.07×** |
+| pp2 / pp4 / pp8 / pp16 (d0)   | 683 / 1,136 / 1,911 / 2,534 | 800 / 1,467 / 2,154 / 2,578 |             0.85× / 0.77× / 0.89× / 0.98× |
+| pp2 / pp4 / pp8 / pp16 @16000 |       457 / 608 / 726 / 996 |     314 / 578 / 886 / 1,091 |             1.46× / 1.05× / 0.82× / 0.91× |
+| pp2 / pp4 / pp8 / pp16 @32000 |       179 / 184 / 186 / 295 |       197 / 371 / 685 / 806 | 0.91× / **0.50×** / **0.27×** / **0.37×** |
+| pg2048,256 @16000 / @32000    |               1,755 / 1,077 |               1,619 / 1,036 |                             1.08× / 1.04× |
+| pg8192,512 @16000 / @32000    |               2,200 / 1,399 |               2,089 / 1,334 |                             1.05× / 1.05× |
+
+| Qwen3-1.7B Q4_K_M             |                  infr t/s |                 llama.cpp |                                     ratio |
+| ----------------------------- | ------------------------: | ------------------------: | ----------------------------------------: |
+| pp16000 (context load)        |                     7,932 |                     6,834 |                                 **1.16×** |
+| pp32000 (context load)        |                     5,089 |                     4,587 |                                 **1.11×** |
+| tg256@16000                   |                       231 |                       225 |                                 **1.02×** |
+| tg256@32000                   |                       158 |                       132 |                                 **1.20×** |
+| pp2 / pp4 / pp8 / pp16 (d0)   | 501 / 983 / 1,229 / 1,728 | 576 / 961 / 1,541 / 1,456 |             0.87× / 1.02× / 0.80× / 1.19× |
+| pp2 / pp4 / pp8 / pp16 @16000 |     367 / 524 / 600 / 864 |     237 / 458 / 739 / 755 |             1.55× / 1.14× / 0.81× / 1.14× |
+| pp2 / pp4 / pp8 / pp16 @32000 |     164 / 178 / 179 / 294 |     189 / 351 / 553 / 628 | 0.87× / **0.51×** / **0.32×** / **0.47×** |
+| pg2048,256 @16000 / @32000    |               1,448 / 950 |               1,305 / 838 |                             1.11× / 1.13× |
+| pg8192,512 @16000 / @32000    |             1,877 / 1,257 |             1,678 / 1,127 |                             1.12× / 1.12× |
+
+| Qwen3-8B Q6_K                 |              infr t/s |             llama.cpp |                                         ratio |
+| ----------------------------- | --------------------: | --------------------: | --------------------------------------------: |
+| pp16000 (context load)        |                 2,064 |                 2,206 |                                         0.94× |
+| pp32000 (context load)        |                 1,497 |                 1,688 |                                         0.89× |
+| tg256@16000                   |                    90 |                    89 |                                     **1.01×** |
+| tg256@32000                   |                    62 |                    71 |                                         0.88× |
+| pp2 / pp4 / pp8 / pp16 (d0)   | 159 / 388 / 544 / 929 | 197 / 349 / 487 / 499 |             0.80× / 1.11× / 1.12× / **1.86×** |
+| pp2 / pp4 / pp8 / pp16 @16000 | 115 / 195 / 233 / 352 | 125 / 204 / 271 / 266 |             0.92× / 0.96× / 0.86× / **1.32×** |
+| pp2 / pp4 / pp8 / pp16 @32000 |    53 / 60 / 67 / 137 | 106 / 172 / 236 / 237 | **0.50×** / **0.35×** / **0.28×** / **0.58×** |
+| pg2048,256 @16000 / @32000    |             533 / 340 |             533 / 419 |                                 1.00× / 0.81× |
+| pg8192,512 @16000 / @32000    |             683 / 426 |             730 / 557 |                                 0.94× / 0.76× |
+
+**What the deep cells say, and what they cost.**
+
+- **A single long prefill is fine**: a 32k context load is ahead on both Qwen3
+  small models (1.07×, 1.11×) and 11% behind on the 8B Q6_K.
+- **Decode at depth is level or ahead** on the small models (1.02–1.20×) and 12%
+  behind on the 8B.
+- **The short turn at 32k depth collapses**: a 4-, 8- or 16-row suffix prefill
+  runs at 0.27–0.58× of llama.cpp on every model, while the same turn at 16k is
+  level or ahead. Nothing in this table loses that badly anywhere else, and it
+  is the shape a coding agent runs on every follow-up message.
+- **A whole turn at 32k is not the same measurement**: `pg...@32000` stays at
+  0.76–1.13× because its 2k–8k ingest amortises whatever the suffix pays. So the
+  turn rows hide the cost; the short-turn rows are where it shows.
+- The Qwen3-30B-A3B MoE's deep cells are still owed (see `B-PERF-DEEP-CELLS`):
+  its 32k run is a multi-GB paged case and was not taken with these.
+
+The defect this exposed is filed as `B-SHORT-TURN-DEPTH` in the backlog.

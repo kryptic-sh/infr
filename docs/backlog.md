@@ -233,8 +233,11 @@ long context, replies at depth — so a sweep also carries **16384 and 32768**,
 both decode and short-turn prefill (AGENTS.md, "Performance claims", "Record
 both ends of the context range").
 
-- **Owed: the 2026-12-02 snapshot's deep cells.** It has 4096 only, so it says
-  nothing about long context on any of its four models. `infr compare` on one
+- **Partly taken (2026-12-03):** Qwen3-0.6B, -1.7B and -8B Q6_K now have their
+  16k and 32k cells in `docs/perf/devices/rx7900xtx-radv.md`, which exposed
+  `B-SHORT-TURN-DEPTH`. **Still owed: Qwen3-30B-A3B's deep cells** — its 32k run
+  is a multi-GB case (17 GiB of weights plus the cache, likely paged at 32k on
+  the 24 GiB card, so record `experts paged N/M` with it). `infr compare` on one
   model runs the coding-agent scenarios (context loads and replies at 8k / 16k /
   32k); `infr bench -d 16384` / `-d 32768` fills a single cell. The XTX is the
   device with the oracle built (`ref/llama.cpp/build-vulkan/bin/llama-bench`),
@@ -247,6 +250,36 @@ both ends of the context range").
 - **The 30B MoE's 32k cell will page** on a 24 GiB card at 17 GiB of weights:
   record `experts paged N/M` from the bench line alongside the number, and do
   not compare a paged deep cell with a resident shallow one.
+
+### B-SHORT-TURN-DEPTH — a 2–16-row turn at 32k depth runs 2–4× slower than llama.cpp (2026-12-03)
+
+**Kind:** defect the deep-context columns exposed; not diagnosed.
+
+The 2026-12-02/03 deep sweep (`infr compare --ctx 16000,32000`, RX 7900 XTX
+under Mesa RADV 26.3.1, llama.cpp `89a6a470`, figures in
+`docs/perf/devices/rx7900xtx-radv.md`) is ahead almost everywhere: a 32k context
+load is 1.07–1.11× on Qwen3-0.6B and -1.7B, decode at 32k is 1.02–1.20×, a whole
+turn at 32k is 0.76–1.13×. But the **short turn** — a 4/8/16-row suffix prefill
+with the cache already at 32k — collapses to **0.27–0.58×** on all three models
+measured (Qwen3-0.6B, -1.7B, -8B Q6_K), while the same cell at 16k is
+0.81–1.46×. That is the shape a coding agent runs on every follow-up message.
+
+- **Why it is easy to miss.** The whole-turn row (`pg8192,512@32000`) stays at
+  0.76–1.13×, because a 2k–8k ingest amortises whatever the suffix pays: the
+  turn number hides the cost and the short-turn number is where it shows. The
+  2026-12-02 shallow sweep could not see either.
+- **First suspects, not checked.** The prefill-at-depth path's per-chunk KV work
+  (B-LONG-CONTEXT-AUDIT item 1: a quantized cache is dequantized in full on
+  every chunk, and the non-coopmat `nc_fa` kernel reads f16 only) — a 4-row
+  chunk pays the whole-prefix dequant that a 32k context load amortises over 32k
+  rows. Also the split-K / chunk-height choice for a 4-row chunk at that depth,
+  and whether the depth prime itself (untimed in `infr bench`, timed inside the
+  scenario) is charged to the cell.
+- **To diagnose.**
+  `INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench <model> -p 4 -n 0 -d 32000`
+  against llama.cpp's `GGML_VK_PERF_LOGGER=1` on the same shape, on the XTX; the
+  per-op split will say whether it is the attention prepass, the GEMMs or the
+  record/submit side. Then the fix, held to the tolerance gate at depth.
 
 ### B-PERF-MODEL-SET — the perf A/B set must cover gemma and ternary models (owner, 2026-12-02)
 

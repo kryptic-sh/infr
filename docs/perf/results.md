@@ -37,9 +37,11 @@ tree has moved (AGENTS.md, "Performance claims").
 | Intel Xe1 (RPL-U iGPU)      | Mesa ANV           | [`devices/xe1-anv.md`](devices/xe1-anv.md)                   | no sweep     |
 | NVIDIA MX550                | NVIDIA proprietary | [`devices/mx550.md`](devices/mx550.md)                       | no sweep     |
 
-**Known gap in the 2026-12-02 sweep:** it records the 4096 depth only. Its 16384
-and 32768 cells are owed (`B-PERF-DEEP-CELLS`); until they are taken, that
-snapshot says nothing about long context.
+**Deep cells taken 2026-12-03** for three of the four models (Qwen3-0.6B, -1.7B,
+-8B Q6_K) at 16384 and 32768; the 30B MoE's are owed (`B-PERF-DEEP-CELLS`). They
+exposed `B-SHORT-TURN-DEPTH`: a 2–16-row turn at 32k depth is 0.27–0.58× of
+llama.cpp on every model, while a 32k context load is 1.07–1.11× ahead — the
+shape a coding agent runs on each follow-up message.
 
 RX 7900 XTX / RADV, headline from its latest sweep (2026-12-02, llama.cpp
 `89a6a470`): dense models ahead on prefill (`pp512` 1.07–1.48×) and short-turn

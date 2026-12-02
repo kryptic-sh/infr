@@ -151,10 +151,10 @@ depth 0 are measured; these are not:
   that the mechanism is generic, and then the decode chunk and the GEMM split-K
   picks can follow (plan 10 §3.7).
 
-### B-LLC-S3-S5-OUT-OF-REACH — plan 26 S3 and S5 need hardware or a profile this box cannot give (2026-12-02)
+### B-LLC-S3-S5-LEFT — plan 26 S3 needs a profile; S5 is measurable with the rows off (2026-12-02)
 
-**Kind:** slices that cannot be validated on this Windows box (RX 7900 XTX +
-Raphael iGPU); not started. Both use `device.llc_bytes` (plan 26).
+**Kind:** plan 26 slices using `device.llc_bytes`; not started. S3 needs a depth
+profile this box has not produced; S5's default is measurable here (below).
 
 - **S3, the decode attention chunk sized from `llc_bytes`.** Its premise is that
   the chunk matters at depth, but the one depth finding we have says it does
@@ -165,11 +165,31 @@ Raphael iGPU); not started. Both use `device.llc_bytes` (plan 26).
   profile (an ignored probe or `INFR_PROF_OPS`) shows the chunk moving the rate
   at depth on a device we have, or if the Xe1 finding is fixed and re-probed.
 - **S5, GEMM split-K and tile defaults for an unknown card from `llc_bytes`.**
-  It is default-only: every card we run has a measured row or a settled figure,
-  so a change to the _untuned_ default cannot be measured here — it needs a card
-  with no row (a user's GPU) or a forced "as if unknown" run. Land it behind the
-  existing `gemm.split_k` / tile parameters with the current defaults unchanged
-  until a measurement exists, then it only moves the generic default.
+  Tested 2026-12-02 with `INFR_TUNE_NO_ROWS=1` (rows off → the generic defaults
+  an untuned card gets), Qwen3-0.6B Q4_K_M pp512, under `agent-lock perf`, on
+  the XTX (`llc` 102,112,680 B = 97.4 MiB) and the Raphael (`llc` 410,528 B =
+  0.4 MiB). **The llc-derived premise is not supported — the same values win at
+  both cache sizes:**
+  - `split_k.scale_by_cu`: the generic `false` (13,053 t/s XTX) beats `true`
+    (12,649, −3.1%); the Raphael is flat (559.3 vs 559.3). No cache size wants
+    it on, so an llc rule that turned it on would lose on the big card.
+  - `split_k.fixed_grid` (with `scale_by_cu=false`, Qwen3-0.6B pp512,
+    interleaved in one window): XTX 128 (generic) = 13,056, 256 = 13,347, 512 =
+    13,368; Raphael 128 = 558.5, 256 = 559.3, 512 = 559.4. So 256 and 512 both
+    beat 128 by ≈ 2.2% on the XTX and are best-or-tied on the Raphael, and 256
+    against 512 is a tie (512 +0.2% on the XTX, flat on the Raphael); 64 (an
+    earlier run) was 11,780, far worse. So at this measurement a generic default
+    of 256 (or 512) would beat 128 — but it is a revisit (below), not a change
+    now, and it is not an llc-derived rule.
+  - No separate GEMM tile parameter exists (the tile is chosen by the kernel and
+    the shape), so the "tile defaults" half has nothing tunable to derive from
+    `llc`.
+
+  One model, pp512, no accuracy check yet. **Revisit later (owner,
+  2026-12-02):** the 128/256/512 choice may get better or worse as other
+  optimizations land, so do not move the default now — re-measure it once the
+  current kernel work is in, then decide. Any move needs the tolerance gate:
+  split-K reorders the reduction, so the output bits move.
 
 ### B-UMA-PROBE-LEFT — what the placement probe decides and leaves (2026-12-01)
 

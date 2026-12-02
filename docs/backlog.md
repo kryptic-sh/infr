@@ -41,6 +41,12 @@ Provenance tags point at the finding that opened the item:
     rows are the published figure only.
   - RX 7900 XTX under RADV: its row is the published figure; only the AMD
     Windows driver's sweep was run (98.7 to 100.5 MiB).
+  - **The Raphael iGPU under RADV was measured on 2026-12-02**: 463,621 bytes,
+    knee at 0.44 MiB, 198 GB/s in cache against 64 GB/s from memory, 57 sizes
+    from 0.06 to 1024 MiB in 0.90 s — the sweep `infr tune show` runs when no
+    row, setting or kept figure gives one (it kept the result in
+    `vk-llc-00001002-000013c0-23bbfa96a79da0b7.bin`). The two-step curve below
+    holds: the knee rule takes the shallow step.
   - Intel Xe1 under ANV and the NVIDIA MX550 (office): no rows, so they take the
     sweep. What it finds there is unchecked, and so is whether either shows a
     drop the knee rule (1.5 times the memory rate) sees, and whether the Xe1's
@@ -1750,9 +1756,16 @@ Windows box on 2026-11-30 at `172803d2` under `agent-lock perf`, release,
 other agent job). So the XTX under the AMD Windows driver lands where the 9060
 XT does on that driver, not where RADV takes the 9060 XT: the gap is the Windows
 driver's handling of these kernels on both architectures, not RDNA4-specific and
-not the kernels' arithmetic. No RADV figure from the same benchmark exists for
-the XTX (its RADV record, `docs/perf/results.md`, is a different measurement),
-so the RDNA3 RADV column is missing.
+not the kernels' arithmetic. **The RDNA3 RADV column was measured on
+2026-12-02** (this box's RX 7900 XTX, Mesa RADV 26.3.1, `decode_gemv_bw`, Q4K in
+GB/s, `tree` against the best variant of that shape): q 493/528 (`v.reg`, +7%),
+k/v 508/468 (`v.wg128`, −8% — `tree` wins there), qkv-fused 585/609 (`v.sg`,
++4%), o 463/502 (`v.sg`, +8%), gate+up 721/789 (`RM2`, +9%), down 595/628
+(`v.reg`, +6%). Q6_K there is the int8 kernel's shape: `i8` wins `lm_head`
+861/671 (+28%), o-q6 547/494 (+11%) and down-q6 701/636 (+10%), while the SG
+variants fall to 342–588, and the float `v.*` variants are absent for Q6_K
+except `v.sg` (530 on o-q6, 630 on down-q6). `mmv_mw.decode_int8@q4_k` is on
+under RADV RDNA3, which is what the table's default rule reports.
 
 llama.cpp (checkout `5676dfbe0`, its Vulkan backend and issues, read 2026-11-30)
 has no mat-vec choice specific to this driver: its Windows-driver checks are
@@ -2590,10 +2603,15 @@ It is on only through the table rows
   which keeps the generic default off. A row for one of them needs the decode
   A/B the perf doc describes (`INFR_TUNE=mmv_mrow.q4k_packed_meta=true|false`),
   alternated, on that device.
-- **The RADV row rests on the contributor's one measurement**: gemma-4 E4B
-  Q4_K_M at one depth on a Ryzen 7 7800X3D iGPU, +24.8%, not reproduced here (no
-  RADV on the Windows box, and the model was not cached). It is a `contributor`
-  row, so it logs at startup.
+- **The RADV row now has a maintainer reproduction (2026-12-02).** On this box's
+  Raphael iGPU (RADV, Mesa 26.3.1), Qwen3-1.7B Q4_K_M, `infr bench -p 0 -n 64`,
+  three alternated pairs per depth: decode is 34.2–34.3 t/s with the packed
+  header against 28.4 t/s without at depth 0 (+20.6%), and 24.2–24.3 against
+  21.2–21.3 at depth 4096 (+14.4%) — the contributor's direction and size
+  (+24.8% there) hold on a different model and machine. The row is still
+  `verified = "contributor"`; upgrading it to `maintainer` with this evidence
+  also means regenerating `tuning/snapshots/raphael-igpu-radv.txt`, which prints
+  the row's level.
 - **Builds without a twin.** The FUSE_QUANT builds (`INFR_MMV_FUSE_QUANT`, off
   by default), the two-output builds and the rows-past-8 `_m16` build read the
   header as before. Q5_K shares the six-bit scale layout (`k4()` serves both)

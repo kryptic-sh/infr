@@ -136,6 +136,17 @@ Each ships alone, through coder then reviewer, with a test that can fail.
   the test's ballast is a set of 1 GiB chunks, because one buffer may not span
   the device's 4 GiB `maxStorageBufferRange`.
 
+- **D** shipped: `WeightAliases` carries a `revision` that every install bumps,
+  a recording stores the revision it resolved at, and `replays` drops a tape
+  whose revision is stale (so a recording made after the last promotion is
+  replayable and one made before is not). When the last paged layer is promoted,
+  `retire_pager` stops the fill reader and drops the session; if the reader
+  cannot be stopped the session is kept and paging carries on, with a warning.
+  Test: an in-crate GPU test that promotes every layer of a paged synthetic
+  `MoeFfn`, asserts `moe_paged()` false, `moe_pager_totals()` gone,
+  `decode_replay_ready` true, the stale tape dropped, and the ids still equal to
+  the resident run; plus a GPU-free revision test. **Plan 14 is complete.**
+
 ## To measure or check before the slice that needs it
 
 - What "held by others" reads on an idle RX 7900 XTX and on the integrated GPU;

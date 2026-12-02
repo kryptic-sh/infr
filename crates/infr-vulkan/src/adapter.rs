@@ -79,6 +79,11 @@ struct DecodeReplay {
     /// read at ([`StreamedSlots::epoch`]); `None` when no weight streams. A replay checks it first
     /// (see [`current_replay`]).
     epoch: Option<u64>,
+    /// The `WeightAliases::revision` this recording resolved its expert banks at (plan 14, slice
+    /// D). An alias install after it replaced a buffer its descriptors baked, so the tape is
+    /// replayable only while the map still admits this revision (see [`replays`]); `0` for every
+    /// run that never promotes a layer.
+    aliases_rev: u64,
     /// The decode attention group decisions the tape was recorded with (the lowering call inside
     /// the recorder's `attn_decode_replay_kernel` records them), so `execute` can record the tape
     /// again when the live depth moves a layer into another band of
@@ -5116,21 +5121,37 @@ fn hyper_check_hc(hc: u32, what: &str) -> Result<()> {
 
 /// Does `execute` replay `plan`, rather than record it statically each call? The plan's own
 /// eligibility, unless a pager forces the static path (see [`execute`]): a paged MoE model always,
-/// a promoted paged expert bank always, a dense streaming one whose cache cannot hold every block.
+/// a dense streaming one whose cache cannot hold every block — and a promoted-bank recording is
+/// replayed only while the alias map still admits the revision it was made at.
 fn replays(be_: &VulkanBackend, plan: &VkDecodePlan) -> bool {
-    plan.eligible
-        && !be_.moe_paged()
-        // A promoted bank (plan 14) moves one layer's weights to a buffer the tape's descriptors
-        // were not recorded from. The bound handles do not move, so `bindings_unchanged` cannot
-        // see it, and aliases are never removed — once any exists, no recording of this plan can
-        // be trusted again.
-        && !be_.has_weight_aliases()
-        && be_
-            .dense_pager()
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_none_or(crate::pager::DensePagerSession::holds_every_block)
+    if !plan.eligible || be_.moe_paged() {
+        return false;
+    }
+    if !be_
+        .dense_pager()
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_none_or(crate::pager::DensePagerSession::holds_every_block)
+    {
+        return false;
+    }
+    // A promoted bank (plan 14) moves one layer's weights to a buffer the tape's descriptors were
+    // not recorded from, and the bound handles do not move, so `bindings_unchanged` cannot see it.
+    // Aliases are versioned instead: a recording carries the revision it resolved them at, and an
+    // install bumps the map's revision. Only the current revision replays — a tape from another
+    // one baked a buffer an install has since replaced, so it can never be replayed. Drop it here
+    // so the next execute records at the live revision instead of the plan being stuck on a stale
+    // tape forever. With no recording yet, execute would record one now: replayable.
+    let map = be_.weight_aliases();
+    let mut recorded = plan.replay.lock().unwrap();
+    if recorded
+        .as_ref()
+        .is_some_and(|replay| !map.admits(replay.aliases_rev))
+    {
+        *recorded = None;
+    }
+    true
 }
 
 /// `Backend::decode_replay_ready`: the decision [`execute`] will make for `plan`, read off the
@@ -5199,7 +5220,22 @@ pub(crate) fn execute(be_: &VulkanBackend, plan: &dyn Plan, bindings: &Bindings)
     // Record-once replay: build the recording on the first execute (cache miss), then only refresh
     // `params` from `positions[0]` and resubmit. The runner reuses the SAME bound buffers across the
     // whole decode loop, so the recorded descriptor sets stay valid.
+    //
+    // A promoted paged expert bank (plan 14) is resolved through `weight_aliases`, and the
+    // recording bakes the buffers it resolved. The read side is held across the recording AND the
+    // replay submit: an install (which replaces, and drops, the buffers a tape baked) cannot land
+    // in between, the same way `execute_static` holds it for a whole static forward.
+    let alias_guard = be_.weight_aliases();
+    let aliases = (!alias_guard.is_empty()).then_some(&*alias_guard);
     let mut guard = plan.replay.lock().unwrap();
+    // `replays` took and released its own read lock, so an install may have landed since: a
+    // recording from another revision is not replayed. Drop it and record again under this guard.
+    if guard
+        .as_ref()
+        .is_some_and(|replay| !alias_guard.admits(replay.aliases_rev))
+    {
+        *guard = None;
+    }
     // A rebound buffer makes the recording stale: rebuild it, exactly as a first execute would.
     if guard
         .as_ref()
@@ -5223,7 +5259,7 @@ pub(crate) fn execute(be_: &VulkanBackend, plan: &dyn Plan, bindings: &Bindings)
         *guard = None;
     }
     // Held until the replay below has completed (see `current_replay`).
-    let _placements = current_replay(be_, &plan.graph, bindings, &mut guard)?;
+    let _placements = current_replay(be_, &plan.graph, bindings, &mut guard, aliases)?;
     let replay = guard.as_ref().unwrap();
     if !replay.self_advancing {
         // Host fallback (INFR_NO_GPU_POS): pos from positions[0] (decode rows=1); kv_len = pos+1.
@@ -5268,7 +5304,21 @@ pub(crate) fn execute_chain(
     if n == 0 || n > 64 {
         return Ok(None);
     }
+    // Held across the recording and the chain, as in `execute`: an alias install must not land
+    // between a resolve and the submit that baked it (plan 14).
+    let alias_guard = be_.weight_aliases();
+    let aliases = (!alias_guard.is_empty()).then_some(&*alias_guard);
     let mut guard = plan.replay.lock().unwrap();
+    // A recording from another alias revision baked a buffer an install replaced (plan 14, slice
+    // D). Decline (no step runs) and drop it, so the caller's per-token `execute` records again
+    // at the live revision.
+    if guard
+        .as_ref()
+        .is_some_and(|replay| !alias_guard.admits(replay.aliases_rev))
+    {
+        *guard = None;
+        return Ok(None);
+    }
     // A rebound buffer makes the recording stale. Decline (no step runs) and drop it, so the
     // caller's per-token `execute` rebuilds it against the new bindings.
     if guard
@@ -5296,7 +5346,7 @@ pub(crate) fn execute_chain(
     }
     // Held until the chain below has completed (see `current_replay`). A recording made here reads
     // its first position from the positions buffer, which the caller writes before every chain.
-    let _placements = current_replay(be_, &plan.graph, bindings, &mut guard)?;
+    let _placements = current_replay(be_, &plan.graph, bindings, &mut guard, aliases)?;
     let replay = guard.as_ref().unwrap();
     let (true, Some(ring)) = (replay.self_advancing, replay.ring.as_ref()) else {
         return Ok(None);
@@ -5368,15 +5418,20 @@ const REPLAY_PREPARE_ATTEMPTS: usize = 4;
 /// A replayed step calls no `stage`, so it moves no recency and counts no hit. Recency decides
 /// nothing while every block has a slot (there is no victim to choose), and the counters say what
 /// they cover (`DensePagerSession::print_stats_if_enabled`).
+///
+/// `aliases` is the resident replacement map the caller holds for the whole recording and replay
+/// (plan 14, slice D): the recording resolves each promoted expert bank through it and carries its
+/// revision, so a recording from another revision is refused by [`replays`] and dropped.
 fn current_replay<'a>(
     be_: &'a VulkanBackend,
     graph: &Graph,
     bindings: &Bindings,
     guard: &mut Option<DecodeReplay>,
+    aliases: Option<&crate::pager::WeightAliases>,
 ) -> Result<Option<PlacementGuard<'a>>> {
     if !be_.dense_paged() {
         if guard.is_none() {
-            *guard = Some(record_decode_replay(be_, graph, bindings, None)?);
+            *guard = Some(record_decode_replay(be_, graph, bindings, None, aliases)?);
         }
         return Ok(None);
     }
@@ -5414,6 +5469,7 @@ fn current_replay<'a>(
                 graph,
                 bindings,
                 Some(StreamedSlots { epoch, addrs }),
+                aliases,
             )?);
         } else {
             stage_for_replay(be_, &missing)?;
@@ -5493,8 +5549,14 @@ fn unfuse_streamed_adds(
 
 /// Build the record-once decode replay: persistent scratch + params SSBO, one recording via the
 /// `_dyn` (params-driven) kernels for the pos-dependent ops. Only called for a [`decode_eligible`]
-/// graph. The alias map is never needed here: a promoted paged bank makes [`replays`] false, so no
-/// recording is built while an alias exists, and every `resolve` below passes `None`.
+/// graph.
+///
+/// `aliases` is the resident replacement map for promoted paged expert banks (plan 14, slice D).
+/// The recording bakes the buffers it resolves, so it takes the map — and stamps its
+/// [`WeightAliases::revision`] into the recording — under the caller's read lock; a later install
+/// moves the revision and [`replays`] refuses the tape. `None` when no alias exists, which is every
+/// run that never promotes a layer.
+///
 /// The returned recording is replayed (not submitted here) — the caller updates `params` and
 /// calls `replay()`.
 ///
@@ -5508,6 +5570,7 @@ fn record_decode_replay(
     graph: &Graph,
     bindings: &Bindings,
     slots: Option<StreamedSlots>,
+    aliases: Option<&crate::pager::WeightAliases>,
 ) -> Result<DecodeReplay> {
     let scratch = alloc_scratch(be_, graph)?;
     // `[pos, kv_len]` — Staging (host-visible mapped) so per-token `upload` is a plain memcpy.
@@ -5524,7 +5587,7 @@ fn record_decode_replay(
     // `execute` records the tape again when the live count reaches another band.
     let record_kv_len = kv_len_at(read_pos0(
         be_,
-        resolve(&scratch, bindings, None, positions)?,
+        resolve(&scratch, bindings, aliases, positions)?,
     )?);
     let mut gqa: Vec<crate::gemm::DecodeGqa> = Vec::new();
     let epoch = slots.as_ref().map(|s| s.epoch);
@@ -5554,7 +5617,7 @@ fn record_decode_replay(
         let (Some(slots), Op::Linear { weight, .. }) = (&slots, op) else {
             return Ok(None);
         };
-        let wid = crate::pager::buffer_identity(resolve(&scratch, bindings, None, *weight)?);
+        let wid = crate::pager::buffer_identity(resolve(&scratch, bindings, aliases, *weight)?);
         match slots.addrs.get(&wid) {
             Some(&addr) => Ok(Some(addr)),
             None if streamed.contains(&wid) => Err(be(
@@ -5590,7 +5653,7 @@ fn record_decode_replay(
     // than leak a command buffer and its descriptor pools. Hence one fallible block.
     let recorded_ops = (|| -> Result<Option<Box<dyn Buffer>>> {
         if self_advancing {
-            let pos0 = read_pos0(be_, resolve(&scratch, bindings, None, positions)?)?;
+            let pos0 = read_pos0(be_, resolve(&scratch, bindings, aliases, positions)?)?;
             let mut pbytes = [0u8; 8];
             pbytes[0..4].copy_from_slice(&pos0.wrapping_sub(1).to_le_bytes());
             pbytes[4..8].copy_from_slice(&pos0.to_le_bytes());
@@ -5622,8 +5685,9 @@ fn record_decode_replay(
                 segments.push(old.end_segment().map_err(|e| be(e.to_string()))?);
             }
             let wsub = streamed_addr(op)?;
-            // No aliases: this recording is only built when `replays` is true, and an alias
-            // makes it false (see `replays`).
+            // A promoted paged expert bank (plan 14, slice D) resolves through `aliases` here
+            // exactly as the static arm does, so a recording made after the pager retires reads
+            // the resident bank rather than the small placeholder.
             if lower_e2b_gate(
                 graph,
                 op_idx,
@@ -5632,7 +5696,7 @@ fn record_decode_replay(
                 &scratch,
                 bindings,
                 wsub.is_some(),
-                None,
+                aliases,
             )? {
                 skip_op.insert(op_idx + 1);
                 continue;
@@ -5654,7 +5718,7 @@ fn record_decode_replay(
                 &mut pool,
                 &mut mmv_memo,
                 wsub,
-                None,
+                aliases,
             )?;
         }
         be_.op_math_end();
@@ -5676,7 +5740,7 @@ fn record_decode_replay(
                     let rb = be_.alloc(64 * 4, BufferUsage::Readback)?;
                     rec.id_log(
                         params.as_ref(),
-                        resolve(&scratch, bindings, None, dst)?,
+                        resolve(&scratch, bindings, aliases, dst)?,
                         rb.as_ref(),
                     );
                     Ok(rb)
@@ -5706,6 +5770,9 @@ fn record_decode_replay(
     }
     let recorded = crate::recorder::RecordedCmd::from_segments(be_, segments);
     let bound = recorded_bindings(&scratch, bindings);
+    // The alias revision this tape resolved its expert banks at (0 when none exist): `replays`
+    // refuses it once an install moves the map past it.
+    let aliases_rev = aliases.map_or(0, crate::pager::WeightAliases::revision);
     be_.shared
         .decode_recordings
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -5718,6 +5785,7 @@ fn record_decode_replay(
         positions,
         recorded,
         epoch,
+        aliases_rev,
         gqa,
         _transient: transient,
     })
@@ -11695,24 +11763,31 @@ mod tests {
         }
     }
 
-    /// Promoting one paged MoE layer into resident VRAM (plan 14, slice P). The same one-op
-    /// qwen3moe-shaped `MoeFfn` `moe_ffn_graph_matches_host` uses runs three ways on one device:
-    /// over resident weights (the reference), over a paged layer's placeholders, and again over
-    /// the SAME placeholder bindings after `promote_moe_layer`. The things that differ:
+    /// Plan 14, slice D: once EVERY paged expert layer has been promoted the pager session has
+    /// nothing left to serve, so it drops itself and the record-once decode replay returns — the
+    /// promoted banks resolve through the alias map, which stays. The graph is a replay-eligible
+    /// single-token decode (`QkNormRope` + `Attention`) over two paged `MoeFfn` layers on the
+    /// synthetic harness the A/P promotion test used, run three ways on one device: over resident
+    /// weights (the reference), over the paged layers' placeholders, and again over the SAME
+    /// placeholder bindings after both promotions.
     ///
-    /// - the promoted run must reproduce the resident run bit for bit — it reads the same bank
-    ///   bytes through the same resident arm, so anything else is the alias not being followed;
-    /// - the pager must stop answering for the layer: `layer_sources` no longer names it, and a
-    ///   run after the promotion moves none of its counters (the paged arm would miss);
-    /// - a second promotion is a no-op, not an error.
+    /// The observables, precisely:
+    /// - the session survives the first promotion and is gone after the last: `moe_paged()` is
+    ///   true then false, `moe_pager_totals()` `Some` then `None`;
+    /// - `decode_replay_ready` is false while any layer is paged, and true only after the last
+    ///   promotion — which is the whole point: the replay path comes back;
+    /// - `decode_replay_ready` drops the recording the resident leg left behind (stamped with the
+    ///   pre-promotion alias revision), and the first promoted execute records a tape stamped
+    ///   with the live revision, which the second execute replays;
+    /// - both promoted layers' outputs equal the all-resident run bit for bit — the alias resolves
+    ///   the resident bank, so anything else is the promoted bytes not being read;
+    /// - a further promotion (a stray safe-point call) is a no-op, not an error.
     ///
-    /// The paged run itself is held to the resident reference within the op test's tolerance
-    /// (3e-3), which is what says the two legs compute the same layer — a one-op graph has no
-    /// sampled tokens to compare, so "the promoted layer's output is the resident one, exactly"
-    /// is the claim a full-model token comparison would stand on.
+    /// The paged leg itself is held to the resident reference within the op test's tolerance
+    /// (3e-3), which is what says the two legs compute the same layers.
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
-    fn promoting_a_paged_moe_layer_runs_it_resident_and_leaves_the_pager() {
+    fn promoting_every_paged_layer_drops_the_pager_and_restores_decode_replay() {
         use crate::pager::{
             buffer_identity, ExpertBytes, ExpertSource, MoePagerLayout, MoePoolSpec, Role,
         };
@@ -11728,81 +11803,210 @@ mod tests {
         let router: Vec<f32> = (0..n_expert * ne)
             .map(|i| f(i, 0.037) + (i / ne) as f32 * 0.15)
             .collect();
-        let gate: Vec<f32> = (0..n_expert * nff * ne).map(|i| f(i, 0.017)).collect();
-        let up: Vec<f32> = (0..n_expert * nff * ne).map(|i| f(i, 0.023)).collect();
-        let down: Vec<f32> = (0..n_expert * ne * nff).map(|i| f(i, 0.029)).collect();
-        let (rq, gq, uq, dq) = (q8_0(&router), q8_0(&gate), q8_0(&up), q8_0(&down));
+        // Two layers, each with its own gate/up/down bank.
+        let layer_banks = |seed: f32| {
+            (
+                (0..n_expert * nff * ne)
+                    .map(|i| f(i, seed))
+                    .collect::<Vec<_>>(),
+                (0..n_expert * nff * ne)
+                    .map(|i| f(i, seed + 0.006))
+                    .collect::<Vec<_>>(),
+                (0..n_expert * ne * nff)
+                    .map(|i| f(i, seed + 0.012))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let (g0, u0, d0) = layer_banks(0.017);
+        let (g1, u1, d1) = layer_banks(0.021);
+        let (rq, gq0, uq0, dq0) = (q8_0(&router), q8_0(&g0), q8_0(&u0), q8_0(&d0));
+        let (gq1, uq1, dq1) = (q8_0(&g1), q8_0(&u1), q8_0(&d1));
         let x: Vec<f32> = (0..ne).map(|i| f(i, 0.11) + 0.05).collect();
 
         // One graph, built once: only the buffers bound to its weights change between the runs.
-        let rows = 1usize;
+        // The rope + attention pair makes it a replay-eligible decode; the two MoeFfn layers are
+        // the paged expert banks under test.
+        let (rows, nh, nkv, hd) = (1usize, 2usize, 1usize, 128usize);
+        const KVROWS: usize = 4;
+        let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
         let mut g = Graph::new();
         let xi = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+        let qx = g.input(f32d(nh * hd));
+        let qw = g.weight(f32d(hd));
+        let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+        let kc = g.input(TensorDesc::new(vec![KVROWS * nkv * hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![KVROWS * nkv * hd], DType::F16));
+        let qa = g.internal(f32d(nh * hd));
+        let ao = g.output(f32d(nh * hd));
         let ri = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
-        let gi = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
-        let ui = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
-        let di = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
-        let yi = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
-        g.push(Op::MoeFfn {
-            x: xi,
-            router_x: xi,
-            router: ri,
-            gate_exps: gi,
-            up_exps: ui,
-            down_exps: di,
-            down_scale: None,
-            fused_gate_up: false,
-            dst: yi,
-            ne: ne as u32,
-            n_expert: n_expert as u32,
-            n_used: n_used as u32,
-            n_ff_exp: nff as u32,
-            scale,
-            act: Activation::Silu,
-            gating: infr_core::graph::MoeGating::Softmax,
-            norm_w: true,
-            weight_before: false,
-            ep_band: None,
-            exp_probs_b: None,
-            n_expert_groups: 0,
-            n_expert_groups_used: 0,
-            swiglu_clamp: None,
-            expert_ids: None,
+        let (g0i, u0i, d0i) = (
+            g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0)),
+            g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0)),
+            g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0)),
+        );
+        let (g1i, u1i, d1i) = (
+            g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0)),
+            g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0)),
+            g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0)),
+        );
+        let (y0i, y1i) = (
+            g.output(TensorDesc::new(vec![rows, ne], DType::F32)),
+            g.output(TensorDesc::new(vec![rows, ne], DType::F32)),
+        );
+        g.push(Op::QkNormRope {
+            x: qx,
+            weight: qw,
+            positions: pos,
+            dst: qa,
+            rows: 1,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e6,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+        });
+        for (dst, (gate_exps, up_exps, down_exps)) in
+            [(y0i, (g0i, u0i, d0i)), (y1i, (g1i, u1i, d1i))]
+        {
+            g.push(Op::MoeFfn {
+                x: xi,
+                router_x: xi,
+                router: ri,
+                gate_exps,
+                up_exps,
+                down_exps,
+                down_scale: None,
+                fused_gate_up: false,
+                dst,
+                ne: ne as u32,
+                n_expert: n_expert as u32,
+                n_used: n_used as u32,
+                n_ff_exp: nff as u32,
+                scale,
+                act: Activation::Silu,
+                gating: infr_core::graph::MoeGating::Softmax,
+                norm_w: true,
+                weight_before: false,
+                ep_band: None,
+                exp_probs_b: None,
+                n_expert_groups: 0,
+                n_expert_groups_used: 0,
+                swiglu_clamp: None,
+                expert_ids: None,
+            });
+        }
+        g.push(Op::Attention {
+            q: qa,
+            k_cache: kc,
+            v_cache: vc,
+            dst: ao,
+            rows: 1,
+            kv_len: 1,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: 0,
+            sinks: None,
+            key_bias: None,
+            comp: None,
         });
         let plan = be_.compile(&g).unwrap();
+        let vk_plan = plan.as_any().downcast_ref::<VkDecodePlan>().unwrap();
+        assert!(
+            vk_plan.eligible,
+            "the graph must take the record-once replay path"
+        );
 
-        // `run` binds this graph's input/output fresh and takes the four weight buffers. The
-        // promoted leg passes the SAME placeholder buffers: the backend's alias map is the only
-        // thing that redirects them.
-        let run = |w: [&dyn Buffer; 4]| -> Vec<f32> {
-            let xb = be_.alloc(rows * ne * 4, BufferUsage::Activations).unwrap();
-            be_.upload(xb.as_ref(), bytemuck::cast_slice(&x)).unwrap();
-            let yb = be_.alloc(rows * ne * 4, BufferUsage::Readback).unwrap();
-            let mut bind = Bindings::new();
-            bind.bind(xi, xb.as_ref());
-            bind.bind(ri, w[0]);
-            bind.bind(gi, w[1]);
-            bind.bind(ui, w[2]);
-            bind.bind(di, w[3]);
-            bind.bind(yi, yb.as_ref());
-            be_.execute(plan.as_ref(), &bind).unwrap();
-            let mut y = vec![0f32; rows * ne];
-            be_.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut y))
-                .unwrap();
-            y
-        };
-
-        // ── The reference: the same layer over resident weights ──────────────────────────────
+        // ── The buffers every leg binds ────────────────────────────────────────────────────────
         let mk = |bytes: &[u8]| {
             let b = be_.alloc(bytes.len(), BufferUsage::Weights).unwrap();
             be_.upload(b.as_ref(), bytes).unwrap();
             b
         };
-        let (rb, gb, ub, db) = (mk(&rq), mk(&gq), mk(&uq), mk(&dq));
-        let want = run([rb.as_ref(), gb.as_ref(), ub.as_ref(), db.as_ref()]);
-        assert!(want.iter().all(|v| v.is_finite()));
+        let (rb, g0b, u0b, d0b) = (mk(&rq), mk(&gq0), mk(&uq0), mk(&dq0));
+        let (g1b, u1b, d1b) = (mk(&gq1), mk(&uq1), mk(&dq1));
+        let xb = be_.alloc(rows * ne * 4, BufferUsage::Activations).unwrap();
+        be_.upload(xb.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+        let qx_data: Vec<f32> = (0..nh * hd).map(|i| f(i, 0.13) - 0.2).collect();
+        let qxb = be_.alloc(nh * hd * 4, BufferUsage::Activations).unwrap();
+        be_.upload(qxb.as_ref(), bytemuck::cast_slice(&qx_data))
+            .unwrap();
+        let qwb = mk(bytemuck::cast_slice(&qx_data[..hd]));
+        let pb = be_.alloc(4, BufferUsage::Staging).unwrap();
+        be_.upload(pb.as_ref(), bytemuck::cast_slice(&[0i32]))
+            .unwrap();
+        let f16s = |v: &[f32]| -> Vec<u8> {
+            v.iter()
+                .flat_map(|&x| half::f16::from_f32(x).to_le_bytes())
+                .collect()
+        };
+        let kv_data: Vec<f32> = (0..KVROWS * nkv * hd).map(|i| f(i, 0.19)).collect();
+        let vv_data: Vec<f32> = (0..KVROWS * nkv * hd).map(|i| f(i, 0.23)).collect();
+        let kb = be_.alloc(kv_data.len() * 2, BufferUsage::KvCache).unwrap();
+        be_.upload(kb.as_ref(), &f16s(&kv_data)).unwrap();
+        let vb = be_.alloc(vv_data.len() * 2, BufferUsage::KvCache).unwrap();
+        be_.upload(vb.as_ref(), &f16s(&vv_data)).unwrap();
+        let aob = be_.alloc(nh * hd * 4, BufferUsage::Activations).unwrap();
+        let y0b = be_.alloc(rows * ne * 4, BufferUsage::Readback).unwrap();
+        let y1b = be_.alloc(rows * ne * 4, BufferUsage::Readback).unwrap();
 
-        // ── Paged: one layer of three roles, two slots per pool so a token's misses evict ─────
+        // A stable set of buffers everything binds: the promoted leg's two executes bind the SAME
+        // ones, so the second execute replays the first's recording (a recording freezes buffer
+        // identities, not the `Bindings` object).
+        let read = |b: &dyn Buffer| {
+            let mut y = vec![0f32; rows * ne];
+            be_.download(b, bytemuck::cast_slice_mut(&mut y)).unwrap();
+            y
+        };
+        let run = |w: [&dyn Buffer; 6]| -> (Vec<f32>, Vec<f32>) {
+            let mut b = Bindings::new();
+            b.bind(xi, xb.as_ref())
+                .bind(qx, qxb.as_ref())
+                .bind(qw, qwb.as_ref())
+                .bind(pos, pb.as_ref())
+                .bind(kc, kb.as_ref())
+                .bind(vc, vb.as_ref())
+                .bind(ri, rb.as_ref())
+                .bind(g0i, w[0])
+                .bind(u0i, w[1])
+                .bind(d0i, w[2])
+                .bind(g1i, w[3])
+                .bind(u1i, w[4])
+                .bind(d1i, w[5])
+                .bind(y0i, y0b.as_ref())
+                .bind(y1i, y1b.as_ref())
+                .bind(ao, aob.as_ref());
+            be_.execute(plan.as_ref(), &b).unwrap();
+            (read(y0b.as_ref()), read(y1b.as_ref()))
+        };
+        let max_err = |a: &[f32], b: &[f32]| {
+            a.iter()
+                .zip(b)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0f32, f32::max)
+        };
+        let first_diff = |a: &[f32], b: &[f32]| {
+            a.iter()
+                .zip(b)
+                .position(|(a, b)| a.to_bits() != b.to_bits())
+        };
+
+        // ── The reference: the same layers over resident weights ──────────────────────────────
+        let (want0, want1) = run([
+            g0b.as_ref(),
+            u0b.as_ref(),
+            d0b.as_ref(),
+            g1b.as_ref(),
+            u1b.as_ref(),
+            d1b.as_ref(),
+        ]);
+        assert!(want0.iter().chain(&want1).all(|v| v.is_finite()));
+
+        // ── Paged: two layers of three roles, two slots per pool so a token's misses evict ────
         let spec = |role, bytes: usize| MoePoolSpec {
             role,
             slot_bytes: bytes / n_expert,
@@ -11810,56 +12014,57 @@ mod tests {
             host: None,
         };
         be_.init_moe_pager(MoePagerLayout {
-            n_blocks: n_expert,
+            n_blocks: 2 * n_expert,
             pools: vec![
-                spec(Role::Gate, gq.len()),
-                spec(Role::Up, uq.len()),
-                spec(Role::Down, dq.len()),
+                spec(Role::Gate, gq0.len()),
+                spec(Role::Up, uq0.len()),
+                spec(Role::Down, dq0.len()),
             ],
             ring_bytes: 0,
         })
         .unwrap();
-        let mut placeholders: [Option<Box<dyn Buffer>>; 3] = [None, None, None];
-        let banks: [(&[u8], Role); 3] = [
-            (gq.as_slice(), Role::Gate),
-            (uq.as_slice(), Role::Up),
-            (dq.as_slice(), Role::Down),
+        let mut placeholders: Vec<Box<dyn Buffer>> = Vec::with_capacity(6);
+        let mut ids: Vec<usize> = Vec::with_capacity(6);
+        let banks: [(&[u8], Role, u32); 6] = [
+            (gq0.as_slice(), Role::Gate, 0),
+            (uq0.as_slice(), Role::Up, 0),
+            (dq0.as_slice(), Role::Down, 0),
+            (gq1.as_slice(), Role::Gate, 1),
+            (uq1.as_slice(), Role::Up, 1),
+            (dq1.as_slice(), Role::Down, 1),
         ];
-        for (slot, (bank, role)) in banks.iter().enumerate() {
+        for (bank, role, layer) in banks {
             let placeholder = be_.alloc_uninit(4, BufferUsage::Weights).unwrap();
+            let id = buffer_identity(placeholder.as_ref());
             be_.register_paged_expert(
-                *role,
-                buffer_identity(placeholder.as_ref()),
+                role,
+                id,
                 ExpertSource {
                     bytes: ExpertBytes::Mmap(Arc::new(bank.to_vec())),
                     stride_bytes: bank.len() / n_expert,
-                    layer_base: 0,
+                    layer_base: layer * n_expert as u32,
                 },
                 n_expert,
             )
             .unwrap();
-            placeholders[slot] = Some(placeholder);
+            ids.push(id);
+            placeholders.push(placeholder);
         }
-        let (gate_p, up_p, down_p) = (
-            placeholders[0].as_ref().unwrap(),
-            placeholders[1].as_ref().unwrap(),
-            placeholders[2].as_ref().unwrap(),
-        );
-        let ids = [
-            buffer_identity(gate_p.as_ref()),
-            buffer_identity(up_p.as_ref()),
-            buffer_identity(down_p.as_ref()),
+        let pw: [&dyn Buffer; 6] = [
+            placeholders[0].as_ref(),
+            placeholders[1].as_ref(),
+            placeholders[2].as_ref(),
+            placeholders[3].as_ref(),
+            placeholders[4].as_ref(),
+            placeholders[5].as_ref(),
         ];
 
-        let paged = run([rb.as_ref(), gate_p.as_ref(), up_p.as_ref(), down_p.as_ref()]);
-        let paged_err = paged
-            .iter()
-            .zip(&want)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0f32, f32::max);
+        let (paged0, paged1) = run(pw);
+        let e0 = max_err(&paged0, &want0);
+        let e1 = max_err(&paged1, &want1);
         assert!(
-            paged_err < 3e-3,
-            "the paged leg does not compute the resident layer: max |diff| = {paged_err}"
+            e0 < 3e-3 && e1 < 3e-3,
+            "the paged leg does not compute the resident layers: max |diff| = {e0} / {e1}"
         );
         assert!(
             be_.moe_pager_totals().is_some_and(|(s, _)| s.misses > 0),
@@ -11868,50 +12073,95 @@ mod tests {
         {
             let guard = be_.moe_pager().lock().unwrap();
             let sess = guard.as_ref().expect("a paged model");
-            assert_eq!(
-                sess.layer_sources(&ids).len(),
-                3,
-                "the layer is not registered as three roles"
-            );
+            assert_eq!(sess.layer_sources(&ids[..3]).len(), 3);
+            assert_eq!(sess.layer_sources(&ids[3..]).len(), 3);
         }
+        assert!(be_.moe_paged());
+        assert!(
+            !decode_replay_ready(&be_, plan.as_ref()),
+            "a still-paged model reported decode replay ready"
+        );
 
-        // ── The promotion ─────────────────────────────────────────────────────────────────────
-        be_.promote_moe_layer(&ids).unwrap();
+        // ── Promote the first layer: the session must survive while a layer is still paged ────
+        be_.promote_moe_layer(&ids[..3]).unwrap();
+        assert!(
+            be_.moe_paged(),
+            "the pager session went away with a layer still paged"
+        );
+        assert!(
+            be_.moe_pager_totals().is_some(),
+            "the pager session survived but stopped reporting"
+        );
+        assert!(
+            !decode_replay_ready(&be_, plan.as_ref()),
+            "a partly promoted model reported decode replay ready"
+        );
         {
             let guard = be_.moe_pager().lock().unwrap();
             let sess = guard.as_ref().expect("a paged model");
             assert!(
-                sess.layer_sources(&ids).is_empty(),
+                sess.layer_sources(&ids[..3]).is_empty(),
                 "the promoted layer is still registered with the pager"
             );
+            assert_eq!(
+                sess.layer_sources(&ids[3..]).len(),
+                3,
+                "the second layer left the pager before its promotion"
+            );
         }
-        let before = be_.moe_pager_totals().expect("a paged model");
 
-        let promoted = run([rb.as_ref(), gate_p.as_ref(), up_p.as_ref(), down_p.as_ref()]);
-        let mismatch = promoted
-            .iter()
-            .zip(&want)
-            .position(|(a, b)| a.to_bits() != b.to_bits());
-        assert_eq!(
-            mismatch, None,
-            "the promoted layer does not reproduce the resident run bit for bit (element \
-             {mismatch:?})"
+        // ── Promote the last layer: the session has nothing left to serve and drops ───────────
+        be_.promote_moe_layer(&ids[3..]).unwrap();
+        assert!(
+            !be_.moe_paged(),
+            "the pager session was not dropped after the last paged layer"
         );
-        let after = be_.moe_pager_totals().expect("a paged model");
-        assert_eq!(
-            (after.0.hits, after.0.misses, after.0.evictions),
-            (before.0.hits, before.0.misses, before.0.evictions),
-            "a run after the promotion still went through the pager"
+        assert!(
+            be_.moe_pager_totals().is_none(),
+            "the dropped session still reports counters"
+        );
+        assert!(
+            be_.paged_moe_layers().is_empty(),
+            "a layer still reports as paged after the session dropped"
+        );
+        // The resident leg's recording was stamped with the pre-promotion revision, so the
+        // readiness check drops it and answers "the next execute will record": replay is back.
+        assert!(
+            decode_replay_ready(&be_, plan.as_ref()),
+            "decode replay did not return after every layer was promoted"
+        );
+        assert!(
+            vk_plan.replay.lock().unwrap().is_none(),
+            "the pre-promotion recording survived the revision check"
         );
 
-        // Nothing left to promote under these tensors: a second call succeeds and changes
-        // nothing (the policy may retry).
+        // ── The promoted run: recorded once at the live revision, then replayed ──────────────
+        let _ = run(pw);
+        {
+            let recorded = vk_plan.replay.lock().unwrap();
+            let replay = recorded
+                .as_ref()
+                .expect("the promoted execute did not record a decode replay");
+            assert_eq!(
+                replay.aliases_rev,
+                be_.weight_aliases().revision(),
+                "the recording is not stamped with the live alias revision"
+            );
+        }
+        // The same buffers bound again: `bindings_unchanged` holds, so this is the replay.
+        let (got0, got1) = run(pw);
+        let (d0, d1) = (first_diff(&got0, &want0), first_diff(&got1, &want1));
+        assert_eq!(
+            (d0, d1),
+            (None, None),
+            "the replayed promoted layers do not reproduce the resident run bit for bit"
+        );
+
+        // A promotion after the drop is a no-op, not an error: a stray safe-point call must not
+        // resurrect the pager or disturb the replay.
         be_.promote_moe_layer(&ids).unwrap();
-        let again = be_.moe_pager_totals().expect("a paged model");
-        assert_eq!(
-            (again.0.hits, again.0.misses),
-            (after.0.hits, after.0.misses)
-        );
+        assert!(!be_.moe_paged(), "a stray promotion re-installed the pager");
+        let _ = run(pw);
     }
 
     /// A staged expert miss records its ring→arena copy into the ambient segment. When a later

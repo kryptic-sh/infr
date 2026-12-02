@@ -1322,14 +1322,21 @@ pub use infr_core::pager::ring_bytes;
 #[derive(Default)]
 pub struct WeightAliases {
     resident: HashMap<usize, Box<dyn Buffer>>,
+    /// Bumped by every [`Self::install`]. A decode recording carries the revision it resolved its
+    /// expert banks at: the recording bakes the buffer handles, and an install after it replaces
+    /// (and drops) a buffer it baked, so a tape is replayable only while [`Self::admits`] its
+    /// revision. `0` for every run that never promotes a layer.
+    revision: u64,
 }
 
 impl WeightAliases {
     /// Install `resident` (`buf_id` -> buffer) as replacements, dropping any buffer it replaces.
+    /// Every install moves the revision: a recording made before it can not replay after it.
     pub(crate) fn install(&mut self, resident: Vec<(usize, Box<dyn Buffer>)>) {
         for (buf_id, buffer) in resident {
             drop(self.resident.insert(buf_id, buffer));
         }
+        self.revision += 1;
     }
 
     /// The buffer that replaced `buf_id`'s bytes — `None` for every tensor, on every run that
@@ -1342,6 +1349,18 @@ impl WeightAliases {
     /// down to `resolve` at all.
     pub(crate) fn is_empty(&self) -> bool {
         self.resident.is_empty()
+    }
+
+    /// How many installs this map has had; the revision a recording made now would carry.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Whether a recording made at `recorded` still describes what the map resolves to: only a
+    /// recording from the current revision does. An install after the recording replaced a buffer
+    /// its descriptors baked, so that tape must not be replayed.
+    pub(crate) fn admits(&self, recorded: u64) -> bool {
+        recorded == self.revision
     }
 }
 
@@ -1621,6 +1640,24 @@ impl MoePagerSession {
         resident: Result<Vec<(usize, Box<dyn Buffer>)>>,
     ) -> Result<()> {
         commit_promotion(aliases, &mut self.regs, buf_ids, resident)
+    }
+
+    /// Whether the pager still serves a layer: `false` once every registered layer has been
+    /// promoted, which is when the session has nothing left to do (plan 14, slice D).
+    pub fn has_paged_layers(&self) -> bool {
+        !self.regs.sources.is_empty()
+    }
+
+    /// Stop the session for good, once [`Self::has_paged_layers`] is false: stop the fill reader so
+    /// the session can be dropped. `Some` is the reader to drop OUTSIDE the session's lock (it
+    /// joins the thread, waiting for a read in progress); `None` means the session must be kept,
+    /// because an in-flight recording still reads a fill staging slot (`Fills::staged`) whose
+    /// memory belongs to that reader — freeing it under the recording would read freed memory.
+    pub fn retire(&mut self) -> Option<StoppedFillReader> {
+        if !self.fills.staged.is_empty() {
+            return None;
+        }
+        Some(self.stop_fills())
     }
 
     /// Whether `buf_id` (see [`buffer_identity`]) is a registered paged tensor of `role` — the
@@ -3438,5 +3475,48 @@ mod tests {
         assert_eq!(aliases.get(down).map(Buffer::len_bytes), Some(4 * 128));
         assert_eq!(regs.registered, vec![0, 0, 0]);
         assert!(regs.layer_banks(&ids).is_empty());
+    }
+
+    /// An alias install is a versioned event (plan 14, slice D): a decode recording carries the
+    /// revision it was made at, and only the current revision is replayable. Exact values, because
+    /// the comparison is what keeps a tape from replaying buffers an install replaced.
+    #[test]
+    fn an_alias_install_invalidates_a_recording_made_before_it() {
+        let mut aliases = WeightAliases::default();
+        assert_eq!(
+            aliases.revision(),
+            0,
+            "a fresh alias map has installed nothing"
+        );
+
+        // A recording made on a run that has promoted nothing.
+        let before_first = aliases.revision();
+        assert!(
+            aliases.admits(before_first),
+            "a recording at the live revision is not replayable"
+        );
+
+        // The first promotion installs one layer's aliases.
+        aliases.install(vec![(10, Box::new(FakeBank(vec![1u8; 64])))]);
+        assert_eq!(
+            aliases.revision(),
+            1,
+            "an install did not move the revision"
+        );
+        assert!(
+            !aliases.admits(before_first),
+            "a recording made before the install still replays"
+        );
+
+        // A recording made after it is replayable until the next install moves the revision.
+        let after_first = aliases.revision();
+        assert!(aliases.admits(after_first));
+        aliases.install(vec![(11, Box::new(FakeBank(vec![2u8; 96])))]);
+        assert_eq!(aliases.revision(), 2);
+        assert!(
+            !aliases.admits(after_first),
+            "a recording made before the second install still replays"
+        );
+        assert!(aliases.admits(2), "the live revision is not replayable");
     }
 }

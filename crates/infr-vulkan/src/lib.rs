@@ -4740,8 +4740,15 @@ impl VulkanBackend {
 
     /// The expert layers still served by the pager, in layer order — the live table
     /// [`Self::note_paged_layer`] fills and a successful [`Self::promote_moe_layer`] shrinks. Empty
-    /// whenever nothing is paged.
+    /// whenever nothing is paged — and empty once the last promotion has dropped the session, since
+    /// then every expert layer is resident whatever the table still holds.
     pub fn paged_moe_layers(&self) -> Vec<infr_core::backend::PagedMoeLayer> {
+        // The session is the truth: without it nothing can page. This also covers a promotion
+        // taken through `promote_moe_layer` directly rather than the `Backend` wrapper, which is
+        // what clears the table entry.
+        if self.moe_pager.lock().unwrap().is_none() {
+            return Vec::new();
+        }
         self.moe_paged_layers
             .lock()
             .unwrap()
@@ -4808,7 +4815,13 @@ impl VulkanBackend {
             };
             let banks = sess.layer_banks(buf_ids);
             if banks.is_empty() {
-                return Ok(()); // resident already, or promoted already
+                // Nothing in `buf_ids` is still paged: resident, promoted already, or a stray id.
+                // A session whose last layer went resident but whose reader was still held when
+                // the drop was first tried gets the drop retried here, so a later safe point can
+                // still retire it; otherwise this is the no-op it looks like.
+                drop(guard);
+                self.retire_pager();
+                return Ok(());
             }
             (sess.stop_fills(), banks)
         };
@@ -4827,7 +4840,44 @@ impl VulkanBackend {
                 .ok_or_else(|| be("promote_moe_layer: the MoE pager session went away"))?;
             sess.commit_promotion(&mut aliases, buf_ids, resident)?;
         }
+        // The last paged layer committed: the session has nothing left to serve, so drop it and
+        // let the adapter's decode replay come back (plan 14, slice D). The aliases stay — they are
+        // now the only way those layers resolve.
+        self.retire_pager();
         Ok(())
+    }
+
+    /// Drop the paged-MoE session once every layer it registered has been promoted (plan 14, slice
+    /// D), so [`Backend::moe_paged`] answers false and the record-once decode replay returns.
+    ///
+    /// A no-op while any layer is still paged, and no-op-safe when no session is installed. If the
+    /// fill reader cannot be stopped — an in-flight recording still reads its staging memory —
+    /// the session is kept and paging keeps working; that is reported, never fatal. `true` when
+    /// the session is gone.
+    fn retire_pager(&self) -> bool {
+        let stopped = {
+            let mut guard = self.moe_pager.lock().unwrap();
+            let Some(sess) = guard.as_mut() else {
+                return false;
+            };
+            if sess.has_paged_layers() {
+                return false;
+            }
+            let Some(stopped) = sess.retire() else {
+                tracing::warn!(
+                    "[moe pager] every expert layer is resident, but a fill copy still reads the \
+                     reader's staging memory; keeping the paged session until it is released"
+                );
+                return false;
+            };
+            *guard = None;
+            stopped
+        };
+        // Stopping the reader joins its thread, which waits for a read in progress: outside the
+        // session's lock. The pools are already freed above; the reader's own memory goes with it.
+        drop(stopped);
+        tracing::info!("[moe pager] all expert layers resident; pager session dropped");
+        true
     }
 
     /// Allocate one resident `Weights` buffer per role of `banks` and fill it with that role's
@@ -4869,14 +4919,6 @@ impl VulkanBackend {
         Ok(resident)
     }
 
-    /// Whether any paged expert bank has been promoted into resident VRAM — `false` for every run
-    /// that never promotes a layer. The decode-replay gate reads it: a recording bakes the bound
-    /// buffers' identities, and a promotion moves a layer's bytes to a buffer the tape was not
-    /// recorded from (see `adapter::replays`).
-    pub(crate) fn has_weight_aliases(&self) -> bool {
-        !self.weight_aliases.read().unwrap().is_empty()
-    }
-
     /// The resident replacements for promoted expert banks, held for one forward.
     ///
     /// The lock is taken even when the map is empty, and that is the point of returning it rather
@@ -4895,12 +4937,22 @@ impl VulkanBackend {
 
     /// `INFR_PAGER_STATS=1` reporting hook — a no-op when no paged model is loaded. Also where
     /// `paging.trace` is flushed, so the trace on disk covers what the printed counters cover.
+    ///
+    /// A run whose every expert layer was promoted has no session left, but it is not a run that
+    /// never paged: the aliases say the layers are resident. That is what the line below reports.
     pub fn print_moe_pager_stats(&self) {
-        if let Some(s) = self.moe_pager.lock().unwrap().as_mut() {
-            if let Err(e) = s.flush_trace() {
-                tracing::warn!("[moe pager] {e}");
+        let promoted = !self.weight_aliases.read().unwrap().is_empty();
+        match self.moe_pager.lock().unwrap().as_mut() {
+            Some(s) => {
+                if let Err(e) = s.flush_trace() {
+                    tracing::warn!("[moe pager] {e}");
+                }
+                s.print_stats_if_enabled();
             }
-            s.print_stats_if_enabled();
+            None if promoted && self.cfg().paging.stats => {
+                tracing::info!("[moe pager] all expert layers resident; pager session dropped");
+            }
+            None => {}
         }
     }
 

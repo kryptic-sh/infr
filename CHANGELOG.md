@@ -440,10 +440,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   allocation and never demoting. It is disarmed on unified memory, without a
   live budget, and under an explicit `INFR_CACHE` (which pins paging). Unlike
   the earlier paged-expert placement, the bench label now reads the live paged
-  set, so a partly promoted run says so. Verified end to end on the RX 7900 XTX
-  under Mesa RADV 26.3.1: a ballast allocation forces the pager, is dropped, and
-  the next call promotes a layer and decodes the same ids as the all-resident
-  run.
+  set, so a partly promoted run says so. When the last paged layer is promoted
+  the pager session is dropped entirely and decode replay returns: a recording
+  is stamped with the alias map's revision and only the live revision replays,
+  so a tape made before a promotion is discarded and the next execute records
+  one that is then replayed. Verified end to end on the RX 7900 XTX under Mesa
+  RADV 26.3.1: a ballast allocation forces the pager, is dropped, and the next
+  call promotes a layer and decodes the same ids as the all-resident run; with
+  every layer promoted the session is gone, `decode_replay_ready` is true again,
+  and the promoted run replays.
 - **A MoE run started right after another infr process exits no longer pages its
   experts for its whole life (or is refused).** The device's free VRAM is
   `heapBudget - heapUsage`, which keeps counting a process that has just exited

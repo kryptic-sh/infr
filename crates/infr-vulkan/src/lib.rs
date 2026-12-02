@@ -2277,6 +2277,13 @@ pub struct VulkanBackend {
     /// BDA sub-tensor whose block holds an `Arc<VulkanShared>` clone, so it must be dropped before
     /// `shared` (declared last) or the backend leaks the device.
     weight_aliases: std::sync::RwLock<crate::pager::WeightAliases>,
+    /// The expert layers still served by `moe_pager`, in layer order: `(placeholder identities,
+    /// resident bytes)` per layer (plan 14 Q). Recorded by the seam's weight-load closure
+    /// ([`Self::note_paged_layer`]) beside `register_paged_expert`, and removed by a successful
+    /// [`Self::promote_moe_layer`], so the safe-point policy's "next un-promoted layer" is the
+    /// first entry — a small map read, never a scan of the tensor set. Empty whenever nothing is
+    /// paged, and cleared when a pager session is installed.
+    moe_paged_layers: Mutex<Vec<(Vec<usize>, u64)>>,
     /// Placeholder for kernel bindings an op leaves unused — see [`Self::unused_binding`].
     unused_binding: OnceLock<Box<dyn Buffer>>,
     /// RoPE frequency tables on the device — see [`Self::rope_freq_table`].
@@ -4094,6 +4101,7 @@ impl VulkanBackend {
             dense_pager: Mutex::new(None),
             bda_weight_arena: Mutex::new(None),
             weight_aliases: std::sync::RwLock::new(crate::pager::WeightAliases::default()),
+            moe_paged_layers: Mutex::new(Vec::new()),
             unused_binding: OnceLock::new(),
             rope_freq_tables: Mutex::new(HashMap::new()),
             cfg,
@@ -4712,7 +4720,40 @@ impl VulkanBackend {
         self.shared.live()?;
         let session = crate::pager::MoePagerSession::new(self, layout)?;
         *self.moe_pager.lock().unwrap() = Some(session);
+        self.moe_paged_layers.lock().unwrap().clear();
         Ok(())
+    }
+
+    /// Record one paged layer's role tensor identity, beside
+    /// [`Self::register_paged_expert`] in the seam's weight-load closure: `layer`'s layer index,
+    /// the placeholder's `buffer_identity`, and the resident bytes promoting that role bank takes
+    /// (plan 14 Q). [`Self::paged_moe_layers`] reads it back in layer order, so the promotion
+    /// policy asks for its next layer without scanning the tensor set.
+    pub fn note_paged_layer(&self, layer: usize, buf_id: usize, bank_bytes: u64) {
+        let mut table = self.moe_paged_layers.lock().unwrap();
+        if table.len() <= layer {
+            table.resize_with(layer + 1, Default::default);
+        }
+        table[layer].0.push(buf_id);
+        table[layer].1 = table[layer].1.saturating_add(bank_bytes);
+    }
+
+    /// The expert layers still served by the pager, in layer order — the live table
+    /// [`Self::note_paged_layer`] fills and a successful [`Self::promote_moe_layer`] shrinks. Empty
+    /// whenever nothing is paged.
+    pub fn paged_moe_layers(&self) -> Vec<infr_core::backend::PagedMoeLayer> {
+        self.moe_paged_layers
+            .lock()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .filter(|(_, (ids, _))| !ids.is_empty())
+            .map(|(layer, (ids, bytes))| infr_core::backend::PagedMoeLayer {
+                layer,
+                buf_ids: ids.clone(),
+                bytes: *bytes,
+            })
+            .collect()
     }
 
     /// Register one paged layer's role tensor with the session `init_moe_pager` already installed
@@ -4778,12 +4819,14 @@ impl VulkanBackend {
         // Aliases before unregistration, both only once every role is resident — and under the
         // same lock order the adapter uses (`weight_aliases` then `moe_pager`), so a forward that
         // starts in between finds the alias and records against the resident bank.
-        let mut aliases = self.weight_aliases.write().unwrap();
-        let mut guard = self.moe_pager.lock().unwrap();
-        let sess = guard
-            .as_mut()
-            .ok_or_else(|| be("promote_moe_layer: the MoE pager session went away"))?;
-        sess.commit_promotion(&mut aliases, buf_ids, resident)?;
+        {
+            let mut aliases = self.weight_aliases.write().unwrap();
+            let mut guard = self.moe_pager.lock().unwrap();
+            let sess = guard
+                .as_mut()
+                .ok_or_else(|| be("promote_moe_layer: the MoE pager session went away"))?;
+            sess.commit_promotion(&mut aliases, buf_ids, resident)?;
+        }
         Ok(())
     }
 
@@ -6170,6 +6213,30 @@ impl Backend for VulkanBackend {
 
     fn capabilities(&self) -> Capabilities {
         self.shared.caps.clone()
+    }
+
+    /// `VK_EXT_memory_budget` present: the free figure the guard reads is live, so the delta the
+    /// safe-point MoE promotion policy measures is meaningful (plan 14 Q).
+    fn live_budget(&self) -> bool {
+        self.shared.has_mem_budget
+    }
+
+    fn moe_paged_layers(&self) -> Vec<infr_core::backend::PagedMoeLayer> {
+        self.paged_moe_layers()
+    }
+
+    /// [`VulkanBackend::promote_moe_layer`], after which the layer leaves the live paged set the
+    /// policy reads (plan 14 Q) — including when the pager no longer holds it, so a stale entry
+    /// cannot be asked for on every safe point.
+    fn promote_paged_moe_layer(&self, layer: usize, buf_ids: &[usize]) -> Result<()> {
+        VulkanBackend::promote_moe_layer(self, buf_ids)?;
+        let mut table = self.moe_paged_layers.lock().unwrap();
+        if let Some(entry) = table.get_mut(layer) {
+            if entry.0 == buf_ids {
+                *entry = (Vec::new(), 0);
+            }
+        }
+        Ok(())
     }
 
     fn kv_alloc_cost(&self) -> KvAllocCost {

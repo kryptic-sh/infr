@@ -3753,6 +3753,116 @@ fn gpu_seam_paged_moe_matches_resident_and_cpu() {
     );
 }
 
+/// Plan 14 Q end to end: a session whose experts the automatic placement had to page — forced by a
+/// test-owned ballast allocation, not by `paging.cache`, which disarms promotion — promotes a layer
+/// at the safe point once the ballast is dropped and the driver reports the memory released, and
+/// the promoted run decodes the same ids as the all-resident run.
+///
+/// The ballast is a live `Activations` buffer on a second backend, so it counts in the driver's
+/// usage exactly as another process's memory would (and never in this session's activation peak).
+/// `INFR_UBATCH=1` pins both legs to the same expert kernels, as in
+/// `gpu_seam_paged_moe_matches_resident_and_cpu`: without it the resident run takes the batched
+/// int8 prefill path the paged run cannot, and a near-tie divergence would be ambiguous.
+#[test]
+#[ignore = "requires a Vulkan GPU and Qwen3-30B-A3B: run with --include-ignored on a GPU box"]
+fn gpu_moe_promotes_a_layer_after_the_ballast_frees() {
+    use infr_core::backend::{Backend as _, BufferUsage};
+
+    let path = need_model!(qwen3moe_30b(), "Qwen3-30B-A3B");
+    need_resident_room!(path, "Qwen3-30B-A3B");
+    let mut _tlk = test_serial_lock();
+    let n = 8usize;
+
+    let pin_ubatch = |c: &mut infr_llama::EngineConfig| {
+        c.device.ubatch = Some(1);
+        c.device.ubatch_specified = true;
+    };
+    let model = model_cfg(&path, pin_ubatch);
+    let rendered = model
+        .render_chat("What is 2+2? Answer briefly.")
+        .expect("render chat");
+    let prompt_ids = model.encode(&rendered).expect("encode");
+
+    // The reference: no ballast, so the automatic placement keeps every expert bank resident.
+    let mut resident_ids = Vec::new();
+    model
+        .generate_vulkan_ids(&prompt_ids, n, |id| resident_ids.push(id))
+        .expect("resident gpu gen");
+    settle_freed_vram(None);
+
+    // Ballast most of the card so the placement has to page every expert layer, leaving only what
+    // the resident dense part, the KV cache and the pager's arena floor need.
+    const LEAVE: u64 = 8 << 30;
+    let mut ballast_cfg = env_cfg();
+    ballast_cfg.kernels.vulkan.pipeline_cache_disk = false;
+    let ballast_be = infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(ballast_cfg))
+        .expect("ballast backend");
+    let caps = ballast_be.capabilities();
+    if caps.unified_memory {
+        eprintln!("skip: promotion has no separate VRAM on a unified-memory device");
+        return;
+    }
+    let reading = ballast_be.vram();
+    if !reading.live {
+        eprintln!("skip: no live VRAM budget (VK_EXT_memory_budget absent), so no room to measure");
+        return;
+    }
+    let ballast_bytes = reading.alloc_room().saturating_sub(LEAVE);
+    assert!(
+        ballast_bytes > 1 << 30,
+        "only {} GiB allocatable: a ballast this test can tell apart needs more than 1 GiB",
+        reading.alloc_room() >> 30
+    );
+    // One buffer may not span `maxStorageBufferRange` (4 GiB on the cards this runs on), so the
+    // ballast is a set of chunks. The last one takes the remainder, so the free figure lands where
+    // `LEAVE` says it does.
+    const BALLAST_CHUNK: u64 = 1 << 30;
+    let mut ballast = Vec::new();
+    let mut left = ballast_bytes;
+    while left > 0 {
+        let want = left.min(BALLAST_CHUNK);
+        ballast.push(
+            ballast_be
+                .alloc_uninit(want as usize, BufferUsage::Activations)
+                .unwrap_or_else(|e| panic!("ballast allocation of {want} bytes: {e}")),
+        );
+        left -= want;
+    }
+
+    let mut session = model.vulkan_session(4096).expect("session");
+    let first = model
+        .generate_vulkan_session_ids(&mut session, &prompt_ids, n, |_| {})
+        .expect("paged gpu gen");
+    let paged_before = session.paged_expert_layers();
+    assert!(
+        paged_before > 0,
+        "the ballast did not force the experts through the pager"
+    );
+
+    // Free the ballast, wait for the driver's figure to land, and generate once more: the safe
+    // point at the end of that call promotes the first layer the room freed since load holds.
+    drop(ballast);
+    drop(ballast_be);
+    settle_freed_vram(None);
+    let second = model
+        .generate_vulkan_session_ids(&mut session, &prompt_ids, n, |_| {})
+        .expect("promoting gpu gen");
+    let paged_after = session.paged_expert_layers();
+    assert!(
+        paged_after < paged_before,
+        "no layer was promoted: {paged_before} expert layers paged before, {paged_after} after"
+    );
+
+    assert_eq!(
+        first, resident_ids,
+        "the paged run diverged from the all-resident run"
+    );
+    assert_eq!(
+        second, resident_ids,
+        "the promoted run diverged from the all-resident run"
+    );
+}
+
 /// The paged MoE cache with its THIRD tier engaged (`paging.dram`): a routed expert that misses the
 /// VRAM arena is read from the host arena, and from the model file when that misses too — one block
 /// per expert, at its own file offset inside the bank, instead of the whole bank being faulted in

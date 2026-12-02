@@ -548,6 +548,16 @@ impl<'a> Bindings<'a> {
     }
 }
 
+/// One expert layer a backend still serves from its paged-MoE cache, as the safe-point promotion
+/// policy reads it (plan 14 Q, `seam::MoePromotion`): the layer's index, the placeholder buffer
+/// identities its role banks were registered under, and the bytes a resident promotion of it takes.
+#[derive(Clone, Debug)]
+pub struct PagedMoeLayer {
+    pub layer: usize,
+    pub buf_ids: Vec<usize>,
+    pub bytes: u64,
+}
+
 /// A compute device. Implementations: `infr-vulkan`, `infr-cpu`, `infr-metal`.
 pub trait Backend: Send + Sync {
     fn name(&self) -> &str;
@@ -615,6 +625,15 @@ pub trait Backend: Send + Sync {
     /// on some other model.
     fn activation_peak(&self) -> Option<u64> {
         None
+    }
+    /// Whether [`Backend::device_alloc_room`] is a LIVE figure — free memory as the driver reports
+    /// it right now, with other processes' holdings and this process's own allocations already
+    /// netted out — rather than a best-effort total. The safe-point MoE promotion policy only runs
+    /// on a live budget: a figure that does not move with allocations cannot measure the room a
+    /// later free returned (plan 14 Q). Default `false`; the Vulkan backend answers with whether
+    /// its driver reports `VK_EXT_memory_budget`.
+    fn live_budget(&self) -> bool {
+        false
     }
     /// Open a weight-load progress scope: while the returned guard lives, this backend's weight
     /// allocations (`BufferUsage::Weights`/`HostWeights`) advance a visible progress display;
@@ -741,6 +760,28 @@ pub trait Backend: Send + Sync {
     /// overwhelming common case: MoE experts that fit VRAM are fully resident with zero change).
     fn moe_paged(&self) -> bool {
         false
+    }
+
+    /// The expert layers this backend still serves from its paged-MoE cache, in layer order, with
+    /// the placeholder identities and resident bytes a promotion takes (plan 14 Q). Empty for every
+    /// backend that pages nothing, and for a paged model once every lazy layer has been promoted.
+    ///
+    /// The safe-point promotion policy reads this rather than re-deriving the set: a promoted layer
+    /// leaves the backend's table, so "the next un-promoted layer" is the first entry, and a run
+    /// that never pages pays one empty `Vec`.
+    fn moe_paged_layers(&self) -> Vec<PagedMoeLayer> {
+        Vec::new()
+    }
+
+    /// Promote one paged MoE expert layer — `layer`'s role banks, identified by the placeholder
+    /// `buf_ids` from [`Backend::moe_paged_layers`] — into resident VRAM and stop paging it.
+    ///
+    /// A SAFE-POINT operation: call it between forwards, never during one. Failure leaves the layer
+    /// paged and is expected (a refused allocation is how a run learns the room is not there);
+    /// success and every no-op answer alike must leave the model running. Default: `Ok(())`
+    /// (nothing is paged).
+    fn promote_paged_moe_layer(&self, _layer: usize, _buf_ids: &[usize]) -> Result<()> {
+        Ok(())
     }
 
     /// Whether the currently loaded DENSE model streams per-layer weight blocks through a paged

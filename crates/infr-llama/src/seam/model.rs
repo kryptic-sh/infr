@@ -305,6 +305,13 @@ impl DenseVulkanSession {
         self.be.moe_pager_totals()
     }
 
+    /// How many expert layers this session still serves through the pager — the live `N` of the
+    /// bench's `experts paged N/M`. A safe point promotes a layer out of it (plan 14 Q), so it
+    /// shrinks across generate calls when the device frees room.
+    pub fn paged_expert_layers(&self) -> usize {
+        self.be.paged_moe_layers().len()
+    }
+
     /// The dense layer-streaming cache's counters
     /// ([`infr_vulkan::VulkanBackend::dense_pager_totals`]); `None` when nothing streams.
     pub fn dense_pager_totals(&self) -> Option<infr_vulkan::pager::DenseTotals> {
@@ -1265,6 +1272,45 @@ impl SeamModel {
         self.generate_vulkan_session_constrained(session, prompt, max_new, None, req, on_piece)
     }
 
+    /// Token-id twin of [`generate_vulkan_session`](Self::generate_vulkan_session): the same
+    /// persistent-session call (warm prefix reuse, per-session placement scope, the post-cold-init
+    /// context refresh), returning the raw ids a caller must compare token for token — plan 14 Q's
+    /// promotion check compares a session before and after a layer is promoted, and both with the
+    /// all-resident run.
+    pub fn generate_vulkan_session_ids(
+        &self,
+        session: &mut DenseVulkanSession,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        on_id: impl FnMut(u32),
+    ) -> Result<Vec<u32>> {
+        let slot = session
+            .pool
+            .pick(&session.be, &self.cfg, &session.cfg, prompt_tokens)?;
+        let max_ctx = session.max_ctx;
+        let budget = reply_budget(max_new, max_ctx, prompt_tokens.len());
+        let _scope = crate::seam::PlacementScope::enter(session.pins().clone());
+        let (generated, _stats) = crate::seam::generate_dense_vulkan_session(
+            &session.be,
+            &self.gguf,
+            &self.cfg,
+            &session.cfg,
+            self.embd(),
+            self.per_layer_embd.as_ref(),
+            prompt_tokens,
+            budget,
+            on_id,
+            &mut session.pool.slots[slot],
+            max_ctx,
+            None,
+            None,
+        )?;
+        if let Some(kv) = session.pool.slots[slot].as_ref() {
+            session.max_ctx = kv.max_ctx();
+        }
+        Ok(generated)
+    }
+
     /// [`generate_vulkan_session`](Self::generate_vulkan_session) with an optional llguidance
     /// grammar constraint (serve's forced tool_choice) applied to the decode.
     pub fn generate_vulkan_session_constrained(
@@ -2079,6 +2125,12 @@ impl SeamModel {
         // (a discarded warmup iteration per shape). It removes a cold-start cost from the
         // average; it does not make any kernel faster.
         crate::with_profiling_suppressed(|| one_rep(&mut state))?;
+        // Plan 14 Q's second safe point: the paged placement is settled here, between the warm-up
+        // and the timed reps. If the device freed room since the load, promote a layer now (one per
+        // safe point, two readings confirmed) so a timed rep is not the first to pay for it.
+        if let Some(kv) = state.as_mut() {
+            crate::seam::promote_moe_expert_layer(&vk, &mut kv.moe_promotion, None);
+        }
         infr_prof_rt::gpu_reset();
         let mut samples = Vec::with_capacity(reps);
         for _ in 0..reps.max(1) {
@@ -2088,11 +2140,10 @@ impl SeamModel {
         // the submit cap can only have moved during the runs. These read the scope entered above
         // (or the caller's), the one this session's placement wrote.
         let expert_layers = crate::seam::moe_expert_layers(&self.gguf, &self.cfg);
-        // The installed pager session is the ground truth for the expert placement: it exists
-        // exactly while the session pages, and every expert layer pages together, so a paged run
-        // is N == M. Reading it (rather than a fresh decision, which the warm path never makes)
-        // is what keeps a resumed run from reporting a fresh `0` as "all resident".
-        let experts_paged = if vk.moe_paged() { expert_layers } else { 0 };
+        // The live paged set is the ground truth for the expert placement: a layer leaves it when
+        // a safe point promotes it (plan 14 Q), so a resumed paged run reports what it actually
+        // still pages rather than "every expert layer pages".
+        let experts_paged = vk.paged_moe_layers().len();
         Ok((
             samples,
             BenchPlacement {

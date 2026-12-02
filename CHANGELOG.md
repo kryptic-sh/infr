@@ -427,6 +427,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A paged MoE run now promotes layers back into VRAM when room frees.** A run
+  that had to page its experts because another process held VRAM pages for its
+  whole life, even after that memory returns: measured on the RX 7900 XTX with
+  all 48 layers of Qwen3-30B-A3B paged, decode runs at 88.4 t/s against 217.9
+  resident (prefill 3793.3 against 3929.2), because a paged layer cannot use the
+  decode replay. At the end of a generate call (inside the serve step gate) and
+  once between the bench warm-up and its timed reps, the run now checks the room
+  freed since it loaded, and promotes the next layer whose banks that room holds
+  beside the observed activation peak and a 64 MiB slack — confirmed by a second
+  reading 25 ms later, one layer at a time, backing off 5 s after a refused
+  allocation and never demoting. It is disarmed on unified memory, without a
+  live budget, and under an explicit `INFR_CACHE` (which pins paging). Unlike
+  the earlier paged-expert placement, the bench label now reads the live paged
+  set, so a partly promoted run says so. Verified end to end on the RX 7900 XTX
+  under Mesa RADV 26.3.1: a ballast allocation forces the pager, is dropped, and
+  the next call promotes a layer and decodes the same ids as the all-resident
+  run.
 - **A MoE run started right after another infr process exits no longer pages its
   experts for its whole life (or is refused).** The device's free VRAM is
   `heapBudget - heapUsage`, which keeps counting a process that has just exited

@@ -119,6 +119,23 @@ Each ships alone, through coder then reviewer, with a test that can fail.
   One layer's banks are about 0.37 GB (17.55 GB of host tier over 48 layers);
   the timed upload was not measured, because that needs a caller, which is Q.
 
+- **Q** shipped as `seam::next_promotable` + `MoePromotion` +
+  `seam::promote_moe_expert_layer`, driven from the end of a generate call
+  (`runner.rs`, inside the serve step gate) and from the bench's warm-up/reps
+  seam (`model.rs`). The budget is `device_alloc_room() - baseline` (the room at
+  the end of the cold init), never a re-run of `moe_expert_budget`; two readings
+  25 ms apart confirm, a refusal backs off 5 s, nothing demotes, and it disarms
+  on unified memory, no live budget, or an explicit `paging.cache`. The Vulkan
+  backend keeps the per-layer placeholder ids it registers
+  (`note_paged_layer`/`paged_moe_layers`), and `Backend` gained
+  `live_budget`/`moe_paged_layers`/`promote_paged_moe_layer` with inert defaults
+  so other backends are untouched. The bench label now reads the live paged set,
+  which closes the trap this plan recorded about slice L. End to end on the RX
+  7900 XTX under RADV: ballast forces the pager, is dropped, the next call
+  promotes a layer, ids identical to the resident run. **D is what is left.**
+  the test's ballast is a set of 1 GiB chunks, because one buffer may not span
+  the device's 4 GiB `maxStorageBufferRange`.
+
 ## To measure or check before the slice that needs it
 
 - What "held by others" reads on an idle RX 7900 XTX and on the integrated GPU;

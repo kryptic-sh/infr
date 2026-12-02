@@ -9383,8 +9383,13 @@ t/s against 217.5 (decode) on Qwen3-30B-A3B Q4_K_M, RX 7900 XTX, RADV.
   `pager::WeightAliases` and `VulkanBackend::promote_moe_layer`, verified on the
   XTX under RADV by an in-crate test (the promoted run is bit-identical to the
   resident one, and the layer leaves the pager's stats); the policy that calls
-  them (Q) is not built, so no run promotes yet. (Option 4, budgeting against
-  the heap size, is declined: RADV would spill past VRAM into GTT.)
+  them (Q) as of the same day, so a run now promotes one layer per generate call
+  (and once between the bench warm-up and its reps) when the room freed since it
+  loaded holds the banks; disarmed on unified memory, no live budget and an
+  explicit `INFR_CACHE`. Plan 14's D (drop the pager once every layer is
+  promoted, so decode replay returns) is what is left, and with it the timed
+  per-layer upload M0 still owes. (Option 4, budgeting against the heap size, is
+  declined: RADV would spill past VRAM into GTT.)
 - **Re-checked 2026-12-01 on the RX 9060 XT (16 GB, RADV, Mesa 25.3.5): the lag
   can refuse a run outright, not only page it.**
   - ERNIE-4.5-21B-A3B Q4_K_M, `infr bench -p 0 -n 64 -d 32768` at `440c828e`,

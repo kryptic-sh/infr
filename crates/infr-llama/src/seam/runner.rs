@@ -1715,6 +1715,7 @@ pub(crate) fn generate_dense_backend_bound(
             sc_ping_write: 0,
             sc_temp_inv_buf: None,
             mtp_delta_ckpt: None,
+            moe_promotion: crate::seam::MoePromotion::load(be, ec),
         });
     }
     let SeamKv {
@@ -1752,6 +1753,9 @@ pub(crate) fn generate_dense_backend_bound(
         // The chunk height this slot's rings were sized with — the one source the cache
         // declarations, the rewind guard and fork/seed all read.
         ubatch: ring_ubatch,
+        // Plan 14 Q's safe-point promotion state: read at the end of the call, beside the
+        // activation-reserve check below.
+        moe_promotion,
     } = state.as_mut().expect("seam state just initialized");
     let ring_ubatch = *ring_ubatch;
     let SeamWeights {
@@ -7163,6 +7167,11 @@ pub(crate) fn generate_dense_backend_bound(
             );
         }
     }
+    // Plan 14 Q's safe point: every forward of this call has drained (the replay tape was dropped
+    // under a gate above), so a paged MoE expert layer may be promoted into VRAM before the next
+    // call. The policy itself decides — room freed since load, confirmed by a second reading,
+    // never during a forward — and takes the request's step gate around the promotion.
+    crate::seam::promote_moe_expert_layer(be, moe_promotion, req);
     let stats = GenStats {
         // The tokens actually PREFILLED this call (the un-cached suffix) — the TTFT-honest count.
         n_prompt: prompt.len() - start,

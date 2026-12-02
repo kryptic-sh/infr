@@ -223,46 +223,6 @@ To chase: run the test in a loop on a Windows box
 and instrument what the finished file's pool holds when the two survivors ask
 for a connection — the assertion fires when neither takes one.
 
-### B-PERF-DOC-SPLIT — one perf file per device, with summaries in the index (2026-12-02)
-
-**Kind:** docs restructure the owner asked for. **Started 2026-12-02**: the RX
-7900 XTX / RADV data is split out into `perf/devices/rx7900xtx-radv.md` and
-`docs/perf/results.md` is now the index (what a row means, how to rebuild the
-oracle and rerun a sweep, one summary per device). What is left: a device file
-for every other device as it is swept, and the scattered-numbers sweep below.
-
-`docs/perf/results.md` is one file whose provenance is a single box (RX 7900
-XTX, RADV), and it is now 700+ lines. Figures taken on any other device — the RX
-9060 XT, the Xe1 laptop, the MX550, the Windows driver — have nowhere to go
-beside it, so they live in backlog entries and side docs and cannot be read as
-one table.
-
-- **Scattered numbers.** Perf figures also live outside `docs/perf/` — backlog
-  measurement entries, `docs/gpu-tolerance.md`, `CHANGELOG.md`, plans, the
-  README headline — and several are the only record of a row. The consolidation
-  pass moves each device's figures into its `perf/devices/` file (or the
-  matching topic file: `cpu.md`, `vulkan-long-context.md`, `playbook.md`) and
-  leaves a pointer where it came from; none may be dropped, and the raw t/s
-  travel with the ratios.
-- **Shape to build.** One file per device under `perf/devices/` (e.g.
-  `rx7900xtx-radv.md`, `rx9060xt-radv.md`, `rx7900xtx-amdwin.md`, …), each
-  carrying the SAME table shape so a new device is a new file and nothing else:
-  per model × quant, `pp512`, `tg128`, `tg64@d4096`, `pp4@d4096`, with **infr
-  t/s, oracle t/s and the ratio in that order** (AGENTS.md, "Performance
-  claims"), plus a dated provenance block per sweep and the caveats that belong
-  to that device alone.
-- **The index stays.** The main perf file keeps: what is measured and how to
-  reproduce it, one summary table per device (headline ratios and the worst
-  gaps), and links to the device files. Same locations, same column names, every
-  device.
-- **Refresh every row as it moves.** The 2026-08-03 snapshot records ratios only
-  and its raw t/s were never kept, so it cannot be backfilled — it stays in the
-  RX 7900 XTX / RADV file as a dated historical snapshot, and the refresh adds
-  the 2026-12-02 sweep beside it. Nothing is invented for the old rows.
-- **Do not conflate snapshots.** Each sweep names its oracle build, driver,
-  Mesa/kernel and workload; a ratio change across two sweeps is not an infr
-  result until an infr-vs-infr A/B says so.
-
 ### B-PERF-MODEL-SET — the perf A/B set must cover gemma and ternary models (owner, 2026-12-02)
 
 **Kind:** coverage gap in the perf testing; not started. The tuning decisions

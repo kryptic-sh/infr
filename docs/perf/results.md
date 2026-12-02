@@ -17,13 +17,16 @@ tree has moved (AGENTS.md, "Performance claims").
 
 ## Devices
 
-| device                         | driver                      | file                                                     | latest sweep |
-| ------------------------------ | --------------------------- | -------------------------------------------------------- | ------------ |
-| RX 7900 XTX (RDNA3, 24 GB)     | Mesa RADV 26.3.1            | [`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md) | 2026-12-02   |
-| RX 7900 XTX (RDNA3, 24 GB)     | AMD Windows driver          | not swept here yet — figures in backlog B184, B227       | —            |
-| RX 9060 XT (RDNA4, 16 GB)      | RADV and AMD Windows driver | not swept here yet — per-kernel rows in the backlog      | —            |
-| Ryzen iGPU (Raphael, RDNA2)    | RADV and AMD Windows driver | not swept here yet — llc and decode-GEMV rows only       | —            |
-| Intel Xe1 (ANV) / NVIDIA MX550 | ANV / NVIDIA proprietary    | no sweep — correctness and kernel rows in the backlog    | —            |
+| device                      | driver             | file                                                         | latest sweep |
+| --------------------------- | ------------------ | ------------------------------------------------------------ | ------------ |
+| RX 7900 XTX (RDNA3, 24 GB)  | Mesa RADV 26.3.1   | [`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)     | 2026-12-02   |
+| RX 7900 XTX (RDNA3, 24 GB)  | AMD Windows driver | [`devices/rx7900xtx-amdwin.md`](devices/rx7900xtx-amdwin.md) | no sweep     |
+| RX 9060 XT (RDNA4, 16 GB)   | Mesa RADV          | [`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md)       | no sweep     |
+| RX 9060 XT (RDNA4, 16 GB)   | AMD Windows driver | [`devices/rx9060xt-amdwin.md`](devices/rx9060xt-amdwin.md)   | no sweep     |
+| Ryzen iGPU (Raphael, RDNA2) | Mesa RADV          | [`devices/raphael-radv.md`](devices/raphael-radv.md)         | no sweep     |
+| Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin.md`](devices/raphael-amdwin.md)     | no sweep     |
+| Intel Xe1 (RPL-U iGPU)      | Mesa ANV           | [`devices/xe1-anv.md`](devices/xe1-anv.md)                   | no sweep     |
+| NVIDIA MX550                | NVIDIA proprietary | [`devices/mx550.md`](devices/mx550.md)                       | no sweep     |
 
 RX 7900 XTX / RADV, headline from its latest sweep (2026-12-02, llama.cpp
 `89a6a470`): dense models ahead on prefill (`pp512` 1.07–1.48×) and short-turn

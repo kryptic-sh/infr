@@ -151,6 +151,26 @@ depth 0 are measured; these are not:
   that the mechanism is generic, and then the decode chunk and the GEMM split-K
   picks can follow (plan 10 §3.7).
 
+### B-LLC-S3-S5-OUT-OF-REACH — plan 26 S3 and S5 need hardware or a profile this box cannot give (2026-12-02)
+
+**Kind:** slices that cannot be validated on this Windows box (RX 7900 XTX +
+Raphael iGPU); not started. Both use `device.llc_bytes` (plan 26).
+
+- **S3, the decode attention chunk sized from `llc_bytes`.** Its premise is that
+  the chunk matters at depth, but the one depth finding we have says it does
+  not: on the Intel Xe1 both builds run one chunk plan and the replay gap is
+  elsewhere (`B-DECODE-ATTN-REPLAY-DEPTH`). No device here has shown a depth
+  profile where the decode chunk is the lever, so there is nothing to size
+  against and no way to measure a win on the XTX or Raphael. Revisit if a depth
+  profile (an ignored probe or `INFR_PROF_OPS`) shows the chunk moving the rate
+  at depth on a device we have, or if the Xe1 finding is fixed and re-probed.
+- **S5, GEMM split-K and tile defaults for an unknown card from `llc_bytes`.**
+  It is default-only: every card we run has a measured row or a settled figure,
+  so a change to the _untuned_ default cannot be measured here — it needs a card
+  with no row (a user's GPU) or a forced "as if unknown" run. Land it behind the
+  existing `gemm.split_k` / tile parameters with the current defaults unchanged
+  until a measurement exists, then it only moves the generic default.
+
 ### B-UMA-PROBE-LEFT — what the placement probe decides and leaves (2026-12-01)
 
 **Kind:** decision input for plan 25 (S3, S4, S5) and coverage gaps of its S0

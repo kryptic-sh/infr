@@ -1,10 +1,11 @@
 # 26 — GPU work sized by the last-level cache
 
 **Status:** planned 2026-12-02 (owner, 2026-12-02: size GPU workloads by cache
-size, as the CPU side does). Queued after plan 25 S1. S1 (`device.llc_bytes`) is
-done ("S1, as built" below); its sweep's knee is checked against the published
-96 MiB on the RX 7900 XTX, and the RX 9060 XT (32 MiB), the Intel and NVIDIA
-devices are owed (B-LLC-SWEEP-LEFT in the backlog).
+size, as the CPU side does). Queued after plan 25 S1. S1 (`device.llc_bytes`)
+and S2 (cache-aware grouped decode) are done ("S1, as built" and "S2, as built"
+below); S1's sweep knee is checked against the published 96 MiB on the RX 7900
+XTX, and the RX 9060 XT (32 MiB), the Intel and NVIDIA devices are owed
+(B-LLC-SWEEP-LEFT in the backlog).
 
 ## Why
 
@@ -119,11 +120,13 @@ recording.
   parameter like any other, so a setting (`INFR_TUNE`, config, command line)
   wins over a row. Its default, 0, stands for the measured figure. Read through
   `VulkanBackend::llc`, which settles it once per backend: the setting or row,
-  else the kept file, else a sweep run then (`llc::settle`). Nothing reads it
-  yet but `infr tune show` (`VulkanBackend::tuning_report_measured`). The tuning
-  hash leaves the parameter out while it is at its default
-  (`families::MEASURED`), so a measurement's noise never moves the banner's
-  hash.
+  else the kept file, else a sweep run then (`llc::settle`). `infr tune show`
+  reads it (`VulkanBackend::tuning_report_measured`), and so does S2's
+  cache-aware decode ladder: a decode forward of a one-row attention graph
+  settles it before recording (`adapter::settle_llc_for_decode`), so the first
+  such decode forward may run the sweep. The tuning hash leaves the parameter
+  out while it is at its default (`families::MEASURED`), so a measurement's
+  noise never moves the banner's hash.
 - **The rows.** Device rows keyed by vendor, driver, PCI id and compute-unit
   count, under both the AMD Windows driver and RADV: the RX 7900 XTX at 96 MiB
   (`amd-proprietary-rx7900xtx-llc`, `radv-rx7900xtx-llc`) and the RX 9060 XT at
@@ -186,6 +189,69 @@ to 0.25 MiB, falls through 134 to 125 GB/s by 0.5 MiB, holds about 85 to 90 GB/s
 from 0.7 to 1.4 MiB (1.4 times memory, under the 1.5 a cache level needs) and 63
 GB/s from 2.8 MiB on; the knee is the first drop, and moves within that shallow
 step from run to run.
+
+## S2, as built
+
+- **The parameter.** `attn_split.decode_gqa_heads` is now a **ladder** value
+  (`auto`, a fixed 1/2/4, or `value@threshold;…`) on the generic mechanism in
+  `crates/infr-vulkan/src/tuning/ladder.rs` (`Schedule`, `Ty::Schedule`). It is
+  a string parameter, so a row, the tuning file, config, `INFR_TUNE` and `--set`
+  carry it; it parses to one canonical spelling and the tuning hash covers that
+  spelling. `docs/config.md` ("Ladder values") and plan 10 §3.7 document the
+  mechanism; `attn_nc_fa.gqa_heads` is the named next adopter.
+- **The rule.** `auto` is the built-in ladder `1@0;2@1;4@4` over the layer's K
+  and V bytes together (`kv_len · nkv · hd · element size · 2`; 2 bytes f16, 1 a
+  Q8 cache) against `device.llc_bytes`: 1 while the K/V fits the cache, 2 from
+  one cache's worth, 4 from `DECODE_GQA_G4_AT_LLC` (4) caches. The chosen step
+  is narrowed by `attn_gqa_heads`, so a 2:1 head ratio caps at 2 and only hd 128
+  without a window (where the `_g2`/`_g4` builds exist) groups at all. An
+  unknown figure (`device.llc_bytes` 0) keeps 1; a fixed value forces at every
+  depth and with no figure. A row's fixed 2 still wins on the AMD Windows
+  RDNA3/RDNA2, Intel Xe1 and MX550 rows; an explicit `auto` or a ladder at a
+  user level replaces it.
+- **Record-time decision.** The static path evaluates the ladder from the live
+  `kv_len` each time it records. A record-once decode tape stores every group
+  decision it made (`Recorder::take_gqa_decisions`, `DecodeReplay::gqa`), and
+  `execute`/`execute_chain` re-evaluate them at the live depth: when a layer has
+  moved into another band the tape is dropped and recorded again at the new
+  position (a chain declines instead, and the caller's per-token execute
+  re-records). So the decision follows the live count, not a figure frozen when
+  the tape was built. In `infr bench` the first tape is recorded at a warmup
+  position (`kv_len` 8) with one head and is re-recorded at the target depth.
+- **The quiet point.** `execute` and `execute_chain` settle `device.llc_bytes`
+  (`settle_llc_for_decode`) before any recording when a one-row attention will
+  read it and the value is not fixed, so the sweep never runs with a segment in
+  flight; the recorder then reads the settled figure.
+- **Accuracy.** The grouped builds are bit-identical to one head
+  (`attn_decode_gqa_heads_are_bit_identical`); the staircase only picks a build
+  and a grid, never the arithmetic.
+- **Measured** (release, 2026-12-02, AMD Windows driver, under
+  `agent-lock perf`,
+  `infr --config <empty file> bench --dev Vulkan0 MODEL -p 0 -n 64 -d D -r 3`,
+  f16 KV, the llama-bench workload; values forced with
+  `INFR_TUNE=attn_split.decode_gqa_heads=…`, `auto` explicit):
+
+  | Device      | Model      | Depth | auto      | G=1       | G=2       | G=4        |
+  | ----------- | ---------- | ----- | --------- | --------- | --------- | ---------- |
+  | RX 7900 XTX | Qwen3-8B   | 0     | 116.4 t/s | 116.8 t/s | 115.8 t/s | 114.6 t/s  |
+  | RX 7900 XTX | Qwen3-8B   | 32768 | 58.4 t/s  | 47.3 t/s  | 58.9 t/s  | 58.3 t/s   |
+  | RX 7900 XTX | Qwen3-1.7B | 0     | 383.8 t/s | 382.1 t/s | 379.6 t/s | 2 by clamp |
+  | RX 7900 XTX | Qwen3-1.7B | 32768 | 141.2 t/s | 141.1 t/s | 141.2 t/s | 2 by clamp |
+  | Raphael     | Qwen3-1.7B | 0     | 19.5 t/s  | 19.5 t/s  | 19.5 t/s  | 2 by clamp |
+  | Raphael     | Qwen3-8B   | 0     | 3.2 t/s   | 3.4 t/s   | 3.2 t/s   | 2 by clamp |
+
+  Qwen3-8B at depth 32768 has 134,221,824 B of K/V a layer against the XTX's
+  100,663,296 B cache (1.33 caches' worth), so `auto` takes 2 and gains 23.5%
+  over one head; G=4 is level with G=2 there. Qwen3-1.7B has the same K/V at
+  depth and the measured cells are level. At depth 0 every cell fits the cache
+  and `auto` takes 1, within the run-to-run spread of G=1. The Raphael's
+  measured cache is 410,528 B, so its depth-0 cells stay at 1 as well; its 8B d0
+  spread was 3.2–3.4 t/s between rounds.
+
+- **Owed.** The 9060 XT (32 MiB, RADV), the Intel Xe1 and the MX550 A/B cells;
+  the Raphael iGPU at d32768, where one `-r 1` run did not finish inside 30
+  minutes (B-LLC-DECODE-GQA-CELLS). A device row's ladder is the way to refine a
+  card whose own 2-vs-4 threshold differs from the built-in 4.
 
 ## Not in this plan
 

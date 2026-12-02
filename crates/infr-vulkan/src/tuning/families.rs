@@ -5,6 +5,7 @@
 //! before the table did, migrated VERBATIM — the generic defaults below reproduce exactly what the
 //! code chose before, on every device. Moving a default is a later, separate step.
 
+use super::ladder::Schedule;
 use super::{DeviceFacts, Tuning, MMV_MW_DTYPES};
 
 /// How a parameter acts on the kernels.
@@ -44,6 +45,8 @@ pub(crate) enum Ty {
     Names(&'static [&'static str]),
     /// Exactly one of a fixed set of words.
     Choice(&'static [&'static str]),
+    /// `auto`, a fixed number, or a ladder (`value@threshold;...`) whose step values are the set.
+    Schedule(&'static [u64]),
 }
 
 impl Ty {
@@ -55,6 +58,14 @@ impl Ty {
             Ty::Set(v) => v.iter().map(u64::to_string).collect::<Vec<_>>().join("|"),
             Ty::Names(names) => format!("{}|none", names.join("|")),
             Ty::Choice(words) => words.join("|"),
+            Ty::Schedule(values) => format!(
+                "auto|{}|<value>@<threshold>[;<value>@<threshold>]",
+                values
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join("|")
+            ),
         }
     }
 
@@ -110,6 +121,18 @@ impl Ty {
                     Err(format!("must be one of {} (got {raw:?})", self.describe()))
                 }
             }
+            Ty::Schedule(values) => {
+                let schedule = Schedule::parse(raw)?;
+                for v in schedule.values() {
+                    if !values.contains(&v) {
+                        return Err(format!(
+                            "a step must be one of {} (got {v})",
+                            self.describe()
+                        ));
+                    }
+                }
+                Ok(Value::Text(schedule.to_string()))
+            }
         }
     }
 
@@ -121,6 +144,7 @@ impl Ty {
             (Ty::Bool, Value::Bool(_)) => true,
             (Ty::Names(names), Value::Text(s)) => s == "none" || names.contains(&s.as_str()),
             (Ty::Choice(words), Value::Text(s)) => words.contains(&s.as_str()),
+            (Ty::Schedule(_), Value::Text(s)) => self.parse(s).is_ok(),
             _ => false,
         }
     }
@@ -785,17 +809,23 @@ pub(crate) static PARAMS: &[Param] = &[
         family: "attn_split",
         name: "decode_gqa_heads",
         kind: Kind::Variant,
-        ty: Ty::Set(&[1, 2, 4]),
+        ty: Ty::Schedule(&[1, 2, 4]),
         axis: Axis::None,
         doc: "query heads of one kv group a decode split-K workgroup (attn_decode) takes, so \
               each K/V row it loads serves that many heads (the _g2/_g4 builds, bit-identical \
-              to 1; hd 128 without a window only); a layer whose heads per kv head it does not \
-              divide takes the largest of 2 and 1 that does",
-        rule: "1 (rows set 2 for discrete AMD RDNA3 and integrated RDNA2 under the AMD Windows \
-               driver)",
-        default: |_, _| Value::Uint(1),
-        get: |t, _| Value::Uint(t.attn_decode_gqa_heads as u64),
-        set: |t, _, v| t.attn_decode_gqa_heads = v.usize(),
+              to 1; hd 128 without a window only); auto: a ladder over the layer's K/V bytes \
+              against device.llc_bytes, 1@0;2@1;4@4 unless a row or setting supplies another; \
+              a layer whose heads per kv head a step does not divide takes the largest of 2 and \
+              1 that does",
+        rule: "auto, the ladder 1@0 (<1x llc), 2@1 (from 1x) and 4@4 (from 4x) of a layer's \
+               K/V bytes against device.llc_bytes (1 when the figure is not known); rows force \
+               2 for discrete AMD RDNA3 and integrated RDNA2 under the AMD Windows driver, for \
+               integrated Intel Xe1 under Mesa ANV and for the NVIDIA MX550",
+        default: |_, _| Value::Text("auto".to_string()),
+        get: |t, _| Value::Text(t.attn_decode_gqa_heads.to_string()),
+        set: |t, _, v| {
+            t.attn_decode_gqa_heads = Schedule::parse(v.text()).expect("validated as a schedule")
+        },
     },
     Param {
         family: "attn_split",

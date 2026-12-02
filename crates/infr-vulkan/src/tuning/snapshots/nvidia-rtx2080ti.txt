@@ -1,6 +1,6 @@
 device:  NVIDIA GeForce RTX 2080 Ti (NvidiaTuring, NVIDIA_PROPRIETARY)
 match:   vendor=nvidia arch=NvidiaTuring driver=NVIDIA_PROPRIETARY integrated=false device_id=0x1e07 cu=68 subgroup=32-32 driver_version=0x0
-hash:    92474754
+hash:    611c2734
 rows: none
 
 device.sg_pref               32     default
@@ -52,7 +52,7 @@ attn_nc_fa.gqa_heads         1      default
 attn_split.target_chunks     32     fixed
 attn_split.min_chunk         64     fixed
 attn_split.decode_min_chunk  64     default
-attn_split.decode_gqa_heads  1      default
+attn_split.decode_gqa_heads  auto   default
 attn_split.max_chunk         512    fixed
 mla.sg_width                 32     fixed
 moe.small_m                  8      default

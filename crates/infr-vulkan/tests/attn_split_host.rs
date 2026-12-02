@@ -87,6 +87,9 @@ fn assert_close(got: &[f32], want: &[f64], what: &str) {
 /// One case on both recording paths. `chunk` is the static path's chunk and the replay path's
 /// baked floor; `stride` is the partials scratch's chunk count.
 fn check(be: &VulkanBackend, kv_len: usize, chunk: usize) {
+    // Settle `device.llc_bytes` before recording: a ladder-valued `decode_gqa_heads` reads it,
+    // and a sweep must not run with the recording open.
+    let _ = be.llc();
     let stride = kv_len.div_ceil(chunk);
     let elems = kv_len * NKV * HD;
     let (q_bytes, q) = f16_data(NH * HD, 101);
@@ -160,7 +163,7 @@ fn check(be: &VulkanBackend, kv_len: usize, chunk: usize) {
     let args = be.alloc(16, BufferUsage::Activations).unwrap();
     let o_rep = scratch(NH * HD);
     let rec = be.recorder().unwrap();
-    let gqa = rec.attn_split_replay_gqa_heads(NH, NKV, HD, chunk, 0, false, true);
+    let gqa = rec.attn_split_replay_gqa_heads(kv_len, NH, NKV, HD, chunk, 0, false, true);
     rec.attn_live_prologue(params.as_ref(), args.as_ref(), NH / gqa, chunk, 0);
     rec.attention_kv_split_dynac_at(
         qb.as_ref(),
@@ -174,6 +177,7 @@ fn check(be: &VulkanBackend, kv_len: usize, chunk: usize) {
         pacc.as_ref(),
         params.as_ref(),
         args.as_ref(),
+        kv_len,
         NH,
         NKV,
         HD,

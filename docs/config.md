@@ -494,23 +494,68 @@ head the value does not divide takes the largest of 2 and 1 that does (MHA takes
 1). The output is bit-identical to 1. Default: 1, on every device; no table row
 turns it on yet.
 
-`attn_split.decode_gqa_heads` (1, 2 or 4) is how many query heads of one KV
-group a workgroup of the decode split-K attention (`attn_decode`) takes. At 1
-each workgroup takes one head and one chunk of keys, so the heads that share a
-KV head each load that chunk's K and V rows; at 2 or 4 (the `attn_decode_g2` and
-`attn_decode_g4` builds) each K and V row a workgroup loads serves that many
-heads. It applies at head dim 128 without a sliding window, where those builds
-exist; other layers take 1, and a layer whose heads per KV head the value does
-not divide takes the largest of 2 and 1 that does. The output is bit-identical
-to 1. It pays where a layer's K/V no longer fits the device's last-level cache:
-on the RX 7900 XTX, Qwen3-8B decode at depth 32768 is 24% faster at 2, while
-Qwen3-1.7B and shallower contexts stay level within about 1%
-([`perf/vulkan-long-context.md`](perf/vulkan-long-context.md)). Default: 1, and
-2 under the AMD Windows driver on discrete AMD RDNA3 and integrated RDNA2, on an
-integrated Intel Xe1 GPU under Mesa ANV, and on the NVIDIA MX550, by the table
-rows `amd-proprietary-rdna3-decode-gqa2`,
+`attn_split.decode_gqa_heads` (`auto`, 1, 2, 4, or a ladder) is how many query
+heads of one KV group a workgroup of the decode split-K attention
+(`attn_decode`) takes. At 1 each workgroup takes one head and one chunk of keys,
+so the heads that share a KV head each load that chunk's K and V rows; at 2 or 4
+(the `attn_decode_g2` and `attn_decode_g4` builds) each K and V row a workgroup
+loads serves that many heads. It applies at head dim 128 without a sliding
+window, where those builds exist; other layers take 1, and a layer whose heads
+per KV head the value does not divide takes the largest of 2 and 1 that does.
+The output is bit-identical to 1. It pays where a layer's K/V no longer fits the
+device's last-level cache: on the RX 7900 XTX, Qwen3-8B decode at depth 32768 is
+23.5% faster at auto (which takes 2 there) than at 1, while Qwen3-1.7B and
+shallower contexts stay level within about 1%
+([`perf/vulkan-long-context.md`](perf/vulkan-long-context.md)). Default: `auto`,
+the ladder `1@0;2@1;4@4` over the layer's K and V bytes together
+(`kv_len · nkv · hd · element size · 2`) against `device.llc_bytes`: one head
+while the K/V fits the cache, two from one cache's worth, four from four. Two
+query heads a KV head clamp the top step to 2; an unknown cache figure keeps 1
+unless a fixed value forces. Rows still force 2 under the AMD Windows driver on
+discrete AMD RDNA3 and integrated RDNA2, on an integrated Intel Xe1 GPU under
+Mesa ANV, and on the NVIDIA MX550 (`amd-proprietary-rdna3-decode-gqa2`,
 `amd-proprietary-rdna2-integrated-decode-gqa2`,
-`intel-xe-lp-anv-integrated-decode-gqa2` and `nvidia-mx550-decode-gqa2`.
+`intel-xe-lp-anv-integrated-decode-gqa2`, `nvidia-mx550-decode-gqa2`); an
+explicit `auto`, a fixed value, or a ladder in the tuning file, config,
+`INFR_TUNE` or `--set` replaces a row's value.
+
+#### Ladder values
+
+A tuning parameter may take a **ladder**: steps chosen by how far a measured
+axis has grown. The value is `value@threshold;value@threshold;…`, e.g.
+`1@0;2@1;4@4` — the value in force once the axis has reached the threshold times
+the parameter's unit. The first threshold is 0 (below every later one),
+thresholds ascend, and a threshold is a decimal with up to three places
+(`2@1.5`). Steps are separated by `;`, not `,`, because the tuning lists
+(`INFR_TUNE`, `--set kernels.vulkan.tune=<list>`) already split their entries on
+commas; the single-value form `--set kernels.vulkan.tune.<param>=<value>` takes
+its value verbatim. `auto` selects the parameter's built-in ladder; a fixed
+number is one value at every size. A ladder is a string value, so it round-trips
+through a table row, the tuning file, `INFR_TUNE` and `--set`, and the tuning
+hash sees its canonical spelling.
+
+For `attn_split.decode_gqa_heads` the axis is the layer's K/V bytes divided by
+`device.llc_bytes`, so the same ladder over another card reads:
+
+```
+INFR_TUNE=attn_split.decode_gqa_heads='1@0;2@0.5;4@2' \
+  infr bench --dev Vulkan0 Qwen3-8B-Q6_K.gguf -p 0 -n 64 -d 32768 -r 3
+```
+
+which takes 1 while the K/V is under half a cache, 2 from half to two caches,
+and 4 past two. A device row can carry its own ladder the same way
+(`params = { "attn_split.decode_gqa_heads" = "1@0;2@1;4@4" }`).
+
+The mechanism (`crates/infr-vulkan/src/tuning/ladder.rs`) is generic: a consumer
+supplies the measured scalar and the unit its thresholds are counted in, so the
+same value form can size a choice by cache ratio, by depth in tokens, or by a
+model's size. `attn_split.decode_gqa_heads` is the first adopter. The next
+natural one is `attn_nc_fa.gqa_heads`: the prefill recorder already knows the
+prefix length and the layer's dims, so it can evaluate a ladder over the
+prefix's K/V bytes against the same figure (a static forward, so no replay tape
+to re-record). The decode chunk (`attn_split.decode_min_chunk`), the prefill
+flash tile and the GEMM split-K picks can follow the same way; a parameter that
+adopts it names its axis and unit in its `rule` and `doc`.
 
 `device.i8_dot` lets the packed int8 dot kernels run: the dp4a decode GEMVs and
 prefill GEMMs, and every other kernel choice that needs the device's int8 dot.
@@ -530,9 +575,11 @@ discrete AMD card that is the Infinity Cache. Elsewhere the sweep below finds
 whatever level the GPU's reads fall from last: on the Raphael iGPU a level below
 1 MiB; on NVIDIA and Intel GPUs which level that is has not been checked, and an
 Intel integrated GPU, which shares the CPU's last-level cache, may show that
-cache. No choice reads the figure yet
-([`plan/26-cache-aware-gpu-sizing.md`](plan/26-cache-aware-gpu-sizing.md)). It
-comes from the first of:
+cache. The cache-aware decode ladder reads it: `attn_split.decode_gqa_heads`'s
+`auto` value compares a layer's K/V bytes against it, and a decode forward
+settles it before recording
+([`plan/26-cache-aware-gpu-sizing.md`](plan/26-cache-aware-gpu-sizing.md));
+`infr tune show` reads it too. It comes from the first of:
 
 1. a setting: `INFR_TUNE=device.llc_bytes=<bytes>`,
    `--set kernels.vulkan.tune.device.llc_bytes=<bytes>` or
@@ -552,8 +599,12 @@ comes from the first of:
 
 A setting or row resolves when the device opens, with every other parameter. The
 measurement does not: it is settled the first time something reads the figure,
-so opening a device costs nothing for it. `infr tune show` reads it; no other
-command does yet. A figure is kept in
+so opening a device costs nothing for it. `infr tune show` reads it, and so does
+a decode forward of a graph with a one-row attention: the grouped
+`attn_split.decode_gqa_heads` ladder is chosen from it, so the first such
+forward (`adapter::settle_llc_for_decode`) settles it before recording, running
+the sweep then when no figure is kept yet. `infr devices` prints a row, a
+setting or the kept figure without settling. A figure is kept in
 `~/.cache/infr/vk-llc-<vendor>-<device>-<name-hash>.bin` (beside the pipeline
 cache, keyed by the driver version and the device name) only when the sweep
 found a positive drop and read up to its fixed limits, the ones that do not move

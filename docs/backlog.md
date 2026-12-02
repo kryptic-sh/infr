@@ -63,10 +63,11 @@ Provenance tags point at the finding that opened the item:
 - **With the store off, every reading process sweeps.** With
   `kernels.vulkan.pipeline_cache_disk = false` nothing is kept, so each process
   that reads the figure sweeps (about 1 s on the Raphael iGPU, 0.1 s on the XTX
-  with its row bypassed). Today only `infr tune show` reads it; once S2 reads it
-  in a forward, a run with the store off pays this at its first decode. Reading
-  the kept figure while writing nothing was considered and not done, to keep the
-  switch's meaning (no cache file touched) whole.
+  with its row bypassed). Since S2 the first decode forward reads it (settled
+  before recording), so a run with the store off pays this at its first decode;
+  before S2 only `infr tune show` read it. Reading the kept figure while writing
+  nothing was considered and not done, to keep the switch's meaning (no cache
+  file touched) whole.
 - **Sweeps that keep nothing.** A sweep refused for memory that is not
   device-local, one the free memory cut short of its fixed limits, and one that
   found no knee each give a figure for that process only (`Sweep::to_keep`), so
@@ -103,6 +104,52 @@ Provenance tags point at the finding that opened the item:
 - **A shared card.** The sweep measures the whole cache with nothing else
   running; the share a model can count on with other models or processes on the
   card is the design's concern (plan 26, "A shared card"), not S1's.
+
+### B-LLC-DECODE-GQA-CELLS — the cache-aware decode ladder's cells owed (2026-12-02)
+
+**Kind:** measurements owed by other machines and a slow local cell; plan 26 S2
+(`plan/26-cache-aware-gpu-sizing.md`, "S2, as built";
+`docs/perf/vulkan-long-context.md`, "Cache-aware decode grouping").
+
+`attn_split.decode_gqa_heads` is now `auto` by default: the ladder `1@0;2@1;4@4`
+over a layer's K and V bytes against `device.llc_bytes`, with the G=4 step at
+four caches (`DECODE_GQA_G4_AT_LLC`). The RX 7900 XTX and the Raphael iGPU at
+depth 0 are measured; these are not:
+
+- **RX 9060 XT under RADV (32 MiB).** Its earlier fixed-value cells were +25.5%
+  at G=2 and +28.8% at G=4 at d32768, so its best top step may not be the
+  built-in 4 caches. Run `auto` against 1, 2 and 4 at d0, d8192 and d32768 on
+  Qwen3-8B and Qwen3-1.7B (Qwen3-1.7B's 2:1 head ratio clamps G=4 to 2). If a
+  different threshold wins, a device row
+  (`params = { "attn_split.decode_gqa_heads" = "1@0;2@…;4@…" }`) is how to set
+  it, with the evidence in its source.
+- **Intel Xe1 under ANV and the NVIDIA MX550.** Their rows still force 2; run
+  `auto` against 1 and 2 with the row bypassed by an explicit `auto` setting
+  (`INFR_TUNE=attn_split.decode_gqa_heads=auto`), at d0 and the deepest context
+  the card holds, on both a 4:1 and a 2:1 model.
+- **Raphael iGPU at d32768.** Not measured: one `-r 1` `auto` run did not finish
+  inside 30 minutes on the Windows box. The depth-0 cells are level between 1
+  and 2 (19.5 t/s for Qwen3-1.7B, 3.2–3.4 for Qwen3-8B across the run's spread),
+  so the staircase's first step is right there; the deep cells are still
+  unknown. A smaller model or a shorter `-n` would make it finish.
+- **Ignored probe/bench tests record a decode attention without settling the
+  figure.** `attn_decode_parity.rs` (both recorders), `attn_ktile_probe.rs` and
+  `gemm_bench.rs` call `attention_kv_split*` / `attn_live_prologue` without
+  `let _ = be.llc();` first, so a ladder-valued `decode_gqa_heads` settles (and,
+  with no kept figure or row, sweeps) inside the open recording, charging the
+  sweep to it and skewing a timing probe. The production path settles in
+  `execute`/`execute_chain` (`adapter::settle_llc_for_decode`); the fix is to
+  settle before recording, as `attn_split_host` and `kv_addr_parity` now do.
+- **`execute_chain`'s ladder-band decline is untested.** The ignored GPU test
+  `a_grouped_decode_tape_records_one_decision_per_op_and_re_records_across_a_band`
+  covers the per-token `execute` re-record; the chain branch (`execute_chain`'s
+  `stale_gqa` → `Ok(None)`) has no test, and the new test ran on the RX 7900 XTX
+  only, not the Raphael.
+- **The ladder as a shared mechanism.** `attn_nc_fa.gqa_heads` is the named next
+  adopter (prefill; the prefix length and layer dims are known before recording,
+  and a prefill forward has no replay tape to re-record). Wiring it is the proof
+  that the mechanism is generic, and then the decode chunk and the GEMM split-K
+  picks can follow (plan 10 §3.7).
 
 ### B-UMA-PROBE-LEFT — what the placement probe decides and leaves (2026-12-01)
 

@@ -79,6 +79,11 @@ struct DecodeReplay {
     /// read at ([`StreamedSlots::epoch`]); `None` when no weight streams. A replay checks it first
     /// (see [`current_replay`]).
     epoch: Option<u64>,
+    /// The decode attention group decisions the tape was recorded with (the lowering call inside
+    /// the recorder's `attn_decode_replay_kernel` records them), so `execute` can record the tape
+    /// again when the live depth moves a layer into another band of
+    /// `attn_split.decode_gqa_heads`'s ladder.
+    gqa: Vec<crate::gemm::DecodeGqa>,
     /// Transient GEMM/attention scratch the recording references. Empty for an eligible decode (all
     /// ops are GEMV/silu/dyn kernels with no transient), held anyway so a stray one can't dangle.
     _transient: Vec<Box<dyn Buffer>>,
@@ -455,6 +460,45 @@ fn read_pos0(be_: &VulkanBackend, buf: &dyn Buffer) -> Result<u32> {
     let mut b = [0u8; 4];
     be_.download(buf, &mut b)?;
     Ok(i32::from_le_bytes(b) as u32)
+}
+
+/// The depth a decode at `positions[0] = pos` attends over: `pos + 1`, and 0 for the `-1`
+/// sentinel a positions buffer holds before any position is written.
+fn kv_len_at(pos: u32) -> usize {
+    usize::try_from(i64::from(pos as i32) + 1).unwrap_or(0)
+}
+
+/// Settle `device.llc_bytes` before this forward records a decode attention that reads it, at plan
+/// 26's quiet point: no segment of the forward is in flight, so the sweep's GPU time is charged to
+/// no forward. A fixed `attn_split.decode_gqa_heads` needs no figure, and a graph with no one-row
+/// attention never reads one.
+fn settle_llc_for_decode(be_: &VulkanBackend, graph: &Graph) {
+    if be_.tuning().attn_decode_gqa_heads.is_fixed() {
+        return;
+    }
+    if graph
+        .ops
+        .iter()
+        .any(|op| matches!(op, Op::Attention { rows: 1, .. }))
+    {
+        let _ = be_.llc();
+    }
+}
+
+/// Whether every group decision a recorded decode tape made still holds at the live depth. A
+/// ladder step that moved picks another kernel build and another prologue grid, so the tape must
+/// be recorded again (plan 26: "decisions follow the live count, not a figure frozen at load").
+fn gqa_current(be_: &VulkanBackend, replay: &DecodeReplay, kv_len: usize) -> bool {
+    let schedule = &be_.tuning().attn_decode_gqa_heads;
+    if schedule.is_fixed() {
+        return true;
+    }
+    let llc = be_.llc().bytes.unwrap_or(0);
+    replay.gqa.iter().all(|d| {
+        let bytes = crate::gemm::decode_kv_bytes(kv_len, d.nkv, d.hd, d.element);
+        crate::gemm::attn_decode_gqa_heads(schedule, d.nh, d.nkv, d.hd, d.window, bytes, llc)
+            == d.heads
+    })
 }
 
 /// The identity of a bound buffer, as a recording sees it.
@@ -1326,6 +1370,9 @@ fn lower_op(
     fused_kv_write: &HashMap<usize, (TensorId, usize)>,
     fused_add: &HashMap<usize, (TensorId, TensorId)>,
     mode: &RopeMode,
+    // The forward's live depth, for a ladder-valued `attn_split.decode_gqa_heads` on the replay
+    // lowering (`RopeMode::Dynamic`); the static attention arm reads its own from the op.
+    live_kv_len: usize,
     transient: &mut Vec<Box<dyn Buffer>>,
     // Per-execute Dynamic-attention contexts: the prologue args AND the pm/pl/pacc split scratch,
     // shared by every attention op of the same shape (layers are serialized by dataflow, so one
@@ -2618,6 +2665,7 @@ fn lower_op(
                     let vb = r(*v_cache)?;
                     let kv_addrs = kb.device_addr().zip(vb.device_addr());
                     let gqa = rec.attn_split_replay_gqa_heads(
+                        live_kv_len,
                         nh,
                         nkv,
                         hd,
@@ -2676,6 +2724,7 @@ fn lower_op(
                             ctx.pacc.as_ref(),
                             *params,
                             ctx.args.as_ref(),
+                            live_kv_len,
                             nh,
                             nkv,
                             hd,
@@ -2696,6 +2745,7 @@ fn lower_op(
                             ctx.pacc.as_ref(),
                             *params,
                             ctx.args.as_ref(),
+                            live_kv_len,
                             nh,
                             nkv,
                             hd,
@@ -5107,6 +5157,9 @@ pub(crate) fn execute(be_: &VulkanBackend, plan: &dyn Plan, bindings: &Bindings)
         .as_any()
         .downcast_ref::<VkDecodePlan>()
         .ok_or_else(|| be("vulkan adapter: plan is not a VkDecodePlan"))?;
+    // Before any recording, and before a replay whose ladder decision may be stale, settle the
+    // cache figure the grouped decode reads (plan 26's quiet point).
+    settle_llc_for_decode(be_, &plan.graph);
     // A paged model forces the static per-execute path regardless of `plan.eligible`: paged
     // execution needs a host readback between a MoE layer's router/top-k and its expert GEMVs
     // (see `execute_static`'s paged branch), which the record-once replay tape — recorded ONCE
@@ -5133,6 +5186,18 @@ pub(crate) fn execute(be_: &VulkanBackend, plan: &dyn Plan, bindings: &Bindings)
         .as_ref()
         .is_some_and(|replay| !bindings_unchanged(replay, bindings))
     {
+        *guard = None;
+    }
+    // A depth that has moved a layer into another ladder band invalidates the tape's group
+    // decision: drop it here, and `current_replay` records it again at this position.
+    let stale_gqa = match guard.as_ref() {
+        Some(replay) if !replay.gqa.is_empty() => {
+            let pos = read_pos0(be_, resolve(&replay.scratch, bindings, replay.positions)?)?;
+            !gqa_current(be_, replay, kv_len_at(pos))
+        }
+        _ => false,
+    };
+    if stale_gqa {
         *guard = None;
     }
     // Held until the replay below has completed (see `current_replay`).
@@ -5174,6 +5239,7 @@ pub(crate) fn execute_chain(
         refuse_replay_only(be_, plan)?;
         return Ok(None);
     }
+    settle_llc_for_decode(be_, &plan.graph);
     if n == 0 || n > 64 {
         return Ok(None);
     }
@@ -5184,6 +5250,19 @@ pub(crate) fn execute_chain(
         .as_ref()
         .is_some_and(|replay| !bindings_unchanged(replay, bindings))
     {
+        *guard = None;
+        return Ok(None);
+    }
+    // Another ladder band needs another tape. Decline the chain (nothing has run) and drop the
+    // recording; the caller's per-token `execute` records it again at the new depth.
+    let stale_gqa = match guard.as_ref() {
+        Some(replay) if !replay.gqa.is_empty() => {
+            let pos = read_pos0(be_, resolve(&replay.scratch, bindings, replay.positions)?)?;
+            !gqa_current(be_, replay, kv_len_at(pos))
+        }
+        _ => false,
+    };
+    if stale_gqa {
         *guard = None;
         return Ok(None);
     }
@@ -5410,6 +5489,10 @@ fn record_decode_replay(
             _ => None,
         })
         .ok_or_else(|| be("vulkan adapter: eligible decode has no positions tensor"))?;
+    // The depth the tape is recorded at: every layer's ladder step is chosen from it, and
+    // `execute` records the tape again when the live count reaches another band.
+    let record_kv_len = kv_len_at(read_pos0(be_, resolve(&scratch, bindings, positions)?)?);
+    let mut gqa: Vec<crate::gemm::DecodeGqa> = Vec::new();
     let epoch = slots.as_ref().map(|s| s.epoch);
     // Every streamed Linear weight the graph reads, taken under the session's lock once: the walk
     // below checks each Linear against it without locking again.
@@ -5500,11 +5583,9 @@ fn record_decode_replay(
             if cap > 0 && rec.dispatches() >= cap {
                 let fresh = be_.recorder_persistent()?;
                 fresh.seed_barrier();
-                segments.push(
-                    std::mem::replace(&mut rec, fresh)
-                        .end_segment()
-                        .map_err(|e| be(e.to_string()))?,
-                );
+                let old = std::mem::replace(&mut rec, fresh);
+                gqa.extend(old.take_gqa_decisions());
+                segments.push(old.end_segment().map_err(|e| be(e.to_string()))?);
             }
             let wsub = streamed_addr(op)?;
             if lower_e2b_gate(graph, op_idx, op, &rec, &scratch, bindings, wsub.is_some())? {
@@ -5522,6 +5603,7 @@ fn record_decode_replay(
                 &fused_kv_write,
                 &fused_add,
                 &mode,
+                record_kv_len,
                 &mut transient,
                 &mut dyn_args,
                 &mut pool,
@@ -5568,6 +5650,7 @@ fn record_decode_replay(
     // Close the final segment (holds the trailing `id_log`) and assemble the recording. A discrete
     // GPU (cap == 0) never split, so `segments` is exactly this one — a single-segment `RecordedCmd`
     // that replays in one submit, unchanged.
+    gqa.extend(rec.take_gqa_decisions());
     match rec.end_segment() {
         Ok(seg) => segments.push(seg),
         Err(e) => {
@@ -5589,6 +5672,7 @@ fn record_decode_replay(
         positions,
         recorded,
         epoch,
+        gqa,
         _transient: transient,
     })
 }
@@ -5778,6 +5862,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     // host as the replay's host fallback sets them. The static `rope`/`store`/`attention` builds
     // are only reassociation-equivalent to the `_dyn` ones, so without this the decode's bits
     // would depend on which path ran it (a paged MoE model's on its VRAM headroom).
+    let mut live_pos = None;
     let live_params = match graph_decode_refusal(graph) {
         None => {
             // The first positions tensor in graph order, as the replay takes it.
@@ -5792,6 +5877,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
                 })
                 .ok_or_else(|| be("vulkan adapter: a replayable decode has no positions tensor"))?
                 as u32;
+            live_pos = Some(pos);
             let params = be_.alloc(8, BufferUsage::Staging)?;
             let mut pbytes = [0u8; 8];
             pbytes[0..4].copy_from_slice(&pos.to_le_bytes());
@@ -5801,6 +5887,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         }
         Some(_) => None,
     };
+    let live_kv_len = live_pos.map_or(0, kv_len_at);
     let mode = match &live_params {
         Some(params) => RopeMode::Dynamic(params.as_ref()),
         None => RopeMode::Static(&rope_pos),
@@ -6019,6 +6106,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
                         &fused_kv_write,
                         &fused_add,
                         &mode,
+                        live_kv_len,
                         &mut transient,
                         &mut dyn_args,
                         &mut pool,
@@ -6042,6 +6130,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
             &fused_kv_write,
             &fused_add,
             &mode,
+            live_kv_len,
             &mut transient,
             &mut dyn_args,
             &mut pool,
@@ -8457,6 +8546,151 @@ mod tests {
             got,
             read(want.as_ref()),
             "the rebuilt replay disagrees with a fresh plan"
+        );
+    }
+
+    /// S2's grouped decode tape keeps one group decision per grouped attention op, and a live
+    /// depth that crosses a band of `attn_split.decode_gqa_heads`'s ladder drops the tape and
+    /// records it again at the new depth — the decision follows the live count, not the figure it
+    /// was recorded at.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn a_grouped_decode_tape_records_one_decision_per_op_and_re_records_across_a_band() {
+        let mut cfg = crate::test_config();
+        // A ladder over a pinned figure: the depth alone picks the band, and no sweep can run.
+        cfg.kernels.vulkan.tune.pin("device.llc_bytes", "1048576");
+        cfg.kernels
+            .vulkan
+            .tune
+            .pin("attn_split.decode_gqa_heads", "1@0;2@1;4@4");
+        // A fixed chunk floor too, so every device bakes the same chunk plan.
+        cfg.kernels
+            .vulkan
+            .tune
+            .pin("attn_split.decode_min_chunk", "512");
+        let Some(be_) =
+            infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+        else {
+            return; // no GPU — self-skip
+        };
+        let (nh, nkv, hd) = (4usize, 1usize, 128usize);
+        // A cache deeper than both depths below, so one baked chunk plan serves them.
+        const ROWS: usize = 16384;
+        let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
+        let mut g = Graph::new();
+        let x = g.input(f32d(nh * hd));
+        let qw = g.weight(f32d(hd));
+        let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+        let kc = g.input(TensorDesc::new(vec![ROWS * nkv * hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![ROWS * nkv * hd], DType::F16));
+        let qa = g.internal(f32d(nh * hd));
+        let (d1, d2) = (g.output(f32d(nh * hd)), g.output(f32d(nh * hd)));
+        g.push(Op::QkNormRope {
+            x,
+            weight: qw,
+            positions: pos,
+            dst: qa,
+            rows: 1,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e6,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+        });
+        // Two layers of one shape: same prologue and scratch, still one decision each.
+        for dst in [d1, d2] {
+            g.push(Op::Attention {
+                q: qa,
+                k_cache: kc,
+                v_cache: vc,
+                dst,
+                rows: 1,
+                kv_len: 1,
+                n_head: nh as u32,
+                n_kv: nkv as u32,
+                head_dim: hd as u32,
+                scale: 1.0 / (hd as f32).sqrt(),
+                mask: AttnMask::Causal,
+                pos: 0,
+                sinks: None,
+                key_bias: None,
+                comp: None,
+            });
+        }
+        let plan = be_.compile(&g).unwrap();
+        let vk_plan = plan.as_any().downcast_ref::<VkDecodePlan>().unwrap();
+        assert!(
+            vk_plan.eligible,
+            "the graph must take the record-once replay path"
+        );
+        let buf = |bytes: usize, usage| be_.alloc(bytes, usage).unwrap();
+        let up = |b: &dyn Buffer, bytes: &[u8]| be_.upload(b, bytes).unwrap();
+        let data = |n: usize, salt: usize| -> Vec<f32> {
+            (0..n)
+                .map(|i| ((i * 7 + salt) % 13) as f32 * 0.1 - 0.6)
+                .collect()
+        };
+        let f16s = |v: Vec<f32>| -> Vec<u8> {
+            v.iter()
+                .flat_map(|&x| half::f16::from_f32(x).to_le_bytes())
+                .collect()
+        };
+        let xb = buf(nh * hd * 4, BufferUsage::Activations);
+        up(xb.as_ref(), bytemuck::cast_slice(&data(nh * hd, 1)));
+        let wb = buf(hd * 4, BufferUsage::Weights);
+        up(wb.as_ref(), bytemuck::cast_slice(&data(hd, 2)));
+        let pb = buf(4, BufferUsage::Staging);
+        let kb = buf(ROWS * nkv * hd * 2, BufferUsage::KvCache);
+        up(kb.as_ref(), &f16s(data(ROWS * nkv * hd, 3)));
+        let vb = buf(ROWS * nkv * hd * 2, BufferUsage::KvCache);
+        up(vb.as_ref(), &f16s(data(ROWS * nkv * hd, 4)));
+        let (ob1, ob2) = (
+            buf(nh * hd * 4, BufferUsage::Activations),
+            buf(nh * hd * 4, BufferUsage::Activations),
+        );
+        let mut b = Bindings::new();
+        b.bind(x, xb.as_ref())
+            .bind(qw, wb.as_ref())
+            .bind(pos, pb.as_ref())
+            .bind(kc, kb.as_ref())
+            .bind(vc, vb.as_ref())
+            .bind(d1, ob1.as_ref())
+            .bind(d2, ob2.as_ref());
+        let at = |p: i32| up(pb.as_ref(), bytemuck::cast_slice(&[p]));
+        // The heads each grouped op's decision chose, in tape order.
+        let heads = || -> Vec<usize> {
+            let guard = vk_plan.replay.lock().unwrap();
+            guard
+                .as_ref()
+                .expect("a recorded decode tape")
+                .gqa
+                .iter()
+                .map(|d| d.heads)
+                .collect()
+        };
+        // 4096 rows: two caches' worth of K/V a layer, the ladder's 2-head band.
+        at(4095);
+        be_.execute(plan.as_ref(), &b).unwrap();
+        assert_eq!(
+            heads(),
+            [2, 2],
+            "one decision per grouped attention op, in the 2-head band"
+        );
+        assert_eq!(be_.decode_recordings(), 1);
+        // 16384 rows: eight caches' worth, past the 4-cache G=4 step.
+        at(16383);
+        be_.execute(plan.as_ref(), &b).unwrap();
+        assert_eq!(
+            heads(),
+            [4, 4],
+            "the crossing depth must record the tape again in the 4-head band"
+        );
+        assert_eq!(
+            be_.decode_recordings(),
+            2,
+            "the band crossing must drop the tape and record it again"
         );
     }
 

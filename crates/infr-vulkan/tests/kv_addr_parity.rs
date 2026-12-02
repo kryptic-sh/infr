@@ -380,6 +380,9 @@ fn run_split(be: &VulkanBackend, c: &SplitCase, k_q8: bool, v_q8: bool) -> Legs 
         cap_rows,
         batched,
     } = *c;
+    // Settle `device.llc_bytes` before recording: a ladder-valued `decode_gqa_heads` reads it,
+    // and a sweep must not run with the recording open.
+    let _ = be.llc();
     let ring = cap_rows < kv_len;
     let cache_elems = cap_rows * nkv * hd;
     // `cap` push: planar-Q8 needs the scales-region base (= total elements) always; f16 sets it only

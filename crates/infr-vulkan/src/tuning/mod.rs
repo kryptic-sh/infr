@@ -15,6 +15,7 @@
 //! kernels read by field; nothing on a dispatch path looks a parameter up by name.
 
 pub(crate) mod families;
+pub(crate) mod ladder;
 pub mod report;
 pub(crate) mod resolve;
 pub(crate) mod table;
@@ -301,8 +302,9 @@ pub(crate) struct Tuning {
     /// (`crate::attn_chunk`).
     pub attn_decode_min_chunk: usize,
     /// `attn_split.decode_gqa_heads`: the query heads of one kv group a decode split-K workgroup
-    /// takes (1, 2 or 4; narrowed per layer by `crate::gemm::attn_decode_gqa_heads`).
-    pub attn_decode_gqa_heads: usize,
+    /// takes (1, 2 or 4; `auto` is the built-in ladder `1@0;2@1;4@4` over the layer's K/V bytes
+    /// against `device.llc_bytes`, narrowed per layer by `crate::gemm::attn_decode_gqa_heads`).
+    pub attn_decode_gqa_heads: ladder::Schedule,
     /// `attn_canvas.chunks`: the canvas-mask split-K chunk divisor.
     pub canvas_chunks: usize,
     /// `moe.small_m`: the small-batch MoE path's row ceiling.

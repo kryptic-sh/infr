@@ -10,6 +10,7 @@ use infr_core::{backend::BufferUsage, error::Result, Backend};
 
 use super::{as_vk_buf, VulkanBackend};
 use crate::caps::I8cmLayout;
+use crate::tuning::ladder::{Ladder, Schedule};
 
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn spv_words(bytes: &[u8]) -> Vec<u32> {
@@ -3985,20 +3986,63 @@ pub(crate) fn attn_decode_kernel(
     })
 }
 /// The query heads one `attn_decode` workgroup takes for a layer of `nh` heads over `nkv` kv heads
-/// when `attn_split.decode_gqa_heads` asks for `want`: [`attn_gqa_heads`] for hd 128 without a
-/// window, where the `-DGQA_G` builds exist, else 1.
+/// when `attn_split.decode_gqa_heads` is `want`: its step for the layer's K/V size, [`attn_gqa_heads`]
+/// narrowing it to a count that divides the heads per kv head. Only hd 128 without a window has
+/// the `-DGQA_G` builds, so every other shape takes 1. `kv_bytes` is the layer's K and V together
+/// ([`decode_kv_bytes`]); `llc_bytes` is `device.llc_bytes`, 0 when it is not known — a fixed
+/// value still forces, but a ladder does not group against a figure that is not there.
 pub(crate) fn attn_decode_gqa_heads(
-    want: usize,
+    want: &Schedule,
     nh: usize,
     nkv: usize,
     hd: usize,
     window: usize,
+    kv_bytes: u64,
+    llc_bytes: u64,
 ) -> usize {
-    if hd == 128 && window == 0 {
-        attn_gqa_heads(want, nh, nkv)
-    } else {
-        1
+    if hd != 128 || window != 0 {
+        return 1;
     }
+    let heads = match want {
+        Schedule::Fixed(v) => *v,
+        _ if llc_bytes == 0 => 1,
+        _ => want.eval(&DECODE_GQA_LADDER, kv_bytes, llc_bytes),
+    };
+    attn_gqa_heads(usize::try_from(heads).unwrap_or(usize::MAX), nh, nkv)
+}
+
+/// The G=4 threshold of the built-in decode ladder, in multiples of `device.llc_bytes`. The
+/// 9060 XT's Qwen3-8B measurement is the deepest cell there at four caches' worth of K/V a
+/// layer, and four heads a workgroup wins it (plan 26 S2; `docs/perf/vulkan-long-context.md`).
+pub(crate) const DECODE_GQA_G4_AT_LLC: u64 = 4;
+
+/// The built-in ladder `attn_split.decode_gqa_heads = auto` runs: one query head a workgroup
+/// while a layer's K and V fit `device.llc_bytes`, two from one cache's worth, four from
+/// [`DECODE_GQA_G4_AT_LLC`]. A device's row can replace it with its own ladder.
+pub(crate) const DECODE_GQA_LADDER: Ladder =
+    Ladder::from_steps(&[(0, 1), (1000, 2), (DECODE_GQA_G4_AT_LLC * 1000, 4)]);
+
+/// The bytes a decode layer's K and V caches hold at `kv_len`: both tensors, `nkv * hd` elements
+/// a row at `element` bytes each (2 for f16, 1 for a Q8_0 cache; Q8's scales are ignored). The
+/// Q8 figure is unused until a grouped Q8 build exists: the grouped replay pass returns before
+/// it reaches this, so a Q8 cache never groups.
+pub(crate) fn decode_kv_bytes(kv_len: usize, nkv: usize, hd: usize, element: u8) -> u64 {
+    2 * (kv_len as u64) * (nkv as u64) * (hd as u64) * u64::from(element)
+}
+
+/// One decode attention's group decision as a replay tape recorded it, so the adapter can tell
+/// when the live depth has moved a layer into another ladder band and the tape must be recorded
+/// again ([`attn_decode_gqa_heads`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DecodeGqa {
+    pub nh: usize,
+    pub nkv: usize,
+    pub hd: usize,
+    pub window: usize,
+    /// Bytes an element of this layer's K/V cache takes (2 f16, 1 Q8).
+    pub element: u8,
+    /// The query heads a workgroup takes, as recorded.
+    pub heads: usize,
 }
 // PROBE (B7 slice 1): LDS-staged K-tile decode pass 1 — one whole 128-dim dot per THREAD out of
 // shared memory instead of attn_partial's per-key cross-lane `subgroupAdd`. Reachable ONLY from
@@ -4371,7 +4415,7 @@ mod tests {
             (4, 32, 8, 256, 0, 1),
             (4, 32, 8, 64, 0, 1),
         ] {
-            let taken = attn_decode_gqa_heads(want, nh, nkv, hd, window);
+            let taken = attn_decode_gqa_heads(&Schedule::Fixed(want), nh, nkv, hd, window, 10, 0);
             assert_eq!(
                 taken, g,
                 "want {want}, nh {nh}, nkv {nkv}, hd {hd}, window {window}"
@@ -4386,6 +4430,99 @@ mod tests {
         }
         assert!(attn_decode_kernel(128, true, false, 2).is_none());
         assert!(attn_decode_kernel(256, false, true, 4).is_none());
+    }
+
+    /// The built-in ladder groups a layer by how far its K and V together have outgrown the
+    /// device's last-level cache, and never past one step of the heads per kv head.
+    #[test]
+    fn the_auto_ladder_groups_by_how_far_the_kv_outgrows_the_cache() {
+        let llc = 1_000_000u64;
+        assert_eq!(
+            DECODE_GQA_G4_AT_LLC, 4,
+            "the documented G=4 threshold (4x the cache)"
+        );
+        let gqa = |schedule: &Schedule, nh, nkv, hd, window, bytes| {
+            attn_decode_gqa_heads(schedule, nh, nkv, hd, window, bytes, llc)
+        };
+        // Four query heads a kv head (Qwen3-8B's 32 over 8): one head while the K/V fits, then
+        // two from one cache's worth and four from four.
+        for (bytes, want) in [
+            (0, 1),
+            (llc - 1, 1),
+            (llc, 2),
+            (4 * llc - 1, 2),
+            (4 * llc, 4),
+            (100 * llc, 4),
+        ] {
+            assert_eq!(
+                gqa(&Schedule::Auto, 32, 8, 128, 0, bytes),
+                want,
+                "K/V {bytes} against {llc}: heads"
+            );
+        }
+        // Two query heads a kv head (Qwen3-1.7B's 16 over 8): the G=4 step is clamped to 2.
+        assert_eq!(gqa(&Schedule::Auto, 16, 8, 128, 0, llc - 1), 1);
+        assert_eq!(gqa(&Schedule::Auto, 16, 8, 128, 0, llc), 2);
+        assert_eq!(gqa(&Schedule::Auto, 16, 8, 128, 0, 100 * llc), 2);
+        // One head a kv head, and a ratio no step divides: one.
+        assert_eq!(gqa(&Schedule::Auto, 8, 8, 128, 0, 100 * llc), 1);
+        assert_eq!(gqa(&Schedule::Auto, 9, 3, 128, 0, 100 * llc), 1);
+        // The gate: only hd 128 without a window has the grouped builds.
+        assert_eq!(gqa(&Schedule::Auto, 32, 8, 256, 0, 100 * llc), 1);
+        assert_eq!(gqa(&Schedule::Auto, 32, 8, 128, 512, 100 * llc), 1);
+    }
+
+    /// A fixed value forces at every depth, with no cache figure at all; a ladder needs the figure,
+    /// so an unknown cache keeps one head. A row's own ladder replaces the built-in one.
+    #[test]
+    fn a_schedule_overrides_the_auto_ladder() {
+        let llc = 1_000_000u64;
+        for want in [1usize, 2, 4] {
+            let fixed = Schedule::Fixed(want as u64);
+            assert_eq!(
+                attn_decode_gqa_heads(&fixed, 32, 8, 128, 0, 0, 0),
+                want,
+                "a fixed {want} at an unknown cache"
+            );
+            assert_eq!(
+                attn_decode_gqa_heads(&fixed, 32, 8, 128, 0, 0, 1),
+                want,
+                "a fixed {want} at a shallow depth"
+            );
+            assert_eq!(
+                attn_decode_gqa_heads(&fixed, 32, 8, 128, 0, 100 * llc, llc),
+                want,
+                "a fixed {want} at depth"
+            );
+        }
+        assert_eq!(
+            attn_decode_gqa_heads(&Schedule::Auto, 32, 8, 128, 0, 1 << 30, 0),
+            1,
+            "auto grouped against an unknown cache"
+        );
+        assert_eq!(
+            attn_decode_gqa_heads(
+                &Schedule::parse("1@0;4@2").unwrap(),
+                32,
+                8,
+                128,
+                0,
+                100 * llc,
+                0,
+            ),
+            1,
+            "a user ladder at an unknown cache"
+        );
+        let row = Schedule::parse("1@0;2@2").unwrap();
+        assert_eq!(
+            attn_decode_gqa_heads(&row, 32, 8, 128, 0, 1, 1_000_000),
+            1,
+            "the row's ladder, not the built-in one"
+        );
+        assert_eq!(
+            attn_decode_gqa_heads(&row, 32, 8, 128, 0, 2_000_000, 1_000_000),
+            2,
+        );
     }
 
     /// Every name the `gemv.variant` tuning parameter accepts has a build, and no build is

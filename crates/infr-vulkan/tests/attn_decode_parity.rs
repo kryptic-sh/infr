@@ -529,7 +529,7 @@ fn run_shape(be: &VulkanBackend, s: &Shape) -> Legs {
     let rec = be.recorder().unwrap();
     // The prologue's grid is one workgroup per chunk and per GQA_G query heads, as the adapter
     // records it.
-    let gqa = rec.attn_split_replay_gqa_heads(nh, nkv, hd, chunk, s.window, false, true);
+    let gqa = rec.attn_split_replay_gqa_heads(kv_len, nh, nkv, hd, chunk, s.window, false, true);
     rec.attn_live_prologue(params.as_ref(), args.as_ref(), nh / gqa, chunk, s.window);
     rec.attention_kv_split_dynac_at(
         qb.as_ref(),
@@ -543,6 +543,7 @@ fn run_shape(be: &VulkanBackend, s: &Shape) -> Legs {
         pacc.as_ref(),
         params.as_ref(),
         args.as_ref(),
+        kv_len,
         nh,
         nkv,
         hd,

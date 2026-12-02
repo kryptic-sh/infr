@@ -1174,6 +1174,10 @@ pub struct Recorder<'a> {
     ts_labels: RefCell<Vec<&'static str>>,
     /// Dispatches past the query-pool capacity: counted (and reported) instead of stamped.
     ts_dropped: std::cell::Cell<usize>,
+    /// Every decode attention group decision this recording made
+    /// ([`Self::attn_decode_replay_kernel`]), which the recorded decode tape keeps to tell when
+    /// the live depth has moved a layer into another ladder band.
+    gqa: RefCell<Vec<crate::gemm::DecodeGqa>>,
     /// One-shot prof_ops label override: the NEXT dispatch's timestamp uses this instead of the
     /// kernel name, then clears it. Lets a caller attribute a generic kernel (e.g. the lm_head
     /// GEMM vs a projection, expert gate_up vs down) to a distinct bucket without per-op API
@@ -1427,6 +1431,7 @@ impl<'a> Recorder<'a> {
             seg_query_pool: std::cell::Cell::new(seg_query_pool),
             ts_labels: RefCell::new(Vec::new()),
             ts_dropped: std::cell::Cell::new(0),
+            gqa: RefCell::new(Vec::new()),
             next_label: std::cell::Cell::new(None),
             persistent,
             t0: std::time::Instant::now(),
@@ -1468,6 +1473,12 @@ impl<'a> Recorder<'a> {
     #[inline]
     fn tuning(&self) -> &crate::tuning::Tuning {
         self.be.tuning()
+    }
+
+    /// The decode attention group decisions made into this recording, drained: a recorded decode
+    /// tape keeps them so it can re-record when the live depth changes a band.
+    pub(crate) fn take_gqa_decisions(&self) -> Vec<crate::gemm::DecodeGqa> {
+        self.gqa.borrow_mut().drain(..).collect()
     }
 
     /// The `(elem, byte)` u32 addressing caps for chunked dense GEMV dispatch — the two values
@@ -8353,13 +8364,17 @@ impl<'a> Recorder<'a> {
         // Query heads per workgroup: the `-DGQA_G` builds take several heads of one kv head, so
         // the grid below has nh/gqa workgroups per chunk.
         let gqa = if decode_only {
-            crate::gemm::attn_decode_gqa_heads(
-                self.tuning().attn_decode_gqa_heads,
-                nh,
-                nkv,
-                hd,
-                window,
-            )
+            let schedule = &self.tuning().attn_decode_gqa_heads;
+            let size =
+                crate::gemm::decode_kv_bytes(kv_len, nkv, hd, if k_q8 || v_q8 { 1 } else { 2 });
+            // A fixed value needs no figure; reading it here is what can run the cache sweep, so
+            // `execute` settles it before recording (plan 26's quiet point).
+            let llc = if schedule.is_fixed() {
+                0
+            } else {
+                self.be.llc().bytes.unwrap_or(0)
+            };
+            crate::gemm::attn_decode_gqa_heads(schedule, nh, nkv, hd, window, size, llc)
         } else {
             1
         };
@@ -9040,6 +9055,7 @@ impl<'a> Recorder<'a> {
         pacc: &dyn Buffer,
         params: &dyn Buffer,
         args: &dyn Buffer,
+        kv_len: usize,
         nh: usize,
         nkv: usize,
         hd: usize,
@@ -9051,8 +9067,8 @@ impl<'a> Recorder<'a> {
         cap: usize,
     ) {
         self.attention_kv_split_dynac_impl(
-            q, kc, vc, o, pm, pl, pacc, params, args, nh, nkv, hd, chunk, n_chunks, scale, window,
-            q8, cap, None,
+            q, kc, vc, o, pm, pl, pacc, params, args, kv_len, nh, nkv, hd, chunk, n_chunks, scale,
+            window, q8, cap, None,
         );
     }
 
@@ -9075,6 +9091,7 @@ impl<'a> Recorder<'a> {
         pacc: &dyn Buffer,
         params: &dyn Buffer,
         args: &dyn Buffer,
+        kv_len: usize,
         nh: usize,
         nkv: usize,
         hd: usize,
@@ -9095,6 +9112,7 @@ impl<'a> Recorder<'a> {
             pacc,
             params,
             args,
+            kv_len,
             nh,
             nkv,
             hd,
@@ -9120,6 +9138,9 @@ impl<'a> Recorder<'a> {
         pacc: &dyn Buffer,
         params: &dyn Buffer,
         args: &dyn Buffer,
+        // The layer's live depth, for a ladder-valued `attn_split.decode_gqa_heads`; 0 when the
+        // caller does not know it (auto then keeps one head).
+        kv_len: usize,
         nh: usize,
         nkv: usize,
         hd: usize,
@@ -9177,7 +9198,7 @@ impl<'a> Recorder<'a> {
         // cannot check the row bound the static gate does, because the replayed kv_len is not known
         // at record time, so covering the ring is a precondition for covering SWA at all) and to
         // hd 256/512 (the `-DDHD4=64/128` builds). Anything else still falls back.
-        let fast = self.attn_decode_replay_kernel(nh, nkv, hd, chunk, window, q8, bda);
+        let fast = self.attn_decode_replay_kernel(kv_len, nh, nkv, hd, chunk, window, q8, bda);
         let (p1name, p1spv) = fast.map_or((p1name, p1spv), |(name, spv, _)| (name, spv));
         // attn_partial.comp's `layout(push_constant) uniform PC {...}` block is declared
         // UNCONDITIONALLY (11 x 4-byte members = 44 bytes) — `pos`/`rows` (offsets 36..44) are
@@ -9263,10 +9284,12 @@ impl<'a> Recorder<'a> {
     /// The replay pass 1's decode-only `attn_decode` build and the query heads each of its
     /// workgroups takes, or `None` when the shape keeps the general `attn_partial` builds. The one
     /// place that decision is made, so the kernel [`Self::attention_kv_split_dynac_impl`] records
-    /// and the grid [`Self::attn_live_prologue`] writes for it cannot disagree.
+    /// and the grid [`Self::attn_live_prologue`] writes for it cannot disagree. It records nothing
+    /// itself: [`Self::attn_decode_replay_kernel`] wraps it for the lowering call.
     #[allow(clippy::too_many_arguments)]
-    fn attn_decode_replay_kernel(
+    fn attn_decode_replay_decision(
         &self,
+        kv_len: usize,
         nh: usize,
         nkv: usize,
         hd: usize,
@@ -9285,14 +9308,49 @@ impl<'a> Recorder<'a> {
         {
             return None;
         }
-        let gqa = crate::gemm::attn_decode_gqa_heads(
-            self.tuning().attn_decode_gqa_heads,
-            nh,
-            nkv,
-            hd,
-            window,
-        );
-        crate::gemm::attn_decode_kernel(hd, window > 0, true, gqa).map(|(n, s)| (n, s, gqa))
+        let schedule = &self.tuning().attn_decode_gqa_heads;
+        let size = crate::gemm::decode_kv_bytes(kv_len, nkv, hd, if q8 { 1 } else { 2 });
+        // A fixed value needs no figure; a ladder without one keeps one head. `execute` settles
+        // the figure before recording (plan 26's quiet point).
+        let llc = if schedule.is_fixed() {
+            0
+        } else {
+            self.be.llc().bytes.unwrap_or(0)
+        };
+        let gqa = crate::gemm::attn_decode_gqa_heads(schedule, nh, nkv, hd, window, size, llc);
+
+        let build = crate::gemm::attn_decode_kernel(hd, window > 0, true, gqa);
+        build.map(|(n, s)| (n, s, gqa))
+    }
+
+    /// [`Self::attn_decode_replay_decision`], recording the group decision this decode tape keeps
+    /// ([`Self::take_gqa_decisions`]). Only the lowering call records, so each grouped decode op
+    /// adds one entry: [`Self::attn_split_replay_gqa_heads`] asks for the decision without it.
+    #[allow(clippy::too_many_arguments)]
+    fn attn_decode_replay_kernel(
+        &self,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        chunk: usize,
+        window: usize,
+        q8: bool,
+        bda: bool,
+    ) -> Option<(&'static str, &'static [u32], usize)> {
+        let decision =
+            self.attn_decode_replay_decision(kv_len, nh, nkv, hd, chunk, window, q8, bda);
+        if let Some((_, _, gqa)) = decision {
+            self.gqa.borrow_mut().push(crate::gemm::DecodeGqa {
+                nh,
+                nkv,
+                hd,
+                window,
+                element: if q8 { 1 } else { 2 },
+                heads: gqa,
+            });
+        }
+        decision
     }
 
     /// The query heads one replay split-K pass-1 workgroup takes for this shape (1 unless the
@@ -9302,6 +9360,7 @@ impl<'a> Recorder<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn attn_split_replay_gqa_heads(
         &self,
+        kv_len: usize,
         nh: usize,
         nkv: usize,
         hd: usize,
@@ -9310,7 +9369,7 @@ impl<'a> Recorder<'a> {
         q8: bool,
         bda: bool,
     ) -> usize {
-        self.attn_decode_replay_kernel(nh, nkv, hd, chunk, window, q8, bda)
+        self.attn_decode_replay_decision(kv_len, nh, nkv, hd, chunk, window, q8, bda)
             .map_or(1, |(_, _, gqa)| gqa)
     }
 
@@ -15243,6 +15302,7 @@ mod tests {
 
     fn run_attn_kv_split(kv_len: usize, nh: usize, nkv: usize, hd: usize, scale: f32, win: usize) {
         let be = VulkanBackend::new().unwrap();
+        let _ = be.llc();
         let chunk = 512usize;
         let n_chunks = kv_len.div_ceil(chunk);
         let pos_offset = kv_len - 1; // decode: one new token at the end
@@ -15317,6 +15377,9 @@ mod tests {
         win: usize,
     ) {
         let be = VulkanBackend::new().unwrap();
+        // Settle the cache figure before recording (the ladder reads it; the sweep must not run
+        // with the recording open).
+        let _ = be.llc();
         let chunk = cap.div_ceil(1024).max(64);
         let n_chunks = cap.div_ceil(chunk);
         let pos_offset = kv_len - 1;
@@ -15349,7 +15412,8 @@ mod tests {
         .unwrap();
         let args = be.alloc(16, BufferUsage::Activations).unwrap();
         let rec = be.recorder().unwrap();
-        rec.attn_live_prologue(params.as_ref(), args.as_ref(), nh, chunk, win);
+        let gqa = rec.attn_split_replay_gqa_heads(kv_len, nh, nkv, hd, chunk, win, false, false);
+        rec.attn_live_prologue(params.as_ref(), args.as_ref(), nh / gqa, chunk, win);
         rec.attention_kv_split_dynac(
             bq.as_ref(),
             bk.as_ref(),
@@ -15360,6 +15424,7 @@ mod tests {
             pacc.as_ref(),
             params.as_ref(),
             args.as_ref(),
+            kv_len,
             nh,
             nkv,
             hd,

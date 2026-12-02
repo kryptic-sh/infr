@@ -614,3 +614,68 @@ t/s, the mean of the rounds' 3-rep averages, range over the rounds in brackets:
 One `INFR_PROF_OPS=1` run each on Qwen3-1.7B at d32768 (`-r 1`):
 `attn_flash_warp_bm32` took 314.4 ms over 28 dispatches on `main` (11.2 ms each)
 and 278.2 ms with the change (9.9 ms each), 11.5% less.
+
+## Cache-aware decode grouping (`auto`, 2026-12-02)
+
+Plan 26 S2 makes `attn_split.decode_gqa_heads` a ladder: `auto` (the default)
+takes one query head a workgroup while a layer's K and V together fit
+`device.llc_bytes`, two from one cache's worth, and four from four. A fixed
+1/2/4 still forces, and a row, config, `INFR_TUNE` or `--set` may carry its own
+ladder (`1@0;2@1;4@4`; see `docs/config.md`, "Ladder values"). The grouped
+builds are bit-identical to one head, so this measures only the build choice.
+
+**Setup.** infr release at `plan26s2` (2026-12-02), AMD Windows driver, under
+`agent-lock perf`, Qwen3-8B and Qwen3-1.7B Q6_K from the HF cache, f16 KV, the
+default llama-bench workload:
+`INFR_TUNE=attn_split.decode_gqa_heads=G infr --config <empty file> bench --dev Vulkan0 MODEL -p 0 -n 64 -d D -r 3`.
+`G` was `auto`, 1, 2 and 4, run one after another in one perf acquisition; the
+numbers are the bench's 3-rep averages. The RX 7900 XTX's cache is its 96 MiB
+row; the Raphael iGPU's was measured by the sweep at 410,528 B.
+
+### RX 7900 XTX
+
+| Model      | Depth | auto      | G=1       | G=2       | G=4        |
+| ---------- | ----- | --------- | --------- | --------- | ---------- |
+| Qwen3-8B   | 0     | 116.4 t/s | 116.8 t/s | 115.8 t/s | 114.6 t/s  |
+| Qwen3-8B   | 32768 | 58.4 t/s  | 47.3 t/s  | 58.9 t/s  | 58.3 t/s   |
+| Qwen3-1.7B | 0     | 383.8 t/s | 382.1 t/s | 379.6 t/s | 2 by clamp |
+| Qwen3-1.7B | 32768 | 141.2 t/s | 141.1 t/s | 141.2 t/s | 2 by clamp |
+
+At depth 32768 a Qwen3-8B layer's K and V are 134,221,824 B, 1.33 times the 96
+MiB cache, so `auto` takes 2: 58.4 against 47.3 t/s at one head (+23.5%), with
+G=4 level at 58.3. Qwen3-1.7B has the same K/V size but two query heads a KV
+head, so its top step clamps to 2, and the measured cells are level. At depth 0
+every layer's K/V fits the cache and `auto` takes 1; the cells sit inside the
+run-to-run spread (the 8B's auto 116.4 against 116.8, and the 1.7B's 383.8
+against 382.1).
+
+### Raphael iGPU
+
+| Model      | Depth | auto     | G=1      | G=2      |
+| ---------- | ----- | -------- | -------- | -------- |
+| Qwen3-1.7B | 0     | 19.5 t/s | 19.5 t/s | 19.5 t/s |
+| Qwen3-8B   | 0     | 3.2 t/s  | 3.4 t/s  | 3.2 t/s  |
+
+The measured cache is 410,528 B, so at depth 0 (K/V 4 KiB to 256 KiB a layer)
+`auto` takes 1; the 8B's 3.2 against 3.4 t/s is the drift the earlier runs on
+this iGPU showed between rounds (3.3, 3.0, 2.9). Depth 32768 was not measured:
+one `-r 1` `auto` run did not finish inside 30 minutes and was killed.
+
+### Not measured
+
+The RX 9060 XT under RADV (32 MiB), the Intel Xe1 and the NVIDIA MX550 cells are
+owed (B-LLC-DECODE-GQA-CELLS). On the 9060 XT an XTX-like 1.33-cache ratio sits
+below the built-in 4-cache G=4 step; its measured cells from the earlier
+fixed-value runs were +25.5% at G=2 and +28.8% at G=4 at d32768, so a ladder or
+a row may refine that card's top step.
+
+### The tape re-records as depth grows
+
+The bench's first record-once decode tape is built at a warmup position
+(`kv_len` 8, one head). It is recorded again at the target depth: `execute`
+keeps each group decision and re-evaluates it at the live count, and drops the
+tape when a layer has moved into another band (`DecodeReplay::gqa`,
+`gqa_current`), so the decision follows the live count rather than a figure
+frozen at load. A chained decode is re-checked only at the chain's first
+position, so a band crossed inside a chain waits for the next one; it then
+declines and lets the per-token execute re-record.

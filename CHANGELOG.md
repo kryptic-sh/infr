@@ -18,6 +18,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   pairing it with `attention_kv_split_dynac_at` on a device where
   `attn_split.decode_gqa_heads` is above 1 (see Added) must pass `nh / gqa`, or
   the grid launches the wrong number of workgroups.
+  `attn_split_replay_gqa_heads` and `attention_kv_split_dynac`/`_at` also take a
+  `kv_len` argument ahead of `nh`, the layer's live depth for a ladder-valued
+  `decode_gqa_heads`; pass 0 when the count is unknown, which keeps one head.
 - **`SeamModel::bench`, `SeamModel::bench_vulkan` and `SeamModel::bench_metal`
   take a `&infr_llama::BenchWorkload`** (new; see Added) ahead of their shape
   arguments, saying what the run feeds. `BenchWorkload::LlamaBench` is the old
@@ -73,29 +76,39 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Ladder-valued tuning parameters**: a parameter may now be `auto` (its
+  built-in ladder), a fixed number, or a ladder written
+  `value@threshold;value@threshold;…` (a threshold is a multiple of the
+  parameter's unit, up to three decimals; the first threshold is 0 and they
+  ascend). A ladder is a string value, so a tuning-table row, the tuning file,
+  config, `INFR_TUNE` and `--set` carry it, it parses to one canonical spelling,
+  and the tuning hash covers that spelling. The generic mechanism is
+  `tuning::ladder` (`Schedule`, `Ty::Schedule`), documented in `docs/config.md`
+  ("Ladder values") and `docs/plan/10-tunable-kernels.md` §3.7.
+  `attn_split.decode_gqa_heads` is the first adopter (see Changed).
 - **Tuning parameter `device.llc_bytes`: the GPU's last-level cache size**, in
-  bytes (0 = not known), for the Vulkan choices that will size their work by it
-  (plan 26; none reads it yet). A setting (`INFR_TUNE=device.llc_bytes=<bytes>`)
-  wins; else a device row with the card's published figure, under the AMD
-  Windows driver and RADV: the RX 7900 XTX's 96 MiB and the RX 9060 XT's 32 MiB
-  (`amd-proprietary-rx7900xtx-llc`, `radv-rx7900xtx-llc`,
-  `amd-proprietary-rx9060xt-llc`, `radv-rx9060xt-llc`); else a measurement: a
-  read-bandwidth sweep over buffers from 64 KiB to 1 GiB, which takes the size
-  where the rate falls halfway from the last cache level's to the memory's. A
-  setting or row resolves at device open; the measurement is settled the first
-  time the figure is read (`VulkanBackend::llc`, new), so an open never sweeps,
-  and, when the sweep found a positive drop and read up to its fixed size limits
-  (not cut short by the memory free at the time), is kept beside the pipeline
-  cache (`vk-llc-<vendor>-<device>-<name-hash>.bin` in the infr cache directory;
-  delete it to measure again; `kernels.vulkan.pipeline_cache_disk = false` turns
-  it off too). With the rows bypassed, under the AMD Windows driver, it found
-  98.7 to 100.5 MiB on the RX 7900 XTX over five runs (about 3,330 GB/s in cache
-  and 845 GB/s from memory, 0.08 to 0.47 s a sweep) and 0.33 to 0.41 MiB on the
-  Raphael iGPU over six (192 and 63 GB/s, about 1 s). `infr tune show` settles
-  the figure, measuring it if needed (`VulkanBackend::tuning_report_measured`,
-  new), and prints it with its source. The tuning hash leaves a measured figure
-  out, so it changes only on the devices whose rows give the figure (the RX 7900
-  XTX and RX 9060 XT).
+  bytes (0 = not known), for the Vulkan choices that size their work by it (plan
+  26; S2's decode grouping below reads it). A setting
+  (`INFR_TUNE=device.llc_bytes=<bytes>`) wins; else a device row with the card's
+  published figure, under the AMD Windows driver and RADV: the RX 7900 XTX's 96
+  MiB and the RX 9060 XT's 32 MiB (`amd-proprietary-rx7900xtx-llc`,
+  `radv-rx7900xtx-llc`, `amd-proprietary-rx9060xt-llc`, `radv-rx9060xt-llc`);
+  else a measurement: a read-bandwidth sweep over buffers from 64 KiB to 1 GiB,
+  which takes the size where the rate falls halfway from the last cache level's
+  to the memory's. A setting or row resolves at device open; the measurement is
+  settled the first time the figure is read (`VulkanBackend::llc`, new), so an
+  open never sweeps, and, when the sweep found a positive drop and read up to
+  its fixed size limits (not cut short by the memory free at the time), is kept
+  beside the pipeline cache (`vk-llc-<vendor>-<device>-<name-hash>.bin` in the
+  infr cache directory; delete it to measure again;
+  `kernels.vulkan.pipeline_cache_disk = false` turns it off too). With the rows
+  bypassed, under the AMD Windows driver, it found 98.7 to 100.5 MiB on the RX
+  7900 XTX over five runs (about 3,330 GB/s in cache and 845 GB/s from memory,
+  0.08 to 0.47 s a sweep) and 0.33 to 0.41 MiB on the Raphael iGPU over six (192
+  and 63 GB/s, about 1 s). `infr tune show` settles the figure, measuring it if
+  needed (`VulkanBackend::tuning_report_measured`, new), and prints it with its
+  source. The tuning hash leaves a measured figure out, so it changes only on
+  the devices whose rows give the figure (the RX 7900 XTX and RX 9060 XT).
 - **`infr devices` prints each device's last-level cache figure** and where it
   came from (a setting, a row or the kept measurement), without opening the
   device; a device with none reads `not measured yet`.
@@ -220,6 +233,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `contributor` or `no`).
 
 ### Changed
+
+- **`attn_split.decode_gqa_heads` now defaults to `auto`**, the ladder
+  `1@0;2@1;4@4` over a layer's K and V bytes together against
+  `device.llc_bytes`: one query head a decode workgroup while the K/V fits the
+  cache, two from one cache's worth, four from four. A 2:1 head ratio clamps the
+  top step to 2, only head dim 128 without a sliding window groups, and an
+  unknown cache figure keeps 1. A fixed 1, 2 or 4 in a row, the tuning file,
+  config, `INFR_TUNE` or `--set` still forces, and a row may carry its own
+  ladder; the rows that force 2 are unchanged. Where grouped decode pays, it
+  pays as before: on the RX 7900 XTX Qwen3-8B decode at depth 32768 is 23.5%
+  faster than at 1 (58.4 against 47.3 t/s), depth 0 and Qwen3-1.7B are level,
+  and the output is bit-identical. A record-once decode tape now keeps its group
+  decisions and is recorded again when the live depth moves a layer into another
+  ladder band, so the choice follows the live count rather than a figure frozen
+  when the tape was built (`docs/perf/vulkan-long-context.md`).
 
 - **The coopmat flash prefill skips its O rescale for a key block where no row's
   max moved.** `attn_flash`, `attn_flash_partial` and `attn_flash_warp` (every

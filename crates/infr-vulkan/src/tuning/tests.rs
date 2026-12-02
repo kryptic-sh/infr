@@ -360,6 +360,14 @@ fn every_parameter_is_in_range_and_round_trips() {
                                 .expect("a choice has more than one word")
                                 .to_string(),
                         ),
+                        (Value::Text(t), families::Ty::Schedule(_)) => {
+                            // `auto` and the fixed values are always valid alternatives.
+                            Value::Text(if t == "auto" {
+                                "1".to_string()
+                            } else {
+                                "auto".to_string()
+                            })
+                        }
                         (Value::Text(_), _) => Value::Text("other".to_string()),
                         _ => unreachable!(),
                     };
@@ -1429,6 +1437,51 @@ fn llc_bytes_takes_a_setting_then_the_row_then_the_default() {
         };
         assert_eq!(llc(&f, &none), default, "{id} at {cus} CUs");
     }
+}
+
+/// `attn_split.decode_gqa_heads` is `auto` by default, a row still forces 2, a setting overrides
+/// either, a ladder round-trips canonically, and a step or ladder the parameter cannot use is
+/// refused.
+#[test]
+fn decode_gqa_heads_defaults_to_auto_and_takes_a_ladder() {
+    let key = "attn_split.decode_gqa_heads";
+    let none = Config::default();
+    let (v, src) = value_of(&resolve_fixture("raphael-igpu-radv", &none), key);
+    assert_eq!((v.as_str(), src.as_str()), ("auto", "default"));
+    // The AMD Windows RDNA3 class row still forces 2.
+    let (v, src) = value_of(&resolve_fixture("rx7900xtx-amdwin", &none), key);
+    assert_eq!(v, "2");
+    assert_eq!(src, "row amd-proprietary-rdna3-decode-gqa2");
+    // A setting wins over the row, fixed or a ladder.
+    let set = env_cfg(&[("INFR_TUNE", "attn_split.decode_gqa_heads=1")]);
+    assert_eq!(
+        value_of(&resolve_fixture("rx7900xtx-amdwin", &set), key).0,
+        "1"
+    );
+    let row = env_cfg(&[("INFR_TUNE", "attn_split.decode_gqa_heads=1@0; 2@1.5;4@4")]);
+    let (v, src) = value_of(&resolve_fixture("rx7900xtx-amdwin", &row), key);
+    assert_eq!(v, "1@0;2@1.5;4@4");
+    assert!(src.contains("INFR_TUNE"), "{src}");
+    // A value the parameter cannot run is refused: a step outside {1,2,4}, and a ladder whose
+    // thresholds do not ascend from 0.
+    let p = families::find(key).expect("the parameter");
+    assert!(super::resolve::validate(p, "3").is_err());
+    assert!(super::resolve::validate(p, "1@0;3@1").is_err());
+    assert!(super::resolve::validate(p, "1@0;2@0").is_err());
+    assert!(super::resolve::validate(p, "auto").is_ok());
+    assert!(super::resolve::validate(p, "1@0;2@1;4@4").is_ok());
+}
+
+/// The schedule type spells its ladder steps with `;`, the separator `Schedule::parse` and
+/// `Display` use. The lists that carry a value (`INFR_TUNE`, `--set kernels.vulkan.tune=<list>`)
+/// split their entries on `,`, so a range that showed `,` would teach a spelling they cannot
+/// round-trip.
+#[test]
+fn the_schedule_range_spells_ladder_steps_with_a_semicolon() {
+    let p = families::find("attn_split.decode_gqa_heads").expect("the parameter");
+    let range = p.ty.describe();
+    assert!(range.contains(";<value>@<threshold>"), "{range}");
+    assert!(!range.contains(','), "{range}");
 }
 
 /// The tuning hash leaves out a measured figure at its default, so the same card, driver and

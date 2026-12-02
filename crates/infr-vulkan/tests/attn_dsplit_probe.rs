@@ -175,6 +175,9 @@ fn run_case(be: &VulkanBackend, s: &Shape) -> (Vec<f32>, Vec<Vec<f32>>) {
     let n_chunks = kv_len.div_ceil(chunk);
     let pos = kv_len - 1; // rows == 1: the decode query is position kv_len-1
     let cache_elems = kv_len * nkv * HD;
+    // Settle `device.llc_bytes` before recording: a ladder-valued `decode_gqa_heads` reads it,
+    // and a sweep must not run with the recording open.
+    let _ = be.llc();
 
     let qb = be.alloc(nh * HD * 2, BufferUsage::Activations).unwrap();
     be.upload(qb.as_ref(), &f16_data(nh * HD, 101)).unwrap();

@@ -832,7 +832,9 @@ fn qwen35_dn_attn_bench() {
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn decode_attn_variants_bench() {
-    let be = bench_support::backend();
+    // The benchmark compares kernel variants, not the depth ladder: pin one head a workgroup so
+    // the prologue grid below stays `nh`.
+    let be = bench_support::backend_with(|v| v.tune.pin("attn_split.decode_gqa_heads", "1"));
     let (nh, nkv, hd) = profile(&be, (2usize, 1usize, 64usize), (16, 8, 128));
     let kv_len = profile(&be, 257usize, 8000);
     let cap = kv_len + 65;
@@ -947,6 +949,7 @@ fn decode_attn_variants_bench() {
             pacc2.as_ref(),
             params.as_ref(),
             args.as_ref(),
+            kv_len,
             nh,
             nkv,
             hd,
@@ -972,6 +975,7 @@ fn decode_attn_variants_bench() {
             pacc.as_ref(),
             params.as_ref(),
             args.as_ref(),
+            kv_len,
             nh,
             nkv,
             hd,

@@ -254,6 +254,41 @@ NVIDIA, unknown) against checked-in files. A PR adding a row may only change the
 snapshots of fixtures its key matches: "a row cannot change defaults for
 hardware it does not name", made mechanical.
 
+### 3.7 Ladder values
+
+Some parameters are not one number: the best value moves as the work grows.
+`attn_split.decode_gqa_heads` is the first — one query head a workgroup while a
+layer's K/V fits the GPU's last-level cache, more past it. Such a parameter
+resolves to a **ladder** (`crates/infr-vulkan/src/tuning/ladder.rs`): steps from
+a threshold to a value, written `value@threshold;value@threshold;…`, e.g.
+`1@0;2@1;4@4`. A threshold is a multiple of the parameter's unit and may be a
+decimal to three places; the first is 0 and they ascend. `auto` selects the
+parameter's built-in ladder, and a fixed number sets every step alike. Steps are
+separated by `;` because the tuning lists (`INFR_TUNE`, the `--set` list) split
+their entries on `,`.
+
+The typed value is `ladder::Schedule` (`Auto | Fixed | Ladder`). A consumer
+evaluates it with the live measurement and the unit:
+`Schedule::eval(&builtin, measure, unit)` returns the step in force.
+`attn_decode_gqa_heads` passes the layer's K and V bytes together and
+`device.llc_bytes` as the unit; a later adopter can pass a depth in tokens
+(unit 1) or a model size. The value is a string parameter (`Ty::Schedule`), so a
+row, the tuning file, config, `INFR_TUNE` and `--set` all carry it, it parses to
+one canonical spelling, and the tuning hash covers that spelling. A fixed value
+or a ladder at a user level overrides a row; `auto` is what an untuned device
+falls through to.
+
+Tests: the parser round-trips every spelling it writes and refuses a malformed
+ladder; the evaluator's bands and unit scaling; the consumer's clamping to the
+builds that exist; and the resolved default/override/row order in
+`tuning::tests`.
+
+**Next adopters.** `attn_nc_fa.gqa_heads` (prefill; the recorder knows the
+prefix length and layer dims, and a prefill forward is recorded per execute, so
+no replay tape to re-record), then the decode chunk
+(`attn_split.decode_min_chunk`), the prefill flash tile and the GEMM split-K
+picks.
+
 ## 4. Verification
 
 - **Defaults are today's kernels.** (a) Structural, per converted family:

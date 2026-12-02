@@ -816,9 +816,15 @@ runs returned NaN or garbage logits from the first scored row.
   - KvQ8: worst KL 2.86e-2 prefill and 2.47e-2 decode, cosine 0.9886/0.9764,
     top-1 97 of 97 and 29 of 29 above a 1-nat margin (one miss at a 0.219-nat
     margin). So the loose KvQ8 row holds on RADV as it does on the AMD Windows
-    driver. The Raphael iGPU's deep run is still owed: it needs 13.4 GB of host
-    memory for the reference and takes about 12 minutes of CPU reference per
-    model here.
+    driver.
+- **The Raphael iGPU under RADV, partly (2026-12-02).** `INFR_DEV=Vulkan1`, the
+  same test, Qwen3-0.6B at 16,449 prompt tokens. The Float configuration passes:
+  worst KL 4.52e-5 prefill and 2.16e-5 decode, cosine 0.9999787/0.9999806, logit
+  deviation 8.66e-4/1.12e-3, top-1 122 of 122 and 32 of 32. The run was stopped
+  at 50 minutes during the KvQ8 configuration (the second of three per model),
+  so that leg and gemma-3 are still owed there; the CPU reference alone takes
+  about 6 minutes per configuration on this box's 32 threads, and the iGPU's 2
+  CUs dominate the rest.
 - **Run on the Intel laptop (2026-12-01).** `gpu_deep_tolerance_*` on `main` at
   `83f34846` or later, one test at a time:
   - **Intel Xe1** (`INFR_DEV=Vulkan0`, Mesa ANV 26.3.1): gemma-3-1b and

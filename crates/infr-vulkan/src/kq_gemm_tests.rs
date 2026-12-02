@@ -1695,4 +1695,93 @@ mod tests {
              least {gain:.0}x closer to the exact dot than the plain GEMM"
         );
     }
+
+    /// The int8 activation quantizer at exact rounding ties: each block's amax is `127 * 2^e` with
+    /// `e` cycling over the f16-safe range, so the correctly rounded `amax / 127` is exactly `2^e`
+    /// and every other element is `(k + 0.5) * 2^e`, whose `v * (1/d)` is exactly `k + 0.5` at
+    /// every rounding position. The CPU's `f32::round` goes away from zero there and GLSL's
+    /// `round` may go to even, so the codes and f16 scales must be the CPU quantizer's (the
+    /// `(v * id).round()` of `infr-cpu`'s `quantize_q8_32`), byte for byte.
+    ///
+    /// It drives the plain `rec.quant_q8` build only. The `-DHI`/`-DLO` variants (taken where
+    /// `mmq_lo` is on) run the same `math_round`/`math_div` code but are not exercised at ties
+    /// here — a recorded gap, not a silent one.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn quant_q8_rounds_ties_away_from_zero_like_the_cpu() {
+        let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+            return;
+        };
+        let nblk = K / 32;
+        let mut x = vec![0f32; M * K];
+        for (i, blk) in x.chunks_mut(32).enumerate() {
+            let s = (2f32).powi((i % 23) as i32 - 7); // 2^-7 .. 2^15, exact
+            blk[0] = 127.0 * s;
+            for (j, v) in blk[1..].iter_mut().enumerate() {
+                let k = ((j as i32 * 17) % 253) - 126; // spread over -126 ..= 126
+                *v = (2 * k + 1) as f32 * 0.5 * s; // (k + 0.5) * 2^e, exact
+            }
+        }
+        let fx = Fixture::with_x(be, &x);
+        let rec = fx.be.recorder().unwrap();
+        rec.quant_q8(
+            fx.xbuf.as_ref(),
+            fx.qa.as_ref(),
+            fx.dact.as_ref(),
+            fx.sact.as_ref(),
+            M,
+            K,
+        );
+        rec.finish().unwrap();
+        let qa = download_bytes(&fx.be, fx.qa.as_ref());
+        let dact = download_bytes(&fx.be, fx.dact.as_ref());
+        let mut bad = Vec::new();
+        let mut ties_where_even_differs = 0usize;
+        for r in 0..M {
+            for b in 0..nblk {
+                let blk = &x[r * K + b * 32..r * K + b * 32 + 32];
+                let amax = blk.iter().fold(0f32, |m, &v| m.max(v.abs()));
+                let d = amax / 127.0;
+                let id = 1.0 / d;
+                let want_scale = half::f16::from_f32(d).to_le_bytes();
+                let got_scale = &dact[2 * (r * nblk + b)..2 * (r * nblk + b) + 2];
+                if got_scale != want_scale {
+                    bad.push(format!(
+                        "row {r} block {b}: scale {:02x?}, the CPU's {want_scale:02x?}",
+                        got_scale
+                    ));
+                }
+                for (j, &v) in blk.iter().enumerate() {
+                    let scaled = v * id;
+                    let want = scaled.round().clamp(-127.0, 127.0) as i8 as u8;
+                    let got = qa[r * K + b * 32 + j];
+                    if got != want {
+                        bad.push(format!(
+                            "row {r} block {b} element {j}: code {got} ({}), the CPU's {want} \
+                             ({})",
+                            got as i8, want as i8
+                        ));
+                    }
+                    if scaled.round_ties_even().clamp(-127.0, 127.0) as i8 as u8 != want {
+                        ties_where_even_differs += 1;
+                    }
+                }
+            }
+        }
+        let bad: Vec<_> = bad.into_iter().take(16).collect();
+        assert!(
+            bad.is_empty(),
+            "quant_q8's codes or scales are not the CPU's at rounding ties:\n{}",
+            bad.join("\n")
+        );
+        assert!(
+            ties_where_even_differs > 0,
+            "no tie in the fixture separates half-away from half-even: the test cannot fail"
+        );
+        eprintln!(
+            "quant_q8: {} blocks of half-way codes match the CPU; {ties_where_even_differs} \
+             elements would differ under round-half-even",
+            M * nblk
+        );
+    }
 }

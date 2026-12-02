@@ -16,6 +16,7 @@ layout(binding = 0) readonly buffer SB { float16_t src[]; };
 layout(binding = 0) readonly buffer SB { float src[]; };
 #endif
 layout(binding = 1) writeonly buffer CB { uint8_t cb[]; };
+#include "math.glsl"
 #include "turbo_common.glsl"
 
 void wf16(uint bo, float x) {
@@ -34,7 +35,7 @@ void main() {
     float nsq = 0.0;
     for (uint j = 0u; j < 128u; j++) { x[j] = float(src[blk * 128u + j]); nsq += x[j] * x[j]; }
     float grp_norm = sqrt(nsq);
-    float inv = grp_norm > 1e-10 ? 1.0 / grp_norm : 0.0;
+    float inv = grp_norm > 1e-10 ? math_div(1.0, grp_norm) : 0.0;
     for (uint j = 0u; j < 128u; j++) x[j] *= inv;
     fwht(x);
 
@@ -55,6 +56,6 @@ void main() {
 #endif
     }
     float recon_norm = sqrt(recon_sq);
-    float corrected = recon_norm > 1e-10 ? grp_norm / recon_norm : grp_norm;
+    float corrected = recon_norm > 1e-10 ? math_div(grp_norm, recon_norm) : grp_norm;
     wf16(bo, corrected);
 }

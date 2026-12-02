@@ -29,6 +29,7 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_control_flow_attributes : require
 #include "wave64.glsl"
+#include "math.glsl"
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
@@ -66,8 +67,8 @@ void main() {
     float amax = rowMaxSh;
     // E4M3 max normal magnitude is 448.0 (4 exponent bits, bias 7: 2^8 * 1.75 = 448). Scale so the
     // row's largest-magnitude activation lands exactly at that ceiling.
-    float scale = (amax > 0.0) ? (amax / 448.0) : 1.0;
-    float inv = (amax > 0.0) ? (448.0 / amax) : 0.0;
+    float scale = (amax > 0.0) ? math_div(amax, 448.0) : 1.0;
+    float inv = (amax > 0.0) ? math_div(448.0, amax) : 0.0;
     for (uint i = t; i < pc.k; i += 256u) {
         qa[base + i] = floate4m3_t(a[base + i] * inv);
     }

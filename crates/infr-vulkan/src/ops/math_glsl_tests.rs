@@ -22,6 +22,8 @@ mod tests {
     const SQRT_RANGE: u32 = 5;
     const DIV_RANGE: u32 = 6;
     const DIVISOR_RANGE: u32 = 7;
+    const ROUND: u32 = 8;
+    const EXP2: u32 = 9;
 
     /// The dividends the divisor sweep runs every divisor significand in [1, 2) against (every
     /// reciprocal estimate `math_div` makes, since it depends on the divisor's significand
@@ -257,10 +259,80 @@ mod tests {
         v
     }
 
+    /// `math_round`'s inputs: the special values; the exact .5 ties `k + 0.5` over a wide integer
+    /// range with one ulp either side of each (the cases that separate round-half-away from
+    /// round-half-even); the ties that round up to each power of two; every significand in
+    /// [0.5, 2) (every rounding position below 2); and random bit patterns.
+    fn round_inputs() -> Vec<u32> {
+        let mut v = specials();
+        for k in -(1i32 << 20)..1i32 << 20 {
+            let b = (k as f32 + 0.5).to_bits();
+            for d in -1i32..=1 {
+                v.push(b.wrapping_add_signed(d));
+                v.push((b | 0x8000_0000).wrapping_add_signed(d));
+            }
+        }
+        for e in 0..=23u32 {
+            let b = ((1u32 << e) as f32 - 0.5).to_bits();
+            for d in -1i32..=1 {
+                v.push(b.wrapping_add_signed(d));
+                v.push((b | 0x8000_0000).wrapping_add_signed(d));
+            }
+        }
+        v.extend(0x3f00_0000u32..0x4000_0000); // [0.5, 2), every significand
+        let mut next = rng(0x1f83_d9ab);
+        v.extend((0..1 << 20).map(|_| next()));
+        v
+    }
+
+    /// The CPU's `math_exp2`: exact `2^n` for an integer-valued `n` (built from the exponent bits
+    /// the way `powi(2.0, n)` is exact), NaN for a non-integer, and `2^x`'s special values.
+    fn cpu_exp2(x: f32) -> f32 {
+        if x.is_nan() {
+            return f32::NAN;
+        }
+        if x.is_infinite() {
+            return if x > 0.0 { f32::INFINITY } else { 0.0 };
+        }
+        if x.fract() != 0.0 {
+            return f32::NAN;
+        }
+        if x > 127.0 {
+            return f32::INFINITY;
+        }
+        if x < -149.0 {
+            return 0.0;
+        }
+        let n = x as i32;
+        if n >= -126 {
+            f32::from_bits(((n + 127) as u32) << 23)
+        } else {
+            f32::from_bits(1u32 << (n + 149) as u32)
+        }
+    }
+
+    /// `math_exp2`'s inputs: the special values; every integer exponent in [-200, 128] with one
+    /// ulp either side (a non-integer there must give NaN); every positive subnormal (none is an
+    /// integer); and random bit patterns.
+    fn exp2_inputs() -> Vec<u32> {
+        let mut v = specials();
+        for n in -200i32..=128 {
+            let b = (n as f32).to_bits();
+            for d in -1i32..=1 {
+                v.push(b.wrapping_add_signed(d));
+            }
+        }
+        v.extend(1u32..0x0080_0000);
+        let mut next = rng(0x5bd1_e995);
+        v.extend((0..1 << 20).map(|_| next()));
+        v
+    }
+
     /// Every math.glsl function against the CPU, bit for bit (see the module doc). Red when
     /// any rounding step drops a bit: the sweeps cover every significand of the square root,
-    /// every divisor significand against a few dividends, and the division's midpoint,
-    /// underflow and overflow cases.
+    /// every divisor significand against a few dividends, the division's midpoint, underflow and
+    /// overflow cases, the rounding ties on both sides of every integer up to 2^20, and every
+    /// integer exponent of the NVFP4 `exp2`.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn math_glsl_matches_cpu() {
@@ -340,13 +412,32 @@ mod tests {
                 .collect();
             assert!(bad.is_empty(), "{name} is not exact: {bad:08x?}");
         }
+        let rounds = round_inputs();
+        let got = p.map(ROUND, &rounds, 1, 1, false);
+        let bad = misses(&rounds, 1, &got, |a| a[0].round());
+        assert!(
+            bad.is_empty(),
+            "math_round differs from f32::round (ties away from zero): {bad:#?}"
+        );
+
+        let exps = exp2_inputs();
+        let got = p.map(EXP2, &exps, 1, 1, false);
+        let bad = misses(&exps, 1, &got, |a| cpu_exp2(a[0]));
+        assert!(
+            bad.is_empty(),
+            "math_exp2 differs from the CPU's exact 2^n: {bad:#?}"
+        );
+
         println!(
             "math.glsl: {} divisions, {} x 2^23 over every divisor significand, {} square roots \
-             and inverse square roots, 2 x {} exact transforms, bit for bit",
+             and inverse square roots, 2 x {} exact transforms, {} roundings and {} exp2s, bit \
+             for bit",
             pairs.len() / 2,
             SWEEP_DIVIDENDS.len(),
             xs.len(),
-            1 << 20
+            1 << 20,
+            rounds.len(),
+            exps.len()
         );
     }
 

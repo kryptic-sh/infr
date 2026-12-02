@@ -9,6 +9,7 @@
 #extension GL_EXT_shader_8bit_storage : require
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#include "math.glsl"
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 // #74: write the GGUF-block KV cache by 64-bit device address (kv_addr.glsl `k_addr`, d_lo/d_hi) —
@@ -74,8 +75,8 @@ void main() {
     float vmax = -1e30, vmin = 1e30;
     for (uint j = 0u; j < 32u; j++) { vmax = max(vmax, x[j]); vmin = min(vmin, x[j]); }
     float mx = (abs(vmax) >= abs(vmin)) ? vmax : vmin;
-    float d = mx / -8.0;
-    float id = d != 0.0 ? 1.0 / d : 0.0;
+    float d = math_div(mx, -8.0);
+    float id = d != 0.0 ? math_div(1.0, d) : 0.0;
     wf16(bo, d);
     for (uint j = 0u; j < 16u; j++) {
         int xi0 = clamp(int(x[j] * id + 8.5), 0, 15);
@@ -87,8 +88,8 @@ void main() {
     uint bo = dblk * 20u;
     float vmin = 1e30, vmax = -1e30;
     for (uint j = 0u; j < 32u; j++) { vmin = min(vmin, x[j]); vmax = max(vmax, x[j]); }
-    float d = (vmax - vmin) / 15.0;
-    float id = d != 0.0 ? 1.0 / d : 0.0;
+    float d = math_div(vmax - vmin, 15.0);
+    float id = d != 0.0 ? math_div(1.0, d) : 0.0;
     wf16(bo, d);
     wf16(bo + 2u, vmin);
     for (uint j = 0u; j < 16u; j++) {
@@ -102,8 +103,8 @@ void main() {
     float vmax = -1e30, vmin = 1e30;
     for (uint j = 0u; j < 32u; j++) { vmax = max(vmax, x[j]); vmin = min(vmin, x[j]); }
     float mx = (abs(vmax) >= abs(vmin)) ? vmax : vmin;
-    float d = mx / -16.0;
-    float id = d != 0.0 ? 1.0 / d : 0.0;
+    float d = math_div(mx, -16.0);
+    float id = d != 0.0 ? math_div(1.0, d) : 0.0;
     wf16(bo, d);
     uint qh = 0u;
     for (uint j = 0u; j < 16u; j++) {
@@ -122,8 +123,8 @@ void main() {
     uint bo = dblk * 24u;
     float vmin = 1e30, vmax = -1e30;
     for (uint j = 0u; j < 32u; j++) { vmin = min(vmin, x[j]); vmax = max(vmax, x[j]); }
-    float d = (vmax - vmin) / 31.0;
-    float id = d != 0.0 ? 1.0 / d : 0.0;
+    float d = math_div(vmax - vmin, 31.0);
+    float id = d != 0.0 ? math_div(1.0, d) : 0.0;
     wf16(bo, d);
     wf16(bo + 2u, vmin);
     uint qh = 0u;
@@ -151,8 +152,8 @@ void main() {
     int L[32];
     float d = 0.0;
     if (amax >= 1e-15) {
-        d = mxv / float(KVALUES[0]);
-        float id = 1.0 / d;
+        d = math_div(mxv, float(KVALUES[0]));
+        float id = math_div(1.0, d);
         float sumqx = 0.0, sumq2 = 0.0;
         for (uint j = 0u; j < 32u; j++) {
             int li = best_index(id * x[j]);
@@ -162,7 +163,7 @@ void main() {
             sumqx += w * q * x[j];
             sumq2 += w * q * q;
         }
-        d = sumq2 > 0.0 ? sumqx / sumq2 : 0.0;
+        d = sumq2 > 0.0 ? math_div(sumqx, sumq2) : 0.0;
     } else {
         for (uint j = 0u; j < 32u; j++) { L[j] = 0; }
     }

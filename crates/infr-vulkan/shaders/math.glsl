@@ -280,4 +280,75 @@ float math_rsqrt(float x) {
     return math_div(1.0, math_sqrt(x));
 }
 
+// x rounded to the nearest integer, ties away from zero: the CPU's `f32::round` (the
+// quantizers' `(v * id).round()`), whose tie direction the quantizer codes depend on. The
+// integer part is taken from the exponent and significand bits, so the result does not depend on
+// the driver's `round` (whose tie direction Vulkan leaves implementation-defined). A zero result
+// keeps its sign, NaN gives MATH_QNAN, ±inf comes back unchanged, and |x| >= 2^23 is an integer
+// already and comes back unchanged.
+float math_round(float x) {
+    uint u = floatBitsToUint(x);
+    uint a = u & ~MATH_SIGN;
+    if (a >= 0x4b000000u) {
+        // |x| >= 2^23 (including both infinities and NaN).
+        return (a > MATH_INF) ? uintBitsToFloat(MATH_QNAN) : x;
+    }
+    if (a < 0x3f000000u) {
+        // |x| < 0.5 rounds to a zero of the input's sign.
+        return uintBitsToFloat(u & MATH_SIGN);
+    }
+    if (a < 0x3f800000u) {
+        // 0.5 <= |x| < 1 rounds away from zero to 1.
+        return uintBitsToFloat((u & MATH_SIGN) | 0x3f800000u);
+    }
+    // 1 <= |x| < 2^23: the significand is an integer at 2^23, and adding half a unit before the
+    // shift rounds it, the exact .5 cases away from zero. `h` is 1..23 and `r` <= 2^23, so the
+    // integer arithmetic is exact and `float(r)` is too.
+    uint h = 150u - (a >> 23u);
+    uint r = (((a & 0x007fffffu) | 0x00800000u) + (1u << (h - 1u))) >> h;
+    return uintBitsToFloat((u & MATH_SIGN) | floatBitsToUint(float(r)));
+}
+
+// 2^x exactly for an integer-valued x: the NVFP4 scale decode's `exp2`, whose CPU expression is
+// `f32::powi(2.0, exp - 7)` (or `powi(2.0, -9)` for a subnormal scale) in
+// `infr_gguf::dequant::ue4m3_to_fp32`. The result is built from the binary32 exponent bits, so it
+// is the exact power of two on every driver. A non-integer x is not an exponent and gives NaN: a
+// general, correctly rounded 2^x is not what a scale decode needs. The special values follow 2^x:
+// +inf at +inf, +0 at -inf and below the smallest subnormal, 1 at ±0, NaN for NaN.
+float math_exp2(float x) {
+    uint u = floatBitsToUint(x);
+    uint a = u & ~MATH_SIGN;
+    if (a > MATH_INF) {
+        return uintBitsToFloat(MATH_QNAN);
+    }
+    if (a == MATH_INF) {
+        return uintBitsToFloat((u & MATH_SIGN) == 0u ? MATH_INF : 0u);
+    }
+    uint e = a >> 23u;
+    if (e < 127u && a != 0u) {
+        return uintBitsToFloat(MATH_QNAN); // 0 < |x| < 1
+    }
+    if (e >= 127u && e < 150u) {
+        // 1 <= |x| < 2^23: an integer exactly when its fractional bits are clear.
+        // The lower bound matters: at ±0 (e == 0) the shift below is >= 32, which GLSL
+        // leaves undefined, and `a` being 0 would only hide it.
+        uint h = 150u - e;
+        if ((a & ((1u << h) - 1u)) != 0u) {
+            return uintBitsToFloat(MATH_QNAN);
+        }
+    }
+    // |x| >= 2^23 is an integer too. |x| <= 149 now, so the conversion is exact.
+    if (x > 127.0) {
+        return uintBitsToFloat(MATH_INF);
+    }
+    if (x < -149.0) {
+        return uintBitsToFloat(0u);
+    }
+    int n = int(x);
+    if (n >= -126) {
+        return uintBitsToFloat(uint(n + 127) << 23u);
+    }
+    return uintBitsToFloat(1u << uint(n + 149));
+}
+
 #endif

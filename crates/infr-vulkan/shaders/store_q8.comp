@@ -15,6 +15,7 @@
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #include "wave64.glsl"
+#include "math.glsl"
 
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 
@@ -58,9 +59,9 @@ void main() {
 #endif
     float v = float(src[pc.src_off + blk * 32u + t]);
     float amax = subgroupMax(abs(v));
-    float d = amax / 127.0;
-    float inv = (amax > 0.0) ? 1.0 / d : 0.0;
-    int q = clamp(int(round(v * inv)), -127, 127);
+    float d = math_div(amax, 127.0);
+    float inv = (amax > 0.0) ? math_div(1.0, d) : 0.0;
+    int q = clamp(int(math_round(v * inv)), -127, 127);
     // Planar: code byte = global element index (codes region [0,cap)); scale for this block sits in
     // the scales region at byte cap + block*2 (block = (off+blk*32)/32 = off/32 + blk).
     uint elem = off + blk * 32u + t;

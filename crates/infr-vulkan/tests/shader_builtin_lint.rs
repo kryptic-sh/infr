@@ -133,16 +133,11 @@ const ALLOWED: &[(&str, &str, &str, usize)] = &[
     ("moe_topk.comp", "select_topk", "exp", 1),
     ("moe_topk.comp", "weights_of", "exp", 2),
     ("mul_sigmoid.comp", "main", "exp", 1),
-    ("native_decode.glsl", "ue4m3", "exp2", 2),
     ("native_gemm_dp4a_kq.comp", "main", "fma", 8),
     ("native_gemm_i8cm_kq.comp", "main", "fma", 4),
     ("native_gemm_kq_fma.comp", "main", "fma", 8),
-    ("native_gemm_mmq_nvfp4.comp", "ue4m3", "exp2", 2),
-    ("native_mmv_mrow.comp", "fuse_quant", "round", 1),
     ("qk_norm_rope.comp", "main", "inversesqrt", 1),
     ("qk_norm_rope_interleaved.comp", "main", "inversesqrt", 1),
-    ("quant_q8.comp", "main", "round", 2),
-    ("quant_q8_row.comp", "main", "round", 1),
     ("quant_turbo.comp", "main", "sqrt", 2),
     ("rmsnorm.comp", "main", "exp", 1),
     ("rmsnorm.comp", "main", "inversesqrt", 1),
@@ -151,7 +146,6 @@ const ALLOWED: &[(&str, &str, &str, usize)] = &[
     ("silu_mul.comp", "main", "exp", 1),
     ("silu_mul_fused.comp", "main", "exp", 1),
     ("softmax.comp", "main", "exp", 2),
-    ("store_q8.comp", "main", "round", 1),
 ];
 
 /// Comments blanked to spaces, newlines kept, so a commented-out call is not a use.

@@ -588,6 +588,7 @@ void wdec2k(uint gelem, out uint qp[8], out float dl0, out float ml0, out float 
 #endif
 
 #ifdef FUSE_QUANT
+#include "math.glsl"
 // Inline per-32-block symmetric int8 activation quantization: read 32 f32 elements, compute amax,
 // quantize to int8, output packed words aw[8] and per-block da/sa. The quantization matches
 // quant_q8.comp (amax/127 scale, round-to-nearest, clamp [−127,127], sa = Σ(d·q)), but da/sa stay
@@ -602,13 +603,13 @@ void fuse_quant(uint row, uint s, out int aw[8], out float da, out float sa) {
         vals[i] = v;
         amax = max(amax, abs(v));
     }
-    da = amax / 127.0;
-    float inv = (amax > 0.0) ? 1.0 / da : 0.0;
+    da = math_div(amax, 127.0);
+    float inv = (amax > 0.0) ? math_div(1.0, da) : 0.0;
     sa = 0.0;
     for (uint j = 0u; j < 8u; j++) {
         int packed = 0;
         for (uint b = 0u; b < 4u; b++) {
-            int q = clamp(int(round(vals[j * 4u + b] * inv)), -127, 127);
+            int q = clamp(int(math_round(vals[j * 4u + b] * inv)), -127, 127);
             packed |= (q & 0xFF) << (b * 8u);
             sa += da * float(q);
         }

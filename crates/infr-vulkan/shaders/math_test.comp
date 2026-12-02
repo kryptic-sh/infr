@@ -6,6 +6,7 @@
 // 2: math_rsqrt(x[i]) into y[i].              3: math_two_prod(x[2i], x[2i+1]) into y[2i], y[2i+1].
 // 4: math_two_sum(x[2i], x[2i+1]) likewise.   5: math_sqrt of the bits pc.base + i into y[i].
 // 6: math_div(the bits pc.base + i, x[0]).    7: math_div(x[0], the bits pc.base + i).
+// 8: math_round(x[i]) into y[i].              9: math_exp2(x[i]) into y[i].
 // With pc.steps set, the division and square-root modes (0, 1, 5, 6, 7) write the number of
 // correction steps the function took instead of its result.
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
@@ -48,8 +49,12 @@ void main() {
     } else if (pc.mode == 6u) {
         float v = math_div_traced(uintBitsToFloat(pc.base + i), arg(0u), steps);
         y[i] = pick(v, steps);
-    } else {
+    } else if (pc.mode == 7u) {
         float v = math_div_traced(arg(0u), uintBitsToFloat(pc.base + i), steps);
         y[i] = pick(v, steps);
+    } else if (pc.mode == 8u) {
+        y[i] = floatBitsToUint(math_round(arg(i)));
+    } else {
+        y[i] = floatBitsToUint(math_exp2(arg(i)));
     }
 }

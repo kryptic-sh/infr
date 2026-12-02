@@ -1,10 +1,10 @@
 # 24 — GPU math that behaves the same on every driver
 
 **Status:** in progress: S1 (the `tanh` clamp) and S2 (the exact core, its
-harness and the built-in lint) landed 2026-12-01 (owner, 2026-12-01: "we need to
-make them behave the same on all hardware"). Its first slices feed plan 23,
-which assumes the GPU computes the same functions everywhere; the order below
-says where.
+harness and the built-in lint) landed 2026-12-01, and S4 (quantizer determinism)
+landed 2026-12-03 (owner, 2026-12-01: "we need to make them behave the same on
+all hardware"). Its first slices feed plan 23, which assumes the GPU computes
+the same functions everywhere; the order below says where.
 
 ## Why
 
@@ -84,7 +84,8 @@ values (±0, ±inf, NaN, subnormals, large arguments) and compares with the CPU
 `math_glsl_matches_cpu_on_every_input` is the 2^32 sweep. A lint,
 `no_shader_calls_a_loose_builtin_outside_math_glsl`, bans the built-ins in every
 shader, `math.glsl` included, beyond an allowlist of call counts that shrinks
-slice by slice (87 entries, 157 calls, at S2, `round` among the built-ins).
+slice by slice (81 entries, 148 calls, after S4, which removed the quantizers'
+`round` and the NVFP4 decode's `exp2`; 87 and 157 at S2).
 `math_corrections_stay_below_their_bound` holds the division's and root's
 integer correction below its bound.
 
@@ -95,7 +96,7 @@ integer correction below its bound.
 | S1  | The `safe_tanh` clamp lands (stopgap for the NaN)                                                                                                                                                                                  | done                                                                |
 | S2  | `math.glsl` core (`math_two_prod`, `math_two_sum`, `math_div`, `math_sqrt`), the CPU-comparison harness and the built-in lint                                                                                                      | done                                                                |
 | S3  | `math_exp`, `math_expm1`, `math_tanh`; GELU and the softcap switch over, `safe_tanh` retires                                                                                                                                       |                                                                     |
-| S4  | Quantizer determinism: half-away-from-zero rounding, `math_div` for the scales, an exact NVFP4 `exp2`                                                                                                                              | before plan 23 S2 (its int8 simulation assumes it)                  |
+| S4  | Quantizer determinism: half-away-from-zero rounding, `math_div` for the scales, an exact NVFP4 `exp2`                                                                                                                              | done; before plan 23 S2 (its int8 simulation assumes it)            |
 | S5  | `math_sigmoid`, `math_silu`, `math_softplus` (DeltaNet on the `ln_1p` form), the MoE gates, the gated norms                                                                                                                        |                                                                     |
 | S6  | Norms and scales: `math_rsqrt`; attention scales always pushed from the host                                                                                                                                                       |                                                                     |
 | S7  | The cheap softmaxes: `softmax.comp`, MoE routing, sampling                                                                                                                                                                         |                                                                     |

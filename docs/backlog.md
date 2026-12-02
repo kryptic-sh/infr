@@ -678,17 +678,22 @@ the plan covers names it.
 - **Not measured:** the cost of `math_div`, `math_sqrt` and `math_rsqrt` against
   the built-ins, and the rotary kernels' cost since their divide moved from
   `rope_angle.glsl`'s restoring long division (a 25-step loop) to `math_div`
-  (the same bits on RoPE's domain). Only the rotary shaders call `math_div` in
-  production; S4 and S6 measure the call sites they move.
+  (the same bits on RoPE's domain). The rotary shaders call `math_div` in
+  production, and since S4 so do the quantizers' divisions, while the NVFP4
+  scale decode's `/ 8` became the exact multiply `* 0.125`; none of those call
+  sites has been measured against the built-in (S4 landed on correctness), and
+  S6 measures the ones it moves.
 - **Loose operations the lint does not cover.** `dot` and `mix` (Vulkan lets a
   driver order and contract their multiplies and adds), and the f16 conversions
   (`packHalf2x16`, `unpackHalf2x16`, `float16_t` casts: the rounding direction
   is the driver's unless the module declares it; `spirv::with_rte_f16` declares
-  round to nearest even only on devices seen to truncate). `round` is linted:
-  its tie direction is the driver's, and its calls (the int8 quantizers) are in
-  the allowlist until plan 24 S4 moves them. Banning `dot`, `mix` and the f16
-  conversions needs an allowlist each, or a decision that they stay: S9's
-  contraction and float-controls work is where that is settled.
+  round to nearest even only on devices seen to truncate). `round` and `exp2`
+  are linted: their results are the driver's beyond the loose bounds, and S4
+  moved every call (the int8 quantizers onto `math_round`, the NVFP4 scale
+  decode onto `math_exp2`), so the allowlist has no entry for either. Banning
+  `dot`, `mix` and the f16 conversions needs an allowlist each, or a decision
+  that they stay: S9's contraction and float-controls work is where that is
+  settled.
 - **Rounding direction is assumed, not declared.** Vulkan's correctly rounded
   operations round in an implementation-defined direction without
   `RoundingModeRTE` (specification appendix "Vulkan Environment for SPIR-V",

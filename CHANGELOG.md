@@ -244,6 +244,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The GPU quantizers round and divide as the CPU does, so a quantized value is
+  the same on every driver (plan 24 S4).** `math.glsl` gained `math_round` (ties
+  away from zero, built from the exponent and significand bits) and `math_exp2`
+  (exact for integer exponents, the NVFP4 scale decode's `powi(2.0, n)`), and
+  the int8 activation quantizers, the Q8_0 KV writer and the fused quantizer in
+  `native_mmv_mrow` now use `math_round` where they used the driver's `round`,
+  whose tie direction Vulkan leaves implementation-defined. Every block scale in
+  `quant_q8`, `quant_q8_row`, `store_q8`, `quant_kv`, `quant_f8_row`,
+  `quant_turbo` and `native_mmv_mrow` moved from the hardware division to the
+  correctly rounded `math_div`, and the NVFP4 decode's `/ 8` became the exact
+  `* 0.125` with `math_exp2` in place of the driver's. On a driver whose `round`
+  already went away from zero the codes are unchanged; where it did not, they
+  now match the CPU's. The built-in lint's allowlist drops from 87 entries / 157
+  calls to 81 / 148, with `round` and `exp2` fully banned outside `math.glsl`.
 - **`attn_split.decode_gqa_heads` now defaults to `auto`**, the ladder
   `1@0;2@1;4@4` over a layer's K and V bytes together against
   `device.llc_bytes`: one query head a decode workgroup while the K/V fits the

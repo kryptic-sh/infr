@@ -6,10 +6,11 @@ headline.
 
 ## What is where
 
-- **[results.md](results.md)** — the numbers. Every validated model × quant
-  against llama.cpp on an RX 7900 XTX, the per-row footnotes explaining each
-  kernel slice that moved a column, and an honest accounting of where infr still
-  loses. This is the file to regenerate after a perf campaign.
+- **[results.md](results.md)** — the index: what a row means, how to rebuild the
+  oracle and rerun a sweep, and one summary per device. The full tables are in
+  **[devices/](devices/)**, one file per device with the same columns, each row
+  carrying infr t/s, oracle t/s and the ratio. Regenerate the device file after
+  a perf campaign and update its summary line here.
 - **[benchmarking.md](benchmarking.md)** — how to produce those numbers:
   `infr bench` / `infr compare --sweep` flag-for-flag against `llama-bench`,
   per-op GPU profiling with `INFR_PROF_OPS`, shape-itemised buckets, and the
@@ -53,8 +54,9 @@ Two things bite people:
 **Ratios are against a moving target.** Every ratio is `infr ÷ llama.cpp` on
 matched flags, so it shifts when _either_ side changes. A row that drops between
 two snapshots may mean upstream got faster, not that infr got slower — the
-provenance block in [results.md](results.md) names the exact `llama-bench` build
-each snapshot used, and comparing across different oracles is invalid.
+provenance block in the device file under [devices/](devices/) names the exact
+`llama-bench` build each snapshot used, and comparing across different oracles
+is invalid.
 
 **To ask "did WE regress?", compare infr against infr.** Build the older commit
 and A/B it on the same GPU, alternating order with cooldowns between runs. The

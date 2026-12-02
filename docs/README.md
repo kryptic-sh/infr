@@ -20,10 +20,10 @@ the `infr` inference engine. The top-level project overview lives in the root
 Everything performance-related lives under **[perf/](perf/README.md)** — start
 at that index. It holds:
 
-- [perf/results.md](perf/results.md) — the numbers: every validated model ×
-  quant against llama.cpp on an RX 7900 XTX, per-row footnotes for each kernel
-  slice that moved a column, and where infr still loses. Moved out of the root
-  README, which now carries only the headline.
+- [perf/results.md](perf/results.md) — the index: what a row means, how to rerun
+  a sweep, one summary per device. The full tables are
+  [perf/devices/](perf/devices/), one file per device (an RX 7900 XTX on RADV so
+  far), with per-row footnotes for each kernel slice that moved a column.
 - [perf/benchmarking.md](perf/benchmarking.md) — how to produce them:
   `infr bench` / `infr compare --sweep` against `llama-bench`, per-op GPU
   profiling, shape-itemised buckets, CPU `samply`.

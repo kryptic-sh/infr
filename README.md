@@ -263,12 +263,14 @@ RADV), every validated model × quant, both engines on matched flags. Headline:
   at `tg64@d4096`, the softest column.
 
 **The full table, the per-row footnotes, and an honest account of where infr
-loses are in [`docs/perf/results.md`](docs/perf/results.md)** (the 2026-08-03
-snapshot). One caveat lives there and matters: ratios move with _both_ engines,
-so snapshots taken against different `llama-bench` builds are not comparable.
-The snapshot's MoE cells also predate `infr bench`'s switch to random ids for
-the prompt and the decode (`llama-bench`'s workload, now the default), so those
-four rows' ratios will move when it is re-measured. `infr bench --workload text`
+loses are in
+[`docs/perf/devices/rx7900xtx-radv.md`](docs/perf/devices/rx7900xtx-radv.md)**
+(the 2026-08-03 snapshot; [`docs/perf/results.md`](docs/perf/results.md) is the
+index). One caveat lives there and matters: ratios move with _both_ engines, so
+snapshots taken against different `llama-bench` builds are not comparable. The
+snapshot's MoE cells also predate `infr bench`'s switch to random ids for the
+prompt and the decode (`llama-bench`'s workload, now the default), so those four
+rows' ratios will move when it is re-measured. `infr bench --workload text`
 measures on real text instead.
 
 To reproduce or extend the numbers — `infr bench` / `infr compare --sweep`

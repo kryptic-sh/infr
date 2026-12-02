@@ -202,7 +202,11 @@ profile this box has not produced; S5's default is measurable here (below).
 
 ### B-PERF-DOC-SPLIT — one perf file per device, with summaries in the index (2026-12-02)
 
-**Kind:** docs restructure the owner asked for; not started.
+**Kind:** docs restructure the owner asked for. **Started 2026-12-02**: the RX
+7900 XTX / RADV data is split out into `docs/perf/devices/rx7900xtx-radv.md` and
+`docs/perf/results.md` is now the index (what a row means, how to rebuild the
+oracle and rerun a sweep, one summary per device). What is left: a device file
+for every other device as it is swept, and the scattered-numbers sweep below.
 
 `docs/perf/results.md` is one file whose provenance is a single box (RX 7900
 XTX, RADV), and it is now 700+ lines. Figures taken on any other device — the RX
@@ -210,7 +214,14 @@ XTX, RADV), and it is now 700+ lines. Figures taken on any other device — the 
 beside it, so they live in backlog entries and side docs and cannot be read as
 one table.
 
-- **Shape to build.** One file per device under `docs/perf/` (e.g.
+- **Scattered numbers.** Perf figures also live outside `docs/perf/` — backlog
+  measurement entries, `docs/gpu-tolerance.md`, `CHANGELOG.md`, plans, the
+  README headline — and several are the only record of a row. The consolidation
+  pass moves each device's figures into its `docs/perf/devices/` file (or the
+  matching topic file: `cpu.md`, `vulkan-long-context.md`, `playbook.md`) and
+  leaves a pointer where it came from; none may be dropped, and the raw t/s
+  travel with the ratios.
+- **Shape to build.** One file per device under `docs/perf/devices/` (e.g.
   `rx7900xtx-radv.md`, `rx9060xt-radv.md`, `rx7900xtx-amdwin.md`, …), each
   carrying the SAME table shape so a new device is a new file and nothing else:
   per model × quant, `pp512`, `tg128`, `tg64@d4096`, `pp4@d4096`, with **infr

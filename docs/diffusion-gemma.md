@@ -11,7 +11,8 @@ generated tok/s, EB steps, in-step-parallel rate) and `infr compare` against the
 reference fork's `llama-diffusion-cli` (see "Comparing against the fork
 oracle"). The canvas-denoise graph is compiled once per shape and reused
 (`DenoiseCache` in `seam/sc.rs`), self-conditioning runs in-graph (`gpu_sc`),
-and `dg-step` beats the fork — current figure in `perf/results.md`.
+and `dg-step` beats the fork — current figure in
+`perf/devices/rx7900xtx-radv.md`.
 
 Metal (Phase D) is built and its kernels are exercised by the macOS CI job's
 `infr-metal` parity suite, but no real DG model has run on an Apple GPU, and

@@ -110,7 +110,14 @@ Each ships alone, through coder then reviewer, with a test that can fail.
   `layer_sources` no longer returns the layer and the counters stop moving; plus
   GPU-free tests that a refused allocation leaves the layer registered and
   unaliased and that unregistration gives back exactly its experts. **No caller
-  yet: Q is what promotes.** M0 has not been run.
+  yet: Q is what promotes.** M0 measured 2026-12-02 (RX 7900 XTX, Mesa RADV
+  26.3.1, Qwen3-30B-A3B Q4_K_M, `-r 3`, no other GPU work on the card): resident
+  `pp512` 3929.2 t/s and `tg128` 217.9 t/s; all 48 layers paged with
+  `INFR_CACHE=18g` (a wholly held arena) `pp512` 3793.3 t/s and `tg128` 88.4
+  t/s. Prefill pays 3.5%, decode loses 59% -- the decode replay a pager cannot
+  use -- so promotion's decode win is real and a bigger arena does not buy it.
+  One layer's banks are about 0.37 GB (17.55 GB of host tier over 48 layers);
+  the timed upload was not measured, because that needs a caller, which is Q.
 
 ## To measure or check before the slice that needs it
 

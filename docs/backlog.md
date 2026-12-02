@@ -39,8 +39,11 @@ Provenance tags point at the finding that opened the item:
   - RX 9060 XT under RADV (the Linux 9060 XT box) and under the AMD Windows
     driver (the Windows 9060 XT box): the knee against the published 32 MiB. Its
     rows are the published figure only.
-  - RX 7900 XTX under RADV: its row is the published figure; only the AMD
-    Windows driver's sweep was run (98.7 to 100.5 MiB).
+  - **RX 7900 XTX under RADV was swept on 2026-12-02** with the rows bypassed:
+    knee at 100.26 MiB, 3399 GB/s in cache against 846 GB/s from memory, 57
+    sizes from 0.06 to 1024 MiB in 0.07 s. Its row is the published 96 MiB, and
+    the AMD Windows driver's sweep read 98.7 to 100.5 MiB, so the three agree
+    within the step the sweep takes.
   - **The Raphael iGPU under RADV was measured on 2026-12-02**: 463,621 bytes,
     knee at 0.44 MiB, 198 GB/s in cache against 64 GB/s from memory, 57 sizes
     from 0.06 to 1024 MiB in 0.90 s — the sweep `infr tune show` runs when no

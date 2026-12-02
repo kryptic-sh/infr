@@ -10805,6 +10805,9 @@ ms against llama.cpp's 129.4 ms; what is left, largest first:
     RDNA3/RDNA4 was not measured; the old Q8_0 int8 kernel lost to f16 there
     (`docs/perf/playbook.md`), but that kernel staged a 16-column tile per
     workgroup and is not evidence about this one. Measure there before widening.
+    **Measured on RDNA3 RADV 2026-12-02 (B231): the tier arms and passes its
+    parity there, and it loses prefill — 11.5% on Qwen3-1.7B Q4_K_M, 7.5% on
+    Qwen3-8B Q6_K — so it is not widened to RADV.**
   - Q8_0, Q4_0/Q5_0/Q4_1/Q5_1, IQ4_NL/IQ4_XS, MXFP4 and Q3_K prefill still
     dequantize into `native_gemm_warp_*`; llama.cpp runs all of them on the same
     int8 coopmat MMQ on RDNA3. Each is a weight decode in `prefetch` /
@@ -12644,13 +12647,14 @@ tests have to go by. **[read]**
 **Tag:** vulkan · tuning · linux · perf · tests · **Kind:** coverage gap,
 measurement to run
 
-Every row of `crates/infr-vulkan/src/tuning/table.toml` names
-`driver = "AMD_PROPRIETARY"`, so under Mesa RADV neither AMD GPU matches one:
-the RX 7900 XTX gets the generic defaults (`split_k.scale_by_cu` off,
-`gemm_i8cm_kq.enabled` off) and the integrated GPU the generic `queue.family`.
-**[read]** the table; **[ran]** the kernels a shipped run builds on the RX 7900
-XTX under RADV 26.3.1 hold `native_gemm_warp_*` and no `native_gemm_i8cm_*`
-(Qwen3-0.6B and gemma-3-1b, 2026-11-23).
+`crates/infr-vulkan/src/tuning/table.toml` has MESA_RADV rows for the RDNA2
+iGPU, both RDNA4 cards and each card's `device.llc_bytes`, but **no row sets a
+performance parameter on RDNA3 under RADV**, so the RX 7900 XTX runs the generic
+defaults (`split_k.scale_by_cu` off, `gemm_i8cm_kq.enabled` off) and the
+integrated GPU the generic `queue.family`. **[read]** the table; **[ran]** the
+kernels a shipped run builds on the RX 7900 XTX under RADV 26.3.1 hold
+`native_gemm_warp_*` and no `native_gemm_i8cm_*` (Qwen3-0.6B and gemma-3-1b,
+2026-11-23).
 
 - **Coverage.** The Linux GPU gate never runs `native_gemm_i8cm_kq` through a
   model: on the RX 7900 XTX under RADV the Int8 tolerance configurations prefill
@@ -12659,9 +12663,18 @@ XTX under RADV 26.3.1 hold `native_gemm_warp_*` and no `native_gemm_i8cm_*`
   on int8 decode only. The kernel's own tests in `infr-vulkan` still run.
 - **Performance.** The rows were measured on the Windows driver; their evidence
   fields give `attn_output` 458 to 302 us for the split-K row and pp512 of
-  Qwen3-1.7B from 7580.6 to 11901.5 t/s for the int8 K-quant row. Whether either
-  pays under RADV is unmeasured, and the int8 row's source notes that int8
-  cooperative matrices hung an older Mesa.
+  Qwen3-1.7B from 7580.6 to 11901.5 t/s for the int8 K-quant row. **The int8
+  K-quant row was measured under RADV on 2026-12-02** (RX 7900 XTX, Mesa RADV
+  26.3.1): the tier arms there — the layout probe recognises this driver's
+  fragment layout, and `i8cm_kq_matches_its_decomposition` passes for
+  Q4K/Q5K/Q6K (worst error / term sum 3.79e-8 to 4.46e-8) when forced with
+  `INFR_TUNE=gemm_i8cm_kq.enabled=true` — and it LOSES prefill: pp512 falls from
+  14,721–14,829 to 13,012–13,141 t/s on Qwen3-1.7B Q4_K_M (−11.5%) and from
+  3,258–3,279 to 3,007–3,017 on Qwen3-8B Q6_K (−7.5%), three interleaved runs
+  each; tg128 is unchanged (120.2–121.0 against 120.4–121.4). So RADV gets no
+  performance row for it and the gate stays as it is: the int8 tolerance
+  configurations keep preflighting on the f16 cooperative-matrix GEMMs there.
+  Still unmeasured under RADV: `split_k.scale_by_cu` and the decode GQA ladder.
 - **What a tuning pass on RADV needs:** a quiet window; `infr bench` pp512 and
   tg128 on the models the rows cite, each parameter forced both ways with
   `INFR_TUNE`, interleaved; `i8cm_kq_matches_its_decomposition` and the int8

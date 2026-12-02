@@ -803,7 +803,19 @@ runs returned NaN or garbage logits from the first scored row.
     depth.
   - Every other limit of every deep row is at or inside the short row's.
 - **Not measured for the deep rows**: forced wave64, the tuning rows off, and
-  any device but the Windows box's two AMD GPUs (no RADV, Intel or RDNA4 run).
+  any device but the Windows box's two AMD GPUs (no Intel or RDNA4 run).
+- **Run on the RADV box (2026-12-02).** `gpu_deep_tolerance_*`,
+  `INFR_DEV=Vulkan0`, RX 7900 XTX under Mesa RADV 26.3.1, one test at a time:
+  gemma-3-1b and Qwen3-0.6B pass; Qwen3.5-0.8B skips (not in this box's HF
+  cache). Qwen3-0.6B at 16,449 prompt tokens, both configurations:
+  - Float: worst KL 7.28e-5 (decode), top-k cosine 0.999929, top-1 122 of 122 in
+    the prefill and 32 of 32 in the decode above a 0.25-nat margin.
+  - KvQ8: worst KL 2.86e-2 prefill and 2.47e-2 decode, cosine 0.9886/0.9764,
+    top-1 97 of 97 and 29 of 29 above a 1-nat margin (one miss at a 0.219-nat
+    margin). So the loose KvQ8 row holds on RADV as it does on the AMD Windows
+    driver. The Raphael iGPU's deep run is still owed: it needs 13.4 GB of host
+    memory for the reference and takes about 12 minutes of CPU reference per
+    model here.
 - **Run on the Intel laptop (2026-12-01).** `gpu_deep_tolerance_*` on `main` at
   `83f34846` or later, one test at a time:
   - **Intel Xe1** (`INFR_DEV=Vulkan0`, Mesa ANV 26.3.1): gemma-3-1b and

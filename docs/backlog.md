@@ -10788,6 +10788,19 @@ are tested on one machine.
 
 **Tag:** vulkan · perf · **Blocked on:** nothing; each item is its own slice
 
+**Swept 2026-12-02** (`infr compare --sweep`, RX 7900 XTX under Mesa RADV
+26.3.1, llama.cpp `89a6a470` with `-DGGML_VULKAN=ON`, `build-vulkan` in
+`ref/llama.cpp`, static, r=3): the dense models are ahead — pp512 1.28x on
+Qwen3-1.7B Q4_K_M and 1.07x on Qwen3-8B Q6_K, tg128 1.02x and 1.04x, tg64@d4096
+1.09x and 1.04x, pp4@d4096 1.42x and 1.39x; Qwen3-0.6B is 1.48x on pp512 but
+**0.92x on tg128**. The MoE model is behind on every ar-shaped metric:
+Qwen3-30B-A3B Q4_K_M pp512 3921 against 4192 (**0.94x**), tg128 217 against 243
+(**0.90x**), tg64@d4096 184 against 200 (**0.92x**), pp4@d4096 1.02x. This is
+the RADV column of the gap this entry describes; the paragraphs below are the
+AMD Windows driver's, and the experts' int8 prefill tier the Windows driver runs
+is off here (B231 measured it losing 7.5-11.5% under RADV), which is the first
+difference to explain in the prefill row.
+
 Measured on the RX 7900 XTX with the AMD Windows driver (not RADV), pp512 / tg,
 `INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1` against llama.cpp `5676dfbe0`'s
 `GGML_VK_PERF_LOGGER=1`, after the Q6_K expert GEMM, split-K window, router

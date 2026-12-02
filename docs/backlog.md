@@ -13621,6 +13621,30 @@ taken while a forward ran), so on Windows the benefit the default is for is
 unmeasured, and with a desktop running on Linux it is too, beyond the
 contributor's glxgears figure.
 
+**Measured on Linux (2026-12-02).** RX 7900 XTX under Mesa RADV 26.3.1, kernel
+7.3.6-arch1-2, Qwen3-1.7B Q4_K_M, three interleaved rounds of `-r 3` per arm,
+with a desktop session running (Hyprland; whether it drives the measured GPU was
+not recorded):
+
+| Arm                      | tg128, t/s          | pp512, t/s                |
+| ------------------------ | ------------------- | ------------------------- |
+| compute-only (`compute`) | 463.8, 462.4, 463.3 | 14839.8, 14891.8, 14780.5 |
+| universal (`graphics`)   | 467.5, 466.4, 464.4 | 15090.8, 14893.0, 14859.1 |
+
+So the compute-only family costs 0.6% of decode (mean 463.2 against 466.1) and
+0.7% of prefill (14837.4 against 14947.6) here — an order of magnitude less than
+the 4.2% the same card shows under the AMD Windows driver. The startup line
+picked queue family 1, compute-only, with 64 valid timestamp bits. Desktop
+responsiveness was still not measured (no frame-time statistic taken while a
+forward ran), and the headless arm was not run: it needs the display manager
+stopped, which this session could not do. The work bound's checks pass on the
+compute family — `work_split_parity`'s and `first_forward_split`'s 8 GPU tests,
+run with `--run-ignored all`. `amdgpu.lockup_timeout` exists here with the
+`[GFX,Compute,SDMA,Video]` format and a 2000 ms default, and
+`/sys/module/amdgpu/parameters/lockup_timeout` is empty (the default applies),
+so `submit.budget_ms`'s 500 ms assumption against a ~2 s reset holds on the
+compute ring as it does on the graphics ring.
+
 **A confound in the Windows table, not controlled.** Which GPU drove the desktop
 during those runs was not recorded. The owner's reading is that the integrated
 GPU showed no cost because it was not driving any display, while the RX 7900

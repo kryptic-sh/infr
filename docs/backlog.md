@@ -283,8 +283,40 @@ measured (Qwen3-0.6B, -1.7B, -8B Q6_K), while the same cell at 16k is
 
 ### B-GEMMA3-INT8-MARGIN — gemma-3's int8 distance on the forced non-coopmat row moved to the edge of its bound (2026-12-03)
 
-**Kind:** suspected accuracy regression, not bisected. Found while reviewing the
-`gemm.kq_fma` gate, not caused by it.
+**Kind:** accuracy regression, **bisected 2026-12-03: plan 24 S4 caused it.**
+Found while reviewing the `gemm.kq_fma` gate, not caused by that gate.
+
+**The A/B, same box, same command, same configuration**
+(`INFR_DEV=Vulkan0 INFR_NO_COOPMAT=1 INFR_TOL_ONLY=gpu cargo test --release -p infr-llama --test gpu_tolerance gpu_seam_tolerance_gemma3 -- --include-ignored`),
+gemma-3-1b Q4_K_M prompt 1, Int8 (`gpu`) prefill:
+
+| tree                   |            worst KL |     mean KL | against the row                                    |
+| ---------------------- | ------------------: | ----------: | -------------------------------------------------- |
+| `ddd75393` (before S4) | **0.4083** @ pos 13 | **2.03e-2** | inside both (0.52 / 2.7e-2)                        |
+| `a3055051` (with S4)   |          **0.5175** | **6.38e-2** | worst-KL half a percent inside, **mean 2.4× over** |
+
+So S4 moved both: the mean went from comfortably inside its bound to well
+outside, and the worst KL now sits against it. Neither the `gemm.kq_fma` gate
+nor its fallback is involved (identical with the parameter on or off — the kq
+branch short-circuits).
+
+**Why the "deterministic" change costs accuracy.** The reference is the CPU's
+_reference_ mode, which does f32 dots and quantizes no activations; the GPU's
+int8 path quantizes them. S4 made the GPU's tie rounding match the CPU's
+_quantizer_ convention (ties away from zero) instead of whatever the driver's
+`round` did (ties-to-even on RADV), which changes which bytes the activations
+become. That convention is right for determinism and is not automatically closer
+to a reference that never quantizes — here it is measurably further.
+
+**Next step, in order of cost:** split S4's two halves in `quant_q8` (keep
+`math_div` for the scales; revert `math_round` to the driver's `round`) and
+re-measure this cell — that isolates rounding from division in one run.
+Whichever half is responsible, the owner's rule decides: a row that fails is not
+widened to fit, so either that half is reverted for the int8 quantizers (losing
+determinism there, which plan 24 S4 exists to provide) or the distance is fixed
+at its cause. Until then **S4's determinism and this row's accuracy are in
+conflict on the non-coopmat int8 path**, and that conflict is the top accuracy
+item.
 
 `docs/gpu-tolerance.md` "Mixing f32 and int8 prefill Linears" records gemma-3-1b
 Q4_K_M's Int8 (`gpu`) row, prompt 1, prefill, on the XTX with the coopmat tier

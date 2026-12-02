@@ -21,15 +21,29 @@ RADV 26.3.1, exclusive use of the GPU; oracle
 `ref/llama.cpp/build-vulkan/bin/llama-bench` (llama.cpp `89a6a470`,
 `-DGGML_VULKAN=ON -DBUILD_SHARED_LIBS=OFF`, release, static — no
 `LD_LIBRARY_PATH` shim needed, unlike the system binary the box's distro package
-breaks). Ratios are `infr / llama.cpp`, >1.0 = infr faster; the absolute t/s are
-in the run's own output, not repeated here.
+breaks). Ratios are `infr / llama.cpp`, >1.0 = infr faster. Both tools' raw t/s
+are recorded beside each ratio: a ratio alone cannot be compared across
+snapshots once the oracle, the driver or the tree has moved (AGENTS.md,
+"Performance claims").
 
-| Model               | Quant  | pp512     | tg128     | tg64@d4096 | pp4@d4096 |
-| ------------------- | ------ | --------- | --------- | ---------- | --------- |
-| Qwen3-0.6B          | Q4_K_M | **1.48×** | 0.92×     | **1.08×**  | **1.29×** |
-| Qwen3-1.7B          | Q4_K_M | **1.28×** | **1.02×** | **1.09×**  | **1.42×** |
-| Qwen3-8B            | Q6_K   | **1.07×** | **1.04×** | **1.04×**  | **1.39×** |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | 0.94×     | 0.90×     | 0.92×      | **1.02×** |
+| Model               | Quant  | Metric     | infr t/s | llama.cpp t/s | ratio     |
+| ------------------- | ------ | ---------- | -------: | ------------: | --------- |
+| Qwen3-0.6B          | Q4_K_M | pp512      |   35,323 |        23,803 | **1.48×** |
+| Qwen3-0.6B          | Q4_K_M | tg128      |      689 |           745 | 0.92×     |
+| Qwen3-0.6B          | Q4_K_M | tg64@d4096 |      510 |           473 | **1.08×** |
+| Qwen3-0.6B          | Q4_K_M | pp4@d4096  |    1,134 |           879 | **1.29×** |
+| Qwen3-1.7B          | Q4_K_M | pp512      |   15,058 |        11,765 | **1.28×** |
+| Qwen3-1.7B          | Q4_K_M | tg128      |      465 |           454 | **1.02×** |
+| Qwen3-1.7B          | Q4_K_M | tg64@d4096 |      367 |           339 | **1.09×** |
+| Qwen3-1.7B          | Q4_K_M | pp4@d4096  |      927 |           653 | **1.42×** |
+| Qwen3-8B            | Q6_K   | pp512      |    3,286 |         3,063 | **1.07×** |
+| Qwen3-8B            | Q6_K   | tg128      |      122 |           118 | **1.04×** |
+| Qwen3-8B            | Q6_K   | tg64@d4096 |      112 |           108 | **1.04×** |
+| Qwen3-8B            | Q6_K   | pp4@d4096  |      316 |           227 | **1.39×** |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp512      |    3,921 |         4,192 | 0.94×     |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | tg128      |      217 |           243 | 0.90×     |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | tg64@d4096 |      184 |           200 | 0.92×     |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp4@d4096  |      264 |           259 | **1.02×** |
 
 What it says: dense prefill and the short-turn shape are comfortably ahead
 (1.07–1.48× and 1.29–1.42×); the long-context decode edge is small but positive
@@ -42,7 +56,10 @@ reason the 30B's `pp512` is behind here while it was ahead in the Windows
 figures B184 quotes.
 
 **Throughput vs llama.cpp** — ratios are `infr / llama.cpp` (**>1.0 = infr is
-faster**); r=3, **2026-08-03** snapshot. Provenance:
+faster**); r=3, **2026-08-03** snapshot. **This snapshot records ratios only**:
+its raw t/s were not kept, so nothing here can be re-derived against another
+oracle or driver — the rule to record both (AGENTS.md, "Performance claims")
+postdates it. Provenance:
 
 - **infr `2241e60`**, release build, every model×quant resolved from the local
   HF cache.

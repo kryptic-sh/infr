@@ -218,3 +218,10 @@ missed in a pull request we then had to correct by hand:
 - State the device, the driver, the exact command and the number of runs, with
   the two builds alternated. Say which kernels and device classes the change
   reaches, and which you could not measure.
+- **Record the raw tokens per second beside every ratio.** A ratio is relative to
+  whichever oracle build, driver and tree ran that day, so once any of them moves
+  the ratio can no longer be re-read, re-derived or compared across snapshots —
+  only the absolute figures survive. Every recorded result carries both tools'
+  `t/s` next to the ratio (a column each, in the same table), and names which tool
+  each column is. `infr compare` prints both; do not drop the absolute columns
+  when copying its output into `docs/perf/`, a plan or the backlog.

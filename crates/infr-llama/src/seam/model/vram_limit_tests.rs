@@ -230,10 +230,15 @@ mod tests {
     }
 
     /// Qwen3-30B-A3B Q4_K_M, the expert-heavy MoE the paged-default-context tests use: 16.35 GiB
-    /// of stacked expert banks and 0.93 GiB of always-resident weights. Not required by
-    /// `INFR_TEST_REQUIRE_MODELS`.
+    /// of stacked expert banks and 0.93 GiB of always-resident weights. Deliberately outside the CI
+    /// golden set (it is far too big for a runner to download), so it stays optional under
+    /// `INFR_TEST_REQUIRE_MODELS`: a test using it self-skips where the model is not cached, and
+    /// runs wherever it is.
     fn qwen3_30b() -> Option<std::path::PathBuf> {
-        crate::util::test_hub_gguf("unsloth/Qwen3-30B-A3B-GGUF", "Qwen3-30B-A3B-Q4_K_M.gguf")
+        crate::util::test_hub_gguf_optional(
+            "unsloth/Qwen3-30B-A3B-GGUF",
+            "Qwen3-30B-A3B-Q4_K_M.gguf",
+        )
     }
 
     /// The rooms a sweep runs, in MiB, ascending: `lo`, `hi` and [`SEEDED_ROOMS`] drawn between.

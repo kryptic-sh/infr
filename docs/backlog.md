@@ -9353,12 +9353,19 @@ t/s against 217.5 (decode) on Qwen3-30B-A3B Q4_K_M, RX 7900 XTX, RADV.
   2100 t/s). Ruled out: GTT spill, power state, pipeline cache.
 - **A guess, not checked:** why amdgpu frees late only sometimes (lazy buffer
   release after process exit).
-- **Option 3 (open):** promote experts back into VRAM when room appears mid-run.
-  The start-up wait covers the race this entry is about; a run that begins under
-  real lasting pressure (another model resident) still pages for its whole life,
-  and this is the thorough fix for that — a large pager change. (Option 4,
-  budgeting against the heap size, is declined: RADV would spill past VRAM into
-  GTT.)
+- **Option 3 (open) is designed: `docs/plan/14-expert-placement-recovery.md`**
+  ("Expert placement that recovers"). Its slices 1 (the bench label) and 2 (the
+  bounded start-up wait) are the half fixed above; slices 3-8 are open — the
+  weight alias map, promoting one layer, the safe-point policy, and dropping the
+  pager once every layer is promoted. That plan, not arena growth, is the shape:
+  a pager pool is one contiguous arena that cannot grow in place, so promotion
+  allocates a resident buffer per layer, aliases the placeholder's
+  `buffer_identity` to it, and unregisters the layer. Two consequences to keep
+  in mind while it is unbuilt: the bench label's "a session exists means every
+  expert layer pages" (`seam/model.rs`, `BenchPlacement::experts_paged`) stops
+  being true the moment a layer is promoted, and promotion is only safe after a
+  forward's full drain. (Option 4, budgeting against the heap size, is declined:
+  RADV would spill past VRAM into GTT.)
 - **Re-checked 2026-12-01 on the RX 9060 XT (16 GB, RADV, Mesa 25.3.5): the lag
   can refuse a run outright, not only page it.**
   - ERNIE-4.5-21B-A3B Q4_K_M, `infr bench -p 0 -n 64 -d 32768` at `440c828e`,

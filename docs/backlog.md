@@ -200,6 +200,31 @@ profile this box has not produced; S5's default is measurable here (below).
   current kernel work is in, then decide. Any move needs the tolerance gate:
   split-K reorders the reduction, so the output bits move.
 
+### B-HUB-POOL-FLAKE — the spare-connection takeover test fails intermittently on Windows (2026-12-02)
+
+**Kind:** intermittent in CI, not reproduced locally (Linux).
+
+`infr_hub::pull::tests::files_starting_together_share_the_spare_connections`
+panicked on `windows-2025` in CI run 46895801780 (infr commit `1f6bfec0`,
+docs-only) with
+
+```
+panicked at crates/infr-hub/src/pull.rs:2336:9:
+the two survivors never took the finished file's connections
+```
+
+— the assertion inside the helper closure
+`a_server_that_caps_range_length_still_assembles_the_file::{closure#1}`. The
+same test passed on the four earlier Windows runs of the day (`a38dcb82`,
+`78dd7608`, `bb051f48`, `d4653849`), and the job took 25.1 s before failing, so
+this reads as a race in the connection-reuse bookkeeping rather than a
+deterministic break. Nothing in `infr-hub` changed in any of those commits.
+
+To chase: run the test in a loop on a Windows box
+(`cargo nextest run -p infr-hub files_starting_together --run-ignored all -E 'test(files_starting_together)' --no-capture`),
+and instrument what the finished file's pool holds when the two survivors ask
+for a connection — the assertion fires when neither takes one.
+
 ### B-PERF-DOC-SPLIT — one perf file per device, with summaries in the index (2026-12-02)
 
 **Kind:** docs restructure the owner asked for. **Started 2026-12-02**: the RX

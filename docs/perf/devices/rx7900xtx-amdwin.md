@@ -74,3 +74,14 @@ and after the row.
 
 AMD Windows driver 2.0.353, 2026-11-28; builds `72e8d84f`, `0642de45`,
 `100302da`, `infr bench -r 3`, six rounds: 420.96 / 404.29 / 418.93 t/s.
+
+### Coopmat flash prefill at depth
+
+Measured 2026-11-30 on the RX 7900 XTX under the AMD Windows driver (driver
+version not stated in the source); Qwen3-1.7B Q4_K_M,
+`infr bench -p 512 -n 0 -d D -r 2`, `INFR_PROF_OPS=1`, f16 and Q8_0 KV
+alternated twice under `agent-lock perf`:
+
+- `attn_flash_warp_bm32` is 80 to 82% of the device time at d8192 and 93 to 94%
+  at d32768, about 17.3 to 18.2 ms a dispatch there.
+- pp512 runs 2900.5 to 3030.7 t/s at d8192 and 933.7 to 964.8 t/s at d32768.

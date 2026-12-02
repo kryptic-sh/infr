@@ -177,17 +177,17 @@ profile this box has not produced; S5's default is measurable here (below).
   the XTX (`llc` 102,112,680 B = 97.4 MiB) and the Raphael (`llc` 410,528 B =
   0.4 MiB). **The llc-derived premise is not supported — the same values win at
   both cache sizes:**
-  - `split_k.scale_by_cu`: the generic `false` (13,053 t/s XTX) beats `true`
-    (12,649, −3.1%); the Raphael is flat (559.3 vs 559.3). No cache size wants
-    it on, so an llc rule that turned it on would lose on the big card.
-  - `split_k.fixed_grid` (with `scale_by_cu=false`, Qwen3-0.6B pp512,
-    interleaved in one window): XTX 128 (generic) = 13,056, 256 = 13,347, 512 =
-    13,368; Raphael 128 = 558.5, 256 = 559.3, 512 = 559.4. So 256 and 512 both
-    beat 128 by ≈ 2.2% on the XTX and are best-or-tied on the Raphael, and 256
-    against 512 is a tie (512 +0.2% on the XTX, flat on the Raphael); 64 (an
-    earlier run) was 11,780, far worse. So at this measurement a generic default
-    of 256 (or 512) would beat 128 — but it is a revisit (below), not a change
-    now, and it is not an llc-derived rule.
+  - `split_k.scale_by_cu`: the generic `false` beats `true` on the XTX (the
+    figures are in `perf/devices/rx7900xtx-radv.md`); the Raphael is flat (559.3
+    vs 559.3). No cache size wants it on, so an llc rule that turned it on would
+    lose on the big card.
+  - `split_k.fixed_grid` (Qwen3-0.6B pp512, interleaved in one window): the XTX
+    figures are in `perf/devices/rx7900xtx-radv.md`; Raphael 128 = 558.5, 256 =
+    559.3, 512 = 559.4. So 256 and 512 are best-or-tied on the Raphael, and 256
+    against 512 is flat there; 64 (an earlier run) was 11,780, far worse. So at
+    this measurement a generic default of 256 (or 512) would beat 128 on both
+    cards — but it is a revisit (below), not a change now, and it is not an
+    llc-derived rule.
   - No separate GEMM tile parameter exists (the tile is chosen by the kernel and
     the shape), so the "tile defaults" half has nothing tunable to derive from
     `llc`.
@@ -2150,14 +2150,9 @@ In order:
    - gemma's global layers take the non-flash path.
 
    **Raphael under RADV done 2026-12-01** (Qwen3-1.7B; same doc). infr prefilled
-   in its 128-row iGPU chunk, `llama-bench` in 512-row chunks. Against
-   llama.cpp:
-   - pp512 was −6%, −49% and −66% at d0, d8192 and d32768;
-   - tg64 was −8%, −21% and −33%.
-
-   At d32768 `attn_nc_fa_hd128` is 95% of prefill (item 2), and `attn_decode` is
-   77% of decode (168 ms a token, more than llama.cpp's whole 150 ms token). The
-   RX 7900 XTX and the CPU are not measured here.
+   in its 128-row iGPU chunk, `llama-bench` in 512-row chunks. The depth rows
+   and the per-op shares are in `perf/vulkan-long-context.md`. The RX 7900 XTX
+   and the CPU are not measured here.
 
 2. **Attention at depth.** B15 (`attn_decode` loses on gemma above d16384), B7
    (decode at depth: the design still open), the split-K and flash prefill
@@ -2244,17 +2239,17 @@ not attention).
    `main` at 07f85355, Raphael under RADV, Mesa 25.3.5, the iGPU's 128-row
    ubatch, nh 16 / nkv 8 / hd 128, each depth profiled once) put
    `attn_nc_fa_hd128` at 80.1% of device time at d8192 (112 dispatches × 75.6
-   ms) and 95.2% at d32768 (112 × 380.2 ms): about 117 and 91 GFLOP/s by
-   `4 · rows · kv · hd · nh`, about 21% and 16% of an estimated 563 GFLOP/s
-   peak. At that ubatch the grid is 4 tiles × 16 heads = 64 workgroups, 32 for
-   each of Raphael's 2 CUs, many more than either holds at once, so there is no
-   occupancy shortfall for a K split to fill, and split-K was not built.
-   GQA-shared tiles are now the tuning parameter `attn_nc_fa.gqa_heads` (1, 2 or
-   4; default 1): a workgroup takes 2 or 4 heads of one KV group, 16 or 8 rows
-   each (8 or 4 at head dim 512), so each staged K/V block serves that many
-   heads (`_g2`/`_g4` builds, bit-identical to the one-head tiles,
-   `attention_prefill_nc_fa_gqa_is_bit_identical`). Neither device gained from
-   them at 512 rows:
+   ms); the d32768 share and rate are in `perf/vulkan-long-context.md`. That is
+   about 117 GFLOP/s at d8192 by `4 · rows · kv · hd · nh`, about 21% of an
+   estimated 563 GFLOP/s peak. At that ubatch the grid is 4 tiles × 16 heads =
+   64 workgroups, 32 for each of Raphael's 2 CUs, many more than either holds at
+   once, so there is no occupancy shortfall for a K split to fill, and split-K
+   was not built. GQA-shared tiles are now the tuning parameter
+   `attn_nc_fa.gqa_heads` (1, 2 or 4; default 1): a workgroup takes 2 or 4 heads
+   of one KV group, 16 or 8 rows each (8 or 4 at head dim 512), so each staged
+   K/V block serves that many heads (`_g2`/`_g4` builds, bit-identical to the
+   one-head tiles, `attention_prefill_nc_fa_gqa_is_bit_identical`). Neither
+   device gained from them at 512 rows:
    - Raphael (RADV, Mesa 25.3.5), `attention_prefill_nc_fa_bench`, 3 alternated
      runs per value: within about 1% of the one-head tiles at every cell
      (Qwen3-1.7B shape 243.6 / 245.7 / 246.2 ms at d8192 and 993 / 1002 / 1002
@@ -2317,26 +2312,14 @@ not attention).
    - **Intel Xe1** (Vulkan0, i7-1355U, Mesa ANV 26.3.1; 128-row prefill chunks;
      pp reps 3 / 2 / 1 at d0 / d8192 / d32768, tg reps 3 / 2):
      - Qwen3-1.7B (16/8 heads): the cells are in `perf/devices/xe1-anv.md`.
-     - gemma-3-1b: every cell within 0.6%. pp512 gains +0.3%, +0.3% and +0.1% at
-       the three depths (379.5 → 380.5 at d0, 180.9 → 181.0 at d32768), with
-       ranges clear of G = 1's at d0 and d8192; a row is per device, though, and
-       Qwen3-4B below loses at depth.
-     - Qwen3-4B (32/8 heads):
-       - pp512 d0: 123.4 → 123.5, +0.1%.
-       - pp512 d8192: 44.3 → 44.4, +0.3%.
-       - pp512 d32768: 13.4 → 13.2, −1.5%. The ranges do not overlap (13.4 to
-         13.4 against 13.2 to 13.2).
-       - tg64 flat.
+     - gemma-3-1b and Qwen3-4B: the cells are in `perf/vulkan-long-context.md`.
 
      So the 32/8 model loses at depth, and no model wins shallow outside the
      noise.
 
    - **NVIDIA MX550** (Vulkan1, TU117, driver 620.73.04). Qwen3-1.7B does not
-     fit its 2.24 GiB, so Qwen3-0.6B and gemma-3-1b at depths each fits:
-     - Qwen3-0.6B: pp512 d0 898.3 → 901.1 (+0.3%), d4096 381.9 → 385.6 (+1.0%);
-       tg64 d0 and d4096 +0.1%.
-     - gemma-3-1b: pp512 d0 +0.0%, d8192 535.7 → 532.6 (−0.6%, one low G = 2
-       round), d16384 +0.0%; tg64 within 0.5%.
+     fit its 2.24 GiB, so Qwen3-0.6B and gemma-3-1b at depths each fits: the
+     cells are in `perf/vulkan-long-context.md`.
 
      The microbench's shallow gain does not reach the end-to-end rate.
 
@@ -2357,12 +2340,10 @@ not attention).
    (CHANGELOG). Not measured: the test-only `attn_flash_reg` BR64 build against
    bm32. **Measured 2026-11-30** on the RX 7900 XTX under that driver
    (Qwen3-1.7B Q4_K_M, `infr bench -p 512 -n 0 -d D -r 2`, `INFR_PROF_OPS=1`,
-   f16 and Q8_0 KV alternated twice under `agent-lock perf`):
-   `attn_flash_warp_bm32` is 80 to 82% of the device time at d8192 and 93 to 94%
-   at d32768, about 17.3 to 18.2 ms a dispatch there; pp512 runs 2900.5 to
-   3030.7 t/s at d8192 and 933.7 to 964.8 t/s at d32768. So on this card the
-   32-row flash tile is the long-context prefill cost, and the lever this list
-   ranks first in effect.
+   f16 and Q8_0 KV alternated twice under `agent-lock perf`); its share of
+   device time and pp512 at both depths are in
+   `perf/devices/rx7900xtx-amdwin.md`. So on this card the 32-row flash tile is
+   the long-context prefill cost, and the lever this list ranks first in effect.
 4. **The coopmat `nonfa` tier materializes the whole score matrix per chunk
    (read, certain; cost likely).** For hd ≠ 128 (gemma, qwen35) and windowed
    layers, `attention_prefill_nonfa` computes `[mpad × kv_pad]` scores including
@@ -4536,12 +4517,11 @@ LANDED and are deleted from here — what remains open is (b), width by workgrou
 count
 
 The largest remaining gap to llama.cpp is decode at depth, not prefill.
-Qwen3-30B-A3B Q4_K_M on a 7900 XTX against `llama-bench c629da5`, `tg128`
-infr/llama: **138.7 / 165.1** @d8192, **106.5 / 140.3** @d16384, **66.9 /
-112.1** @d32768 — 0.60× at depth while `pp512` holds parity. (Those are the
-PRE-slice-3a baselines; `INFR_NO_ATTN_DECODE=1` reproduces them.)
-`attn_partial_bda` is **59% of decode GPU time** at d32768 and scales exactly
-linearly with KV.
+Qwen3-30B-A3B Q4_K_M on a 7900 XTX against `llama-bench c629da5` loses at depth
+while `pp512` holds parity; the depth rows are in
+`perf/devices/rx7900xtx-radv.md`. (Those are the PRE-slice-3a baselines;
+`INFR_NO_ATTN_DECODE=1` reproduces them.) `attn_partial_bda` is **59% of decode
+GPU time** at d32768 and scales exactly linearly with KV.
 
 **Two designs are DECLINED — do not re-try either as written.** Both reached
 agreement with the reference (GQA bit-identically, the k-tile to 9.6e-7), so
@@ -4549,28 +4529,28 @@ they were correct, just slower:
 
 - **GQA head-grouping**, one workgroup per (KV-head, chunk) covering all
   `g = nh/nkv` query heads: cuts K/V traffic 8× (537 → 67 MB per layer-token)
-  and measures **329 µs against 177 µs — 1.87× SLOWER**. Grouping serializes 8
-  cross-lane reductions into one wave that previously ran on 8 CUs; the re-read
-  it eliminates was nearly free out of Infinity Cache. Not starvation either:
-  re-run at matched parallelism it measured 359 µs, with `attn_combine` going
-  24.5 → 146 µs on the 8× larger `pacc`. Fewer keys per workgroup also loses
-  (chunk 256 on the ungrouped kernel: 314 µs). So neither traffic nor occupancy
-  is the lever. Reverted; the tree is unchanged. **That verdict holds only while
-  a layer's K/V fits the last-level cache** (67 MB a layer there, against 96 MB
-  of Infinity Cache). Past it the repeated loads reach memory: Qwen3-8B (134 MB
-  a layer at d32768) gained 24% from grouping on the same card, with each head's
-  arithmetic kept so the output is bit-identical; it is the tuning parameter
+  and measures 1.87× slower (the timings are in `perf/playbook.md`). Grouping
+  serializes 8 cross-lane reductions into one wave that previously ran on 8 CUs;
+  the re-read it eliminates was nearly free out of Infinity Cache. Not
+  starvation either: the matched-parallelism re-run and the smaller-chunk
+  comparison are in `perf/playbook.md`, with `attn_combine` going 24.5 → 146 µs
+  on the 8× larger `pacc`. So neither traffic nor occupancy is the lever.
+  Reverted; the tree is unchanged. **That verdict holds only while a layer's K/V
+  fits the last-level cache** (67 MB a layer there, against 96 MB of Infinity
+  Cache). Past it the repeated loads reach memory: Qwen3-8B (134 MB a layer at
+  d32768) gained 24% from grouping on the same card, with each head's arithmetic
+  kept so the output is bit-identical; it is the tuning parameter
   `attn_split.decode_gqa_heads` (B-DECODE-GQA-LEFT,
   `perf/vulkan-long-context.md`).
 - **The LDS-staged K-tile** — the design `recorder.rs`'s
   `attention_kv_split_impl` comment names ("per-thread full dots, no cross-lane
   reductions, which is how llama.cpp wins that cell"). Best of four configs is
-  **2.7× slower** at d32768 (382 µs against the shipped 184). Not an
-  implementation miss: the ISA shows **0 cross-lane ops** against
-  `attn_partial_bda`'s 54, so the reduction really is gone — the LDS transpose
-  that buys its removal costs more than the reduction saved, because the K tile
-  has ZERO data reuse (every byte written once, read once) and time is monotone
-  in LDS budget (34 KB → 687 µs, 17 KB → 494, 9 KB → 382). Survives unwired as
+  slower than the shipped kernel; the timings and the LDS-budget ladder are in
+  `perf/playbook.md`. Not an implementation miss: the ISA shows **0 cross-lane
+  ops** against `attn_partial_bda`'s 54, so the reduction really is gone — the
+  LDS transpose that buys its removal costs more than the reduction saved,
+  because the K tile has ZERO data reuse (every byte written once, read once)
+  and time is monotone in LDS budget. Survives unwired as
   `tests/attn_ktile_probe.rs` + `shaders/attn_ktile.comp` because it is the
   measurement rig for the next attempt.
 
@@ -4635,7 +4615,7 @@ assuming).
   order — and on Qwen3.5-9B the output stays coherent and correct while
   splitting from the shipped text at generated byte 302 of 396, where shipped
   and `INFR_NO_ATTN_DECODE` are byte-equal. Verified BY KERNEL NAME that both
-  the static and replay gates honour it. Cost: −4.2% at d4096, −11.7% at d32768.
+  the static and replay gates honour it. Its cost is in `perf/playbook.md`.
 
 **Why the gains are model-shaped:** 4–7% on Qwen3-30B-A3B but ~0.5–1% on gemma
 and a wash on Qwen3.5-9B, because attention SHARE differs (2.9% of decode GPU
@@ -5531,13 +5511,8 @@ rediscovered:
   read, and fails it by name on a changed length or mtime. The small blocks that
   matter are experts: `Pageable::class` (`infr-cpu/src/paged.rs`) applies
   `MIN_PAGED_BYTES` to a whole expert bank and then cuts it per expert, so
-  expert blocks of a few hundred KiB are normal. Measured on this box (Linux,
-  warm page cache, so each read is a memcpy and the check's share is the largest
-  it gets), Qwen3-0.6B-Q4_K_M cut into equal blocks, 40 passes with the check on
-  and off interleaved in one process, three runs at load average 1.2-1.6:
-  `FileStamp::of` alone 96 ns; per block, 64 KiB +4.6% to +4.9% (about 100 ns on
-  2.1-2.2 µs), 256 KiB +0.65% to +1.24% (about 60-110 ns on 8.6-8.7 µs), 1 MiB
-  +0.02% to +0.50%. So at a realistic expert size the cost is about 1% of a
+  expert blocks of a few hundred KiB are normal. The measured costs are in
+  `perf/playbook.md`. So at a realistic expert size the cost is about 1% of a
   page-cache hit and less against a read that goes to disk. A cheaper form (stat
   once per request or per forward pass) was not built; it would give up catching
   a change between two reads of the same request. Windows' `metadata()`
@@ -6303,21 +6278,19 @@ scores one row's keys across the pool and keeps its top-k by a partial selection
 `crates/infr-llama/tests/dsv4_cpu_bench.rs` (one decode row at V4-Flash's
 geometry over random f16 caches, 32 threads, a quiet Ryzen 9 9950X3D):
 
-- **The attention re-reads the kept rows once per head.** At 64k context a CSA
-  layer now costs about 1.05-1.15 ms per token (indexer 0.36-0.39 ms, attention
-  0.71-0.77 ms) and an HCA layer 0.66-0.70 ms, so about 21 × 1.1 + 20 × 0.7 ≈ 37
-  ms per token over the compressed layers. The attention is flat in the context
-  (0.63-0.77 ms from 2k to 64k: it reads at most `top_k` compressed rows); about
-  0.2 ms of it is the raw window and the op's fixed costs (the HCA layer at 2k,
-  16 compressed rows, takes 0.23-0.24 ms). The rest is 64 heads each streaming
-  the same 512 converted rows (1 MiB of f32) twice, for the dot and the weighted
-  sum: one task is one head (`Op::Attention`'s dispatch), so V4's single KV head
-  is read 64 times from L2/L3. Grouping the heads that share a KV head into one
-  task, each kept row loaded once and dotted with every head's query, would cut
-  that traffic by the group size. It changes the attention dispatch every model
-  uses, so it needs its own measurement across models; the per-head arithmetic
-  would not change, so `attention_blocks_match_one_pair_per_task_bitwise` and
-  the two-segment concatenation test keep their bit-for-bit checks.
+- **The attention re-reads the kept rows once per head.** The layer costs at 64k
+  context, and the split between the indexer and the attention, are in
+  `perf/cpu.md`. The attention is flat in the context (it reads at most `top_k`
+  compressed rows); part of it is the raw window and the op's fixed costs. The
+  rest is 64 heads each streaming the same 512 converted rows (1 MiB of f32)
+  twice, for the dot and the weighted sum: one task is one head
+  (`Op::Attention`'s dispatch), so V4's single KV head is read 64 times from
+  L2/L3. Grouping the heads that share a KV head into one task, each kept row
+  loaded once and dotted with every head's query, would cut that traffic by the
+  group size. It changes the attention dispatch every model uses, so it needs
+  its own measurement across models; the per-head arithmetic would not change,
+  so `attention_blocks_match_one_pair_per_task_bitwise` and the two-segment
+  concatenation test keep their bit-for-bit checks.
 - **The bench pays a pool wake per op.** It executes each op as its own graph,
   so the pool's workers have parked between ops; in a decode they would still be
   spinning. The fixed 0.2 ms above is an upper bound for that reason.
@@ -6348,18 +6321,12 @@ geometry over random f16 caches, 32 threads, a quiet Ryzen 9 9950X3D):
   not bounded further. None of it was timed on a V4 chunk at V4-Flash's
   geometry; `dsv4_cpu_op_bench` times one decode row.
 - **Batched prefill: measured on the synthetic file and on one expert layer, not
-  on the real file.** `dsv4_cpu_fixture_bench` (synthetic, 512 tokens): 1589.1 /
-  1620.2 ms one position per graph against 27.9 / 27.5 ms batched, nearly all
-  per-graph fixed cost. `dsv4_cpu_moe_prefill_bench` (one V4-Flash routed-expert
-  layer, Q2_K banks in RAM, `INFR_DSV4_MOE_BENCH=1`): 0.63 / 0.62 ms per row in
-  a 1024-row chunk (the default height) and 0.81 in a 512-row one, against 5.73
-  / 5.70 ms one row at a time; 2.8 at 64 rows, barely any gain at 16 (each row's
-  experts are mostly distinct). The one-row baseline repeats one row, so its
-  experts stay warm in L3: conservative. The real file streams its banks from
-  disk, where a chunk reads each routed expert once for all its rows. On the
-  real file (§ B-DSV4-REAL) a 5-token prompt prefills in 16.21 s at a 12 GB
-  arena, most of it the first read of every dense weight; whether the default
-  chunk height is right for a long prompt there was not measured.
+  on the real file.** The figures are in `perf/cpu.md`. The one-row baseline
+  repeats one row, so its experts stay warm in L3: conservative. The real file
+  streams its banks from disk, where a chunk reads each routed expert once for
+  all its rows. On the real file (§ B-DSV4-REAL) the figures are in
+  `perf/cpu.md` too; whether the default chunk height is right for a long prompt
+  there was not measured.
 - **The rings' round trip** (§ B-DSV4-WIRING) is per token but not O(context):
   it was not measured here.
 
@@ -6486,7 +6453,7 @@ is left:
   reduction with an `n_used`-element copy, so it can only be faster; also not
   measured.
 
-### B-DSV4-REAL — the shipped V4 file runs on CPU at 1.28 s a token (12 GB cache); its numbers are unverified (2026-08-13, run 2026-11-16)
+### B-DSV4-REAL — the shipped V4 file runs on CPU (2026-08-13, run 2026-11-16)
 
 **Tag:** deepseek · streaming · **Blocked on:** nothing
 
@@ -6500,29 +6467,18 @@ to forty in words." with `--max-new 48`. Those are the only two prompts run.
 
 **Speed, before and after 2026-11-16's fixes** (CPU, Ryzen 9950X3D, 32 threads,
 the box has a Samsung SSD 980 1TB and a KINGSTON SNVS1000G; which one holds the
-HF cache was not checked):
-
-| tree       | cache           | prefill (5 tok) | decode        |
-| ---------- | --------------- | --------------- | ------------- |
-| `879a8677` | 12g             | 147.09 s        | 123338 ms/tok |
-| this fix   | 12g             | 16.21 s         | 1284 ms/tok   |
-| this fix   | default 21.6 GB | 16.03 s         | 1199 ms/tok   |
-
-The decode figure is the run's average over 9 to 10 tokens, the first decode
-token included; across tokens 2-9 of the 12g run it was 1.15 s a token (the
-`max-new 1` and `max-new 9` runs differenced). On the 48-token default run it
-was 815 ms a token as the 21.6 GB arena warmed (72.8% expert hits).
+HF cache was not checked). The table is in `perf/cpu.md`.
 
 **Where a decode token's time went.** Before: every expert bank was ONE block of
 704.6 MB, so a routed expert dragged in its whole bank; 4 forward passes read
 336.11 GB of banks (477 reads) plus 24.83 GB of dense weights, which the
 proportional budget split had left few slots, at about 0.70 GB/s — about 90 GB
-per token. After (12g, tokens 2-9): 292.5 expert reads of 2.75 MB a token (0.805
-GB), 481.5 expert hits (62%), no dense reads at all (every whole weight
-resident, 0 evictions), 0.84 s a token waiting on residency and about 0.31 s of
-compute. The disk-bound estimate — 0.805 GB at the 1.05 GB/s four concurrent
-reads reach on this drive (measured with a standalone positioned-read bench) —
-is 0.77 s, plus compute 1.08 s against 1.15 s measured.
+per token. After (12g, tokens 2-9): 292.5 expert reads of 2.75 MB a token, 481.5
+expert hits (62%), no dense reads at all (every whole weight resident, 0
+evictions), 0.84 s a token waiting on residency and about 0.31 s of compute. The
+disk-bound estimate — the per-token expert bytes at the drive's measured four
+concurrent-read rate (a standalone positioned-read bench) — is 0.77 s, plus
+compute 1.08 s against 1.15 s measured.
 
 **Not established: any NUMBER the graph computes on this file.** The synthetic
 oracle (§ B-DSV4-ORACLE) says the emit computes what llama.cpp computes on small
@@ -6538,11 +6494,11 @@ and Metal refuse the file's first compressed layer by name.
 
 **What is left, ranked:**
 
-- **Decode is disk-bound on expert misses** (0.805 GB a token at 12g). A bigger
-  cache helps only as it warms. Levers not built: overlapping the next pin wave
-  with compute (routing for layer l is only known after its attention, so this
-  would be the down bank's reads behind the gate/up GEMMs, or a speculative
-  prefetch from the previous token's routing); unbuffered reads
+- **Decode is disk-bound on expert misses at the 12g cache.** A bigger cache
+  helps only as it warms. Levers not built: overlapping the next pin wave with
+  compute (routing for layer l is only known after its attention, so this would
+  be the down bank's reads behind the gate/up GEMMs, or a speculative prefetch
+  from the previous token's routing); unbuffered reads
   (`FILE_FLAG_NO_BUFFERING`), which would also stop the double caching below.
 - **Compute is about 0.31 s a token** and was not profiled per op on this file.
 - **Prefill of a cold model reads every whole weight once** (7.6 GB of dense
@@ -7209,17 +7165,10 @@ llama.cpp's **Vulkan** backend, same GGUF, `build: c629da5 (417)`. `infr` rows
 are the means of three reps with the arms ALTERNATED (`INFR_NO_MLA_SG` toggled
 between reps, not run in blocks):
 
-| bench       | before (scalar `mla`) | after (`mla_sg`)       | gain  | llama.cpp Vulkan | ratio now |
-| ----------- | --------------------- | ---------------------- | ----- | ---------------- | --------- |
-| pp512       | 965.8 [963.3–969.7]   | 1035.5 [1030.2–1042.8] | 1.07× | 4470.77 ± 100.32 | 4.3×      |
-| pp2048      | 671.3 [670.6–672.0]   | 851.1 [847.2–855.4]    | 1.27× | 4001.94 ± 13.56  | 4.7×      |
-| tg64        | 111.6 [111.5–111.8]   | 128.7 [127.9–129.4]    | 1.15× | 225.73 ± 7.17    | 1.8×      |
-| tg64 @ 2048 | 6.3 [6.3–6.3]         | 11.9 [11.9–11.9]       | 1.89× | 216.52 ± 2.95    | 18×       |
-
-The pre-7e778ee numbers this entry used to carry (975.5 / 673.4 / 111.2 / 6.3)
-are within noise of the "before" column, so the doubled-residual fix moved
-throughput by nothing — it removed one `Op::Add` per layer against a kernel that
-was 90%+ of the frame.
+The table is in `perf/devices/rx7900xtx-radv.md`. The pre-7e778ee numbers this
+entry used to carry are within noise of the "before" column, so the
+doubled-residual fix moved throughput by nothing — it removed one `Op::Add` per
+layer against a kernel that was 90%+ of the frame.
 
 **What shipped: `mla.comp`'s `-DMLA_SG` builds** (`mla_sg`, `mla_sg_ff`,
 `mla_sg_bias`, `mla_sg_ff_bias`), selected by `gemm::mla_sg_tier` and dispatched
@@ -7266,21 +7215,21 @@ split-K arm buys the decode rows only.
 **Measured and NOT shipped: holding the fetched K across the barrier.** V is the
 leading `kv_lora_rank` columns of the same K row, so the V accumulation re-reads
 columns the score loop already fetched. Holding them in registers
-(`kk[MLA_SG_KB][MLA_SG_VSLOTS]`) was implemented and benched at `MLA_SG_KB` = 8:
-pp512 857.2, pp2048 955.3, tg64 130.9, tg64 @ 2048 13.8 — i.e. **+12% pp2048 and
-+17% tg64@2048 against the shipped form, but −18% pp512**, a regression against
-the kernel it replaces on the short-prompt row. Shipped the form that regresses
-nothing and recorded the trade here rather than defending a 12% prefill loss.
+(`kk[MLA_SG_KB][MLA_SG_VSLOTS]`) was implemented and benched at `MLA_SG_KB` = 8;
+the figures and the trade are in `perf/playbook.md`. It regressed against the
+kernel it replaces on the short-prompt row, so the form that regresses nothing
+shipped.
 
 The mechanism is NOT understood, and the obvious hypothesis is RULED OUT:
 `RADV_DEBUG=shaderstats` reports **96 VGPRs and 0 scratch for BOTH forms** (the
 mla build is the largest compute shader in the dump — code size 18548 held vs
 14692 re-reading), so occupancy per SIMD is identical and register pressure
 cannot be the explanation. Trimming the provably-dead fifth held slot moved
-pp512 by 3 t/s (857.2 vs 854), which also says registers are not the lever.
-Whoever picks this up: the two forms differ only in the V loop, so a selection
-on `rows`/`kv_len` (the way `flash_min_rows` and the `rows >= 64` gates already
-work for `Op::Attention`) would take both wins — but find the mechanism first.
+pp512 by 3 t/s against the untrimmed held form, which also says registers are
+not the lever. Whoever picks this up: the two forms differ only in the V loop,
+so a selection on `rows`/`kv_len` (the way `flash_min_rows` and the `rows >= 64`
+gates already work for `Op::Attention`) would take both wins — but find the
+mechanism first.
 
 **Not tried, and the next cheap idea:** `kread` issues one dword load per column
 and throws half of it away — the f16 cache packs two adjacent columns per
@@ -7343,18 +7292,12 @@ while the doubled residual was still in the tree:
 
 **1. Taking every activation off int8 did not fix the output, and barely moved
 the agreement.** Whole-vocab CPU-vs-Vulkan logits cosine on llama.cpp's own 56
-token ids for the sky-scattering paragraph, one model load per row:
+token ids for the sky-scattering paragraph, one model load per row. The rows,
+the cosines and their pp512/tg64 prices are in `perf/playbook.md`.
 
-| activation route                                                     | cos(cpu, vk) | pp512     | tg64  |
-| -------------------------------------------------------------------- | -----------: | --------- | ----- |
-| int8 `quant_q8` + dp4a mmq (shipping default)                        |       0.9385 | 977.6 t/s | 111.5 |
-| f16 (`INFR_NO_MMQ=1` → coopmat GEMM, f16 A staging)                  |       0.9503 | 968.0 t/s | 111.6 |
-| f32 (`INFR_NO_COOPMAT=1 INFR_NO_MMQ_FALLBACK=1 INFR_MOE_SMALL_M=64`) |       0.9625 | 708.6 t/s | 111.2 |
-
-All three still degenerated end to end. The perf column is the honest price of
-each: f16 costs **1.0% of pp512**, f32 costs **27.5%** — the latter reproducing
-the −28% the reverted `exact_linear_acts` flag measured, which is the
-corroboration that this row really is the all-f32-activation route.
+All three still degenerated end to end. The perf column there is the honest
+price of each, and the f32 row is the all-f32-activation route the reverted
+`exact_linear_acts` flag measured.
 
 Coverage was checked rather than assumed. `mmq` off removes the only int8
 dense-Linear arm a Q4_K prefill can take on this box (`nc_mmq` needs
@@ -7420,13 +7363,13 @@ shown to go red before being trusted.
 
 #### Considered and declined
 
-**Landing the f16 activation route for `cfg.deepseek2`.** It is nearly free
-(1.0% of pp512, measured above, vs 27.5% for f32) and its matmul really is more
-accurate than int8. Declined: it did not fix the reported bug (the residual
-did), its CPU-agreement gain was not even monotone across prompt lengths (worse
-than int8 at len 16 and 32, better at 56), and upstream ships int8 on this exact
-path. The lever already exists as `INFR_NO_MMQ` if a later slice wants to A/B it
-again — nothing needs to be built.
+**Landing the f16 activation route for `cfg.deepseek2`.** It is nearly free (the
+pp512 prices are in `perf/playbook.md`) and its matmul really is more accurate
+than int8. Declined: it did not fix the reported bug (the residual did), its
+CPU-agreement gain was not even monotone across prompt lengths (worse than int8
+at len 16 and 32, better at 56), and upstream ships int8 on this exact path. The
+lever already exists as `INFR_NO_MMQ` if a later slice wants to A/B it again —
+nothing needs to be built.
 
 #### Coverage gaps, stated plainly
 
@@ -10471,12 +10414,8 @@ level with llama.cpp on Qwen3-1.7B and LFM3-1.7B Q4_K_M and decode is within
 about 6%. What is left, from `INFR_PROF_OPS=1` on one warm pp512 forward of the
 final build, 16 threads:
 
-- **Qwen3-1.7B, 435.4 ms**: the 2048x6144 Q4_K gate/up GEMMs 138.17 ms (2467.3
-  us per call, 12.86 GFLOP each, about 5.2 TOPS int8), `Attention` 77.63 ms
-  (2772.4 us per layer), the 2048x2048 Q4_K Linears 53.02 ms, the Q6_K
-  `ffn_down` 43.68 ms, `GatedAct` 18.17 ms. LFM3-1.7B measured 399.4-444.8 ms
-  over three forwards in the same window (the box was not quiet: other sessions
-  share it), the 2048x7680 gate/up 148.70-165.23 ms of it.
+- **Qwen3-1.7B pp512**: the per-op breakdown, and LFM3-1.7B's window in the same
+  profile, are in `perf/cpu.md`.
 - **Attention.** Single-threaded on a Qwen3 pp512 layer (34.49 ms): taking the
   `exp` out left 32.62 ms, taking the PV accumulation out as well left 20.37 ms,
   so the q·k dots and their bookkeeping are about 60% and PV about a third
@@ -10485,27 +10424,25 @@ final build, 16 threads:
   each dot keeping `dot`'s eight-lane FMA order so the result stays
   bit-identical) is the untried next step; see "considered and declined" for
   what did not help.
-- **Decode** (Qwen3-1.7B tg128 56.72-56.83 against llama.cpp's 59.88-60.24;
-  single-threaded it is level: 31.66 against 31.82 tg32). The gap is in scaling
-  past 8 threads; not profiled further. Candidates: the per-op handoff (about
-  480 ops per token), the serial ops between the GEMVs, and the activation
-  quantization the q/k/v and gate/up Linears each redo on the same input
-  (`quantize_q8` measured 1.27 us per 2048-element row, so at most a fraction of
-  a millisecond per token).
+- **Decode**: Qwen3-1.7B's tg128 against llama.cpp, and the single-threaded
+  comparison, are in `perf/cpu.md`. The gap is in scaling past 8 threads; not
+  profiled further. Candidates: the per-op handoff (about 480 ops per token),
+  the serial ops between the GEMVs, and the activation quantization the q/k/v
+  and gate/up Linears each redo on the same input (`quantize_q8` measured 1.27
+  us per 2048-element row, so at most a fraction of a millisecond per token).
 - **A fresh process's first forward pays the mmap page-in**: about 3 s on
-  Qwen3-1.7B whatever the thread count (single-thread pp512 first rep 70.37 t/s
-  against 118.05-118.16 warm; 16 threads, pp64 first rep 20.18 t/s against
-  1076.55-1096.52), so the soft faults serialize. `infr bench` pp runs no longer
-  show it (the warmup is the timed prompt itself; Qwen3-30B-A3B's first pp512
-  rep 417.37 against 415.36-418.04), but a real first request does. The CPU
-  bench's warmup is now a whole timed rep, so a MoE model's first tg rep no
-  longer pays for experts the one-token warmup never routed to (Qwen3-30B-A3B
-  tg64 reps 3.68, 26.24, 25.24 and 3.66, 27.58, 27.68 before; 26.53, 27.02,
-  27.20 and 27.32, 27.43, 27.17 after). Windows gets no `WillNeed` hint (the
-  `madvise` in `Gguf::map_and_parse` is `cfg(unix)`); whether
-  `PrefetchVirtualMemory` maps pages in or only reads them into the standby list
-  (the file is already cached on a re-run, so the second would not help) was not
-  tested.
+  Qwen3-1.7B whatever the thread count (single-thread pp512's first rep is in
+  `perf/cpu.md`; 16 threads, pp64 first rep 20.18 t/s against 1076.55-1096.52),
+  so the soft faults serialize. `infr bench` pp runs no longer show it (the
+  warmup is the timed prompt itself; Qwen3-30B-A3B's first pp512 rep 417.37
+  against 415.36-418.04), but a real first request does. The CPU bench's warmup
+  is now a whole timed rep, so a MoE model's first tg rep no longer pays for
+  experts the one-token warmup never routed to (Qwen3-30B-A3B tg64 reps 3.68,
+  26.24, 25.24 and 3.66, 27.58, 27.68 before; 26.53, 27.02, 27.20 and 27.32,
+  27.43, 27.17 after). Windows gets no `WillNeed` hint (the `madvise` in
+  `Gguf::map_and_parse` is `cfg(unix)`); whether `PrefetchVirtualMemory` maps
+  pages in or only reads them into the standby list (the file is already cached
+  on a re-run, so the second would not help) was not tested.
 - **Thread placement is Windows only.** The spin pool's threads select CPU sets
   naming one logical processor per allowed core
   (`infr_plat::cpu::spread_placement`) when they fit one per core. Linux and
@@ -10629,16 +10566,9 @@ near-zero-probability experts.
 `q4k_block`/`q5k_block`/`q6k_block`/`q8_0_block`, which repeat the bit layouts
 `infr_gguf::dequant::factor_block` owns; the other six affine formats go through
 `factor_block` + `expand_factored` (the decode `bytes_to_f32` uses). Routing the
-four through the shared pair was tried and measured slower, interleaved, warm
-`tg64` reps on the Windows box: ERNIE-4.5-21B-A3B 12.13-12.19 t/s against
-24.75-25.68 for the hand-written decoders, with `factor_block` and
-`expand_factored` `#[inline(always)]`, one call site per format with a literal
-dtype, the block geometry a `const`, and the dot accumulating in registers; an
-earlier shared build without the per-format call sites measured Qwen3-30B-A3B
-10.33-10.89 against 26.20-26.88. A single-thread microbenchmark (since deleted)
-put the shared Q4_K decode at 78-79 ns per block against 52-55 hand-written and
-Q6_K at 79-82 against 105-108, so it does not account for the whole production
-gap; the cause was not found. The duplication is held by
+four through the shared pair was tried and measured slower; the figures are in
+`perf/cpu.md`, and the microbenchmark did not account for the whole production
+gap. The cause was not found. The duplication is held by
 `decode_span_matches_bytes_to_f32_bitwise` and the two dot tests, which compare
 every format bit for bit against `bytes_to_f32`. Closing it means finding what
 the shared form costs in the multi-threaded expert GEMM (a profile of
@@ -10652,12 +10582,12 @@ cheap as the hand-written ones, then deleting the four copies.
 `dequant_row::dequant_dot_rows` decodes only the formats with a factored form.
 Every other dtype — the IQ and TQ quants, MXFP4 (gpt-oss's expert banks), NVFP4,
 Q2_0 — still takes `dot(&bytes_to_f32(row, dt), x)` per weight row per routed
-expert on a single-token MoE step, the allocation-heavy path that made ERNIE and
-Qwen3 decode 3.4-3.5× slower before the affine formats moved off it. Not
-measured on a model in those formats (none is cached on the Windows box). The
-fix is the same shape: a per-block f32 decode into a stack span from the
-codebook decoders `dequant_codebook` already has, held bit for bit against
-`bytes_to_f32`.
+expert on a single-token MoE step, the allocation-heavy path behind the decode
+slowdown before the affine formats moved off it (the figure is in
+`perf/cpu.md`). Not measured on a model in those formats (none is cached on the
+Windows box). The fix is the same shape: a per-block f32 decode into a stack
+span from the codebook decoders `dequant_codebook` already has, held bit for bit
+against `bytes_to_f32`.
 
 ### B179 — what keeping one CPU backend per model left (2026-11-15)
 
@@ -10715,20 +10645,18 @@ verified:
 
 **Tag:** perf · cpu · moe
 
-Reproduced on the old build (HEAD 62f85532): warm pp512 reps 78-89 t/s at the
-default budget against 115-125 at `repack_mb=0`, `Op::MoeFfn` 155 ms per layer
-against 82 ms (per-op profile). On the new build the two settings measure the
-same (449-463 t/s both, two pairs interleaved). The only thing the budget
-changed on ERNIE was whether the dense Q6_K packs were kept (the MoE split
-gate/up never used a pack); the MoE GEMMs it slowed then allocated a few dozen
-buffers per 8-row group per call (`vec_dot_q4k_batch8_ilv_vnni`, blocks of 20 KB
-and more, above the heap's low-fragmentation sizes) and faulted fresh pages for
-each stage buffer. Those allocations are gone and the Q6_K pack cache was
-removed, so the plausible mechanism (heap behaviour under the retained packs)
-can no longer be tested on the current code. Sampled with `typeperf` over each
-whole run (model load included), the old build averaged 353% user CPU at the
-default budget and 493% at 0, of the 1600% its 16 threads could use: it was
-mostly waiting, not computing. Kept as a surprise, not a bug.
+Reproduced on the old build (HEAD 62f85532): the figures are in `perf/cpu.md`,
+along with the new build's. The only thing the budget changed on ERNIE was
+whether the dense Q6_K packs were kept (the MoE split gate/up never used a
+pack); the MoE GEMMs it slowed then allocated a few dozen buffers per 8-row
+group per call (`vec_dot_q4k_batch8_ilv_vnni`, blocks of 20 KB and more, above
+the heap's low-fragmentation sizes) and faulted fresh pages for each stage
+buffer. Those allocations are gone and the Q6_K pack cache was removed, so the
+plausible mechanism (heap behaviour under the retained packs) can no longer be
+tested on the current code. Sampled with `typeperf` over each whole run (model
+load included), the old build averaged 353% user CPU at the default budget and
+493% at 0, of the 1600% its 16 threads could use: it was mostly waiting, not
+computing. Kept as a surprise, not a bug.
 
 ### B181 — the Diffusion-Gemma Q6_K lm_head now packs per call instead of from a session cache (2026-11-14)
 
@@ -11112,12 +11040,8 @@ Vulkan1 126.3 against 186.83; CPU tg128 49.6 against 56.64).
     would make it say so.
 - **CPU: closed for prefill, LFM3 decode level** (2026-11-15, CHANGELOG: the
   spin pool's threads had been sharing cores, and the decode Q4_K/Q6_K dots took
-  a horizontal sum per sub-block). Two interleaved rounds of four reps:
-  LFM3-1.7B pp512 1226.86-1251.96 and 1069.51-1206.10 t/s against llama.cpp's
-  1135.79-1193.56 and 1112.89-1159.61, tg128 59.36 and 59.62 against
-  53.95-61.40; Qwen3-1.7B pp512 1078.38-1111.61 and 1026.68-1143.06 against
-  1128.14-1141.88 and 1120.53-1151.13, tg128 56.83 and 56.72 against
-  59.88-60.24. What is left on the CPU is in B173.
+  a horizontal sum per sub-block). The figures are in `perf/cpu.md`. What is
+  left on the CPU is in B173.
 
 **Open, measured once:**
 
@@ -11136,15 +11060,9 @@ Vulkan1 126.3 against 186.83; CPU tg128 49.6 against 56.64).
 
 **Considered and declined, with what was measured:**
 
-- **Tiles for the dp4a K-quant GEMM on the integrated GPU** (Qwen3-1.7B pp512,
-  one rep each, before the attention change; per-call gate/up and Q6_K
-  `ffn_down`): 64 tokens x 128 rows, 8x8 per thread, 128 threads: 183.1 t/s, 8.0
-  / 4.9 ms; **128 x 64, 8x8, 128 threads (shipped): 187.4 t/s, 8.0 / 4.1 ms**;
-  128 x 128, 8x8, 256 threads: 184.7 t/s; 128 x 128, 16x8 per thread: 94.9 t/s
-  (17.7 ms gate/up, spills); 128 x 64, 8x4, 256 threads: 155.6 t/s; 128 x 64,
-  16x4: 183.2 t/s; 64 x 64 with four k blocks per step: 104.3 t/s; 128 x 64 with
-  one k block per step: 173.2 t/s. A required subgroup size of 32 measured
-  identical (187.6 t/s): the driver already picks wave32.
+- **Tiles for the dp4a K-quant GEMM on the integrated GPU**: the sweep is in
+  `perf/playbook.md`. A required subgroup size of 32 measured identical: the
+  driver already picks wave32.
 - **Plain `dotPacked4x8EXT` plus an add instead of the saturating accumulate**
   in the old mmq kernel: the gate/up call went from 13.6 to 14.5 ms; the
   saturating form maps to the native instruction on this driver.
@@ -11944,9 +11862,8 @@ S3/S4 work and not re-read for this entry:
    leg holds them to the scalar bits (`tier_tests`, `op_hashes`) and prints
    their speed against scalar (`kbench:` lines); the `cpu-bench-macos` job
    prints the whole model's (`mbench:`). Measured on shared runners on
-   2026-11-19 (`docs/math.md`, aarch64, has the tables): Qwen3-0.6B Q4_K_M
-   decodes about 8.5x faster than scalar and prefills only about 1.9x (pp512
-   about 100 t/s). **Next for prefill: an aarch64 packed or tiled GEMM** for the
+   2026-11-19 (`docs/math.md`, aarch64, has the tables; the figures are in
+   `perf/cpu.md`). **Next for prefill: an aarch64 packed or tiled GEMM** for the
    batch path; that this is where prefill time still is, is an inference from
    the low prefill gain and speed, not a measured profile. Still scalar on
    aarch64, in rough order of use: Q5_K (`Q5_K_M`), the native-32-block batch
@@ -12947,19 +12864,18 @@ ERNIE-4.5-21B-A3B's MoE prefill (quiet machine, 2026-11-19). The exact sparse
 dot (`kernels/hi.rs`, 2026-11-19) evaluates the same expression from the codes'
 weight elements alone, with no output bit changed, and brought every prefill
 back to within the noise of the build before the split, native and baseline
-(`docs/cpu-activations.md`, "Speed with the exact sparse dot": medians -0.69% to
-+1.43% against `1b16e66b`, against an A-against-A noise of up to 1.22%). What is
-left: gemma-3-1b's FFN-down layers at about 5 ms of an 850 ms forward in the
-per-op profile, and the grid formats (B223). At 8 the split is somewhat better
-(ERNIE-4.5-0.3B's position 1, which attends to position 0's value row, reaches
-0.029 against 0.13 at 16 and 0.19 before) but measured 14 to 17% slower
-Qwen3-1.7B pp512 in three disturbed pairs with the one-block kernel calls; it
-fires on several times as many blocks, and what that costs with the exact sparse
-dot is not measured. At 32 Qwen3-1.7B pp512 was level in this branch's rounds,
-but 32 is the last ratio that still fixes ERNIE's and SmolLM3's first tokens (64
-leaves them at 0.61 and 0.30), so it has no margin. Do not raise the ratio;
-whether 8 is now affordable is open (a measurement, then the owner's call: it
-changes output bits).
+(`docs/cpu-activations.md`, "Speed with the exact sparse dot"; the medians and
+the A-against-A noise are in `perf/cpu.md`). What is left: gemma-3-1b's FFN-down
+layers at about 5 ms of an 850 ms forward in the per-op profile, and the grid
+formats (B223). At 8 the split is somewhat better (ERNIE-4.5-0.3B's position 1,
+which attends to position 0's value row, reaches 0.029 against 0.13 at 16 and
+0.19 before) but measured 14 to 17% slower Qwen3-1.7B pp512 in three disturbed
+pairs with the one-block kernel calls; it fires on several times as many blocks,
+and what that costs with the exact sparse dot is not measured. At 32 Qwen3-1.7B
+pp512 was level in this branch's rounds, but 32 is the last ratio that still
+fixes ERNIE's and SmolLM3's first tokens (64 leaves them at 0.61 and 0.30), so
+it has no margin. Do not raise the ratio; whether 8 is now affordable is open (a
+measurement, then the owner's call: it changes output bits).
 
 **One position the split made worse, looked at (2026-11-19).** Qwen3-0.6B
 position 18 of `cpu_act_quant`'s first prompt (KL 0.109 before the split, 0.402

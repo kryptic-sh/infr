@@ -692,6 +692,51 @@ quant formats **Q4_K_M / Q5_K_M / Q6_K / Q4_0 / Q2_K / IQ4_XS / Q8_0 / BF16**
 (each decoded on-device via hand-written SPIR-V, byte-identical to the CPU
 dequant).
 
+## Individual measurements moved from the backlog
+
+Each entry names its metric, model, driver and date as the source gave them.
+
+### Decode at depth, pre-slice-3a (`backlog.md` B7)
+
+Measured 2026-08-02; driver not stated in the source. Qwen3-30B-A3B Q4_K_M on
+the RX 7900 XTX against `llama-bench c629da5`, `tg128` infr / llama.cpp:
+
+| Depth | infr  | llama.cpp |
+| ----- | ----- | --------- |
+| 8192  | 138.7 | 165.1     |
+| 16384 | 106.5 | 140.3     |
+| 32768 | 66.9  | 112.1     |
+
+That is 0.60× at depth while `pp512` holds parity. These are the PRE-slice-3a
+baselines; `INFR_NO_ATTN_DECODE=1` reproduces them.
+
+### Split-K window and tile defaults (`backlog.md` B-LLC-S3-S5-LEFT)
+
+2026-12-02; driver not stated in the source. Qwen3-0.6B Q4_K_M pp512 with
+`INFR_TUNE_NO_ROWS=1`, under `agent-lock perf`; the card's `llc` is 102,112,680
+B (97.4 MiB).
+
+- `split_k.scale_by_cu`: generic `false` 13,053 t/s against `true` 12,649
+  (−3.1%).
+- `split_k.fixed_grid` (with `scale_by_cu=false`, interleaved in one window):
+  128 (generic) 13,056 t/s, 256 13,347 t/s, 512 13,368 t/s. So 256 and 512 both
+  beat 128 by ≈ 2.2%, and 512 is +0.2% over 256; 64 (an earlier run) was 11,780
+  t/s.
+
+### DeepSeek-V2-Lite MLA scalar tier (`backlog.md` B-DSHW-MLA-SCALAR-TIER)
+
+Re-measured 2026-08-12 on the RX 7900 XTX under RADV;
+`JenniSD/DeepSeek-V2-Lite-Chat-Q4_K_M-GGUF`; oracle `llama-bench` Vulkan,
+`build: c629da5 (417)`. infr rows are the means of three reps with the arms
+alternated (`INFR_NO_MLA_SG` toggled between reps):
+
+| bench       | before (scalar `mla`) | after (`mla_sg`)       | gain  | llama.cpp Vulkan | ratio now |
+| ----------- | --------------------- | ---------------------- | ----- | ---------------- | --------- |
+| pp512       | 965.8 [963.3–969.7]   | 1035.5 [1030.2–1042.8] | 1.07× | 4470.77 ± 100.32 | 4.3×      |
+| pp2048      | 671.3 [670.6–672.0]   | 851.1 [847.2–855.4]    | 1.27× | 4001.94 ± 13.56  | 4.7×      |
+| tg64        | 111.6 [111.5–111.8]   | 128.7 [127.9–129.4]    | 1.15× | 225.73 ± 7.17    | 1.8×      |
+| tg64 @ 2048 | 6.3 [6.3–6.3]         | 11.9 [11.9–11.9]       | 1.89× | 216.52 ± 2.95    | 18×       |
+
 ## Weights that do not fit memory — the mmap/page-cache baseline
 
 The phase-0 measurement for the tiered weight pager

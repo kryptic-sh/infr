@@ -483,6 +483,41 @@ At that depth the one-head pass 1 runs 7.7 ms a call as the static build
 grouped builds run 6.4 ms. Where the one-head build is slow is
 B-DECODE-ATTN-REPLAY-DEPTH.
 
+## Prefill GQA-shared tiles on the Xe1 and MX550 (2026-11-30)
+
+The prefill counterpart of the decode parameter above: `attn_nc_fa.gqa_heads`
+has one workgroup take 2 or 4 query heads of a KV group, so each staged K/V
+block serves that many heads. Measured 2026-11-30; release build of `main` from
+that date; Intel Xe1 under Mesa ANV 26.3.1 (i7-1355U) and NVIDIA MX550 (TU117,
+driver 620.73.04). `infr bench <gguf> --dev D -p 512 -n 0 -d DEPTH -r REPS`,
+`INFR_TUNE=attn_nc_fa.gqa_heads=G`, G = 1 and 2 in three rounds ordered 1 2 / 2
+1 / 1 2, 128-row prefill chunks; pp reps 3 / 2 / 1 at d0 / d8192 / d32768.
+
+| Device | Model      | Depth | G=1 → G=2     | Change |
+| ------ | ---------- | ----- | ------------- | ------ |
+| Xe1    | gemma-3-1b | 0     | 379.5 → 380.5 | +0.3%  |
+| Xe1    | gemma-3-1b | 8192  | —             | +0.3%  |
+| Xe1    | gemma-3-1b | 32768 | 180.9 → 181.0 | +0.1%  |
+| Xe1    | Qwen3-4B   | 0     | 123.4 → 123.5 | +0.1%  |
+| Xe1    | Qwen3-4B   | 8192  | 44.3 → 44.4   | +0.3%  |
+| Xe1    | Qwen3-4B   | 32768 | 13.4 → 13.2   | −1.5%  |
+| MX550  | Qwen3-0.6B | 0     | 898.3 → 901.1 | +0.3%  |
+| MX550  | Qwen3-0.6B | 4096  | 381.9 → 385.6 | +1.0%  |
+| MX550  | gemma-3-1b | 0     | —             | +0.0%  |
+| MX550  | gemma-3-1b | 8192  | 535.7 → 532.6 | −0.6%  |
+| MX550  | gemma-3-1b | 16384 | —             | +0.0%  |
+
+The Xe1's Qwen3-1.7B pp512 cells are in
+[`devices/xe1-anv.md`](devices/xe1-anv.md) (d0 296.8 → 287.4, d8192 114.1 →
+115.1, d32768 34.1 → 34.5 t/s); its tg64 change there is +0.0% at d0 and +0.3%
+at d8192. Qwen3-4B tg64 was flat. MX550 tg64 moved +0.1% at d0 and d4096
+(Qwen3-0.6B) and stayed within 0.5% (gemma-3-1b). At d32768 on the Xe1 the
+Qwen3-4B ranges do not overlap (13.4 to 13.4 against 13.2 to 13.2); the gemma
+cells are within 0.6%.
+
+So the 32/8 model loses at depth, and no model wins shallow outside the noise.
+The tiles land at `gqa_heads = 1` under the keep-kernels rule.
+
 ## Flash prefill at depth: what limits the kernel (2026-12-01)
 
 B-LONG-CONTEXT-PRIORITY step 2 on the RX 9060 XT: what in the coopmat flash

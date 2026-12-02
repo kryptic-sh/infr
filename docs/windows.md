@@ -211,9 +211,9 @@ file.
   file descriptors and is unavailable on Windows — see backlog B69.
 - **Built for this CPU.** `.cargo/config.toml` sets `target-cpu=native` for
   x86_64 Windows as it does for Linux, so the CPU backend uses this machine's
-  AVX2/AVX-512 — on a Ryzen 9 9950X3D that took Qwen3-0.6B on `--dev cpu` from
-  ~380 to ~580 tok/s prefill and ~48 to ~61 tok/s decode. The binary will not
-  run on an older CPU; build on the machine that runs it.
+  AVX2/AVX-512; the Ryzen 9 9950X3D figures for Qwen3-0.6B on `--dev cpu` are in
+  `perf/cpu.md`. The binary will not run on an older CPU; build on the machine
+  that runs it.
 - **CPU threads.** With no `-t`, infr runs one thread per physical core rather
   than per logical processor: the CPU backend's spin pool loses badly when two
   workers share a core's hyperthreads (about half the decode speed on the

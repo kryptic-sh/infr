@@ -743,3 +743,157 @@ Explicit `_mm_prefetch` of weights is a micro-opt, not a strategy: the HW
 prefetcher already predicts the sequential weight stream, and a mistuned
 prefetch distance evicts useful lines. Only revisit if `perf` shows
 latency-bound (not bandwidth-bound) stalls on an _irregular_ access pattern.
+
+## Measurements moved from the backlog and side docs
+
+Each entry keeps the model or shape, the raw number, and the date and hardware
+the source recorded. A CPU-only run has no device driver, so those entries name
+the CPU and leave the driver out.
+
+### DeepSeek V4 compressed layers (`backlog.md` B-DSV4-CPU-PERF)
+
+Entry dated 2026-11-16; a quiet Ryzen 9 9950X3D, 32 threads, CPU backend.
+`dsv4_cpu_bench.rs` times one decode row at V4-Flash's geometry over random f16
+caches:
+
+- CSA layer at 64k context: 1.05–1.15 ms/token in total (indexer 0.36–0.39 ms,
+  attention 0.71–0.77 ms).
+- HCA layer: 0.66–0.70 ms/token. Over the compressed layers, about 21 × 1.1 + 20
+  × 0.7 ≈ 37 ms/token.
+- Attention is flat in the context: 0.63–0.77 ms from 2k to 64k. The HCA layer
+  at 2k (16 compressed rows) takes 0.23–0.24 ms.
+- Batched prefill (`dsv4_cpu_fixture_bench`, synthetic, 512 tokens): 1589.1 /
+  1620.2 ms one position per graph against 27.9 / 27.5 ms batched, nearly all
+  per-graph fixed cost.
+- MoE prefill (`dsv4_cpu_moe_prefill_bench`, one V4-Flash routed-expert layer,
+  Q2_K banks in RAM): 0.63 / 0.62 ms/row in a 1024-row chunk (the default
+  height), 0.81 in a 512-row one, against 5.73 / 5.70 ms one row at a time; 2.8
+  ms/row at 64 rows and barely any gain at 16.
+
+### DeepSeek-V4-Flash Q2_K_S (`backlog.md` B-DSV4-REAL)
+
+Entry dated 2026-08-13, run 2026-11-16; Ryzen 9 9950X3D, 32 threads, 64 GB
+Windows box, CPU backend. `ggml-org/DeepSeek-V4-Flash-0731-GGUF:Q2_K_S` (98.6
+GB), a 5-token prompt, `--ctx 1024`:
+
+| tree       | cache           | prefill (5 tok) | decode        |
+| ---------- | --------------- | --------------- | ------------- |
+| `879a8677` | 12g             | 147.09 s        | 123338 ms/tok |
+| this fix   | 12g             | 16.21 s         | 1284 ms/tok   |
+| this fix   | default 21.6 GB | 16.03 s         | 1199 ms/tok   |
+
+The decode figure is the run's average over 9 to 10 tokens, the first included.
+The 48-token default run measured 815 ms/token as the 21.6 GB arena warmed
+(72.8% expert hits). At 12g a decode token reads 0.805 GB, at the 1.05 GB/s the
+drive's four concurrent positioned reads reach.
+
+### Qwen3-1.7B pp512 and decode (`backlog.md` B173)
+
+Entry dated 2026-11-14, re-measured 2026-11-15; Windows CPU, 16 threads,
+`INFR_PROF_OPS=1` on one warm pp512 forward of the final build:
+
+- Qwen3-1.7B pp512: 435.4 ms in total. The 2048×6144 Q4_K gate/up GEMMs 138.17
+  ms (2467.3 µs/call, 12.86 GFLOP each, about 5.2 TOPS int8), `Attention` 77.63
+  ms (2772.4 µs/layer), the 2048×2048 Q4_K Linears 53.02 ms, the Q6_K `ffn_down`
+  43.68 ms, `GatedAct` 18.17 ms.
+- LFM3-1.7B measured 399.4–444.8 ms over three forwards in the same window (the
+  box was shared); the 2048×7680 gate/up took 148.70–165.23 ms of it.
+- Qwen3-1.7B tg128: 56.72–56.83 t/s against llama.cpp's 59.88–60.24.
+  Single-threaded it is level: 31.66 against 31.82 tg32.
+- A fresh process's first forward: single-thread pp512 first rep 70.37 t/s
+  against 118.05–118.16 warm.
+
+### Expert dots through the shared decoders (`backlog.md` B177)
+
+Entry dated 2026-11-14; warm `tg64` reps on the Windows box. Routing the four
+hand-written Q4_K/Q5_K/Q6_K/Q8_0 expert decoders through `factor_block` +
+`expand_factored`:
+
+- ERNIE-4.5-21B-A3B: 12.13–12.19 t/s against 24.75–25.68 hand-written.
+- Qwen3-30B-A3B: 10.33–10.89 against 26.20–26.88.
+- A single-thread microbenchmark (since deleted): the shared Q4_K decode 78–79
+  ns/block against 52–55 hand-written; Q6_K 79–82 against 105–108.
+
+### ERNIE repack budget (`backlog.md` B180)
+
+Entry dated 2026-11-14; Windows CPU. Old build (HEAD `62f85532`): warm pp512
+78–89 t/s at the default budget against 115–125 at `repack_mb=0`, with
+`Op::MoeFfn` at 155 ms/layer against 82 ms. The new build measures the same
+either way: 449–463 t/s both, two pairs interleaved.
+
+### Qwen3 decode through `bytes_to_f32` (`backlog.md` B178)
+
+Entry dated 2026-11-14. ERNIE and Qwen3 decode ran 3.4–3.5× slower while every
+non-factored expert dtype dequantized per row through `bytes_to_f32`.
+
+### Dense CPU prefill and decode against llama.cpp (`backlog.md` B188)
+
+2026-11-15; Windows CPU, two interleaved rounds of four reps:
+
+| Model, run       | infr t/s                            | llama.cpp t/s                       |
+| ---------------- | ----------------------------------- | ----------------------------------- |
+| LFM3-1.7B pp512  | 1226.86–1251.96 and 1069.51–1206.10 | 1135.79–1193.56 and 1112.89–1159.61 |
+| LFM3-1.7B tg128  | 59.36 and 59.62                     | 53.95–61.40                         |
+| Qwen3-1.7B pp512 | 1078.38–1111.61 and 1026.68–1143.06 | 1128.14–1141.88 and 1120.53–1151.13 |
+| Qwen3-1.7B tg128 | 56.83 and 56.72                     | 59.88–60.24                         |
+
+### aarch64 `dotprod` against scalar (`math.md`)
+
+2026-11-19, GitHub-hosted `macos-15` (Apple Silicon) runners, release; CPU
+backend, so no device driver. `kernel_speed_by_tier`, `ns/row`, two runs:
+
+| Kernel     | run 1 scalar | run 1 `dotprod` | run 1 speed | run 2 scalar | run 2 `dotprod` | run 2 speed |
+| ---------- | -----------: | --------------: | ----------: | -----------: | --------------: | ----------: |
+| q4k        |        450.9 |            81.3 |       5.54× |        551.6 |            72.3 |       7.63× |
+| q6k        |       1546.8 |            86.5 |      17.88× |       2112.0 |            91.8 |      23.00× |
+| q8_0       |         74.8 |            61.4 |       1.22× |        127.9 |            87.4 |       1.46× |
+| q4k_batch  |        196.5 |            76.6 |       2.57× |        312.8 |           103.0 |       3.04× |
+| q6k_batch  |        237.5 |            51.5 |       4.61× |        284.6 |            56.0 |       5.08× |
+| q8_0_batch |         85.6 |            50.8 |       1.68× |         95.2 |            74.8 |       1.27× |
+
+Whole model, Qwen3-0.6B Q4_K_M, medians in t/s (`scalar` =
+`INFR_CPU_MAX_TIER=scalar`, `uncapped` = the `dotprod` tier):
+
+| Test  | `scalar` rounds     | `uncapped` rounds     | Medians        | Ratio |
+| ----- | ------------------- | --------------------- | -------------- | ----: |
+| pp512 | 51.39, 54.07, 61.94 | 88.26, 101.80, 105.04 | 54.07 → 101.80 | 1.88× |
+| tg64  | 5.88, 8.45, 10.58   | 63.76, 78.30, 72.10   | 8.45 → 72.10   | 8.53× |
+
+So Qwen3-0.6B Q4_K_M decodes about 8.5× faster than scalar and prefills only
+about 1.9×; pp512 is about 100 t/s on those runners (`backlog.md` B206).
+
+### Paired A/B deltas (`math.md`)
+
+2026-11-17, Windows, native builds, eight rounds of three reps, three binaries
+interleaved per round:
+
+- `head` against `main`, gemma-3-1b pp512: −12.1 t/s (−2.1%), below in 7 of 8
+  rounds.
+- `after5` against `main`, Qwen3-1.7B pp512: +6.7 t/s (+0.6%), below in 2 of 8.
+- `after5` against `main`, gemma-3-1b pp512: +1.6 t/s (+0.3%), below in 5 of 8.
+- Baseline builds: gemma-3-1b pp512 −4.0 t/s (−1.1%), below in 5 of 8;
+  Qwen3-1.7B pp512 −1.5 t/s (−0.4%), below in 6 of 8.
+
+### Baseline-build op times and whole-model gains (`math.md`)
+
+Qwen3-1.7B Q4_K_M pp512 per-op profile (`INFR_PROF_OPS=1`, the last of two reps,
+16 threads, three alternations):
+
+- `Attention` per call: baseline build 39.0–40.3 ms before and 3.09–3.19 ms
+  after; native 2.90–3.10 (`origin/main`) and 2.93–3.14 (this branch).
+- `WriteKv`: baseline 744–794 µs before and 128–142 after; native 202–224 before
+  and 134–139 after.
+
+Whole-model, median paired gain of the baseline build: Qwen3-1.7B prefill
++207.9% (3.1×), gemma-3-1b prefill +54.9% (1.55×), reference-mode decode +90.5%
+(1.9×).
+
+### Activation split (`backlog.md` B210)
+
+2026-11-19. Medians −0.69% to +1.43% against `1b16e66b`, against an A-against-A
+noise of up to 1.22%.
+
+### `target-cpu=native` (`windows.md`)
+
+Ryzen 9 9950X3D; date not stated in the source. Qwen3-0.6B on `--dev cpu`: ~380
+→ ~580 tok/s prefill and ~48 → ~61 tok/s decode.

@@ -299,18 +299,18 @@ job running (`tasklist`), desktop apps idle:
 Read the rounds in pairs (each round ran the three builds back to back), because
 a criterion on middle values and ranges does not separate these builds: `head`'s
 gemma-3-1b pp512 middle value sits inside `main`'s range too. Paired against
-`main` on gemma-3-1b pp512, `head` is below in 7 of 8 rounds, a mean difference
-of -12.1 t/s (-2.1%); `after5` is below in 5 of 8, a mean difference of +1.6 t/s
+`main` on gemma-3-1b pp512, `head` is below in 7 of 8 rounds (the delta is in
+`perf/cpu.md`); `after5` is below in 5 of 8, a mean difference of +1.6 t/s
 (+0.3%), with middle values (the mean of the 4th and 5th of 8) 566.8 against
-566.4. On Qwen3-1.7B pp512 `after5` is below in 2 of 8, mean +6.7 t/s (+0.6%).
-So the fix shows no measurable cost at this protocol's resolution, which is
-about ±2%; a smaller cost would not be seen. Decode is the same on Qwen3 and
-faster on gemma in every round. That gemma decode gain is not traced: it shows
-only on the native builds (the baseline pair below is level), which points at
-code generation or layout under `target-cpu=native` and not at a change in
-sampling or the KV quantizer, which would show on both. The baseline builds
-(`-C target-cpu=x86-64`, where `main`'s check was a run-time load already), main
-against after, same protocol:
+566.4. On Qwen3-1.7B pp512 `after5` is below in 2 of 8 (the delta is in
+`perf/cpu.md`). So the fix shows no measurable cost at this protocol's
+resolution, which is about ±2%; a smaller cost would not be seen. Decode is the
+same on Qwen3 and faster on gemma in every round. That gemma decode gain is not
+traced: it shows only on the native builds (the baseline pair below is level),
+which points at code generation or layout under `target-cpu=native` and not at a
+change in sampling or the KV quantizer, which would show on both. The baseline
+builds (`-C target-cpu=x86-64`, where `main`'s check was a run-time load
+already), main against after, same protocol:
 
 | Model, run           | `mainbase`                                             | `afterbase`                                            |
 | -------------------- | ------------------------------------------------------ | ------------------------------------------------------ |
@@ -319,11 +319,11 @@ against after, same protocol:
 | Qwen3-1.7B, pp512    | 330.3, 335.0, 335.8, 333.1, 329.6, 328.5, 317.7, 322.1 | 329.8, 327.0, 334.3, 331.1, 330.3, 327.9, 318.5, 321.4 |
 | Qwen3-1.7B, tg64     | 47.3, 49.6, 50.9, 51.0, 49.7, 51.1, 49.2, 50.0         | 50.4, 46.7, 47.2, 50.4, 50.1, 51.0, 50.1, 46.7         |
 
-Paired the same way: gemma-3-1b pp512 is below main in 5 of 8 rounds, a mean
-difference of -4.0 t/s (-1.1%), middle values 372.9 against 377.3; Qwen3-1.7B
-pp512 is below in 6 of 8, mean -1.5 t/s (-0.4%), middle values 328.9 against
-329.9; decode level. Both lean toward `main` by less than the protocol resolves,
-so a cost of about 1% on baseline builds is neither shown nor ruled out.
+Paired the same way, both lean toward `main` by less than the protocol resolves:
+gemma-3-1b pp512 is below in 5 of 8 rounds (the delta is in `perf/cpu.md`),
+middle values 372.9 against 377.3; Qwen3-1.7B pp512 is below in 6 of 8 (the
+delta is in `perf/cpu.md`), middle values 328.9 against 329.9; decode level. So
+a cost of about 1% on baseline builds is neither shown nor ruled out.
 
 ### aarch64: the `dotprod` tier
 
@@ -380,53 +380,32 @@ activation row pair, so the two kinds' absolute figures are comparable.
 Two runs so far, both on CI's `macos-15` (GitHub-hosted Apple Silicon) runner on
 2026-11-19, release. The first at commit `a9bbc3ed`, the second at `bd599f6a`
 (after the batch tiles' scale unpacking was hoisted out of the per-activation
-loop):
-
-| Kernel     | run 1 `scalar` ns/row | run 1 `dotprod` ns/row | run 1 speed | run 2 `scalar` ns/row | run 2 `dotprod` ns/row | run 2 speed |
-| ---------- | --------------------: | ---------------------: | ----------: | --------------------: | ---------------------: | ----------: |
-| q4k        |                 450.9 |                   81.3 |       5.54x |                 551.6 |                   72.3 |       7.63x |
-| q6k        |                1546.8 |                   86.5 |      17.88x |                2112.0 |                   91.8 |      23.00x |
-| q8_0       |                  74.8 |                   61.4 |       1.22x |                 127.9 |                   87.4 |       1.46x |
-| q4k_batch  |                 196.5 |                   76.6 |       2.57x |                 312.8 |                  103.0 |       3.04x |
-| q6k_batch  |                 237.5 |                   51.5 |       4.61x |                 284.6 |                   56.0 |       5.08x |
-| q8_0_batch |                  85.6 |                   50.8 |       1.68x |                  95.2 |                   74.8 |       1.27x |
+loop). The per-kernel table is in `perf/cpu.md`.
 
 Shared runners: the ratio within a run is the result; the nanoseconds are not
 comparable across runs or machines. The two runs show why: they ran on different
-runner sessions whose scalar baselines differ by 20 to 70% (450.9 against 551.6,
-1546.8 against 2112.0, 74.8 against 127.9 ns/row). Q6_K gains most (18 to 23x
-one-row, about 5x batch) because its scalar one-row kernel decodes the 6-bit
-codes slowly, element by element; Q4_K gains 5.5 to 7.6x one-row and 2.6 to 3.0x
-batch; Q8_0 gains little either way (1.2 to 1.5x one-row, 1.3 to 1.7x batch),
-its scalar kernel being a plain byte product the compiler already vectorizes
-well. Between the runs the Q4_K and Q6_K batch ratios rose (2.57 to 3.04, 4.61
-to 5.08), Q8_0's batch ratio fell (1.68 to 1.27) and its one-row ratio rose
-(1.22 to 1.46). With baselines moving this much from run to run, two runs cannot
-attribute those moves to the hoist: its own effect is unresolved by this data
-(`docs/backlog.md` B206 records the controlled comparison that would settle it).
+runner sessions whose scalar baselines differ by 20 to 70%. Q6_K gains most
+because its scalar one-row kernel decodes the 6-bit codes slowly, element by
+element; Q8_0 gains little either way, its scalar kernel being a plain byte
+product the compiler already vectorizes well. With baselines moving this much
+from run to run, two runs cannot attribute those moves to the hoist: its own
+effect is unresolved by this data (`docs/backlog.md` B206 records the controlled
+comparison that would settle it).
 
 **Whole model**, the bench job of the second run: `unsloth/Qwen3-0.6B-GGUF`
 Q4_K_M, `infr bench --dev cpu`, release, three interleaved rounds of `-r 2`,
-`scalar` = `INFR_CPU_MAX_TIER=scalar`, `uncapped` = the `dotprod` tier, in
-tokens per second:
+`scalar` = `INFR_CPU_MAX_TIER=scalar`, `uncapped` = the `dotprod` tier. The
+table is in `perf/cpu.md`.
 
-| Test  | `scalar` rounds     | `uncapped` rounds     | Medians        | Ratio |
-| ----- | ------------------- | --------------------- | -------------- | ----: |
-| pp512 | 51.39, 54.07, 61.94 | 88.26, 101.80, 105.04 | 54.07 → 101.80 | 1.88x |
-| tg64  | 5.88, 8.45, 10.58   | 63.76, 78.30, 72.10   | 8.45 → 72.10   | 8.53x |
-
-On a shared GitHub Apple Silicon runner, one model, three rounds: decode about
-8.5x and prefill about 1.9x faster than with the scalar kernels. The scalar
-decode figures range from 5.88 to 10.58 t/s between rounds, so the decode ratio
-is roughly 7 to 11x, not a precise number. Decode runs the one-row kernels,
-where the ratios are largest. Prefill gains less, presumably (an inference, not
-measured: no per-op profile was taken) because aarch64 has no packed or tiled
-GEMM yet, so its batch kernels are the weaker ones, and the families still
-scalar and the work outside the int8 kernels take a larger share; about 100 t/s
-of pp512 on Qwen3-0.6B is low next to x86, which also points at the GEMM as
-where prefill time still is. B206 lists what is left. The job took about 11
-minutes, most of it the cold release build. A real Mac's numbers are requested
-on issue 100, with the commands above.
+On a shared GitHub Apple Silicon runner, one model, three rounds, decode gains
+most and prefill gains less. Decode runs the one-row kernels, where the ratios
+are largest. Prefill gains less, presumably (an inference, not measured: no
+per-op profile was taken) because aarch64 has no packed or tiled GEMM yet, so
+its batch kernels are the weaker ones, and the families still scalar and the
+work outside the int8 kernels take a larger share; pp512 on Qwen3-0.6B is low
+next to x86, which also points at the GEMM as where prefill time still is. B206
+lists what is left. The job took about 11 minutes, most of it the cold release
+build. A real Mac's numbers are requested on issue 100, with the commands above.
 
 ## The f32 dots on baseline builds: the FMA tier (plan 11 S6)
 
@@ -532,10 +511,8 @@ separate calls, and `dequant_dot_rows` decodes its spans in baseline code.
 
 **What it buys a forward.** Per-op profile of one Qwen3-1.7B Q4_K_M pp512
 (`INFR_PROF_OPS=1`, the last of two reps, 16 threads, three alternations, the
-other agent's GPU test spinning one core): `Attention` per call, baseline build
-39.0-40.3 ms before and 3.09-3.19 ms after, native 2.90-3.10 (`origin/main`) and
-2.93-3.14 (this branch); `WriteKv` baseline 744-794 µs before and 128-142 after,
-native 202-224 before and 134-139 after.
+other agent's GPU test spinning one core): the `Attention` and `WriteKv` times
+are in `perf/cpu.md`.
 
 `infr bench --dev cpu` (three reps a run, tok/s), Windows, re-measured on a
 quiet machine on 2026-11-19: no other build, test or model run, the process list
@@ -566,12 +543,12 @@ twelve: Qwen3-1.7B pp512 +0.95% (after lower in 4 of 12), gemma-3-1b pp512 +0.5%
 (3 of 12), Qwen3-1.7B tg64 -0.7% (8 of 12), reference tg64 -0.2% (6 of 12 lower,
 2 tied).
 
-**The baseline build** gains 3.1x on Qwen3-1.7B prefill (median paired +207.9%),
-1.55x on gemma-3-1b prefill (+54.9%) and 1.9x on reference-mode decode (+90.5%);
-production decode is level (+1.25%). Against the native build of the same commit
-it is at 90% on Qwen3-1.7B prefill (median paired -9.6%, 12 of 12), 99% on
-gemma-3-1b prefill (-1.0%), 92% on Qwen3-1.7B decode (-8.4%) and 90% on
-gemma-3-1b decode (-9.7%); what is left is outside the f32 dots (backlog B208).
+**The baseline build** gains on Qwen3-1.7B prefill, gemma-3-1b prefill and
+reference-mode decode (the deltas are in `perf/cpu.md`); production decode is
+level (+1.25%). Against the native build of the same commit it is at 90% on
+Qwen3-1.7B prefill (median paired -9.6%, 12 of 12), 99% on gemma-3-1b prefill
+(-1.0%), 92% on Qwen3-1.7B decode (-8.4%) and 90% on gemma-3-1b decode (-9.7%);
+what is left is outside the f32 dots (backlog B208).
 
 **Reference mode runs faster on the baseline build**, 8.1% (median paired, 12 of
 12), and the native build was as slow before the tier (median 26.0 on both), so

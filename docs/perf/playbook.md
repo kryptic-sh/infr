@@ -658,3 +658,84 @@ RDNA4, whose +0.65% (below) is within a clock difference.
   config). fp8/int8 coopmat stay as gated-off measurement paths; the win, if a
   low-bit-float model ever needs it, is a native weight format, not an
   operand-type swap on a dequant-bound GEMM.
+
+## Measurements moved from the backlog
+
+Each entry names the design, the shape it was measured on, the raw number, and
+the date and device the source gave.
+
+### Attention at decode depth (`backlog.md` B7)
+
+Measured 2026-08-02 on Qwen3-30B-A3B Q4_K_M, RX 7900 XTX; driver not stated in
+the source.
+
+- **GQA head-grouping**, one workgroup per (KV-head, chunk) covering all
+  `g = nh/nkv` query heads: 329 µs against 177 µs, 1.87× slower. At matched
+  parallelism 359 µs, with `attn_combine` 24.5 → 146 µs on the 8× larger `pacc`;
+  chunk 256 on the ungrouped kernel took 314 µs.
+- **The LDS-staged K-tile**: 382 µs against the shipped 184 µs at d32768, 2.7×
+  slower. Time is monotone in LDS budget: 34 KB → 687 µs, 17 KB → 494 µs, 9 KB →
+  382 µs.
+- **`INFR_NO_ATTN_HD=1`** is a diagnostic, not a bitwise A/B: −4.2% at d4096 and
+  −11.7% at d32768.
+
+### The held-K MLA variant (`backlog.md` B-DSHW-MLA-SCALAR-TIER)
+
+Entry dated 2026-08-11, re-measured 2026-08-12. DeepSeek-V2-Lite-Chat Q4_K_M on
+the RX 7900 XTX under RADV; holding the fetched K across the barrier at
+`MLA_SG_KB` = 8, against the shipped re-reading form:
+
+| Metric    | Held-K | Change against shipped |
+| --------- | ------ | ---------------------- |
+| pp512     | 857.2  | −18%                   |
+| pp2048    | 955.3  | +12%                   |
+| tg64      | 130.9  | —                      |
+| tg64@2048 | 13.8   | +17%                   |
+
+The shipped form regresses nothing; the trade was not taken.
+
+### The activation-route ladder (`backlog.md` B-DSV2-ACTIVATION-PRECISION)
+
+Entry dated 2026-08-11, closed 2026-08-12. DeepSeek-V2-Lite-Chat Q4_K_M on
+Vulkan under RADV (driver version not stated in the source), whole-vocab
+CPU-vs-Vulkan logits cosine on llama.cpp's 56-token sky-scattering ids:
+
+| activation route                                                     | cos(cpu, vk) | pp512     | tg64  |
+| -------------------------------------------------------------------- | -----------: | --------- | ----- |
+| int8 `quant_q8` + dp4a mmq (shipping default)                        |       0.9385 | 977.6 t/s | 111.5 |
+| f16 (`INFR_NO_MMQ=1` → coopmat GEMM, f16 A staging)                  |       0.9503 | 968.0 t/s | 111.6 |
+| f32 (`INFR_NO_COOPMAT=1 INFR_NO_MMQ_FALLBACK=1 INFR_MOE_SMALL_M=64`) |       0.9625 | 708.6 t/s | 111.2 |
+
+f16 costs 1.0% of pp512 and f32 costs 27.5%; all three still degenerated end to
+end.
+
+### The dp4a K-quant GEMM tile sweep (`backlog.md` B188)
+
+Entry dated 2026-11-15. RDNA2 iGPU, AMD Windows driver; Qwen3-1.7B pp512, one
+rep each, before the attention change; per-call gate/up and Q6_K `ffn_down`:
+
+| Tile                         | t/s   | gate/up, down (ms) |
+| ---------------------------- | ----- | ------------------ |
+| 64 tokens × 128 rows, 8×8    | 183.1 | 8.0 / 4.9          |
+| 128 × 64, 8×8 (shipped)      | 187.4 | 8.0 / 4.1          |
+| 128 × 128, 8×8, 256 threads  | 184.7 | —                  |
+| 128 × 128, 16×8              | 94.9  | 17.7 / —           |
+| 128 × 64, 8×4, 256 threads   | 155.6 | —                  |
+| 128 × 64, 16×4               | 183.2 | —                  |
+| 64 × 64, four k blocks       | 104.3 | —                  |
+| 128 × 64, one k block        | 173.2 | —                  |
+| required subgroup size of 32 | 187.6 | —                  |
+
+A required subgroup size of 32 measured identical to the shipped tile: the
+driver already picks wave32.
+
+### The per-read file check (`backlog.md`, 2026-11-25)
+
+Linux, warm page cache (each read is a memcpy, so the check's share is at its
+largest), Qwen3-0.6B-Q4_K_M cut into equal blocks, 40 passes with the check on
+and off interleaved in one process, three runs at load average 1.2–1.6:
+
+- `FileStamp::of` alone: 96 ns.
+- 64 KiB blocks: +4.6% to +4.9% (about 100 ns on 2.1–2.2 µs).
+- 256 KiB blocks: +0.65% to +1.24% (about 60–110 ns on 8.6–8.7 µs).
+- 1 MiB blocks: +0.02% to +0.50%.

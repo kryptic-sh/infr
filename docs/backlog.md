@@ -9308,9 +9308,9 @@ attention-factor rule (`config::yarn_mscale_ratio`).
 
 ### B-PP-SLOW-RUNS — a run started right after another pages its experts for good (2026-11-25)
 
-**Kind:** diagnosed, reproduced on demand, not fixed. **Decided 2026-11-25:**
-build options 1 and 3 below together (wait briefly at start-up, and promote
-experts back into VRAM when room appears later), with option 2's label.
+**Kind:** the start-up half (a bounded re-read before deciding, and the bench's
+own placement label) is fixed — 2026-12-02, CHANGELOG. **Option 3 is still
+open.**
 
 A MoE run that starts within about 150 ms of another infr process exiting can
 read that process's VRAM as still in use, decide the experts do not fit, and
@@ -9335,17 +9335,12 @@ t/s against 217.5 (decode) on Qwen3-30B-A3B Q4_K_M, RX 7900 XTX, RADV.
   2100 t/s). Ruled out: GTT spill, power state, pipeline cache.
 - **A guess, not checked:** why amdgpu frees late only sometimes (lazy buffer
   release after process exit).
-- **Fix options.** (1) When the automatic tier is about to page and the
-  shortfall is less than what other processes hold, re-read the free figure for
-  a bounded time (0.5 to 1 s) before deciding; costs a delay only on runs that
-  would page anyway, and also under real lasting pressure. (2) Put the placement
-  in the bench line and its JSON (`experts paged N/M`), so a paged run labels
-  itself; worth doing whichever else is chosen. (3) Promote experts back into
-  VRAM when room appears mid-run: the thorough fix, a large pager change. (4)
-  Budget against the heap size: declined, RADV would spill past VRAM into GTT.
-- **Until fixed:** leave a second between benchmark runs, and keep stderr: the
-  pager line prints at the default log level and a `grep t/s` pipe drops it. The
-  same thing would hit a server restarted at once.
+- **Option 3 (open):** promote experts back into VRAM when room appears mid-run.
+  The start-up wait covers the race this entry is about; a run that begins under
+  real lasting pressure (another model resident) still pages for its whole life,
+  and this is the thorough fix for that — a large pager change. (Option 4,
+  budgeting against the heap size, is declined: RADV would spill past VRAM into
+  GTT.)
 - **Re-checked 2026-12-01 on the RX 9060 XT (16 GB, RADV, Mesa 25.3.5): the lag
   can refuse a run outright, not only page it.**
   - ERNIE-4.5-21B-A3B Q4_K_M, `infr bench -p 0 -n 64 -d 32768` at `440c828e`,

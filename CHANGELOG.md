@@ -417,6 +417,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A MoE run started right after another infr process exits no longer pages its
+  experts for its whole life (or is refused).** The device's free VRAM is
+  `heapBudget - heapUsage`, which keeps counting a process that has just exited
+  until the driver releases its buffers, so a run reaching the first-load
+  placement decision within about 150 ms of another exiting could read the old
+  process's 16.7 GB as in use and page every expert layer (848–2999 t/s prefill
+  against 4050–4500, 21.7–36.2 t/s decode against 217.5 on Qwen3-30B-A3B, RX
+  7900 XTX under RADV), or refuse the run on a smaller card. When — and only
+  when — the first reading would page or refuse, placement now re-reads the live
+  figure for at most a second and decides on the settled reading; a reading that
+  already keeps the experts resident costs no extra read, and a device that
+  stays short pages or refuses exactly as before, with a line saying so.
+  Verified with twelve back-to-back `pp512` runs on the RX 7900 XTX under Mesa
+  RADV 26.3.1: none paged (3910–3944 t/s), one logged the rescue
+  (`10.19 GB → 24.88 GB allocatable after 75 ms`); at `INFR_VRAM_LIMIT=10g` the
+  wait expires, warns, pages 48/48 and runs at 965.6 t/s as it did before.
+- **The bench line and its JSON report the expert placement.** A run now says
+  `experts paged N/M` (and `experts_paged`/`expert_layers` in `--json` for a MoE
+  model), read off the live pager session, so a paged run labels itself instead
+  of looking like a slow resident one.
 - **A dense model larger than `INFR_VRAM_LIMIT` now streams its layer weights at
   its default context instead of being refused.** The refusal retake only knew
   the paged-expert fit, which prices expert banks a dense model does not have,

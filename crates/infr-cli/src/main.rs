@@ -3442,10 +3442,21 @@ fn bench_json_line(
         None => String::new(),
     };
     let place = match placement {
-        Some(p) => format!(
-            ", \"ubatch\": {}, \"ubatch_pinned\": {}, \"kv_q8\": {}, \"submit_cap\": {}",
-            p.ubatch, p.ubatch_pinned, p.kv_q8, p.submit_cap
-        ),
+        Some(p) => {
+            // A dense model has no expert placement to report, so the keys are ABSENT there
+            // rather than zeroed — `experts_paged: 0` would read as "measured, all resident".
+            let experts = match p.expert_layers {
+                0 => String::new(),
+                n => format!(
+                    ", \"experts_paged\": {}, \"expert_layers\": {n}",
+                    p.experts_paged
+                ),
+            };
+            format!(
+                ", \"ubatch\": {}, \"ubatch_pinned\": {}, \"kv_q8\": {}, \"submit_cap\": {}{experts}",
+                p.ubatch, p.ubatch_pinned, p.kv_q8, p.submit_cap
+            )
+        }
         None => String::new(),
     };
     format!(
@@ -3482,14 +3493,20 @@ fn spread_note(samples: &[f64], avg: f64) -> String {
 }
 
 /// The `ubatch=N kv=f16 submit=unlimited` fragment `infr bench` appends so a throughput number can
-/// be attributed later — see [`infr_llama::BenchPlacement`] for why these three and not others.
+/// be attributed later — see [`infr_llama::BenchPlacement`] for why these and not others — plus,
+/// for an MoE model, `experts paged N/M`: a run that pages its experts is several times slower and
+/// used to be indistinguishable from a resident one (backlog B-PP-SLOW-RUNS).
 /// Empty for the CPU/Metal arms, which have no Vulkan placement to report.
 fn placement_note(p: Option<&infr_llama::BenchPlacement>) -> String {
     let Some(p) = p else {
         return String::new();
     };
+    let experts = match p.expert_layers {
+        0 => String::new(),
+        n => format!(", experts paged {}/{n}", p.experts_paged),
+    };
     format!(
-        " [ubatch {}{}, kv {}, submit {}]",
+        " [ubatch {}{}, kv {}, submit {}{experts}]",
         p.ubatch,
         if p.ubatch_pinned { " pinned" } else { "" },
         if p.kv_q8 { "q8_0" } else { "f16" },
@@ -6331,6 +6348,8 @@ mod tests {
             ubatch_pinned: true,
             kv_q8: true,
             submit_cap: 112,
+            experts_paged: 48,
+            expert_layers: 48,
         };
         for (name, line) in [
             ("bare", bench_json_line(&samples, "llama-bench", None, None)),
@@ -6381,6 +6400,9 @@ mod tests {
         assert_eq!(v[0]["ubatch_pinned"].as_bool(), Some(true));
         assert_eq!(v[0]["kv_q8"].as_bool(), Some(true));
         assert_eq!(v[0]["submit_cap"].as_u64(), Some(112));
+        // The expert placement rides the same block: a paged run must not read as a resident one.
+        assert_eq!(v[0]["experts_paged"].as_u64(), Some(48));
+        assert_eq!(v[0]["expert_layers"].as_u64(), Some(48));
         assert_eq!(v[0]["mtp_ts"].as_f64(), Some(150.0));
         // The MTP segment decodes its own sentence, whatever the baseline's workload.
         assert_eq!(v[0]["mtp_workload"].as_str(), Some(SENTENCE_WORKLOAD));
@@ -6390,6 +6412,18 @@ mod tests {
             serde_json::from_str(&bench_json_line(&samples, "text", None, None)).unwrap();
         assert!(bare[0]["ubatch"].is_null());
         assert!(bare[0]["submit_cap"].is_null());
+        // A Vulkan run of a DENSE model has a placement but no expert placement: those two keys
+        // must be absent as well, so a reader cannot take a zeroed count for a measured one.
+        let dense = infr_llama::BenchPlacement {
+            experts_paged: 0,
+            expert_layers: 0,
+            ..place
+        };
+        let v: serde_json::Value =
+            serde_json::from_str(&bench_json_line(&samples, "text", None, Some(&dense))).unwrap();
+        assert_eq!(v[0]["ubatch"].as_u64(), Some(256));
+        assert!(v[0]["experts_paged"].is_null());
+        assert!(v[0]["expert_layers"].is_null());
     }
 
     /// `--workload` names one of three workloads and nothing else, and a file is read when the
@@ -6438,7 +6472,9 @@ mod tests {
     }
 
     /// The placement note must distinguish "the splitter never armed" from "it armed at N" —
-    /// they are different runs and an A/B across them is not a comparison.
+    /// they are different runs and an A/B across them is not a comparison — and must name an MoE
+    /// run's expert placement, which is what tells a paged run (several times slower) from a
+    /// resident one. A dense model has no expert count and gets no fragment.
     #[test]
     fn placement_note_distinguishes_unlimited_from_split() {
         let base = infr_llama::BenchPlacement {
@@ -6446,6 +6482,8 @@ mod tests {
             ubatch_pinned: false,
             kv_q8: false,
             submit_cap: 0,
+            experts_paged: 0,
+            expert_layers: 0,
         };
         let s = placement_note(Some(&base));
         assert_eq!(s, " [ubatch 1024, kv f16, submit unlimited]");
@@ -6454,10 +6492,21 @@ mod tests {
             ubatch_pinned: true,
             kv_q8: true,
             submit_cap: 112,
+            experts_paged: 48,
+            expert_layers: 48,
         };
         assert_eq!(
             placement_note(Some(&split)),
-            " [ubatch 256 pinned, kv q8_0, submit split/112]"
+            " [ubatch 256 pinned, kv q8_0, submit split/112, experts paged 48/48]"
+        );
+        // The fast path still labels itself, so an all-resident MoE run is distinguishable too.
+        let resident = infr_llama::BenchPlacement {
+            experts_paged: 0,
+            ..split
+        };
+        assert_eq!(
+            placement_note(Some(&resident)),
+            " [ubatch 256 pinned, kv q8_0, submit split/112, experts paged 0/48]"
         );
         assert_eq!(placement_note(None), "");
     }

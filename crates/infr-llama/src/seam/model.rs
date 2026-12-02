@@ -16,15 +16,17 @@ pub use bench::{BenchWorkload, BENCH_TEXT_BUILTIN};
 /// The placement/dispatch choices a Vulkan bench run actually settled on — reported next to the
 /// throughput figure by [`SeamModel::bench_vulkan`]'s caller.
 ///
-/// **Why a throughput number is not interpretable without this.** Two of the inputs are decided at
-/// RUN time rather than by the shape being measured: the prefill chunk comes off the placement
+/// **Why a throughput number is not interpretable without this.** Three of the inputs are decided
+/// at RUN time rather than by the shape being measured: the prefill chunk comes off the placement
 /// ladder (`crate::seam::ubatch_rows`, which the VRAM residency sweep may pin below the default),
-/// and the submit cap is latched from a wall-clock sample of the first slow forward
-/// (`VulkanBackend::observe_forward`). Both change how the same graph is executed while leaving the
-/// dispatched KERNELS byte-identical, so neither is visible in `INFR_PROF_OPS` and a run that
-/// differs in either looks like unexplained variance. Printing them makes an old number
-/// attributable and an A/B checkable — if the two legs disagree here, they did not measure the
-/// same thing.
+/// the submit cap is latched from a wall-clock sample of the first slow forward
+/// (`VulkanBackend::observe_forward`), and the expert placement is decided once from the first
+/// load's VRAM reading (a run that pages its experts is several times slower — B-PP-SLOW-RUNS).
+/// The first two change how the same graph is executed while leaving the dispatched KERNELS
+/// byte-identical, so neither is visible in `INFR_PROF_OPS`; the expert placement changes the
+/// kernels too. A run that differs in any of them looks like unexplained variance. Printing them
+/// makes an old number attributable and an A/B checkable — if the two legs disagree here, they did
+/// not measure the same thing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BenchPlacement {
     /// Prefill chunk height in rows, as the prefill loop and the activation reserve saw it.
@@ -36,6 +38,13 @@ pub struct BenchPlacement {
     /// Dispatches per submit; `0` = unlimited, one command buffer per forward (every healthy
     /// discrete GPU). Anything else means the submit splitter armed during this run.
     pub submit_cap: usize,
+    /// Expert layers this run pages through the VRAM pager; `0` = every expert layer resident.
+    /// Read off the backend's live pager session, not from a fresh placement decision: a warm load
+    /// makes no new decision, and a fresh `0` there would label a paged run "all resident".
+    pub experts_paged: usize,
+    /// Expert layers the model has (`0` for a dense model) — the denominator of
+    /// `experts paged N/M`, from `crate::seam::moe_expert_layers`.
+    pub expert_layers: usize,
 }
 
 /// A **GPU-free** model for the CPU reference backend. Holds only what the agnostic CPU compute
@@ -2078,6 +2087,12 @@ impl SeamModel {
         // Read the placement AFTER the reps: the pins are set by the binder on the first load, and
         // the submit cap can only have moved during the runs. These read the scope entered above
         // (or the caller's), the one this session's placement wrote.
+        let expert_layers = crate::seam::moe_expert_layers(&self.gguf, &self.cfg);
+        // The installed pager session is the ground truth for the expert placement: it exists
+        // exactly while the session pages, and every expert layer pages together, so a paged run
+        // is N == M. Reading it (rather than a fresh decision, which the warm path never makes)
+        // is what keeps a resumed run from reporting a fresh `0` as "all resident".
+        let experts_paged = if vk.moe_paged() { expert_layers } else { 0 };
         Ok((
             samples,
             BenchPlacement {
@@ -2085,6 +2100,8 @@ impl SeamModel {
                 ubatch_pinned: self.ecfg.device.ubatch_specified,
                 kv_q8: crate::seam::kv_auto_q8(),
                 submit_cap: vk.submit_cap_now(),
+                experts_paged,
+                expert_layers,
             },
         ))
     }

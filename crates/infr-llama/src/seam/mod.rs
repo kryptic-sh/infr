@@ -2627,6 +2627,47 @@ pub(crate) fn moe_expert_budget(
     (base <= room).then(|| room.saturating_sub(base.saturating_add(act)))
 }
 
+/// How long the first-load MoE placement re-reads the device's free VRAM before deciding to page or
+/// refuse, and the interval between those reads. The reading is `heapBudget - heapUsage`, which
+/// counts a process that has just exited until its driver releases the memory; a run started within
+/// ~150 ms of one can see a stale figure and page every expert layer for its whole life, or be
+/// refused outright on a smaller card (B-PP-SLOW-RUNS). The wait is entered only when the first
+/// reading would page or refuse, so a healthy load never pays it.
+const VRAM_SETTLE_BOUND: std::time::Duration = std::time::Duration::from_millis(1000);
+const VRAM_SETTLE_STEP: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// The number of reads [`settle_vram_reading`] may make: the first one plus one per
+/// [`VRAM_SETTLE_STEP`] inside [`VRAM_SETTLE_BOUND`]. Derived from the two so they cannot drift.
+fn vram_settle_reads() -> usize {
+    (VRAM_SETTLE_BOUND.as_millis() / VRAM_SETTLE_STEP.as_millis()) as usize + 1
+}
+
+/// Re-read a short VRAM reading until the placement decision it implies improves, returning the
+/// accepted reading and how many reads it took — or the last reading once [`VRAM_SETTLE_BOUND`]
+/// (or [`vram_settle_reads`]) runs out. `improved` is the decision itself: the caller checks the
+/// budget / rung it is about to decide on, so "improved" means the outcome, not a byte figure.
+/// `sleep` is injected so a test can run the whole bound instantly; production passes
+/// [`std::thread::sleep`] at [`VRAM_SETTLE_STEP`].
+fn settle_vram_reading(
+    mut read: impl FnMut() -> infr_vulkan::VramInfo,
+    mut improved: impl FnMut(&infr_vulkan::VramInfo) -> bool,
+    mut sleep: impl FnMut(),
+) -> (infr_vulkan::VramInfo, usize) {
+    let started = std::time::Instant::now();
+    let mut reads = 0usize;
+    loop {
+        let vram = read();
+        reads += 1;
+        // `reads` bounds a device whose reads take no time (and the tests' no-op sleeper); the
+        // wall clock bounds one whose reads are slow.
+        if improved(&vram) || reads >= vram_settle_reads() || started.elapsed() >= VRAM_SETTLE_BOUND
+        {
+            return (vram, reads);
+        }
+        sleep();
+    }
+}
+
 /// An MoE session's KV cache and activation reserve at a prefill chunk of `ubatch` rows, the two
 /// things [`moe_expert_budget`] charges beside the resident weights: the cache at the ring rows
 /// that chunk gives ([`moe_kv_estimate`]), and [`dense_act_reserve_at`] plus, when the user forced
@@ -2939,6 +2980,25 @@ fn moe_pool_blocks(
 /// what a load keeps must count it there.
 pub(crate) fn moe_bank_pages(name: &str, cfg: &Config) -> bool {
     moe_role_of(name).is_some() && exps_layer(name).is_some_and(|l| l < cfg.n_layer)
+}
+
+/// How many layers the model runs through expert weight banks ([`moe_role_of`]) — the `M` of the
+/// bench's `experts paged N/M`. Read from the GGUF instead of `cfg.n_layer`, which counts DENSE
+/// layers too on an interleaved model (a dense lead, a `moe_interleave_step`): the pager places
+/// every expert layer together, so a paged run reads `N == M`. `0` for a dense model.
+pub(crate) fn moe_expert_layers(g: &Gguf, cfg: &Config) -> usize {
+    if cfg.moe.is_none() {
+        return 0;
+    }
+    let mut seen = vec![false; cfg.n_layer];
+    for t in g.tensors() {
+        if let Some(l) = exps_layer(&t.name).filter(|&l| l < cfg.n_layer) {
+            if moe_role_of(&t.name).is_some() {
+                seen[l] = true;
+            }
+        }
+    }
+    seen.iter().filter(|&&is_expert| is_expert).count()
 }
 
 /// The least device memory a MoE pager's expert arenas commit: one full bank of every pool
@@ -4236,9 +4296,10 @@ pub(crate) fn vulkan_moe_binder<'a>(
     // collapsing the budget (observed: a fully-resident 16.4 GB model "re-placed" as 5/30
     // resident on the warm second call of a bench). Warm calls leave `n_paged` at 0; nothing
     // consumes it (no binding, and the pager init below is first_load-gated anyway). A first
-    // load racing ANOTHER resident model (swap mid-drain) still reads reduced `available` —
-    // that's real pressure, deliberately not compensated; the alloc-time VRAM budget guard is
-    // the backstop against over-commit.
+    // load racing ANOTHER resident model (swap mid-drain) reads reduced `available` and waits out
+    // the bounded re-read below like a stale one; if the other model STAYS resident the run still
+    // pages on what the device holds — never on a budget past the live reading; the alloc-time
+    // VRAM budget guard is the backstop against over-commit.
     if first_load && cfg.moe.is_some() {
         // NB: the load-time expert-bank dtype gate that used to live here (field report:
         // MXFP4_MOE expert banks `expect`-panicked mid-inference before it existed) is GONE —
@@ -4255,7 +4316,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
             }
             None => {
                 let fp = crate::weights::weight_footprint(g);
-                let vram = vk.vram();
+                let mut vram = vk.vram();
                 // The KV cache (SWA layers ring at window+ubatch rows, see `kv_rows_at`, and the
                 // pair is the one the runner will allocate) and the activation reserve at the
                 // session's chunk height (`moe_kv_and_act_at`).
@@ -4265,6 +4326,62 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 // `moe_resident_load_held`): the resident weights at the arena floor they commit
                 // (not their raw footprint) and the staging ring.
                 let (resident, staging) = moe_resident_load_held(vk, g, cfg, ec);
+                // A first load that lands within ~150 ms of another process exiting can read that
+                // process's VRAM as still in use — `available` is `heapBudget - heapUsage`, so a
+                // buffer the driver has not released yet counts (B-PP-SLOW-RUNS) — and then page
+                // every expert layer for the whole run, or refuse it on a smaller card. Before
+                // deciding, re-read for a bounded time. ONLY a reading that would page (no height
+                // on the placement ladder keeps the experts resident) or refuse arms the wait; a
+                // reading that already keeps them resident costs no extra read. When the wait
+                // finds nothing better the decision below is exactly the one it would have made.
+                let refused = moe_expert_budget(&vram, resident, staging, kv_bytes, act).is_none();
+                // The decision a reading implies: the refusal lifted (it was refusing), or SOME
+                // height on the placement ladder keeps the experts resident (it would have paged).
+                let mut decided = |v: &infr_vulkan::VramInfo| -> bool {
+                    if refused {
+                        moe_expert_budget(v, resident, staging, kv_bytes, act).is_some()
+                    } else {
+                        moe_resident_rung(cfg, ec, resident, staging, fp.expert, v, want_ctx, align)
+                            .is_some()
+                    }
+                };
+                if !decided(&vram) {
+                    let before = vram;
+                    let started = std::time::Instant::now();
+                    let (settled, _) = settle_vram_reading(
+                        || vk.vram(),
+                        &mut decided,
+                        || std::thread::sleep(VRAM_SETTLE_STEP),
+                    );
+                    vram = settled;
+                    let elapsed_ms = started.elapsed().as_millis();
+                    match (refused, decided(&vram)) {
+                        (true, true) => tracing::info!(
+                            "MoE placement: the device released memory while this run started \
+                             ({:.2} GB → {:.2} GB allocatable after {elapsed_ms} ms); deciding \
+                             placement again",
+                            before.alloc_room() as f64 / 1e9,
+                            vram.alloc_room() as f64 / 1e9,
+                        ),
+                        (true, false) => tracing::warn!(
+                            "MoE placement: the device stayed short for {elapsed_ms} ms ({:.2} GB \
+                             allocatable); refusing to load",
+                            vram.alloc_room() as f64 / 1e9,
+                        ),
+                        (false, true) => tracing::info!(
+                            "MoE placement: the device released memory while this run started \
+                             ({:.2} GB → {:.2} GB allocatable after {elapsed_ms} ms); keeping the \
+                             experts resident",
+                            before.alloc_room() as f64 / 1e9,
+                            vram.alloc_room() as f64 / 1e9,
+                        ),
+                        (false, false) => tracing::warn!(
+                            "MoE placement: the device stayed short for {elapsed_ms} ms ({:.2} GB \
+                             allocatable); paging every expert layer",
+                            vram.alloc_room() as f64 / 1e9,
+                        ),
+                    }
+                }
                 // Budgeted against the ALLOCATOR's ceiling (`VramInfo::alloc_room`), like the
                 // dense sweeps below and the context-fit math: the last 256 MiB of "free" VRAM is
                 // the guard's headroom and can never be handed out, so an expert budget sized
@@ -6994,7 +7111,9 @@ mod bda_cap_tests {
 
 #[cfg(test)]
 mod seam_helper_tests {
-    use super::{cpu_repack_reserve, Config, DType, EngineConfig, PlacementPins, PlacementScope};
+    use super::{
+        cpu_repack_reserve, Config, DType, EngineConfig, Gguf, PlacementPins, PlacementScope,
+    };
 
     // NB: `parse_device_spec`'s own cases moved to `infr_core::config::tests` with the function
     // (this crate's duplicate of that grammar was deleted).
@@ -8475,6 +8594,126 @@ mod seam_helper_tests {
         };
         let ernie_act = super::dense_act_reserve_at(&ernie, 32768, 1024);
         assert!(ernie_act < FIXED, "ERNIE-21B's reserve {ernie_act}");
+    }
+
+    /// The start-up VRAM wait stops at the FIRST reading whose placement decision improves, and
+    /// returns THAT reading — not the stale first one and not the last read. Three reads, two
+    /// sleeps: the bound is up to a second away and must not be waited out.
+    #[test]
+    fn a_settling_vram_read_stops_at_the_first_improving_reading() {
+        let stale = xtx(XTX_FREE - (16 << 30));
+        let clearer = xtx(XTX_FREE - (8 << 30));
+        let clear = xtx(XTX_FREE);
+        // A fourth entry no run may reach: reading past the improvement fails the script.
+        let script = [stale, clearer, clear, xtx(0)];
+        let (mut i, mut sleeps) = (0usize, 0usize);
+        let (got, reads) = super::settle_vram_reading(
+            || {
+                let v = script[i];
+                i += 1;
+                v
+            },
+            |v| v.available >= XTX_FREE - (1 << 30),
+            || sleeps += 1,
+        );
+        assert_eq!(reads, 3, "stops at the first improvement, not at the bound");
+        assert_eq!(sleeps, 2, "one sleep between each pair of reads");
+        assert_eq!(
+            got.available, clear.available,
+            "the improved reading is the one the decision uses"
+        );
+    }
+
+    /// With nothing improving, the wait ends at exactly the bound's read count and hands back the
+    /// LAST reading: the run then pages (or refuses) on what the device actually has, exactly as it
+    /// would without the wait.
+    #[test]
+    fn a_settling_vram_read_gives_up_at_the_bound_with_the_last_reading() {
+        let mut reads_made = 0usize;
+        let mut sleeps = 0usize;
+        let (got, reads) = super::settle_vram_reading(
+            || {
+                reads_made += 1;
+                xtx(XTX_FREE - (reads_made as u64) * (1 << 20))
+            },
+            |_| false,
+            || sleeps += 1,
+        );
+        let bound = super::vram_settle_reads();
+        assert_eq!(reads, bound);
+        assert_eq!(reads_made, bound, "every read the bound allows was made");
+        assert_eq!(sleeps, bound - 1, "…and one sleep between each pair");
+        assert_eq!(
+            got.available,
+            XTX_FREE - (bound as u64) * (1 << 20),
+            "the last reading is what the decision uses"
+        );
+    }
+
+    /// The bench's `experts paged N/M` counts EXPERT layers, read off the file: a dense lead is not
+    /// one, a layer whose `_exps` tensor is not a weight bank is not one, and a dense model has
+    /// none. `cfg.n_layer` would count the dense lead too.
+    #[test]
+    fn the_expert_layer_count_skips_dense_layers() {
+        use infr_testkit::gguf::{Fill, SyntheticModel, TempGguf, TensorSpec};
+        let tensor = |name: &str| TensorSpec::new(name, vec![2, 2], Fill::Rand(0.1));
+        let g = TempGguf::write(
+            "moe-expert-layers",
+            &SyntheticModel {
+                meta: vec![],
+                tensors: vec![
+                    // Layer 0 is the dense lead: no `_exps` bank.
+                    tensor("blk.0.ffn_gate.weight"),
+                    // Split banks and a fused one on layer 2 both count once per layer.
+                    tensor("blk.1.ffn_gate_exps.weight"),
+                    tensor("blk.1.ffn_up_exps.weight"),
+                    tensor("blk.1.ffn_down_exps.weight"),
+                    tensor("blk.2.ffn_gate_up_exps.weight"),
+                    tensor("blk.3.ffn_down_exps.weight"),
+                    // Carries `_exps` but is not an expert weight bank.
+                    tensor("blk.3.ffn_gate_inp_exps.weight"),
+                ],
+            },
+        );
+        let g = Gguf::open(g.path()).expect("open the fixture");
+        let cfg = Config {
+            n_layer: 4,
+            n_layer_dense_lead: 1,
+            moe: Some(test_moe(4, 1, 8)),
+            ..Default::default()
+        };
+        assert_eq!(super::moe_expert_layers(&g, &cfg), 3);
+        assert_eq!(
+            super::moe_expert_layers(
+                &g,
+                &Config {
+                    moe: None,
+                    ..cfg.clone()
+                }
+            ),
+            0,
+            "a dense model has no expert layers"
+        );
+    }
+
+    /// A reading that already decides the placement costs exactly one read and no sleep — the
+    /// reason arming the wait only on a short reading is acceptable.
+    #[test]
+    fn a_healthy_vram_reading_costs_one_read_and_no_sleep() {
+        let mut reads = 0usize;
+        let mut sleeps = 0usize;
+        let (got, n) = super::settle_vram_reading(
+            || {
+                reads += 1;
+                xtx(XTX_FREE)
+            },
+            |_| true,
+            || sleeps += 1,
+        );
+        assert_eq!(n, 1, "a healthy first reading is the whole wait");
+        assert_eq!(reads, 1);
+        assert_eq!(sleeps, 0);
+        assert_eq!(got.available, XTX_FREE);
     }
 
     /// An MoE model whose activation reserve grows with the context (head dim 256: score tiles)

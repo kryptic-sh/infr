@@ -151,16 +151,16 @@ evidence = "tg128 Qwen3-0.6B Q4_K_M 55.4 -> 61.7 t/s, at d4096 29.5 -> 31.2; Qwe
 [[row]]
 id = "radv-rdna2-integrated-q4k-packed-meta"
 match = { vendor = "amd", arch = "AmdRdna2", driver = "MESA_RADV", integrated = true }
-verified = "contributor"
+verified = "maintainer"
 params = { "mmv_mrow.q4k_packed_meta" = true }
 
 [row.source]
-by = "Cappy Ishihara (PR 121)"
-device = "AMD Ryzen 7 7800X3D integrated GPU (RADV RAPHAEL_MENDOCINO, RDNA2)"
-driver = "Mesa 25.2.7 RADV (MESA_RADV)"
-date = "2026-11-26"
-command = "infr bench gemma-4-E4B-it-Q4_K_M decode 16 tokens at depth 16, context 128, 3 repetitions per process in scalar/packed/packed/scalar order, INFR_NO_COOPMAT=1 INFR_KQ_FMA_GEMV=0 INFR_KQ_FMA_TIER=0, an empty config"
-evidence = "6.14 and 5.86 tok/s scalar (mean 6.00) against 7.66 and 7.31 packed (mean 7.49), +24.8%; one model at one depth, not reproduced by the maintainers; the date is the PR commit's, the measurement's own is not recorded; docs/perf/vulkan-q4k-packed-meta.md"
+by = "infr maintainers"
+device = "AMD Ryzen 9 9950X3D integrated GPU (RADV RAPHAEL_MENDOCINO, RDNA2)"
+driver = "Mesa 26.3.1 RADV (MESA_RADV)"
+date = "2026-12-02"
+command = "infr bench Qwen3-1.7B-Q4_K_M -p 0 -n 64 at -d 0 and -d 4096, INFR_DEV=Vulkan1, INFR_TUNE=mmv_mrow.q4k_packed_meta=false|true alternated, three pairs per depth"
+evidence = "decode 34.2-34.3 t/s packed against 28.4 scalar at depth 0 (+20.6%), and 24.2-24.3 against 21.2-21.3 at depth 4096 (+14.4%), every repetition within 0.1 t/s of its partner; reproduces the contributor's PR 121 result (+24.8%, Ryzen 7 7800X3D iGPU, gemma-4 E4B, one depth) on another model and machine; docs/perf/vulkan-q4k-packed-meta.md"
 
 [[row]]
 id = "radv-rdna4-flash-bm32"

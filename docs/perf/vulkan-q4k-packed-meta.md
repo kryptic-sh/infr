@@ -28,19 +28,21 @@ at every width through `o4_all_widths` — the tuning parameter
 It is **on by default on the AMD RDNA2 integrated GPUs it was measured on, and
 off everywhere else.** The generic default is off, and two tuning-table rows
 turn it on: `amd-proprietary-rdna2-integrated-q4k-packed-meta` (AMD Windows
-driver, measured here) and `radv-rdna2-integrated-q4k-packed-meta` (RADV, the
-contributor's measurement, a `contributor` row). On the integrated GPU under the
-AMD Windows driver, decode is 5.7% to 20.7% faster with it and the packed GEMV
-takes about 27% less time per dispatch (the decode and profile tables below);
-under RADV the contributor measured +24.8% on one model (below). On the discrete
-cards it changes decode by at most 0.4% (the RX 7900 XTX and RX 580 tables), and
-a discrete GPU takes the four-output layout only below `o4_max_in_f`, so a model
-2048 wide or wider (Qwen3-1.7B) never reaches the packed build there. No other
-integrated GPU (another vendor's, or another AMD architecture) has been
-measured, and no discrete card gained, so they keep the kernels they were tuned
-with; that is a choice, not a measured loss. On the prequantized microbench the
-packed build is +2.8% to +9.9% on an RX 580 under RADV, +9.3% to +12.4% on the
-integrated GPU, and within the run-to-run spread on the RX 7900 XTX.
+driver, measured here) and `radv-rdna2-integrated-q4k-packed-meta` (RADV, a
+`maintainer` row: the contributor's +24.8% was reproduced here at +20.6% and
++14.4%, see the Raphael table below). On the integrated GPU under the AMD
+Windows driver, decode is 5.7% to 20.7% faster with it and the packed GEMV takes
+about 27% less time per dispatch (the decode and profile tables below); under
+RADV it is +24.8% on the contributor's model and +20.6% at depth 0 here. On the
+discrete cards it changes decode by at most 0.4% (the RX 7900 XTX and RX 580
+tables), and a discrete GPU takes the four-output layout only below
+`o4_max_in_f`, so a model 2048 wide or wider (Qwen3-1.7B) never reaches the
+packed build there. No other integrated GPU (another vendor's, or another AMD
+architecture) has been measured, and no discrete card gained, so they keep the
+kernels they were tuned with; that is a choice, not a measured loss. On the
+prequantized microbench the packed build is +2.8% to +9.9% on an RX 580 under
+RADV, +9.3% to +12.4% on the integrated GPU, and within the run-to-run spread on
+the RX 7900 XTX.
 
 ## Measurements
 
@@ -112,9 +114,30 @@ bytes), decode 16 tokens at depth 16, context 128, three repetitions per process
 in `scalar / packed / packed / scalar` order, serial headless workloads,
 `INFR_NO_COOPMAT=1 INFR_KQ_FMA_GEMV=0 INFR_KQ_FMA_TIER=0`, an empty config file:
 6.14 and 5.86 tok/s on the scalar metadata (mean 6.00) against 7.66 and 7.31 on
-the packed (mean 7.49), about 24.8% higher. That GPU is not available here, so
-the figure is quoted rather than reproduced, and it covers one model at one
-depth.
+the packed (mean 7.49), about 24.8% higher.
+
+### Reproduced: Raphael iGPU under RADV (2026-12-02)
+
+AMD Ryzen 9 9950X3D integrated GPU, RADV RAPHAEL_MENDOCINO, Mesa 26.3.1,
+`unsloth/Qwen3-1.7B-GGUF` `Qwen3-1.7B-Q4_K_M.gguf`, `INFR_DEV=Vulkan1`, decode
+64 tokens, three alternated pairs per depth, `-r 3`:
+
+| depth | scalar metadata |        packed |  delta |
+| ----: | --------------: | ------------: | -----: |
+|     0 |        28.4 t/s | 34.2-34.3 t/s | +20.6% |
+|  4096 |   21.2-21.3 t/s | 24.2-24.3 t/s | +14.4% |
+
+Every repetition landed within 0.1 t/s of its partner at depth 0, and the
+depth-4096 pair within 0.1 t/s apart from one packed repetition at 23.6. So the
+contributor's direction and rough size hold on a different model, a different
+depth and a different machine, and the row is now `verified = "maintainer"`.
+
+```sh
+for mode in false true; do
+  INFR_TUNE=mmv_mrow.q4k_packed_meta=$mode INFR_DEV=Vulkan1 infr bench \
+    Qwen3-1.7B-Q4_K_M.gguf -p 0 -n 64 -d 0
+done   # and the same pair with -d 4096
+```
 
 ## Measurements on the Windows dev box
 

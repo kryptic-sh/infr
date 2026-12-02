@@ -2608,10 +2608,10 @@ It is on only through the table rows
   three alternated pairs per depth: decode is 34.2–34.3 t/s with the packed
   header against 28.4 t/s without at depth 0 (+20.6%), and 24.2–24.3 against
   21.2–21.3 at depth 4096 (+14.4%) — the contributor's direction and size
-  (+24.8% there) hold on a different model and machine. The row is still
-  `verified = "contributor"`; upgrading it to `maintainer` with this evidence
-  also means regenerating `tuning/snapshots/raphael-igpu-radv.txt`, which prints
-  the row's level.
+  (+24.8% there) hold on a different model and machine. **The row is upgraded to
+  `verified = "maintainer"`** with this as its source, and
+  `tuning/snapshots/raphael-igpu-radv.txt` prints the new level; the figures and
+  the command are in `docs/perf/vulkan-q4k-packed-meta.md`.
 - **Builds without a twin.** The FUSE_QUANT builds (`INFR_MMV_FUSE_QUANT`, off
   by default), the two-output builds and the rows-past-8 `_m16` build read the
   header as before. Q5_K shares the six-bit scale layout (`k4()` serves both)

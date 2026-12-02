@@ -191,6 +191,48 @@ profile this box has not produced; S5's default is measurable here (below).
   current kernel work is in, then decide. Any move needs the tolerance gate:
   split-K reorders the reduction, so the output bits move.
 
+### B-PERF-MODEL-SET — the perf A/B set must cover gemma and ternary models (owner, 2026-12-02)
+
+**Kind:** coverage gap in the perf testing; not started. The tuning decisions
+are shape-driven, so a Qwen3-only set covers one corner. Recorded in
+`docs/perf/benchmarking.md`, "The model set".
+
+- **Gemma-3, a second family shape.** `gemma-3-1b-it Q4_K_M` (cached) has a
+  different head ratio, head dim and GEMM dims, so it lands in different
+  decode-ladder and split-K cells; `gemma-3-4b-it` (pull it) for the
+  deep-context cell `docs/igpu.md` used. It also puts perf on the model the
+  accuracy harness uses.
+- **Bonsai (ternary), which must run fast.** The small ternary models are a real
+  performance target, not only a correctness one. `Ternary-Bonsai-1.7B/4B/8B` in
+  the `Q2_0_g64` layout (`docs/igpu.md`) — the `TQ1_0`/`TQ2_0` and `Q2_0_g64`
+  kernels exist in `native_gemv`/`_id`/`_idm` and their paged builds. The 1.7B
+  `Q2_0_g64` is now pulled and benched (B-TERNARY-Q2_0-GAP); pull the 4B/8B too
+  and bench them. `bitnet-b1.58` is untested (`docs/synthetic-models.md`).
+- **Do not read one model as the answer.** The `fixed_grid` 128/256/512 result
+  (B-LLC-S3-S5-LEFT) is one model at pp512; a change is measured on the shape it
+  branches on, across the set and every device.
+
+### B-TERNARY-Q2_0-GAP — infr trails llama-bench on Bonsai Q2_0, worst on iGPU decode (2026-12-02)
+
+**Kind:** performance gap against llama.cpp on the ternary path; not
+investigated. Bonsai-1.7B `Q2_0_g64` (`prism-ml/Ternary-Bonsai-1.7B-gguf`, 462
+MiB), the llama-bench workload, same window under `agent-lock perf`, against
+llama.cpp `5676dfbe0`'s `llama-bench -ngl 99 -fa auto`:
+
+| device       | phase | infr  | llama-bench | gap  |
+| ------------ | ----- | ----- | ----------- | ---- |
+| RX 7900 XTX  | pp512 | 6,269 | 10,599      | −41% |
+| RX 7900 XTX  | tg64  | 372   | 509         | −27% |
+| Raphael iGPU | pp512 | 169   | 186         | −9%  |
+| Raphael iGPU | tg64  | 9.0   | 40.0        | −78% |
+
+The iGPU decode is the big one (4.4× behind); the XTX prefill is the next. The
+older `docs/perf/results.md` Bonsai-1.7B row reads 6,365 pp512 / 594 tg on the
+XTX, so today's decode is also below that record — check regression vs shape.
+Next: profile the Q2_0 decode GEMV (`native_gemv q2_0`, `embed_gather_q2_0`) on
+the iGPU, and the XTX prefill (dp4a mmq) against llama.cpp's `matmul_q2_0_q8_1`;
+a per-op compare (`INFR_PROF_OPS`) at d0 and depth.
+
 ### B-UMA-PROBE-LEFT — what the placement probe decides and leaves (2026-12-01)
 
 **Kind:** decision input for plan 25 (S3, S4, S5) and coverage gaps of its S0

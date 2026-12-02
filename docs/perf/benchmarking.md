@@ -16,6 +16,27 @@ infr bench "$M" -p 0 -n 64 -d 2048      # decode at context depth 2048 (-d warms
 infr bench "$M" -p 0 -n 64 --workload text   # decode after real text, the model's own tokens
 ```
 
+**The model set.** Measure each change across a _set_, not one model: the
+decisions are shape-driven (`nh/nkv`, `hd`, `n_embd`/`n_ff`, dense vs MoE), so
+one family covers one corner of the grid.
+
+- **Qwen3** (the reference shapes): 0.6B and 1.7B Q4_K_M (small, the fast loop),
+  8B Q6_K (the 4:1 GQA ratio and the deep-context decode cell), 30B-A3B Q4_K_M
+  (the MoE/pager cell).
+- **Gemma-3** (a second family shape): `gemma-3-1b-it Q4_K_M` (cached) — a
+  different head ratio, head dim and GEMM dims; `gemma-3-4b-it` (pull it) for
+  the deep-context cell. It also pairs the perf number with the model the
+  accuracy harness uses.
+- **Bonsai / ternary** (small ternary models, which must run fast as well as
+  correctly): the `Ternary-Bonsai-1.7B/4B/8B` GGUFs in the `Q2_0_g64` layout
+  `docs/igpu.md` lists as supported; the `TQ1_0`/`TQ2_0` and `Q2_0_g64` kernels
+  exist, but none is cached here yet. `bitnet-b1.58` is untested
+  (`docs/synthetic-models.md`).
+
+One model at pp512 does not make a tuning decision — the `fixed_grid`
+128/256/512 run was one model, which is why it is a revisit — so exercise the
+shape a decision branches on, on every device it ships to.
+
 **Workloads.** `--workload` says what a run feeds the model, and every result
 line ends with it (`[workload llama-bench]`; `"workload"` in `--json`):
 

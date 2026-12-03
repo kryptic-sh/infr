@@ -945,29 +945,29 @@ shape); `TURN P,G` is one whole turn at depth.
 The three dense tables are the sweep **re-run after the split-chunk fix** of
 2026-12-03 (see below); the MoE table is the first run, not yet re-taken.
 
-| Qwen3-0.6B Q4_K_M             |                    infr t/s |                   llama.cpp |                                 ratio |
-| ----------------------------- | --------------------------: | --------------------------: | ------------------------------------: |
-| pp16000 (context load)        |                      10,858 |                       9,892 |                             **1.10×** |
-| pp32000 (context load)        |                       6,182 |                       5,795 |                             **1.07×** |
-| tg256@16000                   |                         277 |                         277 |                                 1.00× |
-| tg256@32000                   |                         177 |                         171 |                             **1.03×** |
-| pp2 / pp4 / pp8 / pp16 (d0)   | 721 / 1,220 / 1,852 / 2,648 | 824 / 1,469 / 2,154 / 2,396 |     0.88× / 0.83× / 0.86× / **1.10×** |
-| pp2 / pp4 / pp8 / pp16 @16000 |      451 / 605 / 746 / 1006 |     303 / 561 / 967 / 1,085 |         1.49× / 1.08× / 0.77× / 0.93× |
-| pp2 / pp4 / pp8 / pp16 @32000 |       270 / 328 / 317 / 296 |       192 / 362 / 667 / 804 | 1.40× / 0.91× / **0.47×** / **0.37×** |
-| pg2048,256 @16000 / @32000    |               1,727 / 1,063 |               1,607 / 1,032 |                         1.07× / 1.03× |
-| pg8192,512 @16000 / @32000    |               2,170 / 1,381 |               2,079 / 1,338 |                         1.04× / 1.03× |
+| Qwen3-0.6B Q4_K_M             |                    infr t/s |                   llama.cpp |                             ratio |
+| ----------------------------- | --------------------------: | --------------------------: | --------------------------------: |
+| pp16000 (context load)        |                      10,858 |                       9,892 |                         **1.10×** |
+| pp32000 (context load)        |                       6,182 |                       5,795 |                         **1.07×** |
+| tg256@16000                   |                         277 |                         277 |                             1.00× |
+| tg256@32000                   |                         177 |                         171 |                         **1.03×** |
+| pp2 / pp4 / pp8 / pp16 (d0)   | 721 / 1,220 / 1,852 / 2,648 | 824 / 1,469 / 2,154 / 2,396 | 0.88× / 0.83× / 0.86× / **1.10×** |
+| pp2 / pp4 / pp8 / pp16 @16000 |     451 / 605 / 560 / 1,006 |     303 / 561 / 967 / 1,085 |     1.49× / 1.08× / 0.58× / 0.93× |
+| pp2 / pp4 / pp8 / pp16 @32000 |       270 / 328 / 342 / 636 |       192 / 362 / 667 / 804 | 1.40× / 0.91× / 0.51× / **0.79×** |
+| pg2048,256 @16000 / @32000    |               1,727 / 1,063 |               1,607 / 1,032 |                     1.07× / 1.03× |
+| pg8192,512 @16000 / @32000    |               2,170 / 1,381 |               2,079 / 1,338 |                     1.04× / 1.03× |
 
-| Qwen3-1.7B Q4_K_M             |                    infr t/s |                 llama.cpp |                                 ratio |
-| ----------------------------- | --------------------------: | ------------------------: | ------------------------------------: |
-| pp16000 (context load)        |                       7,947 |                     6,834 |                             **1.16×** |
-| pp32000 (context load)        |                       5,100 |                     4,587 |                             **1.11×** |
-| tg256@16000                   |                         227 |                       226 |                                 1.01× |
-| tg256@32000                   |                         156 |                       134 |                             **1.17×** |
-| pp2 / pp4 / pp8 / pp16 (d0)   | 491 / 1,043 / 1,154 / 1,945 | 576 / 960 / 1,566 / 1,496 |     0.85× / 1.09× / 0.74× / **1.30×** |
-| pp2 / pp4 / pp8 / pp16 @16000 |       371 / 519 / 596 / 873 |     246 / 468 / 746 / 793 |     1.51× / 1.11× / 0.80× / **1.10×** |
-| pp2 / pp4 / pp8 / pp16 @32000 |       253 / 301 / 290 / 292 |     190 / 330 / 611 / 628 | 1.33× / 0.91× / **0.48×** / **0.47×** |
-| pg2048,256 @16000 / @32000    |                 1,433 / 950 |               1,319 / 844 |                         1.09× / 1.13× |
-| pg8192,512 @16000 / @32000    |               1,860 / 1,252 |             1,686 / 1,130 |                         1.10× / 1.11× |
+| Qwen3-1.7B Q4_K_M             |                    infr t/s |                 llama.cpp |                             ratio |
+| ----------------------------- | --------------------------: | ------------------------: | --------------------------------: |
+| pp16000 (context load)        |                       7,947 |                     6,834 |                         **1.16×** |
+| pp32000 (context load)        |                       5,100 |                     4,587 |                         **1.11×** |
+| tg256@16000                   |                         227 |                       226 |                             1.01× |
+| tg256@32000                   |                         156 |                       134 |                         **1.17×** |
+| pp2 / pp4 / pp8 / pp16 (d0)   | 491 / 1,043 / 1,154 / 1,945 | 576 / 960 / 1,566 / 1,496 | 0.85× / 1.09× / 0.74× / **1.30×** |
+| pp2 / pp4 / pp8 / pp16 @16000 |       371 / 519 / 471 / 870 |     246 / 468 / 746 / 793 | 1.51× / 1.11× / 0.63× / **1.10×** |
+| pp2 / pp4 / pp8 / pp16 @32000 |       253 / 301 / 311 / 594 |     190 / 330 / 611 / 628 | 1.33× / 0.91× / 0.51× / **0.95×** |
+| pg2048,256 @16000 / @32000    |                 1,433 / 950 |               1,319 / 844 |                     1.09× / 1.13× |
+| pg8192,512 @16000 / @32000    |               1,860 / 1,252 |             1,686 / 1,130 |                     1.10× / 1.11× |
 
 | Qwen3-8B Q6_K                 |              infr t/s |             llama.cpp |                                 ratio |
 | ----------------------------- | --------------------: | --------------------: | ------------------------------------: |
@@ -976,8 +976,8 @@ The three dense tables are the sweep **re-run after the split-chunk fix** of
 | tg256@16000                   |                    89 |                    89 |                                 1.00× |
 | tg256@32000                   |                    61 |                    71 |                                 0.86× |
 | pp2 / pp4 / pp8 / pp16 (d0)   | 169 / 399 / 547 / 984 | 196 / 350 / 505 / 502 | 0.86× / 1.14× / **1.08×** / **1.96×** |
-| pp2 / pp4 / pp8 / pp16 @16000 | 116 / 196 / 229 / 354 | 122 / 200 / 279 / 261 |     0.95× / 0.98× / 0.82× / **1.35×** |
-| pp2 / pp4 / pp8 / pp16 @32000 |  82 / 112 / 108 / 138 | 105 / 180 / 237 / 233 | 0.78× / 0.62× / **0.45×** / **0.59×** |
+| pp2 / pp4 / pp8 / pp16 @16000 | 116 / 196 / 198 / 383 | 122 / 200 / 279 / 261 |     0.95× / 0.98× / 0.71× / **1.47×** |
+| pp2 / pp4 / pp8 / pp16 @32000 |  82 / 112 / 117 / 246 | 105 / 180 / 237 / 233 |     0.78× / 0.62× / 0.49× / **1.06×** |
 | pg2048,256 @16000 / @32000    |             526 / 338 |             532 / 418 |                         0.99× / 0.81× |
 | pg8192,512 @16000 / @32000    |             683 / 422 |             731 / 556 |                         0.93× / 0.76× |
 
@@ -988,8 +988,8 @@ The three dense tables are the sweep **re-run after the split-chunk fix** of
 | tg256@16000                                    |                   122 |                   154 |                             0.79× |
 | tg256@32000                                    |                    78 |                   120 |                         **0.65×** |
 | pp2 / pp4 / pp8 / pp16 (d0)                    | 234 / 274 / 416 / 469 | 279 / 433 / 543 / 430 | 0.84× / 0.63× / 0.77× / **1.09×** |
-| pp2 / pp4 / pp8 / pp16 @16000                  | 134 / 159 / 182 / 202 | 158 / 209 / 284 / 288 |     0.85× / 0.76× / 0.64× / 0.70× |
-| pp2 / pp4 / pp8 / pp16 @32000                  |  90 / 102 / 113 / 143 | 130 / 172 / 232 / 244 | 0.69× / 0.59× / **0.49×** / 0.58× |
+| pp2 / pp4 / pp8 / pp16 @16000                  | 134 / 159 / 184 / 214 | 158 / 209 / 284 / 288 |     0.85× / 0.76× / 0.65× / 0.74× |
+| pp2 / pp4 / pp8 / pp16 @32000                  |  90 / 102 / 114 / 158 | 130 / 172 / 232 / 244 | 0.69× / 0.59× / 0.49× / **0.65×** |
 | pg2048,256 @16000 / @32000                     |             623 / 383 |             767 / 543 |                     0.81× / 0.71× |
 | pg8192,512 @16000 / @32000                     |             735 / 463 |             941 / 664 |                     0.78× / 0.70× |
 
@@ -1013,15 +1013,57 @@ Before → after on this box (`infr bench` and `infr compare`, m = rows):
 
 **pp16@32k did not move, and that is a second tier**: rows ≥ 16 take the
 rows-batched `attn_partial_mrows_c256`, whose chunk is a fixed build define (256
-keys), so the policy change cannot reach it. It stays at 0.37–0.59× and is the
-next lever.
+keys), so the policy change cannot reach it. Measured separately, that tier is
+already the right one: 289.4 t/s for the shipped `mrows` kernel against 241.8
+for the per-row split path and 228.0 with a 512-key chunk at pp16/32k (1.7B), so
+the remaining cost is the kernel, not the tier.
+
+### The flash tier at depth (2026-12-03): what pp8/pp16 were missing
+
+With the chunk at the kernel's bound, a profile put the whole short-suffix
+prefill on `attn_partial`: 125.7 of 137.1 ms (91.7%) at 8 rows on Qwen3-1.7B,
+and 13.96 of 16.6 ms (84.3%) on Qwen3-8B Q6_K. The coopmat flash prefill
+(`attn_flash_partial`) does the same work faster, but two gates kept it away
+from these rows. `attn_flash.min_rows` — the row floor — was 24, and the tier's
+KV read is padded to its 64-row tile, so a 32000-token cache (32024 rows) could
+not hold the 32064 rows a 32008-key span reads. Vulkan simply never aligned its
+KV rows the way Metal does (`infr_metal::policy::KV_ROW_ALIGN`); the backend now
+rounds to its largest attention tile, so the flash tier is read-fit for any
+context, and the row floor is 8.
+
+The floor is 8 and not lower because flash loses below it, and it is paired with
+a `rows * KV heads ≥ 64` gate because the fixed cost is amortized over those
+tiles — measured at a 32k depth:
+
+| model (KV heads)  | pp8 before | pp8 after | pp16 before | pp16 after |
+| ----------------- | ---------: | --------: | ----------: | ---------: |
+| Qwen3-0.6B (8)    |      313.2 | **341.9** |       294.7 |  **636.0** |
+| Qwen3-1.7B (8)    |      289.4 | **311.3** |       288.5 |  **594.4** |
+| Qwen3-8B Q6_K (8) |      108.4 | **116.8** |       137.8 |  **246.3** |
+| Qwen3-30B-A3B (4) |      114.1 |     114.1 |       142.7 |  **158.4** |
+
+At a 16k depth the same cells moved with it: 0.6B pp8/pp16 560.5 / 1005.8, 1.7B
+470.9 / 869.8, 8B 198.0 / 382.9 t/s.
+
+Rows below the floor stay on the split-K partial, which is right: 2 and 4 rows
+with flash are 85.3 and 167.4 t/s against 253.4 and 301.5 (1.7B, 32k), and the
+4-KV-head MoE's 8 rows lose 11% (100.7 against 113.9) while its 16 rows win 12%.
+The iGPU is held to the 24-row floor by the row `radv-igpu-flash-min-rows`: with
+8 it runs pp8 10.6 against 14.7 t/s and pp16 24.4 against 31.6 at an 8k depth,
+and with the row applied it is back to 14.8 / 31.7.
 
 **The iGPU did not regress.** Same cells on the Raphael (`INFR_DEV=Vulkan1`,
 `-r 1`) with the pre-fix and post-fix binaries: pp512 232.3 vs 232.4 t/s,
 pp8@d8192 14.6 vs 14.8, pp16@d8192 31.9 vs 32.1, tg64@d8192 19.5 vs 19.5.
 
-**What still loses at depth:** the `mrows` row above; Qwen3-8B Q6_K everywhere
-at depth (0.45–0.94×, including its context load at 0.88–0.93×); and the MoE at
-every depth and shape (0.49–0.85×, `B184`'s gap under RADV where the experts'
-int8 prefill tier stays off — and its first run's placement was not captured, so
-whether it paged at 32k is unrecorded).
+The two fixes above move the depth rows of all four models, with the tables
+re-measured after them (the MoE's pp8/pp16 cells are post-fix; its context-load
+and decode rows are from the first run).
+
+**What still loses at depth:** Qwen3-8B Q6_K's context load (0.88–0.93×) and its
+2- and 4-row suffixes (0.78× / 0.62× at 32k, where the split-K partial is still
+the only tier); and the MoE at every depth and shape (0.49–0.85×, `B184`'s gap
+under RADV where the experts' int8 prefill tier stays off — and its first run's
+placement was not captured, so whether it paged at 32k is unrecorded). Its 2-row
+suffix at 32k (90 t/s against 130) and its 8-row one (114 against 232) are the
+widest, and both are below the flash tier's row floor.

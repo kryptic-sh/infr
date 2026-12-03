@@ -253,36 +253,6 @@ both ends of the context range").
   record `experts paged N/M` from the bench line alongside the number, and do
   not compare a paged deep cell with a resident shallow one.
 
-### B-SHORT-TURN-DEPTH — a 2–16-row turn at 32k depth runs 2–4× slower than llama.cpp (2026-12-03)
-
-**Kind:** defect the deep-context columns exposed; not diagnosed.
-
-The 2026-12-02/03 deep sweep (`infr compare --ctx 16000,32000`, RX 7900 XTX
-under Mesa RADV 26.3.1, llama.cpp `89a6a470`, figures in
-`docs/perf/devices/rx7900xtx-radv.md`) is ahead almost everywhere: a 32k context
-load is 1.07–1.11× on Qwen3-0.6B and -1.7B, decode at 32k is 1.02–1.20×, a whole
-turn at 32k is 0.76–1.13×. But the **short turn** — a 4/8/16-row suffix prefill
-with the cache already at 32k — collapses to **0.27–0.58×** on all three models
-measured (Qwen3-0.6B, -1.7B, -8B Q6_K), while the same cell at 16k is
-0.81–1.46×. That is the shape a coding agent runs on every follow-up message.
-
-- **Why it is easy to miss.** The whole-turn row (`pg8192,512@32000`) stays at
-  0.76–1.13×, because a 2k–8k ingest amortises whatever the suffix pays: the
-  turn number hides the cost and the short-turn number is where it shows. The
-  2026-12-02 shallow sweep could not see either.
-- **First suspects, not checked.** The prefill-at-depth path's per-chunk KV work
-  (B-LONG-CONTEXT-AUDIT item 1: a quantized cache is dequantized in full on
-  every chunk, and the non-coopmat `nc_fa` kernel reads f16 only) — a 4-row
-  chunk pays the whole-prefix dequant that a 32k context load amortises over 32k
-  rows. Also the split-K / chunk-height choice for a 4-row chunk at that depth,
-  and whether the depth prime itself (untimed in `infr bench`, timed inside the
-  scenario) is charged to the cell.
-- **To diagnose.**
-  `INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench <model> -p 4 -n 0 -d 32000`
-  against llama.cpp's `GGML_VK_PERF_LOGGER=1` on the same shape, on the XTX; the
-  per-op split will say whether it is the attention prepass, the GEMMs or the
-  record/submit side. Then the fix, held to the tolerance gate at depth.
-
 ### B-GEMMA3-INT8-MARGIN — gemma-3's int8 distance on the forced non-coopmat row moved to the edge of its bound (2026-12-03)
 
 **Kind:** accuracy regression, **bisected 2026-12-03: plan 24 S4 caused it.**
@@ -367,81 +337,78 @@ percent, and the mean is 2.4× its bound (the mean breach was already recorded o
 - **Also worth knowing:** worst-KL alone hid this — the mean and cosine bounds
   were already outside on 2026-11-26 for the same configuration.
 
-### B-SHORT-TURN-DEPTH — a 2–16-row turn at 32k depth ran 2–4× slower than llama.cpp (2026-12-03)
+### B-SHORT-TURN-DEPTH — a 2–4-row turn at 32k depth is still 0.47–0.62× of llama.cpp (2026-12-03)
 
-**Kind:** the split-K half is fixed; the rows-batched half is open.
+**Kind:** the two policy fixes are in; the rows below the flash tier's floor are
+open.
 
 The 2026-12-02/03 deep sweep found a 4/8/16-row suffix prefill at 32k running at
-0.27–0.58× of llama.cpp while a 32k context load was 1.07–1.11× ahead, on every
-dense model. The profile put 92% of the device time in `attn_partial_bda`.
+0.27–0.58× of llama.cpp on every dense model, with 92% of the device time in
+`attn_partial_bda`. Two changes since, both in
+`docs/perf/devices/rx7900xtx-radv.md` with their raw t/s:
 
-- **Fixed (2026-12-03): the split-K chunk stopped growing at 512 keys.**
-  `ATTN_SPLIT.max_chunk` was 512 while `attn_partial.comp` stages
-  `ATTN_PARTIAL_MAX_CHUNK` = 1024, so past a 16k span the chunk saturated and
-  the partial count doubled. The ceiling is now the kernel's own stage bound.
-  Measured at d=32000 on the XTX under RADV: Qwen3-0.6B pp2/pp4/pp8 179/184/186
-  → 270/328/317 t/s, Qwen3-1.7B 164/178/179 → 253/301/290, Qwen3-8B Q6_K
-  53/60/67 → 82/112/108. The ratios went 0.87–0.91× → 1.33–1.40× at pp2,
-  0.50–0.51× → 0.91× at pp4, 0.27–0.48× → 0.45–0.48× at pp8. Shallow prefill,
-  decode and the integrated GPU are unchanged (pp512 232.3 vs 232.4 t/s on the
-  Raphael, pp8@d8192 14.6 vs 14.8, decode 19.5 vs 19.5).
-- **Open, and NOT a policy fix: rows ≥ 16 at depth.** pp16@32k stayed at
-  295/294/137 t/s after the fix (0.37–0.59× of llama.cpp), because those rows
-  take the rows-batched `attn_partial_mrows_c256` tier, whose chunk is a build
-  define. Three measurements on Qwen3-1.7B Q4_K_M at d=32000, pp16:
-  - shipped (`mrows`, `-DSC_MAX=256`): **289.4 t/s** — the best of the three;
-  - `kernels.vulkan.mrows_attn=false`, per-row split path (`chunk=1000`): 241.8
-    t/s;
-  - `ATTN_MROWS_CHUNK` raised to 512: 228.0 t/s — the doubled score staging
-    costs more occupancy than the shorter chunk count buys. So the tier choice
-    is already right and the chunk is already at its best size; the remaining
-    gap to llama.cpp (628 t/s) is kernel efficiency inside the `mrows` tier —
-    its per-chunk work at 16 rows — which is a kernel slice, not a scheduling
-    one. Moving rows 16–31 off it makes things worse.
-- **Also still behind at depth:** Qwen3-8B Q6_K on every depth cell (0.45–0.94×,
-  its context load 0.88–0.93×), and the MoE at every depth and shape
-  (0.49–0.85×, B184's gap under RADV).
+- the split-K chunk ceiling is the kernel's stage bound instead of 512 keys;
+- 8–23 rows take the coopmat flash prefill (Vulkan KV rows now align to the
+  attention tile, and `attn_flash.min_rows` is 8 with a `rows × KV heads ≥ 64`
+  term), which took pp16@32k from 288 to 594 t/s on Qwen3-1.7B.
 
-### B-ATTN-PARTIAL-DEPTH-COST — `attn_partial` is 80–90% of a short prefill at depth, on every model (2026-12-03)
+**What is left, and it is not a policy lever any more:**
 
-**Kind:** the next perf lever after the split-chunk fix; not diagnosed.
+- **2- and 4-row suffixes at depth** — 1.7B 1.33× / 0.91×, 8B 0.78× / 0.62× at
+  32k. They are below the flash floor because flash loses there (2 rows 85.3
+  against 253.4 t/s; 4 rows 167.4 against 301.5), so the split-K partial is
+  right and its per-chunk cost is the remaining gap: 1.5 ms for a 32k span
+  against llama.cpp's 0.42 ms a layer. That is a kernel slice —
+  `attn_partial.comp`'s score and P·V loops without cooperative matrices, and
+  K/V re-read per chunk on a span far past the 96 MiB LLC.
+- **The rows-batched tier is already the right one** at 16 rows (289.4 t/s
+  shipped against 241.8 per-row and 228.0 with a 512-key chunk), so nothing is
+  gained by moving 16–31 rows off it.
+- **Qwen3-8B Q6_K's context load** stays 0.88–0.93× and its 2/4-row suffixes
+  0.78× / 0.62×.
+- **The MoE (Qwen3-30B-A3B) at every depth and shape**, 0.49–0.85× — `B184`'s
+  gap under RADV, where the experts' int8 prefill tier stays off. Its first
+  run's placement was not captured, so whether it paged at 32k is unrecorded.
 
-With the chunk fix in, a short suffix prefill at depth is still dominated by one
-kernel.
-`INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench <model> -p 8 -n 0 -d 32000`,
-RX 7900 XTX under RADV:
+### B-TOLERANCE-SHORT-SUFFIX-DEPTH — no tolerance row exercises an 8–23-row prefill at depth (2026-12-03)
 
-| model             | device / 8 rows | `attn_partial_bda` |     share | next largest                             |
-| ----------------- | --------------: | -----------------: | --------: | ---------------------------------------- |
-| Qwen3-1.7B Q4_K_M |        137.1 ms |           125.7 ms | **91.7%** | `native_gemm_warp_q4k_sk_ag` 3.6%        |
-| Qwen3-8B Q6_K     |         16.6 ms |           13.96 ms | **84.3%** | `native_gemm_warp_q6k_n128_ag_bm16` 9.2% |
+**Kind:** coverage gap, not a defect; opened while landing the flash-tier row
+floor.
 
-Per dispatch that is 1.5 ms for a 32k-key span at 8 rows, against llama.cpp
-finishing the same 8-row prefill in 11.7 ms on the 1.7B (0.42 ms/layer). The
-chunk is now the kernel's bound (1000 keys, 32 chunks) and the tier is right, so
-what is left is the kernel's own cost per chunk — the suspicion to check first
-is that `attn_partial` does its scores and P·V without cooperative matrices,
-where llama.cpp's flash attention uses them, and that a 32k span's K/V (hundreds
-of MB, well past the 96 MiB LLC) is re-read per chunk rather than once per tile.
+`infr tune check` and the deep gate both feed prompts whose prefill is one wide
+batch, so the shape the flash-tier change moves (8–23 query rows over a cache
+already thousands of tokens deep) is scored by neither. `infr tune check` on
+Qwen3-0.6B, -1.7B and the 8B is byte-identical with `attn_flash.min_rows` at 8
+and at 24 — evidence the change does not move what the rows cover, and equally
+evidence that they do not cover it. Qwen3-8B Q6_K has no row at all
+(`infr tune check` refuses it), so its depth cells rest on the deep gate only,
+which is where the pre-existing deep decode divergence below shows up.
 
-Next step: read `attn_partial.comp`'s score and P·V loops for MMA use and for
-how many times K/V is touched per chunk, then compare with what `attn_flash*`
-(the prefill kernels, which do use coopmat) would cost at this shape — possibly
-the small-m-at-depth case should route to the flash prefill instead of the
-split-K partial. Held to the tolerance gate at depth either way.
+**To close:** a tolerance row measured on a suffix prefill at depth (or a
+`tune check` case with one), then the row's own planted-bug run. Until then a
+change to this tier is held only by its perf numbers and a unit test of the
+predicate.
 
-**Tried 2026-12-03: `attn_flash.min_rows` does not reach this shape.**
-`flash_geom` needs `rows >= flash_min_rows`, and the flash tier is checked
-_before_ the split-K arm, so lowering the knob looked like the lever. It is not:
-at `min_rows` 24 / 16 / 8 / 4 the row is flat — Qwen3-1.7B 287.5 / 288.1 / 288.7
-/ 288.3 t/s, Qwen3-8B Q6_K 105.2 / 105.3 / 105.1 / 105.2 — and a profile with
-`min_rows=4` still records `attn_partial_bda` and no `attn_flash*`. So some
-other `flash_geom` term is false for a real m=8 prefill at 32k; the candidates
-are the Internal-tensor-kind terms on `q`/`dst`,
-`flash_read_rows <= att_cap_rows` at this cache size, and the exact-scale term.
-Finding which is a one-term question: instrument `flash_geom`'s conjuncts on a
-real run, or unit-test the predicate with the shape's actual facts, before
-touching any policy.
+### B-DEEP-DECODE-DIVERGES — the deep gate's decode phase diverges on every RADV model here (2026-12-03)
+
+**Kind:** correctness defect, pre-existing at `7a706517`; not caused by the
+flash-tier work (identical KL with and without it, and identical at `HEAD~`).
+
+`gpu_deep_tolerance_{gemma3,qwen35,qwen3}` each pass their prompt phase (worst
+KL 7.8e-5 to 1.9e-4 at 16k) and then fail the decode phase from position ~16450
+on this box (`INFR_DEV=Vulkan0`, RADV 26.3.1):
+
+| model  | worst decode KL | at pos | mean KL | bound  |
+| ------ | --------------: | -----: | ------: | ------ |
+| qwen3  |        **30.2** |  16464 |    16.3 | 4.1e-5 |
+| gemma3 |        **11.0** |  16465 |    2.01 | 1.7e-6 |
+
+The first failing position is always just past the 16k prompt, and the failing
+row's own top-1 agrees on 1 of 28 tokens, so this is not the last-bit noise the
+phase rows allow. Not yet narrowed: whether it is the decode attention's split-K
+window, the KV ring/position mapping at a 16k+ depth, or the reference side
+drifting. The opt-in deep gate is outside CI's filter, which is why it can sit
+red.
 
 ### B-PERF-MODEL-SET — the perf A/B set must cover gemma and ternary models (owner, 2026-12-02)
 

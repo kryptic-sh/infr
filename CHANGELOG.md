@@ -462,6 +462,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **A 8-row prefill of a model with few KV heads takes the rows-batched
+  attention tier.** The tier started at 12 rows, which left Qwen3-30B-A3B's
+  8-row suffix (4 KV heads: 32 row-head tiles, below the flash prefill's floor)
+  on the per-row split-K grid that re-reads the whole span once a row. It is now
+  admitted at 8 rows where that is exactly why flash refuses, so the MoE's pp8
+  at d=32000 is 113.8 → 140.0 t/s (+22.8%) and at d=16000 183.8 → 212.1. Shapes
+  flash takes, and 2/4-row shapes, are unchanged.
 - **The coopmat flash prefill keeps its output in loop-carried accumulators**
   (new `attn_flash.row_own`, `attn_flash_own.comp`): the 32 KB shared `Os` slab,
   its per-block reload and its whole-tile rescale pass are gone, and a tile

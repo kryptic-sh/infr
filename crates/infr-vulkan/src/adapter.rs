@@ -1113,6 +1113,7 @@ pub(crate) const ATTN_SPLIT: infr_core::tier::AttnSplitCfg = infr_core::tier::At
 /// declines and the scalar kernel runs.
 fn batched_attn_ok(
     rows: usize,
+    nkv: usize,
     hd: usize,
     kv_len: usize,
     att_cap_rows: usize,
@@ -1127,7 +1128,14 @@ fn batched_attn_ok(
         && !canvas
         && !kv_q8
         && mrows_attn != Some(false)
-        && ((rows >= 12 && kv_len >= 8192) || mrows_attn == Some(true))
+        && ((rows >= 12 && kv_len >= 8192)
+            // Fewer KV heads than the flash prefill's floor wants (`flash_prefill_covers`'s
+            // `rows * nkv >= FLASH_MIN_HEAD_ROWS`) leaves 8 rows on the per-row split-K grid,
+            // which re-reads the whole K/V once a row. Measured on Qwen3-30B-A3B at d=32000,
+            // pp8: 113.8 t/s there against 139.5 with this tier (+22.6%), and the flash tier
+            // still wins where it is eligible, so the wider floor only reaches that shape.
+            || (rows >= 8 && hd == 128 && kv_len >= 8192 && rows * nkv < FLASH_MIN_HEAD_ROWS)
+            || mrows_attn == Some(true))
 }
 
 /// The DiffusionGemma canvas split-K chunk: the canvas span cut into ~`n` chunks (the
@@ -3129,6 +3137,7 @@ fn lower_op(
                 let mrows_attn = be_.cfg().kernels.vulkan.mrows_attn;
                 let batched_attn = batched_attn_ok(
                     rows,
+                    nkv,
                     hd,
                     kv_len,
                     att_cap_rows,
@@ -9272,18 +9281,104 @@ mod tests {
     fn batched_attn_stops_at_its_chunk_count_bound() {
         let bound = ATTN_MROWS_CHUNK * ATTN_MAX_CHUNKS;
         for opt_in in [None, Some(true)] {
-            let ok = |kv_len| batched_attn_ok(16, 128, kv_len, usize::MAX, false, false, opt_in);
+            let ok = |kv_len| batched_attn_ok(16, 8, 128, kv_len, usize::MAX, false, false, opt_in);
             assert!(ok(bound), "{opt_in:?}: at the bound");
             assert!(!ok(bound + 1), "{opt_in:?}: past the bound");
         }
         assert!(!batched_attn_ok(
             16,
+            8,
             128,
             8192,
             usize::MAX,
             false,
             false,
             Some(false)
+        ));
+    }
+
+    /// The rows-batched tier's floor widens to 8 rows exactly where the flash prefill refuses for
+    /// want of row-head tiles (`rows * nkv < FLASH_MIN_HEAD_ROWS`) and the head size is its own:
+    /// measured on Qwen3-30B-A3B (4 KV heads) at d=32000, 8 rows run 113.8 t/s on the per-row
+    /// split-K grid and 139.5 on this tier. Everything else keeps the 12-row floor, so a model
+    /// whose flash refusal has another cause (another head size, a shallow cache) is untouched.
+    #[test]
+    fn batched_attn_admits_eight_rows_below_the_flash_head_floor() {
+        let opt_in = None;
+        // The measured shape: 4 KV heads, hd 128, deep.
+        assert!(batched_attn_ok(
+            8,
+            4,
+            128,
+            32_000,
+            usize::MAX,
+            false,
+            false,
+            opt_in
+        ));
+        // 8 KV heads at 8 rows reach the flash floor (64 tiles): that tier takes them, so this one
+        // keeps its 12-row floor and does not take a shape flash already won.
+        assert!(!batched_attn_ok(
+            8,
+            8,
+            128,
+            32_000,
+            usize::MAX,
+            false,
+            false,
+            opt_in
+        ));
+        assert!(batched_attn_ok(
+            12,
+            8,
+            128,
+            32_000,
+            usize::MAX,
+            false,
+            false,
+            opt_in
+        ));
+        // Below 8 rows, at a shallow cache, or at another head size: unchanged.
+        assert!(!batched_attn_ok(
+            4,
+            4,
+            128,
+            32_000,
+            usize::MAX,
+            false,
+            false,
+            opt_in
+        ));
+        assert!(!batched_attn_ok(
+            8,
+            4,
+            128,
+            8_191,
+            usize::MAX,
+            false,
+            false,
+            opt_in
+        ));
+        assert!(!batched_attn_ok(
+            8,
+            4,
+            64,
+            32_000,
+            usize::MAX,
+            false,
+            false,
+            opt_in
+        ));
+        // 16 rows and 2 KV heads is 32 tiles too, and its row count already clears the old floor.
+        assert!(batched_attn_ok(
+            16,
+            2,
+            128,
+            32_000,
+            usize::MAX,
+            false,
+            false,
+            opt_in
         ));
     }
 

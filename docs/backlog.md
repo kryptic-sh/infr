@@ -430,6 +430,19 @@ how many times K/V is touched per chunk, then compare with what `attn_flash*`
 the small-m-at-depth case should route to the flash prefill instead of the
 split-K partial. Held to the tolerance gate at depth either way.
 
+**Tried 2026-12-03: `attn_flash.min_rows` does not reach this shape.**
+`flash_geom` needs `rows >= flash_min_rows`, and the flash tier is checked
+_before_ the split-K arm, so lowering the knob looked like the lever. It is not:
+at `min_rows` 24 / 16 / 8 / 4 the row is flat — Qwen3-1.7B 287.5 / 288.1 / 288.7
+/ 288.3 t/s, Qwen3-8B Q6_K 105.2 / 105.3 / 105.1 / 105.2 — and a profile with
+`min_rows=4` still records `attn_partial_bda` and no `attn_flash*`. So some
+other `flash_geom` term is false for a real m=8 prefill at 32k; the candidates
+are the Internal-tensor-kind terms on `q`/`dst`,
+`flash_read_rows <= att_cap_rows` at this cache size, and the exact-scale term.
+Finding which is a one-term question: instrument `flash_geom`'s conjuncts on a
+real run, or unit-test the predicate with the shape's actual facts, before
+touching any policy.
+
 ### B-PERF-MODEL-SET — the perf A/B set must cover gemma and ternary models (owner, 2026-12-02)
 
 **Kind:** coverage gap in the perf testing; not started. The tuning decisions

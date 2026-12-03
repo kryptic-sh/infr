@@ -398,14 +398,16 @@ cache takes `flash_attn_cm1_flip.comp`, and on a discrete GPU with GQA its
   keys (`Bc`) a step.
 - **Registers.** Q is held as coopmat A fragments (`Qa`, line 238) and O as
   accumulator fragments (`Oacc`, line 263), so neither round-trips shared memory
-  each step. infr's kernel reloads Q from global memory every key block and
-  keeps O in shared memory (`Os`).
+  each step. The kernel these measurements ran, `attn_flash_warp`, reloads Q
+  from global memory every key block and keeps O in shared memory (`Os`); its
+  2026-12-03 successor `attn_flash_own` holds O in accumulators and stages Q
+  once per tile, on discrete RDNA3 under RADV only (CHANGELOG).
 - **Barriers.** Inside the key loop the direct form has only subgroup-scope
   barriers (`fl_sg_barrier`, line 192); workgroup barriers appear only in the
   staged form (lines 299 to 303). Its shared memory is a per-subgroup score and
-  P slab, about 10 KB. infr's kernel takes four workgroup barriers per 64-key
-  block (after the scores, after the softmax, after the O rescale, after P·V),
-  three when no row's correction differs from 1 (below).
+  P slab, about 10 KB. `attn_flash_warp` takes four workgroup barriers per
+  64-key block (after the scores, after the softmax, after the O rescale, after
+  P·V), three when no row's correction differs from 1 (below).
 - **Softmax.** Row max and sum by `subgroupShuffleXor` (lines 196 to 207). The O
   rescale is lazy: a subgroup rescales only when some row's max rises by more
   than `FL_TAU` = 8 (lines 103 to 105 and 382), so its running max may lag the

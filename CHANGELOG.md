@@ -479,6 +479,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (+3.7%) and pp8@d32000 116.8/116.3/116.1 → 123.7/122.5/122.9 (+5.7%); the row
   `radv-rdna3-flash-row-own` turns it on for discrete RDNA3 under RADV, and it
   is off elsewhere until measured there.
+- **The coopmat flash prefill stages its Q in coopmat A fragments once per
+  tile** instead of reloading each row's Q from global memory before every
+  64-key block. On the RX 7900 XTX under RADV, Qwen3-8B Q6_K's 32k context load
+  is 1,547 → 1,580 t/s, 0.94× of llama.cpp.
 
 ### Fixed
 

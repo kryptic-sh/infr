@@ -364,7 +364,7 @@ The 2026-12-02/03 deep sweep found a 4/8/16-row suffix prefill at 32k running at
 - **The rows-batched tier is already the right one** at 16 rows (289.4 t/s
   shipped against 241.8 per-row and 228.0 with a 512-key chunk), so nothing is
   gained by moving 16–31 rows off it.
-- **Qwen3-8B Q6_K's context load** stays 0.88–0.93× and its 2/4-row suffixes
+- **Qwen3-8B Q6_K's context load** is now 0.93–0.94× and its 2/4-row suffixes
   0.78× / 0.62×.
 - **The MoE (Qwen3-30B-A3B) at every depth and shape**, 0.49–0.85× — `B184`'s
   gap under RADV, where the experts' int8 prefill tier stays off. Its first

@@ -446,7 +446,10 @@ fn defaults_are_the_pre_table_rules() {
             (2, 2048, 8192),
             "{id}"
         );
-        assert_eq!(t.flash_min_rows, 24, "{id}");
+        // The family default; `radv-igpu-flash-min-rows` holds integrated RADV to the 24 the
+        // flash prefill needs to amortize its fixed cost over 2 CUs.
+        let radv_igpu = f.driver.as_deref() == Some("MESA_RADV") && f.integrated;
+        assert_eq!(t.flash_min_rows, if radv_igpu { 24 } else { 8 }, "{id}");
         // recorder.rs's flash tile pick; the row `radv-rdna4-flash-bm32` forces 32 rows there.
         let rdna4_radv = f.arch == "AmdRdna4" && f.driver.as_deref() == Some("MESA_RADV");
         assert_eq!(t.flash_force_bm32, rdna4_radv, "{id}");

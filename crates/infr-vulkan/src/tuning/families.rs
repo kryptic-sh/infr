@@ -554,8 +554,8 @@ pub(crate) static PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "fewest query rows that take flash attention (and the non-coopmat flash tier) at \
               8192+ keys; 64+ rows always do",
-        rule: "24",
-        default: |_, _| Value::Uint(24),
+        rule: "8",
+        default: |_, _| Value::Uint(8),
         get: |t, _| Value::Uint(t.flash_min_rows as u64),
         set: |t, _, v| t.flash_min_rows = v.usize(),
     },

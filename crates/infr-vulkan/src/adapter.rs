@@ -1069,6 +1069,22 @@ pub(crate) const ATTN_PARTIAL_MAX_CHUNK: usize = 1024;
 /// array sized by its `-DSC_MAX` build define (`build.rs`): its fixed chunk, and its bound.
 const ATTN_MROWS_CHUNK: usize = 256;
 
+/// The fewest `query rows * KV heads` tiles a coopmat flash-prefill launch needs before its fixed
+/// per-chunk cost is worth paying at depth. Measured on the RX 7900 XTX under RADV at a 32k depth
+/// with `attn_flash.min_rows` at 8: 8 rows of a 8-KV-head model (64 tiles) run flash 8–10% faster
+/// than the split-K partial, and 16 rows run it twice as fast, while 8 rows of the 4-KV-head
+/// Qwen3-30B-A3B (32 tiles) run it 11% slower and need 16 rows to win by 12%. Below the floor the
+/// split-K partial stays, which is what the row `attn_flash.min_rows` alone would have let through.
+const FLASH_MIN_HEAD_ROWS: usize = 64;
+
+/// Whether a prefill of `rows` query rows over a `kv_len`-deep cache takes the coopmat flash
+/// prefill, whose per-chunk cost is paid over `rows * nkv` tiles ([`FLASH_MIN_HEAD_ROWS`]). The
+/// rest of `flash_geom` — head size, the KV read fitting the cache, the exact scale, the tensor
+/// kinds — is checked at the call site against the graph.
+fn flash_prefill_covers(rows: usize, nkv: usize, kv_len: usize, min_rows: usize) -> bool {
+    rows >= 64 || (rows >= min_rows && kv_len >= 8192 && rows * nkv >= FLASH_MIN_HEAD_ROWS)
+}
+
 /// Flash-decoding split-K chunk policy: ~32 chunks/head, each 64..[`ATTN_PARTIAL_MAX_CHUNK`] keys,
 /// floor-rounded (the measured Vulkan `attn_partial` shape — see
 /// [`infr_core::tier::ChunkRounding`] for why the rounding is config and not a shared constant).
@@ -2895,7 +2911,7 @@ fn lower_op(
                 // and by the dequant scratch sizing, so the two cannot disagree.
                 let flash_read_rows = kv_len.div_ceil(FLASH_KV_TILE) * FLASH_KV_TILE;
                 let nonfa_read_rows = kv_len.div_ceil(NONFA_KV_TILE) * NONFA_KV_TILE;
-                let flash_geom = (rows >= 64 || (rows >= flash_min_rows && kv_len >= 8192))
+                let flash_geom = flash_prefill_covers(rows, nkv, kv_len, flash_min_rows)
                     && hd == 128
                     // The flash kernels read K in BN=64 column tiles, so the last tile over-reads up
                     // to kv_len.div_ceil(64)*64 rows (masked in softmax, but a real global read the
@@ -8543,6 +8559,30 @@ mod tests {
     use infr_core::graph::Graph;
     use infr_core::tensor::TensorDesc;
     use infr_core::DType;
+
+    /// The measured flash-prefill boundary at a 32k depth (see [`FLASH_MIN_HEAD_ROWS`]): 8 query
+    /// rows of an 8-KV-head model take the flash tier and win 8-10% on it, the same rows of a
+    /// 4-KV-head one (32 tiles) stay on the split-K partial because flash loses 11% there, and 16
+    /// rows of that model take it and win 12%. A 24-row floor (`attn_flash.min_rows`' old default)
+    /// would refuse all four of the first three cases, which is what the depth sweep found.
+    #[test]
+    fn the_flash_prefill_tier_turns_over_with_kv_head_parallelism() {
+        // Dense: 8 KV heads.
+        assert!(flash_prefill_covers(8, 8, 32_008, 8));
+        assert!(flash_prefill_covers(16, 8, 32_000, 8));
+        // Few KV heads: 8 rows are 32 tiles, short of the floor; 16 rows are 64.
+        assert!(!flash_prefill_covers(8, 4, 32_000, 8));
+        assert!(flash_prefill_covers(16, 4, 32_000, 8));
+        // The shallow cache keeps the split-K partial whatever the row count.
+        assert!(!flash_prefill_covers(16, 8, 8_191, 8));
+        assert!(flash_prefill_covers(16, 8, 8_192, 8));
+        // 64+ rows always take flash (the historical rule), and the row floor still applies.
+        assert!(flash_prefill_covers(64, 4, 1_024, 8));
+        assert!(!flash_prefill_covers(7, 32, 32_000, 8));
+        // A tuning file that raises the floor (integrated RADV is held at 24) overrides it.
+        assert!(!flash_prefill_covers(16, 8, 32_000, 24));
+        assert!(flash_prefill_covers(24, 8, 32_000, 24));
+    }
 
     /// The paged early-submit cadence starts at the configured count, doubles at every cut it
     /// opened the next recorder for, starts over when the paging paths opened the recorder (a

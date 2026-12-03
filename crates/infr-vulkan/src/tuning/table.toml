@@ -93,6 +93,20 @@ command = "infr bench Qwen3-1.7B-Q4_K_M -p 0 -n 128 -r 1 and -p 512 -n 0 -r 1, t
 evidence = "tg128 27.12 -> 27.12 t/s, pp512 230.94 -> 230.84 t/s; the family writes 64 timestamp bits; first_forward_split, work_split_parity, gpu_seam_golden_qwen3 and gpu_seam_tolerance_qwen3/qwen35 pass on it (docs/backlog.md B227)"
 
 [[row]]
+id = "radv-igpu-flash-min-rows"
+match = { vendor = "amd", driver = "MESA_RADV", integrated = true }
+verified = "maintainer"
+params = { "attn_flash.min_rows" = 24 }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Ryzen 9 9950X3D integrated GPU (Raphael, RDNA2, 2 CUs)"
+driver = "Mesa 26.3.1 RADV (MESA_RADV)"
+date = "2026-12-03"
+command = "infr bench Qwen3-1.7B-Q4_K_M -p P -n 0 -d 8192, INFR_DEV=Vulkan1, INFR_TUNE=attn_flash.min_rows=24 against 8, one alternated pair per shape at P=8 and P=16, release at main 7a706517 plus the KV row alignment"
+evidence = "pp8 14.7 -> 10.6 t/s and pp16 31.6 -> 24.4 t/s with the 8-row floor, so the coopmat flash prefill's fixed cost is not amortized over 8 or 16 rows on 2 CUs the way it is at 24; the discrete RADV parts take the 8-row floor (docs/perf/devices/rx7900xtx-radv.md, 'Short suffix at depth'); the RX 7900 XTX and the 9060 XT are unaffected by this row"
+
+[[row]]
 id = "intel-xe-lp-anv-integrated-mmq-lo"
 match = { vendor = "intel", arch = "IntelXe1", driver = "INTEL_OPEN_SOURCE_MESA", integrated = true }
 verified = "maintainer"

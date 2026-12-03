@@ -6295,6 +6295,19 @@ impl Backend for VulkanBackend {
         self.shared.kv_alloc_cost().0
     }
 
+    /// The coopmat prefill kernels read KV in `NONFA_KV_TILE`-row tiles and the flash kernels in
+    /// `FLASH_KV_TILE` ones, and their read-fit gate admits a kernel only when the padded read
+    /// width fits the cache's row capacity. A cache sized for a context that is not already a
+    /// multiple of the largest tile therefore refuses both for the last tile's worth of rows —
+    /// which is exactly the short-suffix-prefill-at-depth shape (a 32000-token context pads to
+    /// 32064 rows against a 32024-row cache, so the deep rows fell back to the split-K partial).
+    /// Rounding the capacity up to the largest tile costs under one tile of rows per layer and
+    /// makes every prefill that fits the context read-fit, as Metal's caches already are
+    /// (`infr_metal::policy::KV_ROW_ALIGN`).
+    fn kv_row_align(&self) -> usize {
+        crate::recorder::NONFA_KV_TILE
+    }
+
     fn weight_progress(
         &self,
         total_bytes: Option<u64>,

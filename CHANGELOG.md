@@ -462,6 +462,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **An 8–23-row prefill at deep context runs up to 2.2× faster on the coopmat
+  flash tier.** Two gates kept those rows on the split-K partial, which profiled
+  at 84–92% of a short suffix prefill's device time. Vulkan never aligned its KV
+  rows to its own attention tiles, so a 32000-token cache (32024 rows) refused
+  the flash tier's padded 32064-row read that Metal's caches already admitted;
+  `Backend::kv_row_align` now rounds Vulkan caches to the largest attention
+  tile. The flash row floor (`attn_flash.min_rows`) drops from 24 to 8, paired
+  with a `rows × KV heads ≥ 64` term, because the fixed per-chunk cost is
+  amortized over those tiles. Measured on the RX 7900 XTX under RADV at d=32000,
+  pp8 and pp16: Qwen3-0.6B 313.2/294.7 → 341.9/636.0 t/s, Qwen3-1.7B 289.4/288.5
+  → 311.3/594.4, Qwen3-8B Q6_K 108.4/137.8 → 116.8/246.3; Qwen3-30B-A3B's 16
+  rows 142.7 → 158.4 and its 8 rows stay on the partial (4 KV heads, below the
+  floor). The row `radv-igpu-flash-min-rows` holds integrated AMD RADV at 24,
+  where flash is 23–28% slower.
 - **A 2–8-row prefill at deep context runs up to 90% faster.** The split-K
   attention chunk was capped at 512 keys while the kernel stages 1024, so past a
   16k-token span the chunk stopped growing and the partial count grew instead: a

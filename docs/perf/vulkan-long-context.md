@@ -2,9 +2,10 @@
 
 B-LONG-CONTEXT-PRIORITY step 1 (`backlog.md`, B63): prefill and decode at depth
 against llama.cpp on the same GGUF and device, and a per-op profile at depth.
-Measurement only, except the last two sections, which record kernel changes:
-"Decode attention with GQA groups" and "Flash prefill at depth: what limits the
-kernel", which starts step 2.
+Measurement only, except the sections that record kernel changes: "Flash prefill
+at depth: what limits the kernel", and the three fixes of 2026-12-03 at the end.
+The decode half — grouped decode attention and the cache-aware ladder — is
+[`vulkan-decode.md`](vulkan-decode.md).
 
 ## Setup
 
@@ -289,200 +290,6 @@ Vulkan1):
   memory bandwidth this iGPU shares with the CPU. A fix that shares the read
   across a KV group would reach this path too.
 
-## Decode attention with GQA groups (2026-12-01)
-
-`attn_decode.comp` ran one workgroup per query head and chunk, so each query
-head of a KV group loaded that group's K and V rows again: four loads of every
-row on Qwen3-8B (32 query heads over 8 KV heads), two on Qwen3-1.7B (16 over 8).
-The tuning parameter `attn_split.decode_gqa_heads` (`docs/config.md`) has one
-workgroup take 2 or 4 heads of a KV head, loading each row once for all of them,
-with each head's arithmetic unchanged: the output is bit-identical
-(`attn_decode_gqa_heads_are_bit_identical`). llama.cpp's Vulkan flash attention
-does the same at decode: it makes the query rows of a workgroup the `gqa_ratio`
-heads of one KV head (`ggml_vk_flash_attn`, `flash_attn_decode_phase_1.comp`).
-
-The earlier attempt at grouping (`backlog.md`, B7) measured 1.87 times slower on
-the RX 7900 XTX with Qwen3-30B-A3B. That model's K/V is 67 MB a layer at d32768
-and fits the card's 96 MB Infinity Cache, so the repeated loads were nearly
-free. Qwen3-8B's is 134 MB a layer, past the cache, and there the repeated loads
-reach memory.
-
-### RX 7900 XTX
-
-- **Setup.** AMD Windows driver; infr release at `a105c29b` (base) against this
-  change's build with `INFR_TUNE=attn_split.decode_gqa_heads=G`; Q6_K models
-  from the HF cache; f16 KV; the default llama-bench workload;
-  `infr --config <empty file> bench --dev Vulkan0 MODEL -p 0 -n 64 -d D -r 3`.
-  Three rounds, the legs alternated within each round, under `agent-lock perf`;
-  another session's builds ran between the measurements, none during them.
-- **Cells.** The mean of the three rounds' 3-rep means, in t/s.
-
-| Model      | Depth | base  | G=1   | G=2   | G=4   |
-| ---------- | ----- | ----- | ----- | ----- | ----- |
-| Qwen3-8B   | 0     | 117.2 | 117.3 | 116.3 | 114.7 |
-| Qwen3-8B   | 8192  | 99.7  | 99.1  | 99.4  | 98.0  |
-| Qwen3-8B   | 32768 | 47.4  | 47.3  | 58.9  | 58.3  |
-| Qwen3-1.7B | 0     | 382.5 | —     | 378.3 | 376.7 |
-| Qwen3-1.7B | 8192  | 267.0 | —     | 268.2 | 268.2 |
-| Qwen3-1.7B | 32768 | 142.3 | —     | 142.4 | 142.4 |
-
-Per-op profile at d32768
-(`INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1 ... -p 0 -n 64 -d 32768 -r 1`, one run
-per value):
-
-| Model      | G   | pass 1 kernel          | µs a layer | K/V read (134 MB a layer) |
-| ---------- | --- | ---------------------- | ---------- | ------------------------- |
-| Qwen3-8B   | 1   | `attn_decode_dynac`    | 353.0      | 380 GB/s                  |
-| Qwen3-8B   | 2   | `attn_decode_g2_dynac` | 234.3      | 573 GB/s                  |
-| Qwen3-8B   | 4   | `attn_decode_g4_dynac` | 239.9      | 559 GB/s                  |
-| Qwen3-1.7B | 1   | `attn_decode_dynac`    | 158.5      | 847 GB/s                  |
-| Qwen3-1.7B | 2   | `attn_decode_g2_dynac` | 159.7      | 840 GB/s                  |
-
-(Qwen3-1.7B at G=4 takes 2, its heads per KV head.)
-
-- **Qwen3-8B at d32768 gains 24.3% at G=2** and pass 1 runs a third shorter.
-  llama.cpp (`llama-bench` at `5676dfbe0`, `-ngl 99 -p 0 -n 64 -d D -r 3`, run
-  once with the baseline) read 111.86, 82.84 and 47.96 t/s at d0, d8192 and
-  d32768, so infr goes from level to 23% ahead there.
-- **Qwen3-1.7B does not gain**: its single-head pass already reads at about 850
-  GB/s, near the card's memory bandwidth, so its two loads of each row were
-  served by cache. Nor does Qwen3-8B at d8192, where a layer's K/V (34 MB) fits
-  the Infinity Cache.
-- **The cost is shallow**: G=2 is 0.8% (Qwen3-8B) and 1.1% (Qwen3-1.7B) behind
-  at d0, where fewer workgroups cover a short cache. On Qwen3-8B G=4 is behind
-  G=2 at every cell; Qwen3-1.7B takes the same `_g2` build at both.
-- So the table row `amd-proprietary-rdna3-decode-gqa2` sets 2 on discrete RDNA3
-  under the AMD Windows driver.
-
-### Raphael iGPU
-
-- **Setup.** The Ryzen 9 9950X3D's integrated RDNA2 GPU (2 CUs) as Vulkan1, AMD
-  Windows driver, same builds and command with `--dev Vulkan1`, under
-  `agent-lock perf`. Qwen3-1.7B: 2 rounds of `-r 2` at d0 and d8192. Qwen3-8B: 3
-  rounds of `-r 3` at d0, and a per-op profile at d8192 per value. d32768 was
-  not run: one Qwen3-8B run at d8192 takes 14 minutes here, most of it filling
-  the depth.
-
-| Model      | Depth | base  | G=2   | G=4   |
-| ---------- | ----- | ----- | ----- | ----- |
-| Qwen3-8B   | 0     | 3.07  | 3.00  | 2.93  |
-| Qwen3-1.7B | 0     | 19.45 | 19.40 | 19.45 |
-| Qwen3-1.7B | 8192  | 11.5  | 12.3  | 12.3  |
-
-The Qwen3-8B d0 rounds drifted (base 3.3, 3.0, 2.9 t/s; G=2 3.2, 2.9, 2.9), so
-that row is within its spread. Qwen3-8B's profile at d8192: `attn_decode` 4.1 ms
-a layer at G=1, 2.7 ms at G=2, 2.8 ms at G=4; device total 33.6, 30.1 and 30.9 s
-for the 64 tokens. Here even Qwen3-1.7B gains (+7.0% at d8192): the iGPU's cache
-is far smaller than a layer's K/V. The table row
-`amd-proprietary-rdna2-integrated-decode-gqa2` sets 2 on it.
-
-### RX 9060 XT under RADV
-
-Measured on `main` at `93f4ce23`, release, on Vulkan0 under RADV (Mesa 25.3.5).
-The command was
-`INFR_TUNE=attn_split.decode_gqa_heads=G infr --config <empty file> bench --dev Vulkan0 MODEL -p 0 -n 64 -d D -r 3`,
-the default llama-bench workload, with G = 1, 2 and 4 rotated (1 2 4, 2 4 1, 4
-1 2) over three rounds. Every run waited until the card showed under 1 GiB in
-use. Means in t/s, with the range over rounds:
-
-| Model      | Depth | G=1                 | G=2                       | G=4                       |
-| ---------- | ----- | ------------------- | ------------------------- | ------------------------- |
-| Qwen3-1.7B | 0     | 209.0 (202.8–212.2) | 209.3 (205.7–211.2) +0.1% | 208.7 (203.4–211.9) −0.2% |
-| Qwen3-1.7B | 8192  | 129.3 (129.1–129.4) | 130.4 (130.2–130.6) +0.9% | 130.1 (129.7–130.5) +0.7% |
-| Qwen3-1.7B | 32768 | 57.2 (57.1–57.2)    | 56.1 (56.1–56.2) −1.8%    | 56.2 (56.2–56.2) −1.7%    |
-| Qwen3-8B   | 0     | 59.8 (59.7–59.8)    | 59.7 (59.7–59.7) −0.1%    | 59.4 (59.3–59.5) −0.7%    |
-| Qwen3-8B   | 8192  | 47.9 (47.8–47.9)    | 46.8 (46.7–46.8) −2.3%    | 45.8 (45.8–45.9) −4.2%    |
-| Qwen3-8B   | 32768 | 20.8 (20.8–20.8)    | 26.1 (26.1–26.1) +25.5%   | 26.8 (26.8–26.8) +28.8%   |
-
-Rounds in which G beat G=1:
-
-- **Qwen3-1.7B:** G=2 and G=4 were ahead in every round at d8192 and behind in
-  every round at d32768; d0 is inside its spread.
-- **Qwen3-8B:** both were behind in every round at d8192 and ahead in every
-  round at d32768. At d0, G=4 was behind in every round, and G=2 was behind in
-  two and tied in one.
-- Qwen3-1.7B has two query heads per KV head, so G=4 runs the G=2 build there.
-
-Per-op profiles at d32768 (`INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`, one run
-each, 64 tokens):
-
-- **Qwen3-8B:** `attn_decode` went from 867.5 µs a layer at G=1 to 596.7 at G=2
-  (`attn_decode_g2_dynac`) and 569.4 at G=4 (`attn_decode_g4_dynac`).
-- **Qwen3-1.7B:** it went from 447.8 µs to 460.1 µs at G=2, 2.7% slower. Its
-  one-head pass already reads about 300 GB/s against the card's 320 GB/s, so
-  there is nothing for the grouping to save, and the grouped build costs a
-  little more.
-
-**No row on this card.** The Qwen3-8B win at d32768 is large, but two cells lose
-outside the spread: Qwen3-1.7B at d32768 (−1.8%), and Qwen3-8B at d8192 (−2.3%
-and −4.2%). Read conservatively, AGENTS.md's depth rule trades shallow losses
-for deep gains, but it does not cover one model losing at depth while another
-gains there. So the conservative call is no row.
-
-A rule on layer size alone would not separate these cases. At d32768 both models
-have a 134 MB layer (8 KV heads × 128 × 32768 × 2 × 2 bytes), far past the
-card's 32 MB, yet one gains and the other loses. Qwen3-8B has 4 query heads per
-KV head and Qwen3-1.7B has 2, so the group ratio looks like the other input.
-
-d8192 runs the other way, though. Both models have a 33.5 MB (32 MiB) layer
-there, about the cache's size, and Qwen3-1.7B (ratio 2) gains 0.9% while
-Qwen3-8B (ratio 4) loses. So neither input settles it alone. Plan 26 S2
-(`plan/26-cache-aware-gpu-sizing.md`) is the slice for that rule; see
-B-DECODE-GQA-LEFT. RADV on the Raphael and the RX 9060 XT under the AMD Windows
-driver are not timed.
-
-The parity tests (`attn_decode_parity`, `attn_split_host`, `--include-ignored`)
-pass in parallel on both GPUs under RADV: once on the RX 9060 XT (`INFR_DEV=0`),
-and in six logged runs on the Raphael iGPU (`INFR_DEV=1`). The tests do not
-print the device; `infr devices` maps 0 and 1 to those cards. Under the AMD
-Windows driver the same tests fail in parallel on the Raphael
-(B-IGPU-STAGED-UPLOAD-CORRUPT).
-
-### Intel Xe1 iGPU and NVIDIA MX550
-
-- **Setup.** A laptop with 15 GiB of RAM: the Raptor Lake-U integrated Xe1 (Mesa
-  26.3.1 ANV) as Vulkan0, and the NVIDIA MX550 (2 GiB, driver 620.73.04) as
-  Vulkan1. Command:
-  `infr bench --dev VulkanN MODEL -p 0 -n 64 -d D -r 1 --set kernels.vulkan.tune.attn_split.decode_gqa_heads=G`.
-  Settings: Q4_K_M models, f16 KV, the default llama-bench workload. G=1 and G=2
-  ran in three rounds, with the order flipped each round, under
-  `agent-lock perf`.
-- **Builds.** Qwen3-0.6B ran on `main` at `d586cbea`, Qwen3-1.7B at `138ae757`.
-- **Cells.** The three runs, in t/s, and the change in the means.
-
-| Device | Model      | Depth | G=1               | G=2               | Change |
-| ------ | ---------- | ----- | ----------------- | ----------------- | ------ |
-| Xe1    | Qwen3-0.6B | 0     | 38.8/38.9/39.0    | 37.9/37.9/37.8    | −2.7%  |
-| Xe1    | Qwen3-0.6B | 4096  | 21.5/21.6/21.6    | 21.2/21.2/21.2    | −1.7%  |
-| Xe1    | Qwen3-0.6B | 16384 | 8.4/8.1/8.1       | 9.1/9.1/9.1       | +11%   |
-| Xe1    | Qwen3-0.6B | 32768 | 3.5/3.6/3.6       | 5.1/5.1/5.1       | +43%   |
-| Xe1    | Qwen3-1.7B | 0     | 17.8/17.3/17.6    | 17.3/17.0/17.4    | −1.9%  |
-| Xe1    | Qwen3-1.7B | 16384 | 6.7/6.6/6.6       | 7.1/7.1/7.1       | +7.0%  |
-| MX550  | Qwen3-0.6B | 0     | 109.9/110.5/110.6 | 108.3/108.9/110.1 | −1.1%  |
-| MX550  | Qwen3-0.6B | 4096  | 67.7/66.7/66.8    | 69.6/69.4/69.2    | +3.5%  |
-
-At d16384 and d32768 on the Xe1 and at d4096 on the MX550, every G=2 run beat
-every G=1 run; at d0 on both devices and at d4096 on the Xe1, G=2 lost. Unlike
-the RX 9060 XT, no model loses at depth here. So the table rows
-`intel-xe-lp-anv-integrated-decode-gqa2` and `nvidia-mx550-decode-gqa2` set 2
-and take the shallow cost under the depth rule.
-`attn_decode_gqa_heads_are_bit_identical` passes on both devices.
-
-What was not measured:
-
-- **G=4.** Both models have two query heads per KV head. Qwen3-4B (four) did not
-  run cleanly in the shared memory this host leaves the iGPU: one run was
-  refused by the unified-memory budget, and the others spread from 5.7 to 8.0
-  t/s at d0.
-- **The MX550 past d4096.** At d8192 Qwen3-0.6B exceeds the session's KV
-  capacity on its 2 GiB.
-
-On the Xe1, part of the d32768 gain makes up for a slow one-head replay build.
-At that depth the one-head pass 1 runs 7.7 ms a call as the static build
-(`attn_decode`) and 9.8 ms as the replay's (`attn_decode_dynac`). At G=2 both
-grouped builds run 6.4 ms. Where the one-head build is slow is
-B-DECODE-ATTN-REPLAY-DEPTH.
-
 ## Prefill GQA-shared tiles on the Xe1 and MX550 (2026-11-30)
 
 The prefill counterpart of the decode parameter above: `attn_nc_fa.gqa_heads`
@@ -650,71 +457,6 @@ One `INFR_PROF_OPS=1` run each on Qwen3-1.7B at d32768 (`-r 1`):
 `attn_flash_warp_bm32` took 314.4 ms over 28 dispatches on `main` (11.2 ms each)
 and 278.2 ms with the change (9.9 ms each), 11.5% less.
 
-## Cache-aware decode grouping (`auto`, 2026-12-02)
-
-Plan 26 S2 makes `attn_split.decode_gqa_heads` a ladder: `auto` (the default)
-takes one query head a workgroup while a layer's K and V together fit
-`device.llc_bytes`, two from one cache's worth, and four from four. A fixed
-1/2/4 still forces, and a row, config, `INFR_TUNE` or `--set` may carry its own
-ladder (`1@0;2@1;4@4`; see `docs/config.md`, "Ladder values"). The grouped
-builds are bit-identical to one head, so this measures only the build choice.
-
-**Setup.** infr release at `plan26s2` (2026-12-02), AMD Windows driver, under
-`agent-lock perf`, Qwen3-8B and Qwen3-1.7B Q6_K from the HF cache, f16 KV, the
-default llama-bench workload:
-`INFR_TUNE=attn_split.decode_gqa_heads=G infr --config <empty file> bench --dev Vulkan0 MODEL -p 0 -n 64 -d D -r 3`.
-`G` was `auto`, 1, 2 and 4, run one after another in one perf acquisition; the
-numbers are the bench's 3-rep averages. The RX 7900 XTX's cache is its 96 MiB
-row; the Raphael iGPU's was measured by the sweep at 410,528 B.
-
-### RX 7900 XTX
-
-| Model      | Depth | auto      | G=1       | G=2       | G=4        |
-| ---------- | ----- | --------- | --------- | --------- | ---------- |
-| Qwen3-8B   | 0     | 116.4 t/s | 116.8 t/s | 115.8 t/s | 114.6 t/s  |
-| Qwen3-8B   | 32768 | 58.4 t/s  | 47.3 t/s  | 58.9 t/s  | 58.3 t/s   |
-| Qwen3-1.7B | 0     | 383.8 t/s | 382.1 t/s | 379.6 t/s | 2 by clamp |
-| Qwen3-1.7B | 32768 | 141.2 t/s | 141.1 t/s | 141.2 t/s | 2 by clamp |
-
-At depth 32768 a Qwen3-8B layer's K and V are 134,221,824 B, 1.33 times the 96
-MiB cache, so `auto` takes 2: 58.4 against 47.3 t/s at one head (+23.5%), with
-G=4 level at 58.3. Qwen3-1.7B has the same K/V size but two query heads a KV
-head, so its top step clamps to 2, and the measured cells are level. At depth 0
-every layer's K/V fits the cache and `auto` takes 1; the cells sit inside the
-run-to-run spread (the 8B's auto 116.4 against 116.8, and the 1.7B's 383.8
-against 382.1).
-
-### Raphael iGPU
-
-| Model      | Depth | auto     | G=1      | G=2      |
-| ---------- | ----- | -------- | -------- | -------- |
-| Qwen3-1.7B | 0     | 19.5 t/s | 19.5 t/s | 19.5 t/s |
-| Qwen3-8B   | 0     | 3.2 t/s  | 3.4 t/s  | 3.2 t/s  |
-
-The measured cache is 410,528 B, so at depth 0 (K/V 4 KiB to 256 KiB a layer)
-`auto` takes 1; the 8B's 3.2 against 3.4 t/s is the drift the earlier runs on
-this iGPU showed between rounds (3.3, 3.0, 2.9). Depth 32768 was not measured:
-one `-r 1` `auto` run did not finish inside 30 minutes and was killed.
-
-### Not measured
-
-The RX 9060 XT under RADV (32 MiB), the Intel Xe1 and the NVIDIA MX550 cells are
-owed (B-LLC-DECODE-GQA-CELLS). On the 9060 XT an XTX-like 1.33-cache ratio sits
-below the built-in 4-cache G=4 step; its measured cells from the earlier
-fixed-value runs were +25.5% at G=2 and +28.8% at G=4 at d32768, so a ladder or
-a row may refine that card's top step.
-
-### The tape re-records as depth grows
-
-The bench's first record-once decode tape is built at a warmup position
-(`kv_len` 8, one head). It is recorded again at the target depth: `execute`
-keeps each group decision and re-evaluates it at the live count, and drops the
-tape when a layer has moved into another band (`DecodeReplay::gqa`,
-`gqa_current`), so the decision follows the live count rather than a figure
-frozen at load. A chained decode is re-checked only at the chain's first
-position, so a band crossed inside a chain waits for the next one; it then
-declines and lets the per-token execute re-record.
-
 ## Depth measurements moved from the RX 7900 XTX device file
 
 The device file keeps the numbers; these are the runs, profiles and A/Bs behind
@@ -869,3 +611,48 @@ under RADV where the experts' int8 prefill tier stays off — and its first run'
 placement was not captured, so whether it paged at 32k is unrecorded). Its 2-row
 suffix at 32k (90 t/s against 130) and its 8-row one (114 against 232) are the
 widest, and both are below the flash tier's row floor.
+
+## The MoE's gap under RADV (2026-12-04)
+
+Qwen3-30B-A3B Q4_K_M is the one model of the four-model set behind llama.cpp on
+every shape, and it is behind by more at depth than at the surface. From
+[`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md): `pp512` 0.94×, `tg128`
+0.90×, `tg64@d4096` 0.92×, `pp4@d4096` 1.02×; the context loads 0.85× at 16k and
+0.80× at 32k; decode at depth 0.79× / 0.65×; and the short prefills 0.85 / 0.76
+/ 0.75 / 0.74× at 16k and 0.69 / 0.59 / 0.60 / 0.65× at 32k for 2, 4, 8 and 16
+rows — 8 rows being the worst until the rows-batched tier was admitted there on
+2026-12-03 (113.8 → 140.0 t/s).
+
+**Where the time goes.**
+`INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench ... -p 8 -n 0 -d 32000` on the
+RX 7900 XTX under RADV, one dispatch per layer:
+
+| op                             | share | dispatches | per dispatch |
+| ------------------------------ | ----: | ---------: | -----------: |
+| `attn_partial_bda`             | 74.1% |         14 |      1.03 ms |
+| `native_idm_q4k` (expert GEMV) | 11.3% |         34 |      65.0 µs |
+| `native_idm_q6k` (expert GEMV) |  7.7% |          8 |     187.0 µs |
+| everything else                |  6.9% |        272 |  under 18 µs |
+
+So the MoE's short prefill is its attention, not its experts — the opposite of
+what the model's name suggests, and the reason the 8-row fix was a tier choice
+(`batched_attn_ok`) rather than a kernel.
+
+**Why the experts are not the first suspect, yet.** Under the AMD Windows driver
+the experts' int8 coopmat prefill tier runs, and B184's Windows profile put the
+distance elsewhere; under RADV that tier is **off**, because B231 measured it
+losing 11.5% on Qwen3-1.7B Q4_K_M and 7.5% on Qwen3-8B Q6_K (it passes its
+parity, so this is a RADV throughput result, not an accuracy one). B231 measured
+the dense GEMM, not the expert GEMV, so whether an int8 expert tier would pay
+under RADV is **unmeasured** — it is the one experiment that could move the
+MoE's prefill without touching attention.
+
+**What is left, in order:**
+
+1. Measure the experts' int8 tier on the MoE itself under RADV (the dense result
+   does not transfer: the expert GEMV's shape and its routing differ).
+2. The attention share is still 74% at 8 rows, and that tier is the split-K
+   partial: plan 27's S5 fold (parked on `wip/plan27-s5-gqa-fold`) is what would
+   move it, since the MoE's 4 KV heads are what keeps it off the flash tier.
+3. Decode (0.90× shallow, 0.65× at 32k) has no profile in this doc yet; take one
+   before attributing it.

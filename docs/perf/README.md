@@ -21,9 +21,13 @@ headline.
 - **[vulkan-decode-attn-chunk.md](vulkan-decode-attn-chunk.md)** — the decode
   attention split-K chunk floor: why 64 keys per chunk was the wrong floor at
   rows==1, and what it cost at shallow depths.
-- **[vulkan-long-context.md](vulkan-long-context.md)** — prefill and decode at
-  depth (d8192 to d65536) against llama.cpp on an RX 9060 XT under RADV, with
-  per-op profiles at d32768: what grows with depth.
+- **[vulkan-long-context.md](vulkan-long-context.md)** — prefill at depth (d8192
+  to d65536) against llama.cpp on an RX 9060 XT under RADV, with per-op profiles
+  at d32768: what grows with depth, the flash prefill's limits, and the three
+  fixes of 2026-12-03.
+- **[vulkan-decode.md](vulkan-decode.md)** — the decode half: grouped decode
+  attention across the four GPUs, and the cache-aware ladder that picks when to
+  group.
 - **[kernels.md](kernels.md)** — cross-backend fast-kernel coverage: which
   weight-quant formats have a native kernel on CPU / Vulkan / Metal, and each
   backend's decode strategy.

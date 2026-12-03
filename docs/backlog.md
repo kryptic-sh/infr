@@ -116,7 +116,7 @@ Provenance tags point at the finding that opened the item:
 
 **Kind:** measurements owed by other machines and a slow local cell; plan 26 S2
 (`plan/26-cache-aware-gpu-sizing.md`, "S2, as built";
-`docs/perf/vulkan-long-context.md`, "Cache-aware decode grouping").
+`docs/perf/vulkan-decode.md`, "Cache-aware decode grouping").
 
 `attn_split.decode_gqa_heads` is now `auto` by default: the ladder `1@0;2@1;4@4`
 over a layer's K and V bytes against `device.llc_bytes`, with the G=4 step at
@@ -768,7 +768,7 @@ its half of the test.
 ### B-DECODE-GQA-LEFT — what the grouped decode attention leaves (2026-12-01)
 
 **Kind:** follow-ups and coverage gaps of `attn_split.decode_gqa_heads` (the
-`-DGQA_G` builds of `attn_decode.comp`; `perf/vulkan-long-context.md`, "Decode
+`-DGQA_G` builds of `attn_decode.comp`; `docs/perf/vulkan-decode.md`, "Decode
 attention with GQA groups").
 
 - **Unmeasured devices keep 1.** Measured: the RX 7900 XTX and the Raphael iGPU

@@ -385,13 +385,19 @@ dense model. The profile put 92% of the device time in `attn_partial_bda`.
   0.50–0.51× → 0.91× at pp4, 0.27–0.48× → 0.45–0.48× at pp8. Shallow prefill,
   decode and the integrated GPU are unchanged (pp512 232.3 vs 232.4 t/s on the
   Raphael, pp8@d8192 14.6 vs 14.8, decode 19.5 vs 19.5).
-- **Open: rows ≥ 16 take `attn_partial_mrows_c256`, whose chunk is a fixed build
-  define (256 keys).** The policy change cannot reach it, so pp16@32k stayed at
-  295/294/137 t/s on the three models — 0.37–0.59× of llama.cpp, the worst dense
-  cell left. The lever is the tier's `-DSC_MAX` build define (its pinned numbers
-  are in `ATTN_MROWS_CHUNK` and the shader's `sc[]`), and it needs the same
-  measure-then-decide treatment this one had: a bigger chunk means more shared
-  memory per workgroup, so its occupancy has to be re-checked.
+- **Open, and NOT a policy fix: rows ≥ 16 at depth.** pp16@32k stayed at
+  295/294/137 t/s after the fix (0.37–0.59× of llama.cpp), because those rows
+  take the rows-batched `attn_partial_mrows_c256` tier, whose chunk is a build
+  define. Three measurements on Qwen3-1.7B Q4_K_M at d=32000, pp16:
+  - shipped (`mrows`, `-DSC_MAX=256`): **289.4 t/s** — the best of the three;
+  - `kernels.vulkan.mrows_attn=false`, per-row split path (`chunk=1000`): 241.8
+    t/s;
+  - `ATTN_MROWS_CHUNK` raised to 512: 228.0 t/s — the doubled score staging
+    costs more occupancy than the shorter chunk count buys. So the tier choice
+    is already right and the chunk is already at its best size; the remaining
+    gap to llama.cpp (628 t/s) is kernel efficiency inside the `mrows` tier —
+    its per-chunk work at 16 rows — which is a kernel slice, not a scheduling
+    one. Moving rows 16–31 off it makes things worse.
 - **Also still behind at depth:** Qwen3-8B Q6_K on every depth cell (0.45–0.94×,
   its context load 0.88–0.93×), and the MoE at every depth and shape
   (0.49–0.85×, B184's gap under RADV).

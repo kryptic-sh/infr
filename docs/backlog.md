@@ -443,6 +443,48 @@ it to refill the grid its fold shrinks).
 **Read next:** `docs/plan/27-attention-at-depth.md` S4/S5, and the S1/S2 results
 in `docs/perf/devices/rx7900xtx-radv.md`.
 
+### B-FLASH-SG-ROWS — a subgroup-owned flash prefill kernel is parked on a branch (2026-12-04)
+
+**Kind:** finished work from another machine that never landed; nothing of it is
+on `main`.
+
+**Where it is:** branch `rdna4-linux/flash-sg-rows`, one commit (`63e6006b`,
+2026-12-02) on a `main` that is now 62 commits behind, with merge conflicts in
+24 files (`build.rs`, `gemm.rs`, `recorder.rs`,
+`tuning/{families,mod,tests}.rs`, all 12 tuning snapshots,
+`shader_builtin_lint.rs`, the CHANGELOG, the backlog,
+`docs/perf/vulkan-long-context.md`, and plans 24 and 26). It adds
+`attn_flash_sg.comp`, a coopmat flash prefill build behind a tuning parameter
+`attn_flash.sg_rows`, on by a row `radv-rdna4-flash-sg-rows` for RDNA4 under
+RADV. Each of a workgroup's four subgroups owns 16 query rows outright: O stays
+in coopmat accumulators across the key loop, S and P go through a 4 KB slab of
+the subgroup's own, and the key loop has no workgroup barrier (16 KB of shared
+memory against `attn_flash_warp_bm32`'s 31 KB). It also moves the per-block
+softmax arithmetic into a shared `flash_softmax.glsl`, with all 33 `attn_flash*`
+builds on its base compiling to byte-identical SPIR-V (`attn_flash_own`, which
+landed since, is not among them).
+
+**What its commit reports:** output bit-identical to `attn_flash_warp`
+(`attn_flash_sg_matches_warp_bitwise`, over split-K, one split, kv and rows off
+the grid, and few rows over many splits), and on the RX 9060 XT under Mesa
+25.3.5 `pp512` off to on, means of three alternated rounds: Qwen3-1.7B Q4_K_M
++3.7% at d0, +40.5% at d8192, +44.5% at d32768; Qwen3-8B Q4_K_M +1.4%, +28.7%,
++46.0%. The AMD Windows driver, NVIDIA, Intel and Apple were not measured.
+
+**How it relates to plan 27:** it is plan 27's S4 ownership (16 rows a subgroup,
+no workgroup barrier in the loop) done without moving the output bits, where the
+plan expected S4 to need the tolerance gate: it keeps the warp kernel's 4-lane
+softmax clusters rather than S4's two lanes a row, which is what keeps the bits.
+`main` has since landed S1 and S2 (`attn_flash_own`, `attn_flash.row_own`, the Q
+fragments), so the branch's kernel forks from `attn_flash_warp`, not from
+`attn_flash_own`.
+
+**To pick it up:** rebase onto `main` (or port the kernel onto
+`attn_flash_own`'s structure), then A/B it against `attn_flash.row_own` on the
+RX 9060 XT under RADV and the RX 7900 XTX under both drivers at d0, d16384 and
+d32768, with its bit-identity test against the current default. If neither
+device class gains over `row_own`, withdraw it here with the numbers.
+
 ### B-PERF-MODEL-SET — the perf A/B set must cover gemma and ternary models (owner, 2026-12-02)
 
 **Kind:** coverage gap in the perf testing; not started. The tuning decisions

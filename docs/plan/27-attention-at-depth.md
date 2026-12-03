@@ -3,9 +3,13 @@
 **Status:** planned 2026-12-03. S1 is built (`attn_flash_own.comp`, the
 `attn_flash.row_own` switch and the `radv-rdna3-flash-row-own` row;
 bit-identical, +3.7% on the 8B context load and +5.7% on its 8-row suffix at
-32k, recorded in `../perf/devices/rx7900xtx-radv.md`). S2–S7 are not. It starts
-from the measurements on this box (`INFR_DEV=Vulkan0`, RX 7900 XTX under Mesa
-RADV 26.3.1, release at `4ac8c684`, recorded in
+32k, recorded in `../perf/devices/rx7900xtx-radv.md`). S2 is built (`0bcbdb9d`,
+Q held in A fragments; bit-identical, 8B Q6_K pp32000 1543–1553 → 1577–1584 t/s
+and pp8@d32000 123.0 → 125.8–126.2 t/s on the same card). S5 is parked
+unverified on a branch (`../backlog.md`, B-PLAN27-S5-GQA-FOLD); S3, S4, S6 and
+S7 are not built. It starts from the measurements on this box
+(`INFR_DEV=Vulkan0`, RX 7900 XTX under Mesa RADV 26.3.1, release at `4ac8c684`,
+recorded in
 [`../perf/devices/rx7900xtx-radv.md`](../perf/devices/rx7900xtx-radv.md), "The
 flash tier at depth" and "The split-chunk fix") against llama.cpp `89a6a470`. It
 closes the kernel half of `B-SHORT-TURN-DEPTH`.
@@ -132,6 +136,13 @@ Behind a switch, and kept only where it wins.
 Per subgroup: 16 rows × the whole head dim, a private score and probability slab
 (16×64 each), O fragments for all 128 dims, softmax on two lanes a row, and only
 subgroup barriers in the loop. Workgroup = `BM/16` subgroups.
+
+A bit-identical build of this ownership already exists, unlanded, on branch
+`rdna4-linux/flash-sg-rows` (`attn_flash_sg.comp`, forked from
+`attn_flash_warp`; it keeps the warp kernel's 4-lane softmax clusters rather
+than two lanes a row, which is what keeps the bits; +44.5–46.0% `pp512` at
+d32768 on the RX 9060 XT under RADV, Qwen3-1.7B and -8B Q4_K_M). Start from it:
+`../backlog.md`, B-FLASH-SG-ROWS.
 
 ### S5 — the GQA fold
 

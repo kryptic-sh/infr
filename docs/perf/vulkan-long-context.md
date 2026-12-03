@@ -714,3 +714,158 @@ tape when a layer has moved into another band (`DecodeReplay::gqa`,
 frozen at load. A chained decode is re-checked only at the chain's first
 position, so a band crossed inside a chain waits for the next one; it then
 declines and lets the per-token execute re-record.
+
+## Depth measurements moved from the RX 7900 XTX device file
+
+The device file keeps the numbers; these are the runs, profiles and A/Bs behind
+them, with the reasoning that went into each change.
+
+## Individual measurements moved from the backlog
+
+Each entry names its metric, model, driver and date as the source gave them.
+
+### Decode at depth, pre-slice-3a (`backlog.md` B7)
+
+Measured 2026-08-02; driver not stated in the source. Qwen3-30B-A3B Q4_K_M on
+the RX 7900 XTX against `llama-bench c629da5`, `tg128` infr / llama.cpp:
+
+| Depth | infr  | llama.cpp |
+| ----- | ----- | --------- |
+| 8192  | 138.7 | 165.1     |
+| 16384 | 106.5 | 140.3     |
+| 32768 | 66.9  | 112.1     |
+
+That is 0.60× at depth while `pp512` holds parity. These are the PRE-slice-3a
+baselines; `INFR_NO_ATTN_DECODE=1` reproduces them.
+
+### Split-K window and tile defaults (`backlog.md` B-LLC-S3-S5-LEFT)
+
+2026-12-02; driver not stated in the source. Qwen3-0.6B Q4_K_M pp512 with
+`INFR_TUNE_NO_ROWS=1`, under `agent-lock perf`; the card's `llc` is 102,112,680
+B (97.4 MiB).
+
+- `split_k.scale_by_cu`: generic `false` 13,053 t/s against `true` 12,649
+  (−3.1%).
+- `split_k.fixed_grid` (with `scale_by_cu=false`, interleaved in one window):
+  128 (generic) 13,056 t/s, 256 13,347 t/s, 512 13,368 t/s. So 256 and 512 both
+  beat 128 by ≈ 2.2%, and 512 is +0.2% over 256; 64 (an earlier run) was 11,780
+  t/s.
+
+### DeepSeek-V2-Lite MLA scalar tier (`backlog.md` B-DSHW-MLA-SCALAR-TIER)
+
+Re-measured 2026-08-12 on the RX 7900 XTX under RADV;
+`JenniSD/DeepSeek-V2-Lite-Chat-Q4_K_M-GGUF`; oracle `llama-bench` Vulkan,
+`build: c629da5 (417)`. infr rows are the means of three reps with the arms
+alternated (`INFR_NO_MLA_SG` toggled between reps):
+
+| bench       | before (scalar `mla`) | after (`mla_sg`)       | gain  | llama.cpp Vulkan | ratio now |
+| ----------- | --------------------- | ---------------------- | ----- | ---------------- | --------- |
+| pp512       | 965.8 [963.3–969.7]   | 1035.5 [1030.2–1042.8] | 1.07× | 4470.77 ± 100.32 | 4.3×      |
+| pp2048      | 671.3 [670.6–672.0]   | 851.1 [847.2–855.4]    | 1.27× | 4001.94 ± 13.56  | 4.7×      |
+| tg64        | 111.6 [111.5–111.8]   | 128.7 [127.9–129.4]    | 1.15× | 225.73 ± 7.17    | 1.8×      |
+| tg64 @ 2048 | 6.3 [6.3–6.3]         | 11.9 [11.9–11.9]       | 1.89× | 216.52 ± 2.95    | 18×       |
+
+## Deep context, 16k and 32k — the three fixes (2026-12-03)
+
+The numbers are in `devices/rx7900xtx-radv.md`; this is what was wrong and what
+each change bought, measured on Qwen3-1.7B Q4_K_M unless said otherwise.
+
+### The split-chunk fix (2026-12-03) and what it bought
+
+A 4/8/16-row suffix prefill at 32k depth spent **92%** of its device time in
+`attn_partial_bda` (1.49 ms per layer against 82 µs at 4k — 18× for 7.8× the
+depth), because the split-K chunk policy capped a chunk at 512 keys while the
+kernel stages 1024: past a 16k span the chunk stopped growing and the count grew
+instead, doubling the partials. `ATTN_SPLIT.max_chunk` is now the kernel's own
+stage bound, so the chunk keeps growing with depth (32k span: 1000-key chunks,
+32 of them, instead of 63).
+
+Before → after on this box (`infr bench` and `infr compare`, m = rows):
+
+| model         |       pp2@32k |       pp4@32k |       pp8@32k |  pp16@32k |
+| ------------- | ------------: | ------------: | ------------: | --------: |
+| Qwen3-0.6B    | 179 → **270** | 184 → **328** | 186 → **317** | 295 → 296 |
+| Qwen3-1.7B    | 164 → **253** | 178 → **301** | 179 → **290** | 294 → 292 |
+| Qwen3-8B Q6_K |   53 → **82** |  60 → **112** |  67 → **108** | 137 → 138 |
+
+**pp16@32k did not move, and that is a second tier**: rows ≥ 16 take the
+rows-batched `attn_partial_mrows_c256`, whose chunk is a fixed build define (256
+keys), so the policy change cannot reach it. Measured separately, that tier is
+already the right one: 289.4 t/s for the shipped `mrows` kernel against 241.8
+for the per-row split path and 228.0 with a 512-key chunk at pp16/32k (1.7B), so
+the remaining cost is the kernel, not the tier.
+
+### The flash tier at depth (2026-12-03): what pp8/pp16 were missing
+
+With the chunk at the kernel's bound, a profile put the whole short-suffix
+prefill on `attn_partial`: 125.7 of 137.1 ms (91.7%) at 8 rows on Qwen3-1.7B,
+and 13.96 of 16.6 ms (84.3%) on Qwen3-8B Q6_K. The coopmat flash prefill
+(`attn_flash_partial`) does the same work faster, but two gates kept it away
+from these rows. `attn_flash.min_rows` — the row floor — was 24, and the tier's
+KV read is padded to its 64-row tile, so a 32000-token cache (32024 rows) could
+not hold the 32064 rows a 32008-key span reads. Vulkan simply never aligned its
+KV rows the way Metal does (`infr_metal::policy::KV_ROW_ALIGN`); the backend now
+rounds to its largest attention tile, so the flash tier is read-fit for any
+context, and the row floor is 8.
+
+The floor is 8 and not lower because flash loses below it, and it is paired with
+a `rows * KV heads ≥ 64` gate because the fixed cost is amortized over those
+tiles — measured at a 32k depth:
+
+| model (KV heads)  | pp8 before | pp8 after | pp16 before | pp16 after |
+| ----------------- | ---------: | --------: | ----------: | ---------: |
+| Qwen3-0.6B (8)    |      313.2 | **341.9** |       294.7 |  **636.0** |
+| Qwen3-1.7B (8)    |      289.4 | **311.3** |       288.5 |  **594.4** |
+| Qwen3-8B Q6_K (8) |      108.4 | **116.8** |       137.8 |  **246.3** |
+| Qwen3-30B-A3B (4) |      114.1 |     114.1 |       142.7 |  **158.4** |
+
+At a 16k depth the same cells moved with it: 0.6B pp8/pp16 560.5 / 1005.8, 1.7B
+470.9 / 869.8, 8B 198.0 / 382.9 t/s.
+
+Rows below the floor stay on the split-K partial, which is right: 2 and 4 rows
+with flash are 85.3 and 167.4 t/s against 253.4 and 301.5 (1.7B, 32k), and the
+4-KV-head MoE's 8 rows lose 11% (100.7 against 113.9) while its 16 rows win 12%.
+The iGPU is held to the 24-row floor by the row `radv-igpu-flash-min-rows`: with
+8 it runs pp8 10.6 against 14.7 t/s and pp16 24.4 against 31.6 at an 8k depth,
+and with the row applied it is back to 14.8 / 31.7.
+
+**Plan 27 S1 (2026-12-03): the prefill's O in the loop-carried accumulators.**
+`attn_flash_warp` keeps the output tile in a 32 KB shared slab, reloads it into
+the accumulators every 64-key block and rescales it there; `attn_flash_own`
+holds it in the accumulators across the whole KV loop and scales it through a
+per-subgroup scratch when any row's correction moved. Output is bit-identical on
+five shapes (2/4/8 splits, 33k keys, masked-V) by
+`attn_flash_warp_bm32_matches_bm64_bitwise`, and the tile's shared memory falls
+from 62,208 to 37,632 B at 64 rows. Qwen3-8B Q6_K, three alternated rounds:
+pp32000 1495.4 / 1487.3 / 1486.5 → 1546.9 / 1543.0 / 1542.6 t/s (+3.7%) and
+pp8@d32000 116.8 / 116.3 / 116.1 → 123.7 / 122.5 / 122.9 (+5.7%). The row
+`radv-rdna3-flash-row-own` turns it on for the discrete RDNA3 parts it was
+measured on.
+
+**The rows-batched tier at 8 rows (2026-12-03).** Qwen3-30B-A3B has 4 KV heads,
+so 8 query rows are 32 row-head tiles — below the flash prefill's floor — and
+the rows-batched `attn_partial_mrows` tier started at 12 rows, which left that
+cell on the per-row split-K grid that re-reads the whole 32k span once a row.
+Admitted at 8 rows where flash refuses for exactly that reason (`hd == 128`, a
+deep cache, `rows × KV heads < FLASH_MIN_HEAD_ROWS`): the MoE's pp8 is 113.8 →
+140.0 / 138.9 t/s at d=32000 (+22.8%, 0.49× → 0.60× of llama.cpp) and 183.8 →
+212.1 at d=16000. The dense models are untouched because flash takes their 8
+rows first (1.7B 346.7, 8B 122.5 t/s, both unchanged), and 2- and 4-row shapes
+stay on the per-row grid, where forcing this tier costs (8B pp2 81.0 → 54.7
+t/s).
+
+**The iGPU did not regress.** Same cells on the Raphael (`INFR_DEV=Vulkan1`,
+`-r 1`) with the pre-fix and post-fix binaries: pp512 232.3 vs 232.4 t/s,
+pp8@d8192 14.6 vs 14.8, pp16@d8192 31.9 vs 32.1, tg64@d8192 19.5 vs 19.5.
+
+The two fixes above move the depth rows of all four models, with the tables
+re-measured after them (the MoE's pp8/pp16 cells are post-fix; its context-load
+and decode rows are from the first run).
+
+**What still loses at depth:** Qwen3-8B Q6_K's context load (0.88–0.93×) and its
+2- and 4-row suffixes (0.78× / 0.62× at 32k, where the split-K partial is still
+the only tier); and the MoE at every depth and shape (0.49–0.85×, `B184`'s gap
+under RADV where the experts' int8 prefill tier stays off — and its first run's
+placement was not captured, so whether it paged at 32k is unrecorded). Its 2-row
+suffix at 32k (90 t/s against 130) and its 8-row one (114 against 232) are the
+widest, and both are below the flash tier's row floor.

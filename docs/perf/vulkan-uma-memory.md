@@ -328,3 +328,199 @@ budgets read.
 - Intel and NVIDIA integrated GPUs; a discrete card without Resizable BAR.
 - Whether importing a copy-on-write mapping pins private copies of its pages
   (doubling the model's memory) was not measured.
+
+## Weights that do not fit memory — the mmap/page-cache baseline
+
+The phase-0 measurement for the tiered weight pager
+(`docs/disk-streaming-plan.md`): what the GGUF mmap plus the OS page cache
+deliver today when the weights do not fit the memory the process may use. It is
+the bar that design has to beat, and every later phase re-runs this harness.
+
+`scripts/paging-baseline.py`, CPU backend, Llama-3.2-1B-Instruct **F16 (2.48
+GB)**, r=2, each run started cold (`posix_fadvise(DONTNEED)` on the model). The
+squeeze is a cgroup-v2 `MemoryMax` rather than a bigger model — page cache
+charged to the cgroup is reclaimed under the limit, so the access pattern is the
+one a 60 GB model shows on a 48 GB host while the sweep still runs in minutes.
+`majflt` is major faults (`ru_majflt`), `read` is what the process pulled off
+the device (`ru_inblock`).
+
+| MemoryMax | pp512 t/s | pp majflt | pp read | tg32 t/s | tg majflt | tg read |
+| --------- | --------: | --------: | ------: | -------: | --------: | ------: |
+| unlimited |      48.0 |     2 407 | 1.87 GB |    21.72 |     5 584 | 2.37 GB |
+| 3 GB      |      46.9 |     2 406 | 1.87 GB |    22.48 |     5 870 | 2.37 GB |
+| 2 GB      |      45.9 |     4 649 | 3.62 GB | **0.96** |   460 780 |  100 GB |
+| 1.5 GB    |      46.6 |     5 061 | 3.73 GB | **0.67** |   419 517 |  153 GB |
+| 1.2 GB    |      47.5 |     5 046 | 3.73 GB | **0.66** |   426 478 |  154 GB |
+
+**Decode falls 23–33×** the moment the limit bites (22.5 → 0.96 → 0.67 t/s)
+while **prefill is flat** (46.9 → 46.6, −0.6%). That split is the whole physics
+of streaming weights: prefill amortizes one weight sweep over 512 tokens and
+read only 3.7 GB for the entire run, decode pays a sweep per token.
+
+**The page cache is doing worse than no cache at all.** At 1.5 GB it moved 153
+GB for 32 tokens — 4.8 GB per token against a 2.48 GB model, i.e. **1.9× the
+whole model per token**, where never caching anything would have read 1.0×. The
+extra comes from evicting by recency against a cyclic sweep (every page dropped
+just before its next use) plus 4 KiB fault granularity and readahead pulling in
+neighbours that are evicted before they are read. It is not a small constant to
+shave: it is the policy being wrong for the access pattern, which is the case
+`Pager::schedule` already handles for VRAM.
+
+**Not measured here:** the Metal path, and any model whose blob genuinely
+exceeds host RAM — the largest local blob is Llama-4-Scout Q2_K at 36.8 GiB
+against 60 GB of RAM, so the cgroup squeeze is what stands in for that case.
+Both are gaps in the baseline, not results. The Vulkan path is measured below,
+with a forced VRAM budget standing in for a card the model overflows.
+
+### The host tier against that baseline (CPU backend)
+
+Same harness, same model, `--dram 1g` adding a second arm that runs with
+`paging.dram=1g` — a 0.81 GB arena of 1 MiB+ weight blocks read from the file by
+`pread`, evicted by the cyclic-sweep policy instead of by recency:
+
+| MemoryMax | mode | pp512 t/s | tg32 t/s | tg majflt | tg read |
+| --------- | ---- | --------: | -------: | --------: | ------: |
+| 2 GB      | mmap |      45.2 |     1.01 |   489 002 |   94 GB |
+| 2 GB      | dram |      43.8 | **1.29** | **1 459** |   75 GB |
+| 1.5 GB    | mmap |      47.8 |     0.63 |   448 882 |  153 GB |
+| 1.5 GB    | dram |      44.2 | **1.30** | **2 136** |   75 GB |
+
+**Decode is 1.28× faster at a 2 GB cap and 2.06× at 1.5 GB**, with **210–335×
+fewer major faults** — the stalls moved from 4 KiB page faults inside kernel
+loops to whole-block reads at the op boundary.
+
+**The tier's read volume does not move with the cap** (75 GB at both, against
+mmap's 94 → 153 GB as the cap tightens). That is the design claim, measured:
+per-pass traffic is `model − resident`, and `resident` is what the budget says,
+not what the kernel decided to keep. mmap gets _worse_ as memory gets tighter
+because recency eviction against a cyclic sweep re-reads what it just dropped.
+
+**Prefill costs 3–7.5%** (45.2 → 43.8, 47.8 → 44.2). Prefill was never the
+problem — it amortizes one weight sweep over 512 tokens — so this is the tier's
+extra copy showing up where there was nothing to fix. Nothing here is free; this
+is what it costs.
+
+Reproduce: `scripts/paging-baseline.py MODEL --limits 2G,1.5G --dram 1g`.
+
+### The same tier under Vulkan dense streaming — now ahead of mmap
+
+Same harness with `--dev Vulkan0 --cache 2g` (a forced 2 GB VRAM paging budget,
+identical in both arms, which is what puts the run on the dense streaming path
+at all). Qwen3-14B **Q8_0 (15.70 GB)**, `--prompt 64 --gen 8 --reps 1`. Every
+row below is from the SAME binary; each `dram` row is paired with the `mmap` arm
+of its own run, because the two alternate within one invocation:
+
+| MemoryMax | mode      | pp64 t/s |  tg8 t/s | tg majflt | tg read |
+| --------- | --------- | -------: | -------: | --------: | ------: |
+| unlimited | mmap      |    110.7 |     1.74 |     6 091 |   15 GB |
+| unlimited | dram `3g` |    110.7 |     1.75 |     1 568 |   15 GB |
+| 8 GB      | mmap      |     11.3 |     0.18 |    66 108 |  232 GB |
+| 8 GB      | dram `3g` |     15.6 |     0.24 |     1 653 |  174 GB |
+| 8 GB      | dram `7g` |     25.0 |     0.39 |     1 728 |  110 GB |
+| 8 GB      | dram auto | **24.3** | **0.38** |     1 913 |  110 GB |
+
+The `mmap` arms pass `paging.dram=0` explicitly. That matters now that an unset
+budget means "size it yourself": omitting the flag would quietly make the
+baseline a second paged run and report a ratio near 1.0 for a tier doing plenty.
+
+**The tier beats the mmap it replaces by 2.11x on decode** and 2.17x on prefill
+with the budget it picks ITSELF — no flags — and is at parity when memory is
+plentiful (1.75 vs 1.74; it does not regress the case it is not for). Major
+faults are 35x lower under the cap and read volume falls 232 → 110 GB.
+
+**The automatic budget is worth as much as the hand-tuned one.** `auto` measured
+0.38/24.3 against the best budget found by sweeping, `7g`, at 0.39/25.0 — inside
+the run-to-run spread. It gets there by asking the host what it can spare
+(`MemAvailable`, floored by the tightest cgroup limit — see the plan's §4.1),
+leaving an eighth in reserve, and never budgeting past the pageable bytes. Under
+this 8 GB cap that lands on 7.44 GB, which is why it matches the swept answer.
+
+**The budget was the biggest lever in the whole feature, which is why it is no
+longer a question the user is asked.** `3g` against `7g` is worth **1.6x on its
+own** (0.24 → 0.39), because a bigger arena means fewer bytes read per pass and
+this regime is bound by nothing else. That used to be a number the user had to
+guess, with an unset budget disabling the tier outright on exactly the runs that
+needed it. Note the arena must stay ANONYMOUS memory for a large budget to be
+safe: the kernel then reclaims page cache in its favour, which is why a 7 GB
+arena under an 8 GB cap does not thrash (major faults flat at ~1 700). The
+"double-caching halves the budget" claim this document and the plan both used to
+carry was **wrong**, and a `mincore` probe is what settled it.
+
+**Three fixes got the tier from 0.79x to here, and measurement found all
+three.**
+
+_The reader, worth 1.29x/0.79x._ The tier sat at 0.79x of mmap on decode until
+`FileBlockIo::read_block` stopped being a single `pread`. A drive delivers its
+bandwidth on queue depth: measured on this NVMe over 16-128 MB blocks, one
+positioned read sustains 1.2-1.5 GB/s while the device does 2.2 GB/s at depth
+2-4 (8 and 16 buy nothing). A serial reader was therefore losing to the mapping
+for a structural reason — the kernel issues readahead faults in parallel for
+free. One block is now split across `IO_FANOUT` concurrent positioned reads.
+**Read volume, fault counts and residency policy were all unchanged** across
+that fix; only bandwidth moved, which is the signature a reader-only change
+should leave and the reason to believe the gain is the one claimed.
+
+_The admission doorkeeper, worth a further 10% of bytes read._ The arena sits
+under a tier that only calls down on ITS misses, and on the first pass nothing
+is resident above — so admitting on the FIRST miss filled the arena with exactly
+the prefix the VRAM pager then keeps resident forever, blocks that never call
+down again. `INFR_PAGER_STATS` showed it plainly:
+`host0: hits=50 misses=9 slots=9`, 9 slots holding 9 blocks of which only 5
+could ever be hit. Admission now needs a SECOND miss, which no block the tier
+above keeps ever reaches. Useful hits per pass went 5 → 9, bytes read −10.5%,
+decode 0.22 → 0.24 and prefill 13.2 → 15.6.
+
+_Auto-sizing, worth 1.6x — and the one nobody could have got by reading code._
+Every figure above was taken with a budget picked by sweeping, which no user
+would do. The tier now measures what the host can spare and sizes itself,
+landing on 7.44 GB under this cap and within run-to-run noise of the swept
+answer. Two things had to be true for that to be safe: the budget is capped at
+the pageable bytes (past that it buys nothing), and the probe honours **cgroup
+limits** — `/proc/meminfo` reported 54.6 GB inside an 8 GiB scope, and sizing an
+anonymous arena from that figure is an OOM kill in any container.
+
+**Before that came a fix worth 1.6x, which the first measurement is what
+found.** The tier originally pinned each block in its arena and memcpy'd it to
+the pinned ring, and measured 0.83 t/s decode / 54.7 t/s prefill unlimited —
+0.48x and 0.50x of mmap. The cost was structural: on CPU the arena _replaces_
+the mapping (the kernels read the slot directly, no copy added), but on Vulkan
+the bytes must reach the ring either way, so `disk → arena → ring` is one copy
+more than `page-cache → ring`. `HostPager::fill` now admits a block only while a
+slot is free and, once the arena is full, reads it **straight into the ring** —
+which is also the right residency call, because under a cyclic sweep the block
+that just missed is the one whose next use is furthest away. Decode went 0.83 →
+1.36 and prefill 54.7 → 85.8; the concurrent reader and the doorkeeper took it
+from there.
+
+**What is left is reading fewer bytes, not overlapping the reads.** This regime
+is I/O-bound by orders of magnitude — roughly 12 GB read per token against tens
+of milliseconds of GPU compute — so prefetch, which hides a read behind compute,
+has almost nothing to hide it behind. That is why the two fixes that worked were
+a faster reader and a smarter admission rule, and why the remaining items are
+about volume: auto-sizing the budget (above), and a chunked prefill that
+re-reads the whole model once per chunk — `ceil(prompt / ubatch)` full sweeps,
+which at the 1024-row default makes a 32k prompt 32 of them. Layer-major prefill
+would read it once. Both are backlog **B36**.
+
+_Corrected, because this document asserted otherwise._ The tier was said to be
+held back by double-caching — a buffered `pread` leaving a page-cache copy of
+what the arena already holds — with `posix_fadvise(DONTNEED)` ruled out because
+`Gguf::open` maps the whole file. A `mincore` probe says both halves were wrong.
+`DONTNEED` **does** reclaim mapped-but-untouched pages (65 536 → 0 in the
+probe); only pages actually faulted THROUGH the mapping are pinned, and the tier
+never touches paged ranges that way. And the fix is not needed anyway: an
+anonymous arena already wins page-cache reclaim under a cap, which is what the 7
+GB row above demonstrates.
+
+**`paging.dram` is still off by default on the Vulkan path**, but the reason has
+changed: the performance case is now made, and what is missing is coverage
+(measured on one GPU, one drive, Linux only — the concurrent reader's speedup is
+explicitly unverified on Windows, where a non-overlapped handle serializes
+concurrent reads).
+
+> Numbers are a snapshot and move with each perf slice; regenerate on your own
+> hardware with `infr compare --sweep <model...>`. Results on other GPUs
+> (NVIDIA, Intel Arc) and Apple Metal are wanted — please open an issue with
+> your `infr bench` / `infr compare` output. Intel Arc testers: include one run
+> with `INFR_DEBUG_COOPMAT=1` (the enumerated/chosen coopmat shapes), then A/B
+> `INFR_CM_8X8=1` (opt-in 8x8x16 XMX prefill GEMM) against the default.

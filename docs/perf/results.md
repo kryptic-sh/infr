@@ -49,9 +49,17 @@ iGPU unchanged. Rows ≥ 16 take the rows-batched tier and stay at 0.37–0.59×
 RX 7900 XTX / RADV, headline from its latest sweep (2026-12-02, llama.cpp
 `89a6a470`): dense models ahead on prefill (`pp512` 1.07–1.48×) and short-turn
 (`pp4@d4096` 1.29–1.42×), decode roughly level (`tg128` 0.92–1.04×), and the
-Qwen3-30B-A3B MoE behind on every ar-shaped metric (0.90–0.94×). Its earlier
-snapshot (2026-08-03) records that sweep's own ratios and caveats; both live in
-the device file, and they are **not** directly diffable.
+Qwen3-30B-A3B MoE behind on every ar-shaped metric (0.90–0.94×).
+
+Two rules that outlived the snapshots they came from:
+
+- **Never diff two snapshots' ratios.** The oracle build, the driver and the
+  tree all move between them, so a ratio change across snapshots is not an infr
+  result. Answer "did infr get faster" with an infr-vs-infr A/B on one tree.
+- **`pp4@*` before `2241e60` is not comparable.** `bench_vulkan`'s untimed warm
+  rep used to be a different shape from the measured one, so rep 1 paid that
+  shape's one-time costs inside the window (a cold rep at 1.8–3.5× steady state,
+  moving the column by up to +26%). The warm rep is now the measured shape.
 
 ## How to reproduce
 

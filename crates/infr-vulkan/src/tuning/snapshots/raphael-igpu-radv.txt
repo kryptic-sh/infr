@@ -1,6 +1,6 @@
 device:  AMD Ryzen 5 7600 6-Core Processor (RADV RAPHAEL_MENDOCINO) (AmdRdna2, MESA_RADV, integrated)
 match:   vendor=amd arch=AmdRdna2 driver=MESA_RADV integrated=true device_id=0x164e cu=2 subgroup=32-64 driver_version=0x6403005
-hash:    fcc262af
+hash:    eed2384b
 rows:
   radv-rdna2-integrated-q4k-packed-meta [class row, maintainer] sets mmv_mrow.q4k_packed_meta
 
@@ -54,7 +54,7 @@ attn_split.target_chunks     32        fixed
 attn_split.min_chunk         64        fixed
 attn_split.decode_min_chunk  64        default
 attn_split.decode_gqa_heads  auto      default
-attn_split.max_chunk         512       fixed
+attn_split.max_chunk         1024      fixed
 mla.sg_width                 32        fixed
 moe.small_m                  8         default
 queue.family                 graphics  default

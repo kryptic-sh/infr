@@ -788,7 +788,9 @@ pub(crate) static PARAMS: &[Param] = &[
         family: "attn_split",
         name: "decode_min_chunk",
         kind: Kind::Host,
-        ty: uint(1, crate::adapter::ATTN_SPLIT.max_chunk as u64),
+        // Decode's own ceiling: the split-K chunk the decode path prices, not the prefill
+        // policy's (which the kernel's stage bound sets).
+        ty: uint(1, 512),
         axis: Axis::None,
         doc: "decode split-K attention: fewest keys per chunk, for a decode row and for the MTP \
               verify rows that must match it; it sets the chunk of every span under 32 times \
@@ -831,9 +833,10 @@ pub(crate) static PARAMS: &[Param] = &[
         family: "attn_split",
         name: "max_chunk",
         kind: Kind::Fixed,
-        ty: uint(512, 512),
+        ty: uint(64, crate::adapter::ATTN_PARTIAL_MAX_CHUNK as u64),
         axis: Axis::None,
-        doc: "decode split-K attention: most keys per chunk",
+        doc: "split-K attention: most keys per chunk (the partial kernel stages one chunk's \
+              scores, so the ceiling is its own stage bound)",
         rule: "512 (fixed: attn_live.comp)",
         default: |_, _| Value::Uint(crate::adapter::ATTN_SPLIT.max_chunk as u64),
         get: |_, _| Value::Uint(crate::adapter::ATTN_SPLIT.max_chunk as u64),

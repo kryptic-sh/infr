@@ -163,7 +163,7 @@ void main() {
     uint lo = 0u;
 #endif
     uint span = kv_len - lo;
-    uint chunkv = max(pc.chunk, min(max(span / 32u, 1u), 512u));
+    uint chunkv = max(pc.chunk, min(max(span / 32u, 1u), 1024u));
     uint live = (span + chunkv - 1u) / chunkv;
     uint ng = g / GQA_G;
     uint hh = gl_WorkGroupID.x % ng;

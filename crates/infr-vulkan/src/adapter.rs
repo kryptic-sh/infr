@@ -1063,21 +1063,29 @@ pub(crate) const ATTN_MAX_CHUNKS: usize = 1024;
 /// is capped here first (the count then rises to cover the span); a span past
 /// `ATTN_PARTIAL_MAX_CHUNK * ATTN_MAX_CHUNKS` keys fits neither cap and does not take the split-K
 /// kernel. `attn_partial_chunk_bound_matches_host` keeps the shader's copy in step.
-const ATTN_PARTIAL_MAX_CHUNK: usize = 1024;
+pub(crate) const ATTN_PARTIAL_MAX_CHUNK: usize = 1024;
 
 /// The rows-batched split-K tier (`attn_partial_mrows_c256`) stages its chunk scores in a shared
 /// array sized by its `-DSC_MAX` build define (`build.rs`): its fixed chunk, and its bound.
 const ATTN_MROWS_CHUNK: usize = 256;
 
-/// Flash-decoding split-K chunk policy: ~32 chunks/head, each 64..512 keys, floor-rounded (the
-/// measured Vulkan `attn_partial` shape — see [`infr_core::tier::ChunkRounding`] for why the
-/// rounding is config and not a shared constant). Decode rows, and the MTP verify rows that must
-/// match them, take the same shape with the floor of the tuning parameter
-/// `attn_split.decode_min_chunk` (`crate::attn_chunk`).
+/// Flash-decoding split-K chunk policy: ~32 chunks/head, each 64..[`ATTN_PARTIAL_MAX_CHUNK`] keys,
+/// floor-rounded (the measured Vulkan `attn_partial` shape — see
+/// [`infr_core::tier::ChunkRounding`] for why the rounding is config and not a shared constant).
+/// Decode rows, and the MTP verify rows that must match them, take the same shape with the floor of
+/// the tuning parameter `attn_split.decode_min_chunk` (`crate::attn_chunk`).
+///
+/// The ceiling is the kernel's own stage bound rather than a smaller policy cap. It used to be 512,
+/// which a span of 16k keys already reaches: every deeper short prefill then ran twice as many
+/// chunks as the target asks for, and a 4/8/16-row turn at 32k spent 92% of its device time in
+/// `attn_partial_bda` at half the throughput it could reach. Letting the chunk keep growing to the
+/// bound, measured on the RX 7900 XTX under RADV on Qwen3-1.7B Q4_K_M at d=32000: pp8 180.6 ->
+/// 286.1 t/s, pp4 159 -> 300.2, pp16 202 -> 352.8, with decode (its own floor) and shallow prefill
+/// unchanged (`B-SHORT-TURN-DEPTH`).
 pub(crate) const ATTN_SPLIT: infr_core::tier::AttnSplitCfg = infr_core::tier::AttnSplitCfg {
     target_chunks: 32,
     min_chunk: 64,
-    max_chunk: 512,
+    max_chunk: ATTN_PARTIAL_MAX_CHUNK,
     rounding: infr_core::tier::ChunkRounding::Down,
 };
 
@@ -9092,11 +9100,13 @@ mod tests {
     /// 256). attn_combine.comp indexes `shared float wexp[1024]` by chunk, so >1024 is an OOB write.
     #[test]
     fn split_k_chunk_count_cap_is_identity_for_realistic_spans() {
-        // Identity up to and including 512*1024 (the exact boundary where the else formula's
-        // chunk=512 gives n_chunks=1024). Step keeps the test fast while sweeping every regime
-        // (the clamp floors at 64, the /32 ramp, the 512 ceiling), plus every exact boundary.
-        let boundary = 512 * 1024;
-        let mut spans: Vec<usize> = (1..=boundary).step_by(97).collect();
+        // The chunk follows span/32 from the 64 floor up to the kernel's stage bound (1024), so a
+        // 32k span takes 1000-key chunks instead of saturating at 512 and doubling the partial
+        // count (B-SHORT-TURN-DEPTH). The count cap stays identity for every realistic span — it
+        // may only kick in past `ATTN_PARTIAL_MAX_CHUNK * 1024` keys — and `n_chunks` must never
+        // exceed the 1024 `wexp[]` attn_combine indexes.
+        let boundary = ATTN_PARTIAL_MAX_CHUNK * 1024;
+        let mut spans: Vec<usize> = (1..=boundary).step_by(997).collect();
         spans.extend([
             1,
             2,
@@ -9106,22 +9116,34 @@ mod tests {
             2048,
             16383,
             16384,
+            // The old 512 ceiling's boundary: above this the chunk used to saturate.
+            512 * 32 + 1,
+            32000,
+            32768,
             boundary - 1,
             boundary,
         ]);
         for span in spans {
-            let old = old_static_chunk(span);
-            // Structural: the shared policy configured with `ATTN_SPLIT` must reproduce the old
-            // inline formula exactly, at every span.
-            assert_eq!(
-                infr_core::tier::adaptive_chunk(span, &ATTN_SPLIT),
-                old,
-                "ATTN_SPLIT drifted from the inline formula at span {span}"
+            let chunk = infr_core::tier::adaptive_chunk(span, &ATTN_SPLIT);
+            assert!(
+                chunk <= ATTN_PARTIAL_MAX_CHUNK,
+                "chunk {chunk} past the kernel's stage bound at span {span}"
             );
-            let capped = split_k_chunk_count_cap(span, old);
+            // Below the cap the policy is the historical formula; at and above it the chunk keeps
+            // growing instead of saturating at 512.
+            let want = (span / 32).clamp(64, ATTN_PARTIAL_MAX_CHUNK);
+            assert_eq!(chunk, want, "chunk policy drifted at span {span}");
+            if span <= 512 * 32 {
+                assert_eq!(
+                    chunk,
+                    (span / 32).clamp(64, 512),
+                    "span {span} moved below the old ceiling"
+                );
+            }
+            let capped = split_k_chunk_count_cap(span, chunk);
             assert_eq!(
-                old, capped,
-                "cap changed chunk for realistic span {span}: {old} -> {capped}"
+                chunk, capped,
+                "cap changed chunk for realistic span {span}: {chunk} -> {capped}"
             );
             assert!(
                 span.div_ceil(capped) <= 1024,
@@ -10152,7 +10174,13 @@ mod tests {
         assert!(d.kernels.vulkan.fuse_add);
         // The split-K policy the attention lowering is configured with.
         assert_eq!(ATTN_SPLIT.target_chunks, 32);
-        assert_eq!((ATTN_SPLIT.min_chunk, ATTN_SPLIT.max_chunk), (64, 512));
+        // The chunk ceiling is the partial kernel's stage bound, not a smaller policy cap: past a
+        // 16k span a 512 ceiling saturated and doubled the partial count
+        // (B-SHORT-TURN-DEPTH).
+        assert_eq!(
+            (ATTN_SPLIT.min_chunk, ATTN_SPLIT.max_chunk),
+            (64, ATTN_PARTIAL_MAX_CHUNK)
+        );
         assert_eq!(ATTN_SPLIT.rounding, infr_core::tier::ChunkRounding::Down);
         assert_eq!(ATTN_MAX_CHUNKS, 1024); // attn_combine.comp's shared wexp[1024]
     }

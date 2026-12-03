@@ -67,7 +67,9 @@ mod tests {
 
     /// What the replay shaders compute per token from the baked floor and the live span.
     fn live_chunk(baked: usize, span: usize) -> usize {
-        baked.max((span / 32).clamp(1, 512))
+        // The shaders' own fallback ceiling, now the partial kernel's stage bound (1024) so a
+        // replay cuts a span exactly as the static path does at every depth.
+        baked.max((span / 32).clamp(1, 1024))
     }
 
     /// The plan, as literals. A change of the floor, of the target chunk count or of the ceiling
@@ -89,7 +91,11 @@ mod tests {
             (2080, 65, 65),
             (4096, 128, 128),
             (16384, 512, 512),
-            (1 << 20, 512, 512),
+            // Past 16k the chunk keeps growing to the kernel's stage bound (1024) instead of
+            // saturating at 512 — the split-K fix of B-SHORT-TURN-DEPTH.
+            (32000, 1000, 1000),
+            (32768, 1024, 1024),
+            (1 << 20, 1024, 1024),
         ] {
             assert_eq!(static_chunk(span, 16), at16, "span {span}, floor 16");
             assert_eq!(static_chunk(span, 64), at64, "span {span}, floor 64");
@@ -142,7 +148,14 @@ mod tests {
     /// to their text, and the host policy's shape to the literals in it.
     #[test]
     fn the_replay_kernels_spell_the_same_policy() {
-        assert_eq!((ATTN_SPLIT.target_chunks, ATTN_SPLIT.max_chunk), (32, 512));
+        // The host policy's ceiling is the partial kernel's stage bound (the static prefill passes
+        // that chunk explicitly, and `attn_partial.comp` takes `pc.chunk` as a FLOOR, so a larger
+        // host chunk is honoured). The shaders' own fallback — used where no host chunk arrives,
+        // i.e. the live/decode path — keeps its 512, so decode's plan is unchanged.
+        assert_eq!(
+            (ATTN_SPLIT.target_chunks, ATTN_SPLIT.max_chunk),
+            (32, crate::adapter::ATTN_PARTIAL_MAX_CHUNK)
+        );
         for (name, src, floor) in [
             (
                 "attn_live.comp",
@@ -160,7 +173,7 @@ mod tests {
                 "pc.chunk",
             ),
         ] {
-            let want = format!("uint chunkv = max({floor}, min(max(span / 32u, 1u), 512u));");
+            let want = format!("uint chunkv = max({floor}, min(max(span / 32u, 1u), 1024u));");
             assert!(src.contains(&want), "{name} no longer computes `{want}`");
         }
     }

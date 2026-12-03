@@ -1,6 +1,6 @@
 device:  AMD Radeon RX 9060 XT (RADV GFX1200) (AmdRdna4, MESA_RADV)
 match:   vendor=amd arch=AmdRdna4 driver=MESA_RADV integrated=false device_id=0x7590 cu=32 subgroup=32-64 driver_version=0x6403005
-hash:    85c72d5b
+hash:    32579dfa
 rows:
   radv-rdna4-flash-bm32 [class row, maintainer] sets attn_flash.force_bm32
   radv-rdna4-q4k-decode-float [class row, maintainer] sets mmv_mw.decode_int8@q4_k
@@ -56,7 +56,7 @@ attn_split.target_chunks     32        fixed
 attn_split.min_chunk         64        fixed
 attn_split.decode_min_chunk  64        default
 attn_split.decode_gqa_heads  auto      default
-attn_split.max_chunk         512       fixed
+attn_split.max_chunk         1024      fixed
 mla.sg_width                 32        fixed
 moe.small_m                  8         default
 queue.family                 auto      default

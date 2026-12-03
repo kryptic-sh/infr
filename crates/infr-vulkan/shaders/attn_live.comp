@@ -19,7 +19,7 @@ void main() {
     // attn_partial's SELF_CHUNK decomposition, which offsets its chunk grid by the window start).
     uint lo = (pc.window > 0u && kv > pc.window) ? kv - pc.window : 0u;
     uint span = kv - lo;
-    uint chunkv = max(pc.min_chunk, min(max(span / 32u, 1u), 512u));
+    uint chunkv = max(pc.min_chunk, min(max(span / 32u, 1u), 1024u));
     uint lv = (span + chunkv - 1u) / chunkv;
     gx = pc.wg_per_chunk * lv;
     gy = 1u;

@@ -367,6 +367,35 @@ percent, and the mean is 2.4× its bound (the mean breach was already recorded o
 - **Also worth knowing:** worst-KL alone hid this — the mean and cosine bounds
   were already outside on 2026-11-26 for the same configuration.
 
+### B-SHORT-TURN-DEPTH — a 2–16-row turn at 32k depth ran 2–4× slower than llama.cpp (2026-12-03)
+
+**Kind:** the split-K half is fixed; the rows-batched half is open.
+
+The 2026-12-02/03 deep sweep found a 4/8/16-row suffix prefill at 32k running at
+0.27–0.58× of llama.cpp while a 32k context load was 1.07–1.11× ahead, on every
+dense model. The profile put 92% of the device time in `attn_partial_bda`.
+
+- **Fixed (2026-12-03): the split-K chunk stopped growing at 512 keys.**
+  `ATTN_SPLIT.max_chunk` was 512 while `attn_partial.comp` stages
+  `ATTN_PARTIAL_MAX_CHUNK` = 1024, so past a 16k span the chunk saturated and
+  the partial count doubled. The ceiling is now the kernel's own stage bound.
+  Measured at d=32000 on the XTX under RADV: Qwen3-0.6B pp2/pp4/pp8 179/184/186
+  → 270/328/317 t/s, Qwen3-1.7B 164/178/179 → 253/301/290, Qwen3-8B Q6_K
+  53/60/67 → 82/112/108. The ratios went 0.87–0.91× → 1.33–1.40× at pp2,
+  0.50–0.51× → 0.91× at pp4, 0.27–0.48× → 0.45–0.48× at pp8. Shallow prefill,
+  decode and the integrated GPU are unchanged (pp512 232.3 vs 232.4 t/s on the
+  Raphael, pp8@d8192 14.6 vs 14.8, decode 19.5 vs 19.5).
+- **Open: rows ≥ 16 take `attn_partial_mrows_c256`, whose chunk is a fixed build
+  define (256 keys).** The policy change cannot reach it, so pp16@32k stayed at
+  295/294/137 t/s on the three models — 0.37–0.59× of llama.cpp, the worst dense
+  cell left. The lever is the tier's `-DSC_MAX` build define (its pinned numbers
+  are in `ATTN_MROWS_CHUNK` and the shader's `sc[]`), and it needs the same
+  measure-then-decide treatment this one had: a bigger chunk means more shared
+  memory per workgroup, so its occupancy has to be re-checked.
+- **Also still behind at depth:** Qwen3-8B Q6_K on every depth cell (0.45–0.94×,
+  its context load 0.88–0.93×), and the MoE at every depth and shape
+  (0.49–0.85×, B184's gap under RADV).
+
 ### B-PERF-MODEL-SET — the perf A/B set must cover gemma and ternary models (owner, 2026-12-02)
 
 **Kind:** coverage gap in the perf testing; not started. The tuning decisions

@@ -38,11 +38,13 @@ tree has moved (AGENTS.md, "Performance claims").
 | NVIDIA MX550                | NVIDIA proprietary | [`devices/mx550.md`](devices/mx550.md)                       | no sweep     |
 
 **Deep cells taken 2026-12-03 for all four models** (16384 and 32768). They
-exposed two problems: `B-SHORT-TURN-DEPTH` — a 2–16-row turn at 32k depth is
-0.27–0.58× of llama.cpp on the dense models and 0.49× on the MoE, while a 32k
-context load on dense is 1.07–1.11× ahead — and, for the MoE, a gap at every
-depth and shape (0.49–0.85×, including a plain 32k context load at 0.80× and
-decode at 0.65×), which is `B184`'s MoE gap under RADV.
+exposed `B-SHORT-TURN-DEPTH` — a 2–16-row turn at 32k depth at 0.27–0.58× of
+llama.cpp on the dense models while a 32k context load is 1.07–1.11× ahead —
+and, for the MoE, a gap at every depth and shape (0.49–0.85×, `B184`'s gap under
+RADV). The split-K half of the short-turn defect was fixed the same day (chunk
+ceiling raised to the kernel's stage bound): pp2/pp4/pp8 at 32k went 179/184/186
+→ 270/328/317 t/s on Qwen3-0.6B and 164/178/179 → 253/301/290 on 1.7B, with the
+iGPU unchanged. Rows ≥ 16 take the rows-batched tier and stay at 0.37–0.59×.
 
 RX 7900 XTX / RADV, headline from its latest sweep (2026-12-02, llama.cpp
 `89a6a470`): dense models ahead on prefill (`pp512` 1.07–1.48×) and short-turn

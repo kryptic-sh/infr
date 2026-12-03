@@ -462,6 +462,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A 2–8-row prefill at deep context runs up to 90% faster.** The split-K
+  attention chunk was capped at 512 keys while the kernel stages 1024, so past a
+  16k-token span the chunk stopped growing and the partial count grew instead: a
+  short suffix prefill at 32k spent 92% of its device time in `attn_partial_bda`
+  (1.49 ms per layer against 82 µs at 4k). The ceiling is now the kernel's own
+  stage bound, so the chunk keeps growing with depth. Measured on the RX 7900
+  XTX under RADV at d=32000: Qwen3-0.6B pp2/pp4/pp8 179/184/186 → 270/328/317
+  t/s, Qwen3-1.7B 164/178/179 → 253/301/290, Qwen3-8B Q6_K 53/60/67 →
+  82/112/108, with shallow prefill, decode and the integrated GPU unchanged.
+  Rows ≥ 16 take the rows-batched `attn_partial_mrows` tier with its own fixed
+  chunk and are unaffected — that row is still 0.37–0.59× of llama.cpp.
 - **Metal's flash prefill no longer turns a row into NaN from a masked key's
   V.** The f16 flash kernels (`attnflash_f16kv`, `attnflash2_f16kv_*`, the C=128
   build) and the q8_0 one multiplied every key of their KV block by P, including

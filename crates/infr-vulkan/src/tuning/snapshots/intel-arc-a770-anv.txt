@@ -1,6 +1,6 @@
 device:  Intel(R) Arc(tm) A770 Graphics (DG2) (IntelXe1, INTEL_OPEN_SOURCE_MESA)
 match:   vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=false device_id=0x56a0 cu=32 subgroup=8-32 driver_version=0x0
-hash:    0ffbc6ba
+hash:    8dc151d4
 rows: none
 
 device.sg_pref               16     default
@@ -53,7 +53,7 @@ attn_split.target_chunks     32     fixed
 attn_split.min_chunk         64     fixed
 attn_split.decode_min_chunk  64     default
 attn_split.decode_gqa_heads  auto   default
-attn_split.max_chunk         512    fixed
+attn_split.max_chunk         1024   fixed
 mla.sg_width                 32     fixed
 moe.small_m                  8      default
 queue.family                 auto   default

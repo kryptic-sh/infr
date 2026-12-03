@@ -937,85 +937,91 @@ concurrent reads).
 
 `infr compare --dev Vulkan0 --ctx 16000,32000` against llama.cpp `89a6a470`
 (`ref/llama.cpp/build-vulkan/bin/llama-bench`, static Vulkan build), Mesa RADV
-26.3.1, r=3, exclusive GPU. This is the run that gives the table its 16384 and
-32768 columns; the sweep above is depth-4096 only.
+26.3.1, r=3, exclusive GPU. `CONTEXT LOAD` is one cold prefill of N tokens;
+`REPLY @depth` is a 256-token decode with the cache already at depth;
+`SHORT TURN` is a 2/4/8/16-token suffix prefill at depth (the multi-turn ingest
+shape); `TURN P,G` is one whole turn at depth.
 
-`CONTEXT LOAD` is one cold prefill of N tokens; `REPLY @depth` is a 256-token
-decode with the cache already at depth; `SHORT TURN` is a 2/4/8/16-token suffix
-prefill at depth (multi-turn ingest); `TURN P,G` is one whole turn at depth.
+The three dense tables are the sweep **re-run after the split-chunk fix** of
+2026-12-03 (see below); the MoE table is the first run, not yet re-taken.
 
-| Qwen3-0.6B Q4_K_M             |                    infr t/s |                   llama.cpp |                                     ratio |
-| ----------------------------- | --------------------------: | --------------------------: | ----------------------------------------: |
-| pp16000 (context load)        |                      10,890 |                       9,933 |                                 **1.10×** |
-| pp32000 (context load)        |                       6,190 |                       5,805 |                                 **1.07×** |
-| tg256@16000                   |                         283 |                         279 |                                 **1.02×** |
-| tg256@32000                   |                         180 |                         169 |                                 **1.07×** |
-| pp2 / pp4 / pp8 / pp16 (d0)   | 683 / 1,136 / 1,911 / 2,534 | 800 / 1,467 / 2,154 / 2,578 |             0.85× / 0.77× / 0.89× / 0.98× |
-| pp2 / pp4 / pp8 / pp16 @16000 |       457 / 608 / 726 / 996 |     314 / 578 / 886 / 1,091 |             1.46× / 1.05× / 0.82× / 0.91× |
-| pp2 / pp4 / pp8 / pp16 @32000 |       179 / 184 / 186 / 295 |       197 / 371 / 685 / 806 | 0.91× / **0.50×** / **0.27×** / **0.37×** |
-| pg2048,256 @16000 / @32000    |               1,755 / 1,077 |               1,619 / 1,036 |                             1.08× / 1.04× |
-| pg8192,512 @16000 / @32000    |               2,200 / 1,399 |               2,089 / 1,334 |                             1.05× / 1.05× |
+| Qwen3-0.6B Q4_K_M             |                    infr t/s |                   llama.cpp |                                 ratio |
+| ----------------------------- | --------------------------: | --------------------------: | ------------------------------------: |
+| pp16000 (context load)        |                      10,858 |                       9,892 |                             **1.10×** |
+| pp32000 (context load)        |                       6,182 |                       5,795 |                             **1.07×** |
+| tg256@16000                   |                         277 |                         277 |                                 1.00× |
+| tg256@32000                   |                         177 |                         171 |                             **1.03×** |
+| pp2 / pp4 / pp8 / pp16 (d0)   | 721 / 1,220 / 1,852 / 2,648 | 824 / 1,469 / 2,154 / 2,396 |     0.88× / 0.83× / 0.86× / **1.10×** |
+| pp2 / pp4 / pp8 / pp16 @16000 |      451 / 605 / 746 / 1006 |     303 / 561 / 967 / 1,085 |         1.49× / 1.08× / 0.77× / 0.93× |
+| pp2 / pp4 / pp8 / pp16 @32000 |       270 / 328 / 317 / 296 |       192 / 362 / 667 / 804 | 1.40× / 0.91× / **0.47×** / **0.37×** |
+| pg2048,256 @16000 / @32000    |               1,727 / 1,063 |               1,607 / 1,032 |                         1.07× / 1.03× |
+| pg8192,512 @16000 / @32000    |               2,170 / 1,381 |               2,079 / 1,338 |                         1.04× / 1.03× |
 
-| Qwen3-1.7B Q4_K_M             |                  infr t/s |                 llama.cpp |                                     ratio |
-| ----------------------------- | ------------------------: | ------------------------: | ----------------------------------------: |
-| pp16000 (context load)        |                     7,932 |                     6,834 |                                 **1.16×** |
-| pp32000 (context load)        |                     5,089 |                     4,587 |                                 **1.11×** |
-| tg256@16000                   |                       231 |                       225 |                                 **1.02×** |
-| tg256@32000                   |                       158 |                       132 |                                 **1.20×** |
-| pp2 / pp4 / pp8 / pp16 (d0)   | 501 / 983 / 1,229 / 1,728 | 576 / 961 / 1,541 / 1,456 |             0.87× / 1.02× / 0.80× / 1.19× |
-| pp2 / pp4 / pp8 / pp16 @16000 |     367 / 524 / 600 / 864 |     237 / 458 / 739 / 755 |             1.55× / 1.14× / 0.81× / 1.14× |
-| pp2 / pp4 / pp8 / pp16 @32000 |     164 / 178 / 179 / 294 |     189 / 351 / 553 / 628 | 0.87× / **0.51×** / **0.32×** / **0.47×** |
-| pg2048,256 @16000 / @32000    |               1,448 / 950 |               1,305 / 838 |                             1.11× / 1.13× |
-| pg8192,512 @16000 / @32000    |             1,877 / 1,257 |             1,678 / 1,127 |                             1.12× / 1.12× |
+| Qwen3-1.7B Q4_K_M             |                    infr t/s |                 llama.cpp |                                 ratio |
+| ----------------------------- | --------------------------: | ------------------------: | ------------------------------------: |
+| pp16000 (context load)        |                       7,947 |                     6,834 |                             **1.16×** |
+| pp32000 (context load)        |                       5,100 |                     4,587 |                             **1.11×** |
+| tg256@16000                   |                         227 |                       226 |                                 1.01× |
+| tg256@32000                   |                         156 |                       134 |                             **1.17×** |
+| pp2 / pp4 / pp8 / pp16 (d0)   | 491 / 1,043 / 1,154 / 1,945 | 576 / 960 / 1,566 / 1,496 |     0.85× / 1.09× / 0.74× / **1.30×** |
+| pp2 / pp4 / pp8 / pp16 @16000 |       371 / 519 / 596 / 873 |     246 / 468 / 746 / 793 |     1.51× / 1.11× / 0.80× / **1.10×** |
+| pp2 / pp4 / pp8 / pp16 @32000 |       253 / 301 / 290 / 292 |     190 / 330 / 611 / 628 | 1.33× / 0.91× / **0.48×** / **0.47×** |
+| pg2048,256 @16000 / @32000    |                 1,433 / 950 |               1,319 / 844 |                         1.09× / 1.13× |
+| pg8192,512 @16000 / @32000    |               1,860 / 1,252 |             1,686 / 1,130 |                         1.10× / 1.11× |
 
-| Qwen3-8B Q6_K                 |              infr t/s |             llama.cpp |                                         ratio |
-| ----------------------------- | --------------------: | --------------------: | --------------------------------------------: |
-| pp16000 (context load)        |                 2,064 |                 2,206 |                                         0.94× |
-| pp32000 (context load)        |                 1,497 |                 1,688 |                                         0.89× |
-| tg256@16000                   |                    90 |                    89 |                                     **1.01×** |
-| tg256@32000                   |                    62 |                    71 |                                         0.88× |
-| pp2 / pp4 / pp8 / pp16 (d0)   | 159 / 388 / 544 / 929 | 197 / 349 / 487 / 499 |             0.80× / 1.11× / 1.12× / **1.86×** |
-| pp2 / pp4 / pp8 / pp16 @16000 | 115 / 195 / 233 / 352 | 125 / 204 / 271 / 266 |             0.92× / 0.96× / 0.86× / **1.32×** |
-| pp2 / pp4 / pp8 / pp16 @32000 |    53 / 60 / 67 / 137 | 106 / 172 / 236 / 237 | **0.50×** / **0.35×** / **0.28×** / **0.58×** |
-| pg2048,256 @16000 / @32000    |             533 / 340 |             533 / 419 |                                 1.00× / 0.81× |
-| pg8192,512 @16000 / @32000    |             683 / 426 |             730 / 557 |                                 0.94× / 0.76× |
+| Qwen3-8B Q6_K                 |              infr t/s |             llama.cpp |                                 ratio |
+| ----------------------------- | --------------------: | --------------------: | ------------------------------------: |
+| pp16000 (context load)        |                 2,050 |                 2,206 |                                 0.93× |
+| pp32000 (context load)        |                 1,488 |                 1,688 |                                 0.88× |
+| tg256@16000                   |                    89 |                    89 |                                 1.00× |
+| tg256@32000                   |                    61 |                    71 |                                 0.86× |
+| pp2 / pp4 / pp8 / pp16 (d0)   | 169 / 399 / 547 / 984 | 196 / 350 / 505 / 502 | 0.86× / 1.14× / **1.08×** / **1.96×** |
+| pp2 / pp4 / pp8 / pp16 @16000 | 116 / 196 / 229 / 354 | 122 / 200 / 279 / 261 |     0.95× / 0.98× / 0.82× / **1.35×** |
+| pp2 / pp4 / pp8 / pp16 @32000 |  82 / 112 / 108 / 138 | 105 / 180 / 237 / 233 | 0.78× / 0.62× / **0.45×** / **0.59×** |
+| pg2048,256 @16000 / @32000    |             526 / 338 |             532 / 418 |                         0.99× / 0.81× |
+| pg8192,512 @16000 / @32000    |             683 / 422 |             731 / 556 |                         0.93× / 0.76× |
 
-**What the deep cells say, and what they cost.**
+| Qwen3-30B-A3B Q4_K_M (MoE), first run, pre-fix |              infr t/s |             llama.cpp |                             ratio |
+| ---------------------------------------------- | --------------------: | --------------------: | --------------------------------: |
+| pp16000 (context load)                         |                 2,140 |                 2,508 |                             0.85× |
+| pp32000 (context load)                         |                 1,395 |                 1,748 |                             0.80× |
+| tg256@16000                                    |                   122 |                   154 |                             0.79× |
+| tg256@32000                                    |                    78 |                   120 |                         **0.65×** |
+| pp2 / pp4 / pp8 / pp16 (d0)                    | 234 / 274 / 416 / 469 | 279 / 433 / 543 / 430 | 0.84× / 0.63× / 0.77× / **1.09×** |
+| pp2 / pp4 / pp8 / pp16 @16000                  | 134 / 159 / 182 / 202 | 158 / 209 / 284 / 288 |     0.85× / 0.76× / 0.64× / 0.70× |
+| pp2 / pp4 / pp8 / pp16 @32000                  |  90 / 102 / 113 / 143 | 130 / 172 / 232 / 244 | 0.69× / 0.59× / **0.49×** / 0.58× |
+| pg2048,256 @16000 / @32000                     |             623 / 383 |             767 / 543 |                     0.81× / 0.71× |
+| pg8192,512 @16000 / @32000                     |             735 / 463 |             941 / 664 |                     0.78× / 0.70× |
 
-- **A single long prefill is fine**: a 32k context load is ahead on both Qwen3
-  small models (1.07×, 1.11×) and 11% behind on the 8B Q6_K.
-- **Decode at depth is level or ahead** on the small models (1.02–1.20×) and 12%
-  behind on the 8B.
-- **The short turn at 32k depth collapses**: a 4-, 8- or 16-row suffix prefill
-  runs at 0.27–0.58× of llama.cpp on every model, while the same turn at 16k is
-  level or ahead. Nothing in this table loses that badly anywhere else, and it
-  is the shape a coding agent runs on every follow-up message.
-- **A whole turn at 32k is not the same measurement**: `pg...@32000` stays at
-  0.76–1.13× because its 2k–8k ingest amortises whatever the suffix pays. So the
-  turn rows hide the cost; the short-turn rows are where it shows. |
-  Qwen3-30B-A3B Q4_K_M (MoE) | infr t/s | llama.cpp | ratio | |
-  -------------------------- | -------: | --------: | ----: | | pp16000 (context
-  load) | 2,140 | 2,508 | 0.85× | | pp32000 (context load) | 1,395 | 1,748 |
-  0.80× | | tg256@16000 | 122 | 154 | 0.79× | | tg256@32000 | 78 | 120 |
-  **0.65×** | | pp2 / pp4 / pp8 / pp16 (d0) | 234 / 274 / 416 / 469 | 279 / 433
-  / 543 / 430 | 0.84× / 0.63× / 0.77× / **1.09×** | | pp2 / pp4 / pp8 / pp16
-  @16000 | 134 / 159 / 182 / 202 | 158 / 209 / 284 / 288 | 0.85× / 0.76× / 0.64×
-  / 0.70× | | pp2 / pp4 / pp8 / pp16 @32000 | 90 / 102 / 113 / 143 | 130 / 172 /
-  232 / 244 | 0.69× / 0.59× / **0.49×** / 0.58× | | pg2048,256 @16000 / @32000 |
-  623 / 383 | 767 / 543 | 0.81× / 0.71× | | pg8192,512 @16000 / @32000 | 735 /
-  463 | 941 / 664 | 0.78× / 0.70× |
+### The split-chunk fix (2026-12-03) and what it bought
 
-The MoE is the exception to the picture above: it is behind at EVERY depth and
-in every shape (0.49–0.85×), where the dense models are ahead on context load
-and level on decode. Its worst cell is the 8-row turn at 32k (**0.49×**), the
-same `B-SHORT-TURN-DEPTH` shape; but unlike the dense models it also loses a
-plain 32k context load (0.80×) and decode at 32k (0.65×), which is the `B184`
-gap this file's shallow table already records — here under RADV, where the
-experts' int8 prefill tier stays off.
+A 4/8/16-row suffix prefill at 32k depth spent **92%** of its device time in
+`attn_partial_bda` (1.49 ms per layer against 82 µs at 4k — 18× for 7.8× the
+depth), because the split-K chunk policy capped a chunk at 512 keys while the
+kernel stages 1024: past a 16k span the chunk stopped growing and the count grew
+instead, doubling the partials. `ATTN_SPLIT.max_chunk` is now the kernel's own
+stage bound, so the chunk keeps growing with depth (32k span: 1000-key chunks,
+32 of them, instead of 63).
 
-**One caveat on this run:** the placement was not captured (the log was filtered
-to the comparison rows), so whether the 30B paged at 32k — 17.3 GiB of weights
-plus a ~3.2 GiB cache on a 24 GiB card — is not recorded here. A re-run that
-keeps the `experts paged N/M` line belongs with it.
+Before → after on this box (`infr bench` and `infr compare`, m = rows):
 
-The defect this exposed is filed as `B-SHORT-TURN-DEPTH` in the backlog.
+| model         |       pp2@32k |       pp4@32k |       pp8@32k |  pp16@32k |
+| ------------- | ------------: | ------------: | ------------: | --------: |
+| Qwen3-0.6B    | 179 → **270** | 184 → **328** | 186 → **317** | 295 → 296 |
+| Qwen3-1.7B    | 164 → **253** | 178 → **301** | 179 → **290** | 294 → 292 |
+| Qwen3-8B Q6_K |   53 → **82** |  60 → **112** |  67 → **108** | 137 → 138 |
+
+**pp16@32k did not move, and that is a second tier**: rows ≥ 16 take the
+rows-batched `attn_partial_mrows_c256`, whose chunk is a fixed build define (256
+keys), so the policy change cannot reach it. It stays at 0.37–0.59× and is the
+next lever.
+
+**The iGPU did not regress.** Same cells on the Raphael (`INFR_DEV=Vulkan1`,
+`-r 1`) with the pre-fix and post-fix binaries: pp512 232.3 vs 232.4 t/s,
+pp8@d8192 14.6 vs 14.8, pp16@d8192 31.9 vs 32.1, tg64@d8192 19.5 vs 19.5.
+
+**What still loses at depth:** the `mrows` row above; Qwen3-8B Q6_K everywhere
+at depth (0.45–0.94×, including its context load at 0.88–0.93×); and the MoE at
+every depth and shape (0.49–0.85×, `B184`'s gap under RADV where the experts'
+int8 prefill tier stays off — and its first run's placement was not captured, so
+whether it paged at 32k is unrecorded).

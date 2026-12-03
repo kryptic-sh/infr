@@ -584,17 +584,18 @@ pp8@d32000 116.8 / 116.3 / 116.1 → 123.7 / 122.5 / 122.9 (+5.7%). The row
 `radv-rdna3-flash-row-own` turns it on for the discrete RDNA3 parts it was
 measured on.
 
-**The rows-batched tier at 8 rows (2026-12-03).** Qwen3-30B-A3B has 4 KV heads,
-so 8 query rows are 32 row-head tiles — below the flash prefill's floor — and
-the rows-batched `attn_partial_mrows` tier started at 12 rows, which left that
-cell on the per-row split-K grid that re-reads the whole 32k span once a row.
-Admitted at 8 rows where flash refuses for exactly that reason (`hd == 128`, a
-deep cache, `rows × KV heads < FLASH_MIN_HEAD_ROWS`): the MoE's pp8 is 113.8 →
-140.0 / 138.9 t/s at d=32000 (+22.8%, 0.49× → 0.60× of llama.cpp) and 183.8 →
-212.1 at d=16000. The dense models are untouched because flash takes their 8
-rows first (1.7B 346.7, 8B 122.5 t/s, both unchanged), and 2- and 4-row shapes
-stay on the per-row grid, where forcing this tier costs (8B pp2 81.0 → 54.7
-t/s).
+### The rows-batched tier at 8 rows (2026-12-03)
+
+Qwen3-30B-A3B has 4 KV heads, so 8 query rows are 32 row-head tiles — below the
+flash prefill's floor — and the rows-batched `attn_partial_mrows` tier started
+at 12 rows, which left that cell on the per-row split-K grid that re-reads the
+whole 32k span once a row. Admitted at 8 rows where flash refuses for exactly
+that reason (`hd == 128`, a deep cache,
+`rows × KV heads < FLASH_MIN_HEAD_ROWS`): the MoE's pp8 is 113.8 → 140.0 / 138.9
+t/s at d=32000 (+22.8%, 0.49× → 0.60× of llama.cpp) and 183.8 → 212.1 at
+d=16000. The dense models are untouched because flash takes their 8 rows first
+(1.7B 346.7, 8B 122.5 t/s, both unchanged), and 2- and 4-row shapes stay on the
+per-row grid, where forcing this tier costs (8B pp2 81.0 → 54.7 t/s).
 
 **The iGPU did not regress.** Same cells on the Raphael (`INFR_DEV=Vulkan1`,
 `-r 1`) with the pre-fix and post-fix binaries: pp512 232.3 vs 232.4 t/s,

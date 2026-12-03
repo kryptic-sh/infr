@@ -176,6 +176,10 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # universal family; a little faster on some devices, see docs/config.md).
 # "queue.family" = "auto"
 # "gemv_sg.rows" = 4
+# Whether the cooperative-matrix flash prefill keeps O in loop-carried
+# accumulators (attn_flash_own: bit-identical output, 37632 B of shared at 64
+# rows instead of 62208). Default: false.
+# "attn_flash.row_own" = false
 # Whether a one-row Linear of a weight format takes the int8 decode GEMV; false
 # keeps it on the float GEMV. Unqualified ("mmv_mw.decode_int8") sets every format.
 # "mmv_mw.decode_int8@q4_k" = false

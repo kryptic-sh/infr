@@ -76,6 +76,8 @@ const ALLOWED: &[(&str, &str, &str, usize)] = &[
     ("attn_flash.comp", "main", "exp", 2),
     ("attn_flash.comp", "main", "sqrt", 1),
     ("attn_flash_combine.comp", "main", "exp", 1),
+    ("attn_flash_own.comp", "main", "exp", 2),
+    ("attn_flash_own.comp", "main", "sqrt", 1),
     ("attn_flash_partial.comp", "main", "exp", 2),
     ("attn_flash_partial.comp", "main", "sqrt", 1),
     ("attn_flash_reg.comp", "main", "exp", 2),

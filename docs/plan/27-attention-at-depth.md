@@ -1,8 +1,11 @@
 # 27 — Attention at depth: the coopmat prefill and the small-m suffix
 
-**Status:** planned 2026-12-03. Nothing here is built. It starts from the
-measurements on this box (`INFR_DEV=Vulkan0`, RX 7900 XTX under Mesa RADV
-26.3.1, release at `4ac8c684`, recorded in
+**Status:** planned 2026-12-03. S1 is built (`attn_flash_own.comp`, the
+`attn_flash.row_own` switch and the `radv-rdna3-flash-row-own` row;
+bit-identical, +3.7% on the 8B context load and +5.7% on its 8-row suffix at
+32k, recorded in `../perf/devices/rx7900xtx-radv.md`). S2–S7 are not. It starts
+from the measurements on this box (`INFR_DEV=Vulkan0`, RX 7900 XTX under Mesa
+RADV 26.3.1, release at `4ac8c684`, recorded in
 [`../perf/devices/rx7900xtx-radv.md`](../perf/devices/rx7900xtx-radv.md), "The
 flash tier at depth" and "The split-chunk fix") against llama.cpp `89a6a470`. It
 closes the kernel half of `B-SHORT-TURN-DEPTH`.

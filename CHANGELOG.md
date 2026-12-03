@@ -460,6 +460,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   buffer), so a cache priced far past its rows shows that the allocation probe's
   figure, not the context, is what refused it.
 
+### Changed
+
+- **The coopmat flash prefill keeps its output in loop-carried accumulators**
+  (new `attn_flash.row_own`, `attn_flash_own.comp`): the 32 KB shared `Os` slab,
+  its per-block reload and its whole-tile rescale pass are gone, and a tile
+  needs 37,632 B of shared at 64 rows instead of 62,208. Output is bit-identical
+  to `attn_flash_warp` at the same split boundaries (checked on five shapes,
+  including 33k keys and a masked-V tile). On the RX 7900 XTX under RADV,
+  Qwen3-8B Q6_K pp32000 is 1495.4/1487.3/1486.5 → 1546.9/1543.0/1542.6 t/s
+  (+3.7%) and pp8@d32000 116.8/116.3/116.1 → 123.7/122.5/122.9 (+5.7%); the row
+  `radv-rdna3-flash-row-own` turns it on for discrete RDNA3 under RADV, and it
+  is off elsewhere until measured there.
+
 ### Fixed
 
 - **An 8–23-row prefill at deep context runs up to 2.2× faster on the coopmat

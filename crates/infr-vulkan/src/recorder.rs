@@ -1288,17 +1288,28 @@ pub(crate) fn flash_tile_shared_bytes(bm: u32, staged: bool) -> u32 {
     }
 }
 
+/// Shared memory a `bm`-row `attn_flash_own` tile needs ([`crate::FLASH_OWN_SHARED_PER_ROW`] a
+/// row): the loop-carried O accumulators hold no `Os` slab.
+pub(crate) fn flash_own_tile_shared_bytes(bm: u32) -> u32 {
+    bm * crate::FLASH_OWN_SHARED_PER_ROW
+}
+
 /// Shared memory a `br`-row register-O flash tile (`attn_flash_reg`) needs.
 pub(crate) fn flash_reg_tile_shared_bytes(br: u32) -> u32 {
     br * crate::FLASH_REG_SHARED_PER_ROW
 }
 
 /// The query-row tile `attention_prefill_flash` takes for `n` rows on a device with `shared`
-/// bytes of shared memory: 64 where the default 64-row tile fits, the rows fill it and
+/// bytes of shared memory: 64 where the 64-row tile fits, the rows fill it and
 /// `attn_flash.force_bm32` is off, else 32 (with no check that 32 fits: docs/backlog.md
-/// B-FLASH-STAGE-32K).
-pub(crate) fn flash_bm(shared: u32, n: usize, force_bm32: bool) -> u32 {
-    if !force_bm32 && shared >= flash_tile_shared_bytes(64, false) && n >= 64 {
+/// B-FLASH-STAGE-32K). `row_own` is the `attn_flash_own` build's smaller tile (no `Os` slab).
+pub(crate) fn flash_bm(shared: u32, n: usize, force_bm32: bool, row_own: bool) -> u32 {
+    let need = if row_own {
+        flash_own_tile_shared_bytes(64)
+    } else {
+        flash_tile_shared_bytes(64, false)
+    };
+    if !force_bm32 && shared >= need && n >= 64 {
         64
     } else {
         32
@@ -6848,13 +6859,6 @@ impl<'a> Recorder<'a> {
         // row sets it where the small tile is the faster one (bit-identical output), and a test
         // pins it so the bm=32 shaders run on any GPU.
         let force_bm32 = self.be.tuning().flash_force_bm32;
-        // Partial tiles (rows < 64, the small-m deep-kv tier) take BM=32: half the padded-row
-        // waste and half the shared scratch (2x resident workgroups). Measured @d16384 on a
-        // 7900 XTX: pp24 1122 -> 1312 t/s, pp32 1510 -> 1734 (llama.cpp: 1313/1933). Full
-        // tiles (rows >= 64) keep the device-based pick — BM=64 wins there when shared fits.
-        let bm = flash_bm(self.be.max_shared_memory_bytes(), n, force_bm32);
-        // Each workgroup covers `bm` query rows → mpad/bm×nh groups (mpad is 64-aligned → /32 exact).
-        let tile_wg = (mpad / bm) * nh as u32;
         // INFR_NO_FLASH_WARP routes to the non-warp partial. Both warp and non-warp paths have a
         // bm=32 build (at most 31104 B) that fits sub-64 KB devices, so the knob is honored
         // everywhere — no longer forced back to warp on NVIDIA / MoltenVK.
@@ -6865,6 +6869,19 @@ impl<'a> Recorder<'a> {
         let warp = matches!(stage, FlashStage::Off | FlashStage::Dequant(_))
             && hd == 128
             && self.vk().flash_warp;
+        // Plan 27 S1: `attn_flash.row_own` takes the accumulator-O build, which has no BDA twin —
+        // an address-read KV cache keeps the shared-O `_bda` build.
+        let row_own = warp
+            && matches!(stage, FlashStage::Off)
+            && kv_addr.is_none()
+            && self.be.tuning().flash_row_own;
+        // Partial tiles (rows < 64, the small-m deep-kv tier) take BM=32: half the padded-row
+        // waste and half the shared scratch (2x resident workgroups). Measured @d16384 on a
+        // 7900 XTX: pp24 1122 -> 1312 t/s, pp32 1510 -> 1734 (llama.cpp: 1313/1933). Full
+        // tiles (rows >= 64) keep the device-based pick — BM=64 wins there when shared fits.
+        let bm = flash_bm(self.be.max_shared_memory_bytes(), n, force_bm32, row_own);
+        // Each workgroup covers `bm` query rows → mpad/bm×nh groups (mpad is 64-aligned → /32 exact).
+        let tile_wg = (mpad / bm) * nh as u32;
         if n_splits == 1 && !warp && matches!(stage, FlashStage::Off) {
             let (fname, fspv): (&'static str, &[u32]) = if bm == 32 {
                 ("attn_flash_bm32", crate::gemm::attn_flash_bm32_spv())
@@ -6904,34 +6921,42 @@ impl<'a> Recorder<'a> {
                 .expect("attention_prefill_flash: no warp dequant-in-flash build for KV dtype"),
             FlashStage::Dequant(dt) => crate::gemm::attn_flash_partial_deq_spv(dt, bm == 32)
                 .expect("attention_prefill_flash: no dequant-in-flash build for KV dtype"),
-            FlashStage::Off => match (warp, bm, bda) {
-                (true, 32, true) => (
-                    "attn_flash_warp_bm32_bda",
-                    crate::gemm::attn_flash_warp_bm32_bda_spv(),
-                ),
-                (true, 32, false) => (
-                    "attn_flash_warp_bm32",
-                    crate::gemm::attn_flash_warp_bm32_spv(),
-                ),
-                (true, _, true) => (
-                    "attn_flash_warp_bda",
-                    crate::gemm::attn_flash_warp_bda_spv(),
-                ),
-                (true, _, false) => ("attn_flash_warp", crate::gemm::attn_flash_warp_spv()),
-                (false, 32, true) => (
-                    "attn_flash_partial_bm32_bda",
-                    crate::gemm::attn_flash_partial_bm32_bda_spv(),
-                ),
-                (false, 32, false) => (
-                    "attn_flash_partial_bm32",
-                    crate::gemm::attn_flash_partial_bm32_spv(),
-                ),
-                (false, _, true) => (
-                    "attn_flash_partial_bda",
-                    crate::gemm::attn_flash_partial_bda_spv(),
-                ),
-                (false, _, false) => ("attn_flash_partial", crate::gemm::attn_flash_partial_spv()),
-            },
+            FlashStage::Off => {
+                if row_own {
+                    crate::gemm::attn_flash_own_spv(bm)
+                } else {
+                    match (warp, bm, bda) {
+                        (true, 32, true) => (
+                            "attn_flash_warp_bm32_bda",
+                            crate::gemm::attn_flash_warp_bm32_bda_spv(),
+                        ),
+                        (true, 32, false) => (
+                            "attn_flash_warp_bm32",
+                            crate::gemm::attn_flash_warp_bm32_spv(),
+                        ),
+                        (true, _, true) => (
+                            "attn_flash_warp_bda",
+                            crate::gemm::attn_flash_warp_bda_spv(),
+                        ),
+                        (true, _, false) => ("attn_flash_warp", crate::gemm::attn_flash_warp_spv()),
+                        (false, 32, true) => (
+                            "attn_flash_partial_bm32_bda",
+                            crate::gemm::attn_flash_partial_bm32_bda_spv(),
+                        ),
+                        (false, 32, false) => (
+                            "attn_flash_partial_bm32",
+                            crate::gemm::attn_flash_partial_bm32_spv(),
+                        ),
+                        (false, _, true) => (
+                            "attn_flash_partial_bda",
+                            crate::gemm::attn_flash_partial_bda_spv(),
+                        ),
+                        (false, _, false) => {
+                            ("attn_flash_partial", crate::gemm::attn_flash_partial_spv())
+                        }
+                    }
+                }
+            }
         };
         // BDA grows the push by four u32 (k_lo/k_hi/v_lo/v_hi) after the 8 base fields; bound keeps 32.
         let plen: usize = if bda { 48 } else { 32 };
@@ -16073,12 +16098,23 @@ mod tests {
     /// takes 2, 4 and 8 splits. The tile only changes how many query rows a workgroup holds; the
     /// kv blocks and fragment order are the same, so any differing byte is a tile bug. This is the
     /// accuracy check behind the tuning rows that force the small tile (`attn_flash.force_bm32`).
+    ///
+    /// The same comparison holds `attn_flash_own` (`attn_flash.row_own`) to `attn_flash_warp`: it
+    /// only moves O from the shared slab into the loop-carried accumulators, with the same
+    /// rescale arithmetic, so any differing byte is an accumulator or rescale bug. A shallow, a
+    /// deep (≥ 8k keys) and a masked-V shape (non-finite K/V left in the padded rows past
+    /// `kv_len`) are all covered. Without a device address the `_bda` leg keeps the shared-O
+    /// build, since the accumulator-O kernel has no BDA twin.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attn_flash_warp_bm32_matches_bm64_bitwise() {
         const NAME: &str = "attn_flash_warp_bm32_matches_bm64_bitwise";
-        // Pinned off, not left at the default: a row may force the small tile on this device.
-        let big = be_with(|v| v.tune.pin("attn_flash.force_bm32", "false"));
+        // Pinned, not left at the defaults: a row may force the small tile or the accumulator-O
+        // build on this device.
+        let big = be_with(|v| {
+            v.tune.pin("attn_flash.force_bm32", "false");
+            v.tune.pin("attn_flash.row_own", "false");
+        });
         if !crate::test_has_f16_coopmat(&big, NAME) {
             return;
         }
@@ -16090,8 +16126,17 @@ mod tests {
             );
             return;
         }
-        let small = be_with(|v| v.tune.pin("attn_flash.force_bm32", "true"));
-        assert!(!big.tuning().flash_force_bm32 && small.tuning().flash_force_bm32);
+        let own = be_with(|v| {
+            v.tune.pin("attn_flash.force_bm32", "false");
+            v.tune.pin("attn_flash.row_own", "true");
+        });
+        let small = be_with(|v| {
+            v.tune.pin("attn_flash.force_bm32", "true");
+            v.tune.pin("attn_flash.row_own", "false");
+        });
+        assert!(!big.tuning().flash_force_bm32 && !big.tuning().flash_row_own);
+        assert!(!own.tuning().flash_force_bm32 && own.tuning().flash_row_own);
+        assert!(small.tuning().flash_force_bm32 && !small.tuning().flash_row_own);
         // A hashed fill, so no two heads or rows share a pattern a tile mix-up could hide behind.
         let gen = |n: usize, salt: u64| -> Vec<f32> {
             (0..n as u64)
@@ -16104,17 +16149,21 @@ mod tests {
         };
         let (nh, nkv, hd) = (16usize, 8usize, 128usize);
         let mut bda_ran = false;
-        for &(q_len, kv_len) in &[
-            (512usize, 4608usize),
-            (512, 8704),
-            (500, 8692),
-            (512, 33280),
-        ] {
+        // (query rows, keys, non-finite K/V in the padded rows past kv_len)
+        let cases: &[(usize, usize, bool)] = &[
+            (512, 4608, false),
+            (512, 8704, false),
+            (500, 8692, false),
+            (512, 33280, false),
+            (128, 8704, true),
+        ];
+        for &(q_len, kv_len, stale_kv) in cases {
             let pos_offset = kv_len - q_len;
             let mpad = q_len.div_ceil(64) * 64;
             let base_wg = ((mpad / 64) * nh) as u32;
             let splits = big.tuning().flash.count(base_wg, kv_len as u32);
             assert_eq!(splits, small.tuning().flash.count(base_wg, kv_len as u32));
+            assert_eq!(splits, own.tuning().flash.count(base_wg, kv_len as u32));
             assert!(
                 splits > 1,
                 "q={q_len} kv={kv_len} takes {splits} split(s): the case must exercise split-K"
@@ -16132,6 +16181,20 @@ mod tests {
                 kp.resize(padrows * nkv * hd, 0.0);
                 let mut vp = v.clone();
                 vp.resize(padrows * nkv * hd, 0.0);
+                if stale_kv {
+                    // The over-read and the masked V tiles must never let these poison a row.
+                    for (buf, salt) in [(&mut kp, 0usize), (&mut vp, 1usize)] {
+                        for j in kv_len..padrows {
+                            let x = if (j + salt) % 2 == 0 {
+                                f32::NAN
+                            } else {
+                                f32::INFINITY
+                            };
+                            let b = j * nkv * hd;
+                            buf[b..b + nkv * hd].fill(x);
+                        }
+                    }
+                }
                 let (bq, bk, bv) = (upf16(be, &qp), upf16_kv(be, &kp), upf16_kv(be, &vp));
                 let flash = |addr| {
                     run_flash_bytes(
@@ -16154,6 +16217,7 @@ mod tests {
                 (bound, addr.map(|a| flash(Some(a))))
             };
             let (b64, d64) = run(&big);
+            let (bown, down) = run(&own);
             let (b32, d32) = run(&small);
             let out: &[f32] = bytemuck::cast_slice(&b64);
             assert!(
@@ -16161,6 +16225,11 @@ mod tests {
                     .iter()
                     .any(|x| x.is_finite() && *x != 0.0),
                 "the 64-row output is degenerate (all zero or NaN) at q={q_len} kv={kv_len}"
+            );
+            assert!(
+                b64 == bown,
+                "attn_flash_own differs from attn_flash_warp at q={q_len} kv={kv_len} \
+                 ({splits} splits, stale_kv={stale_kv})"
             );
             assert!(
                 b64 == b32,
@@ -16175,13 +16244,22 @@ mod tests {
                          kv={kv_len} ({splits} splits)"
                     );
                     assert!(d64 == b64, "the BDA build differs from the bound one");
+                    if let Some(down) = down {
+                        // With `row_own` on, the device-address leg falls back to the shared-O
+                        // `_bda` build (the accumulator-O kernel has no BDA twin), so this is the
+                        // same kernel on two backends: a difference is cross-backend drift.
+                        assert_eq!(down, d64, "the BDA leg differs across backends");
+                    }
                     bda_ran = true;
                 }
                 _ => eprintln!("skip: {NAME} BDA leg, the KV buffers have no device address"),
             }
-            println!("{NAME}: q={q_len} kv={kv_len} splits={splits} bound and BDA identical");
+            println!(
+                "{NAME}: q={q_len} kv={kv_len} splits={splits} stale_kv={stale_kv} \
+                 warp/own/bm32 bound and BDA identical"
+            );
         }
-        // The selector must have sent the two backends to the two tiles, or the compare above
+        // The selector must have sent each backend to the build it names, or the compares above
         // compared a kernel with itself.
         let flash_kernels = |be: &VulkanBackend| -> Vec<&'static str> {
             be.built_kernel_names()
@@ -16197,6 +16275,10 @@ mod tests {
         assert_eq!(
             flash_kernels(&big),
             want(&["attn_flash_warp", "attn_flash_warp_bda"])
+        );
+        assert_eq!(
+            flash_kernels(&own),
+            want(&["attn_flash_own", "attn_flash_warp_bda"])
         );
         assert_eq!(
             flash_kernels(&small),
@@ -16946,12 +17028,14 @@ mod tests {
             Reg(bool, Option<u32>),
         }
         use infr_core::DType;
-        // Every knob the build pick reads is pinned: a tuning row may force the small tile.
+        // Every knob the build pick reads is pinned: a tuning row may force the small tile or the
+        // accumulator-O build (`radv-rdna3-flash-row-own`), so both are named here.
         let be = |splits: &str, bm32: bool, warp: bool| {
             be_with(|v| {
                 v.tune.pin("attn_flash.splits", splits);
                 v.tune
                     .pin("attn_flash.force_bm32", if bm32 { "true" } else { "false" });
+                v.tune.pin("attn_flash.row_own", "false");
                 v.flash_warp = warp;
             })
         };
@@ -17277,7 +17361,8 @@ mod tests {
             }
         } else {
             let base = intended.replace("_bm32", "");
-            if flash_bm(shared, n, force_bm32) == 64 {
+            let row_own = base.starts_with("attn_flash_own");
+            if flash_bm(shared, n, force_bm32, row_own) == 64 {
                 base
             } else if let Some(stem) = base.strip_suffix("_bda") {
                 format!("{stem}_bm32_bda")
@@ -17288,10 +17373,20 @@ mod tests {
     }
 
     /// The shared memory the flash prefill build `name` needs, by the recorder's tile sizes
-    /// ([`flash_tile_shared_bytes`], [`flash_reg_tile_shared_bytes`]).
+    /// ([`flash_tile_shared_bytes`], [`flash_own_tile_shared_bytes`],
+    /// [`flash_reg_tile_shared_bytes`]).
     fn flash_build_shared_bytes(name: &str) -> u32 {
         if name.starts_with("attn_flash_reg") {
             flash_reg_tile_shared_bytes(if name.contains("_br64") { 64 } else { 128 })
+        } else if name.starts_with("attn_flash_own") {
+            let bm = if name.contains("_bm16") {
+                16
+            } else if name.contains("_bm32") {
+                32
+            } else {
+                64
+            };
+            flash_own_tile_shared_bytes(bm)
         } else {
             let bm = if name.contains("_bm32") { 32 } else { 64 };
             flash_tile_shared_bytes(bm, name.contains("_stage") || name.contains("_deq_"))
@@ -17304,15 +17399,20 @@ mod tests {
     #[test]
     fn flash_tile_picks_follow_the_shared_limit() {
         let (k32, k64) = (32 * 1024, 64 * 1024);
-        assert_eq!(flash_bm(k64, 64, false), 64);
-        assert_eq!(flash_bm(k64, 63, false), 32);
-        assert_eq!(flash_bm(k64, 512, true), 32);
-        assert_eq!(flash_bm(k32, 512, false), 32);
+        assert_eq!(flash_bm(k64, 64, false, false), 64);
+        assert_eq!(flash_bm(k64, 63, false, false), 32);
+        assert_eq!(flash_bm(k64, 512, true, false), 32);
+        assert_eq!(flash_bm(k32, 512, false, false), 32);
+        // The accumulator-O tile's 37632 B fits a 40 KB device where the shared-O one's 62208 B
+        // does not, so the smaller figure is the one the pick must read.
+        assert_eq!(flash_bm(40 * 1024, 64, false, false), 32);
+        assert_eq!(flash_bm(40 * 1024, 64, false, true), 64);
         assert_eq!(flash_reg_br(k64), 128);
         assert_eq!(flash_reg_br(k32), 64);
         let small = |n| flash_routed_build(n, k32, 64, false);
         assert_eq!(small("attn_flash"), "attn_flash_bm32");
         assert_eq!(small("attn_flash_warp_bda"), "attn_flash_warp_bm32_bda");
+        assert_eq!(small("attn_flash_own"), "attn_flash_own_bm32");
         assert_eq!(
             small("attn_flash_partial_stage"),
             "attn_flash_partial_stage_bm32"
@@ -17324,7 +17424,12 @@ mod tests {
         assert_eq!(small("attn_flash_reg"), "attn_flash_reg_br64");
         assert_eq!(small("attn_flash_reg_bda"), "attn_flash_reg_br64_bda");
         assert_eq!(small("attn_flash_reg_br64"), "attn_flash_reg_br64");
-        for n in ["attn_flash", "attn_flash_warp_bda", "attn_flash_reg"] {
+        for n in [
+            "attn_flash",
+            "attn_flash_warp_bda",
+            "attn_flash_reg",
+            "attn_flash_own",
+        ] {
             assert_eq!(flash_routed_build(n, k64, 64, false), n);
         }
         assert_eq!(
@@ -17334,6 +17439,8 @@ mod tests {
         assert!(flash_build_shared_bytes("attn_flash_partial_stage_bm32") > k32);
         assert!(flash_build_shared_bytes("attn_flash_warp_bm32_bda") <= k32);
         assert!(flash_build_shared_bytes("attn_flash_reg_br64") <= k32);
+        assert_eq!(flash_build_shared_bytes("attn_flash_own"), 64 * 588);
+        assert_eq!(flash_build_shared_bytes("attn_flash_own_bm32"), 32 * 588);
         for n in [
             "attn_flash_warp",
             "attn_flash_partial_stage",

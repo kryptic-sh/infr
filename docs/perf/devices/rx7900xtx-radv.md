@@ -972,7 +972,7 @@ The three dense tables are the sweep **re-run after the split-chunk fix** of
 | Qwen3-8B Q6_K                 |              infr t/s |             llama.cpp |                                 ratio |
 | ----------------------------- | --------------------: | --------------------: | ------------------------------------: |
 | pp16000 (context load)        |                 2,050 |                 2,206 |                                 0.93× |
-| pp32000 (context load)        |                 1,488 |                 1,688 |                                 0.88× |
+| pp32000 (context load)        |                 1,553 |                 1,688 |                                 0.92× |
 | tg256@16000                   |                    89 |                    89 |                                 1.00× |
 | tg256@32000                   |                    61 |                    71 |                                 0.86× |
 | pp2 / pp4 / pp8 / pp16 (d0)   | 169 / 399 / 547 / 984 | 196 / 350 / 505 / 502 | 0.86× / 1.14× / **1.08×** / **1.96×** |
@@ -1051,6 +1051,19 @@ with flash are 85.3 and 167.4 t/s against 253.4 and 301.5 (1.7B, 32k), and the
 The iGPU is held to the 24-row floor by the row `radv-igpu-flash-min-rows`: with
 8 it runs pp8 10.6 against 14.7 t/s and pp16 24.4 against 31.6 at an 8k depth,
 and with the row applied it is back to 14.8 / 31.7.
+
+**Plan 27 S1 (2026-12-03): the prefill's O in the loop-carried accumulators.**
+`attn_flash_warp` keeps the output tile in a 32 KB shared slab, reloads it into
+the accumulators every 64-key block and rescales it there; `attn_flash_own`
+holds it in the accumulators across the whole KV loop and scales it through a
+per-subgroup scratch when any row's correction moved. Output is bit-identical on
+five shapes (2/4/8 splits, 33k keys, masked-V) by
+`attn_flash_warp_bm32_matches_bm64_bitwise`, and the tile's shared memory falls
+from 62,208 to 37,632 B at 64 rows. Qwen3-8B Q6_K, three alternated rounds:
+pp32000 1495.4 / 1487.3 / 1486.5 → 1546.9 / 1543.0 / 1542.6 t/s (+3.7%) and
+pp8@d32000 116.8 / 116.3 / 116.1 → 123.7 / 122.5 / 122.9 (+5.7%). The row
+`radv-rdna3-flash-row-own` turns it on for the discrete RDNA3 parts it was
+measured on.
 
 **The iGPU did not regress.** Same cells on the Raphael (`INFR_DEV=Vulkan1`,
 `-r 1`) with the pre-fix and post-fix binaries: pp512 232.3 vs 232.4 t/s,

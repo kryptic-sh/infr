@@ -2077,6 +2077,13 @@ const ATTN_FLASH_WARP_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_warp.spv"));
 const ATTN_FLASH_WARP_BM32_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_warp_bm32.spv"));
+// Plan 27 S1: loop-carried O, rescale through a per-subgroup scratch (no Os slab).
+const ATTN_FLASH_OWN_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own.spv"));
+const ATTN_FLASH_OWN_BM32_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_bm32.spv"));
+const ATTN_FLASH_OWN_BM16_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_own_bm16.spv"));
 // Lever 2 on the warp kernel: dequant-in-flash builds that keep the register-tiled warp path.
 const ATTN_FLASH_WARP_DEQ_Q4_0_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_warp_deq_q4_0.spv"));
@@ -2186,6 +2193,9 @@ static ATTN_FLASH_PARTIAL_DEQ_Q5_1_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_PARTIAL_DEQ_Q5_1_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_WARP_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_WARP_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_OWN_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_OWN_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_FLASH_OWN_BM16_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_WARP_DEQ_Q4_0_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_WARP_DEQ_Q4_0_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_WARP_DEQ_Q4_1_SPV: OnceLock<Vec<u32>> = OnceLock::new();
@@ -2364,6 +2374,27 @@ pub(crate) fn attn_flash_warp_spv() -> &'static [u32] {
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn attn_flash_warp_bm32_spv() -> &'static [u32] {
     ATTN_FLASH_WARP_BM32_SPV.get_or_init(|| spv_words(ATTN_FLASH_WARP_BM32_SPV_BYTES))
+}
+/// Plan 27 S1: the warp flash partial with O in loop-carried accumulators (`attn_flash.row_own`).
+/// Same arithmetic and split boundaries as [`attn_flash_warp_spv`], so the output is
+/// bit-identical; it holds no `Os` slab. `bm` picks the 16-, 32- or 64-row build.
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+pub(crate) fn attn_flash_own_spv(bm: u32) -> (&'static str, &'static [u32]) {
+    let (name, spv): (&'static str, &'static [u32]) = match bm {
+        16 => (
+            "attn_flash_own_bm16",
+            ATTN_FLASH_OWN_BM16_SPV.get_or_init(|| spv_words(ATTN_FLASH_OWN_BM16_SPV_BYTES)),
+        ),
+        32 => (
+            "attn_flash_own_bm32",
+            ATTN_FLASH_OWN_BM32_SPV.get_or_init(|| spv_words(ATTN_FLASH_OWN_BM32_SPV_BYTES)),
+        ),
+        _ => (
+            "attn_flash_own",
+            ATTN_FLASH_OWN_SPV.get_or_init(|| spv_words(ATTN_FLASH_OWN_SPV_BYTES)),
+        ),
+    };
+    (name, spv)
 }
 /// Lever 2 on the WARP kernel (INFR_FLASH_DEQUANT): dequant-in-flash build that KEEPS the fast
 /// register-tiled warp path — decodes the quantized GGUF block cache (Q4_0/Q4_1/Q5_0/Q5_1) to f16

@@ -453,6 +453,11 @@ fn defaults_are_the_pre_table_rules() {
         // recorder.rs's flash tile pick; the row `radv-rdna4-flash-bm32` forces 32 rows there.
         let rdna4_radv = f.arch == "AmdRdna4" && f.driver.as_deref() == Some("MESA_RADV");
         assert_eq!(t.flash_force_bm32, rdna4_radv, "{id}");
+        // The family default; `radv-rdna3-flash-row-own` takes the accumulator-O prefill on the
+        // discrete RDNA3 parts it was measured on (bit-identical output).
+        let rdna3_radv_discrete =
+            f.arch == "AmdRdna3" && f.driver.as_deref() == Some("MESA_RADV") && !f.integrated;
+        assert_eq!(t.flash_row_own, rdna3_radv_discrete, "{id}");
         assert_eq!(t.moe_small_m, 8, "{id}");
         assert_eq!(t.canvas_chunks, 3, "{id}");
         assert_eq!((t.flash.splits, t.pv.splits), (0, 0));

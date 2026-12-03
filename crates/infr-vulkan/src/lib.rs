@@ -60,6 +60,11 @@ pub use tp_sem::{TpExportSemaphore, TpImportSemaphore};
 /// (`BM=32`) is taken; nothing checks that one fits (docs/backlog.md B-FLASH-STAGE-32K). Keep in
 /// sync with `attn_flash{,_warp,_partial}.comp`.
 pub const FLASH_SHARED_PER_ROW: u32 = 972;
+/// Shared-memory bytes consumed per query row of the `attn_flash_own` prefill tile: `Ss`, `Ps`,
+/// the per-subgroup rescale scratch, softmax state and the masked V tiles, at `BN=64` /
+/// `HD=128`. 588, down from [`FLASH_SHARED_PER_ROW`] because the loop-carried O accumulators
+/// need no `Os` slab. Keep in sync with `attn_flash_own.comp`.
+pub const FLASH_OWN_SHARED_PER_ROW: u32 = 588;
 /// Same, for the register-O flash tile (`sfsh` + `Psh` + `pvsh` + state + the masked V tiles);
 /// smallest tile is `BR=64`.
 /// Keep in sync with `attn_flash_reg.comp`.

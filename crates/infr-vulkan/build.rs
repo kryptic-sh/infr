@@ -440,6 +440,12 @@ fn main() {
         // BM=32 tile: 31104 B shared (vs 62208 B), fits NVIDIA (48 KB) / MoltenVK (32 KB) devices
         // whose maxComputeSharedMemorySize is under the 64 KB the default BM=64 tile needs.
         ("attn_flash_warp", "attn_flash_warp_bm32", &["-DBM_TILE=32"]),
+        // Plan 27 S1: O in the loop-carried accumulators, rescale through a per-subgroup scratch
+        // instead of the Os slab (BM*588 B: BM=64 → 37632 B, BM=32 → 18816, BM=16 → 9408).
+        // Selected by `attn_flash.row_own`; bit-identical to the attn_flash_warp builds.
+        ("attn_flash_own", "attn_flash_own", &[]),
+        ("attn_flash_own", "attn_flash_own_bm32", &["-DBM_TILE=32"]),
+        ("attn_flash_own", "attn_flash_own_bm16", &["-DBM_TILE=16"]),
         // KV-cache u64/BDA twins (#74 slice 4 resurrection): the hd==128 register-O DEFAULT prefill
         // kernel reading K/V by device address (INFR_KV_COOPMAT_BDA=1, default OFF). See the
         // attn_flash_partial_bda note above; base .spv byte-identical (all new code under the ifdef).

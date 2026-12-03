@@ -93,6 +93,20 @@ command = "infr bench Qwen3-1.7B-Q4_K_M -p 0 -n 128 -r 1 and -p 512 -n 0 -r 1, t
 evidence = "tg128 27.12 -> 27.12 t/s, pp512 230.94 -> 230.84 t/s; the family writes 64 timestamp bits; first_forward_split, work_split_parity, gpu_seam_golden_qwen3 and gpu_seam_tolerance_qwen3/qwen35 pass on it (docs/backlog.md B227)"
 
 [[row]]
+id = "radv-rdna3-flash-row-own"
+match = { vendor = "amd", arch = "AmdRdna3", driver = "MESA_RADV", integrated = false }
+verified = "maintainer"
+params = { "attn_flash.row_own" = true }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (RADV NAVI31, 96 CUs)"
+driver = "Mesa 26.3.1 RADV (MESA_RADV)"
+date = "2026-12-03"
+command = "infr --config <empty file> bench --dev Vulkan0 unsloth/Qwen3-8B-GGUF:Q6_K -p 32000 -n 0 -r 1 and -p 8 -n 0 -d 32000 -r 1, the shared-O build against attn_flash_own via INFR_TUNE=attn_flash.row_own=false|true, three alternated rounds under agent-lock perf"
+evidence = "pp32000 1495.4/1487.3/1486.5 -> 1546.9/1543.0/1542.6 t/s (+3.7%) and pp8@d32000 116.8/116.3/116.1 -> 123.7/122.5/122.9 (+5.7%); output bit-identical on five shapes (2/4/8 splits, 33k keys, masked-V) by attn_flash_warp_bm32_matches_bm64_bitwise, and the shared figure falls 62,208 -> 37,632 B at 64 rows. Discrete RDNA3 under RADV only: the tile's LDS and occupancy are what was measured"
+
+[[row]]
 id = "radv-igpu-flash-min-rows"
 match = { vendor = "amd", driver = "MESA_RADV", integrated = true }
 verified = "maintainer"

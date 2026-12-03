@@ -574,6 +574,20 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "attn_flash",
+        name: "row_own",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the flash prefill keeps O in loop-carried cooperative-matrix accumulators instead \
+              of a shared slab, through a per-subgroup rescale scratch (the output is \
+              bit-identical)",
+        rule: "false (a row turns it on where it was measured faster)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.flash_row_own),
+        set: |t, _, v| t.flash_row_own = v.flag(),
+    },
+    Param {
+        family: "attn_flash",
         name: "splits",
         kind: Kind::Host,
         ty: uint(0, super::ATTN_PREFILL_MAX_SPLITS as u64),

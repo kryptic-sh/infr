@@ -494,6 +494,13 @@ head the value does not divide takes the largest of 2 and 1 that does (MHA takes
 1). The output is bit-identical to 1. Default: 1, on every device; no table row
 turns it on yet.
 
+`attn_flash.row_own` puts the cooperative-matrix flash prefill's O tile in
+loop-carried accumulators (`attn_flash_own`) instead of the shared `Os` slab.
+The online-softmax rescale goes through a 1 KB per-subgroup scratch, which drops
+the tile's shared memory from 62,208 to 37,632 bytes at 64 query rows and lets
+another workgroup fit a WGP. The output is bit-identical to `attn_flash_warp` at
+the same split boundaries. Default: off on every device; no row turns it on yet.
+
 `attn_split.decode_gqa_heads` (`auto`, 1, 2, 4, or a ladder) is how many query
 heads of one KV group a workgroup of the decode split-K attention
 (`attn_decode`) takes. At 1 each workgroup takes one head and one chunk of keys,

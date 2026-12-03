@@ -410,6 +410,39 @@ window, the KV ring/position mapping at a 16k+ depth, or the reference side
 drifting. The opt-in deep gate is outside CI's filter, which is why it can sit
 red.
 
+### B-PLAN27-S5-GQA-FOLD — the GQA-folded flash tile is parked unverified (2026-12-04)
+
+**Kind:** in-progress work on a branch; nothing is landed on `main`.
+
+**Where it is:** branch `wip/plan27-s5-gqa-fold` (one commit on top of
+`0bcbdb9d`), `crates/infr-vulkan/shaders/attn_flash_own.comp`'s `-DGQA_FOLD` arm
+plus the host side: `recorder::flash_fold_plan`, the `attn_flash.gqa_fold`
+switch (default off, in `tuning/families.rs` with its snapshots regenerated),
+the gate wiring in `adapter.rs` (`flash_geom` now takes `flash_fold.is_some()`,
+while the staged and dequant arms stay on the unfolded `flash_row_gate`), and
+the partials scratch sized from the resolved split count instead of
+`ATTN_PREFILL_MAX_SPLITS`. `docs/config.md` and `infr.example.toml` carry the
+key.
+
+**What is verified:** `cargo check -p infr-vulkan --locked` passes. That is all.
+
+**What is not:** no gate, no measurement, no tolerance run. The output bits move
+by design (a tile row becomes a `(token, head)` pair), so it must clear
+`infr tune check` on the 0.6B and 1.7B and the deep gate's prefill phase before
+anything else, and its win has to be shown on the three cells plan 27 names —
+Qwen3-8B `-p 2`/`-p 4 -d 32000` (0.78× / 0.62×) and Qwen3-30B-A3B
+`-p 8 -d 32000` (0.60×) — against the unfolded build, with no regression on the
+8B context load (0.94×) or the dense 8-row cell.
+
+**Known rough edges to fix first:** the shader has empty `#ifdef`/`#else` arms
+left from the fork (a reviewer nit), `flash_bm` still returns only 32/64 so the
+16-row build the small-m tiles want is built but unselected, and the split count
+raise was planned but not shown to be exercised (the MoE's 8-row cell would need
+it to refill the grid its fold shrinks).
+
+**Read next:** `docs/plan/27-attention-at-depth.md` S4/S5, and the S1/S2 results
+in `docs/perf/devices/rx7900xtx-radv.md`.
+
 ### B-PERF-MODEL-SET — the perf A/B set must cover gemma and ternary models (owner, 2026-12-02)
 
 **Kind:** coverage gap in the perf testing; not started. The tuning decisions

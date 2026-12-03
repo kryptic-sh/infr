@@ -92,6 +92,15 @@ void main() {
     [[unroll]] for (uint j = 0u; j < PV_CMS_N; j++) {
         oacc[j] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
     }
+    // Q held in A fragments for the whole kv range: the tile does not change inside the loop, and
+    // reloading it from global per 64-key block (8 strided coopMatLoads) was pure latency. HD/16
+    // fragments a subgroup is 4 KB of register file, the price of not re-reading it hundreds of
+    // times a dispatch.
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> qf[HD / 16u];
+    [[unroll]] for (uint kf = 0u; kf < HD; kf += 16u) {
+        coopMatLoad(qf[kf / 16u], q, (qr0 + warp_r * 16u) * nhhd + h * HD + kf, nhhd,
+                    gl_CooperativeMatrixLayoutRowMajor);
+    }
     if (li < BM) { mrow[li] = -1e30; lrow[li] = 0.0; }
     barrier();
 
@@ -104,9 +113,7 @@ void main() {
             sacc[j] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
         }
         [[unroll]] for (uint kf = 0u; kf < HD; kf += 16u) {
-            coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> A;
-            coopMatLoad(A, q, (qr0 + warp_r * 16u) * nhhd + h * HD + kf, nhhd,
-                        gl_CooperativeMatrixLayoutRowMajor);
+            coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> A = qf[kf / 16u];
             [[unroll]] for (uint j = 0u; j < QK_CMS_N; j++) {
                 uint col = warp_c * (BN / WARPS_N) + j * 16u;
                 coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> B;

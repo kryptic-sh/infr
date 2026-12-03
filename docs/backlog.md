@@ -402,6 +402,34 @@ dense model. The profile put 92% of the device time in `attn_partial_bda`.
   its context load 0.88–0.93×), and the MoE at every depth and shape
   (0.49–0.85×, B184's gap under RADV).
 
+### B-ATTN-PARTIAL-DEPTH-COST — `attn_partial` is 80–90% of a short prefill at depth, on every model (2026-12-03)
+
+**Kind:** the next perf lever after the split-chunk fix; not diagnosed.
+
+With the chunk fix in, a short suffix prefill at depth is still dominated by one
+kernel.
+`INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench <model> -p 8 -n 0 -d 32000`,
+RX 7900 XTX under RADV:
+
+| model             | device / 8 rows | `attn_partial_bda` |     share | next largest                             |
+| ----------------- | --------------: | -----------------: | --------: | ---------------------------------------- |
+| Qwen3-1.7B Q4_K_M |        137.1 ms |           125.7 ms | **91.7%** | `native_gemm_warp_q4k_sk_ag` 3.6%        |
+| Qwen3-8B Q6_K     |         16.6 ms |           13.96 ms | **84.3%** | `native_gemm_warp_q6k_n128_ag_bm16` 9.2% |
+
+Per dispatch that is 1.5 ms for a 32k-key span at 8 rows, against llama.cpp
+finishing the same 8-row prefill in 11.7 ms on the 1.7B (0.42 ms/layer). The
+chunk is now the kernel's bound (1000 keys, 32 chunks) and the tier is right, so
+what is left is the kernel's own cost per chunk — the suspicion to check first
+is that `attn_partial` does its scores and P·V without cooperative matrices,
+where llama.cpp's flash attention uses them, and that a 32k span's K/V (hundreds
+of MB, well past the 96 MiB LLC) is re-read per chunk rather than once per tile.
+
+Next step: read `attn_partial.comp`'s score and P·V loops for MMA use and for
+how many times K/V is touched per chunk, then compare with what `attn_flash*`
+(the prefill kernels, which do use coopmat) would cost at this shape — possibly
+the small-m-at-depth case should route to the flash prefill instead of the
+split-K partial. Held to the tolerance gate at depth either way.
+
 ### B-PERF-MODEL-SET — the perf A/B set must cover gemma and ternary models (owner, 2026-12-02)
 
 **Kind:** coverage gap in the perf testing; not started. The tuning decisions

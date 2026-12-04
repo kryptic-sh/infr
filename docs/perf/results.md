@@ -55,8 +55,9 @@ RX 7900 XTX / AMD Windows driver 2.0.353, headline from its 2026-12-04 sweep
 (`85955f54`, llama.cpp `5676dfbe0`): dense models ahead on prefill (`pp512`
 1.16–1.29×), decode (`tg128` 1.02–1.13×, `tg256@16k`/`@32k` 1.26–1.80×), context
 loads (`load@16k`/`@32k` 1.31–1.43×) and whole turns (1.32–1.65×), with
-`pp16@16k`/`@32k` (0.52–0.77×) and the Qwen3-30B-A3B MoE (`pp512` 0.85×, `tg128`
-0.80×; deep rows pending) as the main gaps.
+`pp16@16k`/`@32k` (0.52–0.77×) as the main dense gap; Qwen3-30B-A3B MoE is
+behind shallow (`pp512` 0.85×, `tg128` 0.80×) and 1.23–3.07× ahead at 16k depth
+(f16 KV clamped at 28,928 tokens on Windows WDDM at 32k).
 
 Two rules that outlived the snapshots they came from:
 

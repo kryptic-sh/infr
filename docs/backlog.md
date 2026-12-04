@@ -429,38 +429,75 @@ window, the KV ring/position mapping at a 16k+ depth, or the reference side
 drifting. The opt-in deep gate is outside CI's filter, which is why it can sit
 red.
 
-### B-PLAN27-S5-GQA-FOLD — the GQA-folded flash tile is parked unverified (2026-12-04)
+### B-PLAN27-S5-GQA-FOLD — GQA-folded flash tile verified on `rdna3-win/gqa-fold` (2026-12-04)
 
-**Kind:** in-progress work on a branch; nothing is landed on `main`.
+**Kind:** wrap-up parking branch (`rdna3-win/gqa-fold`, `ae2674ce`); ready to
+merge onto `main` next session.
 
-**Where it is:** branch `wip/plan27-s5-gqa-fold` (one commit on top of
-`0bcbdb9d`), `crates/infr-vulkan/shaders/attn_flash_own.comp`'s `-DGQA_FOLD` arm
-plus the host side: `recorder::flash_fold_plan`, the `attn_flash.gqa_fold`
-switch (default off, in `tuning/families.rs` with its snapshots regenerated),
-the gate wiring in `adapter.rs` (`flash_geom` now takes `flash_fold.is_some()`,
-while the staged and dequant arms stay on the unfolded `flash_row_gate`), and
-the partials scratch sized from the resolved split count instead of
-`ATTN_PREFILL_MAX_SPLITS`. `docs/config.md` and `infr.example.toml` carry the
-key.
+**What was done & verified (on `rdna3-win/gqa-fold`, commit `ae2674ce`):**
 
-**What is verified:** `cargo check -p infr-vulkan --locked` passes. That is all.
+- Ported `origin/wip/plan27-s5-gqa-fold` (`a89f1df7`) onto `main`'s
+  `attn_flash_softmax.glsl` (`precise float fs_s`), removed all empty
+  `#ifdef`/`#else` arms, wired `bm16` selection in `flash_bm`, raised split-K up
+  to 32 splits via `AttnSplit::fold_count` (`FLASH_FOLD_MAX_SPLITS = 32`,
+  `FLASH_FOLD_MIN_KV_PER_SPLIT = 256`), and routed folded small-m calls to
+  `attn_flash_own_fold` while keeping unfolded prefill on `attn_flash_sg`.
+- Kept `flash_geom` strictly gated on `flash_row_gate` (`rows * nkv >= 64`) so
+  `rows * nkv < 64` stays on `attn_partial` (avoiding -23% on `8B pp2@32k` and
+  -15% on `30B pp8@16k`).
+- Added built-in device row `amd-proprietary-rdna3-flash-gqa-fold` enabling
+  `attn_flash.gqa_fold = true` on discrete AMD RDNA3 Windows, regenerated all 12
+  tuning snapshots, updated `docs/config.md`, `infr.example.toml`,
+  `docs/perf/vulkan-long-context.md`, `CHANGELOG.md`, and temporarily recorded
+  post-sweep point measurements (`attn_flash_sg`, Step 5 unclamped 32k
+  `Qwen3-30B-A3B` paging, and `gqa_fold`) in
+  `docs/perf/devices/rx7900xtx-amdwin.md`.
+- **Verification passed:**
+  - Independent read-only review: zero blockers, zero nits.
+  - 10/10 ignored GPU flash tests (including
+    `attention_prefill_flash_gqa_fold_matches_cpu` with multi-tile partial-last-
+    tile cases) passed on `Vulkan0` (RX 7900 XTX, AMD Windows `2.0.353`) under
+    `VK_LAYER_KHRONOS_validation` with 0 VUIDs.
+  - `infr tune check --dev Vulkan0` with `attn_flash.gqa_fold=true` passed on
+    `Qwen3-0.6B-Q4_K_M` and `Qwen3-1.7B-Q4_K_M` (0 top-1 misses, 0 greedy token
+    misses).
+  - 3-round ABBAAB A/B on `Vulkan0`: +38% to +262% across all 10 flash-admitted
+    short-turn cells at 16k/32k (`0.6B` / `1.7B` `pp8`/`pp16` @ `16k`/`32k`,
+    `8B` `pp8`/`pp16` @ `32k`, `30B-A3B` `pp16@16k`) with `8B pp32000` flat
+    (`910.9` → `912.0 t/s`, +0.1%).
+  - Full workspace CI gate green: `cargo fmt --all -- --check`,
+    `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+    `cargo nextest run --workspace --locked` (2,080 passed, 0 failed), and
+    `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`.
 
-**What is not:** no gate, no measurement, no tolerance run. The output bits move
-by design (a tile row becomes a `(token, head)` pair), so it must clear
-`infr tune check` on the 0.6B and 1.7B and the deep gate's prefill phase before
-anything else, and its win has to be shown on the three cells plan 27 names —
-Qwen3-8B `-p 2`/`-p 4 -d 32000` (0.78× / 0.62×) and Qwen3-30B-A3B
-`-p 8 -d 32000` (0.60×) — against the unfolded build, with no regression on the
-8B context load (0.94×) or the dense 8-row cell.
+**What is pending next session (in agreed order):**
 
-**Known rough edges to fix first:** the shader has empty `#ifdef`/`#else` arms
-left from the fork (a reviewer nit), `flash_bm` still returns only 32/64 so the
-16-row build the small-m tiles want is built but unselected, and the split count
-raise was planned but not shown to be exercised (the MoE's 8-row cell would need
-it to refill the grid its fold shrinks).
+1. **Land `rdna3-win/gqa-fold` (`ae2674ce`) onto `main`** (rebase/merge cleanly
+   against this backlog commit and watch CI).
+2. **Rename remaining `attention_kv*` compiled SPIR-V names and `Recorder`
+   methods to `attn_kv*`** (`crates/infr-vulkan/build.rs`, `recorder.rs`,
+   `adapter.rs`, logs/docs, with a `Breaking` note in `CHANGELOG.md`).
+3. **MoE & decode GQA follow-ups:** A/B `mmv_mw.moe_float=false` and profile
+   `native_idm_q4k` on `Qwen3-30B-A3B` decode (`tg128`), and A/B
+   `attn_split.decode_gqa_heads=auto` ladder at `d0`/`d16384`/`d32768`.
+4. **Fresh full 96-row RX 7900 XTX AMD Windows sweep:** re-run all 96 rows
+   (replacing the `85955f54` snapshot and all 8 previously-clamped 32k
+   `Qwen3-30B-A3B` rows), then update `docs/perf/devices/rx7900xtx-amdwin.md`,
+   `docs/perf/results.md`, and `README.md`.
+5. **Delete all non-Bonsai cached models** from `~/.cache/huggingface/hub`.
+6. **Switch gears to Bonsai (`Ternary-Bonsai-1.7B`, `8B`, `27B`, and `2.5-27B`
+   `Q2_0`, all already cached locally):**
+   - Add `Q2_0` int8 `dp4a` decode & multi-row GEMV (`native_mmv_mrow.comp` +
+     `mmv_mw.decode_int8@q2_0`).
+   - Add `Q2_0` int8 cooperative-matrix prefill GEMM (`kq_stage.glsl` +
+     `native_gemm_i8cm_kq.comp`).
+   - Verify and benchmark across the Bonsai 1.7B / 8B / 27B / 2.5-27B lineup.
+7. **Later follow-ups:** A/B `attn_flash.gqa_fold` and `attn_flash.sg_rows` on
+   Linux Mesa RADV, and consider a GQA-grouped non-coopmat split-K kernel for
+   `rows * nkv < 64` (e.g. `8B pp2@32k`).
 
-**Read next:** `docs/plan/27-attention-at-depth.md` S4/S5, and the S1/S2 results
-in `docs/perf/devices/rx7900xtx-radv.md`.
+**Read next:** `docs/plan/27-attention-at-depth.md` S4/S5, and
+`docs/perf/devices/rx7900xtx-amdwin.md`.
 
 ### B-FLASH-SG-ROWS — A/B `attn_flash.sg_rows` against `row_own` on RADV RDNA3 (2026-12-04)
 

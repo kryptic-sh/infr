@@ -382,6 +382,11 @@ Treat these checkouts as the source of truth over any summary in these docs.
   `src/models/<arch>.cpp` (the per-arch forward pass) are what a port is diffed
   against. `build/bin/` holds `llama-cli` / `llama-bench`, the oracles
   `infr compare` shells out to.
+- **`ref/llama.cpp-bonsai`** — Prism ML's llama.cpp fork for Bonsai models,
+  cloned into the gitignored `ref/` directory
+  (`git clone https://github.com/PrismML-Eng/llama.cpp ref/llama.cpp-bonsai`).
+  Use this fork for Bonsai perf testing (`llama-bench` oracle) and kernel/format
+  research (`Q2_0`, `PQ2_0`, `PTQ1_0`, ternary/1-bit Bonsai and Bonsai 2/2.5).
 - **`~/Projects/mxaddict/llama.cpp-dg`** (a path on the author's machine) — the
   DiffusionGemma fork, which never merged upstream. Its `llama-diffusion-cli` is
   the oracle for `arch=diffusion-gemma`, resolved via

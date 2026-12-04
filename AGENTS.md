@@ -93,7 +93,10 @@
   people will actually run; an older or less useful family gets support only
   when it is genuinely little work. The reference for a port is the llama.cpp
   checkout at `ref/llama.cpp` (gitignored: clone
-  https://github.com/ggml-org/llama.cpp there).
+  https://github.com/ggml-org/llama.cpp there), and for Prism ML Bonsai models
+  (ternary/1-bit formats, `Q2_0`/`PQ2_0`/`PTQ1_0`, Bonsai 2/2.5) the fork at
+  `ref/llama.cpp-bonsai` (gitignored: clone
+  https://github.com/PrismML-Eng/llama.cpp there) for perf testing and research.
 - Streaming is a standing goal: disk to DRAM to VRAM, so that any model size
   runs on any hardware. That includes the cache eviction logic in every tier,
   which should be as fast as it can be made.

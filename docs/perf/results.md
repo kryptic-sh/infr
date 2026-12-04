@@ -34,8 +34,8 @@ tree has moved (AGENTS.md, "Performance claims").
 | RX 9060 XT (RDNA4, 16 GB)   | AMD Windows driver | [`devices/rx9060xt-amdwin.md`](devices/rx9060xt-amdwin.md)   | no sweep     |
 | Ryzen iGPU (Raphael, RDNA2) | Mesa RADV          | [`devices/raphael-radv.md`](devices/raphael-radv.md)         | no sweep     |
 | Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin.md`](devices/raphael-amdwin.md)     | no sweep     |
-| Intel Xe1 (RPL-U iGPU)      | Mesa ANV           | [`devices/xe1-anv.md`](devices/xe1-anv.md)                   | no sweep     |
-| NVIDIA MX550                | NVIDIA proprietary | [`devices/mx550.md`](devices/mx550.md)                       | no sweep     |
+| Intel Xe1 (RPL-U iGPU)      | Mesa ANV 26.3.1    | [`devices/xe1-anv.md`](devices/xe1-anv.md)                   | 2026-12-04   |
+| NVIDIA MX550 (TU117, 2 GB)  | NVIDIA 620.73.04   | [`devices/mx550.md`](devices/mx550.md)                       | 2026-12-04   |
 
 **Deep cells taken 2026-12-03 for all four models** (16384 and 32768). They
 exposed `B-SHORT-TURN-DEPTH` — a 2–16-row turn at 32k depth at 0.27–0.58× of
@@ -58,6 +58,27 @@ loads (`load@16k`/`@32k` +31% to +43%) and whole turns (+32% to +65%), with
 `pp16@16k`/`@32k` (-48% to -24%) as the main dense gap; Qwen3-30B-A3B MoE is
 behind shallow (`pp512` -15%, `tg128` -20%) and +23% to +206% ahead at 16k depth
 (f16 KV clamped at 28,928 tokens on Windows WDDM at 32k).
+
+Intel Xe1 (RPL-U iGPU) / Mesa ANV 26.3.1, headline from its 2026-12-04 sweep
+(`25c5d599`, llama.cpp `d8c5a344f`, `Qwen3-0.6B`/`1.7B` and `gemma-3-1b-it`
+`Q4_K_M`): Qwen3 ahead on long-context loads (`load@8k` +3% to +29%, `0.6B`
+`load@16k`/`@32k` +40% / +37%) and whole turns at 8k (+12% to +18%), and near
+parity on decode (`tg128` -11% to +8%, `tg256@8k`/`@16k` -3% to +1% on Qwen3);
+`gemma-3-1b-it` trails on `load@8k`/`@16k` (-47% / -41%) and stays near parity
+on decode (`tg256@8k`/`@16k` -12% to -11%). Across all three models, `pp512`
+lags (-56% to -32%) and `pp2`–`pp8` short turns are the sharpest gap (-72% to
+-30%, excluding `Qwen3-0.6B` `pp2@8k` at +8% and `gemma-3-1b-it` `pp2@16k` at
++358%).
+
+NVIDIA MX550 (2 GB) / NVIDIA 620.73.04, headline from its 2026-12-04 sweep
+(`25c5d599`, llama.cpp `d8c5a344f`, `Qwen3-0.6B` to 4k and `gemma-3-1b-it` to
+16k; `Qwen3-1.7B` does not fit resident in 2 GiB VRAM): prefill lags -67% to
+-66% where both stay resident (`pp512` -66%, `0.6B` `load@4k` -67%, `gemma-3`
+`load@8k` -66%), `pp2`–`pp8` short turns sit at -81% to -47% (outside the 16k
+`llama-bench` cliffs at +1206% / +2482%), and decode is -30% to -18% on
+`Qwen3-0.6B` versus -65% to -64% on `gemma-3-1b-it` (whose 16k decode replay
+hits `VK_ERROR_DEVICE_LOST`, `B-MX550-GEMMA3-16K-LOST`, while `llama-bench`
+collapses on `load@16k` and several 8k–16k short-turn cells).
 
 Two rules that outlived the snapshots they came from:
 

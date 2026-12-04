@@ -1353,7 +1353,11 @@ pub(crate) fn flash_fold_plan(
     nkv: usize,
     kv_len: usize,
 ) -> Option<(u32, u32)> {
-    if !tuning.flash_gqa_fold || !(2..64).contains(&rows) || kv_len < 8192 || nkv == 0 {
+    if !tuning.flash_gqa_fold
+        || !(2..64).contains(&rows)
+        || kv_len < tuning.flash_min_kv_deep
+        || nkv == 0
+    {
         return None;
     }
     let g = nh.checked_div(nkv)?;
@@ -18085,6 +18089,13 @@ mod tests {
         assert_eq!(plan(&t, 1, 32, 8, 32_000), None);
         assert_eq!(plan(&t, 3, 12, 4, 32_000), None);
         assert_eq!(plan(&t, 2, 16, 1, 8_192), None);
+        // `attn_flash.min_kv_deep` shifts the deep-kv floor of `flash_fold_plan`.
+        t.flash_min_kv_deep = 4_096;
+        assert_eq!(plan(&t, 8, 32, 8, 4_095), None);
+        assert_eq!(plan(&t, 8, 32, 8, 4_096).map(|p| p.0), Some(32));
+        t.flash_min_kv_deep = 16_384;
+        assert_eq!(plan(&t, 8, 32, 8, 8_192), None);
+        assert_eq!(plan(&t, 8, 32, 8, 16_384).map(|p| p.0), Some(32));
     }
 
     /// The recorder's flash tile picks ([`flash_bm`], [`flash_reg_br`]) and sizes on a 32 KB

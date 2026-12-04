@@ -1,6 +1,6 @@
 device = "AMD Radeon(TM) Graphics (AmdRdna2, AMD_PROPRIETARY, integrated)"
 match = "vendor=amd arch=AmdRdna2 driver=AMD_PROPRIETARY integrated=true device_id=0x13c0 cu=2 subgroup=32-64 driver_version=0x800161"
-hash = "325eab5a"
+hash = "1da740a8"
 rows = [
   "amd-proprietary-split-k [class row, maintainer] sets split_k.scale_by_cu",
   "amd-proprietary-i8cm-kq [class row, maintainer] sets gemm_i8cm_kq.enabled",
@@ -44,6 +44,8 @@ rows = [
 "mmv_mrow.o4_all_widths" = { value = "true", source = "default" }
 "mmv_mrow.q4k_packed_meta" = { value = "true", source = "row amd-proprietary-rdna2-integrated-q4k-packed-meta" }
 "attn_flash.min_rows" = { value = "8", source = "default" }
+"attn_flash.min_head_rows" = { value = "64", source = "default" }
+"attn_flash.min_kv_deep" = { value = "8192", source = "default" }
 "attn_flash.force_bm32" = { value = "false", source = "default" }
 "attn_flash.row_own" = { value = "false", source = "default" }
 "attn_flash.sg_rows" = { value = "false", source = "default" }
@@ -68,6 +70,9 @@ rows = [
 "attn_split.decode_min_chunk" = { value = "64", source = "default" }
 "attn_split.decode_gqa_heads" = { value = "2", source = "row amd-proprietary-rdna2-integrated-decode-gqa2" }
 "attn_split.max_chunk" = { value = "1024", source = "fixed" }
+"attn_mrows.enabled" = { value = "true", source = "default" }
+"attn_mrows.min_rows" = { value = "12", source = "default" }
+"attn_mrows.min_kv" = { value = "8192", source = "default" }
 "mla.sg_width" = { value = "32", source = "fixed" }
 "moe.small_m" = { value = "8", source = "default" }
 "queue.family" = { value = "auto", source = "row amd-proprietary-integrated-compute-queue" }

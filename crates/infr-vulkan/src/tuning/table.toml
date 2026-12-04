@@ -261,6 +261,20 @@ command = "infr --config <empty> bench --dev Vulkan0 <model> -p 0 -n N [-d D] -r
 evidence = "false -> true over mmv_mw.min_elems=0 (means of 3 rounds): Qwen3-0.6B Q4_K_M tg128 (r=3) 40.6/40.5/40.5 (40.5) -> 43.4/43.4/43.4 (43.4 t/s, +7.1%), tg64@d4096 (r=2) 21.4/22.0/21.8 (21.7) -> 22.4/22.7/23.2 (22.8 t/s, +4.8%), tg256@d8192 (r=1) 14.4/14.4/14.4 (14.4) -> 14.8/14.8/14.8 (14.8 t/s, +2.8%); Qwen3-1.7B Q4_K_M tg128 (r=3) 17.2/17.2/17.2 (17.2) -> 17.9/17.8/17.8 (17.8 t/s, +3.7%), tg64@d4096 (r=1) 12.4/12.4/12.5 (12.4) -> 12.8/12.8/12.9 (12.8 t/s, +3.2%); gemma-3-1b-it Q4_K_M tg128 (r=3) 21.6/21.5/21.5 (21.5) -> 21.6/21.6/21.6 (21.6 t/s, +0.3%); infr tune check PASS on every configuration and greedy check on both models (0 token misses); combined with mmv_mw.min_elems=0 against 901be619 baseline, Qwen3-0.6B gpu/gpu-ub32 decode improved sharply (kl_max 0.005809/0.004723 -> 5.248e-4, bound 0.045; kl_mean 8.916e-4/8.889e-4 -> 1.830e-4, bound 0.0041; topk_cos_min 0.9952/0.9966 -> 0.9997, bound 0.9687; logit_dev_max 0.01668/0.01926 -> 0.009414, bound 0.049), while gpu-float-ub32 decode moved within bounds (kl_max 1.072e-5 -> 2.343e-5, bound 8.5e-5; kl_mean 1.039e-6 -> 1.517e-6, bound 7.3e-6; topk_cos_min 0.999994 -> 0.999977, bound 0.999900; logit_dev_max 4.254e-4 -> 4.637e-4, bound 0.0019), gpu-float/gpu-float-static logit_dev_max 3.663e-4 -> 3.915e-4 (0.0019), and gpu-kv-q8-float kl_max 0.004651 -> 0.007478 (0.039), kl_mean 7.821e-4 -> 9.899e-4 (0.0025), logit_dev_max 0.01357 -> 0.01495 (0.031); gemma-3-1b-it float configs all improved (kl_max 5.312e-4 -> 4.451e-4) while gpu/gpu-ub32 decode moved within bounds (kl_max 0.04868 -> 0.1079, bound 0.52; kl_mean 0.005973 -> 0.01554, bound 0.027; topk_cos_min 0.9411 -> 0.8601, bound 0.7106; logit_dev_max 0.04153 -> 0.09105, bound 0.15; rank_max 1 -> 2, bound 5); docs/perf/devices/xe1-anv.md"
 
 [[row]]
+id = "intel-xe-lp-anv-integrated-attn-depth-short"
+match = { vendor = "intel", arch = "IntelXe1", driver = "INTEL_OPEN_SOURCE_MESA", integrated = true }
+verified = "maintainer"
+params = { "attn_mrows.min_rows" = 4, "attn_mrows.min_kv" = 2048, "attn_flash.min_kv_deep" = 1024, "attn_nc_fa.gqa_heads" = 2 }
+
+[row.source]
+by = "infr maintainers"
+device = "Intel(R) Graphics (RPL-U, PCI 0xa721, Xe-LP integrated, no cooperative matrices)"
+driver = "Mesa 26.3.1 ANV (INTEL_OPEN_SOURCE_MESA), driverVersion 0x6803001, i915"
+date = "2026-12-05"
+command = "infr --config <empty> bench --dev Vulkan0 <model> -p P -n 0 [-d D] -r 1 default vs --set kernels.vulkan.tune.attn_mrows.min_rows=4 --set kernels.vulkan.tune.attn_mrows.min_kv=2048 --set kernels.vulkan.tune.attn_flash.min_kv_deep=1024 --set kernels.vulkan.tune.attn_nc_fa.gqa_heads=2 (3 alternated rounds, round 2 flipped, under agent-lock perf, release build of fe731f7f plus Slice 5 attention params, f16 KV, default llama-bench workload); GPU parity tests on Vulkan0 (attention_prefill_nc_fa_gqa_is_bit_identical, attention_prefill_nc_fa_matches_cpu, attn_kv_split_mrows_masked_nonfinite_v, attn_partial_mrows_bda_matches_bound)"
+evidence = "default -> on (means of 3 rounds): Qwen3-0.6B Q4_K_M pp4@d4096 33.8/33.7/33.8 (33.8) -> 45.6/45.4/45.4 (45.5 t/s, +34.6%), pp8@d4096 36.4/36.2/36.3 (36.3) -> 69.1/70.0/70.3 (69.8 t/s, +92.3%), pp16@d4096 40.3/40.1/40.4 (40.3) -> 138.5/137.8/138.4 (138.2 t/s, +243.3%), pp4@d8192 18.1/18.0/18.0 (18.0) -> 26.7/26.6/26.7 (26.7 t/s, +47.9%), pp8@d8192 24.4/24.4/24.4 (24.4) -> 42.9/43.0/42.9 (42.9 t/s, +76.0%), pp16@d8192 48.7/48.7/48.5 (48.6) -> 84.6/84.4/84.6 (84.5 t/s, +73.8%); Qwen3-1.7B Q4_K_M pp4@d8192 15.7/15.6/15.7 (15.7) -> 21.7/21.7/21.7 (21.7 t/s, +38.5%), pp8@d8192 18.9/18.8/18.8 (18.8) -> 28.4/28.0/28.2 (28.2 t/s, +49.7%), pp16@d8192 37.5/37.6/37.5 (37.5) -> 55.8/55.6/55.5 (55.6 t/s, +48.2%); gemma-3-1b-it Q4_K_M (5:1 SWA, 1 KV head) stays flat within noise: pp4@d8192 65.1/65.3/65.3 (65.2) -> 65.2/64.7/63.9 (64.6 t/s, -1.0%), pp8@d8192 61.7/61.6/61.5 (61.6) -> 61.6/61.6/61.6 (61.6 t/s, +0.0%), pp16@d8192 124.5/124.5/124.5 (124.5) -> 124.2/124.0/124.1 (124.1 t/s, -0.3%), load@8k 462.5/462.6/462.7 (462.6) -> 461.9/461.7/461.3 (461.6 t/s, -0.2%); attn_mrows.min_rows stays at 4 because a pp2@d4096 probe regressed 28.6 -> 24.1 t/s; all 4 GPU parity tests PASS on Vulkan0 (attn_nc_fa.gqa_heads=2 is bit-identical to 1); docs/perf/devices/xe1-anv.md"
+
+[[row]]
 id = "amd-proprietary-rdna2-integrated-q4k-packed-meta"
 match = { vendor = "amd", arch = "AmdRdna2", driver = "AMD_PROPRIETARY", integrated = true }
 verified = "maintainer"
@@ -413,6 +427,20 @@ driver = "NVIDIA proprietary 620.73.04 (NVIDIA_PROPRIETARY)"
 date = "2026-12-05"
 command = "infr --config <empty> bench --dev Vulkan1 gemma-3-1b-it-Q4_K_M.gguf -p 0 -n N [-d D] -r R --set kernels.vulkan.tune.mmv_mw.min_elems=2097152|0 (3 alternated rounds, round 2 flipped, under agent-lock perf, release build of 530f02b0 plus Slice 4A, f16 KV, default llama-bench workload); infr tune check --dev Vulkan1 on Qwen3-0.6B-Q4_K_M.gguf and gemma-3-1b-it-Q4_K_M.gguf"
 evidence = "gemma-3-1b-it Q4_K_M, 2097152 -> 0 (means of 3 rounds): tg128 (r=3) 61.2/60.9/60.6 (60.9) -> 77.2/77.1/77.1 (77.1 t/s, +26.7%), tg64@d4096 (r=2) 58.2/58.0/58.0 (58.1) -> 73.8/73.7/73.7 (73.7 t/s, +27.0%), tg256@d8192 (r=1) 57.1/57.1/57.1 (57.1) -> 72.2/71.9/71.6 (71.9 t/s, +25.9%); routes Q5_0/Q8_0 q/k/v/o projections (< 2M elems, previously 26.3% of tg64 GPU time on 6-barrier native_gemv.comp) to native_mmv_mrow_*_o4_m4; infr tune check PASS on every configuration and greedy check on both models (0 token misses); Qwen3-0.6B had zero metric changes (bit-identical), gemma-3-1b-it gpu/gpu-ub32 decode moved within bounds (kl_max 0.08577 -> 0.1081, bound 0.52; kl_mean 0.01349 -> 0.01418, bound 0.027; logit_dev_max 0.07759 -> 0.08578, bound 0.15; rank_max 1 -> 2, bound 5) while topk_cos_min improved 0.9323 -> 0.9402 (bound 0.7106); docs/perf/devices/mx550.md"
+
+[[row]]
+id = "nvidia-mx550-attn-depth-short"
+match = { vendor = "nvidia", driver = "NVIDIA_PROPRIETARY", device_id = "0x1f9f" }
+verified = "maintainer"
+params = { "attn_mrows.min_rows" = 2, "attn_mrows.min_kv" = 1024, "attn_nc_fa.gqa_heads" = 2 }
+
+[row.source]
+by = "infr maintainers"
+device = "NVIDIA GeForce MX550 (TU117, 16 SMs, no tensor cores)"
+driver = "NVIDIA proprietary 620.73.04 (NVIDIA_PROPRIETARY)"
+date = "2026-12-05"
+command = "infr --config <empty> bench --dev Vulkan1 <model> -p P -n 0 [-d D] -r 1 default vs --set kernels.vulkan.tune.attn_mrows.min_rows=2 --set kernels.vulkan.tune.attn_mrows.min_kv=1024 --set kernels.vulkan.tune.attn_nc_fa.gqa_heads=2 (3 alternated rounds, round 2 flipped, under agent-lock perf, release build of fe731f7f plus Slice 5 attention params, f16 KV, default llama-bench workload); GPU parity tests on Vulkan1 (attention_prefill_nc_fa_gqa_is_bit_identical, attention_prefill_nc_fa_matches_cpu, attn_kv_split_mrows_masked_nonfinite_v, attn_partial_mrows_bda_matches_bound)"
+evidence = "default -> on (means of 3 rounds): Qwen3-0.6B Q4_K_M pp2@d4096 113.1/110.9/110.2 (111.4) -> 132.1/132.6/128.2 (131.0 t/s, +17.6%), pp4@d4096 130.5/129.9/132.0 (130.8) -> 233.9/237.0/234.8 (235.2 t/s, +79.8%), pp8@d4096 138.1/137.6/138.7 (138.1) -> 274.5/277.9/279.5 (277.3 t/s, +100.7%), pp16@d4096 126.9/126.4/127.2 (126.8) -> 247.0/247.6/246.5 (247.0 t/s, +94.8%), load@4k 585.1/584.2/584.0 (584.4) -> 586.8/586.4/585.8 (586.3 t/s, +0.3%); gemma-3-1b-it Q4_K_M load@8k 780.2/936.4/778.7 (831.8) -> 709.7/935.0/934.8 (859.8 t/s, +3.4%), pp4@d8192 255.9/257.4/256.1 (256.5) -> 254.7/251.3/258.4 (254.8 t/s, -0.6%); attn_flash.min_kv_deep stays at 8192 on MX550 because attn_mrows beat attn_nc_fa at d4096 (pp8@4k 278.1 vs 169.4 t/s, pp16@4k 251.5 vs 239.5 t/s); all 4 GPU parity tests PASS on Vulkan1 (attn_nc_fa.gqa_heads=2 is bit-identical to 1); docs/perf/devices/mx550.md"
 
 # The last-level cache figures below are AMD's published Infinity Cache sizes, which are binary
 # megabytes. A row per driver, like every other row, though the figure is the card's: PCI id

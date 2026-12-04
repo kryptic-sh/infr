@@ -523,8 +523,39 @@ share a KV head each read the whole K/V prefix; at 2 or 4 (the `_g2` and `_g4`
 builds) it takes 16 or 8 rows of each of 2 or 4 heads, 8 or 4 at head dim 512,
 so each K/V block it stages serves that many heads. A layer whose heads per KV
 head the value does not divide takes the largest of 2 and 1 that does (MHA takes
-1). The output is bit-identical to 1. Default: 1, on every device; no table row
-turns it on yet.
+1). The output is bit-identical to 1. Default: 1, and 2 for integrated Intel Xe1
+under Mesa ANV (`intel-xe-lp-anv-integrated-attn-depth-short`) and for the
+NVIDIA MX550 (`nvidia-mx550-attn-depth-short`).
+
+`attn_flash.min_head_rows` and `attn_flash.min_kv_deep` set the small-m deep-KV
+entry floors for the flash prefill tiers (64+ query rows take flash at any
+depth):
+
+- `attn_flash.min_head_rows` is the fewest `query rows * KV heads` tiles that
+  take coopmat flash attention below 64 query rows (and also the ceiling below
+  which `attn_mrows` widens to 8 rows at `hd == 128`). Default: `64`.
+- `attn_flash.min_kv_deep` is the fewest cached keys for the small-m flash tier
+  across coopmat flash, GQA-folded flash (`flash_fold_plan`), and non-coopmat
+  flash (`attn_nc_fa`). Default: `8192`; lowered to `1024` for integrated Intel
+  Xe1 under Mesa ANV (`intel-xe-lp-anv-integrated-attn-depth-short`).
+
+`attn_mrows.enabled`, `attn_mrows.min_rows`, and `attn_mrows.min_kv` control the
+rows-batched split-K attention tier (`attn_partial_mrows_c256`) for small-m
+deep-KV prefills:
+
+- `attn_mrows.enabled` turns the heuristic tier on or off
+  (`kernels.vulkan.mrows_attn = false` still forces it off, and `= true` still
+  forces it on as a diagnostic escape). Default: `true`.
+- `attn_mrows.min_rows` (`2..=64`) is the fewest query rows that take the
+  rows-batched split-K tier at `attn_mrows.min_kv+` keys (`hd == 128` shapes
+  with `rows * nkv < attn_flash.min_head_rows` also enter from 8 rows). Default:
+  `12`; lowered to `4` for integrated Intel Xe1 under Mesa ANV
+  (`intel-xe-lp-anv-integrated-attn-depth-short`) and to `2` for the NVIDIA
+  MX550 (`nvidia-mx550-attn-depth-short`).
+- `attn_mrows.min_kv` is the fewest cached keys that take the rows-batched
+  split-K tier. Default: `8192`; lowered to `2048` for integrated Intel Xe1
+  under Mesa ANV (`intel-xe-lp-anv-integrated-attn-depth-short`) and to `1024`
+  for the NVIDIA MX550 (`nvidia-mx550-attn-depth-short`).
 
 `attn_flash.row_own` puts the cooperative-matrix flash prefill's O tile in
 loop-carried accumulators (`attn_flash_own`) instead of the shared `Os` slab.
@@ -555,18 +586,19 @@ RDNA3 under the AMD Windows driver (`amd-proprietary-rdna3-flash-sg-rows`)
 `attn_flash.gqa_fold` makes a flash-prefill tile row a `(token, query head)`
 pair: the `g = nh/nkv` query heads of one KV head take the tile's consecutive
 rows, so a handful of tokens fills a 16-, 32- or 64-row tile instead of one
-token a row. On flash-admitted small-m GQA calls (`rows * nkv >= 64` per
-`FLASH_MIN_HEAD_ROWS`, `rows < 64`, `kv_len >= 8192`, bound f16 cache at head
-dim 128 with `kernels.vulkan.flash_warp = true`), it selects the folded
-`attn_flash_own` build (`attn_flash_own_fold{,_bm32,_bm16}`), taking precedence
-over `attn_flash.sg_rows` and `attn_flash.row_own` while keeping unfolded
-prefill on those builds, and raises the split-K count up to 32 as the shrunken
-grid needs to fill the device's compute units (sizing the partials scratch for
-the resolved count). Shapes below `FLASH_MIN_HEAD_ROWS` stay on `attn_partial`.
-K/V reads, the online softmax and the split partial layout are unchanged; the
-output bits move (tile row mapping and, for a small grid, the raised split
-boundaries). Default: off, and on for discrete AMD RDNA3 under the AMD Windows
-driver (`amd-proprietary-rdna3-flash-gqa-fold`)
+token a row. On flash-admitted small-m GQA calls
+(`rows * nkv >= attn_flash.min_head_rows`, `rows < 64`,
+`kv_len >= attn_flash.min_kv_deep`, bound f16 cache at head dim 128 with
+`kernels.vulkan.flash_warp = true`), it selects the folded `attn_flash_own`
+build (`attn_flash_own_fold{,_bm32,_bm16}`), taking precedence over
+`attn_flash.sg_rows` and `attn_flash.row_own` while keeping unfolded prefill on
+those builds, and raises the split-K count up to 32 as the shrunken grid needs
+to fill the device's compute units (sizing the partials scratch for the resolved
+count). Shapes below `attn_flash.min_head_rows` stay on `attn_partial`. K/V
+reads, the online softmax and the split partial layout are unchanged; the output
+bits move (tile row mapping and, for a small grid, the raised split boundaries).
+Default: off, and on for discrete AMD RDNA3 under the AMD Windows driver
+(`amd-proprietary-rdna3-flash-gqa-fold`)
 ([`perf/vulkan-long-context.md`](perf/vulkan-long-context.md)).
 
 `attn_split.decode_gqa_heads` (`auto`, 1, 2, 4, or a ladder) is how many query

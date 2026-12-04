@@ -711,6 +711,46 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     passes every configuration and greedy check on `Qwen3-0.6B` (bit-identical,
     0 metric changes) and `gemma-3-1b-it` (0 token misses; movements within
     bounds in `table.toml` and `docs/perf/devices/mx550.md`).
+- **Tunable small-m / deep-KV attention thresholds (`attn_flash.min_head_rows`,
+  `attn_flash.min_kv_deep`, `attn_mrows.enabled`, `attn_mrows.min_rows`,
+  `attn_mrows.min_kv`) and two verified tuning rows for integrated Intel Xe1
+  (Mesa 26.3.1 ANV) and NVIDIA MX550 (proprietary driver 620.73.04)** in
+  `crates/infr-vulkan/src/tuning/table.toml`. The hardcoded
+  `FLASH_MIN_HEAD_ROWS` (`64`), deep-KV flash floor (`8192` in
+  `flash_prefill_covers`, `nc_fa_ok`, and `flash_fold_plan`), and
+  `batched_attn_ok` heuristic (`enabled = true`, `rows >= 12`, `kv_len >= 8192`,
+  with `kernels.vulkan.mrows_attn` remaining the explicit `Some(false)` /
+  `Some(true)` escape) are now Vulkan tuning parameters with identical generic
+  defaults (zero behavior change on other GPUs; all 12 tuning snapshots
+  updated). Two new built-in rows (measured over 3 alternated rounds with round
+  2 flipped under `agent-lock perf`, release build of `fe731f7f` plus these
+  parameters, f16 KV; all 4 GPU attention parity tests —
+  `attention_prefill_nc_fa_gqa_is_bit_identical`,
+  `attention_prefill_nc_fa_matches_cpu`,
+  `attn_kv_split_mrows_masked_nonfinite_v`,
+  `attn_partial_mrows_bda_matches_bound` — pass on both GPUs):
+  - `intel-xe-lp-anv-integrated-attn-depth-short` (`Vulkan0`,
+    `attn_mrows.min_rows = 4`, `attn_mrows.min_kv = 2048`,
+    `attn_flash.min_kv_deep = 1024`, `attn_nc_fa.gqa_heads = 2`, means of 3
+    rounds): `Qwen3-0.6B` `Q4_K_M` `pp4@d4096` `33.8` → `45.5 t/s` (`+34.6%`),
+    `pp8@d4096` `36.3` → `69.8 t/s` (`+92.3%`), `pp16@d4096` `40.3` →
+    `138.2 t/s` (`+243.3%`), `pp4@d8192` `18.0` → `26.7 t/s` (`+47.9%`),
+    `pp8@d8192` `24.4` → `42.9 t/s` (`+76.0%`), `pp16@d8192` `48.6` → `84.5 t/s`
+    (`+73.8%`); `Qwen3-1.7B` `Q4_K_M` `pp4@d8192` `15.7` → `21.7 t/s`
+    (`+38.5%`), `pp8@d8192` `18.8` → `28.2 t/s` (`+49.7%`), `pp16@d8192` `37.5`
+    → `55.6 t/s` (`+48.2%`); `gemma-3-1b-it` `Q4_K_M` (5:1 SWA, 1 KV head) stays
+    flat within noise (`pp4@d8192` `65.2` → `64.6 t/s`, `-1.0%`; `pp8@d8192`
+    `61.6` → `61.6 t/s`, `+0.0%`; `pp16@d8192` `124.5` → `124.1 t/s`, `-0.3%`;
+    `load@8k` `462.6` → `461.6 t/s`, `-0.2%`; `docs/perf/devices/xe1-anv.md`).
+  - `nvidia-mx550-attn-depth-short` (`Vulkan1`, `attn_mrows.min_rows = 2`,
+    `attn_mrows.min_kv = 1024`, `attn_nc_fa.gqa_heads = 2`, keeping
+    `attn_flash.min_kv_deep = 8192` because `attn_mrows` beat `attn_nc_fa` at
+    `d4096`, means of 3 rounds): `Qwen3-0.6B` `Q4_K_M` `pp2@d4096` `111.4` →
+    `131.0 t/s` (`+17.6%`), `pp4@d4096` `130.8` → `235.2 t/s` (`+79.8%`),
+    `pp8@d4096` `138.1` → `277.3 t/s` (`+100.7%`), `pp16@d4096` `126.8` →
+    `247.0 t/s` (`+94.8%`), `load@4k` `584.4` → `586.3 t/s` (`+0.3%`);
+    `gemma-3-1b-it` `Q4_K_M` `load@8k` `831.8` → `859.8 t/s` (`+3.4%`),
+    `pp4@d8192` `256.5` → `254.8 t/s` (`-0.6%`; `docs/perf/devices/mx550.md`).
 
 ### Fixed
 

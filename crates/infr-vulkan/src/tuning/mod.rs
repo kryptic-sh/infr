@@ -329,6 +329,8 @@ pub(crate) struct Tuning {
     /// `attn_flash.*`: the coopmat flash-attention prefill.
     pub flash: AttnSplit,
     pub flash_min_rows: usize,
+    pub flash_min_head_rows: usize,
+    pub flash_min_kv_deep: usize,
     pub flash_force_bm32: bool,
     /// `attn_flash.row_own`: the coopmat flash prefill keeps O in loop-carried accumulators
     /// (`attn_flash_own`) instead of the `Os` shared slab; bit-identical output.
@@ -356,6 +358,10 @@ pub(crate) struct Tuning {
     /// takes (1, 2 or 4; `auto` is the built-in ladder `1@0;2@1;4@4` over the layer's K/V bytes
     /// against `device.llc_bytes`, narrowed per layer by `crate::gemm::attn_decode_gqa_heads`).
     pub attn_decode_gqa_heads: ladder::Schedule,
+    /// `attn_mrows.*`: the rows-batched split-K attention tier (`attn_partial_mrows_c256`).
+    pub attn_mrows_enabled: bool,
+    pub attn_mrows_min_rows: usize,
+    pub attn_mrows_min_kv: usize,
     /// `attn_canvas.chunks`: the canvas-mask split-K chunk divisor.
     pub canvas_chunks: usize,
     /// `moe.small_m`: the small-batch MoE path's row ceiling.

@@ -468,7 +468,34 @@ fn defaults_are_the_pre_table_rules() {
         // The family default; `radv-igpu-flash-min-rows` holds integrated RADV to the 24 the
         // flash prefill needs to amortize its fixed cost over 2 CUs.
         let radv_igpu = f.driver.as_deref() == Some("MESA_RADV") && f.integrated;
+        let xe1_anv_igpu = f.arch == "IntelXe1"
+            && f.driver.as_deref() == Some("INTEL_OPEN_SOURCE_MESA")
+            && f.integrated;
+        let mx550 = f.driver.as_deref() == Some("NVIDIA_PROPRIETARY") && f.device_id == 0x1f9f;
         assert_eq!(t.flash_min_rows, if radv_igpu { 24 } else { 8 }, "{id}");
+        assert_eq!(t.flash_min_head_rows, 64, "{id}");
+        assert_eq!(
+            t.flash_min_kv_deep,
+            if xe1_anv_igpu { 1024 } else { 8192 },
+            "{id}"
+        );
+        assert_eq!(
+            t.attn_nc_fa_gqa_heads,
+            if xe1_anv_igpu || mx550 { 2 } else { 1 },
+            "{id}"
+        );
+        assert!(t.attn_mrows_enabled, "{id}");
+        assert_eq!(
+            (t.attn_mrows_min_rows, t.attn_mrows_min_kv),
+            if xe1_anv_igpu {
+                (4, 2048)
+            } else if mx550 {
+                (2, 1024)
+            } else {
+                (12, 8192)
+            },
+            "{id}"
+        );
         // recorder.rs's flash tile pick; the row `radv-rdna4-flash-bm32` forces 32 rows there.
         let rdna4_radv = f.arch == "AmdRdna4" && f.driver.as_deref() == Some("MESA_RADV");
         assert_eq!(t.flash_force_bm32, rdna4_radv, "{id}");
@@ -2228,4 +2255,230 @@ fn mmv_mw_min_elems_default_and_override() {
         &Config::load_from_layers(&[cli_layer(&["kernels.vulkan.tune.mmv_mw.min_elems=2097152"])]),
     );
     assert_eq!(cli.tuning.mmv_mw_min_elems, 2 << 20);
+}
+
+/// `attn_flash.min_head_rows` (default 64) and `attn_flash.min_kv_deep` (default 8192, lowered to
+/// 1024 on integrated Intel Xe1 under Mesa ANV) resolve per fixture, restore generic defaults under
+/// `rows = false`, and honor overrides from `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set`
+/// (including `0` and `max`).
+#[test]
+fn attn_flash_depth_and_head_thresholds_default_and_override() {
+    const IGPU: &str = "intel-rplu-igpu-anv";
+    const MX550: &str = "mx550-nvidia";
+    for (id, f) in fixtures() {
+        let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
+        let (want_kv_deep, want_kv_src) = match id.as_str() {
+            IGPU => (1024, "row intel-xe-lp-anv-integrated-attn-depth-short"),
+            _ => (8192, "default"),
+        };
+        let (want_gqa, want_gqa_src) = match id.as_str() {
+            IGPU => (2, "row intel-xe-lp-anv-integrated-attn-depth-short"),
+            MX550 => (2, "device row nvidia-mx550-attn-depth-short"),
+            _ => (1, "default"),
+        };
+        assert_eq!(
+            (
+                r.tuning.flash_min_head_rows,
+                r.tuning.flash_min_kv_deep,
+                r.tuning.attn_nc_fa_gqa_heads,
+            ),
+            (64, want_kv_deep, want_gqa),
+            "{id}"
+        );
+        assert_eq!(
+            value_of(&r, "attn_flash.min_head_rows"),
+            ("64".into(), "default".into()),
+            "{id}"
+        );
+        assert_eq!(
+            value_of(&r, "attn_flash.min_kv_deep"),
+            (want_kv_deep.to_string(), want_kv_src.into()),
+            "{id}"
+        );
+        assert_eq!(
+            value_of(&r, "attn_nc_fa.gqa_heads"),
+            (want_gqa.to_string(), want_gqa_src.into()),
+            "{id}"
+        );
+    }
+
+    let mut no_rows = Config::default();
+    no_rows.kernels.vulkan.tuning.rows = false;
+    for id in [IGPU, MX550] {
+        let t = resolve_fixture(id, &no_rows).tuning;
+        assert_eq!(
+            (
+                t.flash_min_head_rows,
+                t.flash_min_kv_deep,
+                t.attn_nc_fa_gqa_heads
+            ),
+            (64, 8192, 1),
+            "{id} rows=false"
+        );
+    }
+
+    let env = resolve_fixture(
+        "rx7900xtx-radv",
+        &env_cfg(&[(
+            "INFR_TUNE",
+            "attn_flash.min_head_rows=0,attn_flash.min_kv_deep=max",
+        )]),
+    );
+    assert_eq!(
+        (env.tuning.flash_min_head_rows, env.tuning.flash_min_kv_deep),
+        (0, usize::MAX)
+    );
+    assert_eq!(value_of(&env, "attn_flash.min_head_rows").0, "0");
+    assert_eq!(value_of(&env, "attn_flash.min_kv_deep").0, "max");
+
+    let file = resolve_fixture(
+        IGPU,
+        &Config::load_from_layers(&[file_layer(
+            "[kernels.vulkan.tune]\n\
+             \"attn_flash.min_head_rows\" = 32\n\
+             \"attn_flash.min_kv_deep\" = 4096\n",
+        )]),
+    );
+    assert_eq!(
+        (
+            file.tuning.flash_min_head_rows,
+            file.tuning.flash_min_kv_deep
+        ),
+        (32, 4096)
+    );
+
+    let cli = resolve_fixture(
+        MX550,
+        &Config::load_from_layers(&[cli_layer(&[
+            "kernels.vulkan.tune.attn_flash.min_head_rows=16",
+            "kernels.vulkan.tune.attn_flash.min_kv_deep=2048",
+        ])]),
+    );
+    assert_eq!(
+        (cli.tuning.flash_min_head_rows, cli.tuning.flash_min_kv_deep),
+        (16, 2048)
+    );
+}
+
+/// `attn_mrows.{enabled,min_rows,min_kv}` default to `(true, 12, 8192)` on every fixture except
+/// integrated Intel Xe1 under Mesa ANV (`(true, 4, 2048)`) and the NVIDIA MX550 (`(true, 2,
+/// 1024)`), restore generic defaults under `rows = false`, honor overrides from `INFR_TUNE`,
+/// `[kernels.vulkan.tune]`, and `--set`, and reject out-of-range `attn_mrows.min_rows` outside
+/// `2..=64`.
+#[test]
+fn attn_mrows_thresholds_default_and_override() {
+    const IGPU: &str = "intel-rplu-igpu-anv";
+    const MX550: &str = "mx550-nvidia";
+    for (id, f) in fixtures() {
+        let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
+        let (want_rows, want_kv, want_src) = match id.as_str() {
+            IGPU => (4, 2048, "row intel-xe-lp-anv-integrated-attn-depth-short"),
+            MX550 => (2, 1024, "device row nvidia-mx550-attn-depth-short"),
+            _ => (12, 8192, "default"),
+        };
+        assert_eq!(
+            (
+                r.tuning.attn_mrows_enabled,
+                r.tuning.attn_mrows_min_rows,
+                r.tuning.attn_mrows_min_kv,
+            ),
+            (true, want_rows, want_kv),
+            "{id}"
+        );
+        assert_eq!(
+            value_of(&r, "attn_mrows.enabled"),
+            ("true".into(), "default".into()),
+            "{id}"
+        );
+        assert_eq!(
+            value_of(&r, "attn_mrows.min_rows"),
+            (want_rows.to_string(), want_src.into()),
+            "{id}"
+        );
+        assert_eq!(
+            value_of(&r, "attn_mrows.min_kv"),
+            (want_kv.to_string(), want_src.into()),
+            "{id}"
+        );
+    }
+
+    let mut no_rows = Config::default();
+    no_rows.kernels.vulkan.tuning.rows = false;
+    for id in [IGPU, MX550] {
+        let t = resolve_fixture(id, &no_rows).tuning;
+        assert_eq!(
+            (
+                t.attn_mrows_enabled,
+                t.attn_mrows_min_rows,
+                t.attn_mrows_min_kv,
+            ),
+            (true, 12, 8192),
+            "{id} rows=false"
+        );
+    }
+
+    let env = resolve_fixture(
+        "rx7900xtx-radv",
+        &env_cfg(&[(
+            "INFR_TUNE",
+            "attn_mrows.enabled=false,attn_mrows.min_rows=2,attn_mrows.min_kv=max",
+        )]),
+    );
+    assert_eq!(
+        (
+            env.tuning.attn_mrows_enabled,
+            env.tuning.attn_mrows_min_rows,
+            env.tuning.attn_mrows_min_kv,
+        ),
+        (false, 2, usize::MAX)
+    );
+    assert_eq!(value_of(&env, "attn_mrows.enabled").0, "false");
+    assert_eq!(value_of(&env, "attn_mrows.min_rows").0, "2");
+    assert_eq!(value_of(&env, "attn_mrows.min_kv").0, "max");
+
+    let file = resolve_fixture(
+        IGPU,
+        &Config::load_from_layers(&[file_layer(
+            "[kernels.vulkan.tune]\n\
+             \"attn_mrows.enabled\" = true\n\
+             \"attn_mrows.min_rows\" = 4\n\
+             \"attn_mrows.min_kv\" = 4096\n",
+        )]),
+    );
+    assert_eq!(
+        (
+            file.tuning.attn_mrows_enabled,
+            file.tuning.attn_mrows_min_rows,
+            file.tuning.attn_mrows_min_kv,
+        ),
+        (true, 4, 4096)
+    );
+
+    let cli = resolve_fixture(
+        MX550,
+        &Config::load_from_layers(&[cli_layer(&[
+            "kernels.vulkan.tune.attn_mrows.enabled=off",
+            "kernels.vulkan.tune.attn_mrows.min_rows=64",
+            "kernels.vulkan.tune.attn_mrows.min_kv=0",
+        ])]),
+    );
+    assert_eq!(
+        (
+            cli.tuning.attn_mrows_enabled,
+            cli.tuning.attn_mrows_min_rows,
+            cli.tuning.attn_mrows_min_kv,
+        ),
+        (false, 64, 0)
+    );
+
+    for bad in ["attn_mrows.min_rows=1", "attn_mrows.min_rows=65"] {
+        let e = resolve_with(
+            &fixture("unknown"),
+            &env_cfg(&[("INFR_TUNE", bad)]),
+            &[],
+            None,
+        )
+        .unwrap_err();
+        assert!(e.contains("out of range"), "{bad}: {e}");
+    }
 }

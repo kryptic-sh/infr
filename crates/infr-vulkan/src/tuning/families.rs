@@ -614,11 +614,37 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: uint(0, USIZE),
         axis: Axis::None,
         doc: "fewest query rows that take flash attention (and the non-coopmat flash tier) at \
-              8192+ keys; 64+ rows always do",
+              attn_flash.min_kv_deep+ keys; 64+ rows always do",
         rule: "8",
         default: |_, _| Value::Uint(8),
         get: |t, _| Value::Uint(t.flash_min_rows as u64),
         set: |t, _, v| t.flash_min_rows = v.usize(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "min_head_rows",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "fewest query rows * KV heads tiles that take coopmat flash attention below 64 \
+              rows (also the ceiling below which attn_mrows widens to 8 rows at hd=128)",
+        rule: "64 (measured on RX 7900 XTX at 32k depth: 8 rows x 8 KV heads wins, 8 x 4 loses)",
+        default: |_, _| Value::Uint(64),
+        get: |t, _| Value::Uint(t.flash_min_head_rows as u64),
+        set: |t, _, v| t.flash_min_head_rows = v.usize(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "min_kv_deep",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "fewest cached keys for the deep-kv small-m flash tier (coopmat flash, GQA fold, \
+              and non-coopmat flash); 64+ query rows take flash at any depth",
+        rule: "8192 (a row lowers it to 1024 for integrated Intel Xe1 under Mesa ANV)",
+        default: |_, _| Value::Uint(8192),
+        get: |t, _| Value::Uint(t.flash_min_kv_deep as u64),
+        set: |t, _, v| t.flash_min_kv_deep = v.usize(),
     },
     Param {
         family: "attn_flash",
@@ -859,7 +885,8 @@ pub(crate) static PARAMS: &[Param] = &[
               so each staged K/V block serves that many heads' query rows (the _g2/_g4 builds, \
               bit-identical to 1); a layer whose heads per kv head it does not divide takes \
               the largest of 2 and 1 that does",
-        rule: "1 on every device (no table row turns it on yet)",
+        rule: "1 (rows raise it to 2 for integrated Intel Xe1 under Mesa ANV and for the NVIDIA \
+               MX550)",
         default: |_, _| Value::Uint(1),
         get: |t, _| Value::Uint(t.attn_nc_fa_gqa_heads as u64),
         set: |t, _, v| t.attn_nc_fa_gqa_heads = v.usize(),
@@ -946,6 +973,47 @@ pub(crate) static PARAMS: &[Param] = &[
         default: |_, _| Value::Uint(crate::adapter::ATTN_SPLIT.max_chunk as u64),
         get: |_, _| Value::Uint(crate::adapter::ATTN_SPLIT.max_chunk as u64),
         set: fixed_set,
+    },
+    Param {
+        family: "attn_mrows",
+        name: "enabled",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "rows-batched split-K attention tier (attn_partial_mrows_c256) for small-m deep-kv \
+              prefills; kernels.vulkan.mrows_attn = false still forces it off and = true still \
+              forces it on",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.attn_mrows_enabled),
+        set: |t, _, v| t.attn_mrows_enabled = v.flag(),
+    },
+    Param {
+        family: "attn_mrows",
+        name: "min_rows",
+        kind: Kind::Host,
+        ty: uint(2, 64),
+        axis: Axis::None,
+        doc: "fewest query rows that take the rows-batched split-K tier at attn_mrows.min_kv+ \
+              keys (hd=128 shapes below attn_flash.min_head_rows also enter from 8 rows)",
+        rule: "12 (rows lower it to 4 for integrated Intel Xe1 under Mesa ANV and to 2 for the \
+               NVIDIA MX550)",
+        default: |_, _| Value::Uint(12),
+        get: |t, _| Value::Uint(t.attn_mrows_min_rows as u64),
+        set: |t, _, v| t.attn_mrows_min_rows = v.usize(),
+    },
+    Param {
+        family: "attn_mrows",
+        name: "min_kv",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "fewest cached keys that take the rows-batched split-K attention tier",
+        rule: "8192 (rows lower it to 2048 for integrated Intel Xe1 under Mesa ANV and to 1024 \
+               for the NVIDIA MX550)",
+        default: |_, _| Value::Uint(8192),
+        get: |t, _| Value::Uint(t.attn_mrows_min_kv as u64),
+        set: |t, _, v| t.attn_mrows_min_kv = v.usize(),
     },
     Param {
         family: "mla",

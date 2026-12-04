@@ -258,6 +258,43 @@ bound `0.52`; `kl_mean` `0.005973` → `0.01554`, bound `0.027`; `topk_cos_min`
 `0.9411` → `0.8601`, bound `0.7106`; `logit_dev_max` `0.04153` → `0.09105`,
 bound `0.15`; `rank_max` `1` → `2`, bound `5`).
 
+### Short-turn deep attention (`intel-xe-lp-anv-integrated-attn-depth-short`)
+
+Measured on a release build of `fe731f7f` plus Slice 5 attention parameters
+under Mesa ANV 26.3.1 (`driverVersion 0x6803001`, i915), f16 KV,
+`--config <empty>`, and `agent-lock perf`, three alternated rounds per cell with
+round 2 flipped. Command:
+`infr --config <empty> bench --dev Vulkan0 <model> -p P -n 0 [-d D] -r 1`
+default against
+`--set kernels.vulkan.tune.attn_mrows.min_rows=4 --set kernels.vulkan.tune.attn_mrows.min_kv=2048 --set kernels.vulkan.tune.attn_flash.min_kv_deep=1024 --set kernels.vulkan.tune.attn_nc_fa.gqa_heads=2`
+(default llama-bench workload). `attn_mrows.min_rows` stays at `4` because a
+`pp2@d4096` probe regressed `28.6` → `24.1 t/s`.
+
+| Model         | Quant  | Shape            |      Default (3 rounds, mean) |          Row (3 rounds, mean) |    diff |
+| ------------- | ------ | ---------------- | ----------------------------: | ----------------------------: | ------: |
+| Qwen3-0.6B    | Q4_K_M | pp4@d4096 (r=1)  |     33.8/33.7/33.8 (33.8 t/s) |     45.6/45.4/45.4 (45.5 t/s) |  +34.6% |
+| Qwen3-0.6B    | Q4_K_M | pp8@d4096 (r=1)  |     36.4/36.2/36.3 (36.3 t/s) |     69.1/70.0/70.3 (69.8 t/s) |  +92.3% |
+| Qwen3-0.6B    | Q4_K_M | pp16@d4096 (r=1) |     40.3/40.1/40.4 (40.3 t/s) | 138.5/137.8/138.4 (138.2 t/s) | +243.3% |
+| Qwen3-0.6B    | Q4_K_M | pp4@d8192 (r=1)  |     18.1/18.0/18.0 (18.0 t/s) |     26.7/26.6/26.7 (26.7 t/s) |  +47.9% |
+| Qwen3-0.6B    | Q4_K_M | pp8@d8192 (r=1)  |     24.4/24.4/24.4 (24.4 t/s) |     42.9/43.0/42.9 (42.9 t/s) |  +76.0% |
+| Qwen3-0.6B    | Q4_K_M | pp16@d8192 (r=1) |     48.7/48.7/48.5 (48.6 t/s) |     84.6/84.4/84.6 (84.5 t/s) |  +73.8% |
+| Qwen3-1.7B    | Q4_K_M | pp4@d8192 (r=1)  |     15.7/15.6/15.7 (15.7 t/s) |     21.7/21.7/21.7 (21.7 t/s) |  +38.5% |
+| Qwen3-1.7B    | Q4_K_M | pp8@d8192 (r=1)  |     18.9/18.8/18.8 (18.8 t/s) |     28.4/28.0/28.2 (28.2 t/s) |  +49.7% |
+| Qwen3-1.7B    | Q4_K_M | pp16@d8192 (r=1) |     37.5/37.6/37.5 (37.5 t/s) |     55.8/55.6/55.5 (55.6 t/s) |  +48.2% |
+| gemma-3-1b-it | Q4_K_M | pp4@d8192 (r=1)  |     65.1/65.3/65.3 (65.2 t/s) |     65.2/64.7/63.9 (64.6 t/s) |   -1.0% |
+| gemma-3-1b-it | Q4_K_M | pp8@d8192 (r=1)  |     61.7/61.6/61.5 (61.6 t/s) |     61.6/61.6/61.6 (61.6 t/s) |   +0.0% |
+| gemma-3-1b-it | Q4_K_M | pp16@d8192 (r=1) | 124.5/124.5/124.5 (124.5 t/s) | 124.2/124.0/124.1 (124.1 t/s) |   -0.3% |
+| gemma-3-1b-it | Q4_K_M | load@8k (r=1)    | 462.5/462.6/462.7 (462.6 t/s) | 461.9/461.7/461.3 (461.6 t/s) |   -0.2% |
+
+`gemma-3-1b-it` (5:1 SWA, 1 KV head) stays flat within noise across all four
+cells.
+
+**Parity (GPU tests on `Vulkan0`):** All four attention parity tests PASS
+(`attention_prefill_nc_fa_gqa_is_bit_identical`,
+`attention_prefill_nc_fa_matches_cpu`, `attn_kv_split_mrows_masked_nonfinite_v`,
+`attn_partial_mrows_bda_matches_bound`); `attn_nc_fa.gqa_heads = 2` is
+bit-identical to `1`.
+
 ## Earlier point measurements
 
 Pre-sweep measurements referenced from `docs/backlog.md` and kept here until

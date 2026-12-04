@@ -516,15 +516,21 @@ device class.
 
 **High priority (largest cross-hardware impact):**
 
-- **`attn_flash.min_head_rows` (`FLASH_MIN_HEAD_ROWS = 64`) &
-  `attn_flash.min_kv_deep` (`8192`)** — `adapter.rs:1080, 1086-1088, 3131`,
-  `recorder.rs:1356`. Swept on 96-CU RX 7900 XTX; lower-CU GPUs (iGPUs, MX550,
-  RX 9060 XT) saturate at 16–32 tiles and shallower KV depth.
-- **`attn_mrows.{enabled, min_rows, min_kv}`** (`rows >= 12`, `kv_len >= 8192`,
-  plus `rows >= 8 && hd == 128 && rows * nkv < 64`, `ATTN_MROWS_CHUNK = 256`) —
-  `adapter.rs:1072, 1116-1141`. Currently only a `VulkanCfg` escape
-  (`mrows_attn`); bandwidth-bound / low-CU GPUs win at smaller `rows` (4–8) and
-  shallower `kv_len` (4096).
+- ~~**`attn_flash.min_head_rows` (`FLASH_MIN_HEAD_ROWS = 64`) &
+  `attn_flash.min_kv_deep` (`8192`)**~~ — **Done (2026-12-05)**: exposed in
+  `tuning/families.rs` and wired into `flash_prefill_covers`, `nc_fa_ok`, and
+  `flash_fold_plan`; `intel-xe-lp-anv-integrated-attn-depth-short` lowers
+  `attn_flash.min_kv_deep` to `1024` on integrated Intel Xe1 under Mesa ANV
+  (MX550 keeps `8192` because `attn_mrows` beat `attn_nc_fa` at `d4096`; other
+  GPUs remain at generic defaults until measured).
+- ~~**`attn_mrows.{enabled, min_rows, min_kv}`**~~ — **Done (2026-12-05)**:
+  exposed in `tuning/families.rs` and wired into `batched_attn_ok` (keeping
+  `VulkanCfg.mrows_attn` as the `Some(false)` / `Some(true)` escape);
+  `intel-xe-lp-anv-integrated-attn-depth-short` sets `min_rows = 4`,
+  `min_kv = 2048` (+34.6% to +243.3% on short-turn deep prefill) and
+  `nvidia-mx550-attn-depth-short` sets `min_rows = 2`, `min_kv = 1024` (+17.6%
+  to +100.7%), both with `attn_nc_fa.gqa_heads = 2`. (`ATTN_MROWS_CHUNK = 256`
+  stays fixed to the shader's `-DSC_MAX` build define.)
 - **`gemm_warp.{bm32_max_m, bm16_max_m, wide_tile, wide_min_grid}`**
   (`DENSE_SMALL_TILE_MAX_M = 24`, `DENSE_SMALL_TILE_MAX_M16 = 16`,
   `WIDE_GRID_MIN = 128`, `VulkanCfg.gemm_wide_tile`) —

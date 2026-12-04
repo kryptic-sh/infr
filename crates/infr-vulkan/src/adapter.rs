@@ -1072,20 +1072,18 @@ pub(crate) const ATTN_PARTIAL_MAX_CHUNK: usize = 1024;
 /// array sized by its `-DSC_MAX` build define (`build.rs`): its fixed chunk, and its bound.
 const ATTN_MROWS_CHUNK: usize = 256;
 
-/// The fewest `query rows * KV heads` tiles a coopmat flash-prefill launch needs before its fixed
-/// per-chunk cost is worth paying at depth. Measured on the RX 7900 XTX under RADV at a 32k depth
-/// with `attn_flash.min_rows` at 8: 8 rows of a 8-KV-head model (64 tiles) run flash 8–10% faster
-/// than the split-K partial, and 16 rows run it twice as fast, while 8 rows of the 4-KV-head
-/// Qwen3-30B-A3B (32 tiles) run it 11% slower and need 16 rows to win by 12%. Below the floor the
-/// split-K partial stays, which is what the row `attn_flash.min_rows` alone would have let through.
-const FLASH_MIN_HEAD_ROWS: usize = 64;
-
 /// Whether a prefill of `rows` query rows over a `kv_len`-deep cache takes the coopmat flash
-/// prefill, whose per-chunk cost is paid over `rows * nkv` tiles ([`FLASH_MIN_HEAD_ROWS`]). The
-/// rest of `flash_geom` — head size, the KV read fitting the cache, the exact scale, the tensor
-/// kinds — is checked at the call site against the graph.
-fn flash_prefill_covers(rows: usize, nkv: usize, kv_len: usize, min_rows: usize) -> bool {
-    rows >= 64 || (rows >= min_rows && kv_len >= 8192 && rows * nkv >= FLASH_MIN_HEAD_ROWS)
+/// prefill, whose per-chunk cost is paid over `rows * nkv` tiles (`attn_flash.min_head_rows`,
+/// default 64 — measured on the RX 7900 XTX under RADV at a 32k depth with `attn_flash.min_rows`
+/// at 8: 8 rows of an 8-KV-head model win 8–10% while 8 rows of a 4-KV-head model lose 11% and
+/// need 16 rows) once `kv_len` reaches `attn_flash.min_kv_deep` (default 8192). The rest of
+/// `flash_geom` — head size, the KV read fitting the cache, the exact scale, the tensor kinds — is
+/// checked at the call site against the graph.
+fn flash_prefill_covers(rows: usize, nkv: usize, kv_len: usize, t: &crate::tuning::Tuning) -> bool {
+    rows >= 64
+        || (rows >= t.flash_min_rows
+            && kv_len >= t.flash_min_kv_deep
+            && rows.saturating_mul(nkv) >= t.flash_min_head_rows)
 }
 
 /// Flash-decoding split-K chunk policy: ~32 chunks/head, each 64..[`ATTN_PARTIAL_MAX_CHUNK`] keys,
@@ -1110,7 +1108,8 @@ pub(crate) const ATTN_SPLIT: infr_core::tier::AttnSplitCfg = infr_core::tier::At
 
 /// Whether static attention takes the rows-batched split-K tier (`attn_partial_mrows_c256`; see
 /// the adapter's `batched_attn`). `mrows_attn` is the `kernels.vulkan.mrows_attn` tri-state:
-/// `Some(false)` forces it off, `Some(true)` bypasses the rows/kv_len heuristic. The tier's fixed
+/// `Some(false)` forces it off, `Some(true)` bypasses the `attn_mrows.*` heuristic (`enabled`,
+/// `min_rows`, `min_kv`, and the `hd == 128` `attn_flash.min_head_rows` window). The tier's fixed
 /// [`ATTN_MROWS_CHUNK`] covers at most [`ATTN_MAX_CHUNKS`] chunks, so a longer span is left to the
 /// per-row split-K grid, whose chunk grows to its own bound; past that bound too, every tier
 /// declines and the scalar kernel runs.
@@ -1123,6 +1122,7 @@ fn batched_attn_ok(
     canvas: bool,
     kv_q8: bool,
     mrows_attn: Option<bool>,
+    t: &crate::tuning::Tuning,
 ) -> bool {
     rows >= 2
         && hd <= 128
@@ -1131,14 +1131,19 @@ fn batched_attn_ok(
         && !canvas
         && !kv_q8
         && mrows_attn != Some(false)
-        && ((rows >= 12 && kv_len >= 8192)
-            // Fewer KV heads than the flash prefill's floor wants (`flash_prefill_covers`'s
-            // `rows * nkv >= FLASH_MIN_HEAD_ROWS`) leaves 8 rows on the per-row split-K grid,
-            // which re-reads the whole K/V once a row. Measured on Qwen3-30B-A3B at d=32000,
-            // pp8: 113.8 t/s there against 139.5 with this tier (+22.6%), and the flash tier
-            // still wins where it is eligible, so the wider floor only reaches that shape.
-            || (rows >= 8 && hd == 128 && kv_len >= 8192 && rows * nkv < FLASH_MIN_HEAD_ROWS)
-            || mrows_attn == Some(true))
+        && (mrows_attn == Some(true)
+            || (t.attn_mrows_enabled
+                && kv_len >= t.attn_mrows_min_kv
+                && (rows >= t.attn_mrows_min_rows
+                    // Fewer KV heads than the flash prefill's floor wants
+                    // (`flash_prefill_covers`'s `rows * nkv >= attn_flash.min_head_rows`) leaves 8
+                    // rows on the per-row split-K grid, which re-reads the whole K/V once a row.
+                    // Measured on Qwen3-30B-A3B at d=32000, pp8: 113.8 t/s there against 139.5
+                    // with this tier (+22.6%), and the flash tier still wins where it is eligible,
+                    // so the wider floor only reaches that shape.
+                    || (rows >= 8
+                        && hd == 128
+                        && rows.saturating_mul(nkv) < t.flash_min_head_rows))))
 }
 
 /// The DiffusionGemma canvas split-K chunk: the canvas span cut into ~`n` chunks (the
@@ -2916,18 +2921,20 @@ fn lower_op(
                 // geometry minus the quant-eff check; with the prepass skipped and q8-eff forced off
                 // below, flash_ok reduces to `flash_geom`, so the flash arm is guaranteed taken.
                 // Read ONCE and share: `flash_geom` (below) and `nc_fa_ok` (further down) both floor
-                // on this row count and MUST agree — two reads risked a divergence trap.
+                // on these thresholds and MUST agree — two reads risked a divergence trap.
                 let flash_min_rows: usize = be_.tuning().flash_min_rows;
+                let flash_min_kv_deep: usize = be_.tuning().flash_min_kv_deep;
                 // How far past kv_len each coopmat prefill tier reads K/V: shared by its gate below
                 // and by the dequant scratch sizing, so the two cannot disagree.
                 let flash_read_rows = kv_len.div_ceil(FLASH_KV_TILE) * FLASH_KV_TILE;
                 let nonfa_read_rows = kv_len.div_ceil(NONFA_KV_TILE) * NONFA_KV_TILE;
                 // Plan 27 S5: the GQA fold takes flash-admitted small-m GQA prefills (`rows * nkv
-                // >= FLASH_MIN_HEAD_ROWS`, `rows < 64`, `kv_len >= 8192`) and folds the query-head
-                // group into the tile's rows, raising the split count up to 32 to refill the
-                // shrunken grid. Shapes below `flash_row_gate` stay on `attn_partial` (measured
-                // faster there on 8B pp2@32k and 30B pp8@16k). Planned here so `partials` sizes
-                // `flash_po`/`pm`/`pl` for the resolved split count whenever the fold runs.
+                // >= attn_flash.min_head_rows`, `rows < 64`, `kv_len >= attn_flash.min_kv_deep`)
+                // and folds the query-head group into the tile's rows, raising the split count up
+                // to 32 to refill the shrunken grid. Shapes below `flash_row_gate` stay on
+                // `attn_partial` (measured faster there on 8B pp2@32k and 30B pp8@16k). Planned
+                // here so `partials` sizes `flash_po`/`pm`/`pl` for the resolved split count
+                // whenever the fold runs.
                 let flash_fold = if be_.cfg().kernels.vulkan.flash_warp {
                     crate::recorder::flash_fold_plan(
                         be_.tuning(),
@@ -2941,7 +2948,7 @@ fn lower_op(
                 } else {
                     None
                 };
-                let flash_row_gate = flash_prefill_covers(rows, nkv, kv_len, flash_min_rows);
+                let flash_row_gate = flash_prefill_covers(rows, nkv, kv_len, be_.tuning());
                 let flash_geom = flash_row_gate
                     && hd == 128
                     // The flash kernels read K in BN=64 column tiles, so the last tile over-reads up
@@ -3129,7 +3136,7 @@ fn lower_op(
                 let nc_fa_ok = !flash_ok
                     && !nonfa_ok
                     && !be_.caps().f16_coopmat()
-                    && (rows >= 64 || (rows >= flash_min_rows && kv_len >= 8192))
+                    && (rows >= 64 || (rows >= flash_min_rows && kv_len >= flash_min_kv_deep))
                     && canvas_lo.is_none()
                     && hd % 4 == 0
                     && hd <= 512
@@ -3167,6 +3174,7 @@ fn lower_op(
                     canvas_lo.is_some(),
                     k_q8_eff || v_q8_eff,
                     mrows_attn,
+                    be_.tuning(),
                 );
                 // The batched kernel stages chunk scores in 4KB of LDS → chunk 256; the per-row
                 // grid keeps the adaptive ~32-chunks policy.
@@ -8595,28 +8603,49 @@ mod tests {
     use infr_core::tensor::TensorDesc;
     use infr_core::DType;
 
-    /// The measured flash-prefill boundary at a 32k depth (see [`FLASH_MIN_HEAD_ROWS`]): 8 query
-    /// rows of an 8-KV-head model take the flash tier and win 8-10% on it, the same rows of a
-    /// 4-KV-head one (32 tiles) stay on the split-K partial because flash loses 11% there, and 16
-    /// rows of that model take it and win 12%. A 24-row floor (`attn_flash.min_rows`' old default)
-    /// would refuse all four of the first three cases, which is what the depth sweep found.
+    /// The measured flash-prefill boundary at a 32k depth (`attn_flash.min_head_rows` = 64,
+    /// `attn_flash.min_kv_deep` = 8192): 8 query rows of an 8-KV-head model take the flash tier
+    /// and win 8-10% on it, the same rows of a 4-KV-head one (32 tiles) stay on the split-K
+    /// partial because flash loses 11% there, and 16 rows of that model take it and win 12%. A
+    /// 24-row floor (`attn_flash.min_rows`' old default) would refuse all four of the first three
+    /// cases, which is what the depth sweep found. Overriding `attn_flash.min_head_rows` and
+    /// `attn_flash.min_kv_deep` shifts the respective thresholds.
     #[test]
     fn the_flash_prefill_tier_turns_over_with_kv_head_parallelism() {
+        let mut t = crate::tuning::tests::fixture_tuning("unknown");
         // Dense: 8 KV heads.
-        assert!(flash_prefill_covers(8, 8, 32_008, 8));
-        assert!(flash_prefill_covers(16, 8, 32_000, 8));
+        assert!(flash_prefill_covers(8, 8, 32_008, &t));
+        assert!(flash_prefill_covers(16, 8, 32_000, &t));
         // Few KV heads: 8 rows are 32 tiles, short of the floor; 16 rows are 64.
-        assert!(!flash_prefill_covers(8, 4, 32_000, 8));
-        assert!(flash_prefill_covers(16, 4, 32_000, 8));
+        assert!(!flash_prefill_covers(8, 4, 32_000, &t));
+        assert!(flash_prefill_covers(16, 4, 32_000, &t));
         // The shallow cache keeps the split-K partial whatever the row count.
-        assert!(!flash_prefill_covers(16, 8, 8_191, 8));
-        assert!(flash_prefill_covers(16, 8, 8_192, 8));
+        assert!(!flash_prefill_covers(16, 8, 8_191, &t));
+        assert!(flash_prefill_covers(16, 8, 8_192, &t));
         // 64+ rows always take flash (the historical rule), and the row floor still applies.
-        assert!(flash_prefill_covers(64, 4, 1_024, 8));
-        assert!(!flash_prefill_covers(7, 32, 32_000, 8));
-        // A tuning file that raises the floor (integrated RADV is held at 24) overrides it.
-        assert!(!flash_prefill_covers(16, 8, 32_000, 24));
-        assert!(flash_prefill_covers(24, 8, 32_000, 24));
+        assert!(flash_prefill_covers(64, 4, 1_024, &t));
+        assert!(!flash_prefill_covers(7, 32, 32_000, &t));
+        // A tuning file that raises the row floor (integrated RADV is held at 24) overrides it.
+        t.flash_min_rows = 24;
+        assert!(!flash_prefill_covers(16, 8, 32_000, &t));
+        assert!(flash_prefill_covers(24, 8, 32_000, &t));
+        // Tuning `attn_flash.min_head_rows` shifts the `rows * nkv` tile floor.
+        t.flash_min_rows = 8;
+        t.flash_min_head_rows = 32;
+        assert!(flash_prefill_covers(8, 4, 32_000, &t));
+        assert!(!flash_prefill_covers(8, 2, 32_000, &t));
+        t.flash_min_head_rows = 128;
+        assert!(!flash_prefill_covers(8, 8, 32_000, &t));
+        assert!(flash_prefill_covers(16, 8, 32_000, &t));
+        // Tuning `attn_flash.min_kv_deep` shifts the deep-kv floor (64+ rows remain unaffected).
+        t.flash_min_head_rows = 64;
+        t.flash_min_kv_deep = 4_096;
+        assert!(!flash_prefill_covers(16, 8, 4_095, &t));
+        assert!(flash_prefill_covers(16, 8, 4_096, &t));
+        t.flash_min_kv_deep = 16_384;
+        assert!(!flash_prefill_covers(16, 8, 8_192, &t));
+        assert!(flash_prefill_covers(16, 8, 16_384, &t));
+        assert!(flash_prefill_covers(64, 4, 1_024, &t));
     }
 
     /// The paged early-submit cadence starts at the configured count, doubles at every cut it
@@ -9305,9 +9334,11 @@ mod tests {
     /// condition is held where it admits the tier.
     #[test]
     fn batched_attn_stops_at_its_chunk_count_bound() {
+        let t = crate::tuning::tests::fixture_tuning("unknown");
         let bound = ATTN_MROWS_CHUNK * ATTN_MAX_CHUNKS;
         for opt_in in [None, Some(true)] {
-            let ok = |kv_len| batched_attn_ok(16, 8, 128, kv_len, usize::MAX, false, false, opt_in);
+            let ok =
+                |kv_len| batched_attn_ok(16, 8, 128, kv_len, usize::MAX, false, false, opt_in, &t);
             assert!(ok(bound), "{opt_in:?}: at the bound");
             assert!(!ok(bound + 1), "{opt_in:?}: past the bound");
         }
@@ -9319,17 +9350,22 @@ mod tests {
             usize::MAX,
             false,
             false,
-            Some(false)
+            Some(false),
+            &t,
         ));
     }
 
     /// The rows-batched tier's floor widens to 8 rows exactly where the flash prefill refuses for
-    /// want of row-head tiles (`rows * nkv < FLASH_MIN_HEAD_ROWS`) and the head size is its own:
-    /// measured on Qwen3-30B-A3B (4 KV heads) at d=32000, 8 rows run 113.8 t/s on the per-row
-    /// split-K grid and 139.5 on this tier. Everything else keeps the 12-row floor, so a model
-    /// whose flash refusal has another cause (another head size, a shallow cache) is untouched.
+    /// want of row-head tiles (`rows * nkv < attn_flash.min_head_rows`) and the head size is its
+    /// own: measured on Qwen3-30B-A3B (4 KV heads) at d=32000, 8 rows run 113.8 t/s on the per-row
+    /// split-K grid and 139.5 on this tier. Everything else keeps the `attn_mrows.min_rows`
+    /// (default 12) floor, so a model whose flash refusal has another cause (another head size, a
+    /// shallow cache) is untouched. Tuning `attn_mrows.{enabled,min_rows,min_kv}` and
+    /// `attn_flash.min_head_rows` shifts those gates while `mrows_attn = Some(false)/Some(true)`
+    /// remain the explicit off/on escapes.
     #[test]
     fn batched_attn_admits_eight_rows_below_the_flash_head_floor() {
+        let mut t = crate::tuning::tests::fixture_tuning("unknown");
         let opt_in = None;
         // The measured shape: 4 KV heads, hd 128, deep.
         assert!(batched_attn_ok(
@@ -9340,7 +9376,8 @@ mod tests {
             usize::MAX,
             false,
             false,
-            opt_in
+            opt_in,
+            &t,
         ));
         // 8 KV heads at 8 rows reach the flash floor (64 tiles): that tier takes them, so this one
         // keeps its 12-row floor and does not take a shape flash already won.
@@ -9352,7 +9389,8 @@ mod tests {
             usize::MAX,
             false,
             false,
-            opt_in
+            opt_in,
+            &t,
         ));
         assert!(batched_attn_ok(
             12,
@@ -9362,7 +9400,8 @@ mod tests {
             usize::MAX,
             false,
             false,
-            opt_in
+            opt_in,
+            &t,
         ));
         // Below 8 rows, at a shallow cache, or at another head size: unchanged.
         assert!(!batched_attn_ok(
@@ -9373,7 +9412,8 @@ mod tests {
             usize::MAX,
             false,
             false,
-            opt_in
+            opt_in,
+            &t,
         ));
         assert!(!batched_attn_ok(
             8,
@@ -9383,7 +9423,8 @@ mod tests {
             usize::MAX,
             false,
             false,
-            opt_in
+            opt_in,
+            &t,
         ));
         assert!(!batched_attn_ok(
             8,
@@ -9393,7 +9434,8 @@ mod tests {
             usize::MAX,
             false,
             false,
-            opt_in
+            opt_in,
+            &t,
         ));
         // 16 rows and 2 KV heads is 32 tiles too, and its row count already clears the old floor.
         assert!(batched_attn_ok(
@@ -9404,7 +9446,157 @@ mod tests {
             usize::MAX,
             false,
             false,
-            opt_in
+            opt_in,
+            &t,
+        ));
+
+        // `attn_mrows.enabled = false` turns off the heuristic; `mrows_attn = Some(true)` still
+        // forces it on and `Some(false)` still forces it off.
+        t.attn_mrows_enabled = false;
+        assert!(!batched_attn_ok(
+            16,
+            8,
+            128,
+            32_000,
+            usize::MAX,
+            false,
+            false,
+            None,
+            &t,
+        ));
+        assert!(!batched_attn_ok(
+            8,
+            4,
+            128,
+            32_000,
+            usize::MAX,
+            false,
+            false,
+            None,
+            &t,
+        ));
+        assert!(batched_attn_ok(
+            4,
+            8,
+            128,
+            1_024,
+            usize::MAX,
+            false,
+            false,
+            Some(true),
+            &t,
+        ));
+        assert!(!batched_attn_ok(
+            16,
+            8,
+            128,
+            32_000,
+            usize::MAX,
+            false,
+            false,
+            Some(false),
+            &t,
+        ));
+        t.attn_mrows_enabled = true;
+
+        // `attn_mrows.min_rows` shifts the general row floor.
+        t.attn_mrows_min_rows = 4;
+        assert!(batched_attn_ok(
+            4,
+            8,
+            64,
+            8_192,
+            usize::MAX,
+            false,
+            false,
+            None,
+            &t,
+        ));
+        assert!(!batched_attn_ok(
+            3,
+            8,
+            64,
+            8_192,
+            usize::MAX,
+            false,
+            false,
+            None,
+            &t,
+        ));
+        t.attn_mrows_min_rows = 12;
+
+        // `attn_mrows.min_kv` gates both the `rows >= min_rows` arm and the 8-row `hd == 128` arm.
+        t.attn_mrows_min_kv = 4_096;
+        assert!(batched_attn_ok(
+            12,
+            8,
+            64,
+            4_096,
+            usize::MAX,
+            false,
+            false,
+            None,
+            &t,
+        ));
+        assert!(!batched_attn_ok(
+            12,
+            8,
+            64,
+            4_095,
+            usize::MAX,
+            false,
+            false,
+            None,
+            &t,
+        ));
+        assert!(batched_attn_ok(
+            8,
+            4,
+            128,
+            4_096,
+            usize::MAX,
+            false,
+            false,
+            None,
+            &t,
+        ));
+        assert!(!batched_attn_ok(
+            8,
+            4,
+            128,
+            4_095,
+            usize::MAX,
+            false,
+            false,
+            None,
+            &t,
+        ));
+        t.attn_mrows_min_kv = 8_192;
+
+        // Lowering `attn_flash.min_head_rows` to 32 lets flash cover 8 rows x 4 KV heads, so
+        // `batched_attn_ok`'s 8-row window closes there.
+        t.flash_min_head_rows = 32;
+        assert!(!batched_attn_ok(
+            8,
+            4,
+            128,
+            32_000,
+            usize::MAX,
+            false,
+            false,
+            None,
+            &t,
+        ));
+        assert!(batched_attn_ok(
+            8,
+            2,
+            128,
+            32_000,
+            usize::MAX,
+            false,
+            false,
+            None,
+            &t,
         ));
     }
 

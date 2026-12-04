@@ -7,10 +7,15 @@ bit-identical, +3.7% on the 8B context load and +5.7% on its 8-row suffix at
 Q held in A fragments; bit-identical, 8B Q6_K pp32000 1543–1553 → 1577–1584 t/s
 and pp8@d32000 123.0 → 125.8–126.2 t/s on the same card). S1+S2 are on for the
 XTX under the AMD Windows driver too (the `amd-proprietary-rdna3-flash-row-own`
-row, 2026-12-04). S5 is parked unverified on a branch (`../backlog.md`,
-B-PLAN27-S5-GQA-FOLD); S3, S4, S6 and S7 are not built. It starts from the
-measurements on this box (`INFR_DEV=Vulkan0`, RX 7900 XTX under Mesa RADV
-26.3.1, release at `4ac8c684`, recorded in
+row, 2026-12-04). S4 is built (`attn_flash_sg.comp`, `attn_flash.sg_rows`,
+2026-12-04): bit-identical to `attn_flash_warp` and `attn_flash_own` via
+`flash_softmax.glsl` (`precise float fs_s`), enabled on RDNA4 RADV
+(`radv-rdna4-flash-sg-rows`) and discrete RDNA3 AMD Windows
+(`amd-proprietary-rdna3-flash-sg-rows`, +18.1% on 1.7B pp512@d32768 and +26.7%
+on 8B pp8@d32768 over `row_own`). S5 is parked unverified on a branch
+(`../backlog.md`, B-PLAN27-S5-GQA-FOLD); S3, S6 and S7 are not built. It starts
+from the measurements on this box (`INFR_DEV=Vulkan0`, RX 7900 XTX under Mesa
+RADV 26.3.1, release at `4ac8c684`, recorded in
 [`../perf/devices/rx7900xtx-radv.md`](../perf/devices/rx7900xtx-radv.md), "The
 flash tier at depth" and "The split-chunk fix") against llama.cpp `89a6a470`. It
 closes the kernel half of `B-SHORT-TURN-DEPTH`.
@@ -92,7 +97,7 @@ The third option is a GQA-folded flash tile, not either tier as it stands.
 | S1  | `attn_flash_own.comp`: O in the loop-carried accumulators, the rescale through a per-subgroup scratch instead of the 32 KB `Os` slab, selected by a new switch | bit-identical                  |
 | S2  | Q staged once and held in A fragments; the per-block Q reloads gone                                                                                            | bit-identical                  |
 | S3  | Double-buffered 64-key K/V staging with coalesced `uvec4` loads, A/B behind `attn_flash.kv_stage`                                                              | bit-identical; keep the winner |
-| S4  | Flipped ownership: 16 rows and the whole head dim a subgroup, subgroup-scope barriers in the loop                                                              | output bits move; tolerance    |
+| S4  | Flipped ownership: 16 rows and the whole head dim a subgroup, subgroup-scope barriers in the loop (`attn_flash_sg.comp`, `attn_flash.sg_rows`)                 | bit-identical (landed)         |
 | S5  | GQA fold into the tile's rows, a tile-fill gate replacing `FLASH_MIN_HEAD_ROWS`, the split count raised as the grid shrinks, a 16-row build for small m        | output bits move; tolerance    |
 | S6  | Row-major split-K pass-1 grid (`-DROWS_X` on `attn_partial`), static `rows > 1` only                                                                           | byte-identical                 |
 | S7  | Only if a cell is left: `attn_partial_mrows` at `SC_MAX = 1024` for rows 4–8 at deep kv                                                                        | measured; decline if it loses  |
@@ -132,18 +137,23 @@ One 64-key K tile and one V tile in LDS, copied by the whole workgroup with
 for `b+1` behind softmax/PV; `coopMatLoad` reads LDS. Zero-fill past `kv_len`.
 Behind a switch, and kept only where it wins.
 
-### S4 — flipped ownership
+### S4 — flipped ownership (landed 2026-12-04)
 
-Per subgroup: 16 rows × the whole head dim, a private score and probability slab
-(16×64 each), O fragments for all 128 dims, softmax on two lanes a row, and only
-subgroup barriers in the loop. Workgroup = `BM/16` subgroups.
+Per subgroup: 16 rows × the whole head dim, a private 4 KB S/P slab, O fragments
+for all 128 dims, and only subgroup barriers in the key loop (workgroup = 4
+subgroups = 64 rows, 16 KB shared).
 
-A bit-identical build of this ownership already exists, unlanded, on branch
-`rdna4-linux/flash-sg-rows` (`attn_flash_sg.comp`, forked from
-`attn_flash_warp`; it keeps the warp kernel's 4-lane softmax clusters rather
-than two lanes a row, which is what keeps the bits; +44.5–46.0% `pp512` at
-d32768 on the RX 9060 XT under RADV, Qwen3-1.7B and -8B Q4_K_M). Start from it:
-`../backlog.md`, B-FLASH-SG-ROWS.
+Landed as `attn_flash_sg.comp` behind `attn_flash.sg_rows` (ported from branch
+`rdna4-linux/flash-sg-rows`, keeping the warp kernel's 4-lane softmax clusters
+and `flash_softmax.glsl` with `precise float fs_s` so the output is
+bit-identical to `attn_flash_warp`, `attn_flash_warp_bm32` and `attn_flash_own`,
+verified by `attn_flash_sg_matches_warp_bitwise`). Enabled by default on RDNA4
+RADV (`radv-rdna4-flash-sg-rows`: +44.5–46.0% `pp512` at d32768 on RX 9060 XT)
+and discrete RDNA3 AMD Windows (`amd-proprietary-rdna3-flash-sg-rows`: +16.5% /
++18.1% on 1.7B pp512 at d16384/d32768, +10.0% / +8.3% on 8B pp512, +26.7% /
++25.3% on 8B pp8/pp16@d32768 over `row_own`; `../perf/vulkan-long-context.md`).
+Only the RADV RDNA3 A/B against `row_own` remains owed (`../backlog.md`,
+B-FLASH-SG-ROWS).
 
 ### S5 — the GQA fold
 
@@ -211,9 +221,9 @@ INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr --config <empty file> bench --dev Vul
   `attn_flash_warp_bm32_matches_bm64_bitwise`, `attn_flash_warp_dequant_parity`,
   `attn_flash_coopmat_bda_parity`, and
   `flash_tile_picks_follow_the_shared_limit` for the 16-row build.
-- Every new switch (`attn_flash.row_own`, `.kv_stage`, `.gqa_fold`) is a `Param`
-  in `tuning/families.rs`, a `fixture_snapshots` regeneration, and a line in
-  `docs/config.md` and `infr.example.toml`.
+- Every new switch (`attn_flash.row_own`, `.sg_rows`, `.kv_stage`, `.gqa_fold`)
+  is a `Param` in `tuning/families.rs`, a `fixture_snapshots` regeneration, and
+  a line in `docs/config.md` and `infr.example.toml`.
 - `tests/shader_builtin_lint.rs` covers the new shader's `exp`/`sqrt` counts.
 - `docs/perf/devices/rx7900xtx-radv.md` gets the slice's raw t/s and ratio, and
   `CHANGELOG.md` the behaviour change.
@@ -225,13 +235,14 @@ INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr --config <empty file> bench --dev Vul
 - **This box** validates S1–S3 (bit-identical, RADV/RDNA3), S6, the S1/S2
   occupancy change on the Raphael iGPU (`INFR_DEV=Vulkan1`), and every A/B. The
   MoE A/Bs need the 17.3 GiB model and host-RAM headroom; run them alone.
-- **Windows / AMD proprietary and RDNA4** owe S1–S5 on the 9060 XT and S3–S5 on
-  the XTX under the proprietary driver: S1+S2 are measured on the XTX there
-  (2026-12-04, release `fb6506d1`: +39.1% on Qwen3-1.7B pp512 at d32768 and
-  +32.8% on the 8B context load, in `../perf/vulkan-long-context.md`) and on
-  through the `amd-proprietary-rdna3-flash-row-own` row. The
-  `radv-rdna4-flash-bm32` row was set when the 32-row tile was faster, and S1's
-  freed LDS may flip it.
+- **Windows / AMD proprietary and RDNA4:** S1+S2 and S4 (`attn_flash_sg`) are
+  measured and on for the XTX under the proprietary driver (2026-12-04:
+  `amd-proprietary-rdna3-flash-row-own` then
+  `amd-proprietary-rdna3-flash-sg-rows`, +18.1% over `row_own` on Qwen3-1.7B
+  pp512 at d32768 and +25.3–26.7% on 8B pp8/pp16 at d32768, in
+  `../perf/vulkan-long-context.md`), and S4 is on for RDNA4 under RADV
+  (`radv-rdna4-flash-sg-rows`). S3 and S5 remain owed on the XTX under the
+  proprietary driver, and S1–S5 on the 9060 XT under AMD Windows.
 - **Intel Xe1 / Arc (ANV)** runs the same flash kernels where f16 coopmat is
   present; the office session owes the ignored flash tests and its pp cells.
 - **NVIDIA MX550** has no f16 coopmat, takes `attn_nc_fa`, and is unaffected.

@@ -503,6 +503,23 @@ the same split boundaries. Default: off, except on discrete RDNA3, where the
 rows `radv-rdna3-flash-row-own` (RADV) and `amd-proprietary-rdna3-flash-row-own`
 (the AMD Windows driver) turn it on.
 
+`attn_flash.sg_rows` sends the coopmat flash prefill at head dim 128 over a
+bound f16 KV cache to `attn_flash_sg`, in which each of a workgroup's four
+subgroups owns 16 query rows outright: their scores and probabilities in a 4 KB
+slab of its own, their O in coopmat accumulators across the whole key loop, and
+no workgroup barrier. It sums the same products in the same order as
+`attn_flash_warp` and `attn_flash_warp_bm32`, so the output is bit-identical,
+and it takes 16 KB of shared memory where `attn_flash_warp_bm32` takes 31 KB. At
+one split and at several it replaces the warp and `attn_flash.row_own` kernels;
+every other flash build keeps the one it takes with the parameter off: another
+head dim (`attn_flash`, `attn_flash_partial`), the BDA builds
+(`INFR_KV_COOPMAT_BDA`), the staged and dequant-in-flash builds, and
+`kernels.vulkan.flash_warp = false`. A device without subgroup shuffle and vote
+in compute shaders keeps it off, and the tuning report says so. Default: off,
+and on for AMD RDNA4 under RADV (`radv-rdna4-flash-sg-rows`) and discrete AMD
+RDNA3 under the AMD Windows driver (`amd-proprietary-rdna3-flash-sg-rows`)
+([`perf/vulkan-long-context.md`](perf/vulkan-long-context.md)).
+
 `attn_split.decode_gqa_heads` (`auto`, 1, 2, 4, or a ladder) is how many query
 heads of one KV group a workgroup of the decode split-K attention
 (`attn_decode`) takes. At 1 each workgroup takes one head and one chunk of keys,

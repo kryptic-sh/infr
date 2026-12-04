@@ -1,6 +1,6 @@
 device:  NVIDIA GeForce RTX 2080 Ti (NvidiaTuring, NVIDIA_PROPRIETARY)
 match:   vendor=nvidia arch=NvidiaTuring driver=NVIDIA_PROPRIETARY integrated=false device_id=0x1e07 cu=68 subgroup=32-32 driver_version=0x0
-hash:    03294502
+hash:    51226b6a
 rows: none
 
 device.sg_pref               32     default
@@ -35,6 +35,7 @@ mmv_mrow.q4k_packed_meta     false  default
 attn_flash.min_rows          8      default
 attn_flash.force_bm32        false  default
 attn_flash.row_own           false  default
+attn_flash.sg_rows           false  default
 attn_flash.splits            0      default
 attn_flash.full_wg           1024   default
 attn_flash.target_wg         2048   default

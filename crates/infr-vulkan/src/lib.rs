@@ -3219,7 +3219,7 @@ impl VulkanBackend {
         let has_sgsize = sgsize_feat.subgroup_size_control != 0;
         let has_full_sg = sgsize_feat.compute_full_subgroups != 0;
         // ── subgroup width ── decided before the coopmat tiers below, which wave64 turns off.
-        let sg_mode = {
+        let (sg_mode, sg_ops) = {
             let mut sg_props = vk::PhysicalDeviceSubgroupProperties::default();
             let mut sgsize_props = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
             let mut p2 = vk::PhysicalDeviceProperties2::default()
@@ -3241,8 +3241,9 @@ impl VulkanBackend {
                 operations: sg_props.supported_operations,
                 stages: sg_props.supported_stages,
             };
-            crate::caps::subgroup_mode(&probe, vkcfg.force_wave64)
-                .map_err(|e| be(format!("{e} — falling back to another backend")))?
+            let mode = crate::caps::subgroup_mode(&probe, vkcfg.force_wave64)
+                .map_err(|e| be(format!("{e} — falling back to another backend")))?;
+            (mode, probe.operations)
         };
         let wave64 = matches!(sg_mode, crate::caps::SubgroupMode::Wave64 { .. });
         // Packed i8 dot: ext advertised AND the feature bit set (same ext-AND-feature discipline as
@@ -3684,9 +3685,19 @@ impl VulkanBackend {
             dot_accelerated: device_probe.dot4x8_signed_accelerated,
         };
         let tuning::resolve::Resolved {
-            tuning: tuned,
+            tuning: mut tuned,
             report: mut tuning_report,
         } = tuning::resolve::resolve(&facts, &cfg).map_err(be)?;
+        // `attn_flash_sg` passes each row's correction by shuffle and votes on the rescale skip,
+        // operations the device gate does not require: without them the build falls back to the
+        // warp kernel rather than failing to create.
+        if tuned.flash_sg_rows && !crate::caps::flash_sg_supported(sg_ops) {
+            tuned.flash_sg_rows = false;
+            tuning_report.note(
+                "attn_flash.sg_rows",
+                "off: the device lacks subgroup shuffle or vote in compute shaders",
+            );
+        }
 
         // ── compute queue family ───────────────────────────────────────────────
         // `queue.family` (see `tuning::families`) decides between a COMPUTE-only family and the

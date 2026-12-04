@@ -1,0 +1,230 @@
+#version 460
+// Flash-attention prefill partial (hd=128) in which each subgroup owns 16 query rows outright:
+// their S and P, their whole 16x128 O (in coopmat accumulators across the key loop) and their
+// softmax state (in registers). Subgroups share nothing, so the key loop has no workgroup
+// barrier, and the shared memory is one 4 KB slab per subgroup.
+//
+// Same sums as attn_flash_warp, in the same order, so the output is bit-identical to it on the
+// same device: 64-key blocks over the same split-K ranges; S = Q.K^T accumulated over the head
+// dim in 16-wide steps from 0; the online softmax of flash_softmax.glsl, run by the same
+// 4-lane clusters (each subgroup runs it twice, rows 0-7 then 8-15 of its 16); P rounded to f16;
+// O scaled by the correction in f32 (skipped where every correction of the subgroup is exactly
+// 1.0) and then P.V added over keys 0, 16, 32, 48; masked V tiles staged as zeros
+// (flash_vtile.glsl). Only the tile's split between subgroups differs, and a subgroup's key
+// loop ends at its own rows' causal end: a block past it is masked for all of those rows, and
+// for a row that has seen a key it leaves the row's state as it was (correction exp(0) = 1,
+// every P exp(-1e30 - m) = 0, no V tile read).
+//
+// Slab layout (floats, per subgroup): S rows of 64 f32 at [0, 1024) while the softmax reads
+// them; P rows of 64 f16 packed in pairs at [0, 512), written over the S rows each half of the
+// softmax has already read; the masked V tile (16x16 f16) at [512, 640), over S rows 8-15,
+// read by then. A subgroup barrier orders each reuse.
+//
+// The coopmat element-to-row mapping is not specified, so a row-index accumulator (built once
+// through the slab) gives each element's row for the O rescale. Requires sg32 (four lanes per
+// row in the softmax, eight rows per pass).
+#ifndef SG_COUNT
+#define SG_COUNT 4
+#endif
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_clustered : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_vote : require
+#extension GL_EXT_control_flow_attributes : require
+#include "flash_softmax.glsl"
+#include "flash_vtile.glsl"
+
+layout(local_size_x = (SG_COUNT * 32), local_size_y = 1, local_size_z = 1) in;
+
+const uint BM = SG_COUNT * 16u;
+const uint BN = 64u;
+const uint HD = 128u;
+const uint SLAB = 1024u; // floats per subgroup
+const uint P_STRIDE = BN / 2u; // packed f16 pairs per P row
+const uint VT_OFF = 512u;
+
+layout(push_constant) uniform PC {
+    uint q_len;     // mpad
+    uint kv_len;
+    uint nh;
+    uint nkv;
+    uint hd;        // == 128
+    uint pos_offset;
+    uint n_splits;
+    uint ksplit;
+} pc;
+layout(binding = 0) readonly buffer QB { float16_t q[]; };
+layout(binding = 1) readonly buffer KB { float16_t k[]; };
+layout(binding = 2) readonly buffer VB { float16_t v[]; };
+layout(binding = 3) writeonly buffer POB { float po[]; }; // [n_splits, mpad, nh, hd]
+layout(binding = 4) writeonly buffer PMB { float pm[]; }; // [n_splits, mpad, nh]
+layout(binding = 5) writeonly buffer PLB { float pl[]; }; // [n_splits, mpad, nh]
+
+shared float slab[SG_COUNT * SLAB];
+
+void main() {
+    uint qt = gl_WorkGroupID.x / pc.nh;
+    uint h = gl_WorkGroupID.x % pc.nh;
+    uint split = gl_WorkGroupID.y;
+    uint sg = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uint row0 = qt * BM + sg * 16u; // this subgroup's first query row
+    uint kvh = h / (pc.nh / pc.nkv);
+    uint nhhd = pc.nh * HD;
+    uint nkvhd = pc.nkv * HD;
+    uint sb = sg * SLAB;
+    float scale = 1.0 / sqrt(float(HD));
+
+    // Each accumulator element's row, read back from a row-major 16x16 of row numbers.
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> rowof;
+    for (uint i = lane; i < 256u; i += 32u) {
+        slab[sb + i] = float(i / 16u);
+    }
+    subgroupMemoryBarrierShared();
+    subgroupBarrier();
+    coopMatLoad(rowof, slab, sb, 16u, gl_CooperativeMatrixLayoutRowMajor);
+
+    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> oacc[HD / 16u];
+    [[unroll]] for (uint j = 0u; j < HD / 16u; j++) {
+        oacc[j] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+    }
+    // Softmax state of the rows this lane's cluster takes in each half: row lane/4, then 8 + lane/4.
+    float m0 = -1e30, m1 = -1e30, l0 = 0.0, l1 = 0.0;
+    uint cg = lane % 4u;
+    uint lead = lane & ~3u; // the cluster's first lane
+
+    uint qlast = pc.pos_offset + row0 + 15u;
+    uint kvend = min(min(pc.kv_len, qlast + 1u), split * pc.ksplit + pc.ksplit);
+    // Keys from vlim on are masked for all 16 rows.
+    uint vlim = min(pc.kv_len, qlast + 1u);
+    for (uint kv0 = split * pc.ksplit; kv0 < kvend; kv0 += BN) {
+        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> sacc[BN / 16u];
+        [[unroll]] for (uint c = 0u; c < BN / 16u; c++) {
+            sacc[c] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+        }
+        [[unroll]] for (uint kf = 0u; kf < HD; kf += 16u) {
+            coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> A;
+            coopMatLoad(A, q, row0 * nhhd + h * HD + kf, nhhd,
+                        gl_CooperativeMatrixLayoutRowMajor);
+            [[unroll]] for (uint c = 0u; c < BN / 16u; c++) {
+                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> B;
+                // As in attn_flash_warp: the last block reads K rows past kv_len (the recorder
+                // checks the cache covers them), and the softmax masks those columns.
+                coopMatLoad(B, k, (kv0 + c * 16u) * nkvhd + kvh * HD + kf, nkvhd,
+                            gl_CooperativeMatrixLayoutColumnMajor);
+                sacc[c] = coopMatMulAdd(A, B, sacc[c]);
+            }
+        }
+        // The previous block's P and V tile reads are done before S lands over them.
+        subgroupBarrier();
+        [[unroll]] for (uint c = 0u; c < BN / 16u; c++) {
+            coopMatStore(sacc[c], slab, sb + c * 16u, BN, gl_CooperativeMatrixLayoutRowMajor);
+        }
+        subgroupMemoryBarrierShared();
+        subgroupBarrier();
+
+        float c0, c1;
+        [[unroll]] for (uint half_ = 0u; half_ < 2u; half_++) {
+            uint rr = half_ * 8u + lane / 4u;
+            uint qpos = pc.pos_offset + row0 + rr;
+            float oldm = half_ == 0u ? m0 : m1;
+            float oldl = half_ == 0u ? l0 : l1;
+            float sv[16];
+            float16_t pv[16];
+            float nl, nm, nc;
+#define FLASH_S_LOAD(j, jj) slab[sb + rr * BN + (j)]
+#define FLASH_S_STORE(j, jj, s) sv[jj] = (s)
+#define FLASH_S_RELOAD(j, jj) sv[jj]
+#define FLASH_P_STORE(j, jj, p) pv[jj] = float16_t(p)
+#define FLASH_ROW_UPDATE(l, m, c) \
+    nl = (l);                      \
+    nm = (m);                      \
+    nc = (c);
+            FLASH_SOFTMAX_ROW(4u, 16u, cg, kv0, qpos, pc.kv_len, scale, oldm, oldl)
+            // The row's state as its cluster's first lane holds it, as attn_flash_warp keeps it.
+            nl = subgroupShuffle(nl, lead);
+            nm = subgroupShuffle(nm, lead);
+            // Every lane of this half has read its S row before P goes over S rows it held.
+            subgroupBarrier();
+            [[unroll]] for (uint i = 0u; i < 8u; i++) {
+                slab[sb + rr * P_STRIDE + cg * 8u + i] =
+                    uintBitsToFloat(packFloat2x16(f16vec2(pv[2u * i], pv[2u * i + 1u])));
+            }
+            if (half_ == 0u) {
+                m0 = nm;
+                l0 = nl;
+                c0 = nc;
+            } else {
+                m1 = nm;
+                l1 = nl;
+                c1 = nc;
+            }
+        }
+
+        // O *= correction, by row; O * 1.0 is O, so a block where no row's max moved skips it.
+        if (subgroupAny(c0 != 1.0 || c1 != 1.0)) {
+            [[unroll]] for (uint i = 0u; i < rowof.length(); i++) {
+                uint r = uint(rowof[i]);
+                float a = subgroupShuffle(c0, (r & 7u) * 4u);
+                float b = subgroupShuffle(c1, (r & 7u) * 4u);
+                float cr = r < 8u ? a : b;
+                [[unroll]] for (uint j = 0u; j < HD / 16u; j++) {
+                    oacc[j][i] *= cr;
+                }
+            }
+        }
+        subgroupMemoryBarrierShared();
+        subgroupBarrier();
+
+        // O += P.V over keys 0, 16, 32, 48.
+        if (kv0 + BN <= vlim) {
+            [[unroll]] for (uint kf = 0u; kf < BN; kf += 16u) {
+                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> A;
+                coopMatLoad(A, slab, sb + kf / 2u, P_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+                [[unroll]] for (uint j = 0u; j < HD / 16u; j++) {
+                    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> B;
+                    coopMatLoad(B, v, (kv0 + kf) * nkvhd + kvh * HD + j * 16u, nkvhd,
+                                gl_CooperativeMatrixLayoutRowMajor);
+                    oacc[j] = coopMatMulAdd(A, B, oacc[j]);
+                }
+            }
+        } else {
+            // Keys from vlim on: the tile straddling it staged with zeros, the tiles past it
+            // skipped (flash_vtile.glsl).
+            [[dont_unroll]] for (uint kf = 0u; kf < BN && kv0 + kf < vlim; kf += 16u) {
+                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> A;
+                coopMatLoad(A, slab, sb + kf / 2u, P_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+                [[unroll]] for (uint j = 0u; j < HD / 16u; j++) {
+                    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> B;
+                    if (kv0 + kf + 16u > vlim) {
+                        VT_STAGE_PACKED(v, kv0 + kf, vlim, kvh * HD + j * 16u, nkvhd, slab,
+                                        sb + VT_OFF)
+                        coopMatLoad(B, slab, sb + VT_OFF, 8u, gl_CooperativeMatrixLayoutRowMajor);
+                    } else {
+                        coopMatLoad(B, v, (kv0 + kf) * nkvhd + kvh * HD + j * 16u, nkvhd,
+                                    gl_CooperativeMatrixLayoutRowMajor);
+                    }
+                    oacc[j] = coopMatMulAdd(A, B, oacc[j]);
+                }
+            }
+        }
+    }
+
+    uint sl = split * pc.q_len;
+    [[unroll]] for (uint j = 0u; j < HD / 16u; j++) {
+        coopMatStore(oacc[j], po, (sl + row0) * nhhd + h * HD + j * 16u, nhhd,
+                     gl_CooperativeMatrixLayoutRowMajor);
+    }
+    if (cg == 0u) {
+        uint i0 = (sl + row0 + lane / 4u) * pc.nh + h;
+        uint i1 = (sl + row0 + 8u + lane / 4u) * pc.nh + h;
+        pm[i0] = m0;
+        pl[i0] = l0;
+        pm[i1] = m1;
+        pl[i1] = l1;
+    }
+}

@@ -620,6 +620,45 @@ dispatch (516.3 ms over 28, 93.7% of the device time) and `attn_flash_own_bm32`
 `amd-proprietary-rdna3-flash-row-own` turns it on for discrete RDNA3 under that
 driver; the integrated RDNA2 part and RDNA4 under it are unmeasured.
 
+**Plan 27 S4 (2026-12-04): subgroups that own their rows (`attn_flash_sg`).**
+`attn_flash.sg_rows` routes the bound f16 `hd == 128` coopmat flash prefill to
+`attn_flash_sg`, where each of a workgroup's four subgroups owns 16 query rows
+outright: O stays in loop-carried accumulators, S and P share a 4 KB
+per-subgroup slab (16 KB total shared memory, no workgroup barrier in the key
+loop), and `flash_softmax.glsl` (`precise float fs_s`) keeps the output
+bit-identical to `attn_flash_warp`, `attn_flash_warp_bm32` and `attn_flash_own`
+(`attn_flash_sg_matches_warp_bitwise`). The row `radv-rdna4-flash-sg-rows` turns
+it on for AMD RDNA4 under RADV (RX 9060 XT, Mesa 25.3.5, `attn_flash_warp_bm32`
+→ `attn_flash_sg`: Qwen3-1.7B Q4_K_M pp512 1531.9 → 2214.3 t/s at d32768,
++44.5%; Qwen3-8B Q4_K_M pp512 530.8 → 775.3 t/s at d32768, +46.0%).
+
+On the RX 7900 XTX under AMD Windows driver 2.0.353 (`AMD_PROPRIETARY`,
+0x800161), A/B of `INFR_TUNE=attn_flash.sg_rows=false|true`
+(`attn_flash_own_bm32` → `attn_flash_sg`, three alternated ABBAAB rounds under
+`agent-lock perf`) wins across the depth cells at the cost of -4.4% on shallow
+1.7B `pp512@d0`:
+
+| Model             | Cell         | `sg_rows = false`                       | `sg_rows = true`                        | Change |
+| ----------------- | ------------ | --------------------------------------- | --------------------------------------- | ------ |
+| Qwen3-1.7B Q4_K_M | pp512 d0     | 11255.93 / 11208.69 / 11065.52: 11176.7 | 10759.59 / 10556.36 / 10727.95: 10681.3 | -4.4%  |
+| Qwen3-1.7B Q4_K_M | pp512 d16384 | 2357.27 / 2346.54 / 2336.12: 2346.6     | 2740.29 / 2719.33 / 2741.96: 2733.9     | +16.5% |
+| Qwen3-1.7B Q4_K_M | pp512 d32768 | 1287.78 / 1288.44 / 1288.08: 1288.1     | 1523.26 / 1519.28 / 1520.75: 1521.1     | +18.1% |
+| Qwen3-1.7B Q4_K_M | pp8 d32768   | 108.41 / 108.35 / 108.49: 108.42        | 109.30 / 108.79 / 117.56: 111.88        | +3.2%  |
+| Qwen3-1.7B Q4_K_M | pp16 d32768  | 212.34 / 212.96 / 213.30: 212.87        | 213.24 / 212.04 / 212.58: 212.62        | -0.1%  |
+| Qwen3-8B Q6_K     | pp512 d0     | 2727.66 / 2687.69 / 2717.11: 2710.8     | 2698.62 / 2709.41 / 2695.04: 2701.0     | -0.4%  |
+| Qwen3-8B Q6_K     | pp512 d16384 | 835.07 / 832.60 / 839.86: 835.8         | 919.47 / 917.12 / 920.67: 919.1         | +10.0% |
+| Qwen3-8B Q6_K     | pp512 d32768 | 500.37 / 500.80 / 499.69: 500.3         | 543.51 / 538.62 / 543.80: 542.0         | +8.3%  |
+| Qwen3-8B Q6_K     | pp32000 d0   | 889.62 / 887.41 / 888.44: 888.5         | 914.09 / 912.33 / 914.82: 913.8         | +2.8%  |
+| Qwen3-8B Q6_K     | pp8 d32768   | 53.42 / 53.34 / 53.32: 53.36            | 67.56 / 67.59 / 67.66: 67.60            | +26.7% |
+| Qwen3-8B Q6_K     | pp16 d32768  | 105.48 / 105.35 / 105.50: 105.44        | 131.04 / 132.63 / 132.62: 132.10        | +25.3% |
+
+A per-op profile (`INFR_PROF_OPS=1`, Qwen3-1.7B pp512 at d32768) shows
+`attn_flash_own_bm32` at 12.9 ms/dispatch (361.4 ms over 28, 91.3% of device
+time, 1277.8 t/s) dropping to `attn_flash_sg` at 10.7 ms/dispatch (299.3 ms over
+28, 89.7%, -17.2%, 1513.8 t/s). The row `amd-proprietary-rdna3-flash-sg-rows`
+turns it on for discrete RDNA3 under AMD Windows; RADV RDNA3 is not yet A/B'd
+against `row_own`.
+
 ### The rows-batched tier at 8 rows (2026-12-03)
 
 Qwen3-30B-A3B has 4 KV heads, so 8 query rows are 32 row-head tiles — below the

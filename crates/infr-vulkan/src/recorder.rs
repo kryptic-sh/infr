@@ -1278,6 +1278,11 @@ pub(crate) const FLASH_KV_TILE: usize = 64;
 /// (`KVstg[BN*32]` f16).
 const FLASH_STAGE_SLAB_BYTES: u32 = 64 * 32 * 2;
 
+/// Shared memory `attn_flash_sg` takes: a 1024-float slab for each of its 4 subgroups. It fits
+/// every Vulkan device (16 KB is the guaranteed minimum), so the recorder does not check it.
+#[cfg(test)]
+const FLASH_SG_SHARED_BYTES: u32 = 4 * 1024 * 4;
+
 /// Shared memory a `bm`-row coopmat flash prefill tile needs: the default builds' bound
 /// ([`crate::FLASH_SHARED_PER_ROW`] a row), or the `-DSTAGE` builds' 908 a row plus their slab.
 pub(crate) fn flash_tile_shared_bytes(bm: u32, staged: bool) -> u32 {
@@ -6806,6 +6811,12 @@ impl<'a> Recorder<'a> {
     /// the fast kernel), else the `attn_flash_partial` staged build. `Stage` (Lever 5, f16) has builds
     /// only for `attn_flash_partial`, so it alone forces the split-K partial+combine path (no fused
     /// `attn_flash`, no `attn_flash_warp`). Both staged modes still use partial+combine at n_splits==1.
+    ///
+    /// `attn_flash.sg_rows` sends the bound `Off` path at hd 128 with the warp kernel enabled to
+    /// `attn_flash_sg` (64 rows a workgroup, each subgroup owning 16, bit-identical to
+    /// `attn_flash_warp{,_bm32}` and `attn_flash_own`), taking precedence over `attn_flash.row_own`
+    /// and `attn_flash_warp`; every other path (another head dim, `kv_addr`, `Stage`, `Dequant`,
+    /// `kernels.vulkan.flash_warp = false`) keeps the build it takes with the parameter off.
     #[allow(clippy::too_many_arguments)]
     pub fn attention_prefill_flash(
         &self,
@@ -6913,7 +6924,18 @@ impl<'a> Recorder<'a> {
         let bda = kv_addr.is_some() && matches!(stage, FlashStage::Off);
         // hd=128 → register-blocked warp partial; else the 4-subgroup partial. Each picks its
         // bm-sized shared build (at most bm*972 B, FLASH_SHARED_PER_ROW) and covers tile_wg groups.
+        // `attn_flash.sg_rows`: the bound f16 warp path takes the build whose subgroups each own
+        // 16 rows, 64 rows a workgroup whatever the tile pick (bit-identical to either tile),
+        // taking precedence over `attn_flash.row_own` and `attn_flash_warp`.
+        let sg_rows =
+            warp && !bda && matches!(stage, FlashStage::Off) && self.be.tuning().flash_sg_rows;
+        let tile_wg = if sg_rows {
+            (mpad / 64) * nh as u32
+        } else {
+            tile_wg
+        };
         let (pname, pspv): (&'static str, &[u32]) = match stage {
+            FlashStage::Off if sg_rows => ("attn_flash_sg", crate::gemm::attn_flash_sg_spv()),
             FlashStage::Stage => crate::gemm::attn_flash_partial_stage_spv(bm == 32),
             // Dequant on the warp-eligible geometry keeps the register-tiled warp path; otherwise
             // (hd!=128 impossible here, or INFR_NO_FLASH_WARP) falls to the split-K partial build.
@@ -15807,7 +15829,7 @@ mod tests {
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attention_prefill_flash_matches_cpu() {
-        let be = be_with(|_| {});
+        let be = be_with(|v| v.tune.pin("attn_flash.sg_rows", "false"));
         if !crate::test_has_f16_coopmat(&be, "attention_prefill_flash_matches_cpu") {
             return;
         }
@@ -15822,7 +15844,10 @@ mod tests {
             run_attn_prefill_flash(&be, q, kv, nh, nkv, hd);
         }
         // force the split-K flash path (partial+combine) and verify the merge is correct
-        let split = be_with(|v| v.tune.pin("attn_flash.splits", "4"));
+        let split = be_with(|v| {
+            v.tune.pin("attn_flash.splits", "4");
+            v.tune.pin("attn_flash.sg_rows", "false");
+        });
         run_attn_prefill_flash(&split, 64, 2000, 16, 8, 128);
         run_attn_prefill_flash(&split, 128, 500, 2, 1, 128);
         // Force the bm=32 tile (otherwise selected on sub-64 KB-shared devices like NVIDIA /
@@ -15831,7 +15856,10 @@ mod tests {
         // (hd=64), the warp split-K partial+combine (hd=128), and the non-warp partial
         // (`flash_warp = false`). Without this, a 64 KB device that no such row matches exercises
         // only the bm=64 build.
-        let bm32 = be_with(|v| v.tune.pin("attn_flash.force_bm32", "true"));
+        let bm32 = be_with(|v| {
+            v.tune.pin("attn_flash.force_bm32", "true");
+            v.tune.pin("attn_flash.sg_rows", "false");
+        });
         run_attn_prefill_flash(&bm32, 80, 300, 9, 3, 64); // fused attn_flash_bm32
         run_attn_prefill_flash(&bm32, 128, 200, 4, 2, 128); // warp partial+combine (bm32)
         run_attn_prefill_flash(&bm32, 448, 2000, 16, 8, 128); // warp, multi-block kv
@@ -15840,6 +15868,20 @@ mod tests {
             v.flash_warp = false;
         });
         run_attn_prefill_flash(&bm32_nowarp, 128, 500, 2, 1, 128); // non-warp attn_flash_partial_bm32
+
+        // `attn_flash.sg_rows`: attn_flash_sg at one split and at several (the cases above pin it
+        // off, so a row that turns it on leaves them on the warp/own builds).
+        let sg = be_with(|v| v.tune.pin("attn_flash.sg_rows", "true"));
+        run_attn_prefill_flash(&sg, 70, 70, 2, 2, 128);
+        run_attn_prefill_flash(&sg, 448, 2000, 16, 8, 128);
+        let sg_split = be_with(|v| {
+            v.tune.pin("attn_flash.sg_rows", "true");
+            v.tune.pin("attn_flash.splits", "4");
+        });
+        run_attn_prefill_flash(&sg_split, 64, 2000, 16, 8, 128);
+        run_attn_prefill_flash(&sg_split, 128, 500, 2, 1, 128);
+        assert_eq!(flash_builds(&sg), ["attn_flash_sg"]);
+        assert_eq!(flash_builds(&sg_split), ["attn_flash_sg"]);
     }
 
     fn run_attn_prefill_flash(
@@ -15862,12 +15904,12 @@ mod tests {
     /// those rows are NaN whether it skips or rescales, so only their confinement to KV head 0's
     /// query heads is checked. Every row whose reference
     /// is finite is held to the CPU reference, over the builds and splits of
-    /// `attention_prefill_flash_matches_cpu`.
+    /// `attention_prefill_flash_matches_cpu`, `attn_flash_sg` among them.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attention_prefill_flash_rescale_skip_matches_cpu() {
         const NAME: &str = "attention_prefill_flash_rescale_skip_matches_cpu";
-        let be = be_with(|_| {});
+        let be = be_with(|v| v.tune.pin("attn_flash.sg_rows", "false"));
         if !crate::test_has_f16_coopmat(&be, NAME) {
             return;
         }
@@ -15881,10 +15923,16 @@ mod tests {
         for &(q, kv, nh, nkv, hd) in shapes {
             run_attn_prefill_flash_with(&be, q, kv, nh, nkv, hd, true);
         }
-        let split = be_with(|v| v.tune.pin("attn_flash.splits", "4"));
+        let split = be_with(|v| {
+            v.tune.pin("attn_flash.splits", "4");
+            v.tune.pin("attn_flash.sg_rows", "false");
+        });
         run_attn_prefill_flash_with(&split, 64, 2000, 16, 8, 128, true);
         run_attn_prefill_flash_with(&split, 128, 500, 2, 1, 128, true);
-        let bm32 = be_with(|v| v.tune.pin("attn_flash.force_bm32", "true"));
+        let bm32 = be_with(|v| {
+            v.tune.pin("attn_flash.force_bm32", "true");
+            v.tune.pin("attn_flash.sg_rows", "false");
+        });
         run_attn_prefill_flash_with(&bm32, 80, 300, 9, 3, 64, true);
         run_attn_prefill_flash_with(&bm32, 448, 2000, 16, 8, 128, true);
         let bm32_nowarp = be_with(|v| {
@@ -15897,6 +15945,18 @@ mod tests {
             v.flash_warp = false;
         });
         run_attn_prefill_flash_with(&nowarp_split, 70, 700, 2, 2, 128, true);
+        let sg = be_with(|v| v.tune.pin("attn_flash.sg_rows", "true"));
+        for &(q, kv, nh, nkv, hd) in shapes.iter().filter(|s| s.4 == 128) {
+            run_attn_prefill_flash_with(&sg, q, kv, nh, nkv, hd, true);
+        }
+        let sg_split = be_with(|v| {
+            v.tune.pin("attn_flash.sg_rows", "true");
+            v.tune.pin("attn_flash.splits", "4");
+        });
+        run_attn_prefill_flash_with(&sg_split, 64, 2000, 16, 8, 128, true);
+        run_attn_prefill_flash_with(&sg_split, 128, 500, 2, 1, 128, true);
+        assert_eq!(flash_builds(&sg), ["attn_flash_sg"]);
+        assert_eq!(flash_builds(&sg_split), ["attn_flash_sg"]);
     }
 
     /// [`run_attn_prefill_flash`], with the rescale plants of
@@ -16056,17 +16116,38 @@ mod tests {
         stage: FlashStage,
         kv_addr: Option<(u64, u64)>,
     ) -> Vec<u8> {
+        let dims = (q_len, kv_len, nh, nkv, hd, pos_offset);
+        run_flash_parts(be, bq, bk, bv, dims, stage, kv_addr, false).0
+    }
+
+    /// The split-K partials of one flash prefill, as the combine reads them: `po`
+    /// `[split, mpad, nh, hd]`, `pm` and `pl` `[split, mpad, nh]`, for every scratch split.
+    type FlashPartials = (Vec<f32>, Vec<f32>, Vec<f32>);
+
+    /// [`run_flash_bytes`], and with `keep` the partials too. `dims` is
+    /// `(q_len, kv_len, nh, nkv, hd, pos_offset)`.
+    #[allow(clippy::too_many_arguments)]
+    fn run_flash_parts(
+        be: &VulkanBackend,
+        bq: &dyn Buffer,
+        bk: &dyn Buffer,
+        bv: &dyn Buffer,
+        dims: (usize, usize, usize, usize, usize, usize),
+        stage: FlashStage,
+        kv_addr: Option<(u64, u64)>,
+        keep: bool,
+    ) -> (Vec<u8>, Option<FlashPartials>) {
+        let (q_len, kv_len, nh, nkv, hd, pos_offset) = dims;
         let mpad = q_len.div_ceil(64) * 64;
         let bo = be.alloc(mpad * nh * hd * 4, BufferUsage::Readback).unwrap();
-        let po = be
-            .alloc(8 * mpad * nh * hd * 4, BufferUsage::Activations)
-            .unwrap();
-        let pmb = be
-            .alloc(8 * mpad * nh * 4, BufferUsage::Activations)
-            .unwrap();
-        let plb = be
-            .alloc(8 * mpad * nh * 4, BufferUsage::Activations)
-            .unwrap();
+        let usage = if keep {
+            BufferUsage::Readback
+        } else {
+            BufferUsage::Activations
+        };
+        let po = be.alloc(8 * mpad * nh * hd * 4, usage).unwrap();
+        let pmb = be.alloc(8 * mpad * nh * 4, usage).unwrap();
+        let plb = be.alloc(8 * mpad * nh * 4, usage).unwrap();
         let rec = be.recorder().unwrap();
         rec.attention_prefill_flash(
             bq,
@@ -16088,7 +16169,19 @@ mod tests {
         rec.finish().unwrap();
         let mut bytes = vec![0u8; mpad * nh * hd * 4];
         be.download(bo.as_ref(), &mut bytes).unwrap();
-        bytes
+        let parts = keep.then(|| {
+            let get = |b: &dyn Buffer, n: usize| -> Vec<f32> {
+                let mut raw = vec![0u8; n * 4];
+                be.download(b, &mut raw).unwrap();
+                bytemuck::cast_slice(&raw).to_vec()
+            };
+            (
+                get(po.as_ref(), 8 * mpad * nh * hd),
+                get(pmb.as_ref(), 8 * mpad * nh),
+                get(plb.as_ref(), 8 * mpad * nh),
+            )
+        });
+        (bytes, parts)
     }
 
     /// The 32-row warp flash tile (`attn_flash_warp_bm32`, and its `_bda` twin) is bit-identical
@@ -16114,6 +16207,7 @@ mod tests {
         let big = be_with(|v| {
             v.tune.pin("attn_flash.force_bm32", "false");
             v.tune.pin("attn_flash.row_own", "false");
+            v.tune.pin("attn_flash.sg_rows", "false");
         });
         if !crate::test_has_f16_coopmat(&big, NAME) {
             return;
@@ -16129,10 +16223,12 @@ mod tests {
         let own = be_with(|v| {
             v.tune.pin("attn_flash.force_bm32", "false");
             v.tune.pin("attn_flash.row_own", "true");
+            v.tune.pin("attn_flash.sg_rows", "false");
         });
         let small = be_with(|v| {
             v.tune.pin("attn_flash.force_bm32", "true");
             v.tune.pin("attn_flash.row_own", "false");
+            v.tune.pin("attn_flash.sg_rows", "false");
         });
         assert!(!big.tuning().flash_force_bm32 && !big.tuning().flash_row_own);
         assert!(!own.tuning().flash_force_bm32 && own.tuning().flash_row_own);
@@ -16284,6 +16380,183 @@ mod tests {
             flash_kernels(&small),
             want(&["attn_flash_warp_bm32", "attn_flash_warp_bm32_bda"])
         );
+    }
+
+    /// `attn_flash_sg` (`attn_flash.sg_rows`), whose subgroups each own 16 query rows with O in
+    /// registers, is bit-identical to the warp flash tiles (`attn_flash_warp`,
+    /// `attn_flash_warp_bm32`) and `attn_flash_own` (`attn_flash.row_own`) on the same device and
+    /// input: the same key blocks, split ranges, accumulation orders and softmax include, so any
+    /// differing byte is a bug in the new build. Covers the split-K shapes Qwen3-1.7B takes at
+    /// depth, one split, key counts off the 64-key grid, query rows off the 64-row grid, and few
+    /// rows over many splits, where a split starts past the causal end of some rows. Such a row's
+    /// partial for that split keeps the max -1e30, and its sum and O are whatever the blocks its
+    /// subgroup ran left (a subgroup skips a split past all of its rows, where the warp tile may
+    /// run blocks of it), so they can differ between the builds: the combine must weigh them by
+    /// exactly 0, which it does when they are finite and the row has a split with a real max. So
+    /// every partial the combine reads is held finite, those dead ones are counted where a case is
+    /// built to make them, and every row has a split with a real max.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attn_flash_sg_matches_warp_bitwise() {
+        const NAME: &str = "attn_flash_sg_matches_warp_bitwise";
+        let sg = be_with(|v| v.tune.pin("attn_flash.sg_rows", "true"));
+        if !crate::test_has_f16_coopmat(&sg, NAME) {
+            return;
+        }
+        let gen = |n: usize, salt: u64| -> Vec<f32> {
+            (0..n as u64)
+                .map(|i| {
+                    let h = (i ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                        .wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    ((h >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 2.0
+                })
+                .collect()
+        };
+        // (force_bm32, row_own, label)
+        let refs: &[(&str, &str, &str)] = &[
+            ("true", "false", "warp_bm32"),
+            ("false", "false", "warp"),
+            ("false", "true", "row_own"),
+        ];
+        let (nh, nkv, hd) = (16usize, 8usize, 128usize);
+        // (q_len, kv_len, pinned splits, a split starts past some rows' causal end)
+        for &(q_len, kv_len, splits, dead) in &[
+            (512usize, 4608usize, None, false),
+            (512, 33280, None, false),
+            (500, 8692, None, false),
+            (70, 70, Some("1"), false),
+            (128, 1000, Some("3"), false),
+            (192, 777, Some("1"), false),
+            (100, 200, Some("8"), true),
+            (40, 300, Some("8"), true),
+            (150, 400, Some("5"), true),
+        ] {
+            let pos_offset = kv_len - q_len;
+            let mpad = q_len.div_ceil(64) * 64;
+            let padrows = kv_len + 128;
+            let q = r16(&gen(q_len * nh * hd, 1));
+            let k = r16(&gen(kv_len * nkv * hd, 2));
+            let v = r16(&gen(kv_len * nkv * hd, 3));
+            let run = |be: &VulkanBackend, keep: bool| {
+                let mut qp = q.clone();
+                qp.resize(mpad * nh * hd, 0.0);
+                let mut kp = k.clone();
+                kp.resize(padrows * nkv * hd, 0.0);
+                let mut vp = v.clone();
+                vp.resize(padrows * nkv * hd, 0.0);
+                let (bq, bk, bv) = (upf16(be, &qp), upf16(be, &kp), upf16(be, &vp));
+                let dims = (q_len, kv_len, nh, nkv, hd, pos_offset);
+                run_flash_parts(
+                    be,
+                    bq.as_ref(),
+                    bk.as_ref(),
+                    bv.as_ref(),
+                    dims,
+                    FlashStage::Off,
+                    None,
+                    keep,
+                )
+            };
+            let with = |extra: &[(&str, &str)], sg_rows: bool| {
+                be_with(|t| {
+                    t.tune
+                        .pin("attn_flash.sg_rows", if sg_rows { "true" } else { "false" });
+                    if let Some(n) = splits {
+                        t.tune.pin("attn_flash.splits", n);
+                    }
+                    for &(key, val) in extra {
+                        t.tune.pin(key, val);
+                    }
+                })
+            };
+            // Pin `row_own = true` alongside `sg_rows = true` to confirm `sg_rows` takes
+            // precedence over `row_own`.
+            let sg_be = with(&[("attn_flash.row_own", "true")], true);
+            let (got, parts) = run(&sg_be, true);
+            assert!(
+                sg_be.built_kernel_names().contains(&"attn_flash_sg"),
+                "{NAME}: the pin did not route to attn_flash_sg"
+            );
+            let out: &[f32] = bytemuck::cast_slice(&got);
+            assert!(
+                out[..q_len * nh * hd]
+                    .iter()
+                    .any(|x| x.is_finite() && *x != 0.0),
+                "{NAME}: degenerate output at q={q_len} kv={kv_len}"
+            );
+            let n_splits = sg_be
+                .tuning()
+                .flash
+                .count(((mpad / 64) * nh) as u32, kv_len as u32)
+                as usize;
+            let (po, pm, pl) = parts.unwrap();
+            let mut deads = 0;
+            for row in 0..mpad {
+                for h in 0..nh {
+                    let mut real = false;
+                    for s in 0..n_splits {
+                        let i = (s * mpad + row) * nh + h;
+                        let o = &po[i * hd..(i + 1) * hd];
+                        assert!(
+                            pm[i].is_finite()
+                                && pm[i] >= -1e30
+                                && pl[i].is_finite()
+                                && pl[i] >= 0.0,
+                            "{NAME}: q={q_len} kv={kv_len} split {s} row {row} head {h}: \
+                             max {} sum {}",
+                            pm[i],
+                            pl[i]
+                        );
+                        assert!(
+                            o.iter().all(|x| x.is_finite()),
+                            "{NAME}: q={q_len} kv={kv_len} split {s} row {row} head {h}: \
+                             non-finite partial O"
+                        );
+                        if pm[i] == -1e30 {
+                            deads += 1;
+                        } else {
+                            real = true;
+                        }
+                    }
+                    assert!(
+                        real,
+                        "{NAME}: q={q_len} kv={kv_len} row {row} head {h} has no split with a \
+                         real max, so the combine would weigh a dead partial"
+                    );
+                }
+            }
+            assert_eq!(
+                deads > 0,
+                dead,
+                "{NAME}: q={q_len} kv={kv_len} ({n_splits} splits): {deads} dead partials"
+            );
+            for &(bm32, row_own, label) in refs {
+                let be = with(
+                    &[
+                        ("attn_flash.force_bm32", bm32),
+                        ("attn_flash.row_own", row_own),
+                    ],
+                    false,
+                );
+                let want = run(&be, false).0;
+                let n = q_len * nh * hd * 4;
+                let diff = got[..n]
+                    .chunks(4)
+                    .zip(want[..n].chunks(4))
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert!(
+                    diff == 0,
+                    "{NAME}: attn_flash_sg differs from {label} at \
+                     q={q_len} kv={kv_len} in {diff} of {} values",
+                    n / 4
+                );
+            }
+            println!(
+                "{NAME}: q={q_len} kv={kv_len} ({n_splits} splits, {deads} dead partials) \
+                 identical to warp, warp_bm32 and row_own"
+            );
+        }
     }
 
     /// Levers 2 & 5 (kv-decode-perf-levers): the shmem-staged `attn_flash_partial` builds compute
@@ -16708,13 +16981,20 @@ mod tests {
                 .collect()
         };
         // The four `attention_prefill_flash` build selections, each as its own backend + tier
-        // config. These used to be four `EnvGuard` cases over ONE backend; the tiers are now
+        // config, `attn_flash.sg_rows` pinned off so the bound build is the BDA one's twin. These
+        // used to be four `EnvGuard` cases over ONE backend; the tiers are now
         // resolved at construction, so a case IS a backend (R7 — no env, no serialization).
         #[allow(clippy::type_complexity)]
         let cases: Vec<(VulkanBackend, &str)> = vec![
-            (be_with(|_| {}), "warp (n_splits default)"),
             (
-                be_with(|v| v.tune.pin("attn_flash.splits", "2")),
+                be_with(|v| v.tune.pin("attn_flash.sg_rows", "false")),
+                "warp (n_splits default)",
+            ),
+            (
+                be_with(|v| {
+                    v.tune.pin("attn_flash.splits", "2");
+                    v.tune.pin("attn_flash.sg_rows", "false");
+                }),
                 "warp split-K partial+combine",
             ),
             (
@@ -16728,6 +17008,7 @@ mod tests {
                 be_with(|v| {
                     v.tune.pin("attn_flash.force_bm32", "true");
                     v.tune.pin("attn_flash.splits", "2");
+                    v.tune.pin("attn_flash.sg_rows", "false");
                 }),
                 "bm=32 tile",
             ),
@@ -17015,7 +17296,9 @@ mod tests {
     /// match the host reference. A key inside that group's own causal span still multiplies
     /// its V by P = 0 (docs/backlog.md B-MASKED-V-NAN). Every build is forced through the
     /// knobs: each tile of the direct-read kernels and their `-DKV_COOPMAT_BDA` twins, the
-    /// staged f16 and dequant builds, and the register-O kernel. Each case asserts the build
+    /// staged f16 and dequant builds, the register-O kernel, and `attn_flash_sg`, with
+    /// `attn_flash.sg_rows` also on for builds it has no twin of (hd 64, BDA, staged, dequant,
+    /// the non-warp partial), which must keep their own kernel. Each case asserts the build
     /// routing really made, which on a device short of shared memory is the small tile
     /// ([`flash_routed_build`]); a build the device cannot hold is listed, not run.
     #[test]
@@ -17029,13 +17312,26 @@ mod tests {
         }
         use infr_core::DType;
         // Every knob the build pick reads is pinned: a tuning row may force the small tile or the
-        // accumulator-O build (`radv-rdna3-flash-row-own`), so both are named here.
+        // accumulator-O build (`radv-rdna3-flash-row-own`) or `attn_flash_sg`, so all are named.
         let be = |splits: &str, bm32: bool, warp: bool| {
             be_with(|v| {
                 v.tune.pin("attn_flash.splits", splits);
                 v.tune
                     .pin("attn_flash.force_bm32", if bm32 { "true" } else { "false" });
                 v.tune.pin("attn_flash.row_own", "false");
+                v.tune.pin("attn_flash.sg_rows", "false");
+                v.flash_warp = warp;
+            })
+        };
+        // The same, with `attn_flash.sg_rows` on: its build where it has one, else the build
+        // the other knobs pick.
+        let be_sg = |splits: &str, bm32: bool, warp: bool| {
+            be_with(|v| {
+                v.tune.pin("attn_flash.splits", splits);
+                v.tune
+                    .pin("attn_flash.force_bm32", if bm32 { "true" } else { "false" });
+                v.tune.pin("attn_flash.row_own", "false");
+                v.tune.pin("attn_flash.sg_rows", "true");
                 v.flash_warp = warp;
             })
         };
@@ -17141,6 +17437,44 @@ mod tests {
                 be("2", true, false),
                 128,
                 deq(DType::Q5_0),
+            ),
+            (
+                "attn_flash_sg",
+                be_sg("2", false, true),
+                128,
+                flash(off, false),
+            ),
+            (
+                "attn_flash_sg",
+                be_sg("1", true, true),
+                128,
+                flash(off, false),
+            ),
+            // `attn_flash.sg_rows` on where attn_flash_sg has no build: the other knobs' pick.
+            ("attn_flash", be_sg("1", false, true), 64, flash(off, false)),
+            (
+                "attn_flash_warp_bda",
+                be_sg("2", false, true),
+                128,
+                flash(off, true),
+            ),
+            (
+                "attn_flash_partial",
+                be_sg("3", false, false),
+                128,
+                flash(off, false),
+            ),
+            (
+                "attn_flash_partial_stage",
+                be_sg("2", false, true),
+                128,
+                flash(stage, false),
+            ),
+            (
+                "attn_flash_warp_deq_q4_0",
+                be_sg("2", false, true),
+                128,
+                deq(DType::Q4_0),
             ),
             (
                 "attn_flash_reg",
@@ -17353,7 +17687,9 @@ mod tests {
     /// recorder's own tile picks ([`flash_bm`], [`flash_reg_br`]). `intended` names the build on
     /// a 64 KB device; a `_br64` register-O name is a forced tile and kept.
     fn flash_routed_build(intended: &str, shared: u32, n: usize, force_bm32: bool) -> String {
-        if let Some(rest) = intended.strip_prefix("attn_flash_reg") {
+        if intended == "attn_flash_sg" {
+            intended.to_string()
+        } else if let Some(rest) = intended.strip_prefix("attn_flash_reg") {
             if rest.starts_with("_br64") || flash_reg_br(shared) == 128 {
                 intended.to_string()
             } else {
@@ -17378,6 +17714,8 @@ mod tests {
     fn flash_build_shared_bytes(name: &str) -> u32 {
         if name.starts_with("attn_flash_reg") {
             flash_reg_tile_shared_bytes(if name.contains("_br64") { 64 } else { 128 })
+        } else if name == "attn_flash_sg" {
+            FLASH_SG_SHARED_BYTES
         } else if name.starts_with("attn_flash_own") {
             let bm = if name.contains("_bm16") {
                 16

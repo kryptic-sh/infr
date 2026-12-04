@@ -76,6 +76,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Subgroup-owned coopmat flash prefill (`attn_flash_sg`, tuning parameter
+  `attn_flash.sg_rows`)** and shared softmax include **`flash_softmax.glsl`**:
+  each of a workgroup's four subgroups owns 16 query rows outright (O in
+  loop-carried accumulators, a 4 KB per-subgroup S/P slab, 16 KB shared memory,
+  no workgroup barrier in the key loop). Takes precedence over
+  `attn_flash.row_own` and `attn_flash_warp` on the bound f16 `hd == 128` path
+  when enabled; devices without compute subgroup shuffle and vote keep it off
+  and note why in the tuning report. All coopmat flash prefill kernels
+  (`attn_flash`, `attn_flash_partial`, `attn_flash_warp`, `attn_flash_own`,
+  `attn_flash_reg`, `attn_flash_sg`, `attn_flash_combine`) now share
+  `flash_softmax.glsl`, with `precise float fs_s` (`NoContraction`) so compilers
+  do not contract `raw * scale - fs_rmax` differently between register-held and
+  shared-memory scores; `attn_flash_sg_matches_warp_bitwise` verifies bit
+  identity against `attn_flash_warp`, `attn_flash_warp_bm32` and
+  `attn_flash_own`. Enabled by default via two built-in rows:
+  - `radv-rdna4-flash-sg-rows` (AMD RDNA4 under RADV, RX 9060 XT Mesa 25.3.5,
+    `attn_flash_warp_bm32` → `attn_flash_sg`, 3-round means): Qwen3-1.7B Q4_K_M
+    pp512 6160.2 → 6388.0 t/s at d0 (+3.7%), 3958.7 → 5562.7 at d8192 (+40.5%),
+    1531.9 → 2214.3 at d32768 (+44.5%); Qwen3-8B Q4_K_M pp512 1894.4 → 1921.1 at
+    d0 (+1.4%), 1128.1 → 1451.3 at d8192 (+28.7%), 530.8 → 775.3 at d32768
+    (+46.0%).
+  - `amd-proprietary-rdna3-flash-sg-rows` (discrete AMD RDNA3 under AMD Windows
+    driver 2.0.353, RX 7900 XTX, `attn_flash_own_bm32` → `attn_flash_sg`,
+    3-round ABBAAB means): Qwen3-1.7B Q4_K_M pp512 11176.71 → 10681.30 t/s at d0
+    (-4.4% shallow trade-off), 2346.64 → 2733.86 at d16384 (+16.5%), 1288.10 →
+    1521.10 at d32768 (+18.1%), pp8@d32768 108.42 → 111.88 (+3.2%), pp16@d32768
+    212.87 → 212.62 (-0.1%); Qwen3-8B Q6_K pp512 2710.82 → 2701.02 at d0
+    (-0.4%), 835.84 → 919.09 at d16384 (+10.0%), 500.29 → 541.98 at d32768
+    (+8.3%), pp32000 888.49 → 913.75 (+2.8%), pp8@d32768 53.36 → 67.60 (+26.7%),
+    pp16@d32768 105.44 → 132.10 (+25.3%); per-op Qwen3-1.7B pp512@d32768 flash
+    time 12.9 → 10.7 ms/dispatch (361.4 → 299.3 ms over 28, -17.2%).
 - **`infr_vulkan::VulkanBackend::promote_moe_layer`** moves one paged MoE
   layer's expert banks into resident `Weights` buffers and aliases the layer's
   placeholder bindings to them, so the resident `MoeFfn` arm runs for a layer

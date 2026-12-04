@@ -42,4 +42,27 @@
         subgroupMemoryBarrierShared();                                                         \
         subgroupBarrier();                                                                     \
     }
+//
+// VT_STAGE_PACKED is the same staging for a site whose tile lives in a float array DST, from
+// float DOFF on, with f16 pairs packed into each float (row k at DOFF + k * 8): each lane moves
+// 8 halves as 4 packed floats, and 0.0 is a pair of f16 zeros.
+#define VT_STAGE_PACKED(SRC, K0, KLIM, BASE, STRIDE, DST, DOFF)                                \
+    {                                                                                          \
+        uint vt_k = gl_SubgroupInvocationID >> 1u;                                             \
+        uint vt_o = (DOFF) + vt_k * 8u + (gl_SubgroupInvocationID & 1u) * 4u;                  \
+        subgroupBarrier();                                                                     \
+        if ((K0) + vt_k < (KLIM)) {                                                            \
+            uint vt_g = ((K0) + vt_k) * (STRIDE) + (BASE) + (gl_SubgroupInvocationID & 1u) * 8u; \
+            for (uint vt_i = 0u; vt_i < 4u; vt_i++) {                                           \
+                DST[vt_o + vt_i] = uintBitsToFloat(packFloat2x16(                              \
+                    f16vec2(SRC[vt_g + 2u * vt_i], SRC[vt_g + 2u * vt_i + 1u])));              \
+            }                                                                                  \
+        } else {                                                                               \
+            for (uint vt_i = 0u; vt_i < 4u; vt_i++) {                                           \
+                DST[vt_o + vt_i] = 0.0;                                                        \
+            }                                                                                  \
+        }                                                                                      \
+        subgroupMemoryBarrierShared();                                                         \
+        subgroupBarrier();                                                                     \
+    }
 #endif

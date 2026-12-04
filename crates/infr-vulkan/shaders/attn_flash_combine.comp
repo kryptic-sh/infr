@@ -5,6 +5,7 @@
 // coopmat, no cross-workgroup writes) — each output is computed by one workgroup reading disjoint
 // partial slices, so no race (unlike the deleted split-K flash whose combine raced on RADV).
 #extension GL_KHR_shader_subgroup_basic : require
+#include "flash_softmax.glsl"
 
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 
@@ -30,7 +31,7 @@ void main() {
     float l = 0.0;
     for (uint s = 0u; s < pc.n_splits; s++) {
         float ms = pm[(s * pc.mpad + row) * pc.nh + h];
-        float w = exp(ms - m);
+        float w = FLASH_CORR(ms, m);
         acc += w * po[((s * pc.mpad + row) * pc.nh + h) * pc.hd + d];
         l += w * pl[(s * pc.mpad + row) * pc.nh + h];
     }

@@ -872,6 +872,18 @@ pub(crate) const REQUIRED_SUBGROUP_OPS: vk::SubgroupFeatureFlags =
             | vk::SubgroupFeatureFlags::CLUSTERED.as_raw(),
     );
 
+/// Subgroup operations `attn_flash_sg` adds to [`REQUIRED_SUBGROUP_OPS`]; a device without them
+/// keeps `attn_flash.sg_rows` off.
+pub(crate) const FLASH_SG_SUBGROUP_OPS: vk::SubgroupFeatureFlags =
+    vk::SubgroupFeatureFlags::from_raw(
+        vk::SubgroupFeatureFlags::SHUFFLE.as_raw() | vk::SubgroupFeatureFlags::VOTE.as_raw(),
+    );
+
+/// Whether a device reporting `ops` in compute shaders can run `attn_flash_sg`.
+pub(crate) fn flash_sg_supported(ops: vk::SubgroupFeatureFlags) -> bool {
+    ops.contains(FLASH_SG_SUBGROUP_OPS)
+}
+
 /// Decide the [`SubgroupMode`], or refuse the device with the reason.
 ///
 /// A device that can pin 32 runs natively; one that can pin only 64 (AMD GCN: Polaris, Vega) runs
@@ -1845,6 +1857,17 @@ mod tests {
             err.contains("native_gemv") && err.contains("132") && err.contains("128"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn flash_sg_needs_shuffle_and_vote() {
+        let all = REQUIRED_SUBGROUP_OPS | FLASH_SG_SUBGROUP_OPS;
+        assert!(flash_sg_supported(all));
+        assert!(!flash_sg_supported(REQUIRED_SUBGROUP_OPS));
+        assert!(!flash_sg_supported(
+            all & !vk::SubgroupFeatureFlags::SHUFFLE
+        ));
+        assert!(!flash_sg_supported(all & !vk::SubgroupFeatureFlags::VOTE));
     }
 
     fn sg(min: u32, max: u32) -> SubgroupProbe {

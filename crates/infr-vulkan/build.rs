@@ -446,6 +446,8 @@ fn main() {
         ("attn_flash_own", "attn_flash_own", &[]),
         ("attn_flash_own", "attn_flash_own_bm32", &["-DBM_TILE=32"]),
         ("attn_flash_own", "attn_flash_own_bm16", &["-DBM_TILE=16"]),
+        // Each subgroup owns 16 rows outright (attn_flash.sg_rows): bit-identical to the above.
+        ("attn_flash_sg", "attn_flash_sg", &[]),
         // KV-cache u64/BDA twins (#74 slice 4 resurrection): the hd==128 register-O DEFAULT prefill
         // kernel reading K/V by device address (INFR_KV_COOPMAT_BDA=1, default OFF). See the
         // attn_flash_partial_bda note above; base .spv byte-identical (all new code under the ifdef).

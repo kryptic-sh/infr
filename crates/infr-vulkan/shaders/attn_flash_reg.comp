@@ -23,6 +23,7 @@
 #extension GL_EXT_control_flow_attributes : require
 #include "wave64.glsl"
 #include "flash_vtile.glsl"
+#include "flash_softmax.glsl"
 
 // workgroup = WARPS_M*WARPS_N subgroups of 32 = (BR/32)*2*32 = BR*2 threads.
 layout(local_size_x = (BR_TILE * 2), local_size_y = 1, local_size_z = 1) in;
@@ -186,25 +187,17 @@ void main() {
         {
             uint qpos = pc.pos_offset + qr0 + row;
             float oldm = mrow[row];
-            float lmax = -1e30;
-            [[unroll]] for (uint jj = 0u; jj < 32u; jj++) {
-                uint j = cw * 32u + jj;
-                uint kpos = kv0 + j;
-                float s = (kpos > qpos || kpos >= pc.kv_len) ? -1e30 : sfsh[row * BC + j] * scale;
-                sfsh[row * BC + j] = s;
-                lmax = max(lmax, s);
-            }
-            float rmax = max(oldm, subgroupClusteredMax(lmax, 2u));
-            float cf = exp(oldm - rmax);
-            float lsum = 0.0;
-            [[unroll]] for (uint jj = 0u; jj < 32u; jj++) {
-                uint j = cw * 32u + jj;
-                float p = exp(sfsh[row * BC + j] - rmax);
-                Psh[row * BC + j] = float16_t(p);
-                lsum += p;
-            }
-            float rsum = subgroupClusteredAdd(lsum, 2u);
-            if (cw == 0u) { lrow[row] = lrow[row] * cf + rsum; mrow[row] = rmax; corr[row] = cf; }
+#define FLASH_S_LOAD(j, jj) sfsh[row * BC + (j)]
+#define FLASH_S_STORE(j, jj, s) sfsh[row * BC + (j)] = (s)
+#define FLASH_S_RELOAD(j, jj) sfsh[row * BC + (j)]
+#define FLASH_P_STORE(j, jj, p) Psh[row * BC + (j)] = float16_t(p)
+#define FLASH_ROW_UPDATE(l, m, c) \
+    if (cw == 0u) {                \
+        lrow[row] = (l);           \
+        mrow[row] = (m);           \
+        corr[row] = (c);           \
+    }
+            FLASH_SOFTMAX_ROW(2u, 32u, cw, kv0, qpos, pc.kv_len, scale, oldm, lrow[row])
         }
         barrier();
 

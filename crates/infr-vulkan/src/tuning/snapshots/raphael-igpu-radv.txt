@@ -1,6 +1,6 @@
 device:  AMD Ryzen 5 7600 6-Core Processor (RADV RAPHAEL_MENDOCINO) (AmdRdna2, MESA_RADV, integrated)
 match:   vendor=amd arch=AmdRdna2 driver=MESA_RADV integrated=true device_id=0x164e cu=2 subgroup=32-64 driver_version=0x6403005
-hash:    b45d89b2
+hash:    456de72f
 rows:
   radv-igpu-flash-min-rows [class row, maintainer] sets attn_flash.min_rows
   radv-rdna2-integrated-q4k-packed-meta [class row, maintainer] sets mmv_mrow.q4k_packed_meta
@@ -37,6 +37,7 @@ mmv_mrow.q4k_packed_meta     true      row radv-rdna2-integrated-q4k-packed-meta
 attn_flash.min_rows          24        row radv-igpu-flash-min-rows
 attn_flash.force_bm32        false     default
 attn_flash.row_own           false     default
+attn_flash.sg_rows           false     default
 attn_flash.splits            0         default
 attn_flash.full_wg           1024      default
 attn_flash.target_wg         2048      default

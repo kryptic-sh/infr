@@ -121,6 +121,20 @@ command = "infr --config <empty file> bench --dev Vulkan0 MODEL --ctx 34000 -p P
 evidence = "Qwen3-1.7B Q4_K_M pp512 d0 10817.78/10953.65/10610.47 -> 11252.17/11209.16/11296.35 t/s (+4.2% on the means), d16384 1813.19/1719.76/1715.92 -> 2348.77/2355.37/2354.79 (+34.5%), d32768 926.59/927.07/925.81 -> 1285.59/1290.16/1290.71 (+39.1%), pp8@d32768 68.92/68.59/68.86 -> 108.52/108.51/108.36 (+57.7%), pp16@d32768 153.04/135.91/136.85 -> 212.96/213.24/213.41 (+50.2%); Qwen3-8B Q6_K pp512 d0 2706.28/2658.56/2676.60 -> 2711.73/2779.47/2694.06 (+1.8%), d16384 624.77/621.41/620.98 -> 838.90/841.83/839.02 (+35.0%), d32768 357.34/359.73/360.61 -> 501.79/500.66/498.50 (+39.3%), pp32000 667.16/666.62/666.05 -> 885.51/883.16/888.05 (+32.8%), pp8@d32768 39.56/39.56/39.56 -> 53.44/53.36/53.29 (+34.9%), pp16@d32768 78.16/78.29/78.29 -> 105.68/105.54/105.49 (+34.9%); Qwen3-1.7B pp512 at d32768 attn_flash_warp_bm32 18.4 ms a dispatch (516.3 ms over 28, 93.7% of device time) -> attn_flash_own_bm32 12.9 ms (360.8 ms, 91.2%), the shared figure 31,104 -> 18,816 B at 32 rows; output bit-identical (attn_flash_warp_bm32_matches_bm64_bitwise); docs/perf/vulkan-long-context.md. Discrete RDNA3 under the AMD driver only: the integrated RDNA2 part and RDNA4 under this driver are unmeasured"
 
 [[row]]
+id = "amd-proprietary-rdna3-flash-sg-rows"
+match = { vendor = "amd", arch = "AmdRdna3", driver = "AMD_PROPRIETARY", integrated = false }
+verified = "maintainer"
+params = { "attn_flash.sg_rows" = true }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (96 CUs, 32 KB compute shared memory)"
+driver = "AMD Windows driver 2.0.353 (AMD_PROPRIETARY, 0x800161)"
+date = "2026-12-04"
+command = "infr --config <empty file> bench --dev Vulkan0 MODEL --ctx 34000 -p P -n 0 -d D -r R --json with INFR_TUNE=attn_flash.sg_rows=false|true (attn_flash_own_bm32 vs attn_flash_sg), three alternated ABBAAB rounds under agent-lock perf; per-op profile INFR_PROF_OPS=1 of Qwen3-1.7B pp512 at d32768, one run per value"
+evidence = "Qwen3-1.7B Q4_K_M pp512 d0 11255.93/11208.69/11065.52 (11176.71) -> 10759.59/10556.36/10727.95 (10681.30) t/s (-4.4% shallow trade-off), d16384 2357.27/2346.54/2336.12 (2346.64) -> 2740.29/2719.33/2741.96 (2733.86, +16.5%), d32768 1287.78/1288.44/1288.08 (1288.10) -> 1523.26/1519.28/1520.75 (1521.10, +18.1%), pp8@d32768 108.41/108.35/108.49 (108.42) -> 109.30/108.79/117.56 (111.88, +3.2%), pp16@d32768 212.34/212.96/213.30 (212.87) -> 213.24/212.04/212.58 (212.62, -0.1%); Qwen3-8B Q6_K pp512 d0 2727.66/2687.69/2717.11 (2710.82) -> 2698.62/2709.41/2695.04 (2701.02, -0.4%), d16384 835.07/832.60/839.86 (835.84) -> 919.47/917.12/920.67 (919.09, +10.0%), d32768 500.37/500.80/499.69 (500.29) -> 543.51/538.62/543.80 (541.98, +8.3%), pp32000 889.62/887.41/888.44 (888.49) -> 914.09/912.33/914.82 (913.75, +2.8%), pp8@d32768 53.42/53.34/53.32 (53.36) -> 67.56/67.59/67.66 (67.60, +26.7%), pp16@d32768 105.48/105.35/105.50 (105.44) -> 131.04/132.63/132.62 (132.10, +25.3%); Qwen3-1.7B pp512 at d32768 attn_flash_own_bm32 12.9 ms/dispatch (361.4 ms over 28, 91.3% of device time, 1277.8 t/s) -> attn_flash_sg 10.7 ms/dispatch (299.3 ms over 28, 89.7%, -17.2%, 1513.8 t/s); output bit-identical to attn_flash_warp, attn_flash_warp_bm32 and attn_flash_own (attn_flash_sg_matches_warp_bitwise; all 13 ignored flash tests pass with 0 validation errors); docs/perf/vulkan-long-context.md. Discrete RDNA3 under AMD Windows only: RADV RDNA3 is not yet A/B'd against row_own"
+
+[[row]]
 id = "radv-igpu-flash-min-rows"
 match = { vendor = "amd", driver = "MESA_RADV", integrated = true }
 verified = "maintainer"
@@ -217,6 +231,20 @@ driver = "Mesa 25.3.5 RADV (MESA_RADV)"
 date = "2026-11-30"
 command = "INFR_DEV=Vulkan0 INFR_PROF_OPS=1 infr bench Qwen3-1.7B-Q4_K_M -p 512 -n 0 -d D -r 2 at d8192 and d32768, release at main 14549709, the default (attn_flash_warp, 64 rows) against INFR_TUNE=attn_flash.force_bm32=true (attn_flash_warp_bm32), 3 alternated pairs per depth, each run's per-op report confirming its kernel (56 dispatches), point samples between runs: load average 1.89 before the first to 0.01 after the last, sclk 2954 to 3420 MHz, junction 36 C before the first run and 67 C after it, every d32768 run starting at 75 to 79 C and ending at 90 or 91 C, the card's thermal limit"
 evidence = "pp512 at d8192 3487.2/3460.7/3454.1 -> 3704.4/3692.1/3679.3 t/s (+6.5% on the means), at d32768 1245.1/1246.0/1245.1 -> 1368.7/1369.1/1368.4 (+9.9%); flash time over 56 dispatches 183.5/184.9/185.2 -> 165.3/166.5/167.2 ms at d8192 (9.9% shorter, 3.30 -> 2.97 ms a dispatch) and 706.0/705.2/705.6 -> 631.7/632.0/632.7 ms at d32768 (10.4% shorter); output against the 64-row tile: attn_flash_warp_bm32_matches_bm64_bitwise; one model, one card (CHANGELOG; docs/backlog.md B-RADV-RDNA4-FLASH)"
+
+[[row]]
+id = "radv-rdna4-flash-sg-rows"
+match = { vendor = "amd", arch = "AmdRdna4", driver = "MESA_RADV" }
+verified = "maintainer"
+params = { "attn_flash.sg_rows" = true }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 9060 XT (RADV GFX1200, 32 CUs)"
+driver = "Mesa 25.3.5 RADV (MESA_RADV)"
+date = "2026-12-02"
+command = "INFR_TUNE=attn_flash.sg_rows=false|true infr --config <empty file> bench --dev Vulkan0 Qwen3-1.7B-Q4_K_M and Qwen3-8B-Q4_K_M -p 512 -n 0 -d D -r 3 at d0, d8192 and d32768, release build of the change, the two settings alternated over 3 rounds (round 2 ran the parameter on first), VRAM settled below 1 GiB before each run; one INFR_PROF_OPS=1 run per setting on Qwen3-1.7B at d32768"
+evidence = "pp512 means over the rounds, off -> on: Qwen3-1.7B 6160.2 -> 6388.0 t/s at d0 (+3.7%), 3958.7 -> 5562.7 at d8192 (+40.5%), 1531.9 -> 2214.3 at d32768 (+44.5%); Qwen3-8B 1894.4 -> 1921.1 at d0 (+1.4%), 1128.1 -> 1451.3 at d8192 (+28.7%), 530.8 -> 775.3 at d32768 (+46.0%); flash at d32768 9.95 -> 6.19 ms a dispatch (attn_flash_warp_bm32 -> attn_flash_sg, 28 dispatches); output bit-identical to attn_flash_warp and attn_flash_warp_bm32 (attn_flash_sg_matches_warp_bitwise) and gpu_deep_tolerance_qwen3 reads main's figures; one card (CHANGELOG; docs/perf/vulkan-long-context.md)"
 
 [[row]]
 id = "radv-rdna4-q4k-decode-float"

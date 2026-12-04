@@ -181,6 +181,13 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # rows instead of 62208; 18816 B vs 31104 at 32 rows). Default: false (on for
 # discrete RDNA3 via built-in table rows).
 # "attn_flash.row_own" = false
+# Whether the hd=128 bound-f16 coopmat flash prefill takes attn_flash_sg (each
+# of 4 subgroups owns 16 query rows, O in accumulators, 16 KB shared, no
+# workgroup barrier in the key loop; bit-identical output, takes precedence over
+# attn_flash.row_own). Default: false (on for AMD RDNA4 under RADV via
+# radv-rdna4-flash-sg-rows and discrete AMD RDNA3 under AMD Windows via
+# amd-proprietary-rdna3-flash-sg-rows).
+# "attn_flash.sg_rows" = false
 # Whether a one-row Linear of a weight format takes the int8 decode GEMV; false
 # keeps it on the float GEMV. Unqualified ("mmv_mw.decode_int8") sets every format.
 # "mmv_mw.decode_int8@q4_k" = false

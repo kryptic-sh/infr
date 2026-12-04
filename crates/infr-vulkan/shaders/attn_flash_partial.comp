@@ -36,6 +36,7 @@
 #include "wave64.glsl"
 #include "flash_vtile.glsl"
 #include "flash_rescale.glsl"
+#include "flash_softmax.glsl"
 
 layout(local_size_x = (BM_TILE * 2), local_size_y = 1, local_size_z = 1) in;
 
@@ -209,18 +210,18 @@ void main() {
             float rmax = mrow[r];
             for (uint j = 0u; j < BN; j++) {
                 uint kpos = kv0 + j;
-                float s = (kpos > qpos || kpos >= pc.kv_len) ? -1e30 : Ss[r * BN + j] * scale;
+                float s = FLASH_SCORE(Ss[r * BN + j], kpos, qpos, pc.kv_len, scale);
                 Ss[r * BN + j] = s;
                 rmax = max(rmax, s);
             }
-            float cf = exp(mrow[r] - rmax);
+            float cf = FLASH_CORR(mrow[r], rmax);
             float rsum = 0.0;
             for (uint j = 0u; j < BN; j++) {
-                float p = exp(Ss[r * BN + j] - rmax);
+                float p = FLASH_P(Ss[r * BN + j], rmax);
                 Ps[r * BN + j] = float16_t(p);
                 rsum += p;
             }
-            lrow[r] = lrow[r] * cf + rsum;
+            lrow[r] = FLASH_SUM(lrow[r], cf, rsum);
             mrow[r] = rmax;
             corr[r] = cf;
         }

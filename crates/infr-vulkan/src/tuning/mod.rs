@@ -293,6 +293,8 @@ pub(crate) struct Tuning {
     /// `attn_flash.row_own`: the coopmat flash prefill keeps O in loop-carried accumulators
     /// (`attn_flash_own`) instead of the `Os` shared slab; bit-identical output.
     pub flash_row_own: bool,
+    /// `attn_flash.sg_rows`: the hd=128 split-K flash prefill takes `attn_flash_sg`.
+    pub flash_sg_rows: bool,
     /// `attn_pv.*`: the non-flash coopmat attention's P·V split.
     pub pv: AttnSplit,
     /// `attn_nc_fa.pv_unroll8`: the non-coopmat flash prefill takes its P·V-unrolled-by-8 builds

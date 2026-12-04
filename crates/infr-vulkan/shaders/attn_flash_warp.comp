@@ -9,7 +9,7 @@
 //
 // BM_TILE (query rows per workgroup) is a build-time knob: the shared scratch is Ss(BM*BN f32) +
 // Ps(BM*BN f16) + Os(BM*HD f32) + 3*BM f32 + the masked V tiles (BM/8 subgroups × 512 B,
-// flash_vtile.glsl) = BM*972 bytes. BM=64 → 62208 B needs a 64 KB shared device (AMD RADV);
+// attn_flash_vtile.glsl) = BM*972 bytes. BM=64 → 62208 B needs a 64 KB shared device (AMD RADV);
 // BM=32 → 31104 B fits NVIDIA (48 KB) / MoltenVK (32 KB). The recorder takes
 // BM=64 for a full tile when the device's maxComputeSharedMemorySize allows it, unless the tuning
 // parameter attn_flash.force_bm32 (set by a row where BM=32 is faster) holds it to BM=32; partial
@@ -40,9 +40,9 @@
 #extension GL_KHR_shader_subgroup_clustered : require
 #extension GL_EXT_control_flow_attributes : require
 #include "wave64.glsl"
-#include "flash_vtile.glsl"
-#include "flash_rescale.glsl"
-#include "flash_softmax.glsl"
+#include "attn_flash_vtile.glsl"
+#include "attn_flash_rescale.glsl"
+#include "attn_flash_softmax.glsl"
 
 // workgroup = WARPS_M*WARPS_N subgroups of 32 lanes = (BM/16)*2*32 = BM*4 threads.
 layout(local_size_x = (BM_TILE * 4), local_size_y = 1, local_size_z = 1) in;
@@ -114,7 +114,7 @@ shared float corr[BM];
 // 32-wide K-or-V column slab, reused K→V within a kv0 block. 4096 B (BN*32*2).
 shared float16_t KVstg[BN * 32u];
 #else
-// A masked V tile per subgroup (flash_vtile.glsl): WARPS_M * WARPS_N subgroups.
+// A masked V tile per subgroup (attn_flash_vtile.glsl): WARPS_M * WARPS_N subgroups.
 shared float16_t Vt[WARPS_M * WARPS_N * 256u];
 #endif
 
@@ -244,7 +244,7 @@ void main() {
         // warp owns the two 32-dim blocks in [warp_c*64, +64); its output tiles accumulate the full
         // kf 0,16,32,48 within the owning block (== direct order), re-using Os as the running O.
         // Keys from vlim on are masked for every row of the tile: staged as 0, since 0·V is NaN
-        // where V is not finite (flash_vtile.glsl).
+        // where V is not finite (attn_flash_vtile.glsl).
         uint vlim = min(pc.kv_len, qmax + 1u);
         for (uint dcol = 0u; dcol < HD; dcol += 32u) {
 #if defined(DEQUANT)
@@ -316,7 +316,7 @@ void main() {
             // A block holding keys masked for every row of this warp (past kv_len, or past its
             // rows' causal ends): their P is 0, but their V must not be read in. The same sums
             // in the same order, with the tile straddling vlim staged and the tiles past it
-            // skipped (flash_vtile.glsl).
+            // skipped (attn_flash_vtile.glsl).
             [[dont_unroll]] for (uint kf = 0u; kf < BN && kv0 + kf < vlim; kf += 16u) {
                 coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> A;
                 coopMatLoad(A, Ps, (warp_r * 16u) * BN + kf, BN,

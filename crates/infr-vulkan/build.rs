@@ -876,85 +876,69 @@ fn main() {
         // to exercise. Both builds and the shader itself (shaders/e2b_proj.comp) are gone too.
         ("matmul_f32", "matmul_f32", &[]),
         ("linear_res", "linear_res", &[]),
-        ("attention", "attention", &[]),
+        ("attn", "attention", &[]),
         ("attn_combine", "attn_combine", &[]),
         ("attn_combine", "attn_combine_live", &["-DUSE_LIVE"]),
         ("attn_live", "attn_live", &[]),
-        ("attention_kv", "attention_kv", &[]),
-        ("attention_kv", "attention_kv_dyn", &["-DUSE_PARAMS"]),
+        ("attn_kv", "attention_kv", &[]),
+        ("attn_kv", "attention_kv_dyn", &["-DUSE_PARAMS"]),
         // Per-head attention sinks (`Op::Attention::sinks`, deepseek4's `attn_sinks`): one extra
         // logit per head in the softmax max + denominator, no value contribution. ONE build — plain
         // f16 KV, static, bound (no Q8 / BDA / params twins): the adapter forces a sinks op onto
         // this scalar path and errors on the shapes it can't serve.
-        ("attention_kv", "attention_kv_sinks", &["-DSINKS"]),
+        ("attn_kv", "attention_kv_sinks", &["-DSINKS"]),
         // `Op::Attention::key_bias` (deepseek4 CSA's top-k mask, `Op::TopkMask`'s output): the same
         // ONE-build rule as SINKS above, and the two combine independently (`-DBIAS`, and
         // `-DSINKS -DBIAS` for CSA layers which carry both) — the mirror of `mla`'s
         // FREQ_FACTORS x KEY_BIAS axes.
-        ("attention_kv", "attention_kv_bias", &["-DBIAS"]),
-        (
-            "attention_kv",
-            "attention_kv_sinks_bias",
-            &["-DSINKS", "-DBIAS"],
-        ),
+        ("attn_kv", "attention_kv_bias", &["-DBIAS"]),
+        ("attn_kv", "attention_kv_sinks_bias", &["-DSINKS", "-DBIAS"]),
         // `Op::Attention::comp` (deepseek4's compressed CSA/HCA keys): the same ONE-build rule,
         // on the sinks and segment-bias axes V4 actually combines it with (HCA: sinks; CSA: sinks
         // and the top-k bias). The raw-side `-DBIAS` never combines with it.
-        ("attention_kv", "attention_kv_comp", &["-DCOMP"]),
+        ("attn_kv", "attention_kv_comp", &["-DCOMP"]),
         (
-            "attention_kv",
+            "attn_kv",
             "attention_kv_comp_bias",
             &["-DCOMP", "-DCOMP_BIAS"],
         ),
+        ("attn_kv", "attention_kv_comp_sinks", &["-DCOMP", "-DSINKS"]),
         (
-            "attention_kv",
-            "attention_kv_comp_sinks",
-            &["-DCOMP", "-DSINKS"],
-        ),
-        (
-            "attention_kv",
+            "attn_kv",
             "attention_kv_comp_sinks_bias",
             &["-DCOMP", "-DSINKS", "-DCOMP_BIAS"],
         ),
         // Planar Q8_0 KV cache: scalar dequant-on-read variants. K/V decouple (-DKQ8 / -DVQ8) → 3
         // quant combos for the STATIC scalar path; coupled-only for the record-once (dead for Q8).
-        ("attention_kv", "attention_kv_q8", &["-DKQ8", "-DVQ8"]),
-        ("attention_kv", "attention_kv_kq8", &["-DKQ8"]),
-        ("attention_kv", "attention_kv_vq8", &["-DVQ8"]),
+        ("attn_kv", "attention_kv_q8", &["-DKQ8", "-DVQ8"]),
+        ("attn_kv", "attention_kv_kq8", &["-DKQ8"]),
+        ("attn_kv", "attention_kv_vq8", &["-DVQ8"]),
         (
-            "attention_kv",
+            "attn_kv",
             "attention_kv_dyn_q8",
             &["-DKQ8", "-DVQ8", "-DUSE_PARAMS"],
         ),
         // KV-cache u64/BDA twins (#74, slice 1): `-DKV_BDA` reads the K/V cache by 64-bit device
         // address (kv_addr.glsl) instead of bound SSBOs at bindings 1/2 — the mirror of the weight
-        // side's `-DSTREAMED`. The bound builds above stay compiled — attention_kv stays DUAL-ARM (its
+        // side's `-DSTREAMED`. The bound builds above stay compiled — attn_kv stays DUAL-ARM (its
         // .comp also serves the quantized-KV-prefill scalar read off the dequant f16 scratch, which is
         // Activations with no device address → bound). Production forks to these when the KV buffers
         // report a device address (see Recorder::attention_kv_at / adapter.rs's `device_addr()` fork).
-        ("attention_kv", "attention_kv_bda", &["-DKV_BDA"]),
+        ("attn_kv", "attention_kv_bda", &["-DKV_BDA"]),
         (
-            "attention_kv",
+            "attn_kv",
             "attention_kv_dyn_bda",
             &["-DUSE_PARAMS", "-DKV_BDA"],
         ),
         (
-            "attention_kv",
+            "attn_kv",
             "attention_kv_q8_bda",
             &["-DKQ8", "-DVQ8", "-DKV_BDA"],
         ),
+        ("attn_kv", "attention_kv_kq8_bda", &["-DKQ8", "-DKV_BDA"]),
+        ("attn_kv", "attention_kv_vq8_bda", &["-DVQ8", "-DKV_BDA"]),
         (
-            "attention_kv",
-            "attention_kv_kq8_bda",
-            &["-DKQ8", "-DKV_BDA"],
-        ),
-        (
-            "attention_kv",
-            "attention_kv_vq8_bda",
-            &["-DVQ8", "-DKV_BDA"],
-        ),
-        (
-            "attention_kv",
+            "attn_kv",
             "attention_kv_dyn_q8_bda",
             &["-DKQ8", "-DVQ8", "-DUSE_PARAMS", "-DKV_BDA"],
         ),
@@ -1758,7 +1742,7 @@ fn main() {
         ),
         ("moe_accumulate", "moe_accumulate", &[]),
         ("moe_accumulate_scaled", "moe_accumulate_scaled", &[]),
-        ("native_mmv_id_q4k", "native_mmv_id_q4k", &[]),
+        ("native_mmv_id_q4_k", "native_mmv_id_q4k", &[]),
         // Int8 dp4a decode GEMV (m=1, NUM_ROWS=2): one .spv per (format, residual).
         ("native_mmv", "native_mmv_q4k", &["-DFMT_Q4K"]),
         (
@@ -2376,8 +2360,8 @@ fn main() {
             "native_mmv_mrow_iq4nl_m16",
             &["-DFMT_IQ4NL", "-DMRV=16"],
         ),
-        ("native_gemm_mmq_q4k", "native_gemm_mmq_q4k", &[]),
-        ("native_gemm_mmq_q6k", "native_gemm_mmq_q6k", &[]),
+        ("native_gemm_mmq_q4_k", "native_gemm_mmq_q4k", &[]),
+        ("native_gemm_mmq_q6_k", "native_gemm_mmq_q6k", &[]),
         // DENSE (non-expert-grid) builds of the remaining mmq dtypes — the non-coopmat prefill
         // GEMM tier (adapter.rs `nc_mmq`): on a device without a usable 16x16x16 f16 coopmat
         // (Intel Arc/ANV) but WITH packed int8 dot, dense prefill GEMMs of every
@@ -2388,7 +2372,7 @@ fn main() {
         // Q4_K-mmq arm); these 12 complete the set.
         ("native_gemm_mmq_q8_0", "native_gemm_mmq_q8_0", &[]),
         ("native_gemm_mmq_q5_0", "native_gemm_mmq_q5_0", &[]),
-        ("native_gemm_mmq_q5k", "native_gemm_mmq_q5k", &[]),
+        ("native_gemm_mmq_q5_k", "native_gemm_mmq_q5k", &[]),
         ("native_gemm_mmq_q5_1", "native_gemm_mmq_q5_1", &[]),
         ("native_gemm_mmq_q2_k", "native_gemm_mmq_q2_k", &[]),
         ("native_gemm_mmq_q3_k", "native_gemm_mmq_q3_k", &[]),
@@ -2685,7 +2669,7 @@ fn main() {
         // same INFR_F8_COOPMAT=1 + INFR_F8_PREPACK=1.
         ("repack_q8_to_f8", "repack_q8_to_f8", &[]),
         (
-            "native_gemm_mmq_q4k",
+            "native_gemm_mmq_q4_k",
             "native_gemm_mmq_q4k_xp",
             &["-DEXPERT_GRID"],
         ),
@@ -2698,18 +2682,18 @@ fn main() {
             // Doubling BN to 128 halves that As traffic and halves the workgroup count, without
             // adding a second row tile (which is what makes `_xp32*` lose here — it re-reads the
             // much larger weight bank). THREADS = (64/4)·(128/4) = 512. Needs n%128.
-            "native_gemm_mmq_q4k",
+            "native_gemm_mmq_q4_k",
             "native_gemm_mmq_q4k_xp128",
             &["-DEXPERT_GRID", "-DBN_TILE=128u"],
         ),
         (
-            "native_gemm_mmq_q6k",
+            "native_gemm_mmq_q6_k",
             "native_gemm_mmq_q6k_xp",
             &["-DEXPERT_GRID"],
         ),
         (
             // BN=128 wide-N twin of the default BM=64 expert tile — see q4k_xp128 above.
-            "native_gemm_mmq_q6k",
+            "native_gemm_mmq_q6_k",
             "native_gemm_mmq_q6k_xp128",
             &["-DEXPERT_GRID", "-DBN_TILE=128u"],
         ),
@@ -2724,7 +2708,7 @@ fn main() {
             &["-DEXPERT_GRID"],
         ),
         (
-            "native_gemm_mmq_q5k",
+            "native_gemm_mmq_q5_k",
             "native_gemm_mmq_q5k_xp",
             &["-DEXPERT_GRID"],
         ),
@@ -2824,7 +2808,7 @@ fn main() {
         // (128 experts, ~32/expert) still gets BM=64 by default at pp512, so this is additive, not
         // a blanket swap.
         (
-            "native_gemm_mmq_q4k",
+            "native_gemm_mmq_q4_k",
             "native_gemm_mmq_q4k_xp32",
             &["-DEXPERT_GRID", "-DBM_TILE=32u"],
         ),
@@ -2833,12 +2817,12 @@ fn main() {
             // count and the per-output As staging at the shallow-k (k=512-768) 256-expert
             // down shapes. Selected by matmul_mmq_experts when n%128==0 (Ornith-35B pp512
             // +6.5%, Qwen3.6-35B +4.5%, measured interleaved); n%128!=0 keeps the BN=64 tile.
-            "native_gemm_mmq_q4k",
+            "native_gemm_mmq_q4_k",
             "native_gemm_mmq_q4k_xp32w",
             &["-DEXPERT_GRID", "-DBM_TILE=32u", "-DBN_TILE=128u"],
         ),
         (
-            "native_gemm_mmq_q6k",
+            "native_gemm_mmq_q6_k",
             "native_gemm_mmq_q6k_xp32",
             &["-DEXPERT_GRID", "-DBM_TILE=32u"],
         ),
@@ -2847,7 +2831,7 @@ fn main() {
             // count and the per-output As staging at the shallow-k (k=512-768) 256-expert
             // down shapes. Selected by matmul_mmq_experts when n%128==0 (Ornith-35B pp512
             // +6.5%, Qwen3.6-35B +4.5%, measured interleaved); n%128!=0 keeps the BN=64 tile.
-            "native_gemm_mmq_q6k",
+            "native_gemm_mmq_q6_k",
             "native_gemm_mmq_q6k_xp32w",
             &["-DEXPERT_GRID", "-DBM_TILE=32u", "-DBN_TILE=128u"],
         ),
@@ -2862,7 +2846,7 @@ fn main() {
             &["-DEXPERT_GRID", "-DBM_TILE=32u"],
         ),
         (
-            "native_gemm_mmq_q5k",
+            "native_gemm_mmq_q5_k",
             "native_gemm_mmq_q5k_xp32",
             &["-DEXPERT_GRID", "-DBM_TILE=32u"],
         ),
@@ -3010,32 +2994,32 @@ fn main() {
             &["-DEXPERT_GRID", "-DPAGED", "-DBM_TILE=32u"],
         ),
         (
-            "native_gemm_mmq_q4k",
+            "native_gemm_mmq_q4_k",
             "native_gemm_mmq_q4k_xpg",
             &["-DEXPERT_GRID", "-DPAGED"],
         ),
         (
-            "native_gemm_mmq_q4k",
+            "native_gemm_mmq_q4_k",
             "native_gemm_mmq_q4k_xpg32",
             &["-DEXPERT_GRID", "-DPAGED", "-DBM_TILE=32u"],
         ),
         (
-            "native_gemm_mmq_q5k",
+            "native_gemm_mmq_q5_k",
             "native_gemm_mmq_q5k_xpg",
             &["-DEXPERT_GRID", "-DPAGED"],
         ),
         (
-            "native_gemm_mmq_q5k",
+            "native_gemm_mmq_q5_k",
             "native_gemm_mmq_q5k_xpg32",
             &["-DEXPERT_GRID", "-DPAGED", "-DBM_TILE=32u"],
         ),
         (
-            "native_gemm_mmq_q6k",
+            "native_gemm_mmq_q6_k",
             "native_gemm_mmq_q6k_xpg",
             &["-DEXPERT_GRID", "-DPAGED"],
         ),
         (
-            "native_gemm_mmq_q6k",
+            "native_gemm_mmq_q6_k",
             "native_gemm_mmq_q6k_xpg32",
             &["-DEXPERT_GRID", "-DPAGED", "-DBM_TILE=32u"],
         ),
@@ -3094,12 +3078,12 @@ fn main() {
         ("quant_q8", "quant_q8_lo", &["-DLO"]),
         // The dense mmq tiles that read both codes against one staged weight tile (`-DACT_LO`).
         (
-            "native_gemm_mmq_q4k",
+            "native_gemm_mmq_q4_k",
             "native_gemm_mmq_q4k_lo",
             &["-DACT_LO"],
         ),
         (
-            "native_gemm_mmq_q6k",
+            "native_gemm_mmq_q6_k",
             "native_gemm_mmq_q6k_lo",
             &["-DACT_LO"],
         ),
@@ -3124,28 +3108,28 @@ fn main() {
             &["-DACT_LO"],
         ),
         (
-            "native_gemm_mmq_q5k",
+            "native_gemm_mmq_q5_k",
             "native_gemm_mmq_q5k_lo",
             &["-DACT_LO"],
         ),
         ("quant_q8", "quant_q8_gather_hi", &["-DGATHER", "-DHI"]),
         (
-            "native_gemm_mmq_q4k",
+            "native_gemm_mmq_q4_k",
             "native_gemm_mmq_q4k_xp_hi",
             &["-DEXPERT_GRID", "-DACT_HI"],
         ),
         (
-            "native_gemm_mmq_q4k",
+            "native_gemm_mmq_q4_k",
             "native_gemm_mmq_q4k_xp128_hi",
             &["-DEXPERT_GRID", "-DBN_TILE=128u", "-DACT_HI"],
         ),
         (
-            "native_gemm_mmq_q4k",
+            "native_gemm_mmq_q4_k",
             "native_gemm_mmq_q4k_xp32_hi",
             &["-DEXPERT_GRID", "-DBM_TILE=32u", "-DACT_HI"],
         ),
         (
-            "native_gemm_mmq_q4k",
+            "native_gemm_mmq_q4_k",
             "native_gemm_mmq_q4k_xp32w_hi",
             &[
                 "-DEXPERT_GRID",
@@ -3155,22 +3139,22 @@ fn main() {
             ],
         ),
         (
-            "native_gemm_mmq_q6k",
+            "native_gemm_mmq_q6_k",
             "native_gemm_mmq_q6k_xp_hi",
             &["-DEXPERT_GRID", "-DACT_HI"],
         ),
         (
-            "native_gemm_mmq_q6k",
+            "native_gemm_mmq_q6_k",
             "native_gemm_mmq_q6k_xp128_hi",
             &["-DEXPERT_GRID", "-DBN_TILE=128u", "-DACT_HI"],
         ),
         (
-            "native_gemm_mmq_q6k",
+            "native_gemm_mmq_q6_k",
             "native_gemm_mmq_q6k_xp32_hi",
             &["-DEXPERT_GRID", "-DBM_TILE=32u", "-DACT_HI"],
         ),
         (
-            "native_gemm_mmq_q6k",
+            "native_gemm_mmq_q6_k",
             "native_gemm_mmq_q6k_xp32w_hi",
             &[
                 "-DEXPERT_GRID",
@@ -3910,7 +3894,7 @@ fn main() {
             "native_gemv_id"
             | "native_gemv_id_multi"
             | "native_gemv_id_multi_sg"
-            | "native_mmv_id_q4k" => !defines.iter().any(|d| d == "-DPAGED"),
+            | "native_mmv_id_q4_k" => !defines.iter().any(|d| d == "-DPAGED"),
             // The float-weight resident family: the dedicated f16/bf16 linear GEMVs (typed
             // buffer_reference reads — see linear_f16.comp's STREAMED doc), the mrow/vec4-tiled
             // `linear_f32r` family, and the non-coopmat fma prefill GEMM. `linear_f32.comp` (the
@@ -3979,7 +3963,7 @@ fn main() {
         match src {
             "native_gemm_i8cm_q8_0" | "repack_q8_to_f8" => true,
             "native_gemm_warp" => defines.iter().any(|d| d == "-DCM_M=8" || d == "-DBF16CM"),
-            "native_gemm_mmq_q4k" | "native_gemm_mmq_q6k" => defines.is_empty(),
+            "native_gemm_mmq_q4_k" | "native_gemm_mmq_q6_k" => defines.is_empty(),
             _ => false,
         }
     };

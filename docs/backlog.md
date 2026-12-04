@@ -449,7 +449,7 @@ in `docs/perf/devices/rx7900xtx-radv.md`.
 Linux RDNA4 rows are landed on `main`.
 
 **Status on `main`:** `attn_flash_sg.comp` (`attn_flash.sg_rows`, ported from
-`rdna4-linux/flash-sg-rows` `63e6006b`) and `flash_softmax.glsl` (with
+`rdna4-linux/flash-sg-rows` `63e6006b`) and `attn_flash_softmax.glsl` (with
 `precise float fs_s` so LLPC does not contract `raw * scale - fs_rmax`
 differently between register-held and shared-memory scores) are landed on `main`
 and bit-identical to `attn_flash_warp`, `attn_flash_warp_bm32` and
@@ -476,19 +476,13 @@ the loss here and close).
 **Kind:** low-priority naming cleanup in `crates/infr-vulkan/shaders/` (and
 their `build.rs` / `gemm.rs` / `shader_builtin_lint.rs` / doc references).
 
-The `.comp` vs `.glsl` split is consistent across all files, but four legacy
-filename patterns drift from the current conventions (`AGENTS.md`, "Naming"):
+The `attention*` → `attn_*`, K-quant underscore (`q4_k`/`q5_k`/`q6_k`), and
+flash include (`attn_flash_*.glsl`) renames are done. One legacy filename
+pattern still drifts from the current conventions (`AGENTS.md`, "Naming"):
 
-- **`attention*` vs `attn_*`:** `attention.comp` and `attention_kv.comp` spell
-  out `attention` while the other 22 attention kernels use `attn_*`.
-- **K-quant underscore in `native_gemm_mmq_*`:** `native_gemm_mmq_q2_k.comp` and
-  `native_gemm_mmq_q3_k.comp` use an underscore, while `q4k`, `q5k`, `q6k` (and
-  `native_mmv_id_q4k.comp`) omit it.
 - **Float GEMV/GEMM prefixes:** older float kernels use `linear_*.comp`,
   `matmul_f32.comp`, and `gemm_*.comp` alongside the newer `native_gemv*.comp` /
   `native_mmv*.comp` / `native_gemm*.comp` families.
-- **Flash includes:** `flash_rescale.glsl`, `flash_softmax.glsl`, and
-  `flash_vtile.glsl` omit the `attn_` prefix used by `attn_flash_*.comp`.
 
 ### B-PERF-MODEL-SET — the perf A/B set must cover gemma and ternary models (owner, 2026-12-02)
 
@@ -1182,10 +1176,10 @@ it is the AMD Windows driver's `tanh`.
 - **Fixed: the coopmat flash prefill, keys masked for a whole subgroup.** The
   direct-read arms of `attn_flash`, `attn_flash_warp`, `attn_flash_partial` and
   `attn_flash_reg` (every tile and `_bda` build) stage a 16-key V tile through
-  shared memory (`flash_vtile.glsl`) with zeros for keys at or past `kv_len` or
-  past the causal end of all 16 rows of the subgroup, so they no longer read V
-  past `kv_len`; a tile wholly past them is skipped. The `-DSTAGE` builds (f16
-  and dequant) zero the keys past the last row of the whole tile.
+  shared memory (`attn_flash_vtile.glsl`) with zeros for keys at or past
+  `kv_len` or past the causal end of all 16 rows of the subgroup, so they no
+  longer read V past `kv_len`; a tile wholly past them is skipped. The `-DSTAGE`
+  builds (f16 and dequant) zero the keys past the last row of the whole tile.
   `attention_prefill_flash_masked_nonfinite_v` plants the values, in f16 caches
   and in quantized ones (a non-finite block scale).
 - **Fixed: the non-FA P·V, keys masked for a whole tile.** `attn_pv` and
@@ -6500,10 +6494,10 @@ plausible wrong numbers, and there is no caller yet to justify the fan-out — b
 the V4 wiring slice inherits the list. Every refusal below is a loud error, not
 a silent fallback.
 
-- **`Op::Attention { sinks }` on Vulkan** runs only `attention_kv.comp`'s
-  `-DSINKS` build: f16 K/V, bound descriptors, static recording, causal/SWA.
-  Refused: a Q8_0 or any other non-f16 cache (the dequant→f16 prepass sits below
-  the early return that routes to the sinks kernel), and `AttnMask::Canvas`.
+- **`Op::Attention { sinks }` on Vulkan** runs only `attn_kv.comp`'s `-DSINKS`
+  build: f16 K/V, bound descriptors, static recording, causal/SWA. Refused: a
+  Q8_0 or any other non-f16 cache (the dequant→f16 prepass sits below the early
+  return that routes to the sinks kernel), and `AttnMask::Canvas`.
   `decode_eligible` also returns false for any graph containing a sinks op, so a
   V4 decode loses the record-once replay tape. Nothing routes to flash,
   non-FA-coopmat, split-K or the mrows tier, so a sinks layer runs the scalar
@@ -6511,9 +6505,9 @@ a silent fallback.
   exists to avoid. A perf pass means teaching at least `attn_partial` +
   `attn_combine` the sink (it folds cleanly into the combine's final `(m, l)`,
   which is where the split-K partials already merge).
-- **`Op::Attention { comp }` on Vulkan** (2026-11-16) is `attention_kv.comp`'s
-  four `-DCOMP` builds (with and without sinks and the segment bias): f16 raw
-  and compressed caches, head dim up to `ATTN_KV_MAX_HD`, static recording only
+- **`Op::Attention { comp }` on Vulkan** (2026-11-16) is `attn_kv.comp`'s four
+  `-DCOMP` builds (with and without sinks and the segment bias): f16 raw and
+  compressed caches, head dim up to `ATTN_KV_MAX_HD`, static recording only
   (`decode_eligible` refuses it). It is the scalar one-workgroup-per-(row, head)
   kernel and attends EVERY visible compressed key, masking the unselected ones
   with the bias, so a CSA layer's cost grows with `n_visible` (ctx/4) where the
@@ -8117,7 +8111,7 @@ Coverage gaps, stated plainly:
   for itself, so a wrong guess costs nothing, but no patched module has ever
   been compiled by a non-AMD driver.
 - **Broader Q4_K performance and portability coverage.** The packed-word
-  `native_gemm_mmq_q4k.comp` optimization has only been measured on cached
+  `native_gemm_mmq_q4_k.comp` optimization has only been measured on cached
   Qwen3-0.6B Q4_K_M with the Windows AMD RDNA2 iGPU. Other small models,
   drivers/vendors and Linux GPU execution remain unverified. The entire ignored
   GPU suite was deliberately not run because its dGPU-sized probes can exceed
@@ -8586,10 +8580,10 @@ migration out of proportion to the defect:
 - **`attn_combine.comp` and the flash kernels (perf / DRY).** `attn_combine`
   recomputes `mm` / `l` over all `nch` in every lane; the causal-mask +
   online-softmax block is copy-pasted across the flash kernels (the
-  shared-memory O rescale pass after it is one include, `flash_rescale.glsl`);
-  ring `RROW` / `rcap` and the Q8 / f16 vec4 readers are duplicated. Deferred
-  because `attn_combine` is dispatched without a pinned subgroup size (a
-  subgroup reduce would be wrong on a 16-lane device without
+  shared-memory O rescale pass after it is one include,
+  `attn_flash_rescale.glsl`); ring `RROW` / `rcap` and the Q8 / f16 vec4 readers
+  are duplicated. Deferred because `attn_combine` is dispatched without a pinned
+  subgroup size (a subgroup reduce would be wrong on a 16-lane device without
   `requiredSubgroupSize = 32`), the `l` reduce is only within-tolerance rather
   than byte-identical, and an include-refactor of the flash mask / rescale would
   perturb their numerics.

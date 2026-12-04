@@ -777,7 +777,7 @@ pub(crate) mod tests {
     }
 
     /// Host causal GQA attention with a standard softmax: q `[t, nh, hd]`, k/v `[t, nkv, hd]` →
-    /// `[t, nh, hd]`, as `attention.comp` computes it with an online one.
+    /// `[t, nh, hd]`, as `attn.comp` computes it with an online one.
     pub(crate) fn host_attention(
         q: &[f32],
         k: &[f32],

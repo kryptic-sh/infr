@@ -322,7 +322,7 @@ fn assert_native_k(kernel: &str, in_f: usize) {
 /// `rope_wg_matches_shader` fails on a drift.
 pub(crate) const ROPE_WG: usize = 64;
 
-/// Threads per `attention.comp` workgroup, one per (token, head), as [`ROPE_WG`] is for rope.
+/// Threads per `attn.comp` workgroup, one per (token, head), as [`ROPE_WG`] is for rope.
 /// MIRRORS the shader's `local_size_x`; `attention_wg_matches_shader` fails on a drift.
 pub(crate) const ATTENTION_WG: usize = 64;
 
@@ -6331,7 +6331,7 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// [`Self::attention_kv`] plus per-head ATTENTION SINKS (`attention_kv.comp`'s -DSINKS build,
+    /// [`Self::attention_kv`] plus per-head ATTENTION SINKS (`attn_kv.comp`'s -DSINKS build,
     /// `Op::Attention::sinks`): `sinks[nh]` f32 binds at slot 3 (output last at 4), and each head's
     /// sink logit joins the softmax max and denominator without contributing a value row.
     ///
@@ -6390,7 +6390,7 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// [`Self::attention_kv`] plus an additive per-(row, key) score BIAS (`attention_kv.comp`'s
+    /// [`Self::attention_kv`] plus an additive per-(row, key) score BIAS (`attn_kv.comp`'s
     /// -DBIAS build, `Op::Attention::key_bias`): `bias[q_len, kv_len]` f32 binds at slot 3 (output
     /// last at 4), added to each key's scaled score before the softmax max — deepseek4 CSA's top-k
     /// mask. Same f16-KV-only, static, bound restriction as [`Self::attention_kv_sinks`].
@@ -6445,7 +6445,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// [`Self::attention_kv_sinks`] plus [`Self::attention_kv_bias`]'s score bias, both at once
-    /// (`attention_kv.comp`'s `-DSINKS -DBIAS` build) — DeepSeek V4's CSA layers, which carry
+    /// (`attn_kv.comp`'s `-DSINKS -DBIAS` build) — DeepSeek V4's CSA layers, which carry
     /// `attn_sinks` AND the lightning indexer's top-k mask on the SAME attention. `sinks[nh]` binds
     /// at slot 3, `bias[q_len, kv_len]` at slot 4, output last at 5.
     #[allow(clippy::too_many_arguments)]
@@ -6500,7 +6500,7 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// [`Self::attention_kv`] plus DeepSeek V4's COMPRESSED key segment (`attention_kv.comp`'s
+    /// [`Self::attention_kv`] plus DeepSeek V4's COMPRESSED key segment (`attn_kv.comp`'s
     /// `-DCOMP` builds, `Op::Attention::comp`): `comp[comp_len, nkv*hd]` f16 is attended after the
     /// raw keys in the same online softmax, block `j` visible to the row at `p` iff
     /// `j < (p + 1) / comp_ratio`, and serves as its own values. `sinks[nh]` (optional) binds at
@@ -6844,7 +6844,7 @@ impl<'a> Recorder<'a> {
     ) {
         let mpad = (n.div_ceil(64) * 64) as u32;
         // The `Off` builds load whole K tiles straight from the bound buffer with no kv_len guard
-        // (their V tiles past kv_len are staged as zeros, flash_vtile.glsl; the staged builds
+        // (their V tiles past kv_len are staged as zeros, attn_flash_vtile.glsl; the staged builds
         // guard both), so K must cover the padded rows.
         if matches!(stage, FlashStage::Off) {
             let kv_bytes = kv_len.div_ceil(FLASH_KV_TILE) * FLASH_KV_TILE * nkv * hd * 2;
@@ -13171,10 +13171,10 @@ mod tests {
 
     #[test]
     fn attention_wg_matches_shader() {
-        let src = include_str!("../shaders/attention.comp");
+        let src = include_str!("../shaders/attn.comp");
         let want =
             format!("layout(local_size_x = {ATTENTION_WG}, local_size_y = 1, local_size_z = 1)");
-        assert!(src.contains(&want), "attention.comp lacks `{want}`");
+        assert!(src.contains(&want), "attn.comp lacks `{want}`");
     }
 
     #[test]
@@ -15241,7 +15241,7 @@ mod tests {
     }
 
     // Reference attention. `window`>0 = sliding-window lower bound (gemma SWA); `scale_in`>0 overrides
-    // the default 1/√hd (gemma4 = 1.0). Matches attention_kv.comp and attn_softmax.comp semantics.
+    // the default 1/√hd (gemma4 = 1.0). Matches attn_kv.comp and attn_softmax.comp semantics.
     #[allow(clippy::too_many_arguments)]
     fn attn_kv_cpu(
         q: &[f32],

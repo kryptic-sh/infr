@@ -191,12 +191,12 @@ and the `dsv4_model` fixture.
    is `[rows, len]`, which is `Op::TopkMask`'s output at `kv_len = len`. It
    requires `key_bias: None` and a causal or sliding-window mask
    (`check_attention`). CPU, and Vulkan through `-DCOMP` builds of
-   `attention_kv.comp` (f16 caches, head dim up to 512, static recording only);
-   Metal refuses it. `None` leaves every backend on today's path: the
-   attention_kv builds without `-DCOMP` compile to byte-identical SPIR-V, and
-   the CPU arm's raw-key arithmetic is unchanged. Declined: copying both
-   segments into one scratch cache (the Vulkan sinks kernel refuses a canvas
-   mask, and it copies about ctx/4 rows per layer per step).
+   `attn_kv.comp` (f16 caches, head dim up to 512, static recording only); Metal
+   refuses it. `None` leaves every backend on today's path: the attention_kv
+   builds without `-DCOMP` compile to byte-identical SPIR-V, and the CPU arm's
+   raw-key arithmetic is unchanged. Declined: copying both segments into one
+   scratch cache (the Vulkan sinks kernel refuses a canvas mask, and it copies
+   about ctx/4 rows per layer per step).
 5. **`Op::LightningIndexer` gains a block ratio:** done in S4a/S4b —
    `block_ratio`, key `j` eligible iff `j < (abs+1)/block_ratio`; 1 keeps V3.2
    bit for bit. The V4 emit passes the LID cache as `k_cache` (one 128-wide f16
@@ -260,7 +260,7 @@ canvas, sinks, `key_bias`, both, the V4 one-cache shape; head dims 48 to 512;
 prefill and decode) and three `Op::LightningIndexer` shapes on CPU, Vulkan0 and
 Vulkan1 from the pre-change tree; the changed tree, with `comp: None` and
 `block_ratio: 1`, reproduced every one. Separately, the fifteen existing
-`attention_kv.comp` builds compile to byte-identical SPIR-V before and after
+`attn_kv.comp` builds compile to byte-identical SPIR-V before and after
 (compiled with `build.rs`'s `glslc` flags and hashed).
 
 ### S5 and S6: what was built, and what breaking it showed (2026-11-16)

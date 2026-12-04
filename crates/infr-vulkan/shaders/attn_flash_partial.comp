@@ -6,7 +6,7 @@
 // m (running max), l (running sum). attn_flash_combine merges splits per (row,head). No race: each
 // partial writes a disjoint [split] slice; combine only reads. Q/K/V f16, partials f32. hd%16,hd<=128.
 // BM_TILE (query rows/tile) is a build knob: shared scratch = BM*940 B (with the masked V tiles,
-// flash_vtile.glsl; the -DSTAGE builds have the slab below instead). BM=64 → 60160 B (64 KB
+// attn_flash_vtile.glsl; the -DSTAGE builds have the slab below instead). BM=64 → 60160 B (64 KB
 // device); BM=32 → 30080 B (NVIDIA 48 KB / MoltenVK 32 KB). Recorder picks the tile from
 // maxComputeSharedMemorySize; workgroup = (BM/16) subgroups of 32. (See attn_flash_warp.comp.)
 //
@@ -34,9 +34,9 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_KHR_shader_subgroup_basic : require
 #include "wave64.glsl"
-#include "flash_vtile.glsl"
-#include "flash_rescale.glsl"
-#include "flash_softmax.glsl"
+#include "attn_flash_vtile.glsl"
+#include "attn_flash_rescale.glsl"
+#include "attn_flash_softmax.glsl"
 
 layout(local_size_x = (BM_TILE * 2), local_size_y = 1, local_size_z = 1) in;
 
@@ -103,7 +103,7 @@ shared float corr[BM];
 // 32-wide K-or-V column slab, reused K→V within a kv0 block. 4096 B (BN*32*2).
 shared float16_t KVstg[BN * 32u];
 #else
-shared float16_t Vt[(BM / 16u) * 256u]; // a masked V tile per subgroup (flash_vtile.glsl)
+shared float16_t Vt[(BM / 16u) * 256u]; // a masked V tile per subgroup (attn_flash_vtile.glsl)
 #endif
 
 void main() {
@@ -232,7 +232,7 @@ void main() {
 #if defined(STAGE)
         // ---- PV (staged): O += P·V. Stage a 32-wide V out-dim slab; two out-dim tiles per slab. ----
         // Keys from vlim on are masked for every row of the tile: staged as 0, since 0·V is NaN
-        // where V is not finite (flash_vtile.glsl).
+        // where V is not finite (attn_flash_vtile.glsl).
         uint vlim = min(pc.kv_len, qmax + 1u);
         for (uint dcol = 0u; dcol < hd; dcol += 32u) {
 #if defined(DEQUANT)
@@ -294,7 +294,7 @@ void main() {
                 // A block holding keys masked for every row of this subgroup (past kv_len, or
                 // past its rows' causal ends): their P is 0, but their V must not be read in.
                 // The same sums in the same order, with the tile straddling vlim staged and the
-                // tiles past it skipped (flash_vtile.glsl).
+                // tiles past it skipped (attn_flash_vtile.glsl).
                 for (uint kf = 0u; kf < BN && kv0 + kf < vlim; kf += 16u) {
                     coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> A;
                     coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> B;

@@ -6,7 +6,7 @@
 // multiply (thread owns its row). hd=128 specialized. Split-K over kv via gl_WorkGroupID.y; emits
 // un-normalized partials (Of, m, l) for attn_flash_combine. sg32.
 // BR_TILE (query rows/tile) is a build knob: shared = sfsh(BR*BC f32) + Psh(BR*BC f16) +
-// pvsh((BR/16)*256 f32) + 3*BR + Vt((BR/16)*256 f16, flash_vtile.glsl) = BR*492 B. BR=128 →
+// pvsh((BR/16)*256 f32) + 3*BR + Vt((BR/16)*256 f16, attn_flash_vtile.glsl) = BR*492 B. BR=128 →
 // 62976 B (needs a 64 KB device); BR=64 → 31488 B (fits NVIDIA 48 KB / MoltenVK 32 KB). The
 // recorder picks the tile from
 // maxComputeSharedMemorySize. BR only scales WARPS_M / workgroup size / shared arrays — the
@@ -22,8 +22,8 @@
 #extension GL_KHR_shader_subgroup_clustered : require
 #extension GL_EXT_control_flow_attributes : require
 #include "wave64.glsl"
-#include "flash_vtile.glsl"
-#include "flash_softmax.glsl"
+#include "attn_flash_vtile.glsl"
+#include "attn_flash_softmax.glsl"
 
 // workgroup = WARPS_M*WARPS_N subgroups of 32 = (BR/32)*2*32 = BR*2 threads.
 layout(local_size_x = (BR_TILE * 2), local_size_y = 1, local_size_z = 1) in;
@@ -75,7 +75,7 @@ shared float pvsh[(BR_TILE / 16u) * 256u]; // per-subgroup PV tile (16×16), one
 shared float mrow[BR];
 shared float lrow[BR];
 shared float corr[BR];
-shared float16_t Vt[(BR_TILE / 16u) * 256u]; // a masked V tile per subgroup (flash_vtile.glsl)
+shared float16_t Vt[(BR_TILE / 16u) * 256u]; // a masked V tile per subgroup (attn_flash_vtile.glsl)
 
 // The P·V of one block: subgroup sg computes panel sg (rows [sg*16,+16)) × HD, 8 col-tiles,
 // loading each 16-key V tile with LOADV(Vm, bc, ct) and summing only the tiles LIVE(bc) keeps.
@@ -215,7 +215,7 @@ void main() {
             // A block holding keys masked for every row of this panel (past kv_len, or past its
             // rows' causal ends): their P is 0, but their V must not be read in. The same sums
             // in the same order, with the tile straddling vlim staged and the tiles past it
-            // skipped (flash_vtile.glsl).
+            // skipped (attn_flash_vtile.glsl).
             REG_PV(REG_V_MASKED, REG_BELOW_VLIM)
         }
         barrier();

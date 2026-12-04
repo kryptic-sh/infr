@@ -3545,7 +3545,7 @@ impl VulkanBackend {
         if has_push_descriptor {
             ext_ptrs.push(c"VK_KHR_push_descriptor".as_ptr());
         }
-        // The int8 dp4a decode GEMVs (native_mmv.comp, native_mmv_mrow.comp, native_mmv_id_q4k.comp,
+        // The int8 dp4a decode GEMVs (native_mmv.comp, native_mmv_mrow.comp, native_mmv_id_q4_k.comp,
         // mul_mat_vec_q.comp's dotPacked builtins) compile to SPIR-V with the DotProduct /
         // DotProductInput4x8BitPacked capabilities, which VUID-VkShaderModuleCreateInfo-pCode-08740
         // requires `shaderIntegerDotProduct` to be enabled on the DEVICE for — not just detected.

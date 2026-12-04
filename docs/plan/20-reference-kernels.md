@@ -111,8 +111,8 @@ against an f64 reference, and none of the f32 variants is compensated;
 `attn_qk*` declare `float16_t` or `f16vec4` Q bindings, and `rope.comp` /
 `qk_norm_rope.comp` write f16 **[R]**. The CPU reference keeps Q in f32 and
 widens the f16 KV cache exactly (`infr_cpu::attn_kv::kv_prefix_f32`) **[R]**.
-The f32 `attention.comp` exists, but only the op tests call it, with one thread
-per (token, head) and `hd <= 128`.
+The f32 `attn.comp` exists, but only the op tests call it, with one thread per
+(token, head) and `hd <= 128`.
 
 - **Prefill ladder** (adapter `Op::Attention` arm): coopmat flash `attn_flash*`
   and non-flash coopmat `attn_qk` / `softmax` / `attn_pv`; `attn_nc_fa`; the

@@ -5,7 +5,7 @@
 // per query tile instead of the full m×kv scores round-tripping HBM 4×. Q/K/V f16, O f32. Causal
 // mask via absolute positions. GQA: head h → kv head h/(nh/nkv). hd%16, hd<=128. sg32.
 // BM_TILE (query rows/tile) is a build knob: shared scratch = BM*940 B (with the masked V tiles,
-// flash_vtile.glsl). BM=64 → 60160 B (needs a 64 KB device); BM=32 → 30080 B (fits NVIDIA 48 KB /
+// attn_flash_vtile.glsl). BM=64 → 60160 B (needs a 64 KB device); BM=32 → 30080 B (fits NVIDIA 48 KB /
 // MoltenVK 32 KB). The recorder picks the tile
 // from maxComputeSharedMemorySize; workgroup = (BM/16) subgroups of 32. (See attn_flash_warp.comp.)
 #ifndef BM_TILE
@@ -17,9 +17,9 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_KHR_shader_subgroup_basic : require
 #include "wave64.glsl"
-#include "flash_vtile.glsl"
-#include "flash_rescale.glsl"
-#include "flash_softmax.glsl"
+#include "attn_flash_vtile.glsl"
+#include "attn_flash_rescale.glsl"
+#include "attn_flash_softmax.glsl"
 
 layout(local_size_x = (BM_TILE * 2), local_size_y = 1, local_size_z = 1) in;
 
@@ -45,7 +45,7 @@ shared float Os[BM * 128u];    // O accumulator (hd <= 128)
 shared float mrow[BM];         // running row max
 shared float lrow[BM];         // running row sum
 shared float corr[BM];         // per-row rescale for the current block
-shared float16_t Vt[(BM / 16u) * 256u]; // a masked V tile per subgroup (flash_vtile.glsl)
+shared float16_t Vt[(BM / 16u) * 256u]; // a masked V tile per subgroup (attn_flash_vtile.glsl)
 
 void main() {
     uint qt = gl_WorkGroupID.x / pc.nh;
@@ -135,7 +135,7 @@ void main() {
                 // A block holding keys masked for every row of this subgroup (past kv_len, or
                 // past its rows' causal ends): their P is 0, but their V must not be read in.
                 // The same sums in the same order, with the tile straddling vlim staged and the
-                // tiles past it skipped (flash_vtile.glsl).
+                // tiles past it skipped (attn_flash_vtile.glsl).
                 for (uint kf = 0u; kf < BN && kv0 + kf < vlim; kf += 16u) {
                     coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> A;
                     coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> B;

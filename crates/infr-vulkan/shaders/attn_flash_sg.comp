@@ -6,11 +6,11 @@
 //
 // Same sums as attn_flash_warp, in the same order, so the output is bit-identical to it on the
 // same device: 64-key blocks over the same split-K ranges; S = Q.K^T accumulated over the head
-// dim in 16-wide steps from 0; the online softmax of flash_softmax.glsl, run by the same
+// dim in 16-wide steps from 0; the online softmax of attn_flash_softmax.glsl, run by the same
 // 4-lane clusters (each subgroup runs it twice, rows 0-7 then 8-15 of its 16); P rounded to f16;
 // O scaled by the correction in f32 (skipped where every correction of the subgroup is exactly
 // 1.0) and then P.V added over keys 0, 16, 32, 48; masked V tiles staged as zeros
-// (flash_vtile.glsl). Only the tile's split between subgroups differs, and a subgroup's key
+// (attn_flash_vtile.glsl). Only the tile's split between subgroups differs, and a subgroup's key
 // loop ends at its own rows' causal end: a block past it is masked for all of those rows, and
 // for a row that has seen a key it leaves the row's state as it was (correction exp(0) = 1,
 // every P exp(-1e30 - m) = 0, no V tile read).
@@ -35,8 +35,8 @@
 #extension GL_KHR_shader_subgroup_shuffle : require
 #extension GL_KHR_shader_subgroup_vote : require
 #extension GL_EXT_control_flow_attributes : require
-#include "flash_softmax.glsl"
-#include "flash_vtile.glsl"
+#include "attn_flash_softmax.glsl"
+#include "attn_flash_vtile.glsl"
 
 layout(local_size_x = (SG_COUNT * 32), local_size_y = 1, local_size_z = 1) in;
 
@@ -194,7 +194,7 @@ void main() {
             }
         } else {
             // Keys from vlim on: the tile straddling it staged with zeros, the tiles past it
-            // skipped (flash_vtile.glsl).
+            // skipped (attn_flash_vtile.glsl).
             [[dont_unroll]] for (uint kf = 0u; kf < BN && kv0 + kf < vlim; kf += 16u) {
                 coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> A;
                 coopMatLoad(A, slab, sb + kf / 2u, P_STRIDE, gl_CooperativeMatrixLayoutRowMajor);

@@ -77,19 +77,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - **Subgroup-owned coopmat flash prefill (`attn_flash_sg`, tuning parameter
-  `attn_flash.sg_rows`)** and shared softmax include **`flash_softmax.glsl`**:
-  each of a workgroup's four subgroups owns 16 query rows outright (O in
-  loop-carried accumulators, a 4 KB per-subgroup S/P slab, 16 KB shared memory,
-  no workgroup barrier in the key loop). Takes precedence over
-  `attn_flash.row_own` and `attn_flash_warp` on the bound f16 `hd == 128` path
-  when enabled; devices without compute subgroup shuffle and vote keep it off
-  and note why in the tuning report. All coopmat flash prefill kernels
-  (`attn_flash`, `attn_flash_partial`, `attn_flash_warp`, `attn_flash_own`,
-  `attn_flash_reg`, `attn_flash_sg`, `attn_flash_combine`) now share
-  `flash_softmax.glsl`, with `precise float fs_s` (`NoContraction`) so compilers
-  do not contract `raw * scale - fs_rmax` differently between register-held and
-  shared-memory scores; `attn_flash_sg_matches_warp_bitwise` verifies bit
-  identity against `attn_flash_warp`, `attn_flash_warp_bm32` and
+  `attn_flash.sg_rows`)** and shared softmax include
+  **`attn_flash_softmax.glsl`**: each of a workgroup's four subgroups owns 16
+  query rows outright (O in loop-carried accumulators, a 4 KB per-subgroup S/P
+  slab, 16 KB shared memory, no workgroup barrier in the key loop). Takes
+  precedence over `attn_flash.row_own` and `attn_flash_warp` on the bound f16
+  `hd == 128` path when enabled; devices without compute subgroup shuffle and
+  vote keep it off and note why in the tuning report. All coopmat flash prefill
+  kernels (`attn_flash`, `attn_flash_partial`, `attn_flash_warp`,
+  `attn_flash_own`, `attn_flash_reg`, `attn_flash_sg`, `attn_flash_combine`) now
+  share `attn_flash_softmax.glsl`, with `precise float fs_s` (`NoContraction`)
+  so compilers do not contract `raw * scale - fs_rmax` differently between
+  register-held and shared-memory scores; `attn_flash_sg_matches_warp_bitwise`
+  verifies bit identity against `attn_flash_warp`, `attn_flash_warp_bm32` and
   `attn_flash_own`. Enabled by default via two built-in rows:
   - `radv-rdna4-flash-sg-rows` (AMD RDNA4 under RADV, RX 9060 XT Mesa 25.3.5,
     `attn_flash_warp_bm32` → `attn_flash_sg`, 3-round means): Qwen3-1.7B Q4_K_M
@@ -754,8 +754,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     tile, or below their window base.
 
   The output is bit-identical wherever V is finite (on the flash path up to the
-  sign of an exact zero, see `flash_vtile.glsl`). Left open: a key masked for
-  some rows of a tile and live for others (a flash subgroup's 16 rows, a
+  sign of an exact zero, see `attn_flash_vtile.glsl`). Left open: a key masked
+  for some rows of a tile and live for others (a flash subgroup's 16 rows, a
   `-DSTAGE` or `attn_pv` tile's) still multiplies its V by P = 0
   (docs/backlog.md B-MASKED-V-NAN).
 

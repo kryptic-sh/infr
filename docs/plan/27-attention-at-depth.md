@@ -9,7 +9,7 @@ and pp8@d32000 123.0 → 125.8–126.2 t/s on the same card). S1+S2 are on for t
 XTX under the AMD Windows driver too (the `amd-proprietary-rdna3-flash-row-own`
 row, 2026-12-04). S4 is built (`attn_flash_sg.comp`, `attn_flash.sg_rows`,
 2026-12-04): bit-identical to `attn_flash_warp` and `attn_flash_own` via
-`flash_softmax.glsl` (`precise float fs_s`), enabled on RDNA4 RADV
+`attn_flash_softmax.glsl` (`precise float fs_s`), enabled on RDNA4 RADV
 (`radv-rdna4-flash-sg-rows`) and discrete RDNA3 AMD Windows
 (`amd-proprietary-rdna3-flash-sg-rows`, +18.1% on 1.7B pp512@d32768 and +26.7%
 on 8B pp8@d32768 over `row_own`). S5 is parked unverified on a branch
@@ -145,7 +145,7 @@ subgroups = 64 rows, 16 KB shared).
 
 Landed as `attn_flash_sg.comp` behind `attn_flash.sg_rows` (ported from branch
 `rdna4-linux/flash-sg-rows`, keeping the warp kernel's 4-lane softmax clusters
-and `flash_softmax.glsl` with `precise float fs_s` so the output is
+and `attn_flash_softmax.glsl` with `precise float fs_s` so the output is
 bit-identical to `attn_flash_warp`, `attn_flash_warp_bm32` and `attn_flash_own`,
 verified by `attn_flash_sg_matches_warp_bitwise`). Enabled by default on RDNA4
 RADV (`radv-rdna4-flash-sg-rows`: +44.5–46.0% `pp512` at d32768 on RX 9060 XT)

@@ -1,6 +1,6 @@
 // Buffer-device-address (BDA) access to the KV cache by its 64-bit device address — the KV-side
 // twin of native_weight_addr.glsl (whose `w_addr`/`arena_word`/NW4 shapes this mirrors exactly).
-// Included ONLY by the `-DKV_BDA` build of attention_kv.comp; the default (bound-SSBO) build never
+// Included ONLY by the `-DKV_BDA` build of attn_kv.comp; the default (bound-SSBO) build never
 // touches this header. See that shader's KV_BDA arm and tests/kv_addr_parity.rs.
 //
 // WHY TWO POINTERS: attention reads K and V independently (the QKᵀ dot loop, then the P·V weighted

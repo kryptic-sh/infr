@@ -31,8 +31,8 @@
 #extension GL_KHR_shader_subgroup_clustered : require
 #extension GL_EXT_control_flow_attributes : require
 #include "wave64.glsl"
-#include "flash_vtile.glsl"
-#include "flash_softmax.glsl"
+#include "attn_flash_vtile.glsl"
+#include "attn_flash_softmax.glsl"
 
 // workgroup = WARPS_M*WARPS_N subgroups of 32 lanes = (BM/16)*2*32 = BM*4 threads.
 layout(local_size_x = (BM_TILE * 4), local_size_y = 1, local_size_z = 1) in;
@@ -70,7 +70,7 @@ shared float Oscr[WARPS_M * WARPS_N * 256u];
 shared float mrow[BM];
 shared float lrow[BM];
 shared float corr[BM];
-// A masked V tile per subgroup (flash_vtile.glsl): WARPS_M * WARPS_N subgroups.
+// A masked V tile per subgroup (attn_flash_vtile.glsl): WARPS_M * WARPS_N subgroups.
 shared float16_t Vt[WARPS_M * WARPS_N * 256u];
 
 void main() {
@@ -203,7 +203,7 @@ void main() {
             // A block holding keys masked for every row of this warp (past kv_len, or past its
             // rows' causal ends): their P is 0, but their V must not be read in. The same sums
             // in the same order, with the tile straddling vlim staged and the tiles past it
-            // skipped (flash_vtile.glsl).
+            // skipped (attn_flash_vtile.glsl).
             [[dont_unroll]] for (uint kf = 0u; kf < BN && kv0 + kf < vlim; kf += 16u) {
                 coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> A;
                 coopMatLoad(A, Ps, (warp_r * 16u) * BN + kf, BN,

@@ -186,7 +186,7 @@ void main() {
         [[unroll]] for (uint j = 0u; j < TN; j++) acc[i][j] = 0.0;
 
 #ifdef EXPERT_GRID
-    // Dead-row mask for partial expert tiles — see native_gemm_mmq_q4k.comp's `live` doc (same
+    // Dead-row mask for partial expert tiles — see native_gemm_mmq_q4_k.comp's `live` doc (same
     // reasoning, same wave-coherent tr stripe; staging + both barriers stay unconditional).
     bool live = (wgRow + tr * TM) < rowEnd;
 #else

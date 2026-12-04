@@ -5,7 +5,7 @@
 // coopmat, no cross-workgroup writes) — each output is computed by one workgroup reading disjoint
 // partial slices, so no race (unlike the deleted split-K flash whose combine raced on RADV).
 #extension GL_KHR_shader_subgroup_basic : require
-#include "flash_softmax.glsl"
+#include "attn_flash_softmax.glsl"
 
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 

@@ -151,7 +151,7 @@ void main() {
         [[unroll]] for (uint j = 0u; j < TN; j++) acc[i][j] = 0.0;
 
 #ifdef EXPERT_GRID
-    // Dead-row mask — see native_gemm_mmq_q4k.comp for the full rationale. A tile is only skipped
+    // Dead-row mask — see native_gemm_mmq_q4_k.comp for the full rationale. A tile is only skipped
     // WHOLESALE above (first row past the segment); inside a PARTIAL tile the rows past `rowEnd`
     // still ran the full dp4a loop and had their results thrown away by the clipped store. On the
     // 256-expert × top-8 pool this model ships (Qwen3.6-35B-A3B: ~16 routed rows/expert at pp512)

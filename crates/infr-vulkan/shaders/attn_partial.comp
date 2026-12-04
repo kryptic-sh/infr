@@ -138,7 +138,7 @@ vec4 kvec4_ml(uint i4) { return dqv4(i4 << 2u); }
 #ifdef KV_BDA
 // Planar-Q8 K by device address: the code word (`ku[i4]`) and the block scale are single u32 words,
 // so each reads through kv_word (one global_load_b32) off k_addr — the wide KV2/KV4 reads are for the
-// f16 vec4 loads below, not the already-scalar Q8 words. Mirrors attention_kv.comp's -DKV_BDA dq8k.
+// f16 vec4 loads below, not the already-scalar Q8 words. Mirrors attn_kv.comp's -DKV_BDA dq8k.
 vec4 kvec4(uint i4) {
     int cw = int(kv_word(k_addr, i4));
     uint bk = i4 >> 3u;

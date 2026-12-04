@@ -370,7 +370,7 @@ fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
                     });
                 }
                 // Attention sinks, key_bias and the compressed segment have ONE kernel family
-                // (`attention_kv.comp`'s -DSINKS/-DBIAS/-DCOMP static builds) and no
+                // (`attn_kv.comp`'s -DSINKS/-DBIAS/-DCOMP static builds) and no
                 // params-driven `_dyn` twin, so a replayed tape would run the split-K family that
                 // knows none of them. Force static.
                 if sinks.is_some() || key_bias.is_some() || comp.is_some() {
@@ -1379,7 +1379,7 @@ pub(crate) const MLA_MAX_KV_LORA_RANK: u32 = 512;
 /// fails if the two drift.
 pub(crate) const QK_NORM_ROPE_MAX_HD: u32 = 512;
 
-/// Widest head the scalar `attention_kv.comp` family serves: its `q_sh` shared array, and the
+/// Widest head the scalar `attn_kv.comp` family serves: its `q_sh` shared array, and the
 /// `acc` dims its 64 threads each own. MIRRORS its `#define ATTN_KV_MAX_HD`; the `Op::Attention`
 /// arm of [`lower_op`] refuses a wider head on the compressed-segment route, and
 /// `attention_kv_bound_matches_host` fails if the two drift.
@@ -2590,7 +2590,7 @@ fn lower_op(
             }
             // Per-head attention sinks (deepseek4, `Op::Attention::sinks`) and the CSA top-k score
             // bias (`Op::Attention::key_bias`) live in exactly ONE kernel family —
-            // `attention_kv.comp`'s -DSINKS/-DBIAS builds, combinable (deepseek4 CSA layers carry
+            // `attn_kv.comp`'s -DSINKS/-DBIAS builds, combinable (deepseek4 CSA layers carry
             // both). Nothing else in the tier ladder below (flash, non-FA coopmat, split-K, the
             // Q8/BDA/params twins) knows about either, and a tier that quietly ignored one would
             // produce a correct-looking softmax over the wrong denominator/scores. So either op
@@ -15485,15 +15485,15 @@ mod tests {
         }
     }
 
-    /// `attention_kv.comp` stages the query and owns its output dims through `ATTN_KV_MAX_HD`,
+    /// `attn_kv.comp` stages the query and owns its output dims through `ATTN_KV_MAX_HD`,
     /// which the host bound of the same name must match.
     #[test]
     fn attention_kv_bound_matches_host() {
-        let src = include_str!("../shaders/attention_kv.comp");
+        let src = include_str!("../shaders/attn_kv.comp");
         assert_eq!(
             glsl_define_u32(src, "ATTN_KV_MAX_HD") as usize,
             ATTN_KV_MAX_HD,
-            "attention_kv.comp's head bound drifted from the host guard"
+            "attn_kv.comp's head bound drifted from the host guard"
         );
         for sized in [
             "shared float q_sh[ATTN_KV_MAX_HD];",
@@ -15503,7 +15503,7 @@ mod tests {
         ] {
             assert!(
                 src.contains(sized),
-                "attention_kv.comp no longer has `{sized}`, which the bound relies on"
+                "attn_kv.comp no longer has `{sized}`, which the bound relies on"
             );
         }
     }

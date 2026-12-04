@@ -441,7 +441,7 @@ pub enum Op {
         /// V4's CSA layers ALSO carry `sinks` (`deepseek4.cpp` passes `layer.attn_sinks` at every
         /// attention call site, CSA included), so the two combine — each present or absent
         /// independently — in the SAME kernel per backend, the way `sinks` already lives in exactly
-        /// one kernel: `attention_kv.comp`'s `-DSINKS`/`-DBIAS` builds on Vulkan, the
+        /// one kernel: `attn_kv.comp`'s `-DSINKS`/`-DBIAS` builds on Vulkan, the
         /// `ATTN_*_KERNEL` macro family on Metal, this one CPU arm.
         ///
         /// `None` for every arch in this codebase today, and on that path each backend runs the code

@@ -625,7 +625,7 @@ driver; the integrated RDNA2 part and RDNA4 under it are unmeasured.
 `attn_flash_sg`, where each of a workgroup's four subgroups owns 16 query rows
 outright: O stays in loop-carried accumulators, S and P share a 4 KB
 per-subgroup slab (16 KB total shared memory, no workgroup barrier in the key
-loop), and `flash_softmax.glsl` (`precise float fs_s`) keeps the output
+loop), and `attn_flash_softmax.glsl` (`precise float fs_s`) keeps the output
 bit-identical to `attn_flash_warp`, `attn_flash_warp_bm32` and `attn_flash_own`
 (`attn_flash_sg_matches_warp_bitwise`). The row `radv-rdna4-flash-sg-rows` turns
 it on for AMD RDNA4 under RADV (RX 9060 XT, Mesa 25.3.5, `attn_flash_warp_bm32`

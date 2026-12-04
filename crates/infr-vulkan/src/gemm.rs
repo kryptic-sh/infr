@@ -3744,7 +3744,7 @@ dyn_spv!(attention_kv_q8_spv, "attention_kv_q8");
 dyn_spv!(attention_kv_kq8_spv, "attention_kv_kq8");
 dyn_spv!(attention_kv_vq8_spv, "attention_kv_vq8");
 dyn_spv!(attention_kv_dyn_q8_spv, "attention_kv_dyn_q8");
-// Per-head attention sinks (`attention_kv.comp`'s -DSINKS build, `Op::Attention::sinks`) — the one
+// Per-head attention sinks (`attn_kv.comp`'s -DSINKS build, `Op::Attention::sinks`) — the one
 // build that carries them; the adapter routes a sinks op onto this scalar f16 path.
 dyn_spv!(attention_kv_sinks_spv, "attention_kv_sinks");
 // `Op::Attention::key_bias` (deepseek4 CSA's top-k mask) — `-DBIAS`, and `-DSINKS -DBIAS` for CSA

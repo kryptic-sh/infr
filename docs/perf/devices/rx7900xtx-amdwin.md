@@ -4,11 +4,12 @@ Every sweep number below is from this device under the AMD Windows proprietary
 driver 2.0.353 (`AMD_PROPRIETARY`, `driver_version=0x800161`,
 `INFR_DEV=Vulkan0`, Ryzen 9 9950X3D host, 96 CUs, 32 KB compute shared memory),
 against native `llama-bench.exe` built from `ref/llama.cpp` (`5676dfbe0`,
-`-DGGML_VULKAN=ON`, release). Ratios are `infr / llama.cpp`, >1.0 = infr faster;
-the raw `t/s` sit beside every ratio because a ratio alone does not survive a
-move of the oracle, the driver or the tree (AGENTS.md, "Performance claims").
-How to reproduce a sweep, and the methodology a comparison has to respect, is
-[`../results.md`](../results.md); the prefill-at-depth analysis is
+`-DGGML_VULKAN=ON`, release). The `diff` column is `(infr / llama.cpp - 1)` in
+percent (+N% = infr faster, -N% = slower); the raw `t/s` sit beside every ratio
+because a ratio alone does not survive a move of the oracle, the driver or the
+tree (AGENTS.md, "Performance claims"). How to reproduce a sweep, and the
+methodology a comparison has to respect, is [`../results.md`](../results.md);
+the prefill-at-depth analysis is
 [`../vulkan-long-context.md`](../vulkan-long-context.md), the decode analysis is
 [`../vulkan-decode.md`](../vulkan-decode.md), and the flash-prefill slices are
 [plan 27](../../plan/27-attention-at-depth.md).
@@ -25,103 +26,103 @@ context clamp caps f16 KV at 28,928 tokens rather than spilling to host RAM
 (marked `clamped` below; `llama-bench` spills to host RAM and drops to 12 t/s at
 `tg256@32k`).
 
-| Model               | Quant  | Shape               |    infr | llama.cpp |     ratio |
+| Model               | Quant  | Shape               |    infr | llama.cpp |      diff |
 | ------------------- | ------ | ------------------- | ------: | --------: | --------: |
-| Qwen3-0.6B          | Q4_K_M | pp512               |  23,463 |    20,267 | **1.16×** |
-| Qwen3-0.6B          | Q4_K_M | tg128               |     623 |       586 | **1.06×** |
-| Qwen3-0.6B          | Q4_K_M | tg64@d4096          |     478 |       329 | **1.46×** |
-| Qwen3-0.6B          | Q4_K_M | pp4@d4096           |   1,191 |       317 | **3.76×** |
-| Qwen3-0.6B          | Q4_K_M | pp2@d0              |   1,145 |       595 | **1.92×** |
-| Qwen3-0.6B          | Q4_K_M | pp4@d0              |   1,711 |     1,003 | **1.71×** |
-| Qwen3-0.6B          | Q4_K_M | pp8@d0              |   3,260 |     1,665 | **1.96×** |
-| Qwen3-0.6B          | Q4_K_M | pp16@d0             |   2,984 |     2,099 | **1.42×** |
-| Qwen3-0.6B          | Q4_K_M | load@16k            |   5,227 |     3,644 | **1.43×** |
-| Qwen3-0.6B          | Q4_K_M | load@32k            |   2,811 |     2,027 | **1.39×** |
-| Qwen3-0.6B          | Q4_K_M | tg256@16k           |     263 |       160 | **1.64×** |
-| Qwen3-0.6B          | Q4_K_M | tg256@32k           |     166 |        92 | **1.80×** |
-| Qwen3-0.6B          | Q4_K_M | pp2@16k             |     452 |       101 | **4.46×** |
-| Qwen3-0.6B          | Q4_K_M | pp4@16k             |     597 |       140 | **4.26×** |
-| Qwen3-0.6B          | Q4_K_M | pp8@16k             |     250 |       172 | **1.45×** |
-| Qwen3-0.6B          | Q4_K_M | pp16@16k            |     401 |       689 | **0.58×** |
-| Qwen3-0.6B          | Q4_K_M | pp2@32k             |     268 |        71 | **3.80×** |
-| Qwen3-0.6B          | Q4_K_M | pp4@32k             |     237 |        88 | **2.69×** |
-| Qwen3-0.6B          | Q4_K_M | pp8@32k             |     116 |        99 | **1.17×** |
-| Qwen3-0.6B          | Q4_K_M | pp16@32k            |     254 |       484 | **0.52×** |
-| Qwen3-0.6B          | Q4_K_M | turn pg2048,256@16k |   1,298 |       800 | **1.62×** |
-| Qwen3-0.6B          | Q4_K_M | turn pg2048,256@32k |     771 |       466 | **1.65×** |
-| Qwen3-0.6B          | Q4_K_M | turn pg8192,512@16k |   1,448 |       921 | **1.57×** |
-| Qwen3-0.6B          | Q4_K_M | turn pg8192,512@32k |     890 |       563 | **1.58×** |
-| Qwen3-1.7B          | Q4_K_M | pp512               |  11,291 |     9,425 | **1.20×** |
-| Qwen3-1.7B          | Q4_K_M | tg128               |     428 |       380 | **1.13×** |
-| Qwen3-1.7B          | Q4_K_M | tg64@d4096          |     349 |       258 | **1.35×** |
-| Qwen3-1.7B          | Q4_K_M | pp4@d4096           |     874 |       280 | **3.12×** |
-| Qwen3-1.7B          | Q4_K_M | pp2@d0              |     741 |       451 | **1.64×** |
-| Qwen3-1.7B          | Q4_K_M | pp4@d0              |   1,015 |       748 | **1.36×** |
-| Qwen3-1.7B          | Q4_K_M | pp8@d0              |   1,515 |       949 | **1.60×** |
-| Qwen3-1.7B          | Q4_K_M | pp16@d0             |   2,588 |     1,327 | **1.95×** |
-| Qwen3-1.7B          | Q4_K_M | load@16k            |   4,195 |     3,068 | **1.37×** |
-| Qwen3-1.7B          | Q4_K_M | load@32k            |   2,488 |     1,852 | **1.34×** |
-| Qwen3-1.7B          | Q4_K_M | tg256@16k           |     224 |       138 | **1.62×** |
-| Qwen3-1.7B          | Q4_K_M | tg256@32k           |     153 |        85 | **1.79×** |
-| Qwen3-1.7B          | Q4_K_M | pp2@16k             |     273 |        95 | **2.88×** |
-| Qwen3-1.7B          | Q4_K_M | pp4@16k             |     423 |       131 | **3.23×** |
-| Qwen3-1.7B          | Q4_K_M | pp8@16k             |     198 |       161 | **1.24×** |
-| Qwen3-1.7B          | Q4_K_M | pp16@16k            |     383 |       579 | **0.66×** |
-| Qwen3-1.7B          | Q4_K_M | pp2@32k             |     184 |        65 | **2.83×** |
-| Qwen3-1.7B          | Q4_K_M | pp4@32k             |     237 |        85 | **2.79×** |
-| Qwen3-1.7B          | Q4_K_M | pp8@32k             |     108 |        93 | **1.17×** |
-| Qwen3-1.7B          | Q4_K_M | pp16@32k            |     250 |       424 | **0.59×** |
-| Qwen3-1.7B          | Q4_K_M | turn pg2048,256@16k |   1,108 |       706 | **1.57×** |
-| Qwen3-1.7B          | Q4_K_M | turn pg2048,256@32k |     699 |       435 | **1.60×** |
-| Qwen3-1.7B          | Q4_K_M | turn pg8192,512@16k |   1,280 |       830 | **1.54×** |
-| Qwen3-1.7B          | Q4_K_M | turn pg8192,512@32k |     803 |       524 | **1.53×** |
-| Qwen3-8B            | Q6_K   | pp512               |   2,743 |     2,119 | **1.29×** |
-| Qwen3-8B            | Q6_K   | tg128               |     112 |       111 |     1.02× |
-| Qwen3-8B            | Q6_K   | tg64@d4096          |     105 |        95 | **1.11×** |
-| Qwen3-8B            | Q6_K   | pp4@d4096           |     308 |       178 | **1.72×** |
-| Qwen3-8B            | Q6_K   | pp2@d0              |     177 |       196 | **0.90×** |
-| Qwen3-8B            | Q6_K   | pp4@d0              |     396 |       370 | **1.07×** |
-| Qwen3-8B            | Q6_K   | pp8@d0              |     311 |       398 | **0.78×** |
-| Qwen3-8B            | Q6_K   | pp16@d0             |     574 |       251 | **2.28×** |
-| Qwen3-8B            | Q6_K   | load@16k            |   1,332 |     1,019 | **1.31×** |
-| Qwen3-8B            | Q6_K   | load@32k            |     872 |       665 | **1.31×** |
-| Qwen3-8B            | Q6_K   | tg256@16k           |      82 |        65 | **1.26×** |
-| Qwen3-8B            | Q6_K   | tg256@32k           |      66 |        47 | **1.40×** |
-| Qwen3-8B            | Q6_K   | pp2@16k             |     114 |        70 | **1.62×** |
-| Qwen3-8B            | Q6_K   | pp4@16k             |     194 |        93 | **2.09×** |
-| Qwen3-8B            | Q6_K   | pp8@16k             |      92 |       108 | **0.85×** |
-| Qwen3-8B            | Q6_K   | pp16@16k            |     178 |       168 | **1.06×** |
-| Qwen3-8B            | Q6_K   | pp2@32k             |      78 |        50 | **1.58×** |
-| Qwen3-8B            | Q6_K   | pp4@32k             |     108 |        61 | **1.75×** |
-| Qwen3-8B            | Q6_K   | pp8@32k             |      53 |        66 | **0.80×** |
-| Qwen3-8B            | Q6_K   | pp16@32k            |     103 |       135 | **0.77×** |
-| Qwen3-8B            | Q6_K   | turn pg2048,256@16k |     405 |       307 | **1.32×** |
-| Qwen3-8B            | Q6_K   | turn pg2048,256@32k |     288 |       213 | **1.35×** |
-| Qwen3-8B            | Q6_K   | turn pg8192,512@16k |     488 |       368 | **1.33×** |
-| Qwen3-8B            | Q6_K   | turn pg8192,512@32k |     336 |       247 | **1.36×** |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp512               |   3,208 |     3,759 | **0.85×** |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | tg128               |     162 |       202 | **0.80×** |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | tg64@d4096          |     142 |       153 | **0.93×** |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp4@d4096           |     230 |       206 | **1.12×** |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp2@d0              |     223 |       253 | **0.88×** |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp4@d0              |     281 |       389 | **0.72×** |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp8@d0              |     330 |       480 | **0.69×** |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp16@d0             |     462 |       357 | **1.29×** |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | load@16k            |   1,269 |     1,031 | **1.23×** |
+| Qwen3-0.6B          | Q4_K_M | pp512               |  23,463 |    20,267 |  **+16%** |
+| Qwen3-0.6B          | Q4_K_M | tg128               |     623 |       586 |   **+6%** |
+| Qwen3-0.6B          | Q4_K_M | tg64@d4096          |     478 |       329 |  **+45%** |
+| Qwen3-0.6B          | Q4_K_M | pp4@d4096           |   1,191 |       317 | **+276%** |
+| Qwen3-0.6B          | Q4_K_M | pp2@d0              |   1,145 |       595 |  **+92%** |
+| Qwen3-0.6B          | Q4_K_M | pp4@d0              |   1,711 |     1,003 |  **+71%** |
+| Qwen3-0.6B          | Q4_K_M | pp8@d0              |   3,260 |     1,665 |  **+96%** |
+| Qwen3-0.6B          | Q4_K_M | pp16@d0             |   2,984 |     2,099 |  **+42%** |
+| Qwen3-0.6B          | Q4_K_M | load@16k            |   5,227 |     3,644 |  **+43%** |
+| Qwen3-0.6B          | Q4_K_M | load@32k            |   2,811 |     2,027 |  **+39%** |
+| Qwen3-0.6B          | Q4_K_M | tg256@16k           |     263 |       160 |  **+64%** |
+| Qwen3-0.6B          | Q4_K_M | tg256@32k           |     166 |        92 |  **+80%** |
+| Qwen3-0.6B          | Q4_K_M | pp2@16k             |     452 |       101 | **+348%** |
+| Qwen3-0.6B          | Q4_K_M | pp4@16k             |     597 |       140 | **+326%** |
+| Qwen3-0.6B          | Q4_K_M | pp8@16k             |     250 |       172 |  **+45%** |
+| Qwen3-0.6B          | Q4_K_M | pp16@16k            |     401 |       689 |  **-42%** |
+| Qwen3-0.6B          | Q4_K_M | pp2@32k             |     268 |        71 | **+277%** |
+| Qwen3-0.6B          | Q4_K_M | pp4@32k             |     237 |        88 | **+169%** |
+| Qwen3-0.6B          | Q4_K_M | pp8@32k             |     116 |        99 |  **+17%** |
+| Qwen3-0.6B          | Q4_K_M | pp16@32k            |     254 |       484 |  **-48%** |
+| Qwen3-0.6B          | Q4_K_M | turn pg2048,256@16k |   1,298 |       800 |  **+62%** |
+| Qwen3-0.6B          | Q4_K_M | turn pg2048,256@32k |     771 |       466 |  **+65%** |
+| Qwen3-0.6B          | Q4_K_M | turn pg8192,512@16k |   1,448 |       921 |  **+57%** |
+| Qwen3-0.6B          | Q4_K_M | turn pg8192,512@32k |     890 |       563 |  **+58%** |
+| Qwen3-1.7B          | Q4_K_M | pp512               |  11,291 |     9,425 |  **+20%** |
+| Qwen3-1.7B          | Q4_K_M | tg128               |     428 |       380 |  **+13%** |
+| Qwen3-1.7B          | Q4_K_M | tg64@d4096          |     349 |       258 |  **+35%** |
+| Qwen3-1.7B          | Q4_K_M | pp4@d4096           |     874 |       280 | **+212%** |
+| Qwen3-1.7B          | Q4_K_M | pp2@d0              |     741 |       451 |  **+64%** |
+| Qwen3-1.7B          | Q4_K_M | pp4@d0              |   1,015 |       748 |  **+36%** |
+| Qwen3-1.7B          | Q4_K_M | pp8@d0              |   1,515 |       949 |  **+60%** |
+| Qwen3-1.7B          | Q4_K_M | pp16@d0             |   2,588 |     1,327 |  **+95%** |
+| Qwen3-1.7B          | Q4_K_M | load@16k            |   4,195 |     3,068 |  **+37%** |
+| Qwen3-1.7B          | Q4_K_M | load@32k            |   2,488 |     1,852 |  **+34%** |
+| Qwen3-1.7B          | Q4_K_M | tg256@16k           |     224 |       138 |  **+62%** |
+| Qwen3-1.7B          | Q4_K_M | tg256@32k           |     153 |        85 |  **+80%** |
+| Qwen3-1.7B          | Q4_K_M | pp2@16k             |     273 |        95 | **+187%** |
+| Qwen3-1.7B          | Q4_K_M | pp4@16k             |     423 |       131 | **+223%** |
+| Qwen3-1.7B          | Q4_K_M | pp8@16k             |     198 |       161 |  **+23%** |
+| Qwen3-1.7B          | Q4_K_M | pp16@16k            |     383 |       579 |  **-34%** |
+| Qwen3-1.7B          | Q4_K_M | pp2@32k             |     184 |        65 | **+183%** |
+| Qwen3-1.7B          | Q4_K_M | pp4@32k             |     237 |        85 | **+179%** |
+| Qwen3-1.7B          | Q4_K_M | pp8@32k             |     108 |        93 |  **+16%** |
+| Qwen3-1.7B          | Q4_K_M | pp16@32k            |     250 |       424 |  **-41%** |
+| Qwen3-1.7B          | Q4_K_M | turn pg2048,256@16k |   1,108 |       706 |  **+57%** |
+| Qwen3-1.7B          | Q4_K_M | turn pg2048,256@32k |     699 |       435 |  **+61%** |
+| Qwen3-1.7B          | Q4_K_M | turn pg8192,512@16k |   1,280 |       830 |  **+54%** |
+| Qwen3-1.7B          | Q4_K_M | turn pg8192,512@32k |     803 |       524 |  **+53%** |
+| Qwen3-8B            | Q6_K   | pp512               |   2,743 |     2,119 |  **+29%** |
+| Qwen3-8B            | Q6_K   | tg128               |     112 |       111 |       +1% |
+| Qwen3-8B            | Q6_K   | tg64@d4096          |     105 |        95 |  **+11%** |
+| Qwen3-8B            | Q6_K   | pp4@d4096           |     308 |       178 |  **+73%** |
+| Qwen3-8B            | Q6_K   | pp2@d0              |     177 |       196 |  **-10%** |
+| Qwen3-8B            | Q6_K   | pp4@d0              |     396 |       370 |   **+7%** |
+| Qwen3-8B            | Q6_K   | pp8@d0              |     311 |       398 |  **-22%** |
+| Qwen3-8B            | Q6_K   | pp16@d0             |     574 |       251 | **+129%** |
+| Qwen3-8B            | Q6_K   | load@16k            |   1,332 |     1,019 |  **+31%** |
+| Qwen3-8B            | Q6_K   | load@32k            |     872 |       665 |  **+31%** |
+| Qwen3-8B            | Q6_K   | tg256@16k           |      82 |        65 |  **+26%** |
+| Qwen3-8B            | Q6_K   | tg256@32k           |      66 |        47 |  **+40%** |
+| Qwen3-8B            | Q6_K   | pp2@16k             |     114 |        70 |  **+63%** |
+| Qwen3-8B            | Q6_K   | pp4@16k             |     194 |        93 | **+109%** |
+| Qwen3-8B            | Q6_K   | pp8@16k             |      92 |       108 |  **-15%** |
+| Qwen3-8B            | Q6_K   | pp16@16k            |     178 |       168 |   **+6%** |
+| Qwen3-8B            | Q6_K   | pp2@32k             |      78 |        50 |  **+56%** |
+| Qwen3-8B            | Q6_K   | pp4@32k             |     108 |        61 |  **+77%** |
+| Qwen3-8B            | Q6_K   | pp8@32k             |      53 |        66 |  **-20%** |
+| Qwen3-8B            | Q6_K   | pp16@32k            |     103 |       135 |  **-24%** |
+| Qwen3-8B            | Q6_K   | turn pg2048,256@16k |     405 |       307 |  **+32%** |
+| Qwen3-8B            | Q6_K   | turn pg2048,256@32k |     288 |       213 |  **+35%** |
+| Qwen3-8B            | Q6_K   | turn pg8192,512@16k |     488 |       368 |  **+33%** |
+| Qwen3-8B            | Q6_K   | turn pg8192,512@32k |     336 |       247 |  **+36%** |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp512               |   3,208 |     3,759 |  **-15%** |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | tg128               |     162 |       202 |  **-20%** |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | tg64@d4096          |     142 |       153 |   **-7%** |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp4@d4096           |     230 |       206 |  **+12%** |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp2@d0              |     223 |       253 |  **-12%** |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp4@d0              |     281 |       389 |  **-28%** |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp8@d0              |     330 |       480 |  **-31%** |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp16@d0             |     462 |       357 |  **+29%** |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | load@16k            |   1,269 |     1,031 |  **+23%** |
 | Qwen3-30B-A3B (MoE) | Q4_K_M | load@32k            | clamped |       601 |         — |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | tg256@16k           |     107 |        35 | **3.07×** |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | tg256@16k           |     107 |        35 | **+206%** |
 | Qwen3-30B-A3B (MoE) | Q4_K_M | tg256@32k           | clamped |        12 |         — |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp2@16k             |     122 |        49 | **2.49×** |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp4@16k             |     145 |        81 | **1.79×** |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp8@16k             |     196 |       121 | **1.61×** |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp16@16k            |     143 |       187 | **0.76×** |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp2@16k             |     122 |        49 | **+149%** |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp4@16k             |     145 |        81 |  **+79%** |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp8@16k             |     196 |       121 |  **+62%** |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp16@16k            |     143 |       187 |  **-24%** |
 | Qwen3-30B-A3B (MoE) | Q4_K_M | pp2@32k             | clamped |        13 |         — |
 | Qwen3-30B-A3B (MoE) | Q4_K_M | pp4@32k             | clamped |        26 |         — |
 | Qwen3-30B-A3B (MoE) | Q4_K_M | pp8@32k             | clamped |        45 |         — |
 | Qwen3-30B-A3B (MoE) | Q4_K_M | pp16@32k            | clamped |        80 |         — |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | turn pg2048,256@16k |     439 |       179 | **2.46×** |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | turn pg2048,256@16k |     439 |       179 | **+145%** |
 | Qwen3-30B-A3B (MoE) | Q4_K_M | turn pg2048,256@32k | clamped |        80 |         — |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | turn pg8192,512@16k |     465 |       213 | **2.18×** |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | turn pg8192,512@16k |     465 |       213 | **+118%** |
 | Qwen3-30B-A3B (MoE) | Q4_K_M | turn pg8192,512@32k | clamped |        97 |         — |
 
 ## What the table says

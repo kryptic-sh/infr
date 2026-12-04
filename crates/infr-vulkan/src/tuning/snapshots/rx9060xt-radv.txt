@@ -1,6 +1,6 @@
 device:  AMD Radeon RX 9060 XT (RADV GFX1200) (AmdRdna4, MESA_RADV)
 match:   vendor=amd arch=AmdRdna4 driver=MESA_RADV integrated=false device_id=0x7590 cu=32 subgroup=32-64 driver_version=0x6403005
-hash:    76d5aefa
+hash:    e1c525a4
 rows:
   radv-rdna4-flash-bm32 [class row, maintainer] sets attn_flash.force_bm32
   radv-rdna4-flash-sg-rows [class row, maintainer] sets attn_flash.sg_rows
@@ -33,6 +33,9 @@ mmv_mw.decode_int8@q4_1      false     default
 mmv_mw.decode_int8@q5_1      true      default
 mmv_mw.decode_int8@iq4_nl    true      default
 mmv_mw.moe_float             true      default
+mmv_mrow.min_elems           8388608   default
+mmv_mrow.min_m               3         default
+mmv_mrow.max_out_f           65536     default
 mmv_mrow.o4_max_in_f         2048      default
 mmv_mrow.o4_all_widths       false     default
 mmv_mrow.q4k_packed_meta     false     default

@@ -6590,9 +6590,9 @@ enum MrowArm {
 }
 
 /// [`MrowArm`] for a `Linear` on `t`'s device at `[m, in_f] x [out_f, in_f]ᵀ` with a `dt` weight:
-/// the row bands ([`MROW_BANDS`]) and the int8 kernel's own gates — the packed int8 dot, the
-/// weight's size floor and output-width cutoff, the builds and switches, and which dtype set
-/// `Graph::mtp_verify` picks. `None` takes the tiled tier.
+/// the row bands ([`MROW_BANDS`]) and the int8 kernel's own gates — the packed int8 dot,
+/// `mmv_mrow.min_m`, `mmv_mrow.min_elems`, `mmv_mrow.max_out_f`, the builds and switches, and
+/// which dtype set `Graph::mtp_verify` picks. `None` takes the tiled tier.
 fn mrow_arm(
     t: NcTier<'_>,
     graph: &Graph,
@@ -6602,8 +6602,9 @@ fn mrow_arm(
     out_f: usize,
 ) -> Option<MrowArm> {
     let mmv_gate = t.caps.i8_dot
-        && in_f * out_f >= 8 << 20
-        && out_f < 65536
+        && m >= t.tuning.mmv_mrow_min_m
+        && in_f * out_f >= t.tuning.mmv_mrow_min_elems
+        && out_f < t.tuning.mmv_mrow_max_out_f
         && crate::gemm::native_mmv_mrow_kernel_name(dt).is_some()
         && mrow_int8_dtype_ok(t.tuning, dt, graph.mtp_verify)
         && !(graph.mtp_verify && t.tuning.mmv_mw_moe_float && graph.has_routed_experts())
@@ -6620,7 +6621,7 @@ fn mrow_arm(
         && t.vk.mrow
         && !crate::recorder::bda_weight_breaches(dt, in_f, out_f, t.vk)
     {
-        if m >= 3 && mmv_gate {
+        if mmv_gate {
             Some(MrowArm::Int8)
         } else {
             Some(MrowArm::F32)
@@ -6866,19 +6867,14 @@ fn quant_linear(
         // split (that split IS the Q5_K token-divergence bug; `mmv_mrow_symmetric_q2k_q3k`
         // proves the two kernels agree once both are on). Ordinary prefill instead reads
         // `mrow_int8_prefill_dtypes` — every measured win, independent of the decode set.
-        // Gates:
-        //  • m >= 3: m=2 is the single-head MTP spec-verify shape, whose accept loop
-        //    holds a hard output-identical-to-target-greedy bar (`mtp_spec_matches_
-        //    target_only_greedy`) — int8-quantized activations perturb the verify logits
-        //    enough to risk argmax flips vs the m=1 decode GEMV, so that shape keeps the
-        //    f32-dequant mrow.
-        //  • weight >= 8M elements: below that the kernel is dispatch-latency-floor
-        //    bound (the int8 math saves nothing) and the extra quant_q8 bubble is a pure
-        //    loss — qwen3-0.6b (all projections < 8M) measured pp4@d4096 934 → 854 t/s
-        //    ungated, and E2B's own win came from its gu/down (9.4-18.9M elems).
-        //  • out_f < 65536: the vocab-sized lm_head GEMV is pure weight-bandwidth (the
-        //    dequant ALU hides fully behind the stream) — the int8 form measured a hair
-        //    SLOWER there (qwen3-0.6b pp4@d4096 931 vs 916 with lm_head included).
+        // Gates (tunable via `mmv_mrow.min_m`, `mmv_mrow.min_elems`, `mmv_mrow.max_out_f`):
+        //  • m >= mmv_mrow.min_m (default 3): m=2 is the single-head MTP spec-verify shape,
+        //    which keeps the f32-dequant mrow by default.
+        //  • weight >= mmv_mrow.min_elems (default 8M): below that the kernel is
+        //    dispatch-latency-floor bound on fast discrete GPUs and the extra quant_q8 bubble
+        //    costs more than the int8 dot saves.
+        //  • out_f < mmv_mrow.max_out_f (default 65536): keeps vocab-sized lm_head projections
+        //    off the int8 multi-row GEMV by default.
         // Same INFR_NO_MMV escape as the m=1 mmv (A/B).
         if arm == MrowArm::Int8 {
             let nblk = in_f / 32;
@@ -9689,13 +9685,15 @@ mod tests {
         }
     }
 
-    /// The tuning profile with `gemm.kq_fma` on and the small-batch MoE threshold at its shipped
-    /// default (`Tuning::default()` leaves every field zeroed, and `moe.small_m`'s default is not
-    /// zero).
+    /// The tuning profile with `gemm.kq_fma` on and the host dispatch thresholds at their shipped
+    /// defaults (`Tuning::default()` leaves every field zeroed).
     fn kq_tuning() -> crate::tuning::Tuning {
         crate::tuning::Tuning {
             gemm_kq_fma: true,
             moe_small_m: 8,
+            mmv_mrow_min_elems: 8 << 20,
+            mmv_mrow_min_m: 3,
+            mmv_mrow_max_out_f: 65536,
             ..Default::default()
         }
     }
@@ -9914,6 +9912,164 @@ mod tests {
             Some(MrowArm::F32)
         );
         assert!(prefill_is_f32_only(t, &g));
+    }
+
+    /// `mrow_arm` honors `mmv_mrow.min_elems`, `mmv_mrow.min_m`, and `mmv_mrow.max_out_f`:
+    /// shipped defaults match the prior hardcoded thresholds (`8 << 20`, `3`, `65536`), overrides
+    /// admit `m = 2`, small weights, and wide outputs to `MrowArm::Int8` only when `caps.i8_dot`
+    /// is true, `MROW16_BAND` falls through to `None` when `m < mmv_mrow.min_m`, and
+    /// `Graph::mtp_verify` keeps its decode-dtype and MoE-float symmetry invariants.
+    #[test]
+    fn mrow_arm_follows_mmv_mrow_threshold_tuning_params() {
+        let vk = infr_core::config::VulkanCfg::default();
+        let dot = nc_caps(true);
+        let no_dot = nc_caps(false);
+        let g = Graph::new();
+
+        // Shipped defaults reproduce the prior hardcoded thresholds exactly.
+        let def = crate::tuning::tests::fixture_tuning("unknown");
+        assert_eq!(
+            (
+                def.mmv_mrow_min_elems,
+                def.mmv_mrow_min_m,
+                def.mmv_mrow_max_out_f
+            ),
+            (8 << 20, 3, 65536)
+        );
+        let t_def = nc_tier(&dot, &vk, &def);
+        assert_eq!(
+            mrow_arm(t_def, &g, DType::Q4K, 2, 4096, 4096),
+            Some(MrowArm::F32)
+        );
+        assert_eq!(
+            mrow_arm(t_def, &g, DType::Q4K, 3, 4096, 4096),
+            Some(MrowArm::Int8)
+        );
+        assert_eq!(
+            mrow_arm(t_def, &g, DType::Q4K, 4, 1024, 1024),
+            Some(MrowArm::F32)
+        );
+        assert_eq!(
+            mrow_arm(t_def, &g, DType::Q4K, 4, 2048, 4096),
+            Some(MrowArm::Int8)
+        );
+        assert_eq!(
+            mrow_arm(t_def, &g, DType::Q4K, 4, 2048, 65536),
+            Some(MrowArm::F32)
+        );
+        assert_eq!(
+            mrow_arm(t_def, &g, DType::Q4K, 4, 2048, 65504),
+            Some(MrowArm::Int8)
+        );
+
+        // Overriding all three routes m = 2, 1024x1024, and out_f = 151936 to Int8 when
+        // `caps.i8_dot` is true, and keeps F32 when `caps.i8_dot` is false.
+        let open = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[(
+                "INFR_TUNE",
+                "mmv_mrow.min_elems=0,mmv_mrow.min_m=2,mmv_mrow.max_out_f=max",
+            )],
+        );
+        let t_open = nc_tier(&dot, &vk, &open);
+        let t_open_nodot = nc_tier(&no_dot, &vk, &open);
+        for (m, in_f, out_f) in [(2, 4096, 4096), (4, 1024, 1024), (4, 1024, 151936)] {
+            assert_eq!(
+                mrow_arm(t_open, &g, DType::Q4K, m, in_f, out_f),
+                Some(MrowArm::Int8),
+                "i8_dot=true shape=({m},{in_f},{out_f})"
+            );
+            assert_eq!(
+                mrow_arm(t_open_nodot, &g, DType::Q4K, m, in_f, out_f),
+                Some(MrowArm::F32),
+                "i8_dot=false shape=({m},{in_f},{out_f})"
+            );
+        }
+        // `prefill_is_f32_only` shares `mrow_arm`, so lowering `min_m` to 2 flips m=2 prefill too.
+        let m2_graph = prefill_graph(&[(DType::Q4K, 2, 4096, 4096)]);
+        assert!(prefill_is_f32_only(t_def, &m2_graph));
+        assert!(!prefill_is_f32_only(t_open, &m2_graph));
+
+        // Explicit numeric `max_out_f` enforces strict `<`.
+        let cap_exact = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[(
+                "INFR_TUNE",
+                "mmv_mrow.min_elems=0,mmv_mrow.max_out_f=151936",
+            )],
+        );
+        let cap_above = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[(
+                "INFR_TUNE",
+                "mmv_mrow.min_elems=0,mmv_mrow.max_out_f=151937",
+            )],
+        );
+        assert_eq!(
+            mrow_arm(
+                nc_tier(&dot, &vk, &cap_exact),
+                &g,
+                DType::Q4K,
+                4,
+                1024,
+                151936
+            ),
+            Some(MrowArm::F32)
+        );
+        assert_eq!(
+            mrow_arm(
+                nc_tier(&dot, &vk, &cap_above),
+                &g,
+                DType::Q4K,
+                4,
+                1024,
+                151936
+            ),
+            Some(MrowArm::Int8)
+        );
+
+        // `max_out_f = 0` disables `MrowArm::Int8`: `MROW_BAND` keeps `MrowArm::F32` and
+        // `MROW16_BAND` falls through to `None` (tiled GEMM).
+        let cap_zero = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[("INFR_TUNE", "mmv_mrow.min_elems=0,mmv_mrow.max_out_f=0")],
+        );
+        let t_zero = nc_tier(&dot, &vk, &cap_zero);
+        assert_eq!(
+            mrow_arm(t_zero, &g, DType::Q4K, 4, 4096, 4096),
+            Some(MrowArm::F32)
+        );
+        assert_eq!(mrow_arm(t_zero, &g, DType::Q4K, 12, 4096, 4096), None);
+
+        // `MROW16_BAND` (m = 9..=16) has no f32 fallback: raising `min_m` past `m` must fall
+        // through to `None` (tiled GEMM), never `Some(MrowArm::F32)`.
+        let high_min_m = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[("INFR_TUNE", "mmv_mrow.min_m=12")],
+        );
+        let t_high = nc_tier(&dot, &vk, &high_min_m);
+        assert_eq!(mrow_arm(t_high, &g, DType::Q4K, 10, 4096, 4096), None);
+        assert_eq!(
+            mrow_arm(t_high, &g, DType::Q4K, 12, 4096, 4096),
+            Some(MrowArm::Int8)
+        );
+
+        // `Graph::mtp_verify` still obeys `mmv_mw.decode_int8` and `mmv_mw.moe_float` at m = 2.
+        let mut verify = Graph::new();
+        verify.mtp_verify = true;
+        assert_eq!(
+            mrow_arm(t_open, &verify, DType::Q4K, 2, 1024, 1024),
+            Some(MrowArm::Int8)
+        );
+        assert_eq!(
+            mrow_arm(t_open, &verify, DType::Q5K, 2, 1024, 1024),
+            Some(MrowArm::F32)
+        );
+        verify.part_of_routed = true;
+        assert_eq!(
+            mrow_arm(t_open, &verify, DType::Q4K, 2, 1024, 1024),
+            Some(MrowArm::F32)
+        );
     }
 
     /// A backend on the `INFR_DEV` device without its coopmat tier and with the tuning parameter

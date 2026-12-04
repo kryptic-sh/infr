@@ -560,6 +560,65 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     `gpu`/`gpu-ub32` decode `kl_max` `0.04417` → `0.04868` vs `0.52`, `kl_mean`
     `0.005525` → `0.005973` vs `0.027`, `logit_dev_max` `0.04116` → `0.04153` vs
     `0.15`, `topk_cos_min` `0.9462` → `0.9411` vs `0.7106`).
+- **Tunable int8 multi-row GEMV thresholds (`mmv_mrow.min_elems`,
+  `mmv_mrow.min_m`, `mmv_mrow.max_out_f`) and built-in rows for integrated Intel
+  Xe1 (Mesa 26.3.1 ANV) and NVIDIA MX550 (proprietary driver 620.73.04)** in
+  `crates/infr-vulkan/src/tuning/table.toml`. The three thresholds that gate
+  `mrow_arm` into `native_mmv_mrow_*` are now Vulkan tuning parameters with
+  exact prior defaults (`8388608`, `3`, `65536`; zero behavior change on other
+  GPUs; all tuning snapshots updated). Two new built-in rows lower
+  `mmv_mrow.min_elems` to `0` and `mmv_mrow.min_m` to `2` (keeping
+  `mmv_mrow.max_out_f` at `65536`), measured over 3 alternated rounds with round
+  2 flipped under `agent-lock perf`, release build of `5879322a` plus these
+  parameters, f16 KV:
+  - `intel-xe-lp-anv-integrated-mrow-int8-small` (`Vulkan0`, means of 3 rounds):
+    `Qwen3-0.6B` `Q4_K_M` `pp2` `43.2` → `88.0 t/s` (`+103.9%`), `pp4` `50.6` →
+    `156.5 t/s` (`+209.1%`), `pp8` `55.0` → `195.0 t/s` (`+254.9%`), `pp16`
+    `194.1` → `376.6 t/s` (`+94.0%`), `pp4@d4096` `23.2` → `33.5 t/s`
+    (`+44.5%`), `pp8@d4096` `24.4` → `35.8 t/s` (`+46.9%`); `Qwen3-1.7B`
+    `Q4_K_M` `pp2` `16.1` → `42.7 t/s` (`+165.7%`), `pp4` `39.8` → `66.7 t/s`
+    (`+67.5%`), `pp8` `36.0` → `57.3 t/s` (`+59.1%`), `pp16` `94.4` →
+    `112.9 t/s` (`+19.6%`); `gemma-3-1b-it` `Q4_K_M` `pp2` `21.2` → `56.8 t/s`
+    (`+167.6%`), `pp4` `50.1` → `86.7 t/s` (`+73.2%`), `pp8` `41.2` → `62.7 t/s`
+    (`+52.2%`), `pp16` `87.3` → `127.5 t/s` (`+46.0%`), `pp4@d8192` `43.4` →
+    `64.1 t/s` (`+47.8%`). `infr tune check --dev Vulkan0`
+    (`INFR_TOL_REFCACHE=on`) passes every configuration and greedy check on
+    `Qwen3-0.6B` and `gemma-3-1b-it` (0 token misses; movements away from CPU
+    reference within Int8 bounds from moving `m <= 16` short prompts off
+    two-code `mmq_lo` onto one-code `native_mmv_mrow`: `Qwen3-0.6B`
+    `gpu`/`gpu-ub32` `first kl_max` `1.665e-6` → `0.03510` vs `0.070`,
+    `first kl_mean` `1.158e-6` → `0.01832` vs `0.039`, `first logit_dev_max`
+    `2.558e-4` → `0.03423` vs `0.052`, `first rank_max` `0` → `1` vs `5`,
+    `first topk_cos_min` `1.0` → `0.9958` vs `0.9687`, `prefill kl_max`
+    `6.034e-6`/`1.047e-5` → `0.005552` vs `0.045`, `prefill kl_mean`
+    `1.084e-6`/`1.123e-6` → `0.001670` vs `0.0041`, `prefill logit_dev_max`
+    `4.971e-4`/`0.006006` → `0.01187` vs `0.049`, `prefill topk_cos_min` `1.0` →
+    `0.9956` vs `0.9687`, `gpu` `decode logit_dev_max` `0.01474` → `0.01668` vs
+    `0.049`, `decode rank_max` `0` → `1` vs `5`; `gemma-3-1b-it`
+    `gpu`/`gpu-ub32` `first kl_max` `4.391e-5` → `0.006297` vs `1.800`,
+    `first kl_mean` `4.026e-5` → `0.003222` vs `1.200`, `first logit_dev_max`
+    `9.659e-4` → `0.02722` vs `0.190`, `first topk_cos_min` `0.999958` →
+    `0.999650` vs `>= 0.010`, `prefill kl_max` `9.298e-4` → `0.03688` vs
+    `0.520`, `prefill kl_mean` `4.239e-5` → `0.006090` vs `0.027`,
+    `prefill logit_dev_max` `0.002796` → `0.02405` vs `0.150`,
+    `prefill rank_max` `0` → `1` vs `5`, `prefill topk_cos_min` `0.9989` →
+    `0.9566` vs `0.7106`; `docs/perf/devices/xe1-anv.md`).
+  - `nvidia-mx550-mrow-int8-small` (`Vulkan1`, means of 3 rounds): `Qwen3-0.6B`
+    `Q4_K_M` `pp2` `83.9` → `324.3 t/s` (`+286.6%`), `pp4` `102.4` → `506.4 t/s`
+    (`+394.6%`), `pp8` `105.2` → `635.7 t/s` (`+504.2%`), `pp16` `416.1` →
+    `538.9 t/s` (`+29.5%`), `pp4@d4096` `58.2` → `125.3 t/s` (`+115.4%`),
+    `pp8@d4096` `60.2` → `131.3 t/s` (`+118.2%`); `gemma-3-1b-it` `Q4_K_M` `pp2`
+    `53.1` → `201.6 t/s` (`+279.6%`), `pp4` `113.2` → `327.5 t/s` (`+189.3%`),
+    `pp8` `86.7` → `176.2 t/s` (`+103.1%`), `pp16` `210.9` → `297.2 t/s`
+    (`+40.9%`), `pp4@d4096` `91.9` → `248.7 t/s` (`+170.7%`), `pp4@d8192` `91.7`
+    → `234.1 t/s` (`+155.4%`). `infr tune check --dev Vulkan1`
+    (`INFR_TOL_REFCACHE=on`) passes every configuration and greedy check on
+    `Qwen3-0.6B` and `gemma-3-1b-it` (0 token misses; `Qwen3-0.6B`
+    `gpu`/`gpu-ub32` `first logit_dev_max` `0.03424` → `0.03442` vs `0.052`
+    while `first kl_max` improved `0.03353` → `0.03337` and
+    `decode logit_dev_max` improved `0.01119` → `0.01062`; `gemma-3-1b-it` had
+    zero regressions with `gpu`/`gpu-ub32` `prefill kl_mean` improving
+    `0.009445` → `0.008699` vs `0.027`; `docs/perf/devices/mx550.md`).
 
 ### Fixed
 

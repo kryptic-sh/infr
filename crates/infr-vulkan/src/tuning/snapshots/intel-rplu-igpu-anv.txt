@@ -1,11 +1,12 @@
 device:  Intel(R) Graphics (RPL-U) (IntelXe1, INTEL_OPEN_SOURCE_MESA, integrated)
 match:   vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=true device_id=0xa721 cu=0 subgroup=8-32 driver_version=0x6803001
-hash:    166e205e
+hash:    d33135d2
 rows:
   intel-xe-lp-anv-integrated-mmq-lo [class row, maintainer] sets gemm.mmq_lo
   intel-xe-lp-anv-integrated-no-dp4a-kq [class row, maintainer] sets gemm.dp4a_kq
   intel-xe-lp-anv-integrated-decode-gqa2 [class row, maintainer] sets attn_split.decode_gqa_heads
   intel-xe-lp-anv-integrated-decode-int8-q8-0 [class row, maintainer] sets mmv_mw.decode_int8@q8_0
+  intel-xe-lp-anv-integrated-mrow-int8-small [class row, maintainer] sets mmv_mrow.min_elems, mmv_mrow.min_m
 
 device.sg_pref               16        default
 device.i8_dot                true      default
@@ -33,6 +34,9 @@ mmv_mw.decode_int8@q4_1      false     default
 mmv_mw.decode_int8@q5_1      true      default
 mmv_mw.decode_int8@iq4_nl    true      default
 mmv_mw.moe_float             true      default
+mmv_mrow.min_elems           0         row intel-xe-lp-anv-integrated-mrow-int8-small
+mmv_mrow.min_m               2         row intel-xe-lp-anv-integrated-mrow-int8-small
+mmv_mrow.max_out_f           65536     default
 mmv_mrow.o4_max_in_f         2048      default
 mmv_mrow.o4_all_widths       true      default
 mmv_mrow.q4k_packed_meta     false     default

@@ -471,6 +471,26 @@ Xe1 under Mesa ANV (`intel-xe-lp-anv-integrated-decode-int8-q8-0`), where
 GEMVs, `=true` puts every one on; `mmv_mw.decode_int8@q4_k=false` one format.
 Ordinary prefill does not read it.
 
+`mmv_mrow.min_elems`, `mmv_mrow.min_m` and `mmv_mrow.max_out_f` set the three
+entry gates for the int8 multi-row GEMV (`native_mmv_mrow_*`) on devices with an
+int8 dot; a shape in the 2..=8 multi-row band that misses any gate keeps the
+dequantizing float multi-row GEMV (`native_gemv_mrow`), and a shape in the
+9..=16 band falls through to the tiled GEMM:
+
+- `mmv_mrow.min_elems` is the fewest weight elements (`in_f * out_f`) that take
+  the int8 multi-row GEMV (`0` removes the floor). Default: `8388608` (8M),
+  lowered to `0` by built-in rows for integrated Intel Xe1 under Mesa ANV
+  (`intel-xe-lp-anv-integrated-mrow-int8-small`) and the NVIDIA MX550
+  (`nvidia-mx550-mrow-int8-small`).
+- `mmv_mrow.min_m` (`2..=16`) is the fewest token rows `m` that take the int8
+  multi-row GEMV. Default: `3` (`m = 2` keeps the float multi-row GEMV), lowered
+  to `2` by `intel-xe-lp-anv-integrated-mrow-int8-small` and
+  `nvidia-mx550-mrow-int8-small`.
+- `mmv_mrow.max_out_f` is the strict upper bound on output width
+  (`out_f < max_out_f`; `max` removes the ceiling, `0` turns the int8 multi-row
+  GEMV off). Default: `65536` (keeps vocab-sized `lm_head` projections on the
+  float multi-row GEMV).
+
 `mmv_mrow.q4k_packed_meta` makes the Q4_K four-output int8 decode GEMV
 (`native_mmv_mrow_q4k_o4`, `_o4_m4`, `_o4_m4_res`) read each super-block header
 with one 16-byte load instead of six or eight byte reads, by sub-block; the

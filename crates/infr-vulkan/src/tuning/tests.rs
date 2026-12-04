@@ -415,7 +415,18 @@ fn defaults_are_the_pre_table_rules() {
             "{id}"
         );
         assert_eq!(t.i8cm_kq_l_fill_per_cu, 2, "{id}");
-        // recorder.rs's mmv_o4.
+        // recorder.rs's mmv_o4 and adapter.rs's mrow_arm int8 entry thresholds (except where
+        // built-in rows lower min_elems to 0 and min_m to 2 on Xe1 integrated ANV and MX550).
+        let small_mrow = matches!(id.as_str(), "intel-rplu-igpu-anv" | "mx550-nvidia");
+        assert_eq!(
+            (t.mmv_mrow_min_elems, t.mmv_mrow_min_m, t.mmv_mrow_max_out_f),
+            if small_mrow {
+                (0, 2, 65536)
+            } else {
+                (8 << 20, 3, 65536)
+            },
+            "{id}"
+        );
         assert_eq!(
             (t.mmv_o4_max_in_f, t.mmv_o4_all_widths),
             (2048, f.integrated),
@@ -1923,4 +1934,139 @@ fn mmq_lo_is_on_only_on_the_class_its_row_names() {
     assert!(!resolve_fixture(IGPU, &cfg).tuning.gemm_mmq_lo);
     let r = resolve_fixture(IGPU, &env_cfg(&[("INFR_TUNE", "gemm.mmq_lo=false")]));
     assert!(!r.tuning.gemm_mmq_lo);
+}
+
+/// `mmv_mrow.min_elems`, `mmv_mrow.min_m`, and `mmv_mrow.max_out_f` default to the prior
+/// hardcoded `mrow_arm` thresholds (`8 << 20`, `3`, `65536`) except on integrated Intel Xe1
+/// under Mesa ANV and the NVIDIA MX550 (whose built-in rows lower `min_elems` to `0` and `min_m`
+/// to `2`), honor overrides from `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set` (including
+/// `max` for `max_out_f`), and reject `min_m` values outside `2..=16`.
+#[test]
+fn mmv_mrow_thresholds_default_and_override() {
+    const IGPU: &str = "intel-rplu-igpu-anv";
+    const MX550: &str = "mx550-nvidia";
+    for (id, f) in fixtures() {
+        let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
+        let (want_elems, want_m, want_src) = match id.as_str() {
+            IGPU => (0, 2, "row intel-xe-lp-anv-integrated-mrow-int8-small"),
+            MX550 => (0, 2, "device row nvidia-mx550-mrow-int8-small"),
+            _ => (8 << 20, 3, "default"),
+        };
+        assert_eq!(
+            (
+                r.tuning.mmv_mrow_min_elems,
+                r.tuning.mmv_mrow_min_m,
+                r.tuning.mmv_mrow_max_out_f
+            ),
+            (want_elems, want_m, 65536),
+            "{id}"
+        );
+        assert_eq!(
+            value_of(&r, "mmv_mrow.min_elems"),
+            (want_elems.to_string(), want_src.into()),
+            "{id}"
+        );
+        assert_eq!(
+            value_of(&r, "mmv_mrow.min_m"),
+            (want_m.to_string(), want_src.into()),
+            "{id}"
+        );
+        assert_eq!(
+            value_of(&r, "mmv_mrow.max_out_f"),
+            ("65536".into(), "default".into()),
+            "{id}"
+        );
+    }
+
+    // Discrete Xe1 under ANV, other NVIDIA GPUs, and every AMD/unknown fixture stay at default.
+    for id in [
+        "intel-arc-a770-anv",
+        "nvidia-rtx2080ti",
+        "rx7900xtx-radv",
+        "rx9060xt-radv",
+        "raphael-igpu-radv",
+        "unknown",
+    ] {
+        let t = fixture_tuning(id);
+        assert_eq!(
+            (t.mmv_mrow_min_elems, t.mmv_mrow_min_m, t.mmv_mrow_max_out_f),
+            (8 << 20, 3, 65536),
+            "{id}"
+        );
+    }
+
+    // `rows = false` restores the generic defaults on both Xe1 and MX550.
+    let mut no_rows = Config::default();
+    no_rows.kernels.vulkan.tuning.rows = false;
+    for id in [IGPU, MX550] {
+        let t = resolve_fixture(id, &no_rows).tuning;
+        assert_eq!(
+            (t.mmv_mrow_min_elems, t.mmv_mrow_min_m, t.mmv_mrow_max_out_f),
+            (8 << 20, 3, 65536),
+            "{id} rows=false"
+        );
+    }
+
+    let env = resolve_fixture(
+        "rx7900xtx-radv",
+        &env_cfg(&[(
+            "INFR_TUNE",
+            "mmv_mrow.min_elems=0,mmv_mrow.min_m=2,mmv_mrow.max_out_f=max",
+        )]),
+    );
+    assert_eq!(
+        (
+            env.tuning.mmv_mrow_min_elems,
+            env.tuning.mmv_mrow_min_m,
+            env.tuning.mmv_mrow_max_out_f
+        ),
+        (0, 2, usize::MAX)
+    );
+    assert_eq!(value_of(&env, "mmv_mrow.max_out_f").0, "max");
+
+    let file = resolve_fixture(
+        IGPU,
+        &Config::load_from_layers(&[file_layer(
+            "[kernels.vulkan.tune]\n\
+             \"mmv_mrow.min_elems\" = 1048576\n\
+             \"mmv_mrow.min_m\" = 4\n\
+             \"mmv_mrow.max_out_f\" = 200000\n",
+        )]),
+    );
+    assert_eq!(
+        (
+            file.tuning.mmv_mrow_min_elems,
+            file.tuning.mmv_mrow_min_m,
+            file.tuning.mmv_mrow_max_out_f
+        ),
+        (1_048_576, 4, 200_000)
+    );
+
+    let cli = resolve_fixture(
+        MX550,
+        &Config::load_from_layers(&[cli_layer(&[
+            "kernels.vulkan.tune.mmv_mrow.min_elems=8388608",
+            "kernels.vulkan.tune.mmv_mrow.min_m=16",
+            "kernels.vulkan.tune.mmv_mrow.max_out_f=0",
+        ])]),
+    );
+    assert_eq!(
+        (
+            cli.tuning.mmv_mrow_min_elems,
+            cli.tuning.mmv_mrow_min_m,
+            cli.tuning.mmv_mrow_max_out_f
+        ),
+        (8 << 20, 16, 0)
+    );
+
+    for bad in ["mmv_mrow.min_m=1", "mmv_mrow.min_m=17"] {
+        let e = resolve_with(
+            &fixture("unknown"),
+            &env_cfg(&[("INFR_TUNE", bad)]),
+            &[],
+            None,
+        )
+        .unwrap_err();
+        assert!(e.contains("out of range"), "{bad}: {e}");
+    }
 }

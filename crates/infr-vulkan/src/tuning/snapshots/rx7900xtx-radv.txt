@@ -1,6 +1,6 @@
 device:  AMD Radeon RX 7900 XTX (RADV NAVI31) (AmdRdna3, MESA_RADV)
 match:   vendor=amd arch=AmdRdna3 driver=MESA_RADV integrated=false device_id=0x744c cu=96 subgroup=32-64 driver_version=0x6803001
-hash:    3ab746b2
+hash:    e0f7ece2
 rows:
   radv-rdna3-flash-row-own [class row, maintainer] sets attn_flash.row_own
   radv-rx7900xtx-llc [device row, maintainer] sets device.llc_bytes
@@ -31,6 +31,9 @@ mmv_mw.decode_int8@q4_1      false      default
 mmv_mw.decode_int8@q5_1      true       default
 mmv_mw.decode_int8@iq4_nl    true       default
 mmv_mw.moe_float             true       default
+mmv_mrow.min_elems           8388608    default
+mmv_mrow.min_m               3          default
+mmv_mrow.max_out_f           65536      default
 mmv_mrow.o4_max_in_f         2048       default
 mmv_mrow.o4_all_widths       false      default
 mmv_mrow.q4k_packed_meta     false      default

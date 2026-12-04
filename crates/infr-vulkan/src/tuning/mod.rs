@@ -281,7 +281,11 @@ pub(crate) struct Tuning {
     /// decode GEMVs, exactly as `mmv_mw.decode_int8 = false` does for every format
     /// (`adapter::moe_decode_float`).
     pub mmv_mw_moe_float: bool,
-    /// `mmv_mrow.*`: when the int8 multi-row GEMV takes its four-outputs-per-workgroup build.
+    /// `mmv_mrow.*`: int8 multi-row GEMV entry gates (`MrowArm::Int8`) and four-outputs build
+    /// layout.
+    pub mmv_mrow_min_elems: usize,
+    pub mmv_mrow_min_m: usize,
+    pub mmv_mrow_max_out_f: usize,
     pub mmv_o4_max_in_f: usize,
     pub mmv_o4_all_widths: bool,
     /// `mmv_mrow.q4k_packed_meta`: the Q4_K four-outputs builds take their packed-metadata twin.

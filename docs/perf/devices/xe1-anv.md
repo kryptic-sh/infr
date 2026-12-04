@@ -134,6 +134,56 @@ decode (with bounds): `kl_max` `0.04417` → `0.04868` (`0.52`), `kl_mean`
 `0.005525` → `0.005973` (`0.027`), `logit_dev_max` `0.04116` → `0.04153`
 (`0.15`), `topk_cos_min` `0.9462` → `0.9411` (`0.7106`).
 
+### Small-batch int8 multi-row GEMV (`intel-xe-lp-anv-integrated-mrow-int8-small`)
+
+Measured on a release build of `5879322a` plus the `mmv_mrow.*` tuning
+parameters under Mesa ANV 26.3.1 (`driverVersion 0x6803001`, i915), f16 KV,
+`--config <empty>`, and `agent-lock perf`, three alternated rounds per cell with
+round 2 flipped. Command:
+`infr --config <empty> bench --dev Vulkan0 <model> -p P -n 0 [-d D] -r R`
+default (`mmv_mrow.min_elems=8388608`, `mmv_mrow.min_m=3`) against
+`--set kernels.vulkan.tune.mmv_mrow.min_elems=0 --set kernels.vulkan.tune.mmv_mrow.min_m=2`
+(keeping `mmv_mrow.max_out_f=65536`; default llama-bench workload).
+
+| Model         | Quant  | Shape           |         Default (3 rounds, mean) | `min_elems=0, min_m=2` (3 rounds, mean) |    diff |
+| ------------- | ------ | --------------- | -------------------------------: | --------------------------------------: | ------: |
+| Qwen3-0.6B    | Q4_K_M | pp2 (r=3)       |     43.09/43.15/43.22 (43.2 t/s) |            88.08/87.97/87.91 (88.0 t/s) | +103.9% |
+| Qwen3-0.6B    | Q4_K_M | pp4 (r=3)       |     50.68/50.63/50.55 (50.6 t/s) |        157.05/156.65/155.68 (156.5 t/s) | +209.1% |
+| Qwen3-0.6B    | Q4_K_M | pp8 (r=3)       |     54.94/54.95/54.96 (55.0 t/s) |        195.15/194.68/195.30 (195.0 t/s) | +254.9% |
+| Qwen3-0.6B    | Q4_K_M | pp16 (r=3)      | 194.37/193.96/194.10 (194.1 t/s) |        377.27/376.12/376.32 (376.6 t/s) |  +94.0% |
+| Qwen3-0.6B    | Q4_K_M | pp4@d4096 (r=1) |     23.21/23.20/23.14 (23.2 t/s) |            33.56/33.48/33.48 (33.5 t/s) |  +44.5% |
+| Qwen3-0.6B    | Q4_K_M | pp8@d4096 (r=1) |     24.40/24.36/24.36 (24.4 t/s) |            35.79/35.88/35.71 (35.8 t/s) |  +46.9% |
+| Qwen3-1.7B    | Q4_K_M | pp2 (r=3)       |     16.08/16.08/16.09 (16.1 t/s) |            42.80/42.83/42.57 (42.7 t/s) | +165.7% |
+| Qwen3-1.7B    | Q4_K_M | pp4 (r=3)       |     39.80/39.85/39.77 (39.8 t/s) |            66.67/66.69/66.67 (66.7 t/s) |  +67.5% |
+| Qwen3-1.7B    | Q4_K_M | pp8 (r=3)       |     36.00/36.03/36.01 (36.0 t/s) |            57.30/57.34/57.23 (57.3 t/s) |  +59.1% |
+| Qwen3-1.7B    | Q4_K_M | pp16 (r=3)      |     94.47/94.46/94.30 (94.4 t/s) |        112.81/112.98/112.92 (112.9 t/s) |  +19.6% |
+| gemma-3-1b-it | Q4_K_M | pp2 (r=3)       |     21.22/21.21/21.23 (21.2 t/s) |            56.84/56.69/56.84 (56.8 t/s) | +167.6% |
+| gemma-3-1b-it | Q4_K_M | pp4 (r=3)       |     50.10/49.99/50.08 (50.1 t/s) |            86.76/86.78/86.50 (86.7 t/s) |  +73.2% |
+| gemma-3-1b-it | Q4_K_M | pp8 (r=3)       |     41.16/41.23/41.23 (41.2 t/s) |            62.70/62.72/62.77 (62.7 t/s) |  +52.2% |
+| gemma-3-1b-it | Q4_K_M | pp16 (r=3)      |     87.40/87.45/87.15 (87.3 t/s) |        127.53/127.68/127.43 (127.5 t/s) |  +46.0% |
+| gemma-3-1b-it | Q4_K_M | pp4@d8192 (r=1) |     43.49/43.43/43.16 (43.4 t/s) |            64.29/63.68/64.24 (64.1 t/s) |  +47.8% |
+
+**Tolerance (`infr tune check --dev Vulkan0`, `INFR_TOL_REFCACHE=on`):**
+`Qwen3-0.6B-Q4_K_M.gguf` and `gemma-3-1b-it-Q4_K_M.gguf` PASS every
+configuration and greedy check (0 token misses). Movements away from the CPU
+reference (moving `m <= 16` short prompts from two-code `mmq_lo` to one-code
+`native_mmv_mrow`, all well inside Int8 bounds): on `Qwen3-0.6B` (`gpu` and
+`gpu-ub32`): `first kl_max` `1.665e-6` → `0.03510` (`0.070`), `first kl_mean`
+`1.158e-6` → `0.01832` (`0.039`), `first logit_dev_max` `2.558e-4` → `0.03423`
+(`0.052`), `first rank_max` `0` → `1` (`5`), `first topk_cos_min` `1.0` →
+`0.9958` (`0.9687`), `prefill kl_max` `6.034e-6`/`1.047e-5` → `0.005552`
+(`0.045`), `prefill kl_mean` `1.084e-6`/`1.123e-6` → `0.001670` (`0.0041`),
+`prefill logit_dev_max` `4.971e-4`/`0.006006` → `0.01187` (`0.049`),
+`prefill topk_cos_min` `1.0` → `0.9956` (`0.9687`), and on `gpu`
+`decode logit_dev_max` `0.01474` → `0.01668` (`0.049`), `decode rank_max` `0` →
+`1` (`5`); on `gemma-3-1b-it` (`gpu` and `gpu-ub32`): `first kl_max` `4.391e-5`
+→ `0.006297` (`1.800`), `first kl_mean` `4.026e-5` → `0.003222` (`1.200`),
+`first logit_dev_max` `9.659e-4` → `0.02722` (`0.190`), `first topk_cos_min`
+`0.999958` → `0.999650` (`>= 0.010`), `prefill kl_max` `9.298e-4` → `0.03688`
+(`0.520`), `prefill kl_mean` `4.239e-5` → `0.006090` (`0.027`),
+`prefill logit_dev_max` `0.002796` → `0.02405` (`0.150`), `prefill rank_max` `0`
+→ `1` (`5`), `prefill topk_cos_min` `0.9989` → `0.9566` (`0.7106`).
+
 ## Earlier point measurements
 
 Pre-sweep measurements referenced from `docs/backlog.md` and kept here until

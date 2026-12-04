@@ -511,6 +511,49 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "mmv_mrow",
+        name: "min_elems",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "fewest weight elements (in_f * out_f) that take the int8 multi-row GEMV \
+              (0 = no floor)",
+        rule: "8388608 (8M): below that the extra quant_q8 dispatch outweighed the int8 dot on \
+               RDNA3; rows lower it to 0 for integrated Intel Xe1 under Mesa ANV and for the \
+               NVIDIA MX550",
+        default: |_, _| Value::Uint(8 << 20),
+        get: |t, _| Value::Uint(t.mmv_mrow_min_elems as u64),
+        set: |t, _, v| t.mmv_mrow_min_elems = v.usize(),
+    },
+    Param {
+        family: "mmv_mrow",
+        name: "min_m",
+        kind: Kind::Host,
+        ty: uint(2, 16),
+        axis: Axis::None,
+        doc: "fewest token rows m that take the int8 multi-row GEMV (2..=16; shapes below it in \
+              the 2..=8 band keep the f32 dequant multi-row GEMV, and 9..=16 fall through to \
+              the tiled GEMM)",
+        rule: "3 (rows lower it to 2 for integrated Intel Xe1 under Mesa ANV and for the NVIDIA \
+               MX550)",
+        default: |_, _| Value::Uint(3),
+        get: |t, _| Value::Uint(t.mmv_mrow_min_m as u64),
+        set: |t, _, v| t.mmv_mrow_min_m = v.usize(),
+    },
+    Param {
+        family: "mmv_mrow",
+        name: "max_out_f",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "the int8 multi-row GEMV takes weights strictly below this output width \
+              (max = no ceiling, 0 = off)",
+        rule: "65536 (keeps vocab-sized lm_head projections off the int8 multi-row GEMV)",
+        default: |_, _| Value::Uint(65536),
+        get: |t, _| Value::Uint(t.mmv_mrow_max_out_f as u64),
+        set: |t, _, v| t.mmv_mrow_max_out_f = v.usize(),
+    },
+    Param {
+        family: "mmv_mrow",
         name: "o4_max_in_f",
         kind: Kind::Variant,
         ty: uint(0, USIZE),

@@ -1,6 +1,6 @@
 device:  AMD Radeon(TM) Graphics (AmdRdna2, AMD_PROPRIETARY, integrated)
 match:   vendor=amd arch=AmdRdna2 driver=AMD_PROPRIETARY integrated=true device_id=0x13c0 cu=2 subgroup=32-64 driver_version=0x800161
-hash:    fea1757a
+hash:    efb99b7a
 rows:
   amd-proprietary-split-k [class row, maintainer] sets split_k.scale_by_cu
   amd-proprietary-i8cm-kq [class row, maintainer] sets gemm_i8cm_kq.enabled
@@ -8,75 +8,78 @@ rows:
   amd-proprietary-integrated-compute-queue [class row, maintainer] sets queue.family
   amd-proprietary-rdna2-integrated-q4k-packed-meta [class row, maintainer] sets mmv_mrow.q4k_packed_meta
 
-device.sg_pref               32     default
-device.i8_dot                true   default
-device.llc_bytes             0      default
-gemv.variant                 reg    default
-gemv.kq_fma                  false  default
-gemv_rm.enabled              true   default
-gemv_rm.rows                 2      default
-gemv_rm.min_out              2048   default
-gemv_rm.max_out              max    default
-gemv_sg.enabled              true   default
-gemv_sg.rows                 2      default
-gemv_sg.min_out              2048   default
-gemv_sg.max_out              8192   default
-gemv_id_sg.enabled           true   default
-mmv_mw.decode_int8@q4_k      true   default
-mmv_mw.decode_int8@q6_k      true   default
-mmv_mw.decode_int8@q2_k      true   default
-mmv_mw.decode_int8@q3_k      false  default
-mmv_mw.decode_int8@q5_k      false  default
-mmv_mw.decode_int8@q8_0      false  default
-mmv_mw.decode_int8@q4_0      true   default
-mmv_mw.decode_int8@q5_0      true   default
-mmv_mw.decode_int8@q4_1      false  default
-mmv_mw.decode_int8@q5_1      true   default
-mmv_mw.decode_int8@iq4_nl    true   default
-mmv_mw.moe_float             true   default
-mmv_mrow.o4_max_in_f         2048   default
-mmv_mrow.o4_all_widths       true   default
-mmv_mrow.q4k_packed_meta     true   row amd-proprietary-rdna2-integrated-q4k-packed-meta
-attn_flash.min_rows          8      default
-attn_flash.force_bm32        false  default
-attn_flash.row_own           false  default
-attn_flash.sg_rows           false  default
-attn_flash.splits            0      default
-attn_flash.full_wg           1024   default
-attn_flash.target_wg         2048   default
-attn_flash.max_splits        8      default
-attn_flash.min_kv            4096   default
-attn_flash.kv_per_split      2048   default
-attn_pv.splits               0      default
-attn_pv.full_wg              1024   default
-attn_pv.target_wg            2048   default
-attn_pv.max_splits           8      default
-attn_pv.min_kv               4096   default
-attn_pv.kv_per_split         2048   default
-attn_canvas.chunks           3      default
-attn_nc_fa.pv_unroll8        true   default
-attn_nc_fa.gqa_heads         1      default
-attn_split.target_chunks     32     fixed
-attn_split.min_chunk         64     fixed
-attn_split.decode_min_chunk  64     default
-attn_split.decode_gqa_heads  2      row amd-proprietary-rdna2-integrated-decode-gqa2
-attn_split.max_chunk         1024   fixed
-mla.sg_width                 32     fixed
-moe.small_m                  8      default
-queue.family                 auto   row amd-proprietary-integrated-compute-queue
-submit.initial_dispatches    128    default
-submit.budget_ms             250    default
-submit.prior_gflops          16     default
-split_k.fixed_grid           128    default
-split_k.fill_per_cu          4      default
-split_k.scale_by_cu          true   row amd-proprietary-split-k
-gemm.kq_fma                  false  default
-gemm.kq_fma_split_k          true   default
-gemm.dp4a_kq                 true   default
-gemm.mmq_lo                  false  default
-gemm_i8cm_kq.enabled         true   row amd-proprietary-i8cm-kq
-gemm_i8cm_kq.l_fill_per_cu   2      default
-rmsnorm.wide                 true   default
-rmsnorm.wide_min_dim         2048   default
-quant_q8.blocks_per_wg       8      fixed
-quant_q8.experts_hi          true   default
+device.sg_pref               32       default
+device.i8_dot                true     default
+device.llc_bytes             0        default
+gemv.variant                 reg      default
+gemv.kq_fma                  false    default
+gemv_rm.enabled              true     default
+gemv_rm.rows                 2        default
+gemv_rm.min_out              2048     default
+gemv_rm.max_out              max      default
+gemv_sg.enabled              true     default
+gemv_sg.rows                 2        default
+gemv_sg.min_out              2048     default
+gemv_sg.max_out              8192     default
+gemv_id_sg.enabled           true     default
+mmv_mw.decode_int8@q4_k      true     default
+mmv_mw.decode_int8@q6_k      true     default
+mmv_mw.decode_int8@q2_k      true     default
+mmv_mw.decode_int8@q3_k      false    default
+mmv_mw.decode_int8@q5_k      false    default
+mmv_mw.decode_int8@q8_0      false    default
+mmv_mw.decode_int8@q4_0      true     default
+mmv_mw.decode_int8@q5_0      true     default
+mmv_mw.decode_int8@q4_1      false    default
+mmv_mw.decode_int8@q5_1      true     default
+mmv_mw.decode_int8@iq4_nl    true     default
+mmv_mw.moe_float             true     default
+mmv_mrow.min_elems           8388608  default
+mmv_mrow.min_m               3        default
+mmv_mrow.max_out_f           65536    default
+mmv_mrow.o4_max_in_f         2048     default
+mmv_mrow.o4_all_widths       true     default
+mmv_mrow.q4k_packed_meta     true     row amd-proprietary-rdna2-integrated-q4k-packed-meta
+attn_flash.min_rows          8        default
+attn_flash.force_bm32        false    default
+attn_flash.row_own           false    default
+attn_flash.sg_rows           false    default
+attn_flash.splits            0        default
+attn_flash.full_wg           1024     default
+attn_flash.target_wg         2048     default
+attn_flash.max_splits        8        default
+attn_flash.min_kv            4096     default
+attn_flash.kv_per_split      2048     default
+attn_pv.splits               0        default
+attn_pv.full_wg              1024     default
+attn_pv.target_wg            2048     default
+attn_pv.max_splits           8        default
+attn_pv.min_kv               4096     default
+attn_pv.kv_per_split         2048     default
+attn_canvas.chunks           3        default
+attn_nc_fa.pv_unroll8        true     default
+attn_nc_fa.gqa_heads         1        default
+attn_split.target_chunks     32       fixed
+attn_split.min_chunk         64       fixed
+attn_split.decode_min_chunk  64       default
+attn_split.decode_gqa_heads  2        row amd-proprietary-rdna2-integrated-decode-gqa2
+attn_split.max_chunk         1024     fixed
+mla.sg_width                 32       fixed
+moe.small_m                  8        default
+queue.family                 auto     row amd-proprietary-integrated-compute-queue
+submit.initial_dispatches    128      default
+submit.budget_ms             250      default
+submit.prior_gflops          16       default
+split_k.fixed_grid           128      default
+split_k.fill_per_cu          4        default
+split_k.scale_by_cu          true     row amd-proprietary-split-k
+gemm.kq_fma                  false    default
+gemm.kq_fma_split_k          true     default
+gemm.dp4a_kq                 true     default
+gemm.mmq_lo                  false    default
+gemm_i8cm_kq.enabled         true     row amd-proprietary-i8cm-kq
+gemm_i8cm_kq.l_fill_per_cu   2        default
+rmsnorm.wide                 true     default
+rmsnorm.wide_min_dim         2048     default
+quant_q8.blocks_per_wg       8        fixed
+quant_q8.experts_hi          true     default

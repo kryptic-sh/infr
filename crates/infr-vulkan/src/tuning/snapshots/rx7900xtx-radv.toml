@@ -1,0 +1,85 @@
+device = "AMD Radeon RX 7900 XTX (RADV NAVI31) (AmdRdna3, MESA_RADV)"
+match = "vendor=amd arch=AmdRdna3 driver=MESA_RADV integrated=false device_id=0x744c cu=96 subgroup=32-64 driver_version=0x6803001"
+hash = "d7db3d1c"
+rows = [
+  "radv-rdna3-flash-row-own [class row, maintainer] sets attn_flash.row_own",
+  "radv-rx7900xtx-llc [device row, maintainer] sets device.llc_bytes",
+]
+
+[params]
+"device.sg_pref" = { value = "32", source = "default" }
+"device.i8_dot" = { value = "true", source = "default" }
+"device.llc_bytes" = { value = "100663296", source = "device row radv-rx7900xtx-llc" }
+"gemv.variant" = { value = "reg", source = "default" }
+"gemv.kq_fma" = { value = "false", source = "default" }
+"gemv_rm.enabled" = { value = "true", source = "default" }
+"gemv_rm.rows" = { value = "2", source = "default" }
+"gemv_rm.min_out" = { value = "2048", source = "default" }
+"gemv_rm.max_out" = { value = "max", source = "default" }
+"gemv_sg.enabled" = { value = "true", source = "default" }
+"gemv_sg.rows" = { value = "2", source = "default" }
+"gemv_sg.min_out" = { value = "2048", source = "default" }
+"gemv_sg.max_out" = { value = "8192", source = "default" }
+"gemv_id_sg.enabled" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q4_k" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q6_k" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q2_k" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q3_k" = { value = "false", source = "default" }
+"mmv_mw.decode_int8@q5_k" = { value = "false", source = "default" }
+"mmv_mw.decode_int8@q8_0" = { value = "false", source = "default" }
+"mmv_mw.decode_int8@q4_0" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q5_0" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q4_1" = { value = "false", source = "default" }
+"mmv_mw.decode_int8@q5_1" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@iq4_nl" = { value = "true", source = "default" }
+"mmv_mw.moe_float" = { value = "true", source = "default" }
+"mmv_mrow.min_elems" = { value = "8388608", source = "default" }
+"mmv_mrow.min_m" = { value = "3", source = "default" }
+"mmv_mrow.max_out_f" = { value = "65536", source = "default" }
+"mmv_mrow.o4_max_in_f" = { value = "2048", source = "default" }
+"mmv_mrow.o4_all_widths" = { value = "false", source = "default" }
+"mmv_mrow.q4k_packed_meta" = { value = "false", source = "default" }
+"attn_flash.min_rows" = { value = "8", source = "default" }
+"attn_flash.force_bm32" = { value = "false", source = "default" }
+"attn_flash.row_own" = { value = "true", source = "row radv-rdna3-flash-row-own" }
+"attn_flash.sg_rows" = { value = "false", source = "default" }
+"attn_flash.gqa_fold" = { value = "false", source = "default" }
+"attn_flash.splits" = { value = "0", source = "default" }
+"attn_flash.full_wg" = { value = "1024", source = "default" }
+"attn_flash.target_wg" = { value = "2048", source = "default" }
+"attn_flash.max_splits" = { value = "8", source = "default" }
+"attn_flash.min_kv" = { value = "4096", source = "default" }
+"attn_flash.kv_per_split" = { value = "2048", source = "default" }
+"attn_pv.splits" = { value = "0", source = "default" }
+"attn_pv.full_wg" = { value = "1024", source = "default" }
+"attn_pv.target_wg" = { value = "2048", source = "default" }
+"attn_pv.max_splits" = { value = "8", source = "default" }
+"attn_pv.min_kv" = { value = "4096", source = "default" }
+"attn_pv.kv_per_split" = { value = "2048", source = "default" }
+"attn_canvas.chunks" = { value = "3", source = "default" }
+"attn_nc_fa.pv_unroll8" = { value = "true", source = "default" }
+"attn_nc_fa.gqa_heads" = { value = "1", source = "default" }
+"attn_split.target_chunks" = { value = "32", source = "fixed" }
+"attn_split.min_chunk" = { value = "64", source = "fixed" }
+"attn_split.decode_min_chunk" = { value = "64", source = "default" }
+"attn_split.decode_gqa_heads" = { value = "auto", source = "default" }
+"attn_split.max_chunk" = { value = "1024", source = "fixed" }
+"mla.sg_width" = { value = "32", source = "fixed" }
+"moe.small_m" = { value = "8", source = "default" }
+"queue.family" = { value = "auto", source = "default" }
+"submit.initial_dispatches" = { value = "0", source = "default" }
+"submit.budget_ms" = { value = "500", source = "default" }
+"submit.prior_gflops" = { value = "768", source = "default" }
+"split_k.fixed_grid" = { value = "128", source = "default" }
+"split_k.fill_per_cu" = { value = "4", source = "default" }
+"split_k.scale_by_cu" = { value = "false", source = "default" }
+"gemm.kq_fma" = { value = "false", source = "default" }
+"gemm.kq_fma_split_k" = { value = "true", source = "default" }
+"gemm.dp4a_kq" = { value = "true", source = "default" }
+"gemm.mmq_lo" = { value = "false", source = "default" }
+"gemm_i8cm_kq.enabled" = { value = "false", source = "default" }
+"gemm_i8cm_kq.l_fill_per_cu" = { value = "2", source = "default" }
+"rmsnorm.wide" = { value = "true", source = "default" }
+"rmsnorm.wide_min_dim" = { value = "2048", source = "default" }
+"quant_q8.blocks_per_wg" = { value = "8", source = "fixed" }
+"quant_q8.experts_hi" = { value = "true", source = "default" }

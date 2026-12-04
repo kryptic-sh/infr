@@ -1,5 +1,5 @@
 # Device facts the tuning snapshot test resolves against (`tuning::tests`). Each fixture's
-# resolved set is checked in under `snapshots/<id>.txt`.
+# resolved set is checked in under `snapshots/<id>.toml`.
 #
 # `measured = true` fixtures were dumped from a real device with `infr tune show --dev VulkanN
 # --json` (its `device` object). The 2026-11-17 and 2026-11-27 dumps (`rx7900xtx-amdwin`,

@@ -473,29 +473,25 @@ still open.
 
 **What is pending (in agreed order):**
 
-1. **Convert tuning snapshots from `.txt` to `.toml`**
-   (`crates/infr-vulkan/src/tuning/snapshots/*.txt` → `*.toml`, one unpadded
-   line per param so adding/editing a param never re-pads all 70+ lines across
-   all 12 snapshots).
-2. **Rename remaining `attention_kv*` compiled SPIR-V names and `Recorder`
+1. **Rename remaining `attention_kv*` compiled SPIR-V names and `Recorder`
    methods to `attn_kv*`** (`crates/infr-vulkan/build.rs`, `recorder.rs`,
    `adapter.rs`, logs/docs, with a `Breaking` note in `CHANGELOG.md`).
-3. **MoE & decode GQA follow-ups:** A/B `mmv_mw.moe_float=false` and profile
+2. **MoE & decode GQA follow-ups:** A/B `mmv_mw.moe_float=false` and profile
    `native_idm_q4k` on `Qwen3-30B-A3B` decode (`tg128`), and A/B
    `attn_split.decode_gqa_heads=auto` ladder at `d0`/`d16384`/`d32768`.
-4. **Fresh full 96-row RX 7900 XTX AMD Windows sweep:** re-run all 96 rows
+3. **Fresh full 96-row RX 7900 XTX AMD Windows sweep:** re-run all 96 rows
    (replacing the `85955f54` snapshot and all 8 previously-clamped 32k
    `Qwen3-30B-A3B` rows), then update `docs/perf/devices/rx7900xtx-amdwin.md`,
    `docs/perf/results.md`, and `README.md`.
-5. **Delete all non-Bonsai cached models** from `~/.cache/huggingface/hub`.
-6. **Switch gears to Bonsai (`Ternary-Bonsai-1.7B`, `8B`, `27B`, and `2.5-27B`
+4. **Delete all non-Bonsai cached models** from `~/.cache/huggingface/hub`.
+5. **Switch gears to Bonsai (`Ternary-Bonsai-1.7B`, `8B`, `27B`, and `2.5-27B`
    `Q2_0`, all already cached locally):**
    - Add `Q2_0` int8 `dp4a` decode & multi-row GEMV (`native_mmv_mrow.comp` +
      `mmv_mw.decode_int8@q2_0`).
    - Add `Q2_0` int8 cooperative-matrix prefill GEMM (`kq_stage.glsl` +
      `native_gemm_i8cm_kq.comp`).
    - Verify and benchmark across the Bonsai 1.7B / 8B / 27B / 2.5-27B lineup.
-7. **Later follow-ups:** A/B `attn_flash.gqa_fold` and `attn_flash.sg_rows` on
+6. **Later follow-ups:** A/B `attn_flash.gqa_fold` and `attn_flash.sg_rows` on
    Linux Mesa RADV, and consider a GQA-grouped non-coopmat split-K kernel for
    `rows * nkv < 64` (e.g. `8B pp2@32k`).
 

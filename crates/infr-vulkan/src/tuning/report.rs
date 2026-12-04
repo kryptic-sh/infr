@@ -188,6 +188,65 @@ impl TuningReport {
         out
     }
 
+    /// Deterministic, unpadded TOML snapshot of the resolved set for `tuning::tests`: one line per
+    /// parameter with no column-width padding so adding or editing a parameter touches only its own
+    /// line in diffs.
+    #[cfg(test)]
+    pub(crate) fn snapshot_toml(&self) -> String {
+        fn toml_str(s: &str) -> String {
+            toml::Value::String(s.to_string()).to_string()
+        }
+
+        let d = &self.device;
+        let device = format!(
+            "{} ({}, {}{}{})",
+            d.name,
+            d.arch,
+            d.driver.as_deref().unwrap_or("driver unreported"),
+            if d.integrated { ", integrated" } else { "" },
+            if d.wave64 { ", wave64 emulation" } else { "" },
+        );
+        let mut out = format!(
+            "device = {}\nmatch = {}\nhash = {}\n",
+            toml_str(&device),
+            toml_str(&self.match_key()),
+            toml_str(&self.hash()),
+        );
+        if self.rows_off {
+            out.push_str("rows_off = true\n");
+        }
+        if self.rows.is_empty() {
+            out.push_str("rows = []\n");
+        } else {
+            out.push_str("rows = [\n");
+            for r in &self.rows {
+                let entry = format!(
+                    "{} [{} row, {}] sets {}",
+                    r.id,
+                    r.level,
+                    r.verified,
+                    if r.params.is_empty() {
+                        "nothing".to_string()
+                    } else {
+                        r.params.join(", ")
+                    }
+                );
+                out.push_str(&format!("  {},\n", toml_str(&entry)));
+            }
+            out.push_str("]\n");
+        }
+        out.push_str("\n[params]\n");
+        for p in &self.params {
+            out.push_str(&format!(
+                "{} = {{ value = {}, source = {} }}\n",
+                toml_str(&p.key),
+                toml_str(&p.value),
+                toml_str(&p.source),
+            ));
+        }
+        out
+    }
+
     /// `infr tune list`'s text: every parameter (of `family`, if given) with its kind, declared
     /// range, qualifier axis, default rule, what it controls, and its value on this device.
     pub fn list(&self, family: Option<&str>) -> String {

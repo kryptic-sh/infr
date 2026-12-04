@@ -1,0 +1,88 @@
+device = "Intel(R) Graphics (RPL-U) (IntelXe1, INTEL_OPEN_SOURCE_MESA, integrated)"
+match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=true device_id=0xa721 cu=0 subgroup=8-32 driver_version=0x6803001"
+hash = "89ac1482"
+rows = [
+  "intel-xe-lp-anv-integrated-mmq-lo [class row, maintainer] sets gemm.mmq_lo",
+  "intel-xe-lp-anv-integrated-no-dp4a-kq [class row, maintainer] sets gemm.dp4a_kq",
+  "intel-xe-lp-anv-integrated-decode-gqa2 [class row, maintainer] sets attn_split.decode_gqa_heads",
+  "intel-xe-lp-anv-integrated-decode-int8-q8-0 [class row, maintainer] sets mmv_mw.decode_int8@q8_0",
+  "intel-xe-lp-anv-integrated-mrow-int8-small [class row, maintainer] sets mmv_mrow.min_elems, mmv_mrow.min_m",
+]
+
+[params]
+"device.sg_pref" = { value = "16", source = "default" }
+"device.i8_dot" = { value = "true", source = "default" }
+"device.llc_bytes" = { value = "0", source = "default" }
+"gemv.variant" = { value = "reg", source = "default" }
+"gemv.kq_fma" = { value = "false", source = "default" }
+"gemv_rm.enabled" = { value = "true", source = "default" }
+"gemv_rm.rows" = { value = "2", source = "default" }
+"gemv_rm.min_out" = { value = "2048", source = "default" }
+"gemv_rm.max_out" = { value = "max", source = "default" }
+"gemv_sg.enabled" = { value = "true", source = "default" }
+"gemv_sg.rows" = { value = "2", source = "default" }
+"gemv_sg.min_out" = { value = "2048", source = "default" }
+"gemv_sg.max_out" = { value = "8192", source = "default" }
+"gemv_id_sg.enabled" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q4_k" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q6_k" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q2_k" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q3_k" = { value = "false", source = "default" }
+"mmv_mw.decode_int8@q5_k" = { value = "false", source = "default" }
+"mmv_mw.decode_int8@q8_0" = { value = "true", source = "row intel-xe-lp-anv-integrated-decode-int8-q8-0" }
+"mmv_mw.decode_int8@q4_0" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q5_0" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q4_1" = { value = "false", source = "default" }
+"mmv_mw.decode_int8@q5_1" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@iq4_nl" = { value = "true", source = "default" }
+"mmv_mw.moe_float" = { value = "true", source = "default" }
+"mmv_mrow.min_elems" = { value = "0", source = "row intel-xe-lp-anv-integrated-mrow-int8-small" }
+"mmv_mrow.min_m" = { value = "2", source = "row intel-xe-lp-anv-integrated-mrow-int8-small" }
+"mmv_mrow.max_out_f" = { value = "65536", source = "default" }
+"mmv_mrow.o4_max_in_f" = { value = "2048", source = "default" }
+"mmv_mrow.o4_all_widths" = { value = "true", source = "default" }
+"mmv_mrow.q4k_packed_meta" = { value = "false", source = "default" }
+"attn_flash.min_rows" = { value = "8", source = "default" }
+"attn_flash.force_bm32" = { value = "false", source = "default" }
+"attn_flash.row_own" = { value = "false", source = "default" }
+"attn_flash.sg_rows" = { value = "false", source = "default" }
+"attn_flash.gqa_fold" = { value = "false", source = "default" }
+"attn_flash.splits" = { value = "0", source = "default" }
+"attn_flash.full_wg" = { value = "1024", source = "default" }
+"attn_flash.target_wg" = { value = "2048", source = "default" }
+"attn_flash.max_splits" = { value = "8", source = "default" }
+"attn_flash.min_kv" = { value = "4096", source = "default" }
+"attn_flash.kv_per_split" = { value = "2048", source = "default" }
+"attn_pv.splits" = { value = "0", source = "default" }
+"attn_pv.full_wg" = { value = "1024", source = "default" }
+"attn_pv.target_wg" = { value = "2048", source = "default" }
+"attn_pv.max_splits" = { value = "8", source = "default" }
+"attn_pv.min_kv" = { value = "4096", source = "default" }
+"attn_pv.kv_per_split" = { value = "2048", source = "default" }
+"attn_canvas.chunks" = { value = "3", source = "default" }
+"attn_nc_fa.pv_unroll8" = { value = "true", source = "default" }
+"attn_nc_fa.gqa_heads" = { value = "1", source = "default" }
+"attn_split.target_chunks" = { value = "32", source = "fixed" }
+"attn_split.min_chunk" = { value = "64", source = "fixed" }
+"attn_split.decode_min_chunk" = { value = "64", source = "default" }
+"attn_split.decode_gqa_heads" = { value = "2", source = "row intel-xe-lp-anv-integrated-decode-gqa2" }
+"attn_split.max_chunk" = { value = "1024", source = "fixed" }
+"mla.sg_width" = { value = "32", source = "fixed" }
+"moe.small_m" = { value = "8", source = "default" }
+"queue.family" = { value = "graphics", source = "default" }
+"submit.initial_dispatches" = { value = "128", source = "default" }
+"submit.budget_ms" = { value = "250", source = "default" }
+"submit.prior_gflops" = { value = "16", source = "default" }
+"split_k.fixed_grid" = { value = "128", source = "default" }
+"split_k.fill_per_cu" = { value = "4", source = "default" }
+"split_k.scale_by_cu" = { value = "false", source = "default" }
+"gemm.kq_fma" = { value = "false", source = "default" }
+"gemm.kq_fma_split_k" = { value = "true", source = "default" }
+"gemm.dp4a_kq" = { value = "false", source = "row intel-xe-lp-anv-integrated-no-dp4a-kq" }
+"gemm.mmq_lo" = { value = "true", source = "row intel-xe-lp-anv-integrated-mmq-lo" }
+"gemm_i8cm_kq.enabled" = { value = "false", source = "default" }
+"gemm_i8cm_kq.l_fill_per_cu" = { value = "2", source = "default" }
+"rmsnorm.wide" = { value = "true", source = "default" }
+"rmsnorm.wide_min_dim" = { value = "2048", source = "default" }
+"quant_q8.blocks_per_wg" = { value = "8", source = "fixed" }
+"quant_q8.experts_hi" = { value = "true", source = "default" }

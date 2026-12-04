@@ -5,11 +5,12 @@
 bit-identical, +3.7% on the 8B context load and +5.7% on its 8-row suffix at
 32k, recorded in `../perf/devices/rx7900xtx-radv.md`). S2 is built (`0bcbdb9d`,
 Q held in A fragments; bit-identical, 8B Q6_K pp32000 1543–1553 → 1577–1584 t/s
-and pp8@d32000 123.0 → 125.8–126.2 t/s on the same card). S5 is parked
-unverified on a branch (`../backlog.md`, B-PLAN27-S5-GQA-FOLD); S3, S4, S6 and
-S7 are not built. It starts from the measurements on this box
-(`INFR_DEV=Vulkan0`, RX 7900 XTX under Mesa RADV 26.3.1, release at `4ac8c684`,
-recorded in
+and pp8@d32000 123.0 → 125.8–126.2 t/s on the same card). S1+S2 are on for the
+XTX under the AMD Windows driver too (the `amd-proprietary-rdna3-flash-row-own`
+row, 2026-12-04). S5 is parked unverified on a branch (`../backlog.md`,
+B-PLAN27-S5-GQA-FOLD); S3, S4, S6 and S7 are not built. It starts from the
+measurements on this box (`INFR_DEV=Vulkan0`, RX 7900 XTX under Mesa RADV
+26.3.1, release at `4ac8c684`, recorded in
 [`../perf/devices/rx7900xtx-radv.md`](../perf/devices/rx7900xtx-radv.md), "The
 flash tier at depth" and "The split-chunk fix") against llama.cpp `89a6a470`. It
 closes the kernel half of `B-SHORT-TURN-DEPTH`.
@@ -224,9 +225,13 @@ INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr --config <empty file> bench --dev Vul
 - **This box** validates S1–S3 (bit-identical, RADV/RDNA3), S6, the S1/S2
   occupancy change on the Raphael iGPU (`INFR_DEV=Vulkan1`), and every A/B. The
   MoE A/Bs need the 17.3 GiB model and host-RAM headroom; run them alone.
-- **Windows / AMD proprietary and RDNA4** owe S1–S5 on the 9060 XT and the XTX
-  under the proprietary driver: the `radv-rdna4-flash-bm32` row was set when the
-  32-row tile was faster, and S1's freed LDS may flip it.
+- **Windows / AMD proprietary and RDNA4** owe S1–S5 on the 9060 XT and S3–S5 on
+  the XTX under the proprietary driver: S1+S2 are measured on the XTX there
+  (2026-12-04, release `fb6506d1`: +39.1% on Qwen3-1.7B pp512 at d32768 and
+  +32.8% on the 8B context load, in `../perf/vulkan-long-context.md`) and on
+  through the `amd-proprietary-rdna3-flash-row-own` row. The
+  `radv-rdna4-flash-bm32` row was set when the 32-row tile was faster, and S1's
+  freed LDS may flip it.
 - **Intel Xe1 / Arc (ANV)** runs the same flash kernels where f16 coopmat is
   present; the office session owes the ignored flash tests and its pp cells.
 - **NVIDIA MX550** has no f16 coopmat, takes `attn_nc_fa`, and is unaffected.

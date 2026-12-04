@@ -107,6 +107,20 @@ command = "infr --config <empty file> bench --dev Vulkan0 unsloth/Qwen3-8B-GGUF:
 evidence = "pp32000 1495.4/1487.3/1486.5 -> 1546.9/1543.0/1542.6 t/s (+3.7%) and pp8@d32000 116.8/116.3/116.1 -> 123.7/122.5/122.9 (+5.7%); output bit-identical on five shapes (2/4/8 splits, 33k keys, masked-V) by attn_flash_warp_bm32_matches_bm64_bitwise, and the shared figure falls 62,208 -> 37,632 B at 64 rows. Discrete RDNA3 under RADV only: the tile's LDS and occupancy are what was measured"
 
 [[row]]
+id = "amd-proprietary-rdna3-flash-row-own"
+match = { vendor = "amd", arch = "AmdRdna3", driver = "AMD_PROPRIETARY", integrated = false }
+verified = "maintainer"
+params = { "attn_flash.row_own" = true }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (96 CUs, 32 KB compute shared memory, so the 32-row tile)"
+driver = "AMD Windows driver 2.0.353 (AMD_PROPRIETARY, 0x800161)"
+date = "2026-12-04"
+command = "infr --config <empty file> bench --dev Vulkan0 MODEL --ctx 34000 -p P -n 0 -d D -r R --json with INFR_TUNE=attn_flash.row_own=false|true, release at main fb6506d1, three alternated rounds (false,true / true,false / false,true) under agent-lock perf, -r 3 at d0 and -r 1 at depth (round 1 of the Qwen3-1.7B depth cells -r 2); per-op profile INFR_PROF_OPS=1 of Qwen3-1.7B pp512 at d32768, one run per value"
+evidence = "Qwen3-1.7B Q4_K_M pp512 d0 10817.78/10953.65/10610.47 -> 11252.17/11209.16/11296.35 t/s (+4.2% on the means), d16384 1813.19/1719.76/1715.92 -> 2348.77/2355.37/2354.79 (+34.5%), d32768 926.59/927.07/925.81 -> 1285.59/1290.16/1290.71 (+39.1%), pp8@d32768 68.92/68.59/68.86 -> 108.52/108.51/108.36 (+57.7%), pp16@d32768 153.04/135.91/136.85 -> 212.96/213.24/213.41 (+50.2%); Qwen3-8B Q6_K pp512 d0 2706.28/2658.56/2676.60 -> 2711.73/2779.47/2694.06 (+1.8%), d16384 624.77/621.41/620.98 -> 838.90/841.83/839.02 (+35.0%), d32768 357.34/359.73/360.61 -> 501.79/500.66/498.50 (+39.3%), pp32000 667.16/666.62/666.05 -> 885.51/883.16/888.05 (+32.8%), pp8@d32768 39.56/39.56/39.56 -> 53.44/53.36/53.29 (+34.9%), pp16@d32768 78.16/78.29/78.29 -> 105.68/105.54/105.49 (+34.9%); Qwen3-1.7B pp512 at d32768 attn_flash_warp_bm32 18.4 ms a dispatch (516.3 ms over 28, 93.7% of device time) -> attn_flash_own_bm32 12.9 ms (360.8 ms, 91.2%), the shared figure 31,104 -> 18,816 B at 32 rows; output bit-identical (attn_flash_warp_bm32_matches_bm64_bitwise); docs/perf/vulkan-long-context.md. Discrete RDNA3 under the AMD driver only: the integrated RDNA2 part and RDNA4 under this driver are unmeasured"
+
+[[row]]
 id = "radv-igpu-flash-min-rows"
 match = { vendor = "amd", driver = "MESA_RADV", integrated = true }
 verified = "maintainer"

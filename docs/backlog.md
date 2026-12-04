@@ -2619,6 +2619,13 @@ not attention).
    device time and pp512 at both depths are in
    `perf/devices/rx7900xtx-amdwin.md`. So on this card the 32-row flash tile is
    the long-context prefill cost, and the lever this list ranks first in effect.
+   **Taken 2026-12-04 on the RX 7900 XTX:** plan 27's accumulator-O build
+   (`attn_flash_own_bm32`, 18,816 B of shared against the 32-row
+   `attn_flash_warp_bm32`'s 31,104) is on there through the row
+   `amd-proprietary-rdna3-flash-row-own`: 18.4 → 12.9 ms a flash dispatch and
+   Qwen3-1.7B pp512 at d32768 926.5 → 1288.8 t/s
+   (`perf/vulkan-long-context.md`). The RX 9060 XT under this driver is
+   unmeasured.
 4. **The coopmat `nonfa` tier materializes the whole score matrix per chunk
    (read, certain; cost likely).** For hd ≠ 128 (gemma, qwen35) and windowed
    layers, `attention_prefill_nonfa` computes `[mpad × kv_pad]` scores including

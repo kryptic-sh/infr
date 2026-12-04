@@ -178,7 +178,8 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # "gemv_sg.rows" = 4
 # Whether the cooperative-matrix flash prefill keeps O in loop-carried
 # accumulators (attn_flash_own: bit-identical output, 37632 B of shared at 64
-# rows instead of 62208). Default: false.
+# rows instead of 62208; 18816 B vs 31104 at 32 rows). Default: false (on for
+# discrete RDNA3 via built-in table rows).
 # "attn_flash.row_own" = false
 # Whether a one-row Linear of a weight format takes the int8 decode GEMV; false
 # keeps it on the float GEMV. Unqualified ("mmv_mw.decode_int8") sets every format.

@@ -477,12 +477,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   including 33k keys and a masked-V tile). On the RX 7900 XTX under RADV,
   Qwen3-8B Q6_K pp32000 is 1495.4/1487.3/1486.5 → 1546.9/1543.0/1542.6 t/s
   (+3.7%) and pp8@d32000 116.8/116.3/116.1 → 123.7/122.5/122.9 (+5.7%); the row
-  `radv-rdna3-flash-row-own` turns it on for discrete RDNA3 under RADV, and it
-  is off elsewhere until measured there.
+  `radv-rdna3-flash-row-own` turns it on for discrete RDNA3 under RADV (and
+  `amd-proprietary-rdna3-flash-row-own` under the AMD Windows driver, below),
+  and it is off elsewhere until measured there.
 - **The coopmat flash prefill stages its Q in coopmat A fragments once per
   tile** instead of reloading each row's Q from global memory before every
   64-key block. On the RX 7900 XTX under RADV, Qwen3-8B Q6_K's 32k context load
   is 1,547 → 1,580 t/s, 0.94× of llama.cpp.
+- **The accumulator-O flash prefill is on for discrete RDNA3 under the AMD
+  Windows driver too**: the new row `amd-proprietary-rdna3-flash-row-own` sets
+  `attn_flash.row_own = true` there. On the RX 7900 XTX (driver 2.0.353, its
+  32-row tile), means of three alternated rounds: Qwen3-1.7B Q4_K_M pp512 at
+  d32768 926.5 → 1288.8 t/s (+39.1%), at d16384 1749.6 → 2353.0 (+34.5%), at d0
+  10794.0 → 11252.6 (+4.2%), and pp8@d32768 68.8 → 108.5 (+57.7%); Qwen3-8B Q6_K
+  pp512 at d32768 359.2 → 500.3 (+39.3%) and pp32000 666.6 → 885.6 (+32.8%).
+  Output is bit-identical. The integrated RDNA2 part and RDNA4 under that driver
+  stay off until measured.
 
 ### Fixed
 

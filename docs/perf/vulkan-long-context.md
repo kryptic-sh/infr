@@ -401,7 +401,8 @@ cache takes `flash_attn_cm1_flip.comp`, and on a discrete GPU with GQA its
   each step. The kernel these measurements ran, `attn_flash_warp`, reloads Q
   from global memory every key block and keeps O in shared memory (`Os`); its
   2026-12-03 successor `attn_flash_own` holds O in accumulators and stages Q
-  once per tile, on discrete RDNA3 under RADV only (CHANGELOG).
+  once per tile, on discrete RDNA3 under RADV and under the AMD Windows driver
+  (CHANGELOG).
 - **Barriers.** Inside the key loop the direct form has only subgroup-scope
   barriers (`fl_sg_barrier`, line 192); workgroup barriers appear only in the
   staged form (lines 299 to 303). Its shared memory is a per-subgroup score and
@@ -585,6 +586,39 @@ pp32000 1495.4 / 1487.3 / 1486.5 → 1546.9 / 1543.0 / 1542.6 t/s (+3.7%) and
 pp8@d32000 116.8 / 116.3 / 116.1 → 123.7 / 122.5 / 122.9 (+5.7%). The row
 `radv-rdna3-flash-row-own` turns it on for the discrete RDNA3 parts it was
 measured on.
+
+**The same switch under the AMD Windows driver (2026-12-04).** On the RX 7900
+XTX under AMD Windows driver 2.0.353 (`AMD_PROPRIETARY`, driverVersion
+0x800161), which reports 32 KB of compute shared memory and so runs the 32-row
+tile (31,104 B for `attn_flash_warp_bm32`, 18,816 B for `attn_flash_own_bm32`),
+the accumulator-O build gains far more at depth than it did under RADV. Command:
+`infr --config <empty file> bench --dev Vulkan0 MODEL --ctx 34000 -p P -n 0 -d D -r R --json`
+with `INFR_TUNE=attn_flash.row_own=false|true`, release at main `fb6506d1`,
+three alternated rounds (false, true / true, false / false, true) under
+`agent-lock perf`, `-r 3` at d0 and `-r 1` at depth (round 1 of the Qwen3-1.7B
+depth cells `-r 2`). Each cell lists the three rounds' t/s, then the mean:
+
+| Model             | Cell         | `row_own = false`                       | `row_own = true`                        | Change |
+| ----------------- | ------------ | --------------------------------------- | --------------------------------------- | ------ |
+| Qwen3-1.7B Q4_K_M | pp512 d0     | 10817.78 / 10953.65 / 10610.47: 10794.0 | 11252.17 / 11209.16 / 11296.35: 11252.6 | +4.2%  |
+| Qwen3-1.7B Q4_K_M | pp512 d16384 | 1813.19 / 1719.76 / 1715.92: 1749.6     | 2348.77 / 2355.37 / 2354.79: 2353.0     | +34.5% |
+| Qwen3-1.7B Q4_K_M | pp512 d32768 | 926.59 / 927.07 / 925.81: 926.5         | 1285.59 / 1290.16 / 1290.71: 1288.8     | +39.1% |
+| Qwen3-1.7B Q4_K_M | pp8 d32768   | 68.92 / 68.59 / 68.86: 68.79            | 108.52 / 108.51 / 108.36: 108.46        | +57.7% |
+| Qwen3-1.7B Q4_K_M | pp16 d32768  | 153.04 / 135.91 / 136.85: 141.93        | 212.96 / 213.24 / 213.41: 213.20        | +50.2% |
+| Qwen3-8B Q6_K     | pp512 d0     | 2706.28 / 2658.56 / 2676.60: 2680.5     | 2711.73 / 2779.47 / 2694.06: 2728.4     | +1.8%  |
+| Qwen3-8B Q6_K     | pp512 d16384 | 624.77 / 621.41 / 620.98: 622.4         | 838.90 / 841.83 / 839.02: 839.9         | +35.0% |
+| Qwen3-8B Q6_K     | pp512 d32768 | 357.34 / 359.73 / 360.61: 359.2         | 501.79 / 500.66 / 498.50: 500.3         | +39.3% |
+| Qwen3-8B Q6_K     | pp32000      | 667.16 / 666.62 / 666.05: 666.6         | 885.51 / 883.16 / 888.05: 885.6         | +32.8% |
+| Qwen3-8B Q6_K     | pp8 d32768   | 39.56 / 39.56 / 39.56: 39.56            | 53.44 / 53.36 / 53.29: 53.36            | +34.9% |
+| Qwen3-8B Q6_K     | pp16 d32768  | 78.16 / 78.29 / 78.29: 78.25            | 105.68 / 105.54 / 105.49: 105.57        | +34.9% |
+
+A per-op profile (`INFR_PROF_OPS=1`, Qwen3-1.7B pp512 at d32768, one run per
+value) puts the gain in the flash kernel: `attn_flash_warp_bm32` takes 18.4 ms a
+dispatch (516.3 ms over 28, 93.7% of the device time) and `attn_flash_own_bm32`
+12.9 ms (360.8 ms, 91.2%). The output is bit-identical
+(`attn_flash_warp_bm32_matches_bm64_bitwise`). The row
+`amd-proprietary-rdna3-flash-row-own` turns it on for discrete RDNA3 under that
+driver; the integrated RDNA2 part and RDNA4 under it are unmeasured.
 
 ### The rows-batched tier at 8 rows (2026-12-03)
 

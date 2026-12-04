@@ -128,20 +128,21 @@ context clamp caps f16 KV at 28,928 tokens rather than spilling to host RAM
 ## What the table says
 
 - **Dense models are ahead across shallow, context load, decode at depth, and
-  whole turns**: `pp512` 1.16–1.29×, `tg128` 1.02–1.13×, `load@16k`/`load@32k`
-  1.31–1.43×, `tg256@16k`/`@32k` 1.26–1.80×, and whole turns 1.32–1.65×.
+  whole turns**: `pp512` +16% to +29%, `tg128` +1% to +13%,
+  `load@16k`/`load@32k` +31% to +43%, `tg256@16k`/`@32k` +26% to +80%, and whole
+  turns +32% to +65%.
 - **Short suffixes at 16 rows at depth are the clear dense-model gap**:
-  `pp16@16k` and `pp16@32k` sit at 0.52–0.66× on 0.6B and 1.7B and 0.77× at 32k
-  on 8B, and `pp8@16k`/`@32k` on 8B sit at 0.80–0.85×, whereas `pp2` and `pp4`
-  at depth are 1.58–4.46× ahead. On this driver's 32 KB compute shared memory,
-  the flash tier runs the 32-row tile (`attn_flash_own_bm32`), so 8–16 rows pad
-  heavily; plan 27 S5 (`B-PLAN27-S5-GQA-FOLD`) targets these cells.
-- **The MoE is behind shallow (`pp512` 0.85×, `tg128` 0.80×, `pp2/4/8@d0`
-  0.69–0.88×), and well ahead at 16k depth**: `load@16k` 1.23×, `tg256@16k`
-  3.07× (107 vs 35 t/s), `pp2/4/8@16k` 1.61–2.49×, and whole turns at 16k
-  2.18–2.46× (`pp16@16k` is 0.76×). At 32k, Windows WDDM leaves 3.01 GiB free
-  VRAM after the 17.3 GiB weights load, so `infr` clamps f16 KV to 28,928 tokens
-  instead of spilling to host RAM.
+  `pp16@16k` and `pp16@32k` sit at -48% to -34% on 0.6B and 1.7B and -24% at 32k
+  on 8B, and `pp8@16k`/`@32k` on 8B sit at -20% to -15%, whereas `pp2` and `pp4`
+  at depth are +56% to +348% ahead. On this driver's 32 KB compute shared
+  memory, the flash tier runs the 32-row tile (`attn_flash_own_bm32`), so 8–16
+  rows pad heavily; plan 27 S5 (`B-PLAN27-S5-GQA-FOLD`) targets these cells.
+- **The MoE is behind shallow (`pp512` -15%, `tg128` -20%, `pp2/4/8@d0` -31% to
+  -12%), and well ahead at 16k depth**: `load@16k` +23%, `tg256@16k` +206% (107
+  vs 35 t/s), `pp2/4/8@16k` +62% to +149%, and whole turns at 16k +118% to +145%
+  (`pp16@16k` is -24%). At 32k, Windows WDDM leaves 3.01 GiB free VRAM after the
+  17.3 GiB weights load, so `infr` clamps f16 KV to 28,928 tokens instead of
+  spilling to host RAM.
 
 The per-shape analysis is in
 [`../vulkan-long-context.md`](../vulkan-long-context.md) ("Flash prefill at

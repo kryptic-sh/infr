@@ -120,19 +120,19 @@ ratio across the two halves; run an infr-vs-infr A/B instead.
 
 ## What the table says
 
-- **Shallow prefill is ahead almost everywhere**: `pp512` 1.07–1.48× and
-  `pp4@d4096` (the multi-turn ingest) 1.29–1.42× on the three dense models.
-- **Shallow decode is at parity**: `tg128` 0.92–1.04×, with the 0.6B at 0.92×
-  the one loss.
-- **Context loads** are 1.07–1.16× on the 0.6B and 1.7B, 0.94× on the 8B Q6_K
-  and 0.80–0.85× on the MoE.
+- **Shallow prefill is ahead almost everywhere**: `pp512` +7% to +48% and
+  `pp4@d4096` (the multi-turn ingest) +29% to +42% on the three dense models.
+- **Shallow decode is at parity**: `tg128` -8% to +3%, with the 0.6B at -8% the
+  one loss.
+- **Context loads** are +7% to +16% on the 0.6B and 1.7B, -6% on the 8B Q6_K and
+  -20% to -15% on the MoE.
 - **The short suffix at depth is the weakest family, and 8 rows is its floor**:
-  8-row prefills at 32k sit at 0.49–0.60×, 4 rows at 0.59–0.91×, while 2 rows
-  are ahead on the 0.6B and 1.7B (1.33–1.40× — their span is short enough that
-  the split-K partial wins) and behind on the 8B and MoE (0.69–0.78×). At 16
-  rows the dense models are 0.79–1.06×, ahead of the old tier, because they now
+  8-row prefills at 32k sit at -51% to -40%, 4 rows at -41% to -9%, while 2 rows
+  are ahead on the 0.6B and 1.7B (+33% to +41% — their span is short enough that
+  the split-K partial wins) and behind on the 8B and MoE (-31% to -22%). At 16
+  rows the dense models are -21% to +6%, ahead of the old tier, because they now
   take the coopmat flash prefill.
-- **The MoE is behind on every shape** (0.60–0.94×): under RADV the experts'
+- **The MoE is behind on every shape** (-41% to -6%): under RADV the experts'
   int8 prefill tier stays off, where the AMD Windows driver runs it
   (`docs/perf/devices/rx7900xtx-amdwin.md`, and B184 in the backlog).
 

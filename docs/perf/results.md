@@ -47,16 +47,16 @@ ceiling raised to the kernel's stage bound): pp2/pp4/pp8 at 32k went 179/184/186
 iGPU unchanged. Rows ≥ 16 take the rows-batched tier and stay at 0.37–0.59×.
 
 RX 7900 XTX / RADV, headline from its latest sweep (2026-12-02, llama.cpp
-`89a6a470`): dense models ahead on prefill (`pp512` 1.07–1.48×) and short-turn
-(`pp4@d4096` 1.29–1.42×), decode roughly level (`tg128` 0.92–1.04×), and the
-Qwen3-30B-A3B MoE behind on every ar-shaped metric (0.90–0.94×).
+`89a6a470`): dense models ahead on prefill (`pp512` +7% to +48%) and short-turn
+(`pp4@d4096` +29% to +42%), decode roughly level (`tg128` -8% to +3%), and the
+Qwen3-30B-A3B MoE behind on every ar-shaped metric (-11% to -6%).
 
 RX 7900 XTX / AMD Windows driver 2.0.353, headline from its 2026-12-04 sweep
-(`85955f54`, llama.cpp `5676dfbe0`): dense models ahead on prefill (`pp512`
-1.16–1.29×), decode (`tg128` 1.02–1.13×, `tg256@16k`/`@32k` 1.26–1.80×), context
-loads (`load@16k`/`@32k` 1.31–1.43×) and whole turns (1.32–1.65×), with
-`pp16@16k`/`@32k` (0.52–0.77×) as the main dense gap; Qwen3-30B-A3B MoE is
-behind shallow (`pp512` 0.85×, `tg128` 0.80×) and 1.23–3.07× ahead at 16k depth
+(`85955f54`, llama.cpp `5676dfbe0`): dense models ahead on prefill (`pp512` +16%
+to +29%), decode (`tg128` +1% to +13%, `tg256@16k`/`@32k` +26% to +80%), context
+loads (`load@16k`/`@32k` +31% to +43%) and whole turns (+32% to +65%), with
+`pp16@16k`/`@32k` (-48% to -24%) as the main dense gap; Qwen3-30B-A3B MoE is
+behind shallow (`pp512` -15%, `tg128` -20%) and +23% to +206% ahead at 16k depth
 (f16 KV clamped at 28,928 tokens on Windows WDDM at 32k).
 
 Two rules that outlived the snapshots they came from:

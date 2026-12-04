@@ -453,6 +453,20 @@ still open.
   post-sweep point measurements (`attn_flash_sg`, Step 5 unclamped 32k
   `Qwen3-30B-A3B` paging, and `gqa_fold`) in
   `docs/perf/devices/rx7900xtx-amdwin.md`.
+- A/B'd `mmv_mw.moe_float` (`true` vs `false`) on `Qwen3-30B-A3B Q4_K_M`
+  (3-round ABBAAB on RX 7900 XTX `Vulkan0`, AMD Windows `2.0.353`): `tg128@d0`
+  `163.4` → `171.8 t/s` (`+5.1%`), `tg64@d16384` `105.5` → `109.9 t/s`
+  (`+4.2%`), `pp512@d0` `3217.2` → `3213.8 t/s` (`-0.1%`, flat). Kept
+  `mmv_mw.moe_float = true` by default under the accuracy-first rule:
+  `docs/gpu-tolerance.md` shows float MoE dense projections cut forced mean KL
+  in half on `Qwen3-30B-A3B` (`1.5e-4` → `7.8e-5`) and worst unforced KL in half
+  on `ERNIE-4.5-21B-A3B` (`1.8e-2` → `8.7e-3`).
+- A/B'd `attn_split.decode_gqa_heads` (`2` vs `auto`) across `0.6B`/`1.7B`/`8B`
+  at `16k`/`32k` on RX 7900 XTX AMD Windows (3-round ABBAAB): fixed `2`
+  (`amd-proprietary-rdna3-decode-gqa2`) won or tied every cell (`0.6B@16k`
+  `272.0` vs `268.0 t/s`, `1.7B@16k` `223.3` vs `221.6 t/s`, `1.7B@32k` `152.7`
+  vs `151.7 t/s`, `8B@16k` `85.7` vs `85.5 t/s`, `0.6B@32k` & `8B@32k` tied), so
+  `amd-proprietary-rdna3-decode-gqa2` stays as-is.
 - **Verification passed:**
   - Independent read-only review: zero blockers, zero nits.
   - 10/10 ignored GPU flash tests (including
@@ -473,13 +487,13 @@ still open.
 
 **What is pending (in agreed order):**
 
-1. **MoE & decode GQA follow-ups:** A/B `mmv_mw.moe_float=false` and profile
-   `native_idm_q4k` on `Qwen3-30B-A3B` decode (`tg128`), and A/B
-   `attn_split.decode_gqa_heads=auto` ladder at `d0`/`d16384`/`d32768`.
-2. **Fresh full 96-row RX 7900 XTX AMD Windows sweep:** re-run all 96 rows
+1. **Fresh full 96-row RX 7900 XTX AMD Windows sweep:** re-run all 96 rows
    (replacing the `85955f54` snapshot and all 8 previously-clamped 32k
    `Qwen3-30B-A3B` rows), then update `docs/perf/devices/rx7900xtx-amdwin.md`,
    `docs/perf/results.md`, and `README.md`.
+2. **Raphael iGPU (`Vulkan1`, 64 GB DDR5-6000) AMD Windows sweep:** run the
+   matching shallow + depth sweep on `Vulkan1` and update
+   `docs/perf/devices/raphael-amdwin.md` and `docs/perf/results.md`.
 3. **Delete all non-Bonsai cached models** from `~/.cache/huggingface/hub`.
 4. **Switch gears to Bonsai (`Ternary-Bonsai-1.7B`, `8B`, `27B`, and `2.5-27B`
    `Q2_0`, all already cached locally):**

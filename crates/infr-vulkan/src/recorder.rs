@@ -1305,10 +1305,14 @@ pub(crate) fn flash_reg_tile_shared_bytes(br: u32) -> u32 {
 }
 
 /// The query-row tile `attention_prefill_flash` takes for `n` rows on a device with `shared`
-/// bytes of shared memory: 64 where the 64-row tile fits, the rows fill it and
-/// `attn_flash.force_bm32` is off, else 32 (with no check that 32 fits: docs/backlog.md
-/// B-FLASH-STAGE-32K). `row_own` is the `attn_flash_own` build's smaller tile (no `Os` slab).
+/// bytes of shared memory: 16 for small `attn_flash_own` (`row_own`) prefills (`n <= 16`), 64
+/// where the 64-row tile fits, the rows fill it and `attn_flash.force_bm32` is off, else 32 (with
+/// no check that 32 fits: docs/backlog.md B-FLASH-STAGE-32K). `row_own` is the `attn_flash_own`
+/// build's smaller tile (no `Os` slab, and the only unfolded family with a 16-row build).
 pub(crate) fn flash_bm(shared: u32, n: usize, force_bm32: bool, row_own: bool) -> u32 {
+    if row_own && n <= 16 {
+        return 16;
+    }
     let need = if row_own {
         flash_own_tile_shared_bytes(64)
     } else {
@@ -1319,6 +1323,68 @@ pub(crate) fn flash_bm(shared: u32, n: usize, force_bm32: bool, row_own: bool) -
     } else {
         32
     }
+}
+
+/// Shared memory a `bm`-row GQA-folded `attn_flash_own` tile needs
+/// ([`crate::FLASH_OWN_FOLD_SHARED_PER_ROW`] a row): the accumulator-O build's rows plus the
+/// staged Q tile the fold's (token, head) row order needs.
+pub(crate) fn flash_fold_tile_shared_bytes(bm: u32) -> u32 {
+    bm * crate::FLASH_OWN_FOLD_SHARED_PER_ROW
+}
+
+/// The GQA-folded flash prefill's tile and split count for a prefill of `rows` query rows over
+/// `nh`/`nkv` heads at `kv_len` keys, on a device with `shared` bytes of shared memory and
+/// `compute_units` compute units (0 = unknown), or `None` where the fold does not apply: the
+/// switch off, 64+ rows (a full unfolded tile already), a span under the flash floor, a head
+/// group the tile cannot hold, insufficient shared memory, or a grid too small to cover the device
+/// even at the fold's split ceiling.
+///
+/// The tile is the build the folded rows fill: `rows * g` (with `g = nh/nkv`) reaching 64 takes
+/// the 64-row build unless `attn_flash.force_bm32` or the shared-memory limit holds it to 32;
+/// 32 and 8+ folded rows take the 32- and 16-row builds when they fit shared memory. The split
+/// count comes from [`crate::tuning::AttnSplit::fold_count`], because the fold shrinks the plain
+/// grid to one workgroup a (query tile, KV head).
+pub(crate) fn flash_fold_plan(
+    tuning: &crate::tuning::Tuning,
+    shared: u32,
+    compute_units: u32,
+    rows: usize,
+    nh: usize,
+    nkv: usize,
+    kv_len: usize,
+) -> Option<(u32, u32)> {
+    if !tuning.flash_gqa_fold || !(2..64).contains(&rows) || kv_len < 8192 || nkv == 0 {
+        return None;
+    }
+    let g = nh.checked_div(nkv)?;
+    // A tile row alternates heads of one token only when the group divides the tile; and a
+    // single-head group has nothing to fold.
+    if g < 2 || !nh.is_multiple_of(nkv) {
+        return None;
+    }
+    let folded = rows.checked_mul(g)?;
+    let bm =
+        if folded >= 64 && !tuning.flash_force_bm32 && shared >= flash_fold_tile_shared_bytes(64) {
+            64
+        } else if folded >= 32 && shared >= flash_fold_tile_shared_bytes(32) {
+            32
+        } else if folded >= 8 && shared >= flash_fold_tile_shared_bytes(16) {
+            16
+        } else {
+            return None;
+        };
+    if g > bm as usize || !(bm as usize).is_multiple_of(g) {
+        return None;
+    }
+    let tpt = bm / g as u32;
+    let base_wg = (rows as u32).div_ceil(tpt) * nkv as u32;
+    let n_splits = tuning
+        .flash
+        .fold_count(base_wg, kv_len as u32, compute_units);
+    if compute_units > 0 && base_wg * n_splits < compute_units {
+        return None;
+    }
+    Some((bm, n_splits))
 }
 
 /// The query-row tile `attention_prefill_flash_reg` takes on a device with `shared` bytes of
@@ -6812,6 +6878,13 @@ impl<'a> Recorder<'a> {
     /// only for `attn_flash_partial`, so it alone forces the split-K partial+combine path (no fused
     /// `attn_flash`, no `attn_flash_warp`). Both staged modes still use partial+combine at n_splits==1.
     ///
+    /// `attn_flash.gqa_fold` sends eligible small-m GQA calls (bound `Off` path at hd 128 with
+    /// warp enabled, where `flash_fold_plan` activates) to the folded `attn_flash_own` build
+    /// (`attn_flash_own_fold{,_bm32,_bm16}`), taking precedence over `attn_flash.sg_rows` and
+    /// `attn_flash.row_own` while keeping unfolded prefill on those builds. Scratch must be sized
+    /// for the resolved split count (up to `FLASH_FOLD_MAX_SPLITS` when folded, else
+    /// `ATTN_PREFILL_MAX_SPLITS`).
+    ///
     /// `attn_flash.sg_rows` sends the bound `Off` path at hd 128 with the warp kernel enabled to
     /// `attn_flash_sg` (64 rows a workgroup, each subgroup owning 16, bit-identical to
     /// `attn_flash_warp{,_bm32}` and `attn_flash_own`), taking precedence over `attn_flash.row_own`
@@ -6856,7 +6929,7 @@ impl<'a> Recorder<'a> {
         }
         let base_wg = (mpad / 64) * nh as u32;
         // `attn_flash.splits`, else the `attn_flash.*` policy.
-        let n_splits = self.be.tuning().flash.count(base_wg, kv_len as u32);
+        let unfolded_splits = self.be.tuning().flash.count(base_wg, kv_len as u32);
         // hd=128 → register-blocked partial (always via partial+combine). Other hd → the
         // 4-subgroup path: single fused kernel for n_splits==1, else the scalar partial.
         //
@@ -6880,19 +6953,41 @@ impl<'a> Recorder<'a> {
         let warp = matches!(stage, FlashStage::Off | FlashStage::Dequant(_))
             && hd == 128
             && self.vk().flash_warp;
+        let bound_off_warp = warp && matches!(stage, FlashStage::Off) && kv_addr.is_none();
         // Plan 27 S1: `attn_flash.row_own` takes the accumulator-O build, which has no BDA twin —
         // an address-read KV cache keeps the shared-O `_bda` build.
-        let row_own = warp
-            && matches!(stage, FlashStage::Off)
-            && kv_addr.is_none()
-            && self.be.tuning().flash_row_own;
-        // Partial tiles (rows < 64, the small-m deep-kv tier) take BM=32: half the padded-row
-        // waste and half the shared scratch (2x resident workgroups). Measured @d16384 on a
-        // 7900 XTX: pp24 1122 -> 1312 t/s, pp32 1510 -> 1734 (llama.cpp: 1313/1933). Full
-        // tiles (rows >= 64) keep the device-based pick — BM=64 wins there when shared fits.
-        let bm = flash_bm(self.be.max_shared_memory_bytes(), n, force_bm32, row_own);
-        // Each workgroup covers `bm` query rows → mpad/bm×nh groups (mpad is 64-aligned → /32 exact).
-        let tile_wg = (mpad / bm) * nh as u32;
+        let row_own = bound_off_warp && self.be.tuning().flash_row_own;
+        // Plan 27 S5: the GQA fold picks its own tile (the build the folded rows fill) and split
+        // count (raised to refill the grid the fold shrank). When it activates it takes precedence
+        // over `attn_flash.sg_rows` and `attn_flash.row_own`; unfolded calls keep their own route.
+        let fold = if bound_off_warp {
+            flash_fold_plan(
+                self.be.tuning(),
+                self.be.max_shared_memory_bytes(),
+                self.be.caps().compute_units,
+                n,
+                nh,
+                nkv,
+                kv_len,
+            )
+        } else {
+            None
+        };
+        let n_splits = fold.map_or(unfolded_splits, |(_, splits)| splits);
+        // Partial tiles (rows < 64, the small-m deep-kv tier) take BM=32 (or BM=16 for row_own at
+        // n <= 16): less padded-row waste and less shared scratch. Full tiles (rows >= 64) keep
+        // the device-based pick — BM=64 wins there when shared fits.
+        let bm = match fold {
+            Some((bm, _)) => bm,
+            None => flash_bm(self.be.max_shared_memory_bytes(), n, force_bm32, row_own),
+        };
+        // Each workgroup covers `bm` query rows → mpad/bm×nh groups (mpad is 64-aligned → /16, /32
+        // exact). Folded, a workgroup covers bm/g tokens of one KV head: ceil(rows/(bm/g))×nkv
+        // groups, so the padding tokens do not dispatch.
+        let tile_wg = match fold {
+            Some((bm, _)) => (n as u32).div_ceil(bm / (nh / nkv) as u32) * nkv as u32,
+            None => (mpad / bm) * nh as u32,
+        };
         if n_splits == 1 && !warp && matches!(stage, FlashStage::Off) {
             let (fname, fspv): (&'static str, &[u32]) = if bm == 32 {
                 ("attn_flash_bm32", crate::gemm::attn_flash_bm32_spv())
@@ -6918,6 +7013,16 @@ impl<'a> Recorder<'a> {
             return;
         }
         // split-K partials
+        debug_assert!(
+            po.len_bytes() >= n_splits as usize * mpad as usize * nh * hd * 4
+                && pm.len_bytes() >= n_splits as usize * mpad as usize * nh * 4
+                && pl.len_bytes() >= n_splits as usize * mpad as usize * nh * 4,
+            "attention_prefill_flash: partials scratch too small for {n_splits} splits \
+             (po={} B, pm={} B, pl={} B)",
+            po.len_bytes(),
+            pm.len_bytes(),
+            pl.len_bytes(),
+        );
         let ksplit = (kv_len as u32).div_ceil(n_splits).div_ceil(64) * 64;
         // BDA is only wired for the Off (f16) split-K path — the Stage/Dequant experimental builds have
         // no `_bda` twin (a separate, mutually-exclusive flag family). So opt into BDA only when Off.
@@ -6926,15 +7031,22 @@ impl<'a> Recorder<'a> {
         // bm-sized shared build (at most bm*972 B, FLASH_SHARED_PER_ROW) and covers tile_wg groups.
         // `attn_flash.sg_rows`: the bound f16 warp path takes the build whose subgroups each own
         // 16 rows, 64 rows a workgroup whatever the tile pick (bit-identical to either tile),
-        // taking precedence over `attn_flash.row_own` and `attn_flash_warp`.
-        let sg_rows =
-            warp && !bda && matches!(stage, FlashStage::Off) && self.be.tuning().flash_sg_rows;
+        // taking precedence over `attn_flash.row_own` and `attn_flash_warp` — except when
+        // `attn_flash.gqa_fold` activates for a small-m GQA call, which takes the folded build.
+        let sg_rows = fold.is_none()
+            && warp
+            && !bda
+            && matches!(stage, FlashStage::Off)
+            && self.be.tuning().flash_sg_rows;
         let tile_wg = if sg_rows {
             (mpad / 64) * nh as u32
         } else {
             tile_wg
         };
         let (pname, pspv): (&'static str, &[u32]) = match stage {
+            FlashStage::Off if fold.is_some() => {
+                crate::gemm::attn_flash_own_fold_spv(fold.expect("checked").0)
+            }
             FlashStage::Off if sg_rows => ("attn_flash_sg", crate::gemm::attn_flash_sg_spv()),
             FlashStage::Stage => crate::gemm::attn_flash_partial_stage_spv(bm == 32),
             // Dequant on the warp-eligible geometry keeps the register-tiled warp path; otherwise
@@ -16100,6 +16212,155 @@ mod tests {
         assert!(err < 5e-3, "attn_prefill_flash mismatch: {err}");
     }
 
+    /// Plan 27 S5: the GQA-folded flash prefill (`attn_flash.gqa_fold`), at the deep short-suffix
+    /// shapes the tier could not reach before. A tile row is a (token, query head) pair, so a
+    /// 2/4/8/16-row suffix fills a 16/32/64-row tile. Each shape is held to the CPU reference,
+    /// and the folded output is compared with the unfolded accumulator-O build's on the same
+    /// input: the fold moves bits by design (tile row mapping, plus the raised split boundaries
+    /// from the smaller grid), so the test reports the worst |Δ| and the KL between the two
+    /// per-head output distributions and asserts the outputs differ (a fold that did not run
+    /// would be bit-identical).
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attention_prefill_flash_gqa_fold_matches_cpu() {
+        const NAME: &str = "attention_prefill_flash_gqa_fold_matches_cpu";
+        // Leave `attn_flash.sg_rows` at the device default (true on RX 7900 XTX AMD Windows and
+        // RX 9060 XT RADV): `gqa_fold` must take precedence over `sg_rows` on small-m GQA calls.
+        let be = be_with(|v| {
+            v.tune.pin("attn_flash.gqa_fold", "true");
+        });
+        if !crate::test_has_f16_coopmat(&be, NAME) {
+            return;
+        }
+        // The unfolded arm takes the same kernel and split policy, so a difference is the fold's
+        // row mapping or its raised split count.
+        let plain_be = be_with(|v| {
+            v.tune.pin("attn_flash.gqa_fold", "false");
+            v.tune.pin("attn_flash.row_own", "true");
+            v.tune.pin("attn_flash.sg_rows", "false");
+        });
+        let gen = |n: usize, salt: usize| -> Vec<f32> {
+            (0..n)
+                .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
+                .collect()
+        };
+        let hd = 128usize;
+        // (rows, keys, nh, nkv, non-finite K/V past kv_len): deep suffixes whose folded rows fill
+        // a tile, including multi-tile partial-last-tile shapes (`tile > 0` with `qr0 + qtok >
+        // q_len`). The last leaves NaN/∞ in the rows past kv_len, which the masked V read must not
+        // take in.
+        let cases: &[(usize, usize, usize, usize, bool)] = &[
+            (2, 8704, 32, 8, false),
+            (4, 8704, 32, 8, false),
+            (6, 8704, 32, 8, false),
+            (8, 8704, 32, 4, false),
+            (10, 8704, 32, 4, false),
+            (8, 9000, 32, 4, false),
+            (16, 8704, 16, 8, false),
+            (8, 8704, 32, 4, true),
+        ];
+        for &(q_len, kv_len, nh, nkv, stale) in cases {
+            let pos_offset = kv_len - q_len;
+            let mpad = q_len.div_ceil(64) * 64;
+            let q = r16(&gen(q_len * nh * hd, 1));
+            let k = r16(&gen(kv_len * nkv * hd, 2));
+            let v = r16(&gen(kv_len * nkv * hd, 3));
+            let want = attn_kv_cpu(&q, &k, &v, q_len, nh, nkv, hd, pos_offset, 0, 0.0);
+            let padrows = kv_len + 128;
+            let mut qp = q.clone();
+            qp.resize(mpad * nh * hd, 0.0);
+            let mut kp = k.clone();
+            kp.resize(padrows * nkv * hd, 0.0);
+            let mut vp = v.clone();
+            vp.resize(padrows * nkv * hd, 0.0);
+            if stale {
+                for j in kv_len..padrows {
+                    let x = if j % 2 == 0 { f32::NAN } else { f32::INFINITY };
+                    let b = j * nkv * hd;
+                    kp[b..b + nkv * hd].fill(x);
+                    vp[b..b + nkv * hd].fill(x);
+                }
+            }
+            let run = |be: &VulkanBackend, splits: usize| -> Vec<f32> {
+                let bq = upf16(be, &qp);
+                let bk = upf16(be, &kp);
+                let bv = upf16(be, &vp);
+                let bytes = run_flash_bytes_with_splits(
+                    be,
+                    bq.as_ref(),
+                    bk.as_ref(),
+                    bv.as_ref(),
+                    q_len,
+                    kv_len,
+                    nh,
+                    nkv,
+                    hd,
+                    pos_offset,
+                    FlashStage::Off,
+                    None,
+                    splits,
+                );
+                bytemuck::cast_slice(&bytes).to_vec()
+            };
+            let (fold_bm, fold_splits) = flash_fold_plan(
+                be.tuning(),
+                be.max_shared_memory_bytes(),
+                be.caps().compute_units,
+                q_len,
+                nh,
+                nkv,
+                kv_len,
+            )
+            .unwrap_or_else(|| {
+                panic!("{NAME}: q={q_len} kv={kv_len} nh={nh} nkv={nkv} takes no fold plan")
+            });
+            let label = format!("{NAME} q={q_len} kv={kv_len} nh={nh} nkv={nkv} bm={fold_bm}");
+            let got = run(&be, fold_splits as usize);
+            let folded = &got[..q_len * nh * hd];
+            let (compared, _) = finite_rows_match(&label, folded, &want, hd, nh, 5e-3, |_| false);
+            assert_eq!(compared, q_len * nh, "{label}: a reference row was skipped");
+            // The fold must actually have run: the unfolded build's output differs (different
+            // split boundaries alone change the last bits).
+            let plain = run(&plain_be, 8);
+            let plain = &plain[..q_len * nh * hd];
+            let max_delta = folded
+                .iter()
+                .zip(plain)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0f32, f32::max);
+            assert!(
+                max_delta > 0.0,
+                "{label}: folded and unfolded outputs are bit-identical; the fold did not run"
+            );
+            // KL between the per-(row, head) softmaxes of the two output vectors, as a second
+            // view of how far the fold's bits moved (the kernel's own accuracy check above is
+            // against the CPU).
+            let mut max_kl = 0.0f64;
+            for (a, b) in folded.chunks(hd).zip(plain.chunks(hd)) {
+                let (pa, pb) = (softmax64(a), softmax64(b));
+                let kl: f64 = pa.iter().zip(&pb).map(|(p, q)| p * (p / q).ln()).sum();
+                max_kl = max_kl.max(kl);
+            }
+            println!(
+                "{label}: splits={fold_splits} max_err={:e} max|Δ| unfolded={max_delta:e} \
+                 max KL={max_kl:e}",
+                folded
+                    .iter()
+                    .zip(&want)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0f32, f32::max)
+            );
+        }
+    }
+
+    /// A row's per-head softmax in f64, for the fold's KL against the unfolded build.
+    fn softmax64(x: &[f32]) -> Vec<f64> {
+        let max = x.iter().fold(f64::NEG_INFINITY, |m, &v| m.max(v as f64));
+        let e: Vec<f64> = x.iter().map(|&v| ((v as f64) - max).exp()).collect();
+        let sum: f64 = e.iter().sum();
+        e.iter().map(|v| v / sum).collect()
+    }
+
     /// Run one `attention_prefill_flash` and return the raw f32 output bytes (for BITWISE compares).
     #[allow(clippy::too_many_arguments)]
     fn run_flash_bytes(
@@ -16116,8 +16377,31 @@ mod tests {
         stage: FlashStage,
         kv_addr: Option<(u64, u64)>,
     ) -> Vec<u8> {
+        run_flash_bytes_with_splits(
+            be, bq, bk, bv, q_len, kv_len, nh, nkv, hd, pos_offset, stage, kv_addr, 8,
+        )
+    }
+
+    /// [`run_flash_bytes`] with the partials scratch sized for `splits` (the GQA fold raises the
+    /// count past the unfolded ceiling of 8).
+    #[allow(clippy::too_many_arguments)]
+    fn run_flash_bytes_with_splits(
+        be: &VulkanBackend,
+        bq: &dyn Buffer,
+        bk: &dyn Buffer,
+        bv: &dyn Buffer,
+        q_len: usize,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        pos_offset: usize,
+        stage: FlashStage,
+        kv_addr: Option<(u64, u64)>,
+        splits: usize,
+    ) -> Vec<u8> {
         let dims = (q_len, kv_len, nh, nkv, hd, pos_offset);
-        run_flash_parts(be, bq, bk, bv, dims, stage, kv_addr, false).0
+        run_flash_parts_with_splits(be, bq, bk, bv, dims, stage, kv_addr, false, splits).0
     }
 
     /// The split-K partials of one flash prefill, as the combine reads them: `po`
@@ -16137,6 +16421,21 @@ mod tests {
         kv_addr: Option<(u64, u64)>,
         keep: bool,
     ) -> (Vec<u8>, Option<FlashPartials>) {
+        run_flash_parts_with_splits(be, bq, bk, bv, dims, stage, kv_addr, keep, 8)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_flash_parts_with_splits(
+        be: &VulkanBackend,
+        bq: &dyn Buffer,
+        bk: &dyn Buffer,
+        bv: &dyn Buffer,
+        dims: (usize, usize, usize, usize, usize, usize),
+        stage: FlashStage,
+        kv_addr: Option<(u64, u64)>,
+        keep: bool,
+        splits: usize,
+    ) -> (Vec<u8>, Option<FlashPartials>) {
         let (q_len, kv_len, nh, nkv, hd, pos_offset) = dims;
         let mpad = q_len.div_ceil(64) * 64;
         let bo = be.alloc(mpad * nh * hd * 4, BufferUsage::Readback).unwrap();
@@ -16145,9 +16444,9 @@ mod tests {
         } else {
             BufferUsage::Activations
         };
-        let po = be.alloc(8 * mpad * nh * hd * 4, usage).unwrap();
-        let pmb = be.alloc(8 * mpad * nh * 4, usage).unwrap();
-        let plb = be.alloc(8 * mpad * nh * 4, usage).unwrap();
+        let po = be.alloc(splits * mpad * nh * hd * 4, usage).unwrap();
+        let pmb = be.alloc(splits * mpad * nh * 4, usage).unwrap();
+        let plb = be.alloc(splits * mpad * nh * 4, usage).unwrap();
         let rec = be.recorder().unwrap();
         rec.attention_prefill_flash(
             bq,
@@ -16176,9 +16475,9 @@ mod tests {
                 bytemuck::cast_slice(&raw).to_vec()
             };
             (
-                get(po.as_ref(), 8 * mpad * nh * hd),
-                get(pmb.as_ref(), 8 * mpad * nh),
-                get(plb.as_ref(), 8 * mpad * nh),
+                get(po.as_ref(), splits * mpad * nh * hd),
+                get(pmb.as_ref(), splits * mpad * nh),
+                get(plb.as_ref(), splits * mpad * nh),
             )
         });
         (bytes, parts)
@@ -16208,6 +16507,7 @@ mod tests {
             v.tune.pin("attn_flash.force_bm32", "false");
             v.tune.pin("attn_flash.row_own", "false");
             v.tune.pin("attn_flash.sg_rows", "false");
+            v.tune.pin("attn_flash.gqa_fold", "false");
         });
         if !crate::test_has_f16_coopmat(&big, NAME) {
             return;
@@ -16224,11 +16524,13 @@ mod tests {
             v.tune.pin("attn_flash.force_bm32", "false");
             v.tune.pin("attn_flash.row_own", "true");
             v.tune.pin("attn_flash.sg_rows", "false");
+            v.tune.pin("attn_flash.gqa_fold", "false");
         });
         let small = be_with(|v| {
             v.tune.pin("attn_flash.force_bm32", "true");
             v.tune.pin("attn_flash.row_own", "false");
             v.tune.pin("attn_flash.sg_rows", "false");
+            v.tune.pin("attn_flash.gqa_fold", "false");
         });
         assert!(!big.tuning().flash_force_bm32 && !big.tuning().flash_row_own);
         assert!(!own.tuning().flash_force_bm32 && own.tuning().flash_row_own);
@@ -17320,6 +17622,7 @@ mod tests {
                     .pin("attn_flash.force_bm32", if bm32 { "true" } else { "false" });
                 v.tune.pin("attn_flash.row_own", "false");
                 v.tune.pin("attn_flash.sg_rows", "false");
+                v.tune.pin("attn_flash.gqa_fold", "false");
                 v.flash_warp = warp;
             })
         };
@@ -17332,6 +17635,7 @@ mod tests {
                     .pin("attn_flash.force_bm32", if bm32 { "true" } else { "false" });
                 v.tune.pin("attn_flash.row_own", "false");
                 v.tune.pin("attn_flash.sg_rows", "true");
+                v.tune.pin("attn_flash.gqa_fold", "false");
                 v.flash_warp = warp;
             })
         };
@@ -17696,21 +18000,25 @@ mod tests {
                 format!("attn_flash_reg_br64{rest}")
             }
         } else {
-            let base = intended.replace("_bm32", "");
+            let base = intended.replace("_bm32", "").replace("_bm16", "");
             let row_own = base.starts_with("attn_flash_own");
-            if flash_bm(shared, n, force_bm32, row_own) == 64 {
-                base
-            } else if let Some(stem) = base.strip_suffix("_bda") {
-                format!("{stem}_bm32_bda")
-            } else {
-                format!("{base}_bm32")
+            match flash_bm(shared, n, force_bm32, row_own) {
+                64 => base,
+                16 => format!("{base}_bm16"),
+                _ => {
+                    if let Some(stem) = base.strip_suffix("_bda") {
+                        format!("{stem}_bm32_bda")
+                    } else {
+                        format!("{base}_bm32")
+                    }
+                }
             }
         }
     }
 
     /// The shared memory the flash prefill build `name` needs, by the recorder's tile sizes
     /// ([`flash_tile_shared_bytes`], [`flash_own_tile_shared_bytes`],
-    /// [`flash_reg_tile_shared_bytes`]).
+    /// [`flash_fold_tile_shared_bytes`], [`flash_reg_tile_shared_bytes`]).
     fn flash_build_shared_bytes(name: &str) -> u32 {
         if name.starts_with("attn_flash_reg") {
             flash_reg_tile_shared_bytes(if name.contains("_br64") { 64 } else { 128 })
@@ -17724,16 +18032,95 @@ mod tests {
             } else {
                 64
             };
-            flash_own_tile_shared_bytes(bm)
+            if name.contains("_fold") {
+                flash_fold_tile_shared_bytes(bm)
+            } else {
+                flash_own_tile_shared_bytes(bm)
+            }
         } else {
             let bm = if name.contains("_bm32") { 32 } else { 64 };
             flash_tile_shared_bytes(bm, name.contains("_stage") || name.contains("_deq_"))
         }
     }
 
+    /// The GQA fold's tile-fill gate ([`flash_fold_plan`]) and split-count raise
+    /// ([`crate::tuning::AttnSplit::fold_count`]): the folded rows (`rows * g`) pick the
+    /// 16/32/64-row build they fill, the split count rises to cover the device from the shrunken
+    /// grid (including on 32 KB AMD Windows where `attn_flash.sg_rows` is on), and the shapes the
+    /// fold cannot fill (or fill too sparsely) decline so the adapter keeps the unfolded row gate.
+    #[test]
+    fn flash_fold_plan_fills_the_tile_and_the_device() {
+        let mut t = crate::tuning::tests::fixture_tuning("rx7900xtx-radv");
+        t.flash_gqa_fold = true;
+        let (shared, cu) = (64 * 1024, 96u32);
+        let plan = |t: &crate::tuning::Tuning, rows, nh, nkv, kv| {
+            flash_fold_plan(t, shared, cu, rows, nh, nkv, kv)
+        };
+        // Qwen3-8B's group is 4 (8 rows × 4 = 32 folded rows → the 32-row build; 2 and 4 rows take
+        // the 16-row build); Qwen3-30B-A3B's is 8 (8 rows fill the 64-row build); Qwen3-1.7B's 2
+        // (16 rows fill 32, 8 rows fill 16).
+        assert_eq!(plan(&t, 8, 32, 8, 32_000).map(|p| p.0), Some(32));
+        assert_eq!(plan(&t, 4, 32, 8, 32_000).map(|p| p.0), Some(16));
+        assert_eq!(plan(&t, 2, 32, 8, 32_000).map(|p| p.0), Some(16));
+        assert_eq!(plan(&t, 8, 32, 4, 32_000).map(|p| p.0), Some(64));
+        assert_eq!(plan(&t, 16, 16, 8, 32_000).map(|p| p.0), Some(32));
+        assert_eq!(plan(&t, 8, 16, 8, 32_000).map(|p| p.0), Some(16));
+        // 1 tile × 4 KV heads is 4 workgroups; the policy's 2048-workgroup aim raises the count
+        // to its 32-split ceiling, and the fold's scratch is sized for it.
+        let (_, splits) = plan(&t, 8, 32, 4, 32_000).expect("the MoE's 8-row suffix fills a tile");
+        assert_eq!(splits, crate::tuning::FLASH_FOLD_MAX_SPLITS);
+        assert!(4 * splits >= cu, "the folded grid must cover the device");
+        // Qwen3-8B pp2/pp4 at 16k/32k: 1 tile × 8 KV heads = 8 workgroups → raised to 32 splits
+        // (256 workgroups >= 96 CUs).
+        for (rows, kv) in [(2, 16_384), (4, 16_384), (2, 32_768), (4, 32_768)] {
+            let (bm, s) = plan(&t, rows, 32, 8, kv).expect("8B pp2/pp4 fills bm16");
+            assert_eq!(bm, 16);
+            assert_eq!(s, crate::tuning::FLASH_FOLD_MAX_SPLITS);
+            assert!(8 * s >= cu);
+        }
+        // On RX 7900 XTX AMD Windows (32 KB shared, `attn_flash.sg_rows = true` and
+        // `attn_flash.gqa_fold = true` by default), the 64-row fold tile (54016 B) does not fit
+        // so MoE pp8 drops to bm32 (27008 B, 2 tiles × 4 KV = 8 wg) and still raises splits to 32
+        // (256 wg >= 96 CUs); unfolded pp64+ returns None so it stays on `attn_flash_sg`.
+        let win = crate::tuning::tests::fixture_tuning("rx7900xtx-amdwin");
+        assert!(win.flash_sg_rows, "rx7900xtx-amdwin defaults sg_rows on");
+        assert!(win.flash_gqa_fold, "rx7900xtx-amdwin defaults gqa_fold on");
+        assert_eq!(
+            flash_fold_plan(&win, 32 * 1024, cu, 8, 32, 4, 32_768),
+            Some((32, crate::tuning::FLASH_FOLD_MAX_SPLITS))
+        );
+        assert_eq!(
+            flash_fold_plan(&win, 32 * 1024, cu, 2, 32, 8, 32_768),
+            Some((16, crate::tuning::FLASH_FOLD_MAX_SPLITS))
+        );
+        assert_eq!(
+            flash_fold_plan(&win, 32 * 1024, cu, 64, 32, 8, 32_768),
+            None
+        );
+        // `force_bm32` holds 64-row fold tiles to 32 even at 64 KB.
+        t.flash_force_bm32 = true;
+        assert_eq!(plan(&t, 8, 32, 4, 32_000).map(|p| p.0), Some(32));
+        t.flash_force_bm32 = false;
+        // A tiny shared-memory limit (< 16 * 844 = 13504 B) declines cleanly.
+        assert_eq!(flash_fold_plan(&t, 8 * 1024, cu, 2, 32, 8, 32_000), None);
+        // Declines: the switch off, 64+ rows (a full unfolded tile), a span under the flash
+        // floor, an MHA group (nothing to fold), one row, a group that does not divide the tile,
+        // and a grid even the split ceiling leaves under the device (one KV head at 8k keys).
+        let mut off = t.clone();
+        off.flash_gqa_fold = false;
+        assert_eq!(flash_fold_plan(&off, shared, cu, 8, 32, 4, 32_000), None);
+        assert_eq!(plan(&t, 64, 32, 8, 32_000), None);
+        assert_eq!(plan(&t, 8, 32, 8, 8_191), None);
+        assert_eq!(plan(&t, 8, 32, 32, 32_000), None);
+        assert_eq!(plan(&t, 1, 32, 8, 32_000), None);
+        assert_eq!(plan(&t, 3, 12, 4, 32_000), None);
+        assert_eq!(plan(&t, 2, 16, 1, 8_192), None);
+    }
+
     /// The recorder's flash tile picks ([`flash_bm`], [`flash_reg_br`]) and sizes on a 32 KB
     /// device (the AMD Windows driver's limit) and a 64 KB one, and [`flash_routed_build`]'s
-    /// names for them: the small tiles at 32 KB, the staged 32-row tile unbuildable there.
+    /// names for them: the small tiles at 32 KB, the 16-row tile for small `attn_flash_own`
+    /// prefills, and the staged 32-row tile unbuildable at 32 KB.
     #[test]
     fn flash_tile_picks_follow_the_shared_limit() {
         let (k32, k64) = (32 * 1024, 64 * 1024);
@@ -17741,6 +18128,13 @@ mod tests {
         assert_eq!(flash_bm(k64, 63, false, false), 32);
         assert_eq!(flash_bm(k64, 512, true, false), 32);
         assert_eq!(flash_bm(k32, 512, false, false), 32);
+        // `row_own` (`attn_flash_own`) has a 16-row build for small prefills (n <= 16); the
+        // warp/partial builds only exist at 32 and 64.
+        assert_eq!(flash_bm(k64, 16, false, true), 16);
+        assert_eq!(flash_bm(k64, 8, false, true), 16);
+        assert_eq!(flash_bm(k32, 16, false, true), 16);
+        assert_eq!(flash_bm(k64, 17, false, true), 32);
+        assert_eq!(flash_bm(k64, 16, false, false), 32);
         // The accumulator-O tile's 37632 B fits a 40 KB device where the shared-O one's 62208 B
         // does not, so the smaller figure is the one the pick must read.
         assert_eq!(flash_bm(40 * 1024, 64, false, false), 32);
@@ -17751,6 +18145,10 @@ mod tests {
         assert_eq!(small("attn_flash"), "attn_flash_bm32");
         assert_eq!(small("attn_flash_warp_bda"), "attn_flash_warp_bm32_bda");
         assert_eq!(small("attn_flash_own"), "attn_flash_own_bm32");
+        assert_eq!(
+            flash_routed_build("attn_flash_own", k64, 16, false),
+            "attn_flash_own_bm16"
+        );
         assert_eq!(
             small("attn_flash_partial_stage"),
             "attn_flash_partial_stage_bm32"
@@ -17779,6 +18177,16 @@ mod tests {
         assert!(flash_build_shared_bytes("attn_flash_reg_br64") <= k32);
         assert_eq!(flash_build_shared_bytes("attn_flash_own"), 64 * 588);
         assert_eq!(flash_build_shared_bytes("attn_flash_own_bm32"), 32 * 588);
+        assert_eq!(flash_build_shared_bytes("attn_flash_own_bm16"), 16 * 588);
+        assert_eq!(flash_build_shared_bytes("attn_flash_own_fold"), 64 * 844);
+        assert_eq!(
+            flash_build_shared_bytes("attn_flash_own_fold_bm32"),
+            32 * 844
+        );
+        assert_eq!(
+            flash_build_shared_bytes("attn_flash_own_fold_bm16"),
+            16 * 844
+        );
         for n in [
             "attn_flash_warp",
             "attn_flash_partial_stage",

@@ -429,12 +429,13 @@ window, the KV ring/position mapping at a 16k+ depth, or the reference side
 drifting. The opt-in deep gate is outside CI's filter, which is why it can sit
 red.
 
-### B-PLAN27-S5-GQA-FOLD — GQA-folded flash tile verified on `rdna3-win/gqa-fold` (2026-12-04)
+### B-PLAN27-S5-GQA-FOLD — GQA-folded flash tile landed on `main` (2026-12-04)
 
-**Kind:** wrap-up parking branch (`rdna3-win/gqa-fold`, `ae2674ce`); ready to
-merge onto `main` next session.
+**Kind:** landed on `main` (enabled on discrete AMD RDNA3 Windows via
+`amd-proprietary-rdna3-flash-gqa-fold`); Linux RADV A/B and follow-up queue
+still open.
 
-**What was done & verified (on `rdna3-win/gqa-fold`, commit `ae2674ce`):**
+**What was done & verified (landed on `main`):**
 
 - Ported `origin/wip/plan27-s5-gqa-fold` (`a89f1df7`) onto `main`'s
   `attn_flash_softmax.glsl` (`precise float fs_s`), removed all empty
@@ -470,10 +471,12 @@ merge onto `main` next session.
     `cargo nextest run --workspace --locked` (2,080 passed, 0 failed), and
     `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`.
 
-**What is pending next session (in agreed order):**
+**What is pending (in agreed order):**
 
-1. **Land `rdna3-win/gqa-fold` (`ae2674ce`) onto `main`** (rebase/merge cleanly
-   against this backlog commit and watch CI).
+1. **Convert tuning snapshots from `.txt` to `.toml`**
+   (`crates/infr-vulkan/src/tuning/snapshots/*.txt` → `*.toml`, one unpadded
+   line per param so adding/editing a param never re-pads all 70+ lines across
+   all 12 snapshots).
 2. **Rename remaining `attention_kv*` compiled SPIR-V names and `Recorder`
    methods to `attn_kv*`** (`crates/infr-vulkan/build.rs`, `recorder.rs`,
    `adapter.rs`, logs/docs, with a `Breaking` note in `CHANGELOG.md`).

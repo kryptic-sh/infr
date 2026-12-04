@@ -2921,7 +2921,27 @@ fn lower_op(
                 // and by the dequant scratch sizing, so the two cannot disagree.
                 let flash_read_rows = kv_len.div_ceil(FLASH_KV_TILE) * FLASH_KV_TILE;
                 let nonfa_read_rows = kv_len.div_ceil(NONFA_KV_TILE) * NONFA_KV_TILE;
-                let flash_geom = flash_prefill_covers(rows, nkv, kv_len, flash_min_rows)
+                // Plan 27 S5: the GQA fold takes flash-admitted small-m GQA prefills (`rows * nkv
+                // >= FLASH_MIN_HEAD_ROWS`, `rows < 64`, `kv_len >= 8192`) and folds the query-head
+                // group into the tile's rows, raising the split count up to 32 to refill the
+                // shrunken grid. Shapes below `flash_row_gate` stay on `attn_partial` (measured
+                // faster there on 8B pp2@32k and 30B pp8@16k). Planned here so `partials` sizes
+                // `flash_po`/`pm`/`pl` for the resolved split count whenever the fold runs.
+                let flash_fold = if be_.cfg().kernels.vulkan.flash_warp {
+                    crate::recorder::flash_fold_plan(
+                        be_.tuning(),
+                        be_.max_shared_memory_bytes(),
+                        be_.caps().compute_units,
+                        rows,
+                        nh,
+                        nkv,
+                        kv_len,
+                    )
+                } else {
+                    None
+                };
+                let flash_row_gate = flash_prefill_covers(rows, nkv, kv_len, flash_min_rows);
+                let flash_geom = flash_row_gate
                     && hd == 128
                     // The flash kernels read K in BN=64 column tiles, so the last tile over-reads up
                     // to kv_len.div_ceil(64)*64 rows (masked in softmax, but a real global read the
@@ -3254,26 +3274,40 @@ fn lower_op(
                     && (rows == 1 || !(k_q8_eff || v_q8_eff));
                 if flash_ok {
                     let mpad = rows.div_ceil(64) * 64;
+                    // Opt-in coopmat-prefill BDA (INFR_KV_COOPMAT_BDA): fork to the `_bda` builds only
+                    // when the flag is set AND both KV buffers carry a device address (KvCache always
+                    // does since #74). kc/vc stay bound (inert) so the store→read hazard edge holds.
+                    let kv_addr = {
+                        let kcb = match &kc_key {
+                            Some(k) => pool[k].as_ref(),
+                            None => r(*k_cache)?,
+                        };
+                        let vcb = match &vc_key {
+                            Some(k) => pool[k].as_ref(),
+                            None => r(*v_cache)?,
+                        };
+                        match (kv_coopmat_bda, kcb.device_addr(), vcb.device_addr()) {
+                            (true, Some(ka), Some(va)) => Some((ka, va)),
+                            _ => None,
+                        }
+                    };
+                    // The fold raises the split count past the unfolded ceiling to refill its
+                    // shrunken grid, so size the scratch from the count it resolved when the fold
+                    // actually runs (the unfolded arm keeps the historic ceiling).
+                    let partials = flash_fold
+                        .filter(|_| {
+                            matches!(flash_stage, crate::recorder::FlashStage::Off)
+                                && kv_addr.is_none()
+                        })
+                        .map_or(
+                            crate::tuning::ATTN_PREFILL_MAX_SPLITS as usize,
+                            |(_, n_splits)| n_splits as usize,
+                        );
                     // Pooled split partials (fully written before the combine reads them) — one
                     // set serves every layer instead of n_layer live copies (~1GB each at 8B p8k).
-                    let po = pooled(
-                        pool,
-                        be_,
-                        "flash_po",
-                        crate::tuning::ATTN_PREFILL_MAX_SPLITS as usize * mpad * nh * hd * 4,
-                    )?;
-                    let pm = pooled(
-                        pool,
-                        be_,
-                        "flash_pm",
-                        crate::tuning::ATTN_PREFILL_MAX_SPLITS as usize * mpad * nh * 4,
-                    )?;
-                    let pl = pooled(
-                        pool,
-                        be_,
-                        "flash_pl",
-                        crate::tuning::ATTN_PREFILL_MAX_SPLITS as usize * mpad * nh * 4,
-                    )?;
+                    let po = pooled(pool, be_, "flash_po", partials * mpad * nh * hd * 4)?;
+                    let pm = pooled(pool, be_, "flash_pm", partials * mpad * nh * 4)?;
+                    let pl = pooled(pool, be_, "flash_pl", partials * mpad * nh * 4)?;
                     let kcb = match &kc_key {
                         Some(k) => pool[k].as_ref(),
                         None => r(*k_cache)?,
@@ -3281,13 +3315,6 @@ fn lower_op(
                     let vcb = match &vc_key {
                         Some(k) => pool[k].as_ref(),
                         None => r(*v_cache)?,
-                    };
-                    // Opt-in coopmat-prefill BDA (INFR_KV_COOPMAT_BDA): fork to the `_bda` builds only
-                    // when the flag is set AND both KV buffers carry a device address (KvCache always
-                    // does since #74). kc/vc stay bound (inert) so the store→read hazard edge holds.
-                    let kv_addr = match (kv_coopmat_bda, kcb.device_addr(), vcb.device_addr()) {
-                        (true, Some(ka), Some(va)) => Some((ka, va)),
-                        _ => None,
                     };
                     rec.attention_prefill_flash(
                         r(*q)?,

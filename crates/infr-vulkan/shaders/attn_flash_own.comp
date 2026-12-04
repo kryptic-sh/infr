@@ -20,6 +20,14 @@
 // BM_TILE (query rows per workgroup) is a build-time knob; BM only scales WARPS_M / workgroup
 // size / shared sizes — the coopmat fragment counts (QK/PV_CMS_N) and the kv block (BN) are
 // fixed, so the online-softmax accumulation order is identical across tiles (bit-for-bit).
+//
+// GQA_FOLD (plan 27 S5, `attn_flash.gqa_fold`): a tile row is a (token, query head) pair, not a
+// token. The g = nh/nkv query heads of one KV head take the tile's consecutive rows (row r →
+// token qr0 + r/g, head h0 + r%g), so a handful of tokens fills a BM-row tile and the split-K
+// partial can cover the small-m suffix at depth. The K/V read, score slab, online softmax and
+// PV accumulators are the unfolded kernel's; only the row→(token, head) mapping moves, so the
+// kernel stages Q in that row order and scatters O to the same [n_splits, mpad, nh, hd] partial
+// layout attn_flash_combine already reads.
 #ifndef BM_TILE
 #define BM_TILE 64
 #endif
@@ -65,6 +73,11 @@ layout(binding = 5) writeonly buffer PLB { float pl[]; }; // [n_splits, mpad, nh
 
 shared float Ss[BM * BN];
 shared float16_t Ps[BM * BN];
+#ifdef GQA_FOLD
+// The Q tile in the fold's (token, head) row order: the tile cannot be a single strided
+// coopMatLoad from q, so it is staged once here and the A fragments load from shared.
+shared float16_t Qs[BM * HD];
+#endif
 // One 16×16 f32 slot a subgroup, for scaling a loop-carried O tile by its rows' corrections.
 shared float Oscr[WARPS_M * WARPS_N * 256u];
 shared float mrow[BM];
@@ -74,11 +87,22 @@ shared float corr[BM];
 shared float16_t Vt[WARPS_M * WARPS_N * 256u];
 
 void main() {
+#ifdef GQA_FOLD
+    // One workgroup per (folded query tile, KV head): the tile holds BM/g tokens × g heads, and
+    // its x index is the token tile times nkv plus the KV head.
+    uint g = pc.nh / pc.nkv;
+    uint tile = gl_WorkGroupID.x / pc.nkv;
+    uint kvh = gl_WorkGroupID.x % pc.nkv;
+    uint h0 = kvh * g;
+    uint qr0 = tile * (BM / g);
+    uint qtok = BM / g;
+#else
     uint qt = gl_WorkGroupID.x / pc.nh;
     uint h = gl_WorkGroupID.x % pc.nh;
-    uint split = gl_WorkGroupID.y;
     uint qr0 = qt * BM;
     uint kvh = h / (pc.nh / pc.nkv);
+#endif
+    uint split = gl_WorkGroupID.y;
     uint li = gl_LocalInvocationIndex;
     uint warp = gl_SubgroupID;       // 0..7
     uint warp_r = warp % WARPS_M;    // 0..3 (rows)
@@ -98,14 +122,33 @@ void main() {
     // fragments a subgroup is 4 KB of register file, the price of not re-reading it hundreds of
     // times a dispatch.
     coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> qf[HD / 16u];
+#ifdef GQA_FOLD
+    // Stage the tile in the fold's row order (row r: token r/g, head h0 + r%g). Lane-consecutive
+    // elements are lane-consecutive head dims of one row, so the global read is coalesced.
+    for (uint e = li; e < BM * HD; e += gl_WorkGroupSize.x) {
+        uint r = e / HD;
+        Qs[e] = q[(qr0 + r / g) * nhhd + (h0 + r % g) * HD + (e % HD)];
+    }
+    if (li < BM) { mrow[li] = -1e30; lrow[li] = 0.0; }
+    barrier();
+    [[unroll]] for (uint kf = 0u; kf < HD; kf += 16u) {
+        coopMatLoad(qf[kf / 16u], Qs, warp_r * 16u * HD + kf, HD,
+                    gl_CooperativeMatrixLayoutRowMajor);
+    }
+#else
     [[unroll]] for (uint kf = 0u; kf < HD; kf += 16u) {
         coopMatLoad(qf[kf / 16u], q, (qr0 + warp_r * 16u) * nhhd + h * HD + kf, nhhd,
                     gl_CooperativeMatrixLayoutRowMajor);
     }
     if (li < BM) { mrow[li] = -1e30; lrow[li] = 0.0; }
     barrier();
+#endif
 
+#ifdef GQA_FOLD
+    uint qmax = pc.pos_offset + qr0 + qtok - 1u;
+#else
     uint qmax = pc.pos_offset + qr0 + BM - 1u;
+#endif
     uint kvend = min(min(pc.kv_len, qmax + 1u), split * pc.ksplit + pc.ksplit);
     for (uint kv0 = split * pc.ksplit; kv0 < kvend; kv0 += BN) {
         // S = Q·Kᵀ (unscaled). warp owns rows [warp_r*16,+16), cols [warp_c*32, +32).
@@ -138,9 +181,13 @@ void main() {
         // subgroupClustered{Max,Add} reduce across the 4. WARPS_M*WARPS_N subgroups × 8 rows = BM rows.
         {
             uint lane = gl_SubgroupInvocationID;        // 0..31
-            uint r = gl_SubgroupID * 8u + lane / 4u;    // 0..63 (cluster of 4 consecutive lanes = 1 row)
+            uint r = gl_SubgroupID * 8u + lane / 4u;    // 0..BM-1 (cluster of 4 consecutive lanes = 1 row)
             uint cg = lane % 4u;                         // owns cols [cg*16, +16)
+#ifdef GQA_FOLD
+            uint qpos = pc.pos_offset + qr0 + r / g;     // the row's token owns its causal end
+#else
             uint qpos = pc.pos_offset + qr0 + r;
+#endif
             float oldm = mrow[r];
             float oldl = lrow[r];
 #define FLASH_S_LOAD(j, jj) Ss[r * BN + (j)]
@@ -185,7 +232,11 @@ void main() {
 
         // O += P·V. warp owns rows [warp_r*16,+16), hd cols [warp_c*64, +64) → PV_CMS_N frags.
         // Keys from vlim on are masked for all 16 rows of this warp.
+#ifdef GQA_FOLD
+        uint vlim = min(pc.kv_len, pc.pos_offset + qr0 + (warp_r * 16u + 15u) / g + 1u);
+#else
         uint vlim = min(pc.kv_len, pc.pos_offset + qr0 + warp_r * 16u + 16u);
+#endif
         if (kv0 + BN <= vlim) {
             [[unroll]] for (uint kf = 0u; kf < BN; kf += 16u) {
                 coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> A;
@@ -227,11 +278,32 @@ void main() {
     uint sl = split * pc.q_len;
     [[unroll]] for (uint j = 0u; j < PV_CMS_N; j++) {
         uint col = warp_c * (HD / WARPS_N) + j * 16u;
+#ifdef GQA_FOLD
+        // A fragment's rows are (token, head) pairs interleaved, so the destination rows are not a
+        // constant stride. Stage the tile and write each element to its (token, head) row.
+        coopMatStore(oacc[j], Oscr, warp * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        subgroupMemoryBarrierShared();
+        subgroupBarrier();
+        for (uint e = gl_SubgroupInvocationID; e < 256u; e += gl_SubgroupSize) {
+            uint row = warp_r * 16u + e / 16u;
+            uint tok = qr0 + row / g;
+            uint head = h0 + row % g;
+            po[(sl + tok) * nhhd + head * HD + col + e % 16u] = Oscr[warp * 256u + e];
+        }
+        subgroupMemoryBarrierShared();
+        subgroupBarrier();
+#else
         coopMatStore(oacc[j], po, (sl + qr0 + warp_r * 16u) * nhhd + h * HD + col, nhhd,
                      gl_CooperativeMatrixLayoutRowMajor);
+#endif
     }
     if (li < BM) {
+#ifdef GQA_FOLD
+        uint tok = qr0 + li / g;
+        uint idx = (sl + tok) * pc.nh + h0 + li % g;
+#else
         uint idx = (sl + qr0 + li) * pc.nh + h;
+#endif
         pm[idx] = mrow[li];
         pl[idx] = lrow[li];
     }

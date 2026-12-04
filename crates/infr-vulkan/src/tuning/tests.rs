@@ -471,6 +471,7 @@ fn defaults_are_the_pre_table_rules() {
         let rdna3_amdwin_discrete =
             f.arch == "AmdRdna3" && f.driver.as_deref() == Some("AMD_PROPRIETARY") && !f.integrated;
         assert_eq!(t.flash_sg_rows, rdna4_radv || rdna3_amdwin_discrete, "{id}");
+        assert_eq!(t.flash_gqa_fold, rdna3_amdwin_discrete, "{id}");
         // The family default; `radv-rdna3-flash-row-own` (RADV) and
         // `amd-proprietary-rdna3-flash-row-own` (the AMD Windows driver) take the accumulator-O
         // prefill on the discrete RDNA3 parts they were measured on (bit-identical output).
@@ -967,6 +968,32 @@ fn hash_tracks_the_values() {
     .report;
     assert_ne!(a.hash(), c.hash());
     assert_eq!(a.hash().len(), 8);
+}
+
+/// [`AttnSplit::fold_count`] raises the split count past [`super::ATTN_PREFILL_MAX_SPLITS`] up to
+/// [`super::FLASH_FOLD_MAX_SPLITS`] to refill a shrunken GQA-folded grid across `compute_units`,
+/// honors an explicit `splits` pin, and respects the minimum keys-per-split floor.
+#[test]
+fn fold_count_raises_splits_for_shrunken_grid() {
+    use super::FLASH_FOLD_MAX_SPLITS;
+    let mut split = fixture_tuning("rx7900xtx-amdwin").flash;
+    assert_eq!(split.splits, 0);
+    // 4 base workgroups (MoE pp8 at BM=64) and 8 base workgroups (MoE pp8 at BM=32 / 8B pp2,pp4):
+    // raised to the 32-split ceiling at 16k and 32k depth on a 96-CU part.
+    assert_eq!(split.fold_count(4, 16_384, 96), FLASH_FOLD_MAX_SPLITS);
+    assert_eq!(split.fold_count(4, 32_768, 96), FLASH_FOLD_MAX_SPLITS);
+    assert_eq!(split.fold_count(8, 16_384, 96), FLASH_FOLD_MAX_SPLITS);
+    assert_eq!(split.fold_count(8, 32_768, 96), FLASH_FOLD_MAX_SPLITS);
+    // Short kv span clamps to kv / FLASH_FOLD_MIN_KV_PER_SPLIT (256).
+    assert_eq!(split.fold_count(4, 2_048, 96), 8);
+    // Unknown CU count (0) still uses target_wg / base_wg.
+    assert_eq!(split.fold_count(4, 32_768, 0), FLASH_FOLD_MAX_SPLITS);
+    // When target_wg is small, compute_units / base_wg still drives the raise.
+    split.target_wg = 16;
+    assert_eq!(split.fold_count(4, 32_768, 96), 24);
+    // Explicit `splits` pin overrides the policy.
+    split.splits = 6;
+    assert_eq!(split.fold_count(4, 32_768, 96), 6);
 }
 
 /// Each fixture's resolved set (`infr tune show`'s text under the default config) matches its

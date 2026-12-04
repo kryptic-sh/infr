@@ -65,6 +65,11 @@ pub const FLASH_SHARED_PER_ROW: u32 = 972;
 /// `HD=128`. 588, down from [`FLASH_SHARED_PER_ROW`] because the loop-carried O accumulators
 /// need no `Os` slab. Keep in sync with `attn_flash_own.comp`.
 pub const FLASH_OWN_SHARED_PER_ROW: u32 = 588;
+/// Shared-memory bytes per query row of the GQA-folded `attn_flash_own` tile: the accumulator-O
+/// build's 588 plus the staged Q tile (`BM * HD * 2` B, i.e. `HD * 2` a row), which the fold's
+/// interleaved (token, head) row order needs in place of a strided coopMatLoad from `q`.
+/// Keep in sync with `attn_flash_own.comp`.
+pub const FLASH_OWN_FOLD_SHARED_PER_ROW: u32 = FLASH_OWN_SHARED_PER_ROW + 128 * 2;
 /// Same, for the register-O flash tile (`sfsh` + `Psh` + `pvsh` + state + the masked V tiles);
 /// smallest tile is `BR=64`.
 /// Keep in sync with `attn_flash_reg.comp`.

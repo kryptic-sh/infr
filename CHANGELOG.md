@@ -76,6 +76,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **GQA-folded coopmat flash prefill (`attn_flash_own_fold{,_bm32,_bm16}`,
+  tuning parameter `attn_flash.gqa_fold`)**: on flash-admitted small-m GQA
+  prefill calls at depth (`rows * nkv >= 64` per `FLASH_MIN_HEAD_ROWS`,
+  `rows < 64`, `kv_len >= 8192`, bound f16 `hd == 128` with warp enabled), folds
+  the `g = nh/nkv` query heads of each KV head into consecutive tile rows so a
+  handful of tokens fill a 16-, 32- or 64-row tile, raises the split-K count up
+  to 32 (`FLASH_FOLD_MAX_SPLITS`) to refill the shrunken grid across the
+  device's compute units, and sizes the `flash_po` / `flash_pm` / `flash_pl`
+  partials scratch for the resolved split count. Shapes below
+  `FLASH_MIN_HEAD_ROWS` stay on `attn_partial`. Takes precedence over
+  `attn_flash.sg_rows` and `attn_flash.row_own` where the fold activates while
+  keeping unfolded prefill on those builds; also wires `bm16` selection into
+  `flash_bm` for small (`n <= 16`) `attn_flash_own` prefills. Enabled by default
+  for discrete AMD RDNA3 under AMD Windows via
+  **`amd-proprietary-rdna3-flash-gqa-fold`** (RX 7900 XTX, driver `2.0.353`,
+  3-round ABBAAB medians over `attn_flash_sg`: Qwen3-0.6B pp8/pp16@d16k 219.3 →
+  658.8 / 414.6 → 712.9 t/s, +200.4% / +72.0%; pp8/pp16@d32k 115.5 → 418.3 /
+  229.2 → 418.7, +262.2% / +82.7%; Qwen3-1.7B pp8/pp16@d16k 198.9 → 550.8 /
+  381.1 → 687.9, +176.9% / +80.5%; pp8/pp16@d32k 109.3 → 373.8 / 213.2 → 402.6,
+  +242.0% / +88.8%; Qwen3-8B pp8/pp16@d32k 67.7 → 131.7 / 132.2 → 206.9, +94.5%
+  / +56.5%; pp32000 910.9 → 912.0, +0.1%; Qwen3-30B-A3B pp16@d16k 170.3 → 234.3,
+  +37.6%).
 - **Subgroup-owned coopmat flash prefill (`attn_flash_sg`, tuning parameter
   `attn_flash.sg_rows`)** and shared softmax include
   **`attn_flash_softmax.glsl`**: each of a workgroup's four subgroups owns 16

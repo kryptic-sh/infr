@@ -543,6 +543,23 @@ and on for AMD RDNA4 under RADV (`radv-rdna4-flash-sg-rows`) and discrete AMD
 RDNA3 under the AMD Windows driver (`amd-proprietary-rdna3-flash-sg-rows`)
 ([`perf/vulkan-long-context.md`](perf/vulkan-long-context.md)).
 
+`attn_flash.gqa_fold` makes a flash-prefill tile row a `(token, query head)`
+pair: the `g = nh/nkv` query heads of one KV head take the tile's consecutive
+rows, so a handful of tokens fills a 16-, 32- or 64-row tile instead of one
+token a row. On flash-admitted small-m GQA calls (`rows * nkv >= 64` per
+`FLASH_MIN_HEAD_ROWS`, `rows < 64`, `kv_len >= 8192`, bound f16 cache at head
+dim 128 with `kernels.vulkan.flash_warp = true`), it selects the folded
+`attn_flash_own` build (`attn_flash_own_fold{,_bm32,_bm16}`), taking precedence
+over `attn_flash.sg_rows` and `attn_flash.row_own` while keeping unfolded
+prefill on those builds, and raises the split-K count up to 32 as the shrunken
+grid needs to fill the device's compute units (sizing the partials scratch for
+the resolved count). Shapes below `FLASH_MIN_HEAD_ROWS` stay on `attn_partial`.
+K/V reads, the online softmax and the split partial layout are unchanged; the
+output bits move (tile row mapping and, for a small grid, the raised split
+boundaries). Default: off, and on for discrete AMD RDNA3 under the AMD Windows
+driver (`amd-proprietary-rdna3-flash-gqa-fold`)
+([`perf/vulkan-long-context.md`](perf/vulkan-long-context.md)).
+
 `attn_split.decode_gqa_heads` (`auto`, 1, 2, 4, or a ladder) is how many query
 heads of one KV group a workgroup of the decode split-K attention
 (`attn_decode`) takes. At 1 each workgroup takes one head and one chunk of keys,

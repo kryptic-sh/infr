@@ -135,6 +135,20 @@ command = "infr --config <empty file> bench --dev Vulkan0 MODEL --ctx 34000 -p P
 evidence = "Qwen3-1.7B Q4_K_M pp512 d0 11255.93/11208.69/11065.52 (11176.71) -> 10759.59/10556.36/10727.95 (10681.30) t/s (-4.4% shallow trade-off), d16384 2357.27/2346.54/2336.12 (2346.64) -> 2740.29/2719.33/2741.96 (2733.86, +16.5%), d32768 1287.78/1288.44/1288.08 (1288.10) -> 1523.26/1519.28/1520.75 (1521.10, +18.1%), pp8@d32768 108.41/108.35/108.49 (108.42) -> 109.30/108.79/117.56 (111.88, +3.2%), pp16@d32768 212.34/212.96/213.30 (212.87) -> 213.24/212.04/212.58 (212.62, -0.1%); Qwen3-8B Q6_K pp512 d0 2727.66/2687.69/2717.11 (2710.82) -> 2698.62/2709.41/2695.04 (2701.02, -0.4%), d16384 835.07/832.60/839.86 (835.84) -> 919.47/917.12/920.67 (919.09, +10.0%), d32768 500.37/500.80/499.69 (500.29) -> 543.51/538.62/543.80 (541.98, +8.3%), pp32000 889.62/887.41/888.44 (888.49) -> 914.09/912.33/914.82 (913.75, +2.8%), pp8@d32768 53.42/53.34/53.32 (53.36) -> 67.56/67.59/67.66 (67.60, +26.7%), pp16@d32768 105.48/105.35/105.50 (105.44) -> 131.04/132.63/132.62 (132.10, +25.3%); Qwen3-1.7B pp512 at d32768 attn_flash_own_bm32 12.9 ms/dispatch (361.4 ms over 28, 91.3% of device time, 1277.8 t/s) -> attn_flash_sg 10.7 ms/dispatch (299.3 ms over 28, 89.7%, -17.2%, 1513.8 t/s); output bit-identical to attn_flash_warp, attn_flash_warp_bm32 and attn_flash_own (attn_flash_sg_matches_warp_bitwise; all 13 ignored flash tests pass with 0 validation errors); docs/perf/vulkan-long-context.md. Discrete RDNA3 under AMD Windows only: RADV RDNA3 is not yet A/B'd against row_own"
 
 [[row]]
+id = "amd-proprietary-rdna3-flash-gqa-fold"
+match = { vendor = "amd", arch = "AmdRdna3", driver = "AMD_PROPRIETARY", integrated = false }
+verified = "maintainer"
+params = { "attn_flash.gqa_fold" = true }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (96 CUs, 32 KB compute shared memory)"
+driver = "AMD Windows driver 2.0.353 (AMD_PROPRIETARY, 0x800161)"
+date = "2026-12-04"
+command = "infr --config <empty file> bench --dev Vulkan0 MODEL --ctx 34000 -p P -n 0 -d D -r 1 --json with INFR_TUNE=attn_flash.gqa_fold=false|true (attn_flash_sg vs attn_flash_own_fold on flash-admitted small-m GQA calls), three alternated ABBAAB rounds under agent-lock perf"
+evidence = "3-round ABBAAB medians on flash-admitted cells (rows*nkv >= 64, 10/10 wins): Qwen3-0.6B pp8@16k 219.3 -> 658.8 t/s (+200.4%), pp16@16k 414.6 -> 712.9 (+72.0%), pp8@32k 115.5 -> 418.3 (+262.2%), pp16@32k 229.2 -> 418.7 (+82.7%); Qwen3-1.7B pp8@16k 198.9 -> 550.8 (+176.9%), pp16@16k 381.1 -> 687.9 (+80.5%), pp8@32k 109.3 -> 373.8 (+242.0%), pp16@32k 213.2 -> 402.6 (+88.8%); Qwen3-8B pp8@32k 67.7 -> 131.7 (+94.5%), pp16@32k 132.2 -> 206.9 (+56.5%), pp32000 910.9 -> 912.0 (+0.1%, stays on attn_flash_sg); Qwen3-30B-A3B pp16@16k 170.3 -> 234.3 (+37.6%); shapes below flash_row_gate (rows*nkv < 64, e.g. 8B pp2@32k and 30B pp8@16k) stay on attn_partial; docs/perf/vulkan-long-context.md. Discrete RDNA3 under AMD Windows only: RADV RDNA3 is not yet A/B'd"
+
+[[row]]
 id = "radv-igpu-flash-min-rows"
 match = { vendor = "amd", driver = "MESA_RADV", integrated = true }
 verified = "maintainer"

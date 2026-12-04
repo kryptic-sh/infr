@@ -446,6 +446,20 @@ fn main() {
         ("attn_flash_own", "attn_flash_own", &[]),
         ("attn_flash_own", "attn_flash_own_bm32", &["-DBM_TILE=32"]),
         ("attn_flash_own", "attn_flash_own_bm16", &["-DBM_TILE=16"]),
+        // Plan 27 S5: the GQA fold over the accumulator-O build — a tile row is a (token, query
+        // head) pair, so a few tokens fill the BM-row tile at depth. Off by default, selected by
+        // `attn_flash.gqa_fold`; +BM*HD*2 B of shared for the staged Q tile (fold builds only).
+        ("attn_flash_own", "attn_flash_own_fold", &["-DGQA_FOLD"]),
+        (
+            "attn_flash_own",
+            "attn_flash_own_fold_bm32",
+            &["-DGQA_FOLD", "-DBM_TILE=32"],
+        ),
+        (
+            "attn_flash_own",
+            "attn_flash_own_fold_bm16",
+            &["-DGQA_FOLD", "-DBM_TILE=16"],
+        ),
         // Each subgroup owns 16 rows outright (attn_flash.sg_rows): bit-identical to the above.
         ("attn_flash_sg", "attn_flash_sg", &[]),
         // KV-cache u64/BDA twins (#74 slice 4 resurrection): the hd==128 register-O DEFAULT prefill

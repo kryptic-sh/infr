@@ -149,6 +149,41 @@ The per-shape analysis is in
 depth", "The split-chunk fix", "The rows-batched tier at 8 rows") and
 [`../vulkan-decode.md`](../vulkan-decode.md).
 
+## Post-sweep point measurements (pending next full sweep)
+
+Three slices landed after the `85955f54` sweep above; these point measurements
+(same device, AMD Windows driver 2.0.353, `INFR_DEV=Vulkan0`, empty config) are
+recorded here until the next full 96-row sweep replaces the table above:
+
+- **`attn_flash.sg_rows` (`bc93421d`, `amd-proprietary-rdna3-flash-sg-rows`)** —
+  3-round ABBAAB vs `attn_flash_own_bm32` (`85955f54`): `Qwen3-1.7B pp512@16k`
+  2,347 → 2,734 t/s (+17%), `pp512@32k` 1,288 → 1,521 t/s (+18%),
+  `Qwen3-8B pp512@16k` 1,354 → 1,490 t/s (+10%), `pp512@32k` 834 → 903 t/s
+  (+8%), `pp32000` 886 → 911 t/s (+3%), `pp8@32k` 53 → 68 t/s (+27%), `pp16@32k`
+  105 → 132 t/s (+25%).
+- **Windows WDDM 85% `budget_ceiling` + 2% pre-load overhead (`14c49034`)** —
+  `Qwen3-30B-A3B Q4_K_M` at 32k no longer clamps (`ctx=32784`, 48/48 experts
+  paged cleanly; 16k stays 100% resident at `ubatch 512`, `load@16k` 1,278 t/s):
+  `load@32k` **767 t/s** (vs `llama-bench` 491 t/s in the sweep above, +56%) and
+  `tg64@d32768` **70 t/s** (vs `llama-bench` 18 t/s at `tg256@32k`).
+- **`attn_flash.gqa_fold` (`amd-proprietary-rdna3-flash-gqa-fold`)** — 3-round
+  ABBAAB vs unfolded `attn_flash_sg` on all flash-admitted cells
+  (`rows * nkv >= 64`, zero regressions, `8B pp32000` flat at 911 → 912 t/s):
+
+| Model               | Quant  | Shape    | unfolded | `gqa_fold` |  diff |
+| ------------------- | ------ | -------- | -------: | ---------: | ----: |
+| Qwen3-0.6B          | Q4_K_M | pp8@16k  |    219.3 |      658.8 | +200% |
+| Qwen3-0.6B          | Q4_K_M | pp16@16k |    414.6 |      712.9 |  +72% |
+| Qwen3-0.6B          | Q4_K_M | pp8@32k  |    115.5 |      418.3 | +262% |
+| Qwen3-0.6B          | Q4_K_M | pp16@32k |    229.2 |      418.7 |  +83% |
+| Qwen3-1.7B          | Q4_K_M | pp8@16k  |    198.9 |      550.8 | +177% |
+| Qwen3-1.7B          | Q4_K_M | pp16@16k |    381.1 |      687.9 |  +81% |
+| Qwen3-1.7B          | Q4_K_M | pp8@32k  |    109.3 |      373.8 | +242% |
+| Qwen3-1.7B          | Q4_K_M | pp16@32k |    213.2 |      402.6 |  +89% |
+| Qwen3-8B            | Q6_K   | pp8@32k  |     67.7 |      131.7 |  +95% |
+| Qwen3-8B            | Q6_K   | pp16@32k |    132.2 |      206.9 |  +57% |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp16@16k |    170.3 |      234.3 |  +38% |
+
 ## Earlier point measurements
 
 Pre-sweep measurements referenced from `docs/backlog.md` and kept here until

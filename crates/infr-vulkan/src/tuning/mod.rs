@@ -157,10 +157,22 @@ pub(crate) const MMV_MW_DTYPES: &[(&str, infr_core::DType)] = {
     ]
 };
 
-/// The most split-K partials the coopmat attention prefill can take: the adapter sizes the flash
-/// (`flash_po`/`pm`/`pl`) and PV (`nonfa_pv`) partials scratch for this many, and the
-/// `attn_flash.*` / `attn_pv.*` split counts are bounded by it.
+/// The most split-K partials the coopmat attention prefill can take: the adapter sizes the
+/// `attn_pv` (`nonfa_pv`) partials scratch and the unfolded flash (`flash_po`/`pm`/`pl`) scratch
+/// for this many, and the `attn_flash.*` / `attn_pv.*` split counts are bounded by it. The
+/// GQA-folded flash prefill raises past it and sizes its own scratch for the count it resolved
+/// ([`FLASH_FOLD_MAX_SPLITS`]).
 pub(crate) const ATTN_PREFILL_MAX_SPLITS: u32 = 8;
+
+/// The most split-K partials the GQA-folded flash prefill raises to as its folded grid shrinks
+/// (the adapter sizes its `flash_po`/`pm`/`pl` scratch for the count resolved, not for this).
+pub(crate) const FLASH_FOLD_MAX_SPLITS: u32 = 32;
+
+/// The fewest keys a raised GQA-fold split covers: a raised count is there to fill the device
+/// with work, and a split under a few 64-key blocks only adds combine work. At the flash floor
+/// (8k keys) this still lets a 4-KV-head model's single folded tile reach one workgroup a
+/// compute unit on a 96-unit part.
+const FLASH_FOLD_MIN_KV_PER_SPLIT: u32 = 256;
 
 /// The split-count policy one attention prefill family runs ([`Tuning::flash`] / [`Tuning::pv`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -206,6 +218,27 @@ impl AttnSplit {
                 .clamp(2, self.max_splits)
                 .min((kv / self.kv_per_split).max(1))
         }
+    }
+
+    /// The split count for the GQA-folded flash prefill, whose plain grid `base_wg` is one
+    /// workgroup per (query tile, KV head) — a fraction of the unfolded grid. Raise the policy's
+    /// aim until the dispatch covers the device's `compute_units` workgroups (0 = unknown: keep
+    /// the aim rather than derive a count from 0), up to [`FLASH_FOLD_MAX_SPLITS`] and no fewer
+    /// than [`FLASH_FOLD_MIN_KV_PER_SPLIT`] keys a split.
+    pub fn fold_count(&self, base_wg: u32, kv: u32, compute_units: u32) -> u32 {
+        if self.splits > 0 {
+            return self.splits;
+        }
+        let fill = if compute_units == 0 {
+            0
+        } else {
+            compute_units.div_ceil(base_wg.max(1))
+        };
+        (self.target_wg / base_wg.max(1))
+            .max(fill)
+            .clamp(2, FLASH_FOLD_MAX_SPLITS)
+            .min((kv / FLASH_FOLD_MIN_KV_PER_SPLIT).max(1))
+            .max(1)
     }
 }
 
@@ -299,6 +332,12 @@ pub(crate) struct Tuning {
     pub flash_row_own: bool,
     /// `attn_flash.sg_rows`: the hd=128 split-K flash prefill takes `attn_flash_sg`.
     pub flash_sg_rows: bool,
+    /// `attn_flash.gqa_fold`: the coopmat flash prefill folds the query-head group of a KV head
+    /// into the tile's rows (`attn_flash_own`'s `GQA_FOLD` arm), so a few tokens fill a BM-row
+    /// tile; takes precedence over `attn_flash.sg_rows` and `attn_flash.row_own` on small-m GQA
+    /// calls where `flash_fold_plan` activates. Output bits move (tile row mapping and, for a
+    /// small grid, the raised split count).
+    pub flash_gqa_fold: bool,
     /// `attn_pv.*`: the non-flash coopmat attention's P·V split.
     pub pv: AttnSplit,
     /// `attn_nc_fa.pv_unroll8`: the non-coopmat flash prefill takes its P·V-unrolled-by-8 builds

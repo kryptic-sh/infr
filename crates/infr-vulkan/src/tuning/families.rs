@@ -648,6 +648,21 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "attn_flash",
+        name: "gqa_fold",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc:
+            "the flash prefill folds the query-head group of a KV head into the tile's rows, so a \
+              few tokens fill a 16/32/64-row tile, and raises the split count to refill the \
+              shrunken grid (output bits move)",
+        rule: "false (row turns it on for discrete RDNA3 under AMD_PROPRIETARY)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.flash_gqa_fold),
+        set: |t, _, v| t.flash_gqa_fold = v.flag(),
+    },
+    Param {
+        family: "attn_flash",
         name: "splits",
         kind: Kind::Host,
         ty: uint(0, super::ATTN_PREFILL_MAX_SPLITS as u64),

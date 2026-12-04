@@ -1,6 +1,6 @@
 device:  Unknown GPU (Other, driver unreported)
 match:   vendor=other arch=Other driver=unreported integrated=false device_id=0x0001 cu=0 subgroup=32-32 driver_version=0x0
-hash:    de1c69af
+hash:    fcd1655e
 rows: none
 
 device.sg_pref               32       default
@@ -39,6 +39,7 @@ attn_flash.min_rows          8        default
 attn_flash.force_bm32        false    default
 attn_flash.row_own           false    default
 attn_flash.sg_rows           false    default
+attn_flash.gqa_fold          false    default
 attn_flash.splits            0        default
 attn_flash.full_wg           1024     default
 attn_flash.target_wg         2048     default

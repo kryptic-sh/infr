@@ -1,6 +1,6 @@
 device:  AMD Radeon RX 580 Series (RADV POLARIS10) (AmdGcn, MESA_RADV, wave64 emulation)
 match:   vendor=amd arch=AmdGcn driver=MESA_RADV integrated=false device_id=0x67df cu=36 subgroup=64-64 driver_version=0x0
-hash:    241b9b90
+hash:    934264df
 rows: none
 
 device.sg_pref               32       default
@@ -39,6 +39,7 @@ attn_flash.min_rows          8        default
 attn_flash.force_bm32        false    default
 attn_flash.row_own           false    default
 attn_flash.sg_rows           false    default
+attn_flash.gqa_fold          false    default
 attn_flash.splits            0        default
 attn_flash.full_wg           1024     default
 attn_flash.target_wg         2048     default

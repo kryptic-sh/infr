@@ -1,12 +1,13 @@
 device:  AMD Radeon RX 7900 XTX (AmdRdna3, AMD_PROPRIETARY)
 match:   vendor=amd arch=AmdRdna3 driver=AMD_PROPRIETARY integrated=false device_id=0x744c cu=96 subgroup=32-64 driver_version=0x800161
-hash:    4b7ec048
+hash:    ca37f93a
 rows:
   amd-proprietary-split-k [class row, maintainer] sets split_k.scale_by_cu
   amd-proprietary-i8cm-kq [class row, maintainer] sets gemm_i8cm_kq.enabled
   amd-proprietary-rdna3-decode-gqa2 [class row, maintainer] sets attn_split.decode_gqa_heads
   amd-proprietary-rdna3-flash-row-own [class row, maintainer] sets attn_flash.row_own
   amd-proprietary-rdna3-flash-sg-rows [class row, maintainer] sets attn_flash.sg_rows
+  amd-proprietary-rdna3-flash-gqa-fold [class row, maintainer] sets attn_flash.gqa_fold
   amd-proprietary-rx7900xtx-llc [device row, maintainer] sets device.llc_bytes
 
 device.sg_pref               32         default
@@ -45,6 +46,7 @@ attn_flash.min_rows          8          default
 attn_flash.force_bm32        false      default
 attn_flash.row_own           true       row amd-proprietary-rdna3-flash-row-own
 attn_flash.sg_rows           true       row amd-proprietary-rdna3-flash-sg-rows
+attn_flash.gqa_fold          true       row amd-proprietary-rdna3-flash-gqa-fold
 attn_flash.splits            0          default
 attn_flash.full_wg           1024       default
 attn_flash.target_wg         2048       default

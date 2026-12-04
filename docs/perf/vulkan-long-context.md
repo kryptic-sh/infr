@@ -659,6 +659,41 @@ time, 1277.8 t/s) dropping to `attn_flash_sg` at 10.7 ms/dispatch (299.3 ms over
 turns it on for discrete RDNA3 under AMD Windows; RADV RDNA3 is not yet A/B'd
 against `row_own`.
 
+### GQA-folded flash prefill on AMD Windows (`attn_flash.gqa_fold`, 2026-12-04)
+
+Plan 27 S5 (`attn_flash_own_fold{,_bm32,_bm16}`, `attn_flash.gqa_fold`) folds
+the `g = nh / nkv` query heads of one KV head into consecutive tile rows and
+raises the split-K count up to 32 (`FLASH_FOLD_MAX_SPLITS`) to refill the
+shrunken grid across all 96 CUs. On `Vulkan0` (RX 7900 XTX, AMD Windows driver
+`2.0.353`, `attn_flash.sg_rows=true`), 3 alternated ABBAAB rounds (`-r 1`)
+across 15 cells:
+
+| Cell            | `rows * nkv` | `off` (med t/s) | `on` (med t/s) |    Diff |
+| --------------- | -----------: | --------------: | -------------: | ------: |
+| `0.6B pp8@16k`  |           64 |           219.3 |          658.8 | +200.4% |
+| `0.6B pp16@16k` |          128 |           414.6 |          712.9 |  +72.0% |
+| `0.6B pp8@32k`  |           64 |           115.5 |          418.3 | +262.2% |
+| `0.6B pp16@32k` |          128 |           229.2 |          418.7 |  +82.7% |
+| `1.7B pp8@16k`  |           64 |           198.9 |          550.8 | +176.9% |
+| `1.7B pp16@16k` |          128 |           381.1 |          687.9 |  +80.5% |
+| `1.7B pp8@32k`  |           64 |           109.3 |          373.8 | +242.0% |
+| `1.7B pp16@32k` |          128 |           213.2 |          402.6 |  +88.8% |
+| `8B pp2@32k`    |           16 |            81.0 |           62.1 |  -23.3% |
+| `8B pp4@32k`    |           32 |           107.4 |          127.4 |  +18.6% |
+| `8B pp8@32k`    |           64 |            67.7 |          131.7 |  +94.5% |
+| `8B pp16@32k`   |          128 |           132.2 |          206.9 |  +56.5% |
+| `8B pp32000`    |         8192 |           910.9 |          912.0 |   +0.1% |
+| `30B pp8@16k`   |           32 |           191.8 |          162.6 |  -15.2% |
+| `30B pp16@16k`  |           64 |           170.3 |          234.3 |  +37.6% |
+
+Every cell already admitted by `flash_row_gate` (`rows * nkv >= 64`, 10/10
+cells) wins by +37.6% to +262.2% while `8B pp32000` stays flat (+0.1%, routed to
+`attn_flash_sg`). Admitting `rows * nkv < 64` off `attn_partial` regressed
+`8B pp2@32k` (-23.3%) and `30B pp8@16k` (-15.2%), so `adapter.rs` keeps
+`flash_geom` gated on `flash_row_gate`. The row
+`amd-proprietary-rdna3-flash-gqa-fold` turns it on for discrete RDNA3 under AMD
+Windows; RADV RDNA3 is not yet A/B'd.
+
 ### The rows-batched tier at 8 rows (2026-12-03)
 
 Qwen3-30B-A3B has 4 KV heads, so 8 query rows are 32 row-head tiles — below the

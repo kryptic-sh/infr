@@ -188,6 +188,14 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # radv-rdna4-flash-sg-rows and discrete AMD RDNA3 under AMD Windows via
 # amd-proprietary-rdna3-flash-sg-rows).
 # "attn_flash.sg_rows" = false
+# Whether a flash-admitted small-m GQA prefill (`rows * nkv >= 64`, `rows < 64`)
+# folds the query-head group of a KV head into the tile's rows
+# (attn_flash_own_fold, taking precedence over attn_flash.sg_rows and
+# attn_flash.row_own while keeping unfolded prefill on them) and raises the
+# split count up to 32 to refill the grid (output bits move). Default: false
+# (on for discrete AMD RDNA3 under AMD Windows via
+# amd-proprietary-rdna3-flash-gqa-fold).
+# "attn_flash.gqa_fold" = false
 # Whether a one-row Linear of a weight format takes the int8 decode GEMV; false
 # keeps it on the float GEMV. Unqualified ("mmv_mw.decode_int8") sets every format.
 # "mmv_mw.decode_int8@q4_k" = false

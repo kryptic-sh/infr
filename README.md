@@ -254,24 +254,32 @@ behind the same API key, `Host` check and body limit as the chat route.
 
 ## Performance
 
-Measured against llama.cpp on an **AMD Radeon RX 7900 XTX** (RDNA3, Vulkan /
-RADV), every validated model × quant, both engines on matched flags. Headline:
+Measured against llama.cpp on an **AMD Radeon RX 7900 XTX** (RDNA3, 24 GB) on
+both **Linux (Mesa RADV)** and **Windows (AMD proprietary driver)** across
+shallow (`pp512`, `tg128`, `d4096`) and long-context (`16k` / `32k` loads,
+replies, short turns and whole turns) workloads, both engines on matched flags:
 
-- **`pp4@d4096`** (multi-turn ingest, the shape a coding agent actually runs) is
-  the strongest column: **34 of 35** rows. `pp512` also wins **34 of 35**.
-- **Decode** is the narrower win: **31 of 35** rows at `tg128` and **26 of 35**
-  at `tg64@d4096`, the softest column.
+- **RX 7900 XTX / Mesa RADV 26.3.1** (2026-12-02 sweep vs llama.cpp `89a6a470`):
+  dense models ahead on prefill (`pp512` +7% to +48%) and short-turn ingest
+  (`pp4@d4096` +29% to +42%), decode roughly level (`tg128` -8% to +3%), and
+  `Qwen3-30B-A3B` MoE behind shallow (-11% to -6%).
+- **RX 7900 XTX / AMD Windows driver 2.0.353** (2026-12-04 sweep vs llama.cpp
+  `5676dfbe0`): dense models ahead on prefill (`pp512` +16% to +29%), decode
+  (`tg128` +1% to +13%, `tg256@16k`/`@32k` +26% to +80%), context loads
+  (`load@16k`/`@32k` +31% to +43%) and whole turns (+32% to +65%), with
+  `pp16@16k`/`@32k` (-48% to -24%) as the main dense gap; `Qwen3-30B-A3B` MoE is
+  behind shallow (`pp512` -15%, `tg128` -20%) and +23% to +206% ahead at 16k
+  depth.
 
-**The full table, the per-row footnotes, and an honest account of where infr
-loses are in
-[`docs/perf/devices/rx7900xtx-radv.md`](docs/perf/devices/rx7900xtx-radv.md)**
-(the 2026-08-03 snapshot; [`docs/perf/results.md`](docs/perf/results.md) is the
-index). One caveat lives there and matters: ratios move with _both_ engines, so
-snapshots taken against different `llama-bench` builds are not comparable. The
-snapshot's MoE cells also predate `infr bench`'s switch to random ids for the
-prompt and the decode (`llama-bench`'s workload, now the default), so those four
-rows' ratios will move when it is re-measured. `infr bench --workload text`
-measures on real text instead.
+**The full per-device tables, raw `t/s` columns, provenance, and where infr
+loses live under [`docs/perf/devices/`](docs/perf/devices/)**
+([`rx7900xtx-radv.md`](docs/perf/devices/rx7900xtx-radv.md),
+[`rx7900xtx-amdwin.md`](docs/perf/devices/rx7900xtx-amdwin.md);
+[`docs/perf/results.md`](docs/perf/results.md) is the index). Never compare
+percentages across snapshots taken against different `llama-bench` builds or
+drivers — both engines move, so compare infr-vs-infr A/B on one tree.
+`infr bench`'s default workload matches `llama-bench` (random token ids);
+`infr bench --workload text` measures on real text instead.
 
 To reproduce or extend the numbers — `infr bench` / `infr compare --sweep`
 flag-for-flag against `llama-bench`, plus per-op GPU profiling — see
@@ -287,12 +295,14 @@ is indexed at [`docs/perf/`](docs/perf/README.md).
 ## Scope
 
 - **Format:** GGUF
-- **Models:** Llama, Qwen2/2.5, Qwen3 (dense + MoE), Gemma 3, Gemma 4 (dense +
-  E2B + 26B-A4B MoE), Qwen3.5/3.6 (dense + MoE) — all on GPU **and** the CPU
-  reference; DiffusionGemma (block text-diffusion, CPU + GPU); Llama 4 (Scout —
-  GPU by default via the paged expert cache, 37 GB Q2_K on a 24 GB card; pure
-  CPU under `--dev cpu`); BitNet b1.58 (`bitnet` and Microsoft's `bitnet-b1.58`,
-  ternary weights, CPU + GPU)
+- **Models:** Llama, Llama 4 (Scout — GPU by default via the paged expert cache,
+  37 GB Q2_K on a 24 GB card; pure CPU under `--dev cpu`), SmolLM3, ERNIE 4.5
+  (dense + MoE), Qwen2/2.5, Qwen3 (dense + MoE), Gemma 3, Gemma 4 (dense + E2B +
+  26B-A4B MoE), Qwen3.5/3.6 (dense + MoE), LFM3, DiffusionGemma (block
+  text-diffusion, CPU + GPU), BitNet b1.58 (`bitnet` and Microsoft's
+  `bitnet-b1.58`, ternary weights, CPU + GPU), and DeepSeek V1–V4 (see
+  [`docs/deepseek.md`](docs/deepseek.md)) — all through the unified runner with
+  a CPU reference.
 - **GPU:** AMD / NVIDIA / Intel via Vulkan (cooperative-matrix matmul; older
   wave64-only AMD GCN cards such as Polaris and Vega run the same kernels on
   64-lane waves, without coopmat — verified here only by forcing that path on

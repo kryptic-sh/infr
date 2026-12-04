@@ -422,11 +422,13 @@ fn defaults_are_the_pre_table_rules() {
             "{id}"
         );
         // The per-format int8 decode set adapter.rs chose before the parameter (`OLD_DECODE_INT8`),
-        // but for the one row that moves it.
+        // except where a table row moves a format.
         assert_eq!(
             decode_int8_set(&t),
             if id == "rx9060xt-radv" {
                 OLD_DECODE_INT8_NO_Q4K.to_vec()
+            } else if matches!(id.as_str(), "mx550-nvidia" | "intel-rplu-igpu-anv") {
+                OLD_DECODE_INT8_WITH_Q8_0.to_vec()
             } else {
                 OLD_DECODE_INT8.to_vec()
             },
@@ -710,6 +712,13 @@ const OLD_DECODE_INT8_NO_Q4K: &[infr_core::DType] = {
     &[Q6K, Q2K, Q4_0, Q5_0, Q5_1, Iq4Nl]
 };
 
+/// [`OLD_DECODE_INT8`] with Q8_0: what `nvidia-mx550-decode-int8-q8-0` and
+/// `intel-xe-lp-anv-integrated-decode-int8-q8-0` produce, in `MMV_MW_DTYPES` order.
+const OLD_DECODE_INT8_WITH_Q8_0: &[infr_core::DType] = {
+    use infr_core::DType::*;
+    &[Q4K, Q6K, Q2K, Q8_0, Q4_0, Q5_0, Q5_1, Iq4Nl]
+};
+
 /// The formats `t` puts on the int8 decode tier, in `MMV_MW_DTYPES` order.
 fn decode_int8_set(t: &Tuning) -> Vec<infr_core::DType> {
     super::MMV_MW_DTYPES
@@ -778,15 +787,26 @@ fn decode_int8_defaults_and_overrides() {
     );
 }
 
-/// The row `radv-rdna4-q4k-decode-float` turns Q4_K's int8 decode off on the RDNA4 card under
-/// RADV, and no other fixture or format moves; `rows = false` and a user setting take it back.
+/// Table rows move per-format int8 decode only on the fixtures they name:
+/// `radv-rdna4-q4k-decode-float` turns Q4_K off on RDNA4 under RADV, while
+/// `nvidia-mx550-decode-int8-q8-0` and `intel-xe-lp-anv-integrated-decode-int8-q8-0` turn Q8_0
+/// on for the MX550 and integrated Intel Xe1 under ANV; `rows = false` and a user setting take
+/// each back.
 #[test]
 fn rdna4_radv_takes_float_q4k_decode() {
     const RDNA4: &str = "rx9060xt-radv";
+    const MX550: &str = "mx550-nvidia";
+    const XE1_IGPU: &str = "intel-rplu-igpu-anv";
     for (id, _) in fixtures() {
         let t = fixture_tuning(&id);
         for &(q, dt) in super::MMV_MW_DTYPES {
-            let want = OLD_DECODE_INT8.contains(&dt) && !(id == RDNA4 && q == "q4_k");
+            let want = if id == RDNA4 && q == "q4_k" {
+                false
+            } else if matches!(id.as_str(), MX550 | XE1_IGPU) && q == "q8_0" {
+                true
+            } else {
+                OLD_DECODE_INT8.contains(&dt)
+            };
             assert_eq!(t.mmv_decode_int8(dt), want, "{id} {q}");
         }
     }
@@ -797,6 +817,29 @@ fn rdna4_radv_takes_float_q4k_decode() {
         ),
         ("false".into(), "row radv-rdna4-q4k-decode-float".into())
     );
+    assert_eq!(
+        value_of(
+            &resolve_fixture(MX550, &Config::default()),
+            "mmv_mw.decode_int8@q8_0"
+        ),
+        (
+            "true".into(),
+            "device row nvidia-mx550-decode-int8-q8-0".into()
+        )
+    );
+    assert_eq!(
+        value_of(
+            &resolve_fixture(XE1_IGPU, &Config::default()),
+            "mmv_mw.decode_int8@q8_0"
+        ),
+        (
+            "true".into(),
+            "row intel-xe-lp-anv-integrated-decode-int8-q8-0".into()
+        )
+    );
+    // The discrete Xe1 part and other NVIDIA cards keep Q8_0 off.
+    assert!(!fixture_tuning("intel-arc-a770-anv").mmv_decode_int8(infr_core::DType::Q8_0));
+    assert!(!fixture_tuning("nvidia-rtx2080ti").mmv_decode_int8(infr_core::DType::Q8_0));
     // The RDNA4 card under the AMD Windows driver keeps int8: the row names RADV.
     let mut amdwin = fixture(RDNA4);
     amdwin.driver = Some("AMD_PROPRIETARY".into());
@@ -807,10 +850,23 @@ fn rdna4_radv_takes_float_q4k_decode() {
     assert!(resolve_fixture(RDNA4, &cfg)
         .tuning
         .mmv_decode_int8(infr_core::DType::Q4K));
+    assert!(!resolve_fixture(MX550, &cfg)
+        .tuning
+        .mmv_decode_int8(infr_core::DType::Q8_0));
+    assert!(!resolve_fixture(XE1_IGPU, &cfg)
+        .tuning
+        .mmv_decode_int8(infr_core::DType::Q8_0));
     let back = env_cfg(&[("INFR_TUNE", "mmv_mw.decode_int8@q4_k=true")]);
     assert!(resolve_fixture(RDNA4, &back)
         .tuning
         .mmv_decode_int8(infr_core::DType::Q4K));
+    let q8_off = env_cfg(&[("INFR_TUNE", "mmv_mw.decode_int8@q8_0=false")]);
+    assert!(!resolve_fixture(MX550, &q8_off)
+        .tuning
+        .mmv_decode_int8(infr_core::DType::Q8_0));
+    assert!(!resolve_fixture(XE1_IGPU, &q8_off)
+        .tuning
+        .mmv_decode_int8(infr_core::DType::Q8_0));
 }
 
 /// A built-in row value that fails validation is dropped and the parameter falls through; a
@@ -1768,16 +1824,17 @@ fn the_kq_fma_gemm_is_off_unless_set() {
     }
 }
 
-/// `gemm.dp4a_kq` is on on every fixture but the class its table row names, and `INFR_TUNE`
+/// `gemm.dp4a_kq` is on on every fixture but the ones its table rows name, and `INFR_TUNE`
 /// turns it off. The user's setting wins over a table row either way, from `--set`, a config
 /// file's `[kernels.vulkan.tune]` table or `INFR_TUNE`: `true` turns back on what a row turned
 /// off, `false` turns off what the default left on.
 #[test]
 fn dp4a_kq_gemm_is_on_unless_turned_off() {
     const IGPU: &str = "intel-rplu-igpu-anv";
+    const MX550: &str = "mx550-nvidia";
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
-        assert_eq!(r.tuning.gemm_dp4a_kq, id != IGPU, "{id}");
+        assert_eq!(r.tuning.gemm_dp4a_kq, id != IGPU && id != MX550, "{id}");
         let cfg = env_cfg(&[("INFR_TUNE", "gemm.dp4a_kq=false")]);
         let r = resolve_with(&f, &cfg, table::builtin(), None).unwrap();
         assert!(
@@ -1792,11 +1849,17 @@ fn dp4a_kq_gemm_is_on_unless_turned_off() {
             "row intel-xe-lp-anv-integrated-no-dp4a-kq".into()
         )
     );
-    // The discrete Xe1 part under the same driver keeps it: the row names `integrated`.
+    assert_eq!(
+        value_of(&resolve_fixture(MX550, &Config::default()), "gemm.dp4a_kq"),
+        ("false".into(), "device row nvidia-mx550-no-dp4a-kq".into())
+    );
+    // The discrete Xe1 part under the same driver and other NVIDIA cards keep it.
     assert!(fixture_tuning("intel-arc-a770-anv").gemm_dp4a_kq);
+    assert!(fixture_tuning("nvidia-rtx2080ti").gemm_dp4a_kq);
     let mut no_rows = Config::default();
     no_rows.kernels.vulkan.tuning.rows = false;
     assert!(resolve_fixture(IGPU, &no_rows).tuning.gemm_dp4a_kq);
+    assert!(resolve_fixture(MX550, &no_rows).tuning.gemm_dp4a_kq);
     let facts = fixture(IGPU);
     let off_row = rows(
         r#"

@@ -867,8 +867,10 @@ fn moe_decode_float(be_: &VulkanBackend, graph: &Graph) -> bool {
 /// (`gpu_seam_matches_cpu_qwen3_q2k`); both keep their prefill gain through
 /// [`mrow_int8_prefill_dtypes`]. Table rows override the default per device class:
 /// `radv-rdna4-q4k-decode-float` turns Q4_K off on RDNA4 under RADV, where the float GEMV is the
-/// faster one (`tuning/table.toml`). The measurements behind each choice are in the CHANGELOG and
-/// `docs/perf/results.md`.
+/// faster one, while `nvidia-mx550-decode-int8-q8-0` and
+/// `intel-xe-lp-anv-integrated-decode-int8-q8-0` turn Q8_0 on where `native_mmv_mrow_q8_0` beats
+/// the float Q8_0 GEMV (`tuning/table.toml`). The measurements behind each choice are in the
+/// CHANGELOG and `docs/perf/results.md`.
 ///
 /// Why rows=1 of the verify kernel and not `native_mmv_mw.comp`: two int8 kernels that quantize
 /// the same activations and dot the same integers still differ when their cross-sub-block

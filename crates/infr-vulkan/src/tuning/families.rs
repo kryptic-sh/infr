@@ -487,7 +487,9 @@ pub(crate) static PARAMS: &[Param] = &[
                RDNA3; false for q3_k (int8 decode degrades the Q3_K tensors of mixed Q2_K files \
                on a small model), q5_k (no decode win; its prefill win is taken without it), \
                q8_0 (an 8-bit weight leaves no dequantizing work for the int8 dot to save, a \
-               decode loss) and q4_1 (no decode difference)",
+               decode loss on RDNA3; rows turn it on for the NVIDIA MX550 and integrated Intel \
+               Xe1 under Mesa ANV, where native_mmv_mrow_q8_0 beats the float Q8_0 GEMV) and \
+               q4_1 (no decode difference); a row turns q4_k off for AMD RDNA4 under RADV",
         default: |_, q| Value::Bool(decode_int8_default(dtype_of(q.expect("qualified")))),
         get: |t, q| Value::Bool(t.mmv_mw_decode_int8[q.expect("qualified")]),
         set: |t, q, v| t.mmv_mw_decode_int8[q.expect("qualified")] = v.flag(),
@@ -1061,7 +1063,8 @@ pub(crate) static PARAMS: &[Param] = &[
               its shape contract holds; off, they take the per-dtype native_gemm_mmq_* tile, on \
               one code or two (gemm.mmq_lo) alike",
         rule: "true: it ran those GEMMs faster than the mmq tile on the integrated RDNA2 GPU it \
-               was measured on; a table row turns it off for a class where it is not",
+               was measured on; table rows turn it off where it is not (integrated Intel Xe1 \
+               under Mesa ANV and the NVIDIA MX550)",
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.gemm_dp4a_kq),
         set: |t, _, v| t.gemm_dp4a_kq = v.flag(),

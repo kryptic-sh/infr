@@ -524,6 +524,42 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   pp512 at d32768 359.2 → 500.3 (+39.3%) and pp32000 666.6 → 885.6 (+32.8%).
   Output is bit-identical. The integrated RDNA2 part and RDNA4 under that driver
   stay off until measured.
+- **Built-in Vulkan tuning rows for NVIDIA MX550 (TU117, proprietary driver
+  620.73.04) and integrated Intel Xe1 (RPL-U, Mesa 26.3.1 ANV)** in
+  `crates/infr-vulkan/src/tuning/table.toml` (all measured over 3 alternated
+  rounds with round 2 flipped under `agent-lock perf`, release build of
+  `d48e9b9c`, f16 KV):
+  - `nvidia-mx550-no-dp4a-kq` (`gemm.dp4a_kq = false`): routes K-quant prefill
+    off `native_gemm_dp4a_kq` onto `native_gemm_mmq_*`. Means: `Qwen3-0.6B`
+    `Q4_K_M` `pp512` `894.1` → `1406.2 t/s` (`+57.3%`), `pp4096` `415.9` →
+    `675.7 t/s` (`+62.5%`); `gemma-3-1b-it` `Q4_K_M` `pp512` `613.9` →
+    `834.5 t/s` (`+35.9%`), `pp8192` `562.5` → `742.1 t/s` (`+31.9%`).
+  - `nvidia-mx550-decode-int8-q8-0` (`mmv_mw.decode_int8@q8_0 = true`): routes
+    Q8_0 decode (notably `gemma-3-1b-it`'s `[262144, 1152]` tied `lm_head`,
+    previously 24.0 ms/tok or 66.6% of GPU time on `native_q8_0`) onto
+    `native_mmv_mrow_q8_0_o4_m4`. Means on `gemma-3-1b-it` `Q4_K_M`: `tg128`
+    `26.39` → `59.95 t/s` (`+127.1%`), `tg64@d4096` `25.83` → `57.95 t/s`
+    (`+124.4%`), `tg256@d8192` `25.68` → `56.79 t/s` (`+121.2%`). Combined
+    `infr tune check --dev Vulkan1` (`INFR_TOL_REFCACHE=on`) passes every
+    configuration and greedy check on `Qwen3-0.6B` and `gemma-3-1b-it` (0 token
+    misses; max movements away from CPU reference: `Qwen3-0.6B` `gpu` prefill
+    `kl_mean` `0.001621` → `0.001905` vs `0.0041`, `logit_dev_max` `0.02070` →
+    `0.02312` vs `0.049`, `topk_cos_min` `0.9905` → `0.9891` vs `0.9687`,
+    `rank_max` `1` → `2` vs `5`; `gemma-3-1b-it` `gpu` `first kl_mean` `0.5271`
+    → `0.7113` vs `1.200`, `first topk_cos_min` `0.4747` → `0.4623` vs `0.010`,
+    prefill `rank_max` `1` → `2` vs `5`, and on both `gpu` and `gpu-ub32`
+    identically: decode `kl_mean` `0.01346` → `0.01349` vs `0.027` while decode
+    `kl_max` improved `0.08913` → `0.08577` vs `0.52`).
+  - `intel-xe-lp-anv-integrated-decode-int8-q8-0`
+    (`mmv_mw.decode_int8@q8_0 = true`): means on `gemma-3-1b-it` `Q4_K_M`
+    (`Vulkan0`): `tg128` `17.62` → `20.05 t/s` (`+13.8%`), `tg64@d4096` `17.58`
+    → `20.01 t/s` (`+13.8%`), `tg256@d8192` `17.38` → `19.51 t/s` (`+12.3%`),
+    `tg256@d16384` `16.74` → `19.14 t/s` (`+14.4%`).
+    `infr tune check --dev Vulkan0` (`INFR_TOL_REFCACHE=on`) passes every
+    configuration and greedy check on `gemma-3-1b-it` (0 token misses;
+    `gpu`/`gpu-ub32` decode `kl_max` `0.04417` → `0.04868` vs `0.52`, `kl_mean`
+    `0.005525` → `0.005973` vs `0.027`, `logit_dev_max` `0.04116` → `0.04153` vs
+    `0.15`, `topk_cos_min` `0.9462` → `0.9411` vs `0.7106`).
 
 ### Fixed
 

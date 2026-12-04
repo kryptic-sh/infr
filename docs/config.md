@@ -461,12 +461,15 @@ dot, and an MTP verify batch the int8 multi-row GEMV, so that the two streams
 match; off, both take the dequantizing float GEMVs. The formats are `q4_k`,
 `q6_k`, `q2_k`, `q3_k`, `q5_k`, `q8_0`, `q4_0`, `q5_0`, `q4_1`, `q5_1` and
 `iq4_nl`. Default: on for `q2_k`, `q4_k`, `q6_k`, `q4_0`, `q5_0`, `q5_1` and
-`iq4_nl`, off for the other four (`infr tune list` gives each reason), and
-`q4_k` off on AMD RDNA4 under RADV by the table row
-`radv-rdna4-q4k-decode-float`, where the float GEMV measured faster
-(`CHANGELOG.md`). `INFR_TUNE=mmv_mw.decode_int8=false` takes every format off
-the int8 decode GEMVs, `=true` puts every one on;
-`mmv_mw.decode_int8@q4_k=false` one format. Ordinary prefill does not read it.
+`iq4_nl`, off for the other four (`infr tune list` gives each reason), with
+table rows turning `q4_k` off on AMD RDNA4 under RADV
+(`radv-rdna4-q4k-decode-float`, where the float GEMV measured faster) and `q8_0`
+on for the NVIDIA MX550 (`nvidia-mx550-decode-int8-q8-0`) and integrated Intel
+Xe1 under Mesa ANV (`intel-xe-lp-anv-integrated-decode-int8-q8-0`), where
+`native_mmv_mrow_q8_0` beats the float Q8_0 GEMV (`CHANGELOG.md`).
+`INFR_TUNE=mmv_mw.decode_int8=false` takes every format off the int8 decode
+GEMVs, `=true` puts every one on; `mmv_mw.decode_int8@q4_k=false` one format.
+Ordinary prefill does not read it.
 
 `mmv_mrow.q4k_packed_meta` makes the Q4_K four-output int8 decode GEMV
 (`native_mmv_mrow_q4k_o4`, `_o4_m4`, `_o4_m4_res`) read each super-block header
@@ -674,9 +677,9 @@ above the dp4a tile's row floor (`DP4A_KQ_MIN_ROWS` in the Vulkan adapter) on
 the register-blocked int8-dot GEMM (`native_gemm_dp4a_kq`) wherever its shape
 contract holds; off, they take the per-dtype `native_gemm_mmq_*` tile instead,
 on one int8 code or on two (`gemm.mmq_lo`) alike. Default: on, except on
-integrated Intel Xe1 under Mesa ANV, where the table row
-`intel-xe-lp-anv-integrated-no-dp4a-kq` turns it off.
-`INFR_TUNE=gemm.dp4a_kq=false` turns it off everywhere; it has no older
+integrated Intel Xe1 under Mesa ANV (`intel-xe-lp-anv-integrated-no-dp4a-kq`)
+and on the NVIDIA MX550 (`nvidia-mx550-no-dp4a-kq`), where table rows turn it
+off. `INFR_TUNE=gemm.dp4a_kq=false` turns it off everywhere; it has no older
 spelling.
 
 Three parameters are not kernel choices; they decide how a forward is cut into

@@ -191,6 +191,20 @@ command = "infr bench --dev Vulkan0 MODEL -p 0 -n 64 -d D -r 1 --set kernels.vul
 evidence = "tg64, G=1 -> G=2: Qwen3-0.6B d0 38.8/38.9/39.0 -> 37.9/37.9/37.8 t/s (-2.7%), d4096 21.5/21.6/21.6 -> 21.2/21.2/21.2 (-1.7%), d16384 8.4/8.1/8.1 -> 9.1/9.1/9.1 (+11%), d32768 3.5/3.6/3.6 -> 5.1/5.1/5.1 (+43%); Qwen3-1.7B d0 17.8/17.3/17.6 -> 17.3/17.0/17.4 (-1.9%), d16384 6.7/6.6/6.6 -> 7.1/7.1/7.1 (+7.0%); a shallow cost taken for the depth gain (AGENTS.md); G=4 not measured, Qwen3-4B does not run cleanly in this 15 GiB host's shared memory; output bit-identical (attn_decode_gqa_heads_are_bit_identical on this device); docs/perf/vulkan-long-context.md"
 
 [[row]]
+id = "intel-xe-lp-anv-integrated-decode-int8-q8-0"
+match = { vendor = "intel", arch = "IntelXe1", driver = "INTEL_OPEN_SOURCE_MESA", integrated = true }
+verified = "maintainer"
+params = { "mmv_mw.decode_int8@q8_0" = true }
+
+[row.source]
+by = "infr maintainers"
+device = "Intel(R) Graphics (RPL-U, PCI 0xa721, Xe-LP integrated, no cooperative matrices)"
+driver = "Mesa 26.3.1 ANV (INTEL_OPEN_SOURCE_MESA), driverVersion 0x6803001, i915"
+date = "2026-12-04"
+command = "infr --config <empty> bench --dev Vulkan0 gemma-3-1b-it-Q4_K_M.gguf -p 0 -n N -d D -r R --set kernels.vulkan.tune.mmv_mw.decode_int8@q8_0=false|true (3 alternated rounds, round 2 flipped, under agent-lock perf, release build of d48e9b9c, f16 KV); infr tune check --dev Vulkan0 on gemma-3-1b-it-Q4_K_M.gguf (INFR_TOL_REFCACHE=on)"
+evidence = "gemma-3-1b-it Q4_K_M, false -> true (means of 3 rounds): tg128 (r=3) 17.80/17.53/17.54 (17.62) -> 19.98/20.09/20.09 (20.05 t/s, +13.8%), tg64@d4096 (r=2) 17.19/17.77/17.78 (17.58) -> 19.62/20.00/20.40 (20.01 t/s, +13.8%), tg256@d8192 (r=1) 17.39/17.36/17.39 (17.38) -> 19.51/19.53/19.49 (19.51 t/s, +12.3%), tg256@d16384 (r=1) 16.76/16.74/16.71 (16.74) -> 19.14/19.13/19.16 (19.14 t/s, +14.4%); infr tune check PASS on every configuration and greedy check (0 token misses); moved away from CPU reference within bounds on gpu and gpu-ub32 decode: kl_max 0.04417 -> 0.04868 (bound 0.52), kl_mean 0.005525 -> 0.005973 (0.027), logit_dev_max 0.04116 -> 0.04153 (0.15), topk_cos_min 0.9462 -> 0.9411 (0.7106); docs/perf/devices/xe1-anv.md"
+
+[[row]]
 id = "amd-proprietary-rdna2-integrated-q4k-packed-meta"
 match = { vendor = "amd", arch = "AmdRdna2", driver = "AMD_PROPRIETARY", integrated = true }
 verified = "maintainer"
@@ -287,6 +301,35 @@ driver = "NVIDIA proprietary 620.73.04 (NVIDIA_PROPRIETARY)"
 date = "2026-12-02"
 command = "infr bench --dev Vulkan1 Qwen3-0.6B-Q4_K_M -p 0 -n 64 -d D -r 1 --set kernels.vulkan.tune.attn_split.decode_gqa_heads=G at d0 and d4096, G=1 against 2, 3 rounds with the order flipped each round, under agent-lock perf, release at main d586cbea; f16 KV, the default llama-bench workload"
 evidence = "tg64, G=1 -> G=2: d0 109.9/110.5/110.6 -> 108.3/108.9/110.1 t/s (-1.1%), d4096 67.7/66.7/66.8 -> 69.6/69.4/69.2 (+3.5%); d4096 is the deepest this 2 GiB card holds for this model (d8192 exceeds the session's KV capacity), so the depth gain is measured at one depth only; a shallow cost taken for the depth gain (AGENTS.md); output bit-identical (attn_decode_gqa_heads_are_bit_identical on this device); docs/perf/vulkan-long-context.md"
+
+[[row]]
+id = "nvidia-mx550-no-dp4a-kq"
+match = { vendor = "nvidia", driver = "NVIDIA_PROPRIETARY", device_id = "0x1f9f" }
+verified = "maintainer"
+params = { "gemm.dp4a_kq" = false }
+
+[row.source]
+by = "infr maintainers"
+device = "NVIDIA GeForce MX550 (TU117, 16 SMs, no tensor cores)"
+driver = "NVIDIA proprietary 620.73.04 (NVIDIA_PROPRIETARY)"
+date = "2026-12-04"
+command = "infr --config <empty> bench --dev Vulkan1 <model> -p N -n 0 -r R --set kernels.vulkan.tune.gemm.dp4a_kq=true|false (3 alternated rounds, round 2 flipped, under agent-lock perf, release build of d48e9b9c, f16 KV, default llama-bench workload); infr tune check --dev Vulkan1 on Qwen3-0.6B-Q4_K_M.gguf and gemma-3-1b-it-Q4_K_M.gguf (INFR_TOL_REFCACHE=on, combined with mmv_mw.decode_int8@q8_0=true)"
+evidence = "true -> false (means of 3 rounds): Qwen3-0.6B Q4_K_M pp512 (r=3) 898.5/891.8/892.0 (894.1) -> 1413.1/1412.1/1393.4 (1406.2 t/s, +57.3%), pp4096 (r=1) 414.9/348.7/484.1 (415.9) -> 835.8/607.1/584.2 (675.7 t/s, +62.5%); gemma-3-1b-it Q4_K_M pp512 (r=3) 613.3/614.0/614.2 (613.9) -> 834.2/833.8/835.4 (834.5 t/s, +35.9%), pp8192 (r=1) 564.8/560.6/562.1 (562.5) -> 796.5/676.7/752.9 (742.1 t/s, +31.9%); infr tune check PASS on every configuration and greedy check on both models (0 token misses); movements away from CPU reference within bounds: Qwen3-0.6B gpu prefill kl_mean 0.001621 -> 0.001905 (0.0041), logit_dev_max 0.02070 -> 0.02312 (0.049), topk_cos_min 0.9905 -> 0.9891 (0.9687), rank_max 1 -> 2 (5), while prefill kl_max improved 0.01605 -> 0.01342 (0.045) and decode kl_max improved 0.004554 -> 0.001882 (0.045); gemma-3-1b-it gpu first kl_mean 0.5271 -> 0.7113 (1.200), first topk_cos_min 0.4747 -> 0.4623 (0.010), prefill rank_max 1 -> 2 (5), while prefill kl_max improved 0.2590 -> 0.1970 (0.52) and prefill topk_cos_min improved 0.8548 -> 0.9184 (0.7106), and on both gpu and gpu-ub32 identically: decode kl_mean 0.01346 -> 0.01349 (0.027) while decode kl_max improved 0.08913 -> 0.08577 (0.52); docs/perf/devices/mx550.md"
+
+[[row]]
+id = "nvidia-mx550-decode-int8-q8-0"
+match = { vendor = "nvidia", driver = "NVIDIA_PROPRIETARY", device_id = "0x1f9f" }
+verified = "maintainer"
+params = { "mmv_mw.decode_int8@q8_0" = true }
+
+[row.source]
+by = "infr maintainers"
+device = "NVIDIA GeForce MX550 (TU117, 16 SMs, no tensor cores)"
+driver = "NVIDIA proprietary 620.73.04 (NVIDIA_PROPRIETARY)"
+date = "2026-12-04"
+command = "infr --config <empty> bench --dev Vulkan1 gemma-3-1b-it-Q4_K_M.gguf -p 0 -n N -d D -r R --set kernels.vulkan.tune.mmv_mw.decode_int8@q8_0=false|true (3 alternated rounds, round 2 flipped, under agent-lock perf, release build of d48e9b9c, f16 KV); infr tune check --dev Vulkan1 on Qwen3-0.6B-Q4_K_M.gguf and gemma-3-1b-it-Q4_K_M.gguf (INFR_TOL_REFCACHE=on)"
+evidence = "gemma-3-1b-it Q4_K_M, false -> true (means of 3 rounds): tg128 (r=3) 26.37/26.42/26.39 (26.39) -> 59.92/59.89/60.03 (59.95 t/s, +127.1%), tg64@d4096 (r=2) 25.86/25.82/25.81 (25.83) -> 57.97/57.86/58.02 (57.95 t/s, +124.4%), tg256@d8192 (r=1) 25.67/25.67/25.69 (25.68) -> 56.74/56.75/56.89 (56.79 t/s, +121.2%); per-op profile (INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1, tg64 baseline) showed lin_vocab_out ([262144, 1152] Q8_0 tied lm_head) at 24.0 ms/tok (66.6% of total GPU time) on native_q8_0 (native_gemv.comp, 44% idle threads on 1152 / 32 = 36 blocks), which mmv_mw.decode_int8@q8_0 = true routes to native_mmv_mrow_q8_0_o4_m4; infr tune check PASS on every configuration and greedy check on both models (0 token misses; tolerance movements recorded under nvidia-mx550-no-dp4a-kq); docs/perf/devices/mx550.md"
+
 # The last-level cache figures below are AMD's published Infinity Cache sizes, which are binary
 # megabytes. A row per driver, like every other row, though the figure is the card's: PCI id
 # 0x744c is also the RX 7900 XT (84 CUs, a smaller cache) and 0x7590 the RX 9060 (28 CUs), so the

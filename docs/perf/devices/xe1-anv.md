@@ -108,6 +108,32 @@ above) are omitted as too slow at depth on this 15 W part.
   `Qwen3-0.6B`, -41% on `Qwen3-1.7B`, and -56% on `gemma-3-1b-it` (the Xe1 row
   turns `gemm.dp4a_kq` off and runs the scalar K-quant GEMM).
 
+## Post-sweep tuning A/Bs (2026-12-04)
+
+Measured on a release build of `d48e9b9c` after the 2026-12-04 sweep above
+(`25c5d599`), under Mesa ANV 26.3.1 (`driverVersion 0x6803001`, i915), f16 KV,
+`--config <empty>`, and `agent-lock perf`, three alternated rounds per cell with
+round 2 flipped.
+
+### Q8_0 int8 decode (`intel-xe-lp-anv-integrated-decode-int8-q8-0`)
+
+Command:
+`infr --config <empty> bench --dev Vulkan0 gemma-3-1b-it-Q4_K_M.gguf -p 0 -n N -d D -r R --set kernels.vulkan.tune.mmv_mw.decode_int8@q8_0=false|true`.
+
+| Model         | Quant  | Shape              | `decode_int8@q8_0=false` (3 rounds, mean) | `decode_int8@q8_0=true` (3 rounds, mean) |   diff |
+| ------------- | ------ | ------------------ | ----------------------------------------: | ---------------------------------------: | -----: |
+| gemma-3-1b-it | Q4_K_M | tg128 (r=3)        |             17.80/17.53/17.54 (17.62 t/s) |            19.98/20.09/20.09 (20.05 t/s) | +13.8% |
+| gemma-3-1b-it | Q4_K_M | tg64@d4096 (r=2)   |             17.19/17.77/17.78 (17.58 t/s) |            19.62/20.00/20.40 (20.01 t/s) | +13.8% |
+| gemma-3-1b-it | Q4_K_M | tg256@d8192 (r=1)  |             17.39/17.36/17.39 (17.38 t/s) |            19.51/19.53/19.49 (19.51 t/s) | +12.3% |
+| gemma-3-1b-it | Q4_K_M | tg256@d16384 (r=1) |             16.76/16.74/16.71 (16.74 t/s) |            19.14/19.13/19.16 (19.14 t/s) | +14.4% |
+
+**Tolerance (`infr tune check --dev Vulkan0`, `INFR_TOL_REFCACHE=on`):**
+`gemma-3-1b-it-Q4_K_M.gguf` PASS on every configuration and greedy check (0
+token misses). Movements away from the CPU reference on `gpu` and `gpu-ub32`
+decode (with bounds): `kl_max` `0.04417` → `0.04868` (`0.52`), `kl_mean`
+`0.005525` → `0.005973` (`0.027`), `logit_dev_max` `0.04116` → `0.04153`
+(`0.15`), `topk_cos_min` `0.9462` → `0.9411` (`0.7106`).
+
 ## Earlier point measurements
 
 Pre-sweep measurements referenced from `docs/backlog.md` and kept here until

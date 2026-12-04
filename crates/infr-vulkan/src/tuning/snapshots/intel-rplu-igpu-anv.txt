@@ -1,10 +1,11 @@
 device:  Intel(R) Graphics (RPL-U) (IntelXe1, INTEL_OPEN_SOURCE_MESA, integrated)
 match:   vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=true device_id=0xa721 cu=0 subgroup=8-32 driver_version=0x6803001
-hash:    d3256caf
+hash:    166e205e
 rows:
   intel-xe-lp-anv-integrated-mmq-lo [class row, maintainer] sets gemm.mmq_lo
   intel-xe-lp-anv-integrated-no-dp4a-kq [class row, maintainer] sets gemm.dp4a_kq
   intel-xe-lp-anv-integrated-decode-gqa2 [class row, maintainer] sets attn_split.decode_gqa_heads
+  intel-xe-lp-anv-integrated-decode-int8-q8-0 [class row, maintainer] sets mmv_mw.decode_int8@q8_0
 
 device.sg_pref               16        default
 device.i8_dot                true      default
@@ -25,7 +26,7 @@ mmv_mw.decode_int8@q6_k      true      default
 mmv_mw.decode_int8@q2_k      true      default
 mmv_mw.decode_int8@q3_k      false     default
 mmv_mw.decode_int8@q5_k      false     default
-mmv_mw.decode_int8@q8_0      false     default
+mmv_mw.decode_int8@q8_0      true      row intel-xe-lp-anv-integrated-decode-int8-q8-0
 mmv_mw.decode_int8@q4_0      true      default
 mmv_mw.decode_int8@q5_0      true      default
 mmv_mw.decode_int8@q4_1      false     default

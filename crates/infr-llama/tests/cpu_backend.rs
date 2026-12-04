@@ -1312,7 +1312,7 @@ fn gpu_seam_kv_reuse_matches_fresh() {
 
 /// Q8_0 KV cache on the Vulkan seam, scored numerically by
 /// [`assert_vulkan_kv_formats_track_the_cpu`]. COUPLED K==V==q8 decode rides the record-once replay
-/// (store_q8_dyn planar write + attn_partial_dynac_q8 / attention_kv_dyn_q8 planar read), the
+/// (store_q8_dyn planar write + attn_partial_dynac_q8 / attn_kv_dyn_q8 planar read), the
 /// prefill the static store_q8 + flash dequant; each DECOUPLED side forces per-execute static
 /// decode (per-side attn_partial_{k,v}q8 kernels reading one Q8 side and one f16 side). Every
 /// scored prefix ends in a decode step, so each of those kernels reads the cache the prefill wrote.

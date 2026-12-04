@@ -192,11 +192,11 @@ and the `dsv4_model` fixture.
    requires `key_bias: None` and a causal or sliding-window mask
    (`check_attention`). CPU, and Vulkan through `-DCOMP` builds of
    `attn_kv.comp` (f16 caches, head dim up to 512, static recording only); Metal
-   refuses it. `None` leaves every backend on today's path: the attention_kv
-   builds without `-DCOMP` compile to byte-identical SPIR-V, and the CPU arm's
-   raw-key arithmetic is unchanged. Declined: copying both segments into one
-   scratch cache (the Vulkan sinks kernel refuses a canvas mask, and it copies
-   about ctx/4 rows per layer per step).
+   refuses it. `None` leaves every backend on today's path: the attn_kv builds
+   without `-DCOMP` compile to byte-identical SPIR-V, and the CPU arm's raw-key
+   arithmetic is unchanged. Declined: copying both segments into one scratch
+   cache (the Vulkan sinks kernel refuses a canvas mask, and it copies about
+   ctx/4 rows per layer per step).
 5. **`Op::LightningIndexer` gains a block ratio:** done in S4a/S4b —
    `block_ratio`, key `j` eligible iff `j < (abs+1)/block_ratio`; 1 keeps V3.2
    bit for bit. The V4 emit passes the LID cache as `k_cache` (one 128-wide f16

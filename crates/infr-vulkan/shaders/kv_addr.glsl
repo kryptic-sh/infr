@@ -32,7 +32,7 @@ uint64_t v_addr = 0ul; // V cache base byte address (set once in main from v_lo/
 
 uint64_t kv_base(uint lo, uint hi) { return (uint64_t(hi) << 32) | uint64_t(lo); }
 
-// ── Scalar reads (used by attention_kv this slice) ─────────────────────────────────────────────
+// ── Scalar reads (used by attn_kv this slice) ─────────────────────────────────────────────
 // One f16 element `i` off `base` (the f16 KV cache read: `float(k[i])` / `float(v[i])`). Byte
 // offset `i<<1` is built in u32 and added before the cast; deref index is the constant 0 → saddr.
 layout(buffer_reference, std430, buffer_reference_align = 2) readonly buffer KvHalf { float16_t v[]; };
@@ -112,7 +112,7 @@ void kv_store_f32(uint64_t base, uint i, float val) {
 }
 
 // One u16 element `i` (byte offset `i<<1`): store_kv_dense -DDST_BF16 writes raw bf16 bits. Needs the
-// int16 type — GUARDED so the f16-only readers (attention_kv / attn_partial, no int16 ext) still
+// int16 type — GUARDED so the f16-only readers (attn_kv / attn_partial, no int16 ext) still
 // compile the header. Includers that write bf16 KV define KV_STORE_U16 before the include.
 #ifdef KV_STORE_U16
 layout(buffer_reference, std430, buffer_reference_align = 2) writeonly buffer KvU16W { uint16_t v[]; };

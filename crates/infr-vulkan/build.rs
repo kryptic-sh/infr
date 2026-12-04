@@ -71,11 +71,11 @@ fn main() {
         ),
         // KV-cache u64/BDA twins (#74, slice 2): `-DKV_BDA` reads the K/V cache by 64-bit device
         // address (kv_addr.glsl, wide KV2 b64 for the f16 vec4 loads / scalar kv_word for Q8) instead
-        // of bound SSBOs at bindings 1/2 — the flash-decoding mirror of slice 1's scalar attention_kv.
+        // of bound SSBOs at bindings 1/2 — the flash-decoding mirror of slice 1's scalar attn_kv.
         // The bound builds above stay compiled — attn_partial stays DUAL-ARM (its .comp also serves
         // the quantized-KV-prefill split read off the dequant f16 scratch, which is Activations with no
         // device address → bound). Production forks to these when the KV buffers report a device address
-        // (see Recorder::attention_kv_split_at / _dynac_at and adapter.rs's `device_addr()` fork).
+        // (see Recorder::attn_kv_split_at / _dynac_at and adapter.rs's `device_addr()` fork).
         ("attn_partial", "attn_partial_bda", &["-DKV_BDA"]),
         (
             "attn_partial",
@@ -189,9 +189,9 @@ fn main() {
         ),
         // B7 slice 3a — DECODE-ONLY specialization of the split-K pass 1 (`INFR_NO_ATTN_DECODE=1`
         // falls the whole thing back to `attn_partial`). Same kernel source in the two form-factors
-        // production dispatches: the STATIC push-constant build (Recorder::attention_kv_split_impl,
+        // production dispatches: the STATIC push-constant build (Recorder::attn_kv_split_impl,
         // used under INFR_SEAM_NO_REPLAY and by small-m callers at rows==1) and the record-once
-        // SELF_CHUNK replay build (attention_kv_split_dynac_impl, what real decode runs). K/V are
+        // SELF_CHUNK replay build (attn_kv_split_dynac_impl, what real decode runs). K/V are
         // always read by device address, so there is no bound-SSBO twin — the host gate requires it.
         ("attn_decode", "attn_decode", &[]),
         (
@@ -280,7 +280,7 @@ fn main() {
         // always share the cache dtype, so both sides route through one FMT (-DKMAINLINE -DVMAINLINE).
         // Always -DKV_BDA (the inline decode reads by device address). `_nohd` twin for
         // INFR_NO_ATTN_HD A/B (matches the f16 `attn_partial_nohd_bda`). Selected by
-        // Recorder::attention_kv_split_impl's `kv_ml` arm; adapter.rs's `decode_inline` gate.
+        // Recorder::attn_kv_split_impl's `kv_ml` arm; adapter.rs's `decode_inline` gate.
         (
             "attn_partial",
             "attn_partial_ml_q4_0_bda",
@@ -894,42 +894,38 @@ fn main() {
         ("attn_combine", "attn_combine", &[]),
         ("attn_combine", "attn_combine_live", &["-DUSE_LIVE"]),
         ("attn_live", "attn_live", &[]),
-        ("attn_kv", "attention_kv", &[]),
-        ("attn_kv", "attention_kv_dyn", &["-DUSE_PARAMS"]),
+        ("attn_kv", "attn_kv", &[]),
+        ("attn_kv", "attn_kv_dyn", &["-DUSE_PARAMS"]),
         // Per-head attention sinks (`Op::Attention::sinks`, deepseek4's `attn_sinks`): one extra
         // logit per head in the softmax max + denominator, no value contribution. ONE build — plain
         // f16 KV, static, bound (no Q8 / BDA / params twins): the adapter forces a sinks op onto
         // this scalar path and errors on the shapes it can't serve.
-        ("attn_kv", "attention_kv_sinks", &["-DSINKS"]),
+        ("attn_kv", "attn_kv_sinks", &["-DSINKS"]),
         // `Op::Attention::key_bias` (deepseek4 CSA's top-k mask, `Op::TopkMask`'s output): the same
         // ONE-build rule as SINKS above, and the two combine independently (`-DBIAS`, and
         // `-DSINKS -DBIAS` for CSA layers which carry both) — the mirror of `mla`'s
         // FREQ_FACTORS x KEY_BIAS axes.
-        ("attn_kv", "attention_kv_bias", &["-DBIAS"]),
-        ("attn_kv", "attention_kv_sinks_bias", &["-DSINKS", "-DBIAS"]),
+        ("attn_kv", "attn_kv_bias", &["-DBIAS"]),
+        ("attn_kv", "attn_kv_sinks_bias", &["-DSINKS", "-DBIAS"]),
         // `Op::Attention::comp` (deepseek4's compressed CSA/HCA keys): the same ONE-build rule,
         // on the sinks and segment-bias axes V4 actually combines it with (HCA: sinks; CSA: sinks
         // and the top-k bias). The raw-side `-DBIAS` never combines with it.
-        ("attn_kv", "attention_kv_comp", &["-DCOMP"]),
+        ("attn_kv", "attn_kv_comp", &["-DCOMP"]),
+        ("attn_kv", "attn_kv_comp_bias", &["-DCOMP", "-DCOMP_BIAS"]),
+        ("attn_kv", "attn_kv_comp_sinks", &["-DCOMP", "-DSINKS"]),
         (
             "attn_kv",
-            "attention_kv_comp_bias",
-            &["-DCOMP", "-DCOMP_BIAS"],
-        ),
-        ("attn_kv", "attention_kv_comp_sinks", &["-DCOMP", "-DSINKS"]),
-        (
-            "attn_kv",
-            "attention_kv_comp_sinks_bias",
+            "attn_kv_comp_sinks_bias",
             &["-DCOMP", "-DSINKS", "-DCOMP_BIAS"],
         ),
         // Planar Q8_0 KV cache: scalar dequant-on-read variants. K/V decouple (-DKQ8 / -DVQ8) → 3
         // quant combos for the STATIC scalar path; coupled-only for the record-once (dead for Q8).
-        ("attn_kv", "attention_kv_q8", &["-DKQ8", "-DVQ8"]),
-        ("attn_kv", "attention_kv_kq8", &["-DKQ8"]),
-        ("attn_kv", "attention_kv_vq8", &["-DVQ8"]),
+        ("attn_kv", "attn_kv_q8", &["-DKQ8", "-DVQ8"]),
+        ("attn_kv", "attn_kv_kq8", &["-DKQ8"]),
+        ("attn_kv", "attn_kv_vq8", &["-DVQ8"]),
         (
             "attn_kv",
-            "attention_kv_dyn_q8",
+            "attn_kv_dyn_q8",
             &["-DKQ8", "-DVQ8", "-DUSE_PARAMS"],
         ),
         // KV-cache u64/BDA twins (#74, slice 1): `-DKV_BDA` reads the K/V cache by 64-bit device
@@ -937,23 +933,15 @@ fn main() {
         // side's `-DSTREAMED`. The bound builds above stay compiled — attn_kv stays DUAL-ARM (its
         // .comp also serves the quantized-KV-prefill scalar read off the dequant f16 scratch, which is
         // Activations with no device address → bound). Production forks to these when the KV buffers
-        // report a device address (see Recorder::attention_kv_at / adapter.rs's `device_addr()` fork).
-        ("attn_kv", "attention_kv_bda", &["-DKV_BDA"]),
+        // report a device address (see Recorder::attn_kv_at / adapter.rs's `device_addr()` fork).
+        ("attn_kv", "attn_kv_bda", &["-DKV_BDA"]),
+        ("attn_kv", "attn_kv_dyn_bda", &["-DUSE_PARAMS", "-DKV_BDA"]),
+        ("attn_kv", "attn_kv_q8_bda", &["-DKQ8", "-DVQ8", "-DKV_BDA"]),
+        ("attn_kv", "attn_kv_kq8_bda", &["-DKQ8", "-DKV_BDA"]),
+        ("attn_kv", "attn_kv_vq8_bda", &["-DVQ8", "-DKV_BDA"]),
         (
             "attn_kv",
-            "attention_kv_dyn_bda",
-            &["-DUSE_PARAMS", "-DKV_BDA"],
-        ),
-        (
-            "attn_kv",
-            "attention_kv_q8_bda",
-            &["-DKQ8", "-DVQ8", "-DKV_BDA"],
-        ),
-        ("attn_kv", "attention_kv_kq8_bda", &["-DKQ8", "-DKV_BDA"]),
-        ("attn_kv", "attention_kv_vq8_bda", &["-DVQ8", "-DKV_BDA"]),
-        (
-            "attn_kv",
-            "attention_kv_dyn_q8_bda",
+            "attn_kv_dyn_q8_bda",
             &["-DKQ8", "-DVQ8", "-DUSE_PARAMS", "-DKV_BDA"],
         ),
         ("qk_norm_rope", "qk_norm_rope", &[]),

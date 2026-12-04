@@ -3,7 +3,7 @@
 // `nc_fa_ok`): fused tile QK^T → online softmax → PV accumulate, NO materialized [m,kv] scores.
 // This is the attention companion of native_gemm_fma.comp — R1 un-gated the prefill GEMMs for
 // devices without a usable 16x16x16 f16 coopmat (Intel Arc/ANV), which left the scalar per-row
-// `attention_kv` as their ONLY full-tile prefill attention (31% of knob pp512 on Qwen3-14B, worse
+// `attn_kv` as their ONLY full-tile prefill attention (31% of knob pp512 on Qwen3-14B, worse
 // at depth). Every flash/nonfa prefill kernel here is coopmat SPIR-V, so before this kernel a
 // non-coopmat device ran ALL prefill attention rows one at a time.
 //

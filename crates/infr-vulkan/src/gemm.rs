@@ -2175,7 +2175,7 @@ const ROPE_SPV_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/rope.spv
 const ROPE_FF_SPV_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/rope_ff.spv"));
 const ATTENTION_SPV_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/attention.spv"));
 const ATTN_COMBINE_SPV_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/attn_combine.spv"));
-const ATTENTION_KV_SPV_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/attention_kv.spv"));
+const ATTN_KV_SPV_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/attn_kv.spv"));
 const QK_NORM_ROPE_SPV_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/qk_norm_rope.spv"));
 const QK_NORM_ROPE_FF_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/qk_norm_rope_ff.spv"));
@@ -3714,9 +3714,9 @@ pub(crate) fn attn_combine_spv() -> &'static [u32] {
 }
 /// SPIR-V for tiled online-softmax attention over an f16 KV cache.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
-pub(crate) fn attention_kv_spv() -> &'static [u32] {
-    static ATTENTION_KV_SPV: OnceLock<Vec<u32>> = OnceLock::new();
-    ATTENTION_KV_SPV.get_or_init(|| spv_words(ATTENTION_KV_SPV_BYTES))
+pub(crate) fn attn_kv_spv() -> &'static [u32] {
+    static ATTN_KV_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+    ATTN_KV_SPV.get_or_init(|| spv_words(ATTN_KV_SPV_BYTES))
 }
 /// SPIR-V for fused per-head QK-norm + NEOX RoPE (f16 out).
 #[cfg_attr(infr_profile, infr_prof::instrument)]
@@ -3753,7 +3753,7 @@ dyn_spv!(rope_f16_dyn_spv, "rope_f16_dyn");
 dyn_spv!(rope_f16_ff_spv, "rope_f16_ff");
 dyn_spv!(rope_f16_dyn_ff_spv, "rope_f16_dyn_ff");
 dyn_spv!(store_f16_dyn_spv, "store_f16_dyn");
-dyn_spv!(attention_kv_dyn_spv, "attention_kv_dyn");
+dyn_spv!(attn_kv_dyn_spv, "attn_kv_dyn");
 dyn_spv!(attn_partial_dyn_spv, "attn_partial_dyn");
 // A/B escape for the hd=256/512 attn_partial fast paths (INFR_NO_ATTN_HD=1): the same three f16
 // form-factors compiled with -DNO_HD_SPEC, so a regression on those shapes is diagnosable
@@ -3774,37 +3774,34 @@ pub(crate) fn attn_hd_spec_disabled(vk: &infr_core::config::VulkanCfg) -> bool {
 }
 // Coupled Q8_0 KV cache: scalar dequant-on-read attention (static + record-once) and the row
 // quantize-store kernels (f32 V + f16 K sources, each with a params/decode variant).
-dyn_spv!(attention_kv_q8_spv, "attention_kv_q8");
-dyn_spv!(attention_kv_kq8_spv, "attention_kv_kq8");
-dyn_spv!(attention_kv_vq8_spv, "attention_kv_vq8");
-dyn_spv!(attention_kv_dyn_q8_spv, "attention_kv_dyn_q8");
+dyn_spv!(attn_kv_q8_spv, "attn_kv_q8");
+dyn_spv!(attn_kv_kq8_spv, "attn_kv_kq8");
+dyn_spv!(attn_kv_vq8_spv, "attn_kv_vq8");
+dyn_spv!(attn_kv_dyn_q8_spv, "attn_kv_dyn_q8");
 // Per-head attention sinks (`attn_kv.comp`'s -DSINKS build, `Op::Attention::sinks`) — the one
 // build that carries them; the adapter routes a sinks op onto this scalar f16 path.
-dyn_spv!(attention_kv_sinks_spv, "attention_kv_sinks");
+dyn_spv!(attn_kv_sinks_spv, "attn_kv_sinks");
 // `Op::Attention::key_bias` (deepseek4 CSA's top-k mask) — `-DBIAS`, and `-DSINKS -DBIAS` for CSA
 // layers which carry both at once; the adapter routes a key_bias op onto this scalar f16 path the
 // same way it does for sinks.
-dyn_spv!(attention_kv_bias_spv, "attention_kv_bias");
-dyn_spv!(attention_kv_sinks_bias_spv, "attention_kv_sinks_bias");
+dyn_spv!(attn_kv_bias_spv, "attn_kv_bias");
+dyn_spv!(attn_kv_sinks_bias_spv, "attn_kv_sinks_bias");
 // `Op::Attention::comp` (deepseek4's compressed key segment), with and without sinks and the
 // segment's own top-k bias — the adapter routes a comp op onto this scalar f16 path.
-dyn_spv!(attention_kv_comp_spv, "attention_kv_comp");
-dyn_spv!(attention_kv_comp_bias_spv, "attention_kv_comp_bias");
-dyn_spv!(attention_kv_comp_sinks_spv, "attention_kv_comp_sinks");
-dyn_spv!(
-    attention_kv_comp_sinks_bias_spv,
-    "attention_kv_comp_sinks_bias"
-);
-// KV-cache u64/BDA twins (#74, slice 1): the `-DKV_BDA` builds of the scalar attention_kv family —
+dyn_spv!(attn_kv_comp_spv, "attn_kv_comp");
+dyn_spv!(attn_kv_comp_bias_spv, "attn_kv_comp_bias");
+dyn_spv!(attn_kv_comp_sinks_spv, "attn_kv_comp_sinks");
+dyn_spv!(attn_kv_comp_sinks_bias_spv, "attn_kv_comp_sinks_bias");
+// KV-cache u64/BDA twins (#74, slice 1): the `-DKV_BDA` builds of the scalar attn_kv family —
 // K/V read by 64-bit device address (kv_addr.glsl) instead of bound SSBOs. Bound twins above stay
-// for kv_addr_parity.rs; production forks here via Recorder::attention_kv_at / attention_kv_dyn_at.
-dyn_spv!(attention_kv_bda_spv, "attention_kv_bda");
+// for kv_addr_parity.rs; production forks here via Recorder::attn_kv_at / attn_kv_dyn_at.
+dyn_spv!(attn_kv_bda_spv, "attn_kv_bda");
 dyn_spv!(linear_f32_mo_spv, "linear_f32_mo");
-dyn_spv!(attention_kv_dyn_bda_spv, "attention_kv_dyn_bda");
-dyn_spv!(attention_kv_q8_bda_spv, "attention_kv_q8_bda");
-dyn_spv!(attention_kv_kq8_bda_spv, "attention_kv_kq8_bda");
-dyn_spv!(attention_kv_vq8_bda_spv, "attention_kv_vq8_bda");
-dyn_spv!(attention_kv_dyn_q8_bda_spv, "attention_kv_dyn_q8_bda");
+dyn_spv!(attn_kv_dyn_bda_spv, "attn_kv_dyn_bda");
+dyn_spv!(attn_kv_q8_bda_spv, "attn_kv_q8_bda");
+dyn_spv!(attn_kv_kq8_bda_spv, "attn_kv_kq8_bda");
+dyn_spv!(attn_kv_vq8_bda_spv, "attn_kv_vq8_bda");
+dyn_spv!(attn_kv_dyn_q8_bda_spv, "attn_kv_dyn_q8_bda");
 dyn_spv!(store_q8_spv, "store_q8");
 dyn_spv!(store_q8_dyn_spv, "store_q8_dyn");
 dyn_spv!(store_q8_f16_spv, "store_q8_f16");
@@ -3960,7 +3957,7 @@ dyn_spv!(attn_partial_dynac_q8_spv, "attn_partial_dynac_q8");
 // KV-cache u64/BDA twins (#74, slice 2): the `-DKV_BDA` builds of the flash-decoding split-K
 // partial family — K/V read by 64-bit device address (kv_addr.glsl; wide KV2 b64 for the f16 vec4
 // loads, scalar kv_word for Q8) instead of bound SSBOs. Bound twins above stay for kv_addr_parity.rs;
-// production forks here via Recorder::attention_kv_split_at / _dyn_at / _dynac_at.
+// production forks here via Recorder::attn_kv_split_at / _dyn_at / _dynac_at.
 dyn_spv!(attn_partial_bda_spv, "attn_partial_bda");
 dyn_spv!(attn_partial_nohd_bda_spv, "attn_partial_nohd_bda");
 dyn_spv!(attn_partial_kq8_bda_spv, "attn_partial_kq8_bda");
@@ -3981,8 +3978,8 @@ dyn_spv!(
 // B7 slice 3a: DECODE-ONLY specialization of the split-K pass 1 (`attn_decode.comp`) — the same
 // hd=128 f16-BDA inner loop `attn_partial_bda` runs, with every non-decode arm deleted so it fits
 // 96 VGPRs instead of 120 and 2.75 KB of LDS instead of 4.75 KB. Bit-identical output (the
-// reduction stays a plain `subgroupAdd`). Selected in `Recorder::attention_kv_split_impl` /
-// `attention_kv_split_dynac_impl` when the shape qualifies; `INFR_NO_ATTN_DECODE=1`
+// reduction stays a plain `subgroupAdd`). Selected in `Recorder::attn_kv_split_impl` /
+// `attn_kv_split_dynac_impl` when the shape qualifies; `INFR_NO_ATTN_DECODE=1`
 // (`kernels.vulkan.attn_decode`) forces `attn_partial` back for the A/B.
 dyn_spv!(attn_decode_spv, "attn_decode");
 dyn_spv!(attn_decode_dynac_spv, "attn_decode_dynac");
@@ -4120,14 +4117,14 @@ pub(crate) struct DecodeGqa {
 }
 // PROBE (B7 slice 1): LDS-staged K-tile decode pass 1 — one whole 128-dim dot per THREAD out of
 // shared memory instead of attn_partial's per-key cross-lane `subgroupAdd`. Reachable ONLY from
-// `Recorder::attention_kv_split_ktile_at`, whose only caller is tests/attn_ktile_probe.rs.
+// `Recorder::attn_kv_split_ktile_at`, whose only caller is tests/attn_ktile_probe.rs.
 dyn_spv!(attn_ktile_w64_spv, "attn_ktile_w64");
 dyn_spv!(attn_ktile_w64_nopad_spv, "attn_ktile_w64_nopad");
 dyn_spv!(attn_ktile_w128_spv, "attn_ktile_w128");
 dyn_spv!(attn_ktile_w64_dw32_spv, "attn_ktile_w64_dw32");
 // PROBE (B7 slice 2): attn_partial's hd==128 QK loop with a build-time reduction WIDTH — w lanes
 // per key via `subgroupClusteredAdd(., w)`, 32/w keys in flight per wave. Reachable ONLY from
-// `Recorder::attention_kv_split_dsplit_at`, whose only caller is tests/attn_dsplit_probe.rs.
+// `Recorder::attn_kv_split_dsplit_at`, whose only caller is tests/attn_dsplit_probe.rs.
 dyn_spv!(attn_dsplit_w1_spv, "attn_dsplit_w1");
 dyn_spv!(attn_dsplit_w2_spv, "attn_dsplit_w2");
 dyn_spv!(attn_dsplit_w4_spv, "attn_dsplit_w4");

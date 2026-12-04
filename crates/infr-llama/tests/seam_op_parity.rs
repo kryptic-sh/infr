@@ -410,8 +410,8 @@ fn qknormrope_parity_qwen35_dims() {
 
 /// The REAL qwen35 attention handshake: QkNormRope (writes f16 q) → Attention (reads f16 q, f16 KV
 /// cache, writes f32 o). Reproduces the exact producer→consumer dtype flow at qwen35 dims (hd=256,
-/// PARTIAL rope=64, GQA nh=4/nkv=2, BATCHED rows>1). The dense seam never exercises attention_kv at
-/// rows>1 (hd=128 → flash) and the bespoke qwen35 only runs it at rows=1, so batched attention_kv is
+/// PARTIAL rope=64, GQA nh=4/nkv=2, BATCHED rows>1). The dense seam never exercises attn_kv at
+/// rows>1 (hd=128 → flash) and the bespoke qwen35 only runs it at rows=1, so batched attn_kv is
 /// untested. Output is f32 → clean CPU-vs-Vulkan comparison. Localizes the seam NaN to this pair.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
@@ -3220,7 +3220,7 @@ fn attention_sinks_ref(
 ///   by `scale`.
 ///
 /// q and the KV cache are f16 — the seam's real producer→consumer dtype flow, and what the Vulkan
-/// `attention_kv` family reads (`qknormrope_attn_chain` above pins the same convention). The CPU
+/// `attn_kv` family reads (`qknormrope_attn_chain` above pins the same convention). The CPU
 /// interpreter converts them to f32 on load, so both backends see identical values.
 #[test]
 fn attention_sinks_are_denominator_only() {
@@ -3433,7 +3433,7 @@ fn attention_bias_ref(
 /// runs would simply not apply the other field.
 ///
 /// q and the KV cache are f16, matching the seam's real producer→consumer dtype flow (and what the
-/// Vulkan `attention_kv` bias builds require — see the adapter's f16 check next to `key_bias`).
+/// Vulkan `attn_kv` bias builds require — see the adapter's f16 check next to `key_bias`).
 #[test]
 fn attention_key_bias_matches_f64_reference_and_combines_with_sinks() {
     let cpu = infr_cpu::CpuBackend::new();

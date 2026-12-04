@@ -122,7 +122,7 @@ fn check(be: &VulkanBackend, kv_len: usize, chunk: usize) {
 
     let o_stat = scratch(NH * HD);
     let rec = be.recorder().unwrap();
-    rec.attention_kv_split_at(
+    rec.attn_kv_split_at(
         qb.as_ref(),
         kb.as_ref(),
         vb.as_ref(),
@@ -165,7 +165,7 @@ fn check(be: &VulkanBackend, kv_len: usize, chunk: usize) {
     let rec = be.recorder().unwrap();
     let gqa = rec.attn_split_replay_gqa_heads(kv_len, NH, NKV, HD, chunk, 0, false, true);
     rec.attn_live_prologue(params.as_ref(), args.as_ref(), NH / gqa, chunk, 0);
-    rec.attention_kv_split_dynac_at(
+    rec.attn_kv_split_dynac_at(
         qb.as_ref(),
         kb.as_ref(),
         vb.as_ref(),

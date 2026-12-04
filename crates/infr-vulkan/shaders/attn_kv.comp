@@ -82,7 +82,7 @@ layout(binding = 2) readonly buffer VB { float16_t v[]; };
 layout(binding = 3) readonly buffer PB { uint p_pos; uint p_kvlen; };
 layout(binding = 4) buffer OB { float o[]; };
 #elif defined(COMP)
-// -DCOMP builds (`attention_kv_comp*`): DeepSeek V4's compressed key segment, `[comp_len rows,
+// -DCOMP builds (`attn_kv_comp*`): DeepSeek V4's compressed key segment, `[comp_len rows,
 // nkv * hd]` f16, attended after the raw keys in the same online softmax and serving as its own
 // values (`Op::Attention::comp`). It binds after the optional sinks; the optional `-DCOMP_BIAS`
 // `[q_len, comp_len]` f32 score bias (`Op::TopkMask`'s output) after it; `o` last.
@@ -104,7 +104,7 @@ layout(binding = 3) readonly buffer CB { float16_t ck[]; };
 layout(binding = 4) buffer OB { float o[]; };
 #endif
 #elif defined(SINKS) && defined(BIAS)
-// -DSINKS -DBIAS build (`attention_kv_sinks_bias`): both extras at once — DeepSeek V4's CSA
+// -DSINKS -DBIAS build (`attn_kv_sinks_bias`): both extras at once — DeepSeek V4's CSA
 // layers carry `attn_sinks` AND the lightning indexer's top-k mask on the SAME attention. Sinks
 // at binding 3, bias at binding 4, `o` last at 5 — same order MLA's `-DFREQ_FACTORS -DKEY_BIAS`
 // build binds its two optionals in (see `mla.comp`).
@@ -112,7 +112,7 @@ layout(binding = 3) readonly buffer SB { float sink[]; };
 layout(binding = 4) readonly buffer BB { float bias[]; };
 layout(binding = 5) buffer OB { float o[]; };
 #elif defined(SINKS)
-// -DSINKS build (`attention_kv_sinks`): per-head attention-sink logits `[nh]` at binding 3, `o`
+// -DSINKS build (`attn_kv_sinks`): per-head attention-sink logits `[nh]` at binding 3, `o`
 // last at 4. One extra logit per head that joins the softmax MAX and DENOMINATOR and contributes
 // no value — deepseek4's `attn_sinks`, see `Op::Attention::sinks`. Only the plain f16-KV static
 // build carries it (no Q8/BDA/params twins): the adapter routes a sinks op here and refuses the
@@ -120,7 +120,7 @@ layout(binding = 5) buffer OB { float o[]; };
 layout(binding = 3) readonly buffer SB { float sink[]; };
 layout(binding = 4) buffer OB { float o[]; };
 #elif defined(BIAS)
-// -DBIAS build (`attention_kv_bias`): additive per-(row, key) score mask `[q_len, kv_len]` at
+// -DBIAS build (`attn_kv_bias`): additive per-(row, key) score mask `[q_len, kv_len]` at
 // binding 3, `o` last at 4 — `Op::Attention::key_bias`, deepseek4 CSA's top-k mask
 // (`Op::TopkMask`'s output). Same plain-f16-KV-only restriction as SINKS.
 layout(binding = 3) readonly buffer BB { float bias[]; };
@@ -147,7 +147,7 @@ layout(binding = 3) buffer OB { float o[]; };
 const uint TILE = 1024u;
 // Widest head this kernel serves: the staged query, and the output dims its 64 threads own
 // (`ATTN_KV_ACC` each). The host refuses wider heads (`ATTN_KV_MAX_HD` in adapter.rs, kept in
-// step by `attention_kv_bound_matches_host`).
+// step by `attn_kv_bound_matches_host`).
 #define ATTN_KV_MAX_HD 512
 #define ATTN_KV_ACC (ATTN_KV_MAX_HD / 64)
 shared float q_sh[ATTN_KV_MAX_HD];

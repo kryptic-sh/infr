@@ -880,7 +880,7 @@ fn decode_attn_variants_bench() {
         .alloc(nh * n_chunks * hd * 4, BufferUsage::Activations)
         .unwrap();
     run("static split adaptive", &|rec| {
-        rec.attention_kv_split(
+        rec.attn_kv_split(
             q.as_ref(),
             kc.as_ref(),
             vc.as_ref(),
@@ -907,7 +907,7 @@ fn decode_attn_variants_bench() {
     });
     // dyn split, same chunks
     run("dyn split adaptive", &|rec| {
-        rec.attention_kv_split_dyn(
+        rec.attn_kv_split_dyn(
             q.as_ref(),
             kc.as_ref(),
             vc.as_ref(),
@@ -939,7 +939,7 @@ fn decode_attn_variants_bench() {
     let args = be.alloc(16, BufferUsage::Activations).unwrap();
     run("dynac capacity", &|rec| {
         rec.attn_live_prologue(params.as_ref(), args.as_ref(), nh, 64, 0);
-        rec.attention_kv_split_dynac(
+        rec.attn_kv_split_dynac(
             q.as_ref(),
             kc.as_ref(),
             vc.as_ref(),
@@ -965,7 +965,7 @@ fn decode_attn_variants_bench() {
     // SELF_CHUNK in-kernel logic cost.
     run("dynac tight adaptive", &|rec| {
         rec.attn_live_prologue(params.as_ref(), args.as_ref(), nh, chunk, 0);
-        rec.attention_kv_split_dynac(
+        rec.attn_kv_split_dynac(
             q.as_ref(),
             kc.as_ref(),
             vc.as_ref(),
@@ -990,7 +990,7 @@ fn decode_attn_variants_bench() {
     // dyn split with chunk=64 all live (the earlier env-sweep shape)
     let n64 = kv_len.div_ceil(64);
     run("dyn split c64", &|rec| {
-        rec.attention_kv_split_dyn(
+        rec.attn_kv_split_dyn(
             q.as_ref(),
             kc.as_ref(),
             vc.as_ref(),

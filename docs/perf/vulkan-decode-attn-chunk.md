@@ -55,12 +55,12 @@ Measured on an RX 580 (RADV POLARIS10), `gemma-4-E4B-it-qat-UD-Q4_K_XL`, decode
 
 Per-op, static path (`INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`), attention only:
 
-| depth |                                 before |                                    after |
-| ----: | -------------------------------------: | ---------------------------------------: |
-|    16 | scalar `attention_kv_bda`, 112 us x 42 | 12.8 us x 35 + 15.2 us x 7 + 5.4 us x 42 |
-|    64 |             42.9 us x 35 + 51.8 us x 7 |               14.5 us x 35 + 16.9 us x 7 |
-|   128 |             43.5 us x 35 + 52.6 us x 7 |               14.6 us x 35 + 17.7 us x 7 |
-|   512 |             42.0 us x 35 + 52.9 us x 7 |               17.3 us x 35 + 23.3 us x 7 |
+| depth |                            before |                                    after |
+| ----: | --------------------------------: | ---------------------------------------: |
+|    16 | scalar `attn_kv_bda`, 112 us x 42 | 12.8 us x 35 + 15.2 us x 7 + 5.4 us x 42 |
+|    64 |        42.9 us x 35 + 51.8 us x 7 |               14.5 us x 35 + 16.9 us x 7 |
+|   128 |        43.5 us x 35 + 52.6 us x 7 |               14.6 us x 35 + 17.7 us x 7 |
+|   512 |        42.0 us x 35 + 52.9 us x 7 |               17.3 us x 35 + 23.3 us x 7 |
 
 The static path's attention drops ~3x, and at depth 16 it also stops falling
 back to the scalar kernel: decode there goes 39.24 -> 45.74 tok/s (+16.6%).

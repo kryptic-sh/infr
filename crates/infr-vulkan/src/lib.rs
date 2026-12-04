@@ -5578,7 +5578,7 @@ impl VulkanBackend {
 
     /// Allocate one KV-cache buffer in SYSTEM RAM (host-visible, non-device-local heap) WITH a
     /// device address — the opt-in `INFR_KV_OVERFLOW` path. The KV read seam is 100%
-    /// `bufferDeviceAddress` (issue #74: `attn_partial`/`attention_kv`/dequant read K/V only
+    /// `bufferDeviceAddress` (issue #74: `attn_partial`/`attn_kv`/dequant read K/V only
     /// through `k_addr`/`v_addr` pointers), so a KV buffer whose bytes live off-device is read by
     /// attention over PCIe with NO shader change; only the store→read barrier's inert bound
     /// descriptors still bind the same buffer, which is valid on any heap. Same bytes, different

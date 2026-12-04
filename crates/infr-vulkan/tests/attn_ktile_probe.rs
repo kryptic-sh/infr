@@ -8,7 +8,7 @@
 //! nothing in production dispatches it.
 //!
 //! Two tests:
-//!  * `ktile_matches_split_reference` — combined output vs the shipped `attention_kv_split_at` at
+//!  * `ktile_matches_split_reference` — combined output vs the shipped `attn_kv_split_at` at
 //!    several shapes. Bitwise equality is NOT expected (the key→thread mapping, and therefore the
 //!    dot summation order, differs by design), so this is a tight RELATIVE tolerance; the reference
 //!    is first asserted non-zero and all-finite so the compare cannot pass vacuously.
@@ -23,7 +23,7 @@ mod bench_support;
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_vulkan::{Recorder, VulkanBackend};
 
-/// The four `attn_ktile` build configurations, as `Recorder::attention_kv_split_ktile_at`'s `cfg`.
+/// The four `attn_ktile` build configurations, as `Recorder::attn_kv_split_ktile_at`'s `cfg`.
 /// LDS figures are the K tile only (`keys * row_stride_words * 4`); each adds ~3.8 KB of
 /// `sc`/`qf4`/`red`/`vsh` on top.
 const CFGS: &[(u32, &str)] = &[
@@ -258,7 +258,7 @@ fn run_case(be: &VulkanBackend, s: &Shape, cfgs: &[(u32, &str)]) -> (Vec<f32>, V
     for &(cfg, _) in cfgs {
         let o = be.alloc(o_bytes, BufferUsage::Activations).unwrap();
         let rec = be.recorder().unwrap();
-        rec.attention_kv_split_ktile_at(
+        rec.attn_kv_split_ktile_at(
             qb.as_ref(),
             kb.as_ref(),
             vb.as_ref(),
@@ -305,7 +305,7 @@ fn reference(
     chunk: usize,
     n_chunks: usize,
 ) {
-    rec.attention_kv_split_at(
+    rec.attn_kv_split_at(
         q, kc, vc, ka, va, o, pm, pl, pacc, 1, pos, kv_len, nh, nkv, HD, chunk, n_chunks, 0.0, 0,
         None, false, false, 0, false, None,
     );
@@ -364,7 +364,7 @@ fn ktile_matches_split_reference() {
         }
     }
     eprintln!(
-        "attn_ktile == attention_kv_split_at across {} shapes x {} configs; worst rel {worst:.3e}",
+        "attn_ktile == attn_kv_split_at across {} shapes x {} configs; worst rel {worst:.3e}",
         cases.len(),
         cfgs.len()
     );
@@ -444,7 +444,7 @@ fn ktile_bench() {
             };
             for (i, &(cfg, name)) in cfgs.iter().enumerate() {
                 let timing = bench_support::time(&be, name, reps, |rec| {
-                    rec.attention_kv_split_ktile_at(
+                    rec.attn_kv_split_ktile_at(
                         qb.as_ref(),
                         kb.as_ref(),
                         vb.as_ref(),

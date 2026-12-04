@@ -11,7 +11,7 @@
 //! only caller.
 //!
 //! Two tests:
-//!  * `dsplit_matches_split_reference` — combined output vs the shipped `attention_kv_split_at` at
+//!  * `dsplit_matches_split_reference` — combined output vs the shipped `attn_kv_split_at` at
 //!    several shapes, for EVERY width. Width 32 reproduces the shipped summation order exactly;
 //!    the narrower widths reassociate the 128-dim dot, so this is a tight RELATIVE tolerance. The
 //!    reference is first asserted finite and mostly non-zero so the compare cannot pass vacuously.
@@ -232,7 +232,7 @@ fn run_case(be: &VulkanBackend, s: &Shape) -> (Vec<f32>, Vec<Vec<f32>>) {
     for &(width, wg, _) in CFGS {
         let o = be.alloc(o_bytes, BufferUsage::Activations).unwrap();
         let rec = be.recorder().unwrap();
-        rec.attention_kv_split_dsplit_at(
+        rec.attn_kv_split_dsplit_at(
             qb.as_ref(),
             kb.as_ref(),
             vb.as_ref(),
@@ -280,7 +280,7 @@ fn reference(
     chunk: usize,
     n_chunks: usize,
 ) {
-    rec.attention_kv_split_at(
+    rec.attn_kv_split_at(
         q, kc, vc, ka, va, o, pm, pl, pacc, 1, pos, kv_len, nh, nkv, HD, chunk, n_chunks, 0.0, 0,
         None, false, false, 0, false, None,
     );
@@ -338,7 +338,7 @@ fn dsplit_matches_split_reference() {
         }
     }
     eprintln!(
-        "attn_partial_dsplit == attention_kv_split_at across {} shapes x {} configs; \
+        "attn_partial_dsplit == attn_kv_split_at across {} shapes x {} configs; \
          worst rel {worst:.3e} (width 32, the shipped summation order: {worst_w32:.3e})",
         cases.len(),
         CFGS.len()
@@ -415,7 +415,7 @@ fn dsplit_bench() {
             };
             for (i, &(width, wg, name)) in CFGS.iter().enumerate() {
                 let timing = bench_support::time(&be, name, reps, |rec| {
-                    rec.attention_kv_split_dsplit_at(
+                    rec.attn_kv_split_dsplit_at(
                         qb.as_ref(),
                         kb.as_ref(),
                         vb.as_ref(),

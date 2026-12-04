@@ -18,9 +18,9 @@
 //! smaller than / larger than / unaligned to the chunk, ragged last chunks and single-key chunks.
 //!
 //! Both production call paths are covered, because they select the kernel independently:
-//!  * `attention_kv_split_at` — the STATIC push-constant path (`INFR_SEAM_NO_REPLAY=1`, and
+//!  * `attn_kv_split_at` — the STATIC push-constant path (`INFR_SEAM_NO_REPLAY=1`, and
 //!    small-m callers at rows==1).
-//!  * `attn_live_prologue` + `attention_kv_split_dynac_at` — the record-once REPLAY path, which is
+//!  * `attn_live_prologue` + `attn_kv_split_dynac_at` — the record-once REPLAY path, which is
 //!    what real decode runs. A variant wired only into the static path is a measured no-op.
 //!
 //! The two legs are run on two backends differing ONLY in `kernels.vulkan.attn_decode`
@@ -487,7 +487,7 @@ fn run_shape(be: &VulkanBackend, s: &Shape) -> Legs {
     // ── static path ──────────────────────────────────────────────────────────────────────────
     let o_stat = be.alloc(o_bytes, BufferUsage::Activations).unwrap();
     let rec = be.recorder().unwrap();
-    rec.attention_kv_split_at(
+    rec.attn_kv_split_at(
         qb.as_ref(),
         kb.as_ref(),
         vb.as_ref(),
@@ -531,7 +531,7 @@ fn run_shape(be: &VulkanBackend, s: &Shape) -> Legs {
     // records it.
     let gqa = rec.attn_split_replay_gqa_heads(kv_len, nh, nkv, hd, chunk, s.window, false, true);
     rec.attn_live_prologue(params.as_ref(), args.as_ref(), nh / gqa, chunk, s.window);
-    rec.attention_kv_split_dynac_at(
+    rec.attn_kv_split_dynac_at(
         qb.as_ref(),
         kb.as_ref(),
         vb.as_ref(),

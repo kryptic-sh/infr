@@ -42,8 +42,8 @@
 //                       The grid shrinks to nh/GQA_G workgroups per chunk; the host narrows
 //                       GQA_G to a divisor of nh/nkv (`gemm::attn_gqa_heads`).
 //
-// SPECIALIZED HARD in every build (the host gate in `Recorder::attention_kv_split_impl` /
-// `attention_kv_split_dynac_impl` falls back to `attn_partial` for anything else):
+// SPECIALIZED HARD in every build (the host gate in `Recorder::attn_kv_split_impl` /
+// `attn_kv_split_dynac_impl` falls back to `attn_partial` for anything else):
 //   rows == 1 (decode) · f16 K and V read by device address (KV_BDA, always on here) · no canvas ·
 //   no planar-Q8 · no mainline-inline quant KV · chunk <= 512 (the `sc[]` score slab) ·
 //   hd exactly 4*DHD4.

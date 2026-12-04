@@ -343,7 +343,7 @@ ATTNSPLIT_KERNEL(attnsplit32_f16kv, half, 32u, 128u)
 // instead of `pos + ti`) and `p.kv_len` carries `lo` directly (not the cache length). Otherwise
 // identical split-KV structure (NSG simdgroups per (query, head), merged through threadgroup
 // memory) — see ATTNSPLIT_KERNEL's doc for the shape rationale.
-// UNVERIFIED: ported from the Vulkan `attn_partial.comp` canvas branch (`attention_kv_split`'s
+// UNVERIFIED: ported from the Vulkan `attn_partial.comp` canvas branch (`attn_kv_split`'s
 // `canvas_lo` push field, `adapter.rs`) — Metal is Phase D's blind backend for this mask, never
 // run on hardware; CPU + Vulkan remain the validated references.
 #define ATTNSPLIT_CANVAS_KERNEL(NAME, KVT, NSG, MAXHD)                                             \

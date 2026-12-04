@@ -6347,7 +6347,7 @@ impl<'a> Recorder<'a> {
     /// Cached attention: q `[q_len,nh,hd]` (abs positions `pos_offset..`) over the K/V cache
     /// `[kv_len,nkv,hd]`.
     #[allow(clippy::too_many_arguments)]
-    pub fn attention_kv(
+    pub fn attn_kv(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -6371,10 +6371,10 @@ impl<'a> Recorder<'a> {
         cap: usize,
     ) {
         let (name, spv) = match (k_q8, v_q8) {
-            (false, false) => ("attention_kv", crate::gemm::attention_kv_spv()),
-            (true, false) => ("attention_kv_kq8", crate::gemm::attention_kv_kq8_spv()),
-            (false, true) => ("attention_kv_vq8", crate::gemm::attention_kv_vq8_spv()),
-            (true, true) => ("attention_kv_q8", crate::gemm::attention_kv_q8_spv()),
+            (false, false) => ("attn_kv", crate::gemm::attn_kv_spv()),
+            (true, false) => ("attn_kv_kq8", crate::gemm::attn_kv_kq8_spv()),
+            (false, true) => ("attn_kv_vq8", crate::gemm::attn_kv_vq8_spv()),
+            (true, true) => ("attn_kv_q8", crate::gemm::attn_kv_q8_spv()),
         };
         let kern = self.be.kernel(name, spv, 4, 36);
         let mut push = [0u8; 36];
@@ -6397,7 +6397,7 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// [`Self::attention_kv`] plus per-head ATTENTION SINKS (`attn_kv.comp`'s -DSINKS build,
+    /// [`Self::attn_kv`] plus per-head ATTENTION SINKS (`attn_kv.comp`'s -DSINKS build,
     /// `Op::Attention::sinks`): `sinks[nh]` f32 binds at slot 3 (output last at 4), and each head's
     /// sink logit joins the softmax max and denominator without contributing a value row.
     ///
@@ -6405,7 +6405,7 @@ impl<'a> Recorder<'a> {
     /// those shapes. Doing it that way (rather than adding SINKS to every tier) keeps the sinks
     /// arithmetic in ONE kernel; deepseek4's wiring slice can widen it if the perf demands.
     #[allow(clippy::too_many_arguments)]
-    pub fn attention_kv_sinks(
+    pub fn attn_kv_sinks(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -6422,12 +6422,9 @@ impl<'a> Recorder<'a> {
         scale: f32,
         cap: usize,
     ) {
-        let kern = self.be.kernel(
-            "attention_kv_sinks",
-            crate::gemm::attention_kv_sinks_spv(),
-            5,
-            36,
-        );
+        let kern = self
+            .be
+            .kernel("attn_kv_sinks", crate::gemm::attn_kv_sinks_spv(), 5, 36);
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(q_len as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(kv_len as u32).to_ne_bytes());
@@ -6456,12 +6453,12 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// [`Self::attention_kv`] plus an additive per-(row, key) score BIAS (`attn_kv.comp`'s
+    /// [`Self::attn_kv`] plus an additive per-(row, key) score BIAS (`attn_kv.comp`'s
     /// -DBIAS build, `Op::Attention::key_bias`): `bias[q_len, kv_len]` f32 binds at slot 3 (output
     /// last at 4), added to each key's scaled score before the softmax max — deepseek4 CSA's top-k
-    /// mask. Same f16-KV-only, static, bound restriction as [`Self::attention_kv_sinks`].
+    /// mask. Same f16-KV-only, static, bound restriction as [`Self::attn_kv_sinks`].
     #[allow(clippy::too_many_arguments)]
-    pub fn attention_kv_bias(
+    pub fn attn_kv_bias(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -6478,12 +6475,9 @@ impl<'a> Recorder<'a> {
         scale: f32,
         cap: usize,
     ) {
-        let kern = self.be.kernel(
-            "attention_kv_bias",
-            crate::gemm::attention_kv_bias_spv(),
-            5,
-            36,
-        );
+        let kern = self
+            .be
+            .kernel("attn_kv_bias", crate::gemm::attn_kv_bias_spv(), 5, 36);
         let mut push = [0u8; 36];
         push[0..4].copy_from_slice(&(q_len as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(kv_len as u32).to_ne_bytes());
@@ -6510,12 +6504,12 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// [`Self::attention_kv_sinks`] plus [`Self::attention_kv_bias`]'s score bias, both at once
+    /// [`Self::attn_kv_sinks`] plus [`Self::attn_kv_bias`]'s score bias, both at once
     /// (`attn_kv.comp`'s `-DSINKS -DBIAS` build) — DeepSeek V4's CSA layers, which carry
     /// `attn_sinks` AND the lightning indexer's top-k mask on the SAME attention. `sinks[nh]` binds
     /// at slot 3, `bias[q_len, kv_len]` at slot 4, output last at 5.
     #[allow(clippy::too_many_arguments)]
-    pub fn attention_kv_sinks_bias(
+    pub fn attn_kv_sinks_bias(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -6534,8 +6528,8 @@ impl<'a> Recorder<'a> {
         cap: usize,
     ) {
         let kern = self.be.kernel(
-            "attention_kv_sinks_bias",
-            crate::gemm::attention_kv_sinks_bias_spv(),
+            "attn_kv_sinks_bias",
+            crate::gemm::attn_kv_sinks_bias_spv(),
             6,
             36,
         );
@@ -6566,16 +6560,16 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// [`Self::attention_kv`] plus DeepSeek V4's COMPRESSED key segment (`attn_kv.comp`'s
+    /// [`Self::attn_kv`] plus DeepSeek V4's COMPRESSED key segment (`attn_kv.comp`'s
     /// `-DCOMP` builds, `Op::Attention::comp`): `comp[comp_len, nkv*hd]` f16 is attended after the
     /// raw keys in the same online softmax, block `j` visible to the row at `p` iff
     /// `j < (p + 1) / comp_ratio`, and serves as its own values. `sinks[nh]` (optional) binds at
     /// slot 3, then `comp`, then the optional `comp_bias[q_len, comp_len]` f32, output last.
     ///
-    /// Same f16-KV-only, static, bound restriction as [`Self::attention_kv_sinks`]; the raw-side
-    /// bias of [`Self::attention_kv_bias`] has no `-DCOMP` twin.
+    /// Same f16-KV-only, static, bound restriction as [`Self::attn_kv_sinks`]; the raw-side
+    /// bias of [`Self::attn_kv_bias`] has no `-DCOMP` twin.
     #[allow(clippy::too_many_arguments)]
-    pub fn attention_kv_comp(
+    pub fn attn_kv_comp(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -6597,18 +6591,12 @@ impl<'a> Recorder<'a> {
         comp_ratio: u32,
     ) {
         let (name, spv) = match (sinks.is_some(), comp_bias.is_some()) {
-            (false, false) => ("attention_kv_comp", crate::gemm::attention_kv_comp_spv()),
-            (false, true) => (
-                "attention_kv_comp_bias",
-                crate::gemm::attention_kv_comp_bias_spv(),
-            ),
-            (true, false) => (
-                "attention_kv_comp_sinks",
-                crate::gemm::attention_kv_comp_sinks_spv(),
-            ),
+            (false, false) => ("attn_kv_comp", crate::gemm::attn_kv_comp_spv()),
+            (false, true) => ("attn_kv_comp_bias", crate::gemm::attn_kv_comp_bias_spv()),
+            (true, false) => ("attn_kv_comp_sinks", crate::gemm::attn_kv_comp_sinks_spv()),
             (true, true) => (
-                "attention_kv_comp_sinks_bias",
-                crate::gemm::attention_kv_comp_sinks_bias_spv(),
+                "attn_kv_comp_sinks_bias",
+                crate::gemm::attn_kv_comp_sinks_bias_spv(),
             ),
         };
         let mut bufs = vec![Self::vkb(q), Self::vkb(kc), Self::vkb(vc)];
@@ -6634,10 +6622,10 @@ impl<'a> Recorder<'a> {
         self.dispatch_wide(kern, &bufs, 1, &push, (q_len * nh) as u32);
     }
 
-    /// `-DKV_BDA` twin of [`Self::attention_kv`] (#74 slice 1): reads the K/V cache by 64-bit device
+    /// `-DKV_BDA` twin of [`Self::attn_kv`] (#74 slice 1): reads the K/V cache by 64-bit device
     /// address (`k_addr`/`v_addr`, kv_addr.glsl) instead of the bound SSBOs at slots 1/2. Bit-
     /// identical to the bound build (proven by kv_addr_parity.rs); production forks here from
-    /// adapter.rs when both KV buffers report a `device_addr` (attention_kv stays dual-arm: the
+    /// adapter.rs when both KV buffers report a `device_addr` (attn_kv stays dual-arm: the
     /// quantized-KV-prefill scalar read off the Activations dequant scratch has none → bound). Push
     /// grows by k_lo/k_hi/v_lo/v_hi (uvec2 splits, avoiding 8-byte push alignment).
     ///
@@ -6648,7 +6636,7 @@ impl<'a> Recorder<'a> {
     /// `kc`/`vc`.device_addr(): the parity test parks the SAME cache behind a non-zero prefix and
     /// passes base+prefix, while binding the prefixed buffer for the hazard edge.
     #[allow(clippy::too_many_arguments)]
-    pub fn attention_kv_at(
+    pub fn attn_kv_at(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -6669,19 +6657,10 @@ impl<'a> Recorder<'a> {
         cap: usize,
     ) {
         let (name, spv) = match (k_q8, v_q8) {
-            (false, false) => ("attention_kv_bda", crate::gemm::attention_kv_bda_spv()),
-            (true, false) => (
-                "attention_kv_kq8_bda",
-                crate::gemm::attention_kv_kq8_bda_spv(),
-            ),
-            (false, true) => (
-                "attention_kv_vq8_bda",
-                crate::gemm::attention_kv_vq8_bda_spv(),
-            ),
-            (true, true) => (
-                "attention_kv_q8_bda",
-                crate::gemm::attention_kv_q8_bda_spv(),
-            ),
+            (false, false) => ("attn_kv_bda", crate::gemm::attn_kv_bda_spv()),
+            (true, false) => ("attn_kv_kq8_bda", crate::gemm::attn_kv_kq8_bda_spv()),
+            (false, true) => ("attn_kv_vq8_bda", crate::gemm::attn_kv_vq8_bda_spv()),
+            (true, true) => ("attn_kv_q8_bda", crate::gemm::attn_kv_q8_bda_spv()),
         };
         // n_buf stays 4 (q, K, V, o): slots 1/2 keep the KV binds the -DKV_BDA shader ignores — see
         // the doc above (hazard-tracking only), mirroring the weight side's linear_f16 filler bind.
@@ -8265,10 +8244,10 @@ impl<'a> Recorder<'a> {
     /// Flash-decoding attention (q_len==1): split the KV range into `n_chunks` chunks of `chunk`,
     /// compute per-chunk softmax partials in parallel (`pm`/`pl`/`pacc`), then combine into `o`.
     /// Parallelizes attention across `nh*n_chunks` workgroups so it stays fast at long context.
-    /// Bound-SSBO K/V reads (bindings 1/2). See [`Self::attention_kv_split_at`] for the #74-slice-2
+    /// Bound-SSBO K/V reads (bindings 1/2). See [`Self::attn_kv_split_at`] for the #74-slice-2
     /// pointer-read twin.
     #[allow(clippy::too_many_arguments)]
-    pub fn attention_kv_split(
+    pub fn attn_kv_split(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -8293,20 +8272,20 @@ impl<'a> Recorder<'a> {
         cap: usize,
         batched: bool,
     ) {
-        self.attention_kv_split_impl(
+        self.attn_kv_split_impl(
             q, kc, vc, o, pm, pl, pacc, rows, pos, kv_len, nh, nkv, hd, chunk, n_chunks, scale,
             window, canvas_lo, k_q8, v_q8, cap, batched, None, None,
         );
     }
 
-    /// `-DKV_BDA` twin of [`Self::attention_kv_split`] (#74 slice 2): the flash-decoding partial pass
+    /// `-DKV_BDA` twin of [`Self::attn_kv_split`] (#74 slice 2): the flash-decoding partial pass
     /// reads the K/V cache by 64-bit device address (`k_addr`/`v_addr`, kv_addr.glsl) instead of the
     /// bound SSBOs at slots 1/2. Bit-identical to the bound build (proven by kv_addr_parity.rs). `kc`/
     /// `vc` stay BOUND at 1/2 as INERT descriptors the `-DKV_BDA` shader never reads — solely so
     /// `Recorder::sync`'s hazard tracker still orders this read after the KV store's write (a BDA read
     /// is invisible to the descriptor tracker). The combine pass (pass 2) reads no KV and is unchanged.
     #[allow(clippy::too_many_arguments)]
-    pub fn attention_kv_split_at(
+    pub fn attn_kv_split_at(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -8337,7 +8316,7 @@ impl<'a> Recorder<'a> {
         // no dequant→f16 prepass. Requires the BDA base (this `_at` method); `None` keeps f16/Q8.
         kv_ml: Option<infr_core::DType>,
     ) {
-        self.attention_kv_split_impl(
+        self.attn_kv_split_impl(
             q,
             kc,
             vc,
@@ -8366,7 +8345,7 @@ impl<'a> Recorder<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn attention_kv_split_impl(
+    fn attn_kv_split_impl(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -8626,7 +8605,7 @@ impl<'a> Recorder<'a> {
 
     /// PROBE (B7 slice 1) — LDS-staged **K-tile** flash-decoding pass 1 + the stock `attn_combine`.
     ///
-    /// Measurement-only alternative to [`Self::attention_kv_split_at`]'s pass 1: `attn_ktile.comp`
+    /// Measurement-only alternative to [`Self::attn_kv_split_at`]'s pass 1: `attn_ktile.comp`
     /// stages a tile of K in shared memory with coalesced global reads and gives each THREAD a
     /// whole 128-dim dot, so `attn_partial`'s per-key cross-lane `subgroupAdd` — 59% of decode GPU
     /// time at d32768 — disappears. It writes `pm`/`pl`/`pacc` in exactly `attn_partial`'s layout,
@@ -8637,11 +8616,11 @@ impl<'a> Recorder<'a> {
     /// tile, 1 = 64-key unpadded LDS rows [bank-conflict A/B], 2 = 128-key tile, 3 = 64-key tile
     /// staging half the head dim per pass).
     ///
-    /// Specialization asserted below (the kernel handles nothing else — `attention_kv_split_at`
+    /// Specialization asserted below (the kernel handles nothing else — `attn_kv_split_at`
     /// remains the general path): `hd == 128`, `rows == 1`, f16 K/V by device address, causal,
     /// `window == 0`, no canvas, no Q8, no ring cache, `chunk <= 512`.
     #[allow(clippy::too_many_arguments)]
-    pub fn attention_kv_split_ktile_at(
+    pub fn attn_kv_split_ktile_at(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -8740,7 +8719,7 @@ impl<'a> Recorder<'a> {
     /// `width` lanes cooperate on one key (`subgroupClusteredAdd(., width)`) and `32/width` keys
     /// are in flight. Grid, chunk policy and the pm/pl/pacc layout are `attn_partial`'s exactly —
     /// pass 2 is the same `attn_combine` dispatch — so this A/Bs directly against
-    /// [`Self::attention_kv_split_at`]. `wg` picks the workgroup size (64 = shipped 2 waves,
+    /// [`Self::attn_kv_split_at`]. `wg` picks the workgroup size (64 = shipped 2 waves,
     /// 128 = llama.cpp's 4).
     ///
     /// **Nothing in production calls this**, and nothing should until the probe shows a win: the
@@ -8750,7 +8729,7 @@ impl<'a> Recorder<'a> {
     /// f16 K/V by device address, causal, `window == 0`, no canvas, no Q8, no ring cache,
     /// `chunk <= 512`.
     #[allow(clippy::too_many_arguments)]
-    pub fn attention_kv_split_dsplit_at(
+    pub fn attn_kv_split_dsplit_at(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -8980,7 +8959,7 @@ impl<'a> Recorder<'a> {
 
     /// Causal GQA over the KV cache (q_len==1), pos_offset from `params`.
     #[allow(clippy::too_many_arguments)]
-    pub fn attention_kv_dyn(
+    pub fn attn_kv_dyn(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -8999,12 +8978,9 @@ impl<'a> Recorder<'a> {
         cap: usize,
     ) {
         let (name, spv) = if q8 {
-            (
-                "attention_kv_dyn_q8",
-                crate::gemm::attention_kv_dyn_q8_spv(),
-            )
+            ("attn_kv_dyn_q8", crate::gemm::attn_kv_dyn_q8_spv())
         } else {
-            ("attention_kv_dyn", crate::gemm::attention_kv_dyn_spv())
+            ("attn_kv_dyn", crate::gemm::attn_kv_dyn_spv())
         };
         let kern = self.be.kernel(name, spv, 5, 36);
         let mut push = [0u8; 36];
@@ -9033,13 +9009,13 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// `-DKV_BDA` twin of [`Self::attention_kv_dyn`] (#74 slice 1): record-once decode attention that
+    /// `-DKV_BDA` twin of [`Self::attn_kv_dyn`] (#74 slice 1): record-once decode attention that
     /// reads the K/V cache by 64-bit device address (`k_addr`/`v_addr`). The KV cache buffers are
     /// persistent across the replay, so their addresses are stable — baked into the recorded push
     /// constants, replay-safe. `kc`/`vc` stay bound at slots 1/2 as inert descriptors purely for the
-    /// hazard edge (see [`Self::attention_kv_at`]). Push grows by k_lo/k_hi/v_lo/v_hi.
+    /// hazard edge (see [`Self::attn_kv_at`]). Push grows by k_lo/k_hi/v_lo/v_hi.
     #[allow(clippy::too_many_arguments)]
-    pub fn attention_kv_dyn_at(
+    pub fn attn_kv_dyn_at(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -9058,15 +9034,9 @@ impl<'a> Recorder<'a> {
         cap: usize,
     ) {
         let (name, spv) = if q8 {
-            (
-                "attention_kv_dyn_q8_bda",
-                crate::gemm::attention_kv_dyn_q8_bda_spv(),
-            )
+            ("attn_kv_dyn_q8_bda", crate::gemm::attn_kv_dyn_q8_bda_spv())
         } else {
-            (
-                "attention_kv_dyn_bda",
-                crate::gemm::attention_kv_dyn_bda_spv(),
-            )
+            ("attn_kv_dyn_bda", crate::gemm::attn_kv_dyn_bda_spv())
         };
         let kern = self.be.kernel(name, spv, 5, 52);
         let mut push = [0u8; 52];
@@ -9102,7 +9072,7 @@ impl<'a> Recorder<'a> {
     /// Split-K decode attention, kv_len from `params`. `chunk`/`n_chunks` stay push constants (they
     /// define the dispatch structure; the caller re-records when they change).
     #[allow(clippy::too_many_arguments)]
-    pub fn attention_kv_split_dyn(
+    pub fn attn_kv_split_dyn(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -9120,16 +9090,16 @@ impl<'a> Recorder<'a> {
         scale: f32,
         window: usize,
     ) {
-        self.attention_kv_split_dyn_inner(
+        self.attn_kv_split_dyn_inner(
             q, kc, vc, o, pm, pl, pacc, params, nh, nkv, hd, chunk, n_chunks, scale, window, None,
         )
     }
 
-    /// `-DKV_BDA` twin of [`Self::attention_kv_split_dyn`] (#74 slice 2): the plain record-once
+    /// `-DKV_BDA` twin of [`Self::attn_kv_split_dyn`] (#74 slice 2): the plain record-once
     /// split-K partial pass reading K/V by 64-bit device address. Bit-identical to the bound build;
     /// `kc`/`vc` stay bound at slots 1/2 as inert descriptors for the store→read hazard edge.
     #[allow(clippy::too_many_arguments)]
-    pub fn attention_kv_split_dyn_at(
+    pub fn attn_kv_split_dyn_at(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -9149,7 +9119,7 @@ impl<'a> Recorder<'a> {
         scale: f32,
         window: usize,
     ) {
-        self.attention_kv_split_dyn_inner(
+        self.attn_kv_split_dyn_inner(
             q,
             kc,
             vc,
@@ -9172,7 +9142,7 @@ impl<'a> Recorder<'a> {
     /// Record the split-K replay prologue ONCE per execute: derives the live chunk count from the
     /// params SSBO's kv_len and writes `args = [wg_per_chunk·live, 1, 1, live]` — the indirect
     /// dispatch args and combine loop bound that every subsequent
-    /// [`Self::attention_kv_split_dynac`] in the same execute shares (kv_len is the same for every
+    /// [`Self::attn_kv_split_dynac`] in the same execute shares (kv_len is the same for every
     /// layer of a token). `wg_per_chunk` is the pass-1 workgroups per chunk: the query heads
     /// divided by [`Self::attn_split_replay_gqa_heads`] for those passes.
     pub fn attn_live_prologue(
@@ -9203,7 +9173,7 @@ impl<'a> Recorder<'a> {
     /// loops the prologue's live count. `n_chunks` is only the pm/pl/pacc scratch STRIDE/capacity
     /// (cap.div_ceil(chunk), ≤1024).
     #[allow(clippy::too_many_arguments)]
-    pub fn attention_kv_split_dynac(
+    pub fn attn_kv_split_dynac(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -9225,19 +9195,19 @@ impl<'a> Recorder<'a> {
         q8: bool,
         cap: usize,
     ) {
-        self.attention_kv_split_dynac_impl(
+        self.attn_kv_split_dynac_impl(
             q, kc, vc, o, pm, pl, pacc, params, args, kv_len, nh, nkv, hd, chunk, n_chunks, scale,
             window, q8, cap, None,
         );
     }
 
-    /// `-DKV_BDA` twin of [`Self::attention_kv_split_dynac`] (#74 slice 2) — the HOTTEST decode read
+    /// `-DKV_BDA` twin of [`Self::attn_kv_split_dynac`] (#74 slice 2) — the HOTTEST decode read
     /// path (record-once replay). Pass 1 reads K/V by 64-bit device address (`k_addr`/`v_addr`);
     /// `kc`/`vc` stay bound at slots 1/2 as inert descriptors purely for the store→read hazard edge.
     /// Bit-identical to the bound build. The caches persist across replay, so their addresses are
     /// stable in the baked push.
     #[allow(clippy::too_many_arguments)]
-    pub fn attention_kv_split_dynac_at(
+    pub fn attn_kv_split_dynac_at(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -9261,7 +9231,7 @@ impl<'a> Recorder<'a> {
         q8: bool,
         cap: usize,
     ) {
-        self.attention_kv_split_dynac_impl(
+        self.attn_kv_split_dynac_impl(
             q,
             kc,
             vc,
@@ -9286,7 +9256,7 @@ impl<'a> Recorder<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn attention_kv_split_dynac_impl(
+    fn attn_kv_split_dynac_impl(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -9442,7 +9412,7 @@ impl<'a> Recorder<'a> {
 
     /// The replay pass 1's decode-only `attn_decode` build and the query heads each of its
     /// workgroups takes, or `None` when the shape keeps the general `attn_partial` builds. The one
-    /// place that decision is made, so the kernel [`Self::attention_kv_split_dynac_impl`] records
+    /// place that decision is made, so the kernel [`Self::attn_kv_split_dynac_impl`] records
     /// and the grid [`Self::attn_live_prologue`] writes for it cannot disagree. It records nothing
     /// itself: [`Self::attn_decode_replay_kernel`] wraps it for the lowering call.
     #[allow(clippy::too_many_arguments)]
@@ -9515,7 +9485,7 @@ impl<'a> Recorder<'a> {
     /// The query heads one replay split-K pass-1 workgroup takes for this shape (1 unless the
     /// `attn_split.decode_gqa_heads` builds serve it): the prologue recorded for those passes
     /// ([`Self::attn_live_prologue`]) gets `nh` divided by it. `q8` is a Q8_0 KV cache, `bda`
-    /// whether the pass reads K/V by device address ([`Self::attention_kv_split_dynac_at`]).
+    /// whether the pass reads K/V by device address ([`Self::attn_kv_split_dynac_at`]).
     #[allow(clippy::too_many_arguments)]
     pub fn attn_split_replay_gqa_heads(
         &self,
@@ -9533,7 +9503,7 @@ impl<'a> Recorder<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn attention_kv_split_dyn_inner(
+    fn attn_kv_split_dyn_inner(
         &self,
         q: &dyn Buffer,
         kc: &dyn Buffer,
@@ -9569,7 +9539,7 @@ impl<'a> Recorder<'a> {
                 crate::gemm::attn_partial_dyn_bda_spv(),
             ),
         };
-        // Same fix as `attention_kv_split_dynac` above: attn_partial.comp's PC block is always 44
+        // Same fix as `attn_kv_split_dynac` above: attn_partial.comp's PC block is always 44
         // bytes (60 under -DKV_BDA); a shorter declared range fails
         // VUID-VkComputePipelineCreateInfo-layout-10069 even though `cap`/`pos`/`rows` are dead
         // code in this (`-DUSE_PARAMS`, no `-DSELF_CHUNK`) variant.
@@ -13745,7 +13715,7 @@ mod tests {
         const NQ8: usize = 32 * 11;
         // `quant_q8`: QUANT_Q8_BLOCKS_PER_WG blocks per workgroup, the last workgroup ragged.
         const NQ8B: usize = 32 * (QUANT_Q8_BLOCKS_PER_WG * 4 + 3);
-        // Workgroup-per-unit kernels (attention_kv, qk_norm_rope, linear_bf16).
+        // Workgroup-per-unit kernels (attn_kv, qk_norm_rope, linear_bf16).
         const HD: usize = 64;
         const UNITS: usize = 5;
         // `linear_f32_mo` outputs.
@@ -14325,16 +14295,16 @@ mod tests {
                 }),
             ),
             (
-                "attention_kv",
+                "attn_kv",
                 vec![f(UNITS * HD), f(UNITS * HD), f(UNITS * HD), f(UNITS * HD)],
                 Box::new(|r, b| {
-                    r.attention_kv(
+                    r.attn_kv(
                         b[0], b[1], b[2], b[3], UNITS, UNITS, 1, 1, HD, 0, 0, 0.0, false, false, 0,
                     )
                 }),
             ),
             (
-                "attention_kv_at",
+                "attn_kv_at",
                 vec![
                     f(UNITS * HD),
                     (UNITS * HD * 2, Fill::Data, Kv),
@@ -14343,7 +14313,7 @@ mod tests {
                 ],
                 Box::new(|r, b| {
                     let (ka, va) = (b[1].device_addr().unwrap(), b[2].device_addr().unwrap());
-                    r.attention_kv_at(
+                    r.attn_kv_at(
                         b[0], b[1], b[2], ka, va, b[3], UNITS, UNITS, 1, 1, HD, 0, 0, 0.0, false,
                         false, 0,
                     )
@@ -15428,7 +15398,7 @@ mod tests {
             .alloc(q_len * nh * hd * 4, BufferUsage::Readback)
             .unwrap();
         let rec = be.recorder().unwrap();
-        rec.attention_kv(
+        rec.attn_kv(
             bq.as_ref(),
             bk.as_ref(),
             bv.as_ref(),
@@ -15455,8 +15425,8 @@ mod tests {
             .zip(&want)
             .map(|(a, b)| (a - b).abs())
             .fold(0f32, infr_testkit::nan_max);
-        println!("attention_kv q_len={q_len} kv_len={kv_len} max_err={err:e}");
-        assert!(err < 5e-3, "attention_kv mismatch: {err}");
+        println!("attn_kv q_len={q_len} kv_len={kv_len} max_err={err:e}");
+        assert!(err < 5e-3, "attn_kv mismatch: {err}");
     }
 
     fn run_attn_kv_split(kv_len: usize, nh: usize, nkv: usize, hd: usize, scale: f32, win: usize) {
@@ -15487,7 +15457,7 @@ mod tests {
             .alloc(nh * n_chunks * hd * 4, BufferUsage::Activations)
             .unwrap();
         let rec = be.recorder().unwrap();
-        rec.attention_kv_split(
+        rec.attn_kv_split(
             bq.as_ref(),
             bk.as_ref(),
             bv.as_ref(),
@@ -15573,7 +15543,7 @@ mod tests {
         let rec = be.recorder().unwrap();
         let gqa = rec.attn_split_replay_gqa_heads(kv_len, nh, nkv, hd, chunk, win, false, false);
         rec.attn_live_prologue(params.as_ref(), args.as_ref(), nh / gqa, chunk, win);
-        rec.attention_kv_split_dynac(
+        rec.attn_kv_split_dynac(
             bq.as_ref(),
             bk.as_ref(),
             bv.as_ref(),
@@ -15612,7 +15582,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a Vulkan GPU"]
-    fn attention_kv_split_dynac_matches_cpu() {
+    fn attn_kv_split_dynac_matches_cpu() {
         run_attn_kv_split_dynac(20, 68, 16, 8, 128, 0.0, 0); // shallow: 1 live chunk, tiny cap
         run_attn_kv_split_dynac(600, 8065, 9, 3, 64, 0.0, 0); // wide bake, few live
         run_attn_kv_split_dynac(8000, 8065, 16, 8, 128, 0.0, 0); // deep: 32 live chunks
@@ -15627,7 +15597,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a Vulkan GPU"]
-    fn attention_kv_split_matches_cpu() {
+    fn attn_kv_split_matches_cpu() {
         run_attn_kv_split(600, 9, 3, 64, 0.0, 0); // 2 chunks
         run_attn_kv_split(2050, 9, 3, 64, 0.0, 0); // 5 chunks, partial last
         run_attn_kv_split(8000, 4, 2, 32, 0.0, 0); // 16 chunks
@@ -15639,7 +15609,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a Vulkan GPU"]
-    fn attention_kv_decode_matches_cpu() {
+    fn attn_kv_decode_matches_cpu() {
         // decode: 1 new token over a cache; 2500 exercises multi-tile flash (>TILE=1024)
         run_attn_kv(1, 200, 9, 3, 64);
         run_attn_kv(1, 13, 4, 2, 32);
@@ -15649,7 +15619,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a Vulkan GPU"]
-    fn attention_kv_prefill_matches_cpu() {
+    fn attn_kv_prefill_matches_cpu() {
         run_attn_kv(17, 17, 9, 3, 64);
         run_attn_kv(40, 1500, 9, 3, 64); // multi-tile prefill (kv_len > TILE)
                                          // gemma4: SWA layers (hd=256, GQA 16:8) and full layers (hd=512, GQA 16:1).
@@ -18690,7 +18660,7 @@ mod tests {
     /// batched kernel ran.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
-    fn attention_kv_split_mrows_masked_nonfinite_v() {
+    fn attn_kv_split_mrows_masked_nonfinite_v() {
         let be = be_with(|_| {});
         let (rows, kv_len, nh, nkv, hd, chunk) = (8usize, 600usize, 4usize, 2usize, 128usize, 256);
         let n_chunks = kv_len.div_ceil(chunk);
@@ -18721,7 +18691,7 @@ mod tests {
                     .alloc(rows * nh * n_chunks * hd * 4, BufferUsage::Activations)
                     .unwrap();
                 let rec = be.recorder().unwrap();
-                rec.attention_kv_split(
+                rec.attn_kv_split(
                     bq.as_ref(),
                     bk.as_ref(),
                     bv.as_ref(),

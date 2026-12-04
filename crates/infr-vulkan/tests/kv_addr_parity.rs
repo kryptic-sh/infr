@@ -1,12 +1,12 @@
-//! Proves the scalar decode attention kernel (`attention_kv`) reads its K/V cache correctly by
+//! Proves the scalar decode attention kernel (`attn_kv`) reads its K/V cache correctly by
 //! 64-bit device address (`kv_addr.glsl`) — the KV-side mirror of `weight_addr_parity.rs`. The
-//! `-DKV_BDA` twin (`attention_kv_at`) must compute BIT-IDENTICALLY to the bound-SSBO build
-//! (`attention_kv`): the two differ ONLY in where K/V words come from (a bound binding vs a
+//! `-DKV_BDA` twin (`attn_kv_at`) must compute BIT-IDENTICALLY to the bound-SSBO build
+//! (`attn_kv`): the two differ ONLY in where K/V words come from (a bound binding vs a
 //! `k_addr`/`v_addr` pointer read), the softmax/accumulation math is the same source, so anything
 //! short of bitwise equality is a mis-addressing bug, not a tolerance question.
 //!
 //! Two assertions per case:
-//!  * BOUND-VS-POINTER: `attention_kv` (K/V bound at slots 1/2) vs `attention_kv_at` (K/V at their
+//!  * BOUND-VS-POINTER: `attn_kv` (K/V bound at slots 1/2) vs `attn_kv_at` (K/V at their
 //!    own device address, arena offset 0) — identical bits.
 //!  * OFFSET-INVARIANCE (the load-bearing one): the SAME K/V bytes parked behind a garbage non-zero
 //!    prefix inside a `KvCache` buffer, with `k_addr`/`v_addr` = base+prefix. A twin that ignored
@@ -121,7 +121,7 @@ fn run(be: &VulkanBackend, s: Shape, k_q8: bool, v_q8: bool) -> Legs {
     be.upload(vbuf.as_ref(), &vd).unwrap();
     let o_buf = be.alloc(o_bytes, BufferUsage::Activations).unwrap();
     let rec = be.recorder().unwrap();
-    rec.attention_kv(
+    rec.attn_kv(
         q_buf.as_ref(),
         kbuf.as_ref(),
         vbuf.as_ref(),
@@ -151,7 +151,7 @@ fn run(be: &VulkanBackend, s: Shape, k_q8: bool, v_q8: bool) -> Legs {
         .device_addr()
         .expect("KvCache V must expose a device address");
     let rec = be.recorder().unwrap();
-    rec.attention_kv_at(
+    rec.attn_kv_at(
         q_buf.as_ref(),
         kbuf.as_ref(),
         vbuf.as_ref(),
@@ -187,7 +187,7 @@ fn run(be: &VulkanBackend, s: Shape, k_q8: bool, v_q8: bool) -> Legs {
     let ka = kbuf2.device_addr().unwrap() + OFF as u64;
     let va = vbuf2.device_addr().unwrap() + OFF as u64;
     let rec = be.recorder().unwrap();
-    rec.attention_kv_at(
+    rec.attn_kv_at(
         q_buf.as_ref(),
         kbuf2.as_ref(),
         vbuf2.as_ref(),
@@ -268,7 +268,7 @@ const SHAPES: [Shape; 4] = [
 
 #[test]
 #[ignore = "requires a Vulkan GPU"]
-fn attention_kv_bda_matches_bound_f16() {
+fn attn_kv_bda_matches_bound_f16() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
         eprintln!("skip: no Vulkan device");
         return;
@@ -286,7 +286,7 @@ fn attention_kv_bda_matches_bound_f16() {
 
 #[test]
 #[ignore = "requires a Vulkan GPU"]
-fn attention_kv_bda_matches_bound_q8() {
+fn attn_kv_bda_matches_bound_q8() {
     let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
         eprintln!("skip: no Vulkan device");
         return;
@@ -325,14 +325,14 @@ fn kv_isa_probe() {
     };
     let l = run(&be, s, false, false);
     assert_legs("isa-probe f16", &l);
-    println!("ok: kv_isa_probe (dispatched attention_kv_bda)");
+    println!("ok: kv_isa_probe (dispatched attn_kv_bda)");
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // #74 slice 2 — flash-decoding split-K (`attn_partial`) bound-vs-pointer parity.
 //
-// The split-K partial pass (`attention_kv_split`) reads K/V as `f16vec4` (or planar-Q8 words). The
-// `-DKV_BDA` twin (`attention_kv_split_at`) must read BIT-IDENTICALLY through `k_addr`/`v_addr`: the
+// The split-K partial pass (`attn_kv_split`) reads K/V as `f16vec4` (or planar-Q8 words). The
+// `-DKV_BDA` twin (`attn_kv_split_at`) must read BIT-IDENTICALLY through `k_addr`/`v_addr`: the
 // f16 vec4 is a single `KV2` b64 read (two u32 words unpacked back to the vec4), Q8 stays scalar
 // `kv_word`. Same three legs as the scalar test — bound, pointer@0, pointer@nonzero-offset — plus a
 // RING-WRAP case (a cache shorter than kv_len so `RROW(j)=j%rcap` recycles rows, exercising the
@@ -430,7 +430,7 @@ fn run_split(be: &VulkanBackend, c: &SplitCase, k_q8: bool, v_q8: bool) -> Legs 
         let o_buf = be.alloc(o_bytes, BufferUsage::Activations).unwrap();
         let rec = be.recorder().unwrap();
         match k_addr {
-            Some((ka, va)) => rec.attention_kv_split_at(
+            Some((ka, va)) => rec.attn_kv_split_at(
                 q_buf.as_ref(),
                 kb,
                 vb,
@@ -457,7 +457,7 @@ fn run_split(be: &VulkanBackend, c: &SplitCase, k_q8: bool, v_q8: bool) -> Legs 
                 batched,
                 None,
             ),
-            None => rec.attention_kv_split(
+            None => rec.attn_kv_split(
                 q_buf.as_ref(),
                 kb,
                 vb,
@@ -600,11 +600,11 @@ fn attn_partial_bda_matches_bound_q8() {
 
 // ── Lever 1 (kv-decode-perf-levers #1): mainline low-bit KV decode reads the compact GGUF block
 // format INLINE in `attn_partial` (`-DKMAINLINE -DVMAINLINE -DFMT_* -DKV_BDA`), instead of the
-// dequant→f16 PREPASS (`dequant_kv_f16` → f16 scratch → f16 `attention_kv_split`). The inline build
+// dequant→f16 PREPASS (`dequant_kv_f16` → f16 scratch → f16 `attn_kv_split`). The inline build
 // rounds each decoded element to f16 (`dqh`) to reproduce the scratch EXACTLY, so the two paths must
 // be BYTE-IDENTICAL — anything else is a decode/addressing bug, not a tolerance question. Two checks:
-//   * INLINE-VS-PREPASS: `attention_kv_split_at(kv_ml=Some(dt))` reading the quant cache directly vs
-//     the prepass (dequant to f16 scratch, then f16 `attention_kv_split`) — identical output bits.
+//   * INLINE-VS-PREPASS: `attn_kv_split_at(kv_ml=Some(dt))` reading the quant cache directly vs
+//     the prepass (dequant to f16 scratch, then f16 `attn_kv_split`) — identical output bits.
 //   * OFFSET-INVARIANCE (load-bearing): the SAME quant cache parked behind a garbage byte prefix,
 //     `k_addr`/`v_addr` = base+prefix — a twin dropping its base offset would read the prefix.
 
@@ -703,7 +703,7 @@ fn run_mainline(
     let o_ref = be.alloc(o_bytes, BufferUsage::Activations).unwrap();
     {
         let rec = be.recorder().unwrap();
-        rec.attention_kv_split(
+        rec.attn_kv_split(
             q_buf.as_ref(),
             kf16c.as_ref(),
             vf16c.as_ref(),
@@ -747,7 +747,7 @@ fn run_mainline(
         let va = vbuf.device_addr().unwrap() + prefix as u64;
         let o_buf = be.alloc(o_bytes, BufferUsage::Activations).unwrap();
         let rec = be.recorder().unwrap();
-        rec.attention_kv_split_at(
+        rec.attn_kv_split_at(
             q_buf.as_ref(),
             kbuf.as_ref(),
             vbuf.as_ref(),

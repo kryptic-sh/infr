@@ -2725,7 +2725,7 @@ fn kvquant_newest_key_is_attended(kdt: DType, vdt: DType, kv_len: usize, hd: usi
 // shape, and coupled (quant/quant) at the scalar prefill shape. Both routes read the f16 scratch.
 #[test]
 #[ignore = "requires a Metal GPU"]
-fn attention_kv_q4_0_parity() {
+fn attn_kv_q4_0_parity() {
     kvquant_attention_test(DType::F16, DType::Q4_0, 1, 200, 128, 199, 6e-3, 300);
     kvquant_newest_key_is_attended(DType::F16, DType::Q4_0, 200, 128, 301);
     kvquant_attention_test(DType::Q4_0, DType::Q4_0, 3, 6, 64, 3, 6e-3, 305);
@@ -2733,14 +2733,14 @@ fn attention_kv_q4_0_parity() {
 
 #[test]
 #[ignore = "requires a Metal GPU"]
-fn attention_kv_q4_1_parity() {
+fn attn_kv_q4_1_parity() {
     kvquant_attention_test(DType::F16, DType::Q4_1, 1, 200, 128, 199, 6e-3, 310);
     kvquant_attention_test(DType::Q4_1, DType::Q4_1, 3, 6, 64, 3, 6e-3, 315);
 }
 
 #[test]
 #[ignore = "requires a Metal GPU"]
-fn attention_kv_q5_0_parity() {
+fn attn_kv_q5_0_parity() {
     kvquant_attention_test(DType::F16, DType::Q5_0, 1, 200, 128, 199, 6e-3, 320);
     kvquant_newest_key_is_attended(DType::F16, DType::Q5_0, 200, 128, 321);
     kvquant_attention_test(DType::Q5_0, DType::Q5_0, 3, 6, 64, 3, 6e-3, 325);
@@ -2748,14 +2748,14 @@ fn attention_kv_q5_0_parity() {
 
 #[test]
 #[ignore = "requires a Metal GPU"]
-fn attention_kv_q5_1_parity() {
+fn attn_kv_q5_1_parity() {
     kvquant_attention_test(DType::F16, DType::Q5_1, 1, 200, 128, 199, 6e-3, 330);
     kvquant_attention_test(DType::Q5_1, DType::Q5_1, 3, 6, 64, 3, 6e-3, 335);
 }
 
 #[test]
 #[ignore = "requires a Metal GPU"]
-fn attention_kv_iq4_nl_parity() {
+fn attn_kv_iq4_nl_parity() {
     kvquant_attention_test(DType::F16, DType::Iq4Nl, 1, 200, 128, 199, 6e-3, 340);
     kvquant_attention_test(DType::Iq4Nl, DType::Iq4Nl, 3, 6, 64, 3, 6e-3, 345);
 }
@@ -2768,7 +2768,7 @@ fn attention_kv_iq4_nl_parity() {
 // both-sides × f16-attention precision compounding, which these tolerances bound).
 #[test]
 #[ignore = "requires a Metal GPU"]
-fn attention_kv_deep_coupled_parity() {
+fn attn_kv_deep_coupled_parity() {
     for (kdt, vdt, seed) in [
         (DType::Q4_0, DType::Q4_0, 360),
         (DType::Q4_1, DType::Q4_1, 362),
@@ -2784,7 +2784,7 @@ fn attention_kv_deep_coupled_parity() {
 // Dense bf16 (near-lossless top-16-bits store, dequant <<16 → f16). Decoupled + coupled.
 #[test]
 #[ignore = "requires a Metal GPU"]
-fn attention_kv_bf16_parity() {
+fn attn_kv_bf16_parity() {
     kvquant_attention_test(DType::F16, DType::Bf16, 1, 200, 128, 199, 5e-3, 350);
     kvquant_attention_test(DType::Bf16, DType::Bf16, 3, 6, 64, 3, 5e-3, 355);
 }
@@ -2793,7 +2793,7 @@ fn attention_kv_bf16_parity() {
 // a mixed f32/other request). Both backends run f32 SDPA, so a tight tolerance.
 #[test]
 #[ignore = "requires a Metal GPU"]
-fn attention_kv_f32_parity() {
+fn attn_kv_f32_parity() {
     kvquant_attention_test(DType::F32, DType::F32, 1, 200, 128, 199, 1e-3, 360);
     kvquant_attention_test(DType::F32, DType::F32, 3, 6, 64, 3, 1e-3, 365);
 }
@@ -2803,7 +2803,7 @@ fn attention_kv_f32_parity() {
 // dequant plus f16-scratch storage widen the tolerance vs the block quants.
 #[test]
 #[ignore = "requires a Metal GPU"]
-fn attention_kv_turbo2_parity() {
+fn attn_kv_turbo2_parity() {
     kvquant_attention_test(DType::Turbo2, DType::Turbo2, 1, 200, 128, 199, 1.2e-2, 370);
     kvquant_newest_key_is_attended(DType::Turbo2, DType::Turbo2, 200, 128, 371);
     kvquant_attention_test(DType::F16, DType::Turbo2, 3, 6, 128, 3, 1.2e-2, 375);
@@ -2811,7 +2811,7 @@ fn attention_kv_turbo2_parity() {
 
 #[test]
 #[ignore = "requires a Metal GPU"]
-fn attention_kv_turbo3_parity() {
+fn attn_kv_turbo3_parity() {
     kvquant_attention_test(DType::Turbo3, DType::Turbo3, 1, 200, 128, 199, 1.2e-2, 380);
     kvquant_newest_key_is_attended(DType::Turbo3, DType::Turbo3, 200, 128, 381);
     kvquant_attention_test(DType::F16, DType::Turbo3, 3, 6, 128, 3, 1.2e-2, 385);
@@ -2819,7 +2819,7 @@ fn attention_kv_turbo3_parity() {
 
 #[test]
 #[ignore = "requires a Metal GPU"]
-fn attention_kv_turbo4_parity() {
+fn attn_kv_turbo4_parity() {
     kvquant_attention_test(DType::Turbo4, DType::Turbo4, 1, 200, 128, 199, 1.2e-2, 390);
     kvquant_newest_key_is_attended(DType::Turbo4, DType::Turbo4, 200, 128, 391);
     kvquant_attention_test(DType::F16, DType::Turbo4, 3, 6, 128, 3, 1.2e-2, 395);

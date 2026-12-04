@@ -50,7 +50,7 @@ impl Plan for VkDecodePlan {
 
 /// A recorded, replayable decode command buffer plus the persistent buffers its descriptor sets
 /// reference. The recording reads `pos`/`kv_len` from `params` (the `_dyn` kernels) and the
-/// `attention_kv_dyn` dispatch is fixed regardless of `kv_len`, so ONE recording stays valid across
+/// `attn_kv_dyn` dispatch is fixed regardless of `kv_len`, so ONE recording stays valid across
 /// the whole decode — only `params` (and the runner's per-token embedding/position uploads) change.
 struct DecodeReplay {
     /// Persistent `Internal` scratch (activations), allocated ONCE. The recorded descriptor sets bind
@@ -389,13 +389,13 @@ fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
                     _ => attn_kv_len = Some(*kv_len),
                 }
                 // A COUPLED Q8_0 KV cache (K==V==Q8) replays: store_q8_dyn writes the row at
-                // params' pos and the planar-Q8 dyn attention kernels (attention_kv_dyn_q8 /
+                // params' pos and the planar-Q8 dyn attention kernels (attn_kv_dyn_q8 /
                 // attn_partial_dynac_q8) read it. (The historic "store_q8_dyn mis-decodes under
                 // replay" was actually the Attention lowering passing the ROW capacity where the
                 // Q8 kernels expect the ELEMENT capacity `cap` — the planar scales-region base —
                 // see the `cap_rows` fix at the Dynamic Attention branch.) A DECOUPLED Q8 side
                 // still forces static: the dyn kernels' q8 variant dequants BOTH sides, and the
-                // per-side mixed read only exists on the static attn_partial/attention_kv path.
+                // per-side mixed read only exists on the static attn_partial/attn_kv path.
                 // The dequant→f16 prepass dtypes (low-bit block quants, f32/bf16, turbo) force
                 // static too — their WriteKv/prepass have no dyn kernels.
                 let (kdt, vdt) = (graph.desc(*k_cache).dtype, graph.desc(*v_cache).dtype);
@@ -1384,7 +1384,7 @@ pub(crate) const QK_NORM_ROPE_MAX_HD: u32 = 512;
 /// Widest head the scalar `attn_kv.comp` family serves: its `q_sh` shared array, and the
 /// `acc` dims its 64 threads each own. MIRRORS its `#define ATTN_KV_MAX_HD`; the `Op::Attention`
 /// arm of [`lower_op`] refuses a wider head on the compressed-segment route, and
-/// `attention_kv_bound_matches_host` fails if the two drift.
+/// `attn_kv_bound_matches_host` fails if the two drift.
 pub(crate) const ATTN_KV_MAX_HD: usize = 512;
 
 /// Widest DeltaNet key head (`head_k`) the recurrence kernels' shared-memory state and row
@@ -2493,8 +2493,8 @@ fn lower_op(
             }
         }
         // GQA scaled-dot-product attention over the f16 KV cache. Dynamic mode (decode, rows==1,
-        // causal, 1/√hd) uses `attention_kv_dyn` (pos_offset + kv_len from `params`). Static mode
-        // keeps the full lowering: FlashAttention-2 for prefill, `attention_kv` otherwise.
+        // causal, 1/√hd) uses `attn_kv_dyn` (pos_offset + kv_len from `params`). Static mode
+        // keeps the full lowering: FlashAttention-2 for prefill, `attn_kv` otherwise.
         Op::Attention {
             q,
             k_cache,
@@ -2554,11 +2554,11 @@ fn lower_op(
                     ));
                 }
                 // The kernel's per-thread accumulator covers this many output dims, the same
-                // bound every `attention_kv` build has.
+                // bound every `attn_kv` build has.
                 if hd > ATTN_KV_MAX_HD {
                     return Err(be(format!(
                         "vulkan adapter: Op::Attention with comp: head_dim {hd} exceeds the \
-                         attention_kv bound {ATTN_KV_MAX_HD}"
+                         attn_kv bound {ATTN_KV_MAX_HD}"
                     )));
                 }
                 let window = match mask {
@@ -2568,7 +2568,7 @@ fn lower_op(
                 };
                 let sk = sinks.map(r).transpose()?;
                 let cb = c.bias.map(r).transpose()?;
-                rec.attention_kv_comp(
+                rec.attn_kv_comp(
                     r(*q)?,
                     r(*k_cache)?,
                     r(*v_cache)?,
@@ -2625,7 +2625,7 @@ fn lower_op(
                     }
                 };
                 match (sinks, key_bias) {
-                    (Some(sk), Some(kb)) => rec.attention_kv_sinks_bias(
+                    (Some(sk), Some(kb)) => rec.attn_kv_sinks_bias(
                         r(*q)?,
                         r(*k_cache)?,
                         r(*v_cache)?,
@@ -2642,7 +2642,7 @@ fn lower_op(
                         *scale,
                         cap,
                     ),
-                    (Some(sk), None) => rec.attention_kv_sinks(
+                    (Some(sk), None) => rec.attn_kv_sinks(
                         r(*q)?,
                         r(*k_cache)?,
                         r(*v_cache)?,
@@ -2658,7 +2658,7 @@ fn lower_op(
                         *scale,
                         cap,
                     ),
-                    (None, Some(kb)) => rec.attention_kv_bias(
+                    (None, Some(kb)) => rec.attn_kv_bias(
                         r(*q)?,
                         r(*k_cache)?,
                         r(*v_cache)?,
@@ -2692,7 +2692,7 @@ fn lower_op(
                 };
                 let def_scale = (*scale - 1.0 / (hd as f32).sqrt()).abs() < 1e-6;
                 let pscale = if def_scale { 0.0 } else { *scale };
-                // Flash-decoding split-K: the scalar attention_kv_dyn launches only nh workgroups
+                // Flash-decoding split-K: the scalar attn_kv_dyn launches only nh workgroups
                 // and rescans the whole cache per token — decode slowed ~4x from kv 100→600 on the
                 // seam replay path. `chunk`/`n_chunks` are push constants (dispatch structure), so
                 // bake the WORST CASE from the bound cache's capacity: chunks past the live kv_len
@@ -2765,7 +2765,7 @@ fn lower_op(
                     // across replay, so their addresses are stable in the baked push. Bit-identical to
                     // the bound dispatch (kept dual-arm: attn_partial's .comp also serves prefill).
                     match kv_addrs {
-                        Some((ka, va)) => rec.attention_kv_split_dynac_at(
+                        Some((ka, va)) => rec.attn_kv_split_dynac_at(
                             r(*q)?,
                             kb,
                             vb,
@@ -2788,7 +2788,7 @@ fn lower_op(
                             kv_q8,
                             cap,
                         ),
-                        _ => rec.attention_kv_split_dynac(
+                        _ => rec.attn_kv_split_dynac(
                             r(*q)?,
                             kb,
                             vb,
@@ -2817,7 +2817,7 @@ fn lower_op(
                     let kb = r(*k_cache)?;
                     let vb = r(*v_cache)?;
                     match (kb.device_addr(), vb.device_addr()) {
-                        (Some(ka), Some(va)) => rec.attention_kv_dyn_at(
+                        (Some(ka), Some(va)) => rec.attn_kv_dyn_at(
                             r(*q)?,
                             kb,
                             vb,
@@ -2834,7 +2834,7 @@ fn lower_op(
                             kv_q8,
                             cap,
                         ),
-                        _ => rec.attention_kv_dyn(
+                        _ => rec.attn_kv_dyn(
                             r(*q)?,
                             kb,
                             vb,
@@ -3000,7 +3000,7 @@ fn lower_op(
                 // `caps.f16_coopmat` so a device without the feature never gets one
                 // dispatched (RADV silently executes coopmat SPIR-V even with the feature bit
                 // off, so "it ran" isn't proof; other drivers fault). Gated false, both fall
-                // through to `split_ok`/the final `else` — `attention_kv_split`/`attention_kv`,
+                // through to `split_ok`/the final `else` — `attn_kv_split`/`attn_kv`,
                 // already the scalar decode/short-prefill path, dispatch with no coopmat and no
                 // row-count ceiling, so they're a correct (if slower) fallback for ANY `rows`.
                 let flash_ok = flash_geom && !(k_q8_eff || v_q8_eff);
@@ -3023,7 +3023,7 @@ fn lower_op(
                     && be_.cfg().kv.coopmat_bda;
                 // Prefill at hd≠128 (qwen35/gemma hd=256): the non-FA coopmat pipeline
                 // (attn_qk → softmax → attn_pv) is hd-general and ~an order faster than the scalar
-                // attention_kv. Needs 64-row-padded q/dst (Internal buffers are row-padded), so
+                // attn_kv. Needs 64-row-padded q/dst (Internal buffers are row-padded), so
                 // require both to be Internal.
                 // DiffusionGemma canvas denoise (docs/diffusion-gemma.md): bidirectional, fixed
                 // `[lo, kv_len)` reach per row — neither the flash kernel (Causal-only, already
@@ -3115,7 +3115,7 @@ fn lower_op(
                 // NON-COOPMAT flash tier (`attn_nc_fa.comp`, the attention companion of the
                 // `nc_mmq`/`nc_fma` GEMM tier): flash/nonfa above are coopmat SPIR-V, so a device
                 // without the feature (Intel Arc/ANV) previously ran ALL prefill attention on the
-                // scalar per-row `attention_kv` (31% of knob pp512 on Qwen3-14B) or, for rows<64 /
+                // scalar per-row `attn_kv` (31% of knob pp512 on Qwen3-14B) or, for rows<64 /
                 // ring-past shapes, the split-K path. This shared-memory fma tile (no subgroup
                 // ops, ≤54 KB shared) takes the flash tier's row floor; unlike flash/nonfa it
                 // handles SWA windows AND ring caches (attn_partial's `cap` row-modulo mapping),
@@ -3136,7 +3136,7 @@ fn lower_op(
                     && be_.cfg().kernels.vulkan.nc_fa;
                 // Decode (rows==1) AND small-m suffix prefill (rows 2..63, below the flash/nonfa
                 // floor): flash-decoding split-K — each (row, head)'s KV range splits across ~32
-                // chunks of workgroups instead of the scalar attention_kv's rows*nh (= nh at
+                // chunks of workgroups instead of the scalar attn_kv's rows*nh (= nh at
                 // decode, ~16 workgroups on a 96-CU GPU; the SHORT TURN suffix shape measured
                 // ~2.5ms/layer scalar = 97% of the forward at d4096). attn_partial handles any
                 // hd%4==0 ≤ 512 (hd=128 fast path, general path above), any scale (push constant;
@@ -3175,7 +3175,7 @@ fn lower_op(
                 // DEEP decode contexts (splitting a multi-thousand kv_len across ~32 workgroups
                 // keeps each one short); at canvas's shallow kv_len (prompt + canvas, a few
                 // hundred) it still floors to 64, forcing 5 chunks at kv_len=283 —
-                // `attention_kv_split`'s `pm`/`pl`/`pacc` partials are [rows(=canvas), nh,
+                // `attn_kv_split`'s `pm`/`pl`/`pacc` partials are [rows(=canvas), nh,
                 // n_chunks, hd], so every extra chunk is 256(canvas)×nh more partial-softmax
                 // writes AND combine-side reads, pure overhead vs. a genuine single-pass flash
                 // kernel (which the canvas mask shape can't use — see `canvas_lo` above).
@@ -3211,7 +3211,7 @@ fn lower_op(
                 let span = kv_len - swa_base;
                 // SWA ring layer past its wrap (kv_len outran the ring's rows): the coopmat
                 // prefill tiers were gated off above (no ring row mapping in their tile loads),
-                // so the split-K path must take EVERY row count here — the scalar attention_kv
+                // so the split-K path must take EVERY row count here — the scalar attn_kv
                 // fallback at prefill row counts (1024 rows x deep kv) is a guaranteed TDR.
                 let ring_past = swa_window > 0 && kv_len > att_cap_rows;
                 // Capacity-limited prefill on a FULL-CONTEXT (non-ring) cache: `nonfa_ok` above
@@ -3225,7 +3225,7 @@ fn lower_op(
                 // prime step) is ONE dispatch at rows == kv_len == the whole prompt, so it can park
                 // kv_len within one tile-pad of `max_ctx`'s slack (observed: Qwen3.5-4B-MTP bench at
                 // d>=3584, kv_len=3591 padding to 3840 against a 3637-row cache — device-lost TDR
-                // when this fell through to the scalar `attention_kv` fallback below). Route it to
+                // when this fell through to the scalar `attn_kv` fallback below). Route it to
                 // the split-K path instead: `attn_partial`'s `cap` push constant already carries a
                 // correct (identity, since kv_len < att_cap_rows always holds) row mapping.
                 let cap_short = nonfa_read_rows > att_cap_rows;
@@ -3407,7 +3407,7 @@ fn lower_op(
                     );
                 } else if split_ok {
                     // `canvas_lo` (computed above) rides a SEPARATE param into
-                    // `attention_kv_split` — `window` stays the ordinary causal/SWA value (0 for
+                    // `attn_kv_split` — `window` stays the ordinary causal/SWA value (0 for
                     // Canvas; unused by the shader when `canvas_lo` is set).
                     let window = match mask {
                         AttnMask::Causal => 0,
@@ -3439,7 +3439,7 @@ fn lower_op(
                     // is the arm that fires. None for f16/Q8/prefill.
                     let kv_ml = if decode_inline { Some(kdt) } else { None };
                     match (kcb.device_addr(), vcb.device_addr()) {
-                        (Some(ka), Some(va)) => rec.attention_kv_split_at(
+                        (Some(ka), Some(va)) => rec.attn_kv_split_at(
                             r(*q)?,
                             kcb,
                             vcb,
@@ -3466,7 +3466,7 @@ fn lower_op(
                             batched_attn,
                             kv_ml,
                         ),
-                        _ => rec.attention_kv_split(
+                        _ => rec.attn_kv_split(
                             r(*q)?,
                             kcb,
                             vcb,
@@ -3498,7 +3498,7 @@ fn lower_op(
                         AttnMask::Canvas { .. } => {
                             return Err(be(
                                 "vulkan adapter: AttnMask::Canvas requires the split-K attention \
-                                 path (split_ok) — the scalar attention_kv fallback doesn't carry \
+                                 path (split_ok) — the scalar attn_kv fallback doesn't carry \
                                  a bidirectional `lo` override",
                             ));
                         }
@@ -3515,7 +3515,7 @@ fn lower_op(
                     // device address (KvCache always does; the dequant scratch may not). Bit-identical
                     // to the bound dispatch below, which is why this kernel stays dual-arm.
                     match (kcb.device_addr(), vcb.device_addr()) {
-                        (Some(ka), Some(va)) => rec.attention_kv_at(
+                        (Some(ka), Some(va)) => rec.attn_kv_at(
                             r(*q)?,
                             kcb,
                             vcb,
@@ -3534,7 +3534,7 @@ fn lower_op(
                             v_q8_eff,
                             cap,
                         ),
-                        _ => rec.attention_kv(
+                        _ => rec.attn_kv(
                             r(*q)?,
                             kcb,
                             vcb,
@@ -15673,7 +15673,7 @@ mod tests {
     /// `attn_kv.comp` stages the query and owns its output dims through `ATTN_KV_MAX_HD`,
     /// which the host bound of the same name must match.
     #[test]
-    fn attention_kv_bound_matches_host() {
+    fn attn_kv_bound_matches_host() {
         let src = include_str!("../shaders/attn_kv.comp");
         assert_eq!(
             glsl_define_u32(src, "ATTN_KV_MAX_HD") as usize,

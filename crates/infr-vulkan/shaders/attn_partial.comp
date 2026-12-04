@@ -266,12 +266,12 @@ void main() {
 #else
     uint kv_len = pc.kv_len;
     // Small-m static path: workgroup y picks the query row (1D dispatch → row 0 = old decode);
-    // this row's causal END is its absolute position + 1 (mirrors attention_kv's per-row bound).
+    // this row's causal END is its absolute position + 1 (mirrors attn_kv's per-row bound).
     uint row = gl_WorkGroupID.y;
     // DiffusionGemma canvas denoise (docs/diffusion-gemma.md): `pc.rows` is otherwise DEAD in this
     // shader (the dispatch grid already encodes the row via gl_WorkGroupID.y, so nothing here
     // ever needed the row COUNT) — repurposed as `canvas_lo+1` (0 = disabled) by
-    // `attention_kv_split`. When set, EVERY row attends the SAME fixed bidirectional range
+    // `attn_kv_split`. When set, EVERY row attends the SAME fixed bidirectional range
     // `[lo, kv_len)` — `qpos1` becomes `kv_len` (not this row's causal end) and `lo` is the
     // caller's value directly, ignoring the sliding-window formula entirely (the canvas mask
     // isn't a window relative to the query's own position — see `AttnMask::Canvas`'s doc).
@@ -312,7 +312,7 @@ void main() {
     // `swa_base`), so this MUST derive the identical base from the same pos/window inputs.
     // Canvas keeps base 0 (its chunk policy spans the full kv_len; `lo` rides the repurposed
     // rows slot instead). The plain-dyn variant (USE_PARAMS without SELF_CHUNK) keeps base 0
-    // too: its chunk grid is baked from the cache CAPACITY at record time and `attention_kv_dyn`
+    // too: its chunk grid is baked from the cache CAPACITY at record time and `attn_kv_dyn`
     // doesn't re-chunk per token (the window-aware replay path is SELF_CHUNK, handled above).
 #ifdef USE_PARAMS
     uint base = 0u;

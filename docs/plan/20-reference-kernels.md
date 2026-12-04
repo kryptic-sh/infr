@@ -107,7 +107,7 @@ against an f64 reference, and none of the f32 variants is compensated;
 ### 1.3 Attention, prefill and decode
 
 **Every attention kernel but MLA reads Q in f16** (`mla.comp` binds Q as f32).
-`attention_kv`, `attn_partial`, `attn_decode`, `attn_nc_fa`, `attn_flash*` and
+`attn_kv`, `attn_partial`, `attn_decode`, `attn_nc_fa`, `attn_flash*` and
 `attn_qk*` declare `float16_t` or `f16vec4` Q bindings, and `rope.comp` /
 `qk_norm_rope.comp` write f16 **[R]**. The CPU reference keeps Q in f32 and
 widens the f16 KV cache exactly (`infr_cpu::attn_kv::kv_prefix_f32`) **[R]**.
@@ -117,7 +117,7 @@ The f32 `attn.comp` exists, but only the op tests call it, with one thread per
 - **Prefill ladder** (adapter `Op::Attention` arm): coopmat flash `attn_flash*`
   and non-flash coopmat `attn_qk` / `softmax` / `attn_pv`; `attn_nc_fa`; the
   rows-batched split (`attn_partial_mrows`); split-K `attn_partial` +
-  `attn_combine`; `attention_kv`. **Decode:** `attn_decode`, or split-K.
+  `attn_combine`; `attn_kv`. **Decode:** `attn_decode`, or split-K.
 - **f16 scores and probabilities in the non-flash coopmat path:** `attn_qk.comp`
   writes S to global memory as `float16_t`, and `attn_softmax.comp` writes P
   back as f16, which `attn_pv` reads. This path serves every prefill at
@@ -126,8 +126,8 @@ The f32 `attn.comp` exists, but only the op tests call it, with one thread per
 - **Measured:** only through model runs (gemma-3 FloatNoCoopmat 8.8e-4 against
   1.03e-2 with coopmat, coopmat attention and GEMMs not separated).
 - **Reference pick:** the non-coopmat ladder as FloatNoCoopmat runs it today,
-  until S2 ranks `attention_kv`, `attn_partial` per split count, `attn_nc_fa`
-  and `attn_decode` against an f64 host attention.
+  until S2 ranks `attn_kv`, `attn_partial` per split count, `attn_nc_fa` and
+  `attn_decode` against an f64 host attention.
 - **Gap:** f32-Q builds of the reference attention kernels and an f32-out RoPE
   for Q (S11); MLA's subgroup tier against its two-pass builds is unranked.
 
@@ -172,12 +172,12 @@ at decode.
 
 ### 1.8 Where no fully accurate kernel exists
 
-| Gap                                                           | What has to be built                                                                                                       |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Q in f16 in every attention kernel                            | f32-Q builds of `attention_kv`, `attn_partial`, `attn_decode`, `attn_nc_fa`, and an f32-out Q RoPE (new work, not plan 16) |
-| `native_gemm_fma` summation                                   | The K-quant tile's fix (Kahan-added 32-element partials) applied to the float tile                                         |
-| No f64 ranking of decode GEMV variants, attention, norms, MoE | The S2 ranking tests                                                                                                       |
-| Speed: per-row prefill for most formats, per-row MoE prefill  | Plan 16 S3 to S5, joining the reference only by S12's rule                                                                 |
+| Gap                                                           | What has to be built                                                                                                  |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Q in f16 in every attention kernel                            | f32-Q builds of `attn_kv`, `attn_partial`, `attn_decode`, `attn_nc_fa`, and an f32-out Q RoPE (new work, not plan 16) |
+| `native_gemm_fma` summation                                   | The K-quant tile's fix (Kahan-added 32-element partials) applied to the float tile                                    |
+| No f64 ranking of decode GEMV variants, attention, norms, MoE | The S2 ranking tests                                                                                                  |
+| Speed: per-row prefill for most formats, per-row MoE prefill  | Plan 16 S3 to S5, joining the reference only by S12's rule                                                            |
 
 ### 1.9 What the reference needs from a device
 

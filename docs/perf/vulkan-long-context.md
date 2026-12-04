@@ -161,16 +161,16 @@ GEMM" and "Q4_K GEMV" name the single largest kernel; their `_sk_ag` and `_res`
 variants add more (Qwen3-8B d0 decode: 48.6% for the one kernel, 66.1% with its
 variants).
 
-| Model             | Phase   | d0: device time, top op                                           | d32768: device time, top ops                                                                                    |
-| ----------------- | ------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Qwen3-1.7B        | prefill | 69.9 ms; Q4_K GEMM 52.7%, `attn_flash_warp_bm32` 6.9%             | 369.4 ms; `attn_flash_warp_bm32` 85.2% (11.2 ms a layer), Q4_K GEMM 7.9%                                        |
-| Qwen3-8B          | prefill | 293.1 ms; Q4_K GEMM 62.0%, `attn_flash_warp_bm32` 4.2%            | 1.07 s; `attn_flash_warp_bm32` 76.0% (22.6 ms a layer), Q4_K GEMM 14.5%                                         |
-| gemma-3-4b-it     | prefill | 153.3 ms; Q4_K GEMM 54.7%                                         | 287.3 ms; Q4_K GEMM 21.6%, `attn_partial_bda` 21.5% (window layers), `attn_qk_warp` 21.0%, `attn_pv_warp` 12.7% |
-| ERNIE-4.5-21B-A3B | prefill | 281.3 ms; `expert_gateup` 40.5%, `expert_down` 25.4%              | 661.9 ms; `attn_flash_warp_bm32` 62.6% (14.8 ms a layer), `expert_gateup` 13.5%                                 |
-| Qwen3-1.7B        | decode  | 427.5 ms for 64 tokens; Q4_K GEMV 34.7%, `attention_kv_bda` 18.3% | 1.11 s; `attn_decode` 72.2% (448 µs a layer per token)                                                          |
-| Qwen3-8B          | decode  | 1.10 s; Q4_K GEMV 48.6%                                           | 3.06 s; `attn_decode` 65.2% (865 µs a layer per token)                                                          |
-| gemma-3-4b-it     | decode  | 746.2 ms; Q4_K GEMV 49.4%                                         | 828.4 ms; Q4_K GEMV 44.2%, `attn_decode_hd256` 16.9% (global layers)                                            |
-| ERNIE-4.5-21B-A3B | decode  | 724.0 ms; `native_idm_q4k` 30.3%                                  | 1.78 s; `attn_decode` 42.5% (421 µs a layer per token)                                                          |
+| Model             | Phase   | d0: device time, top op                                      | d32768: device time, top ops                                                                                    |
+| ----------------- | ------- | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| Qwen3-1.7B        | prefill | 69.9 ms; Q4_K GEMM 52.7%, `attn_flash_warp_bm32` 6.9%        | 369.4 ms; `attn_flash_warp_bm32` 85.2% (11.2 ms a layer), Q4_K GEMM 7.9%                                        |
+| Qwen3-8B          | prefill | 293.1 ms; Q4_K GEMM 62.0%, `attn_flash_warp_bm32` 4.2%       | 1.07 s; `attn_flash_warp_bm32` 76.0% (22.6 ms a layer), Q4_K GEMM 14.5%                                         |
+| gemma-3-4b-it     | prefill | 153.3 ms; Q4_K GEMM 54.7%                                    | 287.3 ms; Q4_K GEMM 21.6%, `attn_partial_bda` 21.5% (window layers), `attn_qk_warp` 21.0%, `attn_pv_warp` 12.7% |
+| ERNIE-4.5-21B-A3B | prefill | 281.3 ms; `expert_gateup` 40.5%, `expert_down` 25.4%         | 661.9 ms; `attn_flash_warp_bm32` 62.6% (14.8 ms a layer), `expert_gateup` 13.5%                                 |
+| Qwen3-1.7B        | decode  | 427.5 ms for 64 tokens; Q4_K GEMV 34.7%, `attn_kv_bda` 18.3% | 1.11 s; `attn_decode` 72.2% (448 µs a layer per token)                                                          |
+| Qwen3-8B          | decode  | 1.10 s; Q4_K GEMV 48.6%                                      | 3.06 s; `attn_decode` 65.2% (865 µs a layer per token)                                                          |
+| gemma-3-4b-it     | decode  | 746.2 ms; Q4_K GEMV 49.4%                                    | 828.4 ms; Q4_K GEMV 44.2%, `attn_decode_hd256` 16.9% (global layers)                                            |
+| ERNIE-4.5-21B-A3B | decode  | 724.0 ms; `native_idm_q4k` 30.3%                             | 1.78 s; `attn_decode` 42.5% (421 µs a layer per token)                                                          |
 
 What the profiles say, step 2's inputs (`backlog.md`, B-LONG-CONTEXT-PRIORITY
 and B-LONG-CONTEXT-AUDIT):

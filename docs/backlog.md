@@ -160,7 +160,7 @@ depth 0 are measured; these are not:
   unknown. A smaller model or a shorter `-n` would make it finish.
 - **Ignored probe/bench tests record a decode attention without settling the
   figure.** `attn_decode_parity.rs` (both recorders), `attn_ktile_probe.rs` and
-  `gemm_bench.rs` call `attention_kv_split*` / `attn_live_prologue` without
+  `gemm_bench.rs` call `attn_kv_split*` / `attn_live_prologue` without
   `let _ = be.llc();` first, so a ladder-valued `decode_gqa_heads` settles (and,
   with no kept figure or row, sweeps) inside the open recording, charging the
   sweep to it and skewing a timing probe. The production path settles in
@@ -473,25 +473,22 @@ still open.
 
 **What is pending (in agreed order):**
 
-1. **Rename remaining `attention_kv*` compiled SPIR-V names and `Recorder`
-   methods to `attn_kv*`** (`crates/infr-vulkan/build.rs`, `recorder.rs`,
-   `adapter.rs`, logs/docs, with a `Breaking` note in `CHANGELOG.md`).
-2. **MoE & decode GQA follow-ups:** A/B `mmv_mw.moe_float=false` and profile
+1. **MoE & decode GQA follow-ups:** A/B `mmv_mw.moe_float=false` and profile
    `native_idm_q4k` on `Qwen3-30B-A3B` decode (`tg128`), and A/B
    `attn_split.decode_gqa_heads=auto` ladder at `d0`/`d16384`/`d32768`.
-3. **Fresh full 96-row RX 7900 XTX AMD Windows sweep:** re-run all 96 rows
+2. **Fresh full 96-row RX 7900 XTX AMD Windows sweep:** re-run all 96 rows
    (replacing the `85955f54` snapshot and all 8 previously-clamped 32k
    `Qwen3-30B-A3B` rows), then update `docs/perf/devices/rx7900xtx-amdwin.md`,
    `docs/perf/results.md`, and `README.md`.
-4. **Delete all non-Bonsai cached models** from `~/.cache/huggingface/hub`.
-5. **Switch gears to Bonsai (`Ternary-Bonsai-1.7B`, `8B`, `27B`, and `2.5-27B`
+3. **Delete all non-Bonsai cached models** from `~/.cache/huggingface/hub`.
+4. **Switch gears to Bonsai (`Ternary-Bonsai-1.7B`, `8B`, `27B`, and `2.5-27B`
    `Q2_0`, all already cached locally):**
    - Add `Q2_0` int8 `dp4a` decode & multi-row GEMV (`native_mmv_mrow.comp` +
      `mmv_mw.decode_int8@q2_0`).
    - Add `Q2_0` int8 cooperative-matrix prefill GEMM (`kq_stage.glsl` +
      `native_gemm_i8cm_kq.comp`).
    - Verify and benchmark across the Bonsai 1.7B / 8B / 27B / 2.5-27B lineup.
-6. **Later follow-ups:** A/B `attn_flash.gqa_fold` and `attn_flash.sg_rows` on
+5. **Later follow-ups:** A/B `attn_flash.gqa_fold` and `attn_flash.sg_rows` on
    Linux Mesa RADV, and consider a GQA-grouped non-coopmat split-K kernel for
    `rows * nkv < 64` (e.g. `8B pp2@32k`).
 
@@ -1302,7 +1299,7 @@ it is the AMD Windows driver's `tanh`.
   key one row masks was read for it with p = 0. A row whose sum comes out
   non-finite is summed again with 0 in place of its masked keys' V, as in
   `attn_nc_fa`; bit-identical wherever V is finite.
-  `attention_kv_split_mrows_masked_nonfinite_v` plants the values.
+  `attn_kv_split_mrows_masked_nonfinite_v` plants the values.
 - **Not exposed:** the per-row split-K decode and small-batch kernels walk only
   each row's live keys: `attn_partial.comp` clamps the chunk to
   `[max(base, lo), qpos1)` and `attn_decode.comp` loops over `[j0, j1)` inside
@@ -3553,7 +3550,7 @@ sweep down `seam::ubatch_candidates` / `DENSE_UBATCH_LADDER`; the log says
 `chunk=128`), where resident keeps 1024. With 1024 a 256-token chat prompt is
 one chunk; with 128 it is three, and the later chunks attend to cached rows
 through the split-KV attention (`attn_partial_bda` + `attn_combine`,
-`attn_flash_warp` + `attn_flash_combine`) instead of `attention_kv_bda`, and run
+`attn_flash_warp` + `attn_flash_combine`) instead of `attn_kv_bda`, and run
 their GEMMs at another `m`. Reduction order differs, so the KV rows the prompt
 writes differ in the last bits, and every later row (turn two included) reads
 them. Streaming and the spill themselves change nothing: same chunk, same bits,
@@ -3983,7 +3980,7 @@ oracle) are fixed. Left from them:
   chunk); `matmul_native_cm8` (the Arc opt-in tier, on ANV, which enforces the
   minimum) at a multi-row lm_head; the flash-attention prefill's combine
   (`mpad * nh`, 524,288 at 8192 rows of 64 heads) and `tile_wg`; the split-KV
-  combine in `attention_kv_split_impl` (`rows * nh * 4`, past the limit once
+  combine in `attn_kv_split_impl` (`rows * nh * 4`, past the limit once
   `rows * nh` passes 16,383; whether that path takes so many rows was not
   checked). The fix is `dispatch_wide` plus the flat-index rebuild in each
   shader, which most of these do not have.
@@ -4931,17 +4928,17 @@ they were correct, just slower:
   kept so the output is bit-identical; it is the tuning parameter
   `attn_split.decode_gqa_heads` (B-DECODE-GQA-LEFT,
   `perf/vulkan-long-context.md`).
-- **The LDS-staged K-tile** — the design `recorder.rs`'s
-  `attention_kv_split_impl` comment names ("per-thread full dots, no cross-lane
-  reductions, which is how llama.cpp wins that cell"). Best of four configs is
-  slower than the shipped kernel; the timings and the LDS-budget ladder are in
-  `perf/playbook.md`. Not an implementation miss: the ISA shows **0 cross-lane
-  ops** against `attn_partial_bda`'s 54, so the reduction really is gone — the
-  LDS transpose that buys its removal costs more than the reduction saved,
-  because the K tile has ZERO data reuse (every byte written once, read once)
-  and time is monotone in LDS budget. Survives unwired as
-  `tests/attn_ktile_probe.rs` + `shaders/attn_ktile.comp` because it is the
-  measurement rig for the next attempt.
+- **The LDS-staged K-tile** — the design `recorder.rs`'s `attn_kv_split_impl`
+  comment names ("per-thread full dots, no cross-lane reductions, which is how
+  llama.cpp wins that cell"). Best of four configs is slower than the shipped
+  kernel; the timings and the LDS-budget ladder are in `perf/playbook.md`. Not
+  an implementation miss: the ISA shows **0 cross-lane ops** against
+  `attn_partial_bda`'s 54, so the reduction really is gone — the LDS transpose
+  that buys its removal costs more than the reduction saved, because the K tile
+  has ZERO data reuse (every byte written once, read once) and time is monotone
+  in LDS budget. Survives unwired as `tests/attn_ktile_probe.rs` +
+  `shaders/attn_ktile.comp` because it is the measurement rig for the next
+  attempt.
 
 **What the oracle actually does**, read rather than guessed (`ggml-vulkan.cpp`,
 `get_fa_tuning_params_scalar`, our shape on RDNA3): `path = FA_SCALAR` — coopmat
@@ -6391,22 +6388,22 @@ DiffusionGemma-26B, plus a GPU the user allows them on.
 ### B65 — compute grids that can still exceed `maxComputeWorkGroupCount[0]` (2026-11-12)
 
 The spec guarantees 65,535 workgroups per dimension. The elementwise kernels,
-the KV store / quantise / dequantise family, rope, `qk_norm_rope`,
-`attention_kv`, `attention` and `linear_bf16` now go through `dispatch_wide`,
-and their shaders rebuild the flat index from the 2-D grid; a grid at or below
-the limit is dispatched exactly as before. A default prefill already takes the
-split on every device (`quant_q8` at 512 rows and a 4096-wide layer is 65,536
-groups). `elementwise_ops_split_wide_grids` forces a split for each converted
-kernel and compares every byte, with sentinel bytes past each buffer's end.
-Still on a flat or tiled grid, each needing real shader rework:
+the KV store / quantise / dequantise family, rope, `qk_norm_rope`, `attn_kv`,
+`attention` and `linear_bf16` now go through `dispatch_wide`, and their shaders
+rebuild the flat index from the 2-D grid; a grid at or below the limit is
+dispatched exactly as before. A default prefill already takes the split on every
+device (`quant_q8` at 512 rows and a 4096-wide layer is 65,536 groups).
+`elementwise_ops_split_wide_grids` forces a split for each converted kernel and
+compares every byte, with sentinel bytes past each buffer's end. Still on a flat
+or tiled grid, each needing real shader rework:
 
 | Sites                                                                                                                      | Grid                                                        | Overflows when                                                                 |
 | -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | `matmul_proj_at`, native off / cm8 / f16a / f32a, split-K's main GEMM                                                      | tiles: ⌈m/64⌉·(n/64), or n/128 for the warp tiles, × splits | m = 1,024 with n ≥ 262,144 (only if the vocab head ran over every prefill row) |
 | i8cm (three variants)                                                                                                      | ⌈m/128⌉·(n/16)                                              | m = 1,024 with n > 131,070                                                     |
 | f8cm (two variants), bf16cm                                                                                                | tiles                                                       | not computed                                                                   |
-| `attention_kv_split_impl`                                                                                                  | rows·nh·4, shared memory                                    | rows·nh > 16,383 (small-m decode path)                                         |
-| `attention_kv_split_dyn_inner`                                                                                             | nh·n_chunks, shared memory                                  | nh·n_chunks > 65,535; the adapter's bound on n_chunks was not checked          |
+| `attn_kv_split_impl`                                                                                                       | rows·nh·4, shared memory                                    | rows·nh > 16,383 (small-m decode path)                                         |
+| `attn_kv_split_dyn_inner`                                                                                                  | nh·n_chunks, shared memory                                  | nh·n_chunks > 65,535; the adapter's bound on n_chunks was not checked          |
 | `attention_prefill_flash`, `flash_reg`, `nc_fa`                                                                            | ⌈mpad/bm⌉·nh, shared memory                                 | (mpad/64)·nh > 65,535                                                          |
 | layernorm, softmax, the eager `ops.rs` rmsnorm, `embed_gather`, `dg_eb_sample`, `moe_topk`, `quant_f8_row`, `quant_q8_row` | one workgroup per row                                       | rows > 65,535                                                                  |
 | DeltaNet norm and scan passes, `hyper_mix`, `conv1d_silu_at`, `moe_ep_band_remap`                                          | per the dispatcher                                          | not computed                                                                   |
@@ -10245,7 +10242,7 @@ beyond the 2026-11-11 list:
 - **Shaders:** every in-shader weight decoder against `ggml-quants.c`; the mmq,
   i8cm / f8cm, MLA, lightning-indexer, MoE, DeltaNet, turbo, KV store / quant /
   dequant, sampler, softmax and layernorm bodies; the flash, partial, decode,
-  nc_fa, ktile and `attention_kv` attention kernels.
+  nc_fa, ktile and `attn_kv` attention kernels.
 - **infr-llama:** every graph emitter in `seam/runner.rs` against its llama.cpp
   builder; `seam/mod.rs`, `seam/model.rs`, `seam/sc.rs`, `seam/dsv4_plan.rs`,
   `qwen35.rs`; most of `mtp/`.
@@ -13450,16 +13447,16 @@ op boundary once its estimated work reaches the budget. Plan 12 sections 0d and
   batched MoE expert GEMM (`matmul_mmq_experts`, `matmul_mmq_experts_paged`).
   And the rest: the multi-row GEMVs of the 2-to-16 row band
   (`native_mmv_mrow*`), every other attention kernel (the cooperative-matrix
-  flash prefill, `attention_kv*`, MLA, the split-K decode kernels),
-  convolutions, the DeltaNet and hyper kernels, MoE routing and scatter,
-  embedding gathers, norms and activations. None of the second group was seen
-  heavy in the profiles of plan 12 section 0d (the heaviest untagged dispatch
-  there is under 4 ms, `rope_f16`); the untagged GEMMs were not profiled on a
-  slow device. A model whose prefill is dominated by one of them there gets no
-  cut from the work bound. To add one: tag it where it is recorded, with its
-  FLOPs and `work::Split` (`Flat` only if the shader does not read
-  `gl_NumWorkGroups`, which `record_dispatch` checks against the SPIR-V), and
-  add its kernel to `tests/work_split_parity.rs`.
+  flash prefill, `attn_kv*`, MLA, the split-K decode kernels), convolutions, the
+  DeltaNet and hyper kernels, MoE routing and scatter, embedding gathers, norms
+  and activations. None of the second group was seen heavy in the profiles of
+  plan 12 section 0d (the heaviest untagged dispatch there is under 4 ms,
+  `rope_f16`); the untagged GEMMs were not profiled on a slow device. A model
+  whose prefill is dominated by one of them there gets no cut from the work
+  bound. To add one: tag it where it is recorded, with its FLOPs and
+  `work::Split` (`Flat` only if the shader does not read `gl_NumWorkGroups`,
+  which `record_dispatch` checks against the SPIR-V), and add its kernel to
+  `tests/work_split_parity.rs`.
 - **A batched MoE layer is one op with most of its work untagged.** Checked
   because a submit is only closed between ops: one `Op::MoeFfn` records ONE
   tagged dispatch, the router GEMV (`linear_native`), and its expert GEMMs

@@ -115,8 +115,8 @@ without including `wave64.glsl`.
   kernels where local size is the only, arbitrary, knob; (b) shared-memory tree
   or tiled kernels whose workgroup or tile is a real knob independent of width
   (the `native_gemm_mmq_*` family, `native_gemm_dp4a_kq`, `native_gemm_fma`,
-  `attn_nc_fa`, the tree GEMVs, `linear_*`, `attention_kv`, `lightning_indexer`
-  and others).
+  `attn_nc_fa`, the tree GEMVs, `linear_*`, `attn_kv`, `lightning_indexer` and
+  others).
 
 **Where GCN loses time today [I]:** workgroups of 64 or more already fill each
 wave under the emulation. The waste is workgroups of at most 32 invocations,

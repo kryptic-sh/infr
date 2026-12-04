@@ -485,6 +485,25 @@ RX 9060 XT under RADV and the RX 7900 XTX under both drivers at d0, d16384 and
 d32768, with its bit-identity test against the current default. If neither
 device class gains over `row_own`, withdraw it here with the numbers.
 
+### B-SHADER-NAMING-CLEANUP — normalize legacy Vulkan shader filenames (2026-12-04)
+
+**Kind:** low-priority naming cleanup in `crates/infr-vulkan/shaders/` (and
+their `build.rs` / `gemm.rs` / `shader_builtin_lint.rs` / doc references).
+
+The `.comp` vs `.glsl` split is consistent across all files, but four legacy
+filename patterns drift from the current conventions (`AGENTS.md`, "Naming"):
+
+- **`attention*` vs `attn_*`:** `attention.comp` and `attention_kv.comp` spell
+  out `attention` while the other 22 attention kernels use `attn_*`.
+- **K-quant underscore in `native_gemm_mmq_*`:** `native_gemm_mmq_q2_k.comp` and
+  `native_gemm_mmq_q3_k.comp` use an underscore, while `q4k`, `q5k`, `q6k` (and
+  `native_mmv_id_q4k.comp`) omit it.
+- **Float GEMV/GEMM prefixes:** older float kernels use `linear_*.comp`,
+  `matmul_f32.comp`, and `gemm_*.comp` alongside the newer `native_gemv*.comp` /
+  `native_mmv*.comp` / `native_gemm*.comp` families.
+- **Flash includes:** `flash_rescale.glsl`, `flash_softmax.glsl`, and
+  `flash_vtile.glsl` omit the `attn_` prefix used by `attn_flash_*.comp`.
+
 ### B-PERF-MODEL-SET — the perf A/B set must cover gemma and ternary models (owner, 2026-12-02)
 
 **Kind:** coverage gap in the perf testing; not started. The tuning decisions

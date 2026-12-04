@@ -121,11 +121,13 @@ conventions in use.
 - **Shaders:** a kernel is `<op>.comp`, a shared include `<topic>.glsl`. A
   kernel name is the op followed by its variant suffixes
   (`native_gemm_warp_bf16`, `attn_flash_warp_bm32`, `attn_nc_fa_hd128_g2`,
-  `_bda`, `_pvfull`). GLSL has no namespaces, so every helper function carries
-  its domain as a prefix (`rope_sincos`). Shared numeric functions are
-  `math_<name>` in `math.glsl`, with `<name>` the name of the CPU function in
-  `infr_core::math` they port (`math_tanh`, `math_ln_1p`), so each GPU function
-  names the CPU one its test holds it to.
+  `_bda`, `_pvfull`). Use `attn_` (not `attention_`) for attention kernels, and
+  keep quant suffixes consistent within a family (preferring the canonical
+  lowercase dtype spelling like `q4_k`, `q2_0`). GLSL has no namespaces, so
+  every helper function carries its domain as a prefix (`rope_sincos`). Shared
+  numeric functions are `math_<name>` in `math.glsl`, with `<name>` the name of
+  the CPU function in `infr_core::math` they port (`math_tanh`, `math_ln_1p`),
+  so each GPU function names the CPU one its test holds it to.
 - **Settings:** a tuning parameter is `family.param` (`gemm.kq_fma`,
   `attn_nc_fa.gqa_heads`), with `@format` for a per-format value
   (`mmv_mw.decode_int8@q4_k`); a config key is a dotted path

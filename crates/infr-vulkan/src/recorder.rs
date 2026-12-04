@@ -3410,12 +3410,13 @@ impl<'a> Recorder<'a> {
         self.dispatch(kern, &bufs, 1, &push, groups);
     }
 
-    /// int8 cooperative-matrix prefill GEMM for a K-quant weight (`native_gemm_i8cm_kq.comp`):
-    /// `c[m, n] = qa·Wᵀ` with `qa`/`dact`/`sact` from [`Self::quant_q8`] and the weight read by
-    /// its 64-bit device address `w_addr` from element `w_base`. Writes only the `m` real rows of
-    /// `c`. The adapter dispatches it only once the accumulator-layout probe has recognised
-    /// this device's layout (`VulkanBackend::i8cm_kq_ready`), which picks the build; the shape
-    /// contract is asserted here.
+    /// int8 cooperative-matrix prefill GEMM for a K-quant or `Q2_0` weight
+    /// (`native_gemm_i8cm_kq.comp`): `c[m, n] = qa·Wᵀ` with `qa`/`dact`/`sact` from
+    /// [`Self::quant_q8`] and the weight read by its 64-bit device address `w_addr` from element
+    /// `w_base`. Writes only the `m` real rows of `c`. The adapter dispatches it only once the
+    /// accumulator-layout probe has recognised this device's layout
+    /// (`VulkanBackend::i8cm_kq_ready`), which picks the build; the shape contract is asserted
+    /// here.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn matmul_i8cm_kq(
         &self,
@@ -3434,9 +3435,14 @@ impl<'a> Recorder<'a> {
         let (name, spv) =
             crate::gemm::native_gemm_i8cm_kq_spv(dtype, tile, self.be.i8cm_build_layout())
                 .unwrap_or_else(|| panic!("matmul_i8cm_kq: no int8 coopmat build for {dtype:?}"));
+        let block_align = if dtype == infr_core::DType::Q2_0 {
+            64
+        } else {
+            256
+        };
         assert!(
-            k.is_multiple_of(256) && w_base.is_multiple_of(256),
-            "{name}: k ({k}) and w_base ({w_base}) must be whole K-quant superblocks"
+            k.is_multiple_of(block_align) && w_base.is_multiple_of(block_align),
+            "{name}: k ({k}) and w_base ({w_base}) must be whole weight blocks ({block_align})"
         );
         assert!(
             n.is_multiple_of(tile.rows()) && (k / 32).is_multiple_of(tile.k_blocks()),

@@ -1,0 +1,268 @@
+//! GPU↔host parity for the `Q2_0` int8 cooperative-matrix prefill GEMM
+//! (`native_gemm_i8cm_kq.comp` with `-DFMT_Q2_0`, both `_l` and `_m` tile geometries).
+//!
+//! Drives `Op::Linear` through `Backend::compile` + `Backend::execute` on a `VulkanBackend`
+//! whose int8 cooperative-matrix tier is armed (`VulkanBackend::i8cm_kq_ready`), verifying:
+//! - Both `_m` (64×64, `BK_STEP=4`) and `_l` (128×128, `BK_STEP=2`) tiles are dispatched
+//!   (checked via `VulkanBackend::i8cm_kq_counts()` and `built_kernel_names()`).
+//! - Odd 64-multiples of `K` (e.g. 192 = 3×64, 320 = 5×64) and odd 64-multiples of `w_off`
+//!   (e.g. 64, 192 — placing 18-byte `Q2_0` blocks on 2-mod-4 byte boundaries) route to `_l`
+//!   and match the CPU reference.
+//! - Partial `M` tiles (not multiples of 64 or 128) match the CPU reference and are
+//!   bitwise-deterministic across repeated executions.
+//!
+//! Run:
+//! `INFR_DEV=Vulkan0 cargo test -p infr-vulkan --test i8cm_q2_0_parity -- --ignored --nocapture`
+
+use infr_core::backend::{Backend, Bindings, BufferUsage};
+use infr_core::{DType, Graph, Op, TensorDesc};
+use infr_vulkan::linear::pad_to_u32_align;
+use infr_vulkan::VulkanBackend;
+
+struct Rng(u64);
+impl Rng {
+    fn byte(&mut self) -> u8 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) as u8
+    }
+}
+
+/// Synthetic valid `Q2_0` bank: all 2-bit codes `{0,1,2,3}` (-> `{-1,0,+1,+2}`), small f16 `d`.
+fn synth_q2_0(n_elems: usize, seed: u64) -> Vec<u8> {
+    assert_eq!(n_elems % 64, 0);
+    let mut rng = Rng(seed);
+    let mut out = Vec::with_capacity(n_elems / 64 * 18);
+    for _ in 0..n_elems / 64 {
+        let d = half::f16::from_f32(0.004 + (rng.byte() as f32) * 1e-5).to_le_bytes();
+        out.extend_from_slice(&d);
+        out.extend((0..16).map(|_| rng.byte()));
+    }
+    out
+}
+
+#[derive(Clone, Copy)]
+enum ExpectTile {
+    L,
+    M,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_case(
+    be: &VulkanBackend,
+    label: &str,
+    m: usize,
+    k: usize,
+    n: usize,
+    w_off: usize,
+    expect: ExpectTile,
+    seed: u64,
+) {
+    assert_eq!(k % 64, 0);
+    assert_eq!(w_off % 64, 0);
+
+    let prefix = synth_q2_0(w_off, seed ^ 0xbad0);
+    let rows = synth_q2_0(n * k, seed ^ 0x5eed);
+    let mut bank = Vec::with_capacity(prefix.len() + rows.len());
+    bank.extend_from_slice(&prefix);
+    bank.extend_from_slice(&rows);
+    let padded = pad_to_u32_align(&bank);
+
+    let w_host = infr_gguf::dequant::dequant_block(DType::Q2_0, &rows).unwrap();
+    let x: Vec<f32> = (0..m * k)
+        .map(|i| ((i as f32 * 0.37 + seed as f32 * 0.13).sin()) * (1.0 + (i % 97) as f32 * 0.04))
+        .collect();
+
+    let wb = be.alloc(padded.len(), BufferUsage::Weights).unwrap();
+    be.upload(wb.as_ref(), &padded).unwrap();
+    let xb = be.alloc(x.len() * 4, BufferUsage::Activations).unwrap();
+    be.upload(xb.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+    let yb = be.alloc(m * n * 4, BufferUsage::Readback).unwrap();
+
+    // Graph tensor shape only needs to cover `w_off + n * k` elements.
+    let total_elems = w_off + n * k;
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![m, k], DType::F32));
+    let wi = g.weight(TensorDesc::new(vec![total_elems], DType::Q2_0));
+    let yi = g.output(TensorDesc::new(vec![m, n], DType::F32));
+    g.push(Op::Linear {
+        x: xi,
+        weight: wi,
+        dst: yi,
+        m: m as u32,
+        in_f: k as u32,
+        out_f: n as u32,
+        w_off: w_off as u32,
+    });
+    let plan = be.compile(&g).expect("compile");
+    let mut binds = Bindings::new();
+    binds.bind(xi, xb.as_ref());
+    binds.bind(wi, wb.as_ref());
+    binds.bind(yi, yb.as_ref());
+
+    let before = be.i8cm_kq_counts();
+    be.execute(plan.as_ref(), &binds).expect("execute 1");
+    let after = be.i8cm_kq_counts();
+
+    let mut got1 = vec![0f32; m * n];
+    be.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut got1))
+        .unwrap();
+
+    // Second execution must be bitwise-identical.
+    be.execute(plan.as_ref(), &binds).expect("execute 2");
+    let mut got2 = vec![0f32; m * n];
+    be.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut got2))
+        .unwrap();
+    let ndiff = got1
+        .iter()
+        .zip(&got2)
+        .filter(|(a, b)| a.to_bits() != b.to_bits())
+        .count();
+    assert_eq!(ndiff, 0, "{label}: non-deterministic in {ndiff} elements");
+
+    match expect {
+        ExpectTile::L => {
+            assert!(
+                after.large_tile > before.large_tile,
+                "{label}: expected large tile dispatch, counts before={before:?} after={after:?}"
+            );
+        }
+        ExpectTile::M => {
+            assert!(
+                after.medium_tile > before.medium_tile,
+                "{label}: expected medium tile dispatch, counts before={before:?} after={after:?}"
+            );
+        }
+    }
+
+    // CPU reference: f64 dot of f32 activations and host-dequantized Q2_0 weights.
+    // Because activations are quantized to symmetric int8 per 32-element block by `quant_q8`,
+    // the expected discrepancy against f32 is ~0.3% RMS (and exact against the int8
+    // decomposition, tested in `kq_gemm_tests::i8cm_kq_matches_its_decomposition`).
+    let mut sum_sq_err = 0f64;
+    let mut sum_sq_ref = 0f64;
+    let mut worst_rel_mag = 0f64;
+    for r in 0..m {
+        let xr = &x[r * k..(r + 1) * k];
+        for o in 0..n {
+            let wr = &w_host[o * k..(o + 1) * k];
+            let mut want = 0f64;
+            let mut mag = 0f64;
+            for j in 0..k {
+                let p = xr[j] as f64 * wr[j] as f64;
+                want += p;
+                mag += p.abs();
+            }
+            let g = got1[r * n + o] as f64;
+            assert!(g.is_finite(), "{label}: non-finite output at ({r}, {o})");
+            let err = (g - want).abs();
+            sum_sq_err += err * err;
+            sum_sq_ref += want * want;
+            if mag > 0.0 {
+                worst_rel_mag = worst_rel_mag.max(err / mag);
+            }
+        }
+    }
+    let rel_rms = (sum_sq_err / sum_sq_ref.max(1e-30)).sqrt();
+    eprintln!(
+        "i8cm_q2_0 {label} (m={m} k={k} n={n} w_off={w_off}): rel_rms={rel_rms:.4e} worst_err/mag={worst_rel_mag:.4e}"
+    );
+    assert!(
+        rel_rms < 1.5e-2,
+        "{label}: rel_rms {rel_rms:e} exceeds int8 bound"
+    );
+    assert!(
+        worst_rel_mag < 2.0e-2,
+        "{label}: worst_err/mag {worst_rel_mag:e} exceeds int8 bound"
+    );
+}
+
+/// Probe whether `gemm_i8cm_kq` is armed on `be` by running a small `Q4K` `Op::Linear` and
+/// observing `be.i8cm_kq_counts()`. Avoids a silent skip if `Q2_0` routing itself were broken.
+fn i8cm_kq_armed(be: &VulkanBackend) -> bool {
+    let (m, k, n) = (64usize, 256usize, 64usize);
+    let w = infr_testkit::synth_weight(DType::Q4K, n * k, 1);
+    let wb = be.alloc(w.len(), BufferUsage::Weights).unwrap();
+    be.upload(wb.as_ref(), &w).unwrap();
+    let xb = be.alloc(m * k * 4, BufferUsage::Activations).unwrap();
+    let yb = be.alloc(m * n * 4, BufferUsage::Readback).unwrap();
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![m, k], DType::F32));
+    let wi = g.weight(TensorDesc::new(vec![n, k], DType::Q4K));
+    let yi = g.output(TensorDesc::new(vec![m, n], DType::F32));
+    g.push(Op::Linear {
+        x: xi,
+        weight: wi,
+        dst: yi,
+        m: m as u32,
+        in_f: k as u32,
+        out_f: n as u32,
+        w_off: 0,
+    });
+    let plan = be.compile(&g).expect("compile probe");
+    let mut binds = Bindings::new();
+    binds.bind(xi, xb.as_ref());
+    binds.bind(wi, wb.as_ref());
+    binds.bind(yi, yb.as_ref());
+    let before = be.i8cm_kq_counts();
+    be.execute(plan.as_ref(), &binds).expect("execute probe");
+    let after = be.i8cm_kq_counts();
+    after.large_tile > before.large_tile || after.medium_tile > before.medium_tile
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU with int8 cooperative matrix"]
+fn i8cm_q2_0_tiles_and_odd_k_match_cpu() {
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return;
+    };
+    if !i8cm_kq_armed(&be) {
+        eprintln!("i8cm_q2_0_tiles_and_odd_k_match_cpu: int8 coopmat GEMM not armed — skipped");
+        return;
+    }
+
+    // 1. Medium tile (`_m`, 64×64, BK_STEP=4): partial M (97), K=256, N=128.
+    run_case(&be, "m_partial", 97, 256, 128, 0, ExpectTile::M, 1);
+
+    // 2. Medium tile (`_m`): exact M=64, K=384 (6×64, multiple of 128), N=64, w_off=64.
+    run_case(&be, "m_w_off64", 64, 384, 64, 64, ExpectTile::M, 2);
+
+    // 3. Large tile (`_l`, 128×128, BK_STEP=2): size N from the device's CU count and
+    //    `gemm_i8cm_kq.l_fill_per_cu` so the grid always meets the `_l` fill threshold (even on
+    //    >128-CU GPUs), rounded up to a multiple of 128.
+    let report = be.tuning_report();
+    let cu = report.device.compute_units as usize;
+    let l_fill: usize = report
+        .params
+        .iter()
+        .find(|p| p.key == "gemm_i8cm_kq.l_fill_per_cu")
+        .and_then(|p| p.value.parse().ok())
+        .unwrap_or(2);
+    let m_large = 512usize;
+    let tiles_t = m_large.div_ceil(128);
+    let n_large = (l_fill.saturating_mul(cu).div_ceil(tiles_t).max(2)) * 128;
+    run_case(&be, "l_filled", m_large, 256, n_large, 0, ExpectTile::L, 3);
+
+    // 4. Odd 64-multiple of K (192 = 3×64) + odd 64-multiple w_off (64 = 18 B, 2-mod-4 aligned),
+    //    partial M (135): off M's BK_STEP=4 so adapter falls back to `_l`.
+    run_case(&be, "l_odd_k192", 135, 192, 128, 64, ExpectTile::L, 4);
+
+    // 5. Odd 64-multiple of K (320 = 5×64) + odd 64-multiple w_off (192 = 54 B, 2-mod-4 aligned).
+    run_case(&be, "l_odd_k320", 200, 320, 256, 192, ExpectTile::L, 5);
+
+    let names = be.built_kernel_names();
+    assert!(
+        names
+            .iter()
+            .any(|s| s.starts_with("native_gemm_i8cm_q2_0_l")),
+        "expected native_gemm_i8cm_q2_0_l in built kernels: {names:?}"
+    );
+    assert!(
+        names
+            .iter()
+            .any(|s| s.starts_with("native_gemm_i8cm_q2_0_m")),
+        "expected native_gemm_i8cm_q2_0_m in built kernels: {names:?}"
+    );
+}

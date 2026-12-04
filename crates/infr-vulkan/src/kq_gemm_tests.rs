@@ -83,7 +83,9 @@ mod tests {
                     b[2..4].copy_from_slice(&dmin);
                 }
                 DType::Q6K => b[208..210].copy_from_slice(&d),
-                DType::Q5_0 | DType::Q8_0 | DType::Q4_0 => b[0..2].copy_from_slice(&d),
+                DType::Q5_0 | DType::Q8_0 | DType::Q4_0 | DType::Q2_0 => {
+                    b[0..2].copy_from_slice(&d)
+                }
                 DType::Q4_1 | DType::Q5_1 => {
                     let half_range = if dt == DType::Q4_1 { 7.5 } else { 15.5 };
                     b[0..2].copy_from_slice(&d);
@@ -104,6 +106,7 @@ mod tests {
             DType::Q4K => 16..144,
             DType::Q5K => 16..176,
             DType::Q6K => return vec![0.0; bank.len() / bpb * 8],
+            DType::Q2_0 => return vec![0.0; bank.len() / bpb * 2],
             DType::Q5_0 | DType::Q8_0 | DType::Q4_0 => return vec![0.0; bank.len() / bpb],
             DType::Q4_1 => 4..20,
             DType::Q5_1 => 4..24,
@@ -333,7 +336,7 @@ mod tests {
             return;
         }
         let fx = Fixture::new(be);
-        for dt in [DType::Q4K, DType::Q5K, DType::Q6K] {
+        for dt in [DType::Q4K, DType::Q5K, DType::Q6K, DType::Q2_0] {
             let (wbuf, w_host, mins) = fx.weights(dt);
             let w_addr = wbuf.device_addr().expect("weights carry a device address");
             let outs: Vec<Vec<f32>> = [I8cmTile::L, I8cmTile::M]

@@ -1233,8 +1233,8 @@ pub(crate) static PARAMS: &[Param] = &[
         kind: Kind::Variant,
         ty: Ty::Bool,
         axis: Axis::None,
-        doc: "int8 cooperative-matrix K-quant prefill GEMM (still needs int8 coopmat and the \
-              init-time layout check)",
+        doc: "int8 cooperative-matrix K-quant / Q2_0 prefill GEMM (still needs int8 coopmat and \
+              the init-time layout check)",
         rule: "false (the measured driver's row turns it on)",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.i8cm_kq_enabled),

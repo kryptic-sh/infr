@@ -82,6 +82,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `Q2_0` int8 cooperative-matrix prefill GEMM (`FMT_Q2_0` in
+  `kq_stage.glsl` / `native_gemm_i8cm_kq.comp`)**: adds the 4
+  `native_gemm_i8cm_q2_0_{l,m}{,_gfx12}` SPIR-V builds using 2-byte-aligned word
+  loads (`arena_word` + `half16`) for 18-byte 64-element Bonsai ternary blocks,
+  carry-free SWAR `(q - 1)` signed int8 unpack, and symmetric (no-`Asum`/`Bmin`)
+  scale accumulation; wired into `i8cm_kq_choice` (64-element block alignment
+  with `_l` fallback on odd 64-multiples of `k`) and `Recorder::matmul_i8cm_kq`
+  (RX 7900 XTX, AMD Windows, 3-round ABBAAB: Bonsai 1.7B `pp512@d0` 6,661.2 →
+  12,424.5 t/s, +87%, `pp512@16k` 2,341.3 → 2,802.2 t/s, +20%; Bonsai 8B
+  `pp512@d0` 1,954.4 → 3,431.7 t/s, +76%, `pp512@16k` 797.1 → 997.5 t/s, +25%;
+  Bonsai 2.5-27B `pp512@d0` 556.7 → 966.2 t/s, +74%, `pp512@16k` 463.5 → 729.8
+  t/s, +57%; greedy output identical).
 - **Vulkan `Q2_0` int8 `dp4a` decode & multi-row GEMV (`FMT_Q2_0` in
   `native_mmv_mrow.comp`, tuning qualifier `mmv_mw.decode_int8@q2_0`)**: adds
   the 7 `native_mmv_mrow_q2_0*` SPIR-V builds (`base`, `_m4`, `_o4`, `_o4_m4`,

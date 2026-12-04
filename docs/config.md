@@ -963,15 +963,15 @@ otherwise match nothing); `name` is a free substring and cannot be checked.
 
 **`rows = false` means generic defaults only, everywhere.** It drops every
 built-in row, including the two the AMD proprietary driver's GEMM choices come
-from: on that driver it turns off the int8 cooperative-matrix K-quant prefill
-GEMM and the compute-unit-scaled split-K window, so prefill takes the f16
-coopmat GEMM — about a third slower pp512 on the RX 7900 XTX (11.9k against 7.5k
-t/s on Qwen3-1.7B Q4_K_M when that GEMM landed). On an integrated Intel Xe1 GPU
-(Xe-LP and Xe-LPG) under ANV it puts the non-coopmat prefill GEMMs back on one
-int8 code, which fails gemma-3's tolerance rows there, and the K-quant ones back
-on the dp4a tile, which ran pp512 about 3.8x slower there on Qwen3-1.7B Q4_K_M.
-`infr tune show` says `rows: off` when it is set. To drop just one row, use
-`disable` with its id.
+from: on that driver it turns off the int8 cooperative-matrix K-quant / `Q2_0`
+prefill GEMM and the compute-unit-scaled split-K window, so prefill takes the
+f16 coopmat GEMM — about a third slower pp512 on the RX 7900 XTX (11.9k against
+7.5k t/s on Qwen3-1.7B Q4_K_M when that GEMM landed). On an integrated Intel Xe1
+GPU (Xe-LP and Xe-LPG) under ANV it puts the non-coopmat prefill GEMMs back on
+one int8 code, which fails gemma-3's tolerance rows there, and the K-quant ones
+back on the dp4a tile, which ran pp512 about 3.8x slower there on Qwen3-1.7B
+Q4_K_M. `infr tune show` says `rows: off` when it is set. To drop just one row,
+use `disable` with its id.
 
 **`tuning.file` paths.** A relative path in a config file is relative to that
 config file's folder; from `INFR_TUNE_FILE` or `--set` it is relative to the

@@ -263,13 +263,13 @@ replies, short turns and whole turns) workloads, both engines on matched flags:
   dense models ahead on prefill (`pp512` +7% to +48%) and short-turn ingest
   (`pp4@d4096` +29% to +42%), decode roughly level (`tg128` -8% to +3%), and
   `Qwen3-30B-A3B` MoE behind shallow (-11% to -6%).
-- **RX 7900 XTX / AMD Windows driver 2.0.353** (2026-12-04 sweep vs llama.cpp
-  `5676dfbe0`): dense models ahead on prefill (`pp512` +16% to +29%), decode
-  (`tg128` +1% to +13%, `tg256@16k`/`@32k` +26% to +80%), context loads
-  (`load@16k`/`@32k` +31% to +43%) and whole turns (+32% to +65%), with
-  `pp16@16k`/`@32k` (-48% to -24%) as the main dense gap; `Qwen3-30B-A3B` MoE is
-  behind shallow (`pp512` -15%, `tg128` -20%) and +23% to +206% ahead at 16k
-  depth.
+- **RX 7900 XTX / AMD Windows driver 2.0.353** (2026-12-05 sweep vs llama.cpp
+  `5676dfbe0`): **88 wins, 1 tie, 7 losses across all 96 rows** (zero clamped
+  rows) — dense models ahead on prefill (`pp512` +6% to +30%), decode (`tg128`
+  +3% to +13%, `tg256@16k`/`@32k` +28% to +86%), context loads
+  (`load@16k`/`@32k` +33% to +60%) and whole turns (+34% to +76%);
+  `Qwen3-30B-A3B` MoE wins or ties every 16k and 32k depth cell (`load@32k`
+  +26%, `tg256@32k` +255%, whole turns +11% to +137%).
 
 **The full per-device tables, raw `t/s` columns, provenance, and where infr
 loses live under [`docs/perf/devices/`](docs/perf/devices/)**

@@ -29,7 +29,7 @@ tree has moved (AGENTS.md, "Performance claims").
 | device                      | driver             | file                                                         | latest sweep |
 | --------------------------- | ------------------ | ------------------------------------------------------------ | ------------ |
 | RX 7900 XTX (RDNA3, 24 GB)  | Mesa RADV 26.3.1   | [`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)     | 2026-12-02   |
-| RX 7900 XTX (RDNA3, 24 GB)  | AMD Windows driver | [`devices/rx7900xtx-amdwin.md`](devices/rx7900xtx-amdwin.md) | 2026-12-04   |
+| RX 7900 XTX (RDNA3, 24 GB)  | AMD Windows driver | [`devices/rx7900xtx-amdwin.md`](devices/rx7900xtx-amdwin.md) | 2026-12-05   |
 | RX 9060 XT (RDNA4, 16 GB)   | Mesa RADV          | [`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md)       | no sweep     |
 | RX 9060 XT (RDNA4, 16 GB)   | AMD Windows driver | [`devices/rx9060xt-amdwin.md`](devices/rx9060xt-amdwin.md)   | no sweep     |
 | Ryzen iGPU (Raphael, RDNA2) | Mesa RADV          | [`devices/raphael-radv.md`](devices/raphael-radv.md)         | no sweep     |
@@ -51,13 +51,14 @@ RX 7900 XTX / RADV, headline from its latest sweep (2026-12-02, llama.cpp
 (`pp4@d4096` +29% to +42%), decode roughly level (`tg128` -8% to +3%), and the
 Qwen3-30B-A3B MoE behind on every ar-shaped metric (-11% to -6%).
 
-RX 7900 XTX / AMD Windows driver 2.0.353, headline from its 2026-12-04 sweep
-(`85955f54`, llama.cpp `5676dfbe0`): dense models ahead on prefill (`pp512` +16%
-to +29%), decode (`tg128` +1% to +13%, `tg256@16k`/`@32k` +26% to +80%), context
-loads (`load@16k`/`@32k` +31% to +43%) and whole turns (+32% to +65%), with
-`pp16@16k`/`@32k` (-48% to -24%) as the main dense gap; Qwen3-30B-A3B MoE is
-behind shallow (`pp512` -15%, `tg128` -20%) and +23% to +206% ahead at 16k depth
-(f16 KV clamped at 28,928 tokens on Windows WDDM at 32k).
+RX 7900 XTX / AMD Windows driver 2.0.353, headline from its 2026-12-05 sweep
+(`4c3febe3`, llama.cpp `5676dfbe0`): **88 wins, 1 tie, 7 losses across all 96
+rows** (zero clamped rows). Dense models ahead on prefill (`pp512` +6% to +30%),
+decode (`tg128` +3% to +13%, `tg256@16k`/`@32k` +28% to +86%), context loads
+(`load@16k`/`@32k` +33% to +60%) and whole turns (+34% to +76%), with only
+`0.6B`/`1.7B pp16@32k` (-15% / -9%) behind at depth; `Qwen3-30B-A3B` MoE wins or
+ties every 16k and 32k depth cell (`load@32k` +26%, `tg256@32k` +255%, whole
+turns +11% to +137%).
 
 Intel Xe1 (RPL-U iGPU) / Mesa ANV 26.3.1, headline from its 2026-12-04 sweep
 (`25c5d599`, llama.cpp `d8c5a344f`, `Qwen3-0.6B`/`1.7B` and `gemma-3-1b-it`

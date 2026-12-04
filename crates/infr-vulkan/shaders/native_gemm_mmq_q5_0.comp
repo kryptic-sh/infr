@@ -23,10 +23,12 @@ const uint BM = BM_TILE; // row tile — 64 default, EXPERT_GRID batched-MoE cal
 const uint BN = 64u;
 const uint BLK = 32u;       // Q5_0 block == the activation's 32-block, exactly
 const uint WPB = BLK / 4u;  // 8 packed-int8 u32 words per 32-block
+const uint BK_BLKS = 4u;    // 4 blocks (128 K elements) staged per barrier
+const uint TILE_V = BK_BLKS * (WPB / 4u); // 8 uvec4s per row per K-tile
 const uint TM = 4u;
 const uint TN = 4u;
-const uint THREADS = (BM / TM) * (BN / TN); // 256
-const uint SP = WPB + 1u;
+const uint THREADS = (BM / TM) * (BN / TN); // 256 (BM=64) or 128 (BM=32)
+const uint SP = BK_BLKS * WPB + 1u;         // 33 (padded by 1 word to avoid bank conflicts)
 
 layout(local_size_x = THREADS, local_size_y = 1, local_size_z = 1) in;
 #ifdef PAGED
@@ -37,7 +39,7 @@ layout(push_constant) uniform PC {
 } pc;
 #elif defined(STREAMED)
 // -DSTREAMED (resident-BDA): the stacked weight tensor lives in a resident BDA arena at the 64-bit
-// base passed as arena_lo/arena_hi — same rb() pointer read as PAGED but with NO LUT and NO slot
+// base passed as arena_lo/arena_hi — same pointer read as PAGED but with NO LUT and NO slot
 // stride (the base already points at THIS tensor). Under EXPERT_GRID, pc.m is the per-expert
 // BYTE stride applied on the pointer; pc.w_base keeps only the small within-bank element offset.
 // Additive: non-STREAMED builds are byte-identical.
@@ -47,7 +49,9 @@ layout(push_constant) uniform PC {
 #else
 layout(push_constant) uniform PC { uint m; uint n; uint k; uint w_base; } pc;
 #endif
-layout(binding = 0) readonly buffer QA { uint qa[]; };          // [m, k/4] packed int8 activations
+// [m, k/4] packed int8 activations, read 16 bytes at a time: a row's block of WPB words starts on
+// a 16-byte boundary (k%32 ⇒ kw%8), so staging issues 128-bit loads.
+layout(binding = 0) readonly buffer QA4 { uvec4 qa4[]; };
 layout(binding = 1) readonly buffer DA { float16_t dact[]; };   // [m, k/32]
 #if !defined(PAGED) && !defined(STREAMED)
 layout(binding = 2) readonly buffer WB { uint nw[]; };          // stacked Q5_0 weight bytes
@@ -55,7 +59,7 @@ layout(binding = 2) readonly buffer WB { uint nw[]; };          // stacked Q5_0 
 #ifdef PAGED
 // PAGED (implies EXPERT_GRID): `nw` is a GpuPager arena of uniform slots; see
 // native_gemm_mmq_q2_k.comp's PAGED doc (word base not slot index, pc.w_base = layer_base, pc.m
-// unused, rb() chokepoint).
+// unused).
 layout(binding = 3) readonly buffer LUT { uint lut[]; };
 layout(binding = 4) readonly buffer CNT { uint counts[]; };
 layout(binding = 5) readonly buffer OFF { uint offsets[]; };
@@ -71,7 +75,7 @@ layout(binding = 4) readonly buffer OFF { uint offsets[]; };
 layout(binding = 5) writeonly buffer CB { float c[]; };         // [n_pairs, n] packed
 #else
 #ifdef ACT_LO
-layout(binding = 3) readonly buffer QL { uint qlo[]; };          // [m, k/4] second codes
+layout(binding = 3) readonly buffer QL4 { uvec4 qlo4[]; };      // [m, k/4] second codes
 layout(binding = 4) writeonly buffer CB { float c[]; };         // [m, n]
 #else
 layout(binding = 3) writeonly buffer CB { float c[]; };         // [m, n]
@@ -90,32 +94,26 @@ shared uint As[BM * SP];
 shared uint As2[BM * SP];
 #endif
 shared uint Bs[BN * SP];
-shared float Bdl[BN];
+shared float Bdl[BN * BK_BLKS];
 
 #if defined(PAGED) || defined(STREAMED)
 // Arena read via 64-bit device address (see native_weight_addr.glsl): `w_addr` (set in main) is
-// this expert's slot byte base; rb() reads a byte through it. The LUT stores the SLOT INDEX,
-// scaled onto the arena base with a 64-bit multiply (replaces the u32 word-base SSBO read).
+// this expert's slot byte base. The LUT stores the SLOT INDEX, scaled onto the arena base with a
+// 64-bit multiply (replaces the u32 word-base SSBO read).
 #include "native_weight_addr.glsl"
-uint rb(uint byte) { return (arena_word(byte >> 2) >> ((byte & 3u) * 8u)) & 0xFFu; }
+uvec2 rw2(uint wi) { return arena_word2(wi); }
+uvec4 rw4(uint wi) { return arena_word4(wi); }
 #else
-uint rb(uint byte) { return (nw[byte >> 2] >> ((byte & 3u) * 8u)) & 0xFFu; }
+uvec2 rw2(uint wi) { return uvec2(nw[wi], nw[wi + 1u]); }
+uvec4 rw4(uint wi) { return uvec4(nw[wi], nw[wi + 1u], nw[wi + 2u], nw[wi + 3u]); }
 #endif
-uint ru16(uint byte) { return rb(byte) | (rb(byte + 1u) << 8u); }
-uint ru32(uint byte) {
-    return rb(byte) | (rb(byte + 1u) << 8u) | (rb(byte + 2u) << 16u) | (rb(byte + 3u) << 24u);
-}
 float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
-// Q5_0 element `j` (0..31) of the block at byte offset `bd`: 4-bit nibble (qs, 16 bytes at bd+6)
-// plus the 5th bit from `qh` (the 32-bit field at bd+2) — see native_decode.glsl's FMT_Q5_0.
-uint q5elem(uint bd, uint qh, uint j) {
-    if (j < 16u) {
-        uint xh0 = ((qh >> j) << 4u) & 0x10u;
-        return (rb(bd + 6u + j) & 0xFu) | xh0;
-    }
-    uint jj = j - 16u;
-    uint xh1 = (qh >> (jj + 12u)) & 0x10u;
-    return (rb(bd + 6u + jj) >> 4u) | xh1;
+// Pack 4 Q5_0 nibbles (in the low 4 bits of each byte of `n4`) and their inverted 5th bits
+// (`inv_h4` = (~qh >> shift) & 0xF) into 4 centered signed-int8 bytes (`(nib | (h << 4)) - 16`):
+// bit4==1 → 0x00|nib, bit4==0 (inv==1) → 0xF0|nib.
+uint pack_q5_4(uint n4, uint inv_h4) {
+    uint sign_hi = ((inv_h4 * 0x02040810u) & 0x10101010u) * 0x0Fu;
+    return n4 | sign_hi;
 }
 
 void main() {
@@ -123,7 +121,7 @@ void main() {
     w_addr = arena_base(pc.arena_lo, pc.arena_hi); // resident tensor base byte address; NO LUT/slot multiply
 #endif
     uint nblk = pc.k / BLK;
-    uint kw = pc.k / 4u;
+    uint kw4 = pc.k / 16u;
     uint tilesN = pc.n / BN;
 #ifdef EXPERT_GRID
     uint ex = gl_WorkGroupID.y;
@@ -165,86 +163,123 @@ void main() {
     [[unroll]] for (uint i = 0u; i < TM; i++)
         [[unroll]] for (uint j = 0u; j < TN; j++) acc[i][j] = 0.0;
 
-    for (uint blk = 0u; blk < nblk; blk++) {
-        // stage activations: BM rows × WPB packed words (rows ≥ m read garbage, output ignored)
-        for (uint idx = li; idx < BM * WPB; idx += THREADS) {
-            uint r = idx / WPB;
-            uint p = idx % WPB;
-            As[r * SP + p] = qa[(wgRow + r) * kw + blk * WPB + p];
+    for (uint blk = 0u; blk < nblk; blk += BK_BLKS) {
+        uint bcount = min(BK_BLKS, nblk - blk);
+        uint valid_v = bcount * 2u;
+        // stage activations: BM rows × (bcount * WPB) packed words via 128-bit loads
+        // (rows ≥ m read garbage, output ignored)
+        [[unroll]] for (uint idx = li; idx < BM * TILE_V; idx += THREADS) {
+            uint r = idx / TILE_V;
+            uint v = idx % TILE_V;
+            if (v < valid_v) {
+                uint gi = (wgRow + r) * kw4 + blk * 2u + v;
+                uvec4 a = qa4[gi];
+                uint o = r * SP + v * 4u;
+                As[o] = a.x;
+                As[o + 1u] = a.y;
+                As[o + 2u] = a.z;
+                As[o + 3u] = a.w;
 #ifdef ACT_LO
-            As2[r * SP + p] = qlo[(wgRow + r) * kw + blk * WPB + p];
+                uvec4 a2 = qlo4[gi];
+                As2[o] = a2.x;
+                As2[o + 1u] = a2.y;
+                As2[o + 2u] = a2.z;
+                As2[o + 3u] = a2.w;
 #endif
-        }
-        // per-col scale for this block (Q5_0: one f16 scale per 32-element block, no sub-scale)
-        for (uint cc = li; cc < BN; cc += THREADS) {
-            uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
-            uint bd = (gelem / 32u) * 22u;
-            Bdl[cc] = f16tof32(ru16(bd));
-        }
-        // stage weights: BN cols × WPB words — unpack nibble+highbit, center by -16 into signed
-        // int8 (same convention as Q6_K's `q-32` centering).
-        for (uint idx = li; idx < BN * WPB; idx += THREADS) {
-            uint cc = idx / WPB;
-            uint p = idx % WPB;
-            uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
-            uint bd = (gelem / 32u) * 22u;
-            uint qh = ru32(bd + 2u);
-            uint packed = 0u;
-            [[unroll]] for (uint b = 0u; b < 4u; b++) {
-                uint val = q5elem(bd, qh, p * 4u + b);
-                packed |= (uint(int(val) - 16) & 0xFFu) << (b * 8u);
             }
-            Bs[cc * SP + p] = packed;
+        }
+        // stage weights + per-block scales: 1 Q5_0 block (22 bytes, always 2-byte aligned) per
+        // thread per iteration. For both bd%4==0 and bd%4==2, byte bd+21 lies inside word wi+5,
+        // so 6 words (b128 + b64) cover the whole block with zero out-of-bounds reads.
+        [[unroll]] for (uint bidx = li; bidx < BN * BK_BLKS; bidx += THREADS) {
+            uint cc = bidx / BK_BLKS;
+            uint kb = bidx % BK_BLKS;
+            if (kb < bcount) {
+                uint gelem = wbase + (wgCol + cc) * pc.k + (blk + kb) * BLK;
+                uint bd = (gelem / 32u) * 22u;
+                uint wi = bd >> 2u;
+                uvec4 wa = rw4(wi);
+                uvec2 wb = rw2(wi + 4u);
+                uint d, qh, q0, q1, q2, q3;
+                if ((bd & 2u) == 0u) {
+                    d = wa.x & 0xFFFFu;
+                    qh = (wa.x >> 16u) | (wa.y << 16u);
+                    q0 = (wa.y >> 16u) | (wa.z << 16u);
+                    q1 = (wa.z >> 16u) | (wa.w << 16u);
+                    q2 = (wa.w >> 16u) | (wb.x << 16u);
+                    q3 = (wb.x >> 16u) | (wb.y << 16u);
+                } else {
+                    d = wa.x >> 16u;
+                    qh = wa.y;
+                    q0 = wa.z;
+                    q1 = wa.w;
+                    q2 = wb.x;
+                    q3 = wb.y;
+                }
+                Bdl[cc * BK_BLKS + kb] = f16tof32(d);
+                uint nqh = ~qh;
+                uint bo = cc * SP + kb * WPB;
+                Bs[bo + 0u] = pack_q5_4(q0 & 0x0F0F0F0Fu, nqh & 0xFu);
+                Bs[bo + 1u] = pack_q5_4(q1 & 0x0F0F0F0Fu, (nqh >> 4u) & 0xFu);
+                Bs[bo + 2u] = pack_q5_4(q2 & 0x0F0F0F0Fu, (nqh >> 8u) & 0xFu);
+                Bs[bo + 3u] = pack_q5_4(q3 & 0x0F0F0F0Fu, (nqh >> 12u) & 0xFu);
+                Bs[bo + 4u] = pack_q5_4((q0 >> 4u) & 0x0F0F0F0Fu, (nqh >> 16u) & 0xFu);
+                Bs[bo + 5u] = pack_q5_4((q1 >> 4u) & 0x0F0F0F0Fu, (nqh >> 20u) & 0xFu);
+                Bs[bo + 6u] = pack_q5_4((q2 >> 4u) & 0x0F0F0F0Fu, (nqh >> 24u) & 0xFu);
+                Bs[bo + 7u] = pack_q5_4((q3 >> 4u) & 0x0F0F0F0Fu, (nqh >> 28u) & 0xFu);
+            }
         }
         barrier();
 
-        int qsum[TM][TN];
-        [[unroll]] for (uint i = 0u; i < TM; i++)
-            [[unroll]] for (uint j = 0u; j < TN; j++) qsum[i][j] = 0;
-#ifdef ACT_LO
-        int qsum2[TM][TN];
-        [[unroll]] for (uint i = 0u; i < TM; i++)
-            [[unroll]] for (uint j = 0u; j < TN; j++) qsum2[i][j] = 0;
-#endif
-        [[unroll]] for (uint p = 0u; p < WPB; p++) {
-            int av[TM];
-            int bv[TN];
-            [[unroll]] for (uint i = 0u; i < TM; i++) av[i] = int(As[(tr * TM + i) * SP + p]);
-            [[unroll]] for (uint j = 0u; j < TN; j++) bv[j] = int(Bs[(tc * TN + j) * SP + p]);
+        for (uint kb = 0u; kb < bcount; kb++) {
+            uint col0 = kb * WPB;
+            int qsum[TM][TN];
             [[unroll]] for (uint i = 0u; i < TM; i++)
-                [[unroll]] for (uint j = 0u; j < TN; j++)
-                    qsum[i][j] = dotPacked4x8AccSatEXT(av[i], bv[j], qsum[i][j]);
+                [[unroll]] for (uint j = 0u; j < TN; j++) qsum[i][j] = 0;
 #ifdef ACT_LO
-            [[unroll]] for (uint i = 0u; i < TM; i++) av[i] = int(As2[(tr * TM + i) * SP + p]);
+            int qsum2[TM][TN];
             [[unroll]] for (uint i = 0u; i < TM; i++)
-                [[unroll]] for (uint j = 0u; j < TN; j++)
-                    qsum2[i][j] = dotPacked4x8AccSatEXT(av[i], bv[j], qsum2[i][j]);
+                [[unroll]] for (uint j = 0u; j < TN; j++) qsum2[i][j] = 0;
 #endif
-        }
-
-        float dval[TM];
-        [[unroll]] for (uint i = 0u; i < TM; i++)
-            dval[i] = float(dact[(wgRow + tr * TM + i) * nblk + blk]);
-        [[unroll]] for (uint j = 0u; j < TN; j++) {
-            float dl = Bdl[tc * TN + j];
-            [[unroll]] for (uint i = 0u; i < TM; i++) {
-                acc[i][j] += dval[i] * dl * float(qsum[i][j]);
+            [[unroll]] for (uint p = 0u; p < WPB; p++) {
+                int av[TM];
+                int bv[TN];
+                [[unroll]] for (uint i = 0u; i < TM; i++) av[i] = int(As[(tr * TM + i) * SP + col0 + p]);
+                [[unroll]] for (uint j = 0u; j < TN; j++) bv[j] = int(Bs[(tc * TN + j) * SP + col0 + p]);
+                [[unroll]] for (uint i = 0u; i < TM; i++)
+                    [[unroll]] for (uint j = 0u; j < TN; j++)
+                        qsum[i][j] = dotPacked4x8AccSatEXT(av[i], bv[j], qsum[i][j]);
+#ifdef ACT_LO
+                [[unroll]] for (uint i = 0u; i < TM; i++) av[i] = int(As2[(tr * TM + i) * SP + col0 + p]);
+                [[unroll]] for (uint i = 0u; i < TM; i++)
+                    [[unroll]] for (uint j = 0u; j < TN; j++)
+                        qsum2[i][j] = dotPacked4x8AccSatEXT(av[i], bv[j], qsum2[i][j]);
+#endif
             }
-        }
-#ifdef ACT_LO
-        // The second code's term on the first's scale, then scaled down to its own step.
-        [[unroll]] for (uint i = 0u; i < TM; i++) {
+
+            float dval[TM];
+            [[unroll]] for (uint i = 0u; i < TM; i++)
+                dval[i] = float(dact[(wgRow + tr * TM + i) * nblk + (blk + kb)]);
             [[unroll]] for (uint j = 0u; j < TN; j++) {
-                acc[i][j] += dval[i] * Bdl[tc * TN + j] * float(qsum2[i][j]) * (1.0 / QUANT_Q8_LO_DIV);
+                float dl = Bdl[(tc * TN + j) * BK_BLKS + kb];
+                [[unroll]] for (uint i = 0u; i < TM; i++) {
+                    acc[i][j] += dval[i] * dl * float(qsum[i][j]);
+                }
             }
-        }
+#ifdef ACT_LO
+            // The second code's term on the first's scale, then scaled down to its own step.
+            [[unroll]] for (uint i = 0u; i < TM; i++) {
+                [[unroll]] for (uint j = 0u; j < TN; j++) {
+                    acc[i][j] += dval[i] * Bdl[(tc * TN + j) * BK_BLKS + kb] * float(qsum2[i][j]) * (1.0 / QUANT_Q8_LO_DIV);
+                }
+            }
 #endif
-        // Placed AFTER the shared-scale reads above (Bdl/Bmm), not after the qsum loop: every
-        // shared read of this iteration (As/Bs in qsum AND the per-col scales here) must complete
-        // before any thread loops around and restages — a barrier between qsum and this block let
-        // a fast thread overwrite Bdl/Bmm while a slow one was still reading them (data race,
-        // exposed by the BN=128 wide tile's fuller occupancy; nondeterministic expert GEMM output).
-        barrier();
+        }
+        // Placed AFTER all shared reads (As/Bs and Bdl across kb=0..bcount), so no fast thread
+        // overwrites shared memory while a slower one is still reading it. Condition is uniform.
+        if (blk + BK_BLKS < nblk) {
+            barrier();
+        }
     }
 
     [[unroll]] for (uint i = 0u; i < TM; i++) {

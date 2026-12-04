@@ -647,6 +647,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     `decode logit_dev_max` improved `0.01119` → `0.01062`; `gemma-3-1b-it` had
     zero regressions with `gpu`/`gpu-ub32` `prefill kl_mean` improving
     `0.009445` → `0.008699` vs `0.027`; `docs/perf/devices/mx550.md`).
+- **4-block K-tiled vectorized staging in `native_gemm_mmq_q5_0.comp` and
+  `native_gemm_mmq_q8_0.comp`.** Both shaders now stage 4 K-blocks
+  (`BK_BLKS = 4`, 128 elements, `SP = 33`, under 32 KB shared memory with and
+  without `ACT_LO`) per barrier with 128-bit `uvec4` activation loads
+  (`qa4`/`qlo4`) and word-level block weight loads
+  (`arena_word4`/`arena_word2`/`arena_word`, one block per thread per iteration
+  with SWAR Q5_0 unpacking, handling any `k % 32 == 0` and both `bd % 4 == 0` /
+  `bd % 4 == 2` block alignments) while keeping the exact bit-identical inner
+  dp4a and scale-accumulation order. Verified against exact host f64
+  decompositions across plain, `-DACT_LO`, and `EXPERT_GRID` (`BM = 64` and
+  `BM = 32`) builds at `k = 96, 160, 1152` and `w_base = 0, 32` on both
+  `Vulkan0` and `Vulkan1`
+  (`kq_gemm_tests::tests::q5_0_and_q8_0_mmq_match_decomposition_across_k_tilings_and_alignments`),
+  and 100% bit-identical on `infr tune check` (`INFR_TOL_REFCACHE=on`, `0`
+  metric differences across all 164 metrics on each GPU, `PASS`, `0` greedy
+  token misses). Means of 3 alternated rounds with round 2 flipped under
+  `agent-lock perf` against `0aa27fb7` on `gemma-3-1b-it` `Q4_K_M` (f16 KV):
+  - NVIDIA MX550 (`Vulkan1`, driver `620.73.04`): `pp512` `865.7` → `1067.7 t/s`
+    (`+23.3%`), `pp8192` `691.5` → `863.9 t/s` (`+24.9%`), `pp16384` `708.4` →
+    `866.2 t/s` (`+22.3%`; `docs/perf/devices/mx550.md`).
+  - Intel Xe1 (`Vulkan0`, Mesa ANV `26.3.1`): `pp512` `371.8` → `577.5 t/s`
+    (`+55.3%`), `pp8192` `320.2` → `462.7 t/s` (`+44.5%`), `pp16384` `288.3` →
+    `398.6 t/s` (`+38.3%`; `docs/perf/devices/xe1-anv.md`).
 
 ### Fixed
 

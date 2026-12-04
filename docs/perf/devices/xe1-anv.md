@@ -108,7 +108,7 @@ above) are omitted as too slow at depth on this 15 W part.
   `Qwen3-0.6B`, -41% on `Qwen3-1.7B`, and -56% on `gemma-3-1b-it` (the Xe1 row
   turns `gemm.dp4a_kq` off and runs the scalar K-quant GEMM).
 
-## Post-sweep tuning A/Bs (2026-12-04)
+## Post-sweep A/Bs (2026-12-04)
 
 Measured on a release build of `d48e9b9c` after the 2026-12-04 sweep above
 (`25c5d599`), under Mesa ANV 26.3.1 (`driverVersion 0x6803001`, i915), f16 KV,
@@ -183,6 +183,25 @@ reference (moving `m <= 16` short prompts from two-code `mmq_lo` to one-code
 (`0.520`), `prefill kl_mean` `4.239e-5` → `0.006090` (`0.027`),
 `prefill logit_dev_max` `0.002796` → `0.02405` (`0.150`), `prefill rank_max` `0`
 → `1` (`5`), `prefill topk_cos_min` `0.9989` → `0.9566` (`0.7106`).
+
+### 4-block K-tiled vectorized Q5_0 and Q8_0 MMQ (`native_gemm_mmq_q5_0.comp`, `native_gemm_mmq_q8_0.comp`)
+
+Measured on a release build of the 4-block K-tiled vectorized MMQ shaders
+against baseline `0aa27fb7` under Mesa ANV 26.3.1 (`driverVersion 0x6803001`,
+i915), f16 KV, `--config <empty>`, and `agent-lock perf`, three alternated
+rounds per cell with round 2 flipped. Command:
+`infr --config <empty> bench --dev Vulkan0 gemma-3-1b-it-Q4_K_M.gguf -p N -n 0 -r R`
+(default llama-bench workload).
+
+| Model         | Quant  | Shape         | Baseline `0aa27fb7` (3 rounds, mean) | 4-block K-tiled MMQ (3 rounds, mean) |   diff |
+| ------------- | ------ | ------------- | -----------------------------------: | -----------------------------------: | -----: |
+| gemma-3-1b-it | Q4_K_M | pp512 (r=3)   |        372.0/371.7/371.7 (371.8 t/s) |        577.9/576.7/578.0 (577.5 t/s) | +55.3% |
+| gemma-3-1b-it | Q4_K_M | pp8192 (r=1)  |        320.3/319.7/320.5 (320.2 t/s) |        462.5/462.8/462.9 (462.7 t/s) | +44.5% |
+| gemma-3-1b-it | Q4_K_M | pp16384 (r=1) |        288.4/288.3/288.3 (288.3 t/s) |        398.7/398.5/398.6 (398.6 t/s) | +38.3% |
+
+**Tolerance (`infr tune check --dev Vulkan0`, `INFR_TOL_REFCACHE=on`):** 100%
+bit-identical to baseline `0aa27fb7` on `gemma-3-1b-it-Q4_K_M.gguf` (0 metric
+differences across all 164 metrics, PASS, 0 greedy token misses).
 
 ## Earlier point measurements
 

@@ -86,6 +86,13 @@
   measured and on which devices, in the parameter's docs and the backlog. A
   kernel is removed only once the hardware it could serve is well covered and it
   is known for a fact to be of no use there.
+- Make kernel shapes and tiers tunable per hardware. Every new GPU kernel
+  variant, tile geometry, split-K / chunking policy, or dispatch threshold must
+  be exposed through `crates/infr-vulkan/src/tuning/` (`families.rs` +
+  `table.toml` + `.toml` fixture snapshots + `docs/config.md` and
+  `infr.example.toml`) rather than hardcoded to one device class. Keep safe
+  defaults for untested GPUs and enable hardware-specific shapes via device or
+  class rows in `table.toml` once verified and measured on that hardware.
 - Do not shy away from a large refactor when it is worth it for correctness, for
   performance, or for both. Say what it buys, and verify it: a test that can
   fail for correctness, a measurement for performance.

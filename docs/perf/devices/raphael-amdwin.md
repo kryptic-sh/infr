@@ -1,16 +1,84 @@
 # Ryzen 9 9950X3D iGPU (Raphael, RDNA2, 2 CU) — AMD Windows driver
 
-Performance figures recorded on this device. No full sweep has been run here
-yet, so this file carries the individual measurements that exist: kernel and
-tuning A/Bs, depth-shaped runs, and the rows copied out of the backlog where the
-figure was first recorded. Each entry names its metric, the model or shape, the
-driver version and the date, and keeps the raw number beside any ratio
-(AGENTS.md, "Performance claims").
+Every sweep number below is from this device under the AMD Windows proprietary
+driver 2.0.353 (`AMD_PROPRIETARY`, `driver_version=0x800161`,
+`INFR_DEV=Vulkan1`, Ryzen 9 9950X3D host, 64 GB DDR5-6000 MT/s unified memory, 2
+CUs, 32 KB compute shared memory, `f16cm:n`, `i8dot:y`, `tune:3854f17c`),
+against native `llama-bench.exe` built from `ref/llama.cpp` (`5676dfbe0`,
+`-DGGML_VULKAN=ON`, release). The `diff` column is `(infr / llama.cpp - 1)` in
+percent (+N% = infr faster, -N% = slower), computed from `infr compare`'s
+unrounded throughput ratio; the raw `t/s` sit beside every diff because a
+comparison alone does not survive a move of the oracle, the driver or the tree
+(AGENTS.md, "Performance claims"). How to reproduce a sweep, and the methodology
+a comparison has to respect, is [`../results.md`](../results.md); the
+prefill-at-depth analysis is
+[`../vulkan-long-context.md`](../vulkan-long-context.md), and the decode
+analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
 
-The index — what a column means, how to rebuild the oracle and rerun a sweep,
-and one summary per device — is [`../results.md`](../results.md).
+**2026-12-05 sweep** (`infr` release at `4c3febe3`, `--config` empty file, f16
+KV, `ubatch 128`, submit split/128 default for 2-CU integrated parts). **Shallow
+rows** (`pp512`, `tg128`, `tg64@d4096`, `pp4@d4096`) are
+`infr compare --sweep --dev Vulkan1` (`r=3`) across all four models. **Depth
+rows** are `infr compare --dev Vulkan1 --ctx 8192 --turn 2048,256 --reps 1` on
+`Qwen3-0.6B` and `Qwen3-1.7B`, plus `load@16k` and `tg256@16k` on `Qwen3-0.6B`
+(matching `xe1-anv.md`'s practical iGPU matrix; a full 16k/32k matrix across
+larger models takes many hours on a 2-CU part).
 
-## Measurements
+| Model               | Quant  | Shape              | infr | llama.cpp | diff |
+| ------------------- | ------ | ------------------ | ---: | --------: | ---: |
+| Qwen3-0.6B          | Q4_K_M | pp512              |  524 |       449 | +17% |
+| Qwen3-0.6B          | Q4_K_M | tg128              |   61 |        58 |  +4% |
+| Qwen3-0.6B          | Q4_K_M | tg64@d4096         |   34 |        35 |  -4% |
+| Qwen3-0.6B          | Q4_K_M | pp4@d4096          |   21 |        58 | -64% |
+| Qwen3-0.6B          | Q4_K_M | pp2@d0             |   36 |        81 | -55% |
+| Qwen3-0.6B          | Q4_K_M | pp4@d0             |   38 |       125 | -70% |
+| Qwen3-0.6B          | Q4_K_M | pp8@d0             |   38 |       148 | -74% |
+| Qwen3-0.6B          | Q4_K_M | pp16@d0            |  161 |       217 | -26% |
+| Qwen3-0.6B          | Q4_K_M | load@8k            |  117 |       134 | -12% |
+| Qwen3-0.6B          | Q4_K_M | load@16k           |   64 |        78 | -19% |
+| Qwen3-0.6B          | Q4_K_M | tg256@8k           |   24 |        25 |  -4% |
+| Qwen3-0.6B          | Q4_K_M | tg256@16k          |   16 |        15 |  +4% |
+| Qwen3-0.6B          | Q4_K_M | pp2@8k             |   14 |        31 | -54% |
+| Qwen3-0.6B          | Q4_K_M | pp4@8k             |   15 |        37 | -60% |
+| Qwen3-0.6B          | Q4_K_M | pp8@8k             |   12 |        39 | -69% |
+| Qwen3-0.6B          | Q4_K_M | pp16@8k            |   29 |        33 | -13% |
+| Qwen3-0.6B          | Q4_K_M | turn pg2048,256@8k |   48 |        57 | -15% |
+| Qwen3-1.7B          | Q4_K_M | pp512              |  221 |       186 | +19% |
+| Qwen3-1.7B          | Q4_K_M | tg128              |   32 |        25 | +26% |
+| Qwen3-1.7B          | Q4_K_M | tg64@d4096         |   23 |        20 | +15% |
+| Qwen3-1.7B          | Q4_K_M | pp4@d4096          |   20 |        34 | -42% |
+| Qwen3-1.7B          | Q4_K_M | pp2@d0             |   12 |        38 | -70% |
+| Qwen3-1.7B          | Q4_K_M | pp4@d0             |   36 |        51 | -29% |
+| Qwen3-1.7B          | Q4_K_M | pp8@d0             |   26 |        52 | -50% |
+| Qwen3-1.7B          | Q4_K_M | pp16@d0            |   67 |        81 | -17% |
+| Qwen3-1.7B          | Q4_K_M | load@8k            |   90 |        95 |  -5% |
+| Qwen3-1.7B          | Q4_K_M | tg256@8k           |   18 |        16 | +11% |
+| Qwen3-1.7B          | Q4_K_M | pp2@8k             |    8 |        21 | -63% |
+| Qwen3-1.7B          | Q4_K_M | pp4@8k             |   14 |        25 | -43% |
+| Qwen3-1.7B          | Q4_K_M | pp8@8k             |   10 |        26 | -61% |
+| Qwen3-1.7B          | Q4_K_M | pp16@8k            |   23 |        40 | -42% |
+| Qwen3-1.7B          | Q4_K_M | turn pg2048,256@8k |   41 |        44 |  -7% |
+| Qwen3-8B            | Q6_K   | pp512              |   45 |        30 | +50% |
+| Qwen3-8B            | Q6_K   | tg128              |    3 |         3 |  -2% |
+| Qwen3-8B            | Q6_K   | tg64@d4096         |    3 |         2 | +20% |
+| Qwen3-8B            | Q6_K   | pp4@d4096          |    6 |         4 | +35% |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp512              |   39 |        51 | -25% |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | tg128              |    3 |         4 | -29% |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | tg64@d4096         |    3 |         3 | -23% |
+| Qwen3-30B-A3B (MoE) | Q4_K_M | pp4@d4096          |    4 |         6 | -41% |
+
+## What the table says
+
+- **Dense prefill (`pp512`) and decode (`tg128`, `tg256@8k`/`@16k`) are ahead or
+  level**: `pp512` +17% to +50% across `0.6B`/`1.7B`/`8B`, `tg128` +4% to +26%
+  on `0.6B`/`1.7B` (`-2%` on `8B`), `tg256@8k` +11% on `1.7B` (`-4%` on `0.6B`),
+  and `tg256@16k` +4% on `0.6B` (15.5 vs 14.9 t/s).
+- **Short-turn ingest (`pp2`/`pp4`/`pp8`, both shallow and at 8k) is the main
+  iGPU gap** (-74% to -29% on `0.6B`/`1.7B`, mirroring `xe1-anv.md` before its
+  `mmv_mrow` short-turn tuning in `0aa27fb7`). On `Qwen3-30B-A3B` MoE, shallow
+  runs sit at -41% to -23% on 2 CUs.
+
+## Earlier point measurements
 
 ### Tuning A/Bs, Qwen3-1.7B Q4_K_M
 

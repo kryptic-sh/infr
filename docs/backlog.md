@@ -487,20 +487,18 @@ still open.
 
 **What is pending (in agreed order):**
 
-1. **Raphael iGPU (`Vulkan1`, 64 GB DDR5-6000) AMD Windows sweep:** run the
-   matching shallow + depth sweep on `Vulkan1` and update
-   `docs/perf/devices/raphael-amdwin.md` and `docs/perf/results.md`.
-2. **Delete all non-Bonsai cached models** from `~/.cache/huggingface/hub`.
-3. **Switch gears to Bonsai (`Ternary-Bonsai-1.7B`, `8B`, `27B`, and `2.5-27B`
+1. **Delete all non-Bonsai cached models** from `~/.cache/huggingface/hub`.
+2. **Switch gears to Bonsai (`Ternary-Bonsai-1.7B`, `8B`, `27B`, and `2.5-27B`
    `Q2_0`, all already cached locally):**
    - Add `Q2_0` int8 `dp4a` decode & multi-row GEMV (`native_mmv_mrow.comp` +
      `mmv_mw.decode_int8@q2_0`).
    - Add `Q2_0` int8 cooperative-matrix prefill GEMM (`kq_stage.glsl` +
      `native_gemm_i8cm_kq.comp`).
    - Verify and benchmark across the Bonsai 1.7B / 8B / 27B / 2.5-27B lineup.
-4. **Later follow-ups:** A/B `attn_flash.gqa_fold` and `attn_flash.sg_rows` on
-   Linux Mesa RADV, and consider a GQA-grouped non-coopmat split-K kernel for
-   `rows * nkv < 64` (e.g. `8B pp2@32k`).
+3. **Later follow-ups:** A/B `attn_flash.gqa_fold` and `attn_flash.sg_rows` on
+   Linux Mesa RADV, tune `mmv_mrow` short-turn thresholds on Raphael iGPU
+   (`pp2`/`pp4`/`pp8` gap), and consider a GQA-grouped non-coopmat split-K
+   kernel for `rows * nkv < 64` (e.g. `8B pp2@32k`).
 
 **Read next:** `docs/plan/27-attention-at-depth.md` S4/S5, and
 `docs/perf/devices/rx7900xtx-amdwin.md`.

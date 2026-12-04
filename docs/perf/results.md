@@ -33,7 +33,7 @@ tree has moved (AGENTS.md, "Performance claims").
 | RX 9060 XT (RDNA4, 16 GB)   | Mesa RADV          | [`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md)       | no sweep     |
 | RX 9060 XT (RDNA4, 16 GB)   | AMD Windows driver | [`devices/rx9060xt-amdwin.md`](devices/rx9060xt-amdwin.md)   | no sweep     |
 | Ryzen iGPU (Raphael, RDNA2) | Mesa RADV          | [`devices/raphael-radv.md`](devices/raphael-radv.md)         | no sweep     |
-| Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin.md`](devices/raphael-amdwin.md)     | no sweep     |
+| Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin.md`](devices/raphael-amdwin.md)     | 2026-12-05   |
 | Intel Xe1 (RPL-U iGPU)      | Mesa ANV 26.3.1    | [`devices/xe1-anv.md`](devices/xe1-anv.md)                   | 2026-12-04   |
 | NVIDIA MX550 (TU117, 2 GB)  | NVIDIA 620.73.04   | [`devices/mx550.md`](devices/mx550.md)                       | 2026-12-04   |
 
@@ -59,6 +59,13 @@ decode (`tg128` +3% to +13%, `tg256@16k`/`@32k` +28% to +86%), context loads
 `0.6B`/`1.7B pp16@32k` (-15% / -9%) behind at depth; `Qwen3-30B-A3B` MoE wins or
 ties every 16k and 32k depth cell (`load@32k` +26%, `tg256@32k` +255%, whole
 turns +11% to +137%).
+
+Ryzen 9 9950X3D iGPU (Raphael, RDNA2, 2 CU, 64 GB DDR5-6000 MT/s) / AMD Windows
+driver 2.0.353, headline from its 2026-12-05 sweep (`4c3febe3`, llama.cpp
+`5676dfbe0`): dense prefill (`pp512` +17% to +50%) and decode (`tg128` +4% to
++26% on `0.6B`/`1.7B`, `tg256@8k` +11% on `1.7B`, `tg256@16k` +4% on `0.6B`) are
+ahead or level, while short-turn `pp2`/`pp4`/`pp8` (-74% to -29% on
+`0.6B`/`1.7B`) and `Qwen3-30B-A3B` shallow (-41% to -23%) are the main gaps.
 
 Intel Xe1 (RPL-U iGPU) / Mesa ANV 26.3.1, headline from its 2026-12-04 sweep
 (`25c5d599`, llama.cpp `d8c5a344f`, `Qwen3-0.6B`/`1.7B` and `gemma-3-1b-it`

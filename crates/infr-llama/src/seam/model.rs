@@ -158,7 +158,8 @@ fn explicit_ctx_rung(
 /// weights are loaded, priced before the load (`SeamModel::preload_held`).
 #[derive(Clone, Copy, Debug)]
 struct PreloadHeld {
-    /// The weights as the resident arena commits them, at the least.
+    /// The weights as the resident arena commits them, plus the pre-load arena-tail and driver
+    /// memory allowance (`with_preload_weight_overhead`).
     weights: u64,
     /// The upload staging still allocated when the post-load re-clamp reads the room.
     staging: u64,
@@ -1128,11 +1129,12 @@ impl SeamModel {
     /// What the device will hold beside the KV cache and the activation reserve once the weights
     /// are loaded, priced before the load as the post-load re-clamp
     /// (`crate::seam::reclamp_ctx_to_live_room`) will measure it: the weights as the resident
-    /// arena commits them at the least ([`crate::seam::weight_arena_floor`]), the upload staging
-    /// still live when the re-clamp reads the room, and the reserve the re-clamp holds back for
-    /// the driver's later allocations. So the context sized here is one the re-clamp keeps, short
-    /// only of what neither can know before the load: arena tails first-fit strands past the
-    /// bound, and memory the driver takes during the load.
+    /// arena commits them at the least ([`crate::seam::weight_arena_floor`]) plus the pre-load
+    /// allowance for first-fit arena tails and driver memory
+    /// ([`crate::seam::with_preload_weight_overhead`]), the upload staging still live when the
+    /// re-clamp reads the room, and the reserve the re-clamp holds back for the driver's later
+    /// allocations. So the context sized here is one the re-clamp keeps without systematically
+    /// over-committing near-ceiling loads.
     ///
     /// An MoE model is priced the same way, experts included: the fit assumes its experts
     /// resident, and the binder uploads resident expert banks into the same arena through the same

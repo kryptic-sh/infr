@@ -527,6 +527,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Near-ceiling Vulkan loads now account for pre-load arena-tail/driver memory
+  overhead (`PRELOAD_WEIGHT_OVERHEAD_DIV = 50`, 2%) and the Windows WDDM
+  discrete heap budget ceiling (85%) so MoE models page experts instead of
+  over-committing resident and clamping 32k context.** `resident_load_held`,
+  `paged_load_held`, `dense_stream_load_held`, `moe_expert_budget`,
+  `dense_stream_budget_at`, and `dense_stream_spill_budget_at` now include a
+  proportional 2% pre-load allowance (`with_preload_weight_overhead` /
+  `net_of_preload_weight_overhead`) for BDA first-fit fragmentation tails past
+  `weight_arena_floor` and Vulkan driver overhead during weight/arena
+  allocation. On Windows WDDM discrete GPUs, `VulkanBackend` also installs an
+  85% (`17/20`) per-heap `budget_ceiling` on device-local heaps
+  (`wddm_discrete_budget_ceiling`) so pre-load placement, pager sizing, and
+  post-load re-clamp do not budget against idle WDDM `heapBudget` (~97% of
+  physical VRAM) that dynamically contracts to ~85% under heavy allocation.
+  Small models and models with ample headroom remain 100% resident, while
+  near-ceiling runs like Qwen3-30B-A3B Q4_K_M at 32k context on a 24 GiB card
+  page experts cleanly instead of loading all 48 layers resident and getting
+  clamped below 32k by `reclamp_ctx_to_live_room`.
 - **An 8–23-row prefill at deep context runs up to 2.2× faster on the coopmat
   flash tier.** Two gates kept those rows on the split-K partial, which profiled
   at 84–92% of a short suffix prefill's device time. Vulkan never aligned its KV

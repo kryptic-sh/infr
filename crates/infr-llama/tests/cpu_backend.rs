@@ -261,7 +261,8 @@ const MOE_UPLOAD_STAGING: u64 = 128 << 20;
 /// caches, and the recurrent state of qwen35's DeltaNet and lfm3's short convolution.
 ///
 /// - MoE (`vulkan_moe_binder`'s automatic tier): the experts stay resident only when the room
-///   covers the dense weights, the KV cache, the activation reserve, the upload staging and
+///   covers the dense weights, the KV cache, the activation reserve,
+///   [`placement_room::with_preload_weight_overhead`] on the weights, [`MOE_UPLOAD_STAGING`] and
 ///   [`placement_room::POST_KV_DEVICE_RESERVE`] on top of every expert (`moe_expert_budget`).
 /// - Dense (`dense_placement_fits`): the weights, the KV cache and the activation reserve, plus
 ///   [`DENSE_RESIDENT_ALLOWANCE`].
@@ -280,7 +281,8 @@ fn resident_run_need(path: &std::path::Path, ctx: usize) -> u64 {
             && !cfg.lfm3,
         "the KV bound and the restated activation reserve cover GQA/MHA attention models only"
     );
-    let base = model_file_bytes(path) + kv_bound(&cfg, ctx);
+    let weights = model_file_bytes(path);
+    let kv = kv_bound(&cfg, ctx);
     let shape = placement_room::PlainShape {
         n_ff: cfg.n_ff,
         n_embd: cfg.n_embd,
@@ -292,12 +294,16 @@ fn resident_run_need(path: &std::path::Path, ctx: usize) -> u64 {
     };
     let act = placement_room::dense_act_reserve_at(&shape, ctx, ctx);
     if cfg.moe.is_some() {
-        // Mirrors `moe_expert_budget` (seam/mod.rs): it charges the upload staging and
-        // `POST_KV_DEVICE_RESERVE` beside the weights and the cache, so a change to what it
-        // charges means revisiting this.
-        return base + act + MOE_UPLOAD_STAGING + placement_room::POST_KV_DEVICE_RESERVE;
+        // Mirrors `moe_expert_budget` + `moe_resident_load_held` (seam/mod.rs): they charge the
+        // 2% pre-load weight/driver overhead, upload staging and `POST_KV_DEVICE_RESERVE` beside
+        // the weights and the cache, so a change to what they charge means revisiting this.
+        return placement_room::with_preload_weight_overhead(weights)
+            + kv
+            + act
+            + MOE_UPLOAD_STAGING
+            + placement_room::POST_KV_DEVICE_RESERVE;
     }
-    base + act + DENSE_RESIDENT_ALLOWANCE
+    weights + kv + act + DENSE_RESIDENT_ALLOWANCE
 }
 
 /// What the allocation guard on the device these tests load on would still admit to a run's own

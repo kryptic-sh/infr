@@ -2116,25 +2116,30 @@ mod tests {
             )
             .expect("an attention model")
         };
-        // The resident fit: every tensor, as the arena commits them, plus staging and reserve.
+        // The resident fit: every tensor, as the arena commits them plus pre-load overhead, plus
+        // staging and reserve.
         let resident_units = crate::seam::weight_upload_units(&g, &cfg, &ec, true);
-        let resident = fit(crate::seam::weight_arena_floor(&resident_units, cost)
-            .saturating_add(cost.staging)
-            .saturating_add(reserve));
+        let resident = fit(crate::seam::with_preload_weight_overhead(
+            crate::seam::weight_arena_floor(&resident_units, cost),
+        )
+        .saturating_add(cost.staging)
+        .saturating_add(reserve));
         // The paged fit: exactly `paged_load_held`'s bytes, at the session's chunk only — the one
         // the paged placement prices (`SeamModel::paged_preload_fit`).
         let paged_units = crate::seam::weight_upload_units_of(&g, &cfg, &ec, true, |name| {
             !crate::seam::moe_bank_pages(name, &cfg)
         });
-        let paged_held = crate::seam::weight_arena_floor(&paged_units, cost)
-            .saturating_add(floor)
-            .saturating_add(crate::seam::pager_ring_over(
-                floor,
-                ec.paging.ring,
-                crate::seam::moe_max_slot(&g, &cfg),
-            ))
-            .saturating_add(cost.staging)
-            .saturating_add(reserve);
+        let pager_min = floor.saturating_add(crate::seam::pager_ring_over(
+            floor,
+            ec.paging.ring,
+            crate::seam::moe_max_slot(&g, &cfg),
+        ));
+        let paged_held = crate::seam::with_preload_weight_overhead(
+            crate::seam::weight_arena_floor(&paged_units, cost),
+        )
+        .saturating_add(crate::seam::with_preload_weight_overhead(pager_min))
+        .saturating_add(cost.staging)
+        .saturating_add(reserve);
         let paged = crate::seam::paged_fit_ctx(
             &cfg,
             &ec,
@@ -2224,11 +2229,14 @@ mod tests {
             )
             .expect("an attention model")
         };
-        // The resident fit: every tensor, as the arena commits them, plus staging and reserve.
+        // The resident fit: every tensor, as the arena commits them plus pre-load overhead, plus
+        // staging and reserve.
         let resident_units = crate::seam::weight_upload_units(&g, &cfg, &ec, true);
-        let resident = fit(crate::seam::weight_arena_floor(&resident_units, cost)
-            .saturating_add(staging)
-            .saturating_add(reserve));
+        let resident = fit(crate::seam::with_preload_weight_overhead(
+            crate::seam::weight_arena_floor(&resident_units, cost),
+        )
+        .saturating_add(staging)
+        .saturating_add(reserve));
         // The streamed fit: exactly `dense_stream_load_held`'s bytes.
         let streamed: std::collections::HashSet<&str> = groups
             .iter()
@@ -2237,11 +2245,14 @@ mod tests {
         let streamed_units = crate::seam::weight_upload_units_of(&g, &cfg, &ec, true, |name| {
             !streamed.contains(name)
         });
-        let resident_floor = crate::seam::weight_arena_floor(&streamed_units, cost);
+        let resident_floor = crate::seam::with_preload_weight_overhead(
+            crate::seam::weight_arena_floor(&streamed_units, cost),
+        );
         let ring = crate::seam::pager_ring_over(floor, ec.paging.ring, max_slot);
         let streamed_held = resident_floor
-            .saturating_add(floor)
-            .saturating_add(ring)
+            .saturating_add(crate::seam::with_preload_weight_overhead(
+                floor.saturating_add(ring),
+            ))
             .saturating_add(staging)
             .saturating_add(reserve);
         let streamed_fit = crate::seam::dense_stream_fit_ctx(

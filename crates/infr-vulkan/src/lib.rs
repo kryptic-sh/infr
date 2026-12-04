@@ -631,6 +631,29 @@ fn vram_cap(limit: Option<SizeSpec>, total: u64) -> Option<u64> {
     (cap < total).then_some(cap)
 }
 
+/// Per-heap budget ceilings applied by [`vram_info`], set once when the backend is built.
+#[derive(Clone, Debug)]
+enum BudgetCeiling {
+    /// Mesa ANV on unified memory ([`probe_budget_ceiling`]): the driver's reported budget grows
+    /// with unwritten allocations, so the ceiling is applied BEFORE [`VramInfo::capped`] so
+    /// `used = total - available` reflects this process's real usage.
+    AnvTracked(Vec<u64>),
+    /// Windows WDDM discrete GPU ([`wddm_discrete_budget_ceiling`]): the driver's `heapUsage` is
+    /// honest, while `heapBudget` starts near 97% of physical VRAM when idle and dynamically
+    /// contracts to ~85% under heavy allocation. [`VramInfo::capped`] runs on the raw driver
+    /// reading (so a small `vram_limit` does not mistake the 15% WDDM headroom for already-used
+    /// VRAM), and `available` is then clamped to the 85% physical ceiling.
+    WddmPhysical(Vec<u64>),
+}
+
+impl BudgetCeiling {
+    fn ceilings(&self) -> &[u64] {
+        match self {
+            Self::AnvTracked(v) | Self::WddmPhysical(v) => v,
+        }
+    }
+}
+
 struct VulkanShared {
     // NOTE: field declaration order matters for drop.
     // Rust drops struct fields in *declaration order*.  We keep `pool`
@@ -657,14 +680,14 @@ struct VulkanShared {
     /// VK_EXT_memory_budget enabled → `vram()` can report live free bytes (else total only).
     has_mem_budget: bool,
     /// The per-heap ceilings every budget reading is held at ([`heap_free`]), set when the backend
-    /// is built ([`probe_budget_ceiling`]): `None` where the driver's free figure drops with this
-    /// process's allocations, which is the reading used as it is; else each heap's `heapBudget`
-    /// read then. The second is for Mesa ANV on a unified-memory iGPU, whose budget is a share of
-    /// the host's available memory plus the usage, so an allocation raises both until its pages
-    /// are written: held at the budget it had, the free figure drops by what the process
-    /// allocates, as the guard (`pool`'s whole-block charging included) assumes. Unset during
-    /// construction, where the readings are used as they are.
-    budget_ceiling: OnceLock<Option<Vec<u64>>>,
+    /// is built ([`probe_budget_ceiling`] or [`wddm_discrete_budget_ceiling`]): `None` where the
+    /// driver's free figure drops reliably with this process's allocations, which is the reading
+    /// used as it is; else each heap's capped budget. Covers Mesa ANV on a unified-memory iGPU
+    /// (whose budget grows with unwritten allocations until pages are touched) and Windows WDDM
+    /// discrete cards (whose `heapBudget` starts near 97% of physical VRAM when idle and
+    /// dynamically contracts to ~85% under heavy allocation). Unset during construction, where the
+    /// readings are used as they are.
+    budget_ceiling: OnceLock<Option<BudgetCeiling>>,
     /// `kernels.vulkan.vram_limit`, copied off the backend's `Config` at construction: the cap
     /// [`vram_info`] puts on every snapshot (see [`VramInfo::capped`]).
     vram_limit: Option<SizeSpec>,
@@ -1607,7 +1630,7 @@ fn heap_reading(s: &VulkanShared) -> Vec<(u64, u64)> {
 
 /// Heap `i`'s ceiling ([`VulkanShared::budget_ceiling`]), if this device has one.
 fn heap_ceiling(s: &VulkanShared, i: usize) -> Option<u64> {
-    s.budget_ceiling.get()?.as_ref()?.get(i).copied()
+    s.budget_ceiling.get()?.as_ref()?.ceilings().get(i).copied()
 }
 
 /// The free bytes one heap's budget reading leaves: `budget` less `usage`, with the budget held at
@@ -1712,6 +1735,55 @@ fn probe_budget_ceiling(s: &VulkanShared) -> Option<Vec<u64>> {
         "memory budget ceiling (set where the free figure does not drop with an allocation)"
     );
     ceiling
+}
+
+/// Share of each device-local heap's size (`17 / 20` = 85%) held as [`VulkanShared::budget_ceiling`]
+/// on Windows WDDM discrete GPUs: WDDM's `VK_EXT_memory_budget` `heapBudget` starts near 97% of
+/// physical VRAM when idle and dynamically contracts to ~85% once a process allocates heavily, so
+/// capping the pre-load budget there keeps placement, pager sizing, and the post-load re-clamp
+/// aligned without affecting Linux/macOS or unified-memory devices.
+const WDDM_DISCRETE_BUDGET_NUM: u64 = 17;
+const WDDM_DISCRETE_BUDGET_DEN: u64 = 20;
+
+/// Per-heap ceilings for a Windows WDDM discrete GPU: each device-local heap is capped at
+/// `size * WDDM_DISCRETE_BUDGET_NUM / WDDM_DISCRETE_BUDGET_DEN` (85%), and non-device-local
+/// (host) heaps are left uncapped at `u64::MAX`.
+fn wddm_discrete_heap_ceilings(heaps: &[(u64, bool)]) -> Vec<u64> {
+    heaps
+        .iter()
+        .map(|&(size, device_local)| {
+            if device_local {
+                ((size as u128 * WDDM_DISCRETE_BUDGET_NUM as u128)
+                    / WDDM_DISCRETE_BUDGET_DEN as u128) as u64
+            } else {
+                u64::MAX
+            }
+        })
+        .collect()
+}
+
+/// [`wddm_discrete_heap_ceilings`] for this device's Vulkan memory heaps. `None` without
+/// `VK_EXT_memory_budget`, where the guard counts this backend's own allocations instead.
+fn wddm_discrete_budget_ceiling(s: &VulkanShared) -> Option<Vec<u64>> {
+    if !s.has_mem_budget {
+        return None;
+    }
+    let mp = unsafe {
+        s.instance
+            .get_physical_device_memory_properties(s.physical_device)
+    };
+    let heaps: Vec<(u64, bool)> = (0..mp.memory_heap_count as usize)
+        .map(|i| {
+            let h = mp.memory_heaps[i];
+            (h.size, h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+        })
+        .collect();
+    let ceiling = wddm_discrete_heap_ceilings(&heaps);
+    tracing::debug!(
+        ?ceiling,
+        "memory budget ceiling (Windows WDDM discrete 85% device-local heap cap)"
+    );
+    Some(ceiling)
 }
 
 /// What the driver commits for a dedicated allocation of `buffer`'s memory requirements `req`,
@@ -2305,6 +2377,75 @@ pub struct VulkanBackend {
     shared: Arc<VulkanShared>,
 }
 
+/// One Vulkan memory heap's size, device-local flag, and optional `(budget, usage)` reading.
+#[derive(Clone, Copy)]
+struct HeapSnapshot {
+    size: u64,
+    device_local: bool,
+    reading: Option<(u64, u64)>,
+}
+
+/// Pure helper for [`vram_info`]: combines per-heap [`HeapSnapshot`] readings with an optional
+/// [`BudgetCeiling`] and `vram_limit`.
+///
+/// - [`BudgetCeiling::AnvTracked`]: ceiling is applied before [`VramInfo::capped`] so ANV's
+///   growing budget does not hide this process's usage.
+/// - [`BudgetCeiling::WddmPhysical`]: [`VramInfo::capped`] runs on the raw driver reading so a
+///   small `vram_limit` sees real driver usage instead of treating the 15% WDDM headroom as
+///   already-used VRAM; `available` is then clamped to the 85% physical ceiling when `held` is
+///   true.
+fn vram_info_from(
+    heaps: &[HeapSnapshot],
+    live: bool,
+    uma: bool,
+    held: bool,
+    budget_ceiling: Option<&BudgetCeiling>,
+    vram_limit: Option<SizeSpec>,
+) -> VramInfo {
+    let mut total = 0u64;
+    let mut driver_avail = 0u64;
+    let mut held_avail = 0u64;
+    for (i, heap) in heaps.iter().enumerate() {
+        if uma || heap.device_local {
+            total += heap.size;
+            let (raw_free, capped_free) = match heap.reading {
+                Some((budget, usage)) => {
+                    let raw = heap_free(budget, usage, heap.size, None);
+                    let ceil = held
+                        .then(|| budget_ceiling.and_then(|c| c.ceilings().get(i).copied()))
+                        .flatten();
+                    (raw, heap_free(budget, usage, heap.size, ceil))
+                }
+                None => (heap.size, heap.size),
+            };
+            driver_avail += raw_free;
+            held_avail += capped_free;
+        }
+    }
+    match (held, budget_ceiling) {
+        (true, Some(BudgetCeiling::WddmPhysical(_))) => {
+            let mut info = VramInfo {
+                total,
+                available: driver_avail,
+                live,
+                uma,
+                limited_from: None,
+            }
+            .capped(vram_limit);
+            info.available = info.available.min(held_avail);
+            info
+        }
+        _ => VramInfo {
+            total,
+            available: held_avail,
+            live,
+            uma,
+            limited_from: None,
+        }
+        .capped(vram_limit),
+    }
+}
+
 /// Device memory info for a backend's shared state — the body of [`VulkanBackend::vram`],
 /// factored out so scopes that only hold the `Arc<VulkanShared>` (e.g. [`WeightProgress`]'s
 /// post-load log) can read it too.
@@ -2349,30 +2490,17 @@ fn vram_info(s: &VulkanShared, held: bool) -> VramInfo {
     // VK_EXT_memory_budget figure is used on BOTH — it is what accounts for other processes, and
     // on a shared-memory part that matters more, not less: a second infr holding 21 GiB of the
     // same DDR is exactly the thing a UMA guard must see.
-    let mut total = 0u64;
-    let mut available = 0u64;
-    let heaps = &mp.memory_heaps[..mp.memory_heap_count as usize];
-    for (i, heap) in heaps.iter().enumerate() {
-        let device_local = heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL);
-        if uma || device_local {
-            total += heap.size;
-            available += match reading.get(i) {
-                Some(&(budget, usage)) => {
-                    let ceiling = held.then(|| heap_ceiling(s, i)).flatten();
-                    heap_free(budget, usage, heap.size, ceiling)
-                }
-                None => heap.size,
-            };
-        }
-    }
-    VramInfo {
-        total,
-        available,
-        live: s.has_mem_budget,
-        uma,
-        limited_from: None,
-    }
-    .capped(s.vram_limit)
+    let heaps: Vec<HeapSnapshot> = mp.memory_heaps[..mp.memory_heap_count as usize]
+        .iter()
+        .enumerate()
+        .map(|(i, heap)| HeapSnapshot {
+            size: heap.size,
+            device_local: heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL),
+            reading: reading.get(i).copied(),
+        })
+        .collect();
+    let ceiling = s.budget_ceiling.get().and_then(Option::as_ref);
+    vram_info_from(&heaps, s.has_mem_budget, uma, held, ceiling, s.vram_limit)
 }
 
 /// RAII scope for a weight-load progress bar (see [`VulkanBackend::weight_progress`]). While alive,
@@ -2400,7 +2528,7 @@ impl Drop for WeightProgress {
         // dedicated-allocated (see `Backend::upload`), so by this drop it has fully returned
         // its device memory; what remains is weights + already-allocated session buffers.
         if self.vram_log {
-            let v = vram_info(&self.shared, true);
+            let v = vram_info(&self.shared, false);
             tracing::info!(
                 "post-load vram in use: {:.2} GiB of {:.2} GiB{} ({})",
                 v.total.saturating_sub(v.available) as f64 / (1u64 << 30) as f64,
@@ -4207,7 +4335,12 @@ impl VulkanBackend {
         // After it, so the ceilings are read with none of its probes held, and before anything
         // else reads the budget.
         let ceiling = if budget_probe_applies(&device_probe, backend.shared.caps.unified_memory) {
-            probe_budget_ceiling(&backend.shared)
+            probe_budget_ceiling(&backend.shared).map(BudgetCeiling::AnvTracked)
+        } else if cfg!(windows)
+            && !backend.shared.caps.unified_memory
+            && backend.shared.has_mem_budget
+        {
+            wddm_discrete_budget_ceiling(&backend.shared).map(BudgetCeiling::WddmPhysical)
         } else {
             None
         };
@@ -5062,10 +5195,11 @@ impl VulkanBackend {
     /// Create a `vk::Buffer` + gpu-allocator sub-allocation of the requested size/location.
     /// Device-local VRAM: total heap size and currently-available bytes. `available` comes from
     /// VK_EXT_memory_budget (live, accounts for other processes + our own allocations) when the
-    /// extension is present, held at the budget the device had when the backend was built where
-    /// the driver's free figure does not drop with our own allocations (`budget_ceiling`, probed
-    /// when the backend is built); otherwise it falls back to the total heap size (best
-    /// effort).
+    /// extension is present, held at `budget_ceiling` where installed (the Mesa ANV
+    /// unified-memory probe where the driver's free figure does not drop with our own
+    /// allocations, and the Windows WDDM discrete 85% device-local heap cap where idle
+    /// `heapBudget` dynamically contracts under heavy allocation); otherwise it falls back to the
+    /// total heap size (best effort).
     /// NOTE: the extension's `heapBudget` is a CEILING (how much this process may use in total),
     /// not free bytes — live free = `heapBudget - heapUsage`. Reporting the raw budget here once
     /// made `available` sit ~constant while we allocated GBs, which let the VRAM guard sail past
@@ -9192,6 +9326,90 @@ mod tests {
         ] {
             assert!(!budget_probe_applies(&probe(other, true), true));
         }
+    }
+
+    /// Windows WDDM discrete heap ceilings cap device-local heaps at 85% (`17/20`) of their
+    /// physical size, leave host heaps uncapped at `u64::MAX`, and compose with `heap_free` so
+    /// both a lower live budget and the 85% ceiling are honored.
+    #[test]
+    fn wddm_discrete_heap_ceilings_cap_device_local_heaps_at_85_percent() {
+        let vram_24g: u64 = 24 << 30;
+        let host_64g: u64 = 64 << 30;
+        let ceilings = wddm_discrete_heap_ceilings(&[(host_64g, false), (vram_24g, true)]);
+        let expected_cap = (vram_24g as u128 * 17 / 20) as u64;
+        assert_eq!(ceilings, vec![u64::MAX, expected_cap]);
+
+        // Idle WDDM reading (~97% budget, 0.5 GiB usage) is held at the 85% ceiling.
+        let idle_budget = (vram_24g as u128 * 97 / 100) as u64;
+        let idle_usage = 512 << 20;
+        assert_eq!(
+            heap_free(idle_budget, idle_usage, vram_24g, Some(ceilings[1])),
+            expected_cap - idle_usage,
+            "idle 97% WDDM budget must be capped at 85%"
+        );
+
+        // A live budget that has already contracted below 85% (e.g. another app holding VRAM) is
+        // still honored verbatim.
+        let low_budget = (vram_24g as u128 * 75 / 100) as u64;
+        let usage = 16 << 30;
+        assert_eq!(
+            heap_free(low_budget, usage, vram_24g, Some(ceilings[1])),
+            low_budget - usage,
+            "a live budget below the 85% ceiling must win over the ceiling"
+        );
+
+        // Host heap ceiling is `u64::MAX`, so its live budget is passed through untouched.
+        let host_budget = 40 << 30;
+        let host_usage = 8 << 30;
+        assert_eq!(
+            heap_free(host_budget, host_usage, host_64g, Some(ceilings[0])),
+            host_budget - host_usage,
+            "host heaps stay uncapped"
+        );
+
+        // Composing `WddmPhysical` with `INFR_VRAM_LIMIT` (`VramInfo::capped`):
+        // - A small limit (4 GiB on a 24 GiB card with 0.5 GiB used and 24 GiB idle budget) sees
+        //   real driver usage (~3.5 GiB available), NOT 0 from subtracting the 15% WDDM headroom.
+        // - A large limit (22 GiB) is still clamped to the 85% WDDM physical ceiling (~19.9 GiB).
+        let wddm = BudgetCeiling::WddmPhysical(ceilings);
+        let heaps_idle = [
+            HeapSnapshot {
+                size: host_64g,
+                device_local: false,
+                reading: Some((host_budget, host_usage)),
+            },
+            HeapSnapshot {
+                size: vram_24g,
+                device_local: true,
+                reading: Some((vram_24g, idle_usage)),
+            },
+        ];
+        let small = vram_info_from(
+            &heaps_idle,
+            true,
+            false,
+            true,
+            Some(&wddm),
+            Some(SizeSpec::Bytes(4 << 30)),
+        );
+        assert_eq!(
+            small.available,
+            (4 << 30) - idle_usage,
+            "a 4 GiB vram_limit on a 24 GiB WDDM card must leave ~3.5 GiB, not 0"
+        );
+        let large = vram_info_from(
+            &heaps_idle,
+            true,
+            false,
+            true,
+            Some(&wddm),
+            Some(SizeSpec::Bytes(22 << 30)),
+        );
+        assert_eq!(
+            large.available,
+            expected_cap - idle_usage,
+            "a 22 GiB vram_limit on a 24 GiB WDDM card must still be capped at the 85% WDDM ceiling"
+        );
     }
 
     /// An attempt's rounds are taken at their largest when they agree, and not at all when they

@@ -235,3 +235,9 @@ missed in a pull request we then had to correct by hand:
   `infr compare`'s single-model mode already runs context loads and replies at
   8k/16k/32k; use it (or `infr bench -d` for a single cell), and record each
   depth's raw `t/s` with its ratio like every other column.
+- **Re-run the full hardware sweep periodically (every 3–5 stacked perf
+  changes).** Individual slices verify their own A/B cells to isolate one lever
+  at a time, but stacked changes interact across models, depths, and memory
+  tiers. Once 3–5 perf changes have landed on a device, run a fresh full
+  hardware sweep (`infr compare --sweep` plus the 16k/32k deep cells) and update
+  the device's table in `docs/perf/devices/` and `docs/perf/results.md`.

@@ -370,6 +370,15 @@ optimization playbook, kernel coverage), [`docs/config.md`](docs/config.md) (the
 configuration reference), [`docs/metal.md`](docs/metal.md) and
 [`docs/igpu.md`](docs/igpu.md) (backends).
 
+## Acknowledgments
+
+- **[llama.cpp](https://github.com/ggml-org/llama.cpp)** (MIT) — inspiration and
+  reference implementation for the GGUF format, model architectures,
+  quantization layouts, and the `llama-bench` performance oracle.
+- **[Prism ML / Bonsai](https://github.com/PrismML-Eng/llama.cpp)** (MIT) —
+  reference implementation for ternary/1-bit quantization (`Q2_0`) and the
+  Bonsai model family.
+
 ## License
 
 [MIT](LICENSE)

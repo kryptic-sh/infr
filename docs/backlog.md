@@ -509,6 +509,87 @@ still open.
 **Read next:** `docs/plan/27-attention-at-depth.md` S4/S5, and
 `docs/perf/devices/rx7900xtx-amdwin.md`.
 
+### B-TUNABLE-KERNEL-SHAPES — expose remaining hardcoded GPU kernel shapes and dispatch thresholds to the tuning table (2026-12-05)
+
+**Kind:** tuning-table coverage audit across `crates/infr-vulkan/` (`build.rs`,
+`src/adapter.rs`, `src/recorder.rs`, `src/lib.rs`, `src/caps.rs`, `shaders/`),
+cross-checked against all 41 parameters in `src/tuning/families.rs`. Per
+`AGENTS.md`, kernel shapes, tile geometries, split-K/chunking policies, and
+dispatch thresholds should be tunable per hardware rather than hardcoded to one
+device class.
+
+**High priority (largest cross-hardware impact):**
+
+- **`attn_flash.min_head_rows` (`FLASH_MIN_HEAD_ROWS = 64`) &
+  `attn_flash.min_kv_deep` (`8192`)** — `adapter.rs:1080, 1086-1088, 3131`,
+  `recorder.rs:1356`. Swept on 96-CU RX 7900 XTX; lower-CU GPUs (iGPUs, MX550,
+  RX 9060 XT) saturate at 16–32 tiles and shallower KV depth.
+- **`attn_mrows.{enabled, min_rows, min_kv}`** (`rows >= 12`, `kv_len >= 8192`,
+  plus `rows >= 8 && hd == 128 && rows * nkv < 64`, `ATTN_MROWS_CHUNK = 256`) —
+  `adapter.rs:1072, 1116-1141`. Currently only a `VulkanCfg` escape
+  (`mrows_attn`); bandwidth-bound / low-CU GPUs win at smaller `rows` (4–8) and
+  shallower `kv_len` (4096).
+- **`gemm_warp.{bm32_max_m, bm16_max_m, wide_tile, wide_min_grid}`**
+  (`DENSE_SMALL_TILE_MAX_M = 24`, `DENSE_SMALL_TILE_MAX_M16 = 16`,
+  `WIDE_GRID_MIN = 128`, `VulkanCfg.gemm_wide_tile`) —
+  `recorder.rs:100, 124, 2886-2888, 3042-3056, 3132-3136`. Tile-height and
+  BN=256 breakevens depend on CU count, VGPR file size, and WMMA vs dequant ALU
+  balance (RDNA3/RDNA4/NVIDIA).
+- **`gemm.dp4a_kq_min_rows`** (`DP4A_KQ_MIN_ROWS = 64`) —
+  `adapter.rs:7667, 7679`. Measured only on integrated RDNA2; crossover against
+  64×64 `mmq` shifts with CU count and `dp4a` throughput (Intel Arc A770, Xe1,
+  MX550).
+- **`mmv_mrow.{wide_max_out_f, narrow_max_m, max_m}` (`MROW_BANDS`:
+  `wide_out_f_max = 8192`, `narrow_max_m = 4`, `m = 2..=16`) &
+  `mmv_mw.min_elems` (`2 << 20`)** — `adapter.rs:653-668, 913, 6639-6645`.
+  `wide_out_f_max = 8192` targets 96-CU RDNA3 GEMM underfill; `mmv_mw` m=1
+  decode still hardcodes the 2M-element floor even on Xe1/MX550 where
+  `mmv_mrow.min_elems` was lowered to `0`.
+- **`moe_mmq.{bm32_max_avg_rows, wide_bn_max_k, wide_bn_small_tile}`**
+  (`MOE_EXPERT_SMALL_TILE_AVG_ROWS = 24`, `MOE_EXPERT_WIDE_BN_MAX_K = 1024`) —
+  `recorder.rs:55, 82, 11381-11384, 11505`. Trades `As` staging against
+  512-thread occupancy and BM=32 vs BM=64 crossover across CU counts and L2
+  sizes.
+
+**Medium priority:**
+
+- **`attn_flash.{fold_max_splits, fold_kv_per_split}`** (`32`, `256`) —
+  `tuning/mod.rs:169, 175, 228-242`, `recorder.rs:1356-1388`.
+- **`attn_flash.{warp, kv_bda, stage, dequant}`** (`VulkanCfg`-only today) —
+  `adapter.rs:2973, 3012, 3022`, `recorder.rs:6932-6935`.
+- **`attn_decode.{dsw, wg}`** (`local_size_x = 64`, `DSW = 32`, `SC_MAX = 512`;
+  `attn_partial_dsplit` probe covers `DSW ∈ {1..32}` × `DWG ∈ {64, 128}`) —
+  `shaders/attn_decode.comp:63, 118`, `build.rs:154-189`, `recorder.rs:9433`.
+- **`gemm_kq_fma.{wide_fill_per_cu, split_k_per_cu}`** (`grid >= cu`,
+  `(cu * 8).div_ceil(grid)` clamped to `8`) — `adapter.rs:7610-7649`.
+- **`gemm_warp.direct_a`** (`VulkanCfg`-only) — `adapter.rs:1276-1285`.
+- **`gemm_proj.warp_min_m`** (`m >= 768`) — `recorder.rs:2725, 2746`.
+- **`gemm.{bf16_coopmat, i8_coopmat_q8, f8_coopmat, cm8}`** (`VulkanCfg`-only +
+  hardcoded arch trust in `caps.rs:369-406`) — `adapter.rs:6963-7171`.
+- **`mmv_mw.fuse_quant`** (`VulkanCfg`-only) — `adapter.rs:1653, 7333`.
+- **`gemv_kq_fma.{rows, min_wg_per_cu}`** (`4|8`, `4 * cu`) —
+  `recorder.rs:4252-4264`.
+- **`gemv_id_sg.{min_out, max_out, rows}`** (currently borrows `gemv_sg`'s dense
+  `2048..=8192` band despite `n_used×` grid scaling) — `recorder.rs:221-263`.
+- **`deltanet_seq.ncol`** (`DN_SEQ_NCOL = 2`, compile-time `#define NCOL 2u`) —
+  `recorder.rs:47`, `adapter.rs:3766`, `shaders/deltanet_seq.comp:42`.
+- **`submit.ubatch_rows`** (integrated GPU `ubatch` bypasses `tuning/` via
+  `integrated_ubatch_rows`) — `src/lib.rs:4142-4155`.
+
+**Low priority & doc drift:**
+
+- **`attn_flash_reg.force_br64`**, **`attn_nonfa.{qk_warp, pv_warp}`**,
+  **`mla.sg_enabled`** — `recorder.rs:1312-1398, 6738-6793`, `adapter.rs:3236`,
+  `gemm.rs:2584`.
+- **`split_k.{min_k, max_splits}`** (`1024`, `8`) — `adapter.rs:1170-1181`.
+- **`gemv_f32.mo_tpo_log2`** (`32|64`) & **`mmv_mrow.prefill_int8@<dtype>`** —
+  `recorder.rs:2502-2573`, `adapter.rs:640, 731-737`.
+- **`deltanet.prefill_mode`** & **`rmsnorm_add.wide`** — `adapter.rs:3738-3807`,
+  `recorder.rs:5534-5536`.
+- **Doc drift to fix:** `crates/infr-vulkan/src/tuning/families.rs:929` still
+  documents `attn_split.max_chunk` as `512 (fixed: attn_live.comp)` even though
+  `ATTN_PARTIAL_MAX_CHUNK` was raised to `1024` (`adapter.rs:1068, 1106`).
+
 ### B-FLASH-SG-ROWS — A/B `attn_flash.sg_rows` against `row_own` on RADV RDNA3 (2026-12-04)
 
 **Kind:** tuning follow-up on Linux RADV RDNA3; the kernel and Windows RDNA3 /

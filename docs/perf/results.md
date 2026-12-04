@@ -29,7 +29,7 @@ tree has moved (AGENTS.md, "Performance claims").
 | device                      | driver             | file                                                         | latest sweep |
 | --------------------------- | ------------------ | ------------------------------------------------------------ | ------------ |
 | RX 7900 XTX (RDNA3, 24 GB)  | Mesa RADV 26.3.1   | [`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)     | 2026-12-02   |
-| RX 7900 XTX (RDNA3, 24 GB)  | AMD Windows driver | [`devices/rx7900xtx-amdwin.md`](devices/rx7900xtx-amdwin.md) | no sweep     |
+| RX 7900 XTX (RDNA3, 24 GB)  | AMD Windows driver | [`devices/rx7900xtx-amdwin.md`](devices/rx7900xtx-amdwin.md) | 2026-12-04   |
 | RX 9060 XT (RDNA4, 16 GB)   | Mesa RADV          | [`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md)       | no sweep     |
 | RX 9060 XT (RDNA4, 16 GB)   | AMD Windows driver | [`devices/rx9060xt-amdwin.md`](devices/rx9060xt-amdwin.md)   | no sweep     |
 | Ryzen iGPU (Raphael, RDNA2) | Mesa RADV          | [`devices/raphael-radv.md`](devices/raphael-radv.md)         | no sweep     |
@@ -50,6 +50,13 @@ RX 7900 XTX / RADV, headline from its latest sweep (2026-12-02, llama.cpp
 `89a6a470`): dense models ahead on prefill (`pp512` 1.07–1.48×) and short-turn
 (`pp4@d4096` 1.29–1.42×), decode roughly level (`tg128` 0.92–1.04×), and the
 Qwen3-30B-A3B MoE behind on every ar-shaped metric (0.90–0.94×).
+
+RX 7900 XTX / AMD Windows driver 2.0.353, headline from its 2026-12-04 sweep
+(`85955f54`, llama.cpp `5676dfbe0`): dense models ahead on prefill (`pp512`
+1.16–1.29×), decode (`tg128` 1.02–1.13×, `tg256@16k`/`@32k` 1.26–1.80×), context
+loads (`load@16k`/`@32k` 1.31–1.43×) and whole turns (1.32–1.65×), with
+`pp16@16k`/`@32k` (0.52–0.77×) and the Qwen3-30B-A3B MoE (`pp512` 0.85×, `tg128`
+0.80×; deep rows pending) as the main gaps.
 
 Two rules that outlived the snapshots they came from:
 

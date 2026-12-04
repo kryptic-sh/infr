@@ -400,15 +400,16 @@ needs a model that has rows in the tolerance table, exits 0 within tolerance and
 Four parameters carry kernels and choices contributed from an RX 580 under RADV
 (PRs 105 to 107 and 112). `gemv.kq_fma` and `attn_split.decode_min_chunk`
 default to what was measured there on that class of device only, so every other
-device runs what it ran before them (but for the NVIDIA MX550's `gemv.kq_fma`
-row below); `gemm.kq_fma` is off everywhere unless set; `queue.family` is on
-wherever it applies:
+device runs what it ran before them (but for the NVIDIA MX550 and integrated
+Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
+`queue.family` is on wherever it applies:
 
 - `gemv.kq_fma` turns on the fp32 decode GEMVs (`native_gemv_kq_fma` for
   Q4_K/Q6_K with its MTP verify twin, `linear_f32_mo`, one-row bf16). Default:
   on where the driver does not report an accelerated packed int8 dot
-  (`dot_accelerated` in `infr tune show --json`), and on the NVIDIA MX550 by a
-  device row (`nvidia-mx550-gemv-kq-fma`).
+  (`dot_accelerated` in `infr tune show --json`), on the NVIDIA MX550 by a
+  device row (`nvidia-mx550-gemv-kq-fma`), and on integrated Intel Xe1 under
+  Mesa ANV by a class row (`intel-xe-lp-anv-integrated-gemv-kq-fma`).
 - `gemm.kq_fma` turns on the fp32 K-quant prefill GEMM (`native_gemm_kq_fma`:
   Q4_0/Q4_K/Q6_K weights dequantized in-shader, f32 activations) on a device
   without cooperative matrices, in place of the int8 GEMMs where the int8 dot is
@@ -470,6 +471,14 @@ Xe1 under Mesa ANV (`intel-xe-lp-anv-integrated-decode-int8-q8-0`), where
 `INFR_TUNE=mmv_mw.decode_int8=false` takes every format off the int8 decode
 GEMVs, `=true` puts every one on; `mmv_mw.decode_int8@q4_k=false` one format.
 Ordinary prefill does not read it.
+
+`mmv_mw.min_elems` is the fewest weight elements (`in_f * out_f`) that take the
+one-row int8 decode GEMV (`0` removes the floor; `max` disables it). Default:
+`2097152` (2M, keeping tiny `k`/`v` projections off the int8 decode path where
+per-dispatch `quant_q8` overhead dominated on RDNA3), lowered to `0` by built-in
+rows for integrated Intel Xe1 under Mesa ANV
+(`intel-xe-lp-anv-integrated-mmv-mw-min-elems`) and the NVIDIA MX550
+(`nvidia-mx550-mmv-mw-min-elems`).
 
 `mmv_mrow.min_elems`, `mmv_mrow.min_m` and `mmv_mrow.max_out_f` set the three
 entry gates for the int8 multi-row GEMV (`native_mmv_mrow_*`) on devices with an

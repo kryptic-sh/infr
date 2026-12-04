@@ -1,6 +1,6 @@
 device = "AMD Radeon RX 7900 XTX (AmdRdna3, AMD_PROPRIETARY)"
 match = "vendor=amd arch=AmdRdna3 driver=AMD_PROPRIETARY integrated=false device_id=0x744c cu=96 subgroup=32-64 driver_version=0x800161"
-hash = "ca37f93a"
+hash = "04bc270d"
 rows = [
   "amd-proprietary-split-k [class row, maintainer] sets split_k.scale_by_cu",
   "amd-proprietary-i8cm-kq [class row, maintainer] sets gemm_i8cm_kq.enabled",
@@ -38,6 +38,7 @@ rows = [
 "mmv_mw.decode_int8@q5_1" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@iq4_nl" = { value = "true", source = "default" }
 "mmv_mw.moe_float" = { value = "true", source = "default" }
+"mmv_mw.min_elems" = { value = "2097152", source = "default" }
 "mmv_mrow.min_elems" = { value = "8388608", source = "default" }
 "mmv_mrow.min_m" = { value = "3", source = "default" }
 "mmv_mrow.max_out_f" = { value = "65536", source = "default" }

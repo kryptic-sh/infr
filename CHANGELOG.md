@@ -670,6 +670,47 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Intel Xe1 (`Vulkan0`, Mesa ANV `26.3.1`): `pp512` `371.8` → `577.5 t/s`
     (`+55.3%`), `pp8192` `320.2` → `462.7 t/s` (`+44.5%`), `pp16384` `288.3` →
     `398.6 t/s` (`+38.3%`; `docs/perf/devices/xe1-anv.md`).
+- **Clustered subgroup reduction in `native_mmv_mrow.comp` (`OUTS4`), tunable
+  `mmv_mw.min_elems`, and three decode tuning rows for integrated Intel Xe1
+  (Mesa 26.3.1 ANV) and NVIDIA MX550 (proprietary driver 620.73.04)** in
+  `crates/infr-vulkan/src/tuning/table.toml`. `native_mmv_mrow.comp`'s `OUTS4`
+  build replaces its 5-barrier shared-memory reduction tree
+  (`part4[4 * MR * 16]`) with `subgroupClusteredAdd(acc[r], 16u)` directly in
+  registers (zero barriers and zero shared memory traffic when
+  `gl_SubgroupSize >= 16`, plus a single-barrier 8-wide subgroup fallback in
+  `part4[4 * MR * 2]`), keeping per-row reduction independent of `pc.rows` and
+  passing `ops::tests::subgroup_kernels_are_wave64_safe`. On the MX550
+  (`Vulkan1`), `OUTS4` clustered reduction lifts `Qwen3-0.6B` `Q4_K_M` `pp8`
+  from `592.5` → `756.7 t/s` (`+27.7%`; `gemma-3-1b-it` `pp4` `354.3` →
+  `343.0 t/s`, `-3.2%` within thermal spread). The one-row int8 decode size
+  floor in `mmv_mw_choice` is now exposed as **`mmv_mw.min_elems`** (default
+  `2097152`, preserving prior behavior on every other GPU; all 12 tuning
+  snapshots updated), with three new built-in rows measured over 3 alternated
+  rounds with round 2 flipped under `agent-lock perf` (release build of
+  `530f02b0` plus Slice 4A, f16 KV):
+  - `intel-xe-lp-anv-integrated-mmv-mw-min-elems` (`Vulkan0`,
+    `mmv_mw.min_elems = 0`, means of 3 rounds): `gemma-3-1b-it` `Q4_K_M` `tg128`
+    `20.2` → `21.5 t/s` (`+6.3%`), `tg64@d4096` `19.8` → `20.9 t/s` (`+5.2%`),
+    `tg256@d8192` `19.5` → `20.5 t/s` (`+5.3%`); `Qwen3-0.6B` `Q4_K_M` `tg128`
+    `37.1` → `40.6 t/s` (`+9.4%`; `docs/perf/devices/xe1-anv.md`).
+  - `intel-xe-lp-anv-integrated-gemv-kq-fma` (`Vulkan0`, `gemv.kq_fma = true`
+    over `mmv_mw.min_elems = 0`, means of 3 rounds): `Qwen3-0.6B` `Q4_K_M`
+    `tg128` `40.5` → `43.4 t/s` (`+7.1%`), `tg64@d4096` `21.7` → `22.8 t/s`
+    (`+4.8%`), `tg256@d8192` `14.4` → `14.8 t/s` (`+2.8%`); `Qwen3-1.7B`
+    `Q4_K_M` `tg128` `17.2` → `17.8 t/s` (`+3.7%`), `tg64@d4096` `12.4` →
+    `12.8 t/s` (`+3.2%`); `gemma-3-1b-it` `Q4_K_M` `tg128` `21.5` → `21.6 t/s`
+    (`+0.3%`). Combined with `mmv_mw.min_elems = 0`,
+    `infr tune check --dev Vulkan0` passes every configuration and greedy check
+    on `Qwen3-0.6B` and `gemma-3-1b-it` (0 token misses; tolerance movements
+    recorded in `table.toml` and `docs/perf/devices/xe1-anv.md`).
+  - `nvidia-mx550-mmv-mw-min-elems` (`Vulkan1`, `mmv_mw.min_elems = 0`, means of
+    3 rounds): `gemma-3-1b-it` `Q4_K_M` `tg128` `60.9` → `77.1 t/s` (`+26.7%`),
+    `tg64@d4096` `58.1` → `73.7 t/s` (`+27.0%`), `tg256@d8192` `57.1` →
+    `71.9 t/s` (`+25.9%`), routing `< 2M`-element `Q5_0`/`Q8_0` `q`/`k`/`v`/`o`
+    projections onto `native_mmv_mrow_*_o4_m4`. `infr tune check --dev Vulkan1`
+    passes every configuration and greedy check on `Qwen3-0.6B` (bit-identical,
+    0 metric changes) and `gemma-3-1b-it` (0 token misses; movements within
+    bounds in `table.toml` and `docs/perf/devices/mx550.md`).
 
 ### Fixed
 

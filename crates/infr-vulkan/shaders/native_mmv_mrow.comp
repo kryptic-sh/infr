@@ -41,6 +41,7 @@
 #extension GL_EXT_integer_dot_product : require
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_clustered : require
 #include "wave64.glsl"
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -621,8 +622,14 @@ void fuse_quant(uint row, uint s, out int aw[8], out float da, out float sa) {
 #ifdef OUTS4
 // (grid = ceil(out_f/4)). The 2-output layout leaves 64 − nsub lanes IDLE when nsub < 64 (E2B's
 // in_f=1536 gate_up: 48 sub-blocks → 25% of the wg dead, one loop iteration); splitting the wg
-// 4×16 keeps every lane on a sub-block. Reduction: shared tree over each output's 16 lanes.
-shared float part4[4u * MR * 16u];   // [out, row, lane]
+// 4×16 keeps every lane on a sub-block. Reduction: when gl_SubgroupSize >= 16 (32/64 hardware
+// waves, wave64 emulation, and 16-wide subgroups), each output's 16 K-lanes live in one cluster
+// and reduce directly in registers via subgroupClusteredAdd(..., 16u) with zero barriers and zero
+// shared memory traffic; on 8-wide subgroups (gl_SubgroupSize < 16), each 8-lane subgroup reduces
+// via subgroupAdd into part4, followed by one barrier and a 2-way sum per row. Per-row reduction
+// stays independent of pc.rows, preserving the decode (rows=1) / MTP-verify (rows>1) bit-identity
+// contract.
+shared float part4[4u * MR * 2u];    // [out, row, half], used only when gl_SubgroupSize < 16u
 
 void main() {
     // Flat-index recovery for a possibly-2-D dispatch grid. `live` below only gates the writes, and
@@ -709,29 +716,41 @@ void main() {
             }
         }
     }
-    for (uint r = 0u; r < MR; r++) {
-        if (r < pc.rows) { part4[(ot * MR + r) * 16u + sl] = acc[r]; }
-    }
-    barrier();
-    for (uint stride = 8u; stride > 0u; stride /= 2u) {
-        if (sl < stride) {
-            for (uint r = 0u; r < MR; r++) {
-                if (r < pc.rows) {
-                    part4[(ot * MR + r) * 16u + sl] += part4[(ot * MR + r) * 16u + sl + stride];
+    if (gl_SubgroupSize >= 16u) {
+        for (uint r = 0u; r < MR; r++) {
+            if (r < pc.rows) {
+                float sum = subgroupClusteredAdd(acc[r], 16u);
+                if (sl == 0u && live) {
+#ifdef USE_RES
+                    // USE_RES is only ever dispatched at pc.rows=1 (the decode Linear+Add fusion),
+                    // so this branch is only reached by r==0 — add the residual unconditionally
+                    // rather than special-casing r, keeping the code identical to the non-res path
+                    // plus one term.
+                    y_buf[r * pc.out_f + o0 + ot] = r_buf[o0 + ot] + sum;
+#else
+                    y_buf[r * pc.out_f + o0 + ot] = sum;
+#endif
+                }
+            }
+        }
+    } else {
+        for (uint r = 0u; r < MR; r++) {
+            if (r < pc.rows) {
+                float s8 = subgroupAdd(acc[r]);
+                if (subgroupElect()) {
+                    part4[(ot * MR + r) * 2u + (sl >> 3u)] = s8;
                 }
             }
         }
         barrier();
-    }
-    if (sl < pc.rows && live) {
+        if (sl < pc.rows && live) {
+            float sum = part4[(ot * MR + sl) * 2u] + part4[(ot * MR + sl) * 2u + 1u];
 #ifdef USE_RES
-        // USE_RES is only ever dispatched at pc.rows=1 (the decode Linear+Add fusion), so this
-        // branch is only reached by sl==0 — add the residual unconditionally rather than
-        // special-casing sl, keeping the code identical to the non-res path plus one term.
-        y_buf[sl * pc.out_f + o0 + ot] = r_buf[o0 + ot] + part4[(ot * MR + sl) * 16u];
+            y_buf[sl * pc.out_f + o0 + ot] = r_buf[o0 + ot] + sum;
 #else
-        y_buf[sl * pc.out_f + o0 + ot] = part4[(ot * MR + sl) * 16u];
+            y_buf[sl * pc.out_f + o0 + ot] = sum;
 #endif
+        }
     }
 }
 #else

@@ -1,12 +1,14 @@
 device = "Intel(R) Graphics (RPL-U) (IntelXe1, INTEL_OPEN_SOURCE_MESA, integrated)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=true device_id=0xa721 cu=0 subgroup=8-32 driver_version=0x6803001"
-hash = "89ac1482"
+hash = "b95523e7"
 rows = [
   "intel-xe-lp-anv-integrated-mmq-lo [class row, maintainer] sets gemm.mmq_lo",
   "intel-xe-lp-anv-integrated-no-dp4a-kq [class row, maintainer] sets gemm.dp4a_kq",
   "intel-xe-lp-anv-integrated-decode-gqa2 [class row, maintainer] sets attn_split.decode_gqa_heads",
   "intel-xe-lp-anv-integrated-decode-int8-q8-0 [class row, maintainer] sets mmv_mw.decode_int8@q8_0",
   "intel-xe-lp-anv-integrated-mrow-int8-small [class row, maintainer] sets mmv_mrow.min_elems, mmv_mrow.min_m",
+  "intel-xe-lp-anv-integrated-mmv-mw-min-elems [class row, maintainer] sets mmv_mw.min_elems",
+  "intel-xe-lp-anv-integrated-gemv-kq-fma [class row, maintainer] sets gemv.kq_fma",
 ]
 
 [params]
@@ -14,7 +16,7 @@ rows = [
 "device.i8_dot" = { value = "true", source = "default" }
 "device.llc_bytes" = { value = "0", source = "default" }
 "gemv.variant" = { value = "reg", source = "default" }
-"gemv.kq_fma" = { value = "false", source = "default" }
+"gemv.kq_fma" = { value = "true", source = "row intel-xe-lp-anv-integrated-gemv-kq-fma" }
 "gemv_rm.enabled" = { value = "true", source = "default" }
 "gemv_rm.rows" = { value = "2", source = "default" }
 "gemv_rm.min_out" = { value = "2048", source = "default" }
@@ -36,6 +38,7 @@ rows = [
 "mmv_mw.decode_int8@q5_1" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@iq4_nl" = { value = "true", source = "default" }
 "mmv_mw.moe_float" = { value = "true", source = "default" }
+"mmv_mw.min_elems" = { value = "0", source = "row intel-xe-lp-anv-integrated-mmv-mw-min-elems" }
 "mmv_mrow.min_elems" = { value = "0", source = "row intel-xe-lp-anv-integrated-mrow-int8-small" }
 "mmv_mrow.min_m" = { value = "2", source = "row intel-xe-lp-anv-integrated-mrow-int8-small" }
 "mmv_mrow.max_out_f" = { value = "65536", source = "default" }

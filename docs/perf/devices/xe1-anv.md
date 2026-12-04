@@ -203,6 +203,61 @@ rounds per cell with round 2 flipped. Command:
 bit-identical to baseline `0aa27fb7` on `gemma-3-1b-it-Q4_K_M.gguf` (0 metric
 differences across all 164 metrics, PASS, 0 greedy token misses).
 
+### Small-projection int8 decode (`intel-xe-lp-anv-integrated-mmv-mw-min-elems`)
+
+Measured on a release build of `530f02b0` plus Slice 4A (`OUTS4` clustered
+subgroup reduction and `mmv_mw.min_elems`) under Mesa ANV 26.3.1
+(`driverVersion 0x6803001`, i915), f16 KV, `--config <empty>`, and
+`agent-lock perf`, three alternated rounds per cell with round 2 flipped.
+Command:
+`infr --config <empty> bench --dev Vulkan0 <model> -p 0 -n N [-d D] -r R --set kernels.vulkan.tune.mmv_mw.min_elems=2097152|0`
+(default llama-bench workload).
+
+| Model         | Quant  | Shape             | `min_elems=2097152` (3 rounds, mean) | `min_elems=0` (3 rounds, mean) |  diff |
+| ------------- | ------ | ----------------- | -----------------------------------: | -----------------------------: | ----: |
+| gemma-3-1b-it | Q4_K_M | tg128 (r=3)       |            20.5/20.1/20.1 (20.2 t/s) |      21.5/21.5/21.5 (21.5 t/s) | +6.3% |
+| gemma-3-1b-it | Q4_K_M | tg64@d4096 (r=2)  |            19.8/19.8/19.9 (19.8 t/s) |      20.8/20.8/21.0 (20.9 t/s) | +5.2% |
+| gemma-3-1b-it | Q4_K_M | tg256@d8192 (r=1) |            19.5/19.4/19.5 (19.5 t/s) |      20.5/20.5/20.5 (20.5 t/s) | +5.3% |
+| Qwen3-0.6B    | Q4_K_M | tg128 (r=3)       |            37.1/37.2/37.1 (37.1 t/s) |      40.8/40.6/40.5 (40.6 t/s) | +9.4% |
+
+### FP32 decode GEMVs on Xe1 (`intel-xe-lp-anv-integrated-gemv-kq-fma`)
+
+Measured on the same release build of `530f02b0` plus Slice 4A over
+`mmv_mw.min_elems=0` under Mesa ANV 26.3.1 (`driverVersion 0x6803001`, i915),
+f16 KV, `--config <empty>`, and `agent-lock perf`, three alternated rounds per
+cell with round 2 flipped. Command:
+`infr --config <empty> bench --dev Vulkan0 <model> -p 0 -n N [-d D] -r R --set kernels.vulkan.tune.mmv_mw.min_elems=0 --set kernels.vulkan.tune.gemv.kq_fma=false|true`
+(default llama-bench workload).
+
+| Model         | Quant  | Shape             | `gemv.kq_fma=false` (3 rounds, mean) | `gemv.kq_fma=true` (3 rounds, mean) |  diff |
+| ------------- | ------ | ----------------- | -----------------------------------: | ----------------------------------: | ----: |
+| Qwen3-0.6B    | Q4_K_M | tg128 (r=3)       |            40.6/40.5/40.5 (40.5 t/s) |           43.4/43.4/43.4 (43.4 t/s) | +7.1% |
+| Qwen3-0.6B    | Q4_K_M | tg64@d4096 (r=2)  |            21.4/22.0/21.8 (21.7 t/s) |           22.4/22.7/23.2 (22.8 t/s) | +4.8% |
+| Qwen3-0.6B    | Q4_K_M | tg256@d8192 (r=1) |            14.4/14.4/14.4 (14.4 t/s) |           14.8/14.8/14.8 (14.8 t/s) | +2.8% |
+| Qwen3-1.7B    | Q4_K_M | tg128 (r=3)       |            17.2/17.2/17.2 (17.2 t/s) |           17.9/17.8/17.8 (17.8 t/s) | +3.7% |
+| Qwen3-1.7B    | Q4_K_M | tg64@d4096 (r=1)  |            12.4/12.4/12.5 (12.4 t/s) |           12.8/12.8/12.9 (12.8 t/s) | +3.2% |
+| gemma-3-1b-it | Q4_K_M | tg128 (r=3)       |            21.6/21.5/21.5 (21.5 t/s) |           21.6/21.6/21.6 (21.6 t/s) | +0.3% |
+
+**Tolerance (`infr tune check --dev Vulkan0`, both rows active together, against
+`901be619` baseline):** `Qwen3-0.6B-Q4_K_M.gguf` and `gemma-3-1b-it-Q4_K_M.gguf`
+PASS every configuration and greedy check (0 token misses). On `Qwen3-0.6B`,
+`gpu`/`gpu-ub32` decode improved sharply (`kl_max` `0.005809`/`0.004723` →
+`5.248e-4`, bound `0.045`; `kl_mean` `8.916e-4`/`8.889e-4` → `1.830e-4`, bound
+`0.0041`; `topk_cos_min` `0.9952`/`0.9966` → `0.9997`, bound `0.9687`;
+`logit_dev_max` `0.01668`/`0.01926` → `0.009414`, bound `0.049`), while
+`gpu-float-ub32` decode moved within bounds (`kl_max` `1.072e-5` → `2.343e-5`,
+bound `8.5e-5`; `kl_mean` `1.039e-6` → `1.517e-6`, bound `7.3e-6`;
+`topk_cos_min` `0.999994` → `0.999977`, bound `0.999900`; `logit_dev_max`
+`4.254e-4` → `4.637e-4`, bound `0.0019`), `gpu-float`/`gpu-float-static`
+`logit_dev_max` `3.663e-4` → `3.915e-4` (`0.0019`), and `gpu-kv-q8-float`
+`kl_max` `0.004651` → `0.007478` (`0.039`), `kl_mean` `7.821e-4` → `9.899e-4`
+(`0.0025`), `logit_dev_max` `0.01357` → `0.01495` (`0.031`). On `gemma-3-1b-it`,
+float configs all improved (`kl_max` `5.312e-4` → `4.451e-4`) while
+`gpu`/`gpu-ub32` decode moved within bounds (`kl_max` `0.04868` → `0.1079`,
+bound `0.52`; `kl_mean` `0.005973` → `0.01554`, bound `0.027`; `topk_cos_min`
+`0.9411` → `0.8601`, bound `0.7106`; `logit_dev_max` `0.04153` → `0.09105`,
+bound `0.15`; `rank_max` `1` → `2`, bound `5`).
+
 ## Earlier point measurements
 
 Pre-sweep measurements referenced from `docs/backlog.md` and kept here until

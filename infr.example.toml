@@ -199,6 +199,10 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # Whether a one-row Linear of a weight format takes the int8 decode GEMV; false
 # keeps it on the float GEMV. Unqualified ("mmv_mw.decode_int8") sets every format.
 # "mmv_mw.decode_int8@q4_k" = false
+# Fewest weight elements (in_f * out_f) that take the one-row int8 decode GEMV
+# (0 = no floor). Default: 2097152 (2M; lowered to 0 on integrated Intel Xe1
+# under Mesa ANV and on the NVIDIA MX550 via built-in table rows).
+# "mmv_mw.min_elems" = 2097152
 # The GPU's last-level cache in bytes (0 = not known, and no measurement).
 # Default: the card's published figure from a table row, else a bandwidth sweep
 # run the first time the figure is read (`infr tune show` reads it, and so does

@@ -415,9 +415,15 @@ fn defaults_are_the_pre_table_rules() {
             "{id}"
         );
         assert_eq!(t.i8cm_kq_l_fill_per_cu, 2, "{id}");
-        // recorder.rs's mmv_o4 and adapter.rs's mrow_arm int8 entry thresholds (except where
-        // built-in rows lower min_elems to 0 and min_m to 2 on Xe1 integrated ANV and MX550).
+        // recorder.rs's mmv_o4 and adapter.rs's mmv_mw / mrow_arm int8 entry thresholds (except
+        // where built-in rows lower min_elems to 0 and min_m to 2 on Xe1 integrated ANV and
+        // MX550).
         let small_mrow = matches!(id.as_str(), "intel-rplu-igpu-anv" | "mx550-nvidia");
+        assert_eq!(
+            t.mmv_mw_min_elems,
+            if small_mrow { 0 } else { 2 << 20 },
+            "{id}"
+        );
         assert_eq!(
             (t.mmv_mrow_min_elems, t.mmv_mrow_min_m, t.mmv_mrow_max_out_f),
             if small_mrow {
@@ -1854,16 +1860,28 @@ fn decode_chunk_floor_follows_the_device_facts() {
     assert!(e.contains("out of range"), "{e}");
 }
 
-/// `gemv.kq_fma` is on only where the driver does not report an accelerated packed int8 dot,
-/// which is where the fp32 decode GEMVs were measured (an RX 580 under RADV). The RX 7900 XTX and
-/// the integrated GPU keep the kernels they were tuned with; `INFR_TUNE` sets it either way.
+/// `gemv.kq_fma` defaults to on only where the driver does not report an accelerated packed int8
+/// dot (an RX 580 under RADV), plus built-in rows for integrated Intel Xe1 under Mesa ANV and the
+/// NVIDIA MX550. Other devices keep the kernels they were tuned with; `rows = false` restores the
+/// dot-fact default, and `INFR_TUNE` sets it either way.
 #[test]
 fn kq_fma_follows_the_dot_fact() {
     let on = |id: &str| fixture_tuning(id).gemv_kq_fma;
     assert!(on("rx580-gcn-radv"));
+    assert!(on("intel-rplu-igpu-anv"));
+    assert!(on("mx550-nvidia"));
+    assert!(!on("intel-arc-a770-anv"));
     assert!(!on("rx7900xtx-amdwin"));
     assert!(!on("rx7900xtx-radv"));
     assert!(!on("raphael-igpu-amdwin"));
+    let mut no_rows = Config::default();
+    no_rows.kernels.vulkan.tuning.rows = false;
+    assert!(
+        !resolve_fixture("intel-rplu-igpu-anv", &no_rows)
+            .tuning
+            .gemv_kq_fma
+    );
+    assert!(!resolve_fixture("mx550-nvidia", &no_rows).tuning.gemv_kq_fma);
     // The dot fact alone decides: matrix units do not turn it on or off.
     let mut f = fixture("rx7900xtx-amdwin");
     f.matrix_units = false;
@@ -2147,4 +2165,67 @@ fn mmv_mrow_thresholds_default_and_override() {
         .unwrap_err();
         assert!(e.contains("out of range"), "{bad}: {e}");
     }
+}
+
+/// `mmv_mw.min_elems` defaults to `2 << 20` (`2097152`) on every fixture except integrated Intel
+/// Xe1 under Mesa ANV and the NVIDIA MX550 (whose built-in rows lower it to `0`), restores the
+/// default under `rows = false`, and honors overrides from `INFR_TUNE`, `[kernels.vulkan.tune]`,
+/// and `--set` (including `0`, `2097152`, and `max`).
+#[test]
+fn mmv_mw_min_elems_default_and_override() {
+    const IGPU: &str = "intel-rplu-igpu-anv";
+    const MX550: &str = "mx550-nvidia";
+    for (id, f) in fixtures() {
+        let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
+        let (want, want_src) = match id.as_str() {
+            IGPU => (0, "row intel-xe-lp-anv-integrated-mmv-mw-min-elems"),
+            MX550 => (0, "device row nvidia-mx550-mmv-mw-min-elems"),
+            _ => (2 << 20, "default"),
+        };
+        assert_eq!(r.tuning.mmv_mw_min_elems, want, "{id}");
+        assert_eq!(
+            value_of(&r, "mmv_mw.min_elems"),
+            (want.to_string(), want_src.into()),
+            "{id}"
+        );
+    }
+
+    let mut no_rows = Config::default();
+    no_rows.kernels.vulkan.tuning.rows = false;
+    for id in [IGPU, MX550] {
+        assert_eq!(
+            resolve_fixture(id, &no_rows).tuning.mmv_mw_min_elems,
+            2 << 20,
+            "{id} rows=false"
+        );
+    }
+
+    let env_zero = resolve_fixture(
+        "rx7900xtx-radv",
+        &env_cfg(&[("INFR_TUNE", "mmv_mw.min_elems=0")]),
+    );
+    assert_eq!(env_zero.tuning.mmv_mw_min_elems, 0);
+    assert_eq!(value_of(&env_zero, "mmv_mw.min_elems").0, "0");
+
+    let env_max = resolve_fixture(
+        "rx7900xtx-radv",
+        &env_cfg(&[("INFR_TUNE", "mmv_mw.min_elems=max")]),
+    );
+    assert_eq!(env_max.tuning.mmv_mw_min_elems, usize::MAX);
+    assert_eq!(value_of(&env_max, "mmv_mw.min_elems").0, "max");
+
+    let file = resolve_fixture(
+        IGPU,
+        &Config::load_from_layers(&[file_layer(
+            "[kernels.vulkan.tune]\n\
+             \"mmv_mw.min_elems\" = 1048576\n",
+        )]),
+    );
+    assert_eq!(file.tuning.mmv_mw_min_elems, 1_048_576);
+
+    let cli = resolve_fixture(
+        MX550,
+        &Config::load_from_layers(&[cli_layer(&["kernels.vulkan.tune.mmv_mw.min_elems=2097152"])]),
+    );
+    assert_eq!(cli.tuning.mmv_mw_min_elems, 2 << 20);
 }

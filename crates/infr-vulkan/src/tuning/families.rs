@@ -357,7 +357,8 @@ pub(crate) static PARAMS: &[Param] = &[
               MTP verify batches), the multi-output f32 GEMV (linear_f32_mo) and the bf16 \
               reduction GEMV for one-row bf16 weights",
         rule: "true where the driver does not report the packed int8 dot as accelerated, where \
-               they were measured; else false",
+               they were measured; else false (rows turn it on for integrated Intel Xe1 under \
+               Mesa ANV and for the NVIDIA MX550)",
         default: |f, _| Value::Bool(!f.dot_accelerated),
         get: |t, _| Value::Bool(t.gemv_kq_fma),
         set: |t, _, v| t.gemv_kq_fma = v.flag(),
@@ -508,6 +509,21 @@ pub(crate) static PARAMS: &[Param] = &[
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.mmv_mw_moe_float),
         set: |t, _, v| t.mmv_mw_moe_float = v.flag(),
+    },
+    Param {
+        family: "mmv_mw",
+        name: "min_elems",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "fewest weight elements (in_f * out_f) that take the one-row int8 decode GEMV \
+              (0 = no floor)",
+        rule: "2097152 (2M): below that per-dispatch quant_q8 overhead dominated small k/v \
+               projections on RDNA3; rows lower it to 0 for integrated Intel Xe1 under Mesa ANV \
+               and for the NVIDIA MX550",
+        default: |_, _| Value::Uint(2 << 20),
+        get: |t, _| Value::Uint(t.mmv_mw_min_elems as u64),
+        set: |t, _, v| t.mmv_mw_min_elems = v.usize(),
     },
     Param {
         family: "mmv_mrow",

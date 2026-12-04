@@ -540,11 +540,12 @@ device class.
   64×64 `mmq` shifts with CU count and `dp4a` throughput (Intel Arc A770, Xe1,
   MX550).
 - **`mmv_mrow.{wide_max_out_f, narrow_max_m, max_m}` (`MROW_BANDS`:
-  `wide_out_f_max = 8192`, `narrow_max_m = 4`, `m = 2..=16`) &
-  `mmv_mw.min_elems` (`2 << 20`)** — `adapter.rs:653-668, 913, 6639-6645`.
-  `wide_out_f_max = 8192` targets 96-CU RDNA3 GEMM underfill; `mmv_mw` m=1
-  decode still hardcodes the 2M-element floor even on Xe1/MX550 where
-  `mmv_mrow.min_elems` was lowered to `0`.
+  `wide_out_f_max = 8192`, `narrow_max_m = 4`, `m = 2..=16`)** —
+  `adapter.rs:653-668, 6639-6645`. `wide_out_f_max = 8192` targets 96-CU RDNA3
+  GEMM underfill. (`mmv_mw.min_elems` — previously hardcoded at `2 << 20` on
+  `adapter.rs:913` — is now exposed and lowered to `0` on integrated Intel Xe1
+  via `intel-xe-lp-anv-integrated-mmv-mw-min-elems` and on NVIDIA MX550 via
+  `nvidia-mx550-mmv-mw-min-elems`.)
 - **`moe_mmq.{bm32_max_avg_rows, wide_bn_max_k, wide_bn_small_tile}`**
   (`MOE_EXPERT_SMALL_TILE_AVG_ROWS = 24`, `MOE_EXPERT_WIDE_BN_MAX_K = 1024`) —
   `recorder.rs:55, 82, 11381-11384, 11505`. Trades `As` staging against

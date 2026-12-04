@@ -314,6 +314,9 @@ pub(crate) struct Tuning {
     /// decode GEMVs, exactly as `mmv_mw.decode_int8 = false` does for every format
     /// (`adapter::moe_decode_float`).
     pub mmv_mw_moe_float: bool,
+    /// `mmv_mw.min_elems`: fewest weight elements (`in_f * out_f`) that take the one-row int8
+    /// decode GEMV (`adapter::mmv_mw_choice`).
+    pub mmv_mw_min_elems: usize,
     /// `mmv_mrow.*`: int8 multi-row GEMV entry gates (`MrowArm::Int8`) and four-outputs build
     /// layout.
     pub mmv_mrow_min_elems: usize,

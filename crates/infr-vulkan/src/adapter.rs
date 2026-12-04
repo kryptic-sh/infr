@@ -908,9 +908,10 @@ fn mmv_mw_choice(
     if !caps.i8_dot || !t.mmv_decode_int8(dt) {
         return false;
     }
-    // Skip tiny GEMVs where per-dispatch overhead dominates (k/v projections); the projection band
-    // and lm_head are all well above 2M elements.
-    if !in_f.is_multiple_of(32) || in_f * out_f < (2usize << 20) {
+    // Skip tiny GEMVs where per-dispatch overhead dominates (k/v projections); the default 2M
+    // floor (`mmv_mw.min_elems`) admits the projection band and lm_head while keeping small
+    // projections on the float GEMV unless a device row or override lowers it.
+    if !in_f.is_multiple_of(32) || in_f.saturating_mul(out_f) < t.mmv_mw_min_elems {
         return false;
     }
     // SPIR-V existence gate: the rows=1 path dispatches exactly the build this lookup names (same
@@ -9718,6 +9719,7 @@ mod tests {
         crate::tuning::Tuning {
             gemm_kq_fma: true,
             moe_small_m: 8,
+            mmv_mw_min_elems: 2 << 20,
             mmv_mrow_min_elems: 8 << 20,
             mmv_mrow_min_m: 3,
             mmv_mrow_max_out_f: 65536,
@@ -10757,6 +10759,108 @@ mod tests {
                 ));
             }
         }
+    }
+
+    /// `mmv_mw_choice` honors `mmv_mw.min_elems`: the shipped `2 << 20` default declines smaller
+    /// projections (e.g. `1024x1024` / `1152x1152`) and admits `>= 2 << 20` (`2048x1024`), an
+    /// override to `0` admits small shapes (while still enforcing `caps.i8_dot`, dtype policy, and
+    /// `in_f % 32 == 0`), and `max` declines even large projections.
+    #[test]
+    fn mmv_mw_choice_follows_min_elems() {
+        let vk = infr_core::config::VulkanCfg::default();
+        let dot = nc_caps(true);
+        let no_dot = nc_caps(false);
+
+        let def = crate::tuning::tests::fixture_tuning("unknown");
+        assert_eq!(def.mmv_mw_min_elems, 2 << 20);
+        assert!(!mmv_mw_choice(
+            &dot,
+            &vk,
+            &def,
+            DType::Q4K,
+            1024,
+            1024,
+            false
+        ));
+        assert!(!mmv_mw_choice(
+            &dot,
+            &vk,
+            &def,
+            DType::Q4K,
+            1152,
+            1152,
+            false
+        ));
+        assert!(mmv_mw_choice(
+            &dot,
+            &vk,
+            &def,
+            DType::Q4K,
+            2048,
+            1024,
+            false
+        ));
+        assert!(mmv_mw_choice(
+            &dot,
+            &vk,
+            &def,
+            DType::Q4K,
+            1024,
+            2048,
+            false
+        ));
+
+        let zero = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[("INFR_TUNE", "mmv_mw.min_elems=0")],
+        );
+        assert_eq!(zero.mmv_mw_min_elems, 0);
+        assert!(mmv_mw_choice(
+            &dot,
+            &vk,
+            &zero,
+            DType::Q4K,
+            1024,
+            1024,
+            false
+        ));
+        assert!(mmv_mw_choice(
+            &dot,
+            &vk,
+            &zero,
+            DType::Q4K,
+            1152,
+            1152,
+            false
+        ));
+        assert!(mmv_mw_choice(&dot, &vk, &zero, DType::Q4K, 256, 256, false));
+        assert!(
+            !mmv_mw_choice(&dot, &vk, &zero, DType::Q4K, 1000, 1024, false),
+            "in_f % 32 != 0 must stay off even at min_elems=0"
+        );
+        assert!(
+            !mmv_mw_choice(&no_dot, &vk, &zero, DType::Q4K, 1024, 1024, false),
+            "no i8_dot must stay off even at min_elems=0"
+        );
+        assert!(
+            !mmv_mw_choice(&dot, &vk, &zero, DType::Q8_0, 1024, 1024, false),
+            "disabled decode dtype must stay off even at min_elems=0"
+        );
+
+        let cap_max = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[("INFR_TUNE", "mmv_mw.min_elems=max")],
+        );
+        assert_eq!(cap_max.mmv_mw_min_elems, usize::MAX);
+        assert!(!mmv_mw_choice(
+            &dot,
+            &vk,
+            &cap_max,
+            DType::Q4K,
+            4096,
+            4096,
+            false
+        ));
     }
 
     /// The drift guard the SSOT lists promise (`infr_core::tensor::MOE_MMQ_DTYPES`'s doc): every

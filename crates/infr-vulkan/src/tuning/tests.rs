@@ -748,20 +748,20 @@ fn qualifiers_are_per_slot() {
 /// `None` arm (`kernels.vulkan.mmv_mw` unset), in `MMV_MW_DTYPES` order.
 const OLD_DECODE_INT8: &[infr_core::DType] = {
     use infr_core::DType::*;
-    &[Q4K, Q6K, Q2K, Q4_0, Q5_0, Q5_1, Iq4Nl]
+    &[Q4K, Q6K, Q2K, Q4_0, Q5_0, Q5_1, Iq4Nl, Q2_0]
 };
 
 /// [`OLD_DECODE_INT8`] without Q4_K: what the row `radv-rdna4-q4k-decode-float` leaves.
 const OLD_DECODE_INT8_NO_Q4K: &[infr_core::DType] = {
     use infr_core::DType::*;
-    &[Q6K, Q2K, Q4_0, Q5_0, Q5_1, Iq4Nl]
+    &[Q6K, Q2K, Q4_0, Q5_0, Q5_1, Iq4Nl, Q2_0]
 };
 
 /// [`OLD_DECODE_INT8`] with Q8_0: what `nvidia-mx550-decode-int8-q8-0` and
 /// `intel-xe-lp-anv-integrated-decode-int8-q8-0` produce, in `MMV_MW_DTYPES` order.
 const OLD_DECODE_INT8_WITH_Q8_0: &[infr_core::DType] = {
     use infr_core::DType::*;
-    &[Q4K, Q6K, Q2K, Q8_0, Q4_0, Q5_0, Q5_1, Iq4Nl]
+    &[Q4K, Q6K, Q2K, Q8_0, Q4_0, Q5_0, Q5_1, Iq4Nl, Q2_0]
 };
 
 /// The formats `t` puts on the int8 decode tier, in `MMV_MW_DTYPES` order.
@@ -783,7 +783,7 @@ fn decode_int8_set(t: &Tuning) -> Vec<infr_core::DType> {
 #[test]
 fn decode_int8_defaults_and_overrides() {
     let all: Vec<_> = super::MMV_MW_DTYPES.iter().map(|&(_, d)| d).collect();
-    assert_eq!(all.len(), 11);
+    assert_eq!(all.len(), 12);
     let mut no_rows = Config::default();
     no_rows.kernels.vulkan.tuning.rows = false;
     for (id, f) in fixtures() {

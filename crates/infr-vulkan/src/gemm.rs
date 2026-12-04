@@ -709,6 +709,12 @@ pub(crate) fn native_mmv_mrow_variant_spv(
         (Iq4Nl, true, true, false) => v!("native_mmv_mrow_iq4nl_o4_m4"),
         (Iq4Nl, false, true, true) => v!("native_mmv_mrow_iq4nl_m4_res"),
         (Iq4Nl, true, true, true) => v!("native_mmv_mrow_iq4nl_o4_m4_res"),
+        (Q2_0, false, false, false) => v!("native_mmv_mrow_q2_0"),
+        (Q2_0, false, true, false) => v!("native_mmv_mrow_q2_0_m4"),
+        (Q2_0, true, false, false) => v!("native_mmv_mrow_q2_0_o4"),
+        (Q2_0, true, true, false) => v!("native_mmv_mrow_q2_0_o4_m4"),
+        (Q2_0, false, true, true) => v!("native_mmv_mrow_q2_0_m4_res"),
+        (Q2_0, true, true, true) => v!("native_mmv_mrow_q2_0_o4_m4_res"),
         _ => None,
     }
 }
@@ -807,6 +813,7 @@ pub(crate) fn native_mmv_mrow_m16_spv(
         Q4_1 => v!("native_mmv_mrow_q4_1_m16"),
         Q5_1 => v!("native_mmv_mrow_q5_1_m16"),
         Iq4Nl => v!("native_mmv_mrow_iq4nl_m16"),
+        Q2_0 => v!("native_mmv_mrow_q2_0_m16"),
         _ => None,
     }
 }

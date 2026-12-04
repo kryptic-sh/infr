@@ -82,6 +82,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `Q2_0` int8 `dp4a` decode & multi-row GEMV (`FMT_Q2_0` in
+  `native_mmv_mrow.comp`, tuning qualifier `mmv_mw.decode_int8@q2_0`)**: adds
+  the 7 `native_mmv_mrow_q2_0*` SPIR-V builds (`base`, `_m4`, `_o4`, `_o4_m4`,
+  `_m4_res`, `_o4_m4_res`, `_m16`) using unaligned `ru32u` loads for the 18-byte
+  64-element Bonsai ternary blocks and borrow-free SWAR `(q - 1)` int8 unpack
+  into `dp4a`, wired into `mmv_mrow` / `mmv_mw_choice` with
+  `mmv_mw.decode_int8@q2_0` enabled by default on devices with packed int8 dot
+  (RX 7900 XTX, AMD Windows, 3-round ABBAAB: Bonsai 1.7B `tg128` 365.6 → 575.9
+  t/s, +58%, `tg64@16k` 205.6 → 257.6 t/s, +25%; Bonsai 8B `tg128` 99.0 → 239.0
+  t/s, +141%, `tg64@16k` 76.1 → 138.6 t/s, +82%; Bonsai 2.5-27B `tg128` 27.9 →
+  69.6 t/s, +150%; greedy output identical).
 - **GQA-folded coopmat flash prefill (`attn_flash_own_fold{,_bm32,_bm16}`,
   tuning parameter `attn_flash.gqa_fold`)**: on flash-admitted small-m GQA
   prefill calls at depth (`rows * nkv >= 64` per `FLASH_MIN_HEAD_ROWS`,

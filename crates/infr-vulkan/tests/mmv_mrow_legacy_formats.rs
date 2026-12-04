@@ -255,3 +255,147 @@ fn mmv_mrow_legacy_formats_match_host_reference() {
     }
     println!("legacy 32-block int8 mrow == from-scratch host reference (worst {worst:.2e})");
 }
+
+/// From-scratch host decode of a 32-element half-block of `Q2_0` (Bonsai ternary: 18-byte,
+/// 64-element block `[f16 d][u8 qs[16]]`, sequential 2-bit codes `(q - 1) * d` in `{-1, 0, +1, +2}`).
+fn wcode_q2_0(w: &[u8], gelem: usize) -> ([i32; 32], f32) {
+    let bd = (gelem / 64) * 18;
+    let d = f16v(w[bd], w[bd + 1]);
+    let qoff = bd + 2 + ((gelem % 64) / 4);
+    let mut q = [0i32; 32];
+    for (j, qj) in q.iter_mut().enumerate() {
+        let b = w[qoff + j / 4];
+        *qj = ((b >> ((j % 4) * 2)) & 3) as i32 - 1;
+    }
+    (q, d)
+}
+
+/// Host-reference parity for `Q2_0` int8 dp4a decode & multi-row GEMV (`FMT_Q2_0` in
+/// `native_mmv_mrow.comp`): exercises `rows ∈ {1, 2, 4, 8, 16}`, fused residual on/off at
+/// `rows = 1`, both `OUTS4` (`in_f < 2048`) and 2-output (`in_f >= 2048`) layouts, and odd `in_f`
+/// multiples of 64 with odd `out_f` so both 4-byte block parities and the exact end-of-buffer
+/// boundary are hit.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn mmv_mrow_q2_0_matches_host_reference() {
+    let be = VulkanBackend::new().unwrap();
+    let shapes = [
+        (192usize, 65usize), // 3 * 64 (odd block count per row), OUTS4, odd out_f
+        (1600, 67),          // 25 * 64, OUTS4, odd out_f
+        (2048, 257),         // 32 * 64, 2-output, odd out_f
+        (2112, 129),         // 33 * 64 (odd block count per row), 2-output, odd out_f
+    ];
+    let read = |b: &dyn infr_core::backend::Buffer, n: usize| -> Vec<u8> {
+        let mut out = vec![0u8; n];
+        be.download(b, &mut out).unwrap();
+        out
+    };
+    let mut worst = 0f64;
+    for &(in_f, out_f) in &shapes {
+        let src = make_weights(DType::Q2_0, in_f * out_f / 64);
+        let w = be
+            .alloc(src.len().next_multiple_of(4), BufferUsage::Weights)
+            .unwrap();
+        be.upload(w.as_ref(), &src).unwrap();
+        let nblk = in_f / 32;
+
+        for &m in &[1usize, 2, 4, 8, 16] {
+            let xs: Vec<f32> = (0..m * in_f)
+                .map(|i| ((i % 97) as f32 - 48.0) * 0.021 + ((i % 13) as f32) * 0.004)
+                .collect();
+            let x = be.alloc(m * in_f * 4, BufferUsage::Activations).unwrap();
+            be.upload(x.as_ref(), bytemuck::cast_slice(&xs)).unwrap();
+            let qa = be.alloc(m * in_f, BufferUsage::Activations).unwrap();
+            let dact = be.alloc(m * nblk * 2, BufferUsage::Activations).unwrap();
+            let sact = be.alloc(m * nblk * 2, BufferUsage::Activations).unwrap();
+            let y = be.alloc(m * out_f * 4, BufferUsage::Activations).unwrap();
+
+            let res_cases: &[bool] = if m == 1 { &[false, true] } else { &[false] };
+            for &use_res in res_cases {
+                let res_vals: Vec<f32> = (0..out_f)
+                    .map(|i| ((i % 23) as f32 - 11.0) * 0.05)
+                    .collect();
+                let res_buf = if use_res {
+                    let b = be.alloc(out_f * 4, BufferUsage::Activations).unwrap();
+                    be.upload(b.as_ref(), bytemuck::cast_slice(&res_vals))
+                        .unwrap();
+                    Some(b)
+                } else {
+                    None
+                };
+
+                let rec = be.recorder().unwrap();
+                rec.quant_q8(
+                    x.as_ref(),
+                    qa.as_ref(),
+                    dact.as_ref(),
+                    sact.as_ref(),
+                    m,
+                    in_f,
+                );
+                rec.linear_mmv_mrow(
+                    DType::Q2_0,
+                    w.as_ref(),
+                    0,
+                    qa.as_ref(),
+                    dact.as_ref(),
+                    sact.as_ref(),
+                    res_buf.as_deref(),
+                    y.as_ref(),
+                    m,
+                    in_f,
+                    out_f,
+                );
+                rec.finish().unwrap();
+
+                let qa_h: Vec<i32> = read(qa.as_ref(), m * in_f)
+                    .iter()
+                    .map(|&b| b as i8 as i32)
+                    .collect();
+                let da_h: Vec<f32> = read(dact.as_ref(), m * nblk * 2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| f16v(c[0], c[1]))
+                    .collect();
+                let got: Vec<f32> =
+                    bytemuck::cast_slice::<u8, f32>(&read(y.as_ref(), m * out_f * 4)).to_vec();
+
+                let mut worst_abs = 0f64;
+                let mut sumsq = 0f64;
+                for r in 0..m {
+                    for o in 0..out_f {
+                        let mut acc = 0f64;
+                        for s in 0..nblk {
+                            let (q, d) = wcode_q2_0(&src, o * in_f + s * 32);
+                            let mut dp = 0i64;
+                            for (j, &qj) in q.iter().enumerate() {
+                                dp += qj as i64 * qa_h[r * in_f + s * 32 + j] as i64;
+                            }
+                            acc += d as f64 * da_h[r * nblk + s] as f64 * dp as f64;
+                        }
+                        if use_res {
+                            acc += res_vals[o] as f64;
+                        }
+                        let g = got[r * out_f + o] as f64;
+                        worst_abs = infr_testkit::nan_max64(worst_abs, (g - acc).abs());
+                        sumsq += acc * acc;
+                    }
+                }
+                let rms = (sumsq / (m * out_f) as f64).sqrt();
+                let mr = worst_abs / rms;
+                worst = worst.max(mr);
+                println!(
+                    "  Q2_0 in{in_f} out{out_f} m{m} res={use_res}: worst |Δ| {worst_abs:.3e} / \
+                     out-RMS {rms:.3e} = {mr:.2e}"
+                );
+                assert!(
+                    mr < 2e-3,
+                    "Q2_0 {in_f}x{out_f} m={m} res={use_res}: int8 mrow diverges from host \
+                     reference ({mr:.2e} of output RMS)"
+                );
+            }
+        }
+    }
+    println!("Q2_0 int8 mrow == from-scratch host reference (worst {worst:.2e})");
+}

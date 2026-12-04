@@ -460,10 +460,10 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
 activations quantized to int8 per 32-element block) on a device with an int8
 dot, and an MTP verify batch the int8 multi-row GEMV, so that the two streams
 match; off, both take the dequantizing float GEMVs. The formats are `q4_k`,
-`q6_k`, `q2_k`, `q3_k`, `q5_k`, `q8_0`, `q4_0`, `q5_0`, `q4_1`, `q5_1` and
-`iq4_nl`. Default: on for `q2_k`, `q4_k`, `q6_k`, `q4_0`, `q5_0`, `q5_1` and
-`iq4_nl`, off for the other four (`infr tune list` gives each reason), with
-table rows turning `q4_k` off on AMD RDNA4 under RADV
+`q6_k`, `q2_k`, `q3_k`, `q5_k`, `q8_0`, `q4_0`, `q5_0`, `q4_1`, `q5_1`, `iq4_nl`
+and `q2_0`. Default: on for `q2_k`, `q4_k`, `q6_k`, `q4_0`, `q5_0`, `q5_1`,
+`iq4_nl` and `q2_0`, off for the other four (`infr tune list` gives each
+reason), with table rows turning `q4_k` off on AMD RDNA4 under RADV
 (`radv-rdna4-q4k-decode-float`, where the float GEMV measured faster) and `q8_0`
 on for the NVIDIA MX550 (`nvidia-mx550-decode-int8-q8-0`) and integrated Intel
 Xe1 under Mesa ANV (`intel-xe-lp-anv-integrated-decode-int8-q8-0`), where

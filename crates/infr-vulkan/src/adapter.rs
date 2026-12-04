@@ -729,10 +729,12 @@ fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
 /// one. Ordinary prefill's int8 win for Q3_K is therefore safe to ship unconditionally; Q3_K's
 /// DECODE default stays off (its own accuracy question is still open — this only clears prefill).
 fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
-    use infr_core::DType::{Iq4Nl, Iq4Xs, Q2K, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q5_1, Q6K, Q8_0};
+    use infr_core::DType::{
+        Iq4Nl, Iq4Xs, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q5_1, Q6K, Q8_0,
+    };
     matches!(
         dt,
-        Q2K | Q3K | Q4K | Q5K | Q6K | Iq4Xs | Q8_0 | Q4_0 | Q5_0 | Q4_1 | Q5_1 | Iq4Nl
+        Q2K | Q3K | Q4K | Q5K | Q6K | Iq4Xs | Q8_0 | Q4_0 | Q5_0 | Q4_1 | Q5_1 | Iq4Nl | Q2_0
     )
 }
 
@@ -890,7 +892,7 @@ fn moe_decode_float(be_: &VulkanBackend, graph: &Graph) -> bool {
 /// parked (`infr_llama::mtp::mtp_enabled`); the invariant and its unit guard stay green so
 /// re-enabling MTP is a policy question.
 ///
-/// `INFR_TUNE=mmv_mw.decode_int8=true` puts every format with an int8 decode arm (all 11) on the
+/// `INFR_TUNE=mmv_mw.decode_int8=true` puts every format with an int8 decode arm (all 12) on the
 /// tier on any device, for A/B measurement of the decode and MTP-verify tier only (ordinary
 /// prefill is unaffected); `mmv_mw.decode_int8=false` takes every one off (prefill is controlled
 /// by the general `INFR_NO_MMV`/`INFR_NO_MROW` kill switches instead), and
@@ -10791,7 +10793,7 @@ mod tests {
     ///
     /// EVERY dtype with an int8 mrow build must be listed in `POLICY_DTYPES` — the k-quants, IQ4_XS,
     /// and the legacy 32-block family.
-    const POLICY_DTYPES: [DType; 12] = [
+    const POLICY_DTYPES: [DType; 13] = [
         DType::Q2K,
         DType::Q3K,
         DType::Q4K,
@@ -10804,6 +10806,7 @@ mod tests {
         DType::Q4_1,
         DType::Q5_1,
         DType::Iq4Nl,
+        DType::Q2_0,
     ];
 
     #[test]
@@ -10895,7 +10898,13 @@ mod tests {
         // The legacy 32-block set's decode default is a MEASURED split (see `mmv_mw.decode_int8`'s
         // rule): Q4_0/Q5_0/Q5_1/IQ4_NL win at m=1 and are ON; Q8_0 loses and Q4_1 washes, so both
         // are decode-OFF and prefill-ONLY — spelled out so a "finish the set" edit has to face it.
-        for dt in [DType::Q4_0, DType::Q5_0, DType::Q5_1, DType::Iq4Nl] {
+        for dt in [
+            DType::Q4_0,
+            DType::Q5_0,
+            DType::Q5_1,
+            DType::Iq4Nl,
+            DType::Q2_0,
+        ] {
             assert!(t.mmv_decode_int8(dt), "{dt:?} decode");
         }
         for dt in [DType::Q8_0, DType::Q4_1] {

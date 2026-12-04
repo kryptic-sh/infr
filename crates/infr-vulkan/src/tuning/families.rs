@@ -484,7 +484,7 @@ pub(crate) static PARAMS: &[Param] = &[
               quantized to int8) on a device with an int8 dot, and an MTP verify batch the int8 \
               multi-row GEMV, so the two streams match; false keeps both on the dequantizing \
               float GEMVs",
-        rule: "true for q2_k, q4_k, q6_k, q4_0, q5_0, q5_1 and iq4_nl, measured decode wins on \
+        rule: "true for q2_k, q4_k, q6_k, q4_0, q5_0, q5_1, iq4_nl and q2_0, measured decode wins on \
                RDNA3; false for q3_k (int8 decode degrades the Q3_K tensors of mixed Q2_K files \
                on a small model), q5_k (no decode win; its prefill win is taken without it), \
                q8_0 (an 8-bit weight leaves no dequantizing work for the int8 dot to save, a \
@@ -1377,6 +1377,6 @@ pub(crate) fn dtype_of(q: usize) -> infr_core::DType {
 
 /// `mmv_mw.decode_int8`'s generic default for `dt` (its rule says why each format is on or off).
 fn decode_int8_default(dt: infr_core::DType) -> bool {
-    use infr_core::DType::{Iq4Nl, Q2K, Q4K, Q4_0, Q5_0, Q5_1, Q6K};
-    matches!(dt, Q2K | Q4K | Q6K | Q4_0 | Q5_0 | Q5_1 | Iq4Nl)
+    use infr_core::DType::{Iq4Nl, Q2K, Q2_0, Q4K, Q4_0, Q5_0, Q5_1, Q6K};
+    matches!(dt, Q2K | Q4K | Q6K | Q4_0 | Q5_0 | Q5_1 | Iq4Nl | Q2_0)
 }

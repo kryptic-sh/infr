@@ -2362,6 +2362,37 @@ fn main() {
             "native_mmv_mrow_iq4nl_m16",
             &["-DFMT_IQ4NL", "-DMRV=16"],
         ),
+        ("native_mmv_mrow", "native_mmv_mrow_q2_0", &["-DFMT_Q2_0"]),
+        (
+            "native_mmv_mrow",
+            "native_mmv_mrow_q2_0_m4",
+            &["-DFMT_Q2_0", "-DMRV=4"],
+        ),
+        (
+            "native_mmv_mrow",
+            "native_mmv_mrow_q2_0_o4",
+            &["-DFMT_Q2_0", "-DOUTS4"],
+        ),
+        (
+            "native_mmv_mrow",
+            "native_mmv_mrow_q2_0_o4_m4",
+            &["-DFMT_Q2_0", "-DOUTS4", "-DMRV=4"],
+        ),
+        (
+            "native_mmv_mrow",
+            "native_mmv_mrow_q2_0_m4_res",
+            &["-DFMT_Q2_0", "-DMRV=4", "-DUSE_RES"],
+        ),
+        (
+            "native_mmv_mrow",
+            "native_mmv_mrow_q2_0_o4_m4_res",
+            &["-DFMT_Q2_0", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
+        ),
+        (
+            "native_mmv_mrow",
+            "native_mmv_mrow_q2_0_m16",
+            &["-DFMT_Q2_0", "-DMRV=16"],
+        ),
         ("native_gemm_mmq_q4_k", "native_gemm_mmq_q4k", &[]),
         ("native_gemm_mmq_q6_k", "native_gemm_mmq_q6k", &[]),
         // DENSE (non-expert-grid) builds of the remaining mmq dtypes — the non-coopmat prefill

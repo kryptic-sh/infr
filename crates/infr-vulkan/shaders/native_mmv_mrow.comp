@@ -26,8 +26,8 @@
 // Reduction: per-row subgroupAdd + one shared combine across waves (the mrow pattern — its 8-row
 // shared-tree replacement measured as the real cost there; see native_gemv_mrow.comp's header).
 // -DFMT_Q4K / -DFMT_Q5K / -DFMT_Q6K / -DFMT_Q2K / -DFMT_Q3K / -DFMT_IQ4XS, plus the legacy 32-block
-// set -DFMT_Q8_0 / -DFMT_Q4_0 / -DFMT_Q5_0 / -DFMT_Q4_1 / -DFMT_Q5_1 / -DFMT_IQ4NL, select the
-// weight format (the formats
+// set -DFMT_Q8_0 / -DFMT_Q4_0 / -DFMT_Q5_0 / -DFMT_Q4_1 / -DFMT_Q5_1 / -DFMT_IQ4NL / -DFMT_Q2_0,
+// select the weight format (the formats
 // with a symmetric-int8 tier on either the decode `mmv_mw` or the verify `mrow` side — see
 // adapter.rs's `mmv_mw_choice`/`mmv_gate` doc for the per-dtype policy table; others keep the
 // dequant mrow fallback). Q2_K/Q3_K's dequant math is a direct port of `native_mmv_mw.comp`'s
@@ -114,7 +114,7 @@ float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
 int sgn8(uint b) { return int(b) - ((b > 127u) ? 256 : 0); }
 
 #if defined(FMT_Q3K) || defined(FMT_Q6K) || defined(FMT_Q8_0) || defined(FMT_Q4_0) \
-    || defined(FMT_Q5_0) || defined(FMT_IQ4NL)
+    || defined(FMT_Q5_0) || defined(FMT_IQ4NL) || defined(FMT_Q2_0)
 // Unaligned u32 via two word loads + funnel shift — same helper as native_mmv_mw.comp's FMT_Q3K.
 // Q3_K's 110-byte blocks are only 2-aligned. Q6_K's 210-byte blocks are ALSO only 2-aligned (210 %
 // 4 == 2), so every odd-indexed super-block's `bd` sits at a byte offset that is 2 mod 4, not 0 —
@@ -555,6 +555,37 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
         }
         qp[j] = wl;
         qp[j + 4u] = wh;
+    }
+}
+#endif
+
+#ifdef FMT_Q2_0
+#define ARM_SINGLE_DP
+// Q2_0 (Bonsai ternary): [f16 d][u8 qs[16]] = 18 bytes, 64 elements. w = (q - 1) * d, q in 0..3 ->
+// {-1, 0, +1, +2} (symmetric, no min term -> f1 = 0). Each 64-element weight block spans two
+// 32-element activation quant blocks with the same scale d: codes pack sequentially (element j ->
+// byte j/4, shift (j%4)*2), so each 32-element half is 8 contiguous bytes at bd+2 or bd+10.
+// 18 % 4 == 2 -> unaligned ru32u loads ONLY (never rw4/NW4, which would read 16 bytes past the
+// second half of the final block / buffer end).
+// SWAR unpack of 4 2-bit codes in one byte b -> 4 byte lanes, then borrow-free signed (q - 1):
+// (q + 0x7F7F7F7F) ^ 0x80808080 (q in 0..3 -> q + 127 in 127..130, zero cross-lane carry).
+void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
+    uint bd = (gelem / 64u) * 18u;
+    f0 = f16tof32(ru16(bd));
+    f1 = 0.0;
+    uint qoff = bd + 2u + ((gelem % 64u) >> 2u); // 0 or 8 bytes into qs
+    uint w0 = ru32u(qoff);
+    uint w1 = ru32u(qoff + 4u);
+    for (uint j = 0u; j < 4u; j++) {
+        uint b0 = (w0 >> (j * 8u)) & 0xFFu;
+        uint t0 = (b0 | (b0 << 12u)) & 0x000F000Fu;
+        uint q0 = (t0 | (t0 << 6u)) & 0x03030303u;
+        qp[j] = (q0 + 0x7F7F7F7Fu) ^ 0x80808080u;
+
+        uint b1 = (w1 >> (j * 8u)) & 0xFFu;
+        uint t1 = (b1 | (b1 << 12u)) & 0x000F000Fu;
+        uint q1 = (t1 | (t1 << 6u)) & 0x03030303u;
+        qp[j + 4u] = (q1 + 0x7F7F7F7Fu) ^ 0x80808080u;
     }
 }
 #endif

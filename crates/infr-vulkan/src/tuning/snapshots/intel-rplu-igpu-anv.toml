@@ -1,10 +1,9 @@
 device = "Intel(R) Graphics (RPL-U) (IntelXe1, INTEL_OPEN_SOURCE_MESA, integrated)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=true device_id=0xa721 cu=0 subgroup=8-32 driver_version=0x6803001"
-hash = "59ed822e"
+hash = "301d1221"
 rows = [
   "intel-xe-lp-anv-integrated-mmq-lo [class row, maintainer] sets gemm.mmq_lo",
   "intel-xe-lp-anv-integrated-no-dp4a-kq [class row, maintainer] sets gemm.dp4a_kq",
-  "intel-xe-lp-anv-integrated-decode-int8-q8-0 [class row, maintainer] sets mmv_mw.decode_int8@q8_0",
   "intel-xe-lp-anv-integrated-mrow-int8-small [class row, maintainer] sets mmv_mrow.min_elems, mmv_mrow.min_m",
   "intel-xe-lp-anv-integrated-mmv-mw-min-elems [class row, maintainer] sets mmv_mw.min_elems",
   "intel-xe-lp-anv-integrated-gemv-kq-fma [class row, maintainer] sets gemv.kq_fma",
@@ -34,12 +33,12 @@ rows = [
 "mmv_mw.decode_int8@q4_k" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q6_k" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q2_k" = { value = "true", source = "default" }
-"mmv_mw.decode_int8@q3_k" = { value = "false", source = "default" }
-"mmv_mw.decode_int8@q5_k" = { value = "false", source = "default" }
-"mmv_mw.decode_int8@q8_0" = { value = "true", source = "row intel-xe-lp-anv-integrated-decode-int8-q8-0" }
+"mmv_mw.decode_int8@q3_k" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q5_k" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q8_0" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q4_0" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q5_0" = { value = "true", source = "default" }
-"mmv_mw.decode_int8@q4_1" = { value = "false", source = "default" }
+"mmv_mw.decode_int8@q4_1" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q5_1" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@iq4_nl" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q2_0" = { value = "true", source = "default" }

@@ -86,6 +86,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Verified integrated AMD RDNA2 (AMD Windows) short-turn Vulkan tuning rows
+  (`amd-proprietary-rdna2-integrated-mrow-int8-small` and
+  `amd-proprietary-rdna2-integrated-attn-depth-short`)**: enables
+  `mmv_mrow.min_elems = 0`, `mmv_mrow.min_m = 2`, `attn_mrows.min_rows = 4`,
+  `attn_mrows.min_kv = 2048`, `attn_flash.min_kv_deep = 1024`, and
+  `attn_nc_fa.gqa_heads = 2` for integrated AMD RDNA2 GPUs under
+  `AMD_PROPRIETARY` (Ryzen 9 9950X3D iGPU, Raphael, 2 CUs, 64 GB DDR5-6000, AMD
+  Windows driver `2.0.353`, 3-round ABBAAB on `unsloth/Qwen3-1.7B-GGUF:Q4_K_M`):
+  `mrow-int8-small` improves `pp2@d0` 11.59 → 73.14 t/s (+531%), `pp4@d0` 35.70
+  → 103.21 t/s (+189%), and `pp8@d0` 23.86 → 42.77 t/s (+79%);
+  `attn-depth-short` on top of `mrow-int8-small` improves `pp4@d4096` 31.80 →
+  47.20 t/s (+48.4%).
 - **Programmatic Vulkan tuning-table audit (`infr tune audit` and
   `infr_vulkan::tuning::audit_builtin_table`)**: adds `TableAudit`,
   `RedundantDefault`, `DefaultAuditCandidate`, and `audit_builtin_table()` in
@@ -392,6 +404,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`mmv_mw.decode_int8` now defaults to `true` for all 12 formats (`q8_0`,
+  `q5_k`, `q4_1`, and `q3_k` promoted)**: flips `decode_int8_default` in
+  `crates/infr-vulkan/src/tuning/families.rs` to `true` for `Q8_0` (cross-tier
+  win across all four hardware classes: RX 7900 XTX 276.0 → 303.6 t/s +10.0%,
+  Raphael iGPU 7.76 → 20.29 t/s +161.5%, Intel Xe1 +12.3% to +14.4%, NVIDIA
+  MX550 +121.2% to +127.1%), `Q5_K` (RX 7900 XTX `Qwen3-1.7B Q5_K_M` `tg128`
+  331.8 → 394.9 t/s +19.0%), `Q4_1` (RX 7900 XTX `Qwen3-1.7B Q4_1` `tg128` 299.1
+  → 440.5 t/s +47.3%), and `Q3_K` (RX 7900 XTX `Qwen3-1.7B Q3_K_M` `tg128` 349.6
+  → 401.7 t/s +14.9%), and removes the two now-redundant `q8_0` opt-in rows
+  (`intel-xe-lp-anv-integrated-decode-int8-q8-0` and
+  `nvidia-mx550-decode-int8-q8-0`) from `table.toml`.
+  `radv-rdna4-q4k-decode-float` continues to turn `q4_k` off on AMD RDNA4 under
+  RADV.
 - **`attn_split.decode_gqa_heads` now defaults to `2` across all Vulkan
   devices** (promoted from `auto` after proving a bit-identical cross-tier win
   on all four measured hardware classes: RX 7900 XTX +24.3% on Qwen3-8B at

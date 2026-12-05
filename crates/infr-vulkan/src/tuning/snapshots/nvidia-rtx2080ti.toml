@@ -1,6 +1,6 @@
 device = "NVIDIA GeForce RTX 2080 Ti (NvidiaTuring, NVIDIA_PROPRIETARY)"
 match = "vendor=nvidia arch=NvidiaTuring driver=NVIDIA_PROPRIETARY integrated=false device_id=0x1e07 cu=68 subgroup=32-32 driver_version=0x0"
-hash = "68a83ef4"
+hash = "10d9876c"
 rows = []
 
 [params]
@@ -23,12 +23,12 @@ rows = []
 "mmv_mw.decode_int8@q4_k" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q6_k" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q2_k" = { value = "true", source = "default" }
-"mmv_mw.decode_int8@q3_k" = { value = "false", source = "default" }
-"mmv_mw.decode_int8@q5_k" = { value = "false", source = "default" }
-"mmv_mw.decode_int8@q8_0" = { value = "false", source = "default" }
+"mmv_mw.decode_int8@q3_k" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q5_k" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q8_0" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q4_0" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q5_0" = { value = "true", source = "default" }
-"mmv_mw.decode_int8@q4_1" = { value = "false", source = "default" }
+"mmv_mw.decode_int8@q4_1" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q5_1" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@iq4_nl" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q2_0" = { value = "true", source = "default" }

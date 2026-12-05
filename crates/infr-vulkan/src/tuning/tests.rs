@@ -416,12 +416,15 @@ fn defaults_are_the_pre_table_rules() {
         );
         assert_eq!(t.i8cm_kq_l_fill_per_cu, 2, "{id}");
         // recorder.rs's mmv_o4 and adapter.rs's mmv_mw / mrow_arm int8 entry thresholds (except
-        // where built-in rows lower min_elems to 0 and min_m to 2 on Xe1 integrated ANV and
-        // MX550).
-        let small_mrow = matches!(id.as_str(), "intel-rplu-igpu-anv" | "mx550-nvidia");
+        // where built-in rows lower min_elems to 0 and min_m to 2).
+        let small_mw = matches!(id.as_str(), "intel-rplu-igpu-anv" | "mx550-nvidia");
+        let small_mrow = matches!(
+            id.as_str(),
+            "intel-rplu-igpu-anv" | "mx550-nvidia" | "raphael-igpu-amdwin"
+        );
         assert_eq!(
             t.mmv_mw_min_elems,
-            if small_mrow { 0 } else { 2 << 20 },
+            if small_mw { 0 } else { 2 << 20 },
             "{id}"
         );
         assert_eq!(
@@ -438,16 +441,14 @@ fn defaults_are_the_pre_table_rules() {
             (2048, f.integrated),
             "{id}"
         );
-        // The per-format int8 decode set adapter.rs chose before the parameter (`OLD_DECODE_INT8`),
-        // except where a table row moves a format.
+        // The per-format int8 decode set defaults to all 12 formats (`DEFAULT_DECODE_INT8`),
+        // except where `radv-rdna4-q4k-decode-float` turns Q4_K off on RDNA4 under RADV.
         assert_eq!(
             decode_int8_set(&t),
             if id == "rx9060xt-radv" {
-                OLD_DECODE_INT8_NO_Q4K.to_vec()
-            } else if matches!(id.as_str(), "mx550-nvidia" | "intel-rplu-igpu-anv") {
-                OLD_DECODE_INT8_WITH_Q8_0.to_vec()
+                DEFAULT_DECODE_INT8_NO_Q4K.to_vec()
             } else {
-                OLD_DECODE_INT8.to_vec()
+                DEFAULT_DECODE_INT8.to_vec()
             },
             "{id}"
         );
@@ -471,23 +472,33 @@ fn defaults_are_the_pre_table_rules() {
         let xe1_anv_igpu = f.arch == "IntelXe1"
             && f.driver.as_deref() == Some("INTEL_OPEN_SOURCE_MESA")
             && f.integrated;
+        let rdna2_amdwin_igpu =
+            f.arch == "AmdRdna2" && f.driver.as_deref() == Some("AMD_PROPRIETARY") && f.integrated;
         let mx550 = f.driver.as_deref() == Some("NVIDIA_PROPRIETARY") && f.device_id == 0x1f9f;
         assert_eq!(t.flash_min_rows, if radv_igpu { 24 } else { 8 }, "{id}");
         assert_eq!(t.flash_min_head_rows, 64, "{id}");
         assert_eq!(
             t.flash_min_kv_deep,
-            if xe1_anv_igpu { 1024 } else { 8192 },
+            if xe1_anv_igpu || rdna2_amdwin_igpu {
+                1024
+            } else {
+                8192
+            },
             "{id}"
         );
         assert_eq!(
             t.attn_nc_fa_gqa_heads,
-            if xe1_anv_igpu || mx550 { 2 } else { 1 },
+            if xe1_anv_igpu || rdna2_amdwin_igpu || mx550 {
+                2
+            } else {
+                1
+            },
             "{id}"
         );
         assert!(t.attn_mrows_enabled, "{id}");
         assert_eq!(
             (t.attn_mrows_min_rows, t.attn_mrows_min_kv),
-            if xe1_anv_igpu {
+            if xe1_anv_igpu || rdna2_amdwin_igpu {
                 (4, 2048)
             } else if mx550 {
                 (2, 1024)
@@ -735,33 +746,38 @@ fn i8cm_kq_stays_off_on_rdna4_under_amd_proprietary() {
 fn qualifiers_are_per_slot() {
     let cfg = env_cfg(&[(
         "INFR_TUNE",
-        "mmv_mw.decode_int8@q6_k=false,mmv_mw.decode_int8=true",
+        "mmv_mw.decode_int8@q6_k=true,mmv_mw.decode_int8=false",
     )]);
     let r = resolve_with(&fixture("unknown"), &cfg, &[], None).unwrap();
-    assert_eq!(value_of(&r, "mmv_mw.decode_int8@q6_k").0, "false");
-    assert_eq!(value_of(&r, "mmv_mw.decode_int8@q5_k").0, "true");
-    assert!(!r.tuning.mmv_decode_int8(infr_core::DType::Q6K));
-    assert!(r.tuning.mmv_decode_int8(infr_core::DType::Q5K));
+    assert_eq!(
+        value_of(&r, "mmv_mw.decode_int8@q6_k"),
+        (
+            "true".into(),
+            "env INFR_TUNE (mmv_mw.decode_int8@q6_k)".into()
+        )
+    );
+    assert_eq!(
+        value_of(&r, "mmv_mw.decode_int8@q5_k"),
+        ("false".into(), "env INFR_TUNE (mmv_mw.decode_int8)".into())
+    );
+    assert!(r.tuning.mmv_decode_int8(infr_core::DType::Q6K));
+    assert!(!r.tuning.mmv_decode_int8(infr_core::DType::Q5K));
 }
 
-/// The int8 decode set before `mmv_mw.decode_int8` existed: `adapter::mmv_int8_decode_dtypes`'
-/// `None` arm (`kernels.vulkan.mmv_mw` unset), in `MMV_MW_DTYPES` order.
-const OLD_DECODE_INT8: &[infr_core::DType] = {
+/// The generic `mmv_mw.decode_int8` default set: all 12 `MMV_MW_DTYPES` formats, in order.
+const DEFAULT_DECODE_INT8: &[infr_core::DType] = {
     use infr_core::DType::*;
-    &[Q4K, Q6K, Q2K, Q4_0, Q5_0, Q5_1, Iq4Nl, Q2_0]
+    &[
+        Q4K, Q6K, Q2K, Q3K, Q5K, Q8_0, Q4_0, Q5_0, Q4_1, Q5_1, Iq4Nl, Q2_0,
+    ]
 };
 
-/// [`OLD_DECODE_INT8`] without Q4_K: what the row `radv-rdna4-q4k-decode-float` leaves.
-const OLD_DECODE_INT8_NO_Q4K: &[infr_core::DType] = {
+/// [`DEFAULT_DECODE_INT8`] without Q4_K: what the row `radv-rdna4-q4k-decode-float` leaves.
+const DEFAULT_DECODE_INT8_NO_Q4K: &[infr_core::DType] = {
     use infr_core::DType::*;
-    &[Q6K, Q2K, Q4_0, Q5_0, Q5_1, Iq4Nl, Q2_0]
-};
-
-/// [`OLD_DECODE_INT8`] with Q8_0: what `nvidia-mx550-decode-int8-q8-0` and
-/// `intel-xe-lp-anv-integrated-decode-int8-q8-0` produce, in `MMV_MW_DTYPES` order.
-const OLD_DECODE_INT8_WITH_Q8_0: &[infr_core::DType] = {
-    use infr_core::DType::*;
-    &[Q4K, Q6K, Q2K, Q8_0, Q4_0, Q5_0, Q5_1, Iq4Nl, Q2_0]
+    &[
+        Q6K, Q2K, Q3K, Q5K, Q8_0, Q4_0, Q5_0, Q4_1, Q5_1, Iq4Nl, Q2_0,
+    ]
 };
 
 /// The formats `t` puts on the int8 decode tier, in `MMV_MW_DTYPES` order.
@@ -788,7 +804,11 @@ fn decode_int8_defaults_and_overrides() {
     no_rows.kernels.vulkan.tuning.rows = false;
     for (id, f) in fixtures() {
         let generic = resolve_with(&f, &no_rows, table::builtin(), None).unwrap();
-        assert_eq!(decode_int8_set(&generic.tuning), OLD_DECODE_INT8, "{id}");
+        assert_eq!(
+            decode_int8_set(&generic.tuning),
+            DEFAULT_DECODE_INT8,
+            "{id}"
+        );
         for (on, want) in [(false, Vec::new()), (true, all.clone())] {
             let mut unqualified = Config::default();
             unqualified
@@ -833,25 +853,15 @@ fn decode_int8_defaults_and_overrides() {
 }
 
 /// Table rows move per-format int8 decode only on the fixtures they name:
-/// `radv-rdna4-q4k-decode-float` turns Q4_K off on RDNA4 under RADV, while
-/// `nvidia-mx550-decode-int8-q8-0` and `intel-xe-lp-anv-integrated-decode-int8-q8-0` turn Q8_0
-/// on for the MX550 and integrated Intel Xe1 under ANV; `rows = false` and a user setting take
-/// each back.
+/// `radv-rdna4-q4k-decode-float` turns Q4_K off on RDNA4 under RADV; all other fixtures keep all
+/// 12 formats on by default, and `rows = false` or a user setting takes Q4_K back on RDNA4.
 #[test]
 fn rdna4_radv_takes_float_q4k_decode() {
     const RDNA4: &str = "rx9060xt-radv";
-    const MX550: &str = "mx550-nvidia";
-    const XE1_IGPU: &str = "intel-rplu-igpu-anv";
     for (id, _) in fixtures() {
         let t = fixture_tuning(&id);
         for &(q, dt) in super::MMV_MW_DTYPES {
-            let want = if id == RDNA4 && q == "q4_k" {
-                false
-            } else if matches!(id.as_str(), MX550 | XE1_IGPU) && q == "q8_0" {
-                true
-            } else {
-                OLD_DECODE_INT8.contains(&dt)
-            };
+            let want = !(id == RDNA4 && q == "q4_k");
             assert_eq!(t.mmv_decode_int8(dt), want, "{id} {q}");
         }
     }
@@ -862,29 +872,23 @@ fn rdna4_radv_takes_float_q4k_decode() {
         ),
         ("false".into(), "row radv-rdna4-q4k-decode-float".into())
     );
-    assert_eq!(
-        value_of(
-            &resolve_fixture(MX550, &Config::default()),
-            "mmv_mw.decode_int8@q8_0"
-        ),
-        (
-            "true".into(),
-            "device row nvidia-mx550-decode-int8-q8-0".into()
-        )
-    );
-    assert_eq!(
-        value_of(
-            &resolve_fixture(XE1_IGPU, &Config::default()),
-            "mmv_mw.decode_int8@q8_0"
-        ),
-        (
-            "true".into(),
-            "row intel-xe-lp-anv-integrated-decode-int8-q8-0".into()
-        )
-    );
-    // The discrete Xe1 part and other NVIDIA cards keep Q8_0 off.
-    assert!(!fixture_tuning("intel-arc-a770-anv").mmv_decode_int8(infr_core::DType::Q8_0));
-    assert!(!fixture_tuning("nvidia-rtx2080ti").mmv_decode_int8(infr_core::DType::Q8_0));
+    // Q8_0, Q5_K, Q4_1, and Q3_K are on by default across all fixtures without table rows.
+    for id in [
+        "mx550-nvidia",
+        "intel-rplu-igpu-anv",
+        "intel-arc-a770-anv",
+        "nvidia-rtx2080ti",
+        "rx7900xtx-amdwin",
+    ] {
+        let r = resolve_fixture(id, &Config::default());
+        for q in ["q8_0", "q5_k", "q4_1", "q3_k"] {
+            assert_eq!(
+                value_of(&r, &format!("mmv_mw.decode_int8@{q}")),
+                ("true".into(), "default".into()),
+                "{id} {q}"
+            );
+        }
+    }
     // The RDNA4 card under the AMD Windows driver keeps int8: the row names RADV.
     let mut amdwin = fixture(RDNA4);
     amdwin.driver = Some("AMD_PROPRIETARY".into());
@@ -895,21 +899,15 @@ fn rdna4_radv_takes_float_q4k_decode() {
     assert!(resolve_fixture(RDNA4, &cfg)
         .tuning
         .mmv_decode_int8(infr_core::DType::Q4K));
-    assert!(!resolve_fixture(MX550, &cfg)
-        .tuning
-        .mmv_decode_int8(infr_core::DType::Q8_0));
-    assert!(!resolve_fixture(XE1_IGPU, &cfg)
-        .tuning
-        .mmv_decode_int8(infr_core::DType::Q8_0));
     let back = env_cfg(&[("INFR_TUNE", "mmv_mw.decode_int8@q4_k=true")]);
     assert!(resolve_fixture(RDNA4, &back)
         .tuning
         .mmv_decode_int8(infr_core::DType::Q4K));
     let q8_off = env_cfg(&[("INFR_TUNE", "mmv_mw.decode_int8@q8_0=false")]);
-    assert!(!resolve_fixture(MX550, &q8_off)
+    assert!(!resolve_fixture("mx550-nvidia", &q8_off)
         .tuning
         .mmv_decode_int8(infr_core::DType::Q8_0));
-    assert!(!resolve_fixture(XE1_IGPU, &q8_off)
+    assert!(!resolve_fixture("intel-rplu-igpu-anv", &q8_off)
         .tuning
         .mmv_decode_int8(infr_core::DType::Q8_0));
 }
@@ -2193,18 +2191,21 @@ fn mmq_wide_defaults_overrides_and_validation() {
 
 /// `mmv_mrow.min_elems`, `mmv_mrow.min_m`, and `mmv_mrow.max_out_f` default to the prior
 /// hardcoded `mrow_arm` thresholds (`8 << 20`, `3`, `65536`) except on integrated Intel Xe1
-/// under Mesa ANV and the NVIDIA MX550 (whose built-in rows lower `min_elems` to `0` and `min_m`
-/// to `2`), honor overrides from `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set` (including
-/// `max` for `max_out_f`), and reject `min_m` values outside `2..=16`.
+/// under Mesa ANV, integrated AMD RDNA2 under `AMD_PROPRIETARY`, and the NVIDIA MX550 (whose
+/// built-in rows lower `min_elems` to `0` and `min_m` to `2`), honor overrides from `INFR_TUNE`,
+/// `[kernels.vulkan.tune]`, and `--set` (including `max` for `max_out_f`), and reject `min_m`
+/// values outside `2..=16`.
 #[test]
 fn mmv_mrow_thresholds_default_and_override() {
     const IGPU: &str = "intel-rplu-igpu-anv";
     const MX550: &str = "mx550-nvidia";
+    const RAPHAEL_WIN: &str = "raphael-igpu-amdwin";
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
         let (want_elems, want_m, want_src) = match id.as_str() {
             IGPU => (0, 2, "row intel-xe-lp-anv-integrated-mrow-int8-small"),
             MX550 => (0, 2, "device row nvidia-mx550-mrow-int8-small"),
+            RAPHAEL_WIN => (0, 2, "row amd-proprietary-rdna2-integrated-mrow-int8-small"),
             _ => (8 << 20, 3, "default"),
         };
         assert_eq!(
@@ -2250,10 +2251,10 @@ fn mmv_mrow_thresholds_default_and_override() {
         );
     }
 
-    // `rows = false` restores the generic defaults on both Xe1 and MX550.
+    // `rows = false` restores the generic defaults on Xe1, MX550, and Raphael Windows.
     let mut no_rows = Config::default();
     no_rows.kernels.vulkan.tuning.rows = false;
-    for id in [IGPU, MX550] {
+    for id in [IGPU, MX550, RAPHAEL_WIN] {
         let t = resolve_fixture(id, &no_rows).tuning;
         assert_eq!(
             (t.mmv_mrow_min_elems, t.mmv_mrow_min_m, t.mmv_mrow_max_out_f),
@@ -2390,21 +2391,27 @@ fn mmv_mw_min_elems_default_and_override() {
 }
 
 /// `attn_flash.min_head_rows` (default 64) and `attn_flash.min_kv_deep` (default 8192, lowered to
-/// 1024 on integrated Intel Xe1 under Mesa ANV) resolve per fixture, restore generic defaults under
-/// `rows = false`, and honor overrides from `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set`
-/// (including `0` and `max`).
+/// 1024 on integrated Intel Xe1 under Mesa ANV and integrated AMD RDNA2 under `AMD_PROPRIETARY`)
+/// resolve per fixture, restore generic defaults under `rows = false`, and honor overrides from
+/// `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set` (including `0` and `max`).
 #[test]
 fn attn_flash_depth_and_head_thresholds_default_and_override() {
     const IGPU: &str = "intel-rplu-igpu-anv";
     const MX550: &str = "mx550-nvidia";
+    const RAPHAEL_WIN: &str = "raphael-igpu-amdwin";
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
         let (want_kv_deep, want_kv_src) = match id.as_str() {
             IGPU => (1024, "row intel-xe-lp-anv-integrated-attn-depth-short"),
+            RAPHAEL_WIN => (
+                1024,
+                "row amd-proprietary-rdna2-integrated-attn-depth-short",
+            ),
             _ => (8192, "default"),
         };
         let (want_gqa, want_gqa_src) = match id.as_str() {
             IGPU => (2, "row intel-xe-lp-anv-integrated-attn-depth-short"),
+            RAPHAEL_WIN => (2, "row amd-proprietary-rdna2-integrated-attn-depth-short"),
             MX550 => (2, "device row nvidia-mx550-attn-depth-short"),
             _ => (1, "default"),
         };
@@ -2436,7 +2443,7 @@ fn attn_flash_depth_and_head_thresholds_default_and_override() {
 
     let mut no_rows = Config::default();
     no_rows.kernels.vulkan.tuning.rows = false;
-    for id in [IGPU, MX550] {
+    for id in [IGPU, MX550, RAPHAEL_WIN] {
         let t = resolve_fixture(id, &no_rows).tuning;
         assert_eq!(
             (
@@ -2493,18 +2500,25 @@ fn attn_flash_depth_and_head_thresholds_default_and_override() {
 }
 
 /// `attn_mrows.{enabled,min_rows,min_kv}` default to `(true, 12, 8192)` on every fixture except
-/// integrated Intel Xe1 under Mesa ANV (`(true, 4, 2048)`) and the NVIDIA MX550 (`(true, 2,
-/// 1024)`), restore generic defaults under `rows = false`, honor overrides from `INFR_TUNE`,
+/// integrated Intel Xe1 under Mesa ANV (`(true, 4, 2048)`), integrated AMD RDNA2 under
+/// `AMD_PROPRIETARY` (`(true, 4, 2048)`), and the NVIDIA MX550 (`(true, 2, 1024)`), restore
+/// generic defaults under `rows = false`, honor overrides from `INFR_TUNE`,
 /// `[kernels.vulkan.tune]`, and `--set`, and reject out-of-range `attn_mrows.min_rows` outside
 /// `2..=64`.
 #[test]
 fn attn_mrows_thresholds_default_and_override() {
     const IGPU: &str = "intel-rplu-igpu-anv";
     const MX550: &str = "mx550-nvidia";
+    const RAPHAEL_WIN: &str = "raphael-igpu-amdwin";
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
         let (want_rows, want_kv, want_src) = match id.as_str() {
             IGPU => (4, 2048, "row intel-xe-lp-anv-integrated-attn-depth-short"),
+            RAPHAEL_WIN => (
+                4,
+                2048,
+                "row amd-proprietary-rdna2-integrated-attn-depth-short",
+            ),
             MX550 => (2, 1024, "device row nvidia-mx550-attn-depth-short"),
             _ => (12, 8192, "default"),
         };
@@ -2536,7 +2550,7 @@ fn attn_mrows_thresholds_default_and_override() {
 
     let mut no_rows = Config::default();
     no_rows.kernels.vulkan.tuning.rows = false;
-    for id in [IGPU, MX550] {
+    for id in [IGPU, MX550, RAPHAEL_WIN] {
         let t = resolve_fixture(id, &no_rows).tuning;
         assert_eq!(
             (

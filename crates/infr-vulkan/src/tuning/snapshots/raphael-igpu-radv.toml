@@ -1,6 +1,6 @@
 device = "AMD Ryzen 5 7600 6-Core Processor (RADV RAPHAEL_MENDOCINO) (AmdRdna2, MESA_RADV, integrated)"
 match = "vendor=amd arch=AmdRdna2 driver=MESA_RADV integrated=true device_id=0x164e cu=2 subgroup=32-64 driver_version=0x6403005"
-hash = "61bab24a"
+hash = "b794c859"
 rows = [
   "radv-igpu-flash-min-rows [class row, maintainer] sets attn_flash.min_rows",
   "radv-rdna2-integrated-q4k-packed-meta [class row, maintainer] sets mmv_mrow.q4k_packed_meta",
@@ -26,12 +26,12 @@ rows = [
 "mmv_mw.decode_int8@q4_k" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q6_k" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q2_k" = { value = "true", source = "default" }
-"mmv_mw.decode_int8@q3_k" = { value = "false", source = "default" }
-"mmv_mw.decode_int8@q5_k" = { value = "false", source = "default" }
-"mmv_mw.decode_int8@q8_0" = { value = "false", source = "default" }
+"mmv_mw.decode_int8@q3_k" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q5_k" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q8_0" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q4_0" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q5_0" = { value = "true", source = "default" }
-"mmv_mw.decode_int8@q4_1" = { value = "false", source = "default" }
+"mmv_mw.decode_int8@q4_1" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q5_1" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@iq4_nl" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q2_0" = { value = "true", source = "default" }

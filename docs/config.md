@@ -477,16 +477,11 @@ activations quantized to int8 per 32-element block) on a device with an int8
 dot, and an MTP verify batch the int8 multi-row GEMV, so that the two streams
 match; off, both take the dequantizing float GEMVs. The formats are `q4_k`,
 `q6_k`, `q2_k`, `q3_k`, `q5_k`, `q8_0`, `q4_0`, `q5_0`, `q4_1`, `q5_1`, `iq4_nl`
-and `q2_0`. Default: on for `q2_k`, `q4_k`, `q6_k`, `q4_0`, `q5_0`, `q5_1`,
-`iq4_nl` and `q2_0`, off for the other four (`infr tune list` gives each
-reason), with table rows turning `q4_k` off on AMD RDNA4 under RADV
-(`radv-rdna4-q4k-decode-float`, where the float GEMV measured faster) and `q8_0`
-on for the NVIDIA MX550 (`nvidia-mx550-decode-int8-q8-0`) and integrated Intel
-Xe1 under Mesa ANV (`intel-xe-lp-anv-integrated-decode-int8-q8-0`), where
-`native_mmv_mrow_q8_0` beats the float Q8_0 GEMV (`CHANGELOG.md`).
-`INFR_TUNE=mmv_mw.decode_int8=false` takes every format off the int8 decode
-GEMVs, `=true` puts every one on; `mmv_mw.decode_int8@q4_k=false` one format.
-Ordinary prefill does not read it.
+and `q2_0`. Default: on for all 12 formats, with a table row turning `q4_k` off
+on AMD RDNA4 under RADV (`radv-rdna4-q4k-decode-float`, where the float GEMV
+measured faster; `CHANGELOG.md`). `INFR_TUNE=mmv_mw.decode_int8=false` takes
+every format off the int8 decode GEMVs, `=true` puts every one on;
+`mmv_mw.decode_int8@q4_k=false` one format. Ordinary prefill does not read it.
 
 `mmv_mw.min_elems` is the fewest weight elements (`in_f * out_f`) that take the
 one-row int8 decode GEMV (`0` removes the floor; `max` disables it). Default:
@@ -505,11 +500,13 @@ dequantizing float multi-row GEMV (`native_gemv_mrow`), and a shape in the
 - `mmv_mrow.min_elems` is the fewest weight elements (`in_f * out_f`) that take
   the int8 multi-row GEMV (`0` removes the floor). Default: `8388608` (8M),
   lowered to `0` by built-in rows for integrated Intel Xe1 under Mesa ANV
-  (`intel-xe-lp-anv-integrated-mrow-int8-small`) and the NVIDIA MX550
-  (`nvidia-mx550-mrow-int8-small`).
+  (`intel-xe-lp-anv-integrated-mrow-int8-small`), integrated AMD RDNA2 under the
+  AMD Windows driver (`amd-proprietary-rdna2-integrated-mrow-int8-small`), and
+  the NVIDIA MX550 (`nvidia-mx550-mrow-int8-small`).
 - `mmv_mrow.min_m` (`2..=16`) is the fewest token rows `m` that take the int8
   multi-row GEMV. Default: `3` (`m = 2` keeps the float multi-row GEMV), lowered
-  to `2` by `intel-xe-lp-anv-integrated-mrow-int8-small` and
+  to `2` by `intel-xe-lp-anv-integrated-mrow-int8-small`,
+  `amd-proprietary-rdna2-integrated-mrow-int8-small`, and
   `nvidia-mx550-mrow-int8-small`.
 - `mmv_mrow.max_out_f` is the strict upper bound on output width
   (`out_f < max_out_f`; `max` removes the ceiling, `0` turns the int8 multi-row
@@ -540,8 +537,10 @@ builds) it takes 16 or 8 rows of each of 2 or 4 heads, 8 or 4 at head dim 512,
 so each K/V block it stages serves that many heads. A layer whose heads per KV
 head the value does not divide takes the largest of 2 and 1 that does (MHA takes
 1). The output is bit-identical to 1. Default: 1, and 2 for integrated Intel Xe1
-under Mesa ANV (`intel-xe-lp-anv-integrated-attn-depth-short`) and for the
-NVIDIA MX550 (`nvidia-mx550-attn-depth-short`).
+under Mesa ANV (`intel-xe-lp-anv-integrated-attn-depth-short`), integrated AMD
+RDNA2 under the AMD Windows driver
+(`amd-proprietary-rdna2-integrated-attn-depth-short`), and the NVIDIA MX550
+(`nvidia-mx550-attn-depth-short`).
 
 `attn_flash.min_head_rows` and `attn_flash.min_kv_deep` set the small-m deep-KV
 entry floors for the flash prefill tiers (64+ query rows take flash at any
@@ -553,7 +552,9 @@ depth):
 - `attn_flash.min_kv_deep` is the fewest cached keys for the small-m flash tier
   across coopmat flash, GQA-folded flash (`flash_fold_plan`), and non-coopmat
   flash (`attn_nc_fa`). Default: `8192`; lowered to `1024` for integrated Intel
-  Xe1 under Mesa ANV (`intel-xe-lp-anv-integrated-attn-depth-short`).
+  Xe1 under Mesa ANV (`intel-xe-lp-anv-integrated-attn-depth-short`) and
+  integrated AMD RDNA2 under the AMD Windows driver
+  (`amd-proprietary-rdna2-integrated-attn-depth-short`).
 
 `attn_mrows.enabled`, `attn_mrows.min_rows`, and `attn_mrows.min_kv` control the
 rows-batched split-K attention tier (`attn_partial_mrows_c256`) for small-m
@@ -566,12 +567,15 @@ deep-KV prefills:
   rows-batched split-K tier at `attn_mrows.min_kv+` keys (`hd == 128` shapes
   with `rows * nkv < attn_flash.min_head_rows` also enter from 8 rows). Default:
   `12`; lowered to `4` for integrated Intel Xe1 under Mesa ANV
-  (`intel-xe-lp-anv-integrated-attn-depth-short`) and to `2` for the NVIDIA
-  MX550 (`nvidia-mx550-attn-depth-short`).
+  (`intel-xe-lp-anv-integrated-attn-depth-short`) and integrated AMD RDNA2 under
+  the AMD Windows driver (`amd-proprietary-rdna2-integrated-attn-depth-short`),
+  and to `2` for the NVIDIA MX550 (`nvidia-mx550-attn-depth-short`).
 - `attn_mrows.min_kv` is the fewest cached keys that take the rows-batched
   split-K tier. Default: `8192`; lowered to `2048` for integrated Intel Xe1
-  under Mesa ANV (`intel-xe-lp-anv-integrated-attn-depth-short`) and to `1024`
-  for the NVIDIA MX550 (`nvidia-mx550-attn-depth-short`).
+  under Mesa ANV (`intel-xe-lp-anv-integrated-attn-depth-short`) and integrated
+  AMD RDNA2 under the AMD Windows driver
+  (`amd-proprietary-rdna2-integrated-attn-depth-short`), and to `1024` for the
+  NVIDIA MX550 (`nvidia-mx550-attn-depth-short`).
 
 `attn_flash.row_own` puts the cooperative-matrix flash prefill's O tile in
 loop-carried accumulators (`attn_flash_own`) instead of the shared `Os` slab.

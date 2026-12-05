@@ -709,10 +709,10 @@ fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
 /// dequant mrow — `INFR_NO_MMV=1`, which for these dtypes is exactly the pre-change behavior):
 /// **Q4_0 +66.9%** (139.1 → 232.1), **Q5_0 +64.0%** (130.7 → 214.4), **Q5_1 +42.2%** (145.3 →
 /// 206.6), **Q4_1 +32.9%** (152.2 → 202.3), **Q8_0 +28.8%** (127.5 → 164.2), **IQ4_NL +20.7%**
-/// (132.2 → 159.5). Four of them ALSO win at decode and are on the decode default; Q8_0 and Q4_1
-/// are prefill-ONLY (they lose / wash at m=1 — see `mmv_mw.decode_int8`'s rule for
-/// why, it is structural at 8 bits, not a fixable kernel wart). This split is the whole point of
-/// having two policies: a dtype that loses decode still banks its prefill win here.
+/// (132.2 → 159.5). All six now also default to on at decode (`mmv_mw.decode_int8` defaults to
+/// `true` for all 12 formats; see `tuning/families.rs`), while keeping the two policies separate
+/// so per-device rows or user overrides can still disable a format at decode without losing its
+/// ordinary-prefill win here.
 ///
 /// Q3_K's accuracy was ISOLATED before this default shipped, not assumed: an earlier attempt to
 /// flip Q3_K default-on tied decode AND mrow together (the pre-split policy) and broke
@@ -726,8 +726,9 @@ fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
 /// generation** as (3); (3) both-on (every format on the decode tier, at head, unmodified) — the
 /// original historical failure. (1) alone stayed coherent; (2) alone reproduced the failure
 /// bit-for-bit identically to (3) — conclusively isolating the cliff to the DECODE tier, not this
-/// one. Ordinary prefill's int8 win for Q3_K is therefore safe to ship unconditionally; Q3_K's
-/// DECODE default stays off (its own accuracy question is still open — this only clears prefill).
+/// one. Ordinary prefill's int8 win for Q3_K is therefore safe to ship unconditionally; Q3_K was
+/// later promoted to `true` on `mmv_mw.decode_int8` as well after re-measurement on the unified
+/// `native_mmv_mrow` kernel.
 fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
     use infr_core::DType::{
         Iq4Nl, Iq4Xs, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q5_1, Q6K, Q8_0,
@@ -914,20 +915,13 @@ fn moe_decode_float(be_: &VulkanBackend, graph: &Graph) -> bool {
 /// it reaches the memory bandwidth; dotting the raw int8 blocks does.
 ///
 /// Why per format: the int8 tier pays a per-dispatch activation-quantize pass and saves the
-/// weight-unpack ALU. At one row the quantize is not amortized, so a format whose unpack is cheap
-/// (Q8_0, whose stored byte already is the dot operand) loses and Q4_1 measured no difference,
-/// while the K-quants with a word-parallel unpack (Q2_K, Q4_K, Q6_K) and the 32-block Q4_0, Q5_0,
-/// Q5_1 and IQ4_NL gain. `mmv_mw.decode_int8`'s default follows that, on infr's own kernels rather
-/// than llama.cpp's table (`ggml_vk_should_use_mmvq`): its dp4a kernel has a different
-/// per-dispatch cost. Q5_K has no decode gain; Q3_K stays off for accuracy, since int8 decode
-/// degrades the Q3_K tensors of mixed Q2_K files on a small model
-/// (`gpu_seam_matches_cpu_qwen3_q2k`); both keep their prefill gain through
-/// [`mrow_int8_prefill_dtypes`]. Table rows override the default per device class:
-/// `radv-rdna4-q4k-decode-float` turns Q4_K off on RDNA4 under RADV, where the float GEMV is the
-/// faster one, while `nvidia-mx550-decode-int8-q8-0` and
-/// `intel-xe-lp-anv-integrated-decode-int8-q8-0` turn Q8_0 on where `native_mmv_mrow_q8_0` beats
-/// the float Q8_0 GEMV (`tuning/table.toml`). The measurements behind each choice are in the
-/// CHANGELOG and `docs/perf/results.md`.
+/// weight-unpack ALU. `mmv_mw.decode_int8`'s generic default is on for all 12 `Axis::Dtype`
+/// formats (`q4_k`, `q6_k`, `q2_k`, `q3_k`, `q5_k`, `q8_0`, `q4_0`, `q5_0`, `q4_1`, `q5_1`,
+/// `iq4_nl`, `q2_0`) after cross-tier measurements on RX 7900 XTX, Raphael iGPU, Intel Xe1, and
+/// NVIDIA MX550 showed decode wins across the board (`tuning/families.rs`). Table rows override
+/// the default per device class: `radv-rdna4-q4k-decode-float` turns Q4_K off on RDNA4 under
+/// RADV, where the float GEMV is the faster one (`tuning/table.toml`). The measurements behind
+/// each choice are in the CHANGELOG and `docs/perf/results.md`.
 ///
 /// Why rows=1 of the verify kernel and not `native_mmv_mw.comp`: two int8 kernels that quantize
 /// the same activations and dot the same integers still differ when their cross-sub-block
@@ -10549,8 +10543,16 @@ mod tests {
             mrow_arm(t_open, &verify, DType::Q4K, 2, 1024, 1024),
             Some(MrowArm::Int8)
         );
+        let open_q5k_off = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[(
+                "INFR_TUNE",
+                "mmv_mrow.min_elems=0,mmv_mrow.min_m=2,mmv_mw.decode_int8@q5_k=false",
+            )],
+        );
+        let t_open_q5k_off = nc_tier(&dot, &vk, &open_q5k_off);
         assert_eq!(
-            mrow_arm(t_open, &verify, DType::Q5K, 2, 1024, 1024),
+            mrow_arm(t_open_q5k_off, &verify, DType::Q5K, 2, 1024, 1024),
             Some(MrowArm::F32)
         );
         verify.part_of_routed = true;
@@ -11135,50 +11137,19 @@ mod tests {
         // The rest of the assertions are on the SHIPPING default.
         let vk = infr_core::config::VulkanCfg::default();
         let t = &settings[0].1;
-        // The shipping AMD default, spelled out so a policy edit has to face it: Q2_K int8 in BOTH
-        // decode and verify (the measured +20% win), Q3_K f32-exact in both. Q3_K's DECODE stays
-        // off despite the accuracy isolation (see `mrow_int8_prefill_dtypes`'s doc) finding the
-        // cliff was decode-side, not prefill-side — decode was never proven safe, just not (yet)
-        // re-attempted, so it stays conservatively off pending its own measurement.
-        // Q3_K: OFF by default — coherence cliff on mixed GGUFs (see `mmv_mw.decode_int8`'s
-        // rule). `INFR_TUNE=mmv_mw.decode_int8@q3_k=true` still enables it for A/B.
-        assert!(!t.mmv_decode_int8(DType::Q3K));
-        assert!(!mrow_int8_dtype_ok(t, DType::Q3K, true));
-        // Q4_K is ON in the default decode set: the throughput win (README footnote 3) is real.
-        assert!(t.mmv_decode_int8(DType::Q4K));
-        assert!(mrow_int8_dtype_ok(t, DType::Q4K, true));
-        // Q2_K is ON in the default decode set.
-        assert!(t.mmv_decode_int8(DType::Q2K));
-        assert!(mrow_int8_dtype_ok(t, DType::Q2K, true));
-        // Q5_K: no decode win on AMD — OFF the decode/verify default. Its ordinary-prefill win
-        // IS banked below regardless.
-        assert!(!t.mmv_decode_int8(DType::Q5K));
-        assert!(!mrow_int8_dtype_ok(t, DType::Q5K, true));
-        // Q6_K: decode-ON since the word-parallel `wdec` rewrite.
-        assert!(t.mmv_decode_int8(DType::Q6K));
+        // The shipping generic default: all 12 `MMV_MW_DTYPES` are ON in both decode and verify
+        // (Q8_0, Q5_K, Q4_1, and Q3_K were promoted after cross-tier measurements); IQ4_XS has no
+        // int8 decode arm and stays OFF.
+        for dt in POLICY_DTYPES {
+            if dt != DType::Iq4Xs {
+                assert!(t.mmv_decode_int8(dt), "{dt:?} decode");
+                assert!(mrow_int8_dtype_ok(t, dt, true), "{dt:?} verify");
+            }
+        }
         // IQ4_XS has no int8 decode arm, so no qualifier: never on the decode set.
         assert!(!t.mmv_decode_int8(DType::Iq4Xs));
         assert!(!mrow_int8_dtype_ok(t, DType::Iq4Xs, true));
         assert!(!settings[1].1.mmv_decode_int8(DType::Iq4Xs));
-        // The legacy 32-block set's decode default is a MEASURED split (see `mmv_mw.decode_int8`'s
-        // rule): Q4_0/Q5_0/Q5_1/IQ4_NL win at m=1 and are ON; Q8_0 loses and Q4_1 washes, so both
-        // are decode-OFF and prefill-ONLY — spelled out so a "finish the set" edit has to face it.
-        for dt in [
-            DType::Q4_0,
-            DType::Q5_0,
-            DType::Q5_1,
-            DType::Iq4Nl,
-            DType::Q2_0,
-        ] {
-            assert!(t.mmv_decode_int8(dt), "{dt:?} decode");
-        }
-        for dt in [DType::Q8_0, DType::Q4_1] {
-            assert!(
-                !t.mmv_decode_int8(dt),
-                "{dt:?}: decode measured a loss/wash — prefill-only, do not flip without a number"
-            );
-            assert!(mrow_int8_prefill_dtypes(dt), "{dt:?} prefill win must stay");
-        }
         // Every dtype's ORDINARY PREFILL is unconditionally on regardless of the decode/verify
         // policy above — this is the actual point of the split: prefill has no partner to protect.
         for (setting, t) in &settings {
@@ -11308,8 +11279,15 @@ mod tests {
             !mmv_mw_choice(&no_dot, &vk, &zero, DType::Q4K, 1024, 1024, false),
             "no i8_dot must stay off even at min_elems=0"
         );
+        let zero_q8_off = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[(
+                "INFR_TUNE",
+                "mmv_mw.min_elems=0,mmv_mw.decode_int8@q8_0=false",
+            )],
+        );
         assert!(
-            !mmv_mw_choice(&dot, &vk, &zero, DType::Q8_0, 1024, 1024, false),
+            !mmv_mw_choice(&dot, &vk, &zero_q8_off, DType::Q8_0, 1024, 1024, false),
             "disabled decode dtype must stay off even at min_elems=0"
         );
 

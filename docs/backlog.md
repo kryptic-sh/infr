@@ -39,23 +39,33 @@ Raphael iGPU (`Vulkan1`) that need A/B verification on **Intel Xe1 (ANV)** and
 removed from `crates/infr-vulkan/src/tuning/table.toml`:
 
 - **`mmv_mrow.q4k_packed_meta = true`**: proven +14% to +25% on Raphael iGPU
-  (AMD Windows & RADV, bit-identical). Needs 3-round A/B on Intel Xe1, MX550,
-  and RX 7900 XTX.
+  (AMD Windows & RADV, bit-identical); measured flat on RX 7900 XTX. Needs
+  3-round A/B on Intel Xe1 and MX550.
 - **`split_k.scale_by_cu = true`**: proven win on RX 7900 XTX (AMD Windows).
   Needs A/B on Intel Xe1, MX550, and Raphael iGPU.
 - **`attn_mrows.min_rows = 4`, `attn_mrows.min_kv = 2048`,
   `attn_flash.min_kv_deep = 1024`, `attn_nc_fa.gqa_heads = 2`**: proven +35% to
-  +243% on Intel Xe1 (`intel-xe-lp-anv-integrated-attn-depth-short`). Needs A/B
-  on **MX550** (non-coopmat) and Raphael iGPU (`Vulkan1`, being tested on the
-  Windows box).
+  +243% on Intel Xe1 (`intel-xe-lp-anv-integrated-attn-depth-short`) and +48.4%
+  (`pp4@d4096` 31.80 → 47.20 t/s) on Raphael iGPU AMD Windows
+  (`amd-proprietary-rdna2-integrated-attn-depth-short`). MX550 already has
+  `nvidia-mx550-attn-depth-short` (`min_rows = 2`, `min_kv = 1024`,
+  `gqa_heads = 2`, keeping `min_kv_deep = 8192`).
 - **`mmv_mw.decode_int8@q2_0 = true`**: landed as default `true` in `bfa5c8f8`
   (+58% to +150% on RX 7900 XTX). Sanity/perf check on Intel Xe1 and MX550 if
   Bonsai `Q2_0` models are tested there.
-- **Already proven on Intel Xe1 & MX550 (being A/B'd on RX 7900 XTX & Raphael
-  iGPU on the Windows box):**
-  - `mmv_mrow.min_elems = 0`, `mmv_mrow.min_m = 2`
-  - `mmv_mw.decode_int8@q8_0 = true`
-  - `mmv_mw.min_elems = 0`
+- **Promoted to default `true` (done 2026-12-05):**
+  - `mmv_mw.decode_int8@q8_0 = true` (won across all 4 hardware classes: RX 7900
+    XTX +10.0%, Raphael iGPU +161.5%, Intel Xe1 +12.3% to +14.4%, NVIDIA MX550
+    +121.2% to +127.1%; redundant Xe1/MX550 rows removed), plus `q5_k` (+19.0%),
+    `q4_1` (+47.3%), and `q3_k` (+14.9%) on RX 7900 XTX.
+- **Already proven on Intel Xe1, MX550, and/or Raphael iGPU (remaining A/B on RX
+  7900 XTX):**
+  - `mmv_mrow.min_elems = 0`, `mmv_mrow.min_m = 2`: added for Raphael iGPU AMD
+    Windows (`amd-proprietary-rdna2-integrated-mrow-int8-small`: `pp2@d0` 11.59
+    → 73.14 t/s +531%, `pp4@d0` 35.70 → 103.21 t/s +189%, `pp8@d0` 23.86 → 42.77
+    t/s +79%) alongside Intel Xe1 and MX550.
+  - `mmv_mw.min_elems = 0` (proven on Intel Xe1 and MX550; pending RX 7900 XTX &
+    Raphael iGPU).
 - **Coopmat-only (`f16cm`, N/A on Intel Xe1 & MX550):** `attn_flash.row_own`,
   `attn_flash.sg_rows`, `attn_flash.gqa_fold` (proven bit-identical wins across
   RDNA3 RADV/AMD Windows and RDNA4 RADV).

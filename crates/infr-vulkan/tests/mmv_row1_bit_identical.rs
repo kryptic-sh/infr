@@ -9,18 +9,14 @@
 //! decode-shape (rows=1) and verify-shape (rows=3) agree bit-for-bit, for every dtype on the
 //! int8-decode/mrow tier — the set `native_mmv_mrow_variant_name` builds a `-DUSE_RES` rows=1 twin
 //! for: the k-quants (Q4_K, Q6_K, Q2_K, Q3_K, Q5_K), the legacy 32-block family (Q8_0, Q4_0,
-//! Q5_0, Q4_1, Q5_1, IQ4_NL), and Bonsai ternary `Q2_0`. The legacy formats belong here for exactly
-//! the same reason Q5_K does
-//! — several of them ship PREFILL-only (`mrow_int8_prefill_dtypes`) with their decode tier off on a
-//! throughput tradeoff, but the kernels are dispatched at rows=1 the moment anyone flips one on, so
-//! the bit-identity guard has to be standing BEFORE that edit, not after it.
+//! Q5_0, Q4_1, Q5_1, IQ4_NL), and Bonsai ternary `Q2_0`. All 12 formats now default to on in
+//! `mmv_mw.decode_int8`, and this test exercises the kernels directly so it guards bit-identity
+//! across every format regardless of any per-device row or user override.
 //!
 //! Q5_K is the dtype this whole invariant is NAMED after: the historical Q5_K int8 attempt wired
-//! only the verify batch, left plain decode f32-exact, and flipped greedy tokens. It now has an
-//! int8 arm in the unified kernel, so it belongs here — even though its decode tier ships OFF (a
-//! measured throughput wash; see the tuning parameter `mmv_mw.decode_int8`). This test exercises
-//! the kernels directly, so it proves bit-identity regardless of that policy switch — i.e. it stays
-//! meaningful as the guard for whoever flips Q5_K on later.
+//! only the verify batch, left plain decode f32-exact, and flipped greedy tokens. It now runs on
+//! the unified int8 kernel at both decode and verify (`mmv_mw.decode_int8@q5_k` defaults to
+//! `true`), and this test proves bit-identity directly on the shaders.
 //!
 //! Before this fix, decode (m=1) dispatched a DIFFERENT kernel (`native_mmv_mw.comp`,
 //! warp-per-row `subgroupAdd`) whose cross-sub-block summation order differs from mrow's row-tile

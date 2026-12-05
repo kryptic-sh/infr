@@ -1,6 +1,6 @@
 device = "Intel(R) Arc(tm) A770 Graphics (DG2) (IntelXe1, INTEL_OPEN_SOURCE_MESA)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=false device_id=0x56a0 cu=32 subgroup=8-32 driver_version=0x0"
-hash = "3bf30eda"
+hash = "faa725e7"
 rows = []
 
 [params]
@@ -23,12 +23,12 @@ rows = []
 "mmv_mw.decode_int8@q4_k" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q6_k" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q2_k" = { value = "true", source = "default" }
-"mmv_mw.decode_int8@q3_k" = { value = "false", source = "default" }
-"mmv_mw.decode_int8@q5_k" = { value = "false", source = "default" }
-"mmv_mw.decode_int8@q8_0" = { value = "false", source = "default" }
+"mmv_mw.decode_int8@q3_k" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q5_k" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q8_0" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q4_0" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q5_0" = { value = "true", source = "default" }
-"mmv_mw.decode_int8@q4_1" = { value = "false", source = "default" }
+"mmv_mw.decode_int8@q4_1" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q5_1" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@iq4_nl" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q2_0" = { value = "true", source = "default" }

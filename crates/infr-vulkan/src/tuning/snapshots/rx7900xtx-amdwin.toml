@@ -1,6 +1,6 @@
 device = "AMD Radeon RX 7900 XTX (AmdRdna3, AMD_PROPRIETARY)"
 match = "vendor=amd arch=AmdRdna3 driver=AMD_PROPRIETARY integrated=false device_id=0x744c cu=96 subgroup=32-64 driver_version=0x800161"
-hash = "a2e15004"
+hash = "a27780c9"
 rows = [
   "amd-proprietary-split-k [class row, maintainer] sets split_k.scale_by_cu",
   "amd-proprietary-i8cm-kq [class row, maintainer] sets gemm_i8cm_kq.enabled",
@@ -30,12 +30,12 @@ rows = [
 "mmv_mw.decode_int8@q4_k" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q6_k" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q2_k" = { value = "true", source = "default" }
-"mmv_mw.decode_int8@q3_k" = { value = "false", source = "default" }
-"mmv_mw.decode_int8@q5_k" = { value = "false", source = "default" }
-"mmv_mw.decode_int8@q8_0" = { value = "false", source = "default" }
+"mmv_mw.decode_int8@q3_k" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q5_k" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@q8_0" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q4_0" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q5_0" = { value = "true", source = "default" }
-"mmv_mw.decode_int8@q4_1" = { value = "false", source = "default" }
+"mmv_mw.decode_int8@q4_1" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q5_1" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@iq4_nl" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q2_0" = { value = "true", source = "default" }

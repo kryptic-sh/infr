@@ -511,13 +511,8 @@ pub(crate) static PARAMS: &[Param] = &[
               quantized to int8) on a device with an int8 dot, and an MTP verify batch the int8 \
               multi-row GEMV, so the two streams match; false keeps both on the dequantizing \
               float GEMVs",
-        rule: "true for q2_k, q4_k, q6_k, q4_0, q5_0, q5_1, iq4_nl and q2_0, measured decode wins on \
-               RDNA3; false for q3_k (int8 decode degrades the Q3_K tensors of mixed Q2_K files \
-               on a small model), q5_k (no decode win; its prefill win is taken without it), \
-               q8_0 (an 8-bit weight leaves no dequantizing work for the int8 dot to save, a \
-               decode loss on RDNA3; rows turn it on for the NVIDIA MX550 and integrated Intel \
-               Xe1 under Mesa ANV, where native_mmv_mrow_q8_0 beats the float Q8_0 GEMV) and \
-               q4_1 (no decode difference); a row turns q4_k off for AMD RDNA4 under RADV",
+        rule: "true for all 12 formats (q4_k, q6_k, q2_k, q3_k, q5_k, q8_0, q4_0, q5_0, q4_1, \
+               q5_1, iq4_nl and q2_0); a row turns q4_k off for AMD RDNA4 under RADV",
         default: |_, q| Value::Bool(decode_int8_default(dtype_of(q.expect("qualified")))),
         get: |t, q| Value::Bool(t.mmv_mw_decode_int8[q.expect("qualified")]),
         set: |t, q, v| t.mmv_mw_decode_int8[q.expect("qualified")] = v.flag(),
@@ -561,8 +556,8 @@ pub(crate) static PARAMS: &[Param] = &[
         doc: "fewest weight elements (in_f * out_f) that take the int8 multi-row GEMV \
               (0 = no floor)",
         rule: "8388608 (8M): below that the extra quant_q8 dispatch outweighed the int8 dot on \
-               RDNA3; rows lower it to 0 for integrated Intel Xe1 under Mesa ANV and for the \
-               NVIDIA MX550",
+               RDNA3; rows lower it to 0 for integrated Intel Xe1 under Mesa ANV, integrated AMD \
+               RDNA2 under AMD_PROPRIETARY, and the NVIDIA MX550",
         default: |_, _| Value::Uint(8 << 20),
         get: |t, _| Value::Uint(t.mmv_mrow_min_elems as u64),
         set: |t, _, v| t.mmv_mrow_min_elems = v.usize(),
@@ -576,8 +571,8 @@ pub(crate) static PARAMS: &[Param] = &[
         doc: "fewest token rows m that take the int8 multi-row GEMV (2..=16; shapes below it in \
               the 2..=8 band keep the f32 dequant multi-row GEMV, and 9..=16 fall through to \
               the tiled GEMM)",
-        rule: "3 (rows lower it to 2 for integrated Intel Xe1 under Mesa ANV and for the NVIDIA \
-               MX550)",
+        rule: "3 (rows lower it to 2 for integrated Intel Xe1 under Mesa ANV, integrated AMD RDNA2 \
+               under AMD_PROPRIETARY, and the NVIDIA MX550)",
         default: |_, _| Value::Uint(3),
         get: |t, _| Value::Uint(t.mmv_mrow_min_m as u64),
         set: |t, _, v| t.mmv_mrow_min_m = v.usize(),
@@ -668,7 +663,8 @@ pub(crate) static PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "fewest cached keys for the deep-kv small-m flash tier (coopmat flash, GQA fold, \
               and non-coopmat flash); 64+ query rows take flash at any depth",
-        rule: "8192 (a row lowers it to 1024 for integrated Intel Xe1 under Mesa ANV)",
+        rule: "8192 (rows lower it to 1024 for integrated Intel Xe1 under Mesa ANV and integrated \
+               AMD RDNA2 under AMD_PROPRIETARY)",
         default: |_, _| Value::Uint(8192),
         get: |t, _| Value::Uint(t.flash_min_kv_deep as u64),
         set: |t, _, v| t.flash_min_kv_deep = v.usize(),
@@ -912,8 +908,8 @@ pub(crate) static PARAMS: &[Param] = &[
               so each staged K/V block serves that many heads' query rows (the _g2/_g4 builds, \
               bit-identical to 1); a layer whose heads per kv head it does not divide takes \
               the largest of 2 and 1 that does",
-        rule: "1 (rows raise it to 2 for integrated Intel Xe1 under Mesa ANV and for the NVIDIA \
-               MX550)",
+        rule: "1 (rows raise it to 2 for integrated Intel Xe1 under Mesa ANV, integrated AMD RDNA2 \
+               under AMD_PROPRIETARY, and the NVIDIA MX550)",
         default: |_, _| Value::Uint(1),
         get: |t, _| Value::Uint(t.attn_nc_fa_gqa_heads as u64),
         set: |t, _, v| t.attn_nc_fa_gqa_heads = v.usize(),
@@ -1022,8 +1018,8 @@ pub(crate) static PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "fewest query rows that take the rows-batched split-K tier at attn_mrows.min_kv+ \
               keys (hd=128 shapes below attn_flash.min_head_rows also enter from 8 rows)",
-        rule: "12 (rows lower it to 4 for integrated Intel Xe1 under Mesa ANV and to 2 for the \
-               NVIDIA MX550)",
+        rule: "12 (rows lower it to 4 for integrated Intel Xe1 under Mesa ANV and integrated AMD \
+               RDNA2 under AMD_PROPRIETARY, and to 2 for the NVIDIA MX550)",
         default: |_, _| Value::Uint(12),
         get: |t, _| Value::Uint(t.attn_mrows_min_rows as u64),
         set: |t, _, v| t.attn_mrows_min_rows = v.usize(),
@@ -1035,8 +1031,8 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: uint(0, USIZE),
         axis: Axis::None,
         doc: "fewest cached keys that take the rows-batched split-K attention tier",
-        rule: "8192 (rows lower it to 2048 for integrated Intel Xe1 under Mesa ANV and to 1024 \
-               for the NVIDIA MX550)",
+        rule: "8192 (rows lower it to 2048 for integrated Intel Xe1 under Mesa ANV and integrated \
+               AMD RDNA2 under AMD_PROPRIETARY, and to 1024 for the NVIDIA MX550)",
         default: |_, _| Value::Uint(8192),
         get: |t, _| Value::Uint(t.attn_mrows_min_kv as u64),
         set: |t, _, v| t.attn_mrows_min_kv = v.usize(),
@@ -1457,6 +1453,9 @@ pub(crate) fn dtype_of(q: usize) -> infr_core::DType {
 
 /// `mmv_mw.decode_int8`'s generic default for `dt` (its rule says why each format is on or off).
 fn decode_int8_default(dt: infr_core::DType) -> bool {
-    use infr_core::DType::{Iq4Nl, Q2K, Q2_0, Q4K, Q4_0, Q5_0, Q5_1, Q6K};
-    matches!(dt, Q2K | Q4K | Q6K | Q4_0 | Q5_0 | Q5_1 | Iq4Nl | Q2_0)
+    use infr_core::DType::{Iq4Nl, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q5_1, Q6K, Q8_0};
+    matches!(
+        dt,
+        Q2K | Q3K | Q4K | Q5K | Q6K | Q8_0 | Q4_0 | Q4_1 | Q5_0 | Q5_1 | Iq4Nl | Q2_0
+    )
 }

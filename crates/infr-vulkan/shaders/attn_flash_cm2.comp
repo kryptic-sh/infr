@@ -12,8 +12,8 @@
 // load through tensor layouts clamped at q_len / kv_len, so key rows past kv_len read as zero
 // instead of being over-read (no tile-padded K needed) and no masked V tile is staged. Structure
 // follows llama.cpp's flash_attn_cm2.comp; the arithmetic per element is attn_flash_softmax.glsl's
-// (FLASH_SCORE / FLASH_P / FLASH_CORR / FLASH_SUM), so the partials combine with the same
-// attn_flash_combine as every other flash build.
+// (FLASH_MASKED / FLASH_SCORE / FLASH_P / FLASH_CORR / FLASH_SUM), so the partials combine with
+// the same attn_flash_combine as every other flash build.
 //
 // One difference from the shared-memory builds: the probability of a masked key is set to 0
 // rather than left at exp(-1e30 - m). The two differ only in a row with no kept key in a block yet
@@ -62,48 +62,50 @@ layout(binding = 5) writeonly buffer PLB { float pl[]; };    // [n_splits, mpad,
 #define ACC(R, C) coopmat<float, gl_ScopeWorkgroup, R, C, gl_MatrixUseAccumulator>
 
 // The masked, scaled score of key kv0 + col for the query at qpos0 + row (FLASH_SCORE).
-float scoreElem(const in uint row, const in uint col, const in float raw, const in uint qpos0,
-                const in uint kv0, const in uint kvlen, const in float scale) {
+float attn_cm2_score(const in uint row, const in uint col, const in float raw,
+                     const in uint qpos0, const in uint kv0, const in uint kvlen,
+                     const in float scale) {
     return FLASH_SCORE(raw, kv0 + col, qpos0 + row, kvlen, scale);
 }
 
-// 0 for a masked key, else the probability (see the header on masked keys).
-float maskP(const in uint row, const in uint col, const in float p, const in uint qpos0,
-            const in uint kv0, const in uint kvlen) {
-    uint kpos = kv0 + col;
-    return (kpos > qpos0 + row || kpos >= kvlen) ? 0.0 : p;
+// 0 for a key FLASH_MASKED drops, else the probability (see the header on masked keys).
+float attn_cm2_mask_p(const in uint row, const in uint col, const in float p,
+                      const in uint qpos0, const in uint kv0, const in uint kvlen) {
+    return FLASH_MASKED(kv0 + col, qpos0 + row, kvlen) ? 0.0 : p;
 }
 
 // FLASH_P(S, M): the unnormalised probability of score s under the row max m.
-float probElem(const in uint row, const in uint col, const in float s, const in float m) {
+float attn_cm2_prob(const in uint row, const in uint col, const in float s, const in float m) {
     return FLASH_P(s, m);
 }
 
 // FLASH_CORR(MOLD, MNEW): the correction O and the running sum take when the row max moves.
-float corrElem(const in uint row, const in uint col, const in float mold, const in float mnew) {
+float attn_cm2_corr(const in uint row, const in uint col, const in float mold,
+                    const in float mnew) {
     return FLASH_CORR(mold, mnew);
 }
 
-float maxElem(const in uint row, const in uint col, const in float a, const in float b) {
+float attn_cm2_max(const in uint row, const in uint col, const in float a, const in float b) {
     return max(a, b);
 }
 
-float maxReduce(const in float a, const in float b) {
+float attn_cm2_max_reduce(const in float a, const in float b) {
     return max(a, b);
 }
 
-float addReduce(const in float a, const in float b) {
+float attn_cm2_add_reduce(const in float a, const in float b) {
     return a + b;
 }
 
-float smearReduce(const in float a, const in float b) {
+// Copies a row's value across the columns of a wider matrix (the reduce keeps its first input).
+float attn_cm2_smear_reduce(const in float a, const in float b) {
     return a;
 }
 
 // Write a row statistic (every column of a row-reduced matrix holds it) once per row, from column
 // 0: stat[(row0 + row) * nh + h]. `which` 0 = m (pm), 1 = l (pl).
-float storeRowStat(const in uint row, const in uint col, const in float x, const in uint row0,
-                   const in uint h, const in uint which) {
+float attn_cm2_store_row_stat(const in uint row, const in uint col, const in float x,
+                              const in uint row0, const in uint h, const in uint which) {
     if (col == 0u) {
         uint idx = (row0 + row) * pc.nh + h;
         if (which == 0u) {
@@ -150,25 +152,24 @@ void main() {
         coopMatLoadTensorNV(KT, k, 0, sliceTensorLayoutNV(tlKV, kv0, BC, kvh * HD, HD), transposed);
         ACC(BR, BC) S = ACC(BR, BC)(0.0);
         S = coopMatMulAdd(Qa, KT, S);
-        coopMatPerElementNV(S, S, scoreElem, qpos0, kv0, pc.kv_len, scale);
+        coopMatPerElementNV(S, S, attn_cm2_score, qpos0, kv0, pc.kv_len, scale);
 
         ACC(BR, BC) rowmax;
-        coopMatReduceNV(rowmax, S, gl_CooperativeMatrixReduceRowNV, maxReduce);
+        coopMatReduceNV(rowmax, S, gl_CooperativeMatrixReduceRowNV, attn_cm2_max_reduce);
         ACC(BR, BC) Mold = M;
-        coopMatPerElementNV(M, rowmax, maxElem, Mold);
+        coopMatPerElementNV(M, rowmax, attn_cm2_max, Mold);
         ACC(BR, BC) P;
-        coopMatPerElementNV(P, S, probElem, M);
-        coopMatPerElementNV(P, P, maskP, qpos0, kv0, pc.kv_len);
+        coopMatPerElementNV(P, S, attn_cm2_prob, M);
+        coopMatPerElementNV(P, P, attn_cm2_mask_p, qpos0, kv0, pc.kv_len);
         ACC(BR, BC) eM;
-        coopMatPerElementNV(eM, Mold, corrElem, M);
+        coopMatPerElementNV(eM, Mold, attn_cm2_corr, M);
 
         ACC(BR, BC) rowsum;
-        coopMatReduceNV(rowsum, P, gl_CooperativeMatrixReduceRowNV, addReduce);
-        // FLASH_SUM(L, corr, rowsum).
-        L = L * eM + rowsum;
+        coopMatReduceNV(rowsum, P, gl_CooperativeMatrixReduceRowNV, attn_cm2_add_reduce);
+        L = FLASH_SUM(L, eM, rowsum);
 
         ACC(BR, HD) corr;
-        coopMatReduceNV(corr, eM, gl_CooperativeMatrixReduceRowNV, smearReduce);
+        coopMatReduceNV(corr, eM, gl_CooperativeMatrixReduceRowNV, attn_cm2_smear_reduce);
         O = O * corr;
 
         coopmat<float16_t, gl_ScopeWorkgroup, BR, BC, gl_MatrixUseA> Pa =
@@ -184,6 +185,6 @@ void main() {
     tlO = setTensorLayoutDimensionNV(tlO, pc.n_splits * pc.q_len, nhhd);
     tlO = setTensorLayoutStrideNV(tlO, nhhd, 1);
     coopMatStoreTensorNV(O, po, 0, sliceTensorLayoutNV(tlO, row0, BR, h * HD, HD));
-    coopMatPerElementNV(M, M, storeRowStat, row0, h, 0u);
-    coopMatPerElementNV(L, L, storeRowStat, row0, h, 1u);
+    coopMatPerElementNV(M, M, attn_cm2_store_row_stat, row0, h, 0u);
+    coopMatPerElementNV(L, L, attn_cm2_store_row_stat, row0, h, 1u);
 }

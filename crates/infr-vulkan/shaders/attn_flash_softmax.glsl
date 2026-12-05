@@ -5,6 +5,8 @@
 // Each kernel keeps its own reduction shape (a thread per row, or a cluster of lanes per row);
 // what they share is the arithmetic per element and per row:
 //
+//   FLASH_MASKED(KPOS, QPOS, KVLEN)  whether key KPOS is dropped for the query at QPOS: past the
+//       query (causal) or past the KVLEN keys.
 //   FLASH_SCORE(RAW, KPOS, QPOS, KVLEN, SCALE)  the score of key KPOS for the query at QPOS:
 //       -1e30 where the key is past the query (causal) or past the KVLEN keys, else RAW * SCALE.
 //       RAW is evaluated only for a key that is kept.
@@ -27,8 +29,9 @@
 // QPOS, the key count KVLEN, the score scale SCALE, and the row's running max OLDM and sum OLDL.
 #ifndef FLASH_SOFTMAX_GLSL
 #define FLASH_SOFTMAX_GLSL
-#define FLASH_SCORE(RAW, KPOS, QPOS, KVLEN, SCALE)                                             \
-    (((KPOS) > (QPOS) || (KPOS) >= (KVLEN)) ? -1e30 : (RAW) * (SCALE))
+#define FLASH_MASKED(KPOS, QPOS, KVLEN) ((KPOS) > (QPOS) || (KPOS) >= (KVLEN))
+#define FLASH_SCORE(RAW, KPOS, QPOS, KVLEN, SCALE)                                         \
+    (FLASH_MASKED(KPOS, QPOS, KVLEN) ? -1e30 : (RAW) * (SCALE))
 #define FLASH_P(S, M) exp((S) - (M))
 #define FLASH_CORR(MOLD, MNEW) exp((MOLD) - (MNEW))
 #define FLASH_SUM(L, CF, RSUM) ((L) * (CF) + (RSUM))

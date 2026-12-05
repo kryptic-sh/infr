@@ -276,9 +276,11 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # "mla.sg_enabled" = true
 # Opt-in: whether the hd=128 bound-f16 coopmat flash prefill takes
 # attn_flash_cm2 (VK_NV_cooperative_matrix2: workgroup-scope S/P/O, softmax
-# in-fragment; requires caps.coopmat2 and the f16 coopmat tier; takes precedence
-# over attn_flash.gqa_fold, sg_rows and row_own). Unvalidated on hardware.
-# Default: false.
+# in-fragment; requires caps.coopmat2, the f16 coopmat tier and
+# kernels.vulkan.flash_warp; takes precedence over attn_flash.gqa_fold, sg_rows
+# and row_own; always the 64-row tile, ignoring attn_flash.force_bm32 and the
+# shared-memory tile pick; output bits move against the warp builds).
+# Unvalidated on hardware. Default: false.
 # "attn_flash.coopmat2" = false
 # Query heads of one KV group a non-coopmat flash prefill (attn_nc_fa) workgroup
 # takes (1, 2 or 4; bit-identical to 1). Default: 2.

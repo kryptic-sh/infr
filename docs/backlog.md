@@ -307,7 +307,15 @@ From the 2026-12-05 `infr-vulkan` capability audit:
        `cm2:y` device, then measure it against `attn_flash_warp` /
        `attn_flash_sg` at pp512 and at depth 16k/32k. Not covered by the build:
        other head dims, the BDA / staged / dequant-in-flash paths, and the GQA
-       fold (which it overrides).
+       fold (which it overrides). Coverage gap: the `cm2` routing in
+       `Recorder::attention_prefill_flash` (its precedence over the fold,
+       `sg_rows` and `row_own`, and the 64-row tile pick) is exercised only by
+       that ignored GPU test, which skips on every device here; the unit test
+       covers the gate function `flash_coopmat2_ok`, not the routing.
+     - **Naming nit, not fixed:** `native_gemm_f8cm_q8_0.comp`'s `-DUSE_CM2`
+       per-element callback `descaleElem` lacks the domain prefix `AGENTS.md`
+       asks of GLSL helpers (it would be `gemm_f8cm_descale`); left for a change
+       that touches that shader anyway.
      - **P3 `VK_NV_cooperative_vector` follow-ons**: hardware validation of
        `gemv.coopvec` and `moe.coopvec` on NVIDIA Ada/Blackwell. `moe.coopvec`
        (2026-12-06, `native_gemv_id_f16_coopvec.comp`: the F16 expert-bank id

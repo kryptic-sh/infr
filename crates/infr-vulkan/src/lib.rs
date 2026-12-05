@@ -3858,6 +3858,24 @@ impl VulkanBackend {
                 "off: the device lacks subgroup shuffle or vote in compute shaders",
             );
         }
+        // The opt-in coopmat2 builds need the coopmat2 gate and their operand tier; without them
+        // the dispatch gates keep the parameter from acting, and the report says why.
+        let f16_tier = coopmat_f16 == Some(infr_core::COOPMAT_TILE_16);
+        if tuned.flash_coopmat2 && !(has_coopmat2 && f16_tier) {
+            tuned.flash_coopmat2 = false;
+            tuning_report.note(
+                "attn_flash.coopmat2",
+                "off: the device lacks VK_NV_cooperative_matrix2 or the 16x16x16 f16 coopmat tier",
+            );
+        }
+        let f8_tier = coopmat_f8 == Some(infr_core::COOPMAT_TILE_16);
+        if tuned.gemm_f8cm_coopmat2 && !(has_coopmat2 && f8_tier) {
+            tuned.gemm_f8cm_coopmat2 = false;
+            tuning_report.note(
+                "gemm_f8cm.coopmat2",
+                "off: the device lacks VK_NV_cooperative_matrix2 or the 16x16x16 fp8 coopmat tier",
+            );
+        }
 
         // ── compute queue family ───────────────────────────────────────────────
         // `queue.family` (see `tuning::families`) decides between a COMPUTE-only family and the

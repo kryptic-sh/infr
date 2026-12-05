@@ -747,10 +747,18 @@ counts. It writes the same split partials as the other builds, for
 `attn_flash.sg_rows` and `attn_flash.row_own`; every other flash build keeps the
 one it takes with the parameter off. It only runs where the device passed the
 coopmat2 gate (`cm2:y` on the startup banner) and has the 16x16x16 f16
-cooperative-matrix tier. Unvalidated on hardware: no device it has been built on
-has coopmat2, so it is compile-checked and `spirv-val`-validated only, and
-`attention_prefill_flash_coopmat2_matches_cpu` is the parity test for an NVIDIA
-Ada or Blackwell run. Default: off.
+cooperative-matrix tier, and with `kernels.vulkan.flash_warp` on (the path it
+replaces). On a device without coopmat2 or the f16 tier the tuning report marks
+it off and says why; `gemm_f8cm.coopmat2` gets the same note on a device without
+coopmat2 or the fp8 tier. It always takes the 64-row tile, whatever
+`attn_flash.force_bm32` or the shared-memory tile pick would choose (which
+matters on the 48 KB-shared NVIDIA parts that otherwise take the 32-row warp
+build). Its output bits move against the warp builds (a different accumulation
+order, and masked keys weigh 0 rather than being erased by a later correction),
+within the same CPU-reference bound. Unvalidated on hardware: no device it has
+been built on has coopmat2, so it is compile-checked and `spirv-val`-validated
+only, and `attention_prefill_flash_coopmat2_matches_cpu` is the parity test for
+an NVIDIA Ada or Blackwell run. Default: off.
 
 `attn_split.decode_gqa_heads` (`auto`, 1, 2, 4, or a ladder) is how many query
 heads of one KV group a workgroup of the decode split-K attention

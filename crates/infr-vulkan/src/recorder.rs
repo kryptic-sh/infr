@@ -16539,14 +16539,19 @@ mod tests {
             );
             return;
         }
+        // Plain and planted (the +inf key and the two high keys that exercise the correction
+        // paths, see `run_attn_prefill_flash_with`), over GQA, a partial query tile, multi-block
+        // kv, kv past the last full block, and a small-m deep-kv shape.
         for &(q, kv, nh, nkv, hd) in &[
             (64usize, 64usize, 2usize, 1usize, 128usize),
             (128, 200, 4, 2, 128),
             (70, 70, 2, 2, 128),
             (192, 500, 2, 1, 128),
             (448, 2000, 16, 8, 128),
+            (16, 2048, 8, 2, 128),
         ] {
             run_attn_prefill_flash(&be, q, kv, nh, nkv, hd);
+            run_attn_prefill_flash_with(&be, q, kv, nh, nkv, hd, true);
         }
         let split = be_with(|v| {
             v.tune.pin("attn_flash.coopmat2", "true");
@@ -16554,8 +16559,20 @@ mod tests {
         });
         run_attn_prefill_flash(&split, 64, 2000, 16, 8, 128);
         run_attn_prefill_flash(&split, 128, 500, 2, 1, 128);
+        run_attn_prefill_flash_with(&split, 64, 2000, 16, 8, 128, true);
+        // Precedence: with the GQA fold, `sg_rows` and `row_own` all on, a small-m GQA deep shape
+        // the fold would take (8 rows x a group of 4 = 32 folded rows, past `min_kv_deep`) still
+        // takes the coopmat2 build.
+        let all = be_with(|v| {
+            v.tune.pin("attn_flash.coopmat2", "true");
+            v.tune.pin("attn_flash.gqa_fold", "true");
+            v.tune.pin("attn_flash.sg_rows", "true");
+            v.tune.pin("attn_flash.row_own", "true");
+        });
+        run_attn_prefill_flash(&all, 8, 8192, 32, 8, 128);
         assert_eq!(flash_builds(&be), ["attn_flash_cm2"]);
         assert_eq!(flash_builds(&split), ["attn_flash_cm2"]);
+        assert_eq!(flash_builds(&all), ["attn_flash_cm2"]);
     }
 
     /// `moe.coopvec`: the `VK_NV_cooperative_vector` MoE expert GEMV over an F16 bank against a

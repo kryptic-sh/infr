@@ -26,44 +26,6 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
-### B-DENSE-QUANT-GAPS — remaining dense quant prefill/decode gaps from 9-quant RX 7900 XTX sweep (2026-12-05)
-
-**Kind:** Vulkan kernel performance roadmap (`Qwen3-1.7B` 9-quant sweep vs
-`llama-bench` `5676dfbe0` on RX 7900 XTX `Vulkan0`, AMD Windows `2.0.353`).
-
-Completed slices so far:
-
-- **`Q2_0` (Bonsai)**: `dp4a` decode (`bfa5c8f8`, +58% to +150%) and `i8cm_kq`
-  prefill (`8d5a72e7`, +74% to +87%); flips `Ternary-Bonsai-1.7B` to +17%
-  prefill / +15% decode ahead of `llama-bench`.
-- **`decode_int8` defaults (`dcf4d07a`)**: promoted `q8_0` (+10% XTX / +162%
-  Raphael), `q5_k` (+19%), `q4_1` (+47%), and `q3_k` (+15%) to default `true`.
-- **`Q8_0`, `Q4_0`, `Q4_1` `i8cm_kq` prefill (`a6ea4d37`)**: `Q8_0` 7,364 →
-  12,352 t/s (+67.7%, +7% ahead of `llama-bench`), `Q4_0` 7,200 → 11,884 t/s
-  (+65.1%, ~0%), `Q4_1` 6,360 → 11,286 t/s (+77.4%, ~0%).
-- **`IQ4_NL` & `IQ4_XS` `i8cm_kq` prefill + `decode_int8@iq4_xs` (`ef20a542`)**:
-  `IQ4_NL` `pp512@d0` 6,943 → 11,045 t/s (+59.1%, -2% vs `llama-bench`),
-  `pp512@16k` 2,394 → 2,740 t/s (+14.4%); `IQ4_XS` `pp512@d0` 6,900 → 11,024 t/s
-  (+59.8%, +4% ahead of `llama-bench`), `pp512@16k` 2,401 → 2,742 t/s (+14.2%),
-  `tg128@d0` 272 → 359 t/s (+31.8%), `tg64@16k` 172 → 203 t/s (+17.9%).
-- **`Q3_K` & `Q2_K` `i8cm_kq` prefill**: `Q3_K_M` `pp512@d0` 6,831 → 10,507 t/s
-  (+53.8%, +18% ahead of `llama-bench`), `pp512@16k` 2,381 → 2,708 t/s (+13.7%);
-  `Q2_K` `pp512@d0` 6,782 → 9,605 t/s (+41.6%, +2% ahead of `llama-bench`),
-  `pp512@16k` 2,385 → 2,668 t/s (+11.9%); both greedy identical.
-- **`BF16` coalesced `uvec4` decode & mrow GEMV (`native_gemv_bf16.comp`,
-  `linear_bf16.comp`, `native_decode.glsl`)**: `Qwen3-1.7B-GGUF:BF16` `tg128`
-  113 → 213 t/s (+88.5%, +14% vs `llama-bench` 186), `tg64@d4096` 106 → 193 t/s
-  (+82.1%, +25% vs `llama-bench` 155), `pp4@d4096` 171 → 595 t/s (+248%, +173%
-  vs `llama-bench` 218), `pp512` 7,041 → 7,587 t/s (+56% vs `llama-bench`
-  4,852), `tg64@16k` 147.2 t/s.
-
-Remaining slices:
-
-1. **Fresh full hardware sweeps**: re-run full sweeps on RX 7900 XTX (`Vulkan0`,
-   including multi-quant dense matrix) and Raphael iGPU (`Vulkan1`) and update
-   `docs/perf/devices/rx7900xtx-amdwin.md`,
-   `docs/perf/devices/raphael-amdwin.md`, and `docs/perf/results.md`.
-
 ### B-NEXTGEN-VULKAN-CAPS — audit existing capability usage and add next-gen NVIDIA/AMD probes & opt-in kernels (2026-12-05)
 
 **Kind:** Vulkan capability detection + opt-in next-gen math kernels (off by

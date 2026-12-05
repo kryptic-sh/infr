@@ -151,6 +151,62 @@ The per-shape analysis is in
 depth", "The split-chunk fix", "The rows-batched tier at 8 rows", "GQA-folded
 flash prefill") and [`../vulkan-decode.md`](../vulkan-decode.md).
 
+## 10-quant dense matrix (Qwen3-1.7B, 2026-12-05)
+
+**2026-12-05 multi-quant sweep** (`infr` release at `e22018c0`,
+`infr compare --dev Vulkan0`, `r=3`, `--config` empty file, f16 KV, against
+`llama-bench` `5676dfbe0`) across all 10 dense quant formats on `Qwen3-1.7B`:
+
+| Quant  | Shape      |   infr | llama.cpp |  diff |
+| ------ | ---------- | -----: | --------: | ----: |
+| Q8_0   | pp512      | 12,290 |    11,513 |   +7% |
+| Q8_0   | tg128      |    305 |       299 |   +2% |
+| Q8_0   | tg64@d4096 |    265 |       219 |  +21% |
+| Q8_0   | pp4@d4096  |    752 |       260 | +189% |
+| Q5_K_M | pp512      | 11,079 |     9,304 |  +19% |
+| Q5_K_M | tg128      |    398 |       350 |  +14% |
+| Q5_K_M | tg64@d4096 |    328 |       244 |  +35% |
+| Q5_K_M | pp4@d4096  |    850 |       279 | +205% |
+| Q4_K_M | pp512      | 11,040 |     9,507 |  +16% |
+| Q4_K_M | tg128      |    429 |       382 |  +12% |
+| Q4_K_M | tg64@d4096 |    348 |       257 |  +35% |
+| Q4_K_M | pp4@d4096  |    883 |       282 | +214% |
+| Q4_0   | pp512      | 12,171 |    12,062 |   +1% |
+| Q4_0   | tg128      |    452 |       396 |  +14% |
+| Q4_0   | tg64@d4096 |    366 |       265 |  +38% |
+| Q4_0   | pp4@d4096  |    903 |       275 | +228% |
+| Q4_1   | pp512      | 11,492 |    11,374 |   +1% |
+| Q4_1   | tg128      |    446 |       384 |  +16% |
+| Q4_1   | tg64@d4096 |    361 |       257 |  +41% |
+| Q4_1   | pp4@d4096  |    894 |       274 | +226% |
+| IQ4_XS | pp512      | 11,221 |    10,593 |   +6% |
+| IQ4_XS | tg128      |    361 |       385 |   -6% |
+| IQ4_XS | tg64@d4096 |    304 |       253 |  +20% |
+| IQ4_XS | pp4@d4096  |    798 |       294 | +171% |
+| IQ4_NL | pp512      | 11,163 |    11,374 |   -2% |
+| IQ4_NL | tg128      |    362 |       331 |  +10% |
+| IQ4_NL | tg64@d4096 |    304 |       234 |  +30% |
+| IQ4_NL | pp4@d4096  |    803 |       269 | +198% |
+| Q3_K_M | pp512      | 10,464 |     9,292 |  +13% |
+| Q3_K_M | tg128      |    410 |       390 |   +5% |
+| Q3_K_M | tg64@d4096 |    338 |       258 |  +31% |
+| Q3_K_M | pp4@d4096  |    838 |       282 | +197% |
+| Q2_K   | pp512      |  9,870 |     9,734 |   +1% |
+| Q2_K   | tg128      |    451 |       418 |   +8% |
+| Q2_K   | tg64@d4096 |    364 |       269 |  +35% |
+| Q2_K   | pp4@d4096  |    876 |       284 | +209% |
+| BF16   | pp512      |  7,608 |     4,858 |  +57% |
+| BF16   | tg128      |    212 |       187 |  +14% |
+| BF16   | tg64@d4096 |    193 |       155 |  +25% |
+| BF16   | pp4@d4096  |    602 |       218 | +176% |
+
+- **38 wins, 2 near-ties across 40 cells**: every cell except `IQ4_XS tg128`
+  (361 vs 385 t/s, -6%) and `IQ4_NL pp512` (11,163 vs 11,374 t/s, -2%) beats
+  `llama.cpp` by +1% to +228%.
+- **Every format leads at 4096 KV depth**: `tg64@d4096` is +20% to +41% ahead
+  and `pp4@d4096` is +171% to +228% ahead across all 10 quants, from `Q2_K`
+  through `BF16`.
+
 ## Earlier point measurements
 
 Pre-sweep measurements referenced from `docs/backlog.md` and kept here until

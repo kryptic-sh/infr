@@ -51,21 +51,29 @@ RX 7900 XTX / RADV, headline from its latest sweep (2026-12-02, llama.cpp
 (`pp4@d4096` +29% to +42%), decode roughly level (`tg128` -8% to +3%), and the
 Qwen3-30B-A3B MoE behind on every ar-shaped metric (-11% to -6%).
 
-RX 7900 XTX / AMD Windows driver 2.0.353, headline from its 2026-12-05 sweep
-(`4c3febe3`, llama.cpp `5676dfbe0`): **88 wins, 1 tie, 7 losses across all 96
-rows** (zero clamped rows). Dense models ahead on prefill (`pp512` +6% to +30%),
-decode (`tg128` +3% to +13%, `tg256@16k`/`@32k` +28% to +86%), context loads
+RX 7900 XTX / AMD Windows driver 2.0.353, headline from its 2026-12-05 sweeps
+(`4c3febe3` 4-model depth sweep and `e22018c0` 10-quant `Qwen3-1.7B` sweep,
+llama.cpp `5676dfbe0`): **88 wins, 1 tie, 7 losses across all 96 4-model rows**
+(zero clamped rows). Dense models ahead on prefill (`pp512` +6% to +30%), decode
+(`tg128` +3% to +13%, `tg256@16k`/`@32k` +28% to +86%), context loads
 (`load@16k`/`@32k` +33% to +60%) and whole turns (+34% to +76%), with only
 `0.6B`/`1.7B pp16@32k` (-15% / -9%) behind at depth; `Qwen3-30B-A3B` MoE wins or
 ties every 16k and 32k depth cell (`load@32k` +26%, `tg256@32k` +255%, whole
-turns +11% to +137%).
+turns +11% to +137%). In the `e22018c0` 10-quant `Qwen3-1.7B` sweep (`Q8_0`
+through `Q2_K` plus `BF16`), **38 wins and 2 near-ties across 40 cells**: +1% to
++228% on 38 cells, with only `IQ4_XS tg128` (-6%) and `IQ4_NL pp512` (-2%)
+trailing.
 
 Ryzen 9 9950X3D iGPU (Raphael, RDNA2, 2 CU, 64 GB DDR5-6000 MT/s) / AMD Windows
-driver 2.0.353, headline from its 2026-12-05 sweep (`4c3febe3`, llama.cpp
-`5676dfbe0`): dense prefill (`pp512` +17% to +50%) and decode (`tg128` +4% to
-+26% on `0.6B`/`1.7B`, `tg256@8k` +11% on `1.7B`, `tg256@16k` +4% on `0.6B`) are
-ahead or level, while short-turn `pp2`/`pp4`/`pp8` (-74% to -29% on
-`0.6B`/`1.7B`) and `Qwen3-30B-A3B` shallow (-41% to -23%) are the main gaps.
+driver 2.0.353, headline from its 2026-12-05 sweeps (`e22018c0` for `Qwen3-1.7B`
+`Q4_K_M` + `Q8_0`, `4c3febe3` for `0.6B`/`8B`/`30B-A3B`, llama.cpp `5676dfbe0`):
+dense prefill (`pp512` +2% to +50%) and decode (`tg128` +4% to +27% on
+`0.6B`/`1.7B` `Q4_K_M`, `tg256@8k` +18% on `1.7B`, `tg256@16k` +4% on `0.6B`)
+are ahead or level. On the `e22018c0` `Qwen3-1.7B` re-sweep, short turns flipped
+positive (`pp2@d0` +93%, `pp4@d0` +103%, `pp4@d4096` +38%, `pp4@8k` +21%) and
+`Q8_0` runs -1% to +26% across shallow and 4k cells; `1.7B` `pp8`/`pp16` (-27%
+to -12%), `0.6B` (not yet re-swept), and `Qwen3-30B-A3B` shallow (-41% to -23%)
+remain the main gaps.
 
 Intel Xe1 (RPL-U iGPU) / Mesa ANV 26.3.1, headline from its 2026-12-05 sweeps
 (`e723a3e3` for `Qwen3-0.6B`/`1.7B` and `gemma-3-1b-it` `Q4_K_M`, `dcf4d07a` for

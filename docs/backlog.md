@@ -26,6 +26,80 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### Priority queue (owner, 2026-12-06)
+
+The highest-priority work, in this order; everything else below comes after it:
+
+1. `B-TUNABLE-KERNEL-SHAPES` — finish slices 2 and 3 (expose every remaining
+   hardcoded kernel shape and threshold).
+2. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
+   supports.
+3. `B-BONSAI-CPU-OPT` — the CPU path for every Bonsai / ternary format.
+4. `B-BONSAI-GPU-OPT` — the Vulkan and Metal kernels for every Bonsai format.
+
+### B-BONSAI-FULL-SUPPORT — support everything the Prism llama.cpp fork supports for Bonsai (owner, 2026-12-06)
+
+**Kind:** new formats and model support; queued after `B-TUNABLE-KERNEL-SHAPES`
+slices 2 and 3. Reference: the fork at `ref/llama.cpp-bonsai` (branch `prism`,
+`ba8becb` on 2026-12-06), built for CPU (`build/`) and Vulkan (`build-vulkan/`).
+
+- **Formats infr does not recognise at all** (no `DType` in `infr_core::tensor`,
+  no mapping in `infr-gguf`'s type table, read 2026-12-06): the fork's
+  `GGML_TYPE_Q1_0 = 41` (also in upstream llama.cpp), `GGML_TYPE_PQ2_0 = 142`
+  and `GGML_TYPE_PTQ1_0 = 143` ("Prism-private ternary, group 128"). A file in
+  any of them fails to load on every backend.
+- **Each format needs:** the `DType` and GGUF mapping, `dequant_block`, its
+  `decode_spec`, a CPU kernel (AVX-512 VNNI, AVX2, NEON, scalar oracle), Vulkan
+  and Metal kernels, and a tolerance row on a real model compared with the
+  fork's logits. Follow how `Q2_0` was wired in.
+- **Beyond formats:** inventory every Bonsai-specific change the fork makes over
+  upstream (architectures, GGUF metadata keys, tokenizer or chat-template
+  handling, sampling) and support each one, or record here why not.
+- Write the plan as `docs/plan/28-bonsai-support.md` before the first slice.
+
+### B-BONSAI-CPU-OPT — optimize the CPU path for every Bonsai / ternary format (owner, 2026-12-06)
+
+**Kind:** CPU performance; queued after `B-BONSAI-FULL-SUPPORT`. Covers `Q2_0`,
+`TQ2_0`, `TQ1_0` and the new `Q1_0` / `PQ2_0` / `PTQ1_0` as they land.
+
+- **No baseline exists:** infr's CPU path on Bonsai has never been measured
+  against llama.cpp (upstream or the fork). `docs/perf/cpu.md` still says `Q2_0`
+  has "no small supported-arch GGUF" and was checked by unit tests only, which
+  is stale: `Ternary-Bonsai-1.7B` `Q2_0_g64` runs on the GPUs. First step:
+  `infr bench --ngl 0` against both `llama-bench` builds on this box's Ryzen 9
+  9950X3D (`pp512`, `tg128`, short turns, and depth 4096 / 16384 / 32768 cells),
+  under `agent-lock perf`.
+- **Read in the code, not measured (2026-12-06):** `vec_dot_q2_0_batch` serves
+  decode and prefill; its AVX2 and VNNI arms call `q2_0_expand_codes`, which
+  allocates two `Vec`s and writes every 2-bit code out as a byte for every row
+  on every call, so a decode token pays a heap allocation and 4× the row's bytes
+  per weight row. Each 32-element sub-block ends in a horizontal add and a
+  scalar float multiply-add. There is no NEON arm (aarch64 runs the scalar
+  oracle). `TQ2_0`'s `vec_dot_tq2_0` also expands the row (`tq2_0_expand_row`)
+  per call.
+- **Fix directions:** unpack in registers (shift / mask / `pshufb`) with no
+  allocation; keep vector accumulators across blocks (changes the float
+  summation order, so held to the tolerance rows instead of bit identity); a
+  NEON arm; a repacked or decode-once layout if the measurement says decode is
+  not bandwidth-bound.
+
+### B-BONSAI-GPU-OPT — optimize the Vulkan and Metal kernels for every Bonsai format (owner, 2026-12-06)
+
+**Kind:** GPU performance; queued after `B-BONSAI-FULL-SUPPORT`. Covers the same
+formats as `B-BONSAI-CPU-OPT`, on every device we have: the RX 7900 XTX and the
+Raphael iGPU here (AMD Windows driver), plus Xe1 / MX550 / RDNA4 through the
+other sessions.
+
+- **Already open for `Q2_0`:** `B-TERNARY-Q2_0-GAP` (Raphael `Bonsai-1.7B`
+  `pp2@8k` / `pp8@8k` / `tg`, and testing the 1-warp `Q2_0` GEMV `706a435c` on
+  Raphael) and `B-XE1-MX550-BEAT-LLAMA` Slice 17 (Bonsai short turns on Xe1,
+  MX550 `tg128`). Fold those in rather than duplicating them.
+- **New formats:** each new format's first Vulkan / Metal kernel lands correct
+  first (tolerance rows), then is tuned against the fork's Vulkan build, with
+  any new shape or threshold exposed through `crates/infr-vulkan/src/tuning/`.
+- Measure shallow and deep cells (16k and 32k) on both GPUs here, raw `t/s`
+  beside every ratio.
+
 ### B-XE1-MX550-BEAT-LLAMA — Beat llama.cpp across remaining Xe1 & MX550 shapes (2026-12-06)
 
 **Kind:** Vulkan kernel + tuning optimization campaign for Intel Xe1 iGPU

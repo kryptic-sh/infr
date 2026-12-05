@@ -458,6 +458,87 @@ pub fn nbytes(dtype: DType, numel: usize) -> usize {
     tensor_nbytes(dtype, numel)
 }
 
+/// `(elements_per_block, bytes_per_block)` of the legacy Prism ML Q2_0 layout: group-128 blocks,
+/// byte-identical to Prism's PQ2_0 (ggml type id 142), that older Bonsai `*-Q2_0.gguf` files
+/// store under type id 42 — the id of the group-64 [`DType::Q2_0`].
+const LEGACY_Q2_0_BLOCK: (usize, usize) = (128, 34);
+
+/// Refuse a file whose tensor offsets do not match the sizes computed from their shapes and types.
+///
+/// The rule is gguf.cpp's (`gguf_init_from_file_impl`): tensors are stored in header order, each
+/// starting where the one listed before it ends, padded up to `alignment`, the first at offset 0.
+/// gguf.cpp refuses anything else, so a file it accepts passes here wherever infr sizes each type
+/// as ggml does. Without the check a tensor whose type infr sizes differently from the producer
+/// (see [`LEGACY_Q2_0_BLOCK`]) loads and decodes its neighbours' bytes without any error. As in the Prism fork's gguf.cpp, a
+/// mismatch that the legacy group-128 Q2_0 layout explains exactly is named, with the files to
+/// use instead.
+///
+/// Each tensor must also end inside the file (`file_len` bytes, data region at
+/// `data_region_start`), as llama.cpp's model loader requires, so a truncated file fails here.
+fn check_tensor_layout(
+    tensors: &[TensorInfo],
+    alignment: usize,
+    data_region_start: usize,
+    file_len: usize,
+) -> Result<()> {
+    let overflow = |name: &str| Error::Loader(format!("GGUF: tensor '{name}' size overflows u64"));
+    let pad = |n: u64| n.checked_next_multiple_of(alignment as u64);
+    // Where the next tensor starts: as sized here, and as sized if every Q2_0 tensor so far were
+    // in the legacy layout.
+    let mut expected: u64 = 0;
+    let mut legacy_expected: u64 = 0;
+    let mut has_q2_0 = false;
+    for t in tensors {
+        if t.offset != expected {
+            let mut msg = format!(
+                "GGUF: tensor '{}' has offset {}, expected {expected} (each tensor must start \
+                 where the one listed before it ends, padded to the {alignment}-byte alignment)",
+                t.name, t.offset
+            );
+            if has_q2_0 && t.offset == legacy_expected {
+                msg.push_str(
+                    "; this matches the legacy Prism ML Q2_0 layout (group-128 blocks, the PQ2_0 \
+                     layout, stored under ggml type id 42), but type id 42 is the group-64 Q2_0 \
+                     format: use the model's `*-PQ2_0.gguf` file or its group-64 \
+                     `*-Q2_0_g64.gguf` file instead",
+                );
+            }
+            return Err(Error::Loader(msg));
+        }
+        let end = (data_region_start as u64)
+            .checked_add(t.offset)
+            .and_then(|s| s.checked_add(t.nbytes as u64))
+            .ok_or_else(|| overflow(&t.name))?;
+        if end > file_len as u64 {
+            return Err(Error::Loader(format!(
+                "GGUF: tensor '{}' ends at byte {end}, past the end of the file ({file_len} \
+                 bytes); the file is truncated or corrupt",
+                t.name
+            )));
+        }
+        let padded = pad(t.nbytes as u64).ok_or_else(|| overflow(&t.name))?;
+        expected = expected
+            .checked_add(padded)
+            .ok_or_else(|| overflow(&t.name))?;
+        // A Q2_0 row that is not whole group-128 blocks keeps its group-64 size, as in the fork:
+        // the legacy layout cannot hold such a row. With whole blocks per row, the legacy size is
+        // whole blocks of the tensor's elements.
+        let (be, bb) = LEGACY_Q2_0_BLOCK;
+        let ne0 = t.shape.first().copied().unwrap_or(1);
+        has_q2_0 |= t.dtype == DType::Q2_0;
+        let legacy_padded = if t.dtype == DType::Q2_0 && ne0.is_multiple_of(be) {
+            let numel: usize = t.shape.iter().product();
+            pad((numel / be * bb) as u64).ok_or_else(|| overflow(&t.name))?
+        } else {
+            padded
+        };
+        legacy_expected = legacy_expected
+            .checked_add(legacy_padded)
+            .ok_or_else(|| overflow(&t.name))?;
+    }
+    Ok(())
+}
+
 // ─── Gguf::open ───────────────────────────────────────────────────────────────
 
 #[cfg_attr(infr_profile, infr_prof::instrument)]
@@ -931,6 +1012,8 @@ impl Gguf {
                     nbytes,
                 });
             }
+
+            check_tensor_layout(&tensors, alignment, data_region_start, buf.len())?;
 
             (metadata, tensors, data_region_start)
         }; // ← borrow of `mmap` ends here
@@ -1451,6 +1534,131 @@ mod tests {
         };
         assert!(msg.contains("tensor0"), "{msg}");
         assert!(msg.contains("duplicate"), "{msg}");
+    }
+
+    /// GGUF file with no metadata, the given `(name, shape, ggml_type, offset)` tensor index, and a
+    /// zero-filled data region of `data_len` bytes after the 32-byte-aligned header.
+    fn build_with_tensors(tensors: &[(&str, &[u64], u32, u64)], data_len: usize) -> Vec<u8> {
+        let mut b: Vec<u8> = Vec::new();
+        push_u32(&mut b, GGUF_MAGIC);
+        push_u32(&mut b, 3);
+        push_u64(&mut b, tensors.len() as u64);
+        push_u64(&mut b, 0); // kv_count
+        for &(name, shape, ggml_type, offset) in tensors {
+            push_gguf_str(&mut b, name);
+            push_u32(&mut b, shape.len() as u32);
+            for &d in shape {
+                push_u64(&mut b, d);
+            }
+            push_u32(&mut b, ggml_type);
+            push_u64(&mut b, offset);
+        }
+        while !b.len().is_multiple_of(DEFAULT_ALIGNMENT) {
+            b.push(0);
+        }
+        b.resize(b.len() + data_len, 0);
+        b
+    }
+
+    const GGML_F32: u32 = 0;
+    const GGML_Q2_0: u32 = 42;
+    /// Q2_0 row width used below: 2048 elements is 576 bytes as group-64 Q2_0 but 544 bytes in
+    /// the legacy group-128 layout, and both are already multiples of the 32-byte alignment, so
+    /// the two layouts put the next tensor at different offsets.
+    const Q2_0_ROW: u64 = 2048;
+
+    /// A well-formed group-64 Q2_0 file — each tensor at the padded end of the one before — opens.
+    #[test]
+    fn a_contiguous_q2_0_file_opens() {
+        let b = build_with_tensors(
+            &[
+                ("w", &[Q2_0_ROW], GGML_Q2_0, 0),
+                ("n", &[4], GGML_F32, 576),
+                ("m", &[4], GGML_F32, 608),
+            ],
+            608 + 16,
+        );
+        let tmp = write_temp_gguf(&b);
+        let gguf = Gguf::open(tmp.path()).expect("contiguous file opens");
+        assert_eq!(gguf.tensor_bytes("w").unwrap().len(), 576);
+        assert_eq!(gguf.tensor_bytes("m").unwrap().len(), 16);
+    }
+
+    /// Prism ML's older `*-Q2_0.gguf` files store group-128 blocks (the PQ2_0 layout) under type
+    /// id 42, which is group-64 Q2_0. The tensor after the first Q2_0 one sits where the legacy
+    /// layout ends, so the file is refused with a hint naming the files to use instead.
+    #[test]
+    fn a_legacy_group_128_q2_0_file_is_refused_with_a_hint() {
+        let b = build_with_tensors(
+            &[("w", &[Q2_0_ROW], GGML_Q2_0, 0), ("n", &[4], GGML_F32, 544)],
+            544 + 32,
+        );
+        let tmp = write_temp_gguf(&b);
+        let err = Gguf::open(tmp.path()).map(|_| ());
+        let Err(Error::Loader(msg)) = err else {
+            panic!("legacy group-128 Q2_0 file should be Error::Loader, got {err:?}");
+        };
+        assert!(msg.contains("'n'"), "{msg}");
+        assert!(msg.contains("offset 544, expected 576"), "{msg}");
+        assert!(msg.contains("group-128"), "{msg}");
+        assert!(msg.contains("PQ2_0"), "{msg}");
+        assert!(msg.contains("Q2_0_g64"), "{msg}");
+    }
+
+    /// A tensor offset that matches neither layout is refused, without the legacy Q2_0 hint.
+    #[test]
+    fn a_tensor_at_the_wrong_offset_is_refused() {
+        for (first, first_shape, first_len) in [
+            (GGML_F32, &[4u64][..], 32u64),
+            (GGML_Q2_0, &[Q2_0_ROW][..], 576),
+        ] {
+            let b = build_with_tensors(
+                &[
+                    ("a", first_shape, first, 0),
+                    ("b", &[4], GGML_F32, first_len + 32),
+                ],
+                first_len as usize + 64,
+            );
+            let tmp = write_temp_gguf(&b);
+            let err = Gguf::open(tmp.path()).map(|_| ());
+            let Err(Error::Loader(msg)) = err else {
+                panic!("misplaced tensor should be Error::Loader, got {err:?}");
+            };
+            let want = format!("offset {}, expected {first_len}", first_len + 32);
+            assert!(msg.contains("'b'") && msg.contains(&want), "{msg}");
+            assert!(!msg.contains("PQ2_0"), "{msg}");
+        }
+    }
+
+    /// Tensors stored out of header order are refused, as gguf.cpp refuses them: each offset must
+    /// be the padded end of the tensor listed before it.
+    #[test]
+    fn tensors_out_of_header_order_are_refused() {
+        let b = build_with_tensors(&[("a", &[4], GGML_F32, 32), ("b", &[4], GGML_F32, 0)], 64);
+        let tmp = write_temp_gguf(&b);
+        let err = Gguf::open(tmp.path()).map(|_| ());
+        let Err(Error::Loader(msg)) = err else {
+            panic!("out-of-order tensors should be Error::Loader, got {err:?}");
+        };
+        assert!(
+            msg.contains("'a'") && msg.contains("offset 32, expected 0"),
+            "{msg}"
+        );
+    }
+
+    /// A tensor whose bytes run past the end of the file is refused at open, not on first read.
+    #[test]
+    fn a_tensor_past_the_end_of_the_file_is_refused() {
+        let b = build_with_tensors(&[("a", &[4], GGML_F32, 0), ("b", &[8], GGML_F32, 32)], 48);
+        let tmp = write_temp_gguf(&b);
+        let err = Gguf::open(tmp.path()).map(|_| ());
+        let Err(Error::Loader(msg)) = err else {
+            panic!("truncated file should be Error::Loader, got {err:?}");
+        };
+        assert!(
+            msg.contains("'b'") && msg.contains("end of the file"),
+            "{msg}"
+        );
     }
 
     /// A huge `tensor_count` on a tiny file must error gracefully — no multi-GB

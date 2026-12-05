@@ -66,9 +66,6 @@ what the fork has and infr does not, in slices.
 - **`prism.hadamard`:** Bonsai 2 files store weights folded with a sign and
   Hadamard transform that the graph must apply; infr has none of it, so a Bonsai
   2 file would run with wrong math.
-- **Legacy group-128 `Q2_0` under id 42 most likely loads as garbage** (read,
-  not run): `Gguf::open` never checks tensor offsets against sizes, and the fork
-  refuses such files from exactly that check. Plan 28 S1.
 - **Each format needs:** the `DType` and GGUF mapping, `dequant_block`, its
   `decode_spec`, a CPU kernel (AVX-512 VNNI, AVX2, NEON, scalar oracle), Vulkan
   and Metal kernels, and a tolerance row on a real model compared with the

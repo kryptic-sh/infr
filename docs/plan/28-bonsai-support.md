@@ -1,6 +1,6 @@
 # 28 — Bonsai: everything the Prism fork runs
 
-**Status:** planned 2026-12-06, not started. Owner's priority, after
+**Status:** in progress: S1 done. Owner's priority, after
 `B-TUNABLE-KERNEL-SHAPES` (see `../backlog.md`, "Priority queue"). Closes
 `B-BONSAI-FULL-SUPPORT`; the speed work that follows is `B-BONSAI-CPU-OPT` and
 `B-BONSAI-GPU-OPT`.
@@ -37,10 +37,6 @@ been run against a real Bonsai 2 file yet.
 - **A `qwen35` normalization difference:** the fork keeps one `ggml_l2_norm`
   over the joint q/k view (`src/models/qwen35.cpp`), where upstream moved to RMS
   plus a scale. Packed-model logits depend on which one runs.
-- **Legacy group-128 `Q2_0` files under id 42:** the fork detects them from the
-  tensor offsets (`ggml/src/gguf.cpp`) and refuses them with a hint. infr checks
-  neither offsets nor contiguity, so such a file most likely loads and decodes
-  as garbage, silently (read, not run).
 - **Optional extras:**
   - MTP draft heads (`nextn.draft_head`) and the `dspark` / `dflash` drafters.
   - `--kv-mean-center` for q4_0 K caches.
@@ -60,10 +56,12 @@ tolerance row. A new format lands with a scalar oracle, SIMD tiers held
 bit-identical to it, and a dequant test against the fork's dequant on real
 blocks.
 
-1. **S1 — refuse legacy `Q2_0` cleanly.** Check in `infr-gguf` that tensor
-   offsets match the computed sizes, as the fork does. A legacy group-128 file
-   fails with a message naming the group-64 and `PQ2_0` files. Test: a synthetic
-   legacy file is refused today (red), and accepted files are unchanged.
+1. **S1 — refuse legacy `Q2_0` cleanly. Done.** `Gguf::open` checks tensor
+   offsets against the computed sizes by gguf.cpp's rule
+   (`check_tensor_layout`), and names the legacy group-128 layout and the
+   `PQ2_0` / `Q2_0_g64` files when it explains the mismatch. In the local model
+   store, `Ternary-Bonsai-27B-Q2_0.gguf` is such a file and is now refused;
+   every file that opened before still opens.
 2. **S2 — `prism.hadamard` v1 and v2** on `qwen35` (and every arch the fork
    allows that infr has).
    - The sign and Hadamard transform go on each listed weight's input, along

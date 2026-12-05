@@ -1255,6 +1255,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr-gguf` refuses a file whose tensor offsets do not match their computed
+  sizes**, by gguf.cpp's rule: tensors in header order, each starting where the
+  one before it ends, padded to `general.alignment`, the first at offset 0; and
+  each tensor must end inside the file. Before, `Gguf::open` never compared
+  offsets with sizes, so a tensor sized differently from how its producer wrote
+  it loaded and decoded its neighbours' bytes without an error. That is what
+  Prism ML's older group-128 `*-Q2_0.gguf` Bonsai files did (the `PQ2_0` layout
+  stored under type id 42, which is group-64 `Q2_0`; `Ternary-Bonsai-27B-Q2_0`
+  is one): they are now refused, and the error names the legacy layout and the
+  `*-PQ2_0.gguf` or `*-Q2_0_g64.gguf` file to use instead, as the Prism fork
+  does. A file out of header order, with gaps between tensors, or truncated is
+  refused too; llama.cpp refuses the same files.
 - **Vulkan `VK_KHR_shader_bfloat16` / `VK_EXT_shader_float8` device enablement
   and E4M3-only `coopmat_f8` selection (`infr-vulkan`)**: decoupled
   `VK_KHR_shader_bfloat16` and `VK_EXT_shader_float8` extension + feature-struct

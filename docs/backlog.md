@@ -304,9 +304,29 @@ From the 2026-12-05 `infr-vulkan` capability audit:
      - **P3 `VK_NV_cooperative_vector` follow-ons**: hardware validation of
        `gemv.coopvec` on NVIDIA Ada/Blackwell and optional small-batch MoE
        expansion.
-     - **P5 Native FP4 (`E2M1`) coopmat kernels**: add opt-in FP4 coopmat GEMM
-       kernels gated on `Capabilities::f4_coopmat` once Blackwell / CDNA4
-       hardware is available to validate.
+     - **P5 Native FP4 (`E2M1`) coopmat kernels — blocked on the shader
+       toolchain (checked 2026-12-06):** an opt-in FP4 coopmat GEMM for MXFP4 /
+       NVFP4 weights (whose nibbles are already E2M1 codes) cannot be written in
+       GLSL yet. `GL_EXT_float_e2m1` (`GL_EXT_ocp_microscaling_types`) adds
+       `floate2m1_t`, but forbids it in buffer and shared memory, has no
+       conversion from wider floats (only constants and the `unpackFloat*xfe2m1`
+       intrinsics), and says nothing about cooperative matrices; glslang
+       (shaderc v2026.3 in Vulkan SDK 1.4.357.0, and upstream `ParseHelper.cpp`
+       on 2026-12-06) rejects `coopmat<floate2m1_t, ...>` with "coopmat invalid
+       basic type" (the coopmat component whitelist stops at `floate4m3_t` /
+       `floate5m2_t`). Only a hand-built SPIR-V type through
+       `GL_EXT_spirv_intrinsics` would get past it, which was declined as
+       unverifiable without hardware. Resume when glslang accepts E2M1 coopmat
+       components. Design notes for then: both operands must be E2M1 (the probe
+       requires it), so activations need per-block (block = 32 for MXFP4, 16 for
+       NVFP4) scales and every K-block's sub-product needs the outer-product
+       rescale `s_act[row] * s_w[col]`, which a plain coopmat cannot apply
+       in-fragment without a known accumulator layout (store to shared and read
+       back per block, or use `coopMatPerElementNV` where coopmat2 exists). The
+       probe also only records `f4_coopmat: bool`, not the tile shape, and FP4
+       hardware tiles likely have K = 32 or 64 (wider than one NVFP4 scale
+       block), so the capability needs to carry the shape before a kernel can be
+       gated on it.
 
 ### B-CROSS-TIER-DEFAULTS — cross-tier Vulkan tuning wins to test on Intel Xe1 and MX550 (2026-12-05)
 

@@ -33,10 +33,18 @@ pub(crate) const SLOW_CLASS_DECODE_MIN_CHUNK: usize = 16;
 /// policy, which every device's decode ran before PR 105.
 pub(crate) const DECODE_MIN_CHUNK: usize = ATTN_SPLIT.min_chunk;
 
-/// Decode's split policy at the floor `min_chunk`: [`ATTN_SPLIT`]'s shape with that floor.
+/// `attn_decode.comp` stages one chunk's scores per head in `shared float sc[GQA_G * SC_MAX]`
+/// (`SC_MAX = 512u`, keeping LDS at 2.75 KB for 16-wave occupancy on RDNA3 and under 16 KB at
+/// `GQA_G = 4`). Both the static decode policy (`decode_split`) and the replay shaders'
+/// `SELF_CHUNK` ceiling pin here, while prefill split-K keeps `ATTN_PARTIAL_MAX_CHUNK` (1024).
+pub(crate) const ATTN_DECODE_MAX_CHUNK: usize = 512;
+
+/// Decode's split policy at the floor `min_chunk`: [`ATTN_SPLIT`]'s shape with that floor and
+/// [`ATTN_DECODE_MAX_CHUNK`] as its ceiling.
 fn decode_split(min_chunk: usize) -> AttnSplitCfg {
     AttnSplitCfg {
         min_chunk,
+        max_chunk: ATTN_DECODE_MAX_CHUNK,
         ..ATTN_SPLIT
     }
 }
@@ -67,9 +75,9 @@ mod tests {
 
     /// What the replay shaders compute per token from the baked floor and the live span.
     fn live_chunk(baked: usize, span: usize) -> usize {
-        // The shaders' own fallback ceiling, now the partial kernel's stage bound (1024) so a
-        // replay cuts a span exactly as the static path does at every depth.
-        baked.max((span / 32).clamp(1, 1024))
+        // The replay shaders' adaptive ceiling matches `attn_decode.comp`'s `SC_MAX` (512), so
+        // replay cuts a span like `static_chunk` at every depth without overflowing `sc[]`.
+        baked.max((span / 32).clamp(1, ATTN_DECODE_MAX_CHUNK))
     }
 
     /// The plan, as literals. A change of the floor, of the target chunk count or of the ceiling
@@ -91,15 +99,22 @@ mod tests {
             (2080, 65, 65),
             (4096, 128, 128),
             (16384, 512, 512),
-            // Past 16k the chunk keeps growing to the kernel's stage bound (1024) instead of
-            // saturating at 512 — the split-K fix of B-SHORT-TURN-DEPTH.
-            (32000, 1000, 1000),
-            (32768, 1024, 1024),
-            (1 << 20, 1024, 1024),
+            // Past 16k decode pins to `ATTN_DECODE_MAX_CHUNK` (512, matching `attn_decode.comp`'s
+            // `SC_MAX`) so `sc[GQA_G * 512]` never overflows; prefill split-K keeps growing to 1024.
+            (16416, 512, 512),
+            (32000, 512, 512),
+            (32768, 512, 512),
+            (1 << 20, 512, 512),
         ] {
             assert_eq!(static_chunk(span, 16), at16, "span {span}, floor 16");
             assert_eq!(static_chunk(span, 64), at64, "span {span}, floor 64");
         }
+        // Prefill short-turn split-K keeps growing past 16k up to `ATTN_PARTIAL_MAX_CHUNK` (1024).
+        assert_eq!(tier::adaptive_chunk(32000, &ATTN_SPLIT), 1000);
+        assert_eq!(
+            tier::adaptive_chunk(32768, &ATTN_SPLIT),
+            crate::adapter::ATTN_PARTIAL_MAX_CHUNK
+        );
         // The two floors differ exactly below 32 chunks of 64 keys: PR 105's claim that only
         // spans under 512 changed was off by this much.
         for span in 1..=4096 {
@@ -109,8 +124,10 @@ mod tests {
                 "span {span}"
             );
         }
-        // At the floor every device ran before PR 105, the plan is the prefill rows' policy.
-        for span in (1..=1 << 20).step_by(61) {
+        // Up to the decode ceiling (16k), the 64-key decode floor matches the prefill rows' policy;
+        // above it decode pins at `ATTN_DECODE_MAX_CHUNK` while prefill keeps growing to 1024.
+        let decode_knee = ATTN_DECODE_MAX_CHUNK * ATTN_SPLIT.target_chunks;
+        for span in (1..=decode_knee).step_by(61) {
             assert_eq!(
                 static_chunk(span, ATTN_SPLIT.min_chunk),
                 tier::adaptive_chunk(span, &ATTN_SPLIT),
@@ -121,19 +138,29 @@ mod tests {
 
     /// The replay path's per-token chunk equals the static path's wherever the cache's capacity
     /// leaves the baked floor at the tuned one, so the two paths cut a span identically. Past
-    /// that capacity the baked floor rises and the replay chunk is the larger of the two.
+    /// that capacity the baked floor rises cleanly while staying within `ATTN_DECODE_MAX_CHUNK` up
+    /// to `ATTN_DECODE_MAX_CHUNK * ATTN_MAX_CHUNKS` rows.
     #[test]
     fn replay_cuts_a_span_like_the_static_path() {
+        let decode_cap_limit = ATTN_DECODE_MAX_CHUNK * ATTN_MAX_CHUNKS;
         for floor in FLOORS {
             let largest_unraised = floor * ATTN_MAX_CHUNKS;
-            for cap_rows in [1, 4096, largest_unraised] {
+            for cap_rows in [1, 4096, 32768, largest_unraised]
+                .into_iter()
+                .filter(|&c| c <= largest_unraised)
+            {
                 let baked = baked_min_chunk(cap_rows, floor);
                 assert_eq!(baked, floor, "floor {floor}, capacity {cap_rows}");
                 for span in (1..=cap_rows).step_by(7) {
+                    let live = live_chunk(baked, span);
                     assert_eq!(
-                        live_chunk(baked, span),
+                        live,
                         static_chunk(span, floor),
                         "floor {floor}, capacity {cap_rows}, span {span}"
+                    );
+                    assert!(
+                        live <= ATTN_DECODE_MAX_CHUNK,
+                        "floor {floor}, capacity {cap_rows}, span {span}: live {live} > {ATTN_DECODE_MAX_CHUNK}"
                     );
                 }
             }
@@ -141,20 +168,78 @@ mod tests {
             assert_eq!(raised, floor + 1, "floor {floor}");
             assert_eq!(live_chunk(raised, 1), floor + 1);
             assert!(tier::n_chunks(largest_unraised + 1, raised) <= ATTN_MAX_CHUNKS);
+            // Raised capacities strictly above `largest_unraised` up to
+            // `ATTN_DECODE_MAX_CHUNK * ATTN_MAX_CHUNKS` raise `baked` cleanly above `floor` and
+            // never exceed `ATTN_DECODE_MAX_CHUNK` (512).
+            for cap_rows in [
+                largest_unraised + 1,
+                32768,
+                131_072,
+                262_144,
+                decode_cap_limit,
+            ]
+            .into_iter()
+            .filter(|&c| c > largest_unraised)
+            {
+                let baked = baked_min_chunk(cap_rows, floor);
+                assert!(
+                    baked > floor && baked <= ATTN_DECODE_MAX_CHUNK,
+                    "floor {floor}, capacity {cap_rows}: baked {baked} outside ({floor}, {ATTN_DECODE_MAX_CHUNK}]"
+                );
+                assert!(tier::n_chunks(cap_rows, baked) <= ATTN_MAX_CHUNKS);
+                for span in [1, 16384, 16416, 32768, cap_rows]
+                    .into_iter()
+                    .filter(|&s| s <= cap_rows)
+                {
+                    let live = live_chunk(baked, span);
+                    assert_eq!(
+                        live,
+                        baked.max(static_chunk(span, floor)),
+                        "floor {floor}, capacity {cap_rows}, span {span}"
+                    );
+                    assert!(
+                        live <= ATTN_DECODE_MAX_CHUNK,
+                        "floor {floor}, capacity {cap_rows}, span {span}: live {live} > {ATTN_DECODE_MAX_CHUNK}"
+                    );
+                }
+            }
+            // One row past `ATTN_DECODE_MAX_CHUNK * ATTN_MAX_CHUNKS`, `baked` exceeds 512 so the
+            // host gate routes replay to `attn_partial_dynac_bda` (which stages `sc[1024]`).
+            assert_eq!(
+                baked_min_chunk(decode_cap_limit + 1, floor),
+                ATTN_DECODE_MAX_CHUNK + 1,
+                "floor {floor}"
+            );
         }
     }
 
     /// `live_chunk` above is a copy of what the three replay kernels evaluate; this holds the copy
-    /// to their text, and the host policy's shape to the literals in it.
+    /// to their text, and pins `attn_decode.comp`'s `SC_MAX` slab to the same ceiling so the two
+    /// can never drift apart again.
     #[test]
     fn the_replay_kernels_spell_the_same_policy() {
-        // The host policy's ceiling is the partial kernel's stage bound (the static prefill passes
-        // that chunk explicitly, and `attn_partial.comp` takes `pc.chunk` as a FLOOR, so a larger
-        // host chunk is honoured). The shaders' own fallback — used where no host chunk arrives,
-        // i.e. the live/decode path — keeps its 512, so decode's plan is unchanged.
+        // Prefill's host policy ceiling is `attn_partial.comp`'s stage bound (1024), while decode
+        // and the three replay kernels' `SELF_CHUNK` ceiling pin to `ATTN_DECODE_MAX_CHUNK` (512).
         assert_eq!(
             (ATTN_SPLIT.target_chunks, ATTN_SPLIT.max_chunk),
             (32, crate::adapter::ATTN_PARTIAL_MAX_CHUNK)
+        );
+        assert_eq!(
+            (
+                decode_split(DECODE_MIN_CHUNK).target_chunks,
+                decode_split(DECODE_MIN_CHUNK).max_chunk
+            ),
+            (32, ATTN_DECODE_MAX_CHUNK)
+        );
+        let decode_src = include_str!("../shaders/attn_decode.comp");
+        let want_sc = format!("#define SC_MAX {ATTN_DECODE_MAX_CHUNK}u");
+        assert!(
+            decode_src.contains(&want_sc),
+            "attn_decode.comp no longer declares `{want_sc}`"
+        );
+        assert!(
+            decode_src.contains("shared float sc[GQA_G * SC_MAX];"),
+            "attn_decode.comp's sc[] is no longer sized by SC_MAX"
         );
         for (name, src, floor) in [
             (
@@ -162,18 +247,16 @@ mod tests {
                 include_str!("../shaders/attn_live.comp"),
                 "pc.min_chunk",
             ),
-            (
-                "attn_decode.comp",
-                include_str!("../shaders/attn_decode.comp"),
-                "pc.chunk",
-            ),
+            ("attn_decode.comp", decode_src, "pc.chunk"),
             (
                 "attn_partial.comp",
                 include_str!("../shaders/attn_partial.comp"),
                 "pc.chunk",
             ),
         ] {
-            let want = format!("uint chunkv = max({floor}, min(max(span / 32u, 1u), 1024u));");
+            let want = format!(
+                "uint chunkv = max({floor}, min(max(span / 32u, 1u), {ATTN_DECODE_MAX_CHUNK}u));"
+            );
             assert!(src.contains(&want), "{name} no longer computes `{want}`");
         }
     }

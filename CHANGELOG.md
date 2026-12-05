@@ -814,6 +814,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Vulkan decode split-K attention no longer overruns `attn_decode.comp`'s
+  `sc[GQA_G * 512]` shared-memory slab past 16k context (`kv_len >= 16416`,
+  clearing `B-MX550-GEMMA3-16K-LOST`).** Raising the split-K ceiling from 512 to
+  1024 for short-turn prefill also raised `SELF_CHUNK` in `attn_live.comp`,
+  `attn_decode.comp`, and `attn_partial.comp` to `1024u` while
+  `attn_decode.comp` kept `#define SC_MAX 512u` for 16-wave occupancy, causing
+  `chunkv = span / 32` to exceed 512 at `span >= 16416` (`VK_ERROR_DEVICE_LOST`
+  / NVRM Xid 13 on NVIDIA MX550 and silent shared-memory clobbering on other
+  GPUs). Decode split-K now pins its ceiling to `ATTN_DECODE_MAX_CHUNK = 512`
+  across `attn_chunk::decode_split`, `Recorder`'s `attn_decode` host gates, and
+  all three replay shaders' `SELF_CHUNK` arms (held in sync with
+  `#define SC_MAX 512u` by unit tests and >16k GPU parity cases in
+  `attn_decode_parity`), while prefill split-K retains
+  `ATTN_PARTIAL_MAX_CHUNK = 1024`.
 - **Near-ceiling Vulkan loads now account for pre-load arena-tail/driver memory
   overhead (`PRELOAD_WEIGHT_OVERHEAD_DIV = 50`, 2%) and the Windows WDDM
   discrete heap budget ceiling (85%) so MoE models page experts instead of

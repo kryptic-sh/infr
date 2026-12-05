@@ -26,25 +26,6 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
-### B-MX550-GEMMA3-16K-LOST — `gemma-3-1b-it` 16k decode replay loses the MX550 device (2026-12-04)
-
-**Kind:** GPU defect, reproduced twice on `25c5d599` (NVIDIA GeForce MX550, 2.24
-GiB VRAM, proprietary driver `620.73.04`, kernel `7.3.6-arch1-2`), not
-investigated yet.
-
-During the 2026-12-04 MX550 sweep (`docs/perf/devices/mx550.md`), running
-`infr bench gemma-3-1b-it-Q4_K_M.gguf --dev Vulkan1 -p 0 -n 256 -d 16384 -r 1`
-(and `turn pg2048,256@16384`) armed the submit splitter during the 16k depth
-fill (`2404 ms` over 547 dispatches -> split every 56 dispatches) and then
-failed on the first decode replay with `VK_ERROR_DEVICE_LOST`:
-
-- `the GPU device was lost after 936.3 ms waiting for 1 decode replay(s) of 9 segment(s), 503 dispatches (first params_advance, last id_log)`.
-- `pp16384` and `pp2`/`4`/`8`/`16@16384` (no decode replay) succeeded on the
-  same build and card, as did `tg256@8192` and `turn pg2048,256@8192`.
-- **Next:** test with `INFR_SEAM_NO_REPLAY=1` and `INFR_SUBMIT_DISPATCHES=16` to
-  separate a split-replay recording bug (9 segments of 56 dispatches) from an
-  MX550 VRAM/timeout issue at 16k.
-
 ### B-LLC-SWEEP-LEFT — what `device.llc_bytes` (plan 26 S1) leaves (2026-12-02)
 
 **Kind:** measurements owed by other machines, and coverage gaps of S1
@@ -587,9 +568,12 @@ device class.
   `recorder.rs:2502-2573`, `adapter.rs:640, 731-737`.
 - **`deltanet.prefill_mode`** & **`rmsnorm_add.wide`** — `adapter.rs:3738-3807`,
   `recorder.rs:5534-5536`.
-- **Doc drift to fix:** `crates/infr-vulkan/src/tuning/families.rs:929` still
+- ~~**Doc drift to fix:** `crates/infr-vulkan/src/tuning/families.rs:929` still
   documents `attn_split.max_chunk` as `512 (fixed: attn_live.comp)` even though
-  `ATTN_PARTIAL_MAX_CHUNK` was raised to `1024` (`adapter.rs:1068, 1106`).
+  `ATTN_PARTIAL_MAX_CHUNK` was raised to `1024` (`adapter.rs:1068, 1106`).~~ —
+  **Done (2026-12-05)**: updated `attn_split.max_chunk`'s rule text to document
+  1024 for `attn_partial.comp` while decode split-K stays capped at 512 in
+  `attn_decode.comp`/`attn_live.comp`.
 
 ### B-FLASH-SG-ROWS — A/B `attn_flash.sg_rows` against `row_own` on RADV RDNA3 (2026-12-04)
 

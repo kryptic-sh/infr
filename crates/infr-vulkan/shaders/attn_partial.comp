@@ -292,7 +292,7 @@ void main() {
     // Chunk the WINDOW's span, offset by `lo` — every dispatched chunk is fully in-window (the
     // attn_live prologue derives the identical span-based live count).
     uint span = kv_len - lo;
-    uint chunkv = max(pc.chunk, min(max(span / 32u, 1u), 1024u));
+    uint chunkv = max(pc.chunk, min(max(span / 32u, 1u), 512u));
     uint live = (span + chunkv - 1u) / chunkv;
     uint hh = gl_WorkGroupID.x % g;
     uint rest = gl_WorkGroupID.x / g;

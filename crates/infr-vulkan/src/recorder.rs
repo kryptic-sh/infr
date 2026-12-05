@@ -8770,7 +8770,7 @@ impl<'a> Recorder<'a> {
             && !v_q8
             && rows == 1
             && canvas_lo.is_none()
-            && chunk <= 512
+            && chunk <= crate::attn_chunk::ATTN_DECODE_MAX_CHUNK
             && ring_safe
             // INFR_NO_ATTN_HD=1 exists to A/B the hd 256/512 specialization against the general
             // runtime-hd4 loops; the family's hd256/hd512 builds ARE that specialization, so honor
@@ -9708,7 +9708,7 @@ impl<'a> Recorder<'a> {
         if crate::gemm::attn_decode_disabled(self.vk())
             || !bda
             || q8
-            || chunk > 512
+            || chunk > crate::attn_chunk::ATTN_DECODE_MAX_CHUNK
             // INFR_NO_ATTN_HD=1 A/Bs the hd 256/512 specialization; the family's hd256/hd512
             // builds ARE it, so leave those dims on `attn_partial_dynac_nohd_bda` when it is set.
             || (hd != 128 && crate::gemm::attn_hd_spec_disabled(self.vk()))

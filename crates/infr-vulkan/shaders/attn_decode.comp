@@ -109,7 +109,7 @@ layout(binding = 4) buffer PL { float pl[]; };               // [nh, n_chunks]
 layout(binding = 5) buffer PACC { float pacc[]; };           // [nh, n_chunks, hd]
 #endif
 
-// 512, not attn_partial's 1024: a decode chunk is capped at 512 keys by `ATTN_SPLIT.max_chunk` (and
+// 512, not attn_partial's 1024: a decode chunk is capped at 512 keys by `ATTN_DECODE_MAX_CHUNK` (and
 // by the SELF_CHUNK policy's own `min(.., 512)`), and the host gate refuses a larger `chunk`. Halving
 // the slab takes the workgroup's LDS from 4.75 KB to 2.75 KB, which is what stops LDS from capping
 // occupancy below the 16 waves/SIMD the 96-VGPR footprint allows.
@@ -163,7 +163,7 @@ void main() {
     uint lo = 0u;
 #endif
     uint span = kv_len - lo;
-    uint chunkv = max(pc.chunk, min(max(span / 32u, 1u), 1024u));
+    uint chunkv = max(pc.chunk, min(max(span / 32u, 1u), 512u));
     uint live = (span + chunkv - 1u) / chunkv;
     uint ng = g / GQA_G;
     uint hh = gl_WorkGroupID.x % ng;

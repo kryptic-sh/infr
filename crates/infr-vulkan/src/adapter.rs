@@ -1147,7 +1147,8 @@ fn flash_prefill_covers(rows: usize, nkv: usize, kv_len: usize, t: &crate::tunin
 /// floor-rounded (the measured Vulkan `attn_partial` shape — see
 /// [`infr_core::tier::ChunkRounding`] for why the rounding is config and not a shared constant).
 /// Decode rows, and the MTP verify rows that must match them, take the same shape with the floor of
-/// the tuning parameter `attn_split.decode_min_chunk` (`crate::attn_chunk`).
+/// the tuning parameter `attn_split.decode_min_chunk` and the ceiling
+/// `crate::attn_chunk::ATTN_DECODE_MAX_CHUNK` (512, matching `attn_decode.comp`'s `SC_MAX`).
 ///
 /// The ceiling is the kernel's own stage bound rather than a smaller policy cap. It used to be 512,
 /// which a span of 16k keys already reaches: every deeper short prefill then ran twice as many

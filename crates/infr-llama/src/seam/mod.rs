@@ -1406,15 +1406,20 @@ pub(crate) fn ubatch_candidates(ec: &EngineConfig) -> Vec<usize> {
     cands
 }
 
-/// The prefill chunk a backend of `caps`'s class takes when neither INFR_UBATCH nor the placement
-/// sweep pinned one: 1024 rows, EXCEPT on an integrated GPU, where a chunk that big is a single
-/// multi-second command buffer and trips the ~10 s GPU watchdog (`ring gfx_0.0.0 timeout` ->
-/// `VK_ERROR_DEVICE_LOST`). See [`infr_core::integrated_ubatch_rows`] for the measurements behind
-/// the smaller default.
+/// The prefill chunk a backend of `caps`'s class takes when neither `device.ubatch` /
+/// `INFR_UBATCH` nor the placement sweep pinned one: `caps.default_ubatch` when the backend
+/// supplies a tuned default (e.g. Vulkan's `submit.ubatch_rows`), else 1024 rows — EXCEPT on an
+/// integrated GPU, where a chunk that big is a single multi-second command buffer and trips the
+/// ~10 s GPU watchdog (`ring gfx_0.0.0 timeout` -> `VK_ERROR_DEVICE_LOST`). See
+/// [`infr_core::integrated_ubatch_rows`] for the measurements behind the smaller fallback.
 ///
-/// A DISCRETE device, and the CPU and Metal backends (neither reports `integrated`), take the 1024
-/// branch, so no tuned dGPU shape moves. [`PlacementPins::for_caps`] reads it once per session.
+/// A DISCRETE device, and the CPU and Metal backends (neither reports `integrated` or
+/// `default_ubatch`), take the 1024 branch, so no tuned dGPU shape moves.
+/// [`PlacementPins::for_caps`] reads it once per session.
 fn default_ubatch_rows(caps: &infr_core::backend::Capabilities) -> usize {
+    if let Some(rows) = caps.default_ubatch.filter(|&r| r > 0) {
+        return rows;
+    }
     if caps.integrated {
         infr_core::integrated_ubatch_rows(caps.compute_units)
     } else {
@@ -7674,6 +7679,79 @@ mod seam_helper_tests {
         let inner = super::enter_model_scope(&cpu, &failing[0]);
         assert!(inner.is_none(), "an active scope is reused");
         assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_CAP);
+    }
+
+    /// `default_ubatch_rows` honors a backend-supplied `Capabilities::default_ubatch` on both
+    /// integrated and discrete devices, falls back identically when it is `None`, and still lets
+    /// an explicit `device.ubatch` override take precedence.
+    #[test]
+    fn default_ubatch_rows_honors_backend_override_and_fallback() {
+        use infr_core::backend::Capabilities;
+        let discrete_none = Capabilities::default();
+        assert_eq!(super::default_ubatch_rows(&discrete_none), 1024);
+
+        let igpu_none = Capabilities {
+            integrated: true,
+            compute_units: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            super::default_ubatch_rows(&igpu_none),
+            infr_core::integrated_ubatch_rows(2)
+        );
+
+        let igpu_unknown_cu_none = Capabilities {
+            integrated: true,
+            compute_units: 0,
+            ..Default::default()
+        };
+        assert_eq!(
+            super::default_ubatch_rows(&igpu_unknown_cu_none),
+            infr_core::integrated_ubatch_rows(0)
+        );
+
+        let igpu_tuned = Capabilities {
+            integrated: true,
+            compute_units: 0,
+            default_ubatch: Some(256),
+            ..Default::default()
+        };
+        assert_eq!(super::default_ubatch_rows(&igpu_tuned), 256);
+
+        let discrete_tuned = Capabilities {
+            integrated: false,
+            compute_units: 96,
+            default_ubatch: Some(512),
+            ..Default::default()
+        };
+        assert_eq!(super::default_ubatch_rows(&discrete_tuned), 512);
+
+        // `Some(0)` falls back identically to `None` rather than producing a 0-row chunk.
+        let discrete_zero = Capabilities {
+            default_ubatch: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(super::default_ubatch_rows(&discrete_zero), 1024);
+        let igpu_zero = Capabilities {
+            integrated: true,
+            compute_units: 2,
+            default_ubatch: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(super::default_ubatch_rows(&igpu_zero), 128);
+
+        // PlacementPins picks up the backend override and filters the shrink ladder below it,
+        // while explicit `device.ubatch` still wins.
+        let _scope =
+            PlacementScope::enter(std::sync::Arc::new(PlacementPins::for_caps(&igpu_tuned)));
+        let unset = EngineConfig::default();
+        assert_eq!(super::ubatch_rows(&unset), 256);
+        assert_eq!(super::ubatch_candidates(&unset), vec![256, 128]);
+        let mut pinned = EngineConfig::default();
+        pinned.device.ubatch = Some(64);
+        pinned.device.ubatch_specified = true;
+        assert_eq!(super::ubatch_rows(&pinned), 64);
+        assert_eq!(super::ubatch_candidates(&pinned), vec![64]);
     }
 
     /// Two backends of different classes in one process each get their own default prefill chunk:

@@ -382,6 +382,29 @@ and `tg128` are flat and 64×64 MMQ `pp64` shows a small -1.7% to -2.4% delta
 from separate `OpIAdd`; `pp128+` stays on `native_gemm_mmq_wide` (already
 non-saturating). GPU parity passed 15/15 `sg16`-supported tests on `Vulkan0`.
 
+### Default prefill chunk height (`submit.ubatch_rows = 256`)
+
+Measured on a release build of `07732677` under Mesa ANV 26.3.1
+(`driverVersion 0x6803001`, i915), f16 KV, `--config <empty>`, and
+`agent-lock perf`, three alternated rounds per cell with round 2 flipped
+(`intel-xe-lp-anv-integrated-submit-ubatch-rows`). Command:
+`infr --config <empty> bench --dev Vulkan0 <model> -p P -n 0 -r R -u 128|256`
+(default llama-bench workload).
+
+| Model         | Quant  | Shape        |         `u=128` (3 rounds, mean) |         `u=256` (3 rounds, mean) |   diff |
+| ------------- | ------ | ------------ | -------------------------------: | -------------------------------: | -----: |
+| Qwen3-0.6B    | Q4_K_M | pp512 (r=3)  | 801.90/803.29/801.48 (802.2 t/s) | 928.83/930.07/927.35 (928.8 t/s) | +15.8% |
+| Qwen3-0.6B    | Q4_K_M | pp8192 (r=1) | 261.46/260.93/261.46 (261.3 t/s) | 274.10/274.32/274.23 (274.2 t/s) |  +4.9% |
+| Qwen3-1.7B    | Q4_K_M | pp512 (r=3)  | 353.00/352.96/353.38 (353.1 t/s) | 363.52/364.39/364.61 (364.2 t/s) |  +3.1% |
+| Qwen3-1.7B    | Q4_K_M | pp4096 (r=1) | 248.30/248.31/248.47 (248.4 t/s) | 256.12/256.18/256.09 (256.1 t/s) |  +3.1% |
+| gemma-3-1b-it | Q4_K_M | pp512 (r=3)  | 606.51/606.66/605.53 (606.2 t/s) | 679.60/679.35/679.66 (679.5 t/s) | +12.1% |
+| gemma-3-1b-it | Q4_K_M | pp8192 (r=1) | 481.03/481.19/481.00 (481.1 t/s) | 572.94/574.14/573.23 (573.4 t/s) | +19.2% |
+
+`submit.ubatch_rows` changes only the default prefill chunk height (the same
+kernel path already verified across `gpu` and `gpu-ub32` in `infr tune check`),
+while explicit `device.ubatch` / `INFR_UBATCH` / `--ubatch` and adaptive VRAM
+placement clamps still take precedence.
+
 ## Earlier point measurements
 
 Pre-sweep measurements referenced from `docs/backlog.md` and kept here until

@@ -303,6 +303,20 @@ command = "infr --config <empty> bench --dev Vulkan0 <model> -p P -n 0 -r R --se
 evidence = "off -> 128x64 with gemm.mmq_lo=true (means of 3 rounds): Qwen3-0.6B Q4_K_M pp128 (r=3) 878.76/879.18/877.82 (878.6) -> 896.25/896.46/893.91 (895.5 t/s, +1.9%), pp512 (r=3) 789.80/790.02/789.52 (789.8) -> 802.87/802.61/803.07 (802.9 t/s, +1.7%), pp8192 (r=1) 259.89/259.61/259.55 (259.7) -> 261.06/260.97/260.77 (260.9 t/s, +0.5%); Qwen3-1.7B Q4_K_M pp512 (r=3) 304.29/304.18/304.59 (304.4) -> 352.53/352.45/353.68 (352.9 t/s, +15.9%), pp4096 (r=1) 223.20/223.07/222.87 (223.0) -> 248.45/248.24/248.07 (248.3 t/s, +11.3%); gemma-3-1b-it Q4_K_M pp512 (r=3) 575.81/576.20/576.18 (576.1) -> 597.49/604.99/606.64 (603.0 t/s, +4.7%), pp8192 (r=1) 461.43/461.73/462.04 (461.7) -> 480.95/480.87/480.91 (480.9 t/s, +4.2%); mmq_wide_matches_mmq_and_decomposition_across_all_16_builds PASS on Vulkan0 (100% bitwise identical to 64x64 mmq across all 16 builds); infr tune check PASS on every configuration and greedy check on both models (0 token misses; gemma-3-1b-it gpu (Int8) first kl_max 0.006297 <= 1.800, prefill kl_max 0.036882 <= 0.520, prefill kl_mean 0.006090 <= 0.027, decode kl_mean 0.007765 <= 0.027, 0/70 greedy misses); docs/perf/devices/xe1-anv.md"
 
 [[row]]
+id = "intel-xe-lp-anv-integrated-submit-ubatch-rows"
+match = { vendor = "intel", arch = "IntelXe1", driver = "INTEL_OPEN_SOURCE_MESA", integrated = true }
+verified = "maintainer"
+params = { "submit.ubatch_rows" = 256 }
+
+[row.source]
+by = "infr maintainers"
+device = "Intel(R) Graphics (RPL-U, PCI 0xa721, Xe-LP integrated, no cooperative matrices)"
+driver = "Mesa 26.3.1 ANV (INTEL_OPEN_SOURCE_MESA), driverVersion 0x6803001, i915"
+date = "2026-12-05"
+command = "infr --config <empty> bench --dev Vulkan0 <model> -p P -n 0 -r R -u 128|256 (3 alternated rounds, round 2 flipped, under agent-lock perf, release build of 07732677, f16 KV, default llama-bench workload)"
+evidence = "u=128 -> u=256 (means of 3 rounds): Qwen3-0.6B Q4_K_M pp512 (r=3) 801.90/803.29/801.48 (802.2) -> 928.83/930.07/927.35 (928.8 t/s, +15.8%), pp8192 (r=1) 261.46/260.93/261.46 (261.3) -> 274.10/274.32/274.23 (274.2 t/s, +4.9%); Qwen3-1.7B Q4_K_M pp512 (r=3) 353.00/352.96/353.38 (353.1) -> 363.52/364.39/364.61 (364.2 t/s, +3.1%), pp4096 (r=1) 248.30/248.31/248.47 (248.4) -> 256.12/256.18/256.09 (256.1 t/s, +3.1%); gemma-3-1b-it Q4_K_M pp512 (r=3) 606.51/606.66/605.53 (606.2) -> 679.60/679.35/679.66 (679.5 t/s, +12.1%), pp8192 (r=1) 481.03/481.19/481.00 (481.1) -> 572.94/574.14/573.23 (573.4 t/s, +19.2%); submit.ubatch_rows changes only the default prefill chunk height (the same kernel path already verified across gpu and gpu-ub32 in infr tune check) while explicit device.ubatch / INFR_UBATCH / --ubatch still take precedence; docs/perf/devices/xe1-anv.md"
+
+[[row]]
 id = "amd-proprietary-rdna2-integrated-q4k-packed-meta"
 match = { vendor = "amd", arch = "AmdRdna2", driver = "AMD_PROPRIETARY", integrated = true }
 verified = "maintainer"

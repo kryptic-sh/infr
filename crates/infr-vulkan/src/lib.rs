@@ -4003,6 +4003,7 @@ impl VulkanBackend {
             sg_pref,
             integrated,
             compute_units,
+            default_ubatch: Some(tuned.submit_ubatch_rows),
             buffer_device_address: has_bda,
             max_shared_memory_bytes: props.limits.max_compute_shared_memory_size,
             // An INTEGRATED_GPU has no VRAM to be separate FROM: its "device-local" heap is system
@@ -4149,7 +4150,7 @@ impl VulkanBackend {
                 } else {
                     "?".to_string()
                 },
-                infr_core::integrated_ubatch_rows(caps.compute_units),
+                tuned.submit_ubatch_rows,
                 submit_dispatch_cap,
             );
         }

@@ -252,6 +252,12 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 #                            # next op once it holds this much. 0 = off.
 #                            # Default: 250 integrated or slow-class, else 500
 # "submit.prior_gflops" = 16 # throughput assumed before a kernel is measured
+# Default prefill chunk height (rows per forward, 16..=4096) when
+# `device.ubatch` / `INFR_UBATCH` / `--ubatch` is unset; adaptive VRAM placement
+# may still clamp lower. Default: 1024 discrete, integrated_ubatch_rows(cu)
+# integrated (128 at <=2 CU or unknown; 256 on integrated Intel Xe1 under Mesa
+# ANV via intel-xe-lp-anv-integrated-submit-ubatch-rows).
+# "submit.ubatch_rows" = 1024
 #
 # [kernels.vulkan.tuning]
 # rows = true            # false: generic defaults only, no table rows. On AMD's

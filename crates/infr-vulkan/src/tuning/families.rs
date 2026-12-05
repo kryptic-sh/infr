@@ -1149,6 +1149,28 @@ pub(crate) static PARAMS: &[Param] = &[
         get: |t, _| Value::Uint(u64::from(t.submit_prior_gflops)),
         set: |t, _, v| t.submit_prior_gflops = v.u32(),
     },
+    Param {
+        family: "submit",
+        name: "ubatch_rows",
+        kind: Kind::Host,
+        ty: uint(16, 4096),
+        axis: Axis::None,
+        doc: "default prefill chunk height (rows per forward) when device.ubatch / INFR_UBATCH / \
+              --ubatch is unset; adaptive VRAM placement may still clamp lower",
+        rule: "1024 on a discrete device; infr_core::integrated_ubatch_rows(compute_units) (128 \
+               at <=2 CU or unknown) on an integrated device; row \
+               intel-xe-lp-anv-integrated-submit-ubatch-rows raises integrated Intel Xe1 under \
+               Mesa ANV to 256",
+        default: |f, _| {
+            Value::Uint(if f.integrated {
+                infr_core::integrated_ubatch_rows(f.compute_units)
+            } else {
+                1024
+            } as u64)
+        },
+        get: |t, _| Value::Uint(t.submit_ubatch_rows as u64),
+        set: |t, _, v| t.submit_ubatch_rows = v.usize(),
+    },
     // ── prefill GEMM ─────────────────────────────────────────────────────────
     Param {
         family: "split_k",

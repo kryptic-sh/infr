@@ -141,6 +141,13 @@ pub struct Capabilities {
     /// else 0 = UNKNOWN. ADVISORY only — it scales the `integrated` chunk budget where present.
     /// Never gate correctness on it: most drivers report nothing.
     pub compute_units: u32,
+    /// Backend-chosen default prefill chunk height (positive rows per forward), e.g. Vulkan's
+    /// `submit.ubatch_rows` tuning parameter. When `Some(rows)`, the seam's `default_ubatch_rows`
+    /// uses `rows` instead of deriving a default from `integrated`/`compute_units` (`None` keeps
+    /// that fallback, leaving CPU, Metal, and existing test fixtures unchanged). Explicit
+    /// `device.ubatch` / `INFR_UBATCH` / `--ubatch` and adaptive VRAM placement clamps still
+    /// apply on top.
+    pub default_ubatch: Option<usize>,
     /// `VkPhysicalDeviceVulkan12Features.bufferDeviceAddress` — the device can hand a shader a
     /// 64-bit `VkDeviceAddress` for a buffer (`GL_EXT_buffer_reference`), so a kernel may read a
     /// buffer LARGER than `maxStorageBufferRange` (one SSBO binding's ~4 GiB reach on RADV). infr's
@@ -1021,6 +1028,7 @@ mod tests {
         let caps = Capabilities::default();
         assert!(!caps.integrated);
         assert_eq!(caps.compute_units, 0);
+        assert_eq!(caps.default_ubatch, None);
     }
 
     /// The `copy_buffer` bounds-check helper: an oversize prefix errors instead of panicking, and

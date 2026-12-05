@@ -96,7 +96,23 @@ fn merge_conservative(mut caps: impl Iterator<Item = Capabilities>) -> Capabilit
     let mut c = caps
         .next()
         .expect("a multi-device backend has at least one rank");
+    let effective_ubatch = |x: &Capabilities| {
+        x.default_ubatch.filter(|&r| r > 0).unwrap_or_else(|| {
+            if x.integrated {
+                infr_core::integrated_ubatch_rows(x.compute_units)
+            } else {
+                1024
+            }
+        })
+    };
+    // Track the minimum effective default chunk and whether any rank set an explicit positive
+    // `default_ubatch` across each rank's unmutated capabilities so multi-rank merges are strictly
+    // order-independent even when 3+ ranks mix `None` and `Some(...)`.
+    let mut min_ubatch = effective_ubatch(&c);
+    let mut any_explicit = c.default_ubatch.filter(|&r| r > 0).is_some();
     for o in caps {
+        min_ubatch = min_ubatch.min(effective_ubatch(&o));
+        any_explicit |= o.default_ubatch.filter(|&r| r > 0).is_some();
         c.integrated |= o.integrated;
         // 0 = unknown, which `infr_core::integrated_ubatch_rows` treats as the smallest part, so
         // the plain minimum is also the conservative choice.
@@ -108,6 +124,7 @@ fn merge_conservative(mut caps: impl Iterator<Item = Capabilities>) -> Capabilit
         // caps; one rank without it must cap the world's chunk.
         c.i8_dot &= o.i8_dot;
     }
+    c.default_ubatch = any_explicit.then_some(min_ubatch);
     c
 }
 
@@ -148,10 +165,92 @@ mod tests {
             assert!(!m.unified_memory, "budget as the discrete rank does");
             assert!(!m.i8_dot, "a rank without the int8 dot caps the MoE chunk");
         }
-        let one = merge_conservative(std::iter::once(discrete));
+        let one = merge_conservative(std::iter::once(discrete.clone()));
         assert!(!one.integrated);
         assert_eq!(one.compute_units, 96);
         assert!(one.i8_dot);
+        assert_eq!(one.default_ubatch, None);
+
+        // `default_ubatch` merges conservatively in both rank orders:
+        // - discrete Some(1024) + integrated Some(256) -> Some(256)
+        let d_1024 = Capabilities {
+            default_ubatch: Some(1024),
+            ..discrete.clone()
+        };
+        let i_256 = Capabilities {
+            default_ubatch: Some(256),
+            ..caps(true, 0, 49152)
+        };
+        for order in [
+            [d_1024.clone(), i_256.clone()],
+            [i_256.clone(), d_1024.clone()],
+        ] {
+            let m = merge_conservative(order.into_iter());
+            assert_eq!(m.default_ubatch, Some(256));
+        }
+        // - discrete None (effective 1024) + integrated Some(256) -> Some(256)
+        for order in [[discrete.clone(), i_256.clone()], [i_256, discrete]] {
+            let m = merge_conservative(order.into_iter());
+            assert_eq!(m.default_ubatch, Some(256));
+        }
+        // - discrete Some(1024) + integrated None (cu=2, effective 128) -> Some(128)
+        let i_none = caps(true, 2, 32768);
+        for order in [[d_1024.clone(), i_none.clone()], [i_none, d_1024]] {
+            let m = merge_conservative(order.into_iter());
+            assert_eq!(m.default_ubatch, Some(128));
+        }
+
+        // - 3-rank mix of `None` and `Some`: all 6 permutations agree on `Some(512)`
+        //   (A: discrete cu=0 None -> 1024, B: integrated cu=8 None -> 512,
+        //    C: discrete cu=32 Some(1024) -> 1024).
+        let a = caps(false, 0, 65536);
+        let b = caps(true, 8, 32768);
+        let c = Capabilities {
+            default_ubatch: Some(1024),
+            ..caps(false, 32, 65536)
+        };
+        let ranks = [a, b, c];
+        for perm in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let m = merge_conservative(perm.into_iter().map(|i| ranks[i].clone()));
+            assert_eq!(m.default_ubatch, Some(512), "perm {perm:?}");
+        }
+
+        // - `Some(0)` is treated like `None` (both alone and mixed with `None` or `Some`).
+        let zero_discrete = Capabilities {
+            default_ubatch: Some(0),
+            ..caps(false, 96, 65536)
+        };
+        let zero_igpu = Capabilities {
+            default_ubatch: Some(0),
+            ..caps(true, 2, 32768)
+        };
+        assert_eq!(
+            merge_conservative(std::iter::once(zero_discrete.clone())).default_ubatch,
+            None
+        );
+        assert_eq!(
+            merge_conservative([zero_discrete.clone(), zero_igpu.clone()].into_iter())
+                .default_ubatch,
+            None
+        );
+        let explicit_512 = Capabilities {
+            default_ubatch: Some(512),
+            ..caps(false, 96, 65536)
+        };
+        for order in [
+            [zero_igpu.clone(), explicit_512.clone()],
+            [explicit_512, zero_igpu],
+        ] {
+            let m = merge_conservative(order.into_iter());
+            assert_eq!(m.default_ubatch, Some(128));
+        }
     }
 
     /// A segment answers for the forward it was cut from: one without an expert layer still says

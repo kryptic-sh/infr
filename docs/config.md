@@ -782,11 +782,12 @@ stay on the 64×64 `mmq` tile. Requires `in_f % 64 == 0`, `out_f % bn == 0`,
 block-aligned weight offsets (`256` for `Q4_K`/`Q6_K`, `32` for `Q5_0`/`Q8_0`),
 and shared memory within the device's limit.
 
-Three parameters are not kernel choices; they decide how a forward is cut into
-submits, so that no submit runs long enough for a driver's watchdog to reset the
-GPU and drop the work. That limit is a time, about 2 s by default on both
-systems measured: Windows' `TdrDelay`, and amdgpu's `lockup_timeout` on Linux
-(2000 ms, issue 94). Vulkan does not report either, so the defaults assume it.
+Four parameters are not kernel choices; they decide a forward's default prefill
+chunk height and how a forward is cut into submits, so that no submit runs long
+enough for a driver's watchdog to reset the GPU and drop the work. That limit is
+a time, about 2 s by default on both systems measured: Windows' `TdrDelay`, and
+amdgpu's `lockup_timeout` on Linux (2000 ms, issue 94). Vulkan does not report
+either, so the defaults assume it.
 
 `submit.initial_dispatches` is the submit splitter's dispatch cap before any
 forward has been measured (`0` = no cap). Its default is 128 on an integrated
@@ -879,6 +880,19 @@ mid-sized model's forward at the default batch takes no cut. SmolLM3-3B at
 `-u 4096`, which really runs longer than the budget, takes two cuts on every
 pass: one is owed, the other comes from its estimate standing above the real
 time.
+
+`submit.ubatch_rows` (range `16..=4096`) is the default prefill chunk height
+(rows per forward) when `device.ubatch` / `INFR_UBATCH` / `--ubatch` is unset.
+Its generic default is `1024` on a discrete GPU and
+`infr_core::integrated_ubatch_rows(compute_units)` on an integrated GPU (`128`
+at `<= 2` compute units or unknown, scaling up with compute units to at most
+`1024`). Table row `intel-xe-lp-anv-integrated-submit-ubatch-rows` raises
+integrated Intel Xe1 under Mesa ANV to `256`, where larger chunks amortize
+dispatch and weight-streaming overhead across prefill (`+3.1%` to `+19.2%`
+across `Qwen3-0.6B`, `Qwen3-1.7B`, and `gemma-3-1b-it`). Explicit
+`device.ubatch` / `INFR_UBATCH` / `--ubatch` still takes precedence over
+`submit.ubatch_rows`, and adaptive VRAM placement and multi-GPU conservative
+capability merging may still clamp the chunk lower.
 
 **Which queue inference runs on.** A GPU takes work on queues, and most devices
 have at least two kinds: a universal one that does graphics and compute, which

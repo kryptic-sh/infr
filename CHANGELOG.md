@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::backend::Capabilities` has a new public field,
+  `default_ubatch: Option<usize>`** (the backend's default prefill chunk height;
+  `Default` gives `None`), so a struct literal that names every field no longer
+  compiles.
 - **`infr_vulkan::Recorder::attn_kv*` and compiled `attn_kv*` SPIR-V kernel
   names**: renamed all `Recorder::attention_kv*` methods (including
   `attention_kv_split*`, `_at`, `_dyn`, `_dynac`, `_sinks`, `_bias`, `_comp`)
@@ -82,6 +86,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan tuning parameter `submit.ubatch_rows` (`16..=4096`) and Intel Xe1 row
+  (`intel-xe-lp-anv-integrated-submit-ubatch-rows`)**: exposes the backend's
+  default prefill chunk height through `crates/infr-vulkan/src/tuning/` via
+  `Capabilities::default_ubatch` (conservatively merged across multi-GPU ranks
+  in `multi::merge_conservative`; explicit `device.ubatch` / `INFR_UBATCH` /
+  `--ubatch` and adaptive VRAM placement clamps still apply on top). Generic
+  defaults keep `1024` on discrete GPUs and
+  `infr_core::integrated_ubatch_rows(compute_units)` (`128` at `<= 2` CU or
+  unknown) on integrated GPUs. Verified row
+  `intel-xe-lp-anv-integrated-submit-ubatch-rows` sets `256` on integrated Intel
+  Xe1 under Mesa ANV (3 alternated rounds, round 2 flipped, `--config <empty>`,
+  `u=128` → `u=256`): `Qwen3-0.6B-Q4_K_M` `pp512` 802.2 → 928.8 t/s (+15.8%),
+  `pp8192` 261.3 → 274.2 t/s (+4.9%); `Qwen3-1.7B-Q4_K_M` `pp512` 353.1 → 364.2
+  t/s (+3.1%), `pp4096` 248.4 → 256.1 t/s (+3.1%); `gemma-3-1b-it-Q4_K_M`
+  `pp512` 606.2 → 679.5 t/s (+12.1%), `pp8192` 481.1 → 573.4 t/s (+19.2%).
 - **Wide non-coopmat `dp4a` prefill MMQ GEMM (`native_gemm_mmq_wide.comp`,
   tuning parameters `gemm.mmq_wide` and `gemm.mmq_wide_min_m`)**: adds 16
   register-cached, bank-conflict-free, resident-BDA SPIR-V builds (`Q4_K`,

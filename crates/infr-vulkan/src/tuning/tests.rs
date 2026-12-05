@@ -2606,3 +2606,99 @@ fn attn_mrows_thresholds_default_and_override() {
         assert!(e.contains("out of range"), "{bad}: {e}");
     }
 }
+
+/// `submit.ubatch_rows` defaults to `1024` on discrete GPUs and
+/// `infr_core::integrated_ubatch_rows(compute_units)` on integrated GPUs (`128` at `<= 2` CU or
+/// unknown), resolves to `256` on integrated Intel Xe1 under Mesa ANV via
+/// `intel-xe-lp-anv-integrated-submit-ubatch-rows`, restores the generic default under
+/// `rows = false`, honors overrides from `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set`, and
+/// rejects out-of-range values outside `16..=4096`.
+#[test]
+fn submit_ubatch_rows_default_and_override() {
+    const IGPU: &str = "intel-rplu-igpu-anv";
+    for (id, f) in fixtures() {
+        let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
+        let (want, want_src) = if id == IGPU {
+            (256, "row intel-xe-lp-anv-integrated-submit-ubatch-rows")
+        } else if f.integrated {
+            (
+                infr_core::integrated_ubatch_rows(f.compute_units),
+                "default",
+            )
+        } else {
+            (1024, "default")
+        };
+        assert_eq!(r.tuning.submit_ubatch_rows, want, "{id}");
+        assert_eq!(
+            value_of(&r, "submit.ubatch_rows"),
+            (want.to_string(), want_src.into()),
+            "{id}"
+        );
+    }
+
+    // `rows = false` restores the generic default (`128` for integrated with `compute_units = 0`).
+    let mut no_rows = Config::default();
+    no_rows.kernels.vulkan.tuning.rows = false;
+    let generic = resolve_fixture(IGPU, &no_rows);
+    assert_eq!(generic.tuning.submit_ubatch_rows, 128);
+    assert_eq!(
+        value_of(&generic, "submit.ubatch_rows"),
+        ("128".into(), "default".into())
+    );
+
+    // An integrated device with more CUs scales its generic default via `integrated_ubatch_rows`.
+    let mut big_igpu = fixture("raphael-igpu-radv");
+    big_igpu.compute_units = 8;
+    let scaled = resolve_with(&big_igpu, &Config::default(), table::builtin(), None).unwrap();
+    assert_eq!(scaled.tuning.submit_ubatch_rows, 512);
+    assert_eq!(
+        value_of(&scaled, "submit.ubatch_rows"),
+        ("512".into(), "default".into())
+    );
+
+    // Overrides via `INFR_TUNE`, config file, and CLI `--set` all take effect.
+    let env = resolve_fixture(IGPU, &env_cfg(&[("INFR_TUNE", "submit.ubatch_rows=512")]));
+    assert_eq!(env.tuning.submit_ubatch_rows, 512);
+    assert_eq!(
+        value_of(&env, "submit.ubatch_rows"),
+        ("512".into(), "env INFR_TUNE (submit.ubatch_rows)".into())
+    );
+
+    let file = resolve_fixture(
+        "rx7900xtx-radv",
+        &Config::load_from_layers(&[file_layer(
+            "[kernels.vulkan.tune]\n\
+             \"submit.ubatch_rows\" = 256\n",
+        )]),
+    );
+    assert_eq!(file.tuning.submit_ubatch_rows, 256);
+
+    let cli = resolve_fixture(
+        IGPU,
+        &Config::load_from_layers(&[cli_layer(&["kernels.vulkan.tune.submit.ubatch_rows=128"])]),
+    );
+    assert_eq!(cli.tuning.submit_ubatch_rows, 128);
+
+    // Range endpoints `16` and `4096` are accepted; `0`, `15`, `4097` are rejected.
+    for ok in [16usize, 4096] {
+        let r = resolve_fixture(
+            "unknown",
+            &env_cfg(&[("INFR_TUNE", &format!("submit.ubatch_rows={ok}"))]),
+        );
+        assert_eq!(r.tuning.submit_ubatch_rows, ok);
+    }
+    for bad in [
+        "submit.ubatch_rows=0",
+        "submit.ubatch_rows=15",
+        "submit.ubatch_rows=4097",
+    ] {
+        let e = resolve_with(
+            &fixture("unknown"),
+            &env_cfg(&[("INFR_TUNE", bad)]),
+            &[],
+            None,
+        )
+        .unwrap_err();
+        assert!(e.contains("out of range"), "{bad}: {e}");
+    }
+}

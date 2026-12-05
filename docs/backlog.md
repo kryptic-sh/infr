@@ -555,8 +555,14 @@ device class.
   `2048..=8192` band despite `n_used×` grid scaling) — `recorder.rs:221-263`.
 - **`deltanet_seq.ncol`** (`DN_SEQ_NCOL = 2`, compile-time `#define NCOL 2u`) —
   `recorder.rs:47`, `adapter.rs:3766`, `shaders/deltanet_seq.comp:42`.
-- **`submit.ubatch_rows`** (integrated GPU `ubatch` bypasses `tuning/` via
-  `integrated_ubatch_rows`) — `src/lib.rs:4142-4155`.
+- ~~**`submit.ubatch_rows`** (integrated GPU `ubatch` bypasses `tuning/` via
+  `integrated_ubatch_rows`) — `src/lib.rs:4142-4155`.~~ — **Done (2026-12-05)**:
+  exposed `submit.ubatch_rows` (`16..=4096`) through `tuning/` and wired it via
+  `Capabilities::default_ubatch` (merged conservatively in `multi.rs`, honored
+  by `default_ubatch_rows` while explicit `device.ubatch` / `INFR_UBATCH` /
+  `--ubatch` and placement clamps still apply), with verified row
+  `intel-xe-lp-anv-integrated-submit-ubatch-rows` (`256` on integrated Intel Xe1
+  under Mesa ANV).
 
 **Low priority & doc drift:**
 

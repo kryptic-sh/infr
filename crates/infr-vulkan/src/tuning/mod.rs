@@ -417,6 +417,9 @@ pub(crate) struct Tuning {
     /// `submit.prior_gflops`: the throughput the work estimate assumes for a kernel this process
     /// has not measured yet, in GFLOP/s for the whole device.
     pub submit_prior_gflops: u32,
+    /// `submit.ubatch_rows`: default prefill chunk height (rows per forward) when `device.ubatch`
+    /// / `INFR_UBATCH` / `--ubatch` is unset; adaptive VRAM placement may still clamp lower.
+    pub submit_ubatch_rows: usize,
 }
 
 impl Tuning {

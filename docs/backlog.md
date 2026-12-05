@@ -334,12 +334,15 @@ removed from `crates/infr-vulkan/src/tuning/table.toml`:
   workspace has no tracing capture (`tracing_subscriber` is only installed in
   the CLI), so a later change could reintroduce a per-device warning with every
   test still green. Stated as unverified rather than covered.
-- **S2 constraint: read the figure at a quiet point.** `VulkanBackend::llc` may
-  sweep, and the sweep submits its own command buffers without waiting for a
-  forward's pipelined segments, so it would time them too; while it runs (up to
-  about 1 s on the Raphael iGPU) its `OnceLock` blocks every other reader. S2
-  reads it after open, or before or between forwards, never with segments in
-  flight; a forward that needs it settles it before recording.
+- **Quiet-point constraint (still applies to any new `VulkanBackend::llc`
+  caller).** `VulkanBackend::llc` may sweep, and the sweep submits its own
+  command buffers without waiting for a forward's pipelined segments, so it
+  would time them too; while it runs (up to about 1 s on the Raphael iGPU) its
+  `OnceLock` blocks every other reader. S2 already landed via
+  `adapter::settle_llc_for_decode`, which settles the figure before recording;
+  any new caller reading `VulkanBackend::llc` must likewise read it after open
+  or before or between forwards, never with segments in flight, and settle it
+  before recording.
 - **`infr devices` resolves from partial facts.** It reads the facts a row can
   match on from the physical device without opening it (`listing_facts`), but
   the subgroup range as the properties report it, where an open takes it only
@@ -385,13 +388,21 @@ iGPU at depth 0 are measured; these are not:
   so the staircase's first step is right there; the deep cells are still
   unknown. A smaller model or a shorter `-n` would make it finish.
 - **Ignored probe/bench tests record a decode attention without settling the
-  figure.** `attn_decode_parity.rs` (both recorders), `attn_ktile_probe.rs` and
-  `gemm_bench.rs` call `attn_kv_split*` / `attn_live_prologue` without
-  `let _ = be.llc();` first, so a ladder-valued `decode_gqa_heads` settles (and,
-  with no kept figure or row, sweeps) inside the open recording, charging the
-  sweep to it and skewing a timing probe. The production path settles in
+  figure.** `attn_decode_parity.rs` (both recorders), `attn_ktile_probe.rs`,
+  `gemm_bench.rs` and `kv_q8_roundtrip.rs` call `attn_kv_split*` /
+  `attn_live_prologue` without `let _ = be.llc();` first. Because `82100dd7`
+  made `"2"` (`Schedule::Fixed(2)`) the default, `attn_ktile_probe.rs` and
+  `kv_q8_roundtrip.rs` do not trigger a sweep under default settings on `main` —
+  they only sweep inside an open recording when invoked with a ladder-valued
+  setting (e.g. `INFR_TUNE=attn_split.decode_gqa_heads=auto`) and no kept figure
+  or row — whereas `attn_decode_parity.rs` and `gemm_bench.rs` pin fixed integer
+  values so they bypass `be.llc()` regardless. All four omit settling before
+  recording, so any ladder-valued `decode_gqa_heads` settles (and, with no kept
+  figure or row, sweeps) inside the open recording, charging the sweep to it and
+  skewing a timing probe. The production path settles in
   `execute`/`execute_chain` (`adapter::settle_llc_for_decode`); the fix is to
-  settle before recording, as `attn_split_host` and `kv_addr_parity` now do.
+  settle before recording, as `attn_split_host`, `kv_addr_parity` and
+  `attn_dsplit_probe.rs` already do.
 - **`execute_chain`'s ladder-band decline is untested.** The ignored GPU test
   `a_grouped_decode_tape_records_one_decision_per_op_and_re_records_across_a_band`
   covers the per-token `execute` re-record; the chain branch (`execute_chain`'s
@@ -448,25 +459,29 @@ profile this box has not produced; S5's default is measurable here (below).
 **Kind:** intermittent in CI, not reproduced locally (Linux).
 
 `infr_hub::pull::tests::files_starting_together_share_the_spare_connections`
-panicked on `windows-2025` in CI run 46895801780 (infr commit `1f6bfec0`,
-docs-only) with
+(`crates/infr-hub/src/pull.rs`) has panicked twice on `windows-2025` CI on
+docs-only commits (nothing in `infr-hub` changed in either commit):
 
-```
-panicked at crates/infr-hub/src/pull.rs:2336:9:
-the two survivors never took the finished file's connections
-```
+- **2026-11-30 (`5ac0d13f`):** failed after 24.5 s on the `one_left` assert at
+  `crates/infr-hub/src/pull.rs:2340` ("the last file never took every
+  connection"); passed on rerun.
+- **2026-12-02 (`1f6bfec0`, CI run 46895801780):** failed after 25.1 s on the
+  `two_left` assert directly inside
+  `files_starting_together_share_the_spare_connections` at
+  `crates/infr-hub/src/pull.rs:2336:9` ("the two survivors never took the
+  finished file's connections"); the same test passed on the four earlier
+  Windows runs of the day (`a38dcb82`, `78dd7608`, `bb051f48`, `d4653849`).
 
-— the assertion inside the helper closure
-`a_server_that_caps_range_length_still_assembles_the_file::{closure#1}`. The
-same test passed on the four earlier Windows runs of the day (`a38dcb82`,
-`78dd7608`, `bb051f48`, `d4653849`), and the job took 25.1 s before failing, so
-this reads as a race in the connection-reuse bookkeeping rather than a
-deterministic break. Nothing in `infr-hub` changed in any of those commits.
+The test waits for each file to link and then for the survivors to be regranted
+connections within `testhttp::GATE_DEADLINE`, so both failures look like either
+a slow-runner timing bound or a race in the connection-reuse bookkeeping rather
+than a deterministic break.
 
 To chase: run the test in a loop on a Windows box
 (`cargo nextest run -p infr-hub files_starting_together --run-ignored all -E 'test(files_starting_together)' --no-capture`),
-and instrument what the finished file's pool holds when the two survivors ask
-for a connection — the assertion fires when neither takes one.
+check whether `regrant` timed out on `testhttp::GATE_DEADLINE` or saw the wrong
+count, and instrument what the finished file's pool holds when the survivors ask
+for a connection.
 
 ### B-PERF-DEEP-CELLS — every sweep carries the 16k and 32k context cells (2026-12-02)
 
@@ -498,104 +513,26 @@ both ends of the context range").
   record `experts paged N/M` from the bench line alongside the number, and do
   not compare a paged deep cell with a resident shallow one.
 
-### B-GEMMA3-INT8-MARGIN — gemma-3's int8 distance on the forced non-coopmat row moved to the edge of its bound (2026-12-03)
-
-**Kind:** accuracy regression, **bisected 2026-12-03: plan 24 S4 caused it.**
-Found while reviewing the `gemm.kq_fma` gate, not caused by that gate.
-
-**The A/B, same box, same command, same configuration**
-(`INFR_DEV=Vulkan0 INFR_NO_COOPMAT=1 INFR_TOL_ONLY=gpu cargo test --release -p infr-llama --test gpu_tolerance gpu_seam_tolerance_gemma3 -- --include-ignored`),
-gemma-3-1b Q4_K_M prompt 1, Int8 (`gpu`) prefill:
-
-| tree                   |            worst KL |     mean KL | against the row                                    |
-| ---------------------- | ------------------: | ----------: | -------------------------------------------------- |
-| `ddd75393` (before S4) | **0.4083** @ pos 13 | **2.03e-2** | inside both (0.52 / 2.7e-2)                        |
-| `a3055051` (with S4)   |          **0.5175** | **6.38e-2** | worst-KL half a percent inside, **mean 2.4× over** |
-
-So S4 moved both: the mean went from comfortably inside its bound to well
-outside, and the worst KL now sits against it. Neither the `gemm.kq_fma` gate
-nor its fallback is involved (identical with the parameter on or off — the kq
-branch short-circuits).
-
-**Why the "deterministic" change costs accuracy.** The reference is the CPU's
-_reference_ mode, which does f32 dots and quantizes no activations; the GPU's
-int8 path quantizes them. S4 made the GPU's tie rounding match the CPU's
-_quantizer_ convention (ties away from zero) instead of whatever the driver's
-`round` did (ties-to-even on RADV), which changes which bytes the activations
-become. That convention is right for determinism and is not automatically closer
-to a reference that never quantizes — here it is measurably further.
-
-**Split measured (2026-12-03), and the answer is not "one half is wrong".** Same
-cell and command, `quant_q8.comp` edited only:
-
-| `quant_q8.comp`               | worst KL @ pos 13 |     mean KL | against 0.52 / 2.7e-2 |
-| ----------------------------- | ----------------: | ----------: | --------------------- |
-| pre-S4: driver `round`, `/`   |            0.4083 |     2.03e-2 | inside both           |
-| S4: `math_round`, `math_div`  |            0.5175 |     6.38e-2 | mean 2.4× over        |
-| A: driver `round`, `math_div` |        **0.1443** |     2.31e-2 | inside both           |
-| B: `math_round`, `/`          |        **0.1031** | **9.63e-3** | inside both, best     |
-
-Each half ALONE is better than either the old pair or S4's pair; only both
-together are bad. The mechanism is a tie-point bias: with both the scale and the
-reciprocal correctly rounded, more activations land exactly on `.5`, and
-ties-away-from-zero then rounds every one of them up, biasing the whole block;
-with either the old divisor or the driver's round, fewer exact ties are hit.
-
-**Fixed the same night: the tie rule, not the determinism.** `math_round_even`
-(ties to even, exact for |x| < 2^23) joins `math.glsl` and replaces `math_round`
-in the int8 quantizers (`quant_q8`, `quant_q8_row`, `store_q8`,
-`native_mmv_mrow`'s fused one); the scales stay on `math_div`. Measured on this
-same cell: **worst KL 0.1443, mean 2.31e-2** — the row is inside both bounds
-again, identical to variant A because RADV's own `round` is ties-to-even, and
-the codes remain driver-independent. `math_round` (ties away, the CPU's
-`f32::round`) stays in `math.glsl` for a caller that needs that convention; the
-quantizers do not. Whichever half is responsible, the owner's rule decides: a
-row that fails is not widened to fit, so either that half is reverted for the
-int8 quantizers (losing determinism there, which plan 24 S4 exists to provide)
-or the distance is fixed at its cause. Until then **S4's determinism and this
-row's accuracy are in conflict on the non-coopmat int8 path**, and that conflict
-is the top accuracy item.
-
-`docs/gpu-tolerance.md` "Mixing f32 and int8 prefill Linears" records gemma-3-1b
-Q4_K_M's Int8 (`gpu`) row, prompt 1, prefill, on the XTX with the coopmat tier
-masked: worst KL 0.31 and mean 1.7e-2 on 2026-11-26, inside the row's 0.52 /
-2.7e-2 bounds with room. The same configuration measured **0.5175 / 6.3767e-2**
-on 2026-12-03 — the worst-KL margin against the 0.52 bound is now half a
-percent, and the mean is 2.4× its bound (the mean breach was already recorded on
-2026-11-26 as a separate weakness of that forced configuration).
-
-- **Not this change.** With `gemm.kq_fma` off the kq branch short-circuits to
-  the old predicate, and the numbers are identical with the parameter on and
-  off.
-- **Prime suspect: plan 24 S4** (`05b2ac09`, the same day). It rewrote the int8
-  activation quantizers (`quant_q8`, `store_q8`, `native_mmv_mrow`'s fused
-  quantizer) onto `math_round`/`math_div`, which this configuration runs. That
-  change makes the GPU match the CPU's _rounding convention_, which is not the
-  same thing as moving its logits closer to the CPU **reference** (the reference
-  does not quantize): a different rounding of the same activations can land
-  further out.
-- **To settle it:** an infr-vs-infr A/B on this exact configuration at
-  `f08e9cdb` and at `05b2ac09^`, same model, prompt and `INFR_NO_COOPMAT=1`, and
-  then the row's verdict. Under the owner's rule the row is not widened to fit:
-  if S4 moved it out, the honest options are reverting the tie rule for that
-  quantizer (and losing determinism there) or fixing the reference distance.
-- **Also worth knowing:** worst-KL alone hid this — the mean and cosine bounds
-  were already outside on 2026-11-26 for the same configuration.
-
 ### B-SHORT-TURN-DEPTH — a 2–4-row turn at 32k depth is still 0.47–0.62× of llama.cpp (2026-12-03)
 
-**Kind:** the two policy fixes are in; the rows below the flash tier's floor are
-open.
+**Kind:** the policy fixes and flash-tier kernel upgrades are in; the rows below
+the flash tier's floor and the remaining MoE gap are open.
 
 The 2026-12-02/03 deep sweep found a 4/8/16-row suffix prefill at 32k running at
 0.27–0.58× of llama.cpp on every dense model, with 92% of the device time in
-`attn_partial_bda`. Two changes since, both in
-`docs/perf/devices/rx7900xtx-radv.md` with their raw t/s:
+`attn_partial_bda`. Changes since, recorded with their raw t/s in
+`docs/perf/devices/rx7900xtx-radv.md` and
+`docs/perf/devices/rx7900xtx-amdwin.md`:
 
 - the split-K chunk ceiling is the kernel's stage bound instead of 512 keys;
 - 8–23 rows take the coopmat flash prefill (Vulkan KV rows now align to the
   attention tile, and `attn_flash.min_rows` is 8 with a `rows × KV heads ≥ 64`
-  term), which took pp16@32k from 288 to 594 t/s on Qwen3-1.7B.
+  term), which took pp16@32k from 288 to 594 t/s on Qwen3-1.7B;
+- `14430f2a` admitted `attn_partial_mrows` at 8 rows for `rows * nkv < 64`
+  (lifting Qwen3-30B-A3B `pp8@d32000` on RADV from `0.49×` to `0.60×`, 113.8 →
+  140.0/138.9 t/s);
+- `attn_flash_own`, `attn_flash_sg`, and `attn_flash.gqa_fold` have since landed
+  for flash-admitted shapes (`B-PLAN27-S5-GQA-FOLD`, `B-FLASH-SG-ROWS`).
 
 **What is left, and it is not a policy lever any more:**
 
@@ -611,9 +548,12 @@ The 2026-12-02/03 deep sweep found a 4/8/16-row suffix prefill at 32k running at
   gained by moving 16–31 rows off it.
 - **Qwen3-8B Q6_K's context load** is now 0.93–0.94× and its 2/4-row suffixes
   0.78× / 0.62×.
-- **The MoE (Qwen3-30B-A3B) at every depth and shape**, 0.49–0.85× — `B184`'s
-  gap under RADV, where the experts' int8 prefill tier stays off. Its first
-  run's placement was not captured, so whether it paged at 32k is unrecorded.
+- **The MoE (Qwen3-30B-A3B) across remaining depths and shapes** — `14430f2a`
+  lifted `pp8@d32000` on RADV from `0.49×` to `0.60×` (113.8 → 140.0/138.9 t/s)
+  via 8-row `attn_partial_mrows` admission for `rows * nkv < 64`, while the rest
+  of the MoE gap (0.60–0.85×, `B184`'s gap under RADV where the experts' int8
+  prefill tier stays off) remains open. Its first run's placement was not
+  captured, so whether it paged at 32k is unrecorded.
 
 ### B-TOLERANCE-SHORT-SUFFIX-DEPTH — no tolerance row exercises an 8–23-row prefill at depth (2026-12-03)
 
@@ -622,12 +562,13 @@ floor.
 
 `infr tune check` and the deep gate both feed prompts whose prefill is one wide
 batch, so the shape the flash-tier change moves (8–23 query rows over a cache
-already thousands of tokens deep) is scored by neither. `infr tune check` on
-Qwen3-0.6B, -1.7B and the 8B is byte-identical with `attn_flash.min_rows` at 8
-and at 24 — evidence the change does not move what the rows cover, and equally
-evidence that they do not cover it. Qwen3-8B Q6_K has no row at all
-(`infr tune check` refuses it), so its depth cells rest on the deep gate only,
-which is where the pre-existing deep decode divergence below shows up.
+already thousands of tokens deep) — and `14430f2a`'s 8-row `attn_partial_mrows`
+admission below the flash floor — are scored by neither. `infr tune check` on
+Qwen3-0.6B and -1.7B is byte-identical with `attn_flash.min_rows` at 8 and at 24
+— evidence the change does not move what the rows cover, and equally evidence
+that they do not cover it. Qwen3-8B Q6_K has no row at all (`infr tune check`
+refuses it), so its depth cells rest on the deep gate only, which is where the
+pre-existing deep decode divergence below shows up.
 
 **To close:** a tolerance row measured on a suffix prefill at depth (or a
 `tune check` case with one), then the row's own planted-bug run. Until then a
@@ -692,7 +633,13 @@ still open.
   (`amd-proprietary-rdna3-decode-gqa2`) won or tied every cell (`0.6B@16k`
   `272.0` vs `268.0 t/s`, `1.7B@16k` `223.3` vs `221.6 t/s`, `1.7B@32k` `152.7`
   vs `151.7 t/s`, `8B@16k` `85.7` vs `85.5 t/s`, `0.6B@32k` & `8B@32k` tied), so
-  `amd-proprietary-rdna3-decode-gqa2` stays as-is.
+  `amd-proprietary-rdna3-decode-gqa2` stayed at the time (subsequently removed
+  in `82100dd7` when `attn_split.decode_gqa_heads = 2` became the global
+  default).
+- Landed `317f208c` (`Ps` reuse in `attn_flash_own` and CU-aligned
+  `fold_count`), the Bonsai `Q2_0` kernel suite (`bfa5c8f8`, `8d5a72e7`,
+  `59698205`, `706a435c`, plus sweeps in `ca05bd61`/`d50dfd29`/`c9cf29f3`), and
+  Raphael `mmv_mrow` short-turn tuning (`dcf4d07a`).
 - **Verification passed:**
   - Independent read-only review: zero blockers, zero nits.
   - 10/10 ignored GPU flash tests (including
@@ -711,20 +658,12 @@ still open.
     `cargo nextest run --workspace --locked` (2,080 passed, 0 failed), and
     `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`.
 
-**What is pending (in agreed order):**
+**What is pending:**
 
-1. **Delete all non-Bonsai cached models** from `~/.cache/huggingface/hub`.
-2. **Switch gears to Bonsai (`Ternary-Bonsai-1.7B`, `8B`, `27B`, and `2.5-27B`
-   `Q2_0`, all already cached locally):**
-   - Add `Q2_0` int8 `dp4a` decode & multi-row GEMV (`native_mmv_mrow.comp` +
-     `mmv_mw.decode_int8@q2_0`).
-   - Add `Q2_0` int8 cooperative-matrix prefill GEMM (`kq_stage.glsl` +
-     `native_gemm_i8cm_kq.comp`).
-   - Verify and benchmark across the Bonsai 1.7B / 8B / 27B / 2.5-27B lineup.
-3. **Later follow-ups:** A/B `attn_flash.gqa_fold` and `attn_flash.sg_rows` on
-   Linux Mesa RADV, tune `mmv_mrow` short-turn thresholds on Raphael iGPU
-   (`pp2`/`pp4`/`pp8` gap), and consider a GQA-grouped non-coopmat split-K
-   kernel for `rows * nkv < 64` (e.g. `8B pp2@32k`).
+1. A/B `attn_flash.gqa_fold` (and `attn_flash.sg_rows`, see `B-FLASH-SG-ROWS`)
+   on Linux Mesa RADV.
+2. Consider a GQA-grouped non-coopmat split-K kernel for `rows * nkv < 64` (e.g.
+   `8B pp2@32k`; also tracked in `B-XE1-MX550-BEAT-LLAMA` Slice 16).
 
 **Read next:** `docs/plan/27-attention-at-depth.md` S4/S5, and
 `docs/perf/devices/rx7900xtx-amdwin.md`.
@@ -755,14 +694,14 @@ still open.
    `Qwen3-30B-A3B` cold `pp4`/`pp8` `-28%`/`-31%`, XTX `Qwen3-8B` cold
    `pp2`/`pp8`), running a full sweep and updating `docs/perf/` after every 3
    perf changes.
-4. CI for the Slice 1 commit is owed a verdict after the wrap-up push.
+4. CI for the Slice 1 commit (`7e755dd1`) passed (`success`).
 
 **Kind:** tuning-table coverage audit across `crates/infr-vulkan/` (`build.rs`,
 `src/adapter.rs`, `src/recorder.rs`, `src/lib.rs`, `src/caps.rs`, `shaders/`),
-cross-checked against all 41 parameters in `src/tuning/families.rs`. Per
-`AGENTS.md`, kernel shapes, tile geometries, split-K/chunking policies, and
-dispatch thresholds should be tunable per hardware rather than hardcoded to one
-device class.
+cross-checked against `src/tuning/families.rs` (99 `Param` entries / 111
+qualified keys as of `7e755dd1`). Per `AGENTS.md`, kernel shapes, tile
+geometries, split-K/chunking policies, and dispatch thresholds should be tunable
+per hardware rather than hardcoded to one device class.
 
 **High priority (largest cross-hardware impact):**
 
@@ -816,8 +755,10 @@ device class.
   exposed in `tuning/families.rs` alongside `gemm_warp.*` (default `false`,
   honoring `VulkanCfg.gemm_direct_a`).
 - **`gemm_proj.warp_min_m`** (`m >= 768`) — `recorder.rs:2725, 2746`.
-- **`gemm.{bf16_coopmat, i8_coopmat_q8, f8_coopmat, cm8}`** (`VulkanCfg`-only +
-  hardcoded arch trust in `caps.rs:369-406`) — `adapter.rs:6963-7171`.
+- **`gemm.{i8_coopmat_q8, cm8}`** (`VulkanCfg`-only + hardcoded arch trust in
+  `caps.rs:369-406`; `bf16_coopmat` and `f8_coopmat` migrated to
+  `gemm_bf16cm.enabled` and `gemm_f8cm.enabled` in `86252021`, see
+  `B-NEXTGEN-VULKAN-CAPS`) — `adapter.rs:6963-7171`.
 - **`mmv_mw.fuse_quant`** (`VulkanCfg`-only) — `adapter.rs:1653, 7333`.
 - **`gemv_kq_fma.{rows, min_wg_per_cu}`** (`4|8`, `4 * cu`) —
   `recorder.rs:4252-4264`.
@@ -916,22 +857,22 @@ are shape-driven, so a Qwen3-only set covers one corner. Recorded in
   (B-LLC-S3-S5-LEFT) is one model at pp512; a change is measured on the shape it
   branches on, across the set and every device.
 
-### B-TERNARY-Q2_0-GAP — infr trails llama-bench on Bonsai Q2_0, worst on iGPU decode (2026-12-02)
+### B-TERNARY-Q2_0-GAP — remaining Bonsai Q2_0 gaps on Raphael iGPU and Intel Xe1 / MX550 (2026-12-02)
 
-**Kind:** performance gap against llama.cpp on the ternary path; not
-investigated. Bonsai-1.7B `Q2_0_g64` (`prism-ml/Ternary-Bonsai-1.7B-gguf`, 462
-MiB), the llama-bench workload, same window under `agent-lock perf`, against
-llama.cpp `5676dfbe0`'s `llama-bench -ngl 99 -fa auto`:
-
-The rows are in `perf/devices/rx7900xtx-amdwin.md` (RX 7900 XTX) and
+**Kind:** performance gap against llama.cpp on the ternary path; major kernels
+landed on `main`, targeted iGPU / short-turn follow-ups remain open. `Q2_0` int8
+`dp4a` decode (`bfa5c8f8`), `Q2_0` int8 coopmat prefill (`8d5a72e7`), `Q2_0`
+wide non-coopmat MMQ (`59698205`), promotion of both `mmv_mrow.wide_out_f_max`
+and `mmv_mrow.m16_wide_out_f_max` from `8192` to `65536` (`9c47268e`, removing
+`intel-xe-lp-anv-integrated-mrow-wide-out-f` while keeping
+`nvidia-mx550-mrow-wide-out-f` solely as an explicit opt-out at
+`mmv_mrow.m16_wide_out_f_max = 8192`), and 1-warp `Q2_0` `dp4a` decode GEMV
+(`706a435c`, surpassing `llama.cpp` on every Intel Xe1 decode cell and lifting
+MX550 `1.7B tg128` 106.7 → 122.4 t/s) have all landed on `main`. The original
+2026-12-02 Bonsai-1.7B `Q2_0_g64` (`prism-ml/Ternary-Bonsai-1.7B-gguf`, 462 MiB)
+baseline rows against llama.cpp `5676dfbe0`'s `llama-bench -ngl 99 -fa auto` are
+in `perf/devices/rx7900xtx-amdwin.md` (RX 7900 XTX) and
 `perf/devices/raphael-amdwin.md` (Raphael iGPU).
-
-The iGPU decode is the big one (4.4× behind); the XTX prefill is the next. The
-older `docs/perf/results.md` Bonsai-1.7B row reads 6,365 pp512 / 594 tg on the
-XTX, so today's decode is also below that record — check regression vs shape.
-Next: profile the Q2_0 decode GEMV (`native_gemv q2_0`, `embed_gather_q2_0`) on
-the iGPU, and the XTX prefill (dp4a mmq) against llama.cpp's `matmul_q2_0_q8_1`;
-a per-op compare (`INFR_PROF_OPS`) at d0 and depth.
 
 **2026-12-05 Intel Xe1 (Mesa ANV 26.3.1, `dcf4d07a`) and NVIDIA MX550 (driver
 620.73.04, `dcf4d07a`) Bonsai `Q2_0_g64` baseline & `INFR_PROF_OPS=1` findings**
@@ -972,20 +913,28 @@ a per-op compare (`INFR_PROF_OPS`) at d0 and depth.
   +82.3%), and NVIDIA MX550 pushed `1.7B` prefill ahead of `llama.cpp` (`pp512`
   911.11 → 1,318.80 t/s +44.7% vs `llama.cpp`'s 1,037; `load@2k` 757.34 →
   1,032.94 t/s +36.4% vs 914).
-- **2026-12-05 Slice 12 update (`mmv_mrow.wide_out_f_max` &
-  `mmv_mrow.m16_wide_out_f_max`):** closed the `pp8` cliff on both Intel Xe1 and
-  NVIDIA MX550 (and `pp16` on Intel Xe1) by exposing the `MROW_BAND` (`m=5..=8`)
-  and `MROW16_BAND` (`m=9..=16`) wide-output ceilings (default `8192`) with
-  verified rows `intel-xe-lp-anv-integrated-mrow-wide-out-f` (`65536` / `65536`:
-  `Bonsai-1.7B` `pp8` 47.33 → 95.20 t/s +101.1%, `pp16` 92.86 → 169.90 t/s
-  +83.0%, `pp8@8k` 25.37 → 34.79 t/s +37.1%, `pp16@8k` 49.91 → 66.49 t/s +33.2%;
-  `Bonsai-4B` `pp8` 18.99 → 37.31 t/s +96.5%, `pp16` 37.26 → 69.99 t/s +87.9%)
-  and `nvidia-mx550-mrow-wide-out-f` (`wide_out_f_max = 65536`, keeping
-  `m16_wide_out_f_max = 8192`: `Bonsai-1.7B` `pp8` 203.26 → 366.06 t/s +80.1%,
-  ahead of `llama.cpp`'s 309 t/s; `pp8@2k` 162.85 → 258.76 t/s +58.9%; full
-  tables in `perf/devices/xe1-anv.md` and `perf/devices/mx550.md`). Remaining
-  non-coopmat target here is the `1.7B` decode gap (`native_mmv_mrow_q2_0_m4`
-  5-barrier `o2` fallback at `in_f >= 2048`).
+- **2026-12-05 Slice 12 & follow-ups
+  (`mmv_mrow.{wide_out_f_max, m16_wide_out_f_max}`, `9c47268e`, `706a435c`):**
+  closed the `pp8` cliff on both Intel Xe1 and NVIDIA MX550 (and `pp16` on Intel
+  Xe1) by exposing the `MROW_BAND` (`m=5..=8`) and `MROW16_BAND` (`m=9..=16`)
+  wide-output ceilings (with both `mmv_mrow.wide_out_f_max` and
+  `mmv_mrow.m16_wide_out_f_max` subsequently promoted from `8192` to default
+  `65536` in `9c47268e`, removing `intel-xe-lp-anv-integrated-mrow-wide-out-f`
+  while keeping `nvidia-mx550-mrow-wide-out-f` solely as an explicit opt-out at
+  `mmv_mrow.m16_wide_out_f_max = 8192`; `Bonsai-1.7B` Intel Xe1 `pp8` 47.33 →
+  95.20 t/s +101.1%, `pp16` 92.86 → 169.90 t/s +83.0%, `pp8@8k` 25.37 → 34.79
+  t/s +37.1%, `pp16@8k` 49.91 → 66.49 t/s +33.2%; `Bonsai-4B` `pp8` 18.99 →
+  37.31 t/s +96.5%, `pp16` 37.26 → 69.99 t/s +87.9%; NVIDIA MX550 `Bonsai-1.7B`
+  `pp8` 203.26 → 366.06 t/s +80.1%, ahead of `llama.cpp`'s 309 t/s; `pp8@2k`
+  162.85 → 258.76 t/s +58.9%; full tables in `perf/devices/xe1-anv.md` and
+  `perf/devices/mx550.md`). `706a435c` (1-warp `Q2_0` `dp4a` decode GEMV) then
+  closed the `1.7B` decode `o2` fallback gap on Intel Xe1 (surpassing
+  `llama.cpp` on every Intel Xe1 decode cell) and most of NVIDIA MX550
+  (`1.7B tg128` 106.7 → 122.4 t/s).
+- **What remains open:** Raphael iGPU `Bonsai-1.7B` `pp2@8k`/`pp8@8k`/`tg` (plus
+  testing `706a435c` on Raphael; see `B-TUNABLE-KERNEL-SHAPES` handoff item 3),
+  and Intel Xe1 short turns / MX550 `B17 tg128` remaining ~2%
+  (`B-XE1-MX550-BEAT-LLAMA` Slice 17).
 
 ### B-UMA-PROBE-LEFT — what the placement probe decides and leaves (2026-12-01)
 
@@ -1116,10 +1065,11 @@ the upload, not the readback. Never seen on the RX 7900 XTX.
   one-shot round trip (20 of 20 right) were clean on Raphael, so the trigger
   depends on state the probe does not set up.
 
-### B-VRAM-LIMIT-REFUSES-STREAM — a dense model past `INFR_VRAM_LIMIT` is still refused instead of streamed (2026-12-02)
+### B-VRAM-LIMIT-REFUSES-STREAM — minor spill/rung-pin follow-ups and AMD Windows Raphael rows after fixing `INFR_VRAM_LIMIT` streaming (2026-12-02)
 
-**Kind:** behaviour against a standing goal; the MoE half is fixed, the dense
-half is open.
+**Kind:** both MoE and dense streaming at default context are fixed; only the
+two minor spill/rung-pin follow-ups below and the AMD Windows Raphael
+verification rows remain open.
 
 Streaming any model on any hardware is a standing goal, so a model that does not
 fit should stream with the default settings.
@@ -1277,39 +1227,39 @@ its half of the test.
 `-DGQA_G` builds of `attn_decode.comp`; `docs/perf/vulkan-decode.md`, "Decode
 attention with GQA groups").
 
-- **Unmeasured devices keep 1.** Measured: the RX 7900 XTX and the Raphael iGPU
-  under the AMD Windows driver, which have table rows setting 2, and the RX 9060
-  XT under RADV (2026-12-02; `perf/vulkan-long-context.md`, "RX 9060 XT under
-  RADV"). On that card Qwen3-8B tg64 gains 25.5% (G=2) and 28.8% (G=4) at
-  d32768, but loses 2.3% and 4.2% at d8192, and Qwen3-1.7B loses 1.8% at d32768
-  (447.8 to 460.1 µs a layer). Two cells lose outside the spread (Qwen3-1.7B at
-  d32768, Qwen3-8B at d8192), and the depth rule does not cover one model losing
-  at depth while another gains, so no row was added
-  (`perf/vulkan-long-context.md`, "RX 9060 XT under RADV"). The Intel Xe1 iGPU
-  under ANV and the NVIDIA MX550 have rows setting 2 (2026-12-02;
-  `perf/vulkan-long-context.md`, "Intel Xe1 iGPU and NVIDIA MX550"). Both rows
-  take a shallow cost: Xe1 −2.7% at d0 and −1.7% at d4096 (Qwen3-0.6B), −1.9% at
-  d0 (Qwen3-1.7B); MX550 −1.1% at d0. Against that, both gain at depth: Xe1 +11%
-  and +43% at d16384 and d32768, +7.0% for Qwen3-1.7B at d16384; MX550 +3.5% at
-  d4096. G=4 is unmeasured on both: the models that ran have two query heads per
-  KV head, and Qwen3-4B did not run cleanly in the 15 GiB host's shared memory.
-  The MX550 holds Qwen3-0.6B only to d4096. Unmeasured devices: the RX 9060 XT
-  under the AMD Windows driver, RADV on the Raphael (not timed), other NVIDIA
-  and Intel parts, and Apple.
+- **Default promoted to `2`; `auto` ladder evaluations tracked separately.**
+  Plan 26 S2 (`06e97d9b`) built the `auto` LLC ladder, and `82100dd7` promoted
+  `attn_split.decode_gqa_heads` to default `2` across all devices (removing the
+  four fixed-2 rows for the RX 7900 XTX, Raphael iGPU, Intel Xe1 under ANV, and
+  NVIDIA MX550; `B-LLC-DECODE-GQA-CELLS` tracks remaining `auto` ladder
+  evaluations). Measured before promotion: the RX 7900 XTX and the Raphael iGPU
+  under the AMD Windows driver, the RX 9060 XT under RADV (2026-12-02;
+  `perf/vulkan-long-context.md`, "RX 9060 XT under RADV": Qwen3-8B tg64 gains
+  25.5% at G=2 and 28.8% at G=4 at d32768, loses 2.3% and 4.2% at d8192, and
+  Qwen3-1.7B loses 1.8% at d32768, 447.8 to 460.1 µs a layer), and the Intel Xe1
+  iGPU under ANV and the NVIDIA MX550 (2026-12-02;
+  `perf/vulkan-long-context.md`, "Intel Xe1 iGPU and NVIDIA MX550": Xe1 −2.7% at
+  d0 and −1.7% at d4096 on Qwen3-0.6B, −1.9% at d0 on Qwen3-1.7B, +11% / +43% at
+  d16384 / d32768, +7.0% for Qwen3-1.7B at d16384; MX550 −1.1% at d0, +3.5% at
+  d4096). G=4 is unmeasured on both Xe1 and MX550: the models that ran have two
+  query heads per KV head, and Qwen3-4B did not run cleanly in the 15 GiB host's
+  shared memory; the MX550 holds Qwen3-0.6B only to d4096. Unmeasured devices:
+  the RX 9060 XT under the AMD Windows driver, RADV on the Raphael (not timed),
+  other NVIDIA and Intel parts, and Apple.
 - **Raphael at d32768 was not run**: one Qwen3-8B run at d8192 takes 14 minutes
   there. Its d8192 profile already shows the gain (4.1 to 2.7 ms a layer).
-- **Shallow cost on the RX 7900 XTX:** 0.8% (Qwen3-8B) and 1.1% (Qwen3-1.7B) at
-  d0, and Qwen3-1.7B gains nothing at any depth there (its one-head pass already
-  reads near memory bandwidth). Taken under the depth rule. A rule that groups
-  only where a layer's K/V outgrows the cache (from `kv_len · nkv · hd` against
-  the device's last-level cache) could keep 1 shallow; not built. The RX 9060 XT
-  now needs it too: Qwen3-1.7B at d32768 (a 134 MB layer) loses with grouping,
-  Qwen3-8B at d32768 (the same per-layer size, twice the query heads per KV
-  head) gains 25 to 29%. So size alone does not separate the two, and the group
-  ratio looks like the other input. d8192 runs the other way, though: there both
-  have a 33.5 MB (32 MiB) layer, about the cache's size, and Qwen3-1.7B
-  (ratio 2) gains 0.9% while Qwen3-8B (ratio 4) loses 2.3 to 4.2%. Plan 26 S2 is
-  the slice that builds the rule; it now has to account for both.
+- **Shallow cost on the RX 7900 XTX and RX 9060 XT `auto` ladder tuning:** fixed
+  G=2 takes a shallow cost of 0.8% (Qwen3-8B) and 1.1% (Qwen3-1.7B) at d0 on the
+  RX 7900 XTX, and Qwen3-1.7B gains nothing at any depth there (its one-head
+  pass already reads near memory bandwidth); taken under the depth rule. Plan 26
+  S2 (`06e97d9b`) built the `auto` LLC ladder over `kv_len · nkv · hd` against
+  `device.llc_bytes`, while `82100dd7` promoted fixed `2` as the cross-tier
+  default. On the RX 9060 XT, Qwen3-1.7B at d32768 (a 134 MB layer) loses with
+  grouping while Qwen3-8B at d32768 (the same per-layer size, twice the query
+  heads per KV head) gains 25 to 29%, and d8192 runs the other way (both have a
+  33.5 MB layer, Qwen3-1.7B gains 0.9% while Qwen3-8B loses 2.3 to 4.2%);
+  `B-LLC-DECODE-GQA-CELLS` tracks testing `auto` there and deciding whether a
+  device-specific ladder or group-ratio term is warranted.
 - **G=4 is behind G=2 on the XTX and Raphael** (234 against 240 µs a layer on
   the XTX, 2.7 against 2.8 ms on Raphael), but ahead on the RX 9060 XT under
   RADV at d32768 (+28.8% against +25.5% over G=1, Qwen3-8B). Not measured on the
@@ -1357,11 +1307,11 @@ the plan covers names it.
   is the driver's unless the module declares it; `spirv::with_rte_f16` declares
   round to nearest even only on devices seen to truncate). `round` and `exp2`
   are linted: their results are the driver's beyond the loose bounds, and S4
-  moved every call (the int8 quantizers onto `math_round`, the NVFP4 scale
-  decode onto `math_exp2`), so the allowlist has no entry for either. Banning
-  `dot`, `mix` and the f16 conversions needs an allowlist each, or a decision
-  that they stay: S9's contraction and float-controls work is where that is
-  settled.
+  moved every call (the int8 quantizers onto `math_round_even`, changed from
+  `math_round` in `5e1f0286`; the NVFP4 scale decode onto `math_exp2`), so the
+  allowlist has no entry for either. Banning `dot`, `mix` and the f16
+  conversions needs an allowlist each, or a decision that they stay: S9's
+  contraction and float-controls work is where that is settled.
 - **Rounding direction is assumed, not declared.** Vulkan's correctly rounded
   operations round in an implementation-defined direction without
   `RoundingModeRTE` (specification appendix "Vulkan Environment for SPIR-V",
@@ -1497,7 +1447,7 @@ tests; plus one pre-existing CI coverage gap.
   required Q4_K_M quant golden (now `cpu_golden_qwen3_quant_q4_k_m`) fails if
   its file is missing, but nothing checks by name that it ran.
 
-### B-DEEP-IGPU-FLOAT — the integrated GPU's int8-free runs went NaN on the deep prompt (2026-12-01)
+### B-DEEP-IGPU-FLOAT — Gemma-3's iGPU `tanh` NaN is fixed; Qwen3's iGPU confirmation run remains (2026-12-01)
 
 **Kind:** found by the deep-context tolerance check; gemma-3's cause fixed,
 Qwen3's earlier failure not reproduced. On the Ryzen 9950X3D's RDNA2 iGPU under
@@ -1619,7 +1569,7 @@ runs returned NaN or garbage logits from the first scored row.
   reference cache keeps them after the first run. An int8-free run of Qwen3-0.6B
   at 16K takes about 12 minutes on the iGPU.
 
-### B-MASKED-V-NAN — masked keys still multiply V in the prefill attention kernels (2026-11-30)
+### B-MASKED-V-NAN — remaining masked-V NaN exposures (partial-tile diagonals, Metal vector/decode, Mac occupancy) (2026-11-30)
 
 **Kind:** an accuracy gap found by reading code during the `attn_nc_fa` GQA tile
 review, not observed in a model run. **Mostly fixed**
@@ -1854,8 +1804,9 @@ figures, then switch back.
 
 ### B-KV-PROBE-CHUNK — what the KV allocation-cost probe fix leaves open (2026-11-30)
 
-**Kind:** follow-ups of the probe fix on `nvidia/kv-probe`; not done. On the RX
-7900 XTX (AMD Windows driver) `probe_kv_alloc_cost` measured
+**Kind:** follow-ups of the probe fix (`57665731`, `01061f9a`, `1483347a`,
+merged on `main`); all four follow-ups remain open. On the RX 7900 XTX (AMD
+Windows driver) `probe_kv_alloc_cost` previously measured
 `KvAllocCost { small_step: 4, large_step: 65536, large_from: 2097152, overhead: 19136512 }`,
 the same in three runs, while `kv_buffers_commit_no_more_than_their_price`
 showed eight live KV buffers committing 0 to 256 KiB each past their size (the
@@ -1879,8 +1830,8 @@ MX550 the fixed probe prices every tested size exactly.
   allocation's size (`probe_attempt_commit`, unit-tested). What landed, and why
   in every round, is not known.
 - **On the XTX at `23ede5f8`:** `gpu_seam_lfm3_session_extends_past_the_window`
-  and every `vram_limit` test passed (17 of 17, where `main` fails 7), every
-  backend priced by
+  and every `vram_limit` test passed (17 of 17, against 7 failing before the
+  probe fix landed), every backend priced by
   `KvAllocCost { small_step: 4, large_step: 65536, large_from: 2097152, overhead: 196608 }`;
   `kv_buffers_commit_no_more_than_their_price` failed its upper bound, eight
   16-byte buffers committing 32 KiB and priced 1572992 B. The 192 KiB was that
@@ -1910,18 +1861,6 @@ MX550 the fixed probe prices every tested size exactly.
   size, a 16-byte buffer already uses nearly all of it, and the up to
   `KV_COST_PROBE_SPREAD` that taking the largest round adds to `overhead` could
   fail honest pricing. None of the Xe, the MX550 or the XTX has that step.
-
-### B-HUB-SPARE-CONN-FLAKE — `files_starting_together_share_the_spare_connections` failed once on Windows CI (2026-11-30)
-
-**Kind:** flaky test, not investigated. The `cargo test (windows-2025)` job of a
-docs-only commit (`5ac0d13f`) failed in `infr-hub`
-`pull::tests::files_starting_together_share_the_spare_connections` with "the
-last file never took every connection" (`pull.rs`, the `one_left` assert) after
-24.5 s; the job's rerun passed. The test waits for each file to link and then
-for the survivors to be regranted connections within `testhttp::GATE_DEADLINE`,
-so a slow runner can miss a step: a timing bound, not a wrong result, by the
-look of it. Next time, check whether `regrant` gave up on the deadline or saw
-the wrong count.
 
 ### B-NV-BACKEND-OPEN-COST — opening a backend takes a tenth of a 2 GB card (2026-11-30)
 
@@ -2037,17 +1976,17 @@ two builds run level (the isolated probe below).
 - **End to end.** Qwen3-0.6B Q4_K_M tg64, f16 KV, three alternated rounds under
   `agent-lock perf`: the static split at `c34d1e8c` (before the static path took
   the replay's lowering, `INFR_SEAM_NO_REPLAY=1`) against the replayed default
-  at `440c828e`. The Xe1 figures are in `perf/devices/xe1-anv.md` (the replay
-  ahead at d4096) and the MX550's in `perf/devices/mx550.md`; end to end the
-  replay is ahead on that card.
+  at `440c828e`. The Xe1 figures are in `docs/perf/devices/xe1-anv.md` (the
+  replay ahead at d4096) and the MX550's in `docs/perf/devices/mx550.md`; end to
+  end the replay is ahead on that card.
 - **Per op** (`INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`, both binaries, one run):
-  the Xe1 figures are in `perf/devices/xe1-anv.md`. `attn_decode.comp` did not
-  change between the two trees, and the chunk is 512 rows for both
+  the Xe1 figures are in `docs/perf/devices/xe1-anv.md`. `attn_decode.comp` did
+  not change between the two trees, and the chunk is 512 rows for both
   (`attn_chunk::static_chunk` and the shader's self-chunk agree there).
 - **Isolated**, one backend and one input, 28 layers' caches at Qwen3-0.6B's
   shape (16 query heads, 8 KV heads, hd 128), the two call paths alternated: the
   Xe1 figures, including the `attn_split.decode_gqa_heads` 2 case where the gap
-  is gone, are in `perf/devices/xe1-anv.md`. MX550 d4096 and d8192 level.
+  is gone, are in `docs/perf/devices/xe1-anv.md`. MX550 d4096 and d8192 level.
 
 The two builds differ only in the `USE_PARAMS` and `SELF_CHUNK` arms. Under
 `USE_PARAMS` a params buffer takes binding 3 and the outputs move to 4 to 6.
@@ -2056,9 +1995,10 @@ chunk and the live chunk count from it, so the divisor of the workgroup's
 `(head, chunk)` split comes from a memory read instead of a push constant. The
 replay's grid also comes from the prologue's indirect dispatch. Which of these
 ANV compiles worse is not known: compare the two builds' ISA (`INTEL_DEBUG=cs`)
-at the same shape. It still matters after the table row
-`intel-xe-lp-anv-integrated-decode-gqa2` sets 2: every layer the grouped builds
-do not cover still decodes through a one-head `SELF_CHUNK` build at depth. Head
+at the same shape. It still matters after `attn_split.decode_gqa_heads = 2`
+became the global default in `82100dd7` (replacing the former
+`intel-xe-lp-anv-integrated-decode-gqa2` row): every layer the grouped builds do
+not cover still decodes through a one-head `SELF_CHUNK` build at depth. Head
 dims 256 and 512, sliding-window layers and a heads-per-KV ratio no grouped
 build divides (1, or an odd ratio; `gemm::attn_gqa_heads`) take `attn_decode`'s
 own `_dynac` builds. Other head dims, a quantized KV cache and the bound-SSBO
@@ -2135,14 +2075,14 @@ second backend cost a little under 205 MiB there).
 
 **Kind:** defect, found while running tests; not fixed (out of this slice).
 `crates/infr-llama/build.rs` prints `cargo:rerun-if-changed` for
-`<crate>/build.rs` of every crate in `REFERENCE_CRATES`, and `infr-chat` has
-none. Cargo counts a watched file that does not exist as changed
-(`cargo test -v` says: "Dirty infr-llama ...: the file
-`crates/infr-chat/build.rs` is missing"), so the build script reruns and
-`infr-llama` and every test binary of it recompile on every `cargo` call, with
-nothing changed: 3 min 40 s to 3 min 47 s in release on the Linux laptop each
-time. Fix: print the line only for a file that exists, or watch the crate
-directory. Running a built test binary directly
+`<crate>/build.rs` of every crate in `REFERENCE_CRATES`, and four of the eight
+(`infr-chat`, `infr-plat`, `infr-prof`, `infr-prof-rt`) have none. Cargo counts
+a watched file that does not exist as changed (`cargo test -v` says: "Dirty
+infr-llama ...: the file `crates/infr-chat/build.rs` is missing"), so the build
+script reruns and `infr-llama` and every test binary of it recompile on every
+`cargo` call, with nothing changed: 3 min 40 s to 3 min 47 s in release on the
+Linux laptop each time. Fix: print the line only for a file that exists, or
+watch the crate directory. Running a built test binary directly
 (`target/release/build/infr-llama/<hash>/out/<test>-<hash>`, from the
 `Executable` lines of `cargo test --no-run`) avoids the rebuild meanwhile.
 
@@ -3315,19 +3255,17 @@ run:
 
 ### B-HANDOFF-2026-11-28 — where the Windows session of 2026-11-28 stopped
 
-- **Old branch to delete:** `origin/fix/dp4a-nc-accuracy` is a pre-rebase copy
-  of the work that landed as `48064890`; nothing on it is needed.
-- **`infr-hub` `pull::tests` timing flakes:** four tests (one is "three bodies
-  never parked together") failed once with the Intel patch applied while the
-  machine was loaded, and passed on the branch tip without it. Unconfirmed as
-  load flakes; not reproduced.
-- **PRs:** #110 is to be closed with thanks if there is no answer by about
-  2026-12-05 (B-IMAGE-INPUT). #120's `nc_fa` unroll cap comes as its own PR, to
-  be measured here on the iGPU and on the XTX with `INFR_NO_COOPMAT=1`
-  (B-GQA-DECODE-PARKED).
-- **Next in the queue:** B233 (`%Z` strftime on Windows), plan 11 G3/G4, the
-  `TILE_BKS` per-device tuning candidate, the f32 `slo` staging cost,
-  B-GEMMA3-FLOAT-GREEDY-WIN-IGPU, B-MOE-FLOAT-BITS-WIN-XTX and B-WIN-VRAM-LIMIT.
+- **`infr-hub` `pull::tests` timing flakes:** tracked under `B-HUB-POOL-FLAKE`
+  (four tests — one is "three bodies never parked together" — also failed once
+  with the Intel patch applied while the machine was loaded, and passed on the
+  branch tip without it; unconfirmed as load flakes and not reproduced).
+- **PRs:** #110's 2026-12-05 close-with-thanks date has passed (B-IMAGE-INPUT).
+  #120's `nc_fa` unroll cap comes as its own PR, to be measured here on the iGPU
+  and on the XTX with `INFR_NO_COOPMAT=1` (B-GQA-DECODE-PARKED).
+- **Next in the queue:** B233 (`%Z` strftime on Windows), plan 11 G4 remainder
+  (G3 is done and G4 is partly done), the `TILE_BKS` per-device tuning
+  candidate, the f32 `slo` staging cost, B-GEMMA3-FLOAT-GREEDY-WIN-IGPU,
+  B-MOE-FLOAT-BITS-WIN-XTX and B-WIN-VRAM-LIMIT.
 
 ### B-CI-PR-SCOPE — scope pull request CI runs to the jobs a change needs (asked by the owner, 2026-11-28)
 
@@ -3385,10 +3323,11 @@ RDNA2 iGPU rows were removed from `table.toml`; see `B-CROSS-TIER-DEFAULTS` and
   three alternated pairs per depth: decode is 34.2–34.3 t/s with the packed
   header against 28.4 t/s without at depth 0 (+20.6%), and 24.2–24.3 against
   21.2–21.3 at depth 4096 (+14.4%) — the contributor's direction and size
-  (+24.8% there) hold on a different model and machine. **The row is upgraded to
-  `verified = "maintainer"`** with this as its source, and
-  `tuning/snapshots/raphael-igpu-radv.txt` prints the new level; the figures and
-  the command are in `docs/perf/vulkan-q4k-packed-meta.md`.
+  (+24.8% there) hold on a different model and machine. The row was upgraded to
+  `verified = "maintainer"` with this as its source (snapshots moved to `.toml`
+  in `041a6a53`, and the row was later removed when `mmv_mrow.q4k_packed_meta`
+  was promoted to default `true`); the figures and the command are in
+  `docs/perf/vulkan-q4k-packed-meta.md`.
 - **Builds without a twin.** The FUSE_QUANT builds (`INFR_MMV_FUSE_QUANT`, off
   by default), the two-output builds and the rows-past-8 `_m16` build read the
   header as before. Q5_K shares the six-bit scale layout (`k4()` serves both)

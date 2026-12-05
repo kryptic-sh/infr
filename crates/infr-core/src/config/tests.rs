@@ -1198,12 +1198,10 @@ fn migrated_keys_are_exactly_the_landed_slices() {
     const S5B: &[&str] = &[
         "INFR_BDA_CHUNK_BYTES",
         "INFR_BDA_CHUNK_ELEMS",
-        "INFR_BF16_COOPMAT",
         "INFR_DEBUG_BDA_CHUNK",
         "INFR_DEBUG_WIDE_DISPATCH",
         "INFR_DELTA_STRIDED",
         "INFR_DN_CHUNK_SCAN",
-        "INFR_F8_COOPMAT",
         "INFR_F8_PREPACK",
         "INFR_FLASH_DEQUANT",
         "INFR_FLASH_STAGE",

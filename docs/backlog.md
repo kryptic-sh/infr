@@ -81,8 +81,10 @@ From the 2026-12-05 `infr-vulkan` capability audit:
      (`crates/infr-vulkan/src/caps.rs::select_coopmat_f8_shape`) to require
      `CT_E4M3` (matching `native_gemm_f8cm_q8_0.comp`'s `floate4m3_t`) instead
      of accepting `CT_E5M2`.
-   - **Remaining:** Migrate `bf16_coopmat` and `f8_coopmat` from legacy
-     `kernels.vulkan.*` flags to `crates/infr-vulkan/src/tuning/families.rs`.
+   - **Done (2026-12-05):** Migrated `bf16_coopmat` and `f8_coopmat` from legacy
+     `kernels.vulkan.*` (`INFR_BF16_COOPMAT` / `INFR_F8_COOPMAT`) into
+     `crates/infr-vulkan/src/tuning/families.rs` as `gemm_bf16cm.enabled` and
+     `gemm_f8cm.enabled` (default `false`).
 2. **Next-gen NVIDIA (Ada/Hopper/Blackwell) & AMD (RDNA4+) capability probes +
    opt-in kernels**:
    - **Probes done (2026-12-05):** Exposed `Capabilities::bf16_dot`,
@@ -91,15 +93,18 @@ From the 2026-12-05 `infr-vulkan` capability audit:
      `lib.rs`), enabled each extension + feature struct on `VkDevice` when
      supported, surfaced `bf16dot:y/n`, `cm2:y/n`, `cvec:y/n`, `sgrot:y/n` in
      the Vulkan startup banner, and added ABI layout + `enable()` unit tests.
+   - **Done (2026-12-05) — P2 `shaderBFloat16DotProduct` & P4
+     `VK_KHR_shader_subgroup_rotate`:** Added opt-in `gemv.bf16_dot`
+     (`native_bf16_dot{,_res}`, `native_mrow_bf16_dot` via `GL_EXT_bfloat16`)
+     and `gemv.subgroup_rotate` (`native_bf16_sgrot{,_res}`,
+     `native_mrow_bf16_sgrot` via `GL_KHR_shader_subgroup_rotate`), both default
+     `false`, with GPU parity tests in `float_gemv_bw.rs`.
    - **Remaining opt-in kernel ports & probes**:
      - **P1 `VK_NV_cooperative_matrix2`**: add opt-in `gemm.coopmat2` /
        `attn_flash.coopmat2` kernels (portable in-fragment descale + softmax
        reduction).
-     - **P2 `shaderBFloat16DotProduct`**: add opt-in `bf16` dot decode GEMV.
      - **P3 `VK_NV_cooperative_vector` (`coopVecMatMulAddNV`)**: add opt-in
        `gemv.coopvec` for Tensor Core `m = 1..4` decode & small-batch MoE.
-     - **P4 `VK_KHR_shader_subgroup_rotate`**: add opt-in faster warp
-       reductions/shuffles.
      - **P5 Native FP4 (`E2M1`) coopmat** (Blackwell / CDNA4+) and **P6 NVIDIA
        post-Turing `DeviceArch` bucketing** (separate Ampere / Ada / Blackwell
        in `caps.rs` for per-generation `table.toml` rows).

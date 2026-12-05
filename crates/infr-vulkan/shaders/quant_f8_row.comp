@@ -1,6 +1,6 @@
 #version 460
 // Row-wise (whole-K) fp8 (E4M3) activation quantization — the activation-scaling pass for
-// `native_gemm_f8cm_q8_0.comp` (gated by INFR_F8_COOPMAT=1 + caps.f8_coopmat, see adapter.rs
+// `native_gemm_f8cm_q8_0.comp` (gated by gemm_f8cm.enabled=true + caps.f8_coopmat, see adapter.rs
 // `f8cm_ok`). Mirrors `quant_q8_row.comp`'s structure exactly (one workgroup per row, 256 threads
 // = 8 wave32 subgroups, two passes: amax reduce then quantize), but the QUANTITY being scaled into
 // is E4M3's float range, not int8's fixed-point range: E4M3's max normal magnitude is 448.0, and

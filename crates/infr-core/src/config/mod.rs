@@ -284,10 +284,6 @@ cfg_struct! {
         coopmat: bool = true,
         /// `INFR_CM_8X8`: the 8x8x16 coopmat shape (Intel Arc XMX opt-in).
         coopmat_8x8: bool = false,
-        /// `INFR_BF16_COOPMAT`.
-        bf16_coopmat: bool = false,
-        /// `INFR_F8_COOPMAT`.
-        f8_coopmat: bool = false,
         /// `INFR_F8_PREPACK`.
         f8_prepack: bool = false,
         /// `INFR_I8_COOPMAT`.

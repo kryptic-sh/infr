@@ -37,6 +37,82 @@ pub(crate) fn native_mrow_kernel_name(dtype: infr_core::DType) -> Option<&'stati
     native_mrow_spv(dtype).map(|(name, _)| name)
 }
 
+/// Which `native_gemv_bf16.comp` build variant to dispatch for `DType::Bf16`.
+///
+/// Precedence when multiple opt-in tuning parameters are enabled:
+/// `gemv.bf16_dot` (requires `caps.f16 && caps.bf16 && caps.bf16_dot`) takes precedence over
+/// `gemv.subgroup_rotate` (requires `caps.subgroup_rotate`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Bf16GemvVariant {
+    Default,
+    Bf16Dot,
+    SubgroupRotate,
+}
+
+/// Select the `native_gemv_bf16.comp` build variant for the device's capabilities and tuning.
+pub(crate) fn bf16_gemv_variant(
+    caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
+) -> Bf16GemvVariant {
+    if tuning.gemv_bf16_dot && caps.f16 && caps.bf16 && caps.bf16_dot {
+        Bf16GemvVariant::Bf16Dot
+    } else if tuning.gemv_subgroup_rotate && caps.subgroup_rotate {
+        Bf16GemvVariant::SubgroupRotate
+    } else {
+        Bf16GemvVariant::Default
+    }
+}
+
+/// SPIR-V (kernel-cache name + words) for `native_gemv_bf16.comp`'s opt-in variants
+/// (`Bf16Dot` / `SubgroupRotate`) and default build.
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+pub(crate) fn native_bf16_build_spv(
+    variant: Bf16GemvVariant,
+    res: bool,
+) -> (&'static str, &'static [u32]) {
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            ($name, s)
+        }};
+    }
+    match (variant, res) {
+        (Bf16GemvVariant::Default, false) => v!("native_bf16"),
+        (Bf16GemvVariant::Default, true) => v!("native_bf16_res"),
+        (Bf16GemvVariant::Bf16Dot, false) => v!("native_bf16_dot"),
+        (Bf16GemvVariant::Bf16Dot, true) => v!("native_bf16_dot_res"),
+        (Bf16GemvVariant::SubgroupRotate, false) => v!("native_bf16_sgrot"),
+        (Bf16GemvVariant::SubgroupRotate, true) => v!("native_bf16_sgrot_res"),
+    }
+}
+
+/// SPIR-V (kernel-cache name + words) for `native_gemv_bf16.comp -DMROW`'s opt-in variants
+/// (`Bf16Dot` / `SubgroupRotate`) and default build.
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+pub(crate) fn native_mrow_bf16_spv(variant: Bf16GemvVariant) -> (&'static str, &'static [u32]) {
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            ($name, s)
+        }};
+    }
+    match variant {
+        Bf16GemvVariant::Default => v!("native_mrow_bf16"),
+        Bf16GemvVariant::Bf16Dot => v!("native_mrow_bf16_dot"),
+        Bf16GemvVariant::SubgroupRotate => v!("native_mrow_bf16_sgrot"),
+    }
+}
+
 /// The dense layer-streaming decode GEMV (kernel-cache name + SPIR-V): reads the weight from a
 /// `bufferDeviceAddress` arena pool by 64-bit address (native_weight_addr.glsl) instead of a bound
 /// SSBO — the ONLY weight build for this family (the bound-SSBO resident build died with the eager
@@ -1364,7 +1440,7 @@ pub(crate) fn quant_q8_row_build_spv(sg16: bool) -> (&'static str, &'static [u32
     }
 }
 /// SPIR-V for the fp8 (E4M3) cooperative-matrix (WMMA) prefill GEMM, Q8_0 only, WIDE tile
-/// (BM=64xBN=256, same warptile shape as `native_gemm_warp`) — gated behind `INFR_F8_COOPMAT=1` +
+/// (BM=64xBN=256, same warptile shape as `native_gemm_warp`) — gated behind `gemm_f8cm.enabled=true` +
 /// `caps.f8_coopmat` (see `native_gemm_f8cm_q8_0.comp` for the design doc).
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn native_gemm_f8cm_q8_0_spv() -> &'static [u32] {
@@ -1382,7 +1458,7 @@ pub(crate) fn native_gemm_f8cm_q8_0_n128_spv() -> &'static [u32] {
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the row-wise (whole-K) fp8 activation quant pass — the activation-scaling step for
-/// `native_gemm_f8cm_q8_0` (see `quant_f8_row.comp`), gated behind `INFR_F8_COOPMAT=1` +
+/// `native_gemm_f8cm_q8_0` (see `quant_f8_row.comp`), gated behind `gemm_f8cm.enabled=true` +
 /// `caps.f8_coopmat`.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn quant_f8_row_spv() -> &'static [u32] {
@@ -1393,7 +1469,7 @@ pub(crate) fn quant_f8_row_spv() -> &'static [u32] {
 /// SPIR-V for the `-DPREPACK` fp8-coopmat GEMM WIDE tile: reads a pre-packed E4M3 weight buffer
 /// directly (no in-shader Q8_0 dequant) — the measurement variant for whether removing the dqblk
 /// bottleneck lets fp8 beat f16 (see `native_gemm_f8cm_q8_0.comp` header + `repack_q8_to_f8.comp`).
-/// Gated behind `INFR_F8_COOPMAT=1` + `INFR_F8_PREPACK=1` + `caps.f8_coopmat`.
+/// Gated behind `gemm_f8cm.enabled=true` + `INFR_F8_PREPACK=1` + `caps.f8_coopmat`.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn native_gemm_f8cm_q8_0_prepack_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(
@@ -1416,7 +1492,7 @@ pub(crate) fn native_gemm_f8cm_q8_0_prepack_n128_spv() -> &'static [u32] {
 }
 /// SPIR-V for the NATIVE bf16 cooperative-matrix (WMMA) variant of the production
 /// `native_gemm_warp` kernel, WIDE tile (BM=64xBN=256) — `-DFMT_BF16 -DBF16CM`, gated behind
-/// `INFR_BF16_COOPMAT=1` + `caps.bf16_coopmat` (see `native_gemm_warp.comp`'s BF16CM doc). Same
+/// `gemm_bf16cm.enabled=true` + `caps.bf16_coopmat` (see `native_gemm_warp.comp`'s BF16CM doc). Same
 /// tuned warptile as `native_gemm_warp_bf16_spv`'s f16-operand path, just bf16-typed coopmat
 /// operands — replaces the old standalone `native_gemm_bf16cm.comp` measurement kernel.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
@@ -1438,7 +1514,7 @@ pub(crate) fn native_gemm_warp_bf16cm_n128_spv() -> &'static [u32] {
 }
 /// SPIR-V for `repack_q8_to_f8.comp`: bakes each Q8_0 32-block's scale into an E4M3 output
 /// (decode-once via `dqblk`), producing the pre-packed weight buffer the PREPACK GEMM variants
-/// above read directly. Gated behind `INFR_F8_COOPMAT=1` + `INFR_F8_PREPACK=1`.
+/// above read directly. Gated behind `gemm_f8cm.enabled=true` + `INFR_F8_PREPACK=1`.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn repack_q8_to_f8_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/repack_q8_to_f8.spv"));
@@ -5203,6 +5279,89 @@ mod tests {
                  3 = ClusteredReduce, which changes the reduction tree and breaks bit-identity"
             );
         }
+    }
+
+    #[test]
+    fn bf16_gemv_variant_respects_caps_and_precedence() {
+        let mut caps = infr_core::backend::Capabilities::default();
+        let mut tuning = crate::tuning::Tuning::default();
+
+        // Off by default even when all caps are present.
+        caps.f16 = true;
+        caps.bf16 = true;
+        caps.bf16_dot = true;
+        caps.subgroup_rotate = true;
+        assert_eq!(bf16_gemv_variant(&caps, &tuning), Bf16GemvVariant::Default);
+
+        // gemv.subgroup_rotate alone.
+        tuning.gemv_subgroup_rotate = true;
+        assert_eq!(
+            bf16_gemv_variant(&caps, &tuning),
+            Bf16GemvVariant::SubgroupRotate
+        );
+
+        // gemv.bf16_dot takes precedence over gemv.subgroup_rotate when both are enabled.
+        tuning.gemv_bf16_dot = true;
+        assert_eq!(bf16_gemv_variant(&caps, &tuning), Bf16GemvVariant::Bf16Dot);
+
+        // Missing caps.bf16 falls back to SubgroupRotate (since sgrot is also enabled).
+        caps.bf16 = false;
+        assert_eq!(
+            bf16_gemv_variant(&caps, &tuning),
+            Bf16GemvVariant::SubgroupRotate
+        );
+
+        // Missing caps.subgroup_rotate as well falls back to Default.
+        caps.subgroup_rotate = false;
+        assert_eq!(bf16_gemv_variant(&caps, &tuning), Bf16GemvVariant::Default);
+
+        // Missing caps.f16 also gates bf16_dot off.
+        caps.bf16 = true;
+        caps.f16 = false;
+        assert_eq!(bf16_gemv_variant(&caps, &tuning), Bf16GemvVariant::Default);
+
+        // Missing caps.bf16_dot itself gates bf16_dot off even when f16 and bf16 are present.
+        caps.f16 = true;
+        caps.bf16_dot = false;
+        assert_eq!(bf16_gemv_variant(&caps, &tuning), Bf16GemvVariant::Default);
+
+        // Verify SPIR-V getters resolve each variant's compiled module name.
+        assert_eq!(
+            native_bf16_build_spv(Bf16GemvVariant::Default, false).0,
+            "native_bf16"
+        );
+        assert_eq!(
+            native_bf16_build_spv(Bf16GemvVariant::Default, true).0,
+            "native_bf16_res"
+        );
+        assert_eq!(
+            native_bf16_build_spv(Bf16GemvVariant::Bf16Dot, false).0,
+            "native_bf16_dot"
+        );
+        assert_eq!(
+            native_bf16_build_spv(Bf16GemvVariant::Bf16Dot, true).0,
+            "native_bf16_dot_res"
+        );
+        assert_eq!(
+            native_bf16_build_spv(Bf16GemvVariant::SubgroupRotate, false).0,
+            "native_bf16_sgrot"
+        );
+        assert_eq!(
+            native_bf16_build_spv(Bf16GemvVariant::SubgroupRotate, true).0,
+            "native_bf16_sgrot_res"
+        );
+        assert_eq!(
+            native_mrow_bf16_spv(Bf16GemvVariant::Default).0,
+            "native_mrow_bf16"
+        );
+        assert_eq!(
+            native_mrow_bf16_spv(Bf16GemvVariant::Bf16Dot).0,
+            "native_mrow_bf16_dot"
+        );
+        assert_eq!(
+            native_mrow_bf16_spv(Bf16GemvVariant::SubgroupRotate).0,
+            "native_mrow_bf16_sgrot"
+        );
     }
 
     fn cpu(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {

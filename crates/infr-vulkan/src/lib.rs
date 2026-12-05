@@ -4124,10 +4124,10 @@ impl VulkanBackend {
             tuning_report.hash(),
         );
         // The fp8 tier is opt-in and unvalidated (see `native_gemm_f8cm_q8_0.comp`): say so where
-        // the flag is read, so its output is never mistaken for a supported path's.
-        if cfg.kernels.vulkan.f8_coopmat {
+        // the tuning parameter is read, so its output is never mistaken for a supported path's.
+        if tuned.gemm_f8cm_enabled {
             tracing::warn!(
-                "[infr] INFR_F8_COOPMAT: EXPERIMENTAL, not validated on hardware — the fp8 Q8_0 \
+                "[infr] gemm_f8cm.enabled: EXPERIMENTAL, not validated on hardware — the fp8 Q8_0 \
                  prefill GEMM casts weights to E4M3 without a scale, losing most of their \
                  precision ({} on this device)",
                 if caps.f8_coopmat() {

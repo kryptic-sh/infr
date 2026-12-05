@@ -426,6 +426,22 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
 - `gemv.kq_warp_rows` selects the number of output rows per workgroup for
   `native_gemv_kq_warp` and `native_gemv_kq_warp_mrow` (`2` or `4`). Default:
   `2`.
+- `gemv.bf16_dot` turns on the opt-in native bfloat16 dot-product BF16
+  decode/multi-row GEMV (`native_bf16_dot`, `native_bf16_dot_res`,
+  `native_mrow_bf16_dot`, built from `native_gemv_bf16.comp -DUSE_BF16_DOT`),
+  gated on `caps.f16 && caps.bf16 && caps.bf16_dot`. Takes precedence over
+  `gemv.subgroup_rotate` when both are enabled. Default: `false`.
+- `gemv.subgroup_rotate` turns on the opt-in `VK_KHR_shader_subgroup_rotate`
+  butterfly reduction for the BF16 decode/multi-row GEMV (`native_bf16_sgrot`,
+  `native_bf16_sgrot_res`, `native_mrow_bf16_sgrot`, built from
+  `native_gemv_bf16.comp -DUSE_SGROT`), gated on `caps.subgroup_rotate`.
+  Overridden by `gemv.bf16_dot` when both are enabled. Default: `false`.
+- `gemm_bf16cm.enabled` turns on the opt-in native bfloat16 cooperative-matrix
+  prefill GEMM (`native_gemm_warp -DBF16CM`), gated on `caps.bf16_coopmat`.
+  Default: `false`.
+- `gemm_f8cm.enabled` turns on the opt-in experimental FP8 (E4M3)
+  cooperative-matrix Q8_0 prefill GEMM (`native_gemm_f8cm_q8_0`), gated on
+  `caps.f8_coopmat`. Default: `false`.
 - `gemm.kq_fma` turns on the fp32 K-quant prefill GEMM (`native_gemm_kq_fma`:
   Q4_0/Q4_K/Q6_K weights dequantized in-shader, f32 activations) on a device
   without cooperative matrices, in place of the int8 GEMMs where the int8 dot is

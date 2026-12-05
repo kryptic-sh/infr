@@ -1,6 +1,6 @@
 device = "AMD Radeon(TM) Graphics (AmdRdna2, AMD_PROPRIETARY, integrated)"
 match = "vendor=amd arch=AmdRdna2 driver=AMD_PROPRIETARY integrated=true device_id=0x13c0 cu=2 subgroup=32-64 driver_version=0x800161"
-hash = "580f8d3a"
+hash = "024ca027"
 rows = [
   "amd-proprietary-split-k [class row, maintainer] sets split_k.scale_by_cu",
   "amd-proprietary-i8cm-kq [class row, maintainer] sets gemm_i8cm_kq.enabled",
@@ -17,6 +17,8 @@ rows = [
 "gemv.kq_fma" = { value = "false", source = "default" }
 "gemv.kq_warp" = { value = "false", source = "default" }
 "gemv.kq_warp_rows" = { value = "2", source = "default" }
+"gemv.bf16_dot" = { value = "false", source = "default" }
+"gemv.subgroup_rotate" = { value = "false", source = "default" }
 "gemv_rm.enabled" = { value = "true", source = "default" }
 "gemv_rm.rows" = { value = "2", source = "default" }
 "gemv_rm.min_out" = { value = "2048", source = "default" }
@@ -95,6 +97,8 @@ rows = [
 "gemm.mmq_wide_min_m" = { value = "65", source = "default" }
 "gemm_i8cm_kq.enabled" = { value = "true", source = "row amd-proprietary-i8cm-kq" }
 "gemm_i8cm_kq.l_fill_per_cu" = { value = "2", source = "default" }
+"gemm_bf16cm.enabled" = { value = "false", source = "default" }
+"gemm_f8cm.enabled" = { value = "false", source = "default" }
 "rmsnorm.wide" = { value = "true", source = "default" }
 "rmsnorm.wide_min_dim" = { value = "2048", source = "default" }
 "quant_q8.blocks_per_wg" = { value = "8", source = "fixed" }

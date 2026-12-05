@@ -395,6 +395,34 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.gemv_kq_warp_rows = v.usize(),
     },
     Param {
+        family: "gemv",
+        name: "bf16_dot",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "opt-in native bfloat16 dot-product BF16 decode/mrow GEMV (native_bf16_dot*; \
+              requires caps.f16 && caps.bf16 && caps.bf16_dot; takes precedence over \
+              gemv.subgroup_rotate when both are enabled)",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemv_bf16_dot),
+        set: |t, _, v| t.gemv_bf16_dot = v.flag(),
+    },
+    Param {
+        family: "gemv",
+        name: "subgroup_rotate",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "opt-in subgroupRotate butterfly reduction for the BF16 decode/mrow GEMV \
+              (native_bf16_sgrot*; requires caps.subgroup_rotate; overridden by gemv.bf16_dot \
+              when both are enabled)",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemv_subgroup_rotate),
+        set: |t, _, v| t.gemv_subgroup_rotate = v.flag(),
+    },
+    Param {
         family: "gemv_rm",
         name: "enabled",
         kind: Kind::Variant,
@@ -1334,6 +1362,32 @@ pub(crate) static PARAMS: &[Param] = &[
         default: |_, _| Value::Uint(2),
         get: |t, _| Value::Uint(t.i8cm_kq_l_fill_per_cu as u64),
         set: |t, _, v| t.i8cm_kq_l_fill_per_cu = v.usize(),
+    },
+    Param {
+        family: "gemm_bf16cm",
+        name: "enabled",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "opt-in native bfloat16 cooperative-matrix prefill GEMM (native_gemm_warp -DBF16CM; \
+              requires caps.bf16_coopmat)",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemm_bf16cm_enabled),
+        set: |t, _, v| t.gemm_bf16cm_enabled = v.flag(),
+    },
+    Param {
+        family: "gemm_f8cm",
+        name: "enabled",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "opt-in experimental FP8 (E4M3) cooperative-matrix Q8_0 prefill GEMM \
+              (native_gemm_f8cm_q8_0; requires caps.f8_coopmat)",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemm_f8cm_enabled),
+        set: |t, _, v| t.gemm_f8cm_enabled = v.flag(),
     },
     // ── norms and quantization ───────────────────────────────────────────────
     Param {

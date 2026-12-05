@@ -9,7 +9,7 @@
 // actually show up — the current dqblk path pays the SAME dequant-ALU cost f16 pays per dispatch,
 // which is why fp8-dqblk measured 0.73x f16 on RDNA4 (see native_gemm_f8cm_q8_0.comp's header).
 //
-// Gated by INFR_F8_COOPMAT=1 + INFR_F8_PREPACK=1 (adapter.rs `f8cm_ok`'s INFR_F8_PREPACK arm).
+// Gated by gemm_f8cm.enabled=true + INFR_F8_PREPACK=1 (adapter.rs `f8cm_ok`'s INFR_F8_PREPACK arm).
 // `w8` is `[n, k]` E4M3 (1 byte/elem), the SAME row-major [out,in] layout as the Q8_0 source, and
 // (per the adapter's pooled-scratch convention) is always written starting at element 0 — the
 // SOURCE `w_base` offset (fused-QKV slices / stacked-MoE expert offset) applies only to reads of

@@ -8,6 +8,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **Removed legacy `kernels.vulkan.bf16_coopmat` (`INFR_BF16_COOPMAT`) and
+  `kernels.vulkan.f8_coopmat` (`INFR_F8_COOPMAT`) config keys / environment
+  variables**: migrated into the Vulkan tuning table as `gemm_bf16cm.enabled`
+  and `gemm_f8cm.enabled` (both `bool`, default `false`, gated on
+  `caps.bf16_coopmat()` and `caps.f8_coopmat()` respectively). Set them via
+  `INFR_TUNE=gemm_bf16cm.enabled=true` / `INFR_TUNE=gemm_f8cm.enabled=true` or
+  `[kernels.vulkan.tune]`. The old keys are now unknown keys and the old
+  environment variables are no longer read.
 - **`infr_core::backend::Capabilities` has four new public `bool` fields**:
   `bf16_dot` (`VK_KHR_shader_bfloat16`'s `shaderBFloat16DotProduct`), `coopmat2`
   (`VK_NV_cooperative_matrix2` passing the full feature and flexible-dimensions
@@ -93,6 +101,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Opt-in next-gen Vulkan BF16 decode/mrow GEMV variants (`gemv.bf16_dot` and
+  `gemv.subgroup_rotate`) and tuning-table migration for `gemm_bf16cm.enabled` /
+  `gemm_f8cm.enabled`**:
+  - Added `-DUSE_BF16_DOT` builds of `native_gemv_bf16.comp` (`native_bf16_dot`,
+    `native_bf16_dot_res`, `native_mrow_bf16_dot`) using `GL_EXT_bfloat16`
+    native `bf16vec4` BDA loads and `dot(bf16vec4, bf16vec4)` accumulating into
+    `float`, gated behind `gemv.bf16_dot` (default `false`) and
+    `caps.f16 && caps.bf16 && caps.bf16_dot`.
+  - Added `-DUSE_SGROT` builds of `native_gemv_bf16.comp` (`native_bf16_sgrot`,
+    `native_bf16_sgrot_res`, `native_mrow_bf16_sgrot`) replacing `subgroupAdd`
+    with a width-agnostic `GL_KHR_shader_subgroup_rotate` (`subgroupRotate`)
+    butterfly reduction over `gl_SubgroupSize` (8/16/32/64), gated behind
+    `gemv.subgroup_rotate` (default `false`) and `caps.subgroup_rotate`
+    (`gemv.bf16_dot` takes precedence when both are enabled).
+  - Migrated `gemm_bf16cm.enabled` and `gemm_f8cm.enabled` into
+    `crates/infr-vulkan/src/tuning/families.rs` and updated all tuning
+    snapshots.
 - **Vulkan `Q2_0` wide non-coopmat `dp4a` prefill MMQ GEMM (`FMT_Q2_0` in
   `native_gemm_mmq_wide.comp`)**: adds the 4 `native_gemm_mmq_wide_q2_0_*`
   (`128x64` / `128x128` × plain / `-DACT_LO`) SPIR-V builds for Bonsai ternary

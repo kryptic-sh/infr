@@ -1086,6 +1086,18 @@ fn main() {
         ("native_gemv", "native_q8_0", &["-DFMT_Q8_0"]),
         ("native_gemv_bf16", "native_bf16", &[]),
         ("native_gemv_bf16", "native_bf16_res", &["-DUSE_RES"]),
+        ("native_gemv_bf16", "native_bf16_dot", &["-DUSE_BF16_DOT"]),
+        (
+            "native_gemv_bf16",
+            "native_bf16_dot_res",
+            &["-DUSE_BF16_DOT", "-DUSE_RES"],
+        ),
+        ("native_gemv_bf16", "native_bf16_sgrot", &["-DUSE_SGROT"]),
+        (
+            "native_gemv_bf16",
+            "native_bf16_sgrot_res",
+            &["-DUSE_SGROT", "-DUSE_RES"],
+        ),
         (
             "native_gemv",
             "native_iq2xxs",
@@ -1325,6 +1337,16 @@ fn main() {
         // projection formats only; the rest fall back to the tiled GEMM.
         ("native_gemv_mrow", "native_mrow_q8_0", &["-DFMT_Q8_0"]),
         ("native_gemv_bf16", "native_mrow_bf16", &["-DMROW"]),
+        (
+            "native_gemv_bf16",
+            "native_mrow_bf16_dot",
+            &["-DMROW", "-DUSE_BF16_DOT"],
+        ),
+        (
+            "native_gemv_bf16",
+            "native_mrow_bf16_sgrot",
+            &["-DMROW", "-DUSE_SGROT"],
+        ),
         ("native_gemv_mrow", "native_mrow_q4_0", &["-DFMT_Q4_0"]),
         ("native_gemv_mrow", "native_mrow_q4_1", &["-DFMT_Q4_1"]),
         ("native_gemv_mrow", "native_mrow_q5_0", &["-DFMT_Q5_0"]),
@@ -2999,7 +3021,7 @@ fn main() {
         // Row-wise activation quant for the int8-coopmat GEMM's "Idea 2" measurement (whole-K
         // scale instead of per-32-block; see quant_q8_row.comp). Gated by INFR_I8_ROW_SCALE=1.
         ("quant_q8_row", "quant_q8_row", &[]),
-        // fp8 (E4M3) coopmat prefill GEMM, Q8_0 only — gated behind INFR_F8_COOPMAT=1 +
+        // fp8 (E4M3) coopmat prefill GEMM, Q8_0 only — gated behind gemm_f8cm.enabled=true +
         // caps.f8_coopmat (RDNA4 native fp8 WMMA; see adapter.rs `f8cm_ok` / the .comp file's
         // design doc). Default-off; correctness UNVALIDATED on this box (no fp8 coopmat hardware
         // here — compile-checked only), pending an RDNA4 run. Same 256-thread/8-warp warptile as
@@ -3013,11 +3035,11 @@ fn main() {
         ),
         // Row-wise activation quant for the fp8-coopmat GEMM (whole-K amax -> scale = amax/448,
         // range-scales activations into E4M3 before the cast; see quant_f8_row.comp). Gated by
-        // the same INFR_F8_COOPMAT=1 + caps.f8_coopmat as native_gemm_f8cm_q8_0 above.
+        // the same gemm_f8cm.enabled=true + caps.f8_coopmat as native_gemm_f8cm_q8_0 above.
         ("quant_f8_row", "quant_f8_row", &[]),
         // -DPREPACK measurement variant: reads a pre-packed E4M3 weight buffer directly (no
         // in-shader Q8_0 dequant) — tests whether removing the dqblk bottleneck lets fp8 beat f16
-        // (see native_gemm_f8cm_q8_0.comp header). Gated behind INFR_F8_COOPMAT=1 +
+        // (see native_gemm_f8cm_q8_0.comp header). Gated behind gemm_f8cm.enabled=true +
         // INFR_F8_PREPACK=1 (adapter.rs `f8cm_ok`'s INFR_F8_PREPACK arm). Default path (unset) is
         // completely unaffected — these are new, additive SPIR-V entries.
         (
@@ -3032,7 +3054,7 @@ fn main() {
         ),
         // Bakes each Q8_0 32-block's scale into an E4M3 output (decode-once via dqblk), producing
         // the pre-packed weight buffer the PREPACK GEMM variants above read directly. Gated by the
-        // same INFR_F8_COOPMAT=1 + INFR_F8_PREPACK=1.
+        // same gemm_f8cm.enabled=true + INFR_F8_PREPACK=1.
         ("repack_q8_to_f8", "repack_q8_to_f8", &[]),
         (
             "native_gemm_mmq_q4_k",
@@ -3697,7 +3719,7 @@ fn main() {
             &["-DFMT_BF16", "-DNARROW_N"],
         ),
         // NATIVE bf16 cooperative-matrix (WMMA) variant of the SAME production warptile above —
-        // gated behind INFR_BF16_COOPMAT=1 + caps.bf16_coopmat (RDNA4 native bf16 WMMA; see
+        // gated behind gemm_bf16cm.enabled=true + caps.bf16_coopmat (RDNA4 native bf16 WMMA; see
         // adapter.rs `bf16cm_ok` / native_gemm_warp.comp's BF16CM doc). -DBF16CM swaps ONLY the
         // coopmat A/B operand type (float16_t -> bfloat16_t, so FMT_BF16 weights are not
         // narrowed to f16) — every other structural choice (staging, tiling, dqblk, epilogue) is

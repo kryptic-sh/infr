@@ -7,15 +7,30 @@
 // reduce via wave-size-agnostic subgroupAdd + one shared combine across subgroups.
 //
 // Build variants (compiled by build.rs):
-//   * default        : native_bf16      (decode / per-row GEMV)
-//   * -DUSE_RES      : native_bf16_res  (fused residual y = r + x·Wᵀ)
-//   * -DMROW         : native_mrow_bf16 (multi-row 2 <= rows <= 8, weight loaded once per output)
+//   * default                     : native_bf16            (decode / per-row GEMV)
+//   * -DUSE_RES                   : native_bf16_res        (fused residual y = r + x·Wᵀ)
+//   * -DMROW                      : native_mrow_bf16       (multi-row 2 <= rows <= 8)
+//   * -DUSE_BF16_DOT              : native_bf16_dot        (native bfloat16 dot product)
+//   * -DUSE_BF16_DOT -DUSE_RES    : native_bf16_dot_res    (native bfloat16 dot + residual)
+//   * -DUSE_BF16_DOT -DMROW       : native_mrow_bf16_dot   (native bfloat16 dot multi-row)
+//   * -DUSE_SGROT                 : native_bf16_sgrot      (subgroupRotate butterfly reduction)
+//   * -DUSE_SGROT -DUSE_RES       : native_bf16_sgrot_res  (subgroupRotate + residual)
+//   * -DUSE_SGROT -DMROW          : native_mrow_bf16_sgrot (subgroupRotate multi-row)
 #extension GL_KHR_shader_subgroup_basic : require
+#ifdef USE_SGROT
+#extension GL_KHR_shader_subgroup_rotate : require
+#else
 #extension GL_KHR_shader_subgroup_arithmetic : require
+#endif
+#ifdef USE_BF16_DOT
+#extension GL_EXT_bfloat16 : require
+#endif
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_EXT_control_flow_attributes : require
+#ifndef USE_SGROT
 #include "wave64.glsl"
+#endif
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -35,6 +50,14 @@ layout(binding = 2) buffer YB { float y_buf[]; };
 
 // Scalar-base BDA loads (4-byte aligned, matching native_weight_addr.glsl so ACO fuses p.v[0..3]
 // into a single scalar-base global_load_b128 with a 32-bit VGPR byte offset).
+#ifdef USE_BF16_DOT
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ArenaW8Bf16Aligned { bf16vec4 v[2]; };
+layout(buffer_reference, std430, buffer_reference_align = 2) readonly buffer ArenaW8Bf16Odd { bf16vec4 v[2]; };
+
+float dot_bf16_8_native(bf16vec4 w0, bf16vec4 w1, vec4 x0, vec4 x1) {
+    return float(dot(w0, bf16vec4(x0))) + float(dot(w1, bf16vec4(x1)));
+}
+#else
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ArenaW4 { uint v[4]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ArenaW1 { uint v[]; };
 
@@ -72,6 +95,19 @@ float dot_bf16_8(uvec4 w, vec4 x0, vec4 x1) {
     vec4 a = w0 * x0 + w1 * x1;
     return (a.x + a.y) + (a.z + a.w);
 }
+#endif
+
+float subgroup_sum(float v) {
+#ifdef USE_SGROT
+    // Butterfly reduction using VK_KHR_shader_subgroup_rotate (width-agnostic for 8/16/32/64).
+    for (uint delta = gl_SubgroupSize >> 1u; delta > 0u; delta >>= 1u) {
+        v += subgroupRotate(v, delta);
+    }
+    return v;
+#else
+    return subgroupAdd(v);
+#endif
+}
 
 #ifdef MROW
 
@@ -93,6 +129,22 @@ void main() {
     if ((pc.w_base & 1u) == 0u) {
         uint k = t * 8u;
         for (; k + 512u < pc.in_f; k += 1024u) {
+#ifdef USE_BF16_DOT
+            ArenaW8Bf16Aligned pA = ArenaW8Bf16Aligned(row_addr + uint64_t(k << 1u));
+            ArenaW8Bf16Aligned pB = ArenaW8Bf16Aligned(row_addr + uint64_t((k + 512u) << 1u));
+            bf16vec4 wA0 = pA.v[0];
+            bf16vec4 wA1 = pA.v[1];
+            bf16vec4 wB0 = pB.v[0];
+            bf16vec4 wB1 = pB.v[1];
+            uint k4 = k >> 2u;
+            [[unroll]] for (uint r = 0u; r < MR; r++) {
+                if (r < pc.rows) {
+                    uint b = r * in_f4 + k4;
+                    acc[r] += dot_bf16_8_native(wA0, wA1, x4[b], x4[b + 1u])
+                            + dot_bf16_8_native(wB0, wB1, x4[b + 128u], x4[b + 129u]);
+                }
+            }
+#else
             uvec4 wA = load_bf16_8_aligned(row_addr, k);
             uvec4 wB = load_bf16_8_aligned(row_addr, k + 512u);
             vec4 wA0 = vec4(uintBitsToFloat(wA.x << 16u), uintBitsToFloat(wA.x & 0xFFFF0000u),
@@ -112,8 +164,21 @@ void main() {
                     acc[r] += (a.x + a.y) + (a.z + a.w);
                 }
             }
+#endif
         }
         if (k < pc.in_f) {
+#ifdef USE_BF16_DOT
+            ArenaW8Bf16Aligned p = ArenaW8Bf16Aligned(row_addr + uint64_t(k << 1u));
+            bf16vec4 w0 = p.v[0];
+            bf16vec4 w1 = p.v[1];
+            uint k4 = k >> 2u;
+            [[unroll]] for (uint r = 0u; r < MR; r++) {
+                if (r < pc.rows) {
+                    uint b = r * in_f4 + k4;
+                    acc[r] += dot_bf16_8_native(w0, w1, x4[b], x4[b + 1u]);
+                }
+            }
+#else
             uvec4 w = load_bf16_8_aligned(row_addr, k);
             vec4 w0 = vec4(uintBitsToFloat(w.x << 16u), uintBitsToFloat(w.x & 0xFFFF0000u),
                            uintBitsToFloat(w.y << 16u), uintBitsToFloat(w.y & 0xFFFF0000u));
@@ -127,9 +192,22 @@ void main() {
                     acc[r] += (a.x + a.y) + (a.z + a.w);
                 }
             }
+#endif
         }
     } else {
         for (uint k = t * 8u; k < pc.in_f; k += 512u) {
+#ifdef USE_BF16_DOT
+            ArenaW8Bf16Odd p = ArenaW8Bf16Odd(row_addr + uint64_t(k << 1u));
+            bf16vec4 w0 = p.v[0];
+            bf16vec4 w1 = p.v[1];
+            uint k4 = k >> 2u;
+            [[unroll]] for (uint r = 0u; r < MR; r++) {
+                if (r < pc.rows) {
+                    uint b = r * in_f4 + k4;
+                    acc[r] += dot_bf16_8_native(w0, w1, x4[b], x4[b + 1u]);
+                }
+            }
+#else
             uvec4 w = load_bf16_8_odd(row_addr, k);
             vec4 w0 = vec4(
                 uintBitsToFloat(w.x << 16u),
@@ -151,12 +229,13 @@ void main() {
                     acc[r] += (a.x + a.y) + (a.z + a.w);
                 }
             }
+#endif
         }
     }
 
     [[unroll]] for (uint r = 0u; r < MR; r++) {
         if (r < pc.rows) {
-            float sg = subgroupAdd(acc[r]);
+            float sg = subgroup_sum(acc[r]);
             if (subgroupElect()) { part[r * MAX_SG + gl_SubgroupID] = sg; }
         }
     }
@@ -188,29 +267,46 @@ void main() {
     if ((pc.w_base & 1u) == 0u) {
         uint k = t * 8u;
         for (; k + 512u < pc.in_f; k += 1024u) {
-            uvec4 wA = load_bf16_8_aligned(row_addr, k);
-            uvec4 wB = load_bf16_8_aligned(row_addr, k + 512u);
             uint xkA = xbase4 + (k >> 2u);
             vec4 xA0 = x4[xkA];
             vec4 xA1 = x4[xkA + 1u];
             vec4 xB0 = x4[xkA + 128u];
             vec4 xB1 = x4[xkA + 129u];
+#ifdef USE_BF16_DOT
+            ArenaW8Bf16Aligned pA = ArenaW8Bf16Aligned(row_addr + uint64_t(k << 1u));
+            ArenaW8Bf16Aligned pB = ArenaW8Bf16Aligned(row_addr + uint64_t((k + 512u) << 1u));
+            acc += dot_bf16_8_native(pA.v[0], pA.v[1], xA0, xA1)
+                 + dot_bf16_8_native(pB.v[0], pB.v[1], xB0, xB1);
+#else
+            uvec4 wA = load_bf16_8_aligned(row_addr, k);
+            uvec4 wB = load_bf16_8_aligned(row_addr, k + 512u);
             acc += dot_bf16_8(wA, xA0, xA1) + dot_bf16_8(wB, xB0, xB1);
+#endif
         }
         if (k < pc.in_f) {
-            uvec4 wA = load_bf16_8_aligned(row_addr, k);
             uint xkA = xbase4 + (k >> 2u);
+#ifdef USE_BF16_DOT
+            ArenaW8Bf16Aligned pA = ArenaW8Bf16Aligned(row_addr + uint64_t(k << 1u));
+            acc += dot_bf16_8_native(pA.v[0], pA.v[1], x4[xkA], x4[xkA + 1u]);
+#else
+            uvec4 wA = load_bf16_8_aligned(row_addr, k);
             acc += dot_bf16_8(wA, x4[xkA], x4[xkA + 1u]);
+#endif
         }
     } else {
         for (uint k = t * 8u; k < pc.in_f; k += 512u) {
-            uvec4 wA = load_bf16_8_odd(row_addr, k);
             uint xkA = xbase4 + (k >> 2u);
+#ifdef USE_BF16_DOT
+            ArenaW8Bf16Odd pA = ArenaW8Bf16Odd(row_addr + uint64_t(k << 1u));
+            acc += dot_bf16_8_native(pA.v[0], pA.v[1], x4[xkA], x4[xkA + 1u]);
+#else
+            uvec4 wA = load_bf16_8_odd(row_addr, k);
             acc += dot_bf16_8(wA, x4[xkA], x4[xkA + 1u]);
+#endif
         }
     }
 
-    float sg = subgroupAdd(acc);
+    float sg = subgroup_sum(acc);
     if (subgroupElect()) { part[gl_SubgroupID] = sg; }
     barrier();
     if (t == 0u) {

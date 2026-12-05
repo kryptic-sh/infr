@@ -195,8 +195,6 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     let v = &mut p.kernels.vulkan;
     v.coopmat = presence_inv(get, "INFR_NO_COOPMAT");
     v.coopmat_8x8 = presence(get, "INFR_CM_8X8");
-    v.bf16_coopmat = presence(get, "INFR_BF16_COOPMAT");
-    v.f8_coopmat = presence(get, "INFR_F8_COOPMAT");
     v.f8_prepack = presence(get, "INFR_F8_PREPACK");
     v.i8_coopmat = presence(get, "INFR_I8_COOPMAT");
     v.i8_row_scale = presence(get, "INFR_I8_ROW_SCALE");

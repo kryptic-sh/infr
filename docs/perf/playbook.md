@@ -586,7 +586,7 @@ RDNA4, whose +0.65% (below) is within a clock difference.
 
 - **fp8 (E4M3) coopmat GEMM** — full path built + validated on RDNA4 (per-row
   activation range-scaling into E4M3's ±448, warp-tiled to match
-  `native_gemm_warp`, per-row descale). Gated opt-in `INFR_F8_COOPMAT=1` (+
+  `native_gemm_warp`, per-row descale). Gated opt-in `gemm_f8cm.enabled=true` (+
   `INFR_F8_PREPACK=1` for the Q8_0→E4M3 prepack path), default-off. Result:
   - fp8-with-in-shader-dequant = **0.73×** f16 (pays the SAME Q8_0 dequant f16
     pays, then adds an activation-scale pass + a descale epilogue).
@@ -626,7 +626,7 @@ RDNA4, whose +0.65% (below) is within a clock difference.
   experimental/driconf-gated). Run:
   `radv_cooperative_matrix2_nv=true cargo run --release -p infr-vulkan --example coopmat2_test`.
 - **bf16 coopmat GEMM** — `native_gemm_warp.comp` `-DBF16CM` variant
-  (`INFR_BF16_COOPMAT=1`, default-off): the PRODUCTION warptile with
+  (`gemm_bf16cm.enabled=true`, default-off): the PRODUCTION warptile with
   `bfloat16_t` operands instead of `float16_t` (a `CMTYPE` macro; default build
   byte-identical, verified via .spv md5), reading bf16 weights exactly (never
   narrowed to f16). Its value is **precision faithfulness** — preserves bf16's

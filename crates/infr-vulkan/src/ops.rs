@@ -902,8 +902,15 @@ pub(crate) mod tests {
                                   (a cluster-32 twin under VW_HALVES), then allow its opcode here";
         // Kernels written for any subgroup width, read for it: `moe_topk.comp` reduces with
         // subgroupMax/Min, picks a lane with subgroupElect and walks `gl_NumSubgroups` partials,
-        // none of which assumes 32 lanes; `wave64_probe.comp` reads the real subgroups on purpose.
-        const WIDTH_AGNOSTIC: &[&str] = &["moe_topk", "wave64_probe"];
+        // none of which assumes 32 lanes; `wave64_probe.comp` reads the real subgroups on purpose;
+        // `native_bf16_sgrot*` / `native_mrow_bf16_sgrot` reduce with a `subgroupRotate` butterfly
+        // over `gl_SubgroupSize` and walk `gl_NumSubgroups` partials (handling 8/16/32/64 natively).
+        const WIDTH_AGNOSTIC: &[&str] = &[
+            "moe_topk",
+            "wave64_probe",
+            "native_bf16_sgrot",
+            "native_mrow_bf16_sgrot",
+        ];
 
         let (mut covered, mut agnostic, mut coopmat) = (0, 0, 0);
         for entry in std::fs::read_dir(env!("OUT_DIR")).expect("OUT_DIR") {

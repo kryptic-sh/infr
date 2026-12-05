@@ -148,7 +148,6 @@ f16 = true
 i8_dot = true
 coopmat_8x8 = false # Intel Arc XMX 8x8x16 opt-in
 i8_coopmat = false
-bf16_coopmat = false
 force_wave64 = false # testing only: run the wave64 (AMD GCN) path on a wave32 device
 
 # GEMM / GEMV tiers.
@@ -186,6 +185,20 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # Output rows per workgroup for native_gemv_kq_warp and its verify twin (2 or 4).
 # Default: 2.
 # "gemv.kq_warp_rows" = 2
+# Opt-in native bfloat16 dot-product BF16 decode/mrow GEMV (native_bf16_dot*;
+# requires caps.f16 && caps.bf16 && caps.bf16_dot; beats gemv.subgroup_rotate).
+# Default: false.
+# "gemv.bf16_dot" = false
+# Opt-in subgroupRotate butterfly reduction for the BF16 decode/mrow GEMV
+# (native_bf16_sgrot*; requires caps.subgroup_rotate).
+# Default: false.
+# "gemv.subgroup_rotate" = false
+# Opt-in native bfloat16 cooperative-matrix prefill GEMM (requires caps.bf16_coopmat).
+# Default: false.
+# "gemm_bf16cm.enabled" = false
+# Opt-in experimental FP8 (E4M3) cooperative-matrix Q8_0 prefill GEMM
+# (requires caps.f8_coopmat). Default: false.
+# "gemm_f8cm.enabled" = false
 # Wide, register-cached non-coopmat dp4a prefill MMQ GEMM tile
 # (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q8_0, Q2_0, plain and -DACT_LO):
 # off, 128x64, or 128x128. Default: off (128x64 on NVIDIA MX550 via

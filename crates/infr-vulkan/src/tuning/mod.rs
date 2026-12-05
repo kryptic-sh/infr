@@ -305,6 +305,14 @@ pub(crate) struct Tuning {
     /// `gemv.kq_warp_rows`: output rows per workgroup of `native_gemv_kq_warp` and its verify twin
     /// (2 or 4).
     pub gemv_kq_warp_rows: usize,
+    /// `gemv.bf16_dot`: opt-in native bfloat16 dot-product decode/mrow GEMV (`native_bf16_dot*`,
+    /// requires `caps.f16 && caps.bf16 && caps.bf16_dot`; takes precedence over
+    /// `gemv.subgroup_rotate` when both are enabled).
+    pub gemv_bf16_dot: bool,
+    /// `gemv.subgroup_rotate`: opt-in `subgroupRotate` butterfly reduction for the BF16 decode/mrow
+    /// GEMV (`native_bf16_sgrot*`, requires `caps.subgroup_rotate`; overridden by `gemv.bf16_dot`
+    /// when both are enabled).
+    pub gemv_subgroup_rotate: bool,
     /// `gemv_rm.*`: the multi-output-row decode GEMV.
     pub gemv_rm_enabled: bool,
     pub gemv_rm_rows: u32,
@@ -382,6 +390,12 @@ pub(crate) struct Tuning {
     /// `gemm_i8cm_kq.*`: the int8 cooperative-matrix K-quant prefill GEMM.
     pub i8cm_kq_enabled: bool,
     pub i8cm_kq_l_fill_per_cu: usize,
+    /// `gemm_bf16cm.enabled`: opt-in native bfloat16 cooperative-matrix prefill GEMM
+    /// (`native_gemm_warp -DBF16CM`, requires `caps.bf16_coopmat()`).
+    pub gemm_bf16cm_enabled: bool,
+    /// `gemm_f8cm.enabled`: opt-in experimental FP8 (E4M3) cooperative-matrix Q8_0 prefill GEMM
+    /// (`native_gemm_f8cm_q8_0`, requires `caps.f8_coopmat()`).
+    pub gemm_f8cm_enabled: bool,
     /// `gemm.kq_fma`: the fp32 K-quant prefill GEMM for devices without an accelerated int8 dot
     /// (`native_gemm_kq_fma.comp`).
     pub gemm_kq_fma: bool,

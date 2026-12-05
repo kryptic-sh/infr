@@ -3614,7 +3614,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// fp8 (E4M3) cooperative-matrix (WMMA) prefill GEMM for Q8_0 weights — gated by the adapter
-    /// behind `INFR_F8_COOPMAT=1` + `caps.f8_coopmat` (see `native_gemm_f8cm_q8_0.comp` for the
+    /// behind `gemm_f8cm.enabled=true` + `caps.f8_coopmat` (see `native_gemm_f8cm_q8_0.comp` for the
     /// design doc: this is the SAME 256-thread/8-warp warptile as `native_gemm_warp`'s f16 GEMM,
     /// fp8-typed — a DIRECT matmul, no per-block int rescale like `matmul_i8cm_q8_0` needs). `qa`
     /// is the PRE-SCALED fp8 activation buffer from `quant_f8_row` (E4M3's range is tiny — raw f32
@@ -3672,7 +3672,7 @@ impl<'a> Recorder<'a> {
 
     /// NATIVE bf16 cooperative-matrix (WMMA) prefill GEMM: `c = a · Wᵀ`, `a` f32 activations, `w`
     /// raw bf16 weight (native_decode.glsl FMT_BF16), gated by the adapter behind
-    /// `INFR_BF16_COOPMAT=1` + `caps.bf16_coopmat`. This is the `-DBF16CM` build of the SAME
+    /// `gemm_bf16cm.enabled=true` + `caps.bf16_coopmat`. This is the `-DBF16CM` build of the SAME
     /// production `native_gemm_warp.comp` kernel `native_gemm_warp_bf16` (the f16-operand path)
     /// uses — only the coopmat A/B operand type differs (bfloat16_t, so FMT_BF16 weights are not
     /// narrowed to f16); staging/tiling/epilogue are byte-for-byte the same tuned warptile, so this
@@ -3739,7 +3739,7 @@ impl<'a> Recorder<'a> {
     /// `f8cm_ok`'s INFR_F8_PREPACK arm), so no `w_base` parameter is needed (the push constant's
     /// `w_base` field is unused under `-DPREPACK`, kept at 0 only to share the push-const layout).
     /// `c` is `ceil(m/64)*64` rows, same convention as `matmul_f8cm_q8_0`. Gated by
-    /// `INFR_F8_COOPMAT=1` + `INFR_F8_PREPACK=1`. Correctness UNVALIDATED on hardware without fp8
+    /// `gemm_f8cm.enabled=true` + `INFR_F8_PREPACK=1`. Correctness UNVALIDATED on hardware without fp8
     /// coopmat.
     #[allow(clippy::too_many_arguments)]
     pub fn matmul_f8cm_q8_0_prepacked(
@@ -3791,7 +3791,7 @@ impl<'a> Recorder<'a> {
     /// the usual element-offset convention into it (fused-QKV slices / stacked-MoE expert offset);
     /// `w8` is written starting at element 0 (the caller's pooled per-shape scratch — see
     /// adapter.rs `f8cm_ok`'s INFR_F8_PREPACK arm). `w8` is `[n, k]` E4M3, 1 byte/elem. Gated by
-    /// `INFR_F8_COOPMAT=1` + `INFR_F8_PREPACK=1`. Repacks EVERY call (no cross-call weight cache)
+    /// `gemm_f8cm.enabled=true` + `INFR_F8_PREPACK=1`. Repacks EVERY call (no cross-call weight cache)
     /// — a real deployment would cache the repack at load time; this is a per-op profiling
     /// isolation path.
     pub fn repack_q8_to_f8(
@@ -4783,9 +4783,13 @@ impl<'a> Recorder<'a> {
     ) {
         // bf16 decode where `gemv.kq_fma` is on: the dedicated reduction GEMV measured about 5x
         // the generic dequant GEMV's bandwidth on the device that parameter defaults on for.
+        // Skip this shortcut when an opt-in native_gemv_bf16 variant (`gemv.bf16_dot` or
+        // `gemv.subgroup_rotate`) is active so the opt-in kernel is actually dispatched.
         if rows == 1
             && self.tuning().gemv_kq_fma
             && dtype == infr_core::DType::Bf16
+            && crate::gemm::bf16_gemv_variant(self.be.caps(), self.tuning())
+                == crate::gemm::Bf16GemvVariant::Default
             && w_base.is_multiple_of(2)
             && out_f <= Self::MAX_GROUP_COUNT_X as usize
         {
@@ -4854,8 +4858,20 @@ impl<'a> Recorder<'a> {
     ) {
         assert_native_k("linear_native_at", in_f);
         self.label_gemv("gemv_streamed", rows, in_f, out_f);
-        let (name, spv) =
-            crate::gemm::native_streamed_build_spv(dtype, false).expect("native streamed GEMV spv");
+        let (name, spv, math) = if dtype == infr_core::DType::Bf16 {
+            let v = crate::gemm::bf16_gemv_variant(self.be.caps(), self.tuning());
+            let (name, spv) = crate::gemm::native_bf16_build_spv(v, false);
+            let math = if v == crate::gemm::Bf16GemvVariant::Bf16Dot {
+                Math::Bf16Operand
+            } else {
+                Math::F32
+            };
+            (name, spv, math)
+        } else {
+            let (name, spv) = crate::gemm::native_streamed_build_spv(dtype, false)
+                .expect("native streamed GEMV spv");
+            (name, spv, Math::F32)
+        };
         let k = self.be.kernel(name, spv, 3, 24);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -4870,7 +4886,7 @@ impl<'a> Recorder<'a> {
         // lm_head/embed); the always-on check is `false` for every current model, taking the
         // literal single dispatch below unchanged.
         if bda_gemv_needs_chunk(dtype, in_f, out_f, w_base, self.chunk_caps()) {
-            self.math(Math::F32);
+            self.math(math);
             self.dispatch_gemv_chunked(
                 k,
                 dtype,
@@ -4896,7 +4912,7 @@ impl<'a> Recorder<'a> {
         }
         // Binding 0 = `x` (small filler, unread by the STREAMED shader); 1 = x; 2 = y (the sole
         // write, kept LAST so `dispatch_wide`'s tail-n_out split marks it the write).
-        self.math(Math::F32);
+        self.math(math);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
@@ -4953,7 +4969,20 @@ impl<'a> Recorder<'a> {
         self.label_gemv("mrow_streamed", rows, in_f, out_f);
         self.be
             .note_linear_tier(crate::LinearTierEvent::MrowDequant);
-        let (name, spv) = crate::gemm::native_mrow_spv(dtype).expect("native mrow streamed spv");
+        let (name, spv, math) = if dtype == infr_core::DType::Bf16 {
+            let v = crate::gemm::bf16_gemv_variant(self.be.caps(), self.tuning());
+            let (name, spv) = crate::gemm::native_mrow_bf16_spv(v);
+            let math = if v == crate::gemm::Bf16GemvVariant::Bf16Dot {
+                Math::Bf16Operand
+            } else {
+                Math::F32
+            };
+            (name, spv, math)
+        } else {
+            let (name, spv) =
+                crate::gemm::native_mrow_spv(dtype).expect("native mrow streamed spv");
+            (name, spv, Math::F32)
+        };
         let k = self.be.kernel(name, spv, 3, 24);
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
@@ -4962,7 +4991,7 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
-        self.math(Math::F32);
+        self.math(math);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
@@ -5519,10 +5548,22 @@ impl<'a> Recorder<'a> {
                 }
             }
         }
-        let (name, spv) = crate::gemm::native_streamed_build_spv(dtype, true)
-            .expect("native streamed GEMV res spv");
+        let (name, spv, math) = if dtype == infr_core::DType::Bf16 {
+            let v = crate::gemm::bf16_gemv_variant(self.be.caps(), self.tuning());
+            let (name, spv) = crate::gemm::native_bf16_build_spv(v, true);
+            let math = if v == crate::gemm::Bf16GemvVariant::Bf16Dot {
+                Math::Bf16Operand
+            } else {
+                Math::F32
+            };
+            (name, spv, math)
+        } else {
+            let (name, spv) = crate::gemm::native_streamed_build_spv(dtype, true)
+                .expect("native streamed GEMV res spv");
+            (name, spv, Math::F32)
+        };
         let k = self.be.kernel(name, spv, 4, 24);
-        self.math(Math::F32);
+        self.math(math);
         self.dispatch_wide(k, &bufs, 1, &push, (rows * out_f) as u32);
     }
 

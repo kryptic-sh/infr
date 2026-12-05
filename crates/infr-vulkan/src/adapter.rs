@@ -7133,7 +7133,7 @@ fn quant_linear(
             // fp8 (E4M3) cooperative-matrix (WMMA) prefill GEMM — Q8_0 only
             // (crates/infr-vulkan/shaders/native_gemm_f8cm_q8_0.comp). `caps.f8_coopmat` is
             // hardware enumeration only (RDNA4/Navi44 confirmed, see lib.rs `has_f8_coopmat`);
-            // this dispatch ALSO requires `INFR_F8_COOPMAT=1` (default off) because — unlike
+            // this dispatch ALSO requires `gemm_f8cm.enabled = true` (default off) because — unlike
             // `i8cm_ok` below — this kernel hasn't been run/measured on real fp8-coopmat
             // hardware at all yet (this dev box has none), so the opt-in stays until an RDNA4
             // pass validates correctness. Checked AHEAD of `i8cm_ok`: both are Q8_0-only
@@ -7152,7 +7152,7 @@ fn quant_linear(
             let f8cm_ok = matches!(dt, infr_core::DType::Q8_0)
                 && be_.caps().f8_coopmat()
                 && (f8_wide || f8_narrow)
-                && be_.cfg().kernels.vulkan.f8_coopmat;
+                && be_.tuning().gemm_f8cm_enabled;
             // `i8_coopmat_ready` is `caps.i8_coopmat()` AND the `INFR_I8_COOPMAT=1` opt-in
             // AND the accumulator-layout known-answer probe at init having recognised this
             // driver's layout (see `VulkanBackend::verify_i8_coopmat_layout`): the kernel's
@@ -7166,7 +7166,7 @@ fn quant_linear(
             // coopmat A/B operand type differs, so it should match that kernel's speed while
             // keeping bf16's full exponent range. `caps.bf16_coopmat` is hardware enumeration
             // only (RDNA4/Navi44 confirmed, see lib.rs `has_bf16_coopmat`); this dispatch ALSO
-            // requires `INFR_BF16_COOPMAT=1` (default off) because this variant hasn't been
+            // requires `gemm_bf16cm.enabled = true` (default off) because this variant hasn't been
             // run/measured on real bf16-coopmat hardware at all yet (this dev box has none), so
             // the opt-in stays until an RDNA4 pass validates correctness. Default behavior
             // (unset) is completely unaffected: Bf16 keeps routing through the existing
@@ -7180,7 +7180,7 @@ fn quant_linear(
             let bf16cm_ok = matches!(dt, infr_core::DType::Bf16)
                 && be_.caps().bf16_coopmat()
                 && (bf16cm_wide || bf16cm_narrow)
-                && be_.cfg().kernels.vulkan.bf16_coopmat;
+                && be_.tuning().gemm_bf16cm_enabled;
             let i8cm_kq_tile = if be_.i8cm_kq_ready() {
                 i8cm_kq_choice(
                     dt,
@@ -7213,7 +7213,7 @@ fn quant_linear(
                 let qa = pooled(pool, be_, "f8cm_qa", m * in_f)?;
                 let srow = pooled(pool, be_, "f8cm_srow", m * 4)?;
                 rec.quant_f8_row(xb, pool[&qa].as_ref(), pool[&srow].as_ref(), m, in_f);
-                // INFR_F8_PREPACK=1 (requires INFR_F8_COOPMAT=1 too, since it only takes
+                // INFR_F8_PREPACK=1 (requires gemm_f8cm.enabled=true too, since it only takes
                 // effect inside this arm): bakes the Q8_0 block scale into an E4M3 weight
                 // buffer ONCE via `repack_q8_to_f8`, then the GEMM's Bs staging reads that
                 // buffer DIRECTLY — no in-shader dqblk. Isolates whether removing the

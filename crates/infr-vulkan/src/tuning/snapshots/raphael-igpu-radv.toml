@@ -1,6 +1,6 @@
 device = "AMD Ryzen 5 7600 6-Core Processor (RADV RAPHAEL_MENDOCINO) (AmdRdna2, MESA_RADV, integrated)"
 match = "vendor=amd arch=AmdRdna2 driver=MESA_RADV integrated=true device_id=0x164e cu=2 subgroup=32-64 driver_version=0x6403005"
-hash = "f900fa69"
+hash = "f8dea1c6"
 rows = [
   "radv-igpu-flash-min-rows [class row, maintainer] sets attn_flash.min_rows",
 ]
@@ -43,6 +43,8 @@ rows = [
 "mmv_mw.q2_warp" = { value = "off", source = "default" }
 "mmv_mrow.min_elems" = { value = "8388608", source = "default" }
 "mmv_mrow.min_m" = { value = "3", source = "default" }
+"mmv_mrow.narrow_max_m" = { value = "4", source = "default" }
+"mmv_mrow.max_m" = { value = "16", source = "default" }
 "mmv_mrow.max_out_f" = { value = "65536", source = "default" }
 "mmv_mrow.wide_out_f_max" = { value = "65536", source = "default" }
 "mmv_mrow.m16_wide_out_f_max" = { value = "65536", source = "default" }
@@ -81,6 +83,9 @@ rows = [
 "attn_mrows.min_kv" = { value = "8192", source = "default" }
 "mla.sg_width" = { value = "32", source = "fixed" }
 "moe.small_m" = { value = "8", source = "default" }
+"moe_mmq.bm32_max_avg_rows" = { value = "24", source = "default" }
+"moe_mmq.wide_bn_max_k" = { value = "1024", source = "default" }
+"moe_mmq.wide_bn_small_tile" = { value = "true", source = "default" }
 "queue.family" = { value = "graphics", source = "default" }
 "submit.initial_dispatches" = { value = "128", source = "default" }
 "submit.budget_ms" = { value = "250", source = "default" }
@@ -89,9 +94,17 @@ rows = [
 "split_k.fixed_grid" = { value = "128", source = "default" }
 "split_k.fill_per_cu" = { value = "4", source = "default" }
 "split_k.scale_by_cu" = { value = "false", source = "default" }
+"split_k.min_k" = { value = "1024", source = "default" }
+"split_k.max_splits" = { value = "8", source = "default" }
+"gemm_warp.bm32_max_m" = { value = "24", source = "default" }
+"gemm_warp.bm16_max_m" = { value = "16", source = "default" }
+"gemm_warp.wide_min_grid" = { value = "128", source = "default" }
+"gemm_warp.wide_tile" = { value = "false", source = "default" }
+"gemm_warp.direct_a" = { value = "false", source = "default" }
 "gemm.kq_fma" = { value = "false", source = "default" }
 "gemm.kq_fma_split_k" = { value = "true", source = "default" }
 "gemm.dp4a_kq" = { value = "true", source = "default" }
+"gemm.dp4a_kq_min_rows" = { value = "64", source = "default" }
 "gemm.mmq_lo" = { value = "false", source = "default" }
 "gemm.mmq_wide" = { value = "off", source = "default" }
 "gemm.mmq_wide_min_m" = { value = "65", source = "default" }

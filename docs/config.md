@@ -530,15 +530,15 @@ Built-in rows set `nr2` on integrated Intel Xe1 under Mesa ANV
 (`intel-xe-lp-anv-integrated-mmv-q2-warp`) and `k16_nr1` on the NVIDIA MX550
 (`nvidia-mx550-mmv-q2-warp`).
 
-`mmv_mrow.min_elems`, `mmv_mrow.min_m`, `mmv_mrow.max_out_f`,
-`mmv_mrow.wide_out_f_max` and `mmv_mrow.m16_wide_out_f_max` set the entry gates
-and band width ceilings for the multi-row GEMV (`native_mmv_mrow_*` for int8 on
-devices with an int8 dot, and `native_gemv_mrow` for float); a shape in the
-2..=8 multi-row band that misses an int8 gate keeps the dequantizing float
-multi-row GEMV (`native_gemv_mrow`), while a shape outside its band (`m = 5..=8`
-with `out_f > wide_out_f_max`, or `m = 9..=16` with
-`out_f > m16_wide_out_f_max`) or in the 9..=16 band that misses an int8 gate
-falls through to the tiled GEMM:
+`mmv_mrow.min_elems`, `mmv_mrow.min_m`, `mmv_mrow.narrow_max_m`,
+`mmv_mrow.max_m`, `mmv_mrow.max_out_f`, `mmv_mrow.wide_out_f_max` and
+`mmv_mrow.m16_wide_out_f_max` set the entry gates and band width ceilings for
+the multi-row GEMV (`native_mmv_mrow_*` for int8 on devices with an int8 dot,
+and `native_gemv_mrow` for float); a shape in the 2..=8 multi-row band that
+misses an int8 gate keeps the dequantizing float multi-row GEMV
+(`native_gemv_mrow`), while a shape outside its band (`m > narrow_max_m` with
+`out_f > wide_out_f_max` or `out_f > m16_wide_out_f_max`, or `m > max_m`) or in
+the 9..=16 band that misses an int8 gate falls through to the tiled GEMM:
 
 - `mmv_mrow.min_elems` is the fewest weight elements (`in_f * out_f`) that take
   the int8 multi-row GEMV (`0` removes the floor). Default: `8388608` (8M),
@@ -551,6 +551,12 @@ falls through to the tiled GEMM:
   to `2` by `intel-xe-lp-anv-integrated-mrow-int8-small`,
   `amd-proprietary-rdna2-integrated-mrow-int8-small`, and
   `nvidia-mx550-mrow-int8-small`.
+- `mmv_mrow.narrow_max_m` (`1..=16`) is the max token rows `m` taking the narrow
+  multi-row GEMV sub-band at any output width before `wide_out_f_max` /
+  `m16_wide_out_f_max` apply. Default: `4`.
+- `mmv_mrow.max_m` (`2..=16`) is the max token rows `m` admitted to the
+  multi-row GEMV bands (setting `8` disables the 9..=16 two-slice int8 band).
+  Default: `16`.
 - `mmv_mrow.max_out_f` is the strict upper bound on output width
   (`out_f < max_out_f`; `max` removes the ceiling, `0` turns the int8 multi-row
   GEMV off). Default: `65536` (keeps vocab-sized `lm_head` projections on the
@@ -830,15 +836,57 @@ and the routed experts' GEMMs do not read it. The accuracy and the prefill cost
 measured are in [`gpu-tolerance.md`](gpu-tolerance.md), "Two int8 codes per
 activation".
 
-`gemm.dp4a_kq` runs the non-coopmat tier's Q4_K, Q5_K and Q6_K prefill GEMMs
-above the dp4a tile's row floor (`DP4A_KQ_MIN_ROWS` in the Vulkan adapter) on
-the register-blocked int8-dot GEMM (`native_gemm_dp4a_kq`) wherever its shape
-contract holds; off, they take the per-dtype `native_gemm_mmq_*` tile instead,
-on one int8 code or on two (`gemm.mmq_lo`) alike. Default: on, except on
-integrated Intel Xe1 under Mesa ANV (`intel-xe-lp-anv-integrated-no-dp4a-kq`)
-and on the NVIDIA MX550 (`nvidia-mx550-no-dp4a-kq`), where table rows turn it
-off. `INFR_TUNE=gemm.dp4a_kq=false` turns it off everywhere; it has no older
-spelling.
+`gemm.dp4a_kq` and `gemm.dp4a_kq_min_rows` control the non-coopmat tier's Q4_K,
+Q5_K and Q6_K prefill GEMMs on the register-blocked int8-dot GEMM
+(`native_gemm_dp4a_kq`) wherever its shape contract holds and
+`m > gemm.dp4a_kq_min_rows` (`1..=4096`, default `64`); at or below that row
+floor, or with `gemm.dp4a_kq = false`, they take the per-dtype
+`native_gemm_mmq_*` tile instead, on one int8 code or on two (`gemm.mmq_lo`)
+alike. Default: `gemm.dp4a_kq = true` (except on integrated Intel Xe1 under Mesa
+ANV via `intel-xe-lp-anv-integrated-no-dp4a-kq` and on the NVIDIA MX550 via
+`nvidia-mx550-no-dp4a-kq`, where table rows turn it off) and
+`gemm.dp4a_kq_min_rows = 64`. `INFR_TUNE=gemm.dp4a_kq=false` turns it off
+everywhere; it has no older spelling.
+
+`gemm_warp.bm32_max_m`, `gemm_warp.bm16_max_m`, `gemm_warp.wide_min_grid`,
+`gemm_warp.wide_tile`, and `gemm_warp.direct_a` control tile selection for the
+cooperative-matrix warp prefill GEMM (`native_gemm_warp`):
+
+- `gemm_warp.bm32_max_m` (`0..=256`, default `24`) is the max token rows `m`
+  selecting the `BM=32` tile over `BM=64` (`0` disables `BM=32`;
+  `kernels.vulkan.small_bm = false` also forces `BM=64`).
+- `gemm_warp.bm16_max_m` (`0..=256`, default `16`) is the max token rows `m`
+  selecting the `BM=16` tile over `BM=32` within the `BM=32` band (`0` disables
+  `BM=16`; `kernels.vulkan.bm16 = false` also forces `BM=32`).
+- `gemm_warp.wide_min_grid` (`0..=65536`, default `128`) is the minimum `BN=256`
+  tile grid count before taking the wide `BN=256` tile instead of narrow
+  `BN=128`.
+- `gemm_warp.wide_tile` (default `false`) enables the wide `BN=256` `A_GLOBAL`
+  tile when its grid reaches `gemm_warp.wide_min_grid`
+  (`kernels.vulkan.gemm_wide_tile = true` also enables it).
+- `gemm_warp.direct_a` (default `false`) fuses the `store_f16` pass into the
+  warp GEMM by reading f32 activations directly and casting to f16 in shared
+  memory (`kernels.vulkan.gemm_direct_a = true` also enables it).
+
+`split_k.min_k` (`128..=65536`, default `1024`) and `split_k.max_splits`
+(`1..=32`, default `8`) set the minimum input width `k` eligible for coopmat
+prefill GEMM split-K and the maximum K split count (`1` disables split-K),
+alongside `split_k.fixed_grid`, `split_k.fill_per_cu`, and
+`split_k.scale_by_cu`.
+
+`moe_mmq.bm32_max_avg_rows`, `moe_mmq.wide_bn_max_k`, and
+`moe_mmq.wide_bn_small_tile` control tile selection for batched MoE expert MMQ
+GEMMs (`native_gemm_mmq_*_xp*`):
+
+- `moe_mmq.bm32_max_avg_rows` (`0..=256`, default `24`) is the max average rows
+  per active expert (`rows * n_used / n_expert`) selecting `BM=32` over `BM=64`
+  (`0` disables `BM=32`).
+- `moe_mmq.wide_bn_max_k` (`0..=65536`, default `1024`) is the max input width
+  `k` for the `BM=64` expert tile to take the wide `BN=128` kernel (`_xp128`) on
+  `Q4_K`/`Q6_K` (`0` disables `BM=64` wide-N).
+- `moe_mmq.wide_bn_small_tile` (default `true`) controls whether the `BM=32`
+  expert tile is eligible for the wide `BN=128` kernel (`_xp32w`) on
+  `Q4_K`/`Q6_K`.
 
 `gemm.mmq_wide` and `gemm.mmq_wide_min_m` select the wide, register-cached,
 bank-conflict-free non-coopmat dp4a prefill MMQ GEMM (`native_gemm_mmq_wide`:

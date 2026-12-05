@@ -108,6 +108,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Exposed 13 Vulkan kernel-shape and dispatch-threshold tuning parameters
+  (`B-TUNABLE-KERNEL-SHAPES`, Slice 1)**:
+  - `gemm_warp.{bm32_max_m, bm16_max_m, wide_min_grid, wide_tile, direct_a}`
+    (defaults `24`, `16`, `128`, `false`, `false`), honoring existing
+    `VulkanCfg` escape hatches (`small_bm`, `bm16`, `gemm_wide_tile`,
+    `gemm_direct_a`).
+  - `gemm.dp4a_kq_min_rows` (`1..=4096`, default `64`).
+  - `mmv_mrow.{narrow_max_m, max_m}` (`1..=16` default `4`, `2..=16` default
+    `16`).
+  - `moe_mmq.{bm32_max_avg_rows, wide_bn_max_k, wide_bn_small_tile}` (defaults
+    `24`, `1024`, `true`).
+  - `split_k.{min_k, max_splits}` (`128..=65536` default `1024`, `1..=32`
+    default `8`).
+  - All defaults match the prior hardcoded constants verbatim so existing GPU
+    behavior is unchanged unless overridden via `table.toml`, config, or
+    `INFR_TUNE`.
 - **1-warp int8 `dp4a` `Q2_0` decode GEMV + MTP-verify twin (`mmv_mw.q2_warp`)
   and branchless `NW`/`NW2` + `ARM_NO_MIN` `native_mmv_mrow` optimization**:
   - Upgraded `native_mmv_mrow.comp` with branchless aligned `NW`/`NW2` loads in

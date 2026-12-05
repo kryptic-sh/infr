@@ -652,26 +652,35 @@ const MMV_MIN_ELEMS: usize = 48 << 20;
 const fn mrow_bands(
     wide_out_f_max: usize,
     m16_wide_out_f_max: usize,
+    narrow_max_m: usize,
+    max_m: usize,
 ) -> [infr_core::tier::MultiRowBand; 2] {
+    let band0_max = if max_m < 8 { max_m } else { 8 };
+    let band0_narrow = if narrow_max_m < band0_max {
+        narrow_max_m
+    } else {
+        band0_max
+    };
+    let band1_narrow = if narrow_max_m >= 9 { narrow_max_m } else { 0 };
     [
         infr_core::tier::MultiRowBand {
             min_m: 2,
-            max_m: 8,
-            narrow_max_m: 4,
+            max_m: band0_max,
+            narrow_max_m: band0_narrow,
             wide_out_f_max,
             out_f_max: usize::MAX,
         },
         infr_core::tier::MultiRowBand {
             min_m: 9,
-            max_m: 16,
-            narrow_max_m: 0,
+            max_m,
+            narrow_max_m: band1_narrow,
             wide_out_f_max: m16_wide_out_f_max,
             out_f_max: usize::MAX,
         },
     ]
 }
 
-const MROW_BANDS: [infr_core::tier::MultiRowBand; 2] = mrow_bands(65536, 65536);
+const MROW_BANDS: [infr_core::tier::MultiRowBand; 2] = mrow_bands(65536, 65536, 4, 16);
 /// Index of the m = 2..=8 band in [`MROW_BANDS`].
 const MROW_BAND: usize = 0;
 /// Index of the m = 9..=16 int8 band in [`MROW_BANDS`].
@@ -1308,17 +1317,42 @@ fn split_k_chunk_count_cap(span: usize, chunk: usize) -> usize {
 ///
 /// `window` is [`split_k_window`]: a GEMM whose plain tile grid is below that many workgroups
 /// splits, aiming at twice it.
-fn split_k_plan(m: usize, in_f: usize, out_f: usize, window: usize) -> usize {
+fn split_k_plan(
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    window: usize,
+    min_k: usize,
+    max_splits: usize,
+) -> usize {
     let narrow_grid = m.div_ceil(64) * (out_f / 128).max(1);
     let below = window;
-    if out_f.is_multiple_of(128) && in_f >= 1024 && narrow_grid < below {
+    if out_f.is_multiple_of(128) && in_f >= min_k && narrow_grid < below {
         (below.saturating_mul(2) / narrow_grid)
             .checked_next_power_of_two()
             .unwrap_or(usize::MAX)
-            .clamp(1, 8)
+            .clamp(1, max_splits)
     } else {
         1
     }
+}
+
+/// [`split_k_plan`] evaluated from `t`'s resolved tuning parameters and `compute_units`.
+fn split_k_plan_for(
+    t: &crate::tuning::Tuning,
+    compute_units: u32,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+) -> usize {
+    split_k_plan(
+        m,
+        in_f,
+        out_f,
+        split_k_window(t, compute_units),
+        t.split_k_min_k,
+        t.split_k_max_splits,
+    )
 }
 
 /// [`split_k_plan`]'s window: `max(split_k.fixed_grid, split_k.fill_per_cu · compute_units)`
@@ -1338,17 +1372,12 @@ fn split_k_window(t: &crate::tuning::Tuning, compute_units: u32) -> usize {
         .max(t.split_k_fill_per_cu.saturating_mul(cu))
 }
 
-/// [`split_k_window`] on `be_`'s device.
-fn split_k_device_window(be_: &VulkanBackend) -> usize {
-    split_k_window(be_.tuning(), be_.caps().compute_units)
-}
-
 impl VulkanBackend {
     /// How many K splits the split-K warptile takes for an `m` x `in_f` → `out_f` prefill GEMM on
     /// this device (1 = none): `split_k_plan` at this device's compute-unit window, the decision
     /// the `Op::Linear` dispatch consults. Public so a route test reads it instead of restating it.
     pub fn split_k_splits(&self, m: usize, in_f: usize, out_f: usize) -> usize {
-        split_k_plan(m, in_f, out_f, split_k_device_window(self))
+        split_k_plan_for(self.tuning(), self.caps().compute_units, m, in_f, out_f)
     }
 }
 
@@ -1425,7 +1454,7 @@ fn native_warp_gemm(
     // time with no tail guard, so an `in_f` that is only a multiple of 32 must take
     // `matmul_native_off`, which falls back to a BK=32 tile.
     let k64 = in_f.is_multiple_of(64);
-    let direct_a = be_.cfg().kernels.vulkan.gemm_direct_a;
+    let direct_a = be_.tuning().gemm_warp_direct_a || be_.cfg().kernels.vulkan.gemm_direct_a;
     let use_direct = direct_a
         && out_f.is_multiple_of(128)
         && k64
@@ -1443,7 +1472,7 @@ fn native_warp_gemm(
     } else {
         None
     };
-    let splits = split_k_plan(m, in_f, out_f, split_k_device_window(be_));
+    let splits = be_.split_k_splits(m, in_f, out_f);
     if splits > 1 && k64 && crate::gemm::native_gemm_warp_sk_kernel_name(dt).is_some() {
         let mpad = m.div_ceil(64) * 64;
         let pk = pooled(pool, be_, "splitk_part", splits * mpad * out_f * 4)?;
@@ -6808,10 +6837,10 @@ enum MrowArm {
 }
 
 /// [`MrowArm`] for a `Linear` on `t`'s device at `[m, in_f] x [out_f, in_f]ᵀ` with a `dt` weight:
-/// the row bands ([`mrow_bands`], governed by `mmv_mrow.wide_out_f_max` for `m = 5..=8` and
-/// `mmv_mrow.m16_wide_out_f_max` for `m = 9..=16`) and the int8 kernel's own gates — the packed
-/// int8 dot, `mmv_mrow.min_m`, `mmv_mrow.min_elems`, `mmv_mrow.max_out_f`, the builds and
-/// switches, and which dtype set `Graph::mtp_verify` picks. `None` takes the tiled tier.
+/// the row bands ([`mrow_bands`], governed by `mmv_mrow.narrow_max_m`, `mmv_mrow.max_m`,
+/// `mmv_mrow.wide_out_f_max`, and `mmv_mrow.m16_wide_out_f_max`) and the int8 kernel's own gates —
+/// the packed int8 dot, `mmv_mrow.min_m`, `mmv_mrow.min_elems`, `mmv_mrow.max_out_f`, the builds
+/// and switches, and which dtype set `Graph::mtp_verify` picks. `None` takes the tiled tier.
 fn mrow_arm(
     t: NcTier<'_>,
     graph: &Graph,
@@ -6834,6 +6863,8 @@ fn mrow_arm(
         &mrow_bands(
             t.tuning.mmv_mrow_wide_out_f_max,
             t.tuning.mmv_mrow_m16_wide_out_f_max,
+            t.tuning.mmv_mrow_narrow_max_m,
+            t.tuning.mmv_mrow_max_m,
         ),
     );
     let in_band = |b: usize| mrow_tier == infr_core::tier::LinearTier::MultiRow { band: b };
@@ -7993,8 +8024,8 @@ fn kq_fma_split_plan(m: usize, in_f: usize, out_f: usize, bn: usize, cu: usize) 
 /// register-blocked kernel (`native_gemm_dp4a_kq.comp`) rather than the per-dtype
 /// `native_gemm_mmq_*` tile? Only where the tuning parameter `gemm.dp4a_kq` is on. Its shape
 /// contract is whole superblocks along k, whole tiles along n, and a 1-D grid inside the
-/// guaranteed `maxComputeWorkGroupCount[0]`; at or below [`DP4A_KQ_MIN_ROWS`] the smaller mmq
-/// tile wastes less.
+/// guaranteed `maxComputeWorkGroupCount[0]`; at or below `gemm.dp4a_kq_min_rows` (default 64)
+/// the smaller mmq tile wastes less.
 fn dp4a_kq_ok(
     t: &crate::tuning::Tuning,
     dt: infr_core::DType,
@@ -8005,7 +8036,7 @@ fn dp4a_kq_ok(
 ) -> bool {
     let tile = crate::gemm::DP4A_KQ_TILE;
     t.gemm_dp4a_kq
-        && m > DP4A_KQ_MIN_ROWS
+        && m > t.gemm_dp4a_kq_min_rows
         && crate::gemm::native_gemm_dp4a_kq_spv(dt).is_some()
         && in_f.is_multiple_of(256)
         && w_off.is_multiple_of(256)
@@ -8013,11 +8044,6 @@ fn dp4a_kq_ok(
         && out_f.is_multiple_of(tile.rows)
         && m.div_ceil(tile.tokens) * (out_f / tile.rows) <= Recorder::MAX_GROUP_COUNT_X as usize
 }
-
-/// Rows at or below which [`dp4a_kq_ok`] keeps the `native_gemm_mmq_*` tile: one half-empty
-/// dp4a token tile costs more than the mmq tile that fits the rows. Measured on the integrated
-/// RDNA2 GPU (Qwen3-1.7B Q4_K_M, dp4a on / off): pp64 139.3 / 145.3 t/s, pp80 162.6 / 93.8.
-const DP4A_KQ_MIN_ROWS: usize = 64;
 
 /// Does the non-coopmat tier's dp4a GEMM take the wide, low-register `native_gemm_mmq_wide` tile
 /// (`gemm.mmq_wide`)? Requires `gemm.mmq_wide != off`, `m >= gemm.mmq_wide_min_m`, `in_f % 64 == 0`,
@@ -8131,7 +8157,7 @@ fn float_linear(
     if is_gemm {
         // Same padded-dst dance as every other tiled GEMM (`with_padded_dst`).
         with_padded_dst(be_, graph, rec, dst, y, m, out_f, transient, |out| {
-            let splits = split_k_plan(m, in_f, out_f, split_k_device_window(be_));
+            let splits = be_.split_k_splits(m, in_f, out_f);
             if splits > 1
                 && in_f.is_multiple_of(64)
                 && crate::gemm::native_gemm_warp_sk_kernel_name(dt).is_some()
@@ -10281,8 +10307,14 @@ mod tests {
         assert!(dp4a_kq_ok(&on, Q4K, 128, 2048, 12288, 0));
         assert!(dp4a_kq_ok(&on, Q5K, 512, 2048, 1024, 0));
         assert!(dp4a_kq_ok(&on, Q6K, 128, 6144, 2048, 0));
-        assert!(dp4a_kq_ok(&on, Q4K, DP4A_KQ_MIN_ROWS + 1, 2048, 2048, 0));
-        assert!(!dp4a_kq_ok(&on, Q4K, DP4A_KQ_MIN_ROWS, 2048, 2048, 0));
+        assert!(dp4a_kq_ok(&on, Q4K, 65, 2048, 2048, 0));
+        assert!(!dp4a_kq_ok(&on, Q4K, 64, 2048, 2048, 0));
+        let low = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.dp4a_kq_min_rows=32")]);
+        assert!(dp4a_kq_ok(&low, Q4K, 33, 2048, 2048, 0));
+        assert!(!dp4a_kq_ok(&low, Q4K, 32, 2048, 2048, 0));
+        let high = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.dp4a_kq_min_rows=128")]);
+        assert!(!dp4a_kq_ok(&high, Q4K, 128, 2048, 2048, 0));
+        assert!(dp4a_kq_ok(&high, Q4K, 129, 2048, 2048, 0));
         assert!(!dp4a_kq_ok(&on, Q8_0, 128, 2048, 2048, 0));
         assert!(!dp4a_kq_ok(&on, Q4K, 128, 2080, 2048, 0));
         assert!(!dp4a_kq_ok(&on, Q4K, 128, 2048, 2048, 128));
@@ -10354,12 +10386,24 @@ mod tests {
     fn split_k_plan_scales_with_compute_units() {
         // (m, in_f, out_f) → splits on 96 CUs: Qwen3-30B-A3B attn_output, SmolLM3 ffn_down,
         // ERNIE-4.5 shared-expert up (192 wgs), and a filled 384-wg grid.
-        assert_eq!(split_k_plan(512, 4096, 2048, window(96, true)), 8);
-        assert_eq!(split_k_plan(512, 11008, 2048, window(96, true)), 8);
-        assert_eq!(split_k_plan(512, 2560, 3072, window(96, true)), 4);
-        assert_eq!(split_k_plan(512, 2048, 6144, window(96, true)), 1);
+        assert_eq!(split_k_plan(512, 4096, 2048, window(96, true), 1024, 8), 8);
+        assert_eq!(split_k_plan(512, 11008, 2048, window(96, true), 1024, 8), 8);
+        assert_eq!(split_k_plan(512, 2560, 3072, window(96, true), 1024, 8), 4);
+        assert_eq!(split_k_plan(512, 2048, 6144, window(96, true), 1024, 8), 1);
         // The fixed window leaves the 128-wg shape whole.
-        assert_eq!(split_k_plan(512, 4096, 2048, window(0, true)), 1);
+        assert_eq!(split_k_plan(512, 4096, 2048, window(0, true), 1024, 8), 1);
+        // `split_k.min_k` and `split_k.max_splits` overrides change the floor and cap cleanly.
+        let tuned_min_k = crate::tuning::tests::fixture_tuning_env(
+            "rx7900xtx-amdwin",
+            &[("INFR_TUNE", "split_k.min_k=4096,split_k.max_splits=16")],
+        );
+        assert_eq!(split_k_plan_for(&tuned_min_k, 96, 512, 2560, 2048), 1);
+        assert_eq!(split_k_plan_for(&tuned_min_k, 96, 64, 4096, 1024), 16);
+        let disabled = crate::tuning::tests::fixture_tuning_env(
+            "rx7900xtx-amdwin",
+            &[("INFR_TUNE", "split_k.max_splits=1")],
+        );
+        assert_eq!(split_k_plan_for(&disabled, 96, 512, 4096, 2048), 1);
     }
 
     /// A small or unknown CU count never narrows the window below the fixed one: every shape
@@ -10371,8 +10415,8 @@ mod tests {
             for &m in &[1usize, 16, 64, 256, 512, 1024] {
                 for &(in_f, out_f) in &[(4096usize, 2048usize), (2048, 512), (262144, 2816)] {
                     assert_eq!(
-                        split_k_plan(m, in_f, out_f, window(cu, true)),
-                        split_k_plan(m, in_f, out_f, window(0, true)),
+                        split_k_plan(m, in_f, out_f, window(cu, true), 1024, 8),
+                        split_k_plan(m, in_f, out_f, window(0, true), 1024, 8),
                         "cu={cu} m={m} in_f={in_f} out_f={out_f}"
                     );
                 }
@@ -10380,7 +10424,7 @@ mod tests {
         }
         // The DiffusionGemma soft-embedding shape (m=256, k=262144, n=2816 → 88 wgs) keeps its
         // split on 2 CUs — a narrower window would drop it to the slow `matmul_proj` tile.
-        assert_eq!(split_k_plan(256, 262144, 2816, window(2, true)), 2);
+        assert_eq!(split_k_plan(256, 262144, 2816, window(2, true), 1024, 8), 2);
     }
 
     /// Only the measured driver gets the scaled window: with `split_k.scale_by_cu` off (every
@@ -10391,7 +10435,7 @@ mod tests {
         assert_eq!(window(96, true), 384);
         assert_eq!(window(96, false), 128);
         assert_eq!(
-            split_k_plan(512, 4096, 2048, window(96, false)),
+            split_k_plan(512, 4096, 2048, window(96, false), 1024, 8),
             1,
             "an unmeasured driver must keep the fixed window"
         );
@@ -10425,7 +10469,7 @@ mod tests {
             for &in_f in &[256usize, 512, 1024, 2048, 4096, 6144, 262144] {
                 for &out_f in &[128usize, 256, 512, 1024, 1152, 2048, 2816, 4096, 6144, 8192] {
                     assert_eq!(
-                        split_k_plan(m, in_f, out_f, window(0, true)),
+                        split_k_plan(m, in_f, out_f, window(0, true), 1024, 8),
                         inline(m, in_f, out_f),
                         "split_k_plan mismatch at m={m} in_f={in_f} out_f={out_f}"
                     );
@@ -10533,6 +10577,8 @@ mod tests {
             mmv_mw_min_elems: 2 << 20,
             mmv_mrow_min_elems: 8 << 20,
             mmv_mrow_min_m: 3,
+            mmv_mrow_narrow_max_m: 4,
+            mmv_mrow_max_m: 16,
             mmv_mrow_max_out_f: 65536,
             mmv_mrow_wide_out_f_max: 65536,
             mmv_mrow_m16_wide_out_f_max: 65536,
@@ -10983,6 +11029,56 @@ mod tests {
             mrow_arm(t_wide_zero, &g, DType::Q4K, 4, 4096, 4096),
             Some(MrowArm::Int8)
         );
+
+        // `mmv_mrow.max_m` caps the admitted mrows (setting 8 disables the 9..=16 band cleanly).
+        let cap8 = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[("INFR_TUNE", "mmv_mrow.max_m=8")],
+        );
+        let t_cap8 = nc_tier(&dot, &vk, &cap8);
+        assert_eq!(
+            mrow_arm(t_cap8, &g, DType::Q4K, 8, 4096, 4096),
+            Some(MrowArm::Int8)
+        );
+        assert_eq!(mrow_arm(t_cap8, &g, DType::Q4K, 9, 4096, 4096), None);
+        let cap4 = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[("INFR_TUNE", "mmv_mrow.max_m=4")],
+        );
+        let t_cap4 = nc_tier(&dot, &vk, &cap4);
+        assert_eq!(
+            mrow_arm(t_cap4, &g, DType::Q4K, 4, 4096, 4096),
+            Some(MrowArm::Int8)
+        );
+        assert_eq!(mrow_arm(t_cap4, &g, DType::Q4K, 5, 4096, 4096), None);
+
+        // `mmv_mrow.narrow_max_m` shifts where `wide_out_f_max` takes effect.
+        let narrow2 = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[(
+                "INFR_TUNE",
+                "mmv_mrow.narrow_max_m=2,mmv_mrow.wide_out_f_max=8192",
+            )],
+        );
+        let t_narrow2 = nc_tier(&dot, &vk, &narrow2);
+        assert_eq!(
+            mrow_arm(t_narrow2, &g, DType::Q4K, 2, 2048, 12288),
+            Some(MrowArm::F32)
+        );
+        assert_eq!(mrow_arm(t_narrow2, &g, DType::Q4K, 3, 2048, 12288), None);
+        let narrow6 = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[(
+                "INFR_TUNE",
+                "mmv_mrow.narrow_max_m=6,mmv_mrow.wide_out_f_max=8192",
+            )],
+        );
+        let t_narrow6 = nc_tier(&dot, &vk, &narrow6);
+        assert_eq!(
+            mrow_arm(t_narrow6, &g, DType::Q4K, 6, 2048, 12288),
+            Some(MrowArm::Int8)
+        );
+        assert_eq!(mrow_arm(t_narrow6, &g, DType::Q4K, 7, 2048, 12288), None);
         assert_eq!(mrow_arm(t_wide_zero, &g, DType::Q4K, 5, 4096, 4096), None);
         assert_eq!(
             mrow_arm(t_wide_zero, &g, DType::Q4K, 12, 4096, 4096),

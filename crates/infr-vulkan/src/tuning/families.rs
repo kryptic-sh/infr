@@ -645,6 +645,32 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "mmv_mrow",
+        name: "narrow_max_m",
+        kind: Kind::Host,
+        ty: uint(1, 16),
+        axis: Axis::None,
+        doc: "max token rows m taking the narrow multi-row GEMV sub-band at any output width \
+              before wide_out_f_max / m16_wide_out_f_max apply (1..=16)",
+        rule: "4 (matches the MR=4 m4 build ceiling)",
+        default: |_, _| Value::Uint(4),
+        get: |t, _| Value::Uint(t.mmv_mrow_narrow_max_m as u64),
+        set: |t, _, v| t.mmv_mrow_narrow_max_m = v.usize(),
+    },
+    Param {
+        family: "mmv_mrow",
+        name: "max_m",
+        kind: Kind::Host,
+        ty: uint(2, 16),
+        axis: Axis::None,
+        doc: "max token rows m admitted to the multi-row GEMV bands (2..=16; setting 8 disables \
+              the 9..=16 two-slice int8 band)",
+        rule: "16",
+        default: |_, _| Value::Uint(16),
+        get: |t, _| Value::Uint(t.mmv_mrow_max_m as u64),
+        set: |t, _, v| t.mmv_mrow_max_m = v.usize(),
+    },
+    Param {
+        family: "mmv_mrow",
         name: "max_out_f",
         kind: Kind::Host,
         ty: uint(0, USIZE),
@@ -1164,6 +1190,45 @@ pub(crate) static PARAMS: &[Param] = &[
         get: |t, _| Value::Uint(t.moe_small_m as u64),
         set: |t, _, v| t.moe_small_m = v.usize(),
     },
+    Param {
+        family: "moe_mmq",
+        name: "bm32_max_avg_rows",
+        kind: Kind::Host,
+        ty: uint(0, 256),
+        axis: Axis::None,
+        doc: "max average rows per active expert (rows * n_used / n_expert) selecting the BM=32 \
+              batched MoE expert tile over BM=64 (0 disables BM=32)",
+        rule: "24",
+        default: |_, _| Value::Uint(24),
+        get: |t, _| Value::Uint(t.moe_mmq_bm32_max_avg_rows as u64),
+        set: |t, _, v| t.moe_mmq_bm32_max_avg_rows = v.usize(),
+    },
+    Param {
+        family: "moe_mmq",
+        name: "wide_bn_max_k",
+        kind: Kind::Host,
+        ty: uint(0, 65536),
+        axis: Axis::None,
+        doc: "max input width k for the BM=64 batched MoE expert tile to take the wide BN=128 \
+              kernel (_xp128) on Q4_K/Q6_K (0 disables BM=64 wide-N)",
+        rule: "1024",
+        default: |_, _| Value::Uint(1024),
+        get: |t, _| Value::Uint(t.moe_mmq_wide_bn_max_k as u64),
+        set: |t, _, v| t.moe_mmq_wide_bn_max_k = v.usize(),
+    },
+    Param {
+        family: "moe_mmq",
+        name: "wide_bn_small_tile",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "whether the BM=32 batched MoE expert tile is eligible for the wide BN=128 kernel \
+              (_xp32w) on Q4_K/Q6_K",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.moe_mmq_wide_bn_small_tile),
+        set: |t, _, v| t.moe_mmq_wide_bn_small_tile = v.flag(),
+    },
     // ── queue ────────────────────────────────────────────────────────────────
     Param {
         family: "queue",
@@ -1305,6 +1370,96 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.split_k_scale_by_cu = v.flag(),
     },
     Param {
+        family: "split_k",
+        name: "min_k",
+        kind: Kind::Host,
+        ty: uint(128, 65536),
+        axis: Axis::None,
+        doc: "smallest input width k eligible for coopmat prefill GEMM split-K",
+        rule: "1024",
+        default: |_, _| Value::Uint(1024),
+        get: |t, _| Value::Uint(t.split_k_min_k as u64),
+        set: |t, _, v| t.split_k_min_k = v.usize(),
+    },
+    Param {
+        family: "split_k",
+        name: "max_splits",
+        kind: Kind::Host,
+        ty: uint(1, 32),
+        axis: Axis::None,
+        doc: "maximum K splits for the coopmat prefill GEMM (1 disables split-K)",
+        rule: "8",
+        default: |_, _| Value::Uint(8),
+        get: |t, _| Value::Uint(t.split_k_max_splits as u64),
+        set: |t, _, v| t.split_k_max_splits = v.usize(),
+    },
+    Param {
+        family: "gemm_warp",
+        name: "bm32_max_m",
+        kind: Kind::Host,
+        ty: uint(0, 256),
+        axis: Axis::None,
+        doc: "max token rows m selecting the BM=32 coopmat warp-GEMM tile over BM=64 (0 disables \
+              BM=32; kernels.vulkan.small_bm = false also forces BM=64)",
+        rule: "24",
+        default: |_, _| Value::Uint(24),
+        get: |t, _| Value::Uint(t.gemm_warp_bm32_max_m as u64),
+        set: |t, _, v| t.gemm_warp_bm32_max_m = v.usize(),
+    },
+    Param {
+        family: "gemm_warp",
+        name: "bm16_max_m",
+        kind: Kind::Host,
+        ty: uint(0, 256),
+        axis: Axis::None,
+        doc: "max token rows m selecting the BM=16 coopmat warp-GEMM tile over BM=32 within the \
+              BM=32 band (0 disables BM=16; kernels.vulkan.bm16 = false also forces BM=32)",
+        rule: "16",
+        default: |_, _| Value::Uint(16),
+        get: |t, _| Value::Uint(t.gemm_warp_bm16_max_m as u64),
+        set: |t, _, v| t.gemm_warp_bm16_max_m = v.usize(),
+    },
+    Param {
+        family: "gemm_warp",
+        name: "wide_min_grid",
+        kind: Kind::Host,
+        ty: uint(0, 65536),
+        axis: Axis::None,
+        doc: "minimum BN=256 tile grid count before taking the wide BN=256 warp-GEMM tile \
+              instead of narrow BN=128",
+        rule: "128",
+        default: |_, _| Value::Uint(128),
+        get: |t, _| Value::Uint(t.gemm_warp_wide_min_grid as u64),
+        set: |t, _, v| t.gemm_warp_wide_min_grid = v.usize(),
+    },
+    Param {
+        family: "gemm_warp",
+        name: "wide_tile",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "enable the wide BN=256 A_GLOBAL coopmat warp-GEMM tile when its grid reaches \
+              gemm_warp.wide_min_grid (kernels.vulkan.gemm_wide_tile = true also enables it)",
+        rule: "false (BN=128 beats BN=256 on RDNA3)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemm_warp_wide_tile),
+        set: |t, _, v| t.gemm_warp_wide_tile = v.flag(),
+    },
+    Param {
+        family: "gemm_warp",
+        name: "direct_a",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "fuse the store_f16 pass into the coopmat warp-GEMM by reading f32 activations \
+              directly and casting to f16 in shared memory (kernels.vulkan.gemm_direct_a = true \
+              also enables it)",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemm_warp_direct_a),
+        set: |t, _, v| t.gemm_warp_direct_a = v.flag(),
+    },
+    Param {
         family: "gemm",
         name: "kq_fma",
         kind: Kind::Variant,
@@ -1344,16 +1499,29 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: Ty::Bool,
         axis: Axis::None,
         doc:
-            "the non-coopmat tier's K-quant prefill GEMMs (Q4_K/Q5_K/Q6_K, past half a token tile \
-              of rows) on the register-blocked packed-int8-dot kernel (native_gemm_dp4a_kq), where \
-              its shape contract holds; off, they take the per-dtype native_gemm_mmq_* tile, on \
-              one code or two (gemm.mmq_lo) alike",
+            "the non-coopmat tier's K-quant prefill GEMMs (Q4_K/Q5_K/Q6_K, past \
+              gemm.dp4a_kq_min_rows) on the register-blocked packed-int8-dot kernel \
+              (native_gemm_dp4a_kq), where its shape contract holds; off, they take the per-dtype \
+              native_gemm_mmq_* tile, on one code or two (gemm.mmq_lo) alike",
         rule: "true: it ran those GEMMs faster than the mmq tile on the integrated RDNA2 GPU it \
                was measured on; table rows turn it off where it is not (integrated Intel Xe1 \
                under Mesa ANV and the NVIDIA MX550)",
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.gemm_dp4a_kq),
         set: |t, _, v| t.gemm_dp4a_kq = v.flag(),
+    },
+    Param {
+        family: "gemm",
+        name: "dp4a_kq_min_rows",
+        kind: Kind::Host,
+        ty: uint(1, 4096),
+        axis: Axis::None,
+        doc: "rows at or below which gemm.dp4a_kq keeps the smaller native_gemm_mmq_* tile \
+              (m > gemm.dp4a_kq_min_rows takes native_gemm_dp4a_kq)",
+        rule: "64 (one half dp4a token tile)",
+        default: |_, _| Value::Uint(64),
+        get: |t, _| Value::Uint(t.gemm_dp4a_kq_min_rows as u64),
+        set: |t, _, v| t.gemm_dp4a_kq_min_rows = v.usize(),
     },
     Param {
         family: "gemm",

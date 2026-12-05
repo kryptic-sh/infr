@@ -46,13 +46,30 @@ pub enum FlashStage {
 /// 4x traffic cut from NCOL=1→4 bought only ~6%, which is what ruled the bandwidth theory out.
 pub(crate) const DN_SEQ_NCOL: usize = 2;
 
-/// `matmul_mmq_experts`' BM=64 → BM=32 row-tile crossover, in average rows-per-expert
-/// (`rows·n_used/n_expert`). Below this, the BM=32 `_xp32` kernel wins (less masked-tile waste);
-/// at/above it BM=64 (default) wins. Picked from `moe_expert_grid_bound_bench`'s tile sweep —
-/// bumped past qwen3.6-MoE's pp512 avg (~16/expert) but below qwen3-30B-A3B's (~32/expert), so a
-/// deeper-context prefill that pushes avg rows/expert up for either model naturally slides back to
-/// BM=64 as the segments fill in.
-const MOE_EXPERT_SMALL_TILE_AVG_ROWS: usize = 24;
+/// `matmul_mmq_experts`' BM=64 → BM=32 row-tile and BN=64 → BN=128 column-tile selection,
+/// governed by `moe_mmq.{bm32_max_avg_rows, wide_bn_max_k, wide_bn_small_tile}` (defaults 24,
+/// 1024, true). Returns `(small_tile, wide_bn)`.
+fn moe_mmq_tile_choice(
+    t: &crate::tuning::Tuning,
+    dtype: infr_core::DType,
+    rows: usize,
+    k: usize,
+    n: usize,
+    n_expert: usize,
+    n_used: usize,
+) -> (bool, bool) {
+    let avg_rows = rows.saturating_mul(n_used) / n_expert.max(1);
+    let small_tile = t.moe_mmq_bm32_max_avg_rows > 0 && avg_rows <= t.moe_mmq_bm32_max_avg_rows;
+    let wide_bn_ok = if small_tile {
+        t.moe_mmq_wide_bn_small_tile
+    } else {
+        t.moe_mmq_wide_bn_max_k > 0 && k <= t.moe_mmq_wide_bn_max_k
+    };
+    let wide_bn = n.is_multiple_of(2 * MOE_EXPERT_BN)
+        && wide_bn_ok
+        && matches!(dtype, infr_core::DType::Q4K | infr_core::DType::Q6K);
+    (small_tile, wide_bn)
+}
 
 /// The batched-MoE expert GEMMs' default column tile ([`infr_core::tensor::MOE_EXPERT_GEMM_TILE_N`],
 /// `BN` in the `native_gemm_mmq_*` EXPERT_GRID builds; the wide `_xp128`/`_xp32w` builds double
@@ -63,65 +80,32 @@ const MOE_EXPERT_SMALL_TILE_AVG_ROWS: usize = 24;
 /// ([`infr_core::tensor::moe_expert_gemm_widths_ok`]).
 pub(crate) const MOE_EXPERT_BN: usize = infr_core::tensor::MOE_EXPERT_GEMM_TILE_N;
 
-/// Max K for which the DEFAULT (BM=64) expert tile takes the BN=128 wide-N kernel (`_xp128`).
-///
-/// Wide-N halves the per-workgroup activation (As) staging and the workgroup count, but costs
-/// occupancy (THREADS = (64/4)·(128/4) = 512 vs 256). Which way that trades depends on K, because
-/// K sets how many k-block iterations the one-time staging is amortized over:
-///
-/// * SHALLOW k (the MoE `down` proj — k = n_ff_exp, 768 on qwen3-30B-A3B): the k-loop is short
-///   (nblk = 24), staging is a large share of the kernel, and halving As traffic WINS —
-///   expert_down 56.7ms → 50.0ms (−11.8%) at pp512.
-/// * DEEP k (the `gate`/`up` projs — k = n_embd, 2048): nblk = 64 already amortizes staging, so
-///   the As saving is small and the 512-thread occupancy hit dominates — expert_gateup
-///   65.0ms → 69.2ms (+6.5%, a LOSS).
-///
-/// 1024 sits between the two (768 vs 2048) with room on both sides. The `small_tile` (BM=32)
-/// path keeps its own unconditional n%128 wide-N rule — at 256 threads it has no occupancy
-/// penalty to trade against, so it wants wide-N at every K.
-const MOE_EXPERT_WIDE_BN_MAX_K: usize = 1024;
+/// Whether `matmul_native_off` takes the wide BN=256 warp tile instead of narrow BN=128,
+/// governed by `gemm_warp.wide_min_grid` (default 128).
+fn gemm_warp_use_wide_off(t: &crate::tuning::Tuning, m: usize, n: usize) -> bool {
+    let wide_grid = m.div_ceil(64) * (n / 256).max(1);
+    n.is_multiple_of(256) && wide_grid >= t.gemm_warp_wide_min_grid
+}
 
-/// Dense A_GLOBAL warp-GEMM `matmul_native_f16a` (n128_ag, non-split-K family) BM=64 → BM=32
-/// row-tile crossover, in real batched-prefill rows `m`. MTP verify's draft window runs a batched
-/// prefill of the drafted suffix (m≈6-8 steady-state, growing up to ~m30-50 under the no-rewind
-/// fallback's carried-forward unaccepted prefix) through every dense projection GEMM on the SAME
-/// BM=64 tile prefill uses at m=512+ — at m=8 that's 87.5% masked waste (56 of 64 rows discarded
-/// at the store). Below this threshold the BM=32 `_bm32` kernel variant wins (halves the waste,
-/// same per-thread math as `matmul_mmq_experts`' `_xp32`); at/above it BM=64 (default, unchanged)
-/// wins — picked from `dense_small_m_row_tile_bench`'s crossover sweep (BM=32 wins clearly through
-/// m=24, a wash by m=32, a loss by m=64). `INFR_NO_SMALL_BM` forces BM=64 (A/B escape). Same
-/// K-accumulation order either way — tile GRANULARITY only, bit-identical to the BM=64 path.
-///
-/// NOT applied to `matmul_native_splitk`'s sk_ag family (o/down/kv-proj at these same m — the
-/// OTHER half of verify's dense GEMM traffic): the same bench shows a net LOSS there across the
-/// whole m≈4-64 sweep — split-K's own `splits` dimension already fans the GEMM across enough
-/// workgroups to fill the device, so a smaller row tile only adds fixed per-workgroup cost with
-/// no occupancy win to pay for it (see `matmul_native_splitk`'s doc).
-const DENSE_SMALL_TILE_MAX_M: usize = 24;
-
-/// Dense A_GLOBAL warp-GEMM `matmul_native_f16a` (n128_ag family) BM=32 → BM=16 row-tile
-/// crossover, in real batched-prefill rows `m`. BM=16 is one coopmat M-frag — the tiling floor —
-/// so it halves BM=32's masked waste again (m=8 on BM=32 is 75% masked; on BM=16 it's 50%), but it
-/// ALSO halves WN (doubling WARPS_N to keep all 8 launched warps mapped to a valid tile), so it's
-/// a genuinely different, thinner-frag tile shape, not just "BM=32 again but smaller" — worth
-/// measuring rather than assuming.
-///
-/// `bm16_crossover_bench` (gemm_bench.rs) swept m ∈ {4,6,8,12,16,24,32} on the real qwen35-4B-
-/// UD-Q4_K_XL n128_ag verify shapes (gate_up: Q4_K k=2560 n=18432; vocab_head: Q6_K k=2560
-/// n=248320) on the 7900 XTX (RADV). BM=16 wins clearly and by a growing margin through m=16 (the
-/// single-M-tile regime: ceil(m/16)==1) — e.g. gate_up m=8: 70.3us vs BM=32's 89.5us (+27%); m=16:
-/// 75.3us vs 90.8us (+21%). At m=24 (ceil(24/16)==2 — a SECOND M-tile appears) it falls off a
-/// cliff: the weight-decode work (independent of M-tile, redone once per M-tile per column-tile)
-/// now happens twice, and on the wide vocab_head weight (n=248320, decode-heavy) that alone makes
-/// BM=16 77% SLOWER than BM=32 (2771us vs 1564us) despite the smaller per-tile masked waste. m=32
-/// is a wash on both shapes (~same µs ± noise). So the crossover is exactly the BM=16 tiling floor
-/// itself: profitable only while m stays within a single M-tile.
-///
-/// Capped at 16 (not `DENSE_SMALL_TILE_MAX_M`'s 24) for that reason: above the single-M-tile
-/// regime (ceil(m/16) > 1) BM=16 redoes the weight-decode per extra M-tile and loses. Default-ON
-/// (`INFR_NO_BM16` A/B escape → BM=32); a win on both 4B and 9B MTP (see the gate's comment). Only
-/// applies within the small-tile band and never disturbs `INFR_NO_SMALL_BM`'s BM=64 override.
-const DENSE_SMALL_TILE_MAX_M16: usize = 16;
+/// Dense warp-GEMM (`matmul_native_f16a` / `matmul_native_f32a`) tile selection, governed by
+/// `gemm_warp.{wide_tile, wide_min_grid, bm32_max_m, bm16_max_m}` (defaults false, 128, 24, 16)
+/// and the `VulkanCfg` escape hatches (`gemm_wide_tile`, `small_bm`, `bm16`).
+/// Returns `(use_wide, small_bm, bm16)`.
+fn gemm_warp_tile_choice(
+    t: &crate::tuning::Tuning,
+    vk: &infr_core::config::VulkanCfg,
+    m: usize,
+    n: usize,
+) -> (bool, bool, bool) {
+    let wide_grid = m.div_ceil(64) * (n / 256).max(1);
+    let use_wide = n.is_multiple_of(256)
+        && wide_grid >= t.gemm_warp_wide_min_grid
+        && (t.gemm_warp_wide_tile || vk.gemm_wide_tile);
+    let small_bm =
+        !use_wide && t.gemm_warp_bm32_max_m > 0 && m <= t.gemm_warp_bm32_max_m && vk.small_bm;
+    let bm16 = small_bm && t.gemm_warp_bm16_max_m > 0 && m <= t.gemm_warp_bm16_max_m && vk.bm16;
+    (use_wide, small_bm, bm16)
+}
 
 /// Ceiling on `n_expert` for the GPU MoE top-k router. It is the host's copy of `moe_topk.comp`'s
 /// `ssel_adj` capacity, which that shader sizes from its own chunked-scan headroom; the selection
@@ -2946,9 +2930,7 @@ impl<'a> Recorder<'a> {
         // tile (same per-thread math, 2× the workgroups) — n=1024/2048 GEMMs underfilled a 96-wg
         // part at 5-9 TFLOPS with the wide tile. INFR_NO_GEMM_WARP forces the 64×64 tile (A/B).
         // Empirically the wide tile only wins once its own grid saturates (~2× device capacity).
-        const WIDE_GRID_MIN: usize = 128;
-        let wide_grid = m.div_ceil(64) * (n / 256).max(1);
-        let use_wide = n.is_multiple_of(256) && wide_grid >= WIDE_GRID_MIN;
+        let use_wide = gemm_warp_use_wide_off(self.tuning(), m, n);
         // `Some(bn)` selects a warptile (BN=256 wide or BN=128 narrow) for `dtype`; `None` falls
         // back to the 64×64 kernel. The getters report tile availability only — weights are read by
         // 64-bit address via the `_streamed` twin below, so no resident SPV is loaded here.
@@ -3102,21 +3084,7 @@ impl<'a> Recorder<'a> {
         // gemma-4-E2B +10%; gemma-3-1b/qwen3-0.6b flat (their hot GEMMs are Q5_0 off this path /
         // split-K). Bit-identical to the wide tile (both BK=64, same k-accumulation order).
         // INFR_GEMM_WIDE_TILE restores the old BN=256 tile for A/B.
-        let wide_grid = m.div_ceil(64) * (n / 256).max(1);
-        let use_wide = n.is_multiple_of(256) && wide_grid >= 128 && self.vk().gemm_wide_tile;
-        // Small-m batched prefill (MTP verify's draft window, m≈6-24): the default BM=64 row tile
-        // is mostly masked waste (see DENSE_SMALL_TILE_MAX_M's doc) — switch to the BM=32 `_bm32`
-        // n128_ag variant when it exists for `dtype` (only the K-quant formats verify actually
-        // hits: Q4_K/Q5_K/Q6_K/Q8_0) and the wide tile wasn't explicitly requested (wide_grid>=128
-        // never fires at these m anyway, short of the vocab-head GEMM under INFR_GEMM_WIDE_TILE).
-        let small_bm = !use_wide && m <= DENSE_SMALL_TILE_MAX_M && self.vk().small_bm;
-        // Sub-band of small_bm: at the very smallest m, the BM=32 tile itself is still ~half
-        // masked — BM=16 (one coopmat M-frag, the tiling floor) halves that again. It also HALVES
-        // WN (doubling WARPS_N), a thinner-frag shape, so both model sizes were measured interleaved
-        // rather than trusting one run: MTP +3.5% on qwen35-4B (k=2560) AND +2.8% on qwen35-9B
-        // (k=4096), consistent across passes — a real win on both. `INFR_NO_BM16` is a standalone A/B
-        // escape (falls back to BM=32, not BM=64).
-        let bm16 = small_bm && m <= DENSE_SMALL_TILE_MAX_M16 && self.vk().bm16;
+        let (use_wide, small_bm, bm16) = gemm_warp_tile_choice(self.tuning(), self.vk(), m, n);
         let bm16 = bm16
             .then(|| crate::gemm::native_gemm_warp_n128_ag_bm16_kernel_name(dtype))
             .flatten();
@@ -3192,11 +3160,7 @@ impl<'a> Recorder<'a> {
     ) {
         // Same tile-selection as the A_GLOBAL path: n128 always (wide_grid gate irrelevant here —
         // the _direct variants are only n128, and wide_grid≥128 never fires at the m these hit).
-        let wide_grid = m.div_ceil(64) * (n / 256).max(1);
-        let use_wide = n.is_multiple_of(256) && wide_grid >= 128 && self.vk().gemm_wide_tile;
-        // Small-m batched prefill: same crossover constants as the A_GLOBAL path.
-        let small_bm = !use_wide && m <= DENSE_SMALL_TILE_MAX_M && self.vk().small_bm;
-        let bm16 = small_bm && m <= DENSE_SMALL_TILE_MAX_M16 && self.vk().bm16;
+        let (_use_wide, small_bm, bm16) = gemm_warp_tile_choice(self.tuning(), self.vk(), m, n);
         let bm16 = bm16
             .then(|| crate::gemm::native_gemm_warp_n128_direct_bm16_kernel_name(dtype))
             .flatten();
@@ -11836,7 +11800,7 @@ impl<'a> Recorder<'a> {
     /// rows are real (the rest are past the expert's segment and their results are discarded at
     /// the store). `rows·n_used/n_expert` (integer division; sum(counts) == rows·n_used == n_pairs
     /// spread evenly is the EXACT mean, not a bound) selects a BM=32 tile
-    /// (`native_gemm_mmq_*_xp32`) below `MOE_EXPERT_SMALL_TILE_AVG_ROWS`, halving the average
+    /// (`native_gemm_mmq_*_xp32`) at or below `moe_mmq.bm32_max_avg_rows` (default 24), halving the average
     /// waste — measured via `moe_expert_grid_bound_bench`'s tile sweep (see its doc): BM=32 wins at
     /// avg~16 (qwen3.6-MoE), BM=64 (unchanged) still wins at avg~32+ (qwen3-30B-A3B, DG) where
     /// tiles are fuller and the smaller tile's extra per-workgroup fixed cost (barrier/staging,
@@ -11907,11 +11871,8 @@ impl<'a> Recorder<'a> {
         let arena_addr = w
             .device_addr()
             .expect("resident-BDA weight: matmul_mmq_experts requires a u64 BDA device address");
-        let avg_rows = rows.saturating_mul(n_used) / n_expert.max(1);
-        let small_tile = avg_rows <= MOE_EXPERT_SMALL_TILE_AVG_ROWS;
-        let wide_bn = n.is_multiple_of(2 * MOE_EXPERT_BN)
-            && (small_tile || k <= MOE_EXPERT_WIDE_BN_MAX_K)
-            && matches!(dtype, infr_core::DType::Q4K | infr_core::DType::Q6K);
+        let (small_tile, wide_bn) =
+            moe_mmq_tile_choice(self.tuning(), dtype, rows, k, n, n_expert, n_used);
         let bm: usize = if small_tile { 32 } else { 64 };
         let bn: usize = if wide_bn {
             2 * MOE_EXPERT_BN
@@ -12031,8 +11992,8 @@ impl<'a> Recorder<'a> {
         n_used: usize,
     ) {
         assert_native_k("matmul_mmq_experts_paged", k);
-        let avg_rows = rows.saturating_mul(n_used) / n_expert.max(1);
-        let small_tile = avg_rows <= MOE_EXPERT_SMALL_TILE_AVG_ROWS;
+        let (small_tile, _) =
+            moe_mmq_tile_choice(self.tuning(), dtype, rows, k, n, n_expert, n_used);
         let bm: usize = if small_tile { 32 } else { 64 };
         // Kernel selection from the SAME dtype→kernel table as the resident twin (see
         // [`moe_mmq_desc`]): paged uses the `_xpg`/`_xpg32` variants and one MORE binding than
@@ -21208,5 +21169,134 @@ mod tests {
                 c.name
             );
         }
+    }
+
+    #[test]
+    fn gemm_warp_tile_choice_respects_tuning_and_cfg_escapes() {
+        use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
+        let def = fixture_tuning("unknown");
+        let vk = infr_core::config::VulkanCfg::default();
+
+        // Defaults reproduce prior hardcoded thresholds (bm32 <= 24, bm16 <= 16, wide_tile = false).
+        assert_eq!(
+            gemm_warp_tile_choice(&def, &vk, 16, 4096),
+            (false, true, true)
+        );
+        assert_eq!(
+            gemm_warp_tile_choice(&def, &vk, 24, 4096),
+            (false, true, false)
+        );
+        assert_eq!(
+            gemm_warp_tile_choice(&def, &vk, 25, 4096),
+            (false, false, false)
+        );
+        assert_eq!(
+            gemm_warp_tile_choice(&def, &vk, 512, 4096),
+            (false, false, false)
+        );
+        assert!(gemm_warp_use_wide_off(&def, 512, 4096)); // wide_grid = 8 * 16 = 128
+        assert!(!gemm_warp_use_wide_off(&def, 512, 2048)); // wide_grid = 8 * 8 = 64
+
+        // Tuning overrides for bm32_max_m / bm16_max_m (0 disables each tier).
+        let no_bm16 = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm_warp.bm16_max_m=0")]);
+        assert_eq!(
+            gemm_warp_tile_choice(&no_bm16, &vk, 8, 4096),
+            (false, true, false)
+        );
+        let no_bm32 = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm_warp.bm32_max_m=0")]);
+        assert_eq!(
+            gemm_warp_tile_choice(&no_bm32, &vk, 8, 4096),
+            (false, false, false)
+        );
+
+        // Tuning overrides for wide_tile and wide_min_grid.
+        let wide_on = fixture_tuning_env(
+            "unknown",
+            &[(
+                "INFR_TUNE",
+                "gemm_warp.wide_tile=true,gemm_warp.wide_min_grid=64",
+            )],
+        );
+        assert_eq!(
+            gemm_warp_tile_choice(&wide_on, &vk, 512, 2048),
+            (true, false, false)
+        );
+        assert!(gemm_warp_use_wide_off(&wide_on, 512, 2048));
+        assert!(!gemm_warp_use_wide_off(&wide_on, 256, 2048)); // wide_grid = 4 * 8 = 32
+
+        // Legacy VulkanCfg escapes still work.
+        let vk_wide = infr_core::config::VulkanCfg {
+            gemm_wide_tile: true,
+            ..vk.clone()
+        };
+        assert_eq!(
+            gemm_warp_tile_choice(&def, &vk_wide, 512, 4096),
+            (true, false, false)
+        );
+        let vk_no_bm16 = infr_core::config::VulkanCfg {
+            bm16: false,
+            ..vk.clone()
+        };
+        assert_eq!(
+            gemm_warp_tile_choice(&def, &vk_no_bm16, 8, 4096),
+            (false, true, false)
+        );
+    }
+
+    #[test]
+    fn moe_mmq_tile_choice_respects_tuning_overrides() {
+        use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
+        use infr_core::DType::{Q4K, Q8_0};
+        let def = fixture_tuning("unknown");
+
+        // Defaults: avg_rows <= 24 selects BM=32; small_tile takes wide_bn unconditionally on
+        // Q4_K/Q6_K; BM=64 takes wide_bn iff k <= 1024.
+        assert_eq!(
+            moe_mmq_tile_choice(&def, Q4K, 24, 2048, 256, 8, 8),
+            (true, true)
+        );
+        assert_eq!(
+            moe_mmq_tile_choice(&def, Q4K, 25, 2048, 256, 8, 8),
+            (false, false)
+        );
+        assert_eq!(
+            moe_mmq_tile_choice(&def, Q4K, 25, 1024, 256, 8, 8),
+            (false, true)
+        );
+        assert_eq!(
+            moe_mmq_tile_choice(&def, Q8_0, 24, 1024, 256, 8, 8),
+            (true, false)
+        );
+
+        // Disabling wide_bn_small_tile keeps BM=32 on BN=64 even at shallow k.
+        let no_small_wide = fixture_tuning_env(
+            "unknown",
+            &[("INFR_TUNE", "moe_mmq.wide_bn_small_tile=false")],
+        );
+        assert_eq!(
+            moe_mmq_tile_choice(&no_small_wide, Q4K, 24, 512, 256, 8, 8),
+            (true, false)
+        );
+        assert_eq!(
+            moe_mmq_tile_choice(&no_small_wide, Q4K, 25, 512, 256, 8, 8),
+            (false, true)
+        );
+
+        // Raising wide_bn_max_k and disabling bm32 (0 disables even when avg_rows == 0).
+        let tuned = fixture_tuning_env(
+            "unknown",
+            &[(
+                "INFR_TUNE",
+                "moe_mmq.bm32_max_avg_rows=0,moe_mmq.wide_bn_max_k=2048",
+            )],
+        );
+        assert_eq!(
+            moe_mmq_tile_choice(&tuned, Q4K, 1, 2048, 256, 64, 2),
+            (false, true)
+        );
+        assert_eq!(
+            moe_mmq_tile_choice(&tuned, Q4K, 1, 2049, 256, 64, 2),
+            (false, false)
+        );
     }
 }

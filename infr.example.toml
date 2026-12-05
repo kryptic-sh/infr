@@ -268,13 +268,33 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # (built-in rows set "nr2" on integrated Intel Xe1 under Mesa ANV and "k16_nr1"
 # on the NVIDIA MX550).
 # "mmv_mw.q2_warp" = "off"
-# Multi-row GEMV output-width ceilings (out_f <= N) for 5..=8 rows
-# (`wide_out_f_max`) and 9..=16 rows (`m16_wide_out_f_max`); m = 2..=4 ignores
-# both ceilings, and int8 still checks `mmv_mrow.max_out_f`. Defaults: 65536
-# (`nvidia-mx550-mrow-wide-out-f` explicitly opts out `m16_wide_out_f_max` to
-# 8192 on NVIDIA MX550 where 64x64 MMQ beats m16 at out_f = 13824).
+# Multi-row GEMV row limits and output-width ceilings: `narrow_max_m` (1..=16,
+# default 4) ignores both ceilings; `max_m` (2..=16, default 16; 8 disables the
+# 9..=16 two-slice int8 band) caps admitted rows; `wide_out_f_max` and
+# `m16_wide_out_f_max` cap `out_f <= N` above `narrow_max_m` (int8 still checks
+# `mmv_mrow.max_out_f`). Defaults: 65536 (`nvidia-mx550-mrow-wide-out-f` opts
+# out `m16_wide_out_f_max` to 8192 on NVIDIA MX550).
+# "mmv_mrow.narrow_max_m" = 4
+# "mmv_mrow.max_m" = 16
 # "mmv_mrow.wide_out_f_max" = 65536
 # "mmv_mrow.m16_wide_out_f_max" = 65536
+# Non-coopmat dp4a K-quant prefill GEMM row floor (`m > dp4a_kq_min_rows`, 1..=4096).
+# "gemm.dp4a_kq_min_rows" = 64
+# Coopmat warp-GEMM tile selection (bm32/bm16 row cutoffs, BN=256 grid floor,
+# A_GLOBAL wide tile and direct-A f32 staging opt-ins).
+# "gemm_warp.bm32_max_m" = 24
+# "gemm_warp.bm16_max_m" = 16
+# "gemm_warp.wide_min_grid" = 128
+# "gemm_warp.wide_tile" = false
+# "gemm_warp.direct_a" = false
+# Coopmat prefill split-K input-width floor (`128..=65536`) and max splits (`1..=32`).
+# "split_k.min_k" = 1024
+# "split_k.max_splits" = 8
+# Batched MoE expert MMQ tile selection (`BM=32` avg-rows cutoff, `BM=64` BN=128
+# max-K cutoff, and `BM=32` BN=128 eligibility).
+# "moe_mmq.bm32_max_avg_rows" = 24
+# "moe_mmq.wide_bn_max_k" = 1024
+# "moe_mmq.wide_bn_small_tile" = true
 # The GPU's last-level cache in bytes (0 = not known, and no measurement).
 # Default: the card's published figure from a table row, else a bandwidth sweep
 # run the first time the figure is read (`infr tune show` reads it, and so does

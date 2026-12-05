@@ -731,6 +731,32 @@ still open.
 
 ### B-TUNABLE-KERNEL-SHAPES — expose remaining hardcoded GPU kernel shapes and dispatch thresholds to the tuning table (2026-12-05)
 
+**Session handoff (2026-12-06, Windows → Linux):**
+
+1. Finish exposing the remaining `B-TUNABLE-KERNEL-SHAPES` parameters first:
+   - **Slice 2 (Attention/Flash/MLA):**
+     `attn_flash.{fold_max_splits, fold_kv_per_split, warp, kv_bda, stage, dequant}`,
+     `attn_flash_reg.force_br64`, `attn_nonfa.{qk_warp, pv_warp}`,
+     `mla.sg_enabled`.
+   - **Slice 3 (Remaining GEMM/GEMV/DeltaNet/RMSNorm):**
+     `gemm_kq_fma.{wide_fill_per_cu, split_k_per_cu}`, `gemm_proj.warp_min_m`,
+     `gemv_kq_fma.{rows, min_wg_per_cu}`, `gemv_id_sg.{min_out, max_out, rows}`,
+     `gemv_f32.mo_tpo_log2`, `mmv_mw.fuse_quant`, `gemm.{i8_coopmat_q8, cm8}`,
+     `deltanet.prefill_mode`, `deltanet_seq.ncol`, `rmsnorm_add.wide`,
+     `attn_decode.{dsw, wg}`, `mmv_mrow.prefill_int8@<dtype>`.
+2. Run a fresh **RX 7900 XTX** sweep (3 stacked XTX perf changes since
+   `e22018c0`: `9c47268e` `wide_out_f_max=65536`, `317f208c` `attn_flash_own`
+   `Ps` reuse + CU-aligned `fold_count`, `8bf7adb8` `IQ4_XS`/`IQ4_NL` LDS LUT)
+   and record results (plain signed `%` + raw `t/s`).
+3. Continue `/goal`: close all remaining dense + MoE (`Qwen3-30B-A3B`) gaps on
+   RX 7900 XTX and Raphael iGPU **biggest-gap-first** (e.g. Raphael
+   `Qwen3-30B-A3B` `-41%` to `-23%`, Raphael `Bonsai-1.7B Q2_0`
+   `pp2@8k`/`pp8@8k`/`tg` + test `706a435c` 1-warp `Q2_0` GEMV, XTX
+   `Qwen3-30B-A3B` cold `pp4`/`pp8` `-28%`/`-31%`, XTX `Qwen3-8B` cold
+   `pp2`/`pp8`), running a full sweep and updating `docs/perf/` after every 3
+   perf changes.
+4. CI for the Slice 1 commit is owed a verdict after the wrap-up push.
+
 **Kind:** tuning-table coverage audit across `crates/infr-vulkan/` (`build.rs`,
 `src/adapter.rs`, `src/recorder.rs`, `src/lib.rs`, `src/caps.rs`, `shaders/`),
 cross-checked against all 41 parameters in `src/tuning/families.rs`. Per
@@ -755,30 +781,25 @@ device class.
   `nvidia-mx550-attn-depth-short` sets `min_rows = 2`, `min_kv = 1024` (+17.6%
   to +100.7%), both with `attn_nc_fa.gqa_heads = 2`. (`ATTN_MROWS_CHUNK = 256`
   stays fixed to the shader's `-DSC_MAX` build define.)
-- **`gemm_warp.{bm32_max_m, bm16_max_m, wide_tile, wide_min_grid}`**
+- ~~**`gemm_warp.{bm32_max_m, bm16_max_m, wide_tile, wide_min_grid}`**
   (`DENSE_SMALL_TILE_MAX_M = 24`, `DENSE_SMALL_TILE_MAX_M16 = 16`,
-  `WIDE_GRID_MIN = 128`, `VulkanCfg.gemm_wide_tile`) —
-  `recorder.rs:100, 124, 2886-2888, 3042-3056, 3132-3136`. Tile-height and
-  BN=256 breakevens depend on CU count, VGPR file size, and WMMA vs dequant ALU
-  balance (RDNA3/RDNA4/NVIDIA).
-- **`gemm.dp4a_kq_min_rows`** (`DP4A_KQ_MIN_ROWS = 64`) —
-  `adapter.rs:7667, 7679`. Measured only on integrated RDNA2; crossover against
-  64×64 `mmq` shifts with CU count and `dp4a` throughput (Intel Arc A770, Xe1,
-  MX550).
-- **`mmv_mrow.{narrow_max_m, max_m}` (`MROW_BANDS`: `narrow_max_m = 4`,
-  `m = 2..=16`)** — `adapter.rs:653-678`. (`mmv_mrow.wide_out_f_max` and
-  `mmv_mrow.m16_wide_out_f_max` — previously hardcoded at `8192` for both bands
-  — are now exposed with verified rows
-  `intel-xe-lp-anv-integrated-mrow-wide-out-f` raising both to `65536` on
-  integrated Intel Xe1 under Mesa ANV and `nvidia-mx550-mrow-wide-out-f` raising
-  `wide_out_f_max` to `65536` on NVIDIA MX550 while keeping
-  `m16_wide_out_f_max = 8192`; `mmv_mw.min_elems` is likewise exposed and
-  lowered to `0` on both GPUs.)
-- **`moe_mmq.{bm32_max_avg_rows, wide_bn_max_k, wide_bn_small_tile}`**
-  (`MOE_EXPERT_SMALL_TILE_AVG_ROWS = 24`, `MOE_EXPERT_WIDE_BN_MAX_K = 1024`) —
-  `recorder.rs:55, 82, 11381-11384, 11505`. Trades `As` staging against
-  512-thread occupancy and BM=32 vs BM=64 crossover across CU counts and L2
-  sizes.
+  `WIDE_GRID_MIN = 128`, `VulkanCfg.gemm_wide_tile`)~~ — **Done (2026-12-05)**:
+  exposed
+  `gemm_warp.{bm32_max_m, bm16_max_m, wide_min_grid, wide_tile, direct_a}` in
+  `tuning/families.rs` and wired into `recorder.rs` (`gemm_warp_use_wide_off`,
+  `gemm_warp_tile_choice`) and `adapter.rs` (`native_warp_gemm`), preserving
+  `VulkanCfg` escape hatches and prior defaults verbatim.
+- ~~**`gemm.dp4a_kq_min_rows`** (`DP4A_KQ_MIN_ROWS = 64`)~~ — **Done
+  (2026-12-05)**: exposed `gemm.dp4a_kq_min_rows` (`1..=4096`, default `64`) in
+  `tuning/families.rs` and wired into `dp4a_kq_ok` in `adapter.rs`.
+- ~~**`mmv_mrow.{narrow_max_m, max_m}` (`MROW_BANDS`: `narrow_max_m = 4`,
+  `m = 2..=16`)**~~ — **Done (2026-12-05)**: exposed `mmv_mrow.narrow_max_m`
+  (`1..=16`, default `4`) and `mmv_mrow.max_m` (`2..=16`, default `16`) in
+  `tuning/families.rs` and wired into `mrow_bands` / `mrow_arm` in `adapter.rs`.
+- ~~**`moe_mmq.{bm32_max_avg_rows, wide_bn_max_k, wide_bn_small_tile}`**
+  (`MOE_EXPERT_SMALL_TILE_AVG_ROWS = 24`, `MOE_EXPERT_WIDE_BN_MAX_K = 1024`)~~ —
+  **Done (2026-12-05)**: exposed in `tuning/families.rs` (defaults `24`, `1024`,
+  `true`) and wired into `moe_mmq_tile_choice` in `recorder.rs`.
 
 **Medium priority:**
 
@@ -791,7 +812,9 @@ device class.
   `shaders/attn_decode.comp:63, 118`, `build.rs:154-189`, `recorder.rs:9433`.
 - **`gemm_kq_fma.{wide_fill_per_cu, split_k_per_cu}`** (`grid >= cu`,
   `(cu * 8).div_ceil(grid)` clamped to `8`) — `adapter.rs:7610-7649`.
-- **`gemm_warp.direct_a`** (`VulkanCfg`-only) — `adapter.rs:1276-1285`.
+- ~~**`gemm_warp.direct_a`** (`VulkanCfg`-only)~~ — **Done (2026-12-05)**:
+  exposed in `tuning/families.rs` alongside `gemm_warp.*` (default `false`,
+  honoring `VulkanCfg.gemm_direct_a`).
 - **`gemm_proj.warp_min_m`** (`m >= 768`) — `recorder.rs:2725, 2746`.
 - **`gemm.{bf16_coopmat, i8_coopmat_q8, f8_coopmat, cm8}`** (`VulkanCfg`-only +
   hardcoded arch trust in `caps.rs:369-406`) — `adapter.rs:6963-7171`.
@@ -816,7 +839,10 @@ device class.
 - **`attn_flash_reg.force_br64`**, **`attn_nonfa.{qk_warp, pv_warp}`**,
   **`mla.sg_enabled`** — `recorder.rs:1312-1398, 6738-6793`, `adapter.rs:3236`,
   `gemm.rs:2584`.
-- **`split_k.{min_k, max_splits}`** (`1024`, `8`) — `adapter.rs:1170-1181`.
+- ~~**`split_k.{min_k, max_splits}`** (`1024`, `8`)~~ — **Done (2026-12-05)**:
+  exposed in `tuning/families.rs` (`128..=65536` default `1024`, `1..=32`
+  default `8`) and wired into `split_k_plan` / `split_k_plan_for` in
+  `adapter.rs`.
 - **`gemv_f32.mo_tpo_log2`** (`32|64`) & **`mmv_mrow.prefill_int8@<dtype>`** —
   `recorder.rs:2502-2573`, `adapter.rs:640, 731-737`.
 - **`deltanet.prefill_mode`** & **`rmsnorm_add.wide`** — `adapter.rs:3738-3807`,

@@ -374,6 +374,8 @@ pub(crate) struct Tuning {
     /// (`mrow_bands`), and four-outputs build layout.
     pub mmv_mrow_min_elems: usize,
     pub mmv_mrow_min_m: usize,
+    pub mmv_mrow_narrow_max_m: usize,
+    pub mmv_mrow_max_m: usize,
     pub mmv_mrow_max_out_f: usize,
     pub mmv_mrow_wide_out_f_max: usize,
     pub mmv_mrow_m16_wide_out_f_max: usize,
@@ -421,10 +423,23 @@ pub(crate) struct Tuning {
     pub canvas_chunks: usize,
     /// `moe.small_m`: the small-batch MoE path's row ceiling.
     pub moe_small_m: usize,
-    /// `split_k.*`: the coopmat prefill GEMM's narrow-grid split-K window.
+    /// `moe_mmq.*`: batched MoE expert MMQ tile selection (`recorder::matmul_mmq_experts*`).
+    pub moe_mmq_bm32_max_avg_rows: usize,
+    pub moe_mmq_wide_bn_max_k: usize,
+    pub moe_mmq_wide_bn_small_tile: bool,
+    /// `split_k.*`: the coopmat prefill GEMM's narrow-grid split-K window and caps.
     pub split_k_fixed_grid: usize,
     pub split_k_fill_per_cu: usize,
     pub split_k_scale_by_cu: bool,
+    pub split_k_min_k: usize,
+    pub split_k_max_splits: usize,
+    /// `gemm_warp.*`: coopmat warp-tile prefill GEMM tile selection (`recorder::matmul_native_*`
+    /// and `adapter::native_warp_gemm`).
+    pub gemm_warp_bm32_max_m: usize,
+    pub gemm_warp_bm16_max_m: usize,
+    pub gemm_warp_wide_min_grid: usize,
+    pub gemm_warp_wide_tile: bool,
+    pub gemm_warp_direct_a: bool,
     /// `gemm_i8cm_kq.*`: the int8 cooperative-matrix K-quant prefill GEMM.
     pub i8cm_kq_enabled: bool,
     pub i8cm_kq_l_fill_per_cu: usize,
@@ -448,6 +463,8 @@ pub(crate) struct Tuning {
     /// packed-int8-dot kernel (`native_gemm_dp4a_kq.comp`) where its shape contract holds,
     /// rather than the per-dtype `native_gemm_mmq_*` tile.
     pub gemm_dp4a_kq: bool,
+    /// `gemm.dp4a_kq_min_rows`: rows at or below which `gemm.dp4a_kq` keeps the smaller mmq tile.
+    pub gemm_dp4a_kq_min_rows: usize,
     /// `gemm.mmq_lo`: the non-coopmat tier's prefill GEMMs on two int8 codes per activation
     /// (`quant_q8.comp`'s `-DLO` and the GEMMs' `-DACT_LO` builds).
     pub gemm_mmq_lo: bool,

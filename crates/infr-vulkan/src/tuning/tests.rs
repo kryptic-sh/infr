@@ -3078,3 +3078,51 @@ params = { "attn_flash.row_own" = false }
         }]
     );
 }
+
+/// Slice 1 of `B-TUNABLE-KERNEL-SHAPES`: all 13 newly exposed kernel-shape parameters resolve to
+/// their prior hardcoded defaults on every fixture device, and `INFR_TUNE` overrides round-trip
+/// into `Tuning`.
+#[test]
+fn slice1_kernel_shape_defaults_and_overrides() {
+    for (id, _) in fixtures() {
+        let t = fixture_tuning(&id);
+        assert_eq!(t.gemm_warp_bm32_max_m, 24, "{id}");
+        assert_eq!(t.gemm_warp_bm16_max_m, 16, "{id}");
+        assert_eq!(t.gemm_warp_wide_min_grid, 128, "{id}");
+        assert!(!t.gemm_warp_wide_tile, "{id}");
+        assert!(!t.gemm_warp_direct_a, "{id}");
+        assert_eq!(t.gemm_dp4a_kq_min_rows, 64, "{id}");
+        assert_eq!(t.mmv_mrow_narrow_max_m, 4, "{id}");
+        assert_eq!(t.mmv_mrow_max_m, 16, "{id}");
+        assert_eq!(t.moe_mmq_bm32_max_avg_rows, 24, "{id}");
+        assert_eq!(t.moe_mmq_wide_bn_max_k, 1024, "{id}");
+        assert!(t.moe_mmq_wide_bn_small_tile, "{id}");
+        assert_eq!(t.split_k_min_k, 1024, "{id}");
+        assert_eq!(t.split_k_max_splits, 8, "{id}");
+    }
+
+    let t = fixture_tuning_env(
+        "unknown",
+        &[(
+            "INFR_TUNE",
+            "gemm_warp.bm32_max_m=32,gemm_warp.bm16_max_m=8,gemm_warp.wide_min_grid=64,\
+             gemm_warp.wide_tile=true,gemm_warp.direct_a=true,gemm.dp4a_kq_min_rows=32,\
+             mmv_mrow.narrow_max_m=6,mmv_mrow.max_m=8,moe_mmq.bm32_max_avg_rows=16,\
+             moe_mmq.wide_bn_max_k=2048,moe_mmq.wide_bn_small_tile=false,\
+             split_k.min_k=2048,split_k.max_splits=16",
+        )],
+    );
+    assert_eq!(t.gemm_warp_bm32_max_m, 32);
+    assert_eq!(t.gemm_warp_bm16_max_m, 8);
+    assert_eq!(t.gemm_warp_wide_min_grid, 64);
+    assert!(t.gemm_warp_wide_tile);
+    assert!(t.gemm_warp_direct_a);
+    assert_eq!(t.gemm_dp4a_kq_min_rows, 32);
+    assert_eq!(t.mmv_mrow_narrow_max_m, 6);
+    assert_eq!(t.mmv_mrow_max_m, 8);
+    assert_eq!(t.moe_mmq_bm32_max_avg_rows, 16);
+    assert_eq!(t.moe_mmq_wide_bn_max_k, 2048);
+    assert!(!t.moe_mmq_wide_bn_small_tile);
+    assert_eq!(t.split_k_min_k, 2048);
+    assert_eq!(t.split_k_max_splits, 16);
+}

@@ -2745,6 +2745,89 @@ fn main() {
                 "-DACT_LO",
             ],
         ),
+        // Wide, low-register, barrier-amortized non-coopmat dp4a prefill MMQ GEMM
+        // (`native_gemm_mmq_wide.comp`; `gemm.mmq_wide`): 4 formats x 2 widths (128x64, 128x128)
+        // x 2 modes (plain, -DACT_LO). Resident BDA only.
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q4k_128x64",
+            &["-DFMT_Q4K", "-DBN_TILE=64"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q4k_128x64_lo",
+            &["-DFMT_Q4K", "-DBN_TILE=64", "-DACT_LO"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q4k_128x128",
+            &["-DFMT_Q4K", "-DBN_TILE=128"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q4k_128x128_lo",
+            &["-DFMT_Q4K", "-DBN_TILE=128", "-DACT_LO"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q6k_128x64",
+            &["-DFMT_Q6K", "-DBN_TILE=64"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q6k_128x64_lo",
+            &["-DFMT_Q6K", "-DBN_TILE=64", "-DACT_LO"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q6k_128x128",
+            &["-DFMT_Q6K", "-DBN_TILE=128"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q6k_128x128_lo",
+            &["-DFMT_Q6K", "-DBN_TILE=128", "-DACT_LO"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q5_0_128x64",
+            &["-DFMT_Q5_0", "-DBN_TILE=64"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q5_0_128x64_lo",
+            &["-DFMT_Q5_0", "-DBN_TILE=64", "-DACT_LO"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q5_0_128x128",
+            &["-DFMT_Q5_0", "-DBN_TILE=128"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q5_0_128x128_lo",
+            &["-DFMT_Q5_0", "-DBN_TILE=128", "-DACT_LO"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q8_0_128x64",
+            &["-DFMT_Q8_0", "-DBN_TILE=64"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q8_0_128x64_lo",
+            &["-DFMT_Q8_0", "-DBN_TILE=64", "-DACT_LO"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q8_0_128x128",
+            &["-DFMT_Q8_0", "-DBN_TILE=128"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q8_0_128x128_lo",
+            &["-DFMT_Q8_0", "-DBN_TILE=128", "-DACT_LO"],
+        ),
         // Row-wise activation quant for the int8-coopmat GEMM's "Idea 2" measurement (whole-K
         // scale instead of per-32-block; see quant_q8_row.comp). Gated by INFR_I8_ROW_SCALE=1.
         ("quant_q8_row", "quant_q8_row", &[]),
@@ -3998,6 +4081,9 @@ fn main() {
             // decode (not native_decode.glsl's), so each declares the `NW(i)` chokepoint locally —
             // see native_mmv.comp.
             "native_mmv" | "native_mmv_mrow" | "native_mmv_mw" => true,
+            // `native_gemm_mmq_wide` is natively BDA-only (no bound-SSBO or `-DSTREAMED` toggle)
+            // and dispatched through `gemm::native_gemm_mmq_wide_spv`, not `native_gemm_map.rs`.
+            "native_gemm_mmq_wide" => false,
             // The tiled dp4a expert-GEMM family (base + every EXPERT_GRID tile variant). The
             // `-DPAGED` builds already read the arena by device address (LUT/slot form) and never
             // get a `_streamed` twin — STREAMED is the LUT-less resident form of the same read.

@@ -1255,6 +1255,38 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.gemm_mmq_lo = v.flag(),
     },
     Param {
+        family: "gemm",
+        name: "mmq_wide",
+        kind: Kind::Variant,
+        ty: Ty::Choice(crate::gemm::MmqWideTile::NAMES),
+        axis: Axis::None,
+        doc: "wide, low-register, barrier-amortized non-coopmat dp4a prefill MMQ GEMM tile \
+              (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q8_0, plain and two-code); off keeps \
+              the 64x64 mmq tile",
+        rule: "off (rows set 128x64 on integrated Intel Xe1 under Mesa ANV via \
+               intel-xe-lp-anv-integrated-gemm-mmq-wide and on the NVIDIA MX550 via \
+               nvidia-mx550-gemm-mmq-wide)",
+        default: |_, _| Value::Text(crate::gemm::MmqWideTile::Off.name().to_string()),
+        get: |t, _| Value::Text(t.gemm_mmq_wide.name().to_string()),
+        set: |t, _, v| {
+            t.gemm_mmq_wide = crate::gemm::MmqWideTile::from_name(v.text())
+                .expect("validated as an MmqWideTile");
+        },
+    },
+    Param {
+        family: "gemm",
+        name: "mmq_wide_min_m",
+        kind: Kind::Host,
+        ty: uint(1, USIZE),
+        axis: Axis::None,
+        doc: "fewest rows m that take the wide mmq tile (gemm.mmq_wide); smaller batches stay on \
+              the 64x64 mmq tile",
+        rule: "65 (past one full 64-row mmq tile)",
+        default: |_, _| Value::Uint(65),
+        get: |t, _| Value::Uint(t.gemm_mmq_wide_min_m as u64),
+        set: |t, _, v| t.gemm_mmq_wide_min_m = v.usize(),
+    },
+    Param {
         family: "gemm_i8cm_kq",
         name: "enabled",
         kind: Kind::Variant,

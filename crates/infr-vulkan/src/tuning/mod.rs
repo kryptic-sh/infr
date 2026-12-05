@@ -393,6 +393,12 @@ pub(crate) struct Tuning {
     /// `gemm.mmq_lo`: the non-coopmat tier's prefill GEMMs on two int8 codes per activation
     /// (`quant_q8.comp`'s `-DLO` and the GEMMs' `-DACT_LO` builds).
     pub gemm_mmq_lo: bool,
+    /// `gemm.mmq_wide`: tile width of the wide, low-register non-coopmat dp4a prefill MMQ GEMM
+    /// (`native_gemm_mmq_wide.comp`): `off`, `128x64`, or `128x128`.
+    pub gemm_mmq_wide: crate::gemm::MmqWideTile,
+    /// `gemm.mmq_wide_min_m`: fewest rows `m` that take `gemm.mmq_wide` instead of the 64x64 mmq
+    /// tile.
+    pub gemm_mmq_wide_min_m: usize,
     /// `rmsnorm.*`: the 1024-wide decode RMSNorm build.
     pub rmsnorm_wide: bool,
     pub rmsnorm_wide_min_dim: usize,

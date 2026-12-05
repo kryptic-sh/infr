@@ -1,6 +1,6 @@
 device = "AMD Radeon(TM) Graphics (AmdRdna2, AMD_PROPRIETARY, integrated)"
 match = "vendor=amd arch=AmdRdna2 driver=AMD_PROPRIETARY integrated=true device_id=0x13c0 cu=2 subgroup=32-64 driver_version=0x800161"
-hash = "cc12982f"
+hash = "db610b7c"
 rows = [
   "amd-proprietary-split-k [class row, maintainer] sets split_k.scale_by_cu",
   "amd-proprietary-i8cm-kq [class row, maintainer] sets gemm_i8cm_kq.enabled",
@@ -89,6 +89,8 @@ rows = [
 "gemm.kq_fma_split_k" = { value = "true", source = "default" }
 "gemm.dp4a_kq" = { value = "true", source = "default" }
 "gemm.mmq_lo" = { value = "false", source = "default" }
+"gemm.mmq_wide" = { value = "off", source = "default" }
+"gemm.mmq_wide_min_m" = { value = "65", source = "default" }
 "gemm_i8cm_kq.enabled" = { value = "true", source = "row amd-proprietary-i8cm-kq" }
 "gemm_i8cm_kq.l_fill_per_cu" = { value = "2", source = "default" }
 "rmsnorm.wide" = { value = "true", source = "default" }

@@ -1602,6 +1602,122 @@ pub(crate) fn native_gemm_dp4a_kq_lo_spv(
     })
 }
 
+/// Tile width selection for the wide, low-register non-coopmat dp4a prefill MMQ GEMM
+/// (`gemm.mmq_wide`, `native_gemm_mmq_wide.comp`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum MmqWideTile {
+    #[default]
+    Off,
+    Tile128x64,
+    Tile128x128,
+}
+
+impl MmqWideTile {
+    /// Every value with its spelling, in the order `infr tune list` prints them.
+    pub(crate) const ALL: [(&'static str, MmqWideTile); 3] = [
+        ("off", MmqWideTile::Off),
+        ("128x64", MmqWideTile::Tile128x64),
+        ("128x128", MmqWideTile::Tile128x128),
+    ];
+    /// The spellings alone, for the parameter's declared range.
+    pub(crate) const NAMES: &'static [&'static str] = &["off", "128x64", "128x128"];
+
+    pub(crate) fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(_, v)| *v == self)
+            .map(|(n, _)| *n)
+            .expect("every MmqWideTile variant is listed")
+    }
+
+    pub(crate) fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(n, _)| *n == s).map(|(_, v)| *v)
+    }
+
+    pub(crate) const fn bm(self) -> Option<usize> {
+        match self {
+            MmqWideTile::Off => None,
+            MmqWideTile::Tile128x64 | MmqWideTile::Tile128x128 => Some(128),
+        }
+    }
+
+    pub(crate) const fn bn(self) -> Option<usize> {
+        match self {
+            MmqWideTile::Off => None,
+            MmqWideTile::Tile128x64 => Some(64),
+            MmqWideTile::Tile128x128 => Some(128),
+        }
+    }
+}
+
+/// SPIR-V for the wide non-coopmat dp4a prefill MMQ GEMM (`native_gemm_mmq_wide.comp`):
+/// `(kernel cache name, spv)` for `(dtype, tile, lo)`, or `None` when `tile == Off` or `dtype`
+/// has no wide build.
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+pub(crate) fn native_gemm_mmq_wide_spv(
+    dtype: infr_core::DType,
+    tile: MmqWideTile,
+    lo: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    macro_rules! spv {
+        ($name:literal) => {{
+            const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
+        }};
+    }
+    use infr_core::DType::*;
+    use MmqWideTile::*;
+    Some(match (dtype, tile, lo) {
+        (Q4K, Tile128x64, false) => spv!("native_gemm_mmq_wide_q4k_128x64"),
+        (Q4K, Tile128x64, true) => spv!("native_gemm_mmq_wide_q4k_128x64_lo"),
+        (Q4K, Tile128x128, false) => spv!("native_gemm_mmq_wide_q4k_128x128"),
+        (Q4K, Tile128x128, true) => spv!("native_gemm_mmq_wide_q4k_128x128_lo"),
+        (Q6K, Tile128x64, false) => spv!("native_gemm_mmq_wide_q6k_128x64"),
+        (Q6K, Tile128x64, true) => spv!("native_gemm_mmq_wide_q6k_128x64_lo"),
+        (Q6K, Tile128x128, false) => spv!("native_gemm_mmq_wide_q6k_128x128"),
+        (Q6K, Tile128x128, true) => spv!("native_gemm_mmq_wide_q6k_128x128_lo"),
+        (Q5_0, Tile128x64, false) => spv!("native_gemm_mmq_wide_q5_0_128x64"),
+        (Q5_0, Tile128x64, true) => spv!("native_gemm_mmq_wide_q5_0_128x64_lo"),
+        (Q5_0, Tile128x128, false) => spv!("native_gemm_mmq_wide_q5_0_128x128"),
+        (Q5_0, Tile128x128, true) => spv!("native_gemm_mmq_wide_q5_0_128x128_lo"),
+        (Q8_0, Tile128x64, false) => spv!("native_gemm_mmq_wide_q8_0_128x64"),
+        (Q8_0, Tile128x64, true) => spv!("native_gemm_mmq_wide_q8_0_128x64_lo"),
+        (Q8_0, Tile128x128, false) => spv!("native_gemm_mmq_wide_q8_0_128x128"),
+        (Q8_0, Tile128x128, true) => spv!("native_gemm_mmq_wide_q8_0_128x128_lo"),
+        _ => return None,
+    })
+}
+
+/// Shared memory, in bytes, of `native_gemm_mmq_wide.comp` for `(dtype, tile, lo)`. The adapter
+/// checks this against `caps.max_shared_memory_bytes` before routing to the wide tile.
+pub(crate) fn mmq_wide_shared_bytes(dtype: infr_core::DType, tile: MmqWideTile, lo: bool) -> usize {
+    let (Some(bm), Some(bn)) = (tile.bm(), tile.bn()) else {
+        return 0;
+    };
+    const BK_BLKS: usize = 2;
+    const ACT_WORDS_PER_ROW: usize = BK_BLKS * 8; // 4 uvec4s = 16 u32s, zero padding
+    let mut words = bm * ACT_WORDS_PER_ROW + 16 * bn + bm * BK_BLKS; // As4, Bs[16 * BN], Ad
+    if lo {
+        words += bm * ACT_WORDS_PER_ROW; // As2_4
+    }
+    match dtype {
+        infr_core::DType::Q4K => {
+            words += bm * BK_BLKS + 2 * bn * BK_BLKS; // Asum, Bdl, Bmm
+            if lo {
+                words += bm * BK_BLKS; // Alo
+            }
+        }
+        infr_core::DType::Q6K => {
+            words += 2 * bn * BK_BLKS; // Bdl[BK_BLKS * 2 * BN]
+        }
+        _ => {
+            words += bn * BK_BLKS; // Bdl[BK_BLKS * BN]
+        }
+    }
+    words * 4
+}
+
 /// SPIR-V for the int8-coopmat GEMM's "Idea 2" whole-row-activation-scale measurement variant
 /// (see `native_gemm_i8cm_q8_0.comp` #ifdef ROW_SCALE), gated behind `INFR_I8_ROW_SCALE=1`, in the
 /// build that reads `layout`: `(kernel cache name, spv)`.
@@ -4798,6 +4914,106 @@ mod tests {
                     + t.k_blocks * t.rows
                     + 2 * t.k_blocks * t.tokens
                     + t.k_blocks * t.rows)
+            );
+        }
+    }
+
+    /// [`mmq_wide_shared_bytes`] is what decides whether a device can take `native_gemm_mmq_wide`;
+    /// verify its array list, sizes, and that every build stays strictly under 32 KB (the common
+    /// desktop/mobile floor; `mmq_wide_ok` gates smaller devices against
+    /// `maxComputeSharedMemorySize` at runtime).
+    #[test]
+    fn mmq_wide_shared_matches_shader() {
+        let src = include_str!("../shaders/native_gemm_mmq_wide.comp");
+        let decls = [
+            "shared uvec4 As4[BM * (BK_BLKS * 2u)];",
+            "shared uvec4 As2_4[BM * (BK_BLKS * 2u)];",
+            "shared uint Bs[16u * BN];",
+            "shared float Ad[BK_BLKS * BM];",
+            "shared float Asum[BK_BLKS * BM];",
+            "shared float Alo[BK_BLKS * BM];",
+            "shared float Bdl[BK_BLKS * BN];",
+            "shared float Bmm[BK_BLKS * BN];",
+            "shared float Bdl[BK_BLKS * 2u * BN];",
+        ];
+        for want in decls {
+            assert!(
+                src.contains(want),
+                "native_gemm_mmq_wide.comp lacks `{want}`"
+            );
+        }
+        // `Bdl[BK_BLKS * BN]` appears in both FMT_Q4K and the Q5_0/Q8_0 `#else` arm.
+        let shared_lines = src
+            .lines()
+            .filter(|l| l.trim_start().starts_with("shared "))
+            .count();
+        assert_eq!(
+            shared_lines,
+            decls.len() + 1,
+            "native_gemm_mmq_wide.comp declares unexpected shared memory"
+        );
+        use infr_core::DType::{Q4K, Q5_0, Q6K, Q8_0};
+        for dt in [Q4K, Q6K, Q5_0, Q8_0] {
+            assert_eq!(mmq_wide_shared_bytes(dt, MmqWideTile::Off, false), 0);
+            for tile in [MmqWideTile::Tile128x64, MmqWideTile::Tile128x128] {
+                for lo in [false, true] {
+                    assert!(native_gemm_mmq_wide_spv(dt, tile, lo).is_some());
+                    let bytes = mmq_wide_shared_bytes(dt, tile, lo);
+                    assert!(
+                        bytes > 0 && bytes < 32 * 1024,
+                        "{dt:?} {tile:?} lo={lo}: {bytes} B exceeds 32 KB"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            mmq_wide_shared_bytes(Q4K, MmqWideTile::Tile128x64, false),
+            15_360
+        );
+        assert_eq!(
+            mmq_wide_shared_bytes(Q4K, MmqWideTile::Tile128x64, true),
+            24_576
+        );
+        assert_eq!(
+            mmq_wide_shared_bytes(Q4K, MmqWideTile::Tile128x128, false),
+            20_480
+        );
+        assert_eq!(
+            mmq_wide_shared_bytes(Q4K, MmqWideTile::Tile128x128, true),
+            29_696
+        );
+        assert_eq!(
+            mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x64, false),
+            14_336
+        );
+        assert_eq!(
+            mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x64, true),
+            22_528
+        );
+        assert_eq!(
+            mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x128, false),
+            19_456
+        );
+        assert_eq!(
+            mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x128, true),
+            27_648
+        );
+        for dt in [Q5_0, Q8_0] {
+            assert_eq!(
+                mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, false),
+                13_824
+            );
+            assert_eq!(
+                mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, true),
+                22_016
+            );
+            assert_eq!(
+                mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, false),
+                18_432
+            );
+            assert_eq!(
+                mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, true),
+                26_624
             );
         }
     }

@@ -82,6 +82,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Wide non-coopmat `dp4a` prefill MMQ GEMM (`native_gemm_mmq_wide.comp`,
+  tuning parameters `gemm.mmq_wide` and `gemm.mmq_wide_min_m`)**: adds 16
+  register-cached, bank-conflict-free, resident-BDA SPIR-V builds (`Q4_K`,
+  `Q6_K`, `Q5_0`, `Q8_0` × `128x64` / `128x128` × plain / `-DACT_LO`, using
+  non-saturating `dotPacked4x8EXT`, transposed `Bs[16 * BN]`, `uvec4` activation
+  streaming, and 100% bitwise parity with the 64×64 MMQ kernels across all 16
+  builds). Enabled at `128x64` (`gemm.mmq_wide_min_m = 65`) via verified rows on
+  NVIDIA MX550 (`nvidia-mx550-gemm-mmq-wide`) and integrated Intel Xe1 under
+  Mesa ANV (`intel-xe-lp-anv-integrated-gemm-mmq-wide`). Three alternated rounds
+  each (`off` → `128x64`): MX550 `Qwen3-0.6B` `pp128` 1,480.2 → 2,882.2 t/s
+  (+94.7%), `pp512` 1,393.0 → 2,730.9 t/s (+96.0%, surpassing `llama.cpp`'s
+  2,634 t/s), `pp4096` 547.4 → 599.7 t/s (+9.6%), `gemma-3-1b-it` `pp512`
+  1,025.1 → 1,945.5 t/s (+89.8%, surpassing `llama.cpp`'s 1,865 t/s), `pp8192`
+  (`INFR_SUBMIT_DISPATCHES=128`) 924.8 → 1,228.7 t/s (+32.9%); Intel Xe1
+  (`gemm.mmq_lo = true`) `Qwen3-0.6B` `pp128` 878.6 → 895.5 t/s (+1.9%), `pp512`
+  789.8 → 802.9 t/s (+1.7%), `pp8192` 259.7 → 260.9 t/s (+0.5%), `Qwen3-1.7B`
+  `pp512` 304.4 → 352.9 t/s (+15.9%), `pp4096` 223.0 → 248.3 t/s (+11.3%),
+  `gemma-3-1b-it` `pp512` 576.1 → 603.0 t/s (+4.7%), `pp8192` 461.7 → 480.9 t/s
+  (+4.2%); `infr tune check` passes every configuration and greedy check on both
+  GPUs (4/4 runs, 0 token misses).
 - **Vulkan 1-warp fp32 K-quant decode GEMV (`native_gemv_kq_warp.comp`,
   `native_gemv_kq_warp_mrow.comp`, tuning parameters `gemv.kq_warp` and
   `gemv.kq_warp_rows`)**: adds a 32-lane, zero-barrier (at 1 subgroup per

@@ -184,6 +184,15 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # Output rows per workgroup for native_gemv_kq_warp and its verify twin (2 or 4).
 # Default: 2.
 # "gemv.kq_warp_rows" = 2
+# Wide, register-cached non-coopmat dp4a prefill MMQ GEMM tile
+# (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q8_0, plain and -DACT_LO):
+# off, 128x64, or 128x128. Default: off (128x64 on NVIDIA MX550 via
+# nvidia-mx550-gemm-mmq-wide and on integrated Intel Xe1 under Mesa ANV via
+# intel-xe-lp-anv-integrated-gemm-mmq-wide).
+# "gemm.mmq_wide" = "off"
+# Fewest rows m that take gemm.mmq_wide (smaller batches stay on 64x64 mmq).
+# Default: 65.
+# "gemm.mmq_wide_min_m" = 65
 # Fewest query rows * KV heads tiles that take coopmat flash attention below 64
 # rows (also the ceiling below which attn_mrows widens to 8 rows at hd=128).
 # Default: 64.

@@ -4066,6 +4066,138 @@ impl<'a> Recorder<'a> {
         self.dispatch_wide(kern, &bufs, 1, &push, groups);
     }
 
+    /// Wide, low-register non-coopmat dp4a prefill MMQ GEMM (`native_gemm_mmq_wide.comp`):
+    /// `c[m, n] = qa·W[w_base]ᵀ` with `tile` in `{Tile128x64, Tile128x128}` and weights read by
+    /// 64-bit BDA address `arena_addr`. Writes only the `m` real rows of `c`; activation reads
+    /// clamp to `m - 1` so 64-row-padded `mmq_*` scratch stays in bounds.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn matmul_mmq_wide_at(
+        &self,
+        dtype: infr_core::DType,
+        tile: crate::gemm::MmqWideTile,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        arena_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        self.matmul_mmq_wide_codes(
+            dtype,
+            tile,
+            [qa, dact, sact],
+            None,
+            arena_addr,
+            w_base,
+            c,
+            m,
+            k,
+            n,
+        );
+    }
+
+    /// [`Self::matmul_mmq_wide_at`] on two-code activations (`quant_q8_lo`, `-DACT_LO`): `lo` is
+    /// `[qa, dact, sact, qlo, slo]`, dotted in one dispatch against each staged weight tile.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn matmul_mmq_wide_lo_at(
+        &self,
+        dtype: infr_core::DType,
+        tile: crate::gemm::MmqWideTile,
+        lo: [&dyn Buffer; 5],
+        arena_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        let [qa, dact, sact, qlo, slo] = lo;
+        self.matmul_mmq_wide_codes(
+            dtype,
+            tile,
+            [qa, dact, sact],
+            Some([qlo, slo]),
+            arena_addr,
+            w_base,
+            c,
+            m,
+            k,
+            n,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn matmul_mmq_wide_codes(
+        &self,
+        dtype: infr_core::DType,
+        tile: crate::gemm::MmqWideTile,
+        codes: [&dyn Buffer; 3],
+        lo: Option<[&dyn Buffer; 2]>,
+        arena_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        let (name, spv) = crate::gemm::native_gemm_mmq_wide_spv(dtype, tile, lo.is_some())
+            .unwrap_or_else(|| {
+                panic!(
+                    "matmul_mmq_wide: no build for ({dtype:?}, {tile:?}, lo={})",
+                    lo.is_some()
+                )
+            });
+        let bm = tile.bm().expect("enabled tile has bm");
+        let bn = tile.bn().expect("enabled tile has bn");
+        let w_align = match dtype {
+            infr_core::DType::Q4K | infr_core::DType::Q6K => 256,
+            _ => 32,
+        };
+        assert!(
+            m > 0 && k != 0 && k.is_multiple_of(64) && n != 0 && n.is_multiple_of(bn),
+            "{name}: invalid shape (m={m}, k={k}, n={n}, bn={bn})"
+        );
+        assert!(
+            w_base.is_multiple_of(w_align),
+            "{name}: w_base ({w_base}) must be a multiple of {w_align}"
+        );
+        let [qa, dact, sact] = codes;
+        let is_q4k = dtype == infr_core::DType::Q4K;
+        let mut bufs = Vec::with_capacity(6);
+        bufs.push(Self::vkb(qa));
+        bufs.push(Self::vkb(dact));
+        if is_q4k {
+            bufs.push(Self::vkb(sact));
+        }
+        if let Some([qlo, slo]) = lo {
+            bufs.push(Self::vkb(qlo));
+            if is_q4k {
+                bufs.push(Self::vkb(slo));
+            }
+        }
+        bufs.push(Self::vkb(c));
+        self.label_gemm(name, m, k, n);
+        let kern = self.be.kernel(name, spv, bufs.len(), 24);
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(k as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let groups = (m.div_ceil(bm) * (n / bn)) as u32;
+        self.tag_gemm_wide(crate::work::Family::Int8, m, k, n);
+        self.math(Math::Int8(if lo.is_some() {
+            Int8Act::Block32TwoCode
+        } else {
+            Int8Act::Block32
+        }));
+        self.dispatch_wide(kern, &bufs, 1, &push, groups);
+    }
+
     /// One dispatch of the fp32 K-quant tile over all `splits` k slices: row tiles × column tiles
     /// × slices workgroups, the slice in the top of the workgroup id. Slice `s` writes its
     /// `ceil(m/64)*64 x n` plane at offset `s * ceil(m/64)*64 * n` of `dst`; with `splits == 1`

@@ -336,6 +336,33 @@ misses). Default `gpu`/`gpu-ub32` decode accuracy improved on both models
 `topk_cos_min` `0.999800` → `0.999769` (`0.9979`/`0.9790`), `logit_dev_max`
 `0.006705` → `0.007249` (`0.012`/`0.042`).
 
+### Wide `dp4a` prefill MMQ (`intel-xe-lp-anv-integrated-gemm-mmq-wide`)
+
+Measured under Mesa ANV 26.3.1 (`driverVersion 0x6803001`, i915), f16 KV,
+`gemm.mmq_lo = true`, `--config <empty>`, and `agent-lock perf`, three
+alternated rounds per cell with round 2 flipped. Command:
+`infr --config <empty> bench --dev Vulkan0 <model> -p P -n 0 -r R --set kernels.vulkan.tune.gemm.mmq_wide=off|128x64`.
+
+| Model         | Quant  | Shape        | `gemm.mmq_wide=off` (3 rounds, mean) | `gemm.mmq_wide=128x64` (3 rounds, mean) |   diff |
+| ------------- | ------ | ------------ | -----------------------------------: | --------------------------------------: | -----: |
+| Qwen3-0.6B    | Q4_K_M | pp128 (r=3)  |     878.76/879.18/877.82 (878.6 t/s) |        896.25/896.46/893.91 (895.5 t/s) |  +1.9% |
+| Qwen3-0.6B    | Q4_K_M | pp512 (r=3)  |     789.80/790.02/789.52 (789.8 t/s) |        802.87/802.61/803.07 (802.9 t/s) |  +1.7% |
+| Qwen3-0.6B    | Q4_K_M | pp8192 (r=1) |     259.89/259.61/259.55 (259.7 t/s) |        261.06/260.97/260.77 (260.9 t/s) |  +0.5% |
+| Qwen3-1.7B    | Q4_K_M | pp512 (r=3)  |     304.29/304.18/304.59 (304.4 t/s) |        352.53/352.45/353.68 (352.9 t/s) | +15.9% |
+| Qwen3-1.7B    | Q4_K_M | pp4096 (r=1) |     223.20/223.07/222.87 (223.0 t/s) |        248.45/248.24/248.07 (248.3 t/s) | +11.3% |
+| gemma-3-1b-it | Q4_K_M | pp512 (r=3)  |     575.81/576.20/576.18 (576.1 t/s) |        597.49/604.99/606.64 (603.0 t/s) |  +4.7% |
+| gemma-3-1b-it | Q4_K_M | pp8192 (r=1) |     461.43/461.73/462.04 (461.7 t/s) |        480.95/480.87/480.91 (480.9 t/s) |  +4.2% |
+
+**Parity & tolerance (`Vulkan0`):**
+`mmq_wide_matches_mmq_and_decomposition_across_all_16_builds` PASS (100% bitwise
+identical to the 64×64 MMQ kernels across all 16 SPIR-Vs).
+`infr tune check --config <empty> --dev Vulkan0 --set kernels.vulkan.tune.gemm.mmq_wide=128x64`
+PASS on both models: `Qwen3-0.6B-Q4_K_M` PASS every configuration (`0` greedy
+misses); `gemma-3-1b-it-Q4_K_M` `gpu (Int8)` first `kl_max` `0.006297`
+(`<= 1.800`), prefill `kl_max` `0.036882` (`<= 0.520`), prefill `kl_mean`
+`0.006090` (`<= 0.027`), decode `kl_mean` `0.007765` (`<= 0.027`), `0/70` greedy
+misses.
+
 ## Earlier point measurements
 
 Pre-sweep measurements referenced from `docs/backlog.md` and kept here until

@@ -2100,6 +2100,89 @@ fn mmq_lo_is_on_only_on_the_class_its_row_names() {
     assert!(!r.tuning.gemm_mmq_lo);
 }
 
+/// `gemm.mmq_wide` defaults to `off` (`gemm.mmq_wide_min_m` = `65`) everywhere except on
+/// integrated Intel Xe1 under Mesa ANV (`intel-xe-lp-anv-integrated-gemm-mmq-wide`) and the
+/// NVIDIA MX550 (`nvidia-mx550-gemm-mmq-wide`), where verified rows set `128x64`. Both honor
+/// `rows = false` and `INFR_TUNE` overrides across all valid values (`off`, `128x64`, `128x128`)
+/// and reject invalid spellings or zero `min_m`.
+#[test]
+fn mmq_wide_defaults_overrides_and_validation() {
+    use crate::gemm::MmqWideTile::{Off, Tile128x128, Tile128x64};
+    const IGPU: &str = "intel-rplu-igpu-anv";
+    const MX550: &str = "mx550-nvidia";
+    for (id, f) in fixtures() {
+        let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
+        let (want_tile, want_val, want_src) = match id.as_str() {
+            IGPU => (
+                Tile128x64,
+                "128x64",
+                "row intel-xe-lp-anv-integrated-gemm-mmq-wide",
+            ),
+            MX550 => (
+                Tile128x64,
+                "128x64",
+                "device row nvidia-mx550-gemm-mmq-wide",
+            ),
+            _ => (Off, "off", "default"),
+        };
+        assert_eq!(r.tuning.gemm_mmq_wide, want_tile, "{id}");
+        assert_eq!(r.tuning.gemm_mmq_wide_min_m, 65, "{id}");
+        assert_eq!(
+            value_of(&r, "gemm.mmq_wide"),
+            (want_val.into(), want_src.into()),
+            "{id}"
+        );
+        assert_eq!(
+            value_of(&r, "gemm.mmq_wide_min_m"),
+            ("65".into(), "default".into()),
+            "{id}"
+        );
+    }
+    // Untested discrete Intel/NVIDIA parts keep `off`.
+    assert_eq!(fixture_tuning("intel-arc-a770-anv").gemm_mmq_wide, Off);
+    assert_eq!(fixture_tuning("nvidia-rtx2080ti").gemm_mmq_wide, Off);
+    let mut no_rows = Config::default();
+    no_rows.kernels.vulkan.tuning.rows = false;
+    assert_eq!(resolve_fixture(IGPU, &no_rows).tuning.gemm_mmq_wide, Off);
+    assert_eq!(resolve_fixture(MX550, &no_rows).tuning.gemm_mmq_wide, Off);
+    assert_eq!(
+        resolve_fixture(MX550, &env_cfg(&[("INFR_TUNE", "gemm.mmq_wide=off")]))
+            .tuning
+            .gemm_mmq_wide,
+        Off
+    );
+    for (word, want) in [
+        ("off", Off),
+        ("128x64", Tile128x64),
+        ("128x128", Tile128x128),
+    ] {
+        let r = resolve_fixture(
+            "unknown",
+            &env_cfg(&[("INFR_TUNE", &format!("gemm.mmq_wide={word}"))]),
+        );
+        assert_eq!(r.tuning.gemm_mmq_wide, want, "{word}");
+    }
+    let r = resolve_fixture(
+        "unknown",
+        &env_cfg(&[("INFR_TUNE", "gemm.mmq_wide_min_m=128")]),
+    );
+    assert_eq!(r.tuning.gemm_mmq_wide_min_m, 128);
+    let bad_tile = resolve_with(
+        &fixture("unknown"),
+        &env_cfg(&[("INFR_TUNE", "gemm.mmq_wide=64x64")]),
+        table::builtin(),
+        None,
+    );
+    assert!(bad_tile.is_err(), "unknown mmq_wide tile should fail");
+    let bad_min = resolve_with(
+        &fixture("unknown"),
+        &env_cfg(&[("INFR_TUNE", "gemm.mmq_wide_min_m=0")]),
+        table::builtin(),
+        None,
+    );
+    assert!(bad_min.is_err(), "gemm.mmq_wide_min_m=0 should fail");
+}
+
 /// `mmv_mrow.min_elems`, `mmv_mrow.min_m`, and `mmv_mrow.max_out_f` default to the prior
 /// hardcoded `mrow_arm` thresholds (`8 << 20`, `3`, `65536`) except on integrated Intel Xe1
 /// under Mesa ANV and the NVIDIA MX550 (whose built-in rows lower `min_elems` to `0` and `min_m`

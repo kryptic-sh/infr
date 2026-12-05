@@ -2078,4 +2078,290 @@ mod tests {
             }
         }
     }
+
+    /// All 16 SPIR-Vs of the wide, low-register non-coopmat dp4a prefill MMQ GEMM
+    /// (`native_gemm_mmq_wide.comp`: Q4_K, Q6_K, Q5_0, Q8_0 × 128x64, 128x128 × plain, `-DACT_LO`)
+    /// verified against BOTH the existing 64×64 `matmul_mmq_at` / `matmul_mmq_lo_at` AND the exact
+    /// host f64 decomposition across `m = 70, 128, 192` (including `mpad < ceil(m/128)*128` at
+    /// `m = 192`), `k = 64, 256, 512, 1152`, `n = 128, 256`, and non-zero `w_base` (`256` for
+    /// Q4_K/Q6_K — exercising Q6_K's odd 210 B block funnel — and `32` for Q5_0/Q8_0 — exercising
+    /// odd 2-byte block alignment). Also verifies rows `m..mpad` in `c` stay untouched.
+    #[test]
+    #[ignore = "requires a Vulkan GPU with int8 dot"]
+    fn mmq_wide_matches_mmq_and_decomposition_across_all_16_builds() {
+        use crate::gemm::MmqWideTile::{Tile128x128, Tile128x64};
+        let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+            return;
+        };
+        if !be.caps().i8_dot {
+            eprintln!(
+                "mmq_wide_matches_mmq_and_decomposition_across_all_16_builds: \
+                 no int8 dot here — skipped"
+            );
+            return;
+        }
+        const DEC_TOL: f64 = 1e-5;
+        const MMQ_TOL: f64 = 1e-5;
+        const SENTINEL: f32 = -777.25;
+        let lo_step = 1.0 / crate::recorder::QUANT_Q8_LO_DIV as f64;
+        // (m, k, n, nonzero_w_base)
+        let shapes: &[(usize, usize, usize, bool)] = &[
+            (70, 64, 128, false),
+            (70, 256, 128, true),
+            (128, 512, 256, false),
+            (192, 1152, 128, true),
+        ];
+
+        for &(m, k, n, nonzero_w_base) in shapes {
+            let nblk = k / 32;
+            let mpad = m.div_ceil(64) * 64;
+            let x: Vec<f32> = (0..m * k)
+                .map(|i| {
+                    let spike = if i % 97 == 5 { 15.0 } else { 1.0 };
+                    ((i as f32) * 0.29 + 0.13).sin() * spike
+                })
+                .collect();
+            let xbuf = be.alloc(m * k * 4, BufferUsage::Activations).unwrap();
+            be.upload(xbuf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+
+            // Plain 1-code quantization (padded to 64 rows — NOT 128 — matching adapter.rs)
+            let qa = be.alloc(mpad * k, BufferUsage::Activations).unwrap();
+            let dact = be.alloc(mpad * nblk * 2, BufferUsage::Activations).unwrap();
+            let sact = be.alloc(mpad * nblk * 2, BufferUsage::Activations).unwrap();
+            // Two-code (-DLO) quantization
+            let qa_lo = be.alloc(mpad * k, BufferUsage::Activations).unwrap();
+            let dact_lo = be.alloc(mpad * nblk * 2, BufferUsage::Activations).unwrap();
+            let sact_lo = be.alloc(mpad * nblk * 2, BufferUsage::Activations).unwrap();
+            let qlo = be.alloc(mpad * k, BufferUsage::Activations).unwrap();
+            let slo = be.alloc(mpad * nblk * 4, BufferUsage::Activations).unwrap();
+
+            let rec = be.recorder().unwrap();
+            rec.quant_q8(
+                xbuf.as_ref(),
+                qa.as_ref(),
+                dact.as_ref(),
+                sact.as_ref(),
+                m,
+                k,
+            );
+            rec.quant_q8_lo(
+                xbuf.as_ref(),
+                qa_lo.as_ref(),
+                dact_lo.as_ref(),
+                sact_lo.as_ref(),
+                qlo.as_ref(),
+                slo.as_ref(),
+                m,
+                k,
+            );
+            rec.finish().unwrap();
+
+            let qa_h = download_bytes(&be, qa.as_ref());
+            let dact_h = download_bytes(&be, dact.as_ref());
+            let sact_h = download_bytes(&be, sact.as_ref());
+            let qa_lo_h = download_bytes(&be, qa_lo.as_ref());
+            let dact_lo_h = download_bytes(&be, dact_lo.as_ref());
+            let qlo_h = download_bytes(&be, qlo.as_ref());
+
+            for dt in [DType::Q4K, DType::Q6K, DType::Q5_0, DType::Q8_0] {
+                let w_base = if nonzero_w_base {
+                    match dt {
+                        DType::Q4K | DType::Q6K => 256,
+                        _ => 32,
+                    }
+                } else {
+                    0
+                };
+                let mut bank = synth_bank(dt, w_base, 0x1357 ^ dt as u64 ^ (k as u64));
+                let rows = synth_bank(dt, n * k, 0x2468 ^ dt as u64 ^ (k as u64));
+                bank.extend_from_slice(&rows);
+                let w_host = infr_gguf::dequant::dequant_block(dt, &rows).unwrap();
+                let mins = block_mins(dt, &rows);
+                let wbuf = be.alloc(bank.len(), BufferUsage::Weights).unwrap();
+                be.upload(wbuf.as_ref(), &bank).unwrap();
+                let w_addr = wbuf.device_addr().expect("weights carry a device address");
+
+                // Reference 64x64 MMQ outputs (plain and lo)
+                let ref_plain_b = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
+                let ref_lo_b = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
+                let rec = be.recorder().unwrap();
+                rec.matmul_mmq_at(
+                    dt,
+                    qa.as_ref(),
+                    dact.as_ref(),
+                    sact.as_ref(),
+                    w_addr,
+                    w_base,
+                    ref_plain_b.as_ref(),
+                    m,
+                    k,
+                    n,
+                );
+                rec.matmul_mmq_lo_at(
+                    dt,
+                    [
+                        qa_lo.as_ref(),
+                        dact_lo.as_ref(),
+                        sact_lo.as_ref(),
+                        qlo.as_ref(),
+                        slo.as_ref(),
+                    ],
+                    w_addr,
+                    w_base,
+                    ref_lo_b.as_ref(),
+                    m,
+                    k,
+                    n,
+                );
+                rec.finish().unwrap();
+                let mut ref_plain = vec![0f32; mpad * n];
+                let mut ref_lo = vec![0f32; mpad * n];
+                be.download(
+                    ref_plain_b.as_ref(),
+                    bytemuck::cast_slice_mut(&mut ref_plain),
+                )
+                .unwrap();
+                be.download(ref_lo_b.as_ref(), bytemuck::cast_slice_mut(&mut ref_lo))
+                    .unwrap();
+
+                let sentinel_init = vec![SENTINEL; mpad * n];
+
+                for tile in [Tile128x64, Tile128x128] {
+                    let out_plain_b = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
+                    let out_lo_b = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
+                    be.upload(out_plain_b.as_ref(), bytemuck::cast_slice(&sentinel_init))
+                        .unwrap();
+                    be.upload(out_lo_b.as_ref(), bytemuck::cast_slice(&sentinel_init))
+                        .unwrap();
+
+                    let rec = be.recorder().unwrap();
+                    rec.matmul_mmq_wide_at(
+                        dt,
+                        tile,
+                        qa.as_ref(),
+                        dact.as_ref(),
+                        sact.as_ref(),
+                        w_addr,
+                        w_base,
+                        out_plain_b.as_ref(),
+                        m,
+                        k,
+                        n,
+                    );
+                    rec.matmul_mmq_wide_lo_at(
+                        dt,
+                        tile,
+                        [
+                            qa_lo.as_ref(),
+                            dact_lo.as_ref(),
+                            sact_lo.as_ref(),
+                            qlo.as_ref(),
+                            slo.as_ref(),
+                        ],
+                        w_addr,
+                        w_base,
+                        out_lo_b.as_ref(),
+                        m,
+                        k,
+                        n,
+                    );
+                    rec.finish().unwrap();
+
+                    let mut got_plain = vec![0f32; mpad * n];
+                    let mut got_lo = vec![0f32; mpad * n];
+                    be.download(
+                        out_plain_b.as_ref(),
+                        bytemuck::cast_slice_mut(&mut got_plain),
+                    )
+                    .unwrap();
+                    be.download(out_lo_b.as_ref(), bytemuck::cast_slice_mut(&mut got_lo))
+                        .unwrap();
+
+                    // Padding rows m..mpad must remain untouched.
+                    for r in m..mpad {
+                        for o in 0..n {
+                            assert_eq!(
+                                got_plain[r * n + o].to_bits(),
+                                SENTINEL.to_bits(),
+                                "{dt:?} {tile:?} plain overwrote padding row {r} col {o}"
+                            );
+                            assert_eq!(
+                                got_lo[r * n + o].to_bits(),
+                                SENTINEL.to_bits(),
+                                "{dt:?} {tile:?} lo overwrote padding row {r} col {o}"
+                            );
+                        }
+                    }
+
+                    let (mut worst_dec_p, mut worst_dec_l) = (0f64, 0f64);
+                    let (mut worst_mmq_p, mut worst_mmq_l) = (0f64, 0f64);
+                    for r in 0..m {
+                        for o in 0..n {
+                            let (mut want_p, mut mag_p) = (0f64, 0f64);
+                            let (mut want_l, mut mag_l) = (0f64, 0f64);
+                            for b in 0..nblk {
+                                let da_p = f16_at(&dact_h, r * nblk + b);
+                                let sa_p = f16_at(&sact_h, r * nblk + b);
+                                let da_l = f16_at(&dact_lo_h, r * nblk + b);
+                                let min = mins[o * nblk + b] as f64;
+                                let (mut dot_p, mut dot_l, mut sum_l) = (0f64, 0f64, 0f64);
+                                for j in b * 32..(b + 1) * 32 {
+                                    let w = w_host[o * k + j] as f64 - min;
+                                    let qp = qa_h[r * k + j] as i8 as f64;
+                                    let ql = qa_lo_h[r * k + j] as i8 as f64
+                                        + qlo_h[r * k + j] as i8 as f64 * lo_step;
+                                    dot_p += qp * w;
+                                    mag_p += (qp * w * da_p).abs();
+                                    dot_l += ql * w;
+                                    sum_l += ql;
+                                    mag_l += (ql * w * da_l).abs();
+                                }
+                                want_p += da_p * dot_p + sa_p * min;
+                                mag_p += (sa_p * min).abs();
+                                want_l += da_l * dot_l + da_l * sum_l * min;
+                                mag_l += (da_l * sum_l * min).abs();
+                            }
+                            let gp = got_plain[r * n + o] as f64;
+                            let gl = got_lo[r * n + o] as f64;
+                            let rp = ref_plain[r * n + o] as f64;
+                            let rl = ref_lo[r * n + o] as f64;
+                            let ep = (gp - want_p).abs() / mag_p;
+                            let el = (gl - want_l).abs() / mag_l;
+                            let mp = (gp - rp).abs() / mag_p;
+                            let ml = (gl - rl).abs() / mag_l;
+                            worst_dec_p = worst_dec_p.max(ep);
+                            worst_dec_l = worst_dec_l.max(el);
+                            worst_mmq_p = worst_mmq_p.max(mp);
+                            worst_mmq_l = worst_mmq_l.max(ml);
+                            assert!(
+                                ep <= DEC_TOL,
+                                "{dt:?} {tile:?} plain (m={m},k={k},n={n},w_base={w_base}) \
+                                 row {r} col {o}: got {gp} want {want_p} (rel {ep:e})"
+                            );
+                            assert!(
+                                el <= DEC_TOL,
+                                "{dt:?} {tile:?} act_lo (m={m},k={k},n={n},w_base={w_base}) \
+                                 row {r} col {o}: got {gl} want {want_l} (rel {el:e})"
+                            );
+                            assert!(
+                                mp <= MMQ_TOL,
+                                "{dt:?} {tile:?} plain vs 64x64 mmq (m={m},k={k},n={n},w_base={w_base}) \
+                                 row {r} col {o}: wide {gp} ref {rp} (rel {mp:e})"
+                            );
+                            assert!(
+                                ml <= MMQ_TOL,
+                                "{dt:?} {tile:?} act_lo vs 64x64 mmq (m={m},k={k},n={n},w_base={w_base}) \
+                                 row {r} col {o}: wide {gl} ref {rl} (rel {ml:e})"
+                            );
+                        }
+                    }
+                    eprintln!(
+                        "{dt:?} {tile:?} (m={m},k={k},n={n},w_base={w_base}): \
+                         dec plain={worst_dec_p:e} lo={worst_dec_l:e} | \
+                         vs64 plain={worst_mmq_p:e} lo={worst_mmq_l:e}"
+                    );
+                }
+            }
+        }
+    }
 }

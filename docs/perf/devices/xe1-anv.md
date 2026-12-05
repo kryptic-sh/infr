@@ -363,6 +363,25 @@ misses); `gemma-3-1b-it-Q4_K_M` `gpu (Int8)` first `kl_max` `0.006297`
 `0.006090` (`<= 0.027`), decode `kl_mean` `0.007765` (`<= 0.027`), `0/70` greedy
 misses.
 
+### Non-saturating `dotPacked4x8EXT` across all int8 `dp4a` shaders
+
+Measured against `afafc120` under Mesa ANV 26.3.1, f16 KV, `--config <empty>`,
+and `agent-lock perf`, three alternated rounds per cell with round 2 flipped
+(same shader change that gained +19.2% to +45.5% on MX550). Command:
+`infr --config <empty> bench --dev Vulkan0 <model> -p P -n N -r R`.
+
+| Model         | Quant  | Shape       | Baseline `afafc120` (3 rounds, mean) | Non-saturating `dp4a` (3 rounds, mean) |  diff |
+| ------------- | ------ | ----------- | -----------------------------------: | -------------------------------------: | ----: |
+| Qwen3-0.6B    | Q4_K_M | pp16 (r=3)  |     375.26/376.20/375.70 (375.7 t/s) |       374.82/376.94/376.07 (375.9 t/s) | +0.1% |
+| Qwen3-0.6B    | Q4_K_M | pp64 (r=3)  |     735.56/736.09/735.37 (735.7 t/s) |       723.05/723.60/723.21 (723.3 t/s) | -1.7% |
+| gemma-3-1b-it | Q4_K_M | pp64 (r=3)  |     547.02/545.29/546.91 (546.4 t/s) |       533.27/533.52/533.07 (533.3 t/s) | -2.4% |
+| gemma-3-1b-it | Q4_K_M | tg128 (r=3) |         21.25/21.14/21.11 (21.2 t/s) |           21.10/21.07/21.05 (21.1 t/s) | -0.4% |
+
+On Xe1 (where hardware `dp4a` already accelerates saturating accumulate), `pp16`
+and `tg128` are flat and 64×64 MMQ `pp64` shows a small -1.7% to -2.4% delta
+from separate `OpIAdd`; `pp128+` stays on `native_gemm_mmq_wide` (already
+non-saturating). GPU parity passed 15/15 `sg16`-supported tests on `Vulkan0`.
+
 ## Earlier point measurements
 
 Pre-sweep measurements referenced from `docs/backlog.md` and kept here until

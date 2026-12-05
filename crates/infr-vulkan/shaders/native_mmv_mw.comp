@@ -105,7 +105,7 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
     for (uint j = 0u; j < 8u; j++) {
         uint w = (j < 4u) ? wA[j] : wB[j - 4u];
         uint qp = lo ? (w & 0x0F0F0F0Fu) : ((w >> 4u) & 0x0F0F0F0Fu);
-        dp = dotPacked4x8AccSatEXT(int(qp), int(qaw[j]), dp);
+        dp += dotPacked4x8EXT(int(qp), int(qaw[j]));
     }
     return dl * da * float(dp) - mm * sa;
 }
@@ -137,7 +137,7 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
         uint nib = lo ? (wl & 0x0F0F0F0Fu) : ((wl >> 4u) & 0x0F0F0F0Fu);
         uint bit5 = ((wh >> sub) & 0x01010101u) << 4u;
         uint qp = nib | bit5;
-        dp = dotPacked4x8AccSatEXT(int(qp), int(qaw[j]), dp);
+        dp += dotPacked4x8EXT(int(qp), int(qaw[j]));
     }
     return dl * da * float(dp) - mm * sa;
 }
@@ -165,8 +165,8 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
             uint q = nib | (((qh >> qshift) & 3u) << 4u);
             qp |= ((q - 32u) & 0xFFu) << (b * 8u);
         }
-        if (j < 4u) { dp0 = dotPacked4x8AccSatEXT(int(qp), int(qaw[j]), dp0); }
-        else        { dp1 = dotPacked4x8AccSatEXT(int(qp), int(qaw[j]), dp1); }
+        if (j < 4u) { dp0 += dotPacked4x8EXT(int(qp), int(qaw[j])); }
+        else        { dp1 += dotPacked4x8EXT(int(qp), int(qaw[j])); }
     }
     float sc0 = float(sgn8(rb(scbase)));
     float sc1 = float(sgn8(rb(scbase + 1u)));
@@ -199,11 +199,11 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
     for (uint j = 0u; j < 8u; j++) {
         uint qp = (NW(qw + j) >> shift) & 0x03030303u; // four 2-bit codes, one per byte (0..3)
         if (j < 4u) {
-            dp0 = dotPacked4x8AccSatEXT(int(qp), int(qaw[j]), dp0);
-            s0 = dotPacked4x8AccSatEXT(0x01010101, int(qaw[j]), s0);
+            dp0 += dotPacked4x8EXT(int(qp), int(qaw[j]));
+            s0 += dotPacked4x8EXT(0x01010101, int(qaw[j]));
         } else {
-            dp1 = dotPacked4x8AccSatEXT(int(qp), int(qaw[j]), dp1);
-            s1 = dotPacked4x8AccSatEXT(0x01010101, int(qaw[j]), s1);
+            dp1 += dotPacked4x8EXT(int(qp), int(qaw[j]));
+            s1 += dotPacked4x8EXT(0x01010101, int(qaw[j]));
         }
     }
     return da * (dl0 * float(dp0) + dl1 * float(dp1))
@@ -248,8 +248,8 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
             uint q = (q4 >> (8u * b)) & 7u;
             qp |= ((q - 4u) & 0xFFu) << (8u * b); // two's-complement signed byte, q−4 ∈ −4..3
         }
-        if (j < 4u) { dp0 = dotPacked4x8AccSatEXT(int(qp), int(qaw[j]), dp0); }
-        else        { dp1 = dotPacked4x8AccSatEXT(int(qp), int(qaw[j]), dp1); }
+        if (j < 4u) { dp0 += dotPacked4x8EXT(int(qp), int(qaw[j])); }
+        else        { dp1 += dotPacked4x8EXT(int(qp), int(qaw[j])); }
     }
     return d_all * da * (sc0 * float(dp0) + sc1 * float(dp1));
 }

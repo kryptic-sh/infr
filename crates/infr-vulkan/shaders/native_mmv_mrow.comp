@@ -702,46 +702,46 @@ void main() {
 #endif
 #ifdef ARM_SINGLE_DP
                 int dp = 0;
-                dp = dotPacked4x8AccSatEXT(int(qp[0]), int(a0.x), dp);
-                dp = dotPacked4x8AccSatEXT(int(qp[1]), int(a0.y), dp);
-                dp = dotPacked4x8AccSatEXT(int(qp[2]), int(a0.z), dp);
-                dp = dotPacked4x8AccSatEXT(int(qp[3]), int(a0.w), dp);
-                dp = dotPacked4x8AccSatEXT(int(qp[4]), int(a1.x), dp);
-                dp = dotPacked4x8AccSatEXT(int(qp[5]), int(a1.y), dp);
-                dp = dotPacked4x8AccSatEXT(int(qp[6]), int(a1.z), dp);
-                dp = dotPacked4x8AccSatEXT(int(qp[7]), int(a1.w), dp);
+                dp += dotPacked4x8EXT(int(qp[0]), int(a0.x));
+                dp += dotPacked4x8EXT(int(qp[1]), int(a0.y));
+                dp += dotPacked4x8EXT(int(qp[2]), int(a0.z));
+                dp += dotPacked4x8EXT(int(qp[3]), int(a0.w));
+                dp += dotPacked4x8EXT(int(qp[4]), int(a1.x));
+                dp += dotPacked4x8EXT(int(qp[5]), int(a1.y));
+                dp += dotPacked4x8EXT(int(qp[6]), int(a1.z));
+                dp += dotPacked4x8EXT(int(qp[7]), int(a1.w));
                 acc[r] += f0 * da * float(dp) - f1 * sa;
 #elif defined(FMT_Q2K)
                 int dp0 = 0; int dp1 = 0; int s0 = 0; int s1 = 0;
-                dp0 = dotPacked4x8AccSatEXT(int(qp[0]), int(a0.x), dp0);
-                dp0 = dotPacked4x8AccSatEXT(int(qp[1]), int(a0.y), dp0);
-                dp0 = dotPacked4x8AccSatEXT(int(qp[2]), int(a0.z), dp0);
-                dp0 = dotPacked4x8AccSatEXT(int(qp[3]), int(a0.w), dp0);
-                dp1 = dotPacked4x8AccSatEXT(int(qp[4]), int(a1.x), dp1);
-                dp1 = dotPacked4x8AccSatEXT(int(qp[5]), int(a1.y), dp1);
-                dp1 = dotPacked4x8AccSatEXT(int(qp[6]), int(a1.z), dp1);
-                dp1 = dotPacked4x8AccSatEXT(int(qp[7]), int(a1.w), dp1);
-                s0 = dotPacked4x8AccSatEXT(0x01010101, int(a0.x), s0);
-                s0 = dotPacked4x8AccSatEXT(0x01010101, int(a0.y), s0);
-                s0 = dotPacked4x8AccSatEXT(0x01010101, int(a0.z), s0);
-                s0 = dotPacked4x8AccSatEXT(0x01010101, int(a0.w), s0);
-                s1 = dotPacked4x8AccSatEXT(0x01010101, int(a1.x), s1);
-                s1 = dotPacked4x8AccSatEXT(0x01010101, int(a1.y), s1);
-                s1 = dotPacked4x8AccSatEXT(0x01010101, int(a1.z), s1);
-                s1 = dotPacked4x8AccSatEXT(0x01010101, int(a1.w), s1);
+                dp0 += dotPacked4x8EXT(int(qp[0]), int(a0.x));
+                dp0 += dotPacked4x8EXT(int(qp[1]), int(a0.y));
+                dp0 += dotPacked4x8EXT(int(qp[2]), int(a0.z));
+                dp0 += dotPacked4x8EXT(int(qp[3]), int(a0.w));
+                dp1 += dotPacked4x8EXT(int(qp[4]), int(a1.x));
+                dp1 += dotPacked4x8EXT(int(qp[5]), int(a1.y));
+                dp1 += dotPacked4x8EXT(int(qp[6]), int(a1.z));
+                dp1 += dotPacked4x8EXT(int(qp[7]), int(a1.w));
+                s0 += dotPacked4x8EXT(0x01010101, int(a0.x));
+                s0 += dotPacked4x8EXT(0x01010101, int(a0.y));
+                s0 += dotPacked4x8EXT(0x01010101, int(a0.z));
+                s0 += dotPacked4x8EXT(0x01010101, int(a0.w));
+                s1 += dotPacked4x8EXT(0x01010101, int(a1.x));
+                s1 += dotPacked4x8EXT(0x01010101, int(a1.y));
+                s1 += dotPacked4x8EXT(0x01010101, int(a1.z));
+                s1 += dotPacked4x8EXT(0x01010101, int(a1.w));
                 acc[r] += da * (dl0 * float(dp0) + dl1 * float(dp1))
                         - da * (ml0 * float(s0) + ml1 * float(s1));
 #else
                 // Q6_K/Q3_K: split dot per 16-elem scale group (uvec4 a0 / a1); no min term.
                 int dpa = 0; int dpb = 0;
-                dpa = dotPacked4x8AccSatEXT(int(qp[0]), int(a0.x), dpa);
-                dpa = dotPacked4x8AccSatEXT(int(qp[1]), int(a0.y), dpa);
-                dpa = dotPacked4x8AccSatEXT(int(qp[2]), int(a0.z), dpa);
-                dpa = dotPacked4x8AccSatEXT(int(qp[3]), int(a0.w), dpa);
-                dpb = dotPacked4x8AccSatEXT(int(qp[4]), int(a1.x), dpb);
-                dpb = dotPacked4x8AccSatEXT(int(qp[5]), int(a1.y), dpb);
-                dpb = dotPacked4x8AccSatEXT(int(qp[6]), int(a1.z), dpb);
-                dpb = dotPacked4x8AccSatEXT(int(qp[7]), int(a1.w), dpb);
+                dpa += dotPacked4x8EXT(int(qp[0]), int(a0.x));
+                dpa += dotPacked4x8EXT(int(qp[1]), int(a0.y));
+                dpa += dotPacked4x8EXT(int(qp[2]), int(a0.z));
+                dpa += dotPacked4x8EXT(int(qp[3]), int(a0.w));
+                dpb += dotPacked4x8EXT(int(qp[4]), int(a1.x));
+                dpb += dotPacked4x8EXT(int(qp[5]), int(a1.y));
+                dpb += dotPacked4x8EXT(int(qp[6]), int(a1.z));
+                dpb += dotPacked4x8EXT(int(qp[7]), int(a1.w));
                 acc[r] += da * (f0 * float(dpa) + f1 * float(dpb));
 #endif
             }
@@ -829,8 +829,8 @@ void main() {
 #ifdef ARM_SINGLE_DP
                 int dp0 = 0; int dp1 = 0;
                 for (uint j = 0u; j < 8u; j++) {
-                    dp0 = dotPacked4x8AccSatEXT(int(qp0[j]), aw[j], dp0);
-                    if (has1) { dp1 = dotPacked4x8AccSatEXT(int(qp1[j]), aw[j], dp1); }
+                    dp0 += dotPacked4x8EXT(int(qp0[j]), aw[j]);
+                    if (has1) { dp1 += dotPacked4x8EXT(int(qp1[j]), aw[j]); }
                 }
                 acc0[r] += a0 * da * float(dp0) - b0 * sa;
                 if (has1) { acc1[r] += a1 * da * float(dp1) - b1 * sa; }
@@ -838,14 +838,14 @@ void main() {
                 int dp0a = 0; int dp0b = 0; int dp1a = 0; int dp1b = 0;
                 int s0a = 0; int s0b = 0;
                 for (uint j = 0u; j < 4u; j++) {
-                    dp0a = dotPacked4x8AccSatEXT(int(qp0[j]), aw[j], dp0a);
-                    if (has1) { dp1a = dotPacked4x8AccSatEXT(int(qp1[j]), aw[j], dp1a); }
-                    s0a = dotPacked4x8AccSatEXT(0x01010101, aw[j], s0a);
+                    dp0a += dotPacked4x8EXT(int(qp0[j]), aw[j]);
+                    if (has1) { dp1a += dotPacked4x8EXT(int(qp1[j]), aw[j]); }
+                    s0a += dotPacked4x8EXT(0x01010101, aw[j]);
                 }
                 for (uint j = 4u; j < 8u; j++) {
-                    dp0b = dotPacked4x8AccSatEXT(int(qp0[j]), aw[j], dp0b);
-                    if (has1) { dp1b = dotPacked4x8AccSatEXT(int(qp1[j]), aw[j], dp1b); }
-                    s0b = dotPacked4x8AccSatEXT(0x01010101, aw[j], s0b);
+                    dp0b += dotPacked4x8EXT(int(qp0[j]), aw[j]);
+                    if (has1) { dp1b += dotPacked4x8EXT(int(qp1[j]), aw[j]); }
+                    s0b += dotPacked4x8EXT(0x01010101, aw[j]);
                 }
                 acc0[r] += da * (dl00 * float(dp0a) + dl10 * float(dp0b))
                          - da * (ml00 * float(s0a) + ml10 * float(s0b));
@@ -857,12 +857,12 @@ void main() {
                 // Q6_K/Q3_K: split dot per 16-elem scale group (words 0..3 / 4..7); no min term.
                 int dp0a = 0; int dp0b = 0; int dp1a = 0; int dp1b = 0;
                 for (uint j = 0u; j < 4u; j++) {
-                    dp0a = dotPacked4x8AccSatEXT(int(qp0[j]), aw[j], dp0a);
-                    if (has1) { dp1a = dotPacked4x8AccSatEXT(int(qp1[j]), aw[j], dp1a); }
+                    dp0a += dotPacked4x8EXT(int(qp0[j]), aw[j]);
+                    if (has1) { dp1a += dotPacked4x8EXT(int(qp1[j]), aw[j]); }
                 }
                 for (uint j = 4u; j < 8u; j++) {
-                    dp0b = dotPacked4x8AccSatEXT(int(qp0[j]), aw[j], dp0b);
-                    if (has1) { dp1b = dotPacked4x8AccSatEXT(int(qp1[j]), aw[j], dp1b); }
+                    dp0b += dotPacked4x8EXT(int(qp0[j]), aw[j]);
+                    if (has1) { dp1b += dotPacked4x8EXT(int(qp1[j]), aw[j]); }
                 }
                 acc0[r] += da * (a0 * float(dp0a) + b0 * float(dp0b));
                 if (has1) { acc1[r] += da * (a1 * float(dp1a) + b1 * float(dp1b)); }

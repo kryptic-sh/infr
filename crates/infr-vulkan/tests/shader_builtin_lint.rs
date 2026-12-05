@@ -442,3 +442,34 @@ void main() { y[0] = f(inversesqrt(y[1])); }
     let (over, under) = verdict(&uses, &[("a.comp", "main", "exp", 2)]);
     assert!(over.is_empty() && under.is_empty());
 }
+
+/// No shader calls `dotPacked4x8AccSatEXT` (`OpSDotAccSatKHR`): GPUs whose hardware accelerates
+/// `integerDotProduct4x8BitPackedSignedAccelerated` without hardware saturating accumulation fall
+/// back to software saturation (~2x slower on NVIDIA TU117/MX550). Every dp4a block accumulates at
+/// most 32 signed `int8 × int8` products (`|acc| <= 524,288 << i32::MAX`), so
+/// `acc += dotPacked4x8EXT(a, b)` is bitwise identical and maps directly to `OpSDotKHR`.
+#[test]
+fn no_shader_calls_dot_packed_4x8_acc_sat() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders");
+    let mut hits = Vec::new();
+    let mut files = 0usize;
+    for entry in std::fs::read_dir(&dir).expect("read shaders/") {
+        let path = entry.expect("shaders/ entry").path();
+        let ext = path.extension().and_then(|e| e.to_str());
+        if !matches!(ext, Some("comp" | "glsl")) {
+            continue;
+        }
+        files += 1;
+        let src = strip_comments(&std::fs::read_to_string(&path).expect("read shader"));
+        if src.contains("dotPacked4x8AccSatEXT") {
+            hits.push(path.file_name().unwrap().to_string_lossy().to_string());
+        }
+    }
+    assert!(files > 100, "read {files} shaders in {}", dir.display());
+    hits.sort();
+    assert!(
+        hits.is_empty(),
+        "shaders call dotPacked4x8AccSatEXT (use `acc += dotPacked4x8EXT(a, b)` instead):\n{}",
+        hits.join("\n")
+    );
+}

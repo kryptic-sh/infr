@@ -29,7 +29,7 @@ fn mmv_mrow_o4_tall_head_matches_host_reference() {
         eprintln!("skip: no Vulkan device");
         return;
     };
-    // The int8 GEMV is built on packed int8 dot products (`dotPacked4x8AccSatEXT`).
+    // The int8 GEMV is built on packed int8 dot products (`dotPacked4x8EXT`).
     if !be.capabilities().i8_dot {
         eprintln!("skip: the int8 mrow GEMV needs packed int8 dot");
         return;

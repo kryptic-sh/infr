@@ -121,15 +121,15 @@ void main() {
                     int q0 = 0;
                     int q1 = 0;
                     [[unroll]] for (uint p = 0u; p < 4u; p++) {
-                        q0 = dotPacked4x8AccSatEXT(aq[p], bq[j][p], q0);
-                        q1 = dotPacked4x8AccSatEXT(aq[p + 4u], bq[j][p + 4u], q1);
+                        q0 += dotPacked4x8EXT(aq[p], bq[j][p]);
+                        q1 += dotPacked4x8EXT(aq[p + 4u], bq[j][p + 4u]);
                     }
                     float dot = fma(float(q0), bd0[j], float(q1) * bd1[j]);
                     acc[i][j] = fma(dot, ad, acc[i][j]);
 #else
                     int q = 0;
                     [[unroll]] for (uint p = 0u; p < 8u; p++) {
-                        q = dotPacked4x8AccSatEXT(aq[p], bq[j][p], q);
+                        q += dotPacked4x8EXT(aq[p], bq[j][p]);
                     }
                     float t = fma(float(q) * ad, bd0[j], acc[i][j]);
                     acc[i][j] = fma(as_, bd1[j], t);
@@ -150,15 +150,15 @@ void main() {
                     int q0 = 0;
                     int q1 = 0;
                     [[unroll]] for (uint p = 0u; p < 4u; p++) {
-                        q0 = dotPacked4x8AccSatEXT(aq[p], bq[j][p], q0);
-                        q1 = dotPacked4x8AccSatEXT(aq[p + 4u], bq[j][p + 4u], q1);
+                        q0 += dotPacked4x8EXT(aq[p], bq[j][p]);
+                        q1 += dotPacked4x8EXT(aq[p + 4u], bq[j][p + 4u]);
                     }
                     float dot = fma(float(q0), bd0[j], float(q1) * bd1[j]);
                     acc[i][j] = fma(dot, ad, acc[i][j]);
 #else
                     int q = 0;
                     [[unroll]] for (uint p = 0u; p < 8u; p++) {
-                        q = dotPacked4x8AccSatEXT(aq[p], bq[j][p], q);
+                        q += dotPacked4x8EXT(aq[p], bq[j][p]);
                     }
                     float t = fma(float(q) * ad, bd0[j], acc[i][j]);
                     acc[i][j] = fma(as_, bd1[j], t);

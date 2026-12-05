@@ -363,6 +363,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Non-saturating `dotPacked4x8EXT` across all remaining int8 `dp4a` Vulkan
+  compute shaders**: replaced every `dotPacked4x8AccSatEXT(a, b, acc)`
+  (`OpSDotAccSatKHR`) call across the 22 remaining int8 MMQ/GEMM and MMV/GEMV
+  shaders (`native_gemm_mmq_*.comp`, `native_gemm_dp4a_kq.comp`,
+  `native_mmv*.comp`) with `acc += dotPacked4x8EXT(a, b)` (`OpSDotKHR`), guarded
+  against regression by the new `no_shader_calls_dot_packed_4x8_acc_sat` test in
+  `shader_builtin_lint.rs`. Every `int` block accumulator sums at most 32 signed
+  `int8 × int8` products (`|acc| <= 524,288 << i32::MAX`), so overflow is
+  impossible and outputs are 100% bitwise identical while avoiding software
+  saturating-accumulate emulation on GPUs without hardware AccSat. Three
+  alternated rounds against `afafc120` on NVIDIA MX550 (`--config <empty>`):
+  `Qwen3-0.6B` `pp16` 512.2 → 610.4 t/s (+19.2%), `pp32` 746.3 → 1,020.2 t/s
+  (+36.7%), `pp64` 1,401.0 → 1,946.0 t/s (+38.9%); `gemma-3-1b-it` `pp16` 393.2
+  → 503.8 t/s (+28.1%), `pp32` 502.7 → 731.3 t/s (+45.5%), `pp64` 934.8 →
+  1,343.3 t/s (+43.7%), `tg128` 81.9 → 82.5 t/s (+0.7%).
 - **`gemm.kq_fma` is only selected into a prefill that is f32 throughout.**
   Mixing its fp32 K-quant GEMM with int8 activation arms in one prefill measured
   further from the CPU reference than either path alone (gemma-3-1b prefill KL

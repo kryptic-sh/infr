@@ -75,7 +75,7 @@ void main() {
                 uint val = lo ? (qbyte & 0xFu) : (qbyte >> 4u);
                 qp |= val << (b * 8u);
             }
-            dp = dotPacked4x8AccSatEXT(int(qp), int(qa[s * 8u + j]), dp);
+            dp += dotPacked4x8EXT(int(qp), int(qa[s * 8u + j]));
         }
         acc += dl * float(dact[s]) * float(dp) - mm * float(sact[s]);
     }

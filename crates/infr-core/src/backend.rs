@@ -80,7 +80,7 @@ pub struct Capabilities {
     /// i8 (== int8) storage & math in shaders (`shaderInt8`) — the scalar integer path.
     pub i8: bool,
     /// The device advertises packed i8 dot-product (`VK_KHR_shader_integer_dot_product` /
-    /// `dotPacked4x8AccSat`, core in Vulkan 1.3) — the decode i8 `mmv` path's dp4a accumulate. A
+    /// `dotPacked4x8EXT`, core in Vulkan 1.3) — the decode i8 `mmv` path's dp4a accumulate. A
     /// SEPARATE primitive from coopmat (hence not `coopmat_i8`). False = route to the scalar
     /// dequant GEMV (needs no extension). Independent of `f16`/`coopmat_f16`.
     pub i8_dot: bool,

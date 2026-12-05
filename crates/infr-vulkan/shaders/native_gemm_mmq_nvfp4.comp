@@ -207,11 +207,11 @@ void main() {
             if (p < WPB / 2u) {
                 [[unroll]] for (uint i = 0u; i < TM; i++)
                     [[unroll]] for (uint j = 0u; j < TN; j++)
-                        qsum0[i][j] = dotPacked4x8AccSatEXT(av[i], bv[j], qsum0[i][j]);
+                        qsum0[i][j] += dotPacked4x8EXT(av[i], bv[j]);
             } else {
                 [[unroll]] for (uint i = 0u; i < TM; i++)
                     [[unroll]] for (uint j = 0u; j < TN; j++)
-                        qsum1[i][j] = dotPacked4x8AccSatEXT(av[i], bv[j], qsum1[i][j]);
+                        qsum1[i][j] += dotPacked4x8EXT(av[i], bv[j]);
             }
         }
 

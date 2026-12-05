@@ -13,7 +13,7 @@
 // coopMatMulAdd, then have each lane scale-accumulate `dact[row,blk] * d_w[col,blk]` into a
 // persistent float register directly from its OWN fragment elements (`csub[i]`) — the same
 // per-block scale-after-dot the dp4a mmq kernel does (native_gemm_mmq_q8_0.comp's `qsum`/`dl`/`dval`
-// epilogue), just computing the raw dot via WMMA tiles instead of dotPacked4x8AccSatEXT.
+// epilogue), just computing the raw dot via WMMA tiles instead of dotPacked4x8EXT.
 //
 // Requires m%1 (row-padded internally), n%16==0, k%32==0. requiredSubgroupSize=32.
 //

@@ -73,7 +73,7 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
             uint val = lo ? (qbyte & 0xFu) : (qbyte >> 4u);
             qp |= val << (b * 8u);
         }
-        dp = dotPacked4x8AccSatEXT(int(qp), int(qaw[j]), dp);
+        dp += dotPacked4x8EXT(int(qp), int(qaw[j]));
     }
     return dl * da * float(dp) - mm * sa;
 }
@@ -105,8 +105,8 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
             uint q = nib | (((qh >> qshift) & 3u) << 4u);
             qp |= ((q - 32u) & 0xFFu) << (b * 8u); // two's-complement signed byte
         }
-        if (j < 4u) { dp0 = dotPacked4x8AccSatEXT(int(qp), int(qaw[j]), dp0); }
-        else        { dp1 = dotPacked4x8AccSatEXT(int(qp), int(qaw[j]), dp1); }
+        if (j < 4u) { dp0 += dotPacked4x8EXT(int(qp), int(qaw[j])); }
+        else        { dp1 += dotPacked4x8EXT(int(qp), int(qaw[j])); }
     }
     float sc0 = float(sgn8(rb(scbase)));
     float sc1 = float(sgn8(rb(scbase + 1u)));
@@ -146,8 +146,8 @@ float dpsub(uint gelem, uint qaw[8], float da, float sa) {
             wl |= (uint(kv_iq4nl(qbyte & 0xFu)) & 0xFFu) << (8u * b);
             wh |= (uint(kv_iq4nl(qbyte >> 4u)) & 0xFFu) << (8u * b);
         }
-        dp = dotPacked4x8AccSatEXT(int(wl), int(qaw[j]), dp);       // elems 4j..4j+3
-        dp = dotPacked4x8AccSatEXT(int(wh), int(qaw[j + 4u]), dp);  // elems 16+4j..16+4j+3
+        dp += dotPacked4x8EXT(int(wl), int(qaw[j]));       // elems 4j..4j+3
+        dp += dotPacked4x8EXT(int(wh), int(qaw[j + 4u]));  // elems 16+4j..16+4j+3
     }
     return dl * da * float(dp);
 }

@@ -243,7 +243,7 @@ void main() {
             [[unroll]] for (uint j = 0u; j < TN; j++) bv[j] = int(Bs[(tc * TN + j) * SP + p]);
             [[unroll]] for (uint i = 0u; i < TM; i++)
                 [[unroll]] for (uint j = 0u; j < TN; j++)
-                    qlo[i][j] = dotPacked4x8AccSatEXT(av[i], bv[j], qlo[i][j]);
+                    qlo[i][j] += dotPacked4x8EXT(av[i], bv[j]);
         }
         [[unroll]] for (uint p = WPB / 2u; p < WPB; p++) {
             int av[TM];
@@ -252,7 +252,7 @@ void main() {
             [[unroll]] for (uint j = 0u; j < TN; j++) bv[j] = int(Bs[(tc * TN + j) * SP + p]);
             [[unroll]] for (uint i = 0u; i < TM; i++)
                 [[unroll]] for (uint j = 0u; j < TN; j++)
-                    qhi[i][j] = dotPacked4x8AccSatEXT(av[i], bv[j], qhi[i][j]);
+                    qhi[i][j] += dotPacked4x8EXT(av[i], bv[j]);
         }
 
         float dval[TM];

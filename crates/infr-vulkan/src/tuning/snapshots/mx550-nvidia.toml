@@ -9,7 +9,7 @@ rows = [
   "nvidia-mx550-attn-depth-short [device row, maintainer] sets attn_mrows.min_kv, attn_mrows.min_rows",
   "nvidia-mx550-gemv-kq-warp [device row, maintainer] sets gemv.kq_warp",
   "nvidia-mx550-gemm-mmq-wide [device row, maintainer] sets gemm.mmq_wide",
-  "nvidia-mx550-mrow-wide-out-f [device row, maintainer] sets mmv_mrow.wide_out_f_max",
+  "nvidia-mx550-mrow-wide-out-f [device row, maintainer] sets mmv_mrow.m16_wide_out_f_max",
 ]
 
 [params]
@@ -50,8 +50,8 @@ rows = [
 "mmv_mrow.min_elems" = { value = "0", source = "device row nvidia-mx550-mrow-int8-small" }
 "mmv_mrow.min_m" = { value = "2", source = "device row nvidia-mx550-mrow-int8-small" }
 "mmv_mrow.max_out_f" = { value = "65536", source = "default" }
-"mmv_mrow.wide_out_f_max" = { value = "65536", source = "device row nvidia-mx550-mrow-wide-out-f" }
-"mmv_mrow.m16_wide_out_f_max" = { value = "8192", source = "default" }
+"mmv_mrow.wide_out_f_max" = { value = "65536", source = "default" }
+"mmv_mrow.m16_wide_out_f_max" = { value = "8192", source = "device row nvidia-mx550-mrow-wide-out-f" }
 "mmv_mrow.o4_max_in_f" = { value = "2048", source = "default" }
 "mmv_mrow.o4_all_widths" = { value = "false", source = "default" }
 "mmv_mrow.q4k_packed_meta" = { value = "true", source = "default" }

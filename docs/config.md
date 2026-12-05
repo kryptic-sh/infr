@@ -547,18 +547,17 @@ falls through to the tiled GEMM:
 - `mmv_mrow.wide_out_f_max` is the inclusive output-width ceiling
   (`out_f <= wide_out_f_max`; `max` removes the ceiling, `0` restricts
   `MROW_BAND` to `m = 2..=4`) for 5..=8 rows (`m = 2..=4` ignores this ceiling;
-  the int8 arm still checks `mmv_mrow.max_out_f`). Default: `8192` (past that a
-  coopmat GEMM's tile grid fills fast GPUs), raised to `65536` by built-in rows
-  for integrated Intel Xe1 under Mesa ANV
-  (`intel-xe-lp-anv-integrated-mrow-wide-out-f`) and the NVIDIA MX550
-  (`nvidia-mx550-mrow-wide-out-f`) to keep fused `gate+up` projections off 64x64
-  MMQ at `pp8`.
+  the int8 arm still checks `mmv_mrow.max_out_f`). Default: `65536` (promoted
+  cross-tier win across RX 7900 XTX, integrated AMD RDNA2 under
+  `AMD_PROPRIETARY`, integrated Intel Xe1 under Mesa ANV, and NVIDIA MX550;
+  keeps fused `gate+up` projections on multi-row GEMV at `pp8`).
 - `mmv_mrow.m16_wide_out_f_max` is the inclusive output-width ceiling
   (`out_f <= m16_wide_out_f_max`; `max` removes the ceiling, `0` turns the
   9..=16-row int8 band off) for 9..=16 rows (the int8 arm still checks
-  `mmv_mrow.max_out_f`). Default: `8192`, raised to `65536` for integrated Intel
-  Xe1 under Mesa ANV (`intel-xe-lp-anv-integrated-mrow-wide-out-f`), while
-  staying at `8192` on the NVIDIA MX550 where 64x64 MMQ beats `m16` at
+  `mmv_mrow.max_out_f`). Default: `65536` (promoted cross-tier win across RX
+  7900 XTX, integrated AMD RDNA2 under `AMD_PROPRIETARY`, and integrated Intel
+  Xe1 under Mesa ANV); built-in row `nvidia-mx550-mrow-wide-out-f` explicitly
+  opts out to `8192` on the NVIDIA MX550 where 64x64 MMQ beats `m16` at
   `out_f = 13824`.
 
 `mmv_mrow.q4k_packed_meta` makes the Q4_K four-output int8 decode GEMV
@@ -835,13 +834,14 @@ bank-conflict-free non-coopmat dp4a prefill MMQ GEMM (`native_gemm_mmq_wide`:
 `Q4_K`, `Q6_K`, `Q5_0`, `Q8_0`, and `Q2_0`, plain and `-DACT_LO` two-code alike)
 when `gemm.dp4a_kq` does not take the shape. `gemm.mmq_wide` accepts `off`,
 `128x64`, or `128x128` (default `off`; built-in rows set `128x64` on integrated
-Intel Xe1 under Mesa ANV via `intel-xe-lp-anv-integrated-gemm-mmq-wide` and on
-the NVIDIA MX550 via `nvidia-mx550-gemm-mmq-wide`). `gemm.mmq_wide_min_m`
-(`1..=max`, default `65`) is the fewest rows `m` that take the wide tile;
-smaller batches stay on the 64×64 `mmq` tile. Requires `in_f % 64 == 0`,
-`out_f % bn == 0`, block-aligned weight offsets (`256` for `Q4_K`/`Q6_K`, `64`
-for `Q2_0`, `32` for `Q5_0`/`Q8_0`), and shared memory within the device's
-limit.
+Intel Xe1 under Mesa ANV via `intel-xe-lp-anv-integrated-gemm-mmq-wide`, on
+integrated AMD RDNA2 under `AMD_PROPRIETARY` via
+`amd-proprietary-rdna2-integrated-mmq-wide`, and on the NVIDIA MX550 via
+`nvidia-mx550-gemm-mmq-wide`). `gemm.mmq_wide_min_m` (`1..=max`, default `65`)
+is the fewest rows `m` that take the wide tile; smaller batches stay on the
+64×64 `mmq` tile. Requires `in_f % 64 == 0`, `out_f % bn == 0`, block-aligned
+weight offsets (`256` for `Q4_K`/`Q6_K`, `64` for `Q2_0`, `32` for
+`Q5_0`/`Q8_0`), and shared memory within the device's limit.
 
 Four parameters are not kernel choices; they decide a forward's default prefill
 chunk height and how a forward is cut into submits, so that no submit runs long

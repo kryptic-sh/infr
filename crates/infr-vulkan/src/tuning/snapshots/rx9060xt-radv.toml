@@ -1,6 +1,6 @@
 device = "AMD Radeon RX 9060 XT (RADV GFX1200) (AmdRdna4, MESA_RADV)"
 match = "vendor=amd arch=AmdRdna4 driver=MESA_RADV integrated=false device_id=0x7590 cu=32 subgroup=32-64 driver_version=0x6403005"
-hash = "60f62e36"
+hash = "19e40290"
 rows = [
   "radv-rdna4-flash-bm32 [class row, maintainer] sets attn_flash.force_bm32",
   "radv-rdna4-flash-sg-rows [class row, maintainer] sets attn_flash.sg_rows",
@@ -46,8 +46,8 @@ rows = [
 "mmv_mrow.min_elems" = { value = "8388608", source = "default" }
 "mmv_mrow.min_m" = { value = "3", source = "default" }
 "mmv_mrow.max_out_f" = { value = "65536", source = "default" }
-"mmv_mrow.wide_out_f_max" = { value = "8192", source = "default" }
-"mmv_mrow.m16_wide_out_f_max" = { value = "8192", source = "default" }
+"mmv_mrow.wide_out_f_max" = { value = "65536", source = "default" }
+"mmv_mrow.m16_wide_out_f_max" = { value = "65536", source = "default" }
 "mmv_mrow.o4_max_in_f" = { value = "2048", source = "default" }
 "mmv_mrow.o4_all_widths" = { value = "false", source = "default" }
 "mmv_mrow.q4k_packed_meta" = { value = "true", source = "default" }

@@ -427,8 +427,6 @@ fn defaults_are_the_pre_table_rules() {
             if small_mw { 0 } else { 2 << 20 },
             "{id}"
         );
-        let wide_m8 = matches!(id.as_str(), "intel-rplu-igpu-anv" | "mx550-nvidia");
-        let wide_m16 = id == "intel-rplu-igpu-anv";
         assert_eq!(
             (
                 t.mmv_mrow_min_elems,
@@ -441,8 +439,8 @@ fn defaults_are_the_pre_table_rules() {
                 if small_mrow { 0 } else { 8 << 20 },
                 if small_mrow { 2 } else { 3 },
                 65536,
-                if wide_m8 { 65536 } else { 8192 },
-                if wide_m16 { 65536 } else { 8192 },
+                65536,
+                if id == "mx550-nvidia" { 8192 } else { 65536 },
             ),
             "{id}"
         );
@@ -2119,6 +2117,7 @@ fn mmq_wide_defaults_overrides_and_validation() {
     use crate::gemm::MmqWideTile::{Off, Tile128x128, Tile128x64};
     const IGPU: &str = "intel-rplu-igpu-anv";
     const MX550: &str = "mx550-nvidia";
+    const RAPHAEL_WIN: &str = "raphael-igpu-amdwin";
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
         let (want_tile, want_val, want_src) = match id.as_str() {
@@ -2131,6 +2130,11 @@ fn mmq_wide_defaults_overrides_and_validation() {
                 Tile128x64,
                 "128x64",
                 "device row nvidia-mx550-gemm-mmq-wide",
+            ),
+            RAPHAEL_WIN => (
+                Tile128x64,
+                "128x64",
+                "row amd-proprietary-rdna2-integrated-mmq-wide",
             ),
             _ => (Off, "off", "default"),
         };
@@ -2154,6 +2158,10 @@ fn mmq_wide_defaults_overrides_and_validation() {
     no_rows.kernels.vulkan.tuning.rows = false;
     assert_eq!(resolve_fixture(IGPU, &no_rows).tuning.gemm_mmq_wide, Off);
     assert_eq!(resolve_fixture(MX550, &no_rows).tuning.gemm_mmq_wide, Off);
+    assert_eq!(
+        resolve_fixture(RAPHAEL_WIN, &no_rows).tuning.gemm_mmq_wide,
+        Off
+    );
     assert_eq!(
         resolve_fixture(MX550, &env_cfg(&[("INFR_TUNE", "gemm.mmq_wide=off")]))
             .tuning
@@ -2193,13 +2201,12 @@ fn mmq_wide_defaults_overrides_and_validation() {
 }
 
 /// `mmv_mrow.min_elems`, `mmv_mrow.min_m`, `mmv_mrow.max_out_f`, `mmv_mrow.wide_out_f_max`, and
-/// `mmv_mrow.m16_wide_out_f_max` default to the prior hardcoded `mrow_arm` thresholds (`8 << 20`,
-/// `3`, `65536`, `8192`, `8192`) except where built-in rows override them (integrated Intel Xe1
-/// under Mesa ANV, integrated AMD RDNA2 under `AMD_PROPRIETARY`, and the NVIDIA MX550 lower
-/// `min_elems` to `0` and `min_m` to `2`; Intel Xe1 raises both `wide_out_f_max` and
-/// `m16_wide_out_f_max` to `65536`; MX550 raises `wide_out_f_max` to `65536` while keeping
-/// `m16_wide_out_f_max` at `8192`), honor overrides from `INFR_TUNE`, `[kernels.vulkan.tune]`,
-/// and `--set` (including `max`), and reject `min_m` values outside `2..=16`.
+/// `mmv_mrow.m16_wide_out_f_max` default to `8 << 20`, `3`, `65536`, `65536`, `65536` except where
+/// built-in rows override them (integrated Intel Xe1 under Mesa ANV, integrated AMD RDNA2 under
+/// `AMD_PROPRIETARY`, and the NVIDIA MX550 lower `min_elems` to `0` and `min_m` to `2`; MX550
+/// explicitly opts out of `m16_wide_out_f_max` to `8192`), honor overrides from `INFR_TUNE`,
+/// `[kernels.vulkan.tune]`, and `--set` (including `max`), and reject `min_m` values outside
+/// `2..=16`.
 #[test]
 fn mmv_mrow_thresholds_default_and_override() {
     const IGPU: &str = "intel-rplu-igpu-anv";
@@ -2213,14 +2220,10 @@ fn mmv_mrow_thresholds_default_and_override() {
             RAPHAEL_WIN => (0, 2, "row amd-proprietary-rdna2-integrated-mrow-int8-small"),
             _ => (8 << 20, 3, "default"),
         };
-        let (want_wide, want_wide_src) = match id.as_str() {
-            IGPU => (65536, "row intel-xe-lp-anv-integrated-mrow-wide-out-f"),
-            MX550 => (65536, "device row nvidia-mx550-mrow-wide-out-f"),
-            _ => (8192, "default"),
-        };
+        let (want_wide, want_wide_src) = (65536, "default");
         let (want_m16_wide, want_m16_wide_src) = match id.as_str() {
-            IGPU => (65536, "row intel-xe-lp-anv-integrated-mrow-wide-out-f"),
-            _ => (8192, "default"),
+            MX550 => (8192, "device row nvidia-mx550-mrow-wide-out-f"),
+            _ => (65536, "default"),
         };
         assert_eq!(
             (
@@ -2278,7 +2281,7 @@ fn mmv_mrow_thresholds_default_and_override() {
                 t.mmv_mrow_wide_out_f_max,
                 t.mmv_mrow_m16_wide_out_f_max,
             ),
-            (8 << 20, 3, 65536, 8192, 8192),
+            (8 << 20, 3, 65536, 65536, 65536),
             "{id}"
         );
     }
@@ -2296,7 +2299,7 @@ fn mmv_mrow_thresholds_default_and_override() {
                 t.mmv_mrow_wide_out_f_max,
                 t.mmv_mrow_m16_wide_out_f_max,
             ),
-            (8 << 20, 3, 65536, 8192, 8192),
+            (8 << 20, 3, 65536, 65536, 65536),
             "{id} rows=false"
         );
     }

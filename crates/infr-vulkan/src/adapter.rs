@@ -645,11 +645,10 @@ const MMV_MIN_ELEMS: usize = 48 << 20;
 /// at the `Op::Linear` arm, which is where the measured rationale for each number is written up.
 ///
 /// - [`MROW_BAND`] (m = 2..=8): the small multi-row batch — spec-decode verify rows, a short
-///   chat-turn suffix prefill. m=5..8 gates on `out_f <= mmv_mrow.wide_out_f_max` (default 8192:
-///   past that a coopmat GEMM's tile grid fills fast GPUs and wins).
+///   chat-turn suffix prefill. m=5..8 gates on `out_f <= mmv_mrow.wide_out_f_max` (default 65536).
 /// - [`MROW16_BAND`] (m = 9..=16): the int8-only extension for an MTP verify batch carrying
 ///   committed rows on top of the drafts. Gates on `out_f <= mmv_mrow.m16_wide_out_f_max`
-///   (default 8192); NO dequant fallback, hence its extra up-front capability gate.
+///   (default 65536); NO dequant fallback, hence its extra up-front capability gate.
 const fn mrow_bands(
     wide_out_f_max: usize,
     m16_wide_out_f_max: usize,
@@ -672,7 +671,7 @@ const fn mrow_bands(
     ]
 }
 
-const MROW_BANDS: [infr_core::tier::MultiRowBand; 2] = mrow_bands(8192, 8192);
+const MROW_BANDS: [infr_core::tier::MultiRowBand; 2] = mrow_bands(65536, 65536);
 /// Index of the m = 2..=8 band in [`MROW_BANDS`].
 const MROW_BAND: usize = 0;
 /// Index of the m = 9..=16 int8 band in [`MROW_BANDS`].
@@ -6946,8 +6945,8 @@ fn quant_linear(
     // re-streams the weight per row. 7900 XTX, 8B Q4_K shapes: m=2 is 5.6-8.3x the GEMM
     // route, m=4 1.4-4.1x, m=8 1.7-2.6x — EXCEPT very wide n at m>=5 (gate+up n=24576:
     // 384 tiles fill the GPU and the mrow's per-thread m*32-FMA inner loop turns
-    // ALU-bound), so m=5..8 gates on out_f <= 8192 (<=128 tiles = the GEMM-underfill
-    // regime). Writes exactly m rows (no padded-dst dance). Formats without an mrow
+    // ALU-bound on some shapes), so m=5..8 gates on `out_f <= mmv_mrow.wide_out_f_max`
+    // (default 65536). Writes exactly m rows (no padded-dst dance). Formats without an mrow
     // build fall through to the GEMM; INFR_NO_MROW forces the old route (A/B).
     // The multi-row GEMV tier's decision (the row bands, and the int8 kernel's own gates — see
     // `mrow_arm`) is shared with `prefill_is_f32_only`, so the f32-only prefill gate reads the
@@ -7005,8 +7004,8 @@ fn quant_linear(
         //    costs more than the int8 dot saves.
         //  • out_f < mmv_mrow.max_out_f (default 65536): keeps vocab-sized lm_head projections
         //    off the int8 multi-row GEMV by default.
-        //  • out_f <= mmv_mrow.wide_out_f_max (default 8192) for m = 5..=8, and
-        //    out_f <= mmv_mrow.m16_wide_out_f_max (default 8192) for m = 9..=16: controls whether
+        //  • out_f <= mmv_mrow.wide_out_f_max (default 65536) for m = 5..=8, and
+        //    out_f <= mmv_mrow.m16_wide_out_f_max (default 65536) for m = 9..=16: controls whether
         //    wide projections (such as fused gate+up) stay on multi-row GEMV or move to tiled GEMM.
         // Same INFR_NO_MMV escape as the m=1 mmv (A/B).
         if arm == MrowArm::Int8 {
@@ -10221,8 +10220,8 @@ mod tests {
             mmv_mrow_min_elems: 8 << 20,
             mmv_mrow_min_m: 3,
             mmv_mrow_max_out_f: 65536,
-            mmv_mrow_wide_out_f_max: 8192,
-            mmv_mrow_m16_wide_out_f_max: 8192,
+            mmv_mrow_wide_out_f_max: 65536,
+            mmv_mrow_m16_wide_out_f_max: 65536,
             ..Default::default()
         }
     }
@@ -10444,9 +10443,9 @@ mod tests {
     }
 
     /// `mrow_arm` honors `mmv_mrow.min_elems`, `mmv_mrow.min_m`, `mmv_mrow.max_out_f`,
-    /// `mmv_mrow.wide_out_f_max`, and `mmv_mrow.m16_wide_out_f_max`: shipped defaults match the
-    /// prior hardcoded thresholds (`8 << 20`, `3`, `65536`, `8192`, `8192`), overrides admit
-    /// `m = 2`, small weights, wide outputs, and 5..=8 / 9..=16 wide projections independently to
+    /// `mmv_mrow.wide_out_f_max`, and `mmv_mrow.m16_wide_out_f_max`: shipped defaults are
+    /// `8 << 20`, `3`, `65536`, `65536`, `65536`; overrides admit or narrow `m = 2`, small
+    /// weights, wide outputs, and 5..=8 / 9..=16 wide projections independently to
     /// `MrowArm::Int8` only when `caps.i8_dot` is true, `MROW16_BAND` falls through to `None` when
     /// `m < mmv_mrow.min_m` or `out_f >= max_out_f`, and `Graph::mtp_verify` keeps its
     /// decode-dtype and MoE-float symmetry invariants.
@@ -10457,7 +10456,7 @@ mod tests {
         let no_dot = nc_caps(false);
         let g = Graph::new();
 
-        // Shipped defaults reproduce the prior hardcoded thresholds exactly.
+        // Shipped defaults.
         let def = crate::tuning::tests::fixture_tuning("unknown");
         assert_eq!(
             (
@@ -10467,7 +10466,7 @@ mod tests {
                 def.mmv_mrow_wide_out_f_max,
                 def.mmv_mrow_m16_wide_out_f_max,
             ),
-            (8 << 20, 3, 65536, 8192, 8192)
+            (8 << 20, 3, 65536, 65536, 65536)
         );
         let t_def = nc_tier(&dot, &vk, &def);
         assert_eq!(
@@ -10494,84 +10493,104 @@ mod tests {
             mrow_arm(t_def, &g, DType::Q4K, 4, 2048, 65504),
             Some(MrowArm::Int8)
         );
-        // At defaults (`8192`, `8192`), m = 8 / m = 16 at out_f = 12288 fall through to tiled
-        // GEMM (`None`), while m = 4 ignores the wide ceiling (`narrow_max_m = 4`) and takes
-        // `MrowArm::Int8`, and out_f = 8192 is included (`<=`).
-        assert_eq!(mrow_arm(t_def, &g, DType::Q4K, 8, 2048, 12288), None);
-        assert_eq!(mrow_arm(t_def, &g, DType::Q4K, 16, 2048, 12288), None);
+        // At defaults (`65536`, `65536`), m = 8 and m = 16 at out_f = 12288 take `MrowArm::Int8`,
+        // while out_f = 65536 still obeys `mmv_mrow.max_out_f` (strict `< 65536`: `F32` at m = 8,
+        // `None` at m = 16), and out_f = 65568 falls through to tiled GEMM (`None`) while m = 4
+        // ignores the wide ceiling (`narrow_max_m = 4`) and falls back to `F32`.
         assert_eq!(
-            mrow_arm(t_def, &g, DType::Q4K, 4, 2048, 12288),
+            mrow_arm(t_def, &g, DType::Q4K, 8, 2048, 12288),
             Some(MrowArm::Int8)
         );
         assert_eq!(
-            mrow_arm(t_def, &g, DType::Q4K, 8, 2048, 8192),
+            mrow_arm(t_def, &g, DType::Q4K, 16, 2048, 12288),
             Some(MrowArm::Int8)
         );
         assert_eq!(
-            mrow_arm(t_def, &g, DType::Q4K, 16, 2048, 8192),
-            Some(MrowArm::Int8)
+            mrow_arm(t_def, &g, DType::Q4K, 8, 2048, 65536),
+            Some(MrowArm::F32)
         );
-
-        // Raising ONLY `mmv_mrow.wide_out_f_max` (MX550 split) admits m = 5..=8 at out_f = 12288
-        // while keeping m = 9..=16 at `m16_wide_out_f_max = 8192` (`None` at 12288); out_f = 65536
-        // still obeys `mmv_mrow.max_out_f` (strict `< 65536` -> `F32` at m = 8).
-        let wide_m8 = crate::tuning::tests::fixture_tuning_env(
-            "unknown",
-            &[("INFR_TUNE", "mmv_mrow.wide_out_f_max=65536")],
-        );
-        let t_wide_m8 = nc_tier(&dot, &vk, &wide_m8);
+        assert_eq!(mrow_arm(t_def, &g, DType::Q4K, 16, 2048, 65536), None);
+        assert_eq!(mrow_arm(t_def, &g, DType::Q4K, 8, 2048, 65568), None);
+        assert_eq!(mrow_arm(t_def, &g, DType::Q4K, 16, 2048, 65568), None);
         assert_eq!(
-            mrow_arm(t_wide_m8, &g, DType::Q4K, 8, 2048, 12288),
-            Some(MrowArm::Int8)
-        );
-        assert_eq!(mrow_arm(t_wide_m8, &g, DType::Q4K, 16, 2048, 12288), None);
-        assert_eq!(
-            mrow_arm(t_wide_m8, &g, DType::Q4K, 16, 2048, 8192),
-            Some(MrowArm::Int8)
-        );
-        assert_eq!(
-            mrow_arm(t_wide_m8, &g, DType::Q4K, 8, 2048, 65536),
+            mrow_arm(t_def, &g, DType::Q4K, 4, 2048, 65568),
             Some(MrowArm::F32)
         );
 
-        // Raising ONLY `mmv_mrow.m16_wide_out_f_max` admits m = 9..=16 at out_f = 12288 while
-        // keeping m = 5..=8 at `wide_out_f_max = 8192` (`None` at 12288); out_f = 65536 still
-        // obeys `mmv_mrow.max_out_f` (m = 16 has no F32 fallback -> `None`).
-        let wide_m16 = crate::tuning::tests::fixture_tuning_env(
+        // Narrowing ONLY `mmv_mrow.m16_wide_out_f_max` (MX550 opt-out) keeps m = 5..=8 at
+        // `wide_out_f_max = 65536` (`Int8` at 12288) while sending m = 9..=16 at out_f = 12288
+        // to tiled GEMM (`None`), with out_f = 8192 still included (`<=`).
+        let narrow_m16 = crate::tuning::tests::fixture_tuning_env(
             "unknown",
-            &[("INFR_TUNE", "mmv_mrow.m16_wide_out_f_max=65536")],
+            &[("INFR_TUNE", "mmv_mrow.m16_wide_out_f_max=8192")],
         );
-        let t_wide_m16 = nc_tier(&dot, &vk, &wide_m16);
-        assert_eq!(mrow_arm(t_wide_m16, &g, DType::Q4K, 8, 2048, 12288), None);
+        let t_narrow_m16 = nc_tier(&dot, &vk, &narrow_m16);
         assert_eq!(
-            mrow_arm(t_wide_m16, &g, DType::Q4K, 16, 2048, 12288),
+            mrow_arm(t_narrow_m16, &g, DType::Q4K, 8, 2048, 12288),
             Some(MrowArm::Int8)
         );
-        assert_eq!(mrow_arm(t_wide_m16, &g, DType::Q4K, 16, 2048, 65536), None);
+        assert_eq!(
+            mrow_arm(t_narrow_m16, &g, DType::Q4K, 16, 2048, 12288),
+            None
+        );
+        assert_eq!(
+            mrow_arm(t_narrow_m16, &g, DType::Q4K, 16, 2048, 8192),
+            Some(MrowArm::Int8)
+        );
+        assert_eq!(
+            mrow_arm(t_narrow_m16, &g, DType::Q4K, 8, 2048, 65536),
+            Some(MrowArm::F32)
+        );
 
-        // Raising both (Intel Xe1 split) admits m = 8 and m = 16 at out_f = 12288 to Int8 while
-        // still obeying `mmv_mrow.max_out_f` at out_f = 65536.
-        let wide_both = crate::tuning::tests::fixture_tuning_env(
+        // Narrowing ONLY `mmv_mrow.wide_out_f_max` sends m = 5..=8 at out_f = 12288 to tiled GEMM
+        // (`None`) while keeping m = 9..=16 at `m16_wide_out_f_max = 65536` (`Int8` at 12288),
+        // with out_f = 8192 still included (`<=`).
+        let narrow_m8 = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[("INFR_TUNE", "mmv_mrow.wide_out_f_max=8192")],
+        );
+        let t_narrow_m8 = nc_tier(&dot, &vk, &narrow_m8);
+        assert_eq!(mrow_arm(t_narrow_m8, &g, DType::Q4K, 8, 2048, 12288), None);
+        assert_eq!(
+            mrow_arm(t_narrow_m8, &g, DType::Q4K, 8, 2048, 8192),
+            Some(MrowArm::Int8)
+        );
+        assert_eq!(
+            mrow_arm(t_narrow_m8, &g, DType::Q4K, 16, 2048, 12288),
+            Some(MrowArm::Int8)
+        );
+        assert_eq!(mrow_arm(t_narrow_m8, &g, DType::Q4K, 16, 2048, 65536), None);
+
+        // Narrowing both to `8192` sends both m = 8 and m = 16 at out_f = 12288 to tiled GEMM
+        // (`None`) while keeping m = 4 (`narrow_max_m = 4`) and out_f = 8192 (`<=`) on Int8.
+        let narrow_both = crate::tuning::tests::fixture_tuning_env(
             "unknown",
             &[(
                 "INFR_TUNE",
-                "mmv_mrow.wide_out_f_max=65536,mmv_mrow.m16_wide_out_f_max=65536",
+                "mmv_mrow.wide_out_f_max=8192,mmv_mrow.m16_wide_out_f_max=8192",
             )],
         );
-        let t_wide_both = nc_tier(&dot, &vk, &wide_both);
+        let t_narrow_both = nc_tier(&dot, &vk, &narrow_both);
         assert_eq!(
-            mrow_arm(t_wide_both, &g, DType::Q4K, 8, 2048, 12288),
+            mrow_arm(t_narrow_both, &g, DType::Q4K, 8, 2048, 12288),
+            None
+        );
+        assert_eq!(
+            mrow_arm(t_narrow_both, &g, DType::Q4K, 16, 2048, 12288),
+            None
+        );
+        assert_eq!(
+            mrow_arm(t_narrow_both, &g, DType::Q4K, 4, 2048, 12288),
             Some(MrowArm::Int8)
         );
         assert_eq!(
-            mrow_arm(t_wide_both, &g, DType::Q4K, 16, 2048, 12288),
+            mrow_arm(t_narrow_both, &g, DType::Q4K, 8, 2048, 8192),
             Some(MrowArm::Int8)
         );
         assert_eq!(
-            mrow_arm(t_wide_both, &g, DType::Q4K, 8, 2048, 65536),
-            Some(MrowArm::F32)
+            mrow_arm(t_narrow_both, &g, DType::Q4K, 16, 2048, 8192),
+            Some(MrowArm::Int8)
         );
-        assert_eq!(mrow_arm(t_wide_both, &g, DType::Q4K, 16, 2048, 65536), None);
 
         // Zeroing each band ceiling independently: `wide_out_f_max = 0` sends m = 5..=8 to tiled
         // GEMM while keeping m = 2..=4 (`narrow_max_m = 4`) and m = 9..=16; `m16_wide_out_f_max =
@@ -11066,9 +11085,9 @@ mod tests {
         use infr_core::tier::{linear_tier, LinearTier};
         // The pre-extraction expressions, verbatim.
         let old_mrow = |m: usize, out_f: usize| {
-            (2..=4).contains(&m) || ((5..=8).contains(&m) && out_f <= 8192)
+            (2..=4).contains(&m) || ((5..=8).contains(&m) && out_f <= 65536)
         };
-        let old_mrow16 = |m: usize, out_f: usize| (9..=16).contains(&m) && out_f <= 8192;
+        let old_mrow16 = |m: usize, out_f: usize| (9..=16).contains(&m) && out_f <= 65536;
         for m in 0usize..=24 {
             for &out_f in &[
                 1usize, 64, 4096, 8191, 8192, 8193, 9216, 24576, 65536, 151_936,

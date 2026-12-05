@@ -131,6 +131,16 @@ removed from `crates/infr-vulkan/src/tuning/table.toml`:
     `intel-xe-lp-anv-integrated-attn-depth-short`,
     `amd-proprietary-rdna2-integrated-attn-depth-short`, and
     `nvidia-mx550-attn-depth-short` in `table.toml`).
+  - `mmv_mrow.wide_out_f_max = 65536` and `mmv_mrow.m16_wide_out_f_max = 65536`
+    (promoted from `8192` after proving wins across RX 7900 XTX (`pp8` +19.5%,
+    `pp16` +20.0%), Raphael iGPU (`pp8` +195.3% / +244.8%, `pp16` +59.5%), Intel
+    Xe1 ANV (+21.7% to +101.1%), and MX550 (`pp8` +53.4% to +80.1%); redundant
+    `intel-xe-lp-anv-integrated-mrow-wide-out-f` removed from `table.toml`, and
+    `nvidia-mx550-mrow-wide-out-f` updated to explicitly opt out
+    `mmv_mrow.m16_wide_out_f_max = 8192` for the `gemma-3` `pp16` -16.8% / -7.8%
+    regression). Also added `amd-proprietary-rdna2-integrated-mmq-wide`
+    (`gemm.mmq_wide = "128x64"`: `Ternary-Bonsai-1.7B Q2_0_g64` `pp512` 154.7 →
+    226.0 t/s +46.1%, `Qwen3-1.7B Q4_K_M` `pp512` 211.5 → 211.3 t/s flat).
 - **Verified on Intel Xe1 and MX550 (done 2026-12-05):**
   - `mmv_mw.decode_int8@q2_0 = true` (landed as default `true` in `bfa5c8f8`,
     +58% to +150% on RX 7900 XTX): verified on `Ternary-Bonsai-1.7B Q2_0_g64` —

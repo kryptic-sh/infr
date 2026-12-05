@@ -210,8 +210,9 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # Wide, register-cached non-coopmat dp4a prefill MMQ GEMM tile
 # (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q8_0, Q2_0, plain and -DACT_LO):
 # off, 128x64, or 128x128. Default: off (128x64 on NVIDIA MX550 via
-# nvidia-mx550-gemm-mmq-wide and on integrated Intel Xe1 under Mesa ANV via
-# intel-xe-lp-anv-integrated-gemm-mmq-wide).
+# nvidia-mx550-gemm-mmq-wide, on integrated Intel Xe1 under Mesa ANV via
+# intel-xe-lp-anv-integrated-gemm-mmq-wide, and on integrated AMD RDNA2 under
+# AMD_PROPRIETARY via amd-proprietary-rdna2-integrated-mmq-wide).
 # "gemm.mmq_wide" = "off"
 # Fewest rows m that take gemm.mmq_wide (smaller batches stay on 64x64 mmq).
 # Default: 65.
@@ -263,13 +264,11 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # "mmv_mw.min_elems" = 2097152
 # Multi-row GEMV output-width ceilings (out_f <= N) for 5..=8 rows
 # (`wide_out_f_max`) and 9..=16 rows (`m16_wide_out_f_max`); m = 2..=4 ignores
-# both ceilings, and int8 still checks `mmv_mrow.max_out_f`. Defaults: 8192
-# (both raised to 65536 on integrated Intel Xe1 under Mesa ANV via
-# intel-xe-lp-anv-integrated-mrow-wide-out-f; `wide_out_f_max` raised to 65536
-# on NVIDIA MX550 via nvidia-mx550-mrow-wide-out-f while `m16_wide_out_f_max`
-# stays at 8192).
-# "mmv_mrow.wide_out_f_max" = 8192
-# "mmv_mrow.m16_wide_out_f_max" = 8192
+# both ceilings, and int8 still checks `mmv_mrow.max_out_f`. Defaults: 65536
+# (`nvidia-mx550-mrow-wide-out-f` explicitly opts out `m16_wide_out_f_max` to
+# 8192 on NVIDIA MX550 where 64x64 MMQ beats m16 at out_f = 13824).
+# "mmv_mrow.wide_out_f_max" = 65536
+# "mmv_mrow.m16_wide_out_f_max" = 65536
 # The GPU's last-level cache in bytes (0 = not known, and no measurement).
 # Default: the card's published figure from a table row, else a bandwidth sweep
 # run the first time the figure is read (`infr tune show` reads it, and so does

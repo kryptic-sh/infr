@@ -589,6 +589,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`mmv_mrow.wide_out_f_max` and `mmv_mrow.m16_wide_out_f_max` now default to
+  `65536` across all Vulkan devices, and `gemm.mmq_wide = "128x64"` enabled on
+  integrated AMD RDNA2 under `AMD_PROPRIETARY`**:
+  - `mmv_mrow.wide_out_f_max = 65536`: wins across all 4 measured hardware
+    classes — RX 7900 XTX (`Qwen3-1.7B Q4_K_M` `pp8` 1,597.3 → 1,908.5 t/s,
+    +19.5%), Ryzen 9 9950X3D Raphael iGPU (`Qwen3-1.7B Q4_K_M` `pp8` 42.8 →
+    126.4 t/s, +195.3%; `Ternary-Bonsai-1.7B Q2_0_g64` `pp8` 38.8 → 133.8 t/s,
+    +244.8%), Intel Xe1 ANV (+27.7% to +101.1%), and NVIDIA MX550 (+53.4% to
+    +80.1%).
+  - `mmv_mrow.m16_wide_out_f_max = 65536`: wins across 3 of 4 measured hardware
+    classes — RX 7900 XTX (`Qwen3-1.7B Q4_K_M` `pp16` 2,201.5 → 2,640.8 t/s,
+    +20.0%; `pp16@32k` flat within spread 409.0 → 400.4 t/s), Raphael iGPU
+    (`Qwen3-1.7B Q4_K_M` `pp16` 70.2 → 112.0 t/s, +59.5%), and Intel Xe1 ANV
+    (+21.7% to +87.9%). Removes the now-redundant
+    `intel-xe-lp-anv-integrated-mrow-wide-out-f` row from `table.toml`, and
+    updates `nvidia-mx550-mrow-wide-out-f` to drop `"mmv_mrow.wide_out_f_max"`
+    (now default) and explicitly opt out `"mmv_mrow.m16_wide_out_f_max" = 8192`
+    where `gemma-3-1b-it` `pp16` regressed -16.8% / `pp16@8k` -7.8% on MX550.
+  - `amd-proprietary-rdna2-integrated-mmq-wide` (`gemm.mmq_wide = "128x64"` on
+    integrated AMD RDNA2 under `AMD_PROPRIETARY`):
+    `Ternary-Bonsai-1.7B Q2_0_g64` `pp512` 154.7 → 226.0 t/s (+46.1%),
+    `Qwen3-1.7B Q4_K_M` `pp512` 211.5 → 211.3 t/s (-0.1%, flat).
 - **`mmv_mrow.q4k_packed_meta` now defaults to `true` and `attn_nc_fa.gqa_heads`
   now defaults to `2` across all Vulkan devices** (promoted from per-device rows
   in `crates/infr-vulkan/src/tuning/families.rs` after proving bit-identical

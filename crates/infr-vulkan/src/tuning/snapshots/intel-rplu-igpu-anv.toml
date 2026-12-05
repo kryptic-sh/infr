@@ -11,7 +11,6 @@ rows = [
   "intel-xe-lp-anv-integrated-gemv-kq-warp [class row, maintainer] sets gemv.kq_warp",
   "intel-xe-lp-anv-integrated-gemm-mmq-wide [class row, maintainer] sets gemm.mmq_wide",
   "intel-xe-lp-anv-integrated-submit-ubatch-rows [class row, maintainer] sets submit.ubatch_rows",
-  "intel-xe-lp-anv-integrated-mrow-wide-out-f [class row, maintainer] sets mmv_mrow.m16_wide_out_f_max, mmv_mrow.wide_out_f_max",
 ]
 
 [params]
@@ -52,8 +51,8 @@ rows = [
 "mmv_mrow.min_elems" = { value = "0", source = "row intel-xe-lp-anv-integrated-mrow-int8-small" }
 "mmv_mrow.min_m" = { value = "2", source = "row intel-xe-lp-anv-integrated-mrow-int8-small" }
 "mmv_mrow.max_out_f" = { value = "65536", source = "default" }
-"mmv_mrow.wide_out_f_max" = { value = "65536", source = "row intel-xe-lp-anv-integrated-mrow-wide-out-f" }
-"mmv_mrow.m16_wide_out_f_max" = { value = "65536", source = "row intel-xe-lp-anv-integrated-mrow-wide-out-f" }
+"mmv_mrow.wide_out_f_max" = { value = "65536", source = "default" }
+"mmv_mrow.m16_wide_out_f_max" = { value = "65536", source = "default" }
 "mmv_mrow.o4_max_in_f" = { value = "2048", source = "default" }
 "mmv_mrow.o4_all_widths" = { value = "true", source = "default" }
 "mmv_mrow.q4k_packed_meta" = { value = "true", source = "default" }

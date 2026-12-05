@@ -644,10 +644,10 @@ pub(crate) static PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "multi-row GEMV output-width ceiling (out_f <= N) for 5..=8 rows (m = 2..=4 ignores \
               this ceiling; int8 still checks mmv_mrow.max_out_f)",
-        rule: "8192 (past that a coopmat GEMM's tile grid fills fast GPUs; rows raise it to \
-               65536 for integrated Intel Xe1 under Mesa ANV and the NVIDIA MX550 to keep fused \
-               gate+up projections off 64x64 MMQ at pp8)",
-        default: |_, _| Value::Uint(8192),
+        rule: "65536 (promoted cross-tier win across RX 7900 XTX, integrated AMD RDNA2 under \
+               AMD_PROPRIETARY, integrated Intel Xe1 under Mesa ANV, and NVIDIA MX550; keeps \
+               fused gate+up projections on multi-row GEMV at pp8)",
+        default: |_, _| Value::Uint(65536),
         get: |t, _| Value::Uint(t.mmv_mrow_wide_out_f_max as u64),
         set: |t, _, v| t.mmv_mrow_wide_out_f_max = v.usize(),
     },
@@ -659,9 +659,11 @@ pub(crate) static PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "int8 multi-row GEMV output-width ceiling (out_f <= N) for 9..=16 rows (int8 still \
               checks mmv_mrow.max_out_f)",
-        rule: "8192 (a row raises it to 65536 for integrated Intel Xe1 under Mesa ANV; stays at \
-               8192 on the NVIDIA MX550 where 64x64 MMQ beats m16 at out_f = 13824)",
-        default: |_, _| Value::Uint(8192),
+        rule: "65536 (promoted cross-tier win across RX 7900 XTX, integrated AMD RDNA2 under \
+               AMD_PROPRIETARY, and integrated Intel Xe1 under Mesa ANV; \
+               nvidia-mx550-mrow-wide-out-f keeps 8192 on the NVIDIA MX550 where 64x64 MMQ beats \
+               m16 at out_f = 13824)",
+        default: |_, _| Value::Uint(65536),
         get: |t, _| Value::Uint(t.mmv_mrow_m16_wide_out_f_max as u64),
         set: |t, _, v| t.mmv_mrow_m16_wide_out_f_max = v.usize(),
     },
@@ -1359,8 +1361,9 @@ pub(crate) static PARAMS: &[Param] = &[
               (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q8_0, Q2_0, plain and two-code); off keeps \
               the 64x64 mmq tile",
         rule: "off (rows set 128x64 on integrated Intel Xe1 under Mesa ANV via \
-               intel-xe-lp-anv-integrated-gemm-mmq-wide and on the NVIDIA MX550 via \
-               nvidia-mx550-gemm-mmq-wide)",
+               intel-xe-lp-anv-integrated-gemm-mmq-wide, on integrated AMD RDNA2 under \
+               AMD_PROPRIETARY via amd-proprietary-rdna2-integrated-mmq-wide, and on the NVIDIA \
+               MX550 via nvidia-mx550-gemm-mmq-wide)",
         default: |_, _| Value::Text(crate::gemm::MmqWideTile::Off.name().to_string()),
         get: |t, _| Value::Text(t.gemm_mmq_wide.name().to_string()),
         set: |t, _, v| {

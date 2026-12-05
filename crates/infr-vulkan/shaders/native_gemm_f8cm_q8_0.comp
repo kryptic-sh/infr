@@ -98,6 +98,9 @@
 #extension GL_EXT_shader_8bit_storage : require
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_EXT_control_flow_attributes : require
+#ifdef USE_CM2
+#extension GL_NV_cooperative_matrix2 : require
+#endif
 #include "wave64.glsl"
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
@@ -148,14 +151,50 @@ shared float tile16[WARPS_M * WARPS_N * 256u];
 #include "native_decode.glsl"
 #endif
 
+#ifdef USE_CM2
+// In-fragment per-element descale callback for `coopMatPerElementNV`: multiplies each element
+// `(row, col)` of the 16x16 accumulator tile by its row's activation descale `srow[rowOff + row]`,
+// avoiding the shared-memory `tile16` round-trip on full interior tiles.
+float descaleElem(const in uint row, const in uint col, const in float val, const in uint rowOff) {
+    return val * srow[rowOff + row];
+}
+#endif
+
 // Store one 16x16 f32 accumulator tile to `tile16` (KNOWN RowMajor layout: element (r,c) at
 // tile16[tbase + r*16+c]), then scale-and-write it into `c` at (rowOff+r, colOff+c), guarded by
-// pc.m (padding rows are skipped, not written). `barrier()` calls are workgroup-uniform (every
-// invocation in every subgroup reaches them the same number of times, since every warp's
-// register-blocked epilogue loop runs CMS_M*CMS_N times), so this is safe to call from all
-// WARPS_M*WARPS_N subgroups even though each subgroup only touches its own `tile16` slice.
+// pc.m (padding rows are skipped, not written). Under `-DUSE_CM2`, full interior tiles
+// (`rowOff + 16 <= pc.m && colOff + 16 <= pc.n`) descale in-register via `coopMatPerElementNV`
+// and store directly to `c[]` with `coopMatStore`, falling back to `tile16` with subgroup-local
+// synchronization (`subgroupMemoryBarrierShared` + `subgroupBarrier`) only for partial tail tiles
+// so other subgroups taking the fast path cannot deadlock a workgroup `barrier()`.
 void storeScaledTile(coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> t,
                       uint rowOff, uint colOff) {
+#ifdef USE_CM2
+    if (rowOff + 16u <= pc.m && colOff + 16u <= pc.n) {
+        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> scaled;
+        coopMatPerElementNV(scaled, t, descaleElem, rowOff);
+        coopMatStore(scaled, c, rowOff * pc.n + colOff, pc.n, gl_CooperativeMatrixLayoutRowMajor);
+        return;
+    }
+    uint sg = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uint tbase = sg * 256u;
+    coopMatStore(t, tile16, tbase, 16, gl_CooperativeMatrixLayoutRowMajor);
+    subgroupMemoryBarrierShared();
+    subgroupBarrier();
+    for (uint e = 0u; e < 8u; e++) {
+        uint idx = lane + e * 32u;
+        uint r = idx / 16u;
+        uint col = idx % 16u;
+        uint gr = rowOff + r;
+        uint gc = colOff + col;
+        if (gr < pc.m && gc < pc.n) {
+            c[gr * pc.n + gc] = tile16[tbase + idx] * srow[gr];
+        }
+    }
+    subgroupMemoryBarrierShared();
+    subgroupBarrier();
+#else
     uint sg = gl_SubgroupID;
     uint lane = gl_SubgroupInvocationID;
     uint tbase = sg * 256u;
@@ -172,6 +211,7 @@ void storeScaledTile(coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumu
         }
     }
     barrier();
+#endif
 }
 
 void main() {

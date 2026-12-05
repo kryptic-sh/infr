@@ -423,6 +423,20 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.gemv_subgroup_rotate = v.flag(),
     },
     Param {
+        family: "gemv",
+        name: "coopvec",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "opt-in VK_NV_cooperative_vector F16 decode (m=1) GEMV (native_f16_coopvec{,_res}; \
+              requires caps.f16 && caps.coopvec, in_f % 32 == 0 && out_f % 16 == 0, and 64-byte \
+              BDA alignment)",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemv_coopvec),
+        set: |t, _, v| t.gemv_coopvec = v.flag(),
+    },
+    Param {
         family: "gemv_rm",
         name: "enabled",
         kind: Kind::Variant,
@@ -1417,6 +1431,20 @@ pub(crate) static PARAMS: &[Param] = &[
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.gemm_f8cm_enabled),
         set: |t, _, v| t.gemm_f8cm_enabled = v.flag(),
+    },
+    Param {
+        family: "gemm_f8cm",
+        name: "coopmat2",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "opt-in VK_NV_cooperative_matrix2 in-fragment descale epilogue for the FP8 \
+              cooperative-matrix Q8_0 prefill GEMM (native_gemm_f8cm_cm2_q8_0{,_n128}; requires \
+              caps.f8_coopmat && caps.coopmat2 && gemm_f8cm.enabled)",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemm_f8cm_coopmat2),
+        set: |t, _, v| t.gemm_f8cm_coopmat2 = v.flag(),
     },
     // ── norms and quantization ───────────────────────────────────────────────
     Param {

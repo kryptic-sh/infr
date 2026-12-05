@@ -1,6 +1,6 @@
 device = "AMD Radeon RX 9060 XT (RADV GFX1200) (AmdRdna4, MESA_RADV)"
 match = "vendor=amd arch=AmdRdna4 driver=MESA_RADV integrated=false device_id=0x7590 cu=32 subgroup=32-64 driver_version=0x6403005"
-hash = "e2e654d8"
+hash = "60f62e36"
 rows = [
   "radv-rdna4-flash-bm32 [class row, maintainer] sets attn_flash.force_bm32",
   "radv-rdna4-flash-sg-rows [class row, maintainer] sets attn_flash.sg_rows",
@@ -18,6 +18,7 @@ rows = [
 "gemv.kq_warp_rows" = { value = "2", source = "default" }
 "gemv.bf16_dot" = { value = "false", source = "default" }
 "gemv.subgroup_rotate" = { value = "false", source = "default" }
+"gemv.coopvec" = { value = "false", source = "default" }
 "gemv_rm.enabled" = { value = "true", source = "default" }
 "gemv_rm.rows" = { value = "2", source = "default" }
 "gemv_rm.min_out" = { value = "2048", source = "default" }
@@ -100,6 +101,7 @@ rows = [
 "gemm_i8cm_kq.l_fill_per_cu" = { value = "2", source = "default" }
 "gemm_bf16cm.enabled" = { value = "false", source = "default" }
 "gemm_f8cm.enabled" = { value = "false", source = "default" }
+"gemm_f8cm.coopmat2" = { value = "false", source = "default" }
 "rmsnorm.wide" = { value = "true", source = "default" }
 "rmsnorm.wide_min_dim" = { value = "2048", source = "default" }
 "quant_q8.blocks_per_wg" = { value = "8", source = "fixed" }

@@ -584,8 +584,8 @@ const COOPMAT2_MIN_MAX_DIMENSION: u32 = 512;
 /// a `maxDimension` the device did not report (0 < 512). "Unknown" is never "supported".
 ///
 /// infr does NOT copy upstream's optional bf16 probe: that only sets a separate
-/// `coopmat2_bf16_support` flag feeding bf16 coopmat2 shaders, and infr has no coopmat2 shader of any
-/// kind yet.
+/// `coopmat2_bf16_support` flag feeding bf16 coopmat2 shaders, and infr has no bf16 coopmat2
+/// shader yet (currently only the opt-in `gemm_f8cm.coopmat2` per-element epilogue).
 ///
 /// **NEVER EXERCISED ON QUALIFYING HARDWARE.** This machine has an RX 7900 XTX (RADV, which does not
 /// advertise the extension) and a lavapipe software device (which does). What has actually been run

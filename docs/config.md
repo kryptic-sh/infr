@@ -436,12 +436,23 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   `native_bf16_sgrot_res`, `native_mrow_bf16_sgrot`, built from
   `native_gemv_bf16.comp -DUSE_SGROT`), gated on `caps.subgroup_rotate`.
   Overridden by `gemv.bf16_dot` when both are enabled. Default: `false`.
+- `gemv.coopvec` turns on the opt-in `VK_NV_cooperative_vector` F16 decode
+  (`m = 1`) GEMV (`native_f16_coopvec`, `native_f16_coopvec_res`, built from
+  `native_gemv_f16_coopvec.comp`, `M = 16, K = 32`), gated on
+  `caps.f16 && caps.coopvec`, `in_f % 32 == 0 && out_f % 16 == 0`, and 64-byte
+  BDA alignment (unsupported shapes fall through cleanly to `linear_f16` /
+  `linear_res`). Default: `false`.
 - `gemm_bf16cm.enabled` turns on the opt-in native bfloat16 cooperative-matrix
   prefill GEMM (`native_gemm_warp -DBF16CM`), gated on `caps.bf16_coopmat`.
   Default: `false`.
 - `gemm_f8cm.enabled` turns on the opt-in experimental FP8 (E4M3)
   cooperative-matrix Q8_0 prefill GEMM (`native_gemm_f8cm_q8_0`), gated on
   `caps.f8_coopmat`. Default: `false`.
+- `gemm_f8cm.coopmat2` turns on the opt-in `VK_NV_cooperative_matrix2`
+  in-fragment descale epilogue for the FP8 cooperative-matrix Q8_0 prefill GEMM
+  (`native_gemm_f8cm_cm2_q8_0`, `native_gemm_f8cm_cm2_q8_0_n128`, built from
+  `native_gemm_f8cm_q8_0.comp -DUSE_CM2`), gated on
+  `caps.f8_coopmat && caps.coopmat2 && gemm_f8cm.enabled`. Default: `false`.
 - `gemm.kq_fma` turns on the fp32 K-quant prefill GEMM (`native_gemm_kq_fma`:
   Q4_0/Q4_K/Q6_K weights dequantized in-shader, f32 activations) on a device
   without cooperative matrices, in place of the int8 GEMMs where the int8 dot is

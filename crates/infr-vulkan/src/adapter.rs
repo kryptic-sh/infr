@@ -7256,6 +7256,7 @@ fn quant_linear(
                         out_f,
                     );
                 } else {
+                    let use_cm2 = crate::gemm::f8cm_coopmat2_ok(be_.caps(), be_.tuning());
                     rec.matmul_f8cm_q8_0(
                         pool[&qa].as_ref(),
                         pool[&srow].as_ref(),
@@ -7265,6 +7266,7 @@ fn quant_linear(
                         m,
                         in_f,
                         out_f,
+                        use_cm2,
                     );
                 }
             } else if let Some(wb) = bound(i8cm_ok) {

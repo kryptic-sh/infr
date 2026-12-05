@@ -2386,6 +2386,33 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
+        if crate::gemm::f16_coopvec_gemv_ok(
+            self.be.caps(),
+            self.tuning(),
+            rows,
+            in_f,
+            out_f,
+            arena_addr,
+        ) {
+            let (name, spv) = crate::gemm::native_f16_coopvec_spv(false);
+            self.label_gemv(name, rows, in_f, out_f);
+            let k = self.be.kernel(name, spv, 3, 20);
+            let mut push = [0u8; 20];
+            push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+            push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
+            push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
+            push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+            push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+            self.math(Math::F16Operand);
+            self.dispatch_wide(
+                k,
+                &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
+                1,
+                &push,
+                (out_f / 16).div_ceil(64) as u32,
+            );
+            return;
+        }
         self.label_gemv("lin_f16", rows, in_f, out_f);
         let k = self
             .be
@@ -2628,6 +2655,38 @@ impl<'a> Recorder<'a> {
         in_f: usize,
         out_f: usize,
     ) {
+        if crate::gemm::f16_coopvec_gemv_ok(
+            self.be.caps(),
+            self.tuning(),
+            rows,
+            in_f,
+            out_f,
+            arena_addr,
+        ) {
+            let (name, spv) = crate::gemm::native_f16_coopvec_spv(true);
+            self.label_gemv(name, rows, in_f, out_f);
+            let k = self.be.kernel(name, spv, 4, 20);
+            let mut push = [0u8; 20];
+            push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+            push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
+            push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
+            push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+            push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+            self.math(Math::F16Operand);
+            self.dispatch_wide(
+                k,
+                &[
+                    Self::vkb(x),
+                    Self::vkb(x),
+                    Self::vkb(residual),
+                    Self::vkb(y),
+                ],
+                1,
+                &push,
+                (out_f / 16).div_ceil(64) as u32,
+            );
+            return;
+        }
         let k = self
             .be
             .kernel("linear_res", crate::gemm::linear_res_spv(), 4, 20);
@@ -3636,20 +3695,30 @@ impl<'a> Recorder<'a> {
         m: usize,
         k: usize,
         n: usize,
+        use_cm2: bool,
     ) {
         let wide = n.is_multiple_of(256);
-        let (name, spv, bn) = if wide {
-            (
+        let (name, spv, bn) = match (use_cm2, wide) {
+            (true, true) => (
+                "native_gemm_f8cm_cm2_q8_0",
+                crate::gemm::native_gemm_f8cm_cm2_q8_0_spv(),
+                256,
+            ),
+            (true, false) => (
+                "native_gemm_f8cm_cm2_q8_0_n128",
+                crate::gemm::native_gemm_f8cm_cm2_q8_0_n128_spv(),
+                128,
+            ),
+            (false, true) => (
                 "native_gemm_f8cm_q8_0",
                 crate::gemm::native_gemm_f8cm_q8_0_spv(),
                 256,
-            )
-        } else {
-            (
+            ),
+            (false, false) => (
                 "native_gemm_f8cm_q8_0_n128",
                 crate::gemm::native_gemm_f8cm_q8_0_n128_spv(),
                 128,
-            )
+            ),
         };
         self.label_gemm(name, m, k, n);
         let kern = self.be.kernel_sg(name, spv, 4, 16, 32);

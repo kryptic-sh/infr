@@ -159,6 +159,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     118.93 → 135.06 t/s (+13.6%); `m16_wide_out_f_max` stays at `8192` because
     `gemma-3-1b-it` regressed at `pp16` (514.05 → 427.58 t/s, -16.8%) and
     `pp16@8k` (282.56 → 260.51 t/s, -7.8%).
+- **Opt-in `VK_NV_cooperative_matrix2` (`gemm_f8cm.coopmat2`) and
+  `VK_NV_cooperative_vector` (`gemv.coopvec`) Vulkan kernels**:
+  - Added `-DUSE_CM2` builds of `native_gemm_f8cm_q8_0.comp`
+    (`native_gemm_f8cm_cm2_q8_0`, `native_gemm_f8cm_cm2_q8_0_n128`) using
+    `GL_NV_cooperative_matrix2` (`coopMatPerElementNV`) to descale each 16×16
+    accumulator fragment in-register by `srow[rowOff + row]` and `coopMatStore`
+    full interior tiles directly to `c[]` (falling back to `tile16` with
+    subgroup barriers only for partial tail tiles), gated behind
+    `gemm_f8cm.coopmat2` (default `false`) and
+    `caps.f8_coopmat() && caps.coopmat2 && gemm_f8cm.enabled`.
+  - Added `native_gemv_f16_coopvec.comp` (`native_f16_coopvec` and `-DUSE_RES`
+    twin `native_f16_coopvec_res`) using `GL_NV_cooperative_vector`
+    (`coopVecMatMulNV`, `M = 16, K = 32`) for `m = 1` F16 decode GEMV (16
+    outputs per invocation, 64-byte aligned resident-BDA weight addressing),
+    gated behind `gemv.coopvec` (default `false`) and `caps.f16 && caps.coopvec`
+    plus `rows == 1 && in_f % 32 == 0 && out_f % 16 == 0` and 64-byte BDA
+    alignment (unsupported shapes fall through cleanly to `linear_f16` /
+    `linear_res`).
+  - Both kernels are compile-checked with `glslc --target-env=vulkan1.3`,
+    validated with `spirv-val --target-env vulkan1.3`, and ready for testing on
+    NVIDIA Ada/Blackwell hardware.
 - **Opt-in next-gen Vulkan BF16 decode/mrow GEMV variants (`gemv.bf16_dot` and
   `gemv.subgroup_rotate`) and tuning-table migration for `gemm_bf16cm.enabled` /
   `gemm_f8cm.enabled`**:

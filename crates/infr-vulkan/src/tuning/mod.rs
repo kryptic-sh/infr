@@ -319,6 +319,10 @@ pub(crate) struct Tuning {
     /// GEMV (`native_bf16_sgrot*`, requires `caps.subgroup_rotate`; overridden by `gemv.bf16_dot`
     /// when both are enabled).
     pub gemv_subgroup_rotate: bool,
+    /// `gemv.coopvec`: opt-in `VK_NV_cooperative_vector` F16 decode (`m = 1`) GEMV
+    /// (`native_f16_coopvec{,_res}`, requires `caps.f16 && caps.coopvec`, `in_f % 32 == 0 &&
+    /// out_f % 16 == 0`, and 64-byte BDA alignment).
+    pub gemv_coopvec: bool,
     /// `gemv_rm.*`: the multi-output-row decode GEMV.
     pub gemv_rm_enabled: bool,
     pub gemv_rm_rows: u32,
@@ -404,6 +408,10 @@ pub(crate) struct Tuning {
     /// `gemm_f8cm.enabled`: opt-in experimental FP8 (E4M3) cooperative-matrix Q8_0 prefill GEMM
     /// (`native_gemm_f8cm_q8_0`, requires `caps.f8_coopmat()`).
     pub gemm_f8cm_enabled: bool,
+    /// `gemm_f8cm.coopmat2`: opt-in `VK_NV_cooperative_matrix2` in-fragment descale epilogue for
+    /// the FP8 cooperative-matrix Q8_0 prefill GEMM (`native_gemm_f8cm_cm2_q8_0{,_n128}`, requires
+    /// `caps.f8_coopmat() && caps.coopmat2 && gemm_f8cm.enabled`).
+    pub gemm_f8cm_coopmat2: bool,
     /// `gemm.kq_fma`: the fp32 K-quant prefill GEMM for devices without an accelerated int8 dot
     /// (`native_gemm_kq_fma.comp`).
     pub gemm_kq_fma: bool,

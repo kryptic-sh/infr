@@ -760,6 +760,16 @@ fn main() {
             &["-DOUT_F16", "-DUSE_PARAMS", "-DFREQ_FACTORS"],
         ),
         ("linear_f16", "linear_f16", &[]),
+        // Opt-in VK_NV_cooperative_vector F16 decode GEMV (`gemv.coopvec = true`, gated on
+        // `caps.f16 && caps.coopvec && rows == 1 && in_f % 32 == 0 && out_f % 16 == 0` and
+        // 64-byte BDA alignment). Default-off; compile-checked and spirv-val validated, ready for
+        // NVIDIA Ada/Blackwell.
+        ("native_gemv_f16_coopvec", "native_f16_coopvec", &[]),
+        (
+            "native_gemv_f16_coopvec",
+            "native_f16_coopvec_res",
+            &["-DUSE_RES"],
+        ),
         // !caps.f16 fallback (no shaderFloat16 ext): reads the f16 weight buffer as packed u32 +
         // unpackHalf2x16 (core GLSL) instead of a float16_t SSBO read.
         ("linear_f16_noext", "linear_f16_noext", &[]),
@@ -3032,6 +3042,20 @@ fn main() {
             "native_gemm_f8cm_q8_0",
             "native_gemm_f8cm_q8_0_n128",
             &["-DNARROW_N"],
+        ),
+        // Opt-in VK_NV_cooperative_matrix2 epilogue variant (`gemm_f8cm.coopmat2 = true`, gated
+        // on `caps.f8_coopmat() && caps.coopmat2 && gemm_f8cm.enabled && gemm_f8cm.coopmat2`):
+        // uses `coopMatPerElementNV` to descale each 16x16 accumulator fragment in-register and
+        // `coopMatStore`s full interior tiles directly to `c[]`.
+        (
+            "native_gemm_f8cm_q8_0",
+            "native_gemm_f8cm_cm2_q8_0",
+            &["-DUSE_CM2"],
+        ),
+        (
+            "native_gemm_f8cm_q8_0",
+            "native_gemm_f8cm_cm2_q8_0_n128",
+            &["-DUSE_CM2", "-DNARROW_N"],
         ),
         // Row-wise activation quant for the fp8-coopmat GEMM (whole-K amax -> scale = amax/448,
         // range-scales activations into E4M3 before the cast; see quant_f8_row.comp). Gated by

@@ -63,6 +63,58 @@ pub(crate) fn bf16_gemv_variant(
     }
 }
 
+/// Whether the opt-in `VK_NV_cooperative_vector` F16 decode (`m = 1`) GEMV (`native_f16_coopvec`
+/// / `native_f16_coopvec_res`) may dispatch for this device, tuning, shape, and BDA alignment.
+pub(crate) fn f16_coopvec_gemv_ok(
+    caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
+    rows: usize,
+    in_f: usize,
+    out_f: usize,
+    arena_addr: u64,
+) -> bool {
+    caps.f16
+        && caps.coopvec
+        && tuning.gemv_coopvec
+        && rows == 1
+        && in_f > 0
+        && out_f > 0
+        && in_f.is_multiple_of(32)
+        && out_f.is_multiple_of(16)
+        && arena_addr.is_multiple_of(64)
+}
+
+/// SPIR-V (kernel-cache name + words) for `native_gemv_f16_coopvec.comp` (`res = false`) and its
+/// `-DUSE_RES` fused-residual twin (`res = true`).
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+pub(crate) fn native_f16_coopvec_spv(res: bool) -> (&'static str, &'static [u32]) {
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            ($name, s)
+        }};
+    }
+    if res {
+        v!("native_f16_coopvec_res")
+    } else {
+        v!("native_f16_coopvec")
+    }
+}
+
+/// Whether the opt-in `VK_NV_cooperative_matrix2` epilogue variant of the FP8 cooperative-matrix
+/// Q8_0 prefill GEMM (`native_gemm_f8cm_cm2_q8_0{,_n128}`) may dispatch.
+pub(crate) fn f8cm_coopmat2_ok(
+    caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
+) -> bool {
+    caps.f8_coopmat() && caps.coopmat2 && tuning.gemm_f8cm_enabled && tuning.gemm_f8cm_coopmat2
+}
+
 /// SPIR-V (kernel-cache name + words) for `native_gemv_bf16.comp`'s opt-in variants
 /// (`Bf16Dot` / `SubgroupRotate`) and default build.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
@@ -1454,6 +1506,26 @@ pub(crate) fn native_gemm_f8cm_q8_0_spv() -> &'static [u32] {
 pub(crate) fn native_gemm_f8cm_q8_0_n128_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_f8cm_q8_0_n128.spv"));
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    S.get_or_init(|| spv_words(BYTES))
+}
+/// SPIR-V for the `-DUSE_CM2` (`VK_NV_cooperative_matrix2`) fp8-coopmat GEMM WIDE tile
+/// (`native_gemm_f8cm_q8_0.comp -DUSE_CM2`): descales each 16x16 accumulator fragment in-register
+/// with `coopMatPerElementNV` and stores full interior tiles directly via `coopMatStore`.
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+pub(crate) fn native_gemm_f8cm_cm2_q8_0_spv() -> &'static [u32] {
+    const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_f8cm_cm2_q8_0.spv"));
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    S.get_or_init(|| spv_words(BYTES))
+}
+/// SPIR-V for the `-DUSE_CM2` (`VK_NV_cooperative_matrix2`) fp8-coopmat GEMM NARROW_N tile
+/// (`native_gemm_f8cm_q8_0.comp -DUSE_CM2 -DNARROW_N`).
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+pub(crate) fn native_gemm_f8cm_cm2_q8_0_n128_spv() -> &'static [u32] {
+    const BYTES: &[u8] = include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/native_gemm_f8cm_cm2_q8_0_n128.spv"
+    ));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
@@ -5362,6 +5434,87 @@ mod tests {
             native_mrow_bf16_spv(Bf16GemvVariant::SubgroupRotate).0,
             "native_mrow_bf16_sgrot"
         );
+    }
+
+    #[test]
+    fn f8cm_coopmat2_gate_requires_caps_and_both_tuning_flags() {
+        let mut caps = infr_core::backend::Capabilities::default();
+        let mut tuning = crate::tuning::Tuning::default();
+
+        // Off by default even when hardware reports both f8_coopmat and coopmat2.
+        caps.coopmat_f8 = Some(infr_core::backend::COOPMAT_TILE_16);
+        caps.coopmat2 = true;
+        assert!(!f8cm_coopmat2_ok(&caps, &tuning));
+
+        // gemm_f8cm.enabled alone does not turn on coopmat2.
+        tuning.gemm_f8cm_enabled = true;
+        assert!(!f8cm_coopmat2_ok(&caps, &tuning));
+
+        // Both tuning flags and both capabilities enable coopmat2.
+        tuning.gemm_f8cm_coopmat2 = true;
+        assert!(f8cm_coopmat2_ok(&caps, &tuning));
+
+        // Disabling gemm_f8cm.enabled disables coopmat2 even if gemm_f8cm.coopmat2 is true.
+        tuning.gemm_f8cm_enabled = false;
+        assert!(!f8cm_coopmat2_ok(&caps, &tuning));
+        tuning.gemm_f8cm_enabled = true;
+
+        // Missing caps.coopmat2 gates off.
+        caps.coopmat2 = false;
+        assert!(!f8cm_coopmat2_ok(&caps, &tuning));
+        caps.coopmat2 = true;
+
+        // Missing caps.f8_coopmat() gates off.
+        caps.coopmat_f8 = None;
+        assert!(!f8cm_coopmat2_ok(&caps, &tuning));
+
+        // Verify both SPIR-V modules are embedded and non-empty.
+        assert!(!native_gemm_f8cm_cm2_q8_0_spv().is_empty());
+        assert!(!native_gemm_f8cm_cm2_q8_0_n128_spv().is_empty());
+    }
+
+    #[test]
+    fn f16_coopvec_gemv_gate_checks_caps_tuning_shape_and_alignment() {
+        let mut caps = infr_core::backend::Capabilities::default();
+        let mut tuning = crate::tuning::Tuning::default();
+
+        // Off by default even when caps and shape qualify.
+        caps.f16 = true;
+        caps.coopvec = true;
+        assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 64, 0x1000));
+
+        // Enabled with valid decode shape and 64-byte aligned address.
+        tuning.gemv_coopvec = true;
+        assert!(f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 64, 0x1000));
+        assert!(f16_coopvec_gemv_ok(&caps, &tuning, 1, 32, 16, 64));
+
+        // Capability guards.
+        caps.coopvec = false;
+        assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 64, 0x1000));
+        caps.coopvec = true;
+        caps.f16 = false;
+        assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 64, 0x1000));
+        caps.f16 = true;
+
+        // Shape and alignment guards fall through cleanly (in_f % 32 == 0, out_f % 16 == 0,
+        // arena_addr % 64 == 0 per VUID-RuntimeSpirv-OpCooperativeVectorMatrixMulNV-10097).
+        assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 2, 64, 64, 0x1000));
+        assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 0, 64, 64, 0x1000));
+        assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 0, 64, 0x1000));
+        assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 0, 0x1000));
+        assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 16, 64, 0x1000));
+        assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 24, 64, 0x1000));
+        assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 24, 0x1000));
+        assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 64, 32));
+        assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 64, 0x1001));
+
+        // Verify both SPIR-V modules resolve with expected names and non-empty words.
+        let (name, spv) = native_f16_coopvec_spv(false);
+        assert_eq!(name, "native_f16_coopvec");
+        assert!(!spv.is_empty());
+        let (name_res, spv_res) = native_f16_coopvec_spv(true);
+        assert_eq!(name_res, "native_f16_coopvec_res");
+        assert!(!spv_res.is_empty());
     }
 
     fn cpu(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {

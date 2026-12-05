@@ -3501,13 +3501,11 @@ impl VulkanBackend {
             crate::caps::coopmat_shape_trusted(coopmat_trust, (m, n, k))
         };
 
-        // ── VK_NV_cooperative_matrix2: capability only, no kernel path ──────────────────────────
-        // There is no coopmat2 shader in this backend (the only coopmat2 code anywhere is
-        // `examples/coopmat2_test.rs`, a standalone research probe). This runs the full gate anyway
-        // and REPORTS it, so "would this box qualify?" is answered by the log line rather than by
-        // reading the extension list — the extension being present says almost nothing, which is the
-        // whole reason `caps::check_coopmat2_support` exists. Warn only when the extension IS
-        // advertised and the gate still says no; silent on every device that lacks it entirely.
+        // ── VK_NV_cooperative_matrix2 ───────────────────────────────────────────────────────────
+        // Gates opt-in coopmat2 kernels (such as `gemm_f8cm.coopmat2`'s `coopMatPerElementNV`
+        // epilogue). Runs the full `caps::check_coopmat2_support` gate and reports it on the
+        // startup banner — the extension string alone says almost nothing. Warn only when the
+        // extension IS advertised and the gate still says no; silent on devices that lack it.
         let coopmat2_probe = probe_coopmat2(entry, instance, physical_device, &has_ext, has_bda);
         let coopmat2 = crate::caps::check_coopmat2_support(&coopmat2_probe);
         if let (true, Err(why)) = (coopmat2_probe.has_ext, &coopmat2) {

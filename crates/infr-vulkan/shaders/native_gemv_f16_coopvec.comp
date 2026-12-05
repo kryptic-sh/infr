@@ -1,0 +1,74 @@
+#version 460
+// Opt-in F16 decode (m = 1) GEMV using VK_NV_cooperative_vector (`gemv.coopvec = true`,
+// gated on `caps.f16 && caps.coopvec && rows == 1 && in_f % 32 == 0 && out_f % 16 == 0` and
+// 64-byte BDA alignment per VUID-RuntimeSpirv-OpCooperativeVectorMatrixMulNV-10097).
+// Computes `y = x·Wᵀ` (or `y = res + x·Wᵀ` under `-DUSE_RES`) with 64 invocations per workgroup,
+// each invocation accumulating 16 output elements via `coopVecMatMulNV` (M = 16, K = 32) over `k`
+// in steps of 32 (64 bytes per step).
+//
+// Matches `linear_f16.comp` / `linear_res.comp`'s resident-BDA push-constant and binding layout:
+// weight is read through a 64-bit `buffer_reference` (`arena_lo`/`arena_hi`), shifted in 64-bit
+// arithmetic per 16-row tile so `matrixOffset` stays within `pc.in_f * 2` bytes and 64-byte aligned.
+#extension GL_NV_cooperative_vector : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint rows; uint in_f; uint out_f; uint arena_lo; uint arena_hi;
+} pc;
+
+layout(buffer_reference, std430, buffer_reference_align = 64) readonly buffer ArenaW { float16_t v[]; };
+layout(binding = 1) readonly buffer XB { float x[]; };     // [1, in_f]
+#ifdef USE_RES
+layout(binding = 2) readonly buffer RB { float res[]; };   // [1, out_f] residual
+layout(binding = 3) buffer YB { float y[]; };              // [1, out_f]
+#else
+layout(binding = 2) buffer YB { float y[]; };              // [1, out_f]
+#endif
+
+void main() {
+    uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint o = (wg * 64u + gl_LocalInvocationID.x) * 16u;
+    if (o >= pc.out_f) { return; }
+
+    uint64_t base_ptr = (uint64_t(pc.arena_hi) << 32) | uint64_t(pc.arena_lo);
+    uint64_t row_ptr = base_ptr + uint64_t(o) * uint64_t(pc.in_f) * 2ul;
+    ArenaW w = ArenaW(row_ptr);
+    uint byte_stride = pc.in_f * 2u;
+
+    coopvecNV<float, 16> acc = coopvecNV<float, 16>(0.0);
+    for (uint k = 0u; k < pc.in_f; k += 32u) {
+        coopvecNV<float16_t, 32> xv;
+        [[unroll]] for (uint i = 0u; i < 32u; i++) {
+            xv[i] = float16_t(x[k + i]);
+        }
+        coopvecNV<float, 16> prod;
+        coopVecMatMulNV(
+            prod,
+            xv,
+            gl_ComponentTypeFloat16NV,
+            w.v,
+            k * 2u,
+            gl_ComponentTypeFloat16NV,
+            16,
+            32,
+            gl_CooperativeVectorMatrixLayoutRowMajorNV,
+            false,
+            byte_stride
+        );
+        acc += prod;
+    }
+
+    [[unroll]] for (uint i = 0u; i < 16u; i++) {
+#ifdef USE_RES
+        y[o + i] = res[o + i] + acc[i];
+#else
+        y[o + i] = acc[i];
+#endif
+    }
+}

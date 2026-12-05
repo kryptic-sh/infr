@@ -69,12 +69,25 @@ From the 2026-12-05 `infr-vulkan` capability audit:
      NVIDIA post-Turing GPUs into `NvidiaAmpere` / `NvidiaAda` /
      `NvidiaBlackwell` in `caps.rs` + `tuning/mod.rs` (keeping MX550 as
      `NvidiaPreTuring` and RTX 2080 Ti as `NvidiaTuring`).
+   - **Done (2026-12-05) — P1 `VK_NV_cooperative_matrix2` (`gemm_f8cm.coopmat2`)
+     & P3 `VK_NV_cooperative_vector` (`gemv.coopvec`) opt-in kernels (compile-
+     checked & `spirv-val`-validated, ready for NVIDIA Ada/Blackwell testing):**
+     Added `-DUSE_CM2` builds (`native_gemm_f8cm_cm2_q8_0{,_n128}`) using
+     `coopMatPerElementNV` in-fragment descale + direct `coopMatStore` on full
+     interior tiles gated behind `gemm_f8cm.coopmat2` (default `false`,
+     requiring `caps.f8_coopmat() && caps.coopmat2 && gemm_f8cm.enabled`), and
+     added `native_gemv_f16_coopvec.comp` (`native_f16_coopvec{,_res}`) using
+     `coopVecMatMulNV` (`M = 16, K = 32`) for `m = 1` F16 decode GEMV gated
+     behind `gemv.coopvec` (default `false`, requiring
+     `caps.f16 && caps.coopvec`, `in_f % 32 == 0 && out_f % 16 == 0`, and
+     64-byte BDA alignment).
    - **Remaining opt-in kernel ports**:
-     - **P1 `VK_NV_cooperative_matrix2`**: add opt-in `gemm.coopmat2` /
-       `attn_flash.coopmat2` kernels (portable in-fragment descale + softmax
-       reduction).
-     - **P3 `VK_NV_cooperative_vector` (`coopVecMatMulAddNV`)**: add opt-in
-       `gemv.coopvec` for Tensor Core `m = 1..4` decode & small-batch MoE.
+     - **P1 `VK_NV_cooperative_matrix2` follow-ons**: `attn_flash.coopmat2`
+       softmax reduction + hardware validation of `gemm_f8cm.coopmat2` on NVIDIA
+       Ada/Blackwell.
+     - **P3 `VK_NV_cooperative_vector` follow-ons**: hardware validation of
+       `gemv.coopvec` on NVIDIA Ada/Blackwell and optional small-batch MoE
+       expansion.
      - **P5 Native FP4 (`E2M1`) coopmat kernels**: add opt-in FP4 coopmat GEMM
        kernels gated on `Capabilities::f4_coopmat` once Blackwell / CDNA4
        hardware is available to validate.

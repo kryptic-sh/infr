@@ -1,6 +1,6 @@
-//! GPU↔host parity for the legacy 32-element (`Q8_0`, `Q4_0`, `Q4_1`) and IQ4 (`IQ4_NL`, `IQ4_XS`)
-//! int8 cooperative-matrix prefill GEMMs (`native_gemm_i8cm_kq.comp`, both `_l` and `_m` tile
-//! geometries).
+//! GPU↔host parity for the legacy 32-element (`Q8_0`, `Q4_0`, `Q4_1`), IQ4 (`IQ4_NL`, `IQ4_XS`),
+//! and low-bit K-quant (`Q3_K`, `Q2_K`) int8 cooperative-matrix prefill GEMMs
+//! (`native_gemm_i8cm_kq.comp`, both `_l` and `_m` tile geometries).
 //!
 //! Drives `Op::Linear` through `Backend::compile` + `Backend::execute` on a `VulkanBackend`
 //! whose int8 cooperative-matrix tier is armed (`VulkanBackend::i8cm_kq_ready`), verifying:
@@ -31,8 +31,8 @@ impl Rng {
     }
 }
 
-/// Synthetic valid `Q8_0` / `Q4_0` / `Q4_1` / `IQ4_NL` / `IQ4_XS` bank with small f16 scales (and
-/// realistic negative additive `m` for `Q4_1`).
+/// Synthetic valid `Q8_0` / `Q4_0` / `Q4_1` / `IQ4_NL` / `IQ4_XS` / `Q3_K` / `Q2_K` bank with small
+/// f16 scales (and realistic negative additive `m` for `Q4_1` / `dmin` for `Q2_K`).
 fn synth_legacy(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
     let (epb, bpb) = infr_gguf::block_layout(dt);
     assert_eq!(n_elems % epb, 0);
@@ -59,6 +59,16 @@ fn synth_legacy(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
             DType::Iq4Xs => {
                 out.extend_from_slice(&d);
                 out.extend((0..134).map(|_| rng.byte()));
+            }
+            DType::Q3K => {
+                out.extend((0..108).map(|_| rng.byte()));
+                out.extend_from_slice(&d);
+            }
+            DType::Q2K => {
+                let dmin = half::f16::from_f32(0.002 + (rng.byte() as f32) * 1e-5).to_le_bytes();
+                out.extend((0..80).map(|_| rng.byte()));
+                out.extend_from_slice(&d);
+                out.extend_from_slice(&dmin);
             }
             other => panic!("unexpected dtype {other:?}"),
         }
@@ -307,52 +317,37 @@ fn i8cm_legacy_tiles_and_odd_k_match_cpu() {
         );
     }
 
-    // IQ4_XS (256-element superblocks): `_m` with partial M + non-zero w_off=256, and `_l` with
+    // 256-element superblock formats (`IQ4_XS`, `Q3_K`, `Q2_K`): `_m` with partial M + non-zero
+    // w_off=256 (putting 110-byte Q3_K superblocks on 2-mod-4 byte boundaries), and `_l` with
     // CU-scaled N.
-    run_case(
-        &be,
-        DType::Iq4Xs,
-        "m_partial",
-        97,
-        256,
-        128,
-        0,
-        ExpectTile::M,
-        1,
-    );
-    run_case(
-        &be,
-        DType::Iq4Xs,
-        "m_w_off256",
-        64,
-        512,
-        64,
-        256,
-        ExpectTile::M,
-        2,
-    );
-    run_case(
-        &be,
-        DType::Iq4Xs,
-        "l_filled",
-        m_large,
-        256,
-        n_large,
-        256,
-        ExpectTile::L,
-        3,
-    );
-    let names = be.built_kernel_names();
-    assert!(
-        names
-            .iter()
-            .any(|s| s.starts_with("native_gemm_i8cm_iq4_xs_l")),
-        "expected native_gemm_i8cm_iq4_xs_l in built kernels: {names:?}"
-    );
-    assert!(
-        names
-            .iter()
-            .any(|s| s.starts_with("native_gemm_i8cm_iq4_xs_m")),
-        "expected native_gemm_i8cm_iq4_xs_m in built kernels: {names:?}"
-    );
+    for (dt, stem) in [
+        (DType::Iq4Xs, "native_gemm_i8cm_iq4_xs"),
+        (DType::Q3K, "native_gemm_i8cm_q3k"),
+        (DType::Q2K, "native_gemm_i8cm_q2k"),
+    ] {
+        run_case(&be, dt, "m_partial", 97, 256, 128, 0, ExpectTile::M, 1);
+        run_case(&be, dt, "m_w_off256", 64, 512, 64, 256, ExpectTile::M, 2);
+        run_case(
+            &be,
+            dt,
+            "l_filled",
+            m_large,
+            256,
+            n_large,
+            256,
+            ExpectTile::L,
+            3,
+        );
+        let names = be.built_kernel_names();
+        let l_prefix = format!("{stem}_l");
+        let m_prefix = format!("{stem}_m");
+        assert!(
+            names.iter().any(|s| s.starts_with(&l_prefix)),
+            "expected {l_prefix} in built kernels: {names:?}"
+        );
+        assert!(
+            names.iter().any(|s| s.starts_with(&m_prefix)),
+            "expected {m_prefix} in built kernels: {names:?}"
+        );
+    }
 }

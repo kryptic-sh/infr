@@ -3,12 +3,14 @@
 // int8 dot): each k step, `prefetch` reads BK_STEP 32-element blocks of BT activation rows and BW
 // weight rows into registers, and `store_to_shared` decodes them into shared memory as packed int8
 // words (`As`, `Bs`, row pitch `QP`) with per-block float scales (`Ad`/`Asum` per token, `Bd`/`Bmin`
-// per weight row; symmetric formats Q6_K, Q2_0, Q8_0, Q4_0, IQ4_NL and IQ4_XS omit `Asum`/`Bmin`,
-// with Q6_K keeping two `Bd` per block — one per 16-element half — and Q2_0 sharing one `Bd`
-// across both 32-element halves of each 64-element block; Q4_1 carries an additive `+m` in `Bmin`).
+// per weight row; symmetric formats Q6_K, Q3_K, Q2_0, Q8_0, Q4_0, IQ4_NL and IQ4_XS omit
+// `Asum`/`Bmin`, with Q6_K and Q3_K keeping two `Bd` per block — one per 16-element half — and
+// Q2_K keeping two `Bd`, two `Bmin` and two per-16-element int8 activation sums `Asum` per block;
+// Q2_0 shares one `Bd` across both 32-element halves of each 64-element block; Q4_1 carries an
+// additive `+m` in `Bmin`).
 //
-// The includer defines, before including: FMT_Q4K, FMT_Q5K, FMT_Q6K, FMT_Q2_0, FMT_Q8_0, FMT_Q4_0,
-// FMT_Q4_1, FMT_IQ4_NL or FMT_IQ4_XS; the constants BT, BW,
+// The includer defines, before including: FMT_Q4K, FMT_Q5K, FMT_Q6K, FMT_Q3K, FMT_Q2K, FMT_Q2_0,
+// FMT_Q8_0, FMT_Q4_0, FMT_Q4_1, FMT_IQ4_NL or FMT_IQ4_XS; the constants BT, BW,
 // BK_STEP and THREADS (with BT·BK_STEP·2 and BW·BK_STEP·4 multiples of THREADS); the push
 // constants `pc` (m, n, k, w_base); the bindings `qa4`, `dact`, `sact`; and includes
 // native_weight_addr.glsl with `w_addr` set before the first `prefetch`.
@@ -16,7 +18,7 @@
 // different banks.
 const uint QP = BK_STEP * 8u + 4u;
 
-#ifdef FMT_Q6K
+#if defined(FMT_Q6K) || defined(FMT_Q3K) || defined(FMT_Q2K)
 const uint KSCALES = 2u; // one weight scale per 16-element half block
 #else
 const uint KSCALES = 1u;
@@ -26,9 +28,9 @@ shared uint As[BT * QP];
 shared uint Bs[BW * QP];
 shared float Ad[BK_STEP * BT];
 shared float Bd[BK_STEP * KSCALES * BW];
-#if defined(FMT_Q4K) || defined(FMT_Q5K) || defined(FMT_Q4_1)
-shared float Asum[BK_STEP * BT];
-shared float Bmin[BK_STEP * BW];
+#if defined(FMT_Q4K) || defined(FMT_Q5K) || defined(FMT_Q4_1) || defined(FMT_Q2K)
+shared float Asum[BK_STEP * KSCALES * BT];
+shared float Bmin[BK_STEP * KSCALES * BW];
 #endif
 #ifdef ACT_LO
 // The second activation code, its scale and sum (the two-code activations, `-DACT_LO`).
@@ -84,6 +86,15 @@ uint pre_bs[BS_PER];
 const uint IQ4_XS_WORDS = 34u; // [f16 d][u16 scales_h][u8 scales_l[4]][u8 qs[128]], 136 B — word-aligned
 uvec2 pre_b[B_PER];
 uvec2 pre_bs[BS_PER];
+#elif defined(FMT_Q3K)
+const uint Q3K_BYTES = 110u; // [u8 hmask[32]][u8 qs[64]][u8 scales[12]][f16 d] — 2-byte aligned
+uvec3 pre_bl[B_PER];
+uvec3 pre_bh[B_PER];
+uvec4 pre_bs[BS_PER];
+#elif defined(FMT_Q2K)
+const uint Q2K_WORDS = 21u; // [u8 scales[16]][u8 qs[64]][f16 d][f16 dmin], 84 B — word-aligned
+uvec2 pre_b[B_PER];
+uvec2 pre_bs[BS_PER];
 #else
 const uint SB_BYTES = 210u; // ql[128], qh[64], scales[16] int8, d f16 — only 2-byte aligned
 uvec3 pre_bl[B_PER];
@@ -102,7 +113,7 @@ uint half16(uint word, uint byte_off) {
 }
 #endif
 
-#if defined(FMT_Q6K) || defined(FMT_Q8_0) || defined(FMT_Q4_0) || defined(FMT_IQ4_NL)
+#if defined(FMT_Q6K) || defined(FMT_Q3K) || defined(FMT_Q8_0) || defined(FMT_Q4_0) || defined(FMT_IQ4_NL)
 // Eight bytes at a 2-byte-aligned offset: up to three words read raw (skipping the third word when
 // already 4-byte-aligned so the last 2-aligned block never reads past the buffer end); `join8`
 // shifts them into place once the loads have landed.
@@ -150,6 +161,21 @@ uint unpack_iq4nl_word(uint q) {
         | (kv_iq4nl_byte((q >> 8u) & 0xFu) << 8u)
         | (kv_iq4nl_byte((q >> 16u) & 0xFu) << 16u)
         | (kv_iq4nl_byte((q >> 24u) & 0xFu) << 24u);
+}
+#endif
+
+#ifdef FMT_Q2K
+// Exact signed sum of 16 packed int8 activations in a uvec4 via carry-free SWAR:
+// flip sign bits (b + 128 in 0..255), sum even/odd bytes into 16-bit lanes across all 4 words
+// (max 4*510 = 2040 per lane, no overflow), fold the two halves and subtract 16*128 = 2048.
+uint sum_u8_to_u16x2(uint w) {
+    uint u = w ^ 0x80808080u;
+    return (u & 0x00FF00FFu) + ((u >> 8u) & 0x00FF00FFu);
+}
+int sum_i8x16(uvec4 v) {
+    uint t = sum_u8_to_u16x2(v.x) + sum_u8_to_u16x2(v.y)
+        + sum_u8_to_u16x2(v.z) + sum_u8_to_u16x2(v.w);
+    return int((t & 0xFFFFu) + (t >> 16u)) - 2048;
 }
 #endif
 
@@ -206,6 +232,12 @@ void prefetch(uint t0, uint o0, uint kb, uint tid) {
         pre_b[i] = read8(gb * IQ4_NL_BYTES + 2u + (lr & 1u) * 8u);
 #elif defined(FMT_IQ4_XS)
         pre_b[i] = arena_word2(sb * IQ4_XS_WORDS + 2u + sub * 4u + (lr & 1u) * 2u);
+#elif defined(FMT_Q3K)
+        uint base = sb * Q3K_BYTES;
+        pre_bl[i] = read8(base + 32u + (sub >> 2u) * 32u + lr * 8u);
+        pre_bh[i] = read8(base + lr * 8u);
+#elif defined(FMT_Q2K)
+        pre_b[i] = arena_word2(sb * Q2K_WORDS + 4u + (sub >> 2u) * 8u + lr * 2u);
 #else
         uint g = sub >> 2u;
         uint j = sub & 3u;
@@ -239,6 +271,13 @@ void prefetch(uint t0, uint o0, uint kb, uint tid) {
             pre_bs[i] = arena_word((gb * IQ4_NL_BYTES) >> 2u);
 #elif defined(FMT_IQ4_XS)
             pre_bs[i] = arena_word2(sb * IQ4_XS_WORDS);
+#elif defined(FMT_Q3K)
+            uint base = sb * Q3K_BYTES;
+            pre_bs[i] = arena_word4((base + 96u) >> 2u);
+#elif defined(FMT_Q2K)
+            uint sub = gb & 7u;
+            pre_bs[i] = uvec2(arena_word(sb * Q2K_WORDS + (sub >> 1u)),
+                              arena_word(sb * Q2K_WORDS + 20u));
 #else
             pre_bs[i] = arena_word4(sb * SB_WORDS);
 #endif
@@ -256,6 +295,9 @@ void store_to_shared(uint o0, uint kb, uint tid) {
         As[at + 1u] = pre_a[i].y;
         As[at + 2u] = pre_a[i].z;
         As[at + 3u] = pre_a[i].w;
+#ifdef FMT_Q2K
+        Asum[q * BT + r] = float(sum_i8x16(pre_a[i]));
+#endif
 #ifdef ACT_LO
         As2[at] = pre_a2[i].x;
         As2[at + 1u] = pre_a2[i].y;
@@ -316,6 +358,17 @@ void store_to_shared(uint o0, uint kb, uint tid) {
         uint sh = (lr >> 1u) * 4u;
         uvec2 q = (pre_b[i] >> sh) & 0x0F0F0F0Fu;
         v = uvec2(unpack_iq4nl_word(q.x), unpack_iq4nl_word(q.y));
+#elif defined(FMT_Q3K)
+        uint gb = wblock(o0, r, kb, ks);
+        uint base = (gb >> 3u) * Q3K_BYTES;
+        uvec2 ql = join8(pre_bl[i], base + 32u + (sub >> 2u) * 32u + lr * 8u);
+        uvec2 qh = join8(pre_bh[i], base + lr * 8u);
+        uint sh = (sub & 3u) * 2u;
+        uvec2 q = ((ql >> sh) & 0x03030303u) | (((qh >> sub) & 0x01010101u) << 2u);
+        v = (q + 0x7C7C7C7Cu) ^ 0x80808080u;
+#elif defined(FMT_Q2K)
+        uint sh = (sub & 3u) * 2u;
+        v = (pre_b[i] >> sh) & 0x03030303u;
 #else
         uint gb = wblock(o0, r, kb, ks);
         uint base = (gb >> 3u) * SB_BYTES;
@@ -366,6 +419,37 @@ void store_to_shared(uint o0, uint kb, uint tid) {
             uint lo = (pre_bs[i].y >> (sub * 4u)) & 0xFu;
             uint hi = (scales_h >> (sub * 2u)) & 3u;
             Bd[ks * BW + r] = d * float(int(lo | (hi << 4u)) - 32);
+#elif defined(FMT_Q3K)
+            uint base = (gb >> 3u) * Q3K_BYTES;
+            uvec4 scw = pre_bs[i];
+            uint a0, a1, a2, d_bits;
+            if ((base & 2u) == 0u) {
+                a0 = scw.x;
+                a1 = scw.y;
+                a2 = scw.z;
+                d_bits = scw.w & 0xFFFFu;
+            } else {
+                a0 = (scw.x >> 16u) | (scw.y << 16u);
+                a1 = (scw.y >> 16u) | (scw.z << 16u);
+                a2 = (scw.z >> 16u) | (scw.w << 16u);
+                d_bits = scw.w >> 16u;
+            }
+            uint a_sel = ((sub & 2u) == 0u) ? a0 : a1;
+            uint lo = (sub < 4u) ? (a_sel & 0x0F0F0F0Fu) : ((a_sel >> 4u) & 0x0F0F0F0Fu);
+            uint hi = ((a2 >> ((sub >> 1u) * 2u)) & 0x03030303u) << 4u;
+            uint pair = ((lo | hi) >> ((sub & 1u) * 16u)) & 0xFFFFu;
+            float d = unpackHalf2x16(d_bits).x;
+            Bd[(ks * KSCALES) * BW + r] = d * float(int(pair & 0xFFu) - 32);
+            Bd[(ks * KSCALES + 1u) * BW + r] = d * float(int(pair >> 8u) - 32);
+#elif defined(FMT_Q2K)
+            uint pair = (pre_bs[i].x >> ((sub & 1u) * 16u)) & 0xFFFFu;
+            uint sb0 = pair & 0xFFu;
+            uint sb1 = pair >> 8u;
+            vec2 dm = unpackHalf2x16(pre_bs[i].y);
+            Bd[(ks * KSCALES) * BW + r] = dm.x * float(sb0 & 0xFu);
+            Bd[(ks * KSCALES + 1u) * BW + r] = dm.x * float(sb1 & 0xFu);
+            Bmin[(ks * KSCALES) * BW + r] = -dm.y * float(sb0 >> 4u);
+            Bmin[(ks * KSCALES + 1u) * BW + r] = -dm.y * float(sb1 >> 4u);
 #else
             // get_scale_min_k4: for j < 4 the 6-bit scale/min sit in bytes j and j+4; above
             // that they are split across byte j+4 (low bits) and the top two bits of bytes

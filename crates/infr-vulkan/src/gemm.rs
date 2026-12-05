@@ -1491,9 +1491,10 @@ impl I8cmTile {
     }
 }
 
-/// SPIR-V for the int8 cooperative-matrix K-quant / `Q2_0` / `IQ4_NL` / `IQ4_XS` / legacy
-/// (`Q8_0`, `Q4_0`, `Q4_1`) prefill GEMM (`native_gemm_i8cm_kq.comp`): `(kernel cache name, spv)`
-/// for `dtype` at `tile` in the build that reads `layout`, `None` for a dtype it has no build for.
+/// SPIR-V for the int8 cooperative-matrix K-quant (`Q2_K`–`Q6_K`) / `Q2_0` / `IQ4_NL` / `IQ4_XS` /
+/// legacy (`Q8_0`, `Q4_0`, `Q4_1`) prefill GEMM (`native_gemm_i8cm_kq.comp`): `(kernel cache name,
+/// spv)` for `dtype` at `tile` in the build that reads `layout`, `None` for a dtype it has no
+/// build for.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn native_gemm_i8cm_kq_spv(
     dtype: infr_core::DType,
@@ -1513,6 +1514,10 @@ pub(crate) fn native_gemm_i8cm_kq_spv(
         (Q5K, I8cmTile::M) => spv!("native_gemm_i8cm_q5k_m"),
         (Q6K, I8cmTile::L) => spv!("native_gemm_i8cm_q6k_l"),
         (Q6K, I8cmTile::M) => spv!("native_gemm_i8cm_q6k_m"),
+        (Q3K, I8cmTile::L) => spv!("native_gemm_i8cm_q3k_l"),
+        (Q3K, I8cmTile::M) => spv!("native_gemm_i8cm_q3k_m"),
+        (Q2K, I8cmTile::L) => spv!("native_gemm_i8cm_q2k_l"),
+        (Q2K, I8cmTile::M) => spv!("native_gemm_i8cm_q2k_m"),
         (Q2_0, I8cmTile::L) => spv!("native_gemm_i8cm_q2_0_l"),
         (Q2_0, I8cmTile::M) => spv!("native_gemm_i8cm_q2_0_m"),
         (Q8_0, I8cmTile::L) => spv!("native_gemm_i8cm_q8_0_l"),
@@ -4815,6 +4820,8 @@ mod tests {
             (infr_core::DType::Q4K, "Q4K"),
             (infr_core::DType::Q5K, "Q5K"),
             (infr_core::DType::Q6K, "Q6K"),
+            (infr_core::DType::Q3K, "Q3K"),
+            (infr_core::DType::Q2K, "Q2K"),
             (infr_core::DType::Q2_0, "Q2_0"),
             (infr_core::DType::Q8_0, "Q8_0"),
             (infr_core::DType::Q4_0, "Q4_0"),
@@ -4851,7 +4858,7 @@ mod tests {
     /// shader, a twin wired to the wrong file) would read the wrong rows on RDNA4.
     #[test]
     fn i8cm_layout_builds_are_distinct() {
-        use infr_core::DType::{Iq4Nl, Iq4Xs, Q2_0, Q4K, Q4_0, Q4_1, Q5K, Q6K, Q8_0};
+        use infr_core::DType::{Iq4Nl, Iq4Xs, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q6K, Q8_0};
         let (r, g) = (I8cmLayout::Rdna3Interleaved, I8cmLayout::Gfx12Blocked);
         let mut pairs = vec![
             (native_gemm_i8cm_q8_0_spv(r), native_gemm_i8cm_q8_0_spv(g)),
@@ -4864,7 +4871,9 @@ mod tests {
                 native_gemm_i8cm_q8_0_rowscale_spv(g),
             ),
         ];
-        for dt in [Q4K, Q5K, Q6K, Q2_0, Q8_0, Q4_0, Q4_1, Iq4Nl, Iq4Xs] {
+        for dt in [
+            Q4K, Q5K, Q6K, Q3K, Q2K, Q2_0, Q8_0, Q4_0, Q4_1, Iq4Nl, Iq4Xs,
+        ] {
             for tile in [I8cmTile::L, I8cmTile::M] {
                 pairs.push((
                     native_gemm_i8cm_kq_spv(dt, tile, r).expect("build"),
@@ -4892,8 +4901,8 @@ mod tests {
             "shared uint Bs[BW * QP];",
             "shared float Ad[BK_STEP * BT];",
             "shared float Bd[BK_STEP * KSCALES * BW];",
-            "shared float Asum[BK_STEP * BT];",
-            "shared float Bmin[BK_STEP * BW];",
+            "shared float Asum[BK_STEP * KSCALES * BT];",
+            "shared float Bmin[BK_STEP * KSCALES * BW];",
             "shared uint As2[BT * QP];",
             "shared float Asum2[BK_STEP * BT];",
         ];

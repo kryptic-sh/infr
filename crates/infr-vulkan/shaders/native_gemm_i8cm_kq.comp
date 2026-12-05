@@ -1,6 +1,6 @@
 #version 460
-// int8 cooperative-matrix (WMMA) prefill GEMM for the K-quants (Q4_K, Q5_K, Q6_K), Q2_0,
-// IQ4_NL, IQ4_XS and the legacy 32-element formats (Q8_0, Q4_0, Q4_1):
+// int8 cooperative-matrix (WMMA) prefill GEMM for the K-quants (Q2_K, Q3_K, Q4_K, Q5_K, Q6_K),
+// Q2_0, IQ4_NL, IQ4_XS and the legacy 32-element formats (Q8_0, Q4_0, Q4_1):
 // C[m,n] = A[m,k]·Wᵀ with A pre-quantized by `quant_q8` (int8 `qa`, per-32-block f16 scale
 // `dact` and Σd·q `sact`) and W read raw by its 64-bit device address. A port of llama.cpp's
 // `mul_mmq_cm1.comp` (the `matmul_q4_k_q8_1` family its Vulkan backend runs on RDNA3), with the
@@ -11,7 +11,8 @@
 // Per 32-element k block the int32 dot of the int8 activations and the int8 weight values comes
 // from `coopMatMulAdd`; each lane then scales its own accumulator elements into float sums:
 //   Q4_K/Q5_K: w = d·sc·q − dmin·mn  →  Σ = dA·(d·sc)·Σqa·q + sA·(−dmin·mn)
-//   Q6_K:      w = d·sc16·(q − 32), one scale per 16-element half → one int32 product per half.
+//   Q6_K/Q3_K: w = d·sc16·q_s, symmetric, one scale per 16-element half → one int32 product per half.
+//   Q2_K:      w = d·sc16·q − dmin·mn16, one (sc, mn) per 16-element half → exact int8 half-sums.
 //   Q2_0:      w = d·(q − 1), symmetric, one f16 d per 64-element block (shared by two 32-blocks).
 //   Q8_0/Q4_0: w = d·q / d·(q − 8), symmetric, one f16 d per 32-element block.
 //   Q4_1:      w = d·q + m, asymmetric, one f16 (d, m) per 32-element block → +sA·m.
@@ -47,8 +48,8 @@
 #define FRAG_ROW_AT(base, e, h) ((base) + 2u * (e) + (h))
 #endif
 
-#if !defined(FMT_Q4K) && !defined(FMT_Q5K) && !defined(FMT_Q6K) && !defined(FMT_Q2_0) && !defined(FMT_Q8_0) && !defined(FMT_Q4_0) && !defined(FMT_Q4_1) && !defined(FMT_IQ4_NL) && !defined(FMT_IQ4_XS)
-#error "native_gemm_i8cm_kq: define FMT_Q4K, FMT_Q5K, FMT_Q6K, FMT_Q2_0, FMT_Q8_0, FMT_Q4_0, FMT_Q4_1, FMT_IQ4_NL or FMT_IQ4_XS"
+#if !defined(FMT_Q4K) && !defined(FMT_Q5K) && !defined(FMT_Q6K) && !defined(FMT_Q3K) && !defined(FMT_Q2K) && !defined(FMT_Q2_0) && !defined(FMT_Q8_0) && !defined(FMT_Q4_0) && !defined(FMT_Q4_1) && !defined(FMT_IQ4_NL) && !defined(FMT_IQ4_XS)
+#error "native_gemm_i8cm_kq: define FMT_Q4K, FMT_Q5K, FMT_Q6K, FMT_Q3K, FMT_Q2K, FMT_Q2_0, FMT_Q8_0, FMT_Q4_0, FMT_Q4_1, FMT_IQ4_NL or FMT_IQ4_XS"
 #endif
 #if !defined(TILE_BT) || !defined(TILE_BW) || !defined(TILE_BKS)
 #error "native_gemm_i8cm_kq: define TILE_BT, TILE_BW and TILE_BKS"
@@ -119,11 +120,19 @@ void main() {
 #if !defined(FMT_Q2_0) && !defined(FMT_Q8_0) && !defined(FMT_Q4_0) && !defined(FMT_IQ4_NL) && !defined(FMT_IQ4_XS)
             float bd1[2];
 #endif
+#ifdef FMT_Q2K
+            float bm0[2];
+            float bm1[2];
+#endif
             [[unroll]] for (uint cf = 0u; cf < 2u; cf++) {
                 uint wr = ww0 + cf * FRAG + col;
-#ifdef FMT_Q6K
+#if defined(FMT_Q6K) || defined(FMT_Q3K) || defined(FMT_Q2K)
                 bd0[cf] = Bd[(ks * KSCALES) * BW + wr];
                 bd1[cf] = Bd[(ks * KSCALES + 1u) * BW + wr];
+#ifdef FMT_Q2K
+                bm0[cf] = Bmin[(ks * KSCALES) * BW + wr];
+                bm1[cf] = Bmin[(ks * KSCALES + 1u) * BW + wr];
+#endif
 #elif defined(FMT_Q2_0) || defined(FMT_Q8_0) || defined(FMT_Q4_0) || defined(FMT_IQ4_NL) || defined(FMT_IQ4_XS)
                 bd0[cf] = Bd[ks * BW + wr];
 #else
@@ -135,17 +144,23 @@ void main() {
                 float ad[8];
 #if defined(FMT_Q4K) || defined(FMT_Q5K) || defined(FMT_Q4_1)
                 float as_[8];
+#elif defined(FMT_Q2K)
+                float as0[8];
+                float as1[8];
 #endif
                 [[unroll]] for (uint e = 0u; e < 8u; e++) {
                     uint tr = FRAG_ROW_AT(wt0 + r * FRAG, e, rhalf);
                     ad[e] = Ad[ks * BT + tr];
 #if defined(FMT_Q4K) || defined(FMT_Q5K) || defined(FMT_Q4_1)
                     as_[e] = Asum[ks * BT + tr];
+#elif defined(FMT_Q2K)
+                    as0[e] = Asum[(ks * KSCALES) * BT + tr];
+                    as1[e] = Asum[(ks * KSCALES + 1u) * BT + tr];
 #endif
                 }
                 [[unroll]] for (uint cf = 0u; cf < 2u; cf++) {
                     uint s = (r * 2u + cf) * 8u;
-#ifdef FMT_Q6K
+#if defined(FMT_Q6K) || defined(FMT_Q3K) || defined(FMT_Q2K)
                     coopmat<int, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator> acc0 =
                         coopmat<int, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator>(0);
                     coopmat<int, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator> acc1 =
@@ -154,6 +169,9 @@ void main() {
                     acc1 = coopMatMulAdd(fa[r * 2u + 1u], fb[cf * 2u + 1u], acc1);
                     [[unroll]] for (uint e = 0u; e < 8u; e++) {
                         float dot = fma(float(acc0[e]), bd0[cf], float(acc1[e]) * bd1[cf]);
+#ifdef FMT_Q2K
+                        dot += as0[e] * bm0[cf] + as1[e] * bm1[cf];
+#endif
                         sums[s + e] = fma(dot, ad[e], sums[s + e]);
                     }
 #else

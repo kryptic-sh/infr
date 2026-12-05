@@ -86,6 +86,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `Q3_K` and `Q2_K` int8 cooperative-matrix prefill GEMM (`FMT_Q3K`,
+  `FMT_Q2K` in `kq_stage.glsl` / `native_gemm_i8cm_kq.comp`)**: adds the 8
+  `native_gemm_i8cm_{q3k,q2k}_{l,m}{,_gfx12}` SPIR-V builds (`Q3_K` 110-byte
+  2-byte-aligned symmetric 256-element superblocks with 6-bit per-16-element
+  scales via `read8` + `join8` + `arena_word4`; `Q2_K` 84-byte word-aligned
+  asymmetric 256-element superblocks with 4-bit per-16-element scales/mins and
+  exact SWAR per-16-element int8 activation sums in `Asum`), wired into
+  `i8cm_kq_choice` (256-element alignment) and `Recorder::matmul_i8cm_kq` (RX
+  7900 XTX, AMD Windows 2.0.353, 3-round ABBAAB on `unsloth/Qwen3-1.7B-GGUF`:
+  `Q3_K_M` `pp512@d0` 6,831.3 → 10,506.8 t/s, +53.8%, `pp512@16k` 2,381.0 →
+  2,707.9 t/s, +13.7%; `Q2_K` `pp512@d0` 6,781.6 → 9,605.1 t/s, +41.6%,
+  `pp512@16k` 2,385.2 → 2,668.2 t/s, +11.9%; both greedy identical).
 - **Vulkan `IQ4_NL` and `IQ4_XS` int8 cooperative-matrix prefill GEMM
   (`FMT_IQ4_NL`, `FMT_IQ4_XS` in `kq_stage.glsl` / `native_gemm_i8cm_kq.comp`)
   and `mmv_mw.decode_int8@iq4_xs` (default `true`)**: adds the 8

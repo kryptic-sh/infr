@@ -82,6 +82,11 @@ mod tests {
                     b[0..2].copy_from_slice(&d);
                     b[2..4].copy_from_slice(&dmin);
                 }
+                DType::Q2K => {
+                    b[80..82].copy_from_slice(&d);
+                    b[82..84].copy_from_slice(&dmin);
+                }
+                DType::Q3K => b[108..110].copy_from_slice(&d),
                 DType::Q6K => b[208..210].copy_from_slice(&d),
                 DType::Q5_0
                 | DType::Q8_0
@@ -108,7 +113,12 @@ mod tests {
         let quant_bytes = match dt {
             DType::Q4K => 16..144,
             DType::Q5K => 16..176,
-            DType::Q6K | DType::Iq4Xs => return vec![0.0; bank.len() / bpb * 8],
+            // Q6_K, Q3_K and IQ4_XS are symmetric; Q2_K's per-16-element mins multiply the exact
+            // int8 half-sums computed from `qa` rather than f16 `sact`, so its decomposition equals
+            // `dA · Σ qa·w` directly.
+            DType::Q6K | DType::Q3K | DType::Q2K | DType::Iq4Xs => {
+                return vec![0.0; bank.len() / bpb * 8]
+            }
             DType::Q2_0 => return vec![0.0; bank.len() / bpb * 2],
             DType::Q5_0 | DType::Q8_0 | DType::Q4_0 | DType::Iq4Nl => {
                 return vec![0.0; bank.len() / bpb]
@@ -345,6 +355,8 @@ mod tests {
             DType::Q4K,
             DType::Q5K,
             DType::Q6K,
+            DType::Q3K,
+            DType::Q2K,
             DType::Q2_0,
             DType::Q8_0,
             DType::Q4_0,

@@ -2778,6 +2778,46 @@ fn main() {
                 "-DTILE_BKS=4u",
             ],
         ),
+        (
+            "native_gemm_i8cm_kq",
+            "native_gemm_i8cm_q3k_l",
+            &[
+                "-DFMT_Q3K",
+                "-DTILE_BT=128u",
+                "-DTILE_BW=128u",
+                "-DTILE_BKS=2u",
+            ],
+        ),
+        (
+            "native_gemm_i8cm_kq",
+            "native_gemm_i8cm_q3k_m",
+            &[
+                "-DFMT_Q3K",
+                "-DTILE_BT=64u",
+                "-DTILE_BW=64u",
+                "-DTILE_BKS=4u",
+            ],
+        ),
+        (
+            "native_gemm_i8cm_kq",
+            "native_gemm_i8cm_q2k_l",
+            &[
+                "-DFMT_Q2K",
+                "-DTILE_BT=128u",
+                "-DTILE_BW=128u",
+                "-DTILE_BKS=2u",
+            ],
+        ),
+        (
+            "native_gemm_i8cm_kq",
+            "native_gemm_i8cm_q2k_m",
+            &[
+                "-DFMT_Q2K",
+                "-DTILE_BT=64u",
+                "-DTILE_BW=64u",
+                "-DTILE_BKS=4u",
+            ],
+        ),
         // Packed-int8-dot K-quant prefill GEMM for devices without an int8 cooperative matrix
         // (native_gemm_dp4a_kq.comp; adapter.rs `dp4a_kq_ok`): BT tokens x BW weight rows per
         // workgroup, TT x TW outputs per thread. MIRRORS `gemm::DP4A_KQ_TILE`.

@@ -112,6 +112,15 @@ pub(crate) fn moe_f16_coopvec_ok(
         && stride_bytes.is_multiple_of(64)
 }
 
+/// `native_gemv_id_f16_coopvec.comp`'s `local_size_x`.
+const IDM_F16_COOPVEC_WG: usize = 64;
+
+/// The workgroups `native_idm_f16_coopvec` takes for `rows` tokens of `n_used` experts: one
+/// invocation per 16 output rows of each `(token, slot)` pair, [`IDM_F16_COOPVEC_WG`] a group.
+pub(crate) fn idm_f16_coopvec_groups(rows: usize, n_used: usize, out_f: usize) -> u32 {
+    (rows * n_used * (out_f / 16)).div_ceil(IDM_F16_COOPVEC_WG) as u32
+}
+
 /// SPIR-V (kernel-cache name + words) for `native_gemv_id_f16_coopvec.comp`.
 pub(crate) fn native_idm_f16_coopvec_spv() -> (&'static str, &'static [u32]) {
     static S: OnceLock<Vec<u32>> = OnceLock::new();

@@ -1922,11 +1922,11 @@ impl<'a> Recorder<'a> {
         push: &[u8],
         n: u32,
     ) {
-        let max_x = Self::split_point_x();
-        if n <= max_x {
-            self.dispatch3(k, buffers, n_out, push, n, 1, 1);
+        let (gx, gy) = Self::wide_grid(n, Self::split_point_x());
+        if gy == 1 {
+            self.dispatch3(k, buffers, n_out, push, gx, 1, 1);
         } else {
-            let gy = n.div_ceil(max_x);
+            let max_x = gx;
             if self.be.cfg().debug.wide_dispatch {
                 eprintln!(
                     "[infr] dispatch_wide SPLIT kernel={:?} n={n} -> gx={max_x} gy={gy}",
@@ -1936,6 +1936,17 @@ impl<'a> Recorder<'a> {
             #[cfg(test)]
             tests::WIDE_SPLITS.with(|c| c.set(c.get() + 1));
             self.dispatch3(k, buffers, n_out, push, max_x, gy, 1);
+        }
+    }
+
+    /// The `(x, y)` grid [`dispatch_wide`](Self::dispatch_wide) records for `n` workgroups with the
+    /// x dimension capped at `max_x`: `(n, 1)` when it fits, else `max_x` columns and as many rows
+    /// as cover `n` (the last row's tail being padding workgroups).
+    pub(crate) fn wide_grid(n: u32, max_x: u32) -> (u32, u32) {
+        if n <= max_x {
+            (n, 1)
+        } else {
+            (max_x, n.div_ceil(max_x))
         }
     }
 
@@ -12294,9 +12305,9 @@ impl<'a> Recorder<'a> {
             let (name, spv) = crate::gemm::native_idm_f16_coopvec_spv();
             self.label_gemv(name, rows, in_f, out_f);
             let k = self.be.kernel(name, spv, 4, 32);
-            let invocations = rows * n_used * (out_f / 16);
+            let groups = crate::gemm::idm_f16_coopvec_groups(rows, n_used, out_f);
             self.math(Math::F16Operand);
-            self.dispatch_wide(k, &bufs, 1, &push, invocations.div_ceil(64) as u32);
+            self.dispatch_wide(k, &bufs, 1, &push, groups);
             return;
         }
         if rows == 1 {
@@ -16598,40 +16609,140 @@ mod tests {
         assert_eq!(flash_builds(&all), ["attn_flash_cm2"]);
     }
 
+    /// One `moe_f16_coopvec_gemv_matches_host` case and the launch shape it is there to take.
+    #[derive(Clone, Copy)]
+    struct CoopvecMoeCase {
+        in_f: usize,
+        out_f: usize,
+        n_used: usize,
+        rows: usize,
+        x_per_slot: bool,
+        /// `WIDE_SPLIT_AT` for the run (`None`: the real `MAX_GROUP_COUNT_X`).
+        split_at: Option<u32>,
+        /// The `(x, y)` workgroup grid the dispatch takes.
+        grid: (u32, u32),
+    }
+
+    /// The fused gate/up shape (`out_f = 2 * n_ff`, shared input) and the down shape (per-slot
+    /// input), at one workgroup, several in one row, a 2-D split that divides exactly, and one
+    /// with a padding workgroup.
+    const COOPVEC_MOE_CASES: &[CoopvecMoeCase] = &[
+        // 1 token x 4 slots x 64 tiles = 256 invocations: 4 workgroups in one row.
+        CoopvecMoeCase {
+            in_f: 128,
+            out_f: 1024,
+            n_used: 4,
+            rows: 1,
+            x_per_slot: false,
+            split_at: None,
+            grid: (4, 1),
+        },
+        // 3 x 2 x 32 = 192: 3 workgroups.
+        CoopvecMoeCase {
+            in_f: 128,
+            out_f: 512,
+            n_used: 2,
+            rows: 3,
+            x_per_slot: false,
+            split_at: None,
+            grid: (3, 1),
+        },
+        // 3 x 4 x 32 = 384: 6 workgroups, split 2 x 3 exactly.
+        CoopvecMoeCase {
+            in_f: 128,
+            out_f: 512,
+            n_used: 4,
+            rows: 3,
+            x_per_slot: false,
+            split_at: Some(2),
+            grid: (2, 3),
+        },
+        // 1 x 2 x 8 = 16: one partly filled workgroup.
+        CoopvecMoeCase {
+            in_f: 256,
+            out_f: 128,
+            n_used: 2,
+            rows: 1,
+            x_per_slot: true,
+            split_at: None,
+            grid: (1, 1),
+        },
+        // 5 x 4 x 8 = 160: 3 workgroups, split 2 x 2 with one padding workgroup.
+        CoopvecMoeCase {
+            in_f: 256,
+            out_f: 128,
+            n_used: 4,
+            rows: 5,
+            x_per_slot: true,
+            split_at: Some(2),
+            grid: (2, 2),
+        },
+    ];
+
+    /// The launch shapes `moe_f16_coopvec_gemv_matches_host` relies on, held on the host with the
+    /// recorder's own arithmetic (`idm_f16_coopvec_groups`, `Recorder::wide_grid`), so a case
+    /// that stops taking its shape fails here rather than only on a coopvec GPU.
+    #[test]
+    fn coopvec_moe_cases_take_their_grids() {
+        let (mut single, mut row, mut exact_split, mut padded_split) = (false, false, false, false);
+        for c in COOPVEC_MOE_CASES {
+            let groups = crate::gemm::idm_f16_coopvec_groups(c.rows, c.n_used, c.out_f);
+            let max_x = c.split_at.unwrap_or(Recorder::MAX_GROUP_COUNT_X);
+            let grid = Recorder::wide_grid(groups, max_x);
+            assert_eq!(
+                grid, c.grid,
+                "in_f={} out_f={} n_used={} rows={}: {groups} workgroups",
+                c.in_f, c.out_f, c.n_used, c.rows
+            );
+            assert_eq!(
+                c.split_at.is_some(),
+                grid.1 > 1,
+                "a lowered split point is only set where it splits"
+            );
+            single |= groups == 1;
+            row |= groups > 1 && grid.1 == 1;
+            exact_split |= grid.1 > 1 && grid.0 * grid.1 == groups;
+            padded_split |= grid.1 > 1 && grid.0 * grid.1 > groups;
+        }
+        assert!(single && row && exact_split && padded_split);
+    }
+
     /// `moe.coopvec`: the `VK_NV_cooperative_vector` MoE expert GEMV over an F16 bank against an
     /// f64 host reference on the unrounded f32 activations (what the float `native_idm_f16` path
     /// and the CPU compute). It is meant to catch an addressing error (wrong expert, 16-row tile,
     /// K step or activation row: each an O(1) error per output), not to grade rounding. The bound
-    /// is the kernel's own rounding: `x` rounded to f16 (a relative error of at most 2^-11 per
-    /// term) plus an f32 accumulation over `in_f` terms (`in_f * 2^-23` relative), both of the
-    /// row's `sum |x * w|`.
+    /// is the kernel's own rounding: `x` converted to f16 (a relative error of at most 2^-10 per
+    /// term, since an undecorated `OpFConvert` need not round to nearest) plus an f32
+    /// accumulation over `in_f` terms (`in_f * 2^-23` relative), both of the row's `sum |x * w|`.
     ///
     /// Covers shared input (the fused gate/up shape, `out_f = 2 * n_ff`) and per-slot input (the
-    /// down shape), one token and several, more than one 64-invocation workgroup, and the 2-D
-    /// grid split (`WIDE_SPLIT_AT` lowered so the dispatch folds into rows with padding groups).
-    /// Skips without `caps.coopvec_f16_f32` (no device on the dev box has it): the test an NVIDIA
-    /// run validates the build with.
+    /// down shape), one token and several, and the launch shapes [`COOPVEC_MOE_CASES`] lists: a
+    /// single workgroup, several in one row, and the 2-D grid split (`WIDE_SPLIT_AT` lowered)
+    /// both dividing exactly and with a padding workgroup. `coopvec_moe_cases_take_their_grids`
+    /// holds those launch shapes on the host. Skips without `caps.coopvec_f16_f32` (no device on
+    /// the dev box has it): the test an NVIDIA run validates the build with.
     #[test]
     #[ignore = "requires a Vulkan GPU with VK_NV_cooperative_vector"]
     fn moe_f16_coopvec_gemv_matches_host() {
         let be = be_with(|v| v.tune.pin("moe.coopvec", "true"));
         if !(be.caps().f16 && be.caps().coopvec_f16_f32) {
             eprintln!(
-                "skip: moe_f16_coopvec_gemv_matches_host needs VK_NV_cooperative_vector with                  an F16-input / F32-result entry"
+                "skip: moe_f16_coopvec_gemv_matches_host needs VK_NV_cooperative_vector with an \
+                 F16-input / F32-result entry"
             );
             return;
         }
         let n_expert = 8usize;
-        // (in_f, out_f, n_used, rows, x_per_slot, split): gate/up fused (n_ff = 256), then down.
-        type Case = (usize, usize, usize, usize, bool, Option<u32>);
-        let cases: &[Case] = &[
-            (128, 512, 2, 1, false, None),
-            (128, 512, 2, 3, false, None),
-            (128, 512, 4, 3, false, Some(2)),
-            (256, 128, 2, 1, true, None),
-            (256, 128, 4, 3, true, Some(2)),
-        ];
-        for &(in_f, out_f, n_used, rows, x_per_slot, split) in cases {
+        for case in COOPVEC_MOE_CASES {
+            let CoopvecMoeCase {
+                in_f,
+                out_f,
+                n_used,
+                rows,
+                x_per_slot,
+                split_at: split,
+                grid,
+            } = *case;
             let stride = in_f * out_f;
             let w = r16(&(0..n_expert * stride)
                 .map(|i| (((i * 7 + 3) % 31) as f32 - 15.0) * 0.01)
@@ -16656,11 +16767,6 @@ mod tests {
             let y = be
                 .alloc(rows * n_used * out_f * 4, BufferUsage::Readback)
                 .unwrap();
-            let invocations = rows * n_used * (out_f / 16);
-            assert!(
-                invocations > 64,
-                "one workgroup only: {invocations} invocations"
-            );
             WIDE_SPLIT_AT.with(|c| c.set(split));
             WIDE_SPLITS.with(|c| c.set(0));
             let rec = be.recorder().unwrap();
@@ -16680,11 +16786,11 @@ mod tests {
             rec.finish().unwrap();
             WIDE_SPLIT_AT.with(|c| c.set(None));
             let splits = WIDE_SPLITS.with(std::cell::Cell::get);
-            assert_eq!(splits > 0, split.is_some(), "2-D split taken: {splits}");
+            assert_eq!(splits > 0, grid.1 > 1, "2-D split taken: {splits}");
             let mut bytes = vec![0u8; rows * n_used * out_f * 4];
             be.download(y.as_ref(), &mut bytes).unwrap();
             let got: &[f32] = bytemuck::cast_slice(&bytes);
-            let rel = 2f64.powi(-11) + in_f as f64 * 2f64.powi(-23);
+            let rel = 2f64.powi(-10) + in_f as f64 * 2f64.powi(-23);
             for sg in 0..rows * n_used {
                 let xo = if x_per_slot { sg } else { sg / n_used } * in_f;
                 let wo = ids[sg] as usize * stride;
@@ -16698,7 +16804,8 @@ mod tests {
                     let err = (got[sg * out_f + o] as f64 - want).abs();
                     assert!(
                         err <= rel * mag,
-                        "in_f={in_f} out_f={out_f} rows={rows} x_per_slot={x_per_slot}                          slot {sg} out {o}: got {} want {want} (err {err:e}, bound {:e})",
+                        "in_f={in_f} out_f={out_f} rows={rows} x_per_slot={x_per_slot} \
+                         slot {sg} out {o}: got {} want {want} (err {err:e}, bound {:e})",
                         got[sg * out_f + o],
                         rel * mag
                     );

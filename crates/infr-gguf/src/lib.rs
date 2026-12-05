@@ -463,18 +463,35 @@ pub fn nbytes(dtype: DType, numel: usize) -> usize {
 /// store under type id 42 — the id of the group-64 [`DType::Q2_0`].
 const LEGACY_Q2_0_BLOCK: (usize, usize) = (128, 34);
 
-/// Refuse a file whose tensor offsets do not match the sizes computed from their shapes and types.
+/// Appended to a layout error that the legacy Q2_0 layout explains exactly.
+const LEGACY_Q2_0_HINT: &str = "; this matches the legacy Prism ML Q2_0 layout (group-128 \
+    blocks, the PQ2_0 layout, stored under ggml type id 42), but type id 42 is the group-64 Q2_0 \
+    format: use the model's group-64 `*-Q2_0_g64.gguf` file, which this build loads (its \
+    `*-PQ2_0.gguf` file is not readable yet)";
+
+/// Bytes an i2_s tensor of `numel` elements occupies in the file: its packed codes plus a 32-byte
+/// tail, of which infr reads only the leading f32 scale. BitNet's ggml sizes it so
+/// (`ggml_nbytes`: `nbytes / 4 + 32` for `GGML_TYPE_I2_S`, in the llama.cpp that microsoft/BitNet
+/// pins as `3rdparty/llama.cpp`), and its gguf.cpp places the next tensor by that size.
+fn i2s_stored_nbytes(numel: usize) -> Option<usize> {
+    (numel / 4).checked_add(32)
+}
+
+/// Refuse a file whose tensor offsets do not match the sizes computed from their shapes and
+/// types.
 ///
 /// The rule is gguf.cpp's (`gguf_init_from_file_impl`): tensors are stored in header order, each
 /// starting where the one listed before it ends, padded up to `alignment`, the first at offset 0.
 /// gguf.cpp refuses anything else, so a file it accepts passes here wherever infr sizes each type
 /// as ggml does. Without the check a tensor whose type infr sizes differently from the producer
-/// (see [`LEGACY_Q2_0_BLOCK`]) loads and decodes its neighbours' bytes without any error. As in the Prism fork's gguf.cpp, a
-/// mismatch that the legacy group-128 Q2_0 layout explains exactly is named, with the files to
-/// use instead.
+/// (see [`LEGACY_Q2_0_BLOCK`]) loads and decodes its neighbours' bytes without any error. As in
+/// the Prism fork's gguf.cpp, a mismatch that the legacy group-128 Q2_0 layout explains exactly
+/// is named, with the file to use instead.
 ///
 /// Each tensor must also end inside the file (`file_len` bytes, data region at
-/// `data_region_start`), as llama.cpp's model loader requires, so a truncated file fails here.
+/// `data_region_start`), as llama.cpp's model loader requires, so a truncated file fails here. A
+/// legacy file whose Q2_0 tensors come last fails this way rather than on an offset, and gets the
+/// same hint when the file ends exactly where the legacy layout does.
 fn check_tensor_layout(
     tensors: &[TensorInfo],
     alignment: usize,
@@ -496,30 +513,17 @@ fn check_tensor_layout(
                 t.name, t.offset
             );
             if has_q2_0 && t.offset == legacy_expected {
-                msg.push_str(
-                    "; this matches the legacy Prism ML Q2_0 layout (group-128 blocks, the PQ2_0 \
-                     layout, stored under ggml type id 42), but type id 42 is the group-64 Q2_0 \
-                     format: use the model's `*-PQ2_0.gguf` file or its group-64 \
-                     `*-Q2_0_g64.gguf` file instead",
-                );
+                msg.push_str(LEGACY_Q2_0_HINT);
             }
             return Err(Error::Loader(msg));
         }
-        let end = (data_region_start as u64)
-            .checked_add(t.offset)
-            .and_then(|s| s.checked_add(t.nbytes as u64))
-            .ok_or_else(|| overflow(&t.name))?;
-        if end > file_len as u64 {
-            return Err(Error::Loader(format!(
-                "GGUF: tensor '{}' ends at byte {end}, past the end of the file ({file_len} \
-                 bytes); the file is truncated or corrupt",
-                t.name
-            )));
-        }
-        let padded = pad(t.nbytes as u64).ok_or_else(|| overflow(&t.name))?;
-        expected = expected
-            .checked_add(padded)
-            .ok_or_else(|| overflow(&t.name))?;
+        let numel: usize = t.shape.iter().product();
+        let stored = if t.dtype == DType::I2S {
+            i2s_stored_nbytes(numel).ok_or_else(|| overflow(&t.name))?
+        } else {
+            t.nbytes
+        };
+        let padded = pad(stored as u64).ok_or_else(|| overflow(&t.name))?;
         // A Q2_0 row that is not whole group-128 blocks keeps its group-64 size, as in the fork:
         // the legacy layout cannot hold such a row. With whole blocks per row, the legacy size is
         // whole blocks of the tensor's elements.
@@ -527,11 +531,33 @@ fn check_tensor_layout(
         let ne0 = t.shape.first().copied().unwrap_or(1);
         has_q2_0 |= t.dtype == DType::Q2_0;
         let legacy_padded = if t.dtype == DType::Q2_0 && ne0.is_multiple_of(be) {
-            let numel: usize = t.shape.iter().product();
             pad((numel / be * bb) as u64).ok_or_else(|| overflow(&t.name))?
         } else {
             padded
         };
+
+        let end = (data_region_start as u64)
+            .checked_add(t.offset)
+            .and_then(|s| s.checked_add(stored as u64))
+            .ok_or_else(|| overflow(&t.name))?;
+        if end > file_len as u64 {
+            let mut msg = format!(
+                "GGUF: tensor '{}' ends at byte {end}, past the end of the file ({file_len} \
+                 bytes); the file is truncated or corrupt",
+                t.name
+            );
+            let legacy_end = (data_region_start as u64)
+                .checked_add(legacy_expected)
+                .and_then(|s| s.checked_add(legacy_padded));
+            if has_q2_0 && legacy_end == Some(file_len as u64) {
+                msg.push_str(LEGACY_Q2_0_HINT);
+            }
+            return Err(Error::Loader(msg));
+        }
+
+        expected = expected
+            .checked_add(padded)
+            .ok_or_else(|| overflow(&t.name))?;
         legacy_expected = legacy_expected
             .checked_add(legacy_padded)
             .ok_or_else(|| overflow(&t.name))?;
@@ -1539,11 +1565,25 @@ mod tests {
     /// GGUF file with no metadata, the given `(name, shape, ggml_type, offset)` tensor index, and a
     /// zero-filled data region of `data_len` bytes after the 32-byte-aligned header.
     fn build_with_tensors(tensors: &[(&str, &[u64], u32, u64)], data_len: usize) -> Vec<u8> {
+        build_with_alignment(None, tensors, data_len)
+    }
+
+    /// [`build_with_tensors`], with `general.alignment` set to `alignment` when it is `Some`.
+    fn build_with_alignment(
+        alignment: Option<u32>,
+        tensors: &[(&str, &[u64], u32, u64)],
+        data_len: usize,
+    ) -> Vec<u8> {
         let mut b: Vec<u8> = Vec::new();
         push_u32(&mut b, GGUF_MAGIC);
         push_u32(&mut b, 3);
         push_u64(&mut b, tensors.len() as u64);
-        push_u64(&mut b, 0); // kv_count
+        push_u64(&mut b, u64::from(alignment.is_some())); // kv_count
+        if let Some(a) = alignment {
+            push_gguf_str(&mut b, "general.alignment");
+            push_u32(&mut b, 4); // GGUF_TYPE_UINT32
+            push_u32(&mut b, a);
+        }
         for &(name, shape, ggml_type, offset) in tensors {
             push_gguf_str(&mut b, name);
             push_u32(&mut b, shape.len() as u32);
@@ -1553,14 +1593,25 @@ mod tests {
             push_u32(&mut b, ggml_type);
             push_u64(&mut b, offset);
         }
-        while !b.len().is_multiple_of(DEFAULT_ALIGNMENT) {
+        let align = alignment.map_or(DEFAULT_ALIGNMENT, |a| a as usize);
+        while !b.len().is_multiple_of(align) {
             b.push(0);
         }
         b.resize(b.len() + data_len, 0);
         b
     }
 
+    /// Open `bytes` as a GGUF and return the `Error::Loader` message it must fail with.
+    fn open_error(bytes: &[u8]) -> String {
+        let tmp = write_temp_gguf(bytes);
+        match Gguf::open(tmp.path()).map(|_| ()) {
+            Err(Error::Loader(msg)) => msg,
+            other => panic!("expected Error::Loader, got {other:?}"),
+        }
+    }
+
     const GGML_F32: u32 = 0;
+    const GGML_I2_S: u32 = 36;
     const GGML_Q2_0: u32 = 42;
     /// Q2_0 row width used below: 2048 elements is 576 bytes as group-64 Q2_0 but 544 bytes in
     /// the legacy group-128 layout, and both are already multiples of the 32-byte alignment, so
@@ -1642,6 +1693,103 @@ mod tests {
         };
         assert!(
             msg.contains("'a'") && msg.contains("offset 32, expected 0"),
+            "{msg}"
+        );
+    }
+
+    /// Offsets are padded to the file's own `general.alignment`, not the GGUF default.
+    #[test]
+    fn tensors_are_padded_to_the_file_s_alignment() {
+        let b = build_with_alignment(
+            Some(64),
+            &[("a", &[4], GGML_F32, 0), ("b", &[4], GGML_F32, 64)],
+            64 + 16,
+        );
+        let tmp = write_temp_gguf(&b);
+        Gguf::open(tmp.path()).expect("tensors 64 bytes apart open at 64-byte alignment");
+
+        // 80 bytes pad to 128 at this alignment: 64 is aligned, but inside the padding.
+        let b = build_with_alignment(
+            Some(64),
+            &[("a", &[20], GGML_F32, 0), ("b", &[4], GGML_F32, 64)],
+            128 + 16,
+        );
+        let msg = open_error(&b);
+        assert!(
+            msg.contains("'b'") && msg.contains("offset 64, expected 128"),
+            "{msg}"
+        );
+    }
+
+    /// An i2_s tensor occupies `numel/4 + 32` bytes in the file, as BitNet's ggml sizes it, even
+    /// though its readable bytes end after the 4-byte scale. At an alignment below 32 that is what
+    /// places the next tensor.
+    #[test]
+    fn an_i2_s_tensor_occupies_its_ggml_size() {
+        let numel = dequant::I2S_GROUP_ELEMS as u64;
+        let stored = numel / 4 + 32;
+        let b = build_with_alignment(
+            Some(4),
+            &[("q", &[numel], GGML_I2_S, 0), ("n", &[4], GGML_F32, stored)],
+            stored as usize + 16,
+        );
+        let tmp = write_temp_gguf(&b);
+        let gguf = Gguf::open(tmp.path()).expect("i2_s at its ggml size opens");
+        assert_eq!(
+            gguf.tensor_bytes("q").unwrap().len(),
+            numel as usize / 4 + 4
+        );
+    }
+
+    /// A Q2_0 row that is not whole group-128 blocks has no legacy size, so a mismatch after it
+    /// never gets the legacy hint, even at the offset a group-128 sizing of its elements would
+    /// give.
+    #[test]
+    fn a_q2_0_row_off_the_legacy_block_gets_no_hint() {
+        // 192 elements a row: 3 group-64 blocks, 1.5 group-128 ones. 32 rows are 1728 bytes as
+        // group-64 Q2_0, 1632 as group-128 blocks of the whole tensor.
+        let b = build_with_tensors(
+            &[("w", &[192, 32], GGML_Q2_0, 0), ("n", &[4], GGML_F32, 1728)],
+            1728 + 16,
+        );
+        let tmp = write_temp_gguf(&b);
+        Gguf::open(tmp.path()).expect("a group-64 Q2_0 file with 192-wide rows opens");
+
+        let b = build_with_tensors(
+            &[("w", &[192, 32], GGML_Q2_0, 0), ("n", &[4], GGML_F32, 1632)],
+            1728 + 16,
+        );
+        let msg = open_error(&b);
+        assert!(msg.contains("offset 1632, expected 1728"), "{msg}");
+        assert!(!msg.contains("legacy"), "{msg}");
+    }
+
+    /// A legacy file whose Q2_0 tensors come last has no offset to give it away: its last tensor
+    /// runs past the end of the file instead, which ends exactly where the legacy layout ends.
+    #[test]
+    fn a_legacy_q2_0_file_ending_in_q2_0_gets_the_hint() {
+        let b = build_with_tensors(
+            &[("n", &[4], GGML_F32, 0), ("w", &[Q2_0_ROW], GGML_Q2_0, 32)],
+            32 + 544,
+        );
+        let msg = open_error(&b);
+        assert!(
+            msg.contains("'w'") && msg.contains("end of the file"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("group-128") && msg.contains("Q2_0_g64"),
+            "{msg}"
+        );
+
+        // Truncated by a different amount: not explained by the legacy layout, so no hint.
+        let b = build_with_tensors(
+            &[("n", &[4], GGML_F32, 0), ("w", &[Q2_0_ROW], GGML_Q2_0, 32)],
+            32 + 512,
+        );
+        let msg = open_error(&b);
+        assert!(
+            msg.contains("end of the file") && !msg.contains("legacy"),
             "{msg}"
         );
     }

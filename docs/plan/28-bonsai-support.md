@@ -59,9 +59,9 @@ blocks.
 1. **S1 — refuse legacy `Q2_0` cleanly. Done.** `Gguf::open` checks tensor
    offsets against the computed sizes by gguf.cpp's rule
    (`check_tensor_layout`), and names the legacy group-128 layout and the
-   `PQ2_0` / `Q2_0_g64` files when it explains the mismatch. In the local model
-   store, `Ternary-Bonsai-27B-Q2_0.gguf` is such a file and is now refused;
-   every file that opened before still opens.
+   `Q2_0_g64` file to use instead when it explains the mismatch. In the local
+   model store, `Ternary-Bonsai-27B-Q2_0.gguf` is such a file and is now
+   refused; every file that opened before still opens.
 2. **S2 — `prism.hadamard` v1 and v2** on `qwen35` (and every arch the fork
    allows that infr has).
    - The sign and Hadamard transform go on each listed weight's input, along
@@ -74,6 +74,8 @@ blocks.
      block-size parameter rather than a copy.
    - Needs the `DType`, the GGUF mapping, `dequant_block`, `decode_spec`, the
      CPU kernel, Vulkan and Metal, and the tolerance row.
+   - Name the `PQ2_0` file in `LEGACY_Q2_0_HINT` too: until then it says that
+     file is not readable yet.
 4. **S4 — `PTQ1_0`.** `TQ1_0`'s trit packing on 128-element blocks, with the
    scale at offset 26.
 5. **S5 — `Q1_0` and `PQ1_0`,** once a 1-bit Bonsai file to test with is found.

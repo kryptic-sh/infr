@@ -621,6 +621,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Optimized `FMT_IQ4XS` and `FMT_IQ4NL` in `native_mmv_mrow.comp` with an LDS
+  codebook LUT and fused header loads**:
+  - Staged the 16-entry `KV_IQ4NL` codebook once per workgroup into
+    `shared uint iq4_lut[16]` (16 distinct 4-byte LDS slots, avoiding bank
+    conflicts) before any early return, replacing 32× per-sub-block 4-way
+    register-select + `bitfieldExtract` cascades with direct LDS table gathers.
+  - Replaced `FMT_IQ4XS`'s 3 scalar BDA header loads (`ru16(bd)`,
+    `ru16(bd + 2u)`, `rb(...)`) with a single aligned 64-bit `NW2(bd >> 2u)`
+    load, and replaced `FMT_IQ4NL`'s `ru16(bd)` with a single `NW(bd >> 2u)`
+    halfword extract. Output is bit-identical to the prior decoder.
+  - Measured on RX 7900 XTX (`Vulkan0`, `AMD_PROPRIETARY`, `r=3`, empty config):
+    `Qwen3-1.7B-IQ4_XS` `tg128` 358.2 → 460.7 t/s (+28.6%), `pp4@d4096` 796.0 →
+    900.2 t/s (+13.1%); `Qwen3-1.7B-IQ4_NL` `tg128` 361.0 → 429.4 t/s (+18.9%),
+    `pp4@d4096` 815.0 → 879.4 t/s (+7.9%).
+
 - **Eliminated the dedicated `Qs` shared-memory slab in GQA-folded
   `attn_flash_own` (`attn_flash_own_fold{,_bm32,_bm16}`) and aligned
   `AttnSplit::fold_count` to `compute_units`**:

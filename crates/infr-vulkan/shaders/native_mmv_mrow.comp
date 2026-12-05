@@ -94,6 +94,14 @@ const uint MAX_SG = 8u;                  // 64 threads / min 8-wide subgroup
 // declaring `part` there just burned 512 B of LDS and cut occupancy on the small-in_f shape.
 shared float part[2u * MR * MAX_SG];     // one partial per (output, row, subgroup)
 #endif
+#if defined(FMT_IQ4XS) || defined(FMT_IQ4NL)
+// IQ4_NL/IQ4_XS 16-entry signed codebook (ggml `kvalues_iq4nl`) staged once per workgroup into
+// LDS as unsigned byte values in 16 separate 4-byte slots (16 distinct LDS banks on RDNA3,
+// avoiding bank conflicts and replacing 32x register-select + bitfieldExtract cascades per
+// sub-block).
+const uint KV_IQ4NL_W[4] = uint[](0xBFAD9881u, 0xF6EADDCFu, 0x26190D01u, 0x71594535u);
+shared uint iq4_lut[16];
+#endif
 
 // Weight-word read chokepoint — see native_mmv.comp for why this family declares its own `NW(i)`
 // instead of inheriting native_decode.glsl's.
@@ -366,34 +374,31 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 // f1 = 0 and the Q4_K-style single-dp accumulation (`f0·dact·dp − f1·sact`) degenerates correctly.
 // Element order matches the activation aw[8]: qp[0..3] = KV of low nibbles (elems 0..15),
 // qp[4..7] = KV of high nibbles (elems 16..31). Same dl*KV product as the scalar dqblk decode.
-// Byte-packed LUT (see native_decode.glsl's kv_iq4nl): a 4-way dynamic index + bitfieldExtract
-// instead of a 16-way dynamic index — same values, bit-identical, cheaper ALU.
-const uint KV_IQ4NL_W[4] = uint[](0xBFAD9881u, 0xF6EADDCFu, 0x26190D01u, 0x71594535u);
-int kv_iq4nl(uint idx) {
-    return bitfieldExtract(int(KV_IQ4NL_W[idx >> 2u]), int((idx & 3u) << 3u), 8);
-}
+// 136 % 4 == 0 -> `bd` is always 4-byte aligned, so the entire 8-byte header
+// `[f16 d][u16 scales_h][u8 scales_l[4]]` comes from one b64 `NW2(bd >> 2u)` load instead of
+// three separate scalar BDA loads.
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint p = gelem % 256u;
     uint bd = (gelem / 256u) * 136u;
-    float d = f16tof32(ru16(bd));
-    uint scales_h = ru16(bd + 2u);
     uint ib = p / 32u;
-    uint lo = (rb(bd + 4u + (ib >> 1u)) >> (4u * (ib & 1u))) & 0xFu;
-    uint hi = (scales_h >> (2u * ib)) & 3u;
+    uvec2 hdr = NW2(bd >> 2u);
+    float d = f16tof32(hdr.x);
+    uint hi = (hdr.x >> (16u + 2u * ib)) & 3u;
+    uint lo = (hdr.y >> (4u * ib)) & 0xFu;
     f0 = d * float(int(lo | (hi << 4u)) - 32);
     f1 = 0.0;
     uint qw = (bd + 8u + 16u * ib) >> 2u; // 136%4==0: word-aligned, b128 the 4 qs words
     uvec4 qv = NW4(qw);
     for (uint j = 0u; j < 4u; j++) {
         uint q = qv[j];                  // qs[4j..4j+3]
-        uint wl = 0u; uint wh = 0u;
-        for (uint b = 0u; b < 4u; b++) {
-            uint qbyte = (q >> (8u * b)) & 0xFFu;
-            wl |= (uint(kv_iq4nl(qbyte & 0xFu)) & 0xFFu) << (8u * b);
-            wh |= (uint(kv_iq4nl(qbyte >> 4u)) & 0xFFu) << (8u * b);
-        }
-        qp[j] = wl;
-        qp[j + 4u] = wh;
+        qp[j] = iq4_lut[q & 0xFu]
+              | (iq4_lut[(q >> 8u) & 0xFu] << 8u)
+              | (iq4_lut[(q >> 16u) & 0xFu] << 16u)
+              | (iq4_lut[(q >> 24u) & 0xFu] << 24u);
+        qp[j + 4u] = iq4_lut[(q >> 4u) & 0xFu]
+                   | (iq4_lut[(q >> 12u) & 0xFu] << 8u)
+                   | (iq4_lut[(q >> 20u) & 0xFu] << 16u)
+                   | (iq4_lut[q >> 28u] << 24u);
     }
 }
 #endif
@@ -537,29 +542,24 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 // LUT index into the same signed 16-entry KV_IQ4NL codebook FMT_IQ4XS uses (already the correct
 // signed dp4a operand, no centering). One flat scale per 32-block, so f0 = d, f1 = 0 (IQ4_XS's
 // 6-bit per-sub-block scale collapses to this).
-// 18 % 4 == 2 → `ru32u` loads (IQ4_XS's 136-byte super-block is word-aligned and uses plain `nw[]`;
-// this is the one substantive difference between the two).
-// Byte-packed LUT (see native_decode.glsl's kv_iq4nl): a 4-way dynamic index + bitfieldExtract
-// instead of a 16-way dynamic index — same values, bit-identical, cheaper ALU.
-const uint KV_IQ4NL_W[4] = uint[](0xBFAD9881u, 0xF6EADDCFu, 0x26190D01u, 0x71594535u);
-int kv_iq4nl(uint idx) {
-    return bitfieldExtract(int(KV_IQ4NL_W[idx >> 2u]), int((idx & 3u) << 3u), 8);
-}
+// 18 % 4 == 2 → `bd` is always even (2-aligned), so `d` sits in one half of `NW(bd >> 2u)` and
+// the 16-byte `qs` payload comes from `rw4(bd + 2u)` (IQ4_XS's 136-byte super-block is 4-aligned
+// and uses plain `NW4`).
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 32u) * 18u;
-    f0 = f16tof32(ru16(bd));
+    f0 = f16tof32(NW(bd >> 2u) >> ((bd & 2u) * 8u));
     f1 = 0.0;
     uvec4 qv = rw4(bd + 2u); // b128 the 4 qs words (same words as ru32u per word)
     for (uint j = 0u; j < 4u; j++) {
         uint q = qv[j];
-        uint wl = 0u; uint wh = 0u;
-        for (uint b = 0u; b < 4u; b++) {
-            uint qbyte = (q >> (8u * b)) & 0xFFu;
-            wl |= (uint(kv_iq4nl(qbyte & 0xFu)) & 0xFFu) << (8u * b);
-            wh |= (uint(kv_iq4nl(qbyte >> 4u)) & 0xFFu) << (8u * b);
-        }
-        qp[j] = wl;
-        qp[j + 4u] = wh;
+        qp[j] = iq4_lut[q & 0xFu]
+              | (iq4_lut[(q >> 8u) & 0xFu] << 8u)
+              | (iq4_lut[(q >> 16u) & 0xFu] << 16u)
+              | (iq4_lut[(q >> 24u) & 0xFu] << 24u);
+        qp[j + 4u] = iq4_lut[(q >> 4u) & 0xFu]
+                   | (iq4_lut[(q >> 12u) & 0xFu] << 8u)
+                   | (iq4_lut[(q >> 20u) & 0xFu] << 16u)
+                   | (iq4_lut[q >> 28u] << 24u);
     }
 }
 #endif
@@ -676,12 +676,18 @@ void fuse_quant(uint row, uint s, out int aw[8], out float da, out float sa) {
 shared float part4[4u * MR * 2u];    // [out, row, half], used only when gl_SubgroupSize < 16u
 
 void main() {
+    uint t = gl_LocalInvocationID.x;
+#if defined(FMT_IQ4XS) || defined(FMT_IQ4NL)
+    if (t < 16u) {
+        iq4_lut[t] = (KV_IQ4NL_W[t >> 2u] >> ((t & 3u) << 3u)) & 0xFFu;
+    }
+    barrier();
+#endif
     // Flat-index recovery for a possibly-2-D dispatch grid. `live` below only gates the writes, and
     // the weight row is still decoded through the 64-bit pointer, so a padding workgroup must return
     // before it reads past the tensor. o0 is workgroup-uniform, so no barrier is skipped unevenly.
     uint o0 = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 4u;
     if (o0 >= pc.out_f) { return; }
-    uint t = gl_LocalInvocationID.x;
     w_addr = arena_base(pc.arena_lo, pc.arena_hi); // resident slot base byte address; NO slot multiply
     uint ot = t >> 4u;               // which of the 4 outputs this lane serves
     uint sl = t & 15u;               // K sub-lane within the output's 16
@@ -805,12 +811,18 @@ void main() {
 }
 #else
 void main() {
+    uint t = gl_LocalInvocationID.x;
+#if defined(FMT_IQ4XS) || defined(FMT_IQ4NL)
+    if (t < 16u) {
+        iq4_lut[t] = (KV_IQ4NL_W[t >> 2u] >> ((t & 3u) << 3u)) & 0xFFu;
+    }
+    barrier();
+#endif
     // Flat-index recovery for a possibly-2-D dispatch grid — see native_mmv.comp's main(). The
     // early return keeps a padding workgroup from decoding a weight row past the tensor and from
     // the final `y_buf[t*pc.out_f + o0]` write below, which is unconditional on o0.
     uint o0 = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 2u;
     if (o0 >= pc.out_f) { return; }
-    uint t = gl_LocalInvocationID.x;
     w_addr = arena_base(pc.arena_lo, pc.arena_hi); // resident slot base byte address; NO slot multiply
     uint nsub = pc.in_f / 32u;
     uint in_fq = pc.in_f >> 4u;      // activation row stride in packed uvec4s

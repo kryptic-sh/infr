@@ -233,22 +233,44 @@ impl AttnSplit {
     /// workgroup per (query tile, KV head) — a fraction of the unfolded grid. Raise the policy's
     /// aim until the dispatch covers the device's `compute_units` workgroups (0 = unknown: keep
     /// the aim rather than derive a count from 0), up to [`FLASH_FOLD_MAX_SPLITS`] and no fewer
-    /// than [`FLASH_FOLD_MIN_KV_PER_SPLIT`] keys a split.
+    /// than [`FLASH_FOLD_MIN_KV_PER_SPLIT`] keys a split. When `compute_units` is known, cap at
+    /// `max(2, 2 * compute_units / base_wg)` (two full CU waves, monotonic even when
+    /// `base_wg > compute_units`) and snap down to a whole CU-wave multiple when one fits,
+    /// avoiding partial tail waves and excess combine traffic.
     pub fn fold_count(&self, base_wg: u32, kv: u32, compute_units: u32) -> u32 {
         if self.splits > 0 {
             return self.splits;
         }
+        let base = base_wg.max(1);
         let fill = if compute_units == 0 {
             0
         } else {
-            compute_units.div_ceil(base_wg.max(1))
+            compute_units.div_ceil(base)
         };
-        (self.target_wg / base_wg.max(1))
+        let mut n = (self.target_wg / base)
             .max(fill)
             .clamp(2, FLASH_FOLD_MAX_SPLITS)
             .min((kv / FLASH_FOLD_MIN_KV_PER_SPLIT).max(1))
-            .max(1)
+            .max(1);
+        if compute_units > 0 {
+            let two_waves = compute_units.saturating_mul(2) / base;
+            n = n.min(two_waves.max(2));
+            let step = compute_units / gcd_u32(base, compute_units);
+            if n >= step {
+                n = (n / step) * step;
+            }
+        }
+        n
     }
+}
+
+fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
 }
 
 /// `queue.family`: which of a device's queue families inference submits on.

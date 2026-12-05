@@ -1326,8 +1326,8 @@ pub(crate) fn flash_bm(shared: u32, n: usize, force_bm32: bool, row_own: bool) -
 }
 
 /// Shared memory a `bm`-row GQA-folded `attn_flash_own` tile needs
-/// ([`crate::FLASH_OWN_FOLD_SHARED_PER_ROW`] a row): the accumulator-O build's rows plus the
-/// staged Q tile the fold's (token, head) row order needs.
+/// ([`crate::FLASH_OWN_FOLD_SHARED_PER_ROW`] a row): identical to the unfolded accumulator-O
+/// build because Q is staged through `Ps` in `BN`-column passes before the KV loop.
 pub(crate) fn flash_fold_tile_shared_bytes(bm: u32) -> u32 {
     bm * crate::FLASH_OWN_FOLD_SHARED_PER_ROW
 }
@@ -18569,33 +18569,33 @@ mod tests {
         assert_eq!(plan(&t, 8, 32, 4, 32_000).map(|p| p.0), Some(64));
         assert_eq!(plan(&t, 16, 16, 8, 32_000).map(|p| p.0), Some(32));
         assert_eq!(plan(&t, 8, 16, 8, 32_000).map(|p| p.0), Some(16));
-        // 1 tile × 4 KV heads is 4 workgroups; the policy's 2048-workgroup aim raises the count
-        // to its 32-split ceiling, and the fold's scratch is sized for it.
+        // 1 tile × 4 KV heads is 4 workgroups; CU alignment snaps 32 splits to 24 (96 WGs = 1 × 96
+        // CUs) to avoid a 33%-full tail wave.
         let (_, splits) = plan(&t, 8, 32, 4, 32_000).expect("the MoE's 8-row suffix fills a tile");
-        assert_eq!(splits, crate::tuning::FLASH_FOLD_MAX_SPLITS);
+        assert_eq!(splits, 24);
         assert!(4 * splits >= cu, "the folded grid must cover the device");
-        // Qwen3-8B pp2/pp4 at 16k/32k: 1 tile × 8 KV heads = 8 workgroups → raised to 32 splits
-        // (256 workgroups >= 96 CUs).
+        // Qwen3-8B pp2/pp4 at 16k/32k: 1 tile × 8 KV heads = 8 workgroups → CU-aligned to 24
+        // splits (192 workgroups = exact 2 × 96 CUs).
         for (rows, kv) in [(2, 16_384), (4, 16_384), (2, 32_768), (4, 32_768)] {
             let (bm, s) = plan(&t, rows, 32, 8, kv).expect("8B pp2/pp4 fills bm16");
             assert_eq!(bm, 16);
-            assert_eq!(s, crate::tuning::FLASH_FOLD_MAX_SPLITS);
+            assert_eq!(s, 24);
             assert!(8 * s >= cu);
         }
         // On RX 7900 XTX AMD Windows (32 KB shared, `attn_flash.sg_rows = true` and
-        // `attn_flash.gqa_fold = true` by default), the 64-row fold tile (54016 B) does not fit
-        // so MoE pp8 drops to bm32 (27008 B, 2 tiles × 4 KV = 8 wg) and still raises splits to 32
-        // (256 wg >= 96 CUs); unfolded pp64+ returns None so it stays on `attn_flash_sg`.
+        // `attn_flash.gqa_fold = true` by default), the 64-row fold tile (37632 B) does not fit
+        // so MoE pp8 drops to bm32 (18816 B, 2 tiles × 4 KV = 8 wg) and aligns splits to 24
+        // (192 wg = exact 2 × 96 CUs); unfolded pp64+ returns None so it stays on `attn_flash_sg`.
         let win = crate::tuning::tests::fixture_tuning("rx7900xtx-amdwin");
         assert!(win.flash_sg_rows, "rx7900xtx-amdwin defaults sg_rows on");
         assert!(win.flash_gqa_fold, "rx7900xtx-amdwin defaults gqa_fold on");
         assert_eq!(
             flash_fold_plan(&win, 32 * 1024, cu, 8, 32, 4, 32_768),
-            Some((32, crate::tuning::FLASH_FOLD_MAX_SPLITS))
+            Some((32, 24))
         );
         assert_eq!(
             flash_fold_plan(&win, 32 * 1024, cu, 2, 32, 8, 32_768),
-            Some((16, crate::tuning::FLASH_FOLD_MAX_SPLITS))
+            Some((16, 24))
         );
         assert_eq!(
             flash_fold_plan(&win, 32 * 1024, cu, 64, 32, 8, 32_768),
@@ -18605,7 +18605,7 @@ mod tests {
         t.flash_force_bm32 = true;
         assert_eq!(plan(&t, 8, 32, 4, 32_000).map(|p| p.0), Some(32));
         t.flash_force_bm32 = false;
-        // A tiny shared-memory limit (< 16 * 844 = 13504 B) declines cleanly.
+        // A tiny shared-memory limit (< 16 * 588 = 9408 B) declines cleanly.
         assert_eq!(flash_fold_plan(&t, 8 * 1024, cu, 2, 32, 8, 32_000), None);
         // Declines: the switch off, 64+ rows (a full unfolded tile), a span under the flash
         // floor, an MHA group (nothing to fold), one row, a group that does not divide the tile,
@@ -18689,14 +18689,14 @@ mod tests {
         assert_eq!(flash_build_shared_bytes("attn_flash_own"), 64 * 588);
         assert_eq!(flash_build_shared_bytes("attn_flash_own_bm32"), 32 * 588);
         assert_eq!(flash_build_shared_bytes("attn_flash_own_bm16"), 16 * 588);
-        assert_eq!(flash_build_shared_bytes("attn_flash_own_fold"), 64 * 844);
+        assert_eq!(flash_build_shared_bytes("attn_flash_own_fold"), 64 * 588);
         assert_eq!(
             flash_build_shared_bytes("attn_flash_own_fold_bm32"),
-            32 * 844
+            32 * 588
         );
         assert_eq!(
             flash_build_shared_bytes("attn_flash_own_fold_bm16"),
-            16 * 844
+            16 * 588
         );
         for n in [
             "attn_flash_warp",

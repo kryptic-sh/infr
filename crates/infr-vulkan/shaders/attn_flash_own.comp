@@ -73,11 +73,6 @@ layout(binding = 5) writeonly buffer PLB { float pl[]; }; // [n_splits, mpad, nh
 
 shared float Ss[BM * BN];
 shared float16_t Ps[BM * BN];
-#ifdef GQA_FOLD
-// The Q tile in the fold's (token, head) row order: the tile cannot be a single strided
-// coopMatLoad from q, so it is staged once here and the A fragments load from shared.
-shared float16_t Qs[BM * HD];
-#endif
 // One 16×16 f32 slot a subgroup, for scaling a loop-carried O tile by its rows' corrections.
 shared float Oscr[WARPS_M * WARPS_N * 256u];
 shared float mrow[BM];
@@ -123,17 +118,23 @@ void main() {
     // times a dispatch.
     coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> qf[HD / 16u];
 #ifdef GQA_FOLD
-    // Stage the tile in the fold's row order (row r: token r/g, head h0 + r%g). Lane-consecutive
-    // elements are lane-consecutive head dims of one row, so the global read is coalesced.
-    for (uint e = li; e < BM * HD; e += gl_WorkGroupSize.x) {
-        uint r = e / HD;
-        Qs[e] = q[(qr0 + r / g) * nhhd + (h0 + r % g) * HD + (e % HD)];
-    }
+    // Stage the tile in the fold's row order (row r: token r/g, head h0 + r%g) through `Ps` in
+    // BN-column passes so `GQA_FOLD` needs no separate `Qs` slab (same 588 B/row as the unfolded
+    // build). Lane-consecutive elements are lane-consecutive head dims of one row, so the global
+    // read is coalesced.
     if (li < BM) { mrow[li] = -1e30; lrow[li] = 0.0; }
-    barrier();
-    [[unroll]] for (uint kf = 0u; kf < HD; kf += 16u) {
-        coopMatLoad(qf[kf / 16u], Qs, warp_r * 16u * HD + kf, HD,
-                    gl_CooperativeMatrixLayoutRowMajor);
+    [[unroll]] for (uint k0 = 0u; k0 < HD; k0 += BN) {
+        for (uint e = li; e < BM * BN; e += gl_WorkGroupSize.x) {
+            uint r = e / BN;
+            uint c = e % BN;
+            Ps[e] = q[(qr0 + r / g) * nhhd + (h0 + r % g) * HD + k0 + c];
+        }
+        barrier();
+        [[unroll]] for (uint kf = 0u; kf < BN; kf += 16u) {
+            coopMatLoad(qf[(k0 + kf) / 16u], Ps, warp_r * 16u * BN + kf, BN,
+                        gl_CooperativeMatrixLayoutRowMajor);
+        }
+        barrier();
     }
 #else
     [[unroll]] for (uint kf = 0u; kf < HD; kf += 16u) {

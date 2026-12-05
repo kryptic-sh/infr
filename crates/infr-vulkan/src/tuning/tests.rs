@@ -1004,19 +1004,31 @@ fn hash_tracks_the_values() {
 
 /// [`AttnSplit::fold_count`] raises the split count past [`super::ATTN_PREFILL_MAX_SPLITS`] up to
 /// [`super::FLASH_FOLD_MAX_SPLITS`] to refill a shrunken GQA-folded grid across `compute_units`,
-/// honors an explicit `splits` pin, and respects the minimum keys-per-split floor.
+/// aligns the split count to full CU waves (capping at max(2, two waves)), honors
+/// an explicit `splits` pin, and respects the minimum keys-per-split floor.
 #[test]
 fn fold_count_raises_splits_for_shrunken_grid() {
     use super::FLASH_FOLD_MAX_SPLITS;
     let mut split = fixture_tuning("rx7900xtx-amdwin").flash;
     assert_eq!(split.splits, 0);
-    // 4 base workgroups (MoE pp8 at BM=64) and 8 base workgroups (MoE pp8 at BM=32 / 8B pp2,pp4):
-    // raised to the 32-split ceiling at 16k and 32k depth on a 96-CU part.
-    assert_eq!(split.fold_count(4, 16_384, 96), FLASH_FOLD_MAX_SPLITS);
-    assert_eq!(split.fold_count(4, 32_768, 96), FLASH_FOLD_MAX_SPLITS);
-    assert_eq!(split.fold_count(8, 16_384, 96), FLASH_FOLD_MAX_SPLITS);
-    assert_eq!(split.fold_count(8, 32_768, 96), FLASH_FOLD_MAX_SPLITS);
-    // Short kv span clamps to kv / FLASH_FOLD_MIN_KV_PER_SPLIT (256).
+    // On 96 CUs:
+    // - 4 base WGs (MoE pp8 at BM=64): step = 24 → 24 splits (96 WGs = 1 × 96 CUs, no tail wave).
+    // - 8 base WGs (MoE pp8 at BM=32 / 8B pp2,pp4 / 1.7B pp16): 24 splits (192 WGs = 2 × 96 CUs).
+    // - 16 base WGs (1.7B pp32 at BM=32): 12 splits (192 WGs = 2 × 96 CUs).
+    assert_eq!(split.fold_count(4, 16_384, 96), 24);
+    assert_eq!(split.fold_count(4, 32_768, 96), 24);
+    assert_eq!(split.fold_count(8, 16_384, 96), 24);
+    assert_eq!(split.fold_count(8, 32_768, 96), 24);
+    assert_eq!(split.fold_count(16, 32_768, 96), 12);
+    // 68-SM device (RTX 2080 Ti): 8 base WGs → 17 splits (136 WGs = 2 × 68 SMs).
+    assert_eq!(split.fold_count(8, 32_768, 68), 17);
+    // 32-CU device (RX 9060 XT): 8 base WGs → 8 splits (64 WGs = 2 × 32 CUs).
+    assert_eq!(split.fold_count(8, 32_768, 32), 8);
+    // Small CU count and `base >= cu` stay monotonic at 2 splits (no jump back to 32).
+    assert_eq!(split.fold_count(8, 32_768, 2), 2);
+    assert_eq!(split.fold_count(32, 32_768, 32), 2);
+    assert_eq!(split.fold_count(33, 32_768, 32), 2);
+    // Short kv span clamps to kv / FLASH_FOLD_MIN_KV_PER_SPLIT (256) without snapping to 0.
     assert_eq!(split.fold_count(4, 2_048, 96), 8);
     // Unknown CU count (0) still uses target_wg / base_wg.
     assert_eq!(split.fold_count(4, 32_768, 0), FLASH_FOLD_MAX_SPLITS);

@@ -621,6 +621,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Eliminated the dedicated `Qs` shared-memory slab in GQA-folded
+  `attn_flash_own` (`attn_flash_own_fold{,_bm32,_bm16}`) and aligned
+  `AttnSplit::fold_count` to `compute_units`**:
+  - `attn_flash_own.comp` (`-DGQA_FOLD`) now stages `Q` in `BN`-column (64-col)
+    passes through `Ps[BM * BN]` before the KV loop instead of allocating
+    `shared float16_t Qs[BM * HD]`, lowering `FLASH_OWN_FOLD_SHARED_PER_ROW`
+    from `844` to `588` bytes/row (matching the unfolded `attn_flash_own` build:
+    `BM=64` 54,016 → 37,632 B, `BM=32` 27,008 → 18,816 B, `BM=16` 13,504 → 9,408
+    B). Output is bit-identical to the prior folded staging (all 6 ignored
+    flash/fold GPU parity tests pass on RX 7900 XTX under
+    `VK_LAYER_KHRONOS_validation`).
+  - `AttnSplit::fold_count` now caps at `max(2, 2 * compute_units / base_wg)`
+    and snaps down to a whole CU-wave multiple
+    (`compute_units / gcd(base_wg, compute_units)`) when one fits, eliminating
+    33% partial tail waves and excess `attn_flash_combine` traffic (e.g., on
+    96-CU RDNA3: `base_wg = 8` selects 24 splits = 192 WGs instead of 32 splits
+    = 256 WGs; `base_wg = 16` selects 12 splits = 192 WGs).
+  - Measured on RX 7900 XTX (`Vulkan0`, `AMD_PROPRIETARY`, `Qwen3-1.7B-Q4_K_M`,
+    `--ctx 34000 -r 2`): `pp16@32k` 596.9 t/s (592.0–601.7), `pp8@32k` 356.8 t/s
+    (356.8–356.9), `pp16@16k` 918.6 t/s (912.3–924.9), `pp32768` (`load@32k`)
+    2,794.7 t/s (2,791.2–2,798.1).
+
 - **`mmv_mrow.wide_out_f_max` and `mmv_mrow.m16_wide_out_f_max` now default to
   `65536` across all Vulkan devices, and `gemm.mmq_wide = "128x64"` enabled on
   integrated AMD RDNA2 under `AMD_PROPRIETARY`**:

@@ -448,7 +448,7 @@ fn main() {
         ("attn_flash_own", "attn_flash_own_bm16", &["-DBM_TILE=16"]),
         // Plan 27 S5: the GQA fold over the accumulator-O build — a tile row is a (token, query
         // head) pair, so a few tokens fill the BM-row tile at depth. Off by default, selected by
-        // `attn_flash.gqa_fold`; +BM*HD*2 B of shared for the staged Q tile (fold builds only).
+        // `attn_flash.gqa_fold`; stages Q through `Ps` in BN-column passes (same BM*588 B shared).
         ("attn_flash_own", "attn_flash_own_fold", &["-DGQA_FOLD"]),
         (
             "attn_flash_own",

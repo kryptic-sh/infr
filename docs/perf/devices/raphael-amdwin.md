@@ -15,78 +15,100 @@ prefill-at-depth analysis is
 [`../vulkan-long-context.md`](../vulkan-long-context.md), and the decode
 analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
 
-**2026-12-05 sweep** (`infr` release at `e22018c0` for `Qwen3-1.7B` `Q4_K_M` and
-`Q8_0`, after `amd-proprietary-rdna2-integrated-mrow-int8-small` and
-`amd-proprietary-rdna2-integrated-attn-depth-short` landed in `dcf4d07a`;
-`Qwen3-0.6B`, `Qwen3-8B`, and `Qwen3-30B-A3B` remain from `4c3febe3`; `--config`
-empty file, f16 KV, `ubatch 128`, submit split/128 default for 2-CU integrated
-parts). **Shallow rows** (`pp512`, `tg128`, `tg64@d4096`, `pp4@d4096`) are
+**2026-12-05 sweep** (`infr` release at `9c47268e` for `Qwen3-1.7B` `Q4_K_M` and
+`Q8_0` plus `Ternary-Bonsai-1.7B` `Q2_0_g64`, with
+`mmv_mrow.{wide_out_f_max,m16_wide_out_f_max} = 65536` defaults and
+`amd-proprietary-rdna2-integrated-mmq-wide` `128x64` active; `Qwen3-0.6B`,
+`Qwen3-8B`, and `Qwen3-30B-A3B` remain from `4c3febe3`; `--config` empty file,
+f16 KV, `ubatch 128`, submit split/128 default for 2-CU integrated parts).
+**Shallow rows** (`pp512`, `tg128`, `tg64@d4096`, `pp4@d4096`) are
 `infr compare --sweep --dev Vulkan1` (`r=3`). **Depth rows** are
-`infr compare --dev Vulkan1 --ctx 8192 --turn 2048,256 --reps 1` on `Qwen3-0.6B`
-and `Qwen3-1.7B`, plus `load@16k` and `tg256@16k` on `Qwen3-0.6B` (matching
-`xe1-anv.md`'s practical iGPU matrix; a full 16k/32k matrix across larger models
-takes many hours on a 2-CU part).
+`infr compare --dev Vulkan1 --ctx 8192 --turn 2048,256 --reps 1` on
+`Qwen3-0.6B`, `Qwen3-1.7B`, and `Ternary-Bonsai-1.7B`, plus `load@16k` and
+`tg256@16k` on `Qwen3-0.6B` (matching `xe1-anv.md`'s practical iGPU matrix; a
+full 16k/32k matrix across larger models takes many hours on a 2-CU part).
 
-| Model               | Quant  | Shape              | infr | llama.cpp |  diff |
-| ------------------- | ------ | ------------------ | ---: | --------: | ----: |
-| Qwen3-0.6B          | Q4_K_M | pp512              |  524 |       449 |  +17% |
-| Qwen3-0.6B          | Q4_K_M | tg128              |   61 |        58 |   +4% |
-| Qwen3-0.6B          | Q4_K_M | tg64@d4096         |   34 |        35 |   -4% |
-| Qwen3-0.6B          | Q4_K_M | pp4@d4096          |   21 |        58 |  -64% |
-| Qwen3-0.6B          | Q4_K_M | pp2@d0             |   36 |        81 |  -55% |
-| Qwen3-0.6B          | Q4_K_M | pp4@d0             |   38 |       125 |  -70% |
-| Qwen3-0.6B          | Q4_K_M | pp8@d0             |   38 |       148 |  -74% |
-| Qwen3-0.6B          | Q4_K_M | pp16@d0            |  161 |       217 |  -26% |
-| Qwen3-0.6B          | Q4_K_M | load@8k            |  117 |       134 |  -12% |
-| Qwen3-0.6B          | Q4_K_M | load@16k           |   64 |        78 |  -19% |
-| Qwen3-0.6B          | Q4_K_M | tg256@8k           |   24 |        25 |   -4% |
-| Qwen3-0.6B          | Q4_K_M | tg256@16k          |   16 |        15 |   +4% |
-| Qwen3-0.6B          | Q4_K_M | pp2@8k             |   14 |        31 |  -54% |
-| Qwen3-0.6B          | Q4_K_M | pp4@8k             |   15 |        37 |  -60% |
-| Qwen3-0.6B          | Q4_K_M | pp8@8k             |   12 |        39 |  -69% |
-| Qwen3-0.6B          | Q4_K_M | pp16@8k            |   29 |        33 |  -13% |
-| Qwen3-0.6B          | Q4_K_M | turn pg2048,256@8k |   48 |        57 |  -15% |
-| Qwen3-1.7B          | Q4_K_M | pp512              |  212 |       187 |  +13% |
-| Qwen3-1.7B          | Q4_K_M | tg128              |   32 |        25 |  +27% |
-| Qwen3-1.7B          | Q4_K_M | tg64@d4096         |   23 |        20 |  +15% |
-| Qwen3-1.7B          | Q4_K_M | pp4@d4096          |   47 |        34 |  +38% |
-| Qwen3-1.7B          | Q4_K_M | pp2@d0             |   73 |        38 |  +93% |
-| Qwen3-1.7B          | Q4_K_M | pp4@d0             |  103 |        51 | +103% |
-| Qwen3-1.7B          | Q4_K_M | pp8@d0             |   43 |        52 |  -17% |
-| Qwen3-1.7B          | Q4_K_M | pp16@d0            |   70 |        81 |  -13% |
-| Qwen3-1.7B          | Q4_K_M | load@8k            |   88 |        94 |   -7% |
-| Qwen3-1.7B          | Q4_K_M | tg256@8k           |   18 |        15 |  +18% |
-| Qwen3-1.7B          | Q4_K_M | pp2@8k             |   18 |        20 |  -11% |
-| Qwen3-1.7B          | Q4_K_M | pp4@8k             |   29 |        24 |  +21% |
-| Qwen3-1.7B          | Q4_K_M | pp8@8k             |   18 |        25 |  -27% |
-| Qwen3-1.7B          | Q4_K_M | pp16@8k            |   34 |        38 |  -12% |
-| Qwen3-1.7B          | Q4_K_M | turn pg2048,256@8k |   40 |        42 |   -6% |
-| Qwen3-1.7B          | Q8_0   | pp512              |  196 |       191 |   +2% |
-| Qwen3-1.7B          | Q8_0   | tg128              |   20 |        20 |   -1% |
-| Qwen3-1.7B          | Q8_0   | tg64@d4096         |   15 |        15 |   +5% |
-| Qwen3-1.7B          | Q8_0   | pp4@d4096          |   38 |        30 |  +26% |
-| Qwen3-8B            | Q6_K   | pp512              |   45 |        30 |  +50% |
-| Qwen3-8B            | Q6_K   | tg128              |    3 |         3 |   -2% |
-| Qwen3-8B            | Q6_K   | tg64@d4096         |    3 |         2 |  +20% |
-| Qwen3-8B            | Q6_K   | pp4@d4096          |    6 |         4 |  +35% |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp512              |   39 |        51 |  -25% |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | tg128              |    3 |         4 |  -29% |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | tg64@d4096         |    3 |         3 |  -23% |
-| Qwen3-30B-A3B (MoE) | Q4_K_M | pp4@d4096          |    4 |         6 |  -41% |
+| Model               | Quant    | Shape              | infr | llama.cpp |  diff |
+| ------------------- | -------- | ------------------ | ---: | --------: | ----: |
+| Qwen3-0.6B          | Q4_K_M   | pp512              |  524 |       449 |  +17% |
+| Qwen3-0.6B          | Q4_K_M   | tg128              |   61 |        58 |   +4% |
+| Qwen3-0.6B          | Q4_K_M   | tg64@d4096         |   34 |        35 |   -4% |
+| Qwen3-0.6B          | Q4_K_M   | pp4@d4096          |   21 |        58 |  -64% |
+| Qwen3-0.6B          | Q4_K_M   | pp2@d0             |   36 |        81 |  -55% |
+| Qwen3-0.6B          | Q4_K_M   | pp4@d0             |   38 |       125 |  -70% |
+| Qwen3-0.6B          | Q4_K_M   | pp8@d0             |   38 |       148 |  -74% |
+| Qwen3-0.6B          | Q4_K_M   | pp16@d0            |  161 |       217 |  -26% |
+| Qwen3-0.6B          | Q4_K_M   | load@8k            |  117 |       134 |  -12% |
+| Qwen3-0.6B          | Q4_K_M   | load@16k           |   64 |        78 |  -19% |
+| Qwen3-0.6B          | Q4_K_M   | tg256@8k           |   24 |        25 |   -4% |
+| Qwen3-0.6B          | Q4_K_M   | tg256@16k          |   16 |        15 |   +4% |
+| Qwen3-0.6B          | Q4_K_M   | pp2@8k             |   14 |        31 |  -54% |
+| Qwen3-0.6B          | Q4_K_M   | pp4@8k             |   15 |        37 |  -60% |
+| Qwen3-0.6B          | Q4_K_M   | pp8@8k             |   12 |        39 |  -69% |
+| Qwen3-0.6B          | Q4_K_M   | pp16@8k            |   29 |        33 |  -13% |
+| Qwen3-0.6B          | Q4_K_M   | turn pg2048,256@8k |   48 |        57 |  -15% |
+| Qwen3-1.7B          | Q4_K_M   | pp512              |  211 |       187 |  +13% |
+| Qwen3-1.7B          | Q4_K_M   | tg128              |   32 |        25 |  +27% |
+| Qwen3-1.7B          | Q4_K_M   | tg64@d4096         |   23 |        20 |  +15% |
+| Qwen3-1.7B          | Q4_K_M   | pp4@d4096          |   47 |        34 |  +37% |
+| Qwen3-1.7B          | Q4_K_M   | pp2@d0             |   73 |        38 |  +93% |
+| Qwen3-1.7B          | Q4_K_M   | pp4@d0             |  103 |        51 | +103% |
+| Qwen3-1.7B          | Q4_K_M   | pp8@d0             |  127 |        52 | +146% |
+| Qwen3-1.7B          | Q4_K_M   | pp16@d0            |  111 |        81 |  +38% |
+| Qwen3-1.7B          | Q4_K_M   | load@8k            |   88 |        94 |   -7% |
+| Qwen3-1.7B          | Q4_K_M   | tg256@8k           |   18 |        15 |  +21% |
+| Qwen3-1.7B          | Q4_K_M   | pp2@8k             |   18 |        20 |  -12% |
+| Qwen3-1.7B          | Q4_K_M   | pp4@8k             |   30 |        25 |  +22% |
+| Qwen3-1.7B          | Q4_K_M   | pp8@8k             |   26 |        25 |   +4% |
+| Qwen3-1.7B          | Q4_K_M   | pp16@8k            |   42 |        38 |  +12% |
+| Qwen3-1.7B          | Q4_K_M   | turn pg2048,256@8k |   39 |        41 |   -4% |
+| Qwen3-1.7B          | Q8_0     | pp512              |  220 |       191 |  +15% |
+| Qwen3-1.7B          | Q8_0     | tg128              |   20 |        20 |   -2% |
+| Qwen3-1.7B          | Q8_0     | tg64@d4096         |   15 |        13 |  +15% |
+| Qwen3-1.7B          | Q8_0     | pp4@d4096          |   37 |        29 |  +27% |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp512              |  226 |       186 |  +21% |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | tg128              |   37 |        40 |   -6% |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | tg64@d4096         |   25 |        27 |   -8% |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp4@d4096          |   48 |        45 |   +5% |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp2@d0             |   73 |        59 |  +24% |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp4@d0             |  106 |        79 |  +34% |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp8@d0             |  134 |        91 |  +47% |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp16@d0            |  121 |        81 |  +49% |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | load@8k            |   88 |        94 |   -6% |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | tg256@8k           |   19 |        21 |   -8% |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp2@8k             |   18 |        27 |  -33% |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp4@8k             |   31 |        32 |   -2% |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp8@8k             |   27 |        34 |  -20% |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp16@8k            |   44 |        40 |  +10% |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | turn pg2048,256@8k |   41 |        47 |  -13% |
+| Qwen3-8B            | Q6_K     | pp512              |   45 |        30 |  +50% |
+| Qwen3-8B            | Q6_K     | tg128              |    3 |         3 |   -2% |
+| Qwen3-8B            | Q6_K     | tg64@d4096         |    3 |         2 |  +20% |
+| Qwen3-8B            | Q6_K     | pp4@d4096          |    6 |         4 |  +35% |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp512              |   39 |        51 |  -25% |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | tg128              |    3 |         4 |  -29% |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | tg64@d4096         |    3 |         3 |  -23% |
+| Qwen3-30B-A3B (MoE) | Q4_K_M   | pp4@d4096          |    4 |         6 |  -41% |
 
 ## What the table says
 
-- **Dense prefill (`pp512`) and decode (`tg128`, `tg256@8k`/`@16k`) are ahead or
-  level**: `pp512` +2% to +50% across `0.6B`/`1.7B` (`Q4_K_M` and `Q8_0`)/`8B`,
-  `tg128` +4% to +27% on `0.6B`/`1.7B` `Q4_K_M` (-1% on `1.7B` `Q8_0`, -2% on
-  `8B`), `tg256@8k` +18% on `1.7B` (-4% on `0.6B`), and `tg256@16k` +4% on
-  `0.6B` (15.5 vs 14.9 t/s).
-- **Short-turn ingest on `Qwen3-1.7B` turned around after `dcf4d07a`**: `pp2@d0`
-  jumped from 12 to 73 t/s (+93%), `pp4@d0` from 36 to 103 t/s (+103%),
-  `pp4@d4096` from 20 to 47 t/s (+38%), `pp4@8k` from 14 to 29 t/s (+21%), and
-  `Q8_0` `pp4@d4096` is +26% (38 vs 30 t/s), with `tg256@8k` at +18%.
-- **Remaining gaps**: `Qwen3-1.7B` `pp8`/`pp16` still trail by -27% to -12%
-  (cold and at 8k), while `Qwen3-0.6B` (not yet re-swept on `e22018c0`) and
+- **`Qwen3-1.7B` `Q4_K_M` now wins 12 of 15 cells at `9c47268e`**: `pp8@d0`
+  jumped to +146% (127 vs 52 t/s), `pp16@d0` to +38% (111 vs 81 t/s), `pp8@8k`
+  to +4% (26 vs 25 t/s), `pp16@8k` to +12% (42 vs 38 t/s), `tg256@8k` to +21%
+  (18 vs 15 t/s), and `pp4@8k` to +22% (30 vs 25 t/s), alongside `pp512` (+13%),
+  `tg128` (+27%), `tg64@d4096` (+15%), `pp4@d4096` (+37%), `pp2@d0` (+93%), and
+  `pp4@d0` (+103%). Only `load@8k` (-7%), `pp2@8k` (-12%), and
+  `turn pg2048,256@8k` (-4%) trail slightly.
+- **`Qwen3-1.7B` `Q8_0` `pp512` jumped to +15%**: 220 vs 191 t/s (up from +2% on
+  `e22018c0`), with `tg64@d4096` at +15% (15 vs 13 t/s), `pp4@d4096` at +27% (37
+  vs 29 t/s), and `tg128` level at -2% (20 vs 20 t/s).
+- **`Ternary-Bonsai-1.7B` `Q2_0_g64` leads prefill and cold short turns**:
+  `pp512` (+21%, 226 vs 186 t/s), all cold short turns (`pp2@d0` +24%, `pp4@d0`
+  +34%, `pp8@d0` +47%, `pp16@d0` +49%), `pp4@d4096` (+5%), and `pp16@8k` (+10%,
+  44 vs 40 t/s) beat `llama.cpp`, while decode (`tg128` -6%, `tg64@d4096` -8%,
+  `tg256@8k` -8%), `load@8k` (-6%), `turn pg2048,256@8k` (-13%), and narrow 8k
+  short turns (`pp2@8k` -33%, `pp4@8k` -2%, `pp8@8k` -20%) trail.
+- **Older `4c3febe3` rows**: `Qwen3-0.6B` (not yet re-swept on `9c47268e`) and
   `Qwen3-30B-A3B` MoE shallow (-41% to -23% on 2 CUs) remain to be re-swept or
   tuned.
 

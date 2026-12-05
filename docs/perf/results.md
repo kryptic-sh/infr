@@ -65,15 +65,19 @@ through `Q2_K` plus `BF16`), **38 wins and 2 near-ties across 40 cells**: +1% to
 trailing.
 
 Ryzen 9 9950X3D iGPU (Raphael, RDNA2, 2 CU, 64 GB DDR5-6000 MT/s) / AMD Windows
-driver 2.0.353, headline from its 2026-12-05 sweeps (`e22018c0` for `Qwen3-1.7B`
-`Q4_K_M` + `Q8_0`, `4c3febe3` for `0.6B`/`8B`/`30B-A3B`, llama.cpp `5676dfbe0`):
-dense prefill (`pp512` +2% to +50%) and decode (`tg128` +4% to +27% on
-`0.6B`/`1.7B` `Q4_K_M`, `tg256@8k` +18% on `1.7B`, `tg256@16k` +4% on `0.6B`)
-are ahead or level. On the `e22018c0` `Qwen3-1.7B` re-sweep, short turns flipped
-positive (`pp2@d0` +93%, `pp4@d0` +103%, `pp4@d4096` +38%, `pp4@8k` +21%) and
-`Q8_0` runs -1% to +26% across shallow and 4k cells; `1.7B` `pp8`/`pp16` (-27%
-to -12%), `0.6B` (not yet re-swept), and `Qwen3-30B-A3B` shallow (-41% to -23%)
-remain the main gaps.
+driver 2.0.353, headline from its 2026-12-05 sweeps (`9c47268e` for `Qwen3-1.7B`
+`Q4_K_M` + `Q8_0` and `Ternary-Bonsai-1.7B` `Q2_0_g64`, `4c3febe3` for
+`0.6B`/`8B`/`30B-A3B`, llama.cpp `5676dfbe0`): `Qwen3-1.7B` `Q4_K_M` wins **12
+of 15 cells**, including `pp512` (+13%), `tg128` (+27%), `tg256@8k` (+21%),
+`pp2@d0` (+93%), `pp4@d0` (+103%), `pp8@d0` (+146%), `pp16@d0` (+38%), `pp4@8k`
+(+22%), `pp8@8k` (+4%), and `pp16@8k` (+12%), with only `load@8k` (-7%),
+`pp2@8k` (-12%), and `turn pg2048,256@8k` (-4%) trailing slightly; `Qwen3-1.7B`
+`Q8_0` runs -2% to +27% with `pp512` at +15% (220 vs 191 t/s). On
+`Ternary-Bonsai-1.7B` `Q2_0_g64`, `pp512` (+21%), all cold short turns (+24% to
++49%), `pp4@d4096` (+5%), and `pp16@8k` (+10%) lead `llama.cpp`, while decode
+(`tg128` -6%, `tg256@8k` -8%) and narrow 8k short turns (`pp2`/`pp8@8k` -33% /
+-20%) trail. `Qwen3-0.6B` (not yet re-swept on `9c47268e`) and `Qwen3-30B-A3B`
+shallow (-41% to -23%) remain the main gaps.
 
 Intel Xe1 (RPL-U iGPU) / Mesa ANV 26.3.1, headline from its 2026-12-05 sweeps
 (`e723a3e3` base for `Qwen3-0.6B`/`1.7B` and `gemma-3-1b-it` `Q4_K_M`, with nine

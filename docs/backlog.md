@@ -51,10 +51,6 @@ removed from `crates/infr-vulkan/src/tuning/table.toml`:
 - **`mmv_mw.decode_int8@q2_0 = true`**: landed as default `true` in `bfa5c8f8`
   (+58% to +150% on RX 7900 XTX). Sanity/perf check on Intel Xe1 and MX550 if
   Bonsai `Q2_0` models are tested there.
-- **Already proven across all 4 classes (no further Intel/MX550 A/B needed):**
-  - `attn_split.decode_gqa_heads = 2`: proven win on RX 7900 XTX (+24%), Raphael
-    iGPU (+7%), Intel Xe1 (+11% to +43%), and MX550 (+3.5%), bit-identical —
-    ready to promote to default.
 - **Already proven on Intel Xe1 & MX550 (being A/B'd on RX 7900 XTX & Raphael
   iGPU on the Windows box):**
   - `mmv_mrow.min_elems = 0`, `mmv_mrow.min_m = 2`
@@ -156,10 +152,14 @@ removed from `crates/infr-vulkan/src/tuning/table.toml`:
 (`plan/26-cache-aware-gpu-sizing.md`, "S2, as built";
 `docs/perf/vulkan-decode.md`, "Cache-aware decode grouping").
 
-`attn_split.decode_gqa_heads` is now `auto` by default: the ladder `1@0;2@1;4@4`
-over a layer's K and V bytes against `device.llc_bytes`, with the G=4 step at
-four caches (`DECODE_GQA_G4_AT_LLC`). The RX 7900 XTX and the Raphael iGPU at
-depth 0 are measured; these are not:
+`attn_split.decode_gqa_heads` now defaults to `2` across all devices (promoted
+from `auto` on 2026-12-05 after proving a bit-identical cross-tier win, with the
+four fixed-2 rows removed from `table.toml`); `auto` selects the built-in ladder
+`1@0;2@1;4@4` over a layer's K and V bytes against `device.llc_bytes`, with the
+G=4 step at four caches (`DECODE_GQA_G4_AT_LLC`). Because the default is now
+`2`, testing `auto` on any device requires
+`INFR_TUNE=attn_split.decode_gqa_heads=auto`. The RX 7900 XTX and the Raphael
+iGPU at depth 0 are measured; these are not:
 
 - **RX 9060 XT under RADV (32 MiB).** Its earlier fixed-value cells were +25.5%
   at G=2 and +28.8% at G=4 at d32768, so its best top step may not be the
@@ -168,9 +168,9 @@ depth 0 are measured; these are not:
   different threshold wins, a device row
   (`params = { "attn_split.decode_gqa_heads" = "1@0;2@…;4@…" }`) is how to set
   it, with the evidence in its source.
-- **Intel Xe1 under ANV and the NVIDIA MX550.** Their rows still force 2; run
-  `auto` against 1 and 2 with the row bypassed by an explicit `auto` setting
-  (`INFR_TUNE=attn_split.decode_gqa_heads=auto`), at d0 and the deepest context
+- **Intel Xe1 under ANV and the NVIDIA MX550.** Their former fixed-2 rows were
+  removed when `2` became the default; run `auto` against 1 and 2 via
+  `INFR_TUNE=attn_split.decode_gqa_heads=auto`, at d0 and the deepest context
   the card holds, on both a 4:1 and a 2:1 model.
 - **Raphael iGPU at d32768.** Not measured: one `-r 1` `auto` run did not finish
   inside 30 minutes on the Windows box. The depth-0 cells are level between 1

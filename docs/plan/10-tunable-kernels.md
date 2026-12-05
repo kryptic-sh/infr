@@ -275,8 +275,9 @@ evaluates it with the live measurement and the unit:
 (unit 1) or a model size. The value is a string parameter (`Ty::Schedule`), so a
 row, the tuning file, config, `INFR_TUNE` and `--set` all carry it, it parses to
 one canonical spelling, and the tuning hash covers that spelling. A fixed value
-or a ladder at a user level overrides a row; `auto` is what an untuned device
-falls through to.
+or a ladder at a user level overrides a row. For `attn_split.decode_gqa_heads`,
+the generic default was later promoted to `2` (cross-tier win), while `auto`
+remains selectable via `INFR_TUNE`, config, `--set`, or a table row.
 
 Tests: the parser round-trips every spelling it writes and refuses a malformed
 ladder; the evaluator's bands and unit scaling; the consumer's clamping to the

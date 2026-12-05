@@ -4,7 +4,6 @@ hash = "a2e15004"
 rows = [
   "amd-proprietary-split-k [class row, maintainer] sets split_k.scale_by_cu",
   "amd-proprietary-i8cm-kq [class row, maintainer] sets gemm_i8cm_kq.enabled",
-  "amd-proprietary-rdna3-decode-gqa2 [class row, maintainer] sets attn_split.decode_gqa_heads",
   "amd-proprietary-rdna3-flash-row-own [class row, maintainer] sets attn_flash.row_own",
   "amd-proprietary-rdna3-flash-sg-rows [class row, maintainer] sets attn_flash.sg_rows",
   "amd-proprietary-rdna3-flash-gqa-fold [class row, maintainer] sets attn_flash.gqa_fold",
@@ -73,7 +72,7 @@ rows = [
 "attn_split.target_chunks" = { value = "32", source = "fixed" }
 "attn_split.min_chunk" = { value = "64", source = "fixed" }
 "attn_split.decode_min_chunk" = { value = "64", source = "default" }
-"attn_split.decode_gqa_heads" = { value = "2", source = "row amd-proprietary-rdna3-decode-gqa2" }
+"attn_split.decode_gqa_heads" = { value = "2", source = "default" }
 "attn_split.max_chunk" = { value = "1024", source = "fixed" }
 "attn_mrows.enabled" = { value = "true", source = "default" }
 "attn_mrows.min_rows" = { value = "12", source = "default" }

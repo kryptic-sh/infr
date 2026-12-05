@@ -374,7 +374,6 @@ hash:    0d6200b5
 rows:
   amd-proprietary-split-k [class row, maintainer] sets split_k.scale_by_cu
   amd-proprietary-i8cm-kq [class row, maintainer] sets gemm_i8cm_kq.enabled
-  amd-proprietary-rdna3-decode-gqa2 [class row, maintainer] sets attn_split.decode_gqa_heads
   amd-proprietary-rx7900xtx-llc [device row, maintainer] sets device.llc_bytes
 
 device.sg_pref               32         default
@@ -628,20 +627,18 @@ window, where those builds exist; other layers take 1, and a layer whose heads
 per KV head the value does not divide takes the largest of 2 and 1 that does.
 The output is bit-identical to 1. It pays where a layer's K/V no longer fits the
 device's last-level cache: on the RX 7900 XTX, Qwen3-8B decode at depth 32768 is
-23.5% faster at auto (which takes 2 there) than at 1, while Qwen3-1.7B and
-shallower contexts stay level within about 1%
-([`perf/vulkan-long-context.md`](perf/vulkan-long-context.md)). Default: `auto`,
-the ladder `1@0;2@1;4@4` over the layer's K and V bytes together
+24.3% faster at 2 than at 1, on the Raphael iGPU Qwen3-1.7B at depth 8192 is
+7.0% faster, on integrated Intel Xe1 Qwen3-0.6B is 11% to 43% faster at depths
+16384 to 32768, and on the NVIDIA MX550 Qwen3-0.6B at depth 4096 is 3.5% faster
+([`perf/vulkan-long-context.md`](perf/vulkan-long-context.md)). Default: `2`
+(proven bit-identical cross-tier win across discrete AMD RDNA3, integrated AMD
+RDNA2, integrated Intel Xe1, and NVIDIA MX550). `auto` selects the built-in
+ladder `1@0;2@1;4@4` over the layer's K and V bytes together
 (`kv_len · nkv · hd · element size · 2`) against `device.llc_bytes`: one head
-while the K/V fits the cache, two from one cache's worth, four from four. Two
-query heads a KV head clamp the top step to 2; an unknown cache figure keeps 1
-unless a fixed value forces. Rows still force 2 under the AMD Windows driver on
-discrete AMD RDNA3 and integrated RDNA2, on an integrated Intel Xe1 GPU under
-Mesa ANV, and on the NVIDIA MX550 (`amd-proprietary-rdna3-decode-gqa2`,
-`amd-proprietary-rdna2-integrated-decode-gqa2`,
-`intel-xe-lp-anv-integrated-decode-gqa2`, `nvidia-mx550-decode-gqa2`); an
-explicit `auto`, a fixed value, or a ladder in the tuning file, config,
-`INFR_TUNE` or `--set` replaces a row's value.
+while the K/V fits the cache, two from one cache's worth, four from four (two
+query heads a KV head clamp the top step to 2; an unknown cache figure keeps 1).
+An explicit `auto`, fixed value, or ladder in the tuning file, config,
+`INFR_TUNE` or `--set` replaces the default.
 
 #### Ladder values
 
@@ -700,8 +697,8 @@ whatever level the GPU's reads fall from last: on the Raphael iGPU a level below
 1 MiB; on NVIDIA and Intel GPUs which level that is has not been checked, and an
 Intel integrated GPU, which shares the CPU's last-level cache, may show that
 cache. The cache-aware decode ladder reads it: `attn_split.decode_gqa_heads`'s
-`auto` value compares a layer's K/V bytes against it, and a decode forward
-settles it before recording
+`auto` (or custom ladder) value compares a layer's K/V bytes against it, and a
+decode forward settles it before recording when `auto` or a ladder is selected
 ([`plan/26-cache-aware-gpu-sizing.md`](plan/26-cache-aware-gpu-sizing.md));
 `infr tune show` reads it too. It comes from the first of:
 
@@ -724,18 +721,18 @@ settles it before recording
 A setting or row resolves when the device opens, with every other parameter. The
 measurement does not: it is settled the first time something reads the figure,
 so opening a device costs nothing for it. `infr tune show` reads it, and so does
-a decode forward of a graph with a one-row attention: the grouped
-`attn_split.decode_gqa_heads` ladder is chosen from it, so the first such
-forward (`adapter::settle_llc_for_decode`) settles it before recording, running
-the sweep then when no figure is kept yet. `infr devices` prints a row, a
-setting or the kept figure without settling. A figure is kept in
-`~/.cache/infr/vk-llc-<vendor>-<device>-<name-hash>.bin` (beside the pipeline
-cache, keyed by the driver version and the device name) only when the sweep
-found a positive drop and read up to its fixed limits, the ones that do not move
-with load: a sweep the free memory cut short, or one that found no drop, holds
-for that process only, and the next process to read the figure measures again.
-Once a figure is kept, a later read takes it from there until a new driver
-version, or until the file is deleted, which measures again.
+a decode forward of a graph with a one-row attention when
+`attn_split.decode_gqa_heads` is `auto` or a ladder: the grouped ladder is
+chosen from it, so the first such forward (`adapter::settle_llc_for_decode`)
+settles it before recording, running the sweep then when no figure is kept yet.
+`infr devices` prints a row, a setting or the kept figure without settling. A
+figure is kept in `~/.cache/infr/vk-llc-<vendor>-<device>-<name-hash>.bin`
+(beside the pipeline cache, keyed by the driver version and the device name)
+only when the sweep found a positive drop and read up to its fixed limits, the
+ones that do not move with load: a sweep the free memory cut short, or one that
+found no drop, holds for that process only, and the next process to read the
+figure measures again. Once a figure is kept, a later read takes it from there
+until a new driver version, or until the file is deleted, which measures again.
 `kernels.vulkan.pipeline_cache_disk = false` (`INFR_NO_PIPELINE_CACHE`) turns
 the file off too: every process that reads the figure then sweeps.
 

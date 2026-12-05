@@ -1632,24 +1632,32 @@ fn llc_bytes_takes_a_setting_then_the_row_then_the_default() {
     }
 }
 
-/// `attn_split.decode_gqa_heads` is `auto` by default, a row still forces 2, a setting overrides
-/// either, a ladder round-trips canonically, and a step or ladder the parameter cannot use is
-/// refused.
+/// `attn_split.decode_gqa_heads` defaults to `2` across every device, a setting overrides it
+/// (with `auto`, a fixed value, or a ladder), a ladder round-trips canonically, and a step or
+/// ladder the parameter cannot use is refused.
 #[test]
-fn decode_gqa_heads_defaults_to_auto_and_takes_a_ladder() {
+fn decode_gqa_heads_defaults_to_2_and_takes_a_ladder() {
     let key = "attn_split.decode_gqa_heads";
     let none = Config::default();
-    let (v, src) = value_of(&resolve_fixture("raphael-igpu-radv", &none), key);
-    assert_eq!((v.as_str(), src.as_str()), ("auto", "default"));
-    // The AMD Windows RDNA3 class row still forces 2.
-    let (v, src) = value_of(&resolve_fixture("rx7900xtx-amdwin", &none), key);
-    assert_eq!(v, "2");
-    assert_eq!(src, "row amd-proprietary-rdna3-decode-gqa2");
-    // A setting wins over the row, fixed or a ladder.
+    for id in [
+        "raphael-igpu-radv",
+        "rx7900xtx-amdwin",
+        "mx550-nvidia",
+        "unknown",
+    ] {
+        let (v, src) = value_of(&resolve_fixture(id, &none), key);
+        assert_eq!((v.as_str(), src.as_str()), ("2", "default"), "{id}");
+    }
+    // A setting wins over the default: fixed, `auto`, or a ladder.
     let set = env_cfg(&[("INFR_TUNE", "attn_split.decode_gqa_heads=1")]);
     assert_eq!(
         value_of(&resolve_fixture("rx7900xtx-amdwin", &set), key).0,
         "1"
+    );
+    let auto = env_cfg(&[("INFR_TUNE", "attn_split.decode_gqa_heads=auto")]);
+    assert_eq!(
+        value_of(&resolve_fixture("rx7900xtx-amdwin", &auto), key).0,
+        "auto"
     );
     let row = env_cfg(&[("INFR_TUNE", "attn_split.decode_gqa_heads=1@0; 2@1.5;4@4")]);
     let (v, src) = value_of(&resolve_fixture("rx7900xtx-amdwin", &row), key);

@@ -978,11 +978,10 @@ pub(crate) static PARAMS: &[Param] = &[
               against device.llc_bytes, 1@0;2@1;4@4 unless a row or setting supplies another; \
               a layer whose heads per kv head a step does not divide takes the largest of 2 and \
               1 that does",
-        rule: "auto, the ladder 1@0 (<1x llc), 2@1 (from 1x) and 4@4 (from 4x) of a layer's \
-               K/V bytes against device.llc_bytes (1 when the figure is not known); rows force \
-               2 for discrete AMD RDNA3 and integrated RDNA2 under the AMD Windows driver, for \
-               integrated Intel Xe1 under Mesa ANV and for the NVIDIA MX550",
-        default: |_, _| Value::Text("auto".to_string()),
+        rule: "2 (cross-tier win across discrete AMD RDNA3, integrated AMD RDNA2, integrated \
+               Intel Xe1 and NVIDIA MX550; `auto` selects the cache-aware ladder 1@0;2@1;4@4 \
+               against device.llc_bytes)",
+        default: |_, _| Value::Text("2".to_string()),
         get: |t, _| Value::Text(t.attn_decode_gqa_heads.to_string()),
         set: |t, _, v| {
             t.attn_decode_gqa_heads = Schedule::parse(v.text()).expect("validated as a schedule")

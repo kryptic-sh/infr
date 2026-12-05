@@ -4,7 +4,6 @@ hash = "59ed822e"
 rows = [
   "intel-xe-lp-anv-integrated-mmq-lo [class row, maintainer] sets gemm.mmq_lo",
   "intel-xe-lp-anv-integrated-no-dp4a-kq [class row, maintainer] sets gemm.dp4a_kq",
-  "intel-xe-lp-anv-integrated-decode-gqa2 [class row, maintainer] sets attn_split.decode_gqa_heads",
   "intel-xe-lp-anv-integrated-decode-int8-q8-0 [class row, maintainer] sets mmv_mw.decode_int8@q8_0",
   "intel-xe-lp-anv-integrated-mrow-int8-small [class row, maintainer] sets mmv_mrow.min_elems, mmv_mrow.min_m",
   "intel-xe-lp-anv-integrated-mmv-mw-min-elems [class row, maintainer] sets mmv_mw.min_elems",
@@ -77,7 +76,7 @@ rows = [
 "attn_split.target_chunks" = { value = "32", source = "fixed" }
 "attn_split.min_chunk" = { value = "64", source = "fixed" }
 "attn_split.decode_min_chunk" = { value = "64", source = "default" }
-"attn_split.decode_gqa_heads" = { value = "2", source = "row intel-xe-lp-anv-integrated-decode-gqa2" }
+"attn_split.decode_gqa_heads" = { value = "2", source = "default" }
 "attn_split.max_chunk" = { value = "1024", source = "fixed" }
 "attn_mrows.enabled" = { value = "true", source = "default" }
 "attn_mrows.min_rows" = { value = "4", source = "row intel-xe-lp-anv-integrated-attn-depth-short" }

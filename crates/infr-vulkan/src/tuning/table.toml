@@ -51,34 +51,6 @@ command = "none: the row records that RDNA4 is unmeasured, not a measurement"
 evidence = "unmeasured on RDNA4 (docs/backlog.md B-RDNA4-UNMEASURED); amd-proprietary-i8cm-kq's numbers are RDNA3's"
 
 [[row]]
-id = "amd-proprietary-rdna3-decode-gqa2"
-match = { vendor = "amd", arch = "AmdRdna3", driver = "AMD_PROPRIETARY", integrated = false }
-verified = "maintainer"
-params = { "attn_split.decode_gqa_heads" = 2 }
-
-[row.source]
-by = "infr maintainers"
-device = "AMD Radeon RX 7900 XTX (96 CUs)"
-driver = "AMD Windows driver (AMD_PROPRIETARY)"
-date = "2026-12-01"
-command = "infr --config <empty file> bench --dev Vulkan0 MODEL -p 0 -n 64 -d D -r 3 at d0, d8192 and d32768, release at a105c29b (base) against the decodegqa build with INFR_TUNE=attn_split.decode_gqa_heads=1/2/4, 3 alternated rounds under agent-lock perf; per-op profile INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1 at d32768, 1 run per value"
-evidence = "Qwen3-8B Q6_K (32 query heads over 8 kv heads) tg64 at d32768 47.4/47.4/47.3 -> 58.9/58.9/58.9 t/s with 2 (+24.3%), 58.3 with 4; d8192 99.5/100.0/99.6 -> 98.9/99.7/99.5, d0 116.8/117.4/117.3 -> 116.2/117.0/115.6; attn_decode_dynac 353.0 -> 234.3 us a layer at d32768 (239.9 with 4). Qwen3-1.7B Q6_K (16 over 8) level at d8192 and d32768, d0 382.0/383.1/382.3 -> 377.6/379.7/377.7; output bit-identical (attn_decode_gqa_heads_are_bit_identical); docs/perf/vulkan-long-context.md"
-
-[[row]]
-id = "amd-proprietary-rdna2-integrated-decode-gqa2"
-match = { vendor = "amd", arch = "AmdRdna2", driver = "AMD_PROPRIETARY", integrated = true }
-verified = "maintainer"
-params = { "attn_split.decode_gqa_heads" = 2 }
-
-[row.source]
-by = "infr maintainers"
-device = "AMD Ryzen 9 9950X3D integrated GPU (Raphael, RDNA2, 2 CUs)"
-driver = "AMD Windows driver (AMD_PROPRIETARY)"
-date = "2026-12-01"
-command = "infr --config <empty file> bench --dev Vulkan1 MODEL -p 0 -n 64 -d D, release at a105c29b (base) against the decodegqa build with INFR_TUNE=attn_split.decode_gqa_heads=2/4, alternated under agent-lock perf: Qwen3-1.7B at d0 and d8192 (2 rounds, -r 2), Qwen3-8B at d0 (3 rounds, -r 3); per-op profile INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1 of Qwen3-8B at d8192, 1 run per value"
-evidence = "Qwen3-1.7B Q6_K tg64 at d8192 11.5/11.5 -> 12.3/12.3 t/s with 2 and with 4 (+7.0%), d0 19.5/19.4 -> 19.4/19.4; Qwen3-8B Q6_K d0 3.3/3.0/2.9 -> 3.2/2.9/2.9 (4: 3.0/2.9/2.9); Qwen3-8B attn_decode_dynac 4.1 -> 2.7 ms a layer at d8192 (2.8 with 4), device total 33.6 -> 30.1 s; d32768 not run (one d8192 run takes 14 minutes here); output bit-identical on the RX 7900 XTX (attn_decode_gqa_heads_are_bit_identical); docs/perf/vulkan-long-context.md"
-
-[[row]]
 id = "amd-proprietary-integrated-compute-queue"
 match = { vendor = "amd", driver = "AMD_PROPRIETARY", integrated = true }
 verified = "maintainer"
@@ -189,20 +161,6 @@ driver = "Mesa 26.3.1 ANV (INTEL_OPEN_SOURCE_MESA), driverVersion 0x6803001, i91
 date = "2026-11-29"
 command = "infr tune check --dev Vulkan0 on gemma-3-1b, Qwen3-0.6B and LFM3-1.7B Q4_K_M with INFR_TUNE=gemm.dp4a_kq=false over the shipped rows (gemm.mmq_lo on); the two-code op tests (two_code_gemms_match_the_exact_dot, int8_kernels_keep_f16_subnormal_scales, two_code_quantizer_matches_the_plain_one_at_f16_range_edges, quant_q8_hi_split_block_at_f16s_largest_scale, tests/two_code_linear.rs) on Vulkan0 with the same setting; infr bench --dev Vulkan0 --json <model> -p 512 -n 0 -r 3 and -p 0 -n 128 -r 3, gemm.dp4a_kq on against off, alternated over two rounds under agent-lock perf, load average 0.34 to 2.65"
 evidence = "gemma-3-1b, Qwen3-0.6B and LFM3-1.7B PASS, on the same binary as with the row off (gemm.dp4a_kq on): the gpu (Int8) configuration's KL is equal or lower with the row on every metric, gemma-3-1b first-row KL max 4.729e-5 -> 2.618e-5 and mean 2.573e-5 -> 2.059e-5, prefill/decode means unchanged (4.339e-5, 2.878e-3), Qwen3-0.6B prefill KL max 7.773e-6 -> 6.801e-6 and the rest unchanged, LFM3-1.7B unchanged in every metric; the five op tests pass, none skipped. pp512 Qwen3-1.7B 80.34/80.36 -> 306.73/306.43 t/s, Llama-3.2-1B 115.98/115.90 -> 442.48/442.10, gemma-3-1b 250.61/250.78 -> 371.42/370.79; tg128 Qwen3-1.7B 16.07/16.60 -> 16.00/16.50, Llama-3.2-1B 21.67/21.79 -> 21.78/21.79, gemma-3-1b 17.01/16.97 -> 17.01/16.94. Per-op profiling put 98% of Qwen3-1.7B's pp512 device time in native_gemm_dp4a_q4k_lo/_q6k_lo with it on. Not checked: an MoE model, and Llama-3.2-1B and Qwen3-1.7B have no tolerance row (docs/backlog.md B-TOL-ROWS-LLAMA-QWEN3-1.7B)"
-
-[[row]]
-id = "intel-xe-lp-anv-integrated-decode-gqa2"
-match = { vendor = "intel", arch = "IntelXe1", driver = "INTEL_OPEN_SOURCE_MESA", integrated = true }
-verified = "maintainer"
-params = { "attn_split.decode_gqa_heads" = 2 }
-
-[row.source]
-by = "infr maintainers"
-device = "Intel(R) Graphics (RPL-U, PCI 0xa721, Xe-LP integrated, no cooperative matrices)"
-driver = "Mesa 26.3.1 ANV (INTEL_OPEN_SOURCE_MESA), i915"
-date = "2026-12-02"
-command = "infr bench --dev Vulkan0 MODEL -p 0 -n 64 -d D -r 1 --set kernels.vulkan.tune.attn_split.decode_gqa_heads=G, G=1 against 2, 3 rounds with the order flipped each round, under agent-lock perf; Qwen3-0.6B Q4_K_M at d0, d4096, d16384 and d32768 on main d586cbea, Qwen3-1.7B Q4_K_M at d0 and d16384 on main 138ae757; f16 KV, the default llama-bench workload"
-evidence = "tg64, G=1 -> G=2: Qwen3-0.6B d0 38.8/38.9/39.0 -> 37.9/37.9/37.8 t/s (-2.7%), d4096 21.5/21.6/21.6 -> 21.2/21.2/21.2 (-1.7%), d16384 8.4/8.1/8.1 -> 9.1/9.1/9.1 (+11%), d32768 3.5/3.6/3.6 -> 5.1/5.1/5.1 (+43%); Qwen3-1.7B d0 17.8/17.3/17.6 -> 17.3/17.0/17.4 (-1.9%), d16384 6.7/6.6/6.6 -> 7.1/7.1/7.1 (+7.0%); a shallow cost taken for the depth gain (AGENTS.md); G=4 not measured, Qwen3-4B does not run cleanly in this 15 GiB host's shared memory; output bit-identical (attn_decode_gqa_heads_are_bit_identical on this device); docs/perf/vulkan-long-context.md"
 
 [[row]]
 id = "intel-xe-lp-anv-integrated-decode-int8-q8-0"
@@ -399,20 +357,6 @@ driver = "NVIDIA proprietary 620.73.04 (NVIDIA_PROPRIETARY)"
 date = "2026-11-30"
 command = "INFR_DEV=Vulkan1 infr bench <model> -p 512 -n 0 -r 3, -p 0 -n 64 -r 3 and -p 0 -n 64 -d 4096 -r 3 on Qwen3-0.6B and gemma-3-1b-it Q4_K_M, gemv.kq_fma off against on, 3 alternated rounds a cell under agent-lock perf, release at main 3d7dd9b4 with the mx550-nvidia fixture (d4096 on main 60445bc3 plus this row, overridden both ways by --set gemv.kq_fma=false|true); infr tune check --dev Vulkan1 on Qwen3-0.6B Q4_K_M, gemma-3-1b-it Q4_K_M, Llama-3.2-1B Q4_K_M, Qwen3.5-0.8B Q4_K_M, ERNIE-4.5-0.3B Q4_K_M and ERNIE-4.5-0.3B F16, off against on"
 evidence = "tg64, mean of 3 rounds: Qwen3-0.6B d0 93.77 -> 112.87 t/s (+20.4%), d4096 57.77 -> 66.17 (+14.5%); gemma-3-1b d0 26.07 -> 26.90 (+3.2%), d4096 24.87 -> 25.60 (+2.9%); pp512 within noise on both; every tune check passes with the row and only decode checks moved; moved away from the CPU reference, with their bounds: on gpu, Qwen3-0.6B decode kl_max 0.003585 -> 0.004248 (bound 0.045) and gemma-3 decode kl_mean 0.009955 -> 0.01121 (0.027); gemma-3 gpu-ub32 decode on all four, kl_max 0.07575 -> 0.0822 (0.52), kl_mean 0.008155 -> 0.01121 (0.027), topk_cos_min 0.9618 -> 0.946 (at least 0.7106), logit_dev_max 0.05826 -> 0.06922 (0.15); Llama-3.2-1B gpu-kv-q8-float decode on all four, kl_max 0.002822 -> 0.002852 (0.012), kl_mean 0.000562 -> 0.0006105 (0.0014), topk_cos_min 0.9982 -> 0.9977 (at least 0.9915), logit_dev_max 0.009066 -> 0.01068 (0.023); Qwen3-0.6B gpu-kv-q8-float decode kl_mean 0.0008096 -> 0.0008192 (0.0025); the float-static configurations, Qwen3-0.6B decode kl_max 1.095e-05 -> 1.332e-05 and kl_mean 1.186e-06 -> 1.557e-06 (8.5e-05, 7.3e-06), gemma-3 decode kl_max 3.073e-04 -> 3.463e-04 (0.0018 without coopmat); the other float configurations by less, both ways; with every decode format off int8 gemma-3 gpu-ub32 topk_cos_min read 0.953, so its drift is the f32 GEMV, not a mix (CHANGELOG; docs/backlog.md B-MX550-FLOAT-FORWARD)"
-
-[[row]]
-id = "nvidia-mx550-decode-gqa2"
-match = { vendor = "nvidia", driver = "NVIDIA_PROPRIETARY", device_id = "0x1f9f" }
-verified = "maintainer"
-params = { "attn_split.decode_gqa_heads" = 2 }
-
-[row.source]
-by = "infr maintainers"
-device = "NVIDIA GeForce MX550 (TU117, 16 SMs, no tensor cores)"
-driver = "NVIDIA proprietary 620.73.04 (NVIDIA_PROPRIETARY)"
-date = "2026-12-02"
-command = "infr bench --dev Vulkan1 Qwen3-0.6B-Q4_K_M -p 0 -n 64 -d D -r 1 --set kernels.vulkan.tune.attn_split.decode_gqa_heads=G at d0 and d4096, G=1 against 2, 3 rounds with the order flipped each round, under agent-lock perf, release at main d586cbea; f16 KV, the default llama-bench workload"
-evidence = "tg64, G=1 -> G=2: d0 109.9/110.5/110.6 -> 108.3/108.9/110.1 t/s (-1.1%), d4096 67.7/66.7/66.8 -> 69.6/69.4/69.2 (+3.5%); d4096 is the deepest this 2 GiB card holds for this model (d8192 exceeds the session's KV capacity), so the depth gain is measured at one depth only; a shallow cost taken for the depth gain (AGENTS.md); output bit-identical (attn_decode_gqa_heads_are_bit_identical on this device); docs/perf/vulkan-long-context.md"
 
 [[row]]
 id = "nvidia-mx550-no-dp4a-kq"

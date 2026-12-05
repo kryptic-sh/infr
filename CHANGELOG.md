@@ -392,6 +392,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`attn_split.decode_gqa_heads` now defaults to `2` across all Vulkan
+  devices** (promoted from `auto` after proving a bit-identical cross-tier win
+  on all four measured hardware classes: RX 7900 XTX +24.3% on Qwen3-8B at
+  d32768, Raphael iGPU +7.0% on Qwen3-1.7B at d8192, Intel Xe1 +11% to +43% on
+  Qwen3-0.6B at d16384–d32768, and NVIDIA MX550 +3.5% on Qwen3-0.6B at d4096).
+  The four now-redundant per-device/class rows
+  (`amd-proprietary-rdna3-decode-gqa2`,
+  `amd-proprietary-rdna2-integrated-decode-gqa2`,
+  `intel-xe-lp-anv-integrated-decode-gqa2`, `nvidia-mx550-decode-gqa2`) are
+  removed from `table.toml`; `auto` (the cache-aware `1@0;2@1;4@4` ladder), `1`,
+  `4`, or a custom ladder can still be selected via config, `INFR_TUNE`, or
+  `--set`.
 - **Non-saturating `dotPacked4x8EXT` across all remaining int8 `dp4a` Vulkan
   compute shaders**: replaced every `dotPacked4x8AccSatEXT(a, b, acc)`
   (`OpSDotAccSatKHR`) call across the 22 remaining int8 MMQ/GEMM and MMV/GEMV

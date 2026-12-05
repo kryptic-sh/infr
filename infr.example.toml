@@ -244,9 +244,9 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # The GPU's last-level cache in bytes (0 = not known, and no measurement).
 # Default: the card's published figure from a table row, else a bandwidth sweep
 # run the first time the figure is read (`infr tune show` reads it, and so does
-# the first decode forward's `attn_split.decode_gqa_heads = auto` ladder, before
-# it records), kept beside the pipeline cache (pipeline_cache_disk = false turns
-# that file off too).
+# the first decode forward when `attn_split.decode_gqa_heads` is `auto` or a
+# ladder, before it records), kept beside the pipeline cache (pipeline_cache_disk
+# = false turns that file off too).
 # "device.llc_bytes" = 100663296
 # "submit.budget_ms" = 250   # estimated GPU time, in ms, past which work is cut:
 #                            # a heavier prefill GEMM is recorded as ranges,

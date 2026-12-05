@@ -846,6 +846,20 @@ a per-op compare (`INFR_PROF_OPS`) at d0 and depth.
   `native_mmv_mrow_q2_0_m4`), while Intel Xe1 already leads `llama.cpp` on `8B`
   (`tg128` 8 vs 8 t/s, `1.10×`, +10%; `tg64@d4096` 6 vs 6 t/s, `1.04×`, +4%) and
   `2.5-27B` (`tg32` 2.17 vs 1.84 t/s, `1.18×`, +18%).
+- **2026-12-05 Slice 11 update (`FMT_Q2_0` in `native_gemm_mmq_wide.comp`):**
+  added all 4 `native_gemm_mmq_wide_q2_0_*` (`128x64` / `128x128` × plain /
+  `-DACT_LO`) builds, eliminating Intel Xe1's two-pass `native_gemm_mmq_q2_0` +
+  `add_scaled` path and accelerating NVIDIA MX550 `Q2_0` prefill (3-round ABBAAB
+  `gemm.mmq_wide=off` → `128x64`, full tables in `perf/devices/xe1-anv.md` and
+  `perf/devices/mx550.md`): Intel Xe1 closed most of the Bonsai prefill gap
+  (`1.7B` `pp512` 226.66 → 407.12 t/s +79.6%, `load@8k` 143.34 → 199.21 t/s
+  +39.0%; `4B` `pp512` 89.03 → 162.79 t/s +82.9%; `8B` `pp512` 49.77 → 91.38 t/s
+  +83.6%; `2.5-27B` `pp128` 14.43 → 26.79 t/s +85.7%, `pp512` 14.42 → 26.28 t/s
+  +82.3%), and NVIDIA MX550 pushed `1.7B` prefill ahead of `llama.cpp` (`pp512`
+  911.11 → 1,318.80 t/s +44.7% vs `llama.cpp`'s 1,037; `load@2k` 757.34 →
+  1,032.94 t/s +36.4% vs 914). Remaining non-coopmat targets here are the `pp8`
+  cliff on both GPUs and the `1.7B` decode gap (`native_mmv_mrow_q2_0_m4`
+  5-barrier `o2` fallback at `in_f >= 2048`).
 
 ### B-UMA-PROBE-LEFT — what the placement probe decides and leaves (2026-12-01)
 

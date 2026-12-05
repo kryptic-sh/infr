@@ -93,6 +93,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `Q2_0` wide non-coopmat `dp4a` prefill MMQ GEMM (`FMT_Q2_0` in
+  `native_gemm_mmq_wide.comp`)**: adds the 4 `native_gemm_mmq_wide_q2_0_*`
+  (`128x64` / `128x128` × plain / `-DACT_LO`) SPIR-V builds for Bonsai ternary
+  `Q2_0` (18-byte, 64-element blocks with borrow-free SWAR 2-bit unpack), wired
+  into `mmq_wide_ok` (64-element weight offset alignment) and
+  `Recorder::matmul_mmq_wide_at` / `matmul_mmq_wide_lo_at` so non-coopmat GPUs
+  with `gemm.mmq_wide` enabled accelerate `Q2_0` prefill — including fused
+  single-pass `-DACT_LO` when `gemm.mmq_lo` is on (eliminating the two-pass
+  `native_gemm_mmq_q2_0` + `add_scaled` path; 100% bitwise plain parity with
+  64×64 `native_gemm_mmq_q2_0` and `<= 8.57e-8` `-DACT_LO` f64 decomposition
+  error across all 20 builds on both GPUs). Three-round ABBAAB (`gemm.mmq_wide`
+  `off` → `128x64`, `--config` empty, f16 KV, under `agent-lock perf`): NVIDIA
+  MX550 (driver 620.73.04) `Ternary-Bonsai-1.7B` `Q2_0_g64` `pp512` (`r=3`)
+  911.11 → 1,318.80 t/s (+44.7%), `load@2k` (`r=1`) 757.34 → 1,032.94 t/s
+  (+36.4%); Intel Xe1 (Mesa ANV 26.3.1, `gemm.mmq_lo = true`)
+  `Ternary-Bonsai-1.7B` `Q2_0_g64` `pp512` (`r=3`) 226.66 → 407.12 t/s (+79.6%),
+  `load@8k` (`r=1`) 143.34 → 199.21 t/s (+39.0%), `Ternary-Bonsai-4B` `Q2_0_g64`
+  `pp512` (`r=2`) 89.03 → 162.79 t/s (+82.9%), `Ternary-Bonsai-8B` `Q2_0_g64`
+  `pp512` (`r=1`) 49.77 → 91.38 t/s (+83.6%), `Ternary-Bonsai-2.5-27B`
+  `Q2_0_g64` `pp128` (`r=1`) 14.43 → 26.79 t/s (+85.7%), `pp512` (`r=1`) 14.42 →
+  26.28 t/s (+82.3%).
 - **Next-gen Vulkan hardware capability probes (`infr_core::Capabilities` +
   `infr-vulkan` `vkext.rs` / `lib.rs`)**: probes and enables on `VkDevice` when
   supported (never chaining unrecognized structs) `shaderBFloat16DotProduct`

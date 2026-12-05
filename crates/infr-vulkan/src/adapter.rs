@@ -7811,8 +7811,8 @@ const DP4A_KQ_MIN_ROWS: usize = 64;
 
 /// Does the non-coopmat tier's dp4a GEMM take the wide, low-register `native_gemm_mmq_wide` tile
 /// (`gemm.mmq_wide`)? Requires `gemm.mmq_wide != off`, `m >= gemm.mmq_wide_min_m`, `in_f % 64 == 0`,
-/// `out_f % bn == 0`, `w_off` aligned to 256 (Q4_K/Q6_K) or 32 (Q5_0/Q8_0), a compiled build for
-/// `(dt, tile, lo)`, and shared memory within the device's `max_shared_bytes`.
+/// `out_f % bn == 0`, `w_off` aligned to 256 (Q4_K/Q6_K), 64 (Q2_0), or 32 (Q5_0/Q8_0), a compiled
+/// build for `(dt, tile, lo)`, and shared memory within the device's `max_shared_bytes`.
 #[allow(clippy::too_many_arguments)]
 fn mmq_wide_ok(
     t: &crate::tuning::Tuning,
@@ -7829,6 +7829,7 @@ fn mmq_wide_ok(
     };
     let w_align = match dt {
         infr_core::DType::Q4K | infr_core::DType::Q6K => 256,
+        infr_core::DType::Q2_0 => 64,
         _ => 32,
     };
     m >= t.gemm_mmq_wide_min_m
@@ -9963,14 +9964,14 @@ mod tests {
     #[test]
     fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
         use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
-        use infr_core::DType::{Q4K, Q5K, Q5_0, Q6K, Q8_0};
+        use infr_core::DType::{Q2_0, Q4K, Q5K, Q5_0, Q6K, Q8_0};
         const SH32K: usize = 32 * 1024;
 
         let off = fixture_tuning("unknown");
         assert!(!mmq_wide_ok(&off, SH32K, Q4K, false, 128, 2048, 2048, 0));
 
         let t64 = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.mmq_wide=128x64")]);
-        for dt in [Q4K, Q6K, Q5_0, Q8_0] {
+        for dt in [Q4K, Q6K, Q5_0, Q8_0, Q2_0] {
             for lo in [false, true] {
                 assert!(mmq_wide_ok(&t64, SH32K, dt, lo, 65, 256, 64, 0));
                 assert!(!mmq_wide_ok(&t64, SH32K, dt, lo, 64, 256, 64, 0));
@@ -9987,6 +9988,10 @@ mod tests {
         assert!(mmq_wide_ok(&t64, SH32K, Q5_0, false, 128, 1152, 64, 32));
         assert!(mmq_wide_ok(&t64, SH32K, Q8_0, true, 128, 1152, 64, 32));
         assert!(!mmq_wide_ok(&t64, SH32K, Q5_0, false, 128, 1152, 64, 16));
+        assert!(mmq_wide_ok(&t64, SH32K, Q2_0, false, 128, 1152, 64, 64));
+        assert!(mmq_wide_ok(&t64, SH32K, Q2_0, true, 128, 1152, 64, 128));
+        assert!(!mmq_wide_ok(&t64, SH32K, Q2_0, false, 128, 1152, 64, 32));
+        assert!(!mmq_wide_ok(&t64, SH32K, Q2_0, true, 128, 96, 64, 0));
 
         let t128 = fixture_tuning_env(
             "unknown",

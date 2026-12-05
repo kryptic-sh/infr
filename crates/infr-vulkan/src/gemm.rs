@@ -1702,6 +1702,10 @@ pub(crate) fn native_gemm_mmq_wide_spv(
         (Q8_0, Tile128x64, true) => spv!("native_gemm_mmq_wide_q8_0_128x64_lo"),
         (Q8_0, Tile128x128, false) => spv!("native_gemm_mmq_wide_q8_0_128x128"),
         (Q8_0, Tile128x128, true) => spv!("native_gemm_mmq_wide_q8_0_128x128_lo"),
+        (Q2_0, Tile128x64, false) => spv!("native_gemm_mmq_wide_q2_0_128x64"),
+        (Q2_0, Tile128x64, true) => spv!("native_gemm_mmq_wide_q2_0_128x64_lo"),
+        (Q2_0, Tile128x128, false) => spv!("native_gemm_mmq_wide_q2_0_128x128"),
+        (Q2_0, Tile128x128, true) => spv!("native_gemm_mmq_wide_q2_0_128x128_lo"),
         _ => return None,
     })
 }
@@ -4968,7 +4972,7 @@ mod tests {
                 "native_gemm_mmq_wide.comp lacks `{want}`"
             );
         }
-        // `Bdl[BK_BLKS * BN]` appears in both FMT_Q4K and the Q5_0/Q8_0 `#else` arm.
+        // `Bdl[BK_BLKS * BN]` appears in both FMT_Q4K and the Q5_0/Q8_0/Q2_0 `#else` arm.
         let shared_lines = src
             .lines()
             .filter(|l| l.trim_start().starts_with("shared "))
@@ -4978,8 +4982,8 @@ mod tests {
             decls.len() + 1,
             "native_gemm_mmq_wide.comp declares unexpected shared memory"
         );
-        use infr_core::DType::{Q4K, Q5_0, Q6K, Q8_0};
-        for dt in [Q4K, Q6K, Q5_0, Q8_0] {
+        use infr_core::DType::{Q2_0, Q4K, Q5_0, Q6K, Q8_0};
+        for dt in [Q4K, Q6K, Q5_0, Q8_0, Q2_0] {
             assert_eq!(mmq_wide_shared_bytes(dt, MmqWideTile::Off, false), 0);
             for tile in [MmqWideTile::Tile128x64, MmqWideTile::Tile128x128] {
                 for lo in [false, true] {
@@ -5024,7 +5028,7 @@ mod tests {
             mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x128, true),
             27_648
         );
-        for dt in [Q5_0, Q8_0] {
+        for dt in [Q5_0, Q8_0, Q2_0] {
             assert_eq!(
                 mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, false),
                 13_824

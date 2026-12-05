@@ -1285,7 +1285,7 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: Ty::Choice(crate::gemm::MmqWideTile::NAMES),
         axis: Axis::None,
         doc: "wide, low-register, barrier-amortized non-coopmat dp4a prefill MMQ GEMM tile \
-              (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q8_0, plain and two-code); off keeps \
+              (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q8_0, Q2_0, plain and two-code); off keeps \
               the 64x64 mmq tile",
         rule: "off (rows set 128x64 on integrated Intel Xe1 under Mesa ANV via \
                intel-xe-lp-anv-integrated-gemm-mmq-wide and on the NVIDIA MX550 via \

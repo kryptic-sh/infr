@@ -2106,23 +2106,26 @@ mod tests {
         }
     }
 
-    /// All 16 SPIR-Vs of the wide, low-register non-coopmat dp4a prefill MMQ GEMM
-    /// (`native_gemm_mmq_wide.comp`: Q4_K, Q6_K, Q5_0, Q8_0 × 128x64, 128x128 × plain, `-DACT_LO`)
-    /// verified against BOTH the existing 64×64 `matmul_mmq_at` / `matmul_mmq_lo_at` AND the exact
-    /// host f64 decomposition across `m = 70, 128, 192` (including `mpad < ceil(m/128)*128` at
-    /// `m = 192`), `k = 64, 256, 512, 1152`, `n = 128, 256`, and non-zero `w_base` (`256` for
-    /// Q4_K/Q6_K — exercising Q6_K's odd 210 B block funnel — and `32` for Q5_0/Q8_0 — exercising
-    /// odd 2-byte block alignment). Also verifies rows `m..mpad` in `c` stay untouched.
+    /// All 20 SPIR-Vs of the wide, low-register non-coopmat dp4a prefill MMQ GEMM
+    /// (`native_gemm_mmq_wide.comp`: Q4_K, Q6_K, Q5_0, Q8_0, Q2_0 × 128x64, 128x128 × plain,
+    /// `-DACT_LO`) verified against BOTH the existing 64×64 `matmul_mmq_at` / `matmul_mmq_lo_at`
+    /// (two-pass `matmul_mmq_at` + `add_scaled` for Q2_0, which has no 64×64 `-DACT_LO` build) AND
+    /// the exact host f64 decomposition across `m = 70, 128, 192` (including
+    /// `mpad < ceil(m/128)*128` at `m = 192`), `k = 64, 256, 512, 1152`, `n = 128, 256`, and
+    /// non-zero `w_base` (`256` for Q4_K/Q6_K — exercising Q6_K's odd 210 B block funnel; `64` and
+    /// `128` for Q2_0 — exercising both odd and even 18 B block offsets; and `32` for Q5_0/Q8_0 —
+    /// exercising odd 2-byte block alignment). Also verifies bitwise identity against 64×64 MMQ
+    /// plain (and fused `-DACT_LO` where one exists) and that rows `m..mpad` in `c` stay untouched.
     #[test]
     #[ignore = "requires a Vulkan GPU with int8 dot"]
-    fn mmq_wide_matches_mmq_and_decomposition_across_all_16_builds() {
+    fn mmq_wide_matches_mmq_and_decomposition_across_all_20_builds() {
         use crate::gemm::MmqWideTile::{Tile128x128, Tile128x64};
         let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
             return;
         };
         if !be.caps().i8_dot {
             eprintln!(
-                "mmq_wide_matches_mmq_and_decomposition_across_all_16_builds: \
+                "mmq_wide_matches_mmq_and_decomposition_across_all_20_builds: \
                  no int8 dot here — skipped"
             );
             return;
@@ -2131,15 +2134,15 @@ mod tests {
         const MMQ_TOL: f64 = 1e-5;
         const SENTINEL: f32 = -777.25;
         let lo_step = 1.0 / crate::recorder::QUANT_Q8_LO_DIV as f64;
-        // (m, k, n, nonzero_w_base)
-        let shapes: &[(usize, usize, usize, bool)] = &[
-            (70, 64, 128, false),
-            (70, 256, 128, true),
-            (128, 512, 256, false),
-            (192, 1152, 128, true),
+        // (m, k, n, w_base_blks): 0 -> zero offset, 1 -> 1 block (odd), 2 -> 2 blocks (even)
+        let shapes: &[(usize, usize, usize, usize)] = &[
+            (70, 64, 128, 0),
+            (70, 256, 128, 1),
+            (128, 512, 256, 0),
+            (192, 1152, 128, 2),
         ];
 
-        for &(m, k, n, nonzero_w_base) in shapes {
+        for &(m, k, n, w_base_blks) in shapes {
             let nblk = k / 32;
             let mpad = m.div_ceil(64) * 64;
             let x: Vec<f32> = (0..m * k)
@@ -2190,15 +2193,19 @@ mod tests {
             let dact_lo_h = download_bytes(&be, dact_lo.as_ref());
             let qlo_h = download_bytes(&be, qlo.as_ref());
 
-            for dt in [DType::Q4K, DType::Q6K, DType::Q5_0, DType::Q8_0] {
-                let w_base = if nonzero_w_base {
-                    match dt {
-                        DType::Q4K | DType::Q6K => 256,
-                        _ => 32,
-                    }
-                } else {
-                    0
+            for dt in [
+                DType::Q4K,
+                DType::Q6K,
+                DType::Q5_0,
+                DType::Q8_0,
+                DType::Q2_0,
+            ] {
+                let blk_align = match dt {
+                    DType::Q4K | DType::Q6K => 256,
+                    DType::Q2_0 => 64,
+                    _ => 32,
                 };
+                let w_base = w_base_blks * blk_align;
                 let mut bank = synth_bank(dt, w_base, 0x1357 ^ dt as u64 ^ (k as u64));
                 let rows = synth_bank(dt, n * k, 0x2468 ^ dt as u64 ^ (k as u64));
                 bank.extend_from_slice(&rows);
@@ -2211,6 +2218,8 @@ mod tests {
                 // Reference 64x64 MMQ outputs (plain and lo)
                 let ref_plain_b = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
                 let ref_lo_b = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
+                let has_mmq_lo = crate::gemm::native_gemm_mmq_lo_spv(dt).is_some();
+                let mut ref_lo_tmp = None;
                 let rec = be.recorder().unwrap();
                 rec.matmul_mmq_at(
                     dt,
@@ -2224,23 +2233,61 @@ mod tests {
                     k,
                     n,
                 );
-                rec.matmul_mmq_lo_at(
-                    dt,
-                    [
+                if has_mmq_lo {
+                    rec.matmul_mmq_lo_at(
+                        dt,
+                        [
+                            qa_lo.as_ref(),
+                            dact_lo.as_ref(),
+                            sact_lo.as_ref(),
+                            qlo.as_ref(),
+                            slo.as_ref(),
+                        ],
+                        w_addr,
+                        w_base,
+                        ref_lo_b.as_ref(),
+                        m,
+                        k,
+                        n,
+                    );
+                } else {
+                    // Symmetric format without a fused 64x64 `-DACT_LO` build (Q2_0): mirror
+                    // `adapter.rs`'s two-pass `matmul_mmq_at` + `add_scaled` reference.
+                    let tmp = be.alloc(mpad * n * 4, BufferUsage::Activations).unwrap();
+                    rec.matmul_mmq_at(
+                        dt,
                         qa_lo.as_ref(),
                         dact_lo.as_ref(),
                         sact_lo.as_ref(),
+                        w_addr,
+                        w_base,
+                        ref_lo_b.as_ref(),
+                        m,
+                        k,
+                        n,
+                    );
+                    rec.matmul_mmq_at(
+                        dt,
                         qlo.as_ref(),
+                        dact_lo.as_ref(),
                         slo.as_ref(),
-                    ],
-                    w_addr,
-                    w_base,
-                    ref_lo_b.as_ref(),
-                    m,
-                    k,
-                    n,
-                );
+                        w_addr,
+                        w_base,
+                        tmp.as_ref(),
+                        m,
+                        k,
+                        n,
+                    );
+                    rec.add_scaled(
+                        tmp.as_ref(),
+                        ref_lo_b.as_ref(),
+                        1.0 / crate::recorder::QUANT_Q8_LO_DIV,
+                        m * n,
+                    );
+                    ref_lo_tmp = Some(tmp);
+                }
                 rec.finish().unwrap();
+                drop(ref_lo_tmp);
                 let mut ref_plain = vec![0f32; mpad * n];
                 let mut ref_lo = vec![0f32; mpad * n];
                 be.download(
@@ -2375,11 +2422,25 @@ mod tests {
                                 "{dt:?} {tile:?} plain vs 64x64 mmq (m={m},k={k},n={n},w_base={w_base}) \
                                  row {r} col {o}: wide {gp} ref {rp} (rel {mp:e})"
                             );
+                            assert_eq!(
+                                got_plain[r * n + o].to_bits(),
+                                ref_plain[r * n + o].to_bits(),
+                                "{dt:?} {tile:?} plain not bitwise identical to 64x64 mmq \
+                                 (m={m},k={k},n={n},w_base={w_base}) row {r} col {o}: wide {gp} ref {rp}"
+                            );
                             assert!(
                                 ml <= MMQ_TOL,
                                 "{dt:?} {tile:?} act_lo vs 64x64 mmq (m={m},k={k},n={n},w_base={w_base}) \
                                  row {r} col {o}: wide {gl} ref {rl} (rel {ml:e})"
                             );
+                            if has_mmq_lo {
+                                assert_eq!(
+                                    got_lo[r * n + o].to_bits(),
+                                    ref_lo[r * n + o].to_bits(),
+                                    "{dt:?} {tile:?} act_lo not bitwise identical to 64x64 mmq_lo \
+                                     (m={m},k={k},n={n},w_base={w_base}) row {r} col {o}: wide {gl} ref {rl}"
+                                );
+                            }
                         }
                     }
                     eprintln!(

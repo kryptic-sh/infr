@@ -153,6 +153,30 @@ and `2.5-27B` `pp128`/`pp512`/`tg32` (`-r 1`).
   t/s), while `8B` (`tg128` +10%, `tg64@d4096` +4%) and `2.5-27B` (`tg32` 2.17
   vs 1.84 t/s, +18%) already beat `llama.cpp`.
 
+## Post-sweep A/Bs (2026-12-05)
+
+### `native_gemm_mmq_wide` `FMT_Q2_0` (`gemm.mmq_wide=off` vs `128x64`)
+
+Measured 2026-12-05 on Mesa ANV 26.3.1 (`INFR_DEV=Vulkan0`, `--config` empty
+file, f16 KV, `gemm.mmq_lo = true`, 3-round ABBAAB under `agent-lock perf`)
+comparing `gemm.mmq_wide=off` (two-pass 64×64 `native_gemm_mmq_q2_0` +
+`add_scaled`) against `128x64` (single-pass fused
+`native_gemm_mmq_wide_q2_0_128x64_lo`, active by default via
+`intel-xe-lp-anv-integrated-gemm-mmq-wide`). Parity verified by
+`mmq_wide_matches_mmq_and_decomposition_across_all_20_builds` on `Vulkan0`
+(including under `VK_LAYER_KHRONOS_validation`, 0 errors; 100% bitwise identical
+to 64×64 `native_gemm_mmq_q2_0` on plain builds; `<= 8.57e-8` relative error
+against host f64 decomposition on `-DACT_LO`).
+
+| Model                  | Quant    | Shape           | `off` (mean, t/s) | `128x64` (mean, t/s) |   diff | Rounds (`off` → `128x64`)                       |
+| ---------------------- | -------- | --------------- | ----------------: | -------------------: | -----: | ----------------------------------------------- |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp512 (`r=3`)   |            226.66 |               407.12 | +79.6% | `226.66/226.55/226.76` → `407.49/406.75/407.12` |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | load@8k (`r=1`) |            143.34 |               199.21 | +39.0% | `143.34/143.30/143.38` → `199.17/199.20/199.27` |
+| Ternary-Bonsai-4B      | Q2_0_g64 | pp512 (`r=2`)   |             89.03 |               162.79 | +82.9% | `89.11/89.01/88.97` → `162.73/162.93/162.72`    |
+| Ternary-Bonsai-8B      | Q2_0_g64 | pp512 (`r=1`)   |             49.77 |                91.38 | +83.6% | `49.75/49.80/49.75` → `91.72/91.15/91.28`       |
+| Ternary-Bonsai-2.5-27B | Q2_0_g64 | pp128 (`r=1`)   |             14.43 |                26.79 | +85.7% | `14.43/14.44/14.42` → `26.73/26.80/26.84`       |
+| Ternary-Bonsai-2.5-27B | Q2_0_g64 | pp512 (`r=1`)   |             14.42 |                26.28 | +82.3% | `14.42/14.42/14.41` → `26.32/26.26/26.27`       |
+
 ## Earlier point measurements
 
 Pre-sweep measurements referenced from `docs/backlog.md` and kept here until

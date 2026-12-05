@@ -2894,7 +2894,7 @@ fn main() {
             ],
         ),
         // Wide, low-register, barrier-amortized non-coopmat dp4a prefill MMQ GEMM
-        // (`native_gemm_mmq_wide.comp`; `gemm.mmq_wide`): 4 formats x 2 widths (128x64, 128x128)
+        // (`native_gemm_mmq_wide.comp`; `gemm.mmq_wide`): 5 formats x 2 widths (128x64, 128x128)
         // x 2 modes (plain, -DACT_LO). Resident BDA only.
         (
             "native_gemm_mmq_wide",
@@ -2975,6 +2975,26 @@ fn main() {
             "native_gemm_mmq_wide",
             "native_gemm_mmq_wide_q8_0_128x128_lo",
             &["-DFMT_Q8_0", "-DBN_TILE=128", "-DACT_LO"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q2_0_128x64",
+            &["-DFMT_Q2_0", "-DBN_TILE=64"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q2_0_128x64_lo",
+            &["-DFMT_Q2_0", "-DBN_TILE=64", "-DACT_LO"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q2_0_128x128",
+            &["-DFMT_Q2_0", "-DBN_TILE=128"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_q2_0_128x128_lo",
+            &["-DFMT_Q2_0", "-DBN_TILE=128", "-DACT_LO"],
         ),
         // Row-wise activation quant for the int8-coopmat GEMM's "Idea 2" measurement (whole-K
         // scale instead of per-32-block; see quant_q8_row.comp). Gated by INFR_I8_ROW_SCALE=1.

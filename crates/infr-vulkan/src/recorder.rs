@@ -4158,6 +4158,7 @@ impl<'a> Recorder<'a> {
         let bn = tile.bn().expect("enabled tile has bn");
         let w_align = match dtype {
             infr_core::DType::Q4K | infr_core::DType::Q6K => 256,
+            infr_core::DType::Q2_0 => 64,
             _ => 32,
         };
         assert!(

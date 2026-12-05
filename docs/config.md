@@ -785,15 +785,16 @@ spelling.
 
 `gemm.mmq_wide` and `gemm.mmq_wide_min_m` select the wide, register-cached,
 bank-conflict-free non-coopmat dp4a prefill MMQ GEMM (`native_gemm_mmq_wide`:
-`Q4_K`, `Q6_K`, `Q5_0`, and `Q8_0`, plain and `-DACT_LO` two-code alike) when
-`gemm.dp4a_kq` does not take the shape. `gemm.mmq_wide` accepts `off`, `128x64`,
-or `128x128` (default `off`; built-in rows set `128x64` on integrated Intel Xe1
-under Mesa ANV via `intel-xe-lp-anv-integrated-gemm-mmq-wide` and on the NVIDIA
-MX550 via `nvidia-mx550-gemm-mmq-wide`). `gemm.mmq_wide_min_m` (`1..=max`,
-default `65`) is the fewest rows `m` that take the wide tile; smaller batches
-stay on the 64×64 `mmq` tile. Requires `in_f % 64 == 0`, `out_f % bn == 0`,
-block-aligned weight offsets (`256` for `Q4_K`/`Q6_K`, `32` for `Q5_0`/`Q8_0`),
-and shared memory within the device's limit.
+`Q4_K`, `Q6_K`, `Q5_0`, `Q8_0`, and `Q2_0`, plain and `-DACT_LO` two-code alike)
+when `gemm.dp4a_kq` does not take the shape. `gemm.mmq_wide` accepts `off`,
+`128x64`, or `128x128` (default `off`; built-in rows set `128x64` on integrated
+Intel Xe1 under Mesa ANV via `intel-xe-lp-anv-integrated-gemm-mmq-wide` and on
+the NVIDIA MX550 via `nvidia-mx550-gemm-mmq-wide`). `gemm.mmq_wide_min_m`
+(`1..=max`, default `65`) is the fewest rows `m` that take the wide tile;
+smaller batches stay on the 64×64 `mmq` tile. Requires `in_f % 64 == 0`,
+`out_f % bn == 0`, block-aligned weight offsets (`256` for `Q4_K`/`Q6_K`, `64`
+for `Q2_0`, `32` for `Q5_0`/`Q8_0`), and shared memory within the device's
+limit.
 
 Four parameters are not kernel choices; they decide a forward's default prefill
 chunk height and how a forward is cut into submits, so that no submit runs long

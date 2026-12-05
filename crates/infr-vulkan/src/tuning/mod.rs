@@ -155,6 +155,7 @@ pub(crate) const MMV_MW_DTYPES: &[(&str, infr_core::DType)] = {
         ("q4_1", Q4_1),
         ("q5_1", Q5_1),
         ("iq4_nl", Iq4Nl),
+        ("iq4_xs", Iq4Xs),
         ("q2_0", Q2_0),
     ]
 };

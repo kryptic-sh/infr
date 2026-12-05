@@ -86,6 +86,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `IQ4_NL` and `IQ4_XS` int8 cooperative-matrix prefill GEMM
+  (`FMT_IQ4_NL`, `FMT_IQ4_XS` in `kq_stage.glsl` / `native_gemm_i8cm_kq.comp`)
+  and `mmv_mw.decode_int8@iq4_xs` (default `true`)**: adds the 8
+  `native_gemm_i8cm_{iq4_nl,iq4_xs}_{l,m}{,_gfx12}` SPIR-V builds using the
+  byte-packed signed int8 LUT `KV_IQ4NL_W` (`IQ4_NL` 18-byte 2-byte-aligned
+  32-element blocks via `read8` + `join8` + `half16`; `IQ4_XS` 136-byte
+  word-aligned 256-element superblocks with 6-bit per-sub-block scales), wired
+  into `i8cm_kq_choice` (32-element alignment for `IQ4_NL`, 256-element for
+  `IQ4_XS`) and `Recorder::matmul_i8cm_kq`; also adds the fused-residual decode
+  builds (`native_mmv_mrow_iq4xs_{m4,o4_m4}_res`) and promotes `iq4_xs` into
+  `mmv_mw.decode_int8` (all 13 formats on by default) so `IQ4_XS` decode and
+  MTP-verify share the unified int8 `native_mmv_mrow` path (RX 7900 XTX, AMD
+  Windows 2.0.353, 3-round ABBAAB on `unsloth/Qwen3-1.7B-GGUF`: `IQ4_NL`
+  `pp512@d0` 6,942.7 → 11,044.8 t/s, +59.1%, `pp512@16k` 2,394.3 → 2,740.1 t/s,
+  +14.4%; `IQ4_XS` `pp512@d0` 6,899.7 → 11,024.4 t/s, +59.8%, `pp512@16k`
+  2,401.0 → 2,742.0 t/s, +14.2%, `tg128@d0` 272.4 → 359.2 t/s, +31.8%,
+  `tg64@16k` 172.3 → 203.1 t/s, +17.9%; `IQ4_XS` greedy identical).
 - **Vulkan `Q8_0`, `Q4_0`, and `Q4_1` int8 cooperative-matrix prefill GEMM
   (`FMT_Q8_0`, `FMT_Q4_0`, `FMT_Q4_1` in `kq_stage.glsl` /
   `native_gemm_i8cm_kq.comp`)**: adds the 12

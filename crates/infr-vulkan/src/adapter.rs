@@ -941,7 +941,7 @@ fn moe_decode_float(be_: &VulkanBackend, graph: &Graph) -> bool {
 /// parked (`infr_llama::mtp::mtp_enabled`); the invariant and its unit guard stay green so
 /// re-enabling MTP is a policy question.
 ///
-/// `INFR_TUNE=mmv_mw.decode_int8=true` puts every format with an int8 decode arm (all 12) on the
+/// `INFR_TUNE=mmv_mw.decode_int8=true` puts every format with an int8 decode arm (all 13) on the
 /// tier on any device, for A/B measurement of the decode and MTP-verify tier only (ordinary
 /// prefill is unaffected); `mmv_mw.decode_int8=false` takes every one off (prefill is controlled
 /// by the general `INFR_NO_MMV`/`INFR_NO_MROW` kill switches instead), and
@@ -1269,9 +1269,9 @@ impl VulkanBackend {
     }
 }
 
-/// The int8 cooperative-matrix K-quant / `Q2_0` / legacy (`Q8_0`, `Q4_0`, `Q4_1`) prefill GEMM
-/// tile for a Linear (`native_gemm_i8cm_kq.comp`), or `None` when the shape is off every tile and
-/// the f16 coopmat GEMM takes it. The caller has already checked the device
+/// The int8 cooperative-matrix K-quant / `Q2_0` / `IQ4_NL` / `IQ4_XS` / legacy (`Q8_0`, `Q4_0`,
+/// `Q4_1`) prefill GEMM tile for a Linear (`native_gemm_i8cm_kq.comp`), or `None` when the shape
+/// is off every tile and the f16 coopmat GEMM takes it. The caller has already checked the device
 /// (`VulkanBackend::i8cm_kq_ready`). The large tile reuses each staged block across four times the
 /// outputs of the medium one, so it wins once its grid alone fills the device; below that the
 /// medium tile's fourfold grid is what keeps the CUs busy.
@@ -1285,11 +1285,11 @@ fn i8cm_kq_choice(
     l_fill_per_cu: usize,
 ) -> Option<crate::gemm::I8cmTile> {
     use crate::gemm::I8cmTile;
-    use infr_core::DType::{Q2_0, Q4K, Q4_0, Q4_1, Q5K, Q6K, Q8_0};
+    use infr_core::DType::{Iq4Nl, Iq4Xs, Q2_0, Q4K, Q4_0, Q4_1, Q5K, Q6K, Q8_0};
     let align = match dt {
-        Q4K | Q5K | Q6K => 256,
+        Q4K | Q5K | Q6K | Iq4Xs => 256,
         Q2_0 => 64,
-        Q8_0 | Q4_0 | Q4_1 => 32,
+        Q8_0 | Q4_0 | Q4_1 | Iq4Nl => 32,
         _ => return None,
     };
     if !in_f.is_multiple_of(align) || !w_off.is_multiple_of(align) {
@@ -9888,7 +9888,7 @@ mod tests {
     #[test]
     fn i8cm_kq_choice_picks_by_fill_and_shape() {
         use crate::gemm::I8cmTile::{L, M};
-        use infr_core::DType::{Q2_0, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q6K, Q8_0};
+        use infr_core::DType::{Iq4Nl, Iq4Xs, Q2_0, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q6K, Q8_0};
         const CU: u32 = 96;
         // The large tile's fill per CU, as the 7900 XTX resolves it.
         let l = crate::tuning::tests::fixture_tuning("rx7900xtx-amdwin").i8cm_kq_l_fill_per_cu;
@@ -9898,6 +9898,9 @@ mod tests {
         assert_eq!(i8cm_kq_choice(Q4K, 512, 2048, 2048, 0, CU, l), Some(M));
         assert_eq!(i8cm_kq_choice(Q6K, 512, 6144, 2048, 0, CU, l), Some(M));
         assert_eq!(i8cm_kq_choice(Q5K, 512, 2048, 1024, 0, CU, l), Some(M));
+        assert_eq!(i8cm_kq_choice(Iq4Xs, 512, 2048, 12288, 0, CU, l), Some(L));
+        assert_eq!(i8cm_kq_choice(Iq4Xs, 512, 2048, 2048, 0, CU, l), Some(M));
+        assert_eq!(i8cm_kq_choice(Iq4Xs, 512, 2048, 2048, 128, CU, l), None);
         assert_eq!(i8cm_kq_choice(Q2_0, 512, 2048, 12288, 0, CU, l), Some(L));
         assert_eq!(i8cm_kq_choice(Q2_0, 512, 2048, 2048, 0, CU, l), Some(M));
         // Q2_0 block alignment is 64: an odd 64-multiple of k (192) is off M's BK_STEP=4 (128),
@@ -9906,10 +9909,10 @@ mod tests {
         assert_eq!(i8cm_kq_choice(Q2_0, 128, 192, 128, 64, CU, l), Some(L));
         assert_eq!(i8cm_kq_choice(Q2_0, 128, 192, 64, 0, CU, l), None);
         assert_eq!(i8cm_kq_choice(Q2_0, 128, 256, 128, 32, CU, l), None);
-        // Legacy 32-element formats (Q8_0, Q4_0, Q4_1): 32-element block alignment accepts odd
+        // 32-element formats (Q8_0, Q4_0, Q4_1, IQ4_NL): 32-element block alignment accepts odd
         // 32-multiple w_off (32); odd 64-multiple k (192) falls back to L (BK_STEP=2); odd
         // 32-multiple k (96) is off both tiles and returns None.
-        for dt in [Q8_0, Q4_0, Q4_1] {
+        for dt in [Q8_0, Q4_0, Q4_1, Iq4Nl] {
             assert_eq!(i8cm_kq_choice(dt, 512, 2048, 12288, 0, CU, l), Some(L));
             assert_eq!(i8cm_kq_choice(dt, 512, 2048, 2048, 0, CU, l), Some(M));
             assert_eq!(i8cm_kq_choice(dt, 128, 256, 64, 32, CU, l), Some(M));
@@ -11149,19 +11152,12 @@ mod tests {
         // The rest of the assertions are on the SHIPPING default.
         let vk = infr_core::config::VulkanCfg::default();
         let t = &settings[0].1;
-        // The shipping generic default: all 12 `MMV_MW_DTYPES` are ON in both decode and verify
-        // (Q8_0, Q5_K, Q4_1, and Q3_K were promoted after cross-tier measurements); IQ4_XS has no
-        // int8 decode arm and stays OFF.
+        // The shipping generic default: all 13 `MMV_MW_DTYPES` (including IQ4_XS) are ON in both
+        // decode and verify.
         for dt in POLICY_DTYPES {
-            if dt != DType::Iq4Xs {
-                assert!(t.mmv_decode_int8(dt), "{dt:?} decode");
-                assert!(mrow_int8_dtype_ok(t, dt, true), "{dt:?} verify");
-            }
+            assert!(t.mmv_decode_int8(dt), "{dt:?} decode");
+            assert!(mrow_int8_dtype_ok(t, dt, true), "{dt:?} verify");
         }
-        // IQ4_XS has no int8 decode arm, so no qualifier: never on the decode set.
-        assert!(!t.mmv_decode_int8(DType::Iq4Xs));
-        assert!(!mrow_int8_dtype_ok(t, DType::Iq4Xs, true));
-        assert!(!settings[1].1.mmv_decode_int8(DType::Iq4Xs));
         // Every dtype's ORDINARY PREFILL is unconditionally on regardless of the decode/verify
         // policy above — this is the actual point of the split: prefill has no partner to protect.
         for (setting, t) in &settings {

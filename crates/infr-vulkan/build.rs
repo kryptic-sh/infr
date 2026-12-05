@@ -2031,7 +2031,7 @@ fn main() {
             "native_mmv_mrow_q6k_o4_m4_res",
             &["-DFMT_Q6K", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
         ),
-        // IQ4_XS multi-row (m=2..8): codebook-gather-then-dp4a, Q4_K-style single-dp accumulation.
+        // IQ4_XS multi-row (m=1..8): codebook-gather-then-dp4a, Q4_K-style single-dp accumulation.
         ("native_mmv_mrow", "native_mmv_mrow_iq4xs", &["-DFMT_IQ4XS"]),
         (
             "native_mmv_mrow",
@@ -2047,6 +2047,16 @@ fn main() {
             "native_mmv_mrow",
             "native_mmv_mrow_iq4xs_o4_m4",
             &["-DFMT_IQ4XS", "-DOUTS4", "-DMRV=4"],
+        ),
+        (
+            "native_mmv_mrow",
+            "native_mmv_mrow_iq4xs_m4_res",
+            &["-DFMT_IQ4XS", "-DMRV=4", "-DUSE_RES"],
+        ),
+        (
+            "native_mmv_mrow",
+            "native_mmv_mrow_iq4xs_o4_m4_res",
+            &["-DFMT_IQ4XS", "-DOUTS4", "-DMRV=4", "-DUSE_RES"],
         ),
         // Q2_K / Q3_K multi-row (m=2..8): symmetric-decode partners for `mmv_mw_choice`'s Q2_K/Q3_K
         // decode tier (adapter.rs) — without these the MTP verify batch would keep the f32-exact
@@ -2583,10 +2593,11 @@ fn main() {
             "native_gemm_i8cm_q8_0_rowscale",
             &["-DROW_SCALE"],
         ),
-        // int8 coopmat (WMMA) prefill GEMM for the K-quants, Q2_0 and legacy 32-element formats
-        // (Q8_0, Q4_0, Q4_1), weight read by device address (native_gemm_i8cm_kq.comp; adapter.rs
-        // `i8cm_kq_choice`). Two tiles per format: `_l` (128 tokens x 128 rows, 512 threads) for
-        // grids that fill the device, `_m` (64 x 64, 128 threads) for the narrower ones.
+        // int8 coopmat (WMMA) prefill GEMM for the K-quants, Q2_0, IQ4_NL, IQ4_XS and legacy
+        // 32-element formats (Q8_0, Q4_0, Q4_1), weight read by device address
+        // (native_gemm_i8cm_kq.comp; adapter.rs `i8cm_kq_choice`). Two tiles per format: `_l`
+        // (128 tokens x 128 rows, 512 threads) for grids that fill the device, `_m` (64 x 64,
+        // 128 threads) for the narrower ones.
         (
             "native_gemm_i8cm_kq",
             "native_gemm_i8cm_q4k_l",
@@ -2722,6 +2733,46 @@ fn main() {
             "native_gemm_i8cm_q4_1_m",
             &[
                 "-DFMT_Q4_1",
+                "-DTILE_BT=64u",
+                "-DTILE_BW=64u",
+                "-DTILE_BKS=4u",
+            ],
+        ),
+        (
+            "native_gemm_i8cm_kq",
+            "native_gemm_i8cm_iq4_nl_l",
+            &[
+                "-DFMT_IQ4_NL",
+                "-DTILE_BT=128u",
+                "-DTILE_BW=128u",
+                "-DTILE_BKS=2u",
+            ],
+        ),
+        (
+            "native_gemm_i8cm_kq",
+            "native_gemm_i8cm_iq4_nl_m",
+            &[
+                "-DFMT_IQ4_NL",
+                "-DTILE_BT=64u",
+                "-DTILE_BW=64u",
+                "-DTILE_BKS=4u",
+            ],
+        ),
+        (
+            "native_gemm_i8cm_kq",
+            "native_gemm_i8cm_iq4_xs_l",
+            &[
+                "-DFMT_IQ4_XS",
+                "-DTILE_BT=128u",
+                "-DTILE_BW=128u",
+                "-DTILE_BKS=2u",
+            ],
+        ),
+        (
+            "native_gemm_i8cm_kq",
+            "native_gemm_i8cm_iq4_xs_m",
+            &[
+                "-DFMT_IQ4_XS",
                 "-DTILE_BT=64u",
                 "-DTILE_BW=64u",
                 "-DTILE_BKS=4u",

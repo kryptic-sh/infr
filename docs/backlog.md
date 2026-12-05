@@ -26,6 +26,77 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-DENSE-QUANT-GAPS — remaining dense quant prefill/decode gaps from 9-quant RX 7900 XTX sweep (2026-12-05)
+
+**Kind:** Vulkan kernel performance roadmap (`Qwen3-1.7B` 9-quant sweep vs
+`llama-bench` `5676dfbe0` on RX 7900 XTX `Vulkan0`, AMD Windows `2.0.353`).
+
+Completed slices so far:
+
+- **`Q2_0` (Bonsai)**: `dp4a` decode (`bfa5c8f8`, +58% to +150%) and `i8cm_kq`
+  prefill (`8d5a72e7`, +74% to +87%); flips `Ternary-Bonsai-1.7B` to +17%
+  prefill / +15% decode ahead of `llama-bench`.
+- **`decode_int8` defaults (`dcf4d07a`)**: promoted `q8_0` (+10% XTX / +162%
+  Raphael), `q5_k` (+19%), `q4_1` (+47%), and `q3_k` (+15%) to default `true`.
+- **`Q8_0`, `Q4_0`, `Q4_1` `i8cm_kq` prefill (`a6ea4d37`)**: `Q8_0` 7,364 →
+  12,352 t/s (+67.7%, +7% ahead of `llama-bench`), `Q4_0` 7,200 → 11,884 t/s
+  (+65.1%, ~0%), `Q4_1` 6,360 → 11,286 t/s (+77.4%, ~0%).
+- **`IQ4_NL` & `IQ4_XS` `i8cm_kq` prefill + `decode_int8@iq4_xs`**: `IQ4_NL`
+  `pp512@d0` 6,943 → 11,045 t/s (+59.1%, -2% vs `llama-bench`), `pp512@16k`
+  2,394 → 2,740 t/s (+14.4%); `IQ4_XS` `pp512@d0` 6,900 → 11,024 t/s (+59.8%,
+  +4% ahead of `llama-bench`), `pp512@16k` 2,401 → 2,742 t/s (+14.2%),
+  `tg128@d0` 272 → 359 t/s (+31.8%), `tg64@16k` 172 → 203 t/s (+17.9%).
+
+Remaining slices (each gets full `Q4_K`/`Q6_K` treatment: `i8cm_kq` `_l`/`_m` +
+`_gfx12`, `dp4a` decode, `VK_LAYER_KHRONOS_validation` parity, 3-round ABBAAB at
+`d0` & `16k`):
+
+1. **`Q2_K` & `Q3_K`**: `Q2_K` `pp512` 6,951 vs 9,446 (-26%), `Q3_K_M` `pp512`
+   7,611 vs 8,903 (-15%). Add `FMT_Q2K` & `FMT_Q3K` to `kq_stage.glsl` /
+   `native_gemm_i8cm_kq.comp` (`KSCALES = 2u` for 16-element sub-scales).
+2. **`BF16` decode GEMV**: `tg128` 113 vs 186 (-39%), `tg64@d4096` 106 vs 154
+   (-31%), `pp4@d4096` 171 vs 219 (-22%). Vectorize / multi-warp `BF16` decode
+   GEMV (and check `gemv.kq_fma`'s one-row bf16 reduction path).
+3. **Fresh full hardware sweeps**: re-run full sweeps on RX 7900 XTX (`Vulkan0`,
+   including multi-quant dense matrix) and Raphael iGPU (`Vulkan1`) and update
+   `docs/perf/devices/rx7900xtx-amdwin.md`,
+   `docs/perf/devices/raphael-amdwin.md`, and `docs/perf/results.md`.
+
+### B-NEXTGEN-VULKAN-CAPS — audit existing capability usage and add next-gen NVIDIA/AMD probes & opt-in kernels (2026-12-05)
+
+**Kind:** Vulkan capability detection + opt-in next-gen math kernels (off by
+default behind tuning parameters where unmeasured, per `AGENTS.md`).
+
+From the 2026-12-05 `infr-vulkan` capability audit:
+
+1. **Structural cleanups on existing capabilities**:
+   - Decouple `VK_KHR_shader_bfloat16` and `VK_EXT_shader_float8` `VkDevice`
+     enablement (`crates/infr-vulkan/src/lib.rs:3693-3698, 3945-3950`) from
+     `coopmat_bf16.is_some()` / `coopmat_f8.is_some()` so scalar/dot `bf16` and
+     `f8` kernels can safely key off `caps.bf16` / `caps.f8`.
+   - Fix `coopmat_f8` (`lib.rs:3526`) to require `CT_E4M3` (matching
+     `native_gemm_f8cm_q8_0.comp`'s `floate4m3_t`) instead of accepting
+     `CT_E5M2`.
+   - Migrate `bf16_coopmat` and `f8_coopmat` from legacy `kernels.vulkan.*`
+     flags to `crates/infr-vulkan/src/tuning/families.rs`.
+2. **Next-gen NVIDIA (Ada/Hopper/Blackwell) & AMD (RDNA4+) capability probes +
+   opt-in kernels**:
+   - **P1 `VK_NV_cooperative_matrix2`**: already probed in `lib.rs:6872`
+     (`probe_coopmat2`); promote to `Capabilities::coopmat2`, enable on
+     `VkDevice`, and add opt-in `gemm.coopmat2` / `attn_flash.coopmat2` kernels
+     (portable in-fragment descale + softmax reduction).
+   - **P2 `shaderBFloat16DotProduct`**: field already exists in `vkext.rs:37`;
+     expose `Capabilities::bf16_dot` and add opt-in `bf16` dot decode GEMV.
+   - **P3 `VK_NV_cooperative_vector` (`coopVecMatMulAddNV`)**: probe in
+     `vkext.rs`, expose `Capabilities::coopvec`, add opt-in `gemv.coopvec` for
+     Tensor Core `m = 1..4` decode & small-batch MoE.
+   - **P4 `VK_KHR_shader_subgroup_rotate`** (Vulkan 1.4 core, works on RDNA3/4,
+     Ada/Blackwell, Xe2): probe in `vkext.rs`, expose
+     `Capabilities::subgroup_rotate`, opt-in faster warp reductions/shuffles.
+   - **P5 Native FP4 (`E2M1`) coopmat** (Blackwell / CDNA4+) and **P6 NVIDIA
+     post-Turing `DeviceArch` bucketing** (separate Ampere / Ada / Blackwell in
+     `caps.rs` for per-generation `table.toml` rows).
+
 ### B-CROSS-TIER-DEFAULTS — cross-tier Vulkan tuning wins to test on Intel Xe1 and MX550 (2026-12-05)
 
 **Kind:** cross-machine tuning handoff (`office-infr`: Intel Xe1 ANV + NVIDIA

@@ -532,11 +532,10 @@ mod tests {
         }
     }
 
-    /// AUDIT #2: Iq4Xs is mrow-eligible (`native_mmv_mrow_kernel_name` = Some) but has NO fused-
-    /// residual build — the variant lookup the decode gate and the recorder share must report
-    /// that, so a residual Iq4Xs decode is never routed onto the int8 mrow kernel.
+    /// Iq4Xs has both plain and fused-residual (`_m4_res` / `_o4_m4_res`) mrow builds, matching
+    /// Q4K and every other `MMV_MW_DTYPES` format.
     #[test]
-    fn iq4xs_reports_no_mrow_residual() {
+    fn iq4xs_reports_mrow_residual() {
         use crate::gemm;
         use infr_core::DType::{Iq4Xs, Q4K};
         let vk = infr_core::config::VulkanCfg::default();
@@ -544,15 +543,13 @@ mod tests {
             crate::recorder::MmvO4::of(&crate::tuning::tests::fixture_tuning("rx7900xtx-amdwin"));
         assert!(
             gemm::native_mmv_mrow_kernel_name(Iq4Xs).is_some(),
-            "Iq4Xs should still be plain-mrow eligible"
+            "Iq4Xs should be plain-mrow eligible"
         );
         for in_f in [1024, 4096] {
             assert!(
-                crate::recorder::mmv_mrow_variant(&vk, Iq4Xs, 1, in_f, true, o4).is_none(),
-                "Iq4Xs has no _res mrow build — the lookup must say so (in_f={in_f})"
+                crate::recorder::mmv_mrow_variant(&vk, Iq4Xs, 1, in_f, true, o4).is_some(),
+                "Iq4Xs has _res mrow builds — the lookup must report them (in_f={in_f})"
             );
-            // A dtype that DOES have the residual build reports it, so the lookup isn't vacuously
-            // empty for everyone.
             assert!(crate::recorder::mmv_mrow_variant(&vk, Q4K, 1, in_f, true, o4).is_some());
         }
     }

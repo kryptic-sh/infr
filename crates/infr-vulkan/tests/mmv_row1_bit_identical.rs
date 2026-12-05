@@ -8,8 +8,8 @@
 //! result depends only on its own `qa`/`dact`/`sact` slice, never on `rows`, so this test proves
 //! decode-shape (rows=1) and verify-shape (rows=3) agree bit-for-bit, for every dtype on the
 //! int8-decode/mrow tier — the set `native_mmv_mrow_variant_name` builds a `-DUSE_RES` rows=1 twin
-//! for: the k-quants (Q4_K, Q6_K, Q2_K, Q3_K, Q5_K), the legacy 32-block family (Q8_0, Q4_0,
-//! Q5_0, Q4_1, Q5_1, IQ4_NL), and Bonsai ternary `Q2_0`. All 12 formats now default to on in
+//! for: the k-quants (Q4_K, Q6_K, Q2_K, Q3_K, Q5_K), IQ4_XS, the legacy 32-block family (Q8_0,
+//! Q4_0, Q5_0, Q4_1, Q5_1, IQ4_NL), and Bonsai ternary `Q2_0`. All 13 formats now default to on in
 //! `mmv_mw.decode_int8`, and this test exercises the kernels directly so it guards bit-identity
 //! across every format regardless of any per-device row or user override.
 //!
@@ -64,10 +64,10 @@ fn patch_scales(dt: DType, bi: usize, blk: &mut [u8]) {
             blk[0..2].copy_from_slice(&f16b(d));
             blk[2..4].copy_from_slice(&f16b(0.05 + (bi % 5) as f32 * 0.015));
         }
-        // Legacy 32-block family + Q2_0 (64-element, 18-byte): `d` always leads; the `_1` twins
-        // carry an additive (signed) min right after it. Q8_0/Q4_0/Q5_0/IQ4_NL/Q2_0 are
-        // single-scale.
-        DType::Q8_0 | DType::Q4_0 | DType::Q5_0 | DType::Iq4Nl | DType::Q2_0 => {
+        // Legacy 32-block family + Q2_0 (64-element, 18-byte) + IQ4_XS (256-element, 136-byte):
+        // `d` always leads; the `_1` twins carry an additive (signed) min right after it.
+        // Q8_0/Q4_0/Q5_0/IQ4_NL/IQ4_XS/Q2_0 are single-scale.
+        DType::Q8_0 | DType::Q4_0 | DType::Q5_0 | DType::Iq4Nl | DType::Iq4Xs | DType::Q2_0 => {
             blk[0..2].copy_from_slice(&f16b(d));
         }
         DType::Q4_1 | DType::Q5_1 => {
@@ -101,6 +101,7 @@ fn mmv_row1_matches_mrow_row0_exact() {
         DType::Q4_1,
         DType::Q5_1,
         DType::Iq4Nl,
+        DType::Iq4Xs,
         DType::Q2_0,
     ] {
         for &(in_f, out_f) in &shapes {

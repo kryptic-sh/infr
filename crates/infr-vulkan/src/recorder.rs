@@ -3410,7 +3410,8 @@ impl<'a> Recorder<'a> {
         self.dispatch(kern, &bufs, 1, &push, groups);
     }
 
-    /// int8 cooperative-matrix prefill GEMM for a K-quant, `Q2_0`, `Q8_0`, `Q4_0` or `Q4_1` weight
+    /// int8 cooperative-matrix prefill GEMM for a K-quant, `Q2_0`, `IQ4_NL`, `IQ4_XS`, `Q8_0`,
+    /// `Q4_0` or `Q4_1` weight
     /// (`native_gemm_i8cm_kq.comp`): `c[m, n] = qa·Wᵀ` with `qa`/`dact`/`sact` from
     /// [`Self::quant_q8`] and the weight read by its 64-bit device address `w_addr` from element
     /// `w_base`. Writes only the `m` real rows of `c`. The adapter dispatches it only once the
@@ -3436,7 +3437,10 @@ impl<'a> Recorder<'a> {
             crate::gemm::native_gemm_i8cm_kq_spv(dtype, tile, self.be.i8cm_build_layout())
                 .unwrap_or_else(|| panic!("matmul_i8cm_kq: no int8 coopmat build for {dtype:?}"));
         let block_align = match dtype {
-            infr_core::DType::Q8_0 | infr_core::DType::Q4_0 | infr_core::DType::Q4_1 => 32,
+            infr_core::DType::Q8_0
+            | infr_core::DType::Q4_0
+            | infr_core::DType::Q4_1
+            | infr_core::DType::Iq4Nl => 32,
             infr_core::DType::Q2_0 => 64,
             _ => 256,
         };

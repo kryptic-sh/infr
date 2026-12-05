@@ -1,6 +1,6 @@
-//! GPU↔host parity for the legacy 32-element (`Q8_0`, `Q4_0`, `Q4_1`) int8 cooperative-matrix
-//! prefill GEMMs (`native_gemm_i8cm_kq.comp` with `-DFMT_Q8_0`, `-DFMT_Q4_0`, `-DFMT_Q4_1`, both
-//! `_l` and `_m` tile geometries).
+//! GPU↔host parity for the legacy 32-element (`Q8_0`, `Q4_0`, `Q4_1`) and IQ4 (`IQ4_NL`, `IQ4_XS`)
+//! int8 cooperative-matrix prefill GEMMs (`native_gemm_i8cm_kq.comp`, both `_l` and `_m` tile
+//! geometries).
 //!
 //! Drives `Op::Linear` through `Backend::compile` + `Backend::execute` on a `VulkanBackend`
 //! whose int8 cooperative-matrix tier is armed (`VulkanBackend::i8cm_kq_ready`), verifying:
@@ -31,15 +31,14 @@ impl Rng {
     }
 }
 
-/// Synthetic valid `Q8_0` / `Q4_0` / `Q4_1` bank with small f16 scales (and realistic negative
-/// additive `m` for `Q4_1`).
+/// Synthetic valid `Q8_0` / `Q4_0` / `Q4_1` / `IQ4_NL` / `IQ4_XS` bank with small f16 scales (and
+/// realistic negative additive `m` for `Q4_1`).
 fn synth_legacy(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
     let (epb, bpb) = infr_gguf::block_layout(dt);
-    assert_eq!(epb, 32);
-    assert_eq!(n_elems % 32, 0);
+    assert_eq!(n_elems % epb, 0);
     let mut rng = Rng(seed);
-    let mut out = Vec::with_capacity(n_elems / 32 * bpb);
-    for _ in 0..n_elems / 32 {
+    let mut out = Vec::with_capacity(n_elems / epb * bpb);
+    for _ in 0..n_elems / epb {
         let df = 0.004 + (rng.byte() as f32) * 1e-5;
         let d = half::f16::from_f32(df).to_le_bytes();
         match dt {
@@ -47,7 +46,7 @@ fn synth_legacy(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
                 out.extend_from_slice(&d);
                 out.extend((0..32).map(|_| rng.byte()));
             }
-            DType::Q4_0 => {
+            DType::Q4_0 | DType::Iq4Nl => {
                 out.extend_from_slice(&d);
                 out.extend((0..16).map(|_| rng.byte()));
             }
@@ -56,6 +55,10 @@ fn synth_legacy(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
                 out.extend_from_slice(&d);
                 out.extend_from_slice(&m);
                 out.extend((0..16).map(|_| rng.byte()));
+            }
+            DType::Iq4Xs => {
+                out.extend_from_slice(&d);
+                out.extend((0..134).map(|_| rng.byte()));
             }
             other => panic!("unexpected dtype {other:?}"),
         }
@@ -262,6 +265,7 @@ fn i8cm_legacy_tiles_and_odd_k_match_cpu() {
         (DType::Q8_0, "native_gemm_i8cm_q8_0"),
         (DType::Q4_0, "native_gemm_i8cm_q4_0"),
         (DType::Q4_1, "native_gemm_i8cm_q4_1"),
+        (DType::Iq4Nl, "native_gemm_i8cm_iq4_nl"),
     ] {
         // 1. Medium tile (`_m`, 64×64, BK_STEP=4): partial M (97), K=256, N=128.
         run_case(&be, dt, "m_partial", 97, 256, 128, 0, ExpectTile::M, 1);
@@ -302,4 +306,53 @@ fn i8cm_legacy_tiles_and_odd_k_match_cpu() {
             "expected {m_prefix} in built kernels: {names:?}"
         );
     }
+
+    // IQ4_XS (256-element superblocks): `_m` with partial M + non-zero w_off=256, and `_l` with
+    // CU-scaled N.
+    run_case(
+        &be,
+        DType::Iq4Xs,
+        "m_partial",
+        97,
+        256,
+        128,
+        0,
+        ExpectTile::M,
+        1,
+    );
+    run_case(
+        &be,
+        DType::Iq4Xs,
+        "m_w_off256",
+        64,
+        512,
+        64,
+        256,
+        ExpectTile::M,
+        2,
+    );
+    run_case(
+        &be,
+        DType::Iq4Xs,
+        "l_filled",
+        m_large,
+        256,
+        n_large,
+        256,
+        ExpectTile::L,
+        3,
+    );
+    let names = be.built_kernel_names();
+    assert!(
+        names
+            .iter()
+            .any(|s| s.starts_with("native_gemm_i8cm_iq4_xs_l")),
+        "expected native_gemm_i8cm_iq4_xs_l in built kernels: {names:?}"
+    );
+    assert!(
+        names
+            .iter()
+            .any(|s| s.starts_with("native_gemm_i8cm_iq4_xs_m")),
+        "expected native_gemm_i8cm_iq4_xs_m in built kernels: {names:?}"
+    );
 }

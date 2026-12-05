@@ -615,7 +615,7 @@ pub(crate) fn native_mmv_spv(
 /// (-DOUTS4), `m4` = the rows<=4 MR specialization (-DMRV=4), `res` = the fused-residual decode
 /// build (-DUSE_RES) — build-declared ONLY at `m4 = true` (the decode Linear+Add fusion always
 /// dispatches this shader at `rows = 1`; see [`crate::recorder::Recorder::linear_mmv_mrow`]'s
-/// doc) and NEVER for `Iq4Xs` (no `-DUSE_RES` build exists for that dtype in this family). Callers
+/// doc). Callers
 /// select through [`crate::recorder::mmv_mrow_variant`], which applies the layout knobs. `res =
 /// true` is load-bearing for [`crate::recorder::Recorder::linear_mmv_mrow_at`]'s residual
 /// path, not just a parity-test convenience.
@@ -655,6 +655,8 @@ pub(crate) fn native_mmv_mrow_variant_spv(
         (Iq4Xs, false, true, false) => v!("native_mmv_mrow_iq4xs_m4"),
         (Iq4Xs, true, false, false) => v!("native_mmv_mrow_iq4xs_o4"),
         (Iq4Xs, true, true, false) => v!("native_mmv_mrow_iq4xs_o4_m4"),
+        (Iq4Xs, false, true, true) => v!("native_mmv_mrow_iq4xs_m4_res"),
+        (Iq4Xs, true, true, true) => v!("native_mmv_mrow_iq4xs_o4_m4_res"),
         (Q2K, false, false, false) => v!("native_mmv_mrow_q2k"),
         (Q2K, false, true, false) => v!("native_mmv_mrow_q2k_m4"),
         (Q2K, true, false, false) => v!("native_mmv_mrow_q2k_o4"),
@@ -1489,9 +1491,9 @@ impl I8cmTile {
     }
 }
 
-/// SPIR-V for the int8 cooperative-matrix K-quant / `Q2_0` / legacy (`Q8_0`, `Q4_0`, `Q4_1`)
-/// prefill GEMM (`native_gemm_i8cm_kq.comp`): `(kernel cache name, spv)` for `dtype` at `tile` in
-/// the build that reads `layout`, `None` for a dtype it has no build for.
+/// SPIR-V for the int8 cooperative-matrix K-quant / `Q2_0` / `IQ4_NL` / `IQ4_XS` / legacy
+/// (`Q8_0`, `Q4_0`, `Q4_1`) prefill GEMM (`native_gemm_i8cm_kq.comp`): `(kernel cache name, spv)`
+/// for `dtype` at `tile` in the build that reads `layout`, `None` for a dtype it has no build for.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn native_gemm_i8cm_kq_spv(
     dtype: infr_core::DType,
@@ -1519,6 +1521,10 @@ pub(crate) fn native_gemm_i8cm_kq_spv(
         (Q4_0, I8cmTile::M) => spv!("native_gemm_i8cm_q4_0_m"),
         (Q4_1, I8cmTile::L) => spv!("native_gemm_i8cm_q4_1_l"),
         (Q4_1, I8cmTile::M) => spv!("native_gemm_i8cm_q4_1_m"),
+        (Iq4Nl, I8cmTile::L) => spv!("native_gemm_i8cm_iq4_nl_l"),
+        (Iq4Nl, I8cmTile::M) => spv!("native_gemm_i8cm_iq4_nl_m"),
+        (Iq4Xs, I8cmTile::L) => spv!("native_gemm_i8cm_iq4_xs_l"),
+        (Iq4Xs, I8cmTile::M) => spv!("native_gemm_i8cm_iq4_xs_m"),
         _ => return None,
     })
 }
@@ -4813,6 +4819,8 @@ mod tests {
             (infr_core::DType::Q8_0, "Q8_0"),
             (infr_core::DType::Q4_0, "Q4_0"),
             (infr_core::DType::Q4_1, "Q4_1"),
+            (infr_core::DType::Iq4Nl, "IQ4_NL"),
+            (infr_core::DType::Iq4Xs, "IQ4_XS"),
         ] {
             for tile in [I8cmTile::L, I8cmTile::M] {
                 let (name, _) = native_gemm_i8cm_kq_spv(dtype, tile, I8cmLayout::Rdna3Interleaved)
@@ -4843,7 +4851,7 @@ mod tests {
     /// shader, a twin wired to the wrong file) would read the wrong rows on RDNA4.
     #[test]
     fn i8cm_layout_builds_are_distinct() {
-        use infr_core::DType::{Q2_0, Q4K, Q4_0, Q4_1, Q5K, Q6K, Q8_0};
+        use infr_core::DType::{Iq4Nl, Iq4Xs, Q2_0, Q4K, Q4_0, Q4_1, Q5K, Q6K, Q8_0};
         let (r, g) = (I8cmLayout::Rdna3Interleaved, I8cmLayout::Gfx12Blocked);
         let mut pairs = vec![
             (native_gemm_i8cm_q8_0_spv(r), native_gemm_i8cm_q8_0_spv(g)),
@@ -4856,7 +4864,7 @@ mod tests {
                 native_gemm_i8cm_q8_0_rowscale_spv(g),
             ),
         ];
-        for dt in [Q4K, Q5K, Q6K, Q2_0, Q8_0, Q4_0, Q4_1] {
+        for dt in [Q4K, Q5K, Q6K, Q2_0, Q8_0, Q4_0, Q4_1, Iq4Nl, Iq4Xs] {
             for tile in [I8cmTile::L, I8cmTile::M] {
                 pairs.push((
                     native_gemm_i8cm_kq_spv(dt, tile, r).expect("build"),

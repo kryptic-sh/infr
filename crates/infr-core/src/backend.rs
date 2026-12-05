@@ -71,11 +71,11 @@ pub struct Capabilities {
     /// f8 (== fp8, E4M3/E5M2) storage/convert support (`VK_EXT_shader_float8`-class). infr has no
     /// scalar f8 math path today; this exists for symmetry / future use. False on RDNA3.
     pub f8: bool,
-    /// The (M,N,K) tile the cooperative-matrix unit accepts for f8 (E4M3/E5M2) A/B components —
-    /// the fp8 coopmat GEMM tier. Detected by enumerating the device's coopmat configs; NOT a
-    /// subset of `coopmat_f16` (a unit can do f16 components but not f8). Only
-    /// [`COOPMAT_TILE_16`] is ever selected (no f8 8x8x16 kernels exist). `None` on all
-    /// pre-RDNA4/pre-Ada HW.
+    /// The (M,N,K) tile the cooperative-matrix unit accepts for f8 (E4M3) A/B components —
+    /// the fp8 coopmat GEMM tier (`native_gemm_f8cm_q8_0.comp` declares `floate4m3_t` operands).
+    /// Detected by enumerating the device's coopmat configs; NOT a subset of `coopmat_f16` (a unit
+    /// can do f16 components but not f8). Only [`COOPMAT_TILE_16`] is ever selected (no f8 8x8x16
+    /// kernels exist). `None` on all pre-RDNA4/pre-Ada HW.
     pub coopmat_f8: Option<(u32, u32, u32)>,
     /// i8 (== int8) storage & math in shaders (`shaderInt8`) — the scalar integer path.
     pub i8: bool,
@@ -101,11 +101,25 @@ pub struct Capabilities {
     /// bf16 (bfloat16) scalar storage/convert support (`VK_KHR_shader_bfloat16`-class). Distinct
     /// from `f16` (IEEE half): same 16 bits but 8 exponent / 7 mantissa. False on RDNA3.
     pub bf16: bool,
+    /// Hardware-accelerated bfloat16 dot-product (`VK_KHR_shader_bfloat16`'s
+    /// `shaderBFloat16DotProduct` feature). Distinct from scalar `bf16` and `coopmat_bf16`.
+    /// False on pre-RDNA4/pre-Ada hardware.
+    pub bf16_dot: bool,
     /// The (M,N,K) tile the cooperative-matrix unit accepts for bf16 components
     /// (bf16×bf16→bf16/f32). Enumerated from the device's coopmat config list (raw
     /// `VK_COMPONENT_TYPE_BFLOAT16_KHR`, confirmed on RDNA4/Navi44). NOT a subset of
     /// `coopmat_f16`. Only [`COOPMAT_TILE_16`] is ever selected. `None` on all pre-RDNA4 HW.
     pub coopmat_bf16: Option<(u32, u32, u32)>,
+    /// `VK_NV_cooperative_matrix2` passed the full feature + flexible-dimensions gate (all seven
+    /// coopmat2 feature bits, `bufferDeviceAddress`, workgroup-scope fp16×fp16→fp16/fp32 flexible
+    /// tiles at 128 and 256 invocations, `maxDimension >= 512`, and usable
+    /// `VK_KHR_cooperative_matrix`). False on devices without qualifying coopmat2 support (or when
+    /// coopmat is masked off).
+    pub coopmat2: bool,
+    /// `VK_NV_cooperative_vector` (`cooperativeVector` feature bit) — hardware cooperative-vector
+    /// matrix-vector multiply-accumulate (`coopVecMatMulAddNV`) for small-batch / decode GEMV.
+    /// False on devices that do not advertise the extension or leave `cooperativeVector` false.
+    pub coopvec: bool,
     /// Supported subgroup-size range (`VkPhysicalDeviceSubgroupSizeControlProperties`). The coopmat
     /// GEMM pins `requiredSubgroupSize = 32` (RDNA3 wave32); a device whose range excludes 32 can't
     /// run the pinned kernel and must fall back to a non-pinned variant. `(0, 0)` =
@@ -124,6 +138,9 @@ pub struct Capabilities {
     /// back to 32.
     /// 0 on backends without subgroup pinning (CPU/Metal — the field gates Vulkan shader picks).
     pub sg_pref: u32,
+    /// `VK_KHR_shader_subgroup_rotate` (core in Vulkan 1.4, `shaderSubgroupRotate` feature bit) —
+    /// hardware subgroup rotate instructions (`subgroupRotate`) for warp reductions and shuffles.
+    pub subgroup_rotate: bool,
     /// `VkPhysicalDeviceProperties.deviceType == INTEGRATED_GPU` — an iGPU/APU sharing the CPU's
     /// memory controller and carrying one to two ORDERS OF MAGNITUDE less compute than the
     /// discrete cards every dispatch shape here is tuned for (a Ryzen 9950X3D's RDNA2 iGPU is

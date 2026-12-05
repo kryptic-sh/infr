@@ -3203,22 +3203,26 @@ impl VulkanBackend {
         // f8 (== fp8, E4M3/E5M2) storage/convert support. ash 0.38 has no constant for the ext, so
         // match the raw name. Absent on RDNA3 → caps.f8 false.
         let has_f8_ext = has_ext(c"VK_EXT_shader_float8");
-        // bf16 (bfloat16) storage/convert. ash 0.38 has no constant for the ext → match the raw
-        // name. Absent on RDNA3 → caps.bf16 false; present on RDNA4/Navi44.
+        // bf16 (bfloat16) storage/convert/dot. ash 0.38 has no constant for the ext → match the
+        // raw name. Absent on RDNA3 → caps.bf16 / caps.bf16_dot false; present on RDNA4/Navi44.
         let has_bf16_ext = has_ext(c"VK_KHR_shader_bfloat16");
-        // …and their FEATURE bits, which ash 0.38 also has no struct for (see `vkext`). These two
-        // were the only capabilities here gated on an extension string alone; the kernels that use
-        // them declare `bfloat16_t` / `floate4m3_t` coopmat operands, which the spec requires the
-        // matching feature to be enabled for — so "the string was present" was never the same claim
-        // as "the device will run it". Skipped entirely (all-false) unless the extension is
-        // advertised: chaining a struct a driver does not know is UB.
-        // UNEXERCISED ON THIS HARDWARE — RDNA3 advertises neither extension (see the module doc).
+        // Hardware cooperative-vector GEMV (`VK_NV_cooperative_vector`, Ada/Blackwell).
+        let has_coopvec_ext = has_ext(c"VK_NV_cooperative_vector");
+        // Hardware subgroup rotate (`VK_KHR_shader_subgroup_rotate`, promoted to Vulkan 1.4 core).
+        // Because this backend creates a Vulkan 1.3 instance, the extension string is still
+        // required when enabling the feature struct on the logical device.
+        let has_subgroup_rotate_ext = has_ext(c"VK_KHR_shader_subgroup_rotate");
+        // …and their FEATURE bits, which ash 0.38 also has no struct for (see `vkext`). Skipped
+        // individually (leaving their fields false) unless the matching extension is advertised:
+        // chaining a struct a driver does not know is UB.
         let post_ash = unsafe {
             crate::vkext::query_post_ash_features(
                 instance,
                 physical_device,
                 has_bf16_ext,
                 has_f8_ext,
+                has_coopvec_ext,
+                has_subgroup_rotate_ext,
             )
         };
         let has_subgroup_ext = has_ext(c"VK_KHR_shader_subgroup_extended_types");
@@ -3517,26 +3521,15 @@ impl VulkanBackend {
                 .map(|&(m, n, k, ..)| (m, n, k)),
             cm8_env,
         );
-        // Extension-added ComponentTypeKHR raw values (ash 0.38 predates these variants, so match by
-        // raw i32). CONFIRMED on RDNA4/Navi44 via INFR_DEBUG_COOPMAT — all CORE types are 0..=10
-        // (FLOAT16=0/FLOAT32=1/SINT8=3/UINT8=7/…), these are the KHR-standard ext values:
-        const CT_E4M3: i32 = 1_000_491_002; // VK_COMPONENT_TYPE_FLOAT_E4M3_KHR
-        const CT_E5M2: i32 = 1_000_491_003; // VK_COMPONENT_TYPE_FLOAT_E5M2_KHR
-        const CT_BF16: i32 = 1_000_141_000; // VK_COMPONENT_TYPE_BFLOAT16_KHR
-        let is_f8 = |t: i32| t == CT_E4M3 || t == CT_E5M2;
-        // f8 coopmat: configs with fp8 (E4M3/E5M2) A AND B operands, 16x16x16 ONLY (no f8 shader
-        // exists at any other shape → `allow_8x8x16 = false`). Uses the KHR-standard fp8 raw
-        // values (confirmed on RDNA4) rather than the older `>= 1e9` heuristic, which also
-        // matched bf16 (`CT_BF16` is ext-range too) and would false-positive f8 on a bf16-only
-        // unit. Also requires the float8 storage ext. NEVER Some on RDNA3 (enumerates no fp8
-        // config).
-        let coopmat_f8 = crate::caps::select_coopmat_shape(
+        // f8 coopmat: configs with fp8 E4M3 A AND B operands, 16x16x16 ONLY (`native_gemm_f8cm_q8_0`
+        // declares `floate4m3_t` operands, so E5M2-only configs are rejected by
+        // `select_coopmat_f8_shape`). Also requires the float8 extension + feature bit. NEVER Some
+        // on RDNA3 (enumerates no fp8 config).
+        let coopmat_f8 = crate::caps::select_coopmat_f8_shape(
             coopmat_configs
                 .iter()
                 .filter(trusted)
-                .filter(|&&(_, _, _, a, b, _, _)| is_f8(a.as_raw()) && is_f8(b.as_raw()))
-                .map(|&(m, n, k, ..)| (m, n, k)),
-            false,
+                .map(|&(m, n, k, a, b, _, _)| (m, n, k, a.as_raw(), b.as_raw())),
         )
         // The shader declares `floate4m3_t` coopmat operands, so the tier needs the extension AND
         // `shaderFloat8CooperativeMatrix` — not merely an enumerated fp8 config.
@@ -3547,7 +3540,9 @@ impl VulkanBackend {
             coopmat_configs
                 .iter()
                 .filter(trusted)
-                .filter(|&&(_, _, _, a, b, _, _)| a.as_raw() == CT_BF16 && b.as_raw() == CT_BF16)
+                .filter(|&&(_, _, _, a, b, _, _)| {
+                    a.as_raw() == crate::caps::CT_BF16 && b.as_raw() == crate::caps::CT_BF16
+                })
                 .map(|&(m, n, k, ..)| (m, n, k)),
             false,
         )
@@ -3620,6 +3615,16 @@ impl VulkanBackend {
         // logical device even if int8 configs were enumerated, so this is a real dependency, not
         // just symmetry with coopmat_f8 above. `!coopmat`/`!f16` drop it too.
         let coopmat_i8 = coopmat_i8.filter(|_| has_coop_matrix);
+        // Scalar/dot post-ash capabilities (independent of coopmat, so masking coopmat off still
+        // keeps scalar/dot bf16 and f8 enabled when supported by the device).
+        let has_bf16 = has_bf16_ext && post_ash.bf16_type;
+        let has_bf16_dot = has_bf16_ext && post_ash.bf16_dot;
+        let has_f8 = has_f8_ext && post_ash.f8;
+        let has_coopmat2 = coopmat2.is_ok() && has_coop_matrix;
+        let has_coopvec = has_coopvec_ext && post_ash.coopvec;
+        let has_subgroup_rotate = has_subgroup_rotate_ext && post_ash.subgroup_rotate;
+        let enable_bf16_ext = has_bf16 || has_bf16_dot || coopmat_bf16.is_some();
+        let enable_f8_ext = has_f8 || coopmat_f8.is_some();
         // Packed i8 dot (dp4a): requires extension, feature bit, AND hardware acceleration
         // (`integerDotProduct4x8BitPackedSignedAccelerated`) — software-emulated paths are slower
         // than native float and are treated as unavailable.
@@ -3685,16 +3690,24 @@ impl VulkanBackend {
         if has_i8_dot {
             ext_ptrs.push(c"VK_KHR_shader_integer_dot_product".as_ptr());
         }
-        // bf16/fp8: enabled ONLY when the coopmat tier that needs them survived the selection
-        // above, since that tier's shaders are the only code here declaring `bfloat16_t` /
-        // `floate4m3_t`. The matching feature structs are chained into `device_ci` below — a
-        // SPIR-V module using those types with the feature un-enabled violates its VUID, which is
-        // the gap the extension-string-only gate left. Never taken on this box (no such device).
-        if coopmat_bf16.is_some() {
+        // bf16/fp8: enabled whenever ANY scalar, dot, or coopmat feature bit for the extension is
+        // supported (decoupled from coopmat_* so scalar/dot kernels can key off `caps.bf16` /
+        // `caps.bf16_dot` / `caps.f8` without VUID violations). The matching feature structs are
+        // chained into `device_ci` below with only the active bits set.
+        if enable_bf16_ext {
             ext_ptrs.push(c"VK_KHR_shader_bfloat16".as_ptr());
         }
-        if coopmat_f8.is_some() {
+        if enable_f8_ext {
             ext_ptrs.push(c"VK_EXT_shader_float8".as_ptr());
+        }
+        if has_coopmat2 {
+            ext_ptrs.push(c"VK_NV_cooperative_matrix2".as_ptr());
+        }
+        if has_coopvec {
+            ext_ptrs.push(c"VK_NV_cooperative_vector".as_ptr());
+        }
+        if has_subgroup_rotate {
+            ext_ptrs.push(c"VK_KHR_shader_subgroup_rotate".as_ptr());
         }
         // External-memory fd ops + dma-buf handle type for the cross-device P2P transport (gated —
         // see the probe above). `VK_KHR_external_memory` itself is core in 1.1 and needs no enable.
@@ -3937,16 +3950,38 @@ impl VulkanBackend {
         if has_device_fault {
             device_ci = device_ci.push_next(&mut fault_ci);
         }
-        // The two post-ash feature structs (see `vkext`): chained by hand, asking for exactly the
-        // bits the device reported, and only when their tier is live. Both must outlive
-        // `create_device`, which the block below guarantees.
-        let mut bf16_ci = crate::vkext::ShaderBfloat16Features::enable(&post_ash);
-        let mut f8_ci = crate::vkext::ShaderFloat8Features::enable(&post_ash);
-        if coopmat_bf16.is_some() {
+        // Post-ash feature structs (see `vkext`): chained by hand, asking for only the bits that
+        // survived capability selection and masking (so masking coopmat off never requests
+        // `shader*CooperativeMatrix` without `VK_KHR_cooperative_matrix`). All structs must
+        // outlive `create_device`, which the block below guarantees.
+        let post_ash_enable = crate::vkext::PostAshFeatures {
+            bf16_type: has_bf16,
+            bf16_dot: has_bf16_dot,
+            bf16_coopmat: coopmat_bf16.is_some(),
+            f8: has_f8,
+            f8_coopmat: coopmat_f8.is_some(),
+            coopvec: has_coopvec,
+            subgroup_rotate: has_subgroup_rotate,
+        };
+        let mut bf16_ci = crate::vkext::ShaderBfloat16Features::enable(&post_ash_enable);
+        let mut f8_ci = crate::vkext::ShaderFloat8Features::enable(&post_ash_enable);
+        let mut coopmat2_ci = crate::vkext::Coopmat2FeaturesNv::enable_all();
+        let mut coopvec_ci = crate::vkext::CooperativeVectorFeaturesNv::enable(&post_ash_enable);
+        let mut sgrot_ci = crate::vkext::ShaderSubgroupRotateFeatures::enable(&post_ash_enable);
+        if enable_bf16_ext {
             unsafe { crate::vkext::chain_into_device_ci(&mut device_ci, &mut bf16_ci) };
         }
-        if coopmat_f8.is_some() {
+        if enable_f8_ext {
             unsafe { crate::vkext::chain_into_device_ci(&mut device_ci, &mut f8_ci) };
+        }
+        if has_coopmat2 {
+            unsafe { crate::vkext::chain_into_device_ci(&mut device_ci, &mut coopmat2_ci) };
+        }
+        if has_coopvec {
+            unsafe { crate::vkext::chain_into_device_ci(&mut device_ci, &mut coopvec_ci) };
+        }
+        if has_subgroup_rotate {
+            unsafe { crate::vkext::chain_into_device_ci(&mut device_ci, &mut sgrot_ci) };
         }
 
         let device = unsafe { instance.create_device(physical_device, &device_ci, None) }
@@ -3984,18 +4019,22 @@ impl VulkanBackend {
             f16: has_f16,
             coopmat_f16,
             // Extension AND feature bit, like every other capability here (see `vkext`).
-            f8: has_f8_ext && post_ash.f8,
+            f8: has_f8,
             coopmat_f8,
             i8: has_int8,
             // The tuning was resolved from facts that do not include this capability
             // (`DeviceFacts::dot_accelerated` is the driver's report), so no cycle.
             i8_dot: i8_dot_in_use(has_i8_dot, &tuned),
             coopmat_i8,
-            bf16: has_bf16_ext && post_ash.bf16_type,
+            bf16: has_bf16,
+            bf16_dot: has_bf16_dot,
             coopmat_bf16,
+            coopmat2: has_coopmat2,
+            coopvec: has_coopvec,
             subgroup_min,
             subgroup_max,
             sg_pref,
+            subgroup_rotate: has_subgroup_rotate,
             integrated,
             compute_units,
             default_ubatch: Some(tuned.submit_ubatch_rows),
@@ -4052,21 +4091,25 @@ impl VulkanBackend {
             (_, used) => yn(used),
         };
         tracing::info!(
-            "[infr] GPU: {} | {:?}/{} | f16:{} f16cm:{} bf16:{} bf16cm:{} f8:{} f8cm:{} i8:{} \
-             i8dot:{} i8cm:{} cm2:{} subgroup:{}-{} sgp:{} cores:{} shared:{}KB tune:{}",
+            "[infr] GPU: {} | {:?}/{} | f16:{} f16cm:{} bf16:{} bf16dot:{} bf16cm:{} f8:{} \
+             f8cm:{} i8:{} i8dot:{} i8cm:{} cm2:{} cvec:{} sgrot:{} subgroup:{}-{} sgp:{} \
+             cores:{} shared:{}KB tune:{}",
             caps.name,
             device_arch,
             driver_label,
             yn(caps.f16),
             yn(caps.f16_coopmat()),
             yn(caps.bf16),
+            yn(caps.bf16_dot),
             yn(caps.bf16_coopmat()),
             yn(caps.f8),
             yn(caps.f8_coopmat()),
             yn(caps.i8),
             i8_dot_banner,
             yn(caps.i8_coopmat()),
-            yn(coopmat2.is_ok()),
+            yn(caps.coopmat2),
+            yn(caps.coopvec),
+            yn(caps.subgroup_rotate),
             caps.subgroup_min,
             caps.subgroup_max,
             caps.sg_pref,
@@ -6801,29 +6844,14 @@ impl Backend for VulkanBackend {
     }
 }
 
-// ── VK_NV_cooperative_matrix2 structs (ash 0.38 has no bindings for this extension) ──────────────
-// Field order, types and `sType` values transcribed from the locally installed
-// /usr/include/vulkan/vulkan_core.h. `#[repr(C)]` and the field ORDER are the driver ABI — do not
-// reorder. Nothing here is ever chained unless the device advertises the extension (see
-// `probe_coopmat2`), because chaining a struct a driver does not know is undefined behaviour.
+// ── VK_NV_cooperative_matrix2 property structs (ash 0.38 has no bindings for this extension) ───
+// Feature struct (`Coopmat2FeaturesNv`) lives in `vkext.rs` alongside the other post-ash feature
+// structs. Field order, types and `sType` values transcribed from `vulkan_core.h`. `#[repr(C)]`
+// and field ORDER are the driver ABI — do not reorder. Nothing here is ever chained unless the
+// device advertises the extension (see `probe_coopmat2`).
 
-const ST_COOPMAT2_FEATURES_NV: i32 = 1_000_593_000;
 const ST_COOPMAT2_FLEXIBLE_DIMENSIONS_NV: i32 = 1_000_593_001;
 const ST_COOPMAT2_PROPERTIES_NV: i32 = 1_000_593_002;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Coopmat2FeaturesNv {
-    s_type: vk::StructureType,
-    p_next: *mut std::ffi::c_void,
-    workgroup_scope: vk::Bool32,
-    flexible_dimensions: vk::Bool32,
-    reductions: vk::Bool32,
-    conversions: vk::Bool32,
-    per_element_operations: vk::Bool32,
-    tensor_addressing: vk::Bool32,
-    block_loads: vk::Bool32,
-}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -6887,17 +6915,7 @@ fn probe_coopmat2(
 
     // Feature bits. ash cannot `push_next` a struct it has no `Extends` impl for, so splice it in
     // as the chain head by raw pointer — `p_next` is a public field in ash 0.38.
-    let mut feats = Coopmat2FeaturesNv {
-        s_type: vk::StructureType::from_raw(ST_COOPMAT2_FEATURES_NV),
-        p_next: std::ptr::null_mut(),
-        workgroup_scope: vk::FALSE,
-        flexible_dimensions: vk::FALSE,
-        reductions: vk::FALSE,
-        conversions: vk::FALSE,
-        per_element_operations: vk::FALSE,
-        tensor_addressing: vk::FALSE,
-        block_loads: vk::FALSE,
-    };
+    let mut feats = crate::vkext::Coopmat2FeaturesNv::default();
     let mut feat2 = vk::PhysicalDeviceFeatures2::default();
     feats.p_next = feat2.p_next;
     feat2.p_next = std::ptr::addr_of_mut!(feats).cast();

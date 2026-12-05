@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::backend::Capabilities` has four new public `bool` fields**:
+  `bf16_dot` (`VK_KHR_shader_bfloat16`'s `shaderBFloat16DotProduct`), `coopmat2`
+  (`VK_NV_cooperative_matrix2` passing the full feature and flexible-dimensions
+  gate), `coopvec` (`VK_NV_cooperative_vector`'s `cooperativeVector`), and
+  `subgroup_rotate` (`VK_KHR_shader_subgroup_rotate`'s `shaderSubgroupRotate`,
+  core in Vulkan 1.4). `Default` gives `false` for each, so a struct literal
+  that names every field no longer compiles.
 - **`infr_core::backend::Capabilities` has a new public field,
   `default_ubatch: Option<usize>`** (the backend's default prefill chunk height;
   `Default` gives `None`), so a struct literal that names every field no longer
@@ -86,6 +93,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Next-gen Vulkan hardware capability probes (`infr_core::Capabilities` +
+  `infr-vulkan` `vkext.rs` / `lib.rs`)**: probes and enables on `VkDevice` when
+  supported (never chaining unrecognized structs) `shaderBFloat16DotProduct`
+  (`Capabilities::bf16_dot`), `VK_NV_cooperative_matrix2`
+  (`Capabilities::coopmat2`, gated by `check_coopmat2_support` and
+  `has_coop_matrix`), `VK_NV_cooperative_vector` (`Capabilities::coopvec`,
+  enabling `cooperativeVector` only), and `VK_KHR_shader_subgroup_rotate`
+  (`Capabilities::subgroup_rotate`, enabling `shaderSubgroupRotate` only).
+  Surfaces all four in the Vulkan startup banner (`bf16dot:y/n`, `cm2:y/n`,
+  `cvec:y/n`, `sgrot:y/n`).
 - **Vulkan `Q3_K` and `Q2_K` int8 cooperative-matrix prefill GEMM (`FMT_Q3K`,
   `FMT_Q2K` in `kq_stage.glsl` / `native_gemm_i8cm_kq.comp`)**: adds the 8
   `native_gemm_i8cm_{q3k,q2k}_{l,m}{,_gfx12}` SPIR-V builds (`Q3_K` 110-byte
@@ -991,6 +1008,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Vulkan `VK_KHR_shader_bfloat16` / `VK_EXT_shader_float8` device enablement
+  and E4M3-only `coopmat_f8` selection (`infr-vulkan`)**: decoupled
+  `VK_KHR_shader_bfloat16` and `VK_EXT_shader_float8` extension + feature-struct
+  enablement on `VkDevice` from `coopmat_bf16.is_some()` /
+  `coopmat_f8.is_some()` so scalar/dot `bf16` (`caps.bf16`, `caps.bf16_dot`) and
+  `f8` (`caps.f8`) capabilities are genuinely enabled on the logical device
+  without requesting `shader*CooperativeMatrix` when cooperative matrix is
+  masked off; tightened `coopmat_f8` (`caps::select_coopmat_f8_shape`) to
+  require `VK_COMPONENT_TYPE_FLOAT8_E4M3_EXT` on both A and B operands (matching
+  `native_gemm_f8cm_q8_0.comp`'s `floate4m3_t`) instead of accepting E5M2-only
+  or mixed configs.
 - **Vulkan decode split-K attention no longer overruns `attn_decode.comp`'s
   `sc[GQA_G * 512]` shared-memory slab past 16k context (`kv_len >= 16416`,
   clearing `B-MX550-GEMMA3-16K-LOST`).** Raising the split-K ceiling from 512 to

@@ -1,21 +1,20 @@
 //! Feature structs for Vulkan extensions that ash 0.38 (headers 1.3.281) predates.
 //!
-//! Two of the extensions this backend probes — `VK_KHR_shader_bfloat16` and `VK_EXT_shader_float8`
-//! — shipped after ash's pinned headers, so ash has no type, no `StructureType` constant, and no
-//! `ExtendsPhysicalDeviceFeatures2` impl for them. That is why they were the only two capabilities
-//! gated on the extension STRING alone, while every other one here is gated on extension AND
-//! feature bit AND the feature actually being enabled on the device.
+//! Several extensions this backend probes — `VK_KHR_shader_bfloat16`, `VK_EXT_shader_float8`,
+//! `VK_NV_cooperative_matrix2`, `VK_NV_cooperative_vector`, and `VK_KHR_shader_subgroup_rotate`
+//! (core in Vulkan 1.4) — shipped after ash's pinned headers, so ash has no type, no
+//! `StructureType` constant, and no `ExtendsPhysicalDeviceFeatures2` / `ExtendsDeviceCreateInfo`
+//! impl for them.
 //!
-//! This module supplies the missing halves: the structs are transcribed from the system Vulkan
-//! headers (`/usr/include/vulkan/vulkan_core.h`, `VkPhysicalDeviceShaderBfloat16FeaturesKHR` and
-//! `VkPhysicalDeviceShaderFloat8FeaturesEXT`), whose layout and `sType` values are fixed ABI, and
-//! the chaining is done by hand against the same `pNext` protocol ash's `push_next` implements.
+//! This module supplies the missing halves: the structs are transcribed from the Vulkan headers
+//! (`vulkan_core.h`), whose layout and `sType` values are fixed ABI, and the chaining is done by
+//! hand against the same `pNext` protocol ash's `push_next` implements.
 //!
-//! **Nothing in here runs on the box it was written on** — an RX 7900 XTX advertises neither
-//! extension, so both queries are skipped and both enables are absent. The one thing that IS
-//! exercised on this hardware is the raw-chaining MECHANISM: [`tests::raw_chaining_matches_ash`]
-//! hand-rolls a struct ash DOES have (`VkPhysicalDeviceShaderFloat16Int8Features`) and asserts the
-//! bits come back identical to ash's typed query.
+//! The raw-chaining mechanism is exercised against a real driver by
+//! [`tests::raw_chaining_matches_ash`], which hand-rolls a struct ash DOES have
+//! (`VkPhysicalDeviceShaderFloat16Int8Features`) and asserts the bits come back identical to ash's
+//! typed query. Struct layouts (`sType`, size, and field offsets) and `enable()` helpers are
+//! checked by the non-GPU unit tests below.
 
 use std::ffi::c_void;
 use std::ptr;
@@ -23,9 +22,16 @@ use std::ptr;
 use ash::vk;
 
 /// `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_BFLOAT16_FEATURES_KHR` (vulkan_core.h).
-const ST_SHADER_BFLOAT16_FEATURES_KHR: i32 = 1_000_141_000;
+pub(crate) const ST_SHADER_BFLOAT16_FEATURES_KHR: i32 = 1_000_141_000;
+/// `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_ROTATE_FEATURES_KHR` / core 1.4
+/// (vulkan_core.h).
+pub(crate) const ST_SHADER_SUBGROUP_ROTATE_FEATURES_KHR: i32 = 1_000_416_000;
+/// `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_VECTOR_FEATURES_NV` (vulkan_core.h).
+pub(crate) const ST_COOPERATIVE_VECTOR_FEATURES_NV: i32 = 1_000_491_000;
 /// `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT` (vulkan_core.h).
-const ST_SHADER_FLOAT8_FEATURES_EXT: i32 = 1_000_567_000;
+pub(crate) const ST_SHADER_FLOAT8_FEATURES_EXT: i32 = 1_000_567_000;
+/// `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_2_FEATURES_NV` (vulkan_core.h).
+pub(crate) const ST_COOPMAT2_FEATURES_NV: i32 = 1_000_593_000;
 
 /// `VkPhysicalDeviceShaderBfloat16FeaturesKHR`.
 #[repr(C)]
@@ -46,6 +52,41 @@ pub(crate) struct ShaderFloat8Features {
     p_next: *mut c_void,
     pub shader_float8: vk::Bool32,
     pub shader_float8_cooperative_matrix: vk::Bool32,
+}
+
+/// `VkPhysicalDeviceCooperativeVectorFeaturesNV`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct CooperativeVectorFeaturesNv {
+    s_type: vk::StructureType,
+    p_next: *mut c_void,
+    pub cooperative_vector: vk::Bool32,
+    pub cooperative_vector_training: vk::Bool32,
+}
+
+/// `VkPhysicalDeviceShaderSubgroupRotateFeaturesKHR` (core in Vulkan 1.4).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct ShaderSubgroupRotateFeatures {
+    s_type: vk::StructureType,
+    p_next: *mut c_void,
+    pub shader_subgroup_rotate: vk::Bool32,
+    pub shader_subgroup_rotate_clustered: vk::Bool32,
+}
+
+/// `VkPhysicalDeviceCooperativeMatrix2FeaturesNV`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Coopmat2FeaturesNv {
+    s_type: vk::StructureType,
+    pub(crate) p_next: *mut c_void,
+    pub workgroup_scope: vk::Bool32,
+    pub flexible_dimensions: vk::Bool32,
+    pub reductions: vk::Bool32,
+    pub conversions: vk::Bool32,
+    pub per_element_operations: vk::Bool32,
+    pub tensor_addressing: vk::Bool32,
+    pub block_loads: vk::Bool32,
 }
 
 impl Default for ShaderBfloat16Features {
@@ -71,13 +112,53 @@ impl Default for ShaderFloat8Features {
     }
 }
 
-/// What the device reports for the two post-ash extensions. Every field is false when the matching
-/// extension is absent — the query is not even issued then (chaining a struct the driver does not
-/// know is undefined behaviour).
+impl Default for CooperativeVectorFeaturesNv {
+    fn default() -> Self {
+        Self {
+            s_type: vk::StructureType::from_raw(ST_COOPERATIVE_VECTOR_FEATURES_NV),
+            p_next: ptr::null_mut(),
+            cooperative_vector: 0,
+            cooperative_vector_training: 0,
+        }
+    }
+}
+
+impl Default for ShaderSubgroupRotateFeatures {
+    fn default() -> Self {
+        Self {
+            s_type: vk::StructureType::from_raw(ST_SHADER_SUBGROUP_ROTATE_FEATURES_KHR),
+            p_next: ptr::null_mut(),
+            shader_subgroup_rotate: 0,
+            shader_subgroup_rotate_clustered: 0,
+        }
+    }
+}
+
+impl Default for Coopmat2FeaturesNv {
+    fn default() -> Self {
+        Self {
+            s_type: vk::StructureType::from_raw(ST_COOPMAT2_FEATURES_NV),
+            p_next: ptr::null_mut(),
+            workgroup_scope: 0,
+            flexible_dimensions: 0,
+            reductions: 0,
+            conversions: 0,
+            per_element_operations: 0,
+            tensor_addressing: 0,
+            block_loads: 0,
+        }
+    }
+}
+
+/// What the device reports for the post-ash extensions queried in one `get_physical_device_features2`
+/// call. Every field is false when the matching extension is absent — the query is not even issued
+/// then (chaining a struct the driver does not know is undefined behaviour).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PostAshFeatures {
     /// `shaderBFloat16Type` — bf16 as a scalar/vector shader type.
     pub bf16_type: bool,
+    /// `shaderBFloat16DotProduct` — hardware bf16 dot-product instruction support.
+    pub bf16_dot: bool,
     /// `shaderBFloat16CooperativeMatrix` — bf16 as a cooperative-matrix COMPONENT type, which is
     /// what `native_gemm_warp.comp`'s `-DBF16CM` build declares (`GL_EXT_bfloat16`, operand type
     /// `bfloat16_t`). Enumerating a bf16 coopmat CONFIG is a separate, weaker statement.
@@ -86,10 +167,13 @@ pub(crate) struct PostAshFeatures {
     pub f8: bool,
     /// `shaderFloat8CooperativeMatrix` — fp8 as a cooperative-matrix component type.
     pub f8_coopmat: bool,
+    /// `cooperativeVector` (`VK_NV_cooperative_vector`) — hardware cooperative-vector GEMV support.
+    pub coopvec: bool,
+    /// `shaderSubgroupRotate` (`VK_KHR_shader_subgroup_rotate`, core in Vulkan 1.4).
+    pub subgroup_rotate: bool,
 }
 
-/// Query the two post-ash feature structs, skipping either whose extension the device does not
-/// advertise.
+/// Query the post-ash feature structs, skipping any whose extension the device does not advertise.
 ///
 /// # Safety
 /// `physical_device` must belong to `instance`. The `want_*` flags MUST be the result of an
@@ -100,12 +184,16 @@ pub(crate) unsafe fn query_post_ash_features(
     physical_device: vk::PhysicalDevice,
     want_bf16: bool,
     want_f8: bool,
+    want_coopvec: bool,
+    want_subgroup_rotate: bool,
 ) -> PostAshFeatures {
-    if !(want_bf16 || want_f8) {
+    if !(want_bf16 || want_f8 || want_coopvec || want_subgroup_rotate) {
         return PostAshFeatures::default();
     }
     let mut bf16 = ShaderBfloat16Features::default();
     let mut f8 = ShaderFloat8Features::default();
+    let mut coopvec = CooperativeVectorFeaturesNv::default();
+    let mut sgrot = ShaderSubgroupRotateFeatures::default();
     let mut features2 = vk::PhysicalDeviceFeatures2::default();
     // Hand-built pNext chain, newest first — the same prepend order ash's `push_next` uses.
     let mut head: *mut c_void = ptr::null_mut();
@@ -117,13 +205,24 @@ pub(crate) unsafe fn query_post_ash_features(
         f8.p_next = head;
         head = std::ptr::from_mut(&mut f8).cast();
     }
+    if want_coopvec {
+        coopvec.p_next = head;
+        head = std::ptr::from_mut(&mut coopvec).cast();
+    }
+    if want_subgroup_rotate {
+        sgrot.p_next = head;
+        head = std::ptr::from_mut(&mut sgrot).cast();
+    }
     features2.p_next = head;
     instance.get_physical_device_features2(physical_device, &mut features2);
     PostAshFeatures {
         bf16_type: want_bf16 && bf16.shader_bfloat16_type != 0,
+        bf16_dot: want_bf16 && bf16.shader_bfloat16_dot_product != 0,
         bf16_coopmat: want_bf16 && bf16.shader_bfloat16_cooperative_matrix != 0,
         f8: want_f8 && f8.shader_float8 != 0,
         f8_coopmat: want_f8 && f8.shader_float8_cooperative_matrix != 0,
+        coopvec: want_coopvec && coopvec.cooperative_vector != 0,
+        subgroup_rotate: want_subgroup_rotate && sgrot.shader_subgroup_rotate != 0,
     }
 }
 
@@ -134,6 +233,7 @@ impl ShaderBfloat16Features {
     pub(crate) fn enable(f: &PostAshFeatures) -> Self {
         Self {
             shader_bfloat16_type: f.bf16_type as vk::Bool32,
+            shader_bfloat16_dot_product: f.bf16_dot as vk::Bool32,
             shader_bfloat16_cooperative_matrix: f.bf16_coopmat as vk::Bool32,
             ..Self::default()
         }
@@ -146,6 +246,48 @@ impl ShaderFloat8Features {
         Self {
             shader_float8: f.f8 as vk::Bool32,
             shader_float8_cooperative_matrix: f.f8_coopmat as vk::Bool32,
+            ..Self::default()
+        }
+    }
+}
+
+impl CooperativeVectorFeaturesNv {
+    /// Enable only `cooperativeVector` (inference) when reported; never requests
+    /// `cooperativeVectorTraining`.
+    pub(crate) fn enable(f: &PostAshFeatures) -> Self {
+        Self {
+            cooperative_vector: f.coopvec as vk::Bool32,
+            cooperative_vector_training: 0,
+            ..Self::default()
+        }
+    }
+}
+
+impl ShaderSubgroupRotateFeatures {
+    /// Enable `shaderSubgroupRotate` when reported; does not request
+    /// `shaderSubgroupRotateClustered`.
+    pub(crate) fn enable(f: &PostAshFeatures) -> Self {
+        Self {
+            shader_subgroup_rotate: f.subgroup_rotate as vk::Bool32,
+            shader_subgroup_rotate_clustered: 0,
+            ..Self::default()
+        }
+    }
+}
+
+impl Coopmat2FeaturesNv {
+    /// Enable all seven `VK_NV_cooperative_matrix2` feature bits. Only chain into
+    /// `VkDeviceCreateInfo` after `caps::check_coopmat2_support` has verified all seven are
+    /// supported by the physical device.
+    pub(crate) fn enable_all() -> Self {
+        Self {
+            workgroup_scope: vk::TRUE,
+            flexible_dimensions: vk::TRUE,
+            reductions: vk::TRUE,
+            conversions: vk::TRUE,
+            per_element_operations: vk::TRUE,
+            tensor_addressing: vk::TRUE,
+            block_loads: vk::TRUE,
             ..Self::default()
         }
     }
@@ -170,6 +312,24 @@ impl RawFeatureStruct for ShaderFloat8Features {
     }
 }
 
+impl RawFeatureStruct for CooperativeVectorFeaturesNv {
+    fn p_next_slot(&mut self) -> &mut *mut c_void {
+        &mut self.p_next
+    }
+}
+
+impl RawFeatureStruct for ShaderSubgroupRotateFeatures {
+    fn p_next_slot(&mut self) -> &mut *mut c_void {
+        &mut self.p_next
+    }
+}
+
+impl RawFeatureStruct for Coopmat2FeaturesNv {
+    fn p_next_slot(&mut self) -> &mut *mut c_void {
+        &mut self.p_next
+    }
+}
+
 /// Prepend a raw feature struct to `ci`'s `pNext` chain — the hand-rolled `push_next` for structs
 /// ash has no `ExtendsDeviceCreateInfo` impl for. Every struct ash already pushed stays reachable
 /// behind this one.
@@ -188,16 +348,190 @@ pub(crate) unsafe fn chain_into_device_ci<T: RawFeatureStruct>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::mem::{offset_of, size_of};
+
+    #[test]
+    fn post_ash_struct_layouts_match_vulkan_abi() {
+        let ptr_align = size_of::<*mut c_void>();
+        let bool_base = 2 * ptr_align;
+        let round_up = |n: usize| n.div_ceil(ptr_align) * ptr_align;
+
+        // ShaderBfloat16Features (VkPhysicalDeviceShaderBfloat16FeaturesKHR)
+        let bf16 = ShaderBfloat16Features::default();
+        assert_eq!(bf16.s_type.as_raw(), 1_000_141_000);
+        assert!(bf16.p_next.is_null());
+        assert_eq!(offset_of!(ShaderBfloat16Features, s_type), 0);
+        assert_eq!(offset_of!(ShaderBfloat16Features, p_next), ptr_align);
+        assert_eq!(
+            offset_of!(ShaderBfloat16Features, shader_bfloat16_type),
+            bool_base
+        );
+        assert_eq!(
+            offset_of!(ShaderBfloat16Features, shader_bfloat16_dot_product),
+            bool_base + 4
+        );
+        assert_eq!(
+            offset_of!(ShaderBfloat16Features, shader_bfloat16_cooperative_matrix),
+            bool_base + 8
+        );
+        assert_eq!(
+            size_of::<ShaderBfloat16Features>(),
+            round_up(bool_base + 12)
+        );
+
+        // ShaderFloat8Features (VkPhysicalDeviceShaderFloat8FeaturesEXT)
+        let f8 = ShaderFloat8Features::default();
+        assert_eq!(f8.s_type.as_raw(), 1_000_567_000);
+        assert!(f8.p_next.is_null());
+        assert_eq!(offset_of!(ShaderFloat8Features, s_type), 0);
+        assert_eq!(offset_of!(ShaderFloat8Features, p_next), ptr_align);
+        assert_eq!(offset_of!(ShaderFloat8Features, shader_float8), bool_base);
+        assert_eq!(
+            offset_of!(ShaderFloat8Features, shader_float8_cooperative_matrix),
+            bool_base + 4
+        );
+        assert_eq!(size_of::<ShaderFloat8Features>(), round_up(bool_base + 8));
+
+        // CooperativeVectorFeaturesNv (VkPhysicalDeviceCooperativeVectorFeaturesNV)
+        let cv = CooperativeVectorFeaturesNv::default();
+        assert_eq!(cv.s_type.as_raw(), 1_000_491_000);
+        assert!(cv.p_next.is_null());
+        assert_eq!(offset_of!(CooperativeVectorFeaturesNv, s_type), 0);
+        assert_eq!(offset_of!(CooperativeVectorFeaturesNv, p_next), ptr_align);
+        assert_eq!(
+            offset_of!(CooperativeVectorFeaturesNv, cooperative_vector),
+            bool_base
+        );
+        assert_eq!(
+            offset_of!(CooperativeVectorFeaturesNv, cooperative_vector_training),
+            bool_base + 4
+        );
+        assert_eq!(
+            size_of::<CooperativeVectorFeaturesNv>(),
+            round_up(bool_base + 8)
+        );
+
+        // ShaderSubgroupRotateFeatures (VkPhysicalDeviceShaderSubgroupRotateFeaturesKHR)
+        let sr = ShaderSubgroupRotateFeatures::default();
+        assert_eq!(sr.s_type.as_raw(), 1_000_416_000);
+        assert!(sr.p_next.is_null());
+        assert_eq!(offset_of!(ShaderSubgroupRotateFeatures, s_type), 0);
+        assert_eq!(offset_of!(ShaderSubgroupRotateFeatures, p_next), ptr_align);
+        assert_eq!(
+            offset_of!(ShaderSubgroupRotateFeatures, shader_subgroup_rotate),
+            bool_base
+        );
+        assert_eq!(
+            offset_of!(
+                ShaderSubgroupRotateFeatures,
+                shader_subgroup_rotate_clustered
+            ),
+            bool_base + 4
+        );
+        assert_eq!(
+            size_of::<ShaderSubgroupRotateFeatures>(),
+            round_up(bool_base + 8)
+        );
+
+        // Coopmat2FeaturesNv (VkPhysicalDeviceCooperativeMatrix2FeaturesNV)
+        let cm2 = Coopmat2FeaturesNv::default();
+        assert_eq!(cm2.s_type.as_raw(), 1_000_593_000);
+        assert!(cm2.p_next.is_null());
+        assert_eq!(offset_of!(Coopmat2FeaturesNv, s_type), 0);
+        assert_eq!(offset_of!(Coopmat2FeaturesNv, p_next), ptr_align);
+        assert_eq!(offset_of!(Coopmat2FeaturesNv, workgroup_scope), bool_base);
+        assert_eq!(
+            offset_of!(Coopmat2FeaturesNv, flexible_dimensions),
+            bool_base + 4
+        );
+        assert_eq!(offset_of!(Coopmat2FeaturesNv, reductions), bool_base + 8);
+        assert_eq!(offset_of!(Coopmat2FeaturesNv, conversions), bool_base + 12);
+        assert_eq!(
+            offset_of!(Coopmat2FeaturesNv, per_element_operations),
+            bool_base + 16
+        );
+        assert_eq!(
+            offset_of!(Coopmat2FeaturesNv, tensor_addressing),
+            bool_base + 20
+        );
+        assert_eq!(offset_of!(Coopmat2FeaturesNv, block_loads), bool_base + 24);
+        assert_eq!(size_of::<Coopmat2FeaturesNv>(), round_up(bool_base + 28));
+    }
+
+    #[test]
+    fn post_ash_enable_helpers_set_only_reported_bits() {
+        let dot_only = PostAshFeatures {
+            bf16_dot: true,
+            ..Default::default()
+        };
+        let bf16_dot_en = ShaderBfloat16Features::enable(&dot_only);
+        assert_eq!(bf16_dot_en.s_type.as_raw(), ST_SHADER_BFLOAT16_FEATURES_KHR);
+        assert_eq!(bf16_dot_en.shader_bfloat16_type, 0);
+        assert_eq!(bf16_dot_en.shader_bfloat16_dot_product, vk::TRUE);
+        assert_eq!(bf16_dot_en.shader_bfloat16_cooperative_matrix, 0);
+
+        let all = PostAshFeatures {
+            bf16_type: true,
+            bf16_dot: true,
+            bf16_coopmat: true,
+            f8: true,
+            f8_coopmat: true,
+            coopvec: true,
+            subgroup_rotate: true,
+        };
+        let bf16_all = ShaderBfloat16Features::enable(&all);
+        assert_eq!(bf16_all.shader_bfloat16_type, vk::TRUE);
+        assert_eq!(bf16_all.shader_bfloat16_dot_product, vk::TRUE);
+        assert_eq!(bf16_all.shader_bfloat16_cooperative_matrix, vk::TRUE);
+
+        let f8_scalar = ShaderFloat8Features::enable(&PostAshFeatures {
+            f8: true,
+            ..Default::default()
+        });
+        assert_eq!(f8_scalar.shader_float8, vk::TRUE);
+        assert_eq!(f8_scalar.shader_float8_cooperative_matrix, 0);
+
+        let cv_on = CooperativeVectorFeaturesNv::enable(&all);
+        assert_eq!(cv_on.s_type.as_raw(), ST_COOPERATIVE_VECTOR_FEATURES_NV);
+        assert_eq!(cv_on.cooperative_vector, vk::TRUE);
+        assert_eq!(cv_on.cooperative_vector_training, 0);
+
+        let cv_off = CooperativeVectorFeaturesNv::enable(&PostAshFeatures::default());
+        assert_eq!(cv_off.cooperative_vector, 0);
+        assert_eq!(cv_off.cooperative_vector_training, 0);
+
+        let sr_on = ShaderSubgroupRotateFeatures::enable(&all);
+        assert_eq!(
+            sr_on.s_type.as_raw(),
+            ST_SHADER_SUBGROUP_ROTATE_FEATURES_KHR
+        );
+        assert_eq!(sr_on.shader_subgroup_rotate, vk::TRUE);
+        assert_eq!(sr_on.shader_subgroup_rotate_clustered, 0);
+
+        let sr_off = ShaderSubgroupRotateFeatures::enable(&PostAshFeatures::default());
+        assert_eq!(sr_off.shader_subgroup_rotate, 0);
+        assert_eq!(sr_off.shader_subgroup_rotate_clustered, 0);
+
+        let cm2 = Coopmat2FeaturesNv::enable_all();
+        assert_eq!(cm2.s_type.as_raw(), ST_COOPMAT2_FEATURES_NV);
+        assert_eq!(cm2.workgroup_scope, vk::TRUE);
+        assert_eq!(cm2.flexible_dimensions, vk::TRUE);
+        assert_eq!(cm2.reductions, vk::TRUE);
+        assert_eq!(cm2.conversions, vk::TRUE);
+        assert_eq!(cm2.per_element_operations, vk::TRUE);
+        assert_eq!(cm2.tensor_addressing, vk::TRUE);
+        assert_eq!(cm2.block_loads, vk::TRUE);
+    }
 
     /// The MECHANISM check: hand-roll a feature struct ash DOES have a type for, chain it the same
-    /// way [`query_post_ash_features`] chains the two it does not, and require the driver to fill
+    /// way [`query_post_ash_features`] chains all four post-ash structs (`shader_bfloat16`,
+    /// `shader_float8`, `coopvec`, `subgroup_rotate`) ash predates, and require the driver to fill
     /// it identically to ash's typed query.
     ///
-    /// This is what makes the bf16/f8 code above more than an untested guess on this box: the
-    /// hardware here advertises neither extension, so their queries never run, but the raw sType +
-    /// pNext protocol they depend on is exercised end-to-end against a real driver here. The
-    /// shader-float16-int8 features struct is used because RDNA3 reports BOTH its bits true, so a
-    /// chain that silently did nothing would leave them false and fail.
+    /// This exercises the raw `sType` + `pNext` protocol end-to-end against a real driver even on
+    /// hardware that lacks some or all of those extensions. The shader-float16-int8 features struct
+    /// is used because RDNA3 reports BOTH its bits true, so a chain that silently did nothing would
+    /// leave them false and fail.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn raw_chaining_matches_ash() {

@@ -46,6 +46,29 @@ pub(crate) fn select_coopmat_shape(
     (allow_8x8x16 && has_8x8x16).then_some(COOPMAT_TILE_8)
 }
 
+/// Extension-added `VkComponentTypeKHR` raw values (ash 0.38 predates these variants, so match by
+/// raw `i32`). All core types are `0..=10`; these are the KHR-standard extension values.
+pub(crate) const CT_E4M3: i32 = 1_000_491_002; // VK_COMPONENT_TYPE_FLOAT8_E4M3_EXT
+#[cfg(test)]
+pub(crate) const CT_E5M2: i32 = 1_000_491_003; // VK_COMPONENT_TYPE_FLOAT8_E5M2_EXT
+pub(crate) const CT_BF16: i32 = 1_000_141_000; // VK_COMPONENT_TYPE_BFLOAT16_KHR
+
+/// Pick the 16x16x16 fp8 E4M3 cooperative-matrix tile from trusted `(M, N, K, a_raw, b_raw)`
+/// configs. `native_gemm_f8cm_q8_0.comp` declares `floate4m3_t` A and B operands, so E5M2-only
+/// (or mixed E4M3/E5M2) configs are rejected rather than advertising a tier whose shader would
+/// fail pipeline creation.
+pub(crate) fn select_coopmat_f8_shape(
+    configs: impl IntoIterator<Item = (u32, u32, u32, i32, i32)>,
+) -> Option<(u32, u32, u32)> {
+    select_coopmat_shape(
+        configs
+            .into_iter()
+            .filter(|&(_, _, _, a, b)| a == CT_E4M3 && b == CT_E4M3)
+            .map(|(m, n, k, _, _)| (m, n, k)),
+        false,
+    )
+}
+
 // ── architecture bucket ──────────────────────────────────────────────────────────────────────────
 
 /// The raw device facts the architecture, trust and shader-core-count decisions key on. Every field
@@ -2011,5 +2034,32 @@ mod tests {
         for bad in [split, reordered, good[..3].to_vec()] {
             assert!(check_wave64_layout(&bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn coopmat_f8_selects_16x16x16_e4m3_only() {
+        assert_eq!(
+            select_coopmat_f8_shape([(16, 16, 16, CT_E4M3, CT_E4M3)]),
+            Some(COOPMAT_TILE_16)
+        );
+        // E5M2-only and mixed E4M3/E5M2 configs must be rejected: the shader declares floate4m3_t.
+        assert_eq!(
+            select_coopmat_f8_shape([(16, 16, 16, CT_E5M2, CT_E5M2)]),
+            None
+        );
+        assert_eq!(
+            select_coopmat_f8_shape([
+                (16, 16, 16, CT_E4M3, CT_E5M2),
+                (16, 16, 16, CT_E5M2, CT_E4M3),
+            ]),
+            None
+        );
+        // BF16 and non-16x16x16 E4M3 shapes must also be rejected.
+        assert_eq!(
+            select_coopmat_f8_shape(
+                [(16, 16, 16, CT_BF16, CT_BF16), (8, 8, 16, CT_E4M3, CT_E4M3),]
+            ),
+            None
+        );
     }
 }

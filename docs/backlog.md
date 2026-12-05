@@ -72,32 +72,37 @@ default behind tuning parameters where unmeasured, per `AGENTS.md`).
 From the 2026-12-05 `infr-vulkan` capability audit:
 
 1. **Structural cleanups on existing capabilities**:
-   - Decouple `VK_KHR_shader_bfloat16` and `VK_EXT_shader_float8` `VkDevice`
-     enablement (`crates/infr-vulkan/src/lib.rs:3693-3698, 3945-3950`) from
-     `coopmat_bf16.is_some()` / `coopmat_f8.is_some()` so scalar/dot `bf16` and
-     `f8` kernels can safely key off `caps.bf16` / `caps.f8`.
-   - Fix `coopmat_f8` (`lib.rs:3526`) to require `CT_E4M3` (matching
-     `native_gemm_f8cm_q8_0.comp`'s `floate4m3_t`) instead of accepting
-     `CT_E5M2`.
-   - Migrate `bf16_coopmat` and `f8_coopmat` from legacy `kernels.vulkan.*`
-     flags to `crates/infr-vulkan/src/tuning/families.rs`.
+   - **Done (2026-12-05):** Decoupled `VK_KHR_shader_bfloat16` and
+     `VK_EXT_shader_float8` `VkDevice` extension + feature enablement
+     (`crates/infr-vulkan/src/lib.rs`) from `coopmat_bf16.is_some()` /
+     `coopmat_f8.is_some()` so scalar/dot `bf16` and `f8` kernels can safely key
+     off `caps.bf16` / `caps.bf16_dot` / `caps.f8`.
+   - **Done (2026-12-05):** Fixed `coopmat_f8`
+     (`crates/infr-vulkan/src/caps.rs::select_coopmat_f8_shape`) to require
+     `CT_E4M3` (matching `native_gemm_f8cm_q8_0.comp`'s `floate4m3_t`) instead
+     of accepting `CT_E5M2`.
+   - **Remaining:** Migrate `bf16_coopmat` and `f8_coopmat` from legacy
+     `kernels.vulkan.*` flags to `crates/infr-vulkan/src/tuning/families.rs`.
 2. **Next-gen NVIDIA (Ada/Hopper/Blackwell) & AMD (RDNA4+) capability probes +
    opt-in kernels**:
-   - **P1 `VK_NV_cooperative_matrix2`**: already probed in `lib.rs:6872`
-     (`probe_coopmat2`); promote to `Capabilities::coopmat2`, enable on
-     `VkDevice`, and add opt-in `gemm.coopmat2` / `attn_flash.coopmat2` kernels
-     (portable in-fragment descale + softmax reduction).
-   - **P2 `shaderBFloat16DotProduct`**: field already exists in `vkext.rs:37`;
-     expose `Capabilities::bf16_dot` and add opt-in `bf16` dot decode GEMV.
-   - **P3 `VK_NV_cooperative_vector` (`coopVecMatMulAddNV`)**: probe in
-     `vkext.rs`, expose `Capabilities::coopvec`, add opt-in `gemv.coopvec` for
-     Tensor Core `m = 1..4` decode & small-batch MoE.
-   - **P4 `VK_KHR_shader_subgroup_rotate`** (Vulkan 1.4 core, works on RDNA3/4,
-     Ada/Blackwell, Xe2): probe in `vkext.rs`, expose
-     `Capabilities::subgroup_rotate`, opt-in faster warp reductions/shuffles.
-   - **P5 Native FP4 (`E2M1`) coopmat** (Blackwell / CDNA4+) and **P6 NVIDIA
-     post-Turing `DeviceArch` bucketing** (separate Ampere / Ada / Blackwell in
-     `caps.rs` for per-generation `table.toml` rows).
+   - **Probes done (2026-12-05):** Exposed `Capabilities::bf16_dot`,
+     `Capabilities::coopmat2`, `Capabilities::coopvec`, and
+     `Capabilities::subgroup_rotate` in `infr-core` + `infr-vulkan` (`vkext.rs`,
+     `lib.rs`), enabled each extension + feature struct on `VkDevice` when
+     supported, surfaced `bf16dot:y/n`, `cm2:y/n`, `cvec:y/n`, `sgrot:y/n` in
+     the Vulkan startup banner, and added ABI layout + `enable()` unit tests.
+   - **Remaining opt-in kernel ports & probes**:
+     - **P1 `VK_NV_cooperative_matrix2`**: add opt-in `gemm.coopmat2` /
+       `attn_flash.coopmat2` kernels (portable in-fragment descale + softmax
+       reduction).
+     - **P2 `shaderBFloat16DotProduct`**: add opt-in `bf16` dot decode GEMV.
+     - **P3 `VK_NV_cooperative_vector` (`coopVecMatMulAddNV`)**: add opt-in
+       `gemv.coopvec` for Tensor Core `m = 1..4` decode & small-batch MoE.
+     - **P4 `VK_KHR_shader_subgroup_rotate`**: add opt-in faster warp
+       reductions/shuffles.
+     - **P5 Native FP4 (`E2M1`) coopmat** (Blackwell / CDNA4+) and **P6 NVIDIA
+       post-Turing `DeviceArch` bucketing** (separate Ampere / Ada / Blackwell
+       in `caps.rs` for per-generation `table.toml` rows).
 
 ### B-CROSS-TIER-DEFAULTS — cross-tier Vulkan tuning wins to test on Intel Xe1 and MX550 (2026-12-05)
 

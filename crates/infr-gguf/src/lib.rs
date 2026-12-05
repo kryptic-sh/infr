@@ -415,10 +415,9 @@ pub fn block_layout(dtype: DType) -> (usize, usize) {
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 fn checked_tensor_nbytes(dtype: DType, numel: usize) -> Option<usize> {
     // i2_s stores `numel/4` bytes of 2-bit ternary codes followed by ONE per-tensor f32 scale (see
-    // `DType::I2S`). The scale is part of the tensor's data region (ggml rounds the next tensor's
-    // offset up to `general.alignment`, so the on-disk stride is `numel/4 + 4` padded to 32B, but
-    // the readable tensor bytes end after the scale). Size the slice to include it so
-    // `dequant_codebook` can read the scale from the tail.
+    // `DType::I2S`). The scale is part of the tensor's data region (in the file the tensor
+    // occupies more, see `i2s_stored_nbytes`, but the readable tensor bytes end after the scale).
+    // Size the slice to include it so `dequant_codebook` can read the scale from the tail.
     if dtype == DType::I2S {
         debug_assert!(
             numel.is_multiple_of(4),
@@ -472,8 +471,12 @@ const LEGACY_Q2_0_HINT: &str = "; this matches the legacy Prism ML Q2_0 layout (
 /// Bytes an i2_s tensor of `numel` elements occupies in the file: its packed codes plus a 32-byte
 /// tail, of which infr reads only the leading f32 scale. BitNet's ggml sizes it so
 /// (`ggml_nbytes`: `nbytes / 4 + 32` for `GGML_TYPE_I2_S`, in the llama.cpp that microsoft/BitNet
-/// pins as `3rdparty/llama.cpp`), and its gguf.cpp places the next tensor by that size.
+/// pins as `3rdparty/llama.cpp`), and its gguf.cpp places the next tensor by that size. An empty
+/// tensor occupies nothing, as `ggml_nbytes` returns 0 for any tensor with an empty dimension.
 fn i2s_stored_nbytes(numel: usize) -> Option<usize> {
+    if numel == 0 {
+        return Some(0);
+    }
     (numel / 4).checked_add(32)
 }
 
@@ -1739,6 +1742,15 @@ mod tests {
             gguf.tensor_bytes("q").unwrap().len(),
             numel as usize / 4 + 4
         );
+    }
+
+    /// An empty i2_s tensor occupies no bytes, as in BitNet's ggml, so the next one starts at its
+    /// offset.
+    #[test]
+    fn an_empty_i2_s_tensor_occupies_nothing() {
+        let b = build_with_tensors(&[("q", &[0], GGML_I2_S, 0), ("n", &[4], GGML_F32, 0)], 16);
+        let tmp = write_temp_gguf(&b);
+        Gguf::open(tmp.path()).expect("an empty i2_s tensor takes no space");
     }
 
     /// A Q2_0 row that is not whole group-128 blocks has no legacy size, so a mismatch after it

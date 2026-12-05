@@ -1,0 +1,241 @@
+#version 460
+// Multi-row (MTP verify) twin of native_gemv_kq_warp.comp: y[r] = x[r]·Wᵀ on f32 activations.
+// One 32-thread workgroup covers MR=4 input rows × NR output columns. Each lane loads each output
+// row's superblock weight words ONCE per iteration and dots them against all MR input rows using
+// the exact same explicit `fma()` + `precise float` math, superblock traversal, and subgroup
+// reduction order as native_gemv_kq_warp.comp — bit-identical row-for-row by construction.
+// -DFMT_Q4K | -DFMT_Q6K, -DNR=2 (default) | -DNR=4.
+// Requires in_f % 256 == 0 && w_base % 256 == 0.
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#include "wave64.glsl"
+
+#ifndef NR
+#define NR 2
+#endif
+const uint MR = 4u;
+
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+layout(push_constant) uniform PC {
+    uint rows; uint in_f; uint out_f; uint w_base; uint arena_lo; uint arena_hi;
+} pc;
+layout(binding = 0) readonly buffer XB { vec4 x4[]; };
+layout(binding = 1) writeonly buffer YB { float y[]; };
+
+#include "native_weight_addr.glsl"
+#define NW(i) arena_word(i)
+
+shared float red[NR * 4u]; // per-subgroup partials when gl_NumSubgroups > 1u (e.g. SIMD8/SIMD16)
+
+// Explicit `fma()` inside `precise`: bit-identical to native_gemv_kq_warp.comp.
+float dot4b(uint q, vec4 xv) {
+    precise float r = fma(float(q & 0xFFu), xv.x,
+                      fma(float((q >> 8u) & 0xFFu), xv.y,
+                      fma(float((q >> 16u) & 0xFFu), xv.z,
+                          float(q >> 24u) * xv.w)));
+    return r;
+}
+float hsum(vec4 v) { return (v.x + v.y) + (v.z + v.w); }
+
+#if defined(FMT_Q4K)
+const uint BLK = 144u;
+#elif defined(FMT_Q6K)
+const uint BLK = 210u;
+#endif
+
+void main() {
+    w_addr = arena_base(pc.arena_lo, pc.arena_hi);
+    uint tid = gl_LocalInvocationIndex;
+    uint itid = tid & 15u;
+    uint ix = tid >> 4u;
+    uint tiles = (pc.out_f + uint(NR) - 1u) / uint(NR);
+    uint groups = (pc.rows + MR - 1u) / MR;
+    uint wgs = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint tile = wgs % tiles;
+    uint grp = wgs / tiles;
+    if (tile >= tiles || grp >= groups) { return; }
+    uint o0 = tile * uint(NR);
+    uint g0 = grp * MR;
+    uint in_f4 = pc.in_f >> 2u;
+    uint nsb = pc.in_f / 256u;
+
+    uint rb[NR];
+    [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+        uint row = min(o0 + r, pc.out_f - 1u);
+        rb[r] = (pc.w_base / 256u + row * nsb) * BLK;
+    }
+    precise float acc[MR][NR];
+    [[unroll]] for (uint mr = 0u; mr < MR; mr++) {
+        [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+            acc[mr][r] = 0.0;
+        }
+    }
+
+#if defined(FMT_Q4K)
+    uint il = itid >> 2u;
+    uint ir = itid & 3u;
+    uint v_im = il >> 1u;
+    uint v_in = il & 1u;
+    uint l0 = 4u * (2u * ir + v_in);
+    uint q_offset = 32u * v_im + l0;
+    uint y_offset = 64u * v_im + l0;
+    uint sh = v_im * 16u;
+
+    for (uint sb = ix; sb < nsb; sb += 2u) {
+        uint yb0 = (sb * 256u + y_offset) >> 2u;
+        uint sbb = sb * BLK;
+        [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+            uint bd = rb[r] + sbb;
+            uvec4 hdr = NW4(bd >> 2u);
+            uint sc0 = bitfieldExtract(hdr.y, int(sh), 6);
+            uint mn0 = bitfieldExtract(hdr.z, int(sh), 6);
+            uint sc1 = bitfieldExtract(hdr.y, int(sh + 8u), 6);
+            uint mn1 = bitfieldExtract(hdr.z, int(sh + 8u), 6);
+            uint sc4 = bitfieldExtract(hdr.w, int(sh), 4)
+                     | (bitfieldExtract(hdr.y, int(sh + 6u), 2) << 4u);
+            uint mn4 = bitfieldExtract(hdr.w, int(sh + 4u), 4)
+                     | (bitfieldExtract(hdr.z, int(sh + 6u), 2) << 4u);
+            uint sc5 = bitfieldExtract(hdr.w, int(sh + 8u), 4)
+                     | (bitfieldExtract(hdr.y, int(sh + 14u), 2) << 4u);
+            uint mn5 = bitfieldExtract(hdr.w, int(sh + 12u), 4)
+                     | (bitfieldExtract(hdr.z, int(sh + 14u), 2) << 4u);
+
+            uint qs0 = NW((bd + 16u + q_offset) >> 2u);
+            uint qs64 = NW((bd + 80u + q_offset) >> 2u);
+            uint q10 = qs0 & 0x0F0F0F0Fu;
+            uint q132 = (qs0 >> 4u) & 0x0F0F0F0Fu;
+            uint q20 = qs64 & 0x0F0F0F0Fu;
+            uint q232 = (qs64 >> 4u) & 0x0F0F0F0Fu;
+            vec2 dm = unpackHalf2x16(hdr.x);
+
+            [[unroll]] for (uint mr = 0u; mr < MR; mr++) {
+                if (g0 + mr < pc.rows) {
+                    uint yb = (g0 + mr) * in_f4 + yb0;
+                    vec4 by10 = x4[yb];
+                    vec4 by132 = x4[yb + 8u];
+                    vec4 by20 = x4[yb + 32u];
+                    vec4 by232 = x4[yb + 40u];
+                    float s10 = hsum(by10);
+                    float s132 = hsum(by132);
+                    float s20 = hsum(by20);
+                    float s232 = hsum(by232);
+
+                    float sx = dot4b(q10, by10);
+                    float sy = dot4b(q132, by132);
+                    float sz = dot4b(q20, by20);
+                    float sw = dot4b(q232, by232);
+
+                    precise float ps = fma(float(sc0), sx,
+                                       fma(float(sc1), sy,
+                                       fma(float(sc4), sz, float(sc5) * sw)));
+                    precise float pm = fma(float(mn0), s10,
+                                       fma(float(mn1), s132,
+                                       fma(float(mn4), s20, float(mn5) * s232)));
+                    precise float term = fma(dm.x, ps, -(dm.y * pm));
+                    acc[mr][r] += term;
+                }
+            }
+        }
+    }
+#elif defined(FMT_Q6K)
+    uint v_im = itid >> 3u;
+    uint v_in = itid & 7u;
+    uint l0 = 4u * v_in;
+    uint is = v_in >> 2u;
+    uint ql_offset = 64u * v_im + l0;
+    uint qh_offset = 32u * v_im + l0;
+    uint y_offset = 128u * v_im + l0;
+
+    for (uint sb = ix; sb < nsb; sb += 2u) {
+        uint yb0 = (sb * 256u + y_offset) >> 2u;
+        uint sbb = sb * BLK;
+        [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+            uint bd = rb[r] + sbb;
+            bool odd = (bd & 2u) != 0u;
+            uvec2 l0w = NW2((bd + ql_offset) >> 2u);
+            uvec2 l32w = NW2((bd + ql_offset + 32u) >> 2u);
+            uvec2 h0w = NW2((bd + 128u + qh_offset) >> 2u);
+            uint sw_wi = (bd + 192u + 8u * v_im) >> 2u;
+            uvec2 sw = NW2(sw_wi);
+            uint sw_tail = NW(sw_wi + 2u);
+            uint d_word = (v_im == 1u) ? sw_tail : NW((bd + 208u) >> 2u);
+
+            uint ql0 = odd ? ((l0w.x >> 16u) | (l0w.y << 16u)) : l0w.x;
+            uint ql32 = odd ? ((l32w.x >> 16u) | (l32w.y << 16u)) : l32w.x;
+            uint qh = odd ? ((h0w.x >> 16u) | (h0w.y << 16u)) : h0w.x;
+            uint q0 = (ql0 & 0x0F0F0F0Fu) | ((qh & 0x03030303u) << 4u);
+            uint q1 = (ql32 & 0x0F0F0F0Fu) | ((qh & 0x0C0C0C0Cu) << 2u);
+            uint q2 = ((ql0 >> 4u) & 0x0F0F0F0Fu) | (qh & 0x30303030u);
+            uint q3 = ((ql32 >> 4u) & 0x0F0F0F0Fu) | ((qh & 0xC0C0C0C0u) >> 2u);
+
+            uint sw0 = odd ? ((sw.x >> 16u) | (sw.y << 16u)) : sw.x;
+            uint sw1 = odd ? ((sw.y >> 16u) | (sw_tail << 16u)) : sw.y;
+            int sc0 = bitfieldExtract(int(sw0), int(is * 8u), 8);
+            int sc1 = bitfieldExtract(int(sw0), int((is + 2u) * 8u), 8);
+            int sc2 = bitfieldExtract(int(sw1), int(is * 8u), 8);
+            int sc3 = bitfieldExtract(int(sw1), int((is + 2u) * 8u), 8);
+
+            float d = unpackHalf2x16(odd ? (d_word >> 16u) : d_word).x;
+
+            [[unroll]] for (uint mr = 0u; mr < MR; mr++) {
+                if (g0 + mr < pc.rows) {
+                    uint yb = (g0 + mr) * in_f4 + yb0;
+                    vec4 by0 = x4[yb];
+                    vec4 by32 = x4[yb + 8u];
+                    vec4 by64 = x4[yb + 16u];
+                    vec4 by96 = x4[yb + 24u];
+                    float sx0 = hsum(by0);
+                    float sx1 = hsum(by32);
+                    float sx2 = hsum(by64);
+                    float sx3 = hsum(by96);
+
+                    precise float s0 = fma(-32.0, sx0, dot4b(q0, by0));
+                    precise float s1 = fma(-32.0, sx1, dot4b(q1, by32));
+                    precise float s2 = fma(-32.0, sx2, dot4b(q2, by64));
+                    precise float s3 = fma(-32.0, sx3, dot4b(q3, by96));
+                    precise float s = fma(float(sc0), s0,
+                                      fma(float(sc1), s1,
+                                      fma(float(sc2), s2, float(sc3) * s3)));
+                    acc[mr][r] = fma(d, s, acc[mr][r]);
+                }
+            }
+        }
+    }
+#endif
+
+    // One decode-shaped reduction per input row (uniform guard so barriers remain legal).
+    [[unroll]] for (uint mr = 0u; mr < MR; mr++) {
+        if (g0 + mr < pc.rows) {
+            float sum[NR];
+            [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+                sum[r] = subgroupAdd(acc[mr][r]);
+            }
+            if (gl_NumSubgroups > 1u) {
+                if (subgroupElect()) {
+                    [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+                        red[gl_SubgroupID * uint(NR) + r] = sum[r];
+                    }
+                }
+                barrier();
+                if (tid == 0u) {
+                    [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+                        float v = 0.0;
+                        for (uint s = 0u; s < gl_NumSubgroups; s++) {
+                            v += red[s * uint(NR) + r];
+                        }
+                        sum[r] = v;
+                    }
+                }
+                barrier();
+            }
+            if (tid == 0u) {
+                [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+                    if (o0 + r < pc.out_f) {
+                        y[(g0 + mr) * pc.out_f + o0 + r] = sum[r];
+                    }
+                }
+            }
+        }
+    }
+}

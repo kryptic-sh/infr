@@ -82,6 +82,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan 1-warp fp32 K-quant decode GEMV (`native_gemv_kq_warp.comp`,
+  `native_gemv_kq_warp_mrow.comp`, tuning parameters `gemv.kq_warp` and
+  `gemv.kq_warp_rows`)**: adds a 32-lane, zero-barrier (at 1 subgroup per
+  workgroup, with SIMD8/SIMD16 fallback), low-register fp32 `Q4_K`/`Q6_K` decode
+  GEMV (with hoisted multi-row weight loads, branchless `NW2` `Q6_K` loads, and
+  explicit `fma()` under `precise`) and its bit-identical multi-row MTP-verify
+  twin (`NR` ∈ {2, 4}, default 2), enabled via verified rows on NVIDIA MX550
+  (`nvidia-mx550-gemv-kq-warp`) and integrated Intel Xe1 under Mesa ANV
+  (`intel-xe-lp-anv-integrated-gemv-kq-warp`). Three alternated rounds each
+  (`gemv.kq_warp` false → true): MX550 `Qwen3-0.6B` `tg128` 107.5 → 131.8 t/s
+  (+22.6%), `tg64@d4096` 69.2 → 78.7 t/s (+13.8%), `gemma-3-1b-it` `tg128` 76.8
+  → 81.8 t/s (+6.6%), `tg64@d4096` 73.3 → 77.6 t/s (+5.8%), `tg256@d8192` 71.7 →
+  75.8 t/s (+5.7%); Intel Xe1 `Qwen3-0.6B` `tg128` 35.0 → 43.5 t/s (+24.3%),
+  `tg64@d4096` 19.4 → 22.5 t/s (+15.6%), `tg256@d8192` 13.2 → 14.8 t/s (+12.1%),
+  `Qwen3-1.7B` `tg128` 15.3 → 16.6 t/s (+8.5%), `tg64@d4096` 11.3 → 12.1 t/s
+  (+7.4%), `gemma-3-1b-it` `tg128` 20.3 → 21.2 t/s (+4.4%); `infr tune check`
+  passes every configuration and greedy check on both GPUs (0 token misses).
 - **Vulkan `Q2_0` int8 cooperative-matrix prefill GEMM (`FMT_Q2_0` in
   `kq_stage.glsl` / `native_gemm_i8cm_kq.comp`)**: adds the 4
   `native_gemm_i8cm_q2_0_{l,m}{,_gfx12}` SPIR-V builds using 2-byte-aligned word

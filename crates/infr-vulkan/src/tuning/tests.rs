@@ -1937,6 +1937,47 @@ fn kq_fma_follows_the_dot_fact() {
     assert!(!r.tuning.gemv_kq_fma);
 }
 
+/// `gemv.kq_warp` is off by default on every device except integrated Intel Xe1 under Mesa ANV and
+/// the NVIDIA MX550 (enabled via built-in rows; `rows = false` restores `false` on both), and
+/// `gemv.kq_warp_rows` defaults to 2 and admits only 2 or 4.
+#[test]
+fn kq_warp_defaults_off_and_rows_is_two_or_four() {
+    const ON_BY_ROW: &[&str] = &["intel-rplu-igpu-anv", "mx550-nvidia"];
+    let mut no_rows = Config::default();
+    no_rows.kernels.vulkan.tuning.rows = false;
+    for (id, f) in fixtures() {
+        let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
+        assert_eq!(
+            r.tuning.gemv_kq_warp,
+            ON_BY_ROW.contains(&id.as_str()),
+            "{id}: unexpected gemv.kq_warp default"
+        );
+        assert_eq!(r.tuning.gemv_kq_warp_rows, 2, "{id}: default rows != 2");
+        let nr = resolve_with(&f, &no_rows, table::builtin(), None).unwrap();
+        assert!(!nr.tuning.gemv_kq_warp, "{id}: on with rows=false");
+        let r = resolve_with(
+            &f,
+            &env_cfg(&[("INFR_TUNE", "gemv.kq_warp=true,gemv.kq_warp_rows=4")]),
+            table::builtin(),
+            None,
+        )
+        .unwrap();
+        assert!(r.tuning.gemv_kq_warp, "{id}: INFR_TUNE did not enable it");
+        assert_eq!(
+            r.tuning.gemv_kq_warp_rows, 4,
+            "{id}: INFR_TUNE did not set rows=4"
+        );
+    }
+    let f = fixture("mx550-nvidia");
+    for bad in ["1", "3", "8", "0"] {
+        let cfg = env_cfg(&[("INFR_TUNE", &format!("gemv.kq_warp_rows={bad}"))]);
+        assert!(
+            resolve_with(&f, &cfg, table::builtin(), None).is_err(),
+            "gemv.kq_warp_rows={bad} should be rejected"
+        );
+    }
+}
+
 /// `gemm.kq_fma` is off by default on every device. Where int8 arms run, a prefill with only its
 /// Q4_0/Q4_K/Q6_K Linears on f32 measured further from the CPU reference than all-int8 (gemma-3,
 /// outside its Int8 row); where none run, the tile meets the float rows, but the default waits

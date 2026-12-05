@@ -868,6 +868,68 @@ fn main() {
             "native_gemv_kq_fma_q6k_res_nr4",
             &["-DFMT_Q6K", "-DUSE_RES", "-DNR=4"],
         ),
+        // 1-warp (local_size_x = 32), zero-barrier fp32 K-quant decode GEMV + bit-identical
+        // multi-row verify twin (`native_gemv_kq_warp.comp` / `native_gemv_kq_warp_mrow.comp`).
+        (
+            "native_gemv_kq_warp",
+            "native_gemv_kq_warp_q4k",
+            &["-DFMT_Q4K"],
+        ),
+        (
+            "native_gemv_kq_warp",
+            "native_gemv_kq_warp_q4k_res",
+            &["-DFMT_Q4K", "-DUSE_RES"],
+        ),
+        (
+            "native_gemv_kq_warp",
+            "native_gemv_kq_warp_q6k",
+            &["-DFMT_Q6K"],
+        ),
+        (
+            "native_gemv_kq_warp",
+            "native_gemv_kq_warp_q6k_res",
+            &["-DFMT_Q6K", "-DUSE_RES"],
+        ),
+        (
+            "native_gemv_kq_warp",
+            "native_gemv_kq_warp_q4k_nr4",
+            &["-DFMT_Q4K", "-DNR=4"],
+        ),
+        (
+            "native_gemv_kq_warp",
+            "native_gemv_kq_warp_q4k_res_nr4",
+            &["-DFMT_Q4K", "-DUSE_RES", "-DNR=4"],
+        ),
+        (
+            "native_gemv_kq_warp",
+            "native_gemv_kq_warp_q6k_nr4",
+            &["-DFMT_Q6K", "-DNR=4"],
+        ),
+        (
+            "native_gemv_kq_warp",
+            "native_gemv_kq_warp_q6k_res_nr4",
+            &["-DFMT_Q6K", "-DUSE_RES", "-DNR=4"],
+        ),
+        (
+            "native_gemv_kq_warp_mrow",
+            "native_gemv_kq_warp_mrow_q4k",
+            &["-DFMT_Q4K"],
+        ),
+        (
+            "native_gemv_kq_warp_mrow",
+            "native_gemv_kq_warp_mrow_q6k",
+            &["-DFMT_Q6K"],
+        ),
+        (
+            "native_gemv_kq_warp_mrow",
+            "native_gemv_kq_warp_mrow_q4k_nr4",
+            &["-DFMT_Q4K", "-DNR=4"],
+        ),
+        (
+            "native_gemv_kq_warp_mrow",
+            "native_gemv_kq_warp_mrow_q6k_nr4",
+            &["-DFMT_Q6K", "-DNR=4"],
+        ),
         ("linear_f32r", "linear_f32r_mrow8", &["-DMROW=8"]),
         // One row, vec4 K stream: the decode-hot router GEMV (ERNIE-4.5 2560→64, qwen3moe
         // 2048→128) — see `Recorder::linear_f32_at`.

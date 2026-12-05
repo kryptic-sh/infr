@@ -410,6 +410,16 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   (`dot_accelerated` in `infr tune show --json`), on the NVIDIA MX550 by a
   device row (`nvidia-mx550-gemv-kq-fma`), and on integrated Intel Xe1 under
   Mesa ANV by a class row (`intel-xe-lp-anv-integrated-gemv-kq-fma`).
+- `gemv.kq_warp` turns on the 1-warp (32-lane), zero-barrier fp32 Q4_K/Q6_K
+  decode GEMV (`native_gemv_kq_warp`) and its bit-identical multi-row MTP verify
+  twin (`native_gemv_kq_warp_mrow`), taking precedence over `gemv.kq_fma` for
+  Q4_K/Q6_K decode and MTP verify while leaving `linear_f32_mo` and one-row
+  `linear_bf16` under `gemv.kq_fma`. Default: off, enabled on the NVIDIA MX550
+  by a device row (`nvidia-mx550-gemv-kq-warp`) and on integrated Intel Xe1
+  under Mesa ANV by a class row (`intel-xe-lp-anv-integrated-gemv-kq-warp`).
+- `gemv.kq_warp_rows` selects the number of output rows per workgroup for
+  `native_gemv_kq_warp` and `native_gemv_kq_warp_mrow` (`2` or `4`). Default:
+  `2`.
 - `gemm.kq_fma` turns on the fp32 K-quant prefill GEMM (`native_gemm_kq_fma`:
   Q4_0/Q4_K/Q6_K weights dequantized in-shader, f32 activations) on a device
   without cooperative matrices, in place of the int8 GEMMs where the int8 dot is

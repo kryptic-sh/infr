@@ -1,6 +1,6 @@
 device = "Intel(R) Graphics (RPL-U) (IntelXe1, INTEL_OPEN_SOURCE_MESA, integrated)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=true device_id=0xa721 cu=0 subgroup=8-32 driver_version=0x6803001"
-hash = "58e345cf"
+hash = "54a81d4c"
 rows = [
   "intel-xe-lp-anv-integrated-mmq-lo [class row, maintainer] sets gemm.mmq_lo",
   "intel-xe-lp-anv-integrated-no-dp4a-kq [class row, maintainer] sets gemm.dp4a_kq",
@@ -10,6 +10,7 @@ rows = [
   "intel-xe-lp-anv-integrated-mmv-mw-min-elems [class row, maintainer] sets mmv_mw.min_elems",
   "intel-xe-lp-anv-integrated-gemv-kq-fma [class row, maintainer] sets gemv.kq_fma",
   "intel-xe-lp-anv-integrated-attn-depth-short [class row, maintainer] sets attn_flash.min_kv_deep, attn_mrows.min_kv, attn_mrows.min_rows, attn_nc_fa.gqa_heads",
+  "intel-xe-lp-anv-integrated-gemv-kq-warp [class row, maintainer] sets gemv.kq_warp",
 ]
 
 [params]
@@ -18,6 +19,8 @@ rows = [
 "device.llc_bytes" = { value = "0", source = "default" }
 "gemv.variant" = { value = "reg", source = "default" }
 "gemv.kq_fma" = { value = "true", source = "row intel-xe-lp-anv-integrated-gemv-kq-fma" }
+"gemv.kq_warp" = { value = "true", source = "row intel-xe-lp-anv-integrated-gemv-kq-warp" }
+"gemv.kq_warp_rows" = { value = "2", source = "default" }
 "gemv_rm.enabled" = { value = "true", source = "default" }
 "gemv_rm.rows" = { value = "2", source = "default" }
 "gemv_rm.min_out" = { value = "2048", source = "default" }

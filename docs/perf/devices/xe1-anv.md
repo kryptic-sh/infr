@@ -295,6 +295,47 @@ cells.
 `attn_partial_mrows_bda_matches_bound`); `attn_nc_fa.gqa_heads = 2` is
 bit-identical to `1`.
 
+### 1-warp K-quant decode (`intel-xe-lp-anv-integrated-gemv-kq-warp`)
+
+Measured on a release build of `1fb35ed9` plus Slice 4B (`native_gemv_kq_warp`
+and `native_gemv_kq_warp_mrow`, `gemv.kq_warp_rows = 2`) under Mesa ANV 26.3.1
+(`driverVersion 0x6803001`, i915), f16 KV, `--config <empty>`, and
+`agent-lock perf`, three alternated rounds per cell with round 2 flipped.
+Command:
+`infr --config <empty> bench --dev Vulkan0 <model> -p 0 -n N [-d D] -r R --set kernels.vulkan.tune.gemv.kq_warp=false|true`
+(default llama-bench workload).
+
+| Model         | Quant  | Shape             | `gemv.kq_warp=false` (3 rounds, mean) | `gemv.kq_warp=true` (3 rounds, mean) |   diff |
+| ------------- | ------ | ----------------- | ------------------------------------: | -----------------------------------: | -----: |
+| Qwen3-0.6B    | Q4_K_M | tg128 (r=3)       |             35.7/34.7/34.7 (35.0 t/s) |            43.6/43.5/43.5 (43.5 t/s) | +24.3% |
+| Qwen3-0.6B    | Q4_K_M | tg64@d4096 (r=2)  |             19.4/19.2/19.7 (19.4 t/s) |            22.3/22.3/22.8 (22.5 t/s) | +15.6% |
+| Qwen3-0.6B    | Q4_K_M | tg256@d8192 (r=1) |             13.2/13.2/13.2 (13.2 t/s) |            14.8/14.8/14.8 (14.8 t/s) | +12.1% |
+| Qwen3-1.7B    | Q4_K_M | tg128 (r=3)       |             15.3/15.3/15.3 (15.3 t/s) |            16.6/16.6/16.6 (16.6 t/s) |  +8.5% |
+| Qwen3-1.7B    | Q4_K_M | tg64@d4096 (r=1)  |             11.3/11.3/11.3 (11.3 t/s) |            12.1/12.2/12.1 (12.1 t/s) |  +7.4% |
+| gemma-3-1b-it | Q4_K_M | tg128 (r=3)       |             20.3/20.2/20.3 (20.3 t/s) |            21.1/21.2/21.2 (21.2 t/s) |  +4.4% |
+
+**Parity & tolerance (`Vulkan0`):** `kq_warp_gemv_and_mrow_parity` PASS (100%
+bit-identical decode vs MTP verify across `Q4_K`/`Q6_K`, `NR` = 2 and 4).
+`infr tune check --dev Vulkan0` on `Qwen3-0.6B-Q4_K_M.gguf` and
+`gemma-3-1b-it-Q4_K_M.gguf` PASS every configuration and greedy check (0 token
+misses). Default `gpu`/`gpu-ub32` decode accuracy improved on both models
+(`Qwen3-0.6B` `kl_max` `5.248e-4` → `5.191e-4`, `kl_mean` `1.830e-4` →
+`1.811e-4`, `topk_cos_min` `0.999694` → `0.999696`, `logit_dev_max` `0.009414` →
+`0.009373`; `gemma-3-1b-it` `kl_max` `0.1079` → `0.05336`, `kl_mean` `0.01554` →
+`0.007765`, `topk_cos_min` `0.8601` → `0.9342`, `logit_dev_max` `0.09105` →
+`0.05822`, `rank_max` `2` → `1`). Float-only decode moved within bounds:
+`Qwen3-0.6B` `gpu-float`/`gpu-float-static` `kl_max` `6.061e-6` → `1.719e-5`
+(`8.5e-5`), `kl_mean` `1.061e-6` → `1.718e-6` (`7.3e-6`), `topk_cos_min`
+`0.999994` → `0.999983` (`0.999900`), `logit_dev_max` `3.915e-4` → `3.983e-4`
+(`0.0019`), `gpu-float-ub32` `kl_mean` `1.517e-6` → `1.799e-6`, `logit_dev_max`
+`4.637e-4` → `4.726e-4` while `kl_max` improved `2.343e-5` → `1.827e-5`,
+`gpu-kv-q8-float` `kl_max` `0.007478` → `0.01054` (`0.039`), `kl_mean`
+`9.899e-4` → `0.001033` (`0.0025`), `topk_cos_min` `0.9975` → `0.9971`
+(`0.9479`); `gemma-3-1b-it` all 6 float configs `kl_max` `4.451e-4` → `5.349e-4`
+(`0.0018`/`0.021`), `kl_mean` `2.500e-5` → `3.108e-5` (`1.2e-4`/`0.0017`),
+`topk_cos_min` `0.999800` → `0.999769` (`0.9979`/`0.9790`), `logit_dev_max`
+`0.006705` → `0.007249` (`0.012`/`0.042`).
+
 ## Earlier point measurements
 
 Pre-sweep measurements referenced from `docs/backlog.md` and kept here until

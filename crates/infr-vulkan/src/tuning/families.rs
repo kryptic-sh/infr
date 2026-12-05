@@ -364,6 +364,33 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.gemv_kq_fma = v.flag(),
     },
     Param {
+        family: "gemv",
+        name: "kq_warp",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the 1-warp (32-lane), zero-barrier fp32 Q4_K/Q6_K decode GEMV \
+              (native_gemv_kq_warp, and its bit-identical multi-row twin for MTP verify batches)",
+        rule: "false (rows turn it on for integrated Intel Xe1 under Mesa ANV and for the NVIDIA \
+               MX550)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemv_kq_warp),
+        set: |t, _, v| t.gemv_kq_warp = v.flag(),
+    },
+    Param {
+        family: "gemv",
+        name: "kq_warp_rows",
+        kind: Kind::Variant,
+        ty: Ty::Set(&[2, 4]),
+        axis: Axis::None,
+        doc: "output rows per workgroup of native_gemv_kq_warp and its multi-row verify twin \
+              (2 or 4)",
+        rule: "2",
+        default: |_, _| Value::Uint(2),
+        get: |t, _| Value::Uint(t.gemv_kq_warp_rows as u64),
+        set: |t, _, v| t.gemv_kq_warp_rows = v.usize(),
+    },
+    Param {
         family: "gemv_rm",
         name: "enabled",
         kind: Kind::Variant,

@@ -412,7 +412,10 @@ fn kq_fma_mrow_bw() {
 /// when no Vulkan device opens.
 fn backend_with_kq_fma(on: bool) -> Option<VulkanBackend> {
     let value = if on { "true" } else { "false" };
-    let cfg = infr_testkit::gpu_env::env_config_with_tune(&[("gemv.kq_fma", value)]);
+    let cfg = infr_testkit::gpu_env::env_config_with_tune(&[
+        ("gemv.kq_fma", value),
+        ("gemv.kq_warp", "false"),
+    ]);
     let be = infr_testkit::gpu_or_skip(VulkanBackend::new_with(std::sync::Arc::new(cfg)));
     if be.is_none() {
         eprintln!("skip: no Vulkan device");
@@ -617,5 +620,211 @@ fn kq_fma_parameter_selects_the_decode_gemvs() {
             assert!(built.is_empty(), "gemv.kq_fma=false still built {built:?}");
         }
         println!("gemv.kq_fma={on}: built {built:?}");
+    }
+}
+
+/// GPU parity for the 1-warp fp32 K-quant decode GEMV (`native_gemv_kq_warp.comp`) and its
+/// bit-identical multi-row MTP-verify twin (`native_gemv_kq_warp_mrow.comp`):
+/// 1. `linear_kq_warp_nr` matches the host f64 dequant reference for Q4_K and Q6_K, NR = 2 and 4,
+///    res = false and true, across multiple shapes (including odd `out_f` tails and nonzero `w_base`).
+/// 2. `linear_kq_warp_mrow_nr` (rows = 2, 4, 7) is 100% bit-identical row-for-row to
+///    `linear_kq_warp_nr` for both Q4_K and Q6_K and both NR = 2 and NR = 4.
+/// 3. Through the adapter, `gemv.kq_warp=true` selects `native_gemv_kq_warp` (decode) and
+///    `native_gemv_kq_warp_mrow` (MTP verify) at `gemv.kq_warp_rows={2,4}` with bit-identical rows.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn kq_warp_gemv_and_mrow_parity() {
+    let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(std::sync::Arc::new(
+        infr_testkit::gpu_env::env_config_with_tune(&[]),
+    ))) else {
+        eprintln!("skip: no Vulkan device");
+        return;
+    };
+    let shapes = [
+        (256usize, 13usize, 0usize),
+        (512, 257, 0),
+        (1024, 64, 256),
+        (1536, 37, 256),
+        (3072, 13, 0),
+    ];
+    for dt in [DType::Q4K, DType::Q6K] {
+        for (in_f, out_f, w_base) in shapes {
+            let n = w_base + in_f * out_f;
+            let bank = synth(dt, n, 0x9b ^ (in_f * out_f) as u64 ^ dt as u64);
+            let wq = infr_gguf::dequant::dequant_block(dt, &bank).unwrap();
+            let w = upload(&be, &pad_to_u32_align(&bank), BufferUsage::Weights);
+            let mut rng = Rng(17 + in_f as u64 + out_f as u64);
+            let xv: Vec<f32> = (0..in_f).map(|_| rng.f32()).collect();
+            let rv: Vec<f32> = (0..out_f).map(|_| rng.f32()).collect();
+            let x = upload(&be, bytemuck::cast_slice(&xv), BufferUsage::Activations);
+            let r = upload(&be, bytemuck::cast_slice(&rv), BufferUsage::Activations);
+            let y = be.alloc(out_f * 4, BufferUsage::Activations).unwrap();
+
+            for nr in [2usize, 4] {
+                for res in [false, true] {
+                    let rec = be.recorder().unwrap();
+                    let rr = res.then_some(r.as_ref());
+                    rec.linear_kq_warp_nr(
+                        dt,
+                        w.as_ref(),
+                        w_base,
+                        x.as_ref(),
+                        rr,
+                        y.as_ref(),
+                        in_f,
+                        out_f,
+                        nr,
+                    );
+                    rec.finish().unwrap();
+                    let mut got = vec![0f32; out_f];
+                    be.download(y.as_ref(), bytemuck::cast_slice_mut(&mut got))
+                        .unwrap();
+                    for o in 0..out_f {
+                        let row = &wq[w_base + o * in_f..w_base + (o + 1) * in_f];
+                        let mut want: f64 = row
+                            .iter()
+                            .zip(&xv)
+                            .map(|(a, b)| *a as f64 * *b as f64)
+                            .sum();
+                        if res {
+                            want += rv[o] as f64;
+                        }
+                        let want = want as f32;
+                        assert!(
+                            (got[o] - want).abs() <= 1e-4 + 1e-4 * want.abs(),
+                            "kq_warp {dt:?} {in_f}x{out_f} w_base {w_base} nr {nr} res {res}: \
+                             out {o} got {} want {want}",
+                            got[o]
+                        );
+                    }
+                }
+            }
+            println!("kq_warp m=1 {dt:?} {in_f}x{out_f} w_base {w_base}: OK");
+        }
+    }
+
+    // Multi-row MTP-verify twin: host parity + 100% bit-identical to m=1 decode row-for-row.
+    for dt in [DType::Q4K, DType::Q6K] {
+        for (in_f, out_f, w_base) in [(256usize, 13usize, 0usize), (1536, 257, 256), (3072, 37, 0)]
+        {
+            let n = w_base + in_f * out_f;
+            let bank = synth(dt, n, 0x4c ^ (in_f * out_f) as u64 ^ dt as u64);
+            let wq = infr_gguf::dequant::dequant_block(dt, &bank).unwrap();
+            let w = upload(&be, &pad_to_u32_align(&bank), BufferUsage::Weights);
+            for nr in [2usize, 4] {
+                for rows in [2usize, 4, 7] {
+                    let mut rng = Rng(31 + in_f as u64 + rows as u64 * 97 + nr as u64);
+                    let xv: Vec<f32> = (0..rows * in_f).map(|_| rng.f32()).collect();
+                    let x = upload(&be, bytemuck::cast_slice(&xv), BufferUsage::Activations);
+                    let y = be
+                        .alloc(rows * out_f * 4, BufferUsage::Activations)
+                        .unwrap();
+                    let rec = be.recorder().unwrap();
+                    rec.linear_kq_warp_mrow_nr(
+                        dt,
+                        w.as_ref(),
+                        w_base,
+                        x.as_ref(),
+                        y.as_ref(),
+                        rows,
+                        in_f,
+                        out_f,
+                        nr,
+                    );
+                    rec.finish().unwrap();
+                    let mut got = vec![0f32; rows * out_f];
+                    be.download(y.as_ref(), bytemuck::cast_slice_mut(&mut got))
+                        .unwrap();
+                    for r in 0..rows {
+                        let xr = &xv[r * in_f..(r + 1) * in_f];
+                        let xrb = upload(&be, bytemuck::cast_slice(xr), BufferUsage::Activations);
+                        let yrb = be.alloc(out_f * 4, BufferUsage::Activations).unwrap();
+                        let rec = be.recorder().unwrap();
+                        rec.linear_kq_warp_nr(
+                            dt,
+                            w.as_ref(),
+                            w_base,
+                            xrb.as_ref(),
+                            None,
+                            yrb.as_ref(),
+                            in_f,
+                            out_f,
+                            nr,
+                        );
+                        rec.finish().unwrap();
+                        let mut m1 = vec![0f32; out_f];
+                        be.download(yrb.as_ref(), bytemuck::cast_slice_mut(&mut m1))
+                            .unwrap();
+                        for o in 0..out_f {
+                            let row = &wq[w_base + o * in_f..w_base + (o + 1) * in_f];
+                            let want = host_dot(row, xr);
+                            let g = got[r * out_f + o];
+                            assert!(
+                                (g - want).abs() <= 1e-4 + 1e-4 * want.abs(),
+                                "kq_warp_mrow {dt:?} {in_f}x{out_f} w_base {w_base} nr {nr} \
+                                 rows {rows}: ({r},{o}) got {g} want {want}"
+                            );
+                            assert_eq!(
+                                g.to_bits(),
+                                m1[o].to_bits(),
+                                "kq_warp_mrow {dt:?} {in_f}x{out_f} w_base {w_base} nr {nr} \
+                                 rows {rows}: ({r},{o}) mrow {g} ({:#x}) != m1 {} ({:#x})",
+                                g.to_bits(),
+                                m1[o],
+                                m1[o].to_bits()
+                            );
+                        }
+                    }
+                    println!(
+                        "kq_warp_mrow {dt:?} {in_f}x{out_f} w_base {w_base} nr {nr} rows {rows}: \
+                         OK (host + m1-bit-exact)"
+                    );
+                }
+            }
+        }
+    }
+
+    // Adapter routing check: `gemv.kq_warp=true` selects `native_gemv_kq_warp` and its mrow twin.
+    for nr in ["2", "4"] {
+        let cfg = infr_testkit::gpu_env::env_config_with_tune(&[
+            ("gemv.kq_warp", "true"),
+            ("gemv.kq_warp_rows", nr),
+        ]);
+        let Some(abe) =
+            infr_testkit::gpu_or_skip(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+        else {
+            return;
+        };
+        for dt in [DType::Q4K, DType::Q6K] {
+            let (m, in_f, out_f) = (4usize, 512usize, 37usize);
+            let case = infr_testkit::LinearCase::new(dt, m, in_f, out_f).with_seed(0x77);
+            let (w_bytes, x) = infr_testkit::case_inputs(case);
+            let verify = run_linear(&abe, dt, &w_bytes, &x, (m, in_f, out_f), true);
+            for r in 0..m {
+                let xr = &x[r * in_f..(r + 1) * in_f];
+                let decode = run_linear(&abe, dt, &w_bytes, xr, (1, in_f, out_f), false);
+                for o in 0..out_f {
+                    assert_eq!(
+                        decode[o].to_bits(),
+                        verify[r * out_f + o].to_bits(),
+                        "adapter kq_warp nr={nr} {dt:?}: row {r} out {o} mismatch"
+                    );
+                }
+            }
+        }
+        let built = abe.built_kernel_names();
+        let suf = if nr == "4" { "_nr4" } else { "" };
+        for want in [
+            format!("native_gemv_kq_warp_q4k{suf}"),
+            format!("native_gemv_kq_warp_q6k{suf}"),
+            format!("native_gemv_kq_warp_mrow_q4k{suf}"),
+            format!("native_gemv_kq_warp_mrow_q6k{suf}"),
+        ] {
+            assert!(
+                built.contains(&want.as_str()),
+                "adapter gemv.kq_warp=true nr={nr} missing {want} in {built:?}"
+            );
+        }
+        println!("adapter gemv.kq_warp=true nr={nr}: OK ({built:?})");
     }
 }

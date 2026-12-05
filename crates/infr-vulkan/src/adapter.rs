@@ -834,6 +834,61 @@ fn kq_fma_gemv(
     )
 }
 
+/// Whether a resident `Linear` of `m` rows takes the 1-warp fp32 K-quant GEMV
+/// (`native_gemv_kq_warp.comp` / `native_gemv_kq_warp_mrow.comp`), and which one. Shares the
+/// exact decode+MTP-verify symmetry contract with [`kq_fma_choice`].
+#[allow(clippy::too_many_arguments)]
+fn kq_warp_choice(
+    on: bool,
+    nr: usize,
+    dt: infr_core::DType,
+    m: usize,
+    in_f: usize,
+    w_off: usize,
+    mtp_verify: bool,
+    breaches: bool,
+) -> Option<KqFma> {
+    let shape_ok = on
+        && crate::gemm::native_gemv_kq_warp_spv(dt, false, nr).is_some()
+        && crate::gemm::native_gemv_kq_warp_mrow_spv(dt, nr).is_some()
+        && in_f.is_multiple_of(256)
+        && w_off.is_multiple_of(256)
+        && !breaches;
+    if !shape_ok {
+        None
+    } else if m == 1 {
+        Some(KqFma::Decode)
+    } else if mtp_verify && m <= MROW_BANDS[MROW16_BAND].max_m {
+        Some(KqFma::Verify)
+    } else {
+        None
+    }
+}
+
+/// [`kq_warp_choice`] for a `Linear` on `be_`.
+fn kq_warp_gemv(
+    be_: &VulkanBackend,
+    graph: &Graph,
+    dt: infr_core::DType,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    w_off: usize,
+) -> Option<KqFma> {
+    let t = be_.tuning();
+    let breaches = crate::recorder::bda_weight_breaches(dt, in_f, out_f, &be_.cfg().kernels.vulkan);
+    kq_warp_choice(
+        t.gemv_kq_warp,
+        t.gemv_kq_warp_rows,
+        dt,
+        m,
+        in_f,
+        w_off,
+        graph.mtp_verify,
+        breaches,
+    )
+}
+
 /// The tuning parameter `mmv_mw.moe_float` on a graph with routed experts (an `Op::MoeFfn`): every
 /// one-row `Linear` of it, and an MTP verify batch's (which must score as one row does), then skips
 /// the int8 decode GEMVs, exactly as `mmv_mw.decode_int8 = false` makes every graph do. Off,
@@ -1649,6 +1704,10 @@ fn lower_op(
                 }
                 let (rr, yf) = (r(*residual)?, r(*final_dst)?);
                 if native_dense_supported(dt) {
+                    if kq_warp_gemv(be_, graph, dt, 1, in_f, out_f, 0) == Some(KqFma::Decode) {
+                        rec.linear_kq_warp(dt, w, 0, xb, Some(rr), yf, in_f, out_f);
+                        return Ok(());
+                    }
                     if kq_fma_gemv(be_, graph, dt, 1, in_f, out_f, 0) == Some(KqFma::Decode) {
                         rec.linear_kq_fma(dt, w, 0, xb, Some(rr), yf, in_f, out_f);
                         return Ok(());
@@ -6890,6 +6949,17 @@ fn quant_linear(
     // decode int8-quantized. The int8 bands' own gates (an accelerated dot, a weight size
     // floor, an output width cutoff) likewise say nothing about what decode took.
     if let Some(wb) = w.buffer {
+        match kq_warp_gemv(be_, graph, dt, m, in_f, out_f, w_off) {
+            Some(KqFma::Decode) => {
+                rec.linear_kq_warp(dt, wb, w_off, xb, None, y, in_f, out_f);
+                return Ok(());
+            }
+            Some(KqFma::Verify) => {
+                rec.linear_kq_warp_mrow(dt, wb, w_off, xb, y, m, in_f, out_f);
+                return Ok(());
+            }
+            None => {}
+        }
         match kq_fma_gemv(be_, graph, dt, m, in_f, out_f, w_off) {
             Some(KqFma::Decode) => {
                 rec.linear_kq_fma(dt, wb, w_off, xb, None, y, in_f, out_f);
@@ -9333,6 +9403,63 @@ mod tests {
                                     None,
                                     "{what} m {m}: taken with the parameter off"
                                 );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `gemv.kq_warp` / `gemv.kq_warp_rows` keeps the same decode+MTP-verify symmetry contract as
+    /// `kq_fma_choice`: decode and verify agree on every `(dt, nr, in_f, w_off, breaches)` tuple,
+    /// invalid `nr` values decline both, and turning the flag off declines both.
+    #[test]
+    fn kq_warp_decode_and_verify_share_one_choice() {
+        use infr_core::DType::{Q4K, Q5K, Q6K, Q8_0};
+        let max_verify = MROW_BANDS[MROW16_BAND].max_m;
+        for nr in [1usize, 2, 3, 4, 8] {
+            for dt in [Q4K, Q6K, Q5K, Q8_0] {
+                for in_f in [256usize, 768, 2560, 100, 288] {
+                    for w_off in [0usize, 256, 96] {
+                        for breaches in [false, true] {
+                            let decode =
+                                kq_warp_choice(true, nr, dt, 1, in_f, w_off, false, breaches);
+                            let takes = matches!(nr, 2 | 4)
+                                && matches!(dt, Q4K | Q6K)
+                                && in_f.is_multiple_of(256)
+                                && w_off.is_multiple_of(256)
+                                && !breaches;
+                            let what = format!(
+                                "{dt:?} nr {nr} in_f {in_f} w_off {w_off} breach {breaches}"
+                            );
+                            assert_eq!(decode, takes.then_some(KqFma::Decode), "{what}");
+                            assert_eq!(
+                                kq_warp_choice(true, nr, dt, 1, in_f, w_off, true, breaches),
+                                decode,
+                                "{what}"
+                            );
+                            for m in 2..=max_verify + 2 {
+                                let verify =
+                                    kq_warp_choice(true, nr, dt, m, in_f, w_off, true, breaches);
+                                let want = (takes && m <= max_verify).then_some(KqFma::Verify);
+                                assert_eq!(verify, want, "{what} m {m}");
+                                assert_eq!(
+                                    kq_warp_choice(true, nr, dt, m, in_f, w_off, false, breaches),
+                                    None,
+                                    "{what} m {m}: an ordinary batch took the verify kernel"
+                                );
+                            }
+                            for m in 1..=max_verify {
+                                for verify in [false, true] {
+                                    assert_eq!(
+                                        kq_warp_choice(
+                                            false, nr, dt, m, in_f, w_off, verify, breaches
+                                        ),
+                                        None,
+                                        "{what} m {m}: taken with the parameter off"
+                                    );
+                                }
                             }
                         }
                     }

@@ -4294,7 +4294,10 @@ impl<'a> Recorder<'a> {
             .expect("linear_kq_fma: dtype/nr gated by native_gemv_kq_fma_spv");
         debug_assert!(in_f.is_multiple_of(256) && w_base.is_multiple_of(256));
         self.label_gemv(name, 1, in_f, out_f);
-        let kern = self.be.kernel(name, spv, 3, 20);
+        // Pin `sg_pref` (16 on Intel, 32 elsewhere; wave64 overrides to 64/VW_HALVES) so the
+        // decode kernel and its multi-row verify twin always compile at the same subgroup width
+        // and execute the exact same reduction tree (bit-identical row for row).
+        let kern = self.be.kernel_sg(name, spv, 3, 20, self.sgp());
         let mut push = [0u8; 20];
         push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());
@@ -4355,7 +4358,9 @@ impl<'a> Recorder<'a> {
             .expect("linear_kq_fma_mrow: dtype/nr gated by native_gemv_kq_fma_mrow_spv");
         debug_assert!(in_f.is_multiple_of(256) && w_base.is_multiple_of(256));
         self.label_gemv(name, rows, in_f, out_f);
-        let kern = self.be.kernel(name, spv, 2, 24);
+        // Match `linear_kq_fma_nr`'s subgroup pin so verify and decode always share the same
+        // subgroup width and reduction tree.
+        let kern = self.be.kernel_sg(name, spv, 2, 24, self.sgp());
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
@@ -4367,6 +4372,137 @@ impl<'a> Recorder<'a> {
         let groups = rows.div_ceil(4) as u32;
         // The work bound: a GEMV over several rows, its flat index recovered the
         // `dispatch_wide` way.
+        if rows > 1 {
+            self.work_next(
+                crate::work::Family::Gemv,
+                crate::work::gemm_flops(rows, in_f, out_f),
+                crate::work::Split::WideGrid,
+            );
+        }
+        self.math(Math::F32);
+        self.dispatch_wide(
+            kern,
+            &[Self::vkb(x), Self::vkb(y)],
+            1,
+            &push,
+            tiles * groups,
+        );
+    }
+
+    /// 1-warp (32-lane) decode (m=1) K-quant GEMV on f32 activations (`native_gemv_kq_warp.comp`):
+    /// `y = x·Wᵀ`, or `y = residual + x·Wᵀ` with `residual`. Q4_K/Q6_K, `in_f % 256 == 0`,
+    /// `w_base % 256 == 0`. Uses `gemv.kq_warp_rows` (2 or 4) output rows per workgroup.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_kq_warp(
+        &self,
+        dtype: infr_core::DType,
+        w: &dyn Buffer,
+        w_base: usize,
+        x: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        let nr = self.tuning().gemv_kq_warp_rows;
+        self.linear_kq_warp_nr(dtype, w, w_base, x, residual, y, in_f, out_f, nr);
+    }
+
+    /// [`Self::linear_kq_warp`] at an explicit `nr` (2 or 4) rows per workgroup.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_kq_warp_nr(
+        &self,
+        dtype: infr_core::DType,
+        w: &dyn Buffer,
+        w_base: usize,
+        x: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        nr: usize,
+    ) {
+        let arena_addr = w
+            .device_addr()
+            .expect("resident-BDA weight: linear_kq_warp requires a u64 BDA device address");
+        let (name, spv) = crate::gemm::native_gemv_kq_warp_spv(dtype, residual.is_some(), nr)
+            .expect("linear_kq_warp: dtype/nr gated by native_gemv_kq_warp_spv");
+        debug_assert!(in_f.is_multiple_of(256) && w_base.is_multiple_of(256));
+        self.label_gemv(name, 1, in_f, out_f);
+        // Pin `sg_pref` (16 on Intel, 32 elsewhere; wave64 overrides to 64/VW_WHOLE) so the
+        // decode kernel and its multi-row verify twin always compile at the same subgroup width
+        // and execute the exact same reduction tree (bit-identical row for row).
+        let kern = self.be.kernel_sg(name, spv, 3, 20, self.sgp());
+        let mut push = [0u8; 20];
+        push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(w_base as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let r = residual.unwrap_or(x);
+        self.math(Math::F32);
+        self.dispatch_wide(
+            kern,
+            &[Self::vkb(x), Self::vkb(r), Self::vkb(y)],
+            1,
+            &push,
+            out_f.div_ceil(nr) as u32,
+        );
+    }
+
+    /// Multi-row MTP-verify twin of [`Self::linear_kq_warp`] (`native_gemv_kq_warp_mrow.comp`):
+    /// `y = x·Wᵀ` for `rows` input rows, MR=4 rows per workgroup sharing each superblock's
+    /// weight-word load. Bit-identical row-for-row to [`Self::linear_kq_warp`] at the same `nr`.
+    /// Q4_K/Q6_K, `in_f % 256 == 0`, `w_base % 256 == 0`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_kq_warp_mrow(
+        &self,
+        dtype: infr_core::DType,
+        w: &dyn Buffer,
+        w_base: usize,
+        x: &dyn Buffer,
+        y: &dyn Buffer,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        let nr = self.tuning().gemv_kq_warp_rows;
+        self.linear_kq_warp_mrow_nr(dtype, w, w_base, x, y, rows, in_f, out_f, nr);
+    }
+
+    /// [`Self::linear_kq_warp_mrow`] at an explicit `nr` (2 or 4) output columns per workgroup.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_kq_warp_mrow_nr(
+        &self,
+        dtype: infr_core::DType,
+        w: &dyn Buffer,
+        w_base: usize,
+        x: &dyn Buffer,
+        y: &dyn Buffer,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+        nr: usize,
+    ) {
+        let arena_addr = w
+            .device_addr()
+            .expect("resident-BDA weight: linear_kq_warp_mrow requires a u64 BDA device address");
+        let (name, spv) = crate::gemm::native_gemv_kq_warp_mrow_spv(dtype, nr)
+            .expect("linear_kq_warp_mrow: dtype/nr gated by native_gemv_kq_warp_mrow_spv");
+        debug_assert!(in_f.is_multiple_of(256) && w_base.is_multiple_of(256));
+        self.label_gemv(name, rows, in_f, out_f);
+        // Match `linear_kq_warp_nr`'s subgroup pin so verify and decode always share the same
+        // subgroup width and reduction tree.
+        let kern = self.be.kernel_sg(name, spv, 2, 24, self.sgp());
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let tiles = out_f.div_ceil(nr) as u32;
+        let groups = rows.div_ceil(4) as u32;
         if rows > 1 {
             self.work_next(
                 crate::work::Family::Gemv,

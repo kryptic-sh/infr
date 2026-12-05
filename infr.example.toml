@@ -176,6 +176,14 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # universal family; a little faster on some devices, see docs/config.md).
 # "queue.family" = "auto"
 # "gemv_sg.rows" = 4
+# 1-warp (32-lane), zero-barrier fp32 Q4_K/Q6_K decode GEMV
+# (native_gemv_kq_warp + bit-identical MTP verify twin native_gemv_kq_warp_mrow).
+# Default: false (enabled on NVIDIA MX550 via nvidia-mx550-gemv-kq-warp and on
+# integrated Intel Xe1 under Mesa ANV via intel-xe-lp-anv-integrated-gemv-kq-warp).
+# "gemv.kq_warp" = false
+# Output rows per workgroup for native_gemv_kq_warp and its verify twin (2 or 4).
+# Default: 2.
+# "gemv.kq_warp_rows" = 2
 # Fewest query rows * KV heads tiles that take coopmat flash attention below 64
 # rows (also the ceiling below which attn_mrows widens to 8 rows at hd=128).
 # Default: 64.

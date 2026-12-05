@@ -297,6 +297,12 @@ pub(crate) struct Tuning {
     /// `gemv.kq_fma`: the fp32 decode GEMVs for devices without an accelerated int8 dot
     /// (`native_gemv_kq_fma` and its verify twin, `linear_f32_mo`, one-row `linear_bf16`).
     pub gemv_kq_fma: bool,
+    /// `gemv.kq_warp`: the 1-warp (32-lane), zero-barrier fp32 K-quant decode GEMV
+    /// (`native_gemv_kq_warp` and its bit-identical verify twin `native_gemv_kq_warp_mrow`).
+    pub gemv_kq_warp: bool,
+    /// `gemv.kq_warp_rows`: output rows per workgroup of `native_gemv_kq_warp` and its verify twin
+    /// (2 or 4).
+    pub gemv_kq_warp_rows: usize,
     /// `gemv_rm.*`: the multi-output-row decode GEMV.
     pub gemv_rm_enabled: bool,
     pub gemv_rm_rows: u32,

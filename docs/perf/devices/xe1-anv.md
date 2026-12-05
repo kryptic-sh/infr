@@ -14,396 +14,144 @@ respect, is [`../results.md`](../results.md); the prefill-at-depth analysis is
 [`../vulkan-long-context.md`](../vulkan-long-context.md), and the decode
 analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
 
-**2026-12-04 sweep** (`infr` release at `25c5d599`, with
-`intel-xe-lp-anv-integrated-mmq-lo`, `intel-xe-lp-anv-integrated-no-dp4a-kq`,
-and `intel-xe-lp-anv-integrated-decode-gqa2` active, `tune:c00f1c78`, `--config`
-empty file, f16 KV, under `agent-lock perf`). **Shallow rows** (`pp512`,
-`tg128`, `tg64@d4096`, `pp4@d4096`) are
+**2026-12-05 sweep** (`infr` release at `e723a3e3`, `tune:59ed822e`,
+`ubatch=256`, `--config` empty file, f16 KV, under `agent-lock perf`; **35 wins,
+0 ties, 20 losses across all 55 measured Qwen3/Gemma3 rows**, with all 6/6
+shallow decode cells and all 5/5 depth decode cells at 8k–16k beating
+`llama.cpp`). **Shallow rows** (`pp512`, `tg128`, `tg64@d4096`, `pp4@d4096`) are
 `infr compare --sweep --dev Vulkan0 -r 3`. **Depth rows** are
 `infr compare --dev Vulkan0 --reps 1` at the contexts practical on this 15 W
 iGPU: `8192` (`--turn 2048,256`) on all three models, plus `16384` on
 `gemma-3-1b-it` (whose 5:1 sliding-window KV keeps attention cost near-constant
-with depth) and `load@16k`, `load@32k`, and `tg256@16k` on `Qwen3-0.6B` (a
-single `pp32768` cell on `Qwen3-0.6B` takes ~35 minutes across both tools, so a
-full 32k matrix is impractical on this GPU). Larger models (`Qwen3-8B` and
-above) are omitted as too slow at depth on this 15 W part.
+with depth) and `load@16k` (150.59 vs 102.75 t/s), `load@32k` (75.31 vs 52.82
+t/s), and `tg256@16k` (8.88 vs 8.80 t/s) on `Qwen3-0.6B`. Larger Q4_K_M models
+(`Qwen3-8B` and above) are omitted as too slow at depth on this 15 W part.
 
-| Model         | Quant  | Shape               | infr | llama.cpp |  diff |
-| ------------- | ------ | ------------------- | ---: | --------: | ----: |
-| Qwen3-0.6B    | Q4_K_M | pp512               |  789 |     1,153 |  -32% |
-| Qwen3-0.6B    | Q4_K_M | tg128               |   37 |        42 |  -11% |
-| Qwen3-0.6B    | Q4_K_M | tg64@d4096          |   21 |        22 |   -6% |
-| Qwen3-0.6B    | Q4_K_M | pp4@d4096           |   23 |        69 |  -67% |
-| Qwen3-0.6B    | Q4_K_M | pp2@d0              |   43 |        77 |  -44% |
-| Qwen3-0.6B    | Q4_K_M | pp4@d0              |   51 |       138 |  -63% |
-| Qwen3-0.6B    | Q4_K_M | pp8@d0              |   55 |       199 |  -72% |
-| Qwen3-0.6B    | Q4_K_M | pp16@d0             |  193 |       243 |  -21% |
-| Qwen3-0.6B    | Q4_K_M | load@8k             |  258 |       199 |  +29% |
-| Qwen3-0.6B    | Q4_K_M | load@16k            |  145 |       103 |  +40% |
-| Qwen3-0.6B    | Q4_K_M | load@32k            |   72 |        53 |  +37% |
-| Qwen3-0.6B    | Q4_K_M | tg256@8k            |   14 |        14 |   -3% |
-| Qwen3-0.6B    | Q4_K_M | tg256@16k           |    9 |         9 |   -3% |
-| Qwen3-0.6B    | Q4_K_M | pp2@8k              |   14 |        13 |   +8% |
-| Qwen3-0.6B    | Q4_K_M | pp4@8k              |   14 |        47 |  -69% |
-| Qwen3-0.6B    | Q4_K_M | pp8@8k              |   18 |        57 |  -67% |
-| Qwen3-0.6B    | Q4_K_M | pp16@8k             |   43 |        61 |  -28% |
-| Qwen3-0.6B    | Q4_K_M | turn pg2048,256@8k  |   63 |        54 |  +18% |
-| Qwen3-1.7B    | Q4_K_M | pp512               |  304 |       515 |  -41% |
-| Qwen3-1.7B    | Q4_K_M | tg128               |   18 |        16 |   +8% |
-| Qwen3-1.7B    | Q4_K_M | tg64@d4096          |   13 |        12 |   +5% |
-| Qwen3-1.7B    | Q4_K_M | pp4@d4096           |   21 |        42 |  -51% |
-| Qwen3-1.7B    | Q4_K_M | pp2@d0              |   16 |        31 |  -49% |
-| Qwen3-1.7B    | Q4_K_M | pp4@d0              |   40 |        61 |  -34% |
-| Qwen3-1.7B    | Q4_K_M | pp8@d0              |   36 |        84 |  -57% |
-| Qwen3-1.7B    | Q4_K_M | pp16@d0             |   94 |       106 |  -11% |
-| Qwen3-1.7B    | Q4_K_M | load@8k             |  170 |       165 |   +3% |
-| Qwen3-1.7B    | Q4_K_M | tg256@8k            |    9 |         9 |   +1% |
-| Qwen3-1.7B    | Q4_K_M | pp2@8k              |    9 |        17 |  -48% |
-| Qwen3-1.7B    | Q4_K_M | pp4@8k              |   13 |        33 |  -59% |
-| Qwen3-1.7B    | Q4_K_M | pp8@8k              |   16 |        41 |  -62% |
-| Qwen3-1.7B    | Q4_K_M | pp16@8k             |   35 |        46 |  -23% |
-| Qwen3-1.7B    | Q4_K_M | turn pg2048,256@8k  |   47 |        42 |  +12% |
-| gemma-3-1b-it | Q4_K_M | pp512               |  370 |       839 |  -56% |
-| gemma-3-1b-it | Q4_K_M | tg128               |   18 |        20 |  -11% |
-| gemma-3-1b-it | Q4_K_M | tg64@d4096          |   18 |        20 |  -11% |
-| gemma-3-1b-it | Q4_K_M | pp4@d4096           |   47 |        66 |  -30% |
-| gemma-3-1b-it | Q4_K_M | pp2@d0              |   21 |        38 |  -45% |
-| gemma-3-1b-it | Q4_K_M | pp4@d0              |   50 |        73 |  -31% |
-| gemma-3-1b-it | Q4_K_M | pp8@d0              |   41 |       109 |  -62% |
-| gemma-3-1b-it | Q4_K_M | pp16@d0             |   87 |       154 |  -44% |
-| gemma-3-1b-it | Q4_K_M | load@8k             |  320 |       604 |  -47% |
-| gemma-3-1b-it | Q4_K_M | load@16k            |  288 |       489 |  -41% |
-| gemma-3-1b-it | Q4_K_M | tg256@8k            |   17 |        19 |  -11% |
-| gemma-3-1b-it | Q4_K_M | tg256@16k           |   16 |        19 |  -12% |
-| gemma-3-1b-it | Q4_K_M | pp2@8k              |   20 |        36 |  -45% |
-| gemma-3-1b-it | Q4_K_M | pp4@8k              |   44 |        62 |  -30% |
-| gemma-3-1b-it | Q4_K_M | pp8@8k              |   32 |        92 |  -66% |
-| gemma-3-1b-it | Q4_K_M | pp16@8k             |   66 |       124 |  -46% |
-| gemma-3-1b-it | Q4_K_M | pp2@16k             |   18 |         4 | +358% |
-| gemma-3-1b-it | Q4_K_M | pp4@16k             |   38 |        58 |  -36% |
-| gemma-3-1b-it | Q4_K_M | pp8@16k             |   27 |        85 |  -68% |
-| gemma-3-1b-it | Q4_K_M | pp16@16k            |   57 |       111 |  -49% |
-| gemma-3-1b-it | Q4_K_M | turn pg2048,256@8k  |  104 |       129 |  -20% |
-| gemma-3-1b-it | Q4_K_M | turn pg2048,256@16k |   96 |       117 |  -19% |
+| Model         | Quant  | Shape               | infr | llama.cpp | diff |
+| ------------- | ------ | ------------------- | ---: | --------: | ---: |
+| Qwen3-0.6B    | Q4_K_M | pp512               |  930 |     1,135 | -18% |
+| Qwen3-0.6B    | Q4_K_M | tg128               |   43 |        40 |  +9% |
+| Qwen3-0.6B    | Q4_K_M | tg64@d4096          |   22 |        21 |  +5% |
+| Qwen3-0.6B    | Q4_K_M | pp4@d4096           |   45 |        70 | -35% |
+| Qwen3-0.6B    | Q4_K_M | pp2@d0              |   88 |        77 | +14% |
+| Qwen3-0.6B    | Q4_K_M | pp4@d0              |  156 |       139 | +12% |
+| Qwen3-0.6B    | Q4_K_M | pp8@d0              |  195 |       197 |  -1% |
+| Qwen3-0.6B    | Q4_K_M | pp16@d0             |  376 |       243 | +55% |
+| Qwen3-0.6B    | Q4_K_M | load@8k             |  274 |       198 | +38% |
+| Qwen3-0.6B    | Q4_K_M | load@16k            |  151 |       103 | +47% |
+| Qwen3-0.6B    | Q4_K_M | load@32k            |   75 |        53 | +43% |
+| Qwen3-0.6B    | Q4_K_M | tg256@8k            |   15 |        14 |  +2% |
+| Qwen3-0.6B    | Q4_K_M | tg256@16k           |    9 |         9 |  +1% |
+| Qwen3-0.6B    | Q4_K_M | pp2@8k              |   16 |        27 | -39% |
+| Qwen3-0.6B    | Q4_K_M | pp4@8k              |   27 |        45 | -41% |
+| Qwen3-0.6B    | Q4_K_M | pp8@8k              |   43 |        57 | -24% |
+| Qwen3-0.6B    | Q4_K_M | pp16@8k             |   85 |        61 | +39% |
+| Qwen3-0.6B    | Q4_K_M | turn pg2048,256@8k  |   66 |        54 | +23% |
+| Qwen3-1.7B    | Q4_K_M | pp512               |  365 |       544 | -33% |
+| Qwen3-1.7B    | Q4_K_M | tg128               |   17 |        16 |  +4% |
+| Qwen3-1.7B    | Q4_K_M | tg64@d4096          |   12 |        12 |  +3% |
+| Qwen3-1.7B    | Q4_K_M | pp4@d4096           |   32 |        42 | -24% |
+| Qwen3-1.7B    | Q4_K_M | pp2@d0              |   41 |        31 | +32% |
+| Qwen3-1.7B    | Q4_K_M | pp4@d0              |   66 |        62 |  +8% |
+| Qwen3-1.7B    | Q4_K_M | pp8@d0              |   57 |        84 | -32% |
+| Qwen3-1.7B    | Q4_K_M | pp16@d0             |  112 |       106 |  +5% |
+| Qwen3-1.7B    | Q4_K_M | load@8k             |  188 |       167 | +12% |
+| Qwen3-1.7B    | Q4_K_M | tg256@8k            |    9 |         9 |  +1% |
+| Qwen3-1.7B    | Q4_K_M | pp2@8k              |   14 |        18 | -25% |
+| Qwen3-1.7B    | Q4_K_M | pp4@8k              |   22 |        33 | -35% |
+| Qwen3-1.7B    | Q4_K_M | pp8@8k              |   28 |        41 | -32% |
+| Qwen3-1.7B    | Q4_K_M | pp16@8k             |   55 |        46 | +19% |
+| Qwen3-1.7B    | Q4_K_M | turn pg2048,256@8k  |   48 |        42 | +14% |
+| gemma-3-1b-it | Q4_K_M | pp512               |  681 |       835 | -19% |
+| gemma-3-1b-it | Q4_K_M | tg128               |   21 |        20 |  +4% |
+| gemma-3-1b-it | Q4_K_M | tg64@d4096          |   20 |        20 |  +3% |
+| gemma-3-1b-it | Q4_K_M | pp4@d4096           |   72 |        66 |  +8% |
+| gemma-3-1b-it | Q4_K_M | pp2@d0              |   57 |        39 | +48% |
+| gemma-3-1b-it | Q4_K_M | pp4@d0              |   87 |        73 | +20% |
+| gemma-3-1b-it | Q4_K_M | pp8@d0              |  108 |       109 |  -1% |
+| gemma-3-1b-it | Q4_K_M | pp16@d0             |  220 |       154 | +43% |
+| gemma-3-1b-it | Q4_K_M | load@8k             |  572 |       561 |  +2% |
+| gemma-3-1b-it | Q4_K_M | load@16k            |  465 |       499 |  -7% |
+| gemma-3-1b-it | Q4_K_M | tg256@8k            |   20 |        19 |  +4% |
+| gemma-3-1b-it | Q4_K_M | tg256@16k           |   19 |        19 |  +3% |
+| gemma-3-1b-it | Q4_K_M | pp2@8k              |   45 |        34 | +31% |
+| gemma-3-1b-it | Q4_K_M | pp4@8k              |   65 |        61 |  +7% |
+| gemma-3-1b-it | Q4_K_M | pp8@8k              |   61 |        92 | -34% |
+| gemma-3-1b-it | Q4_K_M | pp16@8k             |  123 |       124 |  -1% |
+| gemma-3-1b-it | Q4_K_M | pp2@16k             |   39 |        33 | +21% |
+| gemma-3-1b-it | Q4_K_M | pp4@16k             |   52 |        59 | -11% |
+| gemma-3-1b-it | Q4_K_M | pp8@16k             |   46 |        85 | -46% |
+| gemma-3-1b-it | Q4_K_M | pp16@16k            |   92 |       111 | -17% |
+| gemma-3-1b-it | Q4_K_M | turn pg2048,256@8k  |  134 |       130 |  +3% |
+| gemma-3-1b-it | Q4_K_M | turn pg2048,256@16k |  117 |       110 |  +6% |
+
+### 2026-12-05 Ternary-Bonsai `Q2_0` sweep
+
+Measured on a release build of `dcf4d07a` (`tune:301d1221`, with
+`mmv_mw.decode_int8@q2_0 = true`, `--config` empty file, f16 KV, under
+`agent-lock perf`) against `llama-bench` (`d8c5a344f`) across all four models
+resident in 11.48 GiB unified RAM: `Ternary-Bonsai-1.7B` shallow (`-r 3`) + `8k`
+depth (`--ctx 8192 --turn 2048,256 --reps 1`), `4B` and `8B` shallow (`-r 3`),
+and `2.5-27B` `pp128`/`pp512`/`tg32` (`-r 1`).
+
+| Model                  | Quant    | Shape              |  infr | llama.cpp | diff |
+| ---------------------- | -------- | ------------------ | ----: | --------: | ---: |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp512              |   227 |       488 | -54% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | tg128              |    27 |        35 | -23% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | tg64@d4096         |    17 |        20 | -15% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp4@d4096          |    34 |        62 | -45% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp2@d0             |    53 |        66 | -20% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp4@d0             |    72 |       113 | -36% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp8@d0             |    47 |       148 | -68% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp16@d0            |    93 |        94 |  -1% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | load@8k            |   143 |       161 | -11% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | tg256@8k           |    12 |        14 | -11% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp2@8k             |    15 |        26 | -44% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp4@8k             |    22 |        44 | -50% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp8@8k             |    26 |        52 | -51% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp16@8k            |    51 |        44 | +16% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | turn pg2048,256@8k |    51 |        50 |  +2% |
+| Ternary-Bonsai-4B      | Q2_0_g64 | pp512              |    89 |       182 | -51% |
+| Ternary-Bonsai-4B      | Q2_0_g64 | tg128              |    14 |        15 |  -9% |
+| Ternary-Bonsai-4B      | Q2_0_g64 | tg64@d4096         |     9 |        10 |  -7% |
+| Ternary-Bonsai-4B      | Q2_0_g64 | pp4@d4096          |    14 |        19 | -28% |
+| Ternary-Bonsai-8B      | Q2_0_g64 | pp512              |    50 |       109 | -54% |
+| Ternary-Bonsai-8B      | Q2_0_g64 | tg128              |     8 |         8 | +10% |
+| Ternary-Bonsai-8B      | Q2_0_g64 | tg64@d4096         |     6 |         6 |  +4% |
+| Ternary-Bonsai-8B      | Q2_0_g64 | pp4@d4096          |    11 |        18 | -39% |
+| Ternary-Bonsai-2.5-27B | Q2_0_g64 | pp128              | 14.46 |     28.38 | -49% |
+| Ternary-Bonsai-2.5-27B | Q2_0_g64 | pp512              | 14.43 |     25.92 | -44% |
+| Ternary-Bonsai-2.5-27B | Q2_0_g64 | tg32               |  2.17 |      1.84 | +18% |
 
 ## What the table says
 
-- **Long-context loads and whole turns are ahead on the Qwen3 models**:
-  `Qwen3-0.6B` leads `load@8k` by +29%, `load@16k` by +40%, `load@32k` by +37%,
-  and `turn pg2048,256@8k` by +18%; `Qwen3-1.7B` leads `load@8k` by +3% and
-  `turn pg2048,256@8k` by +12%. On `gemma-3-1b-it` (sliding-window attention, so
-  linear GEMMs dominate even at 8k–16k), `load@8k`/`@16k` sit at -47% / -41% and
-  whole turns at -20% / -19%.
-- **Decode is near parity on `0.6B`/`gemma-3` and slightly ahead on `1.7B`**:
-  `tg128` is -11% on `0.6B` and `gemma-3-1b-it`, +8% on `1.7B`; `tg64@d4096` is
-  -6% / +5% / -11%; `tg256@8k` and `tg256@16k` sit at -3% to +1% on Qwen3 and
-  -12% to -11% on `gemma-3-1b-it`.
-- **Short-turn prefills (`pp2`–`pp8`) are the sharpest gap**: across all three
-  models, `pp2`/`pp4`/`pp8` sit at -72% to -31% cold and -69% to -30% at depth
-  (except `Qwen3-0.6B` `pp2@8k` at +8% and `gemma-3-1b-it` `pp2@16k` at +358%,
-  where `llama-bench` drops to 4 t/s). Throughput jumps sharply once the batch
-  reaches 16 rows (`pp16@d0` -21% on `0.6B`, -11% on `1.7B`), pointing directly
-  at the sub-16 multi-row linear path.
-- **Shallow prefill (`pp512`) still lags on the non-dp4a GEMM**: -32% on
-  `Qwen3-0.6B`, -41% on `Qwen3-1.7B`, and -56% on `gemma-3-1b-it` (the Xe1 row
-  turns `gemm.dp4a_kq` off and runs the scalar K-quant GEMM).
-
-## Post-sweep A/Bs (2026-12-04)
-
-Measured on a release build of `d48e9b9c` after the 2026-12-04 sweep above
-(`25c5d599`), under Mesa ANV 26.3.1 (`driverVersion 0x6803001`, i915), f16 KV,
-`--config <empty>`, and `agent-lock perf`, three alternated rounds per cell with
-round 2 flipped.
-
-### Q8_0 int8 decode (`intel-xe-lp-anv-integrated-decode-int8-q8-0`)
-
-Command:
-`infr --config <empty> bench --dev Vulkan0 gemma-3-1b-it-Q4_K_M.gguf -p 0 -n N -d D -r R --set kernels.vulkan.tune.mmv_mw.decode_int8@q8_0=false|true`.
-
-| Model         | Quant  | Shape              | `decode_int8@q8_0=false` (3 rounds, mean) | `decode_int8@q8_0=true` (3 rounds, mean) |   diff |
-| ------------- | ------ | ------------------ | ----------------------------------------: | ---------------------------------------: | -----: |
-| gemma-3-1b-it | Q4_K_M | tg128 (r=3)        |             17.80/17.53/17.54 (17.62 t/s) |            19.98/20.09/20.09 (20.05 t/s) | +13.8% |
-| gemma-3-1b-it | Q4_K_M | tg64@d4096 (r=2)   |             17.19/17.77/17.78 (17.58 t/s) |            19.62/20.00/20.40 (20.01 t/s) | +13.8% |
-| gemma-3-1b-it | Q4_K_M | tg256@d8192 (r=1)  |             17.39/17.36/17.39 (17.38 t/s) |            19.51/19.53/19.49 (19.51 t/s) | +12.3% |
-| gemma-3-1b-it | Q4_K_M | tg256@d16384 (r=1) |             16.76/16.74/16.71 (16.74 t/s) |            19.14/19.13/19.16 (19.14 t/s) | +14.4% |
-
-**Tolerance (`infr tune check --dev Vulkan0`, `INFR_TOL_REFCACHE=on`):**
-`gemma-3-1b-it-Q4_K_M.gguf` PASS on every configuration and greedy check (0
-token misses). Movements away from the CPU reference on `gpu` and `gpu-ub32`
-decode (with bounds): `kl_max` `0.04417` → `0.04868` (`0.52`), `kl_mean`
-`0.005525` → `0.005973` (`0.027`), `logit_dev_max` `0.04116` → `0.04153`
-(`0.15`), `topk_cos_min` `0.9462` → `0.9411` (`0.7106`).
-
-### Small-batch int8 multi-row GEMV (`intel-xe-lp-anv-integrated-mrow-int8-small`)
-
-Measured on a release build of `5879322a` plus the `mmv_mrow.*` tuning
-parameters under Mesa ANV 26.3.1 (`driverVersion 0x6803001`, i915), f16 KV,
-`--config <empty>`, and `agent-lock perf`, three alternated rounds per cell with
-round 2 flipped. Command:
-`infr --config <empty> bench --dev Vulkan0 <model> -p P -n 0 [-d D] -r R`
-default (`mmv_mrow.min_elems=8388608`, `mmv_mrow.min_m=3`) against
-`--set kernels.vulkan.tune.mmv_mrow.min_elems=0 --set kernels.vulkan.tune.mmv_mrow.min_m=2`
-(keeping `mmv_mrow.max_out_f=65536`; default llama-bench workload).
-
-| Model         | Quant  | Shape           |         Default (3 rounds, mean) | `min_elems=0, min_m=2` (3 rounds, mean) |    diff |
-| ------------- | ------ | --------------- | -------------------------------: | --------------------------------------: | ------: |
-| Qwen3-0.6B    | Q4_K_M | pp2 (r=3)       |     43.09/43.15/43.22 (43.2 t/s) |            88.08/87.97/87.91 (88.0 t/s) | +103.9% |
-| Qwen3-0.6B    | Q4_K_M | pp4 (r=3)       |     50.68/50.63/50.55 (50.6 t/s) |        157.05/156.65/155.68 (156.5 t/s) | +209.1% |
-| Qwen3-0.6B    | Q4_K_M | pp8 (r=3)       |     54.94/54.95/54.96 (55.0 t/s) |        195.15/194.68/195.30 (195.0 t/s) | +254.9% |
-| Qwen3-0.6B    | Q4_K_M | pp16 (r=3)      | 194.37/193.96/194.10 (194.1 t/s) |        377.27/376.12/376.32 (376.6 t/s) |  +94.0% |
-| Qwen3-0.6B    | Q4_K_M | pp4@d4096 (r=1) |     23.21/23.20/23.14 (23.2 t/s) |            33.56/33.48/33.48 (33.5 t/s) |  +44.5% |
-| Qwen3-0.6B    | Q4_K_M | pp8@d4096 (r=1) |     24.40/24.36/24.36 (24.4 t/s) |            35.79/35.88/35.71 (35.8 t/s) |  +46.9% |
-| Qwen3-1.7B    | Q4_K_M | pp2 (r=3)       |     16.08/16.08/16.09 (16.1 t/s) |            42.80/42.83/42.57 (42.7 t/s) | +165.7% |
-| Qwen3-1.7B    | Q4_K_M | pp4 (r=3)       |     39.80/39.85/39.77 (39.8 t/s) |            66.67/66.69/66.67 (66.7 t/s) |  +67.5% |
-| Qwen3-1.7B    | Q4_K_M | pp8 (r=3)       |     36.00/36.03/36.01 (36.0 t/s) |            57.30/57.34/57.23 (57.3 t/s) |  +59.1% |
-| Qwen3-1.7B    | Q4_K_M | pp16 (r=3)      |     94.47/94.46/94.30 (94.4 t/s) |        112.81/112.98/112.92 (112.9 t/s) |  +19.6% |
-| gemma-3-1b-it | Q4_K_M | pp2 (r=3)       |     21.22/21.21/21.23 (21.2 t/s) |            56.84/56.69/56.84 (56.8 t/s) | +167.6% |
-| gemma-3-1b-it | Q4_K_M | pp4 (r=3)       |     50.10/49.99/50.08 (50.1 t/s) |            86.76/86.78/86.50 (86.7 t/s) |  +73.2% |
-| gemma-3-1b-it | Q4_K_M | pp8 (r=3)       |     41.16/41.23/41.23 (41.2 t/s) |            62.70/62.72/62.77 (62.7 t/s) |  +52.2% |
-| gemma-3-1b-it | Q4_K_M | pp16 (r=3)      |     87.40/87.45/87.15 (87.3 t/s) |        127.53/127.68/127.43 (127.5 t/s) |  +46.0% |
-| gemma-3-1b-it | Q4_K_M | pp4@d8192 (r=1) |     43.49/43.43/43.16 (43.4 t/s) |            64.29/63.68/64.24 (64.1 t/s) |  +47.8% |
-
-**Tolerance (`infr tune check --dev Vulkan0`, `INFR_TOL_REFCACHE=on`):**
-`Qwen3-0.6B-Q4_K_M.gguf` and `gemma-3-1b-it-Q4_K_M.gguf` PASS every
-configuration and greedy check (0 token misses). Movements away from the CPU
-reference (moving `m <= 16` short prompts from two-code `mmq_lo` to one-code
-`native_mmv_mrow`, all well inside Int8 bounds): on `Qwen3-0.6B` (`gpu` and
-`gpu-ub32`): `first kl_max` `1.665e-6` → `0.03510` (`0.070`), `first kl_mean`
-`1.158e-6` → `0.01832` (`0.039`), `first logit_dev_max` `2.558e-4` → `0.03423`
-(`0.052`), `first rank_max` `0` → `1` (`5`), `first topk_cos_min` `1.0` →
-`0.9958` (`0.9687`), `prefill kl_max` `6.034e-6`/`1.047e-5` → `0.005552`
-(`0.045`), `prefill kl_mean` `1.084e-6`/`1.123e-6` → `0.001670` (`0.0041`),
-`prefill logit_dev_max` `4.971e-4`/`0.006006` → `0.01187` (`0.049`),
-`prefill topk_cos_min` `1.0` → `0.9956` (`0.9687`), and on `gpu`
-`decode logit_dev_max` `0.01474` → `0.01668` (`0.049`), `decode rank_max` `0` →
-`1` (`5`); on `gemma-3-1b-it` (`gpu` and `gpu-ub32`): `first kl_max` `4.391e-5`
-→ `0.006297` (`1.800`), `first kl_mean` `4.026e-5` → `0.003222` (`1.200`),
-`first logit_dev_max` `9.659e-4` → `0.02722` (`0.190`), `first topk_cos_min`
-`0.999958` → `0.999650` (`>= 0.010`), `prefill kl_max` `9.298e-4` → `0.03688`
-(`0.520`), `prefill kl_mean` `4.239e-5` → `0.006090` (`0.027`),
-`prefill logit_dev_max` `0.002796` → `0.02405` (`0.150`), `prefill rank_max` `0`
-→ `1` (`5`), `prefill topk_cos_min` `0.9989` → `0.9566` (`0.7106`).
-
-### 4-block K-tiled vectorized Q5_0 and Q8_0 MMQ (`native_gemm_mmq_q5_0.comp`, `native_gemm_mmq_q8_0.comp`)
-
-Measured on a release build of the 4-block K-tiled vectorized MMQ shaders
-against baseline `0aa27fb7` under Mesa ANV 26.3.1 (`driverVersion 0x6803001`,
-i915), f16 KV, `--config <empty>`, and `agent-lock perf`, three alternated
-rounds per cell with round 2 flipped. Command:
-`infr --config <empty> bench --dev Vulkan0 gemma-3-1b-it-Q4_K_M.gguf -p N -n 0 -r R`
-(default llama-bench workload).
-
-| Model         | Quant  | Shape         | Baseline `0aa27fb7` (3 rounds, mean) | 4-block K-tiled MMQ (3 rounds, mean) |   diff |
-| ------------- | ------ | ------------- | -----------------------------------: | -----------------------------------: | -----: |
-| gemma-3-1b-it | Q4_K_M | pp512 (r=3)   |        372.0/371.7/371.7 (371.8 t/s) |        577.9/576.7/578.0 (577.5 t/s) | +55.3% |
-| gemma-3-1b-it | Q4_K_M | pp8192 (r=1)  |        320.3/319.7/320.5 (320.2 t/s) |        462.5/462.8/462.9 (462.7 t/s) | +44.5% |
-| gemma-3-1b-it | Q4_K_M | pp16384 (r=1) |        288.4/288.3/288.3 (288.3 t/s) |        398.7/398.5/398.6 (398.6 t/s) | +38.3% |
-
-**Tolerance (`infr tune check --dev Vulkan0`, `INFR_TOL_REFCACHE=on`):** 100%
-bit-identical to baseline `0aa27fb7` on `gemma-3-1b-it-Q4_K_M.gguf` (0 metric
-differences across all 164 metrics, PASS, 0 greedy token misses).
-
-### Small-projection int8 decode (`intel-xe-lp-anv-integrated-mmv-mw-min-elems`)
-
-Measured on a release build of `530f02b0` plus Slice 4A (`OUTS4` clustered
-subgroup reduction and `mmv_mw.min_elems`) under Mesa ANV 26.3.1
-(`driverVersion 0x6803001`, i915), f16 KV, `--config <empty>`, and
-`agent-lock perf`, three alternated rounds per cell with round 2 flipped.
-Command:
-`infr --config <empty> bench --dev Vulkan0 <model> -p 0 -n N [-d D] -r R --set kernels.vulkan.tune.mmv_mw.min_elems=2097152|0`
-(default llama-bench workload).
-
-| Model         | Quant  | Shape             | `min_elems=2097152` (3 rounds, mean) | `min_elems=0` (3 rounds, mean) |  diff |
-| ------------- | ------ | ----------------- | -----------------------------------: | -----------------------------: | ----: |
-| gemma-3-1b-it | Q4_K_M | tg128 (r=3)       |            20.5/20.1/20.1 (20.2 t/s) |      21.5/21.5/21.5 (21.5 t/s) | +6.3% |
-| gemma-3-1b-it | Q4_K_M | tg64@d4096 (r=2)  |            19.8/19.8/19.9 (19.8 t/s) |      20.8/20.8/21.0 (20.9 t/s) | +5.2% |
-| gemma-3-1b-it | Q4_K_M | tg256@d8192 (r=1) |            19.5/19.4/19.5 (19.5 t/s) |      20.5/20.5/20.5 (20.5 t/s) | +5.3% |
-| Qwen3-0.6B    | Q4_K_M | tg128 (r=3)       |            37.1/37.2/37.1 (37.1 t/s) |      40.8/40.6/40.5 (40.6 t/s) | +9.4% |
-
-### FP32 decode GEMVs on Xe1 (`intel-xe-lp-anv-integrated-gemv-kq-fma`)
-
-Measured on the same release build of `530f02b0` plus Slice 4A over
-`mmv_mw.min_elems=0` under Mesa ANV 26.3.1 (`driverVersion 0x6803001`, i915),
-f16 KV, `--config <empty>`, and `agent-lock perf`, three alternated rounds per
-cell with round 2 flipped. Command:
-`infr --config <empty> bench --dev Vulkan0 <model> -p 0 -n N [-d D] -r R --set kernels.vulkan.tune.mmv_mw.min_elems=0 --set kernels.vulkan.tune.gemv.kq_fma=false|true`
-(default llama-bench workload).
-
-| Model         | Quant  | Shape             | `gemv.kq_fma=false` (3 rounds, mean) | `gemv.kq_fma=true` (3 rounds, mean) |  diff |
-| ------------- | ------ | ----------------- | -----------------------------------: | ----------------------------------: | ----: |
-| Qwen3-0.6B    | Q4_K_M | tg128 (r=3)       |            40.6/40.5/40.5 (40.5 t/s) |           43.4/43.4/43.4 (43.4 t/s) | +7.1% |
-| Qwen3-0.6B    | Q4_K_M | tg64@d4096 (r=2)  |            21.4/22.0/21.8 (21.7 t/s) |           22.4/22.7/23.2 (22.8 t/s) | +4.8% |
-| Qwen3-0.6B    | Q4_K_M | tg256@d8192 (r=1) |            14.4/14.4/14.4 (14.4 t/s) |           14.8/14.8/14.8 (14.8 t/s) | +2.8% |
-| Qwen3-1.7B    | Q4_K_M | tg128 (r=3)       |            17.2/17.2/17.2 (17.2 t/s) |           17.9/17.8/17.8 (17.8 t/s) | +3.7% |
-| Qwen3-1.7B    | Q4_K_M | tg64@d4096 (r=1)  |            12.4/12.4/12.5 (12.4 t/s) |           12.8/12.8/12.9 (12.8 t/s) | +3.2% |
-| gemma-3-1b-it | Q4_K_M | tg128 (r=3)       |            21.6/21.5/21.5 (21.5 t/s) |           21.6/21.6/21.6 (21.6 t/s) | +0.3% |
-
-**Tolerance (`infr tune check --dev Vulkan0`, both rows active together, against
-`901be619` baseline):** `Qwen3-0.6B-Q4_K_M.gguf` and `gemma-3-1b-it-Q4_K_M.gguf`
-PASS every configuration and greedy check (0 token misses). On `Qwen3-0.6B`,
-`gpu`/`gpu-ub32` decode improved sharply (`kl_max` `0.005809`/`0.004723` →
-`5.248e-4`, bound `0.045`; `kl_mean` `8.916e-4`/`8.889e-4` → `1.830e-4`, bound
-`0.0041`; `topk_cos_min` `0.9952`/`0.9966` → `0.9997`, bound `0.9687`;
-`logit_dev_max` `0.01668`/`0.01926` → `0.009414`, bound `0.049`), while
-`gpu-float-ub32` decode moved within bounds (`kl_max` `1.072e-5` → `2.343e-5`,
-bound `8.5e-5`; `kl_mean` `1.039e-6` → `1.517e-6`, bound `7.3e-6`;
-`topk_cos_min` `0.999994` → `0.999977`, bound `0.999900`; `logit_dev_max`
-`4.254e-4` → `4.637e-4`, bound `0.0019`), `gpu-float`/`gpu-float-static`
-`logit_dev_max` `3.663e-4` → `3.915e-4` (`0.0019`), and `gpu-kv-q8-float`
-`kl_max` `0.004651` → `0.007478` (`0.039`), `kl_mean` `7.821e-4` → `9.899e-4`
-(`0.0025`), `logit_dev_max` `0.01357` → `0.01495` (`0.031`). On `gemma-3-1b-it`,
-float configs all improved (`kl_max` `5.312e-4` → `4.451e-4`) while
-`gpu`/`gpu-ub32` decode moved within bounds (`kl_max` `0.04868` → `0.1079`,
-bound `0.52`; `kl_mean` `0.005973` → `0.01554`, bound `0.027`; `topk_cos_min`
-`0.9411` → `0.8601`, bound `0.7106`; `logit_dev_max` `0.04153` → `0.09105`,
-bound `0.15`; `rank_max` `1` → `2`, bound `5`).
-
-### Short-turn deep attention (`intel-xe-lp-anv-integrated-attn-depth-short`)
-
-Measured on a release build of `fe731f7f` plus Slice 5 attention parameters
-under Mesa ANV 26.3.1 (`driverVersion 0x6803001`, i915), f16 KV,
-`--config <empty>`, and `agent-lock perf`, three alternated rounds per cell with
-round 2 flipped. Command:
-`infr --config <empty> bench --dev Vulkan0 <model> -p P -n 0 [-d D] -r 1`
-default against
-`--set kernels.vulkan.tune.attn_mrows.min_rows=4 --set kernels.vulkan.tune.attn_mrows.min_kv=2048 --set kernels.vulkan.tune.attn_flash.min_kv_deep=1024 --set kernels.vulkan.tune.attn_nc_fa.gqa_heads=2`
-(default llama-bench workload). `attn_mrows.min_rows` stays at `4` because a
-`pp2@d4096` probe regressed `28.6` → `24.1 t/s`.
-
-| Model         | Quant  | Shape            |      Default (3 rounds, mean) |          Row (3 rounds, mean) |    diff |
-| ------------- | ------ | ---------------- | ----------------------------: | ----------------------------: | ------: |
-| Qwen3-0.6B    | Q4_K_M | pp4@d4096 (r=1)  |     33.8/33.7/33.8 (33.8 t/s) |     45.6/45.4/45.4 (45.5 t/s) |  +34.6% |
-| Qwen3-0.6B    | Q4_K_M | pp8@d4096 (r=1)  |     36.4/36.2/36.3 (36.3 t/s) |     69.1/70.0/70.3 (69.8 t/s) |  +92.3% |
-| Qwen3-0.6B    | Q4_K_M | pp16@d4096 (r=1) |     40.3/40.1/40.4 (40.3 t/s) | 138.5/137.8/138.4 (138.2 t/s) | +243.3% |
-| Qwen3-0.6B    | Q4_K_M | pp4@d8192 (r=1)  |     18.1/18.0/18.0 (18.0 t/s) |     26.7/26.6/26.7 (26.7 t/s) |  +47.9% |
-| Qwen3-0.6B    | Q4_K_M | pp8@d8192 (r=1)  |     24.4/24.4/24.4 (24.4 t/s) |     42.9/43.0/42.9 (42.9 t/s) |  +76.0% |
-| Qwen3-0.6B    | Q4_K_M | pp16@d8192 (r=1) |     48.7/48.7/48.5 (48.6 t/s) |     84.6/84.4/84.6 (84.5 t/s) |  +73.8% |
-| Qwen3-1.7B    | Q4_K_M | pp4@d8192 (r=1)  |     15.7/15.6/15.7 (15.7 t/s) |     21.7/21.7/21.7 (21.7 t/s) |  +38.5% |
-| Qwen3-1.7B    | Q4_K_M | pp8@d8192 (r=1)  |     18.9/18.8/18.8 (18.8 t/s) |     28.4/28.0/28.2 (28.2 t/s) |  +49.7% |
-| Qwen3-1.7B    | Q4_K_M | pp16@d8192 (r=1) |     37.5/37.6/37.5 (37.5 t/s) |     55.8/55.6/55.5 (55.6 t/s) |  +48.2% |
-| gemma-3-1b-it | Q4_K_M | pp4@d8192 (r=1)  |     65.1/65.3/65.3 (65.2 t/s) |     65.2/64.7/63.9 (64.6 t/s) |   -1.0% |
-| gemma-3-1b-it | Q4_K_M | pp8@d8192 (r=1)  |     61.7/61.6/61.5 (61.6 t/s) |     61.6/61.6/61.6 (61.6 t/s) |   +0.0% |
-| gemma-3-1b-it | Q4_K_M | pp16@d8192 (r=1) | 124.5/124.5/124.5 (124.5 t/s) | 124.2/124.0/124.1 (124.1 t/s) |   -0.3% |
-| gemma-3-1b-it | Q4_K_M | load@8k (r=1)    | 462.5/462.6/462.7 (462.6 t/s) | 461.9/461.7/461.3 (461.6 t/s) |   -0.2% |
-
-`gemma-3-1b-it` (5:1 SWA, 1 KV head) stays flat within noise across all four
-cells.
-
-**Parity (GPU tests on `Vulkan0`):** All four attention parity tests PASS
-(`attention_prefill_nc_fa_gqa_is_bit_identical`,
-`attention_prefill_nc_fa_matches_cpu`, `attn_kv_split_mrows_masked_nonfinite_v`,
-`attn_partial_mrows_bda_matches_bound`); `attn_nc_fa.gqa_heads = 2` is
-bit-identical to `1`.
-
-### 1-warp K-quant decode (`intel-xe-lp-anv-integrated-gemv-kq-warp`)
-
-Measured on a release build of `1fb35ed9` plus Slice 4B (`native_gemv_kq_warp`
-and `native_gemv_kq_warp_mrow`, `gemv.kq_warp_rows = 2`) under Mesa ANV 26.3.1
-(`driverVersion 0x6803001`, i915), f16 KV, `--config <empty>`, and
-`agent-lock perf`, three alternated rounds per cell with round 2 flipped.
-Command:
-`infr --config <empty> bench --dev Vulkan0 <model> -p 0 -n N [-d D] -r R --set kernels.vulkan.tune.gemv.kq_warp=false|true`
-(default llama-bench workload).
-
-| Model         | Quant  | Shape             | `gemv.kq_warp=false` (3 rounds, mean) | `gemv.kq_warp=true` (3 rounds, mean) |   diff |
-| ------------- | ------ | ----------------- | ------------------------------------: | -----------------------------------: | -----: |
-| Qwen3-0.6B    | Q4_K_M | tg128 (r=3)       |             35.7/34.7/34.7 (35.0 t/s) |            43.6/43.5/43.5 (43.5 t/s) | +24.3% |
-| Qwen3-0.6B    | Q4_K_M | tg64@d4096 (r=2)  |             19.4/19.2/19.7 (19.4 t/s) |            22.3/22.3/22.8 (22.5 t/s) | +15.6% |
-| Qwen3-0.6B    | Q4_K_M | tg256@d8192 (r=1) |             13.2/13.2/13.2 (13.2 t/s) |            14.8/14.8/14.8 (14.8 t/s) | +12.1% |
-| Qwen3-1.7B    | Q4_K_M | tg128 (r=3)       |             15.3/15.3/15.3 (15.3 t/s) |            16.6/16.6/16.6 (16.6 t/s) |  +8.5% |
-| Qwen3-1.7B    | Q4_K_M | tg64@d4096 (r=1)  |             11.3/11.3/11.3 (11.3 t/s) |            12.1/12.2/12.1 (12.1 t/s) |  +7.4% |
-| gemma-3-1b-it | Q4_K_M | tg128 (r=3)       |             20.3/20.2/20.3 (20.3 t/s) |            21.1/21.2/21.2 (21.2 t/s) |  +4.4% |
-
-**Parity & tolerance (`Vulkan0`):** `kq_warp_gemv_and_mrow_parity` PASS (100%
-bit-identical decode vs MTP verify across `Q4_K`/`Q6_K`, `NR` = 2 and 4).
-`infr tune check --dev Vulkan0` on `Qwen3-0.6B-Q4_K_M.gguf` and
-`gemma-3-1b-it-Q4_K_M.gguf` PASS every configuration and greedy check (0 token
-misses). Default `gpu`/`gpu-ub32` decode accuracy improved on both models
-(`Qwen3-0.6B` `kl_max` `5.248e-4` → `5.191e-4`, `kl_mean` `1.830e-4` →
-`1.811e-4`, `topk_cos_min` `0.999694` → `0.999696`, `logit_dev_max` `0.009414` →
-`0.009373`; `gemma-3-1b-it` `kl_max` `0.1079` → `0.05336`, `kl_mean` `0.01554` →
-`0.007765`, `topk_cos_min` `0.8601` → `0.9342`, `logit_dev_max` `0.09105` →
-`0.05822`, `rank_max` `2` → `1`). Float-only decode moved within bounds:
-`Qwen3-0.6B` `gpu-float`/`gpu-float-static` `kl_max` `6.061e-6` → `1.719e-5`
-(`8.5e-5`), `kl_mean` `1.061e-6` → `1.718e-6` (`7.3e-6`), `topk_cos_min`
-`0.999994` → `0.999983` (`0.999900`), `logit_dev_max` `3.915e-4` → `3.983e-4`
-(`0.0019`), `gpu-float-ub32` `kl_mean` `1.517e-6` → `1.799e-6`, `logit_dev_max`
-`4.637e-4` → `4.726e-4` while `kl_max` improved `2.343e-5` → `1.827e-5`,
-`gpu-kv-q8-float` `kl_max` `0.007478` → `0.01054` (`0.039`), `kl_mean`
-`9.899e-4` → `0.001033` (`0.0025`), `topk_cos_min` `0.9975` → `0.9971`
-(`0.9479`); `gemma-3-1b-it` all 6 float configs `kl_max` `4.451e-4` → `5.349e-4`
-(`0.0018`/`0.021`), `kl_mean` `2.500e-5` → `3.108e-5` (`1.2e-4`/`0.0017`),
-`topk_cos_min` `0.999800` → `0.999769` (`0.9979`/`0.9790`), `logit_dev_max`
-`0.006705` → `0.007249` (`0.012`/`0.042`).
-
-### Wide `dp4a` prefill MMQ (`intel-xe-lp-anv-integrated-gemm-mmq-wide`)
-
-Measured under Mesa ANV 26.3.1 (`driverVersion 0x6803001`, i915), f16 KV,
-`gemm.mmq_lo = true`, `--config <empty>`, and `agent-lock perf`, three
-alternated rounds per cell with round 2 flipped. Command:
-`infr --config <empty> bench --dev Vulkan0 <model> -p P -n 0 -r R --set kernels.vulkan.tune.gemm.mmq_wide=off|128x64`.
-
-| Model         | Quant  | Shape        | `gemm.mmq_wide=off` (3 rounds, mean) | `gemm.mmq_wide=128x64` (3 rounds, mean) |   diff |
-| ------------- | ------ | ------------ | -----------------------------------: | --------------------------------------: | -----: |
-| Qwen3-0.6B    | Q4_K_M | pp128 (r=3)  |     878.76/879.18/877.82 (878.6 t/s) |        896.25/896.46/893.91 (895.5 t/s) |  +1.9% |
-| Qwen3-0.6B    | Q4_K_M | pp512 (r=3)  |     789.80/790.02/789.52 (789.8 t/s) |        802.87/802.61/803.07 (802.9 t/s) |  +1.7% |
-| Qwen3-0.6B    | Q4_K_M | pp8192 (r=1) |     259.89/259.61/259.55 (259.7 t/s) |        261.06/260.97/260.77 (260.9 t/s) |  +0.5% |
-| Qwen3-1.7B    | Q4_K_M | pp512 (r=3)  |     304.29/304.18/304.59 (304.4 t/s) |        352.53/352.45/353.68 (352.9 t/s) | +15.9% |
-| Qwen3-1.7B    | Q4_K_M | pp4096 (r=1) |     223.20/223.07/222.87 (223.0 t/s) |        248.45/248.24/248.07 (248.3 t/s) | +11.3% |
-| gemma-3-1b-it | Q4_K_M | pp512 (r=3)  |     575.81/576.20/576.18 (576.1 t/s) |        597.49/604.99/606.64 (603.0 t/s) |  +4.7% |
-| gemma-3-1b-it | Q4_K_M | pp8192 (r=1) |     461.43/461.73/462.04 (461.7 t/s) |        480.95/480.87/480.91 (480.9 t/s) |  +4.2% |
-
-**Parity & tolerance (`Vulkan0`):**
-`mmq_wide_matches_mmq_and_decomposition_across_all_16_builds` PASS (100% bitwise
-identical to the 64×64 MMQ kernels across all 16 SPIR-Vs).
-`infr tune check --config <empty> --dev Vulkan0 --set kernels.vulkan.tune.gemm.mmq_wide=128x64`
-PASS on both models: `Qwen3-0.6B-Q4_K_M` PASS every configuration (`0` greedy
-misses); `gemma-3-1b-it-Q4_K_M` `gpu (Int8)` first `kl_max` `0.006297`
-(`<= 1.800`), prefill `kl_max` `0.036882` (`<= 0.520`), prefill `kl_mean`
-`0.006090` (`<= 0.027`), decode `kl_mean` `0.007765` (`<= 0.027`), `0/70` greedy
-misses.
-
-### Non-saturating `dotPacked4x8EXT` across all int8 `dp4a` shaders
-
-Measured against `afafc120` under Mesa ANV 26.3.1, f16 KV, `--config <empty>`,
-and `agent-lock perf`, three alternated rounds per cell with round 2 flipped
-(same shader change that gained +19.2% to +45.5% on MX550). Command:
-`infr --config <empty> bench --dev Vulkan0 <model> -p P -n N -r R`.
-
-| Model         | Quant  | Shape       | Baseline `afafc120` (3 rounds, mean) | Non-saturating `dp4a` (3 rounds, mean) |  diff |
-| ------------- | ------ | ----------- | -----------------------------------: | -------------------------------------: | ----: |
-| Qwen3-0.6B    | Q4_K_M | pp16 (r=3)  |     375.26/376.20/375.70 (375.7 t/s) |       374.82/376.94/376.07 (375.9 t/s) | +0.1% |
-| Qwen3-0.6B    | Q4_K_M | pp64 (r=3)  |     735.56/736.09/735.37 (735.7 t/s) |       723.05/723.60/723.21 (723.3 t/s) | -1.7% |
-| gemma-3-1b-it | Q4_K_M | pp64 (r=3)  |     547.02/545.29/546.91 (546.4 t/s) |       533.27/533.52/533.07 (533.3 t/s) | -2.4% |
-| gemma-3-1b-it | Q4_K_M | tg128 (r=3) |         21.25/21.14/21.11 (21.2 t/s) |           21.10/21.07/21.05 (21.1 t/s) | -0.4% |
-
-On Xe1 (where hardware `dp4a` already accelerates saturating accumulate), `pp16`
-and `tg128` are flat and 64×64 MMQ `pp64` shows a small -1.7% to -2.4% delta
-from separate `OpIAdd`; `pp128+` stays on `native_gemm_mmq_wide` (already
-non-saturating). GPU parity passed 15/15 `sg16`-supported tests on `Vulkan0`.
-
-### Default prefill chunk height (`submit.ubatch_rows = 256`)
-
-Measured on a release build of `07732677` under Mesa ANV 26.3.1
-(`driverVersion 0x6803001`, i915), f16 KV, `--config <empty>`, and
-`agent-lock perf`, three alternated rounds per cell with round 2 flipped
-(`intel-xe-lp-anv-integrated-submit-ubatch-rows`). Command:
-`infr --config <empty> bench --dev Vulkan0 <model> -p P -n 0 -r R -u 128|256`
-(default llama-bench workload).
-
-| Model         | Quant  | Shape        |         `u=128` (3 rounds, mean) |         `u=256` (3 rounds, mean) |   diff |
-| ------------- | ------ | ------------ | -------------------------------: | -------------------------------: | -----: |
-| Qwen3-0.6B    | Q4_K_M | pp512 (r=3)  | 801.90/803.29/801.48 (802.2 t/s) | 928.83/930.07/927.35 (928.8 t/s) | +15.8% |
-| Qwen3-0.6B    | Q4_K_M | pp8192 (r=1) | 261.46/260.93/261.46 (261.3 t/s) | 274.10/274.32/274.23 (274.2 t/s) |  +4.9% |
-| Qwen3-1.7B    | Q4_K_M | pp512 (r=3)  | 353.00/352.96/353.38 (353.1 t/s) | 363.52/364.39/364.61 (364.2 t/s) |  +3.1% |
-| Qwen3-1.7B    | Q4_K_M | pp4096 (r=1) | 248.30/248.31/248.47 (248.4 t/s) | 256.12/256.18/256.09 (256.1 t/s) |  +3.1% |
-| gemma-3-1b-it | Q4_K_M | pp512 (r=3)  | 606.51/606.66/605.53 (606.2 t/s) | 679.60/679.35/679.66 (679.5 t/s) | +12.1% |
-| gemma-3-1b-it | Q4_K_M | pp8192 (r=1) | 481.03/481.19/481.00 (481.1 t/s) | 572.94/574.14/573.23 (573.4 t/s) | +19.2% |
-
-`submit.ubatch_rows` changes only the default prefill chunk height (the same
-kernel path already verified across `gpu` and `gpu-ub32` in `infr tune check`),
-while explicit `device.ubatch` / `INFR_UBATCH` / `--ubatch` and adaptive VRAM
-placement clamps still take precedence.
+- **Every decode cell, every whole turn, and every 8k–32k Qwen3 context load
+  beats `llama.cpp`**: all 6/6 shallow decode cells (`tg128` +4% to +9%,
+  `tg64@d4096` +3% to +5%) and all 5/5 depth decode cells (`tg256@8k` +1% to
+  +4%, `tg256@16k` +1% / +3%) win across `Qwen3-0.6B`, `Qwen3-1.7B`, and
+  `gemma-3-1b-it`; whole turns win across all three models (`pg2048,256@8k` +23%
+  / +14% / +3%, `gemma-3-1b-it` `@16k` +6%); `Qwen3-0.6B` leads `load@8k`
+  (+38%), `load@16k` (+47%), and `load@32k` (+43%); `Qwen3-1.7B` leads `load@8k`
+  (+12%); and `gemma-3-1b-it` leads `load@8k` (+2%, narrowing `load@16k` to
+  -7%). Cold short turns (`pp2`, `pp4`, `pp16`) also win across all three models
+  (+5% to +55%).
+- **Remaining Qwen3/Gemma3 gaps are shallow `pp512` and short-turn
+  `pp2`/`pp4`/`pp8` at depth**: `pp512` trails -18% on `Qwen3-0.6B` (930 vs
+  1,135 t/s), -33% on `Qwen3-1.7B` (365 vs 544 t/s), and -19% on `gemma-3-1b-it`
+  (681 vs 835 t/s) because `gemm.mmq_lo = true` runs two int8 activation codes
+  per prefill matmul. At 8k–16k depth, `pp2`/`pp4`/`pp8` lag -41% to -24% on
+  Qwen3 and `pp8@depth` lags -34% / -46% on `gemma-3-1b-it` (while `pp16@8k`
+  wins +39% on `0.6B` and +19% on `1.7B`).
+- **Ternary-Bonsai `Q2_0_g64` shows sharp prefill and `pp8` gaps while larger
+  models already win decode**: `pp512` trails -44% to -54% across all four
+  models (`1.7B` 227 vs 488 t/s -54%, `4B` 89 vs 182 -51%, `8B` 50 vs 109 -54%,
+  `2.5-27B` 14.43 vs 25.92 -44%) because `gemm.mmq_lo = true` dispatches the old
+  `64x64 BK=32` `native_gemm_mmq_q2_0` twice per linear plus `add_scaled` (89.3%
+  of GPU time, with no `FMT_Q2_0` build in `native_gemm_mmq_wide.comp`); `1.7B`
+  `pp8@d0` collapses to 47 vs 148 t/s (-68%, below `pp4`'s 72 t/s); and `1.7B`
+  decode trails -23% (`tg128` 27 vs 35 t/s), narrowing to -9% on `4B` (14 vs 15
+  t/s), while `8B` (`tg128` +10%, `tg64@d4096` +4%) and `2.5-27B` (`tg32` 2.17
+  vs 1.84 t/s, +18%) already beat `llama.cpp`.
 
 ## Earlier point measurements
 

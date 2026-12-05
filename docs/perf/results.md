@@ -34,8 +34,8 @@ tree has moved (AGENTS.md, "Performance claims").
 | RX 9060 XT (RDNA4, 16 GB)   | AMD Windows driver | [`devices/rx9060xt-amdwin.md`](devices/rx9060xt-amdwin.md)   | no sweep     |
 | Ryzen iGPU (Raphael, RDNA2) | Mesa RADV          | [`devices/raphael-radv.md`](devices/raphael-radv.md)         | no sweep     |
 | Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin.md`](devices/raphael-amdwin.md)     | 2026-12-05   |
-| Intel Xe1 (RPL-U iGPU)      | Mesa ANV 26.3.1    | [`devices/xe1-anv.md`](devices/xe1-anv.md)                   | 2026-12-04   |
-| NVIDIA MX550 (TU117, 2 GB)  | NVIDIA 620.73.04   | [`devices/mx550.md`](devices/mx550.md)                       | 2026-12-04   |
+| Intel Xe1 (RPL-U iGPU)      | Mesa ANV 26.3.1    | [`devices/xe1-anv.md`](devices/xe1-anv.md)                   | 2026-12-05   |
+| NVIDIA MX550 (TU117, 2 GB)  | NVIDIA 620.73.04   | [`devices/mx550.md`](devices/mx550.md)                       | 2026-12-05   |
 
 **Deep cells taken 2026-12-03 for all four models** (16384 and 32768). They
 exposed `B-SHORT-TURN-DEPTH` — a 2–16-row turn at 32k depth at 0.27–0.58× of
@@ -67,26 +67,33 @@ driver 2.0.353, headline from its 2026-12-05 sweep (`4c3febe3`, llama.cpp
 ahead or level, while short-turn `pp2`/`pp4`/`pp8` (-74% to -29% on
 `0.6B`/`1.7B`) and `Qwen3-30B-A3B` shallow (-41% to -23%) are the main gaps.
 
-Intel Xe1 (RPL-U iGPU) / Mesa ANV 26.3.1, headline from its 2026-12-04 sweep
-(`25c5d599`, llama.cpp `d8c5a344f`, `Qwen3-0.6B`/`1.7B` and `gemma-3-1b-it`
-`Q4_K_M`): Qwen3 ahead on long-context loads (`load@8k` +3% to +29%, `0.6B`
-`load@16k`/`@32k` +40% / +37%) and whole turns at 8k (+12% to +18%), and near
-parity on decode (`tg128` -11% to +8%, `tg256@8k`/`@16k` -3% to +1% on Qwen3);
-`gemma-3-1b-it` trails on `load@8k`/`@16k` (-47% / -41%) and stays near parity
-on decode (`tg256@8k`/`@16k` -12% to -11%). Across all three models, `pp512`
-lags (-56% to -32%) and `pp2`–`pp8` short turns are the sharpest gap (-72% to
--30%, excluding `Qwen3-0.6B` `pp2@8k` at +8% and `gemma-3-1b-it` `pp2@16k` at
-+358%).
+Intel Xe1 (RPL-U iGPU) / Mesa ANV 26.3.1, headline from its 2026-12-05 sweeps
+(`e723a3e3` for `Qwen3-0.6B`/`1.7B` and `gemma-3-1b-it` `Q4_K_M`, `dcf4d07a` for
+`Ternary-Bonsai-1.7B`/`4B`/`8B`/`2.5-27B` `Q2_0_g64`, llama.cpp `d8c5a344f`):
+**35 wins, 0 ties, 20 losses across all 55 Qwen3/Gemma3 rows** — every decode
+cell beats `llama.cpp` across shallow (`tg128` +4% to +9%, `tg64@d4096` +3% to
++5%) and 8k–16k depth (`tg256@8k`/`@16k` +1% to +4%), every whole turn wins
+(`pg2048,256@8k` +3% to +23%, `gemma-3` `@16k` +6%), and context loads win on
+Qwen3 (`load@8k` +12% to +38%, `0.6B` `load@16k`/`@32k` +47% / +43%) and
+`gemma-3` `load@8k` (+2%); remaining gaps are `pp512` (-33% to -18%), Qwen3
+`pp2`/`pp4`/`pp8` at depth (-41% to -24%), and `gemma-3` `pp8` at depth (-46% to
+-34%). On Ternary-Bonsai `Q2_0_g64`, `pp512` lags -54% to -44% across all four
+models and `1.7B` `pp8@d0` (-68%) / `tg128` (-23%) trail, while `8B` (`tg128`
++10%, `tg64@d4096` +4%) and `2.5-27B` (`tg32` 2.17 vs 1.84 t/s, +18%) already
+beat `llama.cpp` on decode.
 
-NVIDIA MX550 (2 GB) / NVIDIA 620.73.04, headline from its 2026-12-04 sweep
-(`25c5d599`, llama.cpp `d8c5a344f`, `Qwen3-0.6B` to 4k and `gemma-3-1b-it` to
-16k; `Qwen3-1.7B` does not fit resident in 2 GiB VRAM): prefill lags -67% to
--66% where both stay resident (`pp512` -66%, `0.6B` `load@4k` -67%, `gemma-3`
-`load@8k` -66%), `pp2`–`pp8` short turns sit at -81% to -47% (outside the 16k
-`llama-bench` cliffs at +1206% / +2482%), and decode is -30% to -18% on
-`Qwen3-0.6B` versus -65% to -64% on `gemma-3-1b-it` (whose 16k decode replay
-hits `VK_ERROR_DEVICE_LOST`, `B-MX550-GEMMA3-16K-LOST`, while `llama-bench`
-collapses on `load@16k` and several 8k–16k short-turn cells).
+NVIDIA MX550 (2 GB) / NVIDIA 620.73.04, headline from its 2026-12-05 sweeps
+(`e723a3e3` for `Qwen3-0.6B` to 4k and `gemma-3-1b-it` to 16k, `dcf4d07a` for
+`Ternary-Bonsai-1.7B` `Q2_0_g64` to 2k, llama.cpp `d8c5a344f`; `Qwen3-1.7B` and
+`Bonsai-4B` do not fit resident in 2.24 GiB VRAM): **21 wins, 1 tie, 15 losses
+across all 37 Qwen3/Gemma3 rows**, with `B-MX550-GEMMA3-16K-LOST` fixed (zero
+device lost). Both `pp512` (+4% / +8%) and all cold short turns (`pp2`–`pp16@d0`
++3% to +54%) beat `llama.cpp`, and `gemma-3-1b-it` wins every decode cell (+5%
+to +8% from shallow to 16k), ties/matches whole turns (`0%` / `-1%`), and leads
+`load@16k` (+762%); remaining gaps are `load@4k`/`@8k` (-59% / -53% under the
+dynamic submit cap), `Qwen3-0.6B` `tg128` (-15%), and deep `pp8`/`pp16` (-54% to
+-10%). On `Ternary-Bonsai-1.7B` `Q2_0_g64`, `pp512` trails -13% (907 vs 1,037
+t/s), `tg128` -18% (105 vs 127 t/s), and `pp8` -34% cold / -41% at 2k.
 
 Two rules that outlived the snapshots they came from:
 

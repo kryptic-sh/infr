@@ -224,9 +224,8 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # amd-proprietary-rdna3-flash-gqa-fold).
 # "attn_flash.gqa_fold" = false
 # Query heads of one KV group a non-coopmat flash prefill (attn_nc_fa) workgroup
-# takes (1, 2 or 4; bit-identical to 1). Default: 1 (2 on integrated Intel Xe1
-# under Mesa ANV and on the NVIDIA MX550 via built-in table rows).
-# "attn_nc_fa.gqa_heads" = 1
+# takes (1, 2 or 4; bit-identical to 1). Default: 2.
+# "attn_nc_fa.gqa_heads" = 2
 # Rows-batched split-K attention tier (attn_partial_mrows_c256) for small-m
 # deep-kv prefills. Defaults: enabled = true, min_rows = 12 (2..=64; 4 on
 # integrated Intel Xe1 under Mesa ANV, 2 on NVIDIA MX550), min_kv = 8192 (2048

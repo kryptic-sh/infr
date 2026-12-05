@@ -25,21 +25,24 @@ at every width through `o4_all_widths` — the tuning parameter
 `mmv_mrow.q4k_packed_meta` selects the packed build instead of the scalar one.
 `INFR_TUNE=mmv_mrow.q4k_packed_meta=true|false` sets it.
 
-It is **on by default on the AMD RDNA2 integrated GPUs it was measured on, and
-off everywhere else.** The generic default is off, and two tuning-table rows
-turn it on: `amd-proprietary-rdna2-integrated-q4k-packed-meta` (AMD Windows
-driver, measured here) and `radv-rdna2-integrated-q4k-packed-meta` (RADV, a
-`maintainer` row: the contributor's +24.8% was reproduced here at +20.6% and
-+14.4%, see the Raphael table below). On the integrated GPU under the AMD
-Windows driver, decode is 5.7% to 20.7% faster with it and the packed GEMV takes
-about 27% less time per dispatch (the decode and profile tables below); under
-RADV it is +24.8% on the contributor's model and +20.6% at depth 0 here. On the
-discrete cards it changes decode by at most 0.4% (the RX 7900 XTX and RX 580
-tables), and a discrete GPU takes the four-output layout only below
-`o4_max_in_f`, so a model 2048 wide or wider (Qwen3-1.7B) never reaches the
-packed build there. No other integrated GPU (another vendor's, or another AMD
-architecture) has been measured, and no discrete card gained, so they keep the
-kernels they were tuned with; that is a choice, not a measured loss. On the
+It is **on by default across all Vulkan devices** (promoted 2026-12-05 from the
+two AMD RDNA2 iGPU rows once 3-round ABBAAB verification also proved
+bit-identical wins on integrated Intel Xe1 under Mesa ANV and on the NVIDIA
+MX550). On the AMD RDNA2 integrated GPU under the AMD Windows driver, decode is
+5.7% to 20.7% faster with it and the packed GEMV takes about 27% less time per
+dispatch (the decode and profile tables below); under RADV it is +24.8% on the
+contributor's model and +14.4% to +20.6% here. On integrated Intel Xe1 (Mesa ANV
+26.3.1, 3-round ABBAAB), short-turn prefill and decode gain across the board:
+`Qwen3-0.6B` `pp2` 90.04 → 93.99 t/s (+4.39%), `pp4` 156.57 → 168.10 (+7.36%),
+`pp8` 193.55 → 200.65 (+3.67%), `pp4@4k` 45.47 → 46.27 (+1.76%), `Qwen3-1.7B`
+`pp4` 66.71 → 71.13 (+6.63%), and `0.6B` `tg128` (`kq_warp=false`) 35.14 → 35.36
+(+0.63%). On NVIDIA MX550 (driver 620.73.04, 3-round ABBAAB), `Qwen3-0.6B` `pp2`
+gains 298.87 → 314.75 (+5.31%) and `pp8` 736.55 → 774.74 (+5.18%), while `pp4`
+(521.93 → 521.62, -0.06%), `pp4@4k` (240.50 → 240.61, +0.05%), and `tg128`
+(`kq_warp=false`, 106.66 → 106.57, -0.08%) are flat. On the discrete AMD cards
+it changes decode by at most 0.4% (the RX 7900 XTX and RX 580 tables), and a
+discrete GPU takes the four-output layout only below `o4_max_in_f`, so a model
+2048 wide or wider (Qwen3-1.7B) never reaches the packed build there. On the
 prequantized microbench the packed build is +2.8% to +9.9% on an RX 580 under
 RADV, +9.3% to +12.4% on the integrated GPU, and within the run-to-run spread on
 the RX 7900 XTX.
@@ -82,7 +85,7 @@ the runs below used the since-removed `INFR_KQ_FMA_GEMV=0` and
 ```sh
 T=gemv.kq_fma=false
 env INFR_TUNE=$T,mmv_mrow.q4k_packed_meta=true infr --config /dev/null bench "$M" -p 0 -n 128 -r 3 --dev Vulkan0
-env INFR_TUNE=$T infr --config /dev/null bench "$M" -p 0 -n 128 -r 3 --dev Vulkan0
+env INFR_TUNE=$T,mmv_mrow.q4k_packed_meta=false infr --config /dev/null bench "$M" -p 0 -n 128 -r 3 --dev Vulkan0
 # and the same pair with -d 4096
 ```
 

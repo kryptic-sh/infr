@@ -16576,15 +16576,15 @@ mod tests {
         assert!(fell_back > 0, "no Q4_K lookup without a twin was checked");
     }
 
-    /// Who gets the packed-metadata build: by default the AMD integrated fixture, through its
-    /// table row, and neither the discrete one nor the Intel integrated one; the generic default
-    /// alone (`INFR_TUNE_NO_ROWS`) is off; and either way round when the parameter says so.
+    /// Who gets the packed-metadata build: on by default across every device class (even with
+    /// `INFR_TUNE_NO_ROWS`), and toggled either way round when `mmv_mrow.q4k_packed_meta` is set.
     #[test]
     fn mmv_q4k_packed_meta_default_and_overrides() {
         use crate::tuning::tests::fixture_tuning_env;
         const IGPU: &str = "raphael-igpu-amdwin";
         const DGPU: &str = "rx7900xtx-amdwin";
         const INTEL_IGPU: &str = "intel-rplu-igpu-anv";
+        const MX550: &str = "mx550-nvidia";
         // A Q4_K decode GEMV that takes the four-output build on both device classes.
         let name = |t: &crate::tuning::Tuning| {
             let vk = infr_core::config::VulkanCfg::default();
@@ -16600,11 +16600,12 @@ mod tests {
         };
         // (fixture, environment layer, the parameter it should resolve to)
         type Case = (&'static str, &'static [(&'static str, &'static str)], bool);
-        let cases: [Case; 6] = [
+        let cases: [Case; 7] = [
             (IGPU, &[], true),
-            (DGPU, &[], false),
-            (INTEL_IGPU, &[], false),
-            (IGPU, &[("INFR_TUNE_NO_ROWS", "1")], false),
+            (DGPU, &[], true),
+            (INTEL_IGPU, &[], true),
+            (MX550, &[], true),
+            (IGPU, &[("INFR_TUNE_NO_ROWS", "1")], true),
             (
                 IGPU,
                 &[("INFR_TUNE", "mmv_mrow.q4k_packed_meta=false")],

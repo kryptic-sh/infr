@@ -1,9 +1,8 @@
 device = "AMD Ryzen 5 7600 6-Core Processor (RADV RAPHAEL_MENDOCINO) (AmdRdna2, MESA_RADV, integrated)"
 match = "vendor=amd arch=AmdRdna2 driver=MESA_RADV integrated=true device_id=0x164e cu=2 subgroup=32-64 driver_version=0x6403005"
-hash = "35da5fa7"
+hash = "2568326e"
 rows = [
   "radv-igpu-flash-min-rows [class row, maintainer] sets attn_flash.min_rows",
-  "radv-rdna2-integrated-q4k-packed-meta [class row, maintainer] sets mmv_mrow.q4k_packed_meta",
 ]
 
 [params]
@@ -43,7 +42,7 @@ rows = [
 "mmv_mrow.max_out_f" = { value = "65536", source = "default" }
 "mmv_mrow.o4_max_in_f" = { value = "2048", source = "default" }
 "mmv_mrow.o4_all_widths" = { value = "true", source = "default" }
-"mmv_mrow.q4k_packed_meta" = { value = "true", source = "row radv-rdna2-integrated-q4k-packed-meta" }
+"mmv_mrow.q4k_packed_meta" = { value = "true", source = "default" }
 "attn_flash.min_rows" = { value = "24", source = "row radv-igpu-flash-min-rows" }
 "attn_flash.min_head_rows" = { value = "64", source = "default" }
 "attn_flash.min_kv_deep" = { value = "8192", source = "default" }
@@ -65,7 +64,7 @@ rows = [
 "attn_pv.kv_per_split" = { value = "2048", source = "default" }
 "attn_canvas.chunks" = { value = "3", source = "default" }
 "attn_nc_fa.pv_unroll8" = { value = "true", source = "default" }
-"attn_nc_fa.gqa_heads" = { value = "1", source = "default" }
+"attn_nc_fa.gqa_heads" = { value = "2", source = "default" }
 "attn_split.target_chunks" = { value = "32", source = "fixed" }
 "attn_split.min_chunk" = { value = "64", source = "fixed" }
 "attn_split.decode_min_chunk" = { value = "64", source = "default" }

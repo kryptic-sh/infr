@@ -627,8 +627,10 @@ pub(crate) static PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "the Q4_K four-outputs builds read each super-block header with one 16-byte load \
               (the output is bit-identical)",
-        rule: "false (rows turn it on for AMD RDNA2 integrated GPUs)",
-        default: |_, _| Value::Bool(false),
+        rule: "true (bit-identical cross-tier win across AMD RDNA2 iGPU under AMD_PROPRIETARY and \
+               MESA_RADV, integrated Intel Xe1 under Mesa ANV, and NVIDIA MX550; flat on discrete \
+               RX 7900 XTX)",
+        default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.mmv_q4k_packed_meta),
         set: |t, _, v| t.mmv_q4k_packed_meta = v.flag(),
     },
@@ -912,9 +914,10 @@ pub(crate) static PARAMS: &[Param] = &[
               so each staged K/V block serves that many heads' query rows (the _g2/_g4 builds, \
               bit-identical to 1); a layer whose heads per kv head it does not divide takes \
               the largest of 2 and 1 that does",
-        rule: "1 (rows raise it to 2 for integrated Intel Xe1 under Mesa ANV, integrated AMD RDNA2 \
-               under AMD_PROPRIETARY, and the NVIDIA MX550)",
-        default: |_, _| Value::Uint(1),
+        rule: "2 (bit-identical cross-tier win across all measured non-coopmat hardware classes: \
+               integrated Intel Xe1 under Mesa ANV, integrated AMD RDNA2 under AMD_PROPRIETARY, \
+               and NVIDIA MX550)",
+        default: |_, _| Value::Uint(2),
         get: |t, _| Value::Uint(t.attn_nc_fa_gqa_heads as u64),
         set: |t, _, v| t.attn_nc_fa_gqa_heads = v.usize(),
     },

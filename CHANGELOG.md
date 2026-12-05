@@ -447,6 +447,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`mmv_mrow.q4k_packed_meta` now defaults to `true` and `attn_nc_fa.gqa_heads`
+  now defaults to `2` across all Vulkan devices** (promoted from per-device rows
+  in `crates/infr-vulkan/src/tuning/families.rs` after proving bit-identical
+  across all tested hardware tiers):
+  - `mmv_mrow.q4k_packed_meta = true`: bit-identical
+    (`packed_metadata_matches_scalar_exact` passes on RX 7900 XTX, Raphael iGPU,
+    and NVIDIA MX550; 100% bit-identical packed vs scalar on Intel Xe1), with
+    wins on Raphael iGPU (+5.7% to +20.7% AMD Windows, +14.4% to +24.8% RADV)
+    and 3-round ABBAAB wins on Intel Xe1 (`Qwen3-0.6B` `pp2` 90.04 → 93.99 t/s
+    +4.39%, `pp4` 156.57 → 168.10 +7.36%, `pp8` 193.55 → 200.65 +3.67%, `pp4@4k`
+    45.47 → 46.27 +1.76%, `Qwen3-1.7B` `pp4` 66.71 → 71.13 +6.63%, `0.6B`
+    `tg128` `kq_warp=false` 35.14 → 35.36 +0.63%) and NVIDIA MX550 (`Qwen3-0.6B`
+    `pp2` 298.87 → 314.75 +5.31%, `pp8` 736.55 → 774.74 +5.18%, flat on `pp4` /
+    `pp4@4k` / `tg128`), and flat on RX 7900 XTX. Removes the two now-redundant
+    rows `amd-proprietary-rdna2-integrated-q4k-packed-meta` and
+    `radv-rdna2-integrated-q4k-packed-meta` from `table.toml`.
+  - `attn_nc_fa.gqa_heads = 2`: bit-identical
+    (`attention_prefill_nc_fa_gqa_is_bit_identical`), proven across all three
+    measured non-coopmat hardware classes (Intel Xe1 ANV, AMD Raphael iGPU AMD
+    Windows, and NVIDIA MX550). Removes the redundant
+    `"attn_nc_fa.gqa_heads" = 2` entries from
+    `intel-xe-lp-anv-integrated-attn-depth-short`,
+    `amd-proprietary-rdna2-integrated-attn-depth-short`, and
+    `nvidia-mx550-attn-depth-short` in `table.toml`.
 - **Coalesced `uvec4` Vulkan BF16 decode and multi-row GEMV (`native_bf16`,
   `native_bf16_res`, `native_mrow_bf16`, `linear_bf16`) and vectorized
   `FMT_BF16` decode**: replaces the generic `native_gemv`/`native_gemv_mrow`

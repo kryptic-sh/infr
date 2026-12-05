@@ -208,7 +208,7 @@ evidence = "false -> true over mmv_mw.min_elems=0 (means of 3 rounds): Qwen3-0.6
 id = "intel-xe-lp-anv-integrated-attn-depth-short"
 match = { vendor = "intel", arch = "IntelXe1", driver = "INTEL_OPEN_SOURCE_MESA", integrated = true }
 verified = "maintainer"
-params = { "attn_mrows.min_rows" = 4, "attn_mrows.min_kv" = 2048, "attn_flash.min_kv_deep" = 1024, "attn_nc_fa.gqa_heads" = 2 }
+params = { "attn_mrows.min_rows" = 4, "attn_mrows.min_kv" = 2048, "attn_flash.min_kv_deep" = 1024 }
 
 [row.source]
 by = "infr maintainers"
@@ -261,20 +261,6 @@ command = "infr --config <empty> bench --dev Vulkan0 <model> -p P -n 0 -r R -u 1
 evidence = "u=128 -> u=256 (means of 3 rounds): Qwen3-0.6B Q4_K_M pp512 (r=3) 801.90/803.29/801.48 (802.2) -> 928.83/930.07/927.35 (928.8 t/s, +15.8%), pp8192 (r=1) 261.46/260.93/261.46 (261.3) -> 274.10/274.32/274.23 (274.2 t/s, +4.9%); Qwen3-1.7B Q4_K_M pp512 (r=3) 353.00/352.96/353.38 (353.1) -> 363.52/364.39/364.61 (364.2 t/s, +3.1%), pp4096 (r=1) 248.30/248.31/248.47 (248.4) -> 256.12/256.18/256.09 (256.1 t/s, +3.1%); gemma-3-1b-it Q4_K_M pp512 (r=3) 606.51/606.66/605.53 (606.2) -> 679.60/679.35/679.66 (679.5 t/s, +12.1%), pp8192 (r=1) 481.03/481.19/481.00 (481.1) -> 572.94/574.14/573.23 (573.4 t/s, +19.2%); submit.ubatch_rows changes only the default prefill chunk height (the same kernel path already verified across gpu and gpu-ub32 in infr tune check) while explicit device.ubatch / INFR_UBATCH / --ubatch still take precedence; docs/perf/devices/xe1-anv.md"
 
 [[row]]
-id = "amd-proprietary-rdna2-integrated-q4k-packed-meta"
-match = { vendor = "amd", arch = "AmdRdna2", driver = "AMD_PROPRIETARY", integrated = true }
-verified = "maintainer"
-params = { "mmv_mrow.q4k_packed_meta" = true }
-
-[row.source]
-by = "infr maintainers"
-device = "AMD Radeon(TM) Graphics (Ryzen integrated, RDNA2, 2 CUs)"
-driver = "AMD Windows driver 2.0.353 (AMD_PROPRIETARY, 0x800161)"
-date = "2026-11-28"
-command = "infr --config <empty> bench <model> -p 0 -n 128 -r 3 and -d 4096, INFR_MMV_Q4K_META=1 against unset, 6 rounds alternated with the order flipped each round, two copies of the binary rotated, total CPU 6.8% mean"
-evidence = "tg128 Qwen3-0.6B Q4_K_M 55.4 -> 61.7 t/s, at d4096 29.5 -> 31.2; Qwen3-1.7B Q4_K_M 26.9 -> 32.4, at d4096 18.8 -> 21.4; output bit-identical (packed_metadata_matches_scalar_exact, and identical tolerance rows); docs/perf/vulkan-q4k-packed-meta.md"
-
-[[row]]
 id = "amd-proprietary-rdna2-integrated-mrow-int8-small"
 match = { vendor = "amd", arch = "AmdRdna2", driver = "AMD_PROPRIETARY", integrated = true }
 verified = "maintainer"
@@ -292,7 +278,7 @@ evidence = "unsloth/Qwen3-1.7B-GGUF:Q4_K_M default -> min_elems=0,min_m=2 (3-rou
 id = "amd-proprietary-rdna2-integrated-attn-depth-short"
 match = { vendor = "amd", arch = "AmdRdna2", driver = "AMD_PROPRIETARY", integrated = true }
 verified = "maintainer"
-params = { "attn_mrows.min_rows" = 4, "attn_mrows.min_kv" = 2048, "attn_flash.min_kv_deep" = 1024, "attn_nc_fa.gqa_heads" = 2 }
+params = { "attn_mrows.min_rows" = 4, "attn_mrows.min_kv" = 2048, "attn_flash.min_kv_deep" = 1024 }
 
 [row.source]
 by = "infr maintainers"
@@ -300,21 +286,7 @@ device = "AMD Radeon(TM) Graphics (Ryzen 9 9950X3D iGPU, Raphael, RDNA2, 2 CUs, 
 driver = "AMD Windows driver 2.0.353 (AMD_PROPRIETARY, 0x800161)"
 date = "2026-12-05"
 command = "infr --config <empty> bench --dev Vulkan1 unsloth/Qwen3-1.7B-GGUF:Q4_K_M -p 4 -n 0 -d 4096 over mrow-int8-small with attn_mrows.min_rows=4,attn_mrows.min_kv=2048,attn_flash.min_kv_deep=1024,attn_nc_fa.gqa_heads=2 off vs on (3-round ABBAAB under agent-lock perf)"
-evidence = "unsloth/Qwen3-1.7B-GGUF:Q4_K_M over mrow-int8-small (3-round ABBAAB): pp4@d4096 31.80 -> 47.20 t/s (+48.4%); parity/accuracy covered by attention_prefill_nc_fa_gqa_is_bit_identical (attn_nc_fa.gqa_heads=2 is bit-identical to 1) and Qwen3-1.7B greedy output check; min_kv_deep=1024 and gqa_heads=2 match the proven Intel Xe1 / MX550 non-coopmat set"
-
-[[row]]
-id = "radv-rdna2-integrated-q4k-packed-meta"
-match = { vendor = "amd", arch = "AmdRdna2", driver = "MESA_RADV", integrated = true }
-verified = "maintainer"
-params = { "mmv_mrow.q4k_packed_meta" = true }
-
-[row.source]
-by = "infr maintainers"
-device = "AMD Ryzen 9 9950X3D integrated GPU (RADV RAPHAEL_MENDOCINO, RDNA2)"
-driver = "Mesa 26.3.1 RADV (MESA_RADV)"
-date = "2026-12-02"
-command = "infr bench Qwen3-1.7B-Q4_K_M -p 0 -n 64 at -d 0 and -d 4096, INFR_DEV=Vulkan1, INFR_TUNE=mmv_mrow.q4k_packed_meta=false|true alternated, three pairs per depth"
-evidence = "decode 34.2-34.3 t/s packed against 28.4 scalar at depth 0 (+20.6%), and 24.2-24.3 against 21.2-21.3 at depth 4096 (+14.4%), every repetition within 0.1 t/s of its partner; reproduces the contributor's PR 121 result (+24.8%, Ryzen 7 7800X3D iGPU, gemma-4 E4B, one depth) on another model and machine; docs/perf/vulkan-q4k-packed-meta.md"
+evidence = "unsloth/Qwen3-1.7B-GGUF:Q4_K_M over mrow-int8-small (3-round ABBAAB): pp4@d4096 31.80 -> 47.20 t/s (+48.4%); parity/accuracy covered by attention_prefill_nc_fa_gqa_is_bit_identical (attn_nc_fa.gqa_heads=2 is bit-identical to 1) and Qwen3-1.7B greedy output check; min_kv_deep=1024 matches the proven Intel Xe1 non-coopmat set (attn_nc_fa.gqa_heads=2 is now the generic default)"
 
 [[row]]
 id = "radv-rdna4-flash-bm32"
@@ -418,7 +390,7 @@ evidence = "gemma-3-1b-it Q4_K_M, 2097152 -> 0 (means of 3 rounds): tg128 (r=3) 
 id = "nvidia-mx550-attn-depth-short"
 match = { vendor = "nvidia", driver = "NVIDIA_PROPRIETARY", device_id = "0x1f9f" }
 verified = "maintainer"
-params = { "attn_mrows.min_rows" = 2, "attn_mrows.min_kv" = 1024, "attn_nc_fa.gqa_heads" = 2 }
+params = { "attn_mrows.min_rows" = 2, "attn_mrows.min_kv" = 1024 }
 
 [row.source]
 by = "infr maintainers"

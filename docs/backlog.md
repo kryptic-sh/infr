@@ -111,32 +111,65 @@ Raphael iGPU (`Vulkan1`) that need A/B verification on **Intel Xe1 (ANV)** and
 `crates/infr-vulkan/src/tuning/families.rs` and redundant per-device rows
 removed from `crates/infr-vulkan/src/tuning/table.toml`:
 
-- **`mmv_mrow.q4k_packed_meta = true`**: proven +14% to +25% on Raphael iGPU
-  (AMD Windows & RADV, bit-identical); measured flat on RX 7900 XTX. Needs
-  3-round A/B on Intel Xe1 and MX550.
-- **`split_k.scale_by_cu = true`**: proven win on RX 7900 XTX (AMD Windows).
-  Needs A/B on Intel Xe1, MX550, and Raphael iGPU.
-- **`attn_mrows.min_rows = 4`, `attn_mrows.min_kv = 2048`,
-  `attn_flash.min_kv_deep = 1024`, `attn_nc_fa.gqa_heads = 2`**: proven +35% to
-  +243% on Intel Xe1 (`intel-xe-lp-anv-integrated-attn-depth-short`) and +48.4%
-  (`pp4@d4096` 31.80 → 47.20 t/s) on Raphael iGPU AMD Windows
-  (`amd-proprietary-rdna2-integrated-attn-depth-short`). MX550 already has
-  `nvidia-mx550-attn-depth-short` (`min_rows = 2`, `min_kv = 1024`,
-  `gqa_heads = 2`, keeping `min_kv_deep = 8192`).
-- **`mmv_mw.decode_int8@q2_0 = true`**: landed as default `true` in `bfa5c8f8`
-  (+58% to +150% on RX 7900 XTX). Sanity/perf check on Intel Xe1 and MX550 if
-  Bonsai `Q2_0` models are tested there.
-- **Promoted to default `true` (done 2026-12-05):**
+- **Promoted to defaults (done 2026-12-05):**
   - `mmv_mw.decode_int8@q8_0 = true` (won across all 4 hardware classes: RX 7900
     XTX +10.0%, Raphael iGPU +161.5%, Intel Xe1 +12.3% to +14.4%, NVIDIA MX550
     +121.2% to +127.1%; redundant Xe1/MX550 rows removed), plus `q5_k` (+19.0%),
     `q4_1` (+47.3%), and `q3_k` (+14.9%) on RX 7900 XTX.
-- **Already proven on Intel Xe1, MX550, and/or Raphael iGPU (remaining A/B on RX
-  7900 XTX):**
+  - `mmv_mrow.q4k_packed_meta = true` (bit-identical:
+    `packed_metadata_matches_scalar_exact` passes on RX 7900 XTX, Raphael iGPU,
+    and NVIDIA MX550; on Intel Xe1 `got == want` is 100% bit-identical between
+    packed and scalar; wins on Raphael iGPU (+5.7% to +20.7% AMD Windows, +14.4%
+    to +24.8% RADV) and 3-round ABBAAB wins on Intel Xe1 (`Qwen3-0.6B` `pp2`
+    90.04 → 93.99 t/s +4.39%, `pp4` 156.57 → 168.10 +7.36%, `pp8` 193.55 →
+    200.65 +3.67%, `pp4@4k` 45.47 → 46.27 +1.76%, `Qwen3-1.7B` `pp4` 66.71 →
+    71.13 +6.63%, `0.6B` `tg128` `kq_warp=false` 35.14 → 35.36 +0.63%) and
+    NVIDIA MX550 (`Qwen3-0.6B` `pp2` 298.87 → 314.75 +5.31%, `pp8` 736.55 →
+    774.74 +5.18%, flat on `pp4` 521.93 → 521.62 -0.06%, `pp4@4k` 240.50 →
+    240.61 +0.05%, `tg128` `kq_warp=false` 106.66 → 106.57 -0.08%), and flat on
+    RX 7900 XTX; redundant rows
+    `amd-proprietary-rdna2-integrated-q4k-packed-meta` and
+    `radv-rdna2-integrated-q4k-packed-meta` removed from `table.toml`).
+  - `attn_nc_fa.gqa_heads = 2` (bit-identical via
+    `attention_prefill_nc_fa_gqa_is_bit_identical`, proven across all 3
+    non-coopmat hardware classes tested: Intel Xe1 ANV, AMD Raphael iGPU AMD
+    Windows, and NVIDIA MX550; `attn_nc_fa` is non-coopmat-only; redundant
+    `"attn_nc_fa.gqa_heads" = 2` removed from
+    `intel-xe-lp-anv-integrated-attn-depth-short`,
+    `amd-proprietary-rdna2-integrated-attn-depth-short`, and
+    `nvidia-mx550-attn-depth-short` in `table.toml`).
+- **Verified on Intel Xe1 and MX550 (done 2026-12-05):**
+  - `mmv_mw.decode_int8@q2_0 = true` (landed as default `true` in `bfa5c8f8`,
+    +58% to +150% on RX 7900 XTX): verified on `Ternary-Bonsai-1.7B Q2_0_g64` —
+    Intel Xe1 `tg128` 11.52 → 27.05 t/s (+134.7%), `tg64@4k` 9.28 → 17.24 t/s
+    (+85.9%); NVIDIA MX550 `tg128` 7.81 → 103.66 t/s (+1227.9%);
+    `mmv_mrow_q2_0_matches_host_reference` passes on both (worst rel err
+    `4.79e-7` Xe1 / `4.07e-7` MX550).
+  - `split_k.scale_by_cu = true` (code-verified N/A on non-coopmat / low-CU
+    GPUs): `split_k_plan` is only called in coopmat `native_warp_gemm` (and
+    coopmat `diffusion_gemma_sc_soft_embed`), and
+    `max(split_k.fixed_grid=128, split_k.fill_per_cu=4 * cu)` is a no-op for
+    `cu <= 32`, so it is N/A on Intel Xe1 (`cu=0`, non-coopmat), NVIDIA MX550
+    (`cu=16`, non-coopmat), and Raphael iGPU (`cu=2`, `4*2=8 < 128`).
+  - **Intel Xe1 `packed_metadata_matches_scalar_exact` finding
+    (`mmv_q4k_meta.rs` line 271):** `q4k_packed_meta` `true` vs `false` is 100%
+    bit-identical on both Intel Xe1 and NVIDIA MX550, while on Intel ANV `OUTS4`
+    `m4` (`MR=4`, SIMD16 `subgroupClusteredAdd(acc, 16)`) vs `m8` (`MR=8`,
+    spills to SIMD8 `subgroupAdd` + shared-mem add) differs by 1 ULP in
+    reduction tree order (and likely contributes to the `pp8` perf dip on Intel
+    Xe1).
+- **Remaining per-device / pending A/Bs on RX 7900 XTX:**
+  - `attn_mrows.min_rows = 4`, `attn_mrows.min_kv = 2048`,
+    `attn_flash.min_kv_deep = 1024`: proven +35% to +243% on Intel Xe1
+    (`intel-xe-lp-anv-integrated-attn-depth-short`) and +48.4% (`pp4@d4096`
+    31.80 → 47.20 t/s) on Raphael iGPU AMD Windows
+    (`amd-proprietary-rdna2-integrated-attn-depth-short`). MX550 keeps
+    `nvidia-mx550-attn-depth-short` (`min_rows = 2`, `min_kv = 1024`, keeping
+    `min_kv_deep = 8192`).
   - `mmv_mrow.min_elems = 0`, `mmv_mrow.min_m = 2`: added for Raphael iGPU AMD
     Windows (`amd-proprietary-rdna2-integrated-mrow-int8-small`: `pp2@d0` 11.59
     → 73.14 t/s +531%, `pp4@d0` 35.70 → 103.21 t/s +189%, `pp8@d0` 23.86 → 42.77
-    t/s +79%) alongside Intel Xe1 and MX550.
+    t/s +79%) alongside Intel Xe1 and MX550; pending RX 7900 XTX.
   - `mmv_mw.min_elems = 0` (proven on Intel Xe1 and MX550; pending RX 7900 XTX &
     Raphael iGPU).
 - **Coopmat-only (`f16cm`, N/A on Intel Xe1 & MX550):** `attn_flash.row_own`,
@@ -780,6 +813,34 @@ XTX, so today's decode is also below that record — check regression vs shape.
 Next: profile the Q2_0 decode GEMV (`native_gemv q2_0`, `embed_gather_q2_0`) on
 the iGPU, and the XTX prefill (dp4a mmq) against llama.cpp's `matmul_q2_0_q8_1`;
 a per-op compare (`INFR_PROF_OPS`) at d0 and depth.
+
+**2026-12-05 Intel Xe1 (Mesa ANV 26.3.1, `dcf4d07a`) and NVIDIA MX550 (driver
+620.73.04, `dcf4d07a`) Bonsai `Q2_0_g64` baseline & `INFR_PROF_OPS=1` findings**
+(full tables in `perf/devices/xe1-anv.md` and `perf/devices/mx550.md`, against
+`llama-bench` `d8c5a344f`, with `mmv_mw.decode_int8@q2_0 = true` active):
+
+- **Prefill (`pp512`) is the main gap across all non-coopmat models:** Intel Xe1
+  trails `-44%` to `-54%` across all four resident models (`1.7B` 227 vs 488
+  t/s, `0.46×`, -54%; `4B` 89 vs 182 t/s, `0.49×`, -51%; `8B` 50 vs 109 t/s,
+  `0.46×`, -54%; `2.5-27B` 14.43 vs 25.92 t/s, `0.56×`, -44%, `pp128` 14.46 vs
+  28.38 t/s, `0.51×`, -49%) because `gemm.mmq_lo = true` dispatches the old
+  `64x64 BK=32` `native_gemm_mmq_q2_0` twice per linear plus `add_scaled` (89.3%
+  of GPU time). NVIDIA MX550 `1.7B` `pp512` is 907 vs 1,037 t/s (`0.87×`, -13%,
+  81.7% in `native_gemm_mmq_q2_0`) because `native_gemm_mmq_wide.comp` has no
+  `FMT_Q2_0` build yet.
+- **Short-turn `pp8` collapses below `pp4` on both GPUs:** Intel Xe1 `1.7B`
+  `pp8` drops to 47 vs 148 t/s (`0.32×`, -68%) below `pp4` (72 vs 113 t/s,
+  `0.64×`, -36%); NVIDIA MX550 `1.7B` `pp8` drops to 204 vs 309 t/s (`0.66×`,
+  -34%) below `pp4` (320 vs 296 t/s, `1.08×`, +8%), and `pp8@2048` drops to 160
+  vs 270 t/s (`0.59×`, -41%).
+- **Decode (`tg128`/`tg32`):** `1.7B` trails `-23%` on Intel Xe1 (`tg128` 27 vs
+  35 t/s, `0.77×`; `tg64@d4096` 17 vs 20 t/s, `0.85×`, -15%; `4B` narrows to
+  `tg128` 14 vs 15 t/s, `0.91×`, -9% and `tg64@d4096` 9 vs 10 t/s, `0.93×`, -7%)
+  and `-18%` on NVIDIA MX550 (`tg128` 105 vs 127 t/s, `0.82×`; `tg64@d2048` 83
+  vs 94 t/s, `0.88×`, -12%, where `in_f >= 2048` falls back to 5-barrier `o2`
+  `native_mmv_mrow_q2_0_m4`), while Intel Xe1 already leads `llama.cpp` on `8B`
+  (`tg128` 8 vs 8 t/s, `1.10×`, +10%; `tg64@d4096` 6 vs 6 t/s, `1.04×`, +4%) and
+  `2.5-27B` (`tg32` 2.17 vs 1.84 t/s, `1.18×`, +18%).
 
 ### B-UMA-PROBE-LEFT — what the placement probe decides and leaves (2026-12-01)
 
@@ -3161,16 +3222,19 @@ the pull request's changed files.
 
 `mmv_mrow.q4k_packed_meta` selects the packed-metadata twin of the Q4_K
 four-output int8 decode GEMV (`native_mmv_mrow_q4k_o4`, `_o4_m4`, `_o4_m4_res`).
-It is on only through the table rows
-`amd-proprietary-rdna2-integrated-q4k-packed-meta` and
-`radv-rdna2-integrated-q4k-packed-meta`. Figures are in
+Promoted to default `true` across all Vulkan devices on 2026-12-05 (the two AMD
+RDNA2 iGPU rows were removed from `table.toml`; see `B-CROSS-TIER-DEFAULTS` and
+`docs/perf/vulkan-q4k-packed-meta.md`). Figures are in
 `docs/perf/vulkan-q4k-packed-meta.md`.
 
-- **Devices not measured.** Every other integrated GPU: AMD architectures other
-  than RDNA2 (the Ryzen AI parts), and the Intel iGPU (`intel-rplu-igpu-anv`),
-  which keeps the generic default off. A row for one of them needs the decode
-  A/B the perf doc describes (`INFR_TUNE=mmv_mrow.q4k_packed_meta=true|false`),
-  alternated, on that device.
+- **Devices measured / not yet measured.** Intel Xe1 (`intel-rplu-igpu-anv`) and
+  NVIDIA MX550 were measured on 2026-12-05 (bit-identical wins across both, see
+  `B-CROSS-TIER-DEFAULTS` and `docs/perf/vulkan-q4k-packed-meta.md`), promoting
+  `mmv_mrow.q4k_packed_meta` to default `true` across all Vulkan devices. AMD
+  integrated architectures other than RDNA2 (e.g. Ryzen AI parts) remain
+  unmeasured and now inherit the packed default; an opt-out row only needs an
+  alternated A/B (`INFR_TUNE=mmv_mrow.q4k_packed_meta=true|false`) if a device
+  regresses.
 - **The RADV row now has a maintainer reproduction (2026-12-02).** On this box's
   Raphael iGPU (RADV, Mesa 26.3.1), Qwen3-1.7B Q4_K_M, `infr bench -p 0 -n 64`,
   three alternated pairs per depth: decode is 34.2–34.3 t/s with the packed
@@ -3185,9 +3249,10 @@ It is on only through the table rows
   header as before. Q5_K shares the six-bit scale layout (`k4()` serves both)
   and has no twin either. Each would need its own bit-identity check and a
   measurement on a device it reaches.
-- **Discrete GPUs** gained at most 0.4% on the RX 7900 XTX and nothing on the RX
-  580, so they keep the scalar build. Not a defect; recorded so the default is
-  not re-proposed without a new measurement.
+- **Discrete GPUs.** RX 7900 XTX gained at most 0.4% and RX 580 was flat (0.0%),
+  while NVIDIA MX550 gained +5.18% to +5.31% on short-turn `pp2`/`pp8` and was
+  flat on `pp4`/`tg128`; all devices (including discrete GPUs) now take the
+  bit-identical packed build by default.
 
 ### B-INTEL-IGPU — the first run on an Intel iGPU: what failed and why (2026-11-27)
 

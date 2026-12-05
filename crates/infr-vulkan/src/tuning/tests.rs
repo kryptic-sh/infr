@@ -486,15 +486,8 @@ fn defaults_are_the_pre_table_rules() {
             },
             "{id}"
         );
-        assert_eq!(
-            t.attn_nc_fa_gqa_heads,
-            if xe1_anv_igpu || rdna2_amdwin_igpu || mx550 {
-                2
-            } else {
-                1
-            },
-            "{id}"
-        );
+        assert!(t.mmv_q4k_packed_meta, "{id}");
+        assert_eq!(t.attn_nc_fa_gqa_heads, 2, "{id}");
         assert!(t.attn_mrows_enabled, "{id}");
         assert_eq!(
             (t.attn_mrows_min_rows, t.attn_mrows_min_kv),
@@ -2409,19 +2402,13 @@ fn attn_flash_depth_and_head_thresholds_default_and_override() {
             ),
             _ => (8192, "default"),
         };
-        let (want_gqa, want_gqa_src) = match id.as_str() {
-            IGPU => (2, "row intel-xe-lp-anv-integrated-attn-depth-short"),
-            RAPHAEL_WIN => (2, "row amd-proprietary-rdna2-integrated-attn-depth-short"),
-            MX550 => (2, "device row nvidia-mx550-attn-depth-short"),
-            _ => (1, "default"),
-        };
         assert_eq!(
             (
                 r.tuning.flash_min_head_rows,
                 r.tuning.flash_min_kv_deep,
                 r.tuning.attn_nc_fa_gqa_heads,
             ),
-            (64, want_kv_deep, want_gqa),
+            (64, want_kv_deep, 2),
             "{id}"
         );
         assert_eq!(
@@ -2436,7 +2423,7 @@ fn attn_flash_depth_and_head_thresholds_default_and_override() {
         );
         assert_eq!(
             value_of(&r, "attn_nc_fa.gqa_heads"),
-            (want_gqa.to_string(), want_gqa_src.into()),
+            ("2".into(), "default".into()),
             "{id}"
         );
     }
@@ -2451,7 +2438,7 @@ fn attn_flash_depth_and_head_thresholds_default_and_override() {
                 t.flash_min_kv_deep,
                 t.attn_nc_fa_gqa_heads
             ),
-            (64, 8192, 1),
+            (64, 8192, 2),
             "{id} rows=false"
         );
     }

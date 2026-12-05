@@ -517,9 +517,10 @@ dequantizing float multi-row GEMV (`native_gemv_mrow`), and a shape in the
 `mmv_mrow.q4k_packed_meta` makes the Q4_K four-output int8 decode GEMV
 (`native_mmv_mrow_q4k_o4`, `_o4_m4`, `_o4_m4_res`) read each super-block header
 with one 16-byte load instead of six or eight byte reads, by sub-block; the
-output is bit-identical. Default: off, and on for AMD RDNA2 integrated GPUs
-under the AMD Windows driver and RADV by two table rows, where it was measured
-faster ([`perf/vulkan-q4k-packed-meta.md`](perf/vulkan-q4k-packed-meta.md)).
+output is bit-identical. Default: on across all Vulkan devices (promoted after
+proving bit-identical wins across AMD RDNA2 iGPUs under AMD Windows and RADV,
+integrated Intel Xe1 under Mesa ANV, and NVIDIA MX550, while flat on discrete RX
+7900 XTX; [`perf/vulkan-q4k-packed-meta.md`](perf/vulkan-q4k-packed-meta.md)).
 
 `attn_nc_fa.pv_unroll8` picks the P·V loop of the non-coopmat flash prefill
 attention (`attn_nc_fa_hd128`, `_hd256`, `_hd512`, the path a device without a
@@ -537,11 +538,10 @@ share a KV head each read the whole K/V prefix; at 2 or 4 (the `_g2` and `_g4`
 builds) it takes 16 or 8 rows of each of 2 or 4 heads, 8 or 4 at head dim 512,
 so each K/V block it stages serves that many heads. A layer whose heads per KV
 head the value does not divide takes the largest of 2 and 1 that does (MHA takes
-1). The output is bit-identical to 1. Default: 1, and 2 for integrated Intel Xe1
-under Mesa ANV (`intel-xe-lp-anv-integrated-attn-depth-short`), integrated AMD
-RDNA2 under the AMD Windows driver
-(`amd-proprietary-rdna2-integrated-attn-depth-short`), and the NVIDIA MX550
-(`nvidia-mx550-attn-depth-short`).
+1). The output is bit-identical to 1. Default: 2 across all Vulkan devices
+(promoted after proving bit-identical across all three measured non-coopmat
+hardware classes: integrated Intel Xe1 under Mesa ANV, integrated AMD RDNA2
+under the AMD Windows driver, and NVIDIA MX550).
 
 `attn_flash.min_head_rows` and `attn_flash.min_kv_deep` set the small-m deep-KV
 entry floors for the flash prefill tiers (64+ query rows take flash at any

@@ -5,9 +5,8 @@ rows = [
   "amd-proprietary-split-k [class row, maintainer] sets split_k.scale_by_cu",
   "amd-proprietary-i8cm-kq [class row, maintainer] sets gemm_i8cm_kq.enabled",
   "amd-proprietary-integrated-compute-queue [class row, maintainer] sets queue.family",
-  "amd-proprietary-rdna2-integrated-q4k-packed-meta [class row, maintainer] sets mmv_mrow.q4k_packed_meta",
   "amd-proprietary-rdna2-integrated-mrow-int8-small [class row, maintainer] sets mmv_mrow.min_elems, mmv_mrow.min_m",
-  "amd-proprietary-rdna2-integrated-attn-depth-short [class row, maintainer] sets attn_flash.min_kv_deep, attn_mrows.min_kv, attn_mrows.min_rows, attn_nc_fa.gqa_heads",
+  "amd-proprietary-rdna2-integrated-attn-depth-short [class row, maintainer] sets attn_flash.min_kv_deep, attn_mrows.min_kv, attn_mrows.min_rows",
 ]
 
 [params]
@@ -47,7 +46,7 @@ rows = [
 "mmv_mrow.max_out_f" = { value = "65536", source = "default" }
 "mmv_mrow.o4_max_in_f" = { value = "2048", source = "default" }
 "mmv_mrow.o4_all_widths" = { value = "true", source = "default" }
-"mmv_mrow.q4k_packed_meta" = { value = "true", source = "row amd-proprietary-rdna2-integrated-q4k-packed-meta" }
+"mmv_mrow.q4k_packed_meta" = { value = "true", source = "default" }
 "attn_flash.min_rows" = { value = "8", source = "default" }
 "attn_flash.min_head_rows" = { value = "64", source = "default" }
 "attn_flash.min_kv_deep" = { value = "1024", source = "row amd-proprietary-rdna2-integrated-attn-depth-short" }
@@ -69,7 +68,7 @@ rows = [
 "attn_pv.kv_per_split" = { value = "2048", source = "default" }
 "attn_canvas.chunks" = { value = "3", source = "default" }
 "attn_nc_fa.pv_unroll8" = { value = "true", source = "default" }
-"attn_nc_fa.gqa_heads" = { value = "2", source = "row amd-proprietary-rdna2-integrated-attn-depth-short" }
+"attn_nc_fa.gqa_heads" = { value = "2", source = "default" }
 "attn_split.target_chunks" = { value = "32", source = "fixed" }
 "attn_split.min_chunk" = { value = "64", source = "fixed" }
 "attn_split.decode_min_chunk" = { value = "64", source = "default" }

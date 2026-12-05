@@ -26,6 +26,94 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-XE1-MX550-BEAT-LLAMA — Beat llama.cpp across remaining Xe1 & MX550 shapes (2026-12-06)
+
+**Kind:** Vulkan kernel + tuning optimization campaign for Intel Xe1 iGPU
+(`Vulkan0`, Mesa ANV 26.3.1) and NVIDIA GeForce MX550 (`Vulkan1`, driver
+620.73.04), closing every remaining loss cell vs `llama.cpp` (`d8c5a344f`)
+documented in `docs/perf/devices/{xe1-anv,mx550}.md`.
+
+#### Parked WIP branch: `park/xe1-mx550-nc-fa-min-head-rows` (`6e2db2d9`)
+
+- **What is implemented (Slice 14A):** Extracted `nc_fa_admits(...)` in
+  `crates/infr-vulkan/src/adapter.rs` calling
+  `flash_prefill_covers(rows, nkv, kv_len, be_.tuning())` so non-coopmat
+  `attn_nc_fa` honors `attn_flash.min_head_rows` (default `64`) identically to
+  coopmat `attn_flash` (`flash_geom`), plus unit test
+  `adapter::tests::nc_fa_admits_honors_flash_min_head_rows` and doc updates in
+  `crates/infr-vulkan/src/tuning/families.rs` and `docs/config.md`. Light gate
+  passed (`340/340` lib tests, 0 clippy warnings).
+- **Measured 3-round ABBAAB wins so far** (`gemma-3-1b-it`, `nkv = 1`, where
+  `attn_nc_fa_hd256_g2` previously launched only 2 workgroups across the entire
+  GPU at `pp8`/`pp16` depth):
+  - **MX550 (`min_head_rows = 1 -> 64`):** `pp8@8k` 193.4/187.0/191.8 (190.7) →
+    349.3/345.8/347.5 (347.5 t/s, +82.2%, +34.2% ahead of `llama.cpp` 259);
+    `pp16@8k` 285.4/285.1/284.0 (284.8) → 358.1/355.5/353.7 (355.8 t/s, +24.9%,
+    +13.3% ahead of 314); `pp8@16k` 136.1/136.0/135.9 (136.0) →
+    282.1/282.0/275.8 (280.0 t/s, +105.9%, +11.1% ahead of 252); `pp16@16k`
+    217.7/217.2/220.3 (218.4) → 284.2/282.4/282.4 (283.0 t/s, +29.6%).
+  - **Intel Xe1:** `pp8@8k` (`1 -> 16`) 69.5/69.9/69.6 (69.7) → 95.1/94.8/94.7
+    (94.9 t/s, +36.2%, +3.2% ahead of 92); `pp16@8k` (`1/16/64` single probe)
+    136.3 / 135.9 / 142.1 t/s (`64` default also wins at 8k!); `pp8@16k` r1 50.6
+    → 70.6 t/s (+39.5%).
+  - **Zero regression on `nkv = 8` models** (`Qwen3-0.6B`/`1.7B`, `Bonsai-1.7B`:
+    `8 * 8 = 64 >= 64` stays on `attn_nc_fa`).
+- **What is left to land Slice 14A:** Finish the remaining 2 Xe1 `pp8@16k` +
+  `pp16@16k` ABBAAB rounds (confirm whether default `64` needs no `table.toml`
+  row or whether Xe1 prefers `16` at `pp16@16k`), add `CHANGELOG.md` entry, run
+  independent review (`0 blockers, 0 nits`), run full workspace gate,
+  merge/cherry-pick onto `main`, and delete
+  `park/xe1-mx550-nc-fa-min-head-rows`.
+
+#### Profiled Next Optimization Slices (Ready to Pick Up Cold)
+
+1. **Slice 14B — Optimize `attn_nc_fa.comp` (`MX550 Q06 load@4k` -59%,
+   `G3 load@8k` -53%, `Xe1 G3 load@16k` -7%):**
+   - `INFR_PROF_OPS=1` on `MX550 Q06 load@4k` proved `attn_nc_fa_hd128_g2` takes
+     **62.1% of total GPU time (4.29 s, 4.8 ms/dispatch)** — not submit-cap
+     throttling.
+   - Root cause: `attn_nc_fa.comp` re-loads `Qs` from global memory on every
+     `b0` KV block × `hd/32` chunks, stages `Qs`/`KVs` in `f32` `vec4` (> 24 KB
+     shared → 1 WG/SM on MX550), burns 15 barriers (`hd=128`) / 27 barriers
+     (`hd=256`) per 64 keys, and has low register blocking (`4×2` QK, `2×4` PV).
+   - Fix: stage `Qs` ONCE before the `b0` loop in `f16vec4` + stage `K`/`V` in
+     `f16vec4` (`BN = 32`, ~22.4 KB shared → 2 WGs/SM on MX550, 0 `k0`/`VC`
+     chunk loops for `hd=128`, 4–5 barriers/block instead of 15, higher
+     `4×4`/`4×8` register blocking).
+2. **Slice 15 — Fix `FMT_Q6K` `lm_head` bandwidth in `native_gemv_kq_warp.comp`
+   (`MX550 Q06 tg128` 132 vs 155 t/s -15%, `tg64@4k` -6%, `tg256@4k` -7%):**
+   - `INFR_SEAM_NO_REPLAY=1 INFR_PROF_OPS=1` on `MX550 Q06 tg32` proved
+     `lm_head` (`lin_vocab_out`, `Q6_K`, `1024 → 151936`, 127.6 MB) takes **2.3
+     ms/token (31.8% of total GPU time = ~55.5 GB/s vs 112 GB/s peak)**.
+   - Root cause: `native_gemv_kq_warp.comp` `FMT_Q6K` issues overlapping `NW2`
+     loads per lane (~3× read amplification across the 210-byte superblock).
+     Eliminating the load amplification (or comparing against `dp4a` `mmv_mw` /
+     `nr=4`) should recover ~100 GB/s (~1.1 ms saved/token → `Q06 tg128`
+     ~155–160 t/s).
+3. **Slice 16 — Optimize `attn_partial_mrows.comp` (`Xe1` & `MX550`
+   `pp2`/`pp4`/`pp8@depth`, -11% to -49%):**
+   - `INFR_PROF_OPS=1` on `Xe1 Q17 pp4@8k` proved `attn_partial_mrows_c256_bda`
+     takes **67.6% of total GPU time (4.4 ms/layer)**.
+   - Root cause: `attn_partial_mrows.comp` has `g = 1` head/workgroup
+     (re-streaming K/V 2×–4× across GQA heads) and pins
+     `requiredSubgroupSize = 32` (forcing SIMD32 register spilling on Intel
+     Xe1). Add `-DGQA_G=2|4` head sharing and native SIMD16 reduction.
+4. **Slice 17 — Bonsai short turns & MX550 `B17` decode
+   (`Xe1 B17 pp2/pp4/pp8@d0` -11% to -33%, `MX550 B17 tg128` -2.0%):**
+   - `INFR_PROF_OPS=1` on `Xe1 B17 pp4@d0` and `pp8@d0` proved **93.7%–94.0%**
+     of GPU time is in `native_mmv_mrow_q2_0_o4`. Allow
+     `native_mmv_q2_warp_mrow.comp` (already built and verified bit-exact) to
+     serve ordinary `m = 2..8` `Q2_0` prefills under a tuning gate, and squeeze
+     +3% out of `native_mmv_q2_warp_k16_nr1` on MX550 to flip `B17 tg128`
+     (`124.4` vs `127`), `tg64@2k` (`93.9` vs `94.36`), and `tg256@2k` (`92.8`
+     vs `95`) into wins.
+5. **Slice 18 — Intel Xe1 `pp512` (`-10.5%` to `-33%`) & full fresh re-sweep:**
+   - Profile `native_gemm_mmq_wide.comp` `-DACT_LO` (`B-DP4A-GEMMA3-INT8`) on
+     Intel Xe1 vs `llama.cpp` to close remaining `pp512` gaps without
+     compromising `gemma-3` accuracy; re-sweep all cells (including stale `‡`
+     Bonsai rows) and update `docs/perf/devices/{xe1-anv,mx550}.md` and
+     `docs/perf/results.md`.
+
 ### B-NEXTGEN-VULKAN-CAPS — audit existing capability usage and add next-gen NVIDIA/AMD probes & opt-in kernels (2026-12-05)
 
 **Kind:** Vulkan capability detection + opt-in next-gen math kernels (off by

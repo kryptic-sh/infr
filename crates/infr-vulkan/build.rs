@@ -1082,13 +1082,10 @@ fn main() {
             &["-DUSE_PARAMS", "-DKV_BDA"],
         ),
         // Native-block dequant GEMVs: one .spv per (quant format, residual) from one source.
+        // BF16 uses the dedicated coalesced uvec4 shader (native_gemv_bf16.comp).
         ("native_gemv", "native_q8_0", &["-DFMT_Q8_0"]),
-        ("native_gemv", "native_bf16", &["-DFMT_BF16"]),
-        (
-            "native_gemv",
-            "native_bf16_res",
-            &["-DFMT_BF16", "-DUSE_RES"],
-        ),
+        ("native_gemv_bf16", "native_bf16", &[]),
+        ("native_gemv_bf16", "native_bf16_res", &["-DUSE_RES"]),
         (
             "native_gemv",
             "native_iq2xxs",
@@ -1327,7 +1324,7 @@ fn main() {
         // Multi-row GEMV (m = 2..8: spec verify / short suffix prefill) — mainstream dense
         // projection formats only; the rest fall back to the tiled GEMM.
         ("native_gemv_mrow", "native_mrow_q8_0", &["-DFMT_Q8_0"]),
-        ("native_gemv_mrow", "native_mrow_bf16", &["-DFMT_BF16"]),
+        ("native_gemv_bf16", "native_mrow_bf16", &["-DMROW"]),
         ("native_gemv_mrow", "native_mrow_q4_0", &["-DFMT_Q4_0"]),
         ("native_gemv_mrow", "native_mrow_q4_1", &["-DFMT_Q4_1"]),
         ("native_gemv_mrow", "native_mrow_q5_0", &["-DFMT_Q5_0"]),

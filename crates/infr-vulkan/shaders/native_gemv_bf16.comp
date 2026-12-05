@@ -1,0 +1,227 @@
+#version 460
+// Coalesced uvec4 (16-byte = 8 BF16 elements per load) BF16 GEMV y = x·Wᵀ (+ optional residual).
+// Replaces the generic native_gemv/native_gemv_mrow builds for DType::Bf16 (which decoded 32-elem
+// sub-blocks with a 64-byte per-lane stride and shared-tree reduction). Here adjacent lanes read
+// contiguous 16-byte uvec4 weight quads (1024 contiguous bytes per 64-thread step, 100% coalesced)
+// and vec4 activations, unpack each u32 pair in two bit ops (low: <<16, high: &0xFFFF0000), and
+// reduce via wave-size-agnostic subgroupAdd + one shared combine across subgroups.
+//
+// Build variants (compiled by build.rs):
+//   * default        : native_bf16      (decode / per-row GEMV)
+//   * -DUSE_RES      : native_bf16_res  (fused residual y = r + x·Wᵀ)
+//   * -DMROW         : native_mrow_bf16 (multi-row 2 <= rows <= 8, weight loaded once per output)
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_control_flow_attributes : require
+#include "wave64.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint rows; uint in_f; uint out_f; uint w_base; uint arena_lo; uint arena_hi;
+} pc;
+
+// Activations as vec4: assert_native_k enforces in_f % 32 == 0, so every row and 8-elem K step
+// is vec4-aligned. Binding 0 is the unused resident-slot filler (same convention as native_gemv).
+layout(binding = 1) readonly buffer XB { vec4 x4[]; };
+#ifdef USE_RES
+layout(binding = 2) readonly buffer RB2 { float r_buf[]; };
+layout(binding = 3) buffer YB { float y_buf[]; };
+#else
+layout(binding = 2) buffer YB { float y_buf[]; };
+#endif
+
+// Scalar-base BDA loads (4-byte aligned, matching native_weight_addr.glsl so ACO fuses p.v[0..3]
+// into a single scalar-base global_load_b128 with a 32-bit VGPR byte offset).
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ArenaW4 { uint v[4]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ArenaW1 { uint v[]; };
+
+uvec4 load_bf16_8_aligned(uint64_t row_addr, uint k) {
+    ArenaW4 p = ArenaW4(row_addr + uint64_t(k << 1u));
+    return uvec4(p.v[0], p.v[1], p.v[2], p.v[3]);
+}
+
+uvec4 load_bf16_8_odd(uint64_t row_addr, uint k) {
+    uint64_t base4 = (row_addr - 2ul) + uint64_t(k << 1u);
+    ArenaW4 p = ArenaW4(base4);
+    uvec4 a = uvec4(p.v[0], p.v[1], p.v[2], p.v[3]);
+    uint tail = ArenaW1(base4 + 16ul).v[0];
+    return uvec4(
+        (a.x >> 16u) | (a.y << 16u),
+        (a.y >> 16u) | (a.z << 16u),
+        (a.z >> 16u) | (a.w << 16u),
+        (a.w >> 16u) | (tail << 16u)
+    );
+}
+
+float dot_bf16_8(uvec4 w, vec4 x0, vec4 x1) {
+    vec4 w0 = vec4(
+        uintBitsToFloat(w.x << 16u),
+        uintBitsToFloat(w.x & 0xFFFF0000u),
+        uintBitsToFloat(w.y << 16u),
+        uintBitsToFloat(w.y & 0xFFFF0000u)
+    );
+    vec4 w1 = vec4(
+        uintBitsToFloat(w.z << 16u),
+        uintBitsToFloat(w.z & 0xFFFF0000u),
+        uintBitsToFloat(w.w << 16u),
+        uintBitsToFloat(w.w & 0xFFFF0000u)
+    );
+    vec4 a = w0 * x0 + w1 * x1;
+    return (a.x + a.y) + (a.z + a.w);
+}
+
+#ifdef MROW
+
+const uint MR = 8u;
+const uint MAX_SG = 8u; // 64 threads / min 8-wide subgroup
+shared float part[MR * MAX_SG];
+
+void main() {
+    uint o = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (o >= pc.out_f) { return; }
+    uint t = gl_LocalInvocationID.x;
+    uint64_t w_addr = (uint64_t(pc.arena_hi) << 32) | uint64_t(pc.arena_lo);
+    uint64_t row_addr = w_addr + (uint64_t(pc.w_base) + uint64_t(o) * uint64_t(pc.in_f)) * 2ul;
+    uint in_f4 = pc.in_f >> 2u;
+
+    float acc[MR];
+    [[unroll]] for (uint r = 0u; r < MR; r++) { acc[r] = 0.0; }
+
+    if ((pc.w_base & 1u) == 0u) {
+        uint k = t * 8u;
+        for (; k + 512u < pc.in_f; k += 1024u) {
+            uvec4 wA = load_bf16_8_aligned(row_addr, k);
+            uvec4 wB = load_bf16_8_aligned(row_addr, k + 512u);
+            vec4 wA0 = vec4(uintBitsToFloat(wA.x << 16u), uintBitsToFloat(wA.x & 0xFFFF0000u),
+                            uintBitsToFloat(wA.y << 16u), uintBitsToFloat(wA.y & 0xFFFF0000u));
+            vec4 wA1 = vec4(uintBitsToFloat(wA.z << 16u), uintBitsToFloat(wA.z & 0xFFFF0000u),
+                            uintBitsToFloat(wA.w << 16u), uintBitsToFloat(wA.w & 0xFFFF0000u));
+            vec4 wB0 = vec4(uintBitsToFloat(wB.x << 16u), uintBitsToFloat(wB.x & 0xFFFF0000u),
+                            uintBitsToFloat(wB.y << 16u), uintBitsToFloat(wB.y & 0xFFFF0000u));
+            vec4 wB1 = vec4(uintBitsToFloat(wB.z << 16u), uintBitsToFloat(wB.z & 0xFFFF0000u),
+                            uintBitsToFloat(wB.w << 16u), uintBitsToFloat(wB.w & 0xFFFF0000u));
+            uint k4 = k >> 2u;
+            [[unroll]] for (uint r = 0u; r < MR; r++) {
+                if (r < pc.rows) {
+                    uint b = r * in_f4 + k4;
+                    vec4 a = wA0 * x4[b] + wA1 * x4[b + 1u]
+                           + wB0 * x4[b + 128u] + wB1 * x4[b + 129u];
+                    acc[r] += (a.x + a.y) + (a.z + a.w);
+                }
+            }
+        }
+        if (k < pc.in_f) {
+            uvec4 w = load_bf16_8_aligned(row_addr, k);
+            vec4 w0 = vec4(uintBitsToFloat(w.x << 16u), uintBitsToFloat(w.x & 0xFFFF0000u),
+                           uintBitsToFloat(w.y << 16u), uintBitsToFloat(w.y & 0xFFFF0000u));
+            vec4 w1 = vec4(uintBitsToFloat(w.z << 16u), uintBitsToFloat(w.z & 0xFFFF0000u),
+                           uintBitsToFloat(w.w << 16u), uintBitsToFloat(w.w & 0xFFFF0000u));
+            uint k4 = k >> 2u;
+            [[unroll]] for (uint r = 0u; r < MR; r++) {
+                if (r < pc.rows) {
+                    uint b = r * in_f4 + k4;
+                    vec4 a = w0 * x4[b] + w1 * x4[b + 1u];
+                    acc[r] += (a.x + a.y) + (a.z + a.w);
+                }
+            }
+        }
+    } else {
+        for (uint k = t * 8u; k < pc.in_f; k += 512u) {
+            uvec4 w = load_bf16_8_odd(row_addr, k);
+            vec4 w0 = vec4(
+                uintBitsToFloat(w.x << 16u),
+                uintBitsToFloat(w.x & 0xFFFF0000u),
+                uintBitsToFloat(w.y << 16u),
+                uintBitsToFloat(w.y & 0xFFFF0000u)
+            );
+            vec4 w1 = vec4(
+                uintBitsToFloat(w.z << 16u),
+                uintBitsToFloat(w.z & 0xFFFF0000u),
+                uintBitsToFloat(w.w << 16u),
+                uintBitsToFloat(w.w & 0xFFFF0000u)
+            );
+            uint k4 = k >> 2u;
+            [[unroll]] for (uint r = 0u; r < MR; r++) {
+                if (r < pc.rows) {
+                    uint b = r * in_f4 + k4;
+                    vec4 a = w0 * x4[b] + w1 * x4[b + 1u];
+                    acc[r] += (a.x + a.y) + (a.z + a.w);
+                }
+            }
+        }
+    }
+
+    [[unroll]] for (uint r = 0u; r < MR; r++) {
+        if (r < pc.rows) {
+            float sg = subgroupAdd(acc[r]);
+            if (subgroupElect()) { part[r * MAX_SG + gl_SubgroupID] = sg; }
+        }
+    }
+    barrier();
+    if (t < pc.rows) {
+        float tot = 0.0;
+        for (uint s = 0u; s < gl_NumSubgroups; s++) { tot += part[t * MAX_SG + s]; }
+        y_buf[t * pc.out_f + o] = tot;
+    }
+}
+
+#else
+
+const uint MAX_SG = 8u; // 64 threads / min 8-wide subgroup
+shared float part[MAX_SG];
+
+void main() {
+    uint unit = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (unit >= pc.rows * pc.out_f) { return; }
+    uint o = unit % pc.out_f;
+    uint r = unit / pc.out_f;
+    uint t = gl_LocalInvocationID.x;
+
+    uint64_t w_addr = (uint64_t(pc.arena_hi) << 32) | uint64_t(pc.arena_lo);
+    uint64_t row_addr = w_addr + (uint64_t(pc.w_base) + uint64_t(o) * uint64_t(pc.in_f)) * 2ul;
+    uint xbase4 = r * (pc.in_f >> 2u);
+
+    float acc = 0.0;
+    if ((pc.w_base & 1u) == 0u) {
+        uint k = t * 8u;
+        for (; k + 512u < pc.in_f; k += 1024u) {
+            uvec4 wA = load_bf16_8_aligned(row_addr, k);
+            uvec4 wB = load_bf16_8_aligned(row_addr, k + 512u);
+            uint xkA = xbase4 + (k >> 2u);
+            vec4 xA0 = x4[xkA];
+            vec4 xA1 = x4[xkA + 1u];
+            vec4 xB0 = x4[xkA + 128u];
+            vec4 xB1 = x4[xkA + 129u];
+            acc += dot_bf16_8(wA, xA0, xA1) + dot_bf16_8(wB, xB0, xB1);
+        }
+        if (k < pc.in_f) {
+            uvec4 wA = load_bf16_8_aligned(row_addr, k);
+            uint xkA = xbase4 + (k >> 2u);
+            acc += dot_bf16_8(wA, x4[xkA], x4[xkA + 1u]);
+        }
+    } else {
+        for (uint k = t * 8u; k < pc.in_f; k += 512u) {
+            uvec4 wA = load_bf16_8_odd(row_addr, k);
+            uint xkA = xbase4 + (k >> 2u);
+            acc += dot_bf16_8(wA, x4[xkA], x4[xkA + 1u]);
+        }
+    }
+
+    float sg = subgroupAdd(acc);
+    if (subgroupElect()) { part[gl_SubgroupID] = sg; }
+    barrier();
+    if (t == 0u) {
+        float tot = 0.0;
+        for (uint s = 0u; s < gl_NumSubgroups; s++) { tot += part[s]; }
+#ifdef USE_RES
+        y_buf[unit] = r_buf[unit] + tot;
+#else
+        y_buf[unit] = tot;
+#endif
+    }
+}
+
+#endif

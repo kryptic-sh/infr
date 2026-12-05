@@ -5,20 +5,25 @@
 // arena (base = arena_lo/arena_hi) instead of a bound SSBO — see native_gemv.comp's header for the
 // campaign rationale. The ONLY weight build (the bound-SSBO resident twin died with the eager
 // `VulkanBackend::linear_bf16` caller, its sole consumer).
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#include "wave64.glsl"
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC {
     uint rows; uint in_f; uint out_f; uint arena_lo; uint arena_hi;
 } pc;
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ArenaW { uint v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ArenaW4 { uint v[4]; };
 uint64_t w_ptr = 0ul;
 #define WV(i) ArenaW(w_ptr).v[i]
 layout(binding = 1) readonly buffer XB { float x[]; }; // [rows, in]
 layout(binding = 2) buffer YB { float y[]; };          // [rows, out]
 
-shared float red[64];
+const uint MAX_SG = 8u; // 64 threads / min 8-wide subgroup
+shared float part[MAX_SG];
 
 void main() {
     // Flat workgroup index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
@@ -30,20 +35,62 @@ void main() {
     uint r = unit / pc.out_f;
     uint t = gl_LocalInvocationID.x;
     w_ptr = (uint64_t(pc.arena_hi) << 32) | uint64_t(pc.arena_lo); // resident tensor base byte address
-    uint wbase = o * pc.in_f;
     uint xbase = r * pc.in_f;
     float acc = 0.0;
-    for (uint i = t; i < pc.in_f; i += 64u) {
-        uint gi = wbase + i;
-        uint word = WV(gi >> 1u);
-        uint bits16 = ((gi & 1u) == 1u) ? (word >> 16u) : (word & 0xffffu);
-        acc += uintBitsToFloat(bits16 << 16u) * x[xbase + i];
+    if ((pc.in_f & 7u) == 0u) {
+        // Coalesced uvec4 fast path: 8 BF16 elements (16 bytes) per lane per iteration, 2x unrolled.
+        uint64_t row_addr = w_ptr + uint64_t(o) * uint64_t(pc.in_f) * 2ul;
+        uint k = t * 8u;
+        for (; k + 512u < pc.in_f; k += 1024u) {
+            ArenaW4 pA = ArenaW4(row_addr + uint64_t(k << 1u));
+            ArenaW4 pB = ArenaW4(row_addr + uint64_t((k + 512u) << 1u));
+            uvec4 wA = uvec4(pA.v[0], pA.v[1], pA.v[2], pA.v[3]);
+            uvec4 wB = uvec4(pB.v[0], pB.v[1], pB.v[2], pB.v[3]);
+            uint xkA = xbase + k;
+            uint xkB = xkA + 512u;
+            vec4 wA0 = vec4(uintBitsToFloat(wA.x << 16u), uintBitsToFloat(wA.x & 0xFFFF0000u),
+                            uintBitsToFloat(wA.y << 16u), uintBitsToFloat(wA.y & 0xFFFF0000u));
+            vec4 wA1 = vec4(uintBitsToFloat(wA.z << 16u), uintBitsToFloat(wA.z & 0xFFFF0000u),
+                            uintBitsToFloat(wA.w << 16u), uintBitsToFloat(wA.w & 0xFFFF0000u));
+            vec4 wB0 = vec4(uintBitsToFloat(wB.x << 16u), uintBitsToFloat(wB.x & 0xFFFF0000u),
+                            uintBitsToFloat(wB.y << 16u), uintBitsToFloat(wB.y & 0xFFFF0000u));
+            vec4 wB1 = vec4(uintBitsToFloat(wB.z << 16u), uintBitsToFloat(wB.z & 0xFFFF0000u),
+                            uintBitsToFloat(wB.w << 16u), uintBitsToFloat(wB.w & 0xFFFF0000u));
+            vec4 xA0 = vec4(x[xkA], x[xkA + 1u], x[xkA + 2u], x[xkA + 3u]);
+            vec4 xA1 = vec4(x[xkA + 4u], x[xkA + 5u], x[xkA + 6u], x[xkA + 7u]);
+            vec4 xB0 = vec4(x[xkB], x[xkB + 1u], x[xkB + 2u], x[xkB + 3u]);
+            vec4 xB1 = vec4(x[xkB + 4u], x[xkB + 5u], x[xkB + 6u], x[xkB + 7u]);
+            vec4 a = wA0 * xA0 + wA1 * xA1 + wB0 * xB0 + wB1 * xB1;
+            acc += (a.x + a.y) + (a.z + a.w);
+        }
+        if (k < pc.in_f) {
+            ArenaW4 p = ArenaW4(row_addr + uint64_t(k << 1u));
+            uvec4 w = uvec4(p.v[0], p.v[1], p.v[2], p.v[3]);
+            vec4 w0 = vec4(uintBitsToFloat(w.x << 16u), uintBitsToFloat(w.x & 0xFFFF0000u),
+                           uintBitsToFloat(w.y << 16u), uintBitsToFloat(w.y & 0xFFFF0000u));
+            vec4 w1 = vec4(uintBitsToFloat(w.z << 16u), uintBitsToFloat(w.z & 0xFFFF0000u),
+                           uintBitsToFloat(w.w << 16u), uintBitsToFloat(w.w & 0xFFFF0000u));
+            uint xk = xbase + k;
+            vec4 x0 = vec4(x[xk], x[xk + 1u], x[xk + 2u], x[xk + 3u]);
+            vec4 x1 = vec4(x[xk + 4u], x[xk + 5u], x[xk + 6u], x[xk + 7u]);
+            vec4 a = w0 * x0 + w1 * x1;
+            acc += (a.x + a.y) + (a.z + a.w);
+        }
+    } else {
+        uint wbase = o * pc.in_f;
+        for (uint i = t; i < pc.in_f; i += 64u) {
+            uint gi = wbase + i;
+            uint word = WV(gi >> 1u);
+            uint bits16 = ((gi & 1u) == 1u) ? (word >> 16u) : (word & 0xffffu);
+            acc += uintBitsToFloat(bits16 << 16u) * x[xbase + i];
+        }
     }
-    red[t] = acc;
+    float sg = subgroupAdd(acc);
+    if (subgroupElect()) { part[gl_SubgroupID] = sg; }
     barrier();
-    for (uint stride = 32u; stride > 0u; stride /= 2u) {
-        if (t < stride) { red[t] += red[t + stride]; }
-        barrier();
+    if (t == 0u) {
+        float tot = 0.0;
+        for (uint s = 0u; s < gl_NumSubgroups; s++) { tot += part[s]; }
+        y[unit] = tot;
     }
-    if (t == 0u) { y[unit] = red[0]; }
 }

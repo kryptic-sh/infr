@@ -50,14 +50,16 @@ Completed slices so far:
   (+53.8%, +18% ahead of `llama-bench`), `pp512@16k` 2,381 → 2,708 t/s (+13.7%);
   `Q2_K` `pp512@d0` 6,782 → 9,605 t/s (+41.6%, +2% ahead of `llama-bench`),
   `pp512@16k` 2,385 → 2,668 t/s (+11.9%); both greedy identical.
+- **`BF16` coalesced `uvec4` decode & mrow GEMV (`native_gemv_bf16.comp`,
+  `linear_bf16.comp`, `native_decode.glsl`)**: `Qwen3-1.7B-GGUF:BF16` `tg128`
+  113 → 213 t/s (+88.5%, +14% vs `llama-bench` 186), `tg64@d4096` 106 → 193 t/s
+  (+82.1%, +25% vs `llama-bench` 155), `pp4@d4096` 171 → 595 t/s (+248%, +173%
+  vs `llama-bench` 218), `pp512` 7,041 → 7,587 t/s (+56% vs `llama-bench`
+  4,852), `tg64@16k` 147.2 t/s.
 
-Remaining slices (each gets full `Q4_K`/`Q6_K` treatment:
-`VK_LAYER_KHRONOS_validation` parity, 3-round ABBAAB at `d0` & `16k`):
+Remaining slices:
 
-1. **`BF16` decode GEMV**: `tg128` 113 vs 186 (-39%), `tg64@d4096` 106 vs 154
-   (-31%), `pp4@d4096` 171 vs 219 (-22%). Vectorize / multi-warp `BF16` decode
-   GEMV (and check `gemv.kq_fma`'s one-row bf16 reduction path).
-2. **Fresh full hardware sweeps**: re-run full sweeps on RX 7900 XTX (`Vulkan0`,
+1. **Fresh full hardware sweeps**: re-run full sweeps on RX 7900 XTX (`Vulkan0`,
    including multi-quant dense matrix) and Raphael iGPU (`Vulkan1`) and update
    `docs/perf/devices/rx7900xtx-amdwin.md`,
    `docs/perf/devices/raphael-amdwin.md`, and `docs/perf/results.md`.

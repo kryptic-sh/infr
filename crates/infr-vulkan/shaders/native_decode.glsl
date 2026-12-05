@@ -180,12 +180,20 @@ void dqblk(uint gstart, out float v[32]) {
 // BF16: contiguous 16-bit truncated-f32 (no blocks/scale). y = bitcast(bits << 16) — EXACT (bf16 is
 // the top 16 bits of an f32). Element e lives at byte e*2 (packed 2-per-u32).
 float dq(uint g) {
-    return uintBitsToFloat(ru16(g * 2u) << 16u);
+    uint word = NW(g >> 1u);
+    return uintBitsToFloat(((g & 1u) != 0u) ? (word & 0xFFFF0000u) : (word << 16u));
 }
 #define HAVE_DQBLK
 void dqblk(uint gstart, out float v[32]) {
     uint bo = gstart * 2u;
-    for (uint w = 0u; w < 32u; w++) { v[w] = uintBitsToFloat(ru16(bo + w * 2u) << 16u); }
+    for (uint q = 0u; q < 4u; q++) {
+        uvec4 w4 = rw4(bo + q * 16u);
+        for (uint i = 0u; i < 4u; i++) {
+            uint word = w4[i];
+            v[q * 8u + i * 2u]      = uintBitsToFloat(word << 16u);
+            v[q * 8u + i * 2u + 1u] = uintBitsToFloat(word & 0xFFFF0000u);
+        }
+    }
 }
 #endif
 

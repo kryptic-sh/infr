@@ -447,6 +447,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Coalesced `uvec4` Vulkan BF16 decode and multi-row GEMV (`native_bf16`,
+  `native_bf16_res`, `native_mrow_bf16`, `linear_bf16`) and vectorized
+  `FMT_BF16` decode**: replaces the generic `native_gemv`/`native_gemv_mrow`
+  BF16 builds (whose `FMT_BF16::dqblk` issued 32 `ru16` calls = 64 scalar BDA
+  `NW` loads per 32-element sub-block with a 64-byte per-lane stride, and whose
+  `native_gemv` used a 6-barrier shared-memory reduction tree while
+  `native_gemv_mrow` already used subgroup reduction) with a dedicated coalesced
+  16-byte `uvec4` (8 BF16 elements per load) 2x-unrolled subgroup-reduced shader
+  (`crates/infr-vulkan/shaders/native_gemv_bf16.comp`), upgrades
+  `linear_bf16.comp` with the same coalesced `uvec4` fast path for
+  `in_f % 8 == 0` (keeping its scalar fallback for `in_f % 8 != 0`), and
+  vectorizes `FMT_BF16` in `native_decode.glsl` (`dq` -> single `NW()` load,
+  `dqblk` -> 4 `rw4()` `global_load_b128` loads). On RX 7900 XTX (`Vulkan0`),
+  `float_gemv_bw` `per_layer_model_proj` (`2560x10752`) improves from 482 to 874
+  GB/s (+81%), Qwen3-1.7B BF16 shapes reach 584–904 GB/s (`lm_head`
+  `2048x151936` at 895–904 GB/s, `qo_proj` `2048x2048` at 878–885 GB/s,
+  `gate_up` `2048x6144` at 754–778 GB/s, `down_proj` `6144x2048` at 705–721
+  GB/s), and end-to-end `Qwen3-1.7B-GGUF:BF16` jumps to `tg128` 113 → 213 t/s
+  (+88.5%, +14% vs `llama-bench` 186), `tg64@d4096` 106 → 193 t/s (+82.1%, +25%
+  vs `llama-bench` 155), `pp4@d4096` 171 → 595 t/s (+248%, +173% vs
+  `llama-bench` 218), `pp512` 7,041 → 7,587 t/s (+56% vs `llama-bench` 4,852),
+  and `tg64@16k` 147.2 t/s.
 - **Vulkan `Capabilities::i8_dot` now requires hardware-accelerated 4x8 signed
   packed int8 dot**: `has_i8_dot` in `crates/infr-vulkan/src/lib.rs` (via
   `caps::i8_dot_available`) now requires

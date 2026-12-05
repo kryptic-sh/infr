@@ -508,11 +508,15 @@ rows for integrated Intel Xe1 under Mesa ANV
 (`intel-xe-lp-anv-integrated-mmv-mw-min-elems`) and the NVIDIA MX550
 (`nvidia-mx550-mmv-mw-min-elems`).
 
-`mmv_mrow.min_elems`, `mmv_mrow.min_m` and `mmv_mrow.max_out_f` set the three
-entry gates for the int8 multi-row GEMV (`native_mmv_mrow_*`) on devices with an
-int8 dot; a shape in the 2..=8 multi-row band that misses any gate keeps the
-dequantizing float multi-row GEMV (`native_gemv_mrow`), and a shape in the
-9..=16 band falls through to the tiled GEMM:
+`mmv_mrow.min_elems`, `mmv_mrow.min_m`, `mmv_mrow.max_out_f`,
+`mmv_mrow.wide_out_f_max` and `mmv_mrow.m16_wide_out_f_max` set the entry gates
+and band width ceilings for the multi-row GEMV (`native_mmv_mrow_*` for int8 on
+devices with an int8 dot, and `native_gemv_mrow` for float); a shape in the
+2..=8 multi-row band that misses an int8 gate keeps the dequantizing float
+multi-row GEMV (`native_gemv_mrow`), while a shape outside its band (`m = 5..=8`
+with `out_f > wide_out_f_max`, or `m = 9..=16` with
+`out_f > m16_wide_out_f_max`) or in the 9..=16 band that misses an int8 gate
+falls through to the tiled GEMM:
 
 - `mmv_mrow.min_elems` is the fewest weight elements (`in_f * out_f`) that take
   the int8 multi-row GEMV (`0` removes the floor). Default: `8388608` (8M),
@@ -529,6 +533,22 @@ dequantizing float multi-row GEMV (`native_gemv_mrow`), and a shape in the
   (`out_f < max_out_f`; `max` removes the ceiling, `0` turns the int8 multi-row
   GEMV off). Default: `65536` (keeps vocab-sized `lm_head` projections on the
   float multi-row GEMV).
+- `mmv_mrow.wide_out_f_max` is the inclusive output-width ceiling
+  (`out_f <= wide_out_f_max`; `max` removes the ceiling, `0` restricts
+  `MROW_BAND` to `m = 2..=4`) for 5..=8 rows (`m = 2..=4` ignores this ceiling;
+  the int8 arm still checks `mmv_mrow.max_out_f`). Default: `8192` (past that a
+  coopmat GEMM's tile grid fills fast GPUs), raised to `65536` by built-in rows
+  for integrated Intel Xe1 under Mesa ANV
+  (`intel-xe-lp-anv-integrated-mrow-wide-out-f`) and the NVIDIA MX550
+  (`nvidia-mx550-mrow-wide-out-f`) to keep fused `gate+up` projections off 64x64
+  MMQ at `pp8`.
+- `mmv_mrow.m16_wide_out_f_max` is the inclusive output-width ceiling
+  (`out_f <= m16_wide_out_f_max`; `max` removes the ceiling, `0` turns the
+  9..=16-row int8 band off) for 9..=16 rows (the int8 arm still checks
+  `mmv_mrow.max_out_f`). Default: `8192`, raised to `65536` for integrated Intel
+  Xe1 under Mesa ANV (`intel-xe-lp-anv-integrated-mrow-wide-out-f`), while
+  staying at `8192` on the NVIDIA MX550 where 64x64 MMQ beats `m16` at
+  `out_f = 13824`.
 
 `mmv_mrow.q4k_packed_meta` makes the Q4_K four-output int8 decode GEMV
 (`native_mmv_mrow_q4k_o4`, `_o4_m4`, `_o4_m4_res`) read each super-block header

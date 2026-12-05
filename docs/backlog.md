@@ -646,13 +646,15 @@ device class.
   `adapter.rs:7667, 7679`. Measured only on integrated RDNA2; crossover against
   64×64 `mmq` shifts with CU count and `dp4a` throughput (Intel Arc A770, Xe1,
   MX550).
-- **`mmv_mrow.{wide_max_out_f, narrow_max_m, max_m}` (`MROW_BANDS`:
-  `wide_out_f_max = 8192`, `narrow_max_m = 4`, `m = 2..=16`)** —
-  `adapter.rs:653-668, 6639-6645`. `wide_out_f_max = 8192` targets 96-CU RDNA3
-  GEMM underfill. (`mmv_mw.min_elems` — previously hardcoded at `2 << 20` on
-  `adapter.rs:913` — is now exposed and lowered to `0` on integrated Intel Xe1
-  via `intel-xe-lp-anv-integrated-mmv-mw-min-elems` and on NVIDIA MX550 via
-  `nvidia-mx550-mmv-mw-min-elems`.)
+- **`mmv_mrow.{narrow_max_m, max_m}` (`MROW_BANDS`: `narrow_max_m = 4`,
+  `m = 2..=16`)** — `adapter.rs:653-678`. (`mmv_mrow.wide_out_f_max` and
+  `mmv_mrow.m16_wide_out_f_max` — previously hardcoded at `8192` for both bands
+  — are now exposed with verified rows
+  `intel-xe-lp-anv-integrated-mrow-wide-out-f` raising both to `65536` on
+  integrated Intel Xe1 under Mesa ANV and `nvidia-mx550-mrow-wide-out-f` raising
+  `wide_out_f_max` to `65536` on NVIDIA MX550 while keeping
+  `m16_wide_out_f_max = 8192`; `mmv_mw.min_elems` is likewise exposed and
+  lowered to `0` on both GPUs.)
 - **`moe_mmq.{bm32_max_avg_rows, wide_bn_max_k, wide_bn_small_tile}`**
   (`MOE_EXPERT_SMALL_TILE_AVG_ROWS = 24`, `MOE_EXPERT_WIDE_BN_MAX_K = 1024`) —
   `recorder.rs:55, 82, 11381-11384, 11505`. Trades `As` staging against
@@ -824,8 +826,20 @@ a per-op compare (`INFR_PROF_OPS`) at d0 and depth.
   +83.6%; `2.5-27B` `pp128` 14.43 → 26.79 t/s +85.7%, `pp512` 14.42 → 26.28 t/s
   +82.3%), and NVIDIA MX550 pushed `1.7B` prefill ahead of `llama.cpp` (`pp512`
   911.11 → 1,318.80 t/s +44.7% vs `llama.cpp`'s 1,037; `load@2k` 757.34 →
-  1,032.94 t/s +36.4% vs 914). Remaining non-coopmat targets here are the `pp8`
-  cliff on both GPUs and the `1.7B` decode gap (`native_mmv_mrow_q2_0_m4`
+  1,032.94 t/s +36.4% vs 914).
+- **2026-12-05 Slice 12 update (`mmv_mrow.wide_out_f_max` &
+  `mmv_mrow.m16_wide_out_f_max`):** closed the `pp8` cliff on both Intel Xe1 and
+  NVIDIA MX550 (and `pp16` on Intel Xe1) by exposing the `MROW_BAND` (`m=5..=8`)
+  and `MROW16_BAND` (`m=9..=16`) wide-output ceilings (default `8192`) with
+  verified rows `intel-xe-lp-anv-integrated-mrow-wide-out-f` (`65536` / `65536`:
+  `Bonsai-1.7B` `pp8` 47.33 → 95.20 t/s +101.1%, `pp16` 92.86 → 169.90 t/s
+  +83.0%, `pp8@8k` 25.37 → 34.79 t/s +37.1%, `pp16@8k` 49.91 → 66.49 t/s +33.2%;
+  `Bonsai-4B` `pp8` 18.99 → 37.31 t/s +96.5%, `pp16` 37.26 → 69.99 t/s +87.9%)
+  and `nvidia-mx550-mrow-wide-out-f` (`wide_out_f_max = 65536`, keeping
+  `m16_wide_out_f_max = 8192`: `Bonsai-1.7B` `pp8` 203.26 → 366.06 t/s +80.1%,
+  ahead of `llama.cpp`'s 309 t/s; `pp8@2k` 162.85 → 258.76 t/s +58.9%; full
+  tables in `perf/devices/xe1-anv.md` and `perf/devices/mx550.md`). Remaining
+  non-coopmat target here is the `1.7B` decode gap (`native_mmv_mrow_q2_0_m4`
   5-barrier `o2` fallback at `in_f >= 2048`).
 
 ### B-UMA-PROBE-LEFT — what the placement probe decides and leaves (2026-12-01)

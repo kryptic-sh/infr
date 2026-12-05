@@ -177,6 +177,45 @@ against host f64 decomposition on `-DACT_LO`).
 | Ternary-Bonsai-2.5-27B | Q2_0_g64 | pp128 (`r=1`)   |             14.43 |                26.79 | +85.7% | `14.43/14.44/14.42` → `26.73/26.80/26.84`       |
 | Ternary-Bonsai-2.5-27B | Q2_0_g64 | pp512 (`r=1`)   |             14.42 |                26.28 | +82.3% | `14.42/14.42/14.41` → `26.32/26.26/26.27`       |
 
+### `mmv_mrow.wide_out_f_max` & `mmv_mrow.m16_wide_out_f_max` (`8192` vs `65536`)
+
+Measured 2026-12-05 on Mesa ANV 26.3.1 (`INFR_DEV=Vulkan0`, `--config` empty
+file, f16 KV, 3-round ABBAAB under `agent-lock perf`) raising the multi-row GEMV
+wide-output ceiling from `8192` to `65536`
+(`intel-xe-lp-anv-integrated-mrow-wide-out-f` sets both
+`mmv_mrow.wide_out_f_max = 65536` and `mmv_mrow.m16_wide_out_f_max = 65536`),
+keeping fused `gate+up` projections (`out_f = 12288` on
+`Bonsai-1.7B`/`Qwen3-1.7B`, `out_f = 13824` on `gemma-3-1b-it`) on
+`native_mmv_mrow` at `pp8` and `pp16` instead of falling onto 64×64
+`native_gemm_mmq`. `infr tune check --dev Vulkan0` PASS on both
+`gemma-3-1b-it-Q4_K_M.gguf` and `Qwen3-0.6B-Q4_K_M.gguf` (0 greedy token misses;
+`gemma-3-1b-it` `gpu`/`gpu-ub32` prefill `kl_max` improved `0.036882 → 0.016361`
+[bound `0.520`], `kl_mean` `0.006090 → 0.005545` [`0.027`], and `topk_cos_min`
+`0.9566 → 0.9846` [`0.7106`], while 5 metrics moved within bounds:
+`first kl_max` `0.006297 → 0.014161` [`1.800`], `first kl_mean`
+`0.003222 → 0.007312` [`1.200`], `first topk_cos_min` `0.999650 → 0.990805`
+[`0.010`], `first logit_dev_max` `0.02722 → 0.029975` [`0.190`], and
+`prefill logit_dev_max` `0.02405 → 0.041110` [`0.150`]; `Qwen3-0.6B` unchanged
+because all projections are `<= 6144`).
+
+| Model               | Quant    | Shape           | `8192` (mean, t/s) | `65536` (mean, t/s) |    diff | Rounds (`8192` → `65536`)                       |
+| ------------------- | -------- | --------------- | -----------------: | ------------------: | ------: | ----------------------------------------------- |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp8 (`r=3`)     |              47.33 |               95.20 | +101.1% | `47.34/47.34/47.32` → `95.21/95.15/95.23`       |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp16 (`r=3`)    |              92.86 |              169.90 |  +83.0% | `92.71/92.92/92.95` → `169.83/169.77/170.10`    |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp8@8k (`r=1`)  |              25.37 |               34.79 |  +37.1% | `25.36/25.46/25.29` → `34.67/34.70/35.01`       |
+| Ternary-Bonsai-1.7B | Q2_0_g64 | pp16@8k (`r=1`) |              49.91 |               66.49 |  +33.2% | `49.69/50.08/49.95` → `66.30/66.43/66.75`       |
+| Ternary-Bonsai-4B   | Q2_0_g64 | pp8 (`r=2`)     |              18.99 |               37.31 |  +96.5% | `18.99/18.98/18.99` → `37.38/37.30/37.25`       |
+| Ternary-Bonsai-4B   | Q2_0_g64 | pp16 (`r=2`)    |              37.26 |               69.99 |  +87.9% | `37.30/37.19/37.28` → `69.92/70.05/70.00`       |
+| Qwen3-1.7B          | Q4_K_M   | pp8 (`r=3`)     |              57.57 |               91.40 |  +58.8% | `57.73/57.51/57.48` → `91.41/91.59/91.21`       |
+| Qwen3-1.7B          | Q4_K_M   | pp16 (`r=3`)    |             111.26 |              156.57 |  +40.7% | `111.03/111.43/111.33` → `156.55/156.50/156.66` |
+| Qwen3-1.7B          | Q4_K_M   | pp8@8k (`r=1`)  |              28.23 |               34.40 |  +21.8% | `28.24/28.17/28.28` → `34.63/34.35/34.21`       |
+| Qwen3-1.7B          | Q4_K_M   | pp16@8k (`r=1`) |              55.36 |               64.76 |  +17.0% | `55.30/55.04/55.74` → `64.74/65.26/64.29`       |
+| gemma-3-1b-it       | Q4_K_M   | pp8 (`r=3`)     |             108.96 |              139.15 |  +27.7% | `109.13/108.94/108.80` → `139.35/138.99/139.11` |
+| gemma-3-1b-it       | Q4_K_M   | pp16 (`r=3`)    |             220.40 |              268.25 |  +21.7% | `219.86/220.65/220.70` → `267.92/268.65/268.19` |
+| gemma-3-1b-it       | Q4_K_M   | pp8@8k (`r=1`)  |              61.00 |               69.54 |  +14.0% | `61.04/60.95/61.01` → `69.58/69.46/69.59`       |
+| gemma-3-1b-it       | Q4_K_M   | pp16@8k (`r=1`) |             122.75 |              136.02 |  +10.8% | `122.53/122.66/123.05` → `136.13/135.91/136.01` |
+| gemma-3-1b-it       | Q4_K_M   | pp8@16k (`r=1`) |              45.95 |               50.50 |   +9.9% | `46.02/45.86/45.96` → `50.48/50.53/50.48`       |
+
 ## Earlier point measurements
 
 Pre-sweep measurements referenced from `docs/backlog.md` and kept here until

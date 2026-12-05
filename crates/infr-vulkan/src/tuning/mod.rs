@@ -334,11 +334,13 @@ pub(crate) struct Tuning {
     /// `mmv_mw.min_elems`: fewest weight elements (`in_f * out_f`) that take the one-row int8
     /// decode GEMV (`adapter::mmv_mw_choice`).
     pub mmv_mw_min_elems: usize,
-    /// `mmv_mrow.*`: int8 multi-row GEMV entry gates (`MrowArm::Int8`) and four-outputs build
-    /// layout.
+    /// `mmv_mrow.*`: int8 multi-row GEMV entry gates (`MrowArm::Int8`), wide-output ceilings
+    /// (`mrow_bands`), and four-outputs build layout.
     pub mmv_mrow_min_elems: usize,
     pub mmv_mrow_min_m: usize,
     pub mmv_mrow_max_out_f: usize,
+    pub mmv_mrow_wide_out_f_max: usize,
+    pub mmv_mrow_m16_wide_out_f_max: usize,
     pub mmv_o4_max_in_f: usize,
     pub mmv_o4_all_widths: bool,
     /// `mmv_mrow.q4k_packed_meta`: the Q4_K four-outputs builds take their packed-metadata twin.

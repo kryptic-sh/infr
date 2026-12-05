@@ -1,6 +1,6 @@
 device = "Unknown GPU (Other, driver unreported)"
 match = "vendor=other arch=Other driver=unreported integrated=false device_id=0x0001 cu=0 subgroup=32-32 driver_version=0x0"
-hash = "6848353a"
+hash = "548a90be"
 rows = []
 
 [params]
@@ -40,6 +40,8 @@ rows = []
 "mmv_mrow.min_elems" = { value = "8388608", source = "default" }
 "mmv_mrow.min_m" = { value = "3", source = "default" }
 "mmv_mrow.max_out_f" = { value = "65536", source = "default" }
+"mmv_mrow.wide_out_f_max" = { value = "8192", source = "default" }
+"mmv_mrow.m16_wide_out_f_max" = { value = "8192", source = "default" }
 "mmv_mrow.o4_max_in_f" = { value = "2048", source = "default" }
 "mmv_mrow.o4_all_widths" = { value = "false", source = "default" }
 "mmv_mrow.q4k_packed_meta" = { value = "true", source = "default" }

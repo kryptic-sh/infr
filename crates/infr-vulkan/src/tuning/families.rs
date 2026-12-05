@@ -624,6 +624,35 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "mmv_mrow",
+        name: "wide_out_f_max",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "multi-row GEMV output-width ceiling (out_f <= N) for 5..=8 rows (m = 2..=4 ignores \
+              this ceiling; int8 still checks mmv_mrow.max_out_f)",
+        rule: "8192 (past that a coopmat GEMM's tile grid fills fast GPUs; rows raise it to \
+               65536 for integrated Intel Xe1 under Mesa ANV and the NVIDIA MX550 to keep fused \
+               gate+up projections off 64x64 MMQ at pp8)",
+        default: |_, _| Value::Uint(8192),
+        get: |t, _| Value::Uint(t.mmv_mrow_wide_out_f_max as u64),
+        set: |t, _, v| t.mmv_mrow_wide_out_f_max = v.usize(),
+    },
+    Param {
+        family: "mmv_mrow",
+        name: "m16_wide_out_f_max",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "int8 multi-row GEMV output-width ceiling (out_f <= N) for 9..=16 rows (int8 still \
+              checks mmv_mrow.max_out_f)",
+        rule: "8192 (a row raises it to 65536 for integrated Intel Xe1 under Mesa ANV; stays at \
+               8192 on the NVIDIA MX550 where 64x64 MMQ beats m16 at out_f = 13824)",
+        default: |_, _| Value::Uint(8192),
+        get: |t, _| Value::Uint(t.mmv_mrow_m16_wide_out_f_max as u64),
+        set: |t, _, v| t.mmv_mrow_m16_wide_out_f_max = v.usize(),
+    },
+    Param {
+        family: "mmv_mrow",
         name: "o4_max_in_f",
         kind: Kind::Variant,
         ty: uint(0, USIZE),

@@ -101,6 +101,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan tuning parameters `mmv_mrow.wide_out_f_max` and
+  `mmv_mrow.m16_wide_out_f_max` with verified Intel Xe1 and NVIDIA MX550 rows**:
+  exposes `MROW_BANDS`'s previously hardcoded `wide_out_f_max = 8192` ceilings
+  separately for `MROW_BAND` (`m = 5..=8`, `mmv_mrow.wide_out_f_max`, default
+  `8192`) and `MROW16_BAND` (`m = 9..=16`, `mmv_mrow.m16_wide_out_f_max`,
+  default `8192`) so non-coopmat GPUs can keep wide fused `gate+up` projections
+  (`out_f = 12288` on `Bonsai-1.7B`/`Qwen3-1.7B`, `out_f = 13824` on
+  `gemma-3-1b-it`) on `native_mmv_mrow` instead of falling onto 64×64
+  `native_gemm_mmq` at short-turn `pp8`/`pp16` while keeping `8192` as the safe
+  default for untested GPUs. Built-in rows (3-round ABBAAB `8192` → `65536`,
+  `--config` empty, f16 KV, under `agent-lock perf`; `infr tune check` PASS with
+  0 greedy token misses on `gemma-3-1b-it` and `Qwen3-0.6B` on both GPUs):
+  - `intel-xe-lp-anv-integrated-mrow-wide-out-f` (`wide_out_f_max = 65536`,
+    `m16_wide_out_f_max = 65536` on integrated Intel Xe1 under Mesa ANV 26.3.1):
+    15/15 wins across `pp8` and `pp16` — `Ternary-Bonsai-1.7B` `Q2_0_g64` `pp8`
+    47.33 → 95.20 t/s (+101.1%), `pp16` 92.86 → 169.90 t/s (+83.0%), `pp8@8k`
+    25.37 → 34.79 t/s (+37.1%), `pp16@8k` 49.91 → 66.49 t/s (+33.2%);
+    `Ternary-Bonsai-4B` `Q2_0_g64` `pp8` 18.99 → 37.31 t/s (+96.5%), `pp16`
+    37.26 → 69.99 t/s (+87.9%); `Qwen3-1.7B` `Q4_K_M` `pp8` 57.57 → 91.40 t/s
+    (+58.8%), `pp16` 111.26 → 156.57 t/s (+40.7%), `pp8@8k` 28.23 → 34.40 t/s
+    (+21.8%), `pp16@8k` 55.36 → 64.76 t/s (+17.0%); `gemma-3-1b-it` `Q4_K_M`
+    `pp8` 108.96 → 139.15 t/s (+27.7%), `pp16` 220.40 → 268.25 t/s (+21.7%),
+    `pp8@8k` 61.00 → 69.54 t/s (+14.0%), `pp16@8k` 122.75 → 136.02 t/s (+10.8%),
+    `pp8@16k` 45.95 → 50.50 t/s (+9.9%).
+  - `nvidia-mx550-mrow-wide-out-f` (`wide_out_f_max = 65536`, keeping
+    `m16_wide_out_f_max = 8192` on NVIDIA MX550 driver 620.73.04): 5/5 wins on
+    `pp8` — `Ternary-Bonsai-1.7B` `Q2_0_g64` `pp8` 203.26 → 366.06 t/s (+80.1%),
+    `pp8@2k` 162.85 → 258.76 t/s (+58.9%); `gemma-3-1b-it` `Q4_K_M` `pp8` 329.02
+    → 504.77 t/s (+53.4%), `pp8@8k` 158.19 → 188.35 t/s (+19.1%), `pp8@16k`
+    118.93 → 135.06 t/s (+13.6%); `m16_wide_out_f_max` stays at `8192` because
+    `gemma-3-1b-it` regressed at `pp16` (514.05 → 427.58 t/s, -16.8%) and
+    `pp16@8k` (282.56 → 260.51 t/s, -7.8%).
 - **Opt-in next-gen Vulkan BF16 decode/mrow GEMV variants (`gemv.bf16_dot` and
   `gemv.subgroup_rotate`) and tuning-table migration for `gemm_bf16cm.enabled` /
   `gemm_f8cm.enabled`**:

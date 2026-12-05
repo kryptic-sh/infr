@@ -23,10 +23,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `INFR_TUNE=gemm_bf16cm.enabled=true` / `INFR_TUNE=gemm_f8cm.enabled=true` or
   `[kernels.vulkan.tune]`. The old keys are now unknown keys and the old
   environment variables are no longer read.
-- **`infr_core::backend::Capabilities` has four new public `bool` fields**:
+- **`infr_core::backend::Capabilities` has five new public `bool` fields**:
   `bf16_dot` (`VK_KHR_shader_bfloat16`'s `shaderBFloat16DotProduct`), `coopmat2`
   (`VK_NV_cooperative_matrix2` passing the full feature and flexible-dimensions
-  gate), `coopvec` (`VK_NV_cooperative_vector`'s `cooperativeVector`), and
+  gate), `coopvec` (`VK_NV_cooperative_vector`'s `cooperativeVector`),
+  `coopvec_f16_f32` (`coopvec` plus an F16-input / F16-matrix / F32-result entry
+  in `vkGetPhysicalDeviceCooperativeVectorPropertiesNV` and the
+  `vulkanMemoryModel` feature, which the coopvec kernels gate on), and
   `subgroup_rotate` (`VK_KHR_shader_subgroup_rotate`'s `shaderSubgroupRotate`,
   core in Vulkan 1.4). `Default` gives `false` for each, so a struct literal
   that names every field no longer compiles.
@@ -114,8 +117,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`M = 16, K = 32`, one invocation per 16 output rows of a `(token, slot)`
   pair), for MoE decode and the small-batch MoE path, taking the same push
   constants and bindings as `native_idm_f16`. Gated on
-  `caps.f16 && caps.coopvec`, `in_f % 32 == 0 && out_f % 16 == 0` and a 64-byte
-  aligned arena base and per-expert stride. Compile-checked and
+  `caps.f16 && caps.coopvec_f16_f32`, `in_f % 32 == 0 && out_f % 16 == 0` and a
+  64-byte aligned arena base and per-expert stride. Activations are rounded to
+  f16 on the way in, so one past 65504 becomes inf. Compile-checked and
   `spirv-val`-validated only; the ignored `moe_f16_coopvec_gemv_matches_host`
   test validates it on NVIDIA hardware with the extension.
 - **Opt-in `VK_NV_cooperative_matrix2` flash-attention prefill
@@ -258,10 +262,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     twin `native_f16_coopvec_res`) using `GL_NV_cooperative_vector`
     (`coopVecMatMulNV`, `M = 16, K = 32`) for `m = 1` F16 decode GEMV (16
     outputs per invocation, 64-byte aligned resident-BDA weight addressing),
-    gated behind `gemv.coopvec` (default `false`) and `caps.f16 && caps.coopvec`
-    plus `rows == 1 && in_f % 32 == 0 && out_f % 16 == 0` and 64-byte BDA
-    alignment (unsupported shapes fall through cleanly to `linear_f16` /
-    `linear_res`).
+    gated behind `gemv.coopvec` (default `false`) and
+    `caps.f16 && caps.coopvec_f16_f32` (the device must list the F16-input /
+    F32-result combination and have `vulkanMemoryModel`; the startup banner
+    shows it as `cvecf16:y/n`) plus
+    `rows == 1 && in_f % 32 == 0 && out_f % 16 == 0` and 64-byte BDA alignment
+    (unsupported shapes fall through cleanly to `linear_f16` / `linear_res`).
+    Activations are rounded to f16 on the way in, so one past 65504 becomes inf.
   - Both kernels are compile-checked with `glslc --target-env=vulkan1.3`,
     validated with `spirv-val --target-env vulkan1.3`, and ready for testing on
     NVIDIA Ada/Blackwell hardware.

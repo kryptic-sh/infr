@@ -765,9 +765,9 @@ fn main() {
         ),
         ("linear_f16", "linear_f16", &[]),
         // Opt-in VK_NV_cooperative_vector F16 decode GEMV (`gemv.coopvec = true`, gated on
-        // `caps.f16 && caps.coopvec && rows == 1 && in_f % 32 == 0 && out_f % 16 == 0` and
-        // 64-byte BDA alignment). Default-off; compile-checked and spirv-val validated, ready for
-        // NVIDIA Ada/Blackwell.
+        // `caps.f16 && caps.coopvec_f16_f32 && rows == 1 && in_f % 32 == 0 &&
+        // out_f % 16 == 0` and 64-byte BDA alignment). Default-off; compile-checked and spirv-val
+        // validated, ready for NVIDIA Ada/Blackwell.
         ("native_gemv_f16_coopvec", "native_f16_coopvec", &[]),
         (
             "native_gemv_f16_coopvec",
@@ -775,8 +775,8 @@ fn main() {
             &["-DUSE_RES"],
         ),
         // Its small-batch MoE expert twin over an F16 expert bank (`moe.coopvec = true`, gated on
-        // `caps.f16 && caps.coopvec`, the same shape gate and 64-byte alignment of the arena and
-        // the per-expert stride). Default-off; compile-checked and spirv-val validated only.
+        // `caps.f16 && caps.coopvec_f16_f32`, the same shape gate and 64-byte alignment of the
+        // arena and the per-expert stride). Default-off; compile-checked and spirv-val validated only.
         ("native_gemv_id_f16_coopvec", "native_idm_f16_coopvec", &[]),
         // !caps.f16 fallback (no shaderFloat16 ext): reads the f16 weight buffer as packed u32 +
         // unpackHalf2x16 (core GLSL) instead of a float16_t SSBO read.

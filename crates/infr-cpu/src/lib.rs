@@ -1384,6 +1384,7 @@ impl Backend for CpuBackend {
             coopmat_bf16: None,
             coopmat2: false,
             coopvec: false,
+            coopvec_f16_f32: false,
             subgroup_min: 0,
             subgroup_max: 0,
             sg_pref: 0, // no subgroup pinning on the scalar interpreter

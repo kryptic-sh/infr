@@ -16575,36 +16575,54 @@ mod tests {
         assert_eq!(flash_builds(&all), ["attn_flash_cm2"]);
     }
 
-    /// `moe.coopvec`: the `VK_NV_cooperative_vector` MoE expert GEMV over an F16 bank against a
-    /// host reference, for shared input (gate/up) and per-slot input (down), at one token and at
-    /// three. The kernel rounds `x` to f16 before the product, so the reference does too; the
-    /// bound is `2e-3` of the row's `sum |x * w|` (the f16 product, f32 accumulate). Skips without
-    /// `caps.coopvec` (no device on the dev box has it): the test an NVIDIA run validates the build
-    /// with.
+    /// `moe.coopvec`: the `VK_NV_cooperative_vector` MoE expert GEMV over an F16 bank against an
+    /// f64 host reference on the unrounded f32 activations (what the float `native_idm_f16` path
+    /// and the CPU compute). It is meant to catch an addressing error (wrong expert, 16-row tile,
+    /// K step or activation row: each an O(1) error per output), not to grade rounding. The bound
+    /// is the kernel's own rounding: `x` rounded to f16 (a relative error of at most 2^-11 per
+    /// term) plus an f32 accumulation over `in_f` terms (`in_f * 2^-23` relative), both of the
+    /// row's `sum |x * w|`.
+    ///
+    /// Covers shared input (the fused gate/up shape, `out_f = 2 * n_ff`) and per-slot input (the
+    /// down shape), one token and several, more than one 64-invocation workgroup, and the 2-D
+    /// grid split (`WIDE_SPLIT_AT` lowered so the dispatch folds into rows with padding groups).
+    /// Skips without `caps.coopvec_f16_f32` (no device on the dev box has it): the test an NVIDIA
+    /// run validates the build with.
     #[test]
     #[ignore = "requires a Vulkan GPU with VK_NV_cooperative_vector"]
     fn moe_f16_coopvec_gemv_matches_host() {
         let be = be_with(|v| v.tune.pin("moe.coopvec", "true"));
-        if !(be.caps().f16 && be.caps().coopvec) {
-            eprintln!("skip: moe_f16_coopvec_gemv_matches_host needs VK_NV_cooperative_vector");
+        if !(be.caps().f16 && be.caps().coopvec_f16_f32) {
+            eprintln!(
+                "skip: moe_f16_coopvec_gemv_matches_host needs VK_NV_cooperative_vector with                  an F16-input / F32-result entry"
+            );
             return;
         }
-        let (n_expert, in_f, out_f, n_used) = (4usize, 96usize, 48usize, 2usize);
-        let stride = in_f * out_f;
-        let w = r16(&(0..n_expert * stride)
-            .map(|i| (((i * 7 + 3) % 31) as f32 - 15.0) * 0.01)
-            .collect::<Vec<_>>());
-        let wbits: Vec<u16> = w
-            .iter()
-            .map(|&v| half::f16::from_f32(v).to_bits())
-            .collect();
-        let wbuf = be.alloc(wbits.len() * 2, BufferUsage::Weights).unwrap();
-        be.upload(wbuf.as_ref(), bytemuck::cast_slice(&wbits))
-            .unwrap();
-        for &(rows, x_per_slot) in &[(1usize, false), (1, true), (3, false), (3, true)] {
+        let n_expert = 8usize;
+        // (in_f, out_f, n_used, rows, x_per_slot, split): gate/up fused (n_ff = 256), then down.
+        type Case = (usize, usize, usize, usize, bool, Option<u32>);
+        let cases: &[Case] = &[
+            (128, 512, 2, 1, false, None),
+            (128, 512, 2, 3, false, None),
+            (128, 512, 4, 3, false, Some(2)),
+            (256, 128, 2, 1, true, None),
+            (256, 128, 4, 3, true, Some(2)),
+        ];
+        for &(in_f, out_f, n_used, rows, x_per_slot, split) in cases {
+            let stride = in_f * out_f;
+            let w = r16(&(0..n_expert * stride)
+                .map(|i| (((i * 7 + 3) % 31) as f32 - 15.0) * 0.01)
+                .collect::<Vec<_>>());
+            let wbits: Vec<u16> = w
+                .iter()
+                .map(|&v| half::f16::from_f32(v).to_bits())
+                .collect();
+            let wbuf = be.alloc(wbits.len() * 2, BufferUsage::Weights).unwrap();
+            be.upload(wbuf.as_ref(), bytemuck::cast_slice(&wbits))
+                .unwrap();
             let n_x = if x_per_slot { rows * n_used } else { rows };
             let x: Vec<f32> = (0..n_x * in_f)
-                .map(|i| (((i * 13 + 5) % 23) as f32 - 11.0) * 0.03)
+                .map(|i| (((i * 13 + 5) % 23) as f32 - 11.0) * 0.0317)
                 .collect();
             let ids: Vec<u32> = (0..rows * n_used)
                 .map(|i| ((i * 3 + 1) % n_expert) as u32)
@@ -16615,6 +16633,13 @@ mod tests {
             let y = be
                 .alloc(rows * n_used * out_f * 4, BufferUsage::Readback)
                 .unwrap();
+            let invocations = rows * n_used * (out_f / 16);
+            assert!(
+                invocations > 64,
+                "one workgroup only: {invocations} invocations"
+            );
+            WIDE_SPLIT_AT.with(|c| c.set(split));
+            WIDE_SPLITS.with(|c| c.set(0));
             let rec = be.recorder().unwrap();
             rec.linear_native_id_multi(
                 infr_core::DType::F16,
@@ -16630,27 +16655,29 @@ mod tests {
                 rows,
             );
             rec.finish().unwrap();
+            WIDE_SPLIT_AT.with(|c| c.set(None));
+            let splits = WIDE_SPLITS.with(std::cell::Cell::get);
+            assert_eq!(splits > 0, split.is_some(), "2-D split taken: {splits}");
             let mut bytes = vec![0u8; rows * n_used * out_f * 4];
             be.download(y.as_ref(), &mut bytes).unwrap();
             let got: &[f32] = bytemuck::cast_slice(&bytes);
-            let xr = r16(&x);
+            let rel = 2f64.powi(-11) + in_f as f64 * 2f64.powi(-23);
             for sg in 0..rows * n_used {
                 let xo = if x_per_slot { sg } else { sg / n_used } * in_f;
                 let wo = ids[sg] as usize * stride;
                 for o in 0..out_f {
                     let (mut want, mut mag) = (0f64, 0f64);
                     for k in 0..in_f {
-                        let p = xr[xo + k] as f64 * w[wo + o * in_f + k] as f64;
+                        let p = x[xo + k] as f64 * w[wo + o * in_f + k] as f64;
                         want += p;
                         mag += p.abs();
                     }
                     let err = (got[sg * out_f + o] as f64 - want).abs();
                     assert!(
-                        err <= 2e-3 * mag + 1e-6,
-                        "rows={rows} x_per_slot={x_per_slot} slot {sg} out {o}: \
-                         got {} want {want} (err {err:e}, bound {:e})",
+                        err <= rel * mag,
+                        "in_f={in_f} out_f={out_f} rows={rows} x_per_slot={x_per_slot}                          slot {sg} out {o}: got {} want {want} (err {err:e}, bound {:e})",
                         got[sg * out_f + o],
-                        2e-3 * mag + 1e-6
+                        rel * mag
                     );
                 }
             }

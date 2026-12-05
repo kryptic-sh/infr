@@ -3638,6 +3638,17 @@ impl VulkanBackend {
         let has_f8 = has_f8_ext && post_ash.f8;
         let has_coopmat2 = coopmat2.is_ok() && has_coop_matrix;
         let has_coopvec = has_coopvec_ext && post_ash.coopvec;
+        // What the coopvec GEMVs need beyond the feature bit: the F16-input / F16-matrix /
+        // F32-result combination in the device's property list, and the memory model their SPIR-V
+        // declares.
+        let has_coopvec_f16_f32 = has_coopvec
+            && has_memmodel
+            && crate::caps::coopvec_f16_f32_supported(probe_coopvec_combos(
+                entry,
+                instance,
+                physical_device,
+                has_coopvec_ext,
+            ));
         let has_subgroup_rotate = has_subgroup_rotate_ext && post_ash.subgroup_rotate;
         let enable_bf16_ext = has_bf16 || has_bf16_dot || coopmat_bf16.is_some();
         let enable_f8_ext = has_f8 || coopmat_f8.is_some();
@@ -4074,6 +4085,7 @@ impl VulkanBackend {
             coopmat_bf16,
             coopmat2: has_coopmat2,
             coopvec: has_coopvec,
+            coopvec_f16_f32: has_coopvec_f16_f32,
             subgroup_min,
             subgroup_max,
             sg_pref,
@@ -4135,8 +4147,8 @@ impl VulkanBackend {
         };
         tracing::info!(
             "[infr] GPU: {} | {:?}/{} | f16:{} f16cm:{} bf16:{} bf16dot:{} bf16cm:{} f8:{} \
-             f8cm:{} f4cm:{} i8:{} i8dot:{} i8cm:{} cm2:{} cvec:{} sgrot:{} subgroup:{}-{} \
-             sgp:{} cores:{} shared:{}KB tune:{}",
+             f8cm:{} f4cm:{} i8:{} i8dot:{} i8cm:{} cm2:{} cvec:{} cvecf16:{} sgrot:{} \
+             subgroup:{}-{} sgp:{} cores:{} shared:{}KB tune:{}",
             caps.name,
             device_arch,
             driver_label,
@@ -4153,6 +4165,7 @@ impl VulkanBackend {
             yn(caps.i8_coopmat()),
             yn(caps.coopmat2),
             yn(caps.coopvec),
+            yn(caps.coopvec_f16_f32),
             yn(caps.subgroup_rotate),
             caps.subgroup_min,
             caps.subgroup_max,
@@ -7043,6 +7056,93 @@ fn probe_coopmat2(
         })
         .collect();
     probe
+}
+
+// ── VK_NV_cooperative_vector property list (ash 0.38 has no bindings for this extension) ────────
+// Field order, types and `sType` transcribed from `vulkan_core.h` (`VkCooperativeVectorPropertiesNV`,
+// `PFN_vkGetPhysicalDeviceCooperativeVectorPropertiesNV`). `#[repr(C)]` and field ORDER are the
+// driver ABI — do not reorder.
+
+const ST_COOPERATIVE_VECTOR_PROPERTIES_NV: i32 = 1_000_491_002;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CooperativeVectorPropertiesNv {
+    s_type: vk::StructureType,
+    p_next: *mut std::ffi::c_void,
+    input_type: vk::ComponentTypeKHR,
+    input_interpretation: vk::ComponentTypeKHR,
+    matrix_interpretation: vk::ComponentTypeKHR,
+    bias_interpretation: vk::ComponentTypeKHR,
+    result_type: vk::ComponentTypeKHR,
+    transpose: vk::Bool32,
+}
+
+type PfnGetCooperativeVectorPropertiesNv = unsafe extern "system" fn(
+    vk::PhysicalDevice,
+    *mut u32,
+    *mut CooperativeVectorPropertiesNv,
+) -> vk::Result;
+
+/// The device's `VK_NV_cooperative_vector` type combinations, through a `vkGetInstanceProcAddr`
+/// lookup because ash has no wrapper. Empty (so the coopvec kernels stay off) when the extension
+/// is absent, the entry point is missing or a call fails: an unknown list is never agreement.
+///
+/// NOT VALIDATED on a device that advertises the extension: none on this machine does, so only
+/// the extension-absent return has run here.
+fn probe_coopvec_combos(
+    entry: &ash::Entry,
+    instance: &ash::Instance,
+    physical_device: vk::PhysicalDevice,
+    has_coopvec_ext: bool,
+) -> Vec<crate::caps::CoopvecCombo> {
+    if !has_coopvec_ext {
+        return Vec::new();
+    }
+    let Some(raw) = (unsafe {
+        entry.get_instance_proc_addr(
+            instance.handle(),
+            c"vkGetPhysicalDeviceCooperativeVectorPropertiesNV".as_ptr(),
+        )
+    }) else {
+        return Vec::new();
+    };
+    let get_props: PfnGetCooperativeVectorPropertiesNv = unsafe { std::mem::transmute(raw) };
+    let mut count = 0u32;
+    if unsafe { get_props(physical_device, &mut count, std::ptr::null_mut()) }
+        != vk::Result::SUCCESS
+    {
+        return Vec::new();
+    }
+    let blank = CooperativeVectorPropertiesNv {
+        s_type: vk::StructureType::from_raw(ST_COOPERATIVE_VECTOR_PROPERTIES_NV),
+        p_next: std::ptr::null_mut(),
+        input_type: vk::ComponentTypeKHR::FLOAT16,
+        input_interpretation: vk::ComponentTypeKHR::FLOAT16,
+        matrix_interpretation: vk::ComponentTypeKHR::FLOAT16,
+        bias_interpretation: vk::ComponentTypeKHR::FLOAT16,
+        result_type: vk::ComponentTypeKHR::FLOAT16,
+        transpose: vk::FALSE,
+    };
+    let mut list = vec![blank; count as usize];
+    if count > 0
+        && unsafe { get_props(physical_device, &mut count, list.as_mut_ptr()) }
+            != vk::Result::SUCCESS
+    {
+        return Vec::new();
+    }
+    list.truncate(count as usize);
+    list.iter()
+        .map(|p| {
+            (
+                p.input_type,
+                p.input_interpretation,
+                p.matrix_interpretation,
+                p.bias_interpretation,
+                p.result_type,
+            )
+        })
+        .collect()
 }
 
 /// The tuning facts of a device that is listed but not opened (`infr devices`), for

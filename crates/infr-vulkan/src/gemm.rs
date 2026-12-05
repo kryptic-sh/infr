@@ -64,7 +64,9 @@ pub(crate) fn bf16_gemv_variant(
 }
 
 /// Whether the opt-in `VK_NV_cooperative_vector` F16 decode (`m = 1`) GEMV (`native_f16_coopvec`
-/// / `native_f16_coopvec_res`) may dispatch for this device, tuning, shape, and BDA alignment.
+/// / `native_f16_coopvec_res`) may dispatch for this device, tuning, shape, and BDA alignment. The
+/// device needs `caps.coopvec_f16_f32` (the F16-in / F32-result combination and the memory
+/// model), not just the `coopvec` feature bit.
 pub(crate) fn f16_coopvec_gemv_ok(
     caps: &infr_core::backend::Capabilities,
     tuning: &crate::tuning::Tuning,
@@ -74,7 +76,7 @@ pub(crate) fn f16_coopvec_gemv_ok(
     arena_addr: u64,
 ) -> bool {
     caps.f16
-        && caps.coopvec
+        && caps.coopvec_f16_f32
         && tuning.gemv_coopvec
         && rows == 1
         && in_f > 0
@@ -86,7 +88,7 @@ pub(crate) fn f16_coopvec_gemv_ok(
 
 /// Whether the opt-in `VK_NV_cooperative_vector` MoE expert GEMV over an F16 expert bank
 /// (`native_idm_f16_coopvec`) may dispatch in place of `linear_native_id_multi_at`'s float
-/// build: `moe.coopvec` on a device with `caps.f16 && caps.coopvec`, a K the `K = 32` step covers,
+/// build: `moe.coopvec` on a device with `caps.f16 && caps.coopvec_f16_f32`, a K the `K = 32` step covers,
 /// whole 16-row output tiles, and every expert matrix 64-byte aligned (the arena base and the
 /// per-expert byte stride, since each tile's base is `arena + id * stride + o * in_f * 2`).
 pub(crate) fn moe_f16_coopvec_ok(
@@ -99,7 +101,7 @@ pub(crate) fn moe_f16_coopvec_ok(
     stride_bytes: u32,
 ) -> bool {
     caps.f16
-        && caps.coopvec
+        && caps.coopvec_f16_f32
         && tuning.moe_coopvec
         && dtype == infr_core::DType::F16
         && in_f > 0
@@ -5649,16 +5651,19 @@ mod tests {
         // Off by default even when the device has both capabilities.
         caps.f16 = true;
         caps.coopvec = true;
+        caps.coopvec_f16_f32 = true;
         assert!(!ok(&caps, &tuning, DType::F16, 64, 64, 0x1000, 8192));
 
         tuning.moe_coopvec = true;
         assert!(ok(&caps, &tuning, DType::F16, 64, 64, 0x1000, 8192));
         assert!(ok(&caps, &tuning, DType::F16, 32, 16, 64, 1024));
 
-        // A device without coopvec (or without f16) never selects it.
-        caps.coopvec = false;
+        // A device with the coopvec feature but without the F16-in / F32-result combination (or
+        // without f16) never selects it.
+        caps.coopvec_f16_f32 = false;
         assert!(!ok(&caps, &tuning, DType::F16, 64, 64, 0x1000, 8192));
         caps.coopvec = true;
+        caps.coopvec_f16_f32 = true;
         caps.f16 = false;
         assert!(!ok(&caps, &tuning, DType::F16, 64, 64, 0x1000, 8192));
         caps.f16 = true;
@@ -5705,6 +5710,46 @@ mod tests {
         assert!(!attn_flash_cm2_spv().is_empty());
     }
 
+    /// The capabilities an `OpCapability` instruction declares in a SPIR-V module: its opcode is 17
+    /// and it is two words long (SPIR-V specification, "OpCapability").
+    fn spirv_capabilities(words: &[u32]) -> Vec<u32> {
+        const OP_CAPABILITY: u32 = (2 << 16) | 17;
+        // Skip the five-word header; walk instruction by instruction by each word count.
+        let mut caps = Vec::new();
+        let mut i = 5;
+        while i < words.len() {
+            let len = (words[i] >> 16) as usize;
+            if words[i] == OP_CAPABILITY {
+                caps.push(words[i + 1]);
+            }
+            i += len.max(1);
+        }
+        caps
+    }
+
+    /// No coopvec build declares a capability infr never enables on the device:
+    /// `ReplicatedCompositesEXT` (a `coopvecNV<..>(0.0)` constructor compiles to
+    /// `OpConstantCompositeReplicateEXT`; VK_EXT_shader_replicated_composites is not enabled).
+    #[test]
+    fn coopvec_builds_declare_no_replicated_composites() {
+        // SPIR-V `Capability` enumerants (spirv.h).
+        const REPLICATED_COMPOSITES_EXT: u32 = 6024;
+        const COOPERATIVE_VECTOR_NV: u32 = 5394;
+        for (name, words) in [
+            native_f16_coopvec_spv(false),
+            native_f16_coopvec_spv(true),
+            native_idm_f16_coopvec_spv(),
+        ] {
+            let caps = spirv_capabilities(words);
+            // The scan sees the module's capabilities at all.
+            assert!(caps.contains(&COOPERATIVE_VECTOR_NV), "{name}: {caps:?}");
+            assert!(
+                !caps.contains(&REPLICATED_COMPOSITES_EXT),
+                "{name} declares ReplicatedCompositesEXT"
+            );
+        }
+    }
+
     #[test]
     fn f16_coopvec_gemv_gate_checks_caps_tuning_shape_and_alignment() {
         let mut caps = infr_core::backend::Capabilities::default();
@@ -5713,6 +5758,7 @@ mod tests {
         // Off by default even when caps and shape qualify.
         caps.f16 = true;
         caps.coopvec = true;
+        caps.coopvec_f16_f32 = true;
         assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 64, 0x1000));
 
         // Enabled with valid decode shape and 64-byte aligned address.
@@ -5721,9 +5767,10 @@ mod tests {
         assert!(f16_coopvec_gemv_ok(&caps, &tuning, 1, 32, 16, 64));
 
         // Capability guards.
-        caps.coopvec = false;
+        caps.coopvec_f16_f32 = false;
         assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 64, 0x1000));
         caps.coopvec = true;
+        caps.coopvec_f16_f32 = true;
         caps.f16 = false;
         assert!(!f16_coopvec_gemv_ok(&caps, &tuning, 1, 64, 64, 0x1000));
         caps.f16 = true;

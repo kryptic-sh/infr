@@ -1,7 +1,7 @@
 #version 460
 // Opt-in small-batch MoE expert GEMV over an F16 expert bank using VK_NV_cooperative_vector
-// (`moe.coopvec = true`, gated on `caps.f16 && caps.coopvec`, `in_f % 32 == 0 && out_f % 16 == 0`
-// and 64-byte alignment of the arena base and the per-expert byte stride, per
+// (`moe.coopvec = true`, gated on `caps.f16 && caps.coopvec_f16_f32`, `in_f % 32 == 0 &&
+// out_f % 16 == 0` and 64-byte alignment of the arena base and the per-expert byte stride, per
 // VUID-RuntimeSpirv-OpCooperativeVectorMatrixMulNV-10097). The coopvec twin of
 // native_gemv_id_multi.comp's -DSTREAMED build: same push constants, bindings, `(row, slot)`
 // flattening and `x_per_slot` input choice, so `Recorder::linear_native_id_multi_at` swaps it in
@@ -11,11 +11,7 @@
 // with coopVecMatMulNV (M = 16, K = 32) over `in_f` in steps of 32, exactly as
 // native_gemv_f16_coopvec.comp does for the dense m = 1 GEMV; the expert's matrix base is
 // `arena + ids[slot_global] * stride_bytes + o * in_f * 2`, which the alignment gate keeps 64-byte
-// aligned.
-//
-// UNVALIDATED on hardware: no device this was built on has VK_NV_cooperative_vector; the build is
-// compile-checked and spirv-val'd, and `moe_f16_coopvec_gemv_matches_host` (ignored, skips without
-// caps.coopvec) is the parity test for an NVIDIA run.
+// aligned. `x` is rounded to f16 on the way in, so an activation past f16's range becomes inf.
 #extension GL_NV_cooperative_vector : require
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -54,7 +50,9 @@ void main() {
     uint byte_stride = pc.in_f * 2u;
     uint xbase = (pc.x_per_slot != 0u ? slot_global : row) * pc.in_f;
 
-    coopvecNV<float, 16> acc = coopvecNV<float, 16>(0.0);
+    // The first K step initialises the accumulator: a `coopvecNV<float, 16>(0.0)` constructor
+    // compiles to OpConstantCompositeReplicateEXT, which needs VK_EXT_shader_replicated_composites.
+    coopvecNV<float, 16> acc;
     for (uint k = 0u; k < pc.in_f; k += 32u) {
         coopvecNV<float16_t, 32> xv;
         [[unroll]] for (uint i = 0u; i < 32u; i++) {
@@ -74,7 +72,11 @@ void main() {
             false,
             byte_stride
         );
-        acc += prod;
+        if (k == 0u) {
+            acc = prod;
+        } else {
+            acc += prod;
+        }
     }
 
     uint ybase = slot_global * pc.out_f + o;

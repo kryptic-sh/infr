@@ -326,7 +326,24 @@ From the 2026-12-05 `infr-vulkan` capability audit:
        Not covered: quantized expert banks (coopvec takes f16 / fp8 / int8
        matrices, so a Q8_0 or K-quant bank would need a repack or an int8
        coopvec path), the paged pager arena, and the single-slot
-       `linear_native_id`.
+       `linear_native_id`. Known gaps in both coopvec kernels (`gemv.coopvec`,
+       `moe.coopvec`), to settle on hardware:
+       - **The mapping, not the primitive, is the likely cost.** Each invocation
+         points `coopVecMatMulNV` at its own 16-row matrix tile with `RowMajor`
+         layout, not one shared matrix in `InferencingOptimal` layout (which
+         needs a `vkConvertCooperativeVectorMatrixNV` repack at load). A slow
+         result should be read as "this mapping is slow" and measured against a
+         shared-matrix, `InferencingOptimal` layout before concluding coopvec
+         does not pay.
+       - **f16 activation range.** `x` is rounded to f16 on the way in, so an
+         activation past 65504 becomes inf; the down projection's input is not
+         normalised, so a large-activation model can hit it where the float path
+         does not. A scaled input (or an F32-input entry, where a device lists
+         one) would close it.
+       - **Unprobed on hardware:** `probe_coopvec_combos`
+         (`vkGetPhysicalDeviceCooperativeVectorPropertiesNV`) and the
+         `caps.coopvec_f16_f32` gate (the F16-input / F32-result entry and
+         `vulkanMemoryModel`) have only run their extension-absent path here.
      - **P5 Native FP4 (`E2M1`) coopmat kernels — blocked on the shader
        toolchain (checked 2026-12-06):** an opt-in FP4 coopmat GEMM for MXFP4 /
        NVFP4 weights (whose nibbles are already E2M1 codes) cannot be written in

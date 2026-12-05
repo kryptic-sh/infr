@@ -351,8 +351,8 @@ pub(crate) struct Tuning {
     /// when both are enabled).
     pub gemv_subgroup_rotate: bool,
     /// `gemv.coopvec`: opt-in `VK_NV_cooperative_vector` F16 decode (`m = 1`) GEMV
-    /// (`native_f16_coopvec{,_res}`, requires `caps.f16 && caps.coopvec`, `in_f % 32 == 0 &&
-    /// out_f % 16 == 0`, and 64-byte BDA alignment).
+    /// (`native_f16_coopvec{,_res}`, requires `caps.f16 && caps.coopvec_f16_f32`,
+    /// `in_f % 32 == 0 && out_f % 16 == 0`, and 64-byte BDA alignment).
     pub gemv_coopvec: bool,
     /// `gemv_rm.*`: the multi-output-row decode GEMV.
     pub gemv_rm_enabled: bool,
@@ -462,8 +462,9 @@ pub(crate) struct Tuning {
     /// `moe.small_m`: the small-batch MoE path's row ceiling.
     pub moe_small_m: usize,
     /// `moe.coopvec`: opt-in `VK_NV_cooperative_vector` MoE expert GEMV over an F16 expert bank
-    /// (`native_idm_f16_coopvec`, requires `caps.f16 && caps.coopvec`, `in_f % 32 == 0 &&
-    /// out_f % 16 == 0`, and a 64-byte aligned arena base and per-expert stride).
+    /// (`native_idm_f16_coopvec`, requires `caps.f16 && caps.coopvec_f16_f32`,
+    /// `in_f % 32 == 0 && out_f % 16 == 0`, and a 64-byte aligned arena base and per-expert
+    /// stride).
     pub moe_coopvec: bool,
     /// `moe_mmq.*`: batched MoE expert MMQ tile selection (`recorder::matmul_mmq_experts*`).
     pub moe_mmq_bm32_max_avg_rows: usize,

@@ -429,8 +429,8 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: Ty::Bool,
         axis: Axis::None,
         doc: "opt-in VK_NV_cooperative_vector F16 decode (m=1) GEMV (native_f16_coopvec{,_res}; \
-              requires caps.f16 && caps.coopvec, in_f % 32 == 0 && out_f % 16 == 0, and 64-byte \
-              BDA alignment)",
+              requires caps.f16 && caps.coopvec_f16_f32, in_f % 32 == 0 && out_f % 16 == 0, \
+              and 64-byte BDA alignment; activations are rounded to f16)",
         rule: "false",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.gemv_coopvec),
@@ -1339,9 +1339,10 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: Ty::Bool,
         axis: Axis::None,
         doc: "opt-in VK_NV_cooperative_vector MoE expert GEMV over an F16 expert bank, decode and \
-              the small-batch path (native_idm_f16_coopvec; requires caps.f16 && caps.coopvec, \
-              in_f % 32 == 0 && out_f % 16 == 0, and a 64-byte aligned arena base and \
-              per-expert stride); unvalidated on hardware",
+              the small-batch path (native_idm_f16_coopvec; requires caps.f16 && \
+              caps.coopvec_f16_f32, in_f % 32 == 0 && out_f % 16 == 0, and a 64-byte aligned \
+              arena base and per-expert stride; activations are rounded to f16); unvalidated on \
+              hardware",
         rule: "false",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.moe_coopvec),

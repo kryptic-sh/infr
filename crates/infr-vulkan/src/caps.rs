@@ -114,6 +114,33 @@ pub(crate) fn select_coopmat_f4_shape(
     first
 }
 
+/// One `VkCooperativeVectorPropertiesNV` entry: `(inputType, inputInterpretation,
+/// matrixInterpretation, biasInterpretation, resultType)`. `transpose` is left out: the coopvec
+/// GEMVs multiply untransposed.
+pub(crate) type CoopvecCombo = (
+    vk::ComponentTypeKHR,
+    vk::ComponentTypeKHR,
+    vk::ComponentTypeKHR,
+    vk::ComponentTypeKHR,
+    vk::ComponentTypeKHR,
+);
+
+/// Whether a device's cooperative-vector property list has the combination infr's coopvec GEMVs
+/// use: FLOAT16 input interpreted as FLOAT16, a FLOAT16 matrix and a FLOAT32 result
+/// (VUID-RuntimeSpirv-OpCooperativeVectorMatrixMulNV-10089 / -10095). The bias interpretation is
+/// not checked: `coopVecMatMulNV` takes no bias.
+pub(crate) fn coopvec_f16_f32_supported(combos: impl IntoIterator<Item = CoopvecCombo>) -> bool {
+    use vk::ComponentTypeKHR as Ct;
+    combos
+        .into_iter()
+        .any(|(input, input_interp, matrix, _bias, result)| {
+            input == Ct::FLOAT16
+                && input_interp == Ct::FLOAT16
+                && matrix == Ct::FLOAT16
+                && result == Ct::FLOAT32
+        })
+}
+
 // ── architecture bucket ──────────────────────────────────────────────────────────────────────────
 
 /// The raw device facts the architecture, trust and shader-core-count decisions key on. Every field
@@ -2176,6 +2203,51 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn coopvec_needs_an_f16_input_f16_matrix_f32_result_entry() {
+        use vk::ComponentTypeKHR as Ct;
+        let e4m3 = Ct::from_raw(CT_E4M3);
+        // The guaranteed float entry (FLOAT16 result) alone does not qualify.
+        assert!(!coopvec_f16_f32_supported([(
+            Ct::FLOAT16,
+            Ct::FLOAT16,
+            Ct::FLOAT16,
+            Ct::FLOAT16,
+            Ct::FLOAT16
+        )]));
+        // Nor an FLOAT32 result over another input, interpretation or matrix type.
+        assert!(!coopvec_f16_f32_supported([
+            (
+                Ct::FLOAT32,
+                Ct::FLOAT16,
+                Ct::FLOAT16,
+                Ct::FLOAT16,
+                Ct::FLOAT32
+            ),
+            (Ct::FLOAT16, e4m3, Ct::FLOAT16, Ct::FLOAT16, Ct::FLOAT32),
+            (Ct::FLOAT16, Ct::FLOAT16, e4m3, Ct::FLOAT16, Ct::FLOAT32),
+            (Ct::SINT8, Ct::SINT8, Ct::SINT8, Ct::SINT32, Ct::SINT32),
+        ]));
+        assert!(!coopvec_f16_f32_supported([]));
+        // The entry the kernels use, among others and whatever its bias interpretation.
+        assert!(coopvec_f16_f32_supported([
+            (
+                Ct::FLOAT16,
+                Ct::FLOAT16,
+                Ct::FLOAT16,
+                Ct::FLOAT16,
+                Ct::FLOAT16
+            ),
+            (
+                Ct::FLOAT16,
+                Ct::FLOAT16,
+                Ct::FLOAT16,
+                Ct::FLOAT32,
+                Ct::FLOAT32
+            ),
+        ]));
     }
 
     #[test]

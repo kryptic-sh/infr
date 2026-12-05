@@ -125,6 +125,13 @@ pub struct Capabilities {
     /// matrix-vector multiply-accumulate (`coopVecMatMulAddNV`) for small-batch / decode GEMV.
     /// False on devices that do not advertise the extension or leave `cooperativeVector` false.
     pub coopvec: bool,
+    /// `coopvec` plus what infr's cooperative-vector GEMVs need on top of the feature bit: a
+    /// `vkGetPhysicalDeviceCooperativeVectorPropertiesNV` entry taking FLOAT16 input (interpreted
+    /// as FLOAT16) against a FLOAT16 matrix into a FLOAT32 result
+    /// (VUID-RuntimeSpirv-OpCooperativeVectorMatrixMulNV-10089 / -10095: the only float
+    /// combination the extension guarantees has an FLOAT16 result), and the `vulkanMemoryModel`
+    /// feature their SPIR-V declares. The coopvec kernels gate on this, not on `coopvec`.
+    pub coopvec_f16_f32: bool,
     /// Supported subgroup-size range (`VkPhysicalDeviceSubgroupSizeControlProperties`). The coopmat
     /// GEMM pins `requiredSubgroupSize = 32` (RDNA3 wave32); a device whose range excludes 32 can't
     /// run the pinned kernel and must fall back to a non-pinned variant. `(0, 0)` =

@@ -3259,7 +3259,17 @@ per CU), and almost none of it is in use. In order:
    attention read), each behind its own tuning parameter and off by default,
    with correctness tests, speed at depth and shallow, and accuracy against the
    CPU reference on the short and deep checks. FP8 is a new data type: plan 23
-   gives it its own class.
+   gives it its own class. **Scoped 2026-12-06:** the FP8-activation prefill
+   GEMM already exists: `gemm_f8cm.enabled` (`native_gemm_f8cm_q8_0`, plus its
+   `-DUSE_CM2` and `-DPREPACK` builds) quantizes the activations to E4M3 per row
+   through `quant_f8_row` and multiplies on FP8 cooperative matrices; what it
+   lacks is validation and measurement on the card. The FP8 KV cache does not
+   exist, and it is a multi-slice plan, not a kernel: a new `DType` variant in
+   `infr-core`, `parse_kv_dtype` (`INFR_KV_TYPE_K` / `INFR_KV_TYPE_V`) accepting
+   it, the KV store path writing E4M3, the CPU reference attention over it so
+   the seam and the tolerance harness have something to score against, and the
+   Vulkan attention reads (dequant prepass or in-flash decode, decode and
+   prefill). Write it as a plan under `docs/plan/` before any kernel.
 
 Each lands under the keep-kernels rule: a correct kernel behind its tuning
 parameter, on by default only where it wins.

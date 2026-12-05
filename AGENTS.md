@@ -101,6 +101,13 @@
   device. Remove now-redundant opt-in rows from `table.toml` and keep explicit
   overrides only for hardware where the parameter was measured to lose or must
   stay off.
+- Only hardware-accelerated compute and math features belong in `Capabilities`.
+  Mark a Vulkan compute or math feature (`i8_dot`, `f16`, `bf16`, `f8`,
+  cooperative matrix, etc.) as available in `Capabilities` only when the driver
+  reports it as hardware-accelerated — never treat a software-emulated driver
+  extension (such as `VK_KHR_shader_integer_dot_product` when
+  `integerDotProduct4x8BitPackedSignedAccelerated` is false) as available,
+  because emulated paths are slower than native float.
 - Do not shy away from a large refactor when it is worth it for correctness, for
   performance, or for both. Say what it buys, and verify it: a test that can
   fail for correctness, a measurement for performance.

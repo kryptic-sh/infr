@@ -79,10 +79,11 @@ pub struct Capabilities {
     pub coopmat_f8: Option<(u32, u32, u32)>,
     /// i8 (== int8) storage & math in shaders (`shaderInt8`) — the scalar integer path.
     pub i8: bool,
-    /// The device advertises packed i8 dot-product (`VK_KHR_shader_integer_dot_product` /
-    /// `dotPacked4x8EXT`, core in Vulkan 1.3) — the decode i8 `mmv` path's dp4a accumulate. A
-    /// SEPARATE primitive from coopmat (hence not `coopmat_i8`). False = route to the scalar
-    /// dequant GEMV (needs no extension). Independent of `f16`/`coopmat_f16`.
+    /// Hardware-accelerated packed i8 dot-product (`VK_KHR_shader_integer_dot_product` /
+    /// `dotPacked4x8EXT`, core in Vulkan 1.3, with `integerDotProduct4x8BitPackedSignedAccelerated`
+    /// set on Vulkan) — the decode i8 `mmv` path's dp4a accumulate. Software-emulated driver paths
+    /// leave this `false` so kernels route to native float instead. A SEPARATE primitive from
+    /// coopmat (hence not `coopmat_i8`). Independent of `f16`/`coopmat_f16`.
     pub i8_dot: bool,
     /// The (M,N,K) tile the cooperative-matrix unit accepts for SINT8×SINT8→SINT32 components
     /// (enumerated from the device's coopmat config list, same discipline as `coopmat_f16`; only

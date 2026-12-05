@@ -951,11 +951,42 @@ pub(crate) fn check_wave64_layout(out: &[u32]) -> Result<(), String> {
     Ok(())
 }
 
+// ── packed int8 dot product ──────────────────────────────────────────────────────────────────────
+
+/// Whether the device has hardware-accelerated 4x8-bit packed signed integer dot product (dp4a).
+///
+/// Drivers may advertise `VK_KHR_shader_integer_dot_product` and set `shaderIntegerDotProduct`
+/// while emulating the dot product in software (leaving
+/// `integerDotProduct4x8BitPackedSignedAccelerated` false — e.g., AMD GCN/Polaris). Emulated dp4a
+/// is slower than native float, so `Capabilities::i8_dot` requires all three: the extension, the
+/// feature bit, and the hardware-acceleration property.
+pub(crate) fn i8_dot_available(
+    has_ext: bool,
+    feat_enabled: bool,
+    signed_4x8_accelerated: bool,
+) -> bool {
+    has_ext && feat_enabled && signed_4x8_accelerated
+}
+
 // ── tests ────────────────────────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── packed int8 dot product ─────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn i8_dot_requires_ext_feature_and_hardware_acceleration() {
+        // Hardware-accelerated dp4a: extension + feature + accelerated property all true.
+        assert!(i8_dot_available(true, true, true));
+        // Software-emulated dp4a (ext + feature present, accelerated bit false) is refused.
+        assert!(!i8_dot_available(true, true, false));
+        // Missing feature bit or extension string is refused even if accelerated were set.
+        assert!(!i8_dot_available(true, false, true));
+        assert!(!i8_dot_available(false, true, true));
+        assert!(!i8_dot_available(false, false, false));
+    }
 
     // ── tile selection ──────────────────────────────────────────────────────────────────────────
 

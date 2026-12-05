@@ -418,6 +418,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Vulkan `Capabilities::i8_dot` now requires hardware-accelerated 4x8 signed
+  packed int8 dot**: `has_i8_dot` in `crates/infr-vulkan/src/lib.rs` (via
+  `caps::i8_dot_available`) now requires
+  `VkPhysicalDeviceShaderIntegerDotProductProperties::integerDotProduct4x8BitPackedSignedAccelerated`
+  in addition to `VK_KHR_shader_integer_dot_product` and
+  `shaderIntegerDotProduct`, so GPUs whose driver emulates integer dot product
+  in software no longer enable the extension or dispatch dp4a kernels.
 - **`mmv_mw.decode_int8` now defaults to `true` for all 12 formats (`q8_0`,
   `q5_k`, `q4_1`, and `q3_k` promoted)**: flips `decode_int8_default` in
   `crates/infr-vulkan/src/tuning/families.rs` to `true` for `Q8_0` (cross-tier

@@ -3197,9 +3197,8 @@ impl VulkanBackend {
         let has_16bit_storage = has_ext(c"VK_KHR_16bit_storage");
         let has_8bit_storage = has_ext(c"VK_KHR_8bit_storage");
         // Packed i8 (int8) dot (dp4a) — the decode i8 `mmv` accumulate. Promoted to core in Vulkan
-        // 1.3; probed via the KHR ext for pre-1.3 drivers. Detection-only here (caps.i8_dot); the
-        // adapter's i8-mmv gate consults it so a device without packed dot routes to the scalar
-        // dequant GEMV instead of dispatching a dp4a kernel it can't run.
+        // 1.3; probed via the KHR ext for pre-1.3 drivers and gated on hardware acceleration
+        // (`integerDotProduct4x8BitPackedSignedAccelerated`) below so emulated paths stay on float.
         let has_i8_dot_ext = has_ext(c"VK_KHR_shader_integer_dot_product");
         // f8 (== fp8, E4M3/E5M2) storage/convert support. ash 0.38 has no constant for the ext, so
         // match the raw name. Absent on RDNA3 → caps.f8 false.
@@ -3379,11 +3378,6 @@ impl VulkanBackend {
             (mode, probe.operations)
         };
         let wave64 = matches!(sg_mode, crate::caps::SubgroupMode::Wave64 { .. });
-        // Packed i8 dot: ext advertised AND the feature bit set (same ext-AND-feature discipline as
-        // coopmat). Detection-only — the current i8 mmv is DEFAULT-OFF at m=1 (scalar wins), and no
-        // shader here uses the ext builtin yet, so we don't add it to the enabled feature chain; the
-        // adapter's i8-mmv gate reads `caps.i8_dot` before ever dispatching a dp4a kernel.
-        let has_i8_dot = has_i8_dot_ext && intdot_feat.shader_integer_dot_product != 0;
         // i8 (int8) shader storage/math — the same `shaderFloat16Int8` feature struct carries it.
         let has_int8 = f16_feat.shader_int8 != 0;
         // Extension presence alone doesn't guarantee the FEATURE bit (a driver may advertise
@@ -3626,9 +3620,15 @@ impl VulkanBackend {
         // logical device even if int8 configs were enumerated, so this is a real dependency, not
         // just symmetry with coopmat_f8 above. `!coopmat`/`!f16` drop it too.
         let coopmat_i8 = coopmat_i8.filter(|_| has_coop_matrix);
-        // What the device has, for the banner, before the switches mask it.
-        let i8_dot_detected = has_i8_dot;
-        let has_i8_dot = has_i8_dot && vkcfg.i8_dot;
+        // Packed i8 dot (dp4a): requires extension, feature bit, AND hardware acceleration
+        // (`integerDotProduct4x8BitPackedSignedAccelerated`) — software-emulated paths are slower
+        // than native float and are treated as unavailable.
+        let i8_dot_detected = crate::caps::i8_dot_available(
+            has_i8_dot_ext,
+            intdot_feat.shader_integer_dot_product != 0,
+            device_probe.dot4x8_signed_accelerated,
+        );
+        let has_i8_dot = i8_dot_detected && vkcfg.i8_dot;
         // INFR_CM_8X8=1 outcome notice (once, at device init): the tester A/B knob must be loud
         // about whether it actually engaged — on RADV (16x16x16 enumerated) or any device without
         // an 8x8x16 f16 config it changes NOTHING, and the kernel set stays identical.
@@ -3681,12 +3681,7 @@ impl VulkanBackend {
         // The int8 dp4a decode GEMVs (native_mmv.comp, native_mmv_mrow.comp, native_mmv_id_q4_k.comp,
         // mul_mat_vec_q.comp's dotPacked builtins) compile to SPIR-V with the DotProduct /
         // DotProductInput4x8BitPacked capabilities, which VUID-VkShaderModuleCreateInfo-pCode-08740
-        // requires `shaderIntegerDotProduct` to be enabled on the DEVICE for — not just detected.
-        // This was previously probed into `caps.i8_dot` (detection-only, per an now-stale comment
-        // claiming no shader used the builtin yet) but never actually enabled, so vkCreateShaderModule
-        // for those kernels violated the VUID on any driver that validates it (reproduced on the
-        // 7900 XTX under validation layers with an 8B model, which is wide enough to select the mmv
-        // dp4a tier — the small model's shapes never hit it, hence the bug staying latent).
+        // requires `shaderIntegerDotProduct` to be enabled on the DEVICE when `has_i8_dot` is true.
         if has_i8_dot {
             ext_ptrs.push(c"VK_KHR_shader_integer_dot_product".as_ptr());
         }

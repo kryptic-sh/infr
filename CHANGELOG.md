@@ -86,6 +86,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan `Q8_0`, `Q4_0`, and `Q4_1` int8 cooperative-matrix prefill GEMM
+  (`FMT_Q8_0`, `FMT_Q4_0`, `FMT_Q4_1` in `kq_stage.glsl` /
+  `native_gemm_i8cm_kq.comp`)**: adds the 12
+  `native_gemm_i8cm_{q8_0,q4_0,q4_1}_{l,m}{,_gfx12}` SPIR-V builds (`Q8_0`
+  34-byte and `Q4_0` 18-byte symmetric 2-byte-aligned blocks via `read8` +
+  `join8` + `half16`, with carry-free SWAR `(q - 8)` for `Q4_0`; `Q4_1` 20-byte
+  word-aligned asymmetric blocks with `+m` in `Bmin`); wired into
+  `i8cm_kq_choice` (32-element block alignment with `_l` fallback on odd
+  64-multiples of `k`) and `Recorder::matmul_i8cm_kq` (RX 7900 XTX, AMD Windows
+  2.0.353, 3-round ABBAAB on `unsloth/Qwen3-1.7B-GGUF`: `Q8_0` `pp512@d0`
+  7,364.1 → 12,352.3 t/s, +67.7%, `pp512@16k` 2,436.7 → 2,801.5 t/s, +15.0%;
+  `Q4_0` `pp512@d0` 7,199.8 → 11,883.9 t/s, +65.1%, `pp512@16k` 2,429.7 →
+  2,783.9 t/s, +14.6%; `Q4_1` `pp512@d0` 6,360.4 → 11,285.9 t/s, +77.4%,
+  `pp512@16k` 2,308.4 → 2,760.7 t/s, +19.6%).
 - **Verified integrated AMD RDNA2 (AMD Windows) short-turn Vulkan tuning rows
   (`amd-proprietary-rdna2-integrated-mrow-int8-small` and
   `amd-proprietary-rdna2-integrated-attn-depth-short`)**: enables

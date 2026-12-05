@@ -1269,12 +1269,12 @@ impl VulkanBackend {
     }
 }
 
-/// The int8 cooperative-matrix K-quant / `Q2_0` prefill GEMM tile for a Linear
-/// (`native_gemm_i8cm_kq.comp`), or `None` when the shape is off every tile and the f16 coopmat
-/// GEMM takes it. The caller has already checked the device (`VulkanBackend::i8cm_kq_ready`). The
-/// large tile reuses each staged block across four times the outputs of the medium one, so it wins
-/// once its grid alone fills the device; below that the medium tile's fourfold grid is what keeps
-/// the CUs busy.
+/// The int8 cooperative-matrix K-quant / `Q2_0` / legacy (`Q8_0`, `Q4_0`, `Q4_1`) prefill GEMM
+/// tile for a Linear (`native_gemm_i8cm_kq.comp`), or `None` when the shape is off every tile and
+/// the f16 coopmat GEMM takes it. The caller has already checked the device
+/// (`VulkanBackend::i8cm_kq_ready`). The large tile reuses each staged block across four times the
+/// outputs of the medium one, so it wins once its grid alone fills the device; below that the
+/// medium tile's fourfold grid is what keeps the CUs busy.
 fn i8cm_kq_choice(
     dt: infr_core::DType,
     m: usize,
@@ -1285,10 +1285,11 @@ fn i8cm_kq_choice(
     l_fill_per_cu: usize,
 ) -> Option<crate::gemm::I8cmTile> {
     use crate::gemm::I8cmTile;
-    use infr_core::DType::{Q2_0, Q4K, Q5K, Q6K};
+    use infr_core::DType::{Q2_0, Q4K, Q4_0, Q4_1, Q5K, Q6K, Q8_0};
     let align = match dt {
         Q4K | Q5K | Q6K => 256,
         Q2_0 => 64,
+        Q8_0 | Q4_0 | Q4_1 => 32,
         _ => return None,
     };
     if !in_f.is_multiple_of(align) || !w_off.is_multiple_of(align) {
@@ -9887,7 +9888,7 @@ mod tests {
     #[test]
     fn i8cm_kq_choice_picks_by_fill_and_shape() {
         use crate::gemm::I8cmTile::{L, M};
-        use infr_core::DType::{Q2_0, Q4K, Q5K, Q6K, Q8_0};
+        use infr_core::DType::{Q2_0, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q6K, Q8_0};
         const CU: u32 = 96;
         // The large tile's fill per CU, as the 7900 XTX resolves it.
         let l = crate::tuning::tests::fixture_tuning("rx7900xtx-amdwin").i8cm_kq_l_fill_per_cu;
@@ -9905,11 +9906,22 @@ mod tests {
         assert_eq!(i8cm_kq_choice(Q2_0, 128, 192, 128, 64, CU, l), Some(L));
         assert_eq!(i8cm_kq_choice(Q2_0, 128, 192, 64, 0, CU, l), None);
         assert_eq!(i8cm_kq_choice(Q2_0, 128, 256, 128, 32, CU, l), None);
+        // Legacy 32-element formats (Q8_0, Q4_0, Q4_1): 32-element block alignment accepts odd
+        // 32-multiple w_off (32); odd 64-multiple k (192) falls back to L (BK_STEP=2); odd
+        // 32-multiple k (96) is off both tiles and returns None.
+        for dt in [Q8_0, Q4_0, Q4_1] {
+            assert_eq!(i8cm_kq_choice(dt, 512, 2048, 12288, 0, CU, l), Some(L));
+            assert_eq!(i8cm_kq_choice(dt, 512, 2048, 2048, 0, CU, l), Some(M));
+            assert_eq!(i8cm_kq_choice(dt, 128, 256, 64, 32, CU, l), Some(M));
+            assert_eq!(i8cm_kq_choice(dt, 128, 192, 128, 32, CU, l), Some(L));
+            assert_eq!(i8cm_kq_choice(dt, 128, 192, 64, 0, CU, l), None);
+            assert_eq!(i8cm_kq_choice(dt, 128, 96, 128, 0, CU, l), None);
+        }
         // The threshold scales with the device.
         assert_eq!(i8cm_kq_choice(Q4K, 512, 2048, 2048, 0, 32, l), Some(L));
         // A width the large tile cannot cover takes the medium one even when it would fill.
         assert_eq!(i8cm_kq_choice(Q4K, 4096, 2048, 64 * 401, 0, CU, l), Some(M));
-        assert_eq!(i8cm_kq_choice(Q8_0, 512, 2048, 2048, 0, CU, l), None);
+        assert_eq!(i8cm_kq_choice(Q5_0, 512, 2048, 2048, 0, CU, l), None);
         assert_eq!(i8cm_kq_choice(Q4K, 512, 2080, 2048, 0, CU, l), None);
         assert_eq!(i8cm_kq_choice(Q4K, 512, 2048, 2048, 128, CU, l), None);
         assert_eq!(i8cm_kq_choice(Q4K, 512, 2048, 2016, 0, CU, l), None);

@@ -336,7 +336,15 @@ mod tests {
             return;
         }
         let fx = Fixture::new(be);
-        for dt in [DType::Q4K, DType::Q5K, DType::Q6K, DType::Q2_0] {
+        for dt in [
+            DType::Q4K,
+            DType::Q5K,
+            DType::Q6K,
+            DType::Q2_0,
+            DType::Q8_0,
+            DType::Q4_0,
+            DType::Q4_1,
+        ] {
             let (wbuf, w_host, mins) = fx.weights(dt);
             let w_addr = wbuf.device_addr().expect("weights carry a device address");
             let outs: Vec<Vec<f32>> = [I8cmTile::L, I8cmTile::M]

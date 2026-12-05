@@ -2583,10 +2583,10 @@ fn main() {
             "native_gemm_i8cm_q8_0_rowscale",
             &["-DROW_SCALE"],
         ),
-        // int8 coopmat (WMMA) prefill GEMM for the K-quants, weight read by device address
-        // (native_gemm_i8cm_kq.comp; adapter.rs `i8cm_kq_ok`). Two tiles per format: `_l`
-        // (128 tokens x 128 rows, 512 threads) for grids that fill the device, `_m` (64 x 64,
-        // 128 threads) for the narrower ones.
+        // int8 coopmat (WMMA) prefill GEMM for the K-quants, Q2_0 and legacy 32-element formats
+        // (Q8_0, Q4_0, Q4_1), weight read by device address (native_gemm_i8cm_kq.comp; adapter.rs
+        // `i8cm_kq_choice`). Two tiles per format: `_l` (128 tokens x 128 rows, 512 threads) for
+        // grids that fill the device, `_m` (64 x 64, 128 threads) for the narrower ones.
         (
             "native_gemm_i8cm_kq",
             "native_gemm_i8cm_q4k_l",
@@ -2662,6 +2662,66 @@ fn main() {
             "native_gemm_i8cm_q2_0_m",
             &[
                 "-DFMT_Q2_0",
+                "-DTILE_BT=64u",
+                "-DTILE_BW=64u",
+                "-DTILE_BKS=4u",
+            ],
+        ),
+        (
+            "native_gemm_i8cm_kq",
+            "native_gemm_i8cm_q8_0_l",
+            &[
+                "-DFMT_Q8_0",
+                "-DTILE_BT=128u",
+                "-DTILE_BW=128u",
+                "-DTILE_BKS=2u",
+            ],
+        ),
+        (
+            "native_gemm_i8cm_kq",
+            "native_gemm_i8cm_q8_0_m",
+            &[
+                "-DFMT_Q8_0",
+                "-DTILE_BT=64u",
+                "-DTILE_BW=64u",
+                "-DTILE_BKS=4u",
+            ],
+        ),
+        (
+            "native_gemm_i8cm_kq",
+            "native_gemm_i8cm_q4_0_l",
+            &[
+                "-DFMT_Q4_0",
+                "-DTILE_BT=128u",
+                "-DTILE_BW=128u",
+                "-DTILE_BKS=2u",
+            ],
+        ),
+        (
+            "native_gemm_i8cm_kq",
+            "native_gemm_i8cm_q4_0_m",
+            &[
+                "-DFMT_Q4_0",
+                "-DTILE_BT=64u",
+                "-DTILE_BW=64u",
+                "-DTILE_BKS=4u",
+            ],
+        ),
+        (
+            "native_gemm_i8cm_kq",
+            "native_gemm_i8cm_q4_1_l",
+            &[
+                "-DFMT_Q4_1",
+                "-DTILE_BT=128u",
+                "-DTILE_BW=128u",
+                "-DTILE_BKS=2u",
+            ],
+        ),
+        (
+            "native_gemm_i8cm_kq",
+            "native_gemm_i8cm_q4_1_m",
+            &[
+                "-DFMT_Q4_1",
                 "-DTILE_BT=64u",
                 "-DTILE_BW=64u",
                 "-DTILE_BKS=4u",

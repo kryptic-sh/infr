@@ -896,6 +896,83 @@ fn kq_warp_gemv(
     )
 }
 
+/// Dispatch arm for the 1-warp int8 dp4a `Q2_0` GEMV (`mmv_mw.q2_warp`): decode (`m == 1`) or
+/// bit-identical multi-row MTP-verify twin (`mtp_verify && m <= MROW16_BAND.max_m`), carrying the
+/// active [`crate::gemm::Q2WarpMode`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Q2Warp {
+    Decode(crate::gemm::Q2WarpMode),
+    Verify(crate::gemm::Q2WarpMode),
+}
+
+/// Whether a `Linear` of `m` rows takes the 1-warp int8 dp4a `Q2_0` GEMV
+/// (`native_mmv_q2_warp.comp` / `native_mmv_q2_warp_mrow.comp`), and which arm. One predicate
+/// gates both decode and MTP-verify so the two streams stay bit-identical row for row.
+#[allow(clippy::too_many_arguments)]
+fn q2_warp_choice(
+    caps: &infr_core::backend::Capabilities,
+    vk: &infr_core::config::VulkanCfg,
+    t: &crate::tuning::Tuning,
+    dt: infr_core::DType,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    w_off: usize,
+    mtp_verify: bool,
+    moe_float: bool,
+    breaches: bool,
+) -> Option<Q2Warp> {
+    let mode = t.mmv_q2_warp;
+    mode.outputs_per_wg()?;
+    let shape_ok = dt == infr_core::DType::Q2_0
+        && caps.i8_dot
+        && vk.mmv
+        && t.mmv_decode_int8(dt)
+        && !moe_float
+        && in_f.is_multiple_of(64)
+        && w_off.is_multiple_of(64)
+        && in_f.saturating_mul(out_f) >= t.mmv_mw_min_elems
+        && !breaches
+        && crate::gemm::native_mmv_q2_warp_spv(mode, false).is_some()
+        && crate::gemm::native_mmv_q2_warp_mrow_spv(mode).is_some();
+    if !shape_ok {
+        None
+    } else if m == 1 {
+        Some(Q2Warp::Decode(mode))
+    } else if mtp_verify && m <= MROW_BANDS[MROW16_BAND].max_m {
+        Some(Q2Warp::Verify(mode))
+    } else {
+        None
+    }
+}
+
+/// [`q2_warp_choice`] for a `Linear` on `be_`.
+fn q2_warp_gemv(
+    be_: &VulkanBackend,
+    graph: &Graph,
+    dt: infr_core::DType,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    w_off: usize,
+) -> Option<Q2Warp> {
+    let vk = &be_.cfg().kernels.vulkan;
+    let breaches = crate::recorder::bda_weight_breaches(dt, in_f, out_f, vk);
+    q2_warp_choice(
+        be_.caps(),
+        vk,
+        be_.tuning(),
+        dt,
+        m,
+        in_f,
+        out_f,
+        w_off,
+        graph.mtp_verify,
+        moe_decode_float(be_, graph),
+        breaches,
+    )
+}
+
 /// The tuning parameter `mmv_mw.moe_float` on a graph with routed experts (an `Op::MoeFfn`): every
 /// one-row `Linear` of it, and an MTP verify batch's (which must score as one row does), then skips
 /// the int8 decode GEMVs, exactly as `mmv_mw.decode_int8 = false` makes every graph do. Off,
@@ -1712,6 +1789,38 @@ fn lower_op(
                     }
                     if kq_fma_gemv(be_, graph, dt, 1, in_f, out_f, 0) == Some(KqFma::Decode) {
                         rec.linear_kq_fma(dt, w, 0, xb, Some(rr), yf, in_f, out_f);
+                        return Ok(());
+                    }
+                    if let Some(Q2Warp::Decode(mode)) =
+                        q2_warp_gemv(be_, graph, dt, 1, in_f, out_f, 0)
+                    {
+                        let nblk = in_f / 32;
+                        let qa = pooled(pool, be_, "mmv_qa", in_f)?;
+                        let dact = pooled(pool, be_, "mmv_dact", nblk * 2)?;
+                        let sact = pooled(pool, be_, "mmv_sact", nblk * 2)?;
+                        rec.quant_q8(
+                            xb,
+                            pool[&qa].as_ref(),
+                            pool[&dact].as_ref(),
+                            pool[&sact].as_ref(),
+                            1,
+                            in_f,
+                        );
+                        let arena_addr = w.device_addr().expect(
+                            "resident-BDA weight: linear_mmv_q2_warp_mode_at requires a u64 BDA \
+                             device address",
+                        );
+                        rec.linear_mmv_q2_warp_mode_at(
+                            arena_addr,
+                            0,
+                            pool[&qa].as_ref(),
+                            pool[&dact].as_ref(),
+                            Some(rr),
+                            yf,
+                            in_f,
+                            out_f,
+                            mode,
+                        );
                         return Ok(());
                     }
                     // The int8 decode GEMV takes precedence where `mmv_mw_choice` offers it;
@@ -6783,6 +6892,26 @@ fn prefill_is_f32_only(t: NcTier<'_>, graph: &Graph) -> bool {
                 return true;
             }
             let dt = graph.desc(*weight).dtype;
+            // `quant_linear` dispatches the int8 `native_mmv_q2_warp_mrow` verify twin ahead of
+            // `mrow_arm`, including shapes where `mrow_arm` returns `F32` (e.g. `m = 2 < min_m`) or
+            // `None` (e.g. `m = 9..=16` past `m16_wide_out_f_max`).
+            if q2_warp_choice(
+                t.caps,
+                t.vk,
+                t.tuning,
+                dt,
+                m,
+                in_f,
+                out_f,
+                w_off,
+                graph.mtp_verify,
+                t.tuning.mmv_mw_moe_float && graph.has_routed_experts(),
+                crate::recorder::bda_weight_breaches(dt, in_f, out_f, t.vk),
+            )
+            .is_some()
+            {
+                return false;
+            }
             match mrow_arm(t, graph, dt, m, in_f, out_f) {
                 // The routing sends this row to the int8 multi-row GEMV: the phase is not f32.
                 Some(MrowArm::Int8) => return false,
@@ -6981,6 +7110,67 @@ fn quant_linear(
             }
             None => {}
         }
+    }
+    match q2_warp_gemv(be_, graph, dt, m, in_f, out_f, w_off) {
+        Some(Q2Warp::Decode(mode)) => {
+            let nblk = in_f / 32;
+            let qa = pooled(pool, be_, "mmv_qa", in_f)?;
+            let dact = pooled(pool, be_, "mmv_dact", nblk * 2)?;
+            let sact = pooled(pool, be_, "mmv_sact", nblk * 2)?;
+            if memo_prev != Some((*x, 1, in_f, "mmv")) {
+                rec.quant_q8(
+                    xb,
+                    pool[&qa].as_ref(),
+                    pool[&dact].as_ref(),
+                    pool[&sact].as_ref(),
+                    1,
+                    in_f,
+                );
+            }
+            *mmv_memo = Some((*x, 1, in_f, "mmv"));
+            rec.linear_mmv_q2_warp_mode_at(
+                w.addr,
+                w_off,
+                pool[&qa].as_ref(),
+                pool[&dact].as_ref(),
+                None,
+                y,
+                in_f,
+                out_f,
+                mode,
+            );
+            return Ok(());
+        }
+        Some(Q2Warp::Verify(mode)) => {
+            let nblk = in_f / 32;
+            let qa = pooled(pool, be_, "mmvr_qa", m * in_f)?;
+            let dact = pooled(pool, be_, "mmvr_dact", m * nblk * 2)?;
+            let sact = pooled(pool, be_, "mmvr_sact", m * nblk * 2)?;
+            if memo_prev != Some((*x, m, in_f, "mmvr")) {
+                rec.quant_q8(
+                    xb,
+                    pool[&qa].as_ref(),
+                    pool[&dact].as_ref(),
+                    pool[&sact].as_ref(),
+                    m,
+                    in_f,
+                );
+            }
+            *mmv_memo = Some((*x, m, in_f, "mmvr"));
+            rec.linear_mmv_q2_warp_mrow_mode_at(
+                w.addr,
+                w_off,
+                pool[&qa].as_ref(),
+                pool[&dact].as_ref(),
+                y,
+                m,
+                in_f,
+                out_f,
+                mode,
+            );
+            return Ok(());
+        }
+        None => {}
     }
     // The multi-row GEMVs index the weight in u32 and are not chunked, so a weight past the
     // addressing cap leaves this tier for the chunked per-row GEMV (`mrow_arm` declines it).
@@ -9561,6 +9751,130 @@ mod tests {
         }
     }
 
+    /// `mmv_mw.q2_warp` shares one decode+MTP-verify predicate (`q2_warp_choice`) across every
+    /// mode (`off`/`nr2`/`k16_nr1`/`k16_nr2`), dtype, `decode_int8`, `moe_float`, `min_elems`,
+    /// 64-element `in_f`/`w_off` alignment, and `breaches` combination.
+    #[test]
+    fn q2_warp_decode_and_verify_share_one_choice() {
+        use crate::gemm::Q2WarpMode;
+        use infr_core::DType::{Q2_0, Q4K, Q6K, Q8_0};
+        let dot = infr_core::backend::Capabilities {
+            i8_dot: true,
+            ..Default::default()
+        };
+        let no_dot = infr_core::backend::Capabilities::default();
+        let vk = infr_core::config::VulkanCfg::default();
+        let mut vk_no_mmv = vk.clone();
+        vk_no_mmv.mmv = false;
+        let max_verify = MROW_BANDS[MROW16_BAND].max_m;
+
+        for (mode_str, want_mode) in [
+            ("off", Q2WarpMode::Off),
+            ("nr2", Q2WarpMode::Nr2),
+            ("k16_nr1", Q2WarpMode::K16Nr1),
+            ("k16_nr2", Q2WarpMode::K16Nr2),
+        ] {
+            let t = crate::tuning::tests::fixture_tuning_env(
+                "unknown",
+                &[(
+                    "INFR_TUNE",
+                    &format!("mmv_mw.q2_warp={mode_str},mmv_mw.min_elems=4096"),
+                )],
+            );
+            assert_eq!(t.mmv_q2_warp, want_mode);
+
+            for dt in [Q2_0, Q4K, Q6K, Q8_0] {
+                for (in_f, out_f) in [(64usize, 64usize), (64, 32), (96, 64), (192, 65)] {
+                    for w_off in [0usize, 64, 32] {
+                        for moe_float in [false, true] {
+                            for breaches in [false, true] {
+                                let takes = want_mode != Q2WarpMode::Off
+                                    && dt == Q2_0
+                                    && in_f.is_multiple_of(64)
+                                    && w_off.is_multiple_of(64)
+                                    && in_f * out_f >= 4096
+                                    && !moe_float
+                                    && !breaches;
+                                let what = format!(
+                                    "mode={mode_str} {dt:?} {in_f}x{out_f} w_off={w_off} \
+                                     moe_float={moe_float} breaches={breaches}"
+                                );
+                                let decode = q2_warp_choice(
+                                    &dot, &vk, &t, dt, 1, in_f, out_f, w_off, false, moe_float,
+                                    breaches,
+                                );
+                                assert_eq!(
+                                    decode,
+                                    takes.then_some(Q2Warp::Decode(want_mode)),
+                                    "{what}"
+                                );
+                                assert_eq!(
+                                    q2_warp_choice(
+                                        &dot, &vk, &t, dt, 1, in_f, out_f, w_off, true, moe_float,
+                                        breaches,
+                                    ),
+                                    decode,
+                                    "{what}"
+                                );
+                                for m in 2..=max_verify + 2 {
+                                    let verify = q2_warp_choice(
+                                        &dot, &vk, &t, dt, m, in_f, out_f, w_off, true, moe_float,
+                                        breaches,
+                                    );
+                                    let want = (takes && m <= max_verify)
+                                        .then_some(Q2Warp::Verify(want_mode));
+                                    assert_eq!(verify, want, "{what} m={m}");
+                                    assert_eq!(
+                                        q2_warp_choice(
+                                            &dot, &vk, &t, dt, m, in_f, out_f, w_off, false,
+                                            moe_float, breaches,
+                                        ),
+                                        None,
+                                        "{what} m={m}: ordinary prefill took q2_warp verify"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // `decode_int8@q2_0=false`, `!caps.i8_dot`, and `!vk.mmv` decline both decode and verify.
+        let t_nr2 = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[("INFR_TUNE", "mmv_mw.q2_warp=nr2,mmv_mw.min_elems=0")],
+        );
+        let t_q2_off = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[(
+                "INFR_TUNE",
+                "mmv_mw.q2_warp=nr2,mmv_mw.min_elems=0,mmv_mw.decode_int8@q2_0=false",
+            )],
+        );
+        assert_eq!(t_nr2.mmv_q2_warp, Q2WarpMode::Nr2);
+        for (m, mtp) in [(1usize, false), (4, true)] {
+            assert!(
+                q2_warp_choice(&dot, &vk, &t_nr2, Q2_0, m, 256, 64, 0, mtp, false, false).is_some()
+            );
+            assert_eq!(
+                q2_warp_choice(&dot, &vk, &t_q2_off, Q2_0, m, 256, 64, 0, mtp, false, false),
+                None,
+                "m={m}: decode_int8@q2_0=false must decline q2_warp"
+            );
+            assert_eq!(
+                q2_warp_choice(&no_dot, &vk, &t_nr2, Q2_0, m, 256, 64, 0, mtp, false, false),
+                None,
+                "m={m}: !caps.i8_dot must decline q2_warp"
+            );
+            assert_eq!(
+                q2_warp_choice(&dot, &vk_no_mmv, &t_nr2, Q2_0, m, 256, 64, 0, mtp, false, false),
+                None,
+                "m={m}: !vk.mmv must decline q2_warp"
+            );
+        }
+    }
+
     /// The rows-batched tier covers at most `ATTN_MROWS_CHUNK * ATTN_MAX_CHUNKS` keys; one key
     /// more leaves it (to per-row split-K), with or without the opt-in, while every other
     /// condition is held where it admits the tier.
@@ -10440,6 +10754,71 @@ mod tests {
             Some(MrowArm::F32)
         );
         assert!(prefill_is_f32_only(t, &g));
+    }
+
+    /// `prefill_is_f32_only` must return `false` whenever `q2_warp_choice` routes a `Q2_0`
+    /// `mtp_verify` Linear to int8 `native_mmv_q2_warp_mrow`, even when `mrow_arm` returns `F32`
+    /// (`m = 2 < mmv_mrow.min_m`) or `None` (`m = 9..=16` past `m16_wide_out_f_max`), and return
+    /// `true` on the same graphs when `mmv_mw.q2_warp = off`.
+    #[test]
+    fn q2_warp_verify_refuses_f32_only_prefill() {
+        let caps = nc_caps(true);
+        let vk = infr_core::config::VulkanCfg::default();
+        let off = crate::tuning::tests::fixture_tuning("unknown");
+        let nr2 = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[("INFR_TUNE", "mmv_mw.q2_warp=nr2")],
+        );
+
+        // Case 1: `mrow_arm` returns `Some(MrowArm::F32)` (`m = 2 < min_m = 3`), while
+        // `q2_warp_choice` fires on `mtp_verify = true` (`4M >= mmv_mw.min_elems = 2M`).
+        let mut g_m2 = prefill_graph(&[(DType::Q2_0, 2, 2048, 2048)]);
+        g_m2.mtp_verify = true;
+        let t_off = nc_tier(&caps, &vk, &off);
+        let t_nr2 = nc_tier(&caps, &vk, &nr2);
+        assert_eq!(
+            mrow_arm(t_off, &g_m2, DType::Q2_0, 2, 2048, 2048),
+            Some(MrowArm::F32)
+        );
+        assert!(prefill_is_f32_only(t_off, &g_m2));
+        assert_eq!(
+            mrow_arm(t_nr2, &g_m2, DType::Q2_0, 2, 2048, 2048),
+            Some(MrowArm::F32)
+        );
+        assert!(!prefill_is_f32_only(t_nr2, &g_m2));
+        // Ordinary prefill (`mtp_verify = false`) never takes `q2_warp`.
+        g_m2.mtp_verify = false;
+        assert!(prefill_is_f32_only(t_nr2, &g_m2));
+
+        // Case 2: `mrow_arm` returns `None` (`m = 12`, `out_f = 12288 > m16_wide_out_f_max = 8192`),
+        // with `mmq_fallback = false` so only `q2_warp_choice` distinguishes int8 vs f32.
+        let off_cap = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[("INFR_TUNE", "mmv_mrow.m16_wide_out_f_max=8192")],
+        );
+        let k16_cap = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[(
+                "INFR_TUNE",
+                "mmv_mw.q2_warp=k16_nr1,mmv_mrow.m16_wide_out_f_max=8192",
+            )],
+        );
+        let mut vk_no_mmq = vk.clone();
+        vk_no_mmq.mmq_fallback = false;
+        let mut g_m12 = prefill_graph(&[(DType::Q2_0, 12, 2048, 12288)]);
+        g_m12.mtp_verify = true;
+        let t_off_nommq = nc_tier(&caps, &vk_no_mmq, &off_cap);
+        let t_k16_nommq = nc_tier(&caps, &vk_no_mmq, &k16_cap);
+        assert_eq!(
+            mrow_arm(t_off_nommq, &g_m12, DType::Q2_0, 12, 2048, 12288),
+            None
+        );
+        assert!(prefill_is_f32_only(t_off_nommq, &g_m12));
+        assert_eq!(
+            mrow_arm(t_k16_nommq, &g_m12, DType::Q2_0, 12, 2048, 12288),
+            None
+        );
+        assert!(!prefill_is_f32_only(t_k16_nommq, &g_m12));
     }
 
     /// `mrow_arm` honors `mmv_mrow.min_elems`, `mmv_mrow.min_m`, `mmv_mrow.max_out_f`,

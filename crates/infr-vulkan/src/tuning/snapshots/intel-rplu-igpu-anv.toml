@@ -1,6 +1,6 @@
 device = "Intel(R) Graphics (RPL-U) (IntelXe1, INTEL_OPEN_SOURCE_MESA, integrated)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=true device_id=0xa721 cu=0 subgroup=8-32 driver_version=0x6803001"
-hash = "ff9e08c6"
+hash = "abb7cd10"
 rows = [
   "intel-xe-lp-anv-integrated-mmq-lo [class row, maintainer] sets gemm.mmq_lo",
   "intel-xe-lp-anv-integrated-no-dp4a-kq [class row, maintainer] sets gemm.dp4a_kq",
@@ -11,6 +11,7 @@ rows = [
   "intel-xe-lp-anv-integrated-gemv-kq-warp [class row, maintainer] sets gemv.kq_warp",
   "intel-xe-lp-anv-integrated-gemm-mmq-wide [class row, maintainer] sets gemm.mmq_wide",
   "intel-xe-lp-anv-integrated-submit-ubatch-rows [class row, maintainer] sets submit.ubatch_rows",
+  "intel-xe-lp-anv-integrated-mmv-q2-warp [class row, maintainer] sets mmv_mw.q2_warp",
 ]
 
 [params]
@@ -48,6 +49,7 @@ rows = [
 "mmv_mw.decode_int8@q2_0" = { value = "true", source = "default" }
 "mmv_mw.moe_float" = { value = "true", source = "default" }
 "mmv_mw.min_elems" = { value = "0", source = "row intel-xe-lp-anv-integrated-mmv-mw-min-elems" }
+"mmv_mw.q2_warp" = { value = "nr2", source = "row intel-xe-lp-anv-integrated-mmv-q2-warp" }
 "mmv_mrow.min_elems" = { value = "0", source = "row intel-xe-lp-anv-integrated-mrow-int8-small" }
 "mmv_mrow.min_m" = { value = "2", source = "row intel-xe-lp-anv-integrated-mrow-int8-small" }
 "mmv_mrow.max_out_f" = { value = "65536", source = "default" }

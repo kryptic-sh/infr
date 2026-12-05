@@ -1,0 +1,206 @@
+#version 460
+// 1-warp (local_size_x = 32), zero-barrier (when gl_NumSubgroups == 1, or gl_SubgroupSize >= 16
+// under -DK16), low-register int8 dp4a Q2_0 decode GEMV:
+//   y = x·Wᵀ (or y = res + x·Wᵀ under -DUSE_RES)
+// on pre-quantized int8 activations (qa/dact from quant_q8; Q2_0 is symmetric, so sact is unused).
+//
+// Two K-reduction geometries sharing the exact same branchless aligned NW/NW2 weight-load and
+// on-the-fly unpack + dp4a inner loop (1 lane per 32-element half-block):
+//   - Default (32 K-lanes/output): all 32 lanes cooperate on NR output rows (1024 elems/step),
+//     reduced via subgroupAdd (+ shared combine when gl_NumSubgroups > 1).
+//   - -DK16 (2×16 K-lanes/output): two independent 16-lane clusters each handle NR output rows
+//     (2*NR outputs/WG, 512 elems/step per cluster = 144 contiguous bytes/half-warp), reduced via
+//     subgroupClusteredAdd(..., 16u) with zero barrier when gl_SubgroupSize >= 16 (SIMD8 fallback
+//     uses shared memory + 1 barrier).
+// -DNR=1 | -DNR=2 (default), optional -DK16, optional -DUSE_RES.
+// Requires in_f % 64 == 0 && w_base % 64 == 0.
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#ifdef K16
+#extension GL_KHR_shader_subgroup_clustered : require
+#endif
+#include "wave64.glsl"
+
+#ifndef NR
+#define NR 2
+#endif
+
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+layout(push_constant) uniform PC {
+    uint in_f; uint out_f; uint w_base; uint arena_lo; uint arena_hi;
+} pc;
+layout(binding = 0) readonly buffer QA { uvec4 qa4[]; };       // int8 activations [in_f/16]
+layout(binding = 1) readonly buffer DA { float16_t dact[]; };  // per-32-elem scale [in_f/32]
+#ifdef USE_RES
+layout(binding = 2) readonly buffer RB { float res[]; };
+#endif
+layout(binding = 3) writeonly buffer YB { float y[]; };
+
+#include "native_weight_addr.glsl"
+#define NW(i) arena_word(i)
+
+#ifdef K16
+shared float red[2u * uint(NR) * 2u]; // SIMD8 fallback partials (used only when gl_SubgroupSize < 16u)
+#else
+shared float red[NR * 4u]; // per-subgroup partials when gl_NumSubgroups > 1u (e.g. SIMD8/SIMD16)
+#endif
+
+// SWAR unpack of 4 sequential 2-bit Q2_0 codes in low byte of `b` into 4 signed int8 lanes
+// representing (q - 1) in {-1, 0, +1, +2}: (q + 127) ^ 128 is borrow-free per byte lane.
+int unpack_q2(uint b) {
+    uint x = b & 0xFFu;
+    uint t = (x | (x << 12u)) & 0x000F000Fu;
+    uint q = (t | (t << 6u)) & 0x03030303u;
+    return int((q + 0x7F7F7F7Fu) ^ 0x80808080u);
+}
+
+void main() {
+    w_addr = arena_base(pc.arena_lo, pc.arena_hi);
+    uint tid = gl_LocalInvocationIndex;
+    uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+#ifdef K16
+    uint cl = tid >> 4u;
+    uint sl = tid & 15u;
+    uint wg_o0 = wg * 2u * uint(NR);
+    if (wg_o0 >= pc.out_f) { return; } // workgroup-uniform early exit
+    uint o0 = (wg * 2u + cl) * uint(NR);
+#else
+    uint o0 = wg * uint(NR);
+    if (o0 >= pc.out_f) { return; }
+#endif
+
+    uint nsub = pc.in_f / 32u;
+    uint nblk = pc.in_f / 64u;
+
+    // Clamp tail rows to the last valid row so no weight load reads past the tensor; tail rows are
+    // never written.
+    uint rb[NR];
+    precise float acc[NR];
+    [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+        uint row = min(o0 + r, pc.out_f - 1u);
+        rb[r] = (pc.w_base / 64u + row * nblk) * 18u;
+        acc[r] = 0.0;
+    }
+
+#ifdef K16
+    for (uint s = sl; s < nsub; s += 16u) {
+#else
+    for (uint s = tid; s < nsub; s += 32u) {
+#endif
+        uint blk = s >> 1u;
+        uint half_off = (s & 1u) << 3u;
+        uint sbb = blk * 18u;
+
+        uvec4 a0 = qa4[s * 2u];
+        uvec4 a1 = qa4[s * 2u + 1u];
+        float da = float(dact[s]);
+
+        uint dws[NR];
+        uvec2 qvs[NR];
+        uint qts[NR];
+        [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+            uint bd = rb[r] + sbb;
+            bool odd = (bd & 2u) != 0u;
+            uint qoff = bd + 2u + half_off;
+            uint qwb = qoff >> 2u;
+            dws[r] = NW(bd >> 2u);
+            qvs[r] = NW2(qwb);
+            qts[r] = NW(odd ? qwb : (qwb + 2u));
+        }
+
+        [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+            bool odd = ((rb[r] + sbb) & 2u) != 0u;
+            float d = unpackHalf2x16(odd ? (dws[r] >> 16u) : dws[r]).x;
+            uvec2 qv = qvs[r];
+            uint qt = qts[r];
+            uint w0 = odd ? qv.x : ((qv.x >> 16u) | (qv.y << 16u));
+            uint w1 = odd ? qv.y : ((qv.y >> 16u) | (qt << 16u));
+            int dp = 0;
+            dp += dotPacked4x8EXT(unpack_q2(w0), int(a0.x));
+            dp += dotPacked4x8EXT(unpack_q2(w0 >> 8u), int(a0.y));
+            dp += dotPacked4x8EXT(unpack_q2(w0 >> 16u), int(a0.z));
+            dp += dotPacked4x8EXT(unpack_q2(w0 >> 24u), int(a0.w));
+            dp += dotPacked4x8EXT(unpack_q2(w1), int(a1.x));
+            dp += dotPacked4x8EXT(unpack_q2(w1 >> 8u), int(a1.y));
+            dp += dotPacked4x8EXT(unpack_q2(w1 >> 16u), int(a1.z));
+            dp += dotPacked4x8EXT(unpack_q2(w1 >> 24u), int(a1.w));
+
+            precise float scale = d * da;
+            precise float term = scale * float(dp);
+            acc[r] += term;
+        }
+    }
+
+#ifdef K16
+    if (gl_SubgroupSize >= 16u) {
+        [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+            float sum = subgroupClusteredAdd(acc[r], 16u);
+            if (sl == 0u && o0 + r < pc.out_f) {
+#ifdef USE_RES
+                y[o0 + r] = res[o0 + r] + sum;
+#else
+                y[o0 + r] = sum;
+#endif
+            }
+        }
+    } else {
+        [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+            float s8 = subgroupAdd(acc[r]);
+            if (subgroupElect()) {
+                red[(cl * uint(NR) + r) * 2u + (sl >> 3u)] = s8;
+            }
+        }
+        barrier();
+        if (sl == 0u) {
+            [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+                if (o0 + r < pc.out_f) {
+                    float sum = red[(cl * uint(NR) + r) * 2u]
+                              + red[(cl * uint(NR) + r) * 2u + 1u];
+#ifdef USE_RES
+                    y[o0 + r] = res[o0 + r] + sum;
+#else
+                    y[o0 + r] = sum;
+#endif
+                }
+            }
+        }
+    }
+#else
+    float sum[NR];
+    [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+        sum[r] = subgroupAdd(acc[r]);
+    }
+    if (gl_NumSubgroups > 1u) {
+        if (subgroupElect()) {
+            [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+                red[gl_SubgroupID * uint(NR) + r] = sum[r];
+            }
+        }
+        barrier();
+        if (tid == 0u) {
+            [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+                float v = 0.0;
+                for (uint s = 0u; s < gl_NumSubgroups; s++) {
+                    v += red[s * uint(NR) + r];
+                }
+                sum[r] = v;
+            }
+        }
+    }
+    if (tid == 0u) {
+        [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
+            if (o0 + r < pc.out_f) {
+                float v = sum[r];
+#ifdef USE_RES
+                v += res[o0 + r];
+#endif
+                y[o0 + r] = v;
+            }
+        }
+    }
+#endif
+}

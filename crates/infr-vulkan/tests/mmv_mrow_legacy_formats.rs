@@ -23,7 +23,7 @@
 //! Run: cargo test -p infr-vulkan --test mmv_mrow_legacy_formats -- --ignored --nocapture
 use infr_core::backend::{Backend, BufferUsage};
 use infr_core::DType;
-use infr_vulkan::VulkanBackend;
+use infr_vulkan::{Q2WarpMode, VulkanBackend};
 
 /// Bytes per 32-element block (llama.cpp `block_q*` sizes), from the shared decode spec
 /// (`infr_core::decode_spec` via `infr_gguf::block_layout`) — not a hand-kept local table. Each
@@ -398,4 +398,371 @@ fn mmv_mrow_q2_0_matches_host_reference() {
         }
     }
     println!("Q2_0 int8 mrow == from-scratch host reference (worst {worst:.2e})");
+}
+
+fn run_q2_0_linear(
+    be: &VulkanBackend,
+    w_bytes: &[u8],
+    x: &[f32],
+    (m, in_f, out_f): (usize, usize, usize),
+    mtp_verify: bool,
+) -> Vec<f32> {
+    use infr_core::graph::{Graph, Op};
+    use infr_core::tensor::TensorDesc;
+    let mut g = Graph::new();
+    g.mtp_verify = mtp_verify;
+    let xid = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let wid = g.weight(TensorDesc::new(vec![out_f, in_f], DType::Q2_0));
+    let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x: xid,
+        weight: wid,
+        dst,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    infr_testkit::run_graph(
+        be,
+        &g,
+        &[(xid, infr_testkit::f32_bytes(x)), (wid, w_bytes.to_vec())],
+        dst,
+        m * out_f,
+    )
+}
+
+/// Host-reference parity, decode/verify bit-identity, and adapter routing check for the 1-warp
+/// (32-lane / 2×16-lane clustered) int8 dp4a `Q2_0` GEMV (`native_mmv_q2_warp.comp`) and its
+/// multi-row MTP-verify twin (`native_mmv_q2_warp_mrow.comp`).
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn mmv_q2_warp_and_mrow_parity() {
+    let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new_with(std::sync::Arc::new(
+        infr_testkit::gpu_env::env_config(),
+    ))) else {
+        return;
+    };
+    if !be.capabilities().i8_dot {
+        println!("skipping mmv_q2_warp_and_mrow_parity: device lacks i8_dot");
+        return;
+    }
+    let read = |b: &dyn infr_core::backend::Buffer, n: usize| -> Vec<u8> {
+        let mut out = vec![0u8; n];
+        be.download(b, &mut out).unwrap();
+        out
+    };
+
+    let active_modes = [Q2WarpMode::Nr2, Q2WarpMode::K16Nr1, Q2WarpMode::K16Nr2];
+
+    // 1. m = 1 decode parity (`nr2`, `k16_nr1`, `k16_nr2`; res = false, true) vs from-scratch f64
+    //    host reference.
+    let m1_shapes = [
+        (64usize, 1usize, 0usize),
+        (128, 1, 0),
+        (192, 13, 64),
+        (256, 13, 0),
+        (512, 257, 0),
+        (1024, 64, 256),
+        (1536, 37, 256),
+        (2048, 13, 0),
+    ];
+    for &(in_f, out_f, w_base) in &m1_shapes {
+        let total_elems = w_base + in_f * out_f;
+        let src = make_weights(DType::Q2_0, total_elems / 64);
+        let w = be
+            .alloc(src.len().next_multiple_of(4), BufferUsage::Weights)
+            .unwrap();
+        be.upload(w.as_ref(), &src).unwrap();
+        let w_addr = w.device_addr().unwrap();
+
+        let nblk = in_f / 32;
+        let xs: Vec<f32> = (0..in_f)
+            .map(|i| ((i % 97) as f32 - 48.0) * 0.021 + ((i % 13) as f32) * 0.004)
+            .collect();
+        let res_vals: Vec<f32> = (0..out_f)
+            .map(|i| ((i % 23) as f32 - 11.0) * 0.05)
+            .collect();
+        let x = be.alloc(in_f * 4, BufferUsage::Activations).unwrap();
+        be.upload(x.as_ref(), bytemuck::cast_slice(&xs)).unwrap();
+        let res_buf = be.alloc(out_f * 4, BufferUsage::Activations).unwrap();
+        be.upload(res_buf.as_ref(), bytemuck::cast_slice(&res_vals))
+            .unwrap();
+        let qa = be.alloc(in_f, BufferUsage::Activations).unwrap();
+        let dact = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
+        let sact = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
+        let y = be.alloc(out_f * 4, BufferUsage::Activations).unwrap();
+
+        let rec = be.recorder().unwrap();
+        rec.quant_q8(
+            x.as_ref(),
+            qa.as_ref(),
+            dact.as_ref(),
+            sact.as_ref(),
+            1,
+            in_f,
+        );
+        rec.finish().unwrap();
+
+        let qa_h: Vec<i32> = read(qa.as_ref(), in_f)
+            .iter()
+            .map(|&b| b as i8 as i32)
+            .collect();
+        let da_h: Vec<f32> = read(dact.as_ref(), nblk * 2)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| f16v(c[0], c[1]))
+            .collect();
+
+        for mode in active_modes {
+            let mode_name = mode.name();
+            for use_res in [false, true] {
+                let rec = be.recorder().unwrap();
+                rec.linear_mmv_q2_warp_mode_at(
+                    w_addr,
+                    w_base,
+                    qa.as_ref(),
+                    dact.as_ref(),
+                    use_res.then_some(res_buf.as_ref()),
+                    y.as_ref(),
+                    in_f,
+                    out_f,
+                    mode,
+                );
+                rec.finish().unwrap();
+
+                let got: Vec<f32> =
+                    bytemuck::cast_slice::<u8, f32>(&read(y.as_ref(), out_f * 4)).to_vec();
+                let mut worst_err = 0f64;
+                for (o, &g_f32) in got.iter().enumerate() {
+                    let mut acc = 0f64;
+                    let mut l1 = 0f64;
+                    for s in 0..nblk {
+                        let (q, d) = wcode_q2_0(&src, w_base + o * in_f + s * 32);
+                        let mut dp = 0i64;
+                        for (j, &qj) in q.iter().enumerate() {
+                            dp += qj as i64 * qa_h[s * 32 + j] as i64;
+                        }
+                        let term = d as f64 * da_h[s] as f64 * dp as f64;
+                        acc += term;
+                        l1 += term.abs();
+                    }
+                    if use_res {
+                        acc += res_vals[o] as f64;
+                        l1 += (res_vals[o] as f64).abs();
+                    }
+                    let diff = (g_f32 as f64 - acc).abs();
+                    let bound = 1e-4 * l1 + 1e-5;
+                    worst_err = infr_testkit::nan_max64(worst_err, diff / l1.max(1.0));
+                    assert!(
+                        diff <= bound,
+                        "q2_warp m=1 in{in_f} out{out_f} w_base={w_base} mode={mode_name} \
+                         res={use_res} out={o}: got {g_f32} want {acc} (|Δ|={diff:.3e} > \
+                         {bound:.3e})"
+                    );
+                }
+                println!(
+                    "  q2_warp m=1 in{in_f} out{out_f} w_base={w_base} mode={mode_name} \
+                     res={use_res}: OK (worst |Δ|/L1 = {worst_err:.2e})"
+                );
+            }
+        }
+    }
+
+    // 2. Multi-row MTP-verify twin parity vs host reference AND 100% bit-identity vs m = 1.
+    let mrow_shapes = [
+        (64usize, 1usize, 0usize),
+        (128, 1, 0),
+        (192, 13, 64),
+        (1536, 257, 256),
+    ];
+    for &(in_f, out_f, w_base) in &mrow_shapes {
+        let total_elems = w_base + in_f * out_f;
+        let src = make_weights(DType::Q2_0, total_elems / 64);
+        let w = be
+            .alloc(src.len().next_multiple_of(4), BufferUsage::Weights)
+            .unwrap();
+        be.upload(w.as_ref(), &src).unwrap();
+        let w_addr = w.device_addr().unwrap();
+        let nblk = in_f / 32;
+
+        for rows in [2usize, 4, 7] {
+            let xs: Vec<f32> = (0..rows * in_f)
+                .map(|i| ((i % 97) as f32 - 48.0) * 0.021 + ((i % 13) as f32) * 0.004)
+                .collect();
+            let x = be.alloc(rows * in_f * 4, BufferUsage::Activations).unwrap();
+            be.upload(x.as_ref(), bytemuck::cast_slice(&xs)).unwrap();
+            let qa = be.alloc(rows * in_f, BufferUsage::Activations).unwrap();
+            let dact = be.alloc(rows * nblk * 2, BufferUsage::Activations).unwrap();
+            let sact = be.alloc(rows * nblk * 2, BufferUsage::Activations).unwrap();
+            let y_mrow = be
+                .alloc(rows * out_f * 4, BufferUsage::Activations)
+                .unwrap();
+
+            let rec = be.recorder().unwrap();
+            rec.quant_q8(
+                x.as_ref(),
+                qa.as_ref(),
+                dact.as_ref(),
+                sact.as_ref(),
+                rows,
+                in_f,
+            );
+            rec.finish().unwrap();
+
+            let qa_bytes = read(qa.as_ref(), rows * in_f);
+            let da_bytes = read(dact.as_ref(), rows * nblk * 2);
+            let qa_h: Vec<i32> = qa_bytes.iter().map(|&b| b as i8 as i32).collect();
+            let da_h: Vec<f32> = da_bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| f16v(c[0], c[1]))
+                .collect();
+
+            // Per-row buffers for m = 1 decode comparison (using the exact same quantized row
+            // slice from `quant_q8`).
+            let qa1 = be.alloc(in_f, BufferUsage::Activations).unwrap();
+            let da1 = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
+            let y1 = be.alloc(out_f * 4, BufferUsage::Activations).unwrap();
+
+            for mode in active_modes {
+                let mode_name = mode.name();
+                let rec = be.recorder().unwrap();
+                rec.linear_mmv_q2_warp_mrow_mode_at(
+                    w_addr,
+                    w_base,
+                    qa.as_ref(),
+                    dact.as_ref(),
+                    y_mrow.as_ref(),
+                    rows,
+                    in_f,
+                    out_f,
+                    mode,
+                );
+                rec.finish().unwrap();
+
+                let got_mrow: Vec<f32> =
+                    bytemuck::cast_slice::<u8, f32>(&read(y_mrow.as_ref(), rows * out_f * 4))
+                        .to_vec();
+
+                for r in 0..rows {
+                    be.upload(qa1.as_ref(), &qa_bytes[r * in_f..(r + 1) * in_f])
+                        .unwrap();
+                    be.upload(da1.as_ref(), &da_bytes[r * nblk * 2..(r + 1) * nblk * 2])
+                        .unwrap();
+                    let rec = be.recorder().unwrap();
+                    rec.linear_mmv_q2_warp_mode_at(
+                        w_addr,
+                        w_base,
+                        qa1.as_ref(),
+                        da1.as_ref(),
+                        None,
+                        y1.as_ref(),
+                        in_f,
+                        out_f,
+                        mode,
+                    );
+                    rec.finish().unwrap();
+                    let got_m1: Vec<f32> =
+                        bytemuck::cast_slice::<u8, f32>(&read(y1.as_ref(), out_f * 4)).to_vec();
+
+                    for o in 0..out_f {
+                        let mut acc = 0f64;
+                        let mut l1 = 0f64;
+                        for s in 0..nblk {
+                            let (q, d) = wcode_q2_0(&src, w_base + o * in_f + s * 32);
+                            let mut dp = 0i64;
+                            for (j, &qj) in q.iter().enumerate() {
+                                dp += qj as i64 * qa_h[r * in_f + s * 32 + j] as i64;
+                            }
+                            let term = d as f64 * da_h[r * nblk + s] as f64 * dp as f64;
+                            acc += term;
+                            l1 += term.abs();
+                        }
+                        let gm = got_mrow[r * out_f + o];
+                        let g1 = got_m1[o];
+                        let diff = (gm as f64 - acc).abs();
+                        let bound = 1e-4 * l1 + 1e-5;
+                        assert!(
+                            diff <= bound,
+                            "q2_warp_mrow in{in_f} out{out_f} w_base={w_base} rows={rows} \
+                             mode={mode_name} ({r},{o}): got {gm} want {acc} (|Δ|={diff:.3e} > \
+                             {bound:.3e})"
+                        );
+                        assert_eq!(
+                            gm.to_bits(),
+                            g1.to_bits(),
+                            "q2_warp_mrow in{in_f} out{out_f} w_base={w_base} rows={rows} \
+                             mode={mode_name} ({r},{o}): mrow {gm} ({:#x}) != m1 {g1} ({:#x})",
+                            gm.to_bits(),
+                            g1.to_bits()
+                        );
+                    }
+                }
+                println!(
+                    "  q2_warp_mrow in{in_f} out{out_f} w_base={w_base} rows={rows} \
+                     mode={mode_name}: OK (host + m1-bit-exact)"
+                );
+            }
+        }
+    }
+
+    // 3. Adapter routing check: `mmv_mw.q2_warp=nr2|k16_nr1|k16_nr2` dispatches
+    //    `native_mmv_q2_warp_*` on decode and `native_mmv_q2_warp_mrow_*` on MTP verify,
+    //    bit-identical row for row.
+    for (mode, want_decode, want_verify) in [
+        (
+            "nr2",
+            "native_mmv_q2_warp_nr2",
+            "native_mmv_q2_warp_mrow_nr2",
+        ),
+        (
+            "k16_nr1",
+            "native_mmv_q2_warp_k16_nr1",
+            "native_mmv_q2_warp_mrow_k16_nr1",
+        ),
+        (
+            "k16_nr2",
+            "native_mmv_q2_warp_k16_nr2",
+            "native_mmv_q2_warp_mrow_k16_nr2",
+        ),
+    ] {
+        let cfg = infr_testkit::gpu_env::env_config_with_tune(&[
+            ("mmv_mw.q2_warp", mode),
+            ("mmv_mw.min_elems", "0"),
+            ("mmv_mw.decode_int8@q2_0", "true"),
+        ]);
+        let Some(abe) =
+            infr_testkit::gpu_or_skip(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+        else {
+            return;
+        };
+        let (m, in_f, out_f) = (4usize, 512usize, 37usize);
+        let w_bytes = make_weights(DType::Q2_0, in_f * out_f / 64);
+        let x: Vec<f32> = (0..m * in_f)
+            .map(|i| ((i % 89) as f32 - 44.0) * 0.019 + ((i % 11) as f32) * 0.003)
+            .collect();
+        let verify = run_q2_0_linear(&abe, &w_bytes, &x, (m, in_f, out_f), true);
+        for r in 0..m {
+            let xr = &x[r * in_f..(r + 1) * in_f];
+            let decode = run_q2_0_linear(&abe, &w_bytes, xr, (1, in_f, out_f), false);
+            for o in 0..out_f {
+                assert_eq!(
+                    decode[o].to_bits(),
+                    verify[r * out_f + o].to_bits(),
+                    "adapter mmv_mw.q2_warp={mode}: row {r} out {o} mismatch"
+                );
+            }
+        }
+        let built = abe.built_kernel_names();
+        for want in [want_decode, want_verify] {
+            assert!(
+                built.contains(&want),
+                "adapter mmv_mw.q2_warp={mode} missing {want} in {built:?}"
+            );
+        }
+        println!("  adapter mmv_mw.q2_warp={mode}: OK ({built:?})");
+    }
 }

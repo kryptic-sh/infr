@@ -519,6 +519,17 @@ rows for integrated Intel Xe1 under Mesa ANV
 (`intel-xe-lp-anv-integrated-mmv-mw-min-elems`) and the NVIDIA MX550
 (`nvidia-mx550-mmv-mw-min-elems`).
 
+`mmv_mw.q2_warp` selects the 1-warp (32-lane) int8 dp4a `Q2_0` decode GEMV
+(`native_mmv_q2_warp`) and its bit-identical multi-row MTP-verify twin
+(`native_mmv_q2_warp_mrow`) for `Q2_0` weights with `in_f % 64 == 0` and
+`w_base % 64 == 0`, controlled by `mmv_mw.decode_int8@q2_0`, `mmv_mw.moe_float`,
+and `mmv_mw.min_elems`. Accepted values: `off` (default, keeping
+`native_mmv_mrow`), `nr2` (32 K-lanes/output, 2 outputs/WG), `k16_nr1` (2×16
+K-lanes/output, 2 outputs/WG), or `k16_nr2` (2×16 K-lanes/output, 4 outputs/WG).
+Built-in rows set `nr2` on integrated Intel Xe1 under Mesa ANV
+(`intel-xe-lp-anv-integrated-mmv-q2-warp`) and `k16_nr1` on the NVIDIA MX550
+(`nvidia-mx550-mmv-q2-warp`).
+
 `mmv_mrow.min_elems`, `mmv_mrow.min_m`, `mmv_mrow.max_out_f`,
 `mmv_mrow.wide_out_f_max` and `mmv_mrow.m16_wide_out_f_max` set the entry gates
 and band width ceilings for the multi-row GEMV (`native_mmv_mrow_*` for int8 on

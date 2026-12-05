@@ -5358,6 +5358,143 @@ impl<'a> Recorder<'a> {
         self.dispatch_wide(k, &bufs, 1, &push, groups);
     }
 
+    /// 1-warp (32-lane) int8 dp4a `Q2_0` decode GEMV (`native_mmv_q2_warp.comp`): `y = x·Wᵀ`, or
+    /// `y = residual + x·Wᵀ` with `residual`. Uses `mmv_mw.q2_warp` (`nr2`, `k16_nr1`, or
+    /// `k16_nr2`). Requires `in_f % 64 == 0` and `w_base % 64 == 0`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_q2_warp_at(
+        &self,
+        arena_addr: u64,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        let mode = self.tuning().mmv_q2_warp;
+        self.linear_mmv_q2_warp_mode_at(
+            arena_addr, w_base, qa, dact, residual, y, in_f, out_f, mode,
+        );
+    }
+
+    /// [`Self::linear_mmv_q2_warp_at`] at an explicit [`crate::gemm::Q2WarpMode`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_q2_warp_mode_at(
+        &self,
+        arena_addr: u64,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        residual: Option<&dyn Buffer>,
+        y: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        mode: crate::gemm::Q2WarpMode,
+    ) {
+        let outs = mode
+            .outputs_per_wg()
+            .expect("linear_mmv_q2_warp_mode_at: Q2WarpMode::Off cannot be dispatched");
+        let (name, spv) = crate::gemm::native_mmv_q2_warp_spv(mode, residual.is_some())
+            .expect("linear_mmv_q2_warp_mode_at: mode gated by native_mmv_q2_warp_spv");
+        debug_assert!(in_f.is_multiple_of(64) && w_base.is_multiple_of(64));
+        self.label_gemv(name, 1, in_f, out_f);
+        // Pin `sg_pref` so decode and its multi-row MTP-verify twin always compile at the same
+        // subgroup width and execute the exact same reduction tree (bit-identical row for row).
+        let kern = self.be.kernel_sg(name, spv, 4, 20, self.sgp());
+        let mut push = [0u8; 20];
+        push[0..4].copy_from_slice(&(in_f as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(out_f as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(w_base as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let r = residual.unwrap_or(qa);
+        self.math(Math::Int8(Int8Act::Block32));
+        self.dispatch_wide(
+            kern,
+            &[Self::vkb(qa), Self::vkb(dact), Self::vkb(r), Self::vkb(y)],
+            1,
+            &push,
+            out_f.div_ceil(outs) as u32,
+        );
+    }
+
+    /// Multi-row MTP-verify twin of [`Self::linear_mmv_q2_warp_at`]
+    /// (`native_mmv_q2_warp_mrow.comp`): `y = x·Wᵀ` for `rows` input rows, MR=4 input rows per
+    /// workgroup sharing each `Q2_0` half-block's load and unpack. Bit-identical row-for-row to
+    /// [`Self::linear_mmv_q2_warp_at`] at the same [`crate::gemm::Q2WarpMode`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_q2_warp_mrow_at(
+        &self,
+        arena_addr: u64,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        y: &dyn Buffer,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        let mode = self.tuning().mmv_q2_warp;
+        self.linear_mmv_q2_warp_mrow_mode_at(
+            arena_addr, w_base, qa, dact, y, rows, in_f, out_f, mode,
+        );
+    }
+
+    /// [`Self::linear_mmv_q2_warp_mrow_at`] at an explicit [`crate::gemm::Q2WarpMode`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn linear_mmv_q2_warp_mrow_mode_at(
+        &self,
+        arena_addr: u64,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        y: &dyn Buffer,
+        rows: usize,
+        in_f: usize,
+        out_f: usize,
+        mode: crate::gemm::Q2WarpMode,
+    ) {
+        let outs = mode
+            .outputs_per_wg()
+            .expect("linear_mmv_q2_warp_mrow_mode_at: Q2WarpMode::Off cannot be dispatched");
+        let (name, spv) = crate::gemm::native_mmv_q2_warp_mrow_spv(mode)
+            .expect("linear_mmv_q2_warp_mrow_mode_at: mode gated by native_mmv_q2_warp_mrow_spv");
+        debug_assert!(in_f.is_multiple_of(64) && w_base.is_multiple_of(64));
+        self.label_gemv(name, rows, in_f, out_f);
+        if rows > 1 {
+            self.be.note_linear_tier(crate::LinearTierEvent::MrowInt8);
+        }
+        // Match `linear_mmv_q2_warp_mode_at`'s subgroup pin so verify and decode always share the
+        // same subgroup width and reduction tree.
+        let kern = self.be.kernel_sg(name, spv, 3, 24, self.sgp());
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let tiles = out_f.div_ceil(outs) as u32;
+        let groups = rows.div_ceil(4) as u32;
+        if rows > 1 {
+            self.work_next(
+                crate::work::Family::Gemv,
+                crate::work::gemm_flops(rows, in_f, out_f),
+                crate::work::Split::WideGrid,
+            );
+        }
+        self.math(Math::Int8(Int8Act::Block32));
+        self.dispatch_wide(
+            kern,
+            &[Self::vkb(qa), Self::vkb(dact), Self::vkb(y)],
+            1,
+            &push,
+            tiles * groups,
+        );
+    }
+
     /// `-DSTREAMED` twin of [`Self::linear_mmv_mw`] (slice A2 build-variant: see
     /// `crate::gemm::native_mmv_mw_spv`). `residual`: fused `y = residual + x·Wᵀ`,
     /// same convention as the resident fn — the `_res_streamed` SPV already exists in the build

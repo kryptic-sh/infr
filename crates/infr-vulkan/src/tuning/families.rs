@@ -594,6 +594,26 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.mmv_mw_min_elems = v.usize(),
     },
     Param {
+        family: "mmv_mw",
+        name: "q2_warp",
+        kind: Kind::Variant,
+        ty: Ty::Choice(crate::gemm::Q2WarpMode::NAMES),
+        axis: Axis::None,
+        doc: "1-warp (32-lane) int8 dp4a Q2_0 decode GEMV (native_mmv_q2_warp) and its \
+              bit-identical multi-row MTP-verify twin (native_mmv_q2_warp_mrow): nr2 (32 \
+              K-lanes, 2 outputs/WG), k16_nr1 (2x16 K-lanes, 2 outputs/WG), or k16_nr2 (2x16 \
+              K-lanes, 4 outputs/WG); off keeps native_mmv_mrow",
+        rule: "off (rows set nr2 on integrated Intel Xe1 under Mesa ANV via \
+               intel-xe-lp-anv-integrated-mmv-q2-warp and k16_nr1 on the NVIDIA MX550 via \
+               nvidia-mx550-mmv-q2-warp)",
+        default: |_, _| Value::Text(crate::gemm::Q2WarpMode::Off.name().to_string()),
+        get: |t, _| Value::Text(t.mmv_q2_warp.name().to_string()),
+        set: |t, _, v| {
+            t.mmv_q2_warp = crate::gemm::Q2WarpMode::from_name(v.text())
+                .expect("validated as a Q2WarpMode");
+        },
+    },
+    Param {
         family: "mmv_mrow",
         name: "min_elems",
         kind: Kind::Host,

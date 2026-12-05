@@ -262,6 +262,12 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # (0 = no floor). Default: 2097152 (2M; lowered to 0 on integrated Intel Xe1
 # under Mesa ANV and on the NVIDIA MX550 via built-in table rows).
 # "mmv_mw.min_elems" = 2097152
+# 1-warp (32-lane) int8 dp4a Q2_0 decode GEMV (`native_mmv_q2_warp`) and its
+# bit-identical multi-row MTP-verify twin (`native_mmv_q2_warp_mrow`):
+# "off" (default, keeps `native_mmv_mrow`), "nr2", "k16_nr1", or "k16_nr2"
+# (built-in rows set "nr2" on integrated Intel Xe1 under Mesa ANV and "k16_nr1"
+# on the NVIDIA MX550).
+# "mmv_mw.q2_warp" = "off"
 # Multi-row GEMV output-width ceilings (out_f <= N) for 5..=8 rows
 # (`wide_out_f_max`) and 9..=16 rows (`m16_wide_out_f_max`); m = 2..=4 ignores
 # both ceilings, and int8 still checks `mmv_mrow.max_out_f`. Defaults: 65536

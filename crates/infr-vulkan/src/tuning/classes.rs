@@ -158,6 +158,8 @@ pub(crate) static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("native_mmv_id_q4_k", C5b),
     ("native_mmv_mrow", C2),
     ("native_mmv_mw", C1),
+    ("native_mmv_q2_warp", C2),
+    ("native_mmv_q2_warp_mrow", C2),
     ("params_advance", C5a),
     ("qk_norm_rope", C5b),
     ("qk_norm_rope_interleaved", C5b),

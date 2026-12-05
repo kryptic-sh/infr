@@ -108,6 +108,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **1-warp int8 `dp4a` `Q2_0` decode GEMV + MTP-verify twin (`mmv_mw.q2_warp`)
+  and branchless `NW`/`NW2` + `ARM_NO_MIN` `native_mmv_mrow` optimization**:
+  - Upgraded `native_mmv_mrow.comp` with branchless aligned `NW`/`NW2` loads in
+    `FMT_Q2_0::wdec` and `ARM_NO_MIN` (skipping dead `sact` global loads and
+    `- 0.0 * sa` math for the 6 symmetric `ARM_SINGLE_DP` formats: `Q8_0`,
+    `Q4_0`, `Q5_0`, `IQ4_NL`, `IQ4_XS`, `Q2_0`), lifting Intel Xe1 `Q2_0`
+    `native_mmv_mrow` baseline decode (`B17 tg128` 27.0 → 29.8 t/s, +10.4%;
+    `B4 tg128` 13.7 → 14.9 t/s, +8.8%).
+  - Added `native_mmv_q2_warp.comp` and its bit-identical MR=4 MTP-verify twin
+    `native_mmv_q2_warp_mrow.comp` (gated by `mmv_mw.q2_warp` = `off` | `nr2` |
+    `k16_nr1` | `k16_nr2`, default `off`, sharing one decode/verify choice
+    predicate and `Q2_0` `in_f % 64 == 0 && w_base % 64 == 0` contract):
+    branchless hoisted `NW`/`NW2` weight loads, on-the-fly SWAR 2-bit unpack
+    into `dotPacked4x8EXT`, no `sact` binding, and zero-barrier subgroup
+    reduction (`subgroupAdd` for 32-K-lane `nr2`,
+    `subgroupClusteredAdd(..., 16)` for 2×16-K-lane `k16_nr1`/`k16_nr2`).
+  - Built-in verified rows (3-round ABBAAB, `--config` empty, f16 KV, under
+    `agent-lock perf`; `mmv_q2_warp_and_mrow_parity` PASS with Khronos
+    validation on both GPUs):
+    - `intel-xe-lp-anv-integrated-mmv-q2-warp` (`nr2` on integrated Intel Xe1
+      under Mesa ANV 26.3.1): `Ternary-Bonsai-1.7B` `Q2_0_g64` `tg128` 29.8 →
+      36.3 t/s (+21.9%, +34.4% vs 27.0 baseline, surpassing `llama.cpp` 35.12),
+      `tg64@d4096` 18.1 → 20.6 t/s (+13.8%, surpassing `llama.cpp` 20.22);
+      `Ternary-Bonsai-4B` `tg128` 14.9 → 16.8 t/s (+12.5%, +11.0% over
+      `llama.cpp` 15.10); `Ternary-Bonsai-8B` `tg128` 8.8 → 9.3 t/s (+5.7%,
+      +26.4% over `llama.cpp` 7.36); `Ternary-Bonsai-2.5-27B` `tg32` 2.4 → 2.5
+      t/s (+4.2%, +33.0% over `llama.cpp` 1.88); 5-prompt greedy outputs
+      identical to `off`.
+    - `nvidia-mx550-mmv-q2-warp` (`k16_nr1` on NVIDIA MX550 driver 620.73.04):
+      `Ternary-Bonsai-1.7B` `Q2_0_g64` `tg128` 106.7 → 122.4 t/s (+14.8%, +16.6%
+      vs 105.0 baseline), `tg64@d2048` 83.4 → 93.8 t/s (+12.4%), `tg256@d2048`
+      82.8 → 91.8 t/s (+10.8%).
 - **Vulkan native FP4 (`E2M1`) cooperative-matrix capability probe and NVIDIA
   post-Turing `DeviceArch` bucketing**:
   - Added `ShaderOcpMicroscalingFeatures`

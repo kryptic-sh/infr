@@ -344,6 +344,10 @@ pub(crate) struct Tuning {
     /// `mmv_mw.min_elems`: fewest weight elements (`in_f * out_f`) that take the one-row int8
     /// decode GEMV (`adapter::mmv_mw_choice`).
     pub mmv_mw_min_elems: usize,
+    /// `mmv_mw.q2_warp`: 1-warp (32-lane) int8 dp4a `Q2_0` decode GEMV and its bit-identical
+    /// multi-row MTP-verify twin (`native_mmv_q2_warp` / `native_mmv_q2_warp_mrow`): `off`, `nr2`,
+    /// `k16_nr1`, or `k16_nr2`.
+    pub mmv_q2_warp: crate::gemm::Q2WarpMode,
     /// `mmv_mrow.*`: int8 multi-row GEMV entry gates (`MrowArm::Int8`), wide-output ceilings
     /// (`mrow_bands`), and four-outputs build layout.
     pub mmv_mrow_min_elems: usize,

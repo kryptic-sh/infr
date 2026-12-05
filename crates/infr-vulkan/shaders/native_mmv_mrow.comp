@@ -114,7 +114,7 @@ float f16tof32(uint bits) { return unpackHalf2x16(bits & 0xffffu).x; }
 int sgn8(uint b) { return int(b) - ((b > 127u) ? 256 : 0); }
 
 #if defined(FMT_Q3K) || defined(FMT_Q6K) || defined(FMT_Q8_0) || defined(FMT_Q4_0) \
-    || defined(FMT_Q5_0) || defined(FMT_IQ4NL) || defined(FMT_Q2_0)
+    || defined(FMT_Q5_0) || defined(FMT_IQ4NL)
 // Unaligned u32 via two word loads + funnel shift — same helper as native_mmv_mw.comp's FMT_Q3K.
 // Q3_K's 110-byte blocks are only 2-aligned. Q6_K's 210-byte blocks are ALSO only 2-aligned (210 %
 // 4 == 2), so every odd-indexed super-block's `bd` sits at a byte offset that is 2 mod 4, not 0 —
@@ -359,6 +359,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 
 #ifdef FMT_IQ4XS
 #define ARM_SINGLE_DP
+#define ARM_NO_MIN
 // IQ4_XS: [f16 d][u16 scales_h][u8 scales_l[4]][u8 qs[128]] = 136 bytes, 256 elements, 8 sub-blocks.
 // Non-linear codebook (KV_IQ4NL, signed int8): gather codebook[code] -> int8, then row r dp4a's it
 // against qa[r]. One 6-bit scale dl per 32-elem sub-block (symmetric — no min term), so f0 = dl and
@@ -421,6 +422,7 @@ uint qh_spread(uint qh, uint base) {
 
 #ifdef FMT_Q8_0
 #define ARM_SINGLE_DP
+#define ARM_NO_MIN
 // Q8_0: [f16 d][i8 qs[32]] = 34 bytes, 32 elements. w = d·q8 with `q8` stored as a raw
 // two's-complement byte — the stored byte IS the dp4a operand, so there is NO unpack at all (no
 // nibble mask, no rebias, no codebook): 8 word loads and done. Symmetric, so no min term (f1 = 0)
@@ -438,6 +440,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 
 #ifdef FMT_Q4_0
 #define ARM_SINGLE_DP
+#define ARM_NO_MIN
 // Q4_0: [f16 d][u8 qs[16]] = 18 bytes, 32 elements. w = (q − 8)·d — one scale, SYMMETRIC
 // zero-point, so no min term (f1 = 0). 18 % 4 == 2 → `ru32u` loads.
 // SWAR-safe rebias (q − 8, q ∈ 0..15, one code per byte lane): a 32-bit `- 0x08080808` would
@@ -459,6 +462,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 
 #ifdef FMT_Q5_0
 #define ARM_SINGLE_DP
+#define ARM_NO_MIN
 // Q5_0: [f16 d][u8 qh[4]][u8 qs[16]] = 22 bytes, 32 elements. w = (q5 − 16)·d, q5 = 4-bit nibble |
 // a 5th bit from the 32-bit `qh` plane: element j (< 16) takes bit j of qh, element 16+j takes bit
 // 16+j (llama.cpp's xh_0 = (qh >> j) << 4 & 0x10 / xh_1 = (qh >> (j+12)) & 0x10). Symmetric → no
@@ -528,6 +532,7 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 
 #ifdef FMT_IQ4NL
 #define ARM_SINGLE_DP
+#define ARM_NO_MIN
 // IQ4_NL: [f16 d][u8 qs[16]] = 18 bytes, 32 elements — Q4_0's exact layout, but the 4-bit code is a
 // LUT index into the same signed 16-entry KV_IQ4NL codebook FMT_IQ4XS uses (already the correct
 // signed dp4a operand, no centering). One flat scale per 32-block, so f0 = d, f1 = 0 (IQ4_XS's
@@ -561,21 +566,27 @@ void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
 
 #ifdef FMT_Q2_0
 #define ARM_SINGLE_DP
+#define ARM_NO_MIN
 // Q2_0 (Bonsai ternary): [f16 d][u8 qs[16]] = 18 bytes, 64 elements. w = (q - 1) * d, q in 0..3 ->
 // {-1, 0, +1, +2} (symmetric, no min term -> f1 = 0). Each 64-element weight block spans two
 // 32-element activation quant blocks with the same scale d: codes pack sequentially (element j ->
 // byte j/4, shift (j%4)*2), so each 32-element half is 8 contiguous bytes at bd+2 or bd+10.
-// 18 % 4 == 2 -> unaligned ru32u loads ONLY (never rw4/NW4, which would read 16 bytes past the
-// second half of the final block / buffer end).
+// 18 % 4 == 2 -> branchless aligned NW(bd >> 2u) + NW2(qwb) + NW(odd ? qwb : qwb + 2u): zero
+// warp divergence between even/odd blocks and OOB-safe on the last odd block's second half.
 // SWAR unpack of 4 2-bit codes in one byte b -> 4 byte lanes, then borrow-free signed (q - 1):
 // (q + 0x7F7F7F7F) ^ 0x80808080 (q in 0..3 -> q + 127 in 127..130, zero cross-lane carry).
 void wdec(uint gelem, out uint qp[8], out float f0, out float f1) {
     uint bd = (gelem / 64u) * 18u;
-    f0 = f16tof32(ru16(bd));
-    f1 = 0.0;
+    bool odd = (bd & 2u) != 0u;
     uint qoff = bd + 2u + ((gelem % 64u) >> 2u); // 0 or 8 bytes into qs
-    uint w0 = ru32u(qoff);
-    uint w1 = ru32u(qoff + 4u);
+    uint qwb = qoff >> 2u;
+    uint dw = NW(bd >> 2u);
+    uvec2 qw = NW2(qwb);
+    uint qt = NW(odd ? qwb : (qwb + 2u));
+    f0 = f16tof32(odd ? (dw >> 16u) : dw);
+    f1 = 0.0;
+    uint w0 = odd ? qw.x : ((qw.x >> 16u) | (qw.y << 16u));
+    uint w1 = odd ? qw.y : ((qw.y >> 16u) | (qt << 16u));
     for (uint j = 0u; j < 4u; j++) {
         uint b0 = (w0 >> (j * 8u)) & 0xFFu;
         uint t0 = (b0 | (b0 << 12u)) & 0x000F000Fu;
@@ -643,7 +654,9 @@ void fuse_quant(uint row, uint s, out int aw[8], out float da, out float sa) {
         for (uint b = 0u; b < 4u; b++) {
             int q = clamp(int(math_round_even(vals[j * 4u + b] * inv)), -127, 127);
             packed |= (q & 0xFF) << (b * 8u);
+#ifndef ARM_NO_MIN
             sa += da * float(q);
+#endif
         }
         aw[j] = packed;
     }
@@ -695,7 +708,9 @@ void main() {
                 uvec4 a1 = uvec4(uint(aw[4]), uint(aw[5]), uint(aw[6]), uint(aw[7]));
 #else
                 float da = float(dact[r * nsub + s]);
+#ifndef ARM_NO_MIN
                 float sa = float(sact[r * nsub + s]);
+#endif
                 uint qb = r * in_fq + s * 2u;
                 uvec4 a0 = qa4[qb];
                 uvec4 a1 = qa4[qb + 1u];
@@ -710,7 +725,11 @@ void main() {
                 dp += dotPacked4x8EXT(int(qp[5]), int(a1.y));
                 dp += dotPacked4x8EXT(int(qp[6]), int(a1.z));
                 dp += dotPacked4x8EXT(int(qp[7]), int(a1.w));
+#ifdef ARM_NO_MIN
+                acc[r] += f0 * da * float(dp);
+#else
                 acc[r] += f0 * da * float(dp) - f1 * sa;
+#endif
 #elif defined(FMT_Q2K)
                 int dp0 = 0; int dp1 = 0; int s0 = 0; int s1 = 0;
                 dp0 += dotPacked4x8EXT(int(qp[0]), int(a0.x));
@@ -819,7 +838,9 @@ void main() {
                 fuse_quant(r, s, aw, da, sa);
 #else
                 float da = float(dact[r * nsub + s]);
+#ifndef ARM_NO_MIN
                 float sa = float(sact[r * nsub + s]);
+#endif
                 uint qb = r * in_fq + s * 2u;
                 uvec4 av0 = qa4[qb];
                 uvec4 av1 = qa4[qb + 1u];
@@ -832,8 +853,13 @@ void main() {
                     dp0 += dotPacked4x8EXT(int(qp0[j]), aw[j]);
                     if (has1) { dp1 += dotPacked4x8EXT(int(qp1[j]), aw[j]); }
                 }
+#ifdef ARM_NO_MIN
+                acc0[r] += a0 * da * float(dp0);
+                if (has1) { acc1[r] += a1 * da * float(dp1); }
+#else
                 acc0[r] += a0 * da * float(dp0) - b0 * sa;
                 if (has1) { acc1[r] += a1 * da * float(dp1) - b1 * sa; }
+#endif
 #elif defined(FMT_Q2K)
                 int dp0a = 0; int dp0b = 0; int dp1a = 0; int dp1b = 0;
                 int s0a = 0; int s0b = 0;

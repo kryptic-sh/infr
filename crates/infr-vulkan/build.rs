@@ -2494,6 +2494,49 @@ fn main() {
             "native_mmv_mrow_q2_0_m16",
             &["-DFMT_Q2_0", "-DMRV=16"],
         ),
+        // 1-warp (32-lane) int8 dp4a Q2_0 decode GEMV + bit-identical multi-row MTP-verify twin
+        // (`mmv_mw.q2_warp`: 32-K-lane `nr2`, or 2×16-K-lane `-DK16` `k16_nr1`/`k16_nr2`).
+        ("native_mmv_q2_warp", "native_mmv_q2_warp_nr2", &["-DNR=2"]),
+        (
+            "native_mmv_q2_warp",
+            "native_mmv_q2_warp_nr2_res",
+            &["-DNR=2", "-DUSE_RES"],
+        ),
+        (
+            "native_mmv_q2_warp",
+            "native_mmv_q2_warp_k16_nr1",
+            &["-DK16", "-DNR=1"],
+        ),
+        (
+            "native_mmv_q2_warp",
+            "native_mmv_q2_warp_k16_nr1_res",
+            &["-DK16", "-DNR=1", "-DUSE_RES"],
+        ),
+        (
+            "native_mmv_q2_warp",
+            "native_mmv_q2_warp_k16_nr2",
+            &["-DK16", "-DNR=2"],
+        ),
+        (
+            "native_mmv_q2_warp",
+            "native_mmv_q2_warp_k16_nr2_res",
+            &["-DK16", "-DNR=2", "-DUSE_RES"],
+        ),
+        (
+            "native_mmv_q2_warp_mrow",
+            "native_mmv_q2_warp_mrow_nr2",
+            &["-DNR=2"],
+        ),
+        (
+            "native_mmv_q2_warp_mrow",
+            "native_mmv_q2_warp_mrow_k16_nr1",
+            &["-DK16", "-DNR=1"],
+        ),
+        (
+            "native_mmv_q2_warp_mrow",
+            "native_mmv_q2_warp_mrow_k16_nr2",
+            &["-DK16", "-DNR=2"],
+        ),
         ("native_gemm_mmq_q4_k", "native_gemm_mmq_q4k", &[]),
         ("native_gemm_mmq_q6_k", "native_gemm_mmq_q6k", &[]),
         // DENSE (non-expert-grid) builds of the remaining mmq dtypes — the non-coopmat prefill

@@ -1296,6 +1296,101 @@ pub(crate) fn native_gemv_kq_warp_mrow_spv(
         _ => return None,
     })
 }
+
+/// Layout selection for the 1-warp int8 dp4a `Q2_0` decode GEMV and its bit-identical multi-row
+/// MTP-verify twin (`mmv_mw.q2_warp`, `native_mmv_q2_warp.comp` / `native_mmv_q2_warp_mrow.comp`):
+/// - `Off`: keep `native_mmv_mrow`
+/// - `Nr2`: 32 K-lanes/output, `NR=2` (2 outputs/workgroup)
+/// - `K16Nr1`: 2×16 K-lanes/output (`-DK16`), `NR=1` (2 outputs/workgroup)
+/// - `K16Nr2`: 2×16 K-lanes/output (`-DK16`), `NR=2` (4 outputs/workgroup)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Q2WarpMode {
+    #[default]
+    Off,
+    Nr2,
+    K16Nr1,
+    K16Nr2,
+}
+
+impl Q2WarpMode {
+    /// Every value with its spelling, in the order `infr tune list` prints them.
+    pub(crate) const ALL: [(&'static str, Q2WarpMode); 4] = [
+        ("off", Q2WarpMode::Off),
+        ("nr2", Q2WarpMode::Nr2),
+        ("k16_nr1", Q2WarpMode::K16Nr1),
+        ("k16_nr2", Q2WarpMode::K16Nr2),
+    ];
+    /// The spellings alone, for the parameter's declared range.
+    pub(crate) const NAMES: &'static [&'static str] = &["off", "nr2", "k16_nr1", "k16_nr2"];
+
+    pub fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(_, v)| *v == self)
+            .map(|(n, _)| *n)
+            .expect("every Q2WarpMode variant is listed")
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(n, _)| *n == s).map(|(_, v)| *v)
+    }
+
+    /// Output rows covered by one 32-lane workgroup, or `None` when `Off`.
+    pub const fn outputs_per_wg(self) -> Option<usize> {
+        match self {
+            Q2WarpMode::Off => None,
+            Q2WarpMode::Nr2 | Q2WarpMode::K16Nr1 => Some(2),
+            Q2WarpMode::K16Nr2 => Some(4),
+        }
+    }
+}
+
+/// SPIR-V (kernel-cache name + words) for the 1-warp int8 dp4a `Q2_0` decode GEMV
+/// (`native_mmv_q2_warp.comp`), with or without the fused residual add, for `mode`.
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+pub(crate) fn native_mmv_q2_warp_spv(
+    mode: Q2WarpMode,
+    res: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    macro_rules! spv {
+        ($name:literal) => {{
+            const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
+        }};
+    }
+    Some(match (mode, res) {
+        (Q2WarpMode::Nr2, false) => spv!("native_mmv_q2_warp_nr2"),
+        (Q2WarpMode::Nr2, true) => spv!("native_mmv_q2_warp_nr2_res"),
+        (Q2WarpMode::K16Nr1, false) => spv!("native_mmv_q2_warp_k16_nr1"),
+        (Q2WarpMode::K16Nr1, true) => spv!("native_mmv_q2_warp_k16_nr1_res"),
+        (Q2WarpMode::K16Nr2, false) => spv!("native_mmv_q2_warp_k16_nr2"),
+        (Q2WarpMode::K16Nr2, true) => spv!("native_mmv_q2_warp_k16_nr2_res"),
+        (Q2WarpMode::Off, _) => return None,
+    })
+}
+
+/// SPIR-V (kernel-cache name + words) for the multi-row MTP-verify twin of
+/// [`native_mmv_q2_warp_spv`] (`native_mmv_q2_warp_mrow.comp`), MR=4 input rows per workgroup
+/// sharing each `Q2_0` half-block's load and unpack, for `mode`.
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+pub(crate) fn native_mmv_q2_warp_mrow_spv(
+    mode: Q2WarpMode,
+) -> Option<(&'static str, &'static [u32])> {
+    macro_rules! spv {
+        ($name:literal) => {{
+            const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
+        }};
+    }
+    Some(match mode {
+        Q2WarpMode::Nr2 => spv!("native_mmv_q2_warp_mrow_nr2"),
+        Q2WarpMode::K16Nr1 => spv!("native_mmv_q2_warp_mrow_k16_nr1"),
+        Q2WarpMode::K16Nr2 => spv!("native_mmv_q2_warp_mrow_k16_nr2"),
+        Q2WarpMode::Off => return None,
+    })
+}
 /// Output rows per workgroup of the fp32 K-quant prefill GEMM (`native_gemm_kq_fma.comp`'s `BM`):
 /// the grid's row tiles are counted in it.
 pub(crate) const KQ_FMA_BM: usize = 128;

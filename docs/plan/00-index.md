@@ -21,6 +21,7 @@ GPU seam test.
 | 04    | [The MLA + indexer families](04-mla-indexer-families.md), Mistral Large 4 first                       | not started           |
 | 07    | [Mistral Large 4](07-mistral-large4.md) (`mistral-large4`): scoped, staged                            | scoped                |
 | 09    | [DeepSeek V4 compressed tiers](09-deepseek-v4-compressed.md) (`deepseek4`), then DeepSeek performance | S0-S4b, S5a done      |
+| 28    | [Bonsai: everything the Prism fork runs](28-bonsai-support.md) (formats, `prism.hadamard`)            | planned 2026-12-06    |
 
 ## Streaming and paging
 

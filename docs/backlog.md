@@ -41,13 +41,20 @@ The highest-priority work, in this order; everything else below comes after it:
 
 **Kind:** new formats and model support; queued after `B-TUNABLE-KERNEL-SHAPES`
 slices 2 and 3. Reference: the fork at `ref/llama.cpp-bonsai` (branch `prism`,
-`ba8becb` on 2026-12-06), built for CPU (`build/`) and Vulkan (`build-vulkan/`).
+`ba8becb` on 2026-12-06), built for CPU (`build/`) and Vulkan (outside the tree;
+see the plan). **The plan is `docs/plan/28-bonsai-support.md`**, which lists
+what the fork has and infr does not, in slices.
 
 - **Formats infr does not recognise at all** (no `DType` in `infr_core::tensor`,
-  no mapping in `infr-gguf`'s type table, read 2026-12-06): the fork's
-  `GGML_TYPE_Q1_0 = 41` (also in upstream llama.cpp), `GGML_TYPE_PQ2_0 = 142`
-  and `GGML_TYPE_PTQ1_0 = 143` ("Prism-private ternary, group 128"). A file in
-  any of them fails to load on every backend.
+  no mapping in `infr-gguf`'s type table, read 2026-12-06): `Q1_0` (41, also
+  upstream), `PQ2_0` (142), `PTQ1_0` (143), `PQ1_0` (144) and the KV-only
+  `PQ2_0M` (145). A file in any of them is refused on load.
+- **`prism.hadamard`:** Bonsai 2 files store weights folded with a sign and
+  Hadamard transform that the graph must apply; infr has none of it, so a Bonsai
+  2 file would run with wrong math.
+- **Legacy group-128 `Q2_0` under id 42 most likely loads as garbage** (read,
+  not run): `Gguf::open` never checks tensor offsets against sizes, and the fork
+  refuses such files from exactly that check. Plan 28 S1.
 - **Each format needs:** the `DType` and GGUF mapping, `dequant_block`, its
   `decode_spec`, a CPU kernel (AVX-512 VNNI, AVX2, NEON, scalar oracle), Vulkan
   and Metal kernels, and a tolerance row on a real model compared with the
@@ -55,7 +62,6 @@ slices 2 and 3. Reference: the fork at `ref/llama.cpp-bonsai` (branch `prism`,
 - **Beyond formats:** inventory every Bonsai-specific change the fork makes over
   upstream (architectures, GGUF metadata keys, tokenizer or chat-template
   handling, sampling) and support each one, or record here why not.
-- Write the plan as `docs/plan/28-bonsai-support.md` before the first slice.
 
 ### B-BONSAI-CPU-OPT — optimize the CPU path for every Bonsai / ternary format (owner, 2026-12-06)
 

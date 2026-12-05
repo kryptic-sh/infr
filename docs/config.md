@@ -660,11 +660,11 @@ and it takes 16 KB of shared memory where `attn_flash_warp_bm32` takes 31 KB. At
 one split and at several it replaces the warp and `attn_flash.row_own` kernels;
 every other flash build keeps the one it takes with the parameter off: another
 head dim (`attn_flash`, `attn_flash_partial`), the BDA builds
-(`INFR_KV_COOPMAT_BDA`), the staged and dequant-in-flash builds, and
-`kernels.vulkan.flash_warp = false`. A device without subgroup shuffle and vote
-in compute shaders keeps it off, and the tuning report says so. Default: off,
-and on for AMD RDNA4 under RADV (`radv-rdna4-flash-sg-rows`) and discrete AMD
-RDNA3 under the AMD Windows driver (`amd-proprietary-rdna3-flash-sg-rows`)
+(`attn_flash.kv_bda`), the staged and dequant-in-flash builds, and
+`attn_flash.warp = false`. A device without subgroup shuffle and vote in compute
+shaders keeps it off, and the tuning report says so. Default: off, and on for
+AMD RDNA4 under RADV (`radv-rdna4-flash-sg-rows`) and discrete AMD RDNA3 under
+the AMD Windows driver (`amd-proprietary-rdna3-flash-sg-rows`)
 ([`perf/vulkan-long-context.md`](perf/vulkan-long-context.md)).
 
 `attn_flash.gqa_fold` makes a flash-prefill tile row a `(token, query head)`
@@ -673,17 +673,59 @@ rows, so a handful of tokens fills a 16-, 32- or 64-row tile instead of one
 token a row. On flash-admitted small-m GQA calls
 (`rows * nkv >= attn_flash.min_head_rows`, `rows < 64`,
 `kv_len >= attn_flash.min_kv_deep`, bound f16 cache at head dim 128 with
-`kernels.vulkan.flash_warp = true`), it selects the folded `attn_flash_own`
-build (`attn_flash_own_fold{,_bm32,_bm16}`), taking precedence over
+`attn_flash.warp = true`), it selects the folded `attn_flash_own` build
+(`attn_flash_own_fold{,_bm32,_bm16}`), taking precedence over
 `attn_flash.sg_rows` and `attn_flash.row_own` while keeping unfolded prefill on
-those builds, and raises the split-K count up to 32 as the shrunken grid needs
-to fill the device's compute units (sizing the partials scratch for the resolved
-count). Shapes below `attn_flash.min_head_rows` stay on `attn_partial`. K/V
-reads, the online softmax and the split partial layout are unchanged; the output
-bits move (tile row mapping and, for a small grid, the raised split boundaries).
-Default: off, and on for discrete AMD RDNA3 under the AMD Windows driver
-(`amd-proprietary-rdna3-flash-gqa-fold`)
+those builds, and raises the split-K count up to `attn_flash.fold_max_splits` as
+the shrunken grid needs to fill the device's compute units, with at least
+`attn_flash.fold_kv_per_split` keys a split (sizing the partials scratch for the
+resolved count). Shapes below `attn_flash.min_head_rows` stay on `attn_partial`.
+K/V reads, the online softmax and the split partial layout are unchanged; the
+output bits move (tile row mapping and, for a small grid, the raised split
+boundaries). Default: off, and on for discrete AMD RDNA3 under the AMD Windows
+driver (`amd-proprietary-rdna3-flash-gqa-fold`)
 ([`perf/vulkan-long-context.md`](perf/vulkan-long-context.md)).
+
+- `attn_flash.fold_max_splits` (`2..=64`, default `32`) is the most split-K
+  partials the GQA fold raises to.
+- `attn_flash.fold_kv_per_split` (`1..=max`, default `256`) is the fewest keys a
+  raised GQA-fold split covers.
+
+`attn_flash.warp`, `attn_flash.kv_bda`, `attn_flash.stage` and
+`attn_flash.dequant` select among the cooperative-matrix flash prefill's builds.
+Each has a `kernels.vulkan` (or `kv`) switch that predates it and still works:
+
+- `attn_flash.warp` (default `true`) takes the register-tiled warp builds
+  (`attn_flash_warp*`, and the `attn_flash_own`, `attn_flash_sg` and GQA-fold
+  builds that run in their place) at head dim 128; off, the prefill takes
+  `attn_flash` or `attn_flash_partial`. `kernels.vulkan.flash_warp = false`
+  (`INFR_NO_FLASH_WARP`) also turns it off.
+- `attn_flash.kv_bda` (default `false`) reads the f16 KV cache by 64-bit device
+  address (the `_bda` builds) instead of bound buffers; the staged and
+  dequant-in-flash builds have no such arm and keep the bound read. Measured
+  slower on RDNA3 under RADV. `kv.coopmat_bda = true` (`INFR_KV_COOPMAT_BDA`)
+  also turns it on.
+- `attn_flash.stage` (default `false`) stages the f16 KV through shared memory
+  (`attn_flash_partial`'s staged builds, always split-K partial and combine).
+  `kernels.vulkan.flash_stage = true` (`INFR_FLASH_STAGE`) also turns it on.
+- `attn_flash.dequant` (default `false`) decodes a `Q4_0`, `Q4_1`, `Q5_0` or
+  `Q5_1` KV cache (K and V in the same format) inside the flash kernel instead
+  of a `dequant_kv_f16` prepass, and wins over `attn_flash.stage`.
+  `kernels.vulkan.flash_dequant = true` (`INFR_FLASH_DEQUANT`) also turns it on.
+
+`attn_nonfa.qk_warp` and `attn_nonfa.pv_warp` (both default `true`) pick the
+8-warp builds of the non-flash cooperative-matrix attention prefill (prefills of
+64 or more rows the flash tier does not take, such as head dims other than 128):
+`attn_qk_warp` (BN=256) for Q·Kᵀ and, at a head dim that is a multiple of 128,
+`attn_pv_warp` (BN=128) for P·V. Off, each stage takes its 4-warp build
+(`attn_qk`, `attn_pv`). `kernels.vulkan.qk_warp = false` (`INFR_NO_QK_WARP`) and
+`kernels.vulkan.pv_warp = false` (`INFR_NO_PV_WARP`) also turn them off.
+
+`mla.sg_enabled` (default `true`) lets DeepSeek MLA attention take the subgroup
+single-pass tier (`mla.comp`'s `-DMLA_SG` builds) on a device that can pin
+`mla.sg_width`; off, it takes the scalar two-pass builds. The two are not
+bit-identical (the tier's online softmax sums in another order).
+`kernels.vulkan.mla_sg = false` (`INFR_NO_MLA_SG`) also turns it off.
 
 `attn_split.decode_gqa_heads` (`auto`, 1, 2, 4, or a ladder) is how many query
 heads of one KV group a workgroup of the decode split-K attention

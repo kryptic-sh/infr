@@ -241,10 +241,33 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # folds the query-head group of a KV head into the tile's rows
 # (attn_flash_own_fold, taking precedence over attn_flash.sg_rows and
 # attn_flash.row_own while keeping unfolded prefill on them) and raises the
-# split count up to 32 to refill the grid (output bits move). Default: false
+# split count up to attn_flash.fold_max_splits to refill the grid (output bits
+# move). Default: false
 # (on for discrete AMD RDNA3 under AMD Windows via
 # amd-proprietary-rdna3-flash-gqa-fold).
 # "attn_flash.gqa_fold" = false
+# The GQA fold's split-count ceiling (2..=64) and keys-per-split floor.
+# Defaults: 32 and 256.
+# "attn_flash.fold_max_splits" = 32
+# "attn_flash.fold_kv_per_split" = 256
+# Coopmat flash prefill builds: the hd=128 register-tiled warp builds (false
+# takes attn_flash / attn_flash_partial; kernels.vulkan.flash_warp = false also
+# does), the device-address KV read (kv.coopmat_bda = true also turns it on),
+# the f16 shared-memory stage (kernels.vulkan.flash_stage), and in-kernel
+# Q4_0/Q4_1/Q5_0/Q5_1 KV decode (kernels.vulkan.flash_dequant). Defaults: true,
+# false, false, false.
+# "attn_flash.warp" = true
+# "attn_flash.kv_bda" = false
+# "attn_flash.stage" = false
+# "attn_flash.dequant" = false
+# Non-flash coopmat attention prefill: the 8-warp attn_qk_warp / attn_pv_warp
+# builds (false takes the 4-warp attn_qk / attn_pv; kernels.vulkan.qk_warp and
+# pv_warp = false also do). Defaults: true.
+# "attn_nonfa.qk_warp" = true
+# "attn_nonfa.pv_warp" = true
+# DeepSeek MLA's subgroup single-pass tier (false takes the scalar two-pass
+# builds; kernels.vulkan.mla_sg = false also does). Default: true.
+# "mla.sg_enabled" = true
 # Query heads of one KV group a non-coopmat flash prefill (attn_nc_fa) workgroup
 # takes (1, 2 or 4; bit-identical to 1). Default: 2.
 # "attn_nc_fa.gqa_heads" = 2

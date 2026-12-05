@@ -170,18 +170,19 @@ pub(crate) const MMV_MW_DTYPES: &[(&str, infr_core::DType)] = {
 /// `attn_pv` (`nonfa_pv`) partials scratch and the unfolded flash (`flash_po`/`pm`/`pl`) scratch
 /// for this many, and the `attn_flash.*` / `attn_pv.*` split counts are bounded by it. The
 /// GQA-folded flash prefill raises past it and sizes its own scratch for the count it resolved
-/// ([`FLASH_FOLD_MAX_SPLITS`]).
+/// (up to `attn_flash.fold_max_splits`, default [`FLASH_FOLD_MAX_SPLITS`]).
 pub(crate) const ATTN_PREFILL_MAX_SPLITS: u32 = 8;
 
-/// The most split-K partials the GQA-folded flash prefill raises to as its folded grid shrinks
-/// (the adapter sizes its `flash_po`/`pm`/`pl` scratch for the count resolved, not for this).
+/// `attn_flash.fold_max_splits`' default: the most split-K partials the GQA-folded flash prefill
+/// raises to as its folded grid shrinks (the adapter sizes its `flash_po`/`pm`/`pl` scratch for
+/// the count resolved, not for this).
 pub(crate) const FLASH_FOLD_MAX_SPLITS: u32 = 32;
 
-/// The fewest keys a raised GQA-fold split covers: a raised count is there to fill the device
-/// with work, and a split under a few 64-key blocks only adds combine work. At the flash floor
-/// (8k keys) this still lets a 4-KV-head model's single folded tile reach one workgroup a
-/// compute unit on a 96-unit part.
-const FLASH_FOLD_MIN_KV_PER_SPLIT: u32 = 256;
+/// `attn_flash.fold_kv_per_split`' default: the fewest keys a raised GQA-fold split covers. A
+/// raised count is there to fill the device with work, and a split under a few 64-key blocks only
+/// adds combine work. At the flash floor (8k keys) this still lets a 4-KV-head model's single
+/// folded tile reach one workgroup a compute unit on a 96-unit part.
+pub(crate) const FLASH_FOLD_MIN_KV_PER_SPLIT: u32 = 256;
 
 /// The split-count policy one attention prefill family runs ([`Tuning::flash`] / [`Tuning::pv`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -232,12 +233,20 @@ impl AttnSplit {
     /// The split count for the GQA-folded flash prefill, whose plain grid `base_wg` is one
     /// workgroup per (query tile, KV head) — a fraction of the unfolded grid. Raise the policy's
     /// aim until the dispatch covers the device's `compute_units` workgroups (0 = unknown: keep
-    /// the aim rather than derive a count from 0), up to [`FLASH_FOLD_MAX_SPLITS`] and no fewer
-    /// than [`FLASH_FOLD_MIN_KV_PER_SPLIT`] keys a split. When `compute_units` is known, cap at
+    /// the aim rather than derive a count from 0), up to `max_splits`
+    /// (`attn_flash.fold_max_splits`) and no fewer than `kv_per_split`
+    /// (`attn_flash.fold_kv_per_split`) keys a split. When `compute_units` is known, cap at
     /// `max(2, 2 * compute_units / base_wg)` (two full CU waves, monotonic even when
     /// `base_wg > compute_units`) and snap down to a whole CU-wave multiple when one fits,
     /// avoiding partial tail waves and excess combine traffic.
-    pub fn fold_count(&self, base_wg: u32, kv: u32, compute_units: u32) -> u32 {
+    pub fn fold_count(
+        &self,
+        base_wg: u32,
+        kv: u32,
+        compute_units: u32,
+        max_splits: u32,
+        kv_per_split: u32,
+    ) -> u32 {
         if self.splits > 0 {
             return self.splits;
         }
@@ -249,8 +258,8 @@ impl AttnSplit {
         };
         let mut n = (self.target_wg / base)
             .max(fill)
-            .clamp(2, FLASH_FOLD_MAX_SPLITS)
-            .min((kv / FLASH_FOLD_MIN_KV_PER_SPLIT).max(1))
+            .clamp(2, max_splits.max(2))
+            .min((kv / kv_per_split.max(1)).max(1))
             .max(1);
         if compute_units > 0 {
             let two_waves = compute_units.saturating_mul(2) / base;
@@ -400,8 +409,29 @@ pub(crate) struct Tuning {
     /// calls where `flash_fold_plan` activates. Output bits move (tile row mapping and, for a
     /// small grid, the raised split count).
     pub flash_gqa_fold: bool,
+    /// `attn_flash.fold_max_splits` / `attn_flash.fold_kv_per_split`: the GQA-folded flash
+    /// prefill's split-count ceiling and keys-per-split floor ([`AttnSplit::fold_count`]).
+    pub flash_fold_max_splits: u32,
+    pub flash_fold_kv_per_split: u32,
+    /// `attn_flash.warp`: the hd=128 coopmat flash prefill takes the register-tiled warp builds
+    /// (`kernels.vulkan.flash_warp = false` still forces them off).
+    pub flash_warp: bool,
+    /// `attn_flash.kv_bda`: the coopmat flash prefill reads the KV cache by device address
+    /// (`_bda` builds; `kv.coopmat_bda = true` also turns it on).
+    pub flash_kv_bda: bool,
+    /// `attn_flash.stage`: the coopmat flash prefill stages the f16 KV through shared memory
+    /// (`kernels.vulkan.flash_stage = true` also turns it on).
+    pub flash_stage: bool,
+    /// `attn_flash.dequant`: the coopmat flash prefill decodes a low-bit KV cache in-kernel
+    /// (`kernels.vulkan.flash_dequant = true` also turns it on).
+    pub flash_dequant: bool,
     /// `attn_pv.*`: the non-flash coopmat attention's P·V split.
     pub pv: AttnSplit,
+    /// `attn_nonfa.qk_warp` / `attn_nonfa.pv_warp`: the non-flash coopmat attention prefill's
+    /// 8-warp `attn_qk_warp` / `attn_pv_warp` builds (`kernels.vulkan.qk_warp` / `pv_warp = false`
+    /// still force the 4-warp builds).
+    pub nonfa_qk_warp: bool,
+    pub nonfa_pv_warp: bool,
     /// `attn_nc_fa.pv_unroll8`: the non-coopmat flash prefill takes its P·V-unrolled-by-8 builds
     /// (`crate::gemm::attn_nc_fa_spv`), else their `-DPV_FULL_UNROLL` twins.
     pub attn_nc_fa_pv_unroll8: bool,
@@ -421,6 +451,9 @@ pub(crate) struct Tuning {
     pub attn_mrows_min_kv: usize,
     /// `attn_canvas.chunks`: the canvas-mask split-K chunk divisor.
     pub canvas_chunks: usize,
+    /// `mla.sg_enabled`: the subgroup single-pass MLA tier (`crate::gemm::mla_sg_tier`;
+    /// `kernels.vulkan.mla_sg = false` still forces the scalar builds).
+    pub mla_sg_enabled: bool,
     /// `moe.small_m`: the small-batch MoE path's row ceiling.
     pub moe_small_m: usize,
     /// `moe_mmq.*`: batched MoE expert MMQ tile selection (`recorder::matmul_mmq_experts*`).

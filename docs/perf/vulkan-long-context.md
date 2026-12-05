@@ -663,7 +663,7 @@ against `row_own`.
 
 Plan 27 S5 (`attn_flash_own_fold{,_bm32,_bm16}`, `attn_flash.gqa_fold`) folds
 the `g = nh / nkv` query heads of one KV head into consecutive tile rows and
-raises the split-K count up to 32 (`FLASH_FOLD_MAX_SPLITS`) to refill the
+raises the split-K count up to 32 (`attn_flash.fold_max_splits`) to refill the
 shrunken grid across all 96 CUs. On `Vulkan0` (RX 7900 XTX, AMD Windows driver
 `2.0.353`, `attn_flash.sg_rows=true`), 3 alternated ABBAAB rounds (`-r 1`)
 across 15 cells:

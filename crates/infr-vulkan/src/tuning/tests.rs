@@ -1009,35 +1009,49 @@ fn hash_tracks_the_values() {
 #[test]
 fn fold_count_raises_splits_for_shrunken_grid() {
     use super::FLASH_FOLD_MAX_SPLITS;
-    let mut split = fixture_tuning("rx7900xtx-amdwin").flash;
+    let t = fixture_tuning("rx7900xtx-amdwin");
+    // `attn_flash.fold_max_splits` / `attn_flash.fold_kv_per_split` resolve to 32 / 256.
+    let (maxs, kvps) = (t.flash_fold_max_splits, t.flash_fold_kv_per_split);
+    assert_eq!((maxs, kvps), (FLASH_FOLD_MAX_SPLITS, 256));
+    let mut split = t.flash;
     assert_eq!(split.splits, 0);
     // On 96 CUs:
     // - 4 base WGs (MoE pp8 at BM=64): step = 24 → 24 splits (96 WGs = 1 × 96 CUs, no tail wave).
     // - 8 base WGs (MoE pp8 at BM=32 / 8B pp2,pp4 / 1.7B pp16): 24 splits (192 WGs = 2 × 96 CUs).
     // - 16 base WGs (1.7B pp32 at BM=32): 12 splits (192 WGs = 2 × 96 CUs).
-    assert_eq!(split.fold_count(4, 16_384, 96), 24);
-    assert_eq!(split.fold_count(4, 32_768, 96), 24);
-    assert_eq!(split.fold_count(8, 16_384, 96), 24);
-    assert_eq!(split.fold_count(8, 32_768, 96), 24);
-    assert_eq!(split.fold_count(16, 32_768, 96), 12);
+    assert_eq!(split.fold_count(4, 16_384, 96, maxs, kvps), 24);
+    assert_eq!(split.fold_count(4, 32_768, 96, maxs, kvps), 24);
+    assert_eq!(split.fold_count(8, 16_384, 96, maxs, kvps), 24);
+    assert_eq!(split.fold_count(8, 32_768, 96, maxs, kvps), 24);
+    assert_eq!(split.fold_count(16, 32_768, 96, maxs, kvps), 12);
     // 68-SM device (RTX 2080 Ti): 8 base WGs → 17 splits (136 WGs = 2 × 68 SMs).
-    assert_eq!(split.fold_count(8, 32_768, 68), 17);
+    assert_eq!(split.fold_count(8, 32_768, 68, maxs, kvps), 17);
     // 32-CU device (RX 9060 XT): 8 base WGs → 8 splits (64 WGs = 2 × 32 CUs).
-    assert_eq!(split.fold_count(8, 32_768, 32), 8);
+    assert_eq!(split.fold_count(8, 32_768, 32, maxs, kvps), 8);
     // Small CU count and `base >= cu` stay monotonic at 2 splits (no jump back to 32).
-    assert_eq!(split.fold_count(8, 32_768, 2), 2);
-    assert_eq!(split.fold_count(32, 32_768, 32), 2);
-    assert_eq!(split.fold_count(33, 32_768, 32), 2);
+    assert_eq!(split.fold_count(8, 32_768, 2, maxs, kvps), 2);
+    assert_eq!(split.fold_count(32, 32_768, 32, maxs, kvps), 2);
+    assert_eq!(split.fold_count(33, 32_768, 32, maxs, kvps), 2);
     // Short kv span clamps to kv / FLASH_FOLD_MIN_KV_PER_SPLIT (256) without snapping to 0.
-    assert_eq!(split.fold_count(4, 2_048, 96), 8);
+    assert_eq!(split.fold_count(4, 2_048, 96, maxs, kvps), 8);
     // Unknown CU count (0) still uses target_wg / base_wg.
-    assert_eq!(split.fold_count(4, 32_768, 0), FLASH_FOLD_MAX_SPLITS);
+    assert_eq!(
+        split.fold_count(4, 32_768, 0, maxs, kvps),
+        FLASH_FOLD_MAX_SPLITS
+    );
     // When target_wg is small, compute_units / base_wg still drives the raise.
     split.target_wg = 16;
-    assert_eq!(split.fold_count(4, 32_768, 96), 24);
+    assert_eq!(split.fold_count(4, 32_768, 96, maxs, kvps), 24);
+    // `attn_flash.fold_max_splits` caps the raise (unknown CU count: the aim alone), and
+    // `attn_flash.fold_kv_per_split` raises the keys-per-split floor.
+    let split = fixture_tuning("rx7900xtx-amdwin").flash;
+    assert_eq!(split.fold_count(4, 32_768, 0, 16, kvps), 16);
+    assert_eq!(split.fold_count(4, 32_768, 0, 64, kvps), 64);
+    assert_eq!(split.fold_count(4, 2_048, 96, maxs, 1024), 2);
+    let mut split = split;
     // Explicit `splits` pin overrides the policy.
     split.splits = 6;
-    assert_eq!(split.fold_count(4, 32_768, 96), 6);
+    assert_eq!(split.fold_count(4, 32_768, 96, maxs, kvps), 6);
 }
 
 /// Each fixture's resolved set (rendered as unpadded TOML under the default config) matches its
@@ -3125,4 +3139,43 @@ fn slice1_kernel_shape_defaults_and_overrides() {
     assert!(!t.moe_mmq_wide_bn_small_tile);
     assert_eq!(t.split_k_min_k, 2048);
     assert_eq!(t.split_k_max_splits, 16);
+}
+
+/// Slice 2 of `B-TUNABLE-KERNEL-SHAPES`: the attention / flash / MLA parameters resolve to the
+/// behaviour each site had before they were exposed on every fixture device, and `INFR_TUNE`
+/// overrides round-trip into `Tuning`.
+#[test]
+fn attention_params_default_to_todays_values_and_take_overrides() {
+    for (id, _) in fixtures() {
+        let t = fixture_tuning(&id);
+        assert_eq!(t.flash_fold_max_splits, 32, "{id}");
+        assert_eq!(t.flash_fold_kv_per_split, 256, "{id}");
+        assert!(t.flash_warp, "{id}");
+        assert!(!t.flash_kv_bda, "{id}");
+        assert!(!t.flash_stage, "{id}");
+        assert!(!t.flash_dequant, "{id}");
+        assert!(t.nonfa_qk_warp, "{id}");
+        assert!(t.nonfa_pv_warp, "{id}");
+        assert!(t.mla_sg_enabled, "{id}");
+    }
+
+    let t = fixture_tuning_env(
+        "unknown",
+        &[(
+            "INFR_TUNE",
+            "attn_flash.fold_max_splits=16,attn_flash.fold_kv_per_split=1024,\
+             attn_flash.warp=false,attn_flash.kv_bda=true,attn_flash.stage=true,\
+             attn_flash.dequant=true,attn_nonfa.qk_warp=false,attn_nonfa.pv_warp=false,\
+             mla.sg_enabled=false",
+        )],
+    );
+    assert_eq!(t.flash_fold_max_splits, 16);
+    assert_eq!(t.flash_fold_kv_per_split, 1024);
+    assert!(!t.flash_warp);
+    assert!(t.flash_kv_bda);
+    assert!(t.flash_stage);
+    assert!(t.flash_dequant);
+    assert!(!t.nonfa_qk_warp);
+    assert!(!t.nonfa_pv_warp);
+    assert!(!t.mla_sg_enabled);
 }

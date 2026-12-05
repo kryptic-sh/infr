@@ -1366,13 +1366,38 @@ pub(crate) fn flash_fold_plan(
     }
     let tpt = bm / g as u32;
     let base_wg = (rows as u32).div_ceil(tpt) * nkv as u32;
-    let n_splits = tuning
-        .flash
-        .fold_count(base_wg, kv_len as u32, compute_units);
+    let n_splits = tuning.flash.fold_count(
+        base_wg,
+        kv_len as u32,
+        compute_units,
+        tuning.flash_fold_max_splits,
+        tuning.flash_fold_kv_per_split,
+    );
     if compute_units > 0 && base_wg * n_splits < compute_units {
         return None;
     }
     Some((bm, n_splits))
+}
+
+/// Whether the hd=128 coopmat flash prefill may take the register-tiled warp builds: the tuning
+/// parameter `attn_flash.warp`, with `kernels.vulkan.flash_warp = false` still forcing them off.
+/// The adapter's fold plan (which sizes the partials scratch) and the recorder's build pick both
+/// read it, so the two cannot disagree.
+pub(crate) fn flash_warp_on(t: &crate::tuning::Tuning, vk: &infr_core::config::VulkanCfg) -> bool {
+    t.flash_warp && vk.flash_warp
+}
+
+/// The non-flash coopmat attention prefill's Q·Kᵀ build: the 8-warp BN=256 `attn_qk_warp` under
+/// `attn_nonfa.qk_warp` (`kernels.vulkan.qk_warp = false` still forces the 4-warp `attn_qk`).
+fn nonfa_qk_warp(t: &crate::tuning::Tuning, vk: &infr_core::config::VulkanCfg) -> bool {
+    t.nonfa_qk_warp && vk.qk_warp
+}
+
+/// The non-flash coopmat attention prefill's P·V build: the 8-warp BN=128 `attn_pv_warp` at a
+/// head dim that is a multiple of 128 under `attn_nonfa.pv_warp` (`kernels.vulkan.pv_warp = false`
+/// still forces the 4-warp `attn_pv`, which also takes every other head dim).
+fn nonfa_pv_warp(t: &crate::tuning::Tuning, vk: &infr_core::config::VulkanCfg, hd: u32) -> bool {
+    hd.is_multiple_of(128) && t.nonfa_pv_warp && vk.pv_warp
 }
 
 /// The query-row tile `attention_prefill_flash_reg` takes on a device with `shared` bytes of
@@ -6116,7 +6141,7 @@ impl<'a> Recorder<'a> {
         bufs.extend(freq_factors.map(Self::vkb));
         bufs.extend(key_bias.map(Self::vkb));
         bufs.push(Self::vkb(dst));
-        let sg = crate::gemm::mla_sg_tier(self.vk(), self.be.caps());
+        let sg = crate::gemm::mla_sg_tier(self.be.tuning(), self.vk(), self.be.caps());
         let (name, spv) = crate::gemm::mla_kernel(sg, freq_factors.is_some(), key_bias.is_some());
         // The `-DMLA_SG` builds read `gl_SubgroupID` and index a `MLA_NSG`-wide shared array, both
         // sized from the pinned width — so they go through `kernel_sg`, which sets
@@ -7228,8 +7253,8 @@ impl<'a> Recorder<'a> {
         };
 
         // stage 1: S = scale·Q·Kᵀ. 8-warp/256-thread warptile (BN=256, matches ollama's mul_mm)
-        // unless INFR_NO_QK_WARP forces the 4-warp/2×2 attn_qk.
-        let qk_warp = self.vk().qk_warp;
+        // unless `attn_nonfa.qk_warp` (or INFR_NO_QK_WARP) forces the 4-warp/2×2 attn_qk.
+        let qk_warp = nonfa_qk_warp(self.be.tuning(), self.vk());
         let (qk_name, qk_spv, qk_bn) = if qk_warp {
             ("attn_qk_warp", crate::gemm::attn_qk_warp_spv(), 256u32)
         } else {
@@ -7278,8 +7303,9 @@ impl<'a> Recorder<'a> {
         let n_splits = self.be.tuning().pv.count(pv_base_wg, kv_pad);
         let ksplit = kv_pad.div_ceil(n_splits).div_ceil(32) * 32;
         // 8-warp/256-thread PV warptile (BN=128=hd, matches ollama's mul_mm) when hd%128; else the
-        // 4-warp/2×2 attn_pv (also handles hd<128, e.g. hd=64). INFR_NO_PV_WARP forces the 4-warp.
-        let pv_warp = hdu.is_multiple_of(128) && self.vk().pv_warp;
+        // 4-warp/2×2 attn_pv (also handles hd<128, e.g. hd=64). `attn_nonfa.pv_warp` (or
+        // INFR_NO_PV_WARP) forces the 4-warp.
+        let pv_warp = nonfa_pv_warp(self.be.tuning(), self.vk(), hdu);
         let (pv_name, pv_spv, pv_bn) = if pv_warp {
             ("attn_pv_warp", crate::gemm::attn_pv_warp_spv(), 128u32)
         } else {
@@ -7355,14 +7381,15 @@ impl<'a> Recorder<'a> {
     /// warp enabled, where `flash_fold_plan` activates) to the folded `attn_flash_own` build
     /// (`attn_flash_own_fold{,_bm32,_bm16}`), taking precedence over `attn_flash.sg_rows` and
     /// `attn_flash.row_own` while keeping unfolded prefill on those builds. Scratch must be sized
-    /// for the resolved split count (up to `FLASH_FOLD_MAX_SPLITS` when folded, else
+    /// for the resolved split count (up to `attn_flash.fold_max_splits` when folded, else
     /// `ATTN_PREFILL_MAX_SPLITS`).
     ///
     /// `attn_flash.sg_rows` sends the bound `Off` path at hd 128 with the warp kernel enabled to
     /// `attn_flash_sg` (64 rows a workgroup, each subgroup owning 16, bit-identical to
     /// `attn_flash_warp{,_bm32}` and `attn_flash_own`), taking precedence over `attn_flash.row_own`
     /// and `attn_flash_warp`; every other path (another head dim, `kv_addr`, `Stage`, `Dequant`,
-    /// `kernels.vulkan.flash_warp = false`) keeps the build it takes with the parameter off.
+    /// `attn_flash.warp = false` or `kernels.vulkan.flash_warp = false`) keeps the build it takes
+    /// with the parameter off.
     #[allow(clippy::too_many_arguments)]
     pub fn attention_prefill_flash(
         &self,
@@ -7416,16 +7443,17 @@ impl<'a> Recorder<'a> {
         // row sets it where the small tile is the faster one (bit-identical output), and a test
         // pins it so the bm=32 shaders run on any GPU.
         let force_bm32 = self.be.tuning().flash_force_bm32;
-        // INFR_NO_FLASH_WARP routes to the non-warp partial. Both warp and non-warp paths have a
-        // bm=32 build (at most 31104 B) that fits sub-64 KB devices, so the knob is honored
-        // everywhere — no longer forced back to warp on NVIDIA / MoltenVK.
+        // `attn_flash.warp = false` (or INFR_NO_FLASH_WARP) routes to the non-warp partial. Both
+        // warp and non-warp paths have a bm=32 build (at most 31104 B) that fits sub-64 KB
+        // devices, so the knob is honored everywhere — no longer forced back to warp on NVIDIA /
+        // MoltenVK.
         // Dequant-in-flash (Lever 2) now has a WARP build (attn_flash_warp_deq_*), so `Dequant` also
         // keeps the fast register-tiled warp path here — it no longer forfeits warp to the ~2x-slower
         // `attn_flash_partial` (kv-decode-perf-levers). `Stage` (Lever 5, f16) still has builds only
         // for the split-K `attn_flash_partial`, so it alone forces that path (no fused `attn_flash`).
         let warp = matches!(stage, FlashStage::Off | FlashStage::Dequant(_))
             && hd == 128
-            && self.vk().flash_warp;
+            && flash_warp_on(self.be.tuning(), self.vk());
         let bound_off_warp = warp && matches!(stage, FlashStage::Off) && kv_addr.is_none();
         // Plan 27 S1: `attn_flash.row_own` takes the accumulator-O build, which has no BDA twin —
         // an address-read KV cache keeps the shared-O `_bda` build.
@@ -18587,6 +18615,69 @@ mod tests {
         t.flash_min_kv_deep = 16_384;
         assert_eq!(plan(&t, 8, 32, 8, 8_192), None);
         assert_eq!(plan(&t, 8, 32, 8, 16_384).map(|p| p.0), Some(32));
+        // `attn_flash.fold_max_splits` caps the raised split count: 8B pp2 at 32k keys takes 24
+        // splits at the default ceiling, 12 (the CU-wave step) under a ceiling of 16, and the
+        // MoE's 4-workgroup grid no longer covers the device, so it declines.
+        let tuned = |tune: &str| {
+            let mut t =
+                crate::tuning::tests::fixture_tuning_env("rx7900xtx-radv", &[("INFR_TUNE", tune)]);
+            t.flash_gqa_fold = true;
+            t
+        };
+        assert_eq!(plan(&t, 2, 32, 8, 32_768), Some((16, 24)));
+        let cap16 = tuned("attn_flash.fold_max_splits=16");
+        assert_eq!(plan(&cap16, 2, 32, 8, 32_768), Some((16, 12)));
+        assert_eq!(plan(&cap16, 8, 32, 4, 32_000), None);
+        // `attn_flash.fold_kv_per_split` floors the keys a split covers: on 32 CUs, 8B pp2 at 32k
+        // keys takes 8 splits at the default 256, 4 at 8192.
+        assert_eq!(
+            flash_fold_plan(&t, shared, 32, 2, 32, 8, 32_768),
+            Some((16, 8))
+        );
+        let kv8k = tuned("attn_flash.fold_kv_per_split=8192");
+        assert_eq!(
+            flash_fold_plan(&kv8k, shared, 32, 2, 32, 8, 32_768),
+            Some((16, 4))
+        );
+    }
+
+    /// `attn_flash.warp`, `attn_nonfa.qk_warp` and `attn_nonfa.pv_warp` pick the warp builds by
+    /// default, and turning either the tuning parameter or its `kernels.vulkan` switch off takes
+    /// the 4-warp / non-warp build.
+    #[test]
+    fn attention_warp_builds_follow_tuning_and_cfg() {
+        use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
+        let def = fixture_tuning("unknown");
+        let vk = infr_core::config::VulkanCfg::default();
+        assert!(flash_warp_on(&def, &vk));
+        assert!(nonfa_qk_warp(&def, &vk));
+        assert!(nonfa_pv_warp(&def, &vk, 128));
+        assert!(nonfa_pv_warp(&def, &vk, 256));
+        assert!(
+            !nonfa_pv_warp(&def, &vk, 64),
+            "hd 64 has no attn_pv_warp tile"
+        );
+
+        let off = fixture_tuning_env(
+            "unknown",
+            &[(
+                "INFR_TUNE",
+                "attn_flash.warp=false,attn_nonfa.qk_warp=false,attn_nonfa.pv_warp=false",
+            )],
+        );
+        assert!(!flash_warp_on(&off, &vk));
+        assert!(!nonfa_qk_warp(&off, &vk));
+        assert!(!nonfa_pv_warp(&off, &vk, 128));
+
+        let vk_off = infr_core::config::VulkanCfg {
+            flash_warp: false,
+            qk_warp: false,
+            pv_warp: false,
+            ..vk.clone()
+        };
+        assert!(!flash_warp_on(&def, &vk_off));
+        assert!(!nonfa_qk_warp(&def, &vk_off));
+        assert!(!nonfa_pv_warp(&def, &vk_off, 128));
     }
 
     /// The recorder's flash tile picks ([`flash_bm`], [`flash_reg_br`]) and sizes on a 32 KB

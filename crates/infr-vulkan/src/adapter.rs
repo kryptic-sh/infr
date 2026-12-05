@@ -1229,6 +1229,55 @@ fn flash_prefill_covers(rows: usize, nkv: usize, kv_len: usize, t: &crate::tunin
             && rows.saturating_mul(nkv) >= t.flash_min_head_rows)
 }
 
+/// The KV format the coopmat flash prefill decodes in-kernel (dequant-in-flash), or `None` for the
+/// `dequant_kv_f16` prepass: the flash geometry must hold, K and V must share one GGUF low-bit block
+/// format (`Q4_0`/`Q4_1`/`Q5_0`/`Q5_1`, the native_decode `dqblk` substrate; Q8_0's planar cache
+/// and iq4_nl's codebook stay on the prepass — see attn_flash_partial.comp / build.rs), and
+/// `attn_flash.dequant` (or `kernels.vulkan.flash_dequant`) must be on.
+fn flash_dequant_fmt(
+    t: &crate::tuning::Tuning,
+    vk: &infr_core::config::VulkanCfg,
+    flash_geom: bool,
+    kdt: infr_core::DType,
+    vdt: infr_core::DType,
+) -> Option<infr_core::DType> {
+    use infr_core::DType::{Q4_0, Q4_1, Q5_0, Q5_1};
+    (flash_geom
+        && kdt == vdt
+        && matches!(kdt, Q4_0 | Q4_1 | Q5_0 | Q5_1)
+        && (t.flash_dequant || vk.flash_dequant))
+        .then_some(kdt)
+}
+
+/// The coopmat flash prefill's shared-memory staging mode: dequant-in-flash wins (`deq_fmt`, from
+/// [`flash_dequant_fmt`]), else the f16 stage where the flash geometry holds and `attn_flash.stage`
+/// (or `kernels.vulkan.flash_stage`) is on, else the direct read.
+fn flash_stage_mode(
+    t: &crate::tuning::Tuning,
+    vk: &infr_core::config::VulkanCfg,
+    flash_geom: bool,
+    deq_fmt: Option<infr_core::DType>,
+) -> crate::recorder::FlashStage {
+    if let Some(dt) = deq_fmt {
+        crate::recorder::FlashStage::Dequant(dt)
+    } else if flash_geom && (t.flash_stage || vk.flash_stage) {
+        crate::recorder::FlashStage::Stage
+    } else {
+        crate::recorder::FlashStage::Off
+    }
+}
+
+/// Whether the coopmat flash prefill reads the KV cache by device address (the `_bda` builds):
+/// only on the direct-read `Off` stage (the staged and dequant builds have no BDA arm), and only
+/// where `attn_flash.kv_bda` (or `kv.coopmat_bda`) opts in.
+fn flash_kv_bda(
+    t: &crate::tuning::Tuning,
+    kv: &infr_core::config::KvCfg,
+    stage: crate::recorder::FlashStage,
+) -> bool {
+    matches!(stage, crate::recorder::FlashStage::Off) && (t.flash_kv_bda || kv.coopmat_bda)
+}
+
 /// Flash-decoding split-K chunk policy: ~32 chunks/head, each 64..[`ATTN_PARTIAL_MAX_CHUNK`] keys,
 /// floor-rounded (the measured Vulkan `attn_partial` shape — see
 /// [`infr_core::tier::ChunkRounding`] for why the rounding is config and not a shared constant).
@@ -3124,13 +3173,15 @@ fn lower_op(
                     // Kept behind INFR_KV_INLINE=1 for that follow-up + A/B; the shader arm, builds,
                     // recorder plumbing and bit-identity are all in place and gate-clean.
                     && be_.cfg().kv.inline_decode;
-                // Lever 2 (INFR_FLASH_DEQUANT, kv-decode-perf-levers): dequant-in-flash. When the
-                // coopmat flash-prefill geometry holds AND the KV cache is a supported quant format
-                // (K==V ∈ {Q4_0,Q4_1,Q5_0,Q5_1,Q8_0}), SKIP the dequant_kv_f16 prepass and let
-                // attn_flash_partial's staged builds decode the GGUF block cache in the QK/PV stage
-                // (native_decode `dqblk`, coalesced scale-once). `flash_geom` is exactly flash_ok's
-                // geometry minus the quant-eff check; with the prepass skipped and q8-eff forced off
-                // below, flash_ok reduces to `flash_geom`, so the flash arm is guaranteed taken.
+                // Lever 2 (`attn_flash.dequant` / INFR_FLASH_DEQUANT, kv-decode-perf-levers):
+                // dequant-in-flash. When the coopmat flash-prefill geometry holds AND the KV cache
+                // is a GGUF block format `flash_dequant_fmt` takes (K==V ∈ {Q4_0,Q4_1,Q5_0,Q5_1}),
+                // SKIP the dequant_kv_f16 prepass and let the flash kernel decode the block cache
+                // in its QK/PV stage (`attn_flash_warp_deq_*` on the warp path, else
+                // `attn_flash_partial`'s staged builds; native_decode `dqblk`, coalesced
+                // scale-once). `flash_geom` is exactly flash_ok's geometry minus the quant-eff
+                // check; with the prepass skipped and q8-eff forced off below, flash_ok reduces to
+                // `flash_geom`, so the flash arm is guaranteed taken.
                 // Read ONCE and share: `flash_geom` (below) and `nc_fa_ok` (further down) both floor
                 // on these thresholds and MUST agree — two reads risked a divergence trap.
                 let flash_min_rows: usize = be_.tuning().flash_min_rows;
@@ -3142,23 +3193,24 @@ fn lower_op(
                 // Plan 27 S5: the GQA fold takes flash-admitted small-m GQA prefills (`rows * nkv
                 // >= attn_flash.min_head_rows`, `rows < 64`, `kv_len >= attn_flash.min_kv_deep`)
                 // and folds the query-head group into the tile's rows, raising the split count up
-                // to 32 to refill the shrunken grid. Shapes below `flash_row_gate` stay on
-                // `attn_partial` (measured faster there on 8B pp2@32k and 30B pp8@16k). Planned
-                // here so `partials` sizes `flash_po`/`pm`/`pl` for the resolved split count
-                // whenever the fold runs.
-                let flash_fold = if be_.cfg().kernels.vulkan.flash_warp {
-                    crate::recorder::flash_fold_plan(
-                        be_.tuning(),
-                        be_.max_shared_memory_bytes(),
-                        be_.caps().compute_units,
-                        rows,
-                        nh,
-                        nkv,
-                        kv_len,
-                    )
-                } else {
-                    None
-                };
+                // to `attn_flash.fold_max_splits` to refill the shrunken grid. Shapes below
+                // `flash_row_gate` stay on `attn_partial` (measured faster there on 8B pp2@32k and
+                // 30B pp8@16k). Planned here so `partials` sizes `flash_po`/`pm`/`pl` for the
+                // resolved split count whenever the fold runs.
+                let flash_fold =
+                    if crate::recorder::flash_warp_on(be_.tuning(), &be_.cfg().kernels.vulkan) {
+                        crate::recorder::flash_fold_plan(
+                            be_.tuning(),
+                            be_.max_shared_memory_bytes(),
+                            be_.caps().compute_units,
+                            rows,
+                            nh,
+                            nkv,
+                            kv_len,
+                        )
+                    } else {
+                        None
+                    };
                 let flash_row_gate = flash_prefill_covers(rows, nkv, kv_len, be_.tuning());
                 let flash_geom = flash_row_gate
                     && hd == 128
@@ -3177,24 +3229,13 @@ fn lower_op(
                     && be_.caps().f16_coopmat()
                     && matches!(graph.tensors[q.0 as usize].kind, TensorKind::Internal)
                     && matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal);
-                let flash_deq_fmt = if flash_geom
-                    && kdt == vdt
-                    // GGUF-block low-bit set only (native_decode dqblk substrate). Q8_0 (planar
-                    // cache) and iq4_nl (codebook) stay on the dequant_kv_f16 prepass — see
-                    // attn_flash_partial.comp / build.rs.
-                    && matches!(
-                        kdt,
-                        infr_core::DType::Q4_0
-                            | infr_core::DType::Q4_1
-                            | infr_core::DType::Q5_0
-                            | infr_core::DType::Q5_1
-                    )
-                    && be_.cfg().kernels.vulkan.flash_dequant
-                {
-                    Some(kdt)
-                } else {
-                    None
-                };
+                let flash_deq_fmt = flash_dequant_fmt(
+                    be_.tuning(),
+                    &be_.cfg().kernels.vulkan,
+                    flash_geom,
+                    kdt,
+                    vdt,
+                );
                 let deq_k = flash_deq_fmt.is_none()
                     && ((k_q8 && rows > 1) || (is_kv_prepass(kdt) && !decode_inline));
                 let deq_v = flash_deq_fmt.is_none()
@@ -3224,22 +3265,22 @@ fn lower_op(
                 // row-count ceiling, so they're a correct (if slower) fallback for ANY `rows`.
                 let flash_ok = flash_geom && !(k_q8_eff || v_q8_eff);
                 // Coopmat prefill shmem-staging mode (Levers 2 & 5). Dequant wins over the pure-f16
-                // stage; both need the flash geometry. INFR_FLASH_STAGE stages the f16 KV (cache, or
-                // the prepass f16 scratch on a quant model) into shmem — the reuse experiment.
-                let flash_stage = if let Some(dt) = flash_deq_fmt {
-                    crate::recorder::FlashStage::Dequant(dt)
-                } else if flash_geom && be_.cfg().kernels.vulkan.flash_stage {
-                    crate::recorder::FlashStage::Stage
-                } else {
-                    crate::recorder::FlashStage::Off
-                };
-                // #74 slice 4 resurrection (INFR_KV_COOPMAT_BDA=1, opt-in, default OFF): read the KV
-                // cache in the coopmat flash prefill by 64-bit device address instead of bound SSBOs.
+                // stage; both need the flash geometry. `attn_flash.stage` (or INFR_FLASH_STAGE)
+                // stages the f16 KV (cache, or the prepass f16 scratch on a quant model) into
+                // shmem — the reuse experiment.
+                let flash_stage = flash_stage_mode(
+                    be_.tuning(),
+                    &be_.cfg().kernels.vulkan,
+                    flash_geom,
+                    flash_deq_fmt,
+                );
+                // #74 slice 4 resurrection (`attn_flash.kv_bda` / INFR_KV_COOPMAT_BDA=1, opt-in,
+                // default OFF): read the KV cache in the coopmat flash prefill by 64-bit device
+                // address instead of bound SSBOs.
                 // Only meaningful on the Off (f16) path — the Stage/Dequant builds have no BDA arm — so
                 // gate it there. On RADV/RDNA3 this REGRESSES prefill (~0.8x, no saddr from a
                 // buffer_reference coopmat base), so it stays off by default; kept for other silicon.
-                let kv_coopmat_bda = matches!(flash_stage, crate::recorder::FlashStage::Off)
-                    && be_.cfg().kv.coopmat_bda;
+                let kv_coopmat_bda = flash_kv_bda(be_.tuning(), &be_.cfg().kv, flash_stage);
                 // Prefill at hd≠128 (qwen35/gemma hd=256): the non-FA coopmat pipeline
                 // (attn_qk → softmax → attn_pv) is hd-general and ~an order faster than the scalar
                 // attn_kv. Needs 64-row-padded q/dst (Internal buffers are row-padded), so
@@ -9168,12 +9209,14 @@ mod tests {
     fn mla_sg_tier_degrades_without_the_pinnable_width() {
         let mut caps = infr_core::backend::Capabilities::default();
         let vk = infr_core::config::VulkanCfg::default();
+        let t = crate::tuning::tests::fixture_tuning("unknown");
         assert!(vk.mla_sg, "the subgroup MLA tier is on by default");
+        assert!(t.mla_sg_enabled, "mla.sg_enabled defaults on");
 
         caps.subgroup_min = 32;
         caps.subgroup_max = 64;
         assert!(
-            crate::gemm::mla_sg_tier(&vk, &caps),
+            crate::gemm::mla_sg_tier(&t, &vk, &caps),
             "a device that can pin 32 must take the subgroup tier"
         );
 
@@ -9182,7 +9225,7 @@ mod tests {
             caps.subgroup_min = lo;
             caps.subgroup_max = hi;
             assert!(
-                !crate::gemm::mla_sg_tier(&vk, &caps),
+                !crate::gemm::mla_sg_tier(&t, &vk, &caps),
                 "subgroup range [{lo}, {hi}] excludes {} — must degrade to the scalar builds",
                 crate::gemm::MLA_SG_WIDTH
             );
@@ -9194,8 +9237,17 @@ mod tests {
         let mut off = vk.clone();
         off.mla_sg = false;
         assert!(
-            !crate::gemm::mla_sg_tier(&off, &caps),
+            !crate::gemm::mla_sg_tier(&t, &off, &caps),
             "INFR_NO_MLA_SG must force the scalar builds"
+        );
+        // So does the tuning parameter.
+        let t_off = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[("INFR_TUNE", "mla.sg_enabled=false")],
+        );
+        assert!(
+            !crate::gemm::mla_sg_tier(&t_off, &vk, &caps),
+            "mla.sg_enabled = false must force the scalar builds"
         );
 
         // Every (tier, ff, bias) build is distinct, and the `sg` axis only ever moves the name
@@ -9220,6 +9272,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `attn_flash.dequant`, `attn_flash.stage` and `attn_flash.kv_bda` are off by default (the
+    /// direct bound read), and each tuning parameter, like its `kernels.vulkan` / `kv` switch,
+    /// turns its mode on where the geometry and formats allow it; dequant wins over the stage, and
+    /// the BDA read only takes the direct-read stage.
+    #[test]
+    fn flash_stage_modes_follow_tuning_and_cfg() {
+        use crate::recorder::FlashStage;
+        use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
+        let def = fixture_tuning("unknown");
+        let vk = infr_core::config::VulkanCfg::default();
+        let kv = infr_core::config::KvCfg::default();
+        let (q4, f16) = (DType::Q4_0, DType::F16);
+
+        assert_eq!(flash_dequant_fmt(&def, &vk, true, q4, q4), None);
+        assert_eq!(flash_stage_mode(&def, &vk, true, None), FlashStage::Off);
+        assert!(!flash_kv_bda(&def, &kv, FlashStage::Off));
+
+        let on = fixture_tuning_env(
+            "unknown",
+            &[(
+                "INFR_TUNE",
+                "attn_flash.dequant=true,attn_flash.stage=true,attn_flash.kv_bda=true",
+            )],
+        );
+        assert_eq!(flash_dequant_fmt(&on, &vk, true, q4, q4), Some(q4));
+        assert_eq!(flash_dequant_fmt(&on, &vk, false, q4, q4), None);
+        assert_eq!(flash_dequant_fmt(&on, &vk, true, q4, DType::Q4_1), None);
+        assert_eq!(
+            flash_dequant_fmt(&on, &vk, true, DType::Q8_0, DType::Q8_0),
+            None
+        );
+        assert_eq!(flash_dequant_fmt(&on, &vk, true, f16, f16), None);
+        assert_eq!(
+            flash_stage_mode(&on, &vk, true, Some(q4)),
+            FlashStage::Dequant(q4)
+        );
+        assert_eq!(flash_stage_mode(&on, &vk, true, None), FlashStage::Stage);
+        assert_eq!(flash_stage_mode(&on, &vk, false, None), FlashStage::Off);
+        assert!(flash_kv_bda(&on, &kv, FlashStage::Off));
+        assert!(!flash_kv_bda(&on, &kv, FlashStage::Stage));
+        assert!(!flash_kv_bda(&on, &kv, FlashStage::Dequant(q4)));
+
+        // The config switches still turn each mode on with the tuning parameters at default.
+        let vk_on = infr_core::config::VulkanCfg {
+            flash_dequant: true,
+            flash_stage: true,
+            ..vk.clone()
+        };
+        let kv_on = infr_core::config::KvCfg {
+            coopmat_bda: true,
+            ..kv.clone()
+        };
+        assert_eq!(flash_dequant_fmt(&def, &vk_on, true, q4, q4), Some(q4));
+        assert_eq!(
+            flash_stage_mode(&def, &vk_on, true, None),
+            FlashStage::Stage
+        );
+        assert!(flash_kv_bda(&def, &kv_on, FlashStage::Off));
     }
 
     /// A record-once decode replay freezes the caller's buffers into its descriptors. Executing the

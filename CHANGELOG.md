@@ -124,6 +124,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - All defaults match the prior hardcoded constants verbatim so existing GPU
     behavior is unchanged unless overridden via `table.toml`, config, or
     `INFR_TUNE`.
+- **Exposed the Vulkan attention, flash and MLA build switches as tuning
+  parameters (`B-TUNABLE-KERNEL-SHAPES`, Slice 2)**:
+  - `attn_flash.fold_max_splits` (`2..=64`, default `32`) and
+    `attn_flash.fold_kv_per_split` (`1..=max`, default `256`): the GQA-folded
+    flash prefill's split-count ceiling and keys-per-split floor.
+  - `attn_flash.{warp, kv_bda, stage, dequant}` (defaults `true`, `false`,
+    `false`, `false`): the coopmat flash prefill's warp, device-address KV,
+    shared-memory stage and dequant-in-flash builds.
+  - `attn_nonfa.{qk_warp, pv_warp}` (defaults `true`): the non-flash coopmat
+    attention prefill's 8-warp `attn_qk_warp` / `attn_pv_warp` builds.
+  - `mla.sg_enabled` (default `true`): the subgroup single-pass MLA tier.
+  - The `kernels.vulkan` switches `flash_warp`, `flash_stage`, `flash_dequant`,
+    `qk_warp`, `pv_warp`, `mla_sg` and `kv.coopmat_bda` keep working beside
+    them. Every default matches the prior behaviour, so no device changes kernel
+    unless a table row, config or `INFR_TUNE` overrides it.
 - **1-warp int8 `dp4a` `Q2_0` decode GEMV + MTP-verify twin (`mmv_mw.q2_warp`)
   and branchless `NW`/`NW2` + `ARM_NO_MIN` `native_mmv_mrow` optimization**:
   - Upgraded `native_mmv_mrow.comp` with branchless aligned `NW`/`NW2` loads in

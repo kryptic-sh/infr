@@ -925,6 +925,88 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.flash.kv_per_split = v.u32(),
     },
     Param {
+        family: "attn_flash",
+        name: "fold_max_splits",
+        kind: Kind::Host,
+        ty: uint(2, 64),
+        axis: Axis::None,
+        doc: "most split-K partials the GQA-folded flash prefill (attn_flash.gqa_fold) raises to \
+              as its folded grid shrinks (the partials scratch is sized for the count resolved)",
+        rule: "32",
+        default: |_, _| Value::Uint(u64::from(super::FLASH_FOLD_MAX_SPLITS)),
+        get: |t, _| Value::Uint(u64::from(t.flash_fold_max_splits)),
+        set: |t, _, v| t.flash_fold_max_splits = v.u32(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "fold_kv_per_split",
+        kind: Kind::Host,
+        ty: uint(1, U32),
+        axis: Axis::None,
+        doc: "fewest keys a raised GQA-folded flash prefill split covers",
+        rule: "256 (at the 8k-key flash floor a 4-KV-head model's single folded tile still \
+               reaches one workgroup a compute unit on a 96-unit part)",
+        default: |_, _| Value::Uint(u64::from(super::FLASH_FOLD_MIN_KV_PER_SPLIT)),
+        get: |t, _| Value::Uint(u64::from(t.flash_fold_kv_per_split)),
+        set: |t, _, v| t.flash_fold_kv_per_split = v.u32(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "warp",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the hd=128 coopmat flash prefill over an f16 KV (bound or by device address) or \
+              dequant-in-flash takes the register-tiled warp builds (attn_flash_warp*, and the \
+              attn_flash_own / attn_flash_sg / GQA-fold builds that need them), else attn_flash \
+              / attn_flash_partial (kernels.vulkan.flash_warp = false still forces them off)",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.flash_warp),
+        set: |t, _, v| t.flash_warp = v.flag(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "kv_bda",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the coopmat flash prefill over an f16 KV cache reads K/V by 64-bit device address \
+              (the _bda builds) instead of bound buffers (kv.coopmat_bda = true also turns it on)",
+        rule: "false (measured slower on RDNA3 under RADV)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.flash_kv_bda),
+        set: |t, _, v| t.flash_kv_bda = v.flag(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "stage",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the coopmat flash prefill stages the f16 KV through shared memory \
+              (attn_flash_partial's staged builds, split-K partial + combine always; \
+              kernels.vulkan.flash_stage = true also turns it on; attn_flash.dequant wins)",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.flash_stage),
+        set: |t, _, v| t.flash_stage = v.flag(),
+    },
+    Param {
+        family: "attn_flash",
+        name: "dequant",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the coopmat flash prefill over a Q4_0/Q4_1/Q5_0/Q5_1 KV cache (K and V alike) \
+              decodes the blocks in-kernel instead of a dequant_kv_f16 prepass \
+              (kernels.vulkan.flash_dequant = true also turns it on)",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.flash_dequant),
+        set: |t, _, v| t.flash_dequant = v.flag(),
+    },
+    Param {
         family: "attn_pv",
         name: "splits",
         kind: Kind::Host,
@@ -996,6 +1078,34 @@ pub(crate) static PARAMS: &[Param] = &[
         default: |_, _| Value::Uint(2048),
         get: |t, _| Value::Uint(u64::from(t.pv.kv_per_split)),
         set: |t, _, v| t.pv.kv_per_split = v.u32(),
+    },
+    Param {
+        family: "attn_nonfa",
+        name: "qk_warp",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the non-flash coopmat attention prefill's Q·Kᵀ stage takes the 8-warp BN=256 \
+              attn_qk_warp, else the 4-warp attn_qk (kernels.vulkan.qk_warp = false still forces \
+              attn_qk)",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.nonfa_qk_warp),
+        set: |t, _, v| t.nonfa_qk_warp = v.flag(),
+    },
+    Param {
+        family: "attn_nonfa",
+        name: "pv_warp",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the non-flash coopmat attention prefill's P·V stage takes the 8-warp BN=128 \
+              attn_pv_warp where hd % 128 == 0, else the 4-warp attn_pv \
+              (kernels.vulkan.pv_warp = false still forces attn_pv)",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.nonfa_pv_warp),
+        set: |t, _, v| t.nonfa_pv_warp = v.flag(),
     },
     Param {
         family: "attn_canvas",
@@ -1174,6 +1284,21 @@ pub(crate) static PARAMS: &[Param] = &[
         default: |_, _| Value::Uint(u64::from(crate::gemm::MLA_SG_WIDTH)),
         get: |_, _| Value::Uint(u64::from(crate::gemm::MLA_SG_WIDTH)),
         set: fixed_set,
+    },
+    Param {
+        family: "mla",
+        name: "sg_enabled",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "MLA attention takes the subgroup single-pass tier (mla.comp's -DMLA_SG builds) \
+              where the device can pin mla.sg_width, else the scalar two-pass builds; not \
+              bit-identical (online softmax) (kernels.vulkan.mla_sg = false still forces the \
+              scalar builds)",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.mla_sg_enabled),
+        set: |t, _, v| t.mla_sg_enabled = v.flag(),
     },
     // ── MoE ──────────────────────────────────────────────────────────────────
     Param {

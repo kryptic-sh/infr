@@ -1,6 +1,6 @@
 device = "NVIDIA GeForce RTX 2080 Ti (NvidiaTuring, NVIDIA_PROPRIETARY)"
 match = "vendor=nvidia arch=NvidiaTuring driver=NVIDIA_PROPRIETARY integrated=false device_id=0x1e07 cu=68 subgroup=32-32 driver_version=0x0"
-hash = "2052b2bd"
+hash = "1aeedf53"
 rows = []
 
 [params]
@@ -62,12 +62,20 @@ rows = []
 "attn_flash.max_splits" = { value = "8", source = "default" }
 "attn_flash.min_kv" = { value = "4096", source = "default" }
 "attn_flash.kv_per_split" = { value = "2048", source = "default" }
+"attn_flash.fold_max_splits" = { value = "32", source = "default" }
+"attn_flash.fold_kv_per_split" = { value = "256", source = "default" }
+"attn_flash.warp" = { value = "true", source = "default" }
+"attn_flash.kv_bda" = { value = "false", source = "default" }
+"attn_flash.stage" = { value = "false", source = "default" }
+"attn_flash.dequant" = { value = "false", source = "default" }
 "attn_pv.splits" = { value = "0", source = "default" }
 "attn_pv.full_wg" = { value = "1024", source = "default" }
 "attn_pv.target_wg" = { value = "2048", source = "default" }
 "attn_pv.max_splits" = { value = "8", source = "default" }
 "attn_pv.min_kv" = { value = "4096", source = "default" }
 "attn_pv.kv_per_split" = { value = "2048", source = "default" }
+"attn_nonfa.qk_warp" = { value = "true", source = "default" }
+"attn_nonfa.pv_warp" = { value = "true", source = "default" }
 "attn_canvas.chunks" = { value = "3", source = "default" }
 "attn_nc_fa.pv_unroll8" = { value = "true", source = "default" }
 "attn_nc_fa.gqa_heads" = { value = "2", source = "default" }
@@ -80,6 +88,7 @@ rows = []
 "attn_mrows.min_rows" = { value = "12", source = "default" }
 "attn_mrows.min_kv" = { value = "8192", source = "default" }
 "mla.sg_width" = { value = "32", source = "fixed" }
+"mla.sg_enabled" = { value = "true", source = "default" }
 "moe.small_m" = { value = "8", source = "default" }
 "moe_mmq.bm32_max_avg_rows" = { value = "24", source = "default" }
 "moe_mmq.wide_bn_max_k" = { value = "1024", source = "default" }

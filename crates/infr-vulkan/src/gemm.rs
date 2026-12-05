@@ -3015,16 +3015,21 @@ pub(crate) const MLA_SG_WIDTH: u32 = 32;
 ///   read uninitialized shared memory. (The backend already refuses a device that cannot pin 32,
 ///   in `lib.rs`; this is the check at the point of use, so the kernel does not depend on that
 ///   one staying where it is.)
-/// * `INFR_NO_MLA_SG` (`kernels.vulkan.mla_sg` = false) forces the scalar two-pass builds.
+/// * The tuning parameter `mla.sg_enabled` = false, or `INFR_NO_MLA_SG`
+///   (`kernels.vulkan.mla_sg` = false), forces the scalar two-pass builds.
 ///
-/// False on either count degrades to the plain `mla*` builds, which need no subgroup capability
+/// False on any count degrades to the plain `mla*` builds, which need no subgroup capability
 /// at all. NOT a bit-identical A/B: the tier's online softmax sums the same terms in a different
 /// order.
 pub(crate) fn mla_sg_tier(
+    t: &crate::tuning::Tuning,
     vk: &infr_core::config::VulkanCfg,
     caps: &infr_core::backend::Capabilities,
 ) -> bool {
-    vk.mla_sg && caps.subgroup_min <= MLA_SG_WIDTH && MLA_SG_WIDTH <= caps.subgroup_max
+    t.mla_sg_enabled
+        && vk.mla_sg
+        && caps.subgroup_min <= MLA_SG_WIDTH
+        && MLA_SG_WIDTH <= caps.subgroup_max
 }
 
 /// Name + SPIR-V for MLA attention (`mla.comp`) — DeepSeek V2/V3 absorbed-form latent attention.

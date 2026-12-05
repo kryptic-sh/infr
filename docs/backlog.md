@@ -30,8 +30,9 @@ Provenance tags point at the finding that opened the item:
 
 The highest-priority work, in this order; everything else below comes after it:
 
-1. `B-TUNABLE-KERNEL-SHAPES` — finish slices 2 and 3 (expose every remaining
-   hardcoded kernel shape and threshold).
+1. `B-TUNABLE-KERNEL-SHAPES` — finish slice 3 (expose every remaining hardcoded
+   kernel shape and threshold; Slice 2 shipped, and `attn_flash_reg.force_br64`
+   waits for a production caller).
 2. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
    supports.
 3. `B-BONSAI-CPU-OPT` with `B108` — the CPU path for every Bonsai / ternary
@@ -53,7 +54,7 @@ which reports both.
 ### B-BONSAI-FULL-SUPPORT — support everything the Prism llama.cpp fork supports for Bonsai (owner, 2026-12-06)
 
 **Kind:** new formats and model support; queued after `B-TUNABLE-KERNEL-SHAPES`
-slices 2 and 3. Reference: the fork at `ref/llama.cpp-bonsai` (branch `prism`,
+slice 3. Reference: the fork at `ref/llama.cpp-bonsai` (branch `prism`,
 `ba8becb` on 2026-12-06), built for CPU (`build/`) and Vulkan (outside the tree;
 see the plan). **The plan is `docs/plan/28-bonsai-support.md`**, which lists
 what the fork has and infr does not, in slices.
@@ -782,10 +783,6 @@ still open.
 **Session handoff (2026-12-06, Windows → Linux):**
 
 1. Finish exposing the remaining `B-TUNABLE-KERNEL-SHAPES` parameters first:
-   - **Slice 2 (Attention/Flash/MLA):**
-     `attn_flash.{fold_max_splits, fold_kv_per_split, warp, kv_bda, stage, dequant}`,
-     `attn_flash_reg.force_br64`, `attn_nonfa.{qk_warp, pv_warp}`,
-     `mla.sg_enabled`.
    - **Slice 3 (Remaining GEMM/GEMV/DeltaNet/RMSNorm):**
      `gemm_kq_fma.{wide_fill_per_cu, split_k_per_cu}`, `gemm_proj.warp_min_m`,
      `gemv_kq_fma.{rows, min_wg_per_cu}`, `gemv_id_sg.{min_out, max_out, rows}`,
@@ -803,7 +800,6 @@ still open.
    `Qwen3-30B-A3B` cold `pp4`/`pp8` `-28%`/`-31%`, XTX `Qwen3-8B` cold
    `pp2`/`pp8`), running a full sweep and updating `docs/perf/` after every 3
    perf changes.
-4. CI for the Slice 1 commit (`7e755dd1`) passed (`success`).
 
 **Kind:** tuning-table coverage audit across `crates/infr-vulkan/` (`build.rs`,
 `src/adapter.rs`, `src/recorder.rs`, `src/lib.rs`, `src/caps.rs`, `shaders/`),
@@ -812,57 +808,13 @@ qualified keys as of `7e755dd1`). Per `AGENTS.md`, kernel shapes, tile
 geometries, split-K/chunking policies, and dispatch thresholds should be tunable
 per hardware rather than hardcoded to one device class.
 
-**High priority (largest cross-hardware impact):**
-
-- ~~**`attn_flash.min_head_rows` (`FLASH_MIN_HEAD_ROWS = 64`) &
-  `attn_flash.min_kv_deep` (`8192`)**~~ — **Done (2026-12-05)**: exposed in
-  `tuning/families.rs` and wired into `flash_prefill_covers`, `nc_fa_ok`, and
-  `flash_fold_plan`; `intel-xe-lp-anv-integrated-attn-depth-short` lowers
-  `attn_flash.min_kv_deep` to `1024` on integrated Intel Xe1 under Mesa ANV
-  (MX550 keeps `8192` because `attn_mrows` beat `attn_nc_fa` at `d4096`; other
-  GPUs remain at generic defaults until measured).
-- ~~**`attn_mrows.{enabled, min_rows, min_kv}`**~~ — **Done (2026-12-05)**:
-  exposed in `tuning/families.rs` and wired into `batched_attn_ok` (keeping
-  `VulkanCfg.mrows_attn` as the `Some(false)` / `Some(true)` escape);
-  `intel-xe-lp-anv-integrated-attn-depth-short` sets `min_rows = 4`,
-  `min_kv = 2048` (+34.6% to +243.3% on short-turn deep prefill) and
-  `nvidia-mx550-attn-depth-short` sets `min_rows = 2`, `min_kv = 1024` (+17.6%
-  to +100.7%), both with `attn_nc_fa.gqa_heads = 2`. (`ATTN_MROWS_CHUNK = 256`
-  stays fixed to the shader's `-DSC_MAX` build define.)
-- ~~**`gemm_warp.{bm32_max_m, bm16_max_m, wide_tile, wide_min_grid}`**
-  (`DENSE_SMALL_TILE_MAX_M = 24`, `DENSE_SMALL_TILE_MAX_M16 = 16`,
-  `WIDE_GRID_MIN = 128`, `VulkanCfg.gemm_wide_tile`)~~ — **Done (2026-12-05)**:
-  exposed
-  `gemm_warp.{bm32_max_m, bm16_max_m, wide_min_grid, wide_tile, direct_a}` in
-  `tuning/families.rs` and wired into `recorder.rs` (`gemm_warp_use_wide_off`,
-  `gemm_warp_tile_choice`) and `adapter.rs` (`native_warp_gemm`), preserving
-  `VulkanCfg` escape hatches and prior defaults verbatim.
-- ~~**`gemm.dp4a_kq_min_rows`** (`DP4A_KQ_MIN_ROWS = 64`)~~ — **Done
-  (2026-12-05)**: exposed `gemm.dp4a_kq_min_rows` (`1..=4096`, default `64`) in
-  `tuning/families.rs` and wired into `dp4a_kq_ok` in `adapter.rs`.
-- ~~**`mmv_mrow.{narrow_max_m, max_m}` (`MROW_BANDS`: `narrow_max_m = 4`,
-  `m = 2..=16`)**~~ — **Done (2026-12-05)**: exposed `mmv_mrow.narrow_max_m`
-  (`1..=16`, default `4`) and `mmv_mrow.max_m` (`2..=16`, default `16`) in
-  `tuning/families.rs` and wired into `mrow_bands` / `mrow_arm` in `adapter.rs`.
-- ~~**`moe_mmq.{bm32_max_avg_rows, wide_bn_max_k, wide_bn_small_tile}`**
-  (`MOE_EXPERT_SMALL_TILE_AVG_ROWS = 24`, `MOE_EXPERT_WIDE_BN_MAX_K = 1024`)~~ —
-  **Done (2026-12-05)**: exposed in `tuning/families.rs` (defaults `24`, `1024`,
-  `true`) and wired into `moe_mmq_tile_choice` in `recorder.rs`.
-
 **Medium priority:**
 
-- **`attn_flash.{fold_max_splits, fold_kv_per_split}`** (`32`, `256`) —
-  `tuning/mod.rs:169, 175, 228-242`, `recorder.rs:1356-1388`.
-- **`attn_flash.{warp, kv_bda, stage, dequant}`** (`VulkanCfg`-only today) —
-  `adapter.rs:2973, 3012, 3022`, `recorder.rs:6932-6935`.
 - **`attn_decode.{dsw, wg}`** (`local_size_x = 64`, `DSW = 32`, `SC_MAX = 512`;
   `attn_partial_dsplit` probe covers `DSW ∈ {1..32}` × `DWG ∈ {64, 128}`) —
   `shaders/attn_decode.comp:63, 118`, `build.rs:154-189`, `recorder.rs:9433`.
 - **`gemm_kq_fma.{wide_fill_per_cu, split_k_per_cu}`** (`grid >= cu`,
   `(cu * 8).div_ceil(grid)` clamped to `8`) — `adapter.rs:7610-7649`.
-- ~~**`gemm_warp.direct_a`** (`VulkanCfg`-only)~~ — **Done (2026-12-05)**:
-  exposed in `tuning/families.rs` alongside `gemm_warp.*` (default `false`,
-  honoring `VulkanCfg.gemm_direct_a`).
 - **`gemm_proj.warp_min_m`** (`m >= 768`) — `recorder.rs:2725, 2746`.
 - **`gemm.{i8_coopmat_q8, cm8}`** (`VulkanCfg`-only + hardcoded arch trust in
   `caps.rs:369-406`; `bf16_coopmat` and `f8_coopmat` migrated to
@@ -875,34 +827,18 @@ per hardware rather than hardcoded to one device class.
   `2048..=8192` band despite `n_used×` grid scaling) — `recorder.rs:221-263`.
 - **`deltanet_seq.ncol`** (`DN_SEQ_NCOL = 2`, compile-time `#define NCOL 2u`) —
   `recorder.rs:47`, `adapter.rs:3766`, `shaders/deltanet_seq.comp:42`.
-- ~~**`submit.ubatch_rows`** (integrated GPU `ubatch` bypasses `tuning/` via
-  `integrated_ubatch_rows`) — `src/lib.rs:4142-4155`.~~ — **Done (2026-12-05)**:
-  exposed `submit.ubatch_rows` (`16..=4096`) through `tuning/` and wired it via
-  `Capabilities::default_ubatch` (merged conservatively in `multi.rs`, honored
-  by `default_ubatch_rows` while explicit `device.ubatch` / `INFR_UBATCH` /
-  `--ubatch` and placement clamps still apply), with verified row
-  `intel-xe-lp-anv-integrated-submit-ubatch-rows` (`256` on integrated Intel Xe1
-  under Mesa ANV).
 
 **Low priority & doc drift:**
 
-- **`attn_flash_reg.force_br64`**, **`attn_nonfa.{qk_warp, pv_warp}`**,
-  **`mla.sg_enabled`** — `recorder.rs:1312-1398, 6738-6793`, `adapter.rs:3236`,
-  `gemm.rs:2584`.
-- ~~**`split_k.{min_k, max_splits}`** (`1024`, `8`)~~ — **Done (2026-12-05)**:
-  exposed in `tuning/families.rs` (`128..=65536` default `1024`, `1..=32`
-  default `8`) and wired into `split_k_plan` / `split_k_plan_for` in
-  `adapter.rs`.
+- **`attn_flash_reg.force_br64`** — not exposed (2026-12-06): the register-O
+  flash prefill (`Recorder::attention_prefill_flash_reg`, tile picked by
+  `flash_reg_br`) has no production caller; only the recorder's GPU tests run
+  it. A tuning parameter there would change nothing a user runs. Expose it in
+  the same change that routes a production prefill to `attn_flash_reg`.
 - **`gemv_f32.mo_tpo_log2`** (`32|64`) & **`mmv_mrow.prefill_int8@<dtype>`** —
   `recorder.rs:2502-2573`, `adapter.rs:640, 731-737`.
 - **`deltanet.prefill_mode`** & **`rmsnorm_add.wide`** — `adapter.rs:3738-3807`,
   `recorder.rs:5534-5536`.
-- ~~**Doc drift to fix:** `crates/infr-vulkan/src/tuning/families.rs:929` still
-  documents `attn_split.max_chunk` as `512 (fixed: attn_live.comp)` even though
-  `ATTN_PARTIAL_MAX_CHUNK` was raised to `1024` (`adapter.rs:1068, 1106`).~~ —
-  **Done (2026-12-05)**: updated `attn_split.max_chunk`'s rule text to document
-  1024 for `attn_partial.comp` while decode split-K stays capped at 512 in
-  `attn_decode.comp`/`attn_live.comp`.
 
 ### B-FLASH-SG-ROWS — A/B `attn_flash.sg_rows` against `row_own` on RADV RDNA3 (2026-12-04)
 

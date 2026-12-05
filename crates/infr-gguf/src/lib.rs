@@ -417,8 +417,12 @@ fn checked_tensor_nbytes(dtype: DType, numel: usize) -> Option<usize> {
     // i2_s stores `numel/4` bytes of 2-bit ternary codes followed by ONE per-tensor f32 scale (see
     // `DType::I2S`). The scale is part of the tensor's data region (in the file the tensor
     // occupies more, see `i2s_stored_nbytes`, but the readable tensor bytes end after the scale).
-    // Size the slice to include it so `dequant_codebook` can read the scale from the tail.
+    // Size the slice to include it so `dequant_codebook` can read the scale from the tail. An empty
+    // tensor stores nothing, scale included, so it reads nothing.
     if dtype == DType::I2S {
+        if numel == 0 {
+            return Some(0);
+        }
         debug_assert!(
             numel.is_multiple_of(4),
             "i2_s packs 4 ternary codes per byte; numel {numel} is not a multiple of 4"
@@ -1750,7 +1754,13 @@ mod tests {
     fn an_empty_i2_s_tensor_occupies_nothing() {
         let b = build_with_tensors(&[("q", &[0], GGML_I2_S, 0), ("n", &[4], GGML_F32, 0)], 16);
         let tmp = write_temp_gguf(&b);
-        Gguf::open(tmp.path()).expect("an empty i2_s tensor takes no space");
+        let gguf = Gguf::open(tmp.path()).expect("an empty i2_s tensor takes no space");
+        // Nothing to read either: no codes and no scale, so the next tensor's bytes are not its.
+        let bytes = gguf.tensor_bytes("q").unwrap();
+        assert_eq!(bytes.len(), 0);
+        assert!(dequant::dequant_block(DType::I2S, bytes)
+            .unwrap()
+            .is_empty());
     }
 
     /// A Q2_0 row that is not whole group-128 blocks has no legacy size, so a mismatch after it

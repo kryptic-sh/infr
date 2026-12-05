@@ -1150,7 +1150,11 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
         // scale ≈ absmax, ~50% zeros.
         I2S => {
             // The slice is `numel/4` packed bytes + a 4-byte f32 scale at the tail (see
-            // `tensor_nbytes`). Recover numel from the packed-code length.
+            // `tensor_nbytes`), or empty for an empty tensor, which has no scale.
+            if bytes.is_empty() {
+                return Vec::new();
+            }
+            // Recover numel from the packed-code length.
             let packed = bytes.len().saturating_sub(4);
             let numel = packed * 4;
             let scale = f32::from_le_bytes([

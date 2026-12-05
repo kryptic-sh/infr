@@ -34,8 +34,21 @@ The highest-priority work, in this order; everything else below comes after it:
    hardcoded kernel shape and threshold).
 2. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
    supports.
-3. `B-BONSAI-CPU-OPT` — the CPU path for every Bonsai / ternary format.
+3. `B-BONSAI-CPU-OPT` with `B108` — the CPU path for every Bonsai / ternary
+   format, and CPU decode attention at depth, which costs every model.
 4. `B-BONSAI-GPU-OPT` — the Vulkan and Metal kernels for every Bonsai format.
+5. `B-SHORT-TURN-DEPTH` — `attn_partial.comp`'s 2- and 4-row turns at depth (RX
+   7900 XTX).
+6. `B-AMDWIN-Q4K-GEMV` — the Q4_K decode GEMV's bandwidth under the AMD Windows
+   driver (RX 7900 XTX, Raphael).
+
+In parallel, in its own worktree: the opt-in kernels for every math feature the
+capability probes detect (`B-NEXTGEN-VULKAN-CAPS` remaining ports, and
+`B-RDNA4-NEW-MATH`'s FP8 kernels). The owner's call (2026-12-06): build them all
+here, compile-checked and `spirv-val`-validated with gating and parity tests,
+off by default, and test and tune them on the real hardware later. Also a
+measurement of `gemv.bf16_dot` / `gemv.subgroup_rotate` on the RX 7900 XTX,
+which reports both.
 
 ### B-BONSAI-FULL-SUPPORT — support everything the Prism llama.cpp fork supports for Bonsai (owner, 2026-12-06)
 
@@ -68,13 +81,29 @@ what the fork has and infr does not, in slices.
 **Kind:** CPU performance; queued after `B-BONSAI-FULL-SUPPORT`. Covers `Q2_0`,
 `TQ2_0`, `TQ1_0` and the new `Q1_0` / `PQ2_0` / `PTQ1_0` as they land.
 
-- **No baseline exists:** infr's CPU path on Bonsai has never been measured
-  against llama.cpp (upstream or the fork). `docs/perf/cpu.md` still says `Q2_0`
-  has "no small supported-arch GGUF" and was checked by unit tests only, which
-  is stale: `Ternary-Bonsai-1.7B` `Q2_0_g64` runs on the GPUs. First step:
-  `infr bench --ngl 0` against both `llama-bench` builds on this box's Ryzen 9
-  9950X3D (`pp512`, `tg128`, short turns, and depth 4096 / 16384 / 32768 cells),
-  under `agent-lock perf`.
+- **Baseline, 2026-12-06** (Ryzen 9 9950X3D, 16 threads, `agent-lock perf`,
+  `Ternary-Bonsai-1.7B` `Q2_0_g64`, infr `b8b45814` `--ngl 0`, against
+  `llama-bench -ngl 0` from `ref/llama.cpp` `5676dfbe0` ("up") and the fork
+  `ba8becb` ("fork"); two rounds, tools alternated):
+
+  | Shape       |          infr |            up |          fork |
+  | ----------- | ------------: | ------------: | ------------: |
+  | pp512       | 244.8 / 240.9 | 379.4 / 379.9 | 374.7 / 364.1 |
+  | pp8         | 191.5 / 188.7 | 306.1 / 317.7 | 310.0 / 296.2 |
+  | tg128       |   45.5 / 45.3 | 129.5 / 122.4 | 126.5 / 124.6 |
+  | tg64@d4096  |   13.1 / 13.0 |   56.4 / 59.1 |   58.5 / 60.2 |
+  | tg64@d16384 |   3.72 / 3.65 |   23.8 / 23.7 |   24.8 / 24.1 |
+
+  infr's prefill at depth was **not** measured: `infr bench --ngl 0` ignores
+  `-d` for prefill (`B-BENCH-CPU-DEPTH`), so its `pp@dN` figures are depth-0
+  runs and were discarded (llama.cpp's were up 280.2 / 311.1 and fork 309.6 /
+  294.9 at pp512@d4096, up 201.1 / 197.4 and fork 202.2 / 195.4 at pp512@d16384,
+  up 100.0 / 100.8 and fork 119.8 / 126.8 at pp4@d4096, up 32.4 / 33.3 and fork
+  43.8 / 42.7 at pp4@d16384). **Fix `B-BENCH-CPU-DEPTH` first**, then take the
+  prefill-at-depth and 32768 cells. The `tg64@d32768` run was stopped after 44
+  minutes in infr's first rep (the tg arm prefills the depth as its prompt, and
+  CPU prefill at depth is unmeasured).
+
 - **Read in the code, not measured (2026-12-06):** `vec_dot_q2_0_batch` serves
   decode and prefill; its AVX2 and VNNI arms call `q2_0_expand_codes`, which
   allocates two `Vec`s and writes every 2-bit code out as a byte for every row
@@ -9306,7 +9335,18 @@ checkout (`models/ggml-vocab-*.gguf.inp/.out`): gemma-4 46/46 rows, llama-bpe
 
 ### B108 — CPU attention converts the whole KV prefix per layer per token (2026-11-11)
 
-**Tag:** CPU perf · **Kind:** perf, confirmed by reading, not measured
+**Tag:** CPU perf · **Kind:** perf, confirmed by reading; the depth cost is
+measured, its cause not yet profiled. **Priority queue item 3** (owner,
+2026-12-06).
+
+**Measured 2026-12-06** (Ryzen 9 9950X3D, 16 threads, `agent-lock perf`,
+`Ternary-Bonsai-1.7B` `Q2_0_g64`, `infr bench --ngl 0` at `b8b45814` against
+`llama-bench -ngl 0` from `ref/llama.cpp` `5676dfbe0`): decode falls from 45.5 /
+45.3 t/s at d0 (llama.cpp 129.5 / 122.4) to 13.1 / 13.0 at d4096 (56.4 / 59.1)
+and 3.72 / 3.65 at d16384 (23.8 / 23.7), so infr's share drops from 0.36× to
+0.15× with depth (prefill at depth is not measured yet: see `B-BONSAI-CPU-OPT`
+and `B-BENCH-CPU-DEPTH`). The fall with depth fits this entry; a profile at
+depth still has to confirm it.
 
 In the `Op::Attention` arm of `crates/infr-cpu/src/lib.rs`, the `deq` closure
 builds a fresh `Vec<f32>` of the K cache and another of the V cache —

@@ -442,6 +442,15 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   `caps.f16 && caps.coopvec`, `in_f % 32 == 0 && out_f % 16 == 0`, and 64-byte
   BDA alignment (unsupported shapes fall through cleanly to `linear_f16` /
   `linear_res`). Default: `false`.
+- `moe.coopvec` turns on the opt-in `VK_NV_cooperative_vector` MoE expert GEMV
+  over an F16 expert bank (`native_idm_f16_coopvec`, built from
+  `native_gemv_id_f16_coopvec.comp`, `M = 16, K = 32`), for MoE decode and the
+  small-batch MoE path (`moe.small_m`) alike, in place of the float
+  `native_idm_f16` build. Gated on `caps.f16 && caps.coopvec`,
+  `in_f % 32 == 0 && out_f % 16 == 0`, and a 64-byte aligned arena base and
+  per-expert byte stride; anything else keeps `native_idm_f16`. Unvalidated on
+  hardware (compile-checked and `spirv-val`-validated;
+  `moe_f16_coopvec_gemv_matches_host` is the parity test). Default: `false`.
 - `gemm_bf16cm.enabled` turns on the opt-in native bfloat16 cooperative-matrix
   prefill GEMM (`native_gemm_warp -DBF16CM`), gated on `caps.bf16_coopmat`.
   Default: `false`.

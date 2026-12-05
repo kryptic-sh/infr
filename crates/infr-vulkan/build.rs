@@ -774,6 +774,10 @@ fn main() {
             "native_f16_coopvec_res",
             &["-DUSE_RES"],
         ),
+        // Its small-batch MoE expert twin over an F16 expert bank (`moe.coopvec = true`, gated on
+        // `caps.f16 && caps.coopvec`, the same shape gate and 64-byte alignment of the arena and
+        // the per-expert stride). Default-off; compile-checked and spirv-val validated only.
+        ("native_gemv_id_f16_coopvec", "native_idm_f16_coopvec", &[]),
         // !caps.f16 fallback (no shaderFloat16 ext): reads the f16 weight buffer as packed u32 +
         // unpackHalf2x16 (core GLSL) instead of a float16_t SSBO read.
         ("linear_f16_noext", "linear_f16_noext", &[]),

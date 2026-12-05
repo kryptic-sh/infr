@@ -84,6 +84,44 @@ pub(crate) fn f16_coopvec_gemv_ok(
         && arena_addr.is_multiple_of(64)
 }
 
+/// Whether the opt-in `VK_NV_cooperative_vector` MoE expert GEMV over an F16 expert bank
+/// (`native_idm_f16_coopvec`) may dispatch in place of `linear_native_id_multi_at`'s float
+/// build: `moe.coopvec` on a device with `caps.f16 && caps.coopvec`, a K the `K = 32` step covers,
+/// whole 16-row output tiles, and every expert matrix 64-byte aligned (the arena base and the
+/// per-expert byte stride, since each tile's base is `arena + id * stride + o * in_f * 2`).
+pub(crate) fn moe_f16_coopvec_ok(
+    caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
+    dtype: infr_core::DType,
+    in_f: usize,
+    out_f: usize,
+    arena_addr: u64,
+    stride_bytes: u32,
+) -> bool {
+    caps.f16
+        && caps.coopvec
+        && tuning.moe_coopvec
+        && dtype == infr_core::DType::F16
+        && in_f > 0
+        && out_f > 0
+        && in_f.is_multiple_of(32)
+        && out_f.is_multiple_of(16)
+        && arena_addr.is_multiple_of(64)
+        && stride_bytes.is_multiple_of(64)
+}
+
+/// SPIR-V (kernel-cache name + words) for `native_gemv_id_f16_coopvec.comp`.
+pub(crate) fn native_idm_f16_coopvec_spv() -> (&'static str, &'static [u32]) {
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    let s = S.get_or_init(|| {
+        spv_words(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/native_idm_f16_coopvec.spv"
+        )))
+    });
+    ("native_idm_f16_coopvec", s.as_slice())
+}
+
 /// SPIR-V (kernel-cache name + words) for `native_gemv_f16_coopvec.comp` (`res = false`) and its
 /// `-DUSE_RES` fused-residual twin (`res = true`).
 #[cfg_attr(infr_profile, infr_prof::instrument)]
@@ -5592,6 +5630,54 @@ mod tests {
         // Verify both SPIR-V modules are embedded and non-empty.
         assert!(!native_gemm_f8cm_cm2_q8_0_spv().is_empty());
         assert!(!native_gemm_f8cm_cm2_q8_0_n128_spv().is_empty());
+    }
+
+    #[test]
+    fn moe_f16_coopvec_gate_checks_caps_tuning_dtype_shape_and_alignment() {
+        use infr_core::DType;
+        let mut caps = infr_core::backend::Capabilities::default();
+        let mut tuning = crate::tuning::Tuning::default();
+        let ok =
+            |c: &infr_core::backend::Capabilities,
+             t: &crate::tuning::Tuning,
+             dt: DType,
+             in_f: usize,
+             out_f: usize,
+             addr: u64,
+             stride: u32| moe_f16_coopvec_ok(c, t, dt, in_f, out_f, addr, stride);
+
+        // Off by default even when the device has both capabilities.
+        caps.f16 = true;
+        caps.coopvec = true;
+        assert!(!ok(&caps, &tuning, DType::F16, 64, 64, 0x1000, 8192));
+
+        tuning.moe_coopvec = true;
+        assert!(ok(&caps, &tuning, DType::F16, 64, 64, 0x1000, 8192));
+        assert!(ok(&caps, &tuning, DType::F16, 32, 16, 64, 1024));
+
+        // A device without coopvec (or without f16) never selects it.
+        caps.coopvec = false;
+        assert!(!ok(&caps, &tuning, DType::F16, 64, 64, 0x1000, 8192));
+        caps.coopvec = true;
+        caps.f16 = false;
+        assert!(!ok(&caps, &tuning, DType::F16, 64, 64, 0x1000, 8192));
+        caps.f16 = true;
+
+        // F16 banks only.
+        assert!(!ok(&caps, &tuning, DType::Bf16, 64, 64, 0x1000, 8192));
+        assert!(!ok(&caps, &tuning, DType::Q8_0, 64, 64, 0x1000, 8192));
+
+        // Shape and alignment.
+        assert!(!ok(&caps, &tuning, DType::F16, 0, 64, 0x1000, 8192));
+        assert!(!ok(&caps, &tuning, DType::F16, 64, 0, 0x1000, 8192));
+        assert!(!ok(&caps, &tuning, DType::F16, 48, 64, 0x1000, 8192));
+        assert!(!ok(&caps, &tuning, DType::F16, 64, 24, 0x1000, 8192));
+        assert!(!ok(&caps, &tuning, DType::F16, 64, 64, 0x1020, 8192));
+        assert!(!ok(&caps, &tuning, DType::F16, 64, 64, 0x1000, 8160));
+
+        let (name, spv) = native_idm_f16_coopvec_spv();
+        assert_eq!(name, "native_idm_f16_coopvec");
+        assert!(!spv.is_empty());
     }
 
     #[test]

@@ -309,8 +309,16 @@ From the 2026-12-05 `infr-vulkan` capability audit:
        other head dims, the BDA / staged / dequant-in-flash paths, and the GQA
        fold (which it overrides).
      - **P3 `VK_NV_cooperative_vector` follow-ons**: hardware validation of
-       `gemv.coopvec` on NVIDIA Ada/Blackwell and optional small-batch MoE
-       expansion.
+       `gemv.coopvec` and `moe.coopvec` on NVIDIA Ada/Blackwell. `moe.coopvec`
+       (2026-12-06, `native_gemv_id_f16_coopvec.comp`: the F16 expert-bank id
+       GEMV for decode and small-batch MoE, swapped in by
+       `Recorder::linear_native_id_multi_at`) is compile-checked and
+       `spirv-val`'d only; run the ignored `moe_f16_coopvec_gemv_matches_host`
+       on a device with the extension, then measure against `native_idm_f16`.
+       Not covered: quantized expert banks (coopvec takes f16 / fp8 / int8
+       matrices, so a Q8_0 or K-quant bank would need a repack or an int8
+       coopvec path), the paged pager arena, and the single-slot
+       `linear_native_id`.
      - **P5 Native FP4 (`E2M1`) coopmat kernels — blocked on the shader
        toolchain (checked 2026-12-06):** an opt-in FP4 coopmat GEMM for MXFP4 /
        NVFP4 weights (whose nibbles are already E2M1 codes) cannot be written in

@@ -108,6 +108,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Opt-in `VK_NV_cooperative_vector` MoE expert GEMV (`moe.coopvec`, default
+  `false`)**: `native_gemv_id_f16_coopvec.comp` (`native_idm_f16_coopvec`) runs
+  the id-indexed expert GEMV over an F16 expert bank with `coopVecMatMulNV`
+  (`M = 16, K = 32`, one invocation per 16 output rows of a `(token, slot)`
+  pair), for MoE decode and the small-batch MoE path, taking the same push
+  constants and bindings as `native_idm_f16`. Gated on
+  `caps.f16 && caps.coopvec`, `in_f % 32 == 0 && out_f % 16 == 0` and a 64-byte
+  aligned arena base and per-expert stride. Compile-checked and
+  `spirv-val`-validated only; the ignored `moe_f16_coopvec_gemv_matches_host`
+  test validates it on NVIDIA hardware with the extension.
 - **Opt-in `VK_NV_cooperative_matrix2` flash-attention prefill
   (`attn_flash.coopmat2`, default `false`)**: a new hd=128 flash partial,
   `attn_flash_cm2.comp`, holds the 64-row tile's S, P and O as workgroup-scope

@@ -1,0 +1,84 @@
+#version 460
+// Opt-in small-batch MoE expert GEMV over an F16 expert bank using VK_NV_cooperative_vector
+// (`moe.coopvec = true`, gated on `caps.f16 && caps.coopvec`, `in_f % 32 == 0 && out_f % 16 == 0`
+// and 64-byte alignment of the arena base and the per-expert byte stride, per
+// VUID-RuntimeSpirv-OpCooperativeVectorMatrixMulNV-10097). The coopvec twin of
+// native_gemv_id_multi.comp's -DSTREAMED build: same push constants, bindings, `(row, slot)`
+// flattening and `x_per_slot` input choice, so `Recorder::linear_native_id_multi_at` swaps it in
+// without touching its caller. `y` is [rows * n_used, out_f].
+//
+// One invocation owns 16 consecutive output rows of one `(row, slot)` pair and accumulates them
+// with coopVecMatMulNV (M = 16, K = 32) over `in_f` in steps of 32, exactly as
+// native_gemv_f16_coopvec.comp does for the dense m = 1 GEMV; the expert's matrix base is
+// `arena + ids[slot_global] * stride_bytes + o * in_f * 2`, which the alignment gate keeps 64-byte
+// aligned.
+//
+// UNVALIDATED on hardware: no device this was built on has VK_NV_cooperative_vector; the build is
+// compile-checked and spirv-val'd, and `moe_f16_coopvec_gemv_matches_host` (ignored, skips without
+// caps.coopvec) is the parity test for an NVIDIA run.
+#extension GL_NV_cooperative_vector : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// `stride` is the per-expert BYTE stride (native_gemv_id_multi.comp's STREAMED convention).
+layout(push_constant) uniform PC {
+    uint in_f; uint out_f; uint n_used; uint stride; uint x_per_slot; uint rows;
+    uint arena_lo; uint arena_hi;
+} pc;
+
+layout(buffer_reference, std430, buffer_reference_align = 64) readonly buffer ArenaW { float16_t v[]; };
+// Binding 0 takes a filler (the weight is read by device address), as in the STREAMED build.
+layout(binding = 1) readonly buffer XB { float x_buf[]; };
+layout(binding = 2) readonly buffer IDB { uint ids[]; };
+layout(binding = 3) buffer YB { float y_buf[]; };
+
+void main() {
+    uint tiles = pc.out_f / 16u;
+    // Flat-index recovery for a possibly-2-D dispatch grid (see linear_f16.comp's main()).
+    uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint unit = wg * 64u + gl_LocalInvocationID.x;
+    if (unit >= pc.rows * pc.n_used * tiles) { return; }
+    uint slot_global = unit / tiles;
+    uint o = (unit - slot_global * tiles) * 16u;
+    uint row = slot_global / pc.n_used;
+
+    uint64_t base = (uint64_t(pc.arena_hi) << 32) | uint64_t(pc.arena_lo);
+    uint64_t row_ptr = base + uint64_t(ids[slot_global]) * uint64_t(pc.stride)
+                       + uint64_t(o) * uint64_t(pc.in_f) * 2ul;
+    ArenaW w = ArenaW(row_ptr);
+    uint byte_stride = pc.in_f * 2u;
+    uint xbase = (pc.x_per_slot != 0u ? slot_global : row) * pc.in_f;
+
+    coopvecNV<float, 16> acc = coopvecNV<float, 16>(0.0);
+    for (uint k = 0u; k < pc.in_f; k += 32u) {
+        coopvecNV<float16_t, 32> xv;
+        [[unroll]] for (uint i = 0u; i < 32u; i++) {
+            xv[i] = float16_t(x_buf[xbase + k + i]);
+        }
+        coopvecNV<float, 16> prod;
+        coopVecMatMulNV(
+            prod,
+            xv,
+            gl_ComponentTypeFloat16NV,
+            w.v,
+            k * 2u,
+            gl_ComponentTypeFloat16NV,
+            16,
+            32,
+            gl_CooperativeVectorMatrixLayoutRowMajorNV,
+            false,
+            byte_stride
+        );
+        acc += prod;
+    }
+
+    uint ybase = slot_global * pc.out_f + o;
+    [[unroll]] for (uint i = 0u; i < 16u; i++) {
+        y_buf[ybase + i] = acc[i];
+    }
+}

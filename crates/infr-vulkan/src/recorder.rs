@@ -12280,6 +12280,25 @@ impl<'a> Recorder<'a> {
         push[24..28].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[28..32].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         let bufs = [Self::vkb(x), Self::vkb(x), Self::vkb(ids), Self::vkb(y)];
+        // `moe.coopvec`: an F16 expert bank on a VK_NV_cooperative_vector device takes the coopvec
+        // build (same push constants and bindings), one invocation per 16 output rows.
+        if crate::gemm::moe_f16_coopvec_ok(
+            self.be.caps(),
+            self.tuning(),
+            dtype,
+            in_f,
+            out_f,
+            arena_addr,
+            stride_bytes,
+        ) {
+            let (name, spv) = crate::gemm::native_idm_f16_coopvec_spv();
+            self.label_gemv(name, rows, in_f, out_f);
+            let k = self.be.kernel(name, spv, 4, 32);
+            let invocations = rows * n_used * (out_f / 16);
+            self.math(Math::F16Operand);
+            self.dispatch_wide(k, &bufs, 1, &push, invocations.div_ceil(64) as u32);
+            return;
+        }
         if rows == 1 {
             if let Some(nr) = native_id_sg_choice(dtype, in_f, out_f, self.tuning()) {
                 if let Some((name, spv)) =
@@ -16537,6 +16556,96 @@ mod tests {
         run_attn_prefill_flash(&split, 128, 500, 2, 1, 128);
         assert_eq!(flash_builds(&be), ["attn_flash_cm2"]);
         assert_eq!(flash_builds(&split), ["attn_flash_cm2"]);
+    }
+
+    /// `moe.coopvec`: the `VK_NV_cooperative_vector` MoE expert GEMV over an F16 bank against a
+    /// host reference, for shared input (gate/up) and per-slot input (down), at one token and at
+    /// three. The kernel rounds `x` to f16 before the product, so the reference does too; the
+    /// bound is `2e-3` of the row's `sum |x * w|` (the f16 product, f32 accumulate). Skips without
+    /// `caps.coopvec` (no device on the dev box has it): the test an NVIDIA run validates the build
+    /// with.
+    #[test]
+    #[ignore = "requires a Vulkan GPU with VK_NV_cooperative_vector"]
+    fn moe_f16_coopvec_gemv_matches_host() {
+        let be = be_with(|v| v.tune.pin("moe.coopvec", "true"));
+        if !(be.caps().f16 && be.caps().coopvec) {
+            eprintln!("skip: moe_f16_coopvec_gemv_matches_host needs VK_NV_cooperative_vector");
+            return;
+        }
+        let (n_expert, in_f, out_f, n_used) = (4usize, 96usize, 48usize, 2usize);
+        let stride = in_f * out_f;
+        let w = r16(&(0..n_expert * stride)
+            .map(|i| (((i * 7 + 3) % 31) as f32 - 15.0) * 0.01)
+            .collect::<Vec<_>>());
+        let wbits: Vec<u16> = w
+            .iter()
+            .map(|&v| half::f16::from_f32(v).to_bits())
+            .collect();
+        let wbuf = be.alloc(wbits.len() * 2, BufferUsage::Weights).unwrap();
+        be.upload(wbuf.as_ref(), bytemuck::cast_slice(&wbits))
+            .unwrap();
+        for &(rows, x_per_slot) in &[(1usize, false), (1, true), (3, false), (3, true)] {
+            let n_x = if x_per_slot { rows * n_used } else { rows };
+            let x: Vec<f32> = (0..n_x * in_f)
+                .map(|i| (((i * 13 + 5) % 23) as f32 - 11.0) * 0.03)
+                .collect();
+            let ids: Vec<u32> = (0..rows * n_used)
+                .map(|i| ((i * 3 + 1) % n_expert) as u32)
+                .collect();
+            let xb = upf32(&be, &x);
+            let idb = be.alloc(ids.len() * 4, BufferUsage::Staging).unwrap();
+            be.upload(idb.as_ref(), bytemuck::cast_slice(&ids)).unwrap();
+            let y = be
+                .alloc(rows * n_used * out_f * 4, BufferUsage::Readback)
+                .unwrap();
+            let rec = be.recorder().unwrap();
+            rec.linear_native_id_multi(
+                infr_core::DType::F16,
+                wbuf.as_ref(),
+                idb.as_ref(),
+                n_used,
+                stride,
+                xb.as_ref(),
+                x_per_slot,
+                y.as_ref(),
+                in_f,
+                out_f,
+                rows,
+            );
+            rec.finish().unwrap();
+            let mut bytes = vec![0u8; rows * n_used * out_f * 4];
+            be.download(y.as_ref(), &mut bytes).unwrap();
+            let got: &[f32] = bytemuck::cast_slice(&bytes);
+            let xr = r16(&x);
+            for sg in 0..rows * n_used {
+                let xo = if x_per_slot { sg } else { sg / n_used } * in_f;
+                let wo = ids[sg] as usize * stride;
+                for o in 0..out_f {
+                    let (mut want, mut mag) = (0f64, 0f64);
+                    for k in 0..in_f {
+                        let p = xr[xo + k] as f64 * w[wo + o * in_f + k] as f64;
+                        want += p;
+                        mag += p.abs();
+                    }
+                    let err = (got[sg * out_f + o] as f64 - want).abs();
+                    assert!(
+                        err <= 2e-3 * mag + 1e-6,
+                        "rows={rows} x_per_slot={x_per_slot} slot {sg} out {o}: \
+                         got {} want {want} (err {err:e}, bound {:e})",
+                        got[sg * out_f + o],
+                        2e-3 * mag + 1e-6
+                    );
+                }
+            }
+        }
+        assert!(
+            be.shared
+                .kernels
+                .lock()
+                .unwrap()
+                .contains_key("native_idm_f16_coopvec"),
+            "the F16 bank did not take the coopvec build (is the weight arena 64-byte aligned?)"
+        );
     }
 
     fn run_attn_prefill_flash(

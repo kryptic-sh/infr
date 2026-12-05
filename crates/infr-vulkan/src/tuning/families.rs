@@ -1332,6 +1332,21 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.moe_small_m = v.usize(),
     },
     Param {
+        family: "moe",
+        name: "coopvec",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "opt-in VK_NV_cooperative_vector MoE expert GEMV over an F16 expert bank, decode and \
+              the small-batch path (native_idm_f16_coopvec; requires caps.f16 && caps.coopvec, \
+              in_f % 32 == 0 && out_f % 16 == 0, and a 64-byte aligned arena base and \
+              per-expert stride); unvalidated on hardware",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.moe_coopvec),
+        set: |t, _, v| t.moe_coopvec = v.flag(),
+    },
+    Param {
         family: "moe_mmq",
         name: "bm32_max_avg_rows",
         kind: Kind::Host,

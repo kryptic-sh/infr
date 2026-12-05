@@ -1,10 +1,10 @@
 //! Feature structs for Vulkan extensions that ash 0.38 (headers 1.3.281) predates.
 //!
 //! Several extensions this backend probes — `VK_KHR_shader_bfloat16`, `VK_EXT_shader_float8`,
-//! `VK_NV_cooperative_matrix2`, `VK_NV_cooperative_vector`, and `VK_KHR_shader_subgroup_rotate`
-//! (core in Vulkan 1.4) — shipped after ash's pinned headers, so ash has no type, no
-//! `StructureType` constant, and no `ExtendsPhysicalDeviceFeatures2` / `ExtendsDeviceCreateInfo`
-//! impl for them.
+//! `VK_EXT_shader_ocp_microscaling_types`, `VK_NV_cooperative_matrix2`,
+//! `VK_NV_cooperative_vector`, and `VK_KHR_shader_subgroup_rotate` (core in Vulkan 1.4) — shipped
+//! after ash's pinned headers, so ash has no type, no `StructureType` constant, and no
+//! `ExtendsPhysicalDeviceFeatures2` / `ExtendsDeviceCreateInfo` impl for them.
 //!
 //! This module supplies the missing halves: the structs are transcribed from the Vulkan headers
 //! (`vulkan_core.h`), whose layout and `sType` values are fixed ABI, and the chaining is done by
@@ -32,6 +32,8 @@ pub(crate) const ST_COOPERATIVE_VECTOR_FEATURES_NV: i32 = 1_000_491_000;
 pub(crate) const ST_SHADER_FLOAT8_FEATURES_EXT: i32 = 1_000_567_000;
 /// `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_2_FEATURES_NV` (vulkan_core.h).
 pub(crate) const ST_COOPMAT2_FEATURES_NV: i32 = 1_000_593_000;
+/// `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OCP_MICROSCALING_TYPES_FEATURES_EXT` (vulkan_core.h).
+pub(crate) const ST_SHADER_OCP_MICROSCALING_FEATURES_EXT: i32 = 1_000_672_000;
 
 /// `VkPhysicalDeviceShaderBfloat16FeaturesKHR`.
 #[repr(C)]
@@ -52,6 +54,18 @@ pub(crate) struct ShaderFloat8Features {
     p_next: *mut c_void,
     pub shader_float8: vk::Bool32,
     pub shader_float8_cooperative_matrix: vk::Bool32,
+}
+
+/// `VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct ShaderOcpMicroscalingFeatures {
+    s_type: vk::StructureType,
+    p_next: *mut c_void,
+    pub shader_float4: vk::Bool32,
+    pub shader_float6: vk::Bool32,
+    pub shader_float8_unsigned_e8m0: vk::Bool32,
+    pub shader_mx_int8: vk::Bool32,
 }
 
 /// `VkPhysicalDeviceCooperativeVectorFeaturesNV`.
@@ -112,6 +126,19 @@ impl Default for ShaderFloat8Features {
     }
 }
 
+impl Default for ShaderOcpMicroscalingFeatures {
+    fn default() -> Self {
+        Self {
+            s_type: vk::StructureType::from_raw(ST_SHADER_OCP_MICROSCALING_FEATURES_EXT),
+            p_next: ptr::null_mut(),
+            shader_float4: 0,
+            shader_float6: 0,
+            shader_float8_unsigned_e8m0: 0,
+            shader_mx_int8: 0,
+        }
+    }
+}
+
 impl Default for CooperativeVectorFeaturesNv {
     fn default() -> Self {
         Self {
@@ -167,6 +194,8 @@ pub(crate) struct PostAshFeatures {
     pub f8: bool,
     /// `shaderFloat8CooperativeMatrix` — fp8 as a cooperative-matrix component type.
     pub f8_coopmat: bool,
+    /// `shaderFloat4` (`VK_EXT_shader_ocp_microscaling_types`) — OCP FP4 (`E2M1`) shader type.
+    pub f4: bool,
     /// `cooperativeVector` (`VK_NV_cooperative_vector`) — hardware cooperative-vector GEMV support.
     pub coopvec: bool,
     /// `shaderSubgroupRotate` (`VK_KHR_shader_subgroup_rotate`, core in Vulkan 1.4).
@@ -184,14 +213,16 @@ pub(crate) unsafe fn query_post_ash_features(
     physical_device: vk::PhysicalDevice,
     want_bf16: bool,
     want_f8: bool,
+    want_ocp_microscaling: bool,
     want_coopvec: bool,
     want_subgroup_rotate: bool,
 ) -> PostAshFeatures {
-    if !(want_bf16 || want_f8 || want_coopvec || want_subgroup_rotate) {
+    if !(want_bf16 || want_f8 || want_ocp_microscaling || want_coopvec || want_subgroup_rotate) {
         return PostAshFeatures::default();
     }
     let mut bf16 = ShaderBfloat16Features::default();
     let mut f8 = ShaderFloat8Features::default();
+    let mut ocp = ShaderOcpMicroscalingFeatures::default();
     let mut coopvec = CooperativeVectorFeaturesNv::default();
     let mut sgrot = ShaderSubgroupRotateFeatures::default();
     let mut features2 = vk::PhysicalDeviceFeatures2::default();
@@ -204,6 +235,10 @@ pub(crate) unsafe fn query_post_ash_features(
     if want_f8 {
         f8.p_next = head;
         head = std::ptr::from_mut(&mut f8).cast();
+    }
+    if want_ocp_microscaling {
+        ocp.p_next = head;
+        head = std::ptr::from_mut(&mut ocp).cast();
     }
     if want_coopvec {
         coopvec.p_next = head;
@@ -221,6 +256,7 @@ pub(crate) unsafe fn query_post_ash_features(
         bf16_coopmat: want_bf16 && bf16.shader_bfloat16_cooperative_matrix != 0,
         f8: want_f8 && f8.shader_float8 != 0,
         f8_coopmat: want_f8 && f8.shader_float8_cooperative_matrix != 0,
+        f4: want_ocp_microscaling && ocp.shader_float4 != 0,
         coopvec: want_coopvec && coopvec.cooperative_vector != 0,
         subgroup_rotate: want_subgroup_rotate && sgrot.shader_subgroup_rotate != 0,
     }
@@ -246,6 +282,20 @@ impl ShaderFloat8Features {
         Self {
             shader_float8: f.f8 as vk::Bool32,
             shader_float8_cooperative_matrix: f.f8_coopmat as vk::Bool32,
+            ..Self::default()
+        }
+    }
+}
+
+impl ShaderOcpMicroscalingFeatures {
+    /// Enable only `shaderFloat4` when reported; never requests `shaderFloat6`,
+    /// `shaderFloat8UnsignedE8M0`, or `shaderMXInt8`.
+    pub(crate) fn enable(f: &PostAshFeatures) -> Self {
+        Self {
+            shader_float4: f.f4 as vk::Bool32,
+            shader_float6: 0,
+            shader_float8_unsigned_e8m0: 0,
+            shader_mx_int8: 0,
             ..Self::default()
         }
     }
@@ -307,6 +357,12 @@ impl RawFeatureStruct for ShaderBfloat16Features {
 }
 
 impl RawFeatureStruct for ShaderFloat8Features {
+    fn p_next_slot(&mut self) -> &mut *mut c_void {
+        &mut self.p_next
+    }
+}
+
+impl RawFeatureStruct for ShaderOcpMicroscalingFeatures {
     fn p_next_slot(&mut self) -> &mut *mut c_void {
         &mut self.p_next
     }
@@ -456,6 +512,33 @@ mod tests {
         );
         assert_eq!(offset_of!(Coopmat2FeaturesNv, block_loads), bool_base + 24);
         assert_eq!(size_of::<Coopmat2FeaturesNv>(), round_up(bool_base + 28));
+
+        // ShaderOcpMicroscalingFeatures (VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT)
+        let ocp = ShaderOcpMicroscalingFeatures::default();
+        assert_eq!(ocp.s_type.as_raw(), 1_000_672_000);
+        assert!(ocp.p_next.is_null());
+        assert_eq!(offset_of!(ShaderOcpMicroscalingFeatures, s_type), 0);
+        assert_eq!(offset_of!(ShaderOcpMicroscalingFeatures, p_next), ptr_align);
+        assert_eq!(
+            offset_of!(ShaderOcpMicroscalingFeatures, shader_float4),
+            bool_base
+        );
+        assert_eq!(
+            offset_of!(ShaderOcpMicroscalingFeatures, shader_float6),
+            bool_base + 4
+        );
+        assert_eq!(
+            offset_of!(ShaderOcpMicroscalingFeatures, shader_float8_unsigned_e8m0),
+            bool_base + 8
+        );
+        assert_eq!(
+            offset_of!(ShaderOcpMicroscalingFeatures, shader_mx_int8),
+            bool_base + 12
+        );
+        assert_eq!(
+            size_of::<ShaderOcpMicroscalingFeatures>(),
+            round_up(bool_base + 16)
+        );
     }
 
     #[test]
@@ -476,6 +559,7 @@ mod tests {
             bf16_coopmat: true,
             f8: true,
             f8_coopmat: true,
+            f4: true,
             coopvec: true,
             subgroup_rotate: true,
         };
@@ -490,6 +574,22 @@ mod tests {
         });
         assert_eq!(f8_scalar.shader_float8, vk::TRUE);
         assert_eq!(f8_scalar.shader_float8_cooperative_matrix, 0);
+
+        let ocp_on = ShaderOcpMicroscalingFeatures::enable(&all);
+        assert_eq!(
+            ocp_on.s_type.as_raw(),
+            ST_SHADER_OCP_MICROSCALING_FEATURES_EXT
+        );
+        assert_eq!(ocp_on.shader_float4, vk::TRUE);
+        assert_eq!(ocp_on.shader_float6, 0);
+        assert_eq!(ocp_on.shader_float8_unsigned_e8m0, 0);
+        assert_eq!(ocp_on.shader_mx_int8, 0);
+
+        let ocp_off = ShaderOcpMicroscalingFeatures::enable(&PostAshFeatures::default());
+        assert_eq!(ocp_off.shader_float4, 0);
+        assert_eq!(ocp_off.shader_float6, 0);
+        assert_eq!(ocp_off.shader_float8_unsigned_e8m0, 0);
+        assert_eq!(ocp_off.shader_mx_int8, 0);
 
         let cv_on = CooperativeVectorFeaturesNv::enable(&all);
         assert_eq!(cv_on.s_type.as_raw(), ST_COOPERATIVE_VECTOR_FEATURES_NV);

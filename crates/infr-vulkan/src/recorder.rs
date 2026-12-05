@@ -13742,6 +13742,10 @@ mod tests {
             (None, None, None, None),
             "a coopmat fragment spans the whole 64-lane subgroup"
         );
+        assert!(
+            !c.f4_coopmat,
+            "a coopmat fragment spans the whole 64-lane subgroup"
+        );
         // 3 rows of 1000: every 256-lane workgroup reduces across all of its subgroups.
         let (rows, dim, eps) = (3usize, 1000usize, 1e-5f32);
         let x: Vec<f32> = (0..rows * dim)

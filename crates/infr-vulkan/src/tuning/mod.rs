@@ -117,6 +117,9 @@ pub(crate) fn arch_name(a: DeviceArch) -> &'static str {
         DeviceArch::IntelXe2 => "IntelXe2",
         DeviceArch::NvidiaPreTuring => "NvidiaPreTuring",
         DeviceArch::NvidiaTuring => "NvidiaTuring",
+        DeviceArch::NvidiaAmpere => "NvidiaAmpere",
+        DeviceArch::NvidiaAda => "NvidiaAda",
+        DeviceArch::NvidiaBlackwell => "NvidiaBlackwell",
     }
 }
 
@@ -133,6 +136,9 @@ pub(crate) fn arch_from_name(s: &str) -> Option<DeviceArch> {
         DeviceArch::IntelXe2,
         DeviceArch::NvidiaPreTuring,
         DeviceArch::NvidiaTuring,
+        DeviceArch::NvidiaAmpere,
+        DeviceArch::NvidiaAda,
+        DeviceArch::NvidiaBlackwell,
     ]
     .into_iter()
     .find(|&a| arch_name(a) == s)

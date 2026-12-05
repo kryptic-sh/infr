@@ -52,6 +52,7 @@ pub(crate) const CT_E4M3: i32 = 1_000_491_002; // VK_COMPONENT_TYPE_FLOAT8_E4M3_
 #[cfg(test)]
 pub(crate) const CT_E5M2: i32 = 1_000_491_003; // VK_COMPONENT_TYPE_FLOAT8_E5M2_EXT
 pub(crate) const CT_BF16: i32 = 1_000_141_000; // VK_COMPONENT_TYPE_BFLOAT16_KHR
+pub(crate) const CT_E2M1: i32 = 1_000_672_002; // VK_COMPONENT_TYPE_FLOAT4_E2M1_EXT
 
 /// Pick the 16x16x16 fp8 E4M3 cooperative-matrix tile from trusted `(M, N, K, a_raw, b_raw)`
 /// configs. `native_gemm_f8cm_q8_0.comp` declares `floate4m3_t` A and B operands, so E5M2-only
@@ -67,6 +68,50 @@ pub(crate) fn select_coopmat_f8_shape(
             .map(|(m, n, k, _, _)| (m, n, k)),
         false,
     )
+}
+
+/// Pick a subgroup-scoped cooperative-matrix tile for FP4 (`E2M1`,
+/// `VK_COMPONENT_TYPE_FLOAT4_E2M1_EXT`) with `FLOAT32` accumulator and result from trusted
+/// `(M, N, K, a_raw, b_raw, c_type, result_type, scope)` configs, requiring `CT_E2M1` for both A
+/// and B operands, `FLOAT32` for both C and Result, and `ScopeKHR::SUBGROUP`.
+///
+/// Prefers [`COOPMAT_TILE_16`] (16x16x16) when advertised; otherwise returns the first trusted
+/// non-zero matching tile (FP4 hardware tiles commonly use wider K, e.g. 16x16x32 or 16x16x64).
+pub(crate) fn select_coopmat_f4_shape(
+    configs: impl IntoIterator<
+        Item = (
+            u32,
+            u32,
+            u32,
+            i32,
+            i32,
+            vk::ComponentTypeKHR,
+            vk::ComponentTypeKHR,
+            vk::ScopeKHR,
+        ),
+    >,
+) -> Option<(u32, u32, u32)> {
+    let mut first = None;
+    for (m, n, k, a, b, c, r, scope) in configs {
+        if scope == vk::ScopeKHR::SUBGROUP
+            && a == CT_E2M1
+            && b == CT_E2M1
+            && c == vk::ComponentTypeKHR::FLOAT32
+            && r == vk::ComponentTypeKHR::FLOAT32
+            && m > 0
+            && n > 0
+            && k > 0
+        {
+            let shape = (m, n, k);
+            if shape == COOPMAT_TILE_16 {
+                return Some(COOPMAT_TILE_16);
+            }
+            if first.is_none() {
+                first = Some(shape);
+            }
+        }
+    }
+    first
 }
 
 // ── architecture bucket ──────────────────────────────────────────────────────────────────────────
@@ -93,9 +138,9 @@ pub(crate) struct DeviceProbe {
     /// subgroup-size control (then no architecture below AMD/Intel can be identified).
     pub subgroup_min: u32,
     pub subgroup_max: u32,
-    /// `VkPhysicalDeviceProperties::deviceID` — the PCI device id. Read for exactly one decision:
-    /// Intel exposes no shader-core count in any property struct, so [`shader_core_count`] has to
-    /// look the part up in a table (see [`intel_shader_core_count`]).
+    /// `VkPhysicalDeviceProperties::deviceID` — the PCI device id. Read for Intel shader-core
+    /// lookup ([`intel_shader_core_count`]) and NVIDIA post-Turing architecture bucketing
+    /// ([`device_architecture`]).
     pub device_id: u32,
     /// `VkPhysicalDeviceShaderCorePropertiesAMD::wavefrontsPerSimd`, 0 when the AMD extension is
     /// absent (which is itself the signal that the AMD probe cannot classify).
@@ -173,10 +218,16 @@ pub(crate) enum DeviceArch {
     IntelXe1,
     /// Xe2 or newer (SIMD16) — Battlemage/Lunar Lake.
     IntelXe2,
-    /// No cooperative matrix at all (pre-Turing).
+    /// No cooperative matrix at all (pre-Turing, or Turing dies without tensor cores like MX550).
     NvidiaPreTuring,
-    /// Turing exactly (32 warps/SM).
+    /// Turing (32 warps/SM, or Turing PCI ID with cooperative matrix).
     NvidiaTuring,
+    /// Ampere (GA100 / GA102 / GA104 / GA106 / GA107 — RTX 30xx, A100).
+    NvidiaAmpere,
+    /// Ada Lovelace (AD102..AD107 — RTX 40xx, L4, L40/L40S).
+    NvidiaAda,
+    /// Blackwell (GB100 / GB20x — RTX 50xx, B100/B200).
+    NvidiaBlackwell,
 }
 
 impl DeviceArch {
@@ -187,12 +238,17 @@ impl DeviceArch {
     }
 }
 
-/// Bucket the device into a [`DeviceArch`] from probed properties.
+/// Bucket the device into a [`DeviceArch`] from probed properties (with PCI device-ID bucketing
+/// for NVIDIA post-Turing generations, where Vulkan probes do not distinguish Ampere, Ada, and
+/// Blackwell).
 ///
-/// Follows llama.cpp's `get_device_architecture` rule: an Ampere-or-newer NVIDIA part is `Other`
-/// (only Turing is singled out), an NVIDIA part without `VK_NV_shader_sm_builtins` is `Other` even
-/// if it is a Turing, and an AMD driver too old to advertise `VK_EXT_shader_float8` leaves an RDNA4
-/// card in `AmdRdna3`, as upstream does. Where infr differs:
+/// Follows llama.cpp's `get_device_architecture` rule for AMD and Intel (an AMD driver too old to
+/// advertise `VK_EXT_shader_float8` leaves an RDNA4 card in `AmdRdna3`, as upstream does). For
+/// NVIDIA, `!has_coopmat_ext` still classifies as `NvidiaPreTuring` (including tensor-core-less
+/// Turing dies such as MX550), `warps_per_sm == 32` classifies as `NvidiaTuring`, and post-Turing
+/// generations are split into `NvidiaAmpere` / `NvidiaAda` / `NvidiaBlackwell` by PCI device ID
+/// range (falling back to `Other` for unrecognized IDs such as Hopper or future parts). Where infr
+/// differs from upstream:
 ///
 /// - AMD needs the integer-dot properties ([`DeviceProbe::has_integer_dot`]) before any part is
 ///   classified, and is `Other` without them; upstream reads the dot bit only for RDNA3, so
@@ -254,7 +310,19 @@ pub(crate) fn device_architecture(p: &DeviceProbe) -> DeviceArch {
             if p.has_nv_sm_builtins && p.warps_per_sm == 32 {
                 return DeviceArch::NvidiaTuring;
             }
-            DeviceArch::Other
+            match p.device_id {
+                // Turing: TU102/TU104/TU106/TU117 (0x1E00..=0x1FFF), TU116 (0x2180..=0x21FF).
+                0x1E00..=0x1FFF | 0x2180..=0x21FF => DeviceArch::NvidiaTuring,
+                // Ampere: GA100 (0x2080..=0x20FF, A100), GA102 (0x2200..=0x22FF, RTX 3080/3090),
+                // GA104/GA106/GA107 (0x2400..=0x25FF, RTX 3050..3070). Excludes 0x23xx (Hopper).
+                0x2080..=0x20FF | 0x2200..=0x22FF | 0x2400..=0x25FF => DeviceArch::NvidiaAmpere,
+                // Ada Lovelace: AD102..AD107 (RTX 40xx, L4/L40/L40S).
+                0x2600..=0x28FF => DeviceArch::NvidiaAda,
+                // Blackwell: GB100/GB102 (0x2900..=0x29FF, B100/B200), GB20x (0x2B00..=0x2FFF,
+                // RTX 50xx).
+                0x2900..=0x29FF | 0x2B00..=0x2FFF => DeviceArch::NvidiaBlackwell,
+                _ => DeviceArch::Other,
+            }
         }
         _ => DeviceArch::Other,
     }
@@ -1196,22 +1264,68 @@ mod tests {
     }
 
     #[test]
-    fn nvidia_architectures_split_on_coopmat_and_warps() {
-        // Pre-Turing is identified by the ABSENCE of the coopmat extension.
+    fn nvidia_architectures_split_by_generation() {
+        let with_id = |device_id: u32, warps: u32, coopmat: bool| DeviceProbe {
+            device_id,
+            ..nvidia(warps, coopmat)
+        };
+        // Pre-Turing and tensor-core-less Turing dies (MX550, TU117 0x1F9F) are identified by the
+        // ABSENCE of VK_KHR_cooperative_matrix before any PCI ID lookup.
         assert_eq!(
-            device_architecture(&nvidia(0, false)),
+            device_architecture(&with_id(0x1B06, 0, false)),
             DeviceArch::NvidiaPreTuring
         );
         assert_eq!(
-            device_architecture(&nvidia(32, true)),
+            device_architecture(&with_id(0x1F9F, 32, false)),
+            DeviceArch::NvidiaPreTuring
+        );
+        // Turing: RTX 2080 Ti (0x1E07, 32 warps/SM), and Turing even without VK_NV_shader_sm_builtins.
+        assert_eq!(
+            device_architecture(&with_id(0x1E07, 32, true)),
             DeviceArch::NvidiaTuring
         );
-        // Ampere and newer report 48 warps/SM and are deliberately NOT singled out.
-        assert_eq!(device_architecture(&nvidia(48, true)), DeviceArch::Other);
-        // Turing without VK_NV_shader_sm_builtins cannot be identified (upstream's behaviour too).
-        let mut turing_no_builtins = nvidia(32, true);
+        let mut turing_no_builtins = with_id(0x1E07, 32, true);
         turing_no_builtins.has_nv_sm_builtins = false;
-        assert_eq!(device_architecture(&turing_no_builtins), DeviceArch::Other);
+        assert_eq!(
+            device_architecture(&turing_no_builtins),
+            DeviceArch::NvidiaTuring
+        );
+        // Ampere: RTX 3090 (GA102 0x2204, 48 warps/SM) and A100 (GA100 0x20B0, 64 warps/SM).
+        assert_eq!(
+            device_architecture(&with_id(0x2204, 48, true)),
+            DeviceArch::NvidiaAmpere
+        );
+        assert_eq!(
+            device_architecture(&with_id(0x20B0, 64, true)),
+            DeviceArch::NvidiaAmpere
+        );
+        // Ada Lovelace: RTX 4090 (AD102 0x2684) and L40S (AD102 0x26B9).
+        assert_eq!(
+            device_architecture(&with_id(0x2684, 48, true)),
+            DeviceArch::NvidiaAda
+        );
+        assert_eq!(
+            device_architecture(&with_id(0x26B9, 48, true)),
+            DeviceArch::NvidiaAda
+        );
+        // Blackwell: RTX 5090 (GB202 0x2B85) and B200 (GB100 0x2901).
+        assert_eq!(
+            device_architecture(&with_id(0x2B85, 48, true)),
+            DeviceArch::NvidiaBlackwell
+        );
+        assert_eq!(
+            device_architecture(&with_id(0x2901, 64, true)),
+            DeviceArch::NvidiaBlackwell
+        );
+        // Unrecognized post-Turing PCI IDs (e.g. unknown 0x0 or Hopper 0x2330) stay Other.
+        assert_eq!(
+            device_architecture(&with_id(0x0, 48, true)),
+            DeviceArch::Other
+        );
+        assert_eq!(
+            device_architecture(&with_id(0x2330, 64, true)),
+            DeviceArch::Other
+        );
     }
 
     // ── shader core count ───────────────────────────────────────────────────────────────────────
@@ -2059,6 +2173,48 @@ mod tests {
             select_coopmat_f8_shape(
                 [(16, 16, 16, CT_BF16, CT_BF16), (8, 8, 16, CT_E4M3, CT_E4M3),]
             ),
+            None
+        );
+    }
+
+    #[test]
+    fn coopmat_f4_selects_e2m1_operands_only() {
+        let f32c = vk::ComponentTypeKHR::FLOAT32;
+        let f16c = vk::ComponentTypeKHR::FLOAT16;
+        let sg = vk::ScopeKHR::SUBGROUP;
+        let wg = vk::ScopeKHR::WORKGROUP;
+
+        assert_eq!(
+            select_coopmat_f4_shape([(16, 16, 16, CT_E2M1, CT_E2M1, f32c, f32c, sg)]),
+            Some(COOPMAT_TILE_16)
+        );
+        // Wider-K FP4 tiles (e.g. 16x16x32 / 16x16x64 on Blackwell/CDNA4) are accepted,
+        // while 16x16x16 is preferred if also advertised.
+        assert_eq!(
+            select_coopmat_f4_shape([(16, 16, 32, CT_E2M1, CT_E2M1, f32c, f32c, sg)]),
+            Some((16, 16, 32))
+        );
+        assert_eq!(
+            select_coopmat_f4_shape([
+                (16, 16, 64, CT_E2M1, CT_E2M1, f32c, f32c, sg),
+                (16, 16, 16, CT_E2M1, CT_E2M1, f32c, f32c, sg),
+            ]),
+            Some(COOPMAT_TILE_16)
+        );
+        // Mixed, non-E2M1, non-FLOAT32 c/result, non-SUBGROUP scope, and zero-dim configs must be
+        // rejected.
+        assert_eq!(
+            select_coopmat_f4_shape([
+                (16, 16, 32, CT_E2M1, CT_E4M3, f32c, f32c, sg),
+                (16, 16, 32, CT_E4M3, CT_E2M1, f32c, f32c, sg),
+                (16, 16, 16, CT_E4M3, CT_E4M3, f32c, f32c, sg),
+                (16, 16, 16, CT_BF16, CT_BF16, f32c, f32c, sg),
+                (16, 16, 32, CT_E2M1, CT_E2M1, f16c, f32c, sg),
+                (16, 16, 32, CT_E2M1, CT_E2M1, f32c, f16c, sg),
+                (16, 16, 32, CT_E2M1, CT_E2M1, f16c, f16c, sg),
+                (16, 16, 32, CT_E2M1, CT_E2M1, f32c, f32c, wg),
+                (0, 16, 32, CT_E2M1, CT_E2M1, f32c, f32c, sg),
+            ]),
             None
         );
     }

@@ -77,6 +77,11 @@ pub struct Capabilities {
     /// can do f16 components but not f8). Only [`COOPMAT_TILE_16`] is ever selected (no f8 8x8x16
     /// kernels exist). `None` on all pre-RDNA4/pre-Ada HW.
     pub coopmat_f8: Option<(u32, u32, u32)>,
+    /// Native FP4 (`E2M1`) cooperative-matrix hardware capability: `VK_KHR_cooperative_matrix`,
+    /// `VK_EXT_shader_ocp_microscaling_types` (`shaderFloat4`), and a trusted cooperative-matrix
+    /// config accepting `VK_COMPONENT_TYPE_FLOAT4_E2M1_EXT` for both A and B operands. False on
+    /// pre-Blackwell / pre-CDNA4 hardware (and on CPU/Metal).
+    pub f4_coopmat: bool,
     /// i8 (== int8) storage & math in shaders (`shaderInt8`) — the scalar integer path.
     pub i8: bool,
     /// Hardware-accelerated packed i8 dot-product (`VK_KHR_shader_integer_dot_product` /
@@ -375,6 +380,10 @@ impl Capabilities {
     /// 16x16x16 f8 coopmat GEMM tier available (see `coopmat_f8`).
     pub fn f8_coopmat(&self) -> bool {
         self.coopmat_f8 == Some(COOPMAT_TILE_16)
+    }
+    /// Native FP4 (`E2M1`) cooperative-matrix hardware capability (see `f4_coopmat`).
+    pub fn f4_coopmat(&self) -> bool {
+        self.f4_coopmat
     }
     /// 16x16x16 i8 coopmat available — DETECTION ONLY, the adapter additionally requires
     /// `INFR_I8_COOPMAT=1` (see `coopmat_i8`).

@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::backend::Capabilities` has a new public `bool` field,
+  `f4_coopmat`** (with a matching `f4_coopmat(&self) -> bool` accessor): reports
+  hardware-accelerated FP4 (`E2M1`) cooperative-matrix support
+  (`VK_KHR_cooperative_matrix`, `VK_EXT_shader_ocp_microscaling_types`'s
+  `shaderFloat4`, and an enumerated `VK_COMPONENT_TYPE_FLOAT4_E2M1_EXT` A/B
+  coopmat config). `Default` gives `false`, so a struct literal that names every
+  field no longer compiles.
 - **Removed legacy `kernels.vulkan.bf16_coopmat` (`INFR_BF16_COOPMAT`) and
   `kernels.vulkan.f8_coopmat` (`INFR_F8_COOPMAT`) config keys / environment
   variables**: migrated into the Vulkan tuning table as `gemm_bf16cm.enabled`
@@ -101,6 +108,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan native FP4 (`E2M1`) cooperative-matrix capability probe and NVIDIA
+  post-Turing `DeviceArch` bucketing**:
+  - Added `ShaderOcpMicroscalingFeatures`
+    (`VkPhysicalDeviceShaderOCPMicroscalingTypesFeaturesEXT`) to
+    `crates/infr-vulkan/src/vkext.rs`, `CT_E2M1`
+    (`VK_COMPONENT_TYPE_FLOAT4_E2M1_EXT = 1000672002`) and
+    `select_coopmat_f4_shape` to `crates/infr-vulkan/src/caps.rs`, wired
+    `Capabilities::f4_coopmat` across `infr-core`, `infr-cpu`, `infr-metal`, and
+    `infr-vulkan` (enabling `VK_EXT_shader_ocp_microscaling_types` +
+    `shaderFloat4` on `VkDevice` only when
+    `has_coop_matrix && has_ocp_ext && post_ash.f4 && coopmat_f4.is_some()`),
+    and surfaced `f4cm:y/n` in the Vulkan startup banner.
+  - Separated NVIDIA post-Turing GPUs in `crates/infr-vulkan/src/caps.rs` and
+    `crates/infr-vulkan/src/tuning/mod.rs` into `NvidiaAmpere`
+    (GA100/102/104/106/107), `NvidiaAda` (AD102..AD107), and `NvidiaBlackwell`
+    (GB100/GB20x) by PCI device ID range while keeping `!has_coopmat_ext` →
+    `NvidiaPreTuring` (preserving MX550) and Turing (`warps_per_sm == 32` or
+    Turing PCI IDs) → `NvidiaTuring`, so `table.toml` rows can target individual
+    NVIDIA generations via `match.arch`.
 - **Vulkan tuning parameters `mmv_mrow.wide_out_f_max` and
   `mmv_mrow.m16_wide_out_f_max` with verified Intel Xe1 and NVIDIA MX550 rows**:
   exposes `MROW_BANDS`'s previously hardcoded `wide_out_f_max = 8192` ceilings

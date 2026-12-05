@@ -61,15 +61,23 @@ From the 2026-12-05 `infr-vulkan` capability audit:
      and `gemv.subgroup_rotate` (`native_bf16_sgrot{,_res}`,
      `native_mrow_bf16_sgrot` via `GL_KHR_shader_subgroup_rotate`), both default
      `false`, with GPU parity tests in `float_gemv_bw.rs`.
-   - **Remaining opt-in kernel ports & probes**:
+   - **Done (2026-12-05) — P5 Native FP4 (`E2M1`) coopmat probe & P6 NVIDIA
+     post-Turing `DeviceArch` bucketing:** Added `ShaderOcpMicroscalingFeatures`
+     (`VK_EXT_shader_ocp_microscaling_types` / `shaderFloat4`),
+     `select_coopmat_f4_shape` (`VK_COMPONENT_TYPE_FLOAT4_E2M1_EXT`),
+     `Capabilities::f4_coopmat` + `f4cm:y/n` startup banner, and separated
+     NVIDIA post-Turing GPUs into `NvidiaAmpere` / `NvidiaAda` /
+     `NvidiaBlackwell` in `caps.rs` + `tuning/mod.rs` (keeping MX550 as
+     `NvidiaPreTuring` and RTX 2080 Ti as `NvidiaTuring`).
+   - **Remaining opt-in kernel ports**:
      - **P1 `VK_NV_cooperative_matrix2`**: add opt-in `gemm.coopmat2` /
        `attn_flash.coopmat2` kernels (portable in-fragment descale + softmax
        reduction).
      - **P3 `VK_NV_cooperative_vector` (`coopVecMatMulAddNV`)**: add opt-in
        `gemv.coopvec` for Tensor Core `m = 1..4` decode & small-batch MoE.
-     - **P5 Native FP4 (`E2M1`) coopmat** (Blackwell / CDNA4+) and **P6 NVIDIA
-       post-Turing `DeviceArch` bucketing** (separate Ampere / Ada / Blackwell
-       in `caps.rs` for per-generation `table.toml` rows).
+     - **P5 Native FP4 (`E2M1`) coopmat kernels**: add opt-in FP4 coopmat GEMM
+       kernels gated on `Capabilities::f4_coopmat` once Blackwell / CDNA4
+       hardware is available to validate.
 
 ### B-CROSS-TIER-DEFAULTS — cross-tier Vulkan tuning wins to test on Intel Xe1 and MX550 (2026-12-05)
 

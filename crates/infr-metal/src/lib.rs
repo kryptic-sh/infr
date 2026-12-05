@@ -346,6 +346,7 @@ impl Backend for MetalBackend {
             coopmat_f16: None,
             f8: false,
             coopmat_f8: None,
+            f4_coopmat: false,
             i8: true,
             i8_dot: false,
             coopmat_i8: None,

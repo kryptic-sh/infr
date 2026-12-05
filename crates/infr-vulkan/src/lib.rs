@@ -3203,6 +3203,8 @@ impl VulkanBackend {
         // f8 (== fp8, E4M3/E5M2) storage/convert support. ash 0.38 has no constant for the ext, so
         // match the raw name. Absent on RDNA3 → caps.f8 false.
         let has_f8_ext = has_ext(c"VK_EXT_shader_float8");
+        // OCP microscaling types (FP4 E2M1, Blackwell / CDNA4+). ash 0.38 predates this ext.
+        let has_ocp_ext = has_ext(c"VK_EXT_shader_ocp_microscaling_types");
         // bf16 (bfloat16) storage/convert/dot. ash 0.38 has no constant for the ext → match the
         // raw name. Absent on RDNA3 → caps.bf16 / caps.bf16_dot false; present on RDNA4/Navi44.
         let has_bf16_ext = has_ext(c"VK_KHR_shader_bfloat16");
@@ -3221,6 +3223,7 @@ impl VulkanBackend {
                 physical_device,
                 has_bf16_ext,
                 has_f8_ext,
+                has_ocp_ext,
                 has_coopvec_ext,
                 has_subgroup_rotate_ext,
             )
@@ -3405,12 +3408,14 @@ impl VulkanBackend {
             vk::ComponentTypeKHR,
             vk::ComponentTypeKHR,
             vk::ComponentTypeKHR,
+            vk::ScopeKHR,
         );
         let coopmat_configs: Vec<CoopmatConfig> = if has_coop_ext_feat {
             let cm = ash::khr::cooperative_matrix::Instance::new(entry, instance);
             unsafe { cm.get_physical_device_cooperative_matrix_properties(physical_device) }
                 .map(|v| {
                     v.iter()
+                        .filter(|p| p.scope == vk::ScopeKHR::SUBGROUP)
                         .map(|p| {
                             (
                                 p.m_size,
@@ -3420,6 +3425,7 @@ impl VulkanBackend {
                                 p.b_type,
                                 p.c_type,
                                 p.result_type,
+                                p.scope,
                             )
                         })
                         .collect()
@@ -3435,7 +3441,7 @@ impl VulkanBackend {
         if cfg.debug.coopmat {
             let raws: Vec<(u32, u32, u32, i32, i32, i32, i32)> = coopmat_configs
                 .iter()
-                .map(|&(m, n, k, a, b, c, r)| {
+                .map(|&(m, n, k, a, b, c, r, _)| {
                     (m, n, k, a.as_raw(), b.as_raw(), c.as_raw(), r.as_raw())
                 })
                 .collect();
@@ -3517,7 +3523,7 @@ impl VulkanBackend {
             coopmat_configs
                 .iter()
                 .filter(trusted)
-                .filter(|&&(_, _, _, a, b, _, _)| a == f16c && b == f16c)
+                .filter(|&&(_, _, _, a, b, _, _, _)| a == f16c && b == f16c)
                 .map(|&(m, n, k, ..)| (m, n, k)),
             cm8_env,
         );
@@ -3529,18 +3535,26 @@ impl VulkanBackend {
             coopmat_configs
                 .iter()
                 .filter(trusted)
-                .map(|&(m, n, k, a, b, _, _)| (m, n, k, a.as_raw(), b.as_raw())),
+                .map(|&(m, n, k, a, b, _, _, _)| (m, n, k, a.as_raw(), b.as_raw())),
         )
         // The shader declares `floate4m3_t` coopmat operands, so the tier needs the extension AND
         // `shaderFloat8CooperativeMatrix` — not merely an enumerated fp8 config.
         .filter(|_| has_f8_ext && post_ash.f8_coopmat);
+        // f4 coopmat: subgroup-scoped configs with FP4 E2M1 A AND B operands, FLOAT32 C/result +
+        // `VK_EXT_shader_ocp_microscaling_types` (`shaderFloat4`). False on all pre-Blackwell /
+        // pre-CDNA4 hardware.
+        let coopmat_f4 =
+            crate::caps::select_coopmat_f4_shape(coopmat_configs.iter().filter(trusted).map(
+                |&(m, n, k, a, b, c, r, scope)| (m, n, k, a.as_raw(), b.as_raw(), c, r, scope),
+            ))
+            .filter(|_| has_ocp_ext && post_ash.f4);
         // bf16 coopmat: BFLOAT16 A AND B operands, 16x16x16 only. Confirmed on RDNA4/Navi44
         // (bf16×bf16→bf16 and →f32); RDNA3 enumerates none. Same discipline as f8/f16 above.
         let coopmat_bf16 = crate::caps::select_coopmat_shape(
             coopmat_configs
                 .iter()
                 .filter(trusted)
-                .filter(|&&(_, _, _, a, b, _, _)| {
+                .filter(|&&(_, _, _, a, b, _, _, _)| {
                     a.as_raw() == crate::caps::CT_BF16 && b.as_raw() == crate::caps::CT_BF16
                 })
                 .map(|&(m, n, k, ..)| (m, n, k)),
@@ -3566,7 +3580,7 @@ impl VulkanBackend {
             coopmat_configs
                 .iter()
                 .filter(trusted)
-                .filter(|&&(_, _, _, a, b, _, r)| a == i8c && b == i8c && r == i32c)
+                .filter(|&&(_, _, _, a, b, _, r, _)| a == i8c && b == i8c && r == i32c)
                 .map(|&(m, n, k, ..)| (m, n, k)),
             false,
         );
@@ -3608,6 +3622,9 @@ impl VulkanBackend {
         let has_coop_matrix = coopmat_f16.is_some();
         // f8 coopmat is a coopmat sub-tier, so dropping coopmat drops it too.
         let coopmat_f8 = coopmat_f8.filter(|_| has_coop_matrix);
+        // f4 coopmat: same coopmat sub-tier dependency.
+        let coopmat_f4 = coopmat_f4.filter(|_| has_coop_matrix);
+        let has_f4_coopmat = coopmat_f4.is_some();
         // bf16 coopmat: same coopmat sub-tier dependency (rides the coopmat device-feature enable).
         let coopmat_bf16 = coopmat_bf16.filter(|_| has_coop_matrix);
         // i8 coopmat rides the SAME device feature enable (coopmat_ci is only chained into
@@ -3659,7 +3676,7 @@ impl VulkanBackend {
         if cfg.debug.coopmat {
             tracing::info!(
                 "[infr] coopmat chosen shapes (M,N,K): f16={coopmat_f16:?} bf16={coopmat_bf16:?} \
-                 f8={coopmat_f8:?} i8={coopmat_i8:?}"
+                 f8={coopmat_f8:?} f4={coopmat_f4:?} i8={coopmat_i8:?}"
             );
         }
 
@@ -3699,6 +3716,9 @@ impl VulkanBackend {
         }
         if enable_f8_ext {
             ext_ptrs.push(c"VK_EXT_shader_float8".as_ptr());
+        }
+        if has_f4_coopmat {
+            ext_ptrs.push(c"VK_EXT_shader_ocp_microscaling_types".as_ptr());
         }
         if has_coopmat2 {
             ext_ptrs.push(c"VK_NV_cooperative_matrix2".as_ptr());
@@ -3960,11 +3980,13 @@ impl VulkanBackend {
             bf16_coopmat: coopmat_bf16.is_some(),
             f8: has_f8,
             f8_coopmat: coopmat_f8.is_some(),
+            f4: has_f4_coopmat,
             coopvec: has_coopvec,
             subgroup_rotate: has_subgroup_rotate,
         };
         let mut bf16_ci = crate::vkext::ShaderBfloat16Features::enable(&post_ash_enable);
         let mut f8_ci = crate::vkext::ShaderFloat8Features::enable(&post_ash_enable);
+        let mut ocp_ci = crate::vkext::ShaderOcpMicroscalingFeatures::enable(&post_ash_enable);
         let mut coopmat2_ci = crate::vkext::Coopmat2FeaturesNv::enable_all();
         let mut coopvec_ci = crate::vkext::CooperativeVectorFeaturesNv::enable(&post_ash_enable);
         let mut sgrot_ci = crate::vkext::ShaderSubgroupRotateFeatures::enable(&post_ash_enable);
@@ -3973,6 +3995,9 @@ impl VulkanBackend {
         }
         if enable_f8_ext {
             unsafe { crate::vkext::chain_into_device_ci(&mut device_ci, &mut f8_ci) };
+        }
+        if has_f4_coopmat {
+            unsafe { crate::vkext::chain_into_device_ci(&mut device_ci, &mut ocp_ci) };
         }
         if has_coopmat2 {
             unsafe { crate::vkext::chain_into_device_ci(&mut device_ci, &mut coopmat2_ci) };
@@ -4021,6 +4046,7 @@ impl VulkanBackend {
             // Extension AND feature bit, like every other capability here (see `vkext`).
             f8: has_f8,
             coopmat_f8,
+            f4_coopmat: has_f4_coopmat,
             i8: has_int8,
             // The tuning was resolved from facts that do not include this capability
             // (`DeviceFacts::dot_accelerated` is the driver's report), so no cycle.
@@ -4092,8 +4118,8 @@ impl VulkanBackend {
         };
         tracing::info!(
             "[infr] GPU: {} | {:?}/{} | f16:{} f16cm:{} bf16:{} bf16dot:{} bf16cm:{} f8:{} \
-             f8cm:{} i8:{} i8dot:{} i8cm:{} cm2:{} cvec:{} sgrot:{} subgroup:{}-{} sgp:{} \
-             cores:{} shared:{}KB tune:{}",
+             f8cm:{} f4cm:{} i8:{} i8dot:{} i8cm:{} cm2:{} cvec:{} sgrot:{} subgroup:{}-{} \
+             sgp:{} cores:{} shared:{}KB tune:{}",
             caps.name,
             device_arch,
             driver_label,
@@ -4104,6 +4130,7 @@ impl VulkanBackend {
             yn(caps.bf16_coopmat()),
             yn(caps.f8),
             yn(caps.f8_coopmat()),
+            yn(caps.f4_coopmat()),
             yn(caps.i8),
             i8_dot_banner,
             yn(caps.i8_coopmat()),

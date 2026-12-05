@@ -566,7 +566,13 @@ profile this box has not produced; S5's default is measurable here (below).
 
 ### B-HUB-POOL-FLAKE — the spare-connection takeover test fails intermittently on Windows (2026-12-02)
 
-**Kind:** intermittent in CI, not reproduced locally (Linux).
+**Kind:** intermittent on Windows, in CI and locally.
+
+**Reproduced locally (2026-12-06):** failed once on the Windows box (Ryzen 9
+9950X3D) after 48.7 s in a full `cargo nextest run --workspace --locked` on
+`6b8ecfbb` plus uncommitted infr-vulkan changes (nothing in `infr-hub`), with
+other builds and a CPU measurement on the machine; the same suite passed
+2116/2116 on the immediate rerun. So it is load-sensitive, not CI-specific.
 
 `infr_hub::pull::tests::files_starting_together_share_the_spare_connections`
 (`crates/infr-hub/src/pull.rs`) has panicked twice on `windows-2025` CI on

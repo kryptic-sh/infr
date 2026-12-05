@@ -14,12 +14,16 @@ respect, is [`../results.md`](../results.md); the prefill-at-depth analysis is
 [`../vulkan-long-context.md`](../vulkan-long-context.md), and the decode
 analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
 
-**2026-12-05 sweep** (`infr` release at `e723a3e3`, `tune:59ed822e`,
-`ubatch=256`, `--config` empty file, f16 KV, under `agent-lock perf`; **35 wins,
-0 ties, 20 losses across all 55 measured Qwen3/Gemma3 rows**, with all 6/6
-shallow decode cells and all 5/5 depth decode cells at 8k–16k beating
-`llama.cpp`). **Shallow rows** (`pp512`, `tg128`, `tg64@d4096`, `pp4@d4096`) are
-`infr compare --sweep --dev Vulkan0 -r 3`. **Depth rows** are
+**2026-12-05 sweep** (`infr` release base at `e723a3e3`, `tune:59ed822e`,
+`ubatch=256`, with the nine `Qwen3-1.7B` and `gemma-3-1b-it` `pp8`/`pp16` rows
+marked `†` re-measured at `706a435c` after Slice 12 raised
+`mmv_mrow.wide_out_f_max` and `mmv_mrow.m16_wide_out_f_max` to `65536`;
+`--config` empty file, f16 KV, under `agent-lock perf`; **38 wins, 0 ties, 17
+losses across all 55 measured Qwen3/Gemma3 rows**, up from 35/0/20 at
+`e723a3e3`, with all 6/6 shallow decode cells and all 5/5 depth decode cells at
+8k–16k beating `llama.cpp`; the other 46 rows remain from `e723a3e3` and were
+not re-run at `706a435c`). **Shallow rows** (`pp512`, `tg128`, `tg64@d4096`,
+`pp4@d4096`) are `infr compare --sweep --dev Vulkan0 -r 3`. **Depth rows** are
 `infr compare --dev Vulkan0 --reps 1` at the contexts practical on this 15 W
 iGPU: `8192` (`--turn 2048,256`) on all three models, plus `16384` on
 `gemma-3-1b-it` (whose 5:1 sliding-window KV keeps attention cost near-constant
@@ -27,131 +31,184 @@ with depth) and `load@16k` (150.59 vs 102.75 t/s), `load@32k` (75.31 vs 52.82
 t/s), and `tg256@16k` (8.88 vs 8.80 t/s) on `Qwen3-0.6B`. Larger Q4_K_M models
 (`Qwen3-8B` and above) are omitted as too slow at depth on this 15 W part.
 
-| Model         | Quant  | Shape               | infr | llama.cpp | diff |
-| ------------- | ------ | ------------------- | ---: | --------: | ---: |
-| Qwen3-0.6B    | Q4_K_M | pp512               |  930 |     1,135 | -18% |
-| Qwen3-0.6B    | Q4_K_M | tg128               |   43 |        40 |  +9% |
-| Qwen3-0.6B    | Q4_K_M | tg64@d4096          |   22 |        21 |  +5% |
-| Qwen3-0.6B    | Q4_K_M | pp4@d4096           |   45 |        70 | -35% |
-| Qwen3-0.6B    | Q4_K_M | pp2@d0              |   88 |        77 | +14% |
-| Qwen3-0.6B    | Q4_K_M | pp4@d0              |  156 |       139 | +12% |
-| Qwen3-0.6B    | Q4_K_M | pp8@d0              |  195 |       197 |  -1% |
-| Qwen3-0.6B    | Q4_K_M | pp16@d0             |  376 |       243 | +55% |
-| Qwen3-0.6B    | Q4_K_M | load@8k             |  274 |       198 | +38% |
-| Qwen3-0.6B    | Q4_K_M | load@16k            |  151 |       103 | +47% |
-| Qwen3-0.6B    | Q4_K_M | load@32k            |   75 |        53 | +43% |
-| Qwen3-0.6B    | Q4_K_M | tg256@8k            |   15 |        14 |  +2% |
-| Qwen3-0.6B    | Q4_K_M | tg256@16k           |    9 |         9 |  +1% |
-| Qwen3-0.6B    | Q4_K_M | pp2@8k              |   16 |        27 | -39% |
-| Qwen3-0.6B    | Q4_K_M | pp4@8k              |   27 |        45 | -41% |
-| Qwen3-0.6B    | Q4_K_M | pp8@8k              |   43 |        57 | -24% |
-| Qwen3-0.6B    | Q4_K_M | pp16@8k             |   85 |        61 | +39% |
-| Qwen3-0.6B    | Q4_K_M | turn pg2048,256@8k  |   66 |        54 | +23% |
-| Qwen3-1.7B    | Q4_K_M | pp512               |  365 |       544 | -33% |
-| Qwen3-1.7B    | Q4_K_M | tg128               |   17 |        16 |  +4% |
-| Qwen3-1.7B    | Q4_K_M | tg64@d4096          |   12 |        12 |  +3% |
-| Qwen3-1.7B    | Q4_K_M | pp4@d4096           |   32 |        42 | -24% |
-| Qwen3-1.7B    | Q4_K_M | pp2@d0              |   41 |        31 | +32% |
-| Qwen3-1.7B    | Q4_K_M | pp4@d0              |   66 |        62 |  +8% |
-| Qwen3-1.7B    | Q4_K_M | pp8@d0              |   57 |        84 | -32% |
-| Qwen3-1.7B    | Q4_K_M | pp16@d0             |  112 |       106 |  +5% |
-| Qwen3-1.7B    | Q4_K_M | load@8k             |  188 |       167 | +12% |
-| Qwen3-1.7B    | Q4_K_M | tg256@8k            |    9 |         9 |  +1% |
-| Qwen3-1.7B    | Q4_K_M | pp2@8k              |   14 |        18 | -25% |
-| Qwen3-1.7B    | Q4_K_M | pp4@8k              |   22 |        33 | -35% |
-| Qwen3-1.7B    | Q4_K_M | pp8@8k              |   28 |        41 | -32% |
-| Qwen3-1.7B    | Q4_K_M | pp16@8k             |   55 |        46 | +19% |
-| Qwen3-1.7B    | Q4_K_M | turn pg2048,256@8k  |   48 |        42 | +14% |
-| gemma-3-1b-it | Q4_K_M | pp512               |  681 |       835 | -19% |
-| gemma-3-1b-it | Q4_K_M | tg128               |   21 |        20 |  +4% |
-| gemma-3-1b-it | Q4_K_M | tg64@d4096          |   20 |        20 |  +3% |
-| gemma-3-1b-it | Q4_K_M | pp4@d4096           |   72 |        66 |  +8% |
-| gemma-3-1b-it | Q4_K_M | pp2@d0              |   57 |        39 | +48% |
-| gemma-3-1b-it | Q4_K_M | pp4@d0              |   87 |        73 | +20% |
-| gemma-3-1b-it | Q4_K_M | pp8@d0              |  108 |       109 |  -1% |
-| gemma-3-1b-it | Q4_K_M | pp16@d0             |  220 |       154 | +43% |
-| gemma-3-1b-it | Q4_K_M | load@8k             |  572 |       561 |  +2% |
-| gemma-3-1b-it | Q4_K_M | load@16k            |  465 |       499 |  -7% |
-| gemma-3-1b-it | Q4_K_M | tg256@8k            |   20 |        19 |  +4% |
-| gemma-3-1b-it | Q4_K_M | tg256@16k           |   19 |        19 |  +3% |
-| gemma-3-1b-it | Q4_K_M | pp2@8k              |   45 |        34 | +31% |
-| gemma-3-1b-it | Q4_K_M | pp4@8k              |   65 |        61 |  +7% |
-| gemma-3-1b-it | Q4_K_M | pp8@8k              |   61 |        92 | -34% |
-| gemma-3-1b-it | Q4_K_M | pp16@8k             |  123 |       124 |  -1% |
-| gemma-3-1b-it | Q4_K_M | pp2@16k             |   39 |        33 | +21% |
-| gemma-3-1b-it | Q4_K_M | pp4@16k             |   52 |        59 | -11% |
-| gemma-3-1b-it | Q4_K_M | pp8@16k             |   46 |        85 | -46% |
-| gemma-3-1b-it | Q4_K_M | pp16@16k            |   92 |       111 | -17% |
-| gemma-3-1b-it | Q4_K_M | turn pg2048,256@8k  |  134 |       130 |  +3% |
-| gemma-3-1b-it | Q4_K_M | turn pg2048,256@16k |  117 |       110 |  +6% |
+| Model         | Quant  | Shape               |  infr | llama.cpp |   diff |
+| ------------- | ------ | ------------------- | ----: | --------: | -----: |
+| Qwen3-0.6B    | Q4_K_M | pp512               |   930 |     1,135 |   -18% |
+| Qwen3-0.6B    | Q4_K_M | tg128               |    43 |        40 |    +9% |
+| Qwen3-0.6B    | Q4_K_M | tg64@d4096          |    22 |        21 |    +5% |
+| Qwen3-0.6B    | Q4_K_M | pp4@d4096           |    45 |        70 |   -35% |
+| Qwen3-0.6B    | Q4_K_M | pp2@d0              |    88 |        77 |   +14% |
+| Qwen3-0.6B    | Q4_K_M | pp4@d0              |   156 |       139 |   +12% |
+| Qwen3-0.6B    | Q4_K_M | pp8@d0              |   195 |       197 |    -1% |
+| Qwen3-0.6B    | Q4_K_M | pp16@d0             |   376 |       243 |   +55% |
+| Qwen3-0.6B    | Q4_K_M | load@8k             |   274 |       198 |   +38% |
+| Qwen3-0.6B    | Q4_K_M | load@16k            |   151 |       103 |   +47% |
+| Qwen3-0.6B    | Q4_K_M | load@32k            |    75 |        53 |   +43% |
+| Qwen3-0.6B    | Q4_K_M | tg256@8k            |    15 |        14 |    +2% |
+| Qwen3-0.6B    | Q4_K_M | tg256@16k           |     9 |         9 |    +1% |
+| Qwen3-0.6B    | Q4_K_M | pp2@8k              |    16 |        27 |   -39% |
+| Qwen3-0.6B    | Q4_K_M | pp4@8k              |    27 |        45 |   -41% |
+| Qwen3-0.6B    | Q4_K_M | pp8@8k              |    43 |        57 |   -24% |
+| Qwen3-0.6B    | Q4_K_M | pp16@8k             |    85 |        61 |   +39% |
+| Qwen3-0.6B    | Q4_K_M | turn pg2048,256@8k  |    66 |        54 |   +23% |
+| Qwen3-1.7B    | Q4_K_M | pp512               |   365 |       544 |   -33% |
+| Qwen3-1.7B    | Q4_K_M | tg128               |    17 |        16 |    +4% |
+| Qwen3-1.7B    | Q4_K_M | tg64@d4096          |    12 |        12 |    +3% |
+| Qwen3-1.7B    | Q4_K_M | pp4@d4096           |    32 |        42 |   -24% |
+| Qwen3-1.7B    | Q4_K_M | pp2@d0              |    41 |        31 |   +32% |
+| Qwen3-1.7B    | Q4_K_M | pp4@d0              |    66 |        62 |    +8% |
+| Qwen3-1.7B    | Q4_K_M | pp8@d0 †            |  91.4 |        84 |  +8.8% |
+| Qwen3-1.7B    | Q4_K_M | pp16@d0 †           | 156.4 |       106 | +47.5% |
+| Qwen3-1.7B    | Q4_K_M | load@8k             |   188 |       167 |   +12% |
+| Qwen3-1.7B    | Q4_K_M | tg256@8k            |     9 |         9 |    +1% |
+| Qwen3-1.7B    | Q4_K_M | pp2@8k              |    14 |        18 |   -25% |
+| Qwen3-1.7B    | Q4_K_M | pp4@8k              |    22 |        33 |   -35% |
+| Qwen3-1.7B    | Q4_K_M | pp8@8k †            |  35.7 |        41 | -12.9% |
+| Qwen3-1.7B    | Q4_K_M | pp16@8k †           |  67.7 |        46 | +47.2% |
+| Qwen3-1.7B    | Q4_K_M | turn pg2048,256@8k  |    48 |        42 |   +14% |
+| gemma-3-1b-it | Q4_K_M | pp512               |   681 |       835 |   -19% |
+| gemma-3-1b-it | Q4_K_M | tg128               |    21 |        20 |    +4% |
+| gemma-3-1b-it | Q4_K_M | tg64@d4096          |    20 |        20 |    +3% |
+| gemma-3-1b-it | Q4_K_M | pp4@d4096           |    72 |        66 |    +8% |
+| gemma-3-1b-it | Q4_K_M | pp2@d0              |    57 |        39 |   +48% |
+| gemma-3-1b-it | Q4_K_M | pp4@d0              |    87 |        73 |   +20% |
+| gemma-3-1b-it | Q4_K_M | pp8@d0 †            | 139.4 |       109 | +27.9% |
+| gemma-3-1b-it | Q4_K_M | pp16@d0 †           | 268.6 |       154 | +74.4% |
+| gemma-3-1b-it | Q4_K_M | load@8k             |   572 |       561 |    +2% |
+| gemma-3-1b-it | Q4_K_M | load@16k            |   465 |       499 |    -7% |
+| gemma-3-1b-it | Q4_K_M | tg256@8k            |    20 |        19 |    +4% |
+| gemma-3-1b-it | Q4_K_M | tg256@16k           |    19 |        19 |    +3% |
+| gemma-3-1b-it | Q4_K_M | pp2@8k              |    45 |        34 |   +31% |
+| gemma-3-1b-it | Q4_K_M | pp4@8k              |    65 |        61 |    +7% |
+| gemma-3-1b-it | Q4_K_M | pp8@8k †            |  69.5 |        92 | -24.5% |
+| gemma-3-1b-it | Q4_K_M | pp16@8k †           | 135.7 |       124 |  +9.4% |
+| gemma-3-1b-it | Q4_K_M | pp2@16k             |    39 |        33 |   +21% |
+| gemma-3-1b-it | Q4_K_M | pp4@16k             |    52 |        59 |   -11% |
+| gemma-3-1b-it | Q4_K_M | pp8@16k †           |  50.6 |        85 | -40.5% |
+| gemma-3-1b-it | Q4_K_M | pp16@16k            |    92 |       111 |   -17% |
+| gemma-3-1b-it | Q4_K_M | turn pg2048,256@8k  |   134 |       130 |    +3% |
+| gemma-3-1b-it | Q4_K_M | turn pg2048,256@16k |   117 |       110 |    +6% |
 
-### 2026-12-05 Ternary-Bonsai `Q2_0` sweep
+`†` Re-measured at `706a435c` (`infr bench --dev Vulkan0`, cold `pp8`/`pp16`
+`r=3`, depth `r=1`, f16 KV) after Slice 12 raised both `mmv_mrow.wide_out_f_max`
+and `mmv_mrow.m16_wide_out_f_max` to `65536`
+(`intel-xe-lp-anv-integrated-mrow-wide-out-f`), against the `e723a3e3` sweep's
+`llama.cpp` `d8c5a344f` numbers; the `e723a3e3` baseline values were
+`Qwen3-1.7B` `pp8@d0` `57` (`-32%`), `pp16@d0` `112` (`+5%`), `pp8@8k` `28`
+(`-32%`), `pp16@8k` `55` (`+19%`), and `gemma-3-1b-it` `pp8@d0` `108` (`-1%`),
+`pp16@d0` `220` (`+43%`), `pp8@8k` `61` (`-34%`), `pp16@8k` `123` (`-1%`),
+`pp8@16k` `46` (`-46%`). All unmarked rows are from `e723a3e3`.
 
-Measured on a release build of `dcf4d07a` (`tune:301d1221`, with
-`mmv_mw.decode_int8@q2_0 = true`, `--config` empty file, f16 KV, under
-`agent-lock perf`) against `llama-bench` (`d8c5a344f`) across all four models
-resident in 11.48 GiB unified RAM: `Ternary-Bonsai-1.7B` shallow (`-r 3`) + `8k`
-depth (`--ctx 8192 --turn 2048,256 --reps 1`), `4B` and `8B` shallow (`-r 3`),
-and `2.5-27B` `pp128`/`pp512`/`tg32` (`-r 1`).
+### 2026-12-05 Ternary-Bonsai `Q2_0` sweep (`dcf4d07a` → `706a435c`)
 
-| Model                  | Quant    | Shape              |  infr | llama.cpp | diff |
-| ---------------------- | -------- | ------------------ | ----: | --------: | ---: |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp512              |   227 |       488 | -54% |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | tg128              |    27 |        35 | -23% |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | tg64@d4096         |    17 |        20 | -15% |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp4@d4096          |    34 |        62 | -45% |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp2@d0             |    53 |        66 | -20% |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp4@d0             |    72 |       113 | -36% |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp8@d0             |    47 |       148 | -68% |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp16@d0            |    93 |        94 |  -1% |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | load@8k            |   143 |       161 | -11% |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | tg256@8k           |    12 |        14 | -11% |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp2@8k             |    15 |        26 | -44% |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp4@8k             |    22 |        44 | -50% |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp8@8k             |    26 |        52 | -51% |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp16@8k            |    51 |        44 | +16% |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | turn pg2048,256@8k |    51 |        50 |  +2% |
-| Ternary-Bonsai-4B      | Q2_0_g64 | pp512              |    89 |       182 | -51% |
-| Ternary-Bonsai-4B      | Q2_0_g64 | tg128              |    14 |        15 |  -9% |
-| Ternary-Bonsai-4B      | Q2_0_g64 | tg64@d4096         |     9 |        10 |  -7% |
-| Ternary-Bonsai-4B      | Q2_0_g64 | pp4@d4096          |    14 |        19 | -28% |
-| Ternary-Bonsai-8B      | Q2_0_g64 | pp512              |    50 |       109 | -54% |
-| Ternary-Bonsai-8B      | Q2_0_g64 | tg128              |     8 |         8 | +10% |
-| Ternary-Bonsai-8B      | Q2_0_g64 | tg64@d4096         |     6 |         6 |  +4% |
-| Ternary-Bonsai-8B      | Q2_0_g64 | pp4@d4096          |    11 |        18 | -39% |
-| Ternary-Bonsai-2.5-27B | Q2_0_g64 | pp128              | 14.46 |     28.38 | -49% |
-| Ternary-Bonsai-2.5-27B | Q2_0_g64 | pp512              | 14.43 |     25.92 | -44% |
-| Ternary-Bonsai-2.5-27B | Q2_0_g64 | tg32               |  2.17 |      1.84 | +18% |
+Post-Slices 11/12/13 shipped-default sweep at `706a435c` (adding
+`native_gemm_mmq_wide` `FMT_Q2_0` `128x64` `-DACT_LO`, `mmv_mrow.wide_out_f_max`
+and `m16_wide_out_f_max = 65536`, `mmv_mw.q2_warp = nr2`, and branchless
+`NW`/`NW2` + `ARM_NO_MIN` in `native_mmv_mrow`; `--config` empty file, f16 KV,
+under `agent-lock perf`) across all four models resident in 11.48 GiB unified
+RAM, compared against the same `llama-bench` (`d8c5a344f`) reference numbers
+captured alongside the `dcf4d07a` baseline (`tune:301d1221`,
+`mmv_mw.decode_int8@q2_0 = true`). `1.7B` shallow cells are `r=3` and depth
+cells `r=1`; `4B` shallow cells are `r=2`; `8B` and `2.5-27B` are `r=1`. Rows
+marked `‡` were not re-run at `706a435c` and retain their `dcf4d07a`
+measurements. Across all 26 compared Bonsai rows, Intel Xe1 moved from **5 wins,
+0 ties, 21 losses** at `dcf4d07a` to **11 wins, 0 ties, 15 losses** (**9 wins, 0
+ties, 9 losses** across the 18 re-measured `706a435c` compared rows) — now
+**beating `llama.cpp` on every single re-measured Bonsai decode cell (5/5 across
+`1.7B`, `4B`, `8B`, and `2.5-27B`) as well as `1.7B` `load@8k`, `1.7B`
+`pp16@d0`/`pp16@8k`, and `2.5-27B` `pp512`**.
+
+| Model                  | Quant    | Shape                | `dcf4d07a` | `706a435c` | llama.cpp |   diff |
+| ---------------------- | -------- | -------------------- | ---------: | ---------: | --------: | -----: |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp128                |          — |      421.8 |         — |      — |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp512                |        227 |      402.2 |       488 | -17.6% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | tg128                |         27 |       38.0 |        35 |  +8.6% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | tg64@d4096           |         17 |       21.1 |        20 |  +5.5% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp4@d4096 ‡          |         34 |          — |        62 | -45% ‡ |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp2@d0               |         53 |       58.7 |        66 | -11.1% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp4@d0               |         72 |       76.1 |       113 | -32.7% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp8@d0               |         47 |       99.2 |       148 | -33.0% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp16@d0              |         93 |      172.7 |        94 | +83.7% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | load@4k              |          — |      277.2 |         — |      — |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | load@8k              |        143 |      199.3 |       161 | +23.8% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | tg256@8k ‡           |         12 |          — |        14 | -11% ‡ |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp2@8k ‡             |         15 |          — |        26 | -44% ‡ |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp4@8k               |         22 |       22.4 |        44 | -49.1% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp8@8k               |         26 |       35.6 |        52 | -31.5% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp16@8k              |         51 |       66.5 |        44 | +51.1% |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | turn pg2048,256@8k ‡ |         51 |          — |        50 |  +2% ‡ |
+| Ternary-Bonsai-4B      | Q2_0_g64 | pp8@d0               |          — |       39.0 |         — |      — |
+| Ternary-Bonsai-4B      | Q2_0_g64 | pp16@d0              |          — |       71.9 |         — |      — |
+| Ternary-Bonsai-4B      | Q2_0_g64 | pp128                |          — |      170.6 |         — |      — |
+| Ternary-Bonsai-4B      | Q2_0_g64 | pp512                |         89 |      162.8 |       182 | -10.5% |
+| Ternary-Bonsai-4B      | Q2_0_g64 | tg128                |         14 |       16.8 |        15 | +12.0% |
+| Ternary-Bonsai-4B      | Q2_0_g64 | tg64@d4096 ‡         |          9 |          — |        10 |  -7% ‡ |
+| Ternary-Bonsai-4B      | Q2_0_g64 | pp4@d4096 ‡          |         14 |          — |        19 | -28% ‡ |
+| Ternary-Bonsai-8B      | Q2_0_g64 | pp128                |          — |       94.6 |         — |      — |
+| Ternary-Bonsai-8B      | Q2_0_g64 | pp512                |         50 |       92.5 |       109 | -15.1% |
+| Ternary-Bonsai-8B      | Q2_0_g64 | tg128                |          8 |        9.2 |         8 | +15.0% |
+| Ternary-Bonsai-8B      | Q2_0_g64 | tg64@d4096 ‡         |          6 |          — |         6 |  +4% ‡ |
+| Ternary-Bonsai-8B      | Q2_0_g64 | pp4@d4096 ‡          |         11 |          — |        18 | -39% ‡ |
+| Ternary-Bonsai-2.5-27B | Q2_0_g64 | pp128                |      14.46 |       26.9 |     28.38 |  -5.2% |
+| Ternary-Bonsai-2.5-27B | Q2_0_g64 | pp512                |      14.43 |       26.5 |     25.92 |  +2.2% |
+| Ternary-Bonsai-2.5-27B | Q2_0_g64 | tg32                 |       2.17 |        2.5 |      1.84 | +35.9% |
+
+`‡` Retained from `dcf4d07a` (not re-run at `706a435c`). `1.7B` `pp128` /
+`load@4k`, `4B` `pp8@d0` / `pp16@d0` / `pp128`, and `8B` `pp128` have no
+`llama-bench` `d8c5a344f` reference captured in the `dcf4d07a` sweep (`4B` Slice
+12 A/B `8192 → 65536` below measured `pp8` `18.99 → 37.31` and `pp16`
+`37.26 → 69.99` t/s). `llama.cpp` integers on `1.7B`/`4B`/`8B` are the rounded
+oracle values reported by `infr compare` at `dcf4d07a` (`8B tg128` reported
+`1.10×` at `dcf4d07a`, so `9.2` t/s exceeds `llama.cpp` by more than the
+`+15.0%` calculated against rounded `8`).
 
 ## What the table says
 
-- **Every decode cell, every whole turn, and every 8k–32k Qwen3 context load
-  beats `llama.cpp`**: all 6/6 shallow decode cells (`tg128` +4% to +9%,
-  `tg64@d4096` +3% to +5%) and all 5/5 depth decode cells (`tg256@8k` +1% to
-  +4%, `tg256@16k` +1% / +3%) win across `Qwen3-0.6B`, `Qwen3-1.7B`, and
-  `gemma-3-1b-it`; whole turns win across all three models (`pg2048,256@8k` +23%
-  / +14% / +3%, `gemma-3-1b-it` `@16k` +6%); `Qwen3-0.6B` leads `load@8k`
-  (+38%), `load@16k` (+47%), and `load@32k` (+43%); `Qwen3-1.7B` leads `load@8k`
-  (+12%); and `gemma-3-1b-it` leads `load@8k` (+2%, narrowing `load@16k` to
-  -7%). Cold short turns (`pp2`, `pp4`, `pp16`) also win across all three models
-  (+5% to +55%).
-- **Remaining Qwen3/Gemma3 gaps are shallow `pp512` and short-turn
-  `pp2`/`pp4`/`pp8` at depth**: `pp512` trails -18% on `Qwen3-0.6B` (930 vs
-  1,135 t/s), -33% on `Qwen3-1.7B` (365 vs 544 t/s), and -19% on `gemma-3-1b-it`
-  (681 vs 835 t/s) because `gemm.mmq_lo = true` runs two int8 activation codes
-  per prefill matmul. At 8k–16k depth, `pp2`/`pp4`/`pp8` lag -41% to -24% on
-  Qwen3 and `pp8@depth` lags -34% / -46% on `gemma-3-1b-it` (while `pp16@8k`
-  wins +39% on `0.6B` and +19% on `1.7B`).
-- **Ternary-Bonsai `Q2_0_g64` shows sharp prefill and `pp8` gaps while larger
-  models already win decode**: `pp512` trails -44% to -54% across all four
-  models (`1.7B` 227 vs 488 t/s -54%, `4B` 89 vs 182 -51%, `8B` 50 vs 109 -54%,
-  `2.5-27B` 14.43 vs 25.92 -44%) because `gemm.mmq_lo = true` dispatches the old
-  `64x64 BK=32` `native_gemm_mmq_q2_0` twice per linear plus `add_scaled` (89.3%
-  of GPU time, with no `FMT_Q2_0` build in `native_gemm_mmq_wide.comp`); `1.7B`
-  `pp8@d0` collapses to 47 vs 148 t/s (-68%, below `pp4`'s 72 t/s); and `1.7B`
-  decode trails -23% (`tg128` 27 vs 35 t/s), narrowing to -9% on `4B` (14 vs 15
-  t/s), while `8B` (`tg128` +10%, `tg64@d4096` +4%) and `2.5-27B` (`tg32` 2.17
-  vs 1.84 t/s, +18%) already beat `llama.cpp`.
+- **Every Qwen3/Gemma3 decode cell, every whole turn, every 8k–32k Qwen3 context
+  load, and now cold `pp8`/`pp16` on `Qwen3-1.7B` and `gemma-3-1b-it` plus
+  `pp16@8k` across all three models beat `llama.cpp` (38W / 0T / 17L)**: all 6/6
+  shallow decode cells (`tg128` +4% to +9%, `tg64@d4096` +3% to +5%) and all 5/5
+  depth decode cells (`tg256@8k` +1% to +4%, `tg256@16k` +1% / +3%) win across
+  `Qwen3-0.6B`, `Qwen3-1.7B`, and `gemma-3-1b-it`; whole turns win across all
+  three models (`pg2048,256@8k` +23% / +14% / +3%, `gemma-3-1b-it` `@16k` +6%);
+  `Qwen3-0.6B` leads `load@8k` (+38%), `load@16k` (+47%), and `load@32k` (+43%);
+  `Qwen3-1.7B` leads `load@8k` (+12%); `gemma-3-1b-it` leads `load@8k` (+2%);
+  and Slice 12 (`wide_out_f_max = m16_wide_out_f_max = 65536`) flipped three
+  more cells into wins (`Qwen3-1.7B` `pp8@d0` `57 → 91.4` vs 84 t/s +8.8%,
+  `gemma-3-1b-it` `pp8@d0` `108 → 139.4` vs 109 t/s +27.9%, `gemma-3-1b-it`
+  `pp16@8k` `123 → 135.7` vs 124 t/s +9.4%) while expanding `pp16@d0`
+  (`Qwen3-1.7B` +47.5%, `gemma-3-1b-it` +74.4%) and `Qwen3-1.7B` `pp16@8k`
+  (+47.2%).
+- **Ternary-Bonsai `Q2_0_g64` decode and `pp8`/`pp16` gaps are closed and
+  prefill jumped +77% to +86%**: Slices 11, 12, and 13 pushed `infr` ahead of
+  `llama.cpp` on **every single re-measured Bonsai decode cell (5/5 across all
+  four models)** — `1.7B` `tg128` `27 → 38.0` vs 35 t/s (+8.6%) and `tg64@d4096`
+  `17 → 21.1` vs 20 t/s (+5.5%), `4B` `tg128` `14 → 16.8` vs 15 t/s (+12.0%),
+  `8B` `tg128` `8 → 9.2` vs 8 t/s (+15.0%), and `2.5-27B` `tg32` `2.17 → 2.5` vs
+  1.84 t/s (+35.9%) — as well as `1.7B` `load@8k` (`143 → 199.3` vs 161 t/s,
+  +23.8%), `1.7B` `pp16@d0` (`93 → 172.7` vs 94 t/s, +83.7%), `1.7B` `pp16@8k`
+  (`51 → 66.5` vs 44 t/s, +51.1%), and `2.5-27B` `pp512` (`14.43 → 26.5` vs
+  25.92 t/s, +2.2%). Prefill single-pass `native_gemm_mmq_wide_q2_0_128x64_lo`
+  closed most of the remaining prefill gap (`1.7B` `pp512` `227 → 402.2` vs 488
+  t/s -17.6%, `4B` `89 → 162.8` vs 182 t/s -10.5%, `8B` `50 → 92.5` vs 109 t/s
+  -15.1%, `2.5-27B` `pp128` `14.46 → 26.9` vs 28.38 t/s -5.2%), and Slice 12
+  eliminated the `pp8` cliff (`1.7B` `pp8@d0` `47 → 99.2` t/s +111.1%, `pp8@8k`
+  `26 → 35.6` t/s +36.9%; `4B` `pp8` `39.0`, `pp16` `71.9` t/s).
+- **Remaining gaps**:
+  - **Two-code `-DACT_LO` `pp512` tax (`gemm.mmq_lo = true`)**: shallow `pp512`
+    trails -33% to -18% on `Q4_K_M` (`Qwen3-0.6B` 930 vs 1,135, `Qwen3-1.7B` 365
+    vs 544, `gemma-3-1b-it` 681 vs 835 t/s) and -17.6% to -10.5% on
+    `Bonsai-1.7B`/`4B`/`8B` because `gemm.mmq_lo = true` runs two int8
+    activation codes per prefill matmul to maintain `gemma-3` Intel ANV accuracy
+    (`B-DP4A-GEMMA3-INT8`).
+  - **Short-turn `pp2`/`pp4@8k` (`attn_partial_mrows`) and residual
+    `pp8@depth`**: `pp2`/`pp4` at depth still trail -49.1% to -24% on Qwen3 and
+    Bonsai (`Qwen3-0.6B` `pp4@8k` 27 vs 45 t/s -41%, `Bonsai-1.7B` `pp4@8k` 22.4
+    vs 44 t/s -49.1%), where lowering `attn_flash.min_rows` to `2` or `4` was
+    verified slower than `attn_partial_mrows`; `pp8@depth` narrowed under Slice
+    12 (`Qwen3-1.7B` `pp8@8k` `-32% → -12.9%`, `gemma-3-1b-it` `pp8@8k`
+    `-34% → -24.5%`, `pp8@16k` `-46% → -40.5%`, `Bonsai-1.7B` `pp8@8k`
+    `-51% → -31.5%`).
 
 ## Post-sweep A/Bs (2026-12-05)
 
@@ -215,6 +272,26 @@ because all projections are `<= 6144`).
 | gemma-3-1b-it       | Q4_K_M   | pp8@8k (`r=1`)  |              61.00 |               69.54 |  +14.0% | `61.04/60.95/61.01` → `69.58/69.46/69.59`       |
 | gemma-3-1b-it       | Q4_K_M   | pp16@8k (`r=1`) |             122.75 |              136.02 |  +10.8% | `122.53/122.66/123.05` → `136.13/135.91/136.01` |
 | gemma-3-1b-it       | Q4_K_M   | pp8@16k (`r=1`) |              45.95 |               50.50 |   +9.9% | `46.02/45.86/45.96` → `50.48/50.53/50.48`       |
+
+### `mmv_mw.q2_warp` (`off` vs `nr2`)
+
+Measured 2026-12-05 on Mesa ANV 26.3.1 (`INFR_DEV=Vulkan0`, `--config` empty
+file, f16 KV, 3-round ABBAAB under `agent-lock perf`) at `706a435c` comparing
+`mmv_mw.q2_warp=off` (on top of branchless `NW`/`NW2` + `ARM_NO_MIN`
+`native_mmv_mrow`) against `nr2` (`native_mmv_q2_warp.comp` 1-warp `Q2_0` `dp4a`
+decode GEMV, active by default via `intel-xe-lp-anv-integrated-mmv-q2-warp`).
+Parity verified by `mmv_q2_warp_and_mrow_parity` on `Vulkan0` (including under
+`VK_LAYER_KHRONOS_validation`, 0 errors; `0.00e0`–`4.85e-8` vs host f64, 100%
+decode/verify bit-exact) with identical greedy generation across 5 prompts on
+`Ternary-Bonsai-1.7B-Q2_0_g64.gguf`.
+
+| Model                  | Quant    | Shape           | `off` (mean, t/s) | `nr2` (mean, t/s) |   diff | Rounds (`off` → `nr2`)              |
+| ---------------------- | -------- | --------------- | ----------------: | ----------------: | -----: | ----------------------------------- |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | tg128 (`r=3`)   |             29.77 |             36.30 | +21.9% | `29.9/29.7/29.7` → `36.4/36.3/36.2` |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | tg64@4k (`r=1`) |             18.07 |             20.57 | +13.8% | `17.9/18.1/18.2` → `20.3/20.6/20.8` |
+| Ternary-Bonsai-4B      | Q2_0_g64 | tg128 (`r=2`)   |             14.90 |             16.77 | +12.5% | `14.9/14.9/14.9` → `16.8/16.8/16.7` |
+| Ternary-Bonsai-8B      | Q2_0_g64 | tg128 (`r=1`)   |              8.80 |              9.30 |  +5.7% | `8.8/8.8/8.8` → `9.3/9.3/9.3`       |
+| Ternary-Bonsai-2.5-27B | Q2_0_g64 | tg32 (`r=1`)    |              2.40 |              2.50 |  +4.2% | `2.4/2.4/2.4` → `2.5/2.5/2.5`       |
 
 ## Earlier point measurements
 

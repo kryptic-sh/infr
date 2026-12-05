@@ -838,6 +838,22 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "attn_flash",
+        name: "coopmat2",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "opt-in: the hd=128 flash prefill over a bound f16 cache takes attn_flash_cm2, \
+              which keeps S/P/O as VK_NV_cooperative_matrix2 workgroup-scope matrices and does \
+              the online softmax in-fragment (requires caps.coopmat2 and the f16 coopmat tier; \
+              takes precedence over attn_flash.gqa_fold, sg_rows and row_own); unvalidated on \
+              hardware",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.flash_coopmat2),
+        set: |t, _, v| t.flash_coopmat2 = v.flag(),
+    },
+    Param {
+        family: "attn_flash",
         name: "gqa_fold",
         kind: Kind::Variant,
         ty: Ty::Bool,

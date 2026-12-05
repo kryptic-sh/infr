@@ -1,6 +1,6 @@
 device = "AMD Ryzen 5 7600 6-Core Processor (RADV RAPHAEL_MENDOCINO) (AmdRdna2, MESA_RADV, integrated)"
 match = "vendor=amd arch=AmdRdna2 driver=MESA_RADV integrated=true device_id=0x164e cu=2 subgroup=32-64 driver_version=0x6403005"
-hash = "ccdd5a07"
+hash = "630ce874"
 rows = [
   "radv-igpu-flash-min-rows [class row, maintainer] sets attn_flash.min_rows",
 ]
@@ -57,6 +57,7 @@ rows = [
 "attn_flash.force_bm32" = { value = "false", source = "default" }
 "attn_flash.row_own" = { value = "false", source = "default" }
 "attn_flash.sg_rows" = { value = "false", source = "default" }
+"attn_flash.coopmat2" = { value = "false", source = "default" }
 "attn_flash.gqa_fold" = { value = "false", source = "default" }
 "attn_flash.splits" = { value = "0", source = "default" }
 "attn_flash.full_wg" = { value = "1024", source = "default" }

@@ -7384,6 +7384,11 @@ impl<'a> Recorder<'a> {
     /// for the resolved split count (up to `attn_flash.fold_max_splits` when folded, else
     /// `ATTN_PREFILL_MAX_SPLITS`).
     ///
+    /// `attn_flash.coopmat2` (with `caps.coopmat2` and the f16 coopmat tier) sends the bound `Off`
+    /// path at hd 128 with the warp kernel enabled to `attn_flash_cm2` (64 rows a workgroup,
+    /// in-fragment softmax), taking precedence over `attn_flash.gqa_fold`, `attn_flash.sg_rows` and
+    /// `attn_flash.row_own`.
+    ///
     /// `attn_flash.sg_rows` sends the bound `Off` path at hd 128 with the warp kernel enabled to
     /// `attn_flash_sg` (64 rows a workgroup, each subgroup owning 16, bit-identical to
     /// `attn_flash_warp{,_bm32}` and `attn_flash_own`), taking precedence over `attn_flash.row_own`
@@ -7455,13 +7460,18 @@ impl<'a> Recorder<'a> {
             && hd == 128
             && flash_warp_on(self.be.tuning(), self.vk());
         let bound_off_warp = warp && matches!(stage, FlashStage::Off) && kv_addr.is_none();
+        // `attn_flash.coopmat2`: the bound f16 warp path takes the VK_NV_cooperative_matrix2
+        // build (64 rows a workgroup, clamped K/V loads), ahead of the fold, `sg_rows` and
+        // `row_own`; every other path keeps its build.
+        let cm2 =
+            bound_off_warp && crate::gemm::flash_coopmat2_ok(self.be.caps(), self.be.tuning());
         // Plan 27 S1: `attn_flash.row_own` takes the accumulator-O build, which has no BDA twin —
         // an address-read KV cache keeps the shared-O `_bda` build.
-        let row_own = bound_off_warp && self.be.tuning().flash_row_own;
+        let row_own = bound_off_warp && !cm2 && self.be.tuning().flash_row_own;
         // Plan 27 S5: the GQA fold picks its own tile (the build the folded rows fill) and split
         // count (raised to refill the grid the fold shrank). When it activates it takes precedence
         // over `attn_flash.sg_rows` and `attn_flash.row_own`; unfolded calls keep their own route.
-        let fold = if bound_off_warp {
+        let fold = if bound_off_warp && !cm2 {
             flash_fold_plan(
                 self.be.tuning(),
                 self.be.max_shared_memory_bytes(),
@@ -7480,6 +7490,7 @@ impl<'a> Recorder<'a> {
         // the device-based pick — BM=64 wins there when shared fits.
         let bm = match fold {
             Some((bm, _)) => bm,
+            None if cm2 => 64,
             None => flash_bm(self.be.max_shared_memory_bytes(), n, force_bm32, row_own),
         };
         // Each workgroup covers `bm` query rows → mpad/bm×nh groups (mpad is 64-aligned → /16, /32
@@ -7535,6 +7546,7 @@ impl<'a> Recorder<'a> {
         // taking precedence over `attn_flash.row_own` and `attn_flash_warp` — except when
         // `attn_flash.gqa_fold` activates for a small-m GQA call, which takes the folded build.
         let sg_rows = fold.is_none()
+            && !cm2
             && warp
             && !bda
             && matches!(stage, FlashStage::Off)
@@ -7548,6 +7560,7 @@ impl<'a> Recorder<'a> {
             FlashStage::Off if fold.is_some() => {
                 crate::gemm::attn_flash_own_fold_spv(fold.expect("checked").0)
             }
+            FlashStage::Off if cm2 => ("attn_flash_cm2", crate::gemm::attn_flash_cm2_spv()),
             FlashStage::Off if sg_rows => ("attn_flash_sg", crate::gemm::attn_flash_sg_spv()),
             FlashStage::Stage => crate::gemm::attn_flash_partial_stage_spv(bm == 32),
             // Dequant on the warp-eligible geometry keeps the register-tiled warp path; otherwise
@@ -16487,6 +16500,43 @@ mod tests {
         run_attn_prefill_flash(&sg_split, 128, 500, 2, 1, 128);
         assert_eq!(flash_builds(&sg), ["attn_flash_sg"]);
         assert_eq!(flash_builds(&sg_split), ["attn_flash_sg"]);
+    }
+
+    /// `attn_flash.coopmat2`: the `VK_NV_cooperative_matrix2` flash partial against the CPU
+    /// reference (`run_attn_prefill_flash`'s bound, max abs error < 5e-3 on f16 Q/K/V), at one split
+    /// and at several, over GQA, a partial query tile, multi-block kv and kv past the last full
+    /// block. Skips without `caps.coopmat2` (no device on the dev box has it): the test an NVIDIA
+    /// Ada / Blackwell run validates the build with.
+    #[test]
+    #[ignore = "requires a Vulkan GPU with VK_NV_cooperative_matrix2"]
+    fn attention_prefill_flash_coopmat2_matches_cpu() {
+        let be = be_with(|v| v.tune.pin("attn_flash.coopmat2", "true"));
+        if !crate::test_has_f16_coopmat(&be, "attention_prefill_flash_coopmat2_matches_cpu") {
+            return;
+        }
+        if !be.caps().coopmat2 {
+            eprintln!(
+                "skip: attention_prefill_flash_coopmat2_matches_cpu needs VK_NV_cooperative_matrix2"
+            );
+            return;
+        }
+        for &(q, kv, nh, nkv, hd) in &[
+            (64usize, 64usize, 2usize, 1usize, 128usize),
+            (128, 200, 4, 2, 128),
+            (70, 70, 2, 2, 128),
+            (192, 500, 2, 1, 128),
+            (448, 2000, 16, 8, 128),
+        ] {
+            run_attn_prefill_flash(&be, q, kv, nh, nkv, hd);
+        }
+        let split = be_with(|v| {
+            v.tune.pin("attn_flash.coopmat2", "true");
+            v.tune.pin("attn_flash.splits", "4");
+        });
+        run_attn_prefill_flash(&split, 64, 2000, 16, 8, 128);
+        run_attn_prefill_flash(&split, 128, 500, 2, 1, 128);
+        assert_eq!(flash_builds(&be), ["attn_flash_cm2"]);
+        assert_eq!(flash_builds(&split), ["attn_flash_cm2"]);
     }
 
     fn run_attn_prefill_flash(

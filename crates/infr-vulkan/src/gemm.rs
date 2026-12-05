@@ -2882,6 +2882,27 @@ pub(crate) fn attn_flash_own_fold_spv(bm: u32) -> (&'static str, &'static [u32])
 pub(crate) fn attn_flash_sg_spv() -> &'static [u32] {
     ATTN_FLASH_SG_SPV.get_or_init(|| spv_words(ATTN_FLASH_SG_SPV_BYTES))
 }
+/// The `VK_NV_cooperative_matrix2` flash partial (hd=128, `attn_flash.coopmat2`): workgroup-scope
+/// S/P/O with the online softmax done in-fragment (see `attn_flash_cm2.comp`).
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+pub(crate) fn attn_flash_cm2_spv() -> &'static [u32] {
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    S.get_or_init(|| {
+        spv_words(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/attn_flash_cm2.spv"
+        )))
+    })
+}
+/// Whether the opt-in `VK_NV_cooperative_matrix2` flash partial (`attn_flash_cm2`) may dispatch:
+/// `attn_flash.coopmat2` on a device that passed the coopmat2 gate and has the 16x16x16 f16
+/// cooperative-matrix tier the flash prefill runs on.
+pub(crate) fn flash_coopmat2_ok(
+    caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
+) -> bool {
+    caps.coopmat2 && caps.f16_coopmat() && tuning.flash_coopmat2
+}
 /// Lever 2 on the WARP kernel (INFR_FLASH_DEQUANT): dequant-in-flash build that KEEPS the fast
 /// register-tiled warp path — decodes the quantized GGUF block cache (Q4_0/Q4_1/Q5_0/Q5_1) to f16
 /// in the QK/PV stage (native_decode `dqblk`), skipping the dequant_kv_f16 prepass without dropping
@@ -5571,6 +5592,31 @@ mod tests {
         // Verify both SPIR-V modules are embedded and non-empty.
         assert!(!native_gemm_f8cm_cm2_q8_0_spv().is_empty());
         assert!(!native_gemm_f8cm_cm2_q8_0_n128_spv().is_empty());
+    }
+
+    #[test]
+    fn flash_coopmat2_gate_requires_coopmat2_f16_coopmat_and_the_parameter() {
+        let mut caps = infr_core::backend::Capabilities::default();
+        let mut tuning = crate::tuning::Tuning::default();
+
+        // Off by default even on a device with both capabilities.
+        caps.coopmat2 = true;
+        caps.coopmat_f16 = Some(infr_core::backend::COOPMAT_TILE_16);
+        assert!(!flash_coopmat2_ok(&caps, &tuning));
+
+        tuning.flash_coopmat2 = true;
+        assert!(flash_coopmat2_ok(&caps, &tuning));
+
+        // A device without coopmat2 never selects it, whatever the parameter says.
+        caps.coopmat2 = false;
+        assert!(!flash_coopmat2_ok(&caps, &tuning));
+        caps.coopmat2 = true;
+
+        // Nor one without the 16x16x16 f16 tier.
+        caps.coopmat_f16 = None;
+        assert!(!flash_coopmat2_ok(&caps, &tuning));
+
+        assert!(!attn_flash_cm2_spv().is_empty());
     }
 
     #[test]

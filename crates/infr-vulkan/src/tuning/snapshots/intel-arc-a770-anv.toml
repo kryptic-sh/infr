@@ -1,6 +1,6 @@
 device = "Intel(R) Arc(tm) A770 Graphics (DG2) (IntelXe1, INTEL_OPEN_SOURCE_MESA)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=false device_id=0x56a0 cu=32 subgroup=8-32 driver_version=0x0"
-hash = "a93bbb7e"
+hash = "b8c93e76"
 rows = []
 
 [params]
@@ -55,6 +55,7 @@ rows = []
 "attn_flash.force_bm32" = { value = "false", source = "default" }
 "attn_flash.row_own" = { value = "false", source = "default" }
 "attn_flash.sg_rows" = { value = "false", source = "default" }
+"attn_flash.coopmat2" = { value = "false", source = "default" }
 "attn_flash.gqa_fold" = { value = "false", source = "default" }
 "attn_flash.splits" = { value = "0", source = "default" }
 "attn_flash.full_wg" = { value = "1024", source = "default" }

@@ -108,6 +108,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Opt-in `VK_NV_cooperative_matrix2` flash-attention prefill
+  (`attn_flash.coopmat2`, default `false`)**: a new hd=128 flash partial,
+  `attn_flash_cm2.comp`, holds the 64-row tile's S, P and O as workgroup-scope
+  cooperative matrices and does the online softmax in-fragment
+  (`coopMatPerElementNV`, `coopMatReduceNV`), with Q/K/V loaded through tensor
+  layouts clamped at the row and key counts. It writes the usual split partials
+  for `attn_flash_combine`. Gated on `caps.coopmat2` and the f16 coopmat tier,
+  over a bound f16 KV cache, taking precedence over `attn_flash.gqa_fold`,
+  `attn_flash.sg_rows` and `attn_flash.row_own`. Compile-checked and
+  `spirv-val`-validated only; the ignored
+  `attention_prefill_flash_coopmat2_matches_cpu` test validates it on NVIDIA Ada
+  or Blackwell.
 - **Exposed 13 Vulkan kernel-shape and dispatch-threshold tuning parameters
   (`B-TUNABLE-KERNEL-SHAPES`, Slice 1)**:
   - `gemm_warp.{bm32_max_m, bm16_max_m, wide_min_grid, wide_tile, direct_a}`

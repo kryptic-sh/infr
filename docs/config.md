@@ -727,6 +727,22 @@ single-pass tier (`mla.comp`'s `-DMLA_SG` builds) on a device that can pin
 bit-identical (the tier's online softmax sums in another order).
 `kernels.vulkan.mla_sg = false` (`INFR_NO_MLA_SG`) also turns it off.
 
+`attn_flash.coopmat2` sends the coopmat flash prefill at head dim 128 over a
+bound f16 KV cache to `attn_flash_cm2`, a `VK_NV_cooperative_matrix2` build that
+holds the 64-row tile's scores, probabilities and O as workgroup-scope
+cooperative matrices and does the online softmax in-fragment
+(`coopMatPerElementNV` for the mask and exp, `coopMatReduceNV` for the row max
+and sum), loading Q/K/V through tensor layouts clamped at the row and key
+counts. It writes the same split partials as the other builds, for
+`attn_flash_combine`. It takes precedence over `attn_flash.gqa_fold`,
+`attn_flash.sg_rows` and `attn_flash.row_own`; every other flash build keeps the
+one it takes with the parameter off. It only runs where the device passed the
+coopmat2 gate (`cm2:y` on the startup banner) and has the 16x16x16 f16
+cooperative-matrix tier. Unvalidated on hardware: no device it has been built on
+has coopmat2, so it is compile-checked and `spirv-val`-validated only, and
+`attention_prefill_flash_coopmat2_matches_cpu` is the parity test for an NVIDIA
+Ada or Blackwell run. Default: off.
+
 `attn_split.decode_gqa_heads` (`auto`, 1, 2, 4, or a ladder) is how many query
 heads of one KV group a workgroup of the decode split-K attention
 (`attn_decode`) takes. At 1 each workgroup takes one head and one chunk of keys,

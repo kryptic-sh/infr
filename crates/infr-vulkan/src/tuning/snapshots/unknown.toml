@@ -1,6 +1,6 @@
 device = "Unknown GPU (Other, driver unreported)"
 match = "vendor=other arch=Other driver=unreported integrated=false device_id=0x0001 cu=0 subgroup=32-32 driver_version=0x0"
-hash = "76562e40"
+hash = "cc613b6b"
 rows = []
 
 [params]
@@ -55,6 +55,7 @@ rows = []
 "attn_flash.force_bm32" = { value = "false", source = "default" }
 "attn_flash.row_own" = { value = "false", source = "default" }
 "attn_flash.sg_rows" = { value = "false", source = "default" }
+"attn_flash.coopmat2" = { value = "false", source = "default" }
 "attn_flash.gqa_fold" = { value = "false", source = "default" }
 "attn_flash.splits" = { value = "0", source = "default" }
 "attn_flash.full_wg" = { value = "1024", source = "default" }

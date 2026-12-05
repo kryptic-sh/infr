@@ -462,6 +462,10 @@ fn main() {
         ),
         // Each subgroup owns 16 rows outright (attn_flash.sg_rows): bit-identical to the above.
         ("attn_flash_sg", "attn_flash_sg", &[]),
+        // Opt-in VK_NV_cooperative_matrix2 build (`attn_flash.coopmat2`, gated on caps.coopmat2 +
+        // the f16 coopmat tier): workgroup-scope S/P/O with the softmax done in-fragment
+        // (coopMatPerElementNV / coopMatReduceNV). Compile-checked only on this box.
+        ("attn_flash_cm2", "attn_flash_cm2", &[]),
         // KV-cache u64/BDA twins (#74 slice 4 resurrection): the hd==128 register-O DEFAULT prefill
         // kernel reading K/V by device address (INFR_KV_COOPMAT_BDA=1, default OFF). See the
         // attn_flash_partial_bda note above; base .spv byte-identical (all new code under the ifdef).

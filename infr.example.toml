@@ -268,6 +268,12 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # DeepSeek MLA's subgroup single-pass tier (false takes the scalar two-pass
 # builds; kernels.vulkan.mla_sg = false also does). Default: true.
 # "mla.sg_enabled" = true
+# Opt-in: whether the hd=128 bound-f16 coopmat flash prefill takes
+# attn_flash_cm2 (VK_NV_cooperative_matrix2: workgroup-scope S/P/O, softmax
+# in-fragment; requires caps.coopmat2 and the f16 coopmat tier; takes precedence
+# over attn_flash.gqa_fold, sg_rows and row_own). Unvalidated on hardware.
+# Default: false.
+# "attn_flash.coopmat2" = false
 # Query heads of one KV group a non-coopmat flash prefill (attn_nc_fa) workgroup
 # takes (1, 2 or 4; bit-identical to 1). Default: 2.
 # "attn_nc_fa.gqa_heads" = 2

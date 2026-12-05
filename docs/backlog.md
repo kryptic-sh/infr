@@ -298,9 +298,16 @@ From the 2026-12-05 `infr-vulkan` capability audit:
      `caps.f16 && caps.coopvec`, `in_f % 32 == 0 && out_f % 16 == 0`, and
      64-byte BDA alignment).
    - **Remaining opt-in kernel ports**:
-     - **P1 `VK_NV_cooperative_matrix2` follow-ons**: `attn_flash.coopmat2`
-       softmax reduction + hardware validation of `gemm_f8cm.coopmat2` on NVIDIA
-       Ada/Blackwell.
+     - **P1 `VK_NV_cooperative_matrix2` follow-ons**: hardware validation of
+       `gemm_f8cm.coopmat2` and of `attn_flash.coopmat2` on NVIDIA
+       Ada/Blackwell. `attn_flash.coopmat2` (2026-12-06, `attn_flash_cm2.comp`:
+       workgroup-scope S/P/O, in-fragment softmax, clamped tensor-layout Q/K/V
+       loads, the usual split partials) is compile-checked and `spirv-val`'d
+       only; run the ignored `attention_prefill_flash_coopmat2_matches_cpu` on a
+       `cm2:y` device, then measure it against `attn_flash_warp` /
+       `attn_flash_sg` at pp512 and at depth 16k/32k. Not covered by the build:
+       other head dims, the BDA / staged / dequant-in-flash paths, and the GQA
+       fold (which it overrides).
      - **P3 `VK_NV_cooperative_vector` follow-ons**: hardware validation of
        `gemv.coopvec` on NVIDIA Ada/Blackwell and optional small-batch MoE
        expansion.

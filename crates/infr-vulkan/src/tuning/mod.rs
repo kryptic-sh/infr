@@ -403,6 +403,11 @@ pub(crate) struct Tuning {
     pub flash_row_own: bool,
     /// `attn_flash.sg_rows`: the hd=128 split-K flash prefill takes `attn_flash_sg`.
     pub flash_sg_rows: bool,
+    /// `attn_flash.coopmat2`: the hd=128 split-K flash prefill over a bound f16 cache takes the
+    /// `VK_NV_cooperative_matrix2` build `attn_flash_cm2` (requires `caps.coopmat2` and the f16
+    /// coopmat tier), taking precedence over `attn_flash.gqa_fold`, `attn_flash.sg_rows` and
+    /// `attn_flash.row_own`.
+    pub flash_coopmat2: bool,
     /// `attn_flash.gqa_fold`: the coopmat flash prefill folds the query-head group of a KV head
     /// into the tile's rows (`attn_flash_own`'s `GQA_FOLD` arm), so a few tokens fill a BM-row
     /// tile; takes precedence over `attn_flash.sg_rows` and `attn_flash.row_own` on small-m GQA

@@ -16539,9 +16539,12 @@ mod tests {
             );
             return;
         }
-        // Plain and planted (the +inf key and the two high keys that exercise the correction
-        // paths, see `run_attn_prefill_flash_with`), over GQA, a partial query tile, multi-block
-        // kv, kv past the last full block, and a small-m deep-kv shape.
+        // Plain, over GQA, a partial query tile, multi-block kv, kv past the last full block and
+        // a small-m deep-kv shape; planted (the two high keys that exercise the correction paths,
+        // and with two KV heads or more the +inf key, see `run_attn_prefill_flash_with`) where
+        // the prefix before the query rows is long enough for the planted keys to land in an
+        // earlier block than the last (kv - q >= 128, as in
+        // `attention_prefill_flash_rescale_skip_matches_cpu`).
         for &(q, kv, nh, nkv, hd) in &[
             (64usize, 64usize, 2usize, 1usize, 128usize),
             (128, 200, 4, 2, 128),
@@ -16551,7 +16554,9 @@ mod tests {
             (16, 2048, 8, 2, 128),
         ] {
             run_attn_prefill_flash(&be, q, kv, nh, nkv, hd);
-            run_attn_prefill_flash_with(&be, q, kv, nh, nkv, hd, true);
+            if kv - q >= 128 {
+                run_attn_prefill_flash_with(&be, q, kv, nh, nkv, hd, true);
+            }
         }
         let split = be_with(|v| {
             v.tune.pin("attn_flash.coopmat2", "true");
@@ -16569,7 +16574,25 @@ mod tests {
             v.tune.pin("attn_flash.sg_rows", "true");
             v.tune.pin("attn_flash.row_own", "true");
         });
-        run_attn_prefill_flash(&all, 8, 8192, 32, 8, 128);
+        let (rows, kv, nh, nkv) = (8usize, 8192usize, 32usize, 8usize);
+        // The same tuning without coopmat2 folds this call, so the case shows coopmat2 overriding
+        // the fold rather than a shape the fold would have passed on anyway.
+        let mut no_cm2 = all.tuning().clone();
+        no_cm2.flash_coopmat2 = false;
+        assert!(
+            flash_fold_plan(
+                &no_cm2,
+                all.max_shared_memory_bytes(),
+                all.caps().compute_units,
+                rows,
+                nh,
+                nkv,
+                kv,
+            )
+            .is_some(),
+            "the precedence shape is not one the GQA fold takes"
+        );
+        run_attn_prefill_flash(&all, rows, kv, nh, nkv, 128);
         assert_eq!(flash_builds(&be), ["attn_flash_cm2"]);
         assert_eq!(flash_builds(&split), ["attn_flash_cm2"]);
         assert_eq!(flash_builds(&all), ["attn_flash_cm2"]);

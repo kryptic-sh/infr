@@ -129,9 +129,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`coopMatPerElementNV`, `coopMatReduceNV`), with Q/K/V loaded through tensor
   layouts clamped at the row and key counts. It writes the usual split partials
   for `attn_flash_combine`. Gated on `caps.coopmat2` and the f16 coopmat tier,
-  over a bound f16 KV cache, taking precedence over `attn_flash.gqa_fold`,
-  `attn_flash.sg_rows` and `attn_flash.row_own`. Compile-checked and
-  `spirv-val`-validated only; the ignored
+  over a bound f16 KV cache with `kernels.vulkan.flash_warp` on, taking
+  precedence over `attn_flash.gqa_fold`, `attn_flash.sg_rows` and
+  `attn_flash.row_own`; it always takes the 64-row tile (ignoring
+  `attn_flash.force_bm32`), and its output bits move against the warp builds. On
+  a device without coopmat2 or the f16 tier the tuning report turns it off with
+  an `off:` note. Compile-checked and `spirv-val`-validated only; the ignored
   `attention_prefill_flash_coopmat2_matches_cpu` test validates it on NVIDIA Ada
   or Blackwell.
 - **Exposed 13 Vulkan kernel-shape and dispatch-threshold tuning parameters
@@ -257,7 +260,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     full interior tiles directly to `c[]` (falling back to `tile16` with
     subgroup barriers only for partial tail tiles), gated behind
     `gemm_f8cm.coopmat2` (default `false`) and
-    `caps.f8_coopmat() && caps.coopmat2 && gemm_f8cm.enabled`.
+    `caps.f8_coopmat() && caps.coopmat2 && gemm_f8cm.enabled`. On a device
+    without coopmat2 or the fp8 coopmat tier the tuning report turns
+    `gemm_f8cm.coopmat2` off with an `off:` note.
   - Added `native_gemv_f16_coopvec.comp` (`native_f16_coopvec` and `-DUSE_RES`
     twin `native_f16_coopvec_res`) using `GL_NV_cooperative_vector`
     (`coopVecMatMulNV`, `M = 16, K = 32`) for `m = 1` F16 decode GEMV (16

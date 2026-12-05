@@ -397,6 +397,13 @@ needs a model that has rows in the tolerance table, exits 0 within tolerance and
 3 outside it, and takes `--dev` and `--json` like `show`
 ([`gpu-tolerance.md`](gpu-tolerance.md), "The command").
 
+`infr tune audit` audits the built-in Vulkan tuning table (`table.toml`) offline
+against the built-in device fixtures without opening a GPU. It warns on
+redundant row entries that already equal the resolved value without the entry,
+and lists non-default `(param, value)` pairs set by two or more rows (marking
+cross-tier integrated + discrete spans) whose generic default should be reviewed
+for promotion.
+
 Four parameters carry kernels and choices contributed from an RX 580 under RADV
 (PRs 105 to 107 and 112). `gemv.kq_fma` and `attn_split.decode_min_chunk`
 default to what was measured there on that class of device only, so every other

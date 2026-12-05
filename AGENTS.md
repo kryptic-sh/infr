@@ -93,6 +93,14 @@
   `infr.example.toml`) rather than hardcoded to one device class. Keep safe
   defaults for untested GPUs and enable hardware-specific shapes via device or
   class rows in `table.toml` once verified and measured on that hardware.
+- Promote cross-tier tuning wins to defaults. When a tuning parameter is
+  measured as a win on both slow GPUs (such as integrated GPUs or entry-level
+  discrete cards) and fast discrete GPUs (such as the RX 7900 XTX), it scales
+  across hardware classes and should have its default flipped in
+  `crates/infr-vulkan/src/tuning/families.rs` rather than staying opt-in per
+  device. Remove now-redundant opt-in rows from `table.toml` and keep explicit
+  overrides only for hardware where the parameter was measured to lose or must
+  stay off.
 - Do not shy away from a large refactor when it is worth it for correctness, for
   performance, or for both. Say what it buys, and verify it: a test that can
   fail for correctness, a measurement for performance.

@@ -26,6 +26,44 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-CROSS-TIER-DEFAULTS — cross-tier Vulkan tuning wins to test on Intel Xe1 and MX550 (2026-12-05)
+
+**Kind:** cross-machine tuning handoff (`office-infr`: Intel Xe1 ANV + NVIDIA
+MX550) under the new `AGENTS.md` rule ("Promote cross-tier tuning wins to
+defaults") and `infr tune audit`.
+
+Tuning parameters proven on the RX 7900 XTX (`Vulkan0`) and/or Ryzen 9 9950X3D
+Raphael iGPU (`Vulkan1`) that need A/B verification on **Intel Xe1 (ANV)** and
+**NVIDIA MX550** so cross-tier wins can have their defaults flipped in
+`crates/infr-vulkan/src/tuning/families.rs` and redundant per-device rows
+removed from `crates/infr-vulkan/src/tuning/table.toml`:
+
+- **`mmv_mrow.q4k_packed_meta = true`**: proven +14% to +25% on Raphael iGPU
+  (AMD Windows & RADV, bit-identical). Needs 3-round A/B on Intel Xe1, MX550,
+  and RX 7900 XTX.
+- **`split_k.scale_by_cu = true`**: proven win on RX 7900 XTX (AMD Windows).
+  Needs A/B on Intel Xe1, MX550, and Raphael iGPU.
+- **`attn_mrows.min_rows = 4`, `attn_mrows.min_kv = 2048`,
+  `attn_flash.min_kv_deep = 1024`, `attn_nc_fa.gqa_heads = 2`**: proven +35% to
+  +243% on Intel Xe1 (`intel-xe-lp-anv-integrated-attn-depth-short`). Needs A/B
+  on **MX550** (non-coopmat) and Raphael iGPU (`Vulkan1`, being tested on the
+  Windows box).
+- **`mmv_mw.decode_int8@q2_0 = true`**: landed as default `true` in `bfa5c8f8`
+  (+58% to +150% on RX 7900 XTX). Sanity/perf check on Intel Xe1 and MX550 if
+  Bonsai `Q2_0` models are tested there.
+- **Already proven across all 4 classes (no further Intel/MX550 A/B needed):**
+  - `attn_split.decode_gqa_heads = 2`: proven win on RX 7900 XTX (+24%), Raphael
+    iGPU (+7%), Intel Xe1 (+11% to +43%), and MX550 (+3.5%), bit-identical —
+    ready to promote to default.
+- **Already proven on Intel Xe1 & MX550 (being A/B'd on RX 7900 XTX & Raphael
+  iGPU on the Windows box):**
+  - `mmv_mrow.min_elems = 0`, `mmv_mrow.min_m = 2`
+  - `mmv_mw.decode_int8@q8_0 = true`
+  - `mmv_mw.min_elems = 0`
+- **Coopmat-only (`f16cm`, N/A on Intel Xe1 & MX550):** `attn_flash.row_own`,
+  `attn_flash.sg_rows`, `attn_flash.gqa_fold` (proven bit-identical wins across
+  RDNA3 RADV/AMD Windows and RDNA4 RADV).
+
 ### B-LLC-SWEEP-LEFT — what `device.llc_bytes` (plan 26 S1) leaves (2026-12-02)
 
 **Kind:** measurements owed by other machines, and coverage gaps of S1

@@ -414,6 +414,11 @@ enum TuneCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Audit the built-in Vulkan tuning table (`table.toml`) against the built-in device
+    /// fixtures: warn on redundant row entries that already equal the resolved default, and on
+    /// non-default values set by two or more rows whose generic default should be reviewed. Runs
+    /// offline without opening any Vulkan device.
+    Audit,
 }
 
 #[derive(Subcommand)]
@@ -428,8 +433,9 @@ enum Cmd {
     /// without opening the device; `infr tune show` measures a device that has none.
     Devices,
     /// The per-device Vulkan kernel tuning parameters: which value each one has on a device and
-    /// where it came from (`show`), every parameter with its range and default rule (`list`), or
-    /// whether the device is still within tolerance of the CPU reference with them (`check`).
+    /// where it came from (`show`), every parameter with its range and default rule (`list`),
+    /// whether the device is still within tolerance of the CPU reference with them (`check`), or
+    /// an offline audit of the built-in tuning table (`audit`).
     Tune {
         #[command(subcommand)]
         action: TuneCmd,
@@ -784,10 +790,13 @@ fn cli_flag_layer(cmd: &Cmd) -> anyhow::Result<PartialConfig> {
             }
         }
         Cmd::Tune { action } => {
-            let (TuneCmd::Show { dev, .. }
-            | TuneCmd::List { dev, .. }
-            | TuneCmd::Check { dev, .. }) = action;
-            if let Some(d) = dev.as_deref() {
+            let dev = match action {
+                TuneCmd::Show { dev, .. }
+                | TuneCmd::List { dev, .. }
+                | TuneCmd::Check { dev, .. } => dev.as_deref(),
+                TuneCmd::Audit => None,
+            };
+            if let Some(d) = dev {
                 match parse_dev_spec(d).with_context(|| format!("invalid --dev `{d}`"))? {
                     backend @ Backend::Vulkan(_) => {
                         layer.device.dev = Some(Some(dev_spec_of(&backend)));
@@ -1035,7 +1044,7 @@ fn runs_a_model(cmd: &Cmd) -> bool {
         Cmd::Run { .. } | Cmd::Serve { .. } | Cmd::Multi { .. } | Cmd::Bench { .. } => true,
         Cmd::Tune { action } => match action {
             TuneCmd::Check { .. } => true,
-            TuneCmd::Show { .. } | TuneCmd::List { .. } => false,
+            TuneCmd::Show { .. } | TuneCmd::List { .. } | TuneCmd::Audit => false,
         },
         Cmd::Pull { .. } | Cmd::Devices | Cmd::Compare { .. } => false,
     }
@@ -1166,7 +1175,8 @@ fn llc_line(f: &infr_vulkan::LlcFigure) -> String {
 
 /// `infr tune`: `show` and `list` print the tuning parameter set of one Vulkan device, resolved
 /// exactly as a run on it would resolve it (the same config, environment and command line), by
-/// creating the backend; `check` is [`tune_check::run`].
+/// creating the backend; `check` is [`tune_check::run`]; `audit` runs the offline built-in
+/// tuning-table audit (`infr_vulkan::tuning::audit_builtin_table`).
 fn cmd_tune(action: &TuneCmd, cfg: &Arc<Config>) -> anyhow::Result<()> {
     match action {
         TuneCmd::Show { json, .. } => {
@@ -1211,6 +1221,12 @@ fn cmd_tune(action: &TuneCmd, cfg: &Arc<Config>) -> anyhow::Result<()> {
             json,
             ..
         } => tune_check::run(model, *json, cfg),
+        TuneCmd::Audit => {
+            let audit = infr_vulkan::tuning::audit_builtin_table();
+            // print-ok: program OUTPUT — the `infr tune audit` report.
+            print!("{}", audit.format());
+            Ok(())
+        }
     }
 }
 

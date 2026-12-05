@@ -167,8 +167,10 @@ fuse_add = true
 no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 
 # Per-device tuning parameters: `infr tune list` names every one, `infr tune show`
-# says where each value on a device comes from. A value here beats the built-in
-# table's rows; INFR_TUNE and --set kernels.vulkan.tune.<key>=<value> beat it.
+# says where each value on a device comes from, and `infr tune audit` checks the
+# built-in table offline for redundant rows and default-promotion candidates. A
+# value here beats the built-in table's rows; INFR_TUNE and
+# --set kernels.vulkan.tune.<key>=<value> beat it.
 # [kernels.vulkan.tune]
 # Which queue family inference submits on: auto (a compute-only family when the
 # device has a usable one, so a long forward does not stall the desktop),

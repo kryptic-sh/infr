@@ -26,6 +26,7 @@ mod classes;
 pub(crate) mod tests;
 
 pub use report::{ParamReport, RowReport, TuningReport};
+pub use table::{audit_builtin_table, DefaultAuditCandidate, RedundantDefault, TableAudit};
 
 use crate::caps::DeviceArch;
 use ash::vk;

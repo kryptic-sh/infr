@@ -381,3 +381,434 @@ pub(crate) fn builtin() -> &'static [Row] {
     static ROWS: std::sync::OnceLock<Vec<Row>> = std::sync::OnceLock::new();
     ROWS.get_or_init(|| parse(BUILTIN, "built-in tuning table").expect("table.toml parses"))
 }
+
+/// The built-in fixture devices, as compiled in (`fixtures.toml`).
+pub(crate) const BUILTIN_FIXTURES: &str = include_str!("fixtures.toml");
+
+/// Parse a fixture table (`[[device]]` rows).
+pub(crate) fn parse_fixtures(text: &str) -> Result<Vec<(String, DeviceFacts)>, String> {
+    let doc: toml::Table =
+        toml::from_str(text).map_err(|e| format!("fixtures: {}", e.message()))?;
+    let devices = doc
+        .get("device")
+        .and_then(toml::Value::as_array)
+        .ok_or_else(|| "fixtures: missing `[[device]]` array".to_string())?;
+    devices
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let label = format!("fixtures device {}", i + 1);
+            let t = d
+                .as_table()
+                .ok_or_else(|| format!("{label}: a device must be a table"))?;
+            let s = |k: &str| -> Result<String, String> {
+                t.get(k)
+                    .and_then(toml::Value::as_str)
+                    .map(str::to_string)
+                    .ok_or_else(|| format!("{label}: missing string `{k}`"))
+            };
+            let n = |k: &str| -> Result<u32, String> {
+                t.get(k)
+                    .and_then(toml::Value::as_integer)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| format!("{label}: missing u32 `{k}`"))
+            };
+            let b = |k: &str| -> Result<bool, String> {
+                t.get(k)
+                    .and_then(toml::Value::as_bool)
+                    .ok_or_else(|| format!("{label}: missing bool `{k}`"))
+            };
+            let arch_str = s("arch")?;
+            let arch = super::arch_from_name(&arch_str)
+                .ok_or_else(|| format!("{label}: unknown arch `{arch_str}`"))?;
+            let driver = match t.get("driver") {
+                None => None,
+                Some(v) => Some(
+                    v.as_str()
+                        .ok_or_else(|| format!("{label}: `driver` must be a string"))?
+                        .to_string(),
+                ),
+            };
+            Ok((
+                s("id")?,
+                DeviceFacts {
+                    name: s("name")?,
+                    vendor_id: n("vendor_id")?,
+                    device_id: n("device_id")?,
+                    driver,
+                    driver_version: n("driver_version")?,
+                    arch: super::arch_name(arch),
+                    integrated: b("integrated")?,
+                    compute_units: n("compute_units")?,
+                    subgroup_min: n("subgroup_min")?,
+                    subgroup_max: n("subgroup_max")?,
+                    wave64: b("wave64")?,
+                    max_shared_memory: n("max_shared_memory")?,
+                    matrix_units: b("matrix_units")?,
+                    dot_accelerated: b("dot_accelerated")?,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// The built-in fixture devices (`fixtures.toml`). A parse failure is a build defect the table
+/// tests catch, so this panics.
+pub(crate) fn builtin_fixtures() -> &'static [(String, DeviceFacts)] {
+    static FIXTURES: std::sync::OnceLock<Vec<(String, DeviceFacts)>> = std::sync::OnceLock::new();
+    FIXTURES.get_or_init(|| parse_fixtures(BUILTIN_FIXTURES).expect("fixtures.toml parses"))
+}
+
+/// A `(row, param)` entry in a tuning table whose removal leaves every matching device with the
+/// exact same resolved value: it already matches the generic default (or an earlier row) without
+/// overriding any broader matching row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RedundantDefault {
+    pub row_id: String,
+    pub param: String,
+    pub value: String,
+}
+
+/// A non-redundant `(param, value)` pair set by two or more distinct rows to a value different
+/// from the generic default, signalling that the default should be audited for promotion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefaultAuditCandidate {
+    pub param: String,
+    pub value: String,
+    pub default_value: String,
+    pub row_ids: Vec<String>,
+    pub spans_integrated_and_discrete: bool,
+}
+
+/// Results of auditing a tuning table against a set of device fixtures.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TableAudit {
+    pub redundant_defaults: Vec<RedundantDefault>,
+    pub default_candidates: Vec<DefaultAuditCandidate>,
+}
+
+impl TableAudit {
+    /// True when the audit found neither redundant defaults nor default-audit candidates.
+    pub fn is_clean(&self) -> bool {
+        self.redundant_defaults.is_empty() && self.default_candidates.is_empty()
+    }
+
+    /// Human-readable summary for `infr tune audit`.
+    pub fn format(&self) -> String {
+        if self.is_clean() {
+            return "tuning table audit: no warnings (0 redundant defaults, 0 default-audit candidates)\n"
+                .to_string();
+        }
+        let mut out = String::new();
+        if !self.redundant_defaults.is_empty() {
+            out.push_str(&format!(
+                "redundant defaults ({}):\n",
+                self.redundant_defaults.len()
+            ));
+            for r in &self.redundant_defaults {
+                out.push_str(&format!(
+                    "  warning: row `{}` sets `{} = {}`, which already matches the resolved value without this entry\n",
+                    r.row_id, r.param, r.value
+                ));
+            }
+        }
+        if !self.default_candidates.is_empty() {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&format!(
+                "default-audit candidates ({}):\n",
+                self.default_candidates.len()
+            ));
+            for c in &self.default_candidates {
+                let tier = if c.spans_integrated_and_discrete {
+                    " [cross-tier: integrated + discrete]"
+                } else {
+                    ""
+                };
+                out.push_str(&format!(
+                    "  warning: `{} = {}` (default: `{}`) is set by {} rows{tier}:\n    {}\n",
+                    c.param,
+                    c.value,
+                    c.default_value,
+                    c.row_ids.len(),
+                    c.row_ids.join(", ")
+                ));
+            }
+        }
+        out
+    }
+}
+
+/// Synthesize minimal `DeviceFacts` satisfying `m` when no fixture in the fixture table matches a
+/// row. When `m.integrated` is unconstrained, probe both discrete and integrated so parameters
+/// whose generic default depends on `integrated` (such as `queue.family`) are evaluated on both
+/// tiers.
+fn synthetic_facts(m: &Match) -> Vec<DeviceFacts> {
+    let vendor_id = match m.vendor.as_deref() {
+        Some("amd") => crate::caps::VENDOR_AMD,
+        Some("intel") => crate::caps::VENDOR_INTEL,
+        Some("nvidia") => crate::caps::VENDOR_NVIDIA,
+        _ => 0x1234,
+    };
+    let arch = m
+        .arch
+        .as_deref()
+        .and_then(super::arch_from_name)
+        .map(super::arch_name)
+        .unwrap_or("Other");
+    let driver = match m.driver.as_deref() {
+        Some("unreported") | None => None,
+        Some(d) => Some(d.to_string()),
+    };
+    let subgroup_min = m.subgroup_min.unwrap_or(32);
+    let subgroup_max = m.subgroup_max.unwrap_or(subgroup_min.max(32));
+    let compute_units = m.cu_min.or(m.cu_max).unwrap_or(32);
+    let driver_version = m.driver_version_min.or(m.driver_version_max).unwrap_or(0);
+    let device_id = m
+        .device_id
+        .as_ref()
+        .and_then(|ids| ids.first().copied())
+        .unwrap_or(0x0001);
+    let name = m
+        .name
+        .clone()
+        .unwrap_or_else(|| "Synthetic GPU".to_string());
+    let integrated_values: &[bool] = match m.integrated {
+        Some(true) => &[true],
+        Some(false) => &[false],
+        None => &[false, true],
+    };
+    integrated_values
+        .iter()
+        .map(|&integrated| DeviceFacts {
+            name: name.clone(),
+            vendor_id,
+            device_id,
+            driver: driver.clone(),
+            driver_version,
+            arch,
+            integrated,
+            compute_units,
+            subgroup_min,
+            subgroup_max,
+            wave64: false,
+            max_shared_memory: 65536,
+            matrix_units: false,
+            dot_accelerated: true,
+        })
+        .collect()
+}
+
+/// Audit a tuning table against a set of device fixtures for:
+/// 1. Redundant defaults — `(row, param)` entries whose removal leaves every matching device with
+///    the exact same resolved value.
+/// 2. Multi-device default-audit candidates — non-redundant `(param, value)` entries (ignoring
+///    per-card measured hardware facts such as `device.llc_bytes`) set by two or more distinct
+///    rows to a value that differs from the generic default.
+pub(crate) fn audit_table(rows: &[Row], fixtures: &[(String, DeviceFacts)]) -> TableAudit {
+    use std::collections::BTreeMap;
+
+    use infr_core::config::Config;
+
+    use super::families;
+    use super::resolve::{resolve_with, validate};
+
+    let cfg = Config::default();
+    let mut redundant_defaults = Vec::new();
+
+    // Pre-resolve every fixture against the full table once.
+    let fixture_baselines: Vec<Vec<(String, String)>> = fixtures
+        .iter()
+        .map(|(_, f)| {
+            resolve_with(f, &cfg, rows, None)
+                .expect("table resolves against fixture")
+                .report
+                .params
+                .into_iter()
+                .map(|p| (p.key, p.value))
+                .collect()
+        })
+        .collect();
+
+    struct CandidateAcc {
+        row_ids: Vec<String>,
+        defaults: Vec<String>,
+        has_integrated: bool,
+        has_discrete: bool,
+    }
+    let mut candidates: BTreeMap<(String, String), CandidateAcc> = BTreeMap::new();
+
+    for (row_idx, row) in rows.iter().enumerate() {
+        let matched_indices: Vec<usize> = fixtures
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, f))| row.matcher.matches(f))
+            .map(|(i, _)| i)
+            .collect();
+        let synthetic: Vec<DeviceFacts> = if matched_indices.is_empty() {
+            synthetic_facts(&row.matcher)
+        } else {
+            Vec::new()
+        };
+        let synthetic_baselines: Vec<Vec<(String, String)>> = synthetic
+            .iter()
+            .map(|f| {
+                resolve_with(f, &cfg, rows, None)
+                    .expect("table resolves against synthetic device")
+                    .report
+                    .params
+                    .into_iter()
+                    .map(|p| (p.key, p.value))
+                    .collect()
+            })
+            .collect();
+
+        for (param_idx, (key, raw)) in row.params.iter().enumerate() {
+            let Ok((param, qual)) = families::lookup(key) else {
+                continue;
+            };
+            let Ok(canonical_val) = validate(param, raw) else {
+                continue;
+            };
+            let canonical_str = canonical_val.to_string();
+
+            // Check 1: remove just this `(row_idx, param_idx)` entry and see whether every
+            // matching device still resolves to the exact same parameter values.
+            let mut without = rows.to_vec();
+            without[row_idx].params.remove(param_idx);
+
+            let is_redundant = if matched_indices.is_empty() {
+                synthetic.iter().enumerate().all(|(si, synth)| {
+                    let after: Vec<(String, String)> = resolve_with(synth, &cfg, &without, None)
+                        .expect("table without entry resolves")
+                        .report
+                        .params
+                        .into_iter()
+                        .map(|p| (p.key, p.value))
+                        .collect();
+                    after == synthetic_baselines[si]
+                })
+            } else {
+                matched_indices.iter().all(|&fi| {
+                    let after: Vec<(String, String)> =
+                        resolve_with(&fixtures[fi].1, &cfg, &without, None)
+                            .expect("table without entry resolves")
+                            .report
+                            .params
+                            .into_iter()
+                            .map(|p| (p.key, p.value))
+                            .collect();
+                    after == fixture_baselines[fi]
+                })
+            };
+
+            if is_redundant {
+                redundant_defaults.push(RedundantDefault {
+                    row_id: row.id.clone(),
+                    param: key.clone(),
+                    value: canonical_str,
+                });
+                continue;
+            }
+
+            // Check 2: non-redundant entries that differ from the generic default (skipping
+            // per-card measured hardware facts like `device.llc_bytes`).
+            if families::MEASURED.contains(&param.key().as_str()) {
+                continue;
+            }
+
+            let slots: Vec<families::Qual> = match qual {
+                Some(q) => vec![Some(q)],
+                None => families::slots(param),
+            };
+            let mut row_defaults = Vec::new();
+            let mut row_has_integrated = false;
+            let mut row_has_discrete = false;
+            let mut check_device = |f: &DeviceFacts| {
+                let mut differed = false;
+                for &slot in &slots {
+                    let mut def = (param.default)(f, slot);
+                    if let Some((used, _)) = families::in_use(param, f, &def) {
+                        def = used;
+                    }
+                    if def != canonical_val {
+                        differed = true;
+                        let s = def.to_string();
+                        if !row_defaults.contains(&s) {
+                            row_defaults.push(s);
+                        }
+                    }
+                }
+                if differed {
+                    if f.integrated {
+                        row_has_integrated = true;
+                    } else {
+                        row_has_discrete = true;
+                    }
+                }
+            };
+            if matched_indices.is_empty() {
+                for synth in &synthetic {
+                    check_device(synth);
+                }
+            } else {
+                for &fi in &matched_indices {
+                    check_device(&fixtures[fi].1);
+                }
+            }
+            if row_defaults.is_empty() {
+                continue;
+            }
+
+            let acc = candidates
+                .entry((key.clone(), canonical_str))
+                .or_insert_with(|| CandidateAcc {
+                    row_ids: Vec::new(),
+                    defaults: Vec::new(),
+                    has_integrated: false,
+                    has_discrete: false,
+                });
+            if !acc.row_ids.contains(&row.id) {
+                acc.row_ids.push(row.id.clone());
+            }
+            for d in row_defaults {
+                if !acc.defaults.contains(&d) {
+                    acc.defaults.push(d);
+                }
+            }
+            acc.has_integrated |= row_has_integrated;
+            acc.has_discrete |= row_has_discrete;
+        }
+    }
+
+    let mut default_candidates: Vec<DefaultAuditCandidate> = candidates
+        .into_iter()
+        .filter(|(_, acc)| acc.row_ids.len() >= 2)
+        .map(|((param, value), acc)| DefaultAuditCandidate {
+            param,
+            value,
+            default_value: acc.defaults.join(" / "),
+            row_ids: acc.row_ids,
+            spans_integrated_and_discrete: acc.has_integrated && acc.has_discrete,
+        })
+        .collect();
+
+    default_candidates.sort_by(|a, b| {
+        b.spans_integrated_and_discrete
+            .cmp(&a.spans_integrated_and_discrete)
+            .then_with(|| a.param.cmp(&b.param))
+            .then_with(|| a.value.cmp(&b.value))
+    });
+
+    TableAudit {
+        redundant_defaults,
+        default_candidates,
+    }
+}
+
+/// Audit the built-in Vulkan tuning table (`table.toml`) against the built-in device fixtures
+/// (`fixtures.toml`). Runs offline without opening any Vulkan device.
+pub fn audit_builtin_table() -> TableAudit {
+    audit_table(builtin(), builtin_fixtures())
+}

@@ -86,6 +86,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Programmatic Vulkan tuning-table audit (`infr tune audit` and
+  `infr_vulkan::tuning::audit_builtin_table`)**: adds `TableAudit`,
+  `RedundantDefault`, `DefaultAuditCandidate`, and `audit_builtin_table()` in
+  `infr-vulkan` to check `table.toml` against the built-in device fixtures for
+  (1) redundant row entries whose removal leaves every matching device with the
+  same resolved value (enforced to be empty in unit tests while preserving
+  legitimate overrides of broader rows), and (2) non-default `(param, value)`
+  pairs set by two or more rows (ignoring per-card measured facts like
+  `device.llc_bytes`) with cross-tier integrated + discrete span detection.
+  Exposed offline via `infr tune audit` (no GPU required).
 - **Vulkan tuning parameter `submit.ubatch_rows` (`16..=4096`) and Intel Xe1 row
   (`intel-xe-lp-anv-integrated-submit-ubatch-rows`)**: exposes the backend's
   default prefill chunk height through `crates/infr-vulkan/src/tuning/` via

@@ -1206,18 +1206,42 @@ pub(crate) const ATTN_PARTIAL_MAX_CHUNK: usize = 1024;
 /// array sized by its `-DSC_MAX` build define (`build.rs`): its fixed chunk, and its bound.
 const ATTN_MROWS_CHUNK: usize = 256;
 
-/// Whether a prefill of `rows` query rows over a `kv_len`-deep cache takes the coopmat flash
-/// prefill, whose per-chunk cost is paid over `rows * nkv` tiles (`attn_flash.min_head_rows`,
-/// default 64 — measured on the RX 7900 XTX under RADV at a 32k depth with `attn_flash.min_rows`
-/// at 8: 8 rows of an 8-KV-head model win 8–10% while 8 rows of a 4-KV-head model lose 11% and
-/// need 16 rows) once `kv_len` reaches `attn_flash.min_kv_deep` (default 8192). The rest of
-/// `flash_geom` — head size, the KV read fitting the cache, the exact scale, the tensor kinds — is
-/// checked at the call site against the graph.
+/// Whether a prefill of `rows` query rows over a `kv_len`-deep cache takes the coopmat or
+/// non-coopmat flash prefill, whose per-chunk cost is paid over `rows * nkv` tiles
+/// (`attn_flash.min_head_rows`, default 64 — measured on the RX 7900 XTX under RADV at a 32k depth
+/// with `attn_flash.min_rows` at 8: 8 rows of an 8-KV-head model win 8–10% while 8 rows of a
+/// 4-KV-head model lose 11% and need 16 rows) once `kv_len` reaches `attn_flash.min_kv_deep`
+/// (default 8192). The rest of `flash_geom` / `nc_fa_admits` — head size, the KV read fitting the
+/// cache, the exact scale, the tensor kinds — is checked at the call site against the graph.
 fn flash_prefill_covers(rows: usize, nkv: usize, kv_len: usize, t: &crate::tuning::Tuning) -> bool {
     rows >= 64
         || (rows >= t.flash_min_rows
             && kv_len >= t.flash_min_kv_deep
             && rows.saturating_mul(nkv) >= t.flash_min_head_rows)
+}
+
+/// Whether static attention takes the non-coopmat flash tier (`attn_nc_fa`). Shares the small-m
+/// deep-KV entry floor with coopmat flash via [`flash_prefill_covers`], so
+/// `attn_flash.min_rows`, `attn_flash.min_head_rows`, and `attn_flash.min_kv_deep` govern both
+/// flash tiers alike.
+fn nc_fa_admits(
+    rows: usize,
+    nkv: usize,
+    hd: usize,
+    kv_len: usize,
+    f16_coopmat: bool,
+    canvas: bool,
+    kv_q8: bool,
+    nc_fa_enabled: bool,
+    t: &crate::tuning::Tuning,
+) -> bool {
+    !f16_coopmat
+        && flash_prefill_covers(rows, nkv, kv_len, t)
+        && !canvas
+        && hd.is_multiple_of(4)
+        && hd <= 512
+        && !kv_q8
+        && nc_fa_enabled
 }
 
 /// Flash-decoding split-K chunk policy: ~32 chunks/head, each 64..[`ATTN_PARTIAL_MAX_CHUNK`] keys,
@@ -3102,10 +3126,6 @@ fn lower_op(
                 // (native_decode `dqblk`, coalesced scale-once). `flash_geom` is exactly flash_ok's
                 // geometry minus the quant-eff check; with the prepass skipped and q8-eff forced off
                 // below, flash_ok reduces to `flash_geom`, so the flash arm is guaranteed taken.
-                // Read ONCE and share: `flash_geom` (below) and `nc_fa_ok` (further down) both floor
-                // on these thresholds and MUST agree — two reads risked a divergence trap.
-                let flash_min_rows: usize = be_.tuning().flash_min_rows;
-                let flash_min_kv_deep: usize = be_.tuning().flash_min_kv_deep;
                 // How far past kv_len each coopmat prefill tier reads K/V: shared by its gate below
                 // and by the dequant scratch sizing, so the two cannot disagree.
                 let flash_read_rows = kv_len.div_ceil(FLASH_KV_TILE) * FLASH_KV_TILE;
@@ -3183,8 +3203,7 @@ fn lower_op(
                 // the per-row split kernel well below a full 64-row tile. Measured crossover
                 // (0.6B, 7900 XTX): flash wins from rows>=24 at kv>=8192 (pp24@8k +13%,
                 // pp32@16k +55%) but LOSES to split at kv=4096 up through rows=32 — hence the
-                // two-tier floor. `attn_flash.min_rows` sets the deep-kv tier (A/B); it is read
-                // once above (`flash_min_rows`) and shared with `flash_geom`.
+                // two-tier floor (`flash_prefill_covers`), shared with `nc_fa_ok` below.
                 // attn_flash*/attn_qk*/attn_pv* are ALL coopmat SPIR-V (see the module doc / audit
                 // for this fallback ladder) — `flash_ok`/`nonfa_ok` additionally require
                 // `caps.f16_coopmat` so a device without the feature never gets one
@@ -3317,13 +3336,17 @@ fn lower_op(
                 // against the scalar/split floor).
                 let nc_fa_ok = !flash_ok
                     && !nonfa_ok
-                    && !be_.caps().f16_coopmat()
-                    && (rows >= 64 || (rows >= flash_min_rows && kv_len >= flash_min_kv_deep))
-                    && canvas_lo.is_none()
-                    && hd % 4 == 0
-                    && hd <= 512
-                    && !(k_q8_eff || v_q8_eff)
-                    && be_.cfg().kernels.vulkan.nc_fa;
+                    && nc_fa_admits(
+                        rows,
+                        nkv,
+                        hd,
+                        kv_len,
+                        be_.caps().f16_coopmat(),
+                        canvas_lo.is_some(),
+                        k_q8_eff || v_q8_eff,
+                        be_.cfg().kernels.vulkan.nc_fa,
+                        be_.tuning(),
+                    );
                 // Decode (rows==1) AND small-m suffix prefill (rows 2..63, below the flash/nonfa
                 // floor): flash-decoding split-K — each (row, head)'s KV range splits across ~32
                 // chunks of workgroups instead of the scalar attn_kv's rows*nh (= nh at
@@ -9011,6 +9034,54 @@ mod tests {
         assert!(!flash_prefill_covers(16, 8, 8_192, &t));
         assert!(flash_prefill_covers(16, 8, 16_384, &t));
         assert!(flash_prefill_covers(64, 4, 1_024, &t));
+    }
+
+    /// `nc_fa_ok` shares `flash_prefill_covers` with coopmat flash, so `attn_nc_fa` honors
+    /// `attn_flash.min_head_rows` below 64 rows: low-head-count shapes stay on the split-K tier
+    /// until `rows * nkv` clears `min_head_rows`, while 64+ rows remain admitted unconditionally.
+    #[test]
+    fn nc_fa_admits_honors_flash_min_head_rows() {
+        let mut t = crate::tuning::tests::fixture_tuning("unknown");
+        assert_eq!(t.flash_min_rows, 8);
+        assert_eq!(t.flash_min_head_rows, 64);
+        assert_eq!(t.flash_min_kv_deep, 8_192);
+
+        // Default `min_head_rows = 64`: low-head-count shape (`nkv = 1, rows = 8`) is refused,
+        // while `nkv = 8, rows = 8` (`rows * nkv = 64`) is admitted.
+        assert!(!nc_fa_admits(
+            8, 1, 128, 8_192, false, false, false, true, &t
+        ));
+        assert!(nc_fa_admits(
+            8, 8, 128, 8_192, false, false, false, true, &t
+        ));
+        assert!(!nc_fa_admits(
+            16, 1, 128, 8_192, false, false, false, true, &t
+        ));
+        // 64+ rows are always admitted regardless of `nkv` or depth.
+        assert!(nc_fa_admits(
+            64, 1, 128, 1_024, false, false, false, true, &t
+        ));
+
+        // Lowering `min_head_rows = 16` admits `nkv = 1, rows = 16` at deep KV while still
+        // refusing `nkv = 1, rows = 8` and shallow KV.
+        t.flash_min_head_rows = 16;
+        assert!(nc_fa_admits(
+            16, 1, 128, 8_192, false, false, false, true, &t
+        ));
+        assert!(!nc_fa_admits(
+            8, 1, 128, 8_192, false, false, false, true, &t
+        ));
+        assert!(!nc_fa_admits(
+            16, 1, 128, 8_191, false, false, false, true, &t
+        ));
+
+        // Coopmat capability and explicit disable still refuse `nc_fa`.
+        assert!(!nc_fa_admits(
+            8, 8, 128, 8_192, true, false, false, true, &t
+        ));
+        assert!(!nc_fa_admits(
+            8, 8, 128, 8_192, false, false, false, false, &t
+        ));
     }
 
     /// The paged early-submit cadence starts at the configured count, doubles at every cut it

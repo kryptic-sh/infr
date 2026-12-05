@@ -605,8 +605,9 @@ entry floors for the flash prefill tiers (64+ query rows take flash at any
 depth):
 
 - `attn_flash.min_head_rows` is the fewest `query rows * KV heads` tiles that
-  take coopmat flash attention below 64 query rows (and also the ceiling below
-  which `attn_mrows` widens to 8 rows at `hd == 128`). Default: `64`.
+  take coopmat flash and non-coopmat flash (`attn_nc_fa`) below 64 query rows
+  (and also the ceiling below which `attn_mrows` widens to 8 rows at
+  `hd == 128`). Default: `64`.
 - `attn_flash.min_kv_deep` is the fewest cached keys for the small-m flash tier
   across coopmat flash, GQA-folded flash (`flash_fold_plan`), and non-coopmat
   flash (`attn_nc_fa`). Default: `8192`; lowered to `1024` for integrated Intel

@@ -747,8 +747,9 @@ pub(crate) static PARAMS: &[Param] = &[
         kind: Kind::Host,
         ty: uint(0, USIZE),
         axis: Axis::None,
-        doc: "fewest query rows * KV heads tiles that take coopmat flash attention below 64 \
-              rows (also the ceiling below which attn_mrows widens to 8 rows at hd=128)",
+        doc: "fewest query rows * KV heads tiles that take flash attention (coopmat flash and \
+              non-coopmat flash attn_nc_fa) below 64 rows (also the ceiling below which \
+              attn_mrows widens to 8 rows at hd=128)",
         rule: "64 (measured on RX 7900 XTX at 32k depth: 8 rows x 8 KV heads wins, 8 x 4 loses)",
         default: |_, _| Value::Uint(64),
         get: |t, _| Value::Uint(t.flash_min_head_rows as u64),

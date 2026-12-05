@@ -845,7 +845,7 @@ pub(crate) static PARAMS: &[Param] = &[
         doc: "opt-in: the hd=128 flash prefill over a bound f16 cache takes attn_flash_cm2, \
               which keeps S/P/O as VK_NV_cooperative_matrix2 workgroup-scope matrices and does \
               the online softmax in-fragment (requires caps.coopmat2, the f16 coopmat tier and \
-              kernels.vulkan.flash_warp; takes precedence over attn_flash.gqa_fold, sg_rows and \
+              attn_flash.warp; takes precedence over attn_flash.gqa_fold, sg_rows and \
               row_own; always the 64-row tile, whatever attn_flash.force_bm32 or the shared-memory \
               tile pick say; output bits move against the warp builds); unvalidated on hardware",
         rule: "false",

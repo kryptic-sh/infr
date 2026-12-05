@@ -729,6 +729,30 @@ Each has a `kernels.vulkan` (or `kv`) switch that predates it and still works:
   of a `dequant_kv_f16` prepass, and wins over `attn_flash.stage`.
   `kernels.vulkan.flash_dequant = true` (`INFR_FLASH_DEQUANT`) also turns it on.
 
+`attn_flash.coopmat2` sends the coopmat flash prefill at head dim 128 over a
+bound f16 KV cache to `attn_flash_cm2`, a `VK_NV_cooperative_matrix2` build that
+holds the 64-row tile's scores, probabilities and O as workgroup-scope
+cooperative matrices and does the online softmax in-fragment
+(`coopMatPerElementNV` for the mask and exp, `coopMatReduceNV` for the row max
+and sum), loading Q/K/V through tensor layouts clamped at the row and key
+counts. It writes the same split partials as the other builds, for
+`attn_flash_combine`. It takes precedence over `attn_flash.gqa_fold`,
+`attn_flash.sg_rows` and `attn_flash.row_own`; every other flash build keeps the
+one it takes with the parameter off. It only runs where the device passed the
+coopmat2 gate (`cm2:y` on the startup banner) and has the 16x16x16 f16
+cooperative-matrix tier, and with `attn_flash.warp` on (the path it replaces).
+On a device without coopmat2 or the f16 tier the tuning report marks it off and
+says why; `gemm_f8cm.coopmat2` gets the same note on a device without coopmat2
+or the fp8 tier. It always takes the 64-row tile, whatever
+`attn_flash.force_bm32` or the shared-memory tile pick would choose (which
+matters on the 48 KB-shared NVIDIA parts that otherwise take the 32-row warp
+build). Its output bits move against the warp builds (a different accumulation
+order, and masked keys weigh 0 rather than being erased by a later correction),
+within the same CPU-reference bound. Unvalidated on hardware: no device it has
+been built on has coopmat2, so it is compile-checked and `spirv-val`-validated
+only, and `attention_prefill_flash_coopmat2_matches_cpu` is the parity test for
+an NVIDIA Ada or Blackwell run. Default: off.
+
 `attn_nonfa.qk_warp` and `attn_nonfa.pv_warp` (both default `true`) pick the
 8-warp builds of the non-flash cooperative-matrix attention prefill (prefills of
 64 or more rows the flash tier does not take, such as head dims other than 128):
@@ -742,30 +766,6 @@ single-pass tier (`mla.comp`'s `-DMLA_SG` builds) on a device that can pin
 `mla.sg_width`; off, it takes the scalar two-pass builds. The two are not
 bit-identical (the tier's online softmax sums in another order).
 `kernels.vulkan.mla_sg = false` (`INFR_NO_MLA_SG`) also turns it off.
-
-`attn_flash.coopmat2` sends the coopmat flash prefill at head dim 128 over a
-bound f16 KV cache to `attn_flash_cm2`, a `VK_NV_cooperative_matrix2` build that
-holds the 64-row tile's scores, probabilities and O as workgroup-scope
-cooperative matrices and does the online softmax in-fragment
-(`coopMatPerElementNV` for the mask and exp, `coopMatReduceNV` for the row max
-and sum), loading Q/K/V through tensor layouts clamped at the row and key
-counts. It writes the same split partials as the other builds, for
-`attn_flash_combine`. It takes precedence over `attn_flash.gqa_fold`,
-`attn_flash.sg_rows` and `attn_flash.row_own`; every other flash build keeps the
-one it takes with the parameter off. It only runs where the device passed the
-coopmat2 gate (`cm2:y` on the startup banner) and has the 16x16x16 f16
-cooperative-matrix tier, and with `kernels.vulkan.flash_warp` on (the path it
-replaces). On a device without coopmat2 or the f16 tier the tuning report marks
-it off and says why; `gemm_f8cm.coopmat2` gets the same note on a device without
-coopmat2 or the fp8 tier. It always takes the 64-row tile, whatever
-`attn_flash.force_bm32` or the shared-memory tile pick would choose (which
-matters on the 48 KB-shared NVIDIA parts that otherwise take the 32-row warp
-build). Its output bits move against the warp builds (a different accumulation
-order, and masked keys weigh 0 rather than being erased by a later correction),
-within the same CPU-reference bound. Unvalidated on hardware: no device it has
-been built on has coopmat2, so it is compile-checked and `spirv-val`-validated
-only, and `attention_prefill_flash_coopmat2_matches_cpu` is the parity test for
-an NVIDIA Ada or Blackwell run. Default: off.
 
 `attn_split.decode_gqa_heads` (`auto`, 1, 2, 4, or a ladder) is how many query
 heads of one KV group a workgroup of the decode split-K attention

@@ -129,12 +129,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`coopMatPerElementNV`, `coopMatReduceNV`), with Q/K/V loaded through tensor
   layouts clamped at the row and key counts. It writes the usual split partials
   for `attn_flash_combine`. Gated on `caps.coopmat2` and the f16 coopmat tier,
-  over a bound f16 KV cache with `kernels.vulkan.flash_warp` on, taking
-  precedence over `attn_flash.gqa_fold`, `attn_flash.sg_rows` and
-  `attn_flash.row_own`; it always takes the 64-row tile (ignoring
-  `attn_flash.force_bm32`), and its output bits move against the warp builds. On
-  a device without coopmat2 or the f16 tier the tuning report turns it off with
-  an `off:` note. Compile-checked and `spirv-val`-validated only; the ignored
+  over a bound f16 KV cache with `attn_flash.warp` on, taking precedence over
+  `attn_flash.gqa_fold`, `attn_flash.sg_rows` and `attn_flash.row_own`; it
+  always takes the 64-row tile (ignoring `attn_flash.force_bm32`), and its
+  output bits move against the warp builds. On a device without coopmat2 or the
+  f16 tier the tuning report turns it off with an `off:` note. Compile-checked
+  and `spirv-val`-validated only; the ignored
   `attention_prefill_flash_coopmat2_matches_cpu` test validates it on NVIDIA Ada
   or Blackwell.
 - **Exposed 13 Vulkan kernel-shape and dispatch-threshold tuning parameters

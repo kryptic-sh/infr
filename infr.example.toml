@@ -267,6 +267,14 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # "attn_flash.kv_bda" = false
 # "attn_flash.stage" = false
 # "attn_flash.dequant" = false
+# Opt-in: whether the hd=128 bound-f16 coopmat flash prefill takes
+# attn_flash_cm2 (VK_NV_cooperative_matrix2: workgroup-scope S/P/O, softmax
+# in-fragment; requires caps.coopmat2, the f16 coopmat tier and
+# attn_flash.warp; takes precedence over attn_flash.gqa_fold, sg_rows
+# and row_own; always the 64-row tile, ignoring attn_flash.force_bm32 and the
+# shared-memory tile pick; output bits move against the warp builds).
+# Unvalidated on hardware. Default: false.
+# "attn_flash.coopmat2" = false
 # Non-flash coopmat attention prefill: the 8-warp attn_qk_warp / attn_pv_warp
 # builds (false takes the 4-warp attn_qk / attn_pv; kernels.vulkan.qk_warp and
 # pv_warp = false also do). Defaults: true.
@@ -275,14 +283,6 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # DeepSeek MLA's subgroup single-pass tier (false takes the scalar two-pass
 # builds; kernels.vulkan.mla_sg = false also does). Default: true.
 # "mla.sg_enabled" = true
-# Opt-in: whether the hd=128 bound-f16 coopmat flash prefill takes
-# attn_flash_cm2 (VK_NV_cooperative_matrix2: workgroup-scope S/P/O, softmax
-# in-fragment; requires caps.coopmat2, the f16 coopmat tier and
-# kernels.vulkan.flash_warp; takes precedence over attn_flash.gqa_fold, sg_rows
-# and row_own; always the 64-row tile, ignoring attn_flash.force_bm32 and the
-# shared-memory tile pick; output bits move against the warp builds).
-# Unvalidated on hardware. Default: false.
-# "attn_flash.coopmat2" = false
 # Query heads of one KV group a non-coopmat flash prefill (attn_nc_fa) workgroup
 # takes (1, 2 or 4; bit-identical to 1). Default: 2.
 # "attn_nc_fa.gqa_heads" = 2

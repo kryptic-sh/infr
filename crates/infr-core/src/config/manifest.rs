@@ -37,10 +37,6 @@ pub enum Grammar {
     Presence,
     /// Set to anything ⇒ the (positive) field is `false`. `INFR_NO_FOO=0` still means OFF.
     PresenceInv,
-    /// Set ⇒ `Some(true)` in an `Option<bool>` field.
-    PresenceOptTrue,
-    /// Set ⇒ `Some(false)` in an `Option<bool>` field, and it WINS over its opt-in sibling.
-    PresenceOptFalse,
     /// `budget::flag_from`: set and neither `""` nor `"0"` ⇒ `true`.
     Flag,
     /// Set AND `!= "0"` ⇒ the field is `true`.
@@ -183,9 +179,6 @@ knobs! {
     // ── kernels.vulkan — attention ───────────────────────────────────────────
     "INFR_NO_NC_FA"       => "kernels.vulkan.nc_fa",            PresenceInv,      Ignored, "1",  migrated;
     "INFR_NO_ATTN_HD"     => "kernels.vulkan.no_attn_hd_spec",  Presence,         Ignored, "1",  migrated;
-    "INFR_NO_ATTN_DECODE" => "kernels.vulkan.attn_decode",      PresenceInv,      Ignored, "1",  migrated;
-    "INFR_NO_MROWS_ATTN"  => "kernels.vulkan.mrows_attn",       PresenceOptFalse, Ignored, "1",  migrated;
-    "INFR_MROWS_ATTN"     => "kernels.vulkan.mrows_attn",       PresenceOptTrue,  Ignored, "1",  migrated;
 
     // ── kernels.vulkan — DeltaNet + misc ─────────────────────────────────────
     "INFR_DELTA_STRIDED"      => "kernels.vulkan.delta_strided",      Presence,    Ignored, "1", migrated;
@@ -409,6 +402,13 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
 ///   `kv.coopmat_bda`). The only reference left is
 ///   `config::tests::removed_tuned_kernel_switch_spellings_are_not_read`, which holds them unread.
 ///   Do not add them to `Config`.
+/// - `INFR_NO_ATTN_DECODE`, `INFR_NO_MROWS_ATTN`, `INFR_MROWS_ATTN` — DEAD, shipped since v0.1.0
+///   and removed after v0.4.0. `INFR_NO_ATTN_DECODE` turned the decode-only split-K pass 1 off
+///   and went with `kernels.vulkan.attn_decode`, replaced by the Vulkan tuning parameter
+///   `attn_decode.enabled`; the asymmetric `INFR_NO_MROWS_ATTN` / `INFR_MROWS_ATTN` pair went with
+///   `kernels.vulkan.mrows_attn`, replaced by `attn_mrows.mode`. The only reference left is
+///   `config::tests::removed_attn_decode_and_mrows_spellings_are_not_read`, which holds them
+///   unread. Do not add them to `Config`.
 pub const NOT_KNOBS: &[&str] = &[
     "INFR_TP",
     "INFR_EP",
@@ -457,4 +457,7 @@ pub const NOT_KNOBS: &[&str] = &[
     "INFR_NO_PV_WARP",
     "INFR_NO_MLA_SG",
     "INFR_KV_COOPMAT_BDA",
+    "INFR_NO_ATTN_DECODE",
+    "INFR_NO_MROWS_ATTN",
+    "INFR_MROWS_ATTN",
 ];

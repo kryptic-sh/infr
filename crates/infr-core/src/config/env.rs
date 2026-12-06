@@ -214,15 +214,6 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
 
     v.nc_fa = presence_inv(get, "INFR_NO_NC_FA");
     v.no_attn_hd_spec = presence(get, "INFR_NO_ATTN_HD");
-    v.attn_decode = presence_inv(get, "INFR_NO_ATTN_DECODE");
-    // Asymmetric pair: the `NO_` key wins over the opt-in when BOTH are set.
-    v.mrows_attn = if get("INFR_NO_MROWS_ATTN").is_some() {
-        Some(Some(false))
-    } else if get("INFR_MROWS_ATTN").is_some() {
-        Some(Some(true))
-    } else {
-        None
-    };
 
     v.delta_strided = presence(get, "INFR_DELTA_STRIDED");
     v.push_desc = presence_inv(get, "INFR_NO_PUSH_DESC");

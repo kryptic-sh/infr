@@ -4492,8 +4492,8 @@ dyn_spv!(
 // hd=128 f16-BDA inner loop `attn_partial_bda` runs, with every non-decode arm deleted so it fits
 // 96 VGPRs instead of 120 and 2.75 KB of LDS instead of 4.75 KB. Bit-identical output (the
 // reduction stays a plain `subgroupAdd`). Selected in `Recorder::attn_kv_split_impl` /
-// `attn_kv_split_dynac_impl` when the shape qualifies; `INFR_NO_ATTN_DECODE=1`
-// (`kernels.vulkan.attn_decode`) forces `attn_partial` back for the A/B.
+// `attn_kv_split_dynac_impl` when the shape qualifies; `attn_decode.enabled = false` forces
+// `attn_partial` back for the A/B.
 dyn_spv!(attn_decode_spv, "attn_decode");
 dyn_spv!(attn_decode_dynac_spv, "attn_decode_dynac");
 // `-DGQA_G=2|4`: a workgroup takes that many query heads of one kv head (`attn_split.decode_gqa_heads`).
@@ -4522,12 +4522,6 @@ dyn_spv!(
     attn_decode_hd512_swa_dynac_spv,
     "attn_decode_hd512_swa_dynac"
 );
-/// `INFR_NO_ATTN_DECODE=1` (`kernels.vulkan.attn_decode` = false) — keep the general
-/// `attn_partial` builds on the decode fast path so the specialization can be A/B'd against the
-/// kernel it replaces with one env var and one binary.
-pub(crate) fn attn_decode_disabled(vk: &infr_core::config::VulkanCfg) -> bool {
-    !vk.attn_decode
-}
 
 /// Threads per workgroup of every `attn_decode.comp` build (its `local_size_x`).
 pub(crate) const ATTN_DECODE_WG: u32 = 64;

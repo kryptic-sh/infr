@@ -319,6 +319,42 @@ impl QueueFamily {
     }
 }
 
+/// `attn_mrows.mode`: when static attention takes the rows-batched split-K tier.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AttnMrowsMode {
+    /// Where the `attn_mrows.min_rows` / `attn_mrows.min_kv` heuristic (and the `hd == 128`
+    /// `attn_flash.min_head_rows` window) admits the shape.
+    #[default]
+    Auto,
+    /// Never.
+    Off,
+    /// Wherever the kernel can serve the shape, bypassing the heuristic.
+    Force,
+}
+
+impl AttnMrowsMode {
+    /// Every value with its spelling, in the order `infr tune list` prints them.
+    pub(crate) const ALL: [(&'static str, AttnMrowsMode); 3] = [
+        ("auto", AttnMrowsMode::Auto),
+        ("off", AttnMrowsMode::Off),
+        ("force", AttnMrowsMode::Force),
+    ];
+    /// The spellings alone, for the parameter's declared range.
+    pub(crate) const NAMES: &'static [&'static str] = &["auto", "off", "force"];
+
+    pub(crate) fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(_, v)| *v == self)
+            .map(|(n, _)| *n)
+            .expect("every value is listed")
+    }
+
+    pub(crate) fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(n, _)| *n == s).map(|(_, v)| *v)
+    }
+}
+
 /// `deltanet.prefill_mode`: which DeltaNet kernels a batched (`rows >= 2`) forward takes. Each
 /// mode falls back down the same chain when its own kernel cannot serve the shape.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -505,12 +541,15 @@ pub(crate) struct Tuning {
     /// `attn_split.decode_min_chunk`: the chunk floor of decode split-K attention
     /// (`crate::attn_chunk`).
     pub attn_decode_min_chunk: usize,
+    /// `attn_decode.enabled`: the decode-only split-K pass 1 (`attn_decode.comp`) where a build
+    /// serves the shape, else the general `attn_partial` builds.
+    pub attn_decode_enabled: bool,
     /// `attn_split.decode_gqa_heads`: the query heads of one kv group a decode split-K workgroup
     /// takes (1, 2 or 4; `auto` is the built-in ladder `1@0;2@1;4@4` over the layer's K/V bytes
     /// against `device.llc_bytes`, narrowed per layer by `crate::gemm::attn_decode_gqa_heads`).
     pub attn_decode_gqa_heads: ladder::Schedule,
     /// `attn_mrows.*`: the rows-batched split-K attention tier (`attn_partial_mrows_c256`).
-    pub attn_mrows_enabled: bool,
+    pub attn_mrows_mode: AttnMrowsMode,
     pub attn_mrows_min_rows: usize,
     pub attn_mrows_min_kv: usize,
     /// `attn_canvas.chunks`: the canvas-mask split-K chunk divisor.

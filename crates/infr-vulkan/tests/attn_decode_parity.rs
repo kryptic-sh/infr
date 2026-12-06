@@ -23,8 +23,8 @@
 //!  * `attn_live_prologue` + `attn_kv_split_dynac_at` — the record-once REPLAY path, which is
 //!    what real decode runs. A variant wired only into the static path is a measured no-op.
 //!
-//! The two legs are run on two backends differing ONLY in `kernels.vulkan.attn_decode`
-//! (`INFR_NO_ATTN_DECODE`), i.e. through the real production selector rather than a test-only
+//! The two legs are run on two backends differing ONLY in the tuning parameter
+//! `attn_decode.enabled`, i.e. through the real production selector rather than a test-only
 //! entry point. Afterwards `built_kernel_names()` is asserted BOTH ways: the fast leg must have
 //! built every expected family member and NO `attn_partial*` kernel at all (one shape quietly
 //! falling back would otherwise hide behind another shape that took the fast path), and the
@@ -596,7 +596,10 @@ fn run_shape(be: &VulkanBackend, s: &Shape) -> Legs {
 /// test against it.
 fn backend(attn_decode: bool) -> Option<VulkanBackend> {
     let mut cfg = infr_testkit::env_device_config();
-    cfg.kernels.vulkan.attn_decode = attn_decode;
+    cfg.kernels.vulkan.tune.pin(
+        "attn_decode.enabled",
+        if attn_decode { "true" } else { "false" },
+    );
     cfg.kernels
         .vulkan
         .tune
@@ -765,7 +768,7 @@ fn attn_decode_is_bit_identical_to_attn_partial() {
     for k in &want_fast {
         assert!(
             !refs.contains(k.as_str()),
-            "INFR_NO_ATTN_DECODE did not disable the fast path: the reference leg built {k}"
+            "attn_decode.enabled = false did not disable the fast path: the reference leg built {k}"
         );
     }
     for k in ["attn_partial_bda", "attn_partial_dynac_bda"] {

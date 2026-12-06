@@ -496,7 +496,7 @@ fn defaults_are_the_pre_table_rules() {
         );
         assert!(t.mmv_q4k_packed_meta, "{id}");
         assert_eq!(t.attn_nc_fa_gqa_heads, 2, "{id}");
-        assert!(t.attn_mrows_enabled, "{id}");
+        assert_eq!(t.attn_mrows_mode, super::AttnMrowsMode::Auto, "{id}");
         assert_eq!(
             (t.attn_mrows_min_rows, t.attn_mrows_min_kv),
             if xe1_anv_igpu || rdna2_amdwin_igpu {
@@ -2686,16 +2686,16 @@ fn attn_mrows_thresholds_default_and_override() {
         };
         assert_eq!(
             (
-                r.tuning.attn_mrows_enabled,
+                r.tuning.attn_mrows_mode,
                 r.tuning.attn_mrows_min_rows,
                 r.tuning.attn_mrows_min_kv,
             ),
-            (true, want_rows, want_kv),
+            (super::AttnMrowsMode::Auto, want_rows, want_kv),
             "{id}"
         );
         assert_eq!(
-            value_of(&r, "attn_mrows.enabled"),
-            ("true".into(), "default".into()),
+            value_of(&r, "attn_mrows.mode"),
+            ("auto".into(), "default".into()),
             "{id}"
         );
         assert_eq!(
@@ -2716,11 +2716,11 @@ fn attn_mrows_thresholds_default_and_override() {
         let t = resolve_fixture(id, &no_rows).tuning;
         assert_eq!(
             (
-                t.attn_mrows_enabled,
+                t.attn_mrows_mode,
                 t.attn_mrows_min_rows,
                 t.attn_mrows_min_kv,
             ),
-            (true, 12, 8192),
+            (super::AttnMrowsMode::Auto, 12, 8192),
             "{id} rows=false"
         );
     }
@@ -2729,18 +2729,18 @@ fn attn_mrows_thresholds_default_and_override() {
         "rx7900xtx-radv",
         &env_cfg(&[(
             "INFR_TUNE",
-            "attn_mrows.enabled=false,attn_mrows.min_rows=2,attn_mrows.min_kv=max",
+            "attn_mrows.mode=off,attn_mrows.min_rows=2,attn_mrows.min_kv=max",
         )]),
     );
     assert_eq!(
         (
-            env.tuning.attn_mrows_enabled,
+            env.tuning.attn_mrows_mode,
             env.tuning.attn_mrows_min_rows,
             env.tuning.attn_mrows_min_kv,
         ),
-        (false, 2, usize::MAX)
+        (super::AttnMrowsMode::Off, 2, usize::MAX)
     );
-    assert_eq!(value_of(&env, "attn_mrows.enabled").0, "false");
+    assert_eq!(value_of(&env, "attn_mrows.mode").0, "off");
     assert_eq!(value_of(&env, "attn_mrows.min_rows").0, "2");
     assert_eq!(value_of(&env, "attn_mrows.min_kv").0, "max");
 
@@ -2748,35 +2748,35 @@ fn attn_mrows_thresholds_default_and_override() {
         IGPU,
         &Config::load_from_layers(&[file_layer(
             "[kernels.vulkan.tune]\n\
-             \"attn_mrows.enabled\" = true\n\
+             \"attn_mrows.mode\" = \"force\"\n\
              \"attn_mrows.min_rows\" = 4\n\
              \"attn_mrows.min_kv\" = 4096\n",
         )]),
     );
     assert_eq!(
         (
-            file.tuning.attn_mrows_enabled,
+            file.tuning.attn_mrows_mode,
             file.tuning.attn_mrows_min_rows,
             file.tuning.attn_mrows_min_kv,
         ),
-        (true, 4, 4096)
+        (super::AttnMrowsMode::Force, 4, 4096)
     );
 
     let cli = resolve_fixture(
         MX550,
         &Config::load_from_layers(&[cli_layer(&[
-            "kernels.vulkan.tune.attn_mrows.enabled=off",
+            "kernels.vulkan.tune.attn_mrows.mode=off",
             "kernels.vulkan.tune.attn_mrows.min_rows=64",
             "kernels.vulkan.tune.attn_mrows.min_kv=0",
         ])]),
     );
     assert_eq!(
         (
-            cli.tuning.attn_mrows_enabled,
+            cli.tuning.attn_mrows_mode,
             cli.tuning.attn_mrows_min_rows,
             cli.tuning.attn_mrows_min_kv,
         ),
-        (false, 64, 0)
+        (super::AttnMrowsMode::Off, 64, 0)
     );
 
     for bad in ["attn_mrows.min_rows=1", "attn_mrows.min_rows=65"] {

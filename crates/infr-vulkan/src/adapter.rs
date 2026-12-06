@@ -1291,13 +1291,13 @@ pub(crate) const ATTN_SPLIT: infr_core::tier::AttnSplitCfg = infr_core::tier::At
     rounding: infr_core::tier::ChunkRounding::Down,
 };
 
-/// Whether static attention takes the rows-batched split-K tier (`attn_partial_mrows_c256`; see
-/// the adapter's `batched_attn`). `mrows_attn` is the `kernels.vulkan.mrows_attn` tri-state:
-/// `Some(false)` forces it off, `Some(true)` bypasses the `attn_mrows.*` heuristic (`enabled`,
-/// `min_rows`, `min_kv`, and the `hd == 128` `attn_flash.min_head_rows` window). The tier's fixed
-/// [`ATTN_MROWS_CHUNK`] covers at most [`ATTN_MAX_CHUNKS`] chunks, so a longer span is left to the
-/// per-row split-K grid, whose chunk grows to its own bound; past that bound too, every tier
-/// declines and the scalar kernel runs.
+/// Whether static attention takes the rows-batched split-K tier (`attn_partial_mrows_c256`; see the
+/// adapter's `batched_attn`) under `attn_mrows.mode`: `off` never, `force` bypassing the heuristic
+/// (`attn_mrows.min_rows`, `attn_mrows.min_kv`, and the `hd == 128` `attn_flash.min_head_rows`
+/// window), `auto` where that heuristic admits the shape. The tier's fixed [`ATTN_MROWS_CHUNK`]
+/// covers at most [`ATTN_MAX_CHUNKS`] chunks, so a longer span is left to the per-row split-K grid,
+/// whose chunk grows to its own bound; past that bound too, every tier declines and the scalar
+/// kernel runs.
 fn batched_attn_ok(
     rows: usize,
     nkv: usize,
@@ -1306,19 +1306,18 @@ fn batched_attn_ok(
     att_cap_rows: usize,
     canvas: bool,
     kv_q8: bool,
-    mrows_attn: Option<bool>,
     t: &crate::tuning::Tuning,
 ) -> bool {
+    use crate::tuning::AttnMrowsMode as Mode;
     rows >= 2
         && hd <= 128
         && kv_len <= att_cap_rows // the mrows kernel has no ring row mapping
         && kv_len <= ATTN_MROWS_CHUNK * ATTN_MAX_CHUNKS
         && !canvas
         && !kv_q8
-        && mrows_attn != Some(false)
-        && (mrows_attn == Some(true)
-            || (t.attn_mrows_enabled
-                && kv_len >= t.attn_mrows_min_kv
+        && t.attn_mrows_mode != Mode::Off
+        && (t.attn_mrows_mode == Mode::Force
+            || (kv_len >= t.attn_mrows_min_kv
                 && (rows >= t.attn_mrows_min_rows
                     // Fewer KV heads than the flash prefill's floor wants
                     // (`flash_prefill_covers`'s `rows * nkv >= attn_flash.min_head_rows`) leaves 8
@@ -3390,14 +3389,8 @@ fn lower_op(
                 // 741->799/822->924/882->1012 t/s, pp16@8k a wash — below rows=12 or kv=8192
                 // the per-row grid's extra workgroups fill the DRAM queue better than the
                 // bandwidth saving pays. hd<=128 (one q vec4 per lane per row); q8 never reaches
-                // rows>1 (dequanted above). INFR_MROWS_ATTN=1 forces the batched tier on (tests /
-                // A/B), INFR_NO_MROWS_ATTN forces it off.
-                //
-                // The pair is ONE asymmetric tri-state field (`kernels.vulkan.mrows_attn`):
-                // `Some(false)` = the `NO_` key, which wins unconditionally; `Some(true)` = the
-                // opt-in, which bypasses the rows/kv_len heuristic; `None` = let the heuristic
-                // decide. Reproduces the old `is_err()`/`is_ok()` pair exactly.
-                let mrows_attn = be_.cfg().kernels.vulkan.mrows_attn;
+                // rows>1 (dequanted above). `attn_mrows.mode = force` forces the batched tier on
+                // (tests / A/B), `off` forces it off.
                 let batched_attn = batched_attn_ok(
                     rows,
                     nkv,
@@ -3406,7 +3399,6 @@ fn lower_op(
                     att_cap_rows,
                     canvas_lo.is_some(),
                     k_q8_eff || v_q8_eff,
-                    mrows_attn,
                     be_.tuning(),
                 );
                 // The batched kernel stages chunk scores in 4KB of LDS → chunk 256; the per-row
@@ -10065,18 +10057,26 @@ mod tests {
     }
 
     /// The rows-batched tier covers at most `ATTN_MROWS_CHUNK * ATTN_MAX_CHUNKS` keys; one key
-    /// more leaves it (to per-row split-K), with or without the opt-in, while every other
-    /// condition is held where it admits the tier.
+    /// more leaves it (to per-row split-K), under `attn_mrows.mode` `auto` and `force` alike, while
+    /// every other condition is held where it admits the tier.
     #[test]
     fn batched_attn_stops_at_its_chunk_count_bound() {
+        use crate::tuning::AttnMrowsMode as Mode;
         let t = crate::tuning::tests::fixture_tuning("unknown");
         let bound = ATTN_MROWS_CHUNK * ATTN_MAX_CHUNKS;
-        for opt_in in [None, Some(true)] {
-            let ok =
-                |kv_len| batched_attn_ok(16, 8, 128, kv_len, usize::MAX, false, false, opt_in, &t);
-            assert!(ok(bound), "{opt_in:?}: at the bound");
-            assert!(!ok(bound + 1), "{opt_in:?}: past the bound");
+        for mode in [Mode::Auto, Mode::Force] {
+            let tm = crate::tuning::Tuning {
+                attn_mrows_mode: mode,
+                ..t.clone()
+            };
+            let ok = |kv_len| batched_attn_ok(16, 8, 128, kv_len, usize::MAX, false, false, &tm);
+            assert!(ok(bound), "{mode:?}: at the bound");
+            assert!(!ok(bound + 1), "{mode:?}: past the bound");
         }
+        let off = crate::tuning::Tuning {
+            attn_mrows_mode: Mode::Off,
+            ..t.clone()
+        };
         assert!(!batched_attn_ok(
             16,
             8,
@@ -10085,8 +10085,7 @@ mod tests {
             usize::MAX,
             false,
             false,
-            Some(false),
-            &t,
+            &off,
         ));
     }
 
@@ -10095,13 +10094,21 @@ mod tests {
     /// own: measured on Qwen3-30B-A3B (4 KV heads) at d=32000, 8 rows run 113.8 t/s on the per-row
     /// split-K grid and 139.5 on this tier. Everything else keeps the `attn_mrows.min_rows`
     /// (default 12) floor, so a model whose flash refusal has another cause (another head size, a
-    /// shallow cache) is untouched. Tuning `attn_mrows.{enabled,min_rows,min_kv}` and
-    /// `attn_flash.min_head_rows` shifts those gates while `mrows_attn = Some(false)/Some(true)`
-    /// remain the explicit off/on escapes.
+    /// shallow cache) is untouched. Tuning `attn_mrows.{mode,min_rows,min_kv}` and
+    /// `attn_flash.min_head_rows` shifts those gates while `attn_mrows.mode` `off` / `force` remain
+    /// the explicit off/on escapes.
     #[test]
     fn batched_attn_admits_eight_rows_below_the_flash_head_floor() {
+        use crate::tuning::AttnMrowsMode as Mode;
         let mut t = crate::tuning::tests::fixture_tuning("unknown");
-        let opt_in = None;
+        let force = crate::tuning::Tuning {
+            attn_mrows_mode: Mode::Force,
+            ..t.clone()
+        };
+        let off = crate::tuning::Tuning {
+            attn_mrows_mode: Mode::Off,
+            ..t.clone()
+        };
         // The measured shape: 4 KV heads, hd 128, deep.
         assert!(batched_attn_ok(
             8,
@@ -10111,7 +10118,6 @@ mod tests {
             usize::MAX,
             false,
             false,
-            opt_in,
             &t,
         ));
         // 8 KV heads at 8 rows reach the flash floor (64 tiles): that tier takes them, so this one
@@ -10124,7 +10130,6 @@ mod tests {
             usize::MAX,
             false,
             false,
-            opt_in,
             &t,
         ));
         assert!(batched_attn_ok(
@@ -10135,7 +10140,6 @@ mod tests {
             usize::MAX,
             false,
             false,
-            opt_in,
             &t,
         ));
         // Below 8 rows, at a shallow cache, or at another head size: unchanged.
@@ -10147,7 +10151,6 @@ mod tests {
             usize::MAX,
             false,
             false,
-            opt_in,
             &t,
         ));
         assert!(!batched_attn_ok(
@@ -10158,7 +10161,6 @@ mod tests {
             usize::MAX,
             false,
             false,
-            opt_in,
             &t,
         ));
         assert!(!batched_attn_ok(
@@ -10169,7 +10171,6 @@ mod tests {
             usize::MAX,
             false,
             false,
-            opt_in,
             &t,
         ));
         // 16 rows and 2 KV heads is 32 tiles too, and its row count already clears the old floor.
@@ -10181,13 +10182,11 @@ mod tests {
             usize::MAX,
             false,
             false,
-            opt_in,
             &t,
         ));
 
-        // `attn_mrows.enabled = false` turns off the heuristic; `mrows_attn = Some(true)` still
-        // forces it on and `Some(false)` still forces it off.
-        t.attn_mrows_enabled = false;
+        // `attn_mrows.mode = off` turns the tier off, `force` bypasses the heuristic.
+        t.attn_mrows_mode = Mode::Off;
         assert!(!batched_attn_ok(
             16,
             8,
@@ -10196,7 +10195,6 @@ mod tests {
             usize::MAX,
             false,
             false,
-            None,
             &t,
         ));
         assert!(!batched_attn_ok(
@@ -10207,7 +10205,6 @@ mod tests {
             usize::MAX,
             false,
             false,
-            None,
             &t,
         ));
         assert!(batched_attn_ok(
@@ -10218,8 +10215,7 @@ mod tests {
             usize::MAX,
             false,
             false,
-            Some(true),
-            &t,
+            &force,
         ));
         assert!(!batched_attn_ok(
             16,
@@ -10229,10 +10225,9 @@ mod tests {
             usize::MAX,
             false,
             false,
-            Some(false),
-            &t,
+            &off,
         ));
-        t.attn_mrows_enabled = true;
+        t.attn_mrows_mode = Mode::Auto;
 
         // `attn_mrows.min_rows` shifts the general row floor.
         t.attn_mrows_min_rows = 4;
@@ -10244,7 +10239,6 @@ mod tests {
             usize::MAX,
             false,
             false,
-            None,
             &t,
         ));
         assert!(!batched_attn_ok(
@@ -10255,7 +10249,6 @@ mod tests {
             usize::MAX,
             false,
             false,
-            None,
             &t,
         ));
         t.attn_mrows_min_rows = 12;
@@ -10270,7 +10263,6 @@ mod tests {
             usize::MAX,
             false,
             false,
-            None,
             &t,
         ));
         assert!(!batched_attn_ok(
@@ -10281,7 +10273,6 @@ mod tests {
             usize::MAX,
             false,
             false,
-            None,
             &t,
         ));
         assert!(batched_attn_ok(
@@ -10292,7 +10283,6 @@ mod tests {
             usize::MAX,
             false,
             false,
-            None,
             &t,
         ));
         assert!(!batched_attn_ok(
@@ -10303,7 +10293,6 @@ mod tests {
             usize::MAX,
             false,
             false,
-            None,
             &t,
         ));
         t.attn_mrows_min_kv = 8_192;
@@ -10319,7 +10308,6 @@ mod tests {
             usize::MAX,
             false,
             false,
-            None,
             &t,
         ));
         assert!(batched_attn_ok(
@@ -10330,7 +10318,6 @@ mod tests {
             usize::MAX,
             false,
             false,
-            None,
             &t,
         ));
     }

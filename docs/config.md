@@ -563,6 +563,11 @@ cooperative matrices. It replaces `kernels.vulkan.dn_chunk_scan`, `dn_chunk` and
 `serial` is what `INFR_NO_DN_CHUNK` did, `chunked` what `INFR_NO_DN_SPLIT` did,
 and `chunked_split` what `INFR_DN_CHUNK_SCAN` did.
 
+`attn_decode.enabled` (default `true`) lets the decode split-K pass 1 take the
+decode-only `attn_decode` builds where one serves the shape; their output is
+bit-identical to the general `attn_partial` builds, which `false` keeps for an
+A/B. It replaces `kernels.vulkan.attn_decode` (`INFR_NO_ATTN_DECODE`).
+
 `deltanet_seq.ncol` (2, the state columns one `deltanet_seq` workgroup owns),
 `attn_decode.dsw` (32, the lanes that share one key's dot in the decode split-K
 pass `attn_decode`) and `attn_decode.wg` (64, that pass's workgroup size) are
@@ -697,13 +702,15 @@ depth):
   integrated AMD RDNA2 under the AMD Windows driver
   (`amd-proprietary-rdna2-integrated-attn-depth-short`).
 
-`attn_mrows.enabled`, `attn_mrows.min_rows`, and `attn_mrows.min_kv` control the
+`attn_mrows.mode`, `attn_mrows.min_rows`, and `attn_mrows.min_kv` control the
 rows-batched split-K attention tier (`attn_partial_mrows_c256`) for small-m
 deep-KV prefills:
 
-- `attn_mrows.enabled` turns the heuristic tier on or off
-  (`kernels.vulkan.mrows_attn = false` still forces it off, and `= true` still
-  forces it on as a diagnostic escape). Default: `true`.
+- `attn_mrows.mode` picks when the tier runs: `auto` where the `min_rows` /
+  `min_kv` heuristic below admits the shape, `off` never, `force` wherever the
+  kernel serves the shape, bypassing the heuristic (a diagnostic escape).
+  Default: `auto`. It replaces `kernels.vulkan.mrows_attn`: `off` is what
+  `INFR_NO_MROWS_ATTN` did and `force` what `INFR_MROWS_ATTN` did.
 - `attn_mrows.min_rows` (`2..=64`) is the fewest query rows that take the
   rows-batched split-K tier at `attn_mrows.min_kv+` keys (`hd == 128` shapes
   with `rows * nkv < attn_flash.min_head_rows` also enter from 8 rows). Default:

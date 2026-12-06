@@ -30,11 +30,9 @@ Provenance tags point at the finding that opened the item:
 
 The highest-priority work, in this order; everything else below comes after it:
 
-1. `B-TUNABLE-KERNEL-SHAPES` — the remaining config switches beside tuning
-   parameters (`kernels.vulkan.mrows_attn`, `kernels.vulkan.attn_decode`; see
-   the entry). Slices 1 to 3c shipped; `attn_flash_reg.force_br64` waits for a
-   production caller and `gemm.cm8` for the coopmat shape pick to move after the
-   tuning resolve.
+1. `B-TUNABLE-KERNEL-SHAPES` — the deferred knobs (see the entry). Slices 1 to
+   3d shipped; `attn_flash_reg.force_br64` waits for a production caller and
+   `gemm.cm8` for the coopmat shape pick to move after the tuning resolve.
 2. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
    supports.
 3. `B-BONSAI-CPU-OPT` with `B108` — the CPU path for every Bonsai / ternary
@@ -928,15 +926,6 @@ per hardware rather than hardcoded to one device class.
   clustered reduction, so tolerance rows instead) and choosing the width from
   the workgroup count (the B7 "(b)" lever); the probe found narrow widths win
   only at 512–1024 workgroups and lose at 2048.
-- **`kernels.vulkan.mrows_attn`** (`INFR_NO_MROWS_ATTN` / `INFR_MROWS_ATTN`) —
-  not removed by slice 3c (2026-12-06): it was not one of the switches Slices 1
-  and 2 kept beside a parameter, and its `true` arm (bypass the rows/kv_len
-  heuristic) has no tuning equivalent; `attn_mrows.enabled = false` only covers
-  the `false` arm. Removing it needs a parameter for the forced-on arm (a
-  `force` choice on `attn_mrows`, say) first.
-- **`attn_decode.enabled`** — not done: `kernels.vulkan.attn_decode`
-  (`INFR_NO_ATTN_DECODE`) is still a config switch beside the `attn_decode`
-  family. A candidate for the same treatment as the other S13 switches.
 - **`gemm.cm8`** — not exposed (2026-12-06): `kernels.vulkan.coopmat_8x8`
   (`INFR_CM_8X8`) feeds `caps::select_coopmat_shape` in the device probe, which
   builds the `Capabilities` the tuning set is resolved from, so a tuning

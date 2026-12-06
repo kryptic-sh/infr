@@ -300,12 +300,17 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # takes (1, 2 or 4; bit-identical to 1). Default: 2.
 # "attn_nc_fa.gqa_heads" = 2
 # Rows-batched split-K attention tier (attn_partial_mrows_c256) for small-m
-# deep-kv prefills. Defaults: enabled = true, min_rows = 12 (2..=64; 4 on
+# deep-kv prefills. Defaults: mode = "auto" ("off", "force" bypasses the
+# min_rows / min_kv heuristic), min_rows = 12 (2..=64; 4 on
 # integrated Intel Xe1 under Mesa ANV, 2 on NVIDIA MX550), min_kv = 8192 (2048
 # on Xe1, 1024 on MX550).
-# "attn_mrows.enabled" = true
+# "attn_mrows.mode" = "auto"
 # "attn_mrows.min_rows" = 12
 # "attn_mrows.min_kv" = 8192
+# Whether the decode split-K pass 1 takes the decode-only attn_decode builds
+# (bit-identical to the general attn_partial builds); false keeps attn_partial,
+# for an A/B. Default: true.
+# "attn_decode.enabled" = true
 # Whether a one-row Linear of a weight format takes the int8 decode GEMV; false
 # keeps it on the float GEMV. Unqualified ("mmv_mw.decode_int8") sets every format.
 # "mmv_mw.decode_int8@q4_k" = false

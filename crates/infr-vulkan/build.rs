@@ -26,7 +26,8 @@ fn main() {
         ("gemm_proj", "gemm_proj", &[]),
         ("gemm_proj_warp", "gemm_proj_warp", &[]),
         ("attn_partial", "attn_partial", &[]),
-        // PROBE (INFR_MROWS_ATTN=1): RB=4 rows-batched pass 1 — occupancy-hypothesis experiment.
+        // RB=4 rows-batched pass 1, not dispatched; `attn_mrows.mode` selects the `_c256` form
+        // below.
         ("attn_partial_mrows", "attn_partial_mrows", &[]),
         (
             "attn_partial_mrows",
@@ -187,12 +188,13 @@ fn main() {
             "attn_dsplit_w32_wg128",
             &["-DDSW=32", "-DDWG=128"],
         ),
-        // B7 slice 3a — DECODE-ONLY specialization of the split-K pass 1 (`INFR_NO_ATTN_DECODE=1`
-        // falls the whole thing back to `attn_partial`). Same kernel source in the two form-factors
-        // production dispatches: the STATIC push-constant build (Recorder::attn_kv_split_impl,
-        // used under INFR_SEAM_NO_REPLAY and by small-m callers at rows==1) and the record-once
-        // SELF_CHUNK replay build (attn_kv_split_dynac_impl, what real decode runs). K/V are
-        // always read by device address, so there is no bound-SSBO twin — the host gate requires it.
+        // B7 slice 3a — DECODE-ONLY specialization of the split-K pass 1 (`attn_decode.enabled =
+        // false` falls the whole thing back to `attn_partial`). Same kernel source in the two
+        // form-factors production dispatches: the STATIC push-constant build
+        // (Recorder::attn_kv_split_impl, used under INFR_SEAM_NO_REPLAY and by small-m callers at
+        // rows==1) and the record-once SELF_CHUNK replay build (attn_kv_split_dynac_impl, what real
+        // decode runs). K/V are always read by device address, so there is no bound-SSBO twin — the
+        // host gate requires it.
         ("attn_decode", "attn_decode", &[]),
         (
             "attn_decode",

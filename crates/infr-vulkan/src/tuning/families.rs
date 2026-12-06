@@ -1369,6 +1369,20 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "attn_decode",
+        name: "enabled",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the decode split-K pass 1 takes the decode-only attn_decode builds where one serves \
+              the shape (bit-identical to the general attn_partial builds it replaces), else \
+              attn_partial",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.attn_decode_enabled),
+        set: |t, _, v| t.attn_decode_enabled = v.flag(),
+    },
+    Param {
+        family: "attn_decode",
         name: "dsw",
         kind: Kind::Fixed,
         ty: Ty::Set(&[32]),
@@ -1395,17 +1409,20 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "attn_mrows",
-        name: "enabled",
+        name: "mode",
         kind: Kind::Variant,
-        ty: Ty::Bool,
+        ty: Ty::Choice(super::AttnMrowsMode::NAMES),
         axis: Axis::None,
         doc: "rows-batched split-K attention tier (attn_partial_mrows_c256) for small-m deep-kv \
-              prefills; kernels.vulkan.mrows_attn = false still forces it off and = true still \
-              forces it on",
-        rule: "true",
-        default: |_, _| Value::Bool(true),
-        get: |t, _| Value::Bool(t.attn_mrows_enabled),
-        set: |t, _, v| t.attn_mrows_enabled = v.flag(),
+              prefills. auto: where attn_mrows.min_rows / min_kv admit the shape. off: never. \
+              force: wherever the kernel serves the shape, bypassing that heuristic",
+        rule: "auto",
+        default: |_, _| Value::Text(super::AttnMrowsMode::Auto.name().to_string()),
+        get: |t, _| Value::Text(t.attn_mrows_mode.name().to_string()),
+        set: |t, _, v| {
+            t.attn_mrows_mode =
+                super::AttnMrowsMode::from_name(v.text()).expect("validated as an attn_mrows mode");
+        },
     },
     Param {
         family: "attn_mrows",

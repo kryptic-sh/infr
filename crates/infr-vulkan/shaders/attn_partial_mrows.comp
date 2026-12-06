@@ -4,8 +4,8 @@
 // 2-3x SLOWER than the per-row grid (occupancy: 22KB LDS / ~90 VGPRs, and per-key reduction
 // serialization). RB=4 cuts LDS to ~11KB and packs the whole group's dots into a SINGLE
 // subgroupAdd(vec4) per key — per-key cost is then one load + 4 dots + 1 reduction, near the
-// per-row kernel's (1 + 1 + 1) while serving 4 rows from one K/V stream. Opt-in via
-// INFR_MROWS_ATTN=1 (occupancy-hypothesis probe; the per-row grid stays the default).
+// per-row kernel's (1 + 1 + 1) while serving 4 rows from one K/V stream. Selected by the tuning
+// parameter attn_mrows.mode (auto: the rows/kv_len heuristic in the adapter's batched_attn_ok).
 // f16 KV only, hd <= 128. Same 44-byte push + pm/pl/pacc layout as attn_partial.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require

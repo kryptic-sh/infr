@@ -382,7 +382,6 @@ fn presence_inverted_knobs_have_the_right_polarity() {
     for key in KEYS {
         let (unset_repr, set_repr) = match key.grammar {
             Grammar::PresenceInv => ("true", "false"),
-            Grammar::PresenceOptFalse => ("none", "false"),
             _ => continue,
         };
         assert_eq!(
@@ -559,19 +558,6 @@ fn serve_host_list_keepalive_and_body_limit_grammars() {
             "INFR_SERVE_MAX_BODY_BYTES={value:?}"
         );
     }
-}
-
-/// The asymmetric mrows-attn pair: `INFR_NO_MROWS_ATTN` WINS when both are set.
-#[test]
-fn mrows_attn_pair_is_asymmetric() {
-    let both = Config::load_from_layers(&[env_layer(&[
-        ("INFR_NO_MROWS_ATTN", "1"),
-        ("INFR_MROWS_ATTN", "1"),
-    ])]);
-    assert_eq!(both.kernels.vulkan.mrows_attn, Some(false));
-    let opt_in = Config::load_from_layers(&[env_layer(&[("INFR_MROWS_ATTN", "1")])]);
-    assert_eq!(opt_in.kernels.vulkan.mrows_attn, Some(true));
-    assert_eq!(Config::default().kernels.vulkan.mrows_attn, None);
 }
 
 /// An unparseable KV dtype still counts as SPECIFIED (so it keeps suppressing auto-q8) while
@@ -1202,9 +1188,7 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_I8_ROW_SCALE",
         "INFR_KV_INLINE",
         "INFR_MMV_DECODE",
-        "INFR_MROWS_ATTN",
         "INFR_NOBARRIER",
-        "INFR_NO_ATTN_DECODE",
         "INFR_NO_ATTN_HD",
         "INFR_NO_F32_MROW",
         "INFR_NO_F32_V4",
@@ -1218,7 +1202,6 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_NO_MOE_SM_POOL",
         "INFR_NO_MROW",
         "INFR_NO_MROW16",
-        "INFR_NO_MROWS_ATTN",
         "INFR_NO_NC_FA",
         "INFR_PROF_OPS",
         "INFR_PROF_OP_SHAPES",
@@ -1501,6 +1484,25 @@ fn removed_i8_coopmat_and_mmv_fuse_quant_spellings_are_not_read() {
         &[
             ("kernels.vulkan.i8_coopmat", "true"),
             ("kernels.vulkan.mmv_fuse_quant", "true"),
+        ],
+    );
+}
+
+/// The removed `kernels.vulkan.attn_decode` (`INFR_NO_ATTN_DECODE`) and
+/// `kernels.vulkan.mrows_attn` (`INFR_NO_MROWS_ATTN` / `INFR_MROWS_ATTN`), shipped since v0.1.0 and
+/// removed after v0.4.0 (the tuning parameters `attn_decode.enabled` and `attn_mrows.mode`
+/// replaced them), are not read in any layer. Turns red if any of them reappears.
+#[test]
+fn removed_attn_decode_and_mrows_spellings_are_not_read() {
+    assert_not_read(
+        &[
+            ("INFR_NO_ATTN_DECODE", "1"),
+            ("INFR_NO_MROWS_ATTN", "1"),
+            ("INFR_MROWS_ATTN", "1"),
+        ],
+        &[
+            ("kernels.vulkan.attn_decode", "false"),
+            ("kernels.vulkan.mrows_attn", "true"),
         ],
     );
 }

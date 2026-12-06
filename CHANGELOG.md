@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **Removed `kernels.vulkan.attn_decode` (`INFR_NO_ATTN_DECODE`) and
+  `kernels.vulkan.mrows_attn` (`INFR_NO_MROWS_ATTN` / `INFR_MROWS_ATTN`)**: the
+  tuning parameters `attn_decode.enabled` and `attn_mrows.mode` replace them,
+  set through `INFR_TUNE` or `[kernels.vulkan.tune]`. `INFR_NO_ATTN_DECODE` is
+  `attn_decode.enabled=false`, `INFR_NO_MROWS_ATTN` is `attn_mrows.mode=off` and
+  `INFR_MROWS_ATTN` is `attn_mrows.mode=force`.
 - **Removed the kernel switches kept beside the Vulkan tuning parameters that
   replaced them**; the parameter alone decides now. Each removed config key and
   variable, with what to set instead (`INFR_TUNE` or `[kernels.vulkan.tune]`):
@@ -1327,19 +1333,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     0 metric changes) and `gemma-3-1b-it` (0 token misses; movements within
     bounds in `table.toml` and `docs/perf/devices/mx550.md`).
 - **Tunable small-m / deep-KV attention thresholds (`attn_flash.min_head_rows`,
-  `attn_flash.min_kv_deep`, `attn_mrows.enabled`, `attn_mrows.min_rows`,
+  `attn_flash.min_kv_deep`, `attn_mrows.mode`, `attn_mrows.min_rows`,
   `attn_mrows.min_kv`) and two verified tuning rows for integrated Intel Xe1
   (Mesa 26.3.1 ANV) and NVIDIA MX550 (proprietary driver 620.73.04)** in
   `crates/infr-vulkan/src/tuning/table.toml`. The hardcoded
   `FLASH_MIN_HEAD_ROWS` (`64`), deep-KV flash floor (`8192` in
   `flash_prefill_covers`, `nc_fa_ok`, and `flash_fold_plan`), and
-  `batched_attn_ok` heuristic (`enabled = true`, `rows >= 12`, `kv_len >= 8192`,
-  with `kernels.vulkan.mrows_attn` remaining the explicit `Some(false)` /
-  `Some(true)` escape) are now Vulkan tuning parameters with identical generic
-  defaults (zero behavior change on other GPUs; all 12 tuning snapshots
-  updated). Two new built-in rows (measured over 3 alternated rounds with round
-  2 flipped under `agent-lock perf`, release build of `fe731f7f` plus these
-  parameters, f16 KV; all 4 GPU attention parity tests —
+  `batched_attn_ok` heuristic (`rows >= 12`, `kv_len >= 8192`, with
+  `attn_mrows.mode` choosing `auto` (the heuristic), `off` or `force`) are now
+  Vulkan tuning parameters with identical generic defaults (zero behavior change
+  on other GPUs; all 12 tuning snapshots updated). Two new built-in rows
+  (measured over 3 alternated rounds with round 2 flipped under
+  `agent-lock perf`, release build of `fe731f7f` plus these parameters, f16 KV;
+  all 4 GPU attention parity tests —
   `attention_prefill_nc_fa_gqa_is_bit_identical`,
   `attention_prefill_nc_fa_matches_cpu`,
   `attn_kv_split_mrows_masked_nonfinite_v`,

@@ -8999,7 +8999,7 @@ impl<'a> Recorder<'a> {
                 (true, true) => ("attn_partial_q8", crate::gemm::attn_partial_q8_spv()),
             }
         };
-        // Rows-BATCHED pass 1 (INFR_MROWS_ATTN=1 [+ INFR_MROWS_CHUNK=256], OFF by default): one
+        // Rows-BATCHED pass 1 (`attn_mrows.mode`, see the adapter's `batched_attn_ok`): one
         // workgroup per (head, chunk) streams K/V ONCE for a 4-row group — one subgroupAdd(vec4)
         // per key, scores staged in LDS. The occupancy sweep on a 7900 XTX (pp4@d16384) was
         // monotone in LDS — 22KB (RB=8) 188 t/s, 11KB (RB=4) 325, 7KB (RB=4 + c256) 456, vs the
@@ -9052,7 +9052,7 @@ impl<'a> Recorder<'a> {
         // modulo, which is the identity when the cache happens to be full-context.
         let ring_safe = window > 0 || cap == 0 || pos < cap / (nkv * hd);
         let decode_only = !batched
-            && !crate::gemm::attn_decode_disabled(self.vk())
+            && self.be.tuning().attn_decode_enabled
             && bda
             && kv_ml.is_none()
             && !k_q8
@@ -9998,7 +9998,7 @@ impl<'a> Recorder<'a> {
         q8: bool,
         bda: bool,
     ) -> Option<(&'static str, &'static [u32], usize)> {
-        if crate::gemm::attn_decode_disabled(self.vk())
+        if !self.be.tuning().attn_decode_enabled
             || !bda
             || q8
             || chunk > crate::attn_chunk::ATTN_DECODE_MAX_CHUNK
@@ -19646,7 +19646,7 @@ mod tests {
         }
     }
 
-    /// The rows-batched split-K pass (`attn_partial_mrows_c256`, opt-in `INFR_MROWS_ATTN=1`)
+    /// The rows-batched split-K pass (`attn_partial_mrows_c256`, `attn_mrows.mode`)
     /// sums one V stream into four rows' accumulators, so a key one row masks (past its causal
     /// end, or below its window base) is still read for it with p = 0. A non-finite V there must
     /// leave that row finite, as it leaves the host reference. Planted: `+inf` and NaN rows of V

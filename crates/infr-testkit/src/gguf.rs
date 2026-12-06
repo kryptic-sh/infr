@@ -380,3 +380,123 @@ impl Drop for TempGguf {
         let _ = std::fs::remove_file(&self.0);
     }
 }
+
+// ─── model builders ──────────────────────────────────────────────────────────────
+
+/// The shape of a synthetic `gemma4` model ([`gemma4`]).
+pub struct Gemma4Shape {
+    /// `attention.sliding_window_pattern`, one entry per layer: `true` for a window layer.
+    pub swa: Vec<bool>,
+    /// `attention.shared_kv_layers`: the last this many layers read an earlier layer's cache.
+    pub shared: usize,
+    pub ne: usize,
+    pub n_head: usize,
+    pub n_kv: usize,
+    /// Full-attention head width (`attention.key_length`).
+    pub hd: usize,
+    /// Sliding-window head width (`attention.key_length_swa`).
+    pub hd_swa: usize,
+    pub nff: usize,
+    pub vocab: usize,
+    pub window: usize,
+}
+
+/// A `gemma4` model of `shape` with K/V tensors on every layer, shared or not, a byte-per-token
+/// vocabulary starting at `!`, and proportional RoPE on the full layers (the first half of the
+/// pairs rope, the rest stand still, as in the shipped files).
+pub fn gemma4(shape: &Gemma4Shape) -> SyntheticModel {
+    let s = shape;
+    let k = |key: &str| format!("gemma4.{key}");
+    let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
+    let token_text =
+        |id: usize| char::from(b'!' + u8::try_from(id).expect("a byte-sized vocab id"));
+    let meta = vec![
+        (
+            "general.architecture".to_string(),
+            Meta::Str("gemma4".to_string()),
+        ),
+        u("block_count", s.swa.len()),
+        u("context_length", 64),
+        u("embedding_length", s.ne),
+        u("feed_forward_length", s.nff),
+        u("attention.head_count", s.n_head),
+        u("attention.head_count_kv", s.n_kv),
+        u("attention.key_length", s.hd),
+        u("attention.value_length", s.hd),
+        u("attention.key_length_swa", s.hd_swa),
+        u("attention.value_length_swa", s.hd_swa),
+        u("rope.dimension_count", s.hd),
+        u("rope.dimension_count_swa", s.hd_swa),
+        (k("rope.freq_base"), Meta::F32(1.0e6)),
+        (k("rope.freq_base_swa"), Meta::F32(1.0e4)),
+        (k("attention.layer_norm_rms_epsilon"), Meta::F32(1.0e-6)),
+        u("attention.sliding_window", s.window),
+        (
+            k("attention.sliding_window_pattern"),
+            Meta::BoolArr(s.swa.clone()),
+        ),
+        u("attention.shared_kv_layers", s.shared),
+        (k("final_logit_softcapping"), Meta::F32(30.0)),
+        // The minimum tokenizer `build_tokenizer` accepts; the tests hand token ids to the seam.
+        (
+            "tokenizer.ggml.model".to_string(),
+            Meta::Str("gpt2".to_string()),
+        ),
+        (
+            "tokenizer.ggml.tokens".to_string(),
+            Meta::StrArr((0..s.vocab).map(|i| token_text(i).to_string()).collect()),
+        ),
+        (
+            "tokenizer.ggml.merges".to_string(),
+            Meta::StrArr(Vec::new()),
+        ),
+        ("tokenizer.ggml.eos_token_id".to_string(), Meta::U32(2)),
+        (
+            "tokenizer.ggml.add_bos_token".to_string(),
+            Meta::Bool(false),
+        ),
+    ];
+    let rope_freqs: Vec<f32> = (0..s.hd / 2)
+        .map(|p| if p < s.hd / 4 { 1.0 } else { 1.0e30 })
+        .collect();
+    let mut tensors = vec![
+        TensorSpec::new("token_embd.weight", vec![s.ne, s.vocab], Fill::Rand(0.5)),
+        TensorSpec::new("output_norm.weight", vec![s.ne], Fill::Gain),
+        TensorSpec::new("rope_freqs.weight", vec![s.hd / 2], Fill::Exact(rope_freqs)),
+    ];
+    let w = |l: usize, name: &str, shape: Vec<usize>, fill: Fill| {
+        TensorSpec::new(format!("blk.{l}.{name}.weight"), shape, fill)
+    };
+    for (l, &swa) in s.swa.iter().enumerate() {
+        let hd = if swa { s.hd_swa } else { s.hd };
+        for norm in [
+            "attn_norm",
+            "ffn_norm",
+            "post_attention_norm",
+            "post_ffw_norm",
+        ] {
+            tensors.push(w(l, norm, vec![s.ne], Fill::Gain));
+        }
+        tensors.push(w(l, "attn_q", vec![s.ne, s.n_head * hd], Fill::Rand(0.3)));
+        tensors.push(w(l, "attn_k", vec![s.ne, s.n_kv * hd], Fill::Rand(0.3)));
+        tensors.push(w(l, "attn_v", vec![s.ne, s.n_kv * hd], Fill::Rand(0.3)));
+        tensors.push(w(l, "attn_q_norm", vec![hd], Fill::Gain));
+        tensors.push(w(l, "attn_k_norm", vec![hd], Fill::Gain));
+        tensors.push(w(
+            l,
+            "attn_output",
+            vec![s.n_head * hd, s.ne],
+            Fill::Rand(0.2),
+        ));
+        tensors.push(w(l, "ffn_gate", vec![s.ne, s.nff], Fill::Rand(0.2)));
+        tensors.push(w(l, "ffn_up", vec![s.ne, s.nff], Fill::Rand(0.2)));
+        tensors.push(w(l, "ffn_down", vec![s.nff, s.ne], Fill::Rand(0.2)));
+        tensors.push(w(
+            l,
+            "layer_output_scale",
+            vec![1],
+            Fill::Exact(vec![0.5 + 0.1 * l as f32]),
+        ));
+    }
+    SyntheticModel { meta, tensors }
+}

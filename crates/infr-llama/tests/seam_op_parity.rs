@@ -9269,92 +9269,25 @@ fn hadamard_vulkan_is_the_cpu_bits() {
     }
 }
 
-/// The f16 build of `Op::Hadamard` on Vulkan, which the attention rotation runs over the f16 Q and
-/// K scratch: each value widened to f32, the CPU's butterfly, and the result rounded to f16, out of
-/// place and in place, at the K rotation's widest block and the V rotation's 64.
-#[test]
-#[ignore = "requires a Vulkan GPU"]
-fn hadamard_f16_vulkan_is_the_rounded_cpu_bits() {
-    let Some(vk) = gpu() else {
-        return;
-    };
-    let cpu = infr_cpu::CpuBackend::new();
-    let f16d = |n| TensorDesc::new(vec![n], DType::F16);
-    for (rows, n, block) in [(5, 256, 256), (7, 128, 64)] {
-        let total = rows * n;
-        let x: Vec<half::f16> = gen(total, 11)
-            .into_iter()
-            .map(half::f16::from_f32)
-            .collect();
-        let signs = hadamard_signs(n, block);
-        for inverse in [false, true] {
-            let case = HadamardCase {
-                rows,
-                n,
-                block,
-                inverse,
-            };
-            let wide: Vec<f32> = x.iter().map(|v| v.to_f32()).collect();
-            let want: Vec<u16> = hadamard_op(&cpu, &wide, &signs, case, false)
-                .into_iter()
-                .map(|v| half::f16::from_f32(v).to_bits())
-                .collect();
-            for in_place in [false, true] {
-                let mut g = Graph::new();
-                let xi = g.input(f16d(total));
-                let sw = g.weight(f32d(n));
-                let out = g.output(f16d(total));
-                let src = if in_place {
-                    g.push(Op::Copy {
-                        src: xi,
-                        src_off: 0,
-                        dst: out,
-                        dst_off: 0,
-                        n: total as u32,
-                    });
-                    out
-                } else {
-                    xi
-                };
-                g.push(Op::Hadamard {
-                    x: src,
-                    signs: sw,
-                    dst: out,
-                    rows: rows as u32,
-                    n: n as u32,
-                    block: block as u32,
-                    inverse,
-                });
-                let plan = vk.compile(&g).expect("compile");
-                let xb = vk.alloc(total * 2, BufferUsage::Activations).unwrap();
-                let bits: Vec<u16> = x.iter().map(|v| v.to_bits()).collect();
-                vk.upload(xb.as_ref(), bytemuck::cast_slice(&bits)).unwrap();
-                let sb = vk.alloc(n * 4, BufferUsage::Weights).unwrap();
-                vk.upload(sb.as_ref(), bytemuck::cast_slice(&signs))
-                    .unwrap();
-                let ob = vk.alloc(total * 2, BufferUsage::Readback).unwrap();
-                let mut b = Bindings::new();
-                b.bind(xi, xb.as_ref())
-                    .bind(sw, sb.as_ref())
-                    .bind(out, ob.as_ref());
-                vk.execute(plan.as_ref(), &b).expect("execute");
-                let mut got = vec![0u16; total];
-                vk.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut got))
-                    .unwrap();
-                let differ = got.iter().zip(&want).filter(|(a, b)| a != b).count();
-                assert_eq!(
-                    differ, 0,
-                    "rows={rows} n={n} block={block} inverse={inverse} in_place={in_place}: \
-                     {differ} of {total} values differ from the rounded CPU result"
-                );
-            }
-        }
-    }
-}
-
 /// The pq2_0m attention block's geometry in [`pq2_0m_attention_block`]: query heads, KV heads,
-/// head width, rotated width, and the K and V rotation widths (`AttnRot` at this head width).
-const PQ2_ATTN: (usize, usize, usize, usize, usize, usize) = (4, 2, 128, 64, 128, 64);
+/// head width and rotated width.
+const PQ2_ATTN: (usize, usize, usize, usize) = (4, 2, 128, 64);
+
+/// The K and V rotation widths the seam picks for [`PQ2_ATTN`]'s heads with pq2_0m on both sides.
+fn pq2_attn_rot() -> (usize, usize) {
+    let (nh, nkv, hd, _) = PQ2_ATTN;
+    let mut cfg = infr_llama::Config::default();
+    cfg.n_layer = 1;
+    cfg.n_head = nh;
+    cfg.n_kv = nkv;
+    cfg.head_dim = hd;
+    let rot = infr_llama::seam::attn_rot(&cfg, DType::Pq2_0m, DType::Pq2_0m, 0)
+        .expect("a pq2_0m session rotates this head width");
+    (
+        rot.k_block.expect("a quantized K side rotates"),
+        rot.v_block.expect("a quantized V side rotates"),
+    )
+}
 
 /// Most attention output error the rotated pq2_0m block on Vulkan may show against the CPU in
 /// [`pq2_0m_rotated_attention_vulkan_tracks_cpu`]: the f16 Q, the f16 cache read, and the K codes
@@ -9375,7 +9308,8 @@ const PQ2_K_CODE_FLIPS_MAX: f64 = 1e-4;
 /// One pq2_0m attention block as the seam runner builds it for a session that names pq2_0m on
 /// both sides (`infr_llama::seam`'s `AttnRot`), over `rows` rows at position `pos` of caches of
 /// `cap` rows: K normed, roped and, with `rotate`, rotated in f32 and written; V rotated and
-/// written; Q normed and roped to f16 and rotated there; the attention over the cache's first
+/// written; Q normed, roped and rotated in f32 and cast to f16 once (fused into f16 when not
+/// rotated); the attention over the cache's first
 /// `pos + rows` rows; its output rotated back. The inputs depend on `pos`, so successive calls
 /// write different rows. Returns the attention output.
 fn pq2_0m_attention_block(
@@ -9389,7 +9323,8 @@ fn pq2_0m_attention_block(
     rows: usize,
     rotate: bool,
 ) -> Vec<f32> {
-    let (nh, nkv, hd, rope_dim, kblk, vblk) = PQ2_ATTN;
+    let (nh, nkv, hd, rope_dim) = PQ2_ATTN;
+    let (kblk, vblk) = pq2_attn_rot();
     let f16d = |n| TensorDesc::new(vec![n], DType::F16);
     let pq = |n| TensorDesc::new(vec![n], DType::Pq2_0m);
     let mut g = Graph::new();
@@ -9451,22 +9386,54 @@ fn pq2_0m_attention_block(
             pos: pos as u32,
         });
     }
-    g.push(Op::QkNormRope {
-        x: qx,
-        weight: qw,
-        positions,
-        dst: q16,
-        rows: rows as u32,
-        n_head: nh as u32,
-        head_dim: hd as u32,
-        rope_dim: rope_dim as u32,
-        theta: 1e7,
-        eps: 1e-6,
-        freq_factors: None,
-        x_stride: 0,
-    });
     if rotate {
-        g.push(had(q16, ks, rows * nh, kblk));
+        g.push(Op::QkNorm {
+            x: qx,
+            weight: Some(qw),
+            dst: qx,
+            rows: rows as u32,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            eps: 1e-6,
+            x_stride: 0,
+        });
+        g.push(Op::Rope {
+            x: qx,
+            positions,
+            dst: qx,
+            rows: rows as u32,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: rope_dim as u32,
+            theta: 1e7,
+            freq_factors: None,
+            x_stride: 0,
+            neox: true,
+            backward: false,
+        });
+        g.push(had(qx, ks, rows * nh, kblk));
+        g.push(Op::Copy {
+            src: qx,
+            src_off: 0,
+            dst: q16,
+            dst_off: 0,
+            n: (rows * nh * hd) as u32,
+        });
+    } else {
+        g.push(Op::QkNormRope {
+            x: qx,
+            weight: qw,
+            positions,
+            dst: q16,
+            rows: rows as u32,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: rope_dim as u32,
+            theta: 1e7,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+        });
     }
     g.push(Op::Attention {
         q: q16,

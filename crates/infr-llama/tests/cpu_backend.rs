@@ -6617,12 +6617,16 @@ fn pq2_0m_kv_prefill_tracks_the_fork(model_path: PathBuf, vulkan: bool) {
 }
 
 /// The pq2_0m KV cache on `model_path` against the fork's f16 row ([`pq2_0m_fork_rows`]): infr's
-/// pq2_0m row may sit no further from it than the fork's own pq2_0m row does, plus
-/// [`PQ2_0M_FORK_KL_SLACK`] times infr's f16 distance from the fork. For a model whose two pq2_0m
-/// rows are too far apart to compare with each other: on gemma-4-E2B the fork's rotated and
-/// unrotated rows sit as far from each other as from its f16 row, so the row they would be held to
-/// is noise. A rotation applied to K and not to Q, or at different widths on the two, scrambles the
-/// attention scores and lands far past the bound.
+/// pq2_0m row may sit no further from it than either of the fork's pq2_0m rows (rotated and not),
+/// plus [`PQ2_0M_FORK_KL_SLACK`] times infr's f16 distance from the fork. For a model whose rows
+/// cannot be held to the fork's pq2_0m row: on gemma-4-E2B infr's rotated row sits far nearer the
+/// f16 row than the fork's does, and far from the fork's pq2_0m row (plan 28, S6).
+///
+/// What this catches is a rotation that breaks attention, such as Q and K rotated at different
+/// widths or one of them not at all, which scrambles the scores and lands far past the bound. It
+/// cannot tell infr's rotation on from off, or from rotating only one kind of layer: on
+/// gemma-4-E2B all four sit inside the bound (plan 28, S6). Which layers rotate at which width is
+/// held by the seam's `pq2_0m_rotates_each_layer_at_its_own_head_width`.
 fn pq2_0m_kv_prefill_stays_as_near_f16_as_the_fork(model_path: PathBuf, vulkan: bool) {
     let mut _tlk = test_serial_lock();
     let Some(r) = pq2_0m_fork_rows(&model_path, vulkan) else {
@@ -6632,10 +6636,10 @@ fn pq2_0m_kv_prefill_stays_as_near_f16_as_the_fork(model_path: PathBuf, vulkan: 
     let fork = next_token_kl(&r.fork_f16, &r.fork_rot);
     let fork_norot = next_token_kl(&r.fork_f16, &r.fork_norot);
     let got = next_token_kl(&r.fork_f16, &r.ours);
-    let ceiling = fork + PQ2_0M_FORK_KL_SLACK * base;
+    let ceiling = fork.min(fork_norot) + PQ2_0M_FORK_KL_SLACK * base;
     eprintln!(
         "{} ({} tokens, {}): KL(fork f16 || infr pq2_0m) {got:.3e}; the fork's pq2_0m {fork:.3e}, \
-         without rotation {fork_norot:.3e}; ceiling {ceiling:.3e} = the fork's + \
+         without rotation {fork_norot:.3e}; ceiling {ceiling:.3e} = the nearer of the two + \
          {PQ2_0M_FORK_KL_SLACK} x infr-vs-fork f16 {base:.3e}",
         model_path.display(),
         r.tokens,

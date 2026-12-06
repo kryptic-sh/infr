@@ -3839,11 +3839,6 @@ impl MetalBackend {
             } => {
                 infr_core::graph::check_hadamard(g, op)
                     .map_err(|e| Error::Unsupported(format!("metal {e}")))?;
-                if g.desc(x).dtype != DType::F32 {
-                    return Err(Error::Unsupported(
-                        "metal Op::Hadamard: only the F32 build exists, no F16 one".into(),
-                    ));
-                }
                 let (rows, n, block) = (rows as usize, n as usize, block as usize);
                 let blocks = rows * n / block;
                 let blocks_u32 = u32::try_from(blocks).map_err(|_| {

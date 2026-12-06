@@ -3,24 +3,16 @@
 // of the `rows * n` input, held whole in shared memory. Forward: dst = H±·(signs ⊙ x); inverse:
 // dst = signs ⊙ H±·x. The butterfly runs the stages and pairs in the order the op's doc fixes,
 // so the result is the CPU backend's bit for bit. Each workgroup reads its block before any of
-// it is written, so `dst` may be `x`. -DIO_F16 builds the f16 `x`/`dst` form: each value is
-// widened to f32 for the transform and rounded to f16 on the store.
-#ifdef IO_F16
-#extension GL_EXT_shader_16bit_storage : require
-#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
-#define IO_T float16_t
-#else
-#define IO_T float
-#endif
+// it is written, so `dst` may be `x`.
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 // `infr_core::graph::HADAMARD_MAX_BLOCK`: the host refuses a wider block.
 #define HADAMARD_MAX_BLOCK 4096
 
 layout(push_constant) uniform PC { uint n; uint block; uint inverse; uint blocks; } pc;
-layout(binding = 0) readonly buffer XB { IO_T x[]; };
+layout(binding = 0) readonly buffer XB { float x[]; };
 layout(binding = 1) readonly buffer SB { float signs[]; };
-layout(binding = 2) buffer DB { IO_T dst[]; };
+layout(binding = 2) buffer DB { float dst[]; };
 
 shared float hadamard_s[HADAMARD_MAX_BLOCK];
 
@@ -34,7 +26,7 @@ void main() {
     // Where this block sits in its row, which picks its slice of `signs`.
     uint col = (blk % (pc.n / pc.block)) * pc.block;
     for (uint i = tid; i < pc.block; i += 256u) {
-        float v = float(x[base + i]);
+        float v = x[base + i];
         hadamard_s[i] = pc.inverse != 0u ? v : v * signs[col + i];
     }
     barrier();
@@ -51,6 +43,6 @@ void main() {
     }
     for (uint i = tid; i < pc.block; i += 256u) {
         float v = hadamard_s[i];
-        dst[base + i] = IO_T(pc.inverse != 0u ? v * signs[col + i] : v);
+        dst[base + i] = pc.inverse != 0u ? v * signs[col + i] : v;
     }
 }

@@ -14,7 +14,7 @@
 //! cargo test -p infr-llama --test synthetic_gemma4 -- --include-ignored   # + Vulkan
 //! ```
 
-use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+use infr_testkit::gguf::{Fill, Gemma4Shape, SyntheticModel, TempGguf, TensorSpec};
 
 const N_LAYER: usize = 6;
 /// `attention.shared_kv_layers`: layers `N_LAYER - SHARED..` read an earlier layer's cache.
@@ -38,104 +38,20 @@ const PROMPT: &[u32] = &[3, 11, 5, 40, 27, 8, 61, 14, 33, 20];
 /// The tensors llama.cpp treats as optional on a layer that shares its KV.
 const SHARED_OPTIONAL: [&str; 3] = ["attn_k", "attn_v", "attn_k_norm"];
 
-fn token_text(id: u32) -> char {
-    char::from(b'!' + u8::try_from(id).expect("a vocab id"))
-}
-
 /// The model with the K/V tensors on every layer, shared or not.
 fn gemma4_model() -> SyntheticModel {
-    let k = |key: &str| format!("gemma4.{key}");
-    let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
-    let meta = vec![
-        (
-            "general.architecture".to_string(),
-            Meta::Str("gemma4".to_string()),
-        ),
-        u("block_count", N_LAYER),
-        u("context_length", 64),
-        u("embedding_length", NE),
-        u("feed_forward_length", NFF),
-        u("attention.head_count", N_HEAD),
-        u("attention.head_count_kv", N_KV),
-        u("attention.key_length", HD),
-        u("attention.value_length", HD),
-        u("attention.key_length_swa", HD_SWA),
-        u("attention.value_length_swa", HD_SWA),
-        u("rope.dimension_count", HD),
-        u("rope.dimension_count_swa", HD_SWA),
-        (k("rope.freq_base"), Meta::F32(1.0e6)),
-        (k("rope.freq_base_swa"), Meta::F32(1.0e4)),
-        (k("attention.layer_norm_rms_epsilon"), Meta::F32(1.0e-6)),
-        u("attention.sliding_window", WINDOW),
-        (
-            k("attention.sliding_window_pattern"),
-            Meta::BoolArr(SWA.to_vec()),
-        ),
-        u("attention.shared_kv_layers", SHARED),
-        (k("final_logit_softcapping"), Meta::F32(30.0)),
-        // The minimum tokenizer `build_tokenizer` accepts; the tests hand token ids to the seam.
-        (
-            "tokenizer.ggml.model".to_string(),
-            Meta::Str("gpt2".to_string()),
-        ),
-        (
-            "tokenizer.ggml.tokens".to_string(),
-            Meta::StrArr(
-                (0..VOCAB as u32)
-                    .map(|i| token_text(i).to_string())
-                    .collect(),
-            ),
-        ),
-        (
-            "tokenizer.ggml.merges".to_string(),
-            Meta::StrArr(Vec::new()),
-        ),
-        ("tokenizer.ggml.eos_token_id".to_string(), Meta::U32(2)),
-        (
-            "tokenizer.ggml.add_bos_token".to_string(),
-            Meta::Bool(false),
-        ),
-    ];
-    // Proportional RoPE on the full layers: the first half of the pairs rope, the rest stand
-    // still, as in the shipped files.
-    let rope_freqs: Vec<f32> = (0..HD / 2)
-        .map(|p| if p < HD / 4 { 1.0 } else { 1.0e30 })
-        .collect();
-    let mut tensors = vec![
-        TensorSpec::new("token_embd.weight", vec![NE, VOCAB], Fill::Rand(0.5)),
-        TensorSpec::new("output_norm.weight", vec![NE], Fill::Gain),
-        TensorSpec::new("rope_freqs.weight", vec![HD / 2], Fill::Exact(rope_freqs)),
-    ];
-    let w = |l: usize, name: &str, shape: Vec<usize>, fill: Fill| {
-        TensorSpec::new(format!("blk.{l}.{name}.weight"), shape, fill)
-    };
-    for (l, &swa) in SWA.iter().enumerate() {
-        let hd = if swa { HD_SWA } else { HD };
-        for norm in [
-            "attn_norm",
-            "ffn_norm",
-            "post_attention_norm",
-            "post_ffw_norm",
-        ] {
-            tensors.push(w(l, norm, vec![NE], Fill::Gain));
-        }
-        tensors.push(w(l, "attn_q", vec![NE, N_HEAD * hd], Fill::Rand(0.3)));
-        tensors.push(w(l, "attn_k", vec![NE, N_KV * hd], Fill::Rand(0.3)));
-        tensors.push(w(l, "attn_v", vec![NE, N_KV * hd], Fill::Rand(0.3)));
-        tensors.push(w(l, "attn_q_norm", vec![hd], Fill::Gain));
-        tensors.push(w(l, "attn_k_norm", vec![hd], Fill::Gain));
-        tensors.push(w(l, "attn_output", vec![N_HEAD * hd, NE], Fill::Rand(0.2)));
-        tensors.push(w(l, "ffn_gate", vec![NE, NFF], Fill::Rand(0.2)));
-        tensors.push(w(l, "ffn_up", vec![NE, NFF], Fill::Rand(0.2)));
-        tensors.push(w(l, "ffn_down", vec![NFF, NE], Fill::Rand(0.2)));
-        tensors.push(w(
-            l,
-            "layer_output_scale",
-            vec![1],
-            Fill::Exact(vec![0.5 + 0.1 * l as f32]),
-        ));
-    }
-    SyntheticModel { meta, tensors }
+    infr_testkit::gguf::gemma4(&Gemma4Shape {
+        swa: SWA.to_vec(),
+        shared: SHARED,
+        ne: NE,
+        n_head: N_HEAD,
+        n_kv: N_KV,
+        hd: HD,
+        hd_swa: HD_SWA,
+        nff: NFF,
+        vocab: VOCAB,
+        window: WINDOW,
+    })
 }
 
 fn is_shared(l: usize) -> bool {

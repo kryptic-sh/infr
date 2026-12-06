@@ -358,7 +358,7 @@ what the fork has and infr does not, in slices.
     (`kv_session_fmts`), and `Op::WriteKv` / `Op::Attention` on a pq2_0m cache
     return `Unsupported` (`kv_fmt_has_kernels` in `infr-metal`'s `exec.rs`).
     Porting it is a `writekv_pq2_0m` and a `dequant_pq2_0m_f16` kernel beside
-    the turbo ones, plus `Op::Hadamard`'s F16 build (`hadamard_f32` only today).
+    the turbo ones (`Op::Hadamard` already has its f32 `hadamard_f32`).
   - **No rotation for DeepSeek.** The reference rotates MLA's and V4's caches
     too; infr refuses pq2_0m on `deepseek2` / `deepseek4` instead.
   - **The `KV Pq2_0m write and attend` golden in `op_hashes` was blessed on
@@ -367,6 +367,21 @@ what the fork has and infr does not, in slices.
     systems and that is the bug, not the golden.
   - **Not decode-replayed on Vulkan:** pq2_0m forces static decode
     (`kv_forces_static`), like the q4/q5/turbo caches.
+  - **The fork's gemma-4-E2B pq2_0m row is unexplained.** It sits KL 5.00e-2
+    from the fork's f16 row with its rotation on and 1.28e-2 with it off, where
+    infr's rows sit 2.7e-3 to 4.1e-3 from it whichever layers rotate (plan 28 S6
+    has the table). Not investigated: the fork's per-cache rotation on gemma4's
+    KV-sharing layers is the first place to look. Until it is explained, gemma4
+    cannot verify the per-layer rotation end to end; the graph-level
+    `pq2_0m_rotates_each_layer_at_its_own_head_width` does.
+  - **The CPU's `Op::Copy` writes into what an earlier op left.** Every other op
+    replaces its `dst` with a vector of its own output's length, so a Copy into
+    a scratch tensor that a narrower op wrote last runs past the end and panics.
+    No graph the runner builds does that today. A diagnostic that rotated only
+    gemma4's full layers did: an unrotated window layer's `QkNormRope` left
+    `q16` narrow, and the next full layer's f32-Q cast copied a wider row into
+    it. Growing `dst` to `dst_off + n` in the Copy arm fixes it, if a graph ever
+    needs it.
 - **`prism.hadamard` beyond plan 28 S2b** (S2a and S2b run it on `qwen35`, with
   tolerance rows for Ternary-Bonsai-2-2B and the `Op::Hadamard` butterfly):
   - **Metal never ran it.** `hadamard_f32` (`elementwise_norms.metal`) was
@@ -465,6 +480,42 @@ fork gives; no warning is printed. A refusal or warning would need a signal for
 which models it breaks (it does not follow from the head width), so none is
 planned.
 
+### B-PQ2_0M-VULKAN-TWO-WIDTHS — gemma4's rotated pq2_0m is wrong on Vulkan when both layer kinds rotate (2026-12-06)
+
+**Kind:** defect, open, blocks plan 28 S6. On gemma-4-E2B `Q4_K_M` (1395-token
+prompt, KL of the last row's next-token distribution from the fork's f16 row),
+Vulkan matches the CPU while only one kind of layer rotates and is far off once
+both do. Deterministic: two runs gave the same figure to four digits.
+
+| infr's rotation       |     CPU | RX 7900 XTX | iGPU (RDNA2) |
+| --------------------- | ------: | ----------: | -----------: |
+| off                   | 4.10e-3 |     4.62e-3 |              |
+| window layers only    | 2.73e-3 |     1.81e-3 |              |
+| full layers only      | 3.22e-3 |     3.09e-3 |              |
+| both, Q f16 (old)     | 2.97e-3 |     2.84e-2 |      3.71e-3 |
+| both, Q f32 (current) | 2.97e-3 |       0.281 |      1.62e-2 |
+
+"Q f16" rounds Q to f16 in `QkNormRope` and rotates it there (the f16
+`Op::Hadamard` build); "Q f32" keeps it f32 through QkNorm, Rope and the
+rotation and casts once (`Op::Copy` to `q16`). The CPU does not move between
+them, as it should not.
+
+**Ruled out, each CPU against Vulkan on the XTX at about 1e-6:**
+
+- Q's QkNorm, in-place f32 NEOX `Op::Rope` with gemma4's frequency factors at 8
+  heads of 256 and 512, 64 to 1024 rows.
+- Both kinds' Q chains (QkNorm, Rope, `Op::Hadamard` at 256 and 512) in one
+  graph, in either order, on separate buffers and on one shared scratch buffer.
+- `store_f16` (the f32 to f16 `Op::Copy`) splits a grid past 65535 workgroups
+  (`dispatch_wide`); the RoPE table is keyed by theta and width; the rotation
+  sign vectors are uploaded and bound in the same order.
+
+**Not tried:** a per-layer dump of the model's hidden state, CPU against Vulkan,
+to find the first layer that moves; the K and V sides (both kinds write their
+pq2_0m caches from f32 when both rotate, from the f16 scratch when that kind
+does not); the window ring's wrapped write. `INFR_UBATCH` did not reach the
+test's model config, so the prefill chunking was not varied.
+
 ### B-PQ2_0M-BOUNDS — what a pq2_0m GPU run may be held to; waits on plan 23 (2026-12-06)
 
 **Kind:** waits on plan 23. The owner decided on 2026-12-06 that plan 23 (per-op
@@ -483,11 +534,9 @@ caches on both GPUs, one K block's scale one f16 ulp apart, attention within
 1.1e-3, in a prefill, a chunked prefill and a one-row decode over 1001 rows).
 The fork check runs on Ternary-Bonsai-2-2B only (at most 6.07e-4 against 1.11e-3
 on the CPU, the RX 7900 XTX and the iGPU). The two-width check on gemma-4-E2B
-(`pq2_0m_kv_prefill_with_two_head_widths_stays_near_f16`) measured KL from the
-fork's f16 row 2.97e-3 on the CPU, 3.71e-3 on the iGPU and 2.84e-2 on the RX
-7900 XTX at its defaults, against the fork's own pq2_0m 5.00e-2; the RX 7900
-XTX's tenfold gap over the CPU is likely the coopmat first-row effect below, not
-confirmed. The V-only check runs on Ternary-Bonsai-2-2B with the 0.93 floor
+(`pq2_0m_kv_prefill_with_two_head_widths_stays_near_f16`) fails on Vulkan when
+both of gemma4's layer kinds rotate (`B-PQ2_0M-VULKAN-TWO-WIDTHS`). The V-only
+check runs on Ternary-Bonsai-2-2B with the 0.93 floor
 (`gpu_seam_kv_pq2_0m_v_tracks_cpu`: 0.9991 on the RX 7900 XTX, 0.9984 on the
 iGPU).
 
@@ -528,9 +577,10 @@ KL 5.9e-2 at pq2_0m against 2.1e-7 with `INFR_NO_COOPMAT=1`, whose Q2_0 prefill
 takes the f32 per-row `native_q2_0`. The CPU reference with every Linear's
 activation rounded to f16 to nearest reproduces only 1.7e-6 there; truncated
 toward zero it reproduces the RX 7900 XTX's first rows on that prompt to three
-digits (`B-COOPMAT-F16-RTZ`). The fork computes K and V from Q8_0-quantized
-activations on its CPU (`ggml_vec_dot_q2_0_q8_0`), so it does not compute them
-from f32 either.
+digits. The operands do round to nearest; the candidate is the device's
+multiply-add instead (`B-COOPMAT-NEG-ZERO-PRODUCT`). The fork computes K and V
+from Q8_0-quantized activations on its CPU (`ggml_vec_dot_q2_0_q8_0`), so it
+does not compute them from f32 either.
 
 **The same mechanism across KV formats** (Ternary-Bonsai-2-2B, prompt 0, RX 7900
 XTX, KL from the CPU reference at prefill positions 0, 1 and 2; q4v and turbo3v
@@ -598,27 +648,57 @@ coopmat tier falls to the per-row `native_q2_0`) for users who want exact K and
 V projections. Not built: the owner kept the fast paths, and its speed cost at
 pp512 and 16k depth was not measured.
 
-### B-COOPMAT-F16-RTZ — the RX 7900 XTX's coopmat GEMMs seem to truncate activations to f16 (2026-12-06)
+### B-COOPMAT-NEG-ZERO-PRODUCT — the RX 7900 XTX's coopmat multiply biases a sum with a negative-times-zero product toward −∞ (2026-12-06)
 
-**Kind:** suspected accuracy defect, needs confirming at the shader. The
-cooperative-matrix prefill GEMMs convert each f32 activation to f16
-(`float16_t(a[...])` in `native_gemm.comp`, and the same staging in
-`native_gemm_warp.comp` and `gemm_proj*.comp`). No shader declares
-`RoundingModeRTE` (`math.glsl`; `spirv.rs` can add it where the device reports
-`shaderRoundingModeRTEFloat16`), so the conversion's rounding is the driver's.
-On Ternary-Bonsai-2-2B with a pq2_0m cache, prompt 0, the CPU reference with
-every coopmat-path Linear's activation truncated toward zero reproduced the RX
-7900 XTX's first two positions (AMD proprietary driver 2.0.353) to three digits:
-KL max 5.863e-2 against 5.888e-2, mean 3.018e-2 against 3.053e-2, cosine
-0.987137 against 0.98712, logit deviation 5.448e-2 against 5.463e-2. Rounded to
-nearest it gave KL 1.7e-6. Truncation biases every operand toward zero, which
-the pq2_0m quantizer turns into code flips (`B-PQ2_0M-BOUNDS`), and it reaches
-every model's Float run on that device, scored today under its Float row.
+**Kind:** suspected accuracy effect, in the device's multiply-add, not in infr's
+code; open. Replaces the earlier suspicion that the cooperative-matrix prefill
+GEMMs truncate their f16 operands, which a one-op test refuted.
 
-To do: confirm with a one-op test (a coopmat GEMM against the CPU on inputs
-whose f16 rounding and truncation differ), then either declare `RoundingModeRTE`
-for f16 where supported or round in the shader before the conversion, and
-re-measure the Float rows it moves. RADV and the iGPU were not checked.
+**What was measured** (AMD proprietary driver 2.0.353, RX 7900 XTX at its
+defaults; `crates/infr-vulkan/tests/f16_operand_rounding.rs` on the
+`bonsai/coopmat-f16-rte` branch, not merged). A prefill `Op::Linear` on an
+identity weight, int8 tiers off, through `gemm_proj` (F16),
+`native_gemm_warp_*_n128_ag` after `store_f16` (Q8_0, Q4_0) and
+`native_gemm_q2_0` (Q2_0):
+
+- **The f16 operands round to nearest even.** Activations a quarter, a half and
+  three quarters of an f16 ulp above an f16 value come out rounded to nearest
+  over the normal range, ties to even included, not truncated.
+- **A negative activation times a zero weight pulls the f32 result one step
+  toward −∞.** All four formats fail the same 2106 of 8192 elements, and
+  f16-exact inputs fail exactly as rounded ones do, so the conversion is not the
+  cause. Rows of positives and zeros are exact; any negative entry meeting the
+  identity's zero weights moves the output down: 32 comes out 31.999998 and −1
+  as −1.0000001 (one f32 ulp), a 2^-24 result comes out 2^-38 low. The two
+  exceptions first reported (a result one f32 ulp below a power of two, f16
+  subnormal results slightly off) are this one effect.
+- **Without the cooperative-matrix tier, and on the iGPU** (no f16 cooperative
+  matrices), the operands stay f32 and every output is the input, bit for bit.
+
+**Why it matters:** Ternary Bonsai weights are mostly zero, so nearly every
+Linear output on that device is a sum with negative-times-zero products in it. A
+one-step bias toward −∞ in every Linear of every layer is the candidate for the
+first-row gap `B-PQ2_0M-BOUNDS` describes (KL 5.9e-2 at pq2_0m with the coopmat
+tier, 2.1e-7 without), which a CPU reference truncating its Linear inputs
+reproduced to three digits on one prompt. Truncation and this bias both move
+results toward one side; the CPU emulation of this effect has not been run.
+
+**The conversion sites** were classified by a read-only pass (every `float16_t`,
+`f16vec`, coopmat and pack site in `crates/infr-vulkan/shaders`, and the
+`with_rte_f16` patch's reach); the coder has not checked its citations. Its
+findings: every staging conversion is a plain cast with the driver's default
+rounding unless `arm_f16_rounding` patched the module, which it does only on a
+device that reports `shaderRoundingModeRTEFloat16` and truncates normal values
+in its `store_f16` probe; no site scales an activation before the cast.
+
+**Still to do:**
+
+- Confirm it is the −0 product: the same test with weights of −0 (a positive
+  activation times −0 is also −0).
+- Emulate it in the CPU reference and see whether it reproduces the Bonsai
+  first-row gap, then measure its effect per model.
+- Decide, for plan 23, whether the emulated reference models it.
+- Check RADV and other RDNA3 drivers; only the AMD proprietary driver was run.
 
 ### B-BITNET-TL2-ID-CLASH — BitNet's `TL2` shares type id 42 with `Q2_0` (2026-12-06)
 

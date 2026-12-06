@@ -2017,11 +2017,11 @@ fn kv_rows_whole_blocks(cfg: &Config, block: usize) -> bool {
 /// TurboQuant (turbo2/3/4) is infr's own format with its own rotation and has no reference here, so
 /// a turbo side beside a pq2_0m one is not rotated again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct AttnRot {
+pub struct AttnRot {
     /// The rotation width of Q and K, when the K cache is quantized.
-    pub(crate) k_block: Option<usize>,
+    pub k_block: Option<usize>,
     /// The rotation width of V and the attention output, when the V cache is quantized.
-    pub(crate) v_block: Option<usize>,
+    pub v_block: Option<usize>,
 }
 
 /// The V rotation width (`n_rot_v` in the reference, which also tried and rejected the widest).
@@ -2032,18 +2032,20 @@ fn attn_rot_named(k_fmt: DType, v_fmt: DType) -> bool {
     k_fmt == DType::Pq2_0m || v_fmt == DType::Pq2_0m
 }
 
-/// Layer `l`'s head width when the reference rotates that layer's cache: a multiple of
-/// [`ATTN_ROT_V_BLOCK`], as is the model's full-attention head width, which the reference also
-/// checks (`hparams.n_embd_head_k() % 64`). Within each of a model's caches the width is uniform
-/// (see [`AttnRot`]), so the reference's `n_embd_head_k_all` is this layer's width.
+/// Layer `l`'s head width when that layer's cache rotates. The reference gates every cache on the
+/// first layer's head width (`hparams.n_embd_head_k() % 64` for K and `n_embd_head_v() % 64` for
+/// V, both defaulting to `il = 0`, a window layer on gemma4); infr's K and V heads are equally
+/// wide, so one check serves both. Within each cache the width is uniform (see [`AttnRot`]), so
+/// the reference's `n_embd_head_k_all` is this layer's width. Infr also requires that width to be a
+/// multiple of [`ATTN_ROT_V_BLOCK`], which the reference assumes rather than checks.
 fn attn_rot_head_dim(cfg: &Config, l: usize) -> Option<usize> {
     let hd = cfg.layer_head_dim(l);
-    (hd.is_multiple_of(ATTN_ROT_V_BLOCK) && cfg.head_dim.is_multiple_of(ATTN_ROT_V_BLOCK))
+    (hd.is_multiple_of(ATTN_ROT_V_BLOCK) && cfg.layer_head_dim(0).is_multiple_of(ATTN_ROT_V_BLOCK))
         .then_some(hd)
 }
 
 /// The attention rotation of layer `l` in a session with these cache formats; see [`AttnRot`].
-pub(crate) fn attn_rot(cfg: &Config, k_fmt: DType, v_fmt: DType, l: usize) -> Option<AttnRot> {
+pub fn attn_rot(cfg: &Config, k_fmt: DType, v_fmt: DType, l: usize) -> Option<AttnRot> {
     if !attn_rot_named(k_fmt, v_fmt) {
         return None;
     }
@@ -8220,8 +8222,9 @@ mod seam_helper_tests {
     /// The attention rotation follows llama.cpp's rule in a session that names pq2_0m: each
     /// quantized side rotates, K at the widest power of two dividing the head width and V at 64; a
     /// head width that is not a multiple of 64 rotates nothing; a sliding-window model's window and
-    /// full layers rotate each at their own width, as the reference's two caches do; a turbo side is
-    /// not rotated again; and without pq2_0m nothing rotates, whatever the formats.
+    /// full layers rotate each at their own width, as the reference's two caches do, gated on the
+    /// first layer's width; a turbo side is not rotated again; and without pq2_0m nothing rotates,
+    /// whatever the formats.
     #[test]
     fn attn_rot_follows_the_reference_rule_when_pq2_0m_is_named() {
         use super::{attn_rot, attn_rot_sign_blocks, attn_rot_sign_len, attn_rot_signs, AttnRot};
@@ -8279,14 +8282,26 @@ mod seam_helper_tests {
         assert_eq!(attn_rot(&mixed, pq, pq, 1), rot(Some(512), Some(64)));
         assert_eq!(attn_rot_sign_blocks(&mixed, pq, pq), vec![64, 256, 512]);
         assert_eq!(attn_rot_sign_len(&mixed), 512);
-        // A window width the rotation cannot tile leaves those layers unrotated, not the others.
-        let odd = Config {
+        // The reference gates every cache on layer 0's width: a first (window) layer the rotation
+        // cannot tile turns it off everywhere.
+        let odd_first = Config {
             head_dim_swa: 96,
             ..mixed.clone()
         };
-        assert_eq!(attn_rot(&odd, pq, pq, 0), None);
-        assert_eq!(attn_rot(&odd, pq, pq, 1), rot(Some(512), Some(64)));
-        assert_eq!(attn_rot_sign_blocks(&odd, pq, pq), vec![64, 512]);
+        for l in 0..2 {
+            assert_eq!(attn_rot(&odd_first, pq, pq, l), None, "layer {l}");
+        }
+        assert!(attn_rot_sign_blocks(&odd_first, pq, pq).is_empty());
+        // A later layer the rotation cannot tile stays unrotated, not the others.
+        let odd_later = Config {
+            swa_window: 512,
+            swa_layers: vec![true, false],
+            head_dim_swa: 128,
+            ..kv_geometry(2, 96)
+        };
+        assert_eq!(attn_rot(&odd_later, pq, pq, 0), rot(Some(128), Some(64)));
+        assert_eq!(attn_rot(&odd_later, pq, pq, 1), None);
+        assert_eq!(attn_rot_sign_blocks(&odd_later, pq, pq), vec![64, 128]);
         // `ggml_gen_hadamard`'s `1.0 / sqrtf(n)`: exact at 64, the double quotient rounded at 128.
         assert_eq!(attn_rot_signs(4, 64), vec![0.125; 4]);
         assert_eq!(

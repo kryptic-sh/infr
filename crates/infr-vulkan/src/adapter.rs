@@ -2058,7 +2058,6 @@ fn lower_op(
                 *n as usize,
                 *block as usize,
                 *inverse,
-                graph.desc(*x).dtype == infr_core::DType::F16,
             )?;
         }
         Op::AttnTemp {

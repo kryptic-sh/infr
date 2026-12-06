@@ -4390,7 +4390,9 @@ pub(crate) fn generate_dense_backend_bound(
                         if let Some(kn) = aw.k_norm {
                             g.push(per_head(k, kn));
                         }
-                        if !nope {
+                        // Ropes exactly when the unrotated paths do: `Op::QkNormRope` whenever
+                        // there is a norm weight, the bare rope on any other layer but a NoPE one.
+                        if aw.k_norm.is_some() || !nope {
                             g.push(Op::Rope {
                                 x: k,
                                 positions,
@@ -4504,52 +4506,40 @@ pub(crate) fn generate_dense_backend_bound(
                     });
                 }
                 // Q: fused QkNorm+RoPE (qwen3/gemma) → f16 `q16`, else RoPE alone (llama) in-place f32.
-                let q_attn = match aw.q_norm {
-                    Some(qn) => {
-                        // Interleaved q+g buffer: skip CopyStrided, QkNormRope reads from qg with stride.
-                        let (q_src, q_stride) = if c.attn_out_gate {
-                            (qg, (nh * 2 * hd) as u32)
-                        } else {
-                            (q, 0)
-                        };
-                        g.push(Op::QkNormRope {
-                            x: q_src,
-                            weight: qn,
-                            positions: q_positions,
-                            dst: q16,
-                            rows: batch as u32,
-                            n_head: nh as u32,
-                            head_dim: hd as u32,
-                            rope_dim: rope_dim as u32,
-                            theta,
-                            eps,
-                            freq_factors: layer_ff,
-                            x_stride: q_stride,
-                        });
-                        q16
-                    }
-                    None if nope => {
-                        // NoPE layer (llama4 global, smollm3): Q is UNROPED — cast the raw f32
-                        // projection into q16 the same way K does above (`Op::Copy`,
-                        // value-preserving; see its doc there). llama4's reference multiplies Q by
-                        // an attention-temperature scale here; it is exactly 1.0 only below
-                        // `Config::faithful_ctx_limit`, which is why the context is capped there.
-                        // smollm3's applies none.
-                        g.push(Op::Copy {
-                            src: q,
+                // A rotated Q stays f32 through its norm, RoPE and rotation, as the reference
+                // rotates it, and is rounded to the f16 scratch once, after the rotation.
+                let q_attn = if let Some(block) = attn_rot(l).and_then(|r| r.k_block) {
+                    if c.attn_out_gate {
+                        // Each head's q half out of the interleaved `[q | gate]` projection.
+                        g.push(Op::CopyStrided {
+                            src: qg,
                             src_off: 0,
-                            dst: q16,
+                            src_stride: (2 * hd) as u32,
+                            dst: q,
                             dst_off: 0,
-                            n: (batch * nh * hd) as u32,
+                            dst_stride: hd as u32,
+                            rows: (batch * nh) as u32,
+                            n: hd as u32,
                         });
-                        q16
                     }
-                    None => {
-                        // llama: Q roped to the f16 scratch (the attention kernels read f16 q).
+                    let per_head = |weight| Op::QkNorm {
+                        x: q,
+                        weight: Some(weight),
+                        dst: q,
+                        rows: batch as u32,
+                        n_head: nh as u32,
+                        head_dim: hd as u32,
+                        eps,
+                        x_stride: 0,
+                    };
+                    if let Some(qn) = aw.q_norm {
+                        g.push(per_head(qn));
+                    }
+                    if aw.q_norm.is_some() || !nope {
                         g.push(Op::Rope {
                             x: q,
                             positions: q_positions,
-                            dst: q16,
+                            dst: q,
                             rows: batch as u32,
                             n_head: nh as u32,
                             head_dim: hd as u32,
@@ -4557,28 +4547,97 @@ pub(crate) fn generate_dense_backend_bound(
                             theta,
                             freq_factors: layer_ff,
                             x_stride: 0,
-                            neox: false,
+                            // `Op::QkNormRope` pairs split-half; the bare rope below does not.
+                            neox: aw.q_norm.is_some(),
                             backward: false,
                         });
-                        // llama4 rope layer: weightless per-head L2-norm on the roped Q.
-                        if let Some(ones) = l2norm {
-                            g.push(Op::QkNorm {
-                                x: q16,
-                                weight: Some(ones),
+                        if let (None, Some(ones)) = (aw.q_norm, l2norm) {
+                            g.push(per_head(ones));
+                        }
+                    }
+                    rotate(&mut g, q, batch * nh, hd, block);
+                    g.push(Op::Copy {
+                        src: q,
+                        src_off: 0,
+                        dst: q16,
+                        dst_off: 0,
+                        n: (batch * nh * hd) as u32,
+                    });
+                    q16
+                } else {
+                    match aw.q_norm {
+                        Some(qn) => {
+                            // Interleaved q+g buffer: skip CopyStrided, QkNormRope reads from qg with stride.
+                            let (q_src, q_stride) = if c.attn_out_gate {
+                                (qg, (nh * 2 * hd) as u32)
+                            } else {
+                                (q, 0)
+                            };
+                            g.push(Op::QkNormRope {
+                                x: q_src,
+                                weight: qn,
+                                positions: q_positions,
                                 dst: q16,
                                 rows: batch as u32,
                                 n_head: nh as u32,
                                 head_dim: hd as u32,
+                                rope_dim: rope_dim as u32,
+                                theta,
                                 eps,
-                                x_stride: 0,
+                                freq_factors: layer_ff,
+                                x_stride: q_stride,
                             });
+                            q16
                         }
-                        q16
+                        None if nope => {
+                            // NoPE layer (llama4 global, smollm3): Q is UNROPED — cast the raw f32
+                            // projection into q16 the same way K does above (`Op::Copy`,
+                            // value-preserving; see its doc there). llama4's reference multiplies Q by
+                            // an attention-temperature scale here; it is exactly 1.0 only below
+                            // `Config::faithful_ctx_limit`, which is why the context is capped there.
+                            // smollm3's applies none.
+                            g.push(Op::Copy {
+                                src: q,
+                                src_off: 0,
+                                dst: q16,
+                                dst_off: 0,
+                                n: (batch * nh * hd) as u32,
+                            });
+                            q16
+                        }
+                        None => {
+                            // llama: Q roped to the f16 scratch (the attention kernels read f16 q).
+                            g.push(Op::Rope {
+                                x: q,
+                                positions: q_positions,
+                                dst: q16,
+                                rows: batch as u32,
+                                n_head: nh as u32,
+                                head_dim: hd as u32,
+                                rope_dim: rope_dim as u32,
+                                theta,
+                                freq_factors: layer_ff,
+                                x_stride: 0,
+                                neox: false,
+                                backward: false,
+                            });
+                            // llama4 rope layer: weightless per-head L2-norm on the roped Q.
+                            if let Some(ones) = l2norm {
+                                g.push(Op::QkNorm {
+                                    x: q16,
+                                    weight: Some(ones),
+                                    dst: q16,
+                                    rows: batch as u32,
+                                    n_head: nh as u32,
+                                    head_dim: hd as u32,
+                                    eps,
+                                    x_stride: 0,
+                                });
+                            }
+                            q16
+                        }
                     }
                 };
-                if let Some(block) = attn_rot(l).and_then(|r| r.k_block) {
-                    rotate(&mut g, q_attn, batch * nh, hd, block);
-                }
                 #[cfg(feature = "mutations")]
                 let (attn_pos, kv_len) = crate::mutation::attention_span(c, start_pos, batch);
                 #[cfg(not(feature = "mutations"))]
@@ -11216,14 +11275,24 @@ mod tests {
     }
 
     /// Delegates to the CPU backend under the backend name `name`, summing the bytes of every
-    /// `KvCache` allocation it is asked for.
+    /// `KvCache` allocation it is asked for and keeping the ops of every graph it compiles.
     struct CountKv<'a> {
         cpu: &'a infr_cpu::CpuBackend,
         name: &'a str,
         kv_bytes: std::sync::atomic::AtomicUsize,
+        compiled: std::sync::Mutex<Vec<Vec<infr_core::graph::Op>>>,
     }
 
-    impl CountKv<'_> {
+    impl<'a> CountKv<'a> {
+        fn new(cpu: &'a infr_cpu::CpuBackend, name: &'a str) -> Self {
+            Self {
+                cpu,
+                name,
+                kv_bytes: 0.into(),
+                compiled: Default::default(),
+            }
+        }
+
         fn count(&self, bytes: usize, usage: infr_core::backend::BufferUsage) {
             if usage == infr_core::backend::BufferUsage::KvCache {
                 self.kv_bytes
@@ -11282,6 +11351,7 @@ mod tests {
             &self,
             graph: &infr_core::graph::Graph,
         ) -> infr_core::error::Result<Box<dyn infr_core::backend::Plan>> {
+            self.compiled.lock().unwrap().push(graph.ops.clone());
             self.cpu.compile(graph)
         }
         fn execute(
@@ -11329,11 +11399,7 @@ mod tests {
         for (name, model, ec, ctx) in cases {
             let (g, cfg) = open_synthetic(&format!("kv-count-{name}"), &model);
             let cpu = infr_cpu::CpuBackend::new();
-            let be = CountKv {
-                cpu: &cpu,
-                name: infr_core::backend::Backend::name(&cpu),
-                kv_bytes: 0.into(),
-            };
+            let be = CountKv::new(&cpu, infr_core::backend::Backend::name(&cpu));
             let embd = std::sync::OnceLock::new();
             let mut slot = None;
             super::generate_dense_backend(
@@ -11444,11 +11510,7 @@ mod tests {
                 crate::seam::kv_ladder_fmts(&cfg, &ec, "cpu", false)
             };
             assert_eq!(priced, (want, want), "{name} pin={pin}: the priced pair");
-            let be = CountKv {
-                cpu: &cpu,
-                name,
-                kv_bytes: 0.into(),
-            };
+            let be = CountKv::new(&cpu, name);
             let embd = std::sync::OnceLock::new();
             let mut slot = None;
             super::generate_dense_backend(
@@ -11525,5 +11587,138 @@ mod tests {
                 "{name}: a forked slot allocates the estimate again"
             );
         });
+    }
+
+    /// A session that names pq2_0m rotates each layer at that layer's own head width, as the
+    /// reference's two caches do on gemma4: K, V, Q and the attention output on a layer that owns
+    /// its cache, Q and the output on one that reads an earlier layer's. A first layer the
+    /// rotation cannot tile turns it off everywhere; a later one leaves only its own kind alone.
+    /// Read off the graphs the CPU compiles, for two prefill chunks and a decode step: each
+    /// attention's rotations are the ones since the attention before it, and the one straight
+    /// after it.
+    #[test]
+    fn pq2_0m_rotates_each_layer_at_its_own_head_width() {
+        use infr_core::graph::Op;
+        use infr_testkit::gguf::Gemma4Shape;
+        let shape = |swa: &[bool], shared, n_kv, hd_swa, hd| Gemma4Shape {
+            swa: swa.to_vec(),
+            shared,
+            ne: 64,
+            n_head: 4,
+            n_kv,
+            hd,
+            hd_swa,
+            nff: 64,
+            vocab: 64,
+            window: 4,
+        };
+        // Per layer, the width it rotates at (K at the widest power of two dividing it, V and the
+        // output at 64), or `None`.
+        let cases = [
+            (
+                "two widths, shared KV",
+                shape(&[true, true, false, true, true, false], 3, 2, 64, 128),
+                vec![Some(64), Some(64), Some(128), Some(64), Some(64), Some(128)],
+            ),
+            // The reference gates every cache on the first layer, a window one here.
+            (
+                "an untileable window width",
+                shape(&[true, true, false], 0, 4, 96, 128),
+                vec![None, None, None],
+            ),
+            (
+                "an untileable full width",
+                shape(&[true, true, false], 0, 4, 64, 96),
+                vec![Some(64), Some(64), None],
+            ),
+        ];
+        let pq = infr_core::budget::parse_kv_dtype("pq2_0m");
+        for (name, shape, want) in cases {
+            let (g, cfg) = open_synthetic("pq2-rot", &infr_testkit::gguf::gemma4(&shape));
+            let mut ec = EngineConfig::default();
+            // Chunks shorter than the prompt, so a chunk starts past position 0.
+            ec.device.ubatch = Some(Q35_FIRST.len() / 2);
+            ec.kv.type_k = pq;
+            ec.kv.type_k_specified = true;
+            ec.kv.type_v = pq;
+            ec.kv.type_v_specified = true;
+            let cpu = infr_cpu::CpuBackend::new();
+            let be = CountKv::new(&cpu, infr_core::backend::Backend::name(&cpu));
+            let embd = std::sync::OnceLock::new();
+            super::generate_dense_backend(
+                &be,
+                &crate::seam::cpu_upload_bind(&cpu),
+                &g,
+                &cfg,
+                &ec,
+                TokenEmbd::new(&embd, &g),
+                None,
+                &Q35_FIRST,
+                2,
+                |_| {},
+                &mut None,
+                32,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{name}: synthetic generation: {e:#}"));
+            let mut rows_seen = std::collections::BTreeSet::new();
+            for ops in be.compiled.lock().unwrap().iter() {
+                // A rotation's (rows, width, block).
+                type Rot = (u32, u32, u32);
+                // (attention rows, head width, its rotations).
+                let mut layers: Vec<(u32, u32, Vec<Rot>)> = Vec::new();
+                let mut pending = Vec::new();
+                for (i, op) in ops.iter().enumerate() {
+                    match *op {
+                        Op::Hadamard { rows, n, block, .. } => {
+                            let after_attention =
+                                i > 0 && matches!(ops[i - 1], Op::Attention { .. });
+                            match layers.last_mut() {
+                                Some(layer) if after_attention => layer.2.push((rows, n, block)),
+                                _ => pending.push((rows, n, block)),
+                            }
+                        }
+                        Op::Attention { rows, head_dim, .. } => {
+                            layers.push((rows, head_dim, std::mem::take(&mut pending)));
+                        }
+                        _ => {}
+                    }
+                }
+                if layers.is_empty() {
+                    continue;
+                }
+                assert!(
+                    pending.is_empty(),
+                    "{name}: rotations past the last attention"
+                );
+                assert_eq!(layers.len(), want.len(), "{name}: attentions in a graph");
+                for (l, ((rows, hd, got), w)) in layers.iter().zip(&want).enumerate() {
+                    let width = if shape.swa[l] { shape.hd_swa } else { shape.hd };
+                    assert_eq!(*hd as usize, width, "{name}: layer {l}'s head width");
+                    let (kv, q) = (rows * shape.n_kv as u32, rows * shape.n_head as u32);
+                    let owns = l < shape.swa.len() - shape.shared;
+                    let mut expect = Vec::new();
+                    if let Some(h) = *w {
+                        if owns {
+                            expect.extend([(kv, h, h), (kv, h, 64)]);
+                        }
+                        expect.extend([(q, h, h), (q, h, 64)]);
+                    }
+                    assert_eq!(got, &expect, "{name}: layer {l}'s rotations");
+                    rows_seen.insert(*rows as usize);
+                }
+            }
+            assert!(
+                rows_seen.contains(&1) && rows_seen.contains(&(Q35_FIRST.len() / 2)),
+                "{name}: the graphs checked, of {rows_seen:?} rows, were not a prefill chunk and \
+                 a decode step"
+            );
+        }
     }
 }

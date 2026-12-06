@@ -201,23 +201,48 @@ blocks.
      every quantized KV side by an orthonormal Sylvester Hadamard matrix when
      the head width is a multiple of 64 (`attn_rot_k` / `attn_rot_v`,
      `llama-kv-cache.cpp`; `build_attn`, `llama-graph.cpp`). infr does it for a
-     session that names pq2_0m (`crate::seam::AttnRot`, one `Op::Hadamard` per
-     site; the f16 build for the Q scratch), per layer: the fork keeps a
-     sliding-window model's window and full layers in two caches
-     (`llama-kv-cache-iswa.cpp`) and rotates each at its own head width,
-     gemma4's at 256 and 512. A turbo side beside a pq2_0m one is not rotated,
-     TurboQuant having its own rotation and no reference here. On gemma-4-E2B
-     `Q4_K_M` the fork's own rotated and unrotated pq2_0m rows sit as far apart
-     as either sits from its f16 row, so that model is held to the fork's f16
-     row instead
-     (`pq2_0m_kv_prefill_with_two_head_widths_stays_near_f16_on_{cpu,vulkan}`:
-     infr's pq2_0m row no further from it than the fork's pq2_0m row, plus four
-     times infr's f16 distance from the fork). A rotated K stays f32 from the
-     projection to the cache write (`QkNorm`, split-half `Rope`, the f32
-     transform), as the fork's does: written from the f16 scratch on Vulkan it
-     sat 1.39e-3 from the fork on Ternary-Bonsai-2-2B instead of 5.87e-4. Fork
-     CPU dumps of a 1258-token prompt (KL of the next-token distribution from
-     the same build's f16 cache; `LLAMA_ATTN_ROT_DISABLE=1` for "off"):
+     session that names pq2_0m (`infr_llama::seam::attn_rot`, one `Op::Hadamard`
+     per site), per layer: the fork keeps a sliding-window model's window and
+     full layers in two caches (`llama-kv-cache-iswa.cpp`) and rotates each at
+     its own head width, gemma4's at 256 and 512, gating both on the first
+     layer's width (`hparams.n_embd_head_k()`, `il = 0`). A turbo side beside a
+     pq2_0m one is not rotated, TurboQuant having its own rotation and no
+     reference here. Which layers rotate at which width is held by
+     `pq2_0m_rotates_each_layer_at_its_own_head_width`, which reads the
+     rotations off the graphs the CPU compiles for a synthetic gemma4 (two
+     widths, KV-sharing layers, an untileable first or later width) over a
+     chunked prefill and a decode step; it goes red with the rotation off, or on
+     only the window or only the full layers.
+
+     No end-to-end check on gemma-4-E2B `Q4_K_M` can tell those apart. KL of the
+     next-token distribution from the fork's f16 row, infr on the CPU:
+
+     | infr's rotation                  |      KL |
+     | -------------------------------- | ------: |
+     | on, every layer at its own width | 2.97e-3 |
+     | off                              | 4.10e-3 |
+     | window layers only (256)         | 2.73e-3 |
+     | full layers only (512)           | 3.22e-3 |
+     | the fork's pq2_0m, rotation on   | 5.00e-2 |
+     | the fork's pq2_0m, rotation off  | 1.28e-2 |
+
+     infr's rows all sit nearer the f16 row than either of the fork's, and
+     infr's rotated row sits far from the fork's rotated one, so on this model
+     infr cannot be held to the fork's pq2_0m row; why the fork's sits that far
+     from its f16 row is not known. The model's test
+     (`pq2_0m_kv_prefill_with_two_head_widths_stays_near_f16_on_{cpu,vulkan}`)
+     holds infr's row no further from the f16 row than the nearer of the fork's
+     two, plus four times infr's f16 distance from the fork. That catches a
+     rotation that breaks attention (Q unrotated against a rotated K measured KL
+     6.18), not a missing one. A rotated K stays f32 from the projection to the
+     cache write (`QkNorm`, split-half `Rope`, the f32 transform), as the fork's
+     does: written from the f16 scratch on Vulkan it sat 1.39e-3 from the fork
+     on Ternary-Bonsai-2-2B instead of 5.87e-4. A rotated Q stays f32 the same
+     way and is rounded to the f16 scratch once, after the transform, where the
+     fused f16 `QkNormRope` store would round it before the transform and again
+     after it. Fork CPU dumps of a 1258-token prompt (KL of the next-token
+     distribution from the same build's f16 cache; `LLAMA_ATTN_ROT_DISABLE=1`
+     for "off"):
 
      | Model                      | pq2_0m, rotation on | pq2_0m, off |
      | -------------------------- | ------------------: | ----------: |

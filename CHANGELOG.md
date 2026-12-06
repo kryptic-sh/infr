@@ -212,13 +212,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and K after RoPE at the widest power of two dividing the head width, V before
   the cache write and the attention output after the attention at 64. A
   sliding-window model's window and full layers rotate each at their own width,
-  as the reference's two caches do (gemma4: 256 and 512). A turbo side beside a
-  pq2_0m one is not rotated: TurboQuant has a rotation of its own. Without the
-  rotation a pq2_0m K cache moved the next-token distribution 30 times further
-  from the fork's on Ternary-Bonsai-2-2B `Q2_0`. A Metal session that names it
-  is refused, and so is a DeepSeek model, whose attention has no rotation in
-  infr. The other quantized KV formats, which the reference rotates too, are not
-  rotated yet (`B-KV-ATTN-ROT`).
+  as the reference's two caches do (gemma4: 256 and 512), unless the first
+  layer's width is not a multiple of 64, which turns it off for every layer as
+  in the reference; `infr_llama::seam::attn_rot` says which layer rotates at
+  which width (`AttnRot`). A turbo side beside a pq2_0m one is not rotated:
+  TurboQuant has a rotation of its own. Without the rotation a pq2_0m K cache
+  moved the next-token distribution 30 times further from the fork's on
+  Ternary-Bonsai-2-2B `Q2_0`. A Metal session that names it is refused, and so
+  is a DeepSeek model, whose attention has no rotation in infr. The other
+  quantized KV formats, which the reference rotates too, are not rotated yet
+  (`B-KV-ATTN-ROT`).
 - **Opt-in `VK_NV_cooperative_vector` MoE expert GEMV (`moe.coopvec`, default
   `false`)**: `native_gemv_id_f16_coopvec.comp` (`native_idm_f16_coopvec`) runs
   the id-indexed expert GEMV over an F16 expert bank with `coopVecMatMulNV`

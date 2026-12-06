@@ -3355,13 +3355,6 @@ pub(crate) fn hadamard_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-/// SPIR-V for `Op::Hadamard` over f16 `x`/`dst` (the f32 transform, rounded on the store).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
-pub(crate) fn hadamard_f16_spv() -> &'static [u32] {
-    const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hadamard_f16.spv"));
-    static S: OnceLock<Vec<u32>> = OnceLock::new();
-    S.get_or_init(|| spv_words(BYTES))
-}
 /// SPIR-V for the position-dependent attention temperature (`Op::AttnTemp`).
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn attn_temp_spv() -> &'static [u32] {

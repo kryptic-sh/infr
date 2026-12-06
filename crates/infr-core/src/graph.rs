@@ -933,9 +933,7 @@ pub enum Op {
     /// `inverse` after it, `dst = signs ⊙ H±·x`. The normalizing `1/√block` is the caller's to
     /// fold into `signs`. Computed as the butterfly: `log2(block)` stages, the pair stride
     /// doubling from 1, each pair `(a, b)` becoming `(a + b, a - b)`, in that order on every
-    /// backend. `dst` may be `x`. `x` and `dst` share a dtype, F32 or F16 (an F16 one is
-    /// widened to f32 for the transform and rounded back on the store). Geometry is checked on the
-    /// host by [`check_hadamard`].
+    /// backend. `dst` may be `x`. Geometry is checked on the host by [`check_hadamard`].
     Hadamard {
         x: TensorId,
         signs: TensorId,
@@ -1687,8 +1685,7 @@ impl Op {
     }
 }
 
-/// The host-side geometry check every backend runs before an [`Op::Hadamard`]: `x` and `dst`
-/// both F32 or both F16 (a backend without an F16 build refuses that itself), F32 `signs`, a
+/// The host-side geometry check every backend runs before an [`Op::Hadamard`]: f32 operands, a
 /// power-of-two `block` of at most [`HADAMARD_MAX_BLOCK`] that divides `n`, `signs` holding `n`
 /// values, and `x` and `dst` holding `rows × n`.
 pub fn check_hadamard(g: &Graph, op: &Op) -> Result<(), String> {
@@ -1715,22 +1712,15 @@ pub fn check_hadamard(g: &Graph, op: &Op) -> Result<(), String> {
         ));
     }
     let total = u64::from(rows) * u64::from(n);
-    let io = g.desc(x).dtype;
-    if !matches!(io, crate::DType::F32 | crate::DType::F16) || g.desc(dst).dtype != io {
-        return Err(format!(
-            "Op::Hadamard: x and dst must both be F32 or both F16, got {io:?} and {:?}",
-            g.desc(dst).dtype
-        ));
-    }
     for (what, t, want) in [
         ("x", x, total),
         ("signs", signs, u64::from(n)),
         ("dst", dst, total),
     ] {
         let d = g.desc(t);
-        if what == "signs" && d.dtype != crate::DType::F32 {
+        if d.dtype != crate::DType::F32 {
             return Err(format!(
-                "Op::Hadamard: signs must be F32, got {:?}",
+                "Op::Hadamard: {what} must be F32, got {:?}",
                 d.dtype
             ));
         }
@@ -3503,10 +3493,10 @@ mod tests {
         };
         assert_eq!(check_hadamard(&g, &op(x, signs, dst, 64, 16)), Ok(()));
         assert_eq!(check_hadamard(&g, &op(x, signs, x, 64, 64)), Ok(()));
-        let f16d = |n| crate::tensor::TensorDesc::new(vec![n], crate::DType::F16);
-        let h = g.internal(f16d(3 * 64));
-        assert_eq!(check_hadamard(&g, &op(h, signs, h, 64, 64)), Ok(()));
-        let h_signs = g.weight(f16d(64));
+        let h = g.internal(crate::tensor::TensorDesc::new(
+            vec![3 * 64],
+            crate::DType::F16,
+        ));
         for (bad, want) in [
             (op(x, signs, dst, 64, 12), "not a power of two"),
             (op(x, signs, dst, 64, 0), "not a power of two"),
@@ -3523,9 +3513,8 @@ mod tests {
             (op(x, signs, dst, 48, 32), "does not divide"),
             (op(x, short, dst, 64, 16), "signs holds 32"),
             (op(x, signs, short, 64, 16), "dst holds 32"),
-            (op(x, signs, h, 64, 16), "must both be F32 or both F16"),
-            (op(h, signs, x, 64, 16), "must both be F32 or both F16"),
-            (op(h, h_signs, h, 64, 16), "signs must be F32"),
+            (op(h, signs, x, 64, 16), "x must be F32"),
+            (op(x, signs, h, 64, 16), "dst must be F32"),
         ] {
             let err = check_hadamard(&g, &bad).expect_err(want);
             assert!(err.contains(want), "{err:?} does not say {want:?}");

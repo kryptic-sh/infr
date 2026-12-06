@@ -24,6 +24,7 @@
 //! Off unless a caller asks for it ([`crate::VulkanBackend::record_op_math`]): a recorder then
 //! reads one bool per dispatch and the adapter one atomic per op.
 
+use crate::recorder::FLASH_KV_TILE;
 use infr_core::graph::{Graph, Op};
 use infr_core::op_math::{
     graph_id, Acc, Act, DispatchTag, Inconsistent, Int8Block, Int8Quant, Int8Variant, KvRead,
@@ -389,6 +390,8 @@ pub(crate) const fn attn_f32(k: KvRead, v: KvRead) -> Precision {
         s: Round::None,
         p: Round::None,
         acc: Acc::F32,
+        q_scaled: false,
+        kv_tile: None,
     }
 }
 
@@ -396,7 +399,7 @@ pub(crate) const fn attn_f32(k: KvRead, v: KvRead) -> Precision {
 pub(crate) const ATTN_F32: Precision = attn_f32(KvRead::Stored, KvRead::Stored);
 
 /// Cooperative-matrix flash attention reading K and V as `k` and `v`: f32 scores, f16
-/// probabilities into P·V.
+/// probabilities into P·V against each [`FLASH_KV_TILE`]-key block's running max.
 pub(crate) const fn attn_flash(k: KvRead, v: KvRead) -> Precision {
     Precision::Attention {
         q: Round::F16,
@@ -405,14 +408,17 @@ pub(crate) const fn attn_flash(k: KvRead, v: KvRead) -> Precision {
         s: Round::None,
         p: Round::F16,
         acc: Acc::F32,
+        q_scaled: false,
+        kv_tile: Some(FLASH_KV_TILE as u32),
     }
 }
 
 /// [`attn_flash`] over K and V as stored.
 pub(crate) const ATTN_FLASH: Precision = attn_flash(KvRead::Stored, KvRead::Stored);
 
-/// The three-pass cooperative-matrix attention: f16 scores stored by Q·Kᵀ, f16 probabilities
-/// stored by the softmax.
+/// The three-pass cooperative-matrix attention: Q scaled and rounded to f16 again by Q·Kᵀ, which
+/// stores f16 scores, and f16 probabilities stored by the softmax. Every dispatch of the op
+/// declares it alike, `attn_pv`'s too, so that the op files one precision.
 pub(crate) const ATTN_SPLIT_F16: Precision = Precision::Attention {
     q: Round::F16,
     k: KvRead::Stored,
@@ -420,6 +426,8 @@ pub(crate) const ATTN_SPLIT_F16: Precision = Precision::Attention {
     s: Round::F16,
     p: Round::F16,
     acc: Acc::F32,
+    q_scaled: true,
+    kv_tile: None,
 };
 
 /// Attention over an f32 Q and exactly decoded K and V, all in f32: multi-head latent attention
@@ -431,6 +439,8 @@ pub(crate) const ATTN_F32_Q: Precision = Precision::Attention {
     s: Round::None,
     p: Round::None,
     acc: Acc::F32,
+    q_scaled: false,
+    kv_tile: None,
 };
 
 /// How an attention kernel reads its K and V when `dt` names the quantized format it decodes
@@ -1166,5 +1176,110 @@ mod tests {
             not_rounding.is_empty(),
             "dispatches of a narrow-storing kernel not marked as rounding: {not_rounding:#?}"
         );
+    }
+
+    /// `src`'s `const uint <name> = <n>u;` for one of `names`, the first it declares.
+    fn declared_width(src: &str, names: &[&str]) -> Option<(String, usize)> {
+        src.lines().find_map(|l| {
+            let rest = l.trim().strip_prefix("const uint ")?;
+            let (name, value) = rest.split_once(" = ")?;
+            let digits: String = value.chars().take_while(char::is_ascii_digit).collect();
+            let n = digits
+                .parse()
+                .ok()
+                .filter(|_| value[digits.len()..].starts_with('u'))?;
+            names.contains(&name).then(|| (name.to_string(), n))
+        })
+    }
+
+    /// Every flash kernel (a shader that includes `attn_flash_softmax.glsl` and loops over blocks
+    /// of keys) holds [`FLASH_KV_TILE`] keys in a block, which is the `kv_tile` [`attn_flash`]
+    /// declares: the CPU's emulation rounds P against the running max of each block of that
+    /// many keys. The include itself fixes no width, so its includers are the ones that hold it.
+    #[test]
+    fn every_flash_kernel_blocks_keys_by_the_declared_tile() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders");
+        let mut flash = Vec::new();
+        for e in std::fs::read_dir(&dir).expect("the shader directory") {
+            let path = e.expect("a shader entry").path();
+            if path.extension().is_none_or(|x| x != "comp") {
+                continue;
+            }
+            let src = std::fs::read_to_string(&path).expect("a readable shader");
+            if !src.contains("#include \"attn_flash_softmax.glsl\"") {
+                continue;
+            }
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            // The split-K combine merges partials: no block of keys.
+            if name == "attn_flash_combine" {
+                continue;
+            }
+            let (var, width) = declared_width(&src, &["BN", "BC"])
+                .unwrap_or_else(|| panic!("{name} declares no block of keys"));
+            assert_eq!(width, FLASH_KV_TILE, "{name}'s {var}");
+            flash.push(name);
+        }
+        flash.sort();
+        assert_eq!(
+            flash,
+            [
+                "attn_flash",
+                "attn_flash_cm2",
+                "attn_flash_own",
+                "attn_flash_partial",
+                "attn_flash_reg",
+                "attn_flash_sg",
+                "attn_flash_warp"
+            ]
+        );
+        assert!(std::fs::read_to_string(dir.join("attn_flash_softmax.glsl"))
+            .expect("the shared softmax")
+            .contains("FLASH_SOFTMAX_ROW"));
+        assert_eq!(
+            declared_width("const uint BN = 64u; // keys", &["BN"]),
+            Some(("BN".into(), 64))
+        );
+        assert_eq!(declared_width("const uint BN = 64;", &["BN"]), None);
+    }
+
+    /// The descriptors say what their kernels do: the flash declaration carries the block width
+    /// and no scaled Q, the three-pass one scales Q and holds a whole row, and the scalar and
+    /// latent-attention ones do neither. Only `attn_qk` and `attn_qk_warp` scale Q into f16.
+    #[test]
+    fn the_attention_declarations_carry_their_kernels_q_scaling_and_block_width() {
+        let fields = |p| match p {
+            Precision::Attention {
+                q_scaled, kv_tile, ..
+            } => (q_scaled, kv_tile),
+            Precision::Linear { .. } => unreachable!("an attention declaration"),
+        };
+        let tile = Some(FLASH_KV_TILE as u32);
+        assert_eq!(fields(ATTN_FLASH), (false, tile));
+        assert_eq!(
+            fields(attn_flash(KvRead::F16Inline, KvRead::Stored)),
+            (false, tile)
+        );
+        assert_eq!(fields(ATTN_SPLIT_F16), (true, None));
+        for scalar in [
+            ATTN_F32,
+            ATTN_F32_Q,
+            attn_f32(KvRead::F16Inline, KvRead::F16Inline),
+        ] {
+            assert_eq!(fields(scalar), (false, None));
+        }
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders");
+        let mut scaling = Vec::new();
+        for e in std::fs::read_dir(&dir).expect("the shader directory") {
+            let path = e.expect("a shader entry").path();
+            if path.extension().is_none_or(|x| x != "comp") {
+                continue;
+            }
+            let src = std::fs::read_to_string(&path).expect("a readable shader");
+            if src.contains("float16_t(float(q[") && src.contains("* pc.scale)") {
+                scaling.push(path.file_stem().unwrap().to_string_lossy().into_owned());
+            }
+        }
+        scaling.sort();
+        assert_eq!(scaling, ["attn_qk", "attn_qk_warp"]);
     }
 }

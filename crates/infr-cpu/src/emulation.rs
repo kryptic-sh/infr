@@ -9,8 +9,10 @@
 //! operand a kernel stages them as), for dense Linears, a routed-expert FFN's router and expert
 //! parts and a lone router; a min-carrying weight's term against the quantizer's stored block
 //! sum ([`MinSum::Stored`], added by the Linear and MoE arms); and the rounding of a KV store's
-//! source. Attention is filed but not yet emulated ([`Emulation::pending`]).
+//! source; and an attention op's Q, K and V (rounded to f16 where the kernel reads them so), its
+//! scores, its probabilities and its online softmax ([`AttnEmu`]).
 
+pub use crate::attn_emu::AttnEmu;
 use crate::linear_tap::{uses_q8_32, ActSim};
 use infr_core::emulate::{self, Unsupported, LO_DIV};
 use infr_core::graph::Graph;
@@ -331,8 +333,10 @@ pub struct Emulation {
     /// One emulation for every Linear (by part) and KV store, ahead of the maps:
     /// [`Self::uniform_by_part`].
     uniform: Option<(HashMap<Part, LinearEmu>, Round)>,
-    /// Attention ops the report filed, which this emulation leaves at f32.
-    pending: Vec<(Phase, u64, u32, &'static str)>,
+    /// Each attention op's emulation.
+    attention: HashMap<OpKey, AttnEmu>,
+    /// The emulation of every attention op, ahead of the map: [`Self::with_attention`].
+    uniform_attention: Option<AttnEmu>,
 }
 
 impl Emulation {
@@ -399,7 +403,20 @@ impl Emulation {
                             }
                         }
                     }
-                    OpRole::Attention => e.pending.push((phase, graph, index, op.name)),
+                    OpRole::Attention => {
+                        let mut declared = op.math.iter().map(|&(_, p, _)| p);
+                        let first = declared
+                            .next()
+                            .ok_or_else(|| unsupported("declared no precision".into()))?;
+                        if declared.any(|p| p != first) {
+                            return Err(unsupported(
+                                "the attention declared two precisions".into(),
+                            ));
+                        }
+                        let a = AttnEmu::from_precision(op.name, first, &op.rounds, &op.kv)
+                            .map_err(unsupported)?;
+                        e.attention.insert((phase, graph, index), a);
+                    }
                 }
             }
         }
@@ -449,10 +466,24 @@ impl Emulation {
         }
     }
 
-    /// The attention ops the report filed, which this emulation leaves at f32 for now:
-    /// `(phase, graph, index, op)`.
-    pub fn pending(&self) -> &[(Phase, u64, u32, &'static str)] {
-        &self.pending
+    /// [`Self::uniform`] and the like, with `attention` emulating every attention op.
+    pub fn with_attention(self, attention: AttnEmu) -> Emulation {
+        Emulation {
+            uniform_attention: Some(attention),
+            ..self
+        }
+    }
+
+    /// How the attention op at `index` of a graph with id `graph`, run in `phase`, is emulated;
+    /// `None` when the report filed no attention there, which a backend about to compute it must
+    /// refuse. A table of [`Self::uniform`] and the like answers [`AttnEmu::F32`] for an op
+    /// [`Self::with_attention`] did not set.
+    pub(crate) fn attention(&self, phase: Phase, graph: u64, index: u32) -> Option<AttnEmu> {
+        match (&self.uniform, self.uniform_attention) {
+            (_, Some(a)) => Some(a),
+            (Some(_), None) => Some(AttnEmu::F32),
+            (None, None) => self.attention.get(&(phase, graph, index)).copied(),
+        }
     }
 
     /// An error naming the first op of `g` (a graph run in `phase`) the report files ops like
@@ -586,6 +617,8 @@ mod tests {
                     s: Round::None,
                     p: Round::None,
                     acc: Acc::F32,
+                    q_scaled: false,
+                    kv_tile: None,
                 }),
                 None,
             ),
@@ -613,7 +646,14 @@ mod tests {
         assert_eq!(e.linear(Phase::Decode, 8, 3, Part::Whole), None);
         assert_eq!(e.kv_source(Phase::Decode, 7, 4), Round::F16);
         assert_eq!(e.kv_source(Phase::Prefill, 7, 4), Round::None);
-        assert_eq!(e.pending(), [(Phase::Decode, 7, 6, "Attention")]);
+        assert_eq!(
+            e.attention(Phase::Decode, 7, 6),
+            Some(AttnEmu {
+                q: Round::F16,
+                ..AttnEmu::F32
+            })
+        );
+        assert_eq!(e.attention(Phase::Prefill, 7, 6), None);
     }
 
     #[test]
@@ -785,8 +825,8 @@ mod tests {
                 );
             }
             assert_eq!(e.kv_source(phase, 3, 9), Round::Bf16);
+            assert_eq!(e.attention(phase, 3, 9), Some(AttnEmu::F32));
         }
-        assert!(e.pending().is_empty());
     }
 
     /// The weight formats of [`run_moe`]'s router and expert banks: the gate bank (gate and up
@@ -1265,5 +1305,117 @@ mod tests {
             let decoded = run_moe(Some(gate_up(MinSum::None)), &[], banks).unwrap();
             assert_eq!(stored != decoded, moves, "{gate:?} gate, {up:?} up");
         }
+    }
+
+    /// A dispatch of the attention at op 6, with `kv` the KV format it read.
+    fn attn_tag(
+        prec: Option<Precision>,
+        rounds: Option<Rounds>,
+        kv: DType,
+        kernel: &'static str,
+    ) -> DispatchTag {
+        DispatchTag {
+            kv: Some(kv),
+            kernel,
+            ..tag(
+                Phase::Prefill,
+                OpRole::Attention,
+                "Attention",
+                6,
+                Part::Whole,
+                prec,
+                rounds,
+            )
+        }
+    }
+
+    fn attn(k: KvRead, p: Round, kv_tile: Option<u32>) -> Precision {
+        Precision::Attention {
+            q: Round::F16,
+            k,
+            v: KvRead::Stored,
+            s: Round::None,
+            p,
+            acc: Acc::F32,
+            q_scaled: false,
+            kv_tile,
+        }
+    }
+
+    /// An attention op's table entry follows its declaration and the roundings its other
+    /// dispatches wrote, and an op that declared two precisions is refused.
+    #[test]
+    fn an_attention_op_is_emulated_as_declared() {
+        let flash = attn(KvRead::F16Inline, Round::F16, Some(64));
+        let r = report(&[attn_tag(Some(flash), None, DType::Q8_0, "attn_flash")]);
+        let e = Emulation::from_report(&r).unwrap();
+        assert_eq!(
+            e.attention(Phase::Prefill, 7, 6),
+            Some(AttnEmu {
+                q: Round::F16,
+                k: Round::F16,
+                p: Round::F16,
+                kv_tile: Some(64),
+                ..AttnEmu::F32
+            })
+        );
+        // The dequantize prepass's scratch rounds the side that reads it as stored.
+        let r = report(&[
+            attn_tag(
+                Some(attn(KvRead::Stored, Round::None, None)),
+                None,
+                DType::Q8_0,
+                "attn_kv",
+            ),
+            attn_tag(None, Some(Rounds::KvDequantF16), DType::Q8_0, "dequant"),
+        ]);
+        let a = Emulation::from_report(&r)
+            .unwrap()
+            .attention(Phase::Prefill, 7, 6)
+            .unwrap();
+        assert_eq!((a.k, a.v), (Round::F16, Round::F16));
+        // Two precisions in one op across a merged report.
+        let r = report(&[
+            attn_tag(
+                Some(attn(KvRead::Stored, Round::None, None)),
+                None,
+                DType::F16,
+                "a",
+            ),
+            attn_tag(Some(flash), None, DType::F16, "b"),
+        ]);
+        let err = Emulation::from_report(&r).unwrap_err();
+        assert!(matches!(err, Refusal::Conflicted(_)), "{err}");
+        // A graph the report filed no attention in has no entry.
+        let e = Emulation::from_report(&report(&[attn_tag(Some(flash), None, DType::F16, "a")]))
+            .unwrap();
+        assert_eq!(e.attention(Phase::Decode, 7, 6), None);
+    }
+
+    /// A multi-head latent attention op declaring a rounding is refused when the table is built.
+    #[test]
+    fn an_mla_op_declaring_a_rounding_is_refused() {
+        let mla = |p| DispatchTag {
+            op: "Mla",
+            ..attn_tag(Some(p), None, DType::F16, "mla")
+        };
+        let f32s = Precision::Attention {
+            q: Round::None,
+            k: KvRead::Stored,
+            v: KvRead::Stored,
+            s: Round::None,
+            p: Round::None,
+            acc: Acc::F32,
+            q_scaled: false,
+            kv_tile: None,
+        };
+        let e = Emulation::from_report(&report(&[mla(f32s)])).unwrap();
+        assert_eq!(e.attention(Phase::Prefill, 7, 6), Some(AttnEmu::F32));
+        let err = Emulation::from_report(&report(&[mla(attn(KvRead::Stored, Round::F16, None))]))
+            .unwrap_err();
+        assert!(
+            matches!(&err, Refusal::Unsupported { why, .. } if why.contains("Mla")),
+            "{err}"
+        );
     }
 }

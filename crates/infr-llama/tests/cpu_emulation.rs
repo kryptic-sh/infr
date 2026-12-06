@@ -11,7 +11,7 @@ use infr_core::op_math::{
     Int8Block, Int8Quant, Int8Variant, MinSum, OpMathReport, Part, QRound, Round, ScaleType,
 };
 use infr_core::DType;
-use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
+use infr_cpu::emulation::{ActEmu, AttnEmu, Emulation, LinearEmu};
 use infr_cpu::linear_tap;
 use infr_llama::seam::{ForcedLogits, ForcedOn, GraphShape, PrefillHead};
 use infr_llama::{EngineConfig, SeamModel};
@@ -123,7 +123,7 @@ fn a_table_that_rounds_nothing_is_the_reference_at_either_graph_shape() {
     let (_f, model) = open("emu-q8", &synthetic_llama(Fill::Quant(DType::Q8_0)));
     let (split_ops, r) = linears(|| reference(&model, no_edit));
     assert!(!r.shape.combined_gu, "the CPU reference fuses nothing");
-    let f32s = || Emulation::uniform(LinearEmu::F32, Round::None);
+    let f32s = || Emulation::uniform(LinearEmu::F32, Round::None).with_attention(AttnEmu::F32);
     let same = emulated(&model, f32s(), r.shape, no_edit, &r).unwrap();
     assert!(same_bits(&same, &r), "an all-f32 table moved the output");
     // The GPU's shape: Q, K and V, and gate and up, fused into one weight each.
@@ -263,4 +263,104 @@ fn a_graph_the_table_does_not_file_is_refused() {
         format!("{err:#}").contains("filed no"),
         "refused for another reason: {err:#}"
     );
+}
+
+fn uniform_attention(a: AttnEmu) -> Emulation {
+    Emulation::uniform(LinearEmu::F32, Round::None).with_attention(a)
+}
+
+/// Q, K and V rounded to f16: Q always moves the output; K and V only past an f16 cache, whose
+/// values are f16 already.
+#[test]
+fn attention_rounds_q_k_and_v() {
+    let (_f, model) = open("emu-q8", &synthetic_llama(Fill::Quant(DType::Q8_0)));
+    let f16 = |q, k, v| AttnEmu {
+        q,
+        k,
+        v,
+        ..AttnEmu::F32
+    };
+    let (n, h) = (Round::None, Round::F16);
+    for (name, edit, moves) in [
+        ("Q", no_edit as fn(&mut EngineConfig), (true, false, false)),
+        ("Q4_0 cache", q4_0_kv, (true, true, true)),
+    ] {
+        let r = reference(&model, edit);
+        let run = |a| emulated(&model, uniform_attention(a), r.shape, edit, &r).unwrap();
+        assert!(same_bits(&run(AttnEmu::F32), &r));
+        for (what, a, moved) in [
+            ("Q", f16(h, n, n), moves.0),
+            ("K", f16(n, h, n), moves.1),
+            ("V", f16(n, n, h), moves.2),
+        ] {
+            assert_eq!(!same_bits(&run(a), &r), moved, "{what} on the {name}");
+        }
+    }
+}
+
+/// Each of the three-pass attention's roundings, and the flash kernels' block width, moves the
+/// output.
+#[test]
+fn attention_rounds_scores_probabilities_and_blocks() {
+    let (_f, model) = open("emu-q8", &synthetic_llama(Fill::Quant(DType::Q8_0)));
+    let r = reference(&model, no_edit);
+    let run = |a| emulated(&model, uniform_attention(a), r.shape, no_edit, &r).unwrap();
+    let q = AttnEmu {
+        q: Round::F16,
+        ..AttnEmu::F32
+    };
+    let split = AttnEmu {
+        s: Round::F16,
+        p: Round::F16,
+        q_scaled: true,
+        ..q
+    };
+    let flash = |tile| AttnEmu {
+        p: Round::F16,
+        kv_tile: tile,
+        ..q
+    };
+    let base = run(split);
+    assert!(!same_bits(&base, &run(q)), "the three-pass attention");
+    for (name, flipped) in [
+        (
+            "scores",
+            AttnEmu {
+                s: Round::None,
+                ..split
+            },
+        ),
+        (
+            "probabilities",
+            AttnEmu {
+                p: Round::None,
+                ..split
+            },
+        ),
+    ] {
+        assert!(!same_bits(&base, &run(flipped)), "{name}");
+    }
+    // The model's score scale is a power of two, so scaling Q is exact in f16 and moves
+    // nothing; the unit tests of `infr_cpu::attn_emu` flip it at a scale that is not a power of 2.
+    let unscaled = run(AttnEmu {
+        q_scaled: false,
+        ..split
+    });
+    assert!(
+        same_bits(&base, &unscaled),
+        "scaled Q at a power-of-two scale"
+    );
+    // The prompt is longer than the shorter block, so each block's own max rounds its P.
+    const SHORT_TILE: usize = 8;
+    const LONG_TILE: usize = 16;
+    assert!(prompt().len() > LONG_TILE);
+    let whole = run(flash(None));
+    let short = run(flash(Some(SHORT_TILE)));
+    let long = run(flash(Some(LONG_TILE)));
+    assert!(!same_bits(&whole, &run(q)), "f16 probabilities");
+    assert!(
+        !same_bits(&short, &whole),
+        "short blocks against the whole row"
+    );
+    assert!(!same_bits(&short, &long), "short blocks against long ones");
 }

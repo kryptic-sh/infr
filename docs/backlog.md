@@ -34,12 +34,11 @@ Linux. Everything below was true at the wrap-up.
 
 - **Where the queue is.** Item 1 (`B-TUNABLE-KERNEL-SHAPES`): `gemm.cm8`
   shipped; the rest is blocked or moved to `B-KERNEL-SHAPE-BUILDS`. Item 2 (plan
-  23): S1, S2, S3a, S3b and S3c1 are on `main`. **Next: plan 23 S3c2**
-  (attention and MLA at the GPU's declared precision), designed in plan 23's
-  S3c2 row and `B-EMULATION-S3B-GAPS`; then S3d (the gate wiring) and the
-  per-data-type offsets. Then queue items 3 to 5 (rope scaling) and 6 (EXL3).
-  `B-CI-PINS` shipped (actions pinned, Dependabot for actions,
-  `rust-toolchain.toml`, `rust-version` 1.98).
+  23): S1, S2, S3a, S3b, S3c1 and S3c2 are on `main`. **Next: the
+  `B-PRECISION-RENAME` slice, then S3d** (the gate wiring) and the per-data-type
+  offsets. Then queue items 3 to 5 (rope scaling) and 6 (EXL3). `B-CI-PINS`
+  shipped (actions pinned, Dependabot for actions, `rust-toolchain.toml`,
+  `rust-version` 1.98).
 - **How work is run (owner, 2026-12-06, also in the global agent rules):** at
   most one write and one read sub-agent per repo; a fresh coder and a fresh
   reviewer for every slice, the same pair across that slice's review rounds; no
@@ -97,7 +96,7 @@ The highest-priority work, in this order; everything else below comes after it:
    build, which moved to `B-KERNEL-SHAPE-BUILDS` after the queue.
 2. Plan 23, tolerance by data type — per-op precision descriptors, an emulated
    CPU reference and per-data-type offsets. The owner's order (2026-12-06): it
-   lands before any work that measures against tolerance. Straight after S3c2,
+   lands before any work that measures against tolerance. S3c2 shipped; next,
    before S3d: the `op_math` → `precision` rename (`B-PRECISION-RENAME`).
 3. `B-ROPE-SCALING` YaRN — one shared YaRN path for every arch: Prism's qwen3
    Bonsai-1.7B / 8B / Ternary-Bonsai-8B declare it (refused at load until then);
@@ -139,8 +138,8 @@ on the RX 7900 XTX, which reports both.
 rounded binary32 library with its own determinism rule, but it computes nothing:
 it is the per-op precision descriptor (`Precision`, `Rounds`) and the report of
 what each GPU dispatch computed in. The owner's call (2026-12-07): rename it so
-the two are plainly different, as its own slice straight after plan 23 S3c2
-(which is editing the same types) and before S3d.
+the two are plainly different, as its own slice after plan 23 S3c2 (which edited
+the same types) and before S3d.
 
 **What it renames, all at once (no aliases before 1.0):** the module
 `infr_core::op_math` → `infr_core::precision`; Vulkan's `op_math` module that
@@ -2102,13 +2101,6 @@ int8-activation kernel was found.
   well (a forward counter on each tag, kept only for the ops that conflict), so
   a ub32 run's chunks can be emulated each with its own kernels; worth doing
   when the ub32 configurations need an emulated reference.
-- **Where an attention kernel applies the softmax scale relative to its f16
-  score store is not in the descriptor.** `Precision::Attention { s: F16 }` says
-  the scores are stored in f16, not whether they are scaled before that store or
-  after it, and the emulation rounds a different value in each case. Read on
-  2026-12-07: `attn_qk` and `attn_qk_warp` scale Q and round it to f16 again
-  before the product, so the stored score is already scaled; plan 23 S3c2 adds
-  the field (`q_scaled`).
 - **What ran with the checks**, all on the RX 7900 XTX (AMD Windows driver): the
   three op-math gate tests (Qwen3-0.6B shipped and Float, gemma-3-1b Float,
   FloatNoCoopmat and `gemv.kq_fma`), `measure_op_math` over every configuration
@@ -2137,8 +2129,43 @@ int8-activation kernel was found.
   router decode (`moe::expert_gemm_range`, `moe::router_logits`) has no hook for
   it. Neither occurred on the Qwen3-0.6B runs below (no routed-expert model ran
   on the GPU); both refuse loudly if one does.
-- **S3c2's part.** Attention and MLA run unemulated (`Emulation::pending` lists
-  them); plan 23's S3c2 row says what it adds.
+- **Attention gaps (S3c2).** `infr_cpu::attn_emu` emulates attention and
+  `docs/gpu-tolerance.md`, "The emulated reference", says how. Left open:
+  - **Refused at run time, not emulated:** scores or probabilities rounded (or
+    an online softmax) over a compressed segment, sinks or a key bias; K or V
+    rounded over a compressed segment; one cache serving as K and V that the
+    table rounds two ways; a block width declared over a window or a
+    bidirectional mask; an op whose K and V are in different formats and that
+    wrote an f16 scratch (the report does not say which side it holds). No
+    kernel declares any of these today; each refuses loudly if one does.
+  - **The scratch is read from `Rounds::F16` under the attention op.** Plan 23
+    said `Kv { dst: F16 }` for an f32 cache; on the tree an f32 cache is cast
+    into its f16 scratch by `store_f16`, which files `Rounds::F16` (the
+    `kvdeq_k` / `kvdeq_v` scratch in `adapter.rs`). The emulation treats any
+    `Rounds::F16` or `Rounds::KvDequantF16` filed under an attention op as that
+    scratch, so a future cast of Q inside an attention op would be misread as a
+    K/V rounding; nothing does it today (by reading `adapter.rs`'s `store_f16`
+    callers, not by a test).
+  - **Not reproduced** (the module docs list them): the order of every sum, the
+    flash kernels' split-K boundaries (`attn_flash_partial` restarts the running
+    max per split; the descriptor does not say whether a run split), `exp`, the
+    reciprocal, fma contraction.
+  - **Whole-model figures do not resolve attention's rounding.** On the RX 7900
+    XTX under RADV (Mesa 26.3.1), Qwen3-0.6B (flash) and gemma-3-1b
+    (three-pass), 180-token prompt, the emulated and attention-declared-f32 rms
+    deviations from the GPU are within 5% of each other on the float
+    configuration; only a wrong declaration (f16 scores on flash, unrounded
+    probabilities on gemma-3) shows, at +52% and +42% rms. Figures in
+    `docs/gpu-tolerance.md`. Per-op measurement (plan 23 S5) is what would say
+    whether the attention emulation is near-ulp per op; until then no op was
+    held to the GPU's own output.
+  - **Not run:** the Raphael iGPU (`Vulkan1`) and any other device, the
+    `attn_nc_fa` path (declared f32, no block width: its tiles are not
+    emulated), split-K decode attention, a quantized KV cache, and a model with
+    sliding-window layers under flash (gemma-3 ran the three-pass path; windowed
+    layers took its window arm). The CPU model-level tests use the synthetic
+    llama, whose head size of 64 makes the score scale a power of two, so
+    `q_scaled` is flipped only by `infr_cpu::attn_emu`'s unit tests.
 - **Every int8 kernel declares the stored-sum min term (S3c1).**
   `infr_vulkan::op_math::int8` declares `MinSum::Stored` for every 32-block
   quantizer and `INT8_FUSED` does too, whatever format the kernel runs on, so a

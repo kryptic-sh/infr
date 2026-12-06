@@ -864,17 +864,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   runs on: every int8 kernel over a 32-block quantizer declares the quantizer's
   stored block sum, which changes a term only on a format with a minimum per
   32-element block, Q4_K, Q5_K, Q4_1 and Q5_1; the row quantizer's GEMM declares
-  none); its accumulator; attention's Q, its K and V reads and whether it stores
-  scores or probabilities in f16), each dispatch that only rounds what it writes
-  declares that rounding (`Rounds`: a quantize, an f16 store, a KV store or
-  dequantize), and every tag carries its graph (`op_math::graph_id`), the op
-  index in it and, in a routed-expert FFN, the part of the op (`Part`). A RoPE
-  that writes the f16 KV cache itself is filed as the `WriteKv` it absorbed, so
-  every KV store in the graph has a tag. `infr_core::op_math::classify` names
-  the ops the report files. The report keeps each op's precisions by graph and
-  index (`PhaseMath::ops`), an op whose kernels declared two precisions in one
-  run as a conflict, and a dispatch whose declared precision disagrees with what
-  wrote the buffers it read as inconsistent (an int8 GEMM declared with another
+  none); its accumulator; attention's Q, its K and V reads, whether it stores
+  scores or probabilities in f16, whether it scales Q and rounds it to f16 again
+  before the product (`q_scaled`) and the keys per block of its online softmax
+  (`kv_tile`)), each dispatch that only rounds what it writes declares that
+  rounding (`Rounds`: a quantize, an f16 store, a KV store or dequantize), and
+  every tag carries its graph (`op_math::graph_id`), the op index in it and, in
+  a routed-expert FFN, the part of the op (`Part`). A RoPE that writes the f16
+  KV cache itself is filed as the `WriteKv` it absorbed, so every KV store in
+  the graph has a tag. `infr_core::op_math::classify` names the ops the report
+  files. The report keeps each op's precisions by graph and index
+  (`PhaseMath::ops`), an op whose kernels declared two precisions in one run as
+  a conflict, and a dispatch whose declared precision disagrees with what wrote
+  the buffers it read as inconsistent (an int8 GEMM declared with another
   quantizer than wrote its input, say); `infr tune check` adds both to its line
   and its `--json`. Metal records none (`op_math` stays `None` on a Metal run).
   New: `infr_core::op_math`, `VulkanBackend::record_op_math` and
@@ -910,8 +912,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   them as, a routed-expert FFN's router, gate/up and down inputs each as
   declared, a min-carrying weight's (Q4_K, Q5_K, Q4_1, Q5_1) term against the
   quantizer's stored block sum where the kernel reads it (`MinSum::Stored`), and
-  a KV store's source before the cache's quantizer. Attention is not emulated
-  yet (`Emulation::pending`). New: `infr_cpu::CpuBackend::reference_emulating`,
+  a KV store's source before the cache's quantizer, and an attention op's Q, K,
+  V, scores and probabilities (below). New:
+  `infr_cpu::CpuBackend::reference_emulating`,
   `infr_llama::SeamModel::forced_logits_emulated` and
   `infr_llama::seam::GraphShape`, the backend choices (`combined_gu`, the
   prefill chunk height) a GPU run's graphs were built with, which the emulated
@@ -919,6 +922,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   did not file. New `infr_cpu::kvquant::quantize_q8_0_row`, the CPU backend's
   Q8_0 KV store, computes what the GPU's `store_q8.comp` does (held to it byte
   for byte by the ignored `quant_kv_parity` test).
+
+- **The emulated CPU reference rounds attention** (plan 23 S3c2):
+  `infr_cpu::emulation::AttnEmu` and `Emulation::attention` /
+  `Emulation::with_attention`. Q is rounded to f16 as every kernel but MLA's
+  reads it; K and V to f16 where a kernel reads them `F16Inline` or from an f16
+  scratch the op wrote (an op whose K and V are in different formats and wrote
+  one is refused, since the report does not say which side it holds). The
+  three-pass cooperative-matrix attention (`attn_qk`, `attn_softmax`, `attn_pv`)
+  scales Q and rounds it to f16 again, rounds the scores to f16 and the
+  normalised probabilities to f16; the flash kernels run an online softmax over
+  `kv_tile` keys, rounding each probability to f16 against its block's running
+  max while the row sum stays over the unrounded ones. A declaration that rounds
+  nothing else is the reference's own arithmetic bit for bit. MLA accepts only
+  an all-f32 declaration. Scores or probabilities rounded over sinks, a
+  compressed segment or a key bias, and a block width over a window or a
+  bidirectional mask, are refused. Summation order, split-K boundaries, `exp`
+  and the reciprocal are not reproduced. `docs/gpu-tolerance.md` has the
+  measurement on Qwen3-0.6B and gemma-3-1b.
 
 - **A deep-context tolerance check**: the `gpu_deep_tolerance_*` tests (ignored,
   opt-in, outside the GPU gate's `test(gpu_seam)` filter; select them with

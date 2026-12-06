@@ -318,14 +318,19 @@ which the declaration leaves alone; the row quantizer stores no sum, and its
 GEMM declares none) and what it accumulates in (`Acc`). An attention kernel
 declares the type of its Q (f16, as the RoPE that writes it stores it, except
 MLA's f32), how it reads K and V (as stored, or decoded from a quantized cache
-and rounded to f16 in registers as the dequantize prepass would), and whether it
-rounds its scores and probabilities to f16. A dispatch that does no arithmetic
-but rounds what it writes declares that rounding instead (`Rounds`, through
-`Recorder::rounds`): an activation quantize with its quantizer, an FP8
-activation or weight repack, an f32 value stored as f16 (a cast, RoPE, an f16
-norm), a KV store with its source rounding and cache format, a quantized KV
-cache expanded into an f16 scratch, and the f16 probabilities between the
-softmax and P·V. `neutral` is left for dispatches that round nothing.
+and rounded to f16 in registers as the dequantize prepass would), whether it
+rounds its scores and probabilities to f16, whether it scales Q and rounds it to
+f16 again before the product (`q_scaled`: `attn_qk`, `attn_qk_warp`, whose
+stored score is then already scaled), and the keys per block of its online
+softmax (`kv_tile`: `FLASH_KV_TILE`, the width every flash kernel that includes
+`attn_flash_softmax.glsl` has, held by a shader scan; `None` for a softmax over
+a whole row). A dispatch that does no arithmetic but rounds what it writes
+declares that rounding instead (`Rounds`, through `Recorder::rounds`): an
+activation quantize with its quantizer, an FP8 activation or weight repack, an
+f32 value stored as f16 (a cast, RoPE, an f16 norm), a KV store with its source
+rounding and cache format, a quantized KV cache expanded into an f16 scratch,
+and the f16 probabilities between the softmax and P·V. `neutral` is left for
+dispatches that round nothing.
 
 Each tag carries its graph (`op_math::graph_id`: the graph's op kinds in order
 and whether it is an MTP verify forward, so the chunks of one prefill share it
@@ -363,8 +368,8 @@ listed, and the recorder methods that build them must declare K and V
 emulated reference treats that as no emulation, keeping today's rows
 (`docs/backlog.md` B-METAL-OP-MATH).
 
-**The emulated reference** (plan 23 S3b, not yet used by the gate). A Vulkan
-run's report becomes a table of roundings
+**The emulated reference** (plan 23 S3b and S3c, not yet used by the gate). A
+Vulkan run's report becomes a table of roundings
 (`infr_cpu::emulation::Emulation::from_report`), and the CPU reference applies
 them op by op (`CpuBackend::reference_emulating`, through
 `SeamModel::forced_logits_emulated`): each Linear's activations rounded to f16
@@ -373,14 +378,48 @@ kernel staged, a min-carrying weight's term against the quantizer's stored block
 sum where the kernel reads it (`MinSum::Stored`, on a format with a minimum per
 32-element block: the dot over the decoded weight, plus each block's minimum
 times the stored sum less the decoded activations' sum), a routed-expert FFN's
-router, gate/up and down inputs each as declared, and each KV store's source
-before the cache's quantizer. The run is built to the GPU run's graph shape
-(`ForcedLogits::shape`: `combined_gu` and the prefill chunk height), since the
-report's ops are indexed in the GPU's graphs, and a graph, op or part of an op
-the report did not file is refused when it executes. A run whose ops declared
+router, gate/up and down inputs each as declared, each KV store's source before
+the cache's quantizer, and each attention op's Q, K, V, scores and probabilities
+as its kernel declared them (below). The run is built to the GPU run's graph
+shape (`ForcedLogits::shape`: `combined_gu` and the prefill chunk height), since
+the report's ops are indexed in the GPU's graphs, and a graph, op or part of an
+op the report did not file is refused when it executes. A run whose ops declared
 two precisions (a 32-row prefill's short last chunk), a dispatch that is
-inconsistent or untagged, and FP8 are refused whole. Attention is not emulated
-yet (plan 23 S3c2).
+inconsistent or untagged, and FP8 are refused whole.
+
+**Attention** (plan 23 S3c2, `infr_cpu::attn_emu`). Q is rounded to f16 where
+the declaration says so (every kernel but MLA's). K and V are rounded to f16
+when the kernel reads them `F16Inline`, or from an f16 scratch the op itself
+wrote (a dequantize prepass, or the cast of an f32 cache:
+`Rounds::KvDequantF16`, `Rounds::F16` under the attention op); which side a
+scratch holds is not filed, so an op whose K and V are in different formats and
+wrote one is refused. A kernel that rounds nothing else takes the reference's
+own arithmetic over the rounded Q, K and V, bit for bit. The other two shapes
+take rows of their own:
+
+- The three-pass cooperative-matrix attention (`attn_qk`, `attn_softmax`,
+  `attn_pv`; `q_scaled`, f16 scores, f16 probabilities): Q scaled and rounded to
+  f16 again, the score the dot rounded to f16 with no later scale, the softmax
+  over those scores in f32, and the probabilities `exp(s - max) · (1 / sum)`
+  rounded to f16 into P·V. A sliding window is read as the reference reads it.
+  `attn_softmax` has no bidirectional (canvas) range and the adapter keeps
+  canvas off this tier, so none is claimed.
+- The flash kernels (`kv_tile`, f16 probabilities): f32 scores, then per block
+  of `kv_tile` keys from key 0 the running max, each probability rounded to f16
+  against it into P·V, the row sum over the probabilities before they round, and
+  the sum and the output rescaled by `exp(old max - new max)` when the max
+  moves; the output is divided by the sum at the end. Causal masks only: a block
+  width declared over a window or a bidirectional mask is refused.
+
+Sinks, a compressed segment and a key bias have no kernel that rounds scores or
+probabilities, so a table that does refuses them, and so it does K or V rounding
+over a compressed segment. MLA declares f32 throughout, which is the only
+declaration its op accepts; `attn.comp` declares an f32 Q and needs nothing.
+**Not reproduced:** the order of every sum (a dot, the row sum, P·V; the
+cooperative matrix, a subgroup reduction and a split-K partition each have their
+own), the flash kernels' split-K boundaries (each split restarts its running max
+and the combine merges them), the GPU's `exp` and reciprocal (the emulation's
+are correctly rounded), and a multiply and add the driver contracts into an fma.
 
 Per op the stored-sum term is what the kernels compute: one Linear of 2048 by
 2048 synthetic weights over 64 activation rows (`int8_min_sum_parity`, RX 7900
@@ -402,6 +441,35 @@ third, where the f32 reference's was 1.27 and 0.0936, 1.29 and 0.110, 1.10 and
 0.0893: what the emulation leaves out outweighs it there. Which part was not
 established; the likeliest is the order of each sum, whose last bits can flip a
 quantizer's codes, and a flipped code moves everything after it.
+
+**Attention over a whole model** (plan 23 S3c2; RX 7900 XTX as `Vulkan0`, RADV
+NAVI31, Mesa 26.3.1, Linux, 2026-12-07; `gpu_emulated_reference`'s
+`the_emulated_flash_attention_of_a_gpu_run` and
+`the_emulated_three_pass_attention_of_a_gpu_run`; the gate's third prompt (180
+tokens, so Qwen3-0.6B's prefill ran the flash kernels and gemma-3-1b's the
+three-pass ones), four decode steps, one run each, not under the perf lock, the
+machine's other load not recorded). The logit deviation of three CPU runs of the
+GPU's own tokens from the GPU's, largest and rms: the emulated reference, the
+same report with every attention declared f32 and read as stored, and the plain
+f32 reference:
+
+| Model, configuration | Emulated            | Attention declared f32 | f32 reference       |
+| -------------------- | ------------------- | ---------------------- | ------------------- |
+| Qwen3-0.6B `gpu`     | 4.148e-1 / 1.136e-2 | 5.482e-1 / 1.424e-2    | 3.089e-1 / 1.007e-2 |
+| Qwen3-0.6B float     | 3.734e-2 / 3.355e-3 | 3.459e-2 / 3.223e-3    | 3.738e-2 / 3.853e-3 |
+| gemma-3-1b `gpu`     | 2.973e-1 / 1.106e-2 | 2.723e-1 / 1.067e-2    | 2.537e-1 / 1.010e-2 |
+| gemma-3-1b float     | 2.057e-1 / 7.233e-3 | 1.367e-1 / 7.125e-3    | 2.279e-1 / 7.169e-3 |
+
+The shipped runs' int8 Linears dominate the whole-model distance, so the float
+configuration, whose Linears are f16 operands, is the one to read, and even
+there the attention's roundings barely show against the order of every sum: the
+emulated and declared-f32 rms sit within 5% of one another on Qwen3 (3.355e-3
+against 3.223e-3) and 2% on gemma-3 (7.233e-3 against 7.125e-3). What does show
+is the wrong declaration: with the flash kernels declared to round their scores
+to f16 as well (they do not) Qwen3's rms goes to 5.115e-3, and with gemma-3's
+f16 probabilities left unrounded to 1.025e-2; each flip moves the output (the
+test holds that), and the rest move the rms by no more than 10% either way. Per
+op is what resolves attention's rounding, which is plan 23 S5's tool.
 
 **Per phase** (`PhaseMath`): the data types of the Linears and of the attention,
 the KV formats read and written, the **effective class** (the coarsest the phase

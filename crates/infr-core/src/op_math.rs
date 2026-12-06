@@ -300,6 +300,14 @@ pub enum Precision {
         /// The probabilities, where they are stored or fed to P·V.
         p: Round,
         acc: Acc,
+        /// Q is multiplied by the score scale and rounded to f16 again before Q·Kᵀ (`attn_qk`,
+        /// `attn_qk_warp`), so the scores carry no later scale.
+        q_scaled: bool,
+        /// The keys per block of an online softmax: the kernel rounds `p` against the running
+        /// max of each block of this many keys, and sums the row over the unrounded
+        /// probabilities (the flash kernels, `attn_flash_softmax.glsl`). `None` for a kernel
+        /// whose softmax covers a row at once.
+        kv_tile: Option<u32>,
     },
 }
 
@@ -924,6 +932,8 @@ mod tests {
                 s: r,
                 p: r,
                 acc: Acc::F32,
+                q_scaled: false,
+                kv_tile: None,
             };
         }
         let quant = |block, variant| Act::Int8 {
@@ -1136,6 +1146,8 @@ mod tests {
             s,
             p,
             acc: Acc::F32,
+            q_scaled: false,
+            kv_tile: None,
         };
         assert_eq!(attn(Round::None, Round::None).math(), Math::F32);
         assert_eq!(attn(Round::None, Round::F16).math(), Math::F16Operand);
@@ -1178,6 +1190,8 @@ mod tests {
             s: Round::None,
             p: Round::None,
             acc: Acc::F32,
+            q_scaled: false,
+            kv_tile: None,
         };
         assert!(!inline.accepts(Rounds::KvDequantF16));
         assert!(inline.accepts(Rounds::Kv {

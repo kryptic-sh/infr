@@ -9,6 +9,7 @@
 //! the GPU backends are validated against.
 #![allow(clippy::needless_range_loop)]
 
+mod attn_emu;
 mod attn_kv;
 mod indexer;
 #[doc(hidden)]
@@ -1671,6 +1672,18 @@ impl CpuBackend {
             }
             Ok(l)
         };
+        // An attention op the table holds no emulation for is refused for the same reason.
+        let attn_emu = |op_idx: usize| -> Result<attn_emu::AttnEmu> {
+            let Some((e, phase, id)) = emu else {
+                return Ok(attn_emu::AttnEmu::F32);
+            };
+            e.attention(phase, id, op_idx as u32).ok_or_else(|| {
+                infr_core::error::Error::Backend(format!(
+                    "cpu backend: the emulated GPU run filed no attention for {phase:?} op \
+                     {op_idx} of graph {id:016x}"
+                ))
+            })
+        };
         let emu_err = |e: infr_core::emulate::Unsupported| {
             infr_core::error::Error::Backend(format!("cpu backend: emulation: {e}"))
         };
@@ -2649,7 +2662,19 @@ impl CpuBackend {
                         n_kv as usize,
                         head_dim as usize,
                     );
-                    let qs = &vals[q.0 as usize];
+                    // The emulated reference rounds Q, K and V as the GPU kernel read them.
+                    let attn = attn_emu(op_idx)?;
+                    let q_rounded: Vec<f32>;
+                    let qs: &[f32] = if attn.q == infr_core::op_math::Round::None {
+                        &vals[q.0 as usize]
+                    } else {
+                        q_rounded = {
+                            let mut r = vals[q.0 as usize].clone();
+                            attn_emu::AttnEmu::round(attn.q, &mut r);
+                            r
+                        };
+                        &q_rounded
+                    };
                     // K/V live in their persistent buffers (f32); borrow them — attention reads only
                     // the first `kv_len` rows, never the whole `max_ctx` cache.
                     let kbuf = bindings.get(k_cache).expect("cpu backend: unbound k_cache");
@@ -2668,22 +2693,31 @@ impl CpuBackend {
                     // One guard at a time: an owned buffer's guard is a non-reentrant mutex, and a
                     // cache that serves as both K and V (deepseek4, whose attention reads its K
                     // rows as V) binds one buffer to both sides. That pair is dequantized once.
-                    let ks = attn_kv::kv_prefix_f32(
+                    let mut ks = attn_kv::kv_prefix_f32(
                         self.pool(),
                         &mut rc,
                         &cpu_buf(kbuf).read(),
                         g.desc(k_cache).dtype,
                         need,
                     );
+                    attn_emu::AttnEmu::round(attn.k, &mut ks);
                     let vs_own = (v_cache != k_cache).then(|| {
-                        attn_kv::kv_prefix_f32(
+                        let mut vs = attn_kv::kv_prefix_f32(
                             self.pool(),
                             &mut rc,
                             &cpu_buf(vbuf).read(),
                             g.desc(v_cache).dtype,
                             need,
-                        )
+                        );
+                        attn_emu::AttnEmu::round(attn.v, &mut vs);
+                        vs
                     });
+                    if v_cache == k_cache && attn.k != attn.v {
+                        return Err(infr_core::error::Error::Backend(format!(
+                            "cpu backend: emulation: op {op_idx}: one cache serves as K and V, \
+                             which the table rounds differently"
+                        )));
+                    }
                     let vs: &[f32] = vs_own.as_deref().unwrap_or(&ks);
                     // DeepSeek V4's compressed segment (`None` everywhere else): its first `len`
                     // rows, which serve as both its keys and its values, and its optional
@@ -2713,6 +2747,15 @@ impl CpuBackend {
                     // DeepSeek V4 CSA's additive per-(row, key) top-k score mask (`None` everywhere
                     // else) — indexed by KEY POSITION, not the ring row. See `Op::Attention::key_bias`.
                     let kbias = key_bias.map(|b| vals[b.0 as usize].clone());
+                    if cs.is_some()
+                        && (attn.k != infr_core::op_math::Round::None
+                            || attn.v != infr_core::op_math::Round::None)
+                    {
+                        return Err(infr_core::error::Error::Backend(format!(
+                            "cpu backend: emulation: op {op_idx}: K or V rounded over a \
+                             compressed segment, whose rows this emulation does not round"
+                        )));
+                    }
                     let group = nh / nkv;
                     // `Causal`/`SlidingWindow` clip the causal END at `abs+1` (per-row, from
                     // `pos`); `Canvas` (DiffusionGemma denoise — see `AttnMask::Canvas`'s doc)
@@ -2863,24 +2906,49 @@ impl CpuBackend {
                     let n_blocks = rows.div_ceil(qblk);
                     assert_eq!(out.len(), rows * nh * hd);
                     let outp = pool::SendPtr::new(out.as_mut_ptr());
-                    self.pool().run(n_blocks * nh, &|task| {
-                        let blk = n_blocks - 1 - task / nh;
-                        let h = task % nh;
-                        let t1 = ((blk + 1) * qblk).min(rows);
-                        for ti in blk * qblk..t1 {
-                            assert!(ti < rows && h < nh, "attention task outside the output");
-                            // SAFETY: `(ti, h)` with `ti < rows` and `h < nh` (both asserted) is
-                            // in bounds of `out` (asserted length), and each pair belongs to exactly one task,
-                            // so no two tasks touch the same slice; `out` outlives the `run`.
-                            let ob_slice = unsafe {
-                                std::slice::from_raw_parts_mut(
-                                    outp.get().add((ti * nh + h) * hd),
-                                    hd,
-                                )
-                            };
-                            attend(ti, h, ob_slice);
-                        }
-                    });
+                    if attn.needs_rows() {
+                        let geometry = attn_emu::Geometry {
+                            qs,
+                            ks: &ks,
+                            vs,
+                            rows,
+                            kv_len,
+                            nh,
+                            nkv,
+                            hd,
+                            scale,
+                            pos: pos as usize,
+                            cap_rows,
+                            window,
+                            canvas_lo,
+                            extras: cs.is_some() || sk.is_some() || kbias.is_some(),
+                        };
+                        attn.attend(self.pool(), dots, &geometry, &mut out)
+                            .map_err(|m| {
+                                infr_core::error::Error::Backend(format!(
+                                    "cpu backend: emulation: op {op_idx}: {m}"
+                                ))
+                            })?;
+                    } else {
+                        self.pool().run(n_blocks * nh, &|task| {
+                            let blk = n_blocks - 1 - task / nh;
+                            let h = task % nh;
+                            let t1 = ((blk + 1) * qblk).min(rows);
+                            for ti in blk * qblk..t1 {
+                                assert!(ti < rows && h < nh, "attention task outside the output");
+                                // SAFETY: `(ti, h)` with `ti < rows` and `h < nh` (both asserted) is
+                                // in bounds of `out` (asserted length), and each pair belongs to exactly one task,
+                                // so no two tasks touch the same slice; `out` outlives the `run`.
+                                let ob_slice = unsafe {
+                                    std::slice::from_raw_parts_mut(
+                                        outp.get().add((ti * nh + h) * hd),
+                                        hd,
+                                    )
+                                };
+                                attend(ti, h, ob_slice);
+                            }
+                        });
+                    }
                     rc.give(ks);
                     if let Some(vs) = vs_own {
                         rc.give(vs);

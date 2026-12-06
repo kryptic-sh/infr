@@ -1286,6 +1286,23 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.attn_nc_fa_gqa_heads = v.usize(),
     },
     Param {
+        family: "attn_nc_fa",
+        name: "min_head_rows",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "fewest query rows * KV heads tiles that take the non-coopmat flash prefill \
+              (attn_nc_fa) below 64 rows at attn_flash.min_kv_deep+ keys; fewer stay on the \
+              split-K tier, which spreads a short prompt's keys over many more workgroups (the \
+              coopmat tiers' floor is attn_flash.min_head_rows)",
+        rule: "32 (measured on NVIDIA MX550 with a 1-KV-head model at 8k and 16k keys: split-K \
+               wins at 8 and 16 rows, attn_nc_fa from 32; a row lowers it to 16 for integrated \
+               Intel Xe1 under Mesa ANV)",
+        default: |_, _| Value::Uint(32),
+        get: |t, _| Value::Uint(t.attn_nc_fa_min_head_rows as u64),
+        set: |t, _, v| t.attn_nc_fa_min_head_rows = v.usize(),
+    },
+    Param {
         family: "attn_split",
         name: "target_chunks",
         kind: Kind::Fixed,

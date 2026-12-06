@@ -988,6 +988,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The non-coopmat flash prefill (`attn_nc_fa`) has a head-rows floor of its
+  own, `attn_nc_fa.min_head_rows`** (default `32`; `16` on integrated Intel Xe1
+  under Mesa ANV, row `intel-xe-lp-anv-integrated-nc-fa-head-rows`). Below 64
+  query rows on a deep cache, a prefill whose `rows * KV heads` is under it now
+  stays on the split-K tier instead of launching a few query tiles across the
+  whole GPU. Models with few KV heads (gemma-3) are the ones it moves. The
+  coopmat tiers keep `attn_flash.min_head_rows`. `gemma-3-1b-it` `Q4_K_M`,
+  `infr bench -p P -n 0 -d D -r 1`, 3 rounds interleaved with
+  `attn_nc_fa.min_head_rows=1` (the routing before), under `agent-lock perf`:
+  - Intel Xe1 (`Vulkan0`, Mesa 26.3.1 ANV): `pp8@8k` 69.4 → 94.3 t/s (+35.8%),
+    `pp8@16k` 50.6 → 70.8 t/s (+39.9%); `pp16` and `pp32` route as before.
+  - NVIDIA MX550 (`Vulkan1`, 620.73.04): `pp8@8k` 187.6 → 342.0 t/s (+82.3%),
+    `pp16@8k` 280.5 → 351.3 t/s (+25.2%), `pp8@16k` 135.6 → 283.8 t/s (+109.3%),
+    `pp16@16k` 220.0 → 282.7 t/s (+28.5%).
+  - Why not the coopmat floor (`64`): measured against the routing before, it
+    lost on the MX550 at `pp32@8k` (464.5 → 434.9 t/s, -6.4%), `pp32@16k` (371.7
+    → 329.4, -11.4%) and `pp48@16k` (546.3 → 371.1, -32.1%), and on the Xe1 at
+    `pp16@16k` (99.8 → 94.6) and `pp32@16k` (148.1 → 97.3, against `16`).
+  - Not measured: the Raphael iGPU and any other device without f16 coopmat,
+    which take the default.
+
 - **Optimized `FMT_IQ4XS` and `FMT_IQ4NL` in `native_mmv_mrow.comp` with an LDS
   codebook LUT and fused header loads**:
   - Staged the 16-entry `KV_IQ4NL` codebook once per workgroup into

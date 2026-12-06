@@ -618,37 +618,18 @@ other sessions.
 620.73.04), closing every remaining loss cell vs `llama.cpp` (`d8c5a344f`)
 documented in `docs/perf/devices/{xe1-anv,mx550}.md`.
 
-#### Parked WIP branch: `park/xe1-mx550-nc-fa-min-head-rows` (`6e2db2d9`)
+#### Slice 14A landed: what `attn_nc_fa.min_head_rows` still owes
 
-- **What is implemented (Slice 14A):** Extracted `nc_fa_admits(...)` in
-  `crates/infr-vulkan/src/adapter.rs` calling
-  `flash_prefill_covers(rows, nkv, kv_len, be_.tuning())` so non-coopmat
-  `attn_nc_fa` honors `attn_flash.min_head_rows` (default `64`) identically to
-  coopmat `attn_flash` (`flash_geom`), plus unit test
-  `adapter::tests::nc_fa_admits_honors_flash_min_head_rows` and doc updates in
-  `crates/infr-vulkan/src/tuning/families.rs` and `docs/config.md`. Light gate
-  passed (`340/340` lib tests, 0 clippy warnings).
-- **Measured 3-round ABBAAB wins so far** (`gemma-3-1b-it`, `nkv = 1`, where
-  `attn_nc_fa_hd256_g2` previously launched only 2 workgroups across the entire
-  GPU at `pp8`/`pp16` depth):
-  - **MX550 (`min_head_rows = 1 -> 64`):** `pp8@8k` 193.4/187.0/191.8 (190.7) →
-    349.3/345.8/347.5 (347.5 t/s, +82.2%, +34.2% ahead of `llama.cpp` 259);
-    `pp16@8k` 285.4/285.1/284.0 (284.8) → 358.1/355.5/353.7 (355.8 t/s, +24.9%,
-    +13.3% ahead of 314); `pp8@16k` 136.1/136.0/135.9 (136.0) →
-    282.1/282.0/275.8 (280.0 t/s, +105.9%, +11.1% ahead of 252); `pp16@16k`
-    217.7/217.2/220.3 (218.4) → 284.2/282.4/282.4 (283.0 t/s, +29.6%).
-  - **Intel Xe1:** `pp8@8k` (`1 -> 16`) 69.5/69.9/69.6 (69.7) → 95.1/94.8/94.7
-    (94.9 t/s, +36.2%, +3.2% ahead of 92); `pp16@8k` (`1/16/64` single probe)
-    136.3 / 135.9 / 142.1 t/s (`64` default also wins at 8k!); `pp8@16k` r1 50.6
-    → 70.6 t/s (+39.5%).
-  - **Zero regression on `nkv = 8` models** (`Qwen3-0.6B`/`1.7B`, `Bonsai-1.7B`:
-    `8 * 8 = 64 >= 64` stays on `attn_nc_fa`).
-- **What is left to land Slice 14A:** Finish the remaining 2 Xe1 `pp8@16k` +
-  `pp16@16k` ABBAAB rounds (confirm whether default `64` needs no `table.toml`
-  row or whether Xe1 prefers `16` at `pp16@16k`), add `CHANGELOG.md` entry, run
-  independent review (`0 blockers, 0 nits`), run full workspace gate,
-  merge/cherry-pick onto `main`, and delete
-  `park/xe1-mx550-nc-fa-min-head-rows`.
+- **Raphael iGPU (AMD RDNA2, no coopmat) is not measured.** It takes the generic
+  default `32`. Owed: under RADV (the orchestrator's Linux box queued it, 1
+  against 32) and under the AMD Windows driver. Use the cells and command the
+  Xe1 row `intel-xe-lp-anv-integrated-nc-fa-head-rows` records: `gemma-3-1b-it`
+  `Q4_K_M`,
+  `infr bench <gguf> --dev <dev> -p {8,16,32} -n 0 -d {8192,16384} -r 1 --set kernels.vulkan.tune.attn_nc_fa.min_head_rows={1,16,32,64}`,
+  3 interleaved rounds under `agent-lock perf`. `1` reproduces the routing
+  before the parameter existed. Add a row for that class if `32` loses.
+- **Only one-KV-head shapes were measured** (`gemma-3-1b-it`). Models with 2 KV
+  heads at 8–15 rows also cross the floor; none was benchmarked.
 
 #### Profiled Next Optimization Slices (Ready to Pick Up Cold)
 

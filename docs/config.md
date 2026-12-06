@@ -695,6 +695,15 @@ head the value does not divide takes the largest of 2 and 1 that does (MHA takes
 hardware classes: integrated Intel Xe1 under Mesa ANV, integrated AMD RDNA2
 under the AMD Windows driver, and NVIDIA MX550).
 
+`attn_nc_fa.min_head_rows` is the fewest `query rows * KV heads` tiles that take
+the non-coopmat flash prefill below 64 query rows, once the cache holds
+`attn_flash.min_kv_deep` keys; a smaller prompt stays on the split-K tier, which
+spreads its keys over many more workgroups than a few query tiles fill. Models
+with few KV heads (gemma-3) are the ones it moves. Default: `32`; lowered to
+`16` for integrated Intel Xe1 under Mesa ANV
+(`intel-xe-lp-anv-integrated-nc-fa-head-rows`). The coopmat tiers' floor is
+`attn_flash.min_head_rows`, below.
+
 `attn_flash.min_head_rows` and `attn_flash.min_kv_deep` set the small-m deep-KV
 entry floors for the flash prefill tiers (64+ query rows take flash at any
 depth):

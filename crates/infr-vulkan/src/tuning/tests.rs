@@ -2561,7 +2561,8 @@ fn mmv_mw_q2_warp_defaults_overrides_and_validation() {
 /// `attn_flash.min_head_rows` (default 64) and `attn_flash.min_kv_deep` (default 8192, lowered to
 /// 1024 on integrated Intel Xe1 under Mesa ANV and integrated AMD RDNA2 under `AMD_PROPRIETARY`)
 /// resolve per fixture, restore generic defaults under `rows = false`, and honor overrides from
-/// `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set` (including `0` and `max`).
+/// `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set` (including `0` and `max`). So does
+/// `attn_nc_fa.min_head_rows` (default 32, lowered to 16 on integrated Intel Xe1 under Mesa ANV).
 #[test]
 fn attn_flash_depth_and_head_thresholds_default_and_override() {
     const IGPU: &str = "intel-rplu-igpu-anv";
@@ -2601,6 +2602,15 @@ fn attn_flash_depth_and_head_thresholds_default_and_override() {
             ("2".into(), "default".into()),
             "{id}"
         );
+        let want_nc_fa_head_rows = match id.as_str() {
+            IGPU => ("16", "row intel-xe-lp-anv-integrated-nc-fa-head-rows"),
+            _ => ("32", "default"),
+        };
+        assert_eq!(
+            value_of(&r, "attn_nc_fa.min_head_rows"),
+            (want_nc_fa_head_rows.0.into(), want_nc_fa_head_rows.1.into()),
+            "{id}"
+        );
     }
 
     let mut no_rows = Config::default();
@@ -2616,6 +2626,7 @@ fn attn_flash_depth_and_head_thresholds_default_and_override() {
             (64, 8192, 2),
             "{id} rows=false"
         );
+        assert_eq!(t.attn_nc_fa_min_head_rows, 32, "{id} rows=false");
     }
 
     let env = resolve_fixture(
@@ -2637,15 +2648,17 @@ fn attn_flash_depth_and_head_thresholds_default_and_override() {
         &Config::load_from_layers(&[file_layer(
             "[kernels.vulkan.tune]\n\
              \"attn_flash.min_head_rows\" = 32\n\
-             \"attn_flash.min_kv_deep\" = 4096\n",
+             \"attn_flash.min_kv_deep\" = 4096\n\
+             \"attn_nc_fa.min_head_rows\" = 8\n",
         )]),
     );
     assert_eq!(
         (
             file.tuning.flash_min_head_rows,
-            file.tuning.flash_min_kv_deep
+            file.tuning.flash_min_kv_deep,
+            file.tuning.attn_nc_fa_min_head_rows
         ),
-        (32, 4096)
+        (32, 4096, 8)
     );
 
     let cli = resolve_fixture(
@@ -2653,11 +2666,16 @@ fn attn_flash_depth_and_head_thresholds_default_and_override() {
         &Config::load_from_layers(&[cli_layer(&[
             "kernels.vulkan.tune.attn_flash.min_head_rows=16",
             "kernels.vulkan.tune.attn_flash.min_kv_deep=2048",
+            "kernels.vulkan.tune.attn_nc_fa.min_head_rows=64",
         ])]),
     );
     assert_eq!(
-        (cli.tuning.flash_min_head_rows, cli.tuning.flash_min_kv_deep),
-        (16, 2048)
+        (
+            cli.tuning.flash_min_head_rows,
+            cli.tuning.flash_min_kv_deep,
+            cli.tuning.attn_nc_fa_min_head_rows
+        ),
+        (16, 2048, 64)
     );
 }
 

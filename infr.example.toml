@@ -298,6 +298,10 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # Query heads of one KV group a non-coopmat flash prefill (attn_nc_fa) workgroup
 # takes (1, 2 or 4; bit-identical to 1). Default: 2.
 # "attn_nc_fa.gqa_heads" = 2
+# Fewest query rows * KV heads tiles that take the non-coopmat flash prefill
+# (attn_nc_fa) below 64 rows; fewer stay on the split-K tier. Default: 32 (16 on
+# integrated Intel Xe1 under Mesa ANV).
+# "attn_nc_fa.min_head_rows" = 32
 # Rows-batched split-K attention tier (attn_partial_mrows_c256) for small-m
 # deep-kv prefills. Defaults: mode = "auto" ("off", "force" bypasses the
 # min_rows / min_kv heuristic), min_rows = 12 (2..=64; 4 on

@@ -1,6 +1,6 @@
 device = "Intel(R) Graphics (RPL-U) (IntelXe1, INTEL_OPEN_SOURCE_MESA, integrated)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=true device_id=0xa721 cu=0 subgroup=8-32 driver_version=0x6803001"
-hash = "cdb60965"
+hash = "0acabe49"
 rows = [
   "intel-xe-lp-anv-integrated-mmq-lo [class row, maintainer] sets gemm.mmq_lo",
   "intel-xe-lp-anv-integrated-no-dp4a-kq [class row, maintainer] sets gemm.dp4a_kq",
@@ -8,6 +8,7 @@ rows = [
   "intel-xe-lp-anv-integrated-mmv-mw-min-elems [class row, maintainer] sets mmv_mw.min_elems",
   "intel-xe-lp-anv-integrated-gemv-kq-fma [class row, maintainer] sets gemv.kq_fma",
   "intel-xe-lp-anv-integrated-attn-depth-short [class row, maintainer] sets attn_flash.min_kv_deep, attn_mrows.min_kv, attn_mrows.min_rows",
+  "intel-xe-lp-anv-integrated-nc-fa-head-rows [class row, maintainer] sets attn_nc_fa.min_head_rows",
   "intel-xe-lp-anv-integrated-gemv-kq-warp [class row, maintainer] sets gemv.kq_warp",
   "intel-xe-lp-anv-integrated-gemm-mmq-wide [class row, maintainer] sets gemm.mmq_wide",
   "intel-xe-lp-anv-integrated-submit-ubatch-rows [class row, maintainer] sets submit.ubatch_rows",
@@ -111,6 +112,7 @@ rows = [
 "attn_canvas.chunks" = { value = "3", source = "default" }
 "attn_nc_fa.pv_unroll8" = { value = "true", source = "default" }
 "attn_nc_fa.gqa_heads" = { value = "2", source = "default" }
+"attn_nc_fa.min_head_rows" = { value = "16", source = "row intel-xe-lp-anv-integrated-nc-fa-head-rows" }
 "attn_split.target_chunks" = { value = "32", source = "fixed" }
 "attn_split.min_chunk" = { value = "64", source = "fixed" }
 "attn_split.decode_min_chunk" = { value = "64", source = "default" }

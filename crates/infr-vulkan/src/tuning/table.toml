@@ -219,6 +219,20 @@ command = "infr --config <empty> bench --dev Vulkan0 <model> -p P -n 0 [-d D] -r
 evidence = "default -> on (means of 3 rounds): Qwen3-0.6B Q4_K_M pp4@d4096 33.8/33.7/33.8 (33.8) -> 45.6/45.4/45.4 (45.5 t/s, +34.6%), pp8@d4096 36.4/36.2/36.3 (36.3) -> 69.1/70.0/70.3 (69.8 t/s, +92.3%), pp16@d4096 40.3/40.1/40.4 (40.3) -> 138.5/137.8/138.4 (138.2 t/s, +243.3%), pp4@d8192 18.1/18.0/18.0 (18.0) -> 26.7/26.6/26.7 (26.7 t/s, +47.9%), pp8@d8192 24.4/24.4/24.4 (24.4) -> 42.9/43.0/42.9 (42.9 t/s, +76.0%), pp16@d8192 48.7/48.7/48.5 (48.6) -> 84.6/84.4/84.6 (84.5 t/s, +73.8%); Qwen3-1.7B Q4_K_M pp4@d8192 15.7/15.6/15.7 (15.7) -> 21.7/21.7/21.7 (21.7 t/s, +38.5%), pp8@d8192 18.9/18.8/18.8 (18.8) -> 28.4/28.0/28.2 (28.2 t/s, +49.7%), pp16@d8192 37.5/37.6/37.5 (37.5) -> 55.8/55.6/55.5 (55.6 t/s, +48.2%); gemma-3-1b-it Q4_K_M (5:1 SWA, 1 KV head) stays flat within noise: pp4@d8192 65.1/65.3/65.3 (65.2) -> 65.2/64.7/63.9 (64.6 t/s, -1.0%), pp8@d8192 61.7/61.6/61.5 (61.6) -> 61.6/61.6/61.6 (61.6 t/s, +0.0%), pp16@d8192 124.5/124.5/124.5 (124.5) -> 124.2/124.0/124.1 (124.1 t/s, -0.3%), load@8k 462.5/462.6/462.7 (462.6) -> 461.9/461.7/461.3 (461.6 t/s, -0.2%); attn_mrows.min_rows stays at 4 because a pp2@d4096 probe regressed 28.6 -> 24.1 t/s; all 4 GPU parity tests PASS on Vulkan0 (attn_nc_fa.gqa_heads=2 is bit-identical to 1); docs/perf/devices/xe1-anv.md"
 
 [[row]]
+id = "intel-xe-lp-anv-integrated-nc-fa-head-rows"
+match = { vendor = "intel", arch = "IntelXe1", driver = "INTEL_OPEN_SOURCE_MESA", integrated = true }
+verified = "maintainer"
+params = { "attn_nc_fa.min_head_rows" = 16 }
+
+[row.source]
+by = "infr maintainers"
+device = "Intel(R) Graphics (RPL-U, PCI 0xa721, Xe-LP integrated, no cooperative matrices)"
+driver = "Mesa 26.3.1 ANV (INTEL_OPEN_SOURCE_MESA), driverVersion 0x6803001, i915"
+date = "2026-12-07"
+command = "infr bench gemma-3-1b-it-Q4_K_M.gguf --dev Vulkan0 -p P -n 0 -d D -r 1 --set kernels.vulkan.tune.attn_flash.min_head_rows=1|16|64 (3 interleaved rounds per cell, under agent-lock perf, release build of 1aa072d6, where attn_nc_fa took the attn_flash.min_head_rows floor that attn_nc_fa.min_head_rows now carries; no coopmat tier runs on this device, f16 KV, default llama-bench workload); 1 reproduces the routing before attn_nc_fa had a head-rows floor"
+evidence = "gemma-3-1b-it Q4_K_M (1 KV head), 1 / 16 / 64: pp8@d16384 50.7/50.6/50.6 / 70.9/71.0/70.7 / 70.8/70.9/70.6 t/s; pp16@d16384 99.7/99.8/99.8 / 99.7/99.9/99.8 / 94.4/94.6/94.7 t/s; 16 / 64: pp16@d8192 136.0/136.2/136.3 / 142.4/142.5/142.1 t/s; pp32@d16384 148.3/148.0/148.1 / 97.1/97.4/97.4 t/s. 16 keeps the pp8 win of the generic 64 (+40% over 1) without its pp16@16k (-5.2%) and pp32@16k (-34%) losses, at -4.3% on pp16@8k"
+
+[[row]]
 id = "intel-xe-lp-anv-integrated-gemv-kq-warp"
 match = { vendor = "intel", arch = "IntelXe1", driver = "INTEL_OPEN_SOURCE_MESA", integrated = true }
 verified = "maintainer"

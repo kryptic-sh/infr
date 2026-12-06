@@ -80,14 +80,25 @@ t/s), and `tg256@16k` (8.88 vs 8.80 t/s) on `Qwen3-0.6B`. Larger Q4_K_M models
 | gemma-3-1b-it | Q4_K_M | tg256@16k           |    19 |        19 |    +3% |
 | gemma-3-1b-it | Q4_K_M | pp2@8k              |    45 |        34 |   +31% |
 | gemma-3-1b-it | Q4_K_M | pp4@8k              |    65 |        61 |    +7% |
-| gemma-3-1b-it | Q4_K_M | pp8@8k †            |  69.5 |        92 | -24.5% |
+| gemma-3-1b-it | Q4_K_M | pp8@8k §            |  94.3 |        92 |  +2.5% |
 | gemma-3-1b-it | Q4_K_M | pp16@8k †           | 135.7 |       124 |  +9.4% |
 | gemma-3-1b-it | Q4_K_M | pp2@16k             |    39 |        33 |   +21% |
 | gemma-3-1b-it | Q4_K_M | pp4@16k             |    52 |        59 |   -11% |
-| gemma-3-1b-it | Q4_K_M | pp8@16k †           |  50.6 |        85 | -40.5% |
+| gemma-3-1b-it | Q4_K_M | pp8@16k §           |  70.8 |        85 | -16.7% |
 | gemma-3-1b-it | Q4_K_M | pp16@16k            |    92 |       111 |   -17% |
 | gemma-3-1b-it | Q4_K_M | turn pg2048,256@8k  |   134 |       130 |    +3% |
 | gemma-3-1b-it | Q4_K_M | turn pg2048,256@16k |   117 |       110 |    +6% |
+
+`§` Re-measured on 2026-12-07 after Slice 14A gave `attn_nc_fa` its own
+`attn_nc_fa.min_head_rows` (`16` here, row
+`intel-xe-lp-anv-integrated-nc-fa-head-rows`):
+`infr bench --dev Vulkan0 -p 8 -n 0 -d D -r 1`, 3 rounds interleaved with
+`--set kernels.vulkan.tune.attn_nc_fa.min_head_rows=1` (the routing before),
+`pp8@8k` `93.9/94.7/94.3` against `69.5/69.4/69.4` t/s (`+35.8%`), `pp8@16k`
+`71.0/70.8/70.7` against `50.6/50.5/50.8` t/s (`+39.9%`), under
+`agent-lock perf`, against the same `llama.cpp` `d8c5a344f` numbers. The 8k cell
+began at a 1-minute load average of 14.3, still decaying from a build that ended
+as the lock was taken (0.5 at its end).
 
 `†` Re-measured at `706a435c` (`infr bench --dev Vulkan0`, cold `pp8`/`pp16`
 `r=3`, depth `r=1`, f16 KV) after Slice 12 raised both `mmv_mrow.wide_out_f_max`

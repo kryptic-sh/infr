@@ -158,11 +158,16 @@ tokenises input images too.
    Gemma4-Unified once it is known to generate, other FLUX / DiT pipelines, and
    image editing (FLUX.2 Klein takes reference images).
 
+## Speed baseline
+
+stable-diffusion.cpp (`ref/stable-diffusion.cpp`) built with its Vulkan backend
+is the same-hardware baseline for S5's timings, as llama.cpp is for text.
+
 ## Decisions owed
 
-- **Is a Python reference on the box acceptable** (diffusers and torch, CPU
-  only), the same way the llama.cpp checkout is a reference? Nothing in infr
-  would depend on it.
+- **Python reference:** decided (owner, 2026-12-06): diffusers and transformers
+  run as oracles from `ref/.venv` (see `docs/plan.md`, "Reference
+  implementations").
 - **PNG encoding:** `crcbl-image` decodes; whether it encodes PNG decides if it
   can serve here too, or the crate gains an encoder.
 - **Order with plan 29:** they share ops (2-D rope, bidirectional attention).

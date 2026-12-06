@@ -133,7 +133,9 @@
   quantized formats), `ref/exllamav3`
   (https://github.com/turboderp-org/exllamav3: EXL3) and
   `ref/stable-diffusion.cpp` (https://github.com/leejet/stable-diffusion.cpp:
-  FLUX GGUF layouts). Plans 29 to 31 say which slice uses which.
+  FLUX GGUF layouts). Plans 29 to 31 say which slice uses which. `ref/.venv` is
+  the Python environment that runs them as oracles; `docs/plan.md`, "Reference
+  implementations", says how to recreate it.
 - A reference is used only under a licence compatible with infr's MIT licence:
   MIT, BSD or Apache-2.0, checked before it is cloned and recorded in the
   README's Acknowledgments. Reading a reference and writing our own code is the

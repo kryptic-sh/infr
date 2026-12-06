@@ -133,12 +133,15 @@ it as done (owner, 2026-12-06).
 
 ## Decisions owed
 
-- **The dependency policy** that `B-SAFETENSORS-EXL3` asked for: what earns a
+- **The dependency policy** that `B-MODEL-FORMATS` asked for: what earns a
   dependency (hardened parsing of untrusted formats, versus arithmetic we
   already have), whether it must be optional, limits on its transitive tree,
   `unsafe`, and licences (`deny.toml`). The plan assumes no new crate for
   safetensors, since its header is JSON and `serde_json` is already here.
-- **Python references on this box** (transformers, MLX, ExLlamaV3): needed for
-  every encoding llama.cpp does not read.
+- **Python references:** decided (owner, 2026-12-06): transformers and MLX run
+  as oracles from `ref/.venv`. ExLlamaV3 needs CUDA or ROCm; S7 first tries its
+  ROCm build natively on Windows with AMD's Windows ROCm PyTorch wheels, then
+  WSL or the Linux RX 9060 XT box, or it stays source-only (see `docs/plan.md`,
+  "Reference implementations").
 - **Order:** S3 (FP8) is what Qwen3.8's official FP8 releases need, and S5 is
   what the Bonsai Image packs need; both can come before S2's later archs.

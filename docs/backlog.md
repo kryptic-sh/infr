@@ -26,6 +26,32 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### Owner decisions pending
+
+The owner's rule (2026-12-06): a question that would block the session is
+recorded here instead, with the options and a recommendation, and work carries
+on with everything else. When the owner decides, the decision moves into the
+entry it concerns and the line here is deleted.
+
+- **Image input order (plan 29):** run S7 (the Qwen line: Qwen3.5 / 3.6,
+  Qwen3.8-27B and Bonsai 2 share one projector) before S6 (the larger Gemma 4
+  models' sliding-window non-causal spans)? Recommended: yes, one slice serves
+  three model lines. Not blocking until plan 29 starts.
+- **Image request limits (plan 29 S5):** count only images new in a request, not
+  ones a client resends from earlier turns? Recommended: yes, keyed by content
+  hash. Not blocking until S5.
+- **EXIF orientation (plan 29):** honour it in normal use? The reference
+  comparison keeps the stored pixels either way. Recommended: honour it, since a
+  phone photo otherwise arrives sideways; llama.cpp ignores it.
+- **PNG output (plan 30):** does `crcbl-image` encode PNG, or should the crate
+  gain an encoder for image generation's output? Not blocking until plan 30 S6.
+- **PR #110 (image input):** post the close-with-thanks, crediting korewaChino
+  and Noxyntious, before plan 29 starts? A public comment on someone else's PR,
+  so it waits for the owner's go.
+- **ExLlamaV3 oracle (plan 31 S7):** run upstream's ROCm build in WSL on the RX
+  7900 XTX (support unverified) or on the Linux RX 9060 XT box? Recommended: WSL
+  here, checked first with a small official EXL3 model. Not blocking until S7.
+
 ### Priority queue (owner, 2026-12-06)
 
 The highest-priority work, in this order; everything else below comes after it:

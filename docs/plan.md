@@ -406,7 +406,28 @@ Treat these checkouts as the source of truth over any summary in these docs.
 - **`ref/stable-diffusion.cpp`** — stable-diffusion.cpp (MIT)
   (`git clone --depth 1 https://github.com/leejet/stable-diffusion.cpp ref/stable-diffusion.cpp`).
   The reference for FLUX GGUF tensor layouts and a C++ diffusion baseline (plan
-  30).
+  30); its Vulkan build is the same-hardware speed baseline for image
+  generation, as llama.cpp's is for text.
+- **`ref/.venv`** — the Python environment that runs the references above as
+  oracles (outputs to compare against, never a dependency of infr), created from
+  PyPI and PyTorch's own index only: `python -m venv ref/.venv`, then with
+  `ref/.venv/Scripts/python` (`bin/python` off Windows):
+  `-m pip install torch --index-url https://download.pytorch.org/whl/cpu` and
+  `-m pip install transformers diffusers safetensors accelerate sentencepiece mlx`,
+  plus `mlx-cpu` on Windows, where MLX's runtime library ships separately.
+  Versions installed on 2026-12-06: torch 2.15.0+cpu, transformers 5.26.0,
+  diffusers 0.43.0, safetensors 0.8.0, accelerate 1.16.0, mlx / mlx-cpu 0.32.5
+  (CPU device). Run its scripts with `python -I`, and record the versions beside
+  any result taken from it.
+- **ExLlamaV3 as an oracle** needs a GPU build: CUDA, or ROCm through upstream's
+  own HIP support (`setup.py`, `exllamav3_ext/rocm/`). ExLlamaV3 builds on
+  Windows. PyTorch's own index serves ROCm wheels for Linux only, but AMD
+  publishes Windows ROCm PyTorch wheels (`repo.radeon.com/rocm/windows/`; ROCm
+  7.2.1 ships `torch-2.9.1+rocm7.2.1` for Python 3.12 only), so the first try is
+  a native build on the RX 7900 XTX in its own Python 3.12 environment. Whether
+  upstream's Windows and HIP build paths work together is unverified. The
+  fallbacks are WSL with ROCm, launched from the host under `agent-lock`, and
+  the Linux RX 9060 XT box. Until then it is source-only here (plan 31 S7).
 - **`~/Projects/mxaddict/llama.cpp-dg`** (a path on the author's machine) — the
   DiffusionGemma fork, which never merged upstream. Its `llama-diffusion-cli` is
   the oracle for `arch=diffusion-gemma`, resolved via

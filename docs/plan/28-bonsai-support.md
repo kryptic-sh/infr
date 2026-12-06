@@ -73,7 +73,11 @@ blocks.
    0.134 on Vulkan (RX 7900 XTX); with the transform off, 0/5 shared. The
    synthetic folded model (`qwen35_hadamard_folded_vulkan_matches_cpu`, grouped
    `ssm_out`, `INFR_DEV=Vulkan0`) is within 5.2e-4 of the CPU. Metal was not
-   run.
+   run. Red checks of `qwen35_hadamard_folded_matches_unfolded_on_cpu`, each
+   made by hand on a temporary edit and reverted: skipping only the `ffn_down`
+   transform missed by 4.16, dropping only the `gdn_v_grouped` regrouping by
+   4.65 (with 4 value heads over 2 key heads), and reversing the regrouping by
+   4.90 (with 8 over 2). No other single site was tried.
 3. **S2b — what S2a left.**
    - A tolerance row for Ternary-Bonsai-2-2B (`measure_gpu_tolerance` on the XTX
      and the iGPU).

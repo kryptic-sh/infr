@@ -7764,9 +7764,9 @@ mod tests {
     /// and leaves more than one block per row.
     const HADAMARD_TEST_BLOCK: usize = 8;
 
-    /// A grouped fold's value heads: 8 over [`Q35_N_GROUP`] key heads, so the tiled and grouped
-    /// orders are `[hd, 2, 4]` and `[hd, 4, 2]`. With as many value heads per key head as key
-    /// heads the regrouping is a square transpose, its own inverse, and a reversed one would pass.
+    /// A grouped fold's value heads over [`Q35_N_GROUP`] key heads, chosen so the tiled order
+    /// `[hd, nk, rep]` has `rep ≠ nk`. With `rep == nk` the regrouping is a square transpose, its
+    /// own inverse, and a reversed one would pass.
     const HADAMARD_GROUPED_DT_RANK: usize = 8;
 
     /// CPU logits of `model` for a one-token prompt (the decode graph) and an eight-token one (the
@@ -7792,8 +7792,8 @@ mod tests {
     /// decode and the prefill graph: version 2 (latent embedding tied to the head) in each sign
     /// mode and with the grouped `ssm_out` regrouping, and version 1 (a folded `output.weight`)
     /// with the embedding latent and not. The folded weights read without any transform give
-    /// logits far from them, so the fold is not a no-op; that skipping a single site goes red was
-    /// checked by hand (see the plan 28 S2a review), not here.
+    /// logits far from them, so the fold is not a no-op. Missing a single site is caught only by
+    /// the bound; the single-site checks that were run by hand are listed in plan 28 S2a.
     #[test]
     fn qwen35_hadamard_folded_matches_unfolded_on_cpu() {
         let g = HADAMARD_GROUPED_DT_RANK;

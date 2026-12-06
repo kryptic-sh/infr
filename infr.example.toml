@@ -198,6 +198,10 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # "gemv_id_sg.rows" = 2
 # "gemv_id_sg.min_out" = 2048
 # "gemv_id_sg.max_out" = 8192
+# The DeltaNet kernels a batched forward takes: seq | chunked_split | chunked
+# | serial, each falling back down that list where its kernel cannot serve the
+# shape. Default: seq.
+# "deltanet.prefill_mode" = "seq"
 # Fuse the int8 decode GEMV's activation quantization (the _fuseq builds).
 # Default: false.
 # "mmv_mw.fuse_quant" = false

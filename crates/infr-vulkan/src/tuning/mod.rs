@@ -319,6 +319,48 @@ impl QueueFamily {
     }
 }
 
+/// `deltanet.prefill_mode`: which DeltaNet kernels a batched (`rows >= 2`) forward takes. Each
+/// mode falls back down the same chain when its own kernel cannot serve the shape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DeltaNetPrefill {
+    /// The token-serial scan with the state register-resident (`deltanet_seq`) where `head_k` is
+    /// 128 and `head_v` a multiple of its column block, else [`Self::ChunkedSplit`].
+    #[default]
+    Seq,
+    /// The chunked delta rule with its prep pass split out (`deltanet_chunked_split`) on a device
+    /// with f16 cooperative matrices, else [`Self::Chunked`].
+    ChunkedSplit,
+    /// The monolithic chunked delta rule (`deltanet_chunked`).
+    Chunked,
+    /// The single-token recurrence once per row (`deltanet`), as decode runs it.
+    Serial,
+}
+
+impl DeltaNetPrefill {
+    /// Every value with its spelling, in the order `infr tune list` prints them.
+    pub(crate) const ALL: [(&'static str, DeltaNetPrefill); 4] = [
+        ("seq", DeltaNetPrefill::Seq),
+        ("chunked_split", DeltaNetPrefill::ChunkedSplit),
+        ("chunked", DeltaNetPrefill::Chunked),
+        ("serial", DeltaNetPrefill::Serial),
+    ];
+    /// The spellings alone, for the parameter's declared range.
+    pub(crate) const NAMES: &'static [&'static str] =
+        &["seq", "chunked_split", "chunked", "serial"];
+
+    pub(crate) fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(_, v)| *v == self)
+            .map(|(n, _)| *n)
+            .expect("every value is listed")
+    }
+
+    pub(crate) fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(n, _)| *n == s).map(|(_, v)| *v)
+    }
+}
+
 /// The resolved parameter set, typed, one field per parameter. Built once per backend by
 /// [`resolve::resolve`]; every kernel choice reads its field here.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -548,6 +590,8 @@ pub(crate) struct Tuning {
     /// `gemm.mmq_wide_min_m`: fewest rows `m` that take `gemm.mmq_wide` instead of the 64x64 mmq
     /// tile.
     pub gemm_mmq_wide_min_m: usize,
+    /// `deltanet.prefill_mode`: the DeltaNet kernels a batched forward takes.
+    pub deltanet_prefill: DeltaNetPrefill,
     /// `rmsnorm.*`: the 1024-wide decode RMSNorm build.
     pub rmsnorm_wide: bool,
     pub rmsnorm_wide_min_dim: usize,

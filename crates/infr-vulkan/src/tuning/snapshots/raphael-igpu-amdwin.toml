@@ -1,6 +1,6 @@
 device = "AMD Radeon(TM) Graphics (AmdRdna2, AMD_PROPRIETARY, integrated)"
 match = "vendor=amd arch=AmdRdna2 driver=AMD_PROPRIETARY integrated=true device_id=0x13c0 cu=2 subgroup=32-64 driver_version=0x800161"
-hash = "dbacdec9"
+hash = "eb424a7e"
 rows = [
   "amd-proprietary-split-k [class row, maintainer] sets split_k.scale_by_cu",
   "amd-proprietary-i8cm-kq [class row, maintainer] sets gemm_i8cm_kq.enabled",
@@ -112,6 +112,8 @@ rows = [
 "attn_split.decode_min_chunk" = { value = "64", source = "default" }
 "attn_split.decode_gqa_heads" = { value = "2", source = "default" }
 "attn_split.max_chunk" = { value = "1024", source = "fixed" }
+"attn_decode.dsw" = { value = "32", source = "fixed" }
+"attn_decode.wg" = { value = "64", source = "fixed" }
 "attn_mrows.enabled" = { value = "true", source = "default" }
 "attn_mrows.min_rows" = { value = "4", source = "row amd-proprietary-rdna2-integrated-attn-depth-short" }
 "attn_mrows.min_kv" = { value = "2048", source = "row amd-proprietary-rdna2-integrated-attn-depth-short" }
@@ -153,6 +155,8 @@ rows = [
 "gemm_bf16cm.enabled" = { value = "false", source = "default" }
 "gemm_f8cm.enabled" = { value = "false", source = "default" }
 "gemm_f8cm.coopmat2" = { value = "false", source = "default" }
+"deltanet.prefill_mode" = { value = "seq", source = "default" }
+"deltanet_seq.ncol" = { value = "2", source = "fixed" }
 "rmsnorm.wide" = { value = "true", source = "default" }
 "rmsnorm.wide_min_dim" = { value = "2048", source = "default" }
 "quant_q8.blocks_per_wg" = { value = "8", source = "fixed" }

@@ -1,6 +1,6 @@
 device = "AMD Radeon RX 7900 XTX (RADV NAVI31) (AmdRdna3, MESA_RADV)"
 match = "vendor=amd arch=AmdRdna3 driver=MESA_RADV integrated=false device_id=0x744c cu=96 subgroup=32-64 driver_version=0x6803001"
-hash = "420de540"
+hash = "39b4b11a"
 rows = [
   "radv-rdna3-flash-row-own [class row, maintainer] sets attn_flash.row_own",
   "radv-rx7900xtx-llc [device row, maintainer] sets device.llc_bytes",
@@ -108,6 +108,8 @@ rows = [
 "attn_split.decode_min_chunk" = { value = "64", source = "default" }
 "attn_split.decode_gqa_heads" = { value = "2", source = "default" }
 "attn_split.max_chunk" = { value = "1024", source = "fixed" }
+"attn_decode.dsw" = { value = "32", source = "fixed" }
+"attn_decode.wg" = { value = "64", source = "fixed" }
 "attn_mrows.enabled" = { value = "true", source = "default" }
 "attn_mrows.min_rows" = { value = "12", source = "default" }
 "attn_mrows.min_kv" = { value = "8192", source = "default" }
@@ -149,6 +151,8 @@ rows = [
 "gemm_bf16cm.enabled" = { value = "false", source = "default" }
 "gemm_f8cm.enabled" = { value = "false", source = "default" }
 "gemm_f8cm.coopmat2" = { value = "false", source = "default" }
+"deltanet.prefill_mode" = { value = "seq", source = "default" }
+"deltanet_seq.ncol" = { value = "2", source = "fixed" }
 "rmsnorm.wide" = { value = "true", source = "default" }
 "rmsnorm.wide_min_dim" = { value = "2048", source = "default" }
 "quant_q8.blocks_per_wg" = { value = "8", source = "fixed" }

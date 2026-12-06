@@ -4534,6 +4534,14 @@ pub(crate) fn attn_decode_disabled(vk: &infr_core::config::VulkanCfg) -> bool {
     !vk.attn_decode
 }
 
+/// Threads per workgroup of every `attn_decode.comp` build (its `local_size_x`).
+pub(crate) const ATTN_DECODE_WG: u32 = 64;
+
+/// Lanes that share one key's dot product in every `attn_decode.comp` build: the whole subgroup
+/// the pass is pinned to (`requiredSubgroupSize`, which the split-K pass 1 also pins its
+/// `attn_partial` fallback to), reduced by a plain (never clustered) `subgroupAdd`.
+pub(crate) const ATTN_DECODE_DSW: u32 = 32;
+
 /// The decode-only split-K pass-1 build for `(hd, swa, dynac)` with `gqa_heads` query heads per
 /// workgroup, or `None` when no member of the family covers the shape (the caller then keeps its
 /// general `attn_partial` selection).

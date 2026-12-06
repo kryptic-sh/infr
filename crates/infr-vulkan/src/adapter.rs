@@ -3981,9 +3981,9 @@ fn lower_op(
             // real-workload win: MTP 4B, `deltanet` total dropped 116.3ms→~28ms (prep+gates+scan) at
             // an identical (bit-exact) accept pattern across a 128-token run. The default is the
             // SPLIT form (parallel prep/gates passes + a light state-coupled scan; the monolithic
-            // kernel duplicated the prep work per column block). INFR_NO_DN_CHUNK forces sequential
-            // (A/B, also the m==1-decode behavior); INFR_NO_DN_SPLIT keeps the chunked math but in
-            // the monolithic kernel (A/B).
+            // kernel duplicated the prep work per column block). `deltanet.prefill_mode` picks the
+            // kernels ([`deltanet_route`]): `serial` forces sequential (A/B, also the m==1-decode
+            // behavior); `chunked` keeps the chunked math but in the monolithic kernel (A/B).
             let (rows_, nv_, nk_, kd_, vd_) = (
                 *rows as usize,
                 *n_vhead as usize,
@@ -3998,7 +3998,14 @@ fn lower_op(
                      {DN_MAX_KD}-wide shared key-head buffers"
                 )));
             }
-            let chunked = rows_ >= 2 && be_.cfg().kernels.vulkan.dn_chunk;
+            let route = deltanet_route(
+                be_.tuning().deltanet_prefill,
+                rows_,
+                kd_,
+                vd_,
+                be_.caps().f16_coopmat(),
+            );
+            let chunked = route != DeltaNetRoute::Serial;
             // Only the single-row kernel has a strided build; the chunked ones would read k and v
             // from q's prefix.
             if *src_stride > 0 && chunked {
@@ -4018,18 +4025,13 @@ fn lower_op(
             // workgroups; the kd-contractions are subgroupAdd), and launches nv·vd=2048 workgroups.
             // Measured on Ornith-35B pp512: deltanet_scan 31.7ms → deltanet_seq 6.0ms.
             // Needs kd == 128 (RPL=4 register shards) — anything else falls back to chunked below.
-            // INFR_DN_CHUNK_SCAN=1 forces the old chunked-split path (A/B).
+            // `deltanet.prefill_mode = chunked_split` forces the old chunked-split path (A/B).
             //
             // NOTE no f16_coopmat gate: coopmat was only ever needed by deltanet_prep's D/Dq
             // contractions, and this path never forms them. So DeltaNet prefill no longer needs
             // coopmat at all — non-coopmat GPUs get the fast path too instead of being routed to
             // the monolithic chunked kernel.
-            if chunked
-                && kd_ == 128
-                && vd_.is_multiple_of(crate::recorder::DN_SEQ_NCOL)
-                && be_.cfg().kernels.vulkan.dn_chunk_scan
-                && be_.cfg().kernels.vulkan.dn_split
-            {
+            if route == DeltaNetRoute::Seq {
                 // alloc_uninit: every slot the scan reads is written by norm/gates first.
                 let kn =
                     be_.alloc_uninit((rows_ * nk_ * kd_ * 4).max(4), BufferUsage::Activations)?;
@@ -4067,7 +4069,7 @@ fn lower_op(
             // (still fast, just not split-prep) `deltanet_chunked` kernel below instead of the
             // sequential one — chunked math doesn't require coopmat, only this particular prep
             // kernel's implementation does.
-            if chunked && be_.caps().f16_coopmat() && be_.cfg().kernels.vulkan.dn_split {
+            if route == DeltaNetRoute::ChunkedSplit {
                 if !kd_.is_multiple_of(DN_PREP_KSTEP) {
                     return Err(be(format!(
                         "vulkan adapter: Op::DeltaNet head_k {kd_} is not a multiple of the \
@@ -6876,6 +6878,45 @@ impl KqFmaFill {
             wide_per_cu: t.gemm_kq_fma_wide_fill_per_cu,
             split_per_cu: t.gemm_kq_fma_split_k_per_cu,
         }
+    }
+}
+
+/// The DeltaNet kernels an `Op::DeltaNet` of `rows` rows takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeltaNetRoute {
+    /// `deltanet_seq` with its norm and gates passes (`Recorder::deltanet_seq_split`).
+    Seq,
+    /// `deltanet_chunked_split`: the chunked delta rule with its coopmat prep pass split out.
+    ChunkedSplit,
+    /// The monolithic `deltanet_chunked`.
+    Chunked,
+    /// The single-token recurrence (`deltanet`, or `deltanet_strided` for a strided source).
+    Serial,
+}
+
+/// [`DeltaNetRoute`] for `rows` rows at `head_k`/`head_v` under `deltanet.prefill_mode`: one row
+/// always takes the recurrence, and each mode falls down the list (seq, chunked split, chunked)
+/// past a kernel that cannot serve the shape — `deltanet_seq` needs `head_k == 128` and `head_v`
+/// a multiple of its column block, the split prep pass f16 cooperative matrices.
+fn deltanet_route(
+    mode: crate::tuning::DeltaNetPrefill,
+    rows: usize,
+    head_k: usize,
+    head_v: usize,
+    f16_coopmat: bool,
+) -> DeltaNetRoute {
+    use crate::tuning::DeltaNetPrefill as Mode;
+    if rows < 2 || mode == Mode::Serial {
+        DeltaNetRoute::Serial
+    } else if mode == Mode::Seq
+        && head_k == 128
+        && head_v.is_multiple_of(crate::recorder::DN_SEQ_NCOL)
+    {
+        DeltaNetRoute::Seq
+    } else if mode != Mode::Chunked && f16_coopmat {
+        DeltaNetRoute::ChunkedSplit
+    } else {
+        DeltaNetRoute::Chunked
     }
 }
 
@@ -17177,6 +17218,80 @@ mod tests {
             prep.contains("kf += DN_PREP_KSTEP"),
             "deltanet_prep.comp no longer steps the key head by DN_PREP_KSTEP"
         );
+    }
+
+    /// `deltanet_seq.ncol` reports `DN_SEQ_NCOL`, which the host divides `head_v` by for the grid
+    /// and requires to divide it; the shader's own `NCOL` must be the same number.
+    #[test]
+    fn deltanet_seq_ncol_matches_host() {
+        let src = include_str!("../shaders/deltanet_seq.comp");
+        assert_eq!(
+            glsl_define_u32(src, "NCOL") as usize,
+            crate::recorder::DN_SEQ_NCOL,
+            "deltanet_seq.comp's NCOL drifted from the host's DN_SEQ_NCOL"
+        );
+    }
+
+    /// `attn_decode.wg` and `attn_decode.dsw` report `gemm::ATTN_DECODE_WG` and
+    /// `gemm::ATTN_DECODE_DSW`: the shader's workgroup must be that size, and every key's dot must
+    /// be spread over that many lanes and reduced across the whole subgroup (a plain
+    /// `subgroupAdd`), not a narrower cluster. The lane stride is checked in the two key-read
+    /// forms (the hd 128 build's one vec4 per lane per key, and the hd 256/512 builds'
+    /// `DSW`-strided vec4s) and in the hd 256/512 query load.
+    #[test]
+    fn attn_decode_shape_matches_host() {
+        let src = include_str!("../shaders/attn_decode.comp");
+        let wg = crate::gemm::ATTN_DECODE_WG;
+        assert!(
+            src.contains(&format!("layout(local_size_x = {wg}, ")),
+            "attn_decode.comp's workgroup size drifted from ATTN_DECODE_WG"
+        );
+        let dsw = crate::gemm::ATTN_DECODE_DSW;
+        for form in [
+            format!("kvh * {dsw}u + lane"),
+            format!("kread4(jr0 + kh + {dsw}u)"),
+            format!("q4[qbase + lane + {dsw}u * i]"),
+        ] {
+            assert!(
+                src.contains(&form),
+                "attn_decode.comp no longer spreads one key over ATTN_DECODE_DSW lanes: no `{form}`"
+            );
+        }
+        assert!(
+            !src.contains("subgroupClusteredAdd("),
+            "attn_decode.comp reduces a key's dot over a cluster narrower than the subgroup"
+        );
+    }
+
+    /// `deltanet.prefill_mode` picks the batched DeltaNet kernels, each mode falling down the list
+    /// past a kernel that cannot serve the shape, and one row always takes the recurrence.
+    #[test]
+    fn deltanet_route_follows_prefill_mode() {
+        use crate::tuning::DeltaNetPrefill as Mode;
+        use DeltaNetRoute as R;
+        let ncol = crate::recorder::DN_SEQ_NCOL;
+        // (mode, rows, head_k, head_v, f16_coopmat) -> route
+        let cases = [
+            (Mode::Seq, 1, 128, 128, true, R::Serial),
+            (Mode::Seq, 2, 128, 128, true, R::Seq),
+            (Mode::Seq, 512, 128, 128, false, R::Seq),
+            (Mode::Seq, 512, 64, 128, true, R::ChunkedSplit),
+            (Mode::Seq, 512, 128, ncol + 1, true, R::ChunkedSplit),
+            (Mode::Seq, 512, 64, 128, false, R::Chunked),
+            (Mode::ChunkedSplit, 512, 128, 128, true, R::ChunkedSplit),
+            (Mode::ChunkedSplit, 512, 128, 128, false, R::Chunked),
+            (Mode::ChunkedSplit, 1, 128, 128, true, R::Serial),
+            (Mode::Chunked, 512, 128, 128, true, R::Chunked),
+            (Mode::Chunked, 1, 128, 128, true, R::Serial),
+            (Mode::Serial, 512, 128, 128, true, R::Serial),
+        ];
+        for (mode, rows, kd, vd, cm, want) in cases {
+            assert_eq!(
+                deltanet_route(mode, rows, kd, vd, cm),
+                want,
+                "{mode:?} rows={rows} kd={kd} vd={vd} coopmat={cm}"
+            );
+        }
     }
 
     /// `sample_topk.comp` gathers candidates into `shared float gval[KMAX]`; the `Op::Sample` guard

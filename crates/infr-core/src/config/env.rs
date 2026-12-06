@@ -235,10 +235,6 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
         None
     };
 
-    // Spelled positively, read with `.is_err()` — setting it DISABLES the chunked scan.
-    v.dn_chunk_scan = presence_inv(get, "INFR_DN_CHUNK_SCAN");
-    v.dn_chunk = presence_inv(get, "INFR_NO_DN_CHUNK");
-    v.dn_split = presence_inv(get, "INFR_NO_DN_SPLIT");
     v.delta_strided = presence(get, "INFR_DELTA_STRIDED");
     v.push_desc = presence_inv(get, "INFR_NO_PUSH_DESC");
     v.pipeline_cache_disk = presence_inv(get, "INFR_NO_PIPELINE_CACHE");

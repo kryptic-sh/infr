@@ -263,13 +263,13 @@ and these exist to force one off when bisecting a correctness or perf problem.
 - **`[kernels.vulkan]`** (the biggest section): capability masks (`coopmat`,
   `f16`, `i8_dot`, `coopmat_8x8`), the `force_wave64` testing knob (runs the
   wave64 path that AMD GCN takes on a device that can pin 32), GEMM/GEMV tiers
-  (`gemm_warp`, `mmq`, `mmv`, `mrow`), attention (`flash_warp`), DeltaNet
-  (`dn_chunk_scan`, `dn_chunk`, `dn_split`), and the plumbing switches
-  (`push_desc`, `pipeline_cache_disk`, `no_replay`, `no_vram_guard`, the BDA
-  chunk caps). Note `f16 = false` also disables coopmat regardless of `coopmat`,
-  matching `INFR_NO_F16`'s effect today. The hardware-shaped numbers (split
-  counts, thresholds, rows per workgroup, subgroup pins) are per-device tuning
-  parameters, set under `[kernels.vulkan.tune]`; see the next section.
+  (`gemm_warp`, `mmq`, `mmv`, `mrow`), attention (`flash_warp`), and the
+  plumbing switches (`push_desc`, `pipeline_cache_disk`, `no_replay`,
+  `no_vram_guard`, the BDA chunk caps). Note `f16 = false` also disables coopmat
+  regardless of `coopmat`, matching `INFR_NO_F16`'s effect today. The
+  hardware-shaped numbers (split counts, thresholds, rows per workgroup,
+  subgroup pins) are per-device tuning parameters, set under
+  `[kernels.vulkan.tune]`; see the next section.
 - **`[kernels.metal]`** — the Apple backend's native/CMM/RT kernel families per
   dtype, plus `deltanet`, `moe` and `pipeline_cache` (persist the compiled
   `MTLComputePipelineState`s as an `MTLBinaryArchive` under `~/.cache/infr`, so
@@ -551,6 +551,24 @@ accumulator-layout probe recognised the driver's layout. The 8x8
 cooperative-matrix shape (`kernels.vulkan.coopmat_8x8`, `INFR_CM_8X8`) stays a
 config switch: it picks the shape the device probe selects, before the tuning
 set is resolved from the device's facts.
+
+`deltanet.prefill_mode` picks the DeltaNet kernels a batched (two or more rows)
+forward takes: `seq` (the default) the token-serial scan with the state in
+registers (`deltanet_seq`), `chunked_split` the chunked delta rule with its prep
+pass split out, `chunked` the monolithic chunked kernel, and `serial` the
+one-token recurrence per row that decode runs. Each falls down that list when
+its kernel cannot serve the shape: `deltanet_seq` needs `head_k` 128 and
+`head_v` a multiple of `deltanet_seq.ncol`, and the split prep pass needs f16
+cooperative matrices. It replaces `kernels.vulkan.dn_chunk_scan`, `dn_chunk` and
+`dn_split` (`INFR_DN_CHUNK_SCAN`, `INFR_NO_DN_CHUNK`, `INFR_NO_DN_SPLIT`):
+`serial` is what `INFR_NO_DN_CHUNK` did, `chunked` what `INFR_NO_DN_SPLIT` did,
+and `chunked_split` what `INFR_DN_CHUNK_SCAN` did.
+
+`deltanet_seq.ncol` (2, the state columns one `deltanet_seq` workgroup owns),
+`attn_decode.dsw` (32, the lanes that share one key's dot in the decode split-K
+pass `attn_decode`) and `attn_decode.wg` (64, that pass's workgroup size) are
+`fixed`: `infr tune list` reports them, and only the one value compiled into the
+shader has a build.
 
 `mmv_mw.decode_int8@<format>` decides, per weight format, whether a one-row
 `Linear` takes the int8 decode GEMV (`native_mmv_mrow_*` at one row, its

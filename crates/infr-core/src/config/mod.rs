@@ -361,13 +361,6 @@ cfg_struct! {
         /// the summation order differs.
         mla_sg: bool = true,
 
-        /// `INFR_DN_CHUNK_SCAN` — spelled POSITIVELY but read with `.is_err()`: setting it
-        /// DISABLES the chunked scan. The name lies about its polarity; R2 freezes it.
-        dn_chunk_scan: bool = true,
-        /// `INFR_NO_DN_CHUNK` (inverted).
-        dn_chunk: bool = true,
-        /// `INFR_NO_DN_SPLIT` (inverted).
-        dn_split: bool = true,
         /// `INFR_DELTA_STRIDED`. Read by `infr-llama`'s runner, which emits the strided
         /// `Op::DeltaNet` only on a backend reporting `Backend::deltanet_strided`.
         delta_strided: bool = false,

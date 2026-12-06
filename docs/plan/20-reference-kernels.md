@@ -273,9 +273,8 @@ Choices that become rows plus a reference default:
   `gemv.variant`, `gemv_rm.*`, `gemv_sg.*`, `gemv_id_sg.enabled`,
   `rmsnorm.wide`: reference per S2, rows with today's values for the tested
   classes;
-- the attention ladder (`nc_fa`, `mrows_attn`, `mla_sg`), DeltaNet (`dn_chunk`,
-  `dn_chunk_scan`, `dn_split`) and the f32 `mrow`: converted by S13, then the
-  same;
+- the attention ladder (`nc_fa`, `mrows_attn`, `mla_sg`), DeltaNet (now
+  `deltanet.prefill_mode`) and the f32 `mrow`: converted by S13, then the same;
 - already rows: `split_k.scale_by_cu`, `gemm_i8cm_kq.enabled`,
   `mmv_mrow.q4k_packed_meta`, `gemm.mmq_lo`, `gemm.dp4a_kq` (off by the Xe1
   row), the amdwin integrated queue, `attn_flash.force_bm32` (on by the RDNA4

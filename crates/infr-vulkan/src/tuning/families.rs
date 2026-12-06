@@ -1371,6 +1371,32 @@ pub(crate) static PARAMS: &[Param] = &[
         set: fixed_set,
     },
     Param {
+        family: "attn_decode",
+        name: "dsw",
+        kind: Kind::Fixed,
+        ty: Ty::Set(&[32]),
+        axis: Axis::None,
+        doc: "lanes that share one key's dot product in the decode split-K pass 1 \
+              (attn_decode.comp): the whole pinned subgroup, reduced by a plain subgroupAdd",
+        rule: "32 (fixed: attn_decode.comp)",
+        default: |_, _| Value::Uint(u64::from(crate::gemm::ATTN_DECODE_DSW)),
+        get: |_, _| Value::Uint(u64::from(crate::gemm::ATTN_DECODE_DSW)),
+        set: fixed_set,
+    },
+    Param {
+        family: "attn_decode",
+        name: "wg",
+        kind: Kind::Fixed,
+        ty: Ty::Set(&[64]),
+        axis: Axis::None,
+        doc: "threads per workgroup of the decode split-K pass 1 (attn_decode.comp's \
+              local_size_x)",
+        rule: "64 (fixed: attn_decode.comp)",
+        default: |_, _| Value::Uint(u64::from(crate::gemm::ATTN_DECODE_WG)),
+        get: |_, _| Value::Uint(u64::from(crate::gemm::ATTN_DECODE_WG)),
+        set: fixed_set,
+    },
+    Param {
         family: "attn_mrows",
         name: "enabled",
         kind: Kind::Variant,
@@ -1970,6 +1996,40 @@ pub(crate) static PARAMS: &[Param] = &[
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.gemm_f8cm_coopmat2),
         set: |t, _, v| t.gemm_f8cm_coopmat2 = v.flag(),
+    },
+    // ── DeltaNet ─────────────────────────────────────────────────────────────
+    Param {
+        family: "deltanet",
+        name: "prefill_mode",
+        kind: Kind::Variant,
+        ty: Ty::Choice(super::DeltaNetPrefill::NAMES),
+        axis: Axis::None,
+        doc: "the DeltaNet kernels a batched (rows >= 2) forward takes, each falling back down \
+              the list when it cannot serve the shape. seq: the token-serial scan with the state \
+              in registers (deltanet_seq; head_k 128 and head_v a multiple of \
+              deltanet_seq.ncol). chunked_split: the chunked delta rule with its prep pass split \
+              out (needs f16 cooperative matrices). chunked: the monolithic chunked kernel. \
+              serial: the one-token recurrence per row, as decode runs it",
+        rule: "seq",
+        default: |_, _| Value::Text(super::DeltaNetPrefill::Seq.name().to_string()),
+        get: |t, _| Value::Text(t.deltanet_prefill.name().to_string()),
+        set: |t, _, v| {
+            t.deltanet_prefill = super::DeltaNetPrefill::from_name(v.text())
+                .expect("validated as a DeltaNet prefill mode");
+        },
+    },
+    Param {
+        family: "deltanet_seq",
+        name: "ncol",
+        kind: Kind::Fixed,
+        ty: Ty::Set(&[2]),
+        axis: Axis::None,
+        doc: "state columns one deltanet_seq workgroup owns (deltanet_seq.comp's NCOL); head_v \
+              must be a multiple of it for deltanet.prefill_mode = seq to take that kernel",
+        rule: "2 (fixed: deltanet_seq.comp)",
+        default: |_, _| Value::Uint(crate::recorder::DN_SEQ_NCOL as u64),
+        get: |_, _| Value::Uint(crate::recorder::DN_SEQ_NCOL as u64),
+        set: fixed_set,
     },
     // ── norms and quantization ───────────────────────────────────────────────
     Param {

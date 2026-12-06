@@ -199,9 +199,6 @@ knobs! {
     "INFR_NO_MLA_SG"      => "kernels.vulkan.mla_sg",           PresenceInv,      Ignored, "1",  migrated;
 
     // ── kernels.vulkan — DeltaNet + misc ─────────────────────────────────────
-    "INFR_DN_CHUNK_SCAN"      => "kernels.vulkan.dn_chunk_scan",      PresenceInv, Ignored, "1", migrated;
-    "INFR_NO_DN_CHUNK"        => "kernels.vulkan.dn_chunk",           PresenceInv, Ignored, "1", migrated;
-    "INFR_NO_DN_SPLIT"        => "kernels.vulkan.dn_split",           PresenceInv, Ignored, "1", migrated;
     "INFR_DELTA_STRIDED"      => "kernels.vulkan.delta_strided",      Presence,    Ignored, "1", migrated;
     "INFR_NO_PUSH_DESC"       => "kernels.vulkan.push_desc",          PresenceInv, Ignored, "1", migrated;
     "INFR_NO_PIPELINE_CACHE"  => "kernels.vulkan.pipeline_cache_disk", PresenceInv, Ignored, "1", migrated;
@@ -406,6 +403,11 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
 ///   tuning parameters `gemm.i8_coopmat_q8` and `mmv_mw.fuse_quant` replaced them. The only
 ///   reference left is `config::tests::removed_i8_coopmat_and_mmv_fuse_quant_spellings_are_not_read`,
 ///   which holds them unread. Do not add them to `Config`.
+/// - `INFR_DN_CHUNK_SCAN`, `INFR_NO_DN_CHUNK`, `INFR_NO_DN_SPLIT` — DEAD, removed after v0.4.0:
+///   the DeltaNet prefill kernel switches, removed with `kernels.vulkan.dn_chunk_scan`,
+///   `dn_chunk` and `dn_split`; the Vulkan tuning parameter `deltanet.prefill_mode` replaced all
+///   six. The only reference left is `config::tests::removed_dn_switch_spellings_are_not_read`,
+///   which holds them unread. Do not add them to `Config`.
 pub const NOT_KNOBS: &[&str] = &[
     "INFR_TP",
     "INFR_EP",
@@ -440,4 +442,7 @@ pub const NOT_KNOBS: &[&str] = &[
     "INFR_KV_Q8",
     "INFR_I8_COOPMAT",
     "INFR_MMV_FUSE_QUANT",
+    "INFR_DN_CHUNK_SCAN",
+    "INFR_NO_DN_CHUNK",
+    "INFR_NO_DN_SPLIT",
 ];

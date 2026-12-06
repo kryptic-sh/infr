@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **Removed `kernels.vulkan.dn_chunk_scan`, `dn_chunk` and `dn_split`
+  (`INFR_DN_CHUNK_SCAN`, `INFR_NO_DN_CHUNK`, `INFR_NO_DN_SPLIT`)**: the tuning
+  parameter `deltanet.prefill_mode` replaces them. `INFR_NO_DN_CHUNK` is
+  `deltanet.prefill_mode=serial`, `INFR_NO_DN_SPLIT` is `chunked` and
+  `INFR_DN_CHUNK_SCAN` is `chunked_split`, set through `INFR_TUNE` or
+  `[kernels.vulkan.tune]`.
 - **Removed `kernels.vulkan.mmv_fuse_quant` (`INFR_MMV_FUSE_QUANT`)**: the
   one-row int8 decode GEMV's fused activation quantization is the tuning
   parameter `mmv_mw.fuse_quant` (default `false`). Set
@@ -216,6 +222,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - `mmv_mrow.prefill_int8@<format>` (default `true` for all 13 formats): which
     formats an ordinary batched forward may run on the int8 multi-row GEMV.
   - Every default matches the prior behaviour on every device and table row.
+- **Exposed the DeltaNet prefill kernel choice and the decode-attention and
+  DeltaNet scan shapes as tuning parameters (`B-TUNABLE-KERNEL-SHAPES`, Slice
+  3b)**:
+  - `deltanet.prefill_mode` (`seq`, `chunked_split`, `chunked` or `serial`,
+    default `seq`): the DeltaNet kernels a batched forward takes, each falling
+    back down that list where its kernel cannot serve the shape, as before.
+  - `deltanet_seq.ncol` (`2`), `attn_decode.dsw` (`32`) and `attn_decode.wg`
+    (`64`) are reported as `fixed`: each has one build.
+  - The defaults match the prior behaviour on every device and table row.
 - **1-warp int8 `dp4a` `Q2_0` decode GEMV + MTP-verify twin (`mmv_mw.q2_warp`)
   and branchless `NW`/`NW2` + `ARM_NO_MIN` `native_mmv_mrow` optimization**:
   - Upgraded `native_mmv_mrow.comp` with branchless aligned `NW`/`NW2` loads in

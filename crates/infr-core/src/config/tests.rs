@@ -80,10 +80,6 @@ fn default_config_matches_documented_defaults() {
     // The mmv tier is ON by default — `INFR_NO_MMV` is presence-INV.
     assert!(d.kernels.vulkan.mmv);
     assert!(!d.kernels.vulkan.mmv_decode);
-    assert!(
-        d.kernels.vulkan.dn_chunk_scan,
-        "positively spelled, read is_err()"
-    );
     // cpu, serve.
     assert_eq!(d.kernels.cpu.spin, 1 << 15);
     assert!(d.kernels.cpu.spinpool);
@@ -1201,7 +1197,6 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_DEBUG_BDA_CHUNK",
         "INFR_DEBUG_WIDE_DISPATCH",
         "INFR_DELTA_STRIDED",
-        "INFR_DN_CHUNK_SCAN",
         "INFR_F8_PREPACK",
         "INFR_FLASH_DEQUANT",
         "INFR_FLASH_STAGE",
@@ -1217,8 +1212,6 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_NO_ATTN_DECODE",
         "INFR_NO_ATTN_HD",
         "INFR_NO_BM16",
-        "INFR_NO_DN_CHUNK",
-        "INFR_NO_DN_SPLIT",
         "INFR_NO_F32_MROW",
         "INFR_NO_F32_V4",
         "INFR_NO_FLASH_WARP",
@@ -1519,6 +1512,26 @@ fn removed_i8_coopmat_and_mmv_fuse_quant_spellings_are_not_read() {
         &[
             ("kernels.vulkan.i8_coopmat", "true"),
             ("kernels.vulkan.mmv_fuse_quant", "true"),
+        ],
+    );
+}
+
+/// The removed `kernels.vulkan.dn_chunk_scan`, `dn_chunk` and `dn_split` and their
+/// `INFR_DN_CHUNK_SCAN`, `INFR_NO_DN_CHUNK` and `INFR_NO_DN_SPLIT` (shipped in v0.4.0 and removed
+/// after it; the tuning parameter `deltanet.prefill_mode` replaced them) are not read in any
+/// layer. Turns red if any of them reappears.
+#[test]
+fn removed_dn_switch_spellings_are_not_read() {
+    assert_not_read(
+        &[
+            ("INFR_DN_CHUNK_SCAN", "1"),
+            ("INFR_NO_DN_CHUNK", "1"),
+            ("INFR_NO_DN_SPLIT", "1"),
+        ],
+        &[
+            ("kernels.vulkan.dn_chunk_scan", "false"),
+            ("kernels.vulkan.dn_chunk", "false"),
+            ("kernels.vulkan.dn_split", "false"),
         ],
     );
 }

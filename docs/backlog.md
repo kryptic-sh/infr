@@ -30,8 +30,8 @@ Provenance tags point at the finding that opened the item:
 
 The highest-priority work, in this order; everything else below comes after it:
 
-1. `B-TUNABLE-KERNEL-SHAPES` — finish slice 3b (DeltaNet, RMSNorm and decode
-   attention; Slices 2 and 3a shipped, `attn_flash_reg.force_br64` waits for a
+1. `B-TUNABLE-KERNEL-SHAPES` — slice 3c, removing the old switches Slices 1 and
+   2 kept (Slices 2, 3a and 3b shipped, `attn_flash_reg.force_br64` waits for a
    production caller and `gemm.cm8` for the coopmat shape pick to move after the
    tuning resolve).
 2. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
@@ -897,15 +897,13 @@ still open.
 **Session handoff (2026-12-06, Windows → Linux):**
 
 1. Finish exposing the remaining `B-TUNABLE-KERNEL-SHAPES` parameters first:
-   - **Slice 3b (DeltaNet/RMSNorm/decode attention):** `deltanet.prefill_mode`,
-     `deltanet_seq.ncol`, `rmsnorm_add.wide`, `attn_decode.{dsw, wg}`.
-   - **Remove the old switches Slices 1 and 2 kept beside their parameters** (in
-     3b, or its own slice 3c if 3b grows too large), each with a `Breaking`
-     entry: the `kernels.vulkan` keys and `INFR_*` variables `flash_warp`,
-     `flash_dequant`, `flash_stage`, `kv.coopmat_bda`, `qk_warp`, `pv_warp`,
-     `mla_sg`, `gemm_direct_a`, `gemm_wide_tile`, `mrows_attn`, and the
-     `small_bm` / `bm16` switches Slice 1 ANDs with its parameters; find the
-     full set from the Slice 1 and 2 commits.
+   - **Remove the old switches Slices 1 and 2 kept beside their parameters**
+     (slice 3c), each with a `Breaking` entry: the `kernels.vulkan` keys and
+     `INFR_*` variables `flash_warp`, `flash_dequant`, `flash_stage`,
+     `kv.coopmat_bda`, `qk_warp`, `pv_warp`, `mla_sg`, `gemm_direct_a`,
+     `gemm_wide_tile`, `mrows_attn`, and the `small_bm` / `bm16` switches Slice
+     1 ANDs with its parameters; find the full set from the Slice 1 and 2
+     commits.
 2. Run a fresh **RX 7900 XTX** sweep (3 stacked XTX perf changes since
    `e22018c0`: `9c47268e` `wide_out_f_max=65536`, `317f208c` `attn_flash_own`
    `Ps` reuse + CU-aligned `fold_count`, `8bf7adb8` `IQ4_XS`/`IQ4_NL` LDS LUT)
@@ -927,9 +925,19 @@ per hardware rather than hardcoded to one device class.
 
 **Medium priority:**
 
-- **`attn_decode.{dsw, wg}`** (`local_size_x = 64`, `DSW = 32`, `SC_MAX = 512`;
-  `attn_partial_dsplit` probe covers `DSW ∈ {1..32}` × `DWG ∈ {64, 128}`) —
-  `shaders/attn_decode.comp:63, 118`, `build.rs:154-189`, `recorder.rs:9433`.
+- **`attn_decode.{dsw, wg}` are `fixed`, not settable** (2026-12-06): every
+  `attn_decode.comp` build reduces a key's dot over the whole 32-lane subgroup
+  with a plain `subgroupAdd` in a 64-thread workgroup, and that is what keeps it
+  bit-identical to `attn_partial`. The `attn_partial_dsplit` probe that covered
+  `DSW` 1..32 × `DWG` 64/128 is a separate, probe-only kernel. Making them
+  settable means porting `-DDSW`/`-DDWG` into `attn_decode.comp` for every build
+  (hd 128/256/512, SWA, GQA, dynac), giving up bit identity for `DSW < 32` (a
+  clustered reduction, so tolerance rows instead) and choosing the width from
+  the workgroup count (the B7 "(b)" lever); the probe found narrow widths win
+  only at 512–1024 workgroups and lose at 2048.
+- **`attn_decode.enabled`** — not done: `kernels.vulkan.attn_decode`
+  (`INFR_NO_ATTN_DECODE`) is still a config switch beside the `attn_decode`
+  family. A candidate for the same treatment as the other S13 switches.
 - **`gemm.cm8`** — not exposed (2026-12-06): `kernels.vulkan.coopmat_8x8`
   (`INFR_CM_8X8`) feeds `caps::select_coopmat_shape` in the device probe, which
   builds the `Capabilities` the tuning set is resolved from, so a tuning
@@ -937,8 +945,14 @@ per hardware rather than hardcoded to one device class.
   the shape pick after `tuning::resolve`, or resolving the f16 coopmat shape
   from a tuning fact; the hardcoded arch trust (`caps::select_coopmat_shape`'s
   `trusted` filter) is unchanged either way.
-- **`deltanet_seq.ncol`** (`DN_SEQ_NCOL = 2`, compile-time `#define NCOL 2u`) —
-  `recorder.rs:47`, `adapter.rs:3766`, `shaders/deltanet_seq.comp:42`.
+- **`deltanet_seq.ncol` is `fixed` at 2** (2026-12-06; considered for slice 3b
+  and declined there: it needs a new kernel, not a shape exposure, so it is its
+  own item, not part of slice 3): only the `NCOL = 2` build exists. Making it
+  settable means `deltanet_seq` builds at other `NCOL` values (the `DN_SEQ_NCOL`
+  doc records 1, 4 and 8 measured slower on Ornith-35B pp512 on the RX 7900
+  XTX), a host gate on `head_v % ncol`, and a bit-identity test against the
+  `NCOL = 2` build (each column's math is independent of `NCOL`, so they should
+  match bit for bit — not yet shown).
 
 **Low priority & doc drift:**
 
@@ -947,8 +961,40 @@ per hardware rather than hardcoded to one device class.
   `flash_reg_br`) has no production caller; only the recorder's GPU tests run
   it. A tuning parameter there would change nothing a user runs. Expose it in
   the same change that routes a production prefill to `attn_flash_reg`.
-- **`deltanet.prefill_mode`** & **`rmsnorm_add.wide`** — `adapter.rs:3738-3807`,
-  `recorder.rs:5534-5536`.
+- **`rmsnorm_add.wide`** — not exposed (2026-12-06): `rmsnorm.comp` builds
+  `-DADD` and `-DWIDE` as mutually exclusive variants, so there is no wide
+  `rmsnorm_add` build to choose; the plain decode norm's wide build is already
+  `rmsnorm.wide` / `rmsnorm.wide_min_dim`. Exposing it means a new `ADD + WIDE`
+  build with a parity test against `rmsnorm_add`, and a measurement on the E2B
+  per-layer projection tail it serves.
+
+### B-DN-CHUNKED-SPLIT-TOL — `deltanet.prefill_mode = chunked_split` misses the Qwen3.5-0.8B tolerance row on the RX 7900 XTX (2026-12-06)
+
+**Kind:** accuracy defect on a non-default DeltaNet prefill route; no shipped
+configuration is affected.
+
+**What was measured:** RX 7900 XTX (`Vulkan0`, AMD Windows),
+`INFR_DEV=Vulkan0 INFR_TUNE=deltanet.prefill_mode=chunked_split cargo nextest run --release --locked -p infr-llama --test gpu_tolerance --run-ignored ignored-only -E "test(=gpu_seam_tolerance_qwen35)"`,
+reference cache on (the default), two runs with identical figures. The
+`gpu-float` and `gpu-float-static` configurations fail prompt 2 (180 tokens)
+prefill: KL worst 2.358887e-5 at position 155 (mean 1.824208e-6) against the
+1.8e-5 bound. The default `seq`, and the other non-default modes `chunked` and
+`serial`, pass on the same device and tree.
+
+**Pre-existing, newly reachable:** the old switch for this route
+(`INFR_DN_CHUNK_SCAN`, `kernels.vulkan.dn_chunk_scan`) never reached the
+tolerance harness. `infr_testkit::env_device_config` carries only the device,
+the GPU masks, the tuning-resolution settings and `INFR_TUNE`, so a gate run
+with the old variable set measured `seq`, and the route was never gated. Slice
+3b of `B-TUNABLE-KERNEL-SHAPES` made it a tuning parameter, which `INFR_TUNE`
+does carry. The route itself (`deltanet_chunked_split`: `deltanet_prep.comp`'s
+coopmat D/Dq contractions, the gates pass and the chunked scan) is unchanged by
+that slice.
+
+**Next:** find the accumulation the split path does differently from the CPU
+reference (the coopmat prep contractions and the chunked scan's triangular solve
+are the candidates; the monolithic `chunked` kernel passes), and close it. The
+bound is not widened.
 
 ### B-FLASH-SG-ROWS — A/B `attn_flash.sg_rows` against `row_own` on RADV RDNA3 (2026-12-04)
 

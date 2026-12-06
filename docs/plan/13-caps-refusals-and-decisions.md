@@ -40,8 +40,8 @@ sites first. Nothing below has been built unless its slice says so.
   `infr run org/repo` keeps using a cached quant, chosen deterministically and
   named in the log; fix the mmproj selection. **B112:** a foreign sidecar
   tokenizer falls back to the GGUF's own, with a warning. **B1:** make
-  `dn_chunk_scan` mean what its name says. **B88:** keep parity with llama.cpp
-  and document it.
+  `dn_chunk_scan` mean what its name says (moot since `deltanet.prefill_mode`
+  replaced it). **B88:** keep parity with llama.cpp and document it.
 - **B152:** fix the CPU Q5_0 decode/prefill mismatch and re-bless the gemma3
   golden against llama.cpp.
 

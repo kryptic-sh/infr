@@ -9101,7 +9101,9 @@ impl<'a> Recorder<'a> {
         // The -DKV_BDA push grows by k_lo/k_hi/v_lo/v_hi (uvec2 splits) → 60 bytes; the bound push is
         // the base 44. n_buf stays 6 (q, kc, vc, pm, pl, pacc): kc/vc are inert-but-bound under BDA.
         let plen: usize = if bda { 60 } else { 44 };
-        let k1 = self.be.kernel_sg(p1name, p1spv, 6, plen as u32, 32);
+        let k1 = self
+            .be
+            .kernel_sg(p1name, p1spv, 6, plen as u32, crate::gemm::ATTN_DECODE_DSW);
         let mut p1 = [0u8; 60];
         p1[0..4].copy_from_slice(&(kv_len as u32).to_ne_bytes());
         p1[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());
@@ -9915,7 +9917,9 @@ impl<'a> Recorder<'a> {
         // range must cover the full declared block; the trailing 8 bytes stay zero and unread.
         // BDA push grows to 60 (k_lo/k_hi/v_lo/v_hi at 44..60); bound stays 44. n_buf stays 7.
         let plen: usize = if bda { 60 } else { 44 };
-        let k1 = self.be.kernel_sg(p1name, p1spv, 7, plen as u32, 32);
+        let k1 = self
+            .be
+            .kernel_sg(p1name, p1spv, 7, plen as u32, crate::gemm::ATTN_DECODE_DSW);
         let mut p1 = [0u8; 60];
         p1[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());
         p1[8..12].copy_from_slice(&(nkv as u32).to_ne_bytes());
@@ -10645,7 +10649,7 @@ impl<'a> Recorder<'a> {
 
     /// Token-serial gated-DeltaNet prefill with the state column REGISTER-resident (norm + gates +
     /// seq). This is the default prefill path at `kd == 128`; `deltanet_chunked_split` remains the
-    /// fallback (and the `INFR_DN_CHUNK_SCAN=1` A/B).
+    /// fallback (and the `deltanet.prefill_mode = chunked_split` A/B).
     ///
     /// The chunked delta rule does not actually do less arithmetic than the plain recurrence (~420M
     /// vs ~402M FMA per layer at qwen35/Ornith dims) — it only shortens the dependency chain, and it

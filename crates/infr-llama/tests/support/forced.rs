@@ -94,6 +94,11 @@ pub const MODELS: &[(&str, &str, &str)] = &[
         "Ternary-Bonsai-2-2B-PTQ1_0.gguf",
     ),
     (
+        "bonsai-1.7b-q1_0",
+        "prism-ml--Bonsai-1.7B-gguf",
+        "Bonsai-1.7B-Q1_0.gguf",
+    ),
+    (
         "lfm3-q4",
         "LiquidAI--LFM3-1.7B-GGUF",
         "LFM3-1.7B-Q4_K_M.gguf",

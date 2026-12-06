@@ -1,7 +1,7 @@
 # 28 — Bonsai: everything the Prism fork runs
 
-**Status:** in progress: S1, S2a, S2b, S3 and S4 done. Owner's priority, after
-`B-TUNABLE-KERNEL-SHAPES` (see `../backlog.md`, "Priority queue"). Closes
+**Status:** in progress: S1, S2a, S2b, S3, S4 and S5 done. Owner's priority,
+after `B-TUNABLE-KERNEL-SHAPES` (see `../backlog.md`, "Priority queue"). Closes
 `B-BONSAI-FULL-SUPPORT`; the speed work that follows is `B-BONSAI-CPU-OPT` and
 `B-BONSAI-GPU-OPT`.
 
@@ -14,12 +14,8 @@ been run against a real Bonsai 2 file yet.
 
 ## What the fork has that infr does not
 
-- **Weight formats:**
-  - `Q1_0` (41, also upstream; 128 elements in 18 B, one sign bit each, `±d`).
-  - `PQ1_0` (144; `Q1_0`'s codec on 64-element blocks, 10 B, for input widths
-    that are a multiple of 64 but not 128).
-  - Layouts are in the fork's `ggml/src/ggml-common.h`, dequants in
-    `ggml/src/ggml-quants.c`.
+- **Weight formats:** none left (S3 to S5 added them). Layouts are in the fork's
+  `ggml/src/ggml-common.h`, dequants in `ggml/src/ggml-quants.c`.
 - **A KV-cache format:** `PQ2_0M` (145; `m + q·d`, 128-element blocks, 36 B),
   selected with `-ctk/-ctv pq2_0m`.
 - **The `prism.hadamard` weight contract,** which Bonsai 2 files depend on.
@@ -167,7 +163,28 @@ blocks.
    weights are the same, and so were both GPUs' worst values) and
    `gpu_seam_tolerance_bonsai2_ptq1_0`, which passes on the integrated GPU and
    fails on the RX 7900 XTX as the `PQ2_0` one does (`B-BONSAI2-CHAINED-TAIL`).
-7. **S5 — `Q1_0` and `PQ1_0`,** once a 1-bit Bonsai file to test with is found.
+7. **S5 — `Q1_0` and `PQ1_0`. Done.** `DType::Q1_0` (ggml type id 41, one sign
+   bit per weight on 128-element blocks, as upstream) and `DType::Pq1_0` (144,
+   the same codec on 64-element blocks) share one code path with the block size
+   as a parameter: `dequant_block`, the CPU kernel `vec_dot_q1_0_batch::<QK>` on
+   the 32-element int8 activation (as the fork pairs both with `Q8_0`; scalar,
+   its dot shared with `PTQ1_0`'s), the Vulkan decode `FMT_Q1_0` in
+   `native_decode.glsl` at `Q1_0_QK` 128 and 64 (dense GEMV, coopmat GEMM, the
+   id / multi-slot / paged expert GEMVs and the embedding gather; no multi-row
+   GEMV or int8 tier) and Metal's `DEC16_Q1_0_CODEC` (compile- and run-checked
+   by Metal CI only). `q1_0_real_blocks_match_the_prism_fork` holds ten blocks
+   of `prism-ml/Bonsai-1.7B-gguf`'s `Bonsai-1.7B-Q1_0.gguf` to the fork's
+   `to_float`, bit for bit; **no real `PQ1_0` file was tested**:
+   `pq1_0_synthetic_blocks_match_the_prism_fork` holds synthetic blocks to the
+   fork's dequant, and it has no model or tolerance row. The model is `qwen3`
+   with YaRN rope scaling (factor 4, original context 8192), which infr does not
+   apply outside DeepSeek (`B-QWEN3-YARN`): against the fork's logits on the S3
+   prompt, probability cosine 0.99827 and max |Δlogit| 0.689 on the CPU (fork
+   CPU), 0.99779 and 0.645 on Vulkan (RX 7900 XTX, fork Vulkan); against the
+   fork run with `--rope-scaling none`, 0.99989 and 0.180 on the CPU, 0.99987
+   and 0.112 on Vulkan. Same top-5 ids everywhere. Its Float tolerance row holds
+   the GPU to infr's own CPU (worst KL 3.543e-6, RX 7900 XTX), so it does not
+   cover the YaRN gap.
 8. **S6 — `PQ2_0M` KV cache,** as a KV data type beside f16 / q8.
 9. **S7, optional and each its own decision:** MTP draft head, K-cache
    mean-centering, and the reasoning-effort fallback in `infr serve`.

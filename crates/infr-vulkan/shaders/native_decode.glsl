@@ -780,6 +780,21 @@ float dq(uint g) {
 }
 #endif
 
+#if defined(FMT_Q1_0)
+// The Q1_0 codec on Q1_0_QK-element blocks: Q1_0 is 128 (18 B), Prism ML's PQ1_0 is 64 (10 B;
+// its builds pass -DQ1_0_QK=64u). Block: [f16 d][u8 qs[Q1_0_QK / 8]], one sign bit per element,
+// LSB first: y = d when bit (qs[j / 8] >> (j % 8)) & 1 is set, else -d.
+#ifndef Q1_0_QK
+#define Q1_0_QK 128u
+#endif
+#define Q1_0_BPB (2u + Q1_0_QK / 8u)
+float dq(uint g) {
+    uint p = g % Q1_0_QK; uint bd = (g / Q1_0_QK) * Q1_0_BPB;
+    float d = f16tof32(ru16(bd));
+    return ((rb(bd + 2u + p / 8u) >> (p % 8u)) & 1u) != 0u ? d : -d;
+}
+#endif
+
 #if defined(FMT_Q2_0)
 // The Q2_0 codec on Q2_0_QK-element blocks: Q2_0 (Bonsai ternary) is 64, Prism ML's PQ2_0 is 128
 // (its builds pass -DQ2_0_QK=128u). Block: [f16 d][u8 qs[Q2_0_QK / 4]], y = (q - 1) * d,

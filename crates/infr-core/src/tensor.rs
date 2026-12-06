@@ -53,6 +53,14 @@ pub enum DType {
     /// 2-bit codec as [`DType::Q2_0`] on 128-element blocks, 34 B = f16 d + 32 B of codes
     /// (2.125 bpw).
     Pq2_0,
+    /// 1-bit sign quant (ggml type 41, upstream llama.cpp and Prism ML's Bonsai): 128-element
+    /// blocks, 18 B = f16 d + 16 B of sign bits (1.125 bpw); w = bit ? +d : −d, bit `j` of the
+    /// block at `qs[j / 8] >> (j % 8)`.
+    Q1_0,
+    /// Prism ML's `Q1_0` at group size 64 (ggml type id 144, not in upstream llama.cpp): the same
+    /// sign codec as [`DType::Q1_0`] on 64-element blocks, 10 B = f16 d + 8 B of sign bits
+    /// (1.25 bpw), for rows that are whole 64-blocks but not 128-blocks.
+    Pq1_0,
     // fp4 quants
     Mxfp4,
     Nvfp4,
@@ -94,6 +102,8 @@ impl DType {
                 | DType::Ptq1_0
                 | DType::Q2_0
                 | DType::Pq2_0
+                | DType::Q1_0
+                | DType::Pq1_0
                 | DType::Mxfp4
                 | DType::Nvfp4
         )

@@ -309,6 +309,18 @@ fn x86_families() -> Vec<Family> {
             Batch32([vec_dot_ptq1_0_batch, vec_dot_ptq1_0_batch]),
         ),
         (
+            "q1_0",
+            DType::Q1_0,
+            none,
+            Batch32([vec_dot_q1_0_batch::<128>, vec_dot_q1_0_batch::<128>]),
+        ),
+        (
+            "pq1_0",
+            DType::Pq1_0,
+            none,
+            Batch32([vec_dot_q1_0_batch::<64>, vec_dot_q1_0_batch::<64>]),
+        ),
+        (
             "iq4nl_32",
             DType::Iq4Nl,
             v,

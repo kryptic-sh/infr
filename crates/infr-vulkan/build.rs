@@ -1203,6 +1203,24 @@ fn main() {
             "native_tq1_0_res",
             &["-DFMT_TQ1_0", "-DUSE_RES"],
         ),
+        // Q1_0 (1-bit signs, 128-element blocks) and Prism ML's PQ1_0 (its codec on 64-element
+        // blocks), one decode.
+        ("native_gemv", "native_q1_0", &["-DFMT_Q1_0"]),
+        (
+            "native_gemv",
+            "native_q1_0_res",
+            &["-DFMT_Q1_0", "-DUSE_RES"],
+        ),
+        (
+            "native_gemv",
+            "native_pq1_0",
+            &["-DFMT_Q1_0", "-DQ1_0_QK=64u"],
+        ),
+        (
+            "native_gemv",
+            "native_pq1_0_res",
+            &["-DFMT_Q1_0", "-DQ1_0_QK=64u", "-DUSE_RES"],
+        ),
         // PTQ1_0 (Prism ML): TQ1_0's codec on 128-element blocks, the same decode.
         (
             "native_gemv",
@@ -1440,6 +1458,12 @@ fn main() {
         ("native_gemv_id", "native_id_mxfp4", &["-DFMT_MXFP4"]),
         ("native_gemv_id", "native_id_nvfp4", &["-DFMT_NVFP4"]),
         ("native_gemv_id", "native_id_tq1_0", &["-DFMT_TQ1_0"]),
+        ("native_gemv_id", "native_id_q1_0", &["-DFMT_Q1_0"]),
+        (
+            "native_gemv_id",
+            "native_id_pq1_0",
+            &["-DFMT_Q1_0", "-DQ1_0_QK=64u"],
+        ),
         (
             "native_gemv_id",
             "native_id_ptq1_0",
@@ -1575,6 +1599,16 @@ fn main() {
         ),
         (
             "native_gemv_id",
+            "native_id_q1_0_paged",
+            &["-DFMT_Q1_0", "-DPAGED"],
+        ),
+        (
+            "native_gemv_id",
+            "native_id_pq1_0_paged",
+            &["-DFMT_Q1_0", "-DQ1_0_QK=64u", "-DPAGED"],
+        ),
+        (
+            "native_gemv_id",
             "native_id_tq2_0_paged",
             &["-DFMT_TQ2_0", "-DPAGED"],
         ),
@@ -1655,6 +1689,12 @@ fn main() {
         ("native_gemv_id_multi", "native_idm_mxfp4", &["-DFMT_MXFP4"]),
         ("native_gemv_id_multi", "native_idm_nvfp4", &["-DFMT_NVFP4"]),
         ("native_gemv_id_multi", "native_idm_tq1_0", &["-DFMT_TQ1_0"]),
+        ("native_gemv_id_multi", "native_idm_q1_0", &["-DFMT_Q1_0"]),
+        (
+            "native_gemv_id_multi",
+            "native_idm_pq1_0",
+            &["-DFMT_Q1_0", "-DQ1_0_QK=64u"],
+        ),
         (
             "native_gemv_id_multi",
             "native_idm_ptq1_0",
@@ -1785,6 +1825,16 @@ fn main() {
             "native_gemv_id_multi",
             "native_idm_ptq1_0_paged",
             &["-DFMT_TQ1_0", "-DTQ1_0_QK=128u", "-DPAGED"],
+        ),
+        (
+            "native_gemv_id_multi",
+            "native_idm_q1_0_paged",
+            &["-DFMT_Q1_0", "-DPAGED"],
+        ),
+        (
+            "native_gemv_id_multi",
+            "native_idm_pq1_0_paged",
+            &["-DFMT_Q1_0", "-DQ1_0_QK=64u", "-DPAGED"],
         ),
         (
             "native_gemv_id_multi",
@@ -3722,6 +3772,13 @@ fn main() {
             "embed_gather_pq2_0",
             &["-DFMT_Q2_0", "-DQ2_0_QK=128u"],
         ),
+        // Bonsai's Q1_0 files quantize token_embd.weight as Q1_0; PQ1_0 rides along.
+        ("embed_gather", "embed_gather_q1_0", &["-DFMT_Q1_0"]),
+        (
+            "embed_gather",
+            "embed_gather_pq1_0",
+            &["-DFMT_Q1_0", "-DQ1_0_QK=64u"],
+        ),
         // PTQ1_0 Bonsai 2 files quantize token_embd.weight as PTQ1_0.
         (
             "embed_gather",
@@ -4283,6 +4340,12 @@ fn main() {
         ("native_gemm", "native_gemm_mxfp4", &["-DFMT_MXFP4"]),
         ("native_gemm", "native_gemm_nvfp4", &["-DFMT_NVFP4"]),
         ("native_gemm", "native_gemm_tq1_0", &["-DFMT_TQ1_0"]),
+        ("native_gemm", "native_gemm_q1_0", &["-DFMT_Q1_0"]),
+        (
+            "native_gemm",
+            "native_gemm_pq1_0",
+            &["-DFMT_Q1_0", "-DQ1_0_QK=64u"],
+        ),
         (
             "native_gemm",
             "native_gemm_ptq1_0",

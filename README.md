@@ -93,7 +93,11 @@ added its GPU backends later — numbers in
 (`qwen35` with Prism's `prism.hadamard` folded weights) runs from its group-64
 `Q2_0` files (`infr run prism-ml/Ternary-Bonsai-2-2B-gguf:Q2_0 "..."`), its
 group-128 `PQ2_0` files (Prism's type id 142, `:PQ2_0`) and its group-128
-`PTQ1_0` files (type id 143, `:PTQ1_0`).
+`PTQ1_0` files (type id 143, `:PTQ1_0`). Prism ML's 1-bit **Bonsai-1.7B**
+(`qwen3`) loads from its `Q1_0` file (type id 41,
+`infr run prism-ml/Bonsai-1.7B-gguf:Q1_0 "..."`), but without the YaRN rope
+scaling the file declares, so its output drifts from llama.cpp's (backlog
+`B-QWEN3-YARN`).
 
 ```bash
 # Qwen3 dense

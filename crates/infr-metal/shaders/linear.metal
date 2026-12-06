@@ -526,6 +526,22 @@ inline float ue4m3_to_fp32_msl(uint x) {
 #define DEC16_Q2_0(wk) DEC16_Q2_0_CODEC(wk, 64u)
 #define DEC16_PQ2_0(wk) DEC16_Q2_0_CODEC(wk, 128u)
 
+// The Q1_0 codec on QK-element blocks: Q1_0 (QK = 128, 18 B; upstream llama.cpp) and Prism ML's
+// PQ1_0 (QK = 64, 10 B). Block: [f16 d][QK/8 B qs], one sign bit per element, LSB first: value =
+// d when bit (qs[j / 8] >> (j % 8)) & 1 is set, else -d. A block spans QK/16 DEC16 chunks; a
+// chunk's 16 elements are two whole qs bytes. Bit-for-bit dequantize_row_q1_0 / the fork's
+// dequantize_row_pq1_0.
+#define DEC16_Q1_0_CODEC(wk, QK)                                                                   \
+    device const uchar* blk = codes + (ulong)(bi / ((QK) / 16u)) * (ulong)(2u + (QK) / 8u);        \
+    float d = (float)as_type<half>((ushort)(blk[0] | ((ushort)blk[1] << 8)));                      \
+    uint g0 = (bi % ((QK) / 16u)) * 16u;                                                           \
+    ushort bits = (ushort)(blk[2u + g0 / 8u] | ((ushort)blk[3u + g0 / 8u] << 8));                  \
+    for (uint e = 0; e < 16u; e++) {                                                               \
+        wk[e] = ((bits >> e) & 1u) ? d : -d;                                                       \
+    }
+#define DEC16_Q1_0(wk) DEC16_Q1_0_CODEC(wk, 128u)
+#define DEC16_PQ1_0(wk) DEC16_Q1_0_CODEC(wk, 64u)
+
 // NATIVE TQ2_0 block (66 B / 256 elems): [64 B qs][f16 d] — ternary, 2 bits/elem. value =
 // d * (q - 1), q in 0..3. Two 32-byte chunks: for chunk in 0..2, l in 0..4, m in 0..32 → element
 // chunk*128 + l*32 + m, sourced from qs[chunk*32 + m] >> (l*2). The 256-elem block spans SIXTEEN

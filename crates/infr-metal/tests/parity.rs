@@ -420,6 +420,19 @@ fn synth_tq1_0_codec(qk: usize, n_elem: usize, seed: u32) -> Vec<u8> {
     out
 }
 
+// Well-formed blocks of the Q1_0 codec on `qk`-element blocks (`[f16 d][qk/8 B qs]`): Q1_0 is
+// `qk = 128` (18 B), PQ1_0 `qk = 64` (10 B, Prism ML). One sign bit per element, value = ±d. Any
+// payload is a legal set of signs; only d must be a sane f16.
+fn synth_q1_0_codec(qk: usize, n_elem: usize, seed: u32) -> Vec<u8> {
+    assert_eq!(n_elem % qk, 0, "the blocks are {qk} elems");
+    let mut out = Vec::new();
+    for blk_i in 0..(n_elem / qk) {
+        out.extend_from_slice(&half::f16::from_f32(0.05).to_le_bytes()); // d
+        out.extend_from_slice(&lcg_bytes(seed ^ blk_i as u32, qk / 8)); // sign bits
+    }
+    out
+}
+
 // A deterministic LCG byte stream — arbitrary but reproducible payload for the k-quant nibble
 // fields (which decode to finite values for *any* byte pattern).
 fn lcg_bytes(mut seed: u32, n: usize) -> Vec<u8> {
@@ -1556,6 +1569,119 @@ fn linear_add_fusion_ptq1_0_parity() {
     check_linear_add_fusion(
         DType::Ptq1_0,
         synth_tq1_0_codec(128, out_f * in_f, 163),
+        in_f,
+        out_f,
+    );
+}
+
+// Q1_0 (1-bit signs, 128-element blocks) and Prism ML's PQ1_0 (its codec on 64-element blocks),
+// through one DEC16 decode with the block size as its parameter. in_f is whole blocks and, for
+// PQ1_0, not a multiple of 128, so a decode keyed to Q1_0's 128 shows.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q1_0_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 384usize, 94usize);
+    check_quant_linear_parity(
+        DType::Q1_0,
+        synth_q1_0_codec(128, out_f * in_f, 170),
+        m,
+        in_f,
+        out_f,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q1_0_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 384usize, 96usize);
+    check_quant_linear_parity_impl(
+        DType::Q1_0,
+        synth_q1_0_codec(128, out_f * in_f, 171),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_q1_0_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 640usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Q1_0,
+        synth_q1_0_codec(128, out_f * in_f, 172),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_q1_0_parity() {
+    let (in_f, out_f) = (640usize, 384usize);
+    check_linear_add_fusion(
+        DType::Q1_0,
+        synth_q1_0_codec(128, out_f * in_f, 173),
+        in_f,
+        out_f,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_pq1_0_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 320usize, 94usize);
+    check_quant_linear_parity(
+        DType::Pq1_0,
+        synth_q1_0_codec(64, out_f * in_f, 180),
+        m,
+        in_f,
+        out_f,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_pq1_0_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 320usize, 96usize);
+    check_quant_linear_parity_impl(
+        DType::Pq1_0,
+        synth_q1_0_codec(64, out_f * in_f, 181),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_pq1_0_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 576usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Pq1_0,
+        synth_q1_0_codec(64, out_f * in_f, 182),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_pq1_0_parity() {
+    let (in_f, out_f) = (576usize, 384usize);
+    check_linear_add_fusion(
+        DType::Pq1_0,
+        synth_q1_0_codec(64, out_f * in_f, 183),
         in_f,
         out_f,
     );

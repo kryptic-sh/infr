@@ -93,7 +93,13 @@ pub fn synth_scales(dtype: DType) -> (f32, f32) {
         DType::Iq3Xxs => (0.008, 0.0),
         DType::Iq3S => (0.002, 0.0),
         DType::Iq1S | DType::Iq1M => (0.03, 0.0),
-        DType::Tq1_0 | DType::Tq2_0 | DType::Ptq1_0 | DType::Q2_0 | DType::Pq2_0 => (0.05, 0.0),
+        DType::Tq1_0
+        | DType::Tq2_0
+        | DType::Ptq1_0
+        | DType::Q2_0
+        | DType::Pq2_0
+        | DType::Q1_0
+        | DType::Pq1_0 => (0.05, 0.0),
         // MXFP4's E8M0 is a pure power of two; NVFP4's UE4M3 sub-scales spread around `d`.
         DType::Mxfp4 => (0.25, 0.0),
         DType::Nvfp4 => (0.5, 0.0),

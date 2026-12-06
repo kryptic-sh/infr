@@ -40,6 +40,8 @@ validated on real Metal hardware in CI's `test-macos` job).
 | `Q2_0`    | ✅  |   ✅   |  ✅   | Bonsai ternary, 64-block   |
 | `PQ2_0`   | ✅  |   ✅   |  ✅   | `Q2_0`'s codec, 128-block  |
 | `PTQ1_0`  | ✅  |   ✅   |  ✅   | `TQ1_0`'s codec, 128-block |
+| `Q1_0`    | ✅  |   ✅   |  ✅   | 1-bit signs, 128-block     |
+| `PQ1_0`   | ✅  |   ✅   |  ✅   | `Q1_0`'s codec, 64-block   |
 | `MXFP4`   | ✅  |   ✅   |  ✅   | fp4 + E8M0 scale (gpt-oss) |
 | `NVFP4`   | ✅  |   ✅   |  ✅   | fp4 + per-16 UE4M3 scale   |
 

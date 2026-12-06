@@ -235,8 +235,9 @@ mod tests {
     use super::*;
 
     /// The reference mode's simulation picks the quantizer production feeds each format: the
-    /// native-32-block formats (the 64- and 128-element `Q2_0` codec, PTQ1_0 and NVFP4 included)
-    /// and sub-256 Q8_0 on `Q8x32`, every other weight quant on the 256-element `Q8`.
+    /// native-32-block formats (the 64- and 128-element `Q2_0` and `Q1_0` codecs, PTQ1_0 and
+    /// NVFP4 included) and sub-256 Q8_0 on `Q8x32`, every other weight quant on the 256-element
+    /// `Q8`.
     #[test]
     fn the_simulated_quantizer_is_the_one_production_feeds() {
         let q8_32 = [
@@ -250,6 +251,8 @@ mod tests {
             DType::Q2_0,
             DType::Pq2_0,
             DType::Ptq1_0,
+            DType::Q1_0,
+            DType::Pq1_0,
         ];
         for &dt in infr_core::decode_spec::WEIGHT_QUANTS {
             assert_eq!(uses_q8_32(dt, 512), q8_32.contains(&dt), "{dt:?}");

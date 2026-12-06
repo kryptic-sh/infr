@@ -1484,6 +1484,16 @@ row is the `PQ2_0` row. `gpu_seam_tolerance_bonsai2_ptq1_0` passes on the
 integrated GPU and fails its greedy check on the RX 7900 XTX the way the `PQ2_0`
 file's does (`B-BONSAI2-CHAINED-TAIL`). No planted bug was run against this row.
 
+**Bonsai-1.7B's `Q1_0` row was set the same day** (plan 28 S5), Float alone, as
+no Vulkan int8 tier takes `Q1_0`, from the same kind of runs on the same
+devices. The model is `qwen3` with YaRN rope scaling in its file, which infr
+does not apply yet (`B-QWEN3-YARN`): the CPU reference and the GPU runs both
+leave it out, so the row holds the GPU to infr's CPU and says nothing about the
+distance to llama.cpp. The RX 7900 XTX set every worst value (KL 3.543e-6,
+`gpu`, prompt 2, prefill); the integrated GPU measured at most 3.2e-7.
+`gpu_seam_tolerance_bonsai_q1_0` passes on both GPUs, its greedy check included
+(101 of 101 tokens the reference's). No planted bug was run against this row.
+
 For every row but Qwen3-0.6B's, gemma-3's, the synthetic MoE's and
 Ternary-Bonsai-2-2B's (one planted bug, above), the gap is unmeasured: the
 tolerances are set from legitimate runs only.

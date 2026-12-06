@@ -527,6 +527,8 @@ pub fn is_codebook_quant(d: infr_core::DType) -> bool {
             | Ptq1_0
             | Q2_0
             | Pq2_0
+            | Q1_0
+            | Pq1_0
             | Mxfp4
             | Nvfp4
             | I2S
@@ -566,6 +568,27 @@ fn dequant_q2_0_codec(bytes: &[u8], qk: usize) -> Vec<f32> {
         for (j, y) in o.iter_mut().enumerate() {
             let q = ((qs[j / 4] >> ((j % 4) * 2)) & 3) as i32;
             *y = (q - 1) as f32 * d;
+        }
+    }
+    out
+}
+
+/// The `Q1_0` codec on `qk`-element blocks (`[half d][u8 qs[qk / 8]]`): `Q1_0` is `qk = 128`
+/// (upstream llama.cpp), Prism ML's `PQ1_0` is `qk = 64`. One sign bit per element, LSB first:
+/// `y = d` when `(qs[j / 8] >> (j % 8)) & 1` is set, else `-d`.
+fn dequant_q1_0_codec(bytes: &[u8], qk: usize) -> Vec<f32> {
+    let bpb = 2 + qk / 8;
+    let nblk = bytes.len() / bpb;
+    let mut out = vec![0.0f32; nblk * qk];
+    for (blk, o) in bytes.chunks_exact(bpb).zip(out.chunks_exact_mut(qk)) {
+        let d = rdf16(blk);
+        let qs = &blk[2..];
+        for (j, y) in o.iter_mut().enumerate() {
+            *y = if (qs[j / 8] >> (j % 8)) & 1 != 0 {
+                d
+            } else {
+                -d
+            };
         }
     }
     out
@@ -1081,6 +1104,9 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
         // Ref: llama.cpp dequantize_row_q2_0 (ggml-quants.c l.439) and the Prism fork's
         // dequantize_row_pq2_0 (ggml-quants.c).
         Q2_0 | Pq2_0 => dequant_q2_0_codec(bytes, infr_core::decode_spec::block_layout(dtype).0),
+        // ── Q1_0 (128, 18 B; upstream) and Prism ML's PQ1_0 (64, 10 B): one sign bit each ──
+        // Ref: llama.cpp dequantize_row_q1_0, the Prism fork's dequantize_row_pq1_0.
+        Q1_0 | Pq1_0 => dequant_q1_0_codec(bytes, infr_core::decode_spec::block_layout(dtype).0),
         // ── MXFP4: block = [u8 e][u8 qs[16]], 17 bytes, QK_MXFP4=32 ─────────────
         // E8M0 shared exponent + nibble-packed E2M1 4-bit values.
         //   d = e8m0_to_fp32_half(e) = 2^(e-128)
@@ -1516,9 +1542,9 @@ mod dequant_tests {
         assert!(y[4..124].iter().all(|&v| v == -0.5), "{y:?}");
     }
 
-    /// Checks every block of a fixture made from a real file (see each fixture's header for
-    /// how): its stored bytes decode to exactly the values the Prism fork's dequant gives for them.
-    fn real_blocks_match_the_prism_fork(dt: infr_core::DType, fixture: &str) {
+    /// Checks every block of a fixture (see each fixture's header for how it was made): its stored
+    /// bytes decode to exactly the values the Prism fork's dequant gives for them.
+    fn fixture_blocks_match_the_prism_fork(dt: infr_core::DType, fixture: &str) {
         let (elems, bpb) = infr_core::decode_spec::block_layout(dt);
         let mut lines = fixture.lines().filter(|l| !l.starts_with('#'));
         let mut n = 0;
@@ -1553,9 +1579,29 @@ mod dequant_tests {
     /// `dequantize_row_pq2_0` gives for them.
     #[test]
     fn pq2_0_real_blocks_match_the_prism_fork() {
-        real_blocks_match_the_prism_fork(
+        fixture_blocks_match_the_prism_fork(
             infr_core::DType::Pq2_0,
             include_str!("../tests/fixtures/pq2_0_bonsai2_2b_blocks.txt"),
+        );
+    }
+
+    /// Blocks read from Bonsai-1.7B-Q1_0.gguf decode to exactly what the Prism fork's
+    /// `dequantize_row_q1_0` gives for them.
+    #[test]
+    fn q1_0_real_blocks_match_the_prism_fork() {
+        fixture_blocks_match_the_prism_fork(
+            infr_core::DType::Q1_0,
+            include_str!("../tests/fixtures/q1_0_bonsai_1_7b_blocks.txt"),
+        );
+    }
+
+    /// Synthetic PQ1_0 blocks (no real PQ1_0 file was at hand) decode to exactly what the Prism
+    /// fork's `dequantize_row_pq1_0` gives for them.
+    #[test]
+    fn pq1_0_synthetic_blocks_match_the_prism_fork() {
+        fixture_blocks_match_the_prism_fork(
+            infr_core::DType::Pq1_0,
+            include_str!("../tests/fixtures/pq1_0_synthetic_blocks.txt"),
         );
     }
 
@@ -1563,7 +1609,7 @@ mod dequant_tests {
     /// `dequantize_row_ptq1_0` gives for them.
     #[test]
     fn ptq1_0_real_blocks_match_the_prism_fork() {
-        real_blocks_match_the_prism_fork(
+        fixture_blocks_match_the_prism_fork(
             infr_core::DType::Ptq1_0,
             include_str!("../tests/fixtures/ptq1_0_bonsai2_2b_blocks.txt"),
         );

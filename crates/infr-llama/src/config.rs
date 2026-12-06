@@ -1199,6 +1199,15 @@ impl Config {
             // only place that key lands. Nor are the beta keys, as for deepseek2.
             (yarn, factor, orig_ctx, 1.0, YARN_BETA_FAST, YARN_BETA_SLOW)
         } else {
+            let declared = g
+                .metadata()
+                .get(&mk("rope.scaling.type"))
+                .and_then(MetaValue::as_str);
+            let factor = meta_f64(g, &mk("rope.scaling.factor"))
+                .or_else(|| meta_f64(g, &mk("rope.scale_linear")));
+            if let Some(why) = unapplied_rope_scaling(&arch, declared, factor) {
+                tracing::warn!("{why}");
+            }
             (false, 1.0, 0, 1.0, YARN_BETA_FAST, YARN_BETA_SLOW)
         };
         if deepseek2 {
@@ -2742,9 +2751,60 @@ fn qkv_projection_biases(g: &Gguf, arch: &str, n_layer: usize) -> Result<bool> {
     Ok(true)
 }
 
+/// What to warn at load when a file declares a rope scaling infr does not apply yet (backlog
+/// `B-QWEN3-YARN`): `Some` naming the arch, the scaling type and its factor when the type is
+/// anything but `none` and the factor would change an angle, `None` otherwise. Both follow
+/// llama.cpp's `load_hparams`: an absent `rope.scaling.type` is `linear`, and an absent or zero
+/// factor is no scaling, as is a factor of 1 for any type. Only the deepseek2, deepseek32 and
+/// deepseek4 loaders read the scaling keys, so every other arch runs plain RoPE whatever the file
+/// declares; that includes gemma3's linear factor on its global layers, which llama.cpp applies
+/// (`get_rope_freq_scale`) and infr does not.
+fn unapplied_rope_scaling(
+    arch: &str,
+    declared: Option<&str>,
+    factor: Option<f64>,
+) -> Option<String> {
+    let ty = declared.unwrap_or("linear");
+    let factor = factor.filter(|&f| ty != "none" && f != 0.0 && f != 1.0)?;
+    Some(format!(
+        "{arch}: the file declares rope scaling {ty:?} with factor {factor}, which infr does not \
+         apply to this arch yet: it runs the model with plain RoPE, so its output drifts from \
+         llama.cpp's"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A declared rope scaling infr leaves out is named at load, an absent type read as
+    /// llama.cpp's `linear`; `none` and a factor that scales nothing are not.
+    #[test]
+    fn an_unapplied_rope_scaling_is_warned_about() {
+        let why = unapplied_rope_scaling("qwen3", Some("yarn"), Some(4.0)).unwrap();
+        for part in ["qwen3", "\"yarn\"", "factor 4", "plain RoPE"] {
+            assert!(why.contains(part), "{part:?} missing from {why:?}");
+        }
+        assert!(unapplied_rope_scaling("llama", Some("linear"), Some(2.0)).is_some());
+        assert_eq!(
+            unapplied_rope_scaling("qwen3", Some("none"), Some(4.0)),
+            None
+        );
+        // An absent type is llama.cpp's default, `linear`, so a bare factor scales there.
+        let why = unapplied_rope_scaling("llama", None, Some(4.0)).unwrap();
+        assert!(why.contains("\"linear\" with factor 4"), "{why:?}");
+        // gemma3 4B and up: linear 8 on the global layers, which infr does not apply yet.
+        assert!(unapplied_rope_scaling("gemma3", Some("linear"), Some(8.0)).is_some());
+        assert_eq!(unapplied_rope_scaling("qwen3", Some("yarn"), None), None);
+        assert_eq!(
+            unapplied_rope_scaling("llama", Some("linear"), Some(1.0)),
+            None
+        );
+        assert_eq!(
+            unapplied_rope_scaling("llama", Some("linear"), Some(0.0)),
+            None
+        );
+    }
     use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 
     /// Minimal `deepseek2` GGUF carrying exactly `keys` (each prefixed with `deepseek2.`) plus a

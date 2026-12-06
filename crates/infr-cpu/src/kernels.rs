@@ -3164,27 +3164,25 @@ pub(crate) fn vec_dot_tq1_0_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut
     }
 }
 
-/// Batched `Σ weight·x` for one Prism ML `PTQ1_0` row (the TQ1_0 codec on 128-element blocks)
-/// against `m` [`Q8x32`] activations (`out[r]`), as the fork's `ggml_vec_dot_ptq1_0_q8_0` pairs it
-/// with Q8_0. Expands the row ONCE (`tq1_0_expand_row::<128>`, `−1` folded in), then per block sums
-/// its four 32-element sub-blocks as `q8.d[s] · iprod_s` and scales the sum by the block's `d`, in
-/// the fork's order. Scalar only: the one-row and batch dispatch both run it, so no tier can
-/// disagree with another. `in_f` must be a multiple of 128.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
-pub(crate) fn vec_dot_ptq1_0_batch(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
-    debug_assert_eq!(
-        in_f % 128,
-        0,
-        "vec_dot_ptq1_0_batch: in_f must be a multiple of 128"
-    );
-    let nb = in_f / 128;
-    let (weights, ds) = tq1_0_expand_row::<128>(row, in_f);
+/// Batched `Σ weight·x` for one weight row already expanded to signed `i8` weights on
+/// `QK`-element blocks (`ds[b]` block `b`'s scale) against `m` [`Q8x32`] activations (`out[r]`).
+/// Per block it sums the `QK / 32` sub-blocks as `q8.d[s] · iprod_s` and scales the sum by the
+/// block's `d`, the order of the fork's `ggml_vec_dot_q1_0_q8_0` / `ggml_vec_dot_ptq1_0_q8_0`.
+/// Scalar only: the one-row and batch dispatch both run it, so no tier can disagree with another.
+fn vec_dot_i8_blocks_q8x32<const QK: usize>(
+    weights: &[i8],
+    ds: &[f32],
+    q8s: &[Q8x32],
+    in_f: usize,
+    out: &mut [f32],
+) {
+    let (nb, subs) = (in_f / QK, QK / 32);
     for (q8, o) in q8s.iter().zip(out.iter_mut()) {
         let mut sumf = 0f32;
         for b in 0..nb {
             let mut sumi = 0f32;
-            for sub in 0..4 {
-                let s = 4 * b + sub;
+            for sub in 0..subs {
+                let s = subs * b + sub;
                 let w = &weights[s * 32..s * 32 + 32];
                 let a = &q8.qs[s * 32..s * 32 + 32];
                 let iprod: i32 = w.iter().zip(a).map(|(&w, &a)| w as i32 * a as i32).sum();
@@ -3194,6 +3192,71 @@ pub(crate) fn vec_dot_ptq1_0_batch(row: &[u8], q8s: &[Q8x32], in_f: usize, out: 
         }
         *o = sumf;
     }
+}
+
+/// Batched `Σ weight·x` for one Prism ML `PTQ1_0` row (the TQ1_0 codec on 128-element blocks)
+/// against `m` [`Q8x32`] activations, as the fork's `ggml_vec_dot_ptq1_0_q8_0` pairs it with Q8_0:
+/// the row expanded ONCE (`tq1_0_expand_row::<128>`, `−1` folded in), then
+/// [`vec_dot_i8_blocks_q8x32`]. `in_f` must be a multiple of 128.
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+pub(crate) fn vec_dot_ptq1_0_batch(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
+    debug_assert_eq!(
+        in_f % 128,
+        0,
+        "vec_dot_ptq1_0_batch: in_f must be a multiple of 128"
+    );
+    let (weights, ds) = tq1_0_expand_row::<128>(row, in_f);
+    vec_dot_i8_blocks_q8x32::<128>(&weights, &ds, q8s, in_f, out);
+}
+
+/// Expand a whole weight row of the Q1_0 codec on `QK`-element blocks (`[f16 d][u8 qs[QK / 8]]`:
+/// `Q1_0` at `QK = 128`, Prism ML's `PQ1_0` at 64) to signed `i8` weights ONCE, `+1` where the
+/// element's sign bit (`qs[j / 8] >> (j % 8)`, LSB first) is set and `−1` where it is clear, with
+/// each block's `d` — mirrors `dequant_block` of either format EXACTLY. `in_f` must be a multiple
+/// of `QK`.
+fn q1_0_expand_row<const QK: usize>(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
+    let bpb = 2 + QK / 8;
+    let nb = in_f / QK;
+    let mut weights = vec![0i8; nb * QK];
+    let mut ds = vec![0f32; nb];
+    let blocks = row[..nb * bpb].chunks_exact(bpb);
+    for ((blk, w), d) in blocks.zip(weights.as_chunks_mut::<QK>().0).zip(&mut ds) {
+        *d = rdf16(blk);
+        for (j, wj) in w.iter_mut().enumerate() {
+            *wj = if (blk[2 + j / 8] >> (j % 8)) & 1 != 0 {
+                1
+            } else {
+                -1
+            };
+        }
+    }
+    (weights, ds)
+}
+
+/// Batched `Σ weight·x` for one row of the Q1_0 codec on `QK`-element blocks (`Q1_0` at 128,
+/// Prism ML's `PQ1_0` at 64) against `m` [`Q8x32`] activations, as the fork's
+/// `ggml_vec_dot_q1_0_q8_0` pairs it with Q8_0: the row expanded ONCE (`q1_0_expand_row`), then
+/// [`vec_dot_i8_blocks_q8x32`]. `in_f` must be a multiple of `QK`.
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+pub(crate) fn vec_dot_q1_0_batch<const QK: usize>(
+    row: &[u8],
+    q8s: &[Q8x32],
+    in_f: usize,
+    out: &mut [f32],
+) {
+    const {
+        assert!(
+            QK == 64 || QK == 128,
+            "the Q1_0 codec ships at 64 and 128 only"
+        )
+    };
+    debug_assert_eq!(
+        in_f % QK,
+        0,
+        "vec_dot_q1_0_batch: in_f must be a multiple of the block size"
+    );
+    let (weights, ds) = q1_0_expand_row::<QK>(row, in_f);
+    vec_dot_i8_blocks_q8x32::<QK>(&weights, &ds, q8s, in_f, out);
 }
 
 /// Expand a whole IQ1_S weight row (50 bytes / 256 elems per super-block) to signed `i8` grid
@@ -8712,6 +8775,68 @@ mod kernel_tests {
         w
     }
 
+    /// The Q1_0-codec batch kernel tracks the dequant (`±d`) dotted with the activation it
+    /// quantized (tightly) and with the f32 activation (loosely), at one row and at several, at
+    /// both block sizes.
+    #[test]
+    fn q1_0_matches_dequant_reference() {
+        q1_0_codec_matches_dequant_reference::<128>(DType::Q1_0, &[128, 384, 640], 250);
+        q1_0_codec_matches_dequant_reference::<64>(DType::Pq1_0, &[64, 192, 320], 260);
+    }
+
+    fn q1_0_codec_matches_dequant_reference<const QK: usize>(
+        dt: DType,
+        in_fs: &[usize],
+        seed: u64,
+    ) {
+        let bpb = 2 + QK / 8;
+        assert_eq!(infr_gguf::block_layout(dt), (QK, bpb), "{dt:?}");
+        for &in_f in in_fs {
+            let w = build_q1_0_rand::<QK>(in_f / QK, 0.05, seed);
+            let wref = dequant_block(dt, &w).unwrap();
+            let dr = half::f16::from_f32(0.05).to_f32();
+            for target in [-dr, dr] {
+                assert!(wref.contains(&target), "{dt:?} ref missing weight {target}");
+            }
+            let xs: Vec<Vec<f32>> = (0..4).map(|i| det_x(in_f, seed + 1 + i)).collect();
+            let q8s: Vec<Q8x32> = xs.iter().map(|x| quantize_q8_32(x)).collect();
+            let mut got = vec![0f32; xs.len()];
+            vec_dot_q1_0_batch::<QK>(&w, &q8s, in_f, &mut got);
+            for (r, (x, q8)) in xs.iter().zip(&q8s).enumerate() {
+                let want_q = dot_scalar(&wref, &dequant_q8_32(q8));
+                assert!(
+                    rel_err(got[r], want_q) < 1e-3,
+                    "{dt:?} batch(quant-ref) in_f={in_f} row={r}: got {}, want {want_q}",
+                    got[r]
+                );
+                let want_f = dot_scalar(&wref, x);
+                assert!(
+                    rel_err(got[r], want_f) < 2e-2,
+                    "{dt:?} batch(full-ref) in_f={in_f} row={r}: got {}, want {want_f}",
+                    got[r]
+                );
+                let mut one = [0f32; 1];
+                vec_dot_q1_0_batch::<QK>(&w, std::slice::from_ref(q8), in_f, &mut one);
+                assert_eq!(
+                    one[0].to_bits(),
+                    got[r].to_bits(),
+                    "{dt:?} one row in_f={in_f}"
+                );
+            }
+        }
+    }
+
+    /// Build `nb` random blocks of the Q1_0 codec on `QK`-element blocks with a fixed leading `d`:
+    /// every byte is a legal set of eight sign bits.
+    fn build_q1_0_rand<const QK: usize>(nb: usize, d: f32, seed: u64) -> Vec<u8> {
+        let bpb = 2 + QK / 8;
+        let mut w = det_bytes(nb * bpb, seed);
+        for b in 0..nb {
+            put_f16(&mut w[b * bpb..b * bpb + 2], d);
+        }
+        w
+    }
+
     /// The PTQ1_0 batch kernel tracks the dequant (`(digit − 1)·d`) dotted with the activation it
     /// quantized (tightly) and with the f32 activation (loosely), at one row and at several.
     #[test]
@@ -10227,6 +10352,8 @@ mod kernel_tests {
                 DType::Iq1M => build_iq1m_rand(tb, 0.05, 520),
                 DType::Tq1_0 => build_tq1_0_rand::<256>(tb, 0.05, 521),
                 DType::Ptq1_0 => build_tq1_0_rand::<128>(tb, 0.05, 526),
+                DType::Q1_0 => build_q1_0_rand::<128>(tb, 0.05, 527),
+                DType::Pq1_0 => build_q1_0_rand::<64>(tb, 0.05, 528),
                 DType::Tq2_0 => build_tq2_0_rand(tb, 0.05, 522),
                 // `_band` variants clamp the per-block exponent/scale to a narrow range: the
                 // fully-random `e`/UE4M3 byte spans 2^±127, which overflows the f32 reference dot.
@@ -10255,6 +10382,9 @@ mod kernel_tests {
             // not ×256.
             (DType::Pq2_0, 128, &[128, 384]),
             (DType::Ptq1_0, 128, &[128, 384]),
+            (DType::Q1_0, 128, &[128, 384]),
+            // 64-block PQ1_0 → Q8x32 activation, 2 sub-blocks/block; in_f ×64 but not ×128.
+            (DType::Pq1_0, 64, &[64, 320]),
             // 256-block quants → Q8 super-block activation; both in_f are ×256 (all valid).
             (DType::Q4K, 256, &[256, 512]),
             (DType::Q5K, 256, &[256, 512]),

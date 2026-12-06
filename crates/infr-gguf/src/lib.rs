@@ -380,9 +380,11 @@ fn ggml_type_to_dtype(t: u32) -> Result<DType> {
         35 => Ok(DType::Tq2_0),   // GGML_TYPE_TQ2_0: 256 elems, 66 bytes/block
         39 => Ok(DType::Mxfp4),   // GGML_TYPE_MXFP4: 32 elems, 17 bytes/block
         40 => Ok(DType::Nvfp4),   // GGML_TYPE_NVFP4: 64 elems, 36 bytes/block
+        41 => Ok(DType::Q1_0),    // GGML_TYPE_Q1_0: 128 elems, 18 bytes/block (1-bit signs)
         42 => Ok(DType::Q2_0),    // GGML_TYPE_Q2_0: 64 elems, 18 bytes/block (Bonsai ternary)
         142 => Ok(DType::Pq2_0),  // Prism ML GGML_TYPE_PQ2_0: 128 elems, 34 bytes/block
         143 => Ok(DType::Ptq1_0), // Prism ML GGML_TYPE_PTQ1_0: 128 elems, 28 bytes/block
+        144 => Ok(DType::Pq1_0),  // Prism ML GGML_TYPE_PQ1_0: 64 elems, 10 bytes/block
         36 => Ok(DType::I2S), // GGML_TYPE_I2_S (microsoft/BitNet): ternary 2bpw + per-tensor f32 scale
         _ => Err(Error::Unsupported(format!("ggml type {t}"))),
     }

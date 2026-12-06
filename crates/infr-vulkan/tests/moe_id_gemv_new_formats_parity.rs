@@ -1,9 +1,9 @@
 //! GPU↔host parity for the NEWLY covered MoE id-GEMV dtypes (the dense-parity extension of the
-//! expert-kernel floor): fp4 (MXFP4/NVFP4), ternary (TQ1_0/PTQ1_0/TQ2_0, Q2_0/PQ2_0), the grid
-//! i-quants (IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S), and the float banks (BF16/F16/F32).
-//! Each dtype is proven on all FOUR kernel shapes — `linear_native_id` (single-slot),
-//! `linear_native_id_multi` (all-slots-in-one-dispatch), and both `_paged` twins under eviction
-//! churn (more distinct experts than pager slots, mirroring `pager_gemv_parity.rs`).
+//! expert-kernel floor): fp4 (MXFP4/NVFP4), ternary (TQ1_0/PTQ1_0/TQ2_0, Q2_0/PQ2_0), 1-bit
+//! (Q1_0/PQ1_0), the grid i-quants (IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S), and the float
+//! banks (BF16/F16/F32). Each dtype is proven on all FOUR kernel shapes — `linear_native_id`
+//! (single-slot), `linear_native_id_multi` (all-slots-in-one-dispatch), and both `_paged` twins
+//! under eviction churn (more distinct experts than pager slots, mirroring `pager_gemv_parity.rs`).
 //!
 //! Synthetic banks: pseudo-random block bytes with the SCALE fields patched to small, sane
 //! values. That is a VALID encoding for every format here — codebook/grid index bits cover their
@@ -45,6 +45,8 @@ fn block_geom(dt: DType) -> (usize, usize) {
         DType::Tq2_0 => (256, 66),
         DType::Q2_0 => (64, 18),
         DType::Pq2_0 => (128, 34),
+        DType::Q1_0 => (128, 18),
+        DType::Pq1_0 => (64, 10),
         DType::Iq2Xxs => (256, 66),
         DType::Iq2Xs => (256, 74),
         DType::Iq2S => (256, 82),
@@ -79,6 +81,8 @@ fn synth_block(dt: DType, rng: &mut Rng) -> Vec<u8> {
         DType::Tq2_0 => b[64..66].copy_from_slice(&d16),
         // leading f16 d (Bonsai ternary; 2-bit codes cover their full {0,1,2,3} range)
         DType::Q2_0 | DType::Pq2_0 => b[0..2].copy_from_slice(&d16),
+        // leading f16 d (1-bit signs; every byte is a legal set of eight)
+        DType::Q1_0 | DType::Pq1_0 => b[0..2].copy_from_slice(&d16),
         // leading f16 d
         DType::Iq2Xxs | DType::Iq2Xs | DType::Iq2S | DType::Iq3Xxs | DType::Iq3S | DType::Iq1S => {
             b[0..2].copy_from_slice(&d16)
@@ -171,6 +175,8 @@ const NEW_DTYPES: &[DType] = &[
     DType::Ptq1_0,
     DType::Q2_0,
     DType::Pq2_0,
+    DType::Q1_0,
+    DType::Pq1_0,
     DType::Iq2Xxs,
     DType::Iq2Xs,
     DType::Iq2S,

@@ -66,7 +66,9 @@ fn acts(dt: DType, in_f: usize, reference: bool) -> Acts {
         | DType::Nvfp4
         | DType::Q2_0
         | DType::Pq2_0
-        | DType::Ptq1_0 => Acts::Int8(32),
+        | DType::Ptq1_0
+        | DType::Q1_0
+        | DType::Pq1_0 => Acts::Int8(32),
         _ => Acts::Int8(256),
     }
 }

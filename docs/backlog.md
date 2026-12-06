@@ -271,9 +271,8 @@ see the plan). **The plan is `docs/plan/28-bonsai-support.md`**, which lists
 what the fork has and infr does not, in slices.
 
 - **Formats infr does not recognise at all** (no `DType` in `infr_core::tensor`,
-  no mapping in `infr-gguf`'s type table, read 2026-12-06): `Q1_0` (41, also
-  upstream), `PQ1_0` (144) and the KV-only `PQ2_0M` (145). A file in any of them
-  is refused on load.
+  no mapping in `infr-gguf`'s type table, read 2026-12-06): the KV-only `PQ2_0M`
+  (145). A file in it is refused on load.
 - **`prism.hadamard` beyond plan 28 S2b** (S2a and S2b run it on `qwen35`, with
   tolerance rows for Ternary-Bonsai-2-2B and the `Op::Hadamard` butterfly):
   - **Metal never ran it.** `hadamard_f32` (`elementwise_norms.metal`) was
@@ -370,6 +369,68 @@ integrated GPU.
   and where the bookkeeping goes short (`last_written` in the chained arm of the
   runner's decode loop is the first place to look).
 
+### B-QWEN3-YARN — `rope.scaling.type = "yarn"` is ignored outside DeepSeek (2026-12-06)
+
+**Kind:** defect, fix decided, not started (model support, not a format; raised
+in plan 28 S5). **Evidence: measured.** `Config` reads `rope.scaling.*` only for
+`deepseek2` and `deepseek4` (`crates/infr-llama/src/config.rs`); every other
+arch runs plain RoPE whatever the file declares. llama.cpp reads the scaling
+keys for every arch and, for `yarn`, sets `yarn_ext_factor = 1`
+(`llama-context.cpp`), so `ggml_rope_ext` applies the per-pair frequency ramp
+and scales cos/sin by `1 + 0.1·ln(factor)`. Prism ML's `Bonsai-1.7B-Q1_0.gguf`
+is `qwen3` with `rope.scaling.type = yarn`, `factor = 4`,
+`original_context_length = 8192`. On a 13-token prompt infr's CPU logits against
+the fork's CPU run: probability cosine 0.99827, max |Δlogit| 0.689 as the fork
+runs by default, and 0.99989 / 0.180 against the fork run with
+`--rope-scaling none`. So infr computes that model without its YaRN, silently.
+
+- **Decision (owner, 2026-12-06): fix it, accuracy first, for every arch.**
+  Running a model without the rope scaling its file declares is an accuracy
+  defect, so it is fixed, not refused. Scope, the slice after plan 28 S5:
+  - One shared YaRN implementation, applied on every arch's RoPE path, for any
+    model whose GGUF declares `<arch>.rope.scaling.type = yarn`: read the
+    factor, `original_context_length`, and the `attn_factor`, `beta_fast`,
+    `beta_slow` and `ext_factor` keys exactly as llama.cpp derives them,
+    including its per-arch defaults.
+  - DeepSeek's existing YaRN handling folds into that code rather than staying a
+    second copy; DeepSeek's output stays bit-identical, or the change says
+    exactly what moved and why.
+  - CPU, Vulkan and Metal.
+  - Audit every supported arch for rope-scaling keys infr ignores today. A
+    declared scaling type infr still does not apply (`linear`, `longrope`, ...)
+    is refused loudly at load, naming the type, and listed in this backlog:
+    never run a model silently without its declared scaling.
+  - Verified against llama.cpp's or the fork's logits on Bonsai-1.7B and on at
+    least one more cached or small pullable YaRN model of another arch if one
+    exists (check free disk first), plus synthetic tests that go red with YaRN
+    off.
+  - Every tolerance row whose model declares YaRN (`Bonsai-1.7B-Q1_0.gguf` at
+    least, and any others the audit finds) is re-measured on Vulkan0 and Vulkan1
+    once YaRN is applied, and those models' reference-cache entries are
+    refreshed: the current rows hold a no-YaRN GPU to a no-YaRN CPU.
+- **Until then, a load-time warning** (`unapplied_rope_scaling` in
+  `crates/infr-llama/src/config.rs`) names the arch, the scaling type and the
+  factor for every non-DeepSeek file whose declared scaling would change an
+  angle, an absent type read as llama.cpp's default `linear`. It stands until
+  the fix lands and goes with it: the fix replaces it with the scaling itself
+  and with the loud refusal above.
+- **gemma3 4B and up also run without their declared scaling** (found in plan 28
+  S5's review, from the code, not measured): llama.cpp applies their `linear`
+  factor 8 on the global layers (`llama_model::get_rope_freq_scale` gives
+  non-SWA layers `cparams.rope_freq_scale`, which is `1 / rope.scaling.factor`;
+  SWA layers keep `rope_freq_scale_train_swa = 1`), while infr's gemma3 path
+  changes only the base between the two kinds of layer
+  (`Config::swa_rope_theta`) and passes no frequency divisor (`rope_freqs` comes
+  only from a `rope_freqs.weight` tensor). The 1B carries no scaling, so its
+  rows are unaffected. The fix covers `linear` on gemma3's global layers too.
+- **deepseek2 and deepseek32 read only `type == "yarn"`** (from the code, no
+  real file known): such a file declaring `linear` with a factor other than 1
+  gets plain RoPE in infr while llama.cpp scales it, and the warning's arch
+  exclusion skips it. The YaRN slice's refuse-unimplemented audit must cover it.
+- **Not checked:** which other archs and files in use declare a scaling type;
+  how the gap grows with depth (the ramp touches the low-frequency pairs, which
+  matter more as positions grow).
+
 ### B-GGUF-ROW-BLOCK-CHECK — the loader checks a quantised tensor's element count, not its row width, against the block size (2026-12-06)
 
 **Kind:** finding, not fixed (raised in plan 28 S3's review). **Evidence: code
@@ -428,6 +489,10 @@ reading only; no file with such a tensor was built or loaded.**
   per row and runs plain `i32` dots, at one row and at several; it has no SIMD
   tier, as `TQ1_0`'s kernels have none. Not measured: no `PTQ1_0` CPU throughput
   against the fork yet.
+- **`Q1_0` and `PQ1_0` (plan 28 S5, 2026-12-06) share that scalar path:**
+  `vec_dot_q1_0_batch::<QK>` expands the signs to `±1` bytes per row
+  (`q1_0_expand_row`) and runs `vec_dot_i8_blocks_q8x32`, the dot `PTQ1_0` uses.
+  No SIMD tier. Not measured against the fork.
 - **Read in the code, not measured (2026-12-06):** `vec_dot_q2_0_batch` serves
   decode and prefill; its AVX2 and VNNI arms call `q2_0_expand_codes`, which
   allocates two `Vec`s and writes every 2-bit code out as a byte for every row
@@ -474,6 +539,11 @@ other sessions.
   `TQ1_0_QK = 128`, and on Metal `DEC16_TQ1_0_CODEC` at 128. No multi-row GEMV
   and no int8 tier exists for either format. Not measured: no `PTQ1_0`
   throughput on either GPU yet.
+- **`Q1_0` and `PQ1_0` (plan 28 S5, 2026-12-06) have only the float decode:**
+  the dense GEMV, coopmat GEMM, the expert GEMVs and the embedding gather from
+  `native_decode.glsl`'s `FMT_Q1_0` at `Q1_0_QK` 128 and 64, and Metal's
+  `DEC16_Q1_0_CODEC`; no multi-row GEMV and no int8 tier (a sign-bit dp4a decode
+  would be cheap). Not measured: no throughput on either GPU yet.
 - Measure shallow and deep cells (16k and 32k) on both GPUs here, raw `t/s`
   beside every ratio.
 

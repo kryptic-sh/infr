@@ -80,6 +80,8 @@ pub fn native_id_paged_kernel_name(dtype: infr_core::DType) -> Option<&'static s
         Nvfp4 => "native_id_nvfp4_paged",
         Tq1_0 => "native_id_tq1_0_paged",
         Ptq1_0 => "native_id_ptq1_0_paged",
+        Q1_0 => "native_id_q1_0_paged",
+        Pq1_0 => "native_id_pq1_0_paged",
         Tq2_0 => "native_id_tq2_0_paged",
         Q2_0 => "native_id_q2_0_paged",
         Pq2_0 => "native_id_pq2_0_paged",
@@ -119,6 +121,8 @@ pub fn native_idm_paged_kernel_name(dtype: infr_core::DType) -> Option<&'static 
         Nvfp4 => "native_idm_nvfp4_paged",
         Tq1_0 => "native_idm_tq1_0_paged",
         Ptq1_0 => "native_idm_ptq1_0_paged",
+        Q1_0 => "native_idm_q1_0_paged",
+        Pq1_0 => "native_idm_pq1_0_paged",
         Tq2_0 => "native_idm_tq2_0_paged",
         Q2_0 => "native_idm_q2_0_paged",
         Pq2_0 => "native_idm_pq2_0_paged",
@@ -174,6 +178,10 @@ pub fn native_kernel_name(dtype: infr_core::DType, residual: bool) -> &'static s
         (Tq1_0, true) => "native_tq1_0_res",
         (Ptq1_0, false) => "native_ptq1_0",
         (Ptq1_0, true) => "native_ptq1_0_res",
+        (Q1_0, false) => "native_q1_0",
+        (Q1_0, true) => "native_q1_0_res",
+        (Pq1_0, false) => "native_pq1_0",
+        (Pq1_0, true) => "native_pq1_0_res",
         (Tq2_0, false) => "native_tq2_0",
         (Tq2_0, true) => "native_tq2_0_res",
         (Q2_0, false) => "native_q2_0",
@@ -220,6 +228,8 @@ pub fn native_gemm_kernel_name(dtype: infr_core::DType) -> &'static str {
         Nvfp4 => "native_gemm_nvfp4",
         Tq1_0 => "native_gemm_tq1_0",
         Ptq1_0 => "native_gemm_ptq1_0",
+        Q1_0 => "native_gemm_q1_0",
+        Pq1_0 => "native_gemm_pq1_0",
         Tq2_0 => "native_gemm_tq2_0",
         Q2_0 => "native_gemm_q2_0",
         Pq2_0 => "native_gemm_pq2_0",
@@ -259,7 +269,8 @@ pub fn native_dense_dtypes() -> &'static [infr_core::DType] {
     use infr_core::DType::*;
     &[
         Bf16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q2K, Q3K, Q4K, Q5K, Q6K, Iq4Nl, Iq4Xs, Mxfp4, Nvfp4,
-        Tq1_0, Tq2_0, Ptq1_0, Q2_0, Pq2_0, Iq2Xxs, Iq2Xs, Iq2S, Iq3Xxs, Iq3S, Iq1S, Iq1M,
+        Tq1_0, Tq2_0, Ptq1_0, Q2_0, Pq2_0, Q1_0, Pq1_0, Iq2Xxs, Iq2Xs, Iq2S, Iq3Xxs, Iq3S, Iq1S,
+        Iq1M,
     ]
 }
 
@@ -424,7 +435,7 @@ mod tests {
         &[
             F32, F16, Bf16, I32, U32, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2K, Q3K, Q4K, Q5K, Q6K, Iq1S,
             Iq1M, Iq2Xxs, Iq2Xs, Iq2S, Iq3Xxs, Iq3S, Iq4Nl, Iq4Xs, Tq1_0, Tq2_0, Ptq1_0, Q2_0,
-            Pq2_0, Mxfp4, Nvfp4, I2S, Turbo2, Turbo3, Turbo4,
+            Pq2_0, Q1_0, Pq1_0, Mxfp4, Nvfp4, I2S, Turbo2, Turbo3, Turbo4,
         ]
     };
 
@@ -440,12 +451,12 @@ mod tests {
                 // I2S (BitNet i2_s): host-converted to f16 in the runner's wload, so it never
                 // reaches the Vulkan backend as I2S — no native kernel (all *_kernel_name/spv gates
                 // return None), correctly excluded from native_dense_dtypes.
-                | Iq4Xs | Tq1_0 | Tq2_0 | Ptq1_0 | Q2_0 | Pq2_0 | Mxfp4 | Nvfp4 | I2S | Turbo2
-                | Turbo3 | Turbo4 => {}
+                | Iq4Xs | Tq1_0 | Tq2_0 | Ptq1_0 | Q2_0 | Pq2_0 | Q1_0 | Pq1_0 | Mxfp4 | Nvfp4
+                | I2S | Turbo2 | Turbo3 | Turbo4 => {}
             }
         }
         // Count sanity: the arm above and ALL_DTYPES must list the same number of variants.
-        assert_eq!(ALL_DTYPES.len(), 35);
+        assert_eq!(ALL_DTYPES.len(), 37);
     }
 
     /// AUDIT #1 drift guard: for EVERY `DType`, each `*_kernel_name` gate the recorder tests with

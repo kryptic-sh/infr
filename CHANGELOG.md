@@ -121,9 +121,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `infr_llama::tolerance::greedy::GreedyRun`, of the new type
   `infr_core::op_math::OpMathReport` (see Added), so a struct literal that names
   every field no longer compiles.
-- **`infr_core::tensor::DType` has new variants, `Pq2_0` and `Ptq1_0`**: Prism
-  ML's `PQ2_0` and `PTQ1_0` weight formats (see Added). A `match` that names
-  every variant no longer compiles.
+- **`infr_core::tensor::DType` has new variants, `Pq2_0`, `Ptq1_0`, `Q1_0` and
+  `Pq1_0`**: the `PQ2_0`, `PTQ1_0`, `Q1_0` and `PQ1_0` weight formats (see
+  Added). A `match` that names every variant no longer compiles.
 - **`infr_llama::seam::PrefillHead` has a new variant, `From(usize)`**: a
   teacher-forced run that scores the prompt rows from a position on, the head
   running over only those rows of each prefill chunk. A `match` that names every
@@ -212,6 +212,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   fork's CPU, 0.99990 and 0.094 on Vulkan (RX 7900 XTX) against the fork's
   Vulkan. The load error for a legacy group-128 `Q2_0` file now names the
   `*-PQ2_0.gguf` file as loadable.
+- **The 1-bit `Q1_0` weight format (ggml type id 41) and Prism ML's `PQ1_0`
+  (144).** `DType::Q1_0` is one sign bit per weight on 128-element blocks (18 B:
+  an f16 `d` and 16 B of bits, `y = ±d`), as upstream llama.cpp and Prism ML's
+  1-bit Bonsai files use it; `DType::Pq1_0` is the same codec on 64-element
+  blocks (10 B). One parameterised code path serves both: the host dequant
+  (`dequant_block`), the CPU kernel `vec_dot_q1_0_batch::<QK>` on the 32-element
+  int8 activation (as the fork pairs both with `Q8_0`; scalar, sharing its dot
+  with `PTQ1_0`), the Vulkan decode in `native_decode.glsl` (`FMT_Q1_0`, with
+  `-DQ1_0_QK=64u` for `PQ1_0`: the dense GEMV, coopmat GEMM, the id, multi-slot
+  and paged expert GEMVs and the embedding gather) and Metal's
+  `DEC16_Q1_0_CODEC`. `Bonsai-1.7B-Q1_0.gguf` (`qwen3`) now loads and runs; its
+  file declares YaRN rope scaling, which infr does not apply outside DeepSeek,
+  so its logits drift from llama.cpp's: probability cosine 0.99827 and max
+  |Δlogit| 0.689 on a 13-token prompt on the CPU against the Prism fork's CPU,
+  and 0.99989 and 0.180 against the fork run with `--rope-scaling none`
+  (`B-QWEN3-YARN` in the backlog). No real `PQ1_0` file was tested: its dequant
+  is held to the fork's on synthetic blocks.
 - **Prism ML's `PTQ1_0` weight format (ggml type id 143).** `DType::Ptq1_0` is
   `TQ1_0`'s base-3 trit packing on 128-element blocks (28 B: 24 B of five-trit
   bytes, 2 B of four-trit bytes and the f16 `d` at the tail, 1.75 bpw), so
@@ -827,6 +844,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `contributor` or `no`).
 
 ### Changed
+
+- **A load-time warning for a declared rope scaling infr does not apply.** A
+  file whose arch is not DeepSeek and whose `<arch>.rope.scaling.type` (absent
+  reads as `linear`, as in llama.cpp) is not `none`, with a factor other than 0
+  or 1, now logs a warning naming the arch, the type and the factor: infr runs
+  it with plain RoPE, so its output drifts from llama.cpp's. Among them are
+  `qwen3` files declaring YaRN (Bonsai-1.7B) and gemma3 4B and up (`linear`,
+  factor 8 on the global layers). The warning goes when the scaling is
+  implemented.
 
 - **Optimized `FMT_IQ4XS` and `FMT_IQ4NL` in `native_mmv_mrow.comp` with an LDS
   codebook LUT and fused header loads**:

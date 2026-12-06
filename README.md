@@ -386,6 +386,18 @@ configuration reference), [`docs/metal.md`](docs/metal.md) and
 - **[Prism ML / Bonsai](https://github.com/PrismML-Eng/llama.cpp)** (MIT) —
   reference implementation for ternary/1-bit quantization (`Q2_0`) and the
   Bonsai model family.
+- **[Hugging Face Transformers](https://github.com/huggingface/transformers)**
+  (Apache-2.0) — reference for Hugging Face safetensors model directories,
+  configs and tokenizers.
+- **[Hugging Face Diffusers](https://github.com/huggingface/diffusers)**
+  (Apache-2.0) — reference for diffusion image-generation pipelines.
+- **[MLX](https://github.com/ml-explore/mlx)** and
+  **[MLX LM](https://github.com/ml-explore/mlx-lm)** (MIT) — reference for MLX
+  quantized model formats.
+- **[ExLlamaV3](https://github.com/turboderp-org/exllamav3)** (MIT) — reference
+  for the EXL3 quantization format.
+- **[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)**
+  (MIT) — reference for FLUX GGUF layouts.
 
 ## License
 

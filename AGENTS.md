@@ -123,6 +123,23 @@
   (ternary/1-bit formats, `Q2_0`/`PQ2_0`/`PTQ1_0`, Bonsai 2/2.5) the fork at
   `ref/llama.cpp-bonsai` (gitignored: clone
   https://github.com/PrismML-Eng/llama.cpp there) for perf testing and research.
+  For what llama.cpp does not cover, the references sit beside it in the same
+  gitignored `ref/` directory, each a shallow clone of the upstream repository:
+  `ref/transformers` (https://github.com/huggingface/transformers: Hugging Face
+  safetensors directories, configs, tokenizers, FP8 / GPTQ / AWQ),
+  `ref/diffusers` (https://github.com/huggingface/diffusers: image generation
+  pipelines, FLUX.2), `ref/mlx` and `ref/mlx-lm`
+  (https://github.com/ml-explore/mlx, https://github.com/ml-explore/mlx-lm: MLX
+  quantized formats), `ref/exllamav3`
+  (https://github.com/turboderp-org/exllamav3: EXL3) and
+  `ref/stable-diffusion.cpp` (https://github.com/leejet/stable-diffusion.cpp:
+  FLUX GGUF layouts). Plans 29 to 31 say which slice uses which.
+- A reference is used only under a licence compatible with infr's MIT licence:
+  MIT, BSD or Apache-2.0, checked before it is cloned and recorded in the
+  README's Acknowledgments. Reading a reference and writing our own code is the
+  norm. Code transcribed from an Apache-2.0 source (`transformers`, `diffusers`)
+  keeps its copyright and licence notice where it lands, as that licence
+  requires. A GPL or unlicensed source is not used as a reference.
 - Streaming is a standing goal: disk to DRAM to VRAM, so that any model size
   runs on any hardware. That includes the cache eviction logic in every tier,
   which should be as fast as it can be made.

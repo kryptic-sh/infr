@@ -387,6 +387,26 @@ Treat these checkouts as the source of truth over any summary in these docs.
   (`git clone https://github.com/PrismML-Eng/llama.cpp ref/llama.cpp-bonsai`).
   Use this fork for Bonsai perf testing (`llama-bench` oracle) and kernel/format
   research (`Q2_0`, `PQ2_0`, `PTQ1_0`, ternary/1-bit Bonsai and Bonsai 2/2.5).
+- **`ref/transformers`** — Hugging Face Transformers (Apache-2.0), cloned into
+  the gitignored `ref/` directory
+  (`git clone --depth 1 https://github.com/huggingface/transformers ref/transformers`).
+  The reference for Hugging Face safetensors directories (`config.json`,
+  tokenizers, chat templates) and the FP8 / GPTQ / AWQ encodings (plan 31).
+- **`ref/diffusers`** — Hugging Face Diffusers (Apache-2.0)
+  (`git clone --depth 1 https://github.com/huggingface/diffusers ref/diffusers`).
+  The reference for diffusion pipelines, FLUX.2 Klein / Bonsai Image first (plan
+  30).
+- **`ref/mlx`** and **`ref/mlx-lm`** — Apple's MLX and its LLM package (MIT)
+  (`git clone --depth 1 https://github.com/ml-explore/mlx ref/mlx`,
+  `git clone --depth 1 https://github.com/ml-explore/mlx-lm ref/mlx-lm`). The
+  reference for MLX quantized packs (plan 31).
+- **`ref/exllamav3`** — ExLlamaV3 (MIT)
+  (`git clone --depth 1 https://github.com/turboderp-org/exllamav3 ref/exllamav3`).
+  The reference for the EXL3 format (plan 31), which llama.cpp does not read.
+- **`ref/stable-diffusion.cpp`** — stable-diffusion.cpp (MIT)
+  (`git clone --depth 1 https://github.com/leejet/stable-diffusion.cpp ref/stable-diffusion.cpp`).
+  The reference for FLUX GGUF tensor layouts and a C++ diffusion baseline (plan
+  30).
 - **`~/Projects/mxaddict/llama.cpp-dg`** (a path on the author's machine) — the
   DiffusionGemma fork, which never merged upstream. Its `llama-diffusion-cli` is
   the oracle for `arch=diffusion-gemma`, resolved via

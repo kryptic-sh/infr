@@ -306,18 +306,26 @@ above is derived from it. A Linear declares what its activations were rounded to
 32 elements or a whole row; the variant, plain, outlier or two-code; the type
 the scale is stored in; the rounding rule, ties to even; and whether the GEMV
 quantizes its own input), what its weights became (`Weight`: decoded exactly to
-f32, staged as f16 or bf16 and whether that is exact, the int8 codes, FP8) and
-what it accumulates in (`Acc`). An attention kernel declares the type of its Q
-(f16, as the RoPE that writes it stores it, except MLA's f32), how it reads K
-and V (as stored, or decoded from a quantized cache and rounded to f16 in
-registers as the dequantize prepass would), and whether it rounds its scores and
-probabilities to f16. A dispatch that does no arithmetic but rounds what it
-writes declares that rounding instead (`Rounds`, through `Recorder::rounds`): an
-activation quantize with its quantizer, an FP8 activation or weight repack, an
-f32 value stored as f16 (a cast, RoPE, an f16 norm), a KV store with its source
-rounding and cache format, a quantized KV cache expanded into an f16 scratch,
-and the f16 probabilities between the softmax and P·V. `neutral` is left for
-dispatches that round nothing.
+f32, staged as f16 or bf16 and whether that is exact, the int8 codes, FP8; for
+int8 codes, where the kernel takes the activation sum the weight's minimum
+multiplies, `MinSum`: a declaration of the kernel whatever format it runs on, so
+that a routed-expert FFN's split gate and up GEMMs of two formats declare alike.
+Every int8 kernel over a 32-block quantizer declares the quantizer's stored
+block sum, which changes a term only on a format with a minimum per 32-element
+block: Q4_K, Q5_K, Q4_1, Q5_1, whose kernels read it. Q2_K's minimum changes
+every 16 elements and its kernels sum the codes, the activations' decoded sum,
+which the declaration leaves alone; the row quantizer stores no sum, and its
+GEMM declares none) and what it accumulates in (`Acc`). An attention kernel
+declares the type of its Q (f16, as the RoPE that writes it stores it, except
+MLA's f32), how it reads K and V (as stored, or decoded from a quantized cache
+and rounded to f16 in registers as the dequantize prepass would), and whether it
+rounds its scores and probabilities to f16. A dispatch that does no arithmetic
+but rounds what it writes declares that rounding instead (`Rounds`, through
+`Recorder::rounds`): an activation quantize with its quantizer, an FP8
+activation or weight repack, an f32 value stored as f16 (a cast, RoPE, an f16
+norm), a KV store with its source rounding and cache format, a quantized KV
+cache expanded into an f16 scratch, and the f16 probabilities between the
+softmax and P·V. `neutral` is left for dispatches that round nothing.
 
 Each tag carries its graph (`op_math::graph_id`: the graph's op kinds in order
 and whether it is an MTP verify forward, so the chunks of one prefill share it
@@ -361,18 +369,39 @@ run's report becomes a table of roundings
 them op by op (`CpuBackend::reference_emulating`, through
 `SeamModel::forced_logits_emulated`): each Linear's activations rounded to f16
 or bf16 or through the GPU's int8 quantizer, its weights to the operand its
-kernel staged, a routed-expert FFN's router, gate/up and down inputs each as
-declared, and each KV store's source before the cache's quantizer. The run is
-built to the GPU run's graph shape (`ForcedLogits::shape`: `combined_gu` and the
-prefill chunk height), since the report's ops are indexed in the GPU's graphs,
-and a graph, op or part of an op the report did not file is refused when it
-executes. A run whose ops declared two precisions (a 32-row prefill's short last
-chunk), a dispatch that is inconsistent or untagged, and FP8 are refused whole.
-Attention is not emulated yet (plan 23 S3c), nor a min-carrying weight's term
-against the stored block sum. On Qwen3-0.6B Q4_K_M (RX 7900 XTX, shipped
-configuration, the gate's second prompt and four decode steps, 2026-12-06) the
-emulated reference's largest logit deviation from the GPU was 0.578, the f32
-reference's 1.27.
+kernel staged, a min-carrying weight's term against the quantizer's stored block
+sum where the kernel reads it (`MinSum::Stored`, on a format with a minimum per
+32-element block: the dot over the decoded weight, plus each block's minimum
+times the stored sum less the decoded activations' sum), a routed-expert FFN's
+router, gate/up and down inputs each as declared, and each KV store's source
+before the cache's quantizer. The run is built to the GPU run's graph shape
+(`ForcedLogits::shape`: `combined_gu` and the prefill chunk height), since the
+report's ops are indexed in the GPU's graphs, and a graph, op or part of an op
+the report did not file is refused when it executes. A run whose ops declared
+two precisions (a 32-row prefill's short last chunk), a dispatch that is
+inconsistent or untagged, and FP8 are refused whole. Attention is not emulated
+yet (plan 23 S3c2).
+
+Per op the stored-sum term is what the kernels compute: one Linear of 2048 by
+2048 synthetic weights over 64 activation rows (`int8_min_sum_parity`, RX 7900
+XTX, AMD Windows driver, 2026-12-07) put the GPU's output an rms of 4.0e-3 to
+4.1e-3 from the emulation on Q4_K and Q5_K (outputs up to 6.6e3 and 1.3e4) where
+taking the decoded sum put it 3.4e-2 away, and 3.3e-4 against 2.7e-3 on Q4_1 and
+Q5_1, on the int8 GEMV (`native_mmv_mrow_*`) and GEMM (`native_gemm_i8cm_*`)
+alike (Q5_1's 64-row prefill took an f16 GEMM there and was not compared); Q2_K,
+whose kernels sum their codes, is 3.5e-5 to 3.7e-5 rms from the emulation, which
+the stored-sum declaration leaves bit for bit as it is. A single row can sit one
+f16 step of one block's stored sum away (the GPU sums a block in its own order
+before rounding the sum to f16), which is why the comparison is over many rows.
+Over a whole model the term does not show: on Qwen3-0.6B Q4_K_M (same device,
+shipped configuration, four decode steps, 2026-12-07) the emulated reference's
+logit deviation from the GPU, largest and rms, was 0.749 and 0.0838 with it and
+0.578 and 0.0801 without on the gate's second prompt, 0.731 and 0.0906 against
+0.822 and 0.0913 on the first, 1.17 and 0.0957 against 1.02 and 0.0900 on the
+third, where the f32 reference's was 1.27 and 0.0936, 1.29 and 0.110, 1.10 and
+0.0893: what the emulation leaves out outweighs it there. Which part was not
+established; the likeliest is the order of each sum, whose last bits can flip a
+quantizer's codes, and a flipped code moves everything after it.
 
 **Per phase** (`PhaseMath`): the data types of the Linears and of the attention,
 the KV formats read and written, the **effective class** (the coarsest the phase

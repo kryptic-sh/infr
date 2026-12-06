@@ -9,7 +9,7 @@
 //!   --test cpu_act_quant -- --ignored --nocapture --test-threads 1
 //! ```
 
-use infr_core::op_math::Round;
+use infr_core::op_math::{MinSum, Round};
 use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
 use infr_cpu::linear_tap::{self, ActSim};
 use infr_llama::seam::{ForcedLogits, ForcedOn, PrefillHead};
@@ -172,6 +172,7 @@ fn simulated(model: &SeamModel, sim: ActSim, reference: &ForcedLogits) -> Forced
                 q8_32: sim32(),
             },
             weight: Round::None,
+            min: MinSum::None,
         },
         Round::None,
     );

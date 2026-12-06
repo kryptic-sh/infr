@@ -119,6 +119,24 @@ pub struct Quantized {
     pub slo: Vec<f32>,
 }
 
+impl Quantized {
+    /// Block `b`'s activation sum as a kernel reading the stored sum takes it for a weight's
+    /// minimum ([`crate::op_math::MinSum::Stored`]): [`Self::sact`], plus a split
+    /// [`Int8Variant::Outlier`] block's remainder (the kernel adds it times the weight element,
+    /// minimum included) and an [`Int8Variant::TwoCode`] block's [`Self::slo`] in second steps of
+    /// the block's scale. `None` for a quantizer that stores no sum ([`Int8Block::Row`]).
+    pub fn min_sum(&self, b: usize) -> Option<f32> {
+        let mut s = *self.sact.get(b)?;
+        if let Some(Some((rem, _))) = self.hres.get(b) {
+            s += rem;
+        }
+        if let Some(&slo) = self.slo.get(b) {
+            s += self.dact[b] * slo / LO_DIV;
+        }
+        Some(s)
+    }
+}
+
 /// A quantizer [`quantize`] has no kernel for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unsupported(pub Int8Quant);
@@ -510,6 +528,48 @@ mod tests {
         assert!(q.codes.iter().all(|&c| c == 0));
         assert_eq!(q.hres, [Some((7.0, 2))]);
         assert_eq!(q.sact, [0.0]);
+    }
+
+    /// The sum a min term reads is the stored one, plus what each variant keeps beside it.
+    #[test]
+    fn a_min_term_reads_the_stored_sum_and_what_the_variant_keeps_beside_it() {
+        let x = block(&[100.0, 50.0, 25.0, -12.0]);
+        let p = quantize(PLAIN, &x).unwrap();
+        assert_eq!(p.min_sum(0), Some(p.sact[0]));
+        assert_eq!(p.min_sum(1), None, "one block only");
+        // A split outlier block: the outlier's remainder joins the sum.
+        let x = block(&[1.0, 1000.0, -0.7, 0.33]);
+        let o = quantize(
+            Int8Quant {
+                variant: Int8Variant::Outlier,
+                ..PLAIN
+            },
+            &x,
+        )
+        .unwrap();
+        let (rem, _) = o.hres[0].unwrap();
+        assert_ne!(rem, 0.0);
+        assert_eq!(o.min_sum(0), Some(o.sact[0] + rem));
+        // Two codes: the second codes' sum, in steps of the scale over `LO_DIV`.
+        let t = quantize(
+            Int8Quant {
+                variant: Int8Variant::TwoCode,
+                ..PLAIN
+            },
+            &block(&[100.0, 50.0, -33.3, 0.01]),
+        )
+        .unwrap();
+        assert_ne!(t.slo[0], 0.0);
+        assert_eq!(
+            t.min_sum(0),
+            Some(t.sact[0] + t.dact[0] * t.slo[0] / LO_DIV)
+        );
+        // A row quantizer stores no sum.
+        let row = Int8Quant {
+            block: Int8Block::Row,
+            ..PLAIN
+        };
+        assert_eq!(quantize(row, &[1.0; 40]).unwrap().min_sum(0), None);
     }
 
     /// The two-code build's guards: a zero block takes no remainder term, and a block whose sum

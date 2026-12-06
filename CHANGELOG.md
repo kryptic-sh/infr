@@ -859,10 +859,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Each kernel of arithmetic declares its full precision
   (`infr_core::op_math::Precision`: what its activations were rounded to, with
   the int8 quantizer's block, variant, scale type and rounding; what its weights
-  became; its accumulator; attention's Q, its K and V reads and whether it
-  stores scores or probabilities in f16), each dispatch that only rounds what it
-  writes declares that rounding (`Rounds`: a quantize, an f16 store, a KV store
-  or dequantize), and every tag carries its graph (`op_math::graph_id`), the op
+  became, and for an int8 kernel where it takes the activation sum a weight's
+  minimum multiplies (`MinSum`, a declaration of the kernel whatever format it
+  runs on: every int8 kernel over a 32-block quantizer declares the quantizer's
+  stored block sum, which changes a term only on a format with a minimum per
+  32-element block, Q4_K, Q5_K, Q4_1 and Q5_1; the row quantizer's GEMM declares
+  none); its accumulator; attention's Q, its K and V reads and whether it stores
+  scores or probabilities in f16), each dispatch that only rounds what it writes
+  declares that rounding (`Rounds`: a quantize, an f16 store, a KV store or
+  dequantize), and every tag carries its graph (`op_math::graph_id`), the op
   index in it and, in a routed-expert FFN, the part of the op (`Part`). A RoPE
   that writes the f16 KV cache itself is filed as the `WriteKv` it absorbed, so
   every KV store in the graph has a tag. `infr_core::op_math::classify` names
@@ -886,8 +891,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   plain build (`quant_q8.comp`) with its f16 or, for the fused GEMV, f32 scale,
   the outlier build (`-DHI`), the two-code build (`-DLO`) and the row build
   (`quant_q8_row.comp`) — returning the codes, scales and sums each writes and
-  each block's f32 sum before it is stored (`Quantized`), and refusing a
-  quantizer no kernel runs (`Unsupported`). The Vulkan recorder's
+  each block's f32 sum before it is stored (`Quantized`, with `min_sum`: the
+  block sum a min term reads, outlier remainder and second codes included), and
+  refusing a quantizer no kernel runs (`Unsupported`). The Vulkan recorder's
   `QUANT_Q8_HI_RATIO` and `QUANT_Q8_LO_DIV` now take their values from
   `emulate::HI_RATIO` and `emulate::LO_DIV`. The emulated CPU reference (below)
   applies it.
@@ -902,9 +908,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Linear's activations to f16 or bf16 or through the GPU's int8 quantizer
   (decoded as its consumers read it), its weights to the operand a kernel stages
   them as, a routed-expert FFN's router, gate/up and down inputs each as
-  declared, and a KV store's source before the cache's quantizer. Attention is
-  not emulated yet (`Emulation::pending`). New:
-  `infr_cpu::CpuBackend::reference_emulating`,
+  declared, a min-carrying weight's (Q4_K, Q5_K, Q4_1, Q5_1) term against the
+  quantizer's stored block sum where the kernel reads it (`MinSum::Stored`), and
+  a KV store's source before the cache's quantizer. Attention is not emulated
+  yet (`Emulation::pending`). New: `infr_cpu::CpuBackend::reference_emulating`,
   `infr_llama::SeamModel::forced_logits_emulated` and
   `infr_llama::seam::GraphShape`, the backend choices (`combined_gu`, the
   prefill chunk height) a GPU run's graphs were built with, which the emulated

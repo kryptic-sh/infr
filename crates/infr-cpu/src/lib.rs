@@ -1674,6 +1674,13 @@ impl CpuBackend {
         let emu_err = |e: infr_core::emulate::Unsupported| {
             infr_core::error::Error::Backend(format!("cpu backend: emulation: {e}"))
         };
+        let min_err = |op_idx: usize| {
+            move |m: String| {
+                infr_core::error::Error::Backend(format!(
+                    "cpu backend: emulation: op {op_idx}: {m}"
+                ))
+            }
+        };
         let moe_counts = self.cfg.debug.moe_counts;
         let moe_counts_dump = self.cfg.debug.moe_counts_dump;
         // Labeled with the shared grammar (`infr_core::prof::op_label`), so a cpu-vs-GPU
@@ -1960,6 +1967,9 @@ impl CpuBackend {
                     {
                         let emu_xs = lemu.activations(dt, in_f, xs).map_err(emu_err)?;
                         let xd: &[f32] = emu_xs.as_deref().unwrap_or(xs);
+                        let min_corr = lemu
+                            .min_corrections(dt, in_f, xs)
+                            .map_err(min_err(op_idx))?;
                         let mut out_t = rc.zeroed(out_f * m);
                         self.pool().for_chunks_mut(&mut out_t, m, 8, &|o, chunk| {
                             let row = &wbytes[o * bpr..o * bpr + bpr];
@@ -1967,6 +1977,9 @@ impl CpuBackend {
                             lemu.round_weights(&mut wf);
                             for r in 0..m {
                                 chunk[r] = dots.dot(&wf, &xd[r * in_f..r * in_f + in_f]);
+                            }
+                            if let Some(c) = &min_corr {
+                                emulation::add_min_term(dt, row, in_f, c, chunk);
                             }
                         });
                         self.pool().for_chunks_mut(&mut out, out_f, 1, &|r, orow| {
@@ -3525,10 +3538,11 @@ impl CpuBackend {
                     let int8_ok = !reference;
                     // The emulated reference's three parts: the router, the gate/up GEMMs and the
                     // down GEMMs each take their activations as the GPU fed them.
-                    let rxs = match moe_emu(op_idx, Part::Router)?
-                        .activations(rdt, ne, &rxs)
-                        .map_err(emu_err)?
-                    {
+                    let remu = moe_emu(op_idx, Part::Router)?;
+                    let rmin_corr = remu
+                        .min_corrections(rdt, ne, &rxs)
+                        .map_err(min_err(op_idx))?;
+                    let rxs = match remu.activations(rdt, ne, &rxs).map_err(emu_err)? {
                         Some(r) => r,
                         None => rxs,
                     };
@@ -3540,6 +3554,7 @@ impl CpuBackend {
                         ne,
                         n_expert,
                         &rxs,
+                        rmin_corr.as_deref(),
                         rows,
                         int8_ok,
                         self.packed_tile(),
@@ -3796,7 +3811,10 @@ impl CpuBackend {
                         Vec::new()
                     };
                     // The raw rows of the gate GEMM, and of a split up GEMM where an emulation
-                    // feeds it other values (a candidate quantizer is picked per weight format).
+                    // feeds it other values (a candidate quantizer is picked per weight format),
+                    // and the emulation's min-term corrections of each.
+                    let mut g_corr: Option<Vec<f32>> = None;
+                    let mut u_corr: Option<Vec<f32>> = None;
                     let (xin_pairs, xup_pairs): (Vec<f32>, Option<Vec<f32>>) =
                         if need(ActsKind::Raw) {
                             let mut v = vec![0f32; n_pairs * ne];
@@ -3805,6 +3823,11 @@ impl CpuBackend {
                                     .copy_from_slice(&xs[pair_row[p] * ne..pair_row[p] * ne + ne]);
                             });
                             let gu = moe_emu(op_idx, Part::ExpertsGateUp)?;
+                            g_corr = gu.min_corrections(gdt, ne, &v).map_err(min_err(op_idx))?;
+                            if !fused_gate_up {
+                                u_corr =
+                                    gu.min_corrections(udt, ne, &v).map_err(min_err(op_idx))?;
+                            }
                             let gate = gu.activations(gdt, ne, &v).map_err(emu_err)?;
                             let up = if fused_gate_up {
                                 None
@@ -3825,9 +3848,10 @@ impl CpuBackend {
                         match k {
                             ActsKind::Super => ExpertActs::Super(&q8_pairs[p0..p0 + count]),
                             ActsKind::Blk32 => ExpertActs::Blk32(&q832_pairs[p0..p0 + count]),
-                            ActsKind::Raw => {
-                                ExpertActs::Raw(&xin_pairs[p0 * ne..(p0 + count) * ne])
-                            }
+                            ActsKind::Raw => ExpertActs::Raw {
+                                x: &xin_pairs[p0 * ne..(p0 + count) * ne],
+                                min_corr: emulation::corr_rows(&g_corr, ne, p0, count),
+                            },
                         }
                     };
                     let up_raw: &[f32] = xup_pairs.as_deref().unwrap_or(&xin_pairs);
@@ -3835,7 +3859,10 @@ impl CpuBackend {
                         match k {
                             ActsKind::Raw => {
                                 let (_, p0, count) = buckets[b];
-                                ExpertActs::Raw(&up_raw[p0 * ne..(p0 + count) * ne])
+                                ExpertActs::Raw {
+                                    x: &up_raw[p0 * ne..(p0 + count) * ne],
+                                    min_corr: emulation::corr_rows(&u_corr, ne, p0, count),
+                                }
                             }
                             _ => acts_for(k, b),
                         }
@@ -4003,6 +4030,7 @@ impl CpuBackend {
                         }
                         row
                     };
+                    let mut d_corr: Option<Vec<f32>> = None;
                     let (dq8_pairs, dq832_pairs, dact_pairs): (Vec<Q8>, Vec<Q8x32>, Vec<f32>) =
                         match d_kind {
                             ActsKind::Super => (
@@ -4020,7 +4048,11 @@ impl CpuBackend {
                                 pool.for_chunks_mut(&mut v, nffx, 1, &|p, dstrow| {
                                     dstrow.copy_from_slice(&act_row_of(p));
                                 });
-                                let v = moe_emu(op_idx, Part::ExpertsDown)?
+                                let demu = moe_emu(op_idx, Part::ExpertsDown)?;
+                                d_corr = demu
+                                    .min_corrections(ddt, nffx, &v)
+                                    .map_err(min_err(op_idx))?;
+                                let v = demu
                                     .activations(ddt, nffx, &v)
                                     .map_err(emu_err)?
                                     .unwrap_or(v);
@@ -4032,9 +4064,10 @@ impl CpuBackend {
                         match d_kind {
                             ActsKind::Super => ExpertActs::Super(&dq8_pairs[p0..p0 + count]),
                             ActsKind::Blk32 => ExpertActs::Blk32(&dq832_pairs[p0..p0 + count]),
-                            ActsKind::Raw => {
-                                ExpertActs::Raw(&dact_pairs[p0 * nffx..(p0 + count) * nffx])
-                            }
+                            ActsKind::Raw => ExpertActs::Raw {
+                                x: &dact_pairs[p0 * nffx..(p0 + count) * nffx],
+                                min_corr: emulation::corr_rows(&d_corr, nffx, p0, count),
+                            },
                         }
                     };
                     let t_act = t_c.elapsed();
@@ -4159,10 +4192,12 @@ impl CpuBackend {
                     // routes with, so the two select the same experts from the same operands.
                     let (ne, n_expert, n_used) = (ne as usize, n_expert as usize, n_used as usize);
                     let rxs = rc.copy_of(&vals[router_x.0 as usize]);
-                    let rxs = match moe_emu(op_idx, Part::Whole)?
-                        .activations(g.desc(router).dtype, ne, &rxs)
-                        .map_err(emu_err)?
-                    {
+                    let rdt = g.desc(router).dtype;
+                    let remu = moe_emu(op_idx, Part::Whole)?;
+                    let rmin_corr = remu
+                        .min_corrections(rdt, ne, &rxs)
+                        .map_err(min_err(op_idx))?;
+                    let rxs = match remu.activations(rdt, ne, &rxs).map_err(emu_err)? {
                         Some(r) => r,
                         None => rxs,
                     };
@@ -4178,10 +4213,11 @@ impl CpuBackend {
                         moe::router_logits::<CAP>(
                             self.pool(),
                             &rbytes,
-                            g.desc(router).dtype,
+                            rdt,
                             ne,
                             n_expert,
                             &rxs,
+                            rmin_corr.as_deref(),
                             rows,
                             !reference,
                             self.packed_tile(),

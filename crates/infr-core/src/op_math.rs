@@ -225,8 +225,9 @@ pub enum Weight {
     F16 { exact: bool },
     /// Decoded and stored as bf16; `exact` when the weight is bf16 already.
     Bf16 { exact: bool },
-    /// The quantized format's integer codes, multiplied by integer dot products.
-    Int8Codes,
+    /// The quantized format's integer codes, multiplied by integer dot products; `min` says where
+    /// the kernel takes the activation sum a min-carrying format's minimum multiplies.
+    Int8Codes { min: MinSum },
     /// Decoded and stored as FP8 (E4M3).
     Fp8,
 }
@@ -245,6 +246,20 @@ impl Weight {
             exact: dt == DType::Bf16,
         }
     }
+}
+
+/// Where an int8 kernel takes the activation sum a weight's minimum multiplies. A weight
+/// decoded as `(d·sc)·code + min` adds `min·Σx` per block of its minimum; a kernel either reads
+/// that `Σx` as its quantizer stored it or takes it from the activations' codes, which is the sum
+/// of the activations as decoded. A declaration of the kernel, whatever format it runs on: only a
+/// format with a minimum per 32-element block (Q4_K, Q5_K, Q4_1, Q5_1) has a term it changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum MinSum {
+    /// The activations' own sum, as decoded: a kernel that sums the codes, or reads no sum.
+    None,
+    /// The quantizer's stored block sum (`sact`, and an outlier's remainder or the second codes'
+    /// `slo` beside it).
+    Stored,
 }
 
 /// What a kernel accumulates its products in.
@@ -1087,7 +1102,7 @@ mod tests {
                 quant,
                 fused: false,
             },
-            weight: Weight::Int8Codes,
+            weight: Weight::Int8Codes { min: MinSum::None },
             acc: Acc::I32,
         }
     }
@@ -1146,7 +1161,7 @@ mod tests {
                 quant: PLAIN,
                 fused: true,
             },
-            weight: Weight::Int8Codes,
+            weight: Weight::Int8Codes { min: MinSum::None },
             acc: Acc::I32,
         };
         assert!(!fused.accepts(Rounds::ActInt8(PLAIN)));

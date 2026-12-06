@@ -2024,9 +2024,10 @@ int8-activation kernel was found.
 - **Where an attention kernel applies the softmax scale relative to its f16
   score store is not in the descriptor.** `Precision::Attention { s: F16 }` says
   the scores are stored in f16, not whether they are scaled before that store or
-  after it, and the emulation rounds a different value in each case. S2
-  follow-up, unless S3c needs it for the kernels it emulates; read each kernel
-  that stores f16 scores (`attn_qk`, `attn_qk_warp`) to settle it.
+  after it, and the emulation rounds a different value in each case. Read on
+  2026-12-07: `attn_qk` and `attn_qk_warp` scale Q and round it to f16 again
+  before the product, so the stored score is already scaled; plan 23 S3c2 adds
+  the field (`q_scaled`).
 - **What ran with the checks**, all on the RX 7900 XTX (AMD Windows driver): the
   three op-math gate tests (Qwen3-0.6B shipped and Float, gemma-3-1b Float,
   FloatNoCoopmat and `gemv.kq_fma`), `measure_op_math` over every configuration
@@ -2055,9 +2056,34 @@ int8-activation kernel was found.
   router decode (`moe::expert_gemm_range`, `moe::router_logits`) has no hook for
   it. Neither occurred on the Qwen3-0.6B runs below (no routed-expert model ran
   on the GPU); both refuse loudly if one does.
-- **S3c's part.** Attention and MLA run unemulated (`Emulation::pending` lists
-  them), and an int8 activation is decoded element by element: a min-carrying
-  weight's term against the stored block sum (`sact`) is not reproduced.
+- **S3c2's part.** Attention and MLA run unemulated (`Emulation::pending` lists
+  them); plan 23's S3c2 row says what it adds.
+- **Every int8 kernel declares the stored-sum min term (S3c1).**
+  `infr_vulkan::op_math::int8` declares `MinSum::Stored` for every 32-block
+  quantizer and `INT8_FUSED` does too, whatever format the kernel runs on, so a
+  routed-expert FFN's split gate and up GEMMs of two formats (Q4_K and Q6_K,
+  say) declare alike and do not conflict; the emulation applies it only on a
+  format with a minimum per 32-element block (Q4_K, Q5_K, Q4_1, Q5_1). By shader
+  reading on 2026-12-07 every int8 kernel takes those formats' min term from
+  `sact`, and Q2_K's kernels sum the codes, which is the decoded sum. A kernel
+  that sums the activations itself for one of those formats would have to
+  declare `MinSum::None`; nothing would catch it declaring wrongly until plan 23
+  S5's per-kernel tests. Held to the GPU (`int8_min_sum_parity`, RX 7900 XTX
+  only) for `native_mmv_mrow_*` and `native_gemm_i8cm_*` with the plain
+  quantizer; not run: the outlier and two-code quantizers' `hres` / `slo` terms
+  in `Quantized::min_sum` (CPU known answers only), the fused-quant GEMV,
+  `native_mmv`, `native_mmv_mw`, `native_gemm_dp4a_kq`, `native_gemm_mmq_wide`,
+  the expert MMQ and id GEMVs, and a real routed-expert model (the MoE arm's
+  correction is covered by the CPU unit test on a Q4_1 synthetic FFN, paged
+  expert banks not at all).
+- **The min term does not show over a whole model.** On Qwen3-0.6B Q4_K_M
+  (`gpu_emulated_reference`, three prompts) it moved the emulated reference's
+  logit rms from the GPU by -0.8% to +6%, either way (`docs/gpu-tolerance.md`,
+  "The emulated reference", has the figures), although per op it cuts the
+  distance eightfold. What dominates the whole-model distance is not
+  established; measuring it per op along a real run (each op's GPU output
+  against the emulation on the GPU's own inputs) is plan 23 S5's tool and would
+  say.
 - **Forced routing may be refused.** The CPU computes a routed-expert FFN's
   router logits even when the routing is forced (`Op::MoeFfn::expert_ids`),
   since it takes the routing weights from them, and the emulated run refuses any

@@ -32,8 +32,12 @@ pub(crate) enum ExpertActs<'a> {
     /// (e.g. DiffusionGemma's down `in_f = 704`).
     Blk32(&'a [Q8x32]),
     /// Row-major f32 `[count, in_f]`: f16/bf16/f32 weights, the dequant fallback, and every bank
-    /// in reference mode (`int8_ok == false`).
-    Raw(&'a [f32]),
+    /// in reference mode (`int8_ok == false`). `min_corr`: an emulated reference's correction of
+    /// each row's min term (`emulation::LinearEmu::min_corrections`), added to every output.
+    Raw {
+        x: &'a [f32],
+        min_corr: Option<&'a [f32]>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -74,6 +78,7 @@ pub(crate) fn router_logits<const CAP: bool>(
     ne: usize,
     n_expert: usize,
     rxs: &[f32],
+    rmin_corr: Option<&[f32]>,
     rows: usize,
     int8_ok: bool,
     tile: PackedTile,
@@ -89,10 +94,17 @@ pub(crate) fn router_logits<const CAP: bool>(
     } else {
         Vec::new()
     };
+    assert!(
+        rmin_corr.is_none() || r_kind == ActsKind::Raw,
+        "a min-term correction for int8 router activations"
+    );
     let racts = match r_kind {
         ActsKind::Super => ExpertActs::Super(&rq8),
         ActsKind::Blk32 => ExpertActs::Blk32(&rq832),
-        ActsKind::Raw => ExpertActs::Raw(rxs),
+        ActsKind::Raw => ExpertActs::Raw {
+            x: rxs,
+            min_corr: rmin_corr,
+        },
     };
     let mut lt = vec![0f32; n_expert * rows]; // o-major
     pool.for_chunks_mut(&mut lt, 8 * rows, 1, &|c, dst| {
@@ -621,7 +633,7 @@ pub(crate) fn expert_gemm_range<const CAP: bool>(
     let kind = match acts {
         ExpertActs::Super(_) => ActsKind::Super,
         ExpertActs::Blk32(_) => ActsKind::Blk32,
-        ExpertActs::Raw(_) => ActsKind::Raw,
+        ExpertActs::Raw { .. } => ActsKind::Raw,
     };
     let route = expert_route::<CAP>(dt, kind, in_f, count, q4k_pack.is_some());
     // Only a bucket past one token block is blocked.
@@ -747,7 +759,7 @@ pub(crate) fn expert_gemm_range<const CAP: bool>(
                 ExpertRoute::Fixed
             }
         }
-        ExpertActs::Raw(xin) => {
+        ExpertActs::Raw { x: xin, min_corr } => {
             let dots = Dots::resolve::<CAP>();
             // f32 dots against raw activation rows: identical math to the old fallback (the
             // weight row is dequantized ONCE, reused across all rows), o-major placement. The
@@ -783,6 +795,9 @@ pub(crate) fn expert_gemm_range<const CAP: bool>(
                         }
                     }
                     _ => dequant_dot_rows(dots, row, dt, xin, in_f, col, &mut accs),
+                }
+                if let Some(c) = min_corr {
+                    crate::emulation::add_min_term(dt, row, in_f, c, col);
                 }
             }
             ExpertRoute::Fixed

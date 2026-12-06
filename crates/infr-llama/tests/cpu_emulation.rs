@@ -8,7 +8,7 @@ mod forced;
 
 use forced::{argmax, synthetic_llama, synthetic_moe};
 use infr_core::op_math::{
-    Int8Block, Int8Quant, Int8Variant, OpMathReport, Part, QRound, Round, ScaleType,
+    Int8Block, Int8Quant, Int8Variant, MinSum, OpMathReport, Part, QRound, Round, ScaleType,
 };
 use infr_core::DType;
 use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
@@ -105,6 +105,7 @@ fn uniform_act(act: ActEmu) -> Emulation {
         LinearEmu {
             act,
             weight: Round::None,
+            min: MinSum::None,
         },
         Round::None,
     )
@@ -162,10 +163,50 @@ fn every_rounding_moves_the_output() {
         LinearEmu {
             act: ActEmu::None,
             weight: Round::Bf16,
+            min: MinSum::None,
         },
         Round::None,
     ));
     assert!(!same_bits(&weights, &r), "bf16 weights");
+}
+
+/// Q4_K weights' min term against GPU int8 activations: read from the stored block sum it
+/// differs from the decoded sum; a format with no minimum takes the same declaration unchanged.
+#[test]
+fn a_min_term_from_the_stored_block_sum_moves_the_output() {
+    let (_f, model) = open("emu-q4k", &synthetic_llama(Fill::Quant(DType::Q4K)));
+    let r = reference(&model, no_edit);
+    let run = |model: &SeamModel, r: &ForcedLogits, min| {
+        emulated(
+            model,
+            Emulation::uniform(
+                LinearEmu {
+                    act: ActEmu::Int8(PLAIN),
+                    weight: Round::None,
+                    min,
+                },
+                Round::None,
+            ),
+            r.shape,
+            no_edit,
+            r,
+        )
+        .unwrap()
+    };
+    let decoded = run(&model, &r, MinSum::None);
+    let stored = run(&model, &r, MinSum::Stored);
+    assert!(!same_bits(&decoded, &r), "int8 activations");
+    assert!(
+        !same_bits(&stored, &decoded),
+        "the stored block sum moved nothing"
+    );
+    // Q8_0 has no minimum: the same declaration leaves it alone.
+    let (_q8f, q8) = open("emu-q8", &synthetic_llama(Fill::Quant(DType::Q8_0)));
+    let r8 = reference(&q8, no_edit);
+    assert!(same_bits(
+        &run(&q8, &r8, MinSum::Stored),
+        &run(&q8, &r8, MinSum::None)
+    ));
 }
 
 #[test]
@@ -181,6 +222,7 @@ fn each_part_of_a_routed_expert_ffn_is_rounded() {
                     ActEmu::None
                 },
                 weight: Round::None,
+                min: MinSum::None,
             },
             Round::None,
         );

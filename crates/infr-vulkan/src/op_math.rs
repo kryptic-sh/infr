@@ -27,8 +27,8 @@
 use infr_core::graph::{Graph, Op};
 use infr_core::op_math::{
     graph_id, Acc, Act, DispatchTag, Inconsistent, Int8Block, Int8Quant, Int8Variant, KvRead,
-    OpMathReport, OpRole, Part, Phase, Precision, QRound, Round, Rounds, ScaleType, Untagged,
-    Weight,
+    MinSum, OpMathReport, OpRole, Part, Phase, Precision, QRound, Round, Rounds, ScaleType,
+    Untagged, Weight,
 };
 use infr_core::DType;
 use std::collections::{HashMap, HashSet};
@@ -321,14 +321,22 @@ pub(crate) const F32_LINEAR: Precision = Precision::Linear {
     acc: Acc::F32,
 };
 
-/// An int8 GEMM or GEMV over the weight's codes, reading activations `quant` wrote.
+/// An int8 GEMM or GEMV over the weight's codes, reading activations `quant` wrote. Every int8
+/// kernel takes a weight's minimum per 32-element block (Q4_K, Q5_K, Q4_1, Q5_1) against the
+/// block sum its quantizer stored, so each declares [`MinSum::Stored`] whatever format it runs
+/// on, and a routed-expert FFN's split gate and up GEMMs, whose formats can differ, declare
+/// alike. The row quantizer stores no sum and no kernel reading it has a minimum.
 pub(crate) const fn int8(quant: Int8Quant) -> Precision {
+    let min = match quant.block {
+        Int8Block::B32 => MinSum::Stored,
+        Int8Block::Row => MinSum::None,
+    };
     Precision::Linear {
         act: Act::Int8 {
             quant,
             fused: false,
         },
-        weight: Weight::Int8Codes,
+        weight: Weight::Int8Codes { min },
         acc: Acc::I32,
     }
 }
@@ -339,7 +347,9 @@ pub(crate) const INT8_FUSED: Precision = Precision::Linear {
         quant: Q8_FUSED,
         fused: true,
     },
-    weight: Weight::Int8Codes,
+    weight: Weight::Int8Codes {
+        min: MinSum::Stored,
+    },
     acc: Acc::I32,
 };
 

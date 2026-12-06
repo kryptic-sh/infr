@@ -7,16 +7,16 @@
 //! Emulated today: a Linear's activations (rounded to f16 or bf16, or through the GPU's int8
 //! quantizer, decoded as its consumers read it) and its weights (rounded to the f16 or bf16
 //! operand a kernel stages them as), for dense Linears, a routed-expert FFN's router and expert
-//! parts and a lone router; and the rounding of a KV store's source. Attention is filed but not
-//! yet emulated ([`Emulation::pending`]). A min-carrying weight's term against the stored block
-//! sum (`sact`) is not emulated: the int8 activation is decoded element by element.
+//! parts and a lone router; a min-carrying weight's term against the quantizer's stored block
+//! sum ([`MinSum::Stored`], added by the Linear and MoE arms); and the rounding of a KV store's
+//! source. Attention is filed but not yet emulated ([`Emulation::pending`]).
 
 use crate::linear_tap::{uses_q8_32, ActSim};
 use infr_core::emulate::{self, Unsupported, LO_DIV};
 use infr_core::graph::Graph;
 use infr_core::op_math::{
-    classify, graph_id, Act, Int8Block, Int8Quant, Int8Variant, OpMathReport, OpRole, Part, Phase,
-    Precision, Round, Rounds, Weight,
+    classify, graph_id, Act, Int8Block, Int8Quant, Int8Variant, MinSum, OpMathReport, OpRole, Part,
+    Phase, Precision, Round, Rounds, Weight,
 };
 use infr_core::DType;
 use std::collections::{HashMap, HashSet};
@@ -42,6 +42,8 @@ pub struct LinearEmu {
     pub act: ActEmu,
     /// What the decoded weight is rounded to.
     pub weight: Round,
+    /// Where an int8 kernel takes the activation sum the weight's minimum multiplies.
+    pub min: MinSum,
 }
 
 impl LinearEmu {
@@ -49,6 +51,7 @@ impl LinearEmu {
     pub const F32: LinearEmu = LinearEmu {
         act: ActEmu::None,
         weight: Round::None,
+        min: MinSum::None,
     };
 
     /// `precision`, a Linear's declared precision, as an emulation.
@@ -66,14 +69,18 @@ impl LinearEmu {
             }
             Act::Fp8 => return Err("FP8 activations are not emulated".into()),
         };
+        let min = match weight {
+            Weight::Int8Codes { min } => min,
+            _ => MinSum::None,
+        };
         let weight = match weight {
-            Weight::Widened | Weight::Int8Codes => Round::None,
+            Weight::Widened | Weight::Int8Codes { .. } => Round::None,
             Weight::F16 { exact: false } => Round::F16,
             Weight::Bf16 { exact: false } => Round::Bf16,
             Weight::F16 { exact: true } | Weight::Bf16 { exact: true } => Round::None,
             Weight::Fp8 => return Err("FP8 weights are not emulated".into()),
         };
-        Ok(LinearEmu { act, weight })
+        Ok(LinearEmu { act, weight, min })
     }
 
     /// Whether this leaves a Linear on a weight of `dt` exactly as the reference computes it.
@@ -83,7 +90,7 @@ impl LinearEmu {
             ActEmu::Candidate { .. } => is_float(dt),
             ActEmu::Round(_) | ActEmu::Int8(_) => false,
         };
-        act && self.weight == Round::None
+        act && self.weight == Round::None && self.min == MinSum::None
     }
 
     /// Round `w`, a decoded weight row, to the operand the kernel staged it as.
@@ -121,6 +128,90 @@ impl LinearEmu {
             }
         }))
     }
+
+    /// What [`add_min_term`] adds to a Linear on a weight of `dt` whose activation rows of `in_f`
+    /// elements are `x`: per row and 32-element block, the sum the kernel multiplies the block's
+    /// minimum by less the sum of the decoded activations ([`Self::activations`]) the dot already
+    /// multiplied it by. `None` where the two sums are one: a kernel that takes the decoded sum
+    /// ([`MinSum::None`]), a format without a minimum per 32-element block (Q2_K's changes every
+    /// 16 elements, and its kernels sum the codes), activations not quantized.
+    pub(crate) fn min_corrections(
+        &self,
+        dt: DType,
+        in_f: usize,
+        x: &[f32],
+    ) -> Result<Option<Vec<f32>>, String> {
+        let (MinSum::Stored, ActEmu::Int8(q)) = (self.min, self.act) else {
+            return Ok(None);
+        };
+        if !has_block_min(dt) {
+            return Ok(None);
+        }
+        let mut out = Vec::with_capacity(x.len() / emulate::BLOCK);
+        for row in x.chunks(in_f) {
+            let e = emulate::quantize(q, row).map_err(|e| e.to_string())?;
+            let decoded = decode_quantized(q, &e, row.len());
+            for (b, blk) in decoded.chunks(emulate::BLOCK).enumerate() {
+                let stored = e.min_sum(b).ok_or_else(|| {
+                    format!("the quantizer {q:?} stores no block sum for a min term to read")
+                })?;
+                out.push(stored - blk.iter().sum::<f32>());
+            }
+        }
+        Ok(Some(out))
+    }
+}
+
+/// The formats whose minimum is one value per 32-element block: what [`add_min_term`] reads.
+fn has_block_min(dt: DType) -> bool {
+    matches!(dt, DType::Q4K | DType::Q5K | DType::Q4_1 | DType::Q5_1)
+}
+
+/// Add to `out`, one output of the weight row `wrow` (format `dt`, `in_f` elements) per
+/// activation row, each 32-element block's minimum times that row's correction in `corr`
+/// ([`LinearEmu::min_corrections`]): a dot over the decoded weight multiplies the minimum by the
+/// decoded activations' sum, and the kernel by the sum it read instead.
+pub(crate) fn add_min_term(dt: DType, wrow: &[u8], in_f: usize, corr: &[f32], out: &mut [f32]) {
+    let mins = block_mins(dt, wrow, in_f);
+    assert_eq!(
+        mins.len() * emulate::BLOCK,
+        in_f,
+        "a {dt:?} row of {in_f} elements"
+    );
+    for (o, c) in out.iter_mut().zip(corr.chunks(mins.len())) {
+        *o += mins.iter().zip(c).map(|(m, c)| m * c).sum::<f32>();
+    }
+}
+
+/// Rows `p0..p0 + count` of `corr`, [`LinearEmu::min_corrections`] over rows of `in_f`
+/// elements.
+pub(crate) fn corr_rows(
+    corr: &Option<Vec<f32>>,
+    in_f: usize,
+    p0: usize,
+    count: usize,
+) -> Option<&[f32]> {
+    let per = in_f / emulate::BLOCK;
+    corr.as_deref().map(|c| &c[p0 * per..(p0 + count) * per])
+}
+
+/// The minimum of each 32-element block of the weight row `wrow`, as its decode adds it
+/// (`infr_gguf::dequant::expand_factored`'s `dmin·m`).
+fn block_mins(dt: DType, wrow: &[u8], in_f: usize) -> Vec<f32> {
+    let (qpb, bpb) = infr_core::decode_spec::block_layout(dt);
+    let mut codes = vec![0u8; qpb];
+    let mut scm = vec![0i16; qpb / 16 * 2];
+    let mut mins = Vec::with_capacity(in_f / emulate::BLOCK);
+    for blk in wrow.chunks(bpb).take(in_f / qpb) {
+        let [_, dmin] = infr_gguf::dequant::factor_block(dt, blk, &mut codes, &mut scm);
+        let dmin = dmin.to_f32();
+        for pair in scm.chunks(4) {
+            // A 32-element block is two 16-element runs; both carry its one minimum.
+            debug_assert_eq!(pair[1], pair[3], "{dt:?}: one minimum per 32 elements");
+            mins.push(dmin * f32::from(pair[1]));
+        }
+    }
+    mins
 }
 
 /// The float weight formats, which the reference dots exactly and the CPU never quantizes
@@ -134,9 +225,14 @@ fn is_float(dt: DType) -> bool {
 /// second code.
 pub fn decode_int8(q: Int8Quant, row: &[f32]) -> Result<Vec<f32>, Unsupported> {
     let e = emulate::quantize(q, row)?;
+    Ok(decode_quantized(q, &e, row.len()))
+}
+
+/// `e`, a row of `n` elements quantized by `q`, decoded as [`decode_int8`] reads it.
+fn decode_quantized(q: Int8Quant, e: &emulate::Quantized, n: usize) -> Vec<f32> {
     let block = match q.block {
         Int8Block::B32 => emulate::BLOCK,
-        Int8Block::Row => row.len().max(1),
+        Int8Block::Row => n.max(1),
     };
     let mut out: Vec<f32> = e
         .codes
@@ -159,7 +255,7 @@ pub fn decode_int8(q: Int8Quant, row: &[f32]) -> Result<Vec<f32>, Unsupported> {
             }
         }
     }
-    Ok(out)
+    out
 }
 
 /// Every [`Part`], for a table that sets each.
@@ -434,7 +530,7 @@ mod tests {
                 quant: PLAIN,
                 fused: false,
             },
-            Weight::Int8Codes,
+            Weight::Int8Codes { min: MinSum::None },
         );
         let f16 = linear(Act::F16, Weight::F16 { exact: false });
         let r = report(&[
@@ -499,7 +595,8 @@ mod tests {
             e.linear(Phase::Prefill, 7, 3, Part::Whole),
             Some(LinearEmu {
                 act: ActEmu::Round(Round::F16),
-                weight: Round::F16
+                weight: Round::F16,
+                min: MinSum::None,
             })
         );
         assert_eq!(
@@ -662,6 +759,7 @@ mod tests {
         let f16 = LinearEmu {
             act: ActEmu::Round(Round::F16),
             weight: Round::None,
+            min: MinSum::None,
         };
         let e = Emulation::uniform_by_part(
             |p| {
@@ -691,35 +789,64 @@ mod tests {
         assert!(e.pending().is_empty());
     }
 
+    /// The weight formats of [`run_moe`]'s router and expert banks: the gate bank (gate and up
+    /// fused when `up` is `None`), a split up bank, and the down bank.
+    #[derive(Clone, Copy)]
+    struct Banks {
+        router: DType,
+        gate: DType,
+        up: Option<DType>,
+        down: DType,
+    }
+
+    /// f32 banks, gate and up fused.
+    const F32_FUSED: Banks = Banks {
+        router: DType::F32,
+        gate: DType::F32,
+        up: None,
+        down: DType::F32,
+    };
+
+    /// An f32 gate bank beside a Q8_0 up bank.
+    const Q8_UP: Banks = Banks {
+        router: DType::F32,
+        gate: DType::F32,
+        up: Some(DType::Q8_0),
+        down: DType::F32,
+    };
+
     /// One `Op::MoeFfn` run on an emulated reference of `emulation` (`None`: built from a report
-    /// filing, for that op, each part in `parts` at f32), returning its output. Its banks are
-    /// f32 with gate and up fused, or with `q8_up` an f32 gate bank and a Q8_0 up bank, split.
+    /// filing, for that op, each part in `parts` at f32), returning its output, its weights in
+    /// the formats `banks` says.
     fn run_moe(
         emulation: Option<Emulation>,
         parts: &[Part],
-        q8_up: bool,
+        banks: Banks,
     ) -> infr_core::error::Result<Vec<f32>> {
         use infr_core::backend::{Backend, Bindings, BufferUsage};
         use infr_core::graph::{Activation, MoeGating, Op};
         use infr_core::tensor::TensorDesc;
-        let (ne, n_expert, n_used, nff) = (32usize, 4usize, 2usize, 16usize);
+        // 256 wide: a whole K-quant block per row.
+        let (ne, n_expert, n_used, nff) = (256usize, 4usize, 2usize, 256usize);
+        let split = banks.up.is_some();
         let mut g = Graph::new();
         let xi = g.input(TensorDesc::new(vec![1, ne], DType::F32));
-        let ri = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
-        let gate_rows = if q8_up { nff } else { 2 * nff };
-        let gui = g.weight(TensorDesc::new(vec![n_expert, gate_rows, ne], DType::F32));
-        let ui = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
-        let di = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::F32));
+        let ri = g.weight(TensorDesc::new(vec![n_expert, ne], banks.router));
+        let gate_rows = if split { nff } else { 2 * nff };
+        let gui = g.weight(TensorDesc::new(vec![n_expert, gate_rows, ne], banks.gate));
+        let up_dt = banks.up.unwrap_or(DType::F32);
+        let ui = g.weight(TensorDesc::new(vec![n_expert, nff, ne], up_dt));
+        let di = g.weight(TensorDesc::new(vec![n_expert, ne, nff], banks.down));
         let yi = g.output(TensorDesc::new(vec![1, ne], DType::F32));
         g.push(Op::MoeFfn {
             x: xi,
             router_x: xi,
             router: ri,
             gate_exps: gui,
-            up_exps: if q8_up { ui } else { gui },
+            up_exps: if split { ui } else { gui },
             down_exps: di,
             down_scale: None,
-            fused_gate_up: !q8_up,
+            fused_gate_up: !split,
             dst: yi,
             ne: ne as u32,
             n_expert: n_expert as u32,
@@ -766,23 +893,44 @@ mod tests {
             std::sync::Arc::new(emulation),
             false,
         );
-        let upload = |n: usize, step: f32, usage| {
-            let v: Vec<f32> = (0..n).map(|i| (i as f32 * step).sin()).collect();
-            let b = be.alloc(n * 4, usage).unwrap();
-            be.upload(b.as_ref(), bytemuck::cast_slice(&v)).unwrap();
+        // `v` stored as `dt`.
+        let upload = |dt: DType, v: Vec<f32>, usage| {
+            let bytes = match dt {
+                DType::F32 => bytemuck::cast_slice(&v).to_vec(),
+                DType::Q8_0 => {
+                    let mut q = vec![0u8; infr_gguf::nbytes(dt, v.len())];
+                    crate::kvquant::quantize_q8_0_row(&v, &mut q);
+                    q
+                }
+                DType::Q4_0 | DType::Q4_1 | DType::Q5_0 | DType::Q5_1 => {
+                    let mut q = vec![0u8; infr_gguf::nbytes(dt, v.len())];
+                    crate::kvquant::quantize_row(dt, &v, &mut q);
+                    q
+                }
+                // The K-quants have no host quantizer here: a valid weight of the same size.
+                _ => infr_testkit::synth_weight(dt, v.len(), 0x5eed),
+            };
+            let b = be.alloc(bytes.len(), usage).unwrap();
+            be.upload(b.as_ref(), &bytes).unwrap();
             b
         };
-        let xb = upload(ne, 0.11, BufferUsage::Activations);
-        let rb = upload(n_expert * ne, 0.37, BufferUsage::Weights);
-        let gub = upload(n_expert * gate_rows * ne, 0.017, BufferUsage::Weights);
-        let db = upload(n_expert * ne * nff, 0.029, BufferUsage::Weights);
+        let sin = |n: usize, step: f32| (0..n).map(|i| (i as f32 * step).sin()).collect();
+        let xb = upload(DType::F32, sin(ne, 0.11), BufferUsage::Activations);
+        let rb = upload(banks.router, sin(n_expert * ne, 0.37), BufferUsage::Weights);
+        let gub = upload(
+            banks.gate,
+            sin(n_expert * gate_rows * ne, 0.017),
+            BufferUsage::Weights,
+        );
+        let db = upload(
+            banks.down,
+            sin(n_expert * ne * nff, 0.029),
+            BufferUsage::Weights,
+        );
         let up: Vec<f32> = (0..n_expert * nff * ne)
             .map(|i| (i as f32 * 0.023).cos())
             .collect();
-        let mut up_q8 = vec![0u8; infr_gguf::nbytes(DType::Q8_0, up.len())];
-        crate::kvquant::quantize_q8_0_row(&up, &mut up_q8);
-        let ub = be.alloc(up_q8.len(), BufferUsage::Weights).unwrap();
-        be.upload(ub.as_ref(), &up_q8).unwrap();
+        let ub = upload(up_dt, up, BufferUsage::Weights);
         let yb = be.alloc(ne * 4, BufferUsage::Activations).unwrap();
         let mut bind = Bindings::new();
         bind.bind(xi, xb.as_ref());
@@ -823,18 +971,19 @@ mod tests {
                     q8_32: sim,
                 },
                 weight: Round::None,
+                min: MinSum::None,
             },
             Round::None,
         );
         let f32s = || Some(Emulation::uniform(LinearEmu::F32, Round::None));
-        let plain = run_moe(f32s(), &[], true).unwrap();
-        let emulated = run_moe(Some(candidate), &[], true).unwrap();
+        let plain = run_moe(f32s(), &[], Q8_UP).unwrap();
+        let emulated = run_moe(Some(candidate), &[], Q8_UP).unwrap();
         assert_ne!(
             plain, emulated,
             "the Q8_0 up bank's activations were not simulated"
         );
         // Fused over f32 banks, the candidate leaves every GEMM alone.
-        let fused = run_moe(f32s(), &[], false).unwrap();
+        let fused = run_moe(f32s(), &[], F32_FUSED).unwrap();
         let candidate_fused = Emulation::uniform(
             LinearEmu {
                 act: ActEmu::Candidate {
@@ -842,19 +991,23 @@ mod tests {
                     q8_32: sim,
                 },
                 weight: Round::None,
+                min: MinSum::None,
             },
             Round::None,
         );
-        assert_eq!(run_moe(Some(candidate_fused), &[], false).unwrap(), fused);
+        assert_eq!(
+            run_moe(Some(candidate_fused), &[], F32_FUSED).unwrap(),
+            fused
+        );
     }
 
     #[test]
     fn a_part_of_an_op_the_report_did_not_file_is_refused() {
         let all = [Part::Router, Part::ExpertsGateUp, Part::ExpertsDown];
-        run_moe(None, &all, false).expect("every part filed");
+        run_moe(None, &all, F32_FUSED).expect("every part filed");
         for missing in all {
             let parts: Vec<Part> = all.into_iter().filter(|&p| p != missing).collect();
-            let err = run_moe(None, &parts, false)
+            let err = run_moe(None, &parts, F32_FUSED)
                 .expect_err("a part missing")
                 .to_string();
             assert!(err.contains(&format!("filed no {missing:?}")), "{err}");
@@ -868,10 +1021,11 @@ mod tests {
                 |p| LinearEmu {
                     act: ActEmu::None,
                     weight: if p == part { Round::Bf16 } else { Round::None },
+                    min: MinSum::None,
                 },
                 Round::None,
             );
-            let err = run_moe(Some(e), &[], false)
+            let err = run_moe(Some(e), &[], F32_FUSED)
                 .expect_err("a weight rounding")
                 .to_string();
             assert!(
@@ -882,7 +1036,7 @@ mod tests {
         run_moe(
             Some(Emulation::uniform(LinearEmu::F32, Round::None)),
             &[],
-            false,
+            F32_FUSED,
         )
         .expect("f32");
     }
@@ -905,6 +1059,7 @@ mod tests {
                 q8_32: sim,
             },
             weight: Round::None,
+            min: MinSum::None,
         };
         assert!(
             cand.is_identity(DType::F16),
@@ -914,7 +1069,201 @@ mod tests {
         let half = LinearEmu {
             act: ActEmu::None,
             weight: Round::F16,
+            min: MinSum::None,
         };
         assert!(!half.is_identity(DType::F32));
+    }
+
+    /// `PLAIN` int8 activations whose min term is taken as `min`.
+    fn int8_min(min: MinSum) -> LinearEmu {
+        LinearEmu {
+            act: ActEmu::Int8(PLAIN),
+            weight: Round::None,
+            min,
+        }
+    }
+
+    /// `w`, one weight row of `in_f` elements in the min-carrying format `dt`, dotted against
+    /// GPU int8 activations by the emulation, against the kernel's sum taken in f64 from the
+    /// format's factored parts: per 16-element run `(d·sc)·Σ code·(dact·qa)`, plus each block's
+    /// minimum times the stored block sum. Returns the emulation's error and how far the decoded
+    /// sum alone would sit from the kernel's, both relative to the sum of the terms' magnitudes
+    /// (what an f32 sum's rounding scales with).
+    fn min_term_against_the_kernel(dt: DType, w: &[u8], in_f: usize) -> (f64, f64) {
+        let x: Vec<f32> = (0..in_f).map(|i| (i as f32 * 0.731).sin() * 3.3).collect();
+        let emu = int8_min(MinSum::Stored);
+        let xd = emu.activations(dt, in_f, &x).unwrap().unwrap();
+        let corr = emu.min_corrections(dt, in_f, &x).unwrap().unwrap();
+        let wf = crate::bytes_to_f32(w, dt);
+        let decoded: f32 = wf.iter().zip(&xd).map(|(a, b)| a * b).sum();
+        let mut got = [decoded];
+        add_min_term(dt, w, in_f, &corr, &mut got);
+        let q = emulate::quantize(PLAIN, &x).unwrap();
+        let (qpb, bpb) = infr_core::decode_spec::block_layout(dt);
+        let (mut want, mut size) = (0f64, 0f64);
+        for (b, blk) in w.chunks(bpb).enumerate() {
+            let mut codes = vec![0u8; qpb];
+            let mut scm = vec![0i16; qpb / 16 * 2];
+            let [d, dmin] = infr_gguf::dequant::factor_block(dt, blk, &mut codes, &mut scm);
+            for (run, sm) in scm.chunks(2).enumerate() {
+                let scale = f64::from(d.to_f32() * f32::from(sm[0]));
+                for e in run * 16..run * 16 + 16 {
+                    let i = b * qpb + e;
+                    let a = f64::from(q.dact[i / 32]) * f64::from(q.codes[i]);
+                    let t = scale * f64::from(codes[e]) * a;
+                    want += t;
+                    size += t.abs();
+                }
+                // A 32-element block's minimum, once: its second run carries the same.
+                if run % 2 == 0 {
+                    let min = f64::from(dmin.to_f32() * f32::from(sm[1]));
+                    let t = min * f64::from(q.sact[(b * qpb + run * 16) / 32]);
+                    want += t;
+                    size += t.abs();
+                }
+            }
+        }
+        (
+            (f64::from(got[0]) - want).abs() / size,
+            (f64::from(decoded) - want).abs() / size,
+        )
+    }
+
+    /// A min-carrying weight row's dot against GPU int8 activations is the kernel's: the
+    /// minimum times the stored block sum, not times the sum of the decoded activations. Q4_1 is
+    /// built by hand, Q4_K and Q5_K synthesized.
+    #[test]
+    fn a_min_term_reads_the_stored_block_sum() {
+        let (d, mins) = (0.5f32, [-3.0f32, -2.0]);
+        let mut q4_1 = Vec::new();
+        for m in mins {
+            q4_1.extend_from_slice(&half::f16::from_f32(d).to_le_bytes());
+            q4_1.extend_from_slice(&half::f16::from_f32(m).to_le_bytes());
+            q4_1.extend((0..16u8).map(|j| j | ((15 - j) << 4)));
+        }
+        let cases = [
+            (DType::Q4_1, q4_1, 64),
+            (
+                DType::Q4K,
+                infr_testkit::synth_weight(DType::Q4K, 512, 7),
+                512,
+            ),
+            (
+                DType::Q5K,
+                infr_testkit::synth_weight(DType::Q5K, 512, 7),
+                512,
+            ),
+        ];
+        for (dt, w, in_f) in cases {
+            let (err, moved) = min_term_against_the_kernel(dt, &w, in_f);
+            // An f32 sum of these terms rounds by a few ulp of their size.
+            assert!(err <= 1e-6, "{dt:?}: {err:e} from the kernel's sum");
+            assert!(
+                moved > 10.0 * err.max(1e-9),
+                "{dt:?}: the stored sum moved nothing ({moved:e} decoded, {err:e} emulated)"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stored_min_sum_changes_only_a_format_with_a_block_minimum() {
+        let x = vec![0.5f32; 256];
+        let stored = int8_min(MinSum::Stored);
+        assert!(stored
+            .min_corrections(DType::Q4_1, 256, &x)
+            .unwrap()
+            .is_some());
+        // Q2_K's minimum changes every 16 elements and its kernels sum the codes, the decoded
+        // sum; the other formats have none.
+        for dt in [DType::Q2K, DType::Q3K, DType::Q6K, DType::Q8_0, DType::Q4_0] {
+            assert_eq!(stored.min_corrections(dt, 256, &x), Ok(None), "{dt:?}");
+        }
+        assert_eq!(
+            int8_min(MinSum::None).min_corrections(DType::Q4_1, 256, &x),
+            Ok(None)
+        );
+        let row = LinearEmu {
+            act: ActEmu::Int8(Int8Quant {
+                block: Int8Block::Row,
+                ..PLAIN
+            }),
+            ..stored
+        };
+        let err = row.min_corrections(DType::Q4_1, 256, &x).unwrap_err();
+        assert!(err.contains("stores no block sum"), "{err}");
+        assert!(!stored.is_identity(DType::F32));
+    }
+
+    /// Each part of a routed-expert FFN over Q4_1 weights takes its min term from the stored
+    /// block sum: the router, the gate and up GEMMs and the down GEMMs.
+    #[test]
+    fn every_part_of_a_routed_expert_ffn_reads_the_stored_block_sum() {
+        let q4_1 = Banks {
+            router: DType::Q4_1,
+            gate: DType::Q4_1,
+            up: Some(DType::Q4_1),
+            down: DType::Q4_1,
+        };
+        let decoded = run_moe(
+            Some(Emulation::uniform(int8_min(MinSum::None), Round::None)),
+            &[],
+            q4_1,
+        )
+        .unwrap();
+        let unmoved: Vec<Part> = [Part::Router, Part::ExpertsGateUp, Part::ExpertsDown]
+            .into_iter()
+            .filter(|&part| {
+                let e = Emulation::uniform_by_part(
+                    |p| {
+                        int8_min(if p == part {
+                            MinSum::Stored
+                        } else {
+                            MinSum::None
+                        })
+                    },
+                    Round::None,
+                );
+                run_moe(Some(e), &[], q4_1).unwrap() == decoded
+            })
+            .collect();
+        assert!(
+            unmoved.is_empty(),
+            "the stored block sum moved nothing in {unmoved:?}"
+        );
+    }
+
+    /// A split gate/up pair of two formats is two GEMMs under one declaration (the part's): the
+    /// stored sum reaches the gate GEMM of a format with a block minimum and leaves the other
+    /// alone, rather than refusing it.
+    #[test]
+    fn a_split_gate_and_up_of_two_formats_run_under_one_declaration() {
+        for (gate, up, moves) in [
+            (DType::Q4K, DType::Q6K, true),
+            (DType::Q4_1, DType::Q8_0, true),
+            (DType::Q2K, DType::Q3K, false),
+        ] {
+            let banks = Banks {
+                router: DType::F32,
+                gate,
+                up: Some(up),
+                down: DType::F32,
+            };
+            let gate_up = |min| {
+                Emulation::uniform_by_part(
+                    |p| {
+                        if p == Part::ExpertsGateUp {
+                            int8_min(min)
+                        } else {
+                            LinearEmu::F32
+                        }
+                    },
+                    Round::None,
+                )
+            };
+            let stored = run_moe(Some(gate_up(MinSum::Stored)), &[], banks)
+                .unwrap_or_else(|e| panic!("{gate:?} gate, {up:?} up: {e}"));
+            let decoded = run_moe(Some(gate_up(MinSum::None)), &[], banks).unwrap();
+            assert_eq!(stored != decoded, moves, "{gate:?} gate, {up:?} up");
+        }
     }
 }

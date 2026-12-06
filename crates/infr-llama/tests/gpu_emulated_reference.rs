@@ -52,6 +52,18 @@ fn emulated(
     )
 }
 
+/// The root mean square of the logit differences between two runs of the same positions.
+fn rms_dev(a: &ForcedLogits, b: &ForcedLogits) -> f64 {
+    assert_eq!(a.positions, b.positions);
+    let sq: f64 = a
+        .logits
+        .iter()
+        .zip(&b.logits)
+        .map(|(x, y)| f64::from(x - y).powi(2))
+        .sum();
+    (sq / a.logits.len() as f64).sqrt()
+}
+
 fn max_dev(a: &ForcedLogits, b: &ForcedLogits) -> f32 {
     assert_eq!(a.positions, b.positions);
     a.logits
@@ -97,9 +109,12 @@ fn the_emulated_reference_of_a_gpu_run() {
         )
         .expect("cpu reference");
     eprintln!(
-        "largest logit deviation from the GPU: emulated {:e}, f32 reference {:e}",
+        "logit deviation from the GPU: emulated largest {:e}, rms {:e}; f32 reference largest \
+         {:e}, rms {:e}",
         max_dev(&e, &g),
-        max_dev(&plain, &g)
+        rms_dev(&e, &g),
+        max_dev(&plain, &g),
+        rms_dev(&plain, &g)
     );
 
     // One Linear's activations flipped between f32 and f16 moves the output.

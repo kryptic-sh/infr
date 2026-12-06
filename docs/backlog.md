@@ -33,20 +33,29 @@ The highest-priority work, in this order; everything else below comes after it:
 1. `B-TUNABLE-KERNEL-SHAPES` — the deferred knobs (see the entry). Slices 1 to
    3d shipped; `attn_flash_reg.force_br64` waits for a production caller and
    `gemm.cm8` for the coopmat shape pick to move after the tuning resolve.
-2. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
+2. `B-ROPE-SCALING` refusal — refuse at load every declared rope scaling and
+   rope tensor infr does not apply, on every arch (in progress).
+3. `B-ROPE-SCALING` YaRN — one shared YaRN path for every arch: Prism's qwen3
+   Bonsai-1.7B / 8B / Ternary-Bonsai-8B declare it (wrong at every length
+   today); DeepSeek's folded in.
+4. `B-ROPE-SCALING` linear — `linear` factor 8 on gemma3 4B / 12B / 27B's global
+   layers (wrong at every length today).
+5. `B-ROPE-SCALING` opt-in YaRN — run-time YaRN for the extended context
+   Qwen2.5, Qwen3 and SmolLM3 document.
+6. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
    supports.
-3. `B-QWEN38` — Qwen3.8: the 27B on the `qwen35` path, then Flash-Next's new
+7. `B-QWEN38` — Qwen3.8: the 27B on the `qwen35` path, then Flash-Next's new
    `qwen4_exp` architecture.
-4. `B-BONSAI-CPU-OPT` with `B108` — the CPU path for every Bonsai / ternary
+8. `B-BONSAI-CPU-OPT` with `B108` — the CPU path for every Bonsai / ternary
    format, and CPU decode attention at depth, which costs every model.
-5. `B-BONSAI-GPU-OPT` — the Vulkan and Metal kernels for every Bonsai format.
-6. `B-SHORT-TURN-DEPTH` — `attn_partial.comp`'s 2- and 4-row turns at depth (RX
-   7900 XTX).
-7. `B-AMDWIN-Q4K-GEMV` — the Q4_K decode GEMV's bandwidth under the AMD Windows
-   driver (RX 7900 XTX, Raphael).
-8. `B-IMAGE-INPUT` — image input, starting with Gemma 4 E2B / E4B.
-9. `B-IMAGE-GENERATION` — image generation, Bonsai Image first.
-10. `B-MODEL-FORMATS` — formats beyond GGUF (safetensors, FP8, MLX, EXL3).
+9. `B-BONSAI-GPU-OPT` — the Vulkan and Metal kernels for every Bonsai format.
+10. `B-SHORT-TURN-DEPTH` — `attn_partial.comp`'s 2- and 4-row turns at depth (RX
+    7900 XTX).
+11. `B-AMDWIN-Q4K-GEMV` — the Q4_K decode GEMV's bandwidth under the AMD Windows
+    driver (RX 7900 XTX, Raphael).
+12. `B-IMAGE-INPUT` — image input, starting with Gemma 4 E2B / E4B.
+13. `B-IMAGE-GENERATION` — image generation, Bonsai Image first.
+14. `B-MODEL-FORMATS` — formats beyond GGUF (safetensors, FP8, MLX, EXL3).
 
 In parallel, in its own worktree: the opt-in kernels for every math feature the
 capability probes detect (`B-NEXTGEN-VULKAN-CAPS` remaining ports, and
@@ -202,6 +211,56 @@ projector-path and image-token settings, the README's server section for
 
 **Before starting:** close #110 with thanks, saying the work continues here and
 crediting korewaChino and Noxyntious.
+
+### B-ROPE-SCALING — refuse, then apply, every rope scaling our architectures' models declare (owner, 2026-12-06)
+
+**The owner's rules (2026-12-06):** flat out refuse at load any rope format a
+model declares that infr does not apply, never running it on plain RoPE; and
+support every rope format that real models of the architectures infr lists
+actually use. The gap is big, so it sits second in the queue, ahead of Bonsai.
+
+**How llama.cpp applies it:** one generic path for every arch
+(`llama_model::load_hparams` → `cparams` → `ggml_rope_ext`). `yarn` stretches
+the low-frequency pairs by the factor and scales q·k by `1 + 0.1·ln(factor)`;
+`linear` divides every angle by the factor. Both apply at every position, short
+prompts included. Per layer, `llama_model::get_rope_freq_scale` uses
+`rope_freq_scale_train_swa` (default 1) on sliding-window layers, so gemma3's
+local layers stay unscaled.
+
+**Survey, 2026-12-06** (official `config.json` files, gated ones through the
+unsloth mirrors, llama.cpp's converter and loaders, cached and range-read GGUF
+headers; not every size of every family):
+
+| Arch                                                       | Declares                                                  | infr            |
+| ---------------------------------------------------------- | --------------------------------------------------------- | --------------- |
+| qwen3 (Prism Bonsai)                                       | `yarn` factor 4, original ctx 8192 / 16384                | **not applied** |
+| gemma3 4B / 12B / 27B                                      | `linear` factor 8 (global layers)                         | **not applied** |
+| llama, llama4                                              | `llama3` scaling, converted to `rope_freqs.weight`        | applied         |
+| gemma4, lfm3                                               | partial rope as `rope_freqs.weight`, sliding-window theta | applied         |
+| qwen35 / qwen35moe                                         | interleaved sections, no scaling                          | text correct    |
+| deepseek2 / 32 / 4                                         | `yarn` (V4 on compressed layers only)                     | applied         |
+| smollm3, ernie4_5, qwen2, official qwen3, bitnet, deepseek | none (bitnet: `linear` factor 1)                          | nothing to do   |
+
+**Slices, in queue order:**
+
+1. **Refusal.** Every declared type, factor or rope tensor an arch's loader does
+   not apply is an error at load naming the arch, the type and the factor: qwen3
+   YaRN (Bonsai-1.7B / 8B), gemma3 4B+ `linear`, deepseek2 / deepseek32 with a
+   non-YaRN factor (`B-DSV2-NONYARN-SCALE`), `longrope` and the
+   `rope_factors_long` / `rope_factors_short` tensors on any arch (no llama-arch
+   file using them is known). It replaces the load-time warning. Tests that
+   loaded such a file are marked as waiting on this entry, never loosened.
+2. **YaRN on every arch**, one shared implementation on CPU, Vulkan and Metal
+   with DeepSeek's kept bit-identical. Verified on Bonsai-1.7B against the fork
+   (measured without it: probability cosine 0.99827, max |Δlogit| 0.689 on a
+   13-token prompt; 0.180 with YaRN off on both sides) and on one more YaRN
+   model; tolerance rows re-measured and reference-cache entries refreshed.
+3. **`linear` on gemma3's global layers only**, against llama.cpp on gemma3 4B;
+   tolerance rows for it.
+4. **Run-time opt-in YaRN** (llama.cpp's
+   `--rope-scaling yarn --rope-scale N --yarn-orig-ctx`), a config key and CLI
+   flag, for the extended context Qwen2.5, Qwen3 and SmolLM3 document. Not a
+   correctness defect today: both engines run these unscaled by default.
 
 ### B-BONSAI-FULL-SUPPORT — support everything the Prism llama.cpp fork supports for Bonsai (owner, 2026-12-06)
 

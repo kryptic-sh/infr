@@ -440,9 +440,11 @@ pub const TABLE: &[Entry] = &[
         t(1.6e-5, 1.6e-6, 0.99998, 9.6e-4, 0.25, 1),
     ),
     // Prism ML's 1-bit Bonsai-1.7B (`qwen3`, `Q1_0`), Float alone: no Vulkan int8 tier takes
-    // `Q1_0`, so its `gpu` runs measure what its `gpu-float` runs do. The reference is infr's own
-    // CPU, which like the GPU runs the model without the YaRN rope scaling its file declares
-    // (`B-QWEN3-YARN`), so the row holds the GPU to the CPU, not to llama.cpp. From
+    // `Q1_0`, so its `gpu` runs measure what its `gpu-float` runs do. The file declares YaRN rope
+    // scaling, which infr now refuses at load until `B-ROPE-SCALING`'s YaRN slice applies it, so
+    // nothing scores against this row today (`gpu_seam_tolerance_bonsai_q1_0` asserts the
+    // refusal). Its bounds were measured with YaRN unapplied on both sides, infr's GPU against
+    // infr's CPU, before the refusal; that slice re-measures them with YaRN applied. From
     // `measure_gpu_tolerance` on 2026-12-06 (same setup as the rows above): the RX 7900 XTX at its
     // defaults set every worst value, KL 3.543e-6, mean 2.79e-7, cosine 0.999996 and logit
     // deviation 4.54e-4 (`gpu`, prompt 2, prefill), with no top-1 miss on any run; the integrated

@@ -38,7 +38,6 @@ pub struct Cfg {
     pub head_dim: usize, // key_length == value_length (256)
     pub rope_dim: usize,
     pub rope_theta: f32,
-    pub rope_sections: [u32; 4],
     pub full_attn_interval: usize,
     // linear (gated DeltaNet) layers
     pub d_conv: usize,  // ssm conv kernel (4)
@@ -67,20 +66,6 @@ impl Cfg {
                     _ => None,
                 })
         };
-        // rope.dimension_sections is an array [11,11,10,0]
-        let sections: [u32; 4] = {
-            let mut s = [0u32; 4];
-            if let Some(arr) = g
-                .metadata()
-                .get("qwen35.rope.dimension_sections")
-                .and_then(|v| v.as_arr())
-            {
-                for (i, v) in arr.iter().take(4).enumerate() {
-                    s[i] = v.as_u64().unwrap_or(0) as u32;
-                }
-            }
-            s
-        };
         Ok(Cfg {
             n_layer: req("block_count")? as usize,
             n_embd: req("embedding_length")? as usize,
@@ -91,7 +76,6 @@ impl Cfg {
             head_dim: req("attention.key_length")? as usize,
             rope_dim: u("rope.dimension_count").unwrap_or(64) as usize,
             rope_theta: f("rope.freq_base").unwrap_or(1e7),
-            rope_sections: sections,
             full_attn_interval: u("full_attention_interval").unwrap_or(4) as usize,
             d_conv: req("ssm.conv_kernel")? as usize,
             d_state: req("ssm.state_size")? as usize,

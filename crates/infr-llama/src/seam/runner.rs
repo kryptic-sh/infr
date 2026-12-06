@@ -7568,7 +7568,12 @@ mod tests {
             u32_keys.push(k("full_attention_interval", 2));
         }
         let f16: &[&str] = if attn { &["token_embd.weight"] } else { &[] };
-        synthetic_gguf("qwen35", &u32_keys, &tensors, f16)
+        let mut model = synthetic_gguf("qwen35", &u32_keys, &tensors, f16);
+        model.meta.push((
+            "qwen35.rope.dimension_sections".to_string(),
+            Meta::U32Arr(crate::config::qwen35_text_sections(hd / 2).to_vec()),
+        ));
+        model
     }
 
     // ── prism.hadamard (Bonsai 2) ─────────────────────────────────────────────────────────────

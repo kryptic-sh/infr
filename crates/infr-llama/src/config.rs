@@ -161,11 +161,13 @@ pub struct Config {
     /// Prism ML's `prism.hadamard` folded-weight contract (Bonsai 2), when the file carries one:
     /// which weights read a transformed input, and the transform. See `crate::hadamard`.
     pub(crate) hadamard: Option<crate::hadamard::PrismHadamard>,
-    /// qwen35 sectioned RoPE (`rope.dimension_sections`, e.g. `[11,11,10,0]`). Parsed for parity
-    /// with `qwen35::Cfg`, but NOT applied differently from plain NEOX rope: with every section
-    /// sharing the same 1-D position id, a sectioned rotation over
-    /// `rope_dim` collapses to the standard `QkNormRope`, so `layer_rope_dim`/`layer_rope_theta`
-    /// alone drive qwen35's rope emission. `[0;4]` for non-qwen35 models.
+    /// qwen35 sectioned RoPE (`rope.dimension_sections`, e.g. `[11,11,10,0]`). Parsed (by
+    /// `qwen35_rope_sections`, its one reader), but NOT applied differently from plain NEOX
+    /// rope: text feeds the first three interleaved M-RoPE streams the same position, so a
+    /// rotation over `rope_dim` whose pairs all land in those three collapses to the standard
+    /// `QkNormRope`, and `layer_rope_dim`/`layer_rope_theta` alone drive qwen35's rope emission.
+    /// Sections that leave a pair to the fourth stream (never rotated for text) are refused at
+    /// load (`imrope_unrotated_pair`). `[0;4]` for non-qwen35 models.
     pub rope_sections: [u32; 4],
     /// qwen35 attention layers pack `q` and an output SIGMOID gate INTERLEAVED per head in
     /// `attn_q` (`[h0 q(hd) | h0 gate(hd) | h1 q | h1 gate | …]`, NOT two contiguous blocks) —
@@ -1153,7 +1155,12 @@ impl Config {
                 .get(&mk("rope.scaling.type"))
                 .and_then(MetaValue::as_str)
                 .is_some_and(|s| s == "yarn");
-            let factor = meta_f64(g, &mk("rope.scaling.factor")).unwrap_or(1.0) as f32;
+            // `load_hparams` takes the factor from `rope.scaling.factor`, else the older
+            // `rope.scale_linear`, and reads an absent or zero one as no scaling.
+            let factor = meta_f64(g, &mk("rope.scaling.factor"))
+                .or_else(|| meta_f64(g, &mk("rope.scale_linear")))
+                .filter(|&f| f != 0.0)
+                .unwrap_or(1.0) as f32;
             let orig_ctx = meta_u64(g, &mk("rope.scaling.original_context_length"))
                 .or_else(|| meta_u64(g, &mk("context_length")))
                 .unwrap_or(8192) as usize;
@@ -1199,15 +1206,6 @@ impl Config {
             // only place that key lands. Nor are the beta keys, as for deepseek2.
             (yarn, factor, orig_ctx, 1.0, YARN_BETA_FAST, YARN_BETA_SLOW)
         } else {
-            let declared = g
-                .metadata()
-                .get(&mk("rope.scaling.type"))
-                .and_then(MetaValue::as_str);
-            let factor = meta_f64(g, &mk("rope.scaling.factor"))
-                .or_else(|| meta_f64(g, &mk("rope.scale_linear")));
-            if let Some(why) = unapplied_rope_scaling(&arch, declared, factor) {
-                tracing::warn!("{why}");
-            }
             (false, 1.0, 0, 1.0, YARN_BETA_FAST, YARN_BETA_SLOW)
         };
         if deepseek2 {
@@ -1828,6 +1826,19 @@ impl Config {
         } else {
             (head_dim, rope_dim, head_dim, rope_dim)
         };
+        refuse_unapplied_rope(
+            g,
+            &arch,
+            RopeReads {
+                deepseek2,
+                deepseek4,
+                gemma4,
+                qwen35,
+                swa_base: lfm3 || (swa_window > 0 && !deepseek4),
+            },
+            rope_dim,
+            rope_theta,
+        )?;
         // The attention's rows are `heads x head dimension` wide, and the graph's ops carry those
         // widths as `u32`; the KV rows are no wider, since a KV head count divides the head count.
         let key_length = if deepseek2 {
@@ -1901,17 +1912,7 @@ impl Config {
             (0, 0, 0, 0, 0)
         };
         let rope_sections: [u32; 4] = if qwen35 {
-            let mut s = [0u32; 4];
-            if let Some(arr) = g
-                .metadata()
-                .get(&mk("rope.dimension_sections"))
-                .and_then(MetaValue::as_arr)
-            {
-                for (i, v) in arr.iter().take(4).enumerate() {
-                    s[i] = v.as_u64().unwrap_or(0) as u32;
-                }
-            }
-            s
+            qwen35_rope_sections(g, &arch)?
         } else {
             [0u32; 4]
         };
@@ -2751,61 +2752,573 @@ fn qkv_projection_biases(g: &Gguf, arch: &str, n_layer: usize) -> Result<bool> {
     Ok(true)
 }
 
-/// What to warn at load when a file declares a rope scaling infr does not apply yet (backlog
-/// `B-QWEN3-YARN`): `Some` naming the arch, the scaling type and its factor when the type is
-/// anything but `none` and the factor would change an angle, `None` otherwise. Both follow
-/// llama.cpp's `load_hparams`: an absent `rope.scaling.type` is `linear`, and an absent or zero
-/// factor is no scaling, as is a factor of 1 for any type. Only the deepseek2, deepseek32 and
-/// deepseek4 loaders read the scaling keys, so every other arch runs plain RoPE whatever the file
-/// declares; that includes gemma3's linear factor on its global layers, which llama.cpp applies
-/// (`get_rope_freq_scale`) and infr does not.
-fn unapplied_rope_scaling(
+/// What `Config::from_gguf` reads of the rope for this file, for [`refuse_unapplied_rope`].
+struct RopeReads {
+    deepseek2: bool,
+    deepseek4: bool,
+    gemma4: bool,
+    qwen35: bool,
+    /// infr reads `rope.freq_base_swa` (`Config::swa_rope_theta`).
+    swa_base: bool,
+}
+
+/// Refuse a file whose rope differs from plain RoPE in a way llama.cpp applies and infr does not
+/// for this arch (backlog `B-ROPE-SCALING`): running it would drift from the reference at every
+/// position, silently. What llama.cpp reads, and so what is checked here:
+///
+/// - **A scaling type and factor** (`load_hparams`): an absent `rope.scaling.type` is `linear`;
+///   an absent or zero factor (`rope.scaling.factor`, else the older `rope.scale_linear`) is no
+///   scaling, as is a factor of 1 and the type `none`. Anything else scales. infr applies it on
+///   deepseek2 / deepseek32 for `yarn` and on deepseek4 (whose branch above checks the type
+///   itself), and nowhere else: qwen3 files declaring YaRN and gemma3 4B and up (`linear` 8, on
+///   the global layers) are refused.
+/// - **`longrope`**, and the LongRoPE factor tensors `rope_factors_long` / `rope_factors_short`
+///   (`get_rope_factors` hands them to `ggml_rope_ext`), on any arch. A type llama.cpp does not
+///   know is refused too, as llama.cpp asserts on one.
+/// - **`rope.scaling.attn_factor`** other than 1, which multiplies every rope's cos and sin
+///   (`cparams.yarn_attn_factor`). The deepseek2 path applies it; deepseek4's reference does not
+///   read it.
+/// - **`rope.dimension_count_swa`** other than the rope dimension: `get_rope_params` ropes the
+///   sliding-window layers over it, and infr reads it only for gemma4.
+/// - **`rope.freq_base_swa`** other than `rope.freq_base` on an arch whose llama.cpp loader reads
+///   it (gemma3, gemma4, lfm3, llama4: the chunked layers' base) where infr does not
+///   (`Config::swa_rope_theta` reads it for lfm3 and for gemma's sliding-window files).
+/// - **qwen35 / qwen35moe `rope.dimension_sections`** that leave a rotary pair to the fourth
+///   stream: llama.cpp ropes them as interleaved M-RoPE with the text positions `(p, p, p, 0)`,
+///   so such a pair is never rotated, where infr rotates every pair (see
+///   [`imrope_unrotated_pair`]). The key itself is required and holds integers, as llama.cpp
+///   reads it ([`qwen35_rope_sections`]).
+/// - **A `rope.scaling.type` that is not a string**: llama.cpp's typed `get_key` throws on it.
+///
+/// `rope_freqs.weight` is applied wherever llama.cpp applies it (`Config::rope_freq_factors`), and
+/// the keys only other archs' loaders read (`rope.scaling.alpha`, the `yarn_*` keys) cannot change
+/// these archs' math.
+fn refuse_unapplied_rope(
+    g: &Gguf,
     arch: &str,
-    declared: Option<&str>,
-    factor: Option<f64>,
-) -> Option<String> {
-    let ty = declared.unwrap_or("linear");
-    let factor = factor.filter(|&f| ty != "none" && f != 0.0 && f != 1.0)?;
-    Some(format!(
-        "{arch}: the file declares rope scaling {ty:?} with factor {factor}, which infr does not \
-         apply to this arch yet: it runs the model with plain RoPE, so its output drifts from \
-         llama.cpp's"
-    ))
+    reads: RopeReads,
+    rope_dim: usize,
+    rope_theta: f32,
+) -> Result<()> {
+    let RopeReads {
+        deepseek2,
+        deepseek4,
+        gemma4,
+        qwen35,
+        swa_base,
+    } = reads;
+    let mk = |k: &str| format!("{arch}.{k}");
+    let type_key = mk("rope.scaling.type");
+    if let Some(v) = g.metadata().get(&type_key).filter(|v| v.as_str().is_none()) {
+        bail!("{type_key} is {v:?}, not a string: llama.cpp refuses a mistyped key");
+    }
+    if let Some(t) = g.tensors().iter().find(|t| {
+        t.name.starts_with("rope_factors_long") || t.name.starts_with("rope_factors_short")
+    }) {
+        bail!(
+            "{}: this {arch} model carries LongRoPE factors (`rope_factors_long` / \
+             `rope_factors_short`), which llama.cpp applies to every rope and infr does not yet \
+             (backlog B-ROPE-SCALING)",
+            t.name
+        );
+    }
+    if !deepseek4 {
+        let declared = g.metadata().get(&type_key).and_then(MetaValue::as_str);
+        let ty = declared.unwrap_or("linear");
+        if !matches!(ty, "none" | "linear" | "yarn" | "longrope") {
+            bail!(
+                "{type_key} = {ty:?} is not a rope scaling type llama.cpp knows (none, linear, \
+                 yarn, longrope)"
+            );
+        }
+        if ty == "longrope" {
+            bail!(
+                "{arch}: the file declares rope scaling \"longrope\", which infr does not apply \
+                 (backlog B-ROPE-SCALING)"
+            );
+        }
+        let factor = meta_f64(g, &mk("rope.scaling.factor"))
+            .or_else(|| meta_f64(g, &mk("rope.scale_linear")))
+            .filter(|&f| ty != "none" && f != 0.0 && f != 1.0);
+        let applied = deepseek2 && ty == "yarn";
+        if let Some(factor) = factor.filter(|_| !applied) {
+            bail!(
+                "{arch}: the file declares rope scaling {ty:?} with factor {factor}, which infr \
+                 does not apply to this arch yet (backlog B-ROPE-SCALING); on plain RoPE its \
+                 output would drift from llama.cpp's, so it is refused"
+            );
+        }
+    }
+    let attn_key = mk("rope.scaling.attn_factor");
+    if let Some(v) = meta_f64(g, &attn_key).filter(|&v| v != 1.0 && !deepseek2 && !deepseek4) {
+        bail!(
+            "{attn_key} = {v}: llama.cpp scales every rope's cos and sin by it, which infr does \
+             not apply to {arch} yet (backlog B-ROPE-SCALING)"
+        );
+    }
+    let swa_key = mk("rope.dimension_count_swa");
+    if let Some(v) = meta_u64(g, &swa_key).filter(|&v| !gemma4 && v != rope_dim as u64) {
+        bail!(
+            "{swa_key} = {v} differs from the rope dimension {rope_dim}: llama.cpp ropes the \
+             sliding-window layers over it, and infr reads it only for gemma4 (backlog \
+             B-ROPE-SCALING)"
+        );
+    }
+    let reference_reads_swa_base = matches!(
+        arch,
+        crate::arch::GEMMA3 | crate::arch::GEMMA4 | crate::arch::LFM3 | crate::arch::LLAMA4
+    );
+    let base_key = mk("rope.freq_base_swa");
+    if let Some(v) = meta_f64(g, &base_key)
+        .filter(|&v| reference_reads_swa_base && !swa_base && v as f32 != rope_theta)
+    {
+        bail!(
+            "{base_key} = {v} differs from {} = {rope_theta}: llama.cpp ropes this {arch} \
+             model's sliding-window or chunked layers at that base, and infr does not read it \
+             (backlog B-ROPE-SCALING)",
+            mk("rope.freq_base")
+        );
+    }
+    if qwen35 {
+        let sections = qwen35_rope_sections(g, arch)?;
+        if let Some(pair) = imrope_unrotated_pair(sections, rope_dim / 2) {
+            bail!(
+                "{} = {sections:?} leaves rotary pair {pair} of {} to the fourth M-RoPE stream, \
+                 which llama.cpp never rotates for text and infr does (backlog B-ROPE-SCALING)",
+                mk("rope.dimension_sections"),
+                rope_dim / 2
+            );
+        }
+    }
+    Ok(())
+}
+
+/// qwen35 / qwen35moe's `rope.dimension_sections`, read as close to llama.cpp's
+/// `get_key_or_arr(…, 4, true)` as the metadata lets it: a missing key, an array whose length is
+/// not four and a non-integer entry are refused, as there; a scalar is taken for all four only as
+/// a signed integer, since llama.cpp's scalar path reads an INT32 and throws on a UINT32. Integer
+/// widths are not told apart beyond that: `MetaValue` folds every unsigned width into `U64` and
+/// every signed one into `I64`. llama.cpp holds the sections as `int`, so a section outside
+/// `0..=i32::MAX` is refused too, which is what keeps every later use of them in range.
+fn qwen35_rope_sections(g: &Gguf, arch: &str) -> Result<[u32; 4]> {
+    let key = format!("{arch}.rope.dimension_sections");
+    rope_sections_from(&key, g.metadata().get(&key))
+}
+
+/// [`qwen35_rope_sections`]' rules over the value `key` holds (`None` when it is missing).
+fn rope_sections_from(key: &str, v: Option<&MetaValue>) -> Result<[u32; 4]> {
+    let Some(v) = v else {
+        bail!("{key} is missing: llama.cpp requires it");
+    };
+    let section = |what: String, n: Option<u64>| -> Result<u32> {
+        n.and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| i32::try_from(n).is_ok())
+            .with_context(|| format!("{what} is not an integer in 0..=i32::MAX"))
+    };
+    if let MetaValue::I64(one) = v {
+        let one = section(format!("{key} = {one}"), u64::try_from(*one).ok())?;
+        return Ok([one; 4]);
+    }
+    let arr = v
+        .as_arr()
+        .with_context(|| format!("{key} is {v:?}, neither an integer nor an array"))?;
+    if arr.len() != 4 {
+        bail!("{key} has {} entries, not 4", arr.len());
+    }
+    let mut sections = [0u32; 4];
+    for (i, (s, e)) in sections.iter_mut().zip(arr).enumerate() {
+        *s = section(format!("{key}[{i}] = {e:?}"), e.as_u64())?;
+    }
+    Ok(sections)
+}
+
+/// Interleaved M-RoPE sections that rotate every one of `pairs` pairs (none to the fourth
+/// stream), as the real qwen35 files' `[11, 11, 10, 0]` does at 32: test fixtures give their
+/// qwen35 models these.
+#[cfg(test)]
+pub(crate) fn qwen35_text_sections(pairs: usize) -> [u32; 4] {
+    let p = pairs as u32;
+    [p.div_ceil(3), (p + 1) / 3, p / 3, 0]
+}
+
+/// The first of `pairs` rotary pairs that ggml's interleaved M-RoPE (`ggml_mrope_cache_init`,
+/// `is_imrope`) gives to the fourth stream for these `sections`, or `None` when every pair takes
+/// one of the first three. Pair `j`'s sector is `j % Σsections`; a sector `≡ 1 (mod 3)` below
+/// `3·sections[1]` takes the second stream, `≡ 2` below `3·sections[2]` the third, `≡ 0` below
+/// `3·sections[0]` the first, and any other the fourth. Text feeds `(p, p, p, 0)`, so the first
+/// three rotate alike and the fourth not at all. All-zero sections are `Some(0)`: ggml would
+/// divide by zero. The arithmetic is in `u64` over `u32` sections, so neither the sum of four nor
+/// three times one can overflow.
+fn imrope_unrotated_pair(sections: [u32; 4], pairs: usize) -> Option<usize> {
+    let sections = sections.map(u64::from);
+    let total: u64 = sections.iter().sum();
+    if total == 0 {
+        return (pairs > 0).then_some(0);
+    }
+    (0..pairs).find(|&j| {
+        let sector = j as u64 % total;
+        let lane = match sector % 3 {
+            1 => sections[1],
+            2 => sections[2],
+            _ => sections[0],
+        };
+        sector >= 3 * lane
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A declared rope scaling infr leaves out is named at load, an absent type read as
-    /// llama.cpp's `linear`; `none` and a factor that scales nothing are not.
+    use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+
+    /// A dense four-key fixture of `arch` with `meta` added, parsed.
+    fn rope_fixture(tag: &str, arch: &str, meta: Vec<(String, Meta)>) -> Result<Config> {
+        let mut model = arch_fixture(
+            arch,
+            &[
+                ("block_count", 1),
+                ("embedding_length", 8),
+                ("attention.head_count", 2),
+                ("feed_forward_length", 16),
+            ],
+        );
+        model.meta.extend(meta);
+        config_from_fixture(tag, &model)
+    }
+
+    fn refusal(result: Result<Config>) -> String {
+        match result {
+            Ok(_) => panic!("the file loaded"),
+            Err(err) => err.to_string(),
+        }
+    }
+
+    /// A declared scaling that changes an angle is refused on a plain-RoPE arch, naming the
+    /// arch, the type and the factor; an absent type is llama.cpp's `linear`.
     #[test]
-    fn an_unapplied_rope_scaling_is_warned_about() {
-        let why = unapplied_rope_scaling("qwen3", Some("yarn"), Some(4.0)).unwrap();
-        for part in ["qwen3", "\"yarn\"", "factor 4", "plain RoPE"] {
+    fn a_declared_rope_scaling_infr_does_not_apply_is_refused() {
+        let scaling = |ty: Option<&str>, factor: f32| {
+            let mut meta = vec![("qwen3.rope.scaling.factor".to_string(), Meta::F32(factor))];
+            meta.extend(ty.map(|t| ("qwen3.rope.scaling.type".to_string(), Meta::Str(t.into()))));
+            meta
+        };
+        let why = refusal(rope_fixture(
+            "rope-yarn",
+            "qwen3",
+            scaling(Some("yarn"), 4.0),
+        ));
+        for part in ["qwen3", "\"yarn\" with factor 4", "B-ROPE-SCALING"] {
             assert!(why.contains(part), "{part:?} missing from {why:?}");
         }
-        assert!(unapplied_rope_scaling("llama", Some("linear"), Some(2.0)).is_some());
-        assert_eq!(
-            unapplied_rope_scaling("qwen3", Some("none"), Some(4.0)),
-            None
-        );
-        // An absent type is llama.cpp's default, `linear`, so a bare factor scales there.
-        let why = unapplied_rope_scaling("llama", None, Some(4.0)).unwrap();
+        let why = refusal(rope_fixture("rope-bare", "qwen3", scaling(None, 4.0)));
         assert!(why.contains("\"linear\" with factor 4"), "{why:?}");
-        // gemma3 4B and up: linear 8 on the global layers, which infr does not apply yet.
-        assert!(unapplied_rope_scaling("gemma3", Some("linear"), Some(8.0)).is_some());
-        assert_eq!(unapplied_rope_scaling("qwen3", Some("yarn"), None), None);
-        assert_eq!(
-            unapplied_rope_scaling("llama", Some("linear"), Some(1.0)),
-            None
+        let why = refusal(rope_fixture("rope-g3", "gemma3", {
+            let mut m = vec![
+                (
+                    "gemma3.rope.scaling.type".to_string(),
+                    Meta::Str("linear".into()),
+                ),
+                ("gemma3.rope.scaling.factor".to_string(), Meta::F32(8.0)),
+            ];
+            m.push(("gemma3.attention.sliding_window".to_string(), Meta::U32(4)));
+            m
+        }));
+        assert!(
+            why.contains("gemma3") && why.contains("factor 8"),
+            "{why:?}"
         );
-        assert_eq!(
-            unapplied_rope_scaling("llama", Some("linear"), Some(0.0)),
-            None
+        let old = vec![("llama.rope.scale_linear".to_string(), Meta::F32(2.0))];
+        let why = refusal(rope_fixture("rope-old-key", "llama", old));
+        assert!(why.contains("\"linear\" with factor 2"), "{why:?}");
+    }
+
+    /// What scales nothing loads: `none` whatever the factor, and an absent, zero or unit
+    /// factor (bitnet's converter writes `linear` 1).
+    #[test]
+    fn a_rope_scaling_that_scales_nothing_loads() {
+        for (tag, ty, factor) in [
+            ("rope-none", Some("none"), Some(4.0)),
+            ("rope-unit", Some("linear"), Some(1.0)),
+            ("rope-zero", Some("linear"), Some(0.0)),
+            ("rope-nofactor", Some("yarn"), None),
+            ("rope-plain", None, None),
+        ] {
+            let mut meta = Vec::new();
+            meta.extend(ty.map(|t| ("qwen3.rope.scaling.type".to_string(), Meta::Str(t.into()))));
+            meta.extend(factor.map(|f| ("qwen3.rope.scaling.factor".to_string(), Meta::F32(f))));
+            rope_fixture(tag, "qwen3", meta).unwrap_or_else(|e| panic!("{tag}: {e}"));
+        }
+    }
+
+    /// `longrope`, and a type llama.cpp does not know, are refused whatever the factor.
+    #[test]
+    fn longrope_and_unknown_scaling_types_are_refused() {
+        let ty = |t: &str| vec![("llama.rope.scaling.type".to_string(), Meta::Str(t.into()))];
+        let why = refusal(rope_fixture("rope-longrope", "llama", ty("longrope")));
+        assert!(why.contains("\"longrope\""), "{why:?}");
+        let why = refusal(rope_fixture("rope-unknown", "llama", ty("ntk")));
+        assert!(why.contains("llama.rope.scaling.type = \"ntk\""), "{why:?}");
+    }
+
+    /// The LongRoPE factor tensors are refused on any arch, whatever the metadata says.
+    #[test]
+    fn longrope_factor_tensors_are_refused() {
+        for name in ["rope_factors_long.weight", "rope_factors_short.weight"] {
+            let mut model = arch_fixture(
+                "llama",
+                &[
+                    ("block_count", 1),
+                    ("embedding_length", 8),
+                    ("attention.head_count", 2),
+                    ("feed_forward_length", 16),
+                ],
+            );
+            model
+                .tensors
+                .push(TensorSpec::new(name, vec![2], Fill::Exact(vec![1.0; 2])));
+            let why = refusal(config_from_fixture("rope-factors", &model));
+            assert!(why.starts_with(name) && why.contains("LongRoPE"), "{why:?}");
+        }
+    }
+
+    /// `rope.scaling.attn_factor` other than 1 is refused where infr does not apply it, and loads
+    /// at 1.
+    #[test]
+    fn an_unapplied_rope_attn_factor_is_refused() {
+        let af = |v: f32| vec![("qwen3.rope.scaling.attn_factor".to_string(), Meta::F32(v))];
+        let why = refusal(rope_fixture("rope-attn", "qwen3", af(1.25)));
+        assert!(
+            why.contains("qwen3.rope.scaling.attn_factor = 1.25"),
+            "{why:?}"
+        );
+        rope_fixture("rope-attn-1", "qwen3", af(1.0)).expect("an attn_factor of 1 loads");
+    }
+
+    /// A sliding-window rope dimension other than the rope dimension is refused outside gemma4,
+    /// and loads when it matches.
+    #[test]
+    fn an_unread_sliding_window_rope_dimension_is_refused() {
+        let dims = |swa: u32| {
+            vec![
+                ("qwen3.rope.dimension_count".to_string(), Meta::U32(4)),
+                ("qwen3.rope.dimension_count_swa".to_string(), Meta::U32(swa)),
+            ]
+        };
+        let why = refusal(rope_fixture("rope-swa-dim", "qwen3", dims(2)));
+        assert!(
+            why.contains("qwen3.rope.dimension_count_swa = 2"),
+            "{why:?}"
+        );
+        rope_fixture("rope-swa-same", "qwen3", dims(4)).expect("a matching swa dimension loads");
+    }
+
+    /// A `rope.scaling.type` that is not a string is refused, as llama.cpp's typed read throws.
+    #[test]
+    fn a_mistyped_rope_scaling_type_is_refused() {
+        let meta = vec![("qwen3.rope.scaling.type".to_string(), Meta::U32(2))];
+        let why = refusal(rope_fixture("rope-type-u32", "qwen3", meta));
+        assert!(
+            why.contains("qwen3.rope.scaling.type is") && why.contains("not a string"),
+            "{why:?}"
         );
     }
-    use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+
+    /// llama4 reads `rope.freq_base_swa` for its chunked layers and infr does not: a base other
+    /// than `rope.freq_base` is refused, the same one loads, and an arch whose reference does not
+    /// read the key ignores it as llama.cpp does.
+    #[test]
+    fn an_unread_sliding_window_rope_base_is_refused() {
+        let bases = |arch: &str, swa: f32| {
+            vec![
+                (format!("{arch}.rope.freq_base"), Meta::F32(5.0e5)),
+                (format!("{arch}.rope.freq_base_swa"), Meta::F32(swa)),
+            ]
+        };
+        let llama4 = |tag: &str, swa: f32| {
+            let mut model = arch_fixture(
+                "llama4",
+                &[
+                    ("block_count", 1),
+                    ("embedding_length", 8),
+                    ("attention.head_count", 2),
+                    ("feed_forward_length", 16),
+                    ("expert_count", 4),
+                    ("expert_used_count", 1),
+                ],
+            );
+            model.meta.extend(bases("llama4", swa));
+            config_from_fixture(tag, &model)
+        };
+        let why = refusal(llama4("rope-l4-base", 1.0e4));
+        assert!(why.contains("llama4.rope.freq_base_swa = 10000"), "{why:?}");
+        llama4("rope-l4-same", 5.0e5).expect("the same base loads");
+        rope_fixture("rope-q3-base", "qwen3", bases("qwen3", 1.0e4))
+            .expect("qwen3's reference does not read the key");
+    }
+
+    /// The real qwen35 sections put every pair in the first three interleaved M-RoPE streams; a
+    /// fourth-stream section, or sections out of proportion, leave a pair unrotated.
+    #[test]
+    fn imrope_sections_that_leave_a_pair_unrotated_are_found() {
+        assert_eq!(imrope_unrotated_pair([11, 11, 10, 0], 32), None);
+        assert_eq!(imrope_unrotated_pair([12, 10, 10, 0], 32), Some(31));
+        assert_eq!(imrope_unrotated_pair([11, 11, 9, 1], 32), Some(29));
+        assert_eq!(imrope_unrotated_pair([0, 0, 0, 0], 32), Some(0));
+    }
+
+    /// The qwen35 refusal through a parse: the real sections load, the two other shapes do not.
+    #[test]
+    fn qwen35_rope_sections_with_an_unrotated_pair_are_refused() {
+        let with = |tag: &str, sections: Vec<u32>| {
+            let mut keys = QWEN35_BASE_KEYS.to_vec();
+            keys.retain(|(k, _)| *k != "embedding_length" && *k != "attention.head_count");
+            keys.extend([
+                ("embedding_length", 128),
+                ("attention.head_count", 2),
+                ("ssm.conv_kernel", 4),
+                ("rope.dimension_count", 64),
+            ]);
+            let mut model = arch_fixture("qwen35", &keys);
+            set_meta(&mut model, "qwen35.rope.dimension_sections", Some(sections));
+            config_from_fixture(tag, &model)
+        };
+        with("rope-q35-real", vec![11, 11, 10, 0]).expect("[11, 11, 10, 0] rotates every pair");
+        for (tag, sections, pair) in [
+            ("rope-q35-prop", vec![12, 10, 10, 0], 31),
+            ("rope-q35-fourth", vec![11, 11, 9, 1], 29),
+        ] {
+            let why = refusal(with(tag, sections));
+            assert!(
+                why.contains(&format!("rotary pair {pair} of 32")),
+                "{why:?}"
+            );
+        }
+    }
+
+    /// Replace (or, with `None`, remove) one metadata key of a fixture.
+    fn set_meta(model: &mut SyntheticModel, key: &str, value: Option<Vec<u32>>) {
+        model.meta.retain(|(k, _)| k != key);
+        model
+            .meta
+            .extend(value.map(|v| (key.to_string(), Meta::U32Arr(v))));
+    }
+
+    /// `rope.dimension_sections` is required on qwen35 and holds integers, as llama.cpp's
+    /// `get_key_or_arr(…, 4, true)` reads it: a missing key, a non-integer entry and a length
+    /// other than four are refused; one INT32 stands for all four, and a UINT32 scalar is
+    /// refused, as llama.cpp's scalar read throws on it.
+    #[test]
+    fn qwen35_rope_sections_are_read_as_llama_cpp_reads_them() {
+        let mut keys = QWEN35_BASE_KEYS.to_vec();
+        keys.push(("ssm.conv_kernel", 4));
+        let key = "qwen35.rope.dimension_sections";
+        let mut model = arch_fixture("qwen35", &keys);
+        config_from_fixture("rope-q35-fixture", &model).expect("the fixture's sections load");
+
+        set_meta(&mut model, key, None);
+        let why = refusal(config_from_fixture("rope-q35-missing", &model));
+        assert!(
+            why.contains("qwen35.rope.dimension_sections is missing"),
+            "{why:?}"
+        );
+
+        model.meta.push((
+            key.to_string(),
+            Meta::StrArr(vec!["1".into(), "1".into(), "0".into(), "0".into()]),
+        ));
+        let why = refusal(config_from_fixture("rope-q35-str", &model));
+        assert!(
+            why.contains("qwen35.rope.dimension_sections[0] = ") && why.contains("not an integer"),
+            "{why:?}"
+        );
+
+        set_meta(&mut model, key, Some(vec![1, 1, 0]));
+        let why = refusal(config_from_fixture("rope-q35-len", &model));
+        assert!(why.contains("has 3 entries, not 4"), "{why:?}");
+
+        model.meta.retain(|(k, _)| k != key);
+        model.meta.push((key.to_string(), Meta::U32(1)));
+        let why = refusal(config_from_fixture("rope-q35-u32", &model));
+        assert!(why.contains("neither an integer nor an array"), "{why:?}");
+
+        model.meta.retain(|(k, _)| k != key);
+        model.meta.push((key.to_string(), Meta::I32(1)));
+        let cfg = config_from_fixture("rope-q35-scalar", &model).expect("one INT32 for all four");
+        assert_eq!(cfg.rope_sections, [1, 1, 1, 1]);
+    }
+
+    /// A section outside `0..=i32::MAX` (llama.cpp holds them as `int`) is refused, so the
+    /// M-RoPE check's arithmetic never sees one; `i32::MAX` itself is read and checked without
+    /// overflowing.
+    #[test]
+    fn rope_sections_outside_the_int32_range_are_refused() {
+        let key = "qwen35.rope.dimension_sections";
+        let arr = |v: [u64; 4]| MetaValue::Arr(v.map(MetaValue::U64).to_vec());
+        let big = i32::MAX as u64;
+        for bad in [
+            [u64::MAX, 0, 0, 0],
+            [big + 1, 0, 0, 0],
+            [0, 0, 0, u32::MAX as u64],
+        ] {
+            let err = rope_sections_from(key, Some(&arr(bad))).expect_err("out of range");
+            assert!(
+                err.to_string().contains("not an integer in 0..=i32::MAX"),
+                "{err}"
+            );
+        }
+        let err = rope_sections_from(key, Some(&MetaValue::I64(big as i64 + 1))).unwrap_err();
+        assert!(
+            err.to_string().contains("not an integer in 0..=i32::MAX"),
+            "{err}"
+        );
+        let max = rope_sections_from(key, Some(&arr([big; 4]))).expect("i32::MAX is in range");
+        assert_eq!(max, [i32::MAX as u32; 4]);
+        assert_eq!(imrope_unrotated_pair(max, 32), None);
+        assert_eq!(
+            imrope_unrotated_pair([i32::MAX as u32, 0, 0, 0], 32),
+            Some(1)
+        );
+    }
+
+    /// deepseek2 takes its factor where llama.cpp does: `rope.scale_linear` when
+    /// `rope.scaling.factor` is absent, and zero as no scaling.
+    #[test]
+    fn deepseek2_reads_the_rope_factor_where_llama_cpp_does() {
+        let parse = |tag: &str, factor: (&str, f32)| {
+            let mut model = deepseek2_fixture(DEEPSEEK2_BASE_KEYS);
+            model.meta.extend([
+                (
+                    "deepseek2.rope.scaling.type".to_string(),
+                    Meta::Str("yarn".into()),
+                ),
+                (format!("deepseek2.{}", factor.0), Meta::F32(factor.1)),
+            ]);
+            config_from_fixture(tag, &model).expect("a yarn deepseek2 file loads")
+        };
+        let cfg = parse("rope-ds2-old-key", ("rope.scale_linear", 40.0));
+        assert_eq!(cfg.rope_scaling_factor, 40.0);
+        let cfg = parse("rope-ds2-zero", ("rope.scaling.factor", 0.0));
+        assert_eq!(cfg.rope_scaling_factor, 1.0);
+    }
+
+    /// deepseek2 applies `yarn` and nothing else: a `linear` factor is refused there.
+    #[test]
+    fn deepseek2_refuses_a_rope_scaling_other_than_yarn() {
+        let mut model = deepseek2_fixture(DEEPSEEK2_BASE_KEYS);
+        model.meta.extend([
+            (
+                "deepseek2.rope.scaling.type".to_string(),
+                Meta::Str("linear".into()),
+            ),
+            ("deepseek2.rope.scaling.factor".to_string(), Meta::F32(4.0)),
+        ]);
+        let why = refusal(config_from_fixture("rope-ds2-linear", &model));
+        assert!(
+            why.contains("deepseek2") && why.contains("\"linear\" with factor 4"),
+            "{why:?}"
+        );
+    }
 
     /// Minimal `deepseek2` GGUF carrying exactly `keys` (each prefixed with `deepseek2.`) plus a
     /// single dummy tensor — enough for `Config::from_gguf` to reach the MLA and MoE parses.
@@ -2821,6 +3334,18 @@ mod tests {
             keys.iter()
                 .map(|(key, value)| (format!("{arch}.{key}"), Meta::U32(*value))),
         );
+        if arch == crate::arch::QWEN35 || arch == crate::arch::QWEN35_MOE {
+            // The sections llama.cpp requires, rotating every pair of the rope dimension.
+            let key = |k: &str| keys.iter().find(|(name, _)| *name == k).map(|&(_, v)| v);
+            let rope_dim = key("rope.dimension_count").unwrap_or_else(|| {
+                let heads = key("attention.head_count").unwrap_or(1).max(1);
+                key("embedding_length").unwrap_or(0) / heads
+            });
+            meta.push((
+                format!("{arch}.rope.dimension_sections"),
+                Meta::U32Arr(qwen35_text_sections(rope_dim as usize / 2).to_vec()),
+            ));
+        }
         SyntheticModel {
             meta,
             tensors: vec![dummy_embd()],

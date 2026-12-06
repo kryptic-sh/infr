@@ -1055,10 +1055,25 @@ fn gpu_seam_tolerance_bonsai2_ptq1_0() {
     forced::gate("bonsai2-2b-ptq1_0");
 }
 
+/// Bonsai-1.7B declares YaRN rope scaling (`qwen3`, factor 4), which infr refuses at load until
+/// `B-ROPE-SCALING`'s YaRN slice applies it: until then this asserts the refusal, so it fails if
+/// the refusal stops firing, and that slice turns it back into `forced::gate("bonsai-1.7b-q1_0")`
+/// against a re-measured row.
 #[test]
-#[ignore = "needs Bonsai-1.7B Q1_0 and a Vulkan GPU"]
+#[ignore = "needs Bonsai-1.7B Q1_0"]
 fn gpu_seam_tolerance_bonsai_q1_0() {
-    forced::gate("bonsai-1.7b-q1_0");
+    let Some(path) = forced::find_model_or_skip("bonsai-1.7b-q1_0") else {
+        return;
+    };
+    let g = infr_gguf::Gguf::open(&path).expect("open Bonsai-1.7B");
+    let Err(err) = infr_llama::Config::from_gguf(&g) else {
+        panic!("Bonsai-1.7B loaded: its YaRN must be refused until B-ROPE-SCALING applies it");
+    };
+    let why = err.to_string();
+    assert!(
+        why.contains("qwen3") && why.contains("\"yarn\" with factor 4"),
+        "{why}"
+    );
 }
 
 #[test]

@@ -176,14 +176,15 @@ blocks.
    `to_float`, bit for bit; **no real `PQ1_0` file was tested**:
    `pq1_0_synthetic_blocks_match_the_prism_fork` holds synthetic blocks to the
    fork's dequant, and it has no model or tolerance row. The model is `qwen3`
-   with YaRN rope scaling (factor 4, original context 8192), which infr does not
-   apply outside DeepSeek (`B-QWEN3-YARN`): against the fork's logits on the S3
-   prompt, probability cosine 0.99827 and max |Δlogit| 0.689 on the CPU (fork
-   CPU), 0.99779 and 0.645 on Vulkan (RX 7900 XTX, fork Vulkan); against the
-   fork run with `--rope-scaling none`, 0.99989 and 0.180 on the CPU, 0.99987
-   and 0.112 on Vulkan. Same top-5 ids everywhere. Its Float tolerance row holds
-   the GPU to infr's own CPU (worst KL 3.543e-6, RX 7900 XTX), so it does not
-   cover the YaRN gap.
+   with YaRN rope scaling (factor 4, original context 8192), which infr did not
+   apply then (`B-ROPE-SCALING`; it now refuses the file at load): against the
+   fork's logits on the S3 prompt, probability cosine 0.99827 and max |Δlogit|
+   0.689 on the CPU (fork CPU), 0.99779 and 0.645 on Vulkan (RX 7900 XTX, fork
+   Vulkan); against the fork run with `--rope-scaling none`, 0.99989 and 0.180
+   on the CPU, 0.99987 and 0.112 on Vulkan. Same top-5 ids everywhere. Its Float
+   tolerance row holds the GPU to infr's own CPU (worst KL 3.543e-6, RX 7900
+   XTX), so it does not cover the YaRN gap; `B-ROPE-SCALING`'s YaRN slice
+   re-measures it.
 8. **S6 — `PQ2_0M` KV cache,** as a KV data type beside f16 / q8.
 9. **S7, optional and each its own decision:** MTP draft head, K-cache
    mean-centering, and the reasoning-effort fallback in `infr serve`.

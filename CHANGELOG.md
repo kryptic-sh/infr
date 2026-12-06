@@ -8,6 +8,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **Removed `infr_llama::qwen35::Cfg::rope_sections`**: nothing read it, and its
+  lenient parse of `qwen35.rope.dimension_sections` was a second reader beside
+  `Config::rope_sections`, which reads the key as llama.cpp does.
+
+- **A model whose rope infr does not apply is refused at load** instead of
+  running on plain RoPE, which drifts from llama.cpp at every position. Refused:
+  a declared `<arch>.rope.scaling.type` and factor that change an angle on an
+  arch infr does not apply them on (an absent type reads as `linear`, as in
+  llama.cpp; `none` or an absent, 0 or 1 factor scales nothing), `longrope`, an
+  unknown scaling type, the `rope_factors_long` / `rope_factors_short` tensors,
+  `rope.scaling.attn_factor` other than 1 outside deepseek2, deepseek32 and
+  deepseek4, `rope.dimension_count_swa` other than the rope dimension outside
+  gemma4, `rope.freq_base_swa` other than `rope.freq_base` where llama.cpp reads
+  it and infr does not (llama4's chunked layers; gemma files without a sliding
+  window), qwen35 / qwen35moe `rope.dimension_sections` that is missing, holds a
+  non-integer or a length other than four, or leaves a rotary pair unrotated,
+  and a `rope.scaling.type` that is not a string. deepseek2 / deepseek32 now
+  read their factor from `rope.scale_linear` when `rope.scaling.factor` is
+  absent, as llama.cpp does. The error names the arch and the key, type or
+  factor. Models that loaded before and are refused now: `qwen3` files declaring
+  YaRN (Prism's Bonsai-1.7B and Ternary-Bonsai-1.7B / 8B), gemma3 4B, 12B and
+  27B (`linear` factor 8 on the global layers), and a `deepseek2` / `deepseek32`
+  file declaring a non-YaRN factor. Applying them is the backlog's
+  `B-ROPE-SCALING`.
+
 - **Removed `kernels.vulkan.attn_decode` (`INFR_NO_ATTN_DECODE`) and
   `kernels.vulkan.mrows_attn` (`INFR_NO_MROWS_ATTN` / `INFR_MROWS_ATTN`)**: the
   tuning parameters `attn_decode.enabled` and `attn_mrows.mode` replace them,
@@ -222,13 +247,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   with `PTQ1_0`), the Vulkan decode in `native_decode.glsl` (`FMT_Q1_0`, with
   `-DQ1_0_QK=64u` for `PQ1_0`: the dense GEMV, coopmat GEMM, the id, multi-slot
   and paged expert GEMVs and the embedding gather) and Metal's
-  `DEC16_Q1_0_CODEC`. `Bonsai-1.7B-Q1_0.gguf` (`qwen3`) now loads and runs; its
-  file declares YaRN rope scaling, which infr does not apply outside DeepSeek,
-  so its logits drift from llama.cpp's: probability cosine 0.99827 and max
-  |Δlogit| 0.689 on a 13-token prompt on the CPU against the Prism fork's CPU,
-  and 0.99989 and 0.180 against the fork run with `--rope-scaling none`
-  (`B-QWEN3-YARN` in the backlog). No real `PQ1_0` file was tested: its dequant
-  is held to the fork's on synthetic blocks.
+  `DEC16_Q1_0_CODEC`. The one real file, `Bonsai-1.7B-Q1_0.gguf` (`qwen3`),
+  declares YaRN rope scaling and is refused at load until it is applied (see
+  Breaking). Run without its YaRN before that, its logits matched the Prism
+  fork's run with `--rope-scaling none` to probability cosine 0.99989 and max
+  |Δlogit| 0.180 on a 13-token prompt on the CPU. No real `PQ1_0` file was
+  tested: its dequant is held to the fork's on synthetic blocks.
 - **Prism ML's `PTQ1_0` weight format (ggml type id 143).** `DType::Ptq1_0` is
   `TQ1_0`'s base-3 trit packing on 128-element blocks (28 B: 24 B of five-trit
   bytes, 2 B of four-trit bytes and the f16 `d` at the tail, 1.75 bpw), so
@@ -844,15 +868,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `contributor` or `no`).
 
 ### Changed
-
-- **A load-time warning for a declared rope scaling infr does not apply.** A
-  file whose arch is not DeepSeek and whose `<arch>.rope.scaling.type` (absent
-  reads as `linear`, as in llama.cpp) is not `none`, with a factor other than 0
-  or 1, now logs a warning naming the arch, the type and the factor: infr runs
-  it with plain RoPE, so its output drifts from llama.cpp's. Among them are
-  `qwen3` files declaring YaRN (Bonsai-1.7B) and gemma3 4B and up (`linear`,
-  factor 8 on the global layers). The warning goes when the scaling is
-  implemented.
 
 - **Optimized `FMT_IQ4XS` and `FMT_IQ4NL` in `native_mmv_mrow.comp` with an LDS
   codebook LUT and fused header loads**:

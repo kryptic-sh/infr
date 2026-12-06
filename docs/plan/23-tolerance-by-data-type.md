@@ -4,10 +4,10 @@
 `docs/backlog.md` B-OPMATH-MIXED. Extended on 2026-12-06 with per-op precision
 descriptors and an emulated CPU reference (below). **The owner's order
 (2026-12-06): this plan lands before any work that measures against tolerance**,
-so that work is judged by the new bounds: it is third in the priority queue,
-after the rope refusal and ahead of YaRN, Gemma 3 linear rope, Bonsai, Qwen3.8
-and the optimisation items. It comes before plan 22, whose per-format and
-per-model precision work it feeds.
+so that work is judged by the new bounds: it is second in the priority queue,
+after the rope refusal (shipped) and ahead of YaRN, Gemma 3 linear rope, Bonsai,
+Qwen3.8 and the optimisation items. It comes before plan 22, whose per-format
+and per-model precision work it feeds.
 
 ## Why
 

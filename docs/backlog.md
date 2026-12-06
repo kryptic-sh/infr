@@ -33,32 +33,30 @@ The highest-priority work, in this order; everything else below comes after it:
 1. `B-TUNABLE-KERNEL-SHAPES` — the deferred knobs (see the entry). Slices 1 to
    3d shipped; `attn_flash_reg.force_br64` waits for a production caller and
    `gemm.cm8` for the coopmat shape pick to move after the tuning resolve.
-2. `B-ROPE-SCALING` refusal — refuse at load every declared rope scaling and
-   rope tensor infr does not apply, on every arch (in progress).
-3. Plan 23, tolerance by data type — per-op precision descriptors, an emulated
+2. Plan 23, tolerance by data type — per-op precision descriptors, an emulated
    CPU reference and per-data-type offsets. The owner's order (2026-12-06): it
    lands before any work that measures against tolerance.
-4. `B-ROPE-SCALING` YaRN — one shared YaRN path for every arch: Prism's qwen3
-   Bonsai-1.7B / 8B / Ternary-Bonsai-8B declare it (wrong at every length
-   today); DeepSeek's folded in.
-5. `B-ROPE-SCALING` linear — `linear` factor 8 on gemma3 4B / 12B / 27B's global
-   layers (wrong at every length today).
-6. `B-ROPE-SCALING` opt-in YaRN — run-time YaRN for the extended context
+3. `B-ROPE-SCALING` YaRN — one shared YaRN path for every arch: Prism's qwen3
+   Bonsai-1.7B / 8B / Ternary-Bonsai-8B declare it (refused at load until then);
+   DeepSeek's folded in.
+4. `B-ROPE-SCALING` linear — `linear` factor 8 on gemma3 4B / 12B / 27B's global
+   layers (refused at load until then).
+5. `B-ROPE-SCALING` opt-in YaRN — run-time YaRN for the extended context
    Qwen2.5, Qwen3 and SmolLM3 document.
-7. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
+6. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
    supports.
-8. `B-QWEN38` — Qwen3.8: the 27B on the `qwen35` path, then Flash-Next's new
+7. `B-QWEN38` — Qwen3.8: the 27B on the `qwen35` path, then Flash-Next's new
    `qwen4_exp` architecture.
-9. `B-BONSAI-CPU-OPT` with `B108` — the CPU path for every Bonsai / ternary
+8. `B-BONSAI-CPU-OPT` with `B108` — the CPU path for every Bonsai / ternary
    format, and CPU decode attention at depth, which costs every model.
-10. `B-BONSAI-GPU-OPT` — the Vulkan and Metal kernels for every Bonsai format.
-11. `B-SHORT-TURN-DEPTH` — `attn_partial.comp`'s 2- and 4-row turns at depth (RX
+9. `B-BONSAI-GPU-OPT` — the Vulkan and Metal kernels for every Bonsai format.
+10. `B-SHORT-TURN-DEPTH` — `attn_partial.comp`'s 2- and 4-row turns at depth (RX
     7900 XTX).
-12. `B-AMDWIN-Q4K-GEMV` — the Q4_K decode GEMV's bandwidth under the AMD Windows
+11. `B-AMDWIN-Q4K-GEMV` — the Q4_K decode GEMV's bandwidth under the AMD Windows
     driver (RX 7900 XTX, Raphael).
-13. `B-IMAGE-INPUT` — image input, starting with Gemma 4 E2B / E4B.
-14. `B-IMAGE-GENERATION` — image generation, Bonsai Image first.
-15. `B-MODEL-FORMATS` — formats beyond GGUF (safetensors, FP8, MLX, EXL3).
+12. `B-IMAGE-INPUT` — image input, starting with Gemma 4 E2B / E4B.
+13. `B-IMAGE-GENERATION` — image generation, Bonsai Image first.
+14. `B-MODEL-FORMATS` — formats beyond GGUF (safetensors, FP8, MLX, EXL3).
 
 In parallel, in its own worktree: the opt-in kernels for every math feature the
 capability probes detect (`B-NEXTGEN-VULKAN-CAPS` remaining ports, and
@@ -244,23 +242,80 @@ headers; not every size of every family):
 | deepseek2 / 32 / 4                                         | `yarn` (V4 on compressed layers only)                     | applied         |
 | smollm3, ernie4_5, qwen2, official qwen3, bitnet, deepseek | none (bitnet: `linear` factor 1)                          | nothing to do   |
 
+**Refused at load** (`refuse_unapplied_rope` in
+`crates/infr-llama/src/config.rs`, with a test per rule), each error naming the
+arch and the key, type or factor, until a slice below applies it:
+
+- a declared scaling that changes an angle on an arch that does not apply it: an
+  absent `rope.scaling.type` reads as `linear`, as in llama.cpp, and `none` or
+  an absent, zero or unit factor (`rope.scaling.factor`, else
+  `rope.scale_linear`) scales nothing, so bitnet's `linear` 1 loads. deepseek2 /
+  deepseek32 apply `yarn` only, so a `linear` factor there is refused too; it
+  would need the angle divisor and `deepseek2.cpp`'s score scale:
+  `attn_factor_org = attn_factor·(1 + 0.1·ln f)`,
+  `mscale = attn_factor_org·(1 + 0.1·log_mul·ln f)` and
+  `kq_scale = mscale² / √d`, where infr's non-YaRN `mla_scale` is
+  `rope_attn_factor² / √d`. deepseek4 keeps its own check (none, linear and yarn
+  on its compressed tiers);
+- `longrope`, a type llama.cpp does not know, and the `rope_factors_long` /
+  `rope_factors_short` tensors, on any arch;
+- `rope.scaling.attn_factor` other than 1 outside deepseek2 / 32 / 4 (llama.cpp
+  multiplies every rope's cos and sin by it);
+- `rope.dimension_count_swa` other than the rope dimension outside gemma4 (the
+  only arch infr reads it for; `get_rope_params` ropes sliding-window layers
+  over it).
+- `rope.freq_base_swa` other than `rope.freq_base` where llama.cpp reads it and
+  infr does not: llama4's chunked layers, and gemma files without a sliding
+  window (infr reads it for gemma's sliding-window files and lfm3);
+- qwen35 / qwen35moe `rope.dimension_sections` that is missing, holds a
+  non-integer or a length other than four (llama.cpp's required
+  `get_key_or_arr`), or leaves a rotary pair to the fourth interleaved M-RoPE
+  stream, which llama.cpp never rotates for text (`imrope_unrotated_pair`; the
+  real `[11, 11, 10, 0]` over 32 pairs loads);
+- a `rope.scaling.type` that is not a string (llama.cpp's typed read throws).
+
+deepseek2 / deepseek32 now take their factor where llama.cpp does
+(`rope.scaling.factor`, else `rope.scale_linear`, zero as none), so the refusal
+and the parse read the same value.
+
+Files this refuses that loaded before: Prism's qwen3 Bonsai-1.7B (`Q1_0`) and
+Ternary-Bonsai-1.7B / 8B (`Q2_0_g64`), YaRN factor 4 (read from the cached
+headers), and gemma3 4B / 12B / 27B (`linear` 8, from the survey; not cached
+here). Bonsai-1.7B's tolerance row stays, measured with YaRN unapplied on both
+sides; `gpu_seam_tolerance_bonsai_q1_0` asserts the refusal until slice 1 turns
+it back into the gate against a re-measured row.
+
+**Evidence for slices 1 and 2:**
+
+- Bonsai-1.7B (`yarn`, factor 4, original context 8192) on a 13-token prompt,
+  run without its YaRN before the refusal: probability cosine 0.99827 and max
+  |Δlogit| 0.689 on the CPU against the fork's CPU, 0.99779 and 0.645 on Vulkan
+  (RX 7900 XTX) against the fork's Vulkan; against the fork run with
+  `--rope-scaling none`, 0.99989 and 0.180 on the CPU, 0.99987 and 0.112 on
+  Vulkan. So the gap was the YaRN, not the format.
+- gemma3 (from the code, not measured): llama.cpp's
+  `llama_model::get_rope_freq_scale` gives non-sliding-window layers
+  `cparams.rope_freq_scale` (`1 / rope.scaling.factor`) and sliding-window
+  layers `rope_freq_scale_train_swa = 1`, while infr's gemma3 path changes only
+  the base between the two kinds of layer (`Config::swa_rope_theta`) and has no
+  frequency divisor (`rope_freqs` comes only from a `rope_freqs.weight` tensor).
+
 **Slices, in queue order:**
 
-1. **Refusal.** Every declared type, factor or rope tensor an arch's loader does
-   not apply is an error at load naming the arch, the type and the factor: qwen3
-   YaRN (Bonsai-1.7B / 8B), gemma3 4B+ `linear`, deepseek2 / deepseek32 with a
-   non-YaRN factor (`B-DSV2-NONYARN-SCALE`), `longrope` and the
-   `rope_factors_long` / `rope_factors_short` tensors on any arch (no llama-arch
-   file using them is known). It replaces the load-time warning. Tests that
-   loaded such a file are marked as waiting on this entry, never loosened.
-2. **YaRN on every arch**, one shared implementation on CPU, Vulkan and Metal
-   with DeepSeek's kept bit-identical. Verified on Bonsai-1.7B against the fork
-   (measured without it: probability cosine 0.99827, max |Δlogit| 0.689 on a
-   13-token prompt; 0.180 with YaRN off on both sides) and on one more YaRN
-   model; tolerance rows re-measured and reference-cache entries refreshed.
-3. **`linear` on gemma3's global layers only**, against llama.cpp on gemma3 4B;
+1. **YaRN on every arch**, one shared implementation on CPU, Vulkan and Metal
+   with DeepSeek's kept bit-identical (or what moved, and why, stated). It reads
+   the factor, `original_context_length`, `attn_factor`, `beta_fast`,
+   `beta_slow` and `ext_factor` exactly as llama.cpp derives them, its per-arch
+   defaults included. Verified on Bonsai-1.7B against the fork (the evidence
+   above) and on one more YaRN model of another arch if one exists (check free
+   disk first), with synthetic tests that go red with YaRN off. Every tolerance
+   row whose model declares YaRN is re-measured on Vulkan0 and Vulkan1 with it
+   applied, and those models' reference-cache entries refreshed. Not checked
+   yet: how the gap grows with depth (the ramp touches the low-frequency pairs,
+   which matter more as positions grow).
+2. **`linear` on gemma3's global layers only**, against llama.cpp on gemma3 4B;
    tolerance rows for it.
-4. **Run-time opt-in YaRN** (llama.cpp's
+3. **Run-time opt-in YaRN** (llama.cpp's
    `--rope-scaling yarn --rope-scale N --yarn-orig-ctx`), a config key and CLI
    flag, for the extended context Qwen2.5, Qwen3 and SmolLM3 document. Not a
    correctness defect today: both engines run these unscaled by default.
@@ -344,68 +399,6 @@ map, so a `TL1` file is refused as an unsupported type).
   metadata key or value the BitNet converter writes (to be found in its
   converter, not assumed), or the tensor sizes themselves — then a clear "BitNet
   `TL2` is not supported" error, with a test on a synthetic file.
-
-### B-QWEN3-YARN — `rope.scaling.type = "yarn"` is ignored outside DeepSeek (2026-12-06)
-
-**Kind:** defect, fix decided, not started (model support, not a format; raised
-in plan 28 S5). **Evidence: measured.** `Config` reads `rope.scaling.*` only for
-`deepseek2` and `deepseek4` (`crates/infr-llama/src/config.rs`); every other
-arch runs plain RoPE whatever the file declares. llama.cpp reads the scaling
-keys for every arch and, for `yarn`, sets `yarn_ext_factor = 1`
-(`llama-context.cpp`), so `ggml_rope_ext` applies the per-pair frequency ramp
-and scales cos/sin by `1 + 0.1·ln(factor)`. Prism ML's `Bonsai-1.7B-Q1_0.gguf`
-is `qwen3` with `rope.scaling.type = yarn`, `factor = 4`,
-`original_context_length = 8192`. On a 13-token prompt infr's CPU logits against
-the fork's CPU run: probability cosine 0.99827, max |Δlogit| 0.689 as the fork
-runs by default, and 0.99989 / 0.180 against the fork run with
-`--rope-scaling none`. So infr computes that model without its YaRN, silently.
-
-- **Decision (owner, 2026-12-06): fix it, accuracy first, for every arch.**
-  Running a model without the rope scaling its file declares is an accuracy
-  defect, so it is fixed, not refused. Scope, the slice after plan 28 S5:
-  - One shared YaRN implementation, applied on every arch's RoPE path, for any
-    model whose GGUF declares `<arch>.rope.scaling.type = yarn`: read the
-    factor, `original_context_length`, and the `attn_factor`, `beta_fast`,
-    `beta_slow` and `ext_factor` keys exactly as llama.cpp derives them,
-    including its per-arch defaults.
-  - DeepSeek's existing YaRN handling folds into that code rather than staying a
-    second copy; DeepSeek's output stays bit-identical, or the change says
-    exactly what moved and why.
-  - CPU, Vulkan and Metal.
-  - Audit every supported arch for rope-scaling keys infr ignores today. A
-    declared scaling type infr still does not apply (`linear`, `longrope`, ...)
-    is refused loudly at load, naming the type, and listed in this backlog:
-    never run a model silently without its declared scaling.
-  - Verified against llama.cpp's or the fork's logits on Bonsai-1.7B and on at
-    least one more cached or small pullable YaRN model of another arch if one
-    exists (check free disk first), plus synthetic tests that go red with YaRN
-    off.
-  - Every tolerance row whose model declares YaRN (`Bonsai-1.7B-Q1_0.gguf` at
-    least, and any others the audit finds) is re-measured on Vulkan0 and Vulkan1
-    once YaRN is applied, and those models' reference-cache entries are
-    refreshed: the current rows hold a no-YaRN GPU to a no-YaRN CPU.
-- **Until then, a load-time warning** (`unapplied_rope_scaling` in
-  `crates/infr-llama/src/config.rs`) names the arch, the scaling type and the
-  factor for every non-DeepSeek file whose declared scaling would change an
-  angle, an absent type read as llama.cpp's default `linear`. It stands until
-  the fix lands and goes with it: the fix replaces it with the scaling itself
-  and with the loud refusal above.
-- **gemma3 4B and up also run without their declared scaling** (found in plan 28
-  S5's review, from the code, not measured): llama.cpp applies their `linear`
-  factor 8 on the global layers (`llama_model::get_rope_freq_scale` gives
-  non-SWA layers `cparams.rope_freq_scale`, which is `1 / rope.scaling.factor`;
-  SWA layers keep `rope_freq_scale_train_swa = 1`), while infr's gemma3 path
-  changes only the base between the two kinds of layer
-  (`Config::swa_rope_theta`) and passes no frequency divisor (`rope_freqs` comes
-  only from a `rope_freqs.weight` tensor). The 1B carries no scaling, so its
-  rows are unaffected. The fix covers `linear` on gemma3's global layers too.
-- **deepseek2 and deepseek32 read only `type == "yarn"`** (from the code, no
-  real file known): such a file declaring `linear` with a factor other than 1
-  gets plain RoPE in infr while llama.cpp scales it, and the warning's arch
-  exclusion skips it. The YaRN slice's refuse-unimplemented audit must cover it.
-- **Not checked:** which other archs and files in use declare a scaling type;
-  how the gap grows with depth (the ramp touches the low-frequency pairs, which
-  matter more as positions grow).
 
 ### B-GGUF-ROW-BLOCK-CHECK — the loader checks a quantised tensor's element count, not its row width, against the block size (2026-12-06)
 
@@ -5577,31 +5570,6 @@ Queue order (the owner's): MoE routing first, then the rest in the order below.
     device's real total; `infr tune show` gains a memory line with the same
     figures.
 
-### B-DSV2-NONYARN-SCALE — deepseek2 ignores a non-YaRN `rope.scaling.factor` (2026-11-16)
-
-**Tag:** deepseek · **Kind:** suspected divergence, unverified
-
-Found while reading the reference's rope-scaling defaults for `deepseek4` (plan
-09, S1). llama.cpp's generic `llama_model::load_hparams` defaults
-`rope.scaling.type` to `"linear"` and turns any `rope.scaling.factor` into
-`freq_scale = 1/factor`; `llama-context.cpp` then gives a `"linear"` file
-`ext_factor = 0`, which in ggml's `rope_yarn` is a uniform angle scale by
-`freq_scale`, and a `"none"` file `freq_scale = 1`. infr's `deepseek2` parse
-keys everything on `rope.scaling.type == "yarn"`: a `deepseek2` file that
-declares a factor with type `"linear"` (or no type) gets no scaling at all in
-`seam::runner`'s `yarn_ff`. `deepseek4` now handles all three types
-(`Config::dsv4_compressed_rope_divisors`). The score scale would differ too:
-`deepseek2.cpp` derives its attention factor and the squared magnitude scale in
-`kq_scale` from `freq_scale` whatever `ext_factor` is, and nothing cancels them
-when `ext_factor` is 0, while infr's non-YaRN `mla_scale` is the file's
-`rope_attn_factor` alone.
-
-Not verified: that `deepseek2.cpp`'s rope actually receives `cparams`'
-`freq_scale` on that path (its rope calls were not read), and whether any
-published `deepseek2` file declares a factor without YaRN — every one this
-project has opened declares `"yarn"`. Closing it means reading those calls, then
-either mirroring the `deepseek4` parse or refusing such a file.
-
 ### B1 — `kernels.vulkan.dn_chunk_scan` reads opposite to its name
 
 **Tag:** CR-N10 · **Needs:** a decision (re-read 2026-11-12)
@@ -10593,22 +10561,6 @@ puts the YaRN magnitude on the cached rotary half again. infr caches an MLA
 the magnitude out (or account for it) to stay equal. It matters only if infr
 ever shifts an MLA cache of a file whose magnitude is not 1; infr has no KV
 shift today and no published file has such a magnitude.
-
-### B-DSV2-LINEAR-KQ-SCALE — a linearly scaled deepseek2 file runs with the wrong score scale (2026-11-25)
-
-**Kind:** finding read from the reference; infr's side checked by a load.
-
-For a `deepseek2` file with `rope.scaling.type = "linear"` and a factor `f`
-other than 1, the reference runs `ext_factor = 0`, so `llama-context.cpp` leaves
-`yarn_attn_factor = rope.scaling.attn_factor`, and `deepseek2.cpp` still
-multiplies it by `1 + 0.1·ln f` to form `attn_factor_org`, so its `kq_scale` is
-`(attn_factor·(1 + 0.1·ln f)·(1 + 0.1·log_mul·ln f))² / √head_k_mla`. infr's
-non-YaRN `mla_scale` is `rope_attn_factor² / √head_k_mla`. infr does not refuse
-or warn: a throwaway load of the config fixture with type `"linear"` and factor
-4 parsed with `rope_scaling_yarn = false`, factor 4, magnitude 1, and the runner
-then applies no frequency scaling either (B-DSV2-NONYARN-SCALE). The rope
-magnitude agrees (ggml adds `1 + 0.1·ln f` only when `ext_factor` is not 0). No
-published `deepseek2` file is known to declare a linear factor.
 
 ### B147 — seam emitters against llama.cpp, 2026-11-12: fixed, capped, refused and left (2026-11-12)
 

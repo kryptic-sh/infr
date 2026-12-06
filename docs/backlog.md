@@ -86,30 +86,6 @@ entry it concerns and the line here is deleted.
   give it its own line ahead of the Bonsai items. Recommended: its own line
   after the rope items, since it is the widest CPU gap at depth.
 
-- **How much device memory should a small heap hold back?** On the MX550 (2 GiB)
-  the post-load re-clamp lowers Qwen3-0.6B `pp4096`'s prefill chunk to 128 rows,
-  which brings on the card's slow mode and runs at about 40% of `llama.cpp`
-  (`B-XE1-MX550-BEAT-LLAMA`, "MX550 `load@4k` re-measured"). The room is short
-  because `GUARD_HEADROOM` (`infr-vulkan`) and `POST_KV_DEVICE_RESERVE`
-  (`infr-llama` seam) each hold back a fixed 256 MiB, a quarter of this card
-  between them. Options:
-  - **(b) Size both reserves from the heap**, a fraction with a floor, each
-    fraction justified by what that reserve guards (driver allocations,
-    fragmentation, transient scratch). Verified by a run that fills a 2 GiB heap
-    to the new limit with no device loss or OOM on the MX550 and the Xe1, and
-    unchanged on large heaps. Gains context and taller chunks on small cards;
-    the risk is a mid-prefill OOM if a fraction is too thin.
-  - **(a) Keep the taller chunk when the shorter one buys only a few tokens.**
-    Clips or refuses the context the user asked for, to keep prefill speed.
-  - **(c) Drop `infr bench`'s `+16` context slack.** It has a reason: the
-    untimed warmup's 8-prompt, 2-gen turn runs through the same session
-    (`bench_vulkan`). Taking `max(16, …)` only for tiny shapes would keep that;
-    it does not fix this cell, which needs 4,097 tokens against a 512-row fit of
-    4,096.
-
-  Recommended (the orchestrator's): (b); not (a), since shrinking the chunk is
-  right when the requested context needs it; (c) only as a cleanup.
-
 ### Priority queue (owner, 2026-12-06)
 
 The highest-priority work, in this order; everything else below comes after it:
@@ -706,8 +682,32 @@ Qwen3-0.6B `Q4_K_M`, `Vulkan1`, release build of `45cc3a80`, `llama.cpp`
   ms/dispatch) was taken on this cell and very likely in the slow mode, where a
   heavy dispatch takes whole quanta; re-profile at `--ubatch 512` before acting
   on it.
-- **Decision owed:** the reserves and the re-clamp, in "Owner decisions pending"
-  above.
+- **Decided (owner, 2026-12-07, through the orchestrator):** size
+  `GUARD_HEADROOM` (`infr-vulkan`) and `POST_KV_DEVICE_RESERVE` (`infr-llama`
+  seam) from what each guards, not a fixed 256 MiB each. The re-clamp keeps
+  lowering the chunk when the requested context needs it, and `infr bench`'s
+  `+16` stays (its untimed warmup turn runs through the same session).
+  office-infr takes it after Slice 15, before `B-ENV-PREFIX`. Constraints:
+  - Never undercut today's margin on a large heap where it was measured
+    necessary: no return of the gemma-4-31B mid-prefill failure the code's docs
+    describe, re-checked with `INFR_VRAM_LIMIT`-tight runs.
+  - Fill the MX550's 2 GiB to the new limit with no device loss or OOM, on every
+    model tested there.
+  - The budget guard and `kv_stays_in_vram` agree to the byte.
+  - A test that goes red when the reserve undercuts real use.
+  - Then re-measure MX550 `load@4k` at the default chunk.
+
+  Starting points from the orchestrator's read, unconfirmed: `PoolLedger`
+  (`pool.rs`) may already charge gpu-allocator's block rounding exactly, which
+  would leave `GUARD_HEADROOM` covering only driver-internal memory and
+  alignment; the 256 MiB `DEVICE_BLOCK` is itself 12.5% of a 2 GiB heap; and
+  `POST_KV_DEVICE_RESERVE` was measured as pipeline and descriptor growth during
+  a deep prefill (187 to 368 MiB on the XTX), which scales with the pipelines a
+  run builds rather than with heap size. One design to evaluate: where
+  `VK_EXT_memory_budget` is present, measure the driver's overhead live (its
+  reported use minus the backend's tally) after the weight load and after the
+  warmup, and reserve that plus a stated growth margin; keep a conservative
+  fallback without a live budget.
 
 #### Profiled Next Optimization Slices (Ready to Pick Up Cold)
 

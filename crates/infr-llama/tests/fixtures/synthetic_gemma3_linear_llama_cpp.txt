@@ -1,0 +1,71 @@
+# llama.cpp logits for the synthetic linear gemma3 model (`fixture_model()` in
+# synthetic_gemma3_linear_llama_cpp.rs) at the last position of ORACLE_PROMPT, one per
+# vocabulary id.
+# llama.cpp version: 556 (030ebb5)
+# Regenerate: LD_LIBRARY_PATH=<llama.cpp>/build/bin INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test -p infr-llama --test synthetic_gemma3_linear_llama_cpp -- --ignored synthetic_gemma3_linear_regenerate_llama_cpp_fixture
+# which runs: llama-debug -m <synthetic gguf> -p <ORACLE_PROMPT as text> --save-logits --logits-output-dir <dir> -ngl 0 -t 2 -ctk f32 -ctv f32 -fa off
+# tokens: 3 11 5 40 27 8 61 14 33 20 47 9 52 36 18 62 25 44 7 30 56 12 39 21
+-2.5410712
+1.4172769
+-3.6464224
+2.281498
+4.680108
+1.2929815
+-0.26674545
+-4.3883066
+2.0355926
+-1.8453422
+-1.6724467
+-2.0430696
+0.14282866
+2.9440522
+-0.31597447
+1.0389209
+-2.6053414
+3.9416726
+0.46131182
+0.077089906
+1.6904938
+9.513151
+-3.2563565
+-0.15577072
+1.2607496
+1.1670994
+1.3833731
+-0.401456
+1.5821927
+-2.4021313
+3.2828567
+-3.544662
+2.4460194
+3.0396833
+-1.5559422
+-0.681432
+1.3302237
+2.8339972
+-1.6394687
+0.25807434
+0.12449396
+-0.35295212
+0.34845784
+-0.39211595
+0.45131576
+-1.4554241
+2.5193498
+-1.1013814
+3.5107737
+-4.5383997
+-1.7178997
+0.026533455
+-0.43872625
+0.72090656
+0.54233414
+0.40826452
+2.871852
+0.37051082
+-1.9300474
+-4.641727
+1.2999158
+-3.6385798
+-0.44782162
+-0.53850496

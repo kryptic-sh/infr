@@ -32,15 +32,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and a `rope.scaling.type` that is not a string. deepseek2 / deepseek32 now
   read their factor from `rope.scale_linear` when `rope.scaling.factor` is
   absent, as llama.cpp does. The error names the arch and the key, type or
-  factor. Models that loaded before and are refused now: gemma3 4B, 12B and 27B
-  (`linear` factor 8 on the global layers), and a `deepseek2` / `deepseek32`
-  file declaring a non-YaRN factor, or `yarn` on any arch that does not apply it
-  (below). Applying them is the backlog's `B-ROPE-SCALING`.
+  factor. Models that loaded before and are refused now: a `deepseek2` /
+  `deepseek32` file declaring a non-YaRN factor, or `yarn` on any arch that does
+  not apply it (below). Applying them is the backlog's `B-ROPE-SCALING`.
 
-- **`infr_llama::Config` has a new public field, `rope_yarn_ext_factor`**: the
-  `rope.scaling.yarn_ext_factor` of a qwen2 / qwen3 / qwen3moe file declaring
-  YaRN (1 when absent), 0 on every other model. A `Config` built with a struct
-  literal needs it.
+- **`infr_llama::Config` has two new public fields**: `rope_yarn_ext_factor`,
+  the `rope.scaling.yarn_ext_factor` of a qwen2 / qwen3 / qwen3moe file
+  declaring YaRN (1 when absent), 0 on every other model; and
+  `rope_linear_factor`, the `linear` factor of a gemma3 file (1 when it declares
+  none). A `Config` built with a struct literal needs them.
 
 - **Removed `kernels.vulkan.attn_decode` (`INFR_NO_ATTN_DECODE`) and
   `kernels.vulkan.mrows_attn` (`INFR_NO_MROWS_ATTN` / `INFR_MROWS_ATTN`)**: the
@@ -236,6 +236,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   narrower than its head, or whose `yarn_ext_factor` is 0, is refused. Every
   other arch keeps its refusal, and deepseek2, deepseek32 and deepseek4 run the
   same divisor code with unchanged output.
+
+- **`linear` rope scaling is applied on `gemma3`'s global layers**, as llama.cpp
+  applies it (verified on the CPU against llama.cpp on a synthetic gemma3; the
+  Vulkan and Metal checks and gemma3 4B against llama.cpp are owed): a file
+  declaring `linear` with a factor other than 1 (gemma3 4B, 12B and 27B
+  declare 8) loads, and the angles of its non-sliding-window layers are divided
+  by the factor through the rope's frequency-factor input while its
+  sliding-window layers stay unscaled. `linear` has no magnitude term and leaves
+  the attention score scale alone. `linear` on any other arch stays refused, and
+  so does a gemma3 `linear` file that sets a non-zero
+  `rope.scaling.yarn_ext_factor` or a `rope.scaling.yarn_attn_factor` other
+  than 1.
 
 - **The workspace declares `rust-version = "1.98"`** and ships a
   `rust-toolchain.toml` that selects `stable` with clippy and rustfmt. 1.98 is

@@ -429,6 +429,13 @@ pub struct Config {
     /// else 1 for a `"yarn"` file. `0.0` on every other model: DeepSeek's ramp is always the full
     /// one (`YARN_EXT_FACTOR`).
     pub rope_yarn_ext_factor: f32,
+    /// gemma3's `linear` rope scaling: the factor (`rope.scaling.factor`) that divides every angle
+    /// of the global (non-sliding-window) layers, which llama.cpp's
+    /// `llama_model::get_rope_freq_scale` applies as `1 / factor` while the sliding-window layers
+    /// keep a scale of 1. `1.0` (no scaling) on every other model and on a gemma3 file that
+    /// declares none. `linear` has no magnitude term (`ext_factor` is 0) and leaves the attention
+    /// score scale alone.
+    pub rope_linear_factor: f32,
     /// DeepSeek V2+ "lite" variant: `wq` present ⇒ lite (no wq_a/q_a_norm/wq_b). Detected by
     /// tensor presence, not GGUF key.
     pub is_lite: bool,
@@ -874,6 +881,19 @@ impl Config {
             .map(|y| y.divisors(self.rope_dim, self.rope_theta))
     }
 
+    /// Whether layer `il` ropes at `1 / rope_linear_factor` (gemma3's global layers under `linear`
+    /// scaling): the sliding-window layers keep their angles.
+    pub fn layer_linear_rope(&self, il: usize) -> bool {
+        self.rope_linear_factor != 1.0 && !self.is_swa_layer(il)
+    }
+
+    /// The per-pair rope divisors (`rope_dim / 2` floats, all `rope_linear_factor`) of a gemma3
+    /// file declaring `linear` scaling, which the runner binds as `Op::Rope::freq_factors` on the
+    /// layers [`Config::layer_linear_rope`] names; `None` for every other model.
+    pub fn linear_rope_divisors(&self) -> Option<Vec<f32>> {
+        (self.rope_linear_factor != 1.0).then(|| vec![self.rope_linear_factor; self.rope_dim / 2])
+    }
+
     /// The factor the attention score scale takes for the magnitude ggml's rope gives a YaRN
     /// file's `cos` and `sin` (`Yarn::score_gain`); exactly `1.0` for every model whose rope is
     /// not YaRN on the generic path.
@@ -1255,6 +1275,7 @@ impl Config {
         };
         // Only the generic archs read it; DeepSeek ramps in full.
         let rope_yarn_ext_factor = yarn_file.map_or(0.0, |y| y.ext_factor);
+        let rope_linear_factor = gemma3_linear_factor(g, &arch);
         if deepseek2 {
             let m = mla_rope_mscale(
                 deepseek32,
@@ -1880,6 +1901,7 @@ impl Config {
                 gemma4,
                 qwen35,
                 yarn: yarn_file.is_some(),
+                linear: rope_linear_factor != 1.0,
                 head_dim,
                 swa_base: lfm3 || (swa_window > 0 && !deepseek4),
             },
@@ -2251,6 +2273,7 @@ impl Config {
             rope_yarn_beta_fast,
             rope_yarn_beta_slow,
             rope_yarn_ext_factor,
+            rope_linear_factor,
             is_lite,
             #[cfg(feature = "mutations")]
             planted: None,
@@ -2765,10 +2788,35 @@ struct RopeReads {
     qwen35: bool,
     /// The file declares YaRN on an arch that applies it on the generic path (`Yarn::declared`).
     yarn: bool,
+    /// The file declares `linear` scaling on an arch that applies it (`gemma3_linear_factor`).
+    linear: bool,
     /// The attention head width, which the YaRN score gain assumes the rope covers.
     head_dim: usize,
     /// infr reads `rope.freq_base_swa` (`Config::swa_rope_theta`).
     swa_base: bool,
+}
+
+/// The `linear` scaling factor a gemma3 file declares for its global layers, or `1.0` for none
+/// (llama.cpp's `load_hparams`: an absent type is `linear`, the factor is `rope.scaling.factor`
+/// else `rope.scale_linear`, and an absent or zero one is no scaling). Any other type is left to
+/// [`refuse_unapplied_rope`]. Other archs read `1.0`: their `linear` stays refused.
+fn gemma3_linear_factor(g: &Gguf, arch: &str) -> f32 {
+    if arch != crate::arch::GEMMA3 {
+        return 1.0;
+    }
+    let mk = |k: &str| format!("{arch}.{k}");
+    let ty = g
+        .metadata()
+        .get(&mk("rope.scaling.type"))
+        .and_then(MetaValue::as_str)
+        .unwrap_or("linear");
+    if ty != "linear" {
+        return 1.0;
+    }
+    meta_f64(g, &mk("rope.scaling.factor"))
+        .or_else(|| meta_f64(g, &mk("rope.scale_linear")))
+        .filter(|&f| f != 0.0)
+        .map_or(1.0, |f| f as f32)
 }
 
 /// Refuse a file whose rope differs from plain RoPE in a way llama.cpp applies and infr does not
@@ -2780,8 +2828,9 @@ struct RopeReads {
 ///   scaling, as is a factor of 1 and the type `none`. Anything else scales. infr applies it on
 ///   deepseek2 / deepseek32 and qwen2 / qwen3 / qwen3moe for `yarn` (the qwen archs through
 ///   `Yarn::declared`, whose rope must cover the whole head) and on deepseek4 (whose branch above
-///   checks the type itself), and nowhere else: gemma3 4B and up (`linear` 8, on the global
-///   layers) and `yarn` on any other arch are refused.
+///   checks the type itself) and for `linear` on gemma3 (`gemma3_linear_factor`: its global
+///   layers), and nowhere else: `linear` on any other arch and `yarn` on any other arch are
+///   refused.
 /// - **`longrope`**, and the LongRoPE factor tensors `rope_factors_long` / `rope_factors_short`
 ///   (`get_rope_factors` hands them to `ggml_rope_ext`), on any arch. A type llama.cpp does not
 ///   know is refused too, as llama.cpp asserts on one.
@@ -2816,6 +2865,7 @@ fn refuse_unapplied_rope(
         gemma4,
         qwen35,
         yarn,
+        linear,
         head_dim,
         swa_base,
     } = reads;
@@ -2852,7 +2902,7 @@ fn refuse_unapplied_rope(
         let factor = meta_f64(g, &mk("rope.scaling.factor"))
             .or_else(|| meta_f64(g, &mk("rope.scale_linear")))
             .filter(|&f| ty != "none" && f != 0.0 && f != 1.0);
-        let applied = (deepseek2 && ty == "yarn") || yarn;
+        let applied = (deepseek2 && ty == "yarn") || yarn || linear;
         if let Some(factor) = factor.filter(|_| !applied) {
             bail!(
                 "{arch}: the file declares rope scaling {ty:?} with factor {factor}, which infr \
@@ -2860,6 +2910,22 @@ fn refuse_unapplied_rope(
                  output would drift from llama.cpp's, so it is refused"
             );
         }
+    }
+    let ext_key = mk("rope.scaling.yarn_ext_factor");
+    if let Some(v) = meta_f64(g, &ext_key).filter(|&v| linear && v > 0.0) {
+        bail!(
+            "{ext_key} = {v} on a {arch} model with `linear` scaling: llama.cpp then ramps the \
+             angles and scales their magnitude as YaRN does, which infr applies only to a \
+             `yarn` file (backlog B-ROPE-SCALING)"
+        );
+    }
+    let yarn_attn_key = mk("rope.scaling.yarn_attn_factor");
+    if let Some(v) = meta_f64(g, &yarn_attn_key).filter(|&v| linear && v != 1.0) {
+        bail!(
+            "{yarn_attn_key} = {v} on a {arch} model with `linear` scaling: llama.cpp scales \
+             every rope's cos and sin by it even without a ramp, which infr applies only to a \
+             `yarn` file (backlog B-ROPE-SCALING)"
+        );
     }
     if yarn && rope_dim != head_dim {
         bail!(
@@ -3051,24 +3117,96 @@ mod tests {
         assert!(why.contains("\"yarn\" with factor 4"), "{why:?}");
         let why = refusal(rope_fixture("rope-bare", "qwen3", scaling(None, 4.0)));
         assert!(why.contains("\"linear\" with factor 4"), "{why:?}");
-        let why = refusal(rope_fixture("rope-g3", "gemma3", {
-            let mut m = vec![
+        // gemma3's `linear` loads (below); every other type there is still refused, and so is a
+        // qwen3 `linear`, above.
+        let why = refusal(rope_fixture(
+            "rope-g3-yarn",
+            "gemma3",
+            vec![
                 (
                     "gemma3.rope.scaling.type".to_string(),
-                    Meta::Str("linear".into()),
+                    Meta::Str("yarn".into()),
                 ),
                 ("gemma3.rope.scaling.factor".to_string(), Meta::F32(8.0)),
-            ];
-            m.push(("gemma3.attention.sliding_window".to_string(), Meta::U32(4)));
-            m
-        }));
+            ],
+        ));
         assert!(
-            why.contains("gemma3") && why.contains("factor 8"),
+            why.contains("gemma3") && why.contains("\"yarn\" with factor 8"),
             "{why:?}"
         );
         let old = vec![("llama.rope.scale_linear".to_string(), Meta::F32(2.0))];
         let why = refusal(rope_fixture("rope-old-key", "llama", old));
         assert!(why.contains("\"linear\" with factor 2"), "{why:?}");
+    }
+
+    /// A gemma3 file declaring `linear` 8 loads and divides the angles of its global layers alone:
+    /// every sliding-window layer gets no divisor (llama.cpp's `get_rope_freq_scale`), and a file
+    /// that declares none, `none`, or a unit factor has no divisor anywhere.
+    #[test]
+    fn gemma3_linear_scaling_divides_the_global_layers_alone() {
+        let gemma3 = |tag: &str, meta: Vec<(String, Meta)>| {
+            let mut model = arch_fixture(
+                "gemma3",
+                &[
+                    ("block_count", 6),
+                    ("embedding_length", 8),
+                    ("attention.head_count", 2),
+                    ("feed_forward_length", 16),
+                    ("attention.sliding_window", 4),
+                    ("attention.sliding_window_pattern", 3),
+                ],
+            );
+            model.meta.extend(meta);
+            config_from_fixture(tag, &model).unwrap_or_else(|e| panic!("{tag}: {e}"))
+        };
+        let scaling = |ty: Option<&str>, factor: f32| {
+            let mut meta = vec![("gemma3.rope.scaling.factor".to_string(), Meta::F32(factor))];
+            meta.extend(ty.map(|t| ("gemma3.rope.scaling.type".to_string(), Meta::Str(t.into()))));
+            meta
+        };
+        for (tag, ty) in [("g3-linear", Some("linear")), ("g3-bare", None)] {
+            let cfg = gemma3(tag, scaling(ty, 8.0));
+            assert_eq!(cfg.rope_linear_factor, 8.0, "{tag}");
+            assert_eq!(
+                cfg.linear_rope_divisors(),
+                Some(vec![8.0; cfg.rope_dim / 2])
+            );
+            let scaled: Vec<bool> = (0..6).map(|l| cfg.layer_linear_rope(l)).collect();
+            assert_eq!(scaled, [false, false, true, false, false, true], "{tag}");
+            assert!(
+                !cfg.rope_scaling_yarn && cfg.yarn_score_gain() == 1.0,
+                "linear has no magnitude"
+            );
+        }
+        for (tag, ty, factor) in [
+            ("g3-none", Some("none"), 8.0),
+            ("g3-unit", Some("linear"), 1.0),
+            ("g3-zero", Some("linear"), 0.0),
+        ] {
+            let cfg = gemma3(tag, scaling(ty, factor));
+            assert!(cfg.linear_rope_divisors().is_none(), "{tag}");
+            assert!((0..6).all(|l| !cfg.layer_linear_rope(l)), "{tag}");
+        }
+        let mut ext = scaling(Some("linear"), 8.0);
+        ext.push((
+            "gemma3.rope.scaling.yarn_ext_factor".to_string(),
+            Meta::F32(1.0),
+        ));
+        let why = refusal(rope_fixture("g3-linear-ext", "gemma3", ext));
+        assert!(why.contains("yarn_ext_factor = 1"), "{why:?}");
+        let mut attn = scaling(Some("linear"), 8.0);
+        attn.push((
+            "gemma3.rope.scaling.yarn_attn_factor".to_string(),
+            Meta::F32(1.25),
+        ));
+        let why = refusal(rope_fixture("g3-linear-attn", "gemma3", attn));
+        assert!(why.contains("yarn_attn_factor = 1.25"), "{why:?}");
+        let mut unit = scaling(Some("linear"), 8.0);
+        unit.push((
+            "gemma3.rope.scaling.yarn_attn_factor".to_string(),
+            Meta::F32(1.0),
+        ));
+        rope_fixture("g3-linear-attn-1", "gemma3", unit).expect("a unit yarn_attn_factor loads");
     }
 
     /// A qwen3 file declaring YaRN loads, and its knobs are read the way `load_hparams` and

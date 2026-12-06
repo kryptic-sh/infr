@@ -255,7 +255,8 @@ fn session_stable(
     // Per-pair rope frequency divisors (`rope_freqs.weight`, `[rope_dim/2]`) on the archs whose
     // reference applies them (`Config::rope_freq_factors`): gemma4's proportional RoPE on its
     // full-attention layers, and llama/llama4's llama3 long-context factors on every rope layer;
-    // or the YaRN ramp of qwen2 / qwen3 / qwen3moe (`Config::yarn_rope_divisors`).
+    // or the YaRN ramp of qwen2 / qwen3 / qwen3moe (`Config::yarn_rope_divisors`), or gemma3's
+    // `linear` factor (`Config::linear_rope_divisors`).
     // Bound as a per-step f32 Input.
     let rope_freqs: Option<Vec<f32>> =
         if c.rope_freq_factors && g.tensors().iter().any(|t| t.name == "rope_freqs.weight") {
@@ -276,7 +277,9 @@ fn session_stable(
         } else {
             // The generic archs' YaRN ramp rides the same Input: those files carry no
             // `rope_freqs.weight`, and llama.cpp's rope divides by the ramp the same way.
-            c.yarn_rope_divisors()
+            // gemma3's `linear` scaling rides it too: one uniform divisor, bound on its global
+            // layers only (`Config::layer_linear_rope`).
+            c.yarn_rope_divisors().or_else(|| c.linear_rope_divisors())
         };
     // DeepSeek V2+ YaRN per-pair frequency divisors (`qk_rope_dim/2` floats): the full
     // long-context ramp of `freq_scale = 1/factor` toward 1.0 below `corr_dim`, activated by
@@ -3301,7 +3304,10 @@ pub(crate) fn generate_dense_backend_bound(
             // (both loaders create the tensor for the non-window layers alone); llama/llama4's
             // factors on every layer that ropes (a NoPE layer emits no rope at all).
             // `rope_freqs` is `None` for every other arch (see `session_stable`).
-            let layer_ff = if (gemma4 || c.lfm3) && swa {
+            // gemma3's `linear` divisor is the same kind of per-layer input: global layers only.
+            let layer_ff = if ((gemma4 || c.lfm3) && swa)
+                || (c.linear_rope_divisors().is_some() && !c.layer_linear_rope(l))
+            {
                 None
             } else {
                 rope_freqs

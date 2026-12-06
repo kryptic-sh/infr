@@ -12,13 +12,18 @@
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_qwen3_yarn_llama_cpp
-//! INFR_LLAMA_DEBUG=<llama.cpp>/build/bin/llama-debug [INFR_LLAMA_FIXTURE_OUT=<dir>] \
+//! LD_LIBRARY_PATH=<llama.cpp>/build/bin INFR_LLAMA_DEBUG=<llama.cpp>/build/bin/llama-debug \
+//!   [INFR_LLAMA_FIXTURE_OUT=<dir>] \
 //!   cargo test -p infr-llama --test synthetic_qwen3_yarn_llama_cpp -- --ignored \
 //!   synthetic_qwen3_yarn_regenerate_llama_cpp_fixture
 //! ```
 
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 use infr_testkit::llama_cpp::{llama_cpp_version, llama_debug_logits, write_or_compare_fixture};
+
+#[path = "support/llama_fixture.rs"]
+mod llama_fixture;
+use llama_fixture::{max_abs_diff, read_oracle_fixture, token_text};
 
 const N_LAYER: usize = 2;
 const NE: usize = 64;
@@ -47,13 +52,6 @@ const ORACLE_MAX_ABS: f32 = 5e-3;
 /// How far each variant of the model (no scaling, the ramp alone, the magnitude alone) must sit
 /// from both the fixture and the full YaRN model: well above [`ORACLE_MAX_ABS`].
 const MIN_SEPARATION: f32 = 5e-2;
-
-/// Token `id`'s text: the printable ASCII characters from `!` on, each its own GPT-2 byte-level
-/// symbol, so with no merges llama.cpp's tokenizer reads a string of them back as exactly these
-/// ids.
-fn token_text(id: u32) -> char {
-    char::from(b'!' + u8::try_from(id).expect("a vocab id"))
-}
 
 /// The synthetic qwen3, declaring YaRN with `yarn = Some((original context, attn_factor))`, or no
 /// scaling with `None`. [`full_yarn`] is the fixture's.
@@ -160,42 +158,6 @@ fn cpu_logits(tag: &str, model: &SyntheticModel) -> Vec<f32> {
         .expect("cpu prefill")
 }
 
-fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len(), "logit vector lengths");
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| (x - y).abs())
-        .fold(0.0, |m, d| {
-            if m.is_nan() || d.is_nan() {
-                f32::NAN
-            } else {
-                m.max(d)
-            }
-        })
-}
-
-/// The fixture's token ids and logits: `# tokens:` names the ids, every other non-`#` line is one
-/// logit.
-fn read_oracle_fixture() -> (Vec<u32>, Vec<f32>) {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(ORACLE_FIXTURE);
-    let text =
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let mut tokens = None;
-    let mut logits = Vec::new();
-    for line in text.lines() {
-        if let Some(ids) = line.strip_prefix("# tokens:") {
-            tokens = Some(
-                ids.split_whitespace()
-                    .map(|t| t.parse().expect("a token id"))
-                    .collect(),
-            );
-        } else if !line.starts_with('#') && !line.trim().is_empty() {
-            logits.push(line.trim().parse().expect("a logit"));
-        }
-    }
-    (tokens.expect("the fixture names its token ids"), logits)
-}
-
 /// **The external oracle that runs in CI.** infr's CPU prefill of the synthetic YaRN qwen3 against
 /// the logits llama.cpp computed for the same file and ids: the ramp's per-pair angles and the
 /// `1 + 0.1·ln(factor)` magnitude on q and k, in f32 on both sides.
@@ -205,7 +167,7 @@ fn read_oracle_fixture() -> (Vec<u32>, Vec<f32>) {
 /// engine that drops either half, or both, cannot pass.
 #[test]
 fn synthetic_qwen3_yarn_cpu_matches_llama_cpp() {
-    let (tokens, want) = read_oracle_fixture();
+    let (tokens, want) = read_oracle_fixture(ORACLE_FIXTURE);
     assert_eq!(tokens, ORACLE_PROMPT, "the fixture is for another prompt");
     assert_eq!(want.len(), VOCAB, "the fixture is for another vocabulary");
     let got = cpu_logits("qwen3-yarn-oracle-cpu", &qwen3_model(full_yarn()));
@@ -281,7 +243,8 @@ fn synthetic_qwen3_yarn_regenerate_llama_cpp_fixture() {
          # synthetic_qwen3_yarn_llama_cpp.rs) at the last position of ORACLE_PROMPT, one per\n\
          # vocabulary id.\n\
          # llama.cpp {version}\n\
-         # Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
+         # Regenerate: LD_LIBRARY_PATH=<llama.cpp>/build/bin INFR_LLAMA_DEBUG=<llama-debug> \
+         INFR_LLAMA_FIXTURE_OUT=<dir> cargo test \
          -p infr-llama --test synthetic_qwen3_yarn_llama_cpp -- --ignored \
          synthetic_qwen3_yarn_regenerate_llama_cpp_fixture\n\
          # which runs: llama-debug -m <synthetic gguf> -p <ORACLE_PROMPT as text> --save-logits \

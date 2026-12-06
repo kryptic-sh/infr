@@ -100,8 +100,9 @@ The highest-priority work, in this order; everything else below comes after it:
 3. `B-ROPE-SCALING` YaRN — shipped for qwen2 / qwen3 / qwen3moe on the shared
    path DeepSeek's divisors now use; what is owed is its GPU verification and
    the Bonsai tolerance row's re-measure (see the entry's "Owed").
-4. `B-ROPE-SCALING` linear — `linear` factor 8 on gemma3 4B / 12B / 27B's global
-   layers (refused at load until then).
+4. `B-ROPE-SCALING` linear — shipped for gemma3's global layers; what is owed is
+   its GPU verification and gemma3 4B against llama.cpp (see the entry's "Owed,
+   from the gemma3 linear slice").
 5. `B-ROPE-SCALING` opt-in YaRN — run-time YaRN for the extended context
    Qwen2.5, Qwen3 and SmolLM3 document.
 6. EXL3 — plan 31 S7, lifted ahead of the rest of plan 31 (owner, 2026-12-06:
@@ -299,15 +300,15 @@ local layers stay unscaled.
 unsloth mirrors, llama.cpp's converter and loaders, cached and range-read GGUF
 headers; not every size of every family):
 
-| Arch                                                       | Declares                                                  | infr            |
-| ---------------------------------------------------------- | --------------------------------------------------------- | --------------- |
-| qwen2, qwen3, qwen3moe (Prism Bonsai)                      | `yarn` factor 4, original ctx 8192 / 16384                | applied         |
-| gemma3 4B / 12B / 27B                                      | `linear` factor 8 (global layers)                         | **not applied** |
-| llama, llama4                                              | `llama3` scaling, converted to `rope_freqs.weight`        | applied         |
-| gemma4, lfm3                                               | partial rope as `rope_freqs.weight`, sliding-window theta | applied         |
-| qwen35 / qwen35moe                                         | interleaved sections, no scaling                          | text correct    |
-| deepseek2 / 32 / 4                                         | `yarn` (V4 on compressed layers only)                     | applied         |
-| smollm3, ernie4_5, qwen2, official qwen3, bitnet, deepseek | none (bitnet: `linear` factor 1)                          | nothing to do   |
+| Arch                                                       | Declares                                                  | infr          |
+| ---------------------------------------------------------- | --------------------------------------------------------- | ------------- |
+| qwen2, qwen3, qwen3moe (Prism Bonsai)                      | `yarn` factor 4, original ctx 8192 / 16384                | applied       |
+| gemma3 4B / 12B / 27B                                      | `linear` factor 8 (global layers)                         | applied       |
+| llama, llama4                                              | `llama3` scaling, converted to `rope_freqs.weight`        | applied       |
+| gemma4, lfm3                                               | partial rope as `rope_freqs.weight`, sliding-window theta | applied       |
+| qwen35 / qwen35moe                                         | interleaved sections, no scaling                          | text correct  |
+| deepseek2 / 32 / 4                                         | `yarn` (V4 on compressed layers only)                     | applied       |
+| smollm3, ernie4_5, qwen2, official qwen3, bitnet, deepseek | none (bitnet: `linear` factor 1)                          | nothing to do |
 
 **Refused at load** (`refuse_unapplied_rope` in
 `crates/infr-llama/src/config.rs`, with a test per rule), each error naming the
@@ -350,11 +351,10 @@ deepseek2 / deepseek32 now take their factor where llama.cpp does
 (`rope.scaling.factor`, else `rope.scale_linear`, zero as none), so the refusal
 and the parse read the same value.
 
-Files this refuses that loaded before: gemma3 4B / 12B / 27B (`linear` 8, from
-the survey; not cached here). Prism's qwen3 Bonsai-1.7B (`Q1_0`) and
-Ternary-Bonsai-1.7B / 8B (`Q2_0_g64`), YaRN factor 4, load again with YaRN
-applied. Bonsai-1.7B's tolerance row was measured with YaRN unapplied on both
-sides and is owed a re-measure (below).
+Files this refuses that loaded before: none that is cached here. Prism's qwen3
+Bonsai-1.7B (`Q1_0`) and Ternary-Bonsai-1.7B / 8B (`Q2_0_g64`), YaRN factor 4,
+load again with YaRN applied. Bonsai-1.7B's tolerance row was measured with YaRN
+unapplied on both sides and is owed a re-measure (below).
 
 **Evidence (the owed verification and slice 1):**
 
@@ -364,12 +364,12 @@ sides and is owed a re-measure (below).
   (RX 7900 XTX) against the fork's Vulkan; against the fork run with
   `--rope-scaling none`, 0.99989 and 0.180 on the CPU, 0.99987 and 0.112 on
   Vulkan. So the gap was the YaRN, not the format.
-- gemma3 (from the code, not measured): llama.cpp's
-  `llama_model::get_rope_freq_scale` gives non-sliding-window layers
-  `cparams.rope_freq_scale` (`1 / rope.scaling.factor`) and sliding-window
-  layers `rope_freq_scale_train_swa = 1`, while infr's gemma3 path changes only
-  the base between the two kinds of layer (`Config::swa_rope_theta`) and has no
-  frequency divisor (`rope_freqs` comes only from a `rope_freqs.weight` tensor).
+- gemma3 (code, then CPU against llama.cpp on a synthetic file; see the gemma3
+  `linear` slice below): llama.cpp's `llama_model::get_rope_freq_scale` gives
+  non-sliding-window layers `cparams.rope_freq_scale`
+  (`1 / rope.scaling.factor`) and sliding-window layers
+  `rope_freq_scale_train_swa = 1`. Before the slice infr's gemma3 path changed
+  only the base between the two kinds of layer (`Config::swa_rope_theta`).
 
 **YaRN, shipped (2026-12-07):** `yarn.rs` holds the one implementation: the
 per-pair divisors (`yarn_freq_divisors`, DeepSeek's, now with `ext_factor` as a
@@ -426,14 +426,62 @@ the current reference only for a file declaring them, which B160 says exist
 `Yarn::declared`'s helpers and that test changing; not done, because it flips a
 recorded decision.
 
+**`linear` on gemma3's global layers, shipped (2026-12-07):**
+`Config::rope_linear_factor` reads `rope.scaling.factor` (else
+`rope.scale_linear`) of a gemma3 file whose type is `linear` (an absent type
+included), 1 when it declares none, `none`, a unit or a zero factor. The runner
+binds `Config::linear_rope_divisors` (`rope_dim / 2` copies of the factor) as
+the rope's existing `rope_freqs` Input, the one YaRN and gemma4 use, and gives
+it to the layers `Config::layer_linear_rope` names (not sliding-window) as
+`freq_factors`; no kernel changed, so Vulkan and Metal take it as they take
+gemma4's. `linear` has no magnitude term (`ext_factor` is 0 in
+`llama-context.cpp` unless the file sets one, which is refused, as is a
+`yarn_attn_factor` other than 1, which llama.cpp applies to cos and sin even
+without a ramp) and `gemma3.cpp`'s `f_attention_scale` is unchanged by it.
+Checked on the CPU against llama.cpp on a synthetic gemma3 with six layers,
+window 4 and global layers 2 and 5 (`synthetic_gemma3_linear_llama_cpp`): max
+|Δlogit| from the llama.cpp fixture 2.095e-3; the same file with no scaling is
+1.978 from it, and with every layer global (so every layer scaled) 5.660. With
+the scaling disabled in the runner the test fails at 1.978, with every layer
+scaled at 0.742, and the config test of the per-layer divisors fails on either.
+A file cannot express the inverse selection (a `sliding_window_pattern` array
+must be periodic, `check_swa_pattern_periodic`), so it is held by the match
+itself: with the runner's `layer_ff` condition inverted (scaling the
+sliding-window layers and not the global ones) the match fails at 1.693.
+
+**Owed, from the gemma3 `linear` slice** (no GPU was used for it):
+
+- **gemma3 4B against llama.cpp** (a download, owed; 12B and 27B declare the
+  same): a prompt as in the Bonsai evidence, probability cosine and max |Δlogit|
+  on the CPU against llama.cpp's CPU and on Vulkan0 against its Vulkan, with a
+  prompt past the sliding window (1024) so both kinds of layer matter, e.g.
+  `infr compare --dev Vulkan0 <gemma-3-4b-it-Q4_K_M.gguf>` with the 4B from
+  `unsloth` or `ggml-org`.
+- **Tolerance rows:** the table has gemma-3-1b rows only (no rope scaling in its
+  file), so no existing row reads a `linear` file. The next measurement run adds
+  `gemma-3-4b-it-Q4_K_M.gguf` (`measure_gpu_tolerance`, `docs/gpu-tolerance.md`)
+  on Vulkan0 and Vulkan1 and a gate for it.
+- **Not checked:** Metal on a `linear` file at all; how the gap grows with depth
+  (the global layers see the full context).
+
 **Slices, in queue order:**
 
-1. **`linear` on gemma3's global layers only**, against llama.cpp on gemma3 4B;
-   tolerance rows for it.
-2. **Run-time opt-in YaRN** (llama.cpp's
+1. **Run-time opt-in YaRN** (llama.cpp's
    `--rope-scaling yarn --rope-scale N --yarn-orig-ctx`), a config key and CLI
    flag, for the extended context Qwen2.5, Qwen3 and SmolLM3 document. Not a
    correctness defect today: both engines run these unscaled by default.
+
+### B-SYNTHETIC-FIXTURE-HELPERS — the oracle tests' shared helpers still have copies (2026-12-07)
+
+`tests/support/llama_fixture.rs` holds `token_text`, `max_abs_diff` and
+`read_oracle_fixture`, which the qwen3 YaRN and gemma3 linear llama.cpp tests
+share. Copies of the same helpers remain, to move onto it: `token_text` in
+`synthetic_gemma4.rs`, `synthetic_lfm3.rs`, `synthetic_deepseek2.rs` and
+`synthetic_deepseek4_llama_cpp.rs`; `max_abs_diff` (or a variant) in
+`synthetic_lfm3.rs`, `synthetic_deepseek2.rs` and
+`synthetic_deepseek4_llama_cpp.rs`; and `synthetic_float_stream.rs`'s `usize`
+variant of the token text. Not compared beyond the names: each needs checking
+that the copy is identical before it moves.
 
 ### B-FLASH-SCORE-SCALE — flash attention takes only the default score scale (2026-12-07)
 

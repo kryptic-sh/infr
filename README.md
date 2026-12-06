@@ -60,7 +60,7 @@ system prompt) is read from the GGUF's own `tokenizer.chat_template`.
 | Qwen2 / Qwen2.5   | `qwen2`           | dense, QKV bias, NEOX rope                                                                                                                                           |
 | Qwen3             | `qwen3`           | dense, QK-norm; YaRN rope scaling (Prism Bonsai) applied, CPU-verified, GPU checks owed                                                                              |
 | Qwen3 MoE         | `qwen3moe`        | softmax router, top-_k_ experts, paged experts                                                                                                                       |
-| Gemma 3           | `gemma3`          | SWA + QK-norm + GeGLU, dual-RoPE; 4B / 12B / 27B (`linear` rope scaling 8) are refused until `B-ROPE-SCALING`                                                        |
+| Gemma 3           | `gemma3`          | SWA + QK-norm + GeGLU, dual-RoPE; `linear` rope scaling (4B / 12B / 27B) applied on the global layers, CPU-verified, GPU checks owed                                 |
 | Gemma 4 (dense)   | `gemma4`          | per-layer head dims, proportional RoPE, V-norm                                                                                                                       |
 | Gemma 4 **E2B**   | `gemma4`          | + per-layer input embeddings / FFN, KV sharing                                                                                                                       |
 | Gemma 4 **MoE**   | `gemma4`          | 26B-A4B: dual FFN (dense GeGLU ∥ 8-of-128 routed), AR                                                                                                                |

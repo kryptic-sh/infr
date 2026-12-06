@@ -2,7 +2,7 @@
 # synthetic_qwen3_yarn_llama_cpp.rs) at the last position of ORACLE_PROMPT, one per
 # vocabulary id.
 # llama.cpp version: 556 (030ebb5)
-# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test -p infr-llama --test synthetic_qwen3_yarn_llama_cpp -- --ignored synthetic_qwen3_yarn_regenerate_llama_cpp_fixture
+# Regenerate: LD_LIBRARY_PATH=<llama.cpp>/build/bin INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test -p infr-llama --test synthetic_qwen3_yarn_llama_cpp -- --ignored synthetic_qwen3_yarn_regenerate_llama_cpp_fixture
 # which runs: llama-debug -m <synthetic gguf> -p <ORACLE_PROMPT as text> --save-logits --logits-output-dir <dir> -ngl 0 -t 2 -ctk f32 -ctv f32 -fa off
 # tokens: 3 11 5 40 27 8 61 14 33 20 47 9 52 36 18 62 25 44 7 30 56 12 39 21
 -1.2895784

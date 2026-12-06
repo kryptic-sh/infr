@@ -35,14 +35,16 @@ The highest-priority work, in this order; everything else below comes after it:
    `gemm.cm8` for the coopmat shape pick to move after the tuning resolve.
 2. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
    supports.
-3. `B-BONSAI-CPU-OPT` with `B108` — the CPU path for every Bonsai / ternary
+3. `B-QWEN38` — Qwen3.8: the 27B on the `qwen35` path, then Flash-Next's new
+   `qwen4_exp` architecture.
+4. `B-BONSAI-CPU-OPT` with `B108` — the CPU path for every Bonsai / ternary
    format, and CPU decode attention at depth, which costs every model.
-4. `B-BONSAI-GPU-OPT` — the Vulkan and Metal kernels for every Bonsai format.
-5. `B-SHORT-TURN-DEPTH` — `attn_partial.comp`'s 2- and 4-row turns at depth (RX
+5. `B-BONSAI-GPU-OPT` — the Vulkan and Metal kernels for every Bonsai format.
+6. `B-SHORT-TURN-DEPTH` — `attn_partial.comp`'s 2- and 4-row turns at depth (RX
    7900 XTX).
-6. `B-AMDWIN-Q4K-GEMV` — the Q4_K decode GEMV's bandwidth under the AMD Windows
+7. `B-AMDWIN-Q4K-GEMV` — the Q4_K decode GEMV's bandwidth under the AMD Windows
    driver (RX 7900 XTX, Raphael).
-7. `B-IMAGE-INPUT` — image input, starting with Gemma 4 E2B / E4B.
+8. `B-IMAGE-INPUT` — image input, starting with Gemma 4 E2B / E4B.
 
 In parallel, in its own worktree: the opt-in kernels for every math feature the
 capability probes detect (`B-NEXTGEN-VULKAN-CAPS` remaining ports, and
@@ -51,6 +53,40 @@ here, compile-checked and `spirv-val`-validated with gating and parity tests,
 off by default, and test and tune them on the real hardware later. Also a
 measurement of `gemv.bf16_dot` / `gemv.subgroup_rotate` on the RX 7900 XTX,
 which reports both.
+
+### B-QWEN38 — Qwen3.8 support (owner, 2026-12-06)
+
+**Kind:** new model support; the owner put it third in the queue. Official
+repos, read on Hugging Face 2026-12-06: `Qwen/Qwen3.8-27B`,
+`Qwen/Qwen3.8-Flash-Next` (each with an FP8 twin) and `Qwen/Qwen3.8-2.4T-A95B`
+(out of reach here, out of scope).
+
+**Qwen3.8-27B is `qwen35`.** Its `config.json` names
+`Qwen3_5ForConditionalGeneration` / `qwen3_5`, and the header of
+`ggml-org/Qwen3.8-27B-GGUF` reads `general.architecture = qwen35` with the
+`qwen35.*` keys infr already loads (64 layers, `n_embd` 5120, full attention
+every 4th layer, DeltaNet between). So it probably runs today; not yet tried.
+Slice 1: pull the Q4_K_M (18.07 GiB, fits the RX 7900 XTX), compare logits with
+llama.cpp on CPU and Vulkan, add tolerance rows, measure against llama.cpp at
+the usual depths, and fix what does not match. The repo also ships `mtp-*`,
+`dflash-*` and `mmproj-*` files: those follow `B-MTP-UNPARK`, the DFlash entry
+and `B-IMAGE-INPUT`.
+
+**Qwen3.8-Flash-Next is a new architecture, `qwen4_exp`.** Its config names
+`Qwen4ExpForConditionalGeneration`: 48 layers, `n_embd` 2560, DeltaNet layers
+with full attention every 4th, 512 routed experts with 10 active, and an
+attention indexer (`indexer_n_heads`, `indexer_kv_heads`, `indexer_head_dim`,
+`indexer_compress_ratio`, `indexer_budget`) that looks like a sparse selection
+in the style of DeepSeek V3.2's lightning indexer, from the key names only, not
+yet compared. The reference is `src/models/qwen4exp.cpp` in `ref/llama.cpp`
+(1,505 lines at `5676dfbe0`). The files are large
+(`unsloth/Qwen3.8-Flash-Next-GGUF` UD-Q2_K_XL 74.12 GiB, UD-Q4_K_XL 103.69 GiB),
+so here it runs through the streaming tiers. That repo also has an `engram`
+directory (BF16, IQ4_NL, Q5_1 and Q8_0 files named `*.gguf_file`, 208.62 GiB
+together) whose role is unknown: find out whether the model needs it before
+planning. Slice 2 is the port, from a plan under `docs/plan/`: the CPU reference
+against llama.cpp first, then Vulkan and Metal through the seam, a tolerance
+row, and `Op::LightningIndexer` reused where the math is the same.
 
 ### B-IMAGE-INPUT — image input on the seam, starting with Gemma 4 (owner, 2026-12-06)
 
@@ -113,6 +149,23 @@ record; what binds this work is below.
 - **Open points from the review:** the image and token limits counted the whole
   conversation, which clients resend every turn; the encoder cache counted input
   bytes but not the rows it holds.
+
+**Gemma 4 preprocessing details**, from the crcbl session's reading of llama.cpp
+(not yet checked here; the steps are infr's, not the crate's):
+
+- Target size: `mtmd_image_preprocessor_dyn_size` with
+  `calc_size_preserved_ratio`, aligned to patch size times merge factor (48),
+  within the token limits above, in f32 arithmetic with `round`, `floor`, `ceil`
+  and a square root. Reproduce it in f32, not f64. A source already at the
+  target size is used as it is.
+- The `2x - 1` scale is inside the vision graph (`ggml_scale_bias` in
+  `models/gemma4v.cpp`), which is why mean and std are 0 and 1: do not normalise
+  twice.
+- EXIF: stb_image ignores it, so the reference comparison uses the stored pixels
+  (`decode_stored`, or the stb JPEG mode). Whether infr should honour
+  orientation in normal use is undecided.
+- llama.cpp's arm64 builds use fast float flags and can differ by about one ulp
+  in normalisation; default x86 builds are exact.
 
 **Verification:** the projector's image embeddings against llama.cpp's
 `mtmd_encode` on the same pixels, then logits on image prompts, each within a
@@ -4142,7 +4195,8 @@ session whose whole cache goes to system RAM. Left and not verified:
   (`a_streamed_spill_is_priced_before_an_automatic_host_tier`) needs
   `systemd-run --user` to limit host memory and skips without it.
 
-PR #110 (Gemma 4 image input) waits on its contributor's rework: B-IMAGE-INPUT.
+PR #110 (Gemma 4 image input) had no answer to the rework request, so the work
+is ours (owner, 2026-12-06): B-IMAGE-INPUT.
 
 Not verified in the follow-ups to PRs 113–116 (one KV format resolver,
 `seam::kv_ladder_fmts`; per-block `head_count_kv`; the eager rope grid): no
@@ -4702,103 +4756,6 @@ bytes of tail slack the Q4_0 decoder reads past a weight's last block (the same
 pattern the existing word-load decoders use); `cancel_on_hangup`, `arm_deadline`
 and `DoneGuard` beyond their call sites; the Metal backend; the CI workflow
 edits.
-
-### B-IMAGE-INPUT — image input for vision models: how it is to be built (2026-11-26)
-
-**Kind:** planned feature, not started and not to be started yet. The owner's
-decision of 2026-11-26: wait for the contributor of PR #110 to do the rework
-described there; only if they decline do we write a plan and build it ourselves.
-
-PR #110 (Gemma 4 image input, an outside contribution) was not taken: its vision
-encoder was a separate CPU forward pass on new dependencies (`gemm`, `image`),
-unverified against a reference. The direction, posted on the PR:
-
-- **The vision encoder and projector run on the seam**, as a graph, so CPU,
-  Vulkan and Metal all run it, it has a CPU reference and tolerance rows, and it
-  sits in the memory budget. No matrix-multiply dependency.
-- **Image files go through `crcbl-image`** (our crate, another repo) behind an
-  optional cargo feature: PNG, JPEG, WebP and BMP decoders written for untrusted
-  input, and `data_url::parse` for the `data:` URI. Requested from the crcbl
-  session on 2026-11-26 and queued there, to ship as one version: a Pillow-style
-  bicubic resize (`resize_pillow`, matching llama.cpp byte for byte on opaque
-  input per that session's check), header-only dimensions with format sniffing,
-  normalised float output (interleaved RGB, `(u8/255 - mean) / std`), EXIF
-  orientation applied by default with an opt-out, and GIF at lowest priority.
-- **For parity with llama.cpp when wiring it in:** make the image opaque before
-  resizing (alpha set to 255, colour unchanged: llama.cpp drops alpha at load),
-  resize with the bicubic filter, and pass the EXIF opt-out so stored pixels are
-  kept. Whether infr should later honour orientation is undecided.
-- **What the PR's review found, which any version must get right:** image spans
-  need non-causal attention and must not be split across prefill chunks
-  (`mtmd_decode_use_non_causal` is true for GEMMA4V); each vision block's output
-  is multiplied by a per-layer scale (`ls_out_w` in `clip.cpp`); embeddings and
-  then logits must be compared with llama.cpp's; only the image rows of the
-  token embedding need replacing, never a host copy of the whole table; KV reuse
-  should not stop at the first image; and limits should not count images the
-  client resends from earlier turns.
-
-- **Corrected against `ref/llama.cpp` at `5676dfbe0` (2026-11-28)**, which
-  supersedes the older readings below where they disagree, and was posted on PR
-  #110 the same day:
-  - The image token limits are 70 and 1120 (`set_limit_image_tokens(70, 1120)`
-    in `tools/mtmd/mtmd-model.cpp`, changed from 40/280 upstream in #28335), so
-    the default ceiling is 1120, not 280.
-  - There is no letterbox: Gemma 4 images are resized straight to the target
-    size (upstream #30922). The "fit and pad" bullet below is out of date.
-  - Causal or not depends on the model: `mtmd_decode_use_non_causal` is true for
-    gemma4v only when `n_embd` is neither 1536 nor 2560, so E2B and E4B decode
-    image spans causally. The larger Gemma 4 models attend bidirectionally on
-    sliding-window layers only (`LLAMA_NON_CAUSAL_TYPE_SWA_ONLY` in
-    `src/models/gemma4.cpp`), and a non-causal span has to fit in one ubatch.
-    The "image spans need non-causal attention" point above holds for those
-    larger models only.
-  - Still true: the per-layer output scale `v.blk.N.out_scale.weight`
-    (`ls_out_w`, applied after the second residual in `build_vit`), and the need
-    for an embeddings-then-logits comparison with llama.cpp.
-  - Suggested scope, as posted: E2B and E4B first (causal), then the larger
-    models with the sliding-window rule.
-- **PR #110's deadline:** the contributor was asked on 2026-11-28 whether they
-  will take the seam rework. With no answer by about 2026-12-05, close the PR
-  with thanks and plan the work here, crediting the contributor and Noxyntious
-  for the parts that carry over.
-- **Gemma 4 preprocessing, as the crcbl session read it from llama.cpp at
-  `57291f2`** (their reading and their runs, not checked here; the first three
-  are infr's steps, not the crate's):
-  - Target size: `mtmd_image_preprocessor_dyn_size` with
-    `calc_size_preserved_ratio`, aligned to patch size times merge factor (48),
-    between 40 and 280 tokens' worth of pixels, in f32 arithmetic with `round`,
-    `floor`, `ceil` and a square root. Reproduce it in f32, not f64.
-  - A source already at the target size is used as it is. Otherwise fit and pad:
-    scale by the smaller ratio, round the new size up, bicubic resize, paste
-    centred on a black canvas of the target size. The black bars are usual
-    (1024x768 becomes 896x672 inside 912x672).
-  - Mean and std are 0 and 1 for Gemma 4; the `2x - 1` scale is inside the
-    vision graph (`ggml_scale_bias` in `models/gemma4v.cpp`). Do not normalise
-    twice. Not checked against a real mmproj file.
-  - The crate's float output is interleaved RGB; llama.cpp's input tensor is
-    planar, so transpose for the encoder.
-  - JPEG will not be bit-identical to llama.cpp: it decodes with stb_image, and
-    `crcbl-image` matches libjpeg-turbo (up to 3 levels apart on llama.cpp's own
-    test image, far more on some subsampled files). PNG and BMP match exactly.
-    So the reference comparison uses PNG input, unless the crate adds an
-    stb-compatible JPEG mode (raised with the owner there).
-  - llama.cpp's arm64 builds use fast float flags, so normalisation can differ
-    by an ulp against those; default x86 builds are exact.
-
-**2026-11-26: `crcbl-image` 0.21.0 is released** (crates.io; version confirmed
-with `cargo search`, the features below are from the crcbl session's release
-note and have not been exercised from infr). It has what the image path needs:
-`format::sniff` and header-only `dimensions`; `jpeg::decode_as_stb_image`
-(bit-exact with stb_image v2.30, which llama.cpp decodes with) and
-`png/webp::decode_stored` (stb ignores EXIF; the plain `decode` applies it);
-`tensor::opaque` (call before resizing); `resize::resize_pillow` with
-`PillowFilter::Bicubic` (a port of llama.cpp's, tested against its fixture);
-`tensor::normalised_rgb` (interleaved RGB, Gemma 4 uses mean 0 and std 1);
-`ImageError::TooMuchWork` bounds JPEG decoding work. The size calculation and
-padding stay on infr's side, and llama.cpp's input tensor is planar. On arm64 a
-llama.cpp built with `-ffp-model=fast` can differ by about one ulp in the float
-stage. The contributor of PR #110 was told on the pull request the same day; the
-rework is theirs unless they decline.
 
 ### B-KQ-FMA-GEMM-UNVERIFIED — `gemm.kq_fma` stays off until it passes the float rows and the prefill is f32 throughout (2026-11-26)
 

@@ -37,9 +37,13 @@ entry it concerns and the line here is deleted.
 
 The highest-priority work, in this order; everything else below comes after it:
 
+**Next, ahead of item 2 (owner, 2026-12-06):** `B-CI-PINS`, the CI slice that
+follows `gemm.cm8`.
+
 1. `B-TUNABLE-KERNEL-SHAPES` — the deferred knobs (see the entry). Slices 1 to
-   3d shipped; `attn_flash_reg.force_br64` waits for a production caller and
-   `gemm.cm8` for the coopmat shape pick to move after the tuning resolve.
+   3d and `gemm.cm8` shipped; what is left waits on other work
+   (`attn_flash_reg.force_br64` on a production caller) or needs a new kernel
+   build, which moved to `B-KERNEL-SHAPE-BUILDS` after the queue.
 2. Plan 23, tolerance by data type — per-op precision descriptors, an emulated
    CPU reference and per-data-type offsets. The owner's order (2026-12-06): it
    lands before any work that measures against tolerance.
@@ -50,20 +54,24 @@ The highest-priority work, in this order; everything else below comes after it:
    layers (refused at load until then).
 5. `B-ROPE-SCALING` opt-in YaRN — run-time YaRN for the extended context
    Qwen2.5, Qwen3 and SmolLM3 document.
-6. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
+6. EXL3 — plan 31 S7, lifted ahead of the rest of plan 31 (owner, 2026-12-06:
+   after the rope and correctness items). It needs only S1's safetensors
+   container, which shipped.
+7. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
    supports.
-7. `B-QWEN38` — Qwen3.8: the 27B on the `qwen35` path, then Flash-Next's new
+8. `B-QWEN38` — Qwen3.8: the 27B on the `qwen35` path, then Flash-Next's new
    `qwen4_exp` architecture.
-8. `B-BONSAI-CPU-OPT` with `B108` — the CPU path for every Bonsai / ternary
+9. `B-BONSAI-CPU-OPT` with `B108` — the CPU path for every Bonsai / ternary
    format, and CPU decode attention at depth, which costs every model.
-9. `B-BONSAI-GPU-OPT` — the Vulkan and Metal kernels for every Bonsai format.
-10. `B-SHORT-TURN-DEPTH` — `attn_partial.comp`'s 2- and 4-row turns at depth (RX
+10. `B-BONSAI-GPU-OPT` — the Vulkan and Metal kernels for every Bonsai format.
+11. `B-SHORT-TURN-DEPTH` — `attn_partial.comp`'s 2- and 4-row turns at depth (RX
     7900 XTX).
-11. `B-AMDWIN-Q4K-GEMV` — the Q4_K decode GEMV's bandwidth under the AMD Windows
+12. `B-AMDWIN-Q4K-GEMV` — the Q4_K decode GEMV's bandwidth under the AMD Windows
     driver (RX 7900 XTX, Raphael).
-12. `B-IMAGE-INPUT` — image input, starting with Gemma 4 E2B / E4B.
-13. `B-IMAGE-GENERATION` — image generation, Bonsai Image first.
-14. `B-MODEL-FORMATS` — formats beyond GGUF (safetensors, FP8, MLX, EXL3).
+13. `B-IMAGE-INPUT` — image input, starting with Gemma 4 E2B / E4B.
+14. `B-IMAGE-GENERATION` — image generation, Bonsai Image first.
+15. `B-MODEL-FORMATS` — the rest of plan 31: more archs as safetensors
+    directories, FP8, NVFP4 / MXFP4, MLX, GPTQ / AWQ.
 
 After the queue, one writer at a time (owner, 2026-12-06): the opt-in kernels
 for every math feature the capability probes detect (`B-NEXTGEN-VULKAN-CAPS`
@@ -1283,7 +1291,76 @@ qualified keys as of `7e755dd1`). Per `AGENTS.md`, kernel shapes, tile
 geometries, split-K/chunking policies, and dispatch thresholds should be tunable
 per hardware rather than hardcoded to one device class.
 
-**Medium priority:**
+**Moved out (2026-12-06):** `attn_decode.{dsw, wg}`, `deltanet_seq.ncol` and
+`rmsnorm_add.wide` each need a new kernel build, not a shape exposure, and are
+in `B-KERNEL-SHAPE-BUILDS`.
+
+**Low priority & doc drift:**
+
+- **The probe's other post-resolve resets are inline** (2026-12-06):
+  `VulkanBackend::new_with` switches `attn_flash.sg_rows`, `attn_flash.coopmat2`
+  and `gemm_f8cm.coopmat2` off with a tuning-report note where the device cannot
+  run them, each as an inline `if` that no unit test reaches. `gemm.cm8`'s reset
+  was moved into `caps::settle_gemm_cm8` and tested; that helper does not fit
+  the others (their conditions read the coopmat2 gate, the fp8 tier or the
+  subgroup operations, not the f16 tile), so they were left as they are. Moving
+  them means one small pure `caps` helper each (or one shared "refuse with
+  reason" shape), each with a test that fails without it.
+- **`attn_flash_reg.force_br64`** — not exposed (2026-12-06): the register-O
+  flash prefill (`Recorder::attention_prefill_flash_reg`, tile picked by
+  `flash_reg_br`) has no production caller; only the recorder's GPU tests run
+  it. A tuning parameter there would change nothing a user runs. Expose it in
+  the same change that routes a production prefill to `attn_flash_reg`.
+
+### B-CI-PINS — pin CI actions by commit, declare the toolchain (owner, 2026-12-06)
+
+**Kind:** CI hardening, queued by the owner right after `gemm.cm8`, following
+what hrdr and hudr did.
+
+- **Pin every `uses:` to the commit its version tag names**, and any container
+  image the workflows run by digest. The release job runs
+  `softprops/action-gh-release` with a `contents: write` token, so a re-pointed
+  upstream tag could reach that credential (hrdr's `7e4e95c1` reasoning).
+- **Dependabot for GitHub Actions only**, weekly, major versions, so the pins
+  are refreshed rather than left to age (hudr's `.github/dependabot.yml`).
+- **`rust-toolchain.toml`** (`stable`, with clippy and rustfmt) and a declared
+  `rust-version`, so local and CI builds name the same toolchain.
+
+**Decided and declined (owner, 2026-12-06):** no Dependabot for Cargo. BCTP
+updates the dependencies on every cut, and this repo ties `Cargo.lock` changes
+to manifest changes; weekly bot PRs would be noise beside that.
+
+### B-EDITION-2024 — move the workspace to Rust edition 2024 (owner, 2026-12-06)
+
+**Kind:** deferred, not queued. hrdr and hudr build on edition 2024; infr is
+on 2021. For a workspace this size it is a migration (`cargo fix --edition`, the
+edition's lint and behaviour changes across every crate, the GPU tests rerun),
+not a one-line edit, so it is its own slice when the owner queues it.
+
+### B-SHADER-INCREMENTAL — compile only the shaders whose inputs changed (2026-12-06)
+
+**Kind:** deferred; issue #101 (closed 2026-12-06) asked for it, and its author
+is publishing their `spv-hoard` tool as a separate crate rather than a pull
+request, so we build it ourselves if we take it up.
+
+Today `crates/infr-vulkan/build.rs` reruns on any change under `shaders/` and
+recompiles every variant with `glslc` (in parallel across cargo's jobs, no
+per-shader cache), so one shader edit, a fresh checkout or `cargo clean` pays
+for the whole set. A content-addressed cache inside the build is the shape
+agreed in #101, with three requirements from its review:
+
+- a key wide enough (or the inputs stored and compared on a hit) that a
+  collision cannot silently return the wrong SPIR-V;
+- the include list taken from `glslc -MD`, not by scanning for `#include`;
+- an unreadable input fails the build rather than hashing as a constant.
+
+Open: where the cache lives so CI can keep it between runs.
+
+### B-KERNEL-SHAPE-BUILDS — shapes that need a new kernel build before they can be tuned (2026-12-06)
+
+**Kind:** performance work, after the priority queue; split out of
+`B-TUNABLE-KERNEL-SHAPES`, where exposing a shape that has only one build would
+change nothing.
 
 - **`attn_decode.{dsw, wg}` are `fixed`, not settable** (2026-12-06): every
   `attn_decode.comp` build reduces a key's dot over the whole 32-lane subgroup
@@ -1303,23 +1380,6 @@ per hardware rather than hardcoded to one device class.
   XTX), a host gate on `head_v % ncol`, and a bit-identity test against the
   `NCOL = 2` build (each column's math is independent of `NCOL`, so they should
   match bit for bit — not yet shown).
-
-**Low priority & doc drift:**
-
-- **The probe's other post-resolve resets are inline** (2026-12-06):
-  `VulkanBackend::new_with` switches `attn_flash.sg_rows`, `attn_flash.coopmat2`
-  and `gemm_f8cm.coopmat2` off with a tuning-report note where the device cannot
-  run them, each as an inline `if` that no unit test reaches. `gemm.cm8`'s reset
-  was moved into `caps::settle_gemm_cm8` and tested; that helper does not fit
-  the others (their conditions read the coopmat2 gate, the fp8 tier or the
-  subgroup operations, not the f16 tile), so they were left as they are. Moving
-  them means one small pure `caps` helper each (or one shared "refuse with
-  reason" shape), each with a test that fails without it.
-- **`attn_flash_reg.force_br64`** — not exposed (2026-12-06): the register-O
-  flash prefill (`Recorder::attention_prefill_flash_reg`, tile picked by
-  `flash_reg_br`) has no production caller; only the recorder's GPU tests run
-  it. A tuning parameter there would change nothing a user runs. Expose it in
-  the same change that routes a production prefill to `attn_flash_reg`.
 - **`rmsnorm_add.wide`** — not exposed (2026-12-06): `rmsnorm.comp` builds
   `-DADD` and `-DWIDE` as mutually exclusive variants, so there is no wide
   `rmsnorm_add` build to choose; the plain decode norm's wide build is already

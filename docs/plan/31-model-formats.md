@@ -2,7 +2,9 @@
 
 **Status:** S1 done (unquantised safetensors directories for `qwen3`); S2a done
 (`qwen2`, and `infr pull` for directories); S2b done (tensor transforms,
-`lfm3`); S0, S2c–S2g and S3–S7 not started. This widens `B-SAFETENSORS-EXL3`
+`lfm3`); S0, S2c–S2g and S3–S7 not started. S7 (EXL3) is lifted ahead of the
+rest: priority queue item 6, after the rope and correctness items (owner,
+2026-12-06); it needs only S1's container. This widens `B-SAFETENSORS-EXL3`
 (owner, 2026-11-26: safetensors first, EXL3 after, and a plan plus a dependency
 policy before either) to the other formats models now ship in (owner,
 2026-12-06: "we will need to add support for other formats as well"). Backlog
@@ -236,8 +238,9 @@ lands.
    sizes, and the Bonsai ternary packs repacked into `PTQ1_0` / `PQ2_0`.
 7. **S6: GPTQ / AWQ**, if wanted after S5 (both are affine int with a group
    scale and zero, so they likely share S5's kernels).
-8. **S7: EXL3**, against ExLlamaV3, reviewing the contributor's fork work
-   (`exl3_dot.comp`, `exl3_hadamard.comp`) rather than starting over.
+8. **S7: EXL3** (built ahead of S2c–S6; see the status), against ExLlamaV3,
+   reviewing the contributor's fork work (`exl3_dot.comp`, `exl3_hadamard.comp`)
+   rather than starting over.
 
 The diffusers directory and the stable-diffusion.cpp layout belong to plan 30.
 They build on S1's container.

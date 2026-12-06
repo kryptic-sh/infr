@@ -2050,15 +2050,29 @@ pub fn attn_rot(cfg: &Config, k_fmt: DType, v_fmt: DType, l: usize) -> Option<At
         return None;
     }
     let hd = attn_rot_head_dim(cfg, l)?;
+    // TEMP DIAG ROT (must not be committed).
+    match std::env::var("INFR_DIAG_ROT").as_deref() {
+        Ok("off") => return None,
+        Ok("swa") if !cfg.is_swa_layer(l) => return None,
+        Ok("full") if cfg.is_swa_layer(l) => return None,
+        Ok(s) if s.starts_with("lt:") && cfg.kv_src_layer(l) >= s[3..].parse::<usize>().unwrap() => {
+            return None
+        }
+        Ok(s) if s.starts_with("only:") && cfg.kv_src_layer(l) != s[5..].parse::<usize>().unwrap() => {
+            return None
+        }
+        _ => {}
+    }
     let quantized = |dt| {
         !matches!(
             dt,
             DType::F32 | DType::F16 | DType::Bf16 | DType::Turbo2 | DType::Turbo3 | DType::Turbo4
         )
     };
+    let side = std::env::var("INFR_DIAG_ROTSIDE").unwrap_or_default();
     Some(AttnRot {
-        k_block: quantized(k_fmt).then(|| attn_rot_k_block(hd)),
-        v_block: quantized(v_fmt).then_some(ATTN_ROT_V_BLOCK),
+        k_block: (quantized(k_fmt) && side != "v").then(|| attn_rot_k_block(hd)),
+        v_block: (quantized(v_fmt) && side != "k").then_some(ATTN_ROT_V_BLOCK),
     })
 }
 

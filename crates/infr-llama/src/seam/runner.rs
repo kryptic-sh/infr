@@ -3274,6 +3274,23 @@ pub(crate) fn generate_dense_backend_bound(
             }
         }
 
+        // TEMP DIAG CUT (must not be committed).
+        let l_end = std::env::var("INFR_DIAG_CUT")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .map_or(l_end, |cut| l_end.min(cut));
+        let diag_l: Option<usize> = std::env::var("INFR_DIAG_TAPL").ok().and_then(|v| v.parse().ok());
+        let diag_p = std::env::var("INFR_DIAG_TAPP").unwrap_or_default();
+        let mut diag_tap: Option<TensorId> = None;
+        let mut diag_tap_w = ne;
+        let mut diag = |g: &mut Graph, l: usize, p: &str, src: TensorId, w: usize| {
+            if diag_l == Some(l) && diag_p == p {
+                let t = g.internal(f32d(batch * w));
+                g.push(Op::Copy { src, src_off: 0, dst: t, dst_off: 0, n: (batch * w) as u32 });
+                diag_tap = Some(t);
+                diag_tap_w = w;
+            }
+        };
         for (l, lw) in lw.iter().enumerate().take(l_end).skip(l_first) {
             // Per-layer dims (gemma4 SWA vs full; uniform for every other model).
             let hd = c.layer_head_dim(l);
@@ -4490,6 +4507,10 @@ pub(crate) fn generate_dense_backend_bound(
                     if let Some(block) = attn_rot(l).and_then(|r| r.v_block) {
                         rotate(&mut g, v, batch * nkv, hd, block);
                     }
+                    diag(&mut g, l, "v", v, kvrow);
+                    if k_write == k {
+                        diag(&mut g, l, "k", k, kvrow);
+                    }
                     g.push(Op::WriteKv {
                         src: k_write,
                         cache: k_cache[l],
@@ -4556,6 +4577,7 @@ pub(crate) fn generate_dense_backend_bound(
                         }
                     }
                     rotate(&mut g, q, batch * nh, hd, block);
+                    diag(&mut g, l, "q", q, nh * hd);
                     g.push(Op::Copy {
                         src: q,
                         src_off: 0,
@@ -4659,9 +4681,11 @@ pub(crate) fn generate_dense_backend_bound(
                     key_bias: None,
                     comp: None,
                 });
+                diag(&mut g, l, "attn", attn, nh * hd);
                 if let Some(block) = attn_rot(l).and_then(|r| r.v_block) {
                     rotate(&mut g, attn, batch * nh, hd, block);
                 }
+                diag(&mut g, l, "attnr", attn, nh * hd);
                 // LFM3: one sigmoid gate per head, projected from the attention input and applied
                 // to that head's output before the o-projection.
                 if let Some(hg) = aw.head_gate {
@@ -5468,6 +5492,16 @@ pub(crate) fn generate_dense_backend_bound(
                     dst: logits,
                     cap: c.final_softcap,
                     n: (c.vocab * logits_rows) as u32,
+                });
+            }
+            // TEMP DIAG TAP (must not be committed): the raw last-row residual over logits[0..ne].
+            if std::env::var("INFR_DIAG_CUT").is_ok() {
+                g.push(Op::Copy {
+                    src: diag_tap.unwrap_or(hidden),
+                    src_off: ((batch - 1) * diag_tap_w) as u32,
+                    dst: logits,
+                    dst_off: 0,
+                    n: diag_tap_w as u32,
                 });
             }
             // GPU-resident sampling: pick the token ON the device so only the 4-byte id crosses
@@ -11719,6 +11753,88 @@ mod tests {
                 "{name}: the graphs checked, of {rows_seen:?} rows, were not a prefill chunk and \
                  a decode step"
             );
+        }
+    }
+
+    /// TEMP repro: synthetic gemma4 with pq2_0m, CPU against Vulkan logits.
+    #[test]
+    #[ignore = "TEMP repro"]
+    fn temp_two_width_rotation_vulkan_repro() {
+        use infr_testkit::gguf::Gemma4Shape;
+        let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+            return;
+        };
+        let prompt: Vec<u32> = (0..40u32).map(|i| (i * 7 + 3) % 60).collect();
+        let shape = |swa: &[bool], shared, n_kv, hd_swa, hd| Gemma4Shape {
+            swa: swa.to_vec(),
+            shared,
+            ne: 64,
+            n_head: 4,
+            n_kv,
+            hd,
+            hd_swa,
+            nff: 64,
+            vocab: 64,
+            window: 4,
+        };
+        let pattern = [true, true, false, true, true, false];
+        for (name, s) in [
+            ("both rotate, shared", shape(&pattern, 3, 2, 64, 128)),
+            ("both rotate, no sharing", shape(&pattern, 0, 2, 64, 128)),
+            ("window only (full 96)", shape(&pattern, 0, 4, 64, 96)),
+            ("full width 128 both kinds", shape(&pattern, 0, 2, 128, 128)),
+        ] {
+            for kv in ["f16", "pq2_0m"] {
+                let (g, cfg) = open_synthetic("temp-repro", &infr_testkit::gguf::gemma4(&s));
+                let mut ec = EngineConfig::default();
+                let dt = infr_core::budget::parse_kv_dtype(kv);
+                ec.kv.type_k = dt;
+                ec.kv.type_k_specified = true;
+                ec.kv.type_v = dt;
+                ec.kv.type_v_specified = true;
+                let logits_on = |be: &dyn infr_core::backend::Backend,
+                                 bind: &crate::seam::BindWeight<'_>| {
+                    let embd = std::sync::OnceLock::new();
+                    let mut logits = Vec::new();
+                    super::generate_dense_backend(
+                        be,
+                        bind,
+                        &g,
+                        &cfg,
+                        &ec,
+                        TokenEmbd::new(&embd, &g),
+                        None,
+                        &prompt,
+                        1,
+                        |_| {},
+                        &mut None,
+                        64,
+                        None,
+                        None,
+                        None,
+                        Some(&mut logits),
+                        None,
+                        None,
+                        None,
+                    )
+                    .expect("generation");
+                    logits
+                };
+                let cpu = infr_cpu::CpuBackend::new();
+                let c = logits_on(&cpu, &crate::seam::cpu_upload_bind(&cpu));
+                let v = {
+                    let _scope = crate::seam::enter_backend_scope(&vk);
+                    let bind = crate::seam::vulkan_moe_binder(&vk, &g, &cfg, &ec, true, 64)
+                        .expect("binder");
+                    logits_on(&vk, &*bind)
+                };
+                let d = c
+                    .iter()
+                    .zip(&v)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0f32, f32::max);
+                println!("REPRO {name} kv {kv}: max |cpu - vulkan| {d:e}");
+            }
         }
     }
 }

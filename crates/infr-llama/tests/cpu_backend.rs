@@ -6681,3 +6681,58 @@ fn pq2_0m_kv_prefill_with_two_head_widths_stays_near_f16_on_vulkan() {
     let path = need_model!(gemma4_e2b(), "gemma-4-E2B");
     pq2_0m_kv_prefill_stays_as_near_f16_as_the_fork(path, true);
 }
+
+#[test]
+#[ignore = "TEMP bisect"]
+fn temp_gemma4_cpu_vs_vulkan_cut() {
+    let mut _tlk = test_serial_lock();
+    let path = need_model!(gemma4_e2b(), "gemma-4-E2B");
+    let dir = std::env::var("INFR_PQ2_0M_FORK_DUMPS").expect("dumps");
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap().to_string();
+    let (tokens, _) =
+        read_llama_debug_dump(&PathBuf::from(&dir).join("f16").join(format!("llamacpp-{stem}.bin")));
+    let w: usize = std::env::var("INFR_DIAG_W").map_or(1536, |s| s.parse().unwrap());
+    let kvs = std::env::var("INFR_DIAG_KV").unwrap_or("f16 pq2_0m".into());
+    for kv in kvs.split(' ') {
+        let model = model_cfg(&path, |c| kv_types(c, kv, kv));
+        let c = model.prefill_logits_cpu(&tokens).expect("cpu");
+        let v = match std::env::var("INFR_DIAG_PERTURB") {
+            Ok(f) => {
+                let key = match f.as_str() {
+                    "f16lin" => "INFR_DIAG_F16LIN",
+                    "q8lin" => "INFR_DIAG_Q8LIN",
+                    _ => "INFR_DIAG_KVSCALE",
+                };
+                std::env::set_var(key, f);
+                let v = model.prefill_logits_cpu(&tokens).expect("cpu perturbed");
+                std::env::remove_var(key);
+                v
+            }
+            Err(_) => model.prefill_logits_vulkan(&tokens).expect("vulkan"),
+        };
+        println!(
+            "KLX {} kv {kv}: KL {:.3e}",
+            std::env::var("INFR_DIAG_ROT").unwrap_or_default(),
+            next_token_kl(&c, &v)
+        );
+        let (c, v) = (&c[..w], &v[..w]);
+        let num: f64 = c.iter().zip(v).map(|(a, b)| f64::from(a - b).powi(2)).sum();
+        let den: f64 = c.iter().map(|a| f64::from(*a).powi(2)).sum();
+        let (mut mi, mut md) = (0, 0f32);
+        for (i, (a, b)) in c.iter().zip(v).enumerate() {
+            if (a - b).abs() > md {
+                (mi, md) = (i, (a - b).abs());
+            }
+        }
+        println!(
+            "CUT {} L{} {} kv {kv}: rel {:.3e}, max |d| {md:.3e} at {mi} (cpu {}, vk {}), norm {:.3e}",
+            std::env::var("INFR_DIAG_CUT").unwrap_or_default(),
+            std::env::var("INFR_DIAG_TAPL").unwrap_or_default(),
+            std::env::var("INFR_DIAG_TAPP").unwrap_or_default(),
+            (num / den).sqrt(),
+            c[mi],
+            v[mi],
+            den.sqrt()
+        );
+    }
+}

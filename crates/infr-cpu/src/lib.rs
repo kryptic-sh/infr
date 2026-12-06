@@ -1839,7 +1839,34 @@ impl CpuBackend {
                     w_off,
                 } => {
                     let (m, in_f, out_f) = (m as usize, in_f as usize, out_f as usize);
-                    let xs = &vals[x.0 as usize];
+                    // TEMP DIAG F16LIN (must not be committed).
+                    let rounded: Vec<f32>;
+                    let xs = if std::env::var("INFR_DIAG_F16LIN").is_ok()
+                        && m > 1
+                        && in_f % 32 == 0
+                        && out_f % 64 == 0
+                    {
+                        rounded = vals[x.0 as usize]
+                            .iter()
+                            .map(|v| half::f16::from_f32(*v).to_f32())
+                            .collect();
+                        &rounded
+                    } else if std::env::var("INFR_DIAG_Q8LIN").is_ok() && m > 1 && in_f % 32 == 0
+                    {
+                        rounded = vals[x.0 as usize]
+                            .chunks(32)
+                            .flat_map(|b| {
+                                let amax = b.iter().fold(0f32, |a, v| a.max(v.abs()));
+                                let d = half::f16::from_f32(amax / 127.0).to_f32();
+                                b.iter()
+                                    .map(move |v| if d == 0.0 { 0.0 } else { (v / d).round() * d })
+                                    .collect::<Vec<_>>()
+                            })
+                            .collect();
+                        &rounded
+                    } else {
+                        &vals[x.0 as usize]
+                    };
                     // Stream the (row-major [out_f, in_f]) weight one row at a time straight from the
                     // mmap, dequantizing inside the dot — no full f32 materialization. GGUF rows are
                     // block-aligned, so each row is an equal `bytes/out_f` slice. Output rows are
@@ -2423,7 +2450,15 @@ impl CpuBackend {
                     pos,
                 } => {
                     let (rows, rs, pos) = (rows as usize, row_stride as usize, pos as usize);
-                    let s = &vals[src.0 as usize];
+                    // TEMP DIAG KVSCALE (must not be committed).
+                    let scaled: Vec<f32>;
+                    let s = match std::env::var("INFR_DIAG_KVSCALE").ok().and_then(|v| v.parse::<f32>().ok()) {
+                        Some(f) => {
+                            scaled = vals[src.0 as usize].iter().map(|x| x * f).collect();
+                            &scaled
+                        }
+                        None => &vals[src.0 as usize],
+                    };
                     // Write the new row(s) straight into the persistent KV buffer — only `rows` rows
                     // touched, not the whole `max_ctx`-sized cache. The cache dtype (f16 to match the
                     // GPU and halve memory, or f32) is read from the graph; cast on write.
@@ -3274,6 +3309,10 @@ impl CpuBackend {
                     n,
                 } => {
                     let (so, dof, n) = (src_off as usize, dst_off as usize, n as usize);
+                    // TEMP DIAG GROW (must not be committed).
+                    if vals[dst.0 as usize].len() < dof + n {
+                        vals[dst.0 as usize].resize(dof + n, 0.0);
+                    }
                     if src.0 == dst.0 {
                         // Aliasing copy within one tensor: a temp is required (can't borrow the
                         // same Vec mutably and immutably). Clone only the read window.

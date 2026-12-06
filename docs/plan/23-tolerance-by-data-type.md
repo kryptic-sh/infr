@@ -1,8 +1,12 @@
 # 23 — GPU tolerance bounds by data type, generated from the CPU
 
 **Status:** in progress: S1 (the op-math report) is done, its inventory in
-`docs/backlog.md` B-OPMATH-MIXED. Started after plan 21 (the CPU perf pass), as
-the owner ordered on 2026-12-01; it comes before plan 22, whose per-format and
+`docs/backlog.md` B-OPMATH-MIXED. Extended on 2026-12-06 with per-op precision
+descriptors and an emulated CPU reference (below). **The owner's order
+(2026-12-06): this plan lands before any work that measures against tolerance**,
+so that work is judged by the new bounds: it is third in the priority queue,
+after the rope refusal and ahead of YaRN, Gemma 3 linear rope, Bonsai, Qwen3.8
+and the optimisation items. It comes before plan 22, whose per-format and
 per-model precision work it feeds.
 
 ## Why
@@ -89,6 +93,69 @@ int8 reads as mixed by construction; S5 decides whether the router counts toward
 a test fails any entry whose run no longer mixes or no longer fails, so entries
 leave when the path is fixed.
 
+## Extension (2026-12-06): per-op precision and an emulated reference
+
+The owner asked for tolerance measured as offsets: how far each kernel's own
+data types put it from the CPU reference. A review of the gates on 2026-12-06
+found where today's rows are weak:
+
+- **A regression inside the margin is invisible.** One device or configuration
+  sets a row, so the others get up to about 19× headroom (Qwen3-1.7B's Int8 KL
+  bound 0.16 was set by an `INFR_NO_COOPMAT=1` run at 7.99e-2; the Intel iGPU
+  measures 8.55e-3).
+- **Coarse rows catch only gross bugs:** the Int8 rows are "gross bugs only",
+  gemma-3's rows are smoke checks, and planted bugs (c), (d) and (d1) are
+  recorded misses.
+- **Data-type changes are unnamed.** The GPU int8 quantizer stores its block
+  scale and sum in f16 (`quant_q8.comp`), attention reads an f16 Q, coopmat
+  attention stores scores in f16, and KvQ8 quantizes the f16 RoPE output on the
+  GPU but f32 on the CPU; each moves a measurement inside "Float" or "Int8" with
+  nothing naming why.
+- **The existing simulation is too coarse:** `linear_tap::ActSim` uses an f32
+  scale, is per dtype rather than per op, is a thread-local, and runs only for
+  quantized-weight Linears.
+
+**The design:**
+
+1. **Each kernel declares its precision** where it is chosen (`Recorder::math`):
+   activation rounding (none, f16, bf16, or int8 with its block size, f16 scale,
+   rounding rule and variant), weight operand, accumulator, intermediate stores
+   (S/P in f16, `store_f16`), attention inputs (f16 Q) and KV format. The
+   op-math report gains the graph op index (today `OpMathLog::dispatched` keeps
+   per-kind tags with no op index), so a run reports the precision of every op.
+2. **The CPU reference emulates it per op**, keyed by op index from the GPU
+   run's report. The int8 emulation is the GPU quantizer bit for bit (f16
+   `dact`/`sact`, `f16_read_ceil`, the HI/LO variants), testable since plan 24
+   S4 made the quantizers deterministic.
+3. **Two measurements:**
+   - **GPU against the emulated reference.** Per op this is gated near-ulp and
+     catches kernel bugs that hide inside today's wide rows. Per whole model it
+     is not near-ulp (a last-bit difference flips quantizer codes and expert
+     choices, and flips grow with depth), so it is bounded by the emulated
+     reference's own noise floor times a fixed multiple, the general form of the
+     path-precision floor decided for the 2-bit KV cache on 2026-12-06
+     (`B-PQ2_0M-BOUNDS`).
+   - **The emulated reference against the f32 reference:** the offset, the
+     accuracy cost of each data type, reported per op, model and path.
+4. **Offsets have a budget per data type**, anchored on the f32 reference.
+   Without one, any precision downgrade would arrive with its own emulation and
+   pass. The rule that a mixed phase fails stays.
+5. **The CPU fast paths use the same mechanism.** CPU production int8 against
+   the reference emulating its quantizer is near-ulp per op (3.3e-7 measured,
+   `docs/cpu-activations.md`) and fully deterministic at model level, so the
+   machinery is proven there first, in CI, without a GPU.
+
+**What it cannot capture:** summation order, subgroup and shared-memory
+reductions, fma contraction, driver transcendentals (plan 24 S3, S5, S8), f16
+overflow and flushed subnormals in coopmat GEMMs, and fused ops that do not
+declare their intermediate precision.
+
+**Risks:** an emulator that shares a bug with the kernel (mitigated by the f32
+anchor, emulators written from the spec, and known-answer tests); a kernel whose
+precision changes while its descriptor does not (S4's per-op near-ulp test makes
+that fail); the CPU cost of a reference run per precision profile (the refcache
+key gains the profile).
+
 ## Gaps found since (2026-12-01)
 
 - **The F32 class needs a floor.** It has no rounding to simulate, so its
@@ -101,14 +168,21 @@ leave when the path is fixed.
 
 ## Slices, in order
 
-| #   | Slice                                                                                                                                                                                                                                                        | Verified by                                                                                      |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
-| S1  | Op-math report: tag every Vulkan dispatch with the data type it computed in where the kernel is chosen; per phase, the set of tags, the effective class and a `mixed` flag, on the run results and in the gate's and `infr tune check`'s output. Report only | a float run reports no int8; a known mixed config reports mixed; a planted mis-tag goes red      |
-| S2  | CPU simulation of each class: f16 operand rounding and KV8 quantization beside the existing int8 activation simulation                                                                                                                                       | unit tests against hand-computed roundings; the simulation off is bit-identical to the reference |
-| S3  | The bound generator: per model, prompt (short and 16K) and phase, the simulated distance per class, written to the generated bounds file with its inputs recorded                                                                                            | a test that the file matches its recorded inputs                                                 |
-| S4  | Shadow pass: class verdicts beside today's rows on every device we have; every failure filed in the backlog as a ranked defect (by ratio over the bound, deep first, by device count, consistent paths before known mixed ones)                              | runs on the RX 7900 XTX, the Raphael iGPU (both drivers), the RX 9060 XT, the Xe1 and the MX550  |
-| S5  | Known-defects list                                                                                                                                                                                                                                           | its staleness test                                                                               |
-| S6  | Switch over: the class bounds become the gate; `TABLE`, `DEEP_TABLE` and their per-row fields go, a model registry replaces "which rows exist"; docs rewritten; planted bugs re-run on each device and still red                                             | the full gate, every planted bug red on every device                                             |
+| #   | Slice                                                                                                                                                                                     | Verified by                                                                                                                                       |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S1  | Op-math report: every Vulkan dispatch tagged with the data type it computed in; per phase the tags, effective class and `mixed` flag. Report only. **Done.**                              | a float run reports no int8; a known mixed config reports mixed; a planted mis-tag goes red                                                       |
+| S2  | Per-op precision descriptor in `infr_core::op_math` (activation rounding, weight operand, accumulator, stores, attention inputs, KV format) and the op index in the dispatch tag          | a planted mis-tag goes red; the `untagged` lint covers the descriptor                                                                             |
+| S3  | CPU emulation per op in reference mode: f16 / bf16 operands, the exact GPU int8 quantizer, f16 Q, KV rounding before quantizing, attention S/P; replaces the thread-local `ActSim`        | emulation off is bit-identical to the reference; hand-computed roundings; GPU `quant_q8` codes, `dact` and `sact` equal the CPU emulation exactly |
+| S4  | CPU proving ground in CI: CPU production int8 against the reference emulating it, on a synthetic quantized model                                                                          | the distance falls by orders of magnitude; a planted bug today's derived bound misses goes red                                                    |
+| S5  | Per-op GPU gate: a kernel → descriptor table, each GPU kernel held near-ulp to its emulation on its own inputs, and a test that every kernel has a case; replaces the ad hoc host mirrors | a kernel declared F32 that runs coopmat fails; a shader precision change without a descriptor change fails                                        |
+| S6  | Offset report per model, prompt (short and 16K), phase and data type, written to a generated file with its inputs recorded, and checked against per-data-type budgets                     | a test that the file matches its inputs; an offset over budget fails                                                                              |
+| S7  | Shadow whole-model gate: GPU against the emulated reference, bound = emulated noise floor × a fixed multiple, beside today's rows on every device; every failure filed as a ranked defect | runs on the RX 7900 XTX, the Raphael iGPU (both drivers), the RX 9060 XT, the Xe1 and the MX550                                                   |
+| S8  | Known-defects list                                                                                                                                                                        | its staleness test                                                                                                                                |
+| S9  | Switch over: the new gate replaces `TABLE` and `DEEP_TABLE`; a model registry replaces "which rows exist"; docs rewritten; planted bugs re-run on each device and still red               | the full gate, every planted bug red on every device                                                                                              |
+
+S7 needs the other machines; the slices before it run here. Work that measures
+against tolerance and lands before S9 is judged by the shadow gate as well as
+today's rows.
 
 ## Expected findings (to confirm in S4)
 

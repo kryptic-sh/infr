@@ -35,27 +35,30 @@ The highest-priority work, in this order; everything else below comes after it:
    `gemm.cm8` for the coopmat shape pick to move after the tuning resolve.
 2. `B-ROPE-SCALING` refusal — refuse at load every declared rope scaling and
    rope tensor infr does not apply, on every arch (in progress).
-3. `B-ROPE-SCALING` YaRN — one shared YaRN path for every arch: Prism's qwen3
+3. Plan 23, tolerance by data type — per-op precision descriptors, an emulated
+   CPU reference and per-data-type offsets. The owner's order (2026-12-06): it
+   lands before any work that measures against tolerance.
+4. `B-ROPE-SCALING` YaRN — one shared YaRN path for every arch: Prism's qwen3
    Bonsai-1.7B / 8B / Ternary-Bonsai-8B declare it (wrong at every length
    today); DeepSeek's folded in.
-4. `B-ROPE-SCALING` linear — `linear` factor 8 on gemma3 4B / 12B / 27B's global
+5. `B-ROPE-SCALING` linear — `linear` factor 8 on gemma3 4B / 12B / 27B's global
    layers (wrong at every length today).
-5. `B-ROPE-SCALING` opt-in YaRN — run-time YaRN for the extended context
+6. `B-ROPE-SCALING` opt-in YaRN — run-time YaRN for the extended context
    Qwen2.5, Qwen3 and SmolLM3 document.
-6. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
+7. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
    supports.
-7. `B-QWEN38` — Qwen3.8: the 27B on the `qwen35` path, then Flash-Next's new
+8. `B-QWEN38` — Qwen3.8: the 27B on the `qwen35` path, then Flash-Next's new
    `qwen4_exp` architecture.
-8. `B-BONSAI-CPU-OPT` with `B108` — the CPU path for every Bonsai / ternary
+9. `B-BONSAI-CPU-OPT` with `B108` — the CPU path for every Bonsai / ternary
    format, and CPU decode attention at depth, which costs every model.
-9. `B-BONSAI-GPU-OPT` — the Vulkan and Metal kernels for every Bonsai format.
-10. `B-SHORT-TURN-DEPTH` — `attn_partial.comp`'s 2- and 4-row turns at depth (RX
+10. `B-BONSAI-GPU-OPT` — the Vulkan and Metal kernels for every Bonsai format.
+11. `B-SHORT-TURN-DEPTH` — `attn_partial.comp`'s 2- and 4-row turns at depth (RX
     7900 XTX).
-11. `B-AMDWIN-Q4K-GEMV` — the Q4_K decode GEMV's bandwidth under the AMD Windows
+12. `B-AMDWIN-Q4K-GEMV` — the Q4_K decode GEMV's bandwidth under the AMD Windows
     driver (RX 7900 XTX, Raphael).
-12. `B-IMAGE-INPUT` — image input, starting with Gemma 4 E2B / E4B.
-13. `B-IMAGE-GENERATION` — image generation, Bonsai Image first.
-14. `B-MODEL-FORMATS` — formats beyond GGUF (safetensors, FP8, MLX, EXL3).
+13. `B-IMAGE-INPUT` — image input, starting with Gemma 4 E2B / E4B.
+14. `B-IMAGE-GENERATION` — image generation, Bonsai Image first.
+15. `B-MODEL-FORMATS` — formats beyond GGUF (safetensors, FP8, MLX, EXL3).
 
 In parallel, in its own worktree: the opt-in kernels for every math feature the
 capability probes detect (`B-NEXTGEN-VULKAN-CAPS` remaining ports, and

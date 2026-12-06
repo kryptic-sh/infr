@@ -36,8 +36,8 @@ run yet.
 The first target is **Bonsai Image**: Prism's ternary-trained **FLUX.2 Klein
 4B**. Its `model_index.json` names the parts:
 
-- `Flux2KleinPipeline`, a distilled model run for 4 steps at CFG 1.0 (from the
-  community GGUF's usage line);
+- `Flux2KleinPipeline`, distilled (`is_distilled: true`); its step count and CFG
+  scale are to be read from the official model card in S0;
 - text encoder `Qwen3ForCausalLM`, a Qwen3-4B, which is an arch infr already
   runs;
 - denoiser `Flux2Transformer2DModel`, an MMDiT with double and single blocks;
@@ -51,15 +51,12 @@ The first target is **Bonsai Image**: Prism's ternary-trained **FLUX.2 Klein
 - MLX 2-bit / 1-bit packs for Apple;
 - gemlite INT2 / INT1 packs with an HQQ 4-bit text encoder, for CUDA.
 
-The only GGUFs are community conversions for stable-diffusion.cpp, holding the
-denoiser only, renamed to Black Forest Labs' layout:
-
-- `Aatricks/bonsai-image-ternary-4B-FLUX2-klein-GGUF` (Q2_K, 1.27 GiB);
-- `unsloth/FLUX.2-klein-4B-GGUF` for the base model.
-
-That converter notes that ggml's `TQ1_0` / `TQ2_0` lose quality on Bonsai: their
-scale covers 256 weights and Bonsai's were trained per 128 (`manifest.json` says
-"ternary g128").
+GGUFs exist only for the base FLUX.2 Klein (`unsloth/FLUX.2-klein-4B-GGUF`, in
+stable-diffusion.cpp's layout with Black Forest Labs' tensor names). A Bonsai
+Image GGUF from an individual uploader exists and is not used: files come only
+from official or reputable sources (owner, 2026-12-06). Its author notes that
+ggml's `TQ1_0` / `TQ2_0` lose quality on Bonsai: their scale covers 256 weights
+and Bonsai's were trained per 128 (`manifest.json` says "ternary g128").
 
 **The plan for formats:**
 
@@ -68,8 +65,8 @@ scale covers 256 weights and Bonsai's were trained per 128 (`manifest.json` says
   scale, so the conversion should be lossless. That is an inference from the
   layouts. S1 checks it: every weight in a block must be `−d`, `0` or `+d`, and
   the converter refuses a block that is not.
-- **Loading stable-diffusion.cpp's GGUF layout** for the denoiser, so the
-  community files run too.
+- **Loading stable-diffusion.cpp's GGUF layout** for the denoiser, so the base
+  model's files from unsloth run too.
 - Reading the MLX and gemlite packs directly is declined: a third format family
   for no gain over the converter.
 
@@ -138,10 +135,9 @@ tokenises input images too.
 
 1. **S0: reference and files.** A Python reference on this box for Bonsai Image
    (diffusers, from the unpacked repo) and stable-diffusion.cpp. Pull the
-   unpacked repo, check free space first (16 GB), and the community Q2_K GGUF.
-   Fix a seed, a prompt and a step count whose intermediate tensors can be
-   dumped: text-encoder output, the denoiser output at step 0, the final latents
-   and the image.
+   unpacked repo, check free space first (16 GB). Fix a seed, a prompt and a
+   step count whose intermediate tensors can be dumped: text-encoder output, the
+   denoiser output at step 0, the final latents and the image.
 2. **S1: the converter.** Safetensors to GGUF for the denoiser and the VAE, with
    ternary blocks in `PTQ1_0` / `PQ2_0`, refusing any block that is not ternary.
    A test that every converted block decodes back to the FP16 source bit for

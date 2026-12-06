@@ -12,6 +12,10 @@
   one a result came from, and run GPU workloads serially.
 - Prefer cached small models. Downloading a model to test with is allowed while
   disk space lasts; check the free space and the file size first.
+- Use model files only from official or reputable sources: the model's own
+  publisher, `ggml-org`, `unsloth`, `lmstudio-community`, `mlx-community`. Never
+  an individual's re-upload, merge or fine-tune, to keep malware out. Never load
+  pickle files (`.bin`, `.pt`, `.pth`, `.ckpt`) or run code a model repo ships.
 
 ## Branch and delivery
 

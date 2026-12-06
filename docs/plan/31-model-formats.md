@@ -80,6 +80,13 @@ never done silently at load.
 
 ## Verification
 
+Model files come only from official or reputable sources: the model's own
+publisher (`Qwen/`, `google/`, `prism-ml/`, ...), `ggml-org`, `unsloth`,
+`lmstudio-community` and `mlx-community`, never an individual's re-upload or
+merge (owner, 2026-12-06). Only formats that hold data, not code, are read: no
+pickle (`.bin`, `.pt`, `.pth`, `.ckpt`), and no `trust_remote_code` or other
+code a repo ships is ever run.
+
 While a format is being built, it is worked on with small samples: synthetic
 files the tests write, and the smallest real model that uses the format (owner,
 2026-12-06). Once a format works, it is tested on bigger files too (larger

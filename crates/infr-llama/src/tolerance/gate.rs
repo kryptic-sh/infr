@@ -1447,6 +1447,7 @@ mod tests {
             routing: None,
             chunk_starts,
             op_math: None,
+            shape: crate::seam::GraphShape::default(),
         };
         let line = tail_without_boundary("gpu", 0, &run(100..120, vec![0, 64]));
         assert!(line.is_some_and(|l| l.contains("100") && l.contains("119")));

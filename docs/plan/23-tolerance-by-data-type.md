@@ -1,13 +1,15 @@
 # 23 — GPU tolerance bounds by data type, generated from the CPU
 
-**Status:** in progress: S1 (the op-math report) and S2 (the per-op precision
-descriptor) are done, S1's inventory in `docs/backlog.md` B-OPMATH-MIXED.
-Extended on 2026-12-06 with per-op precision descriptors and an emulated CPU
-reference (below). **The owner's order (2026-12-06): this plan lands before any
-work that measures against tolerance**, so that work is judged by the new
-bounds: it is second in the priority queue, after the rope refusal (shipped) and
-ahead of YaRN, Gemma 3 linear rope, Bonsai, Qwen3.8 and the optimisation items.
-It comes before plan 22, whose per-format and per-model precision work it feeds.
+**Status:** in progress: S1 (the op-math report), S2 (the per-op precision
+descriptor), S3a (the host roundings) and S3b (the emulated reference's Linears,
+MoE parts and KV stores) are done, S1's inventory in `docs/backlog.md`
+B-OPMATH-MIXED. Extended on 2026-12-06 with per-op precision descriptors and an
+emulated CPU reference (below). **The owner's order (2026-12-06): this plan
+lands before any work that measures against tolerance**, so that work is judged
+by the new bounds: it is second in the priority queue, after the rope refusal
+(shipped) and ahead of YaRN, Gemma 3 linear rope, Bonsai, Qwen3.8 and the
+optimisation items. It comes before plan 22, whose per-format and per-model
+precision work it feeds.
 
 ## Why
 
@@ -184,8 +186,8 @@ key gains the profile).
 - **Where it runs.** The pure transforms live in `infr_core::emulate`, where the
   CPU backend and the GPU parity tests both reach them. The CPU backend gains a
   reference mode that emulates (`CpuBackend::reference_emulating`), at the spot
-  the reference `Op::Linear` arm takes `linear_tap::ActSim` today, reusing the
-  CPU's weight decode, dots, attention and `kvquant`; it keys lookups by the
+  the reference `Op::Linear` arm took `linear_tap::ActSim` before it, reusing
+  the CPU's weight decode, dots, attention and `kvquant`; it keys lookups by the
   phase the runner sets (`Backend::op_phase`), since a prefill and a decode
   graph can share a graph id.
 - **Selection.** `Emulation::from_report` builds the table from a GPU run's
@@ -203,12 +205,12 @@ key gains the profile).
   probabilities. `ActSim` becomes a candidate-quantizer kind inside the
   emulation and its thread-local goes.
 
-| #   | Slice                                                                                                                                                                                                                                        | Verified by                                                                                                                                                                                                                                                              |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| S3a | `infr_core::emulate`: f16/bf16 rounding, `f16_ceil`/`f16_read_ceil`, every GPU int8 quantizer. Pure functions, no integration.                                                                                                               | hand-computed known answers; the GPU's `quant_q8` (plain, outlier, two-code) and `quant_q8_row` outputs equal the emulation on Vulkan0, sums within a reordered sum's rounding; the fused GEMV's quantizer writes no output of its own, so S5's per-kernel test holds it |
-| S3b | The table and its refusals, graph-shape pinning, the CPU reference emulating Linear (float weights too), MoE parts and `WriteKv`; `ActSim` folded in, `cpu_act_quant` migrated; `quant_kv` codes held to `kvquant` on the f16-rounded source | emulation off and an all-F32 table bit-identical to today's reference; the fused-shape reference bit-identical to the unfused one; a planted descriptor flip moves the output                                                                                            |
-| S3c | The min term against `sact`, attention (Q, K/V, S, P) and MLA. Adds the two descriptor fields it needs, with their checks: whether an int8 kernel's min term reads `sact` or sums the activation itself, and a flash kernel's KV tile width  | known answers; a planted flip in attention moves the output                                                                                                                                                                                                              |
-| S3d | The seam and the gate: an emulated reference from a GPU run's report, the reference cache key, and a measurement on Qwen3-0.6B and gemma-3-1b of emulated-vs-GPU against f32-vs-GPU, raw figures recorded                                    | the recorded figures; the XTX coopmat bias named beside them                                                                                                                                                                                                             |
+| #   | Slice                                                                                                                                                                                                                                                                                                                 | Verified by                                                                                                                                                                                                                                                              |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| S3a | `infr_core::emulate`: f16/bf16 rounding, `f16_ceil`/`f16_read_ceil`, every GPU int8 quantizer. Pure functions, no integration. **Done.**                                                                                                                                                                              | hand-computed known answers; the GPU's `quant_q8` (plain, outlier, two-code) and `quant_q8_row` outputs equal the emulation on Vulkan0, sums within a reordered sum's rounding; the fused GEMV's quantizer writes no output of its own, so S5's per-kernel test holds it |
+| S3b | The table and its refusals, graph-shape pinning, the CPU reference emulating Linear (float weights too), MoE parts and `WriteKv`; `ActSim` folded in, `cpu_act_quant` migrated; `quant_kv` codes held to `kvquant` on the f16-rounded source. **Done** (`docs/backlog.md`, B-EMULATION-S3B-GAPS, says what it leaves) | emulation off and an all-F32 table bit-identical to today's reference; the fused-shape reference bit-identical to the unfused one; a planted descriptor flip moves the output                                                                                            |
+| S3c | The min term against `sact`, attention (Q, K/V, S, P) and MLA. Adds the two descriptor fields it needs, with their checks: whether an int8 kernel's min term reads `sact` or sums the activation itself, and a flash kernel's KV tile width                                                                           | known answers; a planted flip in attention moves the output                                                                                                                                                                                                              |
+| S3d | The seam and the gate: an emulated reference from a GPU run's report, the reference cache key, and a measurement on Qwen3-0.6B and gemma-3-1b of emulated-vs-GPU against f32-vs-GPU, raw figures recorded                                                                                                             | the recorded figures; the XTX coopmat bias named beside them                                                                                                                                                                                                             |
 
 ## Gaps found since (2026-12-01)
 

@@ -25,6 +25,7 @@ mod prefill;
 pub mod turbo;
 
 mod dequant_row;
+pub mod emulation;
 mod kernels;
 mod moe;
 mod quant;
@@ -32,12 +33,14 @@ mod recycle;
 mod repack;
 mod simd;
 
+use emulation::LinearEmu;
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities, GraphPlan, Plan};
 use infr_core::config::Config;
 use infr_core::error::Result;
 use infr_core::exec::Provision;
 use infr_core::graph::{Activation, AttnMask, Graph, Op};
 use infr_core::math;
+use infr_core::op_math::Part;
 use infr_core::tensor::{DType, TensorId};
 use infr_gguf::dequant::dequant_block;
 use infr_gguf::TensorBytes;
@@ -340,6 +343,16 @@ pub struct CpuBackend {
     /// This backend's identity for the per-op hash tap (`debug.cpu_op_hash`, [`op_hash`]): its
     /// backend ordinal and the number of the next graph it records.
     op_hash: op_hash::TapCounter,
+    /// The emulated reference's roundings ([`Self::reference_emulating`]); `None` for every other
+    /// backend.
+    emulation: Option<Arc<emulation::Emulation>>,
+    /// What [`Backend::capabilities`] reports as `combined_gu`: pinned by
+    /// [`Self::reference_emulating`] to the emulated GPU's, so the runner fuses gate and up the
+    /// way that GPU's graphs did.
+    combined_gu: bool,
+    /// The phase [`Backend::op_phase`] last set, which the emulation's table is keyed by:
+    /// `false` prefill, `true` decode.
+    decode_phase: std::sync::atomic::AtomicBool,
     /// A test's deliberate fault: `Op::MoeFfn` reads a bank held whole at twice its expert
     /// stride, so its upper experts slice past the bank's end inside the pool's tasks.
     #[cfg(test)]
@@ -402,6 +415,9 @@ impl CpuBackend {
             cfg,
             attn_query_block: ATTN_QUERY_BLOCK,
             op_hash: op_hash::TapCounter::default(),
+            emulation: None,
+            combined_gu: false,
+            decode_phase: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             double_whole_bank_stride: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
@@ -444,6 +460,23 @@ impl CpuBackend {
         let mut cfg = (*cfg).clone();
         cfg.kernels.cpu.reference = true;
         Self::new_with(Arc::new(cfg))
+    }
+
+    /// [`Self::reference_with`] computing what a GPU run declared it computed: each op's
+    /// activations, weights and KV store sources rounded as `emulation` says
+    /// ([`emulation::Emulation`]). `combined_gu` is the emulated GPU's
+    /// [`Capabilities::combined_gu`], which this backend reports so the runner builds the graphs
+    /// that GPU ran. A graph op the table has no entry for makes `execute` fail.
+    pub fn reference_emulating(
+        cfg: Arc<Config>,
+        emulation: Arc<emulation::Emulation>,
+        combined_gu: bool,
+    ) -> Self {
+        Self {
+            emulation: Some(emulation),
+            combined_gu,
+            ..Self::reference_with(cfg)
+        }
     }
 
     /// Drop the spin pool and its threads; the next [`Backend::execute`] that needs one builds a
@@ -1425,7 +1458,7 @@ impl Backend for CpuBackend {
             // The interpreter reads the baked `pos`/`kv_len` from the graph ops, so the decode graph
             // must be rebuilt per token — no record-once replay.
             decode_replay: false,
-            combined_gu: false,
+            combined_gu: self.combined_gu,
             embed_gather: true,
             gpu_sample: true,
             argmax_rows: true,
@@ -1485,6 +1518,14 @@ impl Backend for CpuBackend {
 
     fn sync(&self) -> Result<()> {
         Ok(())
+    }
+
+    /// Kept for the emulated reference, whose table is keyed by phase.
+    fn op_phase(&self, phase: infr_core::op_math::Phase) {
+        self.decode_phase.store(
+            phase == infr_core::op_math::Phase::Decode,
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     /// The arena the first paged buffer among `weights` reads from: a model's paged weights all
@@ -1588,6 +1629,51 @@ impl CpuBackend {
         // around its untimed warmup still got that forward in the table.
         let prof_ops = infr_core::prof::enabled(&self.cfg.prof);
         let reference = self.cfg.kernels.cpu.reference;
+        // The emulated reference's table, read at this graph's phase and id; a graph whose ops
+        // the table does not file is refused here, before anything runs.
+        let emu = match &self.emulation {
+            Some(e) => {
+                let phase = if self.decode_phase.load(std::sync::atomic::Ordering::Relaxed) {
+                    infr_core::op_math::Phase::Decode
+                } else {
+                    infr_core::op_math::Phase::Prefill
+                };
+                let id = e
+                    .check_graph(phase, g)
+                    .map_err(|m| infr_core::error::Error::Backend(format!("cpu backend: {m}")))?;
+                Some((e.as_ref(), phase, id))
+            }
+            None => None,
+        };
+        // A part of an op the table holds no precision for is refused where it would be computed:
+        // the GPU run never computed it, or computed it without saying how.
+        let linear_emu = |op_idx: usize, part: Part| -> Result<LinearEmu> {
+            let Some((e, phase, id)) = emu else {
+                return Ok(LinearEmu::F32);
+            };
+            e.linear(phase, id, op_idx as u32, part).ok_or_else(|| {
+                infr_core::error::Error::Backend(format!(
+                    "cpu backend: the emulated GPU run filed no {part:?} for {phase:?} op \
+                     {op_idx} of graph {id:016x}"
+                ))
+            })
+        };
+        // The routed-expert and router arms decode their weights to f32 with no hook for a
+        // rounding, so an emulation that asks for one there is refused rather than skipped.
+        let moe_emu = |op_idx: usize, part: Part| -> Result<LinearEmu> {
+            let l = linear_emu(op_idx, part)?;
+            if l.weight != infr_core::op_math::Round::None {
+                return Err(infr_core::error::Error::Backend(format!(
+                    "cpu backend: emulation: {part:?} weights rounded to {:?} at op {op_idx}: \
+                     the expert and router decode does not emulate a weight rounding",
+                    l.weight
+                )));
+            }
+            Ok(l)
+        };
+        let emu_err = |e: infr_core::emulate::Unsupported| {
+            infr_core::error::Error::Backend(format!("cpu backend: emulation: {e}"))
+        };
         let moe_counts = self.cfg.debug.moe_counts;
         let moe_counts_dump = self.cfg.debug.moe_counts_dump;
         // Labeled with the shared grammar (`infr_core::prof::op_label`), so a cpu-vs-GPU
@@ -1865,15 +1951,20 @@ impl CpuBackend {
                     // the int8-activation kernels below carry ~4e-3 relative error, which flips
                     // greedy tokens at Q2_K. The float dtypes already take an exact dot, so they
                     // stay on their (identical, faster) production arms.
-                    if reference && !matches!(dt, DType::F32 | DType::F16 | DType::Bf16) {
-                        // A test's simulated activation quantizer (`linear_tap::simulate`).
-                        let sim_xs: Option<Vec<f32>> = linear_tap::simulated(dt, in_f)
-                            .map(|sim| xs.chunks(in_f).flat_map(|r| sim.round_trip(r)).collect());
-                        let xd: &[f32] = sim_xs.as_deref().unwrap_or(xs);
+                    // An emulated reference (`CpuBackend::reference_emulating`) takes this arm for
+                    // every dtype its table rounds anything for.
+                    let lemu = linear_emu(op_idx, Part::Whole)?;
+                    if reference
+                        && (!matches!(dt, DType::F32 | DType::F16 | DType::Bf16)
+                            || !lemu.is_identity(dt))
+                    {
+                        let emu_xs = lemu.activations(dt, in_f, xs).map_err(emu_err)?;
+                        let xd: &[f32] = emu_xs.as_deref().unwrap_or(xs);
                         let mut out_t = rc.zeroed(out_f * m);
                         self.pool().for_chunks_mut(&mut out_t, m, 8, &|o, chunk| {
                             let row = &wbytes[o * bpr..o * bpr + bpr];
-                            let wf = bytes_to_f32(row, dt);
+                            let mut wf = bytes_to_f32(row, dt);
+                            lemu.round_weights(&mut wf);
                             for r in 0..m {
                                 chunk[r] = dots.dot(&wf, &xd[r * in_f..r * in_f + in_f]);
                             }
@@ -2422,7 +2513,22 @@ impl CpuBackend {
                     pos,
                 } => {
                     let (rows, rs, pos) = (rows as usize, row_stride as usize, pos as usize);
-                    let s = &vals[src.0 as usize];
+                    // The emulated reference stores the source as the GPU's store read it: the
+                    // f16 a fused RoPE wrote, say, rather than the f32 this graph holds.
+                    let kv_round = emu.map_or(infr_core::op_math::Round::None, |(e, phase, id)| {
+                        e.kv_source(phase, id, op_idx as u32)
+                    });
+                    let rounded: Vec<f32>;
+                    let s: &[f32] = match kv_round {
+                        infr_core::op_math::Round::None => &vals[src.0 as usize],
+                        r => {
+                            rounded = vals[src.0 as usize]
+                                .iter()
+                                .map(|&v| infr_core::emulate::round(r, v))
+                                .collect();
+                            &rounded
+                        }
+                    };
                     // Write the new row(s) straight into the persistent KV buffer — only `rows` rows
                     // touched, not the whole `max_ctx`-sized cache. The cache dtype (f16 to match the
                     // GPU and halve memory, or f32) is read from the graph; cast on write.
@@ -2452,33 +2558,14 @@ impl CpuBackend {
                                 dots.f16_from_f32(&mut df[base..base + n], &s[..n]);
                             }
                             DType::Q8_0 => {
-                                // Q8_0 blocks (34 B / 32 elems): d = amax/127 (stored f16), q =
-                                // round(x/d) via `round_ties_even`. NOTE: llama.cpp's
-                                // quantize_row_q8_0 uses `roundf` (half-away-from-zero) and the GPU
-                                // `store_q8.comp` uses GLSL `round()` (halfway is impl-defined), so
-                                // this backend deliberately differs on exact-halfway activations.
-                                // That is intentional and safe: no path pins the CPU KV Q8 bytes
-                                // bit-for-bit — the CPU/GPU KV Q8 tests are all coherence/tolerance
-                                // checks (kv_q8_roundtrip err<0.02, gpu_seam_kv_q8_tracks_cpu),
-                                // never exact-byte goldens — and halfway ties are vanishingly rare,
-                                // so the <0.5 LSB difference never changes a decoded token.
                                 // `base`/`n` are element counts and rows are 32-aligned (the runner
                                 // gates on it), so blocks never straddle a write.
                                 debug_assert!(base % 32 == 0 && n % 32 == 0);
-                                for b in 0..n / 32 {
-                                    let src32 = &s[b * 32..b * 32 + 32];
-                                    let amax = src32.iter().fold(0f32, |m, &v| m.max(v.abs()));
-                                    let dq = amax / 127.0;
-                                    let id = if dq != 0.0 { 1.0 / dq } else { 0.0 };
-                                    let off = (base / 32 + b) * 34;
-                                    let dh = half::f16::from_f32(dq).to_bits().to_le_bytes();
-                                    d[off] = dh[0];
-                                    d[off + 1] = dh[1];
-                                    for (i, &v) in src32.iter().enumerate() {
-                                        d[off + 2 + i] =
-                                            (v * id).round_ties_even() as i32 as i8 as u8;
-                                    }
-                                }
+                                let off = base / 32 * 34;
+                                crate::kvquant::quantize_q8_0_row(
+                                    &s[..n],
+                                    &mut d[off..off + n / 32 * 34],
+                                );
                             }
                             DType::Bf16 => {
                                 let df: &mut [u16] = bytemuck::cast_slice_mut(&mut d);
@@ -3436,6 +3523,15 @@ impl CpuBackend {
                     // REFERENCE mode (`CpuBackend::reference`) forces every bank onto
                     // `ActsKind::Raw`, so an oracle run has no int8-activation error anywhere.
                     let int8_ok = !reference;
+                    // The emulated reference's three parts: the router, the gate/up GEMMs and the
+                    // down GEMMs each take their activations as the GPU fed them.
+                    let rxs = match moe_emu(op_idx, Part::Router)?
+                        .activations(rdt, ne, &rxs)
+                        .map_err(emu_err)?
+                    {
+                        Some(r) => r,
+                        None => rxs,
+                    };
                     let pool = self.pool();
                     let logits_all: Vec<f32> = moe::router_logits::<CAP>(
                         pool,
@@ -3699,15 +3795,31 @@ impl CpuBackend {
                     } else {
                         Vec::new()
                     };
-                    let xin_pairs: Vec<f32> = if need(ActsKind::Raw) {
-                        let mut v = vec![0f32; n_pairs * ne];
-                        pool.for_chunks_mut(&mut v, ne, 4, &|p, dstrow| {
-                            dstrow.copy_from_slice(&xs[pair_row[p] * ne..pair_row[p] * ne + ne]);
-                        });
-                        v
-                    } else {
-                        Vec::new()
-                    };
+                    // The raw rows of the gate GEMM, and of a split up GEMM where an emulation
+                    // feeds it other values (a candidate quantizer is picked per weight format).
+                    let (xin_pairs, xup_pairs): (Vec<f32>, Option<Vec<f32>>) =
+                        if need(ActsKind::Raw) {
+                            let mut v = vec![0f32; n_pairs * ne];
+                            pool.for_chunks_mut(&mut v, ne, 4, &|p, dstrow| {
+                                dstrow
+                                    .copy_from_slice(&xs[pair_row[p] * ne..pair_row[p] * ne + ne]);
+                            });
+                            let gu = moe_emu(op_idx, Part::ExpertsGateUp)?;
+                            let gate = gu.activations(gdt, ne, &v).map_err(emu_err)?;
+                            let up = if fused_gate_up {
+                                None
+                            } else {
+                                gu.activations(udt, ne, &v).map_err(emu_err)?
+                            };
+                            let up = match (&gate, up) {
+                                (_, Some(u)) => Some(u),
+                                (Some(_), None) if !fused_gate_up => Some(v.clone()),
+                                _ => None,
+                            };
+                            (gate.unwrap_or(v), up)
+                        } else {
+                            (Vec::new(), None)
+                        };
                     let acts_for = |k: ActsKind, b: usize| -> ExpertActs {
                         let (_, p0, count) = buckets[b];
                         match k {
@@ -3716,6 +3828,16 @@ impl CpuBackend {
                             ActsKind::Raw => {
                                 ExpertActs::Raw(&xin_pairs[p0 * ne..(p0 + count) * ne])
                             }
+                        }
+                    };
+                    let up_raw: &[f32] = xup_pairs.as_deref().unwrap_or(&xin_pairs);
+                    let up_acts_for = |k: ActsKind, b: usize| -> ExpertActs {
+                        match k {
+                            ActsKind::Raw => {
+                                let (_, p0, count) = buckets[b];
+                                ExpertActs::Raw(&up_raw[p0 * ne..(p0 + count) * ne])
+                            }
+                            _ => acts_for(k, b),
                         }
                     };
                     let t_gather = t_a.elapsed();
@@ -3832,7 +3954,7 @@ impl CpuBackend {
                                     udt,
                                     ne,
                                     nffx,
-                                    &acts_for(u_kind, b),
+                                    &up_acts_for(u_kind, b),
                                     None,
                                     u_blk[b],
                                     tile,
@@ -3898,6 +4020,10 @@ impl CpuBackend {
                                 pool.for_chunks_mut(&mut v, nffx, 1, &|p, dstrow| {
                                     dstrow.copy_from_slice(&act_row_of(p));
                                 });
+                                let v = moe_emu(op_idx, Part::ExpertsDown)?
+                                    .activations(ddt, nffx, &v)
+                                    .map_err(emu_err)?
+                                    .unwrap_or(v);
                                 (Vec::new(), Vec::new(), v)
                             }
                         };
@@ -4033,6 +4159,13 @@ impl CpuBackend {
                     // routes with, so the two select the same experts from the same operands.
                     let (ne, n_expert, n_used) = (ne as usize, n_expert as usize, n_used as usize);
                     let rxs = rc.copy_of(&vals[router_x.0 as usize]);
+                    let rxs = match moe_emu(op_idx, Part::Whole)?
+                        .activations(g.desc(router).dtype, ne, &rxs)
+                        .map_err(emu_err)?
+                    {
+                        Some(r) => r,
+                        None => rxs,
+                    };
                     let rows = rxs.len() / ne;
                     let rbuf = bindings.get(router).expect("cpu backend: unbound router");
                     refuse_relock(

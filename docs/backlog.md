@@ -1992,6 +1992,52 @@ int8-activation kernel was found.
   the mainline and turbo KV formats, MLA, and a real routed-expert model (none
   is in the gate's model list).
 
+### B-EMULATION-S3B-GAPS — what plan 23 S3b's emulated reference leaves (2026-12-06)
+
+**Kind:** deferred work and coverage gaps of plan 23 S3b (`infr_cpu::emulation`,
+`CpuBackend::reference_emulating`, `SeamModel::forced_logits_emulated`).
+
+- **Refused, not emulated.** `Emulation::from_report` refuses FP8 activations
+  and weights (`Act::Fp8`, `Weight::Fp8`: no host E4M3 rounding yet), and a
+  weight rounding declared on a routed-expert FFN's parts or a lone router
+  (`MoeFfn`, `MoeRoute` with `Weight::F16` / `Bf16` not exact): the expert and
+  router decode (`moe::expert_gemm_range`, `moe::router_logits`) has no hook for
+  it. Neither occurred on the Qwen3-0.6B runs below (no routed-expert model ran
+  on the GPU); both refuse loudly if one does.
+- **S3c's part.** Attention and MLA run unemulated (`Emulation::pending` lists
+  them), and an int8 activation is decoded element by element: a min-carrying
+  weight's term against the stored block sum (`sact`) is not reproduced.
+- **Forced routing may be refused.** The CPU computes a routed-expert FFN's
+  router logits even when the routing is forced (`Op::MoeFfn::expert_ids`),
+  since it takes the routing weights from them, and the emulated run refuses any
+  part of an op the report did not file. A GPU run along a forced routing that
+  skips its router dispatch files no `Router` part, so the emulated CPU run of
+  it refuses that `MoeFfn`. Not run: no routed-expert model has been emulated.
+  It matters for S3d's routed-expert runs, which the gate forces along the
+  reference's routing; S3d either files the router the GPU did not run (as f32,
+  which is what the CPU computes for the weights) or skips the router part when
+  `expert_ids` is set.
+- **A candidate quantizer now reaches the experts.** `cpu_act_quant`'s simulated
+  schemes (`ActEmu::Candidate`) round a routed-expert FFN's router and expert
+  inputs too, which `linear_tap::simulate` never did, so its Qwen3-30B-A3B
+  figures will move. Not rerun.
+- **Coverage.** CI (`tests/cpu_emulation.rs`) covers dense Linears on a Q8_0
+  synthetic llama, the three `MoeFfn` parts on the f32 synthetic MoE, and a Q4_0
+  KV store's source, all through uniform tables (`Emulation::uniform`,
+  `uniform_by_part`), which answer every op and so bypass `check_graph` and the
+  per-op keys. A table from a report is exercised in CI only by `infr-cpu`'s
+  `emulation` unit tests, on a one-op `MoeFfn` graph (a missing part, a skipped
+  weight rounding), and on a real model only by the ignored
+  `gpu_emulated_reference`, which looks up every op of both phases but shows
+  only a decode op's flip moving the output. A lone `MoeRoute` (`Part::Whole`)
+  and bf16 activations were not exercised. The op-math log's refiling of an
+  absorbed `WriteKv` was run on a GPU only for `QkNormRope` (Qwen3); the
+  `Op::Rope` path llama-style models take was not. The GPU checks
+  (`gpu_emulated_reference`, `quant_kv_parity`) ran on the RX 7900 XTX (AMD
+  Windows driver) only: Qwen3-0.6B Q4_K_M on the shipped configuration (int8
+  Linears, fused gate/up and QKV) and `gpu-ub32`'s refusal; turbo KV stores were
+  not held to their host quantizer.
+
 ### B-OPMATH-MIXED — gate configurations whose phases mix data types (2026-12-01)
 
 Plan 23 S1's op-math report (`docs/gpu-tolerance.md`, "The op-math report") over
@@ -13510,11 +13556,12 @@ values. What it leaves:
     (production 4.5e-3, 3.7e-3, 3.8e-3, 1.05e-3) against 6.3e-4, 4.5e-4,
     6.25e-4, 1.4e-4. So the dense `Linear`s' 256-element blocks carry much of
     production's distance and 32-element blocks would cut that part three to
-    seven times; the rest is the expert banks, which the simulation does not
-    reach (`linear_tap::simulated` is read in `Op::Linear` only). Routing
-    selections were not counted in the simulation. Next: the same with the
-    expert banks simulated, then a decision on the CPU block size with its speed
-    measured.
+    seven times; the rest is the expert banks, which that simulation did not
+    reach (`linear_tap::simulated` was read in `Op::Linear` only). Routing
+    selections were not counted in the simulation. Since plan 23 S3b the
+    simulation (`ActEmu::Candidate`) reaches the router and expert banks too,
+    not yet rerun on these models. Next: the same with the expert banks
+    simulated, then a decision on the CPU block size with its speed measured.
   - **Unforced KL is a poor measure on a routed-expert model**: Float runs left
     on their own routers measure up to 5.0e-2 (Qwen3-30B-A3B, integrated GPU),
     worse than the shipped run's 2.2e-2 there. At that row (prompt 2, prefill

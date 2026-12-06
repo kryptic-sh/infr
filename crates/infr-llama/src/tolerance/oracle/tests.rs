@@ -39,6 +39,10 @@ fn run(seed: u32) -> ForcedLogits {
         }),
         chunk_starts: vec![0, 1],
         op_math: None,
+        shape: crate::seam::GraphShape {
+            combined_gu: seed.is_multiple_of(2),
+            ubatch: (!seed.is_multiple_of(3)).then_some(512 + seed as usize),
+        },
     }
 }
 
@@ -96,6 +100,7 @@ fn a_run_round_trips_through_its_encoding() {
             routing: None,
             ..run(2)
         },
+        run(3),
     ] {
         let back = decode(&encode(&r).unwrap()).unwrap();
         assert!(same_bits(&r, &back).unwrap());
@@ -103,6 +108,7 @@ fn a_run_round_trips_through_its_encoding() {
         assert_eq!(back.seq, r.seq);
         assert_eq!(back.routing, r.routing);
         assert_eq!(back.chunk_starts, r.chunk_starts);
+        assert_eq!(back.shape, r.shape);
     }
     let bytes = encode(&run(1)).unwrap();
     assert!(decode(&bytes[..bytes.len() - 1]).is_err(), "a short tail");

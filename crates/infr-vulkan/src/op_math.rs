@@ -85,33 +85,6 @@ pub(crate) struct OpMathLog {
     state: Mutex<State>,
 }
 
-/// The role, name and KV formats of `op`, or `None` for an op that is neither a projection nor
-/// attention over the KV cache, whose dispatches are not filed: norms, RoPE, activations,
-/// residual adds, sampling; the recurrent ops (DeltaNet, short convolution); DeepSeek's
-/// lightning indexer and compressed pooling, whose scores only select keys and pool rows; and
-/// the hyper-connection mixes, small weighted sums of the residual streams.
-fn classify(graph: &Graph, op: &Op) -> Option<(OpRole, &'static str, [Option<DType>; 2])> {
-    let dt = |t| graph.desc(t).dtype;
-    let pair = |k: DType, v: DType| [Some(k), (v != k).then_some(v)];
-    Some(match op {
-        Op::Linear { .. } => (OpRole::Linear, "Linear", [None, None]),
-        Op::MoeFfn { .. } => (OpRole::Linear, "MoeFfn", [None, None]),
-        // The router GEMV of a routed-expert layer lowered on its own: the same projection an
-        // `Op::MoeFfn` runs inside itself.
-        Op::MoeRoute { .. } => (OpRole::Linear, "MoeRoute", [None, None]),
-        Op::Attention {
-            k_cache, v_cache, ..
-        } => (
-            OpRole::Attention,
-            "Attention",
-            pair(dt(*k_cache), dt(*v_cache)),
-        ),
-        Op::Mla { k_cache, .. } => (OpRole::Attention, "Mla", [Some(dt(*k_cache)), None]),
-        Op::WriteKv { cache, .. } => (OpRole::KvWrite, "WriteKv", [Some(dt(*cache)), None]),
-        _ => return None,
-    })
-}
-
 impl OpMathLog {
     pub(crate) fn enable(&self) {
         self.on.store(true, Ordering::Relaxed);
@@ -137,7 +110,7 @@ impl OpMathLog {
         let mut s = self.state.lock().unwrap();
         close(&mut s);
         let index = u32::try_from(index).expect("a graph holds fewer than 2^32 ops");
-        s.op = classify(graph, op).map(|(role, name, kv)| OpenOp {
+        s.op = infr_core::op_math::classify(graph, op).map(|(role, name, kv)| OpenOp {
             role,
             name,
             graph: graph_id(graph),

@@ -6720,6 +6720,21 @@ pub struct ForcedLogits {
     /// Which data type each phase's Linear and attention dispatches computed in (Vulkan; `None`
     /// on the CPU): `docs/gpu-tolerance.md`, "The op-math report".
     pub op_math: Option<infr_core::op_math::OpMathReport>,
+    /// The choices that shaped the run's graphs, which an emulated CPU reference of it makes the
+    /// same way ([`crate::SeamModel::forced_logits_emulated`]).
+    pub shape: GraphShape,
+}
+
+/// The backend choices that decide which graphs the runner builds for a model, beyond the model
+/// and the configuration: the CPU reference of a GPU run has to build that run's graphs, or the
+/// op-math report it emulates does not describe them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GraphShape {
+    /// The backend's `Capabilities::combined_gu`: whether the runner fused gate and up (and,
+    /// for a format with a native dense kernel, Q, K and V) into one weight.
+    pub combined_gu: bool,
+    /// The prefill chunk height; `None` leaves the backend's own.
+    pub ubatch: Option<usize>,
 }
 
 /// Drive `prompt` and then `n_steps` forced tokens through `be`, capturing the logits at every
@@ -6911,13 +6926,22 @@ pub(crate) fn forced_run(
         routing,
         chunk_starts,
         op_math: None,
+        shape: GraphShape {
+            combined_gu: be.capabilities().combined_gu,
+            ubatch: Some(ubatch_rows(ec)),
+        },
     })
 }
 
-/// [`forced_run`] on a fresh CPU backend (`reference` picks `kernels.cpu.reference`).
+/// [`forced_run`] on a fresh CPU backend (`reference` picks `kernels.cpu.reference`). With
+/// `emulated`, the backend is an emulated reference ([`CpuBackend::reference_emulating`]) that
+/// reports the GPU run's `combined_gu` and runs at its prefill chunk height ([`GraphShape`]), so
+/// the runner builds that run's graphs. What holds it to them is the emulation itself: a graph
+/// whose id or ops the GPU run's report does not hold is refused when it executes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn forced_run_cpu(
     reference: bool,
+    emulated: Option<(std::sync::Arc<infr_cpu::emulation::Emulation>, GraphShape)>,
     g: &Gguf,
     cfg: &Config,
     ec: &std::sync::Arc<EngineConfig>,
@@ -6929,14 +6953,30 @@ pub(crate) fn forced_run_cpu(
     route: Option<&Routing>,
     next: impl FnMut(usize, &[f32]) -> u32,
 ) -> AResult<ForcedLogits> {
-    let be = if reference {
-        CpuBackend::reference_with(ec.clone())
-    } else {
-        CpuBackend::new_with(ec.clone())
+    let Some((emulation, shape)) = emulated else {
+        let be = if reference {
+            CpuBackend::reference_with(ec.clone())
+        } else {
+            CpuBackend::new_with(ec.clone())
+        };
+        let bind = cpu_upload_bind(&be);
+        return forced_run(
+            &be, &bind, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, true, next,
+        );
     };
+    let ec = match shape.ubatch {
+        Some(rows) => {
+            let mut pinned = (**ec).clone();
+            pinned.device.ubatch = Some(rows);
+            pinned.device.ubatch_specified = true;
+            std::sync::Arc::new(pinned)
+        }
+        None => ec.clone(),
+    };
+    let be = CpuBackend::reference_emulating(ec.clone(), emulation, shape.combined_gu);
     let bind = cpu_upload_bind(&be);
     forced_run(
-        &be, &bind, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, true, next,
+        &be, &bind, g, cfg, &ec, token_embd, ple, prompt, n_steps, head, route, true, next,
     )
 }
 

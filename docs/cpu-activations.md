@@ -34,8 +34,10 @@ row-count identity says it must (checked after the fix on all five models). Its
 exactly from the same input row: the op's own error, free of what upstream ops
 passed on. Its `per_position_against_the_reference` test can also make the
 reference dot a round trip of each activation row through a simulated quantizer
-(`linear_tap::simulate`), which scores a scheme end to end before any kernel
-computes it.
+(an emulated reference with `infr_cpu::emulation::ActEmu::Candidate`, run
+through `SeamModel::forced_logits_emulated`; since plan 23 S3b it reaches a
+routed-expert FFN's router and experts too), which scores a scheme end to end
+before any kernel computes it.
 
 What it found, on SmolLM3-3B Q4_K_M first:
 
@@ -212,9 +214,10 @@ quantizer, and that is where all of its cost is (below).
 
 ### Options measured
 
-Each simulated in the reference (`linear_tap::simulate`; the 32-block weights
-keep production's 32-block quantizer), position-0 KL on a chat prompt and on the
-raw prompt (one figure where only the chat prompt was run):
+Each simulated in the reference (`linear_tap::simulate` then, which reached the
+dense `Linear`s only; `ActEmu::Candidate` now; the 32-block weights keep
+production's 32-block quantizer), position-0 KL on a chat prompt and on the raw
+prompt (one figure where only the chat prompt was run):
 
 | Scheme                                     | SmolLM3-3B    | Qwen3-0.6B     | Qwen3-1.7B     | ERNIE-0.3B     |
 | ------------------------------------------ | ------------- | -------------- | -------------- | -------------- |

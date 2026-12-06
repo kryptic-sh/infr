@@ -9,6 +9,8 @@
 //!   --test cpu_act_quant -- --ignored --nocapture --test-threads 1
 //! ```
 
+use infr_core::op_math::Round;
+use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
 use infr_cpu::linear_tap::{self, ActSim};
 use infr_llama::seam::{ForcedLogits, ForcedOn, PrefillHead};
 use infr_llama::tolerance::{score_row, RowScore};
@@ -157,6 +159,41 @@ fn forced(model: &SeamModel, on: ForcedOn, reference: &ForcedLogits) -> ForcedLo
     got
 }
 
+/// `reference`'s tokens forced through the CPU reference with every Linear's activations taken
+/// through `sim` (and [`sim32`] where production feeds 32-element blocks), on the reference's
+/// own graphs.
+fn simulated(model: &SeamModel, sim: ActSim, reference: &ForcedLogits) -> ForcedLogits {
+    let steps = reference.positions.len() - reference.prefill_rows;
+    let p = reference.seq.len() - steps;
+    let emulation = Emulation::uniform(
+        LinearEmu {
+            act: ActEmu::Candidate {
+                q8: sim,
+                q8_32: sim32(),
+            },
+            weight: Round::None,
+        },
+        Round::None,
+    );
+    let got = model
+        .forced_logits_emulated(
+            std::sync::Arc::new(emulation),
+            reference.shape,
+            edit_cfg,
+            &reference.seq[..p],
+            steps,
+            PrefillHead::All,
+            reference.routing.as_ref(),
+            |s, _| reference.seq[p + s],
+        )
+        .expect("simulated run");
+    assert_eq!(
+        got.positions, reference.positions,
+        "simulated: other positions"
+    );
+    got
+}
+
 /// Every position of `test` scored against `reference` (`infr_llama::tolerance::score_row`);
 /// entry `k` is position `k`.
 fn score_rows(reference: &ForcedLogits, test: &ForcedLogits) -> Vec<RowScore> {
@@ -286,9 +323,7 @@ fn per_position_against_the_reference() {
                 if !tapped {
                     linear_tap::start(&[0]);
                 }
-                linear_tap::simulate(Some((sim, sim32())));
-                let q = forced(&model, ForcedOn::CpuReference, &r);
-                linear_tap::simulate(None);
+                let q = simulated(&model, sim, &r);
                 if !tapped {
                     assert!(
                         !linear_tap::take().is_empty(),

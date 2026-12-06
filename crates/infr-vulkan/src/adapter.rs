@@ -617,6 +617,23 @@ fn alloc_scratch(be_: &VulkanBackend, graph: &Graph) -> Result<ScratchSet> {
     Ok(scratch)
 }
 
+/// Open `op`, the op at `op_idx`, in the op-math log; a RoPE that writes the KV cache itself
+/// (`fused_kv_write`) is filed as the `WriteKv` it absorbed, which the graph still holds and an
+/// emulated reference must find: its dispatch rounds the cache's rows to f16 as that store would.
+fn op_math_begin(
+    be_: &VulkanBackend,
+    graph: &Graph,
+    op_idx: usize,
+    op: &Op,
+    fused_kv_write: &HashMap<usize, (TensorId, usize)>,
+) {
+    if fused_kv_write.contains_key(&op_idx) {
+        be_.op_math_begin(graph, op_idx + 1, &graph.ops[op_idx + 1]);
+    } else {
+        be_.op_math_begin(graph, op_idx, op);
+    }
+}
+
 /// Peephole: fuse `QkNormRope(k → k16)` + `WriteKv(k16 → cache, pos)` into a single Qk-norm+RoPE that
 /// writes directly into the KV cache with the row offset baked in (matches the production Recorder).
 /// This drops the intermediate f16 scratch, the copy dispatch, and one pipeline barrier per layer.
@@ -5996,7 +6013,7 @@ fn record_decode_replay(
             if skip_op.contains(&op_idx) {
                 continue;
             }
-            be_.op_math_begin(graph, op_idx, op);
+            op_math_begin(be_, graph, op_idx, op, &fused_kv_write);
             // Split BETWEEN ops, never inside one (a single op can lower to several dispatches sharing
             // transient scratch whose ordering is per-recorder): once the current segment reaches the
             // cap, close it and open a fresh persistent recorder. Its leading `seed_barrier` seeds the
@@ -6406,7 +6423,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         if fused_away == Some(op_idx) {
             continue;
         }
-        be_.op_math_begin(graph, op_idx, op);
+        op_math_begin(be_, graph, op_idx, op, &fused_kv_write);
         // ── shutdown (SIGINT/SIGTERM) ─────────────────────────────────────────────────────────
         // Polled HERE — at the op/submit boundary INSIDE the forward — and not merely between
         // tokens, because on the devices that split (§ the splitter above) a single forward is

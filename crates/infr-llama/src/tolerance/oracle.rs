@@ -40,7 +40,7 @@
 //! [`Limits::grace`], no symlink and nothing outside its root.
 
 use super::gate::{argmax, kv_types};
-use crate::seam::{ForcedLogits, ForcedOn, PrefillHead, Routing};
+use crate::seam::{ForcedLogits, ForcedOn, GraphShape, PrefillHead, Routing};
 use crate::SeamModel;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use infr_core::kernel_cache::{
@@ -96,7 +96,7 @@ const ROOT_NAME: &str = "tolerance-reference";
 
 /// The first six bytes of every magic here; the seventh names the kind, the eighth its version.
 const FAMILY: &[u8; 6] = b"INFRTR";
-const ENTRY_MAGIC: [u8; 8] = *b"INFRTRE1";
+const ENTRY_MAGIC: [u8; 8] = *b"INFRTRE2";
 const MARKER_MAGIC: [u8; 8] = *b"INFRTRG1";
 const STAMP_MAGIC: [u8; 8] = *b"INFRTRS1";
 
@@ -340,7 +340,8 @@ fn unix_secs(t: SystemTime) -> u64 {
 /// A [`ForcedLogits`] of the CPU reference in a defined encoding, field by field, little-endian:
 /// `vocab`, `prefill_rows`, the chunk starts, the positions, the sequence, the logits' bits, the
 /// routing (a tag,
-/// then its layers, `n_used`, `n_expert`, ids and scores' bits). An error for a run that built
+/// then its layers, `n_used`, `n_expert`, ids and scores' bits), the graph shape (`combined_gu`
+/// as a byte, then the chunk height behind a tag). An error for a run that built
 /// kernels, used the packed int8 dot or reported what its dispatches computed in: the CPU does
 /// none of these, and none is read back.
 fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
@@ -370,6 +371,14 @@ fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
         Some(r) => {
             out.push(1);
             encode_routing(&mut out, r);
+        }
+    }
+    out.push(f.shape.combined_gu.into());
+    match f.shape.ubatch {
+        None => out.push(0),
+        Some(rows) => {
+            out.push(1);
+            u(&mut out, rows as u64);
         }
     }
     Ok(out)
@@ -416,6 +425,16 @@ fn decode(b: &[u8]) -> Result<ForcedLogits> {
         }
         t => bail!("routing tag {t}"),
     };
+    let combined_gu = match r.take(1)?[0] {
+        0 => false,
+        1 => true,
+        t => bail!("combined_gu byte {t}"),
+    };
+    let ubatch = match r.take(1)?[0] {
+        0 => None,
+        1 => Some(r.usize()?),
+        t => bail!("ubatch tag {t}"),
+    };
     ensure!(r.0.is_empty(), "{} bytes past the end", r.0.len());
     Ok(ForcedLogits {
         positions,
@@ -428,6 +447,10 @@ fn decode(b: &[u8]) -> Result<ForcedLogits> {
         routing,
         chunk_starts,
         op_math: None,
+        shape: GraphShape {
+            combined_gu,
+            ubatch,
+        },
     })
 }
 

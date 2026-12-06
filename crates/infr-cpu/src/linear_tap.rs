@@ -1,7 +1,7 @@
-//! A test tap on the activation side of every dense `Op::Linear`, and a test-only switch that
-//! simulates an activation quantizer inside the reference mode. Both are off unless a test turns
-//! them on, on the thread that executes the graphs; untapped, the interpreter pays one
-//! thread-local read per `Op::Linear`.
+//! A test tap on the activation side of every dense `Op::Linear`, and the activation quantizer an
+//! emulated reference can simulate ([`ActSim`]). The tap is off unless a test turns it on, on the
+//! thread that executes the graphs; untapped, the interpreter pays one thread-local read per
+//! `Op::Linear`.
 //!
 //! **The tap** ([`start`] / [`take`]) records, for each `Op::Linear` it sees and each activation
 //! row a test asked for, the row entering the op, the op's output for that row, and the same
@@ -9,8 +9,8 @@
 //! mode the gap between the last two is that op's OWN int8-activation error on that row, free of
 //! whatever upstream ops passed on to it; in reference mode it is the f32 dot's rounding.
 //!
-//! **The simulation** ([`simulate`]) makes the reference mode's `Op::Linear` dot each activation
-//! row after a round trip through a quantizer ([`ActSim`]), so the quality of an activation
+//! **The simulation** ([`crate::emulation::ActEmu::Candidate`]) makes an emulated reference's
+//! Linears dot each activation row after a round trip through a quantizer ([`ActSim`]), so the quality of an activation
 //! scheme can be scored end to end before any kernel computes it: an int8 kernel's result is the
 //! exact dot of the decoded weight with the decoded activation, up to float summation order.
 
@@ -51,7 +51,7 @@ pub struct TappedRow {
     pub exact_q32: Vec<f64>,
 }
 
-/// An activation quantizer for [`simulate`]: each row is cut into blocks of `block` elements;
+/// An activation quantizer for [`crate::emulation::ActEmu::Candidate`]: each row is cut into blocks of `block` elements;
 /// in each block up to `keep` of the largest magnitudes pass through unquantized, and the rest
 /// are rounded to the nearest multiple of `amax / qmax` (with `amax` the largest magnitude left)
 /// and clamped to `±qmax`. A candidate passes only when its magnitude exceeds `ratio` times the
@@ -175,7 +175,6 @@ impl ActSim {
 
 thread_local! {
     static TAP: RefCell<Option<(Vec<usize>, Vec<TappedLinear>)>> = const { RefCell::new(None) };
-    static SIM: RefCell<Option<(ActSim, ActSim)>> = const { RefCell::new(None) };
 }
 
 /// Start recording the activation rows `rows` of every `Op::Linear` on this thread, dropping
@@ -187,22 +186,6 @@ pub fn start(rows: &[usize]) {
 /// Stop recording and return every op recorded since [`start`], in execution order.
 pub fn take() -> Vec<TappedLinear> {
     TAP.with(|t| t.borrow_mut().take().map(|(_, v)| v).unwrap_or_default())
-}
-
-/// Make the REFERENCE mode's `Op::Linear` on this thread dot every activation row after a round
-/// trip through a simulated quantizer: `sim` for the weights production feeds the 256-element
-/// `Q8` activation, `sim32` for those it feeds the 32-element `Q8x32` one ([`uses_q8_32`]).
-/// `None` restores the plain f32 activation. Production mode ignores it.
-pub fn simulate(sim: Option<(ActSim, ActSim)>) {
-    SIM.with(|s| *s.borrow_mut() = sim);
-}
-
-/// The simulated quantizer for a weight of `dt` over `in_f` inputs, when one is set.
-pub(crate) fn simulated(dt: DType, in_f: usize) -> Option<ActSim> {
-    SIM.with(|s| {
-        s.borrow()
-            .map(|(a, b)| if uses_q8_32(dt, in_f) { b } else { a })
-    })
 }
 
 /// Whether production quantizes this weight's activations to 32-element blocks (`Q8x32`) rather
@@ -234,7 +217,7 @@ pub(crate) fn record(op: TappedLinear) {
 mod tests {
     use super::*;
 
-    /// The reference mode's simulation picks the quantizer production feeds each format: the
+    /// A candidate quantizer is picked the way production picks its quantizer for each format: the
     /// native-32-block formats (the 64- and 128-element `Q2_0` and `Q1_0` codecs, PTQ1_0 and
     /// NVFP4 included) and sub-256 Q8_0 on `Q8x32`, every other weight quant on the 256-element
     /// `Q8`.

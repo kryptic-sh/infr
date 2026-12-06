@@ -199,6 +199,26 @@ pub fn quantize_row(dt: DType, src: &[f32], dst: &mut [u8]) {
     }
 }
 
+/// Quantize `src.len()` activations (a multiple of 32) into GGUF Q8_0 blocks in `dst` (34 bytes
+/// each: the f16 scale, then 32 codes), as the GPU's `store_q8.comp` quantizes them: `d` is the
+/// block's largest magnitude over 127, each code `x · (1 / d)` rounded to nearest, ties to even,
+/// with both divisions correctly rounded. llama.cpp's `quantize_row_q8_0_ref` rounds ties away
+/// from zero instead, so the two differ on an exact halfway product.
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+pub fn quantize_q8_0_row(src: &[f32], dst: &mut [u8]) {
+    let bb = infr_gguf::nbytes(DType::Q8_0, QK);
+    for (b, chunk) in src.as_chunks::<QK>().0.iter().enumerate() {
+        let blk = &mut dst[b * bb..(b + 1) * bb];
+        let amax = chunk.iter().fold(0f32, |m, &v| m.max(v.abs()));
+        let d = amax / 127.0;
+        let id = if d != 0.0 { 1.0 / d } else { 0.0 };
+        blk[..2].copy_from_slice(&h(d));
+        for (q, &v) in blk[2..].iter_mut().zip(chunk) {
+            *q = (v * id).round_ties_even() as i8 as u8;
+        }
+    }
+}
+
 /// Which dtypes this module can quantize on the fly for the KV cache.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub fn supported(dt: DType) -> bool {

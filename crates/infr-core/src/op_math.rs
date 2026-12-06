@@ -15,6 +15,7 @@
 //! The report changes no verdict: it says what a run computed in, so that bounds can follow the
 //! data type (plan 23).
 
+use crate::graph::{Graph, Op};
 use crate::DType;
 use std::collections::BTreeMap;
 
@@ -396,6 +397,34 @@ pub fn graph_id(graph: &crate::graph::Graph) -> u64 {
         std::mem::discriminant(op).hash(&mut h);
     }
     h.finish()
+}
+
+/// The role, name and KV formats of `op` as the op-math report files it, or `None` for an op that
+/// is neither a projection nor
+/// attention over the KV cache, whose dispatches are not filed: norms, RoPE, activations,
+/// residual adds, sampling; the recurrent ops (DeltaNet, short convolution); DeepSeek's
+/// lightning indexer and compressed pooling, whose scores only select keys and pool rows; and
+/// the hyper-connection mixes, small weighted sums of the residual streams.
+pub fn classify(graph: &Graph, op: &Op) -> Option<(OpRole, &'static str, [Option<DType>; 2])> {
+    let dt = |t| graph.desc(t).dtype;
+    let pair = |k: DType, v: DType| [Some(k), (v != k).then_some(v)];
+    Some(match op {
+        Op::Linear { .. } => (OpRole::Linear, "Linear", [None, None]),
+        Op::MoeFfn { .. } => (OpRole::Linear, "MoeFfn", [None, None]),
+        // The router GEMV of a routed-expert layer lowered on its own: the same projection an
+        // `Op::MoeFfn` runs inside itself.
+        Op::MoeRoute { .. } => (OpRole::Linear, "MoeRoute", [None, None]),
+        Op::Attention {
+            k_cache, v_cache, ..
+        } => (
+            OpRole::Attention,
+            "Attention",
+            pair(dt(*k_cache), dt(*v_cache)),
+        ),
+        Op::Mla { k_cache, .. } => (OpRole::Attention, "Mla", [Some(dt(*k_cache)), None]),
+        Op::WriteKv { cache, .. } => (OpRole::KvWrite, "WriteKv", [Some(dt(*cache)), None]),
+        _ => return None,
+    })
 }
 
 /// One distinct kind of dispatch a backend recorded: the phase and op it ran in, what it

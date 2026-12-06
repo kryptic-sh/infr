@@ -164,6 +164,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (where each batched-prefill chunk began), which the reference cache stores
   too. With the `mutations` feature, `infr_llama::mutation::Planted` has a new
   variant, `FullAttentionWindow(usize)`.
+- **`infr_llama::seam::ForcedLogits` has a new public field, `shape`**
+  (`infr_llama::seam::GraphShape`, see Added), which the tolerance gate's
+  reference cache stores too: its entries change format, so references cached
+  before are recomputed once. **`infr_cpu::linear_tap::simulate` is removed**: a
+  candidate activation quantizer (`ActSim`) is now an emulation kind,
+  `infr_cpu::emulation::ActEmu::Candidate`, run through
+  `SeamModel::forced_logits_emulated`, and it now reaches a routed-expert FFN's
+  router and experts as well as the dense Linears.
 - **`infr_core::config::CpuCfg` has a new public field, `packed_tile`**, of the
   new public type `infr_core::config::PackedTile` (see Added), so a struct
   literal that names every field no longer compiles.
@@ -841,14 +849,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stores scores or probabilities in f16), each dispatch that only rounds what it
   writes declares that rounding (`Rounds`: a quantize, an f16 store, a KV store
   or dequantize), and every tag carries its graph (`op_math::graph_id`), the op
-  index in it and, in a routed-expert FFN, the part of the op (`Part`). The
-  report keeps each op's precisions by graph and index (`PhaseMath::ops`), an op
-  whose kernels declared two precisions in one run as a conflict, and a dispatch
-  whose declared precision disagrees with what wrote the buffers it read as
-  inconsistent (an int8 GEMM declared with another quantizer than wrote its
-  input, say); `infr tune check` adds both to its line and its `--json`. Metal
-  records none (`op_math` stays `None` on a Metal run). New:
-  `infr_core::op_math`, `VulkanBackend::record_op_math` and
+  index in it and, in a routed-expert FFN, the part of the op (`Part`). A RoPE
+  that writes the f16 KV cache itself is filed as the `WriteKv` it absorbed, so
+  every KV store in the graph has a tag. `infr_core::op_math::classify` names
+  the ops the report files. The report keeps each op's precisions by graph and
+  index (`PhaseMath::ops`), an op whose kernels declared two precisions in one
+  run as a conflict, and a dispatch whose declared precision disagrees with what
+  wrote the buffers it read as inconsistent (an int8 GEMM declared with another
+  quantizer than wrote its input, say); `infr tune check` adds both to its line
+  and its `--json`. Metal records none (`op_math` stays `None` on a Metal run).
+  New: `infr_core::op_math`, `VulkanBackend::record_op_math` and
   `VulkanBackend::op_math`, and `Backend::op_phase` (a provided method, a no-op
   by default), which the runner calls before the batched prefill and before the
   per-token forwards. The gate logs each run's report, and `infr tune check`
@@ -865,8 +875,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   each block's f32 sum before it is stored (`Quantized`), and refusing a
   quantizer no kernel runs (`Unsupported`). The Vulkan recorder's
   `QUANT_Q8_HI_RATIO` and `QUANT_Q8_LO_DIV` now take their values from
-  `emulate::HI_RATIO` and `emulate::LO_DIV`. Nothing calls it yet; plan 23's
-  emulated reference is built on it.
+  `emulate::HI_RATIO` and `emulate::LO_DIV`. The emulated CPU reference (below)
+  applies it.
+
+- **An emulated CPU reference** (plan 23 S3b): the CPU reference computing what
+  a GPU run declared it computed, op by op. `infr_cpu::emulation::Emulation` is
+  built from a Vulkan run's op-math report (`Emulation::from_report`), which it
+  refuses whole for an op that declared two precisions in one run (a 32-row
+  prefill's short last chunk), a dispatch inconsistent with its inputs, an
+  untagged kernel, or a precision it does not reproduce (FP8 activations or
+  weights, a weight rounding on a routed-expert FFN's parts). It rounds a
+  Linear's activations to f16 or bf16 or through the GPU's int8 quantizer
+  (decoded as its consumers read it), its weights to the operand a kernel stages
+  them as, a routed-expert FFN's router, gate/up and down inputs each as
+  declared, and a KV store's source before the cache's quantizer. Attention is
+  not emulated yet (`Emulation::pending`). New:
+  `infr_cpu::CpuBackend::reference_emulating`,
+  `infr_llama::SeamModel::forced_logits_emulated` and
+  `infr_llama::seam::GraphShape`, the backend choices (`combined_gu`, the
+  prefill chunk height) a GPU run's graphs were built with, which the emulated
+  run builds the same way; it refuses a graph, op or part of an op the report
+  did not file. New `infr_cpu::kvquant::quantize_q8_0_row`, the CPU backend's
+  Q8_0 KV store, computes what the GPU's `store_q8.comp` does (held to it byte
+  for byte by the ignored `quant_kv_parity` test).
 
 - **A deep-context tolerance check**: the `gpu_deep_tolerance_*` tests (ignored,
   opt-in, outside the GPU gate's `test(gpu_seam)` filter; select them with

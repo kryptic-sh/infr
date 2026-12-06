@@ -1692,6 +1692,7 @@ impl SeamModel {
             crate::seam::ForcedOn::CpuReference | crate::seam::ForcedOn::Cpu => {
                 crate::seam::forced_run_cpu(
                     on == crate::seam::ForcedOn::CpuReference,
+                    None,
                     g,
                     c,
                     &ec,
@@ -1708,6 +1709,41 @@ impl SeamModel {
                 g, c, &ec, embd, ple, prompt, n_steps, head, route, next,
             ),
         }
+    }
+
+    /// [`forced_logits`](Self::forced_logits) on an emulated CPU reference
+    /// ([`infr_cpu::CpuBackend::reference_emulating`]): each op rounds what `emulation` says, and
+    /// the graphs are built to `shape`, the GPU run's ([`crate::seam::ForcedLogits::shape`]),
+    /// so that the ops `emulation` was made from are the ops this run computes. A graph, op or
+    /// part of an op `emulation` does not file is an error when it executes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn forced_logits_emulated(
+        &self,
+        emulation: std::sync::Arc<infr_cpu::emulation::Emulation>,
+        shape: crate::seam::GraphShape,
+        edit: impl FnOnce(&mut crate::EngineConfig),
+        prompt: &[u32],
+        n_steps: usize,
+        head: crate::seam::PrefillHead,
+        route: Option<&crate::seam::Routing>,
+        next: impl FnMut(usize, &[f32]) -> u32,
+    ) -> Result<crate::seam::ForcedLogits> {
+        let mut ec = (*self.ecfg).clone();
+        edit(&mut ec);
+        crate::seam::forced_run_cpu(
+            true,
+            Some((emulation, shape)),
+            &self.gguf,
+            &self.cfg,
+            &std::sync::Arc::new(ec),
+            self.embd(),
+            self.per_layer_embd.as_ref(),
+            prompt,
+            n_steps,
+            head,
+            route,
+            next,
+        )
     }
 
     /// A production greedy generation of `n` tokens after `prompt` on a fresh Vulkan backend, and

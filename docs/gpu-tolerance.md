@@ -262,15 +262,19 @@ softmax combine, a router's top-k). The recorder's dispatch chokepoint files
 each dispatch under the open op and the phase the runner last marked
 (`Backend::op_phase`, which the dense runner calls before the batched prefill
 and before the per-token forwards; it is backend state, so a forward recorded on
-another path, an MTP verify say, is filed under the phase set last). Every other
-op is not filed at all: norms, RoPE, activations, residual adds, sampling; the
-recurrent ops (DeltaNet, short convolutions); DeepSeek's lightning indexer and
-compressed pooling, whose scores only select keys and pool rows; and the
-hyper-connection mixes, small weighted sums of the residual streams. A dispatch
-of a Linear or attention op that carried neither mark is kept as **untagged**
-with its kernel, also beside tagged dispatches of the same op, and so is such an
-op none of whose dispatches carried a data type: a kernel added without its mark
-shows instead of reading as one without arithmetic.
+another path, an MTP verify say, is filed under the phase set last). A RoPE that
+writes the f16 KV cache itself, absorbing the `WriteKv` after it
+(`infr_core::fusion`'s `kv_write` peephole), is filed as that `WriteKv`, under
+its index: the graph still holds the store, and an emulated reference (below)
+has to find it. Every other op is not filed at all: norms, RoPE, activations,
+residual adds, sampling; the recurrent ops (DeltaNet, short convolutions);
+DeepSeek's lightning indexer and compressed pooling, whose scores only select
+keys and pool rows; and the hyper-connection mixes, small weighted sums of the
+residual streams. A dispatch of a Linear or attention op that carried neither
+mark is kept as **untagged** with its kernel, also beside tagged dispatches of
+the same op, and so is such an op none of whose dispatches carried a data type:
+a kernel added without its mark shows instead of reading as one without
+arithmetic.
 
 **The data types** (`infr_core::op_math::Math`), by the shaders that compute in
 them:
@@ -350,6 +354,25 @@ listed, and the recorder methods that build them must declare K and V
 **Metal** records no op math: a Metal run reports `op_math: None`, and plan 23's
 emulated reference treats that as no emulation, keeping today's rows
 (`docs/backlog.md` B-METAL-OP-MATH).
+
+**The emulated reference** (plan 23 S3b, not yet used by the gate). A Vulkan
+run's report becomes a table of roundings
+(`infr_cpu::emulation::Emulation::from_report`), and the CPU reference applies
+them op by op (`CpuBackend::reference_emulating`, through
+`SeamModel::forced_logits_emulated`): each Linear's activations rounded to f16
+or bf16 or through the GPU's int8 quantizer, its weights to the operand its
+kernel staged, a routed-expert FFN's router, gate/up and down inputs each as
+declared, and each KV store's source before the cache's quantizer. The run is
+built to the GPU run's graph shape (`ForcedLogits::shape`: `combined_gu` and the
+prefill chunk height), since the report's ops are indexed in the GPU's graphs,
+and a graph, op or part of an op the report did not file is refused when it
+executes. A run whose ops declared two precisions (a 32-row prefill's short last
+chunk), a dispatch that is inconsistent or untagged, and FP8 are refused whole.
+Attention is not emulated yet (plan 23 S3c), nor a min-carrying weight's term
+against the stored block sum. On Qwen3-0.6B Q4_K_M (RX 7900 XTX, shipped
+configuration, the gate's second prompt and four decode steps, 2026-12-06) the
+emulated reference's largest logit deviation from the GPU was 0.578, the f32
+reference's 1.27.
 
 **Per phase** (`PhaseMath`): the data types of the Linears and of the attention,
 the KV formats read and written, the **effective class** (the coarsest the phase

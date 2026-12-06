@@ -1,11 +1,11 @@
 # 23 — GPU tolerance bounds by data type, generated from the CPU
 
-**Status:** in progress: S1 (the op-math report), S2 (the per-op precision
+**Status:** in progress: S1 (the precision report), S2 (the per-op precision
 descriptor), S3a (the host roundings), S3b (the emulated reference's Linears,
 MoE parts and KV stores), S3c1 (the min term against the stored block sum) and
 S3c2 (attention and MLA) are done, S1's inventory in `docs/backlog.md`
-B-OPMATH-MIXED. Extended on 2026-12-06 with per-op precision descriptors and an
-emulated CPU reference (below). **The owner's order (2026-12-06): this plan
+B-PRECISION-MIXED. Extended on 2026-12-06 with per-op precision descriptors and
+an emulated CPU reference (below). **The owner's order (2026-12-06): this plan
 lands before any work that measures against tolerance**, so that work is judged
 by the new bounds: it is second in the priority queue, after the rope refusal
 (shipped) and ahead of YaRN, Gemma 3 linear rope, Bonsai, Qwen3.8 and the
@@ -124,16 +124,16 @@ found where today's rows are weak:
    activation rounding (none, f16, bf16, or int8 with its block size, f16 scale,
    rounding rule and variant), weight operand, accumulator, intermediate stores
    (S/P in f16, `store_f16`), attention inputs (f16 Q) and KV format. The
-   op-math report carries the graph and the op index in it, so a run reports the
-   precision of every op. S2 built this (`docs/gpu-tolerance.md`, "The op-math
-   report"): `infr_core::op_math::Precision` per kernel of arithmetic, `Rounds`
-   per dispatch that only rounds what it writes, the graph, the op index and the
-   part of a routed-expert FFN on every tag, a conflict record for an op whose
-   kernels declared two precisions in one run (S3 refuses to emulate it), and
-   each dispatch held to the roundings that wrote the buffers it reads. **Metal
-   records no op math**: a Metal run reports `op_math: None`, and S3 and S7
-   treat that as no emulation, keeping today's rows for it (`docs/backlog.md`
-   B-METAL-OP-MATH).
+   precision report carries the graph and the op index in it, so a run reports
+   the precision of every op. S2 built this (`docs/gpu-tolerance.md`, "The
+   precision report"): `infr_core::precision::Precision` per kernel of
+   arithmetic, `Rounds` per dispatch that only rounds what it writes, the graph,
+   the op index and the part of a routed-expert FFN on every tag, a conflict
+   record for an op whose kernels declared two precisions in one run (S3 refuses
+   to emulate it), and each dispatch held to the roundings that wrote the
+   buffers it reads. **Metal records no precision**: a Metal run reports
+   `precision: None`, and S3 and S7 treat that as no emulation, keeping today's
+   rows for it (`docs/backlog.md` B-METAL-PRECISION).
 2. **The CPU reference emulates it per op**, keyed by graph and op index from
    the GPU run's report. The int8 emulation is the GPU quantizer bit for bit
    (f16 `dact`/`sact`, `f16_read_ceil`, the HI/LO variants), testable since plan
@@ -180,8 +180,8 @@ key gains the profile).
   QKV and gate/up (`fuse_qkv_decision`, `fuse_gu_decision` on `combined_gu`),
   the CPU does not, so a GPU op index names another op on the CPU. A GPU forced
   run returns the graph shape it ran (`combined_gu` and the prefill chunk
-  height) beside its op-math report, and the emulated CPU run builds that shape
-  through the same `forced_run`. Every classified CPU op must find its
+  height) beside its precision report, and the emulated CPU run builds that
+  shape through the same `forced_run`. Every classified CPU op must find its
   `(phase, graph, op, part)` in the report under the same op name, or the run is
   refused loudly.
 - **Where it runs.** The pure transforms live in `infr_core::emulate`, where the
@@ -228,8 +228,8 @@ key gains the profile).
 
 | #   | Slice                                                                                                                                                                                                                  | Verified by                                                                                                |
 | --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| S1  | Op-math report: every Vulkan dispatch tagged with the data type it computed in; per phase the tags, effective class and `mixed` flag. Report only. **Done.**                                                           | a float run reports no int8; a known mixed config reports mixed; a planted mis-tag goes red                |
-| S2  | Per-op precision descriptor in `infr_core::op_math` (activation rounding, weight operand, accumulator, stores, attention inputs, KV format) and the op index in the dispatch tag. **Done.**                            | a planted mis-tag goes red; the `untagged` lint covers the descriptor                                      |
+| S1  | Precision report: every Vulkan dispatch tagged with the data type it computed in; per phase the tags, effective class and `mixed` flag. Report only. **Done.**                                                         | a float run reports no int8; a known mixed config reports mixed; a planted mis-tag goes red                |
+| S2  | Per-op precision descriptor in `infr_core::precision` (activation rounding, weight operand, accumulator, stores, attention inputs, KV format) and the op index in the dispatch tag. **Done.**                          | a planted mis-tag goes red; the `untagged` lint covers the descriptor                                      |
 | S3  | CPU emulation per op in reference mode, in four slices (S3a to S3d, above): f16 / bf16 operands, the exact GPU int8 quantizer, f16 Q, KV rounding before quantizing, attention S/P; replaces the thread-local `ActSim` | per slice, above                                                                                           |
 | S4  | CPU proving ground in CI: CPU production int8 against the reference emulating it, on a synthetic quantized model                                                                                                       | the distance falls by orders of magnitude; a planted bug today's derived bound misses goes red             |
 | S5  | Per-op GPU gate: a kernel → descriptor table, each GPU kernel held near-ulp to its emulation on its own inputs, and a test that every kernel has a case; replaces the ad hoc host mirrors                              | a kernel declared F32 that runs coopmat fails; a shader precision change without a descriptor change fails |

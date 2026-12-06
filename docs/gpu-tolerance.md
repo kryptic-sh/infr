@@ -242,7 +242,7 @@ change the RX 7900 XTX's native prefill and change nothing measured under wave64
 (the wave64 rows-off combination was therefore not re-measured after the
 first-row split).
 
-## The op-math report
+## The precision report
 
 For every Vulkan run the gate scores, which data type each phase actually
 computed in: plan 23's first slice, the ground the data-type bounds will stand
@@ -276,8 +276,8 @@ the same op, and so is such an op none of whose dispatches carried a data type:
 a kernel added without its mark shows instead of reading as one without
 arithmetic.
 
-**The data types** (`infr_core::op_math::Math`), by the shaders that compute in
-them:
+**The data types** (`infr_core::precision::Math`), by the shaders that compute
+in them:
 
 | Tag                 | What computes in it                                                                                                                                                                                                                                                                                |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -300,39 +300,39 @@ CPU's 256-element blocks have no GPU kernel.
 
 **The precision of each op** (plan 23 S2). Each kernel of matrix or attention
 arithmetic declares its full precision where it is chosen
-(`infr_core::op_math::Precision`, passed to `Recorder::math`), and the data type
-above is derived from it. A Linear declares what its activations were rounded to
-(`Act`: f32, f16, bf16, FP8, or int8 with its quantizer: the block of a scale,
-32 elements or a whole row; the variant, plain, outlier or two-code; the type
-the scale is stored in; the rounding rule, ties to even; and whether the GEMV
-quantizes its own input), what its weights became (`Weight`: decoded exactly to
-f32, staged as f16 or bf16 and whether that is exact, the int8 codes, FP8; for
-int8 codes, where the kernel takes the activation sum the weight's minimum
-multiplies, `MinSum`: a declaration of the kernel whatever format it runs on, so
-that a routed-expert FFN's split gate and up GEMMs of two formats declare alike.
-Every int8 kernel over a 32-block quantizer declares the quantizer's stored
-block sum, which changes a term only on a format with a minimum per 32-element
-block: Q4_K, Q5_K, Q4_1, Q5_1, whose kernels read it. Q2_K's minimum changes
-every 16 elements and its kernels sum the codes, the activations' decoded sum,
-which the declaration leaves alone; the row quantizer stores no sum, and its
-GEMM declares none) and what it accumulates in (`Acc`). An attention kernel
-declares the type of its Q (f16, as the RoPE that writes it stores it, except
-MLA's f32), how it reads K and V (as stored, or decoded from a quantized cache
-and rounded to f16 in registers as the dequantize prepass would), whether it
-rounds its scores and probabilities to f16, whether it scales Q and rounds it to
-f16 again before the product (`q_scaled`: `attn_qk`, `attn_qk_warp`, whose
-stored score is then already scaled), and the keys per block of its online
-softmax (`kv_tile`: `FLASH_KV_TILE`, the width every flash kernel that includes
-`attn_flash_softmax.glsl` has, held by a shader scan; `None` for a softmax over
-a whole row). A dispatch that does no arithmetic but rounds what it writes
-declares that rounding instead (`Rounds`, through `Recorder::rounds`): an
-activation quantize with its quantizer, an FP8 activation or weight repack, an
-f32 value stored as f16 (a cast, RoPE, an f16 norm), a KV store with its source
-rounding and cache format, a quantized KV cache expanded into an f16 scratch,
-and the f16 probabilities between the softmax and P·V. `neutral` is left for
-dispatches that round nothing.
+(`infr_core::precision::Precision`, passed to `Recorder::math`), and the data
+type above is derived from it. A Linear declares what its activations were
+rounded to (`Act`: f32, f16, bf16, FP8, or int8 with its quantizer: the block of
+a scale, 32 elements or a whole row; the variant, plain, outlier or two-code;
+the type the scale is stored in; the rounding rule, ties to even; and whether
+the GEMV quantizes its own input), what its weights became (`Weight`: decoded
+exactly to f32, staged as f16 or bf16 and whether that is exact, the int8 codes,
+FP8; for int8 codes, where the kernel takes the activation sum the weight's
+minimum multiplies, `MinSum`: a declaration of the kernel whatever format it
+runs on, so that a routed-expert FFN's split gate and up GEMMs of two formats
+declare alike. Every int8 kernel over a 32-block quantizer declares the
+quantizer's stored block sum, which changes a term only on a format with a
+minimum per 32-element block: Q4_K, Q5_K, Q4_1, Q5_1, whose kernels read it.
+Q2_K's minimum changes every 16 elements and its kernels sum the codes, the
+activations' decoded sum, which the declaration leaves alone; the row quantizer
+stores no sum, and its GEMM declares none) and what it accumulates in (`Acc`).
+An attention kernel declares the type of its Q (f16, as the RoPE that writes it
+stores it, except MLA's f32), how it reads K and V (as stored, or decoded from a
+quantized cache and rounded to f16 in registers as the dequantize prepass
+would), whether it rounds its scores and probabilities to f16, whether it scales
+Q and rounds it to f16 again before the product (`q_scaled`: `attn_qk`,
+`attn_qk_warp`, whose stored score is then already scaled), and the keys per
+block of its online softmax (`kv_tile`: `FLASH_KV_TILE`, the width every flash
+kernel that includes `attn_flash_softmax.glsl` has, held by a shader scan;
+`None` for a softmax over a whole row). A dispatch that does no arithmetic but
+rounds what it writes declares that rounding instead (`Rounds`, through
+`Recorder::rounds`): an activation quantize with its quantizer, an FP8
+activation or weight repack, an f32 value stored as f16 (a cast, RoPE, an f16
+norm), a KV store with its source rounding and cache format, a quantized KV
+cache expanded into an f16 scratch, and the f16 probabilities between the
+softmax and P·V. `neutral` is left for dispatches that round nothing.
 
-Each tag carries its graph (`op_math::graph_id`: the graph's op kinds in order
+Each tag carries its graph (`precision::graph_id`: the graph's op kinds in order
 and whether it is an MTP verify forward, so the chunks of one prefill share it
 and a verify forward does not) and the op index in it, and for a routed-expert
 FFN the part of the op it lowered (`Part`: the router, the experts' gate and up,
@@ -364,9 +364,9 @@ that says so, so a source test holds those instead: every shader that does it is
 listed, and the recorder methods that build them must declare K and V
 `F16Inline`.
 
-**Metal** records no op math: a Metal run reports `op_math: None`, and plan 23's
-emulated reference treats that as no emulation, keeping today's rows
-(`docs/backlog.md` B-METAL-OP-MATH).
+**Metal** records no precision: a Metal run reports `precision: None`, and plan
+23's emulated reference treats that as no emulation, keeping today's rows
+(`docs/backlog.md` B-METAL-PRECISION).
 
 **The emulated reference** (plan 23 S3b and S3c, not yet used by the gate). A
 Vulkan run's report becomes a table of roundings
@@ -482,12 +482,12 @@ prompt takes no batched prefill feeds it through per-token forwards, which
 report as decode. A routed-expert model's f32 router counts as a Linear, so a
 phase whose experts run int8 reads as mixed.
 
-**Where it shows.** `ForcedLogits::op_math` and `GreedyTail::op_math` carry each
-run's report, and `RunOutcome::op_math` and `GreedyRun::op_math` the union over
-a configuration's prompts. The gate logs one block per run and prompt
-(`… op math:`); `infr tune check` prints `op math  prefill: …` and
-`op math  decode: …` under each configuration, with the Linear kernels of each
-data type under a mixed phase, and its `--json` has an `op_math` object per
+**Where it shows.** `ForcedLogits::precision` and `GreedyTail::precision` carry
+each run's report, and `RunOutcome::precision` and `GreedyRun::precision` the
+union over a configuration's prompts. The gate logs one block per run and prompt
+(`… precision:`); `infr tune check` prints `precision  prefill: …` and
+`precision  decode: …` under each configuration, with the Linear kernels of each
+data type under a mixed phase, and its `--json` has a `precision` object per
 configuration. A mixed phase reads, for instance:
 
 ```text
@@ -495,27 +495,28 @@ decode: Int8 MIXED; linear F32 Int8/b32; attention F32; KV F16
   decode linear kernels: <kernel>=F32 … <kernel>=Int8/b32
 ```
 
-**Tests.** `gpu_seam_tolerance_op_math_float_runs_compute_in_no_int8`
+**Tests.** `gpu_seam_tolerance_precision_float_runs_compute_in_no_int8`
 (Qwen3-0.6B): the Float run reports no int8 in either phase, the shipped run
 reports int8 exactly where it built an int8-activation kernel, and neither has
-an untagged op. `gpu_seam_tolerance_op_math_reports_a_mixed_decode` (gemma-3-1b,
-`gemv.kq_fma` forced on): the decode Linears are int8 and f32, and the decode
-reports mixed. `measure_op_math` (`INFR_OPMATH_MODELS`, keys of the tests' model
-list) prints the report of every configuration the gate runs. The aggregation's
-own tests are unit tests in `infr_core::op_math` and `infr_vulkan`'s `op_math`
-(a dispatch left unmarked beside a tagged one is reported; a mark still pending
-at an op boundary is dropped; an int8 GEMM declared with another quantizer than
-wrote its input, or reading no quantizer's output, is inconsistent; parts keep
-an op's precisions apart; every dispatch in the recorder's source is marked, and
-marked as rounding where its kernel stores narrower than f32, which a test reads
-off the source since no device reaches them all; and every shader that writes
-narrower than f32 is listed with where its rounding is declared, which a test
-reads off the shaders). The GPU tests above also assert that no dispatch was
-inconsistent. `gpu_seam_tolerance_op_math_nocoopmat_reports_no_f16_operand`
-(gemma-3-1b): the FloatNoCoopmat run reports no F16-operand dispatch, and the
-Float run does on a device with the cooperative-matrix tier. What the gate's
-configurations computed in on the devices here, and every mixed phase found, is
-`docs/backlog.md` B-OPMATH-MIXED.
+an untagged op. `gpu_seam_tolerance_precision_reports_a_mixed_decode`
+(gemma-3-1b, `gemv.kq_fma` forced on): the decode Linears are int8 and f32, and
+the decode reports mixed. `measure_precision` (`INFR_PRECISION_MODELS`, keys of
+the tests' model list) prints the report of every configuration the gate runs.
+The aggregation's own tests are unit tests in `infr_core::precision` and
+`infr_vulkan`'s `precision` (a dispatch left unmarked beside a tagged one is
+reported; a mark still pending at an op boundary is dropped; an int8 GEMM
+declared with another quantizer than wrote its input, or reading no quantizer's
+output, is inconsistent; parts keep an op's precisions apart; every dispatch in
+the recorder's source is marked, and marked as rounding where its kernel stores
+narrower than f32, which a test reads off the source since no device reaches
+them all; and every shader that writes narrower than f32 is listed with where
+its rounding is declared, which a test reads off the shaders). The GPU tests
+above also assert that no dispatch was inconsistent.
+`gpu_seam_tolerance_precision_nocoopmat_reports_no_f16_operand` (gemma-3-1b):
+the FloatNoCoopmat run reports no F16-operand dispatch, and the Float run does
+on a device with the cooperative-matrix tier. What the gate's configurations
+computed in on the devices here, and every mixed phase found, is
+`docs/backlog.md` B-PRECISION-MIXED.
 
 ## Mixing f32 and int8 prefill Linears
 
@@ -2310,14 +2311,14 @@ not carry.
 
 **Output.** stdout has the row and the file, then per configuration and phase
 each limit with the worst value measured over the prompts, its bound and `ok` or
-`FAIL`, and the configuration's op-math report over the prompts (`op math`
-lines: "The op-math report" above); then the greedy check's token counts and its
-generations' op-math report; then, when anything failed, the evaluation's own
-description of each failure (the position, the prompt); then what the verdict
-does not cover on this device and model; then the verdict. The verdict is the
-evaluation's failure list, the one the tests assert empty, so a failure with no
-line of its own (a row that could not be scored, a chained decode that left
-other KV behind) still fails the command and is listed. **What was not
+`FAIL`, and the configuration's precision report over the prompts (`precision`
+lines: "The precision report" above); then the greedy check's token counts and
+its generations' precision report; then, when anything failed, the evaluation's
+own description of each failure (the position, the prompt); then what the
+verdict does not cover on this device and model; then the verdict. The verdict
+is the evaluation's failure list, the one the tests assert empty, so a failure
+with no line of its own (a row that could not be scored, a chained decode that
+left other KV behind) still fails the command and is listed. **What was not
 exercised** is part of the verdict block, not a log line: where a greedy
 configuration's run allowed no chain (an integrated GPU, or a device whose
 submit splitter armed during the run) no chained decode exists to compare, and a
@@ -2362,7 +2363,7 @@ verdict:  PASS
 `--json` prints one document instead: `against`, `model`, `row` (`model`,
 `matched_by`), `file` (`path`, `architecture`, `name`, `quantized`, `tensors`,
 `tensor_bytes`), `device`, `tune_hash`, `pass`, `runs` and `greedy` (each an
-array of `config`, `class`, `overridden` (`path`, `set`, `ran`), `op_math`
+array of `config`, `class`, `overridden` (`path`, `set`, `ran`), `precision`
 (`prefill` and `decode`, each `effective`, `mixed`, `linear`, `attention`, `kv`,
 `linear_kernels` (`kernel`, `math`) and `untagged` (`op`, `kernel`, the latter
 `null` for a whole op); `null` where a run had none) and `checks`, and each

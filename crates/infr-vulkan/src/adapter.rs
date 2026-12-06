@@ -9,7 +9,7 @@ use crate::{be, VulkanBackend};
 use infr_core::backend::{Bindings, Buffer, BufferUsage, Plan};
 use infr_core::error::{Error, Result};
 use infr_core::graph::{Activation, AttnMask, Graph, Op, TensorKind};
-use infr_core::op_math::Part;
+use infr_core::precision::Part;
 use infr_core::shutdown::shutdown_requested;
 use infr_core::{Backend, TensorId};
 use std::collections::HashMap;
@@ -617,10 +617,10 @@ fn alloc_scratch(be_: &VulkanBackend, graph: &Graph) -> Result<ScratchSet> {
     Ok(scratch)
 }
 
-/// Open `op`, the op at `op_idx`, in the op-math log; a RoPE that writes the KV cache itself
+/// Open `op`, the op at `op_idx`, in the precision log; a RoPE that writes the KV cache itself
 /// (`fused_kv_write`) is filed as the `WriteKv` it absorbed, which the graph still holds and an
 /// emulated reference must find: its dispatch rounds the cache's rows to f16 as that store would.
-fn op_math_begin(
+fn precision_begin(
     be_: &VulkanBackend,
     graph: &Graph,
     op_idx: usize,
@@ -628,9 +628,9 @@ fn op_math_begin(
     fused_kv_write: &HashMap<usize, (TensorId, usize)>,
 ) {
     if fused_kv_write.contains_key(&op_idx) {
-        be_.op_math_begin(graph, op_idx + 1, &graph.ops[op_idx + 1]);
+        be_.precision_begin(graph, op_idx + 1, &graph.ops[op_idx + 1]);
     } else {
-        be_.op_math_begin(graph, op_idx, op);
+        be_.precision_begin(graph, op_idx, op);
     }
 }
 
@@ -6047,7 +6047,7 @@ fn record_decode_replay(
             if skip_op.contains(&op_idx) {
                 continue;
             }
-            op_math_begin(be_, graph, op_idx, op, &fused_kv_write);
+            precision_begin(be_, graph, op_idx, op, &fused_kv_write);
             // Split BETWEEN ops, never inside one (a single op can lower to several dispatches sharing
             // transient scratch whose ordering is per-recorder): once the current segment reaches the
             // cap, close it and open a fresh persistent recorder. Its leading `seed_barrier` seeds the
@@ -6098,7 +6098,7 @@ fn record_decode_replay(
                 aliases,
             )?;
         }
-        be_.op_math_end();
+        be_.precision_end();
         for c in dyn_args.drain(..) {
             transient.extend([c.args, c.pm, c.pl, c.pacc]);
         }
@@ -6457,7 +6457,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
         if fused_away == Some(op_idx) {
             continue;
         }
-        op_math_begin(be_, graph, op_idx, op, &fused_kv_write);
+        precision_begin(be_, graph, op_idx, op, &fused_kv_write);
         // ── shutdown (SIGINT/SIGTERM) ─────────────────────────────────────────────────────────
         // Polled HERE — at the op/submit boundary INSIDE the forward — and not merely between
         // tokens, because on the devices that split (§ the splitter above) a single forward is
@@ -6656,7 +6656,7 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
             return Err(abort_segment(be_, rec.take(), e));
         }
     }
-    be_.op_math_end();
+    be_.precision_end();
     for c in dyn_args.drain(..) {
         transient.extend([c.args, c.pm, c.pl, c.pacc]);
     }
@@ -13911,14 +13911,14 @@ mod tests {
         out
     }
 
-    /// The op-math report of a backend that ran one `MoeFfn` (op 0) in `phase`: nothing untagged,
+    /// The precision report of a backend that ran one `MoeFfn` (op 0) in `phase`: nothing untagged,
     /// inconsistent or conflicting, and each of the op's parts (the router, the experts' gate and
     /// up, their down) declared a precision. Returns the op's `(part, precision, kernel)` list.
-    fn moe_op_math(
+    fn moe_precision(
         be_: &VulkanBackend,
-        phase: infr_core::op_math::Phase,
-    ) -> Vec<(Part, infr_core::op_math::Precision, &'static str)> {
-        let r = be_.op_math();
+        phase: infr_core::precision::Phase,
+    ) -> Vec<(Part, infr_core::precision::Precision, &'static str)> {
+        let r = be_.precision();
         let p = r.phase(phase);
         assert!(p.untagged.is_empty(), "untagged: {p}");
         assert!(p.inconsistent.is_empty(), "inconsistent: {p}");
@@ -13949,16 +13949,16 @@ mod tests {
     /// multi-row) the plain `moe_accumulate`'s `rows` generalization. Q8_0 gate/up IS also
     /// eligible for the BATCHED path above threshold since the `matmul_mmq_experts` dtype
     /// widening — see `moe_ffn_batched_split_q5k_gate_up_matches_host` for that coverage. The
-    /// op-math report files the router and the expert GEMVs under their parts, consistently
-    /// ([`moe_op_math`]).
+    /// precision report files the router and the expert GEMVs under their parts, consistently
+    /// ([`moe_precision`]).
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn moe_ffn_graph_matches_host() {
         let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
             return; // no GPU — self-skip
         };
-        be_.record_op_math();
-        be_.op_phase(infr_core::op_math::Phase::Decode);
+        be_.record_precision();
+        be_.op_phase(infr_core::precision::Phase::Decode);
         // ne/nff = 32 is the native-block K floor, not an arbitrary small number: the expert
         // id-GEMV decodes whole 32-element sub-blocks (`nsub = in_f/32`), and the recorder's
         // `assert_native_k` refuses anything below or off that grid. See
@@ -14098,7 +14098,7 @@ mod tests {
                 "re-executing a MoeFfn plan grew the weight arena (rows={rows})"
             );
         }
-        moe_op_math(&be_, infr_core::op_math::Phase::Decode);
+        moe_precision(&be_, infr_core::precision::Phase::Decode);
     }
 
     /// Plan 14, slice D: once EVERY paged expert layer has been promoted the pager session has
@@ -16215,9 +16215,9 @@ mod tests {
     /// stages' quantizers and GEMMs take their outlier builds and the output has the same bits
     /// either way; off, no outlier build is made, and the rows with a massive activation land at
     /// least four times further from the f64 reference of the float experts (dequantized weights,
-    /// unquantized activations) than the default does. The op-math report holds each expert stage
+    /// unquantized activations) than the default does. The precision report holds each expert stage
     /// to the quantizer that wrote its input, so the outlier GEMMs read outlier codes and the
-    /// plain ones plain codes ([`moe_op_math`]).
+    /// plain ones plain codes ([`moe_precision`]).
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn moe_ffn_batched_experts_hi_switch() {
@@ -16296,8 +16296,8 @@ mod tests {
         }
 
         let run = |be_: &VulkanBackend| -> (Vec<f32>, Vec<&'static str>) {
-            be_.record_op_math();
-            be_.op_phase(infr_core::op_math::Phase::Prefill);
+            be_.record_precision();
+            be_.op_phase(infr_core::precision::Phase::Prefill);
             let mut g = Graph::new();
             let xi = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
             let ri = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
@@ -16359,13 +16359,13 @@ mod tests {
             // Each expert stage's GEMMs computed on the quantizer its kernels were built for.
             let hi = be_.built_kernel_names().iter().any(|k| k.ends_with("_hi"));
             let quant = if hi {
-                crate::op_math::Q8_OUTLIER
+                crate::precision::Q8_OUTLIER
             } else {
-                crate::op_math::Q8_PLAIN
+                crate::precision::Q8_PLAIN
             };
-            for (part, p, k) in moe_op_math(be_, infr_core::op_math::Phase::Prefill) {
+            for (part, p, k) in moe_precision(be_, infr_core::precision::Phase::Prefill) {
                 if part != Part::Router {
-                    assert_eq!(p, crate::op_math::int8(quant), "{part:?} {k}");
+                    assert_eq!(p, crate::precision::int8(quant), "{part:?} {k}");
                 }
             }
             (got, be_.built_kernel_names())

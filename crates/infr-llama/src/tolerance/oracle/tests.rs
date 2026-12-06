@@ -38,7 +38,7 @@ fn run(seed: u32) -> ForcedLogits {
             scores: vec![0.25; 32],
         }),
         chunk_starts: vec![0, 1],
-        op_math: None,
+        precision: None,
         shape: crate::seam::GraphShape {
             combined_gu: seed.is_multiple_of(2),
             ubatch: (!seed.is_multiple_of(3)).then_some(512 + seed as usize),

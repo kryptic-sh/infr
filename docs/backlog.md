@@ -34,11 +34,10 @@ Linux. Everything below was true at the wrap-up.
 
 - **Where the queue is.** Item 1 (`B-TUNABLE-KERNEL-SHAPES`): `gemm.cm8`
   shipped; the rest is blocked or moved to `B-KERNEL-SHAPE-BUILDS`. Item 2 (plan
-  23): S1, S2, S3a, S3b, S3c1 and S3c2 are on `main`. **Next: the
-  `B-PRECISION-RENAME` slice, then S3d** (the gate wiring) and the per-data-type
-  offsets. Then queue items 3 to 5 (rope scaling) and 6 (EXL3). `B-CI-PINS`
-  shipped (actions pinned, Dependabot for actions, `rust-toolchain.toml`,
-  `rust-version` 1.98).
+  23): S1, S2, S3a, S3b, S3c1 and S3c2 are on `main`. **Next: S3d** (the gate
+  wiring) and the per-data-type offsets. Then queue items 3 to 5 (rope scaling)
+  and 6 (EXL3). `B-CI-PINS` shipped (actions pinned, Dependabot for actions,
+  `rust-toolchain.toml`, `rust-version` 1.98).
 - **How work is run (owner, 2026-12-06, also in the global agent rules):** at
   most one write and one read sub-agent per repo; a fresh coder and a fresh
   reviewer for every slice, the same pair across that slice's review rounds; no
@@ -97,7 +96,7 @@ The highest-priority work, in this order; everything else below comes after it:
 2. Plan 23, tolerance by data type — per-op precision descriptors, an emulated
    CPU reference and per-data-type offsets. The owner's order (2026-12-06): it
    lands before any work that measures against tolerance. S3c2 shipped; next,
-   before S3d: the `op_math` → `precision` rename (`B-PRECISION-RENAME`).
+   S3d.
 3. `B-ROPE-SCALING` YaRN — one shared YaRN path for every arch: Prism's qwen3
    Bonsai-1.7B / 8B / Ternary-Bonsai-8B declare it (refused at load until then);
    DeepSeek's folded in.
@@ -131,25 +130,6 @@ remaining ports, and `B-RDNA4-NEW-MATH`'s FP8 kernels). The owner's call
 with gating and parity tests, off by default, and test and tune them on the real
 hardware later. Also a measurement of `gemv.bf16_dot` / `gemv.subgroup_rotate`
 on the RX 7900 XTX, which reports both.
-
-### B-PRECISION-RENAME — rename `op_math` to `precision` (owner, 2026-12-07)
-
-**Why:** `infr_core::op_math` reads as part of `infr_core::math`, the correctly
-rounded binary32 library with its own determinism rule, but it computes nothing:
-it is the per-op precision descriptor (`Precision`, `Rounds`) and the report of
-what each GPU dispatch computed in. The owner's call (2026-12-07): rename it so
-the two are plainly different, as its own slice after plan 23 S3c2 (which edited
-the same types) and before S3d.
-
-**What it renames, all at once (no aliases before 1.0):** the module
-`infr_core::op_math` → `infr_core::precision`; Vulkan's `op_math` module that
-declares each kernel's precision; `OpMathReport` → `PrecisionReport` and the
-other `OpMath*` names; the `op_math` fields and functions on runs and reports
-(`measure_op_math` and the like); "the op-math report" in
-`docs/gpu-tolerance.md`, plan 23, this backlog and the changelog. A `Breaking`
-changelog entry. Grep `op_math`, `OpMath` and `op-math` across `crates/`,
-`docs/`, `README.md` and `CHANGELOG.md` before and after; nothing should be left
-but the changelog's history.
 
 ### B-IMAGE-GENERATION — image generation, diffusion pipelines first (owner, 2026-12-06)
 
@@ -2112,16 +2092,16 @@ the plan covers names it.
   `#if`/`#else` branches both scanned, so a function header or brace that
   differs between them can put a call under the wrong function.
 
-### B-METAL-OP-MATH — Metal records no op math (2026-12-06)
+### B-METAL-PRECISION — Metal records no precision (2026-12-06)
 
 **Kind:** deferred work (plan 23 S2; the owner deferred it on 2026-12-06).
 **Blocked on:** a Mac to run it on.
 
-The Vulkan backend files every dispatch's precision in the op-math report
-(`docs/gpu-tolerance.md`, "The op-math report"); `infr-metal` records nothing,
-and a Metal run's `ForcedLogits::op_math` is `None`. Plan 23's S3 (the emulated
-reference) and S7 (the shadow gate) treat a run with no report as one with no
-emulation and keep today's `TABLE` / `DEEP_TABLE` rows for it.
+The Vulkan backend files every dispatch's precision in the precision report
+(`docs/gpu-tolerance.md`, "The precision report"); `infr-metal` records nothing,
+and a Metal run's `ForcedLogits::precision` is `None`. Plan 23's S3 (the
+emulated reference) and S7 (the shadow gate) treat a run with no report as one
+with no emulation and keep today's `TABLE` / `DEEP_TABLE` rows for it.
 
 Porting it takes `Backend::op_phase` on the Metal backend, an op opened per
 graph op with its index where `infr-metal/src/exec.rs` walks the graph, and a
@@ -2133,7 +2113,7 @@ by `cast_f32_f16`) with f16 activations, f16-staged weights and f32
 accumulation; `attnflash_f16kv` over an f16 Q, K and V with f32 accumulation. No
 int8-activation kernel was found.
 
-### B-OPMATH-S2-GAPS — what plan 23 S2's checks leave unchecked (2026-12-06)
+### B-PRECISION-S2-GAPS — what plan 23 S2's checks leave unchecked (2026-12-06)
 
 **Kind:** coverage gaps, recorded so plan 23 S5 picks them up.
 
@@ -2154,46 +2134,47 @@ int8-activation kernel was found.
   nothing itself: `upload` forgets before calling it, and its only other caller
   is the `uma_probe` test.
 - **An f16 rounding inside an attention kernel is checked from source, not at
-  run time.** `every_f16_rounding_kv_read_is_declared` (`infr-vulkan` `op_math`
-  tests) finds the shaders that round a decoded KV cache to f16 (`mlround(`, or
-  `-DDEQUANT` with an f16 store) and requires every `self.math(..)` mark in the
-  recorder methods building them to take K and V from `kv_inline` (a call, or a
-  name whose only appearance besides the marks is one line binding it to a
-  `kv_inline` call outright, `let <name> = om::kv_inline(..`: any other line
-  naming it, a read included, refuses it) or `KvRead::F16Inline`; a mark rustfmt
-  splits over lines is refused. It is a text scan: it catches an honest mistake
-  in idiomatic code (a wrong constant, a wrong `KvRead`, a rebinding), not code
-  written to get past it; a method that calls `kv_inline` with `None` for a
-  dequant build, for one, passes it. Cross-checking each dispatch's declared KV
-  read against the kernel actually bound, at run time, is plan 23 S5's job.
+  run time.** `every_f16_rounding_kv_read_is_declared` (`infr-vulkan`
+  `precision` tests) finds the shaders that round a decoded KV cache to f16
+  (`mlround(`, or `-DDEQUANT` with an f16 store) and requires every
+  `self.math(..)` mark in the recorder methods building them to take K and V
+  from `kv_inline` (a call, or a name whose only appearance besides the marks is
+  one line binding it to a `kv_inline` call outright,
+  `let <name> = om::kv_inline(..`: any other line naming it, a read included,
+  refuses it) or `KvRead::F16Inline`; a mark rustfmt splits over lines is
+  refused. It is a text scan: it catches an honest mistake in idiomatic code (a
+  wrong constant, a wrong `KvRead`, a rebinding), not code written to get past
+  it; a method that calls `kv_inline` with `None` for a dequant build, for one,
+  passes it. Cross-checking each dispatch's declared KV read against the kernel
+  actually bound, at run time, is plan 23 S5's job.
 - **A chunked prefill conflicts.** Under `gpu-ub32` and `gpu-float-ub32`
-  (Qwen3-0.6B, RX 7900 XTX, `measure_op_math`, 2026-12-06), the prompt's last
+  (Qwen3-0.6B, RX 7900 XTX, `measure_precision`, 2026-12-06), the prompt's last
   32-row chunk is shorter than the others and takes another kernel for the same
   op, so dozens of Linear and attention ops report two precisions in one run: S3
   cannot emulate those runs op by op. Ops are keyed by graph
-  (`op_math::graph_id`, which hashes `Graph::mtp_verify` with the op kinds) and
-  index, so an MTP verify forward's ops stay apart from the decode graph's, but
-  the chunks of one prefill share a graph id on purpose (same ops, other
+  (`precision::graph_id`, which hashes `Graph::mtp_verify` with the op kinds)
+  and index, so an MTP verify forward's ops stay apart from the decode graph's,
+  but the chunks of one prefill share a graph id on purpose (same ops, other
   shapes), so this conflict stays. S3 refuses those runs whole (decided
   2026-12-06). **S2 follow-up, not scheduled:** key the report per forward as
   well (a forward counter on each tag, kept only for the ops that conflict), so
   a ub32 run's chunks can be emulated each with its own kernels; worth doing
   when the ub32 configurations need an emulated reference.
 - **What ran with the checks**, all on the RX 7900 XTX (AMD Windows driver): the
-  three op-math gate tests (Qwen3-0.6B shipped and Float, gemma-3-1b Float,
-  FloatNoCoopmat and `gemv.kq_fma`), `measure_op_math` over every configuration
-  the gate runs on Qwen3-0.6B and gemma-3-1b (KvQ8 included), and the synthetic
-  routed-expert FFN on the batched int8 path (outlier quantizer on and off) and
-  the small-m path; no dispatch was inconsistent. After the review fixes: the
-  dequant-in-flash prefill with a Q4_0 K and V (`attn_flash.dequant` on, a probe
-  over the op-math runs on Qwen3-0.6B) built `attn_flash_warp_deq_q4_0_bm32` and
-  declared it `F16Inline`, with no dispatch inconsistent;
-  `infr tune check --json` with that KV and tuning showed no inconsistent
-  dispatch in any configuration. **Not run:** the Raphael iGPU, the paged expert
-  path (`execute_paged_moe`, whose parts are set but never exercised with the
-  log on), the FP8 and bf16 cooperative-matrix GEMMs, the attention paths over
-  the mainline and turbo KV formats, MLA, and a real routed-expert model (none
-  is in the gate's model list).
+  three precision gate tests (Qwen3-0.6B shipped and Float, gemma-3-1b Float,
+  FloatNoCoopmat and `gemv.kq_fma`), `measure_precision` over every
+  configuration the gate runs on Qwen3-0.6B and gemma-3-1b (KvQ8 included), and
+  the synthetic routed-expert FFN on the batched int8 path (outlier quantizer on
+  and off) and the small-m path; no dispatch was inconsistent. After the review
+  fixes: the dequant-in-flash prefill with a Q4_0 K and V (`attn_flash.dequant`
+  on, a probe over the precision runs on Qwen3-0.6B) built
+  `attn_flash_warp_deq_q4_0_bm32` and declared it `F16Inline`, with no dispatch
+  inconsistent; `infr tune check --json` with that KV and tuning showed no
+  inconsistent dispatch in any configuration. **Not run:** the Raphael iGPU, the
+  paged expert path (`execute_paged_moe`, whose parts are set but never
+  exercised with the log on), the FP8 and bf16 cooperative-matrix GEMMs, the
+  attention paths over the mainline and turbo KV formats, MLA, and a real
+  routed-expert model (none is in the gate's model list).
 
 ### B-EMULATION-S3B-GAPS — what plan 23 S3b's emulated reference leaves (2026-12-06)
 
@@ -2245,7 +2226,7 @@ int8-activation kernel was found.
     llama, whose head size of 64 makes the score scale a power of two, so
     `q_scaled` is flipped only by `infr_cpu::attn_emu`'s unit tests.
 - **Every int8 kernel declares the stored-sum min term (S3c1).**
-  `infr_vulkan::op_math::int8` declares `MinSum::Stored` for every 32-block
+  `infr_vulkan::precision::int8` declares `MinSum::Stored` for every 32-block
   quantizer and `INT8_FUSED` does too, whatever format the kernel runs on, so a
   routed-expert FFN's split gate and up GEMMs of two formats (Q4_K and Q6_K,
   say) declare alike and do not conflict; the emulation applies it only on a
@@ -2293,7 +2274,7 @@ int8-activation kernel was found.
   weight rounding), and on a real model only by the ignored
   `gpu_emulated_reference`, which looks up every op of both phases but shows
   only a decode op's flip moving the output. A lone `MoeRoute` (`Part::Whole`)
-  and bf16 activations were not exercised. The op-math log's refiling of an
+  and bf16 activations were not exercised. The precision log's refiling of an
   absorbed `WriteKv` was run on a GPU only for `QkNormRope` (Qwen3); the
   `Op::Rope` path llama-style models take was not. The GPU checks
   (`gpu_emulated_reference`, `quant_kv_parity`) ran on the RX 7900 XTX (AMD
@@ -2301,14 +2282,14 @@ int8-activation kernel was found.
   Linears, fused gate/up and QKV) and `gpu-ub32`'s refusal; turbo KV stores were
   not held to their host quantizer.
 
-### B-OPMATH-MIXED — gate configurations whose phases mix data types (2026-12-01)
+### B-PRECISION-MIXED — gate configurations whose phases mix data types (2026-12-01)
 
-Plan 23 S1's op-math report (`docs/gpu-tolerance.md`, "The op-math report") over
-every configuration the gate runs (`gate::runs_for`), from `measure_op_math` on
-all three gate prompts with four decode steps, short prompts only (no deep case
-was inventoried). Per plan 23 a phase whose Linears mix data types is a known
-defect: S5 lists these, S6 fails them. Report only: nothing here changed a bound
-or a verdict.
+Plan 23 S1's precision report (`docs/gpu-tolerance.md`, "The precision report")
+over every configuration the gate runs (`gate::runs_for`), from
+`measure_precision` on all three gate prompts with four decode steps, short
+prompts only (no deep case was inventoried). Per plan 23 a phase whose Linears
+mix data types is a known defect: S5 lists these, S6 fails them. Report only:
+nothing here changed a bound or a verdict.
 
 Measured on the Windows box, 2026-12-01: Vulkan0 RX 7900 XTX and Vulkan1 Raphael
 iGPU, both on the AMD Windows driver.
@@ -2356,7 +2337,7 @@ The mixed phases, with the Linear kernels of each data type the report named:
   `native_gemm_i8cm_q6k_m`). The Int8 row is held to a prefill whose q/k/v,
   gate/up and head Linears do not run int8 there.
 - **Forced `gemv.kq_fma` on gemma-3-1b** (the test
-  `gpu_seam_tolerance_op_math_reports_a_mixed_decode`): decode
+  `gpu_seam_tolerance_precision_reports_a_mixed_decode`): decode
   `native_gemv_kq_fma_q4k*`/`_q6k*` and `native_q5_0`/`native_q8_0` (F32) beside
   `native_mmv_mrow_q5_0_o4_m4` (Int8) on both devices; on the RX 7900 XTX its
   prefill is the mixed one above.

@@ -545,18 +545,18 @@ fn gpu_seam_tolerance_nocoopmat_runs_build_no_coopmat_gemm() {
     }
 }
 
-// ─── the op-math report (`docs/gpu-tolerance.md`, "The op-math report") ──────────────
+// ─── the precision report (`docs/gpu-tolerance.md`, "The precision report") ──────────────
 
-/// One forced run of `case` per prompt in `prompts`, on its own argmax for [`OP_MATH_STEPS`]
-/// decode steps, scoring the prefill rows the gate scores: the op-math report merged over the
+/// One forced run of `case` per prompt in `prompts`, on its own argmax for [`PRECISION_STEPS`]
+/// decode steps, scoring the prefill rows the gate scores: the precision report merged over the
 /// prompts, and every kernel the runs built.
-fn op_math_runs(
+fn precision_runs(
     case: &forced::Case,
     edit: impl Fn(&mut infr_llama::EngineConfig),
     prompts: &[usize],
-) -> (infr_core::op_math::OpMathReport, Vec<&'static str>) {
+) -> (infr_core::precision::PrecisionReport, Vec<&'static str>) {
     use infr_llama::seam::ForcedOn;
-    let mut report = infr_core::op_math::OpMathReport::default();
+    let mut report = infr_core::precision::PrecisionReport::default();
     let mut kernels = Vec::new();
     for &pi in prompts {
         let ids = &case.prompts[pi];
@@ -566,16 +566,16 @@ fn op_math_runs(
                 ForcedOn::Vulkan,
                 &edit,
                 ids,
-                OP_MATH_STEPS,
+                PRECISION_STEPS,
                 case.head(ids),
                 None,
                 |_, row| infr_llama::tolerance::gate::argmax(row),
             )
             .unwrap_or_else(|e| panic!("prompt {pi}: {e:#}"));
         report.merge(
-            g.op_math
+            g.precision
                 .as_ref()
-                .expect("a Vulkan run reports its op math"),
+                .expect("a Vulkan run reports its precision"),
         );
         for k in g.kernels {
             if !kernels.contains(&k) {
@@ -586,15 +586,15 @@ fn op_math_runs(
     (report, kernels)
 }
 
-/// Decode steps of each [`op_math_runs`] run: the report is a set, which the first steps fill.
-const OP_MATH_STEPS: usize = 4;
+/// Decode steps of each [`precision_runs`] run: the report is a set, which the first steps fill.
+const PRECISION_STEPS: usize = 4;
 
 /// The short prompt (its prefill takes the multi-row GEMVs) and the long one (the tiled GEMMs).
-const OP_MATH_PROMPTS: &[usize] = &[0, 2];
+const PRECISION_PROMPTS: &[usize] = &[0, 2];
 
 /// `phase` ran a dispatch computing in int8.
-fn int8_math(phase: &infr_core::op_math::PhaseMath) -> bool {
-    use infr_core::op_math::MathClass;
+fn int8_math(phase: &infr_core::precision::PhaseMath) -> bool {
+    use infr_core::precision::MathClass;
     phase
         .linear
         .iter()
@@ -606,7 +606,7 @@ fn int8_math(phase: &infr_core::op_math::PhaseMath) -> bool {
 /// marked as doing no arithmetic, every such op had a tagged dispatch, every tagged dispatch's
 /// declared precision agreed with what wrote its inputs, and both phases ran Linears and
 /// attention: a report with a phase missing says nothing of it.
-fn assert_op_math_complete(what: &str, report: &infr_core::op_math::OpMathReport) {
+fn assert_precision_complete(what: &str, report: &infr_core::precision::PrecisionReport) {
     let untagged: Vec<_> = report.untagged().collect();
     assert!(
         untagged.is_empty(),
@@ -625,15 +625,15 @@ fn assert_op_math_complete(what: &str, report: &infr_core::op_math::OpMathReport
     }
 }
 
-/// The op-math report says what a run computed in, and holds against the kernels it built: on
+/// The precision report says what a run computed in, and holds against the kernels it built: on
 /// Qwen3-0.6B a Float run computes in no int8 data type in either phase, the shipped run does
 /// wherever it built an int8-activation kernel and does not where it built none, and no Linear or
 /// attention op of either goes untagged. Taken with the packed int8 dot set on over a table row
 /// that turns it off (`forced::int8_on`), as the int8-free kernel check is.
 #[test]
 #[ignore = "needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
-fn gpu_seam_tolerance_op_math_float_runs_compute_in_no_int8() {
-    let _guard = forced::watchdog("the op-math float check", forced::GATE_TIMEOUT);
+fn gpu_seam_tolerance_precision_float_runs_compute_in_no_int8() {
+    let _guard = forced::watchdog("the precision float check", forced::GATE_TIMEOUT);
     let Some(case) = forced::open_or_skip("qwen3-0.6b") else {
         return;
     };
@@ -641,18 +641,18 @@ fn gpu_seam_tolerance_op_math_float_runs_compute_in_no_int8() {
         return;
     };
     let int8_kernel = |k: &&str| INT8_KERNEL_MARKERS.iter().any(|m| k.contains(m));
-    let (shipped, shipped_k) = op_math_runs(&case, forced::int8_on, OP_MATH_PROMPTS);
-    let (float, float_k) = op_math_runs(
+    let (shipped, shipped_k) = precision_runs(&case, forced::int8_on, PRECISION_PROMPTS);
+    let (float, float_k) = precision_runs(
         &case,
         |c| {
             forced::int8_on(c);
             forced::gpu_config_edit("gpu-float")(c);
         },
-        OP_MATH_PROMPTS,
+        PRECISION_PROMPTS,
     );
     eprintln!("{device}\nshipped:\n{shipped}\nfloat:\n{float}");
-    assert_op_math_complete("shipped", &shipped);
-    assert_op_math_complete("float", &float);
+    assert_precision_complete("shipped", &shipped);
+    assert_precision_complete("float", &float);
     for (phase, p) in [("prefill", &float.prefill), ("decode", &float.decode)] {
         assert!(
             !int8_math(p),
@@ -687,9 +687,9 @@ fn gpu_seam_tolerance_op_math_float_runs_compute_in_no_int8() {
 /// the same data types, which is printed and is all that can be said.
 #[test]
 #[ignore = "needs gemma-3-1b-it Q4_K_M and a Vulkan GPU"]
-fn gpu_seam_tolerance_op_math_nocoopmat_reports_no_f16_operand() {
-    use infr_core::op_math::{MathClass, PhaseMath};
-    let _guard = forced::watchdog("the op-math coopmat check", forced::GATE_TIMEOUT);
+fn gpu_seam_tolerance_precision_nocoopmat_reports_no_f16_operand() {
+    use infr_core::precision::{MathClass, PhaseMath};
+    let _guard = forced::watchdog("the precision coopmat check", forced::GATE_TIMEOUT);
     let Some(case) = forced::open_or_skip("gemma3-1b") else {
         return;
     };
@@ -705,11 +705,11 @@ fn gpu_seam_tolerance_op_math_nocoopmat_reports_no_f16_operand() {
     let edit = |name: &'static str| {
         move |c: &mut infr_llama::EngineConfig| forced::gpu_config_edit(name)(c)
     };
-    let (float, _) = op_math_runs(&case, edit("gpu-float"), OP_MATH_PROMPTS);
-    let (without, _) = op_math_runs(&case, edit("gpu-float-nocoopmat"), OP_MATH_PROMPTS);
+    let (float, _) = precision_runs(&case, edit("gpu-float"), PRECISION_PROMPTS);
+    let (without, _) = precision_runs(&case, edit("gpu-float-nocoopmat"), PRECISION_PROMPTS);
     eprintln!("{device}\nfloat:\n{float}\nwithout the tier:\n{without}");
-    assert_op_math_complete("float", &float);
-    assert_op_math_complete("without the tier", &without);
+    assert_precision_complete("float", &float);
+    assert_precision_complete("without the tier", &without);
     for (phase, p) in [("prefill", &without.prefill), ("decode", &without.decode)] {
         assert!(
             !f16(p),
@@ -733,23 +733,23 @@ fn gpu_seam_tolerance_op_math_nocoopmat_reports_no_f16_operand() {
 }
 
 /// A configuration known to mix data types in a phase reports it: gemma-3-1b with the fp32
-/// K-quant decode GEMV forced on (`gemv.kq_fma`, `docs/backlog.md` B-OPMATH-MIXED) runs its
+/// K-quant decode GEMV forced on (`gemv.kq_fma`, `docs/backlog.md` B-PRECISION-MIXED) runs its
 /// K-quant decode Linears on the fp32 GEMVs while its Q5_0 Linears, whose rows are not whole
 /// K-quant superblocks, keep the int8 GEMV, so its decode is mixed, with both classes among the
 /// decode Linears' data types. Skipped with a printed line on a device whose decode runs no
 /// int8 kernel at all.
 #[test]
 #[ignore = "needs gemma-3-1b-it Q4_K_M and a Vulkan GPU"]
-fn gpu_seam_tolerance_op_math_reports_a_mixed_decode() {
-    use infr_core::op_math::MathClass;
-    let _guard = forced::watchdog("the op-math mixed check", forced::GATE_TIMEOUT);
+fn gpu_seam_tolerance_precision_reports_a_mixed_decode() {
+    use infr_core::precision::MathClass;
+    let _guard = forced::watchdog("the precision mixed check", forced::GATE_TIMEOUT);
     let Some(case) = forced::open_or_skip("gemma3-1b") else {
         return;
     };
     let Some(device) = forced::device_for("gemma3-1b", case.bytes) else {
         return;
     };
-    let (r, _) = op_math_runs(
+    let (r, _) = precision_runs(
         &case,
         |c| {
             forced::int8_on(c);
@@ -758,7 +758,7 @@ fn gpu_seam_tolerance_op_math_reports_a_mixed_decode() {
         &[1],
     );
     eprintln!("{device}, gemv.kq_fma forced on:\n{r}");
-    assert_op_math_complete("gemv.kq_fma", &r);
+    assert_precision_complete("gemv.kq_fma", &r);
     if !int8_math(&r.decode) {
         eprintln!("skip: this device's decode runs no int8 kernel, so nothing mixes with f32");
         return;
@@ -773,14 +773,14 @@ fn gpu_seam_tolerance_op_math_reports_a_mixed_decode() {
     assert!(r.mixed());
 }
 
-/// A measurement, not a gate: the op-math report of every configuration the gate runs
-/// ([`infr_llama::tolerance::gate::runs_for`]) on the models named in `INFR_OPMATH_MODELS`
+/// A measurement, not a gate: the precision report of every configuration the gate runs
+/// ([`infr_llama::tolerance::gate::runs_for`]) on the models named in `INFR_PRECISION_MODELS`
 /// (keys of [`forced::MODELS`]), over all three prompts, one block per configuration.
 #[test]
 #[ignore = "measurement: needs cached models and a Vulkan GPU"]
-fn measure_op_math() {
-    let Ok(keys) = std::env::var("INFR_OPMATH_MODELS") else {
-        eprintln!("skip: INFR_OPMATH_MODELS unset");
+fn measure_precision() {
+    let Ok(keys) = std::env::var("INFR_PRECISION_MODELS") else {
+        eprintln!("skip: INFR_PRECISION_MODELS unset");
         return;
     };
     for key in keys.split(',') {
@@ -794,8 +794,8 @@ fn measure_op_math() {
         let runs = infr_llama::tolerance::gate::runs_for(table)
             .unwrap_or_else(|| panic!("{table} has no row"));
         for (name, class) in runs {
-            let (r, _) = op_math_runs(&case, forced::gpu_config_edit(name), &[0, 1, 2]);
-            eprintln!("OPMATH {key} on {device}: {name} ({class:?})\n{r}");
+            let (r, _) = precision_runs(&case, forced::gpu_config_edit(name), &[0, 1, 2]);
+            eprintln!("PRECISION {key} on {device}: {name} ({class:?})\n{r}");
         }
     }
 }

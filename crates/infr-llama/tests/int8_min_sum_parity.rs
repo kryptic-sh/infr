@@ -1,6 +1,6 @@
 //! The int8 kernels' min term against the emulated reference (plan 23 S3c1): one `Op::Linear`
 //! over a min-carrying weight runs on the GPU at a decode and a prefill shape, and the CPU
-//! reference emulates the run's own op-math report, where every int8 kernel declares it reads the
+//! reference emulates the run's own precision report, where every int8 kernel declares it reads the
 //! stored block sum. On a format with a minimum per 32-element block (Q4_K, Q5_K, Q4_1, Q5_1)
 //! that emulation must land closer to the GPU than the same one taking the decoded sum. Q2_K,
 //! whose minimum changes every 16 elements and whose kernels sum the codes, has no term for the
@@ -12,7 +12,7 @@
 
 use infr_core::backend::Backend;
 use infr_core::graph::{Graph, Op};
-use infr_core::op_math::{Act, MinSum, OpMathReport, Phase, Precision, Weight};
+use infr_core::precision::{Act, MinSum, Phase, Precision, PrecisionReport, Weight};
 use infr_core::tensor::TensorDesc;
 use infr_core::DType;
 use infr_cpu::emulation::Emulation;
@@ -57,7 +57,7 @@ fn activations(n: usize) -> Vec<f32> {
 }
 
 /// The int8 precision the report filed for the graph's one Linear, with the kernel that ran.
-fn declared(report: &OpMathReport, phase: Phase) -> (Precision, &'static str) {
+fn declared(report: &PrecisionReport, phase: Phase) -> (Precision, &'static str) {
     let ops = &report.phase(phase).ops;
     assert_eq!(ops.len(), 1, "{phase:?}: one op filed");
     let op = ops.values().next().unwrap();
@@ -67,7 +67,7 @@ fn declared(report: &OpMathReport, phase: Phase) -> (Precision, &'static str) {
 }
 
 /// `report` with its one Linear's min term taken from `min`.
-fn with_min(report: &OpMathReport, phase: Phase, min: MinSum) -> OpMathReport {
+fn with_min(report: &PrecisionReport, phase: Phase, min: MinSum) -> PrecisionReport {
     let mut r = report.clone();
     let ph = match phase {
         Phase::Prefill => &mut r.prefill,
@@ -125,10 +125,10 @@ fn the_emulated_min_term_follows_the_gpu_kernels() {
             };
             // A backend of its own per case, so its report holds this one op.
             let gpu = VulkanBackend::new().expect("the device opened above");
-            gpu.record_op_math();
+            gpu.record_precision();
             gpu.op_phase(phase);
             let got = run(&gpu);
-            let report = gpu.op_math();
+            let report = gpu.precision();
             let (p, kernel) = declared(&report, phase);
             let Precision::Linear {
                 act: Act::Int8 { .. },
@@ -141,7 +141,7 @@ fn the_emulated_min_term_follows_the_gpu_kernels() {
             };
             int8_ran += 1;
             assert_eq!(min, MinSum::Stored, "{dt:?} m={m}: {kernel}");
-            let emulate = |r: &OpMathReport| {
+            let emulate = |r: &PrecisionReport| {
                 let e = Emulation::from_report(r).unwrap_or_else(|e| panic!("{e}"));
                 let cpu = CpuBackend::reference_emulating(
                     Arc::new(infr_core::config::Config::default()),

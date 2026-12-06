@@ -1,7 +1,7 @@
-//! The recording side of the op-math report ([`infr_core::op_math`]): the precision each
+//! The recording side of the precision report ([`infr_core::precision`]): the precision each
 //! dispatch computed in, and what each dispatch rounded into the buffers it wrote.
 //!
-//! The adapter opens an op before lowering it ([`OpMathLog::begin_op`]), giving the op's index
+//! The adapter opens an op before lowering it ([`PrecisionLog::begin_op`]), giving the op's index
 //! in its graph, its role and the KV formats it touches, and names the part of a routed-expert
 //! FFN it is lowering ([`crate::recorder::Recorder::op_part`]). Every recorder dispatch is
 //! marked as its kernel is chosen: one doing matrix or attention arithmetic with the
@@ -21,14 +21,14 @@
 //! all, is kept as [`Inconsistent`]. A buffer is matched by its handle and the offset it is bound
 //! at, which every quantizer and its GEMMs share.
 //!
-//! Off unless a caller asks for it ([`crate::VulkanBackend::record_op_math`]): a recorder then
+//! Off unless a caller asks for it ([`crate::VulkanBackend::record_precision`]): a recorder then
 //! reads one bool per dispatch and the adapter one atomic per op.
 
 use crate::recorder::FLASH_KV_TILE;
 use infr_core::graph::{Graph, Op};
-use infr_core::op_math::{
+use infr_core::precision::{
     graph_id, Acc, Act, DispatchTag, Inconsistent, Int8Block, Int8Quant, Int8Variant, KvRead,
-    MinSum, OpMathReport, OpRole, Part, Phase, Precision, QRound, Round, Rounds, ScaleType,
+    MinSum, OpRole, Part, Phase, Precision, PrecisionReport, QRound, Round, Rounds, ScaleType,
     Untagged, Weight,
 };
 use infr_core::DType;
@@ -79,14 +79,14 @@ struct State {
     written: HashMap<BufKey, Rounds>,
 }
 
-/// One backend's op-math log.
+/// One backend's precision log.
 #[derive(Default)]
-pub(crate) struct OpMathLog {
+pub(crate) struct PrecisionLog {
     on: AtomicBool,
     state: Mutex<State>,
 }
 
-impl OpMathLog {
+impl PrecisionLog {
     pub(crate) fn enable(&self) {
         self.on.store(true, Ordering::Relaxed);
     }
@@ -111,7 +111,7 @@ impl OpMathLog {
         let mut s = self.state.lock().unwrap();
         close(&mut s);
         let index = u32::try_from(index).expect("a graph holds fewer than 2^32 ops");
-        s.op = infr_core::op_math::classify(graph, op).map(|(role, name, kv)| OpenOp {
+        s.op = infr_core::precision::classify(graph, op).map(|(role, name, kv)| OpenOp {
             role,
             name,
             graph: graph_id(graph),
@@ -178,9 +178,9 @@ impl OpMathLog {
     }
 
     /// The report of everything filed so far.
-    pub(crate) fn report(&self) -> OpMathReport {
+    pub(crate) fn report(&self) -> PrecisionReport {
         let s = self.state.lock().unwrap();
-        OpMathReport::from_tags(&s.tags, &s.untagged, &s.inconsistent)
+        PrecisionReport::from_tags(&s.tags, &s.untagged, &s.inconsistent)
     }
 }
 
@@ -464,7 +464,7 @@ pub(crate) fn kv_store(src_f16: bool, dst: DType) -> Rounds {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use infr_core::op_math::{Inconsistent, Int8Act, Math};
+    use infr_core::precision::{Inconsistent, Int8Act, Math};
     use infr_core::TensorDesc;
 
     /// A graph holding one Linear and one Attention over a q8_0 K and an f16 V cache.
@@ -512,7 +512,7 @@ mod tests {
     const Y: BufKey = (3, 0);
 
     /// A dispatch of `kernel` marked `m`, reading `reads` and writing `writes`.
-    fn run(log: &OpMathLog, m: Mark, kernel: &'static str, reads: &[BufKey], writes: &[BufKey]) {
+    fn run(log: &PrecisionLog, m: Mark, kernel: &'static str, reads: &[BufKey], writes: &[BufKey]) {
         log.mark_next(m);
         let all: Vec<BufKey> = reads.iter().chain(writes).copied().collect();
         log.dispatched(kernel, &all, writes.len());
@@ -523,11 +523,11 @@ mod tests {
     #[test]
     fn marks_file_under_the_open_op() {
         let (g, lin, attn) = graph();
-        let log = OpMathLog::default();
+        let log = PrecisionLog::default();
         log.set_phase(Phase::Prefill);
         log.begin_op(&g, 0, &lin);
         run(&log, Mark::Math(F32_LINEAR), "k", &[X], &[Y]);
-        assert_eq!(log.report(), OpMathReport::default(), "filed while off");
+        assert_eq!(log.report(), PrecisionReport::default(), "filed while off");
         log.enable();
         log.set_phase(Phase::Prefill);
         log.begin_op(&g, 4, &lin);
@@ -566,7 +566,7 @@ mod tests {
     #[test]
     fn an_unmarked_dispatch_is_untagged_beside_a_tagged_one() {
         let (g, lin, _) = graph();
-        let log = OpMathLog::default();
+        let log = PrecisionLog::default();
         log.enable();
         log.set_phase(Phase::Decode);
         log.begin_op(&g, 0, &lin);
@@ -591,7 +591,7 @@ mod tests {
     #[test]
     fn a_pending_mark_is_cleared_at_an_op_boundary() {
         let (g, lin, _) = graph();
-        let log = OpMathLog::default();
+        let log = PrecisionLog::default();
         log.enable();
         log.set_phase(Phase::Prefill);
         log.begin_op(&g, 0, &lin);
@@ -615,7 +615,7 @@ mod tests {
     #[test]
     fn a_gemm_declared_with_another_quantizer_than_wrote_its_input_is_inconsistent() {
         let (g, lin, _) = graph();
-        let log = OpMathLog::default();
+        let log = PrecisionLog::default();
         log.enable();
         log.set_phase(Phase::Prefill);
         log.begin_op(&g, 3, &lin);
@@ -688,7 +688,7 @@ mod tests {
     #[test]
     fn parts_separate_an_ops_precisions() {
         let (g, lin, _) = graph();
-        let log = OpMathLog::default();
+        let log = PrecisionLog::default();
         log.enable();
         log.set_phase(Phase::Decode);
         log.begin_op(&g, 2, &lin);

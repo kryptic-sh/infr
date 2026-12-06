@@ -18,7 +18,7 @@ use crate::seam::{ForcedLogits, ForcedOn, PrefillHead, Routing};
 use crate::{EngineConfig, SeamModel};
 use anyhow::{anyhow, Context, Result};
 use infr_core::config::tune::split_key;
-use infr_core::op_math::OpMathReport;
+use infr_core::precision::PrecisionReport;
 
 /// One thing an evaluation reports while it runs.
 #[derive(Clone, Copy, Debug)]
@@ -855,8 +855,8 @@ pub struct RunOutcome {
     /// A routed-expert model's routing comparison, merged over every prompt.
     pub routing: Option<RouteScore>,
     /// What the run's dispatches computed in, per phase, merged over every prompt
-    /// (`docs/gpu-tolerance.md`, "The op-math report"); `None` for a run on the CPU.
-    pub op_math: Option<OpMathReport>,
+    /// (`docs/gpu-tolerance.md`, "The precision report"); `None` for a run on the CPU.
+    pub precision: Option<PrecisionReport>,
 }
 
 impl RunOutcome {
@@ -993,7 +993,7 @@ pub fn evaluate_with(
             prefill: None,
             decode: None,
             routing: None,
-            op_math: None,
+            precision: None,
         });
     }
     for (pi, (ids, r)) in reference
@@ -1017,12 +1017,12 @@ pub fn evaluate_with(
                 not_exercised.push(line);
             }
             int8_off[ri] |= on == ForcedOn::Vulkan && class == Int8 && !g.i8_dot;
-            if let Some(om) = &g.op_math {
+            if let Some(om) = &g.precision {
                 log(Event::Values(&format!(
-                    "{key} {name} ({class:?}) prompt {pi} ({} tokens), op math:\n{om}",
+                    "{key} {name} ({class:?}) prompt {pi} ({} tokens), precision:\n{om}",
                     ids.len()
                 )));
-                match &mut outcomes[ri].op_math {
+                match &mut outcomes[ri].precision {
                     Some(m) => m.merge(om),
                     slot => *slot = Some(om.clone()),
                 }
@@ -1446,7 +1446,7 @@ mod tests {
             i8_dot: false,
             routing: None,
             chunk_starts,
-            op_math: None,
+            precision: None,
             shape: crate::seam::GraphShape::default(),
         };
         let line = tail_without_boundary("gpu", 0, &run(100..120, vec![0, 64]));

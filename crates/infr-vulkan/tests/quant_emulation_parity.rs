@@ -17,7 +17,7 @@
 use half::f16;
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::emulate::{self, Quantized, BLOCK, LO_DIV};
-use infr_core::op_math::{Int8Block, Int8Quant, Int8Variant, QRound, ScaleType};
+use infr_core::precision::{Int8Block, Int8Quant, Int8Variant, QRound, ScaleType};
 use infr_vulkan::VulkanBackend;
 
 const PLAIN: Int8Quant = Int8Quant {

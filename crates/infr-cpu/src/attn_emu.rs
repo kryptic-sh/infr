@@ -1,5 +1,5 @@
 //! The emulated reference's attention (plan 23 S3c2): the roundings a GPU attention kernel
-//! declared (`infr_core::op_math::Precision::Attention`), applied to the CPU's `Op::Attention`.
+//! declared (`infr_core::precision::Precision::Attention`), applied to the CPU's `Op::Attention`.
 //!
 //! Q, K and V are rounded where the arms of `lib.rs` read them ([`AttnEmu::round`]). A kernel
 //! that also rounds its scores or probabilities, scales Q before the dot, or runs an online
@@ -25,7 +25,7 @@ use crate::kernels::Dots;
 use crate::pool::SpinPool;
 use infr_core::emulate;
 use infr_core::math;
-use infr_core::op_math::{KvRead, Precision, Round, Rounds};
+use infr_core::precision::{KvRead, Precision, Round, Rounds};
 use infr_core::DType;
 
 /// The running max a flash kernel starts a row at (`mrow[r] = -1e30`).
@@ -278,7 +278,7 @@ pub(crate) struct Geometry<'a> {
 mod tests {
     use super::*;
     use infr_core::config::CpuCfg;
-    use infr_core::op_math::Acc;
+    use infr_core::precision::Acc;
 
     fn declared(
         q: Round,

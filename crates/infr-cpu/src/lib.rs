@@ -41,7 +41,7 @@ use infr_core::error::Result;
 use infr_core::exec::Provision;
 use infr_core::graph::{Activation, AttnMask, Graph, Op};
 use infr_core::math;
-use infr_core::op_math::Part;
+use infr_core::precision::Part;
 use infr_core::tensor::{DType, TensorId};
 use infr_gguf::dequant::dequant_block;
 use infr_gguf::TensorBytes;
@@ -1522,9 +1522,9 @@ impl Backend for CpuBackend {
     }
 
     /// Kept for the emulated reference, whose table is keyed by phase.
-    fn op_phase(&self, phase: infr_core::op_math::Phase) {
+    fn op_phase(&self, phase: infr_core::precision::Phase) {
         self.decode_phase.store(
-            phase == infr_core::op_math::Phase::Decode,
+            phase == infr_core::precision::Phase::Decode,
             std::sync::atomic::Ordering::Relaxed,
         );
     }
@@ -1635,9 +1635,9 @@ impl CpuBackend {
         let emu = match &self.emulation {
             Some(e) => {
                 let phase = if self.decode_phase.load(std::sync::atomic::Ordering::Relaxed) {
-                    infr_core::op_math::Phase::Decode
+                    infr_core::precision::Phase::Decode
                 } else {
-                    infr_core::op_math::Phase::Prefill
+                    infr_core::precision::Phase::Prefill
                 };
                 let id = e
                     .check_graph(phase, g)
@@ -1663,7 +1663,7 @@ impl CpuBackend {
         // rounding, so an emulation that asks for one there is refused rather than skipped.
         let moe_emu = |op_idx: usize, part: Part| -> Result<LinearEmu> {
             let l = linear_emu(op_idx, part)?;
-            if l.weight != infr_core::op_math::Round::None {
+            if l.weight != infr_core::precision::Round::None {
                 return Err(infr_core::error::Error::Backend(format!(
                     "cpu backend: emulation: {part:?} weights rounded to {:?} at op {op_idx}: \
                      the expert and router decode does not emulate a weight rounding",
@@ -2541,12 +2541,13 @@ impl CpuBackend {
                     let (rows, rs, pos) = (rows as usize, row_stride as usize, pos as usize);
                     // The emulated reference stores the source as the GPU's store read it: the
                     // f16 a fused RoPE wrote, say, rather than the f32 this graph holds.
-                    let kv_round = emu.map_or(infr_core::op_math::Round::None, |(e, phase, id)| {
-                        e.kv_source(phase, id, op_idx as u32)
-                    });
+                    let kv_round = emu
+                        .map_or(infr_core::precision::Round::None, |(e, phase, id)| {
+                            e.kv_source(phase, id, op_idx as u32)
+                        });
                     let rounded: Vec<f32>;
                     let s: &[f32] = match kv_round {
-                        infr_core::op_math::Round::None => &vals[src.0 as usize],
+                        infr_core::precision::Round::None => &vals[src.0 as usize],
                         r => {
                             rounded = vals[src.0 as usize]
                                 .iter()
@@ -2665,7 +2666,7 @@ impl CpuBackend {
                     // The emulated reference rounds Q, K and V as the GPU kernel read them.
                     let attn = attn_emu(op_idx)?;
                     let q_rounded: Vec<f32>;
-                    let qs: &[f32] = if attn.q == infr_core::op_math::Round::None {
+                    let qs: &[f32] = if attn.q == infr_core::precision::Round::None {
                         &vals[q.0 as usize]
                     } else {
                         q_rounded = {
@@ -2748,8 +2749,8 @@ impl CpuBackend {
                     // else) — indexed by KEY POSITION, not the ring row. See `Op::Attention::key_bias`.
                     let kbias = key_bias.map(|b| vals[b.0 as usize].clone());
                     if cs.is_some()
-                        && (attn.k != infr_core::op_math::Round::None
-                            || attn.v != infr_core::op_math::Round::None)
+                        && (attn.k != infr_core::precision::Round::None
+                            || attn.v != infr_core::precision::Round::None)
                     {
                         return Err(infr_core::error::Error::Backend(format!(
                             "cpu backend: emulation: op {op_idx}: K or V rounded over a \

@@ -6718,8 +6718,8 @@ pub struct ForcedLogits {
     /// scored no prefill row ([`PrefillHead::Off`]) or took no batched prefill.
     pub chunk_starts: Vec<usize>,
     /// Which data type each phase's Linear and attention dispatches computed in (Vulkan; `None`
-    /// on the CPU): `docs/gpu-tolerance.md`, "The op-math report".
-    pub op_math: Option<infr_core::op_math::OpMathReport>,
+    /// on the CPU): `docs/gpu-tolerance.md`, "The precision report".
+    pub precision: Option<infr_core::precision::PrecisionReport>,
     /// The choices that shaped the run's graphs, which an emulated CPU reference of it makes the
     /// same way ([`crate::SeamModel::forced_logits_emulated`]).
     pub shape: GraphShape,
@@ -6727,7 +6727,7 @@ pub struct ForcedLogits {
 
 /// The backend choices that decide which graphs the runner builds for a model, beyond the model
 /// and the configuration: the CPU reference of a GPU run has to build that run's graphs, or the
-/// op-math report it emulates does not describe them.
+/// precision report it emulates does not describe them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GraphShape {
     /// The backend's `Capabilities::combined_gu`: whether the runner fused gate and up (and,
@@ -6925,7 +6925,7 @@ pub(crate) fn forced_run(
         i8_dot: false,
         routing,
         chunk_starts,
-        op_math: None,
+        precision: None,
         shape: GraphShape {
             combined_gu: be.capabilities().combined_gu,
             ubatch: Some(ubatch_rows(ec)),
@@ -6996,7 +6996,7 @@ pub(crate) fn forced_run_vulkan(
 ) -> AResult<ForcedLogits> {
     let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
         .map_err(|e| anyhow!("vulkan init: {e}"))?;
-    vk.record_op_math();
+    vk.record_precision();
     let _scope = enter_model_scope(&vk, cfg);
     let bind = vulkan_upload_bind(&vk);
     // `moe_topk` writes a selection, not the scores it ranked by (`Op::MoeRoute::dst_scores`).
@@ -7005,7 +7005,7 @@ pub(crate) fn forced_run_vulkan(
     )?;
     out.kernels = vk.built_kernel_names();
     out.i8_dot = vk.capabilities().i8_dot;
-    out.op_math = Some(vk.op_math());
+    out.precision = Some(vk.precision());
     Ok(out)
 }
 
@@ -7099,8 +7099,8 @@ pub struct GreedyTail {
     /// declines the state the chain left for the snapshot the decode loop took at its start.
     pub resumed_at_boundary: bool,
     /// Which data type each phase of the generation and the step after it computed in:
-    /// `docs/gpu-tolerance.md`, "The op-math report".
-    pub op_math: infr_core::op_math::OpMathReport,
+    /// `docs/gpu-tolerance.md`, "The precision report".
+    pub precision: infr_core::precision::PrecisionReport,
 }
 
 /// Whether the step after a generation (`step`, after `gen` over a prompt of `prompt_len` and
@@ -7142,7 +7142,7 @@ pub(crate) fn greedy_tail_vulkan(
 ) -> AResult<GreedyTail> {
     let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
         .map_err(|e| anyhow!("vulkan init: {e}"))?;
-    vk.record_op_math();
+    vk.record_precision();
     // One scope over the generation and the step after it, which reuses its session.
     let _scope = enter_model_scope(&vk, cfg);
     let want_ctx = prompt.len() + n + 2;
@@ -7221,7 +7221,7 @@ pub(crate) fn greedy_tail_vulkan(
         natural_stop: stats.natural_stop,
         row,
         resumed_at_boundary,
-        op_math: vk.op_math(),
+        precision: vk.precision(),
     })
 }
 

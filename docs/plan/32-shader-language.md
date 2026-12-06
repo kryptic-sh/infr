@@ -22,9 +22,9 @@ been fixed by hand, for example:
   host).
 - `c91315e3`: weight caches keyed on something a freed buffer could hand on
   (stale identity, host).
-- 2026-12-06: the op-math log could carry a freed `VkBuffer` handle's entry onto
-  a new buffer (`B-OPMATH-S2-GAPS`), and the CPU `Op::Copy` could overrun a
-  scratch an earlier op shrank (backlog).
+- 2026-12-06: the precision log could carry a freed `VkBuffer` handle's entry
+  onto a new buffer (`B-PRECISION-S2-GAPS`), and the CPU `Op::Copy` could
+  overrun a scratch an earlier op shrank (backlog).
 
 GLSL checks none of this: an index is never bounds-checked, two bindings may
 alias, workgroup memory may be read before the barrier that orders it, and an

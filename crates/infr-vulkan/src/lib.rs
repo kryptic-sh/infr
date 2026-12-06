@@ -23,13 +23,13 @@ pub mod linear;
 mod llc;
 mod matmul;
 mod multi;
-mod op_math;
 mod ops;
 pub mod p2p;
 pub mod pager;
 mod pcache;
 pub mod pipeline;
 mod pool;
+mod precision;
 mod recorder;
 mod spirv;
 pub mod tp;
@@ -809,8 +809,8 @@ struct VulkanShared {
     /// ([`VulkanBackend::decode_recordings`]).
     decode_recordings: AtomicU64,
     /// What each dispatch computed in, once a caller asks for it
-    /// ([`VulkanBackend::record_op_math`]).
-    op_math: op_math::OpMathLog,
+    /// ([`VulkanBackend::record_precision`]).
+    precision: precision::PrecisionLog,
     /// Countdown to a forced dense placement-epoch move
     /// ([`VulkanBackend::force_dense_epoch_move_after`]); `0` = none pending.
     dense_epoch_move_in: AtomicU64,
@@ -1153,9 +1153,9 @@ struct VkBuffer {
 
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 impl VkBuffer {
-    /// This buffer as the op-math log keys it: its handle and the offset a dispatch binds it at
+    /// This buffer as the precision log keys it: its handle and the offset a dispatch binds it at
     /// (`Recorder::vkb`'s: the sub-tensor's offset for a resident-BDA weight, else 0).
-    pub(crate) fn op_math_key(&self) -> op_math::BufKey {
+    pub(crate) fn precision_key(&self) -> precision::BufKey {
         let offset = match &self.backing {
             Backing::BdaSub(_) => self.sub_offset as u64,
             _ => 0,
@@ -1197,7 +1197,7 @@ impl VkBuffer {
 impl Drop for VkBuffer {
     fn drop(&mut self) {
         // A later buffer may reuse the handle: it must not inherit this one's last rounding.
-        self.shared.op_math.forget(self.op_math_key());
+        self.shared.precision.forget(self.precision_key());
         // Release this buffer's share of the live-activation tally (see `VulkanShared::act_live`).
         // `act_peak` is a high-water mark and deliberately never comes back down.
         if self.act_bytes > 0 {
@@ -2666,32 +2666,37 @@ impl VulkanBackend {
         v
     }
 
-    /// Start recording which data type each dispatch computes in, for [`Self::op_math`]. Call it
+    /// Start recording which data type each dispatch computes in, for [`Self::precision`]. Call it
     /// on a fresh backend: a recording made before it is not seen. Off by default, where it costs
     /// one bool per dispatch.
-    pub fn record_op_math(&self) {
-        self.shared.op_math.enable();
+    pub fn record_precision(&self) {
+        self.shared.precision.enable();
     }
 
-    /// Which data type the dispatches recorded since [`Self::record_op_math`] computed in, per
+    /// Which data type the dispatches recorded since [`Self::record_precision`] computed in, per
     /// phase the runner marked (`Backend::op_phase`); empty when recording is off.
-    pub fn op_math(&self) -> infr_core::op_math::OpMathReport {
-        self.shared.op_math.report()
+    pub fn precision(&self) -> infr_core::precision::PrecisionReport {
+        self.shared.precision.report()
     }
 
-    /// Open `op`, the op at `index` of `graph`, in the op-math log before it is lowered (a no-op
+    /// Open `op`, the op at `index` of `graph`, in the precision log before it is lowered (a no-op
     /// while it is off).
-    pub(crate) fn op_math_begin(&self, graph: &infr_core::Graph, index: usize, op: &infr_core::Op) {
-        self.shared.op_math.begin_op(graph, index, op);
+    pub(crate) fn precision_begin(
+        &self,
+        graph: &infr_core::Graph,
+        index: usize,
+        op: &infr_core::Op,
+    ) {
+        self.shared.precision.begin_op(graph, index, op);
     }
 
-    /// Close the last op of a forward in the op-math log.
-    pub(crate) fn op_math_end(&self) {
-        self.shared.op_math.end_op();
+    /// Close the last op of a forward in the precision log.
+    pub(crate) fn precision_end(&self) {
+        self.shared.precision.end_op();
     }
 
-    pub(crate) fn op_math_log(&self) -> &op_math::OpMathLog {
-        &self.shared.op_math
+    pub(crate) fn precision_log(&self) -> &precision::PrecisionLog {
+        &self.shared.precision
     }
 
     /// How many record-once decode recordings this backend has made. A caller that compiles one
@@ -4406,7 +4411,7 @@ impl VulkanBackend {
                 act_live: AtomicU64::new(0),
                 act_peak: AtomicU64::new(0),
                 decode_recordings: AtomicU64::new(0),
-                op_math: op_math::OpMathLog::default(),
+                precision: precision::PrecisionLog::default(),
                 dense_epoch_move_in: AtomicU64::new(0),
                 i8cm_kq_counts: [const { AtomicU64::new(0) }; 3],
                 linear_tier_counts: [const { AtomicU64::new(0) }; 3],
@@ -6078,7 +6083,7 @@ impl VulkanBackend {
     /// clobber whatever tensor happens to sit at the block's byte 0.
     fn fill_buf(&self, buf: &VkBuffer, byte: u8) -> Result<()> {
         // Like `upload`: the fill replaces what a dispatch last rounded into the buffer.
-        self.shared.op_math.forget(buf.op_math_key());
+        self.shared.precision.forget(buf.precision_key());
         if let Some(ptr) = buf.mapped_ptr() {
             unsafe { std::ptr::write_bytes(ptr, byte, buf.size) };
         } else {
@@ -6479,7 +6484,7 @@ impl VulkanBackend {
     ) -> Result<()> {
         let (s, d) = (as_vk_buf(src)?, as_vk_buf(dst)?);
         // Like `upload`: the copied bytes replace what a dispatch last rounded into `dst`.
-        self.shared.op_math.forget(d.op_math_key());
+        self.shared.precision.forget(d.precision_key());
         // BOTH sides, unlike `upload`/`download` which each have only one device buffer to police.
         // An oversize range here is a `vkCmdCopyBuffer` region that runs off the end of the source
         // and/or the destination — a VUID violation the driver is free to turn into a GPU fault or a
@@ -6653,7 +6658,7 @@ impl Backend for VulkanBackend {
         // helper just stops the three from drifting apart again.
         check_extent("upload", "into", src.len(), vk_dst.size)?;
         // The host's bytes replace whatever a dispatch last rounded into this buffer.
-        self.shared.op_math.forget(vk_dst.op_math_key());
+        self.shared.precision.forget(vk_dst.precision_key());
 
         // ── Direct write: any PERSISTENTLY MAPPED destination ─────────────────────────────────
         // Host-visible staging/readback buffers, AND a UMA overflow-spill buffer (`Backing::Vram`):
@@ -6857,8 +6862,8 @@ impl Backend for VulkanBackend {
             .wait_queue_idle(&|| "the backend's outstanding work (`sync`)".to_string())
     }
 
-    fn op_phase(&self, phase: infr_core::op_math::Phase) {
-        self.shared.op_math.set_phase(phase);
+    fn op_phase(&self, phase: infr_core::precision::Phase) {
+        self.shared.precision.set_phase(phase);
     }
 
     fn moe_paged(&self) -> bool {

@@ -7,8 +7,8 @@
 mod forced;
 
 use forced::{argmax, synthetic_llama, synthetic_moe};
-use infr_core::op_math::{
-    Int8Block, Int8Quant, Int8Variant, MinSum, OpMathReport, Part, QRound, Round, ScaleType,
+use infr_core::precision::{
+    Int8Block, Int8Quant, Int8Variant, MinSum, Part, PrecisionReport, QRound, Round, ScaleType,
 };
 use infr_core::DType;
 use infr_cpu::emulation::{ActEmu, AttnEmu, Emulation, LinearEmu};
@@ -257,7 +257,7 @@ fn a_kv_store_rounds_its_source() {
 fn a_graph_the_table_does_not_file_is_refused() {
     let (_f, model) = open("emu-q8", &synthetic_llama(Fill::Quant(DType::Q8_0)));
     let r = reference(&model, no_edit);
-    let empty = Emulation::from_report(&OpMathReport::default()).unwrap();
+    let empty = Emulation::from_report(&PrecisionReport::default()).unwrap();
     let err = emulated(&model, empty, r.shape, no_edit, &r).unwrap_err();
     assert!(
         format!("{err:#}").contains("filed no"),

@@ -4,7 +4,7 @@
 use super::{resolve, selected_backend, tune_backend, Backend};
 use anyhow::anyhow;
 use infr_core::config::Config;
-use infr_core::op_math::{OpMathReport, PhaseMath};
+use infr_core::precision::{PhaseMath, PrecisionReport};
 use infr_llama::tolerance::gate::{self, Event, FileIdentity, Overridden};
 use infr_llama::tolerance::{Check, Limit, PathClass};
 use std::path::{Path, PathBuf};
@@ -40,8 +40,8 @@ struct CheckSection {
     /// `(phase, check)`. The phase is where the rows came from (`first`, `prefill`, `decode`),
     /// or what else was compared (`routing`, `tokens`).
     checks: Vec<(String, Check)>,
-    /// What the configuration's dispatches computed in, per phase (the op-math report).
-    op_math: Option<OpMathReport>,
+    /// What the configuration's dispatches computed in, per phase (the precision report).
+    precision: Option<PrecisionReport>,
 }
 
 /// What `infr tune check` reports: the same content for the text table and the JSON document.
@@ -131,9 +131,9 @@ impl CheckReport {
                         if c.pass { "ok" } else { "FAIL" }
                     ));
                 }
-                if let Some(om) = &s.op_math {
+                if let Some(om) = &s.precision {
                     for l in om.to_string().lines() {
-                        line(format_args!("  op math  {l}"));
+                        line(format_args!("  precision  {l}"));
                     }
                 }
             }
@@ -177,7 +177,7 @@ impl CheckReport {
                             "set": o.set,
                             "ran": o.ran,
                         })).collect::<Vec<_>>(),
-                        "op_math": s.op_math.as_ref().map(|om| serde_json::json!({
+                        "precision": s.precision.as_ref().map(|om| serde_json::json!({
                             "prefill": phase_json(&om.prefill),
                             "decode": phase_json(&om.decode),
                         })),
@@ -223,12 +223,12 @@ impl CheckReport {
     }
 }
 
-/// One phase of an op-math report in `infr tune check --json`: the effective class, whether its
+/// One phase of a precision report in `infr tune check --json`: the effective class, whether its
 /// Linears mixed classes, the data types and KV formats, any op that went untagged, the ops whose
 /// kernels declared conflicting precisions and the dispatches inconsistent with their inputs.
 fn phase_json(p: &PhaseMath) -> serde_json::Value {
     let names =
-        |v: &[infr_core::op_math::Math]| v.iter().map(|m| m.to_string()).collect::<Vec<_>>();
+        |v: &[infr_core::precision::Math]| v.iter().map(|m| m.to_string()).collect::<Vec<_>>();
     serde_json::json!({
         "effective": p.effective().map(|c| c.to_string()),
         "mixed": p.mixed(),
@@ -424,7 +424,7 @@ pub(crate) fn run(model: &str, json: bool, cfg: &Arc<Config>) -> anyhow::Result<
                 .into_iter()
                 .map(|(phase, c)| (phase.to_string(), c))
                 .collect(),
-            op_math: r.op_math.clone(),
+            precision: r.precision.clone(),
         })
         .collect();
     report.greedy = verdict
@@ -447,7 +447,7 @@ pub(crate) fn run(model: &str, json: bool, cfg: &Arc<Config>) -> anyhow::Result<
                 .into_iter()
                 .map(|c| ("tokens".to_string(), c))
                 .collect(),
-            op_math: Some(r.op_math.clone()),
+            precision: Some(r.precision.clone()),
         })
         .collect();
     report.failures = verdict.failures();
@@ -620,9 +620,9 @@ mod tests {
         assert!(e.to_string().contains("no row for"), "{e}");
     }
 
-    /// An op-math report whose decode Linears mixed int8 and f32.
-    fn mixed_decode() -> OpMathReport {
-        use infr_core::op_math::{
+    /// A precision report whose decode Linears mixed int8 and f32.
+    fn mixed_decode() -> PrecisionReport {
+        use infr_core::precision::{
             Acc, Act, DispatchTag, Int8Block, Int8Quant, Int8Variant, OpRole, Part, Phase,
             Precision, QRound, ScaleType, Weight,
         };
@@ -651,7 +651,7 @@ mod tests {
             },
             fused: false,
         };
-        OpMathReport::from_tags(
+        PrecisionReport::from_tags(
             &[
                 tag(0, int8, "native_mmv_mrow_q5_0"),
                 tag(1, Act::F32, "native_gemv_kq_fma_q4k"),
@@ -682,14 +682,14 @@ mod tests {
                     ("decode".into(), Check::at_most("kl_max", measured, 1e-4)),
                     ("decode".into(), Check::at_least("top1_scored", 90.0, 16.0)),
                 ],
-                op_math: Some(mixed_decode()),
+                precision: Some(mixed_decode()),
             }],
             greedy: vec![CheckSection {
                 config: "gpu".into(),
                 class: "Int8".into(),
                 overridden: Vec::new(),
                 checks: vec![("tokens".into(), Check::at_most("token_misses", 0.0, 0.0))],
-                op_math: None,
+                precision: None,
             }],
             failures,
             not_exercised: Vec::new(),
@@ -734,17 +734,17 @@ mod tests {
         assert_eq!(j["greedy"][0]["config"], "gpu");
         assert_eq!(j["not_exercised"], serde_json::json!([]));
         assert_eq!(j["runs"][0]["overridden"], serde_json::json!([]));
-        // The op-math report: in the text under its configuration, and per phase in the JSON.
+        // The precision report: in the text under its configuration, and per phase in the JSON.
         assert!(
-            text.contains("  op math  decode: Int8 MIXED; linear F32 Int8/b32;"),
+            text.contains("  precision  decode: Int8 MIXED; linear F32 Int8/b32;"),
             "{text}"
         );
         assert!(text.contains("native_gemv_kq_fma_q4k=F32"), "{text}");
-        let om = &j["runs"][0]["op_math"];
+        let om = &j["runs"][0]["precision"];
         assert_eq!(om["decode"]["mixed"], true);
         assert_eq!(om["decode"]["effective"], "Int8");
         assert_eq!(om["prefill"]["effective"], serde_json::Value::Null);
-        assert_eq!(j["greedy"][0]["op_math"], serde_json::Value::Null);
+        assert_eq!(j["greedy"][0]["precision"], serde_json::Value::Null);
 
         let red = report(
             3.0e-3,
@@ -825,7 +825,7 @@ mod tests {
     /// disagreed.
     #[test]
     fn the_json_names_conflicts_and_inconsistent_dispatches() {
-        use infr_core::op_math::{
+        use infr_core::precision::{
             Acc, Act, DispatchTag, Inconsistent, OpRole, Part, Phase, Precision, Weight,
         };
         let prec = |act| Precision::Linear {
@@ -854,7 +854,7 @@ mod tests {
             declared: prec(Act::F32),
             read: None,
         };
-        let r = OpMathReport::from_tags(
+        let r = PrecisionReport::from_tags(
             &[tag(Act::F32, "gemv"), tag(Act::F16, "coopvec")],
             &[],
             &[bad],

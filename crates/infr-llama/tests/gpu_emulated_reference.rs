@@ -1,5 +1,5 @@
 //! The emulated CPU reference of a real GPU run (plan 23 S3b), on Qwen3-0.6B: built from the
-//! run's op-math report and graph shape, it runs the run's tokens through the GPU's graphs; a
+//! run's precision report and graph shape, it runs the run's tokens through the GPU's graphs; a
 //! flipped descriptor moves its output; a report missing an op the graphs hold, and a run whose
 //! ops declared two precisions (the 32-row prefill's short last chunk), are refused.
 //!
@@ -13,7 +13,7 @@
 #[path = "support/forced.rs"]
 mod forced;
 
-use infr_core::op_math::{Act, KvRead, OpMathReport, OpRole, Phase, Precision, Round};
+use infr_core::precision::{Act, KvRead, OpRole, Phase, Precision, PrecisionReport, Round};
 use infr_cpu::emulation::{Emulation, Refusal};
 use infr_llama::seam::{ForcedLogits, ForcedOn, PrefillHead};
 use infr_llama::{EngineConfig, SeamModel};
@@ -39,7 +39,7 @@ fn gpu_run(model: &SeamModel, edit: fn(&mut EngineConfig), prompt: &[u32]) -> Fo
 /// The GPU run `g`'s tokens through the reference emulating `report`.
 fn emulated(
     model: &SeamModel,
-    report: &OpMathReport,
+    report: &PrecisionReport,
     g: &ForcedLogits,
 ) -> anyhow::Result<ForcedLogits> {
     let e = Emulation::from_report(report).map_err(|r| anyhow::anyhow!("{r}"))?;
@@ -78,7 +78,7 @@ fn max_dev(a: &ForcedLogits, b: &ForcedLogits) -> f32 {
 }
 
 /// The first decode-phase dense Linear in `report`: `(graph, index)`.
-fn a_decode_linear(report: &OpMathReport) -> (u64, u32) {
+fn a_decode_linear(report: &PrecisionReport) -> (u64, u32) {
     *report
         .decode
         .ops
@@ -97,7 +97,10 @@ fn the_emulated_reference_of_a_gpu_run() {
     let model = &case.model;
     let prompt = &case.prompts[1];
     let g = gpu_run(model, |_| {}, prompt);
-    let report = g.op_math.clone().expect("a Vulkan run reports its op math");
+    let report = g
+        .precision
+        .clone()
+        .expect("a Vulkan run reports its precision");
     eprintln!("graph shape {:?}", g.shape);
 
     let e = emulated(model, &report, &g).unwrap_or_else(|e| panic!("{e:#}"));
@@ -144,7 +147,7 @@ fn the_emulated_reference_of_a_gpu_run() {
 
     // The 32-row prefill's short last chunk runs other kernels for the same ops.
     let ub32 = gpu_run(model, forced::gpu_config_edit("gpu-ub32"), prompt);
-    let refused = Emulation::from_report(ub32.op_math.as_ref().unwrap()).unwrap_err();
+    let refused = Emulation::from_report(ub32.precision.as_ref().unwrap()).unwrap_err();
     assert!(
         matches!(&refused, Refusal::Conflicted(ops) if ops.iter().any(|o| o.0 == Phase::Prefill)),
         "{refused}"
@@ -152,7 +155,7 @@ fn the_emulated_reference_of_a_gpu_run() {
 }
 
 /// Every attention op's precision in `report`, `edit`ed.
-fn edit_attention(report: &OpMathReport, edit: impl Fn(&mut Precision)) -> OpMathReport {
+fn edit_attention(report: &PrecisionReport, edit: impl Fn(&mut Precision)) -> PrecisionReport {
     let mut out = report.clone();
     for phase in [&mut out.prefill, &mut out.decode] {
         for op in phase
@@ -167,7 +170,7 @@ fn edit_attention(report: &OpMathReport, edit: impl Fn(&mut Precision)) -> OpMat
 }
 
 /// The attention declarations of `phase` in `report`, distinct.
-fn attention_of(report: &OpMathReport, phase: Phase) -> Vec<Precision> {
+fn attention_of(report: &PrecisionReport, phase: Phase) -> Vec<Precision> {
     let mut v: Vec<Precision> = report
         .phase(phase)
         .ops
@@ -197,7 +200,10 @@ fn emulated_attention_on(key: &str, config: &str, want: &impl Fn(&Precision) -> 
     let model = &case.model;
     let prompt = case.prompts.last().unwrap();
     let g = gpu_run(model, forced::gpu_config_edit(config), prompt);
-    let report = g.op_math.clone().expect("a Vulkan run reports its op math");
+    let report = g
+        .precision
+        .clone()
+        .expect("a Vulkan run reports its precision");
     let prefill = attention_of(&report, Phase::Prefill);
     eprintln!(
         "{key} on {config}: {} prompt tokens, prefill attention {prefill:?}, decode attention {:?}",
@@ -227,7 +233,7 @@ fn emulated_attention_on(key: &str, config: &str, want: &impl Fn(&Precision) -> 
             v: KvRead::Stored,
             s: Round::None,
             p: Round::None,
-            acc: infr_core::op_math::Acc::F32,
+            acc: infr_core::precision::Acc::F32,
             q_scaled: false,
             kv_tile: None,
         }

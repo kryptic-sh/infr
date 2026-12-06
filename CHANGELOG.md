@@ -152,13 +152,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   take a `&infr_llama::BenchWorkload`** (new; see Added) ahead of their shape
   arguments, saying what the run feeds. `BenchWorkload::LlamaBench` is the old
   prompt with the decode on random ids (see Changed).
-- **The GPU tolerance gate's run results carry an op-math report**: new public
-  fields `op_math` on `infr_llama::seam::ForcedLogits` (`Option`, `None` on the
-  CPU), `infr_llama::seam::GreedyTail`,
+- **The GPU tolerance gate's run results carry a precision report**: new public
+  fields `precision` on `infr_llama::seam::ForcedLogits` (`Option`, `None` on
+  the CPU), `infr_llama::seam::GreedyTail`,
   `infr_llama::tolerance::gate::RunOutcome` (`Option`) and
   `infr_llama::tolerance::greedy::GreedyRun`, of the new type
-  `infr_core::op_math::OpMathReport` (see Added), so a struct literal that names
-  every field no longer compiles.
+  `infr_core::precision::PrecisionReport` (see Added), so a struct literal that
+  names every field no longer compiles.
 - **`infr_core::tensor::DType` has new variants, `Pq2_0`, `Ptq1_0`, `Q1_0` and
   `Pq1_0`**: the `PQ2_0`, `PTQ1_0`, `Q1_0` and `PQ1_0` weight formats (see
   Added). A `match` that names every variant no longer compiles.
@@ -848,8 +848,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Qwen3-0.6B, one slice measured about 8% faster at pp512, took longer to reach
   the card's slow mode at pp2048 (B-MX550-SLOW-MODE), and kept every
   `infr tune check` row passing (`docs/config.md`).
-- **The op-math report** (`docs/gpu-tolerance.md`, "The op-math report"): for
-  every Vulkan run the tolerance gate scores, which data type each phase's
+- **The precision report** (`docs/gpu-tolerance.md`, "The precision report"):
+  for every Vulkan run the tolerance gate scores, which data type each phase's
   Linear and attention dispatches computed in (F32, F16 operand, BF16 operand,
   Int8 with its activation quantizer, FP8), the KV cache formats read and
   written, the phase's effective class (the coarsest it ran) and whether its
@@ -857,7 +857,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the kernel, with its data type or as doing no arithmetic, and reports a
   dispatch carrying neither as untagged rather than as one without arithmetic.
   Each kernel of arithmetic declares its full precision
-  (`infr_core::op_math::Precision`: what its activations were rounded to, with
+  (`infr_core::precision::Precision`: what its activations were rounded to, with
   the int8 quantizer's block, variant, scale type and rounding; what its weights
   became, and for an int8 kernel where it takes the activation sum a weight's
   minimum multiplies (`MinSum`, a declaration of the kernel whatever format it
@@ -869,23 +869,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   before the product (`q_scaled`) and the keys per block of its online softmax
   (`kv_tile`)), each dispatch that only rounds what it writes declares that
   rounding (`Rounds`: a quantize, an f16 store, a KV store or dequantize), and
-  every tag carries its graph (`op_math::graph_id`), the op index in it and, in
-  a routed-expert FFN, the part of the op (`Part`). A RoPE that writes the f16
-  KV cache itself is filed as the `WriteKv` it absorbed, so every KV store in
-  the graph has a tag. `infr_core::op_math::classify` names the ops the report
-  files. The report keeps each op's precisions by graph and index
+  every tag carries its graph (`precision::graph_id`), the op index in it and,
+  in a routed-expert FFN, the part of the op (`Part`). A RoPE that writes the
+  f16 KV cache itself is filed as the `WriteKv` it absorbed, so every KV store
+  in the graph has a tag. `infr_core::precision::classify` names the ops the
+  report files. The report keeps each op's precisions by graph and index
   (`PhaseMath::ops`), an op whose kernels declared two precisions in one run as
   a conflict, and a dispatch whose declared precision disagrees with what wrote
   the buffers it read as inconsistent (an int8 GEMM declared with another
   quantizer than wrote its input, say); `infr tune check` adds both to its line
-  and its `--json`. Metal records none (`op_math` stays `None` on a Metal run).
-  New: `infr_core::op_math`, `VulkanBackend::record_op_math` and
-  `VulkanBackend::op_math`, and `Backend::op_phase` (a provided method, a no-op
-  by default), which the runner calls before the batched prefill and before the
-  per-token forwards. The gate logs each run's report, and `infr tune check`
-  prints an `op math` line per phase under each configuration and adds an
-  `op_math` object per configuration to `--json`. Report only: no bound, row or
-  verdict changes.
+  and its `--json`. Metal records none (`precision` stays `None` on a Metal
+  run). New: `infr_core::precision`, `VulkanBackend::record_precision` and
+  `VulkanBackend::precision`, and `Backend::op_phase` (a provided method, a
+  no-op by default), which the runner calls before the batched prefill and
+  before the per-token forwards. The gate logs each run's report, and
+  `infr tune check` prints a `precision` line per phase under each configuration
+  and adds a `precision` object per configuration to `--json`. Report only: no
+  bound, row or verdict changes.
 
 - **`infr_core::emulate`: the GPU's declared roundings on the host** (plan 23
   S3a): `round` (to f16 or bf16, ties to even), `f16_ceil` and `f16_read_ceil`,
@@ -902,8 +902,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **An emulated CPU reference** (plan 23 S3b): the CPU reference computing what
   a GPU run declared it computed, op by op. `infr_cpu::emulation::Emulation` is
-  built from a Vulkan run's op-math report (`Emulation::from_report`), which it
-  refuses whole for an op that declared two precisions in one run (a 32-row
+  built from a Vulkan run's precision report (`Emulation::from_report`), which
+  it refuses whole for an op that declared two precisions in one run (a 32-row
   prefill's short last chunk), a dispatch inconsistent with its inputs, an
   untagged kernel, or a precision it does not reproduce (FP8 activations or
   weights, a weight rounding on a routed-expert FFN's parts). It rounds a

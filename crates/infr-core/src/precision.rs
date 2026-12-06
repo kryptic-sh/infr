@@ -1,17 +1,17 @@
-//! The op-math report: the precision each GPU dispatch computed its matrix and attention
+//! The precision report: the precision each GPU dispatch computed its matrix and attention
 //! arithmetic in, and what each dispatch that only rounds wrote, gathered per phase and per graph
-//! op of a run (`docs/gpu-tolerance.md`, "The op-math report").
+//! op of a run (`docs/gpu-tolerance.md`, "The precision report").
 //!
 //! A backend tags a dispatch where it chooses the kernel, never from the kernel's name after the
-//! fact, with its [`Precision`](crate::op_math::Precision) or its
-//! [`Rounds`](crate::op_math::Rounds), the op's index and its [`Part`](crate::op_math::Part), and
-//! keeps one [`DispatchTag`](crate::op_math::DispatchTag) per distinct kind it saw, beside the
-//! dispatches it found [`Inconsistent`](crate::op_math::Inconsistent) with what wrote their
-//! inputs. [`OpMathReport::from_tags`](crate::op_math::OpMathReport::from_tags) folds those into
+//! fact, with its [`Precision`](crate::precision::Precision) or its
+//! [`Rounds`](crate::precision::Rounds), the op's index and its [`Part`](crate::precision::Part), and
+//! keeps one [`DispatchTag`](crate::precision::DispatchTag) per distinct kind it saw, beside the
+//! dispatches it found [`Inconsistent`](crate::precision::Inconsistent) with what wrote their
+//! inputs. [`PrecisionReport::from_tags`](crate::precision::PrecisionReport::from_tags) folds those into
 //! each phase's set of data types, the phase's effective class (the coarsest arithmetic it ran),
 //! whether its Linears mixed data types, each op's precisions
-//! ([`PhaseMath::ops`](crate::op_math::PhaseMath::ops)) and the ops whose kernels declared two
-//! precisions in one run ([`OpMathReport::conflicts`](crate::op_math::OpMathReport::conflicts)).
+//! ([`PhaseMath::ops`](crate::precision::PhaseMath::ops)) and the ops whose kernels declared two
+//! precisions in one run ([`PrecisionReport::conflicts`](crate::precision::PrecisionReport::conflicts)).
 //! The report changes no verdict: it says what a run computed in, so that bounds can follow the
 //! data type (plan 23).
 
@@ -406,7 +406,7 @@ pub enum Part {
     ExpertsDown,
 }
 
-/// The identity the op-math report gives `graph`: whether it is an MTP verify forward
+/// The identity the precision report gives `graph`: whether it is an MTP verify forward
 /// ([`Graph::mtp_verify`](crate::graph::Graph::mtp_verify), which lowers the trunk's ops through
 /// other kernels), its op count and each op's kind, in order. The graphs of one forward shape (the
 /// chunks of a prefill, the decode graph each token) share it; a verify forward, or a graph of
@@ -422,7 +422,7 @@ pub fn graph_id(graph: &crate::graph::Graph) -> u64 {
     h.finish()
 }
 
-/// The role, name and KV formats of `op` as the op-math report files it, or `None` for an op that
+/// The role, name and KV formats of `op` as the precision report files it, or `None` for an op that
 /// is neither a projection nor
 /// attention over the KV cache, whose dispatches are not filed: norms, RoPE, activations,
 /// residual adds, sampling; the recurrent ops (DeltaNet, short convolution); DeepSeek's
@@ -566,7 +566,7 @@ pub struct PhaseMath {
     /// What the backend could not place, as `(role, op kind, kernel)` (see [`Untagged`]).
     pub untagged: Vec<(OpRole, &'static str, Option<&'static str>)>,
     /// Each tagged op by its graph ([`graph_id`]) and its index in it: the precision of every
-    /// kernel it ran. In a report [`merged`](OpMathReport::merge) over several runs, the union of
+    /// kernel it ran. In a report [`merged`](PrecisionReport::merge) over several runs, the union of
     /// the runs' ops.
     pub ops: BTreeMap<(u64, u32), OpEntry>,
     /// The ops, by graph, index and part, whose kernels declared more than one precision in one
@@ -795,12 +795,12 @@ impl std::fmt::Display for PhaseMath {
 
 /// What a run computed in, per phase.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct OpMathReport {
+pub struct PrecisionReport {
     pub prefill: PhaseMath,
     pub decode: PhaseMath,
 }
 
-impl OpMathReport {
+impl PrecisionReport {
     /// Fold a backend's recorded tags, the ops it could not tag, and the dispatches inconsistent
     /// with their inputs into the per-phase report.
     pub fn from_tags<'a>(
@@ -808,7 +808,7 @@ impl OpMathReport {
         untagged: impl IntoIterator<Item = &'a Untagged>,
         inconsistent: impl IntoIterator<Item = &'a Inconsistent>,
     ) -> Self {
-        let mut r = OpMathReport::default();
+        let mut r = PrecisionReport::default();
         for t in tags {
             r.phase_mut(t.phase).add(t);
         }
@@ -846,7 +846,7 @@ impl OpMathReport {
     /// Fold `other` in: the union of each phase's sets, as for one configuration's runs over
     /// several prompts. Conflicts stay those found within a run: two runs of one op on different
     /// kernels (a short and a long prompt) are not one.
-    pub fn merge(&mut self, other: &OpMathReport) {
+    pub fn merge(&mut self, other: &PrecisionReport) {
         self.prefill.merge(&other.prefill);
         self.decode.merge(&other.decode);
     }
@@ -888,7 +888,7 @@ impl OpMathReport {
     }
 }
 
-impl std::fmt::Display for OpMathReport {
+impl std::fmt::Display for PrecisionReport {
     /// Two lines, `prefill: …` and `decode: …` ([`PhaseMath`]'s line), each followed for a mixed
     /// phase by the Linear kernels of each data type.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -995,18 +995,18 @@ mod tests {
             tag(Phase::Decode, OpRole::Linear, Some(Math::F32), "c"),
             tag(Phase::Decode, OpRole::Attention, Some(Math::F32), "d"),
         ];
-        let r = OpMathReport::from_tags(&tags, &[], &[]);
+        let r = PrecisionReport::from_tags(&tags, &[], &[]);
         assert_eq!(r.prefill.effective(), Some(MathClass::F16Operand));
         assert_eq!(r.decode.effective(), Some(MathClass::F32));
         let mut int8 = tags.to_vec();
         int8.push(tag(Phase::Decode, OpRole::Linear, Some(B32), "e"));
-        let r = OpMathReport::from_tags(&int8, &[], &[]);
+        let r = PrecisionReport::from_tags(&int8, &[], &[]);
         assert_eq!(r.decode.effective(), Some(MathClass::Int8));
         assert_eq!(r.prefill.effective(), Some(MathClass::F16Operand));
         let fp8 = [tag(Phase::Prefill, OpRole::Linear, Some(Math::Fp8), "f")];
         let mut all = int8.clone();
         all.extend(fp8);
-        let r = OpMathReport::from_tags(&all, &[], &[]);
+        let r = PrecisionReport::from_tags(&all, &[], &[]);
         assert_eq!(r.prefill.effective(), Some(MathClass::Fp8));
         assert!(MathClass::F32 < MathClass::F16Operand && MathClass::F16Operand < MathClass::Int8);
     }
@@ -1030,7 +1030,7 @@ mod tests {
             ),
             tag(Phase::Prefill, OpRole::Linear, None, "quant_q8"),
         ];
-        let r = OpMathReport::from_tags(&one, &[], &[]);
+        let r = PrecisionReport::from_tags(&one, &[], &[]);
         assert!(!r.prefill.mixed(), "two int8 quantizers are one class");
         assert!(!r.mixed());
         let mut two = one.to_vec();
@@ -1040,7 +1040,7 @@ mod tests {
             Some(Math::F32),
             "kq_fma",
         ));
-        let r = OpMathReport::from_tags(&two, &[], &[]);
+        let r = PrecisionReport::from_tags(&two, &[], &[]);
         assert!(r.prefill.mixed() && r.mixed() && !r.decode.mixed());
         assert_eq!(
             r.prefill.linear_kernels(),
@@ -1058,7 +1058,7 @@ mod tests {
             tag(Phase::Decode, OpRole::Linear, Some(Math::F32), "gemv"),
             tag(Phase::Decode, OpRole::Linear, Some(Math::F16Operand), "cm"),
         ];
-        assert!(OpMathReport::from_tags(&float, &[], &[]).decode.mixed());
+        assert!(PrecisionReport::from_tags(&float, &[], &[]).decode.mixed());
     }
 
     #[test]
@@ -1073,7 +1073,7 @@ mod tests {
             op: "Linear",
             kernel: Some("gemv"),
         };
-        let r = OpMathReport::from_tags(&[w, a], &[u], &[]);
+        let r = PrecisionReport::from_tags(&[w, a], &[u], &[]);
         assert_eq!(r.decode.kv, vec![DType::F16, DType::Q8_0]);
         assert_eq!(
             r.decode.untagged,
@@ -1085,13 +1085,13 @@ mod tests {
         );
         assert!(r.prefill.is_empty());
         assert!(r.to_string().contains("UNTAGGED Linear (Linear) gemv"));
-        let mut m = OpMathReport::from_tags(
+        let mut m = PrecisionReport::from_tags(
             &[tag(Phase::Decode, OpRole::Linear, Some(B32), "mmv")],
             &[],
             &[],
         );
         assert!(!m.decode.mixed());
-        m.merge(&OpMathReport::from_tags(
+        m.merge(&PrecisionReport::from_tags(
             &[tag(Phase::Decode, OpRole::Linear, Some(Math::F32), "fma")],
             &[],
             &[],
@@ -1229,7 +1229,7 @@ mod tests {
             t(7, Part::ExpertsGateUp, Some(int8(PLAIN)), None, "mmq"),
             t(7, Part::ExpertsDown, Some(int8(PLAIN)), None, "mmq"),
         ];
-        let r = OpMathReport::from_tags(&tags, &[], &[]);
+        let r = PrecisionReport::from_tags(&tags, &[], &[]);
         let e = &r.prefill.ops[&(0, 7)];
         assert_eq!(e.name, "MoeFfn");
         assert_eq!(e.math.len(), 3);
@@ -1238,7 +1238,7 @@ mod tests {
         let mut two = tags.to_vec();
         two.push(t(7, Part::ExpertsDown, Some(f32), None, "fma"));
         two.push(t(9, Part::Whole, Some(f32), None, "gemv"));
-        let c = OpMathReport::from_tags(&two, &[], &[]);
+        let c = PrecisionReport::from_tags(&two, &[], &[]);
         assert_eq!(c.prefill.conflicts, vec![(0, 7, Part::ExpertsDown)]);
         assert_eq!(
             c.conflicts().collect::<Vec<_>>(),
@@ -1251,7 +1251,7 @@ mod tests {
         );
         // Merged runs keep their own conflicts and add none of their own.
         let mut m = r.clone();
-        m.merge(&OpMathReport::from_tags(
+        m.merge(&PrecisionReport::from_tags(
             &[t(7, Part::ExpertsDown, Some(f32), None, "fma")],
             &[],
             &[],
@@ -1274,7 +1274,7 @@ mod tests {
             declared: int8(PLAIN),
             read: None,
         };
-        let r = OpMathReport::from_tags(&[], &[], &[i]);
+        let r = PrecisionReport::from_tags(&[], &[], &[i]);
         assert_eq!(r.decode.inconsistent, vec![i]);
         assert!(!r.decode.is_empty());
         assert_eq!(r.inconsistent().count(), 1);
@@ -1322,7 +1322,7 @@ mod tests {
         a.index = 0;
         c.index = 0;
         c.graph = graph_id(&verify);
-        let r = OpMathReport::from_tags(&[a, c], &[], &[]);
+        let r = PrecisionReport::from_tags(&[a, c], &[], &[]);
         assert_eq!(r.decode.ops.len(), 2);
         assert!(r.decode.conflicts.is_empty(), "{r}");
     }
@@ -1364,8 +1364,8 @@ mod tests {
         let mut rev = tags.to_vec();
         rev.reverse();
         let (a, b) = (
-            OpMathReport::from_tags(&tags, &[], &[]),
-            OpMathReport::from_tags(&rev, &[], &[]),
+            PrecisionReport::from_tags(&tags, &[], &[]),
+            PrecisionReport::from_tags(&rev, &[], &[]),
         );
         assert_eq!(a, b);
         let e = &a.prefill.ops[&(1, 2)];

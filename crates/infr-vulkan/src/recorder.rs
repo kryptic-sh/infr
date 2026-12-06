@@ -11,8 +11,8 @@ use std::collections::HashSet;
 
 use ash::vk;
 
-use crate::op_math::{self as om, Q8_OUTLIER, Q8_PLAIN, Q8_ROW, Q8_TWO_CODE};
-use infr_core::op_math::{Part, Precision, Rounds};
+use crate::precision::{self as om, Q8_OUTLIER, Q8_PLAIN, Q8_ROW, Q8_TWO_CODE};
+use infr_core::precision::{Part, Precision, Rounds};
 use infr_core::{backend::Buffer, error::Result};
 
 use super::gpu_wait::SubmitDesc;
@@ -1207,7 +1207,7 @@ pub struct Recorder<'a> {
     /// Dispatches in every command buffer this recorder submitted itself, whether still in
     /// `flushed` or already waited for.
     flushed_dispatches: std::cell::Cell<usize>,
-    /// The backend records what each dispatch computes in (`op_math`): read once here, so a
+    /// The backend records what each dispatch computes in (`precision`): read once here, so a
     /// recorder of a backend that does not pays one bool per dispatch.
     math_on: bool,
 }
@@ -1575,7 +1575,7 @@ impl<'a> Recorder<'a> {
             failed: RefCell::new(None),
             flushed: RefCell::new(std::collections::VecDeque::new()),
             flushed_dispatches: std::cell::Cell::new(0),
-            math_on: backend.op_math_log().on(),
+            math_on: backend.precision_log().on(),
         })
     }
 
@@ -1692,25 +1692,25 @@ impl<'a> Recorder<'a> {
         self.suppress.set(on);
     }
 
-    /// The next dispatch computes in `p` (the op-math report, `crate::op_math`). Each dispatch of
+    /// The next dispatch computes in `p` (the precision report, `crate::precision`). Each dispatch of
     /// matrix or attention arithmetic is preceded by it where its kernel is chosen; the mark is
     /// taken by the one dispatch after it.
     pub(crate) fn math(&self, p: Precision) {
         if self.math_on {
             self.be
-                .op_math_log()
-                .mark_next(crate::op_math::Mark::Math(p));
+                .precision_log()
+                .mark_next(crate::precision::Mark::Math(p));
         }
     }
 
     /// The next dispatch does no matrix or attention arithmetic of its own but rounds what it
     /// writes as `r` (an activation quantize, an f16 store, a KV store or dequantize): the
-    /// op-math log holds the dispatches that read it to their declared precision.
+    /// precision log holds the dispatches that read it to their declared precision.
     pub(crate) fn rounds(&self, r: Rounds) {
         if self.math_on {
             self.be
-                .op_math_log()
-                .mark_next(crate::op_math::Mark::Rounds(r));
+                .precision_log()
+                .mark_next(crate::precision::Mark::Rounds(r));
         }
     }
 
@@ -1718,18 +1718,18 @@ impl<'a> Recorder<'a> {
     /// GEMMs), until the op closes.
     pub(crate) fn op_part(&self, part: Part) {
         if self.math_on {
-            self.be.op_math_log().set_part(part);
+            self.be.precision_log().set_part(part);
         }
     }
 
     /// The next dispatch does no matrix or attention arithmetic of its own and rounds nothing (a
     /// reduce or combine, plumbing): [`Self::math`]'s counterpart, so a dispatch with no mark
-    /// shows as untagged in the op-math report.
+    /// shows as untagged in the precision report.
     pub(crate) fn neutral(&self) {
         if self.math_on {
             self.be
-                .op_math_log()
-                .mark_next(crate::op_math::Mark::Neutral);
+                .precision_log()
+                .mark_next(crate::precision::Mark::Neutral);
         }
     }
 
@@ -1825,7 +1825,7 @@ impl<'a> Recorder<'a> {
     fn stamp(&self, label: &'static str, buffers: &[vk::DescriptorBufferInfo], n_out: usize) {
         // Every dispatch funnels through here, so this is also where the recorder counts them —
         // the submit splitter (`Recorder::dispatches`) needs the count whether or not INFR_PROF_OPS
-        // is on — and where the op-math log files them, with the buffers they bind.
+        // is on — and where the precision log files them, with the buffers they bind.
         self.dispatches.set(self.dispatches.get() + 1);
         if self.math_on {
             let mut keys = [(0u64, 0u64); MAX_DISPATCH_BINDINGS];
@@ -1833,7 +1833,7 @@ impl<'a> Recorder<'a> {
                 *k = (vk::Handle::as_raw(b.buffer), b.offset);
             }
             self.be
-                .op_math_log()
+                .precision_log()
                 .dispatched(label, &keys[..buffers.len()], n_out);
         }
         if self.first_op.get().is_none() {
@@ -2260,12 +2260,12 @@ impl<'a> Recorder<'a> {
     }
 
     /// `b` at the handle and offset [`Self::vkb`] binds it at, without its range checks: how a
-    /// transfer names the buffer it writes to the op-math log.
+    /// transfer names the buffer it writes to the precision log.
     fn bound_at(b: &dyn Buffer) -> vk::DescriptorBufferInfo {
         let vb = Self::vk_of(b);
         vk::DescriptorBufferInfo {
             buffer: vb.buffer,
-            offset: vb.op_math_key().1,
+            offset: vb.precision_key().1,
             range: vk::WHOLE_SIZE,
         }
     }
@@ -2343,15 +2343,15 @@ impl<'a> Recorder<'a> {
         }
         // Each sub-dispatch is a single input row.
         push[0..4].copy_from_slice(&1u32.to_ne_bytes());
-        // Every sub-dispatch runs the one kernel the caller marked (the op-math report).
+        // Every sub-dispatch runs the one kernel the caller marked (the precision report).
         let mark = self
             .math_on
-            .then(|| self.be.op_math_log().pending())
+            .then(|| self.be.precision_log().pending())
             .flatten();
         for r in 0..rows {
             for c in &chunks {
                 if let Some(m) = mark {
-                    self.be.op_math_log().mark_next(m);
+                    self.be.precision_log().mark_next(m);
                 }
                 let base = arena_addr + c.byte_off;
                 push[8..12].copy_from_slice(&(c.n as u32).to_ne_bytes());

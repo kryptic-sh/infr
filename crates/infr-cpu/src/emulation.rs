@@ -1,6 +1,6 @@
 //! Plan 23's emulated reference: which roundings the CPU's reference mode applies, op by op, so
-//! that it computes what a GPU run declared it computed (`infr_core::op_math`), built from that
-//! run's op-math report ([`Emulation::from_report`]). The roundings themselves are
+//! that it computes what a GPU run declared it computed (`infr_core::precision`), built from that
+//! run's precision report ([`Emulation::from_report`]). The roundings themselves are
 //! `infr_core::emulate`'s; [`CpuBackend::reference_emulating`](crate::CpuBackend::reference_emulating)
 //! applies them.
 //!
@@ -16,9 +16,9 @@ pub use crate::attn_emu::AttnEmu;
 use crate::linear_tap::{uses_q8_32, ActSim};
 use infr_core::emulate::{self, Unsupported, LO_DIV};
 use infr_core::graph::Graph;
-use infr_core::op_math::{
-    classify, graph_id, Act, Int8Block, Int8Quant, Int8Variant, MinSum, OpMathReport, OpRole, Part,
-    Phase, Precision, Round, Rounds, Weight,
+use infr_core::precision::{
+    classify, graph_id, Act, Int8Block, Int8Quant, Int8Variant, MinSum, OpRole, Part, Phase,
+    Precision, PrecisionReport, Round, Rounds, Weight,
 };
 use infr_core::DType;
 use std::collections::{HashMap, HashSet};
@@ -341,7 +341,7 @@ pub struct Emulation {
 
 impl Emulation {
     /// The emulation of the GPU run `report` describes, or why it cannot be one.
-    pub fn from_report(report: &OpMathReport) -> Result<Emulation, Refusal> {
+    pub fn from_report(report: &PrecisionReport) -> Result<Emulation, Refusal> {
         let conflicts: Vec<_> = report.conflicts().collect();
         if !conflicts.is_empty() {
             return Err(Refusal::Conflicted(conflicts));
@@ -510,7 +510,9 @@ impl Emulation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use infr_core::op_math::{Acc, DispatchTag, Inconsistent, KvRead, QRound, ScaleType, Untagged};
+    use infr_core::precision::{
+        Acc, DispatchTag, Inconsistent, KvRead, QRound, ScaleType, Untagged,
+    };
 
     const PLAIN: Int8Quant = Int8Quant {
         block: Int8Block::B32,
@@ -550,8 +552,8 @@ mod tests {
         }
     }
 
-    fn report(tags: &[DispatchTag]) -> OpMathReport {
-        OpMathReport::from_tags(tags, &[], &[])
+    fn report(tags: &[DispatchTag]) -> PrecisionReport {
+        PrecisionReport::from_tags(tags, &[], &[])
     }
 
     #[test]
@@ -695,7 +697,7 @@ mod tests {
             declared: f32l,
             read: None,
         };
-        let r = OpMathReport::from_tags(&[], &[], &[bad]);
+        let r = PrecisionReport::from_tags(&[], &[], &[bad]);
         assert_eq!(
             Emulation::from_report(&r).unwrap_err(),
             Refusal::Inconsistent(1)
@@ -707,7 +709,7 @@ mod tests {
             op: "Linear",
             kernel: Some("k"),
         };
-        let r = OpMathReport::from_tags(&[], &[u], &[]);
+        let r = PrecisionReport::from_tags(&[], &[u], &[]);
         assert!(matches!(
             Emulation::from_report(&r),
             Err(Refusal::Untagged(_))
@@ -908,7 +910,7 @@ mod tests {
             let f32l = Precision::Linear {
                 act: Act::F32,
                 weight: Weight::Widened,
-                acc: infr_core::op_math::Acc::F32,
+                acc: infr_core::precision::Acc::F32,
             };
             let tags: Vec<DispatchTag> = parts
                 .iter()

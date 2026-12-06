@@ -1,4 +1,4 @@
-//! The roundings a GPU kernel declares (`crate::op_math`), done on the host: the value rounding
+//! The roundings a GPU kernel declares (`crate::precision`), done on the host: the value rounding
 //! of an f16 or bf16 operand, and the int8 activation quantizers bit for bit. Plan 23 S3's
 //! emulated reference applies these per op, and the per-kernel tests hold the GPU's own outputs
 //! to them.
@@ -34,7 +34,7 @@
 //! - Non-finite inputs (NaN, ±inf), whose handling by `max`, `abs` and the int conversion the
 //!   shaders leave to the driver.
 
-use crate::op_math::{Int8Block, Int8Quant, Int8Variant, QRound, Round, ScaleType};
+use crate::precision::{Int8Block, Int8Quant, Int8Variant, QRound, Round, ScaleType};
 use half::{bf16, f16};
 
 /// How far a block's largest magnitude must stand above every other one for the
@@ -121,7 +121,7 @@ pub struct Quantized {
 
 impl Quantized {
     /// Block `b`'s activation sum as a kernel reading the stored sum takes it for a weight's
-    /// minimum ([`crate::op_math::MinSum::Stored`]): [`Self::sact`], plus a split
+    /// minimum ([`crate::precision::MinSum::Stored`]): [`Self::sact`], plus a split
     /// [`Int8Variant::Outlier`] block's remainder (the kernel adds it times the weight element,
     /// minimum included) and an [`Int8Variant::TwoCode`] block's [`Self::slo`] in second steps of
     /// the block's scale. `None` for a quantizer that stores no sum ([`Int8Block::Row`]).

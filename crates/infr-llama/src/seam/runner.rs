@@ -8716,6 +8716,12 @@ mod tests {
     /// `eos` as its end token and a vocabulary its tokenizer can be built from.
     fn q35_seam_model(eos: u32) -> (TempGguf, crate::SeamModel) {
         let mut m = qwen35_gguf(true);
+        const EOS: &str = "tokenizer.ggml.eos_token_id";
+        assert!(
+            m.meta.iter().any(|(k, _)| k == EOS),
+            "the synthetic qwen35 names no end token to replace"
+        );
+        m.meta.retain(|(k, _)| k != EOS);
         m.meta.extend([
             ("tokenizer.ggml.model".to_string(), Meta::Str("gpt2".into())),
             (
@@ -8726,7 +8732,7 @@ mod tests {
                 "tokenizer.ggml.merges".to_string(),
                 Meta::StrArr(Vec::new()),
             ),
-            ("tokenizer.ggml.eos_token_id".to_string(), Meta::U32(eos)),
+            (EOS.to_string(), Meta::U32(eos)),
         ]);
         let tmp = TempGguf::write(&format!("q35-seam-eos{eos}"), &m);
         let model = crate::SeamModel::load_with(
@@ -8736,6 +8742,42 @@ mod tests {
         )
         .expect("synthetic qwen35 load");
         (tmp, model)
+    }
+
+    /// The resume `greedy_tail_vulkan` takes is exactly the chained one: a recurrent model, a
+    /// generation that chained and ended on an end token, and a step that reused every prompt
+    /// token but the last. Without a chain the decode never runs past its stop, so the same
+    /// resume after a per-token generation stays an error, and so does any other reuse.
+    #[test]
+    fn only_a_chained_recurrent_stop_resumes_at_the_boundary() {
+        use crate::GenStats;
+        let (plen, seq) = (8, 12);
+        let gen = |n_chained, natural_stop| GenStats {
+            n_chained,
+            natural_stop,
+            ..Default::default()
+        };
+        let step = |n_cached, n_prompt| GenStats {
+            n_cached,
+            n_prompt,
+            ..Default::default()
+        };
+        let resume = step(plen - 1, seq - (plen - 1));
+        let ok = |recurrent, g: &GenStats, s: &GenStats| {
+            crate::seam::resumed_at_boundary(recurrent, g, s, plen, seq)
+        };
+        assert!(ok(true, &gen(3, true), &resume));
+        assert!(!ok(true, &gen(0, true), &resume), "no chain ran");
+        assert!(!ok(false, &gen(3, true), &resume), "no recurrent state");
+        assert!(!ok(true, &gen(3, false), &resume), "no end token");
+        assert!(
+            !ok(true, &gen(3, true), &step(seq - 1, 1)),
+            "the plain reuse"
+        );
+        assert!(
+            !ok(true, &gen(3, true), &step(plen - 2, seq - (plen - 2))),
+            "another reuse"
+        );
     }
 
     /// A chained greedy generation of a recurrent model that ends on an end token ran its chain

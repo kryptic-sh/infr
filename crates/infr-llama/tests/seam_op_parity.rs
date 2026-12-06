@@ -9198,21 +9198,34 @@ fn hadamard_matches_the_dense_transform_on_cpu() {
             );
         }
     }
-    let z = hadamard_op(&cpu, &x, &signs, fwd, false);
-    let inv = HadamardCase {
-        inverse: true,
-        ..fwd
-    };
-    let err = maxerr(&hadamard_op(&cpu, &z, &signs, inv, false), &x);
-    assert!(
-        err < HADAMARD_DENSE_TOL,
-        "the inverse is {err:e} off the input"
-    );
+    // The inverse undoes the forward, also at the widest block the op takes.
+    let max = infr_core::graph::HADAMARD_MAX_BLOCK as usize;
+    for block in [HADAMARD_BLOCK, max] {
+        let fwd = HadamardCase {
+            rows: 2,
+            n: 2 * block,
+            block,
+            inverse: false,
+        };
+        let x = gen(fwd.rows * fwd.n, 7);
+        let signs = hadamard_signs(fwd.n, block);
+        let z = hadamard_op(&cpu, &x, &signs, fwd, false);
+        let inv = HadamardCase {
+            inverse: true,
+            ..fwd
+        };
+        let err = maxerr(&hadamard_op(&cpu, &z, &signs, inv, false), &x);
+        assert!(
+            err < HADAMARD_DENSE_TOL,
+            "block {block}: the inverse is {err:e} off the input"
+        );
+    }
 }
 
 /// On Vulkan, `Op::Hadamard` is the CPU's bits: both run the butterfly in the order the op fixes.
-/// The last shape has more blocks than one row of a dispatch grid holds, so the shader's guard
-/// against the padding workgroups is reached.
+/// One shape fills the shader's whole shared array (`HADAMARD_MAX_BLOCK`), and the last has more
+/// blocks than one row of a dispatch grid holds, so the shader's guard against the padding
+/// workgroups is reached.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn hadamard_vulkan_is_the_cpu_bits() {
@@ -9220,8 +9233,10 @@ fn hadamard_vulkan_is_the_cpu_bits() {
         return;
     };
     let cpu = infr_cpu::CpuBackend::new();
+    let max = infr_core::graph::HADAMARD_MAX_BLOCK as usize;
     for (rows, n, block) in [
         (3, 2 * HADAMARD_BLOCK, HADAMARD_BLOCK),
+        (2, 2 * max, max),
         (1, 3 * 64, 64),
         (70_001, 4, 2),
     ] {

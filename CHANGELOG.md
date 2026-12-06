@@ -1399,8 +1399,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   next step from the prefill-boundary snapshot by design, and
   `SeamModel::greedy_tail_vulkan` refused that as a re-prefill, failing the gate
   on a device that chains (Ternary-Bonsai-2-2B on the RX 7900 XTX). It now
-  accepts exactly that resume, and the check names the tail row it then cannot
-  compare in what it did not exercise; any other reuse is still an error.
+  accepts exactly that resume, after a chained generation only, and any other
+  reuse is still an error. The check then runs the same generation again with
+  end tokens ignored and holds that run's tail row to the per-token path's, so
+  what a chain leaves behind is still compared.
 - **`infr-gguf` refuses a file whose tensor offsets do not match their computed
   sizes**, by gguf.cpp's rule: tensors in header order, each starting where the
   one before it ends, padded to `general.alignment`, the first at offset 0; and

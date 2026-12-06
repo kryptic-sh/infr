@@ -245,9 +245,10 @@ pub struct GreedyOutcome {
 ///   is not. Where that backend allowed less, no chain is compared, and the check says so in
 ///   [`GreedyOutcome::not_exercised`].
 /// - Each generation's tokens are the driver's, and its tail row is the driver's row at that
-///   position bit for bit; except where the step after it resumed a recurrent model from the
-///   prefill boundary ([`GreedyTail::resumed_at_boundary`]), whose row reads no state the
-///   generation left, and which [`GreedyOutcome::not_exercised`] then names.
+///   position bit for bit. Where the step after it resumed a recurrent model from the prefill
+///   boundary ([`GreedyTail::resumed_at_boundary`]), its row reads no state the generation left,
+///   so the same generation runs again with end tokens ignored; that run must sample the driver's
+///   tokens for the whole length, and its tail row is held to the driver's row at the end.
 ///
 /// Over a configuration, the production tokens are then held to the CPU reference fed the same
 /// tokens, at the row's steady near-tie margin, with at least [`MIN_TOP1_SCORED`] steps above it.
@@ -307,7 +308,7 @@ pub fn greedy(
         let mut routed = false;
         for (pi, (label, ids)) in prompts.iter().enumerate() {
             let at = format!("{name} {label} greedy");
-            let tail = |what: &str, chain: Option<usize>| -> Result<GreedyTail> {
+            let tail = |what: &str, chain: Option<usize>, ignore_eos: bool| -> Result<GreedyTail> {
                 test.model
                     .greedy_tail_vulkan(
                         |c| {
@@ -315,14 +316,15 @@ pub fn greedy(
                             if let Some(n) = chain {
                                 c.spec.decode_chain = n;
                             }
+                            c.sampling.ignore_eos |= ignore_eos;
                         },
                         ids,
                         GREEDY_STEPS,
                     )
                     .with_context(|| format!("{at}, {what}"))
             };
-            let replayed = tail("one replay per token", Some(1))?;
-            let chained = tail("chained", None)?;
+            let replayed = tail("one replay per token", Some(1), false)?;
+            let chained = tail("chained", None, false)?;
             op_math.merge(&replayed.op_math);
             op_math.merge(&chained.op_math);
             // One step more than the generations sample, so the driver has a row at the position
@@ -363,7 +365,10 @@ pub fn greedy(
                     failures.extend(fs.into_iter().map(|f| format!("{at}: {f}")))
                 }
             }
-            for (what, t) in [("chained", &chained), ("replayed", &replayed)] {
+            for (what, run_chain, t) in [
+                ("chained", None, &chained),
+                ("replayed", Some(1), &replayed),
+            ] {
                 if t.recordings != 1 {
                     failures.push(format!(
                         "{at}: the {what} generation made {} decode recordings, not one replayed \
@@ -399,15 +404,32 @@ pub fn greedy(
                     ));
                     continue;
                 }
-                if t.resumed_at_boundary {
-                    not_exercised.push(format!(
-                        "{key} {at}: the {what} generation ended on an end token and the step \
-                         after it resumed from the prefill boundary, so what the generation left \
-                         in the recurrent state and KV was not compared"
-                    ));
-                    continue;
-                }
-                if let Some((first, n)) = bit_diff(&t.row, &decode_rows[want * v..(want + 1) * v]) {
+                // The step after a resume at the prefill boundary reads nothing this generation
+                // left, so the same generation runs again with end tokens ignored: its whole
+                // length, the driver's tokens, and a session the step after it reads.
+                let full;
+                let (t, at_step) = if t.resumed_at_boundary {
+                    full = tail(&format!("{what}, end tokens ignored"), run_chain, true)?;
+                    let own_full = &stepped.seq[plen..plen + GREEDY_STEPS];
+                    if full.ids != own_full || full.resumed_at_boundary {
+                        failures.push(format!(
+                            "{at}: the {what} generation with end tokens ignored sampled {:?} \
+                             where the per-token path chose {own_full:?}{}",
+                            full.ids,
+                            if full.resumed_at_boundary {
+                                ", and the step after it still resumed from the prefill boundary"
+                            } else {
+                                ""
+                            },
+                        ));
+                        continue;
+                    }
+                    (&full, GREEDY_STEPS)
+                } else {
+                    (t, want)
+                };
+                let driver = &decode_rows[at_step * v..(at_step + 1) * v];
+                if let Some((first, n)) = bit_diff(&t.row, driver) {
                     failures.push(format!(
                         "{at}: after the {what} generation the next step's logits differ from \
                          the per-token path's at {n} of {v} tokens (first at token {first}): it \

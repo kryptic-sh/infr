@@ -77,6 +77,12 @@ what the fork has and infr does not, in slices.
     Fusing the signs and butterfly into the op that writes the activation (the
     RMSNorm before `attn_*`/`ffn_*`, the gated activation before `ffn_down`)
     would remove them; not tried.
+  - **`Op::Hadamard`'s kernels reserve the widest block's shared memory at every
+    block.** `hadamard.comp` and `hadamard_f32` each declare a
+    `HADAMARD_MAX_BLOCK` f32 array (16 KiB), where the Bonsai 2 files' block of
+    512 needs 2 KiB. Sizing the array per block (a specialization constant on
+    Vulkan, a function constant on Metal) would let more workgroups share a
+    compute unit, which may recover part of the decode loss above. Unmeasured.
   - **`gdn_v_grouped` regrouping is one `Op::CopyStrided` per key head per value
     head of a group** (`HadamardOps::forward_grouped`), so `nk·rep` ops per
     DeltaNet layer (48 on a 48-value-head, 16-key-head model). Not measured; a

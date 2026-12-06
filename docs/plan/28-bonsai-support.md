@@ -91,7 +91,10 @@ blocks.
      that ends on an end token (the step after it resumes from the
      prefill-boundary snapshot by design), so on the RX 7900 XTX it failed this
      model's gate (the `Q2_0` file here; S3 saw it on `PQ2_0` too). It now
-     accepts exactly that resume and names the tail row it cannot compare.
+     accepts exactly that resume, after a chained generation only
+     (`only_a_chained_recurrent_stop_resumes_at_the_boundary`), and holds the
+     tail row of the same generation run again with end tokens ignored to the
+     per-token path's instead.
      `a_chained_generation_ended_by_an_end_token_resumes_at_the_boundary_vulkan`
      (synthetic qwen35, ignored, GPU) fails without the fix ("reused 7 of 10
      tokens and fed 3") and passes with it on the RX 7900 XTX; it skips on a

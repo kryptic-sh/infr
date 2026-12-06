@@ -7050,13 +7050,32 @@ pub struct GreedyTail {
     pub row: Vec<f32>,
     /// The step after the generation resumed from the prefill-boundary snapshot of the recurrent
     /// state and fed the generation again, so [`Self::row`] does not read what the generation
-    /// left. Only a recurrent model's generation that ended on an end token does this: a chain
-    /// runs every one of its steps on the device, past such a stop, and the session then
+    /// left. Only a recurrent model's chained generation that ended on an end token does this: a
+    /// chain runs every one of its steps on the device, past such a stop, and the session then
     /// declines the state the chain left for the snapshot the decode loop took at its start.
     pub resumed_at_boundary: bool,
     /// Which data type each phase of the generation and the step after it computed in:
     /// `docs/gpu-tolerance.md`, "The op-math report".
     pub op_math: infr_core::op_math::OpMathReport,
+}
+
+/// Whether the step after a generation (`step`, after `gen` over a prompt of `prompt_len` and
+/// `seq_len` tokens with what it sampled) resumed from the prefill-boundary snapshot, every prompt
+/// token but the last, as it must after a recurrent model's chained generation that ended on an
+/// end token ([`GreedyTail::resumed_at_boundary`]). Without a chain the decode never runs past
+/// its stop, so the same resume there is a fault, not this.
+fn resumed_at_boundary(
+    recurrent: bool,
+    gen: &crate::GenStats,
+    step: &crate::GenStats,
+    prompt_len: usize,
+    seq_len: usize,
+) -> bool {
+    let boundary = prompt_len.saturating_sub(1);
+    recurrent
+        && gen.natural_stop
+        && gen.n_chained > 0
+        && (step.n_cached, step.n_prompt) == (boundary, seq_len - boundary)
 }
 
 /// Generate `n` greedy tokens after `prompt` on a fresh Vulkan backend for `ec`'s device through
@@ -7125,12 +7144,14 @@ pub(crate) fn greedy_tail_vulkan(
         None,
     )?;
     // A step that re-prefilled would score a prefill, not the KV the generation wrote. The one
-    // re-prefill allowed is a recurrent model's resume from the prefill boundary (every prompt
-    // token but the last) after a generation that ended on an end token.
-    let boundary = prompt.len().saturating_sub(1);
-    let resumed_at_boundary = cfg.has_recurrent_state()
-        && stats.natural_stop
-        && (tail.n_cached, tail.n_prompt) == (boundary, seq.len() - boundary);
+    // re-prefill allowed is `resumed_at_boundary`'s.
+    let resumed_at_boundary = resumed_at_boundary(
+        cfg.has_recurrent_state(),
+        &stats,
+        &tail,
+        prompt.len(),
+        seq.len(),
+    );
     if !resumed_at_boundary && (tail.n_cached, tail.n_prompt) != (seq.len() - 1, 1) {
         return Err(anyhow!(
             "the step after the generation reused {} of {} tokens and fed {}, not exactly the last \

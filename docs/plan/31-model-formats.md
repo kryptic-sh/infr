@@ -112,6 +112,12 @@ never done silently at load.
 The diffusers directory and the stable-diffusion.cpp layout belong to plan 30.
 They build on S1's container.
 
+## When it is done
+
+Issue #104 asked for EXL3 support. Once the formats in this plan are supported,
+EXL3 included, post a comment on #104 summarising what infr now loads and close
+it as done (owner, 2026-12-06).
+
 ## Decisions owed
 
 - **The dependency policy** that `B-SAFETENSORS-EXL3` asked for: what earns a

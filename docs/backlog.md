@@ -33,13 +33,7 @@ recorded here instead, with the options and a recommendation, and work carries
 on with everything else. When the owner decides, the decision moves into the
 entry it concerns and the line here is deleted.
 
-- **PNG output (plan 30):** does `crcbl-image` encode PNG, or should the crate
-  gain an encoder for image generation's output? Not blocking until plan 30 S6.
-- **ExLlamaV3 oracle (plan 31 S7):** run upstream's ROCm build natively on
-  Windows on the RX 7900 XTX (AMD's Windows ROCm PyTorch wheels, Python 3.12;
-  unverified), with WSL or the Linux RX 9060 XT box as fallbacks? Recommended:
-  native Windows first, checked with a small official EXL3 model. Not blocking
-  until S7.
+None open (2026-12-06).
 
 ### Priority queue (owner, 2026-12-06)
 

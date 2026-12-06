@@ -155,8 +155,9 @@ it as done (owner, 2026-12-06).
   safetensors, since its header is JSON and `serde_json` is already here.
 - **Python references:** decided (owner, 2026-12-06): transformers and MLX run
   as oracles from `ref/.venv`. ExLlamaV3 needs CUDA or ROCm; S7 first tries its
-  ROCm build natively on Windows with AMD's Windows ROCm PyTorch wheels, then
-  WSL or the Linux RX 9060 XT box, or it stays source-only (see `docs/plan.md`,
-  "Reference implementations").
+  ROCm build natively on Windows with AMD's Windows ROCm PyTorch wheels (owner,
+  2026-12-06), checked with a small official EXL3 model, then WSL or the Linux
+  RX 9060 XT box, or it stays source-only (see `docs/plan.md`, "Reference
+  implementations").
 - **Order:** S3 (FP8) is what Qwen3.8's official FP8 releases need, and S5 is
   what the Bonsai Image packs need; both can come before S2's later archs.

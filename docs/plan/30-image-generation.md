@@ -168,8 +168,13 @@ is the same-hardware baseline for S5's timings, as llama.cpp is for text.
 - **Python reference:** decided (owner, 2026-12-06): diffusers and transformers
   run as oracles from `ref/.venv` (see `docs/plan.md`, "Reference
   implementations").
-- **PNG encoding:** `crcbl-image` decodes; whether it encodes PNG decides if it
-  can serve here too, or the crate gains an encoder.
+- **PNG encoding:** checked 2026-12-06: `crcbl-image` encodes RGBA8 PNG through
+  the `png` crate, which it is replacing with its own encoder (crcbl topic 61).
+  What S6 still needs is requested in crcbl's backlog ("Requested by infr:
+  `crcbl-image` features for image generation"): floats to pixels by diffusers'
+  recipe, an RGB encode, a public base64 encoder, and an encoder whose size and
+  speed suit per-request output; lossy formats and text chunks later. The PNG
+  pieces come after crcbl's in-house PNG.
 - **Order with plan 29:** they share ops (2-D rope, bidirectional attention).
   Building plan 29's S2/S3 first gives this plan those ops for free.
 - **Licence:** Bonsai Image and FLUX.2 Klein 4B are Apache-2.0, which allows

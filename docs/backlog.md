@@ -33,13 +33,6 @@ recorded here instead, with the options and a recommendation, and work carries
 on with everything else. When the owner decides, the decision moves into the
 entry it concerns and the line here is deleted.
 
-- **File the LFM3 rope discrepancy upstream (B-LFM3-ROPE-TRANSFORMERS)?**
-  transformers' in-tree LFM3 rotates every pair for LiquidAI/LFM3-1.7B's config,
-  where the publisher's code and llama.cpp rotate half. Options: open an issue
-  on huggingface/transformers with the numbers (a public post), or leave it
-  recorded here. Recommended: file it, since anyone using transformers' in-tree
-  class gets the wrong model; it does not affect infr.
-
 ### Priority queue (owner, 2026-12-06)
 
 The highest-priority work, in this order; everything else below comes after it:
@@ -233,7 +226,8 @@ and Noxyntious and pointing at plan 29; their work is credited where it is used.
 **The owner's rules (2026-12-06):** flat out refuse at load any rope format a
 model declares that infr does not apply, never running it on plain RoPE; and
 support every rope format that real models of the architectures infr lists
-actually use. The gap is big, so it sits second in the queue, ahead of Bonsai.
+actually use. The gap is big, so it sits third in the queue, after plan 23 and
+ahead of Bonsai.
 
 **How llama.cpp applies it:** one generic path for every arch
 (`llama_model::load_hparams` → `cparams` → `ggml_rope_ext`). `yarn` stretches
@@ -334,6 +328,33 @@ it back into the gate against a re-measured row.
    `--rope-scaling yarn --rope-scale N --yarn-orig-ctx`), a config key and CLI
    flag, for the extended context Qwen2.5, Qwen3 and SmolLM3 document. Not a
    correctness defect today: both engines run these unscaled by default.
+
+### B-BONSAI-S6-PARKED — the pq2_0m KV cache, parked on a Vulkan two-width bug (2026-12-06)
+
+**Kind:** work in progress, parked to keep to one writer; resumes under queue
+item `B-BONSAI-FULL-SUPPORT`.
+
+Plan 28 S6 (the `pq2_0m` KV cache with its attention rotation) is on the remote
+branch `xtx-win/s6-pq2_0m-kv-parked`: `5f00a01c` (the slice), `15671b8f` (review
+round 2 WIP, with the backlog entries `B-PQ2_0M-VULKAN-TWO-WIDTHS` and
+`B-COOPMAT-NEG-ZERO-PRODUCT`) and `cbba26b7` (temporary `INFR_DIAG_*`
+diagnostics, dropped before the squash). The open defect: on gemma-4-E2B (head
+widths 256 and 512) Vulkan is wrong when the Q/K rotation runs on some layers
+and not others, KL(CPU‖Vulkan) 0.29 with both layer kinds rotated and 1.37 with
+Q/K rotated and V not, on the RX 7900 XTX (smaller, 2e-2, on the iGPU); V alone
+is clean (7.5e-4) and perturbing the CPU reference never passes 3e-2, so it is
+not rounding sensitivity. Suspect: the rotated `QkNorm` → `Rope` → `Hadamard` →
+`Copy`-to-f16 path sharing scratch (`q`, `q16`, `k`, `k16`) with the unrotated
+`QkNormRope` layers in one graph. Next: a one-op red test of that sequence
+against the CPU, the run with `INFR_NO_COOPMAT=1`, K-only and Q-only rotation,
+and `quant_kv_pq2_0m` from f32 against the f16-source build. Then fix, rerun
+both GPUs, drop `cbba26b7`, squash `15671b8f` into `5f00a01c`.
+
+The coopmat finding is parked beside it on `xtx-win/coopmat-neg-zero-parked`
+(`9ca40627`, a WMMA probe): f16 operands round to nearest, but a negative
+activation times a zero weight biases the f32 result one ulp toward −∞, the
+candidate for the Bonsai first-row gap. Not yet confirmed, emulated or measured
+per model.
 
 ### B-BONSAI-FULL-SUPPORT — support everything the Prism llama.cpp fork supports for Bonsai (owner, 2026-12-06)
 
@@ -4944,7 +4965,13 @@ guessed):
 ### B-LFM3-ROPE-TRANSFORMERS — transformers' in-tree LFM3 rotates every rope pair (2026-12-06)
 
 **Kind:** behaviour that surprised us, settled; an upstream transformers
-discrepancy, not an infr defect. Filing it upstream waits for the owner.
+discrepancy, not an infr defect. Already reported upstream as
+huggingface/transformers PR #50853 (2026-11-17), which LiquidAI acknowledged as
+a known discrepancy to be fixed by changing the Hub config's `rope_type` to
+`proportional`; infr's loader accepts both. With the owner's OK we added the
+numbers below there (2026-12-06,
+https://github.com/huggingface/transformers/pull/50853#issuecomment-7458072883)
+instead of opening a duplicate. Nothing is owed.
 
 `LiquidAI/LFM3-1.7B`'s `config.json` sets the full-attention rope to
 `rope_type: default` with `partial_rotary_factor: 0.5`. llama.cpp's converter

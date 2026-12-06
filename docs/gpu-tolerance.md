@@ -426,13 +426,14 @@ recently used past it, and entries unused for three days): whether a full gate's
 entries fit was not measured. Without a cache (`infr tune check`, which does not
 use one) every configuration and prompt costs one more CPU run, whose distances
 `infr tune check` logs at debug level only, with the other per-prompt values,
-and does not put in its `--json`. The call from `evaluate_with` into the
-emulated reference (`emulate_and_log` with `Emulation::from_report`) is held by
-review only until the GPU measurement runs: a CPU-only run carries no report, so
-no test reaches the `Scored` arm through `evaluate_with`; its parts (the
-scoring, the logging, the refusals and the cache) are each held by a CPU test.
-The figures this reports on Qwen3-0.6B and gemma-3-1b are not yet taken
-(`docs/backlog.md`, B-EMULATION-S3B-GAPS).
+and does not put in its `--json`. No CPU-only test reaches the `Scored` arm
+through `evaluate_with` (a CPU-only run carries no report); its parts (the
+scoring, the logging, the refusals and the cache) are each held by a CPU test,
+and the GPU run on Qwen3-0.6B and gemma-3-1b of 2026-12-07 took that arm on
+every run whose report it accepted, refusing two (Qwen3-0.6B `gpu-ub32` and
+`gpu-float-ub32` on prompt 1, where 169 ops declared two precisions in one run:
+the short last chunk of a 32-row prefill) (`docs/backlog.md`,
+B-EMULATION-S3B-GAPS, has its figures).
 
 **Attention** (plan 23 S3c2, `infr_cpu::attn_emu`). Q is rounded to f16 where
 the declaration says so (every kernel but MLA's). K and V are rounded to f16

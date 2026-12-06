@@ -79,6 +79,15 @@ recorded here instead, with the options and a recommendation, and work carries
 on with everything else. When the owner decides, the decision moves into the
 entry it concerns and the line here is deleted.
 
+- **Bonsai-1.7B's tolerance row with YaRN applied (`B-ROPE-SCALING`).** The
+  re-measure moved the RX 7900 XTX's worst KL from 3.5e-6 to 1.6e-5, past the
+  row's 7.1e-6, so `gpu_seam_tolerance_bonsai_q1_0` fails there. Options: (a)
+  set the row from the YaRN re-measure at the old row's margin (about twice the
+  worst: KL near 3.2e-5) and file the fourfold rise for investigation; (b) keep
+  the row and the failing gate until the rise is explained. Recommended: (a),
+  since the old row measured another computation (YaRN off on both sides), the
+  rise is the same on both GPUs, there is no top-1 miss, and infr's CPU agrees
+  with the Prism fork to KL 1.9e-4.
 - **Should `B108` (CPU decode attention at depth) get its own queue line?**
   Today it rides with `B-BONSAI-CPU-OPT` at queue item 9, but it costs every
   model on the CPU at depth, not only Bonsai. Options: leave it at item 9, or
@@ -390,18 +399,34 @@ fails the test (1.610 and 0.633 from the fixture).
 
 **Owed, from the YaRN slice** (no GPU was used for it):
 
-- **Bonsai-1.7B against the fork** (`ref/llama.cpp-bonsai` is not on this
-  machine): the 13-token prompt of the evidence above, probability cosine and
-  max |Δlogit| on the CPU against the fork's CPU and on Vulkan0 against the
-  fork's Vulkan, as in the evidence. Unapplied it was 0.998 / 0.69; the runs
-  against the fork's `--rope-scaling none` (0.9999 / 0.11 to 0.18) are the
-  closeness the format alone allows.
-- **Bonsai-1.7B's tolerance row**, re-measured with YaRN applied on Vulkan0 and
-  Vulkan1 (`measure_gpu_tolerance`, `docs/gpu-tolerance.md`), the reference
-  cache refreshed for that model (`INFR_TOL_REFCACHE=refresh`), then
-  `gpu_seam_tolerance_bonsai_q1_0` (now `forced::gate("bonsai-1.7b-q1_0")`) must
-  pass on both. Its bounds in `tolerance/table.rs` are the unapplied-YaRN ones.
-  Ternary-Bonsai-1.7B / 8B (`Q2_0_g64`) have no row.
+- **Bonsai-1.7B against the fork: done 2026-12-07.** The Prism fork at `ba8becb`
+  (`ref/llama.cpp-bonsai`, Vulkan build), whose loader reports `yarn`,
+  `freq_scale_train` 0.25 and `n_ctx_orig_yarn` 8192, dumped the logits of a
+  13-token prompt (`llama-debug --save-logits`, `-ngl 0` and `-ngl 99` on the RX
+  7900 XTX under RADV); `cpu_act_quant`'s
+  `llama_cpp_last_row_against_the_reference` scored its last row against infr's
+  CPU at `9d07fade`'s YaRN (release build of `7aa9925e`): fork CPU against
+  infr's reference KL 1.891e-4, logit deviation 0.0042; infr's production CPU
+  against the fork's CPU KL 3.024e-4, deviation 0.0047; fork Vulkan against
+  infr's reference KL 4.582e-4, deviation 0.0083; infr's production CPU against
+  the fork's Vulkan KL 5.509e-4, deviation 0.0090; the top-1 token agrees in all
+  six. The fork's own CPU and Vulkan differ by up to 0.274 in a logit. One
+  prompt, one row: not a sweep.
+- **Bonsai-1.7B's tolerance row, re-measured 2026-12-07; the row is not changed
+  yet (an owner decision, below).** `measure_gpu_tolerance` with YaRN applied,
+  release build of `7aa9925e`, reference cache refreshed for the model, RADV
+  (Mesa 26.3.1): the worst GPU-against-reference values over the Float
+  configurations rose about fourfold on both GPUs. RX 7900 XTX: KL 1.5855e-5,
+  mean 1.295e-6, cosine 0.999992, logit deviation 1.0100e-3 (`gpu`, prompt 2,
+  prefill), against the unapplied row's source figures KL 3.543e-6 and deviation
+  4.54e-4 and its bounds KL 7.1e-6 and deviation 6.9e-4, so
+  `gpu_seam_tolerance_bonsai_q1_0` now fails there. Raphael iGPU: KL 1.2164e-6,
+  mean 1.50e-7, logit deviation 2.279e-4 (`gpu`, prompt 2, decode), inside the
+  row. No top-1 miss and no rank above 0 on either device; the first rows
+  measure at most KL 5.18e-7 (XTX). Cause of the fourfold rise not established:
+  the XTX's prefill no longer takes flash (`B-FLASH-SCORE-SCALE`), but the
+  Raphael iGPU, which never did, rose by the same factor; YaRN's score gain
+  sharpening attention is a candidate, not measured.
 - **Flash prefill is skipped for YaRN files** (`B-FLASH-SCORE-SCALE`, below).
 - **Not checked:** how the gap grows with depth (the ramp touches the
   low-frequency pairs, which matter more as positions grow); one more YaRN model
@@ -2360,25 +2385,46 @@ int8-activation kernel was found.
   established; measuring it per op along a real run (each op's GPU output
   against the emulation on the GPU's own inputs) is plan 23 S5's tool and would
   say.
-- **S3d's measurement is owed.** The seam, the cache key and the gate's report
-  are built (`Reference::emulated_outcome`, `Comparison::emulated`, logged by
-  every `check_cached` run), but no GPU figure is recorded: the emulated
-  distance against the f32 one on Qwen3-0.6B and gemma-3-1b, with the XTX
-  coopmat bias named beside them, which is what plan 23's S3d row is verified
-  by. Take it on `Vulkan0` (the RX 7900 XTX), serially, with the reference cache
-  `on` (the first run computes and stores each emulated run, the second reads
-  them):
-  `INFR_DEV=Vulkan0 cargo test --release -p infr-llama --test gpu_tolerance -- --ignored --nocapture --exact gpu_seam_tolerance_qwen3 gpu_seam_tolerance_gemma3`,
-  then read the
-  `distance from the GPU, f32 reference against emulated reference (report only, held to no bound)`
-  blocks per configuration, prompt and phase. Record each block's KL and logit
-  deviation, worst and mean, raw, with the build, driver, device and the cache
-  mode. `gpu_emulated_reference` prints the whole-model rms for Qwen3-0.6B too.
-  Not established: whether the emulated distance is smaller than the f32 one on
-  the shipped (int8) configurations: the S3c1 and S3c2 figures say the
-  whole-model distance is dominated by something the emulation does not
-  reproduce (the order of every sum, per the notes above), which this
-  measurement would repeat.
+- **S3d's measurement, taken 2026-12-07.** `gpu_seam_tolerance_qwen3` and
+  `gpu_seam_tolerance_gemma3` on `Vulkan0`, the RX 7900 XTX under RADV (Mesa
+  26.3.1, Linux), release build of `7aa9925e`, reference cache `on` (the
+  emulated runs computed and stored on this run). The worst value over the
+  gate's three prompts per configuration and phase, f32 reference against the
+  emulated one, each the distance from the GPU (KL; logit deviation):
+
+  | Model, configuration             | Phase   | KL f32  | KL emulated | dev f32 | dev emulated |
+  | -------------------------------- | ------- | ------- | ----------- | ------- | ------------ |
+  | Qwen3-0.6B `gpu`                 | prefill | 3.11e-5 | 3.07e-5     | 8.47e-4 | 8.56e-4      |
+  | Qwen3-0.6B `gpu`                 | decode  | 7.23e-3 | 6.58e-3     | 1.65e-2 | 1.41e-2      |
+  | Qwen3-0.6B `gpu-ub32`            | prefill | 8.72e-5 | 3.54e-5     | 1.26e-3 | 1.03e-3      |
+  | Qwen3-0.6B `gpu-ub32`            | decode  | 1.02e-2 | 6.70e-3     | 1.41e-2 | 1.74e-2      |
+  | Qwen3-0.6B `gpu-float`           | prefill | 3.11e-5 | 3.07e-5     | 8.47e-4 | 8.56e-4      |
+  | Qwen3-0.6B `gpu-float`           | decode  | 1.63e-5 | 1.70e-5     | 7.34e-4 | 5.87e-4      |
+  | Qwen3-0.6B `gpu-kv-q8-float`     | prefill | 2.24e-2 | 9.44e-3     | 1.94e-2 | 1.62e-2      |
+  | Qwen3-0.6B `gpu-kv-q8-float`     | decode  | 1.46e-2 | 5.16e-3     | 1.40e-2 | 1.21e-2      |
+  | gemma-3-1b `gpu`                 | prefill | 5.73e-3 | 8.13e-3     | 1.32e-2 | 1.82e-2      |
+  | gemma-3-1b `gpu`                 | decode  | 2.84e-2 | 7.95e-3     | 2.68e-2 | 1.50e-2      |
+  | gemma-3-1b `gpu-float`           | prefill | 5.73e-3 | 2.58e-4     | 8.15e-3 | 3.92e-3      |
+  | gemma-3-1b `gpu-float`           | decode  | 4.94e-3 | 7.95e-4     | 2.14e-2 | 8.18e-3      |
+  | gemma-3-1b `gpu-float-nocoopmat` | prefill | 6.37e-4 | 2.70e-4     | 2.61e-3 | 1.46e-3      |
+  | gemma-3-1b `gpu-float-nocoopmat` | decode  | 3.62e-4 | 1.32e-4     | 5.93e-3 | 3.77e-3      |
+
+  (`-static` and `-ub32` measure as their base configuration except where
+  listed. Two runs were refused, as designed: Qwen3-0.6B `gpu-ub32` and
+  `gpu-float-ub32` on prompt 1, whose report has 169 ops that declared two
+  precisions in one run, the short last chunk of a 32-row prefill.) Read: on the
+  float configurations and the q8_0 KV cache the emulated reference is the
+  closer one at the worst position, by up to 22× (gemma-3-1b `gpu-float`
+  prefill), so the declared roundings explain most of the f32 distance there. On
+  the shipped int8 configurations it is not reliably closer: gemma-3-1b `gpu`
+  prefill moves away (5.73e-3 to 8.13e-3) and its decode toward (2.84e-2 to
+  7.95e-3); Qwen3-0.6B's int8 decode barely moves. What stays unexplained on the
+  int8 paths is still unattributed; plan 23 S5's per-op comparison is the tool
+  that would say. The XTX's cooperative-matrix bias (`B-COOPMAT-F16-RTZ`) was
+  not separated from these figures: no run here took a non-coopmat int8 path on
+  the same device. Not taken: `Vulkan1`, any other driver, the deep case, and
+  `gpu_emulated_reference`'s whole-model rms.
+
 - **What the gate's emulated report does not cover.** A deep case (`Case::tail`)
   is not emulated (`NotEmulated`, with the reason logged): its CPU run costs as
   much as the deep reference itself, per configuration. A `--json` of
@@ -2426,6 +2472,22 @@ int8-activation kernel was found.
   Windows driver) only: Qwen3-0.6B Q4_K_M on the shipped configuration (int8
   Linears, fused gate/up and QKV) and `gpu-ub32`'s refusal; turbo KV stores were
   not held to their host quantizer.
+
+### B-QWEN3-UB32-RADV-XTX — Qwen3-0.6B `gpu-float-ub32` prefill crosses its Float row on the RX 7900 XTX under RADV (2026-12-07)
+
+`gpu_seam_tolerance_qwen3` fails on `Vulkan0`, the RX 7900 XTX under RADV (Mesa
+26.3.1, Linux): `gpu-float-ub32`, prompt 2, prefill, KL 8.7249e-5 at position
+155 against the Float row's 8.5e-5 (`gpu-ub32` measures the same). Not a
+regression of this session's commits: the session's starting commit `98ee23ac`
+gives the same value to every printed digit, reference cache off. The row was
+set from the AMD Windows driver's runs; this is the cross-driver crossing plan
+23 exists to settle, on a phase already filed as mixing data types
+(`B-PRECISION-MIXED`: f32 GEMVs beside the cooperative-matrix GEMMs at the
+32-row chunk height). The emulated reference sits closer to the GPU there (KL
+3.54e-5, `B-EMULATION-S3B-GAPS`, S3d's measurement), so the declared roundings
+account for more than half of it. Left as is: no bound widened. Next: the plan
+23 S5 per-op comparison on this phase, or the mixed phase made to compute in one
+data type.
 
 ### B-PRECISION-MIXED — gate configurations whose phases mix data types (2026-12-01)
 

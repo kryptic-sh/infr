@@ -42,6 +42,7 @@ The highest-priority work, in this order; everything else below comes after it:
    7900 XTX).
 6. `B-AMDWIN-Q4K-GEMV` — the Q4_K decode GEMV's bandwidth under the AMD Windows
    driver (RX 7900 XTX, Raphael).
+7. `B-IMAGE-INPUT` — image input, starting with Gemma 4 E2B / E4B.
 
 In parallel, in its own worktree: the opt-in kernels for every math feature the
 capability probes detect (`B-NEXTGEN-VULKAN-CAPS` remaining ports, and
@@ -50,6 +51,86 @@ here, compile-checked and `spirv-val`-validated with gating and parity tests,
 off by default, and test and tune them on the real hardware later. Also a
 measurement of `gemv.bf16_dot` / `gemv.subgroup_rotate` on the RX 7900 XTX,
 which reports both.
+
+### B-IMAGE-INPUT — image input on the seam, starting with Gemma 4 (owner, 2026-12-06)
+
+**Kind:** new feature. infr has no image input for any model: no `mmproj`
+loading, no vision encoder, no image parts in `infr serve`. The owner put it in
+the queue on 2026-12-06.
+
+**History and credit.** PR #110 (korewaChino, "feat(gemma4): image input for
+infr serve (gemma4v mmproj)", opened 2026-11-25, last updated 2026-11-28) built
+Gemma 4 image input from Noxyntious's encoder in the closed PR #96. The owner's
+review declined it in that shape: the encoder was a separate CPU forward pass
+using `gemm`, not a graph on the seam. The review then gave a design and asked
+whether the author would rework it, saying that without an answer the work would
+continue here, crediting both authors for the parts it reuses. There has been no
+answer, so the work is ours. The review comments on #110 are the detailed
+record; what binds this work is below.
+
+**Design (from the #110 review, as corrected on 2026-11-28 against
+`ggml-org/llama.cpp` `5676dfbe0`):**
+
+- **The vision encoder is a graph on the seam**, built from ops the backends
+  already have, so it runs on CPU, Vulkan and Metal, has a CPU reference, and
+  has a place in the memory budget. No `gemm` dependency and no new crate for
+  the model math. #110's `vision.rs` header (the op-by-op description) and
+  `Gemma4Vision::open`'s tensor checks map almost one to one onto a graph
+  builder and loader; its CPU encoder, with the out-scale added, can serve as a
+  test reference while the graph is brought up.
+- **The per-layer output scale:** `v.blk.N.out_scale.weight` (`ls_out_w`) is
+  applied after the second residual in llama.cpp's `build_vit`. #110 missed it,
+  and its loader did not reject unused tensors, so nothing pointed at the
+  omission. The loader here refuses a projector tensor it does not use.
+- **Splice only the image rows:** placeholder ids above every vocabulary, with
+  the embedding rows written at the image positions only, rather than switching
+  the chunk to the host-embed path. KV prefix reuse then continues past an image
+  whose content hash matches. Never dequantise the whole token-embedding table
+  for this.
+- **Causality depends on the model.** For gemma4v, `mtmd_decode_use_non_causal`
+  is true only when `n_embd` is neither 1536 nor 2560: E2B and E4B decode image
+  spans causally. The larger Gemma 4 models attend bidirectionally on
+  sliding-window layers only, dense layers staying causal
+  (`LLAMA_NON_CAUSAL_TYPE_SWA_ONLY` in `src/models/gemma4.cpp`), and a
+  non-causal span must fit in one ubatch.
+- **Preprocessing as llama.cpp does it:** image tokens limited to 70..=1120
+  (`set_limit_image_tokens`, default ceiling 1120), resized directly to the
+  target size without letterboxing.
+- **Decoding through `crcbl-image`** (our crate; 0.21.0 has what this needs)
+  behind an optional `vision` cargo feature, so `image`, `gemm` and `base64` are
+  not needed. For parity with llama.cpp, in order: `jpeg::decode_as_stb_image`
+  (bit-exact with stb_image v2.30) or `png`/`webp::decode_stored`, then
+  `tensor::opaque`, then `resize::resize_pillow(.., PillowFilter::Bicubic, ..)`,
+  then `tensor::normalised_rgb` (Gemma 4: mean 0, std 1). `format::sniff` and
+  the header-only `dimensions` refuse or size an upload before it is decoded;
+  `ImageError::TooMuchWork` is a rejected input. The aspect-preserving size
+  calculation stays here, and llama.cpp's input tensor is planar, so transpose
+  at upload.
+- **Keep from #110:** the validation-before-headers hook and its tests, the
+  request limits and the preflight structure, the cancellation checks between
+  images and between encoder layers, base64 `data:` URIs only (remote URLs never
+  fetched), and the compact media tag never serving as an image's identity.
+- **Open points from the review:** the image and token limits counted the whole
+  conversation, which clients resend every turn; the encoder cache counted input
+  bytes but not the rows it holds.
+
+**Verification:** the projector's image embeddings against llama.cpp's
+`mtmd_encode` on the same pixels, then logits on image prompts, each within a
+stated tolerance; a GPU tolerance row for the encoder. Coherent output is not
+evidence.
+
+**Scope order:** Gemma 4 E2B and E4B (causal) first; then the larger Gemma 4
+models with the sliding-window non-causal rule; then other families with
+projectors people run (Qwen3.5 vision, and the `mmproj` files Prism ships beside
+every Bonsai 2 model), each its own slice.
+
+**Docs it owes:** CHANGELOG (Breaking for the new `GenParams` field and the new
+`400` responses), `docs/config.md` and `infr.example.toml` for the
+projector-path and image-token settings, the README's server section for
+`image_url` parts, and a plan under `docs/plan/` before the first slice.
+
+**Before starting:** close #110 with thanks, saying the work continues here and
+crediting korewaChino and Noxyntious.
 
 ### B-BONSAI-FULL-SUPPORT — support everything the Prism llama.cpp fork supports for Bonsai (owner, 2026-12-06)
 

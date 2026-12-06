@@ -35,8 +35,8 @@ impl WeightFootprint {
 /// them — except BitNet `I2S`, which the runner's `wload` host-dequantizes to f16 at load.
 ///
 /// Not priced: `wload` also widens a few tensors to f32 by NAME (an f16/bf16 `ssm_conv1d` or
-/// `shortconv.conv` kernel, deepseek2's quantised `attn_k_b`/`attn_v_b`), and those still count
-/// at their file size here — small tensors; see `docs/backlog.md` B193.
+/// `shortconv.conv` kernel or `.bias`, deepseek2's quantised `attn_k_b`/`attn_v_b`), and those
+/// still count at their file size here — small tensors; see `docs/backlog.md` B193.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn tensor_resident_bytes(dtype: infr_core::DType, numel: usize, nbytes: usize) -> u64 {
     if dtype == infr_core::DType::I2S {

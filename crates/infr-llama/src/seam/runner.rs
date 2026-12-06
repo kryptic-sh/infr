@@ -1027,11 +1027,15 @@ pub(crate) fn generate_dense_backend_bound(
                     // quantized buffer → OOB GPU fault → device lost.
                     // The depthwise conv kernels (qwen35's `ssm_conv1d`, LFM's `shortconv.conv`) are
                     // read as plain f32 by every GPU conv shader too, so a file that stores one in
-                    // f16 or bf16 is widened here the same way.
-                    let f32_conv = i.dtype != DType::F32
+                    // f16 or bf16 is widened here the same way. So are biases, which Vulkan's
+                    // `add_bias.comp` and the q/k row permute below read as f32: llama.cpp's
+                    // converter writes every 1-D tensor as F32, but a safetensors directory keeps
+                    // the checkpoint's bf16.
+                    let f32_wide = i.dtype != DType::F32
                         && (name.ends_with("ssm_conv1d.weight")
-                            || name.ends_with("shortconv.conv.weight"));
-                    if f32_conv
+                            || name.ends_with("shortconv.conv.weight")
+                            || name.ends_with(".bias"));
+                    if f32_wide
                         || c.deepseek2
                             && (name.ends_with("attn_k_b.weight")
                                 || name.ends_with("attn_v_b.weight"))
@@ -1041,6 +1045,10 @@ pub(crate) fn generate_dense_backend_bound(
                         let f32v =
                             crate::dequant_block(i.dtype, &tb).map_err(|e| anyhow!("{e}"))?;
                         let bytes: Vec<u8> = f32v.iter().flat_map(|&x| x.to_le_bytes()).collect();
+                        let bytes = match qk_perm_heads(name) {
+                            Some(heads) => permute_rows(&bytes, heads, row_bytes(name, DType::F32)),
+                            None => bytes,
+                        };
                         (WBytes::Owned(bytes), DType::F32, numel)
                     } else {
                         let tb = g.tensor_bytes_arc(name).map_err(|e| anyhow!("{e}"))?;
@@ -9371,6 +9379,44 @@ mod tests {
             ));
         }
         model
+    }
+
+    /// qwen2's f16 q/k/v biases run as their f32 values: `wload` widens them before the q/k row
+    /// permute `permute_qk_neox` applies, which moves f32 rows (an f16 bias once made it index past
+    /// the buffer). Both the decode and the prefill graph's logits are bit-identical to the same
+    /// file holding the biases in f32, and differ from the file with zero biases, so the biases
+    /// reach the logits at all.
+    #[test]
+    fn f16_qkv_biases_under_the_qwen2_permute_run_as_their_f32_values() {
+        let with_biases = |f16: bool, scale: f32| {
+            let mut m = llama_gguf("qwen2", None);
+            for (i, name) in ["attn_q", "attn_k", "attn_v"].into_iter().enumerate() {
+                let v: Vec<f32> = (0..Q35_NE)
+                    .map(|j| scale * (((j * 5 + i) % 9) as f32 / 8.0 - 0.5))
+                    .collect();
+                let fill = if f16 {
+                    Fill::ExactF16(v)
+                } else {
+                    Fill::Exact(v)
+                };
+                m.tensors.push(TensorSpec::new(
+                    format!("blk.0.{name}.bias"),
+                    vec![Q35_NE],
+                    fill,
+                ));
+            }
+            m
+        };
+        let (cfg, a) = q35_cpu_logits("qwen2-bias-f16", &with_biases(true, 1.0));
+        assert!(
+            cfg.permute_qk_neox && cfg.qkv_bias,
+            "the qwen2 bias path ran"
+        );
+        let (_, b) = q35_cpu_logits("qwen2-bias-f32", &with_biases(false, 1.0));
+        let (_, zero) = q35_cpu_logits("qwen2-bias-zero", &with_biases(true, 0.0));
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&a), bits(&b), "f16 biases run as their f32 values");
+        assert_ne!(bits(&a), bits(&zero), "the biases reach the logits");
     }
 
     /// The tokens a CPU generation of the one-layer synthetic llama emits for `prompt` under

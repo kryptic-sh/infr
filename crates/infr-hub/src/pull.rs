@@ -29,7 +29,8 @@ use tracing::{debug, info, warn};
 // Public API
 // ---------------------------------------------------------------------------
 
-/// Download a model into the HF Hub cache, returning the resolved GGUF path (a `snapshots/` symlink).
+/// Download a model into the HF Hub cache, returning the resolved GGUF path (a `snapshots/`
+/// symlink), or the snapshot directory for a repo with no GGUF, pulled as its model directory.
 /// Idempotent: a model already cached is returned without re-downloading. Does NOT check for updates —
 /// any cached snapshot satisfies it (the fast path for `infr run`). For an update check see
 /// [`pull_latest`].
@@ -59,6 +60,16 @@ pub fn pull_latest(r: &ModelRef, cfg: &Config) -> Result<PathBuf> {
 /// Production has exactly one value and passes it from here.
 const HF_ORIGIN: &str = "https://huggingface.co";
 
+/// What a repo is pulled as.
+#[derive(Debug, PartialEq, Eq)]
+enum Pick {
+    /// One GGUF, named by its first shard.
+    Gguf(String),
+    /// A Hugging Face model directory ([`crate::hf_dir`]): a repo with safetensors weights and no
+    /// GGUF.
+    Dir,
+}
+
 /// The `resolve` URL for one file of a repo: what a browser would download.
 fn resolve_url(origin: &str, repo: &str, filename: &str) -> String {
     format!("{origin}/{repo}/resolve/main/{filename}")
@@ -68,7 +79,7 @@ fn pull_repo_latest(repo: &str, sel: Option<&str>, cfg: &Config) -> Result<PathB
     let store = Store::discover()?;
     // Ask HF for the current commit + concrete gguf filename. If the API is unreachable (offline),
     // serve whatever is cached rather than failing.
-    let (commit, filename, siblings) = match repo_info(HF_ORIGIN, repo, sel) {
+    let (commit, pick, siblings) = match repo_info(HF_ORIGIN, repo, sel) {
         Ok(x) => x,
         Err(e) => {
             return match store.resolve_repo(repo, sel) {
@@ -83,9 +94,28 @@ fn pull_repo_latest(repo: &str, sel: Option<&str>, cfg: &Config) -> Result<PathB
 
     let repo_dir = store.repo_dir(repo)?;
     let snap = repo_dir.join("snapshots").join(&commit);
+    let progress = progress::group();
+    let filename = match pick {
+        Pick::Gguf(f) => f,
+        Pick::Dir => {
+            if crate::hf_dir::cached(&snap) {
+                info!("hf:{repo} already up to date ({commit})");
+            } else {
+                info!("Updating hf:{repo} (safetensors directory) → {commit}");
+            }
+            return crate::hf_dir::populate(
+                HF_ORIGIN,
+                &repo_dir,
+                repo,
+                &commit,
+                &siblings,
+                cfg.hub.pull_jobs,
+                &progress,
+            );
+        }
+    };
     // A sharded GGUF needs its WHOLE `-NNNNN-of-MMMMM` set — one shard fails at load.
     let shards = crate::store::shard_set(&filename);
-    let progress = progress::group();
     // Up to date when THIS commit's snapshot already links every present shard blob.
     if shards.iter().all(|f| snap.join(f).exists()) {
         info!("hf:{repo}:{filename} already up to date ({commit})");
@@ -116,7 +146,7 @@ fn pull_repo_latest(repo: &str, sel: Option<&str>, cfg: &Config) -> Result<PathB
 /// commit whose files are not there. It is written atomically for the same reason: a torn write
 /// would name a commit that does not exist at all.
 #[allow(clippy::too_many_arguments)]
-fn populate_snapshot(
+pub(crate) fn populate_snapshot(
     origin: &str,
     repo_dir: &Path,
     repo: &str,
@@ -148,13 +178,18 @@ fn populate_snapshot(
 /// Runs on a worker thread when several files are in flight ([`fetch_all`]). Everything it touches
 /// is per-FILE — its own `.dl-` temp, its own lockfile, its own progress line — except the two
 /// `create_dir_all`s, which are idempotent, and the blob directory, which is content-addressed.
-fn fetch_and_link(
+///
+/// `max_bytes` caps the download as [`download_to_blob`] describes: `None` for model weights, a
+/// cap for a small side file that may arrive without a digest to check it against.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fetch_and_link(
     origin: &str,
     blobs: &Path,
     snap: &Path,
     repo: &str,
     filename: &str,
     mut claim: Claim<'_>,
+    max_bytes: Option<u64>,
     progress: &MultiProgress,
 ) -> Result<PathBuf> {
     let filename = check_relative(filename)?;
@@ -199,7 +234,7 @@ fn fetch_and_link(
                 blobs,
                 filename,
                 want.as_ref(),
-                None, // model blobs are legitimately multi-GB — never capped
+                max_bytes,
                 claim,
                 progress,
             )?
@@ -328,7 +363,7 @@ fn names_blob(link: &Path, target: &str) -> bool {
 /// download is one request with no probe, which is the pre-concurrency behaviour and stays
 /// available for a metered link. A ranged partial already on disk is finished as ranges on that
 /// connection (see `HubCfg::pull_jobs`).
-fn fetch_all(
+pub(crate) fn fetch_all(
     origin: &str,
     blobs: &Path,
     snap: &Path,
@@ -376,7 +411,10 @@ fn fetch_all(
                             break;
                         };
                         if let Err(e) =
-                            fetch_and_link(origin, blobs, snap, repo, f, claim, progress)
+                            // Model blobs are legitimately multi-GB: never capped.
+                            fetch_and_link(
+                                origin, blobs, snap, repo, f, claim, None, progress,
+                            )
                         {
                             stop.store(true, Ordering::Relaxed);
                             return Some(e);
@@ -685,10 +723,25 @@ fn pull_repo(repo: &str, sel: Option<&str>, cfg: &Config) -> Result<PathBuf> {
     }
 
     // Resolve the repo's main commit + the concrete gguf filename for `sel` via the HF model API.
-    let (commit, filename, siblings) = repo_info(HF_ORIGIN, repo, sel)?;
+    let (commit, pick, siblings) = repo_info(HF_ORIGIN, repo, sel)?;
+    let repo_dir = store.repo_dir(repo)?;
+    let filename = match pick {
+        Pick::Gguf(f) => f,
+        Pick::Dir => {
+            info!("Pulling hf:{repo} (safetensors directory)");
+            return crate::hf_dir::populate(
+                HF_ORIGIN,
+                &repo_dir,
+                repo,
+                &commit,
+                &siblings,
+                cfg.hub.pull_jobs,
+                &progress::group(),
+            );
+        }
+    };
     info!("Pulling hf:{repo}:{filename}");
 
-    let repo_dir = store.repo_dir(repo)?;
     // A sharded GGUF (`-NNNNN-of-MMMMM`) needs its WHOLE set downloaded/linked — a lone shard 1 fails
     // at load. A non-sharded file is a singleton set.
     let shards = crate::store::shard_set(&filename);
@@ -704,10 +757,14 @@ fn pull_repo(repo: &str, sel: Option<&str>, cfg: &Config) -> Result<PathBuf> {
     )
 }
 
-/// Query the HF model API for `repo`: return `(commit_sha, gguf_filename, sibling_filenames)` for
+/// Query the HF model API for `repo`: return `(commit_sha, what to pull, sibling_filenames)` for
 /// selector `sel`. The sibling list lets the caller fetch companion files (see [`fetch_companions`])
 /// without a second API round-trip.
-fn repo_info(origin: &str, repo: &str, sel: Option<&str>) -> Result<(String, String, Vec<String>)> {
+///
+/// A GGUF matching `sel` is what is pulled. A repo with no GGUF at all is pulled as a model
+/// directory when it is one ([`crate::hf_dir::is_model_dir`]) and no selector was given: a
+/// directory has no quants to choose between.
+fn repo_info(origin: &str, repo: &str, sel: Option<&str>) -> Result<(String, Pick, Vec<String>)> {
     let url = format!("{origin}/api/models/{repo}");
     debug!("GET {url}");
     let mut req = api_client()?.get(&url);
@@ -738,18 +795,36 @@ fn repo_info(origin: &str, repo: &str, sel: Option<&str>) -> Result<(String, Str
         .map_err(|e| Error::Other(format!("parsing HF API response: {e}")))?;
 
     let names: Vec<String> = info.siblings.into_iter().map(|s| s.rfilename).collect();
-    let file = crate::store::pick_gguf(&names, sel).ok_or_else(|| {
-        Error::Other(match sel {
-            Some(s) => format!("no .gguf matching '{s}' in {repo}"),
-            None => format!("no .gguf files found in {repo}"),
-        })
-    })?;
-    // Reject a traversing `rfilename` at the boundary where it enters the system, before it is ever
-    // joined onto a local path (`shard_set` derives more names from it, all sharing its directory).
-    check_relative(&file)?;
-    // Same for the commit: it names `snapshots/<commit>/` and comes from the same response.
+    // The commit names `snapshots/<commit>/` and comes from a remote response: reject a traversing
+    // one before it is ever joined onto a local path.
     check_relative(&info.sha)?;
-    Ok((info.sha, file, names))
+    let pick = pick(repo, &names, sel)?;
+    Ok((info.sha, pick, names))
+}
+
+/// What to pull from a repo listing `names`, for selector `sel`; see [`repo_info`].
+fn pick(repo: &str, names: &[String], sel: Option<&str>) -> Result<Pick> {
+    if let Some(file) = crate::store::pick_gguf(names, sel) {
+        // Reject a traversing `rfilename` at the boundary where it enters the system, before it
+        // is ever joined onto a local path (`shard_set` derives more names from it, all sharing
+        // its directory).
+        check_relative(&file)?;
+        return Ok(Pick::Gguf(file));
+    }
+    let has_gguf = names.iter().any(|n| n.to_lowercase().ends_with(".gguf"));
+    if !has_gguf && crate::hf_dir::is_model_dir(names) {
+        return match sel {
+            None => Ok(Pick::Dir),
+            Some(s) => Err(Error::Other(format!(
+                "{repo} is a safetensors model directory, which has no quant to select: pull it \
+                 without ':{s}'"
+            ))),
+        };
+    }
+    Err(Error::Other(match sel {
+        Some(s) => format!("no .gguf matching '{s}' in {repo}"),
+        None => format!("no .gguf files or safetensors model directory found in {repo}"),
+    }))
 }
 
 /// Small non-GGUF sibling files worth caching NEXT TO the GGUF. `generation_config.json` carries the
@@ -794,7 +869,7 @@ pub(crate) const MAX_COMPANION_BYTES: u64 = 1 << 20;
 /// Deliberately NOT part of the [`fetch_all`] fan-out: this is one sub-2-KB file, so a connection
 /// spent on it buys nothing, and it runs after the shards precisely so it cannot take a slot from
 /// them.
-fn fetch_companions(
+pub(crate) fn fetch_companions(
     origin: &str,
     repo: &str,
     blobs: &Path,
@@ -902,7 +977,7 @@ fn clear_stale_temp(temp: &Path) -> Result<()> {
 /// Write `text` to `path` atomically, creating parent directories: the text goes to a unique
 /// temporary name beside it and is committed over `path` in one rename, so a reader — or a crash —
 /// sees the old contents or the new, never a torn or empty file.
-fn write_text_atomic(path: &Path, text: &str) -> Result<()> {
+pub(crate) fn write_text_atomic(path: &Path, text: &str) -> Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent).map_err(Error::from)?;
     let temp = fresh_temp_beside(path)?;
@@ -946,6 +1021,27 @@ mod tests {
                 .join("snapshots")
                 .join("c1")
         }
+    }
+
+    /// A repo's GGUF is what is pulled whenever it has one; a repo with none is pulled as a model
+    /// directory, but only without a selector, and a repo that is neither is refused by name.
+    #[test]
+    fn a_repo_without_a_gguf_is_pulled_as_its_model_directory() {
+        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let dir = list(&["config.json", "tokenizer.json", "model.safetensors"]);
+        assert_eq!(pick("o/r", &dir, None).unwrap(), Pick::Dir);
+        let e = pick("o/r", &dir, Some("Q4_K_M")).unwrap_err().to_string();
+        assert!(e.contains("no quant to select"), "{e}");
+
+        let both = list(&["config.json", "model.safetensors", "m-Q4_K_M.gguf"]);
+        assert_eq!(
+            pick("o/r", &both, None).unwrap(),
+            Pick::Gguf("m-Q4_K_M.gguf".into())
+        );
+
+        let pickle = list(&["config.json", "pytorch_model.bin"]);
+        let e = pick("o/r", &pickle, None).unwrap_err().to_string();
+        assert!(e.contains("o/r"), "{e}");
     }
 
     #[test]

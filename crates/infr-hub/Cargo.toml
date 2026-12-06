@@ -16,6 +16,7 @@ sha2.workspace = true
 indicatif.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+infr-gguf.workspace = true
 
 [dev-dependencies]
 infr-plat = { workspace = true, features = ["test-support"] }

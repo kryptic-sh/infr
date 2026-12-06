@@ -38,10 +38,12 @@ use tracing::{debug, info, warn};
 /// streaming loop, so an over-long body is aborted mid-transfer instead of after it has already
 /// landed on disk — the whole point of a cap on an unverified download. `None` means uncapped and
 /// is what the model-blob path passes: a GGUF is legitimately multi-GB, and its integrity comes
-/// from `expected` instead. See [`crate::pull::MAX_COMPANION_BYTES`] for the only capped
-/// caller. The advertised `Content-Length` is checked first as a courtesy (fail before writing a
-/// byte) but is never trusted on its own — it is attacker-controlled and may be absent under
-/// chunked encoding, which is exactly why the loop counts for itself.
+/// from `expected` instead. The capped callers are the small files that may arrive without a
+/// digest: a companion ([`crate::pull::MAX_COMPANION_BYTES`]) and a model directory's side files
+/// (`infr_gguf::hf_layout::MAX_JSON_BYTES`). The advertised `Content-Length` is checked first
+/// as a courtesy (fail before writing a byte) but is never trusted on its own — it is
+/// attacker-controlled and may be absent under chunked encoding, which is exactly why the loop
+/// counts for itself.
 ///
 /// `progress` owns the bar's line. Several of these run at once (one per shard), so the bar joins a
 /// group rather than addressing the terminal itself — see [`infr_core::progress::group`]. There is
@@ -241,8 +243,8 @@ fn commit(
 }
 
 /// Try to fetch the object as a grid of ranges, returning `Ok(None)` when it should be a single
-/// stream instead: a budget of one connection, a capped (companion) download, an object of one
-/// chunk or less, or a server that will not serve ranges.
+/// stream instead: a budget of one connection, a capped (small side-file) download, an object of
+/// one chunk or less, or a server that will not serve ranges.
 ///
 /// Nothing spare at the start is NOT a reason to stream. The ranged download then runs on this
 /// file's own connection, one request for the whole object (see [`crate::ranged`]), and takes the
@@ -276,10 +278,11 @@ fn fetch_ranged(
         }
         parts::discard(ranged_tmp);
         let stream_have = fs::metadata(&temps.stream).map(|m| m.len()).unwrap_or(0);
-        // A capped download is a sub-1 MiB companion — one request is already the whole of it. A
-        // budget of one connection is `hub.pull_jobs` 0 or 1, which promises one request per file:
-        // not even the probe. And an object the hub already says is one chunk would be one request
-        // either way, so it is not worth the probe's round trip either.
+        // A capped download is a small side file (a companion, a directory's config or tokenizer)
+        // that one request fetches whole. A budget of one connection is `hub.pull_jobs` 0 or 1,
+        // which promises one request per file: not even the probe. And an object the hub already
+        // says is one chunk would be one request either way, so it is not worth the probe's round
+        // trip either.
         if max_bytes.is_some()
             || stream_have > 0
             || claim.budget().capacity() <= 1
@@ -349,7 +352,7 @@ fn fetch_ranged(
 
 /// The single-stream download: one connection, appending, resumed from the temp file's own length.
 /// Unchanged by ranged parallelism on purpose — it is what every server that will not range, every
-/// companion file, every object below the split threshold, every stream partial and
+/// capped side file, every object below the split threshold, every stream partial and
 /// `hub.pull_jobs` of 0 or 1 still get.
 fn fetch_stream(
     obj: &Object,

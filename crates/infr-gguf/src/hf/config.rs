@@ -3,8 +3,8 @@
 //! Each architecture is a row of [`ARCHES`]; one without a row is refused by name. The mapping
 //! follows llama.cpp's converter for that architecture: `TextModel.set_gguf_parameters`
 //! (`conversion/base.py`) for the shared keys, the architecture's own class
-//! (`conversion/qwen.py`'s `Qwen3Model`) for anything it adds, and `gguf-py`'s `TensorNameMap`
-//! for the tensor names.
+//! (`conversion/qwen.py`'s `Qwen2Model` and `Qwen3Model`) for anything it adds, and `gguf-py`'s
+//! `TensorNameMap` for the tensor names.
 
 use infr_core::{
     error::{Error, Result},
@@ -20,6 +20,10 @@ pub(super) const TOKEN_EMBD: &str = "token_embd.weight";
 /// An architecture this loader maps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Arch {
+    /// Qwen2 / Qwen2.5 dense (`Qwen2ForCausalLM`). The converter only renames (`Qwen2Model`):
+    /// the q/k/v biases keep their names, and the NEOX-ordered q/k rows stay in the checkpoint's
+    /// order, which infr's `qwen2` loader permutes for its own rope at load as it does a GGUF's.
+    Qwen2,
     /// Qwen3 dense (`Qwen3ForCausalLM`). The converter applies no tensor transform to it: Qwen3
     /// is a NEOX-rope model whose q/k rows are written in the checkpoint's own order
     /// (`Qwen3Model` inherits `Qwen2Model.modify_tensors`, which only renames).
@@ -28,7 +32,10 @@ pub(crate) enum Arch {
 
 /// Every supported architecture: the `architectures[0]` class name in `config.json`, and the
 /// [`Arch`] it maps to.
-pub(crate) const ARCHES: &[(&str, Arch)] = &[("Qwen3ForCausalLM", Arch::Qwen3)];
+pub(crate) const ARCHES: &[(&str, Arch)] = &[
+    ("Qwen2ForCausalLM", Arch::Qwen2),
+    ("Qwen3ForCausalLM", Arch::Qwen3),
+];
 
 impl Arch {
     /// The architecture `config.json` declares, or a refusal naming it.
@@ -59,6 +66,7 @@ impl Arch {
     /// The `general.architecture` value.
     pub(super) fn gguf_name(self) -> &'static str {
         match self {
+            Arch::Qwen2 => "qwen2",
             Arch::Qwen3 => "qwen3",
         }
     }
@@ -67,8 +75,8 @@ impl Arch {
     /// is absent is transformers' default for the architecture's config class.
     pub(super) fn tied_output(self, cfg: &Value) -> Result<bool> {
         let default = match self {
-            // `Qwen3Config(tie_word_embeddings=False)`.
-            Arch::Qwen3 => false,
+            // `Qwen2Config(tie_word_embeddings=False)`, `Qwen3Config(tie_word_embeddings=False)`.
+            Arch::Qwen2 | Arch::Qwen3 => false,
         };
         match cfg.get("tie_word_embeddings") {
             None | Some(Value::Null) => Ok(default),
@@ -104,17 +112,17 @@ impl Arch {
                     return Err(unknown());
                 }
                 let gguf = match (self, stem) {
-                    (Arch::Qwen3, "input_layernorm") => "attn_norm",
-                    (Arch::Qwen3, "post_attention_layernorm") => "ffn_norm",
-                    (Arch::Qwen3, "self_attn.q_proj") => "attn_q",
-                    (Arch::Qwen3, "self_attn.k_proj") => "attn_k",
-                    (Arch::Qwen3, "self_attn.v_proj") => "attn_v",
-                    (Arch::Qwen3, "self_attn.o_proj") => "attn_output",
+                    (Arch::Qwen2 | Arch::Qwen3, "input_layernorm") => "attn_norm",
+                    (Arch::Qwen2 | Arch::Qwen3, "post_attention_layernorm") => "ffn_norm",
+                    (Arch::Qwen2 | Arch::Qwen3, "self_attn.q_proj") => "attn_q",
+                    (Arch::Qwen2 | Arch::Qwen3, "self_attn.k_proj") => "attn_k",
+                    (Arch::Qwen2 | Arch::Qwen3, "self_attn.v_proj") => "attn_v",
+                    (Arch::Qwen2 | Arch::Qwen3, "self_attn.o_proj") => "attn_output",
                     (Arch::Qwen3, "self_attn.q_norm") => "attn_q_norm",
                     (Arch::Qwen3, "self_attn.k_norm") => "attn_k_norm",
-                    (Arch::Qwen3, "mlp.gate_proj") => "ffn_gate",
-                    (Arch::Qwen3, "mlp.up_proj") => "ffn_up",
-                    (Arch::Qwen3, "mlp.down_proj") => "ffn_down",
+                    (Arch::Qwen2 | Arch::Qwen3, "mlp.gate_proj") => "ffn_gate",
+                    (Arch::Qwen2 | Arch::Qwen3, "mlp.up_proj") => "ffn_up",
+                    (Arch::Qwen2 | Arch::Qwen3, "mlp.down_proj") => "ffn_down",
                     _ => return Err(unknown()),
                 };
                 format!("blk.{layer}.{gguf}.{suffix}")
@@ -174,20 +182,20 @@ pub(super) fn metadata(arch: Arch, cfg: &Value) -> Result<Metadata> {
     };
     put("general.architecture", MetaValue::Str(a.to_string()));
     match arch {
-        Arch::Qwen3 => {
+        Arch::Qwen2 | Arch::Qwen3 => {
             // Settings the converter does not carry into the GGUF but that change the model's
             // math: a file that sets them would run as something else here.
             if let Some(act) = cfg.get("hidden_act").and_then(Value::as_str) {
                 if act != "silu" {
                     return Err(Error::Unsupported(format!(
-                        "config.json: qwen3 with hidden_act = {act:?} (only silu is supported)"
+                        "config.json: {a} with hidden_act = {act:?} (only silu is supported)"
                     )));
                 }
             }
             if cfg.get("use_sliding_window").and_then(Value::as_bool) == Some(true) {
-                return Err(Error::Unsupported(
-                    "config.json: qwen3 with use_sliding_window = true is not supported".into(),
-                ));
+                return Err(Error::Unsupported(format!(
+                    "config.json: {a} with use_sliding_window = true is not supported"
+                )));
             }
         }
     }

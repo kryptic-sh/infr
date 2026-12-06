@@ -4827,19 +4827,36 @@ affine int, the Bonsai ternary packs). The 2026-11-26 decisions below still bind
 it.
 
 **Kind:** owner's decision of 2026-11-26; plan 31 S1 done 2026-12-06
-(unquantised `qwen3` safetensors directories, in `infr-gguf`'s `hf` module).
+(unquantised `qwen3` safetensors directories, in `infr-gguf`'s `hf` module), S2a
+done 2026-12-06 (`qwen2`, and `infr pull` for a repo with no GGUF, in
+`infr-hub`'s `hf_dir` module).
 
-**Left after S1** (each verified absent on the S1 tree, not guessed):
+**Left after S1 and S2a** (each verified absent on the S2a tree, not guessed):
 
-- **`infr pull` fetches GGUFs only.** `infr run Qwen/Qwen3-0.6B` does not find
-  the safetensors checkout; a directory runs only as a local path. The S1 test
-  checkouts were fetched with `curl` into the HF cache layout (plain files in
-  `snapshots/<commit>/`, no blobs). S2 extends `infr-hub`.
-- **No tensor transforms.** The reader maps each safetensors file in place, so
-  it can rename and reverse dimensions but not permute rows (llama's q/k rope
-  permute), split or fuse (QKV, gate/up) or stack experts. Each arch needing one
-  needs either an owned buffer behind `tensor_bytes` or a graph-side transform;
-  decide in S2 before the first such arch.
+- **A repo with both a GGUF and safetensors is always pulled as its GGUF**:
+  `pick` takes a matching GGUF first, and there is no ref syntax that asks for
+  the directory instead. A local path to the directory works.
+- **`infr pull` does not fetch `tokenizer.model`**: no arch on the safetensors
+  path reads it until S2f, which adds it to `infr_gguf::hf_layout::SIDE_FILES`.
+- **No tensor transforms yet.** The reader maps each safetensors file in place,
+  so it can rename and reverse dimensions but not permute rows (llama's q/k rope
+  permute), split or fuse (QKV, gate/up) or stack experts. Decided for S2 (plan
+  31, S2b and S2g): shape-only changes in `TensorInfo`, small computed tensors
+  in an in-memory shard built at open, and expert stacking as per-expert
+  segments the pager reads.
+- **The only engine-side widening is `.bias`**: `wload` widens a bf16/f16 bias
+  to f32 (the converter writes every 1-D tensor as F32). Norms stay bf16. Both
+  are checked on CPU only: the qwen2 and qwen3 pair tests are bit-identical, and
+  `bf16_biases_in_a_directory_run_as_their_f32_values` (`hf_safetensors.rs`) and
+  `f16_qkv_biases_under_the_qwen2_permute_run_as_their_f32_values`
+  (`seam/runner.rs`) hold the widened biases to their f32 values. On the GPU
+  backends neither a widened bias nor a bf16 norm from a directory is tested.
+- **A directory warns about less than its GGUF twin.** The CLI warns about
+  `general.sampling.*` keys it does not apply (`unapplied_sampling_keys`); a
+  directory carries none, and its `generation_config.json`'s
+  `repetition_penalty` (the twin's `general.sampling.penalty_repeat`) is ignored
+  without that warning. The applied sampler is the same
+  (`a_model_directory_samples_as_its_converted_gguf_declares`).
 - **Tokenizer gaps, refused today:** a post-processor other than `ByteLevel`
   (`TemplateProcessing`, `RobertaProcessing`, which the converter parses
   heuristically); an added token whose text is not printable ASCII without a
@@ -4854,7 +4871,7 @@ it.
 - **Not carried:** `general.name` (the converter takes it from the directory or
   README; infr reads it only for the phi-3 and modern-bert special-token strip
   rules); the `general.sampling.*` keys (the CLI reads `generation_config.json`
-  itself).
+  itself, and `infr pull` fetches it beside a directory).
 - **Behaviour that surprised us:** unsloth's Qwen3 GGUFs differ from the
   publisher's files in `tokenizer.ggml.padding_token_id` (151654
   `<|vision_pad|>`, not 151643) and in `tokenizer.chat_template` (rewritten
@@ -12624,7 +12641,8 @@ at the arena slot's address. What that slice did not do:
   `weights::tensor_resident_bytes` now counts every dtype at its file bytes
   except `I2S`, but `wload` also widens an f16/bf16 depthwise conv kernel
   (`ssm_conv1d`, `shortconv.conv`) and deepseek2's quantised `attn_k_b`/
-  `attn_v_b` to f32. Small tensors; the estimate is low by their difference.
+  `attn_v_b` and a bf16/f16 `.bias` from a safetensors directory to f32. Small
+  tensors; the estimate is low by their difference.
 - **The streamed path costs throughput even when every block is resident.**
   Measured and split in `docs/plan/08-streamed-at-resident-speed.md` (step 0).
   Steps 1 and 2 there landed on 2026-11-15: layer-major prefill now runs only

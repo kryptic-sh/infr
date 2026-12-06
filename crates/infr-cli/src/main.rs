@@ -423,7 +423,8 @@ enum TuneCmd {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Download + cache a model (`org/repo[:quant]` from HuggingFace, or a path to a `.gguf`).
+    /// Download + cache a model (`org/repo[:quant]` from HuggingFace, or a path to a `.gguf`). A
+    /// repo with no GGUF is fetched as its safetensors model directory.
     Pull { model: String },
     /// List the Vulkan GPUs infr can see — index, name, type, VRAM — marking the device the
     /// default (no `--dev`) path binds. The index is the `--dev VulkanN` / `INFR_DEV` handle; CPU
@@ -1103,6 +1104,11 @@ fn resolve(model: &str, cfg: &Config) -> anyhow::Result<(PathBuf, Option<PathBuf
             }
         }
     };
+    // A repo without a GGUF resolves to its snapshot as a model directory, which takes no sidecar
+    // for the reason above.
+    if gguf.is_dir() {
+        return Ok((gguf, None));
+    }
     let tok = gguf
         .parent()
         .map(|d| d.join("tokenizer.json"))
@@ -6338,6 +6344,36 @@ mod tests {
         assert!(local);
         assert_eq!(resolved, (model.clone(), None));
         assert_eq!(temp, Some(0.6));
+    }
+
+    /// A model directory resolves the same sampler as the GGUF llama.cpp's converter makes of it:
+    /// the converter copies `generation_config.json` into `general.sampling.*`, and the directory
+    /// load leaves those keys out because the CLI reads the file itself. Holds the pair in
+    /// `infr-llama`'s `hf_safetensors.rs` (its locally made twin) to that.
+    #[test]
+    #[ignore = "needs Qwen/Qwen2.5-0.5B-Instruct and its BF16 twin in ~/.cache/infr/twins"]
+    fn a_model_directory_samples_as_its_converted_gguf_declares() {
+        let dir = infr_hub::Store::discover()
+            .ok()
+            .and_then(|s| s.snapshot_file("Qwen/Qwen2.5-0.5B-Instruct", "model.safetensors"))
+            .and_then(|p| p.parent().map(PathBuf::from));
+        let twin = infr_plat::paths::cache_dir()
+            .map(|d| d.join("twins").join("Qwen2.5-0.5B-Instruct-BF16.gguf"))
+            .filter(|p| p.is_file());
+        let (Some(dir), Some(twin)) = (dir, twin) else {
+            eprintln!("skip: the Qwen2.5-0.5B-Instruct checkout or its twin is not on disk");
+            return;
+        };
+        let from_dir = generation_config_sampling(&dir);
+        let declared = infr_llama::arch::declared_sampling(&twin);
+        assert!(
+            declared.0.is_some() && declared.1.is_some() && declared.2.is_some(),
+            "the twin declares a sampler: {declared:?}"
+        );
+        assert_eq!(from_dir, declared);
+        let (dt, dk, dp, _) = model_sampling_defaults(&dir);
+        let (gt, gk, gp, _) = model_sampling_defaults(&twin);
+        assert_eq!((dt, dk, dp), (gt, gk, gp));
     }
 
     /// The load-time warning names every `general.sampling.*` key infr does not apply, and nothing

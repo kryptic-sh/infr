@@ -12,6 +12,7 @@
 
 pub mod dequant;
 mod hf;
+pub use hf::layout as hf_layout;
 mod safetensors;
 pub mod watch;
 

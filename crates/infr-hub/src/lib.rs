@@ -1,4 +1,5 @@
-//! Model acquisition: resolve an `hf:org/repo[:quant]` reference (or a plain path) to a local GGUF,
+//! Model acquisition: resolve an `hf:org/repo[:quant]` reference (or a plain path) to a local GGUF
+//! (or, for a repo with no GGUF, its Hugging Face model directory),
 //! pulling from HuggingFace over plain HTTP (no external CLI) with resume + a progress bar.
 //!
 //! Models live in the **standard HF Hub cache** (`~/.cache/huggingface/hub`), shared with llama.cpp
@@ -6,6 +7,7 @@
 //! the same files — see `store` for the layout.
 
 mod download;
+mod hf_dir;
 mod http;
 mod model_ref;
 mod parts;

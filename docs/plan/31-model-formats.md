@@ -1,11 +1,11 @@
 # 31 — Model formats beyond GGUF
 
-**Status:** S1 done (unquantised safetensors directories for `qwen3`); S0 and
-S2–S7 not started. This widens `B-SAFETENSORS-EXL3` (owner, 2026-11-26:
-safetensors first, EXL3 after, and a plan plus a dependency policy before
-either) to the other formats models now ship in (owner, 2026-12-06: "we will
-need to add support for other formats as well"). Backlog entry
-`B-MODEL-FORMATS`.
+**Status:** S1 done (unquantised safetensors directories for `qwen3`); S2a done
+(`qwen2`, and `infr pull` for directories); S0, S2b–S2g and S3–S7 not started.
+This widens `B-SAFETENSORS-EXL3` (owner, 2026-11-26: safetensors first, EXL3
+after, and a plan plus a dependency policy before either) to the other formats
+models now ship in (owner, 2026-12-06: "we will need to add support for other
+formats as well"). Backlog entry `B-MODEL-FORMATS`.
 
 ## Why
 
@@ -122,11 +122,98 @@ lands.
    prompts, and bit-identical CPU logits. Left for later: what `B-MODEL-FORMATS`
    lists under S1.
 3. **S2: more archs and `infr pull` for directories.** Each arch infr has gets a
-   config and name table, in the order people run them: `qwen35`, `gemma4`,
-   `llama`, `lfm3`, then the rest. A new row needs: its `config.json` keys, its
-   tensor-name table (and any converter transform, which the in-place reader
-   cannot apply yet: see `B-MODEL-FORMATS`), its pre-tokenizer check, and a pair
-   test like the qwen3 ones.
+   config and name table and a pair test like the qwen3 ones, in the sub-slices
+   below. Each arch's twin is an unsloth, ggml-org or publisher BF16 GGUF where
+   one exists; where only an F16 one does, the twin is made here with
+   `ref/llama.cpp/convert_hf_to_gguf.py --outtype bf16` run by `ref/.venv`
+   (`python -I` through a launcher that puts the converter's directory on
+   `sys.path`), and kept in infr's cache directory under `twins/`
+   (`~/.cache/infr/twins`); the llama.cpp commit and command are recorded beside
+   the pair in `hf_safetensors.rs`. An F16 value comparison is only the fallback
+   where conversion fails, and says so. Decisions (owner, 2026-12-06): no new
+   protobuf crate (S2f hand-rolls the reader); q/k permuted at load rather than
+   NEOX rope on this path, so the pair tests stay bit for bit; a float transform
+   (`-exp`, `powf`) that differs from the converter's output is reported with
+   the size of the difference before anything is done about it. Unverified items
+   (gemma3's sliding-window rope base, qwen35's pre-tokenizer name, lfm3's and
+   gemma4's base keys) are checked in their slices.
+   - **S2a: `qwen2` and `infr pull` for directories. Done.** The qwen3 table
+     with q/k/v biases and without q/k norms; the converter only renames
+     (`Qwen2Model`), and infr's own load-time q/k permute applies as it does to
+     a GGUF. The checkout's 1-D tensors stay BF16 where the converter writes
+     F32, so `wload` widens a non-f32 `.bias` to f32 before the permute (every
+     GPU `add_bias` reads f32). `infr pull org/repo` on a repo with no GGUF
+     fetches a model directory: the side files the loader reads
+     (`infr_gguf::hf_layout::SIDE_FILES`, the index, named chat templates), then
+     the weight files the index names (or `model.safetensors`), then
+     `generation_config.json`, then `refs/main`; a side file outside LFS is
+     capped at the loader's JSON limit. A cached directory resolves to its
+     snapshot. Checked on `Qwen/Qwen2.5-0.5B-Instruct` (0.98 GB) against a BF16
+     twin made with llama.cpp `5676dfbe`: identical tensors (biases and norms
+     value for value after the F32 widening), metadata apart from provenance and
+     `general.sampling.*`, tokens, prompts, and bit-identical CPU logits.
+   - **S2b: tensor transforms, with `lfm3`.** The owned-buffer path the reader
+     needs (`B-MODEL-FORMATS`): a shape-only change (a size-1 dimension dropped,
+     a row prefix) adjusts `TensorInfo` with no copy; a small computed tensor (a
+     synthesized `rope_freqs`, a `+1` norm, a permute) is built at open into an
+     in-memory shard beside the mapped files. `lfm3`: strip `lfm.`, skip the
+     media prefixes, squeeze `conv.conv`, synthesize `rope_freqs.weight` (1.0
+     for `int(partial_rotary_factor × head_dim) / 2` pairs, then 1e30, exact);
+     keys `head_count_kv` per layer (0 on conv layers), `rope.dimension_count` =
+     `head_dim`, `sliding_window_pattern` from `layer_types`, `sliding_window`,
+     `shortconv.l_cache` = `conv_L_cache`. Tokenizer: BPE, pre-tokenizer `lfm2`.
+     Pair: `LiquidAI/LFM3-1.7B` (3.45 GB) and LiquidAI's own `LFM3-1.7B-GGUF`
+     `LFM3-1.7B-BF16.gguf` (3.46 GB).
+   - **S2c: `llama`.** `LlamaModel.permute` on q and k (weights and biases) at
+     load; `rope_type: llama3` writes no keys but a `rope_freqs.weight` computed
+     as the converter does (f32 `base ** (arange / dim)`, then Python floats),
+     compared value for value with the twin's; `vocab_size`,
+     `rope.dimension_count`; `add_space_prefix` from `tokenizer_config`.
+     Tokenizer: BPE, pre-tokenizer `llama-bpe`, BOS added: S1's "ByteLevel
+     post-processor, so no BOS" rule becomes `SpecialVocab`'s reading of a
+     `TemplateProcessing` post-processor. Pair: `unsloth/Llama-3.2-1B-Instruct`
+     (Meta's is gated; 2.47 GB) and `unsloth/Llama-3.2-1B-Instruct-GGUF`
+     `-BF16.gguf` (2.47 GB). `smollm3` (a llama subclass) rides along later:
+     `HuggingFaceTB/SmolLM3-3B` and its twin are 6.1 GB each.
+   - **S2d: `gemma4`.** `text_config` merged into the config; keys
+     `shared_kv_layers`, `embedding_length_per_layer_input`,
+     `sliding_window_pattern`, `key_length` / `value_length` = `global_head_dim`
+     and the `_swa` pair = `head_dim`, per-layer `head_count_kv`,
+     `rope.dimension_count` / `_swa`, `expert_feed_forward_length`, a per-layer
+     `feed_forward_length` under `use_double_wide_mlp`. Tensors: no norm shift;
+     `.weight` added to `per_dim_scale` / `layer_scalar`; `router.scale` and
+     `per_expert_scale` renamed; `rope_freqs` synthesized for `proportional`
+     rope; vision and audio dropped. Tokenizer `gemma4` from `tokenizer.json`
+     (`LlamaHfVocab`), seven channel / tool tokens USER_DEFINED, BOS added.
+     Pair: `google/gemma-4-E2B-it` (10.2 GB) and `unsloth/gemma-4-E2B-it-GGUF`
+     `-BF16.gguf` (9.3 GB).
+   - **S2e: `qwen35`.** `text_config`; keys `ssm.conv_kernel`, `ssm.state_size`,
+     `ssm.group_count`, `ssm.time_step_rank`, `ssm.inner_size`, recurrent layers
+     from `layer_types`, `full_attention_interval`, `rope.dimension_count` =
+     `head_dim × partial_rotary_factor`, `rope.dimension_sections` (default
+     `[11, 11, 10, 0]`). Tensors: `A_log` → `-exp(A_log)`, `dt_bias` →
+     `dt_proj.bias`, `conv1d` squeezed, `+1` on every norm but
+     `linear_attn.norm`, the V heads reordered from grouped to tiled (the V rows
+     of `in_proj_qkv`; `in_proj_z`, `in_proj_a`, `in_proj_b`; `A_log`,
+     `dt_bias`; the V channels of `conv1d`; the columns of `out_proj`), `mtp.*`
+     and the visual tensors dropped. The twin keeps `attn_qkv` / `attn_gate` and
+     `ssm_alpha` / `ssm_beta` separate (the converter's newer merge is not
+     followed). Pair: `Qwen/Qwen3.5-0.8B` (1.74 GB) and
+     `unsloth/Qwen3.5-0.8B-GGUF` `-BF16.gguf` (1.51 GB).
+   - **S2f: SentencePiece `tokenizer.model`, `gemma3`, `ernie4_5`.** A minimal
+     protobuf reader for the pieces, scores and types, every length and varint
+     bounded, tested on a real file and on malformed input. `gemma3`: `+1` on
+     every norm (in f32, rounded to BF16 as torch does, then widened),
+     `embed_tokens` cut to the real vocabulary (a row prefix), key defaults from
+     `Gemma3Model`. Pairs: `unsloth/gemma-3-270m-it` (Google's is gated; 0.53
+     GB) and `baidu/ERNIE-4.5-0.3B-PT` (0.72 GB), both against twins made here
+     (only F16 GGUFs are published).
+   - **S2g: MoE expert stacking** (`qwen3moe`, `qwen35moe`, gemma4 26B-A4B,
+     `ernie4_5-moe`, mixtral): per-expert tensors stacked into one, and a fused
+     `gate_up_proj` split at the halfway row. Stacking touches almost every
+     weight, so it is a list of per-expert segments in `TensorInfo` read by the
+     pager, not a copy. No small official sample exists (`Qwen3-30B-A3B` is 61
+     GB in BF16), so synthetic tests first.
 4. **S3: FP8 block-scaled.** `Qwen/Qwen3.8-27B-FP8`, with the RDNA4 FP8 math
    from `B-RDNA4-NEW-MATH` where the hardware has it.
 5. **S4: NVFP4 / MXFP4 safetensors** onto the existing dtypes.

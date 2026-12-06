@@ -133,10 +133,17 @@ impl Store {
     /// `refs/main` (`Self::ordered_snapshots`) order first. A sharded GGUF only counts as cached when
     /// the WHOLE shard set is present (a lone shard 1 fails at load), and its blobs must not be
     /// dangling (garbage-collected).
+    ///
+    /// A snapshot with no GGUF at all that holds a whole Hugging Face model directory (config,
+    /// tokenizer and every weight file) resolves to the snapshot directory itself, when no
+    /// selector was given: that is what the download path pulls from a repo without a GGUF.
     pub fn resolve_repo(&self, repo: &str, sel: Option<&str>) -> Option<PathBuf> {
         for snap in self.ordered_snapshots(repo) {
             let names = snapshot_ggufs(&snap);
             let Some(chosen) = pick_gguf(&names, sel) else {
+                if names.is_empty() && sel.is_none() && crate::hf_dir::cached(&snap) {
+                    return Some(snap);
+                }
                 continue;
             };
             // Every shard of the chosen file must be present (and non-dangling) to be usable; hand
@@ -465,6 +472,26 @@ mod tests {
 
     fn store_at(hub: PathBuf) -> Store {
         Store { hub }
+    }
+
+    /// A snapshot holding a whole model directory resolves to the snapshot itself — with no
+    /// selector only, since a directory has no quants — and one missing its weights does not.
+    #[test]
+    fn a_cached_model_directory_resolves_to_its_snapshot() {
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+        let hub = tmp.path();
+        let store = store_at(hub.to_path_buf());
+        fake_hf(hub, "Qwen/Qwen3-0.6B", "c1", "config.json", "aa");
+        fake_hf(hub, "Qwen/Qwen3-0.6B", "c1", "tokenizer.json", "bb");
+        assert_eq!(
+            store.resolve_repo("Qwen/Qwen3-0.6B", None),
+            None,
+            "no weights yet"
+        );
+        fake_hf(hub, "Qwen/Qwen3-0.6B", "c1", "model.safetensors", "cc");
+        let snap = hub.join("models--Qwen--Qwen3-0.6B/snapshots/c1");
+        assert_eq!(store.resolve_repo("Qwen/Qwen3-0.6B", None), Some(snap));
+        assert_eq!(store.resolve_repo("Qwen/Qwen3-0.6B", Some("Q4_K_M")), None);
     }
 
     #[test]

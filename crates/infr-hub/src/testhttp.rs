@@ -50,7 +50,8 @@ const ETAG: &str = "\"v1\"";
 struct FileEntry {
     body: Vec<u8>,
     /// The sha256 the `X-Linked-Etag` header advertises. Equal to the body's real digest unless a
-    /// test made it lie.
+    /// test made it lie; empty for a file served as a plain (non-LFS) object, with no
+    /// `X-Linked-Etag` or `X-Linked-Size` at all.
     advertised_sha: String,
     /// This generation's `ETag` — the `If-Range` validator, and what a re-upload changes.
     etag: String,
@@ -197,6 +198,30 @@ impl TestHub {
             names.push(name);
         }
         names
+    }
+
+    /// Register (or replace) one file named `name` holding `body`, served like a shard.
+    pub(crate) fn add_file(&self, name: &str, body: Vec<u8>) {
+        let sha = hex_sha256(&body);
+        self.insert_file(name, body, sha);
+    }
+
+    /// Register (or replace) one file served as a plain git object: no LFS digest to check it
+    /// against, as HF serves a small text file.
+    pub(crate) fn add_plain_file(&self, name: &str, body: Vec<u8>) {
+        self.insert_file(name, body, String::new());
+    }
+
+    fn insert_file(&self, name: &str, body: Vec<u8>, advertised_sha: String) {
+        self.state.files.lock().unwrap().insert(
+            name.to_string(),
+            FileEntry {
+                body,
+                advertised_sha,
+                etag: ETAG.to_string(),
+                present: true,
+            },
+        );
     }
 
     /// The bytes `name` is served with.
@@ -708,8 +733,10 @@ fn serve(state: &State, stream: TcpStream) {
     };
     head.push_str(&format!("Content-Length: {length}\r\n"));
     head.push_str(&format!("ETag: {etag}\r\n"));
-    head.push_str(&format!("X-Linked-Etag: \"{advertised_sha}\"\r\n"));
-    head.push_str(&format!("X-Linked-Size: {}\r\n", body.len()));
+    if !advertised_sha.is_empty() {
+        head.push_str(&format!("X-Linked-Etag: \"{advertised_sha}\"\r\n"));
+        head.push_str(&format!("X-Linked-Size: {}\r\n", body.len()));
+    }
     if advertise {
         head.push_str("Accept-Ranges: bytes\r\n");
     }

@@ -23,22 +23,81 @@ use infr_core::{
     error::{Error, Result},
     loader::{Metadata, TensorInfo},
 };
+use layout::{INDEX, MAX_JSON_BYTES, SINGLE};
 use serde_json::Value;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     path::Path,
 };
 
-/// The single-file weights name.
-const SINGLE: &str = "model.safetensors";
-/// The shard index of a sharded checkpoint: `{"weight_map": {tensor: file, ...}}`.
-const INDEX: &str = "model.safetensors.index.json";
+/// The files of a Hugging Face model directory that [`Gguf::open`] reads, for a caller that
+/// fetches or checks such a directory (`infr-hub`'s pull) without opening it.
+pub mod layout {
+    use super::check_shard_file_name;
+    use infr_core::error::{Error, Result};
+    use serde_json::Value;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// The single-file weights name.
+    pub const SINGLE: &str = "model.safetensors";
+    /// The shard index of a sharded checkpoint: `{"weight_map": {tensor: file, ...}}`.
+    pub const INDEX: &str = "model.safetensors.index.json";
+    /// The model configuration (required).
+    pub const CONFIG: &str = "config.json";
+    /// The tokenizer (required).
+    pub const TOKENIZER: &str = "tokenizer.json";
+    /// The tokenizer's settings and special tokens, and the oldest home of the chat template.
+    pub const TOKENIZER_CONFIG: &str = "tokenizer_config.json";
+    /// The chat template as a file of its own, read first.
+    pub const CHAT_TEMPLATE_JINJA: &str = "chat_template.jinja";
+    /// The chat template in a JSON wrapper, read when there is no `.jinja` file.
+    pub const CHAT_TEMPLATE_JSON: &str = "chat_template.json";
+    /// Every side file read beside the weights. A [`CHAT_TEMPLATE_JINJA`] also has the named
+    /// templates in [`NAMED_TEMPLATES_DIR`] looked for beside it.
+    pub const SIDE_FILES: &[&str] = &[
+        CONFIG,
+        TOKENIZER,
+        TOKENIZER_CONFIG,
+        CHAT_TEMPLATE_JINJA,
+        CHAT_TEMPLATE_JSON,
+    ];
+    /// The directory of named chat templates beside `chat_template.jinja`.
+    pub const NAMED_TEMPLATES_DIR: &str = "additional_chat_templates";
+    /// Upper bound on a JSON side file's size. The largest real one is `tokenizer.json`, tens of
+    /// megabytes for the biggest vocabularies; this stops a hostile directory from making us read
+    /// a multi-gigabyte "config" into memory.
+    pub const MAX_JSON_BYTES: u64 = 256 << 20;
+
+    /// The weight files a parsed shard index names, each with the tensors it assigns that file.
+    /// Every name is checked to be a plain `.safetensors` file name in the directory: the index
+    /// is downloaded input, and a name with a separator or `..` would reach outside it.
+    pub fn index_files(index: &Value) -> Result<BTreeMap<String, BTreeSet<String>>> {
+        let map = index
+            .get("weight_map")
+            .and_then(Value::as_object)
+            .ok_or_else(|| Error::Loader(format!("{INDEX}: no weight_map object")))?;
+        let mut by_file: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (tensor, file) in map {
+            let file = file.as_str().ok_or_else(|| {
+                Error::Loader(format!(
+                    "{INDEX}: weight_map[{tensor:?}] is not a file name"
+                ))
+            })?;
+            check_shard_file_name(file)?;
+            by_file
+                .entry(file.to_string())
+                .or_default()
+                .insert(tensor.clone());
+        }
+        if by_file.is_empty() {
+            return Err(Error::Loader(format!("{INDEX}: weight_map is empty")));
+        }
+        Ok(by_file)
+    }
+}
+
 /// File extensions of pickle-format weights, refused by name rather than read.
 const PICKLE_EXTENSIONS: [&str; 4] = ["bin", "pt", "pth", "ckpt"];
-/// Upper bound on a JSON side file's size. The largest real one is `tokenizer.json`, tens of
-/// megabytes for the biggest vocabularies; this stops a hostile directory from making us read a
-/// multi-gigabyte "config" into memory.
-const MAX_JSON_BYTES: u64 = 256 << 20;
 
 /// Read and parse one JSON side file of `dir`, `None` when it is absent.
 pub(crate) fn read_json(dir: &Path, name: &str) -> Result<Option<Value>> {
@@ -61,10 +120,11 @@ pub(crate) fn read_json(dir: &Path, name: &str) -> Result<Option<Value>> {
 
 /// Open the Hugging Face model directory `dir`. See the module docs.
 pub(crate) fn open_dir(dir: &Path) -> Result<Gguf> {
-    let cfg = read_json(dir, "config.json")?.ok_or_else(|| {
+    let cfg = read_json(dir, layout::CONFIG)?.ok_or_else(|| {
         Error::Loader(format!(
-            "{}: a model directory needs a config.json",
-            dir.display()
+            "{}: a model directory needs a {}",
+            dir.display(),
+            layout::CONFIG
         ))
     })?;
     let arch = config::Arch::of(&cfg)?;
@@ -139,29 +199,8 @@ type WeightFile = (String, Option<BTreeSet<String>>);
 /// The weight files of `dir`, in load order.
 fn weight_files(dir: &Path) -> Result<Vec<WeightFile>> {
     if let Some(index) = read_json(dir, INDEX)? {
-        let map = index
-            .get("weight_map")
-            .and_then(Value::as_object)
-            .ok_or_else(|| Error::Loader(format!("{INDEX}: no weight_map object")))?;
-        let mut by_file: HashMap<String, BTreeSet<String>> = HashMap::new();
-        for (tensor, file) in map {
-            let file = file.as_str().ok_or_else(|| {
-                Error::Loader(format!(
-                    "{INDEX}: weight_map[{tensor:?}] is not a file name"
-                ))
-            })?;
-            check_shard_file_name(file)?;
-            by_file
-                .entry(file.to_string())
-                .or_default()
-                .insert(tensor.clone());
-        }
-        if by_file.is_empty() {
-            return Err(Error::Loader(format!("{INDEX}: weight_map is empty")));
-        }
-        let mut files: Vec<_> = by_file.into_iter().map(|(f, t)| (f, Some(t))).collect();
-        files.sort_by(|a, b| a.0.cmp(&b.0));
-        return Ok(files);
+        let by_file: BTreeMap<String, BTreeSet<String>> = layout::index_files(&index)?;
+        return Ok(by_file.into_iter().map(|(f, t)| (f, Some(t))).collect());
     }
     if dir.join(SINGLE).is_file() {
         return Ok(vec![(SINGLE.to_string(), None)]);

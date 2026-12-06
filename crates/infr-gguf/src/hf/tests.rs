@@ -445,6 +445,42 @@ fn pickle_weights_are_refused_by_name() {
     );
 }
 
+/// A `Qwen2ForCausalLM` checkout maps to `qwen2`, its q/k/v biases under the GGUF bias names,
+/// and the qwen3-only q/k norms are refused as unknown tensors rather than carried along.
+#[test]
+fn a_qwen2_directory_maps_its_biases_and_refuses_qk_norms() {
+    let mut cfg = config(false);
+    cfg["architectures"] = json!(["Qwen2ForCausalLM"]);
+    let d = dir_with(cfg.clone());
+    let tensors = [
+        T("model.embed_tokens.weight", "BF16", &[8, 4], 1),
+        T("model.layers.0.self_attn.q_proj.bias", "BF16", &[4], 2),
+        T("model.layers.0.self_attn.k_proj.bias", "BF16", &[2], 3),
+        T("model.layers.0.self_attn.v_proj.bias", "BF16", &[2], 4),
+    ];
+    let all: Vec<&T> = tensors.iter().collect();
+    std::fs::write(d.path().join(SINGLE), st_bytes(&all)).unwrap();
+    let g = Gguf::open(d.path()).unwrap();
+    assert_eq!(g.metadata().str("general.architecture"), Some("qwen2"));
+    assert_eq!(g.metadata().u64("qwen2.block_count"), Some(1));
+    for (name, fill) in [
+        ("blk.0.attn_q.bias", 2u8),
+        ("blk.0.attn_k.bias", 3),
+        ("blk.0.attn_v.bias", 4),
+    ] {
+        assert!(
+            g.tensor_bytes(name).unwrap().iter().all(|&b| b == fill),
+            "{name}"
+        );
+    }
+
+    let d = dir_with(cfg);
+    let t = T("model.layers.0.self_attn.q_norm.weight", "BF16", &[2], 0);
+    std::fs::write(d.path().join(SINGLE), st_bytes(&[&t])).unwrap();
+    let e = open_err(&d);
+    assert!(e.contains("model.layers.0.self_attn.q_norm.weight"), "{e}");
+}
+
 #[test]
 fn an_unknown_tensor_is_refused_by_name() {
     let d = dir_with(config(false));

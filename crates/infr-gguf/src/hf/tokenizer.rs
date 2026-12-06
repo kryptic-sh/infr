@@ -9,7 +9,13 @@
 //! states the pre-tokenizer it expects, and the directory's `tokenizer.json` is held to that exact
 //! shape (regex included); anything else is refused rather than guessed.
 
-use super::{config::Arch, read_json};
+use super::{
+    config::Arch,
+    layout::{
+        CHAT_TEMPLATE_JINJA, CHAT_TEMPLATE_JSON, NAMED_TEMPLATES_DIR, TOKENIZER, TOKENIZER_CONFIG,
+    },
+    read_json,
+};
 use infr_core::{
     error::{Error, Result},
     loader::{MetaValue, Metadata},
@@ -29,7 +35,8 @@ const UNUSED: i64 = 5;
 pub(super) const MAX_VOCAB: usize = 1 << 21;
 
 /// The split regex of llama.cpp's `qwen2` pre-tokenizer (`LLAMA_VOCAB_PRE_TYPE_QWEN2` in
-/// `src/llama-vocab.cpp`), which is also what Qwen2/Qwen3 `tokenizer.json` files carry.
+/// `src/llama-vocab.cpp`), which is also what Qwen2, Qwen2.5 and Qwen3 `tokenizer.json` files
+/// carry.
 pub(super) const QWEN2_SPLIT: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
 /// The special-token kinds `SpecialVocab` looks up, in its order, with the GGUF key of each id.
@@ -51,17 +58,18 @@ fn bad(what: impl std::fmt::Display) -> Error {
 /// The `tokenizer.ggml.pre` name `arch`'s `tokenizer.json` must match, after checking that it
 /// does: the model, normalizer, pre-tokenizer and decoder each exactly what that name means.
 fn pre_tokenizer(arch: Arch, tok: &Value) -> Result<&'static str> {
+    let a = arch.gguf_name();
     match arch {
-        Arch::Qwen3 => {
+        Arch::Qwen2 | Arch::Qwen3 => {
             let model = &tok["model"];
             if model["type"] != "BPE" || model["byte_fallback"] == true {
-                return Err(bad(
-                    "qwen3 expects a byte-level BPE model without byte fallback",
-                ));
+                return Err(bad(format!(
+                    "{a} expects a byte-level BPE model without byte fallback"
+                )));
             }
             let normalizer = &tok["normalizer"];
             if !(normalizer.is_null() || normalizer["type"] == "NFC") {
-                return Err(bad(format!("qwen3: unexpected normalizer {normalizer}")));
+                return Err(bad(format!("{a}: unexpected normalizer {normalizer}")));
             }
             let pre = &tok["pre_tokenizer"];
             let steps = pre["pretokenizers"].as_array().map(Vec::as_slice);
@@ -76,12 +84,12 @@ fn pre_tokenizer(arch: Arch, tok: &Value) -> Result<&'static str> {
                         && byte_level["add_prefix_space"] == false);
             if !ok {
                 return Err(bad(format!(
-                    "qwen3: the pre-tokenizer is not the qwen2 split + byte-level sequence \
+                    "{a}: the pre-tokenizer is not the qwen2 split + byte-level sequence \
                      llama.cpp's `qwen2` pre-type implements: {pre}"
                 )));
             }
             if tok["decoder"]["type"] != "ByteLevel" {
-                return Err(bad("qwen3 expects a ByteLevel decoder"));
+                return Err(bad(format!("{a} expects a ByteLevel decoder")));
             }
             Ok("qwen2")
         }
@@ -97,9 +105,9 @@ pub(super) fn metadata(
     embd_rows: usize,
     md: &mut Metadata,
 ) -> Result<()> {
-    let tok = read_json(dir, "tokenizer.json")?
+    let tok = read_json(dir, TOKENIZER)?
         .ok_or_else(|| Error::Loader(format!("{}: no tokenizer.json", dir.display())))?;
-    let mut tcfg = read_json(dir, "tokenizer_config.json")?.unwrap_or(Value::Null);
+    let mut tcfg = read_json(dir, TOKENIZER_CONFIG)?.unwrap_or(Value::Null);
     // `SpecialVocab`: a config with no BOS (or EOS) text takes its CLS (or SEP) text instead.
     if let Value::Object(o) = &mut tcfg {
         for (want, from) in [("bos_token", "cls_token"), ("eos_token", "sep_token")] {
@@ -230,9 +238,9 @@ fn truthy(v: &Value) -> bool {
 /// `chat_template`. Named templates (a list, or `.jinja` files in `additional_chat_templates/`
 /// beside a `chat_template.jinja`) are refused: the GGUF keys for them are not written yet.
 fn chat_template(dir: &Path, tcfg: &Value) -> Result<Option<String>> {
-    let jinja = dir.join("chat_template.jinja");
+    let jinja = dir.join(CHAT_TEMPLATE_JINJA);
     if jinja.is_file() {
-        let extra = dir.join("additional_chat_templates");
+        let extra = dir.join(NAMED_TEMPLATES_DIR);
         let named = std::fs::read_dir(&extra)
             .into_iter()
             .flatten()
@@ -250,9 +258,9 @@ fn chat_template(dir: &Path, tcfg: &Value) -> Result<Option<String>> {
         }
         return Ok(Some(std::fs::read_to_string(jinja)?));
     }
-    let (source, value) = match read_json(dir, "chat_template.json")? {
-        Some(file) => ("chat_template.json", file["chat_template"].clone()),
-        None => ("tokenizer_config.json", tcfg["chat_template"].clone()),
+    let (source, value) = match read_json(dir, CHAT_TEMPLATE_JSON)? {
+        Some(file) => (CHAT_TEMPLATE_JSON, file["chat_template"].clone()),
+        None => (TOKENIZER_CONFIG, tcfg["chat_template"].clone()),
     };
     match value {
         Value::Null => Ok(None),

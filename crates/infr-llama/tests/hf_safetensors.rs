@@ -1,13 +1,14 @@
 //! A Hugging Face safetensors directory loads as the GGUF llama.cpp's converter makes of it.
 //!
-//! Each pair in [`PAIRS`] is a publisher's checkout and unsloth's BF16 conversion of it: one
-//! single-file checkout and one sharded (`model.safetensors.index.json`). Each test compares the
-//! directory's load with the GGUF's: the tensors, the metadata and tokenizer, and CPU logits.
-//! Where the two legitimately differ the difference is listed by name and checked to be exactly
-//! that, so a new one fails.
+//! Each [`Pair`] is a publisher's checkout and a BF16 conversion of it, its twin: unsloth's
+//! upload where unsloth publishes a BF16 GGUF, else one made here with llama.cpp's converter
+//! (see [`Twin::Local`]). Between them they cover a single-file checkout and a sharded one
+//! (`model.safetensors.index.json`). Each test compares the directory's load with the GGUF's: the
+//! tensors, the metadata and tokenizer, and CPU logits. Where the two legitimately differ the
+//! difference is listed by name and checked to be exactly that, so a new one fails.
 //!
-//! The checkouts are fetched by hand into the HF cache, so those tests are ignored by default; a
-//! pair that is not cached is skipped with a `skip:` line, and a test with no pair cached at all
+//! The checkouts and twins are fetched or made by hand, so those tests are ignored by default; a
+//! pair that is not on disk is skipped with a `skip:` line, and a test with no pair on disk at all
 //! runs nothing:
 //!   cargo test -p infr-llama --test hf_safetensors -- --include-ignored --nocapture
 //!
@@ -19,35 +20,79 @@ use infr_gguf::Gguf;
 use infr_llama::SeamModel;
 use std::path::PathBuf;
 
-/// `(checkout repo, a file the checkout's snapshot holds, GGUF repo, GGUF file)`.
-const PAIRS: &[(&str, &str, &str, &str)] = &[
-    (
-        "Qwen/Qwen3-0.6B",
-        "model.safetensors",
-        "unsloth/Qwen3-0.6B-GGUF",
-        "Qwen3-0.6B-BF16.gguf",
-    ),
-    (
-        "Qwen/Qwen3-1.7B",
-        "model.safetensors.index.json",
-        "unsloth/Qwen3-1.7B-GGUF",
-        "Qwen3-1.7B-BF16.gguf",
-    ),
+/// Where a pair's GGUF comes from.
+enum Twin {
+    /// `(repo, file)` in the HF cache.
+    Hub(&'static str, &'static str),
+    /// A file in infr's cache directory under `twins/` (`~/.cache/infr/twins`), made from the
+    /// checkout by `ref/llama.cpp`'s converter because no reputable publisher uploads a BF16 GGUF
+    /// of it. Made with llama.cpp `5676dfbe01e7ebe0387913680eee0ed39bf4a363` in the `ref/.venv`
+    /// oracle environment (torch 2.15.0+cpu), from the repo root:
+    ///   ref/.venv/Scripts/python -I <launcher> ref/llama.cpp/convert_hf_to_gguf.py <checkout>
+    ///     --outtype bf16 --outfile ~/.cache/infr/twins/<file>
+    /// where `<launcher>` puts the converter's own directory on `sys.path` (which `-I` leaves
+    /// off) and runs it with `runpy.run_path`.
+    Local(&'static str),
+}
+
+/// A checkout, its twin, and the metadata keys the two legitimately do not share.
+struct Pair {
+    /// The checkout's repo, and a file its snapshot holds.
+    repo: &'static str,
+    marker: &'static str,
+    twin: Twin,
+    /// Keys the GGUF has that the directory leaves out or writes differently, each for a reason
+    /// given where the pair's list is defined.
+    gguf_only_or_different: &'static [&'static str],
+    /// Keys the directory writes and the GGUF does not have.
+    dir_only: &'static [&'static str],
+}
+
+const PAIRS: &[Pair] = &[
+    Pair {
+        repo: "Qwen/Qwen3-0.6B",
+        marker: "model.safetensors",
+        twin: Twin::Hub("unsloth/Qwen3-0.6B-GGUF", "Qwen3-0.6B-BF16.gguf"),
+        gguf_only_or_different: UNSLOTH_QWEN3_ONLY,
+        dir_only: UNSLOTH_QWEN3_MISSING,
+    },
+    Pair {
+        repo: "Qwen/Qwen3-1.7B",
+        marker: "model.safetensors.index.json",
+        twin: Twin::Hub("unsloth/Qwen3-1.7B-GGUF", "Qwen3-1.7B-BF16.gguf"),
+        gguf_only_or_different: UNSLOTH_QWEN3_ONLY,
+        dir_only: UNSLOTH_QWEN3_MISSING,
+    },
+    // Qwen publishes only an F16 GGUF of Qwen2.5 and unsloth none of this model, so its twin is
+    // made locally.
+    Pair {
+        repo: "Qwen/Qwen2.5-0.5B-Instruct",
+        marker: "model.safetensors",
+        twin: Twin::Local("Qwen2.5-0.5B-Instruct-BF16.gguf"),
+        gguf_only_or_different: CONVERTER_ONLY,
+        dir_only: &[],
+    },
 ];
 
-/// The `(checkout directory, GGUF)` of every cached pair.
-fn pairs() -> Vec<(PathBuf, PathBuf)> {
+/// The `(checkout directory, GGUF, pair)` of every pair on disk.
+fn pairs() -> Vec<(PathBuf, PathBuf, &'static Pair)> {
     let Ok(store) = infr_hub::Store::discover() else {
         return Vec::new();
     };
     let mut found = Vec::new();
-    for &(repo, marker, gguf_repo, gguf_file) in PAIRS {
+    for pair in PAIRS {
         let dir = store
-            .snapshot_file(repo, marker)
+            .snapshot_file(pair.repo, pair.marker)
             .and_then(|p| p.parent().map(PathBuf::from));
-        match (dir, store.snapshot_file(gguf_repo, gguf_file)) {
-            (Some(dir), Some(gguf)) => found.push((dir, gguf)),
-            _ => eprintln!("skip: {repo} or {gguf_repo}/{gguf_file} not in the HF cache"),
+        let gguf = match pair.twin {
+            Twin::Hub(repo, file) => store.snapshot_file(repo, file),
+            Twin::Local(file) => infr_plat::paths::cache_dir()
+                .map(|d| d.join("twins").join(file))
+                .filter(|p| p.is_file()),
+        };
+        match (dir, gguf) {
+            (Some(dir), Some(gguf)) => found.push((dir, gguf, pair)),
+            _ => eprintln!("skip: {} or its twin is not on disk", pair.repo),
         }
     }
     found
@@ -60,17 +105,18 @@ fn load(path: &std::path::Path) -> SeamModel {
         .unwrap_or_else(|e| panic!("load {}: {e}", path.display()))
 }
 
-/// The converter stores every norm weight as F32 ("most of the codebase that takes in 1D tensors
-/// or norms only handles F32", `conversion/base.py`); the checkout keeps them BF16. Those are the
-/// only tensors whose bytes may differ, and only by that widening.
-fn is_norm(name: &str) -> bool {
-    name.ends_with("_norm.weight")
+/// The converter stores every 1-D tensor and every norm weight as F32 ("most of the codebase that
+/// takes in 1D tensors or norms only handles F32", `conversion/base.py`): qwen3's norms, qwen2's
+/// q/k/v biases. The checkout keeps them BF16. Those are the only tensors whose bytes may differ,
+/// and only by that widening.
+fn widened_by_converter(name: &str, shape: &[usize]) -> bool {
+    shape.len() <= 1 || name.ends_with("_norm.weight")
 }
 
 #[test]
-#[ignore = "needs a Qwen3 checkout and its unsloth BF16 GGUF in the HF cache (see PAIRS)"]
+#[ignore = "needs a checkout and its BF16 twin on disk (see PAIRS)"]
 fn every_tensor_matches_the_converted_gguf() {
-    for (dir, gguf) in pairs() {
+    for (dir, gguf, _) in pairs() {
         let hf = Gguf::open(&dir).expect("open the safetensors directory");
         let gg = Gguf::open(&gguf).expect("open the GGUF");
 
@@ -79,9 +125,9 @@ fn every_tensor_matches_the_converted_gguf() {
         hf_names.sort_unstable();
         gg_names.sort_unstable();
         assert_eq!(hf_names, gg_names, "same tensor names");
-        // tie_word_embeddings: the checkout carries an `lm_head.weight` that transformers ignores
-        // and the directory load leaves out. unsloth's GGUF has no `output.weight` either (a
-        // current llama.cpp converter would write the copy), so neither has a head of its own.
+        // tie_word_embeddings: the directory load leaves out any `lm_head.weight` the checkout
+        // carries (Qwen3's do; transformers ignores it), and neither twin has an
+        // `output.weight`, so neither side has a head of its own.
         assert!(!hf_names.contains(&"output.weight"));
 
         let (mut same, mut widened) = (0, 0);
@@ -93,12 +139,16 @@ fn every_tensor_matches_the_converted_gguf() {
                 gg.tensor_bytes(&t.name).unwrap(),
             );
             if t.dtype == g.dtype {
-                assert!(!is_norm(&t.name) || t.dtype == DType::F32, "{}", t.name);
+                assert!(
+                    !widened_by_converter(&t.name, &t.shape) || t.dtype == DType::F32,
+                    "{}",
+                    t.name
+                );
                 assert!(a == b, "{} bytes differ", t.name);
                 same += 1;
             } else {
                 assert!(
-                    is_norm(&t.name),
+                    widened_by_converter(&t.name, &t.shape),
                     "{}: {:?} vs {:?}",
                     t.name,
                     t.dtype,
@@ -115,7 +165,7 @@ fn every_tensor_matches_the_converted_gguf() {
             }
         }
         eprintln!(
-            "{}: {} shard(s), {same} tensors byte-identical, {widened} norms identical after \
+            "{}: {} shard(s), {same} tensors byte-identical, {widened} 1-D tensors identical after \
              BF16 → F32",
             dir.display(),
             hf.shard_handles().len()
@@ -124,12 +174,31 @@ fn every_tensor_matches_the_converted_gguf() {
     }
 }
 
-/// GGUF keys the directory does not reproduce, each for a stated reason: provenance the converter
-/// writes from its own arguments; `padding_token_id`, which unsloth's upload points at
-/// `<|vision_pad|>` (151654) where the publisher's `tokenizer_config.json` says `<|endoftext|>`;
-/// and `chat_template`, which unsloth replaced with a rewrite of the publisher's (the same turns,
-/// without `messages[::-1]` and `str.startswith`), so the rendered prompts are compared instead.
-const GGUF_ONLY_OR_DIFFERENT: &[&str] = &[
+/// GGUF keys the directory does not reproduce from a current converter's output: provenance the
+/// converter writes from its own arguments and the checkout's path, and `general.sampling.*`,
+/// which it copies from `generation_config.json` and which infr reads from that file in the
+/// directory itself (`infr-cli`'s sampling resolution;
+/// `a_model_directory_samples_as_its_converted_gguf_declares` there holds the two to the same
+/// sampler).
+const CONVERTER_ONLY: &[&str] = &[
+    "general.file_type",
+    "general.finetune",
+    "general.name",
+    "general.quantization_version",
+    "general.sampling.penalty_repeat",
+    "general.sampling.temp",
+    "general.sampling.top_k",
+    "general.sampling.top_p",
+    "general.size_label",
+    "general.type",
+];
+
+/// unsloth's Qwen3 BF16 uploads: their own provenance keys; `padding_token_id`, which unsloth
+/// points at `<|vision_pad|>` (151654) where the publisher's `tokenizer_config.json` says
+/// `<|endoftext|>`; and `chat_template`, which unsloth replaced with a rewrite of the publisher's
+/// (the same turns, without `messages[::-1]` and `str.startswith`), so the rendered prompts are
+/// compared instead.
+const UNSLOTH_QWEN3_ONLY: &[&str] = &[
     "general.basename",
     "general.file_type",
     "general.name",
@@ -142,11 +211,11 @@ const GGUF_ONLY_OR_DIFFERENT: &[&str] = &[
     "tokenizer.ggml.padding_token_id",
 ];
 
-/// Keys the directory has and this GGUF does not: a current converter writes all four
+/// Keys the directory has and unsloth's Qwen3 GGUFs do not: a current converter writes all four
 /// (`SpecialVocab` reads `bos_token_id` from `config.json`, `add_eos_token` from the ByteLevel
 /// post-processor, `clean_spaces` and `normalizer.nfc` from the tokenizer files); unsloth's
 /// conversion predates them.
-const DIR_ONLY: &[&str] = &[
+const UNSLOTH_QWEN3_MISSING: &[&str] = &[
     "tokenizer.ggml.bos_token_id",
     "tokenizer.ggml.add_eos_token",
     "tokenizer.ggml.clean_spaces",
@@ -154,14 +223,14 @@ const DIR_ONLY: &[&str] = &[
 ];
 
 #[test]
-#[ignore = "needs a Qwen3 checkout and its unsloth BF16 GGUF in the HF cache (see PAIRS)"]
+#[ignore = "needs a checkout and its BF16 twin on disk (see PAIRS)"]
 fn metadata_and_tokenizer_match_the_converted_gguf() {
-    for (dir, gguf) in pairs() {
+    for (dir, gguf, pair) in pairs() {
         let hf = Gguf::open(&dir).expect("open the safetensors directory");
         let gg = Gguf::open(&gguf).expect("open the GGUF");
         let (hm, gm) = (hf.metadata(), gg.metadata());
         for (k, v) in &gm.kv {
-            if GGUF_ONLY_OR_DIFFERENT.contains(&k.as_str()) {
+            if pair.gguf_only_or_different.contains(&k.as_str()) {
                 assert_ne!(hm.get(k), Some(v), "{k} is listed as differing but matches");
                 continue;
             }
@@ -174,7 +243,7 @@ fn metadata_and_tokenizer_match_the_converted_gguf() {
             .map(String::as_str)
             .collect();
         extra.sort_unstable();
-        let mut expect = DIR_ONLY.to_vec();
+        let mut expect = pair.dir_only.to_vec();
         expect.sort_unstable();
         assert_eq!(extra, expect, "keys only the directory has");
         assert_eq!(
@@ -217,9 +286,9 @@ fn metadata_and_tokenizer_match_the_converted_gguf() {
 }
 
 #[test]
-#[ignore = "needs a Qwen3 checkout and its unsloth BF16 GGUF in the HF cache (see PAIRS)"]
+#[ignore = "needs a checkout and its BF16 twin on disk (see PAIRS)"]
 fn cpu_logits_are_bit_identical_to_the_converted_gguf() {
-    for (dir, gguf) in pairs() {
+    for (dir, gguf, _) in pairs() {
         let (a, b) = (load(&dir), load(&gguf));
         let prompt = a.render_chat("Name three primary colours.").unwrap();
         let ids = a.encode(&prompt).unwrap();
@@ -251,21 +320,16 @@ fn cpu_logits_are_bit_identical_to_the_converted_gguf() {
 /// The qwen2 split regex a qwen3 `tokenizer.json` carries (llama.cpp's `qwen2` pre-type).
 const QWEN2_SPLIT: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
-/// A minimal qwen3 checkout in a fresh directory under the system temp dir: one layer's worth of
-/// config, a five-token byte-level vocabulary, and a tied 8×8 BF16 embedding as the only weight,
-/// with `rope_scaling` set to `rope`.
-fn synthetic_qwen3_dir(tag: &str, rope: serde_json::Value) -> PathBuf {
+/// One tensor of a synthetic checkout: HF name, safetensors dtype, HF shape, raw bytes.
+type StTensor = (String, &'static str, Vec<usize>, Vec<u8>);
+
+/// A minimal checkout in a fresh directory under the system temp dir: `config`, a five-token
+/// byte-level vocabulary, and `tensors` in one `model.safetensors`.
+fn synthetic_dir(tag: &str, config: &serde_json::Value, tensors: &[StTensor]) -> PathBuf {
     use serde_json::json;
     let dir = std::env::temp_dir().join(format!("infr-hf-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let write = |name: &str, bytes: &[u8]| std::fs::write(dir.join(name), bytes).expect(name);
-    let config = json!({
-        "architectures": ["Qwen3ForCausalLM"], "hidden_act": "silu",
-        "hidden_size": 8, "intermediate_size": 16, "num_hidden_layers": 1,
-        "num_attention_heads": 2, "num_key_value_heads": 2, "head_dim": 4,
-        "max_position_embeddings": 64, "rms_norm_eps": 1e-6, "rope_theta": 10000,
-        "rope_scaling": rope, "tie_word_embeddings": true, "vocab_size": 8,
-    });
     write("config.json", config.to_string().as_bytes());
     let tokenizer = json!({
         "pre_tokenizer": {"type": "Sequence", "pretokenizers": [
@@ -280,14 +344,124 @@ fn synthetic_qwen3_dir(tag: &str, rope: serde_json::Value) -> PathBuf {
         "added_tokens": [{"id": 5, "content": "<|im_end|>", "special": true}],
     });
     write("tokenizer.json", tokenizer.to_string().as_bytes());
-    let header = json!({"model.embed_tokens.weight":
-        {"dtype": "BF16", "shape": [8, 8], "data_offsets": [0, 128]}})
-    .to_string();
+    let mut header = serde_json::Map::new();
+    let mut data = Vec::new();
+    for (name, dtype, shape, bytes) in tensors {
+        header.insert(
+            name.clone(),
+            json!({"dtype": dtype, "shape": shape,
+                   "data_offsets": [data.len(), data.len() + bytes.len()]}),
+        );
+        data.extend_from_slice(bytes);
+    }
+    let header = serde_json::Value::Object(header).to_string();
     let mut st = (header.len() as u64).to_le_bytes().to_vec();
     st.extend_from_slice(header.as_bytes());
-    st.extend_from_slice(&[0u8; 128]);
+    st.extend_from_slice(&data);
     write("model.safetensors", &st);
     dir
+}
+
+/// The one-layer, 8-wide config the synthetic checkouts share, for the HF class `class`.
+fn synthetic_config(class: &str, rope: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "architectures": [class], "hidden_act": "silu",
+        "hidden_size": 8, "intermediate_size": 16, "num_hidden_layers": 1,
+        "num_attention_heads": 2, "num_key_value_heads": 2, "head_dim": 4,
+        "max_position_embeddings": 64, "rms_norm_eps": 1e-6, "rope_theta": 10000,
+        "rope_scaling": rope, "tie_word_embeddings": true, "vocab_size": 8,
+    })
+}
+
+/// A minimal qwen3 checkout: a tied 8×8 BF16 embedding as the only weight, with `rope_scaling`
+/// set to `rope`.
+fn synthetic_qwen3_dir(tag: &str, rope: serde_json::Value) -> PathBuf {
+    let embd = (
+        "model.embed_tokens.weight".to_string(),
+        "BF16",
+        vec![8, 8],
+        vec![0u8; 128],
+    );
+    synthetic_dir(tag, &synthetic_config("Qwen3ForCausalLM", rope), &[embd])
+}
+
+/// A complete one-layer qwen2 checkout: every weight BF16 except the q/k/v biases, which are
+/// `bias_dtype` ("BF16" or "F32") and scaled by `bias_scale` (0 for all-zero biases). Every value
+/// is a small multiple of 1/32, exact in BF16, so the two bias dtypes hold the same numbers.
+fn synthetic_qwen2_dir(tag: &str, bias_dtype: &'static str, bias_scale: f32) -> PathBuf {
+    let mut tensors: Vec<StTensor> = Vec::new();
+    let mut add =
+        |name: String, shape: Vec<usize>, dtype: &'static str, f: &dyn Fn(usize) -> f32| {
+            let n: usize = shape.iter().product();
+            let bytes: Vec<u8> = (0..n)
+                .flat_map(|i| match dtype {
+                    "F32" => f(i).to_le_bytes().to_vec(),
+                    _ => (((f(i).to_bits()) >> 16) as u16).to_le_bytes().to_vec(),
+                })
+                .collect();
+            tensors.push((name, dtype, shape, bytes));
+        };
+    let l = "model.layers.0";
+    for (seed, (name, shape)) in [
+        ("model.embed_tokens.weight".to_string(), vec![8, 8]),
+        (format!("{l}.self_attn.q_proj.weight"), vec![8, 8]),
+        (format!("{l}.self_attn.k_proj.weight"), vec![8, 8]),
+        (format!("{l}.self_attn.v_proj.weight"), vec![8, 8]),
+        (format!("{l}.self_attn.o_proj.weight"), vec![8, 8]),
+        (format!("{l}.mlp.gate_proj.weight"), vec![16, 8]),
+        (format!("{l}.mlp.up_proj.weight"), vec![16, 8]),
+        (format!("{l}.mlp.down_proj.weight"), vec![8, 16]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let weight = move |i: usize| ((i * 7 + seed * 3) % 13) as f32 / 32.0 - 6.0 / 32.0;
+        add(name, shape, "BF16", &weight);
+    }
+    for name in [
+        "model.norm.weight".to_string(),
+        format!("{l}.input_layernorm.weight"),
+        format!("{l}.post_attention_layernorm.weight"),
+    ] {
+        add(name, vec![8], "BF16", &|i| 1.0 + (i % 3) as f32 / 4.0);
+    }
+    for (k, proj) in ["q_proj", "k_proj", "v_proj"].into_iter().enumerate() {
+        let bias = move |i: usize| bias_scale * (((i * 5 + k) % 9) as f32 / 8.0 - 0.5);
+        add(
+            format!("{l}.self_attn.{proj}.bias"),
+            vec![8],
+            bias_dtype,
+            &bias,
+        );
+    }
+    let config = synthetic_config("Qwen2ForCausalLM", serde_json::Value::Null);
+    synthetic_dir(tag, &config, &tensors)
+}
+
+/// A checkout's bf16 q/k/v biases run as the f32 ones llama.cpp's converter would have written:
+/// widened to f32 at load, then put through qwen2's q/k row permute, so the logits are
+/// bit-identical to the same checkout holding f32 biases, and differ from the checkout with zero
+/// biases, so the biases reach the logits at all.
+#[test]
+fn bf16_biases_in_a_directory_run_as_their_f32_values() {
+    let logits = |tag: &str, dtype: &'static str, scale: f32| {
+        let dir = synthetic_qwen2_dir(tag, dtype, scale);
+        let model = load(&dir);
+        let out = model.prefill_logits_cpu(&[0, 1, 2, 3, 4]).expect("prefill");
+        drop(model);
+        std::fs::remove_dir_all(&dir).expect("remove temp dir");
+        out
+    };
+    let (a, b) = (
+        logits("bias-bf16", "BF16", 1.0),
+        logits("bias-f32", "F32", 1.0),
+    );
+    let zero = logits("bias-zero", "BF16", 0.0);
+    assert_eq!(a.len(), b.len());
+    assert!(a.iter().any(|x| *x != 0.0), "the model computes something");
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&a), bits(&b), "bf16 biases run as their f32 values");
+    assert_ne!(bits(&a), bits(&zero), "the biases reach the logits");
 }
 
 /// A directory declaring rope scaling infr does not apply to qwen3 is refused at load with the

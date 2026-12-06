@@ -97,7 +97,8 @@ The highest-priority work, in this order; everything else below comes after it:
    build, which moved to `B-KERNEL-SHAPE-BUILDS` after the queue.
 2. Plan 23, tolerance by data type — per-op precision descriptors, an emulated
    CPU reference and per-data-type offsets. The owner's order (2026-12-06): it
-   lands before any work that measures against tolerance.
+   lands before any work that measures against tolerance. Straight after S3c2,
+   before S3d: the `op_math` → `precision` rename (`B-PRECISION-RENAME`).
 3. `B-ROPE-SCALING` YaRN — one shared YaRN path for every arch: Prism's qwen3
    Bonsai-1.7B / 8B / Ternary-Bonsai-8B declare it (refused at load until then);
    DeepSeek's folded in.
@@ -131,6 +132,25 @@ remaining ports, and `B-RDNA4-NEW-MATH`'s FP8 kernels). The owner's call
 with gating and parity tests, off by default, and test and tune them on the real
 hardware later. Also a measurement of `gemv.bf16_dot` / `gemv.subgroup_rotate`
 on the RX 7900 XTX, which reports both.
+
+### B-PRECISION-RENAME — rename `op_math` to `precision` (owner, 2026-12-07)
+
+**Why:** `infr_core::op_math` reads as part of `infr_core::math`, the correctly
+rounded binary32 library with its own determinism rule, but it computes nothing:
+it is the per-op precision descriptor (`Precision`, `Rounds`) and the report of
+what each GPU dispatch computed in. The owner's call (2026-12-07): rename it so
+the two are plainly different, as its own slice straight after plan 23 S3c2
+(which is editing the same types) and before S3d.
+
+**What it renames, all at once (no aliases before 1.0):** the module
+`infr_core::op_math` → `infr_core::precision`; Vulkan's `op_math` module that
+declares each kernel's precision; `OpMathReport` → `PrecisionReport` and the
+other `OpMath*` names; the `op_math` fields and functions on runs and reports
+(`measure_op_math` and the like); "the op-math report" in
+`docs/gpu-tolerance.md`, plan 23, this backlog and the changelog. A `Breaking`
+changelog entry. Grep `op_math`, `OpMath` and `op-math` across `crates/`,
+`docs/`, `README.md` and `CHANGELOG.md` before and after; nothing should be left
+but the changelog's history.
 
 ### B-IMAGE-GENERATION — image generation, diffusion pipelines first (owner, 2026-12-06)
 

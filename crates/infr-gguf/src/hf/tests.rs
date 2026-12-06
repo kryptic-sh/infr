@@ -1,0 +1,497 @@
+//! Synthetic Hugging Face directories: a two-layer-shaped qwen3 with a handful of tensors, written
+//! as one file or as shards.
+
+use super::*;
+use crate::safetensors::tests::file;
+use infr_core::{loader::MetaValue, tensor::DType, WeightSource};
+use serde_json::json;
+
+/// One tensor to write: HF name, dtype name, shape, and a fill byte so every tensor's bytes differ.
+struct T(&'static str, &'static str, &'static [usize], u8);
+
+const TENSORS: &[T] = &[
+    T("model.embed_tokens.weight", "BF16", &[8, 4], 1),
+    T("lm_head.weight", "BF16", &[8, 4], 2),
+    T("model.norm.weight", "F32", &[4], 3),
+    T("model.layers.0.input_layernorm.weight", "BF16", &[4], 4),
+    T("model.layers.0.self_attn.q_proj.weight", "F16", &[6, 4], 5),
+    T("model.layers.0.mlp.down_proj.weight", "BF16", &[4, 6], 6),
+];
+
+fn elem(dtype: &str) -> usize {
+    if dtype == "F32" {
+        4
+    } else {
+        2
+    }
+}
+
+/// A safetensors file holding `tensors`, each filled with its own byte.
+fn st_bytes(tensors: &[&T]) -> Vec<u8> {
+    let mut header = serde_json::Map::new();
+    header.insert("__metadata__".into(), json!({"format": "pt"}));
+    let mut data = Vec::new();
+    for t in tensors {
+        let n = t.2.iter().product::<usize>() * elem(t.1);
+        header.insert(
+            t.0.into(),
+            json!({"dtype": t.1, "shape": t.2, "data_offsets": [data.len(), data.len() + n]}),
+        );
+        data.extend(std::iter::repeat_n(t.3, n));
+    }
+    file(&Value::Object(header).to_string(), &data)
+}
+
+fn config(tied: bool) -> Value {
+    json!({
+        "architectures": ["Qwen3ForCausalLM"],
+        "hidden_act": "silu",
+        "hidden_size": 4,
+        "intermediate_size": 6,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 1,
+        "head_dim": 2,
+        "max_position_embeddings": 64,
+        "rms_norm_eps": 1e-6,
+        "rope_theta": 1000000,
+        "rope_scaling": null,
+        "tie_word_embeddings": tied,
+        "bos_token_id": 5,
+        "eos_token_id": 6,
+        "vocab_size": 8,
+    })
+}
+
+fn tokenizer() -> Value {
+    json!({
+        "normalizer": {"type": "NFC"},
+        "pre_tokenizer": {"type": "Sequence", "pretokenizers": [
+            {"type": "Split", "pattern": {"Regex": tokenizer::QWEN2_SPLIT},
+             "behavior": "Isolated", "invert": false},
+            {"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": false,
+             "use_regex": false}
+        ]},
+        "post_processor": {"type": "ByteLevel", "add_prefix_space": false,
+                           "trim_offsets": false, "use_regex": false},
+        "decoder": {"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": false,
+                    "use_regex": false},
+        "model": {"type": "BPE", "byte_fallback": false,
+                  "vocab": {"a": 0, "b": 1, "ab": 2, "Ġ": 3, "Ġa": 4},
+                  "merges": [["a", "b"], ["Ġ", "a"], ["a b", "c"]]},
+        "added_tokens": [
+            {"id": 5, "content": "<|endoftext|>", "special": true, "normalized": false},
+            {"id": 6, "content": "<|im_end|>", "special": true, "normalized": false},
+            {"id": 7, "content": "<think>", "special": false, "normalized": false}
+        ]
+    })
+}
+
+/// A fresh directory holding the config and tokenizer files.
+fn dir_with(cfg: Value) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    let w = |n: &str, v: &Value| std::fs::write(d.path().join(n), v.to_string()).unwrap();
+    w("config.json", &cfg);
+    w("tokenizer.json", &tokenizer());
+    w(
+        "tokenizer_config.json",
+        &json!({"add_bos_token": false, "eos_token": "<|im_end|>",
+                "pad_token": "<|endoftext|>", "bos_token": null,
+                "clean_up_tokenization_spaces": false,
+                "chat_template": "{{ messages }}"}),
+    );
+    d
+}
+
+fn single(tied: bool) -> tempfile::TempDir {
+    let d = dir_with(config(tied));
+    let all: Vec<&T> = TENSORS.iter().collect();
+    std::fs::write(d.path().join(SINGLE), st_bytes(&all)).unwrap();
+    d
+}
+
+/// `TENSORS` split over two shards, with the index naming them.
+fn sharded() -> tempfile::TempDir {
+    let d = dir_with(config(false));
+    let (a, b) = TENSORS.split_at(3);
+    let names = [
+        "model-00001-of-00002.safetensors",
+        "model-00002-of-00002.safetensors",
+    ];
+    let mut map = serde_json::Map::new();
+    for (part, name) in [a, b].into_iter().zip(names) {
+        let part: Vec<&T> = part.iter().collect();
+        std::fs::write(d.path().join(name), st_bytes(&part)).unwrap();
+        for t in part {
+            map.insert(t.0.into(), json!(name));
+        }
+    }
+    write_index(&d, Value::Object(map));
+    d
+}
+
+fn write_index(d: &tempfile::TempDir, map: Value) {
+    let index = json!({"metadata": {}, "weight_map": map});
+    std::fs::write(d.path().join(INDEX), index.to_string()).unwrap();
+}
+
+fn open_err(d: &tempfile::TempDir) -> String {
+    match Gguf::open(d.path()) {
+        Ok(_) => panic!("must be refused"),
+        Err(e) => e.to_string(),
+    }
+}
+
+/// Every mapped tensor reads back as the bytes written for its HF source, under its GGUF name
+/// and with its dimensions reversed.
+fn assert_tensors(g: &Gguf, with_output: bool) {
+    let expect = [
+        ("token_embd.weight", DType::Bf16, vec![4, 8], 1u8),
+        ("output.weight", DType::Bf16, vec![4, 8], 2),
+        ("output_norm.weight", DType::F32, vec![4], 3),
+        ("blk.0.attn_norm.weight", DType::Bf16, vec![4], 4),
+        ("blk.0.attn_q.weight", DType::F16, vec![4, 6], 5),
+        ("blk.0.ffn_down.weight", DType::Bf16, vec![6, 4], 6),
+    ];
+    let mut n = 0;
+    for (name, dtype, shape, fill) in expect {
+        if name == "output.weight" && !with_output {
+            assert!(g.tensor_bytes(name).is_err(), "a tied head is dropped");
+            continue;
+        }
+        let info = g.tensors().iter().find(|t| t.name == name).expect(name);
+        assert_eq!((info.dtype, &info.shape), (dtype, &shape), "{name}");
+        let bytes = g.tensor_bytes(name).unwrap();
+        assert_eq!(bytes.len(), info.nbytes);
+        assert!(
+            bytes.iter().all(|&b| b == fill),
+            "{name} reads its own bytes"
+        );
+        let arc = g.tensor_bytes_arc(name).unwrap();
+        assert_eq!(&*arc, bytes);
+        n += 1;
+    }
+    assert_eq!(g.tensors().len(), n, "no tensor beyond the mapped set");
+}
+
+#[test]
+fn a_single_file_directory_loads_under_gguf_names() {
+    let d = single(false);
+    let g = Gguf::open(d.path()).unwrap();
+    assert_tensors(&g, true);
+    assert_eq!(g.shard_handles().len(), 1);
+}
+
+#[test]
+fn a_tied_head_is_left_out_as_transformers_ignores_it() {
+    let d = single(true);
+    assert_tensors(&Gguf::open(d.path()).unwrap(), false);
+}
+
+#[test]
+fn a_sharded_directory_loads_every_shard() {
+    let d = sharded();
+    let g = Gguf::open(d.path()).unwrap();
+    assert_tensors(&g, true);
+    let handles = g.shard_handles();
+    assert_eq!(handles.len(), 2);
+    // The second shard's tensors are addressed past the first file, so the disk tier reading
+    // `tensor_file_range` lands in the right file.
+    let first_len = handles[0].stamp.len;
+    let (off, _) = g.tensor_file_range("blk.0.ffn_down.weight").unwrap();
+    assert!(off > first_len);
+}
+
+#[test]
+fn config_maps_onto_the_qwen3_keys() {
+    let d = single(false);
+    let g = Gguf::open(d.path()).unwrap();
+    let md = g.metadata();
+    assert_eq!(md.str("general.architecture"), Some("qwen3"));
+    for (k, v) in [
+        ("qwen3.block_count", 1),
+        ("qwen3.embedding_length", 4),
+        ("qwen3.feed_forward_length", 6),
+        ("qwen3.attention.head_count", 2),
+        ("qwen3.attention.head_count_kv", 1),
+        ("qwen3.attention.key_length", 2),
+        ("qwen3.attention.value_length", 2),
+        ("qwen3.context_length", 64),
+    ] {
+        assert_eq!(md.u64(k), Some(v), "{k}");
+    }
+    assert_eq!(
+        md.get("qwen3.attention.layer_norm_rms_epsilon"),
+        Some(&MetaValue::F64(f64::from(1e-6f32)))
+    );
+    assert_eq!(md.get("qwen3.rope.freq_base"), Some(&MetaValue::F64(1e6)));
+    assert!(md.get("qwen3.rope.scaling.type").is_none());
+}
+
+#[test]
+fn yarn_scaling_maps_and_an_unknown_scaling_type_is_refused() {
+    let mut cfg = config(false);
+    cfg["rope_scaling"] = json!({"rope_type": "yarn", "factor": 4.0,
+                                 "original_max_position_embeddings": 32});
+    let md = config::metadata(config::Arch::Qwen3, &cfg).unwrap();
+    assert_eq!(md.str("qwen3.rope.scaling.type"), Some("yarn"));
+    assert_eq!(
+        md.get("qwen3.rope.scaling.factor"),
+        Some(&MetaValue::F64(4.0))
+    );
+    assert_eq!(
+        md.u64("qwen3.rope.scaling.original_context_length"),
+        Some(32)
+    );
+    cfg["rope_scaling"] = json!({"type": "longrope", "factor": 4.0});
+    let e = config::metadata(config::Arch::Qwen3, &cfg)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("\"longrope\""), "{e}");
+}
+
+#[test]
+fn the_tokenizer_maps_onto_the_gguf_vocabulary() {
+    let d = single(false);
+    let g = Gguf::open(d.path()).unwrap();
+    let md = g.metadata();
+    let strs = |k: &str| -> Vec<String> {
+        md.get(k)
+            .and_then(MetaValue::as_arr)
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(md.str("tokenizer.ggml.model"), Some("gpt2"));
+    assert_eq!(md.str("tokenizer.ggml.pre"), Some("qwen2"));
+    assert_eq!(
+        strs("tokenizer.ggml.tokens"),
+        [
+            "a",
+            "b",
+            "ab",
+            "Ġ",
+            "Ġa",
+            "<|endoftext|>",
+            "<|im_end|>",
+            "<think>"
+        ]
+    );
+    let types: Vec<i64> = md
+        .get("tokenizer.ggml.token_type")
+        .and_then(MetaValue::as_arr)
+        .unwrap()
+        .iter()
+        .map(|v| match v {
+            MetaValue::I64(t) => *t,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(types, [1, 1, 1, 1, 1, 3, 3, 4]);
+    assert_eq!(strs("tokenizer.ggml.merges"), ["a b", "Ġ a", "aĠb c"]);
+    // eos from tokenizer_config's text, pad likewise, bos from config.json's id.
+    assert_eq!(md.u64("tokenizer.ggml.eos_token_id"), Some(6));
+    assert_eq!(md.u64("tokenizer.ggml.padding_token_id"), Some(5));
+    assert_eq!(md.u64("tokenizer.ggml.bos_token_id"), Some(5));
+    assert_eq!(
+        md.get("tokenizer.ggml.add_bos_token"),
+        Some(&MetaValue::Bool(false))
+    );
+    assert_eq!(g.chat_template(), Some("{{ messages }}"));
+}
+
+/// A directory whose embedding is `embd` (HF shape) and whose `config.json` says `vocab_size`.
+fn with_embedding(embd: &'static [usize], vocab_size: Value) -> tempfile::TempDir {
+    let mut cfg = config(true);
+    cfg["vocab_size"] = vocab_size;
+    let d = dir_with(cfg);
+    let t = T("model.embed_tokens.weight", "BF16", embd, 1);
+    std::fs::write(d.path().join(SINGLE), st_bytes(&[&t])).unwrap();
+    d
+}
+
+#[test]
+fn ids_past_the_tokens_are_padding_entries() {
+    let d = with_embedding(&[10, 4], json!(10));
+    let g = Gguf::open(d.path()).unwrap();
+    let toks = g.metadata().get("tokenizer.ggml.tokens").unwrap();
+    let toks = toks.as_arr().unwrap();
+    assert_eq!(toks.len(), 10);
+    assert_eq!(toks[9].as_str(), Some("[PAD9]"));
+}
+
+#[test]
+fn a_vocab_size_the_embedding_does_not_have_is_refused() {
+    // A hostile `vocab_size` must not size anything: it is checked against the embedding.
+    let e = open_err(&with_embedding(&[8, 4], json!(1_000_000_000_000u64)));
+    assert!(e.contains("vocab_size = 1000000000000"), "{e}");
+    let e = open_err(&with_embedding(&[8, 4], json!(9)));
+    assert!(e.contains("has 8 rows"), "{e}");
+}
+
+#[test]
+fn an_embedding_taller_than_the_vocabulary_cap_is_refused() {
+    // One column, so the file stays small while the row count passes the cap.
+    let d = with_embedding(&[tokenizer::MAX_VOCAB + 1, 1], Value::Null);
+    let e = open_err(&d);
+    assert!(e.contains("-entry cap"), "{e}");
+}
+
+#[test]
+fn a_directory_without_a_token_embedding_is_refused() {
+    let d = dir_with(config(false));
+    let t = T("model.norm.weight", "F32", &[4], 3);
+    std::fs::write(d.path().join(SINGLE), st_bytes(&[&t])).unwrap();
+    assert!(open_err(&d).contains("no token embedding"));
+}
+
+#[test]
+fn a_directory_declaring_yarn_carries_it_into_the_metadata() {
+    // Whatever `Config` then does with the keys (apply, warn or refuse), it has to see them.
+    let mut cfg = config(false);
+    cfg["rope_scaling"] = json!({"rope_type": "yarn", "factor": 4.0,
+                                 "original_max_position_embeddings": 32768});
+    let d = dir_with(cfg);
+    let all: Vec<&T> = TENSORS.iter().collect();
+    std::fs::write(d.path().join(SINGLE), st_bytes(&all)).unwrap();
+    let g = Gguf::open(d.path()).unwrap();
+    let md = g.metadata();
+    assert_eq!(md.str("qwen3.rope.scaling.type"), Some("yarn"));
+    assert_eq!(
+        md.get("qwen3.rope.scaling.factor"),
+        Some(&MetaValue::F64(4.0))
+    );
+    assert_eq!(
+        md.u64("qwen3.rope.scaling.original_context_length"),
+        Some(32768)
+    );
+}
+
+#[test]
+fn linear_or_yarn_scaling_without_a_factor_says_so() {
+    for ty in ["linear", "yarn"] {
+        let mut cfg = config(false);
+        cfg["rope_scaling"] = json!({"rope_type": ty});
+        let e = config::metadata(config::Arch::Qwen3, &cfg)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains(&format!("{ty} rope scaling has no factor")),
+            "{e}"
+        );
+    }
+}
+
+#[test]
+fn chat_template_json_is_read_when_there_is_no_jinja_file() {
+    let d = single(false);
+    let w = |name: &str, text: &str| std::fs::write(d.path().join(name), text).unwrap();
+    w(
+        "chat_template.json",
+        &json!({"chat_template": "from json"}).to_string(),
+    );
+    assert_eq!(
+        Gguf::open(d.path()).unwrap().chat_template(),
+        Some("from json")
+    );
+    // A `.jinja` file wins over both; an `additional_chat_templates/` with no templates in it
+    // changes nothing, and one holding a `.jinja` template is refused.
+    w("chat_template.jinja", "from jinja");
+    let extra = d.path().join("additional_chat_templates");
+    std::fs::create_dir(&extra).unwrap();
+    std::fs::write(extra.join("README.md"), "not a template").unwrap();
+    assert_eq!(
+        Gguf::open(d.path()).unwrap().chat_template(),
+        Some("from jinja")
+    );
+    std::fs::write(extra.join("tools.jinja"), "{{ tools }}").unwrap();
+    assert!(open_err(&d).contains("named additional chat templates"));
+}
+
+#[test]
+fn cls_and_sep_stand_in_for_a_missing_bos_and_eos() {
+    let d = single(false);
+    std::fs::write(
+        d.path().join("tokenizer_config.json"),
+        json!({"bos_token": null, "cls_token": "<|im_end|>",
+               "eos_token": "", "sep_token": "<|endoftext|>"})
+        .to_string(),
+    )
+    .unwrap();
+    let g = Gguf::open(d.path()).unwrap();
+    // Without the fallback, bos would come from config.json (5) and eos too (6).
+    assert_eq!(g.metadata().u64("tokenizer.ggml.bos_token_id"), Some(6));
+    assert_eq!(g.metadata().u64("tokenizer.ggml.eos_token_id"), Some(5));
+}
+
+#[test]
+fn an_unsupported_architecture_is_refused_by_name() {
+    let mut cfg = config(false);
+    cfg["architectures"] = json!(["LlamaForCausalLM"]);
+    let d = dir_with(cfg);
+    let e = open_err(&d);
+    assert!(e.contains("LlamaForCausalLM"), "{e}");
+}
+
+#[test]
+fn pickle_weights_are_refused_by_name() {
+    let d = dir_with(config(false));
+    std::fs::write(d.path().join("pytorch_model.bin"), b"not read").unwrap();
+    let e = open_err(&d);
+    assert!(
+        e.contains("pickle") && e.contains("pytorch_model.bin"),
+        "{e}"
+    );
+}
+
+#[test]
+fn an_unknown_tensor_is_refused_by_name() {
+    let d = dir_with(config(false));
+    let t = T("model.layers.0.mystery.weight", "F32", &[1], 0);
+    std::fs::write(d.path().join(SINGLE), st_bytes(&[&t])).unwrap();
+    let e = open_err(&d);
+    assert!(e.contains("model.layers.0.mystery.weight"), "{e}");
+}
+
+#[test]
+fn a_shard_name_outside_the_directory_is_refused() {
+    let d = sharded();
+    write_index(&d, json!({"model.norm.weight": "../model.safetensors"}));
+    let e = open_err(&d);
+    assert!(e.contains("not a .safetensors file name"), "{e}");
+}
+
+#[test]
+fn a_shard_that_disagrees_with_the_index_is_refused() {
+    let d = sharded();
+    let mut map = serde_json::Map::new();
+    for t in TENSORS {
+        map.insert(t.0.into(), json!("model-00001-of-00002.safetensors"));
+    }
+    write_index(&d, Value::Object(map));
+    let e = open_err(&d);
+    assert!(e.contains("does not hold"), "{e}");
+    // And the other way: the second shard holds tensors the index never assigns it.
+    let mut map = serde_json::Map::new();
+    for t in &TENSORS[..3] {
+        map.insert(t.0.into(), json!("model-00001-of-00002.safetensors"));
+    }
+    map.insert(
+        TENSORS[3].0.into(),
+        json!("model-00002-of-00002.safetensors"),
+    );
+    write_index(&d, Value::Object(map));
+    let e = open_err(&d);
+    assert!(e.contains("does not assign"), "{e}");
+}
+
+#[test]
+fn a_tokenizer_with_another_pre_tokenizer_is_refused() {
+    let d = single(false);
+    let mut tok = tokenizer();
+    tok["pre_tokenizer"]["pretokenizers"][0]["pattern"]["Regex"] = json!("\\s+");
+    std::fs::write(d.path().join("tokenizer.json"), tok.to_string()).unwrap();
+    let e = open_err(&d);
+    assert!(e.contains("qwen2 split"), "{e}");
+}

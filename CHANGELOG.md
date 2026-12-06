@@ -193,6 +193,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Hugging Face safetensors directories load for `qwen3`** (plan 31, S1):
+  `infr run <dir>` (and `infr_gguf::Gguf::open` on a directory) reads a
+  checkout's `config.json`, `tokenizer.json`, `tokenizer_config.json` (chat
+  template) and unquantised F32 / F16 / BF16 weights, single-file
+  `model.safetensors` or sharded through `model.safetensors.index.json`. The
+  weights stay mapped in place; names, metadata keys and the tokenizer
+  vocabulary are mapped onto what llama.cpp's converter writes. With
+  `tie_word_embeddings` set, a stored `lm_head.weight` is left out and the
+  embedding serves as the head, as in transformers. The vocabulary is sized by
+  the token embedding's rows (`vocab_size` must agree). On `Qwen/Qwen3-0.6B`
+  (single file) and `Qwen/Qwen3-1.7B` (two shards) every tensor equals unsloth's
+  BF16 GGUF byte for byte (the norms, which the converter widens to F32, value
+  for value), and CPU logits are bit-identical. The safetensors header is parsed
+  here with the workspace's `serde_json` (no new crate) and checked strictly:
+  header length cap, tensors covering the data region with no gap or overlap,
+  sizes matching shape and dtype. Another architecture, a quantized or unknown
+  dtype, an unrecognised tensor name, a pre-tokenizer other than the one the
+  architecture's row names, and pickle weights (`pytorch_model.bin` and the
+  like) are refused by name. A `generation_config.json` inside the directory
+  sets the sampling defaults, as it does beside a GGUF.
 - **Opt-in `VK_NV_cooperative_vector` MoE expert GEMV (`moe.coopvec`, default
   `false`)**: `native_gemv_id_f16_coopvec.comp` (`native_idm_f16_coopvec`) runs
   the id-indexed expert GEMV over an F16 expert bank with `coopVecMatMulNV`

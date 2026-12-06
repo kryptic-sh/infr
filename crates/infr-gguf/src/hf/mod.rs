@@ -1,0 +1,232 @@
+//! A Hugging Face model directory read as a [`Gguf`]: `config.json`, `tokenizer.json`,
+//! `tokenizer_config.json` and safetensors weights, presented under the GGUF names and metadata
+//! keys llama.cpp's converter (`convert_hf_to_gguf.py`) would write for the same checkout.
+//!
+//! The weights are not converted: each safetensors file is mapped whole like a GGUF shard, and a
+//! tensor's bytes are the file's own. What the converter would change is therefore limited to what
+//! a renaming can express — names, and the dimension order (GGUF lists the fastest axis first, the
+//! reverse of the file's shape). An architecture whose converter rewrites tensor data (a q/k
+//! permute, a split, a merge of experts) needs that work first, and is refused until it has it.
+//!
+//! One step is transformers', not the converter's: with `tie_word_embeddings` set, a stored
+//! `lm_head.weight` is left out, since transformers ties the head to the embedding and ignores it.
+//!
+//! Supported: unquantised weights (F32, F16, BF16) for the architectures [`config::ARCHES`] lists.
+//! Pickle weights (`pytorch_model.bin` and the like) are never read: unpickling runs code the
+//! file chooses.
+
+mod config;
+mod tokenizer;
+
+use crate::{map_file, safetensors, Gguf, ShardParts};
+use infr_core::{
+    error::{Error, Result},
+    loader::{Metadata, TensorInfo},
+};
+use serde_json::Value;
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::Path,
+};
+
+/// The single-file weights name.
+const SINGLE: &str = "model.safetensors";
+/// The shard index of a sharded checkpoint: `{"weight_map": {tensor: file, ...}}`.
+const INDEX: &str = "model.safetensors.index.json";
+/// File extensions of pickle-format weights, refused by name rather than read.
+const PICKLE_EXTENSIONS: [&str; 4] = ["bin", "pt", "pth", "ckpt"];
+/// Upper bound on a JSON side file's size. The largest real one is `tokenizer.json`, tens of
+/// megabytes for the biggest vocabularies; this stops a hostile directory from making us read a
+/// multi-gigabyte "config" into memory.
+const MAX_JSON_BYTES: u64 = 256 << 20;
+
+/// Read and parse one JSON side file of `dir`, `None` when it is absent.
+pub(crate) fn read_json(dir: &Path, name: &str) -> Result<Option<Value>> {
+    let path = dir.join(name);
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return Ok(None);
+    };
+    if meta.len() > MAX_JSON_BYTES {
+        return Err(Error::Loader(format!(
+            "{}: {} bytes exceeds the {MAX_JSON_BYTES}-byte cap for a JSON side file",
+            path.display(),
+            meta.len()
+        )));
+    }
+    let bytes = std::fs::read(&path)?;
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|e| Error::Loader(format!("{}: not valid JSON: {e}", path.display())))
+}
+
+/// Open the Hugging Face model directory `dir`. See the module docs.
+pub(crate) fn open_dir(dir: &Path) -> Result<Gguf> {
+    let cfg = read_json(dir, "config.json")?.ok_or_else(|| {
+        Error::Loader(format!(
+            "{}: a model directory needs a config.json",
+            dir.display()
+        ))
+    })?;
+    let arch = config::Arch::of(&cfg)?;
+    let mut metadata = config::metadata(arch, &cfg)?;
+
+    let files = weight_files(dir)?;
+    let tied = arch.tied_output(&cfg)?;
+    let mut parts = Vec::with_capacity(files.len());
+    for (file, expect) in files {
+        let path = dir.join(&file);
+        let (handle, stamp, mmap) = map_file(&path)?;
+        let header = safetensors::parse_header(&mmap)
+            .map_err(|e| Error::Loader(format!("{}: {e}", path.display())))?;
+        if let Some(expect) = expect {
+            check_shard_names(&file, &header.tensors, &expect)?;
+        }
+        let mut tensors = Vec::with_capacity(header.tensors.len());
+        for t in header.tensors {
+            let Some(name) = arch.tensor_name(&t.name)? else {
+                continue;
+            };
+            if tied && name == config::OUTPUT {
+                // With `tie_word_embeddings` set, transformers ties the head to the embedding and
+                // ignores this stored copy, so infr does the same: with no `output.weight` the
+                // model runs the embedding as its head. (llama.cpp's converter has no such step
+                // for qwen3 and would write the copy as `output.weight`.)
+                continue;
+            }
+            tensors.push(TensorInfo {
+                name,
+                shape: t.shape.iter().rev().copied().collect(),
+                dtype: t.dtype,
+                offset: t.begin as u64,
+                nbytes: t.end - t.begin,
+            });
+        }
+        parts.push(ShardParts {
+            mmap,
+            file: handle,
+            stamp,
+            metadata: Metadata::default(),
+            tensors,
+            data_region_start: header.data_start,
+            path,
+        });
+    }
+
+    // The vocabulary is sized by the embedding's row count, which `config.json`'s `vocab_size`
+    // only has to agree with. The file does not bound that count (a zero-width embedding holds no
+    // bytes at any height); `tokenizer::MAX_VOCAB` does.
+    let embd_rows = parts
+        .iter()
+        .flat_map(|p| &p.tensors)
+        .find(|t| t.name == config::TOKEN_EMBD)
+        .and_then(|t| t.shape.last().copied())
+        .ok_or_else(|| {
+            Error::Loader(format!(
+                "{}: no token embedding (model.embed_tokens.weight) in the weights",
+                dir.display()
+            ))
+        })?;
+    tokenizer::metadata(dir, arch, &cfg, embd_rows, &mut metadata)?;
+    // `assemble` keeps the first shard's metadata, as it does for a GGUF shard set.
+    parts[0].metadata = metadata;
+    Gguf::assemble(parts, None)
+}
+
+/// A weight file's name, with the tensor names the shard index assigns it (`None` for a single
+/// unsharded file, which has no index to hold it to).
+type WeightFile = (String, Option<BTreeSet<String>>);
+
+/// The weight files of `dir`, in load order.
+fn weight_files(dir: &Path) -> Result<Vec<WeightFile>> {
+    if let Some(index) = read_json(dir, INDEX)? {
+        let map = index
+            .get("weight_map")
+            .and_then(Value::as_object)
+            .ok_or_else(|| Error::Loader(format!("{INDEX}: no weight_map object")))?;
+        let mut by_file: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for (tensor, file) in map {
+            let file = file.as_str().ok_or_else(|| {
+                Error::Loader(format!(
+                    "{INDEX}: weight_map[{tensor:?}] is not a file name"
+                ))
+            })?;
+            check_shard_file_name(file)?;
+            by_file
+                .entry(file.to_string())
+                .or_default()
+                .insert(tensor.clone());
+        }
+        if by_file.is_empty() {
+            return Err(Error::Loader(format!("{INDEX}: weight_map is empty")));
+        }
+        let mut files: Vec<_> = by_file.into_iter().map(|(f, t)| (f, Some(t))).collect();
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        return Ok(files);
+    }
+    if dir.join(SINGLE).is_file() {
+        return Ok(vec![(SINGLE.to_string(), None)]);
+    }
+    let pickle: Vec<String> = std::fs::read_dir(dir)?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| {
+            Path::new(n)
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| PICKLE_EXTENSIONS.iter().any(|p| e.eq_ignore_ascii_case(p)))
+        })
+        .collect();
+    if !pickle.is_empty() {
+        return Err(Error::Unsupported(format!(
+            "{}: the weights are pickle files ({}), which infr does not read — loading a pickle \
+             runs code the file chooses. Use a safetensors or GGUF release of this model",
+            dir.display(),
+            pickle.join(", ")
+        )));
+    }
+    Err(Error::Loader(format!(
+        "{}: no {SINGLE} or {INDEX} in the directory",
+        dir.display()
+    )))
+}
+
+/// A shard named by the index is a plain `.safetensors` file name inside the model directory: the
+/// index is downloaded input, and a name with a separator or `..` would reach outside it.
+fn check_shard_file_name(file: &str) -> Result<()> {
+    let plain = !file.is_empty()
+        && file != "."
+        && file != ".."
+        && !file.contains(['/', '\\', ':'])
+        && file.ends_with(".safetensors");
+    if plain {
+        Ok(())
+    } else {
+        Err(Error::Loader(format!(
+            "{INDEX}: shard {file:?} is not a .safetensors file name in the model directory"
+        )))
+    }
+}
+
+/// A shard must hold exactly the tensors the index assigns it: a tensor the index puts elsewhere,
+/// or one it promises here that is missing, means the files are not the set the index describes.
+fn check_shard_names(
+    file: &str,
+    tensors: &[safetensors::StTensor],
+    expect: &BTreeSet<String>,
+) -> Result<()> {
+    let have: BTreeSet<&str> = tensors.iter().map(|t| t.name.as_str()).collect();
+    if let Some(extra) = have.iter().find(|n| !expect.contains(**n)) {
+        return Err(Error::Loader(format!(
+            "{file}: holds tensor '{extra}', which {INDEX} does not assign to it"
+        )));
+    }
+    if let Some(missing) = expect.iter().find(|n| !have.contains(n.as_str())) {
+        return Err(Error::Loader(format!(
+            "{file}: {INDEX} assigns it tensor '{missing}', which it does not hold"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

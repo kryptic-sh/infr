@@ -1,4 +1,5 @@
-//! GGUF loader — `WeightSource` impl.
+//! GGUF loader — `WeightSource` impl. Also reads a Hugging Face safetensors directory into the
+//! same [`Gguf`] value (the `hf` module).
 //!
 //! Parses the GGUF binary format (little-endian) by mmap-ping the file and
 //! walking a byte cursor through header → metadata KV pairs → tensor directory.
@@ -10,6 +11,8 @@
 //!   `~/Projects/llama.cpp/conversion/diffusion_gemma.py` (tensor names / keys)
 
 pub mod dequant;
+mod hf;
+mod safetensors;
 pub mod watch;
 
 use infr_core::{
@@ -163,7 +166,7 @@ impl TensorBytes {
     /// ([`infr_plat::mem::release_mapped`] names them); nothing is released then.
     pub fn release_resident(&self) -> std::io::Result<()> {
         // SAFETY: a `TensorBytes` is only built by `Gguf::tensor_bytes_arc`, over a shard mapping
-        // `map_and_parse` made with `Mmap::map` from a file opened read-only: shared, read-only
+        // `map_file` made with `Mmap::map` from a file opened read-only: shared, read-only
         // and file-backed, which is the contract `release_mapped` asks for.
         unsafe { infr_plat::mem::release_mapped(self) }
     }
@@ -576,6 +579,50 @@ fn check_tensor_layout(
     Ok(())
 }
 
+/// Open, stamp and map one model file whole, read-only: the step every file a [`Gguf`] is built
+/// from goes through, whatever its format (a GGUF, or a shard of a safetensors directory).
+///
+/// UNENFORCED INVARIANT: the file is not modified while the returned `Mmap` is live — see
+/// [`Gguf::open`].
+fn map_file(path: &Path) -> Result<(File, FileStamp, Mmap)> {
+    let file = File::open(path)?;
+    // Stamped BEFORE mapping, so any write that lands after it — including one between here
+    // and the map — moves the stamp and is caught by whoever checks it later.
+    let stamp = FileStamp::of(&file)?;
+    // SAFETY: the file is not modified while this Mmap is live — see `Gguf::open`.
+    let mmap = unsafe { Mmap::map(&file) }?;
+    // A length that moved between the stamp and the map would leave the stamp describing a
+    // file the mapping does not cover, and every later check comparing against the wrong size.
+    if mmap.len() as u64 != stamp.len {
+        return Err(Error::Loader(format!(
+            "{} changed while it was being mapped: {} bytes when opened, {} mapped",
+            path.display(),
+            stamp.len,
+            mmap.len()
+        )));
+    }
+
+    // Best-effort madvise hints. All are advisory: `advise()` returns an
+    // `io::Result`, but a rejected/unsupported hint must never fail the load —
+    // weight correctness does not depend on any hint landing, so we swallow errors.
+    // NOTE: we deliberately do NOT use `Advice::Sequential`. Decode re-reads the
+    // ENTIRE model every token, so `MADV_SEQUENTIAL`'s drop-behind eviction would
+    // throw away pages we need on the very next token — wrong for this access
+    // pattern. Only `WillNeed`/`HugePage` fit.
+    #[cfg(unix)]
+    {
+        // Populate/readahead the whole mapping into the page cache now, front-loading
+        // the weight read at load instead of faulting it in lazily on the first token.
+        let _ = mmap.advise(memmap2::Advice::WillNeed);
+        // Linux only: request 2 MB transparent huge pages to cut dTLB page-walks over
+        // the multi-GB sequential weight stream. On file-backed mmaps this is frequently
+        // a no-op (THP-for-filesystem is not always enabled) — hence best-effort.
+        #[cfg(target_os = "linux")]
+        let _ = mmap.advise(memmap2::Advice::HugePage);
+    }
+    Ok((file, stamp, mmap))
+}
+
 // ─── Gguf::open ───────────────────────────────────────────────────────────────
 
 #[cfg_attr(infr_profile, infr_prof::instrument)]
@@ -620,7 +667,17 @@ impl Gguf {
     /// its own filename claims, every shard must agree on `split.count`, and the assembled tensor
     /// index must be exactly `split.tensors.count` entries with no name appearing twice. A missing
     /// shard fails naming the file.
+    ///
+    /// # Hugging Face directories
+    /// A DIRECTORY is read as a Hugging Face model checkout instead: `config.json`, the tokenizer
+    /// files and `model.safetensors` (or a `model.safetensors.index.json` shard set). Its tensors
+    /// and metadata are presented under the GGUF names llama.cpp's converter would give them, so
+    /// everything downstream reads it as it reads a GGUF. Only unquantised weights (F32, F16, BF16)
+    /// of the architectures the `hf` module maps are read; anything else is refused by name.
     pub fn open(path: &Path) -> Result<Self> {
+        if path.is_dir() {
+            return hf::open_dir(path);
+        }
         let first = Self::map_and_parse(path)?;
         match first.metadata.u64(KEY_SPLIT_COUNT) {
             // `gguf-split` writes `split.count` only when it actually splits, and a count of one
@@ -860,41 +917,7 @@ impl Gguf {
     /// its own data region), and where that data region starts. The unit [`Self::assemble`] places
     /// into a model, whether the model is one file or a shard set.
     fn map_and_parse(path: &Path) -> Result<ShardParts> {
-        let file = File::open(path)?;
-        // Stamped BEFORE mapping, so any write that lands after it — including one between here
-        // and the map — moves the stamp and is caught by whoever checks it later.
-        let stamp = FileStamp::of(&file)?;
-        // SAFETY: the file is not modified while this Mmap is live — see the invariant above.
-        let mmap = unsafe { Mmap::map(&file) }?;
-        // A length that moved between the stamp and the map would leave the stamp describing a
-        // file the mapping does not cover, and every later check comparing against the wrong size.
-        if mmap.len() as u64 != stamp.len {
-            return Err(Error::Loader(format!(
-                "GGUF: {} changed while it was being mapped: {} bytes when opened, {} mapped",
-                path.display(),
-                stamp.len,
-                mmap.len()
-            )));
-        }
-
-        // Best-effort madvise hints. All are advisory: `advise()` returns an
-        // `io::Result`, but a rejected/unsupported hint must never fail the load —
-        // weight correctness does not depend on any hint landing, so we swallow errors.
-        // NOTE: we deliberately do NOT use `Advice::Sequential`. Decode re-reads the
-        // ENTIRE model every token, so `MADV_SEQUENTIAL`'s drop-behind eviction would
-        // throw away pages we need on the very next token — wrong for this access
-        // pattern. Only `WillNeed`/`HugePage` fit.
-        #[cfg(unix)]
-        {
-            // Populate/readahead the whole mapping into the page cache now, front-loading
-            // the weight read at load instead of faulting it in lazily on the first token.
-            let _ = mmap.advise(memmap2::Advice::WillNeed);
-            // Linux only: request 2 MB transparent huge pages to cut dTLB page-walks over
-            // the multi-GB sequential weight stream. On file-backed mmaps this is frequently
-            // a no-op (THP-for-filesystem is not always enabled) — hence best-effort.
-            #[cfg(target_os = "linux")]
-            let _ = mmap.advise(memmap2::Advice::HugePage);
-        }
+        let (file, stamp, mmap) = map_file(path)?;
 
         // All parsing happens in this block so the borrow of `mmap` ends
         // before we move `mmap` into the returned struct.

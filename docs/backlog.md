@@ -4761,7 +4761,52 @@ Face and diffusers directories, MLX, EXL3) and encodings (FP8, NVFP4 / MXFP4,
 affine int, the Bonsai ternary packs). The 2026-11-26 decisions below still bind
 it.
 
-**Kind:** owner's decision of 2026-11-26; nothing started.
+**Kind:** owner's decision of 2026-11-26; plan 31 S1 done 2026-12-06
+(unquantised `qwen3` safetensors directories, in `infr-gguf`'s `hf` module).
+
+**Left after S1** (each verified absent on the S1 tree, not guessed):
+
+- **`infr pull` fetches GGUFs only.** `infr run Qwen/Qwen3-0.6B` does not find
+  the safetensors checkout; a directory runs only as a local path. The S1 test
+  checkouts were fetched with `curl` into the HF cache layout (plain files in
+  `snapshots/<commit>/`, no blobs). S2 extends `infr-hub`.
+- **No tensor transforms.** The reader maps each safetensors file in place, so
+  it can rename and reverse dimensions but not permute rows (llama's q/k rope
+  permute), split or fuse (QKV, gate/up) or stack experts. Each arch needing one
+  needs either an owned buffer behind `tensor_bytes` or a graph-side transform;
+  decide in S2 before the first such arch.
+- **Tokenizer gaps, refused today:** a post-processor other than `ByteLevel`
+  (`TemplateProcessing`, `RobertaProcessing`, which the converter parses
+  heuristically); an added token whose text is not printable ASCII without a
+  space (the converter names it by `decode(encode(token))`, which needs the real
+  tokenizer); a list of named chat templates, or `.jinja` files in
+  `additional_chat_templates/`; SentencePiece vocabularies. Each arch row also
+  pins one pre-tokenizer by its exact `tokenizer.json` shape, since the
+  converter's hash detection needs transformers.
+- **Deliberately stricter than the converter:** a `chat_template` that is
+  neither a string nor a list is refused at load; the converter warns and drops
+  it.
+- **Not carried:** `general.name` (the converter takes it from the directory or
+  README; infr reads it only for the phi-3 and modern-bert special-token strip
+  rules); the `general.sampling.*` keys (the CLI reads `generation_config.json`
+  itself).
+- **Behaviour that surprised us:** unsloth's Qwen3 GGUFs differ from the
+  publisher's files in `tokenizer.ggml.padding_token_id` (151654
+  `<|vision_pad|>`, not 151643) and in `tokenizer.chat_template` (rewritten
+  without `messages[::-1]` and `str.startswith`; it renders the same prompts in
+  the cases tested), and lack the keys a current converter adds (`bos_token_id`,
+  `add_eos_token`, `clean_spaces`, `normalizer.nfc`). `hf_safetensors.rs` lists
+  each by name. The checkouts' `lm_head.weight` (tied) is not compared with
+  `model.embed_tokens.weight`: transformers ignores it.
+- **`infr compare <dir>`** hands the directory to llama-bench, which cannot read
+  it; the CLI's oracle path is GGUF only.
+- **Rope scaling on `qwen3`:** a YaRN or linear `rope_scaling` is mapped onto
+  the `rope.scaling.*` keys as the converter writes them, and `Config` refuses
+  the load, as it does for a GGUF declaring them, until infr applies scaling on
+  `qwen3` (`B-ROPE-SCALING`; `a_directory_declaring_yarn_is_refused_like_a_gguf`
+  holds the directory to that).
+- **Not run:** GPU (Vulkan, Metal) loads of a directory; a model large enough
+  for the streaming tiers to page from safetensors shards.
 
 - **EXL3 (ExLlamaV3's quantization format) is intended, not soon.** The owner
   first tabled it, then decided it is a good feature to support; issue #104 was

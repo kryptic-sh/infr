@@ -24,7 +24,7 @@ GPU seam test.
 | 28    | [Bonsai: everything the Prism fork runs](28-bonsai-support.md) (formats, `prism.hadamard`)                       | in progress: S1, S2a, S2b, S3, S4 and S5 done |
 | 29    | [Image input: one pipeline, a family per projector](29-image-input.md) (Gemma 4 first, then the Qwen line)       | not started                                   |
 | 30    | [Image generation: diffusion pipelines and models that emit images](30-image-generation.md) (Bonsai Image first) | not started                                   |
-| 31    | [Model formats beyond GGUF](31-model-formats.md) (safetensors, FP8, MLX, EXL3)                                   | not started                                   |
+| 31    | [Model formats beyond GGUF](31-model-formats.md) (safetensors, FP8, MLX, EXL3)                                   | S1 (safetensors, `qwen3`) done                |
 
 ## Streaming and paging
 

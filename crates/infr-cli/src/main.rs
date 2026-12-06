@@ -1062,12 +1062,25 @@ fn is_local_gguf(path: &Path) -> bool {
             .is_some_and(|e| e.eq_ignore_ascii_case("gguf"))
 }
 
+/// Is `path` a local Hugging Face model directory: an existing directory holding a `config.json`?
+/// `infr_gguf::Gguf::open` reads such a directory (safetensors weights plus the tokenizer files).
+/// Requiring the `config.json` keeps a cwd directory that merely shares an `org/repo` ref's name
+/// from being taken for the model.
+fn is_local_hf_dir(path: &Path) -> bool {
+    path.is_dir() && path.join("config.json").is_file()
+}
+
 /// Resolve a model arg to (gguf_path, optional tokenizer_json_path).
-/// Accept a path to a `.gguf` FILE or an `org/repo[:quant]` HuggingFace ref resolved via infr-hub.
-/// The tokenizer is the `tokenizer.json` beside the GGUF if present, else `None` → derived from the
-/// GGUF's embedded vocab (HF Hub blobs are content-addressed with no sidecar).
+/// Accept a path to a `.gguf` FILE, a Hugging Face model DIRECTORY (see [`is_local_hf_dir`]), or an
+/// `org/repo[:quant]` HuggingFace ref resolved via infr-hub. The tokenizer is the
+/// `tokenizer.json` beside the GGUF if present, else `None` → derived from the GGUF's embedded
+/// vocab (HF Hub blobs are content-addressed with no sidecar). A directory takes no sidecar: its
+/// `tokenizer.json` is already what its metadata was built from, the way a converted GGUF's is.
 fn resolve(model: &str, cfg: &Config) -> anyhow::Result<(PathBuf, Option<PathBuf>)> {
     let p = Path::new(model);
+    if is_local_hf_dir(p) {
+        return Ok((PathBuf::from(model), None));
+    }
     let gguf = if is_local_gguf(p) {
         PathBuf::from(model)
     } else {
@@ -5118,8 +5131,9 @@ fn generation_config_sampling(gguf: &std::path::Path) -> (Option<f32>, Option<us
     )
 }
 
-/// The `generation_config.json` that belongs to `gguf`: the one beside it, else — for a GGUF inside
-/// a Hugging Face cache snapshot — the nearest one between it and the snapshot root.
+/// The `generation_config.json` that belongs to `gguf`: the one beside it (inside it, for a Hugging
+/// Face model directory), else — for a GGUF inside a Hugging Face cache snapshot — the nearest one
+/// between it and the snapshot root.
 ///
 /// `infr pull` caches the file at the snapshot ROOT, the repo's own top level, while unsloth-style
 /// repos keep their GGUFs a directory down (`snapshots/<commit>/UD-Q4_K_XL/<file>.gguf`), so
@@ -5128,7 +5142,8 @@ fn generation_config_sampling(gguf: &std::path::Path) -> (Option<f32>, Option<us
 /// GGUF outside any snapshot gets only the file beside it.
 fn generation_config_path(gguf: &std::path::Path) -> Option<std::path::PathBuf> {
     const NAME: &str = "generation_config.json";
-    let dir = gguf.parent()?;
+    // A Hugging Face model directory is its own snapshot: the file sits inside it.
+    let dir = if gguf.is_dir() { gguf } else { gguf.parent()? };
     let root = dir
         .ancestors()
         .find(|a| a.parent().and_then(|p| p.file_name()) == Some("snapshots".as_ref()))
@@ -6298,6 +6313,31 @@ mod tests {
         assert_eq!(at_root, Some(0.2));
         assert_eq!(beside, Some(0.3));
         assert_eq!(plain_parent, None);
+    }
+
+    /// A Hugging Face model directory is a local model only with its `config.json`, resolves to
+    /// itself with no tokenizer sidecar, and reads the `generation_config.json` inside it.
+    #[test]
+    fn a_model_directory_is_local_and_reads_its_own_generation_config() {
+        let base = sampling_dir("hfdir");
+        let model = base.join("models--org--repo/snapshots/c1");
+        std::fs::create_dir_all(&model).expect("snapshot dir");
+        let bare = is_local_hf_dir(&model);
+        std::fs::write(model.join("config.json"), b"{}").expect("config");
+        std::fs::write(model.join("tokenizer.json"), b"{}").expect("tokenizer");
+        std::fs::write(
+            model.join("generation_config.json"),
+            br#"{"temperature": 0.6}"#,
+        )
+        .expect("generation config");
+        let local = is_local_hf_dir(&model);
+        let resolved = resolve(model.to_str().unwrap(), &Config::default()).expect("resolve");
+        let temp = generation_config_sampling(&model).0;
+        std::fs::remove_dir_all(&base).expect("remove temp dir");
+        assert!(!bare, "a directory without config.json is not a model");
+        assert!(local);
+        assert_eq!(resolved, (model.clone(), None));
+        assert_eq!(temp, Some(0.6));
     }
 
     /// The load-time warning names every `general.sampling.*` key infr does not apply, and nothing

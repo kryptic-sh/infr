@@ -1,6 +1,7 @@
 # 31 — Model formats beyond GGUF
 
-**Status:** not started. This widens `B-SAFETENSORS-EXL3` (owner, 2026-11-26:
+**Status:** S1 done (unquantised safetensors directories for `qwen3`); S0 and
+S2–S7 not started. This widens `B-SAFETENSORS-EXL3` (owner, 2026-11-26:
 safetensors first, EXL3 after, and a plan plus a dependency policy before
 either) to the other formats models now ship in (owner, 2026-12-06: "we will
 need to add support for other formats as well"). Backlog entry
@@ -108,10 +109,24 @@ lands.
 2. **S1: the safetensors container, unquantised.** A Hugging Face directory for
    `qwen3` (and its smallest model), single and sharded files, the config and
    name tables, the tokenizer and chat template. Checked against llama.cpp's
-   conversion of the same directory.
+   conversion of the same directory. **Done.** The reader lives in `infr-gguf`
+   (`safetensors.rs` for the container, `hf/` for the directory, the config and
+   name table and the tokenizer) and builds the same `Gguf` value a GGUF file
+   does, each safetensors file mapped as one shard, so every consumer of `Gguf`
+   (the graph builders, the pager's disk tier, the weight watch) reads it
+   unchanged; `Gguf::open` takes the directory. Checked on `Qwen/Qwen3-0.6B`
+   (single file) and `Qwen/Qwen3-1.7B` (two shards) against unsloth's BF16 GGUFs
+   (`crates/infr-llama/tests/hf_safetensors.rs`): identical tensors (the norms,
+   which the converter widens to F32, value for value), metadata apart from a
+   listed set of provenance and unsloth-specific keys, token ids, rendered chat
+   prompts, and bit-identical CPU logits. Left for later: what `B-MODEL-FORMATS`
+   lists under S1.
 3. **S2: more archs and `infr pull` for directories.** Each arch infr has gets a
    config and name table, in the order people run them: `qwen35`, `gemma4`,
-   `llama`, `lfm3`, then the rest.
+   `llama`, `lfm3`, then the rest. A new row needs: its `config.json` keys, its
+   tensor-name table (and any converter transform, which the in-place reader
+   cannot apply yet: see `B-MODEL-FORMATS`), its pre-tokenizer check, and a pair
+   test like the qwen3 ones.
 4. **S3: FP8 block-scaled.** `Qwen/Qwen3.8-27B-FP8`, with the RDNA4 FP8 math
    from `B-RDNA4-NEW-MATH` where the hardware has it.
 5. **S4: NVFP4 / MXFP4 safetensors** onto the existing dtypes.

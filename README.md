@@ -30,7 +30,7 @@ backbone, entropy-bound denoise decode) runs end-to-end on CPU + Vulkan
 
 ```bash
 infr pull   <model-ref>        # org/repo[:quant] (HuggingFace) | path to a .gguf
-infr run    <model-ref> [msg]  # terminal chat (auto-pulls)
+infr run    <model-ref> [msg]  # terminal chat (auto-pulls); also a local HF model directory
 infr serve  <model-ref>        # OpenAI-compatible HTTP API
 infr bench / infr compare      # tok/s benchmarks vs llama.cpp
 ```
@@ -301,7 +301,13 @@ is indexed at [`docs/perf/`](docs/perf/README.md).
 
 ## Scope
 
-- **Format:** GGUF
+- **Format:** GGUF; and a Hugging Face model directory with unquantised
+  safetensors weights (F32, F16, BF16; one `model.safetensors` or a
+  `model.safetensors.index.json` shard set) for `qwen3`: `infr run <dir>` maps
+  its `config.json`, tensor names and tokenizer onto what llama.cpp's converter
+  would write, and reads the weights in place. Pickle weights
+  (`pytorch_model.bin` and the like) are refused. `infr pull` fetches GGUFs only
+  so far (plan 31, S2).
 - **Models:** Llama, Llama 4 (Scout — GPU by default via the paged expert cache,
   37 GB Q2_K on a 24 GB card; pure CPU under `--dev cpu`), SmolLM3, ERNIE 4.5
   (dense + MoE), Qwen2/2.5, Qwen3 (dense + MoE), Gemma 3, Gemma 4 (dense + E2B +
@@ -334,7 +340,7 @@ is indexed at [`docs/perf/`](docs/perf/README.md).
 server   axum + SSE  ->  OpenAI /v1
 chat     ChatModel        (autoregressive dense/MoE/qwen35; DiffusionGemma's block-diffusion loop)
 runtime  SeamModel        tensors, KV cache, command/descriptor management (the unified runner)
-loader   WeightSource     (Gguf; safetensors later)
+loader   WeightSource     (Gguf: a GGUF file, or a Hugging Face safetensors directory)
 compute  Backend          (Vulkan via ash + SPIR-V; native Metal via MSL; CPU reference)
 ```
 

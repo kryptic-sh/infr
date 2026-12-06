@@ -80,6 +80,12 @@ never done silently at load.
 
 ## Verification
 
+While a format is being built, it is worked on with small samples: synthetic
+files the tests write, and the smallest real model that uses the format (owner,
+2026-12-06). Once a format works, it is tested on bigger files too (larger
+models, many shards, the streaming tiers), as a separate step after the slice
+lands.
+
 - **Containers and name mapping:** the same model loaded from its safetensors
   and from llama.cpp's conversion of those safetensors gives identical tensors
   after mapping (bit for bit for unquantised weights), and identical logits on

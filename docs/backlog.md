@@ -26,12 +26,66 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### HANDOFF — Windows session → Linux session (2026-12-07)
+
+**Delete this entry once the Linux session has picked it up.** The Windows
+orchestrator session wrapped up so the owner could reboot the same box into
+Linux. Everything below was true at the wrap-up.
+
+- **Where the queue is.** Item 1 (`B-TUNABLE-KERNEL-SHAPES`): `gemm.cm8`
+  shipped; the rest is blocked or moved to `B-KERNEL-SHAPE-BUILDS`. Item 2 (plan
+  23): S1, S2, S3a, S3b and S3c1 are on `main`. **Next: plan 23 S3c2**
+  (attention and MLA at the GPU's declared precision), designed in plan 23's
+  S3c2 row and `B-EMULATION-S3B-GAPS`; then S3d (the gate wiring) and the
+  per-data-type offsets. Then queue items 3 to 5 (rope scaling) and 6 (EXL3).
+  `B-CI-PINS` shipped (actions pinned, Dependabot for actions,
+  `rust-toolchain.toml`, `rust-version` 1.98).
+- **How work is run (owner, 2026-12-06, also in the global agent rules):** at
+  most one write and one read sub-agent per repo; a fresh coder and a fresh
+  reviewer for every slice, the same pair across that slice's review rounds; no
+  worktrees, work in the main checkout; questions for the owner go to "Owner
+  decisions pending" above instead of blocking. The light gate must include
+  `RUSTDOCFLAGS="-D warnings" cargo doc` on the touched crates: S3c1's full gate
+  caught a public doc linking a private item that its light gate had skipped.
+- **CI owed.** The last push from Windows was not watched to completion (a
+  wrap-up does not wait): check the run for `main`'s tip before pushing the next
+  slice.
+- **Parked work on the remote:** `xtx-win/s6-pq2_0m-kv-parked` and
+  `xtx-win/coopmat-neg-zero-parked`, both described in `B-BONSAI-S6-PARKED` (the
+  gemma4 two-width Vulkan bug narrowed to the rotated Q/K path; the coopmat
+  negative-zero product). Both were bisected on the RX 7900 XTX under the AMD
+  Windows driver; under RADV re-measure before trusting the old figures.
+- **Other sessions.** office-infr (the Xe1 / MX550 box) owns Slice 14A
+  (`intel/nc-fa-min-head-rows`: `attn_nc_fa` honouring
+  `attn_flash.min_head_rows`, which routes short prompts at depth on every GPU
+  without f16 coopmat) and then plan 25 S0. It sends the 14A sha when pushed.
+  This session promised a Raphael iGPU A/B for 14A (gemma-3-1b pp8 / pp16 at 8k
+  and pp8 at 16k, `attn_flash.min_head_rows` 1 vs 64, interleaved, under
+  `agent-lock perf`, the exact cells are in 14A's commit). That was for the AMD
+  Windows driver; on Linux run it under RADV and keep the Windows-driver run
+  owed.
+- **This box under Linux** runs both GPUs on RADV: check `infr devices` for the
+  order before setting `INFR_DEV`; the device indexes may not match the Windows
+  ones (RX 7900 XTX was `Vulkan0`, the Raphael iGPU `Vulkan1`).
+- **Issues closed today:** #94 (wave64 GCN; the Pro VII still unconfirmed),
+  #100, #101 (incremental shader builds, now `B-SHADER-INCREMENTAL`), #109 (KV
+  tiers; plan 15 is the disk store), #124. #104 is to be closed with a summary
+  when EXL3 lands (plan 31, "When it is done").
+- **Comments posted upstream:** transformers PR #50853 (the LFM3 rope
+  discrepancy, `B-LFM3-ROPE-TRANSFORMERS`).
+
 ### Owner decisions pending
 
 The owner's rule (2026-12-06): a question that would block the session is
 recorded here instead, with the options and a recommendation, and work carries
 on with everything else. When the owner decides, the decision moves into the
 entry it concerns and the line here is deleted.
+
+- **Should `B108` (CPU decode attention at depth) get its own queue line?**
+  Today it rides with `B-BONSAI-CPU-OPT` at queue item 9, but it costs every
+  model on the CPU at depth, not only Bonsai. Options: leave it at item 9, or
+  give it its own line ahead of the Bonsai items. Recommended: its own line
+  after the rope items, since it is the widest CPU gap at depth.
 
 ### Priority queue (owner, 2026-12-06)
 

@@ -90,6 +90,9 @@ row, and `Op::LightningIndexer` reused where the math is the same.
 
 ### B-IMAGE-INPUT — image input on the seam, starting with Gemma 4 (owner, 2026-12-06)
 
+**The plan is `docs/plan/29-image-input.md`**, generic across projector
+families; what follows is the history and the Gemma 4 specifics it builds on.
+
 **Kind:** new feature. infr has no image input for any model: no `mmproj`
 loading, no vision encoder, no image parts in `infr serve`. The owner put it in
 the queue on 2026-12-06.

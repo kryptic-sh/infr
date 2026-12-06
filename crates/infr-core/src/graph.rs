@@ -93,6 +93,11 @@ pub enum MoeGating {
 /// wider on the HOST, before a kernel that would read past that array is ever dispatched.
 pub const HYPER_CONNECT_MAX_MULT: u32 = 8;
 
+/// Largest `block` [`Op::Hadamard`] accepts: a block is transformed whole in one workgroup's
+/// shared memory, and this many f32 fill the 16 KiB of it every Vulkan device must offer
+/// (`maxComputeSharedMemorySize`). [`check_hadamard`] refuses a wider block on the host.
+pub const HADAMARD_MAX_BLOCK: u32 = 4096;
+
 /// The two extra outputs [`Op::HyperConnectMix`] produces when it wraps a SUBLAYER, absent in the
 /// model-head form. One struct rather than two `Option` fields because llama.cpp's `build_hc_pre`
 /// writes both or neither: separate `Option`s would let a caller ask for a `comb` with no `post`,
@@ -921,6 +926,23 @@ pub enum Op {
         rows: u32,
         n: u32,
     },
+    /// Prism's `prism.hadamard` input transform (Bonsai 2): over `rows` rows of `n`, each row cut
+    /// into blocks of `block`, the unnormalized Sylvester-Walsh-Hadamard transform `H±` of every
+    /// block (entry `(i, j)` is `-1` where `i & j` has an odd number of bits set, else `1`), with
+    /// the length-`n` weight `signs` applied before it, `dst = H±·(signs ⊙ x)`, or when
+    /// `inverse` after it, `dst = signs ⊙ H±·x`. The normalizing `1/√block` is the caller's to
+    /// fold into `signs`. Computed as the butterfly: `log2(block)` stages, the pair stride
+    /// doubling from 1, each pair `(a, b)` becoming `(a + b, a - b)`, in that order on every
+    /// backend. `dst` may be `x`. Geometry is checked on the host by [`check_hadamard`].
+    Hadamard {
+        x: TensorId,
+        signs: TensorId,
+        dst: TensorId,
+        rows: u32,
+        n: u32,
+        block: u32,
+        inverse: bool,
+    },
     /// Position-dependent attention temperature, llama.cpp's `llm_graph_input_attn_temp`: row `r`
     /// of `x` sits at absolute position `p = pos + r` and is multiplied by
     ///
@@ -1404,6 +1426,7 @@ impl Op {
             Op::AddBias { .. } => "AddBias",
             Op::Scale { .. } => "Scale",
             Op::MulVec { .. } => "MulVec",
+            Op::Hadamard { .. } => "Hadamard",
             Op::AttnTemp { .. } => "AttnTemp",
             Op::Softcap { .. } => "Softcap",
             Op::Argmax { .. } => "Argmax",
@@ -1567,6 +1590,7 @@ impl Op {
             Op::AddBias { x, bias, dst, .. } => (vec![x, bias], vec![dst]),
             Op::Scale { x, dst, .. } => (vec![x], vec![dst]),
             Op::MulVec { x, vec: v, dst, .. } => (vec![x, v], vec![dst]),
+            Op::Hadamard { x, signs, dst, .. } => (vec![x, signs], vec![dst]),
             Op::AttnTemp { x, dst, .. } => (vec![x], vec![dst]),
             Op::Softcap { x, dst, .. } => (vec![x], vec![dst]),
             Op::Argmax { x, dst, .. } => (vec![x], vec![dst]),
@@ -1659,6 +1683,55 @@ impl Op {
             } => (vec![moe, shexp, gate], vec![dst]),
         }
     }
+}
+
+/// The host-side geometry check every backend runs before an [`Op::Hadamard`]: f32 operands, a
+/// power-of-two `block` of at most [`HADAMARD_MAX_BLOCK`] that divides `n`, `signs` holding `n`
+/// values, and `x` and `dst` holding `rows × n`.
+pub fn check_hadamard(g: &Graph, op: &Op) -> Result<(), String> {
+    let Op::Hadamard {
+        x,
+        signs,
+        dst,
+        rows,
+        n,
+        block,
+        ..
+    } = *op
+    else {
+        return Err(format!("check_hadamard: got {}", op.kind()));
+    };
+    if !block.is_power_of_two() || block > HADAMARD_MAX_BLOCK {
+        return Err(format!(
+            "Op::Hadamard: block {block} is not a power of two of at most {HADAMARD_MAX_BLOCK}"
+        ));
+    }
+    if n == 0 || !n.is_multiple_of(block) {
+        return Err(format!(
+            "Op::Hadamard: block {block} does not divide the row width {n}"
+        ));
+    }
+    let total = u64::from(rows) * u64::from(n);
+    for (what, t, want) in [
+        ("x", x, total),
+        ("signs", signs, u64::from(n)),
+        ("dst", dst, total),
+    ] {
+        let d = g.desc(t);
+        if d.dtype != crate::DType::F32 {
+            return Err(format!(
+                "Op::Hadamard: {what} must be F32, got {:?}",
+                d.dtype
+            ));
+        }
+        if (d.numel() as u64) < want {
+            return Err(format!(
+                "Op::Hadamard: {what} holds {} values, short of {want}",
+                d.numel()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The host-side geometry check every backend runs before an [`Op::GatherRows`]: dtypes, the
@@ -2388,6 +2461,15 @@ mod tests {
                 rows: _,
                 n: _,
             } => vec![x, vec, dst],
+            Op::Hadamard {
+                x,
+                signs,
+                dst,
+                rows: _,
+                n: _,
+                block: _,
+                inverse: _,
+            } => vec![x, signs, dst],
             Op::AttnTemp {
                 x,
                 dst,
@@ -2832,6 +2914,15 @@ mod tests {
                 dst: t(),
                 rows: 0,
                 n: 0,
+            },
+            Op::Hadamard {
+                x: t(),
+                signs: t(),
+                dst: t(),
+                rows: 0,
+                n: 0,
+                block: 0,
+                inverse: false,
             },
             Op::AttnTemp {
                 x: t(),
@@ -3380,5 +3471,47 @@ mod tests {
 
         // A clone with an already-filled cache carries the same set (byte-identical semantics).
         assert_eq!(g.clone().in_place_inputs(), &want);
+    }
+
+    /// `check_hadamard` takes a good geometry, in place too, and refuses each bad one by name.
+    #[test]
+    fn a_bad_hadamard_geometry_is_refused() {
+        let mut g = Graph::new();
+        let f32d = |n| crate::tensor::TensorDesc::new(vec![n], crate::DType::F32);
+        let x = g.input(f32d(3 * 64));
+        let signs = g.weight(f32d(64));
+        let short = g.weight(f32d(32));
+        let dst = g.internal(f32d(3 * 64));
+        let op = |x, signs, dst, n, block| Op::Hadamard {
+            x,
+            signs,
+            dst,
+            rows: 3,
+            n,
+            block,
+            inverse: false,
+        };
+        assert_eq!(check_hadamard(&g, &op(x, signs, dst, 64, 16)), Ok(()));
+        assert_eq!(check_hadamard(&g, &op(x, signs, x, 64, 64)), Ok(()));
+        for (bad, want) in [
+            (op(x, signs, dst, 64, 12), "not a power of two"),
+            (op(x, signs, dst, 64, 0), "not a power of two"),
+            (
+                op(
+                    x,
+                    signs,
+                    dst,
+                    2 * HADAMARD_MAX_BLOCK,
+                    2 * HADAMARD_MAX_BLOCK,
+                ),
+                "not a power of two",
+            ),
+            (op(x, signs, dst, 48, 32), "does not divide"),
+            (op(x, short, dst, 64, 16), "signs holds 32"),
+            (op(x, signs, short, 64, 16), "dst holds 32"),
+        ] {
+            let err = check_hadamard(&g, &bad).expect_err(want);
+            assert!(err.contains(want), "{err:?} does not say {want:?}");
+        }
     }
 }

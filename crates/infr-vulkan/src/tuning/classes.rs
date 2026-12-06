@@ -85,6 +85,7 @@ pub(crate) static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("gemm_proj", C4),
     ("gemm_proj_warp", C4),
     ("gemm_warp", C4),
+    ("hadamard", C5b),
     ("head_gate", C5a),
     ("hyper_mix", C5a),
     ("hyper_post", C5a),

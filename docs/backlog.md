@@ -63,23 +63,25 @@ what the fork has and infr does not, in slices.
   no mapping in `infr-gguf`'s type table, read 2026-12-06): `Q1_0` (41, also
   upstream), `PQ2_0` (142), `PTQ1_0` (143), `PQ1_0` (144) and the KV-only
   `PQ2_0M` (145). A file in any of them is refused on load.
-- **`prism.hadamard` beyond plan 28 S2a** (S2a runs it on `qwen35`):
-  - **No tolerance row** for Ternary-Bonsai-2-2B yet; its Vulkan run (RX 7900
-    XTX) was only held to the fork's logits
-    (`gpu_prefill_matches_llama_debug_dump`), and the synthetic fold to the CPU
-    (`qwen35_hadamard_folded_vulkan_matches_cpu`). Metal was not run, on any
-    model.
-  - **Dense transform, not a fast-WHT op.** `crate::hadamard::HadamardOps`
-    applies `H` as an `Op::Linear` with a 512×512 f32 ±1 weight, as the fork
-    does (`llama_mul_mat_hadamard`). That is 512 multiply-adds per element where
-    a butterfly needs 9: on the 2B about 6.3M per token per layer against about
-    59M for the layer's own weights (arithmetic from the shapes, not measured).
-    Not measured on any device; a native op is the follow-up if it shows.
+- **`prism.hadamard` beyond plan 28 S2b** (S2a and S2b run it on `qwen35`, with
+  tolerance rows for Ternary-Bonsai-2-2B and the `Op::Hadamard` butterfly):
+  - **Metal never ran it.** `hadamard_f32` (`elementwise_norms.metal`) was
+    written beside the Vulkan kernel and not compiled or run on this Windows
+    box; macOS CI compiles the library. No Metal run of a Bonsai 2 model, or of
+    `Op::Hadamard` against the CPU, exists.
+  - **Decode still loses 6-8% to the transform** on the RX 7900 XTX: tg128 385.7
+    t/s with `Op::Hadamard` against 418.7 with the transform removed (wrong
+    output), and 295.6 against 314.1 at depth 16384; prefill is within 1-4%
+    (plan 28 S2b has the table). Each folded input is one more dispatch (up to
+    one per `Site` per layer, plus the head's and the embedding's inverse).
+    Fusing the signs and butterfly into the op that writes the activation (the
+    RMSNorm before `attn_*`/`ffn_*`, the gated activation before `ffn_down`)
+    would remove them; not tried.
   - **`gdn_v_grouped` regrouping is one `Op::CopyStrided` per key head per value
     head of a group** (`HadamardOps::forward_grouped`), so `nk·rep` ops per
     DeltaNet layer (48 on a 48-value-head, 16-key-head model). Not measured; a
-    single permute op (or folding it into the transform op above) is the fix if
-    it shows.
+    single permute op (or folding it into `Op::Hadamard` as an input
+    permutation) is the fix if it shows.
   - **Refused, not wired:** every arch but `qwen35` (the fork also allows
     `llama`, `qwen3`, `qwen3moe`, `qwen35moe`, `qwen3next`, `gemma4`), folded
     expert weights (`*_exps`, `*_shexp`: `ffn_down_exps` reads an activation

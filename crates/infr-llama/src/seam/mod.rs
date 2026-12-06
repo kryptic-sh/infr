@@ -7045,8 +7045,15 @@ pub struct GreedyTail {
     /// the last of `ids`; otherwise it ran the length it was asked for.
     pub natural_stop: bool,
     /// The logits after `prompt ++ ids`: one more per-token step on the same session, which feeds
-    /// the last sampled token and attends over every KV row the generation wrote.
+    /// the last sampled token and attends over every KV row the generation wrote; unless
+    /// [`Self::resumed_at_boundary`].
     pub row: Vec<f32>,
+    /// The step after the generation resumed from the prefill-boundary snapshot of the recurrent
+    /// state and fed the generation again, so [`Self::row`] does not read what the generation
+    /// left. Only a recurrent model's generation that ended on an end token does this: a chain
+    /// runs every one of its steps on the device, past such a stop, and the session then
+    /// declines the state the chain left for the snapshot the decode loop took at its start.
+    pub resumed_at_boundary: bool,
     /// Which data type each phase of the generation and the step after it computed in:
     /// `docs/gpu-tolerance.md`, "The op-math report".
     pub op_math: infr_core::op_math::OpMathReport,
@@ -7117,8 +7124,14 @@ pub(crate) fn greedy_tail_vulkan(
         None,
         None,
     )?;
-    // A step that re-prefilled would score a prefill, not the KV the generation wrote.
-    if (tail.n_cached, tail.n_prompt) != (seq.len() - 1, 1) {
+    // A step that re-prefilled would score a prefill, not the KV the generation wrote. The one
+    // re-prefill allowed is a recurrent model's resume from the prefill boundary (every prompt
+    // token but the last) after a generation that ended on an end token.
+    let boundary = prompt.len().saturating_sub(1);
+    let resumed_at_boundary = cfg.has_recurrent_state()
+        && stats.natural_stop
+        && (tail.n_cached, tail.n_prompt) == (boundary, seq.len() - boundary);
+    if !resumed_at_boundary && (tail.n_cached, tail.n_prompt) != (seq.len() - 1, 1) {
         return Err(anyhow!(
             "the step after the generation reused {} of {} tokens and fed {}, not exactly the last \
              sampled one",
@@ -7142,6 +7155,7 @@ pub(crate) fn greedy_tail_vulkan(
         recordings,
         natural_stop: stats.natural_stop,
         row,
+        resumed_at_boundary,
         op_math: vk.op_math(),
     })
 }

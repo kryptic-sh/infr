@@ -14,10 +14,11 @@
 //! (`src/llama-graph.cpp`) apply them. Every refusal there is a refusal here, plus the ones infr
 //! adds for what its graph does not wire.
 //!
-//! The graph applies `H` as a dense `block × block` matmul over the input viewed as rows of one
-//! block, as the reference does, with the ±1 matrix as the weight and the `1/√block` scale folded
-//! into the sign vector: `H·(D·x) = H±·((D/√block)·x)`. The ±1 entries are exact in every weight
-//! format a backend may convert an f32 weight to.
+//! The graph applies the signs and `H` in one [`Op::Hadamard`], the unnormalized ±1 transform's
+//! butterfly, with the `1/√block` scale folded into the sign vector:
+//! `H·(D·x) = H±·((D/√block)·x)`. The reference multiplies by the dense `block × block` matrix
+//! instead (`llama_mul_mat_hadamard`); the two differ in rounding only, and the op's tests hold
+//! it to that dense product.
 
 use anyhow::{anyhow, bail, ensure, Result};
 use infr_core::graph::{Graph, Op};
@@ -148,6 +149,13 @@ impl PrismHadamard {
         ensure!(
             block != 0 && block.is_power_of_two() && block <= u64::from(u32::MAX),
             "invalid prism.hadamard.block_size: {block}"
+        );
+        // infr-only: the transform op holds a whole block in a workgroup's shared memory.
+        let max = infr_core::graph::HADAMARD_MAX_BLOCK;
+        ensure!(
+            block <= u64::from(max),
+            "unsupported prism.hadamard.block_size {block}: infr's transform takes blocks of at \
+             most {max}"
         );
         let block = block as usize;
         let transform = req_str("transform")?;
@@ -392,19 +400,12 @@ impl PrismHadamard {
             None => vec![scale; width],
         }
     }
-
-    /// The unnormalized Sylvester-Walsh-Hadamard matrix of order `block`, row-major: entry
-    /// `(r, c)` is `-1` when `r & c` has odd parity, else `1` (symmetric).
-    pub(crate) fn pm1_matrix(&self) -> Vec<f32> {
-        sylvester_pm1(self.block)
-    }
 }
 
-/// One graph's handles for the transform: the ±1 matrix and scaled sign vectors (weights), and
-/// the two scratch activations it works through.
+/// One graph's handles for the transform: the scaled sign vectors (weights), and the scratch
+/// activation a forward transform writes.
 #[derive(Clone, Debug)]
 pub(crate) struct HadamardOps {
-    pub mat: TensorId,
     pub block: usize,
     /// The scaled sign vector per input width, in [`PrismHadamard::widths`] order.
     pub signs: Vec<(usize, TensorId)>,
@@ -412,8 +413,6 @@ pub(crate) struct HadamardOps {
     pub latent_embd: bool,
     /// [`PrismHadamard::head`]: the output head reads a transformed input.
     pub head: bool,
-    /// Holds the signed input before the matmul (or the matmul before the signs, inverting).
-    pub tmp: TensorId,
     /// Holds a forward transform's result.
     pub out: TensorId,
 }
@@ -427,16 +426,24 @@ impl HadamardOps {
             .1
     }
 
-    /// `H±·x` over `rows × width` viewed as rows of one block, into `dst`.
-    fn blocks(&self, g: &mut Graph, x: TensorId, dst: TensorId, rows: usize, width: usize) {
-        g.push(Op::Linear {
+    /// The one op of a transform of `rows` rows of `width` from `x` into `dst`.
+    fn push(
+        &self,
+        g: &mut Graph,
+        x: TensorId,
+        dst: TensorId,
+        rows: usize,
+        width: usize,
+        inverse: bool,
+    ) {
+        g.push(Op::Hadamard {
             x,
-            weight: self.mat,
+            signs: self.signs(width),
             dst,
-            m: (rows * width / self.block) as u32,
-            in_f: self.block as u32,
-            out_f: self.block as u32,
-            w_off: 0,
+            rows: rows as u32,
+            n: width as u32,
+            block: self.block as u32,
+            inverse,
         });
     }
 
@@ -449,14 +456,7 @@ impl HadamardOps {
         rows: usize,
         width: usize,
     ) -> TensorId {
-        g.push(Op::MulVec {
-            x,
-            vec: self.signs(width),
-            dst: self.tmp,
-            rows: rows as u32,
-            n: width as u32,
-        });
-        self.blocks(g, self.tmp, self.out, rows, width);
+        self.push(g, x, self.out, rows, width, false);
         self.out
     }
 
@@ -497,19 +497,14 @@ impl HadamardOps {
         rows: usize,
         width: usize,
     ) {
-        self.blocks(g, x, self.tmp, rows, width);
-        g.push(Op::MulVec {
-            x: self.tmp,
-            vec: self.signs(width),
-            dst,
-            rows: rows as u32,
-            n: width as u32,
-        });
+        self.push(g, x, dst, rows, width, true);
     }
 }
 
-/// The unnormalized Sylvester-Walsh-Hadamard matrix of order `n` (see
-/// [`PrismHadamard::pm1_matrix`]).
+/// The unnormalized Sylvester-Walsh-Hadamard matrix of order `n`, row-major: entry `(r, c)` is
+/// `-1` when `r & c` has odd parity, else `1` (symmetric). The dense matrix the reference
+/// multiplies by, which the tests hold the butterfly to.
+#[cfg(test)]
 pub(crate) fn sylvester_pm1(n: usize) -> Vec<f32> {
     (0..n * n)
         .map(|i| {
@@ -524,7 +519,7 @@ pub(crate) fn sylvester_pm1(n: usize) -> Vec<f32> {
 
 /// The normalized fast Walsh-Hadamard transform of every `block`-wide block of `x`, in place: the
 /// butterfly form of multiplying each block by [`sylvester_pm1`]`(block) / √block`. What the tests
-/// fold weights with, independent of the dense matmul the graph runs.
+/// fold weights with, written apart from the backends' `Op::Hadamard` kernels.
 #[cfg(test)]
 pub(crate) fn fwht_blocks(x: &mut [f32], block: usize) {
     assert!(block.is_power_of_two() && x.len().is_multiple_of(block));

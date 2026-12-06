@@ -812,7 +812,15 @@ left behind, which the chain itself never hands back.
   at that position bit for bit.** One device compared with itself: no tolerance,
   no table row, and a tuning change that moves the arithmetic moves all three
   alike. This is the part that replaces what the hashes covered and the forced
-  runs do not.
+  runs do not. One tail row is not compared: a recurrent model's (qwen35's
+  DeltaNet layers) after a chained generation that ended on an end token. The
+  chain ran its remaining steps on the device past that stop, so the session
+  declines the state it left and the step after it resumes from the snapshot at
+  the prefill boundary, feeding the generation again
+  (`GreedyTail::resumed_at_boundary`). That row reads nothing the generation
+  left; the check names it in what it did not exercise, and any other reuse the
+  step reports is still an error. On the RX 7900 XTX, Ternary-Bonsai-2-2B's
+  prompt 2 stops so in every configuration and its prompt 1 in two of three.
 - **The production tokens are the reference's outside near ties.** The CPU
   reference is forced along the tokens the GPU chose, with the configuration's
   KV format, so both see the same context at every step. Wherever the
@@ -1418,12 +1426,38 @@ each worst value. Two things stand beside them:
   wants whole 128-element groups) and measures exactly what `gpu` does on every
   device. That configuration is no gated class.
 
+**Ternary-Bonsai-2-2B's rows were set 2026-12-06**, Float, Int8 and KvQ8, for
+the `Q2_0` file of Prism's `prism.hadamard` contract on `qwen35`
+(`crate::hadamard`), from `measure_gpu_tolerance` at the prompts' own ends,
+native lanes, tuning rows on, every configuration of the three classes, on
+Windows, AMD proprietary driver 2.0.353, `main` at `9dd0e102` with the transform
+as `Op::Hadamard` (plan 28 S2b): `Vulkan0` RX 7900 XTX at its defaults and with
+`INFR_NO_COOPMAT=1`, and `Vulkan1` the integrated GPU (RDNA2). The measurement
+computes its CPU reference afresh and does not read the reference cache. Each
+row's comment in `TABLE` names the device and configuration behind each worst
+value. Its Float steady worst KL is 9.2e-6 (the RX 7900 XTX at its defaults,
+`gpu-float`) and its Int8 one 2.9e-3 (the same device, `gpu`, prompt 1), where
+the integrated GPU measures 1.2e-3. The same runs with the transform as the
+dense `Op::Linear` it replaced measured an Int8 worst of 1.7e-2 (the RX 7900 XTX
+with `INFR_NO_COOPMAT=1`) and 1.2e-2 (the integrated GPU), so the butterfly took
+most of the Int8 distance away on those two. The gate
+(`gpu_seam_tolerance_bonsai2`) then passed on the RX 7900 XTX with the reference
+cache `refresh` and on the integrated GPU with it `on`.
+
+One planted bug was run against the rows, on the RX 7900 XTX: the first entry of
+every scaled sign vector negated in the GPU upload only (the runner's
+`prism.hadamard` upload, on a backend not named `cpu`), so the CPU reference
+stays right. Every configuration failed. The thinnest crossing was Int8's
+prompt-0 prefill KL (3.66e-2 against 5.9e-3, 6.2x), with its decode KL at 0.152;
+Float's prefill KL was 3.72e-2 against 1.9e-5 and KvQ8's 3.69e-2 against 1.5e-4.
+
 Qwen3-1.7B has no planted-bug test of its own: it is the architecture of
 Qwen3-0.6B, which `gpu_planted_qwen3` covers. `gpu_planted_llama32` is the llama
 architecture's ("Mutations"), run on the Intel iGPU so far.
 
-For every row but Qwen3-0.6B's, gemma-3's and the synthetic MoE's, the gap is
-unmeasured: the tolerances are set from legitimate runs only.
+For every row but Qwen3-0.6B's, gemma-3's, the synthetic MoE's and
+Ternary-Bonsai-2-2B's (one planted bug, above), the gap is unmeasured: the
+tolerances are set from legitimate runs only.
 
 **No ratchet.** A row may be loosened only by its owner, with the measurement
 that needs it (device, driver, configuration, the run's printed values) and the

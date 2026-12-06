@@ -637,6 +637,7 @@ fn main() {
         ("add", "add", &[]),
         ("add_bias", "add_bias", &[]),
         ("mul_vec", "mul_vec", &[]),
+        ("hadamard", "hadamard", &[]),
         ("attn_temp", "attn_temp", &[]),
         ("moe_shared_expert_add", "moe_shared_expert_add", &[]),
         ("add_scaled", "add_scaled", &[]),

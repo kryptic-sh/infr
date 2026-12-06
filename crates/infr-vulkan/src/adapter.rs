@@ -2039,6 +2039,26 @@ fn lower_op(
             rows,
             n,
         } => rec.mul_vec(r(*x)?, r(*vec)?, r(*dst)?, *rows as usize, *n as usize),
+        Op::Hadamard {
+            x,
+            signs,
+            dst,
+            rows,
+            n,
+            block,
+            inverse,
+        } => {
+            infr_core::graph::check_hadamard(graph, op).map_err(|e| be(format!("vulkan {e}")))?;
+            rec.hadamard(
+                r(*x)?,
+                r(*signs)?,
+                r(*dst)?,
+                *rows as usize,
+                *n as usize,
+                *block as usize,
+                *inverse,
+            )?;
+        }
         Op::AttnTemp {
             x,
             dst,

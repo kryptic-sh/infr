@@ -12821,6 +12821,44 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Prism's block Walsh-Hadamard transform over `rows` rows of `n` (`Op::Hadamard`, whose
+    /// geometry `infr_core::graph::check_hadamard` has checked); in place allowed (`x` may equal
+    /// `y`). Refuses a block count past the shader's `uint` index rather than truncating it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hadamard(
+        &self,
+        x: &dyn Buffer,
+        signs: &dyn Buffer,
+        y: &dyn Buffer,
+        rows: usize,
+        n: usize,
+        block: usize,
+        inverse: bool,
+    ) -> Result<()> {
+        let Some(blocks) = (rows * n / block).try_into().ok() else {
+            return Err(be(format!(
+                "hadamard: {rows} rows of {n} in blocks of {block} exceed hadamard.comp's u32 \
+                 block index"
+            )));
+        };
+        let k = self
+            .be
+            .kernel("hadamard", crate::gemm::hadamard_spv(), 3, 16);
+        let mut pc = Vec::with_capacity(16);
+        for w in [n as u32, block as u32, u32::from(inverse), blocks] {
+            pc.extend_from_slice(&w.to_ne_bytes());
+        }
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(x), Self::vkb(signs), Self::vkb(y)],
+            1,
+            &pc,
+            blocks,
+        );
+        Ok(())
+    }
+
     /// Position-dependent attention temperature over `rows` rows of `n` (`Op::AttnTemp`); in
     /// place allowed (`x` may equal `y`). Refuses an element count past the shader's `uint`
     /// index rather than truncating it.
@@ -14311,6 +14349,9 @@ mod tests {
         const UNITS: usize = 5;
         // `linear_f32_mo` outputs.
         const N_MO: usize = 4 * 10 + 3;
+        // `hadamard`: one workgroup per block, two blocks per row.
+        const HAD_BLOCK: usize = 64;
+        const HAD_N: usize = 2 * HAD_BLOCK;
         // `deltanet_gates_seq` runs one thread per (row, value head) in 256-wide workgroups.
         const DN_ROWS: usize = 3 * 256 / 4 + 1;
         // Sentinel bytes after every buffer's declared size.
@@ -14353,6 +14394,14 @@ mod tests {
                 "mul_vec",
                 vec![f(N), f(W), f(N)],
                 Box::new(|r, b| r.mul_vec(b[0], b[1], b[2], ROWS, W)),
+            ),
+            (
+                "hadamard",
+                vec![f(ROWS * HAD_N), f(HAD_N), f(ROWS * HAD_N)],
+                Box::new(|r, b| {
+                    r.hadamard(b[0], b[1], b[2], ROWS, HAD_N, HAD_BLOCK, true)
+                        .unwrap()
+                }),
             ),
             (
                 "attn_temp",

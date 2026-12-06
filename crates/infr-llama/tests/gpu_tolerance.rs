@@ -1038,6 +1038,12 @@ fn gpu_seam_tolerance_qwen35() {
 }
 
 #[test]
+#[ignore = "needs Ternary-Bonsai-2-2B Q2_0 and a Vulkan GPU"]
+fn gpu_seam_tolerance_bonsai2() {
+    forced::gate("bonsai2-2b");
+}
+
+#[test]
 #[ignore = "needs LFM3-1.7B Q4_K_M and F16 and a Vulkan GPU"]
 fn gpu_seam_tolerance_lfm3() {
     forced::gate("lfm3-q4");

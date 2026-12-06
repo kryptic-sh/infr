@@ -33,6 +33,45 @@ kernel void mul_vec_f32(device const float* x    [[buffer(0)]],
     if (gid < p.total) dst[gid] = x[gid] * vec_[gid % p.n];
 }
 
+// Prism's block Walsh-Hadamard transform (Op::Hadamard): one 256-thread threadgroup per
+// `block`-wide block, held whole in threadgroup memory. Forward: dst = H±·(signs ⊙ x); inverse:
+// dst = signs ⊙ H±·x. The butterfly runs the stages and pairs in the order the op's doc fixes
+// (the CPU backend's bits). The block is read before any of it is written, so dst may be x.
+// HADAMARD_MAX_BLOCK is infr_core::graph::HADAMARD_MAX_BLOCK; the host refuses a wider block.
+#define HADAMARD_MAX_BLOCK 4096
+struct HadamardParams { uint n; uint block; uint inverse; uint blocks; };
+kernel void hadamard_f32(device const float* x     [[buffer(0)]],
+                         device const float* signs [[buffer(1)]],
+                         device float*       dst   [[buffer(2)]],
+                         constant HadamardParams& p [[buffer(3)]],
+                         uint tid [[thread_position_in_threadgroup]],
+                         uint blk [[threadgroup_position_in_grid]]) {
+    threadgroup float s[HADAMARD_MAX_BLOCK];
+    if (blk >= p.blocks) return;
+    uint base = blk * p.block;
+    uint col = (blk % (p.n / p.block)) * p.block;
+    for (uint i = tid; i < p.block; i += 256u) {
+        float v = x[base + i];
+        s[i] = p.inverse != 0u ? v : v * signs[col + i];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint half_block = p.block / 2u;
+    for (uint len = 1u; len < p.block; len *= 2u) {
+        for (uint t = tid; t < half_block; t += 256u) {
+            uint i = (t / len) * 2u * len + t % len;
+            float a = s[i];
+            float b = s[i + len];
+            s[i] = a + b;
+            s[i + len] = a - b;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    for (uint i = tid; i < p.block; i += 256u) {
+        float v = s[i];
+        dst[base + i] = p.inverse != 0u ? v * signs[col + i] : v;
+    }
+}
+
 // Position-dependent attention temperature (Op::AttnTemp, llama.cpp's llm_graph_input_attn_temp):
 // dst[r, c] = x[r, c] * (ln(floor((pos + r + offset) / floor_scale) + 1) * scale + 1) over
 // `total = rows*n` elements. The quotient is an integer division (see the op's doc); a quotient

@@ -285,6 +285,7 @@ pub(crate) fn static_walk_live_positions(
             | Op::AddBias { .. }
             | Op::Scale { .. }
             | Op::MulVec { .. }
+            | Op::Hadamard { .. }
             | Op::Softcap { .. }
             | Op::Argmax { .. }
             | Op::ArgmaxProb { .. }

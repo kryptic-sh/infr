@@ -160,6 +160,12 @@ use PathClass::{Float, FloatNoCoopmat, Int8, KvQ8};
 /// (Xe-LP). The comment above each row says which device and configuration set each worst
 /// value.
 ///
+/// **Ternary-Bonsai-2-2B's rows, 2026-12-06**, from `measure_gpu_tolerance` at the prompts' own
+/// ends, native lanes, tuning rows on, every configuration of the three classes, on Windows, AMD
+/// proprietary driver 2.0.353, `main` at `9dd0e102` with `Op::Hadamard` (plan 28 S2b): `Vulkan0`
+/// RX 7900 XTX at its defaults and with `INFR_NO_COOPMAT=1`, and `Vulkan1` the integrated GPU
+/// (RDNA2). The comment above each row says which device and configuration set each worst value.
+///
 /// **How each value was set**, separately for the first rows and for the rest, from the worst
 /// legitimate value over every device, configuration, prompt and phase: KL max and mean times 2;
 /// the top-k cosine's distance from 1 times 2 (floored at 0.01 where a row has no usable cosine);
@@ -371,6 +377,41 @@ pub const TABLE: &[Entry] = &[
         Int8,
         t(2.0e-2, 1.9e-3, 0.9836, 2.7e-2, 1.00, 3),
         t(2.0e-2, 9.1e-3, 0.9836, 5.4e-2, 1.00, 3),
+    ),
+    // Ternary-Bonsai-2-2B, Prism's `prism.hadamard` contract on `qwen35` (`crate::hadamard`).
+    // From position 2 on: KL 9.154e-6, mean 7.16e-7, cosine 0.999991 and logit deviation
+    // 6.056e-4 (RX 7900 XTX at its defaults, `gpu-float`, prompt 2, prefill), no top-1 miss and
+    // nothing ranked above the reference's choice. The first rows measure less (KL 5.5e-7) and
+    // take the steady bound.
+    row(
+        "Ternary-Bonsai-2-2B-Q2_0.gguf",
+        Float,
+        t(1.9e-5, 1.5e-6, 0.9999, 9.1e-4, 0.25, 1),
+        t(1.9e-5, 1.5e-6, 0.9999, 9.1e-4, 0.25, 1),
+    ),
+    // From position 2 on: KL 2.943e-3 (RX 7900 XTX at its defaults, `gpu`, prompt 1, prefill),
+    // mean 1.68e-4 and cosine 0.998246 (the same device, `gpu-ub32`, prompts 1 and 2, prefill),
+    // logit deviation 8.383e-3 (the integrated RDNA2 GPU, `gpu`, prompt 2, decode), one token at
+    // most ranked above the reference's choice, and the widest top-1 miss at a 0.042-nat margin
+    // (RX 7900 XTX at its defaults, `gpu-ub32`, prompt 2, prefill), under the 1-nat floor. The
+    // first rows measure less (KL 3.2e-4, mean 1.95e-4, RX 7900 XTX at its defaults) and take
+    // the steady bound.
+    row(
+        "Ternary-Bonsai-2-2B-Q2_0.gguf",
+        Int8,
+        t(5.9e-3, 3.4e-4, 0.9964, 1.3e-2, 1.00, 3),
+        t(5.9e-3, 3.4e-4, 0.9964, 1.3e-2, 1.00, 3),
+    ),
+    // From position 2 on: KL 7.295e-5 (RX 7900 XTX with `INFR_NO_COOPMAT=1`, prompt 2, prefill),
+    // mean 5.93e-6 and cosine 0.999958 (the same device at its defaults, prompt 2, prefill),
+    // logit deviation 1.791e-3 (the same device with `INFR_NO_COOPMAT=1`, prompt 2, decode), no
+    // top-1 miss and nothing ranked above the reference's choice. The first rows measure less
+    // (KL 3.0e-6) and take the steady bound.
+    row(
+        "Ternary-Bonsai-2-2B-Q2_0.gguf",
+        KvQ8,
+        t(1.5e-4, 1.2e-5, 0.9999, 2.7e-3, 1.00, 1),
+        t(1.5e-4, 1.2e-5, 0.9999, 2.7e-3, 1.00, 1),
     ),
     row(
         "synthetic-f16",

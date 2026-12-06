@@ -3319,6 +3319,13 @@ pub(crate) fn mul_vec_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
+/// SPIR-V for Prism's block Walsh-Hadamard transform (`Op::Hadamard`).
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+pub(crate) fn hadamard_spv() -> &'static [u32] {
+    const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hadamard.spv"));
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    S.get_or_init(|| spv_words(BYTES))
+}
 /// SPIR-V for the position-dependent attention temperature (`Op::AttnTemp`).
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn attn_temp_spv() -> &'static [u32] {

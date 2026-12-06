@@ -37,6 +37,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `deltanet.prefill_mode=serial`, `INFR_NO_DN_SPLIT` is `chunked` and
   `INFR_DN_CHUNK_SCAN` is `chunked_split`, set through `INFR_TUNE` or
   `[kernels.vulkan.tune]`.
+- **`infr_core::graph::Op` has a new variant, `Op::Hadamard`**: Prism's block
+  Walsh-Hadamard transform with its sign vector, forward or inverse, which the
+  CPU, Vulkan and Metal backends run. Its geometry is checked on the host by the
+  new `infr_core::graph::check_hadamard`, and its block is at most the new
+  `infr_core::graph::HADAMARD_MAX_BLOCK`. A `match` over `Op` must handle it.
+- **`infr_llama::seam::GreedyTail` has a new public field,
+  `resumed_at_boundary`**: set where the step after a generation resumed a
+  recurrent model from its prefill-boundary snapshot, so `row` reads nothing the
+  generation left. A struct literal of `GreedyTail` must set it.
 - **Removed `kernels.vulkan.mmv_fuse_quant` (`INFR_MMV_FUSE_QUANT`)**: the
   one-row int8 decode GEMV's fused activation quantization is the tuning
   parameter `mmv_mw.fuse_quant` (default `false`). Set
@@ -196,7 +205,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   refuses is refused, and so is the contract on any arch but `qwen35`, a folded
   weight infr's graph does not transform the input of (routed or shared experts,
   the MTP draft head), a fold that covers only some of the weights reading one
-  activation, and the MTP head of such a model.
+  activation, and the MTP head of such a model. The transform runs as one
+  `Op::Hadamard` per folded input, the butterfly rather than the dense
+  `block × block` matmul the fork uses, so a block wider than
+  `HADAMARD_MAX_BLOCK` is refused too. Against the dense form on the RX 7900
+  XTX, Ternary-Bonsai-2-2B `Q2_0` runs pp512 at 10387 t/s (from 6313), tg128 at
+  385.7 (from 350.8), pp512 at depth 16384 at 6852 (from 4836) and tg128 there
+  at 295.6 (from 277.7). The GPU tolerance gate holds that file to the CPU
+  reference too: `TABLE` has Float, Int8 and KvQ8 rows for
+  `Ternary-Bonsai-2-2B-Q2_0.gguf`, scored by `gpu_seam_tolerance_bonsai2` and by
+  `infr tune check` on that file.
 - **Exposed 13 Vulkan kernel-shape and dispatch-threshold tuning parameters
   (`B-TUNABLE-KERNEL-SHAPES`, Slice 1)**:
   - `gemm_warp.{bm32_max_m, bm16_max_m, wide_min_grid, wide_tile, direct_a}`
@@ -1375,6 +1393,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The GPU tolerance gate's greedy check no longer errors on a recurrent model
+  (`qwen35`) whose chained generation ends on an end token.** Such a chain runs
+  its remaining steps on the device past the stop, so the session resumes the
+  next step from the prefill-boundary snapshot by design, and
+  `SeamModel::greedy_tail_vulkan` refused that as a re-prefill, failing the gate
+  on a device that chains (Ternary-Bonsai-2-2B on the RX 7900 XTX). It now
+  accepts exactly that resume, and the check names the tail row it then cannot
+  compare in what it did not exercise; any other reuse is still an error.
 - **`infr-gguf` refuses a file whose tensor offsets do not match their computed
   sizes**, by gguf.cpp's rule: tensors in header order, each starting where the
   one before it ends, padded to `general.alignment`, the first at offset 0; and

@@ -1476,13 +1476,10 @@ pub(crate) fn generate_dense_backend_bound(
                     wspecs.push((DType::F32, row.len()));
                 }
             }
-            // Prism `prism.hadamard`: the ±1 transform matrix, then one scaled sign vector per
-            // transformed input width (`crate::hadamard`, and the matching `hadamard` handles in
-            // `build`).
+            // Prism `prism.hadamard`: one scaled sign vector per transformed input width
+            // (`crate::hadamard`, and the matching `hadamard` handles in `build`).
             if let Some(h) = &c.hadamard {
-                let mut synth = vec![h.pm1_matrix()];
-                synth.extend(h.widths().iter().map(|&w| h.scaled_signs(w)));
-                for v in synth {
+                for v in h.widths().iter().map(|&w| h.scaled_signs(w)) {
                     let b = be
                         .alloc(v.len() * 4, BufferUsage::Weights)
                         .map_err(|e| anyhow!("{e}"))?;
@@ -2740,10 +2737,9 @@ pub(crate) fn generate_dense_backend_bound(
         } else {
             (None, None)
         };
-        // Prism `prism.hadamard`: the matrix and the sign vectors, in upload order, and the two
-        // scratch activations the transform works through (as wide as its widest input).
+        // Prism `prism.hadamard`: the sign vectors, in upload order, and the scratch activation
+        // a forward transform writes (as wide as its widest input).
         let hadamard = c.hadamard.as_ref().map(|h| {
-            let mat = wpush(&mut g, &mut weights);
             let signs = h
                 .widths()
                 .iter()
@@ -2751,12 +2747,10 @@ pub(crate) fn generate_dense_backend_bound(
                 .collect();
             let widest = h.widths().last().copied().unwrap_or(0);
             crate::hadamard::HadamardOps {
-                mat,
                 block: h.block,
                 signs,
                 latent_embd: h.latent_embd,
                 head: h.head,
-                tmp: g.internal(f32d(batch * widest)),
                 out: g.internal(f32d(batch * widest)),
             }
         });
@@ -7934,6 +7928,13 @@ mod tests {
                 Box::new(move |m| set(m, "block_size", Meta::U32(12))),
             ),
             (
+                "unsupported prism.hadamard.block_size",
+                Box::new(move |m| {
+                    let wide = 2 * infr_core::graph::HADAMARD_MAX_BLOCK;
+                    set(m, "block_size", Meta::U32(wide));
+                }),
+            ),
+            (
                 // Identity signs, so the sign table's own width check does not answer first.
                 "does not divide input dimension",
                 Box::new(move |m| {
@@ -8709,6 +8710,84 @@ mod tests {
                 "the next turn reused a recurrent state the chain had advanced past the stop"
             );
         });
+    }
+
+    /// The synthetic qwen35 (with its attention layer, so it chains) loaded as a `SeamModel`, with
+    /// `eos` as its end token and a vocabulary its tokenizer can be built from.
+    fn q35_seam_model(eos: u32) -> (TempGguf, crate::SeamModel) {
+        let mut m = qwen35_gguf(true);
+        m.meta.extend([
+            ("tokenizer.ggml.model".to_string(), Meta::Str("gpt2".into())),
+            (
+                "tokenizer.ggml.tokens".to_string(),
+                Meta::StrArr((0..Q35_VOCAB).map(|i| format!("t{i}")).collect()),
+            ),
+            (
+                "tokenizer.ggml.merges".to_string(),
+                Meta::StrArr(Vec::new()),
+            ),
+            ("tokenizer.ggml.eos_token_id".to_string(), Meta::U32(eos)),
+        ]);
+        let tmp = TempGguf::write(&format!("q35-seam-eos{eos}"), &m);
+        let model = crate::SeamModel::load_with(
+            tmp.path(),
+            None,
+            std::sync::Arc::new(EngineConfig::default()),
+        )
+        .expect("synthetic qwen35 load");
+        (tmp, model)
+    }
+
+    /// A chained greedy generation of a recurrent model that ends on an end token ran its chain
+    /// past it on the device, so the step after it resumes from the prefill-boundary snapshot.
+    /// `greedy_tail_vulkan` takes exactly that resume and says so, rather than refuse it as a
+    /// re-prefill, which failed the tolerance gate's greedy check on every device that chains.
+    #[test]
+    #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+    fn a_chained_generation_ended_by_an_end_token_resumes_at_the_boundary_vulkan() {
+        use std::io::Write;
+        let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+            return;
+        };
+        let chain = infr_core::backend::Backend::max_decode_chain(&vk);
+        drop(vk);
+        if chain < 2 {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "skip: a decode chain of {chain} runs no chain past an end token"
+            );
+            return;
+        }
+        const N: usize = 12;
+        // An end token outside the vocabulary: the generation runs its whole length.
+        let (_free_file, free) = q35_seam_model(Q35_VOCAB as u32);
+        let full = free
+            .greedy_tail_vulkan(|_| {}, &Q35_FIRST, N)
+            .expect("the generation without an end token");
+        assert!(
+            !full.natural_stop && full.chained > 0 && !full.resumed_at_boundary,
+            "the run without an end token chained {} tokens and stopped itself: {}",
+            full.chained,
+            full.natural_stop
+        );
+        // Make the first token sampled after the first step, and not before it, the end token.
+        let k = (1..full.ids.len())
+            .find(|&k| !full.ids[..k].contains(&full.ids[k]))
+            .expect("a token first sampled after the first step");
+        let (_stop_file, stopping) = q35_seam_model(full.ids[k]);
+        let t = stopping
+            .greedy_tail_vulkan(|_| {}, &Q35_FIRST, N)
+            .expect("the step after a generation that ended on an end token");
+        assert!(
+            t.natural_stop,
+            "the generation did not stop on its end token"
+        );
+        assert_eq!(t.ids, full.ids[..=k], "the generation stopped elsewhere");
+        assert!(
+            t.resumed_at_boundary,
+            "the step after the stop did not resume from the prefill boundary, so this test \
+             checks nothing"
+        );
     }
 
     /// A turn that ended cleanly and is then sent again unchanged cannot reuse its state (that

@@ -1,0 +1,48 @@
+#version 460
+// Prism's block Walsh-Hadamard transform (`Op::Hadamard`): one workgroup per `block`-wide block
+// of the `rows * n` input, held whole in shared memory. Forward: dst = H±·(signs ⊙ x); inverse:
+// dst = signs ⊙ H±·x. The butterfly runs the stages and pairs in the order the op's doc fixes,
+// so the result is the CPU backend's bit for bit. Each workgroup reads its block before any of
+// it is written, so `dst` may be `x`.
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+// `infr_core::graph::HADAMARD_MAX_BLOCK`: the host refuses a wider block.
+#define HADAMARD_MAX_BLOCK 4096
+
+layout(push_constant) uniform PC { uint n; uint block; uint inverse; uint blocks; } pc;
+layout(binding = 0) readonly buffer XB { float x[]; };
+layout(binding = 1) readonly buffer SB { float signs[]; };
+layout(binding = 2) buffer DB { float dst[]; };
+
+shared float hadamard_s[HADAMARD_MAX_BLOCK];
+
+void main() {
+    // Flat block index across `Recorder::dispatch_wide`'s 2-D split of a wide grid.
+    uint blk = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    // A padding workgroup of that split: the whole group leaves before any barrier.
+    if (blk >= pc.blocks) { return; }
+    uint tid = gl_LocalInvocationID.x;
+    uint base = blk * pc.block;
+    // Where this block sits in its row, which picks its slice of `signs`.
+    uint col = (blk % (pc.n / pc.block)) * pc.block;
+    for (uint i = tid; i < pc.block; i += 256u) {
+        float v = x[base + i];
+        hadamard_s[i] = pc.inverse != 0u ? v : v * signs[col + i];
+    }
+    barrier();
+    uint half_block = pc.block / 2u;
+    for (uint len = 1u; len < pc.block; len *= 2u) {
+        for (uint t = tid; t < half_block; t += 256u) {
+            uint i = (t / len) * 2u * len + t % len;
+            float a = hadamard_s[i];
+            float b = hadamard_s[i + len];
+            hadamard_s[i] = a + b;
+            hadamard_s[i + len] = a - b;
+        }
+        barrier();
+    }
+    for (uint i = tid; i < pc.block; i += 256u) {
+        float v = hadamard_s[i];
+        dst[base + i] = pc.inverse != 0u ? v * signs[col + i] : v;
+    }
+}

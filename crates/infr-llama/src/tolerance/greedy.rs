@@ -245,7 +245,9 @@ pub struct GreedyOutcome {
 ///   is not. Where that backend allowed less, no chain is compared, and the check says so in
 ///   [`GreedyOutcome::not_exercised`].
 /// - Each generation's tokens are the driver's, and its tail row is the driver's row at that
-///   position bit for bit.
+///   position bit for bit; except where the step after it resumed a recurrent model from the
+///   prefill boundary ([`GreedyTail::resumed_at_boundary`]), whose row reads no state the
+///   generation left, and which [`GreedyOutcome::not_exercised`] then names.
 ///
 /// Over a configuration, the production tokens are then held to the CPU reference fed the same
 /// tokens, at the row's steady near-tie margin, with at least [`MIN_TOP1_SCORED`] steps above it.
@@ -397,6 +399,14 @@ pub fn greedy(
                     ));
                     continue;
                 }
+                if t.resumed_at_boundary {
+                    not_exercised.push(format!(
+                        "{key} {at}: the {what} generation ended on an end token and the step \
+                         after it resumed from the prefill boundary, so what the generation left \
+                         in the recurrent state and KV was not compared"
+                    ));
+                    continue;
+                }
                 if let Some((first, n)) = bit_diff(&t.row, &decode_rows[want * v..(want + 1) * v]) {
                     failures.push(format!(
                         "{at}: after the {what} generation the next step's logits differ from \
@@ -525,6 +535,7 @@ mod tests {
             recordings: 1,
             natural_stop: false,
             row: Vec::new(),
+            resumed_at_boundary: false,
             op_math: Default::default(),
         }
     }

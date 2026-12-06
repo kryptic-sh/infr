@@ -1,6 +1,6 @@
 # 28 — Bonsai: everything the Prism fork runs
 
-**Status:** in progress: S1 and S2a done. Owner's priority, after
+**Status:** in progress: S1, S2a and S2b done. Owner's priority, after
 `B-TUNABLE-KERNEL-SHAPES` (see `../backlog.md`, "Priority queue"). Closes
 `B-BONSAI-FULL-SUPPORT`; the speed work that follows is `B-BONSAI-CPU-OPT` and
 `B-BONSAI-GPU-OPT`.
@@ -67,36 +67,73 @@ blocks.
    weight's input (signs, then the ±1 matrix as a dense `Op::Linear` over
    block-wide rows, as the fork does), regroups `ssm_out`'s value heads for
    `gdn_v_grouped`, and inverts the latent embedding after the lookup. No new
-   op, so CPU, Vulkan and Metal run it as they are. Ternary-Bonsai-2-2B `Q2_0`
-   against the fork (`llama-debug --save-logits`, 13-token prompt): same top-5,
-   probability cosine 0.999996 and max |Δlogit| 0.124 on the CPU, 0.999991 and
-   0.134 on Vulkan (RX 7900 XTX); with the transform off, 0/5 shared. The
-   synthetic folded model (`qwen35_hadamard_folded_vulkan_matches_cpu`, grouped
-   `ssm_out`, `INFR_DEV=Vulkan0`) is within 5.2e-4 of the CPU. Metal was not
-   run. Red checks of `qwen35_hadamard_folded_matches_unfolded_on_cpu`, each
-   made by hand on a temporary edit and reverted: skipping only the `ffn_down`
-   transform missed by 4.16, dropping only the `gdn_v_grouped` regrouping by
-   4.65 (with 4 value heads over 2 key heads), and reversing the regrouping by
-   4.90 (with 8 over 2). No other single site was tried.
-3. **S2b — what S2a left.**
-   - A tolerance row for Ternary-Bonsai-2-2B (`measure_gpu_tolerance` on the XTX
-     and the iGPU).
-   - Measure the dense transform's cost against a fast-WHT op, and build the op
-     if it costs.
-   - Decide the DeltaNet q/k normalization (see `B-BONSAI-FULL-SUPPORT`).
-   - The arches beyond `qwen35` the fork allows, and expert / MTP folds.
-4. **S3 — `PQ2_0`.**
+   op, so CPU, Vulkan and Metal ran it as they were (S2b replaced the dense
+   matmul with `Op::Hadamard`). Ternary-Bonsai-2-2B `Q2_0` against the fork
+   (`llama-debug --save-logits`, 13-token prompt): same top-5, probability
+   cosine 0.999996 and max |Δlogit| 0.124 on the CPU, 0.999991 and 0.134 on
+   Vulkan (RX 7900 XTX); with the transform off, 0/5 shared. The synthetic
+   folded model (`qwen35_hadamard_folded_vulkan_matches_cpu`, grouped `ssm_out`,
+   `INFR_DEV=Vulkan0`) is within 5.2e-4 of the CPU. Metal was not run. Red
+   checks of `qwen35_hadamard_folded_matches_unfolded_on_cpu`, each made by hand
+   on a temporary edit and reverted: skipping only the `ffn_down` transform
+   missed by 4.16, dropping only the `gdn_v_grouped` regrouping by 4.65 (with 4
+   value heads over 2 key heads), and reversing the regrouping by 4.90 (with 8
+   over 2). No other single site was tried.
+3. **S2b — the tolerance rows and the transform's cost. Done.**
+   - `TABLE` has Float, Int8 and KvQ8 rows for `Ternary-Bonsai-2-2B-Q2_0.gguf`
+     (`gpu_seam_tolerance_bonsai2`), measured on the RX 7900 XTX (at its
+     defaults and with `INFR_NO_COOPMAT=1`) and the integrated RDNA2 GPU, with
+     the transform as `Op::Hadamard`. The gate passes on the RX 7900 XTX with
+     the reference cache `refresh` and on the iGPU with it `on`, and a planted
+     sign flip in the GPU upload fails every configuration.
+     `docs/gpu-tolerance.md`, "The table", has the figures.
+   - The gate's greedy check had refused a recurrent model's chained generation
+     that ends on an end token (the step after it resumes from the
+     prefill-boundary snapshot by design), so on the RX 7900 XTX it failed this
+     model's gate (the `Q2_0` file here; S3 saw it on `PQ2_0` too). It now
+     accepts exactly that resume and names the tail row it cannot compare.
+     `a_chained_generation_ended_by_an_end_token_resumes_at_the_boundary_vulkan`
+     (synthetic qwen35, ignored, GPU) fails without the fix ("reused 7 of 10
+     tokens and fed 3") and passes with it on the RX 7900 XTX; it skips on a
+     device that does not chain.
+   - The dense transform cost far more than the run-to-run spread, so it is now
+     `Op::Hadamard`, the butterfly, on the CPU, Vulkan (`hadamard.comp`) and
+     Metal (`hadamard_f32`), held to the dense product on the CPU
+     (`hadamard_matches_the_dense_transform_on_cpu`) and to the CPU's bits on
+     Vulkan (`hadamard_vulkan_is_the_cpu_bits`, both GPUs here). Metal's kernel
+     was not compiled or run here; macOS CI builds it. Against the fork's logits
+     (the 13-token dump) the model stays where the dense form had it: same
+     top-5, probability cosine 0.9999966 and max |Δlogit| 0.127 on the CPU,
+     0.9999993 and 0.126 on the RX 7900 XTX. The Int8 path moved closer to the
+     CPU reference: its worst KL went from 1.7e-2 to 2.9e-3 over the three
+     setups measured. RX 7900 XTX, AMD proprietary driver 2.0.353,
+     `infr bench -r 3`, three rounds with the three builds alternated under
+     `agent-lock perf`, medians; "skipped" is a build with the transform removed
+     (wrong output, the cost floor):
+
+     | Cell           | dense (t/s) | `Op::Hadamard` (t/s) | skipped (t/s) | op / dense | op / skipped |
+     | -------------- | ----------: | -------------------: | ------------: | ---------: | -----------: |
+     | pp512          |      6312.9 |              10387.4 |       10808.6 |       1.65 |         0.96 |
+     | tg128          |       350.8 |                385.7 |         418.7 |       1.10 |         0.92 |
+     | pp512 @ d16384 |      4836.2 |               6851.6 |        6893.4 |       1.42 |         0.99 |
+     | tg128 @ d16384 |       277.7 |                295.6 |         314.1 |       1.06 |         0.94 |
+
+4. **S2c — the rest of `prism.hadamard`.** The arches beyond `qwen35` the fork
+   allows, and folded expert and MTP weights; each refused today. What decode
+   still loses to the floor above, and the DeltaNet q/k normalization decision,
+   are in `B-BONSAI-FULL-SUPPORT`.
+5. **S3 — `PQ2_0`.**
    - `Q2_0`'s codec at 128 elements, so it shares `Q2_0`'s kernels with a
      block-size parameter rather than a copy.
    - Needs the `DType`, the GGUF mapping, `dequant_block`, `decode_spec`, the
      CPU kernel, Vulkan and Metal, and the tolerance row.
    - Name the `PQ2_0` file in `LEGACY_Q2_0_HINT` too: until then it says that
      file is not readable yet.
-5. **S4 — `PTQ1_0`.** `TQ1_0`'s trit packing on 128-element blocks, with the
+6. **S4 — `PTQ1_0`.** `TQ1_0`'s trit packing on 128-element blocks, with the
    scale at offset 26.
-6. **S5 — `Q1_0` and `PQ1_0`,** once a 1-bit Bonsai file to test with is found.
-7. **S6 — `PQ2_0M` KV cache,** as a KV data type beside f16 / q8.
-8. **S7, optional and each its own decision:** MTP draft head, K-cache
+7. **S5 — `Q1_0` and `PQ1_0`,** once a 1-bit Bonsai file to test with is found.
+8. **S6 — `PQ2_0M` KV cache,** as a KV data type beside f16 / q8.
+9. **S7, optional and each its own decision:** MTP draft head, K-cache
    mean-centering, and the reasoning-effort fallback in `infr serve`.
 
 ## Verification

@@ -1156,6 +1156,29 @@ fn elementwise_cases() -> Vec<Case> {
         n: nn,
     }));
 
+    // Prism's block transform: forward, an inverse in place, and a forward into the output, over
+    // rows of four blocks.
+    let mut c = Case::new("Hadamard");
+    let (hn, block) = (64usize, 16u32);
+    let x = c.input_f32(vec![rows, hn], 146);
+    let signs = c.weight_f32(vec![hn], 147);
+    let t = c.internal(vec![rows, hn], DType::F32);
+    let dst = c.output(vec![rows, hn], DType::F32);
+    let op = |x, dst, inverse| Op::Hadamard {
+        x,
+        signs,
+        dst,
+        rows: rows as u32,
+        n: hn as u32,
+        block,
+        inverse,
+    };
+    v.push(
+        c.push(op(x, t, false))
+            .push(op(t, t, true))
+            .push(op(t, dst, false)),
+    );
+
     let mut c = Case::new("HeadGate MoeSharedExpertAdd");
     let x = c.input_f32(vec![rows, 4 * 16], 77);
     let gate = c.input_f32(vec![rows, 4], 78);
@@ -1510,6 +1533,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::AddBias { .. } => "AddBias",
         Op::Scale { .. } => "Scale",
         Op::MulVec { .. } => "MulVec",
+        Op::Hadamard { .. } => "Hadamard",
         Op::AttnTemp { .. } => "AttnTemp",
         Op::Softcap { .. } => "Softcap",
         Op::Argmax { .. } => "Argmax",
@@ -1532,7 +1556,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 41;
+const OP_VARIANTS: usize = 42;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -1691,6 +1715,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("GatedAct Silu clamp Some(1.5)", 0xef63310dc5ea2c83),
     ("GatedActFused Silu clamp Some(1.5)", 0x50676ff33695f14a),
     ("Add AddBias Scale MulVec Softcap", 0xdf94bc9ec1d50176),
+    ("Hadamard", 0x01df3643d8cd9a5c),
     ("HeadGate MoeSharedExpertAdd", 0xe7739c400283a04b),
     ("AttnTemp", 0x0f5b92be7fb74f97),
     ("Argmax ArgmaxProb Sample", 0xd1d986129922ec54),

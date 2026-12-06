@@ -1230,6 +1230,21 @@ pub(crate) fn dequant_prefix_q8_0(bytes: &[u8], need: usize) -> Vec<f32> {
     out
 }
 
+/// The unnormalized Walsh-Hadamard butterfly of one power-of-two block, in place, in the stage
+/// and pair order `Op::Hadamard` fixes for every backend.
+fn hadamard_block(b: &mut [f32]) {
+    let mut len = 1;
+    while len < b.len() {
+        for pair in b.chunks_exact_mut(2 * len) {
+            let (lo, hi) = pair.split_at_mut(len);
+            for (a, c) in lo.iter_mut().zip(hi) {
+                (*a, *c) = (*a + *c, *a - *c);
+            }
+        }
+        len *= 2;
+    }
+}
+
 /// Refuse a stream count the fixed-size per-token scratch every backend uses cannot hold. See
 /// `infr_core::graph::HYPER_CONNECT_MAX_MULT`; `what` names the op for the panic message.
 fn hyper_check_hc(hc: usize, what: &str) {
@@ -3004,6 +3019,36 @@ impl CpuBackend {
                     self.pool().for_chunks_mut(&mut out, n, 1, &|r, orow| {
                         for (c, o) in orow.iter_mut().enumerate() {
                             *o = xs[r * n + c] * vv[c];
+                        }
+                    });
+                    rc.set(&mut vals, dst.0 as usize, out);
+                }
+                // Prism's block Walsh-Hadamard transform — see the `Op::Hadamard` doc. Rows are
+                // independent; each is transformed in its own output row, so `dst` may be `x`.
+                Op::Hadamard {
+                    x,
+                    signs,
+                    dst,
+                    rows,
+                    n,
+                    block,
+                    inverse,
+                } => {
+                    infr_core::graph::check_hadamard(g, op).map_err(|e| {
+                        infr_core::error::Error::backend(format!("cpu backend: {e}"))
+                    })?;
+                    let (rows, n, block) = (rows as usize, n as usize, block as usize);
+                    let xs = &vals[x.0 as usize];
+                    let sv = weight(signs);
+                    let mut out = rc.zeroed(rows * n);
+                    self.pool().for_chunks_mut(&mut out, n, 1, &|r, orow| {
+                        orow.copy_from_slice(&xs[r * n..(r + 1) * n]);
+                        if !inverse {
+                            orow.iter_mut().zip(&sv[..n]).for_each(|(o, s)| *o *= s);
+                        }
+                        orow.chunks_exact_mut(block).for_each(hadamard_block);
+                        if inverse {
+                            orow.iter_mut().zip(&sv[..n]).for_each(|(o, s)| *o *= s);
                         }
                     });
                     rc.set(&mut vals, dst.0 as usize, out);

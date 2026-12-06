@@ -1536,6 +1536,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::AddBias { .. } => "AddBias",
         Op::Scale { .. } => "Scale",
         Op::MulVec { .. } => "MulVec",
+        Op::Hadamard { .. } => "Hadamard",
         Op::AttnTemp { .. } => "AttnTemp",
         Op::Softcap { .. } => "Softcap",
         Op::Argmax { .. } => "Argmax",
@@ -3787,6 +3788,46 @@ impl MetalBackend {
                     1 << 2,
                     &p,
                     total,
+                );
+                r.loc[dst.0 as usize] = Loc::Device;
+            }
+            // Prism's block Walsh-Hadamard transform: one 256-thread threadgroup per block (see
+            // `hadamard_f32`); `dst` may be `x`, the kernel reading each block before writing it.
+            Op::Hadamard {
+                x,
+                signs,
+                dst,
+                rows,
+                n,
+                block,
+                inverse,
+            } => {
+                infr_core::graph::check_hadamard(g, op)
+                    .map_err(|e| Error::Unsupported(format!("metal {e}")))?;
+                let (rows, n, block) = (rows as usize, n as usize, block as usize);
+                let blocks = rows * n / block;
+                let blocks_u32 = u32::try_from(blocks).map_err(|_| {
+                    Error::Unsupported(format!(
+                        "metal Op::Hadamard: {blocks} blocks exceed hadamard_f32's u32 index"
+                    ))
+                })?;
+                let bx = self.ensure_device(r, x)?;
+                let bs = self.weight_buf(signs, g, bindings)?;
+                let bd = self.dev_dst(r, dst, rows * n)?;
+                let pso = self.pipelines.get("hadamard_f32")?;
+                let mut p = Vec::with_capacity(16);
+                for w in [n as u32, block as u32, u32::from(inverse), blocks_u32] {
+                    p.extend_from_slice(&w.to_ne_bytes());
+                }
+                const TG: usize = 256;
+                self.encode_tg_w(
+                    r,
+                    &pso,
+                    &[bx.as_ref(), bs.as_ref(), bd.as_ref()],
+                    1 << 2,
+                    &p,
+                    blocks * TG,
+                    TG,
                 );
                 r.loc[dst.0 as usize] = Loc::Device;
             }

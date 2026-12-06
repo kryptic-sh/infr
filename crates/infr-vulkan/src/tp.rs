@@ -466,6 +466,7 @@ impl TensorParallelBackend {
                 Op::AddBias { x, dst, .. }
                 | Op::Scale { x, dst, .. }
                 | Op::MulVec { x, dst, .. }
+                | Op::Hadamard { x, dst, .. }
                 | Op::Softcap { x, dst, .. }
                 | Op::Softmax { x, dst, .. }
                 | Op::Copy { src: x, dst, .. }

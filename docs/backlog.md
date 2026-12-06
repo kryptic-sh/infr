@@ -9795,8 +9795,9 @@ checkout (`models/ggml-vocab-*.gguf.inp/.out`): gemma-4 46/46 rows, llama-bpe
 ### B108 — CPU attention converts the whole KV prefix per layer per token (2026-11-11)
 
 **Tag:** CPU perf · **Kind:** perf, confirmed by reading; the depth cost is
-measured, its cause not yet profiled. **Priority queue item 3** (owner,
-2026-12-06).
+measured, its cause not yet profiled. **Priority queue item 8**, with
+`B-BONSAI-CPU-OPT` (owner, 2026-12-06). It costs every model on the CPU at
+depth, not only Bonsai.
 
 **Measured 2026-12-06** (Ryzen 9 9950X3D, 16 threads, `agent-lock perf`,
 `Ternary-Bonsai-1.7B` `Q2_0_g64`, `infr bench --ngl 0` at `b8b45814` against

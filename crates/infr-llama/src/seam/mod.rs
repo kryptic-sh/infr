@@ -588,8 +588,9 @@ fn cpu_bind_with<'a>(
 ) -> Box<BindWeight<'a>> {
     Box::new(move |name, tb, dt, _n| {
         if let Some(store) = &store {
-            // `file_ranges` is `None` exactly for bytes the loader REWROTE (the qwen2 q/k permute,
-            // the BitNet dequant), which correspond to nothing on disk and so cannot be re-read.
+            // `file_ranges` is `None` for bytes the loader REWROTE (the qwen2 q/k permute, the
+            // BitNet dequant) and for a tensor `infr-gguf` built at load (a Hugging Face
+            // directory's `rope_freqs`): neither is on disk, so neither can be re-read.
             if let Some(ranges) = tb.file_ranges() {
                 // An expert bank goes to the per-expert pool when there is one, so that a pass
                 // reads only its routed experts; a bank that pool declines is offered whole below.
@@ -5435,10 +5436,11 @@ pub(crate) fn vulkan_moe_binder<'a>(
             // the same kernels, and the float ones index their weight in u32 elements.
             check_bda_element_cap(name, "tensor", numel)?;
             // With a host tier under this pool, the group's bytes are read from the model file on
-            // demand instead of faulted in through the mmap. `file_ranges` is `None` exactly for
-            // bytes the loader REWROTE, which correspond to nothing on disk — those keep the mmap
-            // source even when a tier exists (the eligibility filter already excludes them, so
-            // this is a fallback, not a normal path).
+            // demand instead of faulted in through the mmap. `file_ranges` is `None` for bytes the
+            // loader REWROTE and for a tensor `infr-gguf` built at load, neither of which is on
+            // disk — those keep their in-memory source even when a tier exists. Neither is a
+            // normal path here: the eligibility filter excludes rewritten groups, and the groups
+            // are the projection weights, which are never built.
             let host = dense_host.get(*pool).and_then(|h| h.as_ref());
             let (bytes, plan_bytes) = match (host, tb.file_ranges()) {
                 (Some(h), Some(ranges)) => {
@@ -5517,7 +5519,9 @@ pub(crate) fn vulkan_moe_binder<'a>(
                     .and_then(|(_, _, h)| h.as_ref());
                 let source_bytes = match host {
                     Some(h) => {
-                        let (base, len) = bytes.file_range();
+                        let (base, len) = bytes.file_range().ok_or_else(|| {
+                            anyhow!("MoE host tier: {name} was built at load and is in no file")
+                        })?;
                         if len != stride_bytes * n_expert {
                             return Err(anyhow!(
                                 "MoE host tier: {name}'s file range is {len} bytes, but the pool \
@@ -7217,11 +7221,13 @@ impl WBytes {
     ///
     /// `None` for `Owned` bytes: those exist only because the loader REWROTE them (the qwen2 q/k
     /// row permute, the BitNet dequant), so they correspond to nothing on disk and re-reading the
-    /// file would produce the pre-rewrite bytes.
+    /// file would produce the pre-rewrite bytes. `None` too when any component is a tensor
+    /// `infr-gguf` built at load (a Hugging Face directory's converter transform), for the same
+    /// reason.
     pub(crate) fn file_ranges(&self) -> Option<Vec<(u64, usize)>> {
         match self {
-            WBytes::Mmap(tb) => Some(vec![tb.file_range()]),
-            WBytes::Concat(parts) => Some(parts.iter().map(|p| p.file_range()).collect()),
+            WBytes::Mmap(tb) => Some(vec![tb.file_range()?]),
+            WBytes::Concat(parts) => parts.iter().map(|p| p.file_range()).collect(),
             WBytes::Owned(_) => None,
         }
     }

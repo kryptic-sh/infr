@@ -93,10 +93,32 @@ pub struct Gguf {
     /// llama.cpp's `gguf-split` copies the source KV store into shard 1 and writes only the three
     /// `split.*` keys into the rest.
     metadata: Metadata,
-    /// Every shard's tensors, concatenated in shard order. `TensorInfo::offset` is an offset into
-    /// the SET's concatenated address space (see [`Gguf::tensor_file_range`]), so it alone locates
-    /// the tensor: the shard is the one whose byte range contains it.
+    /// Every shard's tensors, concatenated in shard order, then the [`Self::built`] ones.
+    /// `TensorInfo::offset` of a mapped tensor is an offset into the SET's concatenated address
+    /// space (see [`Gguf::tensor_file_range`]), so it alone locates the tensor: the shard is the
+    /// one whose byte range contains it. A built tensor's offset is `0` and means nothing.
     tensors: Vec<TensorInfo>,
+    /// Tensors whose bytes the loader built rather than mapped — what llama.cpp's converter would
+    /// have computed into its file for a Hugging Face directory (`hf`). They are in no file, so
+    /// they have no file range and no second reader ever reads them.
+    built: Vec<BuiltTensor>,
+}
+
+/// One tensor built at load: its name and its bytes, in the dtype and layout its
+/// [`TensorInfo`] states.
+pub(crate) struct BuiltTensor {
+    pub(crate) name: String,
+    pub(crate) bytes: Arc<[u8]>,
+}
+
+/// Where a tensor's bytes are: a range of one shard's mapping, or a built buffer.
+enum Located<'a> {
+    Mapped {
+        shard: &'a ShardFile,
+        off: usize,
+        len: usize,
+    },
+    Built(&'a Arc<[u8]>),
 }
 
 /// One shard's mapping and where its bytes sit in the set's concatenated address space.
@@ -118,22 +140,35 @@ struct ShardFile {
 
 /// An owning, ref-counted view of a tensor's bytes in the mmap'd file — a zero-copy `[u8]` slice that
 /// keeps the whole `Mmap` alive via `Arc`, so it can outlive the borrow of `&Gguf` (e.g. a CPU
-/// backend buffer that reads weights straight from the mapping with no `memcpy`).
+/// backend buffer that reads weights straight from the mapping with no `memcpy`). For a tensor the
+/// loader built (see [`Gguf::tensor_file_range`]) it holds the built buffer instead.
 #[derive(Clone)]
 pub struct TensorBytes {
-    mmap: Arc<Mmap>,
+    backing: Backing,
     off: usize,
     len: usize,
-    /// The owning shard's [`ShardFile::file_base`], so [`Self::file_range`] can report the range in
-    /// the concatenated address space rather than in one shard's file.
-    file_base: u64,
+}
+
+/// What a [`TensorBytes`] reads from.
+#[derive(Clone)]
+enum Backing {
+    /// A shard's mapping, and that shard's [`ShardFile::file_base`], so
+    /// [`TensorBytes::file_range`] can report the range in the concatenated address space rather
+    /// than in one shard's file.
+    Mapped { mmap: Arc<Mmap>, file_base: u64 },
+    /// A tensor built at load.
+    Built(Arc<[u8]>),
 }
 
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 impl std::ops::Deref for TensorBytes {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        &self.mmap[self.off..self.off + self.len]
+        let all: &[u8] = match &self.backing {
+            Backing::Mapped { mmap, .. } => mmap,
+            Backing::Built(bytes) => bytes,
+        };
+        &all[self.off..self.off + self.len]
     }
 }
 
@@ -153,8 +188,14 @@ impl TensorBytes {
     /// whole file from byte 0 so the mapping and the file agree; `mapping_covers_the_whole_file`
     /// pins that. For a shard set it is that offset PLUS the lengths of the earlier shards, which
     /// is the same space `infr_core::blockio::FileBlockIo::from_handles` reads.
-    pub fn file_range(&self) -> (u64, usize) {
-        (self.file_base + self.off as u64, self.len)
+    ///
+    /// `None` for a tensor the loader built: it is in no file, and re-reading one would give
+    /// something else.
+    pub fn file_range(&self) -> Option<(u64, usize)> {
+        match &self.backing {
+            Backing::Mapped { file_base, .. } => Some((file_base + self.off as u64, self.len)),
+            Backing::Built(_) => None,
+        }
     }
 
     /// Drop this view's pages from the process's resident set, leaving the mapping valid: a later
@@ -164,12 +205,17 @@ impl TensorBytes {
     /// too and come back on their next read.
     ///
     /// `Err` with [`std::io::ErrorKind::Unsupported`] on a platform with no release call
-    /// ([`infr_plat::mem::release_mapped`] names them); nothing is released then.
+    /// ([`infr_plat::mem::release_mapped`] names them); nothing is released then. A built tensor
+    /// has no mapped pages, so there is nothing to release and this is `Ok`: its buffer is heap
+    /// memory, which releasing would destroy rather than page out.
     pub fn release_resident(&self) -> std::io::Result<()> {
-        // SAFETY: a `TensorBytes` is only built by `Gguf::tensor_bytes_arc`, over a shard mapping
-        // `map_file` made with `Mmap::map` from a file opened read-only: shared, read-only
-        // and file-backed, which is the contract `release_mapped` asks for.
-        unsafe { infr_plat::mem::release_mapped(self) }
+        match &self.backing {
+            // SAFETY: a mapped `TensorBytes` is only built by `Gguf::tensor_bytes_arc`, over a
+            // shard mapping `map_file` made with `Mmap::map` from a file opened read-only:
+            // shared, read-only and file-backed, which is the contract `release_mapped` asks for.
+            Backing::Mapped { .. } => unsafe { infr_plat::mem::release_mapped(self) },
+            Backing::Built(_) => Ok(()),
+        }
     }
 
     /// Bytes of this view's pages in the process's resident set right now (whole pages, so up to
@@ -911,7 +957,47 @@ impl Gguf {
             shards,
             metadata: metadata.expect("a model is assembled from at least one shard"),
             tensors,
+            built: Vec::new(),
         })
+    }
+
+    /// Add tensors the loader built, each with the [`TensorInfo`] it is read under (its offset is
+    /// ignored and stored as `0`). Refused when a name is already taken, mapped or built, or when
+    /// the bytes are not exactly what the dtype and shape need: a lookup must never be ambiguous,
+    /// and a reader trusts `nbytes`.
+    pub(crate) fn with_built(mut self, built: Vec<(TensorInfo, Arc<[u8]>)>) -> Result<Self> {
+        for (mut info, bytes) in built {
+            if self.tensors.iter().any(|t| t.name == info.name) {
+                return Err(Error::Loader(format!(
+                    "a built tensor '{}' would shadow one of the same name",
+                    info.name
+                )));
+            }
+            let numel = info
+                .shape
+                .iter()
+                .try_fold(1usize, |n, &d| n.checked_mul(d))
+                .ok_or_else(|| {
+                    Error::Loader(format!("built tensor '{}' shape overflows", info.name))
+                })?;
+            if bytes.len() != nbytes(info.dtype, numel) || info.nbytes != bytes.len() {
+                return Err(Error::Loader(format!(
+                    "built tensor '{}' holds {} bytes, not the {} its {:?} {:?} takes",
+                    info.name,
+                    bytes.len(),
+                    nbytes(info.dtype, numel),
+                    info.dtype,
+                    info.shape
+                )));
+            }
+            info.offset = 0;
+            self.built.push(BuiltTensor {
+                name: info.name.clone(),
+                bytes,
+            });
+            self.tensors.push(info);
+        }
+        Ok(self)
     }
 
     /// Map and parse ONE GGUF file: its metadata, its own tensor index (offsets still relative to
@@ -1094,12 +1180,20 @@ impl Gguf {
     /// [`WeightSource::tensor_bytes`] the result is not borrow-bound to `&self`, so a backend can hold
     /// it as a weight buffer and read straight from the mapping — no `memcpy` into owned RAM.
     pub fn tensor_bytes_arc(&self, name: &str) -> Result<TensorBytes> {
-        let (shard, off, len) = self.resolve(name)?;
-        Ok(TensorBytes {
-            mmap: Arc::clone(&shard.mmap),
-            off,
-            len,
-            file_base: shard.file_base,
+        Ok(match self.resolve(name)? {
+            Located::Mapped { shard, off, len } => TensorBytes {
+                backing: Backing::Mapped {
+                    mmap: Arc::clone(&shard.mmap),
+                    file_base: shard.file_base,
+                },
+                off,
+                len,
+            },
+            Located::Built(bytes) => TensorBytes {
+                backing: Backing::Built(Arc::clone(bytes)),
+                off: 0,
+                len: bytes.len(),
+            },
         })
     }
 
@@ -1115,9 +1209,16 @@ impl Gguf {
     /// to end in `split.no` order, and `infr_core::blockio::FileBlockIo::from_handles` — given the
     /// same files in the same order by [`Self::shard_handles`] — maps an offset back to the shard
     /// that holds it. A tensor never straddles that boundary: each lives wholly inside one shard.
+    ///
+    /// A tensor the loader built (a Hugging Face directory's converter transform) is in no file
+    /// and is refused by name: its bytes come from [`Self::tensor_bytes_arc`] only.
     pub fn tensor_file_range(&self, name: &str) -> Result<(u64, usize)> {
-        let (shard, off, len) = self.resolve(name)?;
-        Ok((shard.file_base + off as u64, len))
+        match self.resolve(name)? {
+            Located::Mapped { shard, off, len } => Ok((shard.file_base + off as u64, len)),
+            Located::Built(_) => Err(Error::Loader(format!(
+                "tensor '{name}' was built at load and is in no file"
+            ))),
+        }
     }
 
     /// The files this model was mapped from, in shard order: each one's open descriptor, the path
@@ -1141,12 +1242,15 @@ impl Gguf {
             .collect()
     }
 
-    /// Look up a tensor by name and return the shard holding it plus its `(offset, len)` within
-    /// THAT shard's mapping, bounds-checked against the shard's size with `checked_add` so a
-    /// crafted offset/length can't overflow. Shared by [`Self::tensor_bytes_arc`] and
-    /// [`WeightSource::tensor_bytes`] so the lookup + overflow-safe bounds check lives
-    /// in exactly one place.
-    fn resolve(&self, name: &str) -> Result<(&ShardFile, usize, usize)> {
+    /// Look up a tensor by name and return its built buffer, or the shard holding it plus its
+    /// `(offset, len)` within THAT shard's mapping, bounds-checked against the shard's size with
+    /// `checked_add` so a crafted offset/length can't overflow. Shared by
+    /// [`Self::tensor_bytes_arc`] and [`WeightSource::tensor_bytes`] so the lookup + overflow-safe
+    /// bounds check lives in exactly one place.
+    fn resolve(&self, name: &str) -> Result<Located<'_>> {
+        if let Some(b) = self.built.iter().find(|b| b.name == name) {
+            return Ok(Located::Built(&b.bytes));
+        }
         let info = self
             .tensors
             .iter()
@@ -1172,7 +1276,11 @@ impl Gguf {
                 shard.path.display()
             )));
         }
-        Ok((shard, off, info.nbytes))
+        Ok(Located::Mapped {
+            shard,
+            off,
+            len: info.nbytes,
+        })
     }
 }
 
@@ -1207,8 +1315,10 @@ impl WeightSource for Gguf {
     /// The slice lifetime is tied to `&self` (i.e. the `Gguf` struct keeps
     /// every shard's `Mmap` alive).
     fn tensor_bytes(&self, name: &str) -> Result<&[u8]> {
-        let (shard, start, len) = self.resolve(name)?;
-        Ok(&shard.mmap[start..start + len])
+        Ok(match self.resolve(name)? {
+            Located::Mapped { shard, off, len } => &shard.mmap[off..off + len],
+            Located::Built(bytes) => bytes,
+        })
     }
 
     fn chat_template(&self) -> Option<&str> {
@@ -1366,7 +1476,7 @@ mod tests {
         let tmp = write_temp_gguf(&bytes);
         let gguf = Gguf::open(tmp.path()).expect("open fixture");
         let view = gguf.tensor_bytes_arc("tensor0").expect("view");
-        let (off, len) = view.file_range();
+        let (off, len) = view.file_range().expect("a mapped tensor has a file range");
         assert_eq!(
             (off, len),
             gguf.tensor_file_range("tensor0").expect("range"),

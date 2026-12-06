@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_gguf::TensorBytes::file_range` returns `Option<(u64, usize)>`**:
+  `None` for a tensor the loader built rather than mapped (a Hugging Face
+  directory's `rope_freqs.weight`), which is in no file.
+  `Gguf::tensor_file_range` refuses such a tensor by name.
+
 - **Removed `infr_llama::qwen35::Cfg::rope_sections`**: nothing read it, and its
   lenient parse of `qwen35.rope.dimension_sections` was a second reader beside
   `Config::rope_sections`, which reads the key as llama.cpp does.
@@ -193,9 +198,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- **Hugging Face safetensors directories load for `qwen2` and `qwen3`, and
-  `infr pull` fetches them** (plan 31, S1 and S2a): `infr run <dir>` (and
-  `infr_gguf::Gguf::open` on a directory) reads a checkout's `config.json`,
+- **Hugging Face safetensors directories load for `qwen2`, `qwen3` and `lfm3`,
+  and `infr pull` fetches them** (plan 31, S1, S2a and S2b): `infr run <dir>`
+  (and `infr_gguf::Gguf::open` on a directory) reads a checkout's `config.json`,
   `tokenizer.json`, `tokenizer_config.json` (chat template) and unquantised F32
   / F16 / BF16 weights, single-file `model.safetensors` or sharded through
   `model.safetensors.index.json`. The weights stay mapped in place; names,
@@ -221,7 +226,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the index names, the side files the loader reads, `generation_config.json`;
   nothing else, pickle never), and `infr run org/repo` then runs the cached
   snapshot. `infr_gguf::hf_layout` names those files and parses a shard index
-  for such callers.
+  for such callers. `lfm3` (`Lfm3ForCausalLM`) checkouts load as well (plan 31,
+  S2b): the per-layer KV head counts, sliding-window pattern and both rope bases
+  come from `layer_types` and `rope_parameters`, the conv weight's size-1
+  dimension is dropped, and the `rope_freqs.weight` llama.cpp's converter
+  computes for the full-attention layers' partial rope is built at load. On
+  `LiquidAI/LFM3-1.7B` every tensor matches LiquidAI's `LFM3-1.7B-BF16.gguf`
+  (the norms and conv weights value for value after the F32 widening) and CPU
+  logits are bit-identical.
 - **Opt-in `VK_NV_cooperative_vector` MoE expert GEMV (`moe.coopvec`, default
   `false`)**: `native_gemv_id_f16_coopvec.comp` (`native_idm_f16_coopvec`) runs
   the id-indexed expert GEMV over an F16 expert bank with `coopVecMatMulNV`

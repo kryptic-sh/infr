@@ -1,5 +1,5 @@
 //! Synthetic Hugging Face directories: a two-layer-shaped qwen3 with a handful of tensors, written
-//! as one file or as shards.
+//! as one file or as shards, and a three-layer lfm3 with one layer of each kind.
 
 use super::*;
 use crate::safetensors::tests::file;
@@ -89,10 +89,15 @@ fn tokenizer() -> Value {
 
 /// A fresh directory holding the config and tokenizer files.
 fn dir_with(cfg: Value) -> tempfile::TempDir {
+    dir_with_tokenizer(cfg, tokenizer())
+}
+
+/// [`dir_with`], with `tok` as its `tokenizer.json`.
+fn dir_with_tokenizer(cfg: Value, tok: Value) -> tempfile::TempDir {
     let d = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
     let w = |n: &str, v: &Value| std::fs::write(d.path().join(n), v.to_string()).unwrap();
     w("config.json", &cfg);
-    w("tokenizer.json", &tokenizer());
+    w("tokenizer.json", &tok);
     w(
         "tokenizer_config.json",
         &json!({"add_bos_token": false, "eos_token": "<|im_end|>",
@@ -529,5 +534,230 @@ fn a_tokenizer_with_another_pre_tokenizer_is_refused() {
     tok["pre_tokenizer"]["pretokenizers"][0]["pattern"]["Regex"] = json!("\\s+");
     std::fs::write(d.path().join("tokenizer.json"), tok.to_string()).unwrap();
     let e = open_err(&d);
-    assert!(e.contains("qwen2 split"), "{e}");
+    assert!(e.contains("`qwen2` pre-type"), "{e}");
+}
+
+#[test]
+fn a_tokenizer_whose_ignore_merges_does_not_match_its_pre_type_is_refused() {
+    let d = single(false);
+    let mut tok = tokenizer();
+    tok["model"]["ignore_merges"] = json!(true);
+    std::fs::write(d.path().join("tokenizer.json"), tok.to_string()).unwrap();
+    let e = open_err(&d);
+    assert!(e.contains("ignore_merges = false"), "{e}");
+}
+
+/// An `Lfm3ForCausalLM` config with one conv, one full-attention and one sliding layer, a
+/// 4-wide head and a partial rope rotating half of it.
+fn lfm3_config() -> Value {
+    json!({
+        "architectures": ["Lfm3ForCausalLM"],
+        "hidden_size": 4,
+        "intermediate_size": 6,
+        "num_hidden_layers": 3,
+        "num_attention_heads": 1,
+        "num_key_value_heads": 1,
+        "head_dim": 4,
+        "max_position_embeddings": 64,
+        "norm_eps": 1e-5,
+        "layer_types": ["conv", "full_attention", "sliding_attention"],
+        "rope_parameters": {
+            "full_attention": {"rope_type": "default", "rope_theta": 1000000.0,
+                               "partial_rotary_factor": 0.5},
+            "sliding_attention": {"rope_type": "default", "rope_theta": 10000}
+        },
+        "sliding_window": 8,
+        "conv_L_cache": 3,
+        "tie_word_embeddings": true,
+        "vocab_size": 8,
+    })
+}
+
+/// [`tokenizer`] as an LFM3 checkout writes it: the llama3 split, merges ignored.
+fn lfm3_tokenizer() -> Value {
+    let mut tok = tokenizer();
+    tok["pre_tokenizer"]["pretokenizers"][0]["pattern"]["Regex"] = json!(tokenizer::LLAMA3_SPLIT);
+    tok["model"]["ignore_merges"] = json!(true);
+    tok
+}
+
+const LFM3_TENSORS: &[T] = &[
+    T("model.embed_tokens.weight", "BF16", &[8, 4], 1),
+    T("model.embedding_norm.weight", "BF16", &[4], 2),
+    T("model.layers.0.conv.conv.weight", "BF16", &[4, 1, 3], 3),
+    T("model.layers.0.conv.in_proj.weight", "BF16", &[12, 4], 4),
+    T(
+        "model.layers.1.self_attn.gate_proj.weight",
+        "BF16",
+        &[1, 4],
+        5,
+    ),
+    T("model.layers.1.post_operator_norm.weight", "BF16", &[4], 6),
+    T("model.layers.2.feed_forward.w2.weight", "BF16", &[4, 6], 7),
+];
+
+/// A directory holding `cfg`, the LFM3 tokenizer and `tensors`.
+fn lfm3_dir(cfg: Value, tensors: &[T]) -> tempfile::TempDir {
+    let d = dir_with_tokenizer(cfg, lfm3_tokenizer());
+    let all: Vec<&T> = tensors.iter().collect();
+    std::fs::write(d.path().join(SINGLE), st_bytes(&all)).unwrap();
+    d
+}
+
+/// An LFM3 directory loads as `LFM3Model` converts it: the GGUF names, the conv weight without
+/// its size-1 dimension, the per-layer keys, and a built `rope_freqs`.
+#[test]
+fn an_lfm3_directory_loads_as_the_converter_writes_it() {
+    let d = lfm3_dir(lfm3_config(), LFM3_TENSORS);
+    let g = Gguf::open(d.path()).unwrap();
+    for (name, shape, fill) in [
+        ("token_embd.weight", vec![4, 8], 1u8),
+        ("output_norm.weight", vec![4], 2),
+        ("blk.0.shortconv.conv.weight", vec![3, 4], 3),
+        ("blk.0.shortconv.in_proj.weight", vec![4, 12], 4),
+        ("blk.1.attn_gate.weight", vec![4, 1], 5),
+        ("blk.1.post_attention_norm.weight", vec![4], 6),
+        ("blk.2.ffn_down.weight", vec![6, 4], 7),
+    ] {
+        let info = g.tensors().iter().find(|t| t.name == name).expect(name);
+        assert_eq!(info.shape, shape, "{name}");
+        assert!(
+            g.tensor_bytes(name).unwrap().iter().all(|&b| b == fill),
+            "{name}"
+        );
+    }
+
+    // `rope_freqs`: two pairs per head, the first rotated, the second held still.
+    let rf = g
+        .tensors()
+        .iter()
+        .find(|t| t.name == "rope_freqs.weight")
+        .unwrap();
+    assert_eq!((rf.dtype, &rf.shape), (DType::F32, &vec![2]));
+    let want: Vec<u8> = [1.0f32, 1e30]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    assert_eq!(g.tensor_bytes("rope_freqs.weight").unwrap(), &want[..]);
+    let arc = g.tensor_bytes_arc("rope_freqs.weight").unwrap();
+    assert_eq!(&arc[..], &want[..]);
+    // It is in no file, so a second reader never gets a range for it, and releasing its pages
+    // is a no-op that keeps the bytes.
+    assert!(arc.file_range().is_none());
+    let e = g.tensor_file_range("rope_freqs.weight").unwrap_err();
+    assert!(e.to_string().contains("built at load"), "{e}");
+    arc.release_resident().unwrap();
+    assert_eq!(&arc[..], &want[..]);
+    assert_eq!(g.tensors().len(), LFM3_TENSORS.len() + 1);
+
+    let md = g.metadata();
+    assert_eq!(md.str("general.architecture"), Some("lfm3"));
+    assert_eq!(md.str("tokenizer.ggml.pre"), Some("lfm2"));
+    assert_eq!(
+        md.get("lfm3.attention.head_count_kv"),
+        Some(&MetaValue::Arr(vec![
+            MetaValue::I64(0),
+            MetaValue::I64(1),
+            MetaValue::I64(1)
+        ]))
+    );
+    assert_eq!(
+        md.get("lfm3.attention.sliding_window_pattern"),
+        Some(&MetaValue::Arr(vec![
+            MetaValue::Bool(false),
+            MetaValue::Bool(false),
+            MetaValue::Bool(true)
+        ]))
+    );
+    for (k, v) in [
+        ("lfm3.block_count", 3),
+        ("lfm3.rope.dimension_count", 4),
+        ("lfm3.attention.key_length", 4),
+        ("lfm3.attention.sliding_window", 8),
+        ("lfm3.shortconv.l_cache", 3),
+    ] {
+        assert_eq!(md.u64(k), Some(v), "{k}");
+    }
+    assert_eq!(md.get("lfm3.rope.freq_base"), Some(&MetaValue::F64(1e6)));
+    assert_eq!(
+        md.get("lfm3.rope.freq_base_swa"),
+        Some(&MetaValue::F64(1e4))
+    );
+}
+
+#[test]
+fn an_lfm3_conv_weight_whose_middle_dimension_is_not_one_is_refused() {
+    let t = [T("model.layers.0.conv.conv.weight", "BF16", &[4, 2, 3], 3)];
+    let mut tensors: Vec<T> = vec![T("model.embed_tokens.weight", "BF16", &[8, 4], 1)];
+    tensors.extend(t);
+    let e = open_err(&lfm3_dir(lfm3_config(), &tensors));
+    assert!(e.contains("not [channels, 1, width]"), "{e}");
+}
+
+#[test]
+fn an_lfm3_config_the_converter_cannot_express_is_refused() {
+    let refused = |edit: &dyn Fn(&mut Value), want: &str| {
+        let mut cfg = lfm3_config();
+        edit(&mut cfg);
+        let e = open_err(&lfm3_dir(cfg, LFM3_TENSORS));
+        assert!(e.contains(want), "{want}: {e}");
+    };
+    refused(
+        &|c| c["layer_types"] = json!(["conv", "full_attention"]),
+        "2 entries for 3 layers",
+    );
+    refused(
+        &|c| c["layer_types"][0] = json!("linear_attention"),
+        "layer type \"linear_attention\"",
+    );
+    refused(
+        &|c| c["rope_parameters"]["full_attention"]["rope_type"] = json!("yarn"),
+        "full_attention rope type \"yarn\"",
+    );
+    refused(
+        &|c| c["rope_parameters"]["sliding_attention"]["partial_rotary_factor"] = json!(0.5),
+        "sliding_attention partial_rotary_factor",
+    );
+    refused(
+        &|c| c["rope_parameters"]["full_attention"]["partial_rotary_factor"] = json!(0.25),
+        "rotates no pair",
+    );
+    refused(
+        &|c| c["rope_parameters"] = json!({"rope_theta": 10000}),
+        "needs rope_parameters.full_attention",
+    );
+}
+
+#[test]
+fn an_lfm3_bias_is_refused_by_name() {
+    let tensors = [
+        T("model.embed_tokens.weight", "BF16", &[8, 4], 1),
+        T("model.layers.1.self_attn.q_proj.bias", "BF16", &[4], 2),
+    ];
+    let e = open_err(&lfm3_dir(lfm3_config(), &tensors));
+    assert!(e.contains("model.layers.1.self_attn.q_proj.bias"), "{e}");
+}
+
+#[test]
+fn a_built_tensor_never_shadows_a_name_or_misstates_its_size() {
+    let d = single(false);
+    let built = |name: &str, bytes: usize| {
+        let info = TensorInfo {
+            name: name.to_string(),
+            shape: vec![2],
+            dtype: DType::F32,
+            offset: 0,
+            nbytes: bytes,
+        };
+        vec![(info, std::sync::Arc::from(vec![0u8; bytes]))]
+    };
+    let g = Gguf::open(d.path()).unwrap();
+    let e = g.with_built(built("output_norm.weight", 8)).err().unwrap();
+    assert!(e.to_string().contains("would shadow"), "{e}");
+    let g = Gguf::open(d.path()).unwrap();
+    let e = g.with_built(built("extra.weight", 12)).err().unwrap();
+    assert!(e.to_string().contains("holds 12 bytes, not the 8"), "{e}");
+    let g = Gguf::open(d.path()).unwrap();
+    let g = g.with_built(built("extra.weight", 8)).unwrap();
+    assert_eq!(g.tensor_bytes("extra.weight").unwrap(), &[0u8; 8]);
 }

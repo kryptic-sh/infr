@@ -3,10 +3,12 @@
 //! keys llama.cpp's converter (`convert_hf_to_gguf.py`) would write for the same checkout.
 //!
 //! The weights are not converted: each safetensors file is mapped whole like a GGUF shard, and a
-//! tensor's bytes are the file's own. What the converter would change is therefore limited to what
-//! a renaming can express — names, and the dimension order (GGUF lists the fastest axis first, the
-//! reverse of the file's shape). An architecture whose converter rewrites tensor data (a q/k
-//! permute, a split, a merge of experts) needs that work first, and is refused until it has it.
+//! tensor's bytes are the file's own. What the converter would change is therefore limited to
+//! names, shapes (GGUF lists the fastest axis first, the reverse of the file's shape, and a
+//! dropped size-1 dimension: [`config::Arch::gguf_shape`]), and small tensors the converter
+//! computes, which are built at open and held beside the mapped files (`Gguf::with_built`). An
+//! architecture whose converter rewrites tensor data (a q/k permute, a split, a merge of experts)
+//! needs that work first, and is refused until it has it.
 //!
 //! One step is transformers', not the converter's: with `tie_word_embeddings` set, a stored
 //! `lm_head.weight` is left out, since transformers ties the head to the embedding and ignores it.
@@ -16,6 +18,7 @@
 //! file chooses.
 
 mod config;
+mod lfm3;
 mod tokenizer;
 
 use crate::{map_file, safetensors, Gguf, ShardParts};
@@ -153,9 +156,10 @@ pub(crate) fn open_dir(dir: &Path) -> Result<Gguf> {
                 // for qwen3 and would write the copy as `output.weight`.)
                 continue;
             }
+            let shape = arch.gguf_shape(&name, t.shape.iter().rev().copied().collect())?;
             tensors.push(TensorInfo {
                 name,
-                shape: t.shape.iter().rev().copied().collect(),
+                shape,
                 dtype: t.dtype,
                 offset: t.begin as u64,
                 nbytes: t.end - t.begin,
@@ -189,7 +193,11 @@ pub(crate) fn open_dir(dir: &Path) -> Result<Gguf> {
     tokenizer::metadata(dir, arch, &cfg, embd_rows, &mut metadata)?;
     // `assemble` keeps the first shard's metadata, as it does for a GGUF shard set.
     parts[0].metadata = metadata;
-    Gguf::assemble(parts, None)
+    let built = match arch {
+        config::Arch::Qwen2 | config::Arch::Qwen3 => Vec::new(),
+        config::Arch::Lfm3 => lfm3::built_tensors(&cfg)?,
+    };
+    Gguf::assemble(parts, None)?.with_built(built)
 }
 
 /// A weight file's name, with the tensor names the shard index assigns it (`None` for a single

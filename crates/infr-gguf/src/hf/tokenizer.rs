@@ -39,6 +39,10 @@ pub(super) const MAX_VOCAB: usize = 1 << 21;
 /// carry.
 pub(super) const QWEN2_SPLIT: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
+/// The split regex of the `tokenizer.json` files llama.cpp's `LLAMA3` pre-type implements (the
+/// original it quotes in `src/llama-vocab.cpp`), which LFM3's carries under the `lfm2` name.
+pub(super) const LLAMA3_SPLIT: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+
 /// The special-token kinds `SpecialVocab` looks up, in its order, with the GGUF key of each id.
 const SPECIAL: [(&str, &str); 7] = [
     ("bos", "tokenizer.ggml.bos_token_id"),
@@ -59,41 +63,49 @@ fn bad(what: impl std::fmt::Display) -> Error {
 /// does: the model, normalizer, pre-tokenizer and decoder each exactly what that name means.
 fn pre_tokenizer(arch: Arch, tok: &Value) -> Result<&'static str> {
     let a = arch.gguf_name();
-    match arch {
-        Arch::Qwen2 | Arch::Qwen3 => {
-            let model = &tok["model"];
-            if model["type"] != "BPE" || model["byte_fallback"] == true {
-                return Err(bad(format!(
-                    "{a} expects a byte-level BPE model without byte fallback"
-                )));
-            }
-            let normalizer = &tok["normalizer"];
-            if !(normalizer.is_null() || normalizer["type"] == "NFC") {
-                return Err(bad(format!("{a}: unexpected normalizer {normalizer}")));
-            }
-            let pre = &tok["pre_tokenizer"];
-            let steps = pre["pretokenizers"].as_array().map(Vec::as_slice);
-            let ok = pre["type"] == "Sequence"
-                && matches!(steps, Some([split, byte_level])
-                    if split["type"] == "Split"
-                        && split["pattern"]["Regex"] == QWEN2_SPLIT
-                        && split["behavior"] == "Isolated"
-                        && split["invert"] == false
-                        && byte_level["type"] == "ByteLevel"
-                        && byte_level["use_regex"] == false
-                        && byte_level["add_prefix_space"] == false);
-            if !ok {
-                return Err(bad(format!(
-                    "{a}: the pre-tokenizer is not the qwen2 split + byte-level sequence \
-                     llama.cpp's `qwen2` pre-type implements: {pre}"
-                )));
-            }
-            if tok["decoder"]["type"] != "ByteLevel" {
-                return Err(bad(format!("{a} expects a ByteLevel decoder")));
-            }
-            Ok("qwen2")
-        }
+    // The pre-type, the split regex it implements, and its `ignore_merges` (llama.cpp turns it
+    // on for its `LLAMA3` pre-types, `lfm2` among them, and leaves it off for `qwen2`).
+    let (pre_name, split, ignore_merges) = match arch {
+        Arch::Qwen2 | Arch::Qwen3 => ("qwen2", QWEN2_SPLIT, false),
+        Arch::Lfm3 => ("lfm2", LLAMA3_SPLIT, true),
+    };
+    let model = &tok["model"];
+    if model["type"] != "BPE" || model["byte_fallback"] == true {
+        return Err(bad(format!(
+            "{a} expects a byte-level BPE model without byte fallback"
+        )));
     }
+    if model["ignore_merges"].as_bool().unwrap_or(false) != ignore_merges {
+        return Err(bad(format!(
+            "{a} expects ignore_merges = {ignore_merges}, as llama.cpp's `{pre_name}` pre-type \
+             tokenizes"
+        )));
+    }
+    let normalizer = &tok["normalizer"];
+    if !(normalizer.is_null() || normalizer["type"] == "NFC") {
+        return Err(bad(format!("{a}: unexpected normalizer {normalizer}")));
+    }
+    let pre = &tok["pre_tokenizer"];
+    let steps = pre["pretokenizers"].as_array().map(Vec::as_slice);
+    let ok = pre["type"] == "Sequence"
+        && matches!(steps, Some([split_step, byte_level])
+            if split_step["type"] == "Split"
+                && split_step["pattern"]["Regex"] == split
+                && split_step["behavior"] == "Isolated"
+                && split_step["invert"] == false
+                && byte_level["type"] == "ByteLevel"
+                && byte_level["use_regex"] == false
+                && byte_level["add_prefix_space"] == false);
+    if !ok {
+        return Err(bad(format!(
+            "{a}: the pre-tokenizer is not the split + byte-level sequence llama.cpp's \
+             `{pre_name}` pre-type implements: {pre}"
+        )));
+    }
+    if tok["decoder"]["type"] != "ByteLevel" {
+        return Err(bad(format!("{a} expects a ByteLevel decoder")));
+    }
+    Ok(pre_name)
 }
 
 /// Add the `tokenizer.*` keys for the tokenizer files in `dir` to `md`, for a model whose token

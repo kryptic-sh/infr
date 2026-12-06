@@ -165,7 +165,7 @@ fn gpu_seam_resident_upload_releases_mapped_pages() {
     let mut file = std::fs::File::open(&path).expect("open model file");
     for t in g.tensors() {
         let view = g.tensor_bytes_arc(&t.name).expect("tensor view");
-        let (off, len) = view.file_range();
+        let (off, len) = view.file_range().expect("a GGUF tensor has a file range");
         let mut want = vec![0u8; len];
         file.seek(SeekFrom::Start(off)).expect("seek");
         file.read_exact(&mut want).expect("read");

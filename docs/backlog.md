@@ -33,7 +33,12 @@ recorded here instead, with the options and a recommendation, and work carries
 on with everything else. When the owner decides, the decision moves into the
 entry it concerns and the line here is deleted.
 
-None open (2026-12-06).
+- **File the LFM3 rope discrepancy upstream (B-LFM3-ROPE-TRANSFORMERS)?**
+  transformers' in-tree LFM3 rotates every pair for LiquidAI/LFM3-1.7B's config,
+  where the publisher's code and llama.cpp rotate half. Options: open an issue
+  on huggingface/transformers with the numbers (a public post), or leave it
+  recorded here. Recommended: file it, since anyone using transformers' in-tree
+  class gets the wrong model; it does not affect infr.
 
 ### Priority queue (owner, 2026-12-06)
 
@@ -4829,28 +4834,38 @@ it.
 **Kind:** owner's decision of 2026-11-26; plan 31 S1 done 2026-12-06
 (unquantised `qwen3` safetensors directories, in `infr-gguf`'s `hf` module), S2a
 done 2026-12-06 (`qwen2`, and `infr pull` for a repo with no GGUF, in
-`infr-hub`'s `hf_dir` module).
+`infr-hub`'s `hf_dir` module), S2b done 2026-12-06 (shape-only transforms,
+tensors built at load, `lfm3`).
 
-**Left after S1 and S2a** (each verified absent on the S2a tree, not guessed):
+**Left after S1, S2a and S2b** (each verified absent on the S2b tree, not
+guessed):
 
 - **A repo with both a GGUF and safetensors is always pulled as its GGUF**:
   `pick` takes a matching GGUF first, and there is no ref syntax that asks for
   the directory instead. A local path to the directory works.
 - **`infr pull` does not fetch `tokenizer.model`**: no arch on the safetensors
   path reads it until S2f, which adds it to `infr_gguf::hf_layout::SIDE_FILES`.
-- **No tensor transforms yet.** The reader maps each safetensors file in place,
-  so it can rename and reverse dimensions but not permute rows (llama's q/k rope
-  permute), split or fuse (QKV, gate/up) or stack experts. Decided for S2 (plan
-  31, S2b and S2g): shape-only changes in `TensorInfo`, small computed tensors
-  in an in-memory shard built at open, and expert stacking as per-expert
-  segments the pager reads.
-- **The only engine-side widening is `.bias`**: `wload` widens a bf16/f16 bias
-  to f32 (the converter writes every 1-D tensor as F32). Norms stay bf16. Both
-  are checked on CPU only: the qwen2 and qwen3 pair tests are bit-identical, and
+- **Only two kinds of tensor transform exist**: a shape-only change
+  (`Arch::gguf_shape`) and a tensor built at load (`Gguf::with_built`). Nothing
+  rewrites a mapped tensor's bytes yet: no row permute (llama's q/k rope
+  permute, S2c), no split or fuse (QKV, gate/up), no expert stacking (S2g, as
+  per-expert segments the pager reads). A built tensor is held whole in memory
+  and has no file range, so the disk tier never pages it; that suits the small
+  ones (`rope_freqs`) and would not suit a permuted weight.
+- **LFM3 VL / audio / omni checkpoints are refused**: their architectures have
+  no row, and the converter's `lfm.` strip and media-prefix skip are not done.
+- **For a directory, the engine widens `.bias` and the short-convolution weight,
+  and nothing else**: of what a directory can load today (qwen2, qwen3, lfm3),
+  `wload` widens a bf16/f16 bias and a bf16 `shortconv.conv.weight` to f32, as
+  the converter writes them; norms stay bf16. (`wload` widens more for other
+  files: any non-F32 `ssm_conv1d` or `shortconv.conv` weight, and deepseek2's
+  `attn_k_b` / `attn_v_b`, which it dequantizes.) All of it is checked on CPU
+  only: the qwen2, qwen3 and lfm3 pair tests are bit-identical, and
   `bf16_biases_in_a_directory_run_as_their_f32_values` (`hf_safetensors.rs`) and
   `f16_qkv_biases_under_the_qwen2_permute_run_as_their_f32_values`
-  (`seam/runner.rs`) hold the widened biases to their f32 values. On the GPU
-  backends neither a widened bias nor a bf16 norm from a directory is tested.
+  (`seam/runner.rs`) hold the widened biases to their f32 values. No GPU backend
+  has run a directory: not a widened bias, a bf16 norm, LFM3's widened conv
+  weight or bf16 attention gate, nor the upload of a built `rope_freqs`.
 - **A directory warns about less than its GGUF twin.** The CLI warns about
   `general.sampling.*` keys it does not apply (`unapplied_sampling_keys`); a
   directory carries none, and its `generation_config.json`'s
@@ -4916,6 +4931,47 @@ done 2026-12-06 (`qwen2`, and `infr pull` for a repo with no GGUF, in
   it must be optional, limits on its transitive tree, `unsafe` and licences
   (`deny.toml` exists), and whether a small format such as the safetensors
   header (a JSON header and raw tensors) is written here instead.
+
+### B-LFM3-ROPE-TRANSFORMERS — transformers' in-tree LFM3 rotates every rope pair (2026-12-06)
+
+**Kind:** behaviour that surprised us, settled; an upstream transformers
+discrepancy, not an infr defect. Filing it upstream waits for the owner.
+
+`LiquidAI/LFM3-1.7B`'s `config.json` sets the full-attention rope to
+`rope_type: default` with `partial_rotary_factor: 0.5`. llama.cpp's converter
+writes `rope_freqs` (1.0 for the first 32 of 64 pairs, then 1e30), so the rest
+stay unrotated, and infr does the same for a GGUF and for a directory. The
+publisher's own modeling code does the same: the repo's `auto_map` files
+(`modeling_lfm3.py`, `configuration_lfm3.py`), which the model card loads with
+`trust_remote_code=True`, rotate the first `int(0.5 × head_dim) // 2` pairs on
+the full head-dimension progression and zero the rest. Those files are not in
+the cached snapshot (`infr pull` fetches only what the loader reads); they were
+fetched from the repo into a session scratchpad and read, never run.
+
+transformers 5.26.0 (the `ref/.venv` install, not the `ref/transformers`
+checkout) differs: its in-tree `Lfm3RotaryEmbedding` sends `default` to a
+`compute_default_rope_parameters` that ignores `partial_rotary_factor`, so all
+64 pairs rotate. Only its `proportional` type is the half rotation; `Lfm3Config`
+defaults to it, but only for a config with no `rope_parameters`, and this
+checkpoint has them, so the loaded config keeps `default`.
+
+Measured 2026-12-06 on CPU: llama.cpp `5676dfbe0` `llama-debug --save-logits` on
+`LFM3-1.7B-BF16.gguf` gave the token ids (378, past the 256-token window) and
+its last-row logits; transformers ran `Lfm3ForCausalLM` (in-tree,
+`trust_remote_code=False`, f32, eager attention) on the same ids; infr's numbers
+come from `cpu_prefill_matches_llama_debug_dump_lfm3` (`cpu_backend.rs`) on the
+same dump (where that test then fails its F16-file bound, `LFM3_F16_MAX_ABS`
+(`cpu_backend.rs`), because of llama.cpp's own BF16 offset below). The largest
+absolute logit difference over infr's top-5 ids: 0.26 for transformers as
+shipped, 0.0015 for transformers with the type forced to `proportional`. Against
+llama.cpp over the whole vocabulary: as shipped, max |Δ| 0.48, KL 6.8e-3, top-5
+4/5; `proportional`, max |Δ| 0.12, KL 3.0e-4, top-5 5/5; infr, max |Δ| 0.12,
+top-5 5/5. llama.cpp's BF16 CPU path sits about 0.12 off both infr and
+transformers, which agree with each other to f32 noise. So LFM3 runs correctly
+in infr; transformers' in-tree class is a valid reference for this checkpoint
+only with the type forced to `proportional`. The scripts (`oracle.py`,
+`top5.py`) live only in a session scratchpad, which is not durable; rerun them
+from this description.
 
 ### B-ACCURACY-AUDIT — default-on kernels that fail accuracy go default off (2026-11-26)
 

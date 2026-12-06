@@ -46,6 +46,8 @@ struct Pair {
     gguf_only_or_different: &'static [&'static str],
     /// Keys the directory writes and the GGUF does not have.
     dir_only: &'static [&'static str],
+    /// The padding token id the directory names (`tokenizer_config.json`'s `pad_token`).
+    padding_token_id: u64,
 }
 
 const PAIRS: &[Pair] = &[
@@ -55,6 +57,7 @@ const PAIRS: &[Pair] = &[
         twin: Twin::Hub("unsloth/Qwen3-0.6B-GGUF", "Qwen3-0.6B-BF16.gguf"),
         gguf_only_or_different: UNSLOTH_QWEN3_ONLY,
         dir_only: UNSLOTH_QWEN3_MISSING,
+        padding_token_id: 151643,
     },
     Pair {
         repo: "Qwen/Qwen3-1.7B",
@@ -62,6 +65,7 @@ const PAIRS: &[Pair] = &[
         twin: Twin::Hub("unsloth/Qwen3-1.7B-GGUF", "Qwen3-1.7B-BF16.gguf"),
         gguf_only_or_different: UNSLOTH_QWEN3_ONLY,
         dir_only: UNSLOTH_QWEN3_MISSING,
+        padding_token_id: 151643,
     },
     // Qwen publishes only an F16 GGUF of Qwen2.5 and unsloth none of this model, so its twin is
     // made locally.
@@ -71,6 +75,15 @@ const PAIRS: &[Pair] = &[
         twin: Twin::Local("Qwen2.5-0.5B-Instruct-BF16.gguf"),
         gguf_only_or_different: CONVERTER_ONLY,
         dir_only: &[],
+        padding_token_id: 151643,
+    },
+    Pair {
+        repo: "LiquidAI/LFM3-1.7B",
+        marker: "model.safetensors",
+        twin: Twin::Hub("LiquidAI/LFM3-1.7B-GGUF", "LFM3-1.7B-BF16.gguf"),
+        gguf_only_or_different: LIQUID_LFM3_ONLY,
+        dir_only: &[],
+        padding_token_id: 124893,
     },
 ];
 
@@ -107,10 +120,11 @@ fn load(path: &std::path::Path) -> SeamModel {
 
 /// The converter stores every 1-D tensor and every norm weight as F32 ("most of the codebase that
 /// takes in 1D tensors or norms only handles F32", `conversion/base.py`): qwen3's norms, qwen2's
-/// q/k/v biases. The checkout keeps them BF16. Those are the only tensors whose bytes may differ,
-/// and only by that widening.
+/// q/k/v biases. It does the same for a short-convolution weight (`_tensor_requires_f32`):
+/// LFM3's `shortconv.conv`. The checkout keeps them BF16. Those are the only tensors whose bytes
+/// may differ, and only by that widening.
 fn widened_by_converter(name: &str, shape: &[usize]) -> bool {
-    shape.len() <= 1 || name.ends_with("_norm.weight")
+    shape.len() <= 1 || name.ends_with("_norm.weight") || name.ends_with(".shortconv.conv.weight")
 }
 
 #[test]
@@ -165,8 +179,8 @@ fn every_tensor_matches_the_converted_gguf() {
             }
         }
         eprintln!(
-            "{}: {} shard(s), {same} tensors byte-identical, {widened} 1-D tensors identical after \
-             BF16 → F32",
+            "{}: {} shard(s), {same} tensors byte-identical, {widened} tensors identical \
+             after their BF16 → F32 widening",
             dir.display(),
             hf.shard_handles().len()
         );
@@ -190,6 +204,30 @@ const CONVERTER_ONLY: &[&str] = &[
     "general.sampling.top_k",
     "general.sampling.top_p",
     "general.size_label",
+    "general.type",
+];
+
+/// LiquidAI's LFM3 BF16 upload: [`CONVERTER_ONLY`]'s kinds of key, plus the provenance the
+/// converter copies from the model card's front matter (`README.md`), which the directory load
+/// does not read.
+const LIQUID_LFM3_ONLY: &[&str] = &[
+    "general.base_model.0.name",
+    "general.base_model.0.organization",
+    "general.base_model.0.repo_url",
+    "general.base_model.count",
+    "general.basename",
+    "general.file_type",
+    "general.languages",
+    "general.license",
+    "general.license.link",
+    "general.license.name",
+    "general.name",
+    "general.quantization_version",
+    "general.sampling.penalty_repeat",
+    "general.sampling.temp",
+    "general.sampling.top_k",
+    "general.size_label",
+    "general.tags",
     "general.type",
 ];
 
@@ -248,7 +286,7 @@ fn metadata_and_tokenizer_match_the_converted_gguf() {
         assert_eq!(extra, expect, "keys only the directory has");
         assert_eq!(
             hm.get("tokenizer.ggml.padding_token_id"),
-            Some(&MetaValue::U64(151643))
+            Some(&MetaValue::U64(pair.padding_token_id))
         );
 
         let (a, b) = (load(&dir), load(&gguf));

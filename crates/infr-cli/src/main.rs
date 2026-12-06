@@ -6348,32 +6348,50 @@ mod tests {
 
     /// A model directory resolves the same sampler as the GGUF llama.cpp's converter makes of it:
     /// the converter copies `generation_config.json` into `general.sampling.*`, and the directory
-    /// load leaves those keys out because the CLI reads the file itself. Holds the pair in
-    /// `infr-llama`'s `hf_safetensors.rs` (its locally made twin) to that.
+    /// load leaves those keys out because the CLI reads the file itself. Holds the pairs in
+    /// `infr-llama`'s `hf_safetensors.rs` whose twins declare a sampler to that: the locally made
+    /// Qwen2.5 twin, and LiquidAI's LFM3 upload.
     #[test]
-    #[ignore = "needs Qwen/Qwen2.5-0.5B-Instruct and its BF16 twin in ~/.cache/infr/twins"]
+    #[ignore = "needs the checkouts and their BF16 twins on disk (see hf_safetensors.rs)"]
     fn a_model_directory_samples_as_its_converted_gguf_declares() {
-        let dir = infr_hub::Store::discover()
-            .ok()
-            .and_then(|s| s.snapshot_file("Qwen/Qwen2.5-0.5B-Instruct", "model.safetensors"))
-            .and_then(|p| p.parent().map(PathBuf::from));
-        let twin = infr_plat::paths::cache_dir()
-            .map(|d| d.join("twins").join("Qwen2.5-0.5B-Instruct-BF16.gguf"))
-            .filter(|p| p.is_file());
-        let (Some(dir), Some(twin)) = (dir, twin) else {
-            eprintln!("skip: the Qwen2.5-0.5B-Instruct checkout or its twin is not on disk");
-            return;
-        };
-        let from_dir = generation_config_sampling(&dir);
-        let declared = infr_llama::arch::declared_sampling(&twin);
-        assert!(
-            declared.0.is_some() && declared.1.is_some() && declared.2.is_some(),
-            "the twin declares a sampler: {declared:?}"
-        );
-        assert_eq!(from_dir, declared);
-        let (dt, dk, dp, _) = model_sampling_defaults(&dir);
-        let (gt, gk, gp, _) = model_sampling_defaults(&twin);
-        assert_eq!((dt, dk, dp), (gt, gk, gp));
+        let store = infr_hub::Store::discover().ok();
+        let twins = infr_plat::paths::cache_dir().map(|d| d.join("twins"));
+        // `(repo, twin, whether the twin declares top_p)`: LFM3's `generation_config.json` sets
+        // no `top_p`, so its twin has none.
+        let pairs = [
+            (
+                "Qwen/Qwen2.5-0.5B-Instruct",
+                twins.map(|d| d.join("Qwen2.5-0.5B-Instruct-BF16.gguf")),
+                true,
+            ),
+            (
+                "LiquidAI/LFM3-1.7B",
+                store.as_ref().and_then(|s| {
+                    s.snapshot_file("LiquidAI/LFM3-1.7B-GGUF", "LFM3-1.7B-BF16.gguf")
+                }),
+                false,
+            ),
+        ];
+        for (repo, twin, top_p) in pairs {
+            let dir = store
+                .as_ref()
+                .and_then(|s| s.snapshot_file(repo, "model.safetensors"))
+                .and_then(|p| p.parent().map(PathBuf::from));
+            let (Some(dir), Some(twin)) = (dir, twin.filter(|p| p.is_file())) else {
+                eprintln!("skip: the {repo} checkout or its twin is not on disk");
+                continue;
+            };
+            let from_dir = generation_config_sampling(&dir);
+            let declared = infr_llama::arch::declared_sampling(&twin);
+            assert!(
+                declared.0.is_some() && declared.1.is_some() && declared.2.is_some() == top_p,
+                "{repo}: the twin declares a sampler: {declared:?}"
+            );
+            assert_eq!(from_dir, declared, "{repo}");
+            let (dt, dk, dp, _) = model_sampling_defaults(&dir);
+            let (gt, gk, gp, _) = model_sampling_defaults(&twin);
+            assert_eq!((dt, dk, dp), (gt, gk, gp), "{repo}");
+        }
     }
 
     /// The load-time warning names every `general.sampling.*` key infr does not apply, and nothing

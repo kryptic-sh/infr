@@ -1,11 +1,12 @@
 # 31 — Model formats beyond GGUF
 
 **Status:** S1 done (unquantised safetensors directories for `qwen3`); S2a done
-(`qwen2`, and `infr pull` for directories); S0, S2b–S2g and S3–S7 not started.
-This widens `B-SAFETENSORS-EXL3` (owner, 2026-11-26: safetensors first, EXL3
-after, and a plan plus a dependency policy before either) to the other formats
-models now ship in (owner, 2026-12-06: "we will need to add support for other
-formats as well"). Backlog entry `B-MODEL-FORMATS`.
+(`qwen2`, and `infr pull` for directories); S2b done (tensor transforms,
+`lfm3`); S0, S2c–S2g and S3–S7 not started. This widens `B-SAFETENSORS-EXL3`
+(owner, 2026-11-26: safetensors first, EXL3 after, and a plan plus a dependency
+policy before either) to the other formats models now ship in (owner,
+2026-12-06: "we will need to add support for other formats as well"). Backlog
+entry `B-MODEL-FORMATS`.
 
 ## Why
 
@@ -152,18 +153,32 @@ lands.
      twin made with llama.cpp `5676dfbe`: identical tensors (biases and norms
      value for value after the F32 widening), metadata apart from provenance and
      `general.sampling.*`, tokens, prompts, and bit-identical CPU logits.
-   - **S2b: tensor transforms, with `lfm3`.** The owned-buffer path the reader
-     needs (`B-MODEL-FORMATS`): a shape-only change (a size-1 dimension dropped,
-     a row prefix) adjusts `TensorInfo` with no copy; a small computed tensor (a
-     synthesized `rope_freqs`, a `+1` norm, a permute) is built at open into an
-     in-memory shard beside the mapped files. `lfm3`: strip `lfm.`, skip the
-     media prefixes, squeeze `conv.conv`, synthesize `rope_freqs.weight` (1.0
-     for `int(partial_rotary_factor × head_dim) / 2` pairs, then 1e30, exact);
-     keys `head_count_kv` per layer (0 on conv layers), `rope.dimension_count` =
-     `head_dim`, `sliding_window_pattern` from `layer_types`, `sliding_window`,
-     `shortconv.l_cache` = `conv_L_cache`. Tokenizer: BPE, pre-tokenizer `lfm2`.
-     Pair: `LiquidAI/LFM3-1.7B` (3.45 GB) and LiquidAI's own `LFM3-1.7B-GGUF`
-     `LFM3-1.7B-BF16.gguf` (3.46 GB).
+   - **S2b: tensor transforms, with `lfm3`. Done.** A shape-only change adjusts
+     `TensorInfo` with no copy (`Arch::gguf_shape`: LFM3's `conv.conv` loses its
+     size-1 middle dimension, one that is not size 1 is refused). A tensor the
+     converter computes is built at open and held by the `Gguf` beside the
+     mapped files (`Gguf::with_built`, which refuses a name already taken and a
+     byte count its dtype and shape do not take); it has no file range, so
+     `TensorBytes::file_range` became an `Option` and `tensor_file_range`
+     refuses it by name. `lfm3` (`infr-gguf`'s `hf::lfm3`): `rope_freqs.weight`
+     (1.0 for `int(partial_rotary_factor × head_dim) // 2` pairs, then 1e30),
+     `head_count_kv` per layer (0 on conv layers, INT32 as the converter writes
+     it), `rope.dimension_count` = `head_dim`, `sliding_window_pattern` from
+     `layer_types`, `sliding_window`, `shortconv.l_cache` = `conv_L_cache`,
+     `rope.freq_base` / `freq_base_swa` from `rope_parameters`' two attention
+     types (a full-attention type other than `default` / `proportional`, or a
+     partial or non-default sliding rope, is refused: the converter has no keys
+     for them). `model.embedding_norm` is the final norm (`output_norm`). Biases
+     are refused (`LiquidAI/LFM3-1.7B` has none). Tokenizer: BPE, pre-tokenizer
+     `lfm2` (llama.cpp's `LLAMA3` split), held to `ignore_merges = true` as that
+     pre-type tokenizes; the qwen rows are now held to `false`. Not done: the
+     converter's `lfm.` strip and media-prefix skip, which only the VL / audio /
+     omni checkpoints need (their architectures are refused). Pair:
+     `LiquidAI/LFM3-1.7B` and LiquidAI's own `LFM3-1.7B-BF16.gguf`: 155 tensors
+     byte-identical (`rope_freqs` among them), 132 identical after the F32
+     widening (norms and conv weights), metadata apart from provenance and
+     `general.sampling.*`, tokens, prompts, the sampler, and bit-identical CPU
+     logits.
    - **S2c: `llama`.** `LlamaModel.permute` on q and k (weights and biases) at
      load; `rope_type: llama3` writes no keys but a `rope_freqs.weight` computed
      as the converter does (f32 `base ** (arange / dim)`, then Python floats),

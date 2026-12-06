@@ -303,7 +303,7 @@ is indexed at [`docs/perf/`](docs/perf/README.md).
 
 - **Format:** GGUF; and a Hugging Face model directory with unquantised
   safetensors weights (F32, F16, BF16; one `model.safetensors` or a
-  `model.safetensors.index.json` shard set) for `qwen2` and `qwen3`:
+  `model.safetensors.index.json` shard set) for `qwen2`, `qwen3` and `lfm3`:
   `infr run <dir>` maps its `config.json`, tensor names and tokenizer onto what
   llama.cpp's converter would write, and reads the weights in place. Pickle
   weights (`pytorch_model.bin` and the like) are refused. `infr pull org/repo`

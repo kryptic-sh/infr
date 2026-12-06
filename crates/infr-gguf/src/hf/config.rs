@@ -3,8 +3,8 @@
 //! Each architecture is a row of [`ARCHES`]; one without a row is refused by name. The mapping
 //! follows llama.cpp's converter for that architecture: `TextModel.set_gguf_parameters`
 //! (`conversion/base.py`) for the shared keys, the architecture's own class
-//! (`conversion/qwen.py`'s `Qwen2Model` and `Qwen3Model`) for anything it adds, and `gguf-py`'s
-//! `TensorNameMap` for the tensor names.
+//! (`conversion/qwen.py`'s `Qwen2Model` and `Qwen3Model`, `conversion/lfm3.py`'s `LFM3Model`) for
+//! anything it adds, and `gguf-py`'s `TensorNameMap` for the tensor names.
 
 use infr_core::{
     error::{Error, Result},
@@ -28,6 +28,11 @@ pub(crate) enum Arch {
     /// is a NEOX-rope model whose q/k rows are written in the checkpoint's own order
     /// (`Qwen3Model` inherits `Qwen2Model.modify_tensors`, which only renames).
     Qwen3,
+    /// LFM3 (`Lfm3ForCausalLM`): short-convolution layers between attention layers. The converter
+    /// (`LFM3Model`) drops the conv weight's size-1 middle dimension ([`Arch::gguf_shape`]) and
+    /// adds a `rope_freqs` tensor for the full-attention layers' partial rope
+    /// ([`super::lfm3::built_tensors`]).
+    Lfm3,
 }
 
 /// Every supported architecture: the `architectures[0]` class name in `config.json`, and the
@@ -35,6 +40,7 @@ pub(crate) enum Arch {
 pub(crate) const ARCHES: &[(&str, Arch)] = &[
     ("Qwen2ForCausalLM", Arch::Qwen2),
     ("Qwen3ForCausalLM", Arch::Qwen3),
+    ("Lfm3ForCausalLM", Arch::Lfm3),
 ];
 
 impl Arch {
@@ -68,6 +74,7 @@ impl Arch {
         match self {
             Arch::Qwen2 => "qwen2",
             Arch::Qwen3 => "qwen3",
+            Arch::Lfm3 => "lfm3",
         }
     }
 
@@ -77,6 +84,8 @@ impl Arch {
         let default = match self {
             // `Qwen2Config(tie_word_embeddings=False)`, `Qwen3Config(tie_word_embeddings=False)`.
             Arch::Qwen2 | Arch::Qwen3 => false,
+            // `Lfm3Config(tie_word_embeddings=True)`.
+            Arch::Lfm3 => true,
         };
         match cfg.get("tie_word_embeddings") {
             None | Some(Value::Null) => Ok(default),
@@ -92,10 +101,12 @@ impl Arch {
     pub(super) fn tensor_name(self, name: &str) -> Result<Option<String>> {
         let unknown =
             || Error::Unsupported(format!("safetensors: no GGUF name for tensor '{name}'"));
-        let mapped = match name {
-            "model.embed_tokens.weight" => TOKEN_EMBD.to_string(),
-            "model.norm.weight" => "output_norm.weight".to_string(),
-            "lm_head.weight" => OUTPUT.to_string(),
+        let mapped = match (self, name) {
+            (_, "model.embed_tokens.weight") => TOKEN_EMBD.to_string(),
+            (Arch::Qwen2 | Arch::Qwen3, "model.norm.weight") => "output_norm.weight".to_string(),
+            // LFM3 applies its `embedding_norm` after the last layer, as the final norm.
+            (Arch::Lfm3, "model.embedding_norm.weight") => "output_norm.weight".to_string(),
+            (_, "lm_head.weight") => OUTPUT.to_string(),
             _ => {
                 let rest = name.strip_prefix("model.layers.").ok_or_else(unknown)?;
                 let (layer, leaf) = rest.split_once('.').ok_or_else(unknown)?;
@@ -108,21 +119,35 @@ impl Arch {
                     return Err(unknown());
                 }
                 let (stem, suffix) = leaf.rsplit_once('.').ok_or_else(unknown)?;
-                if suffix != "weight" && suffix != "bias" {
+                // LFM3's attention and conv biases (`attention_bias`, `conv_bias`) are not mapped:
+                // `LiquidAI/LFM3-1.7B` has none, so no pair test could check them.
+                let bias_ok = matches!(self, Arch::Qwen2 | Arch::Qwen3);
+                if suffix != "weight" && !(suffix == "bias" && bias_ok) {
                     return Err(unknown());
                 }
                 let gguf = match (self, stem) {
                     (Arch::Qwen2 | Arch::Qwen3, "input_layernorm") => "attn_norm",
                     (Arch::Qwen2 | Arch::Qwen3, "post_attention_layernorm") => "ffn_norm",
-                    (Arch::Qwen2 | Arch::Qwen3, "self_attn.q_proj") => "attn_q",
-                    (Arch::Qwen2 | Arch::Qwen3, "self_attn.k_proj") => "attn_k",
-                    (Arch::Qwen2 | Arch::Qwen3, "self_attn.v_proj") => "attn_v",
-                    (Arch::Qwen2 | Arch::Qwen3, "self_attn.o_proj") => "attn_output",
-                    (Arch::Qwen3, "self_attn.q_norm") => "attn_q_norm",
-                    (Arch::Qwen3, "self_attn.k_norm") => "attn_k_norm",
+                    (_, "self_attn.q_proj") => "attn_q",
+                    (_, "self_attn.k_proj") => "attn_k",
+                    (_, "self_attn.v_proj") => "attn_v",
+                    (_, "self_attn.o_proj") => "attn_output",
+                    (Arch::Qwen3 | Arch::Lfm3, "self_attn.q_norm") => "attn_q_norm",
+                    (Arch::Qwen3 | Arch::Lfm3, "self_attn.k_norm") => "attn_k_norm",
                     (Arch::Qwen2 | Arch::Qwen3, "mlp.gate_proj") => "ffn_gate",
                     (Arch::Qwen2 | Arch::Qwen3, "mlp.up_proj") => "ffn_up",
                     (Arch::Qwen2 | Arch::Qwen3, "mlp.down_proj") => "ffn_down",
+                    (Arch::Lfm3, "operator_norm") => "attn_norm",
+                    (Arch::Lfm3, "post_operator_norm") => "post_attention_norm",
+                    (Arch::Lfm3, "ffn_norm") => "ffn_norm",
+                    (Arch::Lfm3, "post_ffn_norm") => "post_ffw_norm",
+                    (Arch::Lfm3, "feed_forward.w1") => "ffn_gate",
+                    (Arch::Lfm3, "feed_forward.w3") => "ffn_up",
+                    (Arch::Lfm3, "feed_forward.w2") => "ffn_down",
+                    (Arch::Lfm3, "self_attn.gate_proj") => "attn_gate",
+                    (Arch::Lfm3, "conv.conv") => "shortconv.conv",
+                    (Arch::Lfm3, "conv.in_proj") => "shortconv.in_proj",
+                    (Arch::Lfm3, "conv.out_proj") => "shortconv.out_proj",
                     _ => return Err(unknown()),
                 };
                 format!("blk.{layer}.{gguf}.{suffix}")
@@ -130,15 +155,32 @@ impl Arch {
         };
         Ok(Some(mapped))
     }
+
+    /// The GGUF shape (innermost dimension first) of the tensor GGUF-named `name`, whose
+    /// safetensors shape reversed is `shape`. The converter changes only LFM3's conv weight:
+    /// `squeeze(1)` drops the HF `[channels, 1, width]` middle dimension. One that is not size 1
+    /// is refused, since the runner reads the weight as `[width, channels]`.
+    pub(super) fn gguf_shape(self, name: &str, mut shape: Vec<usize>) -> Result<Vec<usize>> {
+        if self == Arch::Lfm3 && name.ends_with(".shortconv.conv.weight") {
+            if shape.len() != 3 || shape[1] != 1 {
+                return Err(Error::Loader(format!(
+                    "safetensors: {name} has shape {:?}, not [channels, 1, width]",
+                    shape.iter().rev().collect::<Vec<_>>()
+                )));
+            }
+            shape.remove(1);
+        }
+        Ok(shape)
+    }
 }
 
 /// A `config.json` field, by the first of `keys` present (the converter's `find_hparam`).
-fn field<'a>(cfg: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+pub(super) fn field<'a>(cfg: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     keys.iter()
         .find_map(|k| cfg.get(*k).filter(|v| !v.is_null()))
 }
 
-fn required_u64(cfg: &Value, keys: &[&str]) -> Result<u64> {
+pub(super) fn required_u64(cfg: &Value, keys: &[&str]) -> Result<u64> {
     field(cfg, keys)
         .ok_or_else(|| Error::Loader(format!("config.json: {} is missing", keys[0])))?
         .as_u64()
@@ -165,7 +207,7 @@ fn optional_u64(cfg: &Value, keys: &[&str]) -> Result<Option<u64>> {
 
 /// A float the converter writes as a GGUF FLOAT32, so the value a GGUF reader sees is the one
 /// rounded to f32 (`rms_norm_eps` 1e-6 reads back as 9.99999997e-7).
-fn f32_key(v: &Value, key: &str) -> Result<MetaValue> {
+pub(super) fn f32_key(v: &Value, key: &str) -> Result<MetaValue> {
     let x = v
         .as_f64()
         .ok_or_else(|| Error::Loader(format!("config.json: {key} = {v} is not a number")))?;
@@ -182,6 +224,7 @@ pub(super) fn metadata(arch: Arch, cfg: &Value) -> Result<Metadata> {
     };
     put("general.architecture", MetaValue::Str(a.to_string()));
     match arch {
+        Arch::Lfm3 => {}
         Arch::Qwen2 | Arch::Qwen3 => {
             // Settings the converter does not carry into the GGUF but that change the model's
             // math: a file that sets them would run as something else here.
@@ -243,7 +286,10 @@ pub(super) fn metadata(arch: Arch, cfg: &Value) -> Result<Metadata> {
             put(&k(key), MetaValue::U64(v));
         }
     }
-    rope(cfg, &mut put, &k)?;
+    match arch {
+        Arch::Qwen2 | Arch::Qwen3 => rope(cfg, &mut put, &k)?,
+        Arch::Lfm3 => super::lfm3::metadata(cfg, &mut put, &k)?,
+    }
     if let Some(eps) = field(cfg, &["rms_norm_eps", "norm_eps"]) {
         put(
             &k("attention.layer_norm_rms_epsilon"),

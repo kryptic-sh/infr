@@ -137,9 +137,8 @@ blocks.
    0.101 against the fork's CPU). The legacy `Q2_0` hint names the `PQ2_0` file
    as loadable. A Float tolerance row (`Ternary-Bonsai-2-2B-PQ2_0.gguf`,
    measured on both GPUs here; no Int8 row, since no int8 tier takes the format)
-   and `gpu_seam_tolerance_bonsai2_pq2_0`, which passes on the integrated GPU
-   and, on the RX 7900 XTX, fails its greedy check on a seam defect the `Q2_0`
-   file shares (`B-BONSAI2-CHAINED-TAIL`).
+   and `gpu_seam_tolerance_bonsai2_pq2_0`, which passes on both GPUs, its greedy
+   check included (on the RX 7900 XTX once S2b's greedy-check fix landed).
 6. **S4 — `PTQ1_0`. Done.** `DType::Ptq1_0` (ggml type id 143) runs on `TQ1_0`'s
    code with the block size as a parameter: `dequant_block`, the CPU row
    expansion `tq1_0_expand_row::<QK>`, the Vulkan decode in `native_decode.glsl`
@@ -161,8 +160,8 @@ blocks.
    against the fork's CPU). A Float tolerance row
    (`Ternary-Bonsai-2-2B-PTQ1_0.gguf`, the `PQ2_0` row's values: the two files'
    weights are the same, and so were both GPUs' worst values) and
-   `gpu_seam_tolerance_bonsai2_ptq1_0`, which passes on the integrated GPU and
-   fails on the RX 7900 XTX as the `PQ2_0` one does (`B-BONSAI2-CHAINED-TAIL`).
+   `gpu_seam_tolerance_bonsai2_ptq1_0`, which passes on both GPUs, its greedy
+   check included (on the RX 7900 XTX once S2b's greedy-check fix landed).
 7. **S5 — `Q1_0` and `PQ1_0`. Done.** `DType::Q1_0` (ggml type id 41, one sign
    bit per weight on 128-element blocks, as upstream) and `DType::Pq1_0` (144,
    the same codec on 64-element blocks) share one code path with the block size

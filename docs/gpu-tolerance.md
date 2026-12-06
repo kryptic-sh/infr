@@ -1467,10 +1467,10 @@ runs do, and an Int8 row would hold nothing the Float row does not; one comes
 with the first int8 kernel for the format (`B-BONSAI-GPU-OPT`). The RX 7900 XTX
 set every worst value (KL 7.731e-6, `gpu`, prompt 2, prefill); the integrated
 GPU measured at most 2.6e-7. `gpu_seam_tolerance_bonsai2_pq2_0` holds the model
-to it: it passes on the integrated GPU, and on the RX 7900 XTX every forced
-comparison passes but the greedy check stops on the session's cached prefix
-after a chained generation (`B-BONSAI2-CHAINED-TAIL` in the backlog, which the
-group-64 `Q2_0` file shows too). No planted bug was run against this row.
+to it, its greedy check included, on both GPUs (rechecked on the RX 7900 XTX
+after plan 28 S2b's fix to the gate's greedy check for a chained recurrent
+generation: 89 of 89 greedy tokens the reference's). No planted bug was run
+against this row.
 
 **Ternary-Bonsai-2-2B's `PTQ1_0` row was set the same day** (plan 28 S4), Float
 alone for the same reason, from the same runs on the same devices. The
@@ -1480,9 +1480,9 @@ decodes (the fork's `to_float`) to the same f32 bits and every f32 tensor is
 byte-identical. And the float kernels accumulate the decoded values alike: the
 RX 7900 XTX gave the `PQ2_0` row's worst values to the last digit (KL 7.731e-6,
 `gpu`, prompt 2, prefill) and the integrated GPU at most 2.6e-7 again, so the
-row is the `PQ2_0` row. `gpu_seam_tolerance_bonsai2_ptq1_0` passes on the
-integrated GPU and fails its greedy check on the RX 7900 XTX the way the `PQ2_0`
-file's does (`B-BONSAI2-CHAINED-TAIL`). No planted bug was run against this row.
+row is the `PQ2_0` row. `gpu_seam_tolerance_bonsai2_ptq1_0` passes on both GPUs,
+its greedy check included (89 of 89 on the RX 7900 XTX after S2b's fix). No
+planted bug was run against this row.
 
 **Bonsai-1.7B's `Q1_0` row was set the same day** (plan 28 S5), Float alone, as
 no Vulkan int8 tier takes `Q1_0`, from the same kind of runs on the same

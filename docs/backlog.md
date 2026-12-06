@@ -342,33 +342,6 @@ map, so a `TL1` file is refused as an unsupported type).
   converter, not assumed), or the tensor sizes themselves — then a clear "BitNet
   `TL2` is not supported" error, with a test on a synthetic file.
 
-### B-BONSAI2-CHAINED-TAIL — Bonsai 2's chained Vulkan decode leaves the session's cached prefix short (2026-12-06)
-
-**Kind:** finding, not fixed (seam, not a format).
-`gpu_seam_tolerance_bonsai2_pq2_0` fails on the RX 7900 XTX (`Vulkan0`, AMD
-Windows driver) in the greedy check, after every forced comparison passed:
-`gpu prompt 2 greedy, chained: the step after the generation reused 179 of 181 tokens and fed 2, not exactly the last sampled one`
-(`seam::greedy_tail_vulkan`). On the integrated GPU (`Vulkan1`), whose backend
-allows a chain of 1 and so decodes per token, the same test passes. The group-64
-`Q2_0` file of the same model fails the same way on the XTX (a probe row, not
-committed:
-`gpu prompt 1 greedy, chained: ... reused 33 of 46 tokens and fed 13`), so the
-format is not the cause. `gpu_seam_tolerance_bonsai2_ptq1_0` (plan 28 S4) fails
-on the XTX with the same message as the `PQ2_0` test and passes on the
-integrated GPU.
-
-- **What it says:** after a chained generation the session's resident prefix
-  ends at the prompt's last batch-prefilled row (`prompt - 1` tokens) instead of
-  at the last row the chain wrote, so the next turn re-feeds the tail.
-- **Why it matters:** `qwen35`'s DeltaNet layers carry recurrent state that a
-  re-fed token advances again, unless the session restores a snapshot; whether
-  it does on this path was not checked. Either way the gate cannot pass on a
-  chaining device until it is fixed, so the PQ2_0 row was verified on the XTX by
-  its forced comparisons only.
-- **Not checked:** whether `Qwen3.5-0.8B` (no `prism.hadamard`) does the same,
-  and where the bookkeeping goes short (`last_written` in the chained arm of the
-  runner's decode loop is the first place to look).
-
 ### B-QWEN3-YARN — `rope.scaling.type = "yarn"` is ignored outside DeepSeek (2026-12-06)
 
 **Kind:** defect, fix decided, not started (model support, not a format; raised

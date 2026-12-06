@@ -52,8 +52,8 @@ The tier is `adapter.rs`'s `flash_prefill_covers` (rows ≥ 64, or rows ≥ the
 `attn_flash.min_rows` floor with a KV span ≥ 8192 and `rows × KV heads` at least
 `FLASH_MIN_HEAD_ROWS`), plus `hd == 128`, a causal mask, the exact `1/√hd` scale
 and a padded KV read that fits the cache. The kernel is the register-tiled warp
-partial (`attn_flash_warp.comp`), picked because `kernels.vulkan.flash_warp` is
-on; `-DSTAGE` and `-DDEQUANT` are opt-in and off.
+partial (`attn_flash_warp.comp`), picked because `attn_flash.warp` is on;
+`-DSTAGE` and `-DDEQUANT` are opt-in and off.
 
 The KV span **is** split across workgroups (`attn_flash_warp.comp:123`,
 `:143-145`; the count comes from `Tuning::flash.count`, `recorder.rs:6835`), so
@@ -261,7 +261,8 @@ INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr --config <empty file> bench --dev Vul
 
 - The split count, `full_wg`, `force_bm32`, the submit splitter and the split-K
   chunk: already A/B'd and not the lever.
-- `INFR_KV_COOPMAT_BDA`: measured to regress ~0.8× on RADV/RDNA3.
+- `attn_flash.kv_bda` (then `INFR_KV_COOPMAT_BDA`): measured to regress ~0.8× on
+  RADV/RDNA3.
 - BN=128: two 64-key blocks a softmax round need 32 KB of scores plus 16 KB of
   probabilities even after S1 frees `Os`, which does not fit the staging budget
   at BM=64.

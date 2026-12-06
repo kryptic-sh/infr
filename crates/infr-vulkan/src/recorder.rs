@@ -23,8 +23,8 @@ use work_cut::{account_work, WatchStamps};
 
 /// Coopmat prefill shmem-staging mode for `attention_prefill_flash` (Levers 2 & 5,
 /// kv-decode-perf-levers). `Off` = the default direct coopMatLoad from the bound descriptor.
-/// `Stage` (INFR_FLASH_STAGE) stages the f16 K/V tile into shmem and coopMatLoads from there.
-/// `Dequant(dt)` (INFR_FLASH_DEQUANT) decodes the quantized GGUF block cache `dt` to f16 in the
+/// `Stage` (`attn_flash.stage`) stages the f16 K/V tile into shmem and coopMatLoads from there.
+/// `Dequant(dt)` (`attn_flash.dequant`) decodes the quantized GGUF block cache `dt` to f16 in the
 /// stage, skipping the dequant_kv_f16 prepass. Both route through `attn_flash_partial`'s staged
 /// builds and force the split-K partial+combine path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,22 +88,14 @@ fn gemm_warp_use_wide_off(t: &crate::tuning::Tuning, m: usize, n: usize) -> bool
 }
 
 /// Dense warp-GEMM (`matmul_native_f16a` / `matmul_native_f32a`) tile selection, governed by
-/// `gemm_warp.{wide_tile, wide_min_grid, bm32_max_m, bm16_max_m}` (defaults false, 128, 24, 16)
-/// and the `VulkanCfg` escape hatches (`gemm_wide_tile`, `small_bm`, `bm16`).
-/// Returns `(use_wide, small_bm, bm16)`.
-fn gemm_warp_tile_choice(
-    t: &crate::tuning::Tuning,
-    vk: &infr_core::config::VulkanCfg,
-    m: usize,
-    n: usize,
-) -> (bool, bool, bool) {
+/// `gemm_warp.{wide_tile, wide_min_grid, bm32_max_m, bm16_max_m}` (a `max_m` of 0 turns its tier
+/// off). Returns `(use_wide, small_bm, bm16)`.
+fn gemm_warp_tile_choice(t: &crate::tuning::Tuning, m: usize, n: usize) -> (bool, bool, bool) {
     let wide_grid = m.div_ceil(64) * (n / 256).max(1);
-    let use_wide = n.is_multiple_of(256)
-        && wide_grid >= t.gemm_warp_wide_min_grid
-        && (t.gemm_warp_wide_tile || vk.gemm_wide_tile);
-    let small_bm =
-        !use_wide && t.gemm_warp_bm32_max_m > 0 && m <= t.gemm_warp_bm32_max_m && vk.small_bm;
-    let bm16 = small_bm && t.gemm_warp_bm16_max_m > 0 && m <= t.gemm_warp_bm16_max_m && vk.bm16;
+    let use_wide =
+        n.is_multiple_of(256) && wide_grid >= t.gemm_warp_wide_min_grid && t.gemm_warp_wide_tile;
+    let small_bm = !use_wide && t.gemm_warp_bm32_max_m > 0 && m <= t.gemm_warp_bm32_max_m;
+    let bm16 = small_bm && t.gemm_warp_bm16_max_m > 0 && m <= t.gemm_warp_bm16_max_m;
     (use_wide, small_bm, bm16)
 }
 
@@ -1418,24 +1410,23 @@ fn f32_mo_tpo_log2(t: &crate::tuning::Tuning, in_f: usize) -> u32 {
 }
 
 /// Whether the hd=128 coopmat flash prefill may take the register-tiled warp builds: the tuning
-/// parameter `attn_flash.warp`, with `kernels.vulkan.flash_warp = false` still forcing them off.
-/// The adapter's fold plan (which sizes the partials scratch) and the recorder's build pick both
-/// read it, so the two cannot disagree.
-pub(crate) fn flash_warp_on(t: &crate::tuning::Tuning, vk: &infr_core::config::VulkanCfg) -> bool {
-    t.flash_warp && vk.flash_warp
+/// parameter `attn_flash.warp`. The adapter's fold plan (which sizes the partials scratch) and the
+/// recorder's build pick both read it, so the two cannot disagree.
+pub(crate) fn flash_warp_on(t: &crate::tuning::Tuning) -> bool {
+    t.flash_warp
 }
 
 /// The non-flash coopmat attention prefill's Q·Kᵀ build: the 8-warp BN=256 `attn_qk_warp` under
-/// `attn_nonfa.qk_warp` (`kernels.vulkan.qk_warp = false` still forces the 4-warp `attn_qk`).
-fn nonfa_qk_warp(t: &crate::tuning::Tuning, vk: &infr_core::config::VulkanCfg) -> bool {
-    t.nonfa_qk_warp && vk.qk_warp
+/// `attn_nonfa.qk_warp`, else the 4-warp `attn_qk`.
+fn nonfa_qk_warp(t: &crate::tuning::Tuning) -> bool {
+    t.nonfa_qk_warp
 }
 
 /// The non-flash coopmat attention prefill's P·V build: the 8-warp BN=128 `attn_pv_warp` at a
-/// head dim that is a multiple of 128 under `attn_nonfa.pv_warp` (`kernels.vulkan.pv_warp = false`
-/// still forces the 4-warp `attn_pv`, which also takes every other head dim).
-fn nonfa_pv_warp(t: &crate::tuning::Tuning, vk: &infr_core::config::VulkanCfg, hd: u32) -> bool {
-    hd.is_multiple_of(128) && t.nonfa_pv_warp && vk.pv_warp
+/// head dim that is a multiple of 128 under `attn_nonfa.pv_warp`, else the 4-warp `attn_pv`,
+/// which also takes every other head dim.
+fn nonfa_pv_warp(t: &crate::tuning::Tuning, hd: u32) -> bool {
+    hd.is_multiple_of(128) && t.nonfa_pv_warp
 }
 
 /// The query-row tile `attention_prefill_flash_reg` takes on a device with `shared` bytes of
@@ -3154,8 +3145,8 @@ impl<'a> Recorder<'a> {
         // so no shape reachable here prefers wide. In-model pp512: 8B +27%, qwen35-4B +10%,
         // gemma-4-E2B +10%; gemma-3-1b/qwen3-0.6b flat (their hot GEMMs are Q5_0 off this path /
         // split-K). Bit-identical to the wide tile (both BK=64, same k-accumulation order).
-        // INFR_GEMM_WIDE_TILE restores the old BN=256 tile for A/B.
-        let (use_wide, small_bm, bm16) = gemm_warp_tile_choice(self.tuning(), self.vk(), m, n);
+        // `gemm_warp.wide_tile` restores the old BN=256 tile for A/B.
+        let (use_wide, small_bm, bm16) = gemm_warp_tile_choice(self.tuning(), m, n);
         let bm16 = bm16
             .then(|| crate::gemm::native_gemm_warp_n128_ag_bm16_kernel_name(dtype))
             .flatten();
@@ -3231,7 +3222,7 @@ impl<'a> Recorder<'a> {
     ) {
         // Same tile-selection as the A_GLOBAL path: n128 always (wide_grid gate irrelevant here —
         // the _direct variants are only n128, and wide_grid≥128 never fires at the m these hit).
-        let (_use_wide, small_bm, bm16) = gemm_warp_tile_choice(self.tuning(), self.vk(), m, n);
+        let (_use_wide, small_bm, bm16) = gemm_warp_tile_choice(self.tuning(), m, n);
         let bm16 = bm16
             .then(|| crate::gemm::native_gemm_warp_n128_direct_bm16_kernel_name(dtype))
             .flatten();
@@ -6181,7 +6172,7 @@ impl<'a> Recorder<'a> {
         bufs.extend(freq_factors.map(Self::vkb));
         bufs.extend(key_bias.map(Self::vkb));
         bufs.push(Self::vkb(dst));
-        let sg = crate::gemm::mla_sg_tier(self.be.tuning(), self.vk(), self.be.caps());
+        let sg = crate::gemm::mla_sg_tier(self.be.tuning(), self.be.caps());
         let (name, spv) = crate::gemm::mla_kernel(sg, freq_factors.is_some(), key_bias.is_some());
         // The `-DMLA_SG` builds read `gl_SubgroupID` and index a `MLA_NSG`-wide shared array, both
         // sized from the pinned width — so they go through `kernel_sg`, which sets
@@ -7293,8 +7284,8 @@ impl<'a> Recorder<'a> {
         };
 
         // stage 1: S = scale·Q·Kᵀ. 8-warp/256-thread warptile (BN=256, matches ollama's mul_mm)
-        // unless `attn_nonfa.qk_warp` (or INFR_NO_QK_WARP) forces the 4-warp/2×2 attn_qk.
-        let qk_warp = nonfa_qk_warp(self.be.tuning(), self.vk());
+        // unless `attn_nonfa.qk_warp` = false forces the 4-warp/2×2 attn_qk.
+        let qk_warp = nonfa_qk_warp(self.be.tuning());
         let (qk_name, qk_spv, qk_bn) = if qk_warp {
             ("attn_qk_warp", crate::gemm::attn_qk_warp_spv(), 256u32)
         } else {
@@ -7343,9 +7334,9 @@ impl<'a> Recorder<'a> {
         let n_splits = self.be.tuning().pv.count(pv_base_wg, kv_pad);
         let ksplit = kv_pad.div_ceil(n_splits).div_ceil(32) * 32;
         // 8-warp/256-thread PV warptile (BN=128=hd, matches ollama's mul_mm) when hd%128; else the
-        // 4-warp/2×2 attn_pv (also handles hd<128, e.g. hd=64). `attn_nonfa.pv_warp` (or
-        // INFR_NO_PV_WARP) forces the 4-warp.
-        let pv_warp = nonfa_pv_warp(self.be.tuning(), self.vk(), hdu);
+        // 4-warp/2×2 attn_pv (also handles hd<128, e.g. hd=64). `attn_nonfa.pv_warp` = false
+        // forces the 4-warp.
+        let pv_warp = nonfa_pv_warp(self.be.tuning(), hdu);
         let (pv_name, pv_spv, pv_bn) = if pv_warp {
             ("attn_pv_warp", crate::gemm::attn_pv_warp_spv(), 128u32)
         } else {
@@ -7433,7 +7424,7 @@ impl<'a> Recorder<'a> {
     /// `attn_flash_sg` (64 rows a workgroup, each subgroup owning 16, bit-identical to
     /// `attn_flash_warp{,_bm32}` and `attn_flash_own`), taking precedence over `attn_flash.row_own`
     /// and `attn_flash_warp`; every other path (another head dim, `kv_addr`, `Stage`, `Dequant`,
-    /// `attn_flash.warp = false` or `kernels.vulkan.flash_warp = false`) keeps the build it takes
+    /// `attn_flash.warp = false`) keeps the build it takes
     /// with the parameter off.
     #[allow(clippy::too_many_arguments)]
     pub fn attention_prefill_flash(
@@ -7453,11 +7444,11 @@ impl<'a> Recorder<'a> {
         pos_offset: usize,
         stage: FlashStage,
         // #74 slice 4 resurrection: Some((k_addr, v_addr)) → read the KV cache by 64-bit device address
-        // (kv_addr.glsl coopMatLoad base) via the `_bda` builds, opt-in (INFR_KV_COOPMAT_BDA) from the
-        // adapter. None → bound descriptors, EXACTLY as before. Only honored on the split-K Off path
-        // (partial/warp) — the fused single-kernel `attn_flash` and the Stage/Dequant experimental
-        // builds have no BDA arm, so they stay bound even when this is Some. kc/vc are ALWAYS bound
-        // (inert under BDA) so Recorder::sync keeps the KV store→read hazard edge.
+        // (kv_addr.glsl coopMatLoad base) via the `_bda` builds, opt-in (`attn_flash.kv_bda`) from
+        // the adapter. None → bound descriptors, EXACTLY as before. Only honored on the split-K Off
+        // path (partial/warp) — the fused single-kernel `attn_flash` and the Stage/Dequant
+        // experimental builds have no BDA arm, so they stay bound even when this is Some. kc/vc are
+        // ALWAYS bound (inert under BDA) so Recorder::sync keeps the KV store→read hazard edge.
         kv_addr: Option<(u64, u64)>,
     ) {
         let mpad = (n.div_ceil(64) * 64) as u32;
@@ -7488,7 +7479,7 @@ impl<'a> Recorder<'a> {
         // row sets it where the small tile is the faster one (bit-identical output), and a test
         // pins it so the bm=32 shaders run on any GPU.
         let force_bm32 = self.be.tuning().flash_force_bm32;
-        // `attn_flash.warp = false` (or INFR_NO_FLASH_WARP) routes to the non-warp partial. Both
+        // `attn_flash.warp = false` routes to the non-warp partial. Both
         // warp and non-warp paths have a bm=32 build (at most 31104 B) that fits sub-64 KB
         // devices, so the knob is honored everywhere — no longer forced back to warp on NVIDIA /
         // MoltenVK.
@@ -7498,7 +7489,7 @@ impl<'a> Recorder<'a> {
         // for the split-K `attn_flash_partial`, so it alone forces that path (no fused `attn_flash`).
         let warp = matches!(stage, FlashStage::Off | FlashStage::Dequant(_))
             && hd == 128
-            && flash_warp_on(self.be.tuning(), self.vk());
+            && flash_warp_on(self.be.tuning());
         let bound_off_warp = warp && matches!(stage, FlashStage::Off) && kv_addr.is_none();
         // `attn_flash.coopmat2`: the bound f16 warp path takes the VK_NV_cooperative_matrix2
         // build (64 rows a workgroup, clamped K/V loads), ahead of the fold, `sg_rows` and
@@ -7604,7 +7595,8 @@ impl<'a> Recorder<'a> {
             FlashStage::Off if sg_rows => ("attn_flash_sg", crate::gemm::attn_flash_sg_spv()),
             FlashStage::Stage => crate::gemm::attn_flash_partial_stage_spv(bm == 32),
             // Dequant on the warp-eligible geometry keeps the register-tiled warp path; otherwise
-            // (hd!=128 impossible here, or INFR_NO_FLASH_WARP) falls to the split-K partial build.
+            // (hd!=128 impossible here, or `attn_flash.warp = false`) falls to the split-K partial
+            // build.
             FlashStage::Dequant(dt) if warp => crate::gemm::attn_flash_warp_deq_spv(dt, bm == 32)
                 .expect("attention_prefill_flash: no warp dequant-in-flash build for KV dtype"),
             FlashStage::Dequant(dt) => crate::gemm::attn_flash_partial_deq_spv(dt, bm == 32)
@@ -16546,7 +16538,7 @@ mod tests {
         run_attn_prefill_flash(&bm32, 448, 2000, 16, 8, 128); // warp, multi-block kv
         let bm32_nowarp = be_with(|v| {
             v.tune.pin("attn_flash.force_bm32", "true");
-            v.flash_warp = false;
+            v.tune.pin("attn_flash.warp", "false");
         });
         run_attn_prefill_flash(&bm32_nowarp, 128, 500, 2, 1, 128); // non-warp attn_flash_partial_bm32
 
@@ -16908,12 +16900,12 @@ mod tests {
         run_attn_prefill_flash_with(&bm32, 448, 2000, 16, 8, 128, true);
         let bm32_nowarp = be_with(|v| {
             v.tune.pin("attn_flash.force_bm32", "true");
-            v.flash_warp = false;
+            v.tune.pin("attn_flash.warp", "false");
         });
         run_attn_prefill_flash_with(&bm32_nowarp, 128, 500, 2, 1, 128, true);
         let nowarp_split = be_with(|v| {
             v.tune.pin("attn_flash.splits", "3");
-            v.flash_warp = false;
+            v.tune.pin("attn_flash.warp", "false");
         });
         run_attn_prefill_flash_with(&nowarp_split, 70, 700, 2, 2, 128, true);
         let sg = be_with(|v| v.tune.pin("attn_flash.sg_rows", "true"));
@@ -17726,9 +17718,10 @@ mod tests {
     /// filled by an f16 copy (STAGE) or `native_decode` `dqblk` decode (DEQUANT)); the QK/PV
     /// coopMatMulAdd sequence is the SAME order (kf ascends 0,16,32,48… in both), so anything short
     /// of bitwise equality is a staging/decoding bug, not a tolerance question. Reference is the
-    /// DIRECT split-K partial (INFR_NO_FLASH_WARP + forced splits pin Off onto attn_flash_partial,
-    /// the same kernel the staged builds fork from — NOT the production warp/fused default, whose
-    /// different accumulation order would make a bitwise compare meaningless).
+    /// DIRECT split-K partial (`attn_flash.warp = false` + forced splits pin Off onto
+    /// attn_flash_partial, the same kernel the staged builds fork from — NOT the production
+    /// warp/fused default, whose different accumulation order would make a bitwise compare
+    /// meaningless).
     ///
     /// Lever 5: staged f16 == direct f16. Lever 2: dequant-in-flash on the quant cache == direct on
     /// the dequant_kv_f16 PREPASS output (proving the in-stage `dqblk` decode reproduces the prepass
@@ -17747,7 +17740,7 @@ mod tests {
         // env-global one would clear the knob the other was still running under (both failed
         // together, both passed individually). Two backends, two values, no lock, no restore (R7).
         let be = be_with(|v| {
-            v.flash_warp = false;
+            v.tune.pin("attn_flash.warp", "false");
             v.tune.pin("attn_flash.splits", "2");
         });
         if !crate::test_has_f16_coopmat(&be, "attn_flash_stage_dequant_parity") {
@@ -17829,7 +17822,7 @@ mod tests {
             );
             assert_eq!(
                 direct, staged,
-                "INFR_FLASH_STAGE not bit-identical to direct attn_flash_partial \
+                "`attn_flash.stage` not bit-identical to direct attn_flash_partial \
                  (q={q_len} kv={kv_len} nh={nh} nkv={nkv})"
             );
             // ---- Lever 2: DEQUANT (quant cache) == direct on the dequant_kv_f16 prepass output ----
@@ -17891,7 +17884,7 @@ mod tests {
                 );
                 assert_eq!(
                     deq_ref, deq_test,
-                    "INFR_FLASH_DEQUANT {dt:?} not bit-identical to direct+prepass \
+                    "`attn_flash.dequant` {dt:?} not bit-identical to direct+prepass \
                      (q={q_len} kv={kv_len} nh={nh} nkv={nkv})"
                 );
                 println!("flash dequant parity OK {dt:?} q={q_len} kv={kv_len} nh={nh} nkv={nkv}");
@@ -17899,14 +17892,15 @@ mod tests {
         }
     }
 
-    /// Lever 2 on the WARP kernel (kv-decode-perf-levers): the register-tiled `attn_flash_warp_deq_*`
-    /// dequant-in-flash build computes BIT-IDENTICALLY to warp+prepass. Unlike the partial-parity test
-    /// above (which pins INFR_NO_FLASH_WARP to compare on `attn_flash_partial`), this leaves warp ON:
-    /// both the reference (warp on the dequant_kv_f16 f16 scratch, `Off`) and the test (warp on the
-    /// quant cache, `Dequant(dt)`) dispatch `attn_flash_warp[_deq]` — proving the in-stage `dqblk`
-    /// decode reproduces the prepass f16 exactly AND the staged QK/PV accumulation order (dcol×kf2 in
-    /// QK, kf in PV) matches the direct warp path bit-for-bit, so the warp default can skip the prepass
-    /// while keeping the fast kernel. Forced splits exercise the split-K partial+combine reduce.
+    /// Lever 2 on the WARP kernel (kv-decode-perf-levers): the register-tiled
+    /// `attn_flash_warp_deq_*` dequant-in-flash build computes BIT-IDENTICALLY to warp+prepass.
+    /// Unlike the partial-parity test above (which pins `attn_flash.warp = false` to compare on
+    /// `attn_flash_partial`), this leaves warp ON: both the reference (warp on the dequant_kv_f16
+    /// f16 scratch, `Off`) and the test (warp on the quant cache, `Dequant(dt)`) dispatch
+    /// `attn_flash_warp[_deq]` — proving the in-stage `dqblk` decode reproduces the prepass f16
+    /// exactly AND the staged QK/PV accumulation order (dcol×kf2 in QK, kf in PV) matches the
+    /// direct warp path bit-for-bit, so the warp default can skip the prepass while keeping the
+    /// fast kernel. Forced splits exercise the split-K partial+combine reduce.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attn_flash_warp_dequant_parity() {
@@ -18011,7 +18005,7 @@ mod tests {
                 );
                 assert_eq!(
                     warp_ref, warp_deq,
-                    "warp INFR_FLASH_DEQUANT {dt:?} not bit-identical to warp+prepass \
+                    "warp `attn_flash.dequant` {dt:?} not bit-identical to warp+prepass \
                      (q={q_len} kv={kv_len} nh={nh} nkv={nkv})"
                 );
                 println!(
@@ -18160,7 +18154,7 @@ mod tests {
             ),
             (
                 be_with(|v| {
-                    v.flash_warp = false;
+                    v.tune.pin("attn_flash.warp", "false");
                     v.tune.pin("attn_flash.splits", "2");
                 }),
                 "non-warp attn_flash_partial",
@@ -18260,7 +18254,7 @@ mod tests {
                 );
                 assert_eq!(
                     bound, bda,
-                    "INFR_KV_COOPMAT_BDA not bit-identical to bound flash [{label}] \
+                    "`attn_flash.kv_bda` not bit-identical to bound flash [{label}] \
                      (q={q_len} kv={kv_len} nh={nh} nkv={nkv})"
                 );
                 println!(
@@ -18299,7 +18293,7 @@ mod tests {
             );
             assert_eq!(
                 reg_bound, reg_bda,
-                "INFR_KV_COOPMAT_BDA not bit-identical to bound attn_flash_reg \
+                "`attn_flash.kv_bda` not bit-identical to bound attn_flash_reg \
                  (q={q_len} kv={kv_len} nh={nh} nkv={nkv})"
             );
             println!("flash_reg coopmat BDA parity OK q={q_len} kv={kv_len} nh={nh} nkv={nkv}");
@@ -18323,7 +18317,8 @@ mod tests {
         let be = |splits: &str, warp: bool| {
             be_with(|v| {
                 v.tune.pin("attn_pv.splits", splits);
-                v.pv_warp = warp;
+                v.tune
+                    .pin("attn_nonfa.pv_warp", if warp { "true" } else { "false" });
             })
         };
         if !crate::test_has_f16_coopmat(&be("1", true), NAME) {
@@ -18482,7 +18477,8 @@ mod tests {
                 v.tune.pin("attn_flash.row_own", "false");
                 v.tune.pin("attn_flash.sg_rows", "false");
                 v.tune.pin("attn_flash.gqa_fold", "false");
-                v.flash_warp = warp;
+                v.tune
+                    .pin("attn_flash.warp", if warp { "true" } else { "false" });
             })
         };
         // The same, with `attn_flash.sg_rows` on: its build where it has one, else the build
@@ -18495,7 +18491,8 @@ mod tests {
                 v.tune.pin("attn_flash.row_own", "false");
                 v.tune.pin("attn_flash.sg_rows", "true");
                 v.tune.pin("attn_flash.gqa_fold", "false");
-                v.flash_warp = warp;
+                v.tune
+                    .pin("attn_flash.warp", if warp { "true" } else { "false" });
             })
         };
         if !crate::test_has_f16_coopmat(&be("1", false, true), NAME) {
@@ -19008,21 +19005,16 @@ mod tests {
     }
 
     /// `attn_flash.warp`, `attn_nonfa.qk_warp` and `attn_nonfa.pv_warp` pick the warp builds by
-    /// default, and turning either the tuning parameter or its `kernels.vulkan` switch off takes
-    /// the 4-warp / non-warp build.
+    /// default, and turning the tuning parameter off takes the 4-warp / non-warp build.
     #[test]
-    fn attention_warp_builds_follow_tuning_and_cfg() {
+    fn attention_warp_builds_follow_tuning() {
         use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
         let def = fixture_tuning("unknown");
-        let vk = infr_core::config::VulkanCfg::default();
-        assert!(flash_warp_on(&def, &vk));
-        assert!(nonfa_qk_warp(&def, &vk));
-        assert!(nonfa_pv_warp(&def, &vk, 128));
-        assert!(nonfa_pv_warp(&def, &vk, 256));
-        assert!(
-            !nonfa_pv_warp(&def, &vk, 64),
-            "hd 64 has no attn_pv_warp tile"
-        );
+        assert!(flash_warp_on(&def));
+        assert!(nonfa_qk_warp(&def));
+        assert!(nonfa_pv_warp(&def, 128));
+        assert!(nonfa_pv_warp(&def, 256));
+        assert!(!nonfa_pv_warp(&def, 64), "hd 64 has no attn_pv_warp tile");
 
         let off = fixture_tuning_env(
             "unknown",
@@ -19031,19 +19023,9 @@ mod tests {
                 "attn_flash.warp=false,attn_nonfa.qk_warp=false,attn_nonfa.pv_warp=false",
             )],
         );
-        assert!(!flash_warp_on(&off, &vk));
-        assert!(!nonfa_qk_warp(&off, &vk));
-        assert!(!nonfa_pv_warp(&off, &vk, 128));
-
-        let vk_off = infr_core::config::VulkanCfg {
-            flash_warp: false,
-            qk_warp: false,
-            pv_warp: false,
-            ..vk.clone()
-        };
-        assert!(!flash_warp_on(&def, &vk_off));
-        assert!(!nonfa_qk_warp(&def, &vk_off));
-        assert!(!nonfa_pv_warp(&def, &vk_off, 128));
+        assert!(!flash_warp_on(&off));
+        assert!(!nonfa_qk_warp(&off));
+        assert!(!nonfa_pv_warp(&off, 128));
     }
 
     /// The GEMV and projection-GEMM shape picks read their tuning parameters: at the defaults they
@@ -21211,7 +21193,10 @@ mod tests {
     }
 
     fn mla_matches_cpu_reference_at(sg: bool) {
-        let be = be_with(|c| c.mla_sg = sg);
+        let be = be_with(|c| {
+            c.tune
+                .pin("mla.sg_enabled", if sg { "true" } else { "false" })
+        });
         // Seam-family shape (rows=1 decode, ring cap=12) but with TWO attended keys (pos=1, causal)
         // so the absorbed-query scores actually shape the softmax — at kv_len=1 softmax is trivial
         // and the output is independent of q, which hid the wk_b transposition bug for months.
@@ -21410,7 +21395,10 @@ mod tests {
     }
 
     fn mla_ring_and_mask_matches_cpu_reference_at(sg: bool) {
-        let be = be_with(|c| c.mla_sg = sg);
+        let be = be_with(|c| {
+            c.tune
+                .pin("mla.sg_enabled", if sg { "true" } else { "false" })
+        });
         // key_len = kv_lora + qk_rope must be EVEN: `kread` addresses the f16 cache as u32-packed
         // PAIRS, so an odd row width would put a row's last element in a half-word past the end of
         // the allocation.
@@ -21682,26 +21670,16 @@ mod tests {
     }
 
     #[test]
-    fn gemm_warp_tile_choice_respects_tuning_and_cfg_escapes() {
+    fn gemm_warp_tile_choice_respects_tuning() {
         use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
         let def = fixture_tuning("unknown");
-        let vk = infr_core::config::VulkanCfg::default();
 
         // Defaults reproduce prior hardcoded thresholds (bm32 <= 24, bm16 <= 16, wide_tile = false).
+        assert_eq!(gemm_warp_tile_choice(&def, 16, 4096), (false, true, true));
+        assert_eq!(gemm_warp_tile_choice(&def, 24, 4096), (false, true, false));
+        assert_eq!(gemm_warp_tile_choice(&def, 25, 4096), (false, false, false));
         assert_eq!(
-            gemm_warp_tile_choice(&def, &vk, 16, 4096),
-            (false, true, true)
-        );
-        assert_eq!(
-            gemm_warp_tile_choice(&def, &vk, 24, 4096),
-            (false, true, false)
-        );
-        assert_eq!(
-            gemm_warp_tile_choice(&def, &vk, 25, 4096),
-            (false, false, false)
-        );
-        assert_eq!(
-            gemm_warp_tile_choice(&def, &vk, 512, 4096),
+            gemm_warp_tile_choice(&def, 512, 4096),
             (false, false, false)
         );
         assert!(gemm_warp_use_wide_off(&def, 512, 4096)); // wide_grid = 8 * 16 = 128
@@ -21710,12 +21688,12 @@ mod tests {
         // Tuning overrides for bm32_max_m / bm16_max_m (0 disables each tier).
         let no_bm16 = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm_warp.bm16_max_m=0")]);
         assert_eq!(
-            gemm_warp_tile_choice(&no_bm16, &vk, 8, 4096),
+            gemm_warp_tile_choice(&no_bm16, 8, 4096),
             (false, true, false)
         );
         let no_bm32 = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm_warp.bm32_max_m=0")]);
         assert_eq!(
-            gemm_warp_tile_choice(&no_bm32, &vk, 8, 4096),
+            gemm_warp_tile_choice(&no_bm32, 8, 4096),
             (false, false, false)
         );
 
@@ -21728,28 +21706,15 @@ mod tests {
             )],
         );
         assert_eq!(
-            gemm_warp_tile_choice(&wide_on, &vk, 512, 2048),
+            gemm_warp_tile_choice(&wide_on, 512, 2048),
             (true, false, false)
         );
         assert!(gemm_warp_use_wide_off(&wide_on, 512, 2048));
         assert!(!gemm_warp_use_wide_off(&wide_on, 256, 2048)); // wide_grid = 4 * 8 = 32
-
-        // Legacy VulkanCfg escapes still work.
-        let vk_wide = infr_core::config::VulkanCfg {
-            gemm_wide_tile: true,
-            ..vk.clone()
-        };
+        let wide = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm_warp.wide_tile=true")]);
         assert_eq!(
-            gemm_warp_tile_choice(&def, &vk_wide, 512, 4096),
+            gemm_warp_tile_choice(&wide, 512, 4096),
             (true, false, false)
-        );
-        let vk_no_bm16 = infr_core::config::VulkanCfg {
-            bm16: false,
-            ..vk.clone()
-        };
-        assert_eq!(
-            gemm_warp_tile_choice(&def, &vk_no_bm16, 8, 4096),
-            (false, true, false)
         );
     }
 

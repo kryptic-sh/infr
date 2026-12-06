@@ -18,7 +18,7 @@
 // identical across tiles (bit-for-bit vs BM=64).
 //
 // DEQUANT-IN-FLASH (Lever 2 on the WARP kernel, kv-decode-perf-levers). One opt-in build variant
-// (-DSTAGE -DDEQUANT -DFMT_*, INFR_FLASH_DEQUANT=1) keeps the fast register-tiled warp path AND
+// (-DSTAGE -DDEQUANT -DFMT_*, `attn_flash.dequant`) keeps the fast register-tiled warp path AND
 // skips the separate dequant_kv_f16 prepass: the QUANTIZED GGUF block cache (Q4_0/Q4_1/Q5_0/Q5_1)
 // is decoded to f16 IN the QK/PV stage via native_decode's coalesced scale-once `dqblk`. The
 // staging structure mirrors attn_flash_partial.comp's Lever-2 arm: a 32-WIDE COLUMN BLOCK

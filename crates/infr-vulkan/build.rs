@@ -358,7 +358,7 @@ fn main() {
         // KV-cache u64/BDA twin (#74 slice 4 resurrection): `-DKV_COOPMAT_BDA` reads the K/V cache by
         // 64-bit device address (kv_addr.glsl `KvMat(k_addr)/(v_addr)` coopMatLoad base) instead of the
         // bound SSBOs at bindings 1/2 — which stay bound as INERT descriptors for Recorder::sync's
-        // store→read hazard edge. OPT-IN (INFR_KV_COOPMAT_BDA=1), default OFF: on RADV/RDNA3 the coopmat
+        // store→read hazard edge. OPT-IN (`attn_flash.kv_bda`), default OFF: on RADV/RDNA3 the coopmat
         // load gets no saddr from a buffer_reference base (~+33-40% code, ~0.8x prefill) so the bound
         // build stays the default; kept for silicon that addresses coopmat loads better. All new code is
         // under `#ifdef KV_COOPMAT_BDA`, so the base .spv above is byte-identical. Not combined with the
@@ -375,9 +375,9 @@ fn main() {
         ),
         // Levers 2 & 5 (kv-decode-perf-levers): shmem-staged coopMatLoad variants of the coopmat
         // prefill partial. `_stage` = f16 K/V staged into a 32-wide `KVstg` slab then coopMatLoad
-        // from shmem (Lever 5, INFR_FLASH_STAGE). `_deq_<fmt>` = the quantized KV cache decoded to
+        // from shmem (Lever 5, `attn_flash.stage`). `_deq_<fmt>` = the quantized KV cache decoded to
         // f16 in the stage via native_decode's coalesced `dqblk`, skipping the dequant_kv_f16
-        // prepass (Lever 2, INFR_FLASH_DEQUANT). Both keep the default path (above) untouched — the
+        // prepass (Lever 2, `attn_flash.dequant`). Both keep the default path (above) untouched — the
         // staging code is entirely under `#ifdef STAGE`, so the base .spv is byte-identical. bm32
         // twins mirror the base tile pick (small-m split tiles / `attn_flash.force_bm32` parity
         // coverage).
@@ -467,7 +467,7 @@ fn main() {
         // (coopMatPerElementNV / coopMatReduceNV). Compile-checked only on this box.
         ("attn_flash_cm2", "attn_flash_cm2", &[]),
         // KV-cache u64/BDA twins (#74 slice 4 resurrection): the hd==128 register-O DEFAULT prefill
-        // kernel reading K/V by device address (INFR_KV_COOPMAT_BDA=1, default OFF). See the
+        // kernel reading K/V by device address (`attn_flash.kv_bda`, default OFF). See the
         // attn_flash_partial_bda note above; base .spv byte-identical (all new code under the ifdef).
         (
             "attn_flash_warp",
@@ -529,7 +529,7 @@ fn main() {
         ("attn_flash_reg", "attn_flash_reg", &[]),
         // BR=64 tile: 31488 B shared (vs 62976 B) for sub-64 KB shared devices (NVIDIA, MoltenVK).
         ("attn_flash_reg", "attn_flash_reg_br64", &["-DBR_TILE=64"]),
-        // KV-cache u64/BDA twins (#74 slice 4 resurrection): K/V by device address (INFR_KV_COOPMAT_BDA
+        // KV-cache u64/BDA twins (#74 slice 4 resurrection): K/V by device address (`attn_flash.kv_bda`
         // =1, default OFF). See the attn_flash_partial_bda note; base .spv byte-identical.
         (
             "attn_flash_reg",
@@ -560,7 +560,7 @@ fn main() {
         // `-DMLA_SG`: the subgroup single-pass tier — one pass over the keys with an online
         // softmax, and `subgroupAdd` in place of the 128-lane shared-memory tree. Needs the
         // pinned wave32 the plain builds do not (`kernel_sg`), so it is a separate SPIR-V rather
-        // than a runtime branch; `INFR_NO_MLA_SG` selects the four builds above instead.
+        // than a runtime branch; `mla.sg_enabled = false` selects the four builds above instead.
         ("mla", "mla_sg", &["-DMLA_SG"]),
         ("mla", "mla_sg_ff", &["-DMLA_SG", "-DFREQ_FACTORS"]),
         ("mla", "mla_sg_bias", &["-DMLA_SG", "-DKEY_BIAS"]),
@@ -4059,7 +4059,7 @@ fn main() {
         // directly and staging them to As with an f32→f16 cast. The same tile shapes as the n128_ag
         // family (BM=64/32/16), but coopMatLoad from As instead of from global. Saves the dispatch
         // + barrier per GEMM at the cost of As staging (shared memory + stage loop). Opt-in behind
-        // INFR_GEMM_DIRECT_A=1; the default A_GLOBAL path is unchanged.
+        // `gemm_warp.direct_a`; the default A_GLOBAL path is unchanged.
         // BM=64 (standard):
         (
             "native_gemm_warp",

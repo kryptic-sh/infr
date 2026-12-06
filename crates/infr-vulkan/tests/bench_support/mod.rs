@@ -234,11 +234,11 @@ mod tests {
         let mut cfg = Config::default();
         cfg.device.dev = Some("Vulkan1".into());
         cfg.kernels.vulkan.gemm_warp = true;
-        cfg.kernels.vulkan.small_bm = true;
+        cfg.kernels.vulkan.mmq = false;
         let cfg = configure(cfg, |v| v.gemm_warp = false);
         assert_eq!(cfg.device.dev.as_deref(), Some("Vulkan1"));
         assert!(!cfg.kernels.vulkan.gemm_warp);
-        assert!(cfg.kernels.vulkan.small_bm);
+        assert!(!cfg.kernels.vulkan.mmq);
     }
 
     #[test]

@@ -96,9 +96,8 @@ slots = 4
 # The sliding-window ring cache (INFR_NO_KV_RING inverted).
 ring = true
 
-# Decode-time inline KV write, and the coopmat/BDA KV path.
+# Decode-time inline KV write.
 inline_decode = false
-coopmat_bda = false
 
 # Spill the KV cache to host RAM when VRAM runs out (VRAM-first, Vulkan). An
 # explicit context neither cache format fits beside the weights is kept with
@@ -153,9 +152,6 @@ force_wave64 = false # testing only: run the wave64 (AMD GCN) path on a wave32 d
 gemm_warp = true
 mmv = true
 mrow = true
-
-# Attention.
-flash_warp = true
 
 # Misc.
 push_desc = true
@@ -278,11 +274,9 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # "attn_flash.fold_max_splits" = 32
 # "attn_flash.fold_kv_per_split" = 256
 # Coopmat flash prefill builds: the hd=128 register-tiled warp builds (false
-# takes attn_flash / attn_flash_partial; kernels.vulkan.flash_warp = false also
-# does), the device-address KV read (kv.coopmat_bda = true also turns it on),
-# the f16 shared-memory stage (kernels.vulkan.flash_stage), and in-kernel
-# Q4_0/Q4_1/Q5_0/Q5_1 KV decode (kernels.vulkan.flash_dequant). Defaults: true,
-# false, false, false.
+# takes attn_flash / attn_flash_partial), the device-address KV read, the f16
+# shared-memory stage, and in-kernel Q4_0/Q4_1/Q5_0/Q5_1 KV decode. Defaults:
+# true, false, false, false.
 # "attn_flash.warp" = true
 # "attn_flash.kv_bda" = false
 # "attn_flash.stage" = false
@@ -296,12 +290,11 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # Unvalidated on hardware. Default: false.
 # "attn_flash.coopmat2" = false
 # Non-flash coopmat attention prefill: the 8-warp attn_qk_warp / attn_pv_warp
-# builds (false takes the 4-warp attn_qk / attn_pv; kernels.vulkan.qk_warp and
-# pv_warp = false also do). Defaults: true.
+# builds (false takes the 4-warp attn_qk / attn_pv). Defaults: true.
 # "attn_nonfa.qk_warp" = true
 # "attn_nonfa.pv_warp" = true
 # DeepSeek MLA's subgroup single-pass tier (false takes the scalar two-pass
-# builds; kernels.vulkan.mla_sg = false also does). Default: true.
+# builds). Default: true.
 # "mla.sg_enabled" = true
 # Query heads of one KV group a non-coopmat flash prefill (attn_nc_fa) workgroup
 # takes (1, 2 or 4; bit-identical to 1). Default: 2.

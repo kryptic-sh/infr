@@ -8,6 +8,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **Removed the kernel switches kept beside the Vulkan tuning parameters that
+  replaced them**; the parameter alone decides now. Each removed config key and
+  variable, with what to set instead (`INFR_TUNE` or `[kernels.vulkan.tune]`):
+  - `kernels.vulkan.flash_warp` (`INFR_NO_FLASH_WARP`): `attn_flash.warp=false`.
+  - `kv.coopmat_bda` (`INFR_KV_COOPMAT_BDA`): `attn_flash.kv_bda=true`.
+  - `kernels.vulkan.flash_stage` (`INFR_FLASH_STAGE`): `attn_flash.stage=true`.
+  - `kernels.vulkan.flash_dequant` (`INFR_FLASH_DEQUANT`):
+    `attn_flash.dequant=true`.
+  - `kernels.vulkan.qk_warp` (`INFR_NO_QK_WARP`): `attn_nonfa.qk_warp=false`.
+  - `kernels.vulkan.pv_warp` (`INFR_NO_PV_WARP`): `attn_nonfa.pv_warp=false`.
+  - `kernels.vulkan.mla_sg` (`INFR_NO_MLA_SG`): `mla.sg_enabled=false`.
+  - `kernels.vulkan.gemm_wide_tile` (`INFR_GEMM_WIDE_TILE`):
+    `gemm_warp.wide_tile=true`.
+  - `kernels.vulkan.gemm_direct_a` (`INFR_GEMM_DIRECT_A`):
+    `gemm_warp.direct_a=true`.
+  - `kernels.vulkan.small_bm` (`INFR_NO_SMALL_BM`): `gemm_warp.bm32_max_m=0`.
+  - `kernels.vulkan.bm16` (`INFR_NO_BM16`): `gemm_warp.bm16_max_m=0`.
 - **Removed `kernels.vulkan.dn_chunk_scan`, `dn_chunk` and `dn_split`
   (`INFR_DN_CHUNK_SCAN`, `INFR_NO_DN_CHUNK`, `INFR_NO_DN_SPLIT`)**: the tuning
   parameter `deltanet.prefill_mode` replaces them. `INFR_NO_DN_CHUNK` is
@@ -177,9 +194,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Exposed 13 Vulkan kernel-shape and dispatch-threshold tuning parameters
   (`B-TUNABLE-KERNEL-SHAPES`, Slice 1)**:
   - `gemm_warp.{bm32_max_m, bm16_max_m, wide_min_grid, wide_tile, direct_a}`
-    (defaults `24`, `16`, `128`, `false`, `false`), honoring existing
-    `VulkanCfg` escape hatches (`small_bm`, `bm16`, `gemm_wide_tile`,
-    `gemm_direct_a`).
+    (defaults `24`, `16`, `128`, `false`, `false`), replacing the
+    `kernels.vulkan` switches `small_bm`, `bm16`, `gemm_wide_tile` and
+    `gemm_direct_a` (see Breaking).
   - `gemm.dp4a_kq_min_rows` (`1..=4096`, default `64`).
   - `mmv_mrow.{narrow_max_m, max_m}` (`1..=16` default `4`, `2..=16` default
     `16`).
@@ -201,10 +218,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - `attn_nonfa.{qk_warp, pv_warp}` (defaults `true`): the non-flash coopmat
     attention prefill's 8-warp `attn_qk_warp` / `attn_pv_warp` builds.
   - `mla.sg_enabled` (default `true`): the subgroup single-pass MLA tier.
-  - The `kernels.vulkan` switches `flash_warp`, `flash_stage`, `flash_dequant`,
-    `qk_warp`, `pv_warp`, `mla_sg` and `kv.coopmat_bda` keep working beside
-    them. Every default matches the prior behaviour, so no device changes kernel
-    unless a table row, config or `INFR_TUNE` overrides it.
+  - They replace the `kernels.vulkan` switches `flash_warp`, `flash_stage`,
+    `flash_dequant`, `qk_warp`, `pv_warp` and `mla_sg`, and `kv.coopmat_bda`
+    (see Breaking). Every default matches the prior behaviour, so no device
+    changes kernel unless a table row, config or `INFR_TUNE` overrides it.
 - **Exposed the Vulkan GEMM and GEMV shape thresholds and switches as tuning
   parameters (`B-TUNABLE-KERNEL-SHAPES`, Slice 3a)**:
   - `gemm_kq_fma.{wide_fill_per_cu, split_k_per_cu}` (`0..=64`, defaults `1`,

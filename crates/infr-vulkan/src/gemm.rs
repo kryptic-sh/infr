@@ -2423,7 +2423,7 @@ pub(crate) fn native_gemm_warp_n128_ag_bm16_kernel_name(
 
 /// Kernel-cache NAME for the A_DIRECT n128 warptile (NARROW_N + A_DIRECT, BM=64/32/16) — f32
 /// activations read directly, staged to As with f32→f16 cast. Same tile shapes as the n128_ag
-/// family; replaces the store_f16 + n128_ag dispatch pair. Opt-in behind INFR_GEMM_DIRECT_A=1.
+/// family; replaces the store_f16 + n128_ag dispatch pair. Opt-in behind `gemm_warp.direct_a`.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn native_gemm_warp_n128_direct_kernel_name(
     dtype: infr_core::DType,
@@ -2616,7 +2616,7 @@ const ATTN_FLASH_REG_SPV_BYTES: &[u8] =
 const ATTN_FLASH_REG_BR64_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_reg_br64.spv"));
 // KV-cache u64/BDA twins (#74 slice 4 resurrection): the coopmat flash-prefill kernels reading K/V by
-// device address (INFR_KV_COOPMAT_BDA=1, opt-in, default OFF). See attn_flash_partial.comp KV_COOPMAT_BDA.
+// device address (`attn_flash.kv_bda`, opt-in, default OFF). See attn_flash_partial.comp KV_COOPMAT_BDA.
 const ATTN_FLASH_PARTIAL_BDA_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_partial_bda.spv"));
 const ATTN_FLASH_PARTIAL_BM32_BDA_SPV_BYTES: &[u8] =
@@ -2772,7 +2772,7 @@ pub(crate) fn attn_qk_spv() -> &'static [u32] {
     ATTN_QK_SPV.get_or_init(|| spv_words(ATTN_QK_SPV_BYTES))
 }
 /// 8-warp/256-thread QK GEMM (kv_pad % 256). Matches ollama's mul_mm warptile; the recorder uses it
-/// over the 4-warp attn_qk unless INFR_NO_QK_WARP is set.
+/// over the 4-warp attn_qk unless `attn_nonfa.qk_warp` is off.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn attn_qk_warp_spv() -> &'static [u32] {
     ATTN_QK_WARP_SPV.get_or_init(|| spv_words(ATTN_QK_WARP_SPV_BYTES))
@@ -2797,7 +2797,7 @@ pub(crate) fn attn_flash_partial_spv() -> &'static [u32] {
 pub(crate) fn attn_flash_partial_bm32_spv() -> &'static [u32] {
     ATTN_FLASH_PARTIAL_BM32_SPV.get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_BM32_SPV_BYTES))
 }
-/// Lever 5 (INFR_FLASH_STAGE): f16-staged coopMatLoad build of the flash partial. Stages the K/V
+/// Lever 5 (`attn_flash.stage`): f16-staged coopMatLoad build of the flash partial. Stages the K/V
 /// tile into a 32-wide `KVstg` shmem slab (reused K→V) and `coopMatLoad`s from shmem. `bm32` picks
 /// the small-tile twin.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
@@ -2816,7 +2816,7 @@ pub(crate) fn attn_flash_partial_stage_spv(bm32: bool) -> (&'static str, &'stati
         )
     }
 }
-/// Lever 2 (INFR_FLASH_DEQUANT): dequant-in-flash build for a quantized KV cache — decodes the
+/// Lever 2 (`attn_flash.dequant`): dequant-in-flash build for a quantized KV cache — decodes the
 /// GGUF block cache to f16 in the stage (native_decode `dqblk`), skipping the dequant_kv_f16
 /// prepass. `None` for a format without a build. `bm32` picks the small-tile twin.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
@@ -2952,7 +2952,7 @@ pub(crate) fn flash_coopmat2_ok(
 ) -> bool {
     caps.coopmat2 && caps.f16_coopmat() && tuning.flash_coopmat2
 }
-/// Lever 2 on the WARP kernel (INFR_FLASH_DEQUANT): dequant-in-flash build that KEEPS the fast
+/// Lever 2 on the WARP kernel (`attn_flash.dequant`): dequant-in-flash build that KEEPS the fast
 /// register-tiled warp path — decodes the quantized GGUF block cache (Q4_0/Q4_1/Q5_0/Q5_1) to f16
 /// in the QK/PV stage (native_decode `dqblk`), skipping the dequant_kv_f16 prepass without dropping
 /// to the ~2x-slower `attn_flash_partial`. `None` for a format without a build. `bm32` picks the
@@ -3020,7 +3020,7 @@ pub(crate) fn attn_flash_reg_br64_spv() -> &'static [u32] {
 }
 // KV-cache u64/BDA twins (#74 slice 4 resurrection): the coopmat flash-prefill kernels reading K/V by
 // device address (kv_addr.glsl `KvMat(k_addr)/(v_addr)` coopMatLoad base). OPT-IN via
-// `INFR_KV_COOPMAT_BDA=1` (default OFF): on RADV/RDNA3 the coopmat load gets no saddr from a
+// `attn_flash.kv_bda` (default OFF): on RADV/RDNA3 the coopmat load gets no saddr from a
 // buffer_reference base (~+33-40% code, ~0.8x prefill) so the bound build stays the default; kept for
 // silicon that addresses coopmat loads better. Selected by `attention_prefill_flash`/`_reg` when the
 // KV buffers report a device address AND the caller opts in (adapter's `kv_coopmat_bda` gate).
@@ -3062,7 +3062,7 @@ pub(crate) fn attn_pv_spv() -> &'static [u32] {
     ATTN_PV_SPV.get_or_init(|| spv_words(ATTN_PV_SPV_BYTES))
 }
 /// 8-warp/256-thread PV GEMM (BN=128=hd, hd % 128). The recorder uses it over the 4-warp attn_pv
-/// when hd % 128 == 0 and INFR_NO_PV_WARP is unset.
+/// when hd % 128 == 0 and `attn_nonfa.pv_warp` is on.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn attn_pv_warp_spv() -> &'static [u32] {
     ATTN_PV_WARP_SPV.get_or_init(|| spv_words(ATTN_PV_WARP_SPV_BYTES))
@@ -3085,21 +3085,16 @@ pub(crate) const MLA_SG_WIDTH: u32 = 32;
 ///   read uninitialized shared memory. (The backend already refuses a device that cannot pin 32,
 ///   in `lib.rs`; this is the check at the point of use, so the kernel does not depend on that
 ///   one staying where it is.)
-/// * The tuning parameter `mla.sg_enabled` = false, or `INFR_NO_MLA_SG`
-///   (`kernels.vulkan.mla_sg` = false), forces the scalar two-pass builds.
+/// * The tuning parameter `mla.sg_enabled` = false forces the scalar two-pass builds.
 ///
 /// False on any count degrades to the plain `mla*` builds, which need no subgroup capability
 /// at all. NOT a bit-identical A/B: the tier's online softmax sums the same terms in a different
 /// order.
 pub(crate) fn mla_sg_tier(
     t: &crate::tuning::Tuning,
-    vk: &infr_core::config::VulkanCfg,
     caps: &infr_core::backend::Capabilities,
 ) -> bool {
-    t.mla_sg_enabled
-        && vk.mla_sg
-        && caps.subgroup_min <= MLA_SG_WIDTH
-        && MLA_SG_WIDTH <= caps.subgroup_max
+    t.mla_sg_enabled && caps.subgroup_min <= MLA_SG_WIDTH && MLA_SG_WIDTH <= caps.subgroup_max
 }
 
 /// Name + SPIR-V for MLA attention (`mla.comp`) — DeepSeek V2/V3 absorbed-form latent attention.

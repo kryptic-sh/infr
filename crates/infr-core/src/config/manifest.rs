@@ -145,7 +145,6 @@ knobs! {
     "INFR_KV_SLOTS"             => "kv.slots",               Int,         Ignored, "8",    migrated;
     "INFR_NO_KV_RING"           => "kv.ring",                PresenceInv, Ignored, "1",    migrated;
     "INFR_KV_INLINE"            => "kv.inline_decode",       Presence,    Ignored, "1",    migrated;
-    "INFR_KV_COOPMAT_BDA"       => "kv.coopmat_bda",         Presence,    Ignored, "1",    migrated;
     "INFR_KV_OVERFLOW"          => "kv.overflow",            Flag,        Ignored, "1",    migrated;
     "INFR_KV_OVERFLOW_VRAM_MB"  => "kv.overflow_vram_mb",    Mib,         Ignored, "512",  migrated;
     "INFR_KV_OVERFLOW_RESERVE_MB" => "kv.overflow_reserve_mb", Mib,       Ignored, "128",  migrated;
@@ -170,10 +169,6 @@ knobs! {
 
     // ── kernels.vulkan — GEMM / GEMV tiers ───────────────────────────────────
     "INFR_NO_GEMM_WARP"     => "kernels.vulkan.gemm_warp",      PresenceInv, Ignored, "1",  migrated;
-    "INFR_GEMM_WIDE_TILE"   => "kernels.vulkan.gemm_wide_tile", Presence,    Ignored, "1",  migrated;
-    "INFR_GEMM_DIRECT_A"    => "kernels.vulkan.gemm_direct_a",  Presence,    Ignored, "1",  migrated;
-    "INFR_NO_SMALL_BM"      => "kernels.vulkan.small_bm",       PresenceInv, Ignored, "1",  migrated;
-    "INFR_NO_BM16"          => "kernels.vulkan.bm16",           PresenceInv, Ignored, "1",  migrated;
     "INFR_NO_MMQ"           => "kernels.vulkan.mmq",            PresenceInv, Ignored, "1",  migrated;
     "INFR_NO_MMQ_FALLBACK"  => "kernels.vulkan.mmq_fallback",   PresenceInv, Ignored, "1",  migrated;
     "INFR_NO_MMV"           => "kernels.vulkan.mmv",            PresenceInv, Ignored, "1",  migrated;
@@ -186,17 +181,11 @@ knobs! {
     "INFR_NO_F32_V4"        => "kernels.vulkan.f32_v4",         PresenceInv, Ignored, "1",  migrated;
 
     // ── kernels.vulkan — attention ───────────────────────────────────────────
-    "INFR_FLASH_STAGE"    => "kernels.vulkan.flash_stage",      Presence,         Ignored, "1",  migrated;
-    "INFR_FLASH_DEQUANT"  => "kernels.vulkan.flash_dequant",    Presence,         Ignored, "1",  migrated;
-    "INFR_NO_FLASH_WARP"  => "kernels.vulkan.flash_warp",       PresenceInv,      Ignored, "1",  migrated;
     "INFR_NO_NC_FA"       => "kernels.vulkan.nc_fa",            PresenceInv,      Ignored, "1",  migrated;
-    "INFR_NO_QK_WARP"     => "kernels.vulkan.qk_warp",          PresenceInv,      Ignored, "1",  migrated;
-    "INFR_NO_PV_WARP"     => "kernels.vulkan.pv_warp",          PresenceInv,      Ignored, "1",  migrated;
     "INFR_NO_ATTN_HD"     => "kernels.vulkan.no_attn_hd_spec",  Presence,         Ignored, "1",  migrated;
     "INFR_NO_ATTN_DECODE" => "kernels.vulkan.attn_decode",      PresenceInv,      Ignored, "1",  migrated;
     "INFR_NO_MROWS_ATTN"  => "kernels.vulkan.mrows_attn",       PresenceOptFalse, Ignored, "1",  migrated;
     "INFR_MROWS_ATTN"     => "kernels.vulkan.mrows_attn",       PresenceOptTrue,  Ignored, "1",  migrated;
-    "INFR_NO_MLA_SG"      => "kernels.vulkan.mla_sg",           PresenceInv,      Ignored, "1",  migrated;
 
     // ── kernels.vulkan — DeltaNet + misc ─────────────────────────────────────
     "INFR_DELTA_STRIDED"      => "kernels.vulkan.delta_strided",      Presence,    Ignored, "1", migrated;
@@ -408,6 +397,18 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
 ///   `dn_chunk` and `dn_split`; the Vulkan tuning parameter `deltanet.prefill_mode` replaced all
 ///   six. The only reference left is `config::tests::removed_dn_switch_spellings_are_not_read`,
 ///   which holds them unread. Do not add them to `Config`.
+/// - `INFR_GEMM_WIDE_TILE`, `INFR_GEMM_DIRECT_A`, `INFR_NO_SMALL_BM`, `INFR_NO_BM16`,
+///   `INFR_FLASH_STAGE`, `INFR_FLASH_DEQUANT`, `INFR_NO_FLASH_WARP`, `INFR_NO_QK_WARP`,
+///   `INFR_NO_PV_WARP`, `INFR_NO_MLA_SG`, `INFR_KV_COOPMAT_BDA` — DEAD, shipped since v0.1.0 and
+///   removed after v0.4.0: kernel switches kept beside the Vulkan tuning parameters that replaced
+///   them (`gemm_warp.wide_tile`, `gemm_warp.direct_a`, `gemm_warp.bm32_max_m = 0`,
+///   `gemm_warp.bm16_max_m = 0`, `attn_flash.stage`, `attn_flash.dequant`, `attn_flash.warp`,
+///   `attn_nonfa.qk_warp`, `attn_nonfa.pv_warp`, `mla.sg_enabled`, `attn_flash.kv_bda`), removed
+///   with their config keys (`kernels.vulkan.gemm_wide_tile`, `gemm_direct_a`, `small_bm`, `bm16`,
+///   `flash_stage`, `flash_dequant`, `flash_warp`, `qk_warp`, `pv_warp`, `mla_sg`, and
+///   `kv.coopmat_bda`). The only reference left is
+///   `config::tests::removed_tuned_kernel_switch_spellings_are_not_read`, which holds them unread.
+///   Do not add them to `Config`.
 pub const NOT_KNOBS: &[&str] = &[
     "INFR_TP",
     "INFR_EP",
@@ -445,4 +446,15 @@ pub const NOT_KNOBS: &[&str] = &[
     "INFR_DN_CHUNK_SCAN",
     "INFR_NO_DN_CHUNK",
     "INFR_NO_DN_SPLIT",
+    "INFR_GEMM_WIDE_TILE",
+    "INFR_GEMM_DIRECT_A",
+    "INFR_NO_SMALL_BM",
+    "INFR_NO_BM16",
+    "INFR_FLASH_STAGE",
+    "INFR_FLASH_DEQUANT",
+    "INFR_NO_FLASH_WARP",
+    "INFR_NO_QK_WARP",
+    "INFR_NO_PV_WARP",
+    "INFR_NO_MLA_SG",
+    "INFR_KV_COOPMAT_BDA",
 ];

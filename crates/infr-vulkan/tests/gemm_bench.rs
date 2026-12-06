@@ -387,7 +387,7 @@ fn qwen3_8b_gemm_shapes_bench() {
 /// Wide-square occupancy sweep: the n=4096 Q4_K prefill shapes (o-proj 4096x4096, down
 /// 12288x4096) land on the WIDE ag tile at exactly ceil(m/64)·(n/256) = 8·16 = 128 workgroups —
 /// underfilling a 48-WGP part (144 slots at occ 3) → ~36 TF vs ~48-50 for the well-filled shapes.
-/// Sweeps: wide ag (old default, via INFR_GEMM_WIDE_TILE), n128 ag (new default), and split-K
+/// Sweeps: wide ag (old default, via `gemm_warp.wide_tile`), n128 ag (new default), and split-K
 /// at splits 2/3/4 (2×/3×/4× workgroups + a reduce). Run:
 /// cargo test -p infr-vulkan --test gemm_bench wide_square -- --ignored --nocapture
 #[test]
@@ -401,12 +401,12 @@ fn wide_square_occupancy_sweep() {
         (4096, 24576, "gate+up"),
     ];
     // Two backends: the default (n128) tile and the restored BN=256 wide tile
-    // (`kernels.vulkan.gemm_wide_tile`, `INFR_GEMM_WIDE_TILE`). Buffers belong to their backend.
+    // (`gemm_warp.wide_tile`). Buffers belong to their backend.
     let be = be_with(|_| {});
     if !supported(be.capabilities().f16_coopmat(), "direct coopmat variants") {
         return;
     }
-    let bew = be_with(|v| v.gemm_wide_tile = true);
+    let bew = be_with(|v| v.tune.pin("gemm_warp.wide_tile", "true"));
     let m = profile(&be, 64usize, 512);
     let scratch = |b: &VulkanBackend| {
         (
@@ -431,7 +431,7 @@ fn wide_square_occupancy_sweep() {
                 .mean_us()
         };
 
-        // wide ag (old BN=256 tile, restored via `kernels.vulkan.gemm_wide_tile`)
+        // wide ag (old BN=256 tile, restored via `gemm_warp.wide_tile`)
         let Some(us) = time(&bew, &|rec| {
             rec.store_f16(aw.as_ref(), a16w.as_ref(), m * k, 0);
             rec.matmul_native_f16a(
@@ -512,13 +512,13 @@ fn wide_square_occupancy_sweep() {
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn wide_n128_crossover_sweep() {
-    // One backend per tile (`kernels.vulkan.gemm_wide_tile`) — the arms interleave, so they must be
+    // One backend per tile (`gemm_warp.wide_tile`) — the arms interleave, so they must be
     // two live devices rather than one device and an env flip between runs.
     let be = be_with(|_| {});
     if !supported(be.capabilities().f16_coopmat(), "direct coopmat variants") {
         return;
     }
-    let bew = be_with(|v| v.gemm_wide_tile = true);
+    let bew = be_with(|v| v.tune.pin("gemm_warp.wide_tile", "true"));
     let dt = infr_core::DType::Q4K;
     // (m, k, n): only n%256==0 (wide-eligible). Covers qwen3-0.6b (k=1024, n up to 6144),
     // gemma-3-1b-shaped (k=1152), and the 8B shapes; plus small-m (last prefill chunk) rows.
@@ -1415,8 +1415,8 @@ fn moe_expert_row_tile_bench_down() {
 /// down/o/kv-proj) on the qwen35-4B-UD-Q4_K_XL shapes seen under `INFR_MTP=1 INFR_PROF_OP_SHAPES=1`.
 /// Sweeps m to find the BM=32/BM=64 crossover and confirm `DENSE_SMALL_TILE_MAX_M` (recorder.rs)
 /// sits on the right side of both the steady-state (m≈7) and no-rewind-tail (m≈30-50) regimes.
-/// `bm(dtype)`: probes the recorder's real gate through `kernels.vulkan.small_bm`
-/// (`INFR_NO_SMALL_BM`, which forces BM=64), so this exercises the SAME code path production uses,
+/// `bm(dtype)`: probes the recorder's real gate through `gemm_warp.bm32_max_m = 0` (which forces
+/// BM=64), so this exercises the SAME code path production uses,
 /// not a hand-rolled kernel pick — one backend per tier.
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
@@ -1428,7 +1428,7 @@ fn dense_small_m_row_tile_bench() {
     ) {
         return;
     }
-    let be64 = be_with(|v| v.small_bm = false); // `INFR_NO_SMALL_BM`: BM=64
+    let be64 = be_with(|v| v.tune.pin("gemm_warp.bm32_max_m", "0")); // BM=64
     let reps = 30usize;
     let ms: &[usize] = &[4, 6, 8, 12, 16, 20, 24, 32, 48, 64];
 
@@ -1557,15 +1557,16 @@ fn dense_small_m_row_tile_bench() {
 /// that bench's doc). BM=16 is one coopmat M-frag (the tiling floor): at m<=16 it halves BM=32's
 /// remaining masked waste again, but it also doubles WARPS_N (halves WN) to keep all 8 launched
 /// warps mapped to a valid tile — fewer, thinner accumulator frags per warp. Sweeps the recorder's
-/// REAL gate (`DENSE_SMALL_TILE_MAX_M16` in recorder.rs) via `INFR_NO_BM16` (forces BM=32 within
-/// the small-tile band) / `INFR_NO_SMALL_BM` (forces BM=64), so — like `dense_small_m_row_tile_bench`
-/// — this exercises the same code path production uses. Finds the m where BM16 stops beating BM32
-/// so `DENSE_SMALL_TILE_MAX_M16` can be set to the measured crossover.
+/// REAL gate (`DENSE_SMALL_TILE_MAX_M16` in recorder.rs) via `gemm_warp.bm16_max_m = 0` (forces
+/// BM=32 within the small-tile band) / `gemm_warp.bm32_max_m = 0` (forces BM=64), so — like
+/// `dense_small_m_row_tile_bench` — this exercises the same code path production uses. Finds the m
+/// where BM16 stops beating BM32 so `DENSE_SMALL_TILE_MAX_M16` can be set to the measured
+/// crossover.
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn bm16_crossover_bench() {
-    // One backend per tile tier: BM16 = the defaults, BM32 = `INFR_NO_BM16`
-    // (`kernels.vulkan.bm16 = false`), BM64 = `INFR_NO_SMALL_BM` (`small_bm = false`).
+    // One backend per tile tier: BM16 = the defaults, BM32 = `gemm_warp.bm16_max_m = 0`, BM64 =
+    // `gemm_warp.bm32_max_m = 0`.
     let be16 = be_with(|_| {});
     if !supported(
         be16.capabilities().f16_coopmat(),
@@ -1573,8 +1574,8 @@ fn bm16_crossover_bench() {
     ) {
         return;
     }
-    let be32 = be_with(|v| v.bm16 = false);
-    let be64 = be_with(|v| v.small_bm = false);
+    let be32 = be_with(|v| v.tune.pin("gemm_warp.bm16_max_m", "0"));
+    let be64 = be_with(|v| v.tune.pin("gemm_warp.bm32_max_m", "0"));
     let reps = 30usize;
     let ms: &[usize] = &[4, 6, 8, 12, 16, 24, 32];
 

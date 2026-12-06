@@ -481,23 +481,19 @@ pub(crate) struct Tuning {
     /// prefill's split-count ceiling and keys-per-split floor ([`AttnSplit::fold_count`]).
     pub flash_fold_max_splits: u32,
     pub flash_fold_kv_per_split: u32,
-    /// `attn_flash.warp`: the hd=128 coopmat flash prefill takes the register-tiled warp builds
-    /// (`kernels.vulkan.flash_warp = false` still forces them off).
+    /// `attn_flash.warp`: the hd=128 coopmat flash prefill takes the register-tiled warp builds.
     pub flash_warp: bool,
     /// `attn_flash.kv_bda`: the coopmat flash prefill reads the KV cache by device address
-    /// (`_bda` builds; `kv.coopmat_bda = true` also turns it on).
+    /// (`_bda` builds).
     pub flash_kv_bda: bool,
-    /// `attn_flash.stage`: the coopmat flash prefill stages the f16 KV through shared memory
-    /// (`kernels.vulkan.flash_stage = true` also turns it on).
+    /// `attn_flash.stage`: the coopmat flash prefill stages the f16 KV through shared memory.
     pub flash_stage: bool,
-    /// `attn_flash.dequant`: the coopmat flash prefill decodes a low-bit KV cache in-kernel
-    /// (`kernels.vulkan.flash_dequant = true` also turns it on).
+    /// `attn_flash.dequant`: the coopmat flash prefill decodes a low-bit KV cache in-kernel.
     pub flash_dequant: bool,
     /// `attn_pv.*`: the non-flash coopmat attention's P·V split.
     pub pv: AttnSplit,
     /// `attn_nonfa.qk_warp` / `attn_nonfa.pv_warp`: the non-flash coopmat attention prefill's
-    /// 8-warp `attn_qk_warp` / `attn_pv_warp` builds (`kernels.vulkan.qk_warp` / `pv_warp = false`
-    /// still force the 4-warp builds).
+    /// 8-warp `attn_qk_warp` / `attn_pv_warp` builds, else the 4-warp ones.
     pub nonfa_qk_warp: bool,
     pub nonfa_pv_warp: bool,
     /// `attn_nc_fa.pv_unroll8`: the non-coopmat flash prefill takes its P·V-unrolled-by-8 builds
@@ -519,8 +515,7 @@ pub(crate) struct Tuning {
     pub attn_mrows_min_kv: usize,
     /// `attn_canvas.chunks`: the canvas-mask split-K chunk divisor.
     pub canvas_chunks: usize,
-    /// `mla.sg_enabled`: the subgroup single-pass MLA tier (`crate::gemm::mla_sg_tier`;
-    /// `kernels.vulkan.mla_sg = false` still forces the scalar builds).
+    /// `mla.sg_enabled`: the subgroup single-pass MLA tier (`crate::gemm::mla_sg_tier`).
     pub mla_sg_enabled: bool,
     /// `moe.small_m`: the small-batch MoE path's row ceiling.
     pub moe_small_m: usize,

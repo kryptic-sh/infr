@@ -175,7 +175,6 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     p.kv.slots = num_pos(get, "INFR_KV_SLOTS");
     p.kv.ring = presence_inv(get, "INFR_NO_KV_RING");
     p.kv.inline_decode = presence(get, "INFR_KV_INLINE");
-    p.kv.coopmat_bda = presence(get, "INFR_KV_COOPMAT_BDA");
     p.kv.overflow = flag(get, "INFR_KV_OVERFLOW");
     p.kv.overflow_vram_mb = opt_mib(get, "INFR_KV_OVERFLOW_VRAM_MB");
     p.kv.overflow_reserve_mb = opt_mib(get, "INFR_KV_OVERFLOW_RESERVE_MB");
@@ -202,10 +201,6 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     v.force_wave64 = presence(get, "INFR_FORCE_WAVE64");
 
     v.gemm_warp = presence_inv(get, "INFR_NO_GEMM_WARP");
-    v.gemm_wide_tile = presence(get, "INFR_GEMM_WIDE_TILE");
-    v.gemm_direct_a = presence(get, "INFR_GEMM_DIRECT_A");
-    v.small_bm = presence_inv(get, "INFR_NO_SMALL_BM");
-    v.bm16 = presence_inv(get, "INFR_NO_BM16");
     v.mmq = presence_inv(get, "INFR_NO_MMQ");
     v.mmq_fallback = presence_inv(get, "INFR_NO_MMQ_FALLBACK");
     v.mmv = presence_inv(get, "INFR_NO_MMV");
@@ -217,15 +212,9 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     v.f32_mrow = presence_inv(get, "INFR_NO_F32_MROW");
     v.f32_v4 = presence_inv(get, "INFR_NO_F32_V4");
 
-    v.flash_stage = presence(get, "INFR_FLASH_STAGE");
-    v.flash_dequant = presence(get, "INFR_FLASH_DEQUANT");
-    v.flash_warp = presence_inv(get, "INFR_NO_FLASH_WARP");
     v.nc_fa = presence_inv(get, "INFR_NO_NC_FA");
-    v.qk_warp = presence_inv(get, "INFR_NO_QK_WARP");
-    v.pv_warp = presence_inv(get, "INFR_NO_PV_WARP");
     v.no_attn_hd_spec = presence(get, "INFR_NO_ATTN_HD");
     v.attn_decode = presence_inv(get, "INFR_NO_ATTN_DECODE");
-    v.mla_sg = presence_inv(get, "INFR_NO_MLA_SG");
     // Asymmetric pair: the `NO_` key wins over the opt-in when BOTH are set.
     v.mrows_attn = if get("INFR_NO_MROWS_ATTN").is_some() {
         Some(Some(false))

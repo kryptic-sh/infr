@@ -1097,7 +1097,7 @@ pub(crate) static PARAMS: &[Param] = &[
         doc: "the hd=128 coopmat flash prefill over an f16 KV (bound or by device address) or \
               dequant-in-flash takes the register-tiled warp builds (attn_flash_warp*, and the \
               attn_flash_own / attn_flash_sg / GQA-fold builds that need them), else attn_flash \
-              / attn_flash_partial (kernels.vulkan.flash_warp = false still forces them off)",
+              / attn_flash_partial",
         rule: "true",
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.flash_warp),
@@ -1110,7 +1110,7 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: Ty::Bool,
         axis: Axis::None,
         doc: "the coopmat flash prefill over an f16 KV cache reads K/V by 64-bit device address \
-              (the _bda builds) instead of bound buffers (kv.coopmat_bda = true also turns it on)",
+              (the _bda builds) instead of bound buffers",
         rule: "false (measured slower on RDNA3 under RADV)",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.flash_kv_bda),
@@ -1124,7 +1124,7 @@ pub(crate) static PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "the coopmat flash prefill stages the f16 KV through shared memory \
               (attn_flash_partial's staged builds, split-K partial + combine always; \
-              kernels.vulkan.flash_stage = true also turns it on; attn_flash.dequant wins)",
+              attn_flash.dequant wins)",
         rule: "false",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.flash_stage),
@@ -1137,8 +1137,7 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: Ty::Bool,
         axis: Axis::None,
         doc: "the coopmat flash prefill over a Q4_0/Q4_1/Q5_0/Q5_1 KV cache (K and V alike) \
-              decodes the blocks in-kernel instead of a dequant_kv_f16 prepass \
-              (kernels.vulkan.flash_dequant = true also turns it on)",
+              decodes the blocks in-kernel instead of a dequant_kv_f16 prepass",
         rule: "false",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.flash_dequant),
@@ -1224,8 +1223,7 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: Ty::Bool,
         axis: Axis::None,
         doc: "the non-flash coopmat attention prefill's Q·Kᵀ stage takes the 8-warp BN=256 \
-              attn_qk_warp, else the 4-warp attn_qk (kernels.vulkan.qk_warp = false still forces \
-              attn_qk)",
+              attn_qk_warp, else the 4-warp attn_qk",
         rule: "true",
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.nonfa_qk_warp),
@@ -1238,8 +1236,7 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: Ty::Bool,
         axis: Axis::None,
         doc: "the non-flash coopmat attention prefill's P·V stage takes the 8-warp BN=128 \
-              attn_pv_warp where hd % 128 == 0, else the 4-warp attn_pv \
-              (kernels.vulkan.pv_warp = false still forces attn_pv)",
+              attn_pv_warp where hd % 128 == 0, else the 4-warp attn_pv",
         rule: "true",
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.nonfa_pv_warp),
@@ -1457,8 +1454,7 @@ pub(crate) static PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "MLA attention takes the subgroup single-pass tier (mla.comp's -DMLA_SG builds) \
               where the device can pin mla.sg_width, else the scalar two-pass builds; not \
-              bit-identical (online softmax) (kernels.vulkan.mla_sg = false still forces the \
-              scalar builds)",
+              bit-identical (online softmax)",
         rule: "true",
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.mla_sg_enabled),
@@ -1705,7 +1701,7 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: uint(0, 256),
         axis: Axis::None,
         doc: "max token rows m selecting the BM=32 coopmat warp-GEMM tile over BM=64 (0 disables \
-              BM=32; kernels.vulkan.small_bm = false also forces BM=64)",
+              BM=32)",
         rule: "24",
         default: |_, _| Value::Uint(24),
         get: |t, _| Value::Uint(t.gemm_warp_bm32_max_m as u64),
@@ -1718,7 +1714,7 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: uint(0, 256),
         axis: Axis::None,
         doc: "max token rows m selecting the BM=16 coopmat warp-GEMM tile over BM=32 within the \
-              BM=32 band (0 disables BM=16; kernels.vulkan.bm16 = false also forces BM=32)",
+              BM=32 band (0 disables BM=16)",
         rule: "16",
         default: |_, _| Value::Uint(16),
         get: |t, _| Value::Uint(t.gemm_warp_bm16_max_m as u64),
@@ -1744,7 +1740,7 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: Ty::Bool,
         axis: Axis::None,
         doc: "enable the wide BN=256 A_GLOBAL coopmat warp-GEMM tile when its grid reaches \
-              gemm_warp.wide_min_grid (kernels.vulkan.gemm_wide_tile = true also enables it)",
+              gemm_warp.wide_min_grid",
         rule: "false (BN=128 beats BN=256 on RDNA3)",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.gemm_warp_wide_tile),
@@ -1757,8 +1753,7 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: Ty::Bool,
         axis: Axis::None,
         doc: "fuse the store_f16 pass into the coopmat warp-GEMM by reading f32 activations \
-              directly and casting to f16 in shared memory (kernels.vulkan.gemm_direct_a = true \
-              also enables it)",
+              directly and casting to f16 in shared memory",
         rule: "false",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.gemm_warp_direct_a),

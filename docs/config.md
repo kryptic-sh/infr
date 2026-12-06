@@ -263,13 +263,12 @@ and these exist to force one off when bisecting a correctness or perf problem.
 - **`[kernels.vulkan]`** (the biggest section): capability masks (`coopmat`,
   `f16`, `i8_dot`, `coopmat_8x8`), the `force_wave64` testing knob (runs the
   wave64 path that AMD GCN takes on a device that can pin 32), GEMM/GEMV tiers
-  (`gemm_warp`, `mmq`, `mmv`, `mrow`), attention (`flash_warp`), and the
-  plumbing switches (`push_desc`, `pipeline_cache_disk`, `no_replay`,
-  `no_vram_guard`, the BDA chunk caps). Note `f16 = false` also disables coopmat
-  regardless of `coopmat`, matching `INFR_NO_F16`'s effect today. The
-  hardware-shaped numbers (split counts, thresholds, rows per workgroup,
-  subgroup pins) are per-device tuning parameters, set under
-  `[kernels.vulkan.tune]`; see the next section.
+  (`gemm_warp`, `mmq`, `mmv`, `mrow`), and the plumbing switches (`push_desc`,
+  `pipeline_cache_disk`, `no_replay`, `no_vram_guard`, the BDA chunk caps). Note
+  `f16 = false` also disables coopmat regardless of `coopmat`, matching
+  `INFR_NO_F16`'s effect today. The hardware-shaped numbers (split counts,
+  thresholds, rows per workgroup, subgroup pins) are per-device tuning
+  parameters, set under `[kernels.vulkan.tune]`; see the next section.
 - **`[kernels.metal]`** — the Apple backend's native/CMM/RT kernel families per
   dtype, plus `deltanet`, `moe` and `pipeline_cache` (persist the compiled
   `MTLComputePipelineState`s as an `MTLBinaryArchive` under `~/.cache/infr`, so
@@ -770,26 +769,21 @@ driver (`amd-proprietary-rdna3-flash-gqa-fold`)
   raised GQA-fold split covers.
 
 `attn_flash.warp`, `attn_flash.kv_bda`, `attn_flash.stage` and
-`attn_flash.dequant` select among the cooperative-matrix flash prefill's builds.
-Each has a `kernels.vulkan` (or `kv`) switch that predates it and still works:
+`attn_flash.dequant` select among the cooperative-matrix flash prefill's builds:
 
 - `attn_flash.warp` (default `true`) takes the register-tiled warp builds
   (`attn_flash_warp*`, and the `attn_flash_own`, `attn_flash_sg` and GQA-fold
   builds that run in their place) at head dim 128; off, the prefill takes
-  `attn_flash` or `attn_flash_partial`. `kernels.vulkan.flash_warp = false`
-  (`INFR_NO_FLASH_WARP`) also turns it off.
+  `attn_flash` or `attn_flash_partial`.
 - `attn_flash.kv_bda` (default `false`) reads the f16 KV cache by 64-bit device
   address (the `_bda` builds) instead of bound buffers; the staged and
   dequant-in-flash builds have no such arm and keep the bound read. Measured
-  slower on RDNA3 under RADV. `kv.coopmat_bda = true` (`INFR_KV_COOPMAT_BDA`)
-  also turns it on.
+  slower on RDNA3 under RADV.
 - `attn_flash.stage` (default `false`) stages the f16 KV through shared memory
   (`attn_flash_partial`'s staged builds, always split-K partial and combine).
-  `kernels.vulkan.flash_stage = true` (`INFR_FLASH_STAGE`) also turns it on.
 - `attn_flash.dequant` (default `false`) decodes a `Q4_0`, `Q4_1`, `Q5_0` or
   `Q5_1` KV cache (K and V in the same format) inside the flash kernel instead
   of a `dequant_kv_f16` prepass, and wins over `attn_flash.stage`.
-  `kernels.vulkan.flash_dequant = true` (`INFR_FLASH_DEQUANT`) also turns it on.
 
 `attn_flash.coopmat2` sends the coopmat flash prefill at head dim 128 over a
 bound f16 KV cache to `attn_flash_cm2`, a `VK_NV_cooperative_matrix2` build that
@@ -820,14 +814,12 @@ an NVIDIA Ada or Blackwell run. Default: off.
 64 or more rows the flash tier does not take, such as head dims other than 128):
 `attn_qk_warp` (BN=256) for Q·Kᵀ and, at a head dim that is a multiple of 128,
 `attn_pv_warp` (BN=128) for P·V. Off, each stage takes its 4-warp build
-(`attn_qk`, `attn_pv`). `kernels.vulkan.qk_warp = false` (`INFR_NO_QK_WARP`) and
-`kernels.vulkan.pv_warp = false` (`INFR_NO_PV_WARP`) also turn them off.
+(`attn_qk`, `attn_pv`).
 
 `mla.sg_enabled` (default `true`) lets DeepSeek MLA attention take the subgroup
 single-pass tier (`mla.comp`'s `-DMLA_SG` builds) on a device that can pin
 `mla.sg_width`; off, it takes the scalar two-pass builds. The two are not
 bit-identical (the tier's online softmax sums in another order).
-`kernels.vulkan.mla_sg = false` (`INFR_NO_MLA_SG`) also turns it off.
 
 `attn_split.decode_gqa_heads` (`auto`, 1, 2, 4, or a ladder) is how many query
 heads of one KV group a workgroup of the decode split-K attention
@@ -997,20 +989,18 @@ everywhere; it has no older spelling.
 cooperative-matrix warp prefill GEMM (`native_gemm_warp`):
 
 - `gemm_warp.bm32_max_m` (`0..=256`, default `24`) is the max token rows `m`
-  selecting the `BM=32` tile over `BM=64` (`0` disables `BM=32`;
-  `kernels.vulkan.small_bm = false` also forces `BM=64`).
+  selecting the `BM=32` tile over `BM=64` (`0` disables `BM=32`).
 - `gemm_warp.bm16_max_m` (`0..=256`, default `16`) is the max token rows `m`
   selecting the `BM=16` tile over `BM=32` within the `BM=32` band (`0` disables
-  `BM=16`; `kernels.vulkan.bm16 = false` also forces `BM=32`).
+  `BM=16`).
 - `gemm_warp.wide_min_grid` (`0..=65536`, default `128`) is the minimum `BN=256`
   tile grid count before taking the wide `BN=256` tile instead of narrow
   `BN=128`.
 - `gemm_warp.wide_tile` (default `false`) enables the wide `BN=256` `A_GLOBAL`
-  tile when its grid reaches `gemm_warp.wide_min_grid`
-  (`kernels.vulkan.gemm_wide_tile = true` also enables it).
+  tile when its grid reaches `gemm_warp.wide_min_grid`.
 - `gemm_warp.direct_a` (default `false`) fuses the `store_f16` pass into the
   warp GEMM by reading f32 activations directly and casting to f16 in shared
-  memory (`kernels.vulkan.gemm_direct_a = true` also enables it).
+  memory.
 
 `split_k.min_k` (`128..=65536`, default `1024`) and `split_k.max_splits`
 (`1..=32`, default `8`) set the minimum input width `k` eligible for coopmat

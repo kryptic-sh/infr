@@ -1198,23 +1198,16 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_DEBUG_WIDE_DISPATCH",
         "INFR_DELTA_STRIDED",
         "INFR_F8_PREPACK",
-        "INFR_FLASH_DEQUANT",
-        "INFR_FLASH_STAGE",
         "INFR_FULLBARRIER",
-        "INFR_GEMM_DIRECT_A",
-        "INFR_GEMM_WIDE_TILE",
         "INFR_I8_ROW_SCALE",
-        "INFR_KV_COOPMAT_BDA",
         "INFR_KV_INLINE",
         "INFR_MMV_DECODE",
         "INFR_MROWS_ATTN",
         "INFR_NOBARRIER",
         "INFR_NO_ATTN_DECODE",
         "INFR_NO_ATTN_HD",
-        "INFR_NO_BM16",
         "INFR_NO_F32_MROW",
         "INFR_NO_F32_V4",
-        "INFR_NO_FLASH_WARP",
         "INFR_NO_GEMM_WARP",
         "INFR_NO_GPU_POS",
         "INFR_NO_MMQ",
@@ -1227,9 +1220,6 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_NO_MROW16",
         "INFR_NO_MROWS_ATTN",
         "INFR_NO_NC_FA",
-        "INFR_NO_PV_WARP",
-        "INFR_NO_QK_WARP",
-        "INFR_NO_SMALL_BM",
         "INFR_PROF_OPS",
         "INFR_PROF_OP_SHAPES",
         "INFR_SEAM_NO_REPLAY",
@@ -1321,7 +1311,6 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_GPU_WAIT_TIMEOUT_MS",
         "INFR_LAYER_MAJOR",
         "INFR_PULL_JOBS",
-        "INFR_NO_MLA_SG",
         "INFR_PAGER_TRACE",
         "INFR_TUNE",
         "INFR_TUNE_DISABLE",
@@ -1512,6 +1501,43 @@ fn removed_i8_coopmat_and_mmv_fuse_quant_spellings_are_not_read() {
         &[
             ("kernels.vulkan.i8_coopmat", "true"),
             ("kernels.vulkan.mmv_fuse_quant", "true"),
+        ],
+    );
+}
+
+/// The kernel switches kept beside the Vulkan tuning parameters that replaced them —
+/// `kernels.vulkan.gemm_wide_tile`, `gemm_direct_a`, `small_bm`, `bm16`, `flash_stage`,
+/// `flash_dequant`, `flash_warp`, `qk_warp`, `pv_warp`, `mla_sg` and `kv.coopmat_bda`, with their
+/// variables (shipped since v0.1.0, removed after v0.4.0) — are not read in any layer. Turns red
+/// if any of them reappears.
+#[test]
+fn removed_tuned_kernel_switch_spellings_are_not_read() {
+    assert_not_read(
+        &[
+            ("INFR_GEMM_WIDE_TILE", "1"),
+            ("INFR_GEMM_DIRECT_A", "1"),
+            ("INFR_NO_SMALL_BM", "1"),
+            ("INFR_NO_BM16", "1"),
+            ("INFR_FLASH_STAGE", "1"),
+            ("INFR_FLASH_DEQUANT", "1"),
+            ("INFR_NO_FLASH_WARP", "1"),
+            ("INFR_NO_QK_WARP", "1"),
+            ("INFR_NO_PV_WARP", "1"),
+            ("INFR_NO_MLA_SG", "1"),
+            ("INFR_KV_COOPMAT_BDA", "1"),
+        ],
+        &[
+            ("kernels.vulkan.gemm_wide_tile", "true"),
+            ("kernels.vulkan.gemm_direct_a", "true"),
+            ("kernels.vulkan.small_bm", "false"),
+            ("kernels.vulkan.bm16", "false"),
+            ("kernels.vulkan.flash_stage", "true"),
+            ("kernels.vulkan.flash_dequant", "true"),
+            ("kernels.vulkan.flash_warp", "false"),
+            ("kernels.vulkan.qk_warp", "false"),
+            ("kernels.vulkan.pv_warp", "false"),
+            ("kernels.vulkan.mla_sg", "false"),
+            ("kv.coopmat_bda", "true"),
         ],
     );
 }

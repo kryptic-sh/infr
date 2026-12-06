@@ -30,10 +30,11 @@ Provenance tags point at the finding that opened the item:
 
 The highest-priority work, in this order; everything else below comes after it:
 
-1. `B-TUNABLE-KERNEL-SHAPES` — slice 3c, removing the old switches Slices 1 and
-   2 kept (Slices 2, 3a and 3b shipped, `attn_flash_reg.force_br64` waits for a
+1. `B-TUNABLE-KERNEL-SHAPES` — the remaining config switches beside tuning
+   parameters (`kernels.vulkan.mrows_attn`, `kernels.vulkan.attn_decode`; see
+   the entry). Slices 1 to 3c shipped; `attn_flash_reg.force_br64` waits for a
    production caller and `gemm.cm8` for the coopmat shape pick to move after the
-   tuning resolve).
+   tuning resolve.
 2. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
    supports.
 3. `B-BONSAI-CPU-OPT` with `B108` — the CPU path for every Bonsai / ternary
@@ -896,19 +897,11 @@ still open.
 
 **Session handoff (2026-12-06, Windows → Linux):**
 
-1. Finish exposing the remaining `B-TUNABLE-KERNEL-SHAPES` parameters first:
-   - **Remove the old switches Slices 1 and 2 kept beside their parameters**
-     (slice 3c), each with a `Breaking` entry: the `kernels.vulkan` keys and
-     `INFR_*` variables `flash_warp`, `flash_dequant`, `flash_stage`,
-     `kv.coopmat_bda`, `qk_warp`, `pv_warp`, `mla_sg`, `gemm_direct_a`,
-     `gemm_wide_tile`, `mrows_attn`, and the `small_bm` / `bm16` switches Slice
-     1 ANDs with its parameters; find the full set from the Slice 1 and 2
-     commits.
-2. Run a fresh **RX 7900 XTX** sweep (3 stacked XTX perf changes since
+1. Run a fresh **RX 7900 XTX** sweep (3 stacked XTX perf changes since
    `e22018c0`: `9c47268e` `wide_out_f_max=65536`, `317f208c` `attn_flash_own`
    `Ps` reuse + CU-aligned `fold_count`, `8bf7adb8` `IQ4_XS`/`IQ4_NL` LDS LUT)
    and record results (plain signed `%` + raw `t/s`).
-3. Continue `/goal`: close all remaining dense + MoE (`Qwen3-30B-A3B`) gaps on
+2. Continue `/goal`: close all remaining dense + MoE (`Qwen3-30B-A3B`) gaps on
    RX 7900 XTX and Raphael iGPU **biggest-gap-first** (e.g. Raphael
    `Qwen3-30B-A3B` `-41%` to `-23%`, Raphael `Bonsai-1.7B Q2_0`
    `pp2@8k`/`pp8@8k`/`tg` + test `706a435c` 1-warp `Q2_0` GEMV, XTX
@@ -935,6 +928,12 @@ per hardware rather than hardcoded to one device class.
   clustered reduction, so tolerance rows instead) and choosing the width from
   the workgroup count (the B7 "(b)" lever); the probe found narrow widths win
   only at 512–1024 workgroups and lose at 2048.
+- **`kernels.vulkan.mrows_attn`** (`INFR_NO_MROWS_ATTN` / `INFR_MROWS_ATTN`) —
+  not removed by slice 3c (2026-12-06): it was not one of the switches Slices 1
+  and 2 kept beside a parameter, and its `true` arm (bypass the rows/kv_len
+  heuristic) has no tuning equivalent; `attn_mrows.enabled = false` only covers
+  the `false` arm. Removing it needs a parameter for the forced-on arm (a
+  `force` choice on `attn_mrows`, say) first.
 - **`attn_decode.enabled`** — not done: `kernels.vulkan.attn_decode`
   (`INFR_NO_ATTN_DECODE`) is still a config switch beside the `attn_decode`
   family. A candidate for the same treatment as the other S13 switches.
@@ -1875,7 +1874,7 @@ it is the AMD Windows driver's `tanh`.
 **Kind:** defect, found by review, predates `B-MASKED-V-NAN`'s fix, not seen on
 hardware. The opt-in `-DSTAGE` flash builds (`attn_flash_partial_stage_bm32`,
 `attn_flash_partial_deq_*_bm32`, `attn_flash_warp_deq_*_bm32`, taken with
-`INFR_FLASH_STAGE` or `INFR_FLASH_DEQUANT`) hold 908 B of tile scratch per row
+`attn_flash.stage` or `attn_flash.dequant`) hold 908 B of tile scratch per row
 plus a 4096 B slab: 33152 B at `BM=32`, past the 32 KB a MoltenVK device offers.
 The tile pick (`attention_prefill_flash`) sizes the tile with
 `FLASH_SHARED_PER_ROW` (972, the default builds' need) and falls back to the

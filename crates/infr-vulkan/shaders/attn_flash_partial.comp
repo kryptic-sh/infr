@@ -12,9 +12,9 @@
 //
 // SHMEM STAGING (Levers 2 & 5, kv-decode-perf-levers). Two opt-in build variants stage the K/V tile
 // into a shared `KVstg` slab and `coopMatLoad` FROM shmem (ds_load) instead of direct-from-descriptor:
-//   -DSTAGE            (INFR_FLASH_STAGE=1): f16 K/V copied into KVstg, then coopMatLoad from shmem.
+//   -DSTAGE            (`attn_flash.stage`): f16 K/V copied into KVstg, then coopMatLoad from shmem.
 //                      The reuse experiment (Lever 5).
-//   -DSTAGE -DDEQUANT -DFMT_* (INFR_FLASH_DEQUANT=1): the K/V cache is a quantized GGUF block cache
+//   -DSTAGE -DDEQUANT -DFMT_* (`attn_flash.dequant`): the K/V cache is a quantized GGUF block cache
 //                      (Q4_0/Q4_1/Q5_0/Q5_1/Q8_0); each 32-elem sub-block is decoded to f16 IN the
 //                      stage via native_decode's coalesced scale-once `dqblk` (Lever 2), so quantized
 //                      KV prefill SKIPS the separate dequant_kv_f16 prepass + its f16 scratch.

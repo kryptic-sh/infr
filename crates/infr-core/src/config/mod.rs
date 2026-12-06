@@ -134,8 +134,6 @@ cfg_struct! {
         ring: bool = true,
         /// `INFR_KV_INLINE`.
         inline_decode: bool = false,
-        /// `INFR_KV_COOPMAT_BDA`.
-        coopmat_bda: bool = false,
         /// `INFR_KV_OVERFLOW`: spill KV to host RAM. `budget::flag_from` grammar — `""` and `"0"`
         /// are OFF here, unlike every `is_ok()` knob.
         overflow: bool = false,
@@ -300,15 +298,6 @@ cfg_struct! {
 
         /// `INFR_NO_GEMM_WARP` (inverted).
         gemm_warp: bool = true,
-        /// `INFR_GEMM_WIDE_TILE`.
-        gemm_wide_tile: bool = false,
-        /// `INFR_GEMM_DIRECT_A` — fuse the store_f16 pass into the A_GLOBAL warp GEMM by
-        /// reading f32 activations directly and casting to f16 in As staging (opt-in).
-        gemm_direct_a: bool = false,
-        /// `INFR_NO_SMALL_BM` (inverted).
-        small_bm: bool = true,
-        /// `INFR_NO_BM16` (inverted).
-        bm16: bool = true,
         /// `INFR_NO_MMQ` (inverted).
         mmq: bool = true,
         /// `INFR_NO_MMQ_FALLBACK` (inverted).
@@ -331,18 +320,8 @@ cfg_struct! {
         /// `INFR_NO_F32_V4` (inverted).
         f32_v4: bool = true,
 
-        /// `INFR_FLASH_STAGE`.
-        flash_stage: bool = false,
-        /// `INFR_FLASH_DEQUANT`.
-        flash_dequant: bool = false,
-        /// `INFR_NO_FLASH_WARP` (inverted).
-        flash_warp: bool = true,
         /// `INFR_NO_NC_FA` (inverted).
         nc_fa: bool = true,
-        /// `INFR_NO_QK_WARP` (inverted).
-        qk_warp: bool = true,
-        /// `INFR_NO_PV_WARP` (inverted).
-        pv_warp: bool = true,
         /// `INFR_NO_ATTN_HD`: a `presence` knob despite the `NO_` spelling — sanctioned negative
         /// field.
         no_attn_hd_spec: bool = false,
@@ -354,12 +333,6 @@ cfg_struct! {
         /// `NO_` key) wins unconditionally; `Some(true)` bypasses the rows/kv_len heuristic;
         /// `None` lets the heuristic decide.
         mrows_attn: Option<bool> = None,
-        /// `INFR_NO_MLA_SG` (inverted) — the subgroup single-pass MLA tier (`mla.comp`'s
-        /// `-DMLA_SG` builds). Setting the env var drops DeepSeek attention back to the scalar
-        /// two-pass builds. NOT bit-identical either way: the tier carries an online softmax
-        /// (running max, rescaled accumulator) where the scalar builds take two full passes, so
-        /// the summation order differs.
-        mla_sg: bool = true,
 
         /// `INFR_DELTA_STRIDED`. Read by `infr-llama`'s runner, which emits the strided
         /// `Op::DeltaNet` only on a backend reporting `Backend::deltanet_strided`.

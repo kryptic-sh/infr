@@ -26,7 +26,7 @@
 //             max / running sum) softmax instead of two full passes, and a `subgroupAdd` per key
 //             plus one cross-subgroup fixup per BATCH of keys, instead of a 128-lane
 //             shared-memory tree per key per pass. The scalar build below is untouched and stays
-//             the fallback (`INFR_NO_MLA_SG`, and any device that cannot pin `MLA_SG_WIDTH`).
+// the fallback (`mla.sg_enabled = false`, and any device that cannot pin `MLA_SG_WIDTH`).
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC {

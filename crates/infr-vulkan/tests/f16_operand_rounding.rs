@@ -259,6 +259,119 @@ fn probe_accumulation_rounding() {
 }
 
 #[test]
+#[ignore = "diagnostic"]
+fn probe_wmma() {
+    let Some(be) = backend(true) else {
+        return;
+    };
+    let w = identity(DType::F16);
+    let tiny = 2f32.powi(-24);
+    let cases: Vec<(&str, Box<dyn Fn(usize, usize) -> f32>)> = vec![
+        (
+            "only x[o]=2^-24 at o=r%128",
+            Box::new(move |r, k| if k == r % N { tiny } else { 0.0 }),
+        ),
+        ("all 2^-24", Box::new(move |_, _| tiny)),
+        (
+            "2^-24 at even k, -2^-14 at odd",
+            Box::new(move |_, k| if k % 2 == 0 { tiny } else { -(2f32.powi(-14)) }),
+        ),
+        (
+            "2^-24 at even k, +1 at odd",
+            Box::new(move |_, k| if k % 2 == 0 { tiny } else { 1.0 }),
+        ),
+        (
+            "2^-24 at even k, -1 at odd",
+            Box::new(move |_, k| if k % 2 == 0 { tiny } else { -1.0 }),
+        ),
+        (
+            "32 at k=0, -1 elsewhere",
+            Box::new(|_, k| if k == 0 { 32.0 } else { -1.0 }),
+        ),
+        (
+            "32 at k=0, +1 elsewhere",
+            Box::new(|_, k| if k == 0 { 32.0 } else { 1.0 }),
+        ),
+        (
+            "32 at k=0, 0 elsewhere",
+            Box::new(|_, k| if k == 0 { 32.0 } else { 0.0 }),
+        ),
+        (
+            "32 at k=0, -2^-14 elsewhere",
+            Box::new(|_, k| if k == 0 { 32.0 } else { -(2f32.powi(-14)) }),
+        ),
+    ];
+    for (name, f) in &cases {
+        let x: Vec<f32> = (0..M * N).map(|i| f(i / N, i % N)).collect();
+        let (y, _) = linear(&be, DType::F16, &w, &x);
+        let mut off = 0;
+        let mut ex = Vec::new();
+        for i in 0..y.len() {
+            if y[i].to_bits() != x[i].to_bits() {
+                off += 1;
+                if ex.len() < 4 {
+                    ex.push(format!(
+                        "[{},{}] {:e} want {:e} d={:e}",
+                        i / N,
+                        i % N,
+                        y[i],
+                        x[i],
+                        y[i] - x[i]
+                    ));
+                }
+            }
+        }
+        println!("{name}: {off} of {} off; {ex:?}", y.len());
+    }
+}
+
+#[test]
+#[ignore = "diagnostic"]
+fn probe_subnormals() {
+    let x = activations();
+    let nearest: Vec<f32> = x.iter().map(|&v| half::f16::from_f32(v).to_f32()).collect();
+    let Some(be) = backend(true) else {
+        return;
+    };
+    for dt in [DType::F16, DType::Q8_0, DType::Q2_0] {
+        for (what, input) in [("rounded input", &x), ("f16-exact input", &nearest)] {
+            let (y, _) = linear(&be, dt, &identity(dt), input);
+            let mut normal_bad = 0;
+            let mut sub_bad = 0;
+            let mut sub_total = 0;
+            let mut pow2_bad = 0;
+            let mut ratios = std::collections::BTreeMap::new();
+            for i in 0..y.len() {
+                let sub = nearest[i] != 0.0 && nearest[i].abs() < 2f32.powi(-14);
+                sub_total += usize::from(sub);
+                if y[i].to_bits() != nearest[i].to_bits() {
+                    if sub {
+                        sub_bad += 1;
+                    } else {
+                        normal_bad += 1;
+                        if nearest[i].abs().to_bits() & 0x007f_ffff == 0 {
+                            pow2_bad += 1;
+                        }
+                        if normal_bad <= 4 {
+                            println!(
+                                "  normal {i}: {:e} from {:e} want {:e}",
+                                y[i], x[i], nearest[i]
+                            );
+                        }
+                    }
+                    let r = format!("{:.9}", f64::from(y[i]) / f64::from(nearest[i]));
+                    *ratios.entry(r).or_insert(0) += 1;
+                }
+            }
+            println!(
+                "{dt:?} {what}: subnormal results off {sub_bad} of {sub_total}, normal off \
+                 {normal_bad} ({pow2_bad} at a power of two); y/nearest {ratios:?}"
+            );
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires a Vulkan GPU"]
 fn prefill_gemm_f16_operands_round_to_nearest_even() {
     check(true);

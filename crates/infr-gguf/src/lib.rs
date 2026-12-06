@@ -1285,7 +1285,8 @@ mod tests {
     // ── helper: write fixture to a named temp file ────────────────────────────
 
     fn write_temp_gguf(bytes: &[u8]) -> tempfile::NamedTempFile {
-        let mut f = tempfile::NamedTempFile::new().expect("tempfile");
+        let mut f =
+            infr_plat::test_support::retry_denied(tempfile::NamedTempFile::new).expect("tempfile");
         f.write_all(bytes).expect("write fixture");
         f.flush().expect("flush");
         f
@@ -2224,7 +2225,7 @@ mod tests {
     /// Write `shards` into a fresh temp dir under `gguf-split`'s `-NNNNN-of-MMMMM.gguf` naming.
     /// Returns the dir (which must outlive the paths) and the shard paths in order.
     fn write_shard_set(shards: &[Vec<u8>]) -> (tempfile::TempDir, Vec<std::path::PathBuf>) {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         let total = shards.len();
         let paths = shards
             .iter()
@@ -2571,7 +2572,7 @@ mod tests {
     /// `split.count` on a file that is not named as a shard leaves the rest of the set unnameable.
     #[test]
     fn a_split_file_without_a_shard_name_errors() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         let p = dir.path().join("renamed.gguf");
         std::fs::write(&p, build_split_shard(0, 2, 3, &[("a", &[1.0])])).expect("write");
         let msg = open_err(&p);
@@ -2633,7 +2634,7 @@ mod tests {
     /// zero; the index is 1-based) or one past the total — is not a member of it.
     #[test]
     fn a_shard_index_outside_its_own_set_errors() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         for (name, shown) in [
             ("m-00000-of-00002.gguf", "numbered 0 of 2"),
             ("m-00003-of-00002.gguf", "numbered 3 of 2"),
@@ -2649,7 +2650,7 @@ mod tests {
     /// — the loader follows metadata, never the filename, so nothing goes looking for siblings.
     #[test]
     fn a_shard_shaped_name_without_split_metadata_is_one_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         let p = dir.path().join("m-00001-of-00003.gguf");
         std::fs::write(&p, build_fixture()).expect("write");
         let gguf = Gguf::open(&p).expect("a plain GGUF must load whatever it is named");

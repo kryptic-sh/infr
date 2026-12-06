@@ -284,7 +284,7 @@ mod tests {
     /// `LockFileEx` path with no coverage on any platform.
     #[test]
     fn a_held_lock_excludes_a_second_holder() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         let path = dir.path().join("blob.lock");
 
         let held = FileLock::acquire(&path).expect("first acquire");
@@ -306,7 +306,7 @@ mod tests {
     /// `try_acquire`.
     #[test]
     fn try_acquire_existing_does_not_create() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         let path = dir.path().join("marker");
 
         let err = FileLock::try_acquire_existing(&path).expect_err("no file to lock");
@@ -327,7 +327,7 @@ mod tests {
     /// does a path that no longer exists.
     #[test]
     fn is_at_names_the_held_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         let (path, other) = (dir.path().join("marker"), dir.path().join("other"));
         std::fs::write(&other, b"").unwrap();
         let held = FileLock::acquire(&path).expect("create and lock");
@@ -344,7 +344,7 @@ mod tests {
         use std::sync::{mpsc, Arc};
         use std::time::Duration;
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         let path = dir.path().join("blob.lock");
         let held = FileLock::acquire(&path).expect("first acquire");
 
@@ -380,7 +380,7 @@ mod tests {
         use std::sync::mpsc;
         use std::time::Duration;
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         let path = dir.path().join("blob.lock");
         let held = FileLock::acquire(&path).expect("first acquire");
 

@@ -765,7 +765,7 @@ mod tests {
     }
 
     fn temp_trace() -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         let path = dir.path().join("pager.trace");
         (dir, path)
     }

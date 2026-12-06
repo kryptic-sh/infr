@@ -216,7 +216,8 @@ mod tests {
     /// A temporary file of `PAGES` pages of a pattern no two pages share, mapped read-only.
     fn mapped_file() -> (tempfile::NamedTempFile, memmap2::Mmap) {
         const PAGE: usize = 4096;
-        let mut file = tempfile::NamedTempFile::new().expect("temp file");
+        let mut file =
+            crate::test_support::retry_denied(tempfile::NamedTempFile::new).expect("temp file");
         let body: Vec<u8> = (0..PAGES * PAGE)
             .map(|i| (i / PAGE) as u8 ^ (i % 251) as u8)
             .collect();

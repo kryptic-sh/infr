@@ -490,7 +490,8 @@ mod tests {
     /// distinguish two ranges has to pick offsets that differ modulo 256.
     fn ramp_file(n: usize) -> (tempfile::NamedTempFile, Vec<u8>) {
         let bytes: Vec<u8> = (0..n).map(|i| i as u8).collect();
-        let mut f = tempfile::NamedTempFile::new().expect("temp file");
+        let mut f =
+            infr_plat::test_support::retry_denied(tempfile::NamedTempFile::new).expect("temp file");
         f.write_all(&bytes).expect("write");
         f.flush().expect("flush");
         (f, bytes)
@@ -798,7 +799,7 @@ mod tests {
     /// alarm on the one replacement `infr pull` itself performs.
     #[test]
     fn a_rename_into_place_keeps_reading_the_loaded_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         let path = dir.path().join("m.gguf");
         let bytes: Vec<u8> = (0..4096usize).map(|i| i as u8).collect();
         std::fs::write(&path, &bytes).expect("write");
@@ -814,7 +815,7 @@ mod tests {
     /// re-opened it would serve those, at offsets computed against the old file, as weights.
     #[test]
     fn from_handles_reads_the_mapped_file_not_its_path() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         let path = dir.path().join("m.gguf");
         let bytes: Vec<u8> = (0..4096usize).map(|i| i as u8).collect();
         std::fs::write(&path, &bytes).expect("write");
@@ -865,7 +866,8 @@ mod tests {
     fn from_handles_reads_across_the_shard_join() {
         let (a, a_bytes) = ramp_file(4096);
         let b_bytes: Vec<u8> = (0..4096usize).map(|i| (i + 1) as u8).collect();
-        let mut b = tempfile::NamedTempFile::new().expect("temp file");
+        let mut b =
+            infr_plat::test_support::retry_denied(tempfile::NamedTempFile::new).expect("temp file");
         b.write_all(&b_bytes).expect("write");
         b.flush().expect("flush");
 

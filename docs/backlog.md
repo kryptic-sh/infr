@@ -12935,31 +12935,32 @@ setup-zig with `use-cache: false`. The rest of `ci.yml` was left as it was:
   cache only speeds up zig's own builds, but would cost link time on both Linux
   legs, unmeasured. Left alone because it touches the release job.
 
-### B198 — `infr-gguf` tests fail now and then on Windows creating a temp file (2026-11-17)
+### B198 — tests creating a temp file on Windows now and then get "Access is denied" (2026-11-17)
 
-**Tag:** tests · infr-gguf · **Kind:** observed once, not reproduced
+**Tag:** tests · **Kind:** fix landed, not yet seen to hold
 
-`infr-gguf`'s `tests::unquantised_numel_is_never_rejected` failed once in a full
-workspace `nextest` run (585 of 586 passed before the run stopped) while other
-builds and GPU tests were running on the same machine from other worktrees. Its
-failure message was not captured. It passed alone, in the full rerun, and in 40
-repeats of the whole `infr-gguf` test binary at 8 threads afterwards. The test
-writes a fixture to a uniquely named `tempfile::NamedTempFile` and opens it with
-`Gguf::open`, so two runs colliding on one path is ruled out. Unchecked guesses:
-something else on Windows holding the new file briefly (antivirus, the indexer)
-when it is opened or mapped, or memory pressure during the mapping.
-
-**Seen again on CI, 2026-11-30, with the message:** the
-`cargo test (windows-2025)` job of a docs-only commit (`967f3e72`) failed in
-`tests::zero_alignment_errors`, panicking in the fixture helper
-`write_temp_gguf` at `tempfile::NamedTempFile::new()`: `PermissionDenied`,
-"Access is denied" (os error 5) on a path under the runner's
-`%LOCALAPPDATA%\Temp`. So the failure is in creating the temp file, before
-`Gguf::open` runs, which fits something on the Windows host (antivirus, the
-indexer) holding a fresh temp path, and not infr's reader. The rerun of the job
-passed. A fix would retry the creation in that helper a few times on
-`PermissionDenied`, or create the fixtures in a test-owned directory instead of
-the shared temp root; either is test-only.
+`tempfile::NamedTempFile::new()` (and `tempdir()`) in the shared temp root
+failed on the `cargo test (windows-2025)` runner with `PermissionDenied`,
+"Access is denied" (os error 5), before infr code ran: `infr-gguf`'s
+`write_temp_gguf`, in `tests::zero_alignment_errors` (2026-11-30, `967f3e72`)
+and `a_tensor_at_the_wrong_offset_is_refused` (2026-12-06, `959c43f4`), and a
+local failure of `tests::unquantised_numel_is_never_rejected` (2026-11-17, no
+message captured) may have been the same. Something on the host (antivirus, the
+indexer) holding the fresh path fits; `tempfile` 3.27 tries a fresh name only
+after `AlreadyExists` or `AddrInUse`, never after `PermissionDenied`. Every
+`tempfile` constructor call in the tests (`NamedTempFile::new`, `tempdir`) now
+goes through `infr_plat::test_support::retry_denied` (the `test-support`
+feature), which retries a denial with a doubling wait (`DENIED_ATTEMPTS`,
+`DENIED_BACKOFF`). **Not covered:** code that builds a path under
+`std::env::temp_dir()` by hand, among them `infr-cli`'s `main.rs` sampling and
+bench scratch files, `infr-core`'s `kernel_cache` tests, `infr-llama`'s
+`hf_safetensors` `synthetic_dir`, `infr-testkit`'s `TempGguf`, the tolerance
+oracle's refcache support, `infr-metal`'s `tests/pcache.rs` and `infr-cpu`'s
+op-hash files (`grep -rn 'env::temp_dir()' crates` lists every one). None has
+been seen to flake; wrap one in `retry_denied` only if it does. Never
+reproduced, so a green run says little: if the failure comes back, it now comes
+after the last attempt, which says the denial outlasts the backoff, and the next
+step is a test-owned directory per test binary.
 
 ### B199 — llama.cpp divides by zero on a `deepseek4` file with no ratio-4 layer: reported (2026-11-17)
 

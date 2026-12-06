@@ -18,4 +18,5 @@ toml.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+infr-plat = { workspace = true, features = ["test-support"] }
 tempfile = "3"

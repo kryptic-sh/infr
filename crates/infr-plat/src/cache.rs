@@ -741,7 +741,7 @@ mod tests {
     /// many CPUs list it, the instruction cache skipped, non-CPU entries ignored.
     #[test]
     fn linux_sysfs_tree_reads_each_instance_once() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_support::retry_denied(tempfile::tempdir).unwrap();
         let put = |cpu: usize, idx: usize, level: u8, kind: &str, size: &str, shared: &str| {
             let p = dir.path().join(format!("cpu{cpu}/cache/index{idx}"));
             std::fs::create_dir_all(&p).unwrap();

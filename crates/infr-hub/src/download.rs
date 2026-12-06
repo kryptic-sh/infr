@@ -816,7 +816,7 @@ mod tests {
             sha: sha.to_string(),
             size: None,
         });
-        let dir = tempfile::tempdir().unwrap();
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let stem = partial_name(name);
         fs::write(dir.path().join(&stem), partial).unwrap();
         fs::write(dir.path().join(format!("{stem}.meta")), "\"v1\"").unwrap();

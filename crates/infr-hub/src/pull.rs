@@ -931,7 +931,7 @@ mod tests {
 
     impl TempRepo {
         fn new() -> Self {
-            let repo = Self(tempfile::tempdir().unwrap());
+            let repo = Self(infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap());
             fs::create_dir_all(repo.blobs()).unwrap();
             fs::create_dir_all(repo.snapshot()).unwrap();
             repo

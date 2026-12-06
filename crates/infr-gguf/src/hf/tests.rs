@@ -89,7 +89,7 @@ fn tokenizer() -> Value {
 
 /// A fresh directory holding the config and tokenizer files.
 fn dir_with(cfg: Value) -> tempfile::TempDir {
-    let d = tempfile::tempdir().unwrap();
+    let d = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
     let w = |n: &str, v: &Value| std::fs::write(d.path().join(n), v.to_string()).unwrap();
     w("config.json", &cfg);
     w("tokenizer.json", &tokenizer());

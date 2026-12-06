@@ -449,7 +449,7 @@ mod tests {
     #[test]
     fn cgroup_headroom_discounts_inactive_file_cache() {
         const GIB: u64 = 1 << 30;
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         let write = |name: &str, text: String| std::fs::write(dir.path().join(name), text).unwrap();
         write("memory.max", format!("{}\n", 8 * GIB));
         write("memory.current", format!("{}\n", 6 * GIB));

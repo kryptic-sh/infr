@@ -133,7 +133,7 @@ mod tests {
     /// A file written once and left alone must never trip the check, however often it is asked.
     #[test]
     fn an_untouched_file_stays_clean() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let path = dir.path().join("w.gguf");
         std::fs::write(&path, vec![7u8; 4096]).unwrap();
 
@@ -146,7 +146,7 @@ mod tests {
     /// Truncation is the case that ends in `SIGBUS`, and it moves the length.
     #[test]
     fn truncation_is_detected() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let path = dir.path().join("w.gguf");
         std::fs::write(&path, vec![7u8; 4096]).unwrap();
 
@@ -168,7 +168,7 @@ mod tests {
     /// the same mtime tick on a coarse filesystem, which would make this pass for the wrong reason.
     #[test]
     fn a_same_length_rewrite_is_detected() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let path = dir.path().join("w.gguf");
         std::fs::write(&path, vec![7u8; 4096]).unwrap();
 
@@ -196,7 +196,7 @@ mod tests {
     /// ignored. This is also why `check` stats the descriptor and not the path.
     #[test]
     fn a_rename_into_place_is_not_a_change() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let path = dir.path().join("w.gguf");
         std::fs::write(&path, vec![7u8; 4096]).unwrap();
 

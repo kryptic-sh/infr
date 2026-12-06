@@ -37,6 +37,10 @@ windows = { version = "0.58", features = [
     "Win32_System_Kernel",            # PROCESSOR_NUMBER (the placement test reads where it runs)
 ] }
 
+[features]
+# `test_support`: helpers other crates' tests use, enabled from their dev-dependencies.
+test-support = []
+
 [dev-dependencies]
 memmap2.workspace = true
 tempfile = "3"

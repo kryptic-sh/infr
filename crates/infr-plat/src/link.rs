@@ -121,7 +121,7 @@ mod tests {
     /// — the store is entered from anywhere.
     #[test]
     fn a_relative_link_resolves_against_the_links_own_directory() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         fs::create_dir(dir.path().join("blobs")).expect("blobs/");
         fs::create_dir_all(dir.path().join("snapshots/abc")).expect("snapshots/");
         fs::write(dir.path().join("blobs/deadbeef"), b"payload").expect("blob");
@@ -140,7 +140,7 @@ mod tests {
         let refuse = |_: &Path, _: &Path| -> io::Result<()> {
             Err(io::Error::new(io::ErrorKind::Unsupported, "injected"))
         };
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         fs::create_dir(dir.path().join("blobs")).expect("blobs/");
         fs::create_dir_all(dir.path().join("snapshots/abc")).expect("snapshots/");
         fs::write(dir.path().join("blobs/deadbeef"), b"payload").expect("blob");
@@ -187,7 +187,7 @@ mod tests {
     /// it can tell a finished blob from a partial.
     #[test]
     fn linking_over_an_existing_path_fails() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         fs::write(dir.path().join("target"), b"x").expect("target");
         let link = dir.path().join("link");
         fs::write(&link, b"in the way").expect("occupant");

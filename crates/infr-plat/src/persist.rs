@@ -115,7 +115,7 @@ mod tests {
     /// this pins the visible half of the contract.)
     #[test]
     fn a_commit_moves_the_bytes_and_replaces_the_old_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         let (tmp, dest) = (dir.path().join(".partial"), dir.path().join("blob"));
         fs::write(&dest, b"stale").expect("old file");
         fs::write(&tmp, b"fresh bytes").expect("temp");
@@ -130,7 +130,7 @@ mod tests {
     /// `infr serve` holds it mapped lands on exactly that. The old mapping keeps the old bytes.
     #[test]
     fn a_commit_replaces_a_mapped_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         let (tmp, dest) = (dir.path().join(".partial"), dir.path().join("blob"));
         fs::write(&dest, b"stale").expect("old file");
         fs::write(&tmp, b"fresh bytes").expect("temp");
@@ -167,7 +167,7 @@ mod tests {
     /// was committed.
     #[test]
     fn committing_a_missing_file_fails() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         let err = commit_file(&dir.path().join("nope"), &dir.path().join("blob"))
             .expect_err("nothing to commit");
         assert_eq!(err.kind(), io::ErrorKind::NotFound);

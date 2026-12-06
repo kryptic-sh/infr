@@ -469,7 +469,7 @@ mod tests {
 
     #[test]
     fn resolve_hf_default_quant() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         fake_hf(
             tmp.path(),
             "unsloth/Qwen3-14B-GGUF",
@@ -484,7 +484,7 @@ mod tests {
 
     #[test]
     fn resolve_hf_quant_selector() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let hub = tmp.path();
         fake_hf(hub, "u/r", "c", "model-Q4_K_M.gguf", "aa");
         fake_hf(hub, "u/r", "c", "model-Q8_0.gguf", "bb");
@@ -636,7 +636,7 @@ mod tests {
     /// `HF_HOME` at an empty directory must use that directory, not go hunting for the old one.
     #[test]
     fn an_env_named_cache_beats_the_legacy_migration() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let os_cache = tmp.path().join("os");
         fs::create_dir_all(os_cache.join("huggingface").join("hub")).unwrap();
         let standard = tmp.path().join("fresh").join("huggingface").join("hub");
@@ -663,7 +663,7 @@ mod tests {
 
     #[test]
     fn resolve_prefers_refs_main_snapshot() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let hub = tmp.path();
         // Two snapshots each with the same-named gguf; refs/main points at `new`.
         fake_hf(hub, "u/r", "old", "model-Q4_K_M.gguf", "oldblob");
@@ -682,7 +682,7 @@ mod tests {
 
     #[test]
     fn resolve_incomplete_shard_set_is_not_cached() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let hub = tmp.path();
         // Only shard 1 of 2 present → not usable, must resolve to None (triggering a re-pull).
         fake_hf(hub, "u/r", "c", "m-Q4_K_M-00001-of-00002.gguf", "aa");
@@ -692,7 +692,7 @@ mod tests {
 
     #[test]
     fn resolve_hf_explicit_filename() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         fake_hf(tmp.path(), "u/r", "c", "weird-name.gguf", "aa");
         let store = store_at(tmp.path().to_path_buf());
         assert!(store
@@ -706,7 +706,7 @@ mod tests {
     /// neighbouring quant, this must not, since its callers pin a golden to one exact file.
     #[test]
     fn snapshot_file_is_exact() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         fake_hf(tmp.path(), "u/r", "c", "m-Q8_0.gguf", "aa");
         let store = store_at(tmp.path().to_path_buf());
         let got = store.snapshot_file("u/r", "m-Q8_0.gguf").unwrap();
@@ -717,7 +717,7 @@ mod tests {
 
     #[test]
     fn resolve_hf_missing() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let store = store_at(tmp.path().to_path_buf());
         assert_eq!(store.resolve_repo("nope/missing", None), None);
     }
@@ -729,7 +729,7 @@ mod tests {
     /// hardcoded `../../blobs/<sha>` one directory too shallow dangles and this read fails.
     #[test]
     fn resolve_subdirectory_gguf_is_cached() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let hub = tmp.path();
         let rel = "UD-Q4_K_XL/Qwen3-30B-A3B-UD-Q4_K_XL.gguf";
         fake_hf(hub, "unsloth/Qwen3-30B-A3B-GGUF", "c1", rel, "aa");
@@ -756,7 +756,7 @@ mod tests {
     /// model in `UD-Q4_K_XL/` is as unloadable as half a split model at the snapshot root.
     #[test]
     fn resolve_subdirectory_shard_set_completeness() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let hub = tmp.path();
         let one = "UD-Q4_K_XL/m-UD-Q4_K_XL-00001-of-00002.gguf";
         let two = "UD-Q4_K_XL/m-UD-Q4_K_XL-00002-of-00002.gguf";
@@ -776,7 +776,7 @@ mod tests {
     /// the `infr run` fast path can't be turned into a full traversal by an arbitrary repo tree.
     #[test]
     fn snapshot_walk_is_recursive_and_depth_bounded() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let snap = tmp.path();
         for rel in ["root.gguf", "a/one.gguf", "a/b/c/deep.gguf"] {
             let p = snap.join(rel);
@@ -796,7 +796,7 @@ mod tests {
 
     #[test]
     fn resolve_path_variants() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let gguf = tmp.path().join("model.gguf");
         fs::write(&gguf, b"x").unwrap();
         let store = store_at(tmp.path().to_path_buf());

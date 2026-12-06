@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn a_plan_round_trips_through_the_sidecar() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let partial = tmp.path().join(".dlr-x");
         let mut p = plan();
         p.mark_done(1);

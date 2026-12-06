@@ -202,7 +202,7 @@ mod tests {
     use std::io::Write;
 
     fn scratch(contents: &[u8]) -> (tempfile::TempDir, std::path::PathBuf) {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
         let path = dir.path().join("f.bin");
         let mut f = File::create(&path).expect("create");
         f.write_all(contents).expect("write");

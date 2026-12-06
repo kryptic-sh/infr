@@ -158,6 +158,9 @@ pub struct Config {
     pub ssm_d_inner: usize,
     pub ssm_n_group: usize,
     pub ssm_dt_rank: usize,
+    /// Prism ML's `prism.hadamard` folded-weight contract (Bonsai 2), when the file carries one:
+    /// which weights read a transformed input, and the transform. See `crate::hadamard`.
+    pub(crate) hadamard: Option<crate::hadamard::PrismHadamard>,
     /// qwen35 sectioned RoPE (`rope.dimension_sections`, e.g. `[11,11,10,0]`). Parsed for parity
     /// with `qwen35::Cfg`, but NOT applied differently from plain NEOX rope: with every section
     /// sharing the same 1-D position id, a sectioned rotation over
@@ -1904,6 +1907,13 @@ impl Config {
             [0u32; 4]
         };
         let attn_out_gate = qwen35;
+        let hadamard = crate::hadamard::PrismHadamard::from_gguf(
+            g,
+            &arch,
+            n_layer,
+            n_embd,
+            (ssm_d_inner, ssm_dt_rank, ssm_n_group),
+        )?;
         // LFM3 extras, read as `lfm3.cpp::load_arch_hparams` reads them.
         let (swa_layers, shortconv_l_cache) = if lfm3 {
             // A file declaring `attention.causal = false` is the non-causal "d1" variant, whose
@@ -2122,6 +2132,7 @@ impl Config {
             moe,
             n_ctx_train,
             qwen35,
+            hadamard,
             full_attn_interval,
             ssm_d_conv,
             ssm_d_state,

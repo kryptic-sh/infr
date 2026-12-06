@@ -185,6 +185,11 @@ pub fn load_mtp_head(g: &Gguf, cfg: &crate::Config) -> Result<MtpHeadWeights> {
             cfg.n_layer_nextn,
         );
     }
+    // A Bonsai 2 file's latent embedding and folded weights reach the head through a transform
+    // this head's graph does not apply.
+    if cfg.hadamard.is_some() {
+        bail!("load_mtp_head: the MTP head of a prism.hadamard model is not supported");
+    }
     let il = cfg.n_layer; // the MTP head sits immediately after the trunk (see Config::n_layer_nextn)
     let p = |s: &str| format!("blk.{il}.{s}");
     let ne = cfg.n_embd;

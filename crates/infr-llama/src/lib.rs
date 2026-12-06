@@ -16,6 +16,7 @@ extern crate self as infr_llama;
 pub mod arch;
 pub mod chat;
 mod config;
+mod hadamard;
 pub mod seam;
 pub use seam::model::{BenchPlacement, BenchWorkload, SeamModel, BENCH_TEXT_BUILTIN};
 pub mod diffusion;

@@ -12,6 +12,7 @@ use super::weights::{
     ShortConvW,
 };
 use super::{common_prefix_len, e2b_ipl_rows, kv_forces_static, BindWeight, WBytes};
+use crate::hadamard::Site;
 use crate::seam::TokenEmbd;
 use crate::{Config, EngineConfig, GenStats, PerLayerEmbd};
 use anyhow::{anyhow, Result as AResult};
@@ -1475,6 +1476,22 @@ pub(crate) fn generate_dense_backend_bound(
                     wspecs.push((DType::F32, row.len()));
                 }
             }
+            // Prism `prism.hadamard`: the ±1 transform matrix, then one scaled sign vector per
+            // transformed input width (`crate::hadamard`, and the matching `hadamard` handles in
+            // `build`).
+            if let Some(h) = &c.hadamard {
+                let mut synth = vec![h.pm1_matrix()];
+                synth.extend(h.widths().iter().map(|&w| h.scaled_signs(w)));
+                for v in synth {
+                    let b = be
+                        .alloc(v.len() * 4, BufferUsage::Weights)
+                        .map_err(|e| anyhow!("{e}"))?;
+                    be.upload(b.as_ref(), bytemuck::cast_slice(&v))
+                        .map_err(|e| anyhow!("{e}"))?;
+                    wbufs.push(b);
+                    wspecs.push((DType::F32, v.len()));
+                }
+            }
             Some((wbufs, wspecs, layer_has_epb))
         };
 
@@ -2723,6 +2740,24 @@ pub(crate) fn generate_dense_backend_bound(
         } else {
             (None, None)
         };
+        // Prism `prism.hadamard`: the matrix and the sign vectors, in upload order, and the two
+        // scratch activations the transform works through (as wide as its widest input).
+        let hadamard = c.hadamard.as_ref().map(|h| {
+            let mat = wpush(&mut g, &mut weights);
+            let signs = h
+                .widths()
+                .iter()
+                .map(|&w| (w, wpush(&mut g, &mut weights)))
+                .collect();
+            let widest = h.widths().last().copied().unwrap_or(0);
+            crate::hadamard::HadamardOps {
+                mat,
+                block: h.block,
+                signs,
+                tmp: g.internal(f32d(batch * widest)),
+                out: g.internal(f32d(batch * widest)),
+            }
+        });
         // `logits_rows == 0` (task #27): a HEADLESS graph — the chunked batched-prefill path,
         // whose per-chunk logits nothing ever consumes (the sampler reads the decode loop's own
         // fresh logits for the LAST prompt token; earlier rows' logits were always discarded).
@@ -2994,6 +3029,14 @@ pub(crate) fn generate_dense_backend_bound(
                     scale: (npl as f32).sqrt(),
                 });
             }
+        }
+        // Prism `prism.hadamard` version 2: `token_embd` holds latent rows, so the looked-up rows
+        // (gathered here or on the host) take the inverse transform before the first layer.
+        if let (Some(h), true) = (
+            &hadamard,
+            prologue && c.hadamard.as_ref().is_some_and(|h| h.latent_embd),
+        ) {
+            h.inverse(&mut g, hidden, hidden, batch, ne);
         }
 
         // gemma4 E2B prologue: compute the full per-(token,layer) input vector `per_layer_inp`
@@ -3289,12 +3332,20 @@ pub(crate) fn generate_dense_backend_bound(
             // layer's cache. `own_kv`/`kv_src` are `true`/`l` for every layer of a non-sharing model.
             let own_kv = c.has_own_kv(l);
             let kv_src = c.kv_src_layer(l);
+            // Prism `prism.hadamard`: a folded weight reads its input transformed. The mixer's
+            // input projections share one transformed copy of `hn`; DeltaNet's alpha/beta, never
+            // folded, read `hn` itself.
+            let hfold = |site| c.hadamard.as_ref().is_some_and(|h| h.folded(l, site));
+            let mix_x = match &hadamard {
+                Some(h) if hfold(Site::MixerIn) => h.forward(&mut g, hn, batch, ne),
+                _ => hn,
+            };
             if let MixerW::DeltaNet(dw) = &lw.mixer {
                 // gated-DeltaNet linear attention (see docs/qwen35.md) — no KV cache; the
                 // recurrent state lives in `k_cache[l]`/`v_cache[l]` (repurposed as
                 // conv_state/s_state, see the matching alloc in `generate_dense_backend`).
                 g.push(Op::Linear {
-                    x: hn,
+                    x: mix_x,
                     weight: dw.qkv,
                     dst: dn_qkvbuf,
                     m: batch as u32,
@@ -3303,7 +3354,7 @@ pub(crate) fn generate_dense_backend_bound(
                     w_off: 0,
                 });
                 g.push(Op::Linear {
-                    x: hn,
+                    x: mix_x,
                     weight: dw.gate,
                     dst: dn_zbuf,
                     m: batch as u32,
@@ -3438,8 +3489,17 @@ pub(crate) fn generate_dense_backend_bound(
                         swiglu_clamp: None,
                     });
                 }
+                let out_x = match (&hadamard, c.hadamard.as_ref().and_then(|h| h.gdn_perm)) {
+                    (Some(h), Some(perm)) if hfold(Site::MixerOut) => {
+                        h.forward_grouped(&mut g, dn_out, batch, q35_di, perm)
+                    }
+                    (Some(h), None) if hfold(Site::MixerOut) => {
+                        h.forward(&mut g, dn_out, batch, q35_di)
+                    }
+                    _ => dn_out,
+                };
                 g.push(Op::Linear {
-                    x: dn_out,
+                    x: out_x,
                     weight: dw.out,
                     dst: sub,
                     m: batch as u32,
@@ -4129,7 +4189,7 @@ pub(crate) fn generate_dense_backend_bound(
                     // q/k/v GEMMs are narrow-n and underfill the GPU — then split rows into q/k/v.
                     let stride = (qrow + 2 * kvrow) as u32;
                     g.push(Op::Linear {
-                        x: hn,
+                        x: mix_x,
                         weight: aw.wq,
                         dst: qkv,
                         m: batch as u32,
@@ -4162,7 +4222,7 @@ pub(crate) fn generate_dense_backend_bound(
                         (v, (qrow + kvrow) * ne, kvrow),
                     ] {
                         g.push(Op::Linear {
-                            x: hn,
+                            x: mix_x,
                             weight: aw.wq,
                             dst,
                             m: batch as u32,
@@ -4177,7 +4237,7 @@ pub(crate) fn generate_dense_backend_bound(
                     // blocks — see docs/qwen35.md). Project into `qg` (width 2*qrow) then split each
                     // head's two halves into the packed `q` / `gate_a` scratch.
                     g.push(Op::Linear {
-                        x: hn,
+                        x: mix_x,
                         weight: aw.wq,
                         dst: qg,
                         m: batch as u32,
@@ -4190,7 +4250,7 @@ pub(crate) fn generate_dense_backend_bound(
                     // No CopyStrided needed — both ops consume qg directly.
                 } else {
                     g.push(Op::Linear {
-                        x: hn,
+                        x: mix_x,
                         weight: aw.wq,
                         dst: q,
                         m: batch as u32,
@@ -4213,7 +4273,7 @@ pub(crate) fn generate_dense_backend_bound(
                 if own_kv {
                     if !fuse_qkv {
                         g.push(Op::Linear {
-                            x: hn,
+                            x: mix_x,
                             weight: aw
                                 .wk
                                 .expect("a layer that owns its KV always loads attn_k (has_wk)"),
@@ -4227,7 +4287,7 @@ pub(crate) fn generate_dense_backend_bound(
                         // K is QK-normed + RoPE'd.
                         match aw.wv {
                             Some(wv) => g.push(Op::Linear {
-                                x: hn,
+                                x: mix_x,
                                 weight: wv,
                                 dst: v,
                                 m: batch as u32,
@@ -4517,8 +4577,12 @@ pub(crate) fn generate_dense_backend_bound(
                         eps,
                     });
                 }
+                let out_x = match &hadamard {
+                    Some(h) if hfold(Site::MixerOut) => h.forward(&mut g, attn, batch, qrow),
+                    _ => attn,
+                };
                 g.push(Op::Linear {
-                    x: attn,
+                    x: out_x,
                     weight: aw.wo,
                     dst: sub,
                     m: batch as u32,
@@ -4587,10 +4651,19 @@ pub(crate) fn generate_dense_backend_bound(
                     eps,
                 });
             }
+            // Prism `prism.hadamard`: the FFN's folded projections read their inputs transformed.
+            let ffn_x = match &hadamard {
+                Some(h) if hfold(Site::FfnIn) => h.forward(&mut g, hn, batch, ne),
+                _ => hn,
+            };
+            let down_x = |g: &mut Graph| match &hadamard {
+                Some(h) if hfold(Site::FfnDown) => h.forward(g, actbuf, batch, nff_l),
+                _ => actbuf,
+            };
             match lw.ffn {
                 FfnW::DenseFused { wgu, wdown } => {
                     g.push(Op::Linear {
-                        x: hn,
+                        x: ffn_x,
                         weight: wgu,
                         dst: gubuf,
                         m: batch as u32,
@@ -4618,8 +4691,9 @@ pub(crate) fn generate_dense_backend_bound(
                             eps,
                         });
                     }
+                    let down_in = down_x(&mut g);
                     g.push(Op::Linear {
-                        x: actbuf,
+                        x: down_in,
                         weight: wdown,
                         dst: sub,
                         m: batch as u32,
@@ -4630,7 +4704,7 @@ pub(crate) fn generate_dense_backend_bound(
                 }
                 FfnW::Dense { wgate, wup, wdown } => {
                     g.push(Op::Linear {
-                        x: hn,
+                        x: ffn_x,
                         weight: wgate,
                         dst: gbuf,
                         m: batch as u32,
@@ -4639,7 +4713,7 @@ pub(crate) fn generate_dense_backend_bound(
                         w_off: 0,
                     });
                     g.push(Op::Linear {
-                        x: hn,
+                        x: ffn_x,
                         weight: wup,
                         dst: ubuf,
                         m: batch as u32,
@@ -4672,8 +4746,9 @@ pub(crate) fn generate_dense_backend_bound(
                             eps,
                         });
                     }
+                    let down_in = down_x(&mut g);
                     g.push(Op::Linear {
-                        x: actbuf,
+                        x: down_in,
                         weight: wdown,
                         dst: sub,
                         m: batch as u32,
@@ -5236,8 +5311,14 @@ pub(crate) fn generate_dense_backend_bound(
             } else {
                 None
             };
+            let head_x = match &hadamard {
+                Some(h) if c.hadamard.as_ref().is_some_and(|h| h.head) => {
+                    h.forward(&mut g, lm_in, logits_rows, ne)
+                }
+                _ => lm_in,
+            };
             g.push(Op::Linear {
-                x: lm_in,
+                x: head_x,
                 weight: w_lm,
                 dst: logits,
                 m: logits_rows as u32,
@@ -7425,8 +7506,13 @@ mod tests {
     /// layer and an f16 embedding — what Vulkan's record-once (chained) decode needs: an attention
     /// op, and an embedding its on-device gather reads.
     fn qwen35_gguf(attn: bool) -> SyntheticModel {
+        qwen35_gguf_heads(attn, Q35_DT_RANK)
+    }
+
+    /// [`qwen35_gguf`] with `dt_rank` DeltaNet value heads (over [`Q35_N_GROUP`] key heads).
+    fn qwen35_gguf_heads(attn: bool, dt_rank: usize) -> SyntheticModel {
         let cc = Q35_D_INNER + 2 * Q35_N_GROUP * Q35_D_STATE;
-        let head_v = Q35_D_INNER / Q35_DT_RANK;
+        let head_v = Q35_D_INNER / dt_rank;
         // `attn` adds layer 1 at `full_attention_interval = 2`: two heads of NE / 2, the query
         // projection carrying the output gate beside the query.
         let hd = Q35_NE / 2;
@@ -7440,10 +7526,10 @@ mod tests {
             t("blk.0.attn_qkv.weight", vec![Q35_NE, cc], 0.0),
             t("blk.0.attn_gate.weight", vec![Q35_NE, Q35_D_INNER], 0.0),
             t("blk.0.ssm_conv1d.weight", vec![Q35_D_CONV, cc], 0.0),
-            t("blk.0.ssm_alpha.weight", vec![Q35_NE, Q35_DT_RANK], 0.0),
-            t("blk.0.ssm_beta.weight", vec![Q35_NE, Q35_DT_RANK], 0.0),
-            t("blk.0.ssm_a", vec![Q35_DT_RANK], -1.0),
-            t("blk.0.ssm_dt.bias", vec![Q35_DT_RANK], 0.0),
+            t("blk.0.ssm_alpha.weight", vec![Q35_NE, dt_rank], 0.0),
+            t("blk.0.ssm_beta.weight", vec![Q35_NE, dt_rank], 0.0),
+            t("blk.0.ssm_a", vec![dt_rank], -1.0),
+            t("blk.0.ssm_dt.bias", vec![dt_rank], 0.0),
             t("blk.0.ssm_norm.weight", vec![head_v], 1.0),
             t("blk.0.ssm_out.weight", vec![Q35_D_INNER, Q35_NE], 0.0),
         ];
@@ -7484,7 +7570,7 @@ mod tests {
             k("ssm.state_size", Q35_D_STATE),
             k("ssm.inner_size", Q35_D_INNER),
             k("ssm.group_count", Q35_N_GROUP),
-            k("ssm.time_step_rank", Q35_DT_RANK),
+            k("ssm.time_step_rank", dt_rank),
             ("tokenizer.ggml.eos_token_id".to_string(), Q35_VOCAB - 1),
         ];
         if attn {
@@ -7492,6 +7578,353 @@ mod tests {
         }
         let f16: &[&str] = if attn { &["token_embd.weight"] } else { &[] };
         synthetic_gguf("qwen35", &u32_keys, &tensors, f16)
+    }
+
+    // ── prism.hadamard (Bonsai 2) ─────────────────────────────────────────────────────────────
+
+    /// The weight kinds `hadamard_fold` folds: every one infr's qwen35 graph transforms the input
+    /// of.
+    const Q35_FOLDABLE: [&str; 10] = [
+        "attn_q",
+        "attn_k",
+        "attn_v",
+        "attn_qkv",
+        "attn_gate",
+        "attn_output",
+        "ssm_out",
+        "ffn_gate",
+        "ffn_up",
+        "ffn_down",
+    ];
+
+    /// `qwen35_gguf_heads(true, dt_rank)` with a tied head (no `output.weight`) and an f32
+    /// embedding: the unfolded model a folded one must reproduce.
+    fn q35_tied(dt_rank: usize) -> SyntheticModel {
+        let mut m = qwen35_gguf_heads(true, dt_rank);
+        m.tensors.retain(|t| t.name != "output.weight");
+        for t in &mut m.tensors {
+            if let Fill::ExactF16(v) = &t.fill {
+                t.fill = Fill::Exact(v.clone());
+            }
+        }
+        m
+    }
+
+    /// `base` folded as Prism's converter folds a version-2 file: every foldable weight row and
+    /// every embedding row `w` becomes `H·D·w` (`H` the normalized `block` transform, `D` the sign
+    /// vector of the row's width, all `+1` when `explicit` is false), `ssm_out`'s rows first moved
+    /// from tiled to grouped value-head order when `grouped`, with the metadata that says so.
+    fn hadamard_fold(
+        base: &SyntheticModel,
+        block: usize,
+        explicit: bool,
+        grouped: bool,
+        dt_rank: usize,
+    ) -> SyntheticModel {
+        let sign = |width: usize, i: usize| {
+            if explicit && (i * 5 + width).is_multiple_of(3) {
+                -1.0
+            } else {
+                1.0
+            }
+        };
+        let (hd, nk, rep) = (Q35_D_INNER / dt_rank, Q35_N_GROUP, dt_rank / Q35_N_GROUP);
+        let fold_row = |row: &[f32], perm: bool| {
+            let mut r = row.to_vec();
+            if perm {
+                for k in 0..nk {
+                    for g in 0..rep {
+                        let (to, from) = ((k * rep + g) * hd, (g * nk + k) * hd);
+                        r[to..to + hd].copy_from_slice(&row[from..from + hd]);
+                    }
+                }
+            }
+            for (i, v) in r.iter_mut().enumerate() {
+                *v *= sign(row.len(), i);
+            }
+            crate::hadamard::fwht_blocks(&mut r, block);
+            r
+        };
+        let mut names = Vec::new();
+        let mut widths = std::collections::BTreeSet::new();
+        let tensors = base
+            .tensors
+            .iter()
+            .map(|t| {
+                let kind = t
+                    .name
+                    .strip_prefix("blk.")
+                    .and_then(|r| r.split_once('.'))
+                    .and_then(|(_, r)| r.strip_suffix(".weight"));
+                let embd = t.name == "token_embd.weight";
+                if !embd && !kind.is_some_and(|k| Q35_FOLDABLE.contains(&k)) {
+                    return t.clone();
+                }
+                if !embd {
+                    names.push(t.name.clone());
+                }
+                widths.insert(t.shape[0]);
+                let perm = grouped && kind == Some("ssm_out");
+                let v: Vec<f32> = t
+                    .values()
+                    .chunks(t.shape[0])
+                    .flat_map(|row| fold_row(row, perm))
+                    .collect();
+                TensorSpec::new(t.name.clone(), t.shape.clone(), Fill::Exact(v))
+            })
+            .collect();
+        let key = |k: &str| format!("prism.hadamard.{k}");
+        let mut meta = base.meta.clone();
+        meta.extend([
+            (key("version"), Meta::U32(2)),
+            (key("tied_output"), Meta::Bool(true)),
+            (key("block_size"), Meta::U32(block as u32)),
+            (
+                key("transform"),
+                Meta::Str("normalized-sylvester-walsh-hadamard".into()),
+            ),
+            (key("axis"), Meta::Str("input-last-dimension".into())),
+            (
+                key("sign_mode"),
+                Meta::Str(if explicit { "explicit" } else { "identity" }.into()),
+            ),
+            (key("weight_names"), Meta::StrArr(names)),
+            (
+                key("inverse_weight_names"),
+                Meta::StrArr(vec!["token_embd.weight".into()]),
+            ),
+        ]);
+        if explicit {
+            meta.push((
+                key("sign_widths"),
+                Meta::I32Arr(widths.iter().map(|&w| w as i32).collect()),
+            ));
+            meta.push((
+                key("sign_values"),
+                Meta::I32Arr(
+                    widths
+                        .iter()
+                        .flat_map(|&w| (0..w).map(move |i| sign(w, i) as i32))
+                        .collect(),
+                ),
+            ));
+        }
+        if grouped {
+            meta.push((key("gdn_v_grouped"), Meta::Bool(true)));
+        }
+        SyntheticModel { meta, tensors }
+    }
+
+    /// The largest absolute difference between two logit vectors (NaN if either has one).
+    fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
+        assert_eq!(a.len(), b.len());
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0f32, |m, d| {
+                if m.is_nan() || d.is_nan() {
+                    f32::NAN
+                } else {
+                    m.max(d)
+                }
+            })
+    }
+
+    /// The bound a folded model's CPU logits stay within of the unfolded model's: the fold is
+    /// exact in real arithmetic, so what is left is f32 rounding of the transform and of the
+    /// reassociated matmuls.
+    const HADAMARD_FOLD_TOL: f32 = 1e-4;
+
+    /// CPU logits of `model` for a one-token prompt (the decode graph) and an eight-token one (the
+    /// batched prefill), concatenated.
+    fn q35_cpu_logits(tag: &str, model: &SyntheticModel) -> (Config, Vec<f32>) {
+        let (g, cfg) = open_synthetic(tag, model);
+        let be = infr_cpu::CpuBackend::new();
+        let bind = crate::seam::cpu_upload_bind(&be);
+        let ec = EngineConfig::default();
+        let mut logits = fresh_logits(&be, &bind, &g, &cfg, &ec, &[3]);
+        logits.extend(fresh_logits(
+            &be,
+            &bind,
+            &g,
+            &cfg,
+            &ec,
+            &[3, 1, 4, 1, 5, 9, 2, 6],
+        ));
+        (cfg, logits)
+    }
+
+    /// A `prism.hadamard` version-2 file — every foldable weight folded, the embedding latent and
+    /// tied to the head — gives the logits of the model it was folded from, in each sign mode and
+    /// with the grouped `ssm_out` permutation, on both the decode and the prefill graph. The folded
+    /// weights alone, read without the transform, give logits far from them, so the check fails if
+    /// any transform site is skipped.
+    #[test]
+    fn qwen35_hadamard_folded_matches_unfolded_on_cpu() {
+        for (explicit, grouped, dt_rank) in [(true, false, 2), (false, false, 2), (true, true, 4)] {
+            let base = q35_tied(dt_rank);
+            let (_, want) = q35_cpu_logits("q35-hd-base", &base);
+            let folded = hadamard_fold(&base, 8, explicit, grouped, dt_rank);
+            let (cfg, got) = q35_cpu_logits("q35-hd-folded", &folded);
+            let h = cfg
+                .hadamard
+                .as_ref()
+                .expect("the folded file parses as prism.hadamard");
+            assert_eq!(h.gdn_perm.is_some(), grouped);
+            let err = max_abs_diff(&got, &want);
+            println!("explicit={explicit} grouped={grouped}: folded vs unfolded max err {err:e}");
+            assert!(
+                err < HADAMARD_FOLD_TOL,
+                "explicit={explicit} grouped={grouped}: the folded model misses the unfolded one \
+                 by {err}"
+            );
+            let mut raw = folded;
+            raw.meta.retain(|(k, _)| !k.starts_with("prism.hadamard."));
+            let (_, untransformed) = q35_cpu_logits("q35-hd-raw", &raw);
+            let gap = max_abs_diff(&untransformed, &want);
+            assert!(
+                gap > 1e3 * HADAMARD_FOLD_TOL,
+                "the folded weights read untransformed are within {gap} of the unfolded model: \
+                 the fold did not change them"
+            );
+        }
+    }
+
+    /// The Vulkan half of `qwen35_hadamard_folded_matches_unfolded_on_cpu`: the folded model on the
+    /// device scores like the CPU reference of the same file.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn qwen35_hadamard_folded_vulkan_matches_cpu() {
+        let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+            return;
+        };
+        let folded = hadamard_fold(&q35_tied(4), 8, true, true, 4);
+        let (g, cfg) = open_synthetic("q35-hd-vk", &folded);
+        let ec = EngineConfig::default();
+        let cpu = infr_cpu::CpuBackend::new();
+        let _scope = crate::seam::enter_backend_scope(&vk);
+        let bind = crate::seam::vulkan_moe_binder(&vk, &g, &cfg, &ec, true, 64)
+            .expect("vulkan weight binder");
+        for prompt in [&[3u32][..], &[3, 1, 4, 1, 5, 9, 2, 6]] {
+            let want = fresh_logits(
+                &cpu,
+                &crate::seam::cpu_upload_bind(&cpu),
+                &g,
+                &cfg,
+                &ec,
+                prompt,
+            );
+            let got = fresh_logits(&vk, &*bind, &g, &cfg, &ec, prompt);
+            let err = max_abs_diff(&got, &want);
+            println!(
+                "prism.hadamard vulkan-vs-cpu ({} tokens) max err {err:e}",
+                prompt.len()
+            );
+            assert!(
+                err < 2e-2,
+                "the folded model on Vulkan misses the CPU by {err}"
+            );
+        }
+    }
+
+    /// Each refusal the reference makes of a malformed or unsupported contract is a refusal here,
+    /// named, rather than a model run with weights it does not unfold.
+    #[test]
+    fn malformed_prism_hadamard_contracts_are_refused() {
+        let good = || hadamard_fold(&q35_tied(2), 8, true, false, 2);
+        let set = |m: &mut SyntheticModel, k: &str, v: Meta| {
+            let key = format!("prism.hadamard.{k}");
+            m.meta.retain(|(n, _)| *n != key);
+            m.meta.push((key, v));
+        };
+        type Edit = Box<dyn Fn(&mut SyntheticModel)>;
+        let cases: Vec<(&str, Edit)> = vec![
+            (
+                "unsupported prism.hadamard.version",
+                Box::new(move |m| set(m, "version", Meta::U32(3))),
+            ),
+            (
+                "version 2 requires tied_output",
+                Box::new(move |m| set(m, "tied_output", Meta::Bool(false))),
+            ),
+            (
+                "invalid prism.hadamard.block_size",
+                Box::new(move |m| set(m, "block_size", Meta::U32(12))),
+            ),
+            (
+                "unsupported prism.hadamard.transform",
+                Box::new(move |m| set(m, "transform", Meta::Str("dct".into()))),
+            ),
+            (
+                "unsupported prism.hadamard.axis",
+                Box::new(move |m| set(m, "axis", Meta::Str("output".into()))),
+            ),
+            (
+                "unsupported prism.hadamard.sign_mode",
+                Box::new(move |m| set(m, "sign_mode", Meta::Str("random".into()))),
+            ),
+            (
+                "sign values must be +/-1",
+                Box::new(move |m| {
+                    let Some((_, Meta::I32Arr(v))) = m
+                        .meta
+                        .iter_mut()
+                        .find(|(k, _)| k == "prism.hadamard.sign_values")
+                    else {
+                        panic!("explicit fold has sign values");
+                    };
+                    v[0] = 0;
+                }),
+            ),
+            (
+                "not on a matmul path",
+                Box::new(move |m| {
+                    let Some((_, Meta::StrArr(v))) = m
+                        .meta
+                        .iter_mut()
+                        .find(|(k, _)| k == "prism.hadamard.weight_names")
+                    else {
+                        panic!("fold has weight names");
+                    };
+                    v.push("blk.0.ssm_alpha.weight".into());
+                }),
+            ),
+            (
+                "some but not all",
+                Box::new(move |m| {
+                    let Some((_, Meta::StrArr(v))) = m
+                        .meta
+                        .iter_mut()
+                        .find(|(k, _)| k == "prism.hadamard.weight_names")
+                    else {
+                        panic!("fold has weight names");
+                    };
+                    v.retain(|n| n != "blk.0.ffn_up.weight");
+                }),
+            ),
+            (
+                "output.weight to be absent",
+                Box::new(move |m| {
+                    m.tensors.push(TensorSpec::new(
+                        "output.weight",
+                        vec![Q35_NE, Q35_VOCAB],
+                        Fill::Rand(0.1),
+                    ));
+                }),
+            ),
+        ];
+        open_synthetic("q35-hd-good", &good());
+        for (want, edit) in cases {
+            let mut m = good();
+            edit(&mut m);
+            let tmp = TempGguf::write("q35-hd-bad", &m);
+            let g = Gguf::open(tmp.path()).expect("open synthetic GGUF");
+            let err = match Config::from_gguf(&g) {
+                Ok(_) => panic!("a contract with '{want}' was accepted"),
+                Err(e) => format!("{e:#}"),
+            };
+            assert!(err.contains(want), "expected '{want}', got: {err}");
+        }
     }
 
     /// The weight-shape table accepts every tensor of a well-formed qwen35 model that has a rule,

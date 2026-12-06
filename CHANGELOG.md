@@ -153,6 +153,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and `spirv-val`-validated only; the ignored
   `attention_prefill_flash_coopmat2_matches_cpu` test validates it on NVIDIA Ada
   or Blackwell.
+- **Prism ML's `prism.hadamard` weight contract (Bonsai 2) on `qwen35`.** A file
+  carrying `prism.hadamard.*` metadata (versions 1 and 2, `sign_mode` `identity`
+  or `explicit`, `gdn_v_grouped`, `inverse_weight_names`, `tied_output`) now
+  runs: each folded weight reads its input through the ±1 signs and the
+  block-diagonal normalized Sylvester-Walsh-Hadamard transform, `ssm_out`'s
+  value heads are regrouped first where `gdn_v_grouped` asks, and a version-2
+  file's latent `token_embd` rows take the inverse transform after the lookup
+  and serve as the tied output head. Before, such a file loaded and ran with its
+  weights still folded, and produced unrelated text. Ternary-Bonsai-2-2B's
+  `Q2_0` file now matches the Prism fork's logits (same top-5, max |Δlogit| 0.12
+  on the CPU, 0.13 on Vulkan). Every malformed or unsupported contract the fork
+  refuses is refused, and so is the contract on any arch but `qwen35`, a folded
+  weight infr's graph does not transform the input of (routed or shared experts,
+  the MTP draft head), a fold that covers only some of the weights reading one
+  activation, and the MTP head of such a model.
 - **Exposed 13 Vulkan kernel-shape and dispatch-threshold tuning parameters
   (`B-TUNABLE-KERNEL-SHAPES`, Slice 1)**:
   - `gemm_warp.{bm32_max_m, bm16_max_m, wide_min_grid, wide_tile, direct_a}`

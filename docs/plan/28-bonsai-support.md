@@ -1,6 +1,6 @@
 # 28 — Bonsai: everything the Prism fork runs
 
-**Status:** in progress: S1 done. Owner's priority, after
+**Status:** in progress: S1 and S2a done. Owner's priority, after
 `B-TUNABLE-KERNEL-SHAPES` (see `../backlog.md`, "Priority queue"). Closes
 `B-BONSAI-FULL-SUPPORT`; the speed work that follows is `B-BONSAI-CPU-OPT` and
 `B-BONSAI-GPU-OPT`.
@@ -62,25 +62,34 @@ blocks.
    `Q2_0_g64` file to use instead when it explains the mismatch. In the local
    model store, `Ternary-Bonsai-27B-Q2_0.gguf` is such a file and is now
    refused; every file that opened before still opens.
-2. **S2 — `prism.hadamard` v1 and v2** on `qwen35` (and every arch the fork
-   allows that infr has).
-   - The sign and Hadamard transform go on each listed weight's input, along
-     with `gdn_v_grouped` and the latent tied embedding.
-   - Check the `qwen35` q/k normalization against the fork's in the same slice.
-   - Verified on Ternary-Bonsai-2-2B's group-64 `Q2_0` file, whose format infr
-     already runs, against the fork's logits.
-3. **S3 — `PQ2_0`.**
+2. **S2a — `prism.hadamard` v1 and v2 on `qwen35`. Done.** `crate::hadamard`
+   parses and checks the metadata; the seam's graph transforms each folded
+   weight's input (signs, then the ±1 matrix as a dense `Op::Linear` over
+   block-wide rows, as the fork does), regroups `ssm_out`'s value heads for
+   `gdn_v_grouped`, and inverts the latent embedding after the lookup. No new
+   op, so CPU, Vulkan and Metal run it as they are. Ternary-Bonsai-2-2B `Q2_0`
+   against the fork (`llama-debug --save-logits`, 13-token prompt): same top-5,
+   probability cosine 0.999996 and max |Δlogit| 0.124 on the CPU, 0.999991 and
+   0.134 on Vulkan (RX 7900 XTX); with the transform off, 0/5 shared.
+3. **S2b — what S2a left.**
+   - A tolerance row for Ternary-Bonsai-2-2B (`measure_gpu_tolerance` on the XTX
+     and the iGPU).
+   - Measure the dense transform's cost against a fast-WHT op, and build the op
+     if it costs.
+   - Decide the DeltaNet q/k normalization (see `B-BONSAI-FULL-SUPPORT`).
+   - The arches beyond `qwen35` the fork allows, and expert / MTP folds.
+4. **S3 — `PQ2_0`.**
    - `Q2_0`'s codec at 128 elements, so it shares `Q2_0`'s kernels with a
      block-size parameter rather than a copy.
    - Needs the `DType`, the GGUF mapping, `dequant_block`, `decode_spec`, the
      CPU kernel, Vulkan and Metal, and the tolerance row.
    - Name the `PQ2_0` file in `LEGACY_Q2_0_HINT` too: until then it says that
      file is not readable yet.
-4. **S4 — `PTQ1_0`.** `TQ1_0`'s trit packing on 128-element blocks, with the
+5. **S4 — `PTQ1_0`.** `TQ1_0`'s trit packing on 128-element blocks, with the
    scale at offset 26.
-5. **S5 — `Q1_0` and `PQ1_0`,** once a 1-bit Bonsai file to test with is found.
-6. **S6 — `PQ2_0M` KV cache,** as a KV data type beside f16 / q8.
-7. **S7, optional and each its own decision:** MTP draft head, K-cache
+6. **S5 — `Q1_0` and `PQ1_0`,** once a 1-bit Bonsai file to test with is found.
+7. **S6 — `PQ2_0M` KV cache,** as a KV data type beside f16 / q8.
+8. **S7, optional and each its own decision:** MTP draft head, K-cache
    mean-centering, and the reasoning-effort fallback in `infr serve`.
 
 ## Verification

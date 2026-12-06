@@ -64,9 +64,30 @@ what the fork has and infr does not, in slices.
   no mapping in `infr-gguf`'s type table, read 2026-12-06): `Q1_0` (41, also
   upstream), `PQ2_0` (142), `PTQ1_0` (143), `PQ1_0` (144) and the KV-only
   `PQ2_0M` (145). A file in any of them is refused on load.
-- **`prism.hadamard`:** Bonsai 2 files store weights folded with a sign and
-  Hadamard transform that the graph must apply; infr has none of it, so a Bonsai
-  2 file would run with wrong math.
+- **`prism.hadamard` beyond plan 28 S2a** (S2a runs it on `qwen35`):
+  - **No tolerance row** for Ternary-Bonsai-2-2B yet; its Vulkan run was only
+    held to the fork's logits (`gpu_prefill_matches_llama_debug_dump`).
+  - **Dense transform, not a fast-WHT op.** `crate::hadamard::HadamardOps`
+    applies `H` as an `Op::Linear` with a 512×512 f32 ±1 weight, as the fork
+    does (`llama_mul_mat_hadamard`). That is 512 multiply-adds per element where
+    a butterfly needs 9: on the 2B about 6.3M per token per layer against about
+    59M for the layer's own weights (arithmetic from the shapes, not measured).
+    Not measured on any device; a native op is the follow-up if it shows.
+  - **Refused, not wired:** every arch but `qwen35` (the fork also allows
+    `llama`, `qwen3`, `qwen3moe`, `qwen35moe`, `qwen3next`, `gemma4`), folded
+    expert weights (`*_exps`, `*_shexp`: `ffn_down_exps` reads an activation
+    inside `Op::MoeFfn`), the MTP draft head, and the MTP head of a folded model
+    (`load_mtp_head`).
+  - **`gdn_v_grouped` with more than one value head per key head** is tested
+    only on a synthetic model; no real file with it was run.
+  - **DeltaNet q/k normalization: needs a decision.** The fork keeps
+    `x / max(‖x‖, eps)` (`ggml_l2_norm`, `src/models/qwen35.cpp`); infr and
+    upstream compute `x / sqrt(‖x‖² + eps)`. On Ternary-Bonsai-2-2B (CPU, the
+    13-token fork dump) swapping infr's CPU to the fork's form moved the top
+    logit by 0.013 and left the fork gap where it was (max |Δlogit| 0.124 →
+    0.131, probability cosine 0.9999959 → 0.9999960). Matching it means a gated
+    flag through `Op::DeltaNet` on all three backends for no measured gain; not
+    done.
 - **Each format needs:** the `DType` and GGUF mapping, `dequant_block`, its
   `decode_spec`, a CPU kernel (AVX-512 VNNI, AVX2, NEON, scalar oracle), Vulkan
   and Metal kernels, and a tolerance row on a real model compared with the

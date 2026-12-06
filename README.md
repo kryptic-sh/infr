@@ -89,7 +89,10 @@ weight dtype (2.25 bpw, GGML type 42 — native in-shader dequant + dp4a mmq, no
 fork needed). Q2_0 runs on the GPU here; llama.cpp merged the dtype CPU-only and
 added its GPU backends later — numbers in
 [`docs/perf/results.md`](docs/perf/results.md). Pull the `Q2_0_g64` files:
-`infr run prism-ml/Ternary-Bonsai-8B-gguf:Q2_0_g64 "..."`.
+`infr run prism-ml/Ternary-Bonsai-8B-gguf:Q2_0_g64 "..."`. **Ternary-Bonsai 2**
+(`qwen35` with Prism's `prism.hadamard` folded weights) runs from its group-64
+`Q2_0` files (`infr run prism-ml/Ternary-Bonsai-2-2B-gguf:Q2_0 "..."`); its
+`PQ2_0` and `PTQ1_0` files do not load yet (plan 28).
 
 ```bash
 # Qwen3 dense

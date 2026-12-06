@@ -247,7 +247,8 @@ pub struct GreedyOutcome {
 /// - Each generation's tokens are the driver's, and its tail row is the driver's row at that
 ///   position bit for bit. Where the step after it resumed a recurrent model from the prefill
 ///   boundary ([`GreedyTail::resumed_at_boundary`]), its row reads no state the generation left,
-///   so the same generation runs again with end tokens ignored; that run must sample the driver's
+///   so the same generation runs again with end tokens ignored; that run must make one decode
+///   recording, take chained tokens where it stands for the chained path, and sample the driver's
 ///   tokens for the whole length, and its tail row is held to the driver's row at the end.
 ///
 /// Over a configuration, the production tokens are then held to the CPU reference fed the same
@@ -410,6 +411,26 @@ pub fn greedy(
                 let full;
                 let (t, at_step) = if t.resumed_at_boundary {
                     full = tail(&format!("{what}, end tokens ignored"), run_chain, true)?;
+                    op_math.merge(&full.op_math);
+                    let mut run_failures = Vec::new();
+                    if full.recordings != 1 {
+                        run_failures.push(format!(
+                            "{at}: the {what} generation with end tokens ignored made {} decode \
+                             recordings, not one replayed for every step",
+                            full.recordings
+                        ));
+                    }
+                    if run_chain.is_none() && full.chained == 0 {
+                        run_failures.push(format!(
+                            "{at}: the {what} generation with end tokens ignored took none of \
+                             its {} tokens from chained submits",
+                            full.ids.len()
+                        ));
+                    }
+                    if !run_failures.is_empty() {
+                        failures.extend(run_failures);
+                        continue;
+                    }
                     let own_full = &stepped.seq[plen..plen + GREEDY_STEPS];
                     if full.ids != own_full || full.resumed_at_boundary {
                         failures.push(format!(

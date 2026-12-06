@@ -819,10 +819,11 @@ left behind, which the chain itself never hands back.
   the generation again (`GreedyTail::resumed_at_boundary`, only after a chained
   generation; any other reuse the step reports is still an error). That row
   reads nothing the generation left, so the check runs the same generation again
-  with end tokens ignored (`sampling.ignore_eos`): it must sample the driver's
-  tokens for its whole length, and its tail row is held to the driver's row
-  there bit for bit. On the RX 7900 XTX, Ternary-Bonsai-2-2B's prompt 2 stops so
-  in every configuration and its prompt 1 in two of three.
+  with end tokens ignored (`sampling.ignore_eos`): it must make one decode
+  recording, take chained tokens, and sample the driver's tokens for its whole
+  length, and its tail row is held to the driver's row there bit for bit. On the
+  RX 7900 XTX, Ternary-Bonsai-2-2B's prompt 2 stops so in every configuration
+  and its prompt 1 with the KV cache in q8_0.
 - **The production tokens are the reference's outside near ties.** The CPU
   reference is forced along the tokens the GPU chose, with the configuration's
   KV format, so both see the same context at every step. Wherever the

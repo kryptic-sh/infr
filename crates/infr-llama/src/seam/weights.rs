@@ -331,8 +331,10 @@ pub(crate) struct SessionStable {
     pub(super) out_scale: Vec<Option<f32>>,
     /// diffusion-gemma DECODER per-layer output scalar (`layer_output_scale`), dequanted.
     pub(super) dec_out_scale: Vec<Option<f32>>,
-    /// Rope frequency divisors (`rope_freqs.weight`), dequanted — `Some` only on an arch that
-    /// applies them (`Config::rope_freq_factors`) and a file that carries the tensor.
+    /// Rope frequency divisors: `rope_freqs.weight`, dequanted, on an arch that applies it
+    /// (`Config::rope_freq_factors`) and a file that carries the tensor, or the YaRN ramp of a
+    /// qwen2 / qwen3 / qwen3moe file declaring YaRN (`Config::yarn_rope_divisors`); `None`
+    /// otherwise.
     pub(super) rope_freqs: Option<Vec<f32>>,
     /// DeepSeek V2+ YaRN per-pair frequency divisors (`qk_rope_dim/2` floats), computed from
     /// `rope_scaling_factor`/`n_ctx_train`/`rope_theta` — see `runner::session_stable`. On

@@ -254,7 +254,8 @@ fn session_stable(
         .collect();
     // Per-pair rope frequency divisors (`rope_freqs.weight`, `[rope_dim/2]`) on the archs whose
     // reference applies them (`Config::rope_freq_factors`): gemma4's proportional RoPE on its
-    // full-attention layers, and llama/llama4's llama3 long-context factors on every rope layer.
+    // full-attention layers, and llama/llama4's llama3 long-context factors on every rope layer;
+    // or the YaRN ramp of qwen2 / qwen3 / qwen3moe (`Config::yarn_rope_divisors`).
     // Bound as a per-step f32 Input.
     let rope_freqs: Option<Vec<f32>> =
         if c.rope_freq_factors && g.tensors().iter().any(|t| t.name == "rope_freqs.weight") {
@@ -273,7 +274,9 @@ fn session_stable(
             }
             Some(v)
         } else {
-            None
+            // The generic archs' YaRN ramp rides the same Input: those files carry no
+            // `rope_freqs.weight`, and llama.cpp's rope divides by the ramp the same way.
+            c.yarn_rope_divisors()
         };
     // DeepSeek V2+ YaRN per-pair frequency divisors (`qk_rope_dim/2` floats): the full
     // long-context ramp of `freq_scale = 1/factor` toward 1.0 below `corr_dim`, activated by
@@ -286,11 +289,12 @@ fn session_stable(
     let yarn_ff: Option<Vec<f32>> = if c.rope_scaling_yarn && c.qk_rope_dim > 0 {
         // The two ramp corners are `beta_fast`/`beta_slow` (`ggml_rope_yarn_corr_dims`), at
         // llama.cpp's defaults whatever the GGUF declares (see `Config::rope_yarn_beta_fast`).
-        Some(crate::config::yarn_freq_divisors(
+        Some(crate::yarn::yarn_freq_divisors(
             c.qk_rope_dim,
             c.rope_theta,
             c.rope_scaling_orig_ctx,
             c.rope_scaling_factor,
+            crate::yarn::YARN_EXT_FACTOR,
             c.rope_yarn_beta_fast,
             c.rope_yarn_beta_slow,
         ))
@@ -405,7 +409,9 @@ fn mla_q_rope_gain_rows(c: &Config, gain: f32) -> Vec<Vec<f32>> {
 pub(super) struct DecodeHandles {
     hidden: TensorId,
     positions: TensorId,
-    rope_freqs: Option<TensorId>, // rope frequency divisors (`Config::rope_freq_factors`)
+    // rope frequency divisors: `rope_freqs.weight` (`Config::rope_freq_factors`) or the generic
+    // YaRN ramp (`Config::yarn_rope_divisors`)
+    rope_freqs: Option<TensorId>,
     // DeepSeek V2+ YaRN per-pair frequency divisors (qk_rope_dim/2 floats): the graph Input the
     // driver binds `yff_buf` to (a per-step f32 Input like `rope_freqs`). `None` for non-yarn.
     yarn_ff: Option<TensorId>,
@@ -3284,11 +3290,12 @@ pub(crate) fn generate_dense_backend_bound(
             };
             #[cfg(feature = "mutations")]
             let mask = crate::mutation::attention_mask(c, mask);
-            // gemma4: attn scale 1.0 (QK-norm controls magnitude); everyone else 1/√hd.
+            // gemma4: attn scale 1.0 (QK-norm controls magnitude); everyone else 1/√hd. A YaRN
+            // file's rope magnitude reaches the score as `yarn_score_gain` (1 without YaRN).
             let scale = if gemma4 {
                 1.0
             } else {
-                1.0 / (hd as f32).sqrt()
+                1.0 / (hd as f32).sqrt() * c.yarn_score_gain()
             };
             // gemma4 proportional-RoPE and LFM3's `rope_freqs` apply only on full-attention layers
             // (both loaders create the tensor for the non-window layers alone); llama/llama4's
@@ -9791,6 +9798,110 @@ mod tests {
                 "{arch}: rope_freqs.weight was ignored (logits moved by {moved})"
             );
         }
+    }
+
+    /// The one-layer synthetic qwen3 (`llama_gguf`'s shapes plus the per-head q/k norms), with
+    /// its q-norm weights multiplied by `q_norm_gain` and, when `yarn` is `Some((orig_ctx,
+    /// attn_factor))`, declaring YaRN: factor 4 over `orig_ctx`.
+    fn qwen3_gguf(yarn: Option<(u32, f32)>, q_norm_gain: f32) -> SyntheticModel {
+        let mut model = llama_gguf("qwen3", None);
+        for (name, gain) in [("attn_q_norm", q_norm_gain), ("attn_k_norm", 1.0)] {
+            let v = q35_values(Q35_NE / 2, name.len() as u64, 1.0);
+            model.tensors.push(TensorSpec::new(
+                format!("blk.0.{name}.weight"),
+                vec![Q35_NE / 2],
+                Fill::Exact(v.into_iter().map(|x| x * gain).collect()),
+            ));
+        }
+        if let Some((orig_ctx, attn_factor)) = yarn {
+            model.meta.extend([
+                (
+                    "qwen3.rope.scaling.type".to_string(),
+                    Meta::Str("yarn".into()),
+                ),
+                ("qwen3.rope.scaling.factor".to_string(), Meta::F32(4.0)),
+                (
+                    "qwen3.rope.scaling.original_context_length".to_string(),
+                    Meta::U32(orig_ctx),
+                ),
+                (
+                    "qwen3.rope.scaling.attn_factor".to_string(),
+                    Meta::F32(attn_factor),
+                ),
+            ]);
+        }
+        model
+    }
+
+    /// A qwen3 file declaring YaRN runs both halves of llama.cpp's `rope_yarn`:
+    ///
+    /// - **The ramp**: with an original context short enough that most pairs sit past it, the
+    ///   logits move from those of the same file whose ramp is inactive (below).
+    /// - **The magnitude**: with an original context so long that every pair sits below the ramp
+    ///   (every divisor exactly 1), only `mscale = 1 + 0.1·ln 4` is left, on both q and k; rope
+    ///   being linear that is `mscale²` on the score, which scaling the q-norm weights by
+    ///   `mscale²` on the unscaled model reproduces, so the two agree to f32 rounding, and
+    ///   neither agrees with the unscaled model.
+    #[test]
+    fn qwen3_yarn_applies_the_ramp_and_the_magnitude() {
+        let prompt: Vec<u32> = (0..12u32).map(|i| (i * 5 + 3) % Q35_VOCAB as u32).collect();
+        let be = infr_cpu::CpuBackend::new();
+        let ec = EngineConfig::default();
+        let run = |tag: &str, model: &SyntheticModel| {
+            let (g, cfg) = open_synthetic(&format!("qwen3-yarn-{tag}"), model);
+            let logits = fresh_logits(
+                &be,
+                &crate::seam::cpu_upload_bind(&be),
+                &g,
+                &cfg,
+                &ec,
+                &prompt,
+            );
+            (cfg, logits)
+        };
+        let moved = |a: &[f32], b: &[f32]| {
+            a.iter()
+                .zip(b)
+                .map(|(x, y)| (x - y).abs())
+                .fold(0f32, f32::max)
+        };
+        let (plain_cfg, plain) = run("plain", &qwen3_gguf(None, 1.0));
+        assert!(plain_cfg.yarn_rope_divisors().is_none() && plain_cfg.yarn_score_gain() == 1.0);
+
+        let (ramp_cfg, ramp) = run("ramp", &qwen3_gguf(Some((32, 1.0)), 1.0));
+        let divisors = ramp_cfg
+            .yarn_rope_divisors()
+            .expect("a YaRN file has divisors");
+        assert_eq!(divisors.len(), Q35_NE / 4);
+        assert!(divisors.contains(&4.0), "{divisors:?}");
+
+        let mscale_sq = (1.0 + 0.1 * 4f64.ln()).powi(2);
+        let (mag_cfg, mag) = run("mscale", &qwen3_gguf(Some((1_000_000_000, 1.0)), 1.0));
+        assert!(
+            mag_cfg
+                .yarn_rope_divisors()
+                .expect("divisors")
+                .iter()
+                .all(|&d| d == 1.0),
+            "the ramp should be inactive on every pair"
+        );
+        assert!((mag_cfg.yarn_score_gain() as f64 - mscale_sq).abs() <= 1e-6);
+        let (_, folded) = run("folded", &qwen3_gguf(None, mscale_sq as f32));
+        let span = plain.iter().fold(0f32, |m, x| m.max(x.abs()));
+        assert!(
+            moved(&mag, &folded) <= 1e-4 * span,
+            "the magnitude is not mscale² on the score: {} apart over logits up to {span}",
+            moved(&mag, &folded)
+        );
+        assert!(
+            moved(&mag, &plain) > 1e-3,
+            "the YaRN magnitude left the logits where they were"
+        );
+        // Both runs carry the same magnitude, so what separates them is the ramp alone.
+        assert!(
+            moved(&ramp, &mag) > 1e-3,
+            "the YaRN ramp left the logits where they were"
+        );
     }
 
     /// How far the Vulkan logits may sit from the CPU's, as a fraction of the CPU logits' largest

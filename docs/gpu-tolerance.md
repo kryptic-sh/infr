@@ -1718,14 +1718,14 @@ planted bug was run against this row.
 **Bonsai-1.7B's `Q1_0` row was set the same day** (plan 28 S5), Float alone, as
 no Vulkan int8 tier takes `Q1_0`, from the same kind of runs on the same
 devices. The model is `qwen3` with YaRN rope scaling in its file, which infr did
-not apply: the CPU reference and the GPU runs both left it out, so the row holds
-the GPU to infr's CPU and says nothing about the distance to llama.cpp. infr now
-refuses the file at load until `B-ROPE-SCALING`'s YaRN slice applies it, and
-that slice re-measures the row. The RX 7900 XTX set every worst value (KL
-3.543e-6, `gpu`, prompt 2, prefill); the integrated GPU measured at most 3.2e-7.
-Before the refusal `gpu_seam_tolerance_bonsai_q1_0` passed on both GPUs, its
-greedy check included (101 of 101 tokens the reference's); until that slice it
-asserts the refusal instead. No planted bug was run against this row.
+not apply when the row was measured: the CPU reference and the GPU runs both
+left it out, so the row holds the GPU to infr's CPU and says nothing about the
+distance to llama.cpp. infr applies it now, on the CPU reference and the GPU
+alike, and the row has not been re-measured with it (`B-ROPE-SCALING`'s owed
+item). The RX 7900 XTX set every worst value (KL 3.543e-6, `gpu`, prompt 2,
+prefill); the integrated GPU measured at most 3.2e-7. Before YaRN applied,
+`gpu_seam_tolerance_bonsai_q1_0` passed on both GPUs, its greedy check included
+(101 of 101 tokens the reference's). No planted bug was run against this row.
 
 For every row but Qwen3-0.6B's, gemma-3's, the synthetic MoE's and
 Ternary-Bonsai-2-2B's (one planted bug, above), the gap is unmeasured: the

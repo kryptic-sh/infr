@@ -43,6 +43,7 @@ pub use config::Config;
 /// per-token clone). Two models in one process can hold different configurations.
 pub use infr_core::config::Config as EngineConfig;
 mod weights;
+mod yarn;
 pub use weights::{weight_footprint, WeightFootprint};
 
 /// Notices a weight file being overwritten under a live mapping — see [`infr_gguf::watch`].

@@ -840,16 +840,6 @@ pub fn open_or_skip(key: &str) -> Option<Case> {
     case
 }
 
-/// [`find_model`], or `None` with a printed `skip:` line when the model is not downloaded (a
-/// failure instead under `INFR_TEST_REQUIRE_MODELS`), for a test that opens the file itself.
-pub fn find_model_or_skip(key: &str) -> Option<std::path::PathBuf> {
-    let path = find_model(key);
-    if path.is_none() {
-        not_downloaded(key);
-    }
-    path
-}
-
 /// A missing model: a failure under `INFR_TEST_REQUIRE_MODELS`, else a printed `skip:` line.
 fn not_downloaded(key: &str) {
     assert!(

@@ -1,4 +1,5 @@
 //! Model hyper-parameters parsed from GGUF metadata. Mechanically split out of `lib.rs`.
+use crate::yarn::{yarn_freq_divisors, Yarn, YARN_BETA_FAST, YARN_BETA_SLOW, YARN_EXT_FACTOR};
 use crate::{meta_f64, meta_u64, MoeConfig};
 use anyhow::{bail, Context, Result};
 use infr_core::loader::MetaValue;
@@ -15,12 +16,6 @@ pub(crate) const LLAMA4_ATTN_CHUNK: usize = 8192;
 /// (`llama.cpp/src/models/smollm3.cpp`), not read from the file, so it lives here rather than in
 /// the metadata parse. See [`Config::no_rope_step`].
 pub(crate) const SMOLLM3_NO_ROPE_STEP: usize = 4;
-
-/// The YaRN ramp corners deepseek2 and deepseek32 run with: the `llama_hparams::yarn_beta_fast` /
-/// `yarn_beta_slow` initializers (`llama.cpp/src/llama-hparams.h`), which those archs' loaders
-/// never overwrite from `rope.scaling.yarn_beta_fast` / `_slow`.
-const YARN_BETA_FAST: f32 = 32.0;
-const YARN_BETA_SLOW: f32 = 1.0;
 
 /// GLM 4.7 Lite's shape, which `llama_model_deepseek2::load_arch_hparams`
 /// (`llama.cpp/src/models/deepseek2.cpp`) gives SIGMOID routing when the file has no
@@ -390,42 +385,50 @@ pub struct Config {
     /// DeepSeek V2+ YaRN: the `rope.scaling.yarn_log_multiplier` divided by 0.1 on load (the
     /// converter writes `0.1 * mscale_all_dim`; the loader divides it back). `0.0` = no YaRN.
     pub rope_yarn_log_mul: f32,
-    /// DeepSeek V2+ YaRN: `rope.scaling.type == "yarn"` (the GGUF declares it). Gates the
-    /// per-dimension frequency ramp (`freq_scale` interpolation) applied to the q_pe/k_pe rope
-    /// divisors and the constant mscale² attention boost — see `docs/deepseek.md` § YaRN.
+    /// YaRN: `rope.scaling.type == "yarn"` (the GGUF declares it) on an arch that applies it —
+    /// DeepSeek V2+ and the generic archs of `Yarn::declared` (qwen2, qwen3, qwen3moe). Gates the
+    /// per-dimension frequency ramp (`freq_scale` interpolation) applied to the rope divisors and
+    /// the magnitude that goes with it: DeepSeek's constant mscale² attention boost — see
+    /// `docs/deepseek.md` § YaRN — and [`Config::yarn_score_gain`] elsewhere.
     /// llama.cpp activates the full ramp whenever this flag is set (`yarn_ext_factor = 1.0` in
-    /// `llama-context.cpp`), regardless of the current context length.
+    /// `llama-context.cpp`) unless the file sets `rope.scaling.yarn_ext_factor`
+    /// ([`Config::rope_yarn_ext_factor`]), regardless of the current context length.
     ///
     /// Also read for `deepseek4`, where it gates the same ramp on the COMPRESSED layers' ropes
     /// only ([`Config::dsv4_compressed_rope_divisors`]); V4 has no MLA score boost.
     pub rope_scaling_yarn: bool,
-    /// DeepSeek V2+ YaRN: `rope.scaling.factor` — the long-context interpolate factor (40 for
-    /// V2-Lite). `1.0` when the GGUF omits it. The per-pair divisor is `freq_scale = 1/factor`
-    /// ramped toward 1.0 below `corr_dim` (see `docs/deepseek.md`).
+    /// YaRN: `rope.scaling.factor` — the long-context interpolate factor (40 for
+    /// DeepSeek V2-Lite). `1.0` when the GGUF omits it. The per-pair divisor is
+    /// `freq_scale = 1/factor` ramped toward 1.0 below `corr_dim` (see `docs/deepseek.md`).
     ///
     /// On `deepseek4` it is also the uniform divisor of a `"linear"` file, and it
     /// is forced to `1.0` when the file declares `rope.scaling.type = "none"`.
     pub rope_scaling_factor: f32,
-    /// DeepSeek V2+ YaRN: `rope.scaling.original_context_length` — the context the model was
-    /// TRAINED at, the `n_ctx_orig` of the corr_dim ramp (4096 for V2-Lite). Defaults to
+    /// YaRN: `rope.scaling.original_context_length` — the context the model was
+    /// TRAINED at, the `n_ctx_orig` of the corr_dim ramp (4096 for DeepSeek V2-Lite). Defaults to
     /// `context_length` when the GGUF omits it (llama.cpp's `n_ctx_orig_yarn` fallback). NOT
     /// `n_ctx_train`: this GGUF sets `context_length = 163840` while the yarn ramp must use 4096.
     /// Read for `deepseek4` too.
     pub rope_scaling_orig_ctx: usize,
-    /// DeepSeek V2+ YaRN: `rope.scaling.attn_factor` — llama.cpp's `hparams.rope_attn_factor`,
+    /// YaRN: `rope.scaling.attn_factor` — llama.cpp's `hparams.rope_attn_factor`,
     /// folded into `cparams.yarn_attn_factor` (`llama-context.cpp`) BEFORE the deepseek2 builder
     /// recovers `attn_factor_org` from it, so it lands inside the squared mscale of the MLA score
-    /// scale. `1.0` (llama.cpp's default) when the GGUF omits it. Always `1.0` on `deepseek4`,
-    /// whose ropes take `dsv4_rope_attn_factor` in place of `cparams.yarn_attn_factor`.
+    /// scale; on the generic archs it multiplies `Yarn::magnitude`. `1.0` (llama.cpp's default)
+    /// when the GGUF omits it. Always `1.0` on `deepseek4`, whose ropes take
+    /// `dsv4_rope_attn_factor` in place of `cparams.yarn_attn_factor`.
     pub rope_attn_factor: f32,
-    /// DeepSeek V2+ YaRN: the ramp's high-frequency corner, the `beta_fast` of
-    /// `ggml_rope_yarn_corr_dims`'s START dim. Always `YARN_BETA_FAST`: the reference's
-    /// deepseek2 and deepseek4 loaders do not read `rope.scaling.yarn_beta_fast`.
+    /// YaRN: the ramp's high-frequency corner, the `beta_fast` of
+    /// `ggml_rope_yarn_corr_dims`'s START dim. `rope.scaling.yarn_beta_fast` on the generic archs;
+    /// always `YARN_BETA_FAST` on DeepSeek, whose loaders here do not read it.
     pub rope_yarn_beta_fast: f32,
-    /// DeepSeek V2+ YaRN: the ramp's low-frequency corner, the `beta_slow` of
-    /// `ggml_rope_yarn_corr_dims`'s END dim. Always `YARN_BETA_SLOW`: the reference's deepseek2
-    /// and deepseek4 loaders do not read `rope.scaling.yarn_beta_slow`.
+    /// YaRN: the ramp's low-frequency corner, the `beta_slow` of
+    /// `ggml_rope_yarn_corr_dims`'s END dim. `rope.scaling.yarn_beta_slow` on the generic archs;
+    /// always `YARN_BETA_SLOW` on DeepSeek, whose loaders here do not read it.
     pub rope_yarn_beta_slow: f32,
+    /// YaRN on the generic archs: how much of the ramp applies — `rope.scaling.yarn_ext_factor`,
+    /// else 1 for a `"yarn"` file. `0.0` on every other model: DeepSeek's ramp is always the full
+    /// one (`YARN_EXT_FACTOR`).
+    pub rope_yarn_ext_factor: f32,
     /// DeepSeek V2+ "lite" variant: `wq` present ⇒ lite (no wq_a/q_a_norm/wq_b). Detected by
     /// tensor presence, not GGUF key.
     pub is_lite: bool,
@@ -710,6 +713,7 @@ impl Config {
                 self.compress_rope_theta,
                 self.rope_scaling_orig_ctx,
                 self.rope_scaling_factor,
+                YARN_EXT_FACTOR,
                 self.rope_yarn_beta_fast,
                 self.rope_yarn_beta_slow,
             )
@@ -846,6 +850,35 @@ impl Config {
             self.rope_yarn_log_mul,
             self.rope_attn_factor,
         )
+    }
+
+    /// The YaRN of an arch that applies it on the generic rope (`Yarn::declared`): not DeepSeek's,
+    /// which has its own magnitude and runs the ramp at its fixed corners.
+    fn generic_yarn(&self) -> Option<Yarn> {
+        (self.rope_scaling_yarn && !self.deepseek2 && !self.deepseek4).then_some(Yarn {
+            factor: self.rope_scaling_factor,
+            orig_ctx: self.rope_scaling_orig_ctx,
+            attn_factor: self.rope_attn_factor,
+            ext_factor: self.rope_yarn_ext_factor,
+            beta_fast: self.rope_yarn_beta_fast,
+            beta_slow: self.rope_yarn_beta_slow,
+        })
+    }
+
+    /// The per-pair rope divisors (`rope_dim / 2` floats) of a qwen2, qwen3 or qwen3moe file that
+    /// declares YaRN, which the runner binds as `Op::Rope::freq_factors` on every layer; `None`
+    /// for every other model. The angle half of llama.cpp's `rope_yarn`; the magnitude half is
+    /// [`Config::yarn_score_gain`].
+    pub fn yarn_rope_divisors(&self) -> Option<Vec<f32>> {
+        self.generic_yarn()
+            .map(|y| y.divisors(self.rope_dim, self.rope_theta))
+    }
+
+    /// The factor the attention score scale takes for the magnitude ggml's rope gives a YaRN
+    /// file's `cos` and `sin` (`Yarn::score_gain`); exactly `1.0` for every model whose rope is
+    /// not YaRN on the generic path.
+    pub fn yarn_score_gain(&self) -> f32 {
+        self.generic_yarn().map_or(1.0, |y| y.score_gain())
     }
 
     /// qwen35: whether layer `il` is one of the FULL-attention layers (vs gated-DeltaNet linear
@@ -1132,6 +1165,9 @@ impl Config {
         } else {
             (0, false, 0.0)
         };
+        // The model's trained context length (its default max context). Default 8192 if absent.
+        let n_ctx_train = meta_u64(g, &mk("context_length")).unwrap_or(8192) as usize;
+        let yarn_file = Yarn::declared(g, &arch, n_ctx_train);
         // DeepSeek V2+ YaRN: `rope.scaling.type` (string; `"yarn"` enables the full frequency
         // ramp), `rope.scaling.factor` (the interpolate factor; llama.cpp defaults it to 1.0 when
         // the GGUF omits it), and `rope.scaling.original_context_length` (the corr_dim ramp's
@@ -1205,9 +1241,20 @@ impl Config {
             // `dsv4_rope_attn_factor` to every rope instead of `cparams.yarn_attn_factor`, the
             // only place that key lands. Nor are the beta keys, as for deepseek2.
             (yarn, factor, orig_ctx, 1.0, YARN_BETA_FAST, YARN_BETA_SLOW)
+        } else if let Some(y) = yarn_file {
+            (
+                true,
+                y.factor,
+                y.orig_ctx,
+                y.attn_factor,
+                y.beta_fast,
+                y.beta_slow,
+            )
         } else {
             (false, 1.0, 0, 1.0, YARN_BETA_FAST, YARN_BETA_SLOW)
         };
+        // Only the generic archs read it; DeepSeek ramps in full.
+        let rope_yarn_ext_factor = yarn_file.map_or(0.0, |y| y.ext_factor);
         if deepseek2 {
             let m = mla_rope_mscale(
                 deepseek32,
@@ -1667,8 +1714,6 @@ impl Config {
         } else {
             None
         };
-        // The model's trained context length (its default max context). Default 8192 if absent.
-        let n_ctx_train = meta_u64(g, &mk("context_length")).unwrap_or(8192) as usize;
         let head_dim = if deepseek2 {
             key_length_mla
         } else {
@@ -1834,6 +1879,8 @@ impl Config {
                 deepseek4,
                 gemma4,
                 qwen35,
+                yarn: yarn_file.is_some(),
+                head_dim,
                 swa_base: lfm3 || (swa_window > 0 && !deepseek4),
             },
             rope_dim,
@@ -2203,6 +2250,7 @@ impl Config {
             rope_attn_factor,
             rope_yarn_beta_fast,
             rope_yarn_beta_slow,
+            rope_yarn_ext_factor,
             is_lite,
             #[cfg(feature = "mutations")]
             planted: None,
@@ -2390,49 +2438,6 @@ fn mla_rope_mscale(
         1.0
     };
     ratio * attn_factor
-}
-
-/// The YaRN per-pair rope frequency DIVISORS (`n_rot / 2` floats) for an `Op::Rope`'s
-/// `freq_factors`: pair `p`'s angle is the plain `pos · base^(-2p/n_rot)` divided by entry `p`.
-///
-/// Ported from ggml's `rope_yarn` (`ggml/src/ggml-cpu/ops.cpp`) with `ext_factor = 1`, which is
-/// what `llama-context.cpp` resolves for a file whose `rope.scaling.type` is `"yarn"`. ggml blends
-/// the interpolated and extrapolated angles, `θ = fs·θe·(1 − r) + θe·r` with
-/// `fs = freq_scale = 1/factor` and `r = rope_yarn_ramp(corr_dims, 2p)`, which is
-/// `θe / (1 / (fs + (1 − fs)·r))` — so the divisor is `1 / (fs + (1 − fs)·r)`: 1 on the
-/// high-frequency pairs below the ramp, `factor` past it. `corr_dims` is
-/// `ggml_rope_yarn_corr_dims` with ggml's default truncation (start floored, end ceiled), and
-/// `n_ctx_orig` is the ramp's original context. Both corners are clamped into `[0, n_rot)`, where
-/// ggml clamps only the start's floor and the end's ceiling; the two agree unless the corrected
-/// start lies past the last pair or the end before the first.
-///
-/// This is only the ANGLE half of `rope_yarn`: its magnitude factor `mscale` is not represented.
-/// Each caller says where it goes for its arch: the MLA runner applies it separately
-/// ([`Config::mla_rope_magnitude`]).
-pub(crate) fn yarn_freq_divisors(
-    n_rot: usize,
-    base: f32,
-    n_ctx_orig: usize,
-    factor: f32,
-    beta_fast: f32,
-    beta_slow: f32,
-) -> Vec<f32> {
-    let n_rot = n_rot as f32;
-    let n_ctx_orig = n_ctx_orig as f32;
-    let freq_scale = 1.0 / factor;
-    // corr_dim(n_rot): the dim below which the ramp is fully active — `ggml_rope_yarn_corr_dim`.
-    let ln = infr_core::math::ln;
-    let corr = |nr: f32| n_rot * ln(n_ctx_orig / (nr * std::f32::consts::TAU)) / (2.0 * ln(base));
-    let start = (corr(beta_fast).floor() as i64).clamp(0, (n_rot as i64) - 1);
-    let end = (corr(beta_slow).ceil() as i64).clamp(0, (n_rot as i64) - 1);
-    let span = ((end - start) as f32).max(0.001);
-    (0..(n_rot as usize / 2))
-        .map(|p| {
-            let ramp = 1.0 - (((p as f32) - start as f32) / span).clamp(0.0, 1.0);
-            let s = freq_scale + (1.0 - freq_scale) * ramp;
-            1.0 / s
-        })
-        .collect()
 }
 
 /// `build_qkv` (`llama-graph.cpp`): the separate or fused q/k/v projections, each through
@@ -2758,6 +2763,10 @@ struct RopeReads {
     deepseek4: bool,
     gemma4: bool,
     qwen35: bool,
+    /// The file declares YaRN on an arch that applies it on the generic path (`Yarn::declared`).
+    yarn: bool,
+    /// The attention head width, which the YaRN score gain assumes the rope covers.
+    head_dim: usize,
     /// infr reads `rope.freq_base_swa` (`Config::swa_rope_theta`).
     swa_base: bool,
 }
@@ -2769,15 +2778,16 @@ struct RopeReads {
 /// - **A scaling type and factor** (`load_hparams`): an absent `rope.scaling.type` is `linear`;
 ///   an absent or zero factor (`rope.scaling.factor`, else the older `rope.scale_linear`) is no
 ///   scaling, as is a factor of 1 and the type `none`. Anything else scales. infr applies it on
-///   deepseek2 / deepseek32 for `yarn` and on deepseek4 (whose branch above checks the type
-///   itself), and nowhere else: qwen3 files declaring YaRN and gemma3 4B and up (`linear` 8, on
-///   the global layers) are refused.
+///   deepseek2 / deepseek32 and qwen2 / qwen3 / qwen3moe for `yarn` (the qwen archs through
+///   `Yarn::declared`, whose rope must cover the whole head) and on deepseek4 (whose branch above
+///   checks the type itself), and nowhere else: gemma3 4B and up (`linear` 8, on the global
+///   layers) and `yarn` on any other arch are refused.
 /// - **`longrope`**, and the LongRoPE factor tensors `rope_factors_long` / `rope_factors_short`
 ///   (`get_rope_factors` hands them to `ggml_rope_ext`), on any arch. A type llama.cpp does not
 ///   know is refused too, as llama.cpp asserts on one.
 /// - **`rope.scaling.attn_factor`** other than 1, which multiplies every rope's cos and sin
-///   (`cparams.yarn_attn_factor`). The deepseek2 path applies it; deepseek4's reference does not
-///   read it.
+///   (`cparams.yarn_attn_factor`). The deepseek2 path and the generic YaRN path apply it;
+///   deepseek4's reference does not read it.
 /// - **`rope.dimension_count_swa`** other than the rope dimension: `get_rope_params` ropes the
 ///   sliding-window layers over it, and infr reads it only for gemma4.
 /// - **`rope.freq_base_swa`** other than `rope.freq_base` on an arch whose llama.cpp loader reads
@@ -2805,6 +2815,8 @@ fn refuse_unapplied_rope(
         deepseek4,
         gemma4,
         qwen35,
+        yarn,
+        head_dim,
         swa_base,
     } = reads;
     let mk = |k: &str| format!("{arch}.{k}");
@@ -2840,7 +2852,7 @@ fn refuse_unapplied_rope(
         let factor = meta_f64(g, &mk("rope.scaling.factor"))
             .or_else(|| meta_f64(g, &mk("rope.scale_linear")))
             .filter(|&f| ty != "none" && f != 0.0 && f != 1.0);
-        let applied = deepseek2 && ty == "yarn";
+        let applied = (deepseek2 && ty == "yarn") || yarn;
         if let Some(factor) = factor.filter(|_| !applied) {
             bail!(
                 "{arch}: the file declares rope scaling {ty:?} with factor {factor}, which infr \
@@ -2849,8 +2861,17 @@ fn refuse_unapplied_rope(
             );
         }
     }
+    if yarn && rope_dim != head_dim {
+        bail!(
+            "{arch}: the file declares YaRN with a rope of {rope_dim} dims over heads of \
+             {head_dim}; infr applies YaRN's magnitude through the attention score, which is \
+             exact only when the rope covers the whole head (backlog B-ROPE-SCALING)"
+        );
+    }
     let attn_key = mk("rope.scaling.attn_factor");
-    if let Some(v) = meta_f64(g, &attn_key).filter(|&v| v != 1.0 && !deepseek2 && !deepseek4) {
+    if let Some(v) =
+        meta_f64(g, &attn_key).filter(|&v| v != 1.0 && !deepseek2 && !deepseek4 && !yarn)
+    {
         bail!(
             "{attn_key} = {v}: llama.cpp scales every rope's cos and sin by it, which infr does \
              not apply to {arch} yet (backlog B-ROPE-SCALING)"
@@ -3003,14 +3024,31 @@ mod tests {
             meta.extend(ty.map(|t| ("qwen3.rope.scaling.type".to_string(), Meta::Str(t.into()))));
             meta
         };
+        // `yarn` is applied on qwen2 / qwen3 / qwen3moe and deepseek2 / deepseek32 alone: llama
+        // keeps its refusal.
         let why = refusal(rope_fixture(
             "rope-yarn",
-            "qwen3",
-            scaling(Some("yarn"), 4.0),
+            "llama",
+            vec![
+                (
+                    "llama.rope.scaling.type".to_string(),
+                    Meta::Str("yarn".into()),
+                ),
+                ("llama.rope.scaling.factor".to_string(), Meta::F32(4.0)),
+            ],
         ));
-        for part in ["qwen3", "\"yarn\" with factor 4", "B-ROPE-SCALING"] {
+        for part in ["llama", "\"yarn\" with factor 4", "B-ROPE-SCALING"] {
             assert!(why.contains(part), "{part:?} missing from {why:?}");
         }
+        // A qwen3 `linear` factor is still refused, and so is `yarn` whose `ext_factor` is 0 (that
+        // is `linear` scaling to llama.cpp).
+        let mut no_ramp = scaling(Some("yarn"), 4.0);
+        no_ramp.push((
+            "qwen3.rope.scaling.yarn_ext_factor".to_string(),
+            Meta::F32(0.0),
+        ));
+        let why = refusal(rope_fixture("rope-yarn-ext0", "qwen3", no_ramp));
+        assert!(why.contains("\"yarn\" with factor 4"), "{why:?}");
         let why = refusal(rope_fixture("rope-bare", "qwen3", scaling(None, 4.0)));
         assert!(why.contains("\"linear\" with factor 4"), "{why:?}");
         let why = refusal(rope_fixture("rope-g3", "gemma3", {
@@ -3031,6 +3069,132 @@ mod tests {
         let old = vec![("llama.rope.scale_linear".to_string(), Meta::F32(2.0))];
         let why = refusal(rope_fixture("rope-old-key", "llama", old));
         assert!(why.contains("\"linear\" with factor 2"), "{why:?}");
+    }
+
+    /// A qwen3 file declaring YaRN loads, and its knobs are read the way `load_hparams` and
+    /// `llama-context.cpp` read them: the original context from its key (else `context_length`),
+    /// the ramp corners and `ext_factor` from theirs (else llama.cpp's defaults), the factor from
+    /// `rope.scaling.factor`.
+    #[test]
+    fn a_qwen3_file_declaring_yarn_loads_with_llama_cpps_knobs() {
+        let yarn = |extra: Vec<(&str, Meta)>| {
+            let mut meta = vec![
+                (
+                    "qwen3.rope.scaling.type".to_string(),
+                    Meta::Str("yarn".into()),
+                ),
+                ("qwen3.rope.scaling.factor".to_string(), Meta::F32(4.0)),
+                ("qwen3.context_length".to_string(), Meta::U32(40960)),
+            ];
+            meta.extend(extra.into_iter().map(|(k, v)| (format!("qwen3.{k}"), v)));
+            meta
+        };
+        let cfg = rope_fixture("yarn-default", "qwen3", yarn(vec![])).expect("qwen3 YaRN loads");
+        assert!(cfg.rope_scaling_yarn);
+        assert_eq!(cfg.rope_scaling_factor, 4.0);
+        assert_eq!(
+            cfg.rope_scaling_orig_ctx, 40960,
+            "the trained context, when none is given"
+        );
+        assert_eq!((cfg.rope_attn_factor, cfg.rope_yarn_ext_factor), (1.0, 1.0));
+        assert_eq!(
+            (cfg.rope_yarn_beta_fast, cfg.rope_yarn_beta_slow),
+            (32.0, 1.0)
+        );
+        assert_eq!(
+            cfg.yarn_rope_divisors().expect("divisors").len(),
+            cfg.rope_dim / 2
+        );
+
+        let cfg = rope_fixture(
+            "yarn-set",
+            "qwen3",
+            yarn(vec![
+                ("rope.scaling.original_context_length", Meta::U32(8192)),
+                ("rope.scaling.yarn_beta_fast", Meta::F32(16.0)),
+                ("rope.scaling.yarn_beta_slow", Meta::F32(2.0)),
+                ("rope.scaling.yarn_ext_factor", Meta::F32(0.5)),
+                ("rope.scaling.attn_factor", Meta::F32(1.25)),
+            ]),
+        )
+        .expect("qwen3 YaRN with every knob loads");
+        assert_eq!(cfg.rope_scaling_orig_ctx, 8192);
+        assert_eq!(
+            (cfg.rope_yarn_beta_fast, cfg.rope_yarn_beta_slow),
+            (16.0, 2.0)
+        );
+        assert_eq!(
+            (cfg.rope_yarn_ext_factor, cfg.rope_attn_factor),
+            (0.5, 1.25)
+        );
+
+        // A negative `ext_factor` is llama.cpp's "not set".
+        let cfg = rope_fixture(
+            "yarn-ext-unset",
+            "qwen3",
+            yarn(vec![("rope.scaling.yarn_ext_factor", Meta::F32(-1.0))]),
+        )
+        .expect("loads");
+        assert_eq!(cfg.rope_yarn_ext_factor, 1.0);
+    }
+
+    /// qwen2 applies YaRN on the same path as qwen3; an arch that does not is refused, and so is
+    /// a rope that covers less than the head, where the score cannot carry the magnitude.
+    #[test]
+    fn yarn_applies_on_the_qwen_archs_and_needs_a_rope_over_the_whole_head() {
+        for arch in ["qwen2", "qwen3"] {
+            let meta = vec![
+                (
+                    format!("{arch}.rope.scaling.type"),
+                    Meta::Str("yarn".into()),
+                ),
+                (format!("{arch}.rope.scaling.factor"), Meta::F32(4.0)),
+            ];
+            let cfg = rope_fixture(&format!("yarn-{arch}"), arch, meta)
+                .unwrap_or_else(|e| panic!("{arch}: {e}"));
+            assert!(cfg.yarn_rope_divisors().is_some(), "{arch}");
+            assert!(cfg.yarn_score_gain() > 1.0, "{arch}");
+        }
+        let narrow = vec![
+            (
+                "qwen3.rope.scaling.type".to_string(),
+                Meta::Str("yarn".into()),
+            ),
+            ("qwen3.rope.scaling.factor".to_string(), Meta::F32(4.0)),
+            ("qwen3.rope.dimension_count".to_string(), Meta::U32(2)),
+        ];
+        let why = refusal(rope_fixture("yarn-narrow", "qwen3", narrow));
+        assert!(why.contains("rope of 2 dims over heads of 4"), "{why:?}");
+    }
+
+    /// A YaRN file's `rope.scaling.attn_factor` is applied (in the magnitude), while without YaRN
+    /// it is still refused; a YaRN file of factor 1 and attn_factor 1 is plain RoPE.
+    #[test]
+    fn yarn_takes_the_attn_factor_the_plain_rope_refuses() {
+        let meta = |attn: f32| {
+            vec![
+                (
+                    "qwen3.rope.scaling.type".to_string(),
+                    Meta::Str("yarn".into()),
+                ),
+                ("qwen3.rope.scaling.factor".to_string(), Meta::F32(4.0)),
+                (
+                    "qwen3.rope.scaling.attn_factor".to_string(),
+                    Meta::F32(attn),
+                ),
+            ]
+        };
+        let cfg = rope_fixture("yarn-af", "qwen3", meta(1.25)).expect("YaRN applies it");
+        assert_eq!(cfg.rope_attn_factor, 1.25);
+        let plain = vec![
+            (
+                "qwen3.rope.scaling.type".to_string(),
+                Meta::Str("yarn".into()),
+            ),
+            ("qwen3.rope.scaling.factor".to_string(), Meta::F32(1.0)),
+        ];
+        let cfg = rope_fixture("yarn-unit", "qwen3", plain).expect("loads");
+        assert!(!cfg.rope_scaling_yarn && cfg.yarn_rope_divisors().is_none());
     }
 
     /// What scales nothing loads: `none` whatever the factor, and an absent, zero or unit

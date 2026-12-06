@@ -441,14 +441,14 @@ pub const TABLE: &[Entry] = &[
     ),
     // Prism ML's 1-bit Bonsai-1.7B (`qwen3`, `Q1_0`), Float alone: no Vulkan int8 tier takes
     // `Q1_0`, so its `gpu` runs measure what its `gpu-float` runs do. The file declares YaRN rope
-    // scaling, which infr now refuses at load until `B-ROPE-SCALING`'s YaRN slice applies it, so
-    // nothing scores against this row today (`gpu_seam_tolerance_bonsai_q1_0` asserts the
-    // refusal). Its bounds were measured with YaRN unapplied on both sides, infr's GPU against
-    // infr's CPU, before the refusal; that slice re-measures them with YaRN applied. From
-    // `measure_gpu_tolerance` on 2026-12-06 (same setup as the rows above): the RX 7900 XTX at its
-    // defaults set every worst value, KL 3.543e-6, mean 2.79e-7, cosine 0.999996 and logit
-    // deviation 4.54e-4 (`gpu`, prompt 2, prefill), with no top-1 miss on any run; the integrated
-    // RDNA2 GPU measured at most KL 3.2e-7. The first rows measure less and take the steady bound.
+    // scaling, which infr applies (`Config::yarn_rope_divisors`, `Config::yarn_score_gain`). The
+    // bounds below were measured BEFORE it was, with YaRN unapplied on both sides, infr's GPU
+    // against infr's CPU, so they still need a re-measure with it applied (the backlog's
+    // `B-ROPE-SCALING` item 'Owed'). From `measure_gpu_tolerance` on 2026-12-06 (same setup as the
+    // rows above): the RX 7900 XTX at its defaults set every worst value, KL 3.543e-6, mean
+    // 2.79e-7, cosine 0.999996 and logit deviation 4.54e-4 (`gpu`, prompt 2, prefill), with no
+    // top-1 miss on any run; the integrated RDNA2 GPU measured at most KL 3.2e-7. The first rows
+    // measure less and take the steady bound.
     row(
         "Bonsai-1.7B-Q1_0.gguf",
         Float,

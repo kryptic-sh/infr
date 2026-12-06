@@ -58,7 +58,7 @@ system prompt) is read from the GGUF's own `tokenizer.chat_template`.
 | ERNIE 4.5 (dense) | `ernie4_5`        | llama block, wide heads (`attention.key_length`)                                                                                                                     |
 | ERNIE 4.5 MoE     | `ernie4_5-moe`    | 21B-A3B: softmax router + selection bias, shared expert, paged experts                                                                                               |
 | Qwen2 / Qwen2.5   | `qwen2`           | dense, QKV bias, NEOX rope                                                                                                                                           |
-| Qwen3             | `qwen3`           | dense, QK-norm; files declaring YaRN rope scaling (Prism Bonsai) are refused until `B-ROPE-SCALING`                                                                  |
+| Qwen3             | `qwen3`           | dense, QK-norm; YaRN rope scaling (Prism Bonsai) applied, CPU-verified, GPU checks owed                                                                              |
 | Qwen3 MoE         | `qwen3moe`        | softmax router, top-_k_ experts, paged experts                                                                                                                       |
 | Gemma 3           | `gemma3`          | SWA + QK-norm + GeGLU, dual-RoPE; 4B / 12B / 27B (`linear` rope scaling 8) are refused until `B-ROPE-SCALING`                                                        |
 | Gemma 4 (dense)   | `gemma4`          | per-layer head dims, proportional RoPE, V-norm                                                                                                                       |
@@ -82,21 +82,18 @@ Fine-tunes on any of these backbones run unchanged. **Ornith-1.0**
 (DeepReinforce.AI agentic-coding) validated 2026-07-09 — the 9B rides `qwen35`
 and the 35B rides `qwen35moe` with no code changes
 (`infr run deepreinforce-ai/Ornith-1.0-9B-GGUF:Q4_K_M "..."`).
-**Ternary-Bonsai** (Prism ML, weights trained to {-1, 0, +1}, `qwen3`) is
-refused at load for now: the Prism `Q2_0_g64` files read here (the 1.7B and the
-8B) declare YaRN rope scaling, which infr does not apply yet (backlog
-`B-ROPE-SCALING`). They ran on plain RoPE from 2026-07-12 until that refusal, in
-llama.cpp's **Q2_0** weight dtype (2.25 bpw, GGML type 42; native in-shader
-dequant + dp4a mmq on the GPU; numbers in
-[`docs/perf/results.md`](docs/perf/results.md)). The 4B and the TQ2_0 repack
-(`superkaiii/Ternary-Bonsai-4B-GGUF`) were not read for this. **Ternary-Bonsai
-2** (`qwen35` with Prism's `prism.hadamard` folded weights) runs from its
-group-64 `Q2_0` files (`infr run prism-ml/Ternary-Bonsai-2-2B-gguf:Q2_0 "..."`),
-its group-128 `PQ2_0` files (Prism's type id 142, `:PQ2_0`) and its group-128
-`PTQ1_0` files (type id 143, `:PTQ1_0`). Prism ML's 1-bit `Q1_0` format (type
-id 41) is supported, but its **Bonsai-1.7B** file (`qwen3`) declares YaRN rope
-scaling, which infr does not apply yet, so it is refused at load (backlog
-`B-ROPE-SCALING`).
+**Ternary-Bonsai** (Prism ML, weights trained to {-1, 0, +1}, `qwen3`) runs from
+the Prism `Q2_0_g64` files read here (the 1.7B and the 8B), which declare YaRN
+rope scaling; infr applies it, as llama.cpp does. They use llama.cpp's **Q2_0**
+weight dtype (2.25 bpw, GGML type 42; native in-shader dequant + dp4a mmq on the
+GPU; numbers in [`docs/perf/results.md`](docs/perf/results.md)). The 4B and the
+TQ2_0 repack (`superkaiii/Ternary-Bonsai-4B-GGUF`) were not read for this.
+**Ternary-Bonsai 2** (`qwen35` with Prism's `prism.hadamard` folded weights)
+runs from its group-64 `Q2_0` files
+(`infr run prism-ml/Ternary-Bonsai-2-2B-gguf:Q2_0 "..."`), its group-128 `PQ2_0`
+files (Prism's type id 142, `:PQ2_0`) and its group-128 `PTQ1_0` files (type id
+143, `:PTQ1_0`). Prism ML's 1-bit `Q1_0` format (type id 41) is supported,
+including its **Bonsai-1.7B** file (`qwen3`, YaRN rope scaling applied).
 
 ```bash
 # Qwen3 dense

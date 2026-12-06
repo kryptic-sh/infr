@@ -502,10 +502,11 @@ fn bf16_biases_in_a_directory_run_as_their_f32_values() {
     assert_ne!(bits(&a), bits(&zero), "the biases reach the logits");
 }
 
-/// A directory declaring rope scaling infr does not apply to qwen3 is refused at load with the
-/// same error a GGUF declaring it gets, so a checkout cannot run on plain RoPE either.
+/// A directory declaring YaRN on qwen3 loads with it applied, through the same GGUF keys a file
+/// declaring it gets, while a scaling infr does not apply to qwen3 (`linear`) is refused at load
+/// with the same error a GGUF declaring it gets, so a checkout cannot run on plain RoPE either.
 #[test]
-fn a_directory_declaring_yarn_is_refused_like_a_gguf() {
+fn a_directory_declaring_yarn_is_applied_and_one_declaring_linear_is_refused() {
     let load = |tag: &str, rope: serde_json::Value| {
         let dir = synthetic_qwen3_dir(tag, rope);
         let mut c = infr_llama::EngineConfig::default();
@@ -514,19 +515,35 @@ fn a_directory_declaring_yarn_is_refused_like_a_gguf() {
         std::fs::remove_dir_all(&dir).expect("remove temp dir");
         result
     };
-    // The same directory without scaling loads, so the refusal below is the scaling's.
-    if let Err(e) = load("plain", serde_json::Value::Null) {
-        panic!("the unscaled directory did not load: {e}");
+    // The same directory without scaling loads, with no YaRN to apply.
+    match load("plain", serde_json::Value::Null) {
+        Ok(model) => assert!(!model.config().rope_scaling_yarn),
+        Err(e) => panic!("the unscaled directory did not load: {e}"),
     }
-    let why = match load(
+    let model = match load(
         "yarn",
         serde_json::json!({"rope_type": "yarn", "factor": 4.0,
                            "original_max_position_embeddings": 32}),
     ) {
-        Ok(_) => panic!("a qwen3 directory declaring yarn loaded"),
+        Ok(model) => model,
+        Err(e) => panic!("a qwen3 directory declaring yarn did not load: {e}"),
+    };
+    let c = model.config();
+    assert!(
+        c.rope_scaling_yarn,
+        "the directory's YaRN reaches the config"
+    );
+    assert_eq!((c.rope_scaling_factor, c.rope_scaling_orig_ctx), (4.0, 32));
+    assert!(c.yarn_rope_divisors().is_some() && c.yarn_score_gain() > 1.0);
+
+    let why = match load(
+        "linear",
+        serde_json::json!({"rope_type": "linear", "factor": 4.0}),
+    ) {
+        Ok(_) => panic!("a qwen3 directory declaring linear scaling loaded"),
         Err(e) => e.to_string(),
     };
-    for part in ["qwen3", "\"yarn\" with factor 4", "B-ROPE-SCALING"] {
+    for part in ["qwen3", "\"linear\" with factor 4", "B-ROPE-SCALING"] {
         assert!(why.contains(part), "{part:?} missing from {why:?}");
     }
 }

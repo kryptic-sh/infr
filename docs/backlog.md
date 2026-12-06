@@ -97,9 +97,9 @@ The highest-priority work, in this order; everything else below comes after it:
    CPU reference and per-data-type offsets. The owner's order (2026-12-06): it
    lands before any work that measures against tolerance. S3c2 shipped; next,
    S3d.
-3. `B-ROPE-SCALING` YaRN — one shared YaRN path for every arch: Prism's qwen3
-   Bonsai-1.7B / 8B / Ternary-Bonsai-8B declare it (refused at load until then);
-   DeepSeek's folded in.
+3. `B-ROPE-SCALING` YaRN — shipped for qwen2 / qwen3 / qwen3moe on the shared
+   path DeepSeek's divisors now use; what is owed is its GPU verification and
+   the Bonsai tolerance row's re-measure (see the entry's "Owed").
 4. `B-ROPE-SCALING` linear — `linear` factor 8 on gemma3 4B / 12B / 27B's global
    layers (refused at load until then).
 5. `B-ROPE-SCALING` opt-in YaRN — run-time YaRN for the extended context
@@ -301,7 +301,7 @@ headers; not every size of every family):
 
 | Arch                                                       | Declares                                                  | infr            |
 | ---------------------------------------------------------- | --------------------------------------------------------- | --------------- |
-| qwen3 (Prism Bonsai)                                       | `yarn` factor 4, original ctx 8192 / 16384                | **not applied** |
+| qwen2, qwen3, qwen3moe (Prism Bonsai)                      | `yarn` factor 4, original ctx 8192 / 16384                | applied         |
 | gemma3 4B / 12B / 27B                                      | `linear` factor 8 (global layers)                         | **not applied** |
 | llama, llama4                                              | `llama3` scaling, converted to `rope_freqs.weight`        | applied         |
 | gemma4, lfm3                                               | partial rope as `rope_freqs.weight`, sliding-window theta | applied         |
@@ -316,9 +316,14 @@ arch and the key, type or factor, until a slice below applies it:
 - a declared scaling that changes an angle on an arch that does not apply it: an
   absent `rope.scaling.type` reads as `linear`, as in llama.cpp, and `none` or
   an absent, zero or unit factor (`rope.scaling.factor`, else
-  `rope.scale_linear`) scales nothing, so bitnet's `linear` 1 loads. deepseek2 /
-  deepseek32 apply `yarn` only, so a `linear` factor there is refused too; it
-  would need the angle divisor and `deepseek2.cpp`'s score scale:
+  `rope.scale_linear`) scales nothing, so bitnet's `linear` 1 loads. `yarn` is
+  applied on qwen2 / qwen3 / qwen3moe (`yarn::Yarn::declared`) and refused on
+  every other arch but deepseek2 / deepseek32 / deepseek4, and so is a `yarn`
+  whose `rope.scaling.yarn_ext_factor` is 0 (plain `linear` to llama.cpp) or
+  whose rope is narrower than the head (the magnitude reaches the attention
+  score, exact only when the rope covers the head). deepseek2 / deepseek32 apply
+  `yarn` only, so a `linear` factor there is refused too; it would need the
+  angle divisor and `deepseek2.cpp`'s score scale:
   `attn_factor_org = attn_factor·(1 + 0.1·ln f)`,
   `mscale = attn_factor_org·(1 + 0.1·log_mul·ln f)` and
   `kq_scale = mscale² / √d`, where infr's non-YaRN `mla_scale` is
@@ -326,8 +331,8 @@ arch and the key, type or factor, until a slice below applies it:
   on its compressed tiers);
 - `longrope`, a type llama.cpp does not know, and the `rope_factors_long` /
   `rope_factors_short` tensors, on any arch;
-- `rope.scaling.attn_factor` other than 1 outside deepseek2 / 32 / 4 (llama.cpp
-  multiplies every rope's cos and sin by it);
+- `rope.scaling.attn_factor` other than 1 outside deepseek2 / 32 / 4 and the
+  YaRN archs above (llama.cpp multiplies every rope's cos and sin by it);
 - `rope.dimension_count_swa` other than the rope dimension outside gemma4 (the
   only arch infr reads it for; `get_rope_params` ropes sliding-window layers
   over it).
@@ -345,14 +350,13 @@ deepseek2 / deepseek32 now take their factor where llama.cpp does
 (`rope.scaling.factor`, else `rope.scale_linear`, zero as none), so the refusal
 and the parse read the same value.
 
-Files this refuses that loaded before: Prism's qwen3 Bonsai-1.7B (`Q1_0`) and
-Ternary-Bonsai-1.7B / 8B (`Q2_0_g64`), YaRN factor 4 (read from the cached
-headers), and gemma3 4B / 12B / 27B (`linear` 8, from the survey; not cached
-here). Bonsai-1.7B's tolerance row stays, measured with YaRN unapplied on both
-sides; `gpu_seam_tolerance_bonsai_q1_0` asserts the refusal until slice 1 turns
-it back into the gate against a re-measured row.
+Files this refuses that loaded before: gemma3 4B / 12B / 27B (`linear` 8, from
+the survey; not cached here). Prism's qwen3 Bonsai-1.7B (`Q1_0`) and
+Ternary-Bonsai-1.7B / 8B (`Q2_0_g64`), YaRN factor 4, load again with YaRN
+applied. Bonsai-1.7B's tolerance row was measured with YaRN unapplied on both
+sides and is owed a re-measure (below).
 
-**Evidence for slices 1 and 2:**
+**Evidence (the owed verification and slice 1):**
 
 - Bonsai-1.7B (`yarn`, factor 4, original context 8192) on a 13-token prompt,
   run without its YaRN before the refusal: probability cosine 0.99827 and max
@@ -367,25 +371,82 @@ it back into the gate against a re-measured row.
   the base between the two kinds of layer (`Config::swa_rope_theta`) and has no
   frequency divisor (`rope_freqs` comes only from a `rope_freqs.weight` tensor).
 
+**YaRN, shipped (2026-12-07):** `yarn.rs` holds the one implementation: the
+per-pair divisors (`yarn_freq_divisors`, DeepSeek's, now with `ext_factor` as a
+parameter and bit-identical to what DeepSeek ran at the full ramp), the
+`Yarn::declared` read of the keys as `load_hparams` / `llama-context.cpp` derive
+them, and the magnitude. The generic archs bind the divisors as the existing
+`rope_freqs` Input (so Vulkan and Metal take them through `freq_factors`, no
+kernel changed) and fold the magnitude `m = attn_factor·(1 + 0.1·ln f)` into the
+attention score scale as `m²` (`Config::yarn_score_gain`); DeepSeek keeps its
+own score scale and query gain. Checked against llama.cpp on CPU with a
+synthetic YaRN qwen3 (`synthetic_qwen3_yarn_llama_cpp`): max |Δlogit| from the
+llama.cpp fixture 1.372e-3 for the full model (the same distance a file with no
+scaling sits at from its llama.cpp run, the f16 q/k/KV rounding); with no
+scaling 1.857, ramp alone (`attn_factor` cancelling the magnitude) 0.633,
+magnitude alone (every divisor 1) 1.610, and each of those three 1.857, 0.633
+and 1.610 from the full model. Disabling the ramp or the gain in the runner
+fails the test (1.610 and 0.633 from the fixture).
+
+**Owed, from the YaRN slice** (no GPU was used for it):
+
+- **Bonsai-1.7B against the fork** (`ref/llama.cpp-bonsai` is not on this
+  machine): the 13-token prompt of the evidence above, probability cosine and
+  max |Δlogit| on the CPU against the fork's CPU and on Vulkan0 against the
+  fork's Vulkan, as in the evidence. Unapplied it was 0.998 / 0.69; the runs
+  against the fork's `--rope-scaling none` (0.9999 / 0.11 to 0.18) are the
+  closeness the format alone allows.
+- **Bonsai-1.7B's tolerance row**, re-measured with YaRN applied on Vulkan0 and
+  Vulkan1 (`measure_gpu_tolerance`, `docs/gpu-tolerance.md`), the reference
+  cache refreshed for that model (`INFR_TOL_REFCACHE=refresh`), then
+  `gpu_seam_tolerance_bonsai_q1_0` (now `forced::gate("bonsai-1.7b-q1_0")`) must
+  pass on both. Its bounds in `tolerance/table.rs` are the unapplied-YaRN ones.
+  Ternary-Bonsai-1.7B / 8B (`Q2_0_g64`) have no row.
+- **Flash prefill is skipped for YaRN files** (`B-FLASH-SCORE-SCALE`, below).
+- **Not checked:** how the gap grows with depth (the ramp touches the
+  low-frequency pairs, which matter more as positions grow); one more YaRN model
+  of another arch (qwen2 and qwen3moe share the path and have only the config
+  tests; no real file of either declaring YaRN is cached); Vulkan and Metal on a
+  YaRN file at all (the divisors ride the `rope_freqs` Input, which gemma4 and
+  llama already exercise on both).
+- **The oracle's llama.cpp is older than `ref/llama.cpp`'s source**: the
+  `llama-debug` in `ref/llama.cpp/build/bin` reports `version: 556 (030ebb5)`,
+  while the tree is at `89a6a470`. The fixture header names the build.
+
+**Decision, for the owner: DeepSeek and the keys llama.cpp now reads for every
+arch.** `llama_model_base::load_hparams` at `89a6a470` (upstream #33032) reads
+`rope.scaling.yarn_beta_fast` / `_slow` / `yarn_ext_factor` / `yarn_attn_factor`
+for every arch, deepseek2 and deepseek32 included; B160's "llama.cpp ignores the
+betas on deepseek2" held for the older loaders it was read from, and
+`deepseek2_yarn_knobs_match_the_reference` pins the old behaviour. infr's
+DeepSeek path still ignores them (corners 32 / 1, full ramp), so it differs from
+the current reference only for a file declaring them, which B160 says exist
+(Mistral-converted `deepseek2`). Following the new reference means
+`Config::from_gguf` reading them for deepseek2 / deepseek32 through
+`Yarn::declared`'s helpers and that test changing; not done, because it flips a
+recorded decision.
+
 **Slices, in queue order:**
 
-1. **YaRN on every arch**, one shared implementation on CPU, Vulkan and Metal
-   with DeepSeek's kept bit-identical (or what moved, and why, stated). It reads
-   the factor, `original_context_length`, `attn_factor`, `beta_fast`,
-   `beta_slow` and `ext_factor` exactly as llama.cpp derives them, its per-arch
-   defaults included. Verified on Bonsai-1.7B against the fork (the evidence
-   above) and on one more YaRN model of another arch if one exists (check free
-   disk first), with synthetic tests that go red with YaRN off. Every tolerance
-   row whose model declares YaRN is re-measured on Vulkan0 and Vulkan1 with it
-   applied, and those models' reference-cache entries refreshed. Not checked
-   yet: how the gap grows with depth (the ramp touches the low-frequency pairs,
-   which matter more as positions grow).
-2. **`linear` on gemma3's global layers only**, against llama.cpp on gemma3 4B;
+1. **`linear` on gemma3's global layers only**, against llama.cpp on gemma3 4B;
    tolerance rows for it.
-3. **Run-time opt-in YaRN** (llama.cpp's
+2. **Run-time opt-in YaRN** (llama.cpp's
    `--rope-scaling yarn --rope-scale N --yarn-orig-ctx`), a config key and CLI
    flag, for the extended context Qwen2.5, Qwen3 and SmolLM3 document. Not a
    correctness defect today: both engines run these unscaled by default.
+
+### B-FLASH-SCORE-SCALE — flash attention takes only the default score scale (2026-12-07)
+
+The Vulkan flash gate (`flash_geom` in `crates/infr-vulkan/src/adapter.rs`)
+requires the attention `scale` to be `1/√head_dim`. YaRN files fold the rope
+magnitude into it as `m²` (`Config::yarn_score_gain`), so Bonsai's qwen3 prefill
+takes the nonfa / nc_fa / split kernels instead of flash: correct, but a cost at
+depth. Read in the code, not measured. gemma4's scale of 1.0 is refused by the
+same gate. The fix is a score-scale input to the flash kernels, with the default
+scale bit-identical to today's output (an accuracy check) and exposed through
+the tuning table as a new kernel variant needs. To be built and measured when a
+GPU is free: Bonsai-1.7B prefill at depth 4096, 16384 and 32768, before and
+after, with raw t/s beside each ratio; gemma4 gains the flash path the same way.
 
 ### B-BONSAI-S6-PARKED — the pq2_0m KV cache, parked on a Vulkan two-width bug (2026-12-06)
 
@@ -5260,9 +5321,10 @@ guessed):
 - **`infr compare <dir>`** hands the directory to llama-bench, which cannot read
   it; the CLI's oracle path is GGUF only.
 - **Rope scaling on `qwen3`:** a YaRN or linear `rope_scaling` is mapped onto
-  the `rope.scaling.*` keys as the converter writes them, and `Config` refuses
-  the load, as it does for a GGUF declaring them, until infr applies scaling on
-  `qwen3` (`B-ROPE-SCALING`; `a_directory_declaring_yarn_is_refused_like_a_gguf`
+  the `rope.scaling.*` keys as the converter writes them. YaRN is applied, as
+  for a GGUF declaring it; `linear` is refused, as it is for a GGUF
+  (`B-ROPE-SCALING`;
+  `a_directory_declaring_yarn_is_applied_and_one_declaring_linear_is_refused`
   holds the directory to that).
 - **Not run:** GPU (Vulkan, Metal) loads of a directory; a model large enough
   for the streaming tiers to page from safetensors shards.

@@ -32,11 +32,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and a `rope.scaling.type` that is not a string. deepseek2 / deepseek32 now
   read their factor from `rope.scale_linear` when `rope.scaling.factor` is
   absent, as llama.cpp does. The error names the arch and the key, type or
-  factor. Models that loaded before and are refused now: `qwen3` files declaring
-  YaRN (Prism's Bonsai-1.7B and Ternary-Bonsai-1.7B / 8B), gemma3 4B, 12B and
-  27B (`linear` factor 8 on the global layers), and a `deepseek2` / `deepseek32`
-  file declaring a non-YaRN factor. Applying them is the backlog's
-  `B-ROPE-SCALING`.
+  factor. Models that loaded before and are refused now: gemma3 4B, 12B and 27B
+  (`linear` factor 8 on the global layers), and a `deepseek2` / `deepseek32`
+  file declaring a non-YaRN factor, or `yarn` on any arch that does not apply it
+  (below). Applying them is the backlog's `B-ROPE-SCALING`.
+
+- **`infr_llama::Config` has a new public field, `rope_yarn_ext_factor`**: the
+  `rope.scaling.yarn_ext_factor` of a qwen2 / qwen3 / qwen3moe file declaring
+  YaRN (1 when absent), 0 on every other model. A `Config` built with a struct
+  literal needs it.
 
 - **Removed `kernels.vulkan.attn_decode` (`INFR_NO_ATTN_DECODE`) and
   `kernels.vulkan.mrows_attn` (`INFR_NO_MROWS_ATTN` / `INFR_MROWS_ATTN`)**: the
@@ -217,6 +221,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `mmv_mw.decode_int8` ones.
 
 ### Added
+
+- **YaRN rope scaling is applied on `qwen2`, `qwen3` and `qwen3moe`**, as
+  llama.cpp applies it, on every backend through the rope's frequency-factor
+  input (verified on the CPU against llama.cpp; the Vulkan and Metal checks,
+  Bonsai-1.7B against the Prism fork and its tolerance row re-measure, are
+  owed): a file declaring `rope.scaling.type = "yarn"` (Prism's Bonsai-1.7B,
+  Ternary-Bonsai-1.7B and 8B) loads again and rotates the low-frequency pairs by
+  the ramp between `yarn_beta_fast` and `yarn_beta_slow` over
+  `rope.scaling.original_context_length`, with `rope.scaling.factor`,
+  `yarn_ext_factor` and `attn_factor` read as `llama_model::load_hparams` and
+  `llama-context.cpp` read them, and the magnitude
+  `attn_factor · (1 + 0.1·ln factor)` on q and k. A YaRN file whose rope is
+  narrower than its head, or whose `yarn_ext_factor` is 0, is refused. Every
+  other arch keeps its refusal, and deepseek2, deepseek32 and deepseek4 run the
+  same divisor code with unchanged output.
 
 - **The workspace declares `rust-version = "1.98"`** and ships a
   `rust-toolchain.toml` that selects `stable` with clippy and rustfmt. 1.98 is

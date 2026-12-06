@@ -1,0 +1,320 @@
+//! YaRN rope scaling, derived the way llama.cpp derives it, for every arch that applies it.
+//!
+//! llama.cpp has one YaRN path (`llama_model::load_hparams` → `llama-context.cpp` →
+//! `ggml_rope_ext`) and its rope does two things with it:
+//!
+//! - **The angle**: a blend of the plain angle and the angle divided by the factor, ramped by pair
+//!   index between two correction dims ([`yarn_freq_divisors`]). Every backend's rope takes it as
+//!   the per-pair divisor `Op::Rope::freq_factors` already carries.
+//! - **The magnitude**: both `cos` and `sin` are multiplied by [`Yarn::magnitude`]. No backend's
+//!   rope has a magnitude input, so the seam folds it into the attention score instead (see
+//!   [`Yarn::score_gain`]).
+//!
+//! DeepSeek's MLA reads the same divisors and its own magnitude (`Config::mla_rope_magnitude`);
+//! the arithmetic below is the one both use.
+
+use crate::{meta_f64, meta_u64};
+use infr_core::WeightSource;
+use infr_gguf::Gguf;
+
+/// The ramp corners `llama_hparams` starts from (`yarn_beta_fast` / `yarn_beta_slow`,
+/// `src/llama-hparams.h`), which a file overrides with `rope.scaling.yarn_beta_fast` / `_slow`.
+pub(crate) const YARN_BETA_FAST: f32 = 32.0;
+pub(crate) const YARN_BETA_SLOW: f32 = 1.0;
+
+/// The `ext_factor` `llama-context.cpp` resolves for a `"yarn"` type when no
+/// `rope.scaling.yarn_ext_factor` is given: the full ramp.
+pub(crate) const YARN_EXT_FACTOR: f32 = 1.0;
+
+/// The archs whose rope this module applies on the generic path (`Config::yarn_rope_divisors`,
+/// `Config::yarn_score_gain`): every layer ropes the whole head with one base, which is what lets
+/// the magnitude fold into the attention score.
+const GENERIC_ARCHS: [&str; 3] = [
+    crate::arch::QWEN2,
+    crate::arch::QWEN3,
+    crate::arch::QWEN3_MOE,
+];
+
+/// What a YaRN file declares, and what llama.cpp resolves it to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Yarn {
+    /// `rope.scaling.factor`, else `rope.scale_linear`.
+    pub factor: f32,
+    /// `rope.scaling.original_context_length`, else the trained context (`n_ctx_orig_yarn`).
+    pub orig_ctx: usize,
+    /// `rope.scaling.attn_factor` (`hparams.rope_attn_factor`).
+    pub attn_factor: f32,
+    /// How much of the ramp applies: `rope.scaling.yarn_ext_factor`, else [`YARN_EXT_FACTOR`].
+    pub ext_factor: f32,
+    /// `rope.scaling.yarn_beta_fast`, else [`YARN_BETA_FAST`].
+    pub beta_fast: f32,
+    /// `rope.scaling.yarn_beta_slow`, else [`YARN_BETA_SLOW`].
+    pub beta_slow: f32,
+}
+
+impl Yarn {
+    /// The YaRN a file of `arch` declares on the generic path, or `None` for an arch that does not
+    /// apply it here, a type other than `"yarn"`, an `ext_factor` of 0 (which makes it plain
+    /// `linear` scaling, not applied), or a file whose factor and `attn_factor` are both 1 (the
+    /// rope is then plain).
+    ///
+    /// `rope.scaling.yarn_attn_factor` is not read: with a non-zero `ext_factor`,
+    /// `llama_model::get_yarn_attn_factor` returns its own value instead of that key's.
+    pub(crate) fn declared(g: &Gguf, arch: &str, n_ctx_train: usize) -> Option<Yarn> {
+        if !GENERIC_ARCHS.contains(&arch) {
+            return None;
+        }
+        let mk = |k: &str| format!("{arch}.{k}");
+        let ty = g.metadata().get(&mk("rope.scaling.type"))?.as_str()?;
+        if ty != "yarn" {
+            return None;
+        }
+        let factor = meta_f64(g, &mk("rope.scaling.factor"))
+            .or_else(|| meta_f64(g, &mk("rope.scale_linear")))
+            .filter(|&f| f != 0.0)
+            .unwrap_or(1.0) as f32;
+        // A negative `ext_factor` is llama.cpp's "not set", which a `"yarn"` type resolves to 1.
+        let ext_factor = meta_f64(g, &mk("rope.scaling.yarn_ext_factor"))
+            .filter(|&e| e >= 0.0)
+            .map_or(YARN_EXT_FACTOR, |e| e as f32);
+        let attn_factor = meta_f64(g, &mk("rope.scaling.attn_factor")).map_or(1.0, |a| a as f32);
+        if ext_factor == 0.0 || (factor == 1.0 && attn_factor == 1.0) {
+            return None;
+        }
+        let orig_ctx = meta_u64(g, &mk("rope.scaling.original_context_length"))
+            .filter(|&n| n != 0)
+            .map_or(n_ctx_train, |n| n as usize);
+        let beta = |key: &str, default: f32| meta_f64(g, &mk(key)).map_or(default, |b| b as f32);
+        Some(Yarn {
+            factor,
+            orig_ctx,
+            attn_factor,
+            ext_factor,
+            beta_fast: beta("rope.scaling.yarn_beta_fast", YARN_BETA_FAST),
+            beta_slow: beta("rope.scaling.yarn_beta_slow", YARN_BETA_SLOW),
+        })
+    }
+
+    /// The per-pair divisors of a rope of `n_rot` dims at base `base`: [`yarn_freq_divisors`] with
+    /// this file's parameters.
+    pub(crate) fn divisors(&self, n_rot: usize, base: f32) -> Vec<f32> {
+        yarn_freq_divisors(
+            n_rot,
+            base,
+            self.orig_ctx,
+            self.factor,
+            self.ext_factor,
+            self.beta_fast,
+            self.beta_slow,
+        )
+    }
+
+    /// The magnitude ggml's rope gives `cos` and `sin`, in the order and precision llama.cpp
+    /// computes it:
+    ///
+    /// - `llama_model::get_yarn_attn_factor` returns `get_mscale(factor, 1)` =
+    ///   `1 + 0.1·ln(factor)` (no `yarn_log_multiplier` on these archs);
+    /// - `llama-context.cpp` multiplies that by `1 / (1 + 0.1·ln(factor))`, cancelling the factor
+    ///   ggml adds back, and by `rope.scaling.attn_factor`;
+    /// - `rope_yarn` multiplies in `1 + 0.1·ln(1 / freq_scale)` when `ext_factor != 0`.
+    ///
+    /// So the result is `attn_factor · (1 + 0.1·ln(factor))` up to those roundings.
+    pub(crate) fn magnitude(&self) -> f32 {
+        let ln = infr_core::math::ln;
+        let freq_scale = 1.0 / self.factor;
+        let factor = 1.0 / freq_scale;
+        let get_mscale = if factor <= 1.0 {
+            1.0
+        } else {
+            0.1 * ln(factor) + 1.0
+        };
+        let attn_factor = get_mscale * (1.0 / (1.0 + 0.1 * ln(factor))) * self.attn_factor;
+        attn_factor * (1.0 + 0.1 * ln(1.0 / freq_scale))
+    }
+
+    /// The factor the attention score takes for ggml's rope magnitude: `m` on the query's rotary
+    /// half and `m` on the key's multiply into `m²` on their dot product.
+    ///
+    /// Exact only where the rotary half is the whole head (`rope_dim == head_dim`), so that no
+    /// unrotated dims contribute to the score unscaled; the loader refuses a YaRN file whose rope
+    /// is narrower. Folding it into the score scale rather than the rope keeps every backend's
+    /// rope kernel unchanged, and rope being linear, both orders agree to f32 rounding.
+    pub(crate) fn score_gain(&self) -> f32 {
+        let m = self.magnitude();
+        m * m
+    }
+}
+
+/// The YaRN per-pair rope frequency DIVISORS (`n_rot / 2` floats) for an `Op::Rope`'s
+/// `freq_factors`: pair `p`'s angle is the plain `pos · base^(-2p/n_rot)` divided by entry `p`.
+///
+/// Ported from ggml's `rope_yarn` (`ggml/src/ggml-cpu/ops.cpp`). ggml blends the interpolated and
+/// extrapolated angles, `θ = fs·θe·(1 − m) + θe·m` with `fs = freq_scale = 1/factor` and
+/// `m = ext_factor · rope_yarn_ramp(corr_dims, 2p)`, which is `θe / (1 / (fs + (1 − fs)·m))` — so
+/// the divisor is `1 / (fs + (1 − fs)·m)`: 1 on the high-frequency pairs below the ramp, `factor`
+/// past it at `ext_factor = 1`. `corr_dims` is `ggml_rope_yarn_corr_dims` with ggml's default
+/// truncation (start floored, end ceiled), and `n_ctx_orig` is the ramp's original context. Both
+/// corners are clamped into `[0, n_rot)`, where ggml clamps only the start's floor and the end's
+/// ceiling; the two agree unless the corrected start lies past the last pair or the end before the
+/// first.
+///
+/// This is only the ANGLE half of `rope_yarn`: its magnitude factor `mscale` is not represented.
+/// Each caller says where it goes for its arch: the MLA runner applies it separately
+/// (`Config::mla_rope_magnitude`), the generic path folds it into the attention score
+/// ([`Yarn::score_gain`]).
+pub(crate) fn yarn_freq_divisors(
+    n_rot: usize,
+    base: f32,
+    n_ctx_orig: usize,
+    factor: f32,
+    ext_factor: f32,
+    beta_fast: f32,
+    beta_slow: f32,
+) -> Vec<f32> {
+    let n_rot = n_rot as f32;
+    let n_ctx_orig = n_ctx_orig as f32;
+    let freq_scale = 1.0 / factor;
+    // corr_dim(n_rot): the dim below which the ramp is fully active — `ggml_rope_yarn_corr_dim`.
+    let ln = infr_core::math::ln;
+    let corr = |nr: f32| n_rot * ln(n_ctx_orig / (nr * std::f32::consts::TAU)) / (2.0 * ln(base));
+    let start = (corr(beta_fast).floor() as i64).clamp(0, (n_rot as i64) - 1);
+    let end = (corr(beta_slow).ceil() as i64).clamp(0, (n_rot as i64) - 1);
+    let span = ((end - start) as f32).max(0.001);
+    (0..(n_rot as usize / 2))
+        .map(|p| {
+            let ramp = 1.0 - (((p as f32) - start as f32) / span).clamp(0.0, 1.0);
+            let s = freq_scale + (1.0 - freq_scale) * (ramp * ext_factor);
+            1.0 / s
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A qwen3-style rope: head 128, base 1e6, original context 8192, factor 4, ggml's default
+    /// corners. Every number below is written out from llama.cpp's formulas in f64, apart from
+    /// the code under test:
+    ///
+    /// - `corr_dim(nr) = 128 · ln(8192 / (nr · 2π)) / (2 · ln 1e6)`: 32 gives 17.17 and 1 gives
+    ///   33.23, so the ramp runs from dim 17 (floor) to dim 34 (ceil);
+    /// - pair `p` has `ramp = 1 − clamp((p − 17) / 17, 0, 1)`, and the divisor is
+    ///   `1 / (1/4 + (3/4) · ramp)`;
+    /// - `mscale = 1 + 0.1 · ln 4`.
+    fn qwen3_style() -> Yarn {
+        Yarn {
+            factor: 4.0,
+            orig_ctx: 8192,
+            attn_factor: 1.0,
+            ext_factor: 1.0,
+            beta_fast: 32.0,
+            beta_slow: 1.0,
+        }
+    }
+
+    #[test]
+    fn a_qwen3_style_ramp_divides_the_low_frequency_pairs_by_the_factor() {
+        let corr =
+            |nr: f64| 128.0 * (8192.0 / (nr * std::f64::consts::TAU)).ln() / (2.0 * 1e6f64.ln());
+        let (start, end) = (corr(32.0).floor(), corr(1.0).ceil());
+        assert_eq!(
+            (start, end),
+            (17.0, 34.0),
+            "the corners the pairs below assume"
+        );
+        let want: Vec<f64> = (0..64)
+            .map(|p| {
+                let ramp = 1.0 - ((p as f64 - start) / (end - start)).clamp(0.0, 1.0);
+                1.0 / (0.25 + 0.75 * ramp)
+            })
+            .collect();
+        let got = qwen3_style().divisors(128, 1e6);
+        assert_eq!(got.len(), want.len());
+        for (p, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert!(
+                (*g as f64 - w).abs() <= 1e-6 * w,
+                "pair {p}: divisor {g}, llama.cpp's formula {w}"
+            );
+        }
+        // The shape the formula implies: untouched below the ramp, the whole factor past it.
+        assert_eq!((got[0], got[17], got[34], got[63]), (1.0, 1.0, 4.0, 4.0));
+    }
+
+    #[test]
+    fn the_rope_magnitude_is_one_plus_a_tenth_of_the_log_factor() {
+        let want = 1.0 + 0.1 * 4f64.ln();
+        let m = qwen3_style().magnitude() as f64;
+        assert!((m - want).abs() <= 1e-6, "magnitude {m}, formula {want}");
+        // `rope.scaling.attn_factor` multiplies it, and its square is the score's gain.
+        let y = Yarn {
+            attn_factor: 1.5,
+            ..qwen3_style()
+        };
+        let want = 1.5 * (1.0 + 0.1 * 4f64.ln());
+        assert!((y.magnitude() as f64 - want).abs() <= 1e-6);
+        assert!((y.score_gain() as f64 - want * want).abs() <= 1e-5);
+    }
+
+    /// The ramp's `ext_factor` scales its mix: 0 leaves every pair at the plain `factor` divisor
+    /// (ggml's `theta_interp`), and the pair below the ramp stays at 1 only for a full ramp.
+    #[test]
+    fn ext_factor_scales_the_ramp_mix() {
+        let half = Yarn {
+            ext_factor: 0.5,
+            ..qwen3_style()
+        }
+        .divisors(128, 1e6);
+        // Pair 0: ramp 1, mix 0.5: 1 / (1/4 + 3/4 · 0.5).
+        assert!((half[0] as f64 - 1.0 / 0.625).abs() <= 1e-6, "{}", half[0]);
+        let off = Yarn {
+            ext_factor: 0.0,
+            ..qwen3_style()
+        }
+        .divisors(128, 1e6);
+        assert!(off.iter().all(|&d| d == 4.0), "{off:?}");
+    }
+
+    /// DeepSeek's divisors, before `ext_factor` became a parameter, written out as they were: at
+    /// the full ramp they must be bit-identical to what this function now returns.
+    #[test]
+    fn the_full_ramp_is_bit_identical_to_the_divisors_deepseek_ran_before() {
+        let before = |n_rot: usize, base: f32, n_ctx_orig: usize, factor: f32| {
+            let n_rot = n_rot as f32;
+            let n_ctx_orig = n_ctx_orig as f32;
+            let freq_scale = 1.0 / factor;
+            let ln = infr_core::math::ln;
+            let corr =
+                |nr: f32| n_rot * ln(n_ctx_orig / (nr * std::f32::consts::TAU)) / (2.0 * ln(base));
+            let start = (corr(32.0).floor() as i64).clamp(0, (n_rot as i64) - 1);
+            let end = (corr(1.0).ceil() as i64).clamp(0, (n_rot as i64) - 1);
+            let span = ((end - start) as f32).max(0.001);
+            (0..(n_rot as usize / 2))
+                .map(|p| {
+                    let ramp = 1.0 - (((p as f32) - start as f32) / span).clamp(0.0, 1.0);
+                    1.0 / (freq_scale + (1.0 - freq_scale) * ramp)
+                })
+                .collect::<Vec<f32>>()
+        };
+        for (n_rot, base, orig, factor) in [
+            (64, 10000.0, 4096, 40.0),
+            (64, 10000.0, 65536, 16.0),
+            (64, 160000.0, 65536, 16.0),
+            (128, 160000.0, 4096, 4.0),
+            (128, 1e6, 8192, 4.0),
+        ] {
+            let now = yarn_freq_divisors(n_rot, base, orig, factor, YARN_EXT_FACTOR, 32.0, 1.0);
+            let (a, b): (Vec<u32>, Vec<u32>) = (
+                now.iter().map(|x| x.to_bits()).collect(),
+                before(n_rot, base, orig, factor)
+                    .iter()
+                    .map(|x| x.to_bits())
+                    .collect(),
+            );
+            assert_eq!(
+                a, b,
+                "n_rot {n_rot} base {base} orig {orig} factor {factor}"
+            );
+        }
+    }
+}

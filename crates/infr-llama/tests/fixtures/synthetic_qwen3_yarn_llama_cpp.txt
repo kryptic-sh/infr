@@ -1,0 +1,71 @@
+# llama.cpp logits for the synthetic YaRN qwen3 model (`qwen3_model(full_yarn())` in
+# synthetic_qwen3_yarn_llama_cpp.rs) at the last position of ORACLE_PROMPT, one per
+# vocabulary id.
+# llama.cpp version: 556 (030ebb5)
+# Regenerate: INFR_LLAMA_DEBUG=<llama-debug> INFR_LLAMA_FIXTURE_OUT=<dir> cargo test -p infr-llama --test synthetic_qwen3_yarn_llama_cpp -- --ignored synthetic_qwen3_yarn_regenerate_llama_cpp_fixture
+# which runs: llama-debug -m <synthetic gguf> -p <ORACLE_PROMPT as text> --save-logits --logits-output-dir <dir> -ngl 0 -t 2 -ctk f32 -ctv f32 -fa off
+# tokens: 3 11 5 40 27 8 61 14 33 20 47 9 52 36 18 62 25 44 7 30 56 12 39 21
+-1.2895784
+0.7857512
+3.7828386
+0.9602896
+-0.0064798594
+2.6439214
+0.32814705
+3.0087776
+0.5930048
+4.6577086
+3.450934
+1.792736
+0.15499008
+0.21472466
+0.7577143
+-5.8184795
+0.8944186
+0.08305526
+3.2056878
+-0.7821934
+1.495234
+0.8877913
+-1.3636543
+0.79350024
+2.7298179
+-1.5681771
+1.263018
+0.31435323
+-3.4891076
+-2.0083678
+1.8335011
+0.4821155
+3.328547
+-1.1731826
+-6.3381147
+3.1640744
+-2.145012
+-3.9394097
+-0.8466045
+-0.8126418
+2.752328
+2.1745343
+0.46506864
+1.6644697
+-1.1510531
+-3.298194
+-4.301207
+-3.9350839
+-3.0513432
+1.9358556
+-0.5229801
+-1.1698599
+-3.169076
+3.073407
+-4.350926
+1.8738651
+1.5367389
+0.9157099
+0.81043994
+-1.0789187
+-0.31554127
+0.16427739
+2.9495697
+4.7186165

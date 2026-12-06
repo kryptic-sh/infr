@@ -752,6 +752,9 @@ fn scan_file_for_keys(path: &Path, out: &mut Vec<String>) {
 /// * `INFR_TEST_GGUF` / `INFR_TEST_MODEL` / `INFR_LLAMA_DIFFUSION_CLI` — test/dev fixtures that
 ///   point at files on disk, deliberately left on the environment; `INFR_TEST_REQUIRE_MODELS`,
 ///   which makes a test whose model is missing fail instead of skip (CI's golden jobs).
+/// * `INFR_UMA_PROBE_MIB` / `INFR_UMA_PROBE_ROUNDS` / `INFR_UMA_PROBE_DIR` — the ignored UMA
+///   placement probe's size, rounds and scratch directory (`infr-vulkan/src/uma_probe.rs`): knobs
+///   of a test run by hand, never a runtime setting.
 ///
 /// `RAYON_NUM_THREADS` is not an `INFR_*` knob and is not in scope: `infr-cli` still PUBLISHES it,
 /// because rayon's global pool has no other input.
@@ -763,6 +766,9 @@ fn no_infr_env_reads_outside_the_config_layer() {
         "INFR_TEST_MODEL",
         "INFR_TEST_REQUIRE_MODELS",
         "INFR_LLAMA_DIFFUSION_CLI",
+        "INFR_UMA_PROBE_MIB",
+        "INFR_UMA_PROBE_ROUNDS",
+        "INFR_UMA_PROBE_DIR",
     ];
 
     let Some(crates) = repo_crates_dir() else {

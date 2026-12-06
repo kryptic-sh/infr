@@ -1612,36 +1612,18 @@ one), with every doc and script that names them:
 - `REFCACHE_CODE_FINGERPRINT`, `REFCACHE_CODE_CRATES` (the tolerance reference
   cache's build-time code fingerprint).
 - `PROBE_CHAIN`, `N`, `MATH_HARD_OUT`, `BW_SCAN_MIB` (test and probe knobs).
-- `UMA_PROBE_MIB`, `UMA_PROBE_ROUNDS`, `UMA_PROBE_DIR` are renamed to
-  `INFR_UMA_PROBE_*` on `park/uma-probe-xe1-mx550` (B-UMA-PROBE-XE1-MX550).
+
+One prefixed name also escapes the env-read guard
+(`no_infr_env_reads_outside_the_config_layer`), which only sees a literal name
+in `env::var("INFR_…")` or `env::var_os("INFR_…")`:
+
+- `INFR_LLAMA_FIXTURE_OUT` is read as `std::env::var_os(FIXTURE_OUT_ENV)`
+  (`infr-testkit/src/llama_cpp.rs`). It is in `config::manifest`'s
+  `NOT_MIGRATED` already; the fix is a literal name at the read site plus an
+  entry in the guard's `FIXTURE_KEYS` (or a guard that also sees through
+  constants and helpers).
 
 The grep covers literal names only; a name built at run time would escape it.
-
-### B-UMA-PROBE-XE1-MX550 — plan 25 S0 on Intel and NVIDIA, parked mid-slice (2026-12-07)
-
-**Parked branch:** `park/uma-probe-xe1-mx550` (`b03c180c`), one commit on
-`3f5d49d4`, in `crates/infr-vulkan/src/uma_probe.rs` only.
-
-- **Defect it fixes in the probe:** Mesa ANV (26.3.1, i915) on the Intel Xe1
-  accepts a `VK_EXT_external_memory_host` import of a read-only file mapping
-  (`Mmap::map`, `HOST_ALLOCATION`), then loses the device at the first submit
-  that touches it. That ended the whole probe. Why ANV does this is not
-  verified. The branch runs that import on a throwaway backend first
-  (`read_only_import_reads`, disk pipeline cache off so a lost device cannot
-  poison the cache); a failed trial is recorded and the copy-on-write map is
-  tried instead.
-- **State:** light gate passed (`infr-vulkan` lib tests 366/366, clippy clean).
-  No review yet, no full gate. One run on the Xe1 (`Vulkan0`) passed with the
-  fix: the trial reported "the GPU device was lost", the copy-on-write import
-  worked (import took 0.0 ms: ANV imports lazily), every checksum and GEMV was
-  right and the 40 MiB round trip was wrong 0 of 20. That run started at a
-  1-minute load of 4.55 just after a system update, so its figures are not for
-  the docs.
-- **Left:** a fresh coder/reviewer loop on the branch; the probe on the Xe1 and
-  the MX550 (`Vulkan1`: Resizable BAR or a 256 MiB window, `direct` against
-  `staged`, where staging lands) under `agent-lock perf`; Intel and NVIDIA
-  sections in `docs/perf/vulkan-uma-memory.md` like the RADV ones, plan 25's S0
-  row, `B-UMA-PROBE-LEFT`; full gate; land on main.
 
 ### B-UMA-PROBE-LEFT — what the placement probe decides and leaves (2026-12-01)
 
@@ -1670,27 +1652,46 @@ probe (`uma_probe.rs`; results in `perf/vulkan-uma-memory.md`).
     and file-mapping imports are refused, so there is no zero copy.
   - RX 9060 XT under RADV (Resizable BAR on): system memory over PCIe is 3.0 to
     4.9 times slower; `direct` fills fastest.
+  - Intel Xe1 under Mesa ANV (2026-12-07): one device-local heap holds every
+    type, so there is no placement to choose. `direct` fills twice as fast as
+    today's ring (6.77 against 3.34 GB/s). Imported anonymous memory reads at
+    device speed.
+  - NVIDIA MX550, proprietary driver, no Resizable BAR (2026-12-07): system
+    memory over PCIe reads at 6.1 GB/s and the int8 GEMVs are 14.6 to 17.0 times
+    slower. `direct` was not measured: today's 128 MiB staging ring sits in the
+    0.24 GiB window, and the probe's sizing rule left 56 MiB for the arm; about
+    118 MiB of the window is free beside the ring.
 - **What the zero-copy refactor needs:** `VK_EXT_external_memory_host` (offered
   on every device measured, alignment 4096; types 1 and 3 importable under the
-  AMD Windows driver, type 5 only under RADV). The loader's read-only
+  AMD Windows driver, type 5 only under RADV, 0 to 2 under ANV, 3 and 4 under
+  NVIDIA). Under the AMD Windows driver and RADV the loader's read-only
   `Mmap::map` is refused (`ERROR_INVALID_EXTERNAL_HANDLE`, both host handle
   types); a copy-on-write mapping imports at about 0.5 s per GiB under the AMD
-  Windows driver, and is refused under RADV. Whether that pins private copies of
-  the pages (doubling memory) is not measured. Fallback per allocation:
-  allocated `system` plus a memcpy.
+  Windows driver and in 0.0 ms under ANV (Intel Xe1; int8 GEMVs 3.7% to 6.3%
+  slower than device-local, f32 level), and is refused under RADV and NVIDIA.
+  **ANV accepts the read-only mapping and then loses the device at the next
+  submit**, even one whose command buffer does not reference the import, so a
+  production import must never offer a read-only mapping there; the probe runs
+  that import on a throwaway backend (`read_only_import_reads`). Whether that
+  pins private copies of the pages (doubling memory) is not measured. Fallback
+  per allocation: allocated `system` plus a memcpy.
 - **Today's UMA spill pays the system rate under the AMD Windows driver.**
   `probe_uma_overflow_type` picks type 1 on the Raphael iGPU, the
   `system/uncached` arm. Only a model past the 31.56 GiB device-local heap
   spills there on this box; S4 folds the spill into the placement.
+- **Unexplained: the MX550's `device_local/staged_today` arm reads at 68.3 GB/s
+  inside the timed rounds**, against 86.6 to 91.5 in the workgroup sweep on the
+  same arm before them and 88.5 for the same buffer kind in
+  `device_local/staged`. Its GEMVs match. Not investigated.
 - **Unexplained: the XTX's f32 GEMV is 1.2 to 2.1 times faster on the
   `device_local/staged` arm's buffer** than on the `staged_today` and `direct`
   arms' (same kernel, bit-identical output, every round). Allocating an extra 1
   GiB of weights first changed nothing, so it is not arena-block order. The int8
   path decode takes on that card is not affected. Not investigated further.
-- **Owed:** Intel and NVIDIA integrated GPUs, other RADV integrated GPUs (one
-  Raphael measured), and a discrete card without Resizable BAR (not measurable
-  here except as the forced `staged` arm; turning Resizable BAR off is the
-  owner's call). The XTX drives the desktop, so its read spreads reached 49%.
+- **Owed:** an NVIDIA integrated GPU; Intel under its Windows driver or the `xe`
+  kernel driver; other RADV integrated GPUs (one Raphael measured). A discrete
+  card without Resizable BAR is now measured (the MX550). The XTX drives the
+  desktop, so its read spreads reached 49%.
 
 ### B-MULTI-GPU-GAPS — multi-GPU modes infr does not have yet (2026-12-02)
 

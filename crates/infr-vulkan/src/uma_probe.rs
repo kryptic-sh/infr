@@ -18,7 +18,9 @@
 //!   and with `HOST_CACHED`, written by the CPU and read by the GPU in place.
 //! - `system/import_anon_t<type>`, `system/import_file`: host memory imported with
 //!   `VK_EXT_external_memory_host`, an anonymous allocation (one arm per importable type) and a
-//!   file mapping (the zero-copy path a GGUF mapping would take).
+//!   file mapping (the zero-copy path a GGUF mapping would take): read-only where the driver
+//!   imports it and a trial read on a throwaway backend completes, since a driver can accept the
+//!   import and lose the device at the next submit (ANV does), else copy-on-write.
 //!
 //! Each arm reports its memory type, flags and heap, the CPU's fill time, the GPU's read
 //! bandwidth through a checksum kernel (`bw_check.comp`), and the decode GEMV's time on real
@@ -29,10 +31,11 @@
 //!
 //! The rounds interleave the arms, so drift lands on all of them. An arm's fill figure is the
 //! median of all its fills: its creation and each timed round's refill; an import arm is filled
-//! once, at its creation. `UMA_PROBE_MIB` sets the size
-//! (512 MiB on an integrated GPU, 1024 on a discrete one when unset), `UMA_PROBE_ROUNDS` the timed
-//! rounds (5), `UMA_PROBE_DIR` the directory the file arm's file is written to (a new directory
-//! under `~/.cache` when unset). Run on the device `INFR_DEV` names:
+//! once, at its creation. `INFR_UMA_PROBE_MIB` sets the size (512 MiB on an integrated GPU when
+//! unset; on a discrete one 1024, or a quarter of the device-local memory free when that is less),
+//! `INFR_UMA_PROBE_ROUNDS` the timed rounds (5), `INFR_UMA_PROBE_DIR` the directory the file arm's
+//! file is written to (a new directory under `~/.cache` when unset). Run on the device `INFR_DEV`
+//! names:
 //!
 //!   INFR_DEV=Vulkan1 cargo test -p infr-vulkan --release --lib uma_probe -- --ignored --nocapture
 // Wrapped in its own `#[cfg(test)]` module, like every in-crate test, so the bare-print guard
@@ -90,8 +93,13 @@ mod tests {
     /// arm.
     const SCAN_GROUPS: [usize; 4] = [64, 256, 1024, 4096];
 
-    fn env_usize(key: &str) -> Option<usize> {
-        std::env::var(key).ok().map(|s| {
+    /// `value`, the variable `key` as read, as a number above 0; `None` when it is unset. The
+    /// caller reads it with the name spelled out, so the config layer's env-read guard sees it.
+    fn positive_count(
+        key: &str,
+        value: std::result::Result<String, std::env::VarError>,
+    ) -> Option<usize> {
+        value.ok().map(|s| {
             s.parse::<usize>()
                 .ok()
                 .filter(|&v| v > 0)
@@ -421,6 +429,44 @@ mod tests {
         })
     }
 
+    /// Whether a device read of all `len` bytes of `file`, mapped read-only and imported into
+    /// type `ty` with `handle`, completes. A driver can accept the import and still lose the
+    /// device at the next submit, whether or not that submit reads it, and a lost device ends
+    /// the probe, so the trial runs on a throwaway backend of its own: `Err` says which step of
+    /// the trial failed. An import the trial backend refuses passes, since the probe's own
+    /// attempt is refused the same way and records why.
+    fn read_only_import_reads(
+        file: &std::fs::File,
+        len: usize,
+        handle: vk::ExternalMemoryHandleTypeFlags,
+        ty: u32,
+    ) -> std::result::Result<(), String> {
+        // A lost device leaves the disk pipeline cache marked as seeded by a run that died, and
+        // the next run then discards the whole cache, so the trial never opens it.
+        let mut cfg = infr_testkit::env_device_config();
+        cfg.kernels.vulkan.pipeline_cache_disk = false;
+        let trial = VulkanBackend::new_with(Arc::new(cfg))
+            .map_err(|e| format!("the trial backend: {e}"))?;
+        let map = unsafe { memmap2::MmapOptions::new().len(len).map(file) }
+            .map_err(|e| format!("map: {e}"))?;
+        let Ok(imp) = import(&trial, map, handle, ty) else {
+            return Ok(());
+        };
+        // Every error past the import comes from the throwaway backend, not the probe's own.
+        let failed = |step: &str, e: infr_core::error::Error| {
+            format!("imported on a throwaway backend, then its {step} failed: {e}")
+        };
+        // The whole mapping is read, so a driver that pins pages only as they are touched
+        // still meets every one of them here.
+        let groups = 64;
+        let out = trial
+            .alloc(groups * 256 * 16, BufferUsage::Activations)
+            .map_err(|e| failed("output allocation", e))?;
+        let rec = trial.recorder().map_err(|e| failed("recorder", e))?;
+        rec.bw_check_at(&*imp.buf, out.as_ref(), len / 16, groups);
+        rec.finish().map_err(|e| failed("read", e))
+    }
+
     // ── the bytes ─────────────────────────────────────────────────────────────────────────────
 
     /// `bytes` of pseudo-random words, with every Q4_K block's two f16 scales and every Q6_K
@@ -713,15 +759,30 @@ mod tests {
         let align = import_alignment(&sh);
         println!("VK_EXT_external_memory_host: {align:?} (minImportedHostPointerAlignment)");
 
-        let bytes =
-            env_usize("UMA_PROBE_MIB").unwrap_or(if caps.integrated { 512 } else { 1024 }) * MIB;
+        // Two arms hold `bytes` of the device-local heap at once beside the staging ring, three
+        // where Resizable BAR puts the direct arm there too, so a discrete card's default is
+        // capped at a quarter of the free device-local memory; a small card would otherwise
+        // refuse the second arm.
+        let room_mib = (be.vram().available / 4) as usize / MIB;
+        let bytes = positive_count("INFR_UMA_PROBE_MIB", std::env::var("INFR_UMA_PROBE_MIB"))
+            .unwrap_or(if caps.integrated {
+                512
+            } else {
+                1024.min(room_mib)
+            })
+            * MIB;
         assert!(
             bytes >= MIN_ARM,
-            "UMA_PROBE_MIB: at least {} MiB (got {})",
+            "an arm needs at least {} MiB (got {}: INFR_UMA_PROBE_MIB, or a quarter of the \
+             free device-local memory when it is unset)",
             MIN_ARM / MIB,
             bytes / MIB
         );
-        let rounds = env_usize("UMA_PROBE_ROUNDS").unwrap_or(5);
+        let rounds = positive_count(
+            "INFR_UMA_PROBE_ROUNDS",
+            std::env::var("INFR_UMA_PROBE_ROUNDS"),
+        )
+        .unwrap_or(5);
         let words = content(bytes);
         let src: &[u8] = bytemuck::cast_slice(&words);
         println!(
@@ -863,7 +924,7 @@ mod tests {
 
         // import_file: the bytes in a file, mapped, imported without a copy.
         if let Some(align) = align {
-            let (dir, made_dir) = match std::env::var_os("UMA_PROBE_DIR") {
+            let (dir, made_dir) = match std::env::var_os("INFR_UMA_PROBE_DIR") {
                 Some(d) => (std::path::PathBuf::from(d), false),
                 None => {
                     let home = std::env::var_os("USERPROFILE")
@@ -907,6 +968,10 @@ mod tests {
                     ));
                     continue;
                 };
+                if let Err(e) = read_only_import_reads(&f, len, handle, ty) {
+                    why.push(format!("read-only map, {hname}: {e}"));
+                    continue;
+                }
                 let t = Instant::now();
                 let fresh = unsafe { memmap2::MmapOptions::new().len(len).map(&f) }.expect("map");
                 match import(&be, fresh, handle, ty) {
@@ -968,7 +1033,7 @@ mod tests {
             if !done {
                 skipped.push(format!("import_file: {}", why.join("; ")));
             } else if !why.is_empty() {
-                println!("import_file: earlier attempts refused: {}", why.join("; "));
+                println!("import_file: earlier attempts failed: {}", why.join("; "));
             }
             scratch = Some(guard);
         }

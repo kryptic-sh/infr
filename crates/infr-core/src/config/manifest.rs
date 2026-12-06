@@ -325,6 +325,21 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
          (infr-testkit/src/llama_cpp.rs); unset, they only compare.",
     ),
     (
+        "INFR_UMA_PROBE_MIB",
+        "test/dev knob: the ignored UMA placement probe's bytes per arm \
+         (infr-vulkan/src/uma_probe.rs).",
+    ),
+    (
+        "INFR_UMA_PROBE_ROUNDS",
+        "test/dev knob: the ignored UMA placement probe's timed rounds \
+         (infr-vulkan/src/uma_probe.rs).",
+    ),
+    (
+        "INFR_UMA_PROBE_DIR",
+        "test/dev knob: where the ignored UMA placement probe writes its file arm's bytes \
+         (infr-vulkan/src/uma_probe.rs).",
+    ),
+    (
         "INFR_DIFFUSION_VISUAL",
         "CLI presentation only, NOT a Config field: it is `infr run --diffusion-visual`, \
          a plain clap flag whose `env =` fallback keeps the old spelling working. The literal that \

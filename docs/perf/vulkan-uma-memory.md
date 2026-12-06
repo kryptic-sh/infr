@@ -4,9 +4,9 @@ Plan 25 ([25-memory-paths.md](../plan/25-memory-paths.md)) makes where a buffer
 lives (placement: `device_local` or `system`) and how its bytes get there
 (upload mode: `direct` or `staged`) two tuning parameters, chosen per device and
 driver from measurement. This page is that measurement (S0) for the AMD Windows
-driver and RADV. The question it answers first: **on an integrated GPU, can
-kernels read weights from system memory as fast as from today's device-local
-buffers?**
+driver, RADV, Mesa ANV (Intel) and the NVIDIA proprietary driver. The question
+it answers first: **on an integrated GPU, can kernels read weights from system
+memory as fast as from today's device-local buffers?**
 
 **No, not under the AMD Windows driver on the Raphael iGPU.** The int8 decode
 GEMV, which a model's decode takes there, is 2.0 to 3.4 times slower reading
@@ -17,7 +17,12 @@ the default there. Under RADV on the same iGPU model, system memory reads as
 fast as device-local (54 GB/s, inside the 49 to 54 of the three device-local
 arms) and every allocated-`system` GEMV is within about 1% ("Raphael iGPU, RADV"
 below). There `system` loses nothing in speed. What it gains, and what limits
-it, is in that section.
+it, is in that section. On the Intel Xe1 under ANV every memory type is on one
+device-local heap, so there is no placement to choose, and a read-only file
+mapping must never be imported there (the device is lost); on the MX550 system
+memory is read over PCIe at 6.1 GB/s and the int8 GEMVs are 15 to 17 times
+slower ("Intel Xe1 iGPU, Mesa ANV" and "NVIDIA MX550, proprietary driver"
+below).
 
 ## The probe
 
@@ -284,14 +289,146 @@ choose for weights. Two notes for the upload path:
   13.5 GB/s.
 - A ring moved to system memory (`device_local/staged`) drops to 3.6 GB/s.
 
+## Intel Xe1 iGPU, Mesa ANV
+
+The laptop's Intel iGPU, which the driver names `Intel(R) Graphics (RPL-U)`
+(Xe-LP), under Mesa 26.3.1 ANV (i915 kernel driver, Arch Linux), as Vulkan0.
+`INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --lib uma_probe -- --ignored --nocapture`
+was run on 2026-12-07 under `agent-lock perf` (1-minute load 4.0 at the start,
+falling from a build; 15 GiB RAM, 13 GiB free), 512 MiB per arm, medians over 5
+timed rounds after one warm-up.
+
+**There is one heap, and every memory type is on it.** Heap 0 is 11.48 GiB
+`DEVICE_LOCAL`: it is system RAM, which ANV reports as device-local. So the
+placement question does not arise here. `device_local/staged`, `system/uncached`
+and `system/cached` were skipped: there is no host-visible type off the
+device-local heap. The probe reports the device-local host-visible type as
+covering the whole heap, the way it reports Resizable BAR. gpu-allocator puts
+weights in type 0 and the staging ring in type 1.
+
+| Type | Flags                                                          | Heap                         |
+| ---- | -------------------------------------------------------------- | ---------------------------- |
+| 0, 4 | `DEVICE_LOCAL`                                                 | 0: 11.48 GiB, `DEVICE_LOCAL` |
+| 1, 5 | `DEVICE_LOCAL \| HOST_VISIBLE \| HOST_COHERENT`                | 0                            |
+| 2, 6 | `DEVICE_LOCAL \| HOST_VISIBLE \| HOST_COHERENT \| HOST_CACHED` | 0                            |
+| 3    | `DEVICE_LOCAL \| PROTECTED`                                    | 0                            |
+
+The first arm's checksum read is 17.1 to 22.0 GB/s at 64 to 4096 workgroups.
+
+| Arm                         | Type       | Fill GB/s | Read GB/s (spread) | int8 GEMV µs: 4096², up, down | f32 GEMV µs: 4096², up, down | Integrity |
+| --------------------------- | ---------- | --------: | -----------------: | ----------------------------- | ---------------------------- | --------- |
+| `device_local/staged_today` | 0 (ring 1) |    3.34 ¹ |          21.1 (2%) | 457.6, 1327.9, 2130.9         | 726.8, 2133.4, 3634.2        | ok        |
+| `device_local/direct`       | 1          |      6.77 |          21.6 (3%) | 463.2, 1336.7, 2132.0         | 728.0, 2132.3, 3650.9        | ok        |
+| `system/import_anon_t0`     | 0          |    4.89 ² |          22.1 (1%) | 458.0, 1347.0, 2108.1         | 727.3, 2126.8, 3630.5        | ok        |
+| `system/import_anon_t1`     | 1          |    4.97 ² |          22.0 (2%) | 461.0, 1345.5, 2122.1         | 726.0, 2123.2, 3614.4        | ok        |
+| `system/import_anon_t2`     | 2          |    4.99 ² |          22.2 (3%) | 458.5, 1338.0, 2076.0         | 728.6, 2129.5, 3636.6        | ok        |
+| `system/import_file`        | 0          |       — ³ |          21.8 (2%) | 474.6, 1378.7, 2265.7         | 727.1, 2125.0, 3616.6        | ok        |
+
+¹ The six fills spread 50%. ² One fill: allocation and memcpy took 108 to 110
+ms, the import 0.0 to 0.1 ms. ³ A copy-on-write mapping of the file, imported in
+0.0 ms with no copy. Where the cost of pinning its pages goes instead (the first
+submit, or nowhere) was not measured.
+
+Integrity: every checksum read matched, 5 of 5; every GEMV was bit-identical to
+`device_local/staged_today`; the one-shot 40 MiB upload round trip came back
+right 20 of 20 (B-IGPU-STAGED-UPLOAD-CORRUPT does not reproduce here).
+
+**A read-only file mapping kills the device.** ANV accepts the import of a
+read-only mapping (`Mmap::map`, what `infr-gguf` uses) with `HOST_ALLOCATION`,
+and then the device is lost at the next submit, even one whose command buffer
+does not reference the import (here the zero-fill of a new buffer). The probe
+now runs that import on a throwaway backend first (`read_only_import_reads`) and
+records the loss; `HOST_MAPPED_FOREIGN_MEMORY` is refused with
+`ERROR_INVALID_EXTERNAL_HANDLE`. The copy-on-write mapping imports and reads
+correctly.
+
+What it means for plan 25 here:
+
+- **Placement:** nothing to choose. Every arm, imported memory included, reads
+  at 21 to 22 GB/s, and every f32 GEMV is within 1% of the reference.
+- **Upload:** `direct` fills twice as fast as today's ring (6.77 against 3.34
+  GB/s, whose fills spread 50%) and reads the same.
+- **Zero copy:** the copy-on-write file import works and costs no load time. Its
+  int8 GEMVs are 3.7%, 3.8% and 6.3% slower than the reference; its f32 ones
+  match. The anonymous imports match within the spread. A production import must
+  use a copy-on-write (or writable) mapping on ANV, never the read-only one, and
+  whether that pins private copies of the pages is still not measured.
+
+## NVIDIA MX550, proprietary driver
+
+The laptop's NVIDIA GeForce MX550 (TU117, 2 GiB) under the proprietary driver
+620.85.02, as Vulkan1. Same command with `INFR_DEV=Vulkan1`, run right after the
+Xe1 under the same conditions (1-minute load 4.4 at the start). The probe's
+default of 1024 MiB per arm was refused by the allocation guard on this card,
+because two device-local arms do not fit 2 GiB. The probe now caps a discrete
+card's default at a quarter of the free device-local memory: 434 MiB here.
+
+**No Resizable BAR.** The device-local host-visible type is a 0.24 GiB window
+(heap 2) beside the 2.00 GiB device-local heap, and the staging ring
+(`CpuToGpu`) lands in it. The ring is 128 MiB (`RING_SLOTS` ×
+`RING_SLOT_BYTES`).
+
+| Type | Flags                                           | Heap                        |
+| ---- | ----------------------------------------------- | --------------------------- |
+| 0    | none                                            | 1: 11.48 GiB, system        |
+| 1, 2 | `DEVICE_LOCAL`                                  | 0: 2.00 GiB, `DEVICE_LOCAL` |
+| 3    | `HOST_VISIBLE \| HOST_COHERENT`                 | 1                           |
+| 4    | `HOST_VISIBLE \| HOST_COHERENT \| HOST_CACHED`  | 1                           |
+| 5    | `DEVICE_LOCAL \| HOST_VISIBLE \| HOST_COHERENT` | 2: 0.24 GiB, `DEVICE_LOCAL` |
+
+The first arm's checksum read is 86.6 to 91.5 GB/s.
+
+| Arm                         | Type, heap         | Fill GB/s | Read GB/s (spread) | int8 GEMV µs: 4096², up, down | f32 GEMV µs: 4096², up, down | Integrity |
+| --------------------------- | ------------------ | --------: | -----------------: | ----------------------------- | ---------------------------- | --------- |
+| `device_local/staged_today` | 1 (ring 5, heap 2) |      5.03 |        68.3 (2%) ⁴ | 121.8, 340.5, 500.2           | 1214.1, 3623.1, 3694.6       | ok        |
+| `device_local/staged`       | 1 (ring 3, heap 1) |      3.94 |          88.5 (4%) | 119.9, 336.8, 486.5           | 1216.5, 3623.8, 3686.2       | ok        |
+| `system/uncached`           | 3, heap 1          |      9.16 |           6.1 (1%) | 1925.3, 5768.6, 7296.2        | 1600.0, 4768.5, 7179.1       | ok        |
+| `system/cached`             | 4, heap 1          |      6.78 |           6.1 (0%) | 1926.8, 5771.2, 7303.8        | 1663.9, 4769.4, 7177.9       | ok        |
+| `system/import_anon_t3`     | 3, heap 1          |    4.44 ⁵ |           6.1 (0%) | 1932.5, 5767.6, 7290.8        | 1665.3, 4984.6, 7180.9       | ok        |
+| `system/import_anon_t4`     | 4, heap 1          |    4.55 ⁵ |           6.1 (1%) | 1925.4, 5778.1, 7285.6        | 1666.2, 4977.5, 7196.5       | ok        |
+
+⁴ The same arm's checksum read was 86.6 to 91.5 GB/s in the workgroup sweep
+before the rounds; why it reads 68.3 inside them, against 88.5 for the same
+buffer kind in `device_local/staged`, is not explained. Its GEMVs match. ⁵ One
+fill: allocation and memcpy took 92 to 94 ms, the import 8.1 to 8.3 ms.
+
+Integrity: every checksum matched, every GEMV was bit-identical, and the 40 MiB
+round trip came back right 20 of 20.
+
+Two arms were skipped:
+
+- `device_local/direct`: the probe sizes it at three quarters of the window less
+  the 128 MiB ring, as on the Raphael iGPU under the AMD Windows driver, which
+  leaves 56 MiB, under the 64 MiB an arm needs. About 118 MiB of the window is
+  still free beside the ring; the arm was not measured.
+- `system/import_file`: both the read-only and the copy-on-write mapping failed
+  in `allocate_memory(import, type 3)` ("a device memory allocation has
+  failed"), and the foreign-pointer import failed in
+  `vkGetMemoryHostPointerPropertiesEXT`. Anonymous memory imports into types 3
+  and 4.
+
+What it means for plan 25 here:
+
+- **Placement:** system memory is read over PCIe at 6.1 GB/s against 68 to 89
+  GB/s from VRAM. The int8 GEMVs are 14.6 to 17.0 times slower and the f32 ones
+  1.3 to 1.9 times (the f32 GEMV reads only 7.8 to 11.2 GB/s even from VRAM, so
+  the bus costs it less). Not a placement for weights.
+- **Upload:** `direct` was not measured. The window is 0.24 GiB and today's
+  staging ring takes 128 MiB of it, so a `direct` buffer gets the rest at most,
+  about 118 MiB, less any `Staging` buffers. Today's ring fills at 5.03 GB/s;
+  moved to system memory (`device_local/staged`), 3.94. A production `direct` on
+  a card like this must check the window's room, as plan 25 says, and fall back
+  to `staged`.
+- **Zero copy:** no file mapping imports under this driver.
+
 ## What each arm needs to be a selectable path
 
-| Value                | Allocation                                                                                                                                                                                                  | Limits and refusals measured                                                                                                                                                                                                                                                                                                                            | Fallback                                                      |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `staged`             | the device-local buffer as today; the ring's slots pinned to a system-memory type                                                                                                                           | none here; the ring's slot size is `RING_SLOT_BYTES`                                                                                                                                                                                                                                                                                                    | none needed                                                   |
-| `direct`             | a device-local host-visible type, mapped; the CPU writes it                                                                                                                                                 | Resizable BAR: all of VRAM. Without it, and on the Raphael iGPU under the AMD Windows driver: a 256 MiB heap (under RADV the whole device-local heap), shared today with the staging ring and every `Staging` buffer. Never allocated past the heap's size (out of spec); checked against the heap's size and budget first                              | `staged`, per allocation, when the check says it does not fit |
-| `system` (allocated) | a host-visible type off the device-local heap, mapped                                                                                                                                                       | AMD Windows driver: heap 1, 15.78 GiB on this iGPU, half the device-local heap. RADV: heap 0, 5.24 GiB, half its 10.49 GiB device-local heap                                                                                                                                                                                                            | `device_local`                                                |
-| `system` (import)    | `VK_EXT_external_memory_host`; pointer and size aligned to `minImportedHostPointerAlignment` (4096 on every device measured); importable types 1 and 3 under the AMD Windows driver, type 5 only under RADV | a read-only file mapping (`Mmap::map`, what `infr-gguf` uses) is refused with `ERROR_INVALID_EXTERNAL_HANDLE` for both `HOST_ALLOCATION` and `HOST_MAPPED_FOREIGN_MEMORY`; a copy-on-write mapping (`map_copy`) imports under the AMD Windows driver, at 0.5 s per GiB; under RADV it is refused too (`allocate_memory(import, type 5)`: unknown error) | allocated `system` plus a memcpy                              |
+| Value                | Allocation                                                                                                                                                                                                                                          | Limits and refusals measured                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Fallback                                                      |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `staged`             | the device-local buffer as today; the ring's slots pinned to a system-memory type                                                                                                                                                                   | none here; the ring's slot size is `RING_SLOT_BYTES`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | none needed                                                   |
+| `direct`             | a device-local host-visible type, mapped; the CPU writes it                                                                                                                                                                                         | Resizable BAR: all of VRAM. Without it, and on the Raphael iGPU under the AMD Windows driver: a 256 MiB heap (under RADV and ANV the whole device-local heap), shared today with the staging ring and every `Staging` buffer; on the MX550 (no Resizable BAR) a 0.24 GiB window, 128 MiB of it taken by the staging ring. Never allocated past the heap's size (out of spec); checked against the heap's size and budget first                                                                                                                                                                                         | `staged`, per allocation, when the check says it does not fit |
+| `system` (allocated) | a host-visible type off the device-local heap, mapped                                                                                                                                                                                               | AMD Windows driver: heap 1, 15.78 GiB on this iGPU, half the device-local heap. RADV: heap 0, 5.24 GiB, half its 10.49 GiB device-local heap. ANV (Intel Xe1): none, every type is on the one device-local heap. NVIDIA MX550: heap 1, 11.48 GiB, read over PCIe                                                                                                                                                                                                                                                                                                                                                       | `device_local`                                                |
+| `system` (import)    | `VK_EXT_external_memory_host`; pointer and size aligned to `minImportedHostPointerAlignment` (4096 on every device measured); importable types 1 and 3 under the AMD Windows driver, type 5 only under RADV, 0 to 2 under ANV, 3 and 4 under NVIDIA | under the AMD Windows driver and RADV a read-only file mapping (`Mmap::map`, what `infr-gguf` uses) is refused with `ERROR_INVALID_EXTERNAL_HANDLE` for both `HOST_ALLOCATION` and `HOST_MAPPED_FOREIGN_MEMORY`; a copy-on-write mapping (`map_copy`) imports under the AMD Windows driver, at 0.5 s per GiB; under RADV it is refused too (`allocate_memory(import, type 5)`: unknown error). ANV accepts the read-only mapping and then loses the device at the next submit, so it must never be offered there; the copy-on-write mapping imports in 0.0 ms. NVIDIA refuses both (`allocate_memory(import, type 3)`) | allocated `system` plus a memcpy                              |
 
 ## Paging and budgets, per arm
 
@@ -325,7 +462,9 @@ budgets read.
 - **Other RADV integrated GPUs.** RADV on the Raphael was measured (above):
   there `system` ties device-local. That is one iGPU, so a RADV row for plan 25
   S4 rests on it alone.
-- Intel and NVIDIA integrated GPUs; a discrete card without Resizable BAR.
+- An NVIDIA integrated GPU, and Intel under the Windows driver or the `xe`
+  kernel driver. The Intel Xe1 under ANV (i915) and a discrete NVIDIA card
+  without Resizable BAR (the MX550) were measured above.
 - Whether importing a copy-on-write mapping pins private copies of its pages
   (doubling the model's memory) was not measured.
 

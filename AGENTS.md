@@ -186,9 +186,14 @@ conventions in use.
   script and a one-off experiment (`INFR_UMA_PROBE_MIB`, not `UMA_PROBE_MIB`). A
   temporary variable is still a name someone types and greps for. Only variables
   another tool owns keep their own names (`CARGO_*`, `OUT_DIR`, `RUSTC`, `HOME`,
-  `XDG_*`, `HF_HOME`, `HF_TOKEN`, `RAYON_NUM_THREADS`, `CI`). Before committing,
-  grep the change for `env::var`, `env_usize`, `env!` and `option_env!` and
-  check every name it adds.
+  `XDG_*`, `HF_HOME`, `HF_TOKEN`, `RAYON_NUM_THREADS`, `CI`). A runtime knob is
+  read through the config layer (`config/env.rs`, listed in `config::manifest`'s
+  `KEYS`); a test or probe knob read straight from the environment is listed in
+  `NOT_MIGRATED` with its reason and in the env-read guard's `FIXTURE_KEYS`
+  (`config/tests.rs`). Never route around those guards with an unprefixed name
+  or a name kept in a constant. Before committing, grep the change for
+  `env::var`, `env_usize`, `env!` and `option_env!` and check every name it
+  adds.
 - **Docs:** a backlog entry's id is `B-UPPER-KEBAB` with its date in the
   heading; a plan is `docs/plan/NN-kebab-name.md`, numbered in build order and
   listed in `docs/plan/00-index.md`.

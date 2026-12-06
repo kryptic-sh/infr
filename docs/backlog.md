@@ -86,6 +86,30 @@ entry it concerns and the line here is deleted.
   give it its own line ahead of the Bonsai items. Recommended: its own line
   after the rope items, since it is the widest CPU gap at depth.
 
+- **How much device memory should a small heap hold back?** On the MX550 (2 GiB)
+  the post-load re-clamp lowers Qwen3-0.6B `pp4096`'s prefill chunk to 128 rows,
+  which brings on the card's slow mode and runs at about 40% of `llama.cpp`
+  (`B-XE1-MX550-BEAT-LLAMA`, "MX550 `load@4k` re-measured"). The room is short
+  because `GUARD_HEADROOM` (`infr-vulkan`) and `POST_KV_DEVICE_RESERVE`
+  (`infr-llama` seam) each hold back a fixed 256 MiB, a quarter of this card
+  between them. Options:
+  - **(b) Size both reserves from the heap**, a fraction with a floor, each
+    fraction justified by what that reserve guards (driver allocations,
+    fragmentation, transient scratch). Verified by a run that fills a 2 GiB heap
+    to the new limit with no device loss or OOM on the MX550 and the Xe1, and
+    unchanged on large heaps. Gains context and taller chunks on small cards;
+    the risk is a mid-prefill OOM if a fraction is too thin.
+  - **(a) Keep the taller chunk when the shorter one buys only a few tokens.**
+    Clips or refuses the context the user asked for, to keep prefill speed.
+  - **(c) Drop `infr bench`'s `+16` context slack.** It has a reason: the
+    untimed warmup's 8-prompt, 2-gen turn runs through the same session
+    (`bench_vulkan`). Taking `max(16, …)` only for tiny shapes would keep that;
+    it does not fix this cell, which needs 4,097 tokens against a 512-row fit of
+    4,096.
+
+  Recommended (the orchestrator's): (b); not (a), since shrinking the chunk is
+  right when the requested context needs it; (c) only as a cleanup.
+
 ### Priority queue (owner, 2026-12-06)
 
 The highest-priority work, in this order; everything else below comes after it:
@@ -682,11 +706,8 @@ Qwen3-0.6B `Q4_K_M`, `Vulkan1`, release build of `45cc3a80`, `llama.cpp`
   ms/dispatch) was taken on this cell and very likely in the slow mode, where a
   heavy dispatch takes whole quanta; re-profile at `--ubatch 512` before acting
   on it.
-- **Decision owed (orchestrator or owner):** whether the re-clamp should keep
-  the taller chunk when the shorter one buys only a few tokens, and whether two
-  fixed 256 MiB reserves should scale with a small heap. Either would hand this
-  card 512-row chunks here; both are cross-hardware policy, so neither was
-  changed.
+- **Decision owed:** the reserves and the re-clamp, in "Owner decisions pending"
+  above.
 
 #### Profiled Next Optimization Slices (Ready to Pick Up Cold)
 
@@ -2702,6 +2723,12 @@ submits work to it when the model is resident.
   The same alternation then shows which of them, if any, removes the stall. The
   deep fill above is the quickest repro: it stalls within one process.
 
+- **infr walks into it at 128-row chunks (2026-12-07, driver 620.85.02):**
+  Qwen3-0.6B `-p 4096 -n 0` at the 128-row chunk the post-load re-clamp picks
+  was slow in 14 of 16 processes, and from about 3,300 to 3,600 prompt tokens on
+  at a pinned 128 rows; at 512 rows it never was. `llama-bench` at `-ub 128` hit
+  it in 1 of 3. So it is the card or driver, and the re-clamp lowering the chunk
+  is what reaches it (`B-XE1-MX550-BEAT-LLAMA`).
 - **`gemm.kq_fma_split_k`** was first written to avoid this. One slice stalls
   too, so it does not fix the slow mode. It landed anyway, default on
   everywhere, as the one-slice variant behind its parameter for hardware where

@@ -1580,6 +1580,32 @@ in `perf/devices/rx7900xtx-amdwin.md` (RX 7900 XTX) and
   and Intel Xe1 short turns / MX550 `B17 tg128` remaining ~2%
   (`B-XE1-MX550-BEAT-LLAMA` Slice 17).
 
+### B-UMA-PROBE-XE1-MX550 — plan 25 S0 on Intel and NVIDIA, parked mid-slice (2026-12-07)
+
+**Parked branch:** `park/uma-probe-xe1-mx550` (`b03c180c`), one commit on
+`3f5d49d4`, in `crates/infr-vulkan/src/uma_probe.rs` only.
+
+- **Defect it fixes in the probe:** Mesa ANV (26.3.1, i915) on the Intel Xe1
+  accepts a `VK_EXT_external_memory_host` import of a read-only file mapping
+  (`Mmap::map`, `HOST_ALLOCATION`), then loses the device at the first submit
+  that touches it. That ended the whole probe. Why ANV does this is not
+  verified. The branch runs that import on a throwaway backend first
+  (`read_only_import_reads`, disk pipeline cache off so a lost device cannot
+  poison the cache); a failed trial is recorded and the copy-on-write map is
+  tried instead.
+- **State:** light gate passed (`infr-vulkan` lib tests 366/366, clippy clean).
+  No review yet, no full gate. One run on the Xe1 (`Vulkan0`) passed with the
+  fix: the trial reported "the GPU device was lost", the copy-on-write import
+  worked (import took 0.0 ms: ANV imports lazily), every checksum and GEMV was
+  right and the 40 MiB round trip was wrong 0 of 20. That run started at a
+  1-minute load of 4.55 just after a system update, so its figures are not for
+  the docs.
+- **Left:** a fresh coder/reviewer loop on the branch; the probe on the Xe1 and
+  the MX550 (`Vulkan1`: Resizable BAR or a 256 MiB window, `direct` against
+  `staged`, where staging lands) under `agent-lock perf`; Intel and NVIDIA
+  sections in `docs/perf/vulkan-uma-memory.md` like the RADV ones, plan 25's S0
+  row, `B-UMA-PROBE-LEFT`; full gate; land on main.
+
 ### B-UMA-PROBE-LEFT — what the placement probe decides and leaves (2026-12-01)
 
 **Kind:** decision input for plan 25 (S3, S4, S5) and coverage gaps of its S0

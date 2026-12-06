@@ -45,6 +45,8 @@ The highest-priority work, in this order; everything else below comes after it:
 7. `B-AMDWIN-Q4K-GEMV` — the Q4_K decode GEMV's bandwidth under the AMD Windows
    driver (RX 7900 XTX, Raphael).
 8. `B-IMAGE-INPUT` — image input, starting with Gemma 4 E2B / E4B.
+9. `B-IMAGE-GENERATION` — image generation, Bonsai Image first.
+10. `B-MODEL-FORMATS` — formats beyond GGUF (safetensors, FP8, MLX, EXL3).
 
 In parallel, in its own worktree: the opt-in kernels for every math feature the
 capability probes detect (`B-NEXTGEN-VULKAN-CAPS` remaining ports, and
@@ -53,6 +55,19 @@ here, compile-checked and `spirv-val`-validated with gating and parity tests,
 off by default, and test and tune them on the real hardware later. Also a
 measurement of `gemv.bf16_dot` / `gemv.subgroup_rotate` on the RX 7900 XTX,
 which reports both.
+
+### B-IMAGE-GENERATION — image generation, diffusion pipelines first (owner, 2026-12-06)
+
+**The plan is `docs/plan/30-image-generation.md`.** llama.cpp generates no
+images (its generation stage is audio only, and the converters drop the image
+heads of Chameleon, Janus-Pro and SenseNova-U1), so each family's reference is
+its upstream implementation. The first target is Bonsai Image (Prism's ternary
+FLUX.2 Klein 4B: a Qwen3-4B text encoder, an MMDiT and a VAE, shipped as
+diffusers safetensors and MLX / gemlite packs, with no GGUF from Prism). Its
+ternary weights are per-128, which `PTQ1_0` / `PQ2_0` should hold losslessly
+(inferred from the layouts; the plan's S1 checks it). Formats come through plan
+31 (`B-MODEL-FORMATS`). Then the language models that emit images, Janus-Pro
+first, which runs on `llama`.
 
 ### B-QWEN38 — Qwen3.8 support (owner, 2026-12-06)
 
@@ -4541,7 +4556,13 @@ reference cache warm the first forced run may open within its lag. Not measured.
 - **Not checked:** GPU, Metal, the parallel generator and Windows for the
   logprobs paths (read only); the real-model tests run on the CPU backend.
 
-### B-SAFETENSORS-EXL3 — safetensors first, then EXL3; both need a plan and a dependency policy (2026-11-26)
+### B-MODEL-FORMATS — formats beyond GGUF: safetensors, FP8, MLX, EXL3 and more (2026-11-26, widened 2026-12-06)
+
+**The plan is `docs/plan/31-model-formats.md`** (owner, 2026-12-06: "we will
+need to add support for other formats as well"). It covers containers (Hugging
+Face and diffusers directories, MLX, EXL3) and encodings (FP8, NVFP4 / MXFP4,
+affine int, the Bonsai ternary packs). The 2026-11-26 decisions below still bind
+it.
 
 **Kind:** owner's decision of 2026-11-26; nothing started.
 

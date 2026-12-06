@@ -97,6 +97,7 @@ const NO_SCALE: &[ScaleSlot] = &[];
 const D_AT_0: &[ScaleSlot] = &[d_f16(0)];
 const D_AT_0_MIN_AT_2: &[ScaleSlot] = &[d_f16(0), min_f16(2)];
 const D_AT_80_MIN_AT_82: &[ScaleSlot] = &[d_f16(80), min_f16(82)];
+const D_AT_26: &[ScaleSlot] = &[d_f16(26)];
 const D_AT_52: &[ScaleSlot] = &[d_f16(52)];
 const D_AT_64: &[ScaleSlot] = &[d_f16(64)];
 const D_AT_108: &[ScaleSlot] = &[d_f16(108)];
@@ -290,6 +291,7 @@ pub const WEIGHT_QUANTS: &[DType] = &[
     DType::Iq4Xs,
     DType::Tq1_0,
     DType::Tq2_0,
+    DType::Ptq1_0,
     DType::Q2_0,
     DType::Pq2_0,
     DType::Mxfp4,
@@ -366,12 +368,15 @@ pub const fn block_spec(dtype: DType) -> BlockSpec {
         DType::Iq4Nl => spec!(32, 18, D_AT_0, "iq4_nl"),
         // block_iq4_xs: [half d][u16 scales_h][u8 scales_l[4]][u8 qs[128]]
         DType::Iq4Xs => spec!(256, 136, D_AT_0, "iq4_xs"),
-        // ── ternary quants (QK_K=256 for TQ*, 64 for Q2_0, 128 for PQ2_0); TQ* carry `d` at the
-        // block TAIL ──
+        // ── ternary quants (QK_K=256 for TQ*, 128 for PTQ1_0 and PQ2_0, 64 for Q2_0); the TQ1_0
+        // codec and TQ2_0 carry `d` at the block TAIL ──
         // block_tq1_0: [u8 qs[48]][u8 qh[4]][half d]
         DType::Tq1_0 => spec!(256, 54, D_AT_52, "tq1_0"),
         // block_tq2_0: [u8 qs[64]][half d]
         DType::Tq2_0 => spec!(256, 66, D_AT_64, "tq2_0"),
+        // block_ptq1_0 (Prism ML, 1.75 bpw): [u8 qs[24]][u8 qh[2]][half d], QK_PTQ1_0=128 —
+        // TQ1_0's codec
+        DType::Ptq1_0 => spec!(128, 28, D_AT_26, "ptq1_0"),
         // block_q2_0 (Bonsai ternary, 2.25 bpw): [half d][u8 qs[16]], QK2_0=64
         DType::Q2_0 => spec!(64, 18, D_AT_0, "q2_0"),
         // block_pq2_0 (Prism ML, 2.125 bpw): [half d][u8 qs[32]], QK_PQ2_0=128 — Q2_0's codec
@@ -457,7 +462,7 @@ mod tests {
         }
         assert_eq!(
             WEIGHT_QUANTS.len(),
-            25,
+            26,
             "WEIGHT_QUANTS changed size — update the harness sweeps and this count deliberately"
         );
         // No duplicates.
@@ -541,6 +546,7 @@ mod tests {
                 2 + QK_K / 64 + (QK_K - 4 * QK_K / 64) / 5,
             ),
             (DType::Tq2_0, QK_K, 2 + QK_K / 4),
+            (DType::Ptq1_0, 128, 2 + 128 / 64 + (128 - 4 * 128 / 64) / 5),
             (DType::Q2_0, 64, 2 + 64 / 4),
             (DType::Pq2_0, 128, 2 + 128 / 4),
             (DType::Mxfp4, 32, 1 + 32 / 2),

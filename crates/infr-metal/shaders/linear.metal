@@ -550,42 +550,47 @@ inline float ue4m3_to_fp32_msl(uint x) {
 // Base-3 place values for the TQ1_0 5-digits-per-byte packing (llama.cpp pow3).
 constant uint kpow3_tq1[6] = {1u, 3u, 9u, 27u, 81u, 243u};
 
-// NATIVE TQ1_0 block (54 B / 256 elems): [48 B qs][4 B qh][f16 d] — ternary base-3, 5 digits per
-// byte. digit = (((byte * pow3[n]) & 0xFF) * 3) >> 8, in {0,1,2}; value = d * (digit - 1). Three
-// element segments (mirroring the CPU scalar exactly):
-//   * elems 0..160  : qs[0..32], 5 passes → element n*32 + m, source byte qs[m], pass n = g/32
-//   * elems 160..240: qs[32..48], 5 passes → element 160 + n*16 + m, source qs[32+m], n = g'/16
-//   * elems 240..256: qh[0..4], 4 passes → element 240 + n*4 + j, source qh[j], n = g''/4
-// The 256-elem block spans SIXTEEN DEC16 chunks (bi & 15 picks the chunk, bi >> 4 the block); each
+// The TQ1_0 codec on QK-element blocks: NATIVE TQ1_0 (QK = 256, 54 B) and Prism ML's PTQ1_0
+// (QK = 128, 28 B). Block: [3·QK/16 B qs][QK/64 B qh][f16 d] — ternary base-3, 5 digits per qs
+// byte and 4 per qh byte. digit = (((byte * pow3[n]) & 0xFF) * 3) >> 8, in {0,1,2}; value =
+// d * (digit - 1). Three element segments (mirroring the CPU scalar exactly):
+//   * elems 0..5·QK/8: the first QK/8 qs bytes, 5 passes → element n·(QK/8) + m
+//   * the next 5·QK/16: the next QK/16 qs bytes, 5 passes → element 5·QK/8 + n·(QK/16) + m
+//   * the last QK/16: the qh bytes, 4 passes → element 15·QK/16 + n·(QK/64) + j
+// A block spans QK/16 DEC16 chunks (bi % (QK/16) picks the chunk, bi / (QK/16) the block); each
 // element's (segment, pass, source-byte) is recovered from its global-in-block index. The u8
-// wrapping-multiply (`& 0xFF`) mirrors the CPU `wrapping_mul`. Bit-for-bit dequantize_row_tq1_0 /
-// vec_dot_tq1_0_scalar.
-#define DEC16_TQ1_0(wk)                                                                           \
-    device const uchar* blk = codes + (ulong)(bi >> 4) * 54ul;                                    \
-    device const uchar* qs = blk;                                                                 \
-    device const uchar* qh = blk + 48u;                                                           \
-    float d = (float)as_type<half>((ushort)(blk[52] | ((ushort)blk[53] << 8)));                   \
-    uint g0 = (bi & 15u) * 16u;                                                                    \
-    for (uint e = 0; e < 16u; e++) {                                                              \
-        uint g = g0 + e;                                                                          \
-        uint n;                                                                                   \
-        uint bt;                                                                                  \
-        if (g < 160u) {                                                                           \
-            n = g >> 5;                                                                           \
-            bt = (uint)qs[g & 31u];                                                               \
-        } else if (g < 240u) {                                                                    \
-            uint g2 = g - 160u;                                                                   \
-            n = g2 >> 4;                                                                          \
-            bt = (uint)qs[32u + (g2 & 15u)];                                                      \
-        } else {                                                                                  \
-            uint g3 = g - 240u;                                                                   \
-            n = g3 >> 2;                                                                          \
-            bt = (uint)qh[g3 & 3u];                                                               \
-        }                                                                                         \
-        uint prod = (bt * kpow3_tq1[n]) & 0xFFu;                                                  \
-        uint digit = (prod * 3u) >> 8u;                                                           \
-        wk[e] = d * ((float)digit - 1.0f);                                                        \
+// wrapping-multiply (`& 0xFF`) mirrors the CPU `wrapping_mul`. Bit-for-bit the dequant
+// (dequantize_row_tq1_0 / the fork's dequantize_row_ptq1_0).
+#define TQ1_DOFF(QK) ((QK) / 8u + (QK) / 16u + (QK) / 64u)
+#define DEC16_TQ1_0_CODEC(wk, QK)                                                                  \
+    device const uchar* blk = codes + (ulong)(bi / ((QK) / 16u)) * (ulong)(TQ1_DOFF(QK) + 2u);     \
+    device const uchar* qs = blk;                                                                  \
+    device const uchar* qh = blk + (QK) / 8u + (QK) / 16u;                                         \
+    device const uchar* dp = blk + TQ1_DOFF(QK);                                                   \
+    float d = (float)as_type<half>((ushort)(dp[0] | ((ushort)dp[1] << 8)));                        \
+    uint g0 = (bi % ((QK) / 16u)) * 16u;                                                           \
+    for (uint e = 0; e < 16u; e++) {                                                               \
+        uint g = g0 + e;                                                                           \
+        uint n;                                                                                    \
+        uint bt;                                                                                   \
+        if (g < 5u * ((QK) / 8u)) {                                                                \
+            n = g / ((QK) / 8u);                                                                   \
+            bt = (uint)qs[g % ((QK) / 8u)];                                                        \
+        } else if (g < 5u * ((QK) / 8u + (QK) / 16u)) {                                            \
+            uint g2 = g - 5u * ((QK) / 8u);                                                        \
+            n = g2 / ((QK) / 16u);                                                                 \
+            bt = (uint)qs[(QK) / 8u + g2 % ((QK) / 16u)];                                          \
+        } else {                                                                                   \
+            uint g3 = g - 5u * ((QK) / 8u + (QK) / 16u);                                           \
+            n = g3 / ((QK) / 64u);                                                                 \
+            bt = (uint)qh[g3 % ((QK) / 64u)];                                                      \
+        }                                                                                          \
+        uint prod = (bt * kpow3_tq1[n]) & 0xFFu;                                                   \
+        uint digit = (prod * 3u) >> 8u;                                                            \
+        wk[e] = d * ((float)digit - 1.0f);                                                         \
     }
+#define DEC16_TQ1_0(wk) DEC16_TQ1_0_CODEC(wk, 256u)
+#define DEC16_PTQ1_0(wk) DEC16_TQ1_0_CODEC(wk, 128u)
 
 // NATIVE IQ2_XXS block (66 B / 256 elems): [f16 d][64 B qs]. 2.06 bpw. 8 sub-blocks of 32 elems;
 // each sub-block's 8 qs bytes are aux0 (four 8-bit grid indices into IQ2XXS_GRID[256]) + aux1

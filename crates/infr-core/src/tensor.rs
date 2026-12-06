@@ -35,6 +35,10 @@ pub enum DType {
     // ternary quants
     Tq1_0,
     Tq2_0,
+    /// Prism ML's `TQ1_0` at group size 128 (ggml type id 143, not in upstream llama.cpp): the same
+    /// base-3 trit packing as [`DType::Tq1_0`] on 128-element blocks, 28 B = 24 B of 5-trit bytes,
+    /// 2 B of 4-trit bytes and the f16 `d` at the tail (1.75 bpw).
+    Ptq1_0,
     /// BitNet i2_s (microsoft/BitNet, ggml type 36): ternary {-1,0,+1} weights packed 2 bits per
     /// element (4/byte) with ONE per-TENSOR f32 scale stored after the packed codes (NOT a per-block
     /// scale). Element `e` (natural row-major order) lives in byte `(e/128)*32 + (e%128)%32`, bit
@@ -87,6 +91,7 @@ impl DType {
                 | DType::Iq4Xs
                 | DType::Tq1_0
                 | DType::Tq2_0
+                | DType::Ptq1_0
                 | DType::Q2_0
                 | DType::Pq2_0
                 | DType::Mxfp4

@@ -405,17 +405,17 @@ fn synth_tq2_0(n_elem: usize, seed: u32) -> Vec<u8> {
     out
 }
 
-// Well-formed TQ1_0 blocks (54 B / 256 elems: [48 B qs][4 B qh][f16 d]) — ternary base-3, 5 digits
-// per byte, value = d*(digit - 1). Any qs/qh payload decodes to finite digits in {0,1,2}; only d
+// Well-formed blocks of the TQ1_0 codec on `qk`-element blocks (`[3·qk/16 B qs][qk/64 B qh][f16
+// d]`): TQ1_0 is `qk = 256` (54 B), PTQ1_0 `qk = 128` (28 B, Prism ML). Ternary base-3, 5 digits
+// per qs byte, value = d*(digit - 1). Any qs/qh payload decodes to finite digits in {0,1,2}; only d
 // must be a sane f16. Parity exercises the fiddly base-3 element→byte mapping against dequant.
-fn synth_tq1_0(n_elem: usize, seed: u32) -> Vec<u8> {
-    assert_eq!(n_elem % 256, 0, "TQ1_0 blocks are 256 elems");
+fn synth_tq1_0_codec(qk: usize, n_elem: usize, seed: u32) -> Vec<u8> {
+    assert_eq!(n_elem % qk, 0, "the blocks are {qk} elems");
+    let codes = 3 * qk / 16 + qk / 64;
     let mut out = Vec::new();
-    for blk_i in 0..(n_elem / 256) {
-        let mut blk = vec![0u8; 54];
-        blk[0..52].copy_from_slice(&lcg_bytes(seed ^ blk_i as u32, 52)); // qs[48] + qh[4]
-        blk[52..54].copy_from_slice(&half::f16::from_f32(0.05).to_le_bytes()); // d
-        out.extend_from_slice(&blk);
+    for blk_i in 0..(n_elem / qk) {
+        out.extend_from_slice(&lcg_bytes(seed ^ blk_i as u32, codes)); // qs + qh
+        out.extend_from_slice(&half::f16::from_f32(0.05).to_le_bytes()); // d
     }
     out
 }
@@ -1452,7 +1452,13 @@ fn linear_add_fusion_tq2_0_parity() {
 #[ignore = "requires a Metal GPU"]
 fn linear_tq1_0_gemv_matches_dequant_reference() {
     let (m, in_f, out_f) = (1usize, 256usize, 94usize);
-    check_quant_linear_parity(DType::Tq1_0, synth_tq1_0(out_f * in_f, 148), m, in_f, out_f);
+    check_quant_linear_parity(
+        DType::Tq1_0,
+        synth_tq1_0_codec(256, out_f * in_f, 148),
+        m,
+        in_f,
+        out_f,
+    );
 }
 
 #[test]
@@ -1461,7 +1467,7 @@ fn linear_tq1_0_gemm_matches_dequant_reference() {
     let (m, in_f, out_f) = (18usize, 256usize, 96usize);
     check_quant_linear_parity_impl(
         DType::Tq1_0,
-        synth_tq1_0(out_f * in_f, 149),
+        synth_tq1_0_codec(256, out_f * in_f, 149),
         m,
         in_f,
         out_f,
@@ -1476,7 +1482,7 @@ fn linear_tq1_0_coop_gemm_matches_dequant_reference() {
     let (m, in_f, out_f) = (40usize, 512usize, 128usize);
     check_quant_linear_parity_impl(
         DType::Tq1_0,
-        synth_tq1_0(out_f * in_f, 150),
+        synth_tq1_0_codec(256, out_f * in_f, 150),
         m,
         in_f,
         out_f,
@@ -1489,7 +1495,70 @@ fn linear_tq1_0_coop_gemm_matches_dequant_reference() {
 #[ignore = "requires a Metal GPU"]
 fn linear_add_fusion_tq1_0_parity() {
     let (in_f, out_f) = (512usize, 384usize);
-    check_linear_add_fusion(DType::Tq1_0, synth_tq1_0(out_f * in_f, 151), in_f, out_f);
+    check_linear_add_fusion(
+        DType::Tq1_0,
+        synth_tq1_0_codec(256, out_f * in_f, 151),
+        in_f,
+        out_f,
+    );
+}
+
+// PTQ1_0 (Prism ML): TQ1_0's codec on 128-element blocks (28 B), through the same DEC16 decode
+// with the block size as its parameter. in_f is whole 128-element blocks and, past the first test,
+// not a multiple of 256, so a decode keyed to TQ1_0's 256 shows. Same coverage set as TQ1_0.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_ptq1_0_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 384usize, 94usize);
+    check_quant_linear_parity(
+        DType::Ptq1_0,
+        synth_tq1_0_codec(128, out_f * in_f, 160),
+        m,
+        in_f,
+        out_f,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_ptq1_0_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 384usize, 96usize);
+    check_quant_linear_parity_impl(
+        DType::Ptq1_0,
+        synth_tq1_0_codec(128, out_f * in_f, 161),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_ptq1_0_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 640usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Ptq1_0,
+        synth_tq1_0_codec(128, out_f * in_f, 162),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_ptq1_0_parity() {
+    let (in_f, out_f) = (640usize, 384usize);
+    check_linear_add_fusion(
+        DType::Ptq1_0,
+        synth_tq1_0_codec(128, out_f * in_f, 163),
+        in_f,
+        out_f,
+    );
 }
 
 // Native Q8_0 half-fragment GEMM (m=18 → the hmm route; out_f % 64 != 0 keeps cmm out).

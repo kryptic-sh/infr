@@ -303,6 +303,12 @@ fn x86_families() -> Vec<Family> {
             Batch32(tiered_fns!(vec_dot_q2_0_batch, 128)),
         ),
         (
+            "ptq1_0",
+            DType::Ptq1_0,
+            none,
+            Batch32([vec_dot_ptq1_0_batch, vec_dot_ptq1_0_batch]),
+        ),
+        (
             "iq4nl_32",
             DType::Iq4Nl,
             v,

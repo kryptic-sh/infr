@@ -1472,6 +1472,18 @@ comparison passes but the greedy check stops on the session's cached prefix
 after a chained generation (`B-BONSAI2-CHAINED-TAIL` in the backlog, which the
 group-64 `Q2_0` file shows too). No planted bug was run against this row.
 
+**Ternary-Bonsai-2-2B's `PTQ1_0` row was set the same day** (plan 28 S4), Float
+alone for the same reason, from the same runs on the same devices. The
+checkpoint is ternary at group 128, so the `PTQ1_0` file holds the `PQ2_0`
+file's weights: compared on 2026-12-06, every quantized tensor of the two files
+decodes (the fork's `to_float`) to the same f32 bits and every f32 tensor is
+byte-identical. And the float kernels accumulate the decoded values alike: the
+RX 7900 XTX gave the `PQ2_0` row's worst values to the last digit (KL 7.731e-6,
+`gpu`, prompt 2, prefill) and the integrated GPU at most 2.6e-7 again, so the
+row is the `PQ2_0` row. `gpu_seam_tolerance_bonsai2_ptq1_0` passes on the
+integrated GPU and fails its greedy check on the RX 7900 XTX the way the `PQ2_0`
+file's does (`B-BONSAI2-CHAINED-TAIL`). No planted bug was run against this row.
+
 For every row but Qwen3-0.6B's, gemma-3's, the synthetic MoE's and
 Ternary-Bonsai-2-2B's (one planted bug, above), the gap is unmeasured: the
 tolerances are set from legitimate runs only.

@@ -49,11 +49,11 @@ use kernels::{
     gated_act_row, vec_dot_hi, vec_dot_iq1m_batch, vec_dot_iq1s_batch, vec_dot_iq2s_batch,
     vec_dot_iq2xs_batch, vec_dot_iq2xxs_batch, vec_dot_iq3s_batch, vec_dot_iq3xxs_batch,
     vec_dot_iq4nl_32_batch, vec_dot_iq4xs_batch, vec_dot_mxfp4_32_batch, vec_dot_nvfp4_batch,
-    vec_dot_q2_0_batch, vec_dot_q2k_batch, vec_dot_q3k_batch, vec_dot_q4_0_32_batch,
-    vec_dot_q4_1_32_batch, vec_dot_q4k_batch, vec_dot_q4k_batch2, vec_dot_q4k_batch8,
-    vec_dot_q5_0_32_batch, vec_dot_q5_1_32_batch, vec_dot_q5k_batch, vec_dot_q6k_batch,
-    vec_dot_q8_0_32_batch, vec_dot_q8_0_batch, vec_dot_q8_any, vec_dot_tq1_0_batch,
-    vec_dot_tq2_0_batch, Dots, HiBatch,
+    vec_dot_ptq1_0_batch, vec_dot_q2_0_batch, vec_dot_q2k_batch, vec_dot_q3k_batch,
+    vec_dot_q4_0_32_batch, vec_dot_q4_1_32_batch, vec_dot_q4k_batch, vec_dot_q4k_batch2,
+    vec_dot_q4k_batch8, vec_dot_q5_0_32_batch, vec_dot_q5_1_32_batch, vec_dot_q5k_batch,
+    vec_dot_q6k_batch, vec_dot_q8_0_32_batch, vec_dot_q8_0_batch, vec_dot_q8_any,
+    vec_dot_tq1_0_batch, vec_dot_tq2_0_batch, Dots, HiBatch,
 };
 use moe::{expert_acts_kind, expert_gemm_range, ActsKind, ExpertActs};
 use quant::{quantize_q8, quantize_q8_32, Q8x32, Q8};
@@ -1063,9 +1063,9 @@ type Blk32Batch = fn(&[u8], &[Q8x32], usize, &mut [f32]);
 
 /// The [`Q8x32`]-activation batch kernel an `Op::Linear` of `dt` over `in_f` inputs takes, at one
 /// row and at several, or `None` when it takes the 256-superblock [`Q8`] or a float route: the
-/// native-32-block formats (64-block for Q2_0 and NVFP4, 128-block for PQ2_0, whose blocks span
-/// several activation blocks) on an `in_f` of whole blocks, and Q8_0 when `q8_0_blk32` says its
-/// `in_f` is not a multiple of 256.
+/// native-32-block formats (64-block for Q2_0 and NVFP4, 128-block for PQ2_0 and PTQ1_0, whose
+/// blocks span several activation blocks) on an `in_f` of whole blocks, and Q8_0 when `q8_0_blk32`
+/// says its `in_f` is not a multiple of 256.
 fn blk32_batch<const CAP: bool>(dt: DType, in_f: usize, q8_0_blk32: bool) -> Option<Blk32Batch> {
     let (blk32, blk64, blk128) = (
         in_f.is_multiple_of(32),
@@ -1082,6 +1082,7 @@ fn blk32_batch<const CAP: bool>(dt: DType, in_f: usize, q8_0_blk32: bool) -> Opt
         DType::Mxfp4 if blk32 => vec_dot_mxfp4_32_batch::<CAP>,
         DType::Q2_0 if blk64 => vec_dot_q2_0_batch::<CAP, 64>,
         DType::Pq2_0 if blk128 => vec_dot_q2_0_batch::<CAP, 128>,
+        DType::Ptq1_0 if blk128 => vec_dot_ptq1_0_batch,
         DType::Nvfp4 if blk64 => vec_dot_nvfp4_batch::<CAP>,
         _ => return None,
     })
@@ -6470,6 +6471,7 @@ mod tests {
                 DType::Mxfp4,
                 DType::Q2_0,
                 DType::Pq2_0,
+                DType::Ptq1_0,
                 DType::Nvfp4,
             ]
             .map(|d| (d, 512)),

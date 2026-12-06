@@ -740,14 +740,29 @@ float dq(uint g) {
 #endif
 
 #if defined(FMT_TQ1_0)
-// TQ1_0: [u8 qs[48]][u8 qh[4]][f16 d] = 54 bytes, 256 elements. Ternary via pow-3.
+// The TQ1_0 codec on TQ1_0_QK-element blocks: TQ1_0 is 256 (54 B), Prism ML's PTQ1_0 is 128
+// (28 B; its builds pass -DTQ1_0_QK=128u). Block: [u8 qs[3·QK/16]][u8 qh[QK/64]][f16 d], ternary
+// via pow-3: digit n of byte b is ((b·3^n mod 256)·3) >> 8, y = (digit - 1) * d. qs is two runs,
+// of QK/8 bytes then QK/16 (TQ1_0: 32 + 16; PTQ1_0: 16 + 8), digit n of a run's byte m at
+// n·(run length) + m; then qh, digit n of byte h at 15·QK/16 + n·(QK/64) + h.
+#ifndef TQ1_0_QK
+#define TQ1_0_QK 256u
+#endif
+#define TQ1_0_C1 (TQ1_0_QK / 8u)
+#define TQ1_0_C2 (TQ1_0_QK / 16u)
+#define TQ1_0_QH (TQ1_0_QK / 64u)
+#define TQ1_0_DOFF (TQ1_0_C1 + TQ1_0_C2 + TQ1_0_QH)
 float dq(uint g) {
-    uint p = g % 256u; uint bd = (g / 256u) * 54u;
-    float d = f16tof32(ru16(bd + 52u));
+    uint p = g % TQ1_0_QK; uint bd = (g / TQ1_0_QK) * (TQ1_0_DOFF + 2u);
+    float d = f16tof32(ru16(bd + TQ1_0_DOFF));
     uint src; uint n;
-    if (p < 160u) { n = p / 32u; src = rb(bd + (p % 32u)); }
-    else if (p < 240u) { uint pp = p - 160u; n = pp / 16u; src = rb(bd + 32u + (pp % 16u)); }
-    else { uint pp = p - 240u; n = pp / 4u; src = rb(bd + 48u + (pp % 4u)); }
+    if (p < 5u * TQ1_0_C1) { n = p / TQ1_0_C1; src = rb(bd + (p % TQ1_0_C1)); }
+    else if (p < 5u * (TQ1_0_C1 + TQ1_0_C2)) {
+        uint pp = p - 5u * TQ1_0_C1; n = pp / TQ1_0_C2; src = rb(bd + TQ1_0_C1 + (pp % TQ1_0_C2));
+    } else {
+        uint pp = p - 5u * (TQ1_0_C1 + TQ1_0_C2); n = pp / TQ1_0_QH;
+        src = rb(bd + TQ1_0_C1 + TQ1_0_C2 + (pp % TQ1_0_QH));
+    }
     uint q = (src * POW3[n]) & 0xFFu;
     uint xi = (q * 3u) >> 8u;
     return float(int(xi) - 1) * d;

@@ -1,6 +1,6 @@
 # 28 — Bonsai: everything the Prism fork runs
 
-**Status:** in progress: S1, S2a, S2b and S3 done. Owner's priority, after
+**Status:** in progress: S1, S2a, S2b, S3 and S4 done. Owner's priority, after
 `B-TUNABLE-KERNEL-SHAPES` (see `../backlog.md`, "Priority queue"). Closes
 `B-BONSAI-FULL-SUPPORT`; the speed work that follows is `B-BONSAI-CPU-OPT` and
 `B-BONSAI-GPU-OPT`.
@@ -16,7 +16,6 @@ been run against a real Bonsai 2 file yet.
 
 - **Weight formats:**
   - `Q1_0` (41, also upstream; 128 elements in 18 B, one sign bit each, `±d`).
-  - `PTQ1_0` (143; base-3 trits on 128-element blocks, 28 B, scale at the tail).
   - `PQ1_0` (144; `Q1_0`'s codec on 64-element blocks, 10 B, for input widths
     that are a multiple of 64 but not 128).
   - Layouts are in the fork's `ggml/src/ggml-common.h`, dequants in
@@ -145,8 +144,29 @@ blocks.
    and `gpu_seam_tolerance_bonsai2_pq2_0`, which passes on the integrated GPU
    and, on the RX 7900 XTX, fails its greedy check on a seam defect the `Q2_0`
    file shares (`B-BONSAI2-CHAINED-TAIL`).
-6. **S4 — `PTQ1_0`.** `TQ1_0`'s trit packing on 128-element blocks, with the
-   scale at offset 26.
+6. **S4 — `PTQ1_0`. Done.** `DType::Ptq1_0` (ggml type id 143) runs on `TQ1_0`'s
+   code with the block size as a parameter: `dequant_block`, the CPU row
+   expansion `tq1_0_expand_row::<QK>`, the Vulkan decode in `native_decode.glsl`
+   at `TQ1_0_QK = 128` (dense GEMV, coopmat GEMM, the id / multi-slot / paged
+   expert GEMVs and the embedding gather; `TQ1_0` has no multi-row GEMV or int8
+   tier, so neither has `PTQ1_0`), and Metal's `DEC16_TQ1_0_CODEC` (GEMV,
+   row-tiled and cooperative GEMMs, embedding gather; compile- and run-checked
+   by Metal CI only). The CPU dot is new, `vec_dot_ptq1_0_batch`, on the
+   32-element int8 activation as the fork pairs it with `Q8_0`; scalar only, as
+   `TQ1_0`'s are. `ptq1_0_real_blocks_match_the_prism_fork` holds ten blocks of
+   Ternary-Bonsai-2-2B-PTQ1_0 to the fork's own `to_float`, bit for bit; every
+   quantized tensor of the file decodes (the fork's `to_float`) to the same f32
+   bits as the `PQ2_0` file's, and every f32 tensor is byte-identical, since the
+   checkpoint is ternary at group 128. Against the fork's logits on the S3
+   prompt: the same top-5 ids on both, probability cosine 0.99959 and max
+   |Δlogit| 0.097 on the CPU (fork CPU; top-1 differs there, a near tie: the top
+   two ids are 0.02 apart in infr and 0.05 in the fork, in swapped order),
+   0.99990 and 0.094 on Vulkan (RX 7900 XTX, fork Vulkan; 0.99971 and 0.071
+   against the fork's CPU). A Float tolerance row
+   (`Ternary-Bonsai-2-2B-PTQ1_0.gguf`, the `PQ2_0` row's values: the two files'
+   weights are the same, and so were both GPUs' worst values) and
+   `gpu_seam_tolerance_bonsai2_ptq1_0`, which passes on the integrated GPU and
+   fails on the RX 7900 XTX as the `PQ2_0` one does (`B-BONSAI2-CHAINED-TAIL`).
 7. **S5 — `Q1_0` and `PQ1_0`,** once a 1-bit Bonsai file to test with is found.
 8. **S6 — `PQ2_0M` KV cache,** as a KV data type beside f16 / q8.
 9. **S7, optional and each its own decision:** MTP draft head, K-cache

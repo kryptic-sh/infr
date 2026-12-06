@@ -426,6 +426,19 @@ pub const TABLE: &[Entry] = &[
         t(1.6e-5, 1.6e-6, 0.99998, 9.6e-4, 0.25, 1),
         t(1.6e-5, 1.6e-6, 0.99998, 9.6e-4, 0.25, 1),
     ),
+    // The same model's `PTQ1_0` file, Float alone for the same reason (no int8 tier takes
+    // `PTQ1_0`). Its weights are the `PQ2_0` file's: every quantized tensor of the two files
+    // decodes (the fork's `to_float`) to the same f32 bits and every f32 tensor is byte-identical
+    // (checked 2026-12-06), the checkpoint being ternary at group 128, which both formats hold
+    // exactly. The float kernels accumulate the decoded values alike, so `measure_gpu_tolerance` on
+    // 2026-12-06 (same setup as the row above) gave the RX 7900 XTX the `PQ2_0` file's worst values
+    // to the last digit, and the row is that one.
+    row(
+        "Ternary-Bonsai-2-2B-PTQ1_0.gguf",
+        Float,
+        t(1.6e-5, 1.6e-6, 0.99998, 9.6e-4, 0.25, 1),
+        t(1.6e-5, 1.6e-6, 0.99998, 9.6e-4, 0.25, 1),
+    ),
     row(
         "synthetic-f16",
         Float,

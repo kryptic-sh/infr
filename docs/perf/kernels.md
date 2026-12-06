@@ -12,7 +12,7 @@ streams more bytes and wastes the format's compression on the hot path.
 Vulkan op-parity suites, Metal `crates/infr-metal/tests/parity.rs` (numerically
 validated on real Metal hardware in CI's `test-macos` job).
 
-## Coverage — all 24 weight quant formats are native on all three backends
+## Coverage — every weight quant format is native on all three backends
 
 | Format    | CPU | Vulkan | Metal | Kind                       |
 | --------- | :-: | :----: | :---: | -------------------------- |
@@ -38,11 +38,14 @@ validated on real Metal hardware in CI's `test-macos` job).
 | `TQ1_0`   | ✅  |   ✅   |  ✅   | ternary, base-3 packed     |
 | `TQ2_0`   | ✅  |   ✅   |  ✅   | ternary, 2-bit             |
 | `Q2_0`    | ✅  |   ✅   |  ✅   | Bonsai ternary, 64-block   |
+| `PQ2_0`   | ✅  |   ✅   |  ✅   | `Q2_0`'s codec, 128-block  |
+| `PTQ1_0`  | ✅  |   ✅   |  ✅   | `TQ1_0`'s codec, 128-block |
 | `MXFP4`   | ✅  |   ✅   |  ✅   | fp4 + E8M0 scale (gpt-oss) |
 | `NVFP4`   | ✅  |   ✅   |  ✅   | fp4 + per-16 UE4M3 scale   |
 
-**24/24 native on every backend. No weight quant falls back to dequant→float on
-any backend.** Floats (`F16` / `F32` / `Bf16`) are native everywhere too.
+**Every format above is native on every backend. No weight quant falls back to
+dequant→float on any backend.** Floats (`F16` / `F32` / `Bf16`) are native
+everywhere too.
 
 ## Not weight-linear kernels (correctly excluded)
 

@@ -1,7 +1,7 @@
 //! GPU↔host parity for the NEWLY covered MoE id-GEMV dtypes (the dense-parity extension of the
-//! expert-kernel floor): fp4 (MXFP4/NVFP4), ternary (TQ1_0/TQ2_0, Q2_0/PQ2_0), the grid i-quants
-//! (IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S), and the float banks (BF16/F16/F32). Each
-//! dtype is proven on all FOUR kernel shapes — `linear_native_id` (single-slot),
+//! expert-kernel floor): fp4 (MXFP4/NVFP4), ternary (TQ1_0/PTQ1_0/TQ2_0, Q2_0/PQ2_0), the grid
+//! i-quants (IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S), and the float banks (BF16/F16/F32).
+//! Each dtype is proven on all FOUR kernel shapes — `linear_native_id` (single-slot),
 //! `linear_native_id_multi` (all-slots-in-one-dispatch), and both `_paged` twins under eviction
 //! churn (more distinct experts than pager slots, mirroring `pager_gemv_parity.rs`).
 //!
@@ -41,6 +41,7 @@ fn block_geom(dt: DType) -> (usize, usize) {
         DType::Mxfp4 => (32, 17),
         DType::Nvfp4 => (64, 36),
         DType::Tq1_0 => (256, 54),
+        DType::Ptq1_0 => (128, 28),
         DType::Tq2_0 => (256, 66),
         DType::Q2_0 => (64, 18),
         DType::Pq2_0 => (128, 34),
@@ -74,6 +75,7 @@ fn synth_block(dt: DType, rng: &mut Rng) -> Vec<u8> {
         }
         // trailing f16 d
         DType::Tq1_0 => b[52..54].copy_from_slice(&d16),
+        DType::Ptq1_0 => b[26..28].copy_from_slice(&d16),
         DType::Tq2_0 => b[64..66].copy_from_slice(&d16),
         // leading f16 d (Bonsai ternary; 2-bit codes cover their full {0,1,2,3} range)
         DType::Q2_0 | DType::Pq2_0 => b[0..2].copy_from_slice(&d16),
@@ -166,6 +168,7 @@ const NEW_DTYPES: &[DType] = &[
     DType::Nvfp4,
     DType::Tq1_0,
     DType::Tq2_0,
+    DType::Ptq1_0,
     DType::Q2_0,
     DType::Pq2_0,
     DType::Iq2Xxs,

@@ -272,8 +272,8 @@ what the fork has and infr does not, in slices.
 
 - **Formats infr does not recognise at all** (no `DType` in `infr_core::tensor`,
   no mapping in `infr-gguf`'s type table, read 2026-12-06): `Q1_0` (41, also
-  upstream), `PTQ1_0` (143), `PQ1_0` (144) and the KV-only `PQ2_0M` (145). A
-  file in any of them is refused on load.
+  upstream), `PQ1_0` (144) and the KV-only `PQ2_0M` (145). A file in any of them
+  is refused on load.
 - **`prism.hadamard` beyond plan 28 S2b** (S2a and S2b run it on `qwen35`, with
   tolerance rows for Ternary-Bonsai-2-2B and the `Op::Hadamard` butterfly):
   - **Metal never ran it.** `hadamard_f32` (`elementwise_norms.metal`) was
@@ -354,7 +354,9 @@ allows a chain of 1 and so decodes per token, the same test passes. The group-64
 `Q2_0` file of the same model fails the same way on the XTX (a probe row, not
 committed:
 `gpu prompt 1 greedy, chained: ... reused 33 of 46 tokens and fed 13`), so the
-format is not the cause.
+format is not the cause. `gpu_seam_tolerance_bonsai2_ptq1_0` (plan 28 S4) fails
+on the XTX with the same message as the `PQ2_0` test and passes on the
+integrated GPU.
 
 - **What it says:** after a chained generation the session's resident prefix
   ends at the prompt's last batch-prefilled row (`prompt - 1` tokens) instead of
@@ -420,6 +422,12 @@ reading only; no file with such a tensor was built or loaded.**
   minutes in infr's first rep (the tg arm prefills the depth as its prompt, and
   CPU prefill at depth is unmeasured).
 
+- **`PTQ1_0` (plan 28 S4, 2026-12-06) has a scalar kernel only:**
+  `vec_dot_ptq1_0_batch` (the `Q8x32` activation, as the fork pairs it with
+  `Q8_0`) expands each row through `tq1_0_expand_row::<128>` into a fresh `Vec`
+  per row and runs plain `i32` dots, at one row and at several; it has no SIMD
+  tier, as `TQ1_0`'s kernels have none. Not measured: no `PTQ1_0` CPU throughput
+  against the fork yet.
 - **Read in the code, not measured (2026-12-06):** `vec_dot_q2_0_batch` serves
   decode and prefill; its AVX2 and VNNI arms call `q2_0_expand_codes`, which
   allocates two `Vec`s and writes every 2-bit code out as a byte for every row
@@ -460,6 +468,12 @@ other sessions.
   yet, against the fork or against the `Q2_0` file. On a non-coopmat device (the
   Raphael iGPU) its prefill takes no tiled GEMM: `nc_gemm_choice` offers none,
   so it runs `Recorder::linear_native_at`'s GEMVs.
+- **`PTQ1_0` (plan 28 S4, 2026-12-06) has the kernels `TQ1_0` has and no more:**
+  the dense GEMV (`native_ptq1_0`), coopmat GEMM, the expert GEMVs and the
+  embedding gather, all `native_decode.glsl`'s `TQ1_0` decode at
+  `TQ1_0_QK = 128`, and on Metal `DEC16_TQ1_0_CODEC` at 128. No multi-row GEMV
+  and no int8 tier exists for either format. Not measured: no `PTQ1_0`
+  throughput on either GPU yet.
 - Measure shallow and deep cells (16k and 32k) on both GPUs here, raw `t/s`
   beside every ratio.
 

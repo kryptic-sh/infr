@@ -5,9 +5,9 @@
 //! way the Metal ones do. Its jobs are:
 //!
 //! 1. **Pin the dense-Linear dtype ROSTER against the decode spec.** `linear::native_dense_dtypes`
-//!    claims every one of `infr_core::decode_spec::WEIGHT_QUANTS`; this sweep actually runs all 24
-//!    through `Op::Linear` and scores them against the host oracle, so "claimed" and "works" stay
-//!    the same set. The existing per-format tests each cover one or two formats at hand-picked
+//!    claims every one of `infr_core::decode_spec::WEIGHT_QUANTS`; this sweep actually runs every
+//!    one through `Op::Linear` and scores them against the host oracle, so "claimed" and "works"
+//!    stay the same set. The existing per-format tests each cover one or two formats at hand-picked
 //!    shapes — none of them sweeps the roster.
 //! 2. **Prove the harness is backend-agnostic**, by getting the same coverage on a third backend
 //!    from the same source (`infr_testkit::synth_weight`, driven by the shared spec) with no
@@ -38,7 +38,7 @@ use infr_vulkan::VulkanBackend;
 /// magnitude above the ceiling.
 const VK_TOL: f32 = 2e-2;
 
-/// All 24 weight quants at **m=1** — the decode GEMV tier.
+/// Every weight quant at **m=1** — the decode GEMV tier.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn vulkan_linear_all_weight_quants_m1_match_the_host_oracle() {
@@ -46,12 +46,12 @@ fn vulkan_linear_all_weight_quants_m1_match_the_host_oracle() {
         eprintln!("skip: no Vulkan device");
         return;
     };
-    // in_f=256 divides by every block size (32/64/256), so one shape covers all 24 formats.
+    // in_f=256 divides by every block size (32/64/128/256), so one shape covers every format.
     let cases = weight_quant_cases(1, 256, 8);
     sweep_linear_on("vulkan Linear m=1", &be, &cases, |_| VK_TOL).assert_ok();
 }
 
-/// All 24 weight quants at **m=4** — the multi-row (`MROW_BANDS`, m=2..=8) tier, a different
+/// Every weight quant at **m=4** — the multi-row (`MROW_BANDS`, m=2..=8) tier, a different
 /// kernel family from the m=1 GEMV. A dtype that is int8 in one stream and f32-exact in the other
 /// is exactly the bug class that broke Q5_K MTP token identity.
 #[test]

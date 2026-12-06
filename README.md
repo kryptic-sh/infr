@@ -91,8 +91,9 @@ added its GPU backends later — numbers in
 [`docs/perf/results.md`](docs/perf/results.md). Pull the `Q2_0_g64` files:
 `infr run prism-ml/Ternary-Bonsai-8B-gguf:Q2_0_g64 "..."`. **Ternary-Bonsai 2**
 (`qwen35` with Prism's `prism.hadamard` folded weights) runs from its group-64
-`Q2_0` files (`infr run prism-ml/Ternary-Bonsai-2-2B-gguf:Q2_0 "..."`); its
-`PQ2_0` and `PTQ1_0` files do not load yet (plan 28).
+`Q2_0` files (`infr run prism-ml/Ternary-Bonsai-2-2B-gguf:Q2_0 "..."`) and its
+group-128 `PQ2_0` files (Prism's type id 142, `:PQ2_0`); its `PTQ1_0` files do
+not load yet (plan 28).
 
 ```bash
 # Qwen3 dense

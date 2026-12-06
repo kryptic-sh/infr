@@ -1,6 +1,6 @@
 # 28 — Bonsai: everything the Prism fork runs
 
-**Status:** in progress: S1, S2a and S2b done. Owner's priority, after
+**Status:** in progress: S1, S2a, S2b and S3 done. Owner's priority, after
 `B-TUNABLE-KERNEL-SHAPES` (see `../backlog.md`, "Priority queue"). Closes
 `B-BONSAI-FULL-SUPPORT`; the speed work that follows is `B-BONSAI-CPU-OPT` and
 `B-BONSAI-GPU-OPT`.
@@ -16,7 +16,6 @@ been run against a real Bonsai 2 file yet.
 
 - **Weight formats:**
   - `Q1_0` (41, also upstream; 128 elements in 18 B, one sign bit each, `±d`).
-  - `PQ2_0` (142; `Q2_0`'s codec on 128-element blocks, 34 B).
   - `PTQ1_0` (143; base-3 trits on 128-element blocks, 28 B, scale at the tail).
   - `PQ1_0` (144; `Q1_0`'s codec on 64-element blocks, 10 B, for input widths
     that are a multiple of 64 but not 128).
@@ -125,13 +124,27 @@ blocks.
    allows, and folded expert and MTP weights; each refused today. What decode
    still loses to the floor above, and the DeltaNet q/k normalization decision,
    are in `B-BONSAI-FULL-SUPPORT`.
-5. **S3 — `PQ2_0`.**
-   - `Q2_0`'s codec at 128 elements, so it shares `Q2_0`'s kernels with a
-     block-size parameter rather than a copy.
-   - Needs the `DType`, the GGUF mapping, `dequant_block`, `decode_spec`, the
-     CPU kernel, Vulkan and Metal, and the tolerance row.
-   - Name the `PQ2_0` file in `LEGACY_Q2_0_HINT` too: until then it says that
-     file is not readable yet.
+5. **S3 — `PQ2_0`. Done.** `DType::Pq2_0` (ggml type id 142) runs on `Q2_0`'s
+   code with the block size as a parameter: `dequant_block`, the CPU int8 kernel
+   `vec_dot_q2_0_batch::<CAP, QK>` (VNNI and AVX2 bit-identical to the scalar
+   oracle at both sizes, in `kernels::tier_tests` too), the Vulkan decode in
+   `native_decode.glsl` at `Q2_0_QK = 128` (dense GEMV, multi-row GEMV, coopmat
+   GEMM, the id / multi-slot / paged expert GEMVs and the embedding gather), and
+   Metal's `DEC16_Q2_0_CODEC` (GEMV, row-tiled and cooperative GEMMs, embedding
+   gather; compile- and run-checked by Metal CI only). The int8 Vulkan tiers
+   `Q2_0` has do not take it yet (`B-BONSAI-GPU-OPT`).
+   `pq2_0_real_blocks_match_the_prism_fork` holds ten blocks of
+   Ternary-Bonsai-2-2B-PQ2_0 to the fork's own `to_float`, bit for bit. Against
+   the fork's logits on a 13-token prompt (`llama-debug --save-logits`, "The
+   quick brown fox jumps over the lazy dog because it wanted to"): same top-5 on
+   both, probability cosine 0.99990 and max |Δlogit| 0.115 on the CPU (fork
+   CPU), 0.99990 and 0.094 on Vulkan (RX 7900 XTX, fork Vulkan; 0.99995 and
+   0.101 against the fork's CPU). The legacy `Q2_0` hint names the `PQ2_0` file
+   as loadable. A Float tolerance row (`Ternary-Bonsai-2-2B-PQ2_0.gguf`,
+   measured on both GPUs here; no Int8 row, since no int8 tier takes the format)
+   and `gpu_seam_tolerance_bonsai2_pq2_0`, which passes on the integrated GPU
+   and, on the RX 7900 XTX, fails its greedy check on a seam defect the `Q2_0`
+   file shares (`B-BONSAI2-CHAINED-TAIL`).
 6. **S4 — `PTQ1_0`.** `TQ1_0`'s trit packing on 128-element blocks, with the
    scale at offset 26.
 7. **S5 — `Q1_0` and `PQ1_0`,** once a 1-bit Bonsai file to test with is found.

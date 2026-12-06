@@ -272,8 +272,8 @@ what the fork has and infr does not, in slices.
 
 - **Formats infr does not recognise at all** (no `DType` in `infr_core::tensor`,
   no mapping in `infr-gguf`'s type table, read 2026-12-06): `Q1_0` (41, also
-  upstream), `PQ2_0` (142), `PTQ1_0` (143), `PQ1_0` (144) and the KV-only
-  `PQ2_0M` (145). A file in any of them is refused on load.
+  upstream), `PTQ1_0` (143), `PQ1_0` (144) and the KV-only `PQ2_0M` (145). A
+  file in any of them is refused on load.
 - **`prism.hadamard` beyond plan 28 S2b** (S2a and S2b run it on `qwen35`, with
   tolerance rows for Ternary-Bonsai-2-2B and the `Op::Hadamard` butterfly):
   - **Metal never ran it.** `hadamard_f32` (`elementwise_norms.metal`) was
@@ -343,6 +343,55 @@ map, so a `TL1` file is refused as an unsupported type).
   converter, not assumed), or the tensor sizes themselves — then a clear "BitNet
   `TL2` is not supported" error, with a test on a synthetic file.
 
+### B-BONSAI2-CHAINED-TAIL — Bonsai 2's chained Vulkan decode leaves the session's cached prefix short (2026-12-06)
+
+**Kind:** finding, not fixed (seam, not a format).
+`gpu_seam_tolerance_bonsai2_pq2_0` fails on the RX 7900 XTX (`Vulkan0`, AMD
+Windows driver) in the greedy check, after every forced comparison passed:
+`gpu prompt 2 greedy, chained: the step after the generation reused 179 of 181 tokens and fed 2, not exactly the last sampled one`
+(`seam::greedy_tail_vulkan`). On the integrated GPU (`Vulkan1`), whose backend
+allows a chain of 1 and so decodes per token, the same test passes. The group-64
+`Q2_0` file of the same model fails the same way on the XTX (a probe row, not
+committed:
+`gpu prompt 1 greedy, chained: ... reused 33 of 46 tokens and fed 13`), so the
+format is not the cause.
+
+- **What it says:** after a chained generation the session's resident prefix
+  ends at the prompt's last batch-prefilled row (`prompt - 1` tokens) instead of
+  at the last row the chain wrote, so the next turn re-feeds the tail.
+- **Why it matters:** `qwen35`'s DeltaNet layers carry recurrent state that a
+  re-fed token advances again, unless the session restores a snapshot; whether
+  it does on this path was not checked. Either way the gate cannot pass on a
+  chaining device until it is fixed, so the PQ2_0 row was verified on the XTX by
+  its forced comparisons only.
+- **Not checked:** whether `Qwen3.5-0.8B` (no `prism.hadamard`) does the same,
+  and where the bookkeeping goes short (`last_written` in the chained arm of the
+  runner's decode loop is the first place to look).
+
+### B-GGUF-ROW-BLOCK-CHECK — the loader checks a quantised tensor's element count, not its row width, against the block size (2026-12-06)
+
+**Kind:** finding, not fixed (raised in plan 28 S3's review). **Evidence: code
+reading only; no file with such a tensor was built or loaded.**
+
+- **What it does:** `Gguf::map_and_parse` in `crates/infr-gguf/src/lib.rs`
+  refuses a block-quantised tensor whose total `numel` is not a whole number of
+  blocks (`block_layout(dtype).0`). The fork's `ggml/src/gguf.cpp` (and upstream
+  llama.cpp's) refuses one whose `ne[0]`, the row width, is not; the comment
+  above infr's check even cites that `ne[0]` check while the code tests `numel`.
+- **What slips through:** a tensor whose rows are not whole blocks but whose
+  total is (say 192-wide `PQ2_0` rows, 2 of them, 384 elements). Its rows then
+  start mid-block. On the CPU, `Op::Linear` takes no int8 kernel for it
+  (`blk32_batch` requires `in_f` of whole blocks), so it falls to the dequant
+  route, which decodes it wrong rather than refusing. The GPU backends were not
+  checked for this case.
+- **Fix:** in `map_and_parse`, refuse every block format (not `I2S`, whose
+  groups are checked separately) when `shape[0] % block_elems != 0`, with the
+  tensor's name and shape in the error, and keep or drop the `numel` check
+  (implied by the row check). It touches the loader only, plus a test with a
+  ragged-row tensor in the same file's test module. The legacy group-128 `Q2_0`
+  detection reads `ne0` too (`legacy_padded`); check that its tests still build
+  their files with whole-block rows.
+
 ### B-BONSAI-CPU-OPT — optimize the CPU path for every Bonsai / ternary format (owner, 2026-12-06)
 
 **Kind:** CPU performance; queued after `B-BONSAI-FULL-SUPPORT`. Covers `Q2_0`,
@@ -399,6 +448,18 @@ other sessions.
 - **New formats:** each new format's first Vulkan / Metal kernel lands correct
   first (tolerance rows), then is tuned against the fork's Vulkan build, with
   any new shape or threshold exposed through `crates/infr-vulkan/src/tuning/`.
+- **`PQ2_0` (plan 28 S3, 2026-12-06) has only the float-activation Vulkan
+  kernels:** the dense GEMV (`native_pq2_0`), multi-row GEMV, coopmat GEMM,
+  expert GEMVs and embedding gather, all `native_decode.glsl`'s `Q2_0` decode at
+  `Q2_0_QK = 128`. Every int8 tier `Q2_0` takes keys on `DType::Q2_0` and so
+  declines it: the dp4a decode GEMVs (`mmv_mw.decode_int8`, `mmv_mw.q2_warp`),
+  the dense and MoE `mmq` (`MOE_MMQ_DTYPES`), `i8cm` and the wide mmq. Each has
+  a 64-element block baked in (`kq_stage.glsl`, `native_gemm_mmq_q2_0.comp`,
+  `native_mmv_q2_warp.comp`, the mrow mmv's `FMT_Q2_0` arm) and would take the
+  same block-size parameter. Not measured: no `PQ2_0` throughput on either GPU
+  yet, against the fork or against the `Q2_0` file. On a non-coopmat device (the
+  Raphael iGPU) its prefill takes no tiled GEMM: `nc_gemm_choice` offers none,
+  so it runs `Recorder::linear_native_at`'s GEMVs.
 - Measure shallow and deep cells (16k and 32k) on both GPUs here, raw `t/s`
   beside every ratio.
 

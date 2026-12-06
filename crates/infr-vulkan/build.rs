@@ -1215,6 +1215,17 @@ fn main() {
             "native_q2_0_res",
             &["-DFMT_Q2_0", "-DUSE_RES"],
         ),
+        // PQ2_0 (Prism ML): the Q2_0 codec on 128-element blocks, the same decode at Q2_0_QK=128.
+        (
+            "native_gemv",
+            "native_pq2_0",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u"],
+        ),
+        (
+            "native_gemv",
+            "native_pq2_0_res",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DUSE_RES"],
+        ),
         ("native_gemv", "native_q4_0", &["-DFMT_Q4_0"]),
         (
             "native_gemv",
@@ -1381,6 +1392,11 @@ fn main() {
         ("native_gemv_mrow", "native_mrow_iq4xs", &["-DFMT_IQ4XS"]),
         ("native_gemv_mrow", "native_mrow_q2_0", &["-DFMT_Q2_0"]),
         (
+            "native_gemv_mrow",
+            "native_mrow_pq2_0",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u"],
+        ),
+        (
             "native_gemv",
             "native_q8_0_res",
             &["-DFMT_Q8_0", "-DUSE_RES"],
@@ -1415,6 +1431,11 @@ fn main() {
         ("native_gemv_id", "native_id_tq1_0", &["-DFMT_TQ1_0"]),
         ("native_gemv_id", "native_id_tq2_0", &["-DFMT_TQ2_0"]),
         ("native_gemv_id", "native_id_q2_0", &["-DFMT_Q2_0"]),
+        (
+            "native_gemv_id",
+            "native_id_pq2_0",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u"],
+        ),
         (
             "native_gemv_id",
             "native_id_iq2xxs",
@@ -1543,6 +1564,11 @@ fn main() {
         ),
         (
             "native_gemv_id",
+            "native_id_pq2_0_paged",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DPAGED"],
+        ),
+        (
+            "native_gemv_id",
             "native_id_iq2xxs_paged",
             &["-DFMT_IQ2XXS", "-DUSE_GRID", "-DPAGED"],
         ),
@@ -1610,6 +1636,11 @@ fn main() {
         ("native_gemv_id_multi", "native_idm_tq1_0", &["-DFMT_TQ1_0"]),
         ("native_gemv_id_multi", "native_idm_tq2_0", &["-DFMT_TQ2_0"]),
         ("native_gemv_id_multi", "native_idm_q2_0", &["-DFMT_Q2_0"]),
+        (
+            "native_gemv_id_multi",
+            "native_idm_pq2_0",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u"],
+        ),
         (
             "native_gemv_id_multi",
             "native_idm_iq2xxs",
@@ -1733,6 +1764,11 @@ fn main() {
             "native_gemv_id_multi",
             "native_idm_q2_0_paged",
             &["-DFMT_Q2_0", "-DPAGED"],
+        ),
+        (
+            "native_gemv_id_multi",
+            "native_idm_pq2_0_paged",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DPAGED"],
         ),
         (
             "native_gemv_id_multi",
@@ -3649,6 +3685,12 @@ fn main() {
         // Q2_0 (Bonsai ternary): the shipped Bonsai GGUFs quantize token_embd.weight itself as
         // Q2_0, so the gather kernel needs the format or prefill falls back to host embedding.
         ("embed_gather", "embed_gather_q2_0", &["-DFMT_Q2_0"]),
+        // PQ2_0 Bonsai 2 files quantize token_embd.weight as PQ2_0 too.
+        (
+            "embed_gather",
+            "embed_gather_pq2_0",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u"],
+        ),
         // I32 lookup-table row gather (Op::GatherI32): DeepSeek V4's token-id → expert-id
         // `ffn_gate_tid2eid` selection. Format-free (integers are copied), so one build.
         ("gather_i32", "gather_i32", &[]),
@@ -4206,6 +4248,11 @@ fn main() {
         ("native_gemm", "native_gemm_tq1_0", &["-DFMT_TQ1_0"]),
         ("native_gemm", "native_gemm_tq2_0", &["-DFMT_TQ2_0"]),
         ("native_gemm", "native_gemm_q2_0", &["-DFMT_Q2_0"]),
+        (
+            "native_gemm",
+            "native_gemm_pq2_0",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u"],
+        ),
         (
             "native_gemm",
             "native_gemm_iq2xxs",

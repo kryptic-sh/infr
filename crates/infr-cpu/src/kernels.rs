@@ -5455,55 +5455,68 @@ fn vec_dot_q4_0_32_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mu
     }
 }
 
-/// Batched Q2_0 dot ("Bonsai ternary", a simple LINEAR-offset quant like Q4_0, 2-bit codes on a
-/// **64-weight** block with offset −1: `y = d·(q−1)`, `q ∈ 0..3`). The `Q8x32` activation is
-/// 32-element, so each 64-weight Q2_0 block `b` maps to TWO consecutive activation sub-blocks
-/// `2b` (elements 0..32) and `2b+1` (32..64), each carrying its own `d`/`bsum`. Per Q2_0 block
-/// `Σ_{i} d·(q_i−1)·a_i = Σ_{s∈{2b,2b+1}} q8.d[s]·d·(iprod_s − bsum[s])`, where `iprod_s` is the
+/// Batched dot for the Q2_0 codec ("Bonsai ternary", a simple LINEAR-offset quant like Q4_0, 2-bit
+/// codes with offset −1: `y = d·(q−1)`, `q ∈ 0..3`) on `QK`-weight blocks: `Q2_0` is `QK = 64`,
+/// Prism ML's `PQ2_0` is `QK = 128`, and every tier below is the same code at either size. The
+/// `Q8x32` activation is 32-element, so each block `b` maps to `QK / 32` consecutive activation
+/// sub-blocks `s = b·QK/32 + sub`, each carrying its own `d`/`bsum`. Per block
+/// `Σ_{i} d·(q_i−1)·a_i = Σ_s q8.d[s]·d·(iprod_s − bsum[s])`, where `iprod_s` is the
 /// unsigned·signed dot of the 2-bit codes with that sub-block's int8 activation. `in_f` must be a
-/// multiple of 64 (⇒ an even sub-block count); the m>1 dispatch guards on `is_multiple_of(64)`.
-/// Block stride is 18 bytes (`[f16 d][u8 qs[16]]`); code `j` is `(qs[j/4] >> ((j%4)*2)) & 3`.
+/// multiple of `QK`: `Op::Linear` takes this kernel through `blk32_batch` only when it is. Block
+/// stride is `2 + QK / 4` bytes (`[f16 d][u8 qs[QK / 4]]`); code `j` is
+/// `(qs[j/4] >> ((j%4)*2)) & 3`.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
-pub(crate) fn vec_dot_q2_0_batch<const CAP: bool>(
+pub(crate) fn vec_dot_q2_0_batch<const CAP: bool, const QK: usize>(
     row: &[u8],
     q8s: &[Q8x32],
     in_f: usize,
     out: &mut [f32],
 ) {
-    // Q2_0 is a 64-weight block (two 32-elem activation sub-blocks): `nb = in_f / 64`.
+    const {
+        assert!(
+            QK == 64 || QK == 128,
+            "the Q2_0 codec ships at 64 and 128 only"
+        )
+    };
     debug_assert_eq!(
-        in_f % 64,
+        in_f % QK,
         0,
-        "vec_dot_q2_0_batch: in_f must be a multiple of 64"
+        "vec_dot_q2_0_batch: in_f must be a multiple of the block size"
     );
     #[cfg(target_arch = "x86_64")]
     {
         if crate::simd::vnni::<CAP>() {
             // SAFETY: features detected at runtime; pointer bounds checked by slice indexing.
-            return unsafe { vec_dot_q2_0_batch_vnni(row, q8s, in_f, out) };
+            return unsafe { vec_dot_q2_0_batch_vnni::<QK>(row, q8s, in_f, out) };
         }
         if crate::simd::avx2::<CAP>() {
-            return unsafe { vec_dot_q2_0_batch_avx2(row, q8s, in_f, out) };
+            return unsafe { vec_dot_q2_0_batch_avx2::<QK>(row, q8s, in_f, out) };
         }
     }
-    vec_dot_q2_0_batch_scalar(row, q8s, in_f, out);
+    vec_dot_q2_0_batch_scalar::<QK>(row, q8s, in_f, out);
 }
 
-/// Expand one weight row's Q2_0 codes (2-bit, 0..3, the UNSIGNED pre-`−1` values) into a flat
-/// `[nb*64]` u8 buffer ONCE per row (mirrors [`q4_0_expand_codes`] with a 64-weight block). Layout
-/// `flat[b*64 + j]` = code j of block b, so it aligns 1:1 with `Q8x32::qs` (block b's two sub-blocks
-/// occupy flat elements `b*64..b*64+32` and `b*64+32..b*64+64`). `code j = (qs[j/4] >> ((j%4)*2))&3`.
+/// Bytes of one `QK`-weight block of the Q2_0 codec: an f16 `d` and `QK / 4` bytes of codes.
+const fn q2_0_block_bytes(qk: usize) -> usize {
+    2 + qk / 4
+}
+
+/// Expand one weight row's Q2_0-codec codes (2-bit, 0..3, the UNSIGNED pre-`−1` values) into a
+/// flat `[nb*QK]` u8 buffer ONCE per row (mirrors [`q4_0_expand_codes`] with a `QK`-weight block).
+/// Layout `flat[b*QK + j]` = code j of block b, so it aligns 1:1 with `Q8x32::qs` (block b's
+/// sub-blocks occupy flat elements `b*QK + 32·sub ..`). `code j = (qs[j/4] >> ((j%4)*2))&3`.
 #[cfg(target_arch = "x86_64")] // only the x86 SIMD kernels call this — dead code on aarch64
 #[inline]
 #[cfg_attr(infr_profile, infr_prof::instrument)]
-fn q2_0_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<u8>, Vec<f32>) {
-    let mut flat = vec![0u8; nb * 64];
+fn q2_0_expand_codes<const QK: usize>(row: &[u8], nb: usize) -> (Vec<u8>, Vec<f32>) {
+    let bpr = q2_0_block_bytes(QK);
+    let mut flat = vec![0u8; nb * QK];
     let mut d_arr = vec![0f32; nb];
     for b in 0..nb {
         let blk = &row[b * bpr..b * bpr + bpr];
         d_arr[b] = rdf16(&blk[0..2]);
-        let qs = &blk[2..18];
-        let f = &mut flat[b * 64..b * 64 + 64];
+        let qs = &blk[2..bpr];
+        let f = &mut flat[b * QK..b * QK + QK];
         for (j, fj) in f.iter_mut().enumerate() {
             *fj = (qs[j / 4] >> ((j % 4) * 2)) & 3;
         }
@@ -5513,24 +5526,29 @@ fn q2_0_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<u8>, Vec<f32>) {
 
 /// AVX2 kernel for `vec_dot_q2_0_batch`: codes pre-expanded once (see [`q2_0_expand_codes`]), then
 /// one `maddubs(code_u8, q8_s8)` block dot per (row, 32-sub-block) — codes ≤3 × |q8| ≤127 can't
-/// saturate the i16 pair sums. Bit-identical to the scalar oracle (integer dot exact; the two
-/// per-sub-block f32 adds stay SEPARATE and in scalar order). Mirrors [`vec_dot_q4_0_32_batch_avx2`]
-/// with offset 1 and two sub-blocks per 64-weight block.
+/// saturate the i16 pair sums. Bit-identical to the scalar oracle (integer dot exact; the
+/// per-sub-block f32 adds stay SEPARATE and in scalar order). Mirrors
+/// [`vec_dot_q4_0_32_batch_avx2`] with offset 1 and `QK / 32` sub-blocks per block.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[cfg_attr(infr_profile, infr_prof::instrument)]
-unsafe fn vec_dot_q2_0_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
+unsafe fn vec_dot_q2_0_batch_avx2<const QK: usize>(
+    row: &[u8],
+    q8s: &[Q8x32],
+    in_f: usize,
+    out: &mut [f32],
+) {
     use std::arch::x86_64::*;
-    let nb = in_f / 64;
-    let bpr = 18usize;
+    let nb = in_f / QK;
+    let subs = QK / 32;
     let ones = _mm256_set1_epi16(1i16);
-    let (flat, d_arr) = q2_0_expand_codes(row, nb, bpr);
+    let (flat, d_arr) = q2_0_expand_codes::<QK>(row, nb);
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
         for b in 0..nb {
             let d = d_arr[b];
-            for sub in 0..2 {
-                let s = 2 * b + sub;
+            for sub in 0..subs {
+                let s = subs * b + sub;
                 let code = load256(&flat, s * 32);
                 let q8v = load256(&q8.qs, s * 32);
                 let prod = _mm256_maddubs_epi16(code, q8v);
@@ -5543,43 +5561,58 @@ unsafe fn vec_dot_q2_0_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &
     }
 }
 
-/// AVX512-VNNI kernel for `vec_dot_q2_0_batch`: one zmm per 64-weight block (its two 32-sub-blocks
-/// fill the 64 bytes exactly), `dpbusd` in place of the maddubs+madd pair — the low 8 i32 lanes are
-/// sub-block `2b`, the high 8 are `2b+1`. See the AVX2 variant's bit-identity note; the two per-
-/// sub-block f32 adds stay SEPARATE and in scalar order. Mirrors [`vec_dot_q4_0_32_batch_vnni`].
+/// AVX512-VNNI kernel for `vec_dot_q2_0_batch`: one zmm per 64 weights (two 32-sub-blocks fill the
+/// 64 bytes exactly), `dpbusd` in place of the maddubs+madd pair — the low 8 i32 lanes are the
+/// first sub-block, the high 8 the second. See the AVX2 variant's bit-identity note; the
+/// per-sub-block f32 adds stay SEPARATE and in scalar order. Mirrors
+/// [`vec_dot_q4_0_32_batch_vnni`].
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
 #[cfg_attr(infr_profile, infr_prof::instrument)]
-unsafe fn vec_dot_q2_0_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
+unsafe fn vec_dot_q2_0_batch_vnni<const QK: usize>(
+    row: &[u8],
+    q8s: &[Q8x32],
+    in_f: usize,
+    out: &mut [f32],
+) {
     use std::arch::x86_64::*;
-    let nb = in_f / 64;
-    let bpr = 18usize;
-    let (flat, d_arr) = q2_0_expand_codes(row, nb, bpr);
+    let nb = in_f / QK;
+    let subs = QK / 32;
+    let (flat, d_arr) = q2_0_expand_codes::<QK>(row, nb);
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
         for b in 0..nb {
             let d = d_arr[b];
-            let (s0, s1) = (2 * b, 2 * b + 1);
-            let code_z = load512(&flat, s0 * 32);
-            let qx_z = load512(&q8.qs, s0 * 32);
-            let sum32_z = _mm512_dpbusd_epi32(_mm512_setzero_si512(), code_z, qx_z);
-            let lo_ymm = _mm512_castsi512_si256(sum32_z);
-            let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
-            let iprod0 = hadd_i32_ymm(lo_ymm);
-            let iprod1 = hadd_i32_ymm(hi_ymm);
-            sumf += d * q8.d[s0] * (iprod0 as f32 - q8.bsum[s0] as f32);
-            sumf += d * q8.d[s1] * (iprod1 as f32 - q8.bsum[s1] as f32);
+            for pair in 0..subs / 2 {
+                let s0 = subs * b + 2 * pair;
+                let s1 = s0 + 1;
+                let code_z = load512(&flat, s0 * 32);
+                let qx_z = load512(&q8.qs, s0 * 32);
+                let sum32_z = _mm512_dpbusd_epi32(_mm512_setzero_si512(), code_z, qx_z);
+                let lo_ymm = _mm512_castsi512_si256(sum32_z);
+                let hi_ymm = _mm512_extracti64x4_epi64::<1>(sum32_z);
+                let iprod0 = hadd_i32_ymm(lo_ymm);
+                let iprod1 = hadd_i32_ymm(hi_ymm);
+                sumf += d * q8.d[s0] * (iprod0 as f32 - q8.bsum[s0] as f32);
+                sumf += d * q8.d[s1] * (iprod1 as f32 - q8.bsum[s1] as f32);
+            }
         }
         out[r] = sumf;
     }
 }
 
-/// Scalar oracle for `vec_dot_q2_0_batch` (also the non-x86 path). Per 64-weight block: two 32-
-/// element sub-blocks, each `d · q8.d[s] · (iprod_s − bsum[s])` with `iprod_s = Σ code·qa`.
+/// Scalar oracle for `vec_dot_q2_0_batch` (also the non-x86 path). Per `QK`-weight block: `QK / 32`
+/// 32-element sub-blocks, each `d · q8.d[s] · (iprod_s − bsum[s])` with `iprod_s = Σ code·qa`.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
-fn vec_dot_q2_0_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
-    let nb = in_f / 64;
-    let bpr = 18usize; // f16 d (2B) + 16 × 2-bit-packed qs
+fn vec_dot_q2_0_batch_scalar<const QK: usize>(
+    row: &[u8],
+    q8s: &[Q8x32],
+    in_f: usize,
+    out: &mut [f32],
+) {
+    let nb = in_f / QK;
+    let subs = QK / 32;
+    let bpr = q2_0_block_bytes(QK);
     let mut d_arr = vec![0f32; nb];
     for b in 0..nb {
         d_arr[b] = rdf16(&row[b * bpr..b * bpr + 2]);
@@ -5588,10 +5621,10 @@ fn vec_dot_q2_0_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [
         let mut sumf = 0f32;
         for b in 0..nb {
             let blk = &row[b * bpr..b * bpr + bpr];
-            let qs = &blk[2..18];
+            let qs = &blk[2..bpr];
             let d = d_arr[b];
-            for sub in 0..2 {
-                let s = 2 * b + sub;
+            for sub in 0..subs {
+                let s = subs * b + sub;
                 let q8b = &q8.qs[s * 32..s * 32 + 32];
                 let mut iprod = 0i32;
                 for (p, &qa) in q8b.iter().enumerate() {
@@ -7483,43 +7516,50 @@ mod kernel_tests {
         }
     }
 
-    /// SIMD (VNNI/AVX2, whichever this host has) must match the Q2_0 scalar oracle bit-for-bit: the
-    /// integer dot is exact and the per-sub-block f32 accumulation order is identical. Covers the
-    /// single-block (in_f=64), 256-aligned, and non-256 (704 = 11×64) cases; full-random qs so all
+    /// SIMD (VNNI/AVX2, whichever this host has) must match the Q2_0-codec scalar oracle
+    /// bit-for-bit, at both block sizes (`Q2_0`'s 64 and `PQ2_0`'s 128): the integer dot is exact
+    /// and the per-sub-block f32 accumulation order is identical. Covers a single block,
+    /// 256-aligned rows, and rows that are not (704 = 11×64, 640 = 5×128); full-random qs so all
     /// four 2-bit codes appear (asserted); batch (m>1) and single-row (m=1) dispatch entries.
     #[test]
     fn q2_0_simd_bit_identical_to_scalar() {
-        for in_f in [64usize, 256, 704] {
-            let nb = in_f / 64;
+        q2_0_codec_simd_bit_identical_to_scalar::<64>(&[64, 256, 704], 200);
+        q2_0_codec_simd_bit_identical_to_scalar::<128>(&[128, 256, 640], 220);
+    }
+
+    fn q2_0_codec_simd_bit_identical_to_scalar<const QK: usize>(in_fs: &[usize], seed: u64) {
+        let bpb = q2_0_block_bytes(QK);
+        for &in_f in in_fs {
+            let nb = in_f / QK;
             let m = 5usize;
-            let mut w = det_bytes(nb * 18, 200);
+            let mut w = det_bytes(nb * bpb, seed);
             for k in 0..nb {
-                put_f16(&mut w[k * 18..k * 18 + 2], 0.02);
+                put_f16(&mut w[k * bpb..k * bpb + 2], 0.02);
             }
             // All four 2-bit code values must be present (exercises q ∈ {0,1,2,3} decode).
             let mut seen = [false; 4];
             for b in 0..nb {
-                let qs = &w[b * 18 + 2..b * 18 + 18];
-                for j in 0..64usize {
+                let qs = &w[b * bpb + 2..b * bpb + bpb];
+                for j in 0..QK {
                     seen[((qs[j / 4] >> ((j % 4) * 2)) & 3) as usize] = true;
                 }
             }
             assert!(
                 seen.iter().all(|&s| s),
-                "q2_0 in_f={in_f}: not all four codes present"
+                "QK={QK} in_f={in_f}: not all four codes present"
             );
             let q8s: Vec<Q8x32> = (0..m)
-                .map(|r| quantize_q8_32(&det_x(in_f, 201 + r as u64)))
+                .map(|r| quantize_q8_32(&det_x(in_f, seed + 1 + r as u64)))
                 .collect();
             let mut simd_out = vec![0f32; m];
-            vec_dot_q2_0_batch::<false>(&w, &q8s, in_f, &mut simd_out);
+            vec_dot_q2_0_batch::<false, QK>(&w, &q8s, in_f, &mut simd_out);
             let mut scalar_out = vec![0f32; m];
-            vec_dot_q2_0_batch_scalar(&w, &q8s, in_f, &mut scalar_out);
+            vec_dot_q2_0_batch_scalar::<QK>(&w, &q8s, in_f, &mut scalar_out);
             for r in 0..m {
                 assert_eq!(
                     simd_out[r].to_bits(),
                     scalar_out[r].to_bits(),
-                    "q2_0 batch in_f={in_f} row={r}: simd {}, scalar {}",
+                    "QK={QK} batch in_f={in_f} row={r}: simd {}, scalar {}",
                     simd_out[r],
                     scalar_out[r]
                 );
@@ -7527,60 +7567,72 @@ mod kernel_tests {
             // Single-row (m=1) dispatch must agree too.
             for r in 0..m {
                 let mut one = [0f32; 1];
-                vec_dot_q2_0_batch::<false>(&w, std::slice::from_ref(&q8s[r]), in_f, &mut one);
+                vec_dot_q2_0_batch::<false, QK>(&w, std::slice::from_ref(&q8s[r]), in_f, &mut one);
                 assert_eq!(
                     one[0].to_bits(),
                     scalar_out[r].to_bits(),
-                    "q2_0 single in_f={in_f} row={r}"
+                    "QK={QK} single in_f={in_f} row={r}"
                 );
             }
         }
     }
 
-    /// End-to-end tolerance-parity for the Q2_0 native-block int8 kernel: the int8-quantized-
-    /// activation dot must track the FULL-PRECISION `d·(q−1)`-dequant · f32-activation reference.
-    /// int8 activation quant is lossy, so this is a tolerance (not bit-identity). Covers batch
-    /// (m>1) and single-row (m=1), several in_f; tight 1e-3 vs the quantized activation the kernel
-    /// actually sees, loose 2e-2 vs the full-precision activation.
+    /// End-to-end tolerance-parity for the Q2_0-codec native-block int8 kernel, at both block
+    /// sizes: the int8-quantized-activation dot must track the FULL-PRECISION `d·(q−1)`-dequant ·
+    /// f32-activation reference (`dequant_block` of `Q2_0` / `PQ2_0`). int8 activation quant is
+    /// lossy, so this is a tolerance (not bit-identity). Covers batch (m>1) and single-row (m=1),
+    /// several in_f; tight 1e-3 vs the quantized activation the kernel actually sees, loose 2e-2
+    /// vs the full-precision activation.
     #[test]
     fn q2_0_matches_dequant_reference() {
-        for in_f in [64usize, 256, 704] {
-            let nb = in_f / 64;
-            let mut w = det_bytes(nb * 18, 210);
+        q2_0_codec_matches_dequant_reference::<64>(DType::Q2_0, &[64, 256, 704], 210);
+        q2_0_codec_matches_dequant_reference::<128>(DType::Pq2_0, &[128, 256, 640], 230);
+    }
+
+    fn q2_0_codec_matches_dequant_reference<const QK: usize>(
+        dt: DType,
+        in_fs: &[usize],
+        seed: u64,
+    ) {
+        let bpb = q2_0_block_bytes(QK);
+        assert_eq!(infr_gguf::block_layout(dt), (QK, bpb), "{dt:?}");
+        for &in_f in in_fs {
+            let nb = in_f / QK;
+            let mut w = det_bytes(nb * bpb, seed);
             for k in 0..nb {
-                put_f16(&mut w[k * 18..k * 18 + 2], 0.03);
+                put_f16(&mut w[k * bpb..k * bpb + 2], 0.03);
             }
-            let wref = dequant_block(DType::Q2_0, &w).unwrap();
+            let wref = dequant_block(dt, &w).unwrap();
             // Full-random qs → decode exercises the whole {−d,0,d,2d} range.
-            assert!(wref[..64].iter().any(|&v| v != 0.0));
-            let xs: Vec<Vec<f32>> = (0..4).map(|i| det_x(in_f, 211 + i)).collect();
+            assert!(wref[..QK].iter().any(|&v| v != 0.0));
+            let xs: Vec<Vec<f32>> = (0..4).map(|i| det_x(in_f, seed + 1 + i)).collect();
             let q8s: Vec<Q8x32> = xs.iter().map(|x| quantize_q8_32(x)).collect();
 
             // Batch entry (m>1).
             let mut got = vec![0f32; xs.len()];
-            vec_dot_q2_0_batch::<false>(&w, &q8s, in_f, &mut got);
+            vec_dot_q2_0_batch::<false, QK>(&w, &q8s, in_f, &mut got);
             for (r, (x, q8)) in xs.iter().zip(q8s.iter()).enumerate() {
                 let want_q = dot_scalar(&wref, &dequant_q8_32(q8));
                 assert!(
                     rel_err(got[r], want_q) < 1e-3,
-                    "q2_0 batch(quant-ref) in_f={in_f} row={r}: got {}, want {want_q}",
+                    "{dt:?} batch(quant-ref) in_f={in_f} row={r}: got {}, want {want_q}",
                     got[r]
                 );
                 let want_f = dot_scalar(&wref, x);
                 assert!(
                     rel_err(got[r], want_f) < 2e-2,
-                    "q2_0 batch(full-ref) in_f={in_f} row={r}: got {}, want {want_f}",
+                    "{dt:?} batch(full-ref) in_f={in_f} row={r}: got {}, want {want_f}",
                     got[r]
                 );
             }
             // Single-row entry (m=1).
             for (r, x) in xs.iter().enumerate() {
                 let mut one = [0f32; 1];
-                vec_dot_q2_0_batch::<false>(&w, std::slice::from_ref(&q8s[r]), in_f, &mut one);
+                vec_dot_q2_0_batch::<false, QK>(&w, std::slice::from_ref(&q8s[r]), in_f, &mut one);
                 let want = dot_scalar(&wref, x);
                 assert!(
                     rel_err(one[0], want) < 2e-2,
-                    "q2_0 single in_f={in_f} row={r}: got {}, want {want}",
+                    "{dt:?} single in_f={in_f} row={r}: got {}, want {want}",
                     one[0]
                 );
             }
@@ -10067,6 +10119,7 @@ mod kernel_tests {
                 DType::Q5_0 => put_scale(22, 0, 0.03, 502),
                 DType::Q8_0 => put_scale(34, 0, 0.03, 503),
                 DType::Q2_0 => put_scale(18, 0, 0.03, 504),
+                DType::Pq2_0 => put_scale(34, 0, 0.03, 525),
                 DType::Q6K => put_scale(210, 208, 0.04, 505),
                 DType::Q4K => {
                     let mut w = det_bytes(tb * 144, 506);
@@ -10122,6 +10175,8 @@ mod kernel_tests {
             // 64-block quants → Q8x32 activation, 2 sub-blocks/block; in_f ×64 but not ×256.
             (DType::Q2_0, 64, &[128, 320]),
             (DType::Nvfp4, 64, &[128, 320]),
+            // 128-block PQ2_0 → Q8x32 activation, 4 sub-blocks/block; in_f ×128 but not ×256.
+            (DType::Pq2_0, 128, &[128, 384]),
             // 256-block quants → Q8 super-block activation; both in_f are ×256 (all valid).
             (DType::Q4K, 256, &[256, 512]),
             (DType::Q5K, 256, &[256, 512]),

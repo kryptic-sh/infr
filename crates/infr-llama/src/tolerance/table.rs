@@ -413,6 +413,19 @@ pub const TABLE: &[Entry] = &[
         t(1.5e-4, 1.2e-5, 0.9999, 2.7e-3, 1.00, 1),
         t(1.5e-4, 1.2e-5, 0.9999, 2.7e-3, 1.00, 1),
     ),
+    // Ternary-Bonsai-2-2B's group-128 `PQ2_0` file (`prism.hadamard` v2 on `qwen35`), a Float row
+    // alone: no Vulkan int8 tier takes `PQ2_0` yet, so its `gpu` runs measure what its
+    // `gpu-float` runs do. From `measure_gpu_tolerance` on 2026-12-06, Windows 11, the AMD
+    // proprietary driver, native lanes, tuning rows on: the RX 7900 XTX at its defaults set every
+    // worst value, KL 7.731e-6, mean 7.64e-7, cosine 0.999994 and logit deviation 6.38e-4 (`gpu`,
+    // prompt 2, prefill), with no top-1 miss on any run; the integrated RDNA2 GPU measured at
+    // most KL 2.6e-7 there. The first rows measure less and take the steady bound.
+    row(
+        "Ternary-Bonsai-2-2B-PQ2_0.gguf",
+        Float,
+        t(1.6e-5, 1.6e-6, 0.99998, 9.6e-4, 0.25, 1),
+        t(1.6e-5, 1.6e-6, 0.99998, 9.6e-4, 0.25, 1),
+    ),
     row(
         "synthetic-f16",
         Float,

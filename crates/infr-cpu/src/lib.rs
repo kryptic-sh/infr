@@ -1061,12 +1061,17 @@ const ATTN_QUERY_BLOCK: usize = 16;
 /// out)` writes `out[r]` for each `q8s[r]`.
 type Blk32Batch = fn(&[u8], &[Q8x32], usize, &mut [f32]);
 
-/// The [`Q8x32`]-activation batch kernel a prefill `Op::Linear` of `dt` over `in_f` inputs takes,
-/// or `None` when it takes the 256-superblock [`Q8`] or a float route: the native-32-block
-/// formats (64-block for Q2_0 and NVFP4, whose blocks span two activation blocks), and Q8_0 when
-/// `q8_0_blk32` says its `in_f` is not a multiple of 256.
+/// The [`Q8x32`]-activation batch kernel an `Op::Linear` of `dt` over `in_f` inputs takes, at one
+/// row and at several, or `None` when it takes the 256-superblock [`Q8`] or a float route: the
+/// native-32-block formats (64-block for Q2_0 and NVFP4, 128-block for PQ2_0, whose blocks span
+/// several activation blocks) on an `in_f` of whole blocks, and Q8_0 when `q8_0_blk32` says its
+/// `in_f` is not a multiple of 256.
 fn blk32_batch<const CAP: bool>(dt: DType, in_f: usize, q8_0_blk32: bool) -> Option<Blk32Batch> {
-    let (blk32, blk64) = (in_f.is_multiple_of(32), in_f.is_multiple_of(64));
+    let (blk32, blk64, blk128) = (
+        in_f.is_multiple_of(32),
+        in_f.is_multiple_of(64),
+        in_f.is_multiple_of(128),
+    );
     Some(match dt {
         DType::Q8_0 if q8_0_blk32 => vec_dot_q8_0_32_batch::<CAP>,
         DType::Q5_0 if blk32 => vec_dot_q5_0_32_batch::<CAP>,
@@ -1075,7 +1080,8 @@ fn blk32_batch<const CAP: bool>(dt: DType, in_f: usize, q8_0_blk32: bool) -> Opt
         DType::Q4_1 if blk32 => vec_dot_q4_1_32_batch::<CAP>,
         DType::Iq4Nl if blk32 => vec_dot_iq4nl_32_batch::<CAP>,
         DType::Mxfp4 if blk32 => vec_dot_mxfp4_32_batch::<CAP>,
-        DType::Q2_0 if blk64 => vec_dot_q2_0_batch::<CAP>,
+        DType::Q2_0 if blk64 => vec_dot_q2_0_batch::<CAP, 64>,
+        DType::Pq2_0 if blk128 => vec_dot_q2_0_batch::<CAP, 128>,
         DType::Nvfp4 if blk64 => vec_dot_nvfp4_batch::<CAP>,
         _ => return None,
     })
@@ -1910,23 +1916,15 @@ impl CpuBackend {
                                 | DType::Tq1_0
                         ) && !q8_0_blk32)
                             .then(|| quantize_q8(xrow));
-                        // Q4_0/Q4_1/Q5_0/Q5_1/IQ4_NL (and sub-256 Q8_0) use the native-32-block
-                        // int8 activation (Q8x32), not the 256-superblock Q8; quantize the single
+                        // The native-32-block formats (and sub-256 Q8_0) use the 32-element int8
+                        // activation (Q8x32), not the 256-superblock Q8; quantize the single
                         // activation row once. Each of them runs the SAME batch kernel prefill
-                        // runs, on a one-row batch, so a row's result does not depend on how
-                        // many rows share its `Op::Linear`.
-                        let q8_32: Option<[Q8x32; 1]> = (matches!(
-                            dt,
-                            DType::Q4_0
-                                | DType::Q4_1
-                                | DType::Q5_0
-                                | DType::Q5_1
-                                | DType::Iq4Nl
-                                | DType::Mxfp4
-                                | DType::Nvfp4
-                                | DType::Q2_0
-                        ) || q8_0_blk32)
-                            .then(|| [quantize_q8_32(xrow)]);
+                        // runs ([`blk32_batch`], so the same whole-block guard), on a one-row
+                        // batch, so a row's result does not depend on how many rows share its
+                        // `Op::Linear`.
+                        let blk32 = blk32_batch::<CAP>(dt, in_f, q8_0_blk32);
+                        let q8_32: Option<[Q8x32; 1]> =
+                            blk32.is_some().then(|| [quantize_q8_32(xrow)]);
                         // Rows per claimed task: enough tasks for every thread to take two,
                         // but no smaller than `DECODE_ROWS_MIN` (per-row claims would be all
                         // cursor contention) nor larger than `DECODE_ROWS_MAX`.
@@ -1945,88 +1943,11 @@ impl CpuBackend {
                                 };
                                 return;
                             }
+                            if let (Some(kernel), Some(q)) = (blk32, q8_32.as_ref()) {
+                                kernel(row, q, in_f, dst_o);
+                                return;
+                            }
                             dst_o[0] = match dt {
-                                DType::Q8_0 => {
-                                    vec_dot_q8_0_32_batch::<CAP>(
-                                        row,
-                                        q8_32.as_ref().unwrap(),
-                                        in_f,
-                                        dst_o,
-                                    );
-                                    return;
-                                }
-                                DType::Q4_0 => {
-                                    vec_dot_q4_0_32_batch::<CAP>(
-                                        row,
-                                        q8_32.as_ref().unwrap(),
-                                        in_f,
-                                        dst_o,
-                                    );
-                                    return;
-                                }
-                                DType::Q4_1 => {
-                                    vec_dot_q4_1_32_batch::<CAP>(
-                                        row,
-                                        q8_32.as_ref().unwrap(),
-                                        in_f,
-                                        dst_o,
-                                    );
-                                    return;
-                                }
-                                DType::Q5_0 => {
-                                    vec_dot_q5_0_32_batch::<CAP>(
-                                        row,
-                                        q8_32.as_ref().unwrap(),
-                                        in_f,
-                                        dst_o,
-                                    );
-                                    return;
-                                }
-                                DType::Q5_1 => {
-                                    vec_dot_q5_1_32_batch::<CAP>(
-                                        row,
-                                        q8_32.as_ref().unwrap(),
-                                        in_f,
-                                        dst_o,
-                                    );
-                                    return;
-                                }
-                                DType::Iq4Nl => {
-                                    vec_dot_iq4nl_32_batch::<CAP>(
-                                        row,
-                                        q8_32.as_ref().unwrap(),
-                                        in_f,
-                                        dst_o,
-                                    );
-                                    return;
-                                }
-                                DType::Mxfp4 => {
-                                    vec_dot_mxfp4_32_batch::<CAP>(
-                                        row,
-                                        q8_32.as_ref().unwrap(),
-                                        in_f,
-                                        dst_o,
-                                    );
-                                    return;
-                                }
-                                DType::Q2_0 => {
-                                    vec_dot_q2_0_batch::<CAP>(
-                                        row,
-                                        q8_32.as_ref().unwrap(),
-                                        in_f,
-                                        dst_o,
-                                    );
-                                    return;
-                                }
-                                DType::Nvfp4 => {
-                                    vec_dot_nvfp4_batch::<CAP>(
-                                        row,
-                                        q8_32.as_ref().unwrap(),
-                                        in_f,
-                                        dst_o,
-                                    );
-                                    return;
-                                }
                                 DType::F32 => dots.dot(&f32_row(row), xrow),
                                 DType::F16 => dots.dot_f16(row, xrow),
                                 DType::Bf16 => dots.dot_bf16(row, xrow),
@@ -6548,6 +6469,7 @@ mod tests {
                 DType::Iq4Nl,
                 DType::Mxfp4,
                 DType::Q2_0,
+                DType::Pq2_0,
                 DType::Nvfp4,
             ]
             .map(|d| (d, 512)),

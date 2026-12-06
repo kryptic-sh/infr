@@ -1458,6 +1458,20 @@ Qwen3-1.7B has no planted-bug test of its own: it is the architecture of
 Qwen3-0.6B, which `gpu_planted_qwen3` covers. `gpu_planted_llama32` is the llama
 architecture's ("Mutations"), run on the Intel iGPU so far.
 
+**Ternary-Bonsai-2-2B's `PQ2_0` row was set 2026-12-06** (plan 28 S3), Float
+alone, from `measure_gpu_tolerance` at the prompts' own ends, native lanes,
+tuning rows on, on Windows with the AMD proprietary driver: `Vulkan0` the RX
+7900 XTX at its defaults and `Vulkan1` the integrated RDNA2 GPU. No Vulkan int8
+tier takes `PQ2_0` yet, so the model's `gpu` runs measure what its `gpu-float`
+runs do, and an Int8 row would hold nothing the Float row does not; one comes
+with the first int8 kernel for the format (`B-BONSAI-GPU-OPT`). The RX 7900 XTX
+set every worst value (KL 7.731e-6, `gpu`, prompt 2, prefill); the integrated
+GPU measured at most 2.6e-7. `gpu_seam_tolerance_bonsai2_pq2_0` holds the model
+to it: it passes on the integrated GPU, and on the RX 7900 XTX every forced
+comparison passes but the greedy check stops on the session's cached prefix
+after a chained generation (`B-BONSAI2-CHAINED-TAIL` in the backlog, which the
+group-64 `Q2_0` file shows too). No planted bug was run against this row.
+
 For every row but Qwen3-0.6B's, gemma-3's, the synthetic MoE's and
 Ternary-Bonsai-2-2B's (one planted bug, above), the gap is unmeasured: the
 tolerances are set from legitimate runs only.

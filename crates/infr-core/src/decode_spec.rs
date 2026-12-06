@@ -291,6 +291,7 @@ pub const WEIGHT_QUANTS: &[DType] = &[
     DType::Tq1_0,
     DType::Tq2_0,
     DType::Q2_0,
+    DType::Pq2_0,
     DType::Mxfp4,
     DType::Nvfp4,
 ];
@@ -365,13 +366,16 @@ pub const fn block_spec(dtype: DType) -> BlockSpec {
         DType::Iq4Nl => spec!(32, 18, D_AT_0, "iq4_nl"),
         // block_iq4_xs: [half d][u16 scales_h][u8 scales_l[4]][u8 qs[128]]
         DType::Iq4Xs => spec!(256, 136, D_AT_0, "iq4_xs"),
-        // ── ternary quants (QK_K=256 for TQ*, 64 for Q2_0); TQ* carry `d` at the block TAIL ──
+        // ── ternary quants (QK_K=256 for TQ*, 64 for Q2_0, 128 for PQ2_0); TQ* carry `d` at the
+        // block TAIL ──
         // block_tq1_0: [u8 qs[48]][u8 qh[4]][half d]
         DType::Tq1_0 => spec!(256, 54, D_AT_52, "tq1_0"),
         // block_tq2_0: [u8 qs[64]][half d]
         DType::Tq2_0 => spec!(256, 66, D_AT_64, "tq2_0"),
         // block_q2_0 (Bonsai ternary, 2.25 bpw): [half d][u8 qs[16]], QK2_0=64
         DType::Q2_0 => spec!(64, 18, D_AT_0, "q2_0"),
+        // block_pq2_0 (Prism ML, 2.125 bpw): [half d][u8 qs[32]], QK_PQ2_0=128 — Q2_0's codec
+        DType::Pq2_0 => spec!(128, 34, D_AT_0, "pq2_0"),
         // ── fp4 quants (non-f16 scale encodings) ──
         // block_mxfp4: [u8 e (E8M0)][u8 qs[16]], QK_MXFP4=32
         DType::Mxfp4 => spec!(32, 17, MXFP4_E8M0_D, "mxfp4"),
@@ -453,7 +457,7 @@ mod tests {
         }
         assert_eq!(
             WEIGHT_QUANTS.len(),
-            24,
+            25,
             "WEIGHT_QUANTS changed size — update the harness sweeps and this count deliberately"
         );
         // No duplicates.
@@ -538,6 +542,7 @@ mod tests {
             ),
             (DType::Tq2_0, QK_K, 2 + QK_K / 4),
             (DType::Q2_0, 64, 2 + 64 / 4),
+            (DType::Pq2_0, 128, 2 + 128 / 4),
             (DType::Mxfp4, 32, 1 + 32 / 2),
             (DType::Nvfp4, 64, 4 + 64 / 2),
             (DType::Turbo2, 128, 2 + 32),

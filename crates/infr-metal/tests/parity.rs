@@ -377,17 +377,16 @@ fn synth_nvfp4(n_elem: usize, seed: u32) -> Vec<u8> {
     out
 }
 
-// Well-formed Q2_0 blocks (18 B / 64 elems: [f16 d][16 B qs]) — Bonsai ternary, 2 bits/elem packed
+// Well-formed blocks of the Q2_0 codec on `qk`-element blocks (`[f16 d][qk/4 B qs]`): Q2_0 is
+// `qk = 64` (18 B, Bonsai ternary), PQ2_0 `qk = 128` (34 B, Prism ML). 2 bits/elem packed
 // sequentially, value = d*(q - 1). Any qs payload decodes to finite values; only d must be a sane
 // f16. Parity compares Metal's Linear against a reference dequant of these SAME bytes.
-fn synth_q2_0(n_elem: usize, seed: u32) -> Vec<u8> {
-    assert_eq!(n_elem % 64, 0, "Q2_0 blocks are 64 elems");
+fn synth_q2_0_codec(qk: usize, n_elem: usize, seed: u32) -> Vec<u8> {
+    assert_eq!(n_elem % qk, 0, "the blocks are {qk} elems");
     let mut out = Vec::new();
-    for blk_i in 0..(n_elem / 64) {
-        let mut blk = vec![0u8; 18];
-        blk[0..2].copy_from_slice(&half::f16::from_f32(0.05).to_le_bytes()); // d
-        blk[2..18].copy_from_slice(&lcg_bytes(seed ^ blk_i as u32, 16)); // 2-bit codes
-        out.extend_from_slice(&blk);
+    for blk_i in 0..(n_elem / qk) {
+        out.extend_from_slice(&half::f16::from_f32(0.05).to_le_bytes()); // d
+        out.extend_from_slice(&lcg_bytes(seed ^ blk_i as u32, qk / 4)); // 2-bit codes
     }
     out
 }
@@ -1290,7 +1289,13 @@ fn linear_add_fusion_nvfp4_parity() {
 #[ignore = "requires a Metal GPU"]
 fn linear_q2_0_gemv_matches_dequant_reference() {
     let (m, in_f, out_f) = (1usize, 128usize, 94usize);
-    check_quant_linear_parity(DType::Q2_0, synth_q2_0(out_f * in_f, 140), m, in_f, out_f);
+    check_quant_linear_parity(
+        DType::Q2_0,
+        synth_q2_0_codec(64, out_f * in_f, 140),
+        m,
+        in_f,
+        out_f,
+    );
 }
 
 #[test]
@@ -1299,7 +1304,7 @@ fn linear_q2_0_gemm_matches_dequant_reference() {
     let (m, in_f, out_f) = (18usize, 128usize, 96usize);
     check_quant_linear_parity_impl(
         DType::Q2_0,
-        synth_q2_0(out_f * in_f, 141),
+        synth_q2_0_codec(64, out_f * in_f, 141),
         m,
         in_f,
         out_f,
@@ -1314,7 +1319,7 @@ fn linear_q2_0_coop_gemm_matches_dequant_reference() {
     let (m, in_f, out_f) = (40usize, 320usize, 128usize);
     check_quant_linear_parity_impl(
         DType::Q2_0,
-        synth_q2_0(out_f * in_f, 142),
+        synth_q2_0_codec(64, out_f * in_f, 142),
         m,
         in_f,
         out_f,
@@ -1327,7 +1332,70 @@ fn linear_q2_0_coop_gemm_matches_dequant_reference() {
 #[ignore = "requires a Metal GPU"]
 fn linear_add_fusion_q2_0_parity() {
     let (in_f, out_f) = (320usize, 384usize);
-    check_linear_add_fusion(DType::Q2_0, synth_q2_0(out_f * in_f, 143), in_f, out_f);
+    check_linear_add_fusion(
+        DType::Q2_0,
+        synth_q2_0_codec(64, out_f * in_f, 143),
+        in_f,
+        out_f,
+    );
+}
+
+// Native PQ2_0: Q2_0's codec on 128-element blocks (34 B), value = d*(q - 1). 128-elem block so
+// in_f is a multiple of 128. The same coverage set as Q2_0, validating DEC16_PQ2_0 against
+// dequantize_row_pq2_0 (the reference dequants the SAME 34-byte blocks).
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_pq2_0_gemv_matches_dequant_reference() {
+    let (m, in_f, out_f) = (1usize, 256usize, 94usize);
+    check_quant_linear_parity(
+        DType::Pq2_0,
+        synth_q2_0_codec(128, out_f * in_f, 150),
+        m,
+        in_f,
+        out_f,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_pq2_0_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (18usize, 256usize, 96usize);
+    check_quant_linear_parity_impl(
+        DType::Pq2_0,
+        synth_q2_0_codec(128, out_f * in_f, 151),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_pq2_0_coop_gemm_matches_dequant_reference() {
+    let (m, in_f, out_f) = (40usize, 384usize, 128usize);
+    check_quant_linear_parity_impl(
+        DType::Pq2_0,
+        synth_q2_0_codec(128, out_f * in_f, 152),
+        m,
+        in_f,
+        out_f,
+        1e-3,
+        true,
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_add_fusion_pq2_0_parity() {
+    let (in_f, out_f) = (384usize, 384usize);
+    check_linear_add_fusion(
+        DType::Pq2_0,
+        synth_q2_0_codec(128, out_f * in_f, 153),
+        in_f,
+        out_f,
+    );
 }
 
 // Native TQ2_0: ternary 2-bit (66 B / 256-elem blocks), value = d*(q - 1). 256-elem block so in_f

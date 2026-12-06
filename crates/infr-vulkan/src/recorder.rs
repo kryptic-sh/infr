@@ -276,10 +276,10 @@ fn expert_stride_bytes(dtype: infr_core::DType, stride: usize) -> u32 {
 /// (`native_gemm_mmq_*`, `native_gemm_i8cm_q8_0`) floor K the same way (`nblk = k / BLK`, with
 /// every `BLK` dividing 32), so their `matmul_*` entry points assert it too.
 ///
-/// No GGUF reaches either case — quant block sizes are 32/64/256, and every float projection width
-/// in a real model is 32-aligned — so this guards the floor rather than lifting it with a masked
-/// tail block across the whole shader family. A hard `assert!` and not a `debug_assert!`: the
-/// failure being guarded is a plausible-looking RELEASE-build result, which is exactly what a
+/// No GGUF reaches either case — quant block sizes are 32/64/128/256, and every float projection
+/// width in a real model is 32-aligned — so this guards the floor rather than lifting it with a
+/// masked tail block across the whole shader family. A hard `assert!` and not a `debug_assert!`:
+/// the failure being guarded is a plausible-looking RELEASE-build result, which is exactly what a
 /// debug-only check does not catch. Cost is two integer ops in front of a GPU dispatch.
 #[track_caller]
 fn assert_native_k(kernel: &str, in_f: usize) {

@@ -61,18 +61,19 @@ fn reference_backend() -> infr_cpu::CpuBackend {
 /// The one exception is Q8_0, whose weight codes are already int8: nothing about it is tighter on
 /// the CPU path (the activation quant dominates), so it takes the same bound.
 ///
-/// Measured worst case over all 24 formats at both `m=1` and `m=2`: `7.6e-3` (Q2_K), i.e. this
-/// bound carries ~2.6x headroom — enough that a different host/opt-level cannot flake it, tight
-/// enough that a mis-decoded format (which lands at O(1) relative) cannot hide under it.
+/// Measured worst case over the 24 formats of the time (before PQ2_0) at both `m=1` and `m=2`:
+/// `7.6e-3` (Q2_K), i.e. this bound carries ~2.6x headroom — enough that a different host/opt-level
+/// cannot flake it, tight enough that a mis-decoded format (which lands at O(1) relative) cannot
+/// hide under it.
 const CPU_INT8_ACT_TOL: f32 = 2e-2;
 
-/// Every real GGUF weight quant (24) through a one-`Op::Linear` graph on `CpuBackend`, scored
+/// Every real GGUF weight quant through a one-`Op::Linear` graph on `CpuBackend`, scored
 /// against `dequant_block` + a f64-accumulated reference GEMV: the production `vec_dot_*` kernels
 /// against the host decoder (see the module docs for what that cannot catch).
 #[test]
 fn cpu_linear_all_weight_quants_match_the_host_oracle() {
     let be = infr_cpu::CpuBackend::new();
-    // in_f=256 is divisible by every block size (32/64/256), so one shape covers all 24 formats;
+    // in_f=256 is divisible by every block size (32/64/128/256), so one shape covers every format;
     // m=2 exercises the batched (multi-row) dot path.
     let cases = weight_quant_cases(2, 256, 8);
     sweep_linear_on("cpu Linear m=2", &be, &cases, |_| CPU_INT8_ACT_TOL).assert_ok();

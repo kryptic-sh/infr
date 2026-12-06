@@ -47,6 +47,9 @@ macro_rules! tiered_fns {
     ($f:ident) => {
         [$f::<false>, $f::<true>]
     };
+    ($f:ident, $qk:literal) => {
+        [$f::<false, $qk>, $f::<true, $qk>]
+    };
 }
 
 /// How a family is run: every form computes `out[row][act]` for the 8 weight rows.
@@ -291,7 +294,13 @@ fn x86_families() -> Vec<Family> {
             "q2_0",
             DType::Q2_0,
             v,
-            Batch32(tiered_fns!(vec_dot_q2_0_batch)),
+            Batch32(tiered_fns!(vec_dot_q2_0_batch, 64)),
+        ),
+        (
+            "pq2_0",
+            DType::Pq2_0,
+            v,
+            Batch32(tiered_fns!(vec_dot_q2_0_batch, 128)),
         ),
         (
             "iq4nl_32",
@@ -436,7 +445,7 @@ fn run<const CAP: bool>(form: Form, w: &[u8], bpr: usize, x: &[Vec<f32>], in_f: 
 fn lengths(dt: DType, form: Form) -> Vec<usize> {
     let block = block_spec(dt).block_elems;
     let all: &[usize] = match form {
-        Form::Batch32(_) | Form::Eight32(_) => &[32, 64, 96, 192, 288, 576, 1056],
+        Form::Batch32(_) | Form::Eight32(_) => &[32, 64, 96, 192, 288, 384, 576, 640, 1056],
         _ => &[256, 512, 768, 1280],
     };
     all.iter().copied().filter(|n| n % block == 0).collect()
@@ -473,6 +482,11 @@ fn every_kernel_family_gives_the_scalar_bits_at_every_tier() {
     let mut uncapped = 0usize;
     let mut failures = Vec::new();
     for (name, dt, tiers, form) in families() {
+        // A family whose block size no length divides would run nothing and still pass.
+        assert!(
+            !lengths(dt, form).is_empty(),
+            "{name}: no length is whole blocks"
+        );
         for in_f in lengths(dt, form) {
             let w = weights(dt, in_f, 0x7e5 ^ in_f as u32);
             let bpr = w.len() / ROWS;

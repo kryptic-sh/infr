@@ -1359,6 +1359,7 @@ mod tests {
             ("ERNIE-4.5-0.3B-PT-Q4_K_M.gguf", &quant),
             ("LFM3-1.7B-F16.gguf", &float),
             ("ERNIE-4.5-0.3B-PT-F16.gguf", &float),
+            ("Ternary-Bonsai-2-2B-PQ2_0.gguf", &float),
             ("synthetic-f32", &float),
             ("synthetic-f16", &float),
             ("synthetic-moe", &moe),

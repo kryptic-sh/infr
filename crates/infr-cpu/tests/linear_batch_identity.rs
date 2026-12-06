@@ -64,7 +64,8 @@ fn acts(dt: DType, in_f: usize, reference: bool) -> Acts {
         | DType::Iq4Nl
         | DType::Mxfp4
         | DType::Nvfp4
-        | DType::Q2_0 => Acts::Int8(32),
+        | DType::Q2_0
+        | DType::Pq2_0 => Acts::Int8(32),
         _ => Acts::Int8(256),
     }
 }
@@ -79,6 +80,7 @@ fn widths(dt: DType) -> &'static [usize] {
     match block_spec(dt).block_elems {
         32 => &[32, 288, 512],
         64 => &[64, 320],
+        128 => &[128, 384],
         256 => &[256, 768],
         n => panic!("{dt:?}: no widths for a {n}-element block"),
     }

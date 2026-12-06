@@ -25,7 +25,7 @@
 //! ```ignore
 //! use infr_testkit::{sweep_linear_on, weight_quant_cases};
 //! let be = MyBackend::new().unwrap();
-//! let cases = weight_quant_cases(2, 256, 8);           // all 24 weight quants, m=2
+//! let cases = weight_quant_cases(2, 256, 8);           // every weight quant, m=2
 //! sweep_linear_on("MyBackend Linear m=2", &be, &cases, |_| 2e-2).assert_ok();
 //! ```
 //!
@@ -93,7 +93,7 @@ pub fn synth_scales(dtype: DType) -> (f32, f32) {
         DType::Iq3Xxs => (0.008, 0.0),
         DType::Iq3S => (0.002, 0.0),
         DType::Iq1S | DType::Iq1M => (0.03, 0.0),
-        DType::Tq1_0 | DType::Tq2_0 | DType::Q2_0 => (0.05, 0.0),
+        DType::Tq1_0 | DType::Tq2_0 | DType::Q2_0 | DType::Pq2_0 => (0.05, 0.0),
         // MXFP4's E8M0 is a pure power of two; NVFP4's UE4M3 sub-scales spread around `d`.
         DType::Mxfp4 => (0.25, 0.0),
         DType::Nvfp4 => (0.5, 0.0),
@@ -107,7 +107,7 @@ pub fn synth_scales(dtype: DType) -> (f32, f32) {
 /// declared scale slot overwritten by [`BlockSpec::write_scales`](infr_core::decode_spec::BlockSpec::write_scales)
 /// at this format's [`synth_scales`] magnitudes.
 ///
-/// This is the payoff of having a spec: ONE builder covers all 24 weight quants, including the
+/// This is the payoff of having a spec: ONE builder covers every weight quant, including the
 /// three with non-f16 scale encodings (MXFP4's E8M0, NVFP4's four UE4M3 sub-scales, IQ1_M's `d`
 /// split across the top nibbles of its four scale words) that previously needed bespoke per-format
 /// builders duplicated in two backends' test suites.
@@ -430,7 +430,7 @@ pub fn nan_max64(a: f64, b: f64) -> f64 {
 }
 
 /// Every real GGUF weight quant as a `LinearCase` at the given shape. `in_f * out_f` must be a
-/// multiple of 256 (the largest block size) so one shape covers all 24 formats — 256×8 works.
+/// multiple of 256 (the largest block size) so one shape covers every format — 256×8 works.
 pub fn weight_quant_cases(m: usize, in_f: usize, out_f: usize) -> Vec<LinearCase> {
     assert_eq!(
         (in_f * out_f) % 256,
@@ -680,7 +680,7 @@ mod tests {
     /// **The spec↔oracle cross-check.** Feeding the oracle a spec-sized buffer must yield exactly
     /// `n_blocks * block_elems` finite values — which independently confirms BOTH halves of the
     /// geometry (`block_bytes`, because the oracle consumes the buffer in whole blocks, and
-    /// `block_elems`, because that is the output length) against 24 hand-written decoders.
+    /// `block_elems`, because that is the output length) against the hand-written decoders.
     #[test]
     fn oracle_agrees_with_the_spec_geometry_for_every_weight_quant() {
         for &dt in WEIGHT_QUANTS {
@@ -702,7 +702,7 @@ mod tests {
     /// **The scale-slot cross-check.** Doubling the value written to a format's `D` slot must
     /// (near-)double the decoded magnitude. If the declared offset pointed at a payload field
     /// instead of the real scale, the decoded magnitude would be unchanged (or move randomly) —
-    /// so this is what actually pins `ScaleSlot::offset` for all 24 formats against the decoders.
+    /// so this is what actually pins `ScaleSlot::offset` for every format against the decoders.
     ///
     /// Exact doubling is not required: MXFP4's E8M0 only represents powers of two, NVFP4's UE4M3
     /// rounds, and IQ1_M's `d` goes through f16. The assertion is that the magnitude tracks the

@@ -121,6 +121,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `infr_llama::tolerance::greedy::GreedyRun`, of the new type
   `infr_core::op_math::OpMathReport` (see Added), so a struct literal that names
   every field no longer compiles.
+- **`infr_core::tensor::DType` has a new variant, `Pq2_0`**: Prism ML's `PQ2_0`
+  weight format (see Added). A `match` that names every variant no longer
+  compiles.
 - **`infr_llama::seam::PrefillHead` has a new variant, `From(usize)`**: a
   teacher-forced run that scores the prompt rows from a position on, the head
   running over only those rows of each prefill chunk. A `match` that names every
@@ -191,6 +194,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and `spirv-val`-validated only; the ignored
   `attention_prefill_flash_coopmat2_matches_cpu` test validates it on NVIDIA Ada
   or Blackwell.
+- **Prism ML's `PQ2_0` weight format (ggml type id 142).** `DType::Pq2_0` is
+  `Q2_0`'s 2-bit codec on 128-element blocks (34 B: an f16 `d` and 32 B of
+  codes, `y = (q − 1)·d`), so Ternary-Bonsai 2's `*-PQ2_0.gguf` files now load
+  and run. Each backend runs it through `Q2_0`'s own code with the block size as
+  a parameter rather than a copy: the host dequant (`dequant_block`), the CPU
+  int8 kernel (`vec_dot_q2_0_batch::<CAP, 128>`, its AVX-512 VNNI and AVX2 tiers
+  bit-identical to the scalar oracle), the Vulkan decode in `native_decode.glsl`
+  (`-DQ2_0_QK=128u`: `native_pq2_0`, `native_mrow_pq2_0`, `native_gemm_pq2_0`,
+  the id, multi-slot and paged expert GEMVs and `embed_gather_pq2_0`), and
+  Metal's `DEC16_PQ2_0` (`linear_pq2_0` and its row-tiled and cooperative GEMMs,
+  `embed_gather_pq2_0`). The int8 Vulkan tiers `Q2_0` has (the dp4a decode
+  GEMVs, `mmq`, `i8cm`, the wide mmq) do not take `PQ2_0` yet, so its GPU decode
+  and prefill run the float-activation kernels. Ternary-Bonsai-2-2B's `PQ2_0`
+  file matches the Prism fork's logits on a 13-token prompt: same top-5,
+  probability cosine 0.99990 and max |Δlogit| 0.115 on the CPU against the
+  fork's CPU, 0.99990 and 0.094 on Vulkan (RX 7900 XTX) against the fork's
+  Vulkan. The load error for a legacy group-128 `Q2_0` file now names the
+  `*-PQ2_0.gguf` file as loadable.
 - **Prism ML's `prism.hadamard` weight contract (Bonsai 2) on `qwen35`.** A file
   carrying `prism.hadamard.*` metadata (versions 1 and 2, `sign_mode` `identity`
   or `explicit`, `gdn_v_grouped`, `inverse_weight_names`, `tied_output`) now

@@ -206,19 +206,11 @@ pub(crate) fn simulated(dt: DType, in_f: usize) -> Option<ActSim> {
 }
 
 /// Whether production quantizes this weight's activations to 32-element blocks (`Q8x32`) rather
-/// than 256-element ones: mirrored from the CPU's `Op::Linear` dispatch.
+/// than 256-element ones: read off the CPU's `Op::Linear` dispatch (`blk32_batch`), which
+/// one-row and several-row ops share, so it cannot drift from it.
 pub fn uses_q8_32(dt: DType, in_f: usize) -> bool {
-    matches!(
-        dt,
-        DType::Q4_0
-            | DType::Q4_1
-            | DType::Q5_0
-            | DType::Q5_1
-            | DType::Iq4Nl
-            | DType::Mxfp4
-            | DType::Nvfp4
-            | DType::Q2_0
-    ) || (dt == DType::Q8_0 && !in_f.is_multiple_of(256))
+    let q8_0_blk32 = dt == DType::Q8_0 && !in_f.is_multiple_of(256);
+    crate::blk32_batch::<false>(dt, in_f, q8_0_blk32).is_some()
 }
 
 /// The rows the tap wants from an op of `m` rows, or `None` when the tap is off.
@@ -241,6 +233,28 @@ pub(crate) fn record(op: TappedLinear) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The reference mode's simulation picks the quantizer production feeds each format: the
+    /// native-32-block formats (the 64- and 128-element `Q2_0` codec and NVFP4 included) and
+    /// sub-256 Q8_0 on `Q8x32`, every other weight quant on the 256-element `Q8`.
+    #[test]
+    fn the_simulated_quantizer_is_the_one_production_feeds() {
+        let q8_32 = [
+            DType::Q4_0,
+            DType::Q4_1,
+            DType::Q5_0,
+            DType::Q5_1,
+            DType::Iq4Nl,
+            DType::Mxfp4,
+            DType::Nvfp4,
+            DType::Q2_0,
+            DType::Pq2_0,
+        ];
+        for &dt in infr_core::decode_spec::WEIGHT_QUANTS {
+            assert_eq!(uses_q8_32(dt, 512), q8_32.contains(&dt), "{dt:?}");
+        }
+        assert!(uses_q8_32(DType::Q8_0, 544));
+    }
 
     /// The simulation at `block: 256, keep: 0, qmax: 127` is the production quantizer, value for
     /// value, on a row whose spikes stand out but not enough to split (four times the rest).

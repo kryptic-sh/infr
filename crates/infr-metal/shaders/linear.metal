@@ -507,21 +507,24 @@ inline float ue4m3_to_fp32_msl(uint x) {
         wk[k + 8u] = d * kvalues_mxfp4_f[(qs[k] >> 4) & 0xFu];                                    \
     }
 
-// NATIVE Q2_0 block (18 B / 64 elems): [f16 d][16 B qs] — Bonsai ternary, 2 bits/elem packed
-// sequentially. value = d * (q - 1), q in 0..3. Element j maps to byte qs[j/4], shift (j%4)*2
-// (fully sequential, NO nibble interleave). The 64-elem block spans FOUR DEC16 chunks, so
-// bi >> 2 is the block and (bi & 3) picks the 16-element chunk covering global-in-block indices
-// (bi&3)*16 .. +16. Bit-for-bit dequantize_row_q2_0 / vec_dot_q2_0_batch_scalar.
-#define DEC16_Q2_0(wk)                                                                            \
-    device const uchar* blk = codes + (ulong)(bi >> 2) * 18ul;                                    \
+// NATIVE Q2_0-codec block on QK elements ([f16 d][QK/4 B qs]): Q2_0 (Bonsai ternary) is
+// QK = 64 (18 B), Prism ML's PQ2_0 is QK = 128 (34 B). 2 bits/elem packed sequentially, value =
+// d * (q - 1), q in 0..3. Element j maps to byte qs[j/4], shift (j%4)*2 (fully sequential, NO
+// nibble interleave). A block spans QK/16 DEC16 chunks, so bi / (QK/16) is the block and
+// bi % (QK/16) picks the 16-element chunk covering global-in-block indices (bi % (QK/16))*16 ..
+// +16. Bit-for-bit dequantize_row_q2_0 / dequantize_row_pq2_0 / vec_dot_q2_0_batch_scalar.
+#define DEC16_Q2_0_CODEC(wk, QK)                                                                  \
+    device const uchar* blk = codes + (ulong)(bi / ((QK) / 16u)) * (ulong)(2u + (QK) / 4u);       \
     float d = (float)as_type<half>((ushort)(blk[0] | ((ushort)blk[1] << 8)));                     \
     device const uchar* qs = blk + 2u;                                                            \
-    uint g0 = (bi & 3u) * 16u;                                                                     \
+    uint g0 = (bi % ((QK) / 16u)) * 16u;                                                           \
     for (uint e = 0; e < 16u; e++) {                                                              \
         uint g = g0 + e;                                                                          \
         uint q = (qs[g >> 2] >> ((g & 3u) * 2u)) & 3u;                                            \
         wk[e] = d * ((float)q - 1.0f);                                                            \
     }
+#define DEC16_Q2_0(wk) DEC16_Q2_0_CODEC(wk, 64u)
+#define DEC16_PQ2_0(wk) DEC16_Q2_0_CODEC(wk, 128u)
 
 // NATIVE TQ2_0 block (66 B / 256 elems): [64 B qs][f16 d] — ternary, 2 bits/elem. value =
 // d * (q - 1), q in 0..3. Two 32-byte chunks: for chunk in 0..2, l in 0..4, m in 0..32 → element

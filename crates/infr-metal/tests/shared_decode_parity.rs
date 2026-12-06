@@ -9,7 +9,7 @@
 //! of the block layouts.
 //!
 //! It also closes a real gap in the existing suite: the per-format tests each pick one or two
-//! shapes ad hoc, so no single thing sweeps ALL 24 formats through the same m-tier. Here `m=1`
+//! shapes ad hoc, so no single thing sweeps EVERY format through the same m-tier. Here `m=1`
 //! (the decode GEMV) and `m=4` (the multi-row `MRV_BAND` tier, see `infr_core::tier`) are both
 //! swept across the whole roster.
 //!
@@ -24,30 +24,30 @@ use infr_testkit::{sweep_linear_on, weight_quant_cases, LinearCase};
 
 /// Relative tolerance for a Metal quant `Linear` against the f32 host oracle.
 ///
-/// Metal decodes the raw GGUF block in-kernel for every one of the 24 weight formats
+/// Metal decodes the raw GGUF block in-kernel for every weight format
 /// (`weight_qui`'s `native_kern` table) and accumulates in float, so the gap here is the decode's
 /// own f16/half-precision scale arithmetic plus f32 reassociation — the same two lossy stages a
 /// GPU decode sweep is conventionally bounded at (`2e-2`), which is why this carries that figure.
 ///
-/// It is deliberately NOT tighter than that: this sweep's job is COVERAGE (all 24 formats × two
+/// It is deliberately NOT tighter than that: this sweep's job is COVERAGE (every format × two
 /// m-tiers from one source), and the existing per-format tests in `tests/parity.rs` already hold
 /// Metal to a considerably tighter `1e-3` on the shapes they pick. Tighten this once it has been
 /// measured on a Mac — the author of this slice has Vulkan hardware only, so the number
 /// chosen here is the defensible upper bound rather than a measured one.
 const METAL_TOL: f32 = 2e-2;
 
-/// All 24 weight quants at **m=1** — the decode GEMV tier (`linear_*` native block decode).
+/// Every weight quant at **m=1** — the decode GEMV tier (`linear_*` native block decode).
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn metal_linear_all_weight_quants_m1_match_the_host_oracle() {
     // `#[ignore]`d: it runs only where a Metal device is expected, so a failed init is a failure.
     let be = MetalBackend::new().expect("metal backend");
-    // in_f=256 divides by every block size (32/64/256), so one shape covers all 24 formats.
+    // in_f=256 divides by every block size (32/64/128/256), so one shape covers every format.
     let cases = weight_quant_cases(1, 256, 8);
     sweep_linear_on("metal Linear m=1", &be, &cases, |_| METAL_TOL).assert_ok();
 }
 
-/// All 24 weight quants at **m=4** — the multi-row (`MRV_BAND`, m=2..=8) tier, which is a
+/// Every weight quant at **m=4** — the multi-row (`MRV_BAND`, m=2..=8) tier, which is a
 /// different kernel family from the m=1 GEMV. A format whose two tiers disagree is exactly the bug
 /// class that broke Q5_K MTP token identity on Vulkan.
 ///

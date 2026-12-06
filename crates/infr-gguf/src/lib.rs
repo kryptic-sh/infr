@@ -374,13 +374,14 @@ fn ggml_type_to_dtype(t: u32) -> Result<DType> {
         // lookup TABLES that a kernel indexes with — DeepSeek V4's `blk.N.ffn_gate_tid2eid.weight`
         // hash-routing table (token id → expert ids) is the first one infr meets.
         26 => Ok(DType::I32),
-        29 => Ok(DType::Iq1M),  // GGML_TYPE_IQ1_M: 256 elems, 56 bytes/block
-        30 => Ok(DType::Bf16),  // GGML_TYPE_BF16
-        34 => Ok(DType::Tq1_0), // GGML_TYPE_TQ1_0: 256 elems, 54 bytes/block
-        35 => Ok(DType::Tq2_0), // GGML_TYPE_TQ2_0: 256 elems, 66 bytes/block
-        39 => Ok(DType::Mxfp4), // GGML_TYPE_MXFP4: 32 elems, 17 bytes/block
-        40 => Ok(DType::Nvfp4), // GGML_TYPE_NVFP4: 64 elems, 36 bytes/block
-        42 => Ok(DType::Q2_0),  // GGML_TYPE_Q2_0: 64 elems, 18 bytes/block (Bonsai ternary)
+        29 => Ok(DType::Iq1M),   // GGML_TYPE_IQ1_M: 256 elems, 56 bytes/block
+        30 => Ok(DType::Bf16),   // GGML_TYPE_BF16
+        34 => Ok(DType::Tq1_0),  // GGML_TYPE_TQ1_0: 256 elems, 54 bytes/block
+        35 => Ok(DType::Tq2_0),  // GGML_TYPE_TQ2_0: 256 elems, 66 bytes/block
+        39 => Ok(DType::Mxfp4),  // GGML_TYPE_MXFP4: 32 elems, 17 bytes/block
+        40 => Ok(DType::Nvfp4),  // GGML_TYPE_NVFP4: 64 elems, 36 bytes/block
+        42 => Ok(DType::Q2_0),   // GGML_TYPE_Q2_0: 64 elems, 18 bytes/block (Bonsai ternary)
+        142 => Ok(DType::Pq2_0), // Prism ML GGML_TYPE_PQ2_0: 128 elems, 34 bytes/block
         36 => Ok(DType::I2S), // GGML_TYPE_I2_S (microsoft/BitNet): ternary 2bpw + per-tensor f32 scale
         _ => Err(Error::Unsupported(format!("ggml type {t}"))),
     }
@@ -462,15 +463,15 @@ pub fn nbytes(dtype: DType, numel: usize) -> usize {
 }
 
 /// `(elements_per_block, bytes_per_block)` of the legacy Prism ML Q2_0 layout: group-128 blocks,
-/// byte-identical to Prism's PQ2_0 (ggml type id 142), that older Bonsai `*-Q2_0.gguf` files
+/// byte-identical to [`DType::Pq2_0`] (ggml type id 142), that older Bonsai `*-Q2_0.gguf` files
 /// store under type id 42 — the id of the group-64 [`DType::Q2_0`].
-const LEGACY_Q2_0_BLOCK: (usize, usize) = (128, 34);
+const LEGACY_Q2_0_BLOCK: (usize, usize) = infr_core::decode_spec::block_layout(DType::Pq2_0);
 
 /// Appended to a layout error that the legacy Q2_0 layout explains exactly.
 const LEGACY_Q2_0_HINT: &str = "; this matches the legacy Prism ML Q2_0 layout (group-128 \
     blocks, the PQ2_0 layout, stored under ggml type id 42), but type id 42 is the group-64 Q2_0 \
-    format: use the model's group-64 `*-Q2_0_g64.gguf` file, which this build loads (its \
-    `*-PQ2_0.gguf` file is not readable yet)";
+    format: use the model's group-64 `*-Q2_0_g64.gguf` file or its `*-PQ2_0.gguf` file (the \
+    same group-128 blocks under type id 142), both of which this build loads";
 
 /// Bytes an i2_s tensor of `numel` elements occupies in the file: its packed codes plus a 32-byte
 /// tail, of which infr reads only the leading f32 scale. BitNet's ggml sizes it so
@@ -1620,6 +1621,7 @@ mod tests {
     const GGML_F32: u32 = 0;
     const GGML_I2_S: u32 = 36;
     const GGML_Q2_0: u32 = 42;
+    const GGML_PQ2_0: u32 = 142;
     /// Q2_0 row width used below: 2048 elements is 576 bytes as group-64 Q2_0 but 544 bytes in
     /// the legacy group-128 layout, and both are already multiples of the 32-byte alignment, so
     /// the two layouts put the next tensor at different offsets.
@@ -1642,6 +1644,24 @@ mod tests {
         assert_eq!(gguf.tensor_bytes("m").unwrap().len(), 16);
     }
 
+    /// The same 2048-wide row as Prism ML's PQ2_0 (type id 142) is 544 bytes of group-128 blocks,
+    /// so the next tensor sits there and the file opens as [`DType::Pq2_0`].
+    #[test]
+    fn a_pq2_0_file_opens_with_group_128_blocks() {
+        let b = build_with_tensors(
+            &[
+                ("w", &[Q2_0_ROW], GGML_PQ2_0, 0),
+                ("n", &[4], GGML_F32, 544),
+            ],
+            544 + 16,
+        );
+        let tmp = write_temp_gguf(&b);
+        let gguf = Gguf::open(tmp.path()).expect("a PQ2_0 file opens");
+        assert_eq!(gguf.tensor_bytes("w").unwrap().len(), 544);
+        let w = gguf.tensors().iter().find(|t| t.name == "w").unwrap();
+        assert_eq!(w.dtype, DType::Pq2_0, "ggml type 142 is Prism ML PQ2_0");
+    }
+
     /// Prism ML's older `*-Q2_0.gguf` files store group-128 blocks (the PQ2_0 layout) under type
     /// id 42, which is group-64 Q2_0. The tensor after the first Q2_0 one sits where the legacy
     /// layout ends, so the file is refused with a hint naming the files to use instead.
@@ -1661,6 +1681,7 @@ mod tests {
         assert!(msg.contains("group-128"), "{msg}");
         assert!(msg.contains("PQ2_0"), "{msg}");
         assert!(msg.contains("Q2_0_g64"), "{msg}");
+        assert!(!msg.contains("not readable"), "{msg}");
     }
 
     /// A tensor offset that matches neither layout is refused, without the legacy Q2_0 hint.

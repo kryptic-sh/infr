@@ -45,6 +45,10 @@ pub enum DType {
     /// Bonsai ternary (llama.cpp GGML_TYPE_Q2_0 = 42): 64-elem blocks, 18 B = f16 d + 16 B of
     /// 2-bit codes (2.25 bpw); w = (q - 1) · d, q ∈ {0,1,2,3} → {-d, 0, +d, +2d}.
     Q2_0,
+    /// Prism ML's `Q2_0` at group size 128 (ggml type id 142, not in upstream llama.cpp): the same
+    /// 2-bit codec as [`DType::Q2_0`] on 128-element blocks, 34 B = f16 d + 32 B of codes
+    /// (2.125 bpw).
+    Pq2_0,
     // fp4 quants
     Mxfp4,
     Nvfp4,
@@ -84,6 +88,7 @@ impl DType {
                 | DType::Tq1_0
                 | DType::Tq2_0
                 | DType::Q2_0
+                | DType::Pq2_0
                 | DType::Mxfp4
                 | DType::Nvfp4
         )

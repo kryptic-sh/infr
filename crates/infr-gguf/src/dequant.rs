@@ -525,6 +525,7 @@ pub fn is_codebook_quant(d: infr_core::DType) -> bool {
             | Tq1_0
             | Tq2_0
             | Q2_0
+            | Pq2_0
             | Mxfp4
             | Nvfp4
             | I2S
@@ -549,6 +550,24 @@ fn apply_signs(out: &mut [f32], grid: u64, signs: u8, sign_off: usize, n: usize,
         };
         out[j] = db * gv * sign;
     }
+}
+
+/// The `Q2_0` codec on `qk`-element blocks (`[half d][u8 qs[qk / 4]]`): `Q2_0` is `qk = 64`,
+/// Prism ML's `PQ2_0` is `qk = 128`. 2 bits per element, packed sequentially:
+/// `q = (qs[j / 4] >> ((j % 4) * 2)) & 3` in `0..=3`, and `y = (q - 1) * d`, so `{-d, 0, +d, +2d}`.
+fn dequant_q2_0_codec(bytes: &[u8], qk: usize) -> Vec<f32> {
+    let bpb = 2 + qk / 4;
+    let nblk = bytes.len() / bpb;
+    let mut out = vec![0.0f32; nblk * qk];
+    for (blk, o) in bytes.chunks_exact(bpb).zip(out.chunks_exact_mut(qk)) {
+        let d = rdf16(blk);
+        let qs = &blk[2..];
+        for (j, y) in o.iter_mut().enumerate() {
+            let q = ((qs[j / 4] >> ((j % 4) * 2)) & 3) as i32;
+            *y = (q - 1) as f32 * d;
+        }
+    }
+    out
 }
 
 /// Elements per interleaved i2_s code group. [`dequant_codebook`]'s I2S arm addresses whole
@@ -1068,26 +1087,11 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
             out
         }
         // ── Q2_0: block = [half d][u8 qs[16]], 18 bytes, QK2_0=64 (Bonsai ternary) ──
-        // 2 bits per element, packed sequentially: element j → byte j/4, shift (j%4)*2.
-        //   q = (qs[j/4] >> ((j%4)*2)) & 3  ∈ {0,1,2,3}
-        //   y = (q - 1) * d                 → {-d, 0, +d, +2d}
-        // Ref: llama.cpp dequantize_row_q2_0 (ggml-quants.c l.439)
-        Q2_0 => {
-            let bpb = 18usize; // 2 + 16
-            let nblk = bytes.len() / bpb;
-            let mut out = vec![0.0f32; nblk * 64];
-            for b in 0..nblk {
-                let blk = &bytes[b * bpb..(b + 1) * bpb];
-                let d = rdf16(blk);
-                let qs = &blk[2..18];
-                let base = b * 64;
-                for j in 0..64usize {
-                    let q = ((qs[j / 4] >> ((j % 4) * 2)) & 3) as i32;
-                    out[base + j] = (q - 1) as f32 * d;
-                }
-            }
-            out
-        }
+        // ── PQ2_0: block = [half d][u8 qs[32]], 34 bytes, QK_PQ2_0=128 (Prism ML) ──
+        // The same codec on two block sizes; see `dequant_q2_0_codec`.
+        // Ref: llama.cpp dequantize_row_q2_0 (ggml-quants.c l.439) and the Prism fork's
+        // dequantize_row_pq2_0 (ggml-quants.c).
+        Q2_0 | Pq2_0 => dequant_q2_0_codec(bytes, infr_core::decode_spec::block_layout(dtype).0),
         // ── MXFP4: block = [u8 e][u8 qs[16]], 17 bytes, QK_MXFP4=32 ─────────────
         // E8M0 shared exponent + nibble-packed E2M1 4-bit values.
         //   d = e8m0_to_fp32_half(e) = 2^(e-128)
@@ -1503,6 +1507,58 @@ mod dequant_tests {
                 y[i]
             );
         }
+    }
+
+    // ── PQ2_0 (Prism ML, Q2_0's codec on 128-element blocks) ────────────────────
+    // Block: [half d][u8 qs[32]], 34 bytes. The synthetic block holds all four codes; the real
+    // blocks (only codes 0..2, being ternary) are held to the fork's own decode, bit for bit.
+
+    #[test]
+    fn pq2_0_single_block_decodes_every_code() {
+        let mut block = vec![0u8; 34];
+        block[0..2].copy_from_slice(&half::f16::from_f32(0.5).to_bits().to_le_bytes());
+        block[2] = 0b1110_0100; // elems 0..3 → codes 0,1,2,3
+        block[33] = 0b1110_0100; // elems 124..127 → codes 0,1,2,3
+        let y = dequant_block(infr_core::DType::Pq2_0, &block).unwrap();
+        assert_eq!(y.len(), 128);
+        let want = [-0.5f32, 0.0, 0.5, 1.0];
+        assert_eq!(&y[0..4], &want);
+        assert_eq!(&y[124..128], &want);
+        assert!(y[4..124].iter().all(|&v| v == -0.5), "{y:?}");
+    }
+
+    /// Blocks read from Ternary-Bonsai-2-2B-PQ2_0.gguf decode to exactly what the Prism fork's
+    /// `dequantize_row_pq2_0` gives for them (see the fixture's header for how it was made).
+    #[test]
+    fn pq2_0_real_blocks_match_the_prism_fork() {
+        let fixture = include_str!("../tests/fixtures/pq2_0_bonsai2_2b_blocks.txt");
+        let mut lines = fixture.lines().filter(|l| !l.starts_with('#'));
+        let mut n = 0;
+        while let Some(head) = lines.next() {
+            assert!(head.starts_with("block "), "{head}");
+            let hex = lines.next().unwrap().strip_prefix("bytes ").unwrap();
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect();
+            let want: Vec<u32> = lines
+                .next()
+                .unwrap()
+                .strip_prefix("f32 ")
+                .unwrap()
+                .split(' ')
+                .map(|w| u32::from_str_radix(w, 16).unwrap())
+                .collect();
+            assert_eq!((bytes.len(), want.len()), (34, 128), "{head}");
+            let got: Vec<u32> = dequant_block(infr_core::DType::Pq2_0, &bytes)
+                .unwrap()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect();
+            assert_eq!(got, want, "{head}");
+            n += 1;
+        }
+        assert_eq!(n, 10, "the fixture's block count");
     }
 
     // ── I2S (BitNet i2_s) ────────────────────────────────────────────────────────

@@ -142,13 +142,14 @@ Every comparison with llama.cpp states the tool, the input and the tolerance.
   image prompt against llama.cpp within the tolerance row's bounds; a text-only
   prompt is bit-identical to before.
 - **S5 — serving.** `image_url` parts in `infr serve`, validation before
-  headers, limits, cancellation between images and between encoder layers, the
-  encode cache (budgeted by the rows it holds), KV reuse past an image whose
-  content hash matches. Carries over the parts of PR #110 the owner named, with
-  credit. Docs: CHANGELOG (Breaking for the new request field and the new 400s),
+  headers, limits that count only the images new in a request (by content hash),
+  cancellation between images and between encoder layers, the encode cache
+  (budgeted by the rows it holds), KV reuse past an image whose content hash
+  matches. Carries over the parts of PR #110 the owner named, with credit. Docs:
+  CHANGELOG (Breaking for the new request field and the new 400s),
   `docs/config.md`, `infr.example.toml`, the README's server section.
-- **S6 — non-causal spans.** The policy value, the span-in-one-chunk rule, the
-  larger Gemma 4 models on sliding-window layers.
+- **S6 — non-causal spans** (after S7, owner 2026-12-06). The policy value, the
+  span-in-one-chunk rule, the larger Gemma 4 models on sliding-window layers.
 - **S7 — the Qwen line.** The `qwen3vl_merger` encoder (vision rope, the 2×2
   merge, the interpolated position table) and IMROPE in the text model: Qwen3.5
   / 3.6, Qwen3.8-27B, and Bonsai 2 if its `mmproj` is the same type.
@@ -160,9 +161,13 @@ Every comparison with llama.cpp states the tool, the input and the tolerance.
 - **Where the code lives:** a module in `infr-llama` (the graph builder and seam
   are there) with only decoding behind the `vision` feature, or a new crate. The
   plan assumes the module; S1 settles it.
-- **Order after Gemma 4:** S7 (the Qwen line) serves Qwen3.5, Qwen3.8-27B and
-  Bonsai 2 at once, so it may be worth moving ahead of S6.
-- **Request limits** that count only the images new in a request, not the ones a
-  client resends from earlier turns (open since the #110 review).
-- **EXIF orientation** in normal use (the reference comparison keeps the stored
-  pixels either way).
+- **Order after Gemma 4:** decided (owner, 2026-12-06): S7 (the Qwen line) comes
+  before S6, since it serves Qwen3.5 / 3.6, Qwen3.8-27B and Bonsai 2 at once.
+- **Request limits:** decided (owner, 2026-12-06): the per-request image limits
+  count only the images new in a request, keyed by content hash; an image a
+  client resends from an earlier turn does not count again.
+- **EXIF orientation:** decided (owner, 2026-12-06): honoured in normal use, so
+  a phone photo arrives the right way up. llama.cpp ignores it, so this is a
+  known divergence: documented as one in the user-facing image docs (the
+  README's server section and `infr run --image`'s help) in the slice that adds
+  decoding, with the reference comparison keeping the stored pixels.

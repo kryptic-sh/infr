@@ -33,16 +33,6 @@ recorded here instead, with the options and a recommendation, and work carries
 on with everything else. When the owner decides, the decision moves into the
 entry it concerns and the line here is deleted.
 
-- **Image input order (plan 29):** run S7 (the Qwen line: Qwen3.5 / 3.6,
-  Qwen3.8-27B and Bonsai 2 share one projector) before S6 (the larger Gemma 4
-  models' sliding-window non-causal spans)? Recommended: yes, one slice serves
-  three model lines. Not blocking until plan 29 starts.
-- **Image request limits (plan 29 S5):** count only images new in a request, not
-  ones a client resends from earlier turns? Recommended: yes, keyed by content
-  hash. Not blocking until S5.
-- **EXIF orientation (plan 29):** honour it in normal use? The reference
-  comparison keeps the stored pixels either way. Recommended: honour it, since a
-  phone photo otherwise arrives sideways; llama.cpp ignores it.
 - **PNG output (plan 30):** does `crcbl-image` encode PNG, or should the crate
   gain an encoder for image generation's output? Not blocking until plan 30 S6.
 - **ExLlamaV3 oracle (plan 31 S7):** run upstream's ROCm build natively on
@@ -215,8 +205,9 @@ record; what binds this work is below.
   `models/gemma4v.cpp`), which is why mean and std are 0 and 1: do not normalise
   twice.
 - EXIF: stb_image ignores it, so the reference comparison uses the stored pixels
-  (`decode_stored`, or the stb JPEG mode). Whether infr should honour
-  orientation in normal use is undecided.
+  (`decode_stored`, or the stb JPEG mode). Normal use honours orientation
+  (owner, 2026-12-06), so phone photos arrive the right way up; that is a known
+  divergence from llama.cpp, documented as one in the user-facing image docs.
 - llama.cpp's arm64 builds use fast float flags and can differ by about one ulp
   in normalisation; default x86 builds are exact.
 

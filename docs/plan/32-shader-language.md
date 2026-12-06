@@ -1,8 +1,11 @@
 # 32 — A shader language that catches memory bugs
 
-**Status:** not started. Asked for by the owner (2026-12-06): find a shader
-language that catches out-of-bounds and use-after-free bugs and switch to it,
-or, if none does, create our own. Queue #3, after plan 23.
+**Status:** S0 not started, ordinary work after the priority queue; the language
+question (S1 to S4) deferred by the owner (2026-12-06). Raised by the owner the
+same day as a thought, prompted by the kinds of bugs the kernels have had: find
+a shader language that catches out-of-bounds and use-after-free bugs and switch
+to it, or, if none does, create our own. Until the question is taken up again,
+every kernel, new ones included, is written in GLSL.
 
 ## Why
 
@@ -93,8 +96,12 @@ Rust whatever the outcome.
   within the tolerance rows and measured, GLSL and the new source never both
   maintained for the same kernel longer than one slice.
 
-## Decisions owed
+## Decisions
 
-- S3, above, once S1 and S2 are done.
-- Whether new kernels written before S3 (plan 28's Bonsai kernels, plan 29 and
-  30's image kernels) wait for the decision or are written in GLSL and ported.
+- **Deferred (owner, 2026-12-06):** the language question, S1 to S4. It comes
+  back when the owner raises it; S0 goes ahead meanwhile, since it guards the
+  GLSL we keep.
+- **Decided (owner, 2026-12-06):** new kernels (plan 28's Bonsai kernels, plan
+  29 and 30's image kernels, everything else) are written in GLSL; none waits
+  for the language question.
+- **Owed when it comes back:** S3, once S1 and S2 are done.

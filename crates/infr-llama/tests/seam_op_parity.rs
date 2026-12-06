@@ -9268,3 +9268,465 @@ fn hadamard_vulkan_is_the_cpu_bits() {
         }
     }
 }
+
+/// The f16 build of `Op::Hadamard` on Vulkan, which the attention rotation runs over the f16 Q and
+/// K scratch: each value widened to f32, the CPU's butterfly, and the result rounded to f16, out of
+/// place and in place, at the K rotation's widest block and the V rotation's 64.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn hadamard_f16_vulkan_is_the_rounded_cpu_bits() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    let f16d = |n| TensorDesc::new(vec![n], DType::F16);
+    for (rows, n, block) in [(5, 256, 256), (7, 128, 64)] {
+        let total = rows * n;
+        let x: Vec<half::f16> = gen(total, 11)
+            .into_iter()
+            .map(half::f16::from_f32)
+            .collect();
+        let signs = hadamard_signs(n, block);
+        for inverse in [false, true] {
+            let case = HadamardCase {
+                rows,
+                n,
+                block,
+                inverse,
+            };
+            let wide: Vec<f32> = x.iter().map(|v| v.to_f32()).collect();
+            let want: Vec<u16> = hadamard_op(&cpu, &wide, &signs, case, false)
+                .into_iter()
+                .map(|v| half::f16::from_f32(v).to_bits())
+                .collect();
+            for in_place in [false, true] {
+                let mut g = Graph::new();
+                let xi = g.input(f16d(total));
+                let sw = g.weight(f32d(n));
+                let out = g.output(f16d(total));
+                let src = if in_place {
+                    g.push(Op::Copy {
+                        src: xi,
+                        src_off: 0,
+                        dst: out,
+                        dst_off: 0,
+                        n: total as u32,
+                    });
+                    out
+                } else {
+                    xi
+                };
+                g.push(Op::Hadamard {
+                    x: src,
+                    signs: sw,
+                    dst: out,
+                    rows: rows as u32,
+                    n: n as u32,
+                    block: block as u32,
+                    inverse,
+                });
+                let plan = vk.compile(&g).expect("compile");
+                let xb = vk.alloc(total * 2, BufferUsage::Activations).unwrap();
+                let bits: Vec<u16> = x.iter().map(|v| v.to_bits()).collect();
+                vk.upload(xb.as_ref(), bytemuck::cast_slice(&bits)).unwrap();
+                let sb = vk.alloc(n * 4, BufferUsage::Weights).unwrap();
+                vk.upload(sb.as_ref(), bytemuck::cast_slice(&signs))
+                    .unwrap();
+                let ob = vk.alloc(total * 2, BufferUsage::Readback).unwrap();
+                let mut b = Bindings::new();
+                b.bind(xi, xb.as_ref())
+                    .bind(sw, sb.as_ref())
+                    .bind(out, ob.as_ref());
+                vk.execute(plan.as_ref(), &b).expect("execute");
+                let mut got = vec![0u16; total];
+                vk.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut got))
+                    .unwrap();
+                let differ = got.iter().zip(&want).filter(|(a, b)| a != b).count();
+                assert_eq!(
+                    differ, 0,
+                    "rows={rows} n={n} block={block} inverse={inverse} in_place={in_place}: \
+                     {differ} of {total} values differ from the rounded CPU result"
+                );
+            }
+        }
+    }
+}
+
+/// The pq2_0m attention block's geometry in [`pq2_0m_attention_block`]: query heads, KV heads,
+/// head width, rotated width, and the K and V rotation widths (`AttnRot` at this head width).
+const PQ2_ATTN: (usize, usize, usize, usize, usize, usize) = (4, 2, 128, 64, 128, 64);
+
+/// Most attention output error the rotated pq2_0m block on Vulkan may show against the CPU in
+/// [`pq2_0m_rotated_attention_vulkan_tracks_cpu`]: the f16 Q, the f16 cache read, and the K codes
+/// the two backends' last bits tip ([`PQ2_K_CODE_FLIPS_MAX`]).
+const PQ2_ATTN_MAX_ERR: f32 = 4e-3;
+
+/// Widest gap, in f16 ulps, a K block's `d` or `m` may show between the two backends in
+/// [`pq2_0m_rotated_attention_vulkan_tracks_cpu`]. Their K comes from each backend's own f32 norm
+/// and RoPE, whose last bits may differ, and the stored f16 can then land one ulp apart.
+const PQ2_SCALE_ULPS_MAX: u32 = 1;
+
+/// Largest share of K codes the two backends may write differently in
+/// [`pq2_0m_rotated_attention_vulkan_tracks_cpu`]: an element whose norm and RoPE differ in the
+/// last bits between them tips to the neighbouring code only when it sits that close to a rounding
+/// boundary. A quantizer or rotation that is wrong moves a large share.
+const PQ2_K_CODE_FLIPS_MAX: f64 = 1e-4;
+
+/// One pq2_0m attention block as the seam runner builds it for a session that names pq2_0m on
+/// both sides (`infr_llama::seam`'s `AttnRot`), over `rows` rows at position `pos` of caches of
+/// `cap` rows: K normed, roped and, with `rotate`, rotated in f32 and written; V rotated and
+/// written; Q normed and roped to f16 and rotated there; the attention over the cache's first
+/// `pos + rows` rows; its output rotated back. The inputs depend on `pos`, so successive calls
+/// write different rows. Returns the attention output.
+fn pq2_0m_attention_block(
+    be: &dyn Backend,
+    caches: (
+        &dyn infr_core::backend::Buffer,
+        &dyn infr_core::backend::Buffer,
+    ),
+    cap: usize,
+    pos: usize,
+    rows: usize,
+    rotate: bool,
+) -> Vec<f32> {
+    let (nh, nkv, hd, rope_dim, kblk, vblk) = PQ2_ATTN;
+    let f16d = |n| TensorDesc::new(vec![n], DType::F16);
+    let pq = |n| TensorDesc::new(vec![n], DType::Pq2_0m);
+    let mut g = Graph::new();
+    let qx = g.input(f32d(rows * nh * hd));
+    let kx = g.input(f32d(rows * nkv * hd));
+    let vx = g.input(f32d(rows * nkv * hd));
+    let qw = g.weight(f32d(hd));
+    let kw = g.weight(f32d(hd));
+    let ks = g.weight(f32d(hd));
+    let vs = g.weight(f32d(hd));
+    let positions = g.input(TensorDesc::new(vec![rows], DType::I32));
+    let q16 = g.internal(f16d(rows * nh * hd));
+    let kc = g.input(pq(cap * nkv * hd));
+    let vc = g.input(pq(cap * nkv * hd));
+    let dst = g.output(f32d(rows * nh * hd));
+    let had = |x, signs, n_rows: usize, block: usize| Op::Hadamard {
+        x,
+        signs,
+        dst: x,
+        rows: n_rows as u32,
+        n: hd as u32,
+        block: block as u32,
+        inverse: false,
+    };
+    g.push(Op::QkNorm {
+        x: kx,
+        weight: Some(kw),
+        dst: kx,
+        rows: rows as u32,
+        n_head: nkv as u32,
+        head_dim: hd as u32,
+        eps: 1e-6,
+        x_stride: 0,
+    });
+    g.push(Op::Rope {
+        x: kx,
+        positions,
+        dst: kx,
+        rows: rows as u32,
+        n_head: nkv as u32,
+        head_dim: hd as u32,
+        rope_dim: rope_dim as u32,
+        theta: 1e7,
+        freq_factors: None,
+        x_stride: 0,
+        neox: true,
+        backward: false,
+    });
+    if rotate {
+        g.push(had(kx, ks, rows * nkv, kblk));
+        g.push(had(vx, vs, rows * nkv, vblk));
+    }
+    for (src, cache) in [(kx, kc), (vx, vc)] {
+        g.push(Op::WriteKv {
+            src,
+            cache,
+            rows: rows as u32,
+            row_stride: (nkv * hd) as u32,
+            pos: pos as u32,
+        });
+    }
+    g.push(Op::QkNormRope {
+        x: qx,
+        weight: qw,
+        positions,
+        dst: q16,
+        rows: rows as u32,
+        n_head: nh as u32,
+        head_dim: hd as u32,
+        rope_dim: rope_dim as u32,
+        theta: 1e7,
+        eps: 1e-6,
+        freq_factors: None,
+        x_stride: 0,
+    });
+    if rotate {
+        g.push(had(q16, ks, rows * nh, kblk));
+    }
+    g.push(Op::Attention {
+        q: q16,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: rows as u32,
+        kv_len: (pos + rows) as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: AttnMask::Causal,
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    if rotate {
+        g.push(had(dst, vs, rows * nh, vblk));
+    }
+    let plan = be.compile(&g).expect("compile");
+    let up = |data: &[f32], usage| {
+        let b = be.alloc(data.len() * 4, usage).unwrap();
+        be.upload(b.as_ref(), bytemuck::cast_slice(data)).unwrap();
+        b
+    };
+    let unit = |block: usize| vec![1.0 / (block as f32).sqrt(); hd];
+    let norm_w = |salt| gen(hd, salt).iter().map(|v| v + 1.0).collect::<Vec<_>>();
+    let qb = up(&gen(rows * nh * hd, 4 + pos), BufferUsage::Activations);
+    let kb = up(&gen(rows * nkv * hd, 8 + pos), BufferUsage::Activations);
+    let vb = up(&gen(rows * nkv * hd, 9 + pos), BufferUsage::Activations);
+    let qwb = up(&norm_w(5), BufferUsage::Weights);
+    let kwb = up(&norm_w(6), BufferUsage::Weights);
+    let ksb = up(&unit(kblk), BufferUsage::Weights);
+    let vsb = up(&unit(vblk), BufferUsage::Weights);
+    let posv: Vec<i32> = (pos as i32..(pos + rows) as i32).collect();
+    let pbuf = be.alloc(rows * 4, BufferUsage::Activations).unwrap();
+    be.upload(pbuf.as_ref(), bytemuck::cast_slice(&posv))
+        .unwrap();
+    let ob = be.alloc(rows * nh * hd * 4, BufferUsage::Readback).unwrap();
+    let mut b = Bindings::new();
+    b.bind(qx, qb.as_ref())
+        .bind(kx, kb.as_ref())
+        .bind(vx, vb.as_ref())
+        .bind(qw, qwb.as_ref())
+        .bind(kw, kwb.as_ref())
+        .bind(ks, ksb.as_ref())
+        .bind(vs, vsb.as_ref())
+        .bind(positions, pbuf.as_ref())
+        .bind(kc, caches.0)
+        .bind(vc, caches.1)
+        .bind(dst, ob.as_ref());
+    be.execute(plan.as_ref(), &b).expect("execute");
+    let mut out = vec![0f32; rows * nh * hd];
+    be.download(ob.as_ref(), bytemuck::cast_slice_mut(&mut out))
+        .unwrap();
+    out
+}
+
+/// [`pq2_0m_attention_block`] over each chunk of `chunks` (rows per call) in turn, from position
+/// 0, on fresh caches just large enough: the last call's attention output and both caches' bytes.
+fn pq2_0m_attention_run(
+    be: &dyn Backend,
+    chunks: &[usize],
+    rotate: bool,
+) -> (Vec<f32>, Vec<u8>, Vec<u8>) {
+    let (_, nkv, hd, ..) = PQ2_ATTN;
+    let cap = chunks.iter().sum::<usize>();
+    let bytes = infr_core::budget::kv_fmt_bytes(DType::Pq2_0m, cap * nkv * hd);
+    let cache = || {
+        let b = be.alloc(bytes, BufferUsage::KvCache).unwrap();
+        be.upload(b.as_ref(), &vec![0u8; bytes]).unwrap();
+        b
+    };
+    let (kc, vc) = (cache(), cache());
+    let mut pos = 0;
+    let mut out = Vec::new();
+    for &rows in chunks {
+        out = pq2_0m_attention_block(be, (kc.as_ref(), vc.as_ref()), cap, pos, rows, rotate);
+        pos += rows;
+    }
+    let read = |buf: &dyn infr_core::backend::Buffer| {
+        let mut v = vec![0u8; bytes];
+        be.download(buf, &mut v).unwrap();
+        v
+    };
+    (out, read(kc.as_ref()), read(vc.as_ref()))
+}
+
+/// How two pq2_0m caches differ: the widest gap between their `d` or `m` of a block, in f16 ulps
+/// (the distance between the two bit patterns as ordered f16 values), and the codes that differ.
+fn pq2_0m_block_diff(a: &[u8], b: &[u8]) -> (u32, usize) {
+    let bb = infr_core::decode_spec::block_layout(DType::Pq2_0m).1;
+    let ordered = |lo: u8, hi: u8| {
+        let bits = u16::from_le_bytes([lo, hi]);
+        if bits & 0x8000 == 0 {
+            i32::from(bits) + 0x8000
+        } else {
+            0x8000 - i32::from(bits & 0x7fff)
+        }
+    };
+    let (mut ulps, mut codes) = (0u32, 0usize);
+    for (x, y) in a.chunks_exact(bb).zip(b.chunks_exact(bb)) {
+        for at in [0, 2] {
+            let gap = ordered(x[at], x[at + 1]).abs_diff(ordered(y[at], y[at + 1]));
+            ulps = ulps.max(gap);
+        }
+        codes += x[4..]
+            .iter()
+            .zip(&y[4..])
+            .map(|(p, q)| {
+                (0..4)
+                    .filter(|s| (p >> (2 * s)) & 3 != (q >> (2 * s)) & 3)
+                    .count()
+            })
+            .sum::<usize>();
+    }
+    (ulps, codes)
+}
+
+/// The rotated pq2_0m attention block on Vulkan against the CPU, as the seam runs it: one prefill,
+/// a prefill in chunks so the second starts at a position past 0, and a one-row decode over a deep
+/// cache. V reaches both caches from the same f32 values through a transform both compute to the
+/// same bits (`hadamard_vulkan_is_the_cpu_bits`), so its bytes must match. K comes from each
+/// backend's own norm and RoPE, so its blocks' `d` and `m` may sit [`PQ2_SCALE_ULPS_MAX`] apart and
+/// at most [`PQ2_K_CODE_FLIPS_MAX`] of its codes may differ; the last call's attention output, which
+/// reads both caches, stays within [`PQ2_ATTN_MAX_ERR`] of the CPU's. With and without the
+/// rotation, so a difference the rotation brings would show as one.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn pq2_0m_rotated_attention_vulkan_tracks_cpu() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    let cases: [(&str, &[usize]); 3] = [
+        ("prefill", &[48]),
+        ("chunked prefill", &[256, 44]),
+        ("deep decode", &[256, 256, 256, 232, 1]),
+    ];
+    for rotate in [false, true] {
+        for (what, chunks) in cases {
+            let (co, ck, cv) = pq2_0m_attention_run(&cpu, chunks, rotate);
+            let (vo, vk_bytes, vv) = pq2_0m_attention_run(&vk, chunks, rotate);
+            let (kdiff, vdiff) = (
+                pq2_0m_block_diff(&ck, &vk_bytes),
+                pq2_0m_block_diff(&cv, &vv),
+            );
+            let err = maxerr(&co, &vo);
+            eprintln!(
+                "{what}, rotate={rotate}: K (d/m ulps, codes) differing {kdiff:?} of {} codes, \
+                 V {vdiff:?}; attention max err {err:e}",
+                ck.len() / 36 * 128
+            );
+            assert_eq!(
+                vdiff,
+                (0, 0),
+                "{what}, rotate={rotate}: the V caches differ (ulps, codes)"
+            );
+            let (ulps, codes) = kdiff;
+            let k_codes = ck.len() / 36 * 128;
+            assert!(
+                ulps <= PQ2_SCALE_ULPS_MAX && codes as f64 <= PQ2_K_CODE_FLIPS_MAX * k_codes as f64,
+                "{what}, rotate={rotate}: the K caches differ by {ulps} ulps and {codes} of \
+                 {k_codes} codes"
+            );
+            assert!(
+                err < PQ2_ATTN_MAX_ERR,
+                "{what}, rotate={rotate}: attention max err {err:e}"
+            );
+        }
+    }
+}
+
+/// Rows of KV values for the pq2_0m checks: a spread that differs per block, and one block of
+/// halfway points (`min` 0, `max` 3, so `d` = 1) with their f32 neighbours, where `roundf` and a
+/// shader's own rounding would part.
+fn pq2_0m_rows(n: usize) -> Vec<f32> {
+    let mut probes = vec![0.0f32, 3.0];
+    for h in [0x3f00_0000u32, 0x3fc0_0000, 0x4020_0000] {
+        probes.extend([h, h - 1, h + 1].map(f32::from_bits));
+    }
+    (0..n)
+        .map(|i| match i / 128 {
+            1 => probes[i % probes.len()],
+            b => ((i * 37 % 101) as f32 - 50.0) * 0.013 * (1 + b % 5) as f32,
+        })
+        .collect()
+}
+
+/// `Op::WriteKv` of `rows` rows of `src` at row `pos` into a pq2_0m cache of `cap` rows of `width`
+/// on `be`; the cache's bytes afterwards, and the cache itself.
+fn pq2_0m_write(
+    be: &dyn Backend,
+    src: &[f32],
+    rows: usize,
+    width: usize,
+    pos: usize,
+    cap: usize,
+) -> (Vec<u8>, Box<dyn infr_core::backend::Buffer>) {
+    let mut g = Graph::new();
+    let x = g.input(f32d(rows * width));
+    let c = g.input(TensorDesc::new(vec![cap * width], DType::Pq2_0m));
+    g.push(Op::WriteKv {
+        src: x,
+        cache: c,
+        rows: rows as u32,
+        row_stride: width as u32,
+        pos: pos as u32,
+    });
+    let plan = be.compile(&g).expect("compile WriteKv");
+    let xb = be.alloc(src.len() * 4, BufferUsage::Activations).unwrap();
+    be.upload(xb.as_ref(), bytemuck::cast_slice(src)).unwrap();
+    let bytes = infr_core::budget::kv_fmt_bytes(DType::Pq2_0m, cap * width);
+    let cb = be.alloc(bytes, BufferUsage::KvCache).unwrap();
+    be.upload(cb.as_ref(), &vec![0u8; bytes]).unwrap();
+    let mut b = Bindings::new();
+    b.bind(x, xb.as_ref()).bind(c, cb.as_ref());
+    be.execute(plan.as_ref(), &b).expect("execute WriteKv");
+    let mut out = vec![0u8; bytes];
+    be.download(cb.as_ref(), &mut out).unwrap();
+    (out, cb)
+}
+
+/// The pq2_0m KV cache on Vulkan is the CPU's, bit for bit: `quant_kv_pq2_0m` writes the bytes the
+/// CPU's `WriteKv` writes (rows at a row offset, a block of halfway points among them), and the
+/// `dequant_kv_pq2_0m` prepass expands them to the f16 of the CPU's `m + q·d` for every element.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn pq2_0m_kv_vulkan_is_the_cpu_bits() {
+    let Some(vk) = gpu() else {
+        return;
+    };
+    let cpu = infr_cpu::CpuBackend::new();
+    let (rows, width, pos, cap) = (3, 512, 2, 8);
+    let src = pq2_0m_rows(rows * width);
+    let (want, _) = pq2_0m_write(&cpu, &src, rows, width, pos, cap);
+    let (got, cache) = pq2_0m_write(&vk, &src, rows, width, pos, cap);
+    let bb = infr_core::decode_spec::block_layout(DType::Pq2_0m).1;
+    let differ: Vec<usize> = (0..want.len() / bb)
+        .filter(|&b| want[b * bb..(b + 1) * bb] != got[b * bb..(b + 1) * bb])
+        .collect();
+    assert!(differ.is_empty(), "blocks {differ:?} differ from the CPU's");
+
+    let n = (pos + rows) * width;
+    let host: Vec<u16> = infr_cpu::kvquant::dequant(DType::Pq2_0m, &want, n)
+        .iter()
+        .map(|&v| half::f16::from_f32(v).to_bits())
+        .collect();
+    let out = vk.alloc(n * 2, BufferUsage::Readback).unwrap();
+    let rec = vk.recorder().unwrap();
+    rec.dequant_kv_f16(DType::Pq2_0m, cache.as_ref(), out.as_ref(), n);
+    rec.finish().unwrap();
+    let mut raw = vec![0u8; n * 2];
+    vk.download(out.as_ref(), &mut raw).unwrap();
+    let dev: &[u16] = bytemuck::cast_slice(&raw);
+    let differ = host.iter().zip(dev).filter(|(a, b)| a != b).count();
+    assert_eq!(
+        differ, 0,
+        "of {n} prepass elements, {differ} differ from the CPU's"
+    );
+}

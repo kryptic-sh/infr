@@ -66,7 +66,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Walsh-Hadamard transform with its sign vector, forward or inverse, which the
   CPU, Vulkan and Metal backends run. Its geometry is checked on the host by the
   new `infr_core::graph::check_hadamard`, and its block is at most the new
-  `infr_core::graph::HADAMARD_MAX_BLOCK`. A `match` over `Op` must handle it.
+  `infr_core::graph::HADAMARD_MAX_BLOCK`. Its `x` and `dst` are both F32 or both
+  F16; the CPU and Vulkan run either, and Metal refuses F16. A `match` over `Op`
+  must handle it.
+- **`infr_core::DType` has a new variant, `DType::Pq2_0m`**, Prism's KV-only
+  2-bit format, and `infr_core::decode_spec::KV_ONLY_QUANTS` lists it. A `match`
+  over `DType` must handle it.
+- **`infr_llama::tolerance::PathClass` has a new variant, `KvPq2_0m`**: the
+  Float configuration with a pq2_0m K and V cache (`gpu-kv-pq2_0m-float`). A
+  `match` over `PathClass` must handle it.
 - **`infr_llama::seam::GreedyTail` has a new public field,
   `resumed_at_boundary`**: set where the step after a generation resumed a
   recurrent model from its prefill-boundary snapshot, so `row` reads nothing the
@@ -193,6 +201,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **The pq2_0m KV cache (`kv.type_k` / `kv.type_v` = `"pq2_0m"`,
+  `INFR_KV_TYPE_K` / `INFR_KV_TYPE_V`)**, the Bonsai llama.cpp fork's
+  `-ctk/-ctv pq2_0m`: GGUF type 145, 128-element blocks of 36 bytes, an f16
+  scale `d` and minimum `m` and 2-bit codes read as `m + q·d`. It runs on the
+  CPU and Vulkan; it needs every cache row to be whole 128-element blocks, or
+  the side falls back to f16. Quantized blocks are the fork's byte for byte.
+  Like the reference, a session that names it rotates each quantized side with
+  an orthonormal Hadamard matrix wherever the head width is a multiple of 64: Q
+  and K after RoPE at the widest power of two dividing the head width, V before
+  the cache write and the attention output after the attention at 64. A
+  sliding-window model's window and full layers rotate each at their own width,
+  as the reference's two caches do (gemma4: 256 and 512). A turbo side beside a
+  pq2_0m one is not rotated: TurboQuant has a rotation of its own. Without the
+  rotation a pq2_0m K cache moved the next-token distribution 30 times further
+  from the fork's on Ternary-Bonsai-2-2B `Q2_0`. A Metal session that names it
+  is refused, and so is a DeepSeek model, whose attention has no rotation in
+  infr. The other quantized KV formats, which the reference rotates too, are not
+  rotated yet (`B-KV-ATTN-ROT`).
 - **Opt-in `VK_NV_cooperative_vector` MoE expert GEMV (`moe.coopvec`, default
   `false`)**: `native_gemv_id_f16_coopvec.comp` (`native_idm_f16_coopvec`) runs
   the id-indexed expert GEMV over an F16 expert bank with `coopVecMatMulNV`

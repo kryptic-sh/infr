@@ -56,6 +56,8 @@ pub fn parse_kv_dtype(name: &str) -> Option<DType> {
         "turbo2" => DType::Turbo2,
         "turbo3" => DType::Turbo3,
         "turbo4" => DType::Turbo4,
+        // Prism's min/max 2-bit format (128-elem blocks), as the Bonsai fork spells it.
+        "pq2_0m" => DType::Pq2_0m,
         "q8_0" | "q8" | "Q8_0" => DType::Q8_0,
         // Mainline low-bit block quants (32-elem blocks).
         "q4_0" => DType::Q4_0,
@@ -88,6 +90,8 @@ pub fn kv_fmt_bytes(dt: DType, elems: usize) -> usize {
         DType::Turbo2 => elems / 128 * 34,
         DType::Turbo3 => elems / 128 * 50,
         DType::Turbo4 => elems / 128 * 66,
+        // Prism's pq2_0m: 128-elem blocks of 36 B.
+        DType::Pq2_0m => elems / 128 * 36,
         // Mainline low-bit KV quants (32-elem blocks) + bf16.
         DType::Q4_0 | DType::Iq4Nl => elems / 32 * 18,
         DType::Q4_1 => elems / 32 * 20,
@@ -298,6 +302,7 @@ mod tests {
             ("turbo2", DType::Turbo2),
             ("turbo3", DType::Turbo3),
             ("turbo4", DType::Turbo4),
+            ("pq2_0m", DType::Pq2_0m),
         ] {
             assert_eq!(parse_kv_dtype(name), Some(want), "{name}");
         }
@@ -326,6 +331,7 @@ mod tests {
             (DType::Turbo2, 34.0 / 128.0),
             (DType::Turbo3, 50.0 / 128.0),
             (DType::Turbo4, 66.0 / 128.0),
+            (DType::Pq2_0m, 36.0 / 128.0),
         ] {
             // Bit-exact, not approximate: both sides are the same ratio of small integers, and an
             // estimator that drifts by an ULP is an estimator that was recomputed differently.
@@ -343,6 +349,7 @@ mod tests {
             (DType::Turbo2, e / 128 * 34),
             (DType::Turbo3, e / 128 * 50),
             (DType::Turbo4, e / 128 * 66),
+            (DType::Pq2_0m, e / 128 * 36),
             (DType::Q4_0, e / 32 * 18),
             (DType::Iq4Nl, e / 32 * 18),
             (DType::Q4_1, e / 32 * 20),
@@ -381,6 +388,7 @@ mod tests {
             DType::Turbo2,
             DType::Turbo3,
             DType::Turbo4,
+            DType::Pq2_0m,
         ] {
             for blocks in [1usize, 3, 128, 1024] {
                 let elems = blocks * 128; // a multiple of both block sizes

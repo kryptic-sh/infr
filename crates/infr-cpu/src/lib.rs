@@ -1214,6 +1214,7 @@ pub(crate) fn dequant_cache_prefix(b: &[u8], dtype: DType, need: usize) -> Vec<f
         dt @ (DType::Turbo2 | DType::Turbo3 | DType::Turbo4) => {
             crate::turbo::dequant_prefix_orig(dt, b, need)
         }
+        DType::Pq2_0m => crate::kvquant::dequant(dtype, b, need),
         DType::Bf16 | DType::Q4_0 | DType::Q4_1 | DType::Q5_0 | DType::Q5_1 | DType::Iq4Nl => {
             let pb = infr_gguf::nbytes(dtype, need);
             infr_gguf::dequant::dequant_block(dtype, &b[..pb]).expect("cpu backend: KV dequant")
@@ -2503,15 +2504,16 @@ impl CpuBackend {
                                 }
                             }
                             dt if crate::kvquant::supported(dt) => {
-                                // Mainline low-bit KV quants (q4_0/q4_1/q5_0/q5_1/iq4_nl): quantize the
-                                // f32 activations into 32-elem blocks. base/n are 32-aligned (kv_align_ok).
-                                debug_assert!(base % 32 == 0 && n % 32 == 0);
-                                let bb = infr_gguf::nbytes(dt, 32);
-                                let off = (base / 32) * bb;
+                                // Low-bit KV quants (q4_0/q4_1/q5_0/q5_1/iq4_nl, pq2_0m): quantize
+                                // the f32 activations into the format's blocks. base/n are whole
+                                // blocks (the runner's KV alignment gates).
+                                let (qk, bb) = infr_core::decode_spec::block_layout(dt);
+                                debug_assert!(base % qk == 0 && n % qk == 0);
+                                let off = (base / qk) * bb;
                                 crate::kvquant::quantize_row(
                                     dt,
                                     &s[..n],
-                                    &mut d[off..off + n / 32 * bb],
+                                    &mut d[off..off + n / qk * bb],
                                 );
                             }
                             _ => {

@@ -3355,6 +3355,13 @@ pub(crate) fn hadamard_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
+/// SPIR-V for `Op::Hadamard` over f16 `x`/`dst` (the f32 transform, rounded on the store).
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+pub(crate) fn hadamard_f16_spv() -> &'static [u32] {
+    const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hadamard_f16.spv"));
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    S.get_or_init(|| spv_words(BYTES))
+}
 /// SPIR-V for the position-dependent attention temperature (`Op::AttnTemp`).
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn attn_temp_spv() -> &'static [u32] {
@@ -4366,11 +4373,14 @@ dyn_spv!(quant_kv_q5_1_spv, "quant_kv_q5_1");
 dyn_spv!(quant_kv_q5_1_f16_spv, "quant_kv_q5_1_f16");
 dyn_spv!(quant_kv_iq4_nl_spv, "quant_kv_iq4_nl");
 dyn_spv!(quant_kv_iq4_nl_f16_spv, "quant_kv_iq4_nl_f16");
+dyn_spv!(quant_kv_pq2_0m_spv, "quant_kv_pq2_0m");
+dyn_spv!(quant_kv_pq2_0m_f16_spv, "quant_kv_pq2_0m_f16");
 dyn_spv!(dequant_kv_q4_0_spv, "dequant_kv_q4_0");
 dyn_spv!(dequant_kv_q4_1_spv, "dequant_kv_q4_1");
 dyn_spv!(dequant_kv_q5_0_spv, "dequant_kv_q5_0");
 dyn_spv!(dequant_kv_q5_1_spv, "dequant_kv_q5_1");
 dyn_spv!(dequant_kv_iq4_nl_spv, "dequant_kv_iq4_nl");
+dyn_spv!(dequant_kv_pq2_0m_spv, "dequant_kv_pq2_0m");
 dyn_spv!(dequant_kv_bf16_spv, "dequant_kv_bf16");
 // Dense KV cast-store (f32 / bf16 cache, from f16 K or f32 V).
 dyn_spv!(store_kv_f32_spv, "store_kv_f32");
@@ -4479,6 +4489,8 @@ pub(crate) fn quant_kv_kernel(
         (Q5_1, true) => ("quant_kv_q5_1_f16", quant_kv_q5_1_f16_spv()),
         (Iq4Nl, false) => ("quant_kv_iq4_nl", quant_kv_iq4_nl_spv()),
         (Iq4Nl, true) => ("quant_kv_iq4_nl_f16", quant_kv_iq4_nl_f16_spv()),
+        (Pq2_0m, false) => ("quant_kv_pq2_0m", quant_kv_pq2_0m_spv()),
+        (Pq2_0m, true) => ("quant_kv_pq2_0m_f16", quant_kv_pq2_0m_f16_spv()),
         _ => unreachable!("quant_kv_kernel for non-KV-quant dtype {dt:?}"),
     }
 }
@@ -4493,6 +4505,7 @@ pub(crate) fn dequant_kv_kernel(dt: infr_core::DType) -> (&'static str, &'static
         Q5_0 => ("dequant_kv_q5_0", dequant_kv_q5_0_spv()),
         Q5_1 => ("dequant_kv_q5_1", dequant_kv_q5_1_spv()),
         Iq4Nl => ("dequant_kv_iq4_nl", dequant_kv_iq4_nl_spv()),
+        Pq2_0m => ("dequant_kv_pq2_0m", dequant_kv_pq2_0m_spv()),
         Bf16 => ("dequant_kv_bf16", dequant_kv_bf16_spv()),
         _ => unreachable!("dequant_kv_kernel for non-prepass KV dtype {dt:?}"),
     }

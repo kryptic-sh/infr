@@ -1113,6 +1113,17 @@ fn replay_fp(g: &infr_core::graph::Graph, bindings: &Bindings) -> u64 {
     h
 }
 
+/// Refuse a KV cache format this backend has no kernels for (Prism's `pq2_0m`), rather than write
+/// or read it as another format.
+fn kv_fmt_has_kernels(dt: DType) -> Result<()> {
+    if dt == DType::Pq2_0m {
+        return Err(Error::Unsupported(
+            "metal: the pq2_0m KV cache has no Metal kernels".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn metal_embed_gather_kern(dt: DType) -> Option<&'static str> {
     match dt {
         DType::F16 => Some("embed_gather_f16"),
@@ -3828,6 +3839,11 @@ impl MetalBackend {
             } => {
                 infr_core::graph::check_hadamard(g, op)
                     .map_err(|e| Error::Unsupported(format!("metal {e}")))?;
+                if g.desc(x).dtype != DType::F32 {
+                    return Err(Error::Unsupported(
+                        "metal Op::Hadamard: only the F32 build exists, no F16 one".into(),
+                    ));
+                }
                 let (rows, n, block) = (rows as usize, n as usize, block as usize);
                 let blocks = rows * n / block;
                 let blocks_u32 = u32::try_from(blocks).map_err(|_| {
@@ -4191,6 +4207,7 @@ impl MetalBackend {
                 // Stateful cast-copy of `rows` rows into the persistent KV buffer, on the GPU so it
                 // stays in the batch (a host write would force a per-layer flush). Metal's hazard
                 // tracking orders this write before the Attention that reads the same cache buffer.
+                kv_fmt_has_kernels(g.desc(cache).dtype)?;
                 let (rows, rs, mut pos) = (rows as usize, row_stride as usize, pos as usize);
                 if let (Some(dp), 1) = (r.dynpos, rows) {
                     pos = dp as usize;
@@ -4292,6 +4309,8 @@ impl MetalBackend {
                 // so a kernel here would serve no model. Refuse it rather than attend the raw
                 // keys alone.
                 infr_core::graph::check_attention(g, op).map_err(Error::Unsupported)?;
+                kv_fmt_has_kernels(g.desc(k_cache).dtype)?;
+                kv_fmt_has_kernels(g.desc(v_cache).dtype)?;
                 if comp.is_some() {
                     return Err(Error::Unsupported(
                         "metal attention: Op::Attention::comp (DeepSeek V4's compressed keys) has \

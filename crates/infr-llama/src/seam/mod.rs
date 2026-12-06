@@ -1982,16 +1982,124 @@ pub(crate) fn kv_side_bytes(fmt: DType, elems: usize) -> usize {
 /// blocks. Pure geometry: it says the format *fits* the rows, not that this model may use it (see
 /// [`kv_q8_layout_ok`], which adds the MLA exclusion).
 pub(crate) fn kv_row_align_ok(cfg: &Config) -> bool {
+    kv_rows_whole_blocks(cfg, 32)
+}
+
+/// Whether every layer's K and V cache row is a whole number of `block`-element blocks. A V4
+/// compressed cache takes the raw cache's format, so its rows are held to it too; at a one-token
+/// context each compressed cache is exactly one row.
+fn kv_rows_whole_blocks(cfg: &Config, block: usize) -> bool {
     (0..cfg.n_layer).all(|l| {
         let (k, v) = kv_row_elems(cfg, l);
-        // A V4 compressed cache takes the raw cache's format, so its rows are held to it too; at
-        // a one-token context each compressed cache is exactly one row.
         let comp_ok = dsv4_comp_bufs(cfg, l, 1, DType::F32)
             .iter()
             .filter(|b| !b.ring)
-            .all(|b| b.elems.is_multiple_of(32));
-        k.is_multiple_of(32) && v.is_multiple_of(32) && comp_ok
+            .all(|b| b.elems.is_multiple_of(block));
+        k.is_multiple_of(block) && v.is_multiple_of(block) && comp_ok
     })
+}
+
+/// llama.cpp's attention rotation for a quantized KV cache (`attn_rot_k` / `attn_rot_v` in
+/// `llama-kv-cache.cpp`), as infr applies it: in a session whose K or V cache is pq2_0m. Each
+/// quantized side is rotated by the orthonormal Sylvester Hadamard matrix `H/√block`, applied per
+/// `block`-wide slice of every head (`Op::Hadamard` with the scale folded into its signs): Q and K
+/// after RoPE, with the K block the widest power of two dividing the head width; V before the cache
+/// write and the attention output after the attention, with a 64-element block. The rotation is
+/// orthonormal and its own inverse, so in exact arithmetic it changes nothing; it spreads each
+/// head's outliers over the block before the quantizer sees them.
+///
+/// The reference decides it per cache, and a sliding-window model has two (`llama-kv-cache-iswa.cpp`
+/// builds the full-attention layers' and the window layers' separately), each rotated at its own
+/// head width: gemma4's window layers at 256 and its full layers at 512. Infr's head width differs
+/// between layers only by that split ([`Config::layer_head_dim`]), so the decision is per layer.
+///
+/// The reference also rotates the other quantized formats (q8_0, q4/q5, iq4_nl); infr does not yet.
+/// TurboQuant (turbo2/3/4) is infr's own format with its own rotation and has no reference here, so
+/// a turbo side beside a pq2_0m one is not rotated again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AttnRot {
+    /// The rotation width of Q and K, when the K cache is quantized.
+    pub(crate) k_block: Option<usize>,
+    /// The rotation width of V and the attention output, when the V cache is quantized.
+    pub(crate) v_block: Option<usize>,
+}
+
+/// The V rotation width (`n_rot_v` in the reference, which also tried and rejected the widest).
+const ATTN_ROT_V_BLOCK: usize = 64;
+
+/// Whether the session's formats call for the rotation at all: pq2_0m on either side.
+fn attn_rot_named(k_fmt: DType, v_fmt: DType) -> bool {
+    k_fmt == DType::Pq2_0m || v_fmt == DType::Pq2_0m
+}
+
+/// Layer `l`'s head width when the reference rotates that layer's cache: a multiple of
+/// [`ATTN_ROT_V_BLOCK`], as is the model's full-attention head width, which the reference also
+/// checks (`hparams.n_embd_head_k() % 64`). Within each of a model's caches the width is uniform
+/// (see [`AttnRot`]), so the reference's `n_embd_head_k_all` is this layer's width.
+fn attn_rot_head_dim(cfg: &Config, l: usize) -> Option<usize> {
+    let hd = cfg.layer_head_dim(l);
+    (hd.is_multiple_of(ATTN_ROT_V_BLOCK) && cfg.head_dim.is_multiple_of(ATTN_ROT_V_BLOCK))
+        .then_some(hd)
+}
+
+/// The attention rotation of layer `l` in a session with these cache formats; see [`AttnRot`].
+pub(crate) fn attn_rot(cfg: &Config, k_fmt: DType, v_fmt: DType, l: usize) -> Option<AttnRot> {
+    if !attn_rot_named(k_fmt, v_fmt) {
+        return None;
+    }
+    let hd = attn_rot_head_dim(cfg, l)?;
+    let quantized = |dt| {
+        !matches!(
+            dt,
+            DType::F32 | DType::F16 | DType::Bf16 | DType::Turbo2 | DType::Turbo3 | DType::Turbo4
+        )
+    };
+    Some(AttnRot {
+        k_block: quantized(k_fmt).then(|| attn_rot_k_block(hd)),
+        v_block: quantized(v_fmt).then_some(ATTN_ROT_V_BLOCK),
+    })
+}
+
+/// The widest power of two dividing `hd`, from [`ATTN_ROT_V_BLOCK`] up (`n_rot_k`).
+fn attn_rot_k_block(hd: usize) -> usize {
+    let mut b = ATTN_ROT_V_BLOCK;
+    while hd.is_multiple_of(2 * b) {
+        b *= 2;
+    }
+    b
+}
+
+/// The rotation widths whose scaled sign vectors a session uploads, in upload order, over every
+/// layer that rotates. It depends only on whether pq2_0m is named and on the head widths, never on
+/// which side is quantized: the live re-clamp may still turn an f16 side into q8_0 after the upload,
+/// which changes which widths [`attn_rot`] uses but not which exist.
+pub(crate) fn attn_rot_sign_blocks(cfg: &Config, k_fmt: DType, v_fmt: DType) -> Vec<usize> {
+    if !attn_rot_named(k_fmt, v_fmt) {
+        return Vec::new();
+    }
+    let mut blocks: Vec<usize> = (0..cfg.n_layer)
+        .filter_map(|l| attn_rot_head_dim(cfg, l))
+        .flat_map(|hd| [attn_rot_k_block(hd), ATTN_ROT_V_BLOCK])
+        .collect();
+    blocks.sort_unstable();
+    blocks.dedup();
+    blocks
+}
+
+/// How many values each sign vector holds: the widest head that rotates, so one vector serves every
+/// layer (`Op::Hadamard` reads the first `n` of them).
+pub(crate) fn attn_rot_sign_len(cfg: &Config) -> usize {
+    (0..cfg.n_layer)
+        .filter_map(|l| attn_rot_head_dim(cfg, l))
+        .max()
+        .unwrap_or(0)
+}
+
+/// A rotation sign vector: `head_dim` copies of the reference's `1/√block` (`ggml_gen_hadamard`
+/// stores `1.0 / sqrtf(n)`, a double quotient rounded to f32).
+pub(crate) fn attn_rot_signs(head_dim: usize, block: usize) -> Vec<f32> {
+    let s = (1.0f64 / f64::from((block as f32).sqrt())) as f32;
+    vec![s; head_dim]
 }
 
 /// Layout half of the TurboQuant KV gate: every layer's cache row is whole 128-element groups
@@ -3551,6 +3659,8 @@ pub(crate) fn dense_stream_load_held(
 /// Each side takes its requested format when `backend` reads it and the model's rows fit it:
 /// - turbo2/3/4 need whole 128-element WHT groups in every cache row ([`kv_turbo_align_ok`]);
 /// - q8_0 and the low-bit block quants need 32-element blocks ([`kv_row_align_ok`]);
+/// - pq2_0m needs 128-element blocks in every cache row, and runs on cpu and vulkan only:
+///   [`kv_session_fmts`] refuses it on metal rather than falling back;
 /// - f32/bf16 need only a backend that reads them (Vulkan converts both to an f16 scratch for its
 ///   f16 attention, so there an f32 cache yields the f16 cache's numerics).
 ///
@@ -3574,8 +3684,11 @@ pub(crate) fn kv_ladder_fmts(
     let align_ok = kv_row_align_ok(cfg);
     let blk_ok = backend_ok && align_ok;
     let turbo_ok = backend_ok && kv_turbo_align_ok(cfg);
+    let pq2_0m_ok =
+        backend_ok && kv_rows_whole_blocks(cfg, infr_gguf::block_layout(DType::Pq2_0m).0);
     let side = |want: Option<DType>| match want {
         Some(dt @ (DType::Turbo2 | DType::Turbo3 | DType::Turbo4)) if turbo_ok => dt,
+        Some(DType::Pq2_0m) if pq2_0m_ok => DType::Pq2_0m,
         Some(
             dt @ (DType::Q8_0
             | DType::Q4_0
@@ -3600,7 +3713,9 @@ pub(crate) fn kv_ladder_fmts(
 
 /// The (K, V) cache formats the runner allocates for a session on `backend`: [`kv_ladder_fmts`],
 /// then the MLA rule ([`mla_kv_fmt`]), which forces f16 on a GPU deepseek2 session and refuses a
-/// non-f16 format the user named there rather than downgrading it.
+/// non-f16 format the user named there rather than downgrading it. A `pq2_0m` side named for a
+/// metal session is refused too: Metal has no kernels for it. So is one named for a DeepSeek model,
+/// whose attention infr has no [`AttnRot`] for.
 pub(crate) fn kv_session_fmts(
     cfg: &Config,
     ec: &EngineConfig,
@@ -3608,6 +3723,19 @@ pub(crate) fn kv_session_fmts(
     auto_q8: bool,
 ) -> AResult<(DType, DType)> {
     let (k, v) = kv_ladder_fmts(cfg, ec, backend, auto_q8);
+    let named = |want: Option<DType>| want == Some(DType::Pq2_0m);
+    if backend == "metal" && (named(ec.kv.type_k) || named(ec.kv.type_v)) {
+        return Err(anyhow!(
+            "the pq2_0m KV cache has no Metal kernels; name another kv.type_k / kv.type_v"
+        ));
+    }
+    if (cfg.deepseek2 || cfg.deepseek4) && (named(ec.kv.type_k) || named(ec.kv.type_v)) {
+        return Err(anyhow!(
+            "the pq2_0m KV cache needs the attention rotation the reference applies to it, which \
+             infr has only for standard attention, not DeepSeek's; name another kv.type_k / \
+             kv.type_v"
+        ));
+    }
     mla_kv_fmt(cfg, backend, ec, k, v)
 }
 
@@ -7277,6 +7405,7 @@ fn kv_forces_static(dt: DType) -> bool {
             | DType::Turbo2
             | DType::Turbo3
             | DType::Turbo4
+            | DType::Pq2_0m
             // Dense f32/bf16 caches also un-fuse the K write on the GPU → force static decode.
             | DType::F32
             | DType::Bf16
@@ -8037,6 +8166,132 @@ mod seam_helper_tests {
         assert!(
             opened > ecs.len(),
             "the matrix opened sessions on several models"
+        );
+    }
+
+    /// pq2_0m takes 128-element blocks of the cache row: a row of whole blocks keeps it on the CPU
+    /// and Vulkan (two 64-wide heads included, a block spanning both), a row that is not falls
+    /// back to f16 as every gated-out format does, and a Metal session that names it on either
+    /// side is refused rather than downgraded.
+    #[test]
+    fn pq2_0m_needs_whole_128_element_rows_and_is_refused_on_metal() {
+        let both = kv_ec(Some(DType::Pq2_0m), Some(DType::Pq2_0m));
+        let session =
+            |cfg: &Config, ec: &EngineConfig, be: &str| super::kv_session_fmts(cfg, ec, be, false);
+        for be in ["cpu", "vulkan"] {
+            for (n_kv, hd) in [(2, 64), (2, 128), (1, 256)] {
+                assert_eq!(
+                    session(&kv_geometry(n_kv, hd), &both, be).unwrap(),
+                    (DType::Pq2_0m, DType::Pq2_0m),
+                    "{be}, {n_kv} x {hd}"
+                );
+            }
+            assert_eq!(
+                session(&kv_geometry(1, 64), &both, be).unwrap(),
+                (DType::F16, DType::F16),
+                "{be}, a 64-wide row"
+            );
+        }
+        let cfg = kv_geometry(2, 128);
+        for ec in [
+            both,
+            kv_ec(Some(DType::Pq2_0m), Some(DType::Q8_0)),
+            kv_ec(None, Some(DType::Pq2_0m)),
+        ] {
+            let err = session(&cfg, &ec, "metal").unwrap_err().to_string();
+            assert!(err.contains("pq2_0m"), "{err}");
+        }
+        // DeepSeek's attention has no rotation in infr, on any backend.
+        let mla = deepseek_v2_lite_kv();
+        let v4 = Config {
+            deepseek4: true,
+            ..kv_geometry(2, 128)
+        };
+        for cfg in [&mla, &v4] {
+            for be in ["cpu", "vulkan"] {
+                let err = session(cfg, &kv_ec(None, Some(DType::Pq2_0m)), be)
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains("rotation"), "{be}: {err}");
+            }
+        }
+    }
+
+    /// The attention rotation follows llama.cpp's rule in a session that names pq2_0m: each
+    /// quantized side rotates, K at the widest power of two dividing the head width and V at 64; a
+    /// head width that is not a multiple of 64 rotates nothing; a sliding-window model's window and
+    /// full layers rotate each at their own width, as the reference's two caches do; a turbo side is
+    /// not rotated again; and without pq2_0m nothing rotates, whatever the formats.
+    #[test]
+    fn attn_rot_follows_the_reference_rule_when_pq2_0m_is_named() {
+        use super::{attn_rot, attn_rot_sign_blocks, attn_rot_sign_len, attn_rot_signs, AttnRot};
+        let (pq, q8, f16) = (DType::Pq2_0m, DType::Q8_0, DType::F16);
+        let rot = |k_block, v_block| Some(AttnRot { k_block, v_block });
+        for (hd, k_block) in [(64, 64), (128, 128), (192, 64), (256, 256)] {
+            let cfg = kv_geometry(2, hd);
+            for l in 0..2 {
+                assert_eq!(
+                    attn_rot(&cfg, pq, pq, l),
+                    rot(Some(k_block), Some(64)),
+                    "hd {hd}"
+                );
+                assert_eq!(attn_rot(&cfg, f16, pq, l), rot(None, Some(64)), "hd {hd}");
+                assert_eq!(
+                    attn_rot(&cfg, pq, f16, l),
+                    rot(Some(k_block), None),
+                    "hd {hd}"
+                );
+                assert_eq!(
+                    attn_rot(&cfg, q8, pq, l),
+                    rot(Some(k_block), Some(64)),
+                    "hd {hd}"
+                );
+                for turbo in [DType::Turbo2, DType::Turbo3, DType::Turbo4] {
+                    assert_eq!(attn_rot(&cfg, turbo, pq, l), rot(None, Some(64)), "hd {hd}");
+                    assert_eq!(
+                        attn_rot(&cfg, pq, turbo, l),
+                        rot(Some(k_block), None),
+                        "hd {hd}"
+                    );
+                }
+            }
+            let mut want = vec![64, k_block];
+            want.dedup();
+            for (k, v) in [(pq, pq), (f16, pq), (pq, f16)] {
+                assert_eq!(attn_rot_sign_blocks(&cfg, k, v), want, "hd {hd}");
+            }
+            assert_eq!(attn_rot_sign_len(&cfg), hd);
+        }
+        let cfg = kv_geometry(2, 128);
+        for (k, v) in [(q8, q8), (f16, f16), (q8, DType::Q4_0)] {
+            assert_eq!(attn_rot(&cfg, k, v, 0), None, "{k:?}/{v:?}");
+            assert!(attn_rot_sign_blocks(&cfg, k, v).is_empty(), "{k:?}/{v:?}");
+        }
+        assert_eq!(attn_rot(&kv_geometry(2, 96), pq, pq, 0), None);
+        // gemma4's split: window layers 256 wide, full layers 512.
+        let mixed = Config {
+            swa_window: 512,
+            swa_layers: vec![true, false],
+            head_dim_swa: 256,
+            ..kv_geometry(2, 512)
+        };
+        assert_eq!(attn_rot(&mixed, pq, pq, 0), rot(Some(256), Some(64)));
+        assert_eq!(attn_rot(&mixed, pq, pq, 1), rot(Some(512), Some(64)));
+        assert_eq!(attn_rot_sign_blocks(&mixed, pq, pq), vec![64, 256, 512]);
+        assert_eq!(attn_rot_sign_len(&mixed), 512);
+        // A window width the rotation cannot tile leaves those layers unrotated, not the others.
+        let odd = Config {
+            head_dim_swa: 96,
+            ..mixed.clone()
+        };
+        assert_eq!(attn_rot(&odd, pq, pq, 0), None);
+        assert_eq!(attn_rot(&odd, pq, pq, 1), rot(Some(512), Some(64)));
+        assert_eq!(attn_rot_sign_blocks(&odd, pq, pq), vec![64, 512]);
+        // `ggml_gen_hadamard`'s `1.0 / sqrtf(n)`: exact at 64, the double quotient rounded at 128.
+        assert_eq!(attn_rot_signs(4, 64), vec![0.125; 4]);
+        assert_eq!(
+            attn_rot_signs(1, 128)[0].to_bits(),
+            ((1.0f64 / f64::from(128f32.sqrt())) as f32).to_bits()
         );
     }
 

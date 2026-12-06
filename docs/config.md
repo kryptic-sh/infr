@@ -226,20 +226,23 @@ get, are greedy: `temp = 0.0`, `top_k = 20`, `top_p = 0.95`, `max_new = 2048`.
 On `serve` these are the server defaults — a per-request OpenAI
 `temperature`/`top_p` still overrides them.
 
-**`[kv]`** — cache element format (`type_k` / `type_v`), prefix-cache `slots`,
-the sliding-window `ring`, and the host-overflow trio (`overflow`,
-`overflow_vram_mb`, `overflow_reserve_mb`) that spills KV to system RAM when
-VRAM runs out. Under `overflow` an explicit context that no cache format fits
-beside the weights keeps its window with the part of the cache that does not fit
-in system RAM, and an auto-sized one is clamped first and spills only at the
-1024-token minimum; a window that fits is sized exactly as without the flag. A
-spilled cache leaves free the device memory the rest of the run is priced to
-need, plus `overflow_reserve_mb` (unset: nothing extra), and runs at the
-shortest prefill chunk unless `INFR_UBATCH` pins one. `overflow_vram_mb` caps
-the cache's device memory, to force a spill on a model that fits. `overflow`
-does nothing on a unified-memory GPU, which counts system RAM in the same
-budget, nor on a driver without `VK_EXT_memory_budget`, where the free memory
-measured after the load does not see what infr has allocated.
+**`[kv]`** — cache element format (`type_k` / `type_v`; `pq2_0m`, Prism's 2-bit
+min/max format, needs cache rows of whole 128-element blocks and runs on the CPU
+and Vulkan only, a Metal session or a DeepSeek model naming it is refused, and a
+session naming it rotates Q, K and V by a Hadamard matrix as llama.cpp does for
+a quantized cache), prefix-cache `slots`, the sliding-window `ring`, and the
+host-overflow trio (`overflow`, `overflow_vram_mb`, `overflow_reserve_mb`) that
+spills KV to system RAM when VRAM runs out. Under `overflow` an explicit context
+that no cache format fits beside the weights keeps its window with the part of
+the cache that does not fit in system RAM, and an auto-sized one is clamped
+first and spills only at the 1024-token minimum; a window that fits is sized
+exactly as without the flag. A spilled cache leaves free the device memory the
+rest of the run is priced to need, plus `overflow_reserve_mb` (unset: nothing
+extra), and runs at the shortest prefill chunk unless `INFR_UBATCH` pins one.
+`overflow_vram_mb` caps the cache's device memory, to force a spill on a model
+that fits. `overflow` does nothing on a unified-memory GPU, which counts system
+RAM in the same budget, nor on a driver without `VK_EXT_memory_budget`, where
+the free memory measured after the load does not see what infr has allocated.
 
 **`[paging]`** — the MoE expert cache and dense layer streaming: `cache` sizes
 the paged VRAM budget (and forces paging even when the weights would have fit),

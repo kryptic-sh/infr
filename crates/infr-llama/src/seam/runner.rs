@@ -1489,6 +1489,18 @@ pub(crate) fn generate_dense_backend_bound(
                     wspecs.push((DType::F32, v.len()));
                 }
             }
+            // The attention rotation's sign vectors (`crate::seam::AttnRot`), matching the
+            // `rot_signs` handles in `build`.
+            for block in crate::seam::attn_rot_sign_blocks(c, k_fmt, v_fmt) {
+                let v = crate::seam::attn_rot_signs(crate::seam::attn_rot_sign_len(c), block);
+                let b = be
+                    .alloc(v.len() * 4, BufferUsage::Weights)
+                    .map_err(|e| anyhow!("{e}"))?;
+                be.upload(b.as_ref(), bytemuck::cast_slice(&v))
+                    .map_err(|e| anyhow!("{e}"))?;
+                wbufs.push(b);
+                wspecs.push((DType::F32, v.len()));
+            }
             Some((wbufs, wspecs, layer_has_epb))
         };
 
@@ -2754,6 +2766,29 @@ pub(crate) fn generate_dense_backend_bound(
                 out: g.internal(f32d(batch * widest)),
             }
         });
+        // The attention rotation (`crate::seam::AttnRot`) and its sign vectors, in upload order.
+        let rot_signs: Vec<(usize, TensorId)> = crate::seam::attn_rot_sign_blocks(c, k_fmt, v_fmt)
+            .into_iter()
+            .map(|b| (b, wpush(&mut g, &mut weights)))
+            .collect();
+        let attn_rot = |l| crate::seam::attn_rot(c, k_fmt, v_fmt, l);
+        // `Op::Hadamard` over `rows` heads of `hd`, in place, at rotation width `block`.
+        let rotate = |g: &mut Graph, x: TensorId, rows: usize, hd: usize, block: usize| {
+            let signs = rot_signs
+                .iter()
+                .find(|&&(b, _)| b == block)
+                .expect("attn_rot_sign_blocks uploads every width attn_rot uses")
+                .1;
+            g.push(Op::Hadamard {
+                x,
+                signs,
+                dst: x,
+                rows: rows as u32,
+                n: hd as u32,
+                block: block as u32,
+                inverse: false,
+            });
+        };
         // `logits_rows == 0` (task #27): a HEADLESS graph — the chunked batched-prefill path,
         // whose per-chunk logits nothing ever consumes (the sampler reads the decode loop's own
         // fresh logits for the LAST prompt token; earlier rows' logits were always discarded).
@@ -4337,49 +4372,29 @@ pub(crate) fn generate_dense_backend_bound(
                         });
                     }
                     // K: fused QkNorm+RoPE (qwen3/gemma) → f16 `k16`, else RoPE alone (llama) in-place f32.
-                    let k_write = match aw.k_norm {
-                        Some(kn) => {
-                            g.push(Op::QkNormRope {
-                                x: k,
-                                weight: kn,
-                                positions,
-                                dst: k16,
-                                rows: batch as u32,
-                                n_head: nkv as u32,
-                                head_dim: hd as u32,
-                                rope_dim: rope_dim as u32,
-                                theta,
-                                eps,
-                                freq_factors: layer_ff,
-                                x_stride: 0,
-                            });
-                            k16
+                    // A rotated K (`crate::seam::AttnRot`) stays f32 from the projection to the
+                    // cache write instead, as the reference rotates and quantizes it: the fused
+                    // f16 store would round it first, and on a 2-bit cache a code that rounding
+                    // tips moves its element by a third of the block's range.
+                    let k_write = if let Some(block) = attn_rot(l).and_then(|r| r.k_block) {
+                        let per_head = |x, weight| Op::QkNorm {
+                            x,
+                            weight: Some(weight),
+                            dst: x,
+                            rows: batch as u32,
+                            n_head: nkv as u32,
+                            head_dim: hd as u32,
+                            eps,
+                            x_stride: 0,
+                        };
+                        if let Some(kn) = aw.k_norm {
+                            g.push(per_head(k, kn));
                         }
-                        None if nope => {
-                            // NoPE layer (llama4 global, smollm3): NO rope, NO L2-norm — the
-                            // reference caches the RAW K projection. `Op::Copy` is a
-                            // value-preserving cast here (CPU stores every buffer as f32
-                            // regardless of declared dtype, so this is a no-op there; Vulkan's
-                            // WriteKv/attention kernels require the f16 scratch, and the adapter's
-                            // `Op::Copy` lowering casts f32→f16 instead of a raw byte copy when
-                            // src/dst dtypes differ).
-                            g.push(Op::Copy {
-                                src: k,
-                                src_off: 0,
-                                dst: k16,
-                                dst_off: 0,
-                                n: (batch * nkv * hd) as u32,
-                            });
-                            k16
-                        }
-                        None => {
-                            // llama (no k-norm): interleaved RoPE straight to the f16 scratch — the
-                            // same fused shape as the qk-norm path, so the Vulkan peephole redirects
-                            // the write into the KV cache and the decode replays via rope_f16_dyn.
+                        if !nope {
                             g.push(Op::Rope {
                                 x: k,
                                 positions,
-                                dst: k16,
+                                dst: k,
                                 rows: batch as u32,
                                 n_head: nkv as u32,
                                 head_dim: hd as u32,
@@ -4387,27 +4402,92 @@ pub(crate) fn generate_dense_backend_bound(
                                 theta,
                                 freq_factors: layer_ff,
                                 x_stride: 0,
-                                // llama-family NORM (interleaved) rope. `Config::permute_qk_neox`
-                                // is what makes this reproduce NEOX for a rotate-half GGUF.
-                                neox: false,
+                                // `Op::QkNormRope` pairs split-half; the bare rope below does not.
+                                neox: aw.k_norm.is_some(),
                                 backward: false,
                             });
-                            // llama4 rope layer: weightless per-head L2-norm on the roped K.
-                            if let Some(ones) = l2norm {
-                                g.push(Op::QkNorm {
-                                    x: k16,
-                                    weight: Some(ones),
+                            if let (None, Some(ones)) = (aw.k_norm, l2norm) {
+                                g.push(per_head(k, ones));
+                            }
+                        }
+                        rotate(&mut g, k, batch * nkv, hd, block);
+                        k
+                    } else {
+                        match aw.k_norm {
+                            Some(kn) => {
+                                g.push(Op::QkNormRope {
+                                    x: k,
+                                    weight: kn,
+                                    positions,
                                     dst: k16,
                                     rows: batch as u32,
                                     n_head: nkv as u32,
                                     head_dim: hd as u32,
+                                    rope_dim: rope_dim as u32,
+                                    theta,
                                     eps,
+                                    freq_factors: layer_ff,
                                     x_stride: 0,
                                 });
+                                k16
                             }
-                            k16
+                            None if nope => {
+                                // NoPE layer (llama4 global, smollm3): NO rope, NO L2-norm — the
+                                // reference caches the RAW K projection. `Op::Copy` is a
+                                // value-preserving cast here (CPU stores every buffer as f32
+                                // regardless of declared dtype, so this is a no-op there; Vulkan's
+                                // WriteKv/attention kernels require the f16 scratch, and the adapter's
+                                // `Op::Copy` lowering casts f32→f16 instead of a raw byte copy when
+                                // src/dst dtypes differ).
+                                g.push(Op::Copy {
+                                    src: k,
+                                    src_off: 0,
+                                    dst: k16,
+                                    dst_off: 0,
+                                    n: (batch * nkv * hd) as u32,
+                                });
+                                k16
+                            }
+                            None => {
+                                // llama (no k-norm): interleaved RoPE straight to the f16 scratch — the
+                                // same fused shape as the qk-norm path, so the Vulkan peephole redirects
+                                // the write into the KV cache and the decode replays via rope_f16_dyn.
+                                g.push(Op::Rope {
+                                    x: k,
+                                    positions,
+                                    dst: k16,
+                                    rows: batch as u32,
+                                    n_head: nkv as u32,
+                                    head_dim: hd as u32,
+                                    rope_dim: rope_dim as u32,
+                                    theta,
+                                    freq_factors: layer_ff,
+                                    x_stride: 0,
+                                    // llama-family NORM (interleaved) rope. `Config::permute_qk_neox`
+                                    // is what makes this reproduce NEOX for a rotate-half GGUF.
+                                    neox: false,
+                                    backward: false,
+                                });
+                                // llama4 rope layer: weightless per-head L2-norm on the roped K.
+                                if let Some(ones) = l2norm {
+                                    g.push(Op::QkNorm {
+                                        x: k16,
+                                        weight: Some(ones),
+                                        dst: k16,
+                                        rows: batch as u32,
+                                        n_head: nkv as u32,
+                                        head_dim: hd as u32,
+                                        eps,
+                                        x_stride: 0,
+                                    });
+                                }
+                                k16
+                            }
                         }
                     };
+                    if let Some(block) = attn_rot(l).and_then(|r| r.v_block) {
+                        rotate(&mut g, v, batch * nkv, hd, block);
+                    }
                     g.push(Op::WriteKv {
                         src: k_write,
                         cache: k_cache[l],
@@ -4496,6 +4576,9 @@ pub(crate) fn generate_dense_backend_bound(
                         q16
                     }
                 };
+                if let Some(block) = attn_rot(l).and_then(|r| r.k_block) {
+                    rotate(&mut g, q_attn, batch * nh, hd, block);
+                }
                 #[cfg(feature = "mutations")]
                 let (attn_pos, kv_len) = crate::mutation::attention_span(c, start_pos, batch);
                 #[cfg(not(feature = "mutations"))]
@@ -4517,6 +4600,9 @@ pub(crate) fn generate_dense_backend_bound(
                     key_bias: None,
                     comp: None,
                 });
+                if let Some(block) = attn_rot(l).and_then(|r| r.v_block) {
+                    rotate(&mut g, attn, batch * nh, hd, block);
+                }
                 // LFM3: one sigmoid gate per head, projected from the attention input and applied
                 // to that head's output before the o-projection.
                 if let Some(hg) = aw.head_gate {

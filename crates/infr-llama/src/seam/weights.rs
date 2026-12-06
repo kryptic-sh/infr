@@ -937,7 +937,7 @@ mod tests {
     const PREFIX: usize = 3;
 
     /// Every KV cache format a session can run with.
-    const KV_FORMATS: [DType; 12] = [
+    const KV_FORMATS: [DType; 13] = [
         DType::F32,
         DType::F16,
         DType::Bf16,
@@ -950,6 +950,7 @@ mod tests {
         DType::Turbo2,
         DType::Turbo3,
         DType::Turbo4,
+        DType::Pq2_0m,
     ];
 
     fn values(n: usize, salt: usize) -> Vec<f32> {

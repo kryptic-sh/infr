@@ -636,6 +636,7 @@ fn kv_format_cases() -> Vec<Case> {
         DType::Turbo2,
         DType::Turbo3,
         DType::Turbo4,
+        DType::Pq2_0m,
     ] {
         let mut c = Case::new(format!("KV {dt:?} write and attend"));
         let ks = c.input(vec![rows, width], DType::F32, f32_bytes(&src(130, dt)));
@@ -1706,6 +1707,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("KV Turbo2 write and attend", 0xacec32ac5e7e7c93),
     ("KV Turbo3 write and attend", 0xc3c637601e8e40d1),
     ("KV Turbo4 write and attend", 0xd50dc492f7158232),
+    ("KV Pq2_0m write and attend", 0x8666a48cb4b40015),
     ("Linear Q4K m1 512x1024", 0x6574d4b7dcc95f0a),
     (
         "Attention decode f16, prefix in several widen chunks",

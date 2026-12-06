@@ -85,8 +85,13 @@ no_think = false
 
 [kv]
 # K/V cache element format. Names: f16 f32 bf16 q8_0 q4_0 q4_1 q5_0 q5_1
-# iq4_nl turbo2 turbo3 turbo4. Default: unset = f16 (with the engine's auto-q8
-# policy, which naming EITHER of these suppresses).
+# iq4_nl turbo2 turbo3 turbo4 pq2_0m. pq2_0m is Prism's 2-bit min/max format
+# (the Bonsai llama.cpp fork's -ctk/-ctv pq2_0m): it needs cache rows of whole
+# 128-element blocks, and runs on the CPU and Vulkan only (Metal refuses it, as
+# does a DeepSeek model). A session naming it rotates Q, K and V by a Hadamard
+# matrix, as llama.cpp does for a quantized cache.
+# Default: unset = f16 (with the engine's auto-q8 policy, which naming EITHER of
+# these suppresses).
 # type_k = "q8_0"
 # type_v = "q8_0"
 

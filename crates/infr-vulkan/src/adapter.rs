@@ -108,11 +108,12 @@ pub(crate) fn compile(be_: &VulkanBackend, graph: &Graph) -> Result<Box<dyn Plan
 /// QkNorm and the qwen35 recurrent ops (`Conv1dSilu`/`DeltaNet`) are all replay-safe. Anything
 /// else (prefill batches, dequant-prepass KV dtypes, f32 in-place Rope) falls back to the static
 /// per-execute path.
-/// Standard-GGUF-block low-bit KV quants that ride the dequant→f16 prepass path (not native reads).
+/// GGUF-block low-bit KV quants that ride the dequant→f16 prepass path (not native reads): the
+/// mainline formats and Prism's `pq2_0m`.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 fn is_kv_quant(dt: infr_core::DType) -> bool {
     use infr_core::DType::*;
-    matches!(dt, Q4_0 | Q4_1 | Q5_0 | Q5_1 | Iq4Nl)
+    matches!(dt, Q4_0 | Q4_1 | Q5_0 | Q5_1 | Iq4Nl | Pq2_0m)
 }
 
 /// Dense non-f16 KV caches (f32/bf16): stored via a cast-store, read via a cast→f16 prepass.
@@ -2057,6 +2058,7 @@ fn lower_op(
                 *n as usize,
                 *block as usize,
                 *inverse,
+                graph.desc(*x).dtype == infr_core::DType::F16,
             )?;
         }
         Op::AttnTemp {
@@ -2339,14 +2341,16 @@ fn lower_op(
             // store→(later attention)read barrier survives. store_f16 keeps its bound/BDA fork below
             // (it also has a non-KV scratch caller), so `c_addr` is still computed for it.
             let c_addr = c.device_addr();
-            // `store_q8` quantizes one Q8_0 block per workgroup from a block-aligned offset, so a
-            // row that is not a whole number of blocks would straddle them.
-            let q8_block = infr_core::decode_spec::block_layout(infr_core::DType::Q8_0).0;
-            if cache_q8 && !rs.is_multiple_of(q8_block) {
-                return Err(be(format!(
-                    "vulkan adapter: Op::WriteKv into a Q8_0 cache needs a row width that is a \
-                     multiple of the {q8_block}-element block, got {rs}"
-                )));
+            // `store_q8` and `quant_kv` quantize whole blocks from a block-aligned offset, so a row
+            // that is not a whole number of blocks would straddle them.
+            if cache_q8 || is_kv_quant(cache_dt) {
+                let block = infr_core::decode_spec::block_layout(cache_dt).0;
+                if !rs.is_multiple_of(block) {
+                    return Err(be(format!(
+                        "vulkan adapter: Op::WriteKv into a {cache_dt:?} cache needs a row width \
+                         that is a multiple of the {block}-element block, got {rs}"
+                    )));
+                }
             }
             match mode {
                 RopeMode::Static(_) if cache_q8 => {

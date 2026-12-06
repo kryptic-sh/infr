@@ -353,9 +353,20 @@ slice 3. Reference: the fork at `ref/llama.cpp-bonsai` (branch `prism`,
 see the plan). **The plan is `docs/plan/28-bonsai-support.md`**, which lists
 what the fork has and infr does not, in slices.
 
-- **Formats infr does not recognise at all** (no `DType` in `infr_core::tensor`,
-  no mapping in `infr-gguf`'s type table, read 2026-12-06): the KV-only `PQ2_0M`
-  (145). A file in it is refused on load.
+- **pq2_0m KV (plan 28 S6) leaves:**
+  - **No Metal kernels.** A Metal session naming it is refused
+    (`kv_session_fmts`), and `Op::WriteKv` / `Op::Attention` on a pq2_0m cache
+    return `Unsupported` (`kv_fmt_has_kernels` in `infr-metal`'s `exec.rs`).
+    Porting it is a `writekv_pq2_0m` and a `dequant_pq2_0m_f16` kernel beside
+    the turbo ones, plus `Op::Hadamard`'s F16 build (`hadamard_f32` only today).
+  - **No rotation for DeepSeek.** The reference rotates MLA's and V4's caches
+    too; infr refuses pq2_0m on `deepseek2` / `deepseek4` instead.
+  - **The `KV Pq2_0m write and attend` golden in `op_hashes` was blessed on
+    Windows only.** The other KV cases' hashes hold on every CI system; if this
+    one differs on Linux or macOS the CPU path is not deterministic across
+    systems and that is the bug, not the golden.
+  - **Not decode-replayed on Vulkan:** pq2_0m forces static decode
+    (`kv_forces_static`), like the q4/q5/turbo caches.
 - **`prism.hadamard` beyond plan 28 S2b** (S2a and S2b run it on `qwen35`, with
   tolerance rows for Ternary-Bonsai-2-2B and the `Op::Hadamard` butterfly):
   - **Metal never ran it.** `hadamard_f32` (`elementwise_norms.metal`) was
@@ -403,6 +414,211 @@ what the fork has and infr does not, in slices.
 - **Beyond formats:** inventory every Bonsai-specific change the fork makes over
   upstream (architectures, GGUF metadata keys, tokenizer or chat-template
   handling, sampling) and support each one, or record here why not.
+
+### B-KV-ATTN-ROT — llama.cpp rotates every quantized KV cache; infr rotates only pq2_0m (2026-12-06)
+
+**Kind:** accuracy, needs measurement and a decision. llama.cpp (upstream and
+the Prism fork) rotates Q and K after RoPE, V before the cache write and the
+attention output after it, by an orthonormal Sylvester Hadamard matrix, for
+every quantized K or V type when the head width is a multiple of 64
+(`attn_rot_k` / `attn_rot_v` in `llama-kv-cache.cpp`, `build_attn` in
+`llama-graph.cpp`; `LLAMA_ATTN_ROT_DISABLE=1` turns it off). infr applies it
+only in a session that names pq2_0m (`crate::seam::AttnRot`, plan 28 S6), so its
+q8_0, q4_0, q4_1, q5_0, q5_1 and iq4_nl caches are compared against a llama.cpp
+that rotates them.
+
+What the fork's CPU build measured on 2026-12-06, one 1258-token prompt, KL of
+the last row's next-token distribution from the same build's f16 cache, both
+sides at the named type:
+
+| KV   | Bonsai 2 2B, rot | Bonsai 2 2B, off | Qwen3.5-0.8B, rot | Qwen3.5-0.8B, off |
+| ---- | ---------------: | ---------------: | ----------------: | ----------------: |
+| q8_0 |          2.08e-6 |          1.49e-6 |           2.10e-4 |           1.89e-4 |
+| q5_1 |          8.67e-6 |          5.57e-6 |           4.19e-4 |           1.92e-3 |
+| q5_0 |          4.99e-6 |          3.87e-6 |           1.05e-3 |           6.42e-4 |
+| q4_1 |          2.43e-5 |          1.13e-5 |           5.96e-4 |           2.69e-3 |
+| q4_0 |          1.50e-5 |          3.90e-5 |           1.67e-3 |           1.78e-3 |
+
+One row is too noisy to decide on: the differences go both ways and stay small,
+unlike pq2_0m's (5.5e-4 against 2.4e-2 on Bonsai 2). To decide, score both with
+and without the rotation over many rows (the `kv_check_prompt` rows, or
+`measure_gpu_tolerance`'s prompts) and at depth, where a cache's error
+accumulates. If it helps, widening `attn_rot` to every quantized format is a
+change to `attn_rot_named` (which asks for pq2_0m on either side), plus the
+tolerance rows of every KV class it moves (KvQ8 among them), re-measured. Two
+things it must keep: the rotation is decided per layer (`attn_rot` takes the
+layer), since the reference rotates a sliding-window model's two caches each at
+its own head width (gemma4: 256 and 512); and TurboQuant (turbo2/3/4), infr's
+own format with its own rotation and no reference, stays out of the `quantized`
+test, so a turbo side is never rotated twice.
+
+### B-PQ2_0M-QWEN3-K — a pq2_0m K cache garbles Qwen3-0.6B, in the fork too (2026-12-06)
+
+**Kind:** behaviour of the format, not a bug. On Qwen3-0.6B `Q8_0` the fork's
+`-ctk pq2_0m -ctv pq2_0m` CPU run lands far from its f16 run (probability cosine
+0.0013, KL 9.48, a different top token) with its attention rotation, and further
+without it (KL 20.8); q8_0 there measures KL 2.4e-3. pq2_0m on V alone holds
+(infr: 84 of 88 rows agree with the f32 cache). So `cpu_kv_pq2_0m_coherent` runs
+on Ternary-Bonsai-2-2B, where the fork is coherent, and Qwen3-0.6B keeps only
+the V-side test. A user who names pq2_0m for K on such a model gets what the
+fork gives; no warning is printed. A refusal or warning would need a signal for
+which models it breaks (it does not follow from the head width), so none is
+planned.
+
+### B-PQ2_0M-BOUNDS — what a pq2_0m GPU run may be held to; waits on plan 23 (2026-12-06)
+
+**Kind:** waits on plan 23. The owner decided on 2026-12-06 that plan 23 (per-op
+precision descriptors and an emulated CPU reference) is done before any work
+that measures against tolerance, so `PathClass::KvPq2_0m`
+(`gpu-kv-pq2_0m-float`) has no rows. Everything below was measured toward them
+and is the input plan 23 starts from. Windows, AMD proprietary driver 2.0.353,
+`Vulkan0` RX 7900 XTX (at its defaults, "coopmat", and with `INFR_NO_COOPMAT=1`)
+and `Vulkan1` the integrated RDNA2 GPU; models Ternary-Bonsai-2-2B `Q2_0` and
+Qwen3.5-0.8B `Q4_K_M`; `measure_gpu_tolerance`'s three prompts and forced
+decode; "first" is the first two positions, "steady" the rest.
+
+**What holds without rows.** Two backends that write the same pq2_0m cache agree
+op for op (`pq2_0m_rotated_attention_vulkan_tracks_cpu`: the CPU's codes in both
+caches on both GPUs, one K block's scale one f16 ulp apart, attention within
+1.1e-3, in a prefill, a chunked prefill and a one-row decode over 1001 rows).
+The fork check runs on Ternary-Bonsai-2-2B only (at most 6.07e-4 against 1.11e-3
+on the CPU, the RX 7900 XTX and the iGPU). The two-width check on gemma-4-E2B
+(`pq2_0m_kv_prefill_with_two_head_widths_stays_near_f16`) measured KL from the
+fork's f16 row 2.97e-3 on the CPU, 3.71e-3 on the iGPU and 2.84e-2 on the RX
+7900 XTX at its defaults, against the fork's own pq2_0m 5.00e-2; the RX 7900
+XTX's tenfold gap over the CPU is likely the coopmat first-row effect below, not
+confirmed. The V-only check runs on Ternary-Bonsai-2-2B with the 0.93 floor
+(`gpu_seam_kv_pq2_0m_v_tracks_cpu`: 0.9991 on the RX 7900 XTX, 0.9984 on the
+iGPU).
+
+**Why whole models are hard to bound.** The format amplifies any difference
+before the cache write. Scaling K and V by `1 + 2^-20` before it moved the CPU's
+own last row by KL 4.6e-4 (Ternary-Bonsai-2-2B) and 0.375 (Qwen3.5-0.8B) at
+pq2_0m, against 6.9e-7 and 1.5e-4 at f16.
+
+- **Qwen3.5-0.8B against the fork** (`pq2_0m_kv_prefill_tracks_the_fork`, taken
+  off that model): KL from the fork's pq2_0m row 0.196 (CPU), 0.075 (RX 7900
+  XTX), 0.921 (iGPU) against a 0.404 ceiling, while the `1 + 2^-20` scaling
+  alone moves the CPU by 0.375.
+- **Qwen3-0.6B `Q8_0`, pq2_0m on V only:** Vulkan's worst logit cosine 0.9344
+  (RX 7900 XTX) and 0.9297 (iGPU) against the 0.93 floor; the CPU against itself
+  with K and V scaled by `1 + 2^-20` measured 0.9372 (0.9412 at `1 + 2^-16`),
+  where q4_0 measured 0.989 and turbo2 0.973. A pq2_0m K cache garbles that
+  model (`B-PQ2_0M-QWEN3-K`).
+
+**The GPUs' worst values against the CPU reference at pq2_0m:**
+
+| Model, positions     | Setup              | KL max | KL mean | cosine min | logit dev | top-1 miss |
+| -------------------- | ------------------ | -----: | ------: | ---------: | --------: | ---------: |
+| Bonsai 2 2B, first   | RX 7900 XTX        | 5.9e-2 |  3.1e-2 |    0.98712 |    5.5e-2 |          0 |
+| Bonsai 2 2B, steady  | RX 7900 XTX        |  0.428 |  4.8e-2 |      0.707 |    9.2e-2 |      1.378 |
+| Bonsai 2 2B, first   | no coopmat or iGPU | 2.8e-6 |  1.4e-6 |     1.0000 |    5.8e-4 |          0 |
+| Bonsai 2 2B, steady  | no coopmat or iGPU | 8.5e-2 |  7.1e-3 |      0.921 |    7.7e-2 |      0.267 |
+| Qwen3.5-0.8B, first  | RX 7900 XTX        | 6.8e-2 |  5.2e-2 |    0.97738 |    9.5e-2 |          0 |
+| Qwen3.5-0.8B, steady | RX 7900 XTX        |  1.057 |   0.176 |      0.425 |     0.295 |      2.286 |
+| Qwen3.5-0.8B, first  | no coopmat or iGPU | 8.2e-3 |  4.2e-3 |    0.99982 |    3.5e-2 |          0 |
+| Qwen3.5-0.8B, steady | no coopmat or iGPU |  0.294 |  5.7e-2 |      0.855 |     0.215 |      0.625 |
+
+**The coopmat first rows.** On the RX 7900 XTX at its defaults the
+cooperative-matrix prefill GEMMs (`native_gemm_q2_0`, `native_gemm_warp`) stage
+every Linear's f32 activation as f16 and accumulate in f32; their output is f32.
+That rounding, in every Linear of every layer, compounds before the quantizer:
+at position 0, where attention returns V's own row, Ternary-Bonsai-2-2B measured
+KL 5.9e-2 at pq2_0m against 2.1e-7 with `INFR_NO_COOPMAT=1`, whose Q2_0 prefill
+takes the f32 per-row `native_q2_0`. The CPU reference with every Linear's
+activation rounded to f16 to nearest reproduces only 1.7e-6 there; truncated
+toward zero it reproduces the RX 7900 XTX's first rows on that prompt to three
+digits (`B-COOPMAT-F16-RTZ`). The fork computes K and V from Q8_0-quantized
+activations on its CPU (`ggml_vec_dot_q2_0_q8_0`), so it does not compute them
+from f32 either.
+
+**The same mechanism across KV formats** (Ternary-Bonsai-2-2B, prompt 0, RX 7900
+XTX, KL from the CPU reference at prefill positions 0, 1 and 2; q4v and turbo3v
+run the default int8 path, which quantizes activations with `quant_q8` with or
+without the coopmat tier):
+
+| Configuration           | coopmat                     | no coopmat                   |
+| ----------------------- | --------------------------- | ---------------------------- |
+| `gpu-float` (f16 KV)    | 3.40e-7 / 7.57e-8 / 1.96e-7 | 1.51e-11 / 1.96e-9 / 4.83e-9 |
+| `gpu-kv-q8-float`       | 1.57e-6 / 8.95e-7 / 8.07e-7 | 2.33e-7 / 1.83e-7 / 3.95e-7  |
+| `gpu-kv-pq2_0m-float`   | 5.89e-2 / 2.17e-3 / 8.49e-3 | 2.09e-7 / 7.02e-9 / 2.52e-7  |
+| `gpu-kv-q4v` (int8)     | 4.18e-4 / 3.96e-4 / 1.63e-4 | the same                     |
+| `gpu-kv-turbo3v` (int8) | 1.23e-2 / 3.09e-3 / 5.67e-4 | the same                     |
+
+**The path-precision ruling (the owner, 2026-12-06), for plan 23 to carry:** no
+f32-activation change; the fast paths stay. A quantized-KV class's row is the
+model's Float row plus 4 times the CPU reference's floor, metric by metric (the
+cosine by its distance from 1, the near tie by the floor's widest top-1 miss),
+where the floor perturbs the CPU reference the way the path's declared
+activation precision does: every Linear's input rounded to f16 for the coopmat
+float path, quantized to Q8_0 exactly as `quant_q8` does for the int8 path, and
+K and V scaled by `1 + 2^-20` before the write for an f32 path. A limit the rule
+derives below zero (a cosine) checks nothing, and the row says so. The existing
+quantized-KV classes (KvQ8, q4v, turbo3v) are to move to the same rule; their
+rows were not changed.
+
+**The floors measured** (the CPU reference at pq2_0m against itself perturbed;
+worst over the three prompts):
+
+| Perturbation, model, positions        | KL max | KL mean | cosine min | logit dev | rank | top-1 miss |
+| ------------------------------------- | -----: | ------: | ---------: | --------: | ---: | ---------: |
+| K, V × (1 + 2^-20), Bonsai, first     | 2.0e-8 |  1.0e-8 |     1.0000 |    4.2e-5 |    0 |          0 |
+| K, V × (1 + 2^-20), Bonsai, steady    | 4.3e-2 |  5.3e-3 |    0.97086 |    6.7e-2 |    2 |      0.169 |
+| K, V × (1 + 2^-20), Qwen3.5, first    | 3.8e-6 |  2.1e-6 |     1.0000 |    7.2e-4 |    0 |          0 |
+| K, V × (1 + 2^-20), Qwen3.5, steady   | 5.9e-2 |  1.6e-2 |    0.95411 |     0.100 |    2 |      0.190 |
+| K, V × (1 + 2^-11), Bonsai, first     | 1.3e-2 |  8.8e-3 |    0.99981 |    5.0e-2 |    0 |          0 |
+| K, V × (1 + 2^-11), Bonsai, steady    |  0.127 |  1.1e-2 |    0.87301 |    7.0e-2 |    2 |      0.284 |
+| K, V × (1 + 2^-11), Qwen3.5, first    | 1.4e-2 |  1.0e-2 |    0.99377 |    7.8e-2 |    0 |          0 |
+| K, V × (1 + 2^-11), Qwen3.5, steady   |  0.501 |  9.6e-2 |    0.74662 |     0.216 |    4 |      0.856 |
+| Linear inputs to f16, Bonsai, first   | 5.5e-3 |  2.7e-3 |    0.99978 |    2.0e-2 |    0 |          0 |
+| Linear inputs to f16, Bonsai, steady  |  0.561 |  4.4e-2 |    0.67493 |     0.114 |    2 |      1.352 |
+| Linear inputs to f16, Qwen3.5, first  | 9.5e-3 |  4.7e-3 |    0.99471 |    4.9e-2 |    0 |          0 |
+| Linear inputs to f16, Qwen3.5, steady |  1.041 |   0.162 |    0.39799 |     0.233 |    3 |      2.263 |
+
+Under the ruling with the f16 floor (round to nearest), both models fit every
+steady limit and miss the first rows on the RX 7900 XTX at its defaults:
+Ternary-Bonsai-2-2B's first KL limit is 2.2e-2 against 5.9e-2 measured, and
+Qwen3.5-0.8B's 3.8e-2 against 6.8e-2 (its mean, 1.9e-2 against 5.2e-2, too).
+Both steady cosine limits come out below zero, so the rule would check no cosine
+there. The no-coopmat setups fit everything.
+
+**What was built for this and removed** (no test used it once the rows were
+deferred): a test-only `Planted::KvScaled(f32)` that scaled K and V before the
+write; `linear_tap::round_f16`, which rounded the CPU reference's `Op::Linear`
+activations to f16 for the ops a predicate selects, counting them; the
+predicate, which mirrors `quant_linear` and `float_linear` under `vulkan_float`
+on a coopmat device (multi-row, `out_f % 64 == 0`, `in_f % 32 == 0`, a
+native-block or f16 weight; f32 weights and decode keep f32; 151 Linears per
+prefill on each model); and the measurements that printed the floors above as
+`TOL` lines. None of it was committed.
+
+**Considered:** an opt-in f32 tiled `Q2_0` prefill GEMM (a `gemm.kq_fma`-style
+tile; today `kq_fma` covers Q4_0, Q4_K and Q6_K only, and `Q2_0` without the
+coopmat tier falls to the per-row `native_q2_0`) for users who want exact K and
+V projections. Not built: the owner kept the fast paths, and its speed cost at
+pp512 and 16k depth was not measured.
+
+### B-COOPMAT-F16-RTZ — the RX 7900 XTX's coopmat GEMMs seem to truncate activations to f16 (2026-12-06)
+
+**Kind:** suspected accuracy defect, needs confirming at the shader. The
+cooperative-matrix prefill GEMMs convert each f32 activation to f16
+(`float16_t(a[...])` in `native_gemm.comp`, and the same staging in
+`native_gemm_warp.comp` and `gemm_proj*.comp`). No shader declares
+`RoundingModeRTE` (`math.glsl`; `spirv.rs` can add it where the device reports
+`shaderRoundingModeRTEFloat16`), so the conversion's rounding is the driver's.
+On Ternary-Bonsai-2-2B with a pq2_0m cache, prompt 0, the CPU reference with
+every coopmat-path Linear's activation truncated toward zero reproduced the RX
+7900 XTX's first two positions (AMD proprietary driver 2.0.353) to three digits:
+KL max 5.863e-2 against 5.888e-2, mean 3.018e-2 against 3.053e-2, cosine
+0.987137 against 0.98712, logit deviation 5.448e-2 against 5.463e-2. Rounded to
+nearest it gave KL 1.7e-6. Truncation biases every operand toward zero, which
+the pq2_0m quantizer turns into code flips (`B-PQ2_0M-BOUNDS`), and it reaches
+every model's Float run on that device, scored today under its Float row.
+
+To do: confirm with a one-op test (a coopmat GEMM against the CPU on inputs
+whose f16 rounding and truncation differ), then either declare `RoundingModeRTE`
+for f16 where supported or round in the shader before the conversion, and
+re-measure the Float rows it moves. RADV and the iGPU were not checked.
 
 ### B-BITNET-TL2-ID-CLASH — BitNet's `TL2` shares type id 42 with `Q2_0` (2026-12-06)
 

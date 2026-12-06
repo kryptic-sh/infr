@@ -641,6 +641,14 @@ fn qwen3_06b() -> Option<PathBuf> {
     find_gguf("unsloth--Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q4_K_M.gguf")
 }
 
+/// Path to Ternary-Bonsai-2-2B Q2_0 in the HF cache.
+fn bonsai2_2b() -> Option<PathBuf> {
+    find_gguf(
+        "prism-ml--Ternary-Bonsai-2-2B-gguf",
+        "Ternary-Bonsai-2-2B-Q2_0.gguf",
+    )
+}
+
 /// Path to a specific Qwen3-0.6B quantization in the HF cache (for the quant-coverage sweep).
 fn qwen3_quant(quant: &str) -> Option<PathBuf> {
     find_gguf(
@@ -786,8 +794,9 @@ const KV_ROW_AGREEMENT_MIN: f64 = 0.8;
 /// [`KV_ROW_AGREEMENT_MIN`]).
 const KV_TOP_K: usize = 3;
 
-/// What every KV-format check compares against, computed once per test binary: the prompt's
-/// tokens, the f32 cache's greedy pick per row, and a digest of the f32 and f16 caches' logits.
+/// What every KV-format check compares against, computed once per model per test binary: the
+/// prompt's tokens, the f32 cache's greedy pick per row, and a digest of the f32 and f16 caches'
+/// logits.
 /// Digests rather than the logits themselves: a row is a whole vocabulary of floats, and the
 /// checks only ask whether two runs produced the same ones.
 struct KvReference {
@@ -847,20 +856,24 @@ fn kv_tops(logits: &[f32], rows: usize) -> Vec<Vec<usize>> {
 }
 
 fn kv_reference(path: &std::path::Path) -> &'static KvReference {
-    static REFERENCE: std::sync::OnceLock<KvReference> = std::sync::OnceLock::new();
-    REFERENCE.get_or_init(|| {
-        let ids = kv_check_ids(&model_cfg(path, |c| kv_types(c, "f32", "f32")));
-        let f32 = kv_rows(path, "f32", "f32", &ids);
-        let picks = kv_picks(&f32, ids.len());
-        let f32 = logits_digest(&f32);
-        let f16 = logits_digest(&kv_rows(path, "f16", "f16", &ids));
-        KvReference {
-            ids,
-            picks,
-            f32,
-            f16,
-        }
-    })
+    type Refs = std::collections::HashMap<PathBuf, &'static KvReference>;
+    static REFERENCES: std::sync::Mutex<Option<Refs>> = std::sync::Mutex::new(None);
+    let mut refs = REFERENCES.lock().unwrap_or_else(|e| e.into_inner());
+    refs.get_or_insert_with(Refs::new)
+        .entry(path.to_path_buf())
+        .or_insert_with(|| {
+            let ids = kv_check_ids(&model_cfg(path, |c| kv_types(c, "f32", "f32")));
+            let f32 = kv_rows(path, "f32", "f32", &ids);
+            let picks = kv_picks(&f32, ids.len());
+            let f32 = logits_digest(&f32);
+            let f16 = logits_digest(&kv_rows(path, "f16", "f16", &ids));
+            Box::leak(Box::new(KvReference {
+                ids,
+                picks,
+                f32,
+                f16,
+            }))
+        })
 }
 
 /// The `(K, V)` cache format `k`, `v` must (a) actually reach the cache — its logits differ from
@@ -928,7 +941,7 @@ fn kv_vulkan_cosine_floor(k: &str, v: &str) -> f64 {
         "q4_0" | "q4_1" | "q5_0" | "q5_1" | "iq4_nl" | "turbo3" | "turbo4" => {
             KV_VULKAN_COSINE_MIN_LOW_BIT
         }
-        "turbo2" => KV_VULKAN_COSINE_MIN_2BIT,
+        "turbo2" | "pq2_0m" => KV_VULKAN_COSINE_MIN_2BIT,
         other => panic!("no Vulkan KV cosine floor for format {other:?}"),
     };
     floor(k).min(floor(v))
@@ -939,8 +952,8 @@ fn kv_vulkan_cosine_floor(k: &str, v: &str) -> f64 {
 /// second does not; every format measured none (2026-11-13, both GPUs).
 const KV_VULKAN_PICK_MISSES_MAX: usize = 1;
 
-/// What every Vulkan KV-format check compares against, computed once per test binary: the
-/// prompt's tokens, the prefixes scored, and the Vulkan seam's own f16-cache logits on them.
+/// What every Vulkan KV-format check compares against, computed once per model per test binary:
+/// the prompt's tokens, the prefixes scored, and the Vulkan seam's own f16-cache logits on them.
 struct VulkanKvReference {
     ids: Vec<u32>,
     prefixes: Vec<usize>,
@@ -974,23 +987,27 @@ fn kv_vulkan_rows(
 }
 
 fn kv_vulkan_reference(path: &std::path::Path) -> &'static VulkanKvReference {
-    static REFERENCE: std::sync::OnceLock<VulkanKvReference> = std::sync::OnceLock::new();
-    REFERENCE.get_or_init(|| {
-        let ids = kv_check_ids(&model_default(path));
-        let first = ids.len() / 4;
-        let prefixes = (0..KV_VULKAN_PREFIXES)
-            .map(|i| first + i * (ids.len() - first) / (KV_VULKAN_PREFIXES - 1))
-            .collect();
-        let mut r = VulkanKvReference {
-            ids,
-            prefixes,
-            f16: Vec::new(),
-        };
-        r.f16 = kv_vulkan_rows(path, "f16", "f16", &r);
-        let floor = kv_vulkan_cosine_floor("f16", "f16");
-        assert_vulkan_kv_rows_track_the_cpu(path, "f16", "f16", &r, &r.f16, floor);
-        r
-    })
+    type Refs = std::collections::HashMap<PathBuf, &'static VulkanKvReference>;
+    static REFERENCES: std::sync::Mutex<Option<Refs>> = std::sync::Mutex::new(None);
+    let mut refs = REFERENCES.lock().unwrap_or_else(|e| e.into_inner());
+    refs.get_or_insert_with(Refs::new)
+        .entry(path.to_path_buf())
+        .or_insert_with(|| {
+            let ids = kv_check_ids(&model_default(path));
+            let first = ids.len() / 4;
+            let prefixes = (0..KV_VULKAN_PREFIXES)
+                .map(|i| first + i * (ids.len() - first) / (KV_VULKAN_PREFIXES - 1))
+                .collect();
+            let mut r = VulkanKvReference {
+                ids,
+                prefixes,
+                f16: Vec::new(),
+            };
+            r.f16 = kv_vulkan_rows(path, "f16", "f16", &r);
+            let floor = kv_vulkan_cosine_floor("f16", "f16");
+            assert_vulkan_kv_rows_track_the_cpu(path, "f16", "f16", &r, &r.f16, floor);
+            Box::leak(Box::new(r))
+        })
 }
 
 /// Score Vulkan last-row logits on a `(K, V)` cache against the CPU REFERENCE backend (f32
@@ -1099,7 +1116,12 @@ fn cpu_no_garbage_on_repeated_forward() {
 /// (non-degenerate), and the format tracks the f32 cache
 /// ([`assert_kv_format_tracks_the_f32_cache`]) unless it is the f32 cache itself.
 fn cpu_kv_coherent(k: &str, v: &str) {
-    let path = need_model!(qwen3_06b(), "Qwen3-0.6B");
+    cpu_kv_coherent_on(&need_model!(qwen3_06b(), "Qwen3-0.6B"), k, v);
+}
+
+/// [`cpu_kv_coherent`] on the model at `path`.
+fn cpu_kv_coherent_on(path: &std::path::Path, k: &str, v: &str) {
+    let path = path.to_path_buf();
     let mut _tlk = test_serial_lock();
     // The format on its own model: the KV dtype is read at graph build, off the config the model
     // was loaded with.
@@ -1160,6 +1182,108 @@ kv_format_tests! {
     cpu_kv_q5_0_coherent => ("f16", "q5_0"),
     cpu_kv_q5_1_coherent => ("f16", "q5_1"),
     cpu_kv_iq4_nl_coherent => ("f16", "iq4_nl"),
+    // Prism's pq2_0m (the Bonsai fork's KV-only min/max 2-bit format, 128-elem blocks), on V
+    // and on both sides as the fork's `-ctk pq2_0m -ctv pq2_0m` runs it.
+    cpu_kv_pq2_0m_v_coherent => ("f16", "pq2_0m"),
+}
+
+/// pq2_0m on both sides, as the fork's `-ctk pq2_0m -ctv pq2_0m` runs it, held on
+/// Ternary-Bonsai-2-2B rather than Qwen3-0.6B: on Qwen3-0.6B a pq2_0m K cache garbles the output in
+/// the fork as well, with its attention rotation or without (plan 28, S6), so that model cannot
+/// say whether infr's K side is right.
+#[test]
+fn cpu_kv_pq2_0m_coherent() {
+    cpu_kv_coherent_on(
+        &need_model!(bonsai2_2b(), "Ternary-Bonsai-2-2B Q2_0"),
+        "pq2_0m",
+        "pq2_0m",
+    );
+}
+
+/// The Bonsai fork's pq2_0m blocks of [`pq2_0m_embd_rows`], from its
+/// `ggml_quantize_chunk(GGML_TYPE_PQ2_0M, ..)`, and its `to_float` levels for each block (the
+/// block's codes replaced by 0, 1, 2, 3 in turn). Generated with the fork's `ggml-base` through
+/// ctypes, as `docs/plan/28-bonsai-support.md` S6 describes.
+const FORK_EMBD: &str = concat!(
+    "e42a50ada6e6aa9e659a06aa6666a5866629e965aa65a0a5aa6a6a99aa59d5a9665a6569652c70ad56965569",
+    "6556555652996a55559685555919596d595956699a555652519a5995862a00ada5aa5ae5e57586b861a9aa99",
+    "99d4a5aaab996d55a79ea566baab74655a1e5aa5aa2c34ae655925a559599d555a766695945915599a295a45",
+    "6a5956656a996999956a5556002b10ad9a564aded9599a69556a699459a959629965568a6aaa265596aaa555",
+    "a46a28556a2bb0adb77a56a8586a5a666b56a56b965aaaea56565a684aea91a59aab699d995666a5782b94ad",
+    "29497b90296a895a69a969aa655758569a5daa4a66a656a696a7eb56515557a13a2b30ad599695a5955586a5",
+    "555977a5aa45967d5a6da695a55a18645a9a5959696aea69202a10ac65a290965a957d5995a7956649569066",
+    "95555269a675a9a55654995659445699c029b0abd954929d556568915a542a29a5555a6a6850654565a59ad4",
+    "5866055186555828db2961ab599955a59a5495555565587669656669955659565a1659555258a2556699a6a5",
+    "102980aa59651849996a95a726855d51a51552529a1159aaa7e6458821aaae4156656559de29baab59699698",
+    "9a6252666065492966daaa56a9569c1a6925a66668a6a649926556553a2a30ac515666a95655445555555556",
+    "6995a9574a56626695697299565659e59566655a0a2a18ac5a6466499155165565655564a0aea988499ae549",
+    "a5566569a665a66a56566176952960ac89aa1666976566ba5a93526509ea96a99696a6966a5456565a9955da",
+    "aaa86aa6",
+);
+const FORK_EMBD_LEVELS: [[u32; 4]; 16] = [
+    [0xbdaa0000, 0xbcef0000, 0x3cca0000, 0x3da0c000],
+    [0xbdae0000, 0xbc858000, 0x3d568000, 0x3df7e000],
+    [0xbda00000, 0xbcde8000, 0x3cc30000, 0x3d992000],
+    [0xbdc68000, 0xbcc50000, 0x3d480000, 0x3df94000],
+    [0xbda20000, 0xbcc80000, 0x3cf80000, 0x3dae0000],
+    [0xbdb60000, 0xbcfd8000, 0x3cdd0000, 0x3dade000],
+    [0xbdb28000, 0xbcec0000, 0x3cf20000, 0x3db40000],
+    [0xbda60000, 0xbcc98000, 0x3d028000, 0x3db4e000],
+    [0xbd820000, 0xbc800000, 0x3d040000, 0x3da40000],
+    [0xbd760000, 0xbc780000, 0x3cf40000, 0x3d990000],
+    [0xbd6c2000, 0xbc430000, 0x3d0aa000, 0x3da30000],
+    [0xbd500000, 0xbc380000, 0x3ce80000, 0x3d8b0000],
+    [0xbd774000, 0xbc6e0000, 0x3d004000, 0x3d9e0000],
+    [0xbd860000, 0xbc898000, 0x3d028000, 0x3da4e000],
+    [0xbd830000, 0xbc898000, 0x3cf90000, 0x3d9ee000],
+    [0xbd8c0000, 0xbccac000, 0x3c9a8000, 0x3d7fe000],
+];
+
+/// Rows 1000 and 2000 of Qwen3-0.6B-Q8_0's `token_embd`, each block `d · q` in f32: real values for
+/// the pq2_0m check, with the spread of a model's activations rather than a formula's.
+fn pq2_0m_embd_rows(path: &std::path::Path) -> Vec<f32> {
+    let g = infr_gguf::Gguf::open(path).expect("open gguf");
+    let width = infr_llama::Config::from_gguf(&g).expect("config").n_embd;
+    let bytes = g.tensor_bytes_arc("token_embd.weight").expect("token_embd");
+    let row = infr_gguf::nbytes(infr_core::DType::Q8_0, width);
+    [1000usize, 2000]
+        .iter()
+        .flat_map(|&r| bytes[r * row..(r + 1) * row].as_chunks::<34>().0)
+        .flat_map(|blk| {
+            let d = half::f16::from_le_bytes([blk[0], blk[1]]).to_f32();
+            blk[2..].iter().map(move |&q| d * q as i8 as f32)
+        })
+        .collect()
+}
+
+/// pq2_0m on real values: `infr_cpu::kvquant` quantizes [`pq2_0m_embd_rows`] to the Bonsai fork's
+/// bytes, and reads every code of every block back as the fork's `to_float` does, bit for bit. The
+/// synthetic edge cases are `kvquant`'s own unit test; this is the same contract on the spread of a
+/// real model's values.
+#[test]
+#[ignore = "needs Qwen3-0.6B-Q8_0 in the HF cache"]
+fn pq2_0m_matches_the_bonsai_fork_on_real_values() {
+    use infr_core::DType::Pq2_0m;
+    let path = need_model!(qwen3_quant("Q8_0"), "Qwen3-0.6B-Q8_0");
+    let src = pq2_0m_embd_rows(&path);
+    let (qk, bb) = infr_core::decode_spec::block_layout(Pq2_0m);
+    let mut got = vec![0u8; src.len() / qk * bb];
+    infr_cpu::kvquant::quantize_row(Pq2_0m, &src, &mut got);
+    let want: Vec<u8> = (0..FORK_EMBD.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&FORK_EMBD[i..i + 2], 16).expect("hex"))
+        .collect();
+    assert_eq!(got.len(), want.len(), "block count");
+    for (b, (g, w)) in got.chunks_exact(bb).zip(want.chunks_exact(bb)).enumerate() {
+        assert_eq!(g, w, "block {b}: infr's bytes against the fork's");
+    }
+    for (b, blk) in want.chunks_exact(bb).enumerate() {
+        let mut blk = blk.to_vec();
+        blk[4..].fill(0b1110_0100);
+        let y = infr_cpu::kvquant::dequant(Pq2_0m, &blk, qk);
+        let levels = [0, 1, 2, 3].map(|q| y[q].to_bits());
+        assert_eq!(levels, FORK_EMBD_LEVELS[b], "block {b}: levels read back");
+    }
 }
 
 /// IQ4_XS (non-linear 4-bit codebook quant: 4-bit codes index KV_IQ4NL → signed int8, per-32 scale)
@@ -1348,7 +1472,8 @@ fn gpu_seam_kv_q8_tracks_cpu() {
 /// [`assert_vulkan_kv_formats_track_the_cpu`]: the low-bit block quants q4_0/q4_1/q5_0/q5_1/iq4_nl
 /// (a quantizing WriteKv, quant_kv, plus a dequant→f16 prepass, dequant_kv_f16, feeding the f16
 /// attention), the dense f32/bf16 caches (coupled), and the TurboQuant widths (quant_turbo plus
-/// dequant_turbo_f16). The quantized ones run on V with K=f16, since K needs higher precision.
+/// dequant_turbo_f16). The quantized ones run on V with K=f16, since K needs higher precision;
+/// pq2_0m is [`gpu_seam_kv_pq2_0m_v_tracks_cpu`]'s.
 ///
 /// No text assertion: greedy text on a 0.6B model with a 2-bit V cache sits close enough to a tie
 /// that it degenerated on the 7900 XTX and not on an integrated GPU (2026-11-13) while the logits
@@ -1373,6 +1498,18 @@ fn gpu_seam_kv_formats_track_cpu() {
             ("f16", "turbo4"),
         ],
     );
+}
+
+/// pq2_0m on V, the way [`gpu_seam_kv_formats_track_cpu`] scores the other formats, on
+/// Ternary-Bonsai-2-2B: on Qwen3-0.6B a last-bit change before the write moves the CPU's own
+/// rows as far as the floor (`B-PQ2_0M-BOUNDS`), so that model cannot judge it. Both sides at
+/// pq2_0m are the KvPq2_0m path class's, which has no tolerance rows yet (`B-PQ2_0M-BOUNDS`).
+#[test]
+#[ignore = "requires a Vulkan GPU and Ternary-Bonsai-2-2B Q2_0"]
+fn gpu_seam_kv_pq2_0m_v_tracks_cpu() {
+    let path = need_model!(bonsai2_2b(), "Ternary-Bonsai-2-2B Q2_0");
+    let mut _tlk = test_serial_lock();
+    assert_vulkan_kv_formats_track_the_cpu(&path, &[("f16", "pq2_0m")]);
 }
 
 /// [`gpu_seam_int8_prefill_tracks_cpu`]'s floor: the shipped prefill (the int8 coopmat GEMM, f16
@@ -6271,6 +6408,14 @@ fn cpu_prefill_matches_llama_debug_dump_lfm3() {
 /// under the gaps of a dropped head gate or an ignored window pattern.
 const LFM3_F16_MAX_ABS: f32 = 0.02;
 
+/// How many times infr's own distance from the fork at f16 KV the pq2_0m run may add, in
+/// [`pq2_0m_kv_prefill_tracks_the_fork`].
+const PQ2_0M_FORK_KL_SLACK: f64 = 4.0;
+
+/// How many times the fork's f16-to-pq2_0m KL two pq2_0m rows may sit apart, in
+/// [`pq2_0m_kv_prefill_tracks_the_fork`]: one format distance on each side of the f16 row.
+const PQ2_0M_FORK_FORMAT_SPREAD: f64 = 2.0;
+
 /// What [`prefill_matches_llama_debug_dump`] measured, for a caller that holds a model to more.
 struct LlamaDumpScore {
     max_abs: f32,
@@ -6366,4 +6511,169 @@ fn prefill_matches_llama_debug_dump(vulkan: bool) -> Option<LlamaDumpScore> {
         n_tokens: tokens.len(),
         config: model.config().clone(),
     })
+}
+
+/// KL(p || q) of the next-token distributions two logit rows give, in f64.
+fn next_token_kl(p_logits: &[f32], q_logits: &[f32]) -> f64 {
+    let log_softmax = |v: &[f32]| {
+        let max = v.iter().copied().fold(f32::MIN, f32::max) as f64;
+        let lse = v.iter().map(|&x| (x as f64 - max).exp()).sum::<f64>().ln() + max;
+        v.iter().map(|&x| x as f64 - lse).collect::<Vec<f64>>()
+    };
+    let (lp, lq) = (log_softmax(p_logits), log_softmax(q_logits));
+    lp.iter().zip(&lq).map(|(a, b)| a.exp() * (a - b)).sum()
+}
+
+/// The last prefill row of one prompt, from the Bonsai fork and from infr, at f16 and at pq2_0m.
+/// `INFR_PQ2_0M_FORK_DUMPS` names a directory of `llama-debug --save-logits` dumps of the prompt
+/// on `model_path`, one subdirectory per fork run: `f16` (`-ctk f16 -ctv f16`), `pq2_0m`
+/// (`-ctk pq2_0m -ctv pq2_0m`, attention rotation and all) and `pq2_0m-norot` (the same with
+/// `LLAMA_ATTN_ROT_DISABLE=1`). `None` when the variable is unset.
+struct Pq2_0mForkRows {
+    tokens: usize,
+    fork_f16: Vec<f32>,
+    fork_rot: Vec<f32>,
+    fork_norot: Vec<f32>,
+    ours_f16: Vec<f32>,
+    ours: Vec<f32>,
+}
+
+fn pq2_0m_fork_rows(model_path: &std::path::Path, vulkan: bool) -> Option<Pq2_0mForkRows> {
+    let Ok(dir) = std::env::var("INFR_PQ2_0M_FORK_DUMPS") else {
+        eprintln!("skip: INFR_PQ2_0M_FORK_DUMPS not set");
+        return None;
+    };
+    let stem = model_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .expect("model file name");
+    let dump = |run: &str| {
+        read_llama_debug_dump(
+            &PathBuf::from(&dir)
+                .join(run)
+                .join(format!("llamacpp-{stem}.bin")),
+        )
+    };
+    let (tokens, fork_f16) = dump("f16");
+    let (rot_tokens, fork_rot) = dump("pq2_0m");
+    let (_, fork_norot) = dump("pq2_0m-norot");
+    assert_eq!(tokens, rot_tokens, "the dumps are of different prompts");
+    let prefill = |kv: &str| {
+        let model = model_cfg(model_path, |c| kv_types(c, kv, kv));
+        let out = if vulkan {
+            model
+                .prefill_logits_vulkan(&tokens)
+                .expect("vulkan prefill")
+        } else {
+            model.prefill_logits_cpu(&tokens).expect("cpu prefill")
+        };
+        assert!(
+            out.iter().all(|v| v.is_finite()),
+            "non-finite logit at kv {kv}"
+        );
+        out
+    };
+    Some(Pq2_0mForkRows {
+        tokens: tokens.len(),
+        fork_f16,
+        fork_rot,
+        fork_norot,
+        ours_f16: prefill("f16"),
+        ours: prefill("pq2_0m"),
+    })
+}
+
+/// The pq2_0m KV cache on `model_path` against the Bonsai fork's pq2_0m row
+/// ([`pq2_0m_fork_rows`]). The bound comes from the fork's own distances. The two pq2_0m rows are
+/// two roundings of nearly the same K and V, each the format's distance from its f16 row, so they
+/// may sit up to [`PQ2_0M_FORK_FORMAT_SPREAD`] times the fork's f16-to-pq2_0m KL apart, plus
+/// [`PQ2_0M_FORK_KL_SLACK`] times the KL infr's f16 row has from the fork's. infr without the
+/// rotation lands past it (see plan 28, S6). The row must also sit closer to the fork's than the
+/// fork's own unrotated pq2_0m row does. Not on Qwen3.5-0.8B: there a last-bit change before the
+/// cache write moves the row further than the bound (`B-PQ2_0M-BOUNDS`).
+fn pq2_0m_kv_prefill_tracks_the_fork(model_path: PathBuf, vulkan: bool) {
+    let mut _tlk = test_serial_lock();
+    let Some(r) = pq2_0m_fork_rows(&model_path, vulkan) else {
+        return;
+    };
+    let base = next_token_kl(&r.fork_f16, &r.ours_f16);
+    let format = next_token_kl(&r.fork_f16, &r.fork_rot);
+    let norot = next_token_kl(&r.fork_rot, &r.fork_norot);
+    let got = next_token_kl(&r.fork_rot, &r.ours);
+    let ceiling = PQ2_0M_FORK_KL_SLACK * base + PQ2_0M_FORK_FORMAT_SPREAD * format;
+    eprintln!(
+        "{} ({} tokens, {}): KL(fork pq2_0m || infr pq2_0m) {got:.3e}; fork without rotation \
+         {norot:.3e}; ceiling {ceiling:.3e} = {PQ2_0M_FORK_KL_SLACK} x infr-vs-fork f16 \
+         {base:.3e} + {PQ2_0M_FORK_FORMAT_SPREAD} x fork f16-to-pq2_0m {format:.3e}",
+        model_path.display(),
+        r.tokens,
+        if vulkan { "vulkan" } else { "cpu" },
+    );
+    assert!(
+        got < norot,
+        "infr's pq2_0m is no closer to the fork than the fork without its rotation"
+    );
+    assert!(got <= ceiling, "infr's pq2_0m is past the ceiling");
+}
+
+/// The pq2_0m KV cache on `model_path` against the fork's f16 row ([`pq2_0m_fork_rows`]): infr's
+/// pq2_0m row may sit no further from it than the fork's own pq2_0m row does, plus
+/// [`PQ2_0M_FORK_KL_SLACK`] times infr's f16 distance from the fork. For a model whose two pq2_0m
+/// rows are too far apart to compare with each other: on gemma-4-E2B the fork's rotated and
+/// unrotated rows sit as far from each other as from its f16 row, so the row they would be held to
+/// is noise. A rotation applied to K and not to Q, or at different widths on the two, scrambles the
+/// attention scores and lands far past the bound.
+fn pq2_0m_kv_prefill_stays_as_near_f16_as_the_fork(model_path: PathBuf, vulkan: bool) {
+    let mut _tlk = test_serial_lock();
+    let Some(r) = pq2_0m_fork_rows(&model_path, vulkan) else {
+        return;
+    };
+    let base = next_token_kl(&r.fork_f16, &r.ours_f16);
+    let fork = next_token_kl(&r.fork_f16, &r.fork_rot);
+    let fork_norot = next_token_kl(&r.fork_f16, &r.fork_norot);
+    let got = next_token_kl(&r.fork_f16, &r.ours);
+    let ceiling = fork + PQ2_0M_FORK_KL_SLACK * base;
+    eprintln!(
+        "{} ({} tokens, {}): KL(fork f16 || infr pq2_0m) {got:.3e}; the fork's pq2_0m {fork:.3e}, \
+         without rotation {fork_norot:.3e}; ceiling {ceiling:.3e} = the fork's + \
+         {PQ2_0M_FORK_KL_SLACK} x infr-vs-fork f16 {base:.3e}",
+        model_path.display(),
+        r.tokens,
+        if vulkan { "vulkan" } else { "cpu" },
+    );
+    assert!(got <= ceiling, "infr's pq2_0m is past the ceiling");
+}
+
+/// [`pq2_0m_kv_prefill_tracks_the_fork`] on the CPU, on Ternary-Bonsai-2-2B.
+#[test]
+#[ignore = "needs INFR_PQ2_0M_FORK_DUMPS (the fork's dumps) and Ternary-Bonsai-2-2B Q2_0"]
+fn pq2_0m_kv_prefill_tracks_the_fork_on_cpu() {
+    let path = need_model!(bonsai2_2b(), "Ternary-Bonsai-2-2B Q2_0");
+    pq2_0m_kv_prefill_tracks_the_fork(path, false);
+}
+
+/// [`pq2_0m_kv_prefill_tracks_the_fork`] on Vulkan, on Ternary-Bonsai-2-2B.
+#[test]
+#[ignore = "requires a Vulkan GPU, INFR_PQ2_0M_FORK_DUMPS and Ternary-Bonsai-2-2B Q2_0"]
+fn pq2_0m_kv_prefill_tracks_the_fork_on_vulkan() {
+    let path = need_model!(bonsai2_2b(), "Ternary-Bonsai-2-2B Q2_0");
+    pq2_0m_kv_prefill_tracks_the_fork(path, true);
+}
+
+/// [`pq2_0m_kv_prefill_stays_as_near_f16_as_the_fork`] on the CPU, on gemma-4-E2B: the reference
+/// keeps its window layers (heads 256 wide) and its full layers (512) in two caches and rotates
+/// each at its own width, and its later layers read an earlier layer's cache.
+#[test]
+#[ignore = "needs INFR_PQ2_0M_FORK_DUMPS (the fork's dumps) and gemma-4-E2B-it Q4_K_M"]
+fn pq2_0m_kv_prefill_with_two_head_widths_stays_near_f16_on_cpu() {
+    let path = need_model!(gemma4_e2b(), "gemma-4-E2B");
+    pq2_0m_kv_prefill_stays_as_near_f16_as_the_fork(path, false);
+}
+
+/// [`pq2_0m_kv_prefill_with_two_head_widths_stays_near_f16_on_cpu`] on Vulkan.
+#[test]
+#[ignore = "requires a Vulkan GPU, INFR_PQ2_0M_FORK_DUMPS and gemma-4-E2B-it Q4_K_M"]
+fn pq2_0m_kv_prefill_with_two_head_widths_stays_near_f16_on_vulkan() {
+    let path = need_model!(gemma4_e2b(), "gemma-4-E2B");
+    pq2_0m_kv_prefill_stays_as_near_f16_as_the_fork(path, true);
 }

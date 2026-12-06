@@ -235,6 +235,21 @@ What it says:
   the CPU reference running the same cache. The GPU quantizes the f16 RoPE
   output and the CPU its f32 value, so the two caches round to different codes:
   two orders above Float on Qwen3-0.6B.
+- **KvPq2_0m** (`gpu-kv-pq2_0m-float`): the same with a `pq2_0m` K and V cache
+  and the attention rotation that comes with it, scored against the CPU
+  reference running the same cache. No model has a row yet. The format amplifies
+  a last-bit difference before the cache write by about three orders of
+  magnitude: scaling K and V by `1 + 2^-20` moves the CPU's own last row by KL
+  4.6e-4 on Ternary-Bonsai-2-2B and 0.375 on Qwen3.5-0.8B. Given the same f32
+  inputs the two backends write the same codes (plan 28 S6), but a whole model's
+  inputs to the write differ in their last bits, so they do not: the GPU runs
+  measured steady KL up to 0.428 (Ternary-Bonsai-2-2B) and 1.057 (Qwen3.5-0.8B)
+  on the RX 7900 XTX at its defaults, and 8.5e-2 and 0.294 without its
+  cooperative-matrix tier and on the iGPU (`B-PQ2_0M-BOUNDS` has the table). The
+  rows wait on plan 23 (the owner, 2026-12-06): per-op precision descriptors and
+  an emulated CPU reference come before any work that measures against
+  tolerance. What was measured toward them is in `docs/backlog.md`,
+  `B-PQ2_0M-BOUNDS`.
 
 Lane width and the tuning rows: forced wave64 drops the cooperative-matrix
 tiers, so its prefill runs other kernels and its own distances; the tuning rows

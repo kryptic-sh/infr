@@ -200,6 +200,9 @@ Metal, in descending preference:
   measured ~3× slower than f16 at d4096. Fine for prefill; footprint-only
   formats.
 - **f32**: its own native f32 attention (exact; the CPU oracle's math).
+- **pq2_0m: none.** Prism's 2-bit min/max format has no Metal kernels: a session
+  that names it on either side is refused, and `Op::WriteKv` or `Op::Attention`
+  on a pq2_0m cache returns `Unsupported`.
 
 Quality guidance (measured, planted-secret recall probes): coupled ≤4-bit KV on
 BOTH sides costs long-context recall that the f32-attending CPU keeps — keep K

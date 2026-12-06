@@ -1,7 +1,7 @@
 #version 460
-// Quantize KV activations into standard GGUF blocks (-DFMT_Q4_0/Q4_1/Q5_0/Q5_1/IQ4NL). One thread
-// quantizes one 32-element block — a direct port of the CPU quantize_row_*_ref formulas
-// (crates/infr-cpu/src/kvquant.rs). Writes the block byte-for-byte into the KV cache at element
+// Quantize KV activations into standard GGUF blocks (-DFMT_Q4_0/Q4_1/Q5_0/Q5_1/IQ4NL, and Prism's
+// 128-element -DFMT_PQ2_0M). One thread quantizes one block — a direct port of the CPU
+// quantize_row_*_ref formulas (crates/infr-cpu/src/kvquant.rs). Writes the block byte-for-byte into the KV cache at element
 // offset `off` (block-aligned). SRC_F16 = f16 source (roped K); default f32 (V). USE_PARAMS = decode
 // (off = p_pos*n from a params SSBO).
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
@@ -31,6 +31,13 @@ layout(binding = 1) readonly buffer PB { uint p_pos; uint p_kvlen; };
 #include "kv_addr.glsl"
 #define STB(bo, v) kv_store_byte(k_addr, (bo), uint(v))
 
+// Elements per block: 32 for the mainline formats, 128 for pq2_0m.
+#ifdef FMT_PQ2_0M
+#define QKB 128u
+#else
+#define QKB 32u
+#endif
+
 // Write an f16 value as 2 little-endian bytes at byte offset `bo`.
 void wf16(uint bo, float x) {
     uint16_t hbits = float16BitsToUint16(float16_t(x));
@@ -58,17 +65,17 @@ void main() {
     // `maxComputeWorkGroupCount[0]`; equal to `gl_GlobalInvocationID.x` when unsplit.
     uint blk = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x
         + gl_LocalInvocationID.x; // block index over the local src rows
-    if (blk * 32u >= pc.n) { return; }
+    if (blk * QKB >= pc.n) { return; }
 #ifdef USE_PARAMS
     uint off = p_pos * pc.n;
 #else
     uint off = pc.off;
 #endif
-    float x[32];
-    for (uint j = 0u; j < 32u; j++) {
-        x[j] = float(src[blk * 32u + j]);
+    float x[QKB];
+    for (uint j = 0u; j < QKB; j++) {
+        x[j] = float(src[blk * QKB + j]);
     }
-    uint dblk = off / 32u + blk; // destination block index
+    uint dblk = off / QKB + blk; // destination block index
 
 #if defined(FMT_Q4_0)
     uint bo = dblk * 18u;
@@ -170,6 +177,31 @@ void main() {
     wf16(bo, d);
     for (uint j = 0u; j < 16u; j++) {
         STB(bo + 2u + j, L[j] | (L[j + 16u] << 4));
+    }
+
+#elif defined(FMT_PQ2_0M)
+    // m = min, d = (max - min) / 3, q = clamp(roundf((x - m) / d), 0, 3), four codes per byte from
+    // the low bits. The codes divide by the f32 d; roundf (half away from zero) is spelled out on
+    // the non-negative operand, since GLSL round() leaves halfway cases to the implementation.
+    uint bo = dblk * 36u;
+    float vmin = 3.402823466e38, vmax = -3.402823466e38;
+    for (uint j = 0u; j < QKB; j++) {
+        if (x[j] < vmin) { vmin = x[j]; }
+        if (x[j] > vmax) { vmax = x[j]; }
+    }
+    float d = math_div(vmax - vmin, 3.0);
+    float id = d > 0.0 ? math_div(1.0, d) : 0.0;
+    wf16(bo, d);
+    wf16(bo + 2u, vmin);
+    for (uint b = 0u; b < QKB / 4u; b++) {
+        uint byte = 0u;
+        for (uint e = 0u; e < 4u; e++) {
+            precise float t = (x[b * 4u + e] - vmin) * id;
+            float fl = floor(t);
+            int q = clamp(int(fl) + (t - fl >= 0.5 ? 1 : 0), 0, 3);
+            byte |= uint(q) << (e * 2u);
+        }
+        STB(bo + 4u + b, byte);
     }
 #endif
 }

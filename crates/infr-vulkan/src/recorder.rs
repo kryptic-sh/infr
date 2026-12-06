@@ -8495,8 +8495,8 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// Quantize `src[0..n]` → the standard GGUF-block KV cache of `dt` at element offset `off` (one
-    /// thread per 32-block). `src_f16` = f16 source (roped K); f32 otherwise (V).
+    /// Quantize `src[0..n]` → the GGUF-block KV cache of `dt` at element offset `off` (one thread
+    /// per block of `dt`). `src_f16` = f16 source (roped K); f32 otherwise (V).
     pub fn quant_kv(
         &self,
         dt: infr_core::DType,
@@ -8524,7 +8524,7 @@ impl<'a> Recorder<'a> {
             &[Self::vkb(src), Self::vkb(dst)],
             1,
             &push,
-            ((n / 32) as u32).div_ceil(64),
+            ((n / infr_core::decode_spec::block_layout(dt).0) as u32).div_ceil(64),
         );
     }
 
@@ -12823,7 +12823,8 @@ impl<'a> Recorder<'a> {
 
     /// Prism's block Walsh-Hadamard transform over `rows` rows of `n` (`Op::Hadamard`, whose
     /// geometry `infr_core::graph::check_hadamard` has checked); in place allowed (`x` may equal
-    /// `y`). Refuses a block count past the shader's `uint` index rather than truncating it.
+    /// `y`). `f16` picks the build whose `x` and `y` hold f16. Refuses a block count past the
+    /// shader's `uint` index rather than truncating it.
     #[allow(clippy::too_many_arguments)]
     pub fn hadamard(
         &self,
@@ -12834,6 +12835,7 @@ impl<'a> Recorder<'a> {
         n: usize,
         block: usize,
         inverse: bool,
+        f16: bool,
     ) -> Result<()> {
         let Some(blocks) = (rows * n / block).try_into().ok() else {
             return Err(be(format!(
@@ -12841,9 +12843,13 @@ impl<'a> Recorder<'a> {
                  block index"
             )));
         };
-        let k = self
-            .be
-            .kernel("hadamard", crate::gemm::hadamard_spv(), 3, 16);
+        let k = if f16 {
+            self.be
+                .kernel("hadamard_f16", crate::gemm::hadamard_f16_spv(), 3, 16)
+        } else {
+            self.be
+                .kernel("hadamard", crate::gemm::hadamard_spv(), 3, 16)
+        };
         let mut pc = Vec::with_capacity(16);
         for w in [n as u32, block as u32, u32::from(inverse), blocks] {
             pc.extend_from_slice(&w.to_ne_bytes());
@@ -14399,7 +14405,19 @@ mod tests {
                 "hadamard",
                 vec![f(ROWS * HAD_N), f(HAD_N), f(ROWS * HAD_N)],
                 Box::new(|r, b| {
-                    r.hadamard(b[0], b[1], b[2], ROWS, HAD_N, HAD_BLOCK, true)
+                    r.hadamard(b[0], b[1], b[2], ROWS, HAD_N, HAD_BLOCK, true, false)
+                        .unwrap()
+                }),
+            ),
+            (
+                "hadamard_f16",
+                vec![
+                    (ROWS * HAD_N * 2, Fill::Data, Act),
+                    f(HAD_N),
+                    (ROWS * HAD_N * 2, Fill::Data, Act),
+                ],
+                Box::new(|r, b| {
+                    r.hadamard(b[0], b[1], b[2], ROWS, HAD_N, HAD_BLOCK, false, true)
                         .unwrap()
                 }),
             ),

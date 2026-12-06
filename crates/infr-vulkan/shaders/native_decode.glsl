@@ -240,6 +240,19 @@ void dqblk(uint gstart, out float v[32]) {
 }
 #endif
 
+#if defined(FMT_PQ2_0M)
+// PQ2_0M (Prism's KV-only min/max 2-bit): [f16 d][f16 m][u8 qs[32]] = 36 bytes, 128 elements,
+// y = m + q * d, codes packed sequentially four per byte from the low bits. `precise` keeps the
+// multiply and add separate (no fma), as the CPU's kvquant::dequant computes them.
+float dq(uint g) {
+    uint p = g % 128u; uint bd = (g / 128u) * 36u;
+    float d = f16tof32(ru16(bd)); float m = f16tof32(ru16(bd + 2u));
+    uint q = (rb(bd + 4u + p / 4u) >> ((p % 4u) * 2u)) & 3u;
+    precise float y = m + float(q) * d;
+    return y;
+}
+#endif
+
 #if defined(FMT_Q5_0)
 // Q5_0: [f16 d][u8 qh[4]][u8 qs[16]] = 22 bytes, 32 elements. y = d*(q5 - 16).
 float dq(uint g) {

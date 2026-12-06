@@ -300,9 +300,9 @@ pub const WEIGHT_QUANTS: &[DType] = &[
     DType::Nvfp4,
 ];
 
-/// The KV-cache-only TurboQuant formats (never GGUF weights). Broken out so a KV-side harness has
-/// the same named roster as the weight side.
-pub const KV_ONLY_QUANTS: &[DType] = &[DType::Turbo2, DType::Turbo3, DType::Turbo4];
+/// The KV-cache-only formats (never GGUF weights): TurboQuant and Prism's `pq2_0m`. Broken out so a
+/// KV-side harness has the same named roster as the weight side.
+pub const KV_ONLY_QUANTS: &[DType] = &[DType::Turbo2, DType::Turbo3, DType::Turbo4, DType::Pq2_0m];
 
 /// The decode spec for `dtype`. Total — every [`DType`] has one, so a new variant must decide here.
 pub const fn block_spec(dtype: DType) -> BlockSpec {
@@ -400,6 +400,9 @@ pub const fn block_spec(dtype: DType) -> BlockSpec {
         DType::Turbo2 => spec!(128, 34, D_AT_0, "turbo2"),
         DType::Turbo3 => spec!(128, 50, D_AT_0, "turbo3"),
         DType::Turbo4 => spec!(128, 66, D_AT_0, "turbo4"),
+        // ── Prism's min/max KV-cache format: block_pq2_0m [half d][half m][u8 qs[32]], QK=128,
+        // affine y = m + q·d ──
+        DType::Pq2_0m => spec!(128, 36, D_AT_0_MIN_AT_2, "pq2_0m"),
     }
 }
 
@@ -562,6 +565,7 @@ mod tests {
             (DType::Turbo2, 128, 2 + 32),
             (DType::Turbo3, 128, 2 + 32 + 16),
             (DType::Turbo4, 128, 2 + 64),
+            (DType::Pq2_0m, 128, 2 * 2 + 128 / 4),
         ];
         for &(dt, elems, bytes) in cases {
             assert_eq!(

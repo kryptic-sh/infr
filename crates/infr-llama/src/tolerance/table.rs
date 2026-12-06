@@ -28,6 +28,9 @@ pub enum PathClass {
     /// [`PathClass::Float`] with an 8-bit KV cache (`q8_0` K and V), scored against the CPU
     /// reference running the same cache format.
     KvQ8,
+    /// [`PathClass::Float`] with Prism's 2-bit min/max KV cache (`pq2_0m` K and V), scored
+    /// against the CPU reference running the same cache format.
+    KvPq2_0m,
 }
 
 /// The largest distance a configuration of one [`PathClass`] may show against the CPU reference,

@@ -40,6 +40,7 @@ pub(crate) fn kv_prefix_f32(
         dt @ (DType::Turbo2 | DType::Turbo3 | DType::Turbo4) => {
             crate::turbo::dequant_prefix_orig(dt, b, need)
         }
+        DType::Pq2_0m => crate::kvquant::dequant(dt, b, need),
         // bf16 + mainline low-bit quants: dequant the block-aligned prefix via the shared GGUF
         // dequant (only the valid rows, not the whole cache).
         DType::Bf16 | DType::Q4_0 | DType::Q4_1 | DType::Q5_0 | DType::Q5_1 | DType::Iq4Nl => {

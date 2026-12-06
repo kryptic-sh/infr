@@ -1,9 +1,9 @@
 # 28 — Bonsai: everything the Prism fork runs
 
-**Status:** in progress: S1, S2a, S2b, S3, S4 and S5 done. Owner's priority,
-after `B-TUNABLE-KERNEL-SHAPES` (see `../backlog.md`, "Priority queue"). Closes
-`B-BONSAI-FULL-SUPPORT`; the speed work that follows is `B-BONSAI-CPU-OPT` and
-`B-BONSAI-GPU-OPT`.
+**Status:** in progress: S1, S2a, S2b, S3, S4, S5 and S6 done (S6's tolerance
+rows wait on plan 23). Owner's priority, after `B-TUNABLE-KERNEL-SHAPES` (see
+`../backlog.md`, "Priority queue"). Closes `B-BONSAI-FULL-SUPPORT`; the speed
+work that follows is `B-BONSAI-CPU-OPT` and `B-BONSAI-GPU-OPT`.
 
 The reference is the Prism ML fork at `ref/llama.cpp-bonsai` (branch `prism`,
 `ba8becb`, a shallow clone), built on the Windows box for CPU
@@ -185,7 +185,90 @@ blocks.
    tolerance row holds the GPU to infr's own CPU (worst KL 3.543e-6, RX 7900
    XTX), so it does not cover the YaRN gap; `B-ROPE-SCALING`'s YaRN slice
    re-measures it.
-8. **S6 — `PQ2_0M` KV cache,** as a KV data type beside f16 / q8.
+8. **S6 — `PQ2_0M` KV cache. Done, but for its tolerance rows.**
+   `DType::Pq2_0m`, `kv.type_k` / `kv.type_v` = `"pq2_0m"`, on the CPU
+   (`kvquant`) and Vulkan (`quant_kv.comp` and the `dequant_kv_f16` prepass,
+   under `FMT_PQ2_0M`); Metal and DeepSeek models refuse it.
+   - **The codec is the fork's, bit for bit.** `quantize_row_pq2_0m_ref`
+     (`roundf`, `d = (max - min) / 3`) and its `to_float` were run through the
+     fork's `ggml-base.dll` with ctypes: `ggml_quantize_chunk(145, ..)` for the
+     blocks, and `ggml_get_type_traits(145)->to_float` on each block with its
+     codes set to 0, 1, 2 and 3 in turn for the levels. The inputs were
+     synthetic blocks (halfway points, a tiny range, signed zeros) and rows 1000
+     and 2000 of Qwen3-0.6B-Q8_0's `token_embd`; the outputs are pasted into
+     `kvquant`'s unit test and `pq2_0m_matches_the_bonsai_fork_on_real_values`.
+   - **The attention rotation.** The fork, like upstream llama.cpp, rotates
+     every quantized KV side by an orthonormal Sylvester Hadamard matrix when
+     the head width is a multiple of 64 (`attn_rot_k` / `attn_rot_v`,
+     `llama-kv-cache.cpp`; `build_attn`, `llama-graph.cpp`). infr does it for a
+     session that names pq2_0m (`crate::seam::AttnRot`, one `Op::Hadamard` per
+     site; the f16 build for the Q scratch), per layer: the fork keeps a
+     sliding-window model's window and full layers in two caches
+     (`llama-kv-cache-iswa.cpp`) and rotates each at its own head width,
+     gemma4's at 256 and 512. A turbo side beside a pq2_0m one is not rotated,
+     TurboQuant having its own rotation and no reference here. On gemma-4-E2B
+     `Q4_K_M` the fork's own rotated and unrotated pq2_0m rows sit as far apart
+     as either sits from its f16 row, so that model is held to the fork's f16
+     row instead
+     (`pq2_0m_kv_prefill_with_two_head_widths_stays_near_f16_on_{cpu,vulkan}`:
+     infr's pq2_0m row no further from it than the fork's pq2_0m row, plus four
+     times infr's f16 distance from the fork). A rotated K stays f32 from the
+     projection to the cache write (`QkNorm`, split-half `Rope`, the f32
+     transform), as the fork's does: written from the f16 scratch on Vulkan it
+     sat 1.39e-3 from the fork on Ternary-Bonsai-2-2B instead of 5.87e-4. Fork
+     CPU dumps of a 1258-token prompt (KL of the next-token distribution from
+     the same build's f16 cache; `LLAMA_ATTN_ROT_DISABLE=1` for "off"):
+
+     | Model                      | pq2_0m, rotation on | pq2_0m, off |
+     | -------------------------- | ------------------: | ----------: |
+     | Ternary-Bonsai-2-2B `Q2_0` |             5.52e-4 |     2.36e-2 |
+     | Qwen3.5-0.8B `Q4_K_M`      |               0.201 |       1.046 |
+     | Qwen3-0.6B `Q8_0`          |                9.48 |       20.76 |
+
+     Qwen3-0.6B's output is garbled with a pq2_0m K cache either way, so the K
+     side is tested on Ternary-Bonsai-2-2B (`cpu_kv_pq2_0m_coherent`, 88 of 89
+     rows) and Qwen3-0.6B keeps the V side only (`B-PQ2_0M-QWEN3-K`).
+
+   - **Against the fork** (`pq2_0m_kv_prefill_tracks_the_fork_on_{cpu,vulkan}`,
+     the fork's dumps in `INFR_PQ2_0M_FORK_DUMPS`): infr's pq2_0m row may sit
+     twice the fork's own f16-to-pq2_0m KL from the fork's pq2_0m row, plus four
+     times infr's f16 distance from the fork. KL from the fork's row:
+
+     | Model                      |     CPU | RX 7900 XTX | iGPU (RDNA2) | ceiling |
+     | -------------------------- | ------: | ----------: | -----------: | ------: |
+     | Ternary-Bonsai-2-2B `Q2_0` | 6.07e-4 |     5.87e-4 |      1.16e-4 | 1.11e-3 |
+     | Qwen3.5-0.8B `Q4_K_M`      |   0.196 |       0.075 |        0.921 |   0.404 |
+
+     With the rotation turned off in infr the CPU measures 1.84e-2 and 0.616.
+     The test runs on Ternary-Bonsai-2-2B only (the owner, 2026-12-06): on
+     Qwen3.5-0.8B the iGPU fails the ceiling while a last-bit change before the
+     cache write moves the CPU's own row about as far (`B-PQ2_0M-BOUNDS`).
+
+   - **Two backends at the same pq2_0m cache.** Op for op they agree:
+     `pq2_0m_rotated_attention_vulkan_tracks_cpu` writes the CPU's V bytes on
+     both GPUs, and K codes within a bound (K comes from each backend's own norm
+     and RoPE: one block's `m` one f16 ulp apart, in 256256 elements), and
+     attends within 1.1e-3 of the CPU, in one prefill, a chunked prefill and a
+     one-row decode over a 1001-row cache. Whole models do not, since their
+     inputs to the write differ in the last bits between backends: the KvPq2_0m
+     tolerance runs put Vulkan's steady worst against the CPU at KL 0.428
+     (Ternary-Bonsai-2-2B) and 1.057 (Qwen3.5-0.8B) on the RX 7900 XTX at its
+     defaults, and at 8.5e-2 and 0.294 without its cooperative-matrix tier and
+     on the iGPU (`B-PQ2_0M-BOUNDS`). The format's sensitivity makes those
+     differences that large: scaling K and V by `1 + 2^-20` before the write
+     moved the CPU's own last row by KL 4.6e-4 (Ternary-Bonsai-2-2B) and 0.375
+     (Qwen3.5-0.8B) at pq2_0m, against 6.9e-7 and 1.5e-4 at f16. On Qwen3-0.6B
+     with pq2_0m on V only, the same scaling gives the CPU against itself a
+     worst logit cosine of 0.937 over `gpu_seam_kv_formats_track_cpu`'s
+     prefixes, where Vulkan measures 0.934 (RX 7900 XTX) and 0.930 (iGPU)
+     against the 0.93 floor, so the V-only check moved to Ternary-Bonsai-2-2B
+     (`gpu_seam_kv_pq2_0m_v_tracks_cpu`, the 0.93 floor kept): 0.9991 on the RX
+     7900 XTX and 0.9984 on the iGPU.
+   - **Waits on plan 23:** KvPq2_0m's tolerance rows. The class and its
+     `gpu-kv-pq2_0m-float` configuration exist with no rows; the owner decided
+     on 2026-12-06 that plan 23 (per-op precision descriptors and an emulated
+     CPU reference) comes before any work that measures against tolerance. What
+     was measured toward the rows is in `B-PQ2_0M-BOUNDS`.
 9. **S7, optional and each its own decision:** MTP draft head, K-cache
    mean-centering, and the reasoning-effort fallback in `infr serve`.
 

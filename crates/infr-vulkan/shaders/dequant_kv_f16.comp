@@ -1,5 +1,5 @@
 #version 460
-// Dequant `n` elements of a standard-GGUF-block KV cache (-DFMT_*: Q4_0/Q4_1/Q5_0/Q5_1/IQ4NL) into a
+// Dequant `n` elements of a GGUF-block KV cache (-DFMT_*: Q4_0/Q4_1/Q5_0/Q5_1/IQ4NL/PQ2_0M) into a
 // contiguous f16 buffer, reusing the shared native_decode `dq()` per-element decode. Used to expand a
 // quantized KV prefix into an f16 scratch so the f16 flash / split / scalar attention can read it —
 // the persistent cache stays quantized (footprint preserved); the scratch is transient. 1 thread/elem.

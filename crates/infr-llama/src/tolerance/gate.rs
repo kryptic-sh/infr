@@ -452,6 +452,14 @@ pub const GPU_CONFIGS: &[GpuConfig] = &[
         },
         ("q8_0", "q8_0"),
     ),
+    kv_config(
+        "gpu-kv-pq2_0m-float",
+        |c| {
+            kv_types(c, "pq2_0m", "pq2_0m");
+            vulkan_float(c);
+        },
+        ("pq2_0m", "pq2_0m"),
+    ),
 ];
 
 /// The [`GPU_CONFIGS`] entry named `name`, or the error a run naming no configuration gets.
@@ -538,7 +546,7 @@ fn tune_slots(user: &infr_core::config::TuneMap, ran: &infr_core::config::TuneMa
     slots
 }
 
-use PathClass::{Float, FloatNoCoopmat, Int8, KvQ8};
+use PathClass::{Float, FloatNoCoopmat, Int8, KvPq2_0m, KvQ8};
 
 /// A quantized model: the production kernels at both prefill chunk heights, and the same with
 /// every int8-activation kernel off, once more on the static per-token decode path.
@@ -581,8 +589,8 @@ const MOE_RUNS: &[(&str, PathClass)] = &[("gpu", Float), ("gpu-float-static", Fl
 ///   to that row, and the same model with them off is held to its Float row;
 /// - otherwise the shipped kernels are float ones, held to the Float row, on the two decode
 ///   paths only when the row is a routed-expert model's (which takes no batched prefill);
-/// - a FloatNoCoopmat row adds the runs with the cooperative-matrix tier off, and a KvQ8 row the
-///   int8-free run on the q8 KV cache.
+/// - a FloatNoCoopmat row adds the runs with the cooperative-matrix tier off, a KvQ8 row the
+///   int8-free run on the q8 KV cache, and a KvPq2_0m row the int8-free run on the pq2_0m one.
 pub fn runs_for(table: &str) -> Option<Vec<(&'static str, PathClass)>> {
     let float = lookup(table, Float)?;
     let mut runs = if lookup(table, Int8).is_some() {
@@ -597,6 +605,9 @@ pub fn runs_for(table: &str) -> Option<Vec<(&'static str, PathClass)>> {
     }
     if lookup(table, KvQ8).is_some() {
         runs.push(("gpu-kv-q8-float", KvQ8));
+    }
+    if lookup(table, KvPq2_0m).is_some() {
+        runs.push(("gpu-kv-pq2_0m-float", KvPq2_0m));
     }
     Some(runs)
 }
@@ -624,8 +635,9 @@ pub fn capacity_verdict(run: &str, granted: usize, need: usize) -> Result<(), St
 ///
 /// - the Int8 and Float rows every deep model has: the shipped kernels (`gpu`), and the
 ///   int8-free ones at both chunk heights;
-/// - a FloatNoCoopmat row adds the int8-free run with the cooperative-matrix tier off, and a KvQ8
-///   row the int8-free run on the q8 KV cache.
+/// - a FloatNoCoopmat row adds the int8-free run with the cooperative-matrix tier off, a KvQ8
+///   row the int8-free run on the q8 KV cache, and a KvPq2_0m row the int8-free run on the
+///   pq2_0m one.
 ///
 /// `None` for a model without both an Int8 and a Float deep row: no float-weight model has deep
 /// rows yet, and its runs are decided when one does.
@@ -643,6 +655,9 @@ pub fn deep_runs_for(table: &str) -> Option<Vec<(&'static str, PathClass)>> {
     }
     if deep(KvQ8).is_some() {
         runs.push(("gpu-kv-q8-float", KvQ8));
+    }
+    if deep(KvPq2_0m).is_some() {
+        runs.push(("gpu-kv-pq2_0m-float", KvPq2_0m));
     }
     Some(runs)
 }

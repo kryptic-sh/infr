@@ -70,6 +70,11 @@ pub enum DType {
     Turbo2,
     Turbo3,
     Turbo4,
+    /// Prism ML's min/max 2-bit KV-cache format (the Bonsai llama.cpp fork's GGML_TYPE_PQ2_0M =
+    /// 145, selected there with `-ctk`/`-ctv pq2_0m`). NOT a weight dtype. 128-elem blocks, 36 B
+    /// = f16 `d` + f16 `m` + 32 B of 2-bit codes, packed four per byte from the low bits; y = m +
+    /// q · d, with `m` the block's least value and `d` a third of its range, q ∈ {0,1,2,3}.
+    Pq2_0m,
 }
 
 #[cfg_attr(infr_profile, infr_prof::instrument)]

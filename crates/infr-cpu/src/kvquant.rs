@@ -1,14 +1,17 @@
 //! On-the-fly activation → GGUF-block quantizers for the KV cache (`q4_0`, `q4_1`, `q5_0`, `q5_1`,
-//! `iq4_nl`). These are the `quantize_row_*_ref` reference formulas from llama.cpp
-//! `ggml/src/ggml-quants.c`, block size 32. (Weights are pre-quantized on disk so infr only ever
-//! *dequantized* before; a quantized KV cache needs to quantize activations each step, like Q8_0.)
-//! The read side is the shared [`infr_gguf::dequant::dequant_block`] over the block-aligned prefix.
+//! `iq4_nl`, and Prism's `pq2_0m`). These are the `quantize_row_*_ref` reference formulas from
+//! llama.cpp `ggml/src/ggml-quants.c` (block size 32), and for `pq2_0m` from the Bonsai fork's
+//! (block size 128). (Weights are pre-quantized on disk so infr only ever *dequantized* before; a
+//! quantized KV cache needs to quantize activations each step, like Q8_0.) The read side is the
+//! shared [`infr_gguf::dequant::dequant_block`] over the block-aligned prefix, and [`dequant`] for
+//! the KV-only `pq2_0m`, which no model file holds.
 
 use half::f16;
+use infr_core::decode_spec::block_layout;
 use infr_core::tensor::DType;
 use infr_gguf::dequant::KVALUES_IQ4NL;
 
-const QK: usize = 32; // all of these are 32-element blocks
+const QK: usize = 32; // the block of every format here but `pq2_0m`
 
 #[inline]
 #[cfg_attr(infr_profile, infr_prof::instrument)]
@@ -182,11 +185,54 @@ fn iq4nl_block(x: &[f32], dst: &mut [u8]) {
     }
 }
 
-/// Quantize `src.len()` activations (a multiple of 32) into 32-element blocks of `dt` in `dst`.
+/// pq2_0m (36 B / 128): asymmetric over the block's whole range — `m = min`, `d = (max-min)/3`,
+/// `q = clamp(round((x-min)/d), 0, 3)` rounding half away from zero (`roundf`), four 2-bit codes
+/// per byte from the low bits. Prism's `quantize_row_pq2_0m_ref`; like it, the codes divide by the
+/// f32 `d`, and only the stored `d` and `m` are f16.
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+fn pq2_0m_block(x: &[f32], dst: &mut [u8]) {
+    let (min, max) = min_max(x);
+    let d = (max - min) / 3.0;
+    let id = if d > 0.0 { 1.0 / d } else { 0.0 };
+    dst[0..2].copy_from_slice(&h(d));
+    dst[2..4].copy_from_slice(&h(min));
+    let qs = &mut dst[4..];
+    qs.fill(0);
+    for (j, &v) in x.iter().enumerate() {
+        let q = (((v - min) * id).round() as i32).clamp(0, 3) as u8;
+        qs[j / 4] |= q << ((j % 4) * 2);
+    }
+}
+
+/// The first `need` elements of a `pq2_0m` cache `b` as f32: `m + q·d` per element, Prism's
+/// `dequantize_row_pq2_0m`. `need` is a whole number of blocks (every KV row is, see the runner's
+/// alignment gate).
+#[cfg_attr(infr_profile, infr_prof::instrument)]
+pub fn dequant(dt: DType, b: &[u8], need: usize) -> Vec<f32> {
+    assert_eq!(dt, DType::Pq2_0m, "kvquant::dequant reads only pq2_0m");
+    let (qk, bb) = block_layout(dt);
+    assert!(
+        need.is_multiple_of(qk),
+        "kvquant::dequant: {need} elements is not a whole number of {qk}-element blocks"
+    );
+    let mut out = Vec::with_capacity(need);
+    for blk in b[..need / qk * bb].chunks_exact(bb) {
+        let d = f16::from_le_bytes([blk[0], blk[1]]).to_f32();
+        let m = f16::from_le_bytes([blk[2], blk[3]]).to_f32();
+        for j in 0..qk {
+            let q = (blk[4 + j / 4] >> ((j % 4) * 2)) & 3;
+            out.push(m + q as f32 * d);
+        }
+    }
+    out
+}
+
+/// Quantize `src.len()` activations (a whole number of `dt`'s blocks) into blocks of `dt` in
+/// `dst`.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub fn quantize_row(dt: DType, src: &[f32], dst: &mut [u8]) {
-    let bb = infr_gguf::nbytes(dt, QK);
-    for (b, chunk) in src.as_chunks::<QK>().0.iter().enumerate() {
+    let (qk, bb) = block_layout(dt);
+    for (b, chunk) in src.chunks_exact(qk).enumerate() {
         let blk = &mut dst[b * bb..(b + 1) * bb];
         match dt {
             DType::Q4_0 => q4_0_block(chunk, blk),
@@ -194,6 +240,7 @@ pub fn quantize_row(dt: DType, src: &[f32], dst: &mut [u8]) {
             DType::Q5_0 => q5_0_block(chunk, blk),
             DType::Q5_1 => q5_1_block(chunk, blk),
             DType::Iq4Nl => iq4nl_block(chunk, blk),
+            DType::Pq2_0m => pq2_0m_block(chunk, blk),
             _ => unreachable!("kvquant::quantize_row for non-KV-quant dtype {dt:?}"),
         }
     }
@@ -204,13 +251,111 @@ pub fn quantize_row(dt: DType, src: &[f32], dst: &mut [u8]) {
 pub fn supported(dt: DType) -> bool {
     matches!(
         dt,
-        DType::Q4_0 | DType::Q4_1 | DType::Q5_0 | DType::Q5_1 | DType::Iq4Nl
+        DType::Q4_0 | DType::Q4_1 | DType::Q5_0 | DType::Q5_1 | DType::Iq4Nl | DType::Pq2_0m
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Blocks the Bonsai fork's `ggml_quantize_chunk(GGML_TYPE_PQ2_0M, ..)` quantized, and its
+    /// `to_float` levels for each (the block's codes replaced by 0, 1, 2, 3 in turn), over
+    /// [`synthetic_blocks`]. Generated with the fork's `ggml-base` through ctypes; the generator is
+    /// described in `docs/plan/28-bonsai-support.md`, S6.
+    const FORK_SYNTHETIC: &str = concat!(
+        "413a71bc503a940ea553e9543a954ea553e9543aa54ea953ea943aa54ea953fa943ea54f0000003a00000000",
+        "00000000000000000000000000000000000000000000000000000000003c00001c993b47e6ce91b97364ee1c",
+        "993b47e6ce91b97364ee1c993b47e6ce91b973640000110000000000005055555555555555555555aaaaaaaa",
+        "aaaaaaaaaaaafaffffffffff5b5ee4da55555555555555555555555555555555550100000000000000030000",
+        "00000000",
+    );
+    const FORK_SYNTHETIC_LEVELS: [[u32; 4]; 5] = [
+        [0xbf8e2000, 0xbea84000, 0x3ee80000, 0x3f9e1000],
+        [0x3f400000, 0x3f400000, 0x3f400000, 0x3f400000],
+        [0x00000000, 0x3f800000, 0x40000000, 0x40400000],
+        [0x35880000, 0x35880000, 0x35880000, 0x35880000],
+        [0xc35c8000, 0x433a4000, 0x44144000, 0x4479f000],
+    ];
+
+    /// Five 128-element blocks, in step with the generator: a generic spread; one value throughout
+    /// (`d` = 0); every halfway point of a `d` = 1 block and its two f32 neighbours, where `roundf`
+    /// and `floor(x + 0.5)` part; a range too small for an f16 `d`; zeros of both signs, a
+    /// negative ramp and one outlier.
+    fn synthetic_blocks() -> Vec<f32> {
+        let mut v: Vec<f32> = (0..128)
+            .map(|j| (((j % 7) as f64 - 3.0) * 0.37 + j as f64 * 0.001) as f32)
+            .collect();
+        v.extend([0.75f32; 128]);
+        let mut probes = vec![0.0f32, 3.0];
+        for h in [0x3f00_0000u32, 0x3fc0_0000, 0x4020_0000] {
+            probes.extend([h, h - 1, h + 1].map(f32::from_bits));
+        }
+        v.extend((0..128).map(|j| probes[j % probes.len()]));
+        v.extend((0..128).map(|j| (1e-6 + j as f64 * 1e-10) as f32));
+        v.extend((0..128).map(|j| match j {
+            0..8 if j % 3 == 0 => -0.0,
+            0..8 => 0.0,
+            100 => 1000.0,
+            _ => ((j as f64 - 64.0) * -3.5) as f32,
+        }));
+        v
+    }
+
+    /// Bytes from a hex string.
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    /// `kvquant::dequant`'s value for each code of each block of `blocks`, its codes replaced by
+    /// 0, 1, 2, 3 in turn: the four levels the fork's `to_float` reads back, as f32 bits.
+    fn pq2_0m_levels(blocks: &[u8]) -> Vec<[u32; 4]> {
+        let (qk, bb) = block_layout(DType::Pq2_0m);
+        blocks
+            .chunks_exact(bb)
+            .map(|blk| {
+                let mut blk = blk.to_vec();
+                blk[4..].fill(0b1110_0100);
+                let y = dequant(DType::Pq2_0m, &blk, qk);
+                [0, 1, 2, 3].map(|q| y[q].to_bits())
+            })
+            .collect()
+    }
+
+    /// pq2_0m quantizes [`synthetic_blocks`] to the Bonsai fork's bytes, and reads every code back
+    /// as the fork's `dequantize_row_pq2_0m` does, bit for bit. Turns red if the codes round any
+    /// other way than `roundf`, if `d` or `m` is stored at the wrong precision or place, or if the
+    /// codes pack in another order.
+    #[test]
+    fn pq2_0m_quantizes_and_reads_back_as_the_bonsai_fork_does() {
+        let src = synthetic_blocks();
+        let mut got = vec![0u8; infr_gguf::nbytes(DType::Pq2_0m, src.len())];
+        quantize_row(DType::Pq2_0m, &src, &mut got);
+        let want = unhex(FORK_SYNTHETIC);
+        let bb = block_layout(DType::Pq2_0m).1;
+        for (b, (g, w)) in got.chunks_exact(bb).zip(want.chunks_exact(bb)).enumerate() {
+            assert_eq!(g, w, "block {b}: infr's bytes against the fork's");
+        }
+        assert_eq!(got.len(), want.len());
+        assert_eq!(pq2_0m_levels(&want), FORK_SYNTHETIC_LEVELS);
+    }
+
+    /// `kvquant::dequant` reads a block of codes as `m + q·d` in element order, four codes per
+    /// byte from the low bits: a block whose codes run 0, 1, 2, 3 reads back as that ramp.
+    #[test]
+    fn pq2_0m_reads_codes_from_the_low_bits_in_element_order() {
+        let mut blk = vec![0u8; 36];
+        blk[0..2].copy_from_slice(&h(0.5));
+        blk[2..4].copy_from_slice(&h(-1.0));
+        blk[4..].fill(0b1110_0100);
+        let y = dequant(DType::Pq2_0m, &blk, 128);
+        for (j, v) in y.iter().enumerate() {
+            assert_eq!(*v, -1.0 + (j % 4) as f32 * 0.5, "element {j}");
+        }
+    }
 
     /// A block whose least value is zero of both signs stores the first one's `min` bits, and NaNs
     /// are skipped as `f32::min` skips them. Turns red if `min_max` returns the other zero (as

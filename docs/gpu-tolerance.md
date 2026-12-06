@@ -368,7 +368,7 @@ listed, and the recorder methods that build them must declare K and V
 23's emulated reference treats that as no emulation, keeping today's rows
 (`docs/backlog.md` B-METAL-PRECISION).
 
-**The emulated reference** (plan 23 S3b and S3c, not yet used by the gate). A
+**The emulated reference** (plan 23 S3b and S3c; the gate reports it, below). A
 Vulkan run's report becomes a table of roundings
 (`infr_cpu::emulation::Emulation::from_report`), and the CPU reference applies
 them op by op (`CpuBackend::reference_emulating`, through
@@ -386,6 +386,53 @@ the report's ops are indexed in the GPU's graphs, and a graph, op or part of an
 op the report did not file is refused when it executes. A run whose ops declared
 two precisions (a 32-row prefill's short last chunk), a dispatch that is
 inconsistent or untagged, and FP8 are refused whole.
+
+**In the gate** (plan 23 S3d; a report, not a check). `gate::check_cached` (so
+the `gpu_seam_tolerance_*` tests and `infr tune check`) sets
+`Comparison::emulated`, and for each GPU run it makes the emulated reference of
+that run's own report (`Reference::emulated_outcome`), forced along the same
+tokens, routing and KV format pair as the f32 reference and built to the run's
+graph shape, and scores the GPU against it with the same row metrics and
+near-tie margins. The log gets, per configuration, prompt and phase, one block
+headed
+`distance from the GPU, f32 reference against emulated reference (report only, held to no bound)`
+with the KL divergence and the logit deviation, worst and mean, of each side by
+side. It changes no verdict and no bound; plan 23 S7 and S9 are what hold a run
+to it. Report only covers the distances and the refusals below: a failure of the
+emulated run that is not a refusal fails the check (below). A run the emulation
+cannot reproduce keeps today's rows and logs
+`no emulated reference, the f32 reference's rows above stand alone: <why>`, held
+in `RunOutcome::emulated` as `EmulatedOutcome::NotEmulated`: no report (Metal),
+a report `Emulation::from_report` refuses (a conflicted op such as `gpu-ub32`'s
+short last chunk, FP8), a deep case, or an op the table refuses when the CPU
+reaches it (`EmulationRefused`, which the CPU backend records and the run
+returns as that type). Any other failure of the emulated run fails the
+evaluation, `gate::check_cached` and so `infr tune check` (which returns it as
+an error, exit status 1, nothing scored): a cache I/O error, a `verify` or
+canary mismatch on an emulated entry, a defect in the CPU run, a run that cannot
+be scored. The emulated run goes through the reference cache like any other
+(`Oracle::run_emulated`), its key holding a digest of the table
+(`Emulation::fingerprint`, sorted entries as text, whose graph ids hash through
+`DefaultHasher`, which std does not keep stable across Rust releases: a
+toolchain change only misses the cache cold) and the graph shape, and nothing
+the plain reference's keys hold changing, so another table or shape misses and
+the plain entries are not touched; it has its own first-served canary. With the
+cache on, the first run pays one extra CPU reference run per configuration and
+prompt, and the cache gains one entry per prompt, configuration and table
+(tables differ by device and driver, so they are not shared across them). An
+entry holds every scored position's logits, positions times vocabulary times
+four bytes, against the cache's size cap (`Limits::DEFAULT`, evicting the least
+recently used past it, and entries unused for three days): whether a full gate's
+entries fit was not measured. Without a cache (`infr tune check`, which does not
+use one) every configuration and prompt costs one more CPU run, whose distances
+`infr tune check` logs at debug level only, with the other per-prompt values,
+and does not put in its `--json`. The call from `evaluate_with` into the
+emulated reference (`emulate_and_log` with `Emulation::from_report`) is held by
+review only until the GPU measurement runs: a CPU-only run carries no report, so
+no test reaches the `Scored` arm through `evaluate_with`; its parts (the
+scoring, the logging, the refusals and the cache) are each held by a CPU test.
+The figures this reports on Qwen3-0.6B and gemma-3-1b are not yet taken
+(`docs/backlog.md`, B-EMULATION-S3B-GAPS).
 
 **Attention** (plan 23 S3c2, `infr_cpu::attn_emu`). Q is rounded to f16 where
 the declaration says so (every kernel but MLA's). K and V are rounded to f16
@@ -2044,12 +2091,14 @@ read: a SHA-256 over every shard of the model file; the prompt's length and a
 SHA-256 of its ids (written out, a deep prompt's ids would pass the envelope's
 key limit), the step count, the prefill head, the tokens forced along (or
 greedy, likewise as a length and digest), a digest of any forced routing; every
-path of the engine configuration as text; the architecture and OS. `infr-vulkan`
-and `infr-metal` are not hashed, so a shader edit keeps the cache warm; an edit
-to any hashed crate starts a new generation cold. A build with no fingerprint
-(no sibling sources) refuses to open the cache. The reference case is the model
-file loaded again under the shipped defaults (`forced::reference_case`), as
-`infr tune check` loads its own, so the key does not split by device or mode.
+path of the engine configuration as text; the architecture and OS; and for an
+emulated reference (plan 23 S3d) a digest of its table and its graph shape, in
+place of the plain reference's backend line. `infr-vulkan` and `infr-metal` are
+not hashed, so a shader edit keeps the cache warm; an edit to any hashed crate
+starts a new generation cold. A build with no fingerprint (no sibling sources)
+refuses to open the cache. The reference case is the model file loaded again
+under the shipped defaults (`forced::reference_case`), as `infr tune check`
+loads its own, so the key does not split by device or mode.
 
 **When it cannot open.** A cache directory that is read-only or full, or a
 cleanup lock that cannot be made, does not fail the gate: one line,

@@ -2251,16 +2251,52 @@ int8-activation kernel was found.
   established; measuring it per op along a real run (each op's GPU output
   against the emulation on the GPU's own inputs) is plan 23 S5's tool and would
   say.
-- **Forced routing may be refused.** The CPU computes a routed-expert FFN's
-  router logits even when the routing is forced (`Op::MoeFfn::expert_ids`),
-  since it takes the routing weights from them, and the emulated run refuses any
-  part of an op the report did not file. A GPU run along a forced routing that
-  skips its router dispatch files no `Router` part, so the emulated CPU run of
-  it refuses that `MoeFfn`. Not run: no routed-expert model has been emulated.
-  It matters for S3d's routed-expert runs, which the gate forces along the
-  reference's routing; S3d either files the router the GPU did not run (as f32,
-  which is what the CPU computes for the weights) or skips the router part when
-  `expert_ids` is set.
+- **S3d's measurement is owed.** The seam, the cache key and the gate's report
+  are built (`Reference::emulated_outcome`, `Comparison::emulated`, logged by
+  every `check_cached` run), but no GPU figure is recorded: the emulated
+  distance against the f32 one on Qwen3-0.6B and gemma-3-1b, with the XTX
+  coopmat bias named beside them, which is what plan 23's S3d row is verified
+  by. Take it on `Vulkan0` (the RX 7900 XTX), serially, with the reference cache
+  `on` (the first run computes and stores each emulated run, the second reads
+  them):
+  `INFR_DEV=Vulkan0 cargo test --release -p infr-llama --test gpu_tolerance -- --ignored --nocapture --exact gpu_seam_tolerance_qwen3 gpu_seam_tolerance_gemma3`,
+  then read the
+  `distance from the GPU, f32 reference against emulated reference (report only, held to no bound)`
+  blocks per configuration, prompt and phase. Record each block's KL and logit
+  deviation, worst and mean, raw, with the build, driver, device and the cache
+  mode. `gpu_emulated_reference` prints the whole-model rms for Qwen3-0.6B too.
+  Not established: whether the emulated distance is smaller than the f32 one on
+  the shipped (int8) configurations: the S3c1 and S3c2 figures say the
+  whole-model distance is dominated by something the emulation does not
+  reproduce (the order of every sum, per the notes above), which this
+  measurement would repeat.
+- **What the gate's emulated report does not cover.** A deep case (`Case::tail`)
+  is not emulated (`NotEmulated`, with the reason logged): its CPU run costs as
+  much as the deep reference itself, per configuration. A `--json` of
+  `infr tune check` carries no emulated field (the distance goes to the log
+  only), and `infr tune check`, which runs uncached, now computes one emulated
+  CPU run per configuration and prompt it checks. With the cache on, the first
+  run pays one extra CPU reference run per configuration and prompt and the
+  cache gains one entry per prompt, configuration and table (a table differs by
+  device and driver, so entries are not shared across them); an entry is every
+  scored position's logits (positions times vocabulary times four bytes), so a
+  long prompt on a large-vocabulary model is a large entry, and the cache's size
+  cap (`Limits::DEFAULT`) evicts the least recently used past it. Whether a full
+  gate's entries fit under that cap was not measured.
+- **Forced routing: refused, and the refusal stands.** The CPU computes a
+  routed-expert FFN's router logits even when the selection is supplied
+  (`Op::MoeFfn::expert_ids`), since the routing weights come from them, and the
+  emulated run refuses a part the report did not file. By reading
+  `infr-vulkan/src/adapter.rs` on 2026-12-07: the resident `MoeFfn` arms
+  dispatch the router under a forced selection too (`moe_topk` only copies the
+  ids) and file `Part::Router`, and the paged arm refuses `expert_ids` outright,
+  so no Vulkan run files a forced `MoeFfn` without its router. A fallback that
+  emulated an unfiled router as f32 was written and dropped: no backend produces
+  the case, it would also fire for DeepSeek V4's hash-routed layers, and it
+  would turn a report gap into a number. If a backend ever skips the router on a
+  forced selection, decide then whether that router is f32 or the op has no
+  router part. No routed-expert model has been emulated on a GPU run (the CI
+  tests use the synthetic MoE through uniform tables and a one-op graph).
 - **A candidate quantizer now reaches the experts.** `cpu_act_quant`'s simulated
   schemes (`ActEmu::Candidate`) round a routed-expert FFN's router and expert
   inputs too, which `linear_tap::simulate` never did, so its Qwen3-30B-A3B

@@ -423,6 +423,41 @@ impl Emulation {
         Ok(e)
     }
 
+    /// The table as text, field by field and sorted, so that two tables that round alike read
+    /// alike and two that differ anywhere read differently: what a cache of runs on this
+    /// emulation keys by. It is built from the logical entries, never from the maps' iteration
+    /// order or their memory. The graph ids it holds hash through `DefaultHasher`, which std
+    /// does not keep stable across Rust releases: a toolchain change can only make a cache keyed
+    /// by this miss, never serve the wrong run.
+    pub fn fingerprint(&self) -> String {
+        let mut lines: Vec<String> = Vec::new();
+        lines.extend(
+            self.linears
+                .iter()
+                .map(|(k, v)| format!("linear {k:?} {v:?}")),
+        );
+        lines.extend(
+            self.kv_source
+                .iter()
+                .map(|(k, v)| format!("kv {k:?} {v:?}")),
+        );
+        lines.extend(self.known.iter().map(|k| format!("known {k:?}")));
+        lines.extend(
+            self.attention
+                .iter()
+                .map(|(k, v)| format!("attention {k:?} {v:?}")),
+        );
+        if let Some((parts, kv)) = &self.uniform {
+            lines.extend(parts.iter().map(|(p, v)| format!("uniform {p:?} {v:?}")));
+            lines.push(format!("uniform kv {kv:?}"));
+        }
+        if let Some(a) = &self.uniform_attention {
+            lines.push(format!("uniform attention {a:?}"));
+        }
+        lines.sort();
+        lines.join("\n")
+    }
+
     /// One emulation for every Linear (and every part of every routed-expert FFN) and one source
     /// rounding for every KV store, whatever graph or phase they are in.
     pub fn uniform(linear: LinearEmu, kv_source: Round) -> Emulation {
@@ -1054,6 +1089,205 @@ mod tests {
                 .to_string();
             assert!(err.contains(&format!("filed no {missing:?}")), "{err}");
         }
+    }
+
+    /// Every field a table's fingerprint must tell apart: each case changes one thing about the
+    /// report the table is made from, and the fingerprint must change with it; the accumulator
+    /// is the one thing a Linear declares that the table does not hold, so it must not.
+    #[test]
+    fn two_tables_have_two_fingerprints_and_one_table_has_one() {
+        let f16 = linear(Act::F16, Weight::F16 { exact: false });
+        let attn = |q: Round| Precision::Attention {
+            q,
+            k: KvRead::Stored,
+            v: KvRead::Stored,
+            s: Round::None,
+            p: Round::None,
+            acc: Acc::F32,
+            q_scaled: false,
+            kv_tile: None,
+        };
+        /// One op of each role: a Linear, a KV store (`src` rounded), an attention (`q` rounded)
+        /// and, when `known_only` names an index, a KV store that rounds nothing, which the table
+        /// only knows.
+        struct Spec {
+            linear: Precision,
+            phase: Phase,
+            graph: u64,
+            index: u32,
+            part: Part,
+            src: Round,
+            q: Round,
+            known_only: Option<u32>,
+        }
+        let base = || Spec {
+            linear: f16,
+            phase: Phase::Decode,
+            graph: 7,
+            index: 3,
+            part: Part::Whole,
+            src: Round::F16,
+            q: Round::F16,
+            known_only: None,
+        };
+        let table = |sp: Spec| {
+            let at = |t: DispatchTag| DispatchTag {
+                graph: sp.graph,
+                ..t
+            };
+            let mut tags = vec![
+                at(tag(
+                    sp.phase,
+                    OpRole::Linear,
+                    "Linear",
+                    sp.index,
+                    sp.part,
+                    Some(sp.linear),
+                    None,
+                )),
+                at(tag(
+                    sp.phase,
+                    OpRole::KvWrite,
+                    "WriteKv",
+                    9,
+                    Part::Whole,
+                    None,
+                    Some(Rounds::Kv {
+                        src: sp.src,
+                        dst: DType::Q4_0,
+                    }),
+                )),
+                at(tag(
+                    sp.phase,
+                    OpRole::Attention,
+                    "Attention",
+                    10,
+                    Part::Whole,
+                    Some(attn(sp.q)),
+                    None,
+                )),
+            ];
+            if let Some(index) = sp.known_only {
+                tags.push(at(tag(
+                    sp.phase,
+                    OpRole::KvWrite,
+                    "WriteKv",
+                    index,
+                    Part::Whole,
+                    None,
+                    None,
+                )));
+            }
+            Emulation::from_report(&report(&tags)).unwrap()
+        };
+        let reference = table(base()).fingerprint();
+        assert_eq!(
+            reference,
+            table(base()).fingerprint(),
+            "one table, one fingerprint"
+        );
+        let other = |what: &str, e: Emulation| {
+            assert_ne!(reference, e.fingerprint(), "{what}");
+        };
+        other(
+            "an activation type",
+            table(Spec {
+                linear: linear(Act::Bf16, Weight::F16 { exact: false }),
+                ..base()
+            }),
+        );
+        other(
+            "a weight rounding",
+            table(Spec {
+                linear: linear(Act::F16, Weight::Widened),
+                ..base()
+            }),
+        );
+        other("an op index", table(Spec { index: 4, ..base() }));
+        other(
+            "a part",
+            table(Spec {
+                part: Part::Router,
+                ..base()
+            }),
+        );
+        other(
+            "a phase",
+            table(Spec {
+                phase: Phase::Prefill,
+                ..base()
+            }),
+        );
+        other("a graph id", table(Spec { graph: 8, ..base() }));
+        other(
+            "a KV source rounding",
+            table(Spec {
+                src: Round::Bf16,
+                ..base()
+            }),
+        );
+        other(
+            "an attention op's declaration",
+            table(Spec {
+                q: Round::None,
+                ..base()
+            }),
+        );
+        other(
+            "an op the table only knows",
+            table(Spec {
+                known_only: Some(11),
+                ..base()
+            }),
+        );
+        assert_eq!(
+            reference,
+            table(Spec {
+                linear: Precision::Linear {
+                    act: Act::F16,
+                    weight: Weight::F16 { exact: false },
+                    acc: Acc::I32,
+                },
+                ..base()
+            })
+            .fingerprint(),
+            "the accumulator is not a rounding the table applies"
+        );
+
+        let uniform = |f: fn(Part) -> LinearEmu| Emulation::uniform_by_part(f, Round::None);
+        let f16_act = LinearEmu {
+            act: ActEmu::Round(Round::F16),
+            ..LinearEmu::F32
+        };
+        let plain = uniform(|_| LinearEmu::F32);
+        other("a uniform table", plain.clone());
+        assert_eq!(
+            plain.fingerprint(),
+            uniform(|_| LinearEmu::F32).fingerprint()
+        );
+        for part in PARTS {
+            let moved = Emulation::uniform_by_part(
+                |p| {
+                    if p == part {
+                        f16_act
+                    } else {
+                        LinearEmu::F32
+                    }
+                },
+                Round::None,
+            );
+            assert_ne!(plain.fingerprint(), moved.fingerprint(), "uniform {part:?}");
+        }
+        assert_ne!(
+            plain.fingerprint(),
+            Emulation::uniform(LinearEmu::F32, Round::Bf16).fingerprint(),
+            "a uniform KV source"
+        );
+        assert_ne!(
+            plain.fingerprint(),
+            plain.clone().with_attention(AttnEmu::F32).fingerprint(),
+            "a uniform attention"
+        );
     }
 
     #[test]

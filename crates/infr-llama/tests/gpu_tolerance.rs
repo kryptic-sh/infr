@@ -156,6 +156,7 @@ fn tolerance_checks_go_red_with_the_evaluation_cpu() {
             reference: &reference,
             test,
             on: infr_llama::seam::ForcedOn::CpuReference,
+            emulated: false,
         };
         gate::evaluate_with(&cmp, &runs, |_, _, _, _| {}, &mut |_| {}).expect("the evaluation ran")
     };

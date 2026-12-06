@@ -4,9 +4,13 @@
 //! and the canary each catch an entry tampered with behind the checksum.
 
 use super::forced::{self, Case};
-use infr_llama::seam::{ForcedLogits, PrefillHead};
-use infr_llama::tolerance::gate::{Reference, N_DECODE};
-use infr_llama::tolerance::oracle::{Limits, Mode, Oracle, Query, RefCache};
+use infr_core::precision::{
+    Acc, Act, DispatchTag, MinSum, OpRole, Part, Phase, Precision, PrecisionReport, Round, Weight,
+};
+use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
+use infr_llama::seam::{ForcedLogits, ForcedOn, GraphShape, PrefillHead};
+use infr_llama::tolerance::gate::{self, EmulatedOutcome, Reference, N_DECODE};
+use infr_llama::tolerance::oracle::{Emulated, Limits, Mode, Oracle, Query, RefCache};
 use infr_llama::{EngineConfig, SeamModel};
 use infr_testkit::gguf::TempGguf;
 use std::path::{Path, PathBuf};
@@ -221,7 +225,11 @@ fn cached_reference_equals_the_computed_one() {
 fn tamper_the_only_entry(cache: &RefCache) -> String {
     let entries = cache.entries();
     assert_eq!(entries.len(), 1, "{entries:?}");
-    let path = &entries[0];
+    tamper(&entries[0])
+}
+
+/// [`tamper_the_only_entry`] for the entry at `path`.
+fn tamper(path: &Path) -> String {
     let data = std::fs::read(path).unwrap();
     let (magic, key, payload) =
         infr_core::kernel_cache::sealed_parts(&data).expect("a sealed entry");
@@ -347,4 +355,267 @@ fn only_an_asked_for_cache_without_a_fingerprint_refuses_to_run() {
     assert!(!refuse_without_cache(false, false));
     assert!(!refuse_without_cache(true, true));
     assert!(!refuse_without_cache(false, true));
+}
+
+/// A uniform table rounding every Linear's activations to `act`.
+fn rounding_table(act: Round) -> Emulation {
+    Emulation::uniform(
+        LinearEmu {
+            act: ActEmu::Round(act),
+            weight: Round::None,
+            min: MinSum::None,
+        },
+        Round::None,
+    )
+}
+
+fn emulated_by(table: Emulation, shape: GraphShape) -> Emulated {
+    Emulated {
+        emulation: Arc::new(table),
+        shape,
+    }
+}
+
+/// An emulated reference's entries are its own: another table, another graph shape and the plain
+/// reference each miss, the same table hits, and what a hit serves is the computed run bit for
+/// bit. A table that differs nowhere the run reads still keys apart from the one it differs from.
+#[test]
+fn reference_cache_keys_an_emulated_run_by_its_table_and_shape() {
+    let root = Root::new("emulated");
+    let case = synthetic();
+    let (cache, lines) = open(&root, FP, Mode::On);
+    let oracle = Oracle::new(&case.model, Some(&cache)).unwrap();
+    let r = forced::forced_reference(&case.model, &case.prompts[1], N_DECODE);
+    let q = Query::along(&r, PrefillHead::All, None, None);
+    let shape = GraphShape::default();
+    let f16 = emulated_by(rounding_table(Round::F16), shape);
+    let lookup = |e: Option<&Emulated>| {
+        let run = match e {
+            Some(e) => oracle.run_emulated(&q, e),
+            None => oracle.run(&q),
+        }
+        .expect("a reference run");
+        (last(&lines), run)
+    };
+    let (what, stored) = lookup(Some(&f16));
+    assert_eq!(what, "stored");
+    let (what, hit) = lookup(Some(&f16));
+    assert_eq!(what, "hit");
+    assert!(bits(&stored) == bits(&hit), "a hit is not the computed run");
+    assert!(
+        bits(&stored) != bits(&r),
+        "the f16 table left the reference's own logits alone, so the keys below say nothing"
+    );
+    assert_eq!(
+        lookup(Some(&emulated_by(rounding_table(Round::Bf16), shape))).0,
+        "stored",
+        "another table"
+    );
+    let rechunked = GraphShape {
+        ubatch: Some(5),
+        ..shape
+    };
+    assert_eq!(
+        lookup(Some(&emulated_by(rounding_table(Round::F16), rechunked))).0,
+        "stored",
+        "another graph shape"
+    );
+    assert_eq!(
+        lookup(Some(&emulated_by(rounding_table(Round::F16), shape))).0,
+        "hit",
+        "an equal table built again"
+    );
+    let (what, plain) = lookup(None);
+    assert_eq!(what, "stored", "the plain reference");
+    assert!(bits(&plain) == bits(&r));
+}
+
+/// The distance of a run from its emulated reference: a table that rounds nothing leaves the
+/// reference's own distance, one that rounds moves it, and a run with no report, a refused one
+/// or a deep case is `NotEmulated` with its reason while the evaluation's verdict does not move.
+#[test]
+fn the_gate_scores_the_emulated_reference_beside_the_f32_one() {
+    let case = synthetic();
+    let reference = Reference::new(&case).unwrap();
+    let r = &reference.runs[1];
+    let g = gate::forced(&case.model, ForcedOn::Cpu, |_| {}, r).expect("a forced cpu run");
+    let near = (0.05, 0.05);
+    let plain = gate::try_score(r, &g, near.0, near.1).unwrap();
+    let scored = |table: Emulation| match reference
+        .emulated_scored(r, &g, table, None, near)
+        .expect("an emulated run")
+    {
+        EmulatedOutcome::Scored(s) => s,
+        EmulatedOutcome::NotEmulated(why) => panic!("not emulated: {why}"),
+    };
+    let none = scored(Emulation::uniform(LinearEmu::F32, Round::None));
+    assert_eq!(none.decode, plain.decode, "an f32 table is the reference");
+    let moved = scored(rounding_table(Round::F16));
+    assert_ne!(
+        moved.decode.logit_dev.worst.value, none.decode.logit_dev.worst.value,
+        "rounding the activations moved nothing"
+    );
+
+    let not_emulated = |g: &ForcedLogits| match reference
+        .emulated_outcome(r, g, None, near)
+        .expect("an outcome")
+    {
+        EmulatedOutcome::NotEmulated(why) => why,
+        EmulatedOutcome::Scored(_) => panic!("emulated"),
+    };
+    assert!(g.precision.is_none());
+    assert!(not_emulated(&g).contains("no precision"));
+    let linear = |prec: Precision| DispatchTag {
+        phase: Phase::Decode,
+        role: OpRole::Linear,
+        op: "Linear",
+        graph: 1,
+        index: 0,
+        part: Part::Whole,
+        prec: Some(prec),
+        rounds: None,
+        kv: None,
+        kernel: "k",
+    };
+    let lin = |act| Precision::Linear {
+        act,
+        weight: Weight::Widened,
+        acc: Acc::F32,
+    };
+    let conflicted = ForcedLogits {
+        precision: Some(PrecisionReport::from_tags(
+            &[linear(lin(Act::F32)), linear(lin(Act::F16))],
+            &[],
+            &[],
+        )),
+        ..g.clone()
+    };
+    assert!(not_emulated(&conflicted).contains("refused"));
+
+    // The evaluation's verdict is the same with the report on, and every run says why it has
+    // no emulated distance.
+    let runs = gate::runs_for("synthetic-f32").expect("the synthetic model's row");
+    let evaluate = |emulated| {
+        let cmp = gate::Comparison {
+            key: "synthetic-f32",
+            table: "synthetic-f32",
+            reference: &reference,
+            test: &case,
+            on: ForcedOn::CpuReference,
+            emulated,
+        };
+        let mut logged = String::new();
+        let e = gate::evaluate_with(&cmp, &runs, |_, _, _, _| {}, &mut |ev| {
+            logged.push_str(&ev.to_string())
+        })
+        .expect("the evaluation ran");
+        (e, logged)
+    };
+    let (off, off_log) = evaluate(false);
+    let (on, on_log) = evaluate(true);
+    assert_eq!(on.failures, off.failures);
+    assert!(off.runs.iter().all(|o| o.emulated.is_empty()));
+    assert!(!off_log.contains("emulated reference"));
+    for o in &on.runs {
+        assert_eq!(o.emulated.len(), case.prompts.len(), "{}", o.name);
+        assert!(o.emulated.iter().all(
+            |(_, e)| matches!(e, EmulatedOutcome::NotEmulated(w) if w.contains("no precision"))
+        ));
+    }
+    assert!(on_log.contains("no emulated reference"), "{on_log}");
+}
+
+/// A stand-in for a GPU run that carries a report: the run `g` with an empty one, which no CPU
+/// run can have and which `table` below stands a uniform table in for.
+fn with_a_report(g: &ForcedLogits) -> ForcedLogits {
+    ForcedLogits {
+        precision: Some(PrecisionReport::default()),
+        ..g.clone()
+    }
+}
+
+/// A run that carries a report goes through the emulated reference and its log: the outcome is
+/// `Scored` and recorded, the log has the f32 and emulated distances side by side, and the f32
+/// reference's own score of the run is what it was without any of it.
+#[test]
+fn a_run_with_a_report_is_logged_with_both_distances() {
+    let case = synthetic();
+    let reference = Reference::new(&case).unwrap();
+    let r = &reference.runs[1];
+    let cpu = gate::forced(&case.model, ForcedOn::Cpu, |_| {}, r).expect("a forced cpu run");
+    let g = with_a_report(&cpu);
+    let near = (0.05, 0.05);
+    let f32_scored = gate::try_score(r, &g, near.0, near.1).unwrap();
+    let before = f32_scored.clone();
+    let mut logged = String::new();
+    let outcome = reference
+        .emulate_and_log(
+            "synthetic prompt 1",
+            r,
+            &g,
+            None,
+            near,
+            &f32_scored,
+            |_| Ok(rounding_table(Round::F16)),
+            &mut |e| logged.push_str(&e.to_string()),
+        )
+        .expect("an outcome");
+    let EmulatedOutcome::Scored(emulated) = outcome else {
+        panic!("not emulated")
+    };
+    assert_ne!(
+        emulated.decode.logit_dev.worst.value, f32_scored.decode.logit_dev.worst.value,
+        "the table moved nothing"
+    );
+    for want in ["decode", "KL", "logit dev", "f32", "emulated", "no bound"] {
+        assert!(logged.contains(want), "{want}: {logged}");
+    }
+    assert_eq!(f32_scored.decode, before.decode);
+
+    // A table the run's graphs do not fit is the emulation's refusal, not a failure of the run.
+    let refused = reference
+        .emulated_outcome(r, &g, None, near)
+        .expect("a refusal is an outcome");
+    assert!(
+        matches!(&refused, EmulatedOutcome::NotEmulated(why) if why.contains("filed no")),
+        "{refused:?}"
+    );
+}
+
+/// What the emulated entry of a cache is not allowed to hide: under verify, an entry that no
+/// longer matches what the emulated reference computes fails the run instead of reading as a run
+/// that was not emulated.
+#[test]
+fn a_verify_mismatch_on_an_emulated_entry_fails_the_run() {
+    let root = Root::new("emulated-verify");
+    let case = synthetic();
+    let (cache, _) = open(&root, FP, Mode::On);
+    let near = (0.05, 0.05);
+    let table = || rounding_table(Round::F16);
+    let reference = Reference::cached(&case, &cache).unwrap();
+    let r = &reference.runs[1];
+    let g = gate::forced(&case.model, ForcedOn::Cpu, |_| {}, r).expect("a forced cpu run");
+    let greedy: Vec<_> = cache.entries();
+    reference
+        .emulated_scored(r, &g, table(), None, near)
+        .expect("the entry is stored");
+    let stored: Vec<_> = cache
+        .entries()
+        .into_iter()
+        .filter(|p| !greedy.contains(p))
+        .collect();
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    tamper(&stored[0]);
+    // On, the first served emulated entry is recomputed and compared: the canary fails too.
+    let canary = reference.emulated_scored(r, &g, table(), None, near);
+    assert!(
+        format!("{:#}", canary.expect_err("a tampered entry was served")).contains("canary"),
+        "the canary"
+    );
+    let (verify, _) = open(&root, FP, Mode::Verify);
+    let reference = Reference::cached(&case, &verify).unwrap();
+    let e = reference
+        .emulated_scored(&reference.runs[1], &g, table(), None, near)
+        .expect_err("verify let a tampered emulated entry through");
+    assert!(format!("{e:#}").contains("verify"), "{e:#}");
 }

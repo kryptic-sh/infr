@@ -6978,7 +6978,34 @@ pub(crate) fn forced_run_cpu(
     forced_run(
         &be, &bind, g, cfg, &ec, token_embd, ple, prompt, n_steps, head, route, true, next,
     )
+    .map_err(|e| relabel_refusal(e, be.emulation_refusal()))
 }
+
+/// `e`, a failed emulated run, as an [`EmulationRefused`] when it is the refusal the backend
+/// recorded (`refusal`): the runner turns a backend error into its text, so the run's error is
+/// that refusal when its text holds it whole. Any other error stays as it is, even with a
+/// refusal on record: a refusal followed by another failure is the other failure.
+pub(crate) fn relabel_refusal(e: anyhow::Error, refusal: Option<String>) -> anyhow::Error {
+    match refusal {
+        Some(why) if format!("{e:#}").contains(&why) => anyhow::Error::new(EmulationRefused(why)),
+        _ => e,
+    }
+}
+
+/// An emulated run ([`crate::SeamModel::forced_logits_emulated`]) that stopped because its table
+/// cannot reproduce the GPU run it was made from: a graph, op or part the report did not file, or
+/// a rounding no arm of the CPU backend emulates. It is the one error of such a run that says the
+/// emulation, not the run, is what failed.
+#[derive(Debug)]
+pub struct EmulationRefused(pub String);
+
+impl std::fmt::Display for EmulationRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for EmulationRefused {}
 
 /// [`forced_run`] on a fresh Vulkan backend for `ec`'s device.
 #[allow(clippy::too_many_arguments)]

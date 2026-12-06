@@ -1289,6 +1289,7 @@ pub fn evaluate_with(
         reference,
         test,
         on,
+        emulated: false,
     };
     gate::evaluate_with(&cmp, runs, seen, &mut |e| println!("{e}"))
         .unwrap_or_else(|e| panic!("{e:#}"))

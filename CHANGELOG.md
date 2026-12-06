@@ -180,6 +180,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `infr_cpu::emulation::ActEmu::Candidate`, run through
   `SeamModel::forced_logits_emulated`, and it now reaches a routed-expert FFN's
   router and experts as well as the dense Linears.
+- **`infr_llama::tolerance::gate::Comparison` has a new public field,
+  `emulated`, and `RunOutcome` a new public field, `emulated`** (see Added), so
+  a struct literal of either that names every field no longer compiles.
+  `Comparison::emulated` is `false` to keep an evaluation as it was.
 - **`infr_core::config::CpuCfg` has a new public field, `packed_tile`**, of the
   new public type `infr_core::config::PackedTile` (see Added), so a struct
   literal that names every field no longer compiles.
@@ -940,6 +944,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   bidirectional mask, are refused. Summation order, split-K boundaries, `exp`
   and the reciprocal are not reproduced. `docs/gpu-tolerance.md` has the
   measurement on Qwen3-0.6B and gemma-3-1b.
+
+- **The tolerance gate scores the emulated reference beside the f32 one** (plan
+  23 S3d), as a report: it changes no verdict and no bound. With
+  `gate::Comparison::emulated` (`gate::check_cached`, so the
+  `gpu_seam_tolerance_*` tests and `infr tune check`, set it), each GPU run's
+  precision report becomes an emulated reference (`Reference::emulated_outcome`)
+  forced along the same tokens at the GPU's graph shape, and the gate logs, per
+  prompt and phase, the KL divergence and logit deviation of the GPU from each
+  reference side by side. A run the emulation cannot reproduce keeps today's
+  rows and logs why (`RunOutcome::emulated`, `EmulatedOutcome::NotEmulated`): no
+  report (Metal), a report `Emulation::from_report` refuses (a conflicted op,
+  FP8), a deep case, or an op the table refuses when the CPU reaches it
+  (`infr_llama::seam::EmulationRefused`, which `CpuBackend::emulation_refusal`
+  reads back). Report only covers the distances and those refusals: any other
+  failure of the emulated run (a cache error, a `verify` or canary mismatch, a
+  defect in the run, a run that cannot be scored) fails `gate::check_cached` and
+  so `infr tune check` (an error, exit status 1) and the `gpu_seam_tolerance_*`
+  tests. `infr tune check` pays one more CPU run per configuration and prompt,
+  logs the distances at debug level and does not put them in its `--json`. The
+  emulated run goes through the reference cache
+  (`oracle::Oracle::run_emulated`), keyed by a digest of the table
+  (`Emulation::fingerprint`) and the graph shape, so another table or shape
+  misses and the plain reference's entries are untouched; with the cache on, the
+  first run pays one more CPU run per configuration and prompt and the cache
+  gains an entry for each. The measurement on Qwen3-0.6B and gemma-3-1b is not
+  taken yet (`docs/plan/23-tolerance-by-data-type.md`, S3d).
 
 - **A deep-context tolerance check**: the `gpu_deep_tolerance_*` tests (ignored,
   opt-in, outside the GPU gate's `test(gpu_seam)` filter; select them with

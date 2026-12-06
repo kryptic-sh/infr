@@ -9,16 +9,18 @@
 //! not exercised come back in an [`Evaluation`].
 
 use super::greedy::{greedy, GreedyOutcome};
-use super::oracle::{Oracle, Query, RefCache};
+use super::oracle::{Emulated, Oracle, Query, RefCache};
 use super::table::{lookup_in, DEEP_TABLE};
 use super::{
     lookup, Check, Entry, PathClass, RouteScore, RunScore, FIRST_ROWS, MIN_TOP1_SCORED, TABLE,
 };
-use crate::seam::{ForcedLogits, ForcedOn, PrefillHead, Routing};
+use crate::seam::{EmulationRefused, ForcedLogits, ForcedOn, PrefillHead, Routing};
 use crate::{EngineConfig, SeamModel};
 use anyhow::{anyhow, Context, Result};
 use infr_core::config::tune::split_key;
 use infr_core::precision::PrecisionReport;
+use infr_cpu::emulation::{Emulation, Refusal};
+use std::sync::Arc;
 
 /// One thing an evaluation reports while it runs.
 #[derive(Clone, Copy, Debug)]
@@ -791,6 +793,103 @@ impl<'a> Reference<'a> {
         check_along(on, head, run, got)
     }
 
+    /// The emulated reference of the GPU run `g`, which was forced along `r`, scored against
+    /// `g`: how far the GPU is from a CPU run that rounds as `g`'s precision report says its
+    /// kernels did. Report only: it holds `g` to no bound. A run the emulation cannot reproduce
+    /// (no report, a report [`Emulation::from_report`] refuses, a deep case, an op the table
+    /// refuses when the CPU reaches it) is [`EmulatedOutcome::NotEmulated`], with the reason,
+    /// and keeps the f32 reference alone. Any other failure is an error: a cache that fails or
+    /// disagrees with a recomputation, a defect in the emulated run, a run that cannot be scored.
+    pub fn emulated_outcome(
+        &self,
+        r: &ForcedLogits,
+        g: &ForcedLogits,
+        kv: Option<(&str, &str)>,
+        near: (f64, f64),
+    ) -> Result<EmulatedOutcome> {
+        self.emulated_outcome_with(r, g, kv, near, Emulation::from_report)
+    }
+
+    /// [`emulated_outcome`](Self::emulated_outcome) with the table made from `g`'s report by
+    /// `table` instead of [`Emulation::from_report`]: for a test that stands a run with a report
+    /// in for a GPU's, whose report no CPU run can make.
+    pub fn emulated_outcome_with(
+        &self,
+        r: &ForcedLogits,
+        g: &ForcedLogits,
+        kv: Option<(&str, &str)>,
+        near: (f64, f64),
+        table: impl FnOnce(&PrecisionReport) -> Result<Emulation, Refusal>,
+    ) -> Result<EmulatedOutcome> {
+        if self.case.tail.is_some() {
+            return Ok(EmulatedOutcome::NotEmulated(
+                "a deep case's emulated run is not made: it costs as much as the deep reference \
+                 itself, per configuration"
+                    .into(),
+            ));
+        }
+        let Some(report) = &g.precision else {
+            return Ok(EmulatedOutcome::NotEmulated(
+                "the run reported no precision (a backend that files none, as Metal does), so \
+                 there is no table to emulate"
+                    .into(),
+            ));
+        };
+        match table(report) {
+            Ok(e) => self.emulated_scored(r, g, e, kv, near),
+            Err(refusal) => Ok(EmulatedOutcome::NotEmulated(format!(
+                "the report is refused: {refusal}"
+            ))),
+        }
+    }
+
+    /// [`emulated_outcome_with`](Self::emulated_outcome_with), its outcome logged under `label`
+    /// beside `f32_scored`, the f32 reference's score of the same run: what [`evaluate_with`]
+    /// does for each run under [`Comparison::emulated`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn emulate_and_log(
+        &self,
+        label: &str,
+        r: &ForcedLogits,
+        g: &ForcedLogits,
+        kv: Option<(&str, &str)>,
+        near: (f64, f64),
+        f32_scored: &Scored,
+        table: impl FnOnce(&PrecisionReport) -> Result<Emulation, Refusal>,
+        log: Log,
+    ) -> Result<EmulatedOutcome> {
+        let outcome = self.emulated_outcome_with(r, g, kv, near, table)?;
+        log(Event::Values(&emulated_lines(label, f32_scored, &outcome)));
+        Ok(outcome)
+    }
+
+    /// [`emulated_outcome`](Self::emulated_outcome) for the table `emulation`, run at `g`'s graph
+    /// shape through the oracle (so through the cache, keyed by the table). `near` is the steady
+    /// and the first rows' near-tie margins.
+    pub fn emulated_scored(
+        &self,
+        r: &ForcedLogits,
+        g: &ForcedLogits,
+        emulation: Emulation,
+        kv: Option<(&str, &str)>,
+        (near_steady, near_first): (f64, f64),
+    ) -> Result<EmulatedOutcome> {
+        let steps = r.positions.len() - r.prefill_rows;
+        let head = self.case.head(&r.seq[..r.seq.len() - steps]);
+        let emulated = Emulated {
+            emulation: Arc::new(emulation),
+            shape: g.shape,
+        };
+        let q = Query::along(r, head, r.routing.as_ref(), kv);
+        let run = match self.oracle.run_emulated(&q, &emulated) {
+            Ok(run) => run,
+            Err(e) => return classify_emulated_error(e),
+        };
+        let scored = try_score(&run, g, near_steady, near_first)
+            .map_err(|e| anyhow!("the emulated run cannot be scored: {e}"))?;
+        Ok(EmulatedOutcome::Scored(Box::new(scored)))
+    }
+
     /// Hold the reference's prefill rows to what the case says of its model, adding to
     /// `failures`. A case marked as having no batched prefill ([`Case::batched_prefill`]) must
     /// have produced no prefill row on any prompt; [`evaluate_with`]'s count of scored prefill
@@ -833,6 +932,15 @@ impl<'a> Reference<'a> {
     }
 }
 
+/// What the emulated reference of one GPU run came to ([`Reference::emulated_outcome`]).
+#[derive(Clone, Debug)]
+pub enum EmulatedOutcome {
+    /// The GPU run scored against the emulated reference, at the row's near-tie margins.
+    Scored(Box<Scored>),
+    /// No emulated reference was made, and why: only the f32 reference's rows were taken.
+    NotEmulated(String),
+}
+
 /// What one run of an evaluation measured.
 #[derive(Clone, Debug)]
 pub struct RunOutcome {
@@ -857,6 +965,9 @@ pub struct RunOutcome {
     /// What the run's dispatches computed in, per phase, merged over every prompt
     /// (`docs/gpu-tolerance.md`, "The precision report"); `None` for a run on the CPU.
     pub precision: Option<PrecisionReport>,
+    /// With [`Comparison::emulated`], each scored prompt's index and what the emulated reference
+    /// came to beside the f32 reference's rows. A report only: no limit is held to it.
+    pub emulated: Vec<(usize, EmulatedOutcome)>,
 }
 
 impl RunOutcome {
@@ -945,6 +1056,9 @@ pub struct Comparison<'a> {
     pub reference: &'a Reference<'a>,
     pub test: &'a Case,
     pub on: ForcedOn,
+    /// Score each run against the CPU reference emulating the run's own precision report as
+    /// well ([`RunOutcome::emulated`]), logged beside the rows and held to no bound.
+    pub emulated: bool,
 }
 
 /// Score each run of `cmp.test` (driven on `cmp.on`) against the CPU reference's runs, along
@@ -977,6 +1091,7 @@ pub fn evaluate_with(
         reference,
         test,
         on,
+        emulated,
     } = *cmp;
     let mut failures = Vec::new();
     let mut not_exercised = Vec::new();
@@ -994,6 +1109,7 @@ pub fn evaluate_with(
             decode: None,
             routing: None,
             precision: None,
+            emulated: Vec::new(),
         });
     }
     for (pi, (ids, r)) in reference
@@ -1088,6 +1204,24 @@ pub fn evaluate_with(
                     failures.push(format!("{name} prompt {pi} {phase}: {v}"));
                 }
             }
+            if emulated {
+                let near = (entry.steady.near_tie, entry.first.near_tie);
+                let label = format!(
+                    "{key} {name} ({class:?}) prompt {pi} ({} tokens)",
+                    ids.len()
+                );
+                let outcome = reference.emulate_and_log(
+                    &label,
+                    r,
+                    &g,
+                    reference_kv,
+                    near,
+                    &s,
+                    Emulation::from_report,
+                    &mut *log,
+                )?;
+                outcomes[ri].emulated.push((pi, outcome));
+            }
             let o = &mut outcomes[ri];
             for (slot, ps) in [(&mut o.prefill, &s.prefill), (&mut o.decode, &s.decode)] {
                 match slot {
@@ -1135,6 +1269,57 @@ pub fn evaluate_with(
         failures,
         not_exercised,
     })
+}
+
+/// What a failed emulated run is: [`EmulatedOutcome::NotEmulated`] when the table refused it
+/// ([`EmulationRefused`], however many contexts wrap it), and otherwise an error, since a cache
+/// that fails or disagrees, or a defect in the run, is not something the report may skip.
+fn classify_emulated_error(e: anyhow::Error) -> Result<EmulatedOutcome> {
+    match e.downcast_ref::<EmulationRefused>() {
+        Some(refused) => Ok(EmulatedOutcome::NotEmulated(format!(
+            "the table refuses the run: {refused}"
+        ))),
+        None => Err(e.context("the emulated reference run")),
+    }
+}
+
+/// The lines logging `outcome`, the emulated reference's distance from the GPU run, beside
+/// `f32_scored`, the f32 reference's, under `label`: per phase the worst and the mean of the KL
+/// divergence and of the logit deviation, both references' side by side.
+fn emulated_lines(label: &str, f32_scored: &Scored, outcome: &EmulatedOutcome) -> String {
+    let scored = match outcome {
+        EmulatedOutcome::Scored(s) => s,
+        EmulatedOutcome::NotEmulated(why) => {
+            return format!(
+                "{label}: no emulated reference, the f32 reference's rows above stand alone: \
+                 {why}\n"
+            )
+        }
+    };
+    let mut out = String::new();
+    for ((phase, f32_ps), (_, emu_ps)) in f32_scored.phases().into_iter().zip(scored.phases()) {
+        if f32_ps.positions == 0 {
+            continue;
+        }
+        out.push_str(&format!(
+            "{label}, {phase}: distance from the GPU, f32 reference against emulated reference \
+             (report only, held to no bound):\n"
+        ));
+        for (name, f, e) in [
+            ("KL", &f32_ps.kl, &emu_ps.kl),
+            ("logit dev", &f32_ps.logit_dev, &emu_ps.logit_dev),
+        ] {
+            out.push_str(&format!(
+                "  {name:<10} worst f32 {:>12.6e} emulated {:>12.6e}  mean f32 {:>12.6e} \
+                 emulated {:>12.6e}\n",
+                f.worst.value,
+                e.worst.value,
+                f.mean(),
+                e.mean()
+            ));
+        }
+    }
+    out
 }
 
 /// For a run `g` that scored a tail of its prompt ([`PrefillHead::From`]), the line saying it did
@@ -1235,6 +1420,7 @@ pub fn check_cached(
         reference: &reference,
         test,
         on: ForcedOn::Vulkan,
+        emulated: true,
     };
     let mut forced = evaluate_with(&cmp, runs, |_, _, _, _| {}, &mut *log)?;
     let Evaluation {
@@ -1280,6 +1466,37 @@ pub fn check_cached(
 mod tests {
     use super::*;
     use crate::tolerance::TABLE;
+
+    /// A failed emulated run is a refusal only when the table refused it: another error, with or
+    /// without a refusal on record beside it, stays an error.
+    #[test]
+    fn an_emulated_run_failure_that_is_not_a_refusal_stays_an_error() {
+        use crate::seam::{relabel_refusal, EmulationRefused};
+        let refusal = || anyhow!(EmulationRefused("op 3 filed no Router".into()));
+        assert!(matches!(
+            classify_emulated_error(refusal().context("cpu reference run")),
+            Ok(EmulatedOutcome::NotEmulated(why)) if why.contains("filed no Router")
+        ));
+        let disk = anyhow!("write the entry: no space left on device");
+        let err = classify_emulated_error(disk).expect_err("an I/O error is not a refusal");
+        assert!(format!("{err:#}").contains("no space left"), "{err:#}");
+        let verify = anyhow!("reference cache verify: the entry differs");
+        assert!(classify_emulated_error(verify).is_err());
+
+        // The runner's stringified backend error is relabelled when it is the recorded
+        // refusal, and left alone when it is anything else.
+        let why = "cpu backend: the emulated GPU run filed no Router".to_string();
+        let same = relabel_refusal(anyhow!("{why}"), Some(why.clone()));
+        assert!(same.downcast_ref::<EmulationRefused>().is_some());
+        let other = relabel_refusal(
+            anyhow!("cpu backend: a slice past the end of a buffer"),
+            Some(why),
+        );
+        assert!(other.downcast_ref::<EmulationRefused>().is_none());
+        assert!(classify_emulated_error(other).is_err());
+        let none = relabel_refusal(anyhow!("anything"), None);
+        assert!(none.downcast_ref::<EmulationRefused>().is_none());
+    }
 
     /// The run lists are read off the table's rows: every row of a model is the row of one of
     /// its runs, and every run names a configuration and has a row.

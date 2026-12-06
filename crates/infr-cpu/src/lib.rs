@@ -351,6 +351,8 @@ pub struct CpuBackend {
     /// [`Self::reference_emulating`] to the emulated GPU's, so the runner fuses gate and up the
     /// way that GPU's graphs did.
     combined_gu: bool,
+    /// The last refusal an emulated run made ([`Self::emulation_refusal`]).
+    emulation_refusal: Mutex<Option<String>>,
     /// The phase [`Backend::op_phase`] last set, which the emulation's table is keyed by:
     /// `false` prefill, `true` decode.
     decode_phase: std::sync::atomic::AtomicBool,
@@ -418,6 +420,7 @@ impl CpuBackend {
             op_hash: op_hash::TapCounter::default(),
             emulation: None,
             combined_gu: false,
+            emulation_refusal: Mutex::default(),
             decode_phase: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             double_whole_bank_stride: std::sync::atomic::AtomicBool::new(false),
@@ -478,6 +481,26 @@ impl CpuBackend {
             combined_gu,
             ..Self::reference_with(cfg)
         }
+    }
+
+    /// The error of an emulated run that its table cannot reproduce (an op or part the report
+    /// did not file, a rounding no arm emulates), recorded so that a caller can tell it from any
+    /// other failure of the run: the runner turns every backend error into text.
+    fn refuse(&self, msg: String) -> infr_core::error::Error {
+        *self
+            .emulation_refusal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(msg.clone());
+        infr_core::error::Error::Backend(msg)
+    }
+
+    /// The reason this backend last refused an emulated run, taking it: `None` when it made no
+    /// refusal, so that a failed run was something else.
+    pub fn emulation_refusal(&self) -> Option<String> {
+        self.emulation_refusal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 
     /// Drop the spin pool and its threads; the next [`Backend::execute`] that needs one builds a
@@ -1641,7 +1664,7 @@ impl CpuBackend {
                 };
                 let id = e
                     .check_graph(phase, g)
-                    .map_err(|m| infr_core::error::Error::Backend(format!("cpu backend: {m}")))?;
+                    .map_err(|m| self.refuse(format!("cpu backend: {m}")))?;
                 Some((e.as_ref(), phase, id))
             }
             None => None,
@@ -1653,7 +1676,7 @@ impl CpuBackend {
                 return Ok(LinearEmu::F32);
             };
             e.linear(phase, id, op_idx as u32, part).ok_or_else(|| {
-                infr_core::error::Error::Backend(format!(
+                self.refuse(format!(
                     "cpu backend: the emulated GPU run filed no {part:?} for {phase:?} op \
                      {op_idx} of graph {id:016x}"
                 ))
@@ -1664,7 +1687,7 @@ impl CpuBackend {
         let moe_emu = |op_idx: usize, part: Part| -> Result<LinearEmu> {
             let l = linear_emu(op_idx, part)?;
             if l.weight != infr_core::precision::Round::None {
-                return Err(infr_core::error::Error::Backend(format!(
+                return Err(self.refuse(format!(
                     "cpu backend: emulation: {part:?} weights rounded to {:?} at op {op_idx}: \
                      the expert and router decode does not emulate a weight rounding",
                     l.weight
@@ -1678,21 +1701,17 @@ impl CpuBackend {
                 return Ok(attn_emu::AttnEmu::F32);
             };
             e.attention(phase, id, op_idx as u32).ok_or_else(|| {
-                infr_core::error::Error::Backend(format!(
+                self.refuse(format!(
                     "cpu backend: the emulated GPU run filed no attention for {phase:?} op \
                      {op_idx} of graph {id:016x}"
                 ))
             })
         };
         let emu_err = |e: infr_core::emulate::Unsupported| {
-            infr_core::error::Error::Backend(format!("cpu backend: emulation: {e}"))
+            self.refuse(format!("cpu backend: emulation: {e}"))
         };
         let min_err = |op_idx: usize| {
-            move |m: String| {
-                infr_core::error::Error::Backend(format!(
-                    "cpu backend: emulation: op {op_idx}: {m}"
-                ))
-            }
+            move |m: String| self.refuse(format!("cpu backend: emulation: op {op_idx}: {m}"))
         };
         let moe_counts = self.cfg.debug.moe_counts;
         let moe_counts_dump = self.cfg.debug.moe_counts_dump;
@@ -2714,7 +2733,7 @@ impl CpuBackend {
                         vs
                     });
                     if v_cache == k_cache && attn.k != attn.v {
-                        return Err(infr_core::error::Error::Backend(format!(
+                        return Err(self.refuse(format!(
                             "cpu backend: emulation: op {op_idx}: one cache serves as K and V, \
                              which the table rounds differently"
                         )));
@@ -2752,7 +2771,7 @@ impl CpuBackend {
                         && (attn.k != infr_core::precision::Round::None
                             || attn.v != infr_core::precision::Round::None)
                     {
-                        return Err(infr_core::error::Error::Backend(format!(
+                        return Err(self.refuse(format!(
                             "cpu backend: emulation: op {op_idx}: K or V rounded over a \
                              compressed segment, whose rows this emulation does not round"
                         )));
@@ -2926,9 +2945,7 @@ impl CpuBackend {
                         };
                         attn.attend(self.pool(), dots, &geometry, &mut out)
                             .map_err(|m| {
-                                infr_core::error::Error::Backend(format!(
-                                    "cpu backend: emulation: op {op_idx}: {m}"
-                                ))
+                                self.refuse(format!("cpu backend: emulation: op {op_idx}: {m}"))
                             })?;
                     } else {
                         self.pool().run(n_blocks * nh, &|task| {

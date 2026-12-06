@@ -19,7 +19,8 @@
 //!   ([`infr_core::kernel_cache::unseal`]): a content hash of every model shard's bytes; the
 //!   prompt's length and a SHA-256 of its ids, the step count, the prefill head, how each next
 //!   token is picked (the forced tokens as a length and digest too) and a digest of any forced
-//!   routing; every path of the engine configuration as text; the architecture and OS. A
+//!   routing; every path of the engine configuration as text; the architecture and OS; for an
+//!   emulated reference ([`Emulated`]), a digest of its table and its graph shape. A
 //!   build with no fingerprint (no sibling sources to hash) cannot open a cache at all.
 //! - **The library reads no environment.** A caller hands an opened [`RefCache`] to the cached
 //!   constructors ([`super::gate::Reference::cached`], [`super::gate::check_cached`]); the plain
@@ -46,11 +47,13 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use infr_core::kernel_cache::{
     seal, sealed_header, unseal, write_sealed, Rejected, FORMAT_VERSION, HEADER_LEN,
 };
+use infr_cpu::emulation::Emulation;
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 /// The code fingerprint `build.rs` computed for this build, or `None` when it had no sources to
@@ -501,6 +504,28 @@ pub enum Pick<'a> {
     Along(&'a [u32]),
 }
 
+/// The emulated CPU reference of a GPU run (plan 23): the table built from that run's precision
+/// report and the graph shape the run had, which the reference has to build for the table to
+/// describe its ops. A run through it is a different run than the plain reference's, so its
+/// cache key says so.
+#[derive(Clone, Debug)]
+pub struct Emulated {
+    pub emulation: Arc<Emulation>,
+    pub shape: GraphShape,
+}
+
+impl Emulated {
+    /// What an entry's key says of the emulation: a digest of the table's
+    /// [`fingerprint`](Emulation::fingerprint) and the graph shape, as key lines.
+    fn key_lines(&self) -> String {
+        format!(
+            "backend cpu-reference-emulated\nemulation {}\nshape {:?}\n",
+            hex(&Sha256::digest(self.emulation.fingerprint().as_bytes())),
+            self.shape
+        )
+    }
+}
+
 /// One CPU reference run, as [`SeamModel::forced_logits`] takes it on
 /// [`ForcedOn::CpuReference`]: the engine configuration the model was loaded with, with the KV
 /// format pair `kv` set when given.
@@ -549,6 +574,15 @@ impl<'a> Query<'a> {
 
     /// The run itself, never through a cache.
     pub fn compute(&self, model: &SeamModel) -> Result<ForcedLogits> {
+        self.compute_with(model, None)
+    }
+
+    /// [`compute`](Self::compute), on the emulated reference `emulated` when given.
+    pub fn compute_with(
+        &self,
+        model: &SeamModel,
+        emulated: Option<&Emulated>,
+    ) -> Result<ForcedLogits> {
         if let Pick::Along(t) = self.pick {
             ensure!(
                 t.len() >= self.steps,
@@ -558,28 +592,43 @@ impl<'a> Query<'a> {
             );
         }
         let pick = self.pick;
-        model.forced_logits(
-            ForcedOn::CpuReference,
-            |c| {
-                if let Some((k, v)) = self.kv {
-                    kv_types(c, k, v);
-                }
-            },
-            self.prompt,
-            self.steps,
-            self.head,
-            self.route,
-            move |s, row| match pick {
-                Pick::Greedy => argmax(row),
-                Pick::Along(t) => t[s],
-            },
-        )
+        let edit = |c: &mut crate::EngineConfig| {
+            if let Some((k, v)) = self.kv {
+                kv_types(c, k, v);
+            }
+        };
+        let next = move |s: usize, row: &[f32]| match pick {
+            Pick::Greedy => argmax(row),
+            Pick::Along(t) => t[s],
+        };
+        match emulated {
+            None => model.forced_logits(
+                ForcedOn::CpuReference,
+                edit,
+                self.prompt,
+                self.steps,
+                self.head,
+                self.route,
+                next,
+            ),
+            Some(e) => model.forced_logits_emulated(
+                e.emulation.clone(),
+                e.shape,
+                edit,
+                self.prompt,
+                self.steps,
+                self.head,
+                self.route,
+                next,
+            ),
+        }
     }
 
     /// The query in a few words, for the log.
-    fn summary(&self) -> String {
+    fn summary(&self, emulated: Option<&Emulated>) -> String {
         format!(
-            "{} prompt tokens, {} steps, head {:?}, {}, kv {}, {} routing",
+            "{}{} prompt tokens, {} steps, head {:?}, {}, kv {}, {} routing",
+            if emulated.is_some() { "emulated, " } else { "" },
             self.prompt.len(),
             self.steps,
             self.head,
@@ -606,6 +655,8 @@ pub struct Oracle<'a> {
     cache: Option<(&'a RefCache, String)>,
     /// Whether a reference served from the cache has been recomputed and compared yet.
     canaried: Cell<bool>,
+    /// The same for an emulated reference, whose key and code path are another's.
+    canaried_emulated: Cell<bool>,
     /// The time spent hashing the weights, which [`Oracle::new`] does once.
     hashed: Duration,
     computed: Cell<Duration>,
@@ -643,6 +694,7 @@ impl<'a> Oracle<'a> {
             model,
             cache,
             canaried: Cell::new(false),
+            canaried_emulated: Cell::new(false),
             hashed: t0.elapsed(),
             computed: Cell::new(Duration::ZERO),
             read: Cell::new(Duration::ZERO),
@@ -659,13 +711,27 @@ impl<'a> Oracle<'a> {
         Ok(run)
     }
 
+    /// [`run`](Self::run) on the emulated reference `emulated`: its own entries, keyed by the
+    /// emulation's table and graph shape, and its own first-served canary.
+    pub fn run_emulated(&self, q: &Query, emulated: &Emulated) -> Result<ForcedLogits> {
+        let (run, served) = self.lookup_with(q, Some(emulated))?;
+        if served && !self.canaried_emulated.get() {
+            self.canary_with(q, Some(emulated), &run)?;
+        }
+        Ok(run)
+    }
+
     /// [`run`](Self::run) without the canary, and whether the run was served from the cache:
     /// for a caller that canaries one of several lookups itself.
     pub(crate) fn lookup(&self, q: &Query) -> Result<(ForcedLogits, bool)> {
+        self.lookup_with(q, None)
+    }
+
+    fn lookup_with(&self, q: &Query, emulated: Option<&Emulated>) -> Result<(ForcedLogits, bool)> {
         let Some((cache, weights)) = &self.cache else {
-            return Ok((self.compute(q)?, false));
+            return Ok((self.compute(q, emulated)?, false));
         };
-        let key = self.key(weights, q);
+        let key = self.key(weights, q, emulated);
         let name = cache.entry_path(&key);
         let name = name
             .file_name()
@@ -673,7 +739,7 @@ impl<'a> Oracle<'a> {
         let log = |what: &str, secs: f64| {
             (cache.log)(&format!(
                 "refcache {what} {name} ({}) {secs:.2}s",
-                q.summary()
+                q.summary(emulated)
             ))
         };
         if cache.mode == Mode::On {
@@ -686,7 +752,7 @@ impl<'a> Oracle<'a> {
             }
         }
         let t0 = Instant::now();
-        let run = self.compute(q)?;
+        let run = self.compute(q, emulated)?;
         let dt = t0.elapsed().as_secs_f64();
         if cache.mode == Mode::Verify {
             if let Some(stored) = cache.read(&key)? {
@@ -696,7 +762,7 @@ impl<'a> Oracle<'a> {
                      computes now: a gap in the cache key or the code fingerprint. Clear the \
                      cache (INFR_TOL_REFCACHE=clear) and report it",
                     cache.entry_path(&key).display(),
-                    q.summary()
+                    q.summary(emulated)
                 );
                 log("verified", dt);
                 return Ok((run, false));
@@ -711,26 +777,38 @@ impl<'a> Oracle<'a> {
 
     /// Recompute `q` and fail unless the result is `served` bit for bit.
     pub(crate) fn canary(&self, q: &Query, served: &ForcedLogits) -> Result<()> {
-        self.canaried.set(true);
-        let fresh = self.compute(q)?;
+        self.canary_with(q, None, served)
+    }
+
+    fn canary_with(
+        &self,
+        q: &Query,
+        emulated: Option<&Emulated>,
+        served: &ForcedLogits,
+    ) -> Result<()> {
+        match emulated {
+            None => self.canaried.set(true),
+            Some(_) => self.canaried_emulated.set(true),
+        }
+        let fresh = self.compute(q, emulated)?;
         let Some((cache, weights)) = &self.cache else {
             return Ok(());
         };
-        let entry = cache.entry_path(&self.key(weights, q));
+        let entry = cache.entry_path(&self.key(weights, q, emulated));
         ensure!(
             same_bits(served, &fresh)?,
             "reference cache canary: the entry {} ({}) is not what the CPU reference computes \
              now: a gap in the cache key or the code fingerprint. Clear the cache \
              (INFR_TOL_REFCACHE=clear) and report it",
             entry.display(),
-            q.summary()
+            q.summary(emulated)
         );
         (cache.log)(&format!(
             "refcache canary {} ({}): recomputed, bit-identical",
             entry
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into()),
-            q.summary()
+            q.summary(emulated)
         ));
         Ok(())
     }
@@ -744,9 +822,11 @@ impl<'a> Oracle<'a> {
         }
     }
 
-    fn compute(&self, q: &Query) -> Result<ForcedLogits> {
+    fn compute(&self, q: &Query, emulated: Option<&Emulated>) -> Result<ForcedLogits> {
         let t0 = Instant::now();
-        let run = q.compute(self.model).context("cpu reference run");
+        let run = q
+            .compute_with(self.model, emulated)
+            .context("cpu reference run");
         self.computed.set(self.computed.get() + t0.elapsed());
         run
     }
@@ -755,7 +835,7 @@ impl<'a> Oracle<'a> {
     ///
     /// The code fingerprint is not a line of it: it names the generation directory the entry is
     /// in, and that directory's marker holds it whole and refuses any other.
-    fn key(&self, weights: &str, q: &Query) -> Vec<u8> {
+    fn key(&self, weights: &str, q: &Query, emulated: Option<&Emulated>) -> Vec<u8> {
         use std::fmt::Write;
         let mut k = String::new();
         let _ = writeln!(k, "infr tolerance reference");
@@ -766,7 +846,10 @@ impl<'a> Oracle<'a> {
             std::env::consts::OS
         );
         k.push_str(weights);
-        let _ = writeln!(k, "backend cpu-reference");
+        match emulated {
+            None => k.push_str("backend cpu-reference\n"),
+            Some(e) => k.push_str(&e.key_lines()),
+        }
         let _ = writeln!(k, "prompt {}", token_list(q.prompt));
         let _ = writeln!(k, "steps {}", q.steps);
         let _ = writeln!(k, "head {:?}", q.head);

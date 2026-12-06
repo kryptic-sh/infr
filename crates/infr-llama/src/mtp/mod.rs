@@ -1592,12 +1592,13 @@ impl<'a> MtpHeadSession<'a> {
             .alloc(rows * 4, BufferUsage::Staging)
             .map_err(|e| anyhow!("{e}"))?;
         // KV-only catch-up (`want_logits == false`, AUDIT #2): no lm_head output to read back.
-        let logits_buf = match h.logits {
-            Some(_) => Some(
-                self.be
-                    .alloc(rows * self.cfg.vocab * 4, BufferUsage::Readback)
-                    .map_err(|e| anyhow!("{e}"))?,
-            ),
+        // Written directly: allocated per call for `rows` rows, which no reserve prices. Bounded
+        // device-side staging is in the backlog.
+        let logits_out = match h.logits {
+            Some(_) => Some(crate::seam::logits::HostLogits::direct(
+                self.be,
+                rows * self.cfg.vocab * 4,
+            )?),
             None => None,
         };
         let hmtp_buf = self
@@ -1624,8 +1625,8 @@ impl<'a> MtpHeadSession<'a> {
         for (i, wid) in h.weights.iter().enumerate() {
             b.bind(*wid, self.wbufs[i].as_ref());
         }
-        if let (Some(lid), Some(lbuf)) = (h.logits, logits_buf.as_ref()) {
-            b.bind(lid, lbuf.as_ref());
+        if let (Some(lid), Some(out)) = (h.logits, logits_out.as_ref()) {
+            b.bind(lid, out.target());
         }
         b.bind(h.h_mtp, hmtp_buf.as_ref());
 
@@ -1634,11 +1635,9 @@ impl<'a> MtpHeadSession<'a> {
             .map_err(|e| anyhow!("{e}"))?;
 
         let mut logits = Vec::new();
-        if let Some(lbuf) = logits_buf.as_ref() {
+        if let Some(out) = logits_out.as_ref() {
             logits = vec![0f32; rows * self.cfg.vocab];
-            self.be
-                .download(lbuf.as_ref(), bytemuck::cast_slice_mut(&mut logits))
-                .map_err(|e| anyhow!("{e}"))?;
+            out.read(self.be, &mut logits)?;
         }
         let mut h_mtp = vec![0f32; rows * ne];
         self.be

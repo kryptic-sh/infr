@@ -48,6 +48,7 @@ pub fn resident_floor(model_bytes: u64, staging: u64) -> u64 {
 /// The model shape `seam::dense_act_reserve_at` reads, for a model without its DeltaNet mixer
 /// (qwen35) or short convolution (lfm3) terms. `experts` is an MoE model's `(n_used, n_ff_exp)`.
 pub struct PlainShape {
+    pub vocab: usize,
     pub n_ff: usize,
     pub n_embd: usize,
     pub n_head: usize,
@@ -84,5 +85,6 @@ pub fn dense_act_reserve_at(s: &PlainShape, want_ctx: usize, ubatch: usize) -> u
         n_used * (3 * n_ff_exp * 4 + s.n_embd * 4 + n_ff_exp + s.n_embd)
     });
     let per_row = (12 * s.n_ff + 96 * s.n_embd + attn_pv + attn_s + moe) as u64;
-    rows * per_row * ACT_RESERVE_PAD.0 / ACT_RESERVE_PAD.1
+    // The session's decode logits row, an f32 per vocabulary entry (`seam::logits_row_bytes`).
+    rows * per_row * ACT_RESERVE_PAD.0 / ACT_RESERVE_PAD.1 + s.vocab as u64 * 4
 }

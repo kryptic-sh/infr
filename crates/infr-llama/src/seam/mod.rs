@@ -19,6 +19,7 @@ use infr_gguf::{Gguf, TensorBytes};
 
 mod dsv4_emit;
 mod dsv4_plan;
+pub(crate) mod logits;
 pub mod model;
 mod routing;
 mod runner;
@@ -956,10 +957,11 @@ pub(crate) fn generate_dense_vulkan_session(
 /// full prefill chunk of `rows = min(ubatch, want_ctx)` rows (the runner chunks batched prefill at
 /// INFR_UBATCH, default 1024; decode's single row is dwarfed by this).
 ///
-/// Every term is per ROW of the prefill chunk, and the whole estimate is now checked against the
-/// backend's own high-water mark of live activation bytes at the end of every generation (see
-/// `Backend::activation_peak` and the runner's `activation reserve too low` warning), so the
-/// numbers below are a fit to measurements rather than an argument:
+/// Every term but one is per ROW of the prefill chunk (the exception is the decode logits row, a
+/// fixed term below), and the whole estimate is now checked against the backend's own high-water
+/// mark of live activation bytes at the end of every generation (see `Backend::activation_peak`
+/// and the runner's `activation reserve too low` warning), so the numbers below are a fit to
+/// measurements rather than an argument:
 /// - Internal graph tensors (`alloc_scratch`): fused gate_up out `[rows, 2*n_ff]` f32 + activated
 ///   intermediate `[rows, n_ff]` f32 + fused qkv staging + ~a dozen `[rows, n_embd]`-class f32/f16
 ///   temps. Modeled as `12*n_ff + 96*n_embd` per row (the n_embd umbrella also absorbs the
@@ -980,6 +982,10 @@ pub(crate) fn generate_dense_vulkan_session(
 /// Those are not activations at all — they are exactly what the runner's post-load re-clamp
 /// ([`reclamp_ctx_to_live_room`]) prices by ASKING the device, so carrying an estimate of them
 /// here as well is double-counting, and the estimate was 3.5x wrong at a 128-row chunk.
+///
+/// The session's decode logits row ([`logits_row_bytes`]) is added after the pad: a device
+/// allocation the session holds for its whole life, priced by its size rather than left to
+/// [`ACT_RESERVE_PAD`], which covers the gap between the per-row terms and the measured peaks.
 ///
 /// Always taken at an EXPLICIT chunk height: every caller (the try-resident sweep, the streaming
 /// budget, the context-fit math) walks [`ubatch_candidates`] rather than assuming the default
@@ -1047,7 +1053,21 @@ pub(crate) fn dense_act_reserve_at(cfg: &Config, want_ctx: usize, ubatch: usize)
     };
     let per_row =
         (12 * cfg.n_ff + 96 * cfg.n_embd + attn_pv + attn_s + moe + deltanet + shortconv) as u64;
-    rows * per_row * ACT_RESERVE_PAD.0 / ACT_RESERVE_PAD.1
+    (rows * per_row * ACT_RESERVE_PAD.0 / ACT_RESERVE_PAD.1).saturating_add(logits_row_bytes(cfg))
+}
+
+/// The device bytes of one session's decode logits row: the device-local buffer
+/// [`logits::HostLogits::session_row`] gives the LM head. Priced whether or not the session
+/// writes its host buffer directly instead, which only a live backend can say.
+pub(crate) fn logits_row_bytes(cfg: &Config) -> u64 {
+    cfg.vocab as u64 * std::mem::size_of::<f32>() as u64
+}
+
+/// The decode logits rows of `n_slots` sessions on one backend beyond the first, whose row
+/// [`dense_act_reserve_at`] already prices: each slot holds a row of its own, while the activation
+/// reserve is taken once per backend.
+pub(crate) fn extra_slot_logits_rows(cfg: &Config, n_slots: usize) -> u64 {
+    (n_slots.max(1) as u64 - 1).saturating_mul(logits_row_bytes(cfg))
 }
 
 /// What a forced layer-major prefill (`paging.layer_major = true`) holds on top of the
@@ -3823,7 +3843,11 @@ pub(crate) fn spill_split_held(
         k_fmt,
         v_fmt,
         n_slots,
-        alloc_room.saturating_sub(held_weights.saturating_add(held_staging)),
+        alloc_room.saturating_sub(
+            held_weights
+                .saturating_add(held_staging)
+                .saturating_add(extra_slot_logits_rows(cfg, n_slots)),
+        ),
         kv_spill_reserve(cfg, ec, ctx, ubatch, streamed),
         kv_spill_cap(ec),
     )
@@ -3943,7 +3967,9 @@ pub(crate) fn refuse_unhostable_forks(
         slot.k_fmt,
         slot.v_fmt,
         n_forks,
-        room,
+        // Each fork's decode logits row lands beside its cache: the reserve prices one row, the
+        // cold slot's, which is already allocated.
+        room.saturating_sub(n_forks as u64 * logits_row_bytes(cfg)),
         reserve,
         kv_spill_cap(ec),
     );
@@ -8700,6 +8726,78 @@ mod seam_helper_tests {
         }
     }
 
+    /// The context fit prices the decode logits row a session holds on the device: a budget that
+    /// holds exactly `n` tokens of a vocabulary-free model holds fewer once the model has a
+    /// vocabulary, and holds `n` again when raised by the row's bytes.
+    #[test]
+    fn the_fit_prices_the_decode_logits_row() {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let ec = EngineConfig::default();
+        let bare = qwen3_14b();
+        let cfg = Config {
+            vocab: 151_936,
+            ..qwen3_14b()
+        };
+        let (k, v, ub, n) = (DType::F16, DType::F16, 512usize, 4096usize);
+        let align = super::KvAlign::NONE;
+        let fit = |c: &Config, budget: u64| {
+            super::kv_fit_ctx_in_budget(c, &ec, budget, &[ub], align, k, v).expect("attention")
+        };
+        let ring = super::placement_ring(&bare, &ec, k, v);
+        let budget = super::kv_bytes_estimate_fmt(&bare, n, ring, ub, align, k, v)
+            + super::dense_act_reserve_at(&bare, n, ub)
+            + super::forced_layer_major_bytes(&bare, &ec, n, ub);
+        assert_eq!(fit(&bare, budget), n);
+        assert!(fit(&cfg, budget) < n, "the logits row was not priced");
+        assert_eq!(fit(&cfg, budget + super::logits_row_bytes(&cfg)), n);
+    }
+
+    /// Every slot of a parallel engine holds a decode logits row of its own, while the activation
+    /// reserve, taken once per backend, holds one: a spilled split of two slots keeps in device
+    /// memory what a vocabulary-free model's keeps with both rows taken off the room.
+    #[test]
+    fn each_slot_prices_its_own_logits_row() {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let mut ec = EngineConfig::default();
+        ec.kv.overflow = true;
+        let bare = qwen3_14b();
+        let cfg = Config {
+            vocab: 151_936,
+            ..qwen3_14b()
+        };
+        let row = super::logits_row_bytes(&cfg);
+        assert_eq!(super::extra_slot_logits_rows(&cfg, 1), 0);
+        assert_eq!(super::extra_slot_logits_rows(&cfg, 3), 2 * row);
+        let split = |c: &Config, room: u64| {
+            super::spill_split_held(
+                c,
+                &ec,
+                8192,
+                2,
+                super::KvAlign::NONE,
+                DType::F16,
+                DType::F16,
+                room,
+                0,
+                0,
+                false,
+            )
+        };
+        // The split moves a whole buffer at a time, so take a room where two rows decide one.
+        let room = (0..4096)
+            .map(|i| (1u64 << 30) + i * row)
+            .find(|&r| split(&bare, r) != split(&bare, r - 2 * row))
+            .expect("a room where the two rows move a buffer");
+        let unpriced = split(&bare, room);
+        assert!(unpriced.host > 0, "the case must spill: {unpriced:?}");
+        assert_eq!(split(&cfg, room), split(&bare, room - 2 * row));
+        assert_ne!(
+            split(&cfg, room),
+            unpriced,
+            "the logits rows were not priced"
+        );
+    }
+
     /// Re-derive the accept predicate from the shared primitives and assert `fit` is EXACTLY its
     /// boundary: it fits, and one more token does not. Returns nothing — it panics with detail.
     fn assert_exact_boundary(
@@ -8894,8 +8992,8 @@ mod seam_helper_tests {
     /// fails HERE rather than as a `VRAM budget exceeded` on someone's deep prefill.
     ///
     /// The two numbers this pins that a reader is most likely to "simplify": the score tile is ONE
-    /// live pool (`2 * n_head * ctx_pad`), not two, and there is no fixed byte term — the
-    /// non-activation slop a 256 MiB constant used to stand in for is measured by
+    /// live pool (`2 * n_head * ctx_pad`), not two, and the only fixed byte term is the decode
+    /// logits row — the non-activation slop a 256 MiB constant used to stand in for is measured by
     /// `reclamp_ctx_to_live_room` instead of estimated twice.
     #[test]
     fn act_reserve_is_the_measured_model() {
@@ -8907,6 +9005,7 @@ mod seam_helper_tests {
             swa_pattern: 6,
             n_embd: 5376,
             n_ff: 21504,
+            vocab: 262_144,
             ..Default::default()
         };
         let (ctx, ubatch) = (16384usize, 128usize);
@@ -8915,16 +9014,22 @@ mod seam_helper_tests {
         let attn_s: u64 = 2 * 32 * 16384; // ONE non-flash score tile: hd 512 misses the flash tier
         let per_row = 12 * 21504 + 96 * 5376 + attn_pv + attn_s;
         let unpadded = rows * per_row;
+        let row = 262_144 * 4; // the decode logits row, an f32 per vocabulary entry
         let got = super::dense_act_reserve_at(&cfg, ctx, ubatch);
         assert_eq!(
             got,
-            unpadded * super::ACT_RESERVE_PAD.0 / super::ACT_RESERVE_PAD.1,
-            "reserve must be the per-row model times the pad"
+            unpadded * super::ACT_RESERVE_PAD.0 / super::ACT_RESERVE_PAD.1 + row,
+            "reserve must be the per-row model times the pad, plus the logits row"
         );
-        assert_eq!(got, 500_957_184);
-        // No fixed term: halving the rows must halve the reserve, which a constant would floor.
+        assert_eq!(got, 502_005_760);
+        // No other fixed term: halving the rows must halve the reserve above the logits row, which
+        // a constant would floor.
         let half = super::dense_act_reserve_at(&cfg, ctx, 64);
-        assert_eq!(half * 2, got, "the reserve is purely per-row");
+        assert_eq!(
+            (half - row) * 2,
+            got - row,
+            "the reserve above the logits row is purely per-row"
+        );
     }
 
     /// The ladder is ONE list. Both readers — `vulkan_moe_binder`'s residency / auto-q8 /
@@ -12653,6 +12758,8 @@ mod placement_room_tests {
                 super::with_preload_weight_overhead(bytes)
             );
         }
+        // Each at the same vocabulary, which the reserve prices as the decode logits row.
+        let vocab = 151_936;
         // (n_ff, n_embd, n_head, head_dim, head_dim_swa, swa_window, experts): a uniform
         // head-dim-128 model, a uniform head-dim-256 sliding-window one, one whose two head dims
         // differ, and two MoE shapes, `experts` being (n_used, n_ff_exp).
@@ -12666,6 +12773,7 @@ mod placement_room_tests {
         ];
         for (n_ff, n_embd, n_head, head_dim, head_dim_swa, swa_window, experts) in shapes {
             let cfg = Config {
+                vocab,
                 n_ff,
                 n_embd,
                 n_head,
@@ -12678,6 +12786,7 @@ mod placement_room_tests {
                 ..Default::default()
             };
             let shape = restated::PlainShape {
+                vocab,
                 n_ff,
                 n_embd,
                 n_head,

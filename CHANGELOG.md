@@ -1070,6 +1070,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **A session's decode logits row goes through device memory where the host
+  buffer is system memory, and crosses to the host in one copy, only on a step
+  that reads it.** The row lived in a `Readback` buffer, which the allocator
+  places in host-cached system memory on a discrete GPU (resizable BAR or not),
+  so every decode step's LM head wrote 151,936 floats (Qwen3) across PCIe and
+  on-device argmax read them back the same way. The choice is read from the
+  memory type the buffer landed in (`infr_vulkan::mapped_device_local`, new):
+  where it is mapped device-local memory, in practice a unified-memory device,
+  the head still writes it directly. The prefill logits tap, the MTP verify
+  batch and the MTP head still write the host buffer directly. The context fit
+  prices the row (`seam::logits_row_bytes`, in the activation reserve), and the
+  parallel fit and the forks' spill check price one more per slot beyond the
+  first, so a fit is that many bytes shorter. Output is bit-identical. NVIDIA
+  GeForce MX550 (driver 620.85.02), Qwen3-0.6B `Q4_K_M`, 3 alternated rounds,
+  mean t/s before → after: `tg128` 133.6 → 148.8 (+11.4%). An earlier build that
+  also sent the per-call outputs through device buffers measured `tg128` 131.6 →
+  148.8 (+13.1%), `tg64@d4096` 78.6 → 84.9 (+8.1%), `tg128` with host
+  temperature sampling 130.1 → 136.6 (+5.0%), `pp512` 2680.4 → 2677.2 (-0.1%).
+  The Intel Xe1 iGPU keeps the direct write (`tg128` 44.8 → 45.0, `tg64@d16384`
+  9.2 → 9.2, `tg64@d32768` 5.1 → 5.1).
+
 - **The non-coopmat flash prefill (`attn_nc_fa`) has a head-rows floor of its
   own, `attn_nc_fa.min_head_rows`** (default `32`; `16` on integrated Intel Xe1
   under Mesa ANV, row `intel-xe-lp-anv-integrated-nc-fa-head-rows`). Below 64

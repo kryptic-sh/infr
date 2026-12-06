@@ -1714,9 +1714,9 @@ pub(crate) fn generate_dense_backend_bound(
         } else {
             None
         };
-        let logits_buf = be
-            .alloc(c.vocab * 4, BufferUsage::Readback)
-            .map_err(|e| anyhow!("{e}"))?;
+        // Its device buffer, where it has one, is priced in the activation reserve
+        // (`dense_act_reserve_at`'s `logits_row_bytes` term).
+        let logits = super::logits::HostLogits::session_row(be, c.vocab * 4)?;
         *state = Some(SeamKv {
             weights,
             stable: std::sync::Arc::clone(&stable),
@@ -1728,7 +1728,7 @@ pub(crate) fn generate_dense_backend_bound(
             hidden_buf,
             pos_buf,
             ipl_buf,
-            logits_buf,
+            logits,
             max_ctx: want_ctx,
             #[cfg(test)]
             kv_committed,
@@ -1762,7 +1762,7 @@ pub(crate) fn generate_dense_backend_bound(
         hidden_buf,
         pos_buf,
         ipl_buf,
-        logits_buf,
+        logits: host_logits,
         max_ctx,
         #[cfg(test)]
             kv_committed: _,
@@ -5883,9 +5883,9 @@ pub(crate) fn generate_dense_backend_bound(
         let vf_pos_buf = be
             .alloc(m * 4, BufferUsage::Staging)
             .map_err(|e| anyhow!("{e}"))?;
-        let vf_logits_buf = be
-            .alloc(m * c.vocab * 4, BufferUsage::Readback)
-            .map_err(|e| anyhow!("{e}"))?;
+        // Written directly: `m` is the whole history on a full reprefill, and no reserve prices a
+        // device buffer that size. Bounded device-side staging is in the backlog.
+        let vf_logits = super::logits::HostLogits::direct(be, m * c.vocab * 4)?;
         be.upload(vf_hidden_buf.as_ref(), bytemuck::cast_slice(&vf_hidden))
             .map_err(|e| anyhow!("{e}"))?;
         be.upload(vf_pos_buf.as_ref(), bytemuck::cast_slice(&vf_positions))
@@ -5957,7 +5957,7 @@ pub(crate) fn generate_dense_backend_bound(
         );
         vb.bind(
             vh.logits.expect("verify build has logits"),
-            vf_logits_buf.as_ref(),
+            vf_logits.target(),
         );
         // The m-slot id output (gpu_verify_ids builds only) — 4 bytes/row readback.
         let vf_ids_buf = if gpu_verify_ids {
@@ -5988,8 +5988,7 @@ pub(crate) fn generate_dense_backend_bound(
                 .map_err(|e| anyhow!("{e}"))?;
         } else {
             out_logits.resize(m * c.vocab, 0.0);
-            be.download(vf_logits_buf.as_ref(), bytemuck::cast_slice_mut(out_logits))
-                .map_err(|e| anyhow!("{e}"))?;
+            vf_logits.read(be, out_logits)?;
         }
         if let (Some(out), Some(hb)) = (h_out.take(), &vf_h_buf) {
             out.resize(m * ne, 0.0);
@@ -6492,17 +6491,17 @@ pub(crate) fn generate_dense_backend_bound(
                         head_rows > 0,
                         "a prefill build has logits exactly when the harness asked for them"
                     );
-                    let pf_logits_buf = match pf_h.logits {
-                        Some(lg) => {
-                            let buf = be
-                                .alloc(head_rows * c.vocab * 4, BufferUsage::Readback)
-                                .map_err(|e| anyhow!("{e}"))?;
-                            Some((lg, buf))
-                        }
+                    // Written directly: a chunk's head rows times the vocabulary is unpriced and can
+                    // be large. Bounded device-side staging is in the backlog.
+                    let pf_logits = match pf_h.logits {
+                        Some(lg) => Some((
+                            lg,
+                            super::logits::HostLogits::direct(be, head_rows * c.vocab * 4)?,
+                        )),
                         None => None,
                     };
-                    if let Some((lg, buf)) = &pf_logits_buf {
-                        pf_b.bind(*lg, buf.as_ref());
+                    if let Some((lg, out)) = &pf_logits {
+                        pf_b.bind(*lg, out.target());
                     }
                     *written_end = (*written_end).max(cstart + ch.m);
                     be.execute(pf_plan.as_ref(), &pf_b)
@@ -6510,16 +6509,11 @@ pub(crate) fn generate_dense_backend_bound(
                     if let (Some(bufs), Some(tap)) = (&pf_route, route.as_deref_mut()) {
                         bufs.download(be, tap, cstart)?;
                     }
-                    if let (Some(tap), Some((_, buf))) =
-                        (prefill_logits.as_deref_mut(), &pf_logits_buf)
+                    if let (Some(tap), Some((_, out))) = (prefill_logits.as_deref_mut(), &pf_logits)
                     {
                         let at = tap.logits.len();
                         tap.logits.resize(at + head_rows * c.vocab, 0.0);
-                        be.download(
-                            buf.as_ref(),
-                            bytemuck::cast_slice_mut(&mut tap.logits[at..]),
-                        )
-                        .map_err(|e| anyhow!("{e}"))?;
+                        out.read(be, &mut tap.logits[at..])?;
                         tap.positions
                             .extend(cstart + ch.m - head_rows..cstart + ch.m);
                     }
@@ -6674,7 +6668,7 @@ pub(crate) fn generate_dense_backend_bound(
         );
         b.bind(
             h.logits.expect("decode build has logits"),
-            logits_buf.as_ref(),
+            host_logits.target(),
         );
         if let Some(tid) = h.tok_id {
             b.bind(tid, id_out);
@@ -7008,7 +7002,7 @@ pub(crate) fn generate_dense_backend_bound(
             );
             b.bind(
                 h.logits.expect("decode build has logits"),
-                logits_buf.as_ref(),
+                host_logits.target(),
             );
             if let Some(tid) = h.tok_id {
                 b.bind(tid, id_out);
@@ -7043,8 +7037,7 @@ pub(crate) fn generate_dense_backend_bound(
             // entirely — the sampled id is read below (4 bytes). The one-time `logits_out` hook
             // still wants the full row.
             if !(gpu_argmax || gpu_sample) || logits_out.is_some() {
-                be.download(logits_buf.as_ref(), bytemuck::cast_slice_mut(&mut logits))
-                    .map_err(|e| anyhow!("{e}"))?;
+                host_logits.read(be, &mut logits)?;
             }
             // Phase-1 DiffusionGemma validation hook (see the param doc): this is the FIRST
             // is_decode row — the causal prefill's last-token logits — captured before sampling
@@ -7228,13 +7221,20 @@ pub(crate) fn generate_dense_backend_bound(
         // whole prompt's residual stream, which is exactly what the placement budgets were told
         // to leave room for. A prompt that ran chunk-major anyway (one chunk, or a cache holding
         // every block: `layer_major_this_prompt`) peaks below that, which is not an over-run.
-        let reserved = crate::seam::dense_act_reserve_at(c, max_ctx, rows).saturating_add(
-            if crate::seam::layer_major_prefill(ec, &caps, be.dense_paged(), !e2b) {
-                crate::seam::layer_major_act_bytes(c, max_ctx, rows)
-            } else {
-                0
-            },
-        );
+        // The backend's live activations also hold every forked slot's decode logits row, and the
+        // reserve prices one.
+        let reserved = crate::seam::dense_act_reserve_at(c, max_ctx, rows)
+            .saturating_add(
+                if crate::seam::layer_major_prefill(ec, &caps, be.dense_paged(), !e2b) {
+                    crate::seam::layer_major_act_bytes(c, max_ctx, rows)
+                } else {
+                    0
+                },
+            )
+            .saturating_add(crate::seam::extra_slot_logits_rows(
+                c,
+                host_logits.live_rows(),
+            ));
         // RUST_LOG=debug turns this into the measurement the reserve is re-fit against; the WARN
         // below is what a user sees when the prediction was wrong in the direction that hurts.
         tracing::debug!(

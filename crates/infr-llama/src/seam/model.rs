@@ -990,7 +990,7 @@ impl SeamModel {
         want: usize,
         n_slots: usize,
     ) -> Option<crate::seam::CtxRung> {
-        let Some(fit) = self.kv_fit_ctx(vk) else {
+        let Some(fit) = self.kv_fit_ctx_slots(vk, crate::seam::kv_auto_q8(), n_slots) else {
             return None; // pure recurrent-state arch: no per-token KV to size.
         };
         let mut fit_q8 = None;
@@ -1001,7 +1001,7 @@ impl SeamModel {
             fit,
             self.may_auto_q8(),
             || {
-                fit_q8 = self.kv_fit_ctx_fmt(vk, true);
+                fit_q8 = self.kv_fit_ctx_slots(vk, true, n_slots);
                 fit_q8
             },
         );
@@ -1059,7 +1059,10 @@ impl SeamModel {
             k_fmt,
             v_fmt,
             "on this device before the weights load",
-            || self.kv_fit_ctx(vk).map(|f| f / n_slots.max(1)),
+            || {
+                self.kv_fit_ctx_slots(vk, crate::seam::kv_auto_q8(), n_slots)
+                    .map(|f| f / n_slots.max(1))
+            },
         )
     }
 
@@ -1093,9 +1096,22 @@ impl SeamModel {
         self.kv_fit_ctx_held(vk, auto_q8, self.preload_held(vk).total())
     }
 
+    /// [`kv_fit_ctx_fmt`](Self::kv_fit_ctx_fmt) for `n_slots` sessions sharing the backend: the
+    /// tokens their caches hold in total, after the decode logits row each slot beyond the first
+    /// holds ([`crate::seam::extra_slot_logits_rows`]; the first's is in the activation reserve).
+    fn kv_fit_ctx_slots(
+        &self,
+        vk: &infr_vulkan::VulkanBackend,
+        auto_q8: bool,
+        n_slots: usize,
+    ) -> Option<usize> {
+        let rows = crate::seam::extra_slot_logits_rows(&self.cfg, n_slots);
+        self.kv_fit_ctx_held(vk, auto_q8, self.preload_held(vk).total() + rows)
+    }
+
     /// [`kv_fit_ctx_fmt`](Self::kv_fit_ctx_fmt) with the device memory held beside the cache given
     /// as `held` rather than always priced resident ([`preload_held`](Self::preload_held)): the fit
-    /// at a footprint the caller has already priced. Its only caller passes the resident footprint;
+    /// at a footprint the caller has already priced. Its callers pass the resident footprint;
     /// the paged and streamed retakes price their own footprints with [`crate::seam::paged_fit_ctx`]
     /// and [`crate::seam::dense_stream_fit_ctx`] instead.
     fn kv_fit_ctx_held(
@@ -1521,7 +1537,7 @@ impl SeamModel {
         if n_slots == 1 && want.is_none() {
             return self.clamp_default_ctx(vk, trained);
         }
-        let Some(fit) = self.kv_fit_ctx(vk) else {
+        let Some(fit) = self.kv_fit_ctx_slots(vk, crate::seam::kv_auto_q8(), n_slots) else {
             return Ok(trained); // pure recurrent-state arch: no per-token KV to divide.
         };
         let budget = match want {

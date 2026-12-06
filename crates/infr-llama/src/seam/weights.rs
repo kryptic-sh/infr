@@ -367,7 +367,8 @@ pub(crate) struct SeamKv {
     pub(super) hidden_buf: Box<dyn Buffer>,
     pub(super) pos_buf: Box<dyn Buffer>,
     pub(super) ipl_buf: Option<Box<dyn Buffer>>,
-    pub(super) logits_buf: Box<dyn Buffer>,
+    /// The decode step's logits row: what the LM head writes and how the host reads it.
+    pub(super) logits: super::logits::HostLogits,
     /// The context this slot's KV cache was ACTUALLY allocated for. Usually the `want_ctx` the
     /// caller asked for; smaller when the cold init's live-room re-clamp shrank it (see
     /// `crate::seam::reclamp_ctx_to_live_room`), which is why callers holding a `want_ctx` of
@@ -729,6 +730,10 @@ impl SeamKv {
     pub(crate) fn fork(&self, be: &dyn Backend, cfg: &Config) -> AResult<SeamKv> {
         let e2b = self.ipl_buf.is_some();
         let npl = cfg.n_embd_per_layer.max(1);
+        // Before the cache, so the KV placement under `kv.overflow` sees it: the spill reserve
+        // holds one row, the cold slot's, and each fork's row is priced beside its cache instead
+        // (`seam::extra_slot_logits_rows`).
+        let logits = self.logits.fork_row(be, cfg.vocab * 4)?;
         let mut kbufs: Vec<Box<dyn Buffer>> = Vec::new();
         let mut vbufs: Vec<Box<dyn Buffer>> = Vec::new();
         for l in 0..cfg.n_layer {
@@ -806,9 +811,7 @@ impl SeamKv {
             } else {
                 None
             },
-            logits_buf: be
-                .alloc(cfg.vocab * 4, BufferUsage::Readback)
-                .map_err(|e| anyhow!("{e}"))?,
+            logits,
             max_ctx: self.max_ctx,
             #[cfg(test)]
             kv_committed: None,

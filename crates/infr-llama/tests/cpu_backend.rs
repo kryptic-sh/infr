@@ -284,6 +284,7 @@ fn resident_run_need(path: &std::path::Path, ctx: usize) -> u64 {
     let weights = model_file_bytes(path);
     let kv = kv_bound(&cfg, ctx);
     let shape = placement_room::PlainShape {
+        vocab: cfg.vocab,
         n_ff: cfg.n_ff,
         n_embd: cfg.n_embd,
         n_head: cfg.n_head,

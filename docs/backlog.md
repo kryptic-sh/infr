@@ -838,16 +838,30 @@ Qwen3-0.6B `Q4_K_M`, `Vulkan1`, release build of `45cc3a80`, `llama.cpp`
      `f16vec4` (`BN = 32`, ~22.4 KB shared → 2 WGs/SM on MX550, 0 `k0`/`VC`
      chunk loops for `hd=128`, 4–5 barriers/block instead of 15, higher
      `4×4`/`4×8` register blocking).
-2. **Slice 15 — Fix `FMT_Q6K` `lm_head` bandwidth in `native_gemv_kq_warp.comp`
-   (`MX550 Q06 tg128` 132 vs 155 t/s -15%, `tg64@4k` -6%, `tg256@4k` -7%):**
-   - `INFR_SEAM_NO_REPLAY=1 INFR_PROF_OPS=1` on `MX550 Q06 tg32` proved
-     `lm_head` (`lin_vocab_out`, `Q6_K`, `1024 → 151936`, 127.6 MB) takes **2.3
-     ms/token (31.8% of total GPU time = ~55.5 GB/s vs 112 GB/s peak)**.
-   - Root cause: `native_gemv_kq_warp.comp` `FMT_Q6K` issues overlapping `NW2`
-     loads per lane (~3× read amplification across the 210-byte superblock).
-     Eliminating the load amplification (or comparing against `dp4a` `mmv_mw` /
-     `nr=4`) should recover ~100 GB/s (~1.1 ms saved/token → `Q06 tg128`
-     ~155–160 t/s).
+2. **Slice 15 follow-ups (the decode row's fix and its root cause:
+   `docs/perf/devices/mx550.md`, "LM head logits in device memory"):**
+   - **RX 7900 XTX A/B owed** (the orchestrator's box): `tg128`, `tg64` at
+     depth, `pp512`, before and after `seam::logits::HostLogits`.
+   - **The MTP head and MTP verify paths have no test** that their logits are
+     the step's own: no MTP model was in the HF cache on the machine that wrote
+     the change. Both read through `HostLogits::read`.
+   - **Per-call logits outputs still write host memory:** the MTP verify batch
+     (`m` rows, the whole history on a full reprefill), the prefill logits tap
+     and the MTP head (`HostLogits::direct`). A device buffer of that size is
+     priced by no reserve; bounded device-side staging (a fixed number of rows
+     per copy) would give them the decode row's speedup.
+   - **Multi-device backends keep the direct write:** a tensor, expert or
+     pipeline parallel backend's buffers are not plain Vulkan buffers, so
+     `infr_vulkan::mapped_device_local` returns `None` and the decode row writes
+     host memory on ranks that are discrete Vulkan devices. The pipeline
+     backend's `copy_buffer` does not copy across its devices, so the fix there
+     needs the copy on the rank that holds the LM head.
+   - **The DiffusionGemma denoise LM head** still writes its CPU/Metal
+     `Readback` `logits_buf` directly (on Vulkan it writes the `sc_ping` pair).
+   - **`lm_head` grid:** its 75,968 workgroups go out as a 65535×2 grid, leaving
+     55,102 idle; an even split in `Recorder::wide_grid` is bit-identical and
+     took `lin_vocab_out` from 2.37 to 2.2 ms (one profile, measured while the
+     host write still dominated). Re-measure after this fix.
 3. **Slice 16 — Optimize `attn_partial_mrows.comp` (`Xe1` & `MX550`
    `pp2`/`pp4`/`pp8@depth`, -11% to -49%):**
    - `INFR_PROF_OPS=1` on `Xe1 Q17 pp4@8k` proved `attn_partial_mrows_c256_bda`
@@ -3073,6 +3087,10 @@ over-prices on this device (the arena floor `weight_arena_floor`, the upload
 staging, or the backend's own allocations, B-NV-BACKEND-OPEN-COST). Look at
 `SeamModel::preload_held` against the session's `room_after_weights` on the
 MX550.
+
+- **2026-12-07:** still failing on driver 620.85.02, at 1,316 MiB of room (the
+  whole 1,024-token q8_0 cache stayed in VRAM, `host_bytes: 0`), and failing the
+  same way on `dc046105`, before Slice 15's logits change.
 
 ### B-MOE-RESERVE-GAPS — what the MoE expert budget still does not charge (2026-12-01)
 

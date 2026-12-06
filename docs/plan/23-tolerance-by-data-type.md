@@ -153,16 +153,62 @@ found where today's rows are weak:
    `docs/cpu-activations.md`) and fully deterministic at model level, so the
    machinery is proven there first, in CI, without a GPU.
 
-**What it cannot capture:** summation order, subgroup and shared-memory
-reductions, fma contraction, driver transcendentals (plan 24 S3, S5, S8), f16
-overflow and flushed subnormals in coopmat GEMMs, and fused ops that do not
-declare their intermediate precision.
+**What it cannot capture:** summation order (inside a GEMM or GEMV and its
+split-K partition, the open Bonsai first-row question; the subgroup sums behind
+a quantizer's `sact` and a softmax's row sum), shared-memory reductions, fma
+contraction, driver transcendentals (plan 24 S3, S5, S8), f16 overflow and
+flushed subnormals in coopmat GEMMs, the order of a flash kernel's
+online-softmax rescale, fused ops that do not declare their intermediate
+precision (`QkNormRope`'s inside), and the RX 7900 XTX's cooperative-matrix
+GEMMs pulling a negative activation times a zero weight one f32 step toward −∞
+(`docs/backlog.md` B-COOPMAT-F16-RTZ): an emulation that rounds the operands
+exactly still differs from that path by this bias, and whether to model it waits
+on a measurement of its effect.
 
 **Risks:** an emulator that shares a bug with the kernel (mitigated by the f32
 anchor, emulators written from the spec, and known-answer tests); a kernel whose
 precision changes while its descriptor does not (S4's per-op near-ulp test makes
 that fail); the CPU cost of a reference run per precision profile (the refcache
 key gains the profile).
+
+### S3, the emulated reference, in four slices (2026-12-06)
+
+- **Graph shape.** The CPU and the GPU do not run the same graph: Vulkan fuses
+  QKV and gate/up (`fuse_qkv_decision`, `fuse_gu_decision` on `combined_gu`),
+  the CPU does not, so a GPU op index names another op on the CPU. A GPU forced
+  run returns the graph shape it ran (`combined_gu` and the prefill chunk
+  height) beside its op-math report, and the emulated CPU run builds that shape
+  through the same `forced_run`. Every classified CPU op must find its
+  `(phase, graph, op, part)` in the report under the same op name, or the run is
+  refused loudly.
+- **Where it runs.** The pure transforms live in `infr_core::emulate`, where the
+  CPU backend and the GPU parity tests both reach them. The CPU backend gains a
+  reference mode that emulates (`CpuBackend::reference_emulating`), at the spot
+  the reference `Op::Linear` arm takes `linear_tap::ActSim` today, reusing the
+  CPU's weight decode, dots, attention and `kvquant`; it keys lookups by the
+  phase the runner sets (`Backend::op_phase`), since a prefill and a decode
+  graph can share a graph id.
+- **Selection.** `Emulation::from_report` builds the table from a GPU run's
+  report. It refuses a run whose report is `None` (Metal: no emulation, today's
+  rows), a run with any conflicted op (the short last chunk of a ub32 prefill:
+  the whole run is refused, since everything after the op depends on it), and a
+  graph-shape mismatch. The reference cache key gains the table's hash.
+- **Transforms.** Activations rounded to f16 or bf16; the GPU int8 quantizers
+  bit for bit (block or row, plain, outlier, two-code, the fused GEMV's f32
+  scale), with the dot taken per block against the stored scale, and a
+  min-carrying weight's term against the stored `sact` where the kernel reads
+  it; weights rounded to the operand type unless exact; a KV store's source
+  rounded before `kvquant` quantizes it; attention's Q, its K and V (f16 when
+  read `F16Inline` or from a `KvDequantF16` scratch), its f16 scores and its f16
+  probabilities. `ActSim` becomes a candidate-quantizer kind inside the
+  emulation and its thread-local goes.
+
+| #   | Slice                                                                                                                                                                                                                                        | Verified by                                                                                                                                                                                                                                                              |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| S3a | `infr_core::emulate`: f16/bf16 rounding, `f16_ceil`/`f16_read_ceil`, every GPU int8 quantizer. Pure functions, no integration.                                                                                                               | hand-computed known answers; the GPU's `quant_q8` (plain, outlier, two-code) and `quant_q8_row` outputs equal the emulation on Vulkan0, sums within a reordered sum's rounding; the fused GEMV's quantizer writes no output of its own, so S5's per-kernel test holds it |
+| S3b | The table and its refusals, graph-shape pinning, the CPU reference emulating Linear (float weights too), MoE parts and `WriteKv`; `ActSim` folded in, `cpu_act_quant` migrated; `quant_kv` codes held to `kvquant` on the f16-rounded source | emulation off and an all-F32 table bit-identical to today's reference; the fused-shape reference bit-identical to the unfused one; a planted descriptor flip moves the output                                                                                            |
+| S3c | The min term against `sact`, attention (Q, K/V, S, P) and MLA. Adds the two descriptor fields it needs, with their checks: whether an int8 kernel's min term reads `sact` or sums the activation itself, and a flash kernel's KV tile width  | known answers; a planted flip in attention moves the output                                                                                                                                                                                                              |
+| S3d | The seam and the gate: an emulated reference from a GPU run's report, the reference cache key, and a measurement on Qwen3-0.6B and gemma-3-1b of emulated-vs-GPU against f32-vs-GPU, raw figures recorded                                    | the recorded figures; the XTX coopmat bias named beside them                                                                                                                                                                                                             |
 
 ## Gaps found since (2026-12-01)
 
@@ -176,17 +222,17 @@ key gains the profile).
 
 ## Slices, in order
 
-| #   | Slice                                                                                                                                                                                       | Verified by                                                                                                                                       |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| S1  | Op-math report: every Vulkan dispatch tagged with the data type it computed in; per phase the tags, effective class and `mixed` flag. Report only. **Done.**                                | a float run reports no int8; a known mixed config reports mixed; a planted mis-tag goes red                                                       |
-| S2  | Per-op precision descriptor in `infr_core::op_math` (activation rounding, weight operand, accumulator, stores, attention inputs, KV format) and the op index in the dispatch tag. **Done.** | a planted mis-tag goes red; the `untagged` lint covers the descriptor                                                                             |
-| S3  | CPU emulation per op in reference mode: f16 / bf16 operands, the exact GPU int8 quantizer, f16 Q, KV rounding before quantizing, attention S/P; replaces the thread-local `ActSim`          | emulation off is bit-identical to the reference; hand-computed roundings; GPU `quant_q8` codes, `dact` and `sact` equal the CPU emulation exactly |
-| S4  | CPU proving ground in CI: CPU production int8 against the reference emulating it, on a synthetic quantized model                                                                            | the distance falls by orders of magnitude; a planted bug today's derived bound misses goes red                                                    |
-| S5  | Per-op GPU gate: a kernel → descriptor table, each GPU kernel held near-ulp to its emulation on its own inputs, and a test that every kernel has a case; replaces the ad hoc host mirrors   | a kernel declared F32 that runs coopmat fails; a shader precision change without a descriptor change fails                                        |
-| S6  | Offset report per model, prompt (short and 16K), phase and data type, written to a generated file with its inputs recorded, and checked against per-data-type budgets                       | a test that the file matches its inputs; an offset over budget fails                                                                              |
-| S7  | Shadow whole-model gate: GPU against the emulated reference, bound = emulated noise floor × a fixed multiple, beside today's rows on every device; every failure filed as a ranked defect   | runs on the RX 7900 XTX, the Raphael iGPU (both drivers), the RX 9060 XT, the Xe1 and the MX550                                                   |
-| S8  | Known-defects list                                                                                                                                                                          | its staleness test                                                                                                                                |
-| S9  | Switch over: the new gate replaces `TABLE` and `DEEP_TABLE`; a model registry replaces "which rows exist"; docs rewritten; planted bugs re-run on each device and still red                 | the full gate, every planted bug red on every device                                                                                              |
+| #   | Slice                                                                                                                                                                                                                  | Verified by                                                                                                |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| S1  | Op-math report: every Vulkan dispatch tagged with the data type it computed in; per phase the tags, effective class and `mixed` flag. Report only. **Done.**                                                           | a float run reports no int8; a known mixed config reports mixed; a planted mis-tag goes red                |
+| S2  | Per-op precision descriptor in `infr_core::op_math` (activation rounding, weight operand, accumulator, stores, attention inputs, KV format) and the op index in the dispatch tag. **Done.**                            | a planted mis-tag goes red; the `untagged` lint covers the descriptor                                      |
+| S3  | CPU emulation per op in reference mode, in four slices (S3a to S3d, above): f16 / bf16 operands, the exact GPU int8 quantizer, f16 Q, KV rounding before quantizing, attention S/P; replaces the thread-local `ActSim` | per slice, above                                                                                           |
+| S4  | CPU proving ground in CI: CPU production int8 against the reference emulating it, on a synthetic quantized model                                                                                                       | the distance falls by orders of magnitude; a planted bug today's derived bound misses goes red             |
+| S5  | Per-op GPU gate: a kernel → descriptor table, each GPU kernel held near-ulp to its emulation on its own inputs, and a test that every kernel has a case; replaces the ad hoc host mirrors                              | a kernel declared F32 that runs coopmat fails; a shader precision change without a descriptor change fails |
+| S6  | Offset report per model, prompt (short and 16K), phase and data type, written to a generated file with its inputs recorded, and checked against per-data-type budgets                                                  | a test that the file matches its inputs; an offset over budget fails                                       |
+| S7  | Shadow whole-model gate: GPU against the emulated reference, bound = emulated noise floor × a fixed multiple, beside today's rows on every device; every failure filed as a ranked defect                              | runs on the RX 7900 XTX, the Raphael iGPU (both drivers), the RX 9060 XT, the Xe1 and the MX550            |
+| S8  | Known-defects list                                                                                                                                                                                                     | its staleness test                                                                                         |
+| S9  | Switch over: the new gate replaces `TABLE` and `DEEP_TABLE`; a model registry replaces "which rows exist"; docs rewritten; planted bugs re-run on each device and still red                                            | the full gate, every planted bug red on every device                                                       |
 
 S7 needs the other machines; the slices before it run here. Work that measures
 against tolerance and lands before S9 is judged by the shadow gate as well as

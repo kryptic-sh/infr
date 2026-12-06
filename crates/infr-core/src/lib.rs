@@ -10,6 +10,7 @@ pub mod budget;
 /// The layered `INFR_*` replacement: a typed, explicitly-passed [`config::Config`].
 pub mod config;
 pub mod decode_spec;
+pub mod emulate;
 pub mod error;
 pub mod exec;
 pub mod fusion;

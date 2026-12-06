@@ -316,12 +316,12 @@ pub(crate) const QUANT_Q8_BLOCKS_PER_WG: usize = 8;
 /// How far a block's largest activation must stand above every other one for `quant_q8.comp`'s
 /// `-DHI` build to carry it apart (the CPU's `HI_RATIO`, at one outlier per 32-element block).
 /// MIRRORS the shader's `QUANT_Q8_HI_RATIO`; `quant_q8_hi_ratio_matches_shader` fails on a drift.
-pub(crate) const QUANT_Q8_HI_RATIO: f32 = 16.0;
+pub(crate) const QUANT_Q8_HI_RATIO: f32 = infr_core::emulate::HI_RATIO;
 
 /// The second code of the two-code activations (`quant_q8.comp`'s `-DLO`) counts in steps of a
 /// block's `dact / QUANT_Q8_LO_DIV`; its consumers scale its term by the reciprocal. MIRRORS the
 /// shaders' `quant_lo.glsl`; `quant_q8_lo_div_matches_shader` fails on a drift.
-pub(crate) const QUANT_Q8_LO_DIV: f32 = 254.0;
+pub(crate) const QUANT_Q8_LO_DIV: f32 = infr_core::emulate::LO_DIV;
 
 /// A batched-MoE expert-GEMM kernel variant: `(kernel name, SPIR-V)`.
 type MmqKern = (&'static str, &'static [u32]);

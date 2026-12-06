@@ -1944,8 +1944,17 @@ int8-activation kernel was found.
   (`op_math::graph_id`, which hashes `Graph::mtp_verify` with the op kinds) and
   index, so an MTP verify forward's ops stay apart from the decode graph's, but
   the chunks of one prefill share a graph id on purpose (same ops, other
-  shapes), so this conflict stays. Emulating the chunk shapes is S3's call;
-  until then S3 refuses those runs, as the conflict record says.
+  shapes), so this conflict stays. S3 refuses those runs whole (decided
+  2026-12-06). **S2 follow-up, not scheduled:** key the report per forward as
+  well (a forward counter on each tag, kept only for the ops that conflict), so
+  a ub32 run's chunks can be emulated each with its own kernels; worth doing
+  when the ub32 configurations need an emulated reference.
+- **Where an attention kernel applies the softmax scale relative to its f16
+  score store is not in the descriptor.** `Precision::Attention { s: F16 }` says
+  the scores are stored in f16, not whether they are scaled before that store or
+  after it, and the emulation rounds a different value in each case. S2
+  follow-up, unless S3c needs it for the kernels it emulates; read each kernel
+  that stores f16 scores (`attn_qk`, `attn_qk_warp`) to settle it.
 - **What ran with the checks**, all on the RX 7900 XTX (AMD Windows driver): the
   three op-math gate tests (Qwen3-0.6B shipped and Float, gemma-3-1b Float,
   FloatNoCoopmat and `gemv.kq_fma`), `measure_op_math` over every configuration

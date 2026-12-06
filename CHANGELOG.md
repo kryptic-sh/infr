@@ -856,6 +856,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `op_math` object per configuration to `--json`. Report only: no bound, row or
   verdict changes.
 
+- **`infr_core::emulate`: the GPU's declared roundings on the host** (plan 23
+  S3a): `round` (to f16 or bf16, ties to even), `f16_ceil` and `f16_read_ceil`,
+  and `quantize`, each GPU int8 activation quantizer bit for bit — the 32-block
+  plain build (`quant_q8.comp`) with its f16 or, for the fused GEMV, f32 scale,
+  the outlier build (`-DHI`), the two-code build (`-DLO`) and the row build
+  (`quant_q8_row.comp`) — returning the codes, scales and sums each writes and
+  each block's f32 sum before it is stored (`Quantized`), and refusing a
+  quantizer no kernel runs (`Unsupported`). The Vulkan recorder's
+  `QUANT_Q8_HI_RATIO` and `QUANT_Q8_LO_DIV` now take their values from
+  `emulate::HI_RATIO` and `emulate::LO_DIV`. Nothing calls it yet; plan 23's
+  emulated reference is built on it.
+
 - **A deep-context tolerance check**: the `gpu_deep_tolerance_*` tests (ignored,
   opt-in, outside the GPU gate's `test(gpu_seam)` filter; select them with
   `-E 'test(gpu_deep_tolerance)'`) score Qwen3-0.6B, gemma-3-1b and Qwen3.5-0.8B

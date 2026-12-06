@@ -31,7 +31,7 @@
 
 // Cooperative-matrix FRAGMENT shape (the coopmat<> template dims), default 16x16x16 — the shape
 // every desktop RADV/NVIDIA device enumerates. -DCM_M=8 -DCM_N=8 (the `_cm8` builds, selected at
-// runtime only when the device enumerates 8x8x16 f16 AND INFR_CM_8X8=1 — Intel Arc/ANV XMX, which
+// runtime only when the device enumerates 8x8x16 f16 AND gemm.cm8=true — Intel Arc/ANV XMX, which
 // enumerates NO 16x16x16 f16 config) shrinks the A/B/acc fragments to 8x8x16; K stays 16 on both.
 // Everything downstream is derived: CMS_M/CMS_N (fragments per warp) = WM/CM_M and WN/CM_N, the
 // frag-granular LDS offsets/loop strides use CM_M/CM_N/CM_K, and the warptile constants

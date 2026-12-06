@@ -145,7 +145,6 @@ gated_rmsnorm = true
 coopmat = true
 f16 = true
 i8_dot = true
-coopmat_8x8 = false # Intel Arc XMX 8x8x16 opt-in
 force_wave64 = false # testing only: run the wave64 (AMD GCN) path on a wave32 device
 
 # GEMM / GEMV tiers.
@@ -350,6 +349,9 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # int8 cooperative-matrix Q8_0 prefill GEMM (native_gemm_i8cm_q8_0; needs
 # caps.i8_coopmat and a recognised accumulator layout). Default: false.
 # "gemm.i8_coopmat_q8" = false
+# 8x8x16 f16 cooperative-matrix tile and its native_gemm_warp _cm8 prefill GEMM
+# (Intel Arc / ANV XMX; no effect where 16x16x16 exists). Default: false.
+# "gemm.cm8" = false
 # Coopmat warp-GEMM tile selection (bm32/bm16 row cutoffs, BN=256 grid floor,
 # A_GLOBAL wide tile and direct-A f32 staging opt-ins).
 # "gemm_warp.bm32_max_m" = 24

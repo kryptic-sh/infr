@@ -523,4 +523,5 @@ concurrent reads).
 > (NVIDIA, Intel Arc) and Apple Metal are wanted — please open an issue with
 > your `infr bench` / `infr compare` output. Intel Arc testers: include one run
 > with `INFR_DEBUG_COOPMAT=1` (the enumerated/chosen coopmat shapes), then A/B
-> `INFR_CM_8X8=1` (opt-in 8x8x16 XMX prefill GEMM) against the default.
+> `INFR_TUNE=gemm.cm8=true` (opt-in 8x8x16 XMX prefill GEMM) against the
+> default.

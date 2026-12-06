@@ -3229,6 +3229,29 @@ fn gemm_and_gemv_params_default_to_todays_values_and_take_overrides() {
     assert!(t.mmv_prefill_int8(infr_core::DType::Q4K));
 }
 
+/// `gemm.cm8` is off on every fixture and `INFR_TUNE` sets it either way, and `Capabilities`
+/// reads the tile it selects as the `_cm8` tier alone: an 8x8x16 tile is `f16_coopmat_8x8()` and
+/// never the 16x16x16 kernel set (`f16_coopmat()`), and a 16x16x16 tile the reverse. Which tile a
+/// device gets is `caps::select_f16_coopmat_shape`'s, tested beside it.
+#[test]
+fn gemm_cm8_defaults_off_takes_overrides_and_its_tile_reads_as_the_cm8_tier_only() {
+    use infr_core::{Capabilities, COOPMAT_TILE_16, COOPMAT_TILE_8};
+    for (id, _) in fixtures() {
+        assert!(!fixture_tuning(&id).gemm_cm8, "{id}");
+    }
+    let arc = "intel-arc-a770-anv";
+    assert!(fixture_tuning_env(arc, &[("INFR_TUNE", "gemm.cm8=true")]).gemm_cm8);
+    assert!(!fixture_tuning_env(arc, &[("INFR_TUNE", "gemm.cm8=false")]).gemm_cm8);
+    let with_tile = |tile| Capabilities {
+        coopmat_f16: Some(tile),
+        ..Capabilities::default()
+    };
+    let cm8 = with_tile(COOPMAT_TILE_8);
+    assert!(cm8.f16_coopmat_8x8() && !cm8.f16_coopmat());
+    let full = with_tile(COOPMAT_TILE_16);
+    assert!(full.f16_coopmat() && !full.f16_coopmat_8x8());
+}
+
 /// `deltanet.prefill_mode` defaults to `seq` on every fixture and takes each of its spellings.
 #[test]
 fn deltanet_prefill_mode_defaults_to_seq_and_takes_overrides() {

@@ -280,8 +280,6 @@ cfg_struct! {
         /// `INFR_NO_COOPMAT` (inverted). ANDed with [`VulkanCfg::f16`] at the probe: with
         /// `INFR_NO_F16` set, coopmat is off regardless — preserve that AND.
         coopmat: bool = true,
-        /// `INFR_CM_8X8`: the 8x8x16 coopmat shape (Intel Arc XMX opt-in).
-        coopmat_8x8: bool = false,
         /// `INFR_F8_PREPACK`.
         f8_prepack: bool = false,
         /// `INFR_I8_ROW_SCALE`.

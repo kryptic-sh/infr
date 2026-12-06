@@ -86,6 +86,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `gemm.i8_coopmat_q8` (default `false`). Set
   `INFR_TUNE=gemm.i8_coopmat_q8=true` or the key under `[kernels.vulkan.tune]`
   instead.
+- **Removed `kernels.vulkan.coopmat_8x8` (`INFR_CM_8X8`)**: the 8x8x16 f16
+  cooperative-matrix tile and its `native_gemm_warp` `_cm8` prefill GEMM (Intel
+  Arc / ANV XMX) are the tuning parameter `gemm.cm8` (default `false`). Set
+  `INFR_TUNE=gemm.cm8=true` or the key under `[kernels.vulkan.tune]` instead.
+  The device probe now resolves the tuning set before it picks the f16 tile, so
+  a table row or a tuning file can set it too, and `infr tune show` notes why it
+  is off on a device where it cannot engage (one with the 16x16x16 tile, or no
+  usable 8x8x16 one). The default tile is unchanged on every device.
 - **`gemv_sg.{rows, min_out, max_out}` no longer govern the subgroup expert
   (id-indexed) decode GEMV**: it reads its own
   `gemv_id_sg.{rows, min_out, max_out}`, whose defaults equal the old shared

@@ -609,6 +609,11 @@ pub(crate) struct Tuning {
     /// `gemm.i8_coopmat_q8`: the int8 cooperative-matrix Q8_0 prefill GEMM
     /// (`native_gemm_i8cm_q8_0`).
     pub gemm_i8_coopmat_q8: bool,
+    /// `gemm.cm8`: the 8x8x16 f16 cooperative-matrix tile, and with it the `native_gemm_warp`
+    /// `_cm8` prefill GEMM, on a device whose only usable f16 tile it is (Intel Arc / ANV XMX).
+    /// The device probe reads it to pick the f16 tile, so the adapter sees it as
+    /// `caps.f16_coopmat_8x8()`; the probe turns it off where it cannot engage.
+    pub gemm_cm8: bool,
     /// `gemm.dp4a_kq`: the non-coopmat tier's K-quant prefill GEMMs take the register-blocked
     /// packed-int8-dot kernel (`native_gemm_dp4a_kq.comp`) where its shape contract holds,
     /// rather than the per-dtype `native_gemm_mmq_*` tile.

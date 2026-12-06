@@ -1138,7 +1138,7 @@ fn migrated_keys_are_exactly_the_landed_slices() {
     ];
 
     /// S5a — `infr-vulkan`'s CONSTRUCTION-time tier: everything `VulkanBackend::new_with` resolves
-    /// once, at device selection / capability probing / allocator setup. The six capability maskers
+    /// once, at device selection / capability probing / allocator setup. The capability maskers
     /// fold into the PROBE (they are NOT `Capabilities` fields and nothing downstream re-reads
     /// them), `device.subgroup_pref` (since removed: an alias of the `device.sg_pref` tuning
     /// parameter) + `device.submit_dispatches` are the last two of the five loud keys, and
@@ -1148,7 +1148,6 @@ fn migrated_keys_are_exactly_the_landed_slices() {
     /// from `Config` now, and the rest of the pager plumbing landed in S6; and the
     /// whole recorder/adapter/gemm hot-path tier, which is S5b.
     const S5A: &[&str] = &[
-        "INFR_CM_8X8",
         "INFR_DEBUG_COOPMAT",
         "INFR_DEV",
         "INFR_FORCE_WAVE64",
@@ -1485,6 +1484,17 @@ fn removed_i8_coopmat_and_mmv_fuse_quant_spellings_are_not_read() {
             ("kernels.vulkan.i8_coopmat", "true"),
             ("kernels.vulkan.mmv_fuse_quant", "true"),
         ],
+    );
+}
+
+/// The removed `kernels.vulkan.coopmat_8x8` and its `INFR_CM_8X8` (shipped since v0.1.0 and
+/// removed after v0.4.0; the tuning parameter `gemm.cm8` replaced them) are not read in any layer.
+/// Turns red if either reappears.
+#[test]
+fn removed_coopmat_8x8_spellings_are_not_read() {
+    assert_not_read(
+        &[("INFR_CM_8X8", "1")],
+        &[("kernels.vulkan.coopmat_8x8", "true")],
     );
 }
 

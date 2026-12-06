@@ -261,9 +261,9 @@ kernel **tier** override: the engine picks the best tier the device supports,
 and these exist to force one off when bisecting a correctness or perf problem.
 
 - **`[kernels.vulkan]`** (the biggest section): capability masks (`coopmat`,
-  `f16`, `i8_dot`, `coopmat_8x8`), the `force_wave64` testing knob (runs the
-  wave64 path that AMD GCN takes on a device that can pin 32), GEMM/GEMV tiers
-  (`gemm_warp`, `mmq`, `mmv`, `mrow`), and the plumbing switches (`push_desc`,
+  `f16`, `i8_dot`), the `force_wave64` testing knob (runs the wave64 path that
+  AMD GCN takes on a device that can pin 32), GEMM/GEMV tiers (`gemm_warp`,
+  `mmq`, `mmv`, `mrow`), and the plumbing switches (`push_desc`,
   `pipeline_cache_disk`, `no_replay`, `no_vram_guard`, the BDA chunk caps). Note
   `f16 = false` also disables coopmat regardless of `coopmat`, matching
   `INFR_NO_F16`'s effect today. The hardware-shaped numbers (split counts,
@@ -546,10 +546,17 @@ the 8-warp `BN=256` f16 projection GEMM (`gemm_proj_warp`) over the 64x64
 
 `gemm.i8_coopmat_q8` (default `false`) turns on the int8 cooperative-matrix Q8_0
 prefill GEMM (`native_gemm_i8cm_q8_0`) where `caps.i8_coopmat` holds and the
-accumulator-layout probe recognised the driver's layout. The 8x8
-cooperative-matrix shape (`kernels.vulkan.coopmat_8x8`, `INFR_CM_8X8`) stays a
-config switch: it picks the shape the device probe selects, before the tuning
-set is resolved from the device's facts.
+accumulator-layout probe recognised the driver's layout.
+
+`gemm.cm8` (default `false`) selects the 8x8x16 f16 cooperative-matrix tile, and
+with it the `native_gemm_warp` `_cm8` prefill GEMM, on a device whose only
+trusted f16 tile it is and that can pin a subgroup of 16 (Intel Arc / ANV XMX).
+The device probe reads it when it picks the f16 tile, after the tuning set is
+resolved; where the device has the 16x16x16 tile, or no usable 8x8x16 one, it
+changes nothing, and both its line in `infr tune show` and the startup log say
+why. Every other cooperative-matrix kernel is built only at 16x16x16 and stays
+on its non-coopmat fallback on an 8x8x16 device. Cooperative matrix on Intel
+pre-Xe2 is a documented regression in llama.cpp, so it stays off everywhere.
 
 `deltanet.prefill_mode` picks the DeltaNet kernels a batched (two or more rows)
 forward takes: `seq` (the default) the token-serial scan with the state in

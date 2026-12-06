@@ -1295,13 +1295,6 @@ per hardware rather than hardcoded to one device class.
   clustered reduction, so tolerance rows instead) and choosing the width from
   the workgroup count (the B7 "(b)" lever); the probe found narrow widths win
   only at 512–1024 workgroups and lose at 2048.
-- **`gemm.cm8`** — not exposed (2026-12-06): `kernels.vulkan.coopmat_8x8`
-  (`INFR_CM_8X8`) feeds `caps::select_coopmat_shape` in the device probe, which
-  builds the `Capabilities` the tuning set is resolved from, so a tuning
-  parameter cannot reach it without a second resolve. Exposing it means moving
-  the shape pick after `tuning::resolve`, or resolving the f16 coopmat shape
-  from a tuning fact; the hardcoded arch trust (`caps::select_coopmat_shape`'s
-  `trusted` filter) is unchanged either way.
 - **`deltanet_seq.ncol` is `fixed` at 2** (2026-12-06; considered for slice 3b
   and declined there: it needs a new kernel, not a shape exposure, so it is its
   own item, not part of slice 3): only the `NCOL = 2` build exists. Making it
@@ -1313,6 +1306,15 @@ per hardware rather than hardcoded to one device class.
 
 **Low priority & doc drift:**
 
+- **The probe's other post-resolve resets are inline** (2026-12-06):
+  `VulkanBackend::new_with` switches `attn_flash.sg_rows`, `attn_flash.coopmat2`
+  and `gemm_f8cm.coopmat2` off with a tuning-report note where the device cannot
+  run them, each as an inline `if` that no unit test reaches. `gemm.cm8`'s reset
+  was moved into `caps::settle_gemm_cm8` and tested; that helper does not fit
+  the others (their conditions read the coopmat2 gate, the fp8 tier or the
+  subgroup operations, not the f16 tile), so they were left as they are. Moving
+  them means one small pure `caps` helper each (or one shared "refuse with
+  reason" shape), each with a test that fails without it.
 - **`attn_flash_reg.force_br64`** — not exposed (2026-12-06): the register-O
   flash prefill (`Recorder::attention_prefill_flash_reg`, tile picked by
   `flash_reg_br`) has no production caller; only the recorder's GPU tests run
@@ -8235,7 +8237,7 @@ over the enumerated coopmat shape list. Both rules are transcriptions of
 llama.cpp's `ggml_vk_khr_cooperative_matrix_support` / `get_device_architecture`
 (read at pin 030ebb5): AMD proprietary + AMDVLK are believed only on RDNA3+, and
 Intel pre-Xe2 loses the 16x16x16 tier while keeping the 8x8x16 tile that already
-sits behind `INFR_CM_8X8=1`.
+sits behind `gemm.cm8=true`.
 
 **What is actually verified:** only the RADV/RDNA3 arm, on this box — the banner
 now prints `AmdRdna3/MESA_RADV` and every coopmat tier stayed live
@@ -12802,7 +12804,7 @@ at the arena slot's address. What that slice did not do:
   `print_stats_if_enabled`; crediting hits per replay would need a counter-only
   entry point on `infr_core::pager::Pager`, not built.
 - **Streamed quantised Linears skip four opt-in tiers.** `quant_linear` runs a
-  streamed slot past the `_cm8` warptile (`INFR_CM_8X8`), the fp8 coopmat GEMM
+  streamed slot past the `_cm8` warptile (`gemm.cm8`), the fp8 coopmat GEMM
   (`gemm_f8cm.enabled`), the int8 Q8_0 coopmat GEMM (`gemm.i8_coopmat_q8`) and
   the bf16 coopmat GEMM (`gemm_bf16cm.enabled`), because their dispatches bind
   the resident weight buffer, and takes the next tier down instead. With one of

@@ -7399,7 +7399,7 @@ fn quant_linear(
     // on `rows`, so they are a drop-in, just without any weight-reuse-across-rows win).
     // Bit-identical to before when caps are all true.
     // ── 8x8x16 coopmat prefill GEMM tier (Intel Arc/ANV XMX; `caps.f16_coopmat_8x8()` is
-    // Some only when the device enumerates the 8x8x16 f16 shape AND `INFR_CM_8X8=1` —
+    // true only when the device enumerates the 8x8x16 f16 shape AND `gemm.cm8` is on —
     // NEVER on RADV, which enumerates 16x16x16 and keeps the full tier below untouched).
     // Only `native_gemm_warp`'s `_cm8` builds exist at this shape: one fixed
     // NARROW_N+BM32 tile (BN=128, BK=64 → n%128, k%64) over the hot k-quants + Q8_0.
@@ -7419,7 +7419,7 @@ fn quant_linear(
     // packed int8 dot, and prefill GEMMs previously fell all the way to the per-row
     // scalar GEMVs (the field-measured 10-30x prefill gap; decode was already at parity).
     // This tier remains the Arc DEFAULT; the opt-in `cm8_ok` XMX tier above takes only
-    // the Linears it covers, and only under INFR_CM_8X8=1.
+    // the Linears it covers, and only under `gemm.cm8`.
     // Three arms (`nc_gemm_choice`), same padded-dst convention as `is_gemm`:
     //  • `NcGemm::KqFma`: the tuning parameter `gemm.kq_fma` (off unless set; see its rule)
     //    and a Q4_0/Q4_K/Q6_K weight whose plan fits the device (`kq_fma_plan`) → the fp32

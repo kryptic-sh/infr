@@ -21,11 +21,11 @@ use ash::vk;
 ///
 /// 1. [`COOPMAT_TILE_16`] (16x16x16) — the shape EVERY production coopmat shader is built for; a
 ///    device that enumerates it (RADV/RDNA3+, NVIDIA, and reportedly some Battlemage drivers)
-///    always gets it, regardless of `allow_8x8x16` — the env knob must never move a device off the
+///    always gets it, regardless of `allow_8x8x16` — the opt-in must never move a device off the
 ///    proven kernel set.
 /// 2. [`COOPMAT_TILE_8`] (8x8x16, Intel Arc/ANV XMX) — only when `allow_8x8x16` (the
-///    `INFR_CM_8X8=1` opt-in; only `native_gemm_warp`'s `_cm8` builds exist at this shape, and
-///    Alchemist coopmat is a llama.cpp-documented regression, so it stays default-OFF).
+///    `gemm.cm8` tuning parameter for f16; only `native_gemm_warp`'s `_cm8` builds exist at this
+///    shape, and Alchemist coopmat is a llama.cpp-documented regression, so it stays default-OFF).
 /// 3. `None` — no shape any kernel here is built for; the non-coopmat tiers take over.
 ///
 /// Pure function of the enumerated list + the opt-in flag (no env reads) so the selection is
@@ -44,6 +44,49 @@ pub(crate) fn select_coopmat_shape(
         has_8x8x16 |= s == COOPMAT_TILE_8;
     }
     (allow_8x8x16 && has_8x8x16).then_some(COOPMAT_TILE_8)
+}
+
+/// The f16 cooperative-matrix tile the device runs: [`select_coopmat_shape`] over the trusted f16
+/// shapes with `gemm_cm8` (the `gemm.cm8` tuning parameter) as its 8x8x16 opt-in, `None` unless
+/// the tier is `usable` (f16 and coopmat not masked off, not wave64), and [`COOPMAT_TILE_8`] only
+/// where the device `pins_16`: the `_cm8` builds run 128 threads as 8 warps of 16 lanes
+/// (XMX/DPAS is SIMD16-native) and reuse the kernel's 8-warp index math.
+///
+/// The probe calls it twice: once with `gemm_cm8 = false` for the tuning facts (`matrix_units`,
+/// which only a 16x16x16 tile sets, so the opt-in cannot move it), then with the resolved
+/// parameter for the tile the device is created with.
+pub(crate) fn select_f16_coopmat_shape(
+    trusted_f16_shapes: impl IntoIterator<Item = (u32, u32, u32)>,
+    gemm_cm8: bool,
+    usable: bool,
+    pins_16: bool,
+) -> Option<(u32, u32, u32)> {
+    select_coopmat_shape(trusted_f16_shapes, gemm_cm8)
+        .filter(|_| usable)
+        .filter(|&s| s != COOPMAT_TILE_8 || pins_16)
+}
+
+/// Settle the resolved `gemm.cm8` against the f16 tile the device was given
+/// ([`select_f16_coopmat_shape`]): `Ok(true)` when it engaged (the tile is [`COOPMAT_TILE_8`]),
+/// `Ok(false)` when it was not asked for. Asked for and not engaged, it is switched off and
+/// `Err` says why, for the tuning report's note and the startup log.
+pub(crate) fn settle_gemm_cm8(
+    gemm_cm8: &mut bool,
+    f16_tile: Option<(u32, u32, u32)>,
+) -> Result<bool, &'static str> {
+    if !*gemm_cm8 {
+        return Ok(false);
+    }
+    if f16_tile == Some(COOPMAT_TILE_8) {
+        return Ok(true);
+    }
+    *gemm_cm8 = false;
+    Err(if f16_tile.is_some() {
+        "off: the device provides the default 16x16x16 f16 coopmat tile"
+    } else {
+        "off: the device has no usable 8x8x16 f16 coopmat tile (none trusted, no pinnable \
+         subgroup of 16, or coopmat masked off)"
+    })
 }
 
 /// Extension-added `VkComponentTypeKHR` raw values (ash 0.38 predates these variants, so match by
@@ -451,8 +494,8 @@ pub(crate) enum CoopmatTrust {
     /// two cases below.
     Enumerated,
     /// The 16x16x16 tier is refused; only [`COOPMAT_TILE_8`] may be selected, and that shape
-    /// already requires the default-off `INFR_CM_8X8=1` opt-in whose own documentation carries this
-    /// hardware's regression warning. Intel pre-Xe2 discrete (Arc A770 and friends).
+    /// already requires the default-off `gemm.cm8` tuning parameter whose own documentation carries
+    /// this hardware's regression warning. Intel pre-Xe2 discrete (Arc A770 and friends).
     Tile8Only(&'static str),
     /// Refuse cooperative matrix outright: this driver reports the unit on hardware that does not
     /// have it.
@@ -499,7 +542,7 @@ pub(crate) fn coopmat_trust(p: &DeviceProbe, arch: DeviceArch) -> CoopmatTrust {
                     "Intel pre-Xe2: cooperative matrix is a documented performance regression on \
                      this generation (llama.cpp allows it only on Xe2+, or an integrated Xe1 on \
                      the Windows proprietary driver), so only the 8x8x16 tile stays reachable and \
-                     only under INFR_CM_8X8=1",
+                     only under gemm.cm8=true",
                 )
             }
         }
@@ -1129,6 +1172,63 @@ mod tests {
         assert_eq!(select_coopmat_shape([], false), None);
         assert_eq!(select_coopmat_shape([], true), None);
         assert_eq!(select_coopmat_shape([(32, 32, 16)], true), None);
+    }
+
+    #[test]
+    fn gemm_cm8_selects_the_8x8_tile_only_on_an_8x8_only_device_that_pins_16() {
+        let t16 = COOPMAT_TILE_16;
+        let t8 = COOPMAT_TILE_8;
+        // Arc A770 (ANV) enumerates 8x8x16 only, and its trust keeps only that tile.
+        let trust = trust_of(&arc_a770_anv());
+        let anv = || {
+            [t8].into_iter()
+                .filter(move |&s| coopmat_shape_trusted(trust, s))
+        };
+        assert_eq!(select_f16_coopmat_shape(anv(), true, true, true), Some(t8));
+        assert_eq!(select_f16_coopmat_shape(anv(), false, true, true), None);
+        // The `_cm8` builds need a pinnable subgroup of 16, and a masked tier stays dark.
+        assert_eq!(select_f16_coopmat_shape(anv(), true, true, false), None);
+        assert_eq!(select_f16_coopmat_shape(anv(), true, false, true), None);
+        // A 16x16x16 device keeps the production tile whatever the parameter says.
+        for shapes in [vec![t16], vec![t8, t16], vec![t16, t8]] {
+            for cm8 in [false, true] {
+                assert_eq!(
+                    select_f16_coopmat_shape(shapes.clone(), cm8, true, true),
+                    Some(t16),
+                    "{shapes:?} cm8={cm8}"
+                );
+                assert_eq!(
+                    select_f16_coopmat_shape(shapes.clone(), cm8, true, false),
+                    Some(t16),
+                    "{shapes:?} cm8={cm8}, no pin of 16"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gemm_cm8_stays_on_only_where_it_engaged_and_says_why_otherwise() {
+        let settle = |on: bool, tile| {
+            let mut flag = on;
+            let out = settle_gemm_cm8(&mut flag, tile);
+            (flag, out)
+        };
+        // Not asked for: nothing to settle, whatever the tile.
+        for tile in [None, Some(COOPMAT_TILE_8), Some(COOPMAT_TILE_16)] {
+            assert_eq!(settle(false, tile), (false, Ok(false)), "{tile:?}");
+        }
+        // Asked for on the 8x8x16 tile: it engaged and stays on.
+        assert_eq!(settle(true, Some(COOPMAT_TILE_8)), (true, Ok(true)));
+        // Asked for where it cannot act: switched off, with the reason for the report.
+        let (flag, out) = settle(true, Some(COOPMAT_TILE_16));
+        assert!(!flag);
+        assert!(out.is_err_and(|why| why.contains("16x16x16")), "{out:?}");
+        let (flag, out) = settle(true, None);
+        assert!(!flag);
+        assert!(
+            out.is_err_and(|why| why.contains("no usable 8x8x16")),
+            "{out:?}"
+        );
     }
 
     // ── architecture bucketing ──────────────────────────────────────────────────────────────────

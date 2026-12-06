@@ -210,7 +210,7 @@ and keeps the chunked per-row GEMV for a weight past the u32 addressing cap
 GEMM, which splits it (`dispatch_wide`, since plan 13 S9). A resident weight
 takes that GEMV too at up to the multi-row band's 16 rows, where the multi-row
 GEMVs, which are not chunked, used to take a breaching weight; past 16 rows the
-resident Linear still fails loudly, as before. With `INFR_CM_8X8`,
+resident Linear still fails loudly, as before. With `gemm.cm8`,
 `gemm_f8cm.enabled`, `gemm.i8_coopmat_q8` or `gemm_bf16cm.enabled` set, a
 streamed Linear takes the next tier down from its resident twin, so the
 bit-identity below holds on the default configuration only. The

@@ -52,9 +52,11 @@ profiling to confirm is marked **Needs measurement**.
 
 **What happens:** Intel Arc A770 (Mesa ANV) enumerates f16 cooperative matrix
 ONLY at the 8×8×16 shape — not the production 16×16×16. The
-`select_coopmat_shape` preference ladder returns `None` for 8×8×16 unless
-`INFR_CM_8X8=1` is set. Without it, `caps.f16_coopmat()` is `false`, and the
-adapter routes ALL prefill GEMMs through the non-coopmat tier:
+`select_coopmat_shape` preference ladder returns `None` for 8×8×16 unless the
+tuning parameter `gemm.cm8` is on. `caps.f16_coopmat()` (the 16x16x16 kernel
+set) is `false` there either way, and without `gemm.cm8` so is
+`caps.f16_coopmat_8x8()`, so the adapter routes ALL prefill GEMMs through the
+non-coopmat tier:
 
 - `nc_mmq`: dp4a `matmul_mmq` for quantized weights (k-quants, Q8_0)
 - `nc_fma`: shared-memory fma `matmul_fma` for f16/bf16/f32 weights — no
@@ -68,30 +70,31 @@ closed that gap vs scalar, but the XMX coopmat path (`native_gemm_warp`'s `_cm8`
 builds) is the actual Intel tensor-core path and remains **opt-in only**.
 
 **Why the path is hot:** Every prefill forward on Intel Arc. A user running a
-Qwen3-8B prefill on an A770 without `INFR_CM_8X8=1` pays the dp4a/fma GEMM cost
+Qwen3-8B prefill on an A770 without `gemm.cm8=true` pays the dp4a/fma GEMM cost
 instead of XMX tensor cores. The gap between nc_mmq and cm8 warp GEMM on Intel
 hardware has never been measured in infr — the opt-in gating prevents it.
 
 **Why it's gated:** The comment references "Alchemist coopmat is a
-llama.cpp-documented regression" (adapter.rs:3501). However, Mesa ANV merged
+llama.cpp-documented regression" (`caps::select_coopmat_shape`'s doc;
+`caps::coopmat_trust` carries the llama.cpp rule). However, Mesa ANV merged
 `VK_KHR_cooperative_matrix` support in Mesa 24.0 (Q1 2024; see
 [Phoronix](https://www.phoronix.com/news/Intel-ANV-Cooperative-Matrix)). The
 regression may be stale — re-measuring on current Mesa ANV (≥24.2, which this
 project's minimum Mesa recommends) could flip this to default-on.
 
-**Fix:** Measure `INFR_CM_8X8=1` on Intel Arc A770 with Mesa ≥24.2:
+**Fix:** Measure `gemm.cm8=true` on Intel Arc A770 with Mesa ≥24.2:
 
 ```bash
-INFR_CM_8X8=1 infr bench model.gguf -p 512 -n 0 -r 3
+INFR_TUNE=gemm.cm8=true infr bench model.gguf -p 512 -n 0 -r 3
 ```
 
 If pp512 throughput beats the nc_mmq default by a measurable margin AND the
 parity suites pass (`cargo test -p infr-vulkan --release -- --ignored` for
-GPU-gated tests), change the default: remove the opt-in gate for Intel when Mesa
-version ≥ the known-good release, or promote it to default-on with an
-`INFR_NO_CM_8X8` escape. The `native_gemm_warp_cm8_build_spv` function already
-gates on `n%128 && k%64` — shapes it can't cover fall to nc_mmq/nc_fma
-unaffected, so turning it on is additive, not a wholesale switch.
+GPU-gated tests), turn it on with a `table.toml` row for the Intel classes and
+driver versions it was measured on (`gemm.cm8=false` stays the escape). The
+`native_gemm_warp_cm8_build_spv` function already gates on `n%128 && k%64` —
+shapes it can't cover fall to nc_mmq/nc_fma unaffected, so turning it on is
+additive, not a wholesale switch.
 
 **Risk:** If the original llama.cpp regression still reproduces on current Mesa,
 the opt-in stays. The investigation cost is one A770 benchmark session.
@@ -204,9 +207,10 @@ for hd≤512. There is no bm=64 build — unlike the coopmat flash-warp kernel,
 which has both bm=64 and bm=32 variants.
 
 This means even if Intel Arc had ≥64 KB shared memory (it has 64 KB on
-Alchemist, like RADV), the nc*fa kernel cannot use a larger tile. The coopmat
-flash-warp kernel \_could* use bm=64 on Intel — but only under `INFR_CM_8X8=1`,
-which also gates the GEMM tier.
+Alchemist, like RADV), the `nc_fa` kernel cannot use a larger tile. The coopmat
+flash-warp kernel has a bm=64 build, but it is built only at the 16x16x16 tile,
+so it never runs on an 8x8x16-only Arc: `gemm.cm8=true` reaches only the
+`native_gemm_warp` `_cm8` GEMM, and attention stays on `nc_fa` there.
 
 **Fix:** If Intel cm8 coopmat stays opt-in (finding #1), adding a bm=64 build of
 `attn_nc_fa` (gated on `max_shared_memory >= 64*FLASH_SHARED_PER_ROW`) would let
@@ -355,7 +359,7 @@ All four are overrideable via `INFR_SG`, `INFR_MMV_MW`, `INFR_MMV_MW_WARPS`.
 
 **Needs measurement (cannot settle without profiling):**
 
-1. Intel Arc `INFR_CM_8X8=1` vs nc_mmq prefill throughput (finding #1).
+1. Intel Arc `gemm.cm8=true` vs nc_mmq prefill throughput (finding #1).
 2. NVIDIA flash attention bm=32 vs theoretical bm=64 wall-time share (finding
    #3).
 3. Impact of unifying decode int8 dtype defaults on Intel (Q3_K loss,
@@ -416,7 +420,7 @@ All four are overrideable via `INFR_SG`, `INFR_MMV_MW`, `INFR_MMV_MW_WARPS`.
 
 **Highest ROI, ready to act:**
 
-1. **Measure Intel Arc `INFR_CM_8X8=1` on current Mesa ANV.** If the
+1. **Measure Intel Arc `gemm.cm8=true` on current Mesa ANV.** If the
    llama.cpp-documented regression is fixed in Mesa ≥24.2, flipping this to
    default-on gives Intel Arc users the XMX tensor-core GEMM path — the single
    largest lever for Intel prefill throughput.

@@ -403,13 +403,14 @@ for anything v0.3.0 shipped. In order:
 | S13g | Attention: `attn_flash.warp`/`stage`/`dequant`/`kv_bda`, `attn_pv.qk_warp`/`warp`, `attn_split.mrows` with its thresholds, `decode_spec`, `hd_spec`, `kv_inline`, `mla.sg` (tolerance, not bit-identical). **Partly done:** `attn_flash.{warp, stage, dequant, kv_bda}`, `attn_nonfa.{qk_warp, pv_warp}`, `mla.sg_enabled`, `attn_mrows.mode` and `attn_decode.enabled` replace their switches; `hd_spec` and `kv_inline` are open                                                                            |
 | S13h | **Done.** DeltaNet: one `deltanet.prefill_mode` (`seq`, `chunked_split`, `chunked`, `serial`) replaces `dn_chunk_scan`, `dn_chunk` and `dn_split` and their variables; the old `dn_chunk_scan` polarity no longer has a spelling                                                                                                                                                                                                                                                                              |
 | S13i | Fold `device.submit_dispatches` into `submit.initial_dispatches`, once a `0` kill switch is shown to be expressible                                                                                                                                                                                                                                                                                                                                                                                           |
-| S13j | The f32 GEMV switches and the default-off coopmat opt-ins. **Partly done:** `gemm_bf16cm.enabled`, `gemm_f8cm.enabled` and `gemm.i8_coopmat_q8` replace their `kernels.vulkan` switches; `coopmat_8x8` stays a config switch (it picks the shape the device probe selects, before tuning resolves). The f32 GEMV switches are open                                                                                                                                                                            |
+| S13j | The f32 GEMV switches and the default-off coopmat opt-ins. **Partly done:** `gemm_bf16cm.enabled`, `gemm_f8cm.enabled` and `gemm.i8_coopmat_q8` replace their `kernels.vulkan` switches and `gemm.cm8` replaces `kernels.vulkan.coopmat_8x8` (the device probe picks the f16 tile after the tuning set resolves). The f32 GEMV switches are open                                                                                                                                                              |
 
-Stay config, not tuning: the device masks applied before tuning resolves
-(`coopmat`, `f16`, `i8_dot`, `force_wave64`, `push_desc`), graph switches read
-across backends (`no_replay`, `gpu_pos`, `fuse_add`, `qkv_fuse`,
-`gated_rmsnorm`, `spec.*`), the Metal and CPU switches (no tuning layer there),
-and paths, budgets, profiling, debug and serving.
+Stay config, not tuning: the device masks applied in the probe (`coopmat`, `f16`
+and `force_wave64` reach the tuning facts; `i8_dot` gates the int8 dot kernels
+and `push_desc` how dispatches bind their buffers, and tuning reads neither),
+graph switches read across backends (`no_replay`, `gpu_pos`, `fuse_add`,
+`qkv_fuse`, `gated_rmsnorm`, `spec.*`), the Metal and CPU switches (no tuning
+layer there), and paths, budgets, profiling, debug and serving.
 
 **S9 protocol.** Quiet machine: run the baseline five times interleaved first
 and abort if its spread exceeds 3%. Warm pipeline cache; discard the first

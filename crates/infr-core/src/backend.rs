@@ -35,7 +35,7 @@ pub fn check_copy_bytes(bytes: usize, src_len: usize) -> Result<()> {
 pub const COOPMAT_TILE_16: (u32, u32, u32) = (16, 16, 16);
 /// The 8x8x16 (M,N,K) tile Intel Arc (Mesa ANV, XMX) enumerates for f16 — the ONLY non-16x16x16
 /// shape any kernel here is built for, and only `native_gemm_warp`'s `_cm8` variants at that
-/// (opt-in via `INFR_CM_8X8=1`; see the Vulkan backend's shape selection).
+/// (opt-in via the Vulkan tuning parameter `gemm.cm8`; see the Vulkan backend's shape selection).
 pub const COOPMAT_TILE_8: (u32, u32, u32) = (8, 8, 16);
 
 /// Device capabilities the graph compiler queries to pick fast vs fallback kernels.
@@ -62,11 +62,11 @@ pub struct Capabilities {
     /// The (M,N,K) tile the cooperative-matrix unit accepts for f16 components (f16×f16→f16/f32),
     /// picked from the device's enumerated config list by preference order: [`COOPMAT_TILE_16`]
     /// first (the production shape every coopmat shader is built for), then [`COOPMAT_TILE_8`]
-    /// (Intel Arc XMX — only honored when the `INFR_CM_8X8=1` opt-in is set, since only the
-    /// `native_gemm_warp` `_cm8` builds exist at that shape). `None` = no usable f16 coopmat
-    /// (route to the non-coopmat tiers). Call sites that mean "the full 16x16x16 kernel set is
-    /// live" use the [`f16_coopmat`](Self::f16_coopmat) accessor, which is EXACTLY the pre-shape-
-    /// table boolean.
+    /// (Intel Arc XMX — only honored when the Vulkan tuning parameter `gemm.cm8` is on, since
+    /// only the `native_gemm_warp` `_cm8` builds exist at that shape). `None` = no usable f16
+    /// coopmat (route to the non-coopmat tiers). Call sites that mean "the full 16x16x16 kernel
+    /// set is live" use the [`f16_coopmat`](Self::f16_coopmat) accessor, which is EXACTLY the
+    /// pre-shape-table boolean.
     pub coopmat_f16: Option<(u32, u32, u32)>,
     /// f8 (== fp8, E4M3/E5M2) storage/convert support (`VK_EXT_shader_float8`-class). infr has no
     /// scalar f8 math path today; this exists for symmetry / future use. False on RDNA3.
@@ -379,7 +379,7 @@ impl Capabilities {
     pub fn f16_coopmat(&self) -> bool {
         self.coopmat_f16 == Some(COOPMAT_TILE_16)
     }
-    /// The 8x8x16 f16 tile was selected (Intel Arc XMX under `INFR_CM_8X8=1`) — gates ONLY the
+    /// The 8x8x16 f16 tile was selected (Intel Arc XMX under `gemm.cm8`) — gates ONLY the
     /// `native_gemm_warp` `_cm8` builds; every other coopmat family has no kernel at this shape.
     pub fn f16_coopmat_8x8(&self) -> bool {
         self.coopmat_f16 == Some(COOPMAT_TILE_8)

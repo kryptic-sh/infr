@@ -156,7 +156,6 @@ knobs! {
 
     // ── kernels.vulkan — coopmat / capability masking ────────────────────────
     "INFR_NO_COOPMAT"   => "kernels.vulkan.coopmat",      PresenceInv, Ignored, "1", migrated;
-    "INFR_CM_8X8"       => "kernels.vulkan.coopmat_8x8",  Presence,    Ignored, "1", migrated;
     "INFR_F8_PREPACK"   => "kernels.vulkan.f8_prepack",   Presence,    Ignored, "1", migrated;
     "INFR_I8_ROW_SCALE" => "kernels.vulkan.i8_row_scale", Presence,    Ignored, "1", migrated;
     "INFR_NO_F16"       => "kernels.vulkan.f16",          PresenceInv, Ignored, "1", migrated;
@@ -409,6 +408,11 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
 ///   `kernels.vulkan.mrows_attn`, replaced by `attn_mrows.mode`. The only reference left is
 ///   `config::tests::removed_attn_decode_and_mrows_spellings_are_not_read`, which holds them
 ///   unread. Do not add them to `Config`.
+/// - `INFR_CM_8X8` — DEAD, shipped since v0.1.0 and removed after v0.4.0: the opt-in of the
+///   8x8x16 f16 cooperative-matrix tile (Intel Arc XMX), removed with
+///   `kernels.vulkan.coopmat_8x8`; the Vulkan tuning parameter `gemm.cm8` replaced it. The only
+///   reference left is `config::tests::removed_coopmat_8x8_spellings_are_not_read`, which holds
+///   both unread. Do not add either to `Config`.
 pub const NOT_KNOBS: &[&str] = &[
     "INFR_TP",
     "INFR_EP",
@@ -460,4 +464,5 @@ pub const NOT_KNOBS: &[&str] = &[
     "INFR_NO_ATTN_DECODE",
     "INFR_NO_MROWS_ATTN",
     "INFR_MROWS_ATTN",
+    "INFR_CM_8X8",
 ];

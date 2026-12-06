@@ -1897,6 +1897,23 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "gemm",
+        name: "cm8",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the 8x8x16 f16 cooperative-matrix tile and its native_gemm_warp _cm8 prefill GEMM \
+              on a device whose only trusted f16 tile it is and that can pin a subgroup of 16 \
+              (Intel Arc / ANV XMX); no effect where 16x16x16 is available. Every other \
+              coopmat kernel stays on its non-coopmat fallback there",
+        rule: "false everywhere: cooperative matrix on Intel pre-Xe2 is a documented regression \
+               (llama.cpp); a table row turns it on for a class where the _cm8 tier is measured \
+               to beat the non-coopmat GEMMs",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemm_cm8),
+        set: |t, _, v| t.gemm_cm8 = v.flag(),
+    },
+    Param {
+        family: "gemm",
         name: "mmq_lo",
         kind: Kind::Variant,
         ty: Ty::Bool,

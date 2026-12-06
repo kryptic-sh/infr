@@ -813,7 +813,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Linears mixed classes. The Vulkan backend marks each dispatch where it chooses
   the kernel, with its data type or as doing no arithmetic, and reports a
   dispatch carrying neither as untagged rather than as one without arithmetic.
-  New: `infr_core::op_math`, `VulkanBackend::record_op_math` and
+  Each kernel of arithmetic declares its full precision
+  (`infr_core::op_math::Precision`: what its activations were rounded to, with
+  the int8 quantizer's block, variant, scale type and rounding; what its weights
+  became; its accumulator; attention's Q, its K and V reads and whether it
+  stores scores or probabilities in f16), each dispatch that only rounds what it
+  writes declares that rounding (`Rounds`: a quantize, an f16 store, a KV store
+  or dequantize), and every tag carries its graph (`op_math::graph_id`), the op
+  index in it and, in a routed-expert FFN, the part of the op (`Part`). The
+  report keeps each op's precisions by graph and index (`PhaseMath::ops`), an op
+  whose kernels declared two precisions in one run as a conflict, and a dispatch
+  whose declared precision disagrees with what wrote the buffers it read as
+  inconsistent (an int8 GEMM declared with another quantizer than wrote its
+  input, say); `infr tune check` adds both to its line and its `--json`. Metal
+  records none (`op_math` stays `None` on a Metal run). New:
+  `infr_core::op_math`, `VulkanBackend::record_op_math` and
   `VulkanBackend::op_math`, and `Backend::op_phase` (a provided method, a no-op
   by default), which the runner calls before the batched prefill and before the
   per-token forwards. The gate logs each run's report, and `infr tune check`

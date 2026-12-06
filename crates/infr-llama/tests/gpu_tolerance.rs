@@ -603,13 +603,19 @@ fn int8_math(phase: &infr_core::op_math::PhaseMath) -> bool {
 }
 
 /// Every dispatch of `report`'s Linear and attention ops was either tagged with a data type or
-/// marked as doing no arithmetic, every such op had a tagged dispatch, and both phases ran
-/// Linears and attention: a report with a phase missing says nothing of it.
+/// marked as doing no arithmetic, every such op had a tagged dispatch, every tagged dispatch's
+/// declared precision agreed with what wrote its inputs, and both phases ran Linears and
+/// attention: a report with a phase missing says nothing of it.
 fn assert_op_math_complete(what: &str, report: &infr_core::op_math::OpMathReport) {
     let untagged: Vec<_> = report.untagged().collect();
     assert!(
         untagged.is_empty(),
         "{what}: ops ran a kernel that carried no data type: {untagged:?}"
+    );
+    let inconsistent: Vec<_> = report.inconsistent().collect();
+    assert!(
+        inconsistent.is_empty(),
+        "{what}: declared precisions disagree with their inputs: {inconsistent:#?}"
     );
     for (phase, p) in [("prefill", &report.prefill), ("decode", &report.decode)] {
         assert!(

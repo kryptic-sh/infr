@@ -1,40 +1,63 @@
-//! The recording side of the op-math report ([`infr_core::op_math`]): which data type each
-//! dispatch computed in.
+//! The recording side of the op-math report ([`infr_core::op_math`]): the precision each
+//! dispatch computed in, and what each dispatch rounded into the buffers it wrote.
 //!
-//! The adapter opens an op before lowering it ([`OpMathLog::begin_op`]), giving the op's role
-//! and the KV formats it touches. Every recorder dispatch is marked as its kernel is chosen:
-//! one doing matrix or attention arithmetic with the data type it computes in
-//! ([`crate::recorder::Recorder::math`]), any other as neutral
-//! ([`crate::recorder::Recorder::neutral`]: an activation quantize, a split-K reduce, a softmax
-//! combine, a router's top-k). The recorder's dispatch chokepoint then files each dispatch of the
-//! open op under the phase the runner last marked. A dispatch of a Linear or attention op that
-//! carried neither mark is kept as [`Untagged`], as is such an op none of whose dispatches
-//! carried a data type, so a kernel added without its mark shows, also beside tagged ones.
+//! The adapter opens an op before lowering it ([`OpMathLog::begin_op`]), giving the op's index
+//! in its graph, its role and the KV formats it touches, and names the part of a routed-expert
+//! FFN it is lowering ([`crate::recorder::Recorder::op_part`]). Every recorder dispatch is
+//! marked as its kernel is chosen: one doing matrix or attention arithmetic with the
+//! [`Precision`] it computes in ([`crate::recorder::Recorder::math`]), one that does none but
+//! rounds what it writes with that rounding ([`crate::recorder::Recorder::rounds`]: an activation
+//! quantize, an f16 store, a KV store or dequantize, the f16 probabilities), any other as neutral
+//! ([`crate::recorder::Recorder::neutral`]: a split-K reduce, a softmax combine, a router's
+//! top-k). The recorder's dispatch chokepoint then files each dispatch of the open op under the
+//! phase the runner last marked. A dispatch of a Linear or attention op that carried no mark is
+//! kept as [`Untagged`], as is such an op none of whose dispatches carried a precision, so a
+//! kernel added without its mark shows, also beside tagged ones.
+//!
+//! The chokepoint also sees the buffers each dispatch binds. The log remembers, per buffer, the
+//! rounding the last dispatch to write it declared, and holds every dispatch of arithmetic to
+//! what wrote its inputs ([`Precision::accepts`], [`Precision::needs`]): an int8 GEMM declared
+//! with one quantizer that reads codes another one wrote, or that reads no quantizer's codes at
+//! all, is kept as [`Inconsistent`]. A buffer is matched by its handle and the offset it is bound
+//! at, which every quantizer and its GEMMs share.
 //!
 //! Off unless a caller asks for it ([`crate::VulkanBackend::record_op_math`]): a recorder then
 //! reads one bool per dispatch and the adapter one atomic per op.
 
 use infr_core::graph::{Graph, Op};
-use infr_core::op_math::{DispatchTag, Math, OpMathReport, OpRole, Phase, Untagged};
+use infr_core::op_math::{
+    graph_id, Acc, Act, DispatchTag, Inconsistent, Int8Block, Int8Quant, Int8Variant, KvRead,
+    OpMathReport, OpRole, Part, Phase, Precision, QRound, Round, Rounds, ScaleType, Untagged,
+    Weight,
+};
 use infr_core::DType;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 /// What the next dispatch was marked as where its kernel was chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mark {
-    /// Matrix or attention arithmetic in this data type.
-    Math(Math),
-    /// No matrix or attention arithmetic of its own.
+    /// Matrix or attention arithmetic in this precision.
+    Math(Precision),
+    /// No arithmetic of its own; rounds what it writes.
+    Rounds(Rounds),
+    /// No arithmetic of its own, and nothing rounded.
     Neutral,
 }
+
+/// A bound buffer: its handle and the offset it is bound at.
+pub(crate) type BufKey = (u64, u64);
 
 /// The op being lowered.
 #[derive(Clone, Copy)]
 struct OpenOp {
     role: OpRole,
     name: &'static str,
+    /// The op's graph ([`graph_id`]).
+    graph: u64,
+    index: u32,
+    part: Part,
     /// The KV formats the op reads or writes (K then V; one where they are the same).
     kv: [Option<DType>; 2],
     dispatched: bool,
@@ -49,6 +72,10 @@ struct State {
     next: Option<Mark>,
     tags: HashSet<DispatchTag>,
     untagged: HashSet<Untagged>,
+    inconsistent: HashSet<Inconsistent>,
+    /// The rounding the last dispatch to write each buffer declared; a buffer whose last writer
+    /// rounded nothing is absent.
+    written: HashMap<BufKey, Rounds>,
 }
 
 /// One backend's op-math log.
@@ -101,20 +128,32 @@ impl OpMathLog {
         }
     }
 
-    /// Close the open op and open `op` of `graph`. A no-op while the log is off.
-    pub(crate) fn begin_op(&self, graph: &Graph, op: &Op) {
+    /// Close the open op and open `op`, the op at `index` of `graph`. A no-op while the log is
+    /// off.
+    pub(crate) fn begin_op(&self, graph: &Graph, index: usize, op: &Op) {
         if !self.on() {
             return;
         }
         let mut s = self.state.lock().unwrap();
         close(&mut s);
+        let index = u32::try_from(index).expect("a graph holds fewer than 2^32 ops");
         s.op = classify(graph, op).map(|(role, name, kv)| OpenOp {
             role,
             name,
+            graph: graph_id(graph),
+            index,
+            part: Part::Whole,
             kv,
             dispatched: false,
             tagged: false,
         });
+    }
+
+    /// File the open op's later dispatches under `part`, until the op closes.
+    pub(crate) fn set_part(&self, part: Part) {
+        if let Some(op) = self.state.lock().unwrap().op.as_mut() {
+            op.part = part;
+        }
     }
 
     /// Close the open op: the end of a forward's ops.
@@ -135,52 +174,122 @@ impl OpMathLog {
         self.state.lock().unwrap().next
     }
 
-    /// File one dispatch of `kernel` under the open op, with the mark set for it.
-    pub(crate) fn dispatched(&self, kernel: &'static str) {
+    /// File one dispatch of `kernel` under the open op, with the mark set for it. `buffers` are
+    /// the buffers it binds, the last `n_out` of them the ones it writes.
+    pub(crate) fn dispatched(&self, kernel: &'static str, buffers: &[BufKey], n_out: usize) {
         let mut s = self.state.lock().unwrap();
         let mark = s.next.take();
-        let (Some(phase), Some(op)) = (s.phase, s.op.as_mut()) else {
-            return;
-        };
-        op.dispatched = true;
-        let math = match mark {
-            Some(Mark::Math(m)) => Some(m),
-            _ => None,
-        };
-        op.tagged |= math.is_some();
-        let (role, name, kv) = (op.role, op.name, op.kv);
-        if mark.is_none() && role != OpRole::KvWrite {
-            s.untagged.insert(Untagged {
-                phase,
-                role,
-                op: name,
-                kernel: Some(kernel),
-            });
+        let (reads, writes) = buffers.split_at(buffers.len() - n_out);
+        if let (Some(phase), Some(op)) = (s.phase, s.op) {
+            file(&mut s, phase, op, mark, kernel, reads);
         }
-        let mut add = |kv| {
-            s.tags.insert(DispatchTag {
-                phase,
-                role,
-                math,
-                kv,
-                kernel,
-            });
-        };
-        match kv {
-            [None, None] => add(None),
-            _ => kv.into_iter().flatten().for_each(|f| add(Some(f))),
+        for w in writes {
+            match mark {
+                Some(Mark::Rounds(r)) => {
+                    s.written.insert(*w, r);
+                }
+                _ => {
+                    s.written.remove(w);
+                }
+            }
+        }
+    }
+
+    /// Drop what the log remembers of `buffer`'s last writer: the buffer was freed (its handle may
+    /// come back for another buffer) or the host wrote it. A no-op while the log is off.
+    pub(crate) fn forget(&self, buffer: BufKey) {
+        if self.on() {
+            self.state.lock().unwrap().written.remove(&buffer);
         }
     }
 
     /// The report of everything filed so far.
     pub(crate) fn report(&self) -> OpMathReport {
         let s = self.state.lock().unwrap();
-        OpMathReport::from_tags(&s.tags, &s.untagged)
+        OpMathReport::from_tags(&s.tags, &s.untagged, &s.inconsistent)
+    }
+}
+
+/// File a dispatch of `kernel` with `mark` under the open `op`: its tag, an untagged record when
+/// it carried no mark, and an inconsistent one when its precision disagrees with what wrote the
+/// buffers it `reads`.
+fn file(
+    s: &mut State,
+    phase: Phase,
+    op: OpenOp,
+    mark: Option<Mark>,
+    kernel: &'static str,
+    reads: &[BufKey],
+) {
+    let open = s.op.as_mut().expect("filed under an open op");
+    open.dispatched = true;
+    let prec = match mark {
+        Some(Mark::Math(p)) => Some(p),
+        _ => None,
+    };
+    open.tagged |= prec.is_some();
+    if mark.is_none() && op.role != OpRole::KvWrite {
+        s.untagged.insert(Untagged {
+            phase,
+            role: op.role,
+            op: op.name,
+            kernel: Some(kernel),
+        });
+    }
+    if let Some(p) = prec {
+        let inputs: Vec<Rounds> = reads
+            .iter()
+            .filter_map(|b| s.written.get(b))
+            .copied()
+            .collect();
+        let mut flag = |read| {
+            s.inconsistent.insert(Inconsistent {
+                phase,
+                op: op.name,
+                graph: op.graph,
+                index: op.index,
+                kernel,
+                declared: p,
+                read,
+            });
+        };
+        for &r in &inputs {
+            if !p.accepts(r) {
+                flag(Some(r));
+            }
+        }
+        if let Some(needs) = p.needs() {
+            if !inputs.iter().any(|&r| needs(r)) {
+                flag(None);
+            }
+        }
+    }
+    let rounds = match mark {
+        Some(Mark::Rounds(r)) => Some(r),
+        _ => None,
+    };
+    let mut add = |kv| {
+        s.tags.insert(DispatchTag {
+            phase,
+            role: op.role,
+            op: op.name,
+            graph: op.graph,
+            index: op.index,
+            part: op.part,
+            prec,
+            rounds,
+            kv,
+            kernel,
+        });
+    };
+    match op.kv {
+        [None, None] => add(None),
+        kv => kv.into_iter().flatten().for_each(|f| add(Some(f))),
     }
 }
 
 /// Close `s`'s open op, keeping it as untagged when it dispatched and none of its dispatches
-/// carried a data type, for a role that always does arithmetic. A mark still pending is dropped:
+/// carried a precision, for a role that always does arithmetic. A mark still pending is dropped:
 /// it belonged to a dispatch that was never recorded.
 fn close(s: &mut State) {
     s.next = None;
@@ -197,10 +306,172 @@ fn close(s: &mut State) {
     }
 }
 
+// ─── the precisions the recorder declares ─────────────────────────────────────────────────
+
+/// `quant_q8.comp`'s plain build.
+pub(crate) const Q8_PLAIN: Int8Quant = Int8Quant {
+    block: Int8Block::B32,
+    variant: Int8Variant::Plain,
+    scale: ScaleType::F16,
+    rounding: QRound::TiesEven,
+};
+
+/// `quant_q8.comp -DHI`.
+pub(crate) const Q8_OUTLIER: Int8Quant = Int8Quant {
+    variant: Int8Variant::Outlier,
+    ..Q8_PLAIN
+};
+
+/// `quant_q8.comp -DLO`.
+pub(crate) const Q8_TWO_CODE: Int8Quant = Int8Quant {
+    variant: Int8Variant::TwoCode,
+    ..Q8_PLAIN
+};
+
+/// `quant_q8_row.comp`.
+pub(crate) const Q8_ROW: Int8Quant = Int8Quant {
+    block: Int8Block::Row,
+    ..Q8_PLAIN
+};
+
+/// The plain quantizer fused into `native_mmv_mrow -DFUSE_QUANT`, whose scales and sums stay
+/// f32.
+pub(crate) const Q8_FUSED: Int8Quant = Int8Quant {
+    scale: ScaleType::F32,
+    ..Q8_PLAIN
+};
+
+/// An f32 kernel over weights decoded exactly: the dequantizing GEMVs and the fp32 GEMMs.
+pub(crate) const F32_LINEAR: Precision = Precision::Linear {
+    act: Act::F32,
+    weight: Weight::Widened,
+    acc: Acc::F32,
+};
+
+/// An int8 GEMM or GEMV over the weight's codes, reading activations `quant` wrote.
+pub(crate) const fn int8(quant: Int8Quant) -> Precision {
+    Precision::Linear {
+        act: Act::Int8 {
+            quant,
+            fused: false,
+        },
+        weight: Weight::Int8Codes,
+        acc: Acc::I32,
+    }
+}
+
+/// The int8 GEMV that quantizes its own activations ([`Q8_FUSED`]).
+pub(crate) const INT8_FUSED: Precision = Precision::Linear {
+    act: Act::Int8 {
+        quant: Q8_FUSED,
+        fused: true,
+    },
+    weight: Weight::Int8Codes,
+    acc: Acc::I32,
+};
+
+/// An f16 cooperative-matrix (or cooperative-vector) kernel over a weight of format `dt` staged
+/// as f16.
+pub(crate) fn f16_operand(dt: DType) -> Precision {
+    Precision::Linear {
+        act: Act::F16,
+        weight: Weight::f16_from(dt),
+        acc: Acc::F32,
+    }
+}
+
+/// A bf16 kernel over a weight of format `dt` staged as bf16.
+pub(crate) fn bf16_operand(dt: DType) -> Precision {
+    Precision::Linear {
+        act: Act::Bf16,
+        weight: Weight::bf16_from(dt),
+        acc: Acc::F32,
+    }
+}
+
+/// The FP8 cooperative-matrix GEMM: row-scaled FP8 activations, the Q8_0 weight cast to FP8.
+pub(crate) const FP8: Precision = Precision::Linear {
+    act: Act::Fp8,
+    weight: Weight::Fp8,
+    acc: Acc::F32,
+};
+
+/// Attention with an f16 Q, K and V read as `k` and `v`, and scores and probabilities in f32
+/// registers: the scalar decode and non-coopmat prefill kernels.
+pub(crate) const fn attn_f32(k: KvRead, v: KvRead) -> Precision {
+    Precision::Attention {
+        q: Round::F16,
+        k,
+        v,
+        s: Round::None,
+        p: Round::None,
+        acc: Acc::F32,
+    }
+}
+
+/// [`attn_f32`] over K and V as stored.
+pub(crate) const ATTN_F32: Precision = attn_f32(KvRead::Stored, KvRead::Stored);
+
+/// Cooperative-matrix flash attention reading K and V as `k` and `v`: f32 scores, f16
+/// probabilities into P·V.
+pub(crate) const fn attn_flash(k: KvRead, v: KvRead) -> Precision {
+    Precision::Attention {
+        q: Round::F16,
+        k,
+        v,
+        s: Round::None,
+        p: Round::F16,
+        acc: Acc::F32,
+    }
+}
+
+/// [`attn_flash`] over K and V as stored.
+pub(crate) const ATTN_FLASH: Precision = attn_flash(KvRead::Stored, KvRead::Stored);
+
+/// The three-pass cooperative-matrix attention: f16 scores stored by Q·Kᵀ, f16 probabilities
+/// stored by the softmax.
+pub(crate) const ATTN_SPLIT_F16: Precision = Precision::Attention {
+    q: Round::F16,
+    k: KvRead::Stored,
+    v: KvRead::Stored,
+    s: Round::F16,
+    p: Round::F16,
+    acc: Acc::F32,
+};
+
+/// Attention over an f32 Q and exactly decoded K and V, all in f32: multi-head latent attention
+/// (`mla.comp`) and the standalone causal kernel (`attn.comp`).
+pub(crate) const ATTN_F32_Q: Precision = Precision::Attention {
+    q: Round::None,
+    k: KvRead::Stored,
+    v: KvRead::Stored,
+    s: Round::None,
+    p: Round::None,
+    acc: Acc::F32,
+};
+
+/// How an attention kernel reads its K and V when `dt` names the quantized format it decodes
+/// inline and rounds to f16 as the dequantize prepass would store it (`attn_partial`'s
+/// `mlround`, the flash kernels' `-DDEQUANT` staging), or `None` when it reads them as stored.
+pub(crate) fn kv_inline(dt: Option<DType>) -> KvRead {
+    match dt {
+        Some(_) => KvRead::F16Inline,
+        None => KvRead::Stored,
+    }
+}
+
+/// A KV store of a source rounded to f16 (the roped K) or kept f32 (V) into a cache of `dst`.
+pub(crate) fn kv_store(src_f16: bool, dst: DType) -> Rounds {
+    Rounds::Kv {
+        src: if src_f16 { Round::F16 } else { Round::None },
+        dst,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use infr_core::op_math::Int8Act;
+    use infr_core::op_math::{Inconsistent, Int8Act, Math};
     use infr_core::TensorDesc;
 
     /// A graph holding one Linear and one Attention over a q8_0 K and an f16 V cache.
@@ -242,30 +513,43 @@ mod tests {
         (g, lin, attn)
     }
 
-    /// A mark lands on the dispatch after it and no other; the phase and KV formats are the open
-    /// op's; nothing is filed while off.
+    /// Buffers standing for the activation `x`, its int8 codes `qa`, and an output `y`.
+    const X: BufKey = (1, 0);
+    const QA: BufKey = (2, 0);
+    const Y: BufKey = (3, 0);
+
+    /// A dispatch of `kernel` marked `m`, reading `reads` and writing `writes`.
+    fn run(log: &OpMathLog, m: Mark, kernel: &'static str, reads: &[BufKey], writes: &[BufKey]) {
+        log.mark_next(m);
+        let all: Vec<BufKey> = reads.iter().chain(writes).copied().collect();
+        log.dispatched(kernel, &all, writes.len());
+    }
+
+    /// A mark lands on the dispatch after it and no other; the phase, op index and KV formats are
+    /// the open op's; nothing is filed while off.
     #[test]
     fn marks_file_under_the_open_op() {
         let (g, lin, attn) = graph();
         let log = OpMathLog::default();
         log.set_phase(Phase::Prefill);
-        log.begin_op(&g, &lin);
-        log.mark_next(Mark::Math(Math::F32));
-        log.dispatched("k");
+        log.begin_op(&g, 0, &lin);
+        run(&log, Mark::Math(F32_LINEAR), "k", &[X], &[Y]);
         assert_eq!(log.report(), OpMathReport::default(), "filed while off");
         log.enable();
         log.set_phase(Phase::Prefill);
-        log.begin_op(&g, &lin);
-        log.mark_next(Mark::Neutral);
-        log.dispatched("quant_q8");
-        log.mark_next(Mark::Math(Math::Int8(Int8Act::Block32)));
-        log.dispatched("mmq");
-        log.mark_next(Mark::Neutral);
-        log.dispatched("reduce");
+        log.begin_op(&g, 4, &lin);
+        run(
+            &log,
+            Mark::Rounds(Rounds::ActInt8(Q8_PLAIN)),
+            "quant_q8",
+            &[X],
+            &[QA],
+        );
+        run(&log, Mark::Math(int8(Q8_PLAIN)), "mmq", &[QA], &[Y]);
+        run(&log, Mark::Neutral, "reduce", &[Y], &[Y]);
         log.set_phase(Phase::Decode);
-        log.begin_op(&g, &attn);
-        log.mark_next(Mark::Math(Math::F32));
-        log.dispatched("split");
+        log.begin_op(&g, 9, &attn);
+        run(&log, Mark::Math(ATTN_F32), "split", &[X], &[Y]);
         log.end_op();
         let r = log.report();
         assert_eq!(r.prefill.linear, vec![Math::Int8(Int8Act::Block32)]);
@@ -274,7 +558,12 @@ mod tests {
             vec![(Math::Int8(Int8Act::Block32), "mmq")]
         );
         assert!(r.prefill.untagged.is_empty() && r.decode.untagged.is_empty());
+        assert!(r.inconsistent().next().is_none(), "{r}");
+        let op = &r.prefill.ops[&(graph_id(&g), 4)];
+        assert_eq!(op.math, vec![(Part::Whole, int8(Q8_PLAIN), "mmq")]);
+        assert_eq!(op.rounds, vec![(Rounds::ActInt8(Q8_PLAIN), "quant_q8")]);
         assert_eq!(r.decode.attention, vec![Math::F32]);
+        assert_eq!(r.decode.ops[&(graph_id(&g), 9)].name, "Attention");
         assert_eq!(r.decode.kv, vec![DType::F16, DType::Q8_0]);
         assert!(r.decode.linear.is_empty());
     }
@@ -287,13 +576,11 @@ mod tests {
         let log = OpMathLog::default();
         log.enable();
         log.set_phase(Phase::Decode);
-        log.begin_op(&g, &lin);
-        log.mark_next(Mark::Math(Math::F32));
-        log.dispatched("router");
-        log.dispatched("expert_gemm");
-        log.begin_op(&g, &lin);
-        log.mark_next(Mark::Neutral);
-        log.dispatched("quant_only");
+        log.begin_op(&g, 0, &lin);
+        run(&log, Mark::Math(F32_LINEAR), "router", &[X], &[Y]);
+        log.dispatched("expert_gemm", &[X, Y], 1);
+        log.begin_op(&g, 1, &lin);
+        run(&log, Mark::Neutral, "quant_only", &[X], &[Y]);
         log.end_op();
         let r = log.report();
         assert_eq!(r.decode.linear, vec![Math::F32]);
@@ -306,13 +593,491 @@ mod tests {
         );
     }
 
+    /// A mark set and not taken before the op closes is dropped: the next op's first dispatch is
+    /// untagged, not filed under it.
+    #[test]
+    fn a_pending_mark_is_cleared_at_an_op_boundary() {
+        let (g, lin, _) = graph();
+        let log = OpMathLog::default();
+        log.enable();
+        log.set_phase(Phase::Prefill);
+        log.begin_op(&g, 0, &lin);
+        log.mark_next(Mark::Math(int8(Q8_PLAIN)));
+        log.begin_op(&g, 1, &lin);
+        assert_eq!(log.pending(), None);
+        log.dispatched("gemv", &[X, Y], 1);
+        log.end_op();
+        let r = log.report();
+        assert!(r.prefill.linear.is_empty(), "{}", r.prefill);
+        assert!(r
+            .prefill
+            .untagged
+            .contains(&(OpRole::Linear, "Linear", Some("gemv"))));
+    }
+
+    /// The planted mis-tag: an int8 GEMM declared with the plain quantizer that reads codes the
+    /// outlier quantizer wrote is inconsistent, and so is one that reads no quantizer's codes;
+    /// declared as what wrote its input it is not. The rounding a buffer carries is its last
+    /// writer's, across ops: a later write that rounds nothing clears it.
+    #[test]
+    fn a_gemm_declared_with_another_quantizer_than_wrote_its_input_is_inconsistent() {
+        let (g, lin, _) = graph();
+        let log = OpMathLog::default();
+        log.enable();
+        log.set_phase(Phase::Prefill);
+        log.begin_op(&g, 3, &lin);
+        log.set_part(Part::ExpertsGateUp);
+        run(
+            &log,
+            Mark::Rounds(Rounds::ActInt8(Q8_OUTLIER)),
+            "quant_q8_hi",
+            &[X],
+            &[QA],
+        );
+        run(&log, Mark::Math(int8(Q8_OUTLIER)), "mmq_hi", &[QA], &[Y]);
+        assert!(log.report().inconsistent().next().is_none());
+        // The same codes, read by a GEMM of another op declared with the plain quantizer.
+        log.begin_op(&g, 4, &lin);
+        run(&log, Mark::Math(int8(Q8_PLAIN)), "mmq", &[QA], &[Y]);
+        // An f32 GEMV reading int8 codes.
+        run(&log, Mark::Math(F32_LINEAR), "gemv", &[QA], &[Y]);
+        // `qa` rewritten by a dispatch that rounds nothing: an int8 GEMM reading it has no
+        // quantizer behind it.
+        run(&log, Mark::Neutral, "copy", &[X], &[QA]);
+        run(&log, Mark::Math(int8(Q8_PLAIN)), "mmq_stale", &[QA], &[Y]);
+        // A freed or host-written buffer forgets its writer: the codes are gone.
+        run(
+            &log,
+            Mark::Rounds(Rounds::ActInt8(Q8_PLAIN)),
+            "quant_q8",
+            &[X],
+            &[QA],
+        );
+        log.forget(QA);
+        run(
+            &log,
+            Mark::Math(int8(Q8_PLAIN)),
+            "mmq_forgotten",
+            &[QA],
+            &[Y],
+        );
+        // The fused GEMV quantizes its own input and reads none.
+        run(&log, Mark::Math(INT8_FUSED), "mmv_fuseq", &[X], &[Y]);
+        log.end_op();
+        let r = log.report();
+        let bad = |kernel, declared, read| Inconsistent {
+            phase: Phase::Prefill,
+            op: "Linear",
+            graph: graph_id(&g),
+            index: 4,
+            kernel,
+            declared,
+            read,
+        };
+        assert_eq!(
+            r.prefill.inconsistent,
+            vec![
+                bad("gemv", F32_LINEAR, Some(Rounds::ActInt8(Q8_OUTLIER))),
+                bad("mmq", int8(Q8_PLAIN), Some(Rounds::ActInt8(Q8_OUTLIER))),
+                bad("mmq_forgotten", int8(Q8_PLAIN), None),
+                bad("mmq_stale", int8(Q8_PLAIN), None),
+            ]
+        );
+        assert_eq!(
+            r.prefill.ops[&(graph_id(&g), 3)].math,
+            vec![(Part::ExpertsGateUp, int8(Q8_OUTLIER), "mmq_hi")]
+        );
+        assert!(r.to_string().contains("INCONSISTENT"), "{r}");
+    }
+
+    /// The parts of an op file their own precisions, so a router in f32 beside int8 experts is no
+    /// conflict, while two precisions in one part are. The part resets when the next op opens.
+    #[test]
+    fn parts_separate_an_ops_precisions() {
+        let (g, lin, _) = graph();
+        let log = OpMathLog::default();
+        log.enable();
+        log.set_phase(Phase::Decode);
+        log.begin_op(&g, 2, &lin);
+        log.set_part(Part::Router);
+        run(&log, Mark::Math(F32_LINEAR), "router", &[X], &[Y]);
+        log.set_part(Part::ExpertsGateUp);
+        run(
+            &log,
+            Mark::Rounds(Rounds::ActInt8(Q8_PLAIN)),
+            "quant_q8",
+            &[X],
+            &[QA],
+        );
+        run(&log, Mark::Math(int8(Q8_PLAIN)), "mmq", &[QA], &[Y]);
+        log.begin_op(&g, 5, &lin);
+        run(&log, Mark::Math(F32_LINEAR), "gemv", &[X], &[Y]);
+        run(
+            &log,
+            Mark::Math(f16_operand(DType::Q4K)),
+            "coopmat",
+            &[X],
+            &[Y],
+        );
+        log.end_op();
+        let r = log.report();
+        assert_eq!(
+            r.decode.conflicts,
+            vec![(graph_id(&g), 5, Part::Whole)],
+            "{r}"
+        );
+        assert_eq!(r.decode.ops[&(graph_id(&g), 5)].math.len(), 2);
+    }
+
+    /// What every shader that writes narrower than f32 stores, and where the recorder declares
+    /// it: a kernel of arithmetic whose stores are part of its precision, the kernel names after
+    /// which a dispatch rounds, or the recorder methods all of whose dispatches round.
+    enum Narrow {
+        Math,
+        Kernel(&'static str),
+        Methods(&'static [&'static str]),
+    }
+
+    const NARROW: &[(&str, Narrow)] = &[
+        ("attn_qk", Narrow::Math),
+        ("attn_qk_warp", Narrow::Math),
+        ("attn_softmax", Narrow::Kernel("attn_softmax")),
+        ("dequant_kv_f16", Narrow::Methods(&["dequant_kv_f16"])),
+        ("dequant_q8_f16", Narrow::Methods(&["dequant_q8_f16"])),
+        ("dequant_turbo_f16", Narrow::Methods(&["dequant_turbo_f16"])),
+        (
+            "qk_norm_rope",
+            Narrow::Methods(&[
+                "qk_norm_rope",
+                "qk_norm_rope_at",
+                "qk_norm_rope_dyn",
+                "qk_norm_rope_dyn_at",
+            ]),
+        ),
+        (
+            "qk_norm_rope_interleaved",
+            Narrow::Methods(&[
+                "qk_norm_rope_interleaved",
+                "qk_norm_rope_interleaved_at",
+                "qk_norm_rope_interleaved_dyn",
+                "qk_norm_rope_interleaved_dyn_at",
+            ]),
+        ),
+        ("quant_f8_row", Narrow::Methods(&["quant_f8_row"])),
+        ("quant_kv", Narrow::Methods(&["quant_kv"])),
+        (
+            "quant_q8",
+            Narrow::Methods(&["quant_q8_with", "quant_q8_lo", "quant_q8_gather_with"]),
+        ),
+        ("quant_q8_row", Narrow::Methods(&["quant_q8_row"])),
+        ("quant_turbo", Narrow::Methods(&["quant_turbo"])),
+        (
+            "repack_q8_to_f8",
+            Narrow::Methods(&["repack_q8_to_f8", "repack_q8_to_f8_at"]),
+        ),
+        ("rmsnorm", Narrow::Methods(&["rmsnorm_f16"])),
+        (
+            "rope",
+            Narrow::Methods(&["rope_f16", "rope_f16_at", "rope_f16_dyn", "rope_f16_dyn_at"]),
+        ),
+        (
+            "store_f16",
+            Narrow::Methods(&[
+                "store_f16_cast",
+                "store_f16_off_at",
+                "store_f16_dyn",
+                "store_f16_dyn_at",
+            ]),
+        ),
+        ("store_kv_dense", Narrow::Methods(&["store_kv_dense"])),
+        ("store_q8", Narrow::Methods(&["store_q8", "store_q8_dyn"])),
+    ];
+
+    /// `src` (a shader with its comments) writes something narrower than f32: a writable buffer
+    /// of a 16- or 8-bit type, a KV store of one, or an f16 pair packed into a word.
+    fn writes_narrow(src: &str) -> bool {
+        const TYPES: &[&str] = &[
+            "float16_t",
+            "f16vec",
+            "int8_t",
+            "i8vec",
+            "uint8_t",
+            "u8vec",
+            "bfloat16_t",
+            "bf16vec",
+            "floate4m3_t",
+            "floate5m2_t",
+        ];
+        src.lines().any(|line| {
+            let code = line.split("//").next().unwrap_or("");
+            let buffer = code.trim_start().starts_with("layout(")
+                && code.contains(" buffer ")
+                && !code.contains("readonly")
+                && code.split_once('{').is_some_and(|(_, rest)| {
+                    let ty = rest.trim_start();
+                    TYPES.iter().any(|t| ty.starts_with(t))
+                });
+            let packed = code
+                .match_indices("packHalf2x16(")
+                .any(|(at, _)| !code[..at].ends_with("un"));
+            buffer
+                || packed
+                || ["kv_store_half(", "kv_store_u16(", "kv_store_byte("]
+                    .iter()
+                    .any(|s| code.contains(s))
+        })
+    }
+
+    /// Every shader that writes narrower than f32 is in [`NARROW`], and every entry still does:
+    /// a new rounding store cannot land without the recorder saying where it is declared. Read
+    /// off the shader sources, since no device runs every kernel.
+    #[test]
+    fn every_narrow_store_is_declared() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders");
+        let mut narrow = Vec::new();
+        let mut read = 0usize;
+        for e in std::fs::read_dir(&dir).expect("the shader directory") {
+            let path = e.expect("a shader entry").path();
+            if path.extension().is_some_and(|x| x == "comp") {
+                read += 1;
+                let src = std::fs::read_to_string(&path).expect("a readable shader");
+                if writes_narrow(&src) {
+                    let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+                    narrow.push(stem);
+                }
+            }
+        }
+        assert!(
+            read >= 150,
+            "only {read} shaders read: the scan reads nothing"
+        );
+        narrow.sort();
+        let mut listed: Vec<String> = NARROW.iter().map(|(s, _)| s.to_string()).collect();
+        listed.sort();
+        assert_eq!(
+            narrow, listed,
+            "the shaders that write narrower than f32 (left) are not the ones `NARROW` declares \
+             (right)"
+        );
+    }
+
+    /// The shaders that decode a quantized KV cache and round it to f16 before their arithmetic
+    /// (in registers, `mlround`, or in their `-DDEQUANT` staging), with the `gemm.rs` builders of
+    /// those builds.
+    const KV_F16_INLINE: &[(&str, &[&str])] = &[
+        ("attn_flash_partial", &["attn_flash_partial_deq_spv"]),
+        ("attn_flash_warp", &["attn_flash_warp_deq_spv"]),
+        ("attn_partial", &["attn_partial_ml_kernel"]),
+    ];
+
+    /// `src` (a shader) decodes a quantized KV cache and rounds it to f16 before using it.
+    fn rounds_decoded_kv(src: &str) -> bool {
+        src.contains("mlround(")
+            || (src.contains("defined(DEQUANT)") && src.contains("= float16_t("))
+    }
+
+    /// `mark`, one `self.math(..)` line of a method whose code lines are `method`, is
+    /// `self.math(om::<fn>(k, v))` with `k` and `v` each a [`kv_inline`] call,
+    /// [`KvRead::F16Inline`], or a name [`bound_once_to_kv_inline`] in `method`.
+    fn kv_from_inline(mark: &str, method: &[&str]) -> bool {
+        let Some(args) = mark
+            .trim()
+            .strip_prefix("self.math(om::")
+            .and_then(|r| r.strip_suffix("));"))
+            .and_then(|r| r.split_once('(').map(|(_, a)| a))
+        else {
+            return false;
+        };
+        // Split at the commas outside parentheses.
+        let (mut depth, mut start, mut parts) = (0i32, 0, Vec::new());
+        for (i, c) in args.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                ',' if depth == 0 => {
+                    parts.push(args[start..i].trim());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        parts.push(args[start..].trim());
+        parts.len() == 2
+            && parts.iter().all(|a| {
+                a.starts_with("om::kv_inline(")
+                    || a.starts_with("kv_inline(")
+                    || a.ends_with("KvRead::F16Inline")
+                    || bound_once_to_kv_inline(method, a)
+            })
+    }
+
+    /// `name` appears in `method` (its code lines, comments stripped) on exactly one line besides
+    /// its `self.math(..)` marks, and that line binds it to a [`kv_inline`] call outright
+    /// (`let <name> = om::kv_inline(..`). Text cannot tell
+    /// a read from a rebinding (a second `let`, an assignment, a pattern, a closure parameter, a
+    /// macro), so any other appearance of the name refuses it: the check fails safe.
+    fn bound_once_to_kv_inline(method: &[&str], name: &str) -> bool {
+        let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let names_it = |l: &str| {
+            l.match_indices(name).any(|(at, _)| {
+                let before = l[..at].chars().next_back();
+                let after = l[at + name.len()..].chars().next();
+                !before.is_some_and(is_word) && !after.is_some_and(is_word)
+            })
+        };
+        let mut uses = method
+            .iter()
+            .filter(|l| !l.contains("self.math(") && names_it(l));
+        match (uses.next(), uses.next()) {
+            (Some(l), None) => l
+                .trim()
+                .strip_prefix(&format!("let {name} = "))
+                .is_some_and(|v| v.starts_with("om::kv_inline(") || v.starts_with("kv_inline(")),
+            _ => false,
+        }
+    }
+
+    /// The marks [`every_f16_rounding_kv_read_is_declared`] takes and refuses, and the bindings
+    /// that make a name count as a `kv_inline` result.
+    #[test]
+    fn a_kv_read_counts_as_declared_only_from_kv_inline() {
+        const LET: &str = "        let kv = om::kv_inline(match stage {";
+        let mark = "self.math(om::attn_flash(kv, kv));";
+        let ok = |m: &str, method: &[&str]| kv_from_inline(m, method);
+        let method = [LET, "        let kv_len = n;", mark];
+        assert!(ok(mark, &method), "one binding; `kv_len` is another name");
+        assert!(ok(
+            "self.math(om::attn_f32(om::kv_inline(kv_ml), om::kv_inline(kv_ml)));",
+            &[]
+        ));
+        assert!(ok(
+            "self.math(om::attn_flash(KvRead::F16Inline, kv));",
+            &method
+        ));
+        assert!(!ok("self.math(om::ATTN_FLASH);", &method));
+        assert!(!ok(
+            "self.math(om::attn_flash(KvRead::Stored, kv));",
+            &method
+        ));
+        assert!(!ok("self.math(om::attn_flash(kv, other));", &method));
+        assert!(!ok("self.math(om::attn_flash(kv));", &method));
+        // A mark split over lines is not read, so it is refused rather than passed.
+        assert!(!ok("self.math(om::attn_flash(", &method));
+        // Every other line naming `kv` refuses it, whatever it does.
+        for other in [
+            "        let kv = KvRead::Stored;",
+            "        kv = KvRead::Stored;",
+            "        let (kv, n) = (KvRead::Stored, 1);",
+            "        if let Some(kv) = stored {",
+            "            Some(kv) => {",
+            "        let f = |kv| kv;",
+            "        std::mem::swap(&mut kv, &mut other);",
+            "        let kv = om::kv_inline(None);",
+        ] {
+            assert!(!ok(mark, &[LET, other, mark]), "{other}");
+        }
+        for binding in [
+            "        let mut kv = om::kv_inline(None);",
+            "        let kv: KvRead = om::kv_inline(None);",
+            "        let kv = KvRead::Stored;",
+            "        let kv = if deq { om::kv_inline(Some(dt)) } else { KvRead::Stored };",
+            "        let kv = pick(om::kv_inline(None));",
+        ] {
+            assert!(!ok(mark, &[binding, mark]), "{binding}");
+        }
+        assert!(!ok(mark, &[mark]), "no binding at all");
+    }
+
+    /// Every shader that rounds a decoded KV cache to f16 is in [`KV_F16_INLINE`], and every
+    /// recorder method that builds one of those variants marks each of its dispatches with K and V
+    /// taken from [`kv_inline`] (or [`KvRead::F16Inline`]) as [`kv_from_inline`] reads it, never
+    /// as stored: an attention kernel that rounds its KV inside cannot be declared as reading it
+    /// as stored.
+    #[test]
+    fn every_f16_rounding_kv_read_is_declared() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders");
+        let mut found = Vec::new();
+        for e in std::fs::read_dir(&dir).expect("the shader directory") {
+            let path = e.expect("a shader entry").path();
+            if path.extension().is_some_and(|x| x == "comp") {
+                let src = std::fs::read_to_string(&path).expect("a readable shader");
+                if rounds_decoded_kv(&src) {
+                    found.push(path.file_stem().unwrap().to_string_lossy().into_owned());
+                }
+            }
+        }
+        found.sort();
+        let mut listed: Vec<String> = KV_F16_INLINE.iter().map(|(s, _)| s.to_string()).collect();
+        listed.sort();
+        assert_eq!(
+            found, listed,
+            "the shaders that round a decoded KV cache to f16 (left) are not the ones \
+             `KV_F16_INLINE` lists (right)"
+        );
+        let src = include_str!("recorder.rs");
+        let body = &src[..src
+            .find("\nmod tests")
+            .expect("recorder.rs has its tests module")];
+        // Each method's name and lines.
+        let mut methods: Vec<(&str, Vec<&str>)> = Vec::new();
+        for line in body.lines() {
+            let code = line.split("//").next().unwrap_or("");
+            let head = code
+                .strip_prefix("    pub(crate) fn ")
+                .or_else(|| code.strip_prefix("    pub fn "))
+                .or_else(|| code.strip_prefix("    fn "));
+            if let Some(h) = head {
+                methods.push((h.split(['(', '<']).next().unwrap_or(""), Vec::new()));
+            } else if let Some((_, lines)) = methods.last_mut() {
+                lines.push(code);
+            }
+        }
+        let mut wrong = Vec::new();
+        for (_, builders) in KV_F16_INLINE {
+            for b in *builders {
+                let call = format!("crate::gemm::{b}(");
+                let users: Vec<_> = methods
+                    .iter()
+                    .filter(|(_, lines)| lines.iter().any(|l| l.contains(&call)))
+                    .collect();
+                assert!(!users.is_empty(), "no recorder method builds `{b}`");
+                for (name, lines) in users {
+                    let mut marks = 0;
+                    for m in lines {
+                        if m.contains("self.math(") {
+                            marks += 1;
+                            if !kv_from_inline(m, lines) {
+                                wrong.push(format!("{name}: {}", m.trim()));
+                            }
+                        }
+                    }
+                    assert!(marks > 0, "`{name}` builds `{b}` and marks nothing");
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "methods building a kernel that rounds its KV to f16 declare it read as stored: \
+             {wrong:#?}"
+        );
+    }
+
     /// Every dispatch the recorder records outside its dispatch helpers is marked in its source:
-    /// a `self.math(..)` or `self.neutral()` since the dispatch before it in the same method. A
-    /// dispatch in a `match` arm (`=> self.dispatch…`) shares the mark before its `match` with
-    /// the other arms, so it needs one without taking it. Read off the source because the
-    /// dispatches a model reaches depend on the device: a GPU run cannot see them all.
+    /// a `self.math(..)`, `self.rounds(..)` or `self.neutral()` since the dispatch before it in
+    /// the same method. A dispatch in a `match` arm (`=> self.dispatch…`) shares the mark before
+    /// its `match` with the other arms, so it needs one without taking it. A dispatch of a kernel
+    /// [`NARROW`] names (in a method it lists, or after a literal it lists) is marked as rounding.
+    /// Read off the source because the dispatches a model reaches depend on the device: a GPU run
+    /// cannot see them all.
     #[test]
     fn every_recorder_dispatch_is_marked() {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Armed {
+            No,
+            Math,
+            Rounds,
+            Neutral,
+        }
         const HELPERS: &[&str] = &[
             "dispatch",
             "dispatch_wide",
@@ -321,12 +1086,30 @@ mod tests {
             "dispatch_gemv_chunked",
             "stamp",
         ];
+        let rounding_methods: Vec<&str> = NARROW
+            .iter()
+            .flat_map(|(_, n)| match n {
+                Narrow::Methods(m) => m.to_vec(),
+                _ => Vec::new(),
+            })
+            .collect();
+        let literals: Vec<String> = NARROW
+            .iter()
+            .filter_map(|(_, n)| match n {
+                Narrow::Kernel(k) => Some(format!("\"{k}\"")),
+                _ => None,
+            })
+            .collect();
         let src = include_str!("recorder.rs");
         let body = &src[..src
             .find("\nmod tests")
             .expect("recorder.rs has its tests module")];
-        let (mut method, mut armed, mut checked) = ("", false, 0usize);
+        let (mut method, mut armed, mut checked) = ("", Armed::No, 0usize);
+        let mut rounding_literal = false;
+        let mut methods_seen = Vec::new();
+        let mut literals_seen = 0usize;
         let mut unmarked = Vec::new();
+        let mut not_rounding = Vec::new();
         for (i, line) in body.lines().enumerate() {
             let code = line.split("//").next().unwrap_or("");
             let head = code
@@ -335,14 +1118,28 @@ mod tests {
                 .or_else(|| code.strip_prefix("    fn "));
             if let Some(h) = head {
                 method = h.split(['(', '<']).next().unwrap_or("");
-                armed = false;
+                methods_seen.push(method);
+                armed = Armed::No;
+                rounding_literal = false;
                 continue;
             }
             if HELPERS.contains(&method) {
                 continue;
             }
-            if code.contains("self.math(") || code.contains("self.neutral()") {
-                armed = true;
+            if literals.iter().any(|l| code.contains(l.as_str())) {
+                rounding_literal = true;
+                literals_seen += 1;
+            }
+            if code.contains("self.math(") {
+                armed = Armed::Math;
+                continue;
+            }
+            if code.contains("self.rounds(") {
+                armed = Armed::Rounds;
+                continue;
+            }
+            if code.contains("self.neutral()") {
+                armed = Armed::Neutral;
                 continue;
             }
             let dispatch = code.contains("self.stamp(")
@@ -355,39 +1152,36 @@ mod tests {
                 continue;
             }
             checked += 1;
-            if !armed {
-                unmarked.push(format!("recorder.rs:{} in {method}", i + 1));
+            let at = format!("recorder.rs:{} in {method}", i + 1);
+            if armed == Armed::No {
+                unmarked.push(at.clone());
+            }
+            let rounds = rounding_methods.contains(&method) || rounding_literal;
+            if rounds && armed != Armed::Rounds {
+                not_rounding.push(at);
             }
             if !code.contains("=>") {
-                armed = false;
+                armed = Armed::No;
+                rounding_literal = false;
             }
         }
         assert!(
             checked >= 150,
             "only {checked} dispatches found: the scan reads nothing"
         );
+        let missing: Vec<_> = rounding_methods
+            .iter()
+            .filter(|m| !methods_seen.contains(m))
+            .collect();
+        assert!(missing.is_empty(), "`NARROW` names no method: {missing:?}");
+        assert!(
+            literals_seen >= literals.len(),
+            "a `NARROW` kernel name is not in the recorder"
+        );
         assert!(unmarked.is_empty(), "unmarked dispatches: {unmarked:#?}");
-    }
-
-    /// A mark set and not taken before the op closes is dropped: the next op's first dispatch is
-    /// untagged, not filed under it.
-    #[test]
-    fn a_pending_mark_is_cleared_at_an_op_boundary() {
-        let (g, lin, _) = graph();
-        let log = OpMathLog::default();
-        log.enable();
-        log.set_phase(Phase::Prefill);
-        log.begin_op(&g, &lin);
-        log.mark_next(Mark::Math(Math::Int8(Int8Act::Block32)));
-        log.begin_op(&g, &lin);
-        assert_eq!(log.pending(), None);
-        log.dispatched("gemv");
-        log.end_op();
-        let r = log.report();
-        assert!(r.prefill.linear.is_empty(), "{}", r.prefill);
-        assert!(r
-            .prefill
-            .untagged
-            .contains(&(OpRole::Linear, "Linear", Some("gemv"))));
+        assert!(
+            not_rounding.is_empty(),
+            "dispatches of a narrow-storing kernel not marked as rounding: {not_rounding:#?}"
+        );
     }
 }

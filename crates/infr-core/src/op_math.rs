@@ -1,14 +1,22 @@
-//! The op-math report: which data type each GPU dispatch computed its matrix and attention
-//! arithmetic in, gathered per phase of a run (`docs/gpu-tolerance.md`, "The op-math report").
+//! The op-math report: the precision each GPU dispatch computed its matrix and attention
+//! arithmetic in, and what each dispatch that only rounds wrote, gathered per phase and per graph
+//! op of a run (`docs/gpu-tolerance.md`, "The op-math report").
 //!
 //! A backend tags a dispatch where it chooses the kernel, never from the kernel's name after the
-//! fact, and keeps one [`DispatchTag`](crate::op_math::DispatchTag) per distinct kind it saw.
-//! [`OpMathReport::from_tags`](crate::op_math::OpMathReport::from_tags) folds those into each
-//! phase's set of data types, the phase's effective class (the coarsest arithmetic it ran) and
-//! whether its Linears mixed data types. The report changes no verdict:
-//! it says what a run computed in, so that bounds can follow the data type (plan 23).
+//! fact, with its [`Precision`](crate::op_math::Precision) or its
+//! [`Rounds`](crate::op_math::Rounds), the op's index and its [`Part`](crate::op_math::Part), and
+//! keeps one [`DispatchTag`](crate::op_math::DispatchTag) per distinct kind it saw, beside the
+//! dispatches it found [`Inconsistent`](crate::op_math::Inconsistent) with what wrote their
+//! inputs. [`OpMathReport::from_tags`](crate::op_math::OpMathReport::from_tags) folds those into
+//! each phase's set of data types, the phase's effective class (the coarsest arithmetic it ran),
+//! whether its Linears mixed data types, each op's precisions
+//! ([`PhaseMath::ops`](crate::op_math::PhaseMath::ops)) and the ops whose kernels declared two
+//! precisions in one run ([`OpMathReport::conflicts`](crate::op_math::OpMathReport::conflicts)).
+//! The report changes no verdict: it says what a run computed in, so that bounds can follow the
+//! data type (plan 23).
 
 use crate::DType;
+use std::collections::BTreeMap;
 
 /// The part of a run a forward belongs to: the batched prefill of the prompt, or the per-token
 /// forwards after it. A model whose prompt takes no batched prefill feeds it through per-token
@@ -51,8 +59,9 @@ pub enum Int8Act {
 pub enum Math {
     /// f32 arithmetic and accumulation, the activations not rounded on their way in. A weight
     /// stored narrower and widened exactly to f32 (a dequantized block, an f16 weight) counts
-    /// here. Attention here reads an f16 Q, as every attention kernel does, and its KV cache in
-    /// its storage format: those roundings are the attention's inputs, not this tag's.
+    /// here. Attention here reads an f16 Q, as every attention kernel but MLA's does, and its KV
+    /// cache in its storage format: those roundings are the attention's inputs, which its
+    /// [`Precision`] declares, not this tag's.
     F32,
     /// f16 operands, f32 accumulation: the cooperative-matrix kernels, which round the
     /// activations (and, in attention, the scores or probabilities) to f16.
@@ -116,20 +125,309 @@ impl std::fmt::Display for MathClass {
     }
 }
 
+// ─── the per-op precision descriptor (plan 23 S2) ──────────────────────────────────────────
+
+/// How a value was rounded on its way into a kernel's arithmetic, or on its way out to memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Round {
+    /// Kept in f32.
+    None,
+    /// Rounded to IEEE binary16.
+    F16,
+    /// Rounded to bfloat16.
+    Bf16,
+}
+
+/// The elements one int8 activation scale covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Int8Block {
+    /// 32 consecutive elements of a row, each block with its scale and the f16 sum of its
+    /// dequantized elements.
+    B32,
+    /// A whole row, one scale and no sum.
+    Row,
+}
+
+/// Which int8 activation quantizer ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Int8Variant {
+    /// One code per element, rounded against the f32 scale `amax / 127`; the scale is then stored
+    /// in the [`ScaleType`].
+    Plain,
+    /// [`Int8Variant::Plain`], except that a block whose largest magnitude stands far above the
+    /// rest quantizes the rest on their own scale, rounded up to a value f16 holds, and keeps the
+    /// largest element's remainder beside the block (`quant_q8.experts_hi`).
+    Outlier,
+    /// The scale rounded up to a value f16 holds before the first code rounds against it, and a
+    /// second code holding each element's remainder (`gemm.mmq_lo`).
+    TwoCode,
+}
+
+/// The type an activation scale (and a block's sum) is stored in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ScaleType {
+    F16,
+    /// Kept in f32: a quantizer fused into its GEMV, whose scales never leave registers.
+    F32,
+}
+
+/// How an int8 quantizer rounds a scaled element to its code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum QRound {
+    /// To nearest, ties to even, then clamped to ±127.
+    TiesEven,
+}
+
+/// An int8 activation quantizer, as the emulation must reproduce it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Int8Quant {
+    pub block: Int8Block,
+    pub variant: Int8Variant,
+    pub scale: ScaleType,
+    pub rounding: QRound,
+}
+
+impl Int8Quant {
+    /// The report's coarser name for this quantizer.
+    pub fn act(self) -> Int8Act {
+        match (self.block, self.variant) {
+            (Int8Block::Row, _) => Int8Act::Row,
+            (Int8Block::B32, Int8Variant::Plain) => Int8Act::Block32,
+            (Int8Block::B32, Int8Variant::Outlier) => Int8Act::Block32Outlier,
+            (Int8Block::B32, Int8Variant::TwoCode) => Int8Act::Block32TwoCode,
+        }
+    }
+}
+
+/// What a Linear's activations were rounded to before its arithmetic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Act {
+    F32,
+    F16,
+    Bf16,
+    /// Quantized to int8. `fused`: by the GEMV itself, in registers, rather than by a quantizer
+    /// dispatch whose output the GEMM reads.
+    Int8 {
+        quant: Int8Quant,
+        fused: bool,
+    },
+    /// Scaled per row into FP8 (E4M3).
+    Fp8,
+}
+
+/// What a Linear's weights were turned into for its arithmetic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Weight {
+    /// Decoded to f32 exactly (a quantized block, an f16 or bf16 weight).
+    Widened,
+    /// Decoded and stored as f16; `exact` when the weight is f16 already.
+    F16 { exact: bool },
+    /// Decoded and stored as bf16; `exact` when the weight is bf16 already.
+    Bf16 { exact: bool },
+    /// The quantized format's integer codes, multiplied by integer dot products.
+    Int8Codes,
+    /// Decoded and stored as FP8 (E4M3).
+    Fp8,
+}
+
+impl Weight {
+    /// A weight of format `dt` staged as f16.
+    pub fn f16_from(dt: DType) -> Weight {
+        Weight::F16 {
+            exact: dt == DType::F16,
+        }
+    }
+
+    /// A weight of format `dt` staged as bf16.
+    pub fn bf16_from(dt: DType) -> Weight {
+        Weight::Bf16 {
+            exact: dt == DType::Bf16,
+        }
+    }
+}
+
+/// What a kernel accumulates its products in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Acc {
+    F32,
+    /// Integer dot products within a block, scaled into an f32 sum.
+    I32,
+}
+
+/// How an attention kernel reads the K or V it is bound to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum KvRead {
+    /// Decoded to f32 exactly from the format it is stored in: the cache, or the f16 scratch a
+    /// dequantize dispatch of the same op wrote ([`Rounds::KvDequantF16`]).
+    Stored,
+    /// Decoded from a quantized cache and rounded to f16 in registers, as the dequantize
+    /// prepass would have stored it.
+    F16Inline,
+}
+
+/// The precision a kernel of matrix or attention arithmetic computes in: what it rounds its
+/// inputs to, what it accumulates in, and what it rounds between its stages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Precision {
+    Linear {
+        act: Act,
+        weight: Weight,
+        acc: Acc,
+    },
+    Attention {
+        /// What Q arrives as (the RoPE that writes it rounds it to f16 for every kernel but MLA).
+        q: Round,
+        k: KvRead,
+        v: KvRead,
+        /// The scores, where they are stored between Q·Kᵀ and the softmax.
+        s: Round,
+        /// The probabilities, where they are stored or fed to P·V.
+        p: Round,
+        acc: Acc,
+    },
+}
+
+impl Precision {
+    /// The data type the report files this precision under.
+    pub fn math(self) -> Math {
+        match self {
+            Precision::Linear { act, .. } => match act {
+                Act::F32 => Math::F32,
+                Act::F16 => Math::F16Operand,
+                Act::Bf16 => Math::Bf16Operand,
+                Act::Int8 { quant, .. } => Math::Int8(quant.act()),
+                Act::Fp8 => Math::Fp8,
+            },
+            Precision::Attention { s, p, .. } => {
+                if s == Round::None && p == Round::None {
+                    Math::F32
+                } else {
+                    Math::F16Operand
+                }
+            }
+        }
+    }
+
+    /// `read`, written by an earlier dispatch into a buffer this dispatch reads, is what this
+    /// precision says its inputs went through. A dispatch can only be checked against the
+    /// roundings that name what their reader must declare; the others pass.
+    pub fn accepts(self, read: Rounds) -> bool {
+        match (read, self) {
+            (Rounds::ActInt8(q), Precision::Linear { act, .. }) => {
+                act == Act::Int8 {
+                    quant: q,
+                    fused: false,
+                }
+            }
+            (Rounds::ActFp8, Precision::Linear { act, .. }) => act == Act::Fp8,
+            (Rounds::WeightFp8, Precision::Linear { weight, .. }) => weight == Weight::Fp8,
+            (Rounds::F16, Precision::Linear { act, .. }) => act == Act::F16,
+            (Rounds::ProbsF16, Precision::Attention { p, .. }) => p == Round::F16,
+            (Rounds::KvDequantF16, Precision::Attention { k, v, .. }) => {
+                k == KvRead::Stored && v == KvRead::Stored
+            }
+            (
+                Rounds::ActInt8(_) | Rounds::ActFp8 | Rounds::WeightFp8,
+                Precision::Attention { .. },
+            )
+            | (Rounds::ProbsF16 | Rounds::KvDequantF16, Precision::Linear { .. }) => false,
+            (Rounds::F16 | Rounds::Kv { .. }, _) => true,
+        }
+    }
+
+    /// The rounding this precision says a dispatch before it wrote into one of its inputs, which
+    /// it cannot have run without: the quantizer of a non-fused int8 or an FP8 GEMM.
+    pub fn needs(self) -> Option<fn(Rounds) -> bool> {
+        match self {
+            Precision::Linear {
+                act: Act::Int8 { fused: false, .. },
+                ..
+            } => Some(|r| matches!(r, Rounds::ActInt8(_))),
+            Precision::Linear { act: Act::Fp8, .. } => Some(|r| r == Rounds::ActFp8),
+            _ => None,
+        }
+    }
+}
+
+/// A dispatch that does no matrix or attention arithmetic of its own but rounds what it writes,
+/// which a later dispatch reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Rounds {
+    /// Activations quantized to int8 codes, scales and sums.
+    ActInt8(Int8Quant),
+    /// Activations scaled per row into FP8.
+    ActFp8,
+    /// A Q8_0 weight repacked into FP8.
+    WeightFp8,
+    /// f32 values stored as f16: a cast, RoPE or a norm writing f16.
+    F16,
+    /// Values stored into the KV cache in its format `dst` from a source rounded to `src`.
+    Kv { src: Round, dst: DType },
+    /// A quantized KV cache expanded into an f16 scratch for attention to read.
+    KvDequantF16,
+    /// Attention probabilities stored as f16 between the softmax and P·V.
+    ProbsF16,
+}
+
+/// A part of an op that runs more than one projection: a routed-expert FFN's router and its
+/// expert GEMMs. Every other op is [`Part::Whole`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Part {
+    #[default]
+    Whole,
+    Router,
+    /// The experts' gate and up projections, which read the op's input.
+    ExpertsGateUp,
+    /// The experts' down projection, which reads their activations.
+    ExpertsDown,
+}
+
+/// The identity the op-math report gives `graph`: whether it is an MTP verify forward
+/// ([`Graph::mtp_verify`](crate::graph::Graph::mtp_verify), which lowers the trunk's ops through
+/// other kernels), its op count and each op's kind, in order. The graphs of one forward shape (the
+/// chunks of a prefill, the decode graph each token) share it; a verify forward, or a graph of
+/// other ops, does not. Stable within one build.
+pub fn graph_id(graph: &crate::graph::Graph) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    graph.mtp_verify.hash(&mut h);
+    graph.ops.len().hash(&mut h);
+    for op in &graph.ops {
+        std::mem::discriminant(op).hash(&mut h);
+    }
+    h.finish()
+}
+
 /// One distinct kind of dispatch a backend recorded: the phase and op it ran in, what it
 /// computed in and the kernel that ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DispatchTag {
     pub phase: Phase,
     pub role: OpRole,
-    /// `None`: the dispatch carried no data type: one marked as doing no matrix or attention
-    /// arithmetic of its own (an activation quantize, a split-K reduce, a KV store or
-    /// dequantize), or one left unmarked, which is also an [`Untagged`].
-    pub math: Option<Math>,
+    /// The op's kind, as the graph names it.
+    pub op: &'static str,
+    /// The op's graph ([`graph_id`]).
+    pub graph: u64,
+    /// The op's index in its graph's op list.
+    pub index: u32,
+    pub part: Part,
+    /// `None`: the dispatch carried no precision: one marked as doing no matrix or attention
+    /// arithmetic of its own (a quantize, a split-K reduce, a KV store or dequantize), or one
+    /// left unmarked, which is also an [`Untagged`].
+    pub prec: Option<Precision>,
+    /// What the dispatch rounded into its output, for one that did no arithmetic of its own.
+    pub rounds: Option<Rounds>,
     /// The KV cache format the op read or wrote (one tag per format where K and V differ);
     /// `None` for a Linear.
     pub kv: Option<DType>,
     pub kernel: &'static str,
+}
+
+impl DispatchTag {
+    /// The data type the dispatch computed in.
+    pub fn math(&self) -> Option<Math> {
+        self.prec.map(Precision::math)
+    }
 }
 
 /// A dispatch of a Linear or attention op that its backend neither tagged with a data type nor
@@ -145,6 +443,63 @@ pub struct Untagged {
     pub kernel: Option<&'static str>,
 }
 
+/// A dispatch whose declared precision disagrees with what wrote the buffers it read: a mis-tag,
+/// or a kernel that does not read what its declaration says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Inconsistent {
+    pub phase: Phase,
+    /// The op's kind, as the graph names it.
+    pub op: &'static str,
+    /// The op's graph ([`graph_id`]).
+    pub graph: u64,
+    /// The op's index in its graph.
+    pub index: u32,
+    pub kernel: &'static str,
+    pub declared: Precision,
+    /// The rounding an input carried that `declared` does not accept; `None` when `declared`
+    /// needs a rounding none of the inputs carried ([`Precision::needs`]).
+    pub read: Option<Rounds>,
+}
+
+/// What one op of a phase ran: the precision of each of its kernels of matrix or attention
+/// arithmetic, and the roundings its other dispatches wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpEntry {
+    pub role: OpRole,
+    /// The op's kind, as the graph names it.
+    pub name: &'static str,
+    pub math: Vec<(Part, Precision, &'static str)>,
+    pub rounds: Vec<(Rounds, &'static str)>,
+    pub kv: Vec<DType>,
+}
+
+impl OpEntry {
+    /// Put the entry's lists in a fixed order: they fill from sets, in whatever order those
+    /// iterate.
+    fn sort(&mut self) {
+        self.math.sort_unstable();
+        self.rounds
+            .sort_by_key(|&(r, kernel)| (format!("{r:?}"), kernel));
+        self.kv.sort_by_key(|d| format!("{d:?}"));
+    }
+
+    /// The parts of the op whose kernels declared more than one precision.
+    fn conflicts(&self) -> Vec<Part> {
+        let mut out = Vec::new();
+        for &(part, p, _) in &self.math {
+            if !out.contains(&part)
+                && self
+                    .math
+                    .iter()
+                    .any(|&(q, other, _)| q == part && other != p)
+            {
+                out.push(part);
+            }
+        }
+        out
+    }
+}
+
 /// What one phase of a run computed in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PhaseMath {
@@ -158,6 +513,15 @@ pub struct PhaseMath {
     pub kernels: Vec<(OpRole, Math, &'static str)>,
     /// What the backend could not place, as `(role, op kind, kernel)` (see [`Untagged`]).
     pub untagged: Vec<(OpRole, &'static str, Option<&'static str>)>,
+    /// Each tagged op by its graph ([`graph_id`]) and its index in it: the precision of every
+    /// kernel it ran. In a report [`merged`](OpMathReport::merge) over several runs, the union of
+    /// the runs' ops.
+    pub ops: BTreeMap<(u64, u32), OpEntry>,
+    /// The ops, by graph, index and part, whose kernels declared more than one precision in one
+    /// run: ones an emulation of the run cannot reproduce op by op, and must refuse.
+    pub conflicts: Vec<(u64, u32, Part)>,
+    /// The dispatches whose declared precision disagreed with what wrote their inputs.
+    pub inconsistent: Vec<Inconsistent>,
 }
 
 impl PhaseMath {
@@ -186,6 +550,7 @@ impl PhaseMath {
             && self.attention.is_empty()
             && self.kv.is_empty()
             && self.untagged.is_empty()
+            && self.inconsistent.is_empty()
     }
 
     /// The Linear kernels of each class, for a mixed phase: which kernels computed in which
@@ -199,7 +564,7 @@ impl PhaseMath {
     }
 
     fn add(&mut self, t: &DispatchTag) {
-        if let Some(m) = t.math {
+        if let Some(m) = t.math() {
             let set = match t.role {
                 OpRole::Linear => &mut self.linear,
                 OpRole::Attention | OpRole::KvWrite => &mut self.attention,
@@ -210,6 +575,25 @@ impl PhaseMath {
         if let Some(kv) = t.kv {
             push_unique(&mut self.kv, kv);
         }
+        let e = self
+            .ops
+            .entry((t.graph, t.index))
+            .or_insert_with(|| OpEntry {
+                role: t.role,
+                name: t.op,
+                math: Vec::new(),
+                rounds: Vec::new(),
+                kv: Vec::new(),
+            });
+        if let Some(p) = t.prec {
+            push_unique(&mut e.math, (t.part, p, t.kernel));
+        }
+        if let Some(r) = t.rounds {
+            push_unique(&mut e.rounds, (r, t.kernel));
+        }
+        if let Some(kv) = t.kv {
+            push_unique(&mut e.kv, kv);
+        }
     }
 
     fn sort(&mut self) {
@@ -218,6 +602,18 @@ impl PhaseMath {
         self.kv.sort_by_key(|d| format!("{d:?}"));
         self.kernels.sort_unstable();
         self.untagged.sort_unstable();
+        self.conflicts.sort_unstable();
+        self.inconsistent.sort_by_key(|i| {
+            (
+                i.graph,
+                i.index,
+                i.kernel,
+                format!("{:?}", (i.declared, i.read)),
+            )
+        });
+        for e in self.ops.values_mut() {
+            e.sort();
+        }
     }
 
     fn merge(&mut self, other: &PhaseMath) {
@@ -235,6 +631,30 @@ impl PhaseMath {
         }
         for &u in &other.untagged {
             push_unique(&mut self.untagged, u);
+        }
+        for (&i, e) in &other.ops {
+            match self.ops.get_mut(&i) {
+                None => {
+                    self.ops.insert(i, e.clone());
+                }
+                Some(mine) => {
+                    for &m in &e.math {
+                        push_unique(&mut mine.math, m);
+                    }
+                    for &r in &e.rounds {
+                        push_unique(&mut mine.rounds, r);
+                    }
+                    for &kv in &e.kv {
+                        push_unique(&mut mine.kv, kv);
+                    }
+                }
+            }
+        }
+        for &c in &other.conflicts {
+            push_unique(&mut self.conflicts, c);
+        }
+        for &c in &other.inconsistent {
+            push_unique(&mut self.inconsistent, c);
         }
         self.sort();
     }
@@ -256,7 +676,8 @@ fn list<T: std::fmt::Display>(v: &[T]) -> String {
 
 impl std::fmt::Display for PhaseMath {
     /// One line: the effective class, `MIXED` when the Linears mixed classes, then the Linear
-    /// and attention data types and the KV formats, and every untagged op.
+    /// and attention data types and the KV formats, every untagged op, every op whose kernels
+    /// declared conflicting precisions, and every dispatch inconsistent with its inputs.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.is_empty() {
             return f.write_str("no tagged op");
@@ -291,6 +712,31 @@ impl std::fmt::Display for PhaseMath {
                 .collect::<Vec<_>>();
             write!(f, "; UNTAGGED {}", u.join(" "))?;
         }
+        if !self.conflicts.is_empty() {
+            let c = self
+                .conflicts
+                .iter()
+                .map(|(g, i, p)| format!("op {i}@{g:016x} {p:?}"))
+                .collect::<Vec<_>>();
+            write!(f, "; CONFLICT {}", c.join(" "))?;
+        }
+        if !self.inconsistent.is_empty() {
+            let c = self
+                .inconsistent
+                .iter()
+                .map(|i| {
+                    let read = match i.read {
+                        Some(r) => format!("{r:?}"),
+                        None => "no producer".to_string(),
+                    };
+                    format!(
+                        "{} op {}@{:016x} {}: declared {:?}, read {read}",
+                        i.op, i.index, i.graph, i.kernel, i.declared
+                    )
+                })
+                .collect::<Vec<_>>();
+            write!(f, "; INCONSISTENT {}", c.join("; "))?;
+        }
         Ok(())
     }
 }
@@ -303,10 +749,12 @@ pub struct OpMathReport {
 }
 
 impl OpMathReport {
-    /// Fold a backend's recorded tags, and the ops it could not tag, into the per-phase report.
+    /// Fold a backend's recorded tags, the ops it could not tag, and the dispatches inconsistent
+    /// with their inputs into the per-phase report.
     pub fn from_tags<'a>(
         tags: impl IntoIterator<Item = &'a DispatchTag>,
         untagged: impl IntoIterator<Item = &'a Untagged>,
+        inconsistent: impl IntoIterator<Item = &'a Inconsistent>,
     ) -> Self {
         let mut r = OpMathReport::default();
         for t in tags {
@@ -315,8 +763,17 @@ impl OpMathReport {
         for u in untagged {
             push_unique(&mut r.phase_mut(u.phase).untagged, (u.role, u.op, u.kernel));
         }
-        r.prefill.sort();
-        r.decode.sort();
+        for &i in inconsistent {
+            push_unique(&mut r.phase_mut(i.phase).inconsistent, i);
+        }
+        for p in [&mut r.prefill, &mut r.decode] {
+            p.conflicts = p
+                .ops
+                .iter()
+                .flat_map(|(&(g, i), e)| e.conflicts().into_iter().map(move |part| (g, i, part)))
+                .collect();
+            p.sort();
+        }
         r
     }
 
@@ -335,7 +792,8 @@ impl OpMathReport {
     }
 
     /// Fold `other` in: the union of each phase's sets, as for one configuration's runs over
-    /// several prompts.
+    /// several prompts. Conflicts stay those found within a run: two runs of one op on different
+    /// kernels (a short and a long prompt) are not one.
     pub fn merge(&mut self, other: &OpMathReport) {
         self.prefill.merge(&other.prefill);
         self.decode.merge(&other.decode);
@@ -355,6 +813,25 @@ impl OpMathReport {
                 .untagged
                 .iter()
                 .map(move |&(r, op, k)| (p, r, op, k))
+        })
+    }
+
+    /// Every dispatch of either phase whose declared precision disagreed with its inputs.
+    pub fn inconsistent(&self) -> impl Iterator<Item = &Inconsistent> + '_ {
+        self.prefill
+            .inconsistent
+            .iter()
+            .chain(&self.decode.inconsistent)
+    }
+
+    /// Every op of either phase whose kernels declared conflicting precisions in one run, as
+    /// `(phase, graph, index, part)`.
+    pub fn conflicts(&self) -> impl Iterator<Item = (Phase, u64, u32, Part)> + '_ {
+        [Phase::Prefill, Phase::Decode].into_iter().flat_map(|p| {
+            self.phase(p)
+                .conflicts
+                .iter()
+                .map(move |&(g, i, part)| (p, g, i, part))
         })
     }
 }
@@ -388,11 +865,62 @@ impl std::fmt::Display for OpMathReport {
 mod tests {
     use super::*;
 
+    /// A precision the report files under `m`, for an op of `role`.
+    fn prec(m: Math, role: OpRole) -> Precision {
+        if role != OpRole::Linear {
+            let r = if m == Math::F32 {
+                Round::None
+            } else {
+                Round::F16
+            };
+            return Precision::Attention {
+                q: Round::F16,
+                k: KvRead::Stored,
+                v: KvRead::Stored,
+                s: r,
+                p: r,
+                acc: Acc::F32,
+            };
+        }
+        let quant = |block, variant| Act::Int8 {
+            quant: Int8Quant {
+                block,
+                variant,
+                scale: ScaleType::F16,
+                rounding: QRound::TiesEven,
+            },
+            fused: false,
+        };
+        let act = match m {
+            Math::F32 => Act::F32,
+            Math::F16Operand => Act::F16,
+            Math::Bf16Operand => Act::Bf16,
+            Math::Fp8 => Act::Fp8,
+            Math::Int8(Int8Act::Block32) => quant(Int8Block::B32, Int8Variant::Plain),
+            Math::Int8(Int8Act::Block32Outlier) => quant(Int8Block::B32, Int8Variant::Outlier),
+            Math::Int8(Int8Act::Block32TwoCode) => quant(Int8Block::B32, Int8Variant::TwoCode),
+            Math::Int8(Int8Act::Row) => quant(Int8Block::Row, Int8Variant::Plain),
+        };
+        Precision::Linear {
+            act,
+            weight: Weight::Widened,
+            acc: Acc::F32,
+        }
+    }
+
+    /// A tag of an op of its own (each call takes the next op index).
     fn tag(phase: Phase, role: OpRole, math: Option<Math>, kernel: &'static str) -> DispatchTag {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
         DispatchTag {
             phase,
             role,
-            math,
+            op: "Op",
+            graph: 0,
+            index: NEXT.fetch_add(1, Ordering::Relaxed),
+            part: Part::Whole,
+            prec: math.map(|m| prec(m, role)),
+            rounds: None,
             kv: None,
             kernel,
         }
@@ -413,18 +941,18 @@ mod tests {
             tag(Phase::Decode, OpRole::Linear, Some(Math::F32), "c"),
             tag(Phase::Decode, OpRole::Attention, Some(Math::F32), "d"),
         ];
-        let r = OpMathReport::from_tags(&tags, &[]);
+        let r = OpMathReport::from_tags(&tags, &[], &[]);
         assert_eq!(r.prefill.effective(), Some(MathClass::F16Operand));
         assert_eq!(r.decode.effective(), Some(MathClass::F32));
         let mut int8 = tags.to_vec();
         int8.push(tag(Phase::Decode, OpRole::Linear, Some(B32), "e"));
-        let r = OpMathReport::from_tags(&int8, &[]);
+        let r = OpMathReport::from_tags(&int8, &[], &[]);
         assert_eq!(r.decode.effective(), Some(MathClass::Int8));
         assert_eq!(r.prefill.effective(), Some(MathClass::F16Operand));
         let fp8 = [tag(Phase::Prefill, OpRole::Linear, Some(Math::Fp8), "f")];
         let mut all = int8.clone();
         all.extend(fp8);
-        let r = OpMathReport::from_tags(&all, &[]);
+        let r = OpMathReport::from_tags(&all, &[], &[]);
         assert_eq!(r.prefill.effective(), Some(MathClass::Fp8));
         assert!(MathClass::F32 < MathClass::F16Operand && MathClass::F16Operand < MathClass::Int8);
     }
@@ -448,7 +976,7 @@ mod tests {
             ),
             tag(Phase::Prefill, OpRole::Linear, None, "quant_q8"),
         ];
-        let r = OpMathReport::from_tags(&one, &[]);
+        let r = OpMathReport::from_tags(&one, &[], &[]);
         assert!(!r.prefill.mixed(), "two int8 quantizers are one class");
         assert!(!r.mixed());
         let mut two = one.to_vec();
@@ -458,7 +986,7 @@ mod tests {
             Some(Math::F32),
             "kq_fma",
         ));
-        let r = OpMathReport::from_tags(&two, &[]);
+        let r = OpMathReport::from_tags(&two, &[], &[]);
         assert!(r.prefill.mixed() && r.mixed() && !r.decode.mixed());
         assert_eq!(
             r.prefill.linear_kernels(),
@@ -476,7 +1004,7 @@ mod tests {
             tag(Phase::Decode, OpRole::Linear, Some(Math::F32), "gemv"),
             tag(Phase::Decode, OpRole::Linear, Some(Math::F16Operand), "cm"),
         ];
-        assert!(OpMathReport::from_tags(&float, &[]).decode.mixed());
+        assert!(OpMathReport::from_tags(&float, &[], &[]).decode.mixed());
     }
 
     #[test]
@@ -491,7 +1019,7 @@ mod tests {
             op: "Linear",
             kernel: Some("gemv"),
         };
-        let r = OpMathReport::from_tags(&[w, a], &[u]);
+        let r = OpMathReport::from_tags(&[w, a], &[u], &[]);
         assert_eq!(r.decode.kv, vec![DType::F16, DType::Q8_0]);
         assert_eq!(
             r.decode.untagged,
@@ -503,13 +1031,287 @@ mod tests {
         );
         assert!(r.prefill.is_empty());
         assert!(r.to_string().contains("UNTAGGED Linear (Linear) gemv"));
-        let mut m =
-            OpMathReport::from_tags(&[tag(Phase::Decode, OpRole::Linear, Some(B32), "mmv")], &[]);
+        let mut m = OpMathReport::from_tags(
+            &[tag(Phase::Decode, OpRole::Linear, Some(B32), "mmv")],
+            &[],
+            &[],
+        );
         assert!(!m.decode.mixed());
         m.merge(&OpMathReport::from_tags(
             &[tag(Phase::Decode, OpRole::Linear, Some(Math::F32), "fma")],
             &[],
+            &[],
         ));
         assert!(m.decode.mixed(), "a union over prompts sees both classes");
+    }
+
+    const PLAIN: Int8Quant = Int8Quant {
+        block: Int8Block::B32,
+        variant: Int8Variant::Plain,
+        scale: ScaleType::F16,
+        rounding: QRound::TiesEven,
+    };
+
+    fn int8(quant: Int8Quant) -> Precision {
+        Precision::Linear {
+            act: Act::Int8 {
+                quant,
+                fused: false,
+            },
+            weight: Weight::Int8Codes,
+            acc: Acc::I32,
+        }
+    }
+
+    /// Each precision files under the data type the S1 report used for its kernels.
+    #[test]
+    fn a_precision_files_under_its_data_type() {
+        let outlier = Int8Quant {
+            variant: Int8Variant::Outlier,
+            ..PLAIN
+        };
+        let row = Int8Quant {
+            block: Int8Block::Row,
+            ..PLAIN
+        };
+        assert_eq!(int8(PLAIN).math(), B32);
+        assert_eq!(int8(outlier).math(), Math::Int8(Int8Act::Block32Outlier));
+        assert_eq!(int8(row).math(), Math::Int8(Int8Act::Row));
+        let coopmat = Precision::Linear {
+            act: Act::F16,
+            weight: Weight::f16_from(DType::Q4K),
+            acc: Acc::F32,
+        };
+        assert_eq!(coopmat.math(), Math::F16Operand);
+        assert_eq!(Weight::f16_from(DType::F16), Weight::F16 { exact: true });
+        assert_eq!(Weight::bf16_from(DType::F16), Weight::Bf16 { exact: false });
+        let attn = |s, p| Precision::Attention {
+            q: Round::F16,
+            k: KvRead::Stored,
+            v: KvRead::Stored,
+            s,
+            p,
+            acc: Acc::F32,
+        };
+        assert_eq!(attn(Round::None, Round::None).math(), Math::F32);
+        assert_eq!(attn(Round::None, Round::F16).math(), Math::F16Operand);
+        assert_eq!(attn(Round::F16, Round::F16).math(), Math::F16Operand);
+    }
+
+    /// A reader accepts the rounding its declaration names and refuses another quantizer's: the
+    /// check a mis-tagged GEMM fails.
+    #[test]
+    fn a_reader_accepts_only_the_rounding_it_declares() {
+        let outlier = Int8Quant {
+            variant: Int8Variant::Outlier,
+            ..PLAIN
+        };
+        assert!(int8(PLAIN).accepts(Rounds::ActInt8(PLAIN)));
+        assert!(!int8(PLAIN).accepts(Rounds::ActInt8(outlier)));
+        let f32 = prec(Math::F32, OpRole::Linear);
+        assert!(!f32.accepts(Rounds::ActInt8(PLAIN)));
+        assert!(!f32.accepts(Rounds::F16), "f16 activations read as f32");
+        assert!(prec(Math::F16Operand, OpRole::Linear).accepts(Rounds::F16));
+        let fused = Precision::Linear {
+            act: Act::Int8 {
+                quant: PLAIN,
+                fused: true,
+            },
+            weight: Weight::Int8Codes,
+            acc: Acc::I32,
+        };
+        assert!(!fused.accepts(Rounds::ActInt8(PLAIN)));
+        assert!(fused.needs().is_none());
+        assert!(int8(PLAIN).needs().unwrap()(Rounds::ActInt8(outlier)));
+        assert!(!int8(PLAIN).needs().unwrap()(Rounds::F16));
+        let flash = prec(Math::F16Operand, OpRole::Attention);
+        assert!(flash.accepts(Rounds::ProbsF16) && flash.accepts(Rounds::KvDequantF16));
+        assert!(!prec(Math::F32, OpRole::Attention).accepts(Rounds::ProbsF16));
+        let inline = Precision::Attention {
+            q: Round::F16,
+            k: KvRead::F16Inline,
+            v: KvRead::Stored,
+            s: Round::None,
+            p: Round::None,
+            acc: Acc::F32,
+        };
+        assert!(!inline.accepts(Rounds::KvDequantF16));
+        assert!(inline.accepts(Rounds::Kv {
+            src: Round::F16,
+            dst: DType::Q4_0
+        }));
+    }
+
+    /// The ops map keeps each op's precisions and roundings by index; two precisions in one part
+    /// of one op are a conflict, in different parts they are not; a merge keeps each run's.
+    #[test]
+    fn ops_are_kept_by_index_and_conflicts_by_part() {
+        let t = |index, part, prec, rounds, kernel| DispatchTag {
+            phase: Phase::Prefill,
+            role: OpRole::Linear,
+            op: "MoeFfn",
+            graph: 0,
+            index,
+            part,
+            prec,
+            rounds,
+            kv: None,
+            kernel,
+        };
+        let f32 = prec(Math::F32, OpRole::Linear);
+        let tags = [
+            t(7, Part::Router, Some(f32), None, "gemv"),
+            t(
+                7,
+                Part::ExpertsGateUp,
+                None,
+                Some(Rounds::ActInt8(PLAIN)),
+                "quant_q8",
+            ),
+            t(7, Part::ExpertsGateUp, Some(int8(PLAIN)), None, "mmq"),
+            t(7, Part::ExpertsDown, Some(int8(PLAIN)), None, "mmq"),
+        ];
+        let r = OpMathReport::from_tags(&tags, &[], &[]);
+        let e = &r.prefill.ops[&(0, 7)];
+        assert_eq!(e.name, "MoeFfn");
+        assert_eq!(e.math.len(), 3);
+        assert_eq!(e.rounds, vec![(Rounds::ActInt8(PLAIN), "quant_q8")]);
+        assert!(r.prefill.conflicts.is_empty(), "{}", r.prefill);
+        let mut two = tags.to_vec();
+        two.push(t(7, Part::ExpertsDown, Some(f32), None, "fma"));
+        two.push(t(9, Part::Whole, Some(f32), None, "gemv"));
+        let c = OpMathReport::from_tags(&two, &[], &[]);
+        assert_eq!(c.prefill.conflicts, vec![(0, 7, Part::ExpertsDown)]);
+        assert_eq!(
+            c.conflicts().collect::<Vec<_>>(),
+            vec![(Phase::Prefill, 0, 7, Part::ExpertsDown)]
+        );
+        assert!(
+            c.to_string()
+                .contains("CONFLICT op 7@0000000000000000 ExpertsDown"),
+            "{c}"
+        );
+        // Merged runs keep their own conflicts and add none of their own.
+        let mut m = r.clone();
+        m.merge(&OpMathReport::from_tags(
+            &[t(7, Part::ExpertsDown, Some(f32), None, "fma")],
+            &[],
+            &[],
+        ));
+        assert!(m.prefill.conflicts.is_empty());
+        assert_eq!(m.prefill.ops[&(0, 7)].math.len(), 4);
+        m.merge(&c);
+        assert_eq!(m.prefill.conflicts, vec![(0, 7, Part::ExpertsDown)]);
+    }
+
+    /// An inconsistent dispatch shows in its phase, in the report's line and its iterator.
+    #[test]
+    fn inconsistent_dispatches_are_reported() {
+        let i = Inconsistent {
+            phase: Phase::Decode,
+            op: "Linear",
+            graph: 0,
+            index: 3,
+            kernel: "mmq",
+            declared: int8(PLAIN),
+            read: None,
+        };
+        let r = OpMathReport::from_tags(&[], &[], &[i]);
+        assert_eq!(r.decode.inconsistent, vec![i]);
+        assert!(!r.decode.is_empty());
+        assert_eq!(r.inconsistent().count(), 1);
+        let text = r.to_string();
+        assert!(
+            text.contains("INCONSISTENT Linear op 3@0000000000000000 mmq")
+                && text.contains("no producer"),
+            "{text}"
+        );
+    }
+
+    /// One index in two graphs is two ops, never a conflict; the id follows the op kinds, not the
+    /// shapes, so two chunks of one prefill share it.
+    #[test]
+    fn ops_of_two_graphs_are_kept_apart() {
+        use crate::graph::{Graph, Op};
+        use crate::TensorDesc;
+        let mut g = Graph::new();
+        let x = g.internal(TensorDesc::new(vec![64], DType::F32));
+        let y = g.internal(TensorDesc::new(vec![64], DType::F32));
+        let w = g.internal(TensorDesc::new(vec![64], DType::Q4K));
+        let lin = |m| Op::Linear {
+            x,
+            weight: w,
+            dst: y,
+            m,
+            in_f: 64,
+            out_f: 1,
+            w_off: 0,
+        };
+        g.push(lin(1));
+        let mut chunk = g.clone();
+        chunk.ops[0] = lin(32);
+        assert_eq!(graph_id(&g), graph_id(&chunk), "two shapes of one forward");
+        let mut more = g.clone();
+        more.push(lin(1));
+        assert_ne!(graph_id(&g), graph_id(&more), "another op list");
+        // An MTP verify forward builds the decode graph's ops at k+1 rows.
+        let mut verify = g.clone();
+        verify.ops[0] = lin(3);
+        verify.mtp_verify = true;
+        assert_ne!(graph_id(&g), graph_id(&verify), "a verify forward");
+        let mut a = tag(Phase::Decode, OpRole::Linear, Some(Math::F32), "gemv");
+        let mut c = tag(Phase::Decode, OpRole::Linear, Some(B32), "mmv");
+        a.index = 0;
+        c.index = 0;
+        c.graph = graph_id(&verify);
+        let r = OpMathReport::from_tags(&[a, c], &[], &[]);
+        assert_eq!(r.decode.ops.len(), 2);
+        assert!(r.decode.conflicts.is_empty(), "{r}");
+    }
+
+    /// An op's lists do not depend on the order its tags arrived in.
+    #[test]
+    fn an_ops_lists_have_a_fixed_order() {
+        let t = |part, prec: Option<Precision>, rounds, kv, kernel| DispatchTag {
+            phase: Phase::Prefill,
+            role: OpRole::Attention,
+            op: "Attention",
+            graph: 1,
+            index: 2,
+            part,
+            prec,
+            rounds,
+            kv,
+            kernel,
+        };
+        let attn = prec(Math::F16Operand, OpRole::Attention);
+        let tags = [
+            t(Part::Whole, Some(attn), None, Some(DType::Q8_0), "qk"),
+            t(
+                Part::Whole,
+                None,
+                Some(Rounds::ProbsF16),
+                Some(DType::F16),
+                "softmax",
+            ),
+            t(
+                Part::Whole,
+                None,
+                Some(Rounds::KvDequantF16),
+                Some(DType::Q8_0),
+                "deq",
+            ),
+            t(Part::Whole, Some(attn), None, Some(DType::F16), "pv"),
+        ];
+        let mut rev = tags.to_vec();
+        rev.reverse();
+        let (a, b) = (
+            OpMathReport::from_tags(&tags, &[], &[]),
+            OpMathReport::from_tags(&rev, &[], &[]),
+        );
+        assert_eq!(a, b);
+        let e = &a.prefill.ops[&(1, 2)];
+        assert_eq!(e.math.iter().map(|m| m.2).collect::<Vec<_>>(), ["pv", "qk"]);
+        assert_eq!(e.kv, vec![DType::F16, DType::Q8_0]);
     }
 }

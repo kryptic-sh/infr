@@ -224,7 +224,8 @@ impl CheckReport {
 }
 
 /// One phase of an op-math report in `infr tune check --json`: the effective class, whether its
-/// Linears mixed classes, the data types and KV formats, and any op that went untagged.
+/// Linears mixed classes, the data types and KV formats, any op that went untagged, the ops whose
+/// kernels declared conflicting precisions and the dispatches inconsistent with their inputs.
 fn phase_json(p: &PhaseMath) -> serde_json::Value {
     let names =
         |v: &[infr_core::op_math::Math]| v.iter().map(|m| m.to_string()).collect::<Vec<_>>();
@@ -241,6 +242,19 @@ fn phase_json(p: &PhaseMath) -> serde_json::Value {
         "untagged": p.untagged.iter().map(|(_, op, kernel)| serde_json::json!({
             "op": op,
             "kernel": kernel,
+        })).collect::<Vec<_>>(),
+        "conflicts": p.conflicts.iter().map(|(graph, index, part)| serde_json::json!({
+            "graph": format!("{graph:016x}"),
+            "index": index,
+            "part": format!("{part:?}"),
+        })).collect::<Vec<_>>(),
+        "inconsistent": p.inconsistent.iter().map(|i| serde_json::json!({
+            "op": i.op,
+            "graph": format!("{:016x}", i.graph),
+            "index": i.index,
+            "kernel": i.kernel,
+            "declared": format!("{:?}", i.declared),
+            "read": i.read.map(|r| format!("{r:?}")),
         })).collect::<Vec<_>>(),
     })
 }
@@ -608,19 +622,41 @@ mod tests {
 
     /// An op-math report whose decode Linears mixed int8 and f32.
     fn mixed_decode() -> OpMathReport {
-        use infr_core::op_math::{DispatchTag, Int8Act, Math, OpRole, Phase};
-        let tag = |math, kernel| DispatchTag {
+        use infr_core::op_math::{
+            Acc, Act, DispatchTag, Int8Block, Int8Quant, Int8Variant, OpRole, Part, Phase,
+            Precision, QRound, ScaleType, Weight,
+        };
+        let tag = |index, act, kernel| DispatchTag {
             phase: Phase::Decode,
             role: OpRole::Linear,
-            math: Some(math),
+            op: "Linear",
+            graph: 0,
+            index,
+            part: Part::Whole,
+            prec: Some(Precision::Linear {
+                act,
+                weight: Weight::Widened,
+                acc: Acc::F32,
+            }),
+            rounds: None,
             kv: None,
             kernel,
         };
+        let int8 = Act::Int8 {
+            quant: Int8Quant {
+                block: Int8Block::B32,
+                variant: Int8Variant::Plain,
+                scale: ScaleType::F16,
+                rounding: QRound::TiesEven,
+            },
+            fused: false,
+        };
         OpMathReport::from_tags(
             &[
-                tag(Math::Int8(Int8Act::Block32), "native_mmv_mrow_q5_0"),
-                tag(Math::F32, "native_gemv_kq_fma_q4k"),
+                tag(0, int8, "native_mmv_mrow_q5_0"),
+                tag(1, Act::F32, "native_gemv_kq_fma_q4k"),
             ],
+            &[],
             &[],
         )
     }
@@ -783,5 +819,63 @@ mod tests {
             serde_json::json!(["M: no chained run is compared"])
         );
         assert_eq!(j["pass"], true);
+    }
+
+    /// A phase's conflicts and inconsistent dispatches reach `--json`, each with its op and what
+    /// disagreed.
+    #[test]
+    fn the_json_names_conflicts_and_inconsistent_dispatches() {
+        use infr_core::op_math::{
+            Acc, Act, DispatchTag, Inconsistent, OpRole, Part, Phase, Precision, Weight,
+        };
+        let prec = |act| Precision::Linear {
+            act,
+            weight: Weight::Widened,
+            acc: Acc::F32,
+        };
+        let tag = |act, kernel| DispatchTag {
+            phase: Phase::Decode,
+            role: OpRole::Linear,
+            op: "Linear",
+            graph: 7,
+            index: 3,
+            part: Part::Whole,
+            prec: Some(prec(act)),
+            rounds: None,
+            kv: None,
+            kernel,
+        };
+        let bad = Inconsistent {
+            phase: Phase::Decode,
+            op: "Linear",
+            graph: 7,
+            index: 3,
+            kernel: "gemv",
+            declared: prec(Act::F32),
+            read: None,
+        };
+        let r = OpMathReport::from_tags(
+            &[tag(Act::F32, "gemv"), tag(Act::F16, "coopvec")],
+            &[],
+            &[bad],
+        );
+        let j = phase_json(&r.decode);
+        assert_eq!(
+            j["conflicts"],
+            serde_json::json!([{"graph": "0000000000000007", "index": 3, "part": "Whole"}])
+        );
+        let i = &j["inconsistent"][0];
+        assert_eq!(
+            (&i["op"], &i["index"], &i["kernel"]),
+            (
+                &serde_json::json!("Linear"),
+                &serde_json::json!(3),
+                &serde_json::json!("gemv")
+            )
+        );
+        assert_eq!(i["graph"], "0000000000000007");
+        assert_eq!(i["read"], serde_json::Value::Null);
+        assert!(i["declared"].as_str().unwrap().contains("F32"), "{i}");
+        assert_eq!(j["inconsistent"].as_array().unwrap().len(), 1);
     }
 }

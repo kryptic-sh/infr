@@ -254,22 +254,23 @@ graph op before lowering it, with the op's role (a projection: `Linear`, a
 routed-expert FFN's router and expert GEMMs in `MoeFfn`, or a router lowered on
 its own in `MoeRoute`; attention: `Attention`, `Mla`; a KV store: `WriteKv`) and
 the KV cache formats it touches. Every recorder dispatch is marked where its
-kernel is chosen: one of matrix or attention arithmetic with its data type
-(`Recorder::math`), any other as neutral (`Recorder::neutral`: an activation
-quantize, a split-K reduce, a softmax combine, a KV dequantize, a router's
-top-k). The recorder's dispatch chokepoint files each dispatch under the open op
-and the phase the runner last marked (`Backend::op_phase`, which the dense
-runner calls before the batched prefill and before the per-token forwards; it is
-backend state, so a forward recorded on another path, an MTP verify say, is
-filed under the phase set last). Every other op is not filed at all: norms,
-RoPE, activations, residual adds, sampling; the recurrent ops (DeltaNet, short
-convolutions); DeepSeek's lightning indexer and compressed pooling, whose scores
-only select keys and pool rows; and the hyper-connection mixes, small weighted
-sums of the residual streams. A dispatch of a Linear or attention op that
-carried neither mark is kept as **untagged** with its kernel, also beside tagged
-dispatches of the same op, and so is such an op none of whose dispatches carried
-a data type: a kernel added without its mark shows instead of reading as one
-without arithmetic.
+kernel is chosen: one of matrix or attention arithmetic with its precision
+(`Recorder::math`), one that only rounds what it writes with that rounding
+(`Recorder::rounds`: an activation quantize, an f16 store, a KV store or
+dequantize), any other as neutral (`Recorder::neutral`: a split-K reduce, a
+softmax combine, a router's top-k). The recorder's dispatch chokepoint files
+each dispatch under the open op and the phase the runner last marked
+(`Backend::op_phase`, which the dense runner calls before the batched prefill
+and before the per-token forwards; it is backend state, so a forward recorded on
+another path, an MTP verify say, is filed under the phase set last). Every other
+op is not filed at all: norms, RoPE, activations, residual adds, sampling; the
+recurrent ops (DeltaNet, short convolutions); DeepSeek's lightning indexer and
+compressed pooling, whose scores only select keys and pool rows; and the
+hyper-connection mixes, small weighted sums of the residual streams. A dispatch
+of a Linear or attention op that carried neither mark is kept as **untagged**
+with its kernel, also beside tagged dispatches of the same op, and so is such an
+op none of whose dispatches carried a data type: a kernel added without its mark
+shows instead of reading as one without arithmetic.
 
 **The data types** (`infr_core::op_math::Math`), by the shaders that compute in
 them:
@@ -287,11 +288,68 @@ them:
 
 A weight stored narrower than f32 and widened exactly (a dequantized block, an
 f16 weight) is `F32`. Attention's operands are not all f32 even there: every
-attention kernel reads an f16 Q (the runner stores the RoPE output in f16) and
-the KV cache in its storage format; the tag says what the kernel's own
-arithmetic rounds, and those inputs are left to plan 23's S2 simulation. Every
-Vulkan activation quantizer works on 32-element blocks or whole rows; the CPU's
-256-element blocks have no GPU kernel.
+attention kernel but MLA's reads an f16 Q (the runner stores the RoPE output in
+f16) and the KV cache in its storage format; the tag says what the kernel's own
+arithmetic rounds, and each kernel's precision (below) declares those inputs.
+Every Vulkan activation quantizer works on 32-element blocks or whole rows; the
+CPU's 256-element blocks have no GPU kernel.
+
+**The precision of each op** (plan 23 S2). Each kernel of matrix or attention
+arithmetic declares its full precision where it is chosen
+(`infr_core::op_math::Precision`, passed to `Recorder::math`), and the data type
+above is derived from it. A Linear declares what its activations were rounded to
+(`Act`: f32, f16, bf16, FP8, or int8 with its quantizer: the block of a scale,
+32 elements or a whole row; the variant, plain, outlier or two-code; the type
+the scale is stored in; the rounding rule, ties to even; and whether the GEMV
+quantizes its own input), what its weights became (`Weight`: decoded exactly to
+f32, staged as f16 or bf16 and whether that is exact, the int8 codes, FP8) and
+what it accumulates in (`Acc`). An attention kernel declares the type of its Q
+(f16, as the RoPE that writes it stores it, except MLA's f32), how it reads K
+and V (as stored, or decoded from a quantized cache and rounded to f16 in
+registers as the dequantize prepass would), and whether it rounds its scores and
+probabilities to f16. A dispatch that does no arithmetic but rounds what it
+writes declares that rounding instead (`Rounds`, through `Recorder::rounds`): an
+activation quantize with its quantizer, an FP8 activation or weight repack, an
+f32 value stored as f16 (a cast, RoPE, an f16 norm), a KV store with its source
+rounding and cache format, a quantized KV cache expanded into an f16 scratch,
+and the f16 probabilities between the softmax and P·V. `neutral` is left for
+dispatches that round nothing.
+
+Each tag carries its graph (`op_math::graph_id`: the graph's op kinds in order
+and whether it is an MTP verify forward, so the chunks of one prefill share it
+and a verify forward does not) and the op index in it, and for a routed-expert
+FFN the part of the op it lowered (`Part`: the router, the experts' gate and up,
+their down; `Recorder::op_part`), so a run reports the precision of every op
+(`PhaseMath::ops`, by graph and index). An op whose kernels declared more than
+one precision for one part in one run is a **conflict**
+(`PhaseMath::conflicts`): plan 23's emulation cannot reproduce it op by op and
+refuses it. A report merged over runs keeps each run's conflicts and adds none
+across runs, since a short and a long prompt legitimately take different
+kernels.
+
+**Checked against the buffers.** The recorder's dispatch chokepoint passes the
+buffers each dispatch binds (handle and offset) to the log, which keeps, per
+buffer, the rounding its last writer declared, and forgets it when the buffer is
+freed (a later buffer may reuse the handle), the host uploads or fills it, or a
+buffer copy overwrites it. Each dispatch of arithmetic is held to what wrote its
+inputs (`Precision::accepts`, `Precision::needs`): int8 codes must be read by an
+int8 kernel declaring the quantizer that wrote them, a non-fused int8 or FP8
+kernel must read some quantizer's output, f16-cast activations must be read by a
+kernel declaring f16 activations, f16 probabilities by attention declaring them,
+and a dequantized KV scratch by attention that reads it as stored. A
+disagreement is kept as **inconsistent** (`PhaseMath::inconsistent`,
+`; INCONSISTENT …` in the line): a mis-tag, or a kernel that does not read what
+its declaration says. Matching by buffer rather than by the last quantizer that
+ran keeps interleaved plain and outlier quantizers in one forward apart. An
+attention kernel that rounds a quantized KV cache to f16 inside itself (the
+`-DDEQUANT` flash builds, `attn_partial`'s mainline formats) reads no buffer
+that says so, so a source test holds those instead: every shader that does it is
+listed, and the recorder methods that build them must declare K and V
+`F16Inline`.
+
+**Metal** records no op math: a Metal run reports `op_math: None`, and plan 23's
+emulated reference treats that as no emulation, keeping today's rows
+(`docs/backlog.md` B-METAL-OP-MATH).
 
 **Per phase** (`PhaseMath`): the data types of the Linears and of the attention,
 the KV formats read and written, the **effective class** (the coarsest the phase
@@ -326,13 +384,18 @@ reports mixed. `measure_op_math` (`INFR_OPMATH_MODELS`, keys of the tests' model
 list) prints the report of every configuration the gate runs. The aggregation's
 own tests are unit tests in `infr_core::op_math` and `infr_vulkan`'s `op_math`
 (a dispatch left unmarked beside a tagged one is reported; a mark still pending
-at an op boundary is dropped; every dispatch in the recorder's source is marked,
-which a test reads off the source since no device reaches them all).
-`gpu_seam_tolerance_op_math_nocoopmat_reports_no_f16_operand` (gemma-3-1b): the
-FloatNoCoopmat run reports no F16-operand dispatch, and the Float run does on a
-device with the cooperative-matrix tier. What the gate's configurations computed
-in on the devices here, and every mixed phase found, is `docs/backlog.md`
-B-OPMATH-MIXED.
+at an op boundary is dropped; an int8 GEMM declared with another quantizer than
+wrote its input, or reading no quantizer's output, is inconsistent; parts keep
+an op's precisions apart; every dispatch in the recorder's source is marked, and
+marked as rounding where its kernel stores narrower than f32, which a test reads
+off the source since no device reaches them all; and every shader that writes
+narrower than f32 is listed with where its rounding is declared, which a test
+reads off the shaders). The GPU tests above also assert that no dispatch was
+inconsistent. `gpu_seam_tolerance_op_math_nocoopmat_reports_no_f16_operand`
+(gemma-3-1b): the FloatNoCoopmat run reports no F16-operand dispatch, and the
+Float run does on a device with the cooperative-matrix tier. What the gate's
+configurations computed in on the devices here, and every mixed phase found, is
+`docs/backlog.md` B-OPMATH-MIXED.
 
 ## Mixing f32 and int8 prefill Linears
 

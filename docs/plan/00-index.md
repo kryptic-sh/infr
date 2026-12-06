@@ -48,7 +48,7 @@ reference to judge tuned values against.
 | 17    | [Cache the CPU reference](17-reference-cache.md)                                                   | in progress: slice 1 done (the cache, the gate wiring, the timing line); slices 2 and 3 not started                                                             |
 | 21    | CPU prefill cache blocking on every CPU                                                            | done 2026-12-01; per-CPU and per-format settings left in `docs/backlog.md` B235 and B-CPU-TUNING-TABLE                                                          |
 | 22    | [The right precision per op, format and model](22-precision-by-model.md)                           | parked until plan 21 and the current GPU kernel work are done                                                                                                   |
-| 23    | [GPU tolerance bounds by data type, generated from the CPU](23-tolerance-by-data-type.md)          | in progress: S1 done; extended 2026-12-06 with per-op precision and an emulated reference; queue #2, before any tolerance-measured work                         |
+| 23    | [GPU tolerance bounds by data type, generated from the CPU](23-tolerance-by-data-type.md)          | in progress: S1 and S2 done; extended 2026-12-06 with per-op precision and an emulated reference; queue #2, before any tolerance-measured work                  |
 | 24    | [GPU math that behaves the same on every driver](24-gpu-math-on-every-driver.md)                   | in progress: S1 (the `tanh` clamp) and S2 (the exact core, harness, lint) done; S4 before plan 23 S2                                                            |
 
 ## Vulkan backend

@@ -1153,6 +1153,16 @@ struct VkBuffer {
 
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 impl VkBuffer {
+    /// This buffer as the op-math log keys it: its handle and the offset a dispatch binds it at
+    /// (`Recorder::vkb`'s: the sub-tensor's offset for a resident-BDA weight, else 0).
+    pub(crate) fn op_math_key(&self) -> op_math::BufKey {
+        let offset = match &self.backing {
+            Backing::BdaSub(_) => self.sub_offset as u64,
+            _ => 0,
+        };
+        (vk::Handle::as_raw(self.buffer), offset)
+    }
+
     /// Persistently-mapped host pointer for host-visible buffers — pooled host-visible allocations
     /// AND [`Backing::Vram`] weights (device-local VRAM the host can write through, via ReBAR).
     /// `None` for plain device-local or arena buffers, which are filled via a staging copy.
@@ -1186,6 +1196,8 @@ impl VkBuffer {
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 impl Drop for VkBuffer {
     fn drop(&mut self) {
+        // A later buffer may reuse the handle: it must not inherit this one's last rounding.
+        self.shared.op_math.forget(self.op_math_key());
         // Release this buffer's share of the live-activation tally (see `VulkanShared::act_live`).
         // `act_peak` is a high-water mark and deliberately never comes back down.
         if self.act_bytes > 0 {
@@ -2667,9 +2679,10 @@ impl VulkanBackend {
         self.shared.op_math.report()
     }
 
-    /// Open `op` of `graph` in the op-math log before it is lowered (a no-op while it is off).
-    pub(crate) fn op_math_begin(&self, graph: &infr_core::Graph, op: &infr_core::Op) {
-        self.shared.op_math.begin_op(graph, op);
+    /// Open `op`, the op at `index` of `graph`, in the op-math log before it is lowered (a no-op
+    /// while it is off).
+    pub(crate) fn op_math_begin(&self, graph: &infr_core::Graph, index: usize, op: &infr_core::Op) {
+        self.shared.op_math.begin_op(graph, index, op);
     }
 
     /// Close the last op of a forward in the op-math log.
@@ -6070,6 +6083,8 @@ impl VulkanBackend {
     /// shares its block's ONE big handle, so the fill must start at `buf.sub_offset` or it would
     /// clobber whatever tensor happens to sit at the block's byte 0.
     fn fill_buf(&self, buf: &VkBuffer, byte: u8) -> Result<()> {
+        // Like `upload`: the fill replaces what a dispatch last rounded into the buffer.
+        self.shared.op_math.forget(buf.op_math_key());
         if let Some(ptr) = buf.mapped_ptr() {
             unsafe { std::ptr::write_bytes(ptr, byte, buf.size) };
         } else {
@@ -6469,6 +6484,8 @@ impl VulkanBackend {
         ranges: &[(usize, usize, usize)],
     ) -> Result<()> {
         let (s, d) = (as_vk_buf(src)?, as_vk_buf(dst)?);
+        // Like `upload`: the copied bytes replace what a dispatch last rounded into `dst`.
+        self.shared.op_math.forget(d.op_math_key());
         // BOTH sides, unlike `upload`/`download` which each have only one device buffer to police.
         // An oversize range here is a `vkCmdCopyBuffer` region that runs off the end of the source
         // and/or the destination — a VUID violation the driver is free to turn into a GPU fault or a
@@ -6641,6 +6658,8 @@ impl Backend for VulkanBackend {
         // Same guard as `download`/`copy_buffer`, same wording — this one is the original, the
         // helper just stops the three from drifting apart again.
         check_extent("upload", "into", src.len(), vk_dst.size)?;
+        // The host's bytes replace whatever a dispatch last rounded into this buffer.
+        self.shared.op_math.forget(vk_dst.op_math_key());
 
         // ── Direct write: any PERSISTENTLY MAPPED destination ─────────────────────────────────
         // Host-visible staging/readback buffers, AND a UMA overflow-spill buffer (`Backing::Vram`):

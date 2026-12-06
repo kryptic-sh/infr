@@ -1877,6 +1877,86 @@ the plan covers names it.
   `#if`/`#else` branches both scanned, so a function header or brace that
   differs between them can put a call under the wrong function.
 
+### B-METAL-OP-MATH — Metal records no op math (2026-12-06)
+
+**Kind:** deferred work (plan 23 S2; the owner deferred it on 2026-12-06).
+**Blocked on:** a Mac to run it on.
+
+The Vulkan backend files every dispatch's precision in the op-math report
+(`docs/gpu-tolerance.md`, "The op-math report"); `infr-metal` records nothing,
+and a Metal run's `ForcedLogits::op_math` is `None`. Plan 23's S3 (the emulated
+reference) and S7 (the shadow gate) treat a run with no report as one with no
+emulation and keep today's `TABLE` / `DEEP_TABLE` rows for it.
+
+Porting it takes `Backend::op_phase` on the Metal backend, an op opened per
+graph op with its index where `infr-metal/src/exec.rs` walks the graph, and a
+`Precision` or `Rounds` mark where `exec.rs` picks each kernel, with the same
+buffer check. What the Metal kernels compute in, read from the shaders on
+2026-12-06 and not run: the quantized `linear_*` GEMVs in f32 over exactly
+decoded weights; the half-fragment GEMM (`HGEMM_KERNEL` in `linear.metal`, fed
+by `cast_f32_f16`) with f16 activations, f16-staged weights and f32
+accumulation; `attnflash_f16kv` over an f16 Q, K and V with f32 accumulation. No
+int8-activation kernel was found.
+
+### B-OPMATH-S2-GAPS — what plan 23 S2's checks leave unchecked (2026-12-06)
+
+**Kind:** coverage gaps, recorded so plan 23 S5 picks them up.
+
+- **The buffer check sees only the roundings a reader must name**
+  (`Precision::accepts`, `Precision::needs`): int8 codes and their quantizer,
+  FP8 activations and weights, f16-cast activations, f16 probabilities, a
+  dequantized KV scratch. Nothing checks a kernel's declared Q rounding (an
+  attention dispatch binds Q, K and V, and the log cannot tell which binding is
+  Q), its `Weight` staging, its accumulator, or what it rounds inside itself (S
+  and P in a flash kernel). S5's kernel → descriptor table and per-kernel
+  near-ulp tests are what can.
+- **Buffers match by handle and bound offset.** A reader that binds a writer's
+  buffer at another offset would read as having no producer; none did on the
+  runs below. An entry is dropped when its buffer is freed, the host uploads or
+  fills it, or a buffer copy (`copy_buffer`, `copy_kv_prefix`) writes it; a copy
+  drops the entry rather than carrying the source's rounding over, so a reader
+  of a copied buffer reads as having no producer. `upload_staged_ring` forgets
+  nothing itself: `upload` forgets before calling it, and its only other caller
+  is the `uma_probe` test.
+- **An f16 rounding inside an attention kernel is checked from source, not at
+  run time.** `every_f16_rounding_kv_read_is_declared` (`infr-vulkan` `op_math`
+  tests) finds the shaders that round a decoded KV cache to f16 (`mlround(`, or
+  `-DDEQUANT` with an f16 store) and requires every `self.math(..)` mark in the
+  recorder methods building them to take K and V from `kv_inline` (a call, or a
+  name whose only appearance besides the marks is one line binding it to a
+  `kv_inline` call outright, `let <name> = om::kv_inline(..`: any other line
+  naming it, a read included, refuses it) or `KvRead::F16Inline`; a mark rustfmt
+  splits over lines is refused. It is a text scan: it catches an honest mistake
+  in idiomatic code (a wrong constant, a wrong `KvRead`, a rebinding), not code
+  written to get past it; a method that calls `kv_inline` with `None` for a
+  dequant build, for one, passes it. Cross-checking each dispatch's declared KV
+  read against the kernel actually bound, at run time, is plan 23 S5's job.
+- **A chunked prefill conflicts.** Under `gpu-ub32` and `gpu-float-ub32`
+  (Qwen3-0.6B, RX 7900 XTX, `measure_op_math`, 2026-12-06), the prompt's last
+  32-row chunk is shorter than the others and takes another kernel for the same
+  op, so dozens of Linear and attention ops report two precisions in one run: S3
+  cannot emulate those runs op by op. Ops are keyed by graph
+  (`op_math::graph_id`, which hashes `Graph::mtp_verify` with the op kinds) and
+  index, so an MTP verify forward's ops stay apart from the decode graph's, but
+  the chunks of one prefill share a graph id on purpose (same ops, other
+  shapes), so this conflict stays. Emulating the chunk shapes is S3's call;
+  until then S3 refuses those runs, as the conflict record says.
+- **What ran with the checks**, all on the RX 7900 XTX (AMD Windows driver): the
+  three op-math gate tests (Qwen3-0.6B shipped and Float, gemma-3-1b Float,
+  FloatNoCoopmat and `gemv.kq_fma`), `measure_op_math` over every configuration
+  the gate runs on Qwen3-0.6B and gemma-3-1b (KvQ8 included), and the synthetic
+  routed-expert FFN on the batched int8 path (outlier quantizer on and off) and
+  the small-m path; no dispatch was inconsistent. After the review fixes: the
+  dequant-in-flash prefill with a Q4_0 K and V (`attn_flash.dequant` on, a probe
+  over the op-math runs on Qwen3-0.6B) built `attn_flash_warp_deq_q4_0_bm32` and
+  declared it `F16Inline`, with no dispatch inconsistent;
+  `infr tune check --json` with that KV and tuning showed no inconsistent
+  dispatch in any configuration. **Not run:** the Raphael iGPU, the paged expert
+  path (`execute_paged_moe`, whose parts are set but never exercised with the
+  log on), the FP8 and bf16 cooperative-matrix GEMMs, the attention paths over
+  the mainline and turbo KV formats, MLA, and a real routed-expert model (none
+  is in the gate's model list).
+
 ### B-OPMATH-MIXED — gate configurations whose phases mix data types (2026-12-01)
 
 Plan 23 S1's op-math report (`docs/gpu-tolerance.md`, "The op-math report") over

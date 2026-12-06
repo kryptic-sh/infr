@@ -181,6 +181,14 @@ conventions in use.
   (`mmv_mw.decode_int8@q4_k`); a config key is a dotted path
   (`kernels.cpu.packed_tile`); an environment variable is `INFR_` plus upper
   snake case (`INFR_DEV`).
+- **Environment variables, no exceptions:** every variable the project reads
+  starts with `INFR_`, including a test knob, a probe, a bench script, a build
+  script and a one-off experiment (`INFR_UMA_PROBE_MIB`, not `UMA_PROBE_MIB`). A
+  temporary variable is still a name someone types and greps for. Only variables
+  another tool owns keep their own names (`CARGO_*`, `OUT_DIR`, `RUSTC`, `HOME`,
+  `XDG_*`, `HF_HOME`, `HF_TOKEN`, `RAYON_NUM_THREADS`, `CI`). Before committing,
+  grep the change for `env::var`, `env_usize`, `env!` and `option_env!` and
+  check every name it adds.
 - **Docs:** a backlog entry's id is `B-UPPER-KEBAB` with its date in the
   heading; a plan is `docs/plan/NN-kebab-name.md`, numbered in build order and
   listed in `docs/plan/00-index.md`.

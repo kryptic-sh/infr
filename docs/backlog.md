@@ -1599,6 +1599,24 @@ in `perf/devices/rx7900xtx-amdwin.md` (RX 7900 XTX) and
   and Intel Xe1 short turns / MX550 `B17 tg128` remaining ~2%
   (`B-XE1-MX550-BEAT-LLAMA` Slice 17).
 
+### B-ENV-PREFIX — project environment variables read without `INFR_` (2026-12-07)
+
+`AGENTS.md` ("Environment variables, no exceptions") now requires `INFR_` on
+every variable the project reads. Found by grepping `crates/` for `env::var`,
+`env_usize`, `env!` and `option_env!` on `550012a6`; these break it today and
+are to be renamed outright (no alias, a `Breaking` entry where a user could set
+one), with every doc and script that names them:
+
+- `TUNING_SNAPSHOT_UPDATE` (regenerates the tuning snapshots; read in
+  `crates/infr-vulkan/src/tuning/tests.rs`, named in this backlog).
+- `REFCACHE_CODE_FINGERPRINT`, `REFCACHE_CODE_CRATES` (the tolerance reference
+  cache's build-time code fingerprint).
+- `PROBE_CHAIN`, `N`, `MATH_HARD_OUT`, `BW_SCAN_MIB` (test and probe knobs).
+- `UMA_PROBE_MIB`, `UMA_PROBE_ROUNDS`, `UMA_PROBE_DIR` are renamed to
+  `INFR_UMA_PROBE_*` on `park/uma-probe-xe1-mx550` (B-UMA-PROBE-XE1-MX550).
+
+The grep covers literal names only; a name built at run time would escape it.
+
 ### B-UMA-PROBE-XE1-MX550 — plan 25 S0 on Intel and NVIDIA, parked mid-slice (2026-12-07)
 
 **Parked branch:** `park/uma-probe-xe1-mx550` (`b03c180c`), one commit on

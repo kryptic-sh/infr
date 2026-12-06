@@ -178,7 +178,7 @@ runs:
     # image's key.
     - name: Save glslc to the cache
       if: steps.linux.outputs.fresh == 'true' || steps.windows.outputs.fresh == 'true'
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/glslc-cache
         key: ${{ steps.restore.outputs.cache-primary-key }}

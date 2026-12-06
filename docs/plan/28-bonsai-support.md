@@ -70,7 +70,10 @@ blocks.
    op, so CPU, Vulkan and Metal run it as they are. Ternary-Bonsai-2-2B `Q2_0`
    against the fork (`llama-debug --save-logits`, 13-token prompt): same top-5,
    probability cosine 0.999996 and max |Δlogit| 0.124 on the CPU, 0.999991 and
-   0.134 on Vulkan (RX 7900 XTX); with the transform off, 0/5 shared.
+   0.134 on Vulkan (RX 7900 XTX); with the transform off, 0/5 shared. The
+   synthetic folded model (`qwen35_hadamard_folded_vulkan_matches_cpu`, grouped
+   `ssm_out`, `INFR_DEV=Vulkan0`) is within 5.2e-4 of the CPU. Metal was not
+   run.
 3. **S2b — what S2a left.**
    - A tolerance row for Ternary-Bonsai-2-2B (`measure_gpu_tolerance` on the XTX
      and the iGPU).

@@ -408,6 +408,10 @@ pub(crate) struct HadamardOps {
     pub block: usize,
     /// The scaled sign vector per input width, in [`PrismHadamard::widths`] order.
     pub signs: Vec<(usize, TensorId)>,
+    /// [`PrismHadamard::latent_embd`]: the prologue inverts the looked-up rows.
+    pub latent_embd: bool,
+    /// [`PrismHadamard::head`]: the output head reads a transformed input.
+    pub head: bool,
     /// Holds the signed input before the matmul (or the matmul before the signs, inverting).
     pub tmp: TensorId,
     /// Holds a forward transform's result.

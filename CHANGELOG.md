@@ -214,6 +214,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **The workspace declares `rust-version = "1.98"`** and ships a
+  `rust-toolchain.toml` that selects `stable` with clippy and rustfmt. 1.98 is
+  the floor because `infr-cpu`'s aarch64 kernels use the NEON dot-product
+  intrinsics, which 1.97 does not have stable. An older `rustc` now gets cargo's
+  version error instead of a compile error.
+
 - **Hugging Face safetensors directories load for `qwen2`, `qwen3` and `lfm3`,
   and `infr pull` fetches them** (plan 31, S1, S2a and S2b): `infr run <dir>`
   (and `infr_gguf::Gguf::open` on a directory) reads a checkout's `config.json`,

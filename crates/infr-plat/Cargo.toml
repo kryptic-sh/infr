@@ -3,6 +3,7 @@ name = "infr-plat"
 description = "Platform seam for infr: every OS-specific capability behind one interface"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

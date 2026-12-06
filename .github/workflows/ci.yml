@@ -42,8 +42,8 @@ jobs:
     name: cargo fmt --check
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
           components: rustfmt
@@ -60,15 +60,15 @@ jobs:
       matrix:
         os: [ubuntu-26.04, macos-15, windows-2025]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
           components: clippy
           cache: false
       - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # `infr-llama`'s `mutations` feature (the planted-bug hooks of
       # `docs/gpu-tolerance.md`) is compiled out of every other build, so a
@@ -92,14 +92,14 @@ jobs:
     name: cargo doc (intra-doc links)
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
           cache: false
       - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo doc --workspace --no-deps --locked --keep-going
         env:
           RUSTDOCFLAGS:
@@ -114,9 +114,9 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # A prebuilt binary rather than `cargo install`, as for cargo-deny.
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-audit
       - run: cargo audit
@@ -129,15 +129,15 @@ jobs:
       matrix:
         os: [ubuntu-26.04, macos-15, windows-2025]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
           cache: false
       - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: nextest
       - run: cargo nextest run --workspace --locked
@@ -168,7 +168,7 @@ jobs:
       - name: Restore the golden models
         if: runner.os != 'Linux'
         id: os-models
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/hf-goldens
           key: hf-goldens-os-qwen3-06b_qwen35-08b-q4km-v1-${{ runner.os }}
@@ -196,7 +196,7 @@ jobs:
         if: >-
           runner.os != 'Linux' && steps.os-models.outputs.cache-hit != 'true'
           && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/hf-goldens
           key: hf-goldens-os-qwen3-06b_qwen35-08b-q4km-v1-${{ runner.os }}
@@ -268,21 +268,21 @@ jobs:
     name: cargo test (CPU goldens, real models)
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
           cache: false
       - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Cache the downloaded GGUFs across runs. The key encodes the exact model
       # set + quant, so it only re-downloads when that list changes (bump the
       # suffix if you change the models below; the old key is then never
       # written again and ages out). Saved from `main` only.
       - name: Restore golden model GGUFs
         id: models
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/huggingface
           key: hf-cpu-goldens-gemma3-1b_qwen3-06b_qwen35-08b-q4km-v3
@@ -309,7 +309,7 @@ jobs:
           fetch hf download unsloth/Qwen3.5-0.8B-GGUF Qwen3.5-0.8B-Q4_K_M.gguf
       - name: Save golden model GGUFs
         if: steps.models.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/huggingface
           key: hf-cpu-goldens-gemma3-1b_qwen3-06b_qwen35-08b-q4km-v3
@@ -350,14 +350,14 @@ jobs:
     name: cargo build --release
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
           cache: false
       - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --workspace --locked
 
   # Cheap Linux guard for the Apple target: cross-compiling to
@@ -376,9 +376,9 @@ jobs:
     name: cargo clippy (Apple target)
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
           target: aarch64-apple-darwin
@@ -386,7 +386,7 @@ jobs:
           cache: false
       - run: rustup update --no-self-update stable
       - run: rustup target add aarch64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run:
           cargo clippy -p infr-plat -p infr-prof -p infr-prof-rt -p infr-core -p
           infr-gguf -p infr-cpu -p infr-vulkan -p infr-metal -p infr-testkit
@@ -417,23 +417,23 @@ jobs:
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
           target: aarch64-unknown-linux-gnu
           cache: false
       - run: rustup update --no-self-update stable
       - run: rustup target add aarch64-unknown-linux-gnu
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: step-security/setup-zig@1e9fbd457bcc3587b58845344a267f12f151709c # v2.2.2
         with:
           version: "0.15.1"
           use-cache: false
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-zigbuild
       # `cargo zigbuild` always builds; its `check` subcommand is reached by
@@ -456,14 +456,14 @@ jobs:
     name: cargo test (macOS / Metal)
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
           cache: false
       - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --workspace --locked
       - run: cargo test -p infr-metal --locked -- --include-ignored --nocapture
 
@@ -486,19 +486,19 @@ jobs:
     runs-on: macos-15
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
           cache: false
       - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: false
       - name: Restore the golden models
         id: os-models
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/hf-goldens
           key: hf-goldens-os-qwen3-06b_qwen35-08b-q4km-v1-${{ runner.os }}
@@ -565,21 +565,21 @@ jobs:
     name: infr run (Windows, end to end)
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
           cache: false
       - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Same model and quant as `cpu-goldens`, and the same cache-key rule: bump
       # the suffix when the model below changes. The path is where infr itself
       # resolves the hub on Windows — `~/.cache/huggingface`, NOT
       # `%LOCALAPPDATA%`, because `huggingface_hub` has no native-directory arm
       # and infr agrees with it (see `Store::discover`).
       - name: Cache the smoke-test GGUF
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/huggingface
           key: hf-windows-smoke-qwen3-06b-q4km-v1
@@ -690,7 +690,7 @@ jobs:
             echo "::error::$TARGET has no entry in dist's DIST_MACOS_MIN table"
             exit 1
           fi
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify tag matches Cargo.toml version
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -708,7 +708,7 @@ jobs:
       # wholesale. It used to be this action's default that happened to set
       # one; it is set here and on the build steps so the baseline is stated,
       # not inherited.
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
           target: ${{ matrix.target }}
@@ -716,7 +716,7 @@ jobs:
           rustflags: ${{ env.DIST_RUSTFLAGS }}
       - run: rustup update --no-self-update stable
       - run: rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: dist-${{ matrix.target }}
       - name: Setup zig
@@ -726,7 +726,7 @@ jobs:
           version: "0.15.1"
       - name: Install cargo-zigbuild
         if: env.DIST_ZIGBUILD_TARGET != ''
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-zigbuild
       - name: Build binary (zigbuild)
@@ -811,7 +811,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: infr-*
           merge-multiple: true
@@ -829,7 +829,7 @@ jobs:
       - name: Aggregate checksums
         working-directory: dist
         run: sha256sum $(ls infr-* | grep -v '\.sha256$') > SHA256SUMS
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: dist/*
           fail_on_unmatched_files: true
@@ -843,10 +843,10 @@ jobs:
     needs: [publish-github-release]
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # `cargo publish` builds each crate to verify it; infr-vulkan's build.rs needs glslc.
       - uses: ./.github/actions/install-glslc
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
           cache: false
@@ -953,11 +953,19 @@ jobs:
     name: Publish AUR (infr-bin)
     needs: [publish-github-release]
     runs-on: ubuntu-26.04
-    container: archlinux:latest
+    # Pinned by digest, like every action here by commit, so a re-pointed tag
+    # cannot reach the job that holds AUR_SSH_KEY. `latest` as of 2026-12-06;
+    # refresh by reading the tag's current digest from Docker Hub.
+    container: archlinux:latest@sha256:2c5ac1ad1892a11f26b77c0de62d15556ab4b11e97c166db9706f13e35ab77a7
     steps:
+      # The pinned image ages: the keyring first, so packages signed by keys
+      # added since it was built verify, then a full upgrade (-u), since
+      # installing onto a fresh database alone is a partial upgrade.
       - name: Install deps
-        run: pacman -Sy --noconfirm --needed base-devel git openssh curl
-      - uses: actions/checkout@v7
+        run: >-
+          pacman -Sy --noconfirm archlinux-keyring &&
+          pacman -Su --noconfirm --needed base-devel git openssh curl
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Resolve version
         id: tag
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
@@ -1013,7 +1021,7 @@ jobs:
     needs: [publish-github-release]
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Resolve version
         id: tag
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
@@ -1064,7 +1072,7 @@ jobs:
     needs: [publish-github-release]
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Resolve version
         id: tag
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"

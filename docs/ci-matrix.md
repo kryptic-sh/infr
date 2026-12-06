@@ -129,6 +129,22 @@ because the toolchain action's `RUSTFLAGS` replaces `.cargo/config.toml`'s
   the run before a runner starts, and the job's first step,
   `Check per-target settings`, fails on an unknown target family, a runner of
   the wrong OS, or a macOS target with no deployment floor.
+- **Every action is pinned to a commit**, with its exact version tag in a
+  trailing comment (`@<sha> # vX.Y.Z`), and `aur-bin`'s `archlinux` image to a
+  digest: the release jobs hold a `contents: write` token and the AUR and
+  crates.io credentials, so a re-pointed upstream tag must not reach them.
+  Dependabot (`.github/dependabot.yml`, GitHub Actions only) proposes a new
+  major each Monday, for the workflows and for the composite actions under
+  `.github/actions/`, which it scans only because `directories` lists them;
+  minors and patches are bumped by hand, re-resolving the tag's commit with
+  `gh api`. The image digest is refreshed by hand from Docker Hub, which is why
+  `aur-bin` refreshes `archlinux-keyring` and then runs a full `pacman -Su`
+  before installing.
+- **`rust-toolchain.toml` names `stable`,** but every job still passes
+  `toolchain:` to `setup-rust-toolchain`, which installs that toolchain and sets
+  it as a `rustup override` for the checkout; the override outranks the file.
+  The miri job in `cron.yml` also sets `RUSTUP_TOOLCHAIN: nightly`. Jobs with no
+  setup step (`audit`, `deny`) run the runner's stable through the file.
 - **Runner cost.** Windows and macOS bill at higher multipliers than Linux. If
   the matrix ever needs trimming, `clippy` is the cheaper leg to keep and `test`
   the expensive one.

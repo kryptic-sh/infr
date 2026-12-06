@@ -3,6 +3,7 @@ name = "infr-engine"
 description = "Chat text logic shared by infr's run and serve commands"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

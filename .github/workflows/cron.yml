@@ -47,12 +47,12 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Pinned: `deny.toml`'s gates were written and verified against this
       # version, and cargo-deny changes what its checks mean between minors.
       # A prebuilt binary rather than `cargo install` — nothing here needs to
       # compile it, and it is the difference between seconds and minutes.
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-deny@0.19.7
       - run: cargo deny --all-features check
@@ -112,21 +112,19 @@ jobs:
     env:
       MIRIFLAGS:
         -Zmiri-disable-isolation -Zmiri-tree-borrows -Zmiri-ignore-leaks
+      # The repo's `rust-toolchain.toml` names `stable`; this outranks it, so
+      # every step here runs nightly whatever the setup action leaves behind.
+      RUSTUP_TOOLCHAIN: nightly
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # No glslc step, unlike every job in ci.yml: `infr-cpu`'s graph does not
       # include `infr-vulkan`, so nothing here compiles a shader.
-      #
-      # No `RUSTUP_TOOLCHAIN: nightly` either, which hjkl and crcbl both set on
-      # their miri jobs — they carry a `rust-toolchain.toml` that claims authority
-      # over rustup and would otherwise refuse the channel. This repo has no such
-      # file. Add the override here if one ever lands.
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: nightly
           components: miri
           cache: false
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Its own cache: a miri sysroot build shares nothing with the stable
           # artifacts ci.yml caches.

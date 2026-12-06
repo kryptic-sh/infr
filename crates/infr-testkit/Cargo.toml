@@ -3,6 +3,7 @@ name = "infr-testkit"
 description = "Test-only backend parity harness for infr. Never published"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 # Test-support only: every backend takes this as a `[dev-dependencies]` entry, so it is never in a

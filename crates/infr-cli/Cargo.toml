@@ -3,6 +3,7 @@ name = "infr-cli"
 description = "Pure-Rust LLM inference engine with an OpenAI-compatible server (the infr binary)"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 readme = "../../README.md"
 repository.workspace = true

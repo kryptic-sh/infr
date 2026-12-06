@@ -1,0 +1,23 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    # `/` alone scans only `.github/workflows/` and a root `action.yml`; the
+    # composite actions under `.github/actions/` need their own entry.
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci
+      include: scope
+    # Empty rather than absent: without the key Dependabot creates its default
+    # `dependencies` label and an ecosystem label in the repository.
+    labels: []
+    ignore:
+      - dependency-name: '*'
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-patch

@@ -27,7 +27,7 @@ runs:
     - name: Restore cached glslc
       id: restore
       if: runner.os != 'macOS'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/glslc-cache
         key: glslc-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.id }}
@@ -178,7 +178,7 @@ runs:
     # image's key.
     - name: Save glslc to the cache
       if: steps.linux.outputs.fresh == 'true' || steps.windows.outputs.fresh == 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/glslc-cache
         key: ${{ steps.restore.outputs.cache-primary-key }}

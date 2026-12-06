@@ -3,6 +3,7 @@ name = "infr-chat"
 description = "Chat prompt rendering and model output parsing for infr"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

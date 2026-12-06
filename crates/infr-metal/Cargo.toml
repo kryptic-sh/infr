@@ -3,6 +3,7 @@ name = "infr-metal"
 description = "Metal compute backend for the infr LLM inference engine on Apple GPUs"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

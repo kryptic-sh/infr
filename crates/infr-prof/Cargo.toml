@@ -3,6 +3,7 @@ name = "infr-prof"
 description = "#[infr_prof::instrument] — rewrites every fn in the annotated item to record a profiling span (INFR_PROFILE builds)"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

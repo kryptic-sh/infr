@@ -3,6 +3,7 @@ name = "infr-gguf"
 description = "Zero-copy GGUF weight loader for the infr LLM inference engine"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 

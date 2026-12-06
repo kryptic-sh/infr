@@ -37,9 +37,6 @@ entry it concerns and the line here is deleted.
 
 The highest-priority work, in this order; everything else below comes after it:
 
-**Next, ahead of item 2 (owner, 2026-12-06):** `B-CI-PINS`, the CI slice that
-follows `gemm.cm8`.
-
 1. `B-TUNABLE-KERNEL-SHAPES` — the deferred knobs (see the entry). Slices 1 to
    3d and `gemm.cm8` shipped; what is left waits on other work
    (`attn_flash_reg.force_br64` on a production caller) or needs a new kernel
@@ -1312,23 +1309,15 @@ in `B-KERNEL-SHAPE-BUILDS`.
   it. A tuning parameter there would change nothing a user runs. Expose it in
   the same change that routes a production prefill to `attn_flash_reg`.
 
-### B-CI-PINS — pin CI actions by commit, declare the toolchain (owner, 2026-12-06)
+### B-CI-ARTIFACT-MAJORS — upload-artifact v7 beside download-artifact v4 (2026-12-07)
 
-**Kind:** CI hardening, queued by the owner right after `gemm.cm8`, following
-what hrdr and hudr did.
-
-- **Pin every `uses:` to the commit its version tag names**, and any container
-  image the workflows run by digest. The release job runs
-  `softprops/action-gh-release` with a `contents: write` token, so a re-pointed
-  upstream tag could reach that credential (hrdr's `7e4e95c1` reasoning).
-- **Dependabot for GitHub Actions only**, weekly, major versions, so the pins
-  are refreshed rather than left to age (hudr's `.github/dependabot.yml`).
-- **`rust-toolchain.toml`** (`stable`, with clippy and rustfmt) and a declared
-  `rust-version`, so local and CI builds name the same toolchain.
-
-**Decided and declined (owner, 2026-12-06):** no Dependabot for Cargo. BCTP
-updates the dependencies on every cut, and this repo ties `Cargo.lock` changes
-to manifest changes; weekly bot PRs would be noise beside that.
+**Kind:** CI inconsistency, found in review of the action pins; not changed
+there because it predates them. `.github/workflows/ci.yml` uploads with
+`actions/upload-artifact` v7 and downloads with `actions/download-artifact` v4.
+They have worked together in every run so far, but nothing guarantees an older
+download major reads what a newer upload major writes. Dependabot (actions,
+majors only) should propose the download-artifact major; take it, or move both
+to the same major, and check the release job's artifacts still arrive.
 
 ### B-EDITION-2024 — move the workspace to Rust edition 2024 (owner, 2026-12-06)
 

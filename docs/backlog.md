@@ -634,8 +634,9 @@ other sessions.
 
 **Kind:** Vulkan kernel + tuning optimization campaign for Intel Xe1 iGPU
 (`Vulkan0`, Mesa ANV 26.3.1) and NVIDIA GeForce MX550 (`Vulkan1`, driver
-620.73.04), closing every remaining loss cell vs `llama.cpp` (`d8c5a344f`)
-documented in `docs/perf/devices/{xe1-anv,mx550}.md`.
+620.73.04 until 2026-12-07, 620.85.02 since), closing every remaining loss cell
+vs `llama.cpp` (`d8c5a344f`) documented in
+`docs/perf/devices/{xe1-anv,mx550}.md`.
 
 #### Slice 14A landed: what `attn_nc_fa.min_head_rows` still owes
 
@@ -649,6 +650,43 @@ documented in `docs/perf/devices/{xe1-anv,mx550}.md`.
   before the parameter existed. Add a row for that class if `32` loses.
 - **Only one-KV-head shapes were measured** (`gemma-3-1b-it`). Models with 2 KV
   heads at 8–15 rows also cross the floor; none was benchmarked.
+
+#### MX550 `load@4k` re-measured on driver 620.85.02 (2026-12-07)
+
+The -59% is mostly not a kernel gap. It is the slow mode (B-MX550-SLOW-MODE),
+brought on by the 128-row chunk the post-load re-clamp picks for this cell.
+Qwen3-0.6B `Q4_K_M`, `Vulkan1`, release build of `45cc3a80`, `llama.cpp`
+`d8c5a344f`, one process per figure, alternated under `agent-lock perf`:
+
+- **`-p 4096 -n 0`:** infr 554.9 to 616.5 t/s in 14 of 16 processes, and 1,223.2
+  / 1,192.7 (2 of 16); `llama-bench` 1,451.6 to 1,508.9 t/s in 8 of 8. Every
+  infr run reports `ubatch 128`; the slow ones also an armed splitter
+  (`submit split/41` to `/62`).
+- **`-p 4000 -n 0`, chunk pinned, 3 rounds:** infr `--ubatch 512` 1,208.3 to
+  1,229.4 t/s with the splitter never armed, `--ubatch 128` 560.3 to 572.5 (slow
+  in 3 of 3); `llama-bench` default (`-ub 512`) 1,443.5 to 1,462.8, `-ub 128`
+  1,313.4 / 1,317.6 and once 754.8 (slow in 1 of 3). So the card does it to
+  `llama.cpp` too at that chunk, less often. The cell's kernel gap at equal
+  chunks is about -16%.
+- **Chunk 128 pinned, by prompt length:** `-p 3072` never slow (1,369.4 to
+  1,431.7 t/s, 6 of 6), `-p 3328` slow once in 2, `-p 3584` and above slow in 6
+  of 6. Not a VRAM overcommit: peak `nvidia-smi` `memory.used` was 1,298 MiB for
+  infr and 1,142 MiB for `llama-bench`, of 2,048.
+- **Why the chunk is 128:** `infr bench` asks for `depth + p + g + 16` tokens
+  (4,112); after the weights the device room is 864 MiB, held back by
+  `GUARD_HEADROOM` and `POST_KV_DEVICE_RESERVE` (256 MiB each), and at 512 rows
+  the window fits 4,096. `reclamp_ctx_with_host` then walks `ubatch_candidates`
+  down to 128 rows to serve the whole window. The adaptive policy picks 512 at
+  `-p 3072`.
+- **Slice 14B's profile below** (`attn_nc_fa_hd128_g2` 62.1% of GPU time, 4.8
+  ms/dispatch) was taken on this cell and very likely in the slow mode, where a
+  heavy dispatch takes whole quanta; re-profile at `--ubatch 512` before acting
+  on it.
+- **Decision owed (orchestrator or owner):** whether the re-clamp should keep
+  the taller chunk when the shorter one buys only a few tokens, and whether two
+  fixed 256 MiB reserves should scale with a small heap. Either would hand this
+  card 512-row chunks here; both are cross-hardware policy, so neither was
+  changed.
 
 #### Profiled Next Optimization Slices (Ready to Pick Up Cold)
 

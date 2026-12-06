@@ -2221,7 +2221,7 @@ fn main() {
             &["-DFMT_Q5K", "-DMRV=16"],
         ),
         // FUSE_QUANT variants — inline the activation quantization into the GEMV kernel,
-        // saving the separate quant_q8 dispatch. Opt-in behind INFR_MMV_FUSE_QUANT=1.
+        // saving the separate quant_q8 dispatch. Opt-in behind `mmv_mw.fuse_quant`.
         // Decode only (m4=true, rows<=4); Q4_K/Q6_K only (the two dtypes on the decode
         // int8 default set that use this kernel). m4+o4+res combos; no non-m4 or non-res
         // variants needed (decode always sets m4=true, and res is for the fused-add peephole).
@@ -2662,7 +2662,7 @@ fn main() {
             &["-DHD_MAX=512", "-DPV_FULL_UNROLL", "-DGQA_G=4u"],
         ),
         // int8 coopmat (WMMA) prefill GEMM, Q8_0 only — measurement kernel gated behind
-        // INFR_I8_COOPMAT=1 (see adapter.rs / docs in the .comp file). Default-off; correctness
+        // `gemm.i8_coopmat_q8` (see adapter.rs / docs in the .comp file). Default-off; correctness
         // validated against native_gemm_mmq_q8_0/native_gemm_warp_q8_0.
         ("native_gemm_i8cm_q8_0", "native_gemm_i8cm_q8_0", &[]),
         // "Idea 2" measurement variant: whole-row (block-invariant) activation scale instead of
@@ -4382,7 +4382,7 @@ fn main() {
             // The coopmat f16/repacked-quant projection GEMM (prefill C=A·Wᵀ): the quant arms ride
             // along on the shared WQ() seam — see gemm_proj.comp's STREAMED doc.
             "gemm_proj" | "gemm_proj_warp" => true,
-            // int8-coopmat Q8_0 prefill GEMM (INFR_I8_COOPMAT=1 measurement kernel, base +
+            // int8-coopmat Q8_0 prefill GEMM (`gemm.i8_coopmat_q8` measurement kernel, base +
             // -DROW_SCALE): the raw Q8_0 weight byte read (a local `rb()`/`NW()` chokepoint, not
             // native_decode.glsl's) gets the same inline-buffer_reference seam as gemm_proj — see
             // native_gemm_i8cm_q8_0.comp's STREAMED doc. Both defines only affect the ACTIVATION

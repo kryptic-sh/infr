@@ -1,6 +1,6 @@
 #version 460
 // int8 cooperative-matrix (WMMA) prefill GEMM for Q8_0 weights — MEASUREMENT variant, gated behind
-// INFR_I8_COOPMAT=1 (default off, see adapter.rs). C[m,n] = A[m,k]·Wᵀ via native SINT8×SINT8→SINT32
+// gemm.i8_coopmat_q8 (default off, see adapter.rs). C[m,n] = A[m,k]·Wᵀ via native SINT8×SINT8→SINT32
 // coopmat tiles (16x16x16 — the exact config `coopmat_int8_test`'s "baseline" variant proved
 // hang-free + bit-exact on this driver).
 //
@@ -17,7 +17,7 @@
 //
 // Requires m%1 (row-padded internally), n%16==0, k%32==0. requiredSubgroupSize=32.
 //
-// #ifdef ROW_SCALE ("Idea 2" measurement, INFR_I8_ROW_SCALE=1, requires INFR_I8_COOPMAT=1 too;
+// #ifdef ROW_SCALE ("Idea 2" measurement, INFR_I8_ROW_SCALE=1, requires gemm.i8_coopmat_q8 too;
 // build variant `native_gemm_i8cm_q8_0_rowscale`, see recorder.rs `matmul_i8cm_q8_0_rowscale` +
 // `quant_q8_row.comp`): activations get ONE f16 scale per row over the WHOLE k dim instead of
 // quant_q8's per-32-block scale. Block-invariant, so it factors out of the per-block sum: `dv[16]`
@@ -29,7 +29,7 @@
 // bit-identical correctness gate) — measured ~254 chars / ~48 words of identical generation
 // before diverging (vs. the pre-existing ~token-55 f16-vs-int8cm divergence), output stays
 // coherent (still a well-formed continuation, not garbage). Off by default even under
-// INFR_I8_COOPMAT=1; opt in with INFR_I8_ROW_SCALE=1.
+// gemm.i8_coopmat_q8; opt in with INFR_I8_ROW_SCALE=1.
 //
 // PERF NOTES (three measured wins, all kept; see recorder.rs `matmul_i8cm_q8_0` for the matching
 // dispatch-side grid math):

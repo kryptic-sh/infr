@@ -395,6 +395,58 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.gemv_kq_warp_rows = v.usize(),
     },
     Param {
+        family: "gemv_kq_fma",
+        name: "rows",
+        kind: Kind::Variant,
+        ty: Ty::Choice(&["auto", "4", "8"]),
+        axis: Axis::None,
+        doc: "output rows per workgroup of the fp32 K-quant decode GEMV (native_gemv_kq_fma) and \
+              its multi-row MTP-verify twin; auto takes 8 only where it fills the last pass of \
+              k-items at least 10% better than 4 and leaves gemv_kq_fma.min_wg_per_cu \
+              workgroups per compute unit",
+        rule: "auto",
+        default: |_, _| Value::Text("auto".to_string()),
+        get: |t, _| {
+            Value::Text(match t.gemv_kq_fma_rows {
+                0 => "auto".to_string(),
+                n => n.to_string(),
+            })
+        },
+        set: |t, _, v| t.gemv_kq_fma_rows = v.text().parse().unwrap_or(0),
+    },
+    Param {
+        family: "gemv_kq_fma",
+        name: "min_wg_per_cu",
+        kind: Kind::Host,
+        ty: uint(0, 256),
+        axis: Axis::None,
+        doc: "fewest 8-row workgroups per compute unit gemv_kq_fma.rows = auto needs before it \
+              takes 8 rows",
+        rule: "4",
+        default: |_, _| Value::Uint(4),
+        get: |t, _| Value::Uint(t.gemv_kq_fma_min_wg_per_cu as u64),
+        set: |t, _, v| t.gemv_kq_fma_min_wg_per_cu = v.usize(),
+    },
+    Param {
+        family: "gemv_f32",
+        name: "mo_tpo_log2",
+        kind: Kind::Host,
+        ty: Ty::Choice(&["auto", "0", "1", "2", "3", "4", "5", "6", "7", "8"]),
+        axis: Axis::None,
+        doc: "log2 of the threads per output of the one-row f32 GEMV (linear_f32_mo, taken \
+              under gemv.kq_fma); auto takes 6 (64 threads) where a row gives every thread two \
+              vec4s (in_f / 4 >= 128), else 5",
+        rule: "auto",
+        default: |_, _| Value::Text("auto".to_string()),
+        get: |t, _| {
+            Value::Text(
+                t.gemv_f32_mo_tpo_log2
+                    .map_or_else(|| "auto".to_string(), |n| n.to_string()),
+            )
+        },
+        set: |t, _, v| t.gemv_f32_mo_tpo_log2 = v.text().parse().ok(),
+    },
+    Param {
         family: "gemv",
         name: "bf16_dot",
         kind: Kind::Variant,
@@ -504,8 +556,8 @@ pub(crate) static PARAMS: &[Param] = &[
         kind: Kind::Variant,
         ty: uint(0, U32),
         axis: Axis::None,
-        doc: "output rows per workgroup of the subgroup GEMVs (dense and expert); only 2, 4 and \
-              8 have builds, any other value keeps the tree kernel",
+        doc: "output rows per workgroup of the dense subgroup GEMV (gemv_id_sg.rows sets the \
+              expert one); only 2, 4 and 8 have builds, any other value keeps the tree kernel",
         rule: "2",
         default: |_, _| Value::Uint(2),
         get: |t, _| Value::Uint(u64::from(t.gemv_sg_rows)),
@@ -517,7 +569,7 @@ pub(crate) static PARAMS: &[Param] = &[
         kind: Kind::Host,
         ty: uint(0, USIZE),
         axis: Axis::None,
-        doc: "smallest output width the subgroup GEMVs take",
+        doc: "smallest output width the dense subgroup GEMV takes",
         rule: "2048",
         default: |_, _| Value::Uint(2048),
         get: |t, _| Value::Uint(t.gemv_sg_min_out as u64),
@@ -529,7 +581,7 @@ pub(crate) static PARAMS: &[Param] = &[
         kind: Kind::Host,
         ty: uint(0, USIZE),
         axis: Axis::None,
-        doc: "largest output width the subgroup GEMVs take",
+        doc: "largest output width the dense subgroup GEMV takes",
         rule: "8192",
         default: |_, _| Value::Uint(8192),
         get: |t, _| Value::Uint(t.gemv_sg_max_out as u64),
@@ -541,11 +593,49 @@ pub(crate) static PARAMS: &[Param] = &[
         kind: Kind::Variant,
         ty: Ty::Bool,
         axis: Axis::None,
-        doc: "subgroup expert (id-indexed) decode GEMV for Q6_K/Q5_K/IQ3_S, in gemv_sg's band",
+        doc: "subgroup expert (id-indexed) decode GEMV for Q6_K/Q5_K/IQ3_S, in its own band \
+              (gemv_id_sg.min_out..=max_out; gemv_sg.enabled = false also turns it off)",
         rule: "true",
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.gemv_id_sg_enabled),
         set: |t, _, v| t.gemv_id_sg_enabled = v.flag(),
+    },
+    Param {
+        family: "gemv_id_sg",
+        name: "rows",
+        kind: Kind::Variant,
+        ty: uint(0, U32),
+        axis: Axis::None,
+        doc: "output rows per workgroup of the subgroup expert (id-indexed) decode GEMV; only \
+              2, 4 and 8 have builds, any other value keeps the tree id kernel",
+        rule: "2",
+        default: |_, _| Value::Uint(2),
+        get: |t, _| Value::Uint(u64::from(t.gemv_id_sg_rows)),
+        set: |t, _, v| t.gemv_id_sg_rows = v.u32(),
+    },
+    Param {
+        family: "gemv_id_sg",
+        name: "min_out",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "smallest output width the subgroup expert (id-indexed) decode GEMV takes",
+        rule: "2048",
+        default: |_, _| Value::Uint(2048),
+        get: |t, _| Value::Uint(t.gemv_id_sg_min_out as u64),
+        set: |t, _, v| t.gemv_id_sg_min_out = v.usize(),
+    },
+    Param {
+        family: "gemv_id_sg",
+        name: "max_out",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "largest output width the subgroup expert (id-indexed) decode GEMV takes",
+        rule: "8192",
+        default: |_, _| Value::Uint(8192),
+        get: |t, _| Value::Uint(t.gemv_id_sg_max_out as u64),
+        set: |t, _, v| t.gemv_id_sg_max_out = v.usize(),
     },
     Param {
         family: "mmv_mw",
@@ -592,6 +682,19 @@ pub(crate) static PARAMS: &[Param] = &[
         default: |_, _| Value::Uint(2 << 20),
         get: |t, _| Value::Uint(t.mmv_mw_min_elems as u64),
         set: |t, _, v| t.mmv_mw_min_elems = v.usize(),
+    },
+    Param {
+        family: "mmv_mw",
+        name: "fuse_quant",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the one-row int8 decode GEMV quantizes its activations inline (the _fuseq builds) \
+              instead of a separate quant_q8 dispatch, for the formats that have a fused build",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.mmv_mw_fuse_quant),
+        set: |t, _, v| t.mmv_mw_fuse_quant = v.flag(),
     },
     Param {
         family: "mmv_mw",
@@ -712,6 +815,24 @@ pub(crate) static PARAMS: &[Param] = &[
         default: |_, _| Value::Uint(65536),
         get: |t, _| Value::Uint(t.mmv_mrow_m16_wide_out_f_max as u64),
         set: |t, _, v| t.mmv_mrow_m16_wide_out_f_max = v.usize(),
+    },
+    Param {
+        family: "mmv_mrow",
+        name: "prefill_int8",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::Dtype,
+        doc: "an ordinary (non-verify) batched forward of a Linear of this weight format may \
+              take the int8 multi-row GEMV (its other gates still apply); false keeps it on the \
+              dequantizing multi-row GEMV. MTP verify batches follow mmv_mw.decode_int8 instead",
+        rule: "true for all 13 formats (every measured win)",
+        default: |_, q| {
+            Value::Bool(crate::adapter::mrow_int8_prefill_dtypes(dtype_of(
+                q.expect("qualified"),
+            )))
+        },
+        get: |t, q| Value::Bool(t.mmv_mrow_prefill_int8[q.expect("qualified")]),
+        set: |t, q, v| t.mmv_mrow_prefill_int8[q.expect("qualified")] = v.flag(),
     },
     Param {
         family: "mmv_mrow",
@@ -1680,6 +1801,61 @@ pub(crate) static PARAMS: &[Param] = &[
         default: |_, _| Value::Uint(64),
         get: |t, _| Value::Uint(t.gemm_dp4a_kq_min_rows as u64),
         set: |t, _, v| t.gemm_dp4a_kq_min_rows = v.usize(),
+    },
+    Param {
+        family: "gemm_kq_fma",
+        name: "wide_fill_per_cu",
+        kind: Kind::Host,
+        ty: uint(0, 64),
+        axis: Axis::None,
+        doc: "workgroups per compute unit the wide (BN=128) fp32 K-quant prefill tile's grid \
+              must reach before it is taken over the narrow one; it is taken only where its \
+              shared memory fits and out_f is a multiple of 128 (0: whenever those hold)",
+        rule: "1",
+        default: |_, _| Value::Uint(1),
+        get: |t, _| Value::Uint(t.gemm_kq_fma_wide_fill_per_cu as u64),
+        set: |t, _, v| t.gemm_kq_fma_wide_fill_per_cu = v.usize(),
+    },
+    Param {
+        family: "gemm_kq_fma",
+        name: "split_k_per_cu",
+        kind: Kind::Host,
+        ty: uint(0, 64),
+        axis: Axis::None,
+        doc: "workgroups per compute unit the fp32 K-quant prefill GEMM's split-K aims its grid \
+              at (k slices are a power of two, capped by the kernel, each whole 256-element \
+              blocks; one slice when the grid already reaches it, and always at 0)",
+        rule: "8",
+        default: |_, _| Value::Uint(8),
+        get: |t, _| Value::Uint(t.gemm_kq_fma_split_k_per_cu as u64),
+        set: |t, _, v| t.gemm_kq_fma_split_k_per_cu = v.usize(),
+    },
+    Param {
+        family: "gemm_proj",
+        name: "warp_min_m",
+        kind: Kind::Host,
+        ty: uint(1, USIZE),
+        axis: Axis::None,
+        doc: "fewest rows that take the 8-warp BN=256 f16 projection GEMM (gemm_proj_warp) over \
+              the 64x64 gemm_proj, where out_f % 256 == 0",
+        rule: "768",
+        default: |_, _| Value::Uint(768),
+        get: |t, _| Value::Uint(t.gemm_proj_warp_min_m as u64),
+        set: |t, _, v| t.gemm_proj_warp_min_m = v.usize(),
+    },
+    Param {
+        family: "gemm",
+        name: "i8_coopmat_q8",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the int8 cooperative-matrix Q8_0 prefill GEMM (native_gemm_i8cm_q8_0) where \
+              caps.i8_coopmat holds and the accumulator-layout probe recognised the driver's \
+              layout",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemm_i8_coopmat_q8),
+        set: |t, _, v| t.gemm_i8_coopmat_q8 = v.flag(),
     },
     Param {
         family: "gemm",

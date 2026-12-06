@@ -196,7 +196,6 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     v.coopmat = presence_inv(get, "INFR_NO_COOPMAT");
     v.coopmat_8x8 = presence(get, "INFR_CM_8X8");
     v.f8_prepack = presence(get, "INFR_F8_PREPACK");
-    v.i8_coopmat = presence(get, "INFR_I8_COOPMAT");
     v.i8_row_scale = presence(get, "INFR_I8_ROW_SCALE");
     v.f16 = presence_inv(get, "INFR_NO_F16");
     v.i8_dot = presence_inv(get, "INFR_NO_I8DOT");
@@ -213,7 +212,6 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     v.mmv_decode = presence(get, "INFR_MMV_DECODE");
     v.mmv_m4 = presence_inv(get, "INFR_NO_MMV_M4");
     v.mmv_o4 = presence_inv(get, "INFR_NO_MMV_O4");
-    v.mmv_fuse_quant = presence(get, "INFR_MMV_FUSE_QUANT");
     v.mrow = presence_inv(get, "INFR_NO_MROW");
     v.mrow16 = presence_inv(get, "INFR_NO_MROW16");
     v.f32_mrow = presence_inv(get, "INFR_NO_F32_MROW");

@@ -200,8 +200,8 @@ fn native_sg_choice(
 /// as Q5_K at the same out_f≈2048 shape; A/B-confirmed a win — Q4_K idm already saturates and stays
 /// on the tree). Kept independent of `native_sg_choice` so the byte-identical dense SG path is
 /// untouched. Tuning: `gemv_id_sg.enabled = false` forces the tree id path (id-only escape);
-/// `gemv_sg.enabled = false` disables BOTH the dense and id SG routes;
-/// `gemv_sg.min_out`/`max_out`/`rows` are the shared knobs.
+/// `gemv_sg.enabled = false` disables BOTH the dense and id SG routes; `gemv_id_sg.min_out` /
+/// `max_out` / `rows` set this route's own band and NR.
 fn native_id_sg_choice(
     dtype: infr_core::DType,
     in_f: usize,
@@ -237,12 +237,10 @@ fn native_id_sg_choice(
     if !in_f.is_multiple_of(32) {
         return None;
     }
-    let min_out = t.gemv_sg_min_out;
-    let max_out = t.gemv_sg_max_out;
-    if out_f < min_out || out_f > max_out {
+    if out_f < t.gemv_id_sg_min_out || out_f > t.gemv_id_sg_max_out {
         return None;
     }
-    let nr = t.gemv_sg_rows;
+    let nr = t.gemv_id_sg_rows;
     matches!(nr, 2 | 4 | 8).then_some(nr)
 }
 
@@ -839,7 +837,7 @@ pub(crate) fn mmv_mrow_variant(
         .map(|(n, s)| (n, s, if o4 { 4 } else { 2 }))
 }
 
-/// The FUSE_QUANT (`INFR_MMV_FUSE_QUANT`) twin of [`mmv_mrow_variant`] for a single decode row —
+/// The FUSE_QUANT (`mmv_mw.fuse_quant`) twin of [`mmv_mrow_variant`] for a single decode row —
 /// the build [`Recorder::linear_mmv_mrow_fuseq`] dispatches. Only a few dtypes have one; `None`
 /// sends the caller to the separate-`quant_q8` route.
 pub(crate) fn mmv_mrow_fuseq_variant(
@@ -1377,6 +1375,46 @@ pub(crate) fn flash_fold_plan(
         return None;
     }
     Some((bm, n_splits))
+}
+
+/// Whether the f16 projection GEMM (`matmul_proj_at`) takes the 8-warp BN=256 `gemm_proj_warp`
+/// over the 64x64 `gemm_proj`: an output width of whole 256-column tiles and at least
+/// `gemm_proj.warp_min_m` rows.
+fn gemm_proj_warp(t: &crate::tuning::Tuning, m: usize, n: usize) -> bool {
+    m >= t.gemm_proj_warp_min_m && n.is_multiple_of(256)
+}
+
+/// Rows per workgroup of the fp32 K-quant decode GEMV (`native_gemv_kq_fma`) on a device with `cu`
+/// compute units: `gemv_kq_fma.rows` when it names 4 or 8, else the heuristic. A workgroup runs
+/// `nr/4 * in_f/256` items over 8 slots; 8 rows only when that fills the last pass clearly better
+/// than 4 and still leaves `gemv_kq_fma.min_wg_per_cu` workgroups per compute unit.
+pub(crate) fn kq_fma_gemv_rows(
+    t: &crate::tuning::Tuning,
+    cu: usize,
+    in_f: usize,
+    out_f: usize,
+) -> usize {
+    if matches!(t.gemv_kq_fma_rows, 4 | 8) {
+        return t.gemv_kq_fma_rows;
+    }
+    let cu = cu.max(1);
+    let fill = |nr: usize| {
+        let items = nr / 4 * (in_f / 256).max(1);
+        items as f64 / (items.div_ceil(8) * 8) as f64
+    };
+    let wgs8 = out_f.div_ceil(8);
+    if fill(8) >= fill(4) * 1.1 && wgs8 >= t.gemv_kq_fma_min_wg_per_cu * cu {
+        8
+    } else {
+        4
+    }
+}
+
+/// log2 of the threads per output of the one-row `linear_f32_mo` GEMV: `gemv_f32.mo_tpo_log2`
+/// when set, else 64 threads, or 32 when a row is too short to give each thread two vec4s.
+fn f32_mo_tpo_log2(t: &crate::tuning::Tuning, in_f: usize) -> u32 {
+    t.gemv_f32_mo_tpo_log2
+        .unwrap_or(if in_f / 4 >= 128 { 6 } else { 5 })
 }
 
 /// Whether the hd=128 coopmat flash prefill may take the register-tiled warp builds: the tuning
@@ -2619,9 +2657,7 @@ impl<'a> Recorder<'a> {
         let mut name = self.linear_f32_kernel(rows, in_f);
         if name == "linear_f32_mo" {
             if arena_addr.is_multiple_of(16) {
-                // 64 threads per output, 32 when a row is too short to give each thread two
-                // vec4s.
-                let tpo_log2 = if in_f / 4 >= 128 { 6 } else { 5 };
+                let tpo_log2 = f32_mo_tpo_log2(self.tuning(), in_f);
                 self.linear_f32_mo_at(arena_addr, x, y, in_f, out_f, tpo_log2);
                 return;
             }
@@ -2825,8 +2861,7 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        // Same M/N routing as matmul_proj — see its comment for the warp-tile rationale.
-        let warp = m >= 768 && n.is_multiple_of(256);
+        let warp = gemm_proj_warp(self.tuning(), m, n);
         let (name, spv, tiles_n) = if warp {
             ("gemm_proj_warp", crate::gemm::gemm_proj_warp_spv(), n / 256)
         } else {
@@ -3542,7 +3577,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// int8 cooperative-matrix (WMMA) prefill GEMM for Q8_0 weights — MEASUREMENT kernel, gated by
-    /// the adapter behind `VulkanBackend::i8_coopmat_ready` (`INFR_I8_COOPMAT=1` +
+    /// the adapter behind `VulkanBackend::i8_coopmat_ready` (`gemm.i8_coopmat_q8` +
     /// `caps.i8_coopmat` + the accumulator-layout probe having RECOGNISED this driver's layout; see
     /// `native_gemm_i8cm_q8_0.comp` for the design doc: 16x16 tile per workgroup, per-Q8_0-block
     /// int32 WMMA dot + in-fragment scale epilogue). The layout gate is the ADAPTER's, not this
@@ -4462,21 +4497,15 @@ impl<'a> Recorder<'a> {
         self.linear_kq_fma_nr(dtype, w, w_base, x, residual, y, in_f, out_f, nr);
     }
 
-    /// Rows per workgroup for [`Self::linear_kq_fma`]. A workgroup runs `nr/4 * in_f/256` items over
-    /// 8 slots; 8 rows only when it fills the last pass clearly better than 4 and still leaves
-    /// 4 workgroups per CU.
+    /// Rows per workgroup for [`Self::linear_kq_fma`] on this device: the module's
+    /// `kq_fma_gemv_rows` rule applied to this backend's tuning and compute units.
     pub fn kq_fma_gemv_rows(&self, in_f: usize, out_f: usize) -> usize {
-        let cu = (self.be.caps().compute_units as usize).max(1);
-        let fill = |nr: usize| {
-            let items = nr / 4 * (in_f / 256).max(1);
-            items as f64 / (items.div_ceil(8) * 8) as f64
-        };
-        let wgs8 = out_f.div_ceil(8);
-        if fill(8) >= fill(4) * 1.1 && wgs8 >= 4 * cu {
-            8
-        } else {
-            4
-        }
+        kq_fma_gemv_rows(
+            self.tuning(),
+            self.be.caps().compute_units as usize,
+            in_f,
+            out_f,
+        )
     }
 
     /// [`Self::linear_kq_fma`] at an explicit `nr` (4 or 8) rows per workgroup.
@@ -5589,7 +5618,7 @@ impl<'a> Recorder<'a> {
     /// FUSE_QUANT variant of [`Self::linear_mmv_mrow`] — reads f32 activations directly and
     /// quantizes per 32-block inline, saving the separate `quant_q8` dispatch. Same push layout
     /// and BDA weight convention, but bindings are reduced (no qa/dact/sact buffers).
-    /// Opt-in behind INFR_MMV_FUSE_QUANT=1; Q4_K/Q6_K only.
+    /// Opt-in behind `mmv_mw.fuse_quant`; Q4_K/Q6_K only.
     #[allow(clippy::too_many_arguments)]
     pub fn linear_mmv_mrow_fuseq(
         &self,
@@ -19011,6 +19040,59 @@ mod tests {
         assert!(!flash_warp_on(&def, &vk_off));
         assert!(!nonfa_qk_warp(&def, &vk_off));
         assert!(!nonfa_pv_warp(&def, &vk_off, 128));
+    }
+
+    /// The GEMV and projection-GEMM shape picks read their tuning parameters: at the defaults they
+    /// pick what the hardcoded thresholds did, and an override moves the pick.
+    #[test]
+    fn gemv_and_proj_shape_picks_follow_tuning() {
+        use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
+        use infr_core::DType::Q6K;
+        let def = fixture_tuning("unknown");
+        let tuned = |tune: &str| fixture_tuning_env("unknown", &[("INFR_TUNE", tune)]);
+
+        // `gemm_proj.warp_min_m`: 768 rows by default, and the output must be whole 256 tiles.
+        assert!(gemm_proj_warp(&def, 768, 4096));
+        assert!(!gemm_proj_warp(&def, 767, 4096));
+        assert!(!gemm_proj_warp(&def, 768, 4160));
+        let proj = tuned("gemm_proj.warp_min_m=256");
+        assert!(gemm_proj_warp(&proj, 256, 4096));
+        assert!(!gemm_proj_warp(&proj, 255, 4096));
+
+        // `gemv_kq_fma.rows` / `min_wg_per_cu`: at in_f = 768 a 4-row workgroup runs 3 k-items
+        // over 8 slots and an 8-row one 6, so 8 rows fill the pass better wherever the grid
+        // leaves enough workgroups per CU.
+        assert_eq!(kq_fma_gemv_rows(&def, 16, 768, 4096), 8);
+        // 512 outputs → 64 eight-row workgroups, under 4 per CU on 32 CUs.
+        assert_eq!(kq_fma_gemv_rows(&def, 32, 768, 512), 4);
+        let wg2 = tuned("gemv_kq_fma.min_wg_per_cu=2");
+        assert_eq!(kq_fma_gemv_rows(&wg2, 32, 768, 512), 8);
+        assert_eq!(
+            kq_fma_gemv_rows(&tuned("gemv_kq_fma.rows=4"), 16, 768, 4096),
+            4
+        );
+        assert_eq!(
+            kq_fma_gemv_rows(&tuned("gemv_kq_fma.rows=8"), 32, 768, 512),
+            8
+        );
+
+        // `gemv_f32.mo_tpo_log2`: 6 for rows of 512+ floats, 5 below, unless pinned.
+        assert_eq!(f32_mo_tpo_log2(&def, 512), 6);
+        assert_eq!(f32_mo_tpo_log2(&def, 508), 5);
+        assert_eq!(f32_mo_tpo_log2(&tuned("gemv_f32.mo_tpo_log2=7"), 512), 7);
+        assert_eq!(f32_mo_tpo_log2(&tuned("gemv_f32.mo_tpo_log2=4"), 508), 4);
+
+        // `gemv_id_sg.{min_out, max_out, rows}` govern the expert route on their own: the dense
+        // band's parameters no longer move it.
+        assert_eq!(native_id_sg_choice(Q6K, 4096, 2048, &def), Some(2));
+        assert_eq!(native_id_sg_choice(Q6K, 4096, 1024, &def), None);
+        assert_eq!(native_id_sg_choice(Q6K, 4096, 16384, &def), None);
+        let id = tuned("gemv_id_sg.min_out=512,gemv_id_sg.max_out=16384,gemv_id_sg.rows=4");
+        assert_eq!(native_id_sg_choice(Q6K, 4096, 1024, &id), Some(4));
+        assert_eq!(native_id_sg_choice(Q6K, 4096, 16384, &id), Some(4));
+        let dense = tuned("gemv_sg.min_out=512,gemv_sg.rows=4");
+        assert_eq!(native_id_sg_choice(Q6K, 4096, 1024, &dense), None);
+        assert_eq!(native_id_sg_choice(Q6K, 4096, 2048, &dense), Some(2));
     }
 
     /// The recorder's flash tile picks ([`flash_bm`], [`flash_reg_br`]) and sizes on a 32 KB

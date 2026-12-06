@@ -5,7 +5,7 @@
 // int8-coopmat kernel's per-block sum — removing the per-block d_act fetch/multiply). Coarser than
 // quant_q8's per-block scale (one amax over the whole row instead of one per 32 elements) — this is
 // the ONE precision divergence the i8cm kernel's docs call out as an allowed exception. Gated by
-// INFR_I8_COOPMAT=1 + INFR_I8_ROW_SCALE=1 (see adapter.rs); used ONLY by the int8-coopmat GEMM
+// gemm.i8_coopmat_q8 + INFR_I8_ROW_SCALE=1 (see adapter.rs); used ONLY by the int8-coopmat GEMM
 // path, quant_q8 (used by every other int8 kernel) is untouched.
 //
 // ONE workgroup per row (unlike quant_q8's one-workgroup-per-(row,block)): 256 threads = 256/SG

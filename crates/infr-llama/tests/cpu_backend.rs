@@ -1198,8 +1198,8 @@ fn gpu_seam_matches_cpu_qwen3_q2k() {
     seam_vulkan_matches_cpu(&path, "What is the capital of France? Answer briefly.", 16);
 }
 
-/// int8 cooperative-matrix (WMMA) prefill GEMM measurement kernel (`INFR_I8_COOPMAT=1`, Q8_0 only —
-/// see `crates/infr-vulkan/shaders/native_gemm_i8cm_q8_0.comp`): the Vulkan seam must still match
+/// int8 cooperative-matrix (WMMA) prefill GEMM measurement kernel (`gemm.i8_coopmat_q8`, Q8_0 only
+/// — see `crates/infr-vulkan/shaders/native_gemm_i8cm_q8_0.comp`): the Vulkan seam must still match
 /// the f32 CPU oracle token-for-token with the toggle on, proving the new per-Q8_0-block WMMA-dot +
 /// shared-store scale epilogue is numerically equivalent to the production f16-coopmat dequant path
 /// (and to the dp4a mmq reference it mirrors). Self-skips without a Q8_0 GGUF or a GPU with
@@ -1216,7 +1216,7 @@ fn gpu_seam_matches_cpu_qwen3_q8_0_i8coopmat() {
         &path,
         "What is the capital of France? Answer briefly.",
         16,
-        |c| c.kernels.vulkan.i8_coopmat = true,
+        |c| c.kernels.vulkan.tune.pin("gemm.i8_coopmat_q8", "true"),
     );
 }
 
@@ -1241,7 +1241,7 @@ fn seam_vulkan_matches_cpu(path: &std::path::Path, prompt: &str, n: usize) {
 }
 
 /// [`seam_vulkan_matches_cpu`] on an explicit engine configuration — for the tier knobs whose
-/// numerics have to be scored against the CPU oracle (the `INFR_I8_COOPMAT` measurement kernel).
+/// numerics have to be scored against the CPU oracle (the `gemm.i8_coopmat_q8` measurement kernel).
 fn seam_vulkan_matches_cpu_cfg(
     path: &std::path::Path,
     prompt: &str,

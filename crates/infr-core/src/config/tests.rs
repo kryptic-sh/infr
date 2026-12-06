@@ -1208,12 +1208,10 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_FULLBARRIER",
         "INFR_GEMM_DIRECT_A",
         "INFR_GEMM_WIDE_TILE",
-        "INFR_I8_COOPMAT",
         "INFR_I8_ROW_SCALE",
         "INFR_KV_COOPMAT_BDA",
         "INFR_KV_INLINE",
         "INFR_MMV_DECODE",
-        "INFR_MMV_FUSE_QUANT",
         "INFR_MROWS_ATTN",
         "INFR_NOBARRIER",
         "INFR_NO_ATTN_DECODE",
@@ -1507,6 +1505,21 @@ fn removed_mmv_mw_spellings_are_not_read() {
     assert_not_read(
         &[("INFR_MMV_MW", "0")],
         &[("kernels.vulkan.mmv_mw", "false")],
+    );
+}
+
+/// The removed `kernels.vulkan.i8_coopmat` and `kernels.vulkan.mmv_fuse_quant` and their
+/// `INFR_I8_COOPMAT` and `INFR_MMV_FUSE_QUANT` (shipped in v0.4.0 and removed after it; the tuning
+/// parameters `gemm.i8_coopmat_q8` and `mmv_mw.fuse_quant` replaced them) are not read in any
+/// layer. Turns red if any of them reappears.
+#[test]
+fn removed_i8_coopmat_and_mmv_fuse_quant_spellings_are_not_read() {
+    assert_not_read(
+        &[("INFR_I8_COOPMAT", "1"), ("INFR_MMV_FUSE_QUANT", "1")],
+        &[
+            ("kernels.vulkan.i8_coopmat", "true"),
+            ("kernels.vulkan.mmv_fuse_quant", "true"),
+        ],
     );
 }
 

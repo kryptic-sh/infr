@@ -3179,3 +3179,52 @@ fn attention_params_default_to_todays_values_and_take_overrides() {
     assert!(!t.nonfa_pv_warp);
     assert!(!t.mla_sg_enabled);
 }
+
+/// The GEMM / GEMV shape parameters exposed in Slice 3a of `B-TUNABLE-KERNEL-SHAPES` resolve to
+/// the values their sites hardcoded on every fixture device, and `INFR_TUNE` overrides
+/// round-trip into `Tuning`.
+#[test]
+fn gemm_and_gemv_params_default_to_todays_values_and_take_overrides() {
+    for (id, _) in fixtures() {
+        let t = fixture_tuning(&id);
+        assert_eq!(t.gemm_kq_fma_wide_fill_per_cu, 1, "{id}");
+        assert_eq!(t.gemm_kq_fma_split_k_per_cu, 8, "{id}");
+        assert_eq!(t.gemm_proj_warp_min_m, 768, "{id}");
+        assert_eq!(t.gemv_kq_fma_rows, 0, "{id}");
+        assert_eq!(t.gemv_kq_fma_min_wg_per_cu, 4, "{id}");
+        assert_eq!(t.gemv_id_sg_rows, t.gemv_sg_rows, "{id}");
+        assert_eq!(t.gemv_id_sg_min_out, t.gemv_sg_min_out, "{id}");
+        assert_eq!(t.gemv_id_sg_max_out, t.gemv_sg_max_out, "{id}");
+        assert_eq!(t.gemv_f32_mo_tpo_log2, None, "{id}");
+        assert!(!t.mmv_mw_fuse_quant, "{id}");
+        assert!(!t.gemm_i8_coopmat_q8, "{id}");
+        for &(_, dt) in super::MMV_MW_DTYPES {
+            assert!(t.mmv_prefill_int8(dt), "{id} {dt:?}");
+        }
+    }
+
+    let t = fixture_tuning_env(
+        "unknown",
+        &[(
+            "INFR_TUNE",
+            "gemm_kq_fma.wide_fill_per_cu=2,gemm_kq_fma.split_k_per_cu=4,\
+             gemm_proj.warp_min_m=512,gemv_kq_fma.rows=8,gemv_kq_fma.min_wg_per_cu=2,\
+             gemv_id_sg.rows=4,gemv_id_sg.min_out=1024,gemv_id_sg.max_out=4096,\
+             gemv_f32.mo_tpo_log2=5,mmv_mw.fuse_quant=true,gemm.i8_coopmat_q8=true,\
+             mmv_mrow.prefill_int8@q6_k=false",
+        )],
+    );
+    assert_eq!(t.gemm_kq_fma_wide_fill_per_cu, 2);
+    assert_eq!(t.gemm_kq_fma_split_k_per_cu, 4);
+    assert_eq!(t.gemm_proj_warp_min_m, 512);
+    assert_eq!(t.gemv_kq_fma_rows, 8);
+    assert_eq!(t.gemv_kq_fma_min_wg_per_cu, 2);
+    assert_eq!(t.gemv_id_sg_rows, 4);
+    assert_eq!(t.gemv_id_sg_min_out, 1024);
+    assert_eq!(t.gemv_id_sg_max_out, 4096);
+    assert_eq!(t.gemv_f32_mo_tpo_log2, Some(5));
+    assert!(t.mmv_mw_fuse_quant);
+    assert!(t.gemm_i8_coopmat_q8);
+    assert!(!t.mmv_prefill_int8(infr_core::DType::Q6K));
+    assert!(t.mmv_prefill_int8(infr_core::DType::Q4K));
+}

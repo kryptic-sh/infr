@@ -1753,8 +1753,8 @@ fn gemm_proj_matches_resident() {
 }
 
 // ─── int8-coopmat Q8_0 prefill GEMM (native_gemm_i8cm_q8_0) — this slice ───────────────────────
-// Measurement kernel, gated behind INFR_I8_COOPMAT=1 + `caps.i8_coopmat()` (16x16x16 int8 WMMA —
-// DETECTION ONLY at the Capabilities level, per its doc). The env toggle alone is a no-op on
+// Measurement kernel, gated behind `gemm.i8_coopmat_q8` + `caps.i8_coopmat()` (16x16x16 int8 WMMA —
+// DETECTION ONLY at the Capabilities level, per its doc). The opt-in alone is a no-op on
 // hardware/driver that doesn't detect the config: the adapter never routes here, so dispatching the
 // kernel by hand (as this test does) would just prove nothing on a box without the coopmat shape —
 // self-skip instead of silently passing vacuously.

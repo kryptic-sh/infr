@@ -3565,14 +3565,14 @@ impl VulkanBackend {
         .filter(|_| has_bf16_ext && post_ash.bf16_coopmat);
         // i8 coopmat: configs with SINT8 A AND B operands and a SINT32 result, 16x16x16 only (the
         // shape every int8 coopmat shader here uses) — same discipline as `coopmat_f16`'s shape
-        // selection above. DETECTION ONLY (see the `coopmat_i8` doc comment on `Capabilities`):
-        // the standalone `coopmat_int8_test` harness confirmed this exact config
-        // (SINT8xSINT8->SINT32, subgroup-pinned 32, A RowMajor/B ColumnMajor) dispatches correctly
-        // on this driver, but int8 coopmat hung an OLDER Mesa (commit ad82a77) despite enumerating
-        // fine there too — so detection alone does NOT make this capability a safe default; the
-        // adapter requires `INFR_I8_COOPMAT=1` in addition to `caps.i8_coopmat()`, AND that the
-        // accumulator-layout known-answer probe recognised this driver's layout
-        // (`verify_i8_coopmat_layout`), before ever dispatching the kernel.
+        // selection above. DETECTION ONLY (see the `coopmat_i8` doc comment on `Capabilities`): the
+        // standalone `coopmat_int8_test` harness confirmed this exact config (SINT8xSINT8->SINT32,
+        // subgroup-pinned 32, A RowMajor/B ColumnMajor) dispatches correctly on this driver, but
+        // int8 coopmat hung an OLDER Mesa (commit ad82a77) despite enumerating fine there too — so
+        // detection alone does NOT make this capability a safe default; the adapter requires
+        // `gemm.i8_coopmat_q8` in addition to `caps.i8_coopmat()`, AND that the accumulator-layout
+        // known-answer probe recognised this driver's layout (`verify_i8_coopmat_layout`), before
+        // ever dispatching the kernel.
         let i8c = vk::ComponentTypeKHR::SINT8;
         let i32c = vk::ComponentTypeKHR::SINT32;
         let coopmat_i8 = crate::caps::select_coopmat_shape(
@@ -4646,11 +4646,11 @@ impl VulkanBackend {
     }
 
     /// The int8 cooperative-matrix GEMM tier is usable on this device: the hardware enumerates the
-    /// SINT8 16x16x16 config, the caller opted in (`INFR_I8_COOPMAT=1`), AND this driver was MEASURED
-    /// to lay its accumulator fragment out in a layout the kernel has a build for (see
+    /// SINT8 16x16x16 config, the caller opted in (`gemm.i8_coopmat_q8`), AND this driver was
+    /// MEASURED to lay its accumulator fragment out in a layout the kernel has a build for (see
     /// [`Self::verify_i8_coopmat_layout`]). The adapter's dispatch gate reads exactly this.
     pub(crate) fn i8_coopmat_ready(&self) -> bool {
-        self.cfg.kernels.vulkan.i8_coopmat && self.i8cm_layout().is_some()
+        self.tuning().gemm_i8_coopmat_q8 && self.i8cm_layout().is_some()
     }
 
     /// The int8 cooperative-matrix K-quant prefill GEMM (`native_gemm_i8cm_kq.comp`) may be
@@ -4689,7 +4689,7 @@ impl VulkanBackend {
     /// opt-in, or [`Self::i8cm_kq_wanted`]), so a run that could not use one pays no init
     /// dispatch.
     fn verify_i8_coopmat_layout(&self) {
-        let wanted = self.cfg.kernels.vulkan.i8_coopmat || self.i8cm_kq_wanted();
+        let wanted = self.tuning().gemm_i8_coopmat_q8 || self.i8cm_kq_wanted();
         if !(self.shared.caps.i8_coopmat() && wanted) {
             return; // no int8 coopmat tier reachable this run — nothing to arm, nothing to check
         }

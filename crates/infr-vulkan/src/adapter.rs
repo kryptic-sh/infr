@@ -741,10 +741,10 @@ fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
 /// generation** as (3); (3) both-on (every format on the decode tier, at head, unmodified) — the
 /// original historical failure. (1) alone stayed coherent; (2) alone reproduced the failure
 /// bit-for-bit identically to (3) — conclusively isolating the cliff to the DECODE tier, not this
-/// one. Ordinary prefill's int8 win for Q3_K is therefore safe to ship unconditionally; Q3_K was
+/// one. Ordinary prefill's int8 win for Q3_K is therefore safe to ship on by default; Q3_K was
 /// later promoted to `true` on `mmv_mw.decode_int8` as well after re-measurement on the unified
 /// `native_mmv_mrow` kernel.
-fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
+pub(crate) fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
     use infr_core::DType::{
         Iq4Nl, Iq4Xs, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q5_1, Q6K, Q8_0,
     };
@@ -765,8 +765,8 @@ fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
 ///   decode stays f32-exact (or vice versa) is the exact Q5_K token-divergence bug class. Decode
 ///   dispatches the same `linear_mmv_mrow` kernel at rows=1, so a dtype on the decode set is
 ///   bit-identical in both streams by construction, not merely both-int8.
-/// - **Ordinary prefill** (`verify == false`): [`mrow_int8_prefill_dtypes`] — every measured win,
-///   independent of the decode policy.
+/// - **Ordinary prefill** (`verify == false`): `mmv_mrow.prefill_int8@<format>`, whose default is
+///   [`mrow_int8_prefill_dtypes`] — every measured win, independent of the decode policy.
 ///
 /// This closes a real bug: Q6_K and IQ4_XS used to take this kernel UNCONDITIONALLY at m>=3
 /// (predating this split), while their m=1 decode was then f32-exact (neither was on the decode
@@ -778,7 +778,7 @@ fn mrow_int8_dtype_ok(t: &crate::tuning::Tuning, dt: infr_core::DType, verify: b
     if verify {
         t.mmv_decode_int8(dt)
     } else {
-        mrow_int8_prefill_dtypes(dt)
+        t.mmv_prefill_int8(dt)
     }
 }
 
@@ -1028,15 +1028,16 @@ fn moe_decode_float(be_: &VulkanBackend, graph: &Graph) -> bool {
 /// `mrow` kernel for an MTP-verify batch (`Graph::mtp_verify`, see [`mrow_int8_dtype_ok`]'s
 /// `verify` arm), so a format is int8 in both the decode and the verify stream or in neither; one
 /// int8 and the other float is the bug class that broke Q5_K token identity. Ordinary prefill is
-/// not gated by it at all (see [`mrow_int8_prefill_dtypes`], a superset: prefill has no
-/// bit-identity partner to protect). The MTP-verify half is dormant while the speculative path is
-/// parked (`infr_llama::mtp::mtp_enabled`); the invariant and its unit guard stay green so
-/// re-enabling MTP is a policy question.
+/// not gated by it at all (it reads `mmv_mrow.prefill_int8`, whose default,
+/// [`mrow_int8_prefill_dtypes`], is a superset of this one's default: prefill has no bit-identity
+/// partner to protect). The MTP-verify half is dormant while the speculative path is parked
+/// (`infr_llama::mtp::mtp_enabled`); the invariant and its unit guard stay green so re-enabling MTP
+/// is a policy question.
 ///
 /// `INFR_TUNE=mmv_mw.decode_int8=true` puts every format with an int8 decode arm (all 13) on the
-/// tier on any device, for A/B measurement of the decode and MTP-verify tier only (ordinary
-/// prefill is unaffected); `mmv_mw.decode_int8=false` takes every one off (prefill is controlled
-/// by the general `INFR_NO_MMV`/`INFR_NO_MROW` kill switches instead), and
+/// tier on any device, for A/B measurement of the decode and MTP-verify tier only (ordinary prefill
+/// is unaffected); `mmv_mw.decode_int8=false` takes every one off (prefill is controlled by
+/// `mmv_mrow.prefill_int8` and the general `INFR_NO_MMV`/`INFR_NO_MROW` kill switches instead), and
 /// `mmv_mw.decode_int8@<format>` one format. Both streams read the one parameter, so the A/B
 /// escapes stay symmetric too.
 fn mmv_mw_choice(
@@ -1914,9 +1915,10 @@ fn lower_op(
                             true,
                         );
                     if mw {
-                        // FUSE_QUANT opt-in: inline activation quantization, skip the
-                        // separate quant_q8 dispatch. Only some dtypes have that build.
-                        if be_.cfg().kernels.vulkan.mmv_fuse_quant
+                        // FUSE_QUANT opt-in (`mmv_mw.fuse_quant`): inline activation
+                        // quantization, skip the separate quant_q8 dispatch. Only some dtypes
+                        // have that build.
+                        if be_.tuning().mmv_mw_fuse_quant
                             && crate::recorder::mmv_mrow_fuseq_variant(
                                 &be_.cfg().kernels.vulkan,
                                 dt,
@@ -6855,7 +6857,26 @@ fn kq_fma_plan_for(t: NcTier<'_>, m: usize, in_f: usize, out_f: usize) -> Option
         t.caps.compute_units.max(1) as usize,
         t.caps.max_shared_memory_bytes,
         t.max_x,
+        KqFmaFill::of(t.tuning),
     )
+}
+
+/// How full the fp32 K-quant prefill GEMM's grid must be, in workgroups per compute unit:
+/// `gemm_kq_fma.wide_fill_per_cu` before the wide tile is taken, `gemm_kq_fma.split_k_per_cu` as
+/// the split-K aim ([`kq_fma_plan`]).
+#[derive(Clone, Copy, Debug)]
+struct KqFmaFill {
+    wide_per_cu: usize,
+    split_per_cu: usize,
+}
+
+impl KqFmaFill {
+    fn of(t: &crate::tuning::Tuning) -> Self {
+        Self {
+            wide_per_cu: t.gemm_kq_fma_wide_fill_per_cu,
+            split_per_cu: t.gemm_kq_fma_split_k_per_cu,
+        }
+    }
 }
 
 /// Whether a routed-expert FFN of `rows` rows can run its expert GEMMs on int8 activations: past
@@ -7256,7 +7277,8 @@ fn quant_linear(
         // tier (`mmv_mw.decode_int8`) — int8 in both streams or in neither, never
         // split (that split IS the Q5_K token-divergence bug; `mmv_mrow_symmetric_q2k_q3k`
         // proves the two kernels agree once both are on). Ordinary prefill instead reads
-        // `mrow_int8_prefill_dtypes` — every measured win, independent of the decode set.
+        // `mmv_mrow.prefill_int8` (default `mrow_int8_prefill_dtypes`: every measured win),
+        // independent of the decode set.
         // Gates (tunable via `mmv_mrow.min_m`, `mmv_mrow.min_elems`, `mmv_mrow.max_out_f`,
         // `mmv_mrow.wide_out_f_max`, `mmv_mrow.m16_wide_out_f_max`):
         //  • m >= mmv_mrow.min_m (default 3): m=2 is the single-head MTP spec-verify shape,
@@ -7404,12 +7426,11 @@ fn quant_linear(
             // int8 cooperative-matrix (WMMA) prefill GEMM — MEASUREMENT path, Q8_0 only
             // (crates/infr-vulkan/shaders/native_gemm_i8cm_q8_0.comp). `caps.i8_coopmat` is
             // hardware detection only (see its doc); this dispatch ALSO requires
-            // `INFR_I8_COOPMAT=1` (default off) because int8 coopmat hung the GPU on an older
-            // Mesa despite enumerating fine there too (commit ad82a77) — the toggle keeps that
+            // `gemm.i8_coopmat_q8` (default off) because int8 coopmat hung the GPU on an older Mesa
+            // despite enumerating fine there too (commit ad82a77) — the toggle keeps that
             // regression class opt-in until a Mesa-version-gated default is warranted. Default
-            // behavior (unset) is completely unaffected: this is a new, additive branch ahead
-            // of the existing Q4_K-mmq / warp-coopmat / off-tier arms below, which are
-            // untouched.
+            // behavior (unset) is completely unaffected: this is a new, additive branch ahead of
+            // the existing Q4_K-mmq / warp-coopmat / off-tier arms below, which are untouched.
             // fp8 (E4M3) cooperative-matrix (WMMA) prefill GEMM — Q8_0 only
             // (crates/infr-vulkan/shaders/native_gemm_f8cm_q8_0.comp). `caps.f8_coopmat` is
             // hardware enumeration only (RDNA4/Navi44 confirmed, see lib.rs `has_f8_coopmat`);
@@ -7433,12 +7454,12 @@ fn quant_linear(
                 && be_.caps().f8_coopmat()
                 && (f8_wide || f8_narrow)
                 && be_.tuning().gemm_f8cm_enabled;
-            // `i8_coopmat_ready` is `caps.i8_coopmat()` AND the `INFR_I8_COOPMAT=1` opt-in
-            // AND the accumulator-layout known-answer probe at init having recognised this
-            // driver's layout (see `VulkanBackend::verify_i8_coopmat_layout`): the kernel's
-            // in-fragment descale reads accumulator elements at a mapping that is fixed per
-            // implementation, so enumeration alone does not make it safe to dispatch, and the
-            // recognised layout picks the build the recorder dispatches.
+            // `i8_coopmat_ready` is `caps.i8_coopmat()` AND the `gemm.i8_coopmat_q8` opt-in AND the
+            // accumulator-layout known-answer probe at init having recognised this driver's layout
+            // (see `VulkanBackend::verify_i8_coopmat_layout`): the kernel's in-fragment descale
+            // reads accumulator elements at a mapping that is fixed per implementation, so
+            // enumeration alone does not make it safe to dispatch, and the recognised layout picks
+            // the build the recorder dispatches.
             let i8cm_ok = matches!(dt, infr_core::DType::Q8_0) && be_.i8_coopmat_ready();
             // NATIVE bf16 cooperative-matrix (WMMA) prefill GEMM — the `-DBF16CM` build of the
             // SAME production kernel (crates/infr-vulkan/shaders/native_gemm_warp.comp) that
@@ -7531,7 +7552,7 @@ fn quant_linear(
                     );
                 }
             } else if let Some(wb) = bound(i8cm_ok) {
-                // "Idea 2" measurement (INFR_I8_ROW_SCALE=1, requires INFR_I8_COOPMAT=1 too):
+                // "Idea 2" measurement (INFR_I8_ROW_SCALE=1, requires the int8 coopmat opt-in too):
                 // whole-row (block-invariant) activation scale instead of quant_q8's
                 // per-32-block scale — see native_gemm_i8cm_q8_0.comp #ifdef ROW_SCALE /
                 // quant_q8_row.comp. Separate pool tag (different buffer size/layout) and a
@@ -7697,9 +7718,9 @@ fn quant_linear(
                 false,
             );
         if mw {
-            // FUSE_QUANT opt-in: inline activation quantization, skip the
-            // separate quant_q8 dispatch. Only some dtypes have that build.
-            if be_.cfg().kernels.vulkan.mmv_fuse_quant
+            // FUSE_QUANT opt-in (`mmv_mw.fuse_quant`): inline activation quantization, skip
+            // the separate quant_q8 dispatch. Only some dtypes have that build.
+            if be_.tuning().mmv_mw_fuse_quant
                 && crate::recorder::mmv_mrow_fuseq_variant(
                     &be_.cfg().kernels.vulkan,
                     dt,
@@ -8017,9 +8038,8 @@ fn nc_prefill_gemm(
 /// `maxComputeSharedMemorySize` and `max_x` of `maxComputeWorkGroupCount[0]`, or `None` when no
 /// build fits that device: no tile's shared memory fits, or the grid is wider than `max_x` even at
 /// one k slice (the kernel recovers its tile from `gl_WorkGroupID.x` alone, so its grid cannot be
-/// split; k slices past the limit are dropped first). The wide
-/// tile is taken only when its shared memory fits and it still gives every compute unit a
-/// workgroup.
+/// split; k slices past the limit are dropped first). The wide tile is taken only when its shared
+/// memory fits and it still gives every compute unit `fill.wide_per_cu` workgroups.
 fn kq_fma_plan(
     m: usize,
     in_f: usize,
@@ -8027,12 +8047,13 @@ fn kq_fma_plan(
     cu: usize,
     shared: u32,
     max_x: u32,
+    fill: KqFmaFill,
 ) -> Option<(usize, usize)> {
     use crate::gemm::{native_gemm_kq_fma_shared_bytes as shared_bytes, KQ_FMA_BM, KQ_FMA_BN};
     let [narrow, wide] = KQ_FMA_BN;
     let bn = if shared_bytes(wide) <= shared
         && out_f.is_multiple_of(wide)
-        && m.div_ceil(KQ_FMA_BM) * (out_f / wide) >= cu
+        && m.div_ceil(KQ_FMA_BM) * (out_f / wide) >= cu * fill.wide_per_cu
     {
         wide
     } else if shared_bytes(narrow) <= shared {
@@ -8041,7 +8062,7 @@ fn kq_fma_plan(
         return None;
     };
     // Fewer k slices before none: halving keeps every slice K-block aligned.
-    let mut splits = kq_fma_split_plan(m, in_f, out_f, bn, cu);
+    let mut splits = kq_fma_split_plan(m, in_f, out_f, bn, cu, fill.split_per_cu);
     while splits > 1 && crate::recorder::kq_fma_grid_x(m, out_f, bn, splits, max_x).is_err() {
         splits /= 2;
     }
@@ -8049,12 +8070,26 @@ fn kq_fma_plan(
     Some((bn, splits))
 }
 
-/// Split-K count for the fp32 K-quant prefill GEMM (`native_gemm_kq_fma.comp`): enough k slices to
-/// fill the device's compute units at the chosen tile, subject to `in_f % (256 * splits) == 0` so
-/// every slice stays K-block aligned.
-fn kq_fma_split_plan(m: usize, in_f: usize, out_f: usize, bn: usize, cu: usize) -> usize {
+/// The most k slices [`kq_fma_split_plan`] gives the fp32 K-quant prefill GEMM.
+const KQ_FMA_MAX_SPLITS: usize = 8;
+
+/// Split-K count for the fp32 K-quant prefill GEMM (`native_gemm_kq_fma.comp`): enough k slices
+/// (at most [`KQ_FMA_MAX_SPLITS`]) to give each of the device's compute units `per_cu` workgroups
+/// at the chosen tile, subject to `in_f % (256 * splits) == 0` so every slice stays K-block
+/// aligned. A `per_cu` of 0 always gives one slice.
+fn kq_fma_split_plan(
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    bn: usize,
+    cu: usize,
+    per_cu: usize,
+) -> usize {
     let grid = (m.div_ceil(crate::gemm::KQ_FMA_BM) * (out_f / bn).max(1)).max(1);
-    let mut splits = (cu * 8).div_ceil(grid).next_power_of_two().clamp(1, 8);
+    let mut splits = (cu * per_cu)
+        .div_ceil(grid)
+        .next_power_of_two()
+        .clamp(1, KQ_FMA_MAX_SPLITS);
     while splits > 1 && !in_f.is_multiple_of(256 * splits) {
         splits /= 2;
     }
@@ -9334,6 +9369,32 @@ mod tests {
         assert!(flash_kv_bda(&def, &kv_on, FlashStage::Off));
     }
 
+    /// `mmv_mw.fuse_quant` and `gemm.i8_coopmat_q8` default off and take an override, and
+    /// `mmv_mrow.prefill_int8` reaches the ordinary-prefill arm of the int8 multi-row gate without
+    /// moving the verify arm.
+    #[test]
+    fn int8_gemv_and_gemm_switches_follow_tuning() {
+        use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
+        let def = fixture_tuning("unknown");
+        assert!(!def.mmv_mw_fuse_quant);
+        assert!(!def.gemm_i8_coopmat_q8);
+        assert!(mrow_int8_dtype_ok(&def, DType::Q4K, false));
+
+        let on = fixture_tuning_env(
+            "unknown",
+            &[(
+                "INFR_TUNE",
+                "mmv_mw.fuse_quant=true,gemm.i8_coopmat_q8=true,mmv_mrow.prefill_int8@q4_k=false",
+            )],
+        );
+        assert!(on.mmv_mw_fuse_quant);
+        assert!(on.gemm_i8_coopmat_q8);
+        assert!(!mrow_int8_dtype_ok(&on, DType::Q4K, false));
+        assert!(mrow_int8_dtype_ok(&on, DType::Q6K, false));
+        // Verify batches follow `mmv_mw.decode_int8`, not this parameter.
+        assert!(mrow_int8_dtype_ok(&on, DType::Q4K, true));
+    }
+
     /// A record-once decode replay freezes the caller's buffers into its descriptors. Executing the
     /// plan with a different buffer bound must not replay onto the old one: `execute_chain`
     /// declines without running a step, and `execute` rebuilds the recording, writing the result
@@ -10595,17 +10656,17 @@ mod tests {
     #[test]
     fn kq_fma_split_plan_fills_the_grid_and_keeps_k_block_aligned() {
         // A grid that already fills the device takes no slices; a tiny one takes the maximum.
-        assert_eq!(kq_fma_split_plan(4096, 4096, 8192, 64, 36), 1);
-        assert_eq!(kq_fma_split_plan(2, 4096, 256, 64, 36), 8);
+        assert_eq!(kq_fma_split_plan(4096, 4096, 8192, 64, 36, 8), 1);
+        assert_eq!(kq_fma_split_plan(2, 4096, 256, 64, 36, 8), 8);
         // k must stay a whole number of 256-element blocks per slice: 768 is three blocks, which
         // cannot halve, so the plan backs all the way off to the direct tile.
-        assert_eq!(kq_fma_split_plan(2, 768, 256, 64, 36), 1);
-        assert_eq!(kq_fma_split_plan(2, 1024, 256, 64, 36), 4);
+        assert_eq!(kq_fma_split_plan(2, 768, 256, 64, 36, 8), 1);
+        assert_eq!(kq_fma_split_plan(2, 1024, 256, 64, 36, 8), 4);
         // Below one full slice there is nothing to split.
-        assert_eq!(kq_fma_split_plan(2, 256, 256, 64, 36), 1);
+        assert_eq!(kq_fma_split_plan(2, 256, 256, 64, 36, 8), 1);
         // The wide tile halves the grid, so it needs more slices to fill the same device.
-        assert_eq!(kq_fma_split_plan(2, 4096, 512, 64, 1), 1);
-        assert_eq!(kq_fma_split_plan(2, 4096, 512, 128, 1), 2);
+        assert_eq!(kq_fma_split_plan(2, 4096, 512, 64, 1, 8), 1);
+        assert_eq!(kq_fma_split_plan(2, 4096, 512, 128, 1, 8), 2);
     }
 
     /// The fp32 K-quant tile is planned against the device, so the tier never picks a build it
@@ -10615,43 +10676,69 @@ mod tests {
     #[test]
     fn kq_fma_plan_fits_the_device() {
         use crate::gemm::native_gemm_kq_fma_shared_bytes as need;
+        let def = crate::tuning::tests::fixture_tuning("unknown");
+        let fill = KqFmaFill::of(&def);
         let spec_min = Recorder::MAX_GROUP_COUNT_X;
         let big = 64 * 1024;
         // A tall prefill of a wide output: the wide tile fills the device at one slice
         // (4 row tiles x 32 column tiles, 8 groups per compute unit).
         assert_eq!(
-            kq_fma_plan(512, 4096, 4096, 16, big, spec_min),
+            kq_fma_plan(512, 4096, 4096, 16, big, spec_min, fill),
             Some((128, 1))
         );
         // Shared memory for the narrow tile only: the narrow one, still filling the device.
         assert_eq!(
-            kq_fma_plan(512, 4096, 4096, 16, need(128) - 1, spec_min),
+            kq_fma_plan(512, 4096, 4096, 16, need(128) - 1, spec_min, fill),
             Some((64, 1))
         );
         assert_eq!(
-            kq_fma_plan(512, 4096, 4096, 16, need(64), spec_min),
+            kq_fma_plan(512, 4096, 4096, 16, need(64), spec_min, fill),
             Some((64, 1))
         );
         // Below the narrow tile's budget no build can be created.
         assert_eq!(
-            kq_fma_plan(512, 4096, 4096, 16, need(64) - 1, spec_min),
+            kq_fma_plan(512, 4096, 4096, 16, need(64) - 1, spec_min, fill),
             None
         );
         // A 262k-vocab head at a 4096-row chunk: 32 row tiles x 2048 column tiles is past the
         // guaranteed minimum, and fits a device that reports a wider limit.
-        assert_eq!(kq_fma_plan(4096, 4096, 262_144, 16, big, spec_min), None);
         assert_eq!(
-            kq_fma_plan(4096, 4096, 262_144, 16, big, 65_536),
+            kq_fma_plan(4096, 4096, 262_144, 16, big, spec_min, fill),
+            None
+        );
+        assert_eq!(
+            kq_fma_plan(4096, 4096, 262_144, 16, big, 65_536, fill),
             Some((128, 1))
         );
         // Without the wide tile's memory the same head needs twice the groups.
-        assert_eq!(kq_fma_plan(4096, 4096, 262_144, 16, need(64), 65_536), None);
+        assert_eq!(
+            kq_fma_plan(4096, 4096, 262_144, 16, need(64), 65_536, fill),
+            None
+        );
         // The k slices count against the limit too, and are halved before the kernel is declined.
         // (One row tile x four column tiles x eight slices.)
-        assert_eq!(kq_fma_plan(2, 4096, 256, 16, big, 32), Some((64, 8)));
-        assert_eq!(kq_fma_plan(2, 4096, 256, 16, big, 31), Some((64, 4)));
-        assert_eq!(kq_fma_plan(2, 4096, 256, 16, big, 4), Some((64, 1)));
-        assert_eq!(kq_fma_plan(2, 4096, 256, 16, big, 3), None);
+        assert_eq!(kq_fma_plan(2, 4096, 256, 16, big, 32, fill), Some((64, 8)));
+        assert_eq!(kq_fma_plan(2, 4096, 256, 16, big, 31, fill), Some((64, 4)));
+        assert_eq!(kq_fma_plan(2, 4096, 256, 16, big, 4, fill), Some((64, 1)));
+        assert_eq!(kq_fma_plan(2, 4096, 256, 16, big, 3, fill), None);
+        // `gemm_kq_fma.wide_fill_per_cu` raises the wide tile's grid floor (its 128 groups no
+        // longer give 16 CUs 17 each), and `gemm_kq_fma.split_k_per_cu` lowers the split aim.
+        let tuned = |tune: &str| {
+            KqFmaFill::of(&crate::tuning::tests::fixture_tuning_env(
+                "unknown",
+                &[("INFR_TUNE", tune)],
+            ))
+        };
+        let wide17 = tuned("gemm_kq_fma.wide_fill_per_cu=17");
+        assert_eq!(
+            kq_fma_plan(512, 4096, 4096, 16, big, spec_min, wide17),
+            Some((64, 1))
+        );
+        let split1 = tuned("gemm_kq_fma.split_k_per_cu=1");
+        assert_eq!(
+            kq_fma_plan(2, 4096, 256, 16, big, 32, split1),
+            Some((64, 4))
+        );
     }
 
     /// The non-coopmat prefill tier's choice over plain device facts, so a test needs no Vulkan
@@ -10685,6 +10772,16 @@ mod tests {
     fn kq_tuning() -> crate::tuning::Tuning {
         crate::tuning::Tuning {
             gemm_kq_fma: true,
+            gemm_kq_fma_wide_fill_per_cu: 1,
+            gemm_kq_fma_split_k_per_cu: 8,
+            gemv_kq_fma_min_wg_per_cu: 4,
+            gemm_proj_warp_min_m: 768,
+            gemv_sg_rows: 2,
+            gemv_sg_min_out: 2048,
+            gemv_sg_max_out: 8192,
+            gemv_id_sg_rows: 2,
+            gemv_id_sg_min_out: 2048,
+            gemv_id_sg_max_out: 8192,
             moe_small_m: 8,
             mmv_mw_min_elems: 2 << 20,
             mmv_mrow_min_elems: 8 << 20,
@@ -10694,6 +10791,7 @@ mod tests {
             mmv_mrow_max_out_f: 65536,
             mmv_mrow_wide_out_f_max: 65536,
             mmv_mrow_m16_wide_out_f_max: 65536,
+            mmv_mrow_prefill_int8: [true; crate::tuning::MMV_MW_DTYPES.len()],
             ..Default::default()
         }
     }
@@ -11404,8 +11502,9 @@ mod tests {
         let cu = probe.caps().compute_units.max(1) as usize;
         let shared = probe.caps().max_shared_memory_bytes;
         let real_x = probe.kernel_limits().workgroup_count_x;
+        let fill = KqFmaFill::of(probe.tuning());
         drop(probe);
-        let Some((bn, splits)) = kq_fma_plan(m, in_f, out_f, cu, shared, real_x) else {
+        let Some((bn, splits)) = kq_fma_plan(m, in_f, out_f, cu, shared, real_x, fill) else {
             eprintln!("skip: this device cannot take the fp32 K-quant GEMM at all");
             return;
         };
@@ -11466,6 +11565,7 @@ mod tests {
             be_.caps().compute_units.max(1) as usize,
             be_.caps().max_shared_memory_bytes,
             be_.kernel_limits().workgroup_count_x,
+            KqFmaFill::of(be_.tuning()),
         );
         let Some((_, splits)) = plan else {
             eprintln!("skip: this device cannot take the fp32 K-quant GEMM at all");
@@ -11521,6 +11621,7 @@ mod tests {
             be_.caps().compute_units.max(1) as usize,
             be_.caps().max_shared_memory_bytes,
             be_.kernel_limits().workgroup_count_x,
+            KqFmaFill::of(be_.tuning()),
         );
         let Some((_, splits)) = plan else {
             eprintln!("skip: this device cannot take the fp32 K-quant GEMM at all");
@@ -11819,7 +11920,7 @@ mod tests {
     /// This is the NEW, stronger invariant post-split: unlike the old test, NO dtype is exempt —
     /// `verify` no longer has an unconditional arm for Q4_K/Q6_K/IQ4_XS. ORDINARY prefill (verify:
     /// false) is intentionally NOT covered by this loop: it has no bit-identity partner, so it is
-    /// checked separately below against `mrow_int8_prefill_dtypes` instead.
+    /// checked separately below against `mmv_mrow.prefill_int8`'s default instead.
     ///
     /// EVERY dtype with an int8 mrow build must be listed in `POLICY_DTYPES` — the k-quants, IQ4_XS,
     /// and the legacy 32-block family.
@@ -11886,9 +11987,9 @@ mod tests {
                     "decode_int8={setting} {dt:?}: decode int8={decode_int8} but MTP-verify \
                      int8={verify_int8} — ASYMMETRIC (the Q5_K bug class)"
                 );
-                // Ordinary prefill is NEVER more conservative than MTP-verify (the decode set is
-                // always a subset of the prefill set) — prefill has no partner to protect, so it
-                // can only be equal or more permissive.
+                // By default, ordinary prefill is never more conservative than MTP-verify (the
+                // decode set's default is a subset of the prefill set's) — prefill has no partner
+                // to protect, so it is equal or more permissive. An override can make it stricter.
                 let prefill_int8 = mrow_int8_dtype_ok(t, dt, false);
                 assert!(
                     prefill_int8 || !verify_int8,
@@ -11906,8 +12007,9 @@ mod tests {
             assert!(t.mmv_decode_int8(dt), "{dt:?} decode");
             assert!(mrow_int8_dtype_ok(t, dt, true), "{dt:?} verify");
         }
-        // Every dtype's ORDINARY PREFILL is unconditionally on regardless of the decode/verify
-        // policy above — this is the actual point of the split: prefill has no partner to protect.
+        // Every dtype's ORDINARY PREFILL is on by default (`mmv_mrow.prefill_int8`) regardless of
+        // the decode/verify policy above — this is the actual point of the split: prefill has no
+        // partner to protect.
         for (setting, t) in &settings {
             for dt in POLICY_DTYPES {
                 assert!(
@@ -17544,7 +17646,7 @@ mod tests {
 
     /// The int8 decode GEMV's opt-in knobs must never route a shape onto a build that does not
     /// exist: `INFR_NO_MMV_M4` (no residual twin outside `m4`) on a fused decode `Linear→Add`, and
-    /// `INFR_MMV_FUSE_QUANT` (Q4_K/Q6_K builds only) on a default-set dtype outside that pair,
+    /// `mmv_mw.fuse_quant` (Q4_K/Q6_K builds only) on a default-set dtype outside that pair,
     /// fused and plain. Each must run and match the host.
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
@@ -17552,7 +17654,11 @@ mod tests {
         type Knob = fn(&mut infr_core::config::VulkanCfg);
         let cases: [(&str, Knob, DType); 2] = [
             ("mmv_m4 off", |v| v.mmv_m4 = false, DType::Q4K),
-            ("mmv_fuse_quant", |v| v.mmv_fuse_quant = true, DType::Q2K),
+            (
+                "mmv_mw.fuse_quant",
+                |v| v.tune.pin("mmv_mw.fuse_quant", "true"),
+                DType::Q2K,
+            ),
         ];
         // Above `mmv_mw_choice`'s size floor, so the int8 tier is the one taken.
         let (in_f, out_f) = (2048usize, 1024usize);

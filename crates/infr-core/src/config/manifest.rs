@@ -163,7 +163,6 @@ knobs! {
     "INFR_NO_COOPMAT"   => "kernels.vulkan.coopmat",      PresenceInv, Ignored, "1", migrated;
     "INFR_CM_8X8"       => "kernels.vulkan.coopmat_8x8",  Presence,    Ignored, "1", migrated;
     "INFR_F8_PREPACK"   => "kernels.vulkan.f8_prepack",   Presence,    Ignored, "1", migrated;
-    "INFR_I8_COOPMAT"   => "kernels.vulkan.i8_coopmat",   Presence,    Ignored, "1", migrated;
     "INFR_I8_ROW_SCALE" => "kernels.vulkan.i8_row_scale", Presence,    Ignored, "1", migrated;
     "INFR_NO_F16"       => "kernels.vulkan.f16",          PresenceInv, Ignored, "1", migrated;
     "INFR_NO_I8DOT"     => "kernels.vulkan.i8_dot",       PresenceInv, Ignored, "1", migrated;
@@ -181,7 +180,6 @@ knobs! {
     "INFR_MMV_DECODE"       => "kernels.vulkan.mmv_decode",     Presence,    Ignored, "1",  migrated;
     "INFR_NO_MMV_M4"        => "kernels.vulkan.mmv_m4",         PresenceInv, Ignored, "1",  migrated;
     "INFR_NO_MMV_O4"        => "kernels.vulkan.mmv_o4",         PresenceInv, Ignored, "1",  migrated;
-    "INFR_MMV_FUSE_QUANT"   => "kernels.vulkan.mmv_fuse_quant", Presence,    Ignored, "1",  migrated;
     "INFR_NO_MROW"          => "kernels.vulkan.mrow",           PresenceInv, Ignored, "1",  migrated;
     "INFR_NO_MROW16"        => "kernels.vulkan.mrow16",         PresenceInv, Ignored, "1",  migrated;
     "INFR_NO_F32_MROW"      => "kernels.vulkan.f32_mrow",       PresenceInv, Ignored, "1",  migrated;
@@ -402,6 +400,12 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
 ///   `kv.type_v` left unnamed, removed with its config key `kv.force_q8`. The only reference
 ///   left is `config::tests::removed_kv_force_q8_spellings_are_not_read`, which holds both
 ///   unread. Do not add either to `Config`.
+/// - `INFR_I8_COOPMAT`, `INFR_MMV_FUSE_QUANT` — DEAD, removed after v0.4.0: the opt-ins of the
+///   int8 cooperative-matrix Q8_0 prefill GEMM and the fused-quantization int8 decode GEMV,
+///   removed with `kernels.vulkan.i8_coopmat` and `kernels.vulkan.mmv_fuse_quant`; the Vulkan
+///   tuning parameters `gemm.i8_coopmat_q8` and `mmv_mw.fuse_quant` replaced them. The only
+///   reference left is `config::tests::removed_i8_coopmat_and_mmv_fuse_quant_spellings_are_not_read`,
+///   which holds them unread. Do not add them to `Config`.
 pub const NOT_KNOBS: &[&str] = &[
     "INFR_TP",
     "INFR_EP",
@@ -434,4 +438,6 @@ pub const NOT_KNOBS: &[&str] = &[
     "INFR_FLASH_MIN_ROWS",
     "INFR_PV_SPLITS",
     "INFR_KV_Q8",
+    "INFR_I8_COOPMAT",
+    "INFR_MMV_FUSE_QUANT",
 ];

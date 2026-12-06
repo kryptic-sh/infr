@@ -147,7 +147,6 @@ coopmat = true
 f16 = true
 i8_dot = true
 coopmat_8x8 = false # Intel Arc XMX 8x8x16 opt-in
-i8_coopmat = false
 force_wave64 = false # testing only: run the wave64 (AMD GCN) path on a wave32 device
 
 # GEMM / GEMV tiers.
@@ -185,6 +184,23 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # Output rows per workgroup for native_gemv_kq_warp and its verify twin (2 or 4).
 # Default: 2.
 # "gemv.kq_warp_rows" = 2
+# Rows per workgroup of the fp32 K-quant decode GEMV (native_gemv_kq_fma and its
+# verify twin): auto, 4 or 8. auto takes 8 where it fills the last k pass at
+# least 10% better and leaves min_wg_per_cu 8-row workgroups per compute unit.
+# Defaults: auto, 4.
+# "gemv_kq_fma.rows" = "auto"
+# "gemv_kq_fma.min_wg_per_cu" = 4
+# log2 of the threads per output of the one-row f32 GEMV (linear_f32_mo): auto
+# or 0..8. auto takes 6 where in_f / 4 >= 128, else 5. Default: auto.
+# "gemv_f32.mo_tpo_log2" = "auto"
+# The subgroup expert (id-indexed) decode GEMV's own rows per workgroup (2, 4
+# or 8 have builds) and output band. Defaults: 2, 2048, 8192.
+# "gemv_id_sg.rows" = 2
+# "gemv_id_sg.min_out" = 2048
+# "gemv_id_sg.max_out" = 8192
+# Fuse the int8 decode GEMV's activation quantization (the _fuseq builds).
+# Default: false.
+# "mmv_mw.fuse_quant" = false
 # Opt-in native bfloat16 dot-product BF16 decode/mrow GEMV (native_bf16_dot*;
 # requires caps.f16 && caps.bf16 && caps.bf16_dot; beats gemv.subgroup_rotate).
 # Default: false.
@@ -316,8 +332,22 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # "mmv_mrow.max_m" = 16
 # "mmv_mrow.wide_out_f_max" = 65536
 # "mmv_mrow.m16_wide_out_f_max" = 65536
+# Whether ordinary (non-verify) prefill of a weight format may take the int8
+# multi-row GEMV. Unqualified ("mmv_mrow.prefill_int8") sets every format.
+# Default: true for all 13 formats.
+# "mmv_mrow.prefill_int8@q4_k" = true
 # Non-coopmat dp4a K-quant prefill GEMM row floor (`m > dp4a_kq_min_rows`, 1..=4096).
 # "gemm.dp4a_kq_min_rows" = 64
+# fp32 K-quant prefill GEMM (gemm.kq_fma) grid fill, in workgroups per compute
+# unit: the wide BN=128 tile's floor and the split-K aim. Defaults: 1, 8.
+# "gemm_kq_fma.wide_fill_per_cu" = 1
+# "gemm_kq_fma.split_k_per_cu" = 8
+# Fewest rows that take the 8-warp f16 projection GEMM (gemm_proj_warp).
+# Default: 768.
+# "gemm_proj.warp_min_m" = 768
+# int8 cooperative-matrix Q8_0 prefill GEMM (native_gemm_i8cm_q8_0; needs
+# caps.i8_coopmat and a recognised accumulator layout). Default: false.
+# "gemm.i8_coopmat_q8" = false
 # Coopmat warp-GEMM tile selection (bm32/bm16 row cutoffs, BN=256 grid floor,
 # A_GLOBAL wide tile and direct-A f32 staging opt-ins).
 # "gemm_warp.bm32_max_m" = 24

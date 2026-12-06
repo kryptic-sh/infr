@@ -286,8 +286,6 @@ cfg_struct! {
         coopmat_8x8: bool = false,
         /// `INFR_F8_PREPACK`.
         f8_prepack: bool = false,
-        /// `INFR_I8_COOPMAT`.
-        i8_coopmat: bool = false,
         /// `INFR_I8_ROW_SCALE`.
         i8_row_scale: bool = false,
         /// `INFR_NO_F16` (inverted).
@@ -324,9 +322,6 @@ cfg_struct! {
         mmv_m4: bool = true,
         /// `INFR_NO_MMV_O4` (inverted).
         mmv_o4: bool = true,
-        /// `INFR_MMV_FUSE_QUANT` — fuse the per-Linear `quant_q8` dispatch into the decode
-        /// GEMV kernel (inline f32→int8 quantization per 32-block). Q4_K/Q6_K only, opt-in.
-        mmv_fuse_quant: bool = false,
         /// `INFR_NO_MROW` (inverted).
         mrow: bool = true,
         /// `INFR_NO_MROW16` (inverted).

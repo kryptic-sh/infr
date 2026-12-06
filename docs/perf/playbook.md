@@ -596,7 +596,7 @@ RDNA4, whose +0.65% (below) is within a clock difference.
     fp8 gives **no speedup** — these GEMMs measure ~17.6 TF/s
     (latency/occupancy- bound, well under peak), so a faster MAC can't help, and
     the identical wide- shape time argues fp8 WMMA ≈ f16 rate here anyway.
-- **int8 coopmat GEMM** — also built (`INFR_I8_COOPMAT=1`, default-off):
+- **int8 coopmat GEMM** — also built (`gemm.i8_coopmat_q8`, default-off):
   4.8-5.6× slower raw, amortized to ~0.73× after a store-to-shared per-block
   rescale epilogue, still loses. Coopmat v1 has no in-flight per-element scale,
   so block-quant integer matmul pays a rescale tax f16-dequant doesn't. **The

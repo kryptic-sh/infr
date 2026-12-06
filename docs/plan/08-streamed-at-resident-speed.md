@@ -211,13 +211,14 @@ GEMM, which splits it (`dispatch_wide`, since plan 13 S9). A resident weight
 takes that GEMV too at up to the multi-row band's 16 rows, where the multi-row
 GEMVs, which are not chunked, used to take a breaching weight; past 16 rows the
 resident Linear still fails loudly, as before. With `INFR_CM_8X8`,
-`INFR_F8_COOPMAT`, `INFR_I8_COOPMAT` or `INFR_BF16_COOPMAT` set, a streamed
-Linear takes the next tier down from its resident twin, so the bit-identity
-below holds on the default configuration only. The quantised-activation memo is
-keyed by the activation only and its pooled scratch lives for the whole forward,
-so staging copies, early-submit cuts and ring rotations between two Linears that
-share `x` do not invalidate it; `streamed_quant_takes_the_resident_kernels`
-counts one quant pass per execution over three Linears on an evicting pool.
+`gemm_f8cm.enabled`, `gemm.i8_coopmat_q8` or `gemm_bf16cm.enabled` set, a
+streamed Linear takes the next tier down from its resident twin, so the
+bit-identity below holds on the default configuration only. The
+quantised-activation memo is keyed by the activation only and its pooled scratch
+lives for the whole forward, so staging copies, early-submit cuts and ring
+rotations between two Linears that share `x` do not invalidate it;
+`streamed_quant_takes_the_resident_kernels` counts one quant pass per execution
+over three Linears on an evicting pool.
 
 Observable: `VulkanBackend::i8cm_kq_counts` and the new `linear_tier_counts`
 (multi-row int8 and dequant GEMVs, dp4a K-quant GEMMs), asserted equal between a

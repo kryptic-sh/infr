@@ -342,6 +342,15 @@ pub(crate) struct Tuning {
     /// `gemv.kq_warp_rows`: output rows per workgroup of `native_gemv_kq_warp` and its verify twin
     /// (2 or 4).
     pub gemv_kq_warp_rows: usize,
+    /// `gemv_kq_fma.rows`: output rows per workgroup of `native_gemv_kq_fma` and its verify twin
+    /// (4 or 8), or 0 for the fill heuristic (`Recorder::kq_fma_gemv_rows`).
+    pub gemv_kq_fma_rows: usize,
+    /// `gemv_kq_fma.min_wg_per_cu`: the fewest 8-row workgroups per compute unit the heuristic
+    /// needs before it takes 8 rows.
+    pub gemv_kq_fma_min_wg_per_cu: usize,
+    /// `gemv_f32.mo_tpo_log2`: log2 of the threads per output of the one-row `linear_f32_mo`
+    /// GEMV, or `None` for the row-length heuristic.
+    pub gemv_f32_mo_tpo_log2: Option<u32>,
     /// `gemv.bf16_dot`: opt-in native bfloat16 dot-product decode/mrow GEMV (`native_bf16_dot*`,
     /// requires `caps.f16 && caps.bf16 && caps.bf16_dot`; takes precedence over
     /// `gemv.subgroup_rotate` when both are enabled).
@@ -365,6 +374,11 @@ pub(crate) struct Tuning {
     pub gemv_sg_rows: u32,
     pub gemv_sg_min_out: usize,
     pub gemv_sg_max_out: usize,
+    /// `gemv_id_sg.{rows, min_out, max_out}`: the subgroup expert (id-indexed) decode GEMV's own
+    /// rows per workgroup and output band.
+    pub gemv_id_sg_rows: u32,
+    pub gemv_id_sg_min_out: usize,
+    pub gemv_id_sg_max_out: usize,
     /// `mmv_mw.decode_int8@<format>`, in [`MMV_MW_DTYPES`] order: the formats whose one-row
     /// `Linear` (and MTP verify batch) take the int8 decode GEMVs ([`Tuning::mmv_decode_int8`]).
     pub mmv_mw_decode_int8: [bool; MMV_MW_DTYPES.len()],
@@ -375,6 +389,9 @@ pub(crate) struct Tuning {
     /// `mmv_mw.min_elems`: fewest weight elements (`in_f * out_f`) that take the one-row int8
     /// decode GEMV (`adapter::mmv_mw_choice`).
     pub mmv_mw_min_elems: usize,
+    /// `mmv_mw.fuse_quant`: the int8 decode GEMV quantizes its activations inline instead of a
+    /// separate `quant_q8` dispatch, where a fused build exists.
+    pub mmv_mw_fuse_quant: bool,
     /// `mmv_mw.q2_warp`: 1-warp (32-lane) int8 dp4a `Q2_0` decode GEMV and its bit-identical
     /// multi-row MTP-verify twin (`native_mmv_q2_warp` / `native_mmv_q2_warp_mrow`): `off`, `nr2`,
     /// `k16_nr1`, or `k16_nr2`.
@@ -382,6 +399,10 @@ pub(crate) struct Tuning {
     /// `mmv_mrow.*`: int8 multi-row GEMV entry gates (`MrowArm::Int8`), wide-output ceilings
     /// (`mrow_bands`), and four-outputs build layout.
     pub mmv_mrow_min_elems: usize,
+    /// `mmv_mrow.prefill_int8@<format>`, in [`MMV_MW_DTYPES`] order: the formats whose ordinary
+    /// (non-verify) batched forward may take the int8 multi-row GEMV
+    /// ([`Tuning::mmv_prefill_int8`]).
+    pub mmv_mrow_prefill_int8: [bool; MMV_MW_DTYPES.len()],
     pub mmv_mrow_min_m: usize,
     pub mmv_mrow_narrow_max_m: usize,
     pub mmv_mrow_max_m: usize,
@@ -502,6 +523,16 @@ pub(crate) struct Tuning {
     /// `gemm.kq_fma_split_k`: whether that GEMM may split its k range across workgroups
     /// (`splitk_reduce_kahan` summing the slices), or always runs one slice.
     pub gemm_kq_fma_split_k: bool,
+    /// `gemm_kq_fma.{wide_fill_per_cu, split_k_per_cu}`: that GEMM's wide-tile grid floor and
+    /// split-K aim, in workgroups per compute unit (`adapter::KqFmaFill`).
+    pub gemm_kq_fma_wide_fill_per_cu: usize,
+    pub gemm_kq_fma_split_k_per_cu: usize,
+    /// `gemm_proj.warp_min_m`: fewest rows that take the 8-warp `gemm_proj_warp` f16 projection
+    /// GEMM over `gemm_proj`.
+    pub gemm_proj_warp_min_m: usize,
+    /// `gemm.i8_coopmat_q8`: the int8 cooperative-matrix Q8_0 prefill GEMM
+    /// (`native_gemm_i8cm_q8_0`).
+    pub gemm_i8_coopmat_q8: bool,
     /// `gemm.dp4a_kq`: the non-coopmat tier's K-quant prefill GEMMs take the register-blocked
     /// packed-int8-dot kernel (`native_gemm_dp4a_kq.comp`) where its shape contract holds,
     /// rather than the per-dtype `native_gemm_mmq_*` tile.
@@ -549,5 +580,15 @@ impl Tuning {
             .iter()
             .position(|&(_, d)| d == dt)
             .is_some_and(|i| self.mmv_mw_decode_int8[i])
+    }
+
+    /// `mmv_mrow.prefill_int8` for `dt`: whether an ordinary (non-verify) batched forward of its
+    /// `Linear` may take the int8 multi-row GEMV. `false` for a format the parameter has no
+    /// qualifier for, which has no int8 multi-row arm.
+    pub fn mmv_prefill_int8(&self, dt: infr_core::DType) -> bool {
+        MMV_MW_DTYPES
+            .iter()
+            .position(|&(_, d)| d == dt)
+            .is_some_and(|i| self.mmv_mrow_prefill_int8[i])
     }
 }

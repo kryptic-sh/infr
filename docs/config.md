@@ -261,10 +261,10 @@ kernel **tier** override: the engine picks the best tier the device supports,
 and these exist to force one off when bisecting a correctness or perf problem.
 
 - **`[kernels.vulkan]`** (the biggest section): capability masks (`coopmat`,
-  `f16`, `i8_dot`, `coopmat_8x8`, `i8_coopmat`), the `force_wave64` testing knob
-  (runs the wave64 path that AMD GCN takes on a device that can pin 32),
-  GEMM/GEMV tiers (`gemm_warp`, `mmq`, `mmv`, `mrow`), attention (`flash_warp`),
-  DeltaNet (`dn_chunk_scan`, `dn_chunk`, `dn_split`), and the plumbing switches
+  `f16`, `i8_dot`, `coopmat_8x8`), the `force_wave64` testing knob (runs the
+  wave64 path that AMD GCN takes on a device that can pin 32), GEMM/GEMV tiers
+  (`gemm_warp`, `mmq`, `mmv`, `mrow`), attention (`flash_warp`), DeltaNet
+  (`dn_chunk_scan`, `dn_chunk`, `dn_split`), and the plumbing switches
   (`push_desc`, `pipeline_cache_disk`, `no_replay`, `no_vram_guard`, the BDA
   chunk caps). Note `f16 = false` also disables coopmat regardless of `coopmat`,
   matching `INFR_NO_F16`'s effect today. The hardware-shaped numbers (split
@@ -504,6 +504,22 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
     checks both ways, the largest moves away being decode `kl_max` 8.3e-6 to
     1.4e-5 on `gpu-float` (bound 8.5e-5) and 5.3e-3 to 6.1e-3 on
     `gpu-kv-q8-float` (bound 0.039).
+- `gemm_kq_fma.wide_fill_per_cu` (`0..=64`, default `1`) is the workgroups per
+  compute unit the wide (`BN=128`) tile's grid must reach before that GEMM takes
+  it over the narrow one; it is taken only where its shared memory fits and
+  `out_f` is a multiple of 128 (`0`: whenever those hold). And
+  `gemm_kq_fma.split_k_per_cu` (`0..=64`, default `8`) is the workgroups per
+  compute unit its split-K aims at (a power of two capped by the kernel, each
+  slice whole 256-element blocks; one slice when the grid already reaches the
+  aim, and always at `0`).
+- `gemv_kq_fma.rows` (`auto`, `4` or `8`) pins the output rows per workgroup of
+  `native_gemv_kq_fma` and its MTP verify twin. `auto` (the default) takes 8
+  only where that fills the last pass of k-items at least 10% better than 4 and
+  leaves `gemv_kq_fma.min_wg_per_cu` (`0..=256`, default `4`) workgroups per
+  compute unit.
+- `gemv_f32.mo_tpo_log2` (`auto` or `0`..`8`) pins log2 of the threads per
+  output of `linear_f32_mo`. `auto` (the default) takes 6 (64 threads) where a
+  row gives every thread two vec4s (`in_f / 4 >= 128`), else 5.
 - `attn_split.decode_min_chunk` is the fewest keys per chunk of decode split-K
   attention. Default: 16 on a discrete device in the slow class (wave64-only, or
   neither matrix units nor an accelerated int8 dot), 64 elsewhere. It changes
@@ -513,6 +529,28 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   rule, kept by the project owner's decision so that the desktop stays
   responsive), and on an integrated GPU under the AMD Windows driver by a table
   row; described under "Which queue inference runs on" below.
+
+`gemv_id_sg.rows`, `gemv_id_sg.min_out` and `gemv_id_sg.max_out` set the
+subgroup expert (id-indexed) decode GEMV's own rows per workgroup (only 2, 4 and
+8 have builds; any other value keeps the tree id kernel) and output band.
+Defaults: `2`, `2048` and `8192`, the values the dense `gemv_sg.*` parameters
+default to, which used to govern this route too. `gemv_sg.enabled = false` still
+turns both routes off.
+
+`mmv_mw.fuse_quant` (default `false`) has the one-row int8 decode GEMV quantize
+its activations inline (the `_fuseq` builds) instead of a separate `quant_q8`
+dispatch, for the formats that have a fused build.
+
+`gemm_proj.warp_min_m` (`1..=max`, default `768`) is the fewest rows that take
+the 8-warp `BN=256` f16 projection GEMM (`gemm_proj_warp`) over the 64x64
+`gemm_proj`, where `out_f` is a multiple of 256.
+
+`gemm.i8_coopmat_q8` (default `false`) turns on the int8 cooperative-matrix Q8_0
+prefill GEMM (`native_gemm_i8cm_q8_0`) where `caps.i8_coopmat` holds and the
+accumulator-layout probe recognised the driver's layout. The 8x8
+cooperative-matrix shape (`kernels.vulkan.coopmat_8x8`, `INFR_CM_8X8`) stays a
+config switch: it picks the shape the device probe selects, before the tuning
+set is resolved from the device's facts.
 
 `mmv_mw.decode_int8@<format>` decides, per weight format, whether a one-row
 `Linear` takes the int8 decode GEMV (`native_mmv_mrow_*` at one row, its
@@ -592,6 +630,12 @@ the 9..=16 band that misses an int8 gate falls through to the tiled GEMM:
   Xe1 under Mesa ANV); built-in row `nvidia-mx550-mrow-wide-out-f` explicitly
   opts out to `8192` on the NVIDIA MX550 where 64x64 MMQ beats `m16` at
   `out_f = 13824`.
+- `mmv_mrow.prefill_int8@<format>` lets an ordinary (non-verify) batched forward
+  of a `Linear` of that weight format take the int8 multi-row GEMV, subject to
+  the gates above; `false` keeps it on the dequantizing multi-row GEMV. An MTP
+  verify batch follows `mmv_mw.decode_int8` instead, so its stream matches
+  decode. Unqualified, it sets every format. Default: `true` for all 13 formats
+  with an int8 multi-row arm.
 
 `mmv_mrow.q4k_packed_meta` makes the Q4_K four-output int8 decode GEMV
 (`native_mmv_mrow_q4k_o4`, `_o4_m4`, `_o4_m4_res`) read each super-block header

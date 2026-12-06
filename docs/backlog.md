@@ -30,9 +30,10 @@ Provenance tags point at the finding that opened the item:
 
 The highest-priority work, in this order; everything else below comes after it:
 
-1. `B-TUNABLE-KERNEL-SHAPES` — finish slice 3 (expose every remaining hardcoded
-   kernel shape and threshold; Slice 2 shipped, and `attn_flash_reg.force_br64`
-   waits for a production caller).
+1. `B-TUNABLE-KERNEL-SHAPES` — finish slice 3b (DeltaNet, RMSNorm and decode
+   attention; Slices 2 and 3a shipped, `attn_flash_reg.force_br64` waits for a
+   production caller and `gemm.cm8` for the coopmat shape pick to move after the
+   tuning resolve).
 2. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
    supports.
 3. `B-BONSAI-CPU-OPT` with `B108` — the CPU path for every Bonsai / ternary
@@ -867,12 +868,15 @@ still open.
 **Session handoff (2026-12-06, Windows → Linux):**
 
 1. Finish exposing the remaining `B-TUNABLE-KERNEL-SHAPES` parameters first:
-   - **Slice 3 (Remaining GEMM/GEMV/DeltaNet/RMSNorm):**
-     `gemm_kq_fma.{wide_fill_per_cu, split_k_per_cu}`, `gemm_proj.warp_min_m`,
-     `gemv_kq_fma.{rows, min_wg_per_cu}`, `gemv_id_sg.{min_out, max_out, rows}`,
-     `gemv_f32.mo_tpo_log2`, `mmv_mw.fuse_quant`, `gemm.{i8_coopmat_q8, cm8}`,
-     `deltanet.prefill_mode`, `deltanet_seq.ncol`, `rmsnorm_add.wide`,
-     `attn_decode.{dsw, wg}`, `mmv_mrow.prefill_int8@<dtype>`.
+   - **Slice 3b (DeltaNet/RMSNorm/decode attention):** `deltanet.prefill_mode`,
+     `deltanet_seq.ncol`, `rmsnorm_add.wide`, `attn_decode.{dsw, wg}`.
+   - **Remove the old switches Slices 1 and 2 kept beside their parameters** (in
+     3b, or its own slice 3c if 3b grows too large), each with a `Breaking`
+     entry: the `kernels.vulkan` keys and `INFR_*` variables `flash_warp`,
+     `flash_dequant`, `flash_stage`, `kv.coopmat_bda`, `qk_warp`, `pv_warp`,
+     `mla_sg`, `gemm_direct_a`, `gemm_wide_tile`, `mrows_attn`, and the
+     `small_bm` / `bm16` switches Slice 1 ANDs with its parameters; find the
+     full set from the Slice 1 and 2 commits.
 2. Run a fresh **RX 7900 XTX** sweep (3 stacked XTX perf changes since
    `e22018c0`: `9c47268e` `wide_out_f_max=65536`, `317f208c` `attn_flash_own`
    `Ps` reuse + CU-aligned `fold_count`, `8bf7adb8` `IQ4_XS`/`IQ4_NL` LDS LUT)
@@ -897,18 +901,13 @@ per hardware rather than hardcoded to one device class.
 - **`attn_decode.{dsw, wg}`** (`local_size_x = 64`, `DSW = 32`, `SC_MAX = 512`;
   `attn_partial_dsplit` probe covers `DSW ∈ {1..32}` × `DWG ∈ {64, 128}`) —
   `shaders/attn_decode.comp:63, 118`, `build.rs:154-189`, `recorder.rs:9433`.
-- **`gemm_kq_fma.{wide_fill_per_cu, split_k_per_cu}`** (`grid >= cu`,
-  `(cu * 8).div_ceil(grid)` clamped to `8`) — `adapter.rs:7610-7649`.
-- **`gemm_proj.warp_min_m`** (`m >= 768`) — `recorder.rs:2725, 2746`.
-- **`gemm.{i8_coopmat_q8, cm8}`** (`VulkanCfg`-only + hardcoded arch trust in
-  `caps.rs:369-406`; `bf16_coopmat` and `f8_coopmat` migrated to
-  `gemm_bf16cm.enabled` and `gemm_f8cm.enabled` in `86252021`, see
-  `B-NEXTGEN-VULKAN-CAPS`) — `adapter.rs:6963-7171`.
-- **`mmv_mw.fuse_quant`** (`VulkanCfg`-only) — `adapter.rs:1653, 7333`.
-- **`gemv_kq_fma.{rows, min_wg_per_cu}`** (`4|8`, `4 * cu`) —
-  `recorder.rs:4252-4264`.
-- **`gemv_id_sg.{min_out, max_out, rows}`** (currently borrows `gemv_sg`'s dense
-  `2048..=8192` band despite `n_used×` grid scaling) — `recorder.rs:221-263`.
+- **`gemm.cm8`** — not exposed (2026-12-06): `kernels.vulkan.coopmat_8x8`
+  (`INFR_CM_8X8`) feeds `caps::select_coopmat_shape` in the device probe, which
+  builds the `Capabilities` the tuning set is resolved from, so a tuning
+  parameter cannot reach it without a second resolve. Exposing it means moving
+  the shape pick after `tuning::resolve`, or resolving the f16 coopmat shape
+  from a tuning fact; the hardcoded arch trust (`caps::select_coopmat_shape`'s
+  `trusted` filter) is unchanged either way.
 - **`deltanet_seq.ncol`** (`DN_SEQ_NCOL = 2`, compile-time `#define NCOL 2u`) —
   `recorder.rs:47`, `adapter.rs:3766`, `shaders/deltanet_seq.comp:42`.
 
@@ -919,8 +918,6 @@ per hardware rather than hardcoded to one device class.
   `flash_reg_br`) has no production caller; only the recorder's GPU tests run
   it. A tuning parameter there would change nothing a user runs. Expose it in
   the same change that routes a production prefill to `attn_flash_reg`.
-- **`gemv_f32.mo_tpo_log2`** (`32|64`) & **`mmv_mrow.prefill_int8@<dtype>`** —
-  `recorder.rs:2502-2573`, `adapter.rs:640, 731-737`.
 - **`deltanet.prefill_mode`** & **`rmsnorm_add.wide`** — `adapter.rs:3738-3807`,
   `recorder.rs:5534-5536`.
 
@@ -3467,8 +3464,8 @@ RDNA2 iGPU rows were removed from `table.toml`; see `B-CROSS-TIER-DEFAULTS` and
   in `041a6a53`, and the row was later removed when `mmv_mrow.q4k_packed_meta`
   was promoted to default `true`); the figures and the command are in
   `docs/perf/vulkan-q4k-packed-meta.md`.
-- **Builds without a twin.** The FUSE_QUANT builds (`INFR_MMV_FUSE_QUANT`, off
-  by default), the two-output builds and the rows-past-8 `_m16` build read the
+- **Builds without a twin.** The FUSE_QUANT builds (`mmv_mw.fuse_quant`, off by
+  default), the two-output builds and the rows-past-8 `_m16` build read the
   header as before. Q5_K shares the six-bit scale layout (`k4()` serves both)
   and has no twin either. Each would need its own bit-identity check and a
   measurement on a device it reaches.
@@ -12250,9 +12247,9 @@ at the arena slot's address. What that slice did not do:
   entry point on `infr_core::pager::Pager`, not built.
 - **Streamed quantised Linears skip four opt-in tiers.** `quant_linear` runs a
   streamed slot past the `_cm8` warptile (`INFR_CM_8X8`), the fp8 coopmat GEMM
-  (`INFR_F8_COOPMAT`), the int8 Q8_0 coopmat GEMM (`INFR_I8_COOPMAT`) and the
-  bf16 coopmat GEMM (`INFR_BF16_COOPMAT`), because their dispatches bind the
-  resident weight buffer, and takes the next tier down instead. With one of
+  (`gemm_f8cm.enabled`), the int8 Q8_0 coopmat GEMM (`gemm.i8_coopmat_q8`) and
+  the bf16 coopmat GEMM (`gemm_bf16cm.enabled`), because their dispatches bind
+  the resident weight buffer, and takes the next tier down instead. With one of
   those switches on, a streamed Linear therefore runs a different-precision
   kernel from its resident twin and the outputs are not bit-identical; on the
   default configuration no route differs. What enabling each would take: the

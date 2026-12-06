@@ -8,6 +8,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **Removed `kernels.vulkan.mmv_fuse_quant` (`INFR_MMV_FUSE_QUANT`)**: the
+  one-row int8 decode GEMV's fused activation quantization is the tuning
+  parameter `mmv_mw.fuse_quant` (default `false`). Set
+  `INFR_TUNE=mmv_mw.fuse_quant=true` or the key under `[kernels.vulkan.tune]`
+  instead.
+- **Removed `kernels.vulkan.i8_coopmat` (`INFR_I8_COOPMAT`)**: the int8
+  cooperative-matrix Q8_0 prefill GEMM is the tuning parameter
+  `gemm.i8_coopmat_q8` (default `false`). Set
+  `INFR_TUNE=gemm.i8_coopmat_q8=true` or the key under `[kernels.vulkan.tune]`
+  instead.
+- **`gemv_sg.{rows, min_out, max_out}` no longer govern the subgroup expert
+  (id-indexed) decode GEMV**: it reads its own
+  `gemv_id_sg.{rows, min_out, max_out}`, whose defaults equal the old shared
+  values. A tuning file, config or `INFR_TUNE` that set `gemv_sg.*` to move the
+  expert route must set `gemv_id_sg.*` instead. `gemv_sg.enabled = false` still
+  turns both off.
 - **`infr_core::backend::Capabilities` has a new public `bool` field,
   `f4_coopmat`** (with a matching `f4_coopmat(&self) -> bool` accessor): reports
   hardware-accelerated FP4 (`E2M1`) cooperative-matrix support
@@ -168,6 +184,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     `qk_warp`, `pv_warp`, `mla_sg` and `kv.coopmat_bda` keep working beside
     them. Every default matches the prior behaviour, so no device changes kernel
     unless a table row, config or `INFR_TUNE` overrides it.
+- **Exposed the Vulkan GEMM and GEMV shape thresholds and switches as tuning
+  parameters (`B-TUNABLE-KERNEL-SHAPES`, Slice 3a)**:
+  - `gemm_kq_fma.{wide_fill_per_cu, split_k_per_cu}` (`0..=64`, defaults `1`,
+    `8`): the fp32 K-quant prefill GEMM's wide-tile grid floor and split-K aim,
+    in workgroups per compute unit.
+  - `gemm_proj.warp_min_m` (default `768`): fewest rows for `gemm_proj_warp`.
+  - `gemv_kq_fma.{rows, min_wg_per_cu}` (`auto|4|8`, default `auto`; default
+    `4`): the fp32 K-quant decode GEMV's rows per workgroup.
+  - `gemv_id_sg.{rows, min_out, max_out}` (defaults `2`, `2048`, `8192`): the
+    subgroup expert decode GEMV's own rows and band (see Breaking).
+  - `gemv_f32.mo_tpo_log2` (`auto|0..8`, default `auto`): threads per output of
+    `linear_f32_mo`.
+  - `mmv_mw.fuse_quant` (default `false`) and `gemm.i8_coopmat_q8` (default
+    `false`), replacing two `kernels.vulkan` switches (see Breaking).
+  - `mmv_mrow.prefill_int8@<format>` (default `true` for all 13 formats): which
+    formats an ordinary batched forward may run on the int8 multi-row GEMV.
+  - Every default matches the prior behaviour on every device and table row.
 - **1-warp int8 `dp4a` `Q2_0` decode GEMV + MTP-verify twin (`mmv_mw.q2_warp`)
   and branchless `NW`/`NW2` + `ARM_NO_MIN` `native_mmv_mrow` optimization**:
   - Upgraded `native_mmv_mrow.comp` with branchless aligned `NW`/`NW2` loads in

@@ -92,16 +92,16 @@ pub struct Capabilities {
     pub i8_dot: bool,
     /// The (M,N,K) tile the cooperative-matrix unit accepts for SINT8×SINT8→SINT32 components
     /// (enumerated from the device's coopmat config list, same discipline as `coopmat_f16`; only
-    /// [`COOPMAT_TILE_16`] is ever selected — the shape every int8 coopmat shader is hardcoded
-    /// to). DETECTION ONLY — Some on this RX 7900 XTX (Mesa 26.1.4), but int8 coopmat previously
-    /// HUNG the GPU on an older Mesa (commit ad82a77; the standalone `coopmat_int8_test` harness
-    /// confirmed the fix). The kernel is therefore an ADDITIONAL opt-in gate on top of this:
-    /// the adapter only dispatches it when `INFR_I8_COOPMAT=1` is also set (default off) — see
-    /// adapter.rs's `Op::Linear` GEMM branch. The Vulkan backend adds a third gate the other
-    /// tiers have no equivalent of: the kernel reads its accumulator elements at a (row,col)
-    /// mapping the cooperative-matrix spec fixes per IMPLEMENTATION, so that mapping is read
-    /// back from a known-answer product on the actual device, and the tier is armed only when it
-    /// is one a kernel build exists for (`VulkanBackend::verify_i8_coopmat_layout`).
+    /// [`COOPMAT_TILE_16`] is ever selected — the shape every int8 coopmat shader is hardcoded to).
+    /// DETECTION ONLY — Some on this RX 7900 XTX (Mesa 26.1.4), but int8 coopmat previously HUNG
+    /// the GPU on an older Mesa (commit ad82a77; the standalone `coopmat_int8_test` harness
+    /// confirmed the fix). The kernel is therefore an ADDITIONAL opt-in gate on top of this: the
+    /// adapter only dispatches it when the Vulkan tuning parameter `gemm.i8_coopmat_q8` is also on
+    /// (default off) — see adapter.rs's `Op::Linear` GEMM branch. The Vulkan backend adds a third
+    /// gate the other tiers have no equivalent of: the kernel reads its accumulator elements at a
+    /// (row,col) mapping the cooperative-matrix spec fixes per IMPLEMENTATION, so that mapping is
+    /// read back from a known-answer product on the actual device, and the tier is armed only when
+    /// it is one a kernel build exists for (`VulkanBackend::verify_i8_coopmat_layout`).
     pub coopmat_i8: Option<(u32, u32, u32)>,
     /// bf16 (bfloat16) scalar storage/convert support (`VK_KHR_shader_bfloat16`-class). Distinct
     /// from `f16` (IEEE half): same 16 bits but 8 exponent / 7 mantissa. False on RDNA3.
@@ -393,7 +393,7 @@ impl Capabilities {
         self.f4_coopmat
     }
     /// 16x16x16 i8 coopmat available — DETECTION ONLY, the adapter additionally requires
-    /// `INFR_I8_COOPMAT=1` (see `coopmat_i8`).
+    /// `gemm.i8_coopmat_q8` (see `coopmat_i8`).
     pub fn i8_coopmat(&self) -> bool {
         self.coopmat_i8 == Some(COOPMAT_TILE_16)
     }

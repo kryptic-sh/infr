@@ -1,6 +1,6 @@
 device = "Intel(R) Graphics (RPL-U) (IntelXe1, INTEL_OPEN_SOURCE_MESA, integrated)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=true device_id=0xa721 cu=0 subgroup=8-32 driver_version=0x6803001"
-hash = "c1c019da"
+hash = "05d895d1"
 rows = [
   "intel-xe-lp-anv-integrated-mmq-lo [class row, maintainer] sets gemm.mmq_lo",
   "intel-xe-lp-anv-integrated-no-dp4a-kq [class row, maintainer] sets gemm.dp4a_kq",
@@ -22,6 +22,9 @@ rows = [
 "gemv.kq_fma" = { value = "true", source = "row intel-xe-lp-anv-integrated-gemv-kq-fma" }
 "gemv.kq_warp" = { value = "true", source = "row intel-xe-lp-anv-integrated-gemv-kq-warp" }
 "gemv.kq_warp_rows" = { value = "2", source = "default" }
+"gemv_kq_fma.rows" = { value = "auto", source = "default" }
+"gemv_kq_fma.min_wg_per_cu" = { value = "4", source = "default" }
+"gemv_f32.mo_tpo_log2" = { value = "auto", source = "default" }
 "gemv.bf16_dot" = { value = "false", source = "default" }
 "gemv.subgroup_rotate" = { value = "false", source = "default" }
 "gemv.coopvec" = { value = "false", source = "default" }
@@ -34,6 +37,9 @@ rows = [
 "gemv_sg.min_out" = { value = "2048", source = "default" }
 "gemv_sg.max_out" = { value = "8192", source = "default" }
 "gemv_id_sg.enabled" = { value = "true", source = "default" }
+"gemv_id_sg.rows" = { value = "2", source = "default" }
+"gemv_id_sg.min_out" = { value = "2048", source = "default" }
+"gemv_id_sg.max_out" = { value = "8192", source = "default" }
 "mmv_mw.decode_int8@q4_k" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q6_k" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q2_k" = { value = "true", source = "default" }
@@ -49,6 +55,7 @@ rows = [
 "mmv_mw.decode_int8@q2_0" = { value = "true", source = "default" }
 "mmv_mw.moe_float" = { value = "true", source = "default" }
 "mmv_mw.min_elems" = { value = "0", source = "row intel-xe-lp-anv-integrated-mmv-mw-min-elems" }
+"mmv_mw.fuse_quant" = { value = "false", source = "default" }
 "mmv_mw.q2_warp" = { value = "nr2", source = "row intel-xe-lp-anv-integrated-mmv-q2-warp" }
 "mmv_mrow.min_elems" = { value = "0", source = "row intel-xe-lp-anv-integrated-mrow-int8-small" }
 "mmv_mrow.min_m" = { value = "2", source = "row intel-xe-lp-anv-integrated-mrow-int8-small" }
@@ -57,6 +64,19 @@ rows = [
 "mmv_mrow.max_out_f" = { value = "65536", source = "default" }
 "mmv_mrow.wide_out_f_max" = { value = "65536", source = "default" }
 "mmv_mrow.m16_wide_out_f_max" = { value = "65536", source = "default" }
+"mmv_mrow.prefill_int8@q4_k" = { value = "true", source = "default" }
+"mmv_mrow.prefill_int8@q6_k" = { value = "true", source = "default" }
+"mmv_mrow.prefill_int8@q2_k" = { value = "true", source = "default" }
+"mmv_mrow.prefill_int8@q3_k" = { value = "true", source = "default" }
+"mmv_mrow.prefill_int8@q5_k" = { value = "true", source = "default" }
+"mmv_mrow.prefill_int8@q8_0" = { value = "true", source = "default" }
+"mmv_mrow.prefill_int8@q4_0" = { value = "true", source = "default" }
+"mmv_mrow.prefill_int8@q5_0" = { value = "true", source = "default" }
+"mmv_mrow.prefill_int8@q4_1" = { value = "true", source = "default" }
+"mmv_mrow.prefill_int8@q5_1" = { value = "true", source = "default" }
+"mmv_mrow.prefill_int8@iq4_nl" = { value = "true", source = "default" }
+"mmv_mrow.prefill_int8@iq4_xs" = { value = "true", source = "default" }
+"mmv_mrow.prefill_int8@q2_0" = { value = "true", source = "default" }
 "mmv_mrow.o4_max_in_f" = { value = "2048", source = "default" }
 "mmv_mrow.o4_all_widths" = { value = "true", source = "default" }
 "mmv_mrow.q4k_packed_meta" = { value = "true", source = "default" }
@@ -125,6 +145,10 @@ rows = [
 "gemm.kq_fma_split_k" = { value = "true", source = "default" }
 "gemm.dp4a_kq" = { value = "false", source = "row intel-xe-lp-anv-integrated-no-dp4a-kq" }
 "gemm.dp4a_kq_min_rows" = { value = "64", source = "default" }
+"gemm_kq_fma.wide_fill_per_cu" = { value = "1", source = "default" }
+"gemm_kq_fma.split_k_per_cu" = { value = "8", source = "default" }
+"gemm_proj.warp_min_m" = { value = "768", source = "default" }
+"gemm.i8_coopmat_q8" = { value = "false", source = "default" }
 "gemm.mmq_lo" = { value = "true", source = "row intel-xe-lp-anv-integrated-mmq-lo" }
 "gemm.mmq_wide" = { value = "128x64", source = "row intel-xe-lp-anv-integrated-gemm-mmq-wide" }
 "gemm.mmq_wide_min_m" = { value = "65", source = "default" }

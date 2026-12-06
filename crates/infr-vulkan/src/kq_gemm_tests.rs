@@ -416,7 +416,7 @@ mod tests {
         if !be.i8_coopmat_ready() {
             eprintln!(
                 "i8cm_q8_0_matches_its_decomposition: int8 coopmat GEMM not armed here \
-                 (INFR_I8_COOPMAT=1 and a recognised layout) — skipped"
+                 (gemm.i8_coopmat_q8 and a recognised layout) — skipped"
             );
             return;
         }

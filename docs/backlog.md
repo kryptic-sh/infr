@@ -45,12 +45,11 @@ entry it concerns and the line here is deleted.
   phone photo otherwise arrives sideways; llama.cpp ignores it.
 - **PNG output (plan 30):** does `crcbl-image` encode PNG, or should the crate
   gain an encoder for image generation's output? Not blocking until plan 30 S6.
-- **PR #110 (image input):** post the close-with-thanks, crediting korewaChino
-  and Noxyntious, before plan 29 starts? A public comment on someone else's PR,
-  so it waits for the owner's go.
-- **ExLlamaV3 oracle (plan 31 S7):** run upstream's ROCm build in WSL on the RX
-  7900 XTX (support unverified) or on the Linux RX 9060 XT box? Recommended: WSL
-  here, checked first with a small official EXL3 model. Not blocking until S7.
+- **ExLlamaV3 oracle (plan 31 S7):** run upstream's ROCm build natively on
+  Windows on the RX 7900 XTX (AMD's Windows ROCm PyTorch wheels, Python 3.12;
+  unverified), with WSL or the Linux RX 9060 XT box as fallbacks? Recommended:
+  native Windows first, checked with a small official EXL3 model. Not blocking
+  until S7.
 
 ### Priority queue (owner, 2026-12-06)
 
@@ -236,8 +235,8 @@ every Bonsai 2 model), each its own slice.
 projector-path and image-token settings, the README's server section for
 `image_url` parts, and a plan under `docs/plan/` before the first slice.
 
-**Before starting:** close #110 with thanks, saying the work continues here and
-crediting korewaChino and Noxyntious.
+#110 was closed with thanks on 2026-12-06 (owner's go), crediting korewaChino
+and Noxyntious and pointing at plan 29; their work is credited where it is used.
 
 ### B-ROPE-SCALING — refuse, then apply, every rope scaling our architectures' models declare (owner, 2026-12-06)
 
@@ -3817,9 +3816,8 @@ run:
   (four tests — one is "three bodies never parked together" — also failed once
   with the Intel patch applied while the machine was loaded, and passed on the
   branch tip without it; unconfirmed as load flakes and not reproduced).
-- **PRs:** #110's 2026-12-05 close-with-thanks date has passed (B-IMAGE-INPUT).
-  #120's `nc_fa` unroll cap comes as its own PR, to be measured here on the iGPU
-  and on the XTX with `INFR_NO_COOPMAT=1` (B-GQA-DECODE-PARKED).
+- **PRs:** #120's `nc_fa` unroll cap comes as its own PR, to be measured here on
+  the iGPU and on the XTX with `INFR_NO_COOPMAT=1` (B-GQA-DECODE-PARKED).
 - **Next in the queue:** B233 (`%Z` strftime on Windows), plan 11 G4 remainder
   (G3 is done and G4 is partly done), the `TILE_BKS` per-device tuning
   candidate, the f32 `slo` staging cost, B-GEMMA3-FLOAT-GREEDY-WIN-IGPU,

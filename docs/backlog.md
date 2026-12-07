@@ -876,6 +876,51 @@ barrier placed later) makes VRAM as fast, `auto` can be the rule again and the
 row can go. Not reviewed: the 7900 XTX under the AMD Windows driver with a
 larger model, and any RDNA3 part besides the XTX.
 
+### B-XE1-NC-FA-ROW-PROVENANCE — the Xe1 nc_fa head-rows evidence disagrees between the page and the tuning row (2026-12-07)
+
+**Kind:** provenance gap, found while moving `docs/perf/devices/xe1-anv.md` to
+the device-page standard. Not fixed on the page.
+
+Two records of the Intel Xe1 (`Vulkan0`, Mesa ANV 26.3.1) runs behind the
+`attn_nc_fa.min_head_rows` row of `16` disagree on what was run:
+
+- **The device page** (`docs/perf/devices/xe1-anv.md`, the
+  `2026-12-07: attn_nc_fa.min_head_rows` entry, which the summary table's `§`
+  rows point to): `infr bench --dev Vulkan0 -p 8 -n 0 -d D -r 1`, 3 rounds
+  interleaved with `--set kernels.vulkan.tune.attn_nc_fa.min_head_rows=1`;
+  `pp8@8k` 93.9/94.7/94.3 against 69.5/69.4/69.4 t/s, `pp8@16k` 71.0/70.8/70.7
+  against 50.6/50.5/50.8 t/s. No build sha is given; the change landed as
+  `3f5d49d4`.
+- **The tuning row** `intel-xe-lp-anv-integrated-nc-fa-head-rows`
+  (`crates/infr-vulkan/src/tuning/table.toml`, dated 2026-12-07):
+  `--set kernels.vulkan.tune.attn_flash.min_head_rows=1|16|64` on a release
+  build of `1aa072d6` (a `wip` commit where `attn_nc_fa` took the
+  `attn_flash.min_head_rows` floor that `attn_nc_fa.min_head_rows` now carries),
+  3 interleaved rounds per cell, under `agent-lock perf`; `pp8@d16384`
+  50.7/50.6/50.6 (`1`) against 70.9/71.0/70.7 (`16`) t/s. It records no `pp8@8k`
+  cell.
+
+The knob is the same floor under two names: `attn_flash.min_head_rows` is what
+`attn_nc_fa` read at `1aa072d6`, before the floor became
+`attn_nc_fa.min_head_rows`. What differs is the build and the per-round
+`pp8@16k` values, which agree to within a few tenths but not exactly
+(71.0/70.8/70.7 against 70.9/71.0/70.7 with the floor, 50.6/50.5/50.8 against
+50.7/50.6/50.6 without). The open question: are these two runs (on different
+builds), or is one record wrong? Nothing in the repo says which.
+
+The row's build cannot be checked out elsewhere. `1aa072d6` is a `wip` commit on
+no branch or tag: `git branch -a --contains 1aa072d6` and
+`git tag --contains 1aa072d6` return nothing, and it is not an ancestor of
+`3f5d49d4`. Only the reflog of the checkout that made it still names it (a
+cherry-pick onto `88ebc063`), so no clone has it.
+
+To settle it: re-measure on the Xe1 at current `main`, with
+`--set kernels.vulkan.tune.attn_nc_fa.min_head_rows=1|16` on `pp8@8k` and
+`pp8@16k` (gemma-3-1b-it `Q4_K_M`, 3 alternated rounds under `agent-lock perf`,
+started below a 1-minute load of 1), and correct whichever record is wrong; or
+find the original run's log and record its build and command. Owner:
+`office-infr`.
+
 ### B-XE1-MX550-BEAT-LLAMA — Beat llama.cpp across remaining Xe1 & MX550 shapes (2026-12-06)
 
 **Kind:** Vulkan kernel + tuning optimization campaign for Intel Xe1 iGPU

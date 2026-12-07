@@ -27,15 +27,17 @@ analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
 ## Summary table
 
 **2026-12-05 sweep** (`infr` release base at `e723a3e3`, `tune:59ed822e`,
-`ubatch=256`, with the nine `Qwen3-1.7B` and `gemma-3-1b-it` `pp8`/`pp16` rows
+`ubatch=256`, with the seven `Qwen3-1.7B` and `gemma-3-1b-it` `pp8`/`pp16` rows
 marked `†` re-measured at `706a435c` after Slice 12 raised
-`mmv_mrow.wide_out_f_max` and `mmv_mrow.m16_wide_out_f_max` to `65536`;
-`--config` empty file, f16 KV, under `agent-lock perf`; **38 wins, 0 ties, 17
-losses across all 55 measured Qwen3/Gemma3 rows**, up from 35/0/20 at
-`e723a3e3`, with all 6/6 shallow decode cells and all 5/5 depth decode cells at
-8k–16k beating `llama.cpp`; the other 46 rows remain from `e723a3e3` and were
-not re-run at `706a435c`). **Shallow rows** (`pp512`, `tg128`, `tg64@d4096`,
-`pp4@d4096`) are `infr compare --sweep --dev Vulkan0 -r 3`. **Depth rows** are
+`mmv_mrow.wide_out_f_max` and `mmv_mrow.m16_wide_out_f_max` to `65536` (two more
+re-measured then, `gemma-3-1b-it` `pp8@8k` and `pp8@16k`, were measured again on
+2026-12-07 and are marked `§`); `--config` empty file, f16 KV, under
+`agent-lock perf`; **39 wins, 0 ties, 16 losses across all 55 measured
+Qwen3/Gemma3 rows**, the `§` rows included, up from 35/0/20 at `e723a3e3`, with
+all 6/6 shallow decode cells and all 5/5 depth decode cells at 8k–16k beating
+`llama.cpp`; the other 46 rows remain from `e723a3e3` and were not re-run at
+`706a435c`). **Shallow rows** (`pp512`, `tg128`, `tg64@d4096`, `pp4@d4096`) are
+`infr compare --sweep --dev Vulkan0 -r 3`. **Depth rows** are
 `infr compare --dev Vulkan0 --reps 1` at the contexts practical on this 15 W
 iGPU: `8192` (`--turn 2048,256`) on all three models, plus `16384` on
 `gemma-3-1b-it` (whose 5:1 sliding-window KV keeps attention cost near-constant
@@ -124,7 +126,7 @@ under "Dated sweeps and A/Bs", not the summary table.
 
 - **Every Qwen3/Gemma3 decode cell, every whole turn, every 8k–32k Qwen3 context
   load, and now cold `pp8`/`pp16` on `Qwen3-1.7B` and `gemma-3-1b-it` plus
-  `pp16@8k` across all three models beat `llama.cpp` (38W / 0T / 17L)**: all 6/6
+  `pp16@8k` across all three models beat `llama.cpp` (39W / 0T / 16L)**: all 6/6
   shallow decode cells (`tg128` +4% to +9%, `tg64@d4096` +3% to +5%) and all 5/5
   depth decode cells (`tg256@8k` +1% to +4%, `tg256@16k` +1% / +3%) win across
   `Qwen3-0.6B`, `Qwen3-1.7B`, and `gemma-3-1b-it`; whole turns win across all
@@ -134,9 +136,10 @@ under "Dated sweeps and A/Bs", not the summary table.
   and Slice 12 (`wide_out_f_max = m16_wide_out_f_max = 65536`) flipped three
   more cells into wins (`Qwen3-1.7B` `pp8@d0` `57 → 91.4` vs 84 t/s +8.8%,
   `gemma-3-1b-it` `pp8@d0` `108 → 139.4` vs 109 t/s +27.9%, `gemma-3-1b-it`
-  `pp16@8k` `123 → 135.7` vs 124 t/s +9.4%) while expanding `pp16@d0`
-  (`Qwen3-1.7B` +47.5%, `gemma-3-1b-it` +74.4%) and `Qwen3-1.7B` `pp16@8k`
-  (+47.2%).
+  `pp16@8k` `123 → 135.7` vs 124 t/s +9.4%), and Slice 14A's
+  `attn_nc_fa.min_head_rows` flipped a fourth (`gemma-3-1b-it` `pp8@8k` 94.3 vs
+  92 t/s, +2.5%), while Slice 12 also expanded `pp16@d0` (`Qwen3-1.7B` +47.5%,
+  `gemma-3-1b-it` +74.4%) and `Qwen3-1.7B` `pp16@8k` (+47.2%).
 - **Ternary-Bonsai `Q2_0_g64` decode and `pp8`/`pp16` gaps are closed and
   prefill jumped +77% to +86%**: Slices 11, 12, and 13 pushed `infr` ahead of
   `llama.cpp` on **every single re-measured Bonsai decode cell (5/5 across all
@@ -166,7 +169,8 @@ under "Dated sweeps and A/Bs", not the summary table.
     verified slower than `attn_partial_mrows`; `pp8@depth` narrowed under Slice
     12 (`Qwen3-1.7B` `pp8@8k` `-32% → -12.9%`, `gemma-3-1b-it` `pp8@8k`
     `-34% → -24.5%`, `pp8@16k` `-46% → -40.5%`, `Bonsai-1.7B` `pp8@8k`
-    `-51% → -31.5%`).
+    `-51% → -31.5%`), and Slice 14A took `gemma-3-1b-it` further: `pp8@8k` to
+    +2.5% (94.3 vs 92 t/s), a win, and `pp8@16k` to -16.7% (70.8 vs 85 t/s).
 
 ## Dated sweeps and A/Bs
 
@@ -190,7 +194,9 @@ alternated rounds, `min_head_rows` `1` / `16` / `32`: `pp24@8k` `139.9` /
 / `112.1` / `88.1`, `pp28@16k` `130.4` / `130.4` / `93.0`.
 
 Not recorded: the `infr` sha of the build behind the `§` rows (the change landed
-as `3f5d49d4`), and their driver version.
+as `3f5d49d4`). Their driver is Mesa ANV 26.3.1: `vulkan-intel` has been 26.3.1
+since 2026-11-25, with no upgrade before the `§` runs, per the machine's package
+log.
 
 ### 2026-12-05: Ternary-Bonsai `Q2_0` sweep (`dcf4d07a` → `706a435c`)
 

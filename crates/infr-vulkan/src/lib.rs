@@ -90,7 +90,7 @@ use gpu_allocator::vulkan::{
 use gpu_allocator::MemoryLocation;
 
 use infr_core::{
-    backend::{Bindings, Buffer, BufferUsage, Capabilities, KvAllocCost, Plan},
+    backend::{Bindings, Buffer, BufferUsage, Capabilities, KvAllocCost, KvRowAlign, Plan},
     budget::{spill_report_line, SpillNouns, SpillTally},
     config::Config,
     error::Result,
@@ -7024,11 +7024,21 @@ impl Backend for VulkanBackend {
     /// multiple of the largest tile therefore refuses both for the last tile's worth of rows —
     /// which is exactly the short-suffix-prefill-at-depth shape (a 32000-token context pads to
     /// 32064 rows against a 32024-row cache, so the deep rows fell back to the split-K partial).
-    /// Rounding the capacity up to the largest tile costs under one tile of rows per layer and
-    /// makes every prefill that fits the context read-fit, as Metal's caches already are
-    /// (`infr_metal::policy::KV_ROW_ALIGN`).
-    fn kv_row_align(&self) -> usize {
-        crate::recorder::NONFA_KV_TILE
+    /// Rounding the capacity up to the largest tile costs under one tile of rows per layer and,
+    /// for a context that reaches `attn_flash.min_kv_deep` keys (the depth the short-suffix flash
+    /// prefill starts at), makes every prefill that fits the context read-fit, as Metal's caches
+    /// already are (`infr_metal::policy::KV_ROW_ALIGN`).
+    ///
+    /// The padding is for those deep contexts only. A shallower cache keeps the rows the session
+    /// asked for: padding it would move the prefill chunk that ends within a tile of the context's
+    /// end off the split-K partial (f32 scores and probabilities) onto the coopmat tier (f16
+    /// ones) for no speed that matters, and would round a short sliding-window ring up to the
+    /// context.
+    fn kv_row_align(&self) -> KvRowAlign {
+        KvRowAlign::from_ctx(
+            crate::recorder::NONFA_KV_TILE,
+            self.tuning().flash_min_kv_deep,
+        )
     }
 
     fn weight_progress(
@@ -8031,6 +8041,36 @@ pub(crate) enum LinearTierEvent {
 mod tests {
     use super::*;
     use infr_core::Backend;
+
+    /// Vulkan pads its KV caches to the largest attention tile only for a context that reaches
+    /// the deep flash floor, whatever that floor is tuned to: a context one short of it keeps the
+    /// rows the session asked for (a prefill chunk ending within a tile of the context's end stays
+    /// on the split-K partial, and a short sliding-window ring stays shorter than the context),
+    /// and one at the floor gets a whole number of attention tiles, enough for the flash tier's
+    /// padded read of the rows it holds.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn kv_rows_pad_to_the_attention_tile_only_at_the_deep_flash_floor() {
+        let be = VulkanBackend::new().expect("vulkan init");
+        let align = be.kv_row_align();
+        let floor = be.tuning().flash_min_kv_deep;
+        assert!(floor > 0, "a zero floor pads every context");
+        // Below the floor the rows are the session's own, whatever the tuned floor is.
+        let shallow = floor - 1;
+        assert_eq!(align.capacity(shallow, shallow), shallow);
+        // A floor no cache can reach (the parameter's maximum) leaves no deep context to check,
+        // and its rows would overflow the arithmetic below.
+        let tile = crate::recorder::NONFA_KV_TILE;
+        let Some(rows) = floor
+            .checked_add(24)
+            .filter(|r| *r <= usize::MAX - 2 * tile)
+        else {
+            return;
+        };
+        let padded = align.capacity(floor, rows);
+        assert_eq!(padded, rows.next_multiple_of(tile));
+        assert!(padded >= rows.next_multiple_of(crate::recorder::FLASH_KV_TILE));
+    }
 
     /// Each `prof.vram` maximum keeps its own high point and where it was reached, and a reading
     /// without a driver usage raises `device_used` alone.

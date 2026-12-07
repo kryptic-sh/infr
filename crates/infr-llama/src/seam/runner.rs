@@ -8966,7 +8966,7 @@ mod tests {
         fn capabilities(&self) -> infr_core::backend::Capabilities {
             self.0.vk().capabilities()
         }
-        fn kv_row_align(&self) -> usize {
+        fn kv_row_align(&self) -> infr_core::KvRowAlign {
             self.0.vk().kv_row_align()
         }
         fn kv_alloc_cost(&self) -> infr_core::backend::KvAllocCost {
@@ -11593,7 +11593,7 @@ mod tests {
         fn capabilities(&self) -> infr_core::backend::Capabilities {
             self.cpu.capabilities()
         }
-        fn kv_row_align(&self) -> usize {
+        fn kv_row_align(&self) -> infr_core::KvRowAlign {
             self.cpu.kv_row_align()
         }
         fn kv_alloc_cost(&self) -> infr_core::backend::KvAllocCost {

@@ -11,7 +11,7 @@
 
 use crate::{dequant_block, Config, EngineConfig, GenStats, PerLayerEmbd};
 use anyhow::{anyhow, Result as AResult};
-use infr_core::backend::{Backend, Buffer, BufferUsage, KvAllocCost, PagedMoeLayer};
+use infr_core::backend::{Backend, Buffer, BufferUsage, KvAllocCost, KvRowAlign, PagedMoeLayer};
 use infr_core::tensor::DType;
 use infr_core::WeightSource;
 use infr_cpu::CpuBackend;
@@ -2112,23 +2112,25 @@ pub(crate) fn mla_kv_fmt(
 /// A live slot passes the height its rings were sized with (`SeamKv::ubatch`); placement passes
 /// [`ubatch_rows`] or the candidate height it is pricing.
 ///
-/// `row_align` is the backend's `Backend::kv_row_align`: the capacity is rounded up to it, so a
-/// backend whose attention reads whole KV blocks finds every row it reads allocated. The extra
-/// rows are capacity only (the session's context stays `want_ctx`).
+/// `row_align` is the backend's `Backend::kv_row_align`: from the context length it names
+/// (`KvRowAlign::from_ctx`) the capacity is rounded up to its multiple, so a backend whose
+/// attention reads whole KV blocks finds every row it reads allocated; a shorter `want_ctx` keeps
+/// the rows it asked for, rings included. The extra rows are capacity only (the session's context
+/// stays `want_ctx`).
 pub(crate) fn kv_rows_at(
     cfg: &Config,
     l: usize,
     want_ctx: usize,
     ring: bool,
     ubatch: usize,
-    row_align: usize,
+    row_align: KvRowAlign,
 ) -> usize {
     let rows = if ring && cfg.is_swa_layer(l) {
         want_ctx.min((cfg.swa_window + ubatch).next_multiple_of(64))
     } else {
         want_ctx
     };
-    rows.next_multiple_of(row_align)
+    row_align.capacity(want_ctx, rows)
 }
 
 /// The rows the shortest sliding-window ring holds in a slot of `max_ctx` tokens whose prefill
@@ -2139,7 +2141,7 @@ pub fn window_ring_rows(
     cfg: &Config,
     max_ctx: usize,
     ubatch: usize,
-    row_align: usize,
+    row_align: KvRowAlign,
 ) -> Option<usize> {
     (0..cfg.n_layer)
         .filter(|&l| cfg.is_swa_layer(l))
@@ -2153,14 +2155,14 @@ pub fn window_ring_rows(
 /// itself asks for the padded rows and leaves the rest to the allocator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct KvAlign {
-    pub(crate) rows: usize,
+    pub(crate) rows: KvRowAlign,
     pub(crate) commit: KvAllocCost,
 }
 
 impl KvAlign {
     /// No rounding at all: the CPU backend's, and what a sizing decision without a backend prices.
     pub(crate) const NONE: KvAlign = KvAlign {
-        rows: 1,
+        rows: KvRowAlign::NONE,
         commit: KvAllocCost::IDENTITY,
     };
 
@@ -2217,7 +2219,7 @@ pub(crate) fn kv_init_allocs(
     want_ctx: usize,
     ring: bool,
     ubatch: usize,
-    row_align: usize,
+    row_align: KvRowAlign,
     k_fmt: DType,
     v_fmt: DType,
 ) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -2234,7 +2236,7 @@ pub(crate) fn kv_slot_allocs(
     want_ctx: usize,
     ring: bool,
     ubatch: usize,
-    row_align: usize,
+    row_align: KvRowAlign,
     k_fmt: DType,
     v_fmt: DType,
 ) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -4459,7 +4461,7 @@ pub(crate) fn kv_layer_alloc_bytes(
     want_ctx: usize,
     ring: bool,
     ubatch: usize,
-    row_align: usize,
+    row_align: KvRowAlign,
     k_fmt: DType,
     v_fmt: DType,
 ) -> (usize, usize) {
@@ -4511,7 +4513,7 @@ pub(crate) fn kv_floor_alloc_bytes(
     ec: &EngineConfig,
     want_ctx: usize,
     n_slots: usize,
-    row_align: usize,
+    row_align: KvRowAlign,
     k_fmt: DType,
     v_fmt: DType,
 ) -> Vec<(usize, usize)> {
@@ -7654,8 +7656,8 @@ mod bda_cap_tests {
 #[cfg(test)]
 mod seam_helper_tests {
     use super::{
-        cpu_repack_reserve, Config, DType, EngineConfig, Gguf, PagedMoeLayer, PlacementPins,
-        PlacementScope,
+        cpu_repack_reserve, Config, DType, EngineConfig, Gguf, KvRowAlign, PagedMoeLayer,
+        PlacementPins, PlacementScope,
     };
 
     // NB: `parse_device_spec`'s own cases moved to `infr_core::config::tests` with the function
@@ -8385,8 +8387,16 @@ mod seam_helper_tests {
         );
         assert_eq!(ring, 28_180_824);
         // The allocation: 4096 x 512 x 2 bytes of K, and the placeholder V (4 f16 elements).
-        let alloc =
-            super::kv_layer_alloc_bytes(&cfg, 0, 4096, false, 512, 1, DType::F16, DType::F16);
+        let alloc = super::kv_layer_alloc_bytes(
+            &cfg,
+            0,
+            4096,
+            false,
+            512,
+            KvRowAlign::always(1),
+            DType::F16,
+            DType::F16,
+        );
         assert_eq!(alloc, (4_194_304, 8));
     }
 
@@ -8450,7 +8460,7 @@ mod seam_helper_tests {
             &EngineConfig::default(),
             4096,
             1,
-            1,
+            KvRowAlign::always(1),
             DType::F16,
             DType::F16,
         );
@@ -11534,7 +11544,7 @@ mod seam_helper_tests {
         let cfg = gemma3_12b();
         let (k, v) = (DType::F16, DType::F16);
         let align = super::KvAlign {
-            rows: 1,
+            rows: KvRowAlign::always(1),
             commit: infr_core::backend::KvAllocCost::new(4096, 2 << 20, 1 << 20, 4096),
         };
         let ctx = 8192;
@@ -11597,13 +11607,14 @@ mod seam_helper_tests {
         let cfg = gemma3_12b();
         let (k, v) = (DType::F16, DType::F16);
         let align = super::KvAlign {
-            rows: 1,
+            rows: KvRowAlign::always(1),
             commit: infr_core::backend::KvAllocCost::new(4096, 2 << 20, 1 << 20, 4096),
         };
         let (ctx, ub, reserve) = (8192, 512, 300u64 << 20);
-        let buffers: Vec<u64> = super::kv_slot_allocs(&cfg, ctx, true, ub, 1, k, v)
-            .flat_map(|(a, b)| [a as u64, b as u64])
-            .collect();
+        let buffers: Vec<u64> =
+            super::kv_slot_allocs(&cfg, ctx, true, ub, KvRowAlign::always(1), k, v)
+                .flat_map(|(a, b)| [a as u64, b as u64])
+                .collect();
         let raw: u64 = buffers.iter().sum();
         let whole: u64 = buffers.iter().map(|&b| align.commit.committed(b)).sum();
         let room = whole + reserve;
@@ -12289,8 +12300,9 @@ mod seam_helper_tests {
         for want in [1usize, 17, 100, 4097] {
             for ring in [false, true] {
                 for l in 0..cfg.n_layer {
-                    let plain = super::kv_rows_at(&cfg, l, want, ring, 512, 1);
-                    let padded = super::kv_rows_at(&cfg, l, want, ring, 512, 16);
+                    let plain = super::kv_rows_at(&cfg, l, want, ring, 512, KvRowAlign::always(1));
+                    let padded =
+                        super::kv_rows_at(&cfg, l, want, ring, 512, KvRowAlign::always(16));
                     assert_eq!(padded, plain.next_multiple_of(16), "layer {l}, ctx {want}");
                     assert_eq!(
                         super::kv_layer_alloc_bytes(
@@ -12299,7 +12311,7 @@ mod seam_helper_tests {
                             want,
                             ring,
                             512,
-                            1,
+                            KvRowAlign::always(1),
                             DType::F16,
                             DType::F16
                         ),
@@ -12319,7 +12331,52 @@ mod seam_helper_tests {
             }
         }
         // A one-shot context of prompt + reply + 1 that ends inside a block gets the block's rows.
-        assert_eq!(super::kv_rows_at(&cfg, 0, 101, false, 512, 16), 112);
+        assert_eq!(
+            super::kv_rows_at(&cfg, 0, 101, false, 512, KvRowAlign::always(16)),
+            112
+        );
+    }
+
+    /// A context-gated alignment pads a layer only from its context floor: the sliding-window
+    /// ring of a session below the floor keeps its own length (the LFM3 ring case, where padding
+    /// rounded the ring up to the context), the same layer in a session at the floor is padded,
+    /// and a full-context layer follows the same gate.
+    #[test]
+    fn kv_rows_at_pads_a_ring_only_from_the_alignment_context_floor() {
+        const FLOOR: usize = 8192;
+        const TILE: usize = 256;
+        const UBATCH: usize = 16;
+        let cfg = gemma3_12b();
+        let align = KvRowAlign::from_ctx(TILE, FLOOR);
+        let ring_layer = (0..cfg.n_layer)
+            .find(|&l| cfg.is_swa_layer(l))
+            .expect("a window layer");
+        let global_layer = (0..cfg.n_layer)
+            .find(|&l| !cfg.is_swa_layer(l))
+            .expect("a global layer");
+        let own = (cfg.swa_window + UBATCH).next_multiple_of(64);
+        assert_ne!(own % TILE, 0, "the ring must not already be a whole tile");
+        let below = FLOOR - 1;
+        assert_eq!(
+            super::kv_rows_at(&cfg, ring_layer, below, true, UBATCH, align),
+            own
+        );
+        assert_eq!(
+            super::kv_rows_at(&cfg, ring_layer, FLOOR, true, UBATCH, align),
+            own.next_multiple_of(TILE)
+        );
+        assert_eq!(
+            super::kv_rows_at(&cfg, global_layer, below, true, UBATCH, align),
+            below
+        );
+        assert_eq!(
+            super::kv_rows_at(&cfg, global_layer, FLOOR + 1, true, UBATCH, align),
+            (FLOOR + 1).next_multiple_of(TILE)
+        );
+        assert_eq!(
+            super::window_ring_rows(&cfg, below, UBATCH, align),
+            Some(own)
+        );
     }
 
     /// A qwen35 model in miniature: DeltaNet layers with a full-attention layer after them.
@@ -12393,7 +12450,7 @@ mod seam_helper_tests {
         ctx: usize,
         ring: bool,
         ubatch: usize,
-        row_align: usize,
+        row_align: KvRowAlign,
         k_fmt: DType,
         v_fmt: DType,
     ) -> usize {
@@ -12455,7 +12512,7 @@ mod seam_helper_tests {
                 let ring = rng.below(2) == 1;
                 let ubatch = [8, 128, 512, 1024][rng.below(4)];
                 let align = super::KvAlign {
-                    rows: [1, 16, 64][rng.below(3)],
+                    rows: KvRowAlign::always([1, 16, 64][rng.below(3)]),
                     commit: costs[rng.below(costs.len())],
                 };
                 let k_fmt = formats[rng.below(formats.len())];
@@ -12479,7 +12536,7 @@ mod seam_helper_tests {
                     want += comp.iter().map(|b| committed(b.bytes())).sum::<usize>();
                     ringed += usize::from(
                         super::kv_rows_at(cfg, l, ctx, ring, ubatch, align.rows)
-                            < ctx.next_multiple_of(align.rows),
+                            < align.rows.capacity(ctx, ctx),
                     );
                 }
                 mixed += usize::from(k_fmt != v_fmt);
@@ -12523,7 +12580,16 @@ mod seam_helper_tests {
         };
         let (k8, v16) = (DType::Q8_0, DType::F16);
         assert_eq!(
-            super::kv_layer_alloc_bytes(&plain, 0, 1000, false, 512, 1, k8, v16),
+            super::kv_layer_alloc_bytes(
+                &plain,
+                0,
+                1000,
+                false,
+                512,
+                KvRowAlign::always(1),
+                k8,
+                v16
+            ),
             (136_000, 256_000)
         );
         assert_eq!(
@@ -12531,7 +12597,7 @@ mod seam_helper_tests {
             392_000
         );
         let page = super::KvAlign {
-            rows: 1,
+            rows: KvRowAlign::always(1),
             commit: super::KvAllocCost::new(4096, 4096, u64::MAX, 0),
         };
         assert_eq!(
@@ -12542,7 +12608,7 @@ mod seam_helper_tests {
         // rounds to 4 KiB, V (256 000 B) is above it and rounds to 64 KiB (262 144), and each
         // buffer adds 100 bytes.
         let classes = super::KvAlign {
-            rows: 1,
+            rows: KvRowAlign::always(1),
             commit: super::KvAllocCost::new(4096, 65_536, 200_000, 100),
         };
         assert_eq!(
@@ -12550,7 +12616,16 @@ mod seam_helper_tests {
             139_264 + 100 + 262_144 + 100
         );
         assert_eq!(
-            super::kv_layer_alloc_bytes(&plain, 0, 1000, false, 512, 16, k8, v16),
+            super::kv_layer_alloc_bytes(
+                &plain,
+                0,
+                1000,
+                false,
+                512,
+                KvRowAlign::always(16),
+                k8,
+                v16
+            ),
             (137_088, 258_048)
         );
         let mla = Config {
@@ -12559,7 +12634,7 @@ mod seam_helper_tests {
             ..deepseek_v2_lite_kv()
         };
         let rows16 = super::KvAlign {
-            rows: 16,
+            rows: KvRowAlign::always(16),
             commit: super::KvAllocCost::IDENTITY,
         };
         // Per layer: 1008 x 576 q8_0 = 616 896 bytes of K, 1008 x 128 f16 = 258 048 of V.
@@ -12656,12 +12731,27 @@ mod seam_helper_tests {
         for (name, cfg) in &kv_families() {
             let ring = super::kv_ring_wanted(cfg, &ec);
             // Asked for f16, the floor prices q8_0, the cheaper format the runner can fall to.
-            let floor: usize =
-                super::kv_floor_alloc_bytes(cfg, &ec, want, 1, 1, DType::F16, DType::F16)
-                    .iter()
-                    .map(|&(k, v)| k + v)
-                    .sum();
-            let init = cold_init_bytes(cfg, want, ring, ub, 1, DType::Q8_0, DType::Q8_0);
+            let floor: usize = super::kv_floor_alloc_bytes(
+                cfg,
+                &ec,
+                want,
+                1,
+                KvRowAlign::always(1),
+                DType::F16,
+                DType::F16,
+            )
+            .iter()
+            .map(|&(k, v)| k + v)
+            .sum();
+            let init = cold_init_bytes(
+                cfg,
+                want,
+                ring,
+                ub,
+                KvRowAlign::always(1),
+                DType::Q8_0,
+                DType::Q8_0,
+            );
             assert_eq!(floor, init, "{name}: the floor is the cold init");
             let snapshot = snapshot_bytes(cfg);
             assert_eq!(
@@ -12689,7 +12779,7 @@ mod seam_helper_tests {
     /// The pre-load floor must never price more than any cache the runner's cold init can still
     /// allocate — that is what lets the refuse rung read it before a weight is loaded without ever
     /// refusing a run that would have worked. Every family, both formats the runner falls back to,
-    /// every chunk height placement may settle on, ring on and off, and two row alignments.
+    /// every chunk height placement may settle on, ring on and off, and three row alignments.
     #[test]
     fn kv_floor_never_exceeds_a_cache_the_runner_could_allocate() {
         let ec = EngineConfig::default();
@@ -12697,7 +12787,11 @@ mod seam_helper_tests {
         let total =
             |sizes: Vec<(usize, usize)>| -> usize { sizes.iter().map(|&(k, v)| k + v).sum() };
         for (name, cfg) in &kv_families() {
-            for row_align in [1, 16] {
+            for row_align in [
+                KvRowAlign::always(1),
+                KvRowAlign::always(16),
+                KvRowAlign::from_ctx(256, 8192),
+            ] {
                 let floor = |n: usize, dt: DType| {
                     total(super::kv_floor_alloc_bytes(
                         cfg, &ec, want, n, row_align, dt, dt,
@@ -12711,7 +12805,7 @@ mod seam_helper_tests {
                             assert!(
                                 f16 <= exact,
                                 "{name}: floor {f16} > the {dt:?} cache at chunk {ub}, ring \
-                                 {ring}, row align {row_align} ({exact})"
+                                 {ring}, row align {row_align:?} ({exact})"
                             );
                         }
                     }
@@ -12726,7 +12820,13 @@ mod seam_helper_tests {
         let gemma3 = gemma3_12b();
         let floor = |dt: DType| {
             total(super::kv_floor_alloc_bytes(
-                &gemma3, &ec, want, 1, 1, dt, dt,
+                &gemma3,
+                &ec,
+                want,
+                1,
+                KvRowAlign::always(1),
+                dt,
+                dt,
             ))
         };
         assert!(

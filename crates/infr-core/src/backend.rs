@@ -403,6 +403,48 @@ impl Capabilities {
     }
 }
 
+/// How a backend pads the row capacity of its KV caches ([`Backend::kv_row_align`]): up to a
+/// multiple, for caches of a context at least `from_ctx` rows long. A backend whose attention
+/// reads KV in whole blocks past the newest key pads the caches that its block-reading kernels
+/// serve, and leaves the others at the rows the session asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KvRowAlign {
+    multiple: usize,
+    from_ctx: usize,
+}
+
+impl KvRowAlign {
+    /// No padding at all.
+    pub const NONE: KvRowAlign = KvRowAlign::always(1);
+
+    /// Every cache padded up to `multiple` rows, whatever its context.
+    pub const fn always(multiple: usize) -> KvRowAlign {
+        KvRowAlign::from_ctx(multiple, 0)
+    }
+
+    /// Caches of a `from_ctx`-row context or longer padded up to `multiple` rows; shorter ones
+    /// are left as they are.
+    pub const fn from_ctx(multiple: usize, from_ctx: usize) -> KvRowAlign {
+        KvRowAlign { multiple, from_ctx }
+    }
+
+    /// The capacity of a layer's cache that holds `rows` rows in a session of `want_ctx` tokens.
+    pub fn capacity(self, want_ctx: usize, rows: usize) -> usize {
+        if want_ctx >= self.from_ctx {
+            rows.next_multiple_of(self.multiple)
+        } else {
+            rows
+        }
+    }
+}
+
+impl From<usize> for KvRowAlign {
+    /// [`KvRowAlign::always`].
+    fn from(multiple: usize) -> KvRowAlign {
+        KvRowAlign::always(multiple)
+    }
+}
+
 /// What a backend's device commits for one `BufferUsage::KvCache` buffer, as a function of the
 /// bytes it was asked for ([`committed`](Self::committed)): the size rounded up to the step of its
 /// size class, plus a fixed cost per allocation. Two classes, because a driver may map small and
@@ -867,13 +909,14 @@ pub trait Backend: Send + Sync {
         false
     }
 
-    /// The multiple a runner rounds every KV cache's row capacity up to. A backend whose prefill
-    /// attention loads KV in fixed-size row blocks reads past the newest key to the next block
-    /// boundary; padding the cache makes those rows exist (zeroed, as `alloc` guarantees) rather
-    /// than leaving the backend to send such launches to slower kernels. The padding is capacity
-    /// only — it never raises the context a session accepts. `1` unless a backend says otherwise.
-    fn kv_row_align(&self) -> usize {
-        1
+    /// How a runner rounds every KV cache's row capacity up ([`KvRowAlign`]). A backend whose
+    /// prefill attention loads KV in fixed-size row blocks reads past the newest key to the next
+    /// block boundary; padding the cache makes those rows exist (zeroed, as `alloc` guarantees)
+    /// rather than leaving the backend to send such launches to slower kernels. The padding is
+    /// capacity only — it never raises the context a session accepts. [`KvRowAlign::NONE`]
+    /// unless a backend says otherwise.
+    fn kv_row_align(&self) -> KvRowAlign {
+        KvRowAlign::NONE
     }
 
     /// What one `BufferUsage::KvCache` buffer commits on this backend's device, as a function of
@@ -943,6 +986,21 @@ pub fn kv_overflow_report_each<B: Backend>(backends: &[B]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A depth-gated alignment pads a context that reaches the gate and leaves a shorter one's
+    /// rows alone; `always` pads every context, `NONE` none, and a padded size is a multiple.
+    #[test]
+    fn kv_row_align_pads_only_from_its_context() {
+        let deep = KvRowAlign::from_ctx(256, 8192);
+        assert_eq!(deep.capacity(8191, 8191), 8191);
+        assert_eq!(deep.capacity(8192, 8192), 8192);
+        assert_eq!(deep.capacity(32_000, 32_024), 32_256);
+        // A ring layer of a deep session is sized from the session's context, not its own rows.
+        assert_eq!(deep.capacity(32_000, 2112), 2304);
+        assert_eq!(KvRowAlign::always(16).capacity(1, 17), 32);
+        assert_eq!(KvRowAlign::NONE.capacity(1 << 20, 1001), 1001);
+        assert_eq!(KvRowAlign::from(16), KvRowAlign::always(16));
+    }
 
     /// Hand-computed pins: a 4 KiB small step, a 2 MiB large step from 2 MiB on, and 512 bytes a
     /// buffer. Each class rounds by its own step, an exact multiple is not rounded, the overhead

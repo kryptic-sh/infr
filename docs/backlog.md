@@ -17233,22 +17233,6 @@ neither panic nor return a NaN id.
 `dg_eb_sample.comp`, `argmax_prob.comp`, `/v1/completions` beyond its field
 list.
 
-### B-LFM3-RING-TEST-VULKAN — the LFM3 window-ring chain test's setup fails on every Vulkan device (2026-12-07)
-
-`lfm3_chain_stopped_early_resumes_past_the_window_vulkan` (`seam/runner.rs`
-tests) fails in its `with_lfm3_ring_vulkan` setup, before any generation, with
-"the window ring must be shorter than the slot". The setup asserts that
-`kv_rows_at(cfg, 1, LFM3_RING_CTX, true, LFM3_RING_UBATCH, kv_row_align)` is
-below `LFM3_RING_CTX`, but Vulkan's `kv_row_align` is not per device: it always
-returns `recorder::NONFA_KV_TILE`, so the window layer's ring rounds up to that
-tile, which is not below `LFM3_RING_CTX`, and the test's premise fails on every
-Vulkan device. Seen on the MX550 (driver 620.85.02); the cause is read from the
-code (reviewer, 2026-12-07), which dates it to `0dd0ad6a`, the commit that gave
-Vulkan its `kv_row_align` override, after the test was written. It is
-`#[ignore]`d, so CI never ran it. Fix: size `LFM3_RING_CTX` above the alignment,
-or derive the slot from `kv_row_align`, so the ring is shorter than the slot on
-every backend, and confirm the test then runs its chain-resume check.
-
 ### B-SAMPLE-SMALL-NITS — edge inputs, unchecked CLI values and stale parity comments (2026-12-07)
 
 - **`min_p` above 1 can panic through the library:** `truncated_softmax`'s

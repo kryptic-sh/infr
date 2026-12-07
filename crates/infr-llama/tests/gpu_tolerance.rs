@@ -774,6 +774,42 @@ fn gpu_seam_tolerance_precision_reports_a_mixed_decode() {
     assert!(r.mixed());
 }
 
+/// A KV cache short of the deep flash floor (`attn_flash.min_kv_deep`) keeps the rows its session
+/// asked for, so a prefill chunk that ends within a coopmat tile of the context's end reads past
+/// the cache and takes the split-K partial, whose scores and probabilities are f32. Padded to the
+/// 256-row tile (`Backend::kv_row_align` on every context, as 0dd0ad6a had it) the same chunk
+/// fits the f16 three-pass coopmat tier and the synthetic f32 model's prefill reports f16
+/// operands in its attention, which its `synthetic-f32` row (scored against f32 attention) does
+/// not admit. Prompt 2 is 180 tokens, whose 256-row tile read needs more rows than its context.
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn a_context_short_of_the_deep_floor_keeps_its_prefill_tail_on_f32_attention() {
+    use infr_core::precision::MathClass;
+    let _guard = forced::watchdog("the short-context attention check", forced::GATE_TIMEOUT);
+    let case = forced::open_case("synthetic-f32").expect("synthetic model");
+    assert_eq!(
+        case.prompts[2].len(),
+        180,
+        "the prompt the check reasons about"
+    );
+    let (report, kernels) = precision_runs(&case, forced::gpu_config_edit("gpu"), &[2]);
+    assert_precision_complete("synthetic-f32 prompt 2", &report);
+    eprintln!("{report}");
+    assert!(
+        !kernels.iter().any(|k| k.starts_with("attn_qk")),
+        "the prefill tail ran the f16 coopmat attention: {kernels:?}"
+    );
+    assert!(
+        report
+            .prefill
+            .attention
+            .iter()
+            .all(|m| m.class() == MathClass::F32),
+        "the prefill's attention is not f32: {}",
+        report.prefill
+    );
+}
+
 /// A measurement, not a gate: the precision report of every configuration the gate runs
 /// ([`infr_llama::tolerance::gate::runs_for`]) on the models named in `INFR_PRECISION_MODELS`
 /// (keys of [`forced::MODELS`]), over all three prompts, one block per configuration.

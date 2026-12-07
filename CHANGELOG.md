@@ -41,6 +41,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   is not a string) and a `refusal` part outside an assistant message are refused
   too. `infr_server::flatten_content` takes the message's role and returns
   `Result<String, ParamError>`.
+- **`Backend::kv_row_align` returns a `KvRowAlign`, not a `usize`.** The
+  alignment now says from which context length it pads (`KvRowAlign::always`,
+  `KvRowAlign::from_ctx`, `KvRowAlign::capacity`; a `usize` converts with
+  `From`), and `infr_llama::seam::kv_rows_at` and `window_ring_rows` take it.
+  Metal pads every context as before; the CPU backend pads none.
 
 ### Added
 
@@ -90,6 +95,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and `infr bench`'s prompt ids are unchanged.
 
 ### Fixed
+
+- **A short Vulkan context no longer pads its KV cache to 256 rows, which sent a
+  prefill's last chunk to f16 attention (since 0.5.0).** Rounding every Vulkan
+  cache to the largest attention tile (the 8-23-row flash change) admitted the
+  f16 three-pass coopmat attention (`attn_qk`, `attn_softmax`, `attn_pv`) for
+  any chunk of 64 or more rows ending within 256 rows of the context's end,
+  where an unpadded cache had sent it to the split-K partial (f32 scores and
+  probabilities). On the synthetic f32 model's 180-token prompt that moved the
+  prefill's worst KL from within `6.7e-4` to `1.854e-3`, the logit deviation
+  from within `3.9e-3` to `9.11e-3`, and the decode that follows
+  (`gpu_seam_tolerance_synthetic_f32`, `gpu` and `gpu-float-static`, RX 7900 XTX
+  and RX 9060 XT). The padding now applies only to a context of
+  `attn_flash.min_kv_deep` keys or more, where the short-suffix flash prefill it
+  was added for runs, so the deep-context speed-up is unchanged and the shorter
+  contexts are back on their previous kernels. It also keeps a sliding-window
+  ring at its own length: a 256-token context's ring was rounded up to the
+  context (the `lfm3_chain_stopped_early_resumes_past_the_window_vulkan` setup).
 
 - **A `<think>` written in an answer no longer swallows it when thinking is
   off.** `ChatStream` took a `<think>` anywhere in a reply as the start of its

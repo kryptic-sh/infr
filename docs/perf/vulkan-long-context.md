@@ -505,8 +505,11 @@ from these rows. `attn_flash.min_rows` — the row floor — was 24, and the tie
 KV read is padded to its 64-row tile, so a 32000-token cache (32024 rows) could
 not hold the 32064 rows a 32008-key span reads. Vulkan simply never aligned its
 KV rows the way Metal does (`infr_metal::policy::KV_ROW_ALIGN`); the backend now
-rounds to its largest attention tile, so the flash tier is read-fit for any
-context, and the row floor is 8.
+rounds to its largest attention tile for a context of `attn_flash.min_kv_deep`
+keys or more (a shallower cache keeps its rows: padded, its last prefill chunk
+moved from the f32 split-K partial to the f16 three-pass coopmat tier, which the
+synthetic f32 tolerance row does not admit), so the flash tier is read-fit at
+every depth the short-suffix rows reach it, and the row floor is 8.
 
 The floor is 8 and not lower because flash loses below it, and it is paired with
 a `rows * KV heads ≥ 64` gate because the fixed cost is amortized over those

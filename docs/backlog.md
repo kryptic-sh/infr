@@ -5500,7 +5500,8 @@ reference cache warm the first forced run may open within its lag. Not measured.
   lock); the memory and time of the second model load the separately loaded
   reference costs on large models; whether any code the CPU reference runs lives
   in a crate the fingerprint does not hash, beyond a spot check (a test now
-  fails when a new workspace crate is reachable and unclassified).
+  fails when a new workspace crate is reachable and unclassified). The
+  2026-12-07 review found that it does: B-TOL-REFCACHE-REFERENCE-RUNS-VULKAN.
 - **Known limits:** the canary recomputes one run per case, so a key gap that
   only affects longer prompts or the KV-format and forced-along runs is caught
   by `INFR_TOL_REFCACHE=verify`, not by `on`. The fingerprint does not cover
@@ -16434,4 +16435,123 @@ reading only.
   logits row is per slot, activation pools are dropped per execute); whether the
   logprobs path or a constrained decode allocates device buffers per request was
   not traced.
-- **Not started:** the tolerance harness's reference cache.
+- **Not started here:** the tolerance harness's reference cache (reviewed in the
+  next section).
+
+## Reference-cache review 2026-12-07
+
+A read-only pass over the GPU tolerance harness's CPU-reference cache
+(`INFR_TOL_REFCACHE`): its key, what `verify` recomputes, and whether a stale
+entry can pass a gate. Same method as the sections above. No gap found lets a
+stale reference pass the gate on today's models, with one dependency: the plain
+reference runs `infr-vulkan` code the fingerprint does not hash
+(B-TOL-REFCACHE-REFERENCE-RUNS-VULKAN), and that is safe only if the two paths
+it chooses between are bit-identical, which a code comment says and no test
+shows. The directory-model gap is out of reach (every gate model, synthetic ones
+included, is a GGUF file), and the emulated reference is report-only. Already
+recorded and not repeated: B-REFERENCE-CACHE (the canary recomputes one greedy
+run; external feature unification and a local `[patch]` escape the fingerprint),
+B-LLAMA-BUILD-ALWAYS-DIRTY and B-ENV-PREFIX.
+
+**Checked and sound (by reading):** key lines compared verbatim on read, token
+lists as length plus SHA-256, weights hashed as a chunked tree with the length;
+every engine-config path plus the whole `EngineConfig`'s `Debug`; the emulation
+fingerprint; the fingerprint's length-prefixed inputs, including
+`target-cpu=native` through `CARGO_ENCODED_RUSTFLAGS`; the transitive crate
+list; writes through a temp file, fsync and rename with length and checksum
+checks; `verify` recomputing every lookup and comparing every stored field
+without swallowing errors; and `CI` turning the cache off.
+
+### B-TOL-REFCACHE-HF-SIDE-FILES — a Hugging Face directory's `config.json` is not in the key (2026-12-07)
+
+`Gguf::open` reads a directory as a Hugging Face checkout: its model settings
+(`rms_norm_eps`, rope theta and scaling, head counts, `tie_word_embeddings`)
+come from `config.json`, and only the `.safetensors` files become shards.
+`weights_lines` (`crates/infr-llama/src/tolerance/oracle.rs`) hashes the shards
+only, and the engine-config lines do not cover these settings. If upstream fixes
+`rope_theta` in `config.json`, or flips `tie_word_embeddings` (which makes
+`open_dir` drop `output.weight`), and the weights stay byte-identical, the key
+is the same and the old reference is served; the canary's limits are
+B-REFERENCE-CACHE's. Not reachable today: `forced::MODELS` and the synthetic
+models (`TempGguf` files) are all GGUF (verified). It becomes reachable once
+directory models join the gate (plans 29 to 31, inferred). Fix: hash the files
+in `hf::layout::SIDE_FILES` and `NAMED_TEMPLATES_DIR` that `open_dir` read into
+the key; `config.json` is the one whose content the token ids do not already
+carry. Separately, `reference_case` reloads a model from its first shard's path,
+which for a directory model is a `.safetensors` file; `Gguf::open` would take
+the GGUF parse path on it and fail (inferred from the dispatch, not run).
+
+### B-TOL-REFCACHE-REFERENCE-RUNS-VULKAN — the CPU reference runs `infr-vulkan` code the fingerprint does not hash (2026-12-07)
+
+`crates/infr-llama/build.rs`, `oracle/tests.rs`'s `NOT_RUN` and
+`docs/gpu-tolerance.md` ("`infr-vulkan` and `infr-metal` are not hashed") say
+the reference runs no Vulkan crate code. Both references do (verified by
+reading):
+
+- **The plain reference:** `CpuBackend::capabilities` reports `embed_gather` and
+  `gpu_sample` for every CPU backend, so the runner's `gpu_embed` and `gpu_ple`
+  gates call `infr_vulkan::linear::embed_gather_supported`, which asks
+  `gemm::embed_gather_kernel_name` and so the dtype `match` in
+  `gemm::embed_gather_spv` (the same table that loads each dtype's shader)
+  whether to use the graph's `Op::EmbedGather` or the host embedding. The
+  `gpu_sample` gate reads `infr_vulkan::Recorder::SAMPLE_KMAX`, which matters
+  only for sampled runs, not the gate's greedy and forced-along ones.
+- **The emulated reference:** `CpuBackend::reference_emulating` reports the
+  GPU's `combined_gu`, and with it true, `fuse_qkv_decision` calls
+  `infr_vulkan::linear::native_dense_supported`, so an edit there can flip fused
+  against split QKV in the emulated CPU graph. The emulated reference is
+  report-only (held to no bound), so this cannot pass a gate.
+
+An edit to the embed-gather dtype list changes which path the plain reference
+takes without changing the code fingerprint. That is harmless only if the two
+paths are bit-identical: the CPU `Op::EmbedGather` arm's comment says it is
+"bit-equal to the old host-embed path", and nothing read tests that. Fix: move
+`native_dense_dtypes` into a hashed crate; for the embed-gather list, which is
+the shader-loading table itself and kept as one table on purpose, hash it (or
+keep a hashed copy that a test holds equal to it); add a test that the two
+embedding paths agree bit for bit; and correct the three claims. Other
+`infr_vulkan::` calls in the seam were not traced.
+
+### B-TOL-REFCACHE-SMALL-NITS — docs and coverage around the reference cache (2026-12-07)
+
+- **`docs/gpu-tolerance.md` says** only the `gpu_seam_tolerance_*` cases that
+  call `forced::gate` go through the cache. `gpu_deep_tolerance_*` does too,
+  through `forced::gate_deep` and `gate::check_cached`, as the same doc's "At
+  depth" section says. "The reference cache" section also leaves out the
+  emulated entries' own canary (documented only under "The precision report")
+  and its "What it logs" list leaves out `RefCache::read`'s "failed its checksum
+  and was deleted" line.
+- **The docs say the fingerprint covers "flags and features";** only
+  `infr-llama`'s own `CARGO_FEATURE_*` are hashed. No hashed crate has a feature
+  that changes the math today, so nothing escapes now; a future feature on a
+  dependency such as `infr-cpu` would.
+- **`this_build_has_a_fingerprint`** checks only that the fingerprint is 64 hex
+  characters. Nothing shows that editing a hashed file changes it, so a walk
+  that silently skipped a directory would still pass.
+- **`RefCache::read`** turns any read error (a permission error, an I/O error)
+  into a silent miss, and a malformed entry or a key mismatch too. Safe, since
+  the reference is recomputed, but unlogged. A decode error is propagated.
+- **`remove_generation_if_bare`** can race a writer: it sees only the marker,
+  another process renames an entry in, the marker is deleted and the directory
+  is not, leaving a generation without a marker that neither cleanup nor `clear`
+  removes. It leaks disk only; the directory name fixes the fingerprint, so no
+  stale reference is served. Inferred; no test covers it.
+
+### Coverage of the reference-cache review
+
+- **Read in full:** `crates/infr-llama/build.rs`,
+  `crates/infr-llama/src/tolerance/oracle.rs`, the test support's `oracle.rs`,
+  and `docs/gpu-tolerance.md`'s "The reference cache".
+- **Read in part:** the test support's `forced.rs` (the gate entry points and
+  `reference_case`), `tolerance/gate.rs`, `tolerance/greedy.rs`,
+  `oracle/tests.rs`, `infr-core`'s `kernel_cache.rs`, the seam's `model.rs`,
+  `mod.rs` and `runner.rs` where they reach the key or the emulation,
+  `infr-cpu`'s `simd.rs`, reference constructors, `CpuBackend::capabilities` and
+  its `Op::EmbedGather` arm, `infr-vulkan`'s `gemm.rs`
+  (`embed_gather_kernel_name` and `embed_gather_spv`), `infr-gguf`'s directory
+  loader, the config layer's partial merge, `infr-vulkan`'s `linear.rs`, and the
+  manifests and build scripts of the hashed crates.
+- **Not read:** `docs/plan/17-reference-cache.md`, `gpu_tolerance.rs` beyond its
+  test names, the rest of `oracle/tests.rs`, `infr-plat`'s lock, `forced_run`,
+  the rest of the CPU backend, `Emulation::from_report`, and `infr-cpu`'s thread
+  pool (so results being identical across thread counts is taken on trust).

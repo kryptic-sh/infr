@@ -3,12 +3,12 @@
 **Status:** S1 done (unquantised safetensors directories for `qwen3`); S2a done
 (`qwen2`, and `infr pull` for directories); S2b done (tensor transforms,
 `lfm3`); S0, S2c–S2g and S3–S7 not started. S7 (EXL3) is lifted ahead of the
-rest: priority queue item 6, after the rope and correctness items (owner,
-2026-12-06); it needs only S1's container. This widens `B-SAFETENSORS-EXL3`
-(owner, 2026-11-26: safetensors first, EXL3 after, and a plan plus a dependency
-policy before either) to the other formats models now ship in (owner,
-2026-12-06: "we will need to add support for other formats as well"). Backlog
-entry `B-MODEL-FORMATS`.
+rest: priority queue item 7, after the rope and correctness items and `B108`
+(owner, 2026-12-06 and 2026-12-07); it needs only S1's container. This widens
+`B-SAFETENSORS-EXL3` (owner, 2026-11-26: safetensors first, EXL3 after, and a
+plan plus a dependency policy before either) to the other formats models now
+ship in (owner, 2026-12-06: "we will need to add support for other formats as
+well"). Backlog entry `B-MODEL-FORMATS`.
 
 ## Why
 

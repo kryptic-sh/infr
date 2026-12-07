@@ -76,13 +76,9 @@ recorded here instead, with the options and a recommendation, and work carries
 on with everything else. When the owner decides, the decision moves into the
 entry it concerns and the line here is deleted.
 
-- **Should `B108` (CPU decode attention at depth) get its own queue line?**
-  Today it rides with `B-BONSAI-CPU-OPT` at queue item 9, but it costs every
-  model on the CPU at depth, not only Bonsai. Options: leave it at item 9, or
-  give it its own line ahead of the Bonsai items. Recommended: its own line
-  after the rope items, since it is the widest CPU gap at depth.
+None open.
 
-### Priority queue (owner, 2026-12-06)
+### Priority queue (owner, 2026-12-06; B108 moved up 2026-12-07)
 
 The highest-priority work, in this order; everything else below comes after it:
 
@@ -102,23 +98,25 @@ The highest-priority work, in this order; everything else below comes after it:
    from the gemma3 linear slice").
 5. `B-ROPE-SCALING` opt-in YaRN — run-time YaRN for the extended context
    Qwen2.5, Qwen3 and SmolLM3 document.
-6. EXL3 — plan 31 S7, lifted ahead of the rest of plan 31 (owner, 2026-12-06:
+6. `B108` — CPU decode attention at depth: the whole KV prefix is converted per
+   layer per token on one thread, so every model on the CPU slows with context
+   (owner, 2026-12-07: its own line, ahead of EXL3). Profile first.
+7. EXL3 — plan 31 S7, lifted ahead of the rest of plan 31 (owner, 2026-12-06:
    after the rope and correctness items). It needs only S1's safetensors
    container, which shipped.
-7. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
+8. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
    supports.
-8. `B-QWEN38` — Qwen3.8: the 27B on the `qwen35` path, then Flash-Next's new
+9. `B-QWEN38` — Qwen3.8: the 27B on the `qwen35` path, then Flash-Next's new
    `qwen4_exp` architecture.
-9. `B-BONSAI-CPU-OPT` with `B108` — the CPU path for every Bonsai / ternary
-   format, and CPU decode attention at depth, which costs every model.
-10. `B-BONSAI-GPU-OPT` — the Vulkan and Metal kernels for every Bonsai format.
-11. `B-SHORT-TURN-DEPTH` — `attn_partial.comp`'s 2- and 4-row turns at depth (RX
+10. `B-BONSAI-CPU-OPT` — the CPU path for every Bonsai / ternary format.
+11. `B-BONSAI-GPU-OPT` — the Vulkan and Metal kernels for every Bonsai format.
+12. `B-SHORT-TURN-DEPTH` — `attn_partial.comp`'s 2- and 4-row turns at depth (RX
     7900 XTX).
-12. `B-AMDWIN-Q4K-GEMV` — the Q4_K decode GEMV's bandwidth under the AMD Windows
+13. `B-AMDWIN-Q4K-GEMV` — the Q4_K decode GEMV's bandwidth under the AMD Windows
     driver (RX 7900 XTX, Raphael).
-13. `B-IMAGE-INPUT` — image input, starting with Gemma 4 E2B / E4B.
-14. `B-IMAGE-GENERATION` — image generation, Bonsai Image first.
-15. `B-MODEL-FORMATS` — the rest of plan 31: more archs as safetensors
+14. `B-IMAGE-INPUT` — image input, starting with Gemma 4 E2B / E4B.
+15. `B-IMAGE-GENERATION` — image generation, Bonsai Image first.
+16. `B-MODEL-FORMATS` — the rest of plan 31: more archs as safetensors
     directories, FP8, NVFP4 / MXFP4, MLX, GPTQ / AWQ.
 
 After the queue, one writer at a time (owner, 2026-12-06): the opt-in kernels
@@ -10708,9 +10706,9 @@ checkout (`models/ggml-vocab-*.gguf.inp/.out`): gemma-4 46/46 rows, llama-bpe
 ### B108 — CPU attention converts the whole KV prefix per layer per token (2026-11-11)
 
 **Tag:** CPU perf · **Kind:** perf, confirmed by reading; the depth cost is
-measured, its cause not yet profiled. **Priority queue item 8**, with
-`B-BONSAI-CPU-OPT` (owner, 2026-12-06). It costs every model on the CPU at
-depth, not only Bonsai.
+measured, its cause not yet profiled. **Priority queue item 6**, its own line
+(owner, 2026-12-07; it rode with `B-BONSAI-CPU-OPT` before). It costs every
+model on the CPU at depth, not only Bonsai.
 
 **Measured 2026-12-06** (Ryzen 9 9950X3D, 16 threads, `agent-lock perf`,
 `Ternary-Bonsai-1.7B` `Q2_0_g64`, `infr bench --ngl 0` at `b8b45814` against
@@ -16399,9 +16397,9 @@ multiple of its size. The loader needs the tensor names per shard
 (`check_shard_names`), so its fix is a typed visitor building that map from the
 stream under the same cap, removing the public `index_files(&Value)` (a
 `Breaking` entry). That needs `serde` as a direct dependency of `infr-gguf`
-(already a workspace dependency, used by `infr-hub`): the owner's call per
-AGENTS.md. A duplicate tensor key is then refused by the loader only (`Value`
-kept the last entry silently).
+(already a workspace dependency, used by `infr-hub`), which the owner approved
+(2026-12-07); add it with `cargo add`. A duplicate tensor key is then refused by
+the loader only (`Value` kept the last entry silently).
 
 `MAX_INDEX_BYTES` (64 MiB) is estimated from model shapes (about 100 bytes per
 tensor entry), not measured against real Hub indexes; reading the largest ones
@@ -16563,10 +16561,16 @@ and `flatten_content_non_string_renders_json_leniently` calls the JSON-text
 fallback deliberate ("decide, don't just re-bless"). The cost: a vision request
 to a text model returns `200` with an answer that ignores the image, or invents
 what it showed. The vision plan (B-IMAGE-INPUT) covers adding image input, not
-this. Proposal, for the owner to decide: a `400` naming `messages` for a
-non-text part until the vision work lands, which changes the first test; the
-non-string arm is a separate choice, and changing it changes the second.
-Verified by reading the function and both tests.
+this. Verified by reading the function and both tests.
+
+**Owner's decision (2026-12-07):** refuse both. An `image_url` or `input_audio`
+part, and a `content` whose JSON type is not a string or an array of parts (a
+number, a bool, an object; JSON text inside a string is unaffected), answer
+`400 invalid_request_error` with `param: "messages"` and a message saying the
+input is not supported yet. A 4xx, not `501`: OpenAI clients retry `408`, `409`,
+`429` and every 5xx unchanged, and OpenAI itself answers `400` for an image sent
+to a text-only model. Both tests named above change. When `B-IMAGE-INPUT` lands,
+image parts are accepted for the models that take them.
 
 ### B-SERVE-DEADLINE-EXCLUDES-QUEUE — the request deadline starts after the queue wait (2026-12-07)
 
@@ -16617,6 +16621,13 @@ Irrelevant to a single-tenant server; worth a stated position before
 multi-tenant use. Only partitioning the cache per client (per API key) closes
 it; hiding `cached_tokens` would leave the timing channel. Inference from
 reading only.
+
+**Owner's decision (2026-12-07):** a setting, off by default, so the cache stays
+global; when it is on, the prefix cache is partitioned per API key. That needs
+more than one key: `[serve] api_key` becomes a list, `api_keys` (each key a
+tenant; auth accepts any key in it), with the single key removed outright and a
+`Breaking` entry. The setting gets a config key, an `INFR_*` variable and a CLI
+flag, and a test that two keys never share a prefix while one key does.
 
 ### Coverage of the server review
 

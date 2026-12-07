@@ -224,6 +224,20 @@ const SHAPES: &[Shape] = &[
         cap_elems: false,
         label: "hd128 gqa8 kv32768 c512 (benched)",
     },
+    // Qwen3-8B's decode shape at depth: four query heads per kv head, so `decode_gqa_heads` = 4
+    // takes `attn_decode_g4` here, the build a `2@0;4@4` ladder reaches at 32k.
+    Shape {
+        kv_len: 32768,
+        nh: 32,
+        nkv: 8,
+        hd: 128,
+        chunk: 512,
+        scale: 0.0,
+        window: 0,
+        ring_rows: 0,
+        cap_elems: false,
+        label: "hd128 gqa4 kv32768 c512 (Qwen3-8B at depth)",
+    },
     // Past the 16k (16384 + 32 = 16416) SELF_CHUNK boundary with GQA_G=2: guards against
     // `attn_decode.comp`'s `sc[GQA_G * 512]` OOB write when `span / 32 = 513 > SC_MAX`
     // (B-MX550-GEMMA3-16K-LOST). `chunk = 64` keeps `n_chunks = 257 <= ATTN_MAX_CHUNKS` on the
@@ -632,16 +646,19 @@ fn narrowed(want: usize, s: &Shape) -> usize {
 
 /// [`gqa_shapes`] on the default `attn_decode` path with `attn_split.decode_gqa_heads` = `want`.
 fn run_gqa(want: usize) -> Option<(Vec<Legs>, Vec<&'static str>)> {
+    run_gqa_on(want, gqa_shapes())
+}
+
+/// [`run_gqa`] over `shapes` alone, so the kernels the backend built are the ones those shapes
+/// dispatched.
+fn run_gqa_on(want: usize, shapes: Vec<&'static Shape>) -> Option<(Vec<Legs>, Vec<&'static str>)> {
     let mut cfg = infr_testkit::env_device_config();
     cfg.kernels
         .vulkan
         .tune
         .pin("attn_split.decode_gqa_heads", &want.to_string());
     let be = infr_testkit::gpu_or_skip(VulkanBackend::new_with(Arc::new(cfg)))?;
-    let out = gqa_shapes()
-        .into_iter()
-        .map(|s| run_shape(&be, s))
-        .collect();
+    let out = shapes.into_iter().map(|s| run_shape(&be, s)).collect();
     Some((out, be.built_kernel_names()))
 }
 
@@ -862,6 +879,22 @@ fn attn_decode_gqa_heads_are_bit_identical() {
                 &gname,
             );
         }
+    }
+    // The aggregate checks above cannot tell which shape built a kernel (the gqa8 shapes build
+    // `_g4` too), so Qwen3-8B's depth shape runs on a backend of its own.
+    let qwen8b: Vec<&'static Shape> = shapes
+        .iter()
+        .copied()
+        .filter(|s| s.kv_len == 32768 && s.nkv == 8)
+        .collect();
+    assert_eq!(qwen8b.len(), 1, "the Qwen3-8B depth shape");
+    let label = qwen8b[0].label;
+    let (_, kernels) = run_gqa_on(4, qwen8b).expect("third backend");
+    for k in ["attn_decode_g4", "attn_decode_g4_dynac"] {
+        assert!(
+            kernels.contains(&k),
+            "{label}: never dispatched {k} (built: {kernels:?})"
+        );
     }
     eprintln!(
         "attn_decode_g2/_g4 == attn_decode bit-for-bit across {} shapes x 2 call paths",

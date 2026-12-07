@@ -1419,13 +1419,10 @@ G=4 step at four caches (`DECODE_GQA_G4_AT_LLC`). Because the default is now
 `INFR_TUNE=attn_split.decode_gqa_heads=auto`. The RX 7900 XTX and the Raphael
 iGPU at depth 0 are measured; these are not:
 
-- **RX 9060 XT under RADV (32 MiB).** Its earlier fixed-value cells were +25.5%
-  at G=2 and +28.8% at G=4 at d32768, so its best top step may not be the
-  built-in 4 caches. Run `auto` against 1, 2 and 4 at d0, d8192 and d32768 on
-  Qwen3-8B and Qwen3-1.7B (Qwen3-1.7B's 2:1 head ratio clamps G=4 to 2). If a
-  different threshold wins, a device row
-  (`params = { "attn_split.decode_gqa_heads" = "1@0;2@…;4@…" }`) is how to set
-  it, with the evidence in its source.
+- **RX 9060 XT under RADV (32 MiB): measured 2026-12-07, ladder `2@0;4@4`
+  adopted** (row `radv-rx9060xt-decode-gqa-ladder`;
+  `perf/devices/rx9060xt-radv.md`, "Decode GQA grouping on Mesa 26.3.1"; what
+  that row leaves is B-RX9060XT-GQA-LADDER-OTHER-RDNA4).
 - **Intel Xe1 under ANV and the NVIDIA MX550.** Their former fixed-2 rows were
   removed when `2` became the default; run `auto` against 1 and 2 via
   `INFR_TUNE=attn_split.decode_gqa_heads=auto`, at d0 and the deepest context
@@ -1461,6 +1458,33 @@ iGPU at depth 0 are measured; these are not:
   and a prefill forward has no replay tape to re-record). Wiring it is the proof
   that the mechanism is generic, and then the decode chunk and the GEMM split-K
   picks can follow (plan 10 §3.7).
+
+### B-RX9060XT-GQA-LADDER-OTHER-RDNA4 — the 9060 XT decode ladder is one card's (2026-12-07)
+
+**Kind:** measurement owed by other hardware, and one unmeasured variant. The
+row `radv-rx9060xt-decode-gqa-ladder` sets `attn_split.decode_gqa_heads` to
+`2@0;4@4` on the RX 9060 XT under RADV (`device_id = 0x7590`) only. Measured on
+that one card (Mesa 26.3.1, release `7fca4085`); its only clear win is Qwen3-8B
+tg64 at d32768, +2.7% over `2` (`perf/devices/rx9060xt-radv.md`).
+
+- **Other RDNA4 cards.** The ladder's steps are in units of `device.llc_bytes`
+  (the card's 32 MiB), so the same ladder may carry to 9070-class RDNA4 under
+  RADV. That is a guess: nothing but the 9060 XT was measured. Before widening
+  the match (for example to `arch = "AmdRdna4"`), A/B
+  `attn_split.decode_gqa_heads=2` against `2@0;4@4` on a 9070-class card, in the
+  same cells: tg128 d0 and tg64 at d4096, d16384 and d32768, on Qwen3-1.7B and
+  Qwen3-8B, `-r 3` with the arms alternated, under the lock, and record raw t/s
+  per run.
+- **A `1` step below `2` is unmeasured.** In the first run (two rounds)
+  `decode_gqa_heads=1` beat `2` on Qwen3-8B tg64 at d16384 (40.63 against 39.05
+  t/s, +4.1%, ranges 40.59 to 40.68 and 39.02 to 39.10) and at d4096 (53.91
+  against 53.28, +1.2%), and lost 20.5% at d32768. The ladder keeps `2` through
+  those depths. A ladder such as `1@x;2@y;4@4` could take the d16384 gain; its
+  thresholds are not measured, and the d16384 gap is from two rounds of one run.
+- **Not run:** a deep tolerance run with the ladder. The SmolLM3 d32768 run of
+  `measure_gpu_tolerance` was stopped unfinished, so no figure of it is
+  recorded; the depth evidence is the bit-identity of `attn_decode_g4` at
+  Qwen3-8B's d32768 shape (`attn_decode_gqa_heads_are_bit_identical`).
 
 ### B-LLC-S3-S5-LEFT — plan 26 S3 needs a profile; S5 is measurable with the rows off (2026-12-02)
 
@@ -4353,11 +4377,12 @@ not attention).
    64 workgroups, 32 for each of Raphael's 2 CUs, many more than either holds at
    once, so there is no occupancy shortfall for a K split to fill, and split-K
    was not built. GQA-shared tiles are now the tuning parameter
-   `attn_nc_fa.gqa_heads` (1, 2 or 4; default 1): a workgroup takes 2 or 4 heads
-   of one KV group, 16 or 8 rows each (8 or 4 at head dim 512), so each staged
-   K/V block serves that many heads (`_g2`/`_g4` builds, bit-identical to the
-   one-head tiles, `attention_prefill_nc_fa_gqa_is_bit_identical`). Neither
-   device gained from them at 512 rows:
+   `attn_nc_fa.gqa_heads` (1, 2 or 4; default 2 today, 1 when this was written):
+   a workgroup takes 2 or 4 heads of one KV group, 16 or 8 rows each (8 or 4 at
+   head dim 512), so each staged K/V block serves that many heads (`_g2`/`_g4`
+   builds, bit-identical to the one-head tiles,
+   `attention_prefill_nc_fa_gqa_is_bit_identical`). Neither device gained from
+   them at 512 rows:
    - Raphael (RADV, Mesa 25.3.5), `attention_prefill_nc_fa_bench`, 3 alternated
      runs per value: within about 1% of the one-head tiles at every cell
      (Qwen3-1.7B shape 243.6 / 245.7 / 246.2 ms at d8192 and 993 / 1002 / 1002
@@ -4382,10 +4407,10 @@ not attention).
 
    So the kernel is not bound by its K/V reads; the lever is inside the tile
    (fewer shared-memory reads per FMA, occupancy under the 32 KiB shared limit).
-   The tiles land at `gqa_heads = 1` under the keep-kernels rule (AGENTS.md).
-   Four more devices were measured the same way (the bench above; ms G = 1 / 2 /
-   4, the mean over rounds of each run's median; bit identity, `matches_cpu` and
-   the cut test passed on each):
+   The tiles landed at `gqa_heads = 1` under the keep-kernels rule (AGENTS.md);
+   the default is 2 now. Four more devices were measured the same way (the bench
+   above; ms G = 1 / 2 / 4, the mean over rounds of each run's median; bit
+   identity, `matches_cpu` and the cut test passed on each):
 
    - **Intel Xe1** (i7-1355U, Mesa ANV 26.3.1, the office laptop; four rounds
      rotated): Qwen3-1.7B shape d512 4.94 / 4.45 / 4.49 (G = 1's range 4.25 to

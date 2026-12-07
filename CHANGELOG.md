@@ -105,6 +105,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   token. Every seeded sampled output changes once, seeded MTP output included;
   the same seed still reproduces the same output. Greedy output, DiffusionGemma
   and `infr bench`'s prompt ids are unchanged.
+- **AMD integrated GPUs under RADV take the default 8-row flash floor
+  (`attn_flash.min_rows`).** The row `radv-igpu-flash-min-rows`, which held them
+  at 24, is gone: with the two-head `attn_nc_fa` tile in place, 8 is faster on
+  both iGPUs measured, Qwen3-1.7B at an 8k depth running pp8 and pp16 +9.6% and
+  +26.2% on the Ryzen 5 7600 and +2.3% and +18.0% on the Ryzen 9 9950X3D.
+- **The RX 9060 XT under RADV takes the decode GQA ladder `2@0;4@4`
+  (`attn_split.decode_gqa_heads`)**, from the new row
+  `radv-rx9060xt-decode-gqa-ladder`, instead of the default `2`: two query heads
+  per workgroup, four from a 128 MiB K/V layer (four of the card's 32 MiB
+  caches). Qwen3-8B tg64 at d32768 runs 26.37 → 27.09 t/s (+2.7%); the other
+  cells measured are within their spread, and Qwen3-1.7B runs the same kernels
+  as with `2`. The output is bit-identical to `1` and `2`. Other RDNA4 cards
+  keep `2`.
 
 ### Fixed
 

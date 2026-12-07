@@ -121,20 +121,6 @@ command = "infr --config <empty file> bench --dev Vulkan0 MODEL --ctx 34000 -p P
 evidence = "3-round ABBAAB medians on flash-admitted cells (rows*nkv >= 64, 10/10 wins): Qwen3-0.6B pp8@16k 219.3 -> 658.8 t/s (+200.4%), pp16@16k 414.6 -> 712.9 (+72.0%), pp8@32k 115.5 -> 418.3 (+262.2%), pp16@32k 229.2 -> 418.7 (+82.7%); Qwen3-1.7B pp8@16k 198.9 -> 550.8 (+176.9%), pp16@16k 381.1 -> 687.9 (+80.5%), pp8@32k 109.3 -> 373.8 (+242.0%), pp16@32k 213.2 -> 402.6 (+88.8%); Qwen3-8B pp8@32k 67.7 -> 131.7 (+94.5%), pp16@32k 132.2 -> 206.9 (+56.5%), pp32000 910.9 -> 912.0 (+0.1%, stays on attn_flash_sg); Qwen3-30B-A3B pp16@16k 170.3 -> 234.3 (+37.6%); shapes below flash_row_gate (rows*nkv < 64, e.g. 8B pp2@32k and 30B pp8@16k) stay on attn_partial; docs/perf/vulkan-long-context.md. Discrete RDNA3 under AMD Windows only: RADV RDNA3 is not yet A/B'd"
 
 [[row]]
-id = "radv-igpu-flash-min-rows"
-match = { vendor = "amd", driver = "MESA_RADV", integrated = true }
-verified = "maintainer"
-params = { "attn_flash.min_rows" = 24 }
-
-[row.source]
-by = "infr maintainers"
-device = "AMD Ryzen 9 9950X3D integrated GPU (Raphael, RDNA2, 2 CUs)"
-driver = "Mesa 26.3.1 RADV (MESA_RADV)"
-date = "2026-12-03"
-command = "infr bench Qwen3-1.7B-Q4_K_M -p P -n 0 -d 8192, INFR_DEV=Vulkan1, INFR_TUNE=attn_flash.min_rows=24 against 8, one alternated pair per shape at P=8 and P=16, release at main 7a706517 plus the KV row alignment"
-evidence = "pp8 14.7 -> 10.6 t/s and pp16 31.6 -> 24.4 t/s with the 8-row floor, so the coopmat flash prefill's fixed cost is not amortized over 8 or 16 rows on 2 CUs the way it is at 24; the discrete RADV parts take the 8-row floor (docs/perf/devices/rx7900xtx-radv.md, 'Short suffix at depth'); the RX 7900 XTX and the 9060 XT are unaffected by this row"
-
-[[row]]
 id = "intel-xe-lp-anv-integrated-mmq-lo"
 match = { vendor = "intel", arch = "IntelXe1", driver = "INTEL_OPEN_SOURCE_MESA", integrated = true }
 verified = "maintainer"
@@ -575,6 +561,20 @@ driver = "Mesa RADV (MESA_RADV)"
 date = "2026-12-02"
 command = "none: AMD's published figure, read from https://www.amd.com/en/products/graphics/desktops/radeon/9000-series/amd-radeon-rx-9060xt.html on 2026-12-02"
 evidence = "AMD Infinity Cache Technology: 32 MB (the product page's specifications)"
+
+[[row]]
+id = "radv-rx9060xt-decode-gqa-ladder"
+match = { vendor = "amd", driver = "MESA_RADV", device_id = "0x7590", cu_min = 32 }
+verified = "maintainer"
+params = { "attn_split.decode_gqa_heads" = "2@0;4@4" }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 9060 XT (Navi 44, 32 CUs)"
+driver = "Mesa 26.3.1 RADV (MESA_RADV)"
+date = "2026-12-07"
+command = "INFR_TUNE=attn_split.decode_gqa_heads=V infr --config <empty file> bench <model> -p 0 -n N -d D -r 3 --dev Vulkan0 --json, release build of main at 7fca4085, Qwen3-1.7B-Q4_K_M and Qwen3-8B-Q4_K_M at tg128 d0 and tg64 d4096, d16384 and d32768, the warm-up rep kept; V = 2, auto and 2@0;4@4, three rotated rounds per cell (2,auto,2@0;4@4 / 2@0;4@4,auto,2 / auto,2@0;4@4,2) under agent-lock perf (~/infr-logs/remeasure/dgqa2.sh); an earlier run of 1, 2, 4 and auto, two rounds per cell (forward and reversed), is in docs/perf/devices/rx9060xt-radv.md; before each run the script waited for the 1-minute load below 1.0, VRAM below 1 GiB, the junction below 50 C and the CPU Tctl below 60 C: load 0.03 to 0.99 at the starts, junction 48 to 50 C at the starts and 61 to 85 C at the ends. Dispatch profile-checked (INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1): Qwen3-8B with the ladder ran attn_decode_g2_dynac at d16384 and attn_decode_g4_dynac at d32768"
+evidence = "tg t/s means of the three rounds, 2 -> 2@0;4@4 (ratio): Qwen3-8B d32768 26.37 -> 27.09 (+2.7%, ranges 26.35 to 26.40 and 27.07 to 27.14 do not overlap); every other cell is within the spread: Qwen3-8B tg128 d0 60.84 -> 60.81, d4096 53.27 -> 53.26, d16384 39.05 -> 39.06; Qwen3-1.7B tg128 d0 226.82 -> 227.75, d4096 170.47 -> 170.05, d16384 95.22 -> 94.71, d32768 56.89 -> 56.89. Qwen3-1.7B has two query heads per kv head, so the ladder dispatches what 2 does there. auto was rejected: it loses Qwen3-1.7B tg64 d4096 past the spread (170.47 -> 169.03, -0.8%; 170.40 -> 168.60, -1.1% in the earlier run). Accuracy at b183f3de on Vulkan0: attn_decode_gqa_heads_are_bit_identical passed (attn_decode_g2 and _g4 bit-identical to attn_decode, raw f32 bits, 10 shapes x 2 call paths), and gpu_seam_tolerance with INFR_TUNE=attn_split.decode_gqa_heads=2@0;4@4 (reference cache on) ran 22 of 23 tests, 21 passed; the one failure, gpu_seam_tolerance_synthetic_f32, also fails on the RX 7900 XTX with the reference cache verifying and is not this row's (bisected to the KV row alignment, 0dd0ad6a). That bit-identity run predates the Qwen3-8B d32768 shape (kv 32768, 32 heads over 8 kv heads) added to the test afterwards, which passes on Vulkan0 and Vulkan1 (docs/perf/devices/rx9060xt-radv.md). The ladder's steps are in units of device.llc_bytes (32 MiB here), so it may carry to other RDNA4 cards under RADV (9070 class); that is unmeasured, and the match stays this card. One card; docs/perf/devices/rx9060xt-radv.md"
 
 [[row]]
 id = "radv-rx7900xtx-logits-direct"

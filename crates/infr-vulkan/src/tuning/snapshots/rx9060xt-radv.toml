@@ -1,11 +1,12 @@
 device = "AMD Radeon RX 9060 XT (RADV GFX1200) (AmdRdna4, MESA_RADV)"
 match = "vendor=amd arch=AmdRdna4 driver=MESA_RADV integrated=false device_id=0x7590 cu=32 subgroup=32-64 driver_version=0x6403005"
-hash = "fbae860b"
+hash = "0ad136e9"
 rows = [
   "radv-rdna4-flash-bm32 [class row, maintainer] sets attn_flash.force_bm32",
   "radv-rdna4-flash-sg-rows [class row, maintainer] sets attn_flash.sg_rows",
   "radv-rdna4-q4k-decode-float [class row, maintainer] sets mmv_mw.decode_int8@q4_k",
   "radv-rx9060xt-llc [device row, maintainer] sets device.llc_bytes",
+  "radv-rx9060xt-decode-gqa-ladder [device row, maintainer] sets attn_split.decode_gqa_heads",
 ]
 
 [params]
@@ -109,7 +110,7 @@ rows = [
 "attn_split.target_chunks" = { value = "32", source = "fixed" }
 "attn_split.min_chunk" = { value = "64", source = "fixed" }
 "attn_split.decode_min_chunk" = { value = "64", source = "default" }
-"attn_split.decode_gqa_heads" = { value = "2", source = "default" }
+"attn_split.decode_gqa_heads" = { value = "2@0;4@4", source = "device row radv-rx9060xt-decode-gqa-ladder" }
 "attn_split.max_chunk" = { value = "1024", source = "fixed" }
 "attn_decode.enabled" = { value = "true", source = "default" }
 "attn_decode.dsw" = { value = "32", source = "fixed" }

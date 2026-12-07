@@ -30,7 +30,36 @@ Nothing yet; see the summary table.
 
 ## Dated sweeps and A/Bs
 
-None recorded on this page.
+### Flash row floor `attn_flash.min_rows`, 24 against 8 (2026-12-07)
+
+The row `radv-igpu-flash-min-rows` (`attn_flash.min_rows` = 24 on every RADV
+iGPU) was deleted on 2026-12-07: 8, the default, wins on this iGPU and on the
+Ryzen 5 7600's
+([`raphael-radv-ddr5-5600-32gb.md`](raphael-radv-ddr5-5600-32gb.md)). The
+figures below were measured by the session that owns this page and reported to
+the session that made the change; there is no raw file in the repository.
+
+Setup: release build of `06b9254d` (`main` plus chat-only changes), Mesa 26.3.1
+RADV, kernel 7.3.7, Vulkan1 = Ryzen 9 9950X3D iGPU (`RAPHAEL_MENDOCINO`), under
+`agent-lock perf` at load 0.03 to 0.62. Command, with `P` in {8, 16}:
+
+```sh
+INFR_DEV=Vulkan1 INFR_TUNE=attn_flash.min_rows={24,8} infr bench unsloth/Qwen3-1.7B-GGUF:Q4_K_M -p P -n 0 -d 8192 -r 3 --json
+```
+
+Three alternated pairs per shape, in the orders `24 8`, `8 24`, `24 8`. Dispatch
+profile-checked: `24` runs `attn_partial_bda` and `attn_combine`, `8` runs
+`attn_nc_fa_hd128_g2`. Each figure is one run's `avg_ts`; the ratio is `8` over
+`24`.
+
+| Cell       | `24` t/s per run      | mean  | `8` t/s per run       | mean  | `8` vs `24` |
+| ---------- | --------------------- | ----- | --------------------- | ----- | ----------- |
+| pp8 d8192  | 17.49 / 17.47 / 17.55 | 17.50 | 17.91 / 17.90 / 17.93 | 17.91 | +2.3%       |
+| pp16 d8192 | 35.92 / 35.83 / 36.03 | 35.93 | 42.45 / 42.34 / 42.42 | 42.40 | +18.0%      |
+
+The ranges do not overlap at either shape. The row's own evidence (2026-12-03,
+`7a706517`, one pair per shape, before `attn_nc_fa`'s two-head build: pp8 14.7 →
+10.6 and pp16 31.6 → 24.4 t/s for 8 against 24) no longer holds.
 
 ## Earlier point measurements
 

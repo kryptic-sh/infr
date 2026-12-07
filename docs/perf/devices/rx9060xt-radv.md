@@ -27,6 +27,172 @@ Nothing yet; see the summary table.
 
 ## Dated sweeps and A/Bs
 
+### Decode GQA grouping on Mesa 26.3.1: the ladder `2@0;4@4` (2026-12-07)
+
+`attn_split.decode_gqa_heads` was measured here on Mesa 25.3.5 (the 2026-12-02
+sweep in [`../vulkan-decode.md`](../vulkan-decode.md), "RX 9060 XT under RADV"),
+which left the card on the default `2`. After the driver update it was measured
+again, with a ladder as a third candidate. Decision: the row
+`radv-rx9060xt-decode-gqa-ladder` sets `attn_split.decode_gqa_heads` to
+`2@0;4@4` on this card under RADV. Only Qwen3-8B at d32768 gains, +2.7% over
+`2`; every other cell is within its spread, so the row costs nothing shallow.
+
+Setup, both runs: release build of `main` at `7fca4085`, Vulkan0 (the RX 9060
+XT, Mesa RADV 26.3.1, kernel 7.3.7-arch1-1), under `agent-lock perf`, models
+`unsloth/Qwen3-1.7B-GGUF` and `unsloth/Qwen3-8B-GGUF`, both `Q4_K_M`. Each run:
+
+```sh
+INFR_TUNE=attn_split.decode_gqa_heads=<arm> infr --config <empty file> bench <model> -p 0 -n N -d D -r 3 --dev Vulkan0 --json
+```
+
+with `N` = 128 at d0 and 64 at depth, the default `llama-bench` workload, `-r 3`
+with the warm-up rep kept (not dropped). Before every run the script waited for
+the 1-minute load below 1.0, VRAM in use below 1 GiB, the junction below 50 °C
+and the CPU Tctl below 60 °C. Each figure is one run's `avg_ts`, in run order;
+"rep range" is the lowest to highest of all the runs' reps. The ratio is the
+arm's mean over `2`'s mean. The junction and Tctl columns are the card's
+junction and the CPU's Tctl at the start and the end of the cell's runs.
+
+**Run 1, `1`, `2`, `4` and `auto`** (`~/infr-logs/remeasure/step2.sh`,
+2026-12-07 11:24 to 14:41 +08:00, the `dgqa` part). Two rounds per cell, the
+second in reverse arm order (Qwen3-1.7B: `1 2 auto` then `auto 2 1`; Qwen3-8B:
+`1 2 4 auto` then `auto 4 2 1`; `4` is not run on Qwen3-1.7B, which has two
+query heads per kv head and takes the `2` build for `4`).
+
+| Cell                   | Arm    | t/s per run     |   mean |   vs 2 | rep range        | load at start | junction start → end (°C) | Tctl start → end (°C) |
+| ---------------------- | ------ | --------------- | -----: | -----: | ---------------- | ------------- | ------------------------- | --------------------- |
+| Qwen3-1.7B tg128 d0    | `1`    | 226.67 / 229.19 | 227.93 |  +0.0% | 226.10 to 229.43 | 0.54 to 0.85  | 48 to 49 → 60 to 64       | 57 to 59 → 58 to 59   |
+| Qwen3-1.7B tg128 d0    | `2`    | 226.89 / 228.75 | 227.82 |      — | 225.52 to 229.10 | 0.64 to 0.72  | 49 → 62 to 63             | 58 → 58 to 59         |
+| Qwen3-1.7B tg128 d0    | `auto` | 228.57 / 229.80 | 229.19 |  +0.6% | 227.16 to 230.20 | 0.77 to 0.78  | 48 to 49 → 63 to 64       | 58 → 58               |
+| Qwen3-8B tg128 d0      | `1`    | 60.93 / 60.94   |  60.94 |  −0.0% | 60.89 to 61.00   | 0.38 to 0.57  | 48 to 49 → 71             | 56 to 57 → 57 to 58   |
+| Qwen3-8B tg128 d0      | `2`    | 61.05 / 60.85   |  60.95 |      — | 60.82 to 61.25   | 0.28 to 1.03  | 49 → 71                   | 55 to 57 → 57 to 58   |
+| Qwen3-8B tg128 d0      | `4`    | 60.67 / 60.57   |  60.62 |  −0.5% | 60.49 to 60.92   | 0.34 to 0.34  | 49 → 71                   | 56 to 59 → 57 to 58   |
+| Qwen3-8B tg128 d0      | `auto` | 61.36 / 61.02   |  61.19 |  +0.4% | 60.97 to 61.41   | 0.17 to 0.21  | 48 to 49 → 71             | 56 to 58 → 57 to 58   |
+| Qwen3-1.7B tg64 d4096  | `1`    | 169.25 / 168.70 | 168.97 |  −0.8% | 168.60 to 169.34 | 0.11 to 0.54  | 49 → 67                   | 56 → 56 to 57         |
+| Qwen3-1.7B tg64 d4096  | `2`    | 170.56 / 170.24 | 170.40 |      — | 170.11 to 170.59 | 0.15 to 0.39  | 49 → 67                   | 55 → 56               |
+| Qwen3-1.7B tg64 d4096  | `auto` | 169.32 / 167.88 | 168.60 |  −1.1% | 167.01 to 169.39 | 0.20 to 0.28  | 49 → 67                   | 55 → 56               |
+| Qwen3-8B tg64 d4096    | `1`    | 53.90 / 53.91   |  53.91 |  +1.2% | 53.82 to 53.95   | 0.22 to 0.64  | 49 → 75                   | 55 to 56 → 56 to 57   |
+| Qwen3-8B tg64 d4096    | `2`    | 53.28 / 53.29   |  53.28 |      — | 53.25 to 53.32   | 0.10 to 0.15  | 49 → 75                   | 55 → 56 to 57         |
+| Qwen3-8B tg64 d4096    | `4`    | 52.78 / 52.64   |  52.71 |  −1.1% | 52.53 to 52.80   | 0.05 to 0.26  | 49 to 50 → 75             | 55 → 57               |
+| Qwen3-8B tg64 d4096    | `auto` | 53.85 / 53.90   |  53.88 |  +1.1% | 53.78 to 53.99   | 0.08 to 0.18  | 49 → 75                   | 55 → 57               |
+| Qwen3-1.7B tg64 d16384 | `1`    | 93.45 / 94.04   |  93.75 |  −0.8% | 93.01 to 94.56   | 0.33 to 0.36  | 49 → 75                   | 55 to 56 → 56 to 57   |
+| Qwen3-1.7B tg64 d16384 | `2`    | 94.32 / 94.63   |  94.47 |      — | 94.15 to 95.04   | 0.07 to 0.17  | 49 → 75                   | 55 → 56 to 57         |
+| Qwen3-1.7B tg64 d16384 | `auto` | 94.59 / 94.62   |  94.61 |  +0.1% | 94.39 to 94.88   | 0.14 to 0.31  | 49 → 75                   | 55 to 56 → 56 to 57   |
+| Qwen3-8B tg64 d16384   | `1`    | 40.65 / 40.62   |  40.63 |  +4.1% | 40.59 to 40.68   | 0.14 to 0.17  | 49 → 83                   | 55 to 56 → 57 to 58   |
+| Qwen3-8B tg64 d16384   | `2`    | 39.03 / 39.07   |  39.05 |      — | 39.02 to 39.10   | 0.09 to 0.77  | 49 → 83                   | 56 → 58               |
+| Qwen3-8B tg64 d16384   | `4`    | 38.09 / 38.10   |  38.09 |  −2.4% | 38.05 to 38.15   | 0.05 to 0.35  | 49 → 83                   | 56 → 58               |
+| Qwen3-8B tg64 d16384   | `auto` | 39.08 / 39.08   |  39.08 |  +0.1% | 39.07 to 39.09   | 0.10 to 0.34  | 49 → 83                   | 56 → 58               |
+| Qwen3-1.7B tg64 d32768 | `1`    | 58.09 / 58.05   |  58.07 |  +1.9% | 57.98 to 58.16   | 0.09 to 0.11  | 49 to 50 → 81             | 56 → 57 to 58         |
+| Qwen3-1.7B tg64 d32768 | `2`    | 56.98 / 56.94   |  56.96 |      — | 56.85 to 57.12   | 0.10 to 0.25  | 49 → 81                   | 56 → 57               |
+| Qwen3-1.7B tg64 d32768 | `auto` | 56.99 / 57.00   |  57.00 |  +0.1% | 56.90 to 57.13   | 0.08 to 0.29  | 49 → 81                   | 56 → 57               |
+| Qwen3-8B tg64 d32768   | `1`    | 20.95 / 20.96   |  20.95 | −20.5% | 20.94 to 20.97   | 0.09 to 0.26  | 49 → 85                   | 56 → 59               |
+| Qwen3-8B tg64 d32768   | `2`    | 26.37 / 26.36   |  26.37 |      — | 26.36 to 26.39   | 0.25 to 0.37  | 49 → 86                   | 56 to 57 → 59         |
+| Qwen3-8B tg64 d32768   | `4`    | 27.08 / 27.07   |  27.07 |  +2.7% | 27.07 to 27.09   | 0.04 to 0.11  | 49 to 50 → 86             | 56 → 59               |
+| Qwen3-8B tg64 d32768   | `auto` | 27.07 / 27.08   |  27.07 |  +2.7% | 27.05 to 27.10   | 0.11 to 0.13  | 49 → 86                   | 56 → 59               |
+
+**Run 2, `2`, `auto` and `2@0;4@4`** (`~/infr-logs/remeasure/dgqa2.sh`,
+2026-12-07 14:54 to 16:09 +08:00). Three rounds per cell, in the orders
+`2 auto 2@0;4@4`, `2@0;4@4 auto 2` and `auto 2@0;4@4 2`. The script's start line
+reads load 17.70, taken before `agent-lock perf` had drained the other jobs;
+every run line carries its own load, read after the script waited for it to fall
+below 1.0.
+
+| Cell                   | Arm       | t/s per run              |   mean |  vs 2 | rep range        | load at start | junction start → end (°C) | Tctl start → end (°C) |
+| ---------------------- | --------- | ------------------------ | -----: | ----: | ---------------- | ------------- | ------------------------- | --------------------- |
+| Qwen3-1.7B tg128 d0    | `2`       | 227.27 / 225.09 / 228.11 | 226.82 |     — | 224.78 to 228.33 | 0.34 to 0.99  | 48 to 49 → 61 to 65       | 56 → 57 to 58         |
+| Qwen3-1.7B tg128 d0    | `auto`    | 228.58 / 229.36 / 227.92 | 228.62 | +0.8% | 226.52 to 230.05 | 0.35 to 0.84  | 49 → 62 to 64             | 56 → 57 to 58         |
+| Qwen3-1.7B tg128 d0    | `2@0;4@4` | 227.48 / 228.63 / 227.14 | 227.75 | +0.4% | 225.02 to 229.07 | 0.27 to 0.87  | 49 → 63 to 64             | 56 to 57 → 57 to 58   |
+| Qwen3-8B tg128 d0      | `2`       | 60.88 / 60.89 / 60.75    |  60.84 |     — | 60.72 to 60.93   | 0.13 to 0.95  | 48 to 50 → 70 to 72       | 56 → 57               |
+| Qwen3-8B tg128 d0      | `auto`    | 61.27 / 60.92 / 60.87    |  61.02 | +0.3% | 60.82 to 61.37   | 0.22 to 0.62  | 49 to 50 → 71 to 72       | 56 → 57               |
+| Qwen3-8B tg128 d0      | `2@0;4@4` | 60.78 / 60.76 / 60.88    |  60.81 | −0.1% | 60.70 to 60.97   | 0.24 to 0.46  | 49 → 71 to 72             | 56 → 57               |
+| Qwen3-1.7B tg64 d4096  | `2`       | 170.45 / 170.58 / 170.39 | 170.47 |     — | 170.15 to 170.65 | 0.06 to 0.17  | 49 → 67                   | 55 to 56 → 57         |
+| Qwen3-1.7B tg64 d4096  | `auto`    | 168.76 / 169.29 / 169.05 | 169.03 | −0.8% | 168.63 to 169.35 | 0.04 to 0.23  | 49 → 67                   | 55 to 56 → 57         |
+| Qwen3-1.7B tg64 d4096  | `2@0;4@4` | 170.46 / 169.15 / 170.54 | 170.05 | −0.2% | 168.34 to 170.55 | 0.11 to 0.23  | 49 → 66 to 67             | 55 to 56 → 57         |
+| Qwen3-8B tg64 d4096    | `2`       | 53.32 / 53.22 / 53.27    |  53.27 |     — | 53.16 to 53.32   | 0.07 to 0.13  | 49 → 75                   | 55 to 56 → 57         |
+| Qwen3-8B tg64 d4096    | `auto`    | 53.88 / 53.86 / 53.82    |  53.85 | +1.1% | 53.73 to 53.96   | 0.04 to 0.21  | 49 → 75 to 76             | 55 to 56 → 57         |
+| Qwen3-8B tg64 d4096    | `2@0;4@4` | 53.30 / 53.25 / 53.23    |  53.26 | −0.0% | 53.19 to 53.32   | 0.13 to 0.29  | 49 → 75 to 76             | 55 to 56 → 57         |
+| Qwen3-1.7B tg64 d16384 | `2`       | 94.51 / 96.43 / 94.72    |  95.22 |     — | 94.23 to 96.53   | 0.11 to 0.33  | 49 → 75                   | 56 → 57               |
+| Qwen3-1.7B tg64 d16384 | `auto`    | 96.05 / 95.34 / 95.72    |  95.70 | +0.5% | 94.57 to 96.79   | 0.06 to 0.14  | 49 → 75                   | 55 → 57               |
+| Qwen3-1.7B tg64 d16384 | `2@0;4@4` | 94.42 / 94.66 / 95.06    |  94.71 | −0.5% | 94.15 to 96.83   | 0.05 to 0.13  | 49 → 75                   | 56 → 57               |
+| Qwen3-8B tg64 d16384   | `2`       | 39.04 / 39.05 / 39.07    |  39.05 |     — | 39.02 to 39.09   | 0.06 to 0.15  | 49 → 83                   | 55 to 56 → 57 to 58   |
+| Qwen3-8B tg64 d16384   | `auto`    | 39.06 / 39.06 / 39.07    |  39.06 | +0.0% | 39.03 to 39.12   | 0.07 to 0.20  | 49 to 50 → 83             | 56 → 57 to 58         |
+| Qwen3-8B tg64 d16384   | `2@0;4@4` | 39.04 / 39.05 / 39.09    |  39.06 | +0.0% | 39.02 to 39.10   | 0.15 to 0.37  | 49 to 50 → 83             | 55 to 56 → 57 to 58   |
+| Qwen3-1.7B tg64 d32768 | `2`       | 56.90 / 56.90 / 56.86    |  56.89 |     — | 56.75 to 56.97   | 0.03 to 0.14  | 49 → 81                   | 55 to 56 → 57         |
+| Qwen3-1.7B tg64 d32768 | `auto`    | 56.86 / 56.98 / 56.89    |  56.91 | +0.0% | 56.80 to 57.13   | 0.15 to 0.23  | 49 to 50 → 81             | 55 → 57               |
+| Qwen3-1.7B tg64 d32768 | `2@0;4@4` | 56.89 / 56.94 / 56.83    |  56.89 | +0.0% | 56.73 to 56.96   | 0.07 to 0.20  | 49 → 81                   | 55 → 57               |
+| Qwen3-8B tg64 d32768   | `2`       | 26.36 / 26.38 / 26.37    |  26.37 |     — | 26.35 to 26.40   | 0.19 to 0.32  | 49 to 50 → 85             | 55 to 56 → 58         |
+| Qwen3-8B tg64 d32768   | `auto`    | 27.07 / 27.09 / 27.09    |  27.08 | +2.7% | 27.05 to 27.10   | 0.08 to 0.12  | 49 → 85                   | 55 to 56 → 58         |
+| Qwen3-8B tg64 d32768   | `2@0;4@4` | 27.08 / 27.11 / 27.09    |  27.09 | +2.7% | 27.07 to 27.14   | 0.04 to 0.26  | 49 → 85                   | 55 to 56 → 58         |
+
+What the two runs say:
+
+- **Qwen3-8B tg64 d32768 is the one clear win.** `2` 26.37 t/s (reps 26.35 to
+  26.40) against `2@0;4@4` 27.09 (27.07 to 27.14), +2.7%, ranges not
+  overlapping; `4` in run 1 gave 27.07 (+2.7%) and `1` gave 20.95 (−20.5%). The
+  other `2@0;4@4` cells are inside their spread of `2`: Qwen3-8B tg128 d0 −0.1%,
+  d4096 0.0%, d16384 0.0%; Qwen3-1.7B tg128 d0 +0.4%, d4096 −0.2%, d16384 −0.5%,
+  d32768 0.0%.
+- **The ladder is `2` until 4 caches, then `4`.** The steps are in units of
+  `device.llc_bytes` (32 MiB here, row `radv-rx9060xt-llc`) against the layer's
+  K and V bytes, so `4@4` starts at 128 MiB, which Qwen3-8B's 134 MB layer (8 kv
+  heads x 128 x 32768 x 2 x 2 bytes) reaches at d32768 and its 67 MB layer at
+  d16384 does not. A profile with `INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`
+  (`infr bench <Qwen3-8B> --dev Vulkan0 -p 0 -n 8 -d D -r 1`, one run each, in
+  `dgqa2.sh`) shows the ladder running `attn_decode_g2_dynac` at d16384 and
+  `attn_decode_g4_dynac` at d32768. On Qwen3-1.7B, whose two query heads per kv
+  head clamp every step to `2`, it runs what `2` runs:
+  `INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1 ... -p 0 -n 16 -d D -r 1` (`probe3.sh`,
+  11:18 to 11:23) put `1` on `attn_decode_dynac` and `2` and `4` on
+  `attn_decode_g2_dynac` at d4096 and d16384; on Qwen3-8B it put `1` on
+  `attn_decode_dynac`, `2` on `attn_decode_g2_dynac` and `4` on
+  `attn_decode_g4_dynac` at both depths.
+- **`auto` was rejected.** It matches the ladder at Qwen3-8B d32768 (27.08 t/s,
+  +2.7%), but it takes the one-head build at d4096 (`attn_decode_dynac` in both
+  models' probes) and loses Qwen3-1.7B tg64 d4096 past the spread: 170.47 →
+  169.03 (−0.8%) in run 2, 170.40 → 168.60 (−1.1%) in run 1, with ranges that do
+  not overlap in run 2 (168.63 to 169.35 against 170.15 to 170.65).
+- **`1` beat `2` at Qwen3-8B d16384 in run 1** (40.63 against 39.05, +4.1%,
+  ranges 40.59 to 40.68 and 39.02 to 39.10) and by 1.2% at d4096 (53.91 against
+  53.28), and lost 20.5% at d32768. The ladder keeps `2` there. A ladder with a
+  `1` step below `2` was not measured (`docs/backlog.md`,
+  B-RX9060XT-GQA-LADDER-OTHER-RDNA4).
+
+Accuracy of `2@0;4@4`, at `b183f3de` on Vulkan0, under `agent-lock job`, with
+the reference cache on (`INFR_TOL_REFCACHE=on`), from `~/infr-logs/dgqa-acc/`:
+
+- `attn_decode_gqa_heads_are_bit_identical` passed
+  (`INFR_DEV=Vulkan0 cargo test --release -p infr-vulkan --test attn_decode_parity attn_decode_gqa_heads_are_bit_identical -- --ignored`):
+  `attn_decode_g2` and `attn_decode_g4` equal `attn_decode` on raw f32 bits, on
+  the 10 shapes the table held then, through the static and the replay call
+  paths. That run predates the Qwen3-8B shape below.
+- The amended test, with Qwen3-8B's decode shape at depth added (kv 32768, 32
+  heads over 8 kv heads, head dim 128, chunk 512):
+  `attn_decode_gqa_heads_are_bit_identical` passed on 2026-12-07 on Vulkan0 and
+  on Vulkan1 (the Ryzen 5 7600 iGPU), release build of `e08c6040` plus this
+  change, `INFR_DEV=Vulkan0` (then `Vulkan1`)
+  `cargo test --release -p infr-vulkan --test attn_decode_parity -- --ignored --nocapture`.
+  Both runs printed
+  `attn_decode_g2/_g4 == attn_decode bit-for-bit across 11 shapes x 2 call paths`
+  and
+  `test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out`
+  (0.91 s and 1.09 s). The test also runs that shape alone on its own backend
+  with `decode_gqa_heads=4` and asserts `attn_decode_g4` and
+  `attn_decode_g4_dynac` were built, so the shape itself dispatched them; with
+  the setting changed to `2` that assertion fails.
+- `gpu_seam_tolerance` with `INFR_TUNE=attn_split.decode_gqa_heads=2@0;4@4`
+  (`cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(gpu_seam_tolerance)'`):
+  `Summary [330.235s] 22/23 tests run: 21 passed (2 slow), 1 failed, 25 skipped`.
+  The one failure, `gpu_seam_tolerance_synthetic_f32`, is not this row's: it
+  fails the same way on the RX 7900 XTX with the reference cache verifying, and
+  was bisected to `0dd0ad6a`'s KV row alignment. The same test with
+  `attn_split.decode_gqa_heads=4` gave
+  `22/23 tests run: 21 passed (6 slow), 1 failed, 25 skipped`, the same failure.
+
+One card. The ladder is in units of `device.llc_bytes`, so it may carry to other
+RDNA4 cards under RADV (the 9070 class); that is unmeasured and the row matches
+`device_id = "0x7590"` only (`docs/backlog.md`,
+B-RX9060XT-GQA-LADDER-OTHER-RDNA4).
+
 ### Three RDNA4 RADV tuning rows re-measured on Mesa 26.3.1 (2026-12-07)
 
 The rows `radv-rdna4-flash-sg-rows`, `radv-rdna4-flash-bm32` and

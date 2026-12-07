@@ -9194,7 +9194,7 @@ mod tests {
         // 64+ rows always take flash (the historical rule), and the row floor still applies.
         assert!(flash_prefill_covers(64, 4, 1_024, &t));
         assert!(!flash_prefill_covers(7, 32, 32_000, &t));
-        // A tuning file that raises the row floor (integrated RADV is held at 24) overrides it.
+        // A tuning file that raises the row floor overrides it.
         t.flash_min_rows = 24;
         assert!(!flash_prefill_covers(16, 8, 32_000, &t));
         assert!(flash_prefill_covers(24, 8, 32_000, &t));

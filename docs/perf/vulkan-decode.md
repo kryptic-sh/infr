@@ -149,6 +149,19 @@ Qwen3-8B (ratio 4) loses. So neither input settles it alone. Plan 26 S2
 B-DECODE-GQA-LEFT. RADV on the Raphael and the RX 9060 XT under the AMD Windows
 driver are not timed.
 
+**Update 2026-12-07: the RX 9060 XT under RADV takes the ladder `2@0;4@4`.** On
+Mesa 26.3.1 (release `7fca4085`) the card was measured again with `1`, `2`, `4`,
+`auto` and the ladder. Qwen3-8B at d32768 is the one clear win of the ladder
+over `2`, 26.37 → 27.09 t/s (+2.7%, ranges that do not overlap); every other
+cell is within its spread, Qwen3-1.7B dispatches what `2` does, and `auto` lost
+Qwen3-1.7B tg64 d4096 by 0.8% to 1.1%. The row `radv-rx9060xt-decode-gqa-ladder`
+sets it, with the bit-identity and tolerance checks of the same run. The
+Qwen3-1.7B d32768 cell above (−1.8% at G=2 on Mesa 25.3.5) read 0.0% against `2`
+with the ladder and `1` read +1.9% over `2` in this run. Raw figures per run,
+the dispatches and the loads are in
+[`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md), "Decode GQA grouping on
+Mesa 26.3.1".
+
 The parity tests (`attn_decode_parity`, `attn_split_host`, `--include-ignored`)
 pass in parallel on both GPUs under RADV: once on the RX 9060 XT (`INFR_DEV=0`),
 and in six logged runs on the Raphael iGPU (`INFR_DEV=1`). The tests do not
@@ -251,11 +264,10 @@ one `-r 1` `auto` run did not finish inside 30 minutes and was killed.
 
 ### Not measured
 
-The RX 9060 XT under RADV (32 MiB), the Intel Xe1 and the NVIDIA MX550 cells are
-owed (B-LLC-DECODE-GQA-CELLS). On the 9060 XT an XTX-like 1.33-cache ratio sits
-below the built-in 4-cache G=4 step; its measured cells from the earlier
-fixed-value runs were +25.5% at G=2 and +28.8% at G=4 at d32768, so a ladder or
-a row may refine that card's top step.
+The Intel Xe1 and the NVIDIA MX550 cells are owed (B-LLC-DECODE-GQA-CELLS). The
+RX 9060 XT under RADV (32 MiB) was measured on 2026-12-07, and a ladder
+`2@0;4@4` replaced the built-in one on that card (see the update under "RX 9060
+XT under RADV" above).
 
 ### The tape re-records as depth grows
 

@@ -528,9 +528,18 @@ At a 16k depth the same cells moved with it: 0.6B pp8/pp16 560.5 / 1005.8, 1.7B
 Rows below the floor stay on the split-K partial, which is right: 2 and 4 rows
 with flash are 85.3 and 167.4 t/s against 253.4 and 301.5 (1.7B, 32k), and the
 4-KV-head MoE's 8 rows lose 11% (100.7 against 113.9) while its 16 rows win 12%.
-The iGPU is held to the 24-row floor by the row `radv-igpu-flash-min-rows`: with
-8 it runs pp8 10.6 against 14.7 t/s and pp16 24.4 against 31.6 at an 8k depth,
-and with the row applied it is back to 14.8 / 31.7.
+On 2026-12-03 the iGPU was held to the 24-row floor by the row
+`radv-igpu-flash-min-rows` (9950X3D iGPU, Mesa 26.3.1 RADV, `7a706517`, one pair
+per shape, before `attn_nc_fa`'s two-head build): with 8 it ran pp8 10.6 against
+14.7 t/s and pp16 24.4 against 31.6 at an 8k depth, and with the row applied it
+was back to 14.8 / 31.7. **The row is gone as of 2026-12-07**: re-measured with
+the two-head `attn_nc_fa` tile in place, 8 wins on both RADV iGPUs, pp8 17.50 →
+17.91 t/s (+2.3%) and pp16 35.93 → 42.40 (+18.0%) on the 9950X3D
+([`devices/raphael-radv-ddr5-6000-64gb.md`](devices/raphael-radv-ddr5-6000-64gb.md)),
+12.12 → 13.28 (+9.6%) and 26.58 → 33.54 (+26.2%) on the Ryzen 5 7600
+([`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md)),
+(24-row floor to 8-row floor, pp8 and pp16 at d8192, Qwen3-1.7B Q4_K_M). Every
+RADV iGPU now takes the default 8-row floor.
 
 **Plan 27 S1 (2026-12-03): the prefill's O in the loop-carried accumulators.**
 `attn_flash_warp` keeps the output tile in a 32 KB shared slab, reloads it into

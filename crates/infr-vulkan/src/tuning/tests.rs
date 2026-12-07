@@ -474,16 +474,14 @@ fn defaults_are_the_pre_table_rules() {
             (2, 2048, 8192),
             "{id}"
         );
-        // The family default; `radv-igpu-flash-min-rows` holds integrated RADV to the 24 the
-        // flash prefill needs to amortize its fixed cost over 2 CUs.
-        let radv_igpu = f.driver.as_deref() == Some("MESA_RADV") && f.integrated;
+        // The family default holds on every device, integrated RADV included: no row moves it.
         let xe1_anv_igpu = f.arch == "IntelXe1"
             && f.driver.as_deref() == Some("INTEL_OPEN_SOURCE_MESA")
             && f.integrated;
         let rdna2_amdwin_igpu =
             f.arch == "AmdRdna2" && f.driver.as_deref() == Some("AMD_PROPRIETARY") && f.integrated;
         let mx550 = f.driver.as_deref() == Some("NVIDIA_PROPRIETARY") && f.device_id == 0x1f9f;
-        assert_eq!(t.flash_min_rows, if radv_igpu { 24 } else { 8 }, "{id}");
+        assert_eq!(t.flash_min_rows, 8, "{id}");
         assert_eq!(t.flash_min_head_rows, 64, "{id}");
         assert_eq!(
             t.flash_min_kv_deep,
@@ -1657,7 +1655,8 @@ fn llc_bytes_takes_a_setting_then_the_row_then_the_default() {
     }
 }
 
-/// `attn_split.decode_gqa_heads` defaults to `2` across every device, a setting overrides it
+/// `attn_split.decode_gqa_heads` defaults to `2` across every device but the RX 9060 XT under
+/// RADV, whose row gives a ladder, a setting overrides it
 /// (with `auto`, a fixed value, or a ladder), a ladder round-trips canonically, and a step or
 /// ladder the parameter cannot use is refused.
 #[test]
@@ -1667,12 +1666,17 @@ fn decode_gqa_heads_defaults_to_2_and_takes_a_ladder() {
     for id in [
         "raphael-igpu-radv",
         "rx7900xtx-amdwin",
+        "rx9060xt-amdwin",
         "mx550-nvidia",
         "unknown",
     ] {
         let (v, src) = value_of(&resolve_fixture(id, &none), key);
         assert_eq!((v.as_str(), src.as_str()), ("2", "default"), "{id}");
     }
+    // The RX 9060 XT under RADV takes the ladder from its row, and `auto` stays a setting.
+    let (v, src) = value_of(&resolve_fixture("rx9060xt-radv", &none), key);
+    assert_eq!(v, "2@0;4@4");
+    assert!(src.contains("radv-rx9060xt-decode-gqa-ladder"), "{src}");
     // A setting wins over the default: fixed, `auto`, or a ladder.
     let set = env_cfg(&[("INFR_TUNE", "attn_split.decode_gqa_heads=1")]);
     assert_eq!(

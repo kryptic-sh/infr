@@ -28,7 +28,83 @@ Nothing yet; see the summary table.
 
 ## Dated sweeps and A/Bs
 
-None recorded on this page.
+### Flash row floor and `attn_nc_fa` GQA grouping on Mesa 26.3.1 (2026-12-07)
+
+Two tuning decisions on this iGPU (Vulkan1 on the RX 9060 XT box), both from one
+script run on 2026-12-07 (`~/infr-logs/remeasure/step2.sh`, the `ncfa` and
+`minrows` parts, between 11:24 and 14:41 +08:00). Decisions: the row
+`radv-igpu-flash-min-rows` (`attn_flash.min_rows` = 24 on every RADV iGPU) is
+deleted, so the default 8-row floor applies; `attn_nc_fa.gqa_heads` gets no row.
+
+Setup: release build of `main` at `7fca4085`, `--dev Vulkan1` (the Ryzen 5 7600
+iGPU, Mesa RADV 26.3.1, kernel 7.3.7-arch1-1), under `agent-lock perf`,
+`unsloth/Qwen3-1.7B-GGUF` and `unsloth/Qwen3-8B-GGUF`, both `Q4_K_M`, the
+default `llama-bench` workload. Each run:
+
+```sh
+INFR_TUNE=<param>=<value> infr --config <empty file> bench <model> <cell> --dev Vulkan1 --json
+```
+
+Before every run the script waited for the 1-minute load below 1.0, VRAM in use
+below 1 GiB (read from the RX 9060 XT), the RX 9060 XT's junction below 50 °C
+and the CPU Tctl below 60 °C. The junction column is therefore the idle discrete
+card's, beside this iGPU's runs; Tctl is the CPU's, the die the iGPU shares.
+Each figure is one run's `avg_ts`, in run order; "rep range" is the lowest to
+highest of all that cell's reps.
+
+**`attn_flash.min_rows`** (`24` is what the deleted row set, `8` the default).
+`-p P -n 0 -d 8192 -r 3` at P = 8 and 16 on Qwen3-1.7B, three alternated pairs
+per shape in the orders `24 8`, `8 24`, `24 8`, with the warm-up rep kept. The
+ratio is `8` over `24`.
+
+| Cell                  | Arm  | t/s per run           |  mean |  vs 24 | rep range      | load at start | junction start → end (°C) | Tctl start → end (°C) |
+| --------------------- | ---- | --------------------- | ----: | -----: | -------------- | ------------- | ------------------------- | --------------------- |
+| Qwen3-1.7B pp8 d8192  | `24` | 11.97 / 12.14 / 12.25 | 12.12 |      — | 11.78 to 12.29 | 0.04 to 0.13  | 40 to 41 → 40 to 41       | 58 to 59 → 59 to 60   |
+| Qwen3-1.7B pp8 d8192  | `8`  | 13.40 / 13.32 / 13.13 | 13.28 |  +9.6% | 13.00 to 13.51 | 0.04 to 0.24  | 40 → 40                   | 59 → 59 to 60         |
+| Qwen3-1.7B pp16 d8192 | `24` | 26.44 / 26.40 / 26.90 | 26.58 |      — | 26.36 to 26.95 | 0.06 to 0.20  | 40 to 41 → 41             | 58 to 59 → 59 to 60   |
+| Qwen3-1.7B pp16 d8192 | `8`  | 33.40 / 33.50 / 33.71 | 33.54 | +26.2% | 33.32 to 33.76 | 0.15 to 0.23  | 40 to 41 → 41             | 58 to 59 → 59         |
+
+The ranges do not overlap at either shape. A profile of Qwen3-1.7B pp16 at d8192
+(`INFR_PROF_OPS=1`, `-r 1`, `probe2.sh`) confirmed the dispatches: `24` ran
+`attn_partial_mrows_c256_bda` and `attn_combine` (12 each), `8` ran
+`attn_nc_fa_hd128_g2` (12). The row's own evidence (2026-12-03, `7a706517`, one
+pair per shape, before `attn_nc_fa`'s two-head build) read the other way, pp8
+14.7 → 10.6 and pp16 31.6 → 24.4 t/s for 8 against 24, and no longer holds. The
+9950X3D iGPU gives the same answer
+([`raphael-radv-ddr5-6000-64gb.md`](raphael-radv-ddr5-6000-64gb.md)). The
+decision follows the two iGPUs measured: 8 wins on both, so the row is gone and
+the default stands for every RADV iGPU.
+
+**`attn_nc_fa.gqa_heads`** (default `2`, the `_g2` build; `1` is
+`attn_nc_fa_hd128` and `4` the `_g4` build, and every arm was pinned with
+`INFR_TUNE`, `4` runs `_g2` on a model with two query heads per kv head, as
+probed on Qwen3-0.6B). `-p 512 -n 0 -d D -r 2` at d0 and d4096, two rounds per
+cell, the second in reverse arm order (Qwen3-1.7B: `1 2` then `2 1`; Qwen3-8B:
+`1 2 4` then `4 2 1`). The ratio is the arm's mean over the pinned `1` arm's
+mean, the one-head baseline; `2` is what the default runs.
+
+| Cell                   | Arm | t/s per run     |   mean |  vs 1 | rep range        | load at start | junction start → end (°C) | Tctl start → end (°C) |
+| ---------------------- | --- | --------------- | -----: | ----: | ---------------- | ------------- | ------------------------- | --------------------- |
+| Qwen3-1.7B pp512 d0    | `1` | 211.10 / 212.50 | 211.80 |     — | 210.92 to 212.59 | 0.11 to 0.16  | 48 to 49 → 49             | 56 to 59 → 58 to 59   |
+| Qwen3-1.7B pp512 d0    | `2` | 211.35 / 203.93 | 207.64 | −2.0% | 203.83 to 211.44 | 0.13 to 0.14  | 49 → 49                   | 58 to 59 → 59         |
+| Qwen3-8B pp512 d0      | `1` | 44.07 / 44.14   |  44.11 |     — | 44.04 to 44.17   | 0.10 to 0.20  | 43 to 49 → 43 to 48       | 58 to 59 → 60         |
+| Qwen3-8B pp512 d0      | `2` | 44.29 / 44.28   |  44.28 | +0.4% | 44.27 to 44.30   | 0.09 to 0.50  | 44 to 47 → 44 to 46       | 58 → 60               |
+| Qwen3-8B pp512 d0      | `4` | 44.03 / 44.11   |  44.07 | −0.1% | 44.01 to 44.11   | 0.18 to 0.38  | 45 → 44 to 45             | 58 to 59 → 60         |
+| Qwen3-1.7B pp512 d4096 | `1` | 84.34 / 83.78   |  84.06 |     — | 83.72 to 84.35   | 0.43 to 0.59  | 41 to 43 → 41 to 42       | 59 → 59 to 60         |
+| Qwen3-1.7B pp512 d4096 | `2` | 82.91 / 83.79   |  83.35 | −0.8% | 82.90 to 83.87   | 0.12 to 0.14  | 41 to 42 → 41             | 59 → 59               |
+| Qwen3-8B pp512 d4096   | `1` | 24.65 / 24.75   |  24.70 |     — | 24.65 to 24.76   | 0.15 to 0.92  | 41 → 40 to 41             | 58 to 59 → 60         |
+| Qwen3-8B pp512 d4096   | `2` | 24.79 / 24.77   |  24.78 | +0.3% | 24.76 to 24.79   | 0.03 to 0.24  | 40 → 40                   | 58 → 60               |
+| Qwen3-8B pp512 d4096   | `4` | 24.55 / 24.60   |  24.58 | −0.5% | 24.54 to 24.60   | 0.22 to 0.33  | 40 to 41 → 40             | 58 → 60               |
+
+Flat: every cell is within 0.8% of `1` except Qwen3-1.7B pp512 d0, where `2`
+reads −2.0% from one slow run (203.93 t/s, against 211.35 in its other round)
+and its rep range (203.83 to 211.44) overlaps `1`'s (210.92 to 212.59). Qwen3-8B
+does not move (−0.5% to +0.4%). Dispatches (`probe2.sh` and `probe3.sh`,
+`INFR_PROF_OPS=1`, `-p 512 -n 0 -d 0 -r 1`): `1` runs `attn_nc_fa_hd128`, `2`
+and (on Qwen3-0.6B) `4` run `attn_nc_fa_hd128_g2`, and on Qwen3-8B `4` runs
+`attn_nc_fa_hd128_g4` (73 dispatches). The default `2` stays, since `1`, `2` and
+`4` are level here, and no row is added; `4` stays behind `attn_nc_fa.gqa_heads`
+under the keep-a-correct-kernel rule.
 
 ## Earlier point measurements
 

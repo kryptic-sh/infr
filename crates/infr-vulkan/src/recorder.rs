@@ -17179,11 +17179,12 @@ mod tests {
     /// Plan 27 S5: the GQA-folded flash prefill (`attn_flash.gqa_fold`), at the deep short-suffix
     /// shapes the tier could not reach before. A tile row is a (token, query head) pair, so a
     /// 2/4/8/16-row suffix fills a 16/32/64-row tile. Each shape is held to the CPU reference,
-    /// and the folded output is compared with the unfolded accumulator-O build's on the same
-    /// input: the fold moves bits by design (tile row mapping, plus the raised split boundaries
-    /// from the smaller grid), so the test reports the worst |Δ| and the KL between the two
-    /// per-head output distributions and asserts the outputs differ (a fold that did not run
-    /// would be bit-identical).
+    /// and the dispatch is checked to be the folded build at the plan's tile, grid and split
+    /// count. The folded output is also compared with the unfolded accumulator-O build's on the
+    /// same input, reporting the worst |Δ| and the KL between the two per-head output
+    /// distributions. That comparison is not a proof the fold ran: where the two split policies
+    /// happen to agree on a count, the two builds compute every row identically, and the test
+    /// asserts the outputs are then bit-identical.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attention_prefill_flash_gqa_fold_matches_cpu() {
@@ -17196,8 +17197,8 @@ mod tests {
         if !crate::test_has_f16_coopmat(&be, NAME) {
             return;
         }
-        // The unfolded arm takes the same kernel and split policy, so a difference is the fold's
-        // row mapping or its raised split count.
+        // The unfolded arm runs the same kernel without the fold. The row mapping alone moves no
+        // bits, so the two outputs differ only where their split boundaries do.
         let plain_be = be_with(|v| {
             v.tune.pin("attn_flash.gqa_fold", "false");
             v.tune.pin("attn_flash.row_own", "true");
@@ -17279,23 +17280,55 @@ mod tests {
                 panic!("{NAME}: q={q_len} kv={kv_len} nh={nh} nkv={nkv} takes no fold plan")
             });
             let label = format!("{NAME} q={q_len} kv={kv_len} nh={nh} nkv={nkv} bm={fold_bm}");
-            let got = run(&be, fold_splits as usize);
+            // The fold must actually have run: the partial dispatched is the folded build at
+            // the plan's tile, over one workgroup a (query tile, KV head) and the plan's splits.
+            // The outputs alone cannot show it: where the unfolded build happens to resolve the
+            // same split boundaries, the two compute every row in the same order.
+            let (got, grids) =
+                crate::recorder::capture_test_grids(|| run(&be, fold_splits as usize));
+            let (fold_name, _) = crate::gemm::attn_flash_own_fold_spv(fold_bm);
+            let fold_wg = (q_len as u32).div_ceil(fold_bm / (nh / nkv) as u32) * nkv as u32;
+            let partials: Vec<_> = grids
+                .iter()
+                .filter(|(k, _)| *k != "attn_flash_combine")
+                .collect();
+            assert_eq!(
+                partials,
+                [&(fold_name, [fold_wg, fold_splits, 1])],
+                "{label}: the folded partial did not run"
+            );
             let folded = &got[..q_len * nh * hd];
             let (compared, _) = finite_rows_match(&label, folded, &want, hd, nh, 5e-3, |_| false);
             assert_eq!(compared, q_len * nh, "{label}: a reference row was skipped");
-            // The fold must actually have run: the unfolded build's output differs (different
-            // split boundaries alone change the last bits).
-            let plain = run(&plain_be, 8);
+            // The scratch is sized for the unfolded ceiling; the split count is what the plain
+            // policy resolves, read off the dispatched grid.
+            let (plain, plain_grids) = crate::recorder::capture_test_grids(|| {
+                run(&plain_be, crate::tuning::ATTN_PREFILL_MAX_SPLITS as usize)
+            });
+            let plain_parts: Vec<_> = plain_grids
+                .iter()
+                .filter(|(k, _)| *k != "attn_flash_combine")
+                .collect();
+            let [&(plain_name, [_, plain_splits, _])] = plain_parts[..] else {
+                panic!("{label}: the unfolded arm ran {plain_parts:?}");
+            };
+            assert!(
+                plain_name.starts_with("attn_flash_own") && !plain_name.contains("fold"),
+                "{label}: the unfolded arm ran {plain_name}"
+            );
             let plain = &plain[..q_len * nh * hd];
             let max_delta = folded
                 .iter()
                 .zip(plain)
                 .map(|(a, b)| (a - b).abs())
-                .fold(0f32, f32::max);
-            assert!(
-                max_delta > 0.0,
-                "{label}: folded and unfolded outputs are bit-identical; the fold did not run"
-            );
+                .fold(0f32, infr_testkit::nan_max);
+            if plain_splits == fold_splits {
+                assert_eq!(
+                    max_delta, 0.0,
+                    "{label}: both arms ran {fold_splits} splits, so the outputs must match bit \
+                     for bit"
+                );
+            }
             // KL between the per-(row, head) softmaxes of the two output vectors, as a second
             // view of how far the fold's bits moved (the kernel's own accuracy check above is
             // against the CPU).
@@ -17306,8 +17339,8 @@ mod tests {
                 max_kl = max_kl.max(kl);
             }
             println!(
-                "{label}: splits={fold_splits} max_err={:e} max|Δ| unfolded={max_delta:e} \
-                 max KL={max_kl:e}",
+                "{label}: splits={fold_splits} unfolded splits={plain_splits} max_err={:e} \
+                 max|Δ| unfolded={max_delta:e} max KL={max_kl:e}",
                 folded
                     .iter()
                     .zip(&want)

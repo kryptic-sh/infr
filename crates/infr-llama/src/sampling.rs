@@ -774,7 +774,10 @@ fn truncated_softmax(
 ) -> (Vec<usize>, Vec<f32>) {
     let n = logits.len();
     let temp = if temp > 0.0 { temp } else { 1.0 };
-    let min_logit = |maxl: f32| (min_p > 0.0).then(|| maxl + math::ln(min_p));
+    // Capped at the top logit, so a `min_p` above 1 (the server refuses one, a library caller need
+    // not) still keeps the top token instead of leaving no candidates. At `min_p <= 1` the cap
+    // changes nothing.
+    let min_logit = |maxl: f32| (min_p > 0.0).then(|| (maxl + math::ln(min_p)).min(maxl));
     let k = if top_k == 0 { n } else { top_k.min(n) };
     if k < n {
         // Bounded top-k: partition to the top k, then sort only those k (cheap). `total_cmp`, not
@@ -1677,12 +1680,36 @@ mod tests {
             .map(|&(i, _)| i)
             .collect();
         assert_eq!(only, [4]);
+        for min_p in [1.5, 1e30, f32::INFINITY] {
+            for (temp, top_k, top_p) in [(1.0, 0, 1.0), (1.0, 0, 0.999), (1.0, 4, 1.0)] {
+                let ids: Vec<u32> = min_p_support(temp, top_k, top_p, min_p)
+                    .iter()
+                    .map(|&(i, _)| i)
+                    .collect();
+                assert_eq!(ids, [4], "min_p {min_p} top_k {top_k} top_p {top_p}");
+            }
+        }
         // The shorter of the two prefixes wins: top_p 0.5 at temperature 1 is already {4, 5}.
         let both: Vec<u32> = min_p_support(1.0, 0, 0.5, 0.3)
             .iter()
             .map(|&(i, _)| i)
             .collect();
         assert_eq!(both, [4, 5]);
+    }
+
+    /// **A `min_p` above 1 still draws the top token**: `RequestSampling` is public, so the library
+    /// must not index an empty support (`top_k` 0 with `top_p` 1 takes the index-order path).
+    #[test]
+    fn a_min_p_above_one_samples_the_top_token() {
+        for min_p in [1.5, f32::INFINITY] {
+            let s = Sampler {
+                temp: 1.0,
+                top_k: 0,
+                top_p: 1.0,
+                min_p,
+            };
+            assert_eq!(sample_logits(&MIN_P_ROW, s, &mut 1), 4, "min_p {min_p}");
+        }
     }
 
     /// A `min_p` that cuts no token leaves every path's support and probabilities bit-identical

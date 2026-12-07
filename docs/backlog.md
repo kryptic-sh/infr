@@ -17292,33 +17292,19 @@ neither panic nor return a NaN id.
 `dg_eb_sample.comp`, `argmax_prob.comp`, `/v1/completions` beyond its field
 list.
 
-### B-SAMPLE-SMALL-NITS — edge inputs, unchecked CLI values and stale parity comments (2026-12-07)
+### B-SAMPLE-RANGE-CHECKS — CLI, environment and config sampling values are not range-checked (2026-12-07)
 
-- **`min_p` above 1 can panic through the library:** `truncated_softmax`'s
-  index-order branch has no keep-the-top-token floor (the other paths do), so
-  `min_p` 1.5 or infinity with `top_k` 0 and `top_p` 1 leaves no candidates and
-  `sample_logits` indexes an empty list. The server refuses `min_p` above 1, but
-  `RequestSampling` is public; the test comment "the top token is kept at any
-  min_p" only tests 1.0.
-- **CLI, environment and config sampling values are not range-checked,** while
-  the server checks them (only `repeat_penalty` lacks an upper bound):
-  `--temp nan` fails both the greedy and the sampled gate tests,
-  `truncated_softmax` clamps it to 1.0, and the run samples at temperature 1
-  with no error; `--top-p nan` never cuts, and with `top_k` 0 takes the slow
-  path every token (with `top_k` 2 to 64 it goes to the GPU sampler, whose NaN
-  handling was not read).
-- **Stale parity comments:** `sample_topk.comp` says the host's unstable sort
-  leaves tie order open (the host breaks ties by index now); the `Op::Sample`
-  doc and the shader header say the same `u` picks the same token, but the
-  shader's `exp` and the host's `math::exp` can differ near a CDF boundary (the
-  README's wording, that a sampled request draws from the same distribution but
-  may not reproduce the tokens a seed gives, is the accurate one);
-  `crates/infr-vulkan/tests/sample_topk.rs`'s `host_sample` says to keep the two
-  in sync but still uses `partial_cmp`, the platform `exp` and no index
-  tie-break; Metal's `sample_f32_impl` reduction has no index tie-break and
-  calls ties unspecified: the tie-break `B-DECISIONS-2026-11-25` item 6 required
-  of `sample_topk` was not carried over to Metal (it runs only for vocabularies
-  of 8192 or fewer).
+The server range-checks sampling values (only `repeat_penalty` lacks an upper
+bound), but the CLI flags, `INFR_*` variables and config file do not:
+`--temp nan` fails both the greedy and the sampled gate tests,
+`truncated_softmax` clamps it to 1.0, and the run samples at temperature 1 with
+no error; `--top-p nan` never cuts, and with `top_k` 0 takes the slow path every
+token (with `top_k` 2 to 64 it goes to the GPU sampler, whose NaN handling was
+not read).
+
+Fix: validate in `infr-core`'s `SamplingCfg` loading (agreed with the
+orchestrator), after the YaRN config change lands; the orchestrator sequences
+it.
 
 Verified by reading each site.
 

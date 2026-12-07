@@ -1,6 +1,8 @@
 #version 460
 // GPU stochastic sampling over VOCAB-scale logits (Op::Sample): temperature + top-k + top-p,
-// matching the host `sample_logits` given the same uniform draw `u`. Two stages so the vocab scan
+// drawing from the same distribution as the host `sample_logits` (this shader's `exp` is not the
+// host's `math::exp`, so a `u` near a CDF boundary can land on a neighbouring token: a seed need
+// not reproduce the host's tokens). Two stages so the vocab scan
 // parallelizes across the GPU (the single-workgroup `moe_sample` re-reads all n logits 9 times on
 // 1 of 48 WGPs — fine for n = n_expert, ruinous for n = 262k; same lesson as argmax.comp):
 //   stage 1 (no define): 256 workgroups; each radix-selects the top-k of its contiguous slice and
@@ -190,9 +192,9 @@ void main() {
 
 #ifdef PASS2
     // Phase C (single lane): sort the ≤k candidates descending, softmax+temp, nucleus cutoff,
-    // inverse-CDF sample with the buffered uniform — identical order of operations to the host
-    // `sample_logits`, so the same `u` picks the same token (exact ties rank lowest index first
-    // here; the host's unstable sort leaves their order open).
+    // inverse-CDF sample with the buffered uniform — the same order of operations and ranking as
+    // the host `sample_logits` (exact ties rank lowest index first, as the host's index tie-break
+    // does), up to the `exp` difference noted in the header.
     if (tid == 0u) {
         sort_gathered(m);
         float maxl = gval[0];

@@ -125,6 +125,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A `min_p` above 1 no longer panics the sampler.** With `top_k` 0 and `top_p`
+  1, `infr_llama::sampling::RequestSampling { min_p: 1.5, .. }` (or infinity)
+  left no candidates and the draw indexed an empty list; the top token is now
+  kept, as on the other paths. The server already refused such a value.
+- **Metal's `sample_f32` breaks exact logit ties by the lower token index**, as
+  the host sampler and the Vulkan `sample_topk` do, rather than leaving the
+  order open.
+
 - **Logprob bytes of a byte-level vocabulary's literal `<0xXX>` piece.** A
   GPT-2-style vocabulary holding a token spelled `<0x41>` reported one byte
   (`0x41`) for it; it now reports the six bytes of its text. Only

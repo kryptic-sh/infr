@@ -430,9 +430,11 @@ kernel void argmax_f32_stage2(device const float* values [[buffer(0)]],
 }
 
 // GPU stochastic sampling over VOCAB-scale logits (Op::Sample): temperature + top-k + top-p,
-// IDENTICAL order of operations to the host `sample_logits` (infr-cpu's Op::Sample arm) given the
-// same uniform draw `u`, so the same `u` picks the same token (modulo exact-tie order — ties are
-// legitimately unspecified, same caveat as the Vulkan sample_topk.comp reference).
+// the same order of operations as the host `sample_logits` (infr-cpu's Op::Sample arm), and the
+// same ranking: descending by logit, exact ties to the lower token index. A sampled request
+// draws from the same distribution as the host, but the shader's `exp` is not the host's
+// `math::exp`, so a `u` near a CDF boundary can land on a neighbouring token: a seed need not
+// reproduce the host's tokens.
 //
 // Correctness-first single-threadgroup version (this is the reference backend): `top_k` (bounded
 // 2..=64 by the caller) selection is done via `top_k` sequential parallel-max reductions (each an
@@ -502,9 +504,13 @@ inline void sample_f32_impl(device const float* logits,
         sidx[t] = bi;
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint s = 128u; s > 0u; s /= 2u) {
-            if (t < s && sval[t + s] > sval[t]) {
-                sval[t] = sval[t + s];
-                sidx[t] = sidx[t + s];
+            if (t < s) {
+                float v = sval[t + s];
+                uint i = sidx[t + s];
+                if (v > sval[t] || (v == sval[t] && i < sidx[t])) {
+                    sval[t] = v;
+                    sidx[t] = i;
+                }
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }

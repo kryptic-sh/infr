@@ -16848,6 +16848,70 @@ it. The module doc cites a DiffusionGemma shim outside the repo and a
 `docs/plan.md` "DiffusionGemma spec" that does not exist, so that format cannot
 be checked in-repo. Verified by reading both parsers.
 
+**Fix design (2026-12-07, read only, not built),** against
+`ref/llama.cpp/common/parsers/gemma4.cpp` (a string is delimiter, `until`
+delimiter, delimiter; keys may be delimited, quoted without escapes, or bare;
+the block is `call:` name, arguments, `<tool_call|>`, with strings consumed
+whole) and `common/chat-peg-parser.cpp`'s `gemma4_to_json` (string content
+escaped as a literal; the closing quote added only for a partial node, so a
+final parse needs the closing delimiter).
+
+- **`parse_value`:** a new value arm before the quote arm: at `<|"|>`, the
+  content up to the next `<|"|>` is the string, raw; no closing delimiter is
+  `None` (the call is dropped). The arm advances at least both delimiters or
+  returns `None`, keeping the terminate-or-`None` property its doc relies on. In
+  the object arm's key scan, a delimited key is read raw up to its closer
+  (unterminated: `None`) and used untrimmed. The JSON-quoted arm stays, as
+  leniency for JSON-style output (llama.cpp has none; owner's call).
+- **`parse_tool_calls_traced`:** drop the `<|"|>`-to-`"` replacement. The block
+  end becomes a shared `pipe_block_end(text, body_start)`: the first
+  `<tool_call|>` outside a delimited string, falling back to the first plain one
+  if a delimiter is never closed, so one missing delimiter makes that block no
+  call (shown as content, B90's rule) and later calls still fire. This also
+  fixes the `<tool_call|>`-inside-a-string nit. `ChatStream` holds a pipe call
+  to the end and settles it with the same parser, so streamed output follows;
+  B-CHAT-THINK-IN-TOOL-ARGS' incremental `PipeEnd` must use the same rule (a
+  test that the two agree).
+- **Precondition, checked 2026-12-07: holds.** The markers reach `ChatStream` as
+  text. Read from `ggml-org/gemma-4-E2B-it-GGUF`'s `gemma-4-E2B-it-Q4_0.gguf`
+  metadata (`tokenizer.ggml.token_type`, header fetched by a range request,
+  nothing run): `<|"|>` (id 52), `<|tool_call>` (48), `<tool_call|>` (49),
+  `<|tool_response>`, `<tool_response|>`, `<|channel>` and `<channel|>` are all
+  type 4, USER_DEFINED; `<|tool>`, `<tool|>`, `<|think|>`, `<eos>` and `<bos>`
+  are type 3, CONTROL. `register_token_types` in `infr-llama/src/tokenizer.rs`
+  registers type 4 as normal added tokens and only types 2 and 3 as special, and
+  only special tokens are dropped by `decode(.., skip_special=true)`; so the
+  stream sees the call markers and the string delimiter, and `token_is_hidden`
+  is false for them. llama.cpp's `preserved_tokens` listing is about its
+  grammar, not about the token type.
+- **Tests that change:** `parse_tool_calls_translates_json_escapes` keeps
+  backslashes literally and is renamed; `parse_tool_calls_surrogate_pair_escape`
+  feeds a literal emoji, not an escape, so it passes unchanged but does not test
+  its name: point it at the kept JSON-quoted arm (`"\uD83D\uDE00"`, still
+  decoded) rather than renaming it. Unchanged: the bash, multi-arg, nested,
+  valueless-entry, multibyte-key, key-scan and quoted-key tests, and the stream
+  tests using `<|"|>`. Extend `delimiter_soup_always_terminates` with an
+  alphabet holding `<|"|>` as one symbol.
+- **Tests that fail without it (unit; no CI model speaks Gemma 4's dialect — the
+  CPU-goldens set is gemma-3-1b, Qwen3-0.6B and Qwen3.5-0.8B):**
+  `a_gemma_string_holds_quotes_and_backslashes_raw` (`echo "hi" > C:\new`
+  intact); `a_delimited_key_is_read_raw`;
+  `tool_call_close_inside_a_gemma_string_does_not_end_the_call`;
+  `an_unterminated_gemma_string_is_no_call_and_later_calls_fire`; a `stream.rs`
+  pipe call with `"` and `<tool_call|>` in a string, at every split. A manual
+  run on a Gemma 4 GGUF would answer the precondition and show a real call.
+- **Files:** `tools.rs` (`parse_value` and its doc, `parse_tool_calls` doc, the
+  module doc's missing references replaced with the llama.cpp file, the stale
+  comment in `parse_tool_calls_bash_single_arg`), `lib.rs` (entry-point doc),
+  `infr-engine/src/lib.rs` (its module doc cites the same missing shim),
+  `stream.rs` tests. `CHANGELOG.md` `Fixed`, saying backslash sequences in these
+  strings are no longer decoded and an unterminated string makes no call. No API
+  change.
+- **Calls:** keep the JSON-quoted arm (recommended); the plain-closer fallback
+  rather than llama.cpp's no-parse (recommended, so later calls survive);
+  whether the DiffusionGemma format the old doc pointed to shares the rule
+  (cannot be checked in-repo).
+
 ### B-CHAT-THINK-IN-TOOL-ARGS — a `<think>` inside a tool-call argument splits the reply (2026-12-07)
 
 `ChatStream::emit_with` takes the first `<think>` anywhere in the reply as the
@@ -16871,6 +16935,86 @@ suppress the real block
 inside a held stretch goes out where it sits" still holds between calls. Test
 with exactly this reply, streamed at every chunk split.
 
+**Fix design (2026-12-07, read only, not built).** Two places, one rule: a
+`<think>` inside a tool-call block that closes is argument text, not an opener;
+a block that never closes is judged as today, at the final flush.
+
+- **`emit_with`:** replace `cur_think_open.find` with a gated `think_opener()`,
+  used only before the first accepted `<think>` (with tools off it is today's
+  search). New state on `ChatStream`: the latched opener `think_at`, a
+  `gate_from` offset, an open block `gate_block` (Hermes or pipe, with where it
+  opened), and cursors of its own for `<tool_call>`, `<|tool_call>` and their
+  closers. Own cursors, because `Cursor::find_from` returns any cached hit at or
+  after its start, so moving `cur_tool` / `cur_pipe` forward would make
+  `tool_open_at(0, ..)` (also the lead's `stop`) return a later opener and
+  `emit_content(0)` stream past the first one. The loop: a leading `{` (at
+  `gate_from == 0`) gates the whole first object, call or not, until `BareJson`
+  (gaining an `end` offset) sees it close; an open block waits for its closer
+  (`</tool_call>`, or `<tool_call|>` outside a `<|"|>` string), then `gate_from`
+  moves past it; otherwise the earliest of `<think>` and the tool openers from
+  `gate_from` decides, a `<think>` first being latched. On the final flush, if a
+  block (or the leading object) is still open, the gate gives way: the first
+  `<think>` after its opener is taken as today. For a pipe block, `PipeEnd`
+  first applies `pipe_block_end`'s fallback at the final flush (a block with an
+  unclosed `<|"|>` ends at the first plain `<tool_call|>`), so a `<think>`
+  before that closer counts as inside the block and one after it as after, and
+  `emit_with`, `reasoning_spans` and the parser agree; the agreement test
+  includes an unclosed-delimiter block followed by a `<think>`. Nothing is lost
+  by waiting, because the stream already holds everything from a tool opener on,
+  so the reasoning comes out at `finish`, in the same order. Chunk safety: a
+  complete `<think>` at `p` means every byte before `p` has arrived; the openers
+  and `<think>` cannot overlap; the cursors' overlap catches a closer split
+  across pushes; a rejected `<think>` is never reconsidered while its block can
+  still close; every cursor only moves forward, so the work stays linear. The
+  pipe closer scan is string-aware (`PipeEnd`, toggling on `<|"|>`, advancing
+  only while a full closer's length remains, scanning to the end on the final
+  flush), sharing its rule with B-CHAT-GEMMA4-STRING-ESCAPES' `pipe_block_end`.
+- **`reasoning_spans`:** the same rule for held stretches (always content): in
+  its text state skip a leading JSON object that closes (string-aware brace
+  scan, as `BareJson`) and jump from a tool opener to its closer; only then does
+  a `<think>` open reasoning. An object or block with no closer falls back to
+  today's split from its opener.
+- **Kept, by the fallback:** the pinned tests with an unclosed block before real
+  reasoning, `a_held_lead_in_that_is_no_call_is_emitted_in_order` (its second
+  case), `a_held_lead_in_arrives_before_the_reasoning_after_it` and
+  `a_reply_with_no_parsed_call_is_byte_identical` (its third case), pass
+  unchanged; so do `tool_marker_in_reasoning_does_not_hide_the_real_call`
+  (openers inside reasoning come after the latch), the B90 held-stretch tests
+  (`a_held_stretch_settles_in_textual_order`,
+  `reasoning_after_a_held_call_is_not_content`, the gap tests) and
+  `a_leading_json_answer_streams_before_finish` (`emit_content` already holds an
+  open object). The Trace/Origins machinery is untouched. The cost: a `<think>`
+  inside a call cut off before its closer (by `max_tokens`) still becomes
+  reasoning, as today; that call could not fire anyway. The alternative, letting
+  the gate hold to the end, flips the three pinned tests and reverses B90 for an
+  unclosed block; not recommended. The B90 note that the "lead-in first seen
+  during the final flush" path cannot be produced is no longer true: the
+  fallback produces it, so it gets its test here.
+- **Tests that fail without it (unit tests: no model can be made to write a
+  `<think>` inside a JSON argument honestly):**
+  `a_think_inside_tool_call_arguments_stays_in_the_call`
+  (`<tool_call>{"name":"write_file","arguments":{"content":"<think>x</think>"}}</tool_call>`,
+  fed whole, char by char and at every two-piece split, with and without
+  logprobs: one call with `{"content":"<think>x</think>"}`, no reasoning, no
+  content), the same after a real `<think>plan</think>`, and the pipe form; a
+  test of the fallback (the same call cut before `</tool_call>`: today's split);
+  the reply added to `output_does_not_depend_on_chunking`;
+  `reasoning_spans_skip_think_inside_tool_blocks`; an adapter test through
+  `run_chat` with a `ScriptBackend` reply (one `ToolCall`, no `Reasoning`).
+- **Files:** `stream.rs` (and its `ChatStream`, `settle_held` and
+  `reasoning_spans` docs), `main.rs` tests, B90's final-flush note.
+  `CHANGELOG.md` `Fixed`: a `<think>` inside a tool call's arguments no longer
+  splits the reply; the call fires with its text intact. No API change.
+- **Calls and sequencing:** gating the whole leading JSON object even when it is
+  not a call is recommended (simpler and chunking-independent; with tools off
+  the gate is off, so it does not touch `ConstrainedReply`'s no-tools case).
+  Land B-CHAT-BARE-JSON-HIJACK's schema slice first: both rewrite `BareJson` and
+  every `ChatStream::new` test, and this slice's tests then declare their tools.
+  Land B-CHAT-GEMMA4-STRING-ESCAPES before this one so the pipe closer rule is
+  shared, or land this with a plain `<tool_call|>` closer and switch it then.
+  `split_think` / `split_reasoning` stay ungated (they parse no calls;
+  B-CHAT-SPLIT-REASONING-CHANNEL-ANYWHERE replaces them).
+
 ### B-CHAT-BARE-JSON-HIJACK — any one-object JSON reply with a `name` is a tool call (2026-12-07)
 
 `parse_any_tool_calls_traced` falls back to `parse_bare_json_call` for every
@@ -16886,6 +17030,90 @@ only when the name is one of the request's tools; the second needs the tool
 names passed into the parser (which B-CHAT-XML-PARAM-COERCION needs too).
 Verified by reading.
 
+**Fix design, with B-CHAT-XML-PARAM-COERCION as one slice (2026-12-07, read
+only, not built).** Pass the request's tool schemas into parsing.
+
+- **Type:** `infr_chat::ToolSchemas` (new module `tool_schemas.rs`, re-exported
+  by `infr_engine`): tool name to parameter name to a small `ParamTypes` bit set
+  (string, number, integer, boolean, null, object, array). Built once per
+  request by `ToolSchemas::from_tools(tools)`, reading
+  `function.parameters.properties` the way llama.cpp's `common/json-schema.cpp`
+  `value_types_impl` does: `type` as a string or an array, `const`/`enum` by
+  their values' types, `anyOf`/`oneOf` as a union, `allOf` as an intersection,
+  no `type` classified by structural keywords (properties, items, string
+  keywords, else any), local `$ref` into `$defs`/`definitions` resolved with a
+  visited set and a depth cap.
+- **Where built:** `prepare` in `infr-cli/src/main.rs`, as
+  `tool_parsing_allowed(..).then(|| ToolSchemas::from_tools(tools))`;
+  `Plan::Free { tools: bool }` and `Plan::Json { calls: bool }` become
+  `Option<ToolSchemas>` (`None` = no tool parsing). `Plan::ForcedTool` is
+  unchanged: its grammar already pins names and schemas.
+- **API (Breaking):** `ChatStream::new(allow_tools: bool)` becomes
+  `ChatStream::new(tools: Option<ToolSchemas>)`; `parse_any_tool_calls` and
+  `parse_hermes_tool_calls` take `&ToolSchemas`; the private chain
+  (`parse_any_tool_calls_traced`, `parse_hermes_tool_calls_traced`,
+  `parse_hermes_body`, `parse_xml_function_body`, `parse_bare_json_call`,
+  `BareJson::open`, `bare_json_open`, `settle_held`) threads it. The pipe
+  dialect is unchanged (Gemma's syntax types its own values).
+- **Call sites:** in `main.rs`, `ThinkRender::new` (`ChatStream::new(None)`),
+  `prepare`, `run_prepared`'s `Plan::Free` and `Plan::Json` arms,
+  `ConstrainedReply` (holds the schemas, passes them to
+  `parse_hermes_tool_calls` in `finish`), and the tests using `route_reply`,
+  `Plan::Free { tools: true }` and
+  `response_format_and_tools_combine_as_openai_does`'s
+  `Plan::Json { calls: .. }` matches; `prepare`'s `tools.filter(|_| calls)` into
+  `response_constraint` becomes `.is_some()`; in `stream.rs`, the internal calls
+  above and every test's `ChatStream::new` (a `test_schemas()` helper declaring
+  the tools they use); in `tools.rs`, the tests of `parse_any_tool_calls` and
+  `parse_hermes_tool_calls`; in `infr-llama/src/grammar.rs`, the test
+  `real_reply_is_grammar_valid_and_complete_when_it_stops`. `strip_think` in
+  `chat/mod.rs` parses no calls.
+- **No schema known:** keep today. The `infr run` REPL already streams with
+  tools off and stores history through `split_reasoning`; `/v1/completions`
+  (`run_completion`) never builds a `ChatStream`; `tool_choice: "none"` or no
+  tools is `None`. A library caller passing an empty `ToolSchemas` still gets
+  the marked dialects and today's XML coercion, but never a bare-JSON call,
+  deliberately: a markerless call can only be recognised against a declared
+  name, and a permissive mode would be the defect again. `prepare` gives an
+  empty set only for a tools array whose entries carry no `function.name`, which
+  is harmless. A tool with no `parameters` is recorded as a name with an empty
+  parameter map, so a no-argument tool can still be a bare-JSON call.
+- **Bare-JSON rule:** a call only when `name` is a declared tool. Streaming
+  follows: `BareJson` holds the leading object until it closes, then streams it
+  as content. A template-dialect gate is not possible today (nothing in the
+  workspace derives a tool dialect from the template; it would take a renderer
+  probe like llama.cpp's `chat-diff-analyzer.cpp`): recommended later, since the
+  name check closes the reported case. What remains is a JSON answer whose
+  `name` equals an offered tool.
+
+- **Tests that fail without it:**
+  `a_bare_json_object_naming_no_declared_tool_is_not_a_call` (`tools.rs`) and
+  `a_json_answer_with_a_name_field_streams_as_content` (`stream.rs`, whole and
+  char by char); an adapter test through `run_chat` with a `ScriptBackend` reply
+  `{"name": "Alice", "age": 30}` and `get_weather` declared (one `Content`, no
+  `ToolCall`, `Finish::Stop`). Real model: Qwen3-0.6B, cached in CI's
+  CPU-goldens job and loaded as
+  `completions_route_matches_the_engine_on_a_real_model` does
+  (`cached_qwen3_0_6b`, CPU, greedy, thinking off through config:
+  `resolve_cfg(&[("INFR_NO_THINK", "1"), ..])`, since the server has no
+  per-request toggle), asked to reply with exactly that JSON with `get_weather`
+  offered: no `tool_calls`, content parses with `name` "Alice". The author
+  confirms once that it fails without the fix, and adds it to the Linux job's
+  `--exact` list in `ci.yml` (renaming that step and its comment, which say "the
+  completions route"), or it only ever skips; the Windows/macOS step's own
+  filter and its "2 tests run" count are left alone on purpose.
+- **Files:** `infr-chat` (`tool_schemas.rs`, `lib.rs`, `tools.rs`, `stream.rs`),
+  `infr-engine/src/lib.rs` (re-export), `infr-cli/src/main.rs`, the `grammar.rs`
+  test, `.github/workflows/ci.yml` (the test list), README server section (a
+  markerless call counts only with a declared name; XML parameters are typed by
+  the schema), code docs (`parse_any_tool_calls`, `parse_bare_json_call`,
+  `parse_hermes_tool_calls`, `ChatStream`, `tool_open_at`, `bare_json_open`,
+  `Plan`, `ConstrainedReply`). `CHANGELOG.md`: `Breaking` (the signatures),
+  `Added` (`ToolSchemas`), `Fixed` (both bugs).
+- **Owner's calls:** the dialect gate now or later (later recommended); whether
+  marked calls with an undeclared name are refused too, as llama.cpp's grammar
+  does (not in this slice recommended: it changes what clients see).
+
 ### B-CHAT-XML-PARAM-COERCION — XML parameters are JSON-coerced whatever their declared type (2026-12-07)
 
 `parse_xml_function_body` parses every `<parameter=…>` value as JSON when it
@@ -16897,6 +17125,43 @@ a `string`, and parses JSON only otherwise. infr's parser has no access to the
 schemas. Fix: pass the request's tool schemas into parsing and coerce by
 declared type, falling back to today's rule for undeclared parameters; fix the
 doc. Verified by reading both.
+
+**Fix design (2026-12-07, read only, not built):** lands with
+B-CHAT-BARE-JSON-HIJACK, whose design carries `ToolSchemas` in. A
+`coerce_xml_value(raw, types)` replaces the blanket JSON parse in
+`parse_xml_function_body`, following `common/parsers/qwen3-coder.cpp` (types
+from the schema's `value_types()`; string-only parameters taken raw up to
+`\n</parameter>\n` and mapped as literal strings, `chat-peg-parser.cpp`'s
+"always treat as literal string value"; string mixed with other types tries only
+the declared non-string alternatives, else the raw string):
+
+- tool or parameter not declared (or an empty type set, from a `$ref` cycle):
+  today's rule, JSON if it parses, else the trimmed string (llama.cpp's grammar
+  refuses undeclared parameters; staying lenient is the choice here);
+- string only: the literal string, never parsed;
+- no string: JSON-parse, falling back to the string (llama.cpp would fail the
+  call; a deliberate leniency). llama.cpp also normalises single-quoted,
+  Python-style containers to JSON first (`normalize_container_value` in
+  `chat-peg-parser.cpp`); not matched here, a further deliberate difference;
+- string plus others (a type array, `anyOf` with `null`, no `type` at all):
+  JSON-parse and keep the value only if its kind is declared (an integer counts
+  as a number; integer needs an integral number), else the literal string.
+
+The literal for a string value should strip one framing newline at each end
+rather than `.trim()`, so indentation and trailing blank lines in `write_file`
+content survive (owner's call: here or with B-CHAT-XML-PARAM-TRUNCATION). Fix
+the `parse_xml_function_body` doc, which claims today's rule matches llama.cpp.
+
+- **Tests that fail without it:** `xml_string_parameters_stay_literal`
+  (`write_file` with `path` and `content` strings and `n` an integer; values
+  `true`, `{"a": 1}`, `123` come back as `"true"`, the JSON text, and 123);
+  `xml_union_types_coerce_only_to_declared_types`;
+  `xml_undeclared_parameter_keeps_json_coercion` (guards the fallback); reader
+  tests for `$ref`, a cycle, `allOf`, `enum`/`const`, no `type`. A real-model
+  test on Qwen3.5-0.8B (cached in CI, XML dialect) asking for a `write_file`
+  call with content `123` is plausible but not certain to be emitted; optional,
+  with a precondition assert that fails rather than skips (owner's call on CI
+  time). The unit tests are the fail-without-fix evidence.
 
 ### B-CHAT-HERMES-PARAMETERS-KEY — a Hermes call with `parameters` loses its arguments (2026-12-07)
 
@@ -16944,11 +17209,51 @@ tags" loses the quoted middle to `reasoning_content`; with only the opener it
 loses the rest of the answer. Verified in `emit_with`: `cur_think_open.find`
 matches anywhere, and with no closer the region runs to the end. llama.cpp's
 `common/parsers/qwen3-coder.cpp` takes reasoning only as an optional `<think>`
-block right after the generation prompt (other parsers not checked). Fix
-options: honour a late opener only when thinking is on for the request (needs a
-thinking flag passed to `ChatStream::new`, which takes only `allow_tools`), or
-only at the head; either changes `reasoning_spans` and `split_think` too. Needs
-a decision against B90's.
+block right after the generation prompt (other parsers not checked).
+
+**Decided 2026-12-07 (orchestrator): option 3.** The options as weighed:
+Background: `0173717d` did not add late-`<think>` recognition, it fixed the text
+before a late opener being dropped; recognising an opener anywhere is older (per
+that commit's message). Pinned by `content_before_a_late_think_is_streamed`
+("Sure, let me check. " then a reasoning block). What each option does to the
+two failure cases, a model that writes a preamble before reasoning (A) and prose
+that quotes the tag (B):
+
+1. **Keep it (today).** A: the preamble streams as content and the reasoning is
+   routed, as pinned. B: content is silently moved to `reasoning_content` (a
+   client that hides reasoning never shows it). Cost: none.
+2. **Head only** (after leading whitespace), as llama.cpp's
+   `common/parsers/qwen3-coder.cpp` does (other llama.cpp parsers not checked).
+   A: the reasoning shows in content with its tags: visible, nothing lost. B:
+   fixed. Cost: `emit_with`, `reasoning_spans` and `split_think` change; the
+   whole `lead` machinery becomes dead code to delete; and many pinned tests
+   flip: `content_before_a_late_think_is_streamed`,
+   `a_held_lead_in_that_is_no_call_is_emitted_in_order` (both cases),
+   `a_held_lead_in_arrives_before_the_reasoning_after_it`,
+   `a_group_past_a_settled_stretch_keeps_its_entry`,
+   `a_cut_gap_is_judged_against_the_shown_text`,
+   `a_lead_in_keeps_the_space_before_later_content`,
+   `a_reply_with_no_parsed_call_is_byte_identical` (two cases) and several
+   `output_does_not_depend_on_chunking` replies.
+3. **Late opener only when thinking is on for the request.** `ChatStream::new`
+   gains a thinking flag, set from the configured setting the render follows
+   (`thinking_enabled`, i.e. `sampling.no_think`; the server has no per-request
+   toggle), and every caller passes it. Thinking off, which is where a prefilled
+   empty block makes any later `<think>` certainly prose: B fixed, and A cannot
+   arise for templates that honour `enable_thinking`. Thinking on: as today, B
+   still possible. Cost: the flag through every `ChatStream::new` caller, plus
+   `reasoning_spans` and `split_think`; `split_think` and `split_reasoning` are
+   public (re-exported by `infr_engine`), so passing them the flag is a
+   `Breaking` entry. No pinned test flips if the existing tests pass thinking on
+   (today's behaviour).
+
+**Option 3 chosen:** It fixes the case with no ambiguity (a request that asked
+for no reasoning should never have content moved into reasoning) and keeps the
+pinned preamble behaviour for thinking models, where a mid-reply `<think>` is
+more often real. 2 is simpler to state and never loses content, but turns a
+preamble model's reasoning into visible tagged content on every reply. Neither
+the preamble nor the prose case has been seen in real model output here; both
+are constructed.
 
 ### B-GRAMMAR-STUCK-REPORTED-AS-STOP — a stuck grammar ends as a normal stop (2026-12-07)
 

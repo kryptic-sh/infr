@@ -569,6 +569,13 @@ impl ParallelSeam {
             constraint,
             Some(req),
         )?;
+        crate::finish_stream(
+            self.model.tokenizer(),
+            &acc,
+            &mut printed,
+            crate::tail_flush(Some(req)),
+            &mut on_piece,
+        );
         stats.ctx_full = crate::ran_out_of_context(max_new, budget, &stats);
         Ok(stats)
     }

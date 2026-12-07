@@ -223,6 +223,11 @@ A forced `tool_choice` (`"required"` or a named function) that runs out of
 and no `tool_calls`, so read `finish_reason` before trusting that a call came
 back.
 
+A reply that ends inside a multi-byte character, cut off by `max_tokens` after
+the first bytes of one, returns those bytes as U+FFFD when it is not streamed,
+as llama.cpp's server does, and drops them when it is streamed. With `logprobs`,
+the tokens that made them are in the non-streamed reply's entries.
+
 `logprobs` and `top_logprobs` work on both `/v1/chat/completions` and
 `/v1/completions`. `logprobs: true` returns each returned token's log
 probability and, up to `top_logprobs` (20 when absent, none at `0`), its most

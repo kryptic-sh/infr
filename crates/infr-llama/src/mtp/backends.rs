@@ -77,15 +77,22 @@ use super::{
 /// scraper: this function is now a thin wrapper that drops the timing half of that return, so
 /// `run`/`serve` (which only want [`crate::GenStats`]) and `bench`/`compare` (which want both)
 /// share one implementation.
+///
+/// `flush_tail` (on every driver here) emits the incomplete UTF-8 tail the stream still holds at
+/// the end, as U+FFFD, where a non-streamed reply wants it; these take no request to carry it, so
+/// a caller with one passes whether its request asked for the flush
+/// ([`RequestCtx::flushes_tail`](crate::sampling::RequestCtx::flushes_tail)).
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub fn generate_mtp_spec_vulkan(
     model: &crate::SeamModel,
     head: &MtpHeadWeights,
     prompt: &str,
     max_new: usize,
+    flush_tail: bool,
     on_piece: impl FnMut(&str),
 ) -> Result<crate::GenStats> {
-    generate_mtp_spec_vulkan_timed(model, head, prompt, max_new, on_piece).map(|(stats, _)| stats)
+    generate_mtp_spec_vulkan_timed(model, head, prompt, max_new, flush_tail, on_piece)
+        .map(|(stats, _)| stats)
 }
 
 /// [`generate_mtp_spec_vulkan`] plus the [`MtpTiming`] breakdown `INFR_PROF_STAGES=1`'s per-cycle
@@ -106,11 +113,12 @@ pub fn generate_mtp_spec_vulkan_timed(
     head: &MtpHeadWeights,
     prompt: &str,
     max_new: usize,
+    flush_tail: bool,
     on_piece: impl FnMut(&str),
 ) -> Result<(crate::GenStats, MtpTiming)> {
     let vk = infr_vulkan::VulkanBackend::new_with(model.cfg().clone())
         .map_err(|e| anyhow!("vulkan init: {e}"))?;
-    generate_mtp_spec_vulkan_timed_on(&vk, model, head, prompt, max_new, on_piece)
+    generate_mtp_spec_vulkan_timed_on(&vk, model, head, prompt, max_new, flush_tail, on_piece)
 }
 
 /// [`generate_mtp_spec_vulkan_timed`] over a CALLER-supplied Vulkan backend, so a persistent
@@ -126,6 +134,7 @@ pub fn generate_mtp_spec_vulkan_timed_on(
     head: &MtpHeadWeights,
     prompt: &str,
     max_new: usize,
+    flush_tail: bool,
     on_piece: impl FnMut(&str),
 ) -> Result<(crate::GenStats, MtpTiming)> {
     // One placement scope over the trunk's whole draft-verify-catchup loop: every verify call
@@ -160,6 +169,7 @@ pub fn generate_mtp_spec_vulkan_timed_on(
         max_ctx,
         prompt,
         max_new,
+        flush_tail,
         on_piece,
     )
 }
@@ -173,6 +183,7 @@ pub fn generate_mtp_spec_metal_timed(
     head: &MtpHeadWeights,
     prompt: &str,
     max_new: usize,
+    flush_tail: bool,
     on_piece: impl FnMut(&str),
 ) -> Result<(crate::GenStats, MtpTiming)> {
     let cfg = model.config();
@@ -204,6 +215,7 @@ pub fn generate_mtp_spec_metal_timed(
         max_ctx,
         prompt,
         max_new,
+        flush_tail,
         on_piece,
     )
 }
@@ -217,6 +229,7 @@ pub fn generate_mtp_spec_cpu_timed(
     head: &MtpHeadWeights,
     prompt: &str,
     max_new: usize,
+    flush_tail: bool,
     on_piece: impl FnMut(&str),
 ) -> Result<(crate::GenStats, MtpTiming)> {
     let cfg = model.config();
@@ -250,6 +263,7 @@ pub fn generate_mtp_spec_cpu_timed(
         max_ctx,
         prompt,
         max_new,
+        flush_tail,
         on_piece,
     )
 }
@@ -262,7 +276,9 @@ pub fn generate_mtp_spec_metal(
     head: &MtpHeadWeights,
     prompt: &str,
     max_new: usize,
+    flush_tail: bool,
     on_piece: impl FnMut(&str),
 ) -> Result<crate::GenStats> {
-    generate_mtp_spec_metal_timed(model, head, prompt, max_new, on_piece).map(|(stats, _)| stats)
+    generate_mtp_spec_metal_timed(model, head, prompt, max_new, flush_tail, on_piece)
+        .map(|(stats, _)| stats)
 }

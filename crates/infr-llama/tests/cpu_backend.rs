@@ -708,6 +708,37 @@ fn cpu_golden_qwen3() {
     check_golden(&model, QWEN3_GOLDEN);
 }
 
+/// A reply cut off inside a multi-byte character keeps those bytes as U+FFFD when the request
+/// asks for the tail flushed, and drops them otherwise. `logit_bias` forces the one greedy token to
+/// id 160, `ä` in the byte-level alphabet: the single byte `E4`, the lead of a three-byte sequence
+/// that never completes.
+#[test]
+fn cpu_reply_ending_mid_character_flushes_its_tail_on_request() {
+    /// `ä` in Qwen3's vocabulary (`tokenizer.ggml.tokens[160]`), the byte `0xE4`.
+    const LEAD_BYTE_TOKEN: u32 = 160;
+    let path = need_model!(qwen3_06b(), "Qwen3-0.6B");
+    let mut _tlk = test_serial_lock();
+    let model = model_default(&path);
+    let reply = |flush: bool| {
+        let req = infr_llama::sampling::RequestCtx::new(infr_llama::sampling::RequestSampling {
+            temp: Some(0.0),
+            logit_bias: vec![(LEAD_BYTE_TOKEN, 100.0)],
+            ..Default::default()
+        })
+        .with_tail_flush(flush);
+        let mut out = String::new();
+        let stats = model
+            .generate_cpu("The capital of France is", 1, Some(&req), |p| {
+                out.push_str(p)
+            })
+            .expect("generate");
+        assert_eq!(stats.n_gen, 1, "the bias must force one token: {stats:?}");
+        out
+    };
+    assert_eq!(reply(true), "\u{FFFD}");
+    assert_eq!(reply(false), "");
+}
+
 /// Host weight paging (`paging.dram`, `infr_cpu::paged`) must not change a single token: the
 /// weights are the same bytes, read from the file instead of through the mapping.
 ///
@@ -1529,7 +1560,7 @@ fn metal_spec_decode_matches_target_only_greedy() {
         let mut ts = target.metal_session(1024).expect("spec target session");
         let mut ds = draft.metal_session(1024).expect("spec draft session");
         target
-            .generate_metal_spec(&mut ts, &draft, &mut ds, &prompt, 64, 6, |p| {
+            .generate_metal_spec(&mut ts, &draft, &mut ds, &prompt, 64, 6, false, |p| {
                 spec.push_str(p)
             })
             .expect("spec decode");
@@ -3435,7 +3466,7 @@ fn mtp_spec_matches_target_only_greedy() {
     let head = infr_llama::mtp::load_mtp_head(&g, &cfg).expect("load_mtp_head");
 
     let mut spec = String::new();
-    infr_llama::mtp::generate_mtp_spec_vulkan(&model, &head, &prompt, max_new, |p| {
+    infr_llama::mtp::generate_mtp_spec_vulkan(&model, &head, &prompt, max_new, false, |p| {
         spec.push_str(p)
     })
     .expect("mtp spec decode");
@@ -3468,10 +3499,11 @@ fn mtp_spec_acceptance_stats() {
     ] {
         let prompt = model.render_chat(user).expect("render chat");
         let mut out = String::new();
-        let stats = infr_llama::mtp::generate_mtp_spec_vulkan(&model, &head, &prompt, 128, |p| {
-            out.push_str(p)
-        })
-        .expect("mtp spec decode");
+        let stats =
+            infr_llama::mtp::generate_mtp_spec_vulkan(&model, &head, &prompt, 128, false, |p| {
+                out.push_str(p)
+            })
+            .expect("mtp spec decode");
         println!(
             "mtp_spec_acceptance_stats: {user:?} -> {} tokens in {:.2}s prompt + {:.2}s decode",
             stats.n_gen, stats.prompt_secs, stats.decode_secs

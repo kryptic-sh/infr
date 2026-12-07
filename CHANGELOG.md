@@ -47,7 +47,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `From`), and `infr_llama::seam::kv_rows_at` and `window_ring_rows` take it.
   Metal pads every context as before; the CPU backend pads none.
 
+- **`GenParams::stream` and the `flush_tail` arguments.**
+  `infr_server::GenParams` has a new public field, `stream`, set from the
+  request. `SeamModel::generate_metal_spec` (macOS) and the
+  `infr_llama::mtp::generate_mtp_spec_*` drivers take a `flush_tail: bool`
+  before `on_piece`; pass `false` for the previous behaviour.
+
 ### Added
+
+- **`RequestCtx::with_tail_flush` and `flushes_tail`** make a decode emit the
+  incomplete UTF-8 tail it still holds when it ends (see Fixed). It is off
+  unless set, so a generation with no request, such as `infr run`, `infr bench`
+  and the goldens, is unchanged. `infr serve` sets it for a request that is not
+  streamed.
 
 - **`serve.prefix_cache_per_key`** (`INFR_SERVE_PREFIX_CACHE_PER_KEY=1`,
   `--set serve.prefix_cache_per_key=true`), off by default, partitions the KV
@@ -112,6 +124,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   contexts are back on their previous kernels. It also keeps a sliding-window
   ring at its own length: a 256-token context's ring was rounded up to the
   context (the `lfm3_chain_stopped_early_resumes_past_the_window_vulkan` setup).
+
+- **A non-streamed reply that ends inside a multi-byte character keeps those
+  bytes.** The incremental detokenizer held an incomplete UTF-8 tail back and
+  never emitted it, so a reply cut off by `max_tokens` after the first bytes of
+  a character lost them. A non-streamed `/v1/chat/completions` or
+  `/v1/completions` reply now ends with U+FFFD for them (one per held byte on a
+  SentencePiece vocabulary, one per incomplete sequence on a byte-level one), as
+  llama.cpp's does, and their `logprobs` entries are returned with it. A
+  streamed reply drops the tail, as llama.cpp's final chunk is empty, and so
+  does a reply stopped by a stop sequence or a cancel.
 
 - **The embedded SentencePiece tokenizer reads
   `tokenizer.ggml.metaspace.prepend_scheme`.** With `first`, the word-boundary

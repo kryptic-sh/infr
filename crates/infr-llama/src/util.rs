@@ -193,7 +193,7 @@ pub(crate) fn stream_token(
     on_piece: &mut impl FnMut(&str),
 ) {
     acc.push(id);
-    emit_decoded_suffix(tokenizer, acc, at, on_piece);
+    emit_decoded_suffix(tokenizer, acc, at, true, on_piece);
 }
 
 /// Like [`stream_token`], but commits a whole SPAN of ids at once. Callers that already hold every
@@ -213,12 +213,42 @@ pub(crate) fn stream_tokens(
         return;
     }
     acc.extend_from_slice(ids);
-    emit_decoded_suffix(tokenizer, acc, at, on_piece);
+    emit_decoded_suffix(tokenizer, acc, at, true, on_piece);
+}
+
+/// Ends a stream: with `flush`, emits what [`emit_decoded_suffix`] is still holding back (an
+/// incomplete UTF-8 tail, as the decoder's U+FFFD replacement), so a reply that ends inside a
+/// character keeps those bytes, as llama.cpp's non-streamed reply does. Without it nothing is
+/// emitted, which is what a streamed reply does (llama.cpp's final chunk is empty).
+///
+/// Every holder of a [`StreamOffsets`] calls this after its decode; `flush` comes from
+/// [`tail_flush`] where a request is in hand.
+pub(crate) fn finish_stream(
+    tokenizer: &impl StreamDecode,
+    acc: &[u32],
+    at: &mut StreamOffsets,
+    flush: bool,
+    on_piece: &mut impl FnMut(&str),
+) {
+    if flush {
+        emit_decoded_suffix(tokenizer, acc, at, false, on_piece);
+    }
+}
+
+/// Whether the decode of `req` should flush its held tail: the request asked for it
+/// ([`RequestCtx::with_tail_flush`](crate::sampling::RequestCtx::with_tail_flush)) and was not
+/// stopped. Where this is evaluated after the decode (the session paths), a stop-sequence hit or a
+/// cancel means no flush. Where it is evaluated as an argument before generation (the MTP and Metal
+/// speculative calls), it is false only for a request already aborted, since those loops never poll
+/// the latch; a stop matcher still swallows anything emitted after its hit.
+pub(crate) fn tail_flush(req: Option<&crate::sampling::RequestCtx>) -> bool {
+    req.is_some_and(|r| r.flushes_tail() && !r.aborted())
 }
 
 /// Shared tail of [`stream_token`]/[`stream_tokens`]: decode the unemitted tokens together with the
-/// last emitted stretch, emit what they add to it, and hold back a trailing `�` (a multi-byte char
-/// split across the token boundary) until it completes.
+/// last emitted stretch, emit what they add to it, and, when `hold_incomplete`, hold back a trailing
+/// `�` (a multi-byte char split across the token boundary) until it completes. [`finish_stream`]
+/// passes false to emit it.
 ///
 /// Only `acc[at.prefix..]` is decoded, never the whole accumulator. Re-decoding everything per
 /// token made a reply's detokenization quadratic in its length, paid while the GPU waits.
@@ -227,12 +257,13 @@ fn emit_decoded_suffix(
     tokenizer: &impl StreamDecode,
     acc: &[u32],
     at: &mut StreamOffsets,
+    hold_incomplete: bool,
     on_piece: &mut impl FnMut(&str),
 ) {
     let Some(text) = tokenizer.decode_ids(&acc[at.prefix..]) else {
         return;
     };
-    if text.ends_with('\u{FFFD}') {
+    if hold_incomplete && text.ends_with('\u{FFFD}') {
         return;
     }
     let seen = if at.read > at.prefix {
@@ -722,5 +753,64 @@ mod stream_tests {
             decoded <= 8 * n,
             "{decoded} ids decoded to stream {n} tokens"
         );
+    }
+
+    /// `ids` streamed through [`stream_token`], then ended with [`finish_stream`] under `flush`:
+    /// everything emitted, in order.
+    fn stream_and_finish(tok: &impl StreamDecode, ids: &[u32], flush: bool) -> Vec<String> {
+        let mut chunks = Vec::new();
+        let (mut acc, mut at) = (Vec::new(), StreamOffsets::default());
+        for &id in ids {
+            stream_token(tok, &mut acc, &mut at, id, &mut |p: &str| {
+                chunks.push(p.to_string())
+            });
+        }
+        finish_stream(tok, &acc, &mut at, flush, &mut |p: &str| {
+            chunks.push(p.to_string())
+        });
+        chunks
+    }
+
+    /// A reply that ends inside a multi-byte character keeps its bytes as the decoder's U+FFFD
+    /// when the stream is told to flush, and emits nothing more when it is not.
+    #[test]
+    fn a_byte_level_stream_ending_mid_character_flushes_one_replacement() {
+        let tok = byte_level();
+        let ids = tok.encode("a世", false).unwrap().get_ids().to_vec();
+        // The pre-tokenizer's prefix space, "a", then the three bytes of 世, a token each.
+        assert_eq!(ids.len(), 5);
+        let cut = &ids[..4]; // the first two bytes of 世
+        assert_eq!(stream_and_finish(&tok, cut, true), [" ", "a", "\u{FFFD}"]);
+        assert_eq!(stream_and_finish(&tok, cut, false), [" ", "a"]);
+    }
+
+    /// ByteFallback decodes each byte of an incomplete sequence to its own U+FFFD, so the flush
+    /// emits one per held byte.
+    #[test]
+    fn an_spm_stream_ending_mid_character_flushes_one_replacement_per_byte() {
+        let tok = spm_gguf(false);
+        let byte = |b: u32| 7 + b; // `<0x00>` is id 7, after the seven pieces before the bytes
+        let ids = [6, byte(0xE4), byte(0xB8)]; // "a", then the first two bytes of 世
+        assert_eq!(
+            stream_and_finish(&tok, &ids, true),
+            ["a", "\u{FFFD}\u{FFFD}"]
+        );
+        assert_eq!(stream_and_finish(&tok, &ids, false), ["a"]);
+    }
+
+    /// A stream that ends on a whole character has nothing held, so flushing adds nothing.
+    #[test]
+    fn flushing_a_complete_stream_emits_nothing_more() {
+        let byte_level = byte_level();
+        let spm = spm_gguf(false);
+        let whole = byte_level.encode("a世", false).unwrap().get_ids().to_vec();
+        let spm_whole = [6, 7 + 0xE4, 7 + 0xB8, 7 + 0x96];
+        for (tok, ids) in [(&byte_level, &whole[..]), (&spm, &spm_whole[..])] {
+            let without = stream_and_finish(tok, ids, false);
+            let want = tok.decode_ids(ids).unwrap();
+            assert!(want.ends_with("a世"), "{want:?}");
+            assert_eq!(without.concat(), want);
+            assert_eq!(stream_and_finish(tok, ids, true), without);
+        }
     }
 }

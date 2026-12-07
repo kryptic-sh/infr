@@ -68,6 +68,7 @@ impl ChatModel for CpuDenseChat {
                 &head,
                 prompt,
                 max_new,
+                crate::tail_flush(req),
                 |p| on_piece(p),
             )
             .map(|(stats, _)| stats);

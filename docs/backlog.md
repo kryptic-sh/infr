@@ -17320,75 +17320,6 @@ B166's opening line, that nothing reads `add_bos_token`, is stale:
 session internals (score tie-breaks), and `tokenizer_st_partition`'s match order
 against HF's leftmost-longest.
 
-### B-TOK-STREAM-TAIL — a trailing incomplete character is never flushed (2026-12-07)
-
-`emit_decoded_suffix` in `infr-llama/src/util.rs` holds back text ending in
-U+FFFD (an incomplete UTF-8 sequence), and nothing flushes it when generation
-ends; a test there pins the trim. Its only callers, `stream_token` and
-`stream_tokens`, are used by the generate paths in `seam/model.rs`,
-`parallel.rs`, `mtp/mod.rs` and `chat/diffusion.rs`, and none flushes after the
-last token (verified by reading). A reply cut off by `max_tokens` after
-`<0xE4><0xB8>`, or one whose last token really is `�`, loses those bytes.
-llama.cpp's server drops them too when streaming (`send_final_response` sends
-empty content) but returns them in a non-streaming reply. Fix: a flush entry
-point that every one of those paths calls at the end, emitting the held tail (as
-U+FFFD), at least for non-streaming replies.
-
-**Fix design (2026-12-07, read only, not built).** llama.cpp holds back an
-incomplete sequence; at the end a streaming reply gets empty content and a
-non-streaming one gets everything generated, with invalid UTF-8 replaced (one
-U+FFFD per incomplete sequence). In infr the streaming/non-streaming flag lives
-only in the server handler (`ReqCtx.stream`); the generate paths see a
-`Option<&RequestCtx>` and `on_piece`, and the MTP and Metal speculative paths do
-not take a request at all.
-
-- **Change:** `GenParams` gains `pub stream: bool`, set in `from_request`
-  (`Breaking`: a public field). `RequestCtx` gains a private `flush_tail` with
-  `with_tail_flush` and `flushes_tail` (`Added`). `emit_decoded_suffix` gains a
-  `hold_incomplete` flag (`stream_token(s)` pass true, keeping today's
-  behaviour), and a new `finish_stream` emits the unemitted rest when told to.
-  Every holder of a `StreamOffsets` calls it after its decode: the Vulkan, Metal
-  and CPU session generates (constrained and plain), `generate_metal`,
-  `generate_metal_spec`, `generate_cpu_reference`, `ParallelSeam::generate`,
-  `generate_mtp_spec_core` and `DiffusionGemmaChat::generate_impl`. The paths
-  without a request (`generate_metal_spec`, the public `generate_mtp_spec_*`)
-  take a `flush_tail` argument (`Breaking`), passed from the chat front ends'
-  request and `false` from bench and tests. `run_completion` and `run_prepared`
-  set `.with_tail_flush(!params.stream)`. Unchanged: no request (`infr run`,
-  goldens, bench) and streaming requests flush nothing, so their output is
-  byte-identical; a stop-sequence hit still emits nothing after it; the held
-  tokens' logprob entries now reach a non-streaming reply.
-- **Tests that fail without it:** `util.rs`: a byte-level stream of `"a"` plus
-  the first two bytes of `世` flushes one U+FFFD when told to and nothing
-  otherwise; the SPM equivalent flushes one U+FFFD per byte (ByteFallback's
-  rule; a known count difference from llama.cpp); a complete stream flushes
-  nothing; the existing streaming tests stay. `tests/cpu_backend.rs`
-  (Qwen3-0.6B, cached in CI): one greedy token forced to id 160 (`ä`, the single
-  byte E4) by `logit_bias`, with `with_tail_flush(true)` gives `"\u{FFFD}"` and
-  with `false` gives `""` (confirm first that the first sampled token honours
-  `logit_bias`); seen to fail by landing the flag before any path reads it. An
-  `infr-cli` real-model route test: `/v1/completions` with `max_tokens` 1 and
-  that bias gives `"\u{FFFD}"` non-streamed and `""` streamed. `ci.yml` has two
-  lists of these route tests: the Linux `tests=` list and the non-Linux step
-  that greps for its test count; both gain the test, and the second's count
-  moves.
-- **Coverage gap:** a request with `logit_bias` never takes the MTP path (MTP
-  runs only when nothing adjusts the logits), the Metal speculative path refuses
-  it (`refuse_seam_only_fields`), and the parallel path is the Vulkan multi-slot
-  server, which CI cannot run (no GPU), so no planned test reaches the flush in
-  those three paths; their wiring is checked by review only.
-- **Files:** `util.rs`, `sampling.rs`, `seam/model.rs`, `parallel.rs`,
-  `mtp/mod.rs`, `mtp/backends.rs`, `chat/{vulkan,cpu,metal,diffusion}.rs`,
-  `infr-server/src/lib.rs`, `infr-cli/src/main.rs`, `tests/cpu_backend.rs`,
-  `ci.yml`, the README's server and logprobs sections. `CHANGELOG.md`: `Fixed`,
-  `Breaking` (`GenParams::stream`, the `flush_tail` arguments), `Added`
-  (`RequestCtx::with_tail_flush` / `flushes_tail`).
-- **Open:** one U+FFFD per byte on SPM against llama.cpp's one per sequence
-  (folding a trailing run cannot tell genuine U+FFFD apart); whether `infr run`
-  should flush at the end of a turn; and, surfaced not fixed, that the MTP and
-  Metal speculative paths take no request, so they do not poll its cancel latch
-  either (worth its own entry).
-
 ### B-TOK-GPT4O-CASE — HF's GPT-4o regex against llama.cpp's ASCII approximation (2026-12-07)
 
 `LLAMA4_PRE_RE` in `util.rs` (used for `llama4`, `gpt-4o`, `kanana2`, `talkie`
@@ -17403,6 +17334,31 @@ text does keep Lu and Ll apart; the split fails because the regex's literal
 were trained with, and llama.cpp's ASCII approximation is the deviation.
 Recorded in B104's list of differences. Traced by hand; no ids checked, and
 llama.cpp has no `gpt-4o` fixture.
+
+### B-STREAM-TAIL-LEFTOVERS — what the held-tail flush left open (2026-12-07)
+
+A non-streamed reply now returns a held incomplete UTF-8 tail as U+FFFD
+(`finish_stream`, `RequestCtx::with_tail_flush`). Left open:
+
+- **SPM tails give one U+FFFD per held byte** (ByteFallback's rule), where
+  llama.cpp's server gives one per incomplete sequence. Folding a trailing run
+  cannot tell a genuine U+FFFD apart without the raw bytes. Needs a decision:
+  accept the difference, or carry the raw bytes to the flush.
+- **`infr run` does not flush** at the end of a turn (no `RequestCtx`), so its
+  REPL and one-shot output still drop a cut character. Whether it should is
+  open.
+- **No test reaches the flush in three paths**: MTP runs only when nothing
+  adjusts the logits (the tests force the token with `logit_bias`), the Metal
+  speculative path refuses `logit_bias` (`refuse_seam_only_fields`), and the
+  parallel path is the Vulkan multi-slot server, which CI cannot run. Their
+  wiring is checked by review only.
+- **The Metal changes were not compiled locally** (no Apple C toolchain on the
+  Linux box that wrote them); macOS CI is their only check.
+- **MTP and Metal speculative decoding take no `RequestCtx`**, so besides the
+  `flush_tail` argument they never poll the request's cancel latch: read from
+  their signatures, not tested: a disconnected client's generation would run to
+  its token budget there unless something else stops it. Not fixed; its own
+  slice once confirmed.
 
 ### B-TOK-SMALL-NITS — stale tokenizer docs and a misleading test (2026-12-07)
 

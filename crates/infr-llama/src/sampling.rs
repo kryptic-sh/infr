@@ -235,6 +235,10 @@ pub struct RequestCtx {
     /// Whose prefix cache this request may read, set by [`with_tenant`](Self::with_tenant). `None`
     /// is the one shared cache every request used before tenants existed.
     tenant: Option<u32>,
+    /// Whether the decode emits the incomplete UTF-8 tail it still holds when it ends, set by
+    /// [`with_tail_flush`](Self::with_tail_flush). `false` = it is dropped, as a streamed reply
+    /// does.
+    flush_tail: bool,
     /// Test-only: [`aborted`](Self::aborted) answers true from this poll on, counting from zero.
     /// The prefill loop polls once before each chunk, so a test can cancel between two chunks.
     #[cfg(test)]
@@ -253,6 +257,7 @@ impl RequestCtx {
             logprobs,
             decode_feed: None,
             tenant: None,
+            flush_tail: false,
             #[cfg(test)]
             abort_at_poll: None,
         }
@@ -270,6 +275,7 @@ impl RequestCtx {
             logprobs,
             decode_feed: None,
             tenant: None,
+            flush_tail: false,
             #[cfg(test)]
             abort_at_poll: None,
         }
@@ -292,6 +298,20 @@ impl RequestCtx {
     /// The tenant set by [`with_tenant`](Self::with_tenant).
     pub fn tenant(&self) -> Option<u32> {
         self.tenant
+    }
+
+    /// Have the decode emit, when it ends, the incomplete UTF-8 tail it holds back (as U+FFFD),
+    /// so a reply cut off inside a character keeps those bytes. A non-streamed reply wants it, as
+    /// llama.cpp's returns them; a streamed one does not, as llama.cpp's does. Off unless
+    /// set, so a generation with no request, and a streamed one, emit what they always did.
+    pub fn with_tail_flush(mut self, flush: bool) -> Self {
+        self.flush_tail = flush;
+        self
+    }
+
+    /// The flag set by [`with_tail_flush`](Self::with_tail_flush).
+    pub fn flushes_tail(&self) -> bool {
+        self.flush_tail
     }
 
     /// Abort from poll `at` on (see the field); `at = k` lets prefill chunks `0..k` run.

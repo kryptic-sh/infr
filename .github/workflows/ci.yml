@@ -218,11 +218,12 @@ jobs:
             -E 'test(=cpu_golden_qwen3) | test(=cpu_golden_qwen35)' 2>&1 | tee goldens.log
           grep -E "Summary .* 2 tests run: 2 passed" goldens.log
           # `/v1/completions` served from Qwen3-0.6B and checked against the engine:
-          # its text, and its `logprobs` against the engine's own logits.
+          # its text, and its `logprobs` against the engine's own logits, and a
+          # reply ending mid-character flushed only when not streamed.
           cargo nextest run -p infr-cli --locked --color never \
-            -E 'test(=tests::completions_route_matches_the_engine_on_a_real_model) | test(=tests::completions_logprobs_are_the_models_on_a_real_model)' 2>&1 \
+            -E 'test(=tests::completions_route_matches_the_engine_on_a_real_model) | test(=tests::completions_logprobs_are_the_models_on_a_real_model) | test(=tests::a_reply_ending_mid_character_is_flushed_only_when_not_streamed_on_a_real_model)' 2>&1 \
             | tee completions.log
-          grep -E "Summary .* 2 tests run: 2 passed" completions.log
+          grep -E "Summary .* 3 tests run: 3 passed" completions.log
       # The int8 kernels' speed at each SIMD tier this runner has, scalar
       # against the NEON `dotprod` kernels (`infr-cpu`'s `kernels/bench.rs`):
       # one release test binary, the tiers interleaved round by round, medians
@@ -335,14 +336,15 @@ jobs:
       # checked against the engine, its text and its `logprobs`, a JSON answer with a
       # `name` field kept as content with tools offered, and a chat template's
       # `raise_exception` answered `400` from gemma-3-1b-it, and a forced tool call
-      # cut by `max_tokens` answered `200` `length` from Qwen3-0.6B; these live in the
+      # cut by `max_tokens` answered `200` `length` from Qwen3-0.6B, and a reply ending
+      # mid-character flushed only when not streamed; these live in the
       # `infr` binary's tests, which the model-less matrix only ever runs as a skip.
       - name: The completions and chat routes and a template raise on a real model
         shell: bash
         env:
           INFR_TEST_REQUIRE_MODELS: "1"
         run: |
-          tests="tests::completions_route_matches_the_engine_on_a_real_model tests::completions_logprobs_are_the_models_on_a_real_model tests::a_template_raise_answers_400_on_a_real_model tests::a_json_answer_with_a_name_field_is_content_on_a_real_model tests::a_forced_tool_call_cut_by_max_tokens_is_length_on_a_real_model"
+          tests="tests::completions_route_matches_the_engine_on_a_real_model tests::completions_logprobs_are_the_models_on_a_real_model tests::a_template_raise_answers_400_on_a_real_model tests::a_json_answer_with_a_name_field_is_content_on_a_real_model tests::a_forced_tool_call_cut_by_max_tokens_is_length_on_a_real_model tests::a_reply_ending_mid_character_is_flushed_only_when_not_streamed_on_a_real_model"
           cargo test --release -p infr-cli --bin infr --locked -- --exact $tests --color never 2>&1 | tee completions.log
           for t in $tests; do
             grep -E "^test $t \.\.\. ok$" completions.log

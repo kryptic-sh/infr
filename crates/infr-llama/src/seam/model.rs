@@ -1460,6 +1460,13 @@ impl SeamModel {
             constraint,
             req,
         )?;
+        finish_stream(
+            &self.tokenizer,
+            &acc,
+            &mut printed,
+            tail_flush(req),
+            &mut on_piece,
+        );
         // The cold init may have re-clamped the window against the memory the device reported free
         // once the weights were resident (`crate::seam::reclamp_ctx_to_live_room`), so the slot's
         // KV cache — not this field's opening value — is the authority. Refresh it, or every later
@@ -2374,6 +2381,13 @@ impl SeamModel {
             constraint,
             req,
         )?;
+        finish_stream(
+            &self.tokenizer,
+            &acc,
+            &mut printed,
+            tail_flush(req),
+            &mut on_piece,
+        );
         stats.ctx_full = crate::ran_out_of_context(max_new, budget, &stats);
         Ok(stats)
     }
@@ -2407,6 +2421,13 @@ impl SeamModel {
             req,
             |id| stream_token(&self.tokenizer, &mut acc, &mut printed, id, &mut on_piece),
         )?;
+        finish_stream(
+            &self.tokenizer,
+            &acc,
+            &mut printed,
+            tail_flush(req),
+            &mut on_piece,
+        );
         Ok(stats)
     }
 
@@ -2420,6 +2441,8 @@ impl SeamModel {
     /// f16 verify kernels and decode's exact-f32 GEMV; end-to-end equality is pinned by
     /// `metal_spec_decode_matches_target_only_greedy`. Rollback is the session prefix-diff:
     /// rejected rows just get overwritten by the next round's suffix prefill.
+    /// `flush_tail` emits the incomplete UTF-8 tail still held at the end of the stream; this
+    /// path takes no request to carry it.
     #[cfg(target_os = "macos")]
     #[allow(clippy::too_many_arguments)]
     pub fn generate_metal_spec(
@@ -2430,6 +2453,7 @@ impl SeamModel {
         prompt: &str,
         max_new: usize,
         k: usize,
+        flush_tail: bool,
         mut on_piece: impl FnMut(&str),
     ) -> Result<crate::GenStats> {
         let sampler = crate::sampling::Sampler::from_cfg(&self.ecfg.sampling);
@@ -2612,6 +2636,13 @@ impl SeamModel {
             // all of `feed`, and the next prefix diff overwrites the stale rows.
             t_next = next_tok;
         }
+        finish_stream(
+            &self.tokenizer,
+            &acc_buf,
+            &mut printed,
+            flush_tail,
+            &mut on_piece,
+        );
         Ok(crate::GenStats {
             n_prompt,
             prompt_secs,
@@ -2739,6 +2770,13 @@ impl SeamModel {
                 |id| stream_token(&self.tokenizer, &mut acc, &mut printed, id, &mut on_piece),
             )
         })?;
+        finish_stream(
+            &self.tokenizer,
+            &acc,
+            &mut printed,
+            tail_flush(req),
+            &mut on_piece,
+        );
         Ok(stats)
     }
 
@@ -2780,6 +2818,13 @@ impl SeamModel {
             req,
             |id| stream_token(&self.tokenizer, &mut acc, &mut printed, id, &mut on_piece),
         )?;
+        finish_stream(
+            &self.tokenizer,
+            &acc,
+            &mut printed,
+            tail_flush(req),
+            &mut on_piece,
+        );
         Ok(stats)
     }
 

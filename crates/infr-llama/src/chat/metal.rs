@@ -103,9 +103,14 @@ impl ChatModel for MetalSeamChat {
         // token-identical — pinned by the greedy-equivalence check in the CLI validation.
         if !crate::sampling::adjusts_logits(req) && self.wants_mtp()? {
             let head = self.mtp_head.as_ref().expect("wants_mtp loaded it");
-            return crate::mtp::generate_mtp_spec_metal(&self.model, head, prompt, max_new, |p| {
-                on_piece(p)
-            });
+            return crate::mtp::generate_mtp_spec_metal(
+                &self.model,
+                head,
+                prompt,
+                max_new,
+                crate::tail_flush(req),
+                |p| on_piece(p),
+            );
         }
         self.ensure_session()?;
         self.model.generate_metal_session(
@@ -238,6 +243,7 @@ impl ChatModel for SpecMetalChat {
             prompt,
             max_new,
             self.k,
+            crate::tail_flush(req),
             |p| on_piece(p),
         );
         self.target_session = Some(ts);

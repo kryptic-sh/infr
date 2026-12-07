@@ -669,6 +669,9 @@ pub struct GenParams {
     /// when `serve.prefix_cache_per_key` is on; otherwise `None`, the one cache every request
     /// shares. An index, never the key, so nothing that logs or reports it can leak the token.
     pub tenant: Option<u32>,
+    /// The reply is streamed. A streamed reply drops an incomplete UTF-8 tail the model ends on,
+    /// as llama.cpp's does; a non-streamed one returns it as U+FFFD.
+    pub stream: bool,
 }
 
 /// An OpenAI-shaped 400: `{"error":{"message":..,"type":"invalid_request_error","param":..}}`.
@@ -841,6 +844,7 @@ impl GenParams {
             response_format: ResponseFormat::from_request(req.response_format.as_ref())?,
             // Not the request's to say: the handler sets it from the key the request presented.
             tenant: None,
+            stream: req.stream,
         })
     }
 

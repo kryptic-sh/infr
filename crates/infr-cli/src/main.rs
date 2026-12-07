@@ -2553,6 +2553,7 @@ fn run_completion(
     let req = be
         .request_ctx(request_sampling(params))
         .with_tenant(params.tenant)
+        .with_tail_flush(!params.stream)
         .with_cancel(cancel.clone());
     let mut stops = infr_server::LogprobStops::new(params.stop.clone());
     let mut send = |out: Vec<infr_server::TokenText>| {
@@ -2882,6 +2883,7 @@ fn run_prepared(
     let req = be
         .request_ctx(request_sampling(params))
         .with_tenant(params.tenant)
+        .with_tail_flush(!params.stream)
         .with_cancel(cancel.clone());
     // A failure that is the request's fault, as the typed error serve answers `400`; `param` is
     // the field whose constraint a backend without grammar support could not apply, `None` for an
@@ -3441,6 +3443,7 @@ fn bench_mtp_tg(
                     &head,
                     &prompt,
                     n_gen,
+                    false,
                     |_| {},
                 )?
             }
@@ -3449,7 +3452,14 @@ fn bench_mtp_tg(
                 anyhow::bail!("the Metal MTP bench (INFR_DEV=metal) requires macOS");
             }
         } else {
-            infr_llama::mtp::generate_mtp_spec_vulkan_timed(model, &head, &prompt, n_gen, |_| {})?
+            infr_llama::mtp::generate_mtp_spec_vulkan_timed(
+                model,
+                &head,
+                &prompt,
+                n_gen,
+                false,
+                |_| {},
+            )?
         };
         samples.push(stats.n_gen as f64 / stats.decode_secs.max(1e-9));
         timing.add(&t);
@@ -7937,6 +7947,51 @@ mod tests {
         assert_eq!(v["usage"]["prompt_tokens"], prompt_tokens);
         assert_eq!(v["usage"]["completion_tokens"], MAX_TOKENS);
         assert_eq!(v["usage"]["total_tokens"], prompt_tokens + MAX_TOKENS);
+    }
+
+    /// A reply cut off inside a multi-byte character returns its bytes as U+FFFD when it is not
+    /// streamed, as llama.cpp's server does, and a streamed one drops them: Qwen3-0.6B on CPU, one
+    /// greedy token forced by `logit_bias` to id 160, `ä` in the byte-level alphabet, the single
+    /// byte `E4` that never completes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reply_ending_mid_character_is_flushed_only_when_not_streamed_on_a_real_model() {
+        let Some(gguf) = cached_qwen3_0_6b() else {
+            return;
+        };
+        let cfg = Arc::new(resolve_cfg(
+            &[("INFR_DEV", "cpu"), ("INFR_CTX", "512")],
+            PartialConfig::default(),
+            &[],
+        ));
+        let (port, server) = serve_on_cpu(&gguf, &cfg).await;
+        let mut texts = Vec::new();
+        for stream in [false, true] {
+            let body = serde_json::json!({
+                "prompt": "The capital of France is",
+                "max_tokens": 1,
+                "temperature": 0,
+                "logit_bias": {"160": 100},
+                "stream": stream,
+            })
+            .to_string();
+            let (status, out) = http_post(port, "/v1/completions", &body).await;
+            assert_eq!(status, 200, "stream={stream}: {out}");
+            let text = if stream {
+                // Every chunk's text, in order; a frame without one adds nothing.
+                out.lines()
+                    .filter_map(|l| l.strip_prefix("data: "))
+                    .filter_map(|d| serde_json::from_str::<serde_json::Value>(d).ok())
+                    .filter_map(|v| v["choices"][0]["text"].as_str().map(str::to_owned))
+                    .collect::<String>()
+            } else {
+                let v: serde_json::Value = serde_json::from_str(&out).expect("a JSON body");
+                assert_eq!(v["usage"]["completion_tokens"], 1, "{out}");
+                v["choices"][0]["text"].as_str().expect("text").to_owned()
+            };
+            texts.push(text);
+        }
+        server.abort();
+        assert_eq!(texts, ["\u{FFFD}", ""]);
     }
 
     /// A JSON answer with a `name` field is an answer on a real model, with tools offered: Qwen3-0.6B

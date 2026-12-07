@@ -365,6 +365,14 @@ impl DiffusionGemmaChat {
             stop.as_ref().map(|f| f as &dyn Fn() -> bool),
         )?;
 
+        crate::finish_stream(
+            tokenizer,
+            &acc,
+            &mut printed,
+            crate::tail_flush(req),
+            &mut |p: &str| on_piece(p),
+        );
+
         let mut stats = result.stats;
         // A reply that used the whole of a budget the context trimmed ran out of context, which
         // serve reports as `length` (the seam paths say the same through `ctx_full`).

@@ -2385,6 +2385,7 @@ fn generate_mtp_spec_core(
     max_ctx: usize,
     prompt: &str,
     max_new: usize,
+    flush_tail: bool,
     mut on_piece: impl FnMut(&str),
 ) -> Result<(crate::GenStats, MtpTiming)> {
     let cfg = model.config();
@@ -2810,6 +2811,14 @@ fn generate_mtp_spec_core(
             sum_catchup_secs += t_reprime.elapsed().as_secs_f64();
         }
     }
+
+    crate::finish_stream(
+        model.tokenizer(),
+        &acc,
+        &mut printed,
+        flush_tail,
+        &mut on_piece,
+    );
 
     let timing = MtpTiming {
         draft_secs: sum_draft_secs,

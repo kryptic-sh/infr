@@ -270,10 +270,10 @@ and these exist to force one off when bisecting a correctness or perf problem.
   `f16`, `i8_dot`), the `force_wave64` testing knob (runs the wave64 path that
   AMD GCN takes on a device that can pin 32), GEMM/GEMV tiers (`gemm_warp`,
   `mmq`, `mmv`, `mrow`), and the plumbing switches (`push_desc`,
-  `pipeline_cache_disk`, `no_replay`, `no_vram_guard`, the BDA chunk caps). Note
-  `f16 = false` also disables coopmat regardless of `coopmat`, matching
-  `INFR_NO_F16`'s effect today. The hardware-shaped numbers (split counts,
-  thresholds, rows per workgroup, subgroup pins) are per-device tuning
+  `pipeline_cache_disk`, `no_replay`, `no_vram_guard`, `act_recycle_mb`, the BDA
+  chunk caps). Note `f16 = false` also disables coopmat regardless of `coopmat`,
+  matching `INFR_NO_F16`'s effect today. The hardware-shaped numbers (split
+  counts, thresholds, rows per workgroup, subgroup pins) are per-device tuning
   parameters, set under `[kernels.vulkan.tune]`; see the next section.
 - **`[kernels.metal]`** — the Apple backend's native/CMM/RT kernel families per
   dtype, plus `deltanet`, `moe` and `pipeline_cache` (persist the compiled
@@ -360,6 +360,30 @@ says what it budgets against beside the device's own figure, and the guard's
 refusal, the `ctx clamp` warning and the "no usable KV cache fits" refusal label
 their figures as limited. `infr serve`'s `/status` reports the limited figures
 without saying so.
+
+**`kernels.vulkan.act_recycle_mb`** (`INFR_ACT_RECYCLE_MB`, a MiB count, default
+64; `0` turns it off) is how much device memory the Vulkan backend keeps back,
+allocated, for the per-forward activation buffers. A forward allocates the same
+transient buffers and frees them all, and gpu-allocator destroys a shared block
+the moment its last buffer goes (except the last open block of a memory type),
+so a forward that fills several blocks opened and destroyed them every time.
+With the cache on, a dropped activation buffer in a shared block is held
+instead, and the next request of exactly its size takes it back; a forward whose
+buffers repeat then never reaches gpu-allocator. Held buffers beyond the budget
+are freed oldest first, so sizes that do not repeat (a last prefill chunk, a
+depth-dependent buffer) cannot pile up. The held bytes stay counted where
+gpu-allocator's blocks are (`device_used`, the pool blocks) and are not counted
+as live activations; `INFR_PROF_VRAM=1` prints them as `held for reuse`. They go
+back to gpu-allocator when an allocation is refused or fails (it is then tried
+once more), when a KV buffer is refused for the allocation count, when a
+unified-memory spill decision needs the room, and when the backend is torn down.
+Readings of the device's free memory (`VulkanBackend::vram`, so `infr serve`'s
+`/status`, the context fit and the placement planners) add them to what they
+report, as an upper bound on the room they give, and change nothing. KV,
+weights, staging, readback and the buffers large enough to be dedicated
+allocations are never held. The default covers the per-forward transient set of
+most of the models it was measured on, not every one (the exception that is
+known is recorded as B-ACT-RECYCLE-MX550-CHURN in `docs/backlog.md`).
 
 ### Vulkan kernel tuning
 

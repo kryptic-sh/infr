@@ -1075,11 +1075,23 @@ mod version_tests {
 mod gpu_tests {
     use std::sync::Arc;
 
-    use infr_core::backend::BufferUsage;
+    use infr_core::backend::{Backend, Buffer, BufferUsage};
+    use infr_core::config::Config;
     use infr_core::SizeSpec;
 
     use super::*;
-    use crate::{test_config, VulkanBackend, GUARD_HEADROOM};
+    use crate::{test_config, VkBuffer, VulkanBackend, GUARD_HEADROOM};
+
+    /// The tests' configuration with the activation cache (`recycle.rs`) at `mb` MiB.
+    fn recycling_config(mb: u64) -> Config {
+        let mut cfg = test_config();
+        cfg.kernels.vulkan.act_recycle_mb = mb;
+        cfg
+    }
+
+    fn recycling_backend(mb: u64) -> VulkanBackend {
+        VulkanBackend::new_with(Arc::new(recycling_config(mb))).expect("VulkanBackend")
+    }
 
     /// The location `make_alloc` gives each pooled usage the tests allocate.
     fn location(usage: BufferUsage) -> MemoryLocation {
@@ -1126,6 +1138,11 @@ mod gpu_tests {
     /// saying so, on a device without a live budget, where the guard charges every request its
     /// size.
     fn limited(room: u64) -> Option<VulkanBackend> {
+        limited_with(room, test_config())
+    }
+
+    /// [`limited`] on `cfg`.
+    fn limited_with(room: u64, mut cfg: Config) -> Option<VulkanBackend> {
         let probe = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
         let v = probe.vram();
         drop(probe);
@@ -1133,7 +1150,6 @@ mod gpu_tests {
             eprintln!("skip: no VK_EXT_memory_budget, so no block is charged whole");
             return None;
         }
-        let mut cfg = test_config();
         let used = v.total - v.available;
         cfg.kernels.vulkan.vram_limit = Some(SizeSpec::Bytes(used + GUARD_HEADROOM + room));
         Some(VulkanBackend::new_with(Arc::new(cfg)).expect("VulkanBackend under a limit"))
@@ -1520,5 +1536,307 @@ mod gpu_tests {
         );
         assert!(refused.contains("INFR_VRAM_LIMIT"), "{refused}");
         assert_eq!(reported_blocks(&be), blocks, "gpu-allocator opened a block");
+    }
+
+    /// The bytes `be`'s activation cache holds, as its tally says, and as its entries add up.
+    fn held(be: &VulkanBackend) -> u64 {
+        let tally = be.activations_held();
+        let counted = be.shared.act_recycler.lock().unwrap().held_bytes();
+        assert_eq!(tally, counted, "the held-bytes tally is the cache's own");
+        tally
+    }
+
+    fn act_live(be: &VulkanBackend) -> u64 {
+        be.shared
+            .act_live
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn act_peak(be: &VulkanBackend) -> u64 {
+        be.shared
+            .act_peak
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn device_used(be: &VulkanBackend) -> u64 {
+        be.shared
+            .device_used
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn pooled(be: &VulkanBackend) -> u64 {
+        be.shared
+            .pooled_allocations
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn handle_of(buf: &dyn Buffer) -> vk::Buffer {
+        buf.as_any()
+            .downcast_ref::<VkBuffer>()
+            .expect("a Vulkan buffer")
+            .buffer
+    }
+
+    fn read(be: &VulkanBackend, buf: &dyn Buffer, n: usize) -> Vec<u8> {
+        let mut out = vec![0xCDu8; n];
+        be.download(buf, &mut out).expect("download");
+        out
+    }
+
+    /// The contents of a buffer taken back out of the cache are what a new one's are: `alloc`
+    /// zero-fills, `alloc_zeroed_batch` does, and `alloc_uninit` poisons in a debug build, each
+    /// after the buffer is chosen, so the dirtied bytes the last forward left are gone.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn a_recycled_buffer_is_filled_like_a_new_one() {
+        let be = recycling_backend(64);
+        let n = 1 << 16;
+        let dirty = |be: &VulkanBackend| {
+            let buf = be.make_alloc(n, BufferUsage::Activations).expect("alloc");
+            be.fill_buf(&buf, 0xAB).expect("dirty");
+            let handle = buf.buffer;
+            drop(buf);
+            assert!(held(be) > 0, "the dropped buffer is held");
+            handle
+        };
+
+        let handle = dirty(&be);
+        let zeroed = be.alloc(n, BufferUsage::Activations).expect("alloc");
+        assert_eq!(handle_of(&*zeroed), handle, "the cache served the request");
+        assert_eq!(held(&be), 0);
+        assert!(
+            read(&be, &*zeroed, n).iter().all(|&b| b == 0),
+            "alloc must zero a recycled buffer"
+        );
+        drop(zeroed);
+
+        let handle = dirty(&be);
+        let batch = be
+            .alloc_zeroed_batch(&[n], BufferUsage::Activations)
+            .expect("batch");
+        assert_eq!(handle_of(&*batch[0]), handle, "the cache served the batch");
+        assert!(
+            read(&be, &*batch[0], n).iter().all(|&b| b == 0),
+            "alloc_zeroed_batch must zero a recycled buffer"
+        );
+        drop(batch);
+
+        #[cfg(debug_assertions)]
+        {
+            let handle = dirty(&be);
+            let poisoned = be.alloc_uninit(n, BufferUsage::Activations).expect("alloc");
+            assert_eq!(handle_of(&*poisoned), handle);
+            assert!(
+                read(&be, &*poisoned, n).iter().all(|&b| b == 0xFF),
+                "alloc_uninit must poison a recycled buffer in a debug build"
+            );
+        }
+    }
+
+    /// Dropping, holding and taking back a buffer moves it between live and held and never counts
+    /// it as both: the live tally goes down on the drop and up again on the reuse, the peak does
+    /// not count the reuse twice, and the tallies that follow the allocator do not move, since the
+    /// buffer is allocated throughout. Releasing the cache then frees it through the pool.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn live_tallies_are_exact_across_drop_hold_and_reuse() {
+        let be = recycling_backend(64);
+        let n = 100_000usize;
+        let (live0, peak0) = (act_live(&be), act_peak(&be));
+        let (used0, pooled0) = (device_used(&be), pooled(&be));
+
+        let a = be.make_alloc(n, BufferUsage::Activations).expect("alloc");
+        assert_eq!(act_live(&be), live0 + n as u64);
+        let (used_a, pooled_a) = (device_used(&be), pooled(&be));
+        assert!(used_a > used0 && pooled_a == pooled0 + 1);
+        drop(a);
+        assert_eq!(act_live(&be), live0, "a held buffer is not live");
+        assert!(held(&be) > 0);
+        assert_eq!(device_used(&be), used_a, "a held buffer is still allocated");
+        assert_eq!(pooled(&be), pooled_a);
+
+        let b = be.make_alloc(n, BufferUsage::Activations).expect("reuse");
+        assert_eq!(held(&be), 0);
+        assert_eq!(
+            act_live(&be),
+            live0 + n as u64,
+            "a reused buffer is live again"
+        );
+        assert_eq!(
+            act_peak(&be),
+            peak0.max(live0 + n as u64),
+            "the reuse is not charged on top of the first use"
+        );
+        assert_eq!(device_used(&be), used_a, "and not allocated again");
+        assert_eq!(pooled(&be), pooled_a);
+
+        drop(b);
+        assert!(held(&be) > 0);
+        assert_ledger_matches(&be, "with a buffer held");
+        let freed = be.release_recycled();
+        assert!(freed > 0);
+        assert_eq!(held(&be), 0);
+        assert_eq!(device_used(&be), used0, "releasing frees what was held");
+        assert_eq!(pooled(&be), pooled0);
+        assert_eq!(act_live(&be), live0);
+        assert_ledger_matches(&be, "after the release");
+    }
+
+    /// The pool's ledger is gpu-allocator's own layout through the cache's whole life: a buffer
+    /// held, taken back out, pushed out by the budget, and released all leave the two the same,
+    /// and the cache never holds more than its budget.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn ledger_matches_gpu_allocator_after_reuse_eviction_and_release() {
+        let be = recycling_backend(1);
+        let budget = 1u64 << 20;
+        let sizes = [
+            300_000usize,
+            300_000,
+            300_000,
+            100_000,
+            100_000,
+            50_000,
+            50_000,
+            7_000,
+        ];
+        for round in 0..3 {
+            let live: Vec<_> = sizes
+                .iter()
+                .map(|&n| be.make_alloc(n, BufferUsage::Activations).expect("alloc"))
+                .collect();
+            assert_ledger_matches(&be, &format!("round {round}, all live"));
+            for (i, buf) in live.into_iter().enumerate() {
+                drop(buf);
+                assert!(
+                    held(&be) <= budget,
+                    "{} B held over a budget of {budget} B",
+                    held(&be)
+                );
+                assert_ledger_matches(&be, &format!("round {round}, {} dropped", i + 1));
+            }
+            // Some of the size mix is gone from the cache by now (their total is over the
+            // budget), so the next round takes some from it and allocates the rest.
+            assert!(held(&be) > 0);
+        }
+        let freed_before = device_used(&be);
+        assert!(be.release_recycled() > 0);
+        assert!(device_used(&be) < freed_before);
+        assert_eq!(held(&be), 0);
+        assert_ledger_matches(&be, "after the release");
+        // A buffer held when the backend goes is freed with it, before its allocator.
+        drop(
+            be.make_alloc(1 << 14, BufferUsage::Activations)
+                .expect("alloc"),
+        );
+        assert!(held(&be) > 0);
+        drop(be);
+    }
+
+    /// A budget of zero holds nothing: the drop frees the buffer as it did before the cache.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn a_budget_of_zero_frees_a_dropped_buffer() {
+        let be = recycling_backend(0);
+        let used0 = device_used(&be);
+        let buf = be
+            .make_alloc(1 << 14, BufferUsage::Activations)
+            .expect("alloc");
+        assert!(device_used(&be) > used0);
+        drop(buf);
+        assert_eq!(held(&be), 0);
+        assert_eq!(device_used(&be), used0, "freed, not held");
+    }
+
+    /// The guard counts the blocks the held buffers keep open: with room for a request but not
+    /// for the block it would open, it refuses, and the refusal gives the held buffers back and
+    /// tries again, which then lands in a block they emptied.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn a_guard_refusal_drains_the_cache_and_then_succeeds() {
+        let Some(be) = limited_with(4 * MAX_DEVICE_BLOCK, recycling_config(64)) else {
+            return;
+        };
+        // Fill the open blocks until the next request would open one of a block's worth the room
+        // cannot hold, then drop everything into the cache.
+        let mut live = Vec::new();
+        let block = loop {
+            match commit_of(&be, REQUEST as usize, BufferUsage::Activations) {
+                Commit::NewBlock { block, .. } if block >= DEDICATED_MIN => break block,
+                Commit::NewBlock { .. } | Commit::InOpenBlock => live.push(
+                    be.make_alloc(REQUEST as usize, BufferUsage::Activations)
+                        .expect("pooled buffer"),
+                ),
+                other => panic!("a pooled request charged {other:?}"),
+            }
+            assert!(live.len() < 1000, "the blocks never filled");
+        };
+        drop(live);
+        assert!(held(&be) > 0, "the buffers are held");
+
+        // Leave room for the request and not for its block. The room is read from the guard's own
+        // figure, without the held bytes `alloc_room` adds to it.
+        let room = infr_testkit::settle::settled("the guard's room", || {
+            crate::vram_info(&be.shared, true).alloc_room()
+        });
+        let filler = room - (REQUEST + block) / 2;
+        assert!(filler >= DEDICATED_MIN);
+        let _filler = be
+            .make_alloc(filler as usize, BufferUsage::Activations)
+            .expect("filler");
+        assert!(
+            held(&be) > 0,
+            "the filler fitted without asking for the cache"
+        );
+        let blocks = reported_blocks(&be);
+
+        // A size no held buffer has, so the request reaches the allocator, and no open block has
+        // room for it: the guard is asked about a new block.
+        let size = REQUEST as usize + 4096;
+        let want = commit_of(&be, size, BufferUsage::Activations);
+        assert!(matches!(want, Commit::NewBlock { .. }), "{want:?}");
+        assert!(
+            be.check_vram_commit(want).is_err(),
+            "without the cache's memory the guard refuses {want:?}"
+        );
+        assert_eq!(reported_blocks(&be), blocks);
+
+        let buf = be
+            .make_alloc(size, BufferUsage::Activations)
+            .expect("the refusal gives the held buffers back and the retry fits");
+        assert_eq!(held(&be), 0, "the cache was given back");
+        assert!(reported_blocks(&be) <= blocks, "no block was opened");
+        assert_ledger_matches(&be, "after the guard drained the cache");
+        drop(buf);
+    }
+
+    /// A reading of the free memory counts the held bytes as available, as an upper bound on the
+    /// room they give, and drains nothing: the cache holds the same buffers after it.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn a_reading_of_room_adds_the_held_bytes_and_drains_nothing() {
+        let be = recycling_backend(64);
+        let buf = be
+            .make_alloc(1 << 20, BufferUsage::Activations)
+            .expect("alloc");
+        drop(buf);
+        let held_bytes = held(&be);
+        assert!(held_bytes > 0, "the buffer is held");
+        // The driver's figure can move between two reads; the sum must hold at some pair.
+        let mut last = (0, 0);
+        let matched = (0..20).any(|_| {
+            let raw = crate::vram_info(&be.shared, true);
+            let counted = be.vram();
+            last = (raw.available, counted.available);
+            counted.available == raw.available.saturating_add(held_bytes).min(raw.total)
+        });
+        assert!(
+            matched,
+            "vram() is the guard's available ({}) plus the held {held_bytes} B, up to the total; got {}",
+            last.0, last.1
+        );
+        assert_eq!(held(&be), held_bytes, "a reading drained the cache");
+        let _ = be.alloc_room();
+        assert_eq!(held(&be), held_bytes, "alloc_room drained the cache");
     }
 }

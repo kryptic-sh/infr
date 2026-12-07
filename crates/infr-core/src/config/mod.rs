@@ -340,6 +340,19 @@ cfg_struct! {
         /// nothing. Applied per device, to the figure the guard counts (every heap on a
         /// unified-memory part). For testing memory pressure on a device with room to spare.
         vram_limit: Option<SizeSpec> = None,
+        /// `INFR_ACT_RECYCLE_MB`: the most device memory, in MiB, the Vulkan backend keeps
+        /// allocated for the per-forward `Activations` buffers it hands out again. A forward
+        /// allocates and frees the same transient buffers, and gpu-allocator destroys a shared
+        /// block the moment its last buffer goes, so without this a forward opens and destroys
+        /// memory blocks every time. A dropped buffer in a shared block is held, and the next
+        /// request of exactly its size takes it back; the oldest are freed first when the cache
+        /// is over this figure. All of it is given back when an allocation is refused or fails
+        /// (which is then tried once more), when a KV buffer is refused for the allocation count,
+        /// when a unified-memory spill decision needs the room, and at teardown. Reads of the
+        /// free memory (`VulkanBackend::vram`) count the held bytes as available and drain
+        /// nothing. `0` turns the cache off. The default covers the per-forward transient set of
+        /// most of the models it was measured on, not every one.
+        act_recycle_mb: u64 = 64,
         /// `INFR_NO_MOE_SM_POOL` — sanctioned negative field.
         no_moe_sm_pool: bool = false,
         /// `INFR_SEAM_NO_REPLAY` — sanctioned negative field. Read `is_ok()` in the Vulkan

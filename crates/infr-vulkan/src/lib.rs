@@ -31,6 +31,7 @@ pub mod pipeline;
 mod pool;
 mod precision;
 mod recorder;
+mod recycle;
 mod spirv;
 pub mod tp;
 pub mod tp_allreduce;
@@ -805,6 +806,13 @@ struct VulkanShared {
     /// takes) and released in `VkBuffer::drop` via its `act_bytes`.
     act_live: AtomicU64,
     act_peak: AtomicU64,
+    /// Dropped `Activations` buffers kept allocated for the next forward to take back
+    /// (`recycle.rs`), sized by `kernels.vulkan.act_recycle_mb`. A held buffer is not live
+    /// (`act_live` does not count it) and is still allocated, so `device_used`,
+    /// `pooled_allocations` and the pool's ledger do. Never locked while the pool's lock is held.
+    act_recycler: Mutex<recycle::Recycler<recycle::HeldBuf>>,
+    /// What `act_recycler` holds, in bytes of allocation: read without its lock.
+    act_held: AtomicU64,
     /// The `prof.vram` checkpoints' state ([`vram_checkpoint`]).
     vram_checkpoints: VramCheckpoints,
     /// Record-once decode recordings made since this backend was built
@@ -1008,6 +1016,23 @@ impl VulkanShared {
         }
     }
 
+    /// Free a gpu-allocator allocation of a buffer in `location`, and balance what
+    /// `make_buf_ex` charged for it: the allocation counts and the budget guard's fallback tally.
+    fn free_pooled(&self, alloc: Allocation, location: MemoryLocation) {
+        if alloc.is_dedicated() {
+            &self.dedicated_allocations
+        } else {
+            &self.pooled_allocations
+        }
+        .fetch_sub(1, Ordering::Relaxed);
+        if location == MemoryLocation::GpuOnly {
+            self.device_used.fetch_sub(alloc.size(), Ordering::Relaxed);
+        }
+        if let Err(e) = self.pool.free(alloc) {
+            tracing::warn!("[infr] gpu_allocator::free on a buffer's drop: {e}");
+        }
+    }
+
     /// [`Backend::kv_alloc_cost`] and whether any of it was measured, probing if it has not been
     /// yet ([`probe_kv_alloc_cost`]; the backend's construction does it first).
     fn kv_alloc_cost(&self) -> (KvAllocCost, bool) {
@@ -1035,6 +1060,9 @@ impl Drop for VulkanShared {
             }
             return;
         }
+        // The held activation buffers go back to the allocator while the device and the allocator
+        // are both still alive.
+        self.release_recycled();
         unsafe {
             self.gpu_wait.destroy(&self.device);
             if let Ok(map) = self.base_pipelines.lock() {
@@ -1212,25 +1240,25 @@ impl Drop for VkBuffer {
         if self.shared.poisoned() {
             return;
         }
+        // An `Activations` buffer in a shared block may be kept for the next forward instead (see
+        // `recycle.rs`); then its buffer object and allocation are the cache's, not freed here.
+        if self.act_bytes > 0 && self.location == MemoryLocation::GpuOnly {
+            if let Backing::Pooled(alloc) = &mut self.backing {
+                if !alloc.is_dedicated() {
+                    // SAFETY: taken once, and this returns without touching `backing` again, as
+                    // the `Pooled` arm below takes it once as well.
+                    let alloc = unsafe { ManuallyDrop::take(alloc) };
+                    let held = recycle::HeldBuf::new(self.buffer, alloc, self.mem_size);
+                    self.shared.hold_activations(self.size, held);
+                    return;
+                }
+            }
+        }
         unsafe {
             match &mut self.backing {
                 Backing::Pooled(alloc) => {
                     let alloc = ManuallyDrop::take(alloc);
-                    if alloc.is_dedicated() {
-                        &self.shared.dedicated_allocations
-                    } else {
-                        &self.shared.pooled_allocations
-                    }
-                    .fetch_sub(1, Ordering::Relaxed);
-                    // Keep the budget guard's fallback accounting balanced.
-                    if self.location == MemoryLocation::GpuOnly {
-                        self.shared
-                            .device_used
-                            .fetch_sub(alloc.size(), Ordering::Relaxed);
-                    }
-                    if let Err(e) = self.shared.pool.free(alloc) {
-                        tracing::warn!("[infr] gpu_allocator::free on a buffer's drop: {e}");
-                    }
+                    self.shared.free_pooled(alloc, self.location);
                 }
                 // A dedicated VkDeviceMemory we own outright — today only the UMA overflow spill
                 // (`spilled: true`). Only a device-local mapped buffer (`spilled: false`) is charged
@@ -2769,6 +2797,7 @@ fn vram_checkpoint(s: &VulkanShared, at: &'static str, end: bool) {
     };
     let act_live = s.act_live.load(Ordering::Relaxed);
     let act_peak = s.act_peak.load(Ordering::Relaxed);
+    let act_held = s.act_held.load(Ordering::Relaxed);
     let mut peaks = s.vram_checkpoints.peaks.lock().unwrap();
     peaks.note(
         heaps.reading.map(|(_, usage)| usage),
@@ -2807,7 +2836,7 @@ fn vram_checkpoint(s: &VulkanShared, at: &'static str, end: bool) {
     tracing::info!(
         "vram checkpoint '{at}' on {}: {} heap(s) {:.1} MiB; {driver}; device_used {:.1} MiB \
          (pooled sub-allocations by their own size); {blocks}; activations live {:.1} MiB, peak \
-         {:.1} MiB{peak}",
+         {:.1} MiB, held for reuse {:.1} MiB (allocated, in device_used and the pool blocks){peak}",
         s.caps.name,
         if s.caps.unified_memory {
             "unified"
@@ -2818,6 +2847,7 @@ fn vram_checkpoint(s: &VulkanShared, at: &'static str, end: bool) {
         mib(tallied),
         mib(act_live),
         mib(act_peak),
+        mib(act_held),
     );
     if let Some(breakdown) = s.pool.breakdown() {
         let types: Vec<(vk::MemoryPropertyFlags, usize)> = heaps.mp.memory_types
@@ -4737,6 +4767,9 @@ impl VulkanBackend {
         })
         .map_err(|e| be(format!("gpu_allocator::Allocator::new: {e}")))?;
 
+        // The held-buffer cache's budget, in bytes (`recycle.rs`).
+        let act_recycle_bytes = vkcfg.act_recycle_mb.saturating_mul(1 << 20);
+
         // ── on-disk pipeline cache (see `pcache.rs`) ───────────────────────────
         let pcache = crate::pcache::PcachePersist::new(&props, vkcfg.pipeline_cache_disk);
         let initial = pcache.as_ref().and_then(|p| p.load()).unwrap_or_default();
@@ -4848,6 +4881,8 @@ impl VulkanBackend {
                 device_used: AtomicU64::new(0),
                 act_live: AtomicU64::new(0),
                 act_peak: AtomicU64::new(0),
+                act_recycler: Mutex::new(recycle::Recycler::new(act_recycle_bytes)),
+                act_held: AtomicU64::new(0),
                 vram_checkpoints: VramCheckpoints::default(),
                 decode_recordings: AtomicU64::new(0),
                 precision: precision::PrecisionLog::default(),
@@ -5761,8 +5796,19 @@ impl VulkanBackend {
     /// not free bytes — live free = `heapBudget - heapUsage`. Reporting the raw budget here once
     /// made `available` sit ~constant while we allocated GBs, which let the VRAM guard sail past
     /// a 53 GiB KV cache into VK_ERROR_DEVICE_LOST.
+    ///
+    /// The held activation buffers (`recycle.rs`) are added to `available`, as an upper bound on
+    /// the room they give: memory nothing is using that an allocation which needs it gives back
+    /// first, though a block returns to the device only once all of it is free, so a block shared
+    /// with a live buffer gives none. A reading changes nothing, so a poll (`infr serve`'s
+    /// `/status`) does not cost the next forward its reuse. The guard reads `vram_info` without
+    /// them, since it must see the device as it is, and the allocation that finds the room short
+    /// gives the buffers back and asks again.
     pub fn vram(&self) -> VramInfo {
-        vram_info(&self.shared, true)
+        let mut v = vram_info(&self.shared, true);
+        let held = self.shared.act_held.load(Ordering::Relaxed);
+        v.available = v.available.saturating_add(held).min(v.total);
+        v
     }
 
     /// [`vram`](Self::vram) as the driver reports it, without the ceiling this backend holds the
@@ -5890,8 +5936,16 @@ impl VulkanBackend {
     ///
     /// This is the guard for an allocation of its own of `want` bytes; `make_buf_ex` asks
     /// [`check_vram_commit`](Self::check_vram_commit) with what a pooled buffer commits.
+    ///
+    /// A refusal gives the held activation buffers (`recycle.rs`) back to the allocator and asks
+    /// once more, as they are memory the guard counts as in use that nothing is using.
     fn check_vram_budget(&self, want: u64) -> Result<()> {
-        self.check_vram_commit(pool::Commit::Own(want))
+        match self.check_vram_commit(pool::Commit::Own(want)) {
+            Err(_) if self.release_recycled() > 0 => {
+                self.check_vram_commit(pool::Commit::Own(want))
+            }
+            checked => checked,
+        }
     }
 
     /// [`check_vram_budget`](Self::check_vram_budget) for what an allocation commits (see
@@ -5968,6 +6022,10 @@ impl VulkanBackend {
     /// more), and a VRAM allocation the guard then refuses goes to system RAM instead.
     fn kv_stays_in_vram(&self, bytes: u64) -> bool {
         let (_, used, budget) = self.budget_snapshot();
+        // Held activation buffers count as room, an upper bound on it (see `vram`): the allocation
+        // that follows gives them back (`make_buf_ex`), and the guard refuses what still does not
+        // fit.
+        let used = used.saturating_sub(self.shared.act_held.load(Ordering::Relaxed));
         let committed = self.shared.kv_alloc_cost().0.committed(bytes);
         let reserve = self.shared.kv_spill_reserve.load(Ordering::Relaxed);
         let cap = kv_overflow_vram_cap(&self.cfg);
@@ -5985,8 +6043,11 @@ impl VulkanBackend {
     /// The device memory snapshot the guard decides against, with the bytes it counts as used
     /// (the live figure, or this backend's own tally without a live budget) and its budget (the
     /// total less `GUARD_HEADROOM`).
+    ///
+    /// Runs under the pool's lock (the admit closure), so it reads the device as it is, held
+    /// activation buffers counted as in use, and never gives them back, which takes that lock.
     fn budget_snapshot(&self) -> (VramInfo, u64, u64) {
-        let v = self.vram();
+        let v = vram_info(&self.shared, true);
         let used = if v.live {
             v.total.saturating_sub(v.available)
         } else {
@@ -6326,7 +6387,27 @@ impl VulkanBackend {
     /// cache buffer (`make_alloc`); never on a per-token path (a dedicated allocation costs a
     /// `vkAllocateMemory`, fine once per tensor at load or per KV buffer at a slot's allocation,
     /// wrong per token).
+    ///
+    /// An allocation that is refused, by the guard or by the driver, gives the held activation
+    /// buffers (`recycle.rs`) back to the allocator and is tried once more: they are device
+    /// memory in use that nothing is using.
     fn make_buf_ex(
+        &self,
+        size: usize,
+        location: MemoryLocation,
+        label: &str,
+        force_dedicated: bool,
+        device_address: bool,
+    ) -> Result<VkBuffer> {
+        let made = self.make_buf_ex_once(size, location, label, force_dedicated, device_address);
+        if made.is_err() && location == MemoryLocation::GpuOnly && self.release_recycled() > 0 {
+            return self.make_buf_ex_once(size, location, label, force_dedicated, device_address);
+        }
+        made
+    }
+
+    /// One attempt at [`make_buf_ex`](Self::make_buf_ex).
+    fn make_buf_ex_once(
         &self,
         size: usize,
         location: MemoryLocation,
@@ -6387,9 +6468,18 @@ impl VulkanBackend {
                 // pipeline/shader memory, the command buffers themselves), and a heap with zero
                 // room is how the "not enough memory for command submission" failure starts.
                 const UMA_SPILL_MARGIN: u64 = 256 * 1024 * 1024;
-                let dl_avail = device_local_room(&self.shared);
-                let fits_device_local =
-                    dl_avail >= requirements.size.saturating_add(UMA_SPILL_MARGIN);
+                let need = requirements.size.saturating_add(UMA_SPILL_MARGIN);
+                let mut dl_avail = device_local_room(&self.shared);
+                // Held activation buffers may be room this buffer can use rather than spill, but
+                // a block is returned to the device only once all of it is free, so they are
+                // given back first and the decision is made on what the device then reports.
+                if dl_avail < need
+                    && dl_avail.saturating_add(self.shared.act_held.load(Ordering::Relaxed)) >= need
+                    && self.release_recycled() > 0
+                {
+                    dl_avail = device_local_room(&self.shared);
+                }
+                let fits_device_local = dl_avail >= need;
                 (!fits_device_local && requirements.memory_type_bits & (1 << ty) != 0)
                     .then_some((ty, dl_avail))
             }
@@ -6632,11 +6722,18 @@ impl VulkanBackend {
         // (another thread may allocate between them), and only KV allocations are admitted this
         // way — any other class past the limit still fails inside the driver.
         if usage == BufferUsage::KvCache {
-            admit_memory_allocation(
-                self.memory_allocations_bound(),
-                || self.device_memory_allocations(),
-                self.shared.max_memory_allocations,
-            )?;
+            let admit = || {
+                admit_memory_allocation(
+                    self.memory_allocations_bound(),
+                    || self.device_memory_allocations(),
+                    self.shared.max_memory_allocations,
+                )
+            };
+            // The held activation buffers keep blocks open: give them back and count again.
+            match admit() {
+                Err(_) if self.release_recycled() > 0 => admit()?,
+                admitted => admitted?,
+            }
             // Opt-in overflow (issue: KV-in-system-RAM), VRAM-FIRST: keep this KV buffer resident
             // in device-local VRAM while it leaves the session's spill reserve free (what the run
             // allocates after its cache: activations, the driver's pipelines); else place it in
@@ -6683,7 +6780,17 @@ impl VulkanBackend {
             // living in VRAM.
             BufferUsage::HostWeights => (MemoryLocation::GpuToCpu, "host-weights"),
         };
-        let mut buf = self.make_buf(bytes, location, label)?;
+        // A forward's transient buffers come back from the cache of the last one's, when it has
+        // one of this size (`recycle.rs`).
+        let recycled = if usage == BufferUsage::Activations {
+            self.recycled_activations(bytes)
+        } else {
+            None
+        };
+        let mut buf = match recycled {
+            Some(buf) => buf,
+            None => self.make_buf(bytes, location, label)?,
+        };
         // Advance the weight-load progress bar for host-weights too (the single funnel every
         // weight upload passes through, so no loader can forget to account for a tensor).
         if matches!(usage, BufferUsage::HostWeights) {
@@ -7797,6 +7904,9 @@ pub(crate) fn test_has_f16_coopmat(be: &VulkanBackend, test: &str) -> bool {
 #[cfg(test)]
 pub(crate) fn test_config() -> Config {
     let mut cfg = Config::default();
+    // The tests that count a forward's frees (the pool ledger's, the allocation tallies') see them
+    // happen; the ones of the cache itself turn it on (`pool::gpu_tests::recycling_config`).
+    cfg.kernels.vulkan.act_recycle_mb = 0;
     cfg.device.dev = VulkanBackend::cfg_from_env()
         .expect("test environment config")
         .device

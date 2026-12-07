@@ -616,9 +616,69 @@ smaller share of the heap) and any Windows driver; and whether a workload that
 allocates many such mid-size pooled buffers at once comes near
 `maxMemoryAllocationCount` or pays for the extra allocations in time.
 
-Considered and not taken: pooling small buffers ourselves or giving them
-dedicated allocations (replacing the allocator is the owner's call, and the
-upgrade made it unnecessary for the heaps measured).
+gpu-allocator 0.28 also destroys a shared block when its last allocation is
+freed, unless it is the type's last open block, and has no call to keep one. A
+forward whose transient `Activations` buffers fill several growing blocks
+therefore opened and destroyed them every forward (measured on the Xe1: 5 blocks
+a forward on Qwen3.5-0.8B, 3 on gemma3-1b; 2 to 5% of prefill). The backend now
+holds a dropped `Activations` buffer in a shared block instead of freeing it
+(`crates/infr-vulkan/src/recycle.rs`: `Recycler`, keyed by exact size, byte
+budget `kernels.vulkan.act_recycle_mb` of 64 MiB, oldest first out) and gives
+all of it back when `make_buf_ex`, `check_vram_budget` or the KV allocation
+count refuses, when the UMA spill decision counts on them, and in
+`VulkanShared`'s drop. `VulkanBackend::vram` (so `alloc_room` and
+`Backend::device_alloc_room`) and `kv_stays_in_vram` add the held bytes to the
+room they report and drain nothing, so a `/status` poll costs the next forward
+nothing. A held buffer stays in `device_used`, `pooled_allocations` and the
+ledger (it is still allocated) and leaves `act_live`. The throughput effect was
+measured on the Xe1 and the MX550 (figures in the commit that lands it) and is
+not measured on any other device. The unit tests of the pool run with the cache
+off (`test_config`) so they keep counting frees; only the tests in `pool.rs`'s
+`gpu_tests` that name it run with it on, so a GPU test elsewhere in
+`infr-vulkan` does not exercise it.
+
+Not held, and so not covered by any test of the cache: a buffer with an
+allocation of its own (a dedicated one, or a pooled request larger than the
+block its type would open), since it holds a whole `VkDeviceMemory` and the
+budget is for the small transient set; and every non-`Activations` usage. A
+unified-memory spill decision with held bytes in a retained block (the case
+where freeing the cache returns no memory) has no test: `device_local_room`
+ignores `kernels.vulkan.vram_limit`, so forcing the decision means filling the
+device-local heap.
+
+Considered and not taken, separately from the cache above: replacing
+gpu-allocator's sub-allocation with our own pooling of small buffers, or giving
+them dedicated allocations (replacing the allocator is the owner's call, and the
+upgrade made it unnecessary for the heaps measured). The cache keeps
+gpu-allocator and only holds on to its buffers.
+
+### B-ACT-RECYCLE-MX550-CHURN — the activation cache at its 64 MiB default still churns blocks on the MX550 (2026-12-08)
+
+At the default `kernels.vulkan.act_recycle_mb` of 64 MiB, Qwen3.5-0.8B Q4_K_M
+(qwen35) pp2048 at ubatch 512 on the MX550 still opens shared blocks every
+forward: 19 opens over 11 forwards, with an activation peak of 256.9 MiB and 63
+MiB held. The activation peak is well above the budget (it includes buffers the
+cache never holds, the dedicated ones), so the cache cannot keep the forward's
+pooled set whole and the forward goes back to gpu-allocator for the rest.
+
+Considered and declined:
+
+- A budget of 128 or 256 MiB. Both stop the churn, but this run's peak driver
+  usage rises to 1040.2 MiB, above main's 976.2 MiB (0.28 without the cache:
+  787.8 MiB; the cache at 64 MiB: 787.8 MiB; at 128 and at 256: 1040.2 MiB), so
+  the cache would cost memory against main on a 2 GiB card.
+- An adaptive cap of `min(act_recycle_mb, pooled activation high-water)`. The
+  high-water there is about 257 MiB, so against a 128 MiB ceiling (the
+  alternative weighed) the cap would still hold 128 MiB and not lower the peak;
+  against the shipped 64 MiB it is just 64 MiB. It only helps where a model's
+  pooled set is below the ceiling.
+
+The figures are single runs read with `INFR_PROF_VRAM=1`, not repeated
+measurements. Timing, `gatr perf`, `-r 3`, arms alternated
+main/0.28/cache/cache/0.28/main (each figure the mean of two runs), qwen35
+pp2048 on the MX550: main 1531.8 t/s, 0.28 without the cache 1521.7 t/s, cache
+at 64 MiB 1551.2 t/s. Even churning, the cell is faster than both; what the
+churn costs against a churn-free budget was not measured within one run.
 
 ### B-SYNTHETIC-FIXTURE-HELPERS — the oracle tests' shared helpers still have copies (2026-12-07)
 

@@ -285,6 +285,7 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
             })?;
         v.vram_limit = Some(Some(limit));
     }
+    v.act_recycle_mb = opt_mib(get, "INFR_ACT_RECYCLE_MB")?.flatten();
     v.no_moe_sm_pool = presence(get, "INFR_NO_MOE_SM_POOL");
     v.no_replay = presence(get, "INFR_SEAM_NO_REPLAY");
     v.gpu_pos = presence_inv(get, "INFR_NO_GPU_POS");

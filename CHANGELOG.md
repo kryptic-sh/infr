@@ -22,6 +22,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the defaults on a rejected layer. `infr_cpu::CpuBackend::new`, `reference` and
   `Default` panic with that message on a rejected environment; build the config
   with `load_from_env` and call `new_with` to handle it.
+- **`infr_core::config::VulkanCfg` has a new public field, `act_recycle_mb`, and
+  `infr_vulkan::VulkanBackend` a new public method, `activations_held`.** Code
+  that builds a `VulkanCfg` field by field needs the field (`..Default` covers
+  it); the method returns the bytes the activation cache holds.
 - **`infr_llama::GenStats` has a new public field, `grammar_stuck`**, set when a
   constrained generation ended on a grammar that was not accepting and allowed
   no token. Code that builds a `GenStats` field by field needs it; `..Default`
@@ -99,6 +103,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and **`hf_layout::check_shard_file_name`** is now public: the rule that a
   shard named by an index is a plain `.safetensors` file name in the model
   directory.
+- **`kernels.vulkan.act_recycle_mb` (`INFR_ACT_RECYCLE_MB`): the Vulkan backend
+  keeps dropped per-forward activation buffers for the next forward.**
+  gpu-allocator 0.28 destroys a shared block as soon as its last buffer is freed
+  (unless it is the memory type's last open block), so a forward whose transient
+  buffers fill several growing blocks opened and destroyed them every time (5
+  blocks a forward on Qwen3.5-0.8B on the Intel Xe1, 2 to 5% of prefill). A
+  dropped activation buffer in a shared block is now held, allocated, and the
+  next request of exactly its size takes it back. The budget is 64 MiB by
+  default; `0` turns the cache off. Buffers over the budget are freed oldest
+  first, and everything is given back when an allocation is refused (it is then
+  tried once more), when a unified-memory spill decision counts on it, and at
+  teardown. `VulkanBackend::vram` adds the held bytes to the room it reports, as
+  an upper bound, and drains nothing; `INFR_PROF_VRAM=1` prints them as
+  `held for reuse`. KV, weights, staging, readback and dedicated buffers are
+  never held.
 
 ### Changed
 

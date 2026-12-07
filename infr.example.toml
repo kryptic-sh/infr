@@ -158,6 +158,9 @@ pipeline_cache_disk = true
 gpu_pos = true
 fuse_add = true
 no_replay = false # sanctioned negative: true DISABLES the decode replay tape
+# MiB of device memory kept allocated for the per-forward activation buffers, so a
+# forward does not open and destroy memory blocks every time; 0 turns it off.
+act_recycle_mb = 64
 
 # Per-device tuning parameters: `infr tune list` names every one, `infr tune show`
 # says where each value on a device comes from, and `infr tune audit` checks the

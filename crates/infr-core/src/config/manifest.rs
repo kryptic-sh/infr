@@ -65,15 +65,17 @@ pub enum Grammar {
     Literal,
 }
 
-/// What a BAD value does in the ENVIRONMENT layer today — which R1 freezes.
+/// What a BAD value does in the ENVIRONMENT layer.
 ///
-/// Most keys swallow it (`.and_then(parse).ok().unwrap_or(default)`); a few reject it loudly and
-/// must keep doing so (`INFR_TUNE` among them, strict from the day it was added). The FILE layer is stricter for everyone: a value that does not parse into
-/// a known key's type is always a hard error there, which is why `ctx = "banana"` fails to load
-/// from a file while `INFR_CTX=banana` is still silently ignored.
+/// Every value-carrying grammar (numbers, sizes, MiB counts, device lists, and the typed
+/// `INFR_TUNE` / `INFR_CPU_MAX_TIER` / `INFR_VRAM_LIMIT`) errors out of `ConfigLayer::env()`, so a
+/// typo in a limit cannot silently leave the default in place. What stays `Ignored` has no bad
+/// value to reject (a presence or flag key accepts anything) or deliberately reads leniently (a
+/// free string, a path, a KV dtype name). The FILE layer is strict for everyone: a value that does
+/// not parse into a known key's type is a hard error there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BadValue {
-    /// Falls back to the default. The layer reports "not specified".
+    /// A value that does not parse is dropped. The layer reports "not specified".
     Ignored,
     /// Errors out of `ConfigLayer::env()`.
     Error,
@@ -90,7 +92,7 @@ pub struct KnobKey {
     pub path: &'static str,
     /// How the env VALUE maps onto the field.
     pub grammar: Grammar,
-    /// What a bad value does in the env layer today.
+    /// What a bad value does in the env layer.
     pub bad_value: BadValue,
     /// A value that provably makes the env layer specify this knob — used by
     /// `env_layer_reads_every_key` to prove it does.
@@ -120,37 +122,37 @@ macro_rules! knobs {
 knobs! {
     // ── device ───────────────────────────────────────────────────────────────
     "INFR_DEV"                  => "device.dev",               Text, Ignored, "vulkan0", migrated;
-    "INFR_CTX"                  => "device.ctx",               Size, Ignored, "32k",     migrated;
-    "INFR_UBATCH"               => "device.ubatch",            Int,  Ignored, "512",     migrated;
-    "INFR_UBATCH_PARALLEL"      => "device.ubatch_parallel",   Int,  Ignored, "128",     migrated;
+    "INFR_CTX"                  => "device.ctx",               Size, Error,   "32k",     migrated;
+    "INFR_UBATCH"               => "device.ubatch",            Int,  Error,   "512",     migrated;
+    "INFR_UBATCH_PARALLEL"      => "device.ubatch_parallel",   Int,  Error,   "128",     migrated;
     "INFR_SUBMIT_DISPATCHES"    => "device.submit_dispatches", Int,  Error,   "64",      migrated;
     "INFR_GPU_WAIT_TIMEOUT_MS"  => "device.gpu_wait_timeout_ms", Int, Error,  "30000",   migrated;
 
     // ── sampling ─────────────────────────────────────────────────────────────
-    "INFR_TEMP"                 => "sampling.temp",       Float,      Ignored, "0.6",  migrated;
-    "INFR_TOP_K"                => "sampling.top_k",      Int,        Ignored, "40",   migrated;
-    "INFR_TOP_P"                => "sampling.top_p",      Float,      Ignored, "0.9",  migrated;
-    "INFR_SEED"                 => "sampling.seed",       Int,        Ignored, "42",   migrated;
-    "INFR_MAX_NEW"              => "sampling.max_new",    Int,        Ignored, "256",  migrated;
+    "INFR_TEMP"                 => "sampling.temp",       Float,      Error,   "0.6",  migrated;
+    "INFR_TOP_K"                => "sampling.top_k",      Int,        Error,   "40",   migrated;
+    "INFR_TOP_P"                => "sampling.top_p",      Float,      Error,   "0.9",  migrated;
+    "INFR_SEED"                 => "sampling.seed",       Int,        Error,   "42",   migrated;
+    "INFR_MAX_NEW"              => "sampling.max_new",    Int,        Error,   "256",  migrated;
     "INFR_IGNORE_EOS"           => "sampling.ignore_eos", Presence,   Ignored, "1",    migrated;
     "INFR_NO_THINK"             => "sampling.no_think",   SetNotZero, Ignored, "1",    migrated;
 
     // ── kv ───────────────────────────────────────────────────────────────────
     "INFR_KV_TYPE_K"            => "kv.type_k",              Dtype,       Ignored, "q8_0", migrated;
     "INFR_KV_TYPE_V"            => "kv.type_v",              Dtype,       Ignored, "q8_0", migrated;
-    "INFR_KV_SLOTS"             => "kv.slots",               Int,         Ignored, "8",    migrated;
+    "INFR_KV_SLOTS"             => "kv.slots",               Int,         Error,   "8",    migrated;
     "INFR_NO_KV_RING"           => "kv.ring",                PresenceInv, Ignored, "1",    migrated;
     "INFR_KV_INLINE"            => "kv.inline_decode",       Presence,    Ignored, "1",    migrated;
     "INFR_KV_OVERFLOW"          => "kv.overflow",            Flag,        Ignored, "1",    migrated;
-    "INFR_KV_OVERFLOW_VRAM_MB"  => "kv.overflow_vram_mb",    Mib,         Ignored, "512",  migrated;
-    "INFR_KV_OVERFLOW_RESERVE_MB" => "kv.overflow_reserve_mb", Mib,       Ignored, "128",  migrated;
+    "INFR_KV_OVERFLOW_VRAM_MB"  => "kv.overflow_vram_mb",    Mib,         Error,   "512",  migrated;
+    "INFR_KV_OVERFLOW_RESERVE_MB" => "kv.overflow_reserve_mb", Mib,       Error,   "128",  migrated;
 
     // ── paging ───────────────────────────────────────────────────────────────
-    "INFR_CACHE"                => "paging.cache",                     Size,     Ignored, "8g",  migrated;
-    "INFR_PAGER_RING"           => "paging.ring",                      Size,     Ignored, "1g",  migrated;
+    "INFR_CACHE"                => "paging.cache",                     Size,     Error,   "8g",  migrated;
+    "INFR_PAGER_RING"           => "paging.ring",                      Size,     Error,   "1g",  migrated;
     "INFR_PAGER_STATS"          => "paging.stats",                     Presence, Ignored, "1",   migrated;
     "INFR_PAGER_TRACE"          => "paging.trace",                     Path,     Ignored, "/tmp/p.trace", migrated;
-    "INFR_DRAM_CACHE"           => "paging.dram",                      Size,     Ignored, "8g",  migrated;
+    "INFR_DRAM_CACHE"           => "paging.dram",                      Size,     Error,   "8g",  migrated;
     "INFR_DRAM_BYPASS"          => "paging.dram_bypass",               Flag,     Ignored, "1",   migrated;
     "INFR_LAYER_MAJOR"          => "paging.layer_major",               TriState, Ignored, "1",   migrated;
 
@@ -191,8 +193,8 @@ knobs! {
     "INFR_NO_FUSE_ADD"        => "kernels.vulkan.fuse_add",           PresenceInv, Ignored, "1", migrated;
 
     // ── kernels.vulkan — BDA chunk caps ──────────────────────────────────────
-    "INFR_BDA_CHUNK_ELEMS" => "kernels.vulkan.bda_chunk_elems", Int, Ignored, "1024", migrated;
-    "INFR_BDA_CHUNK_BYTES" => "kernels.vulkan.bda_chunk_bytes", Int, Ignored, "4096", migrated;
+    "INFR_BDA_CHUNK_ELEMS" => "kernels.vulkan.bda_chunk_elems", Int, Error,   "1024", migrated;
+    "INFR_BDA_CHUNK_BYTES" => "kernels.vulkan.bda_chunk_bytes", Int, Error,   "4096", migrated;
 
     // ── kernels.vulkan.tuning / tune ─────────────────────────────────────────
     // The per-device tuning table's user layer (`infr-vulkan`'s `tuning` module). `INFR_TUNE` is
@@ -223,12 +225,12 @@ knobs! {
     "INFR_METAL_NOMOE"            => "kernels.metal.moe",           PresenceInv, Ignored, "1", migrated;
 
     // ── kernels.cpu ──────────────────────────────────────────────────────────
-    "INFR_CPU_SPIN"           => "kernels.cpu.spin",            Int,           Ignored, "4096",   migrated;
+    "INFR_CPU_SPIN"           => "kernels.cpu.spin",            Int,           Error,   "4096",   migrated;
     "INFR_CPU_NO_SPINPOOL"    => "kernels.cpu.spinpool",        SetNotZeroInv, Ignored, "1",      migrated;
-    "INFR_CPU_REPACK_MB"      => "kernels.cpu.repack_mb",       Int,           Ignored, "1024",   migrated;
-    "INFR_CPU_PREFILL_ROWS"   => "kernels.cpu.prefill_rows",    Int,           Ignored, "64",     migrated;
-    "INFR_CPU_PREFILL_TOKENS" => "kernels.cpu.prefill_tokens",  Int,           Ignored, "32",     migrated;
-    "INFR_CPU_PREFILL_SPAN"   => "kernels.cpu.prefill_span",    Int,           Ignored, "512",    migrated;
+    "INFR_CPU_REPACK_MB"      => "kernels.cpu.repack_mb",       Int,           Error,   "1024",   migrated;
+    "INFR_CPU_PREFILL_ROWS"   => "kernels.cpu.prefill_rows",    Int,           Error,   "64",     migrated;
+    "INFR_CPU_PREFILL_TOKENS" => "kernels.cpu.prefill_tokens",  Int,           Error,   "32",     migrated;
+    "INFR_CPU_PREFILL_SPAN"   => "kernels.cpu.prefill_span",    Int,           Error,   "512",    migrated;
     "INFR_CPU_MAX_TIER"       => "kernels.cpu.max_tier",        Text,          Error,   "scalar", migrated;
 
     // ── kernels — graph shape, `infr-llama` ──────────────────────────────────
@@ -241,9 +243,9 @@ knobs! {
     "INFR_NO_MTP_REPRIME"     => "spec.mtp_reprime",     PresenceInv, Ignored, "1",         migrated;
     "INFR_NO_MTP_DRAFT_CHAIN" => "spec.mtp_draft_chain", PresenceInv, Ignored, "1",         migrated;
     "INFR_SPEC_DRAFT"         => "spec.draft",           Path,        Ignored, "/tmp/d.gguf", migrated;
-    "INFR_SPEC_K"             => "spec.k",               Int,         Ignored, "4",         migrated;
+    "INFR_SPEC_K"             => "spec.k",               Int,         Error,   "4",         migrated;
     "INFR_SPEC_DEBUG"         => "spec.debug",           Presence,    Ignored, "1",         migrated;
-    "INFR_DECODE_CHAIN"       => "spec.decode_chain",    Int,         Ignored, "4",         migrated;
+    "INFR_DECODE_CHAIN"       => "spec.decode_chain",    Int,         Error,   "4",         migrated;
     "INFR_NO_GPU_DRAFT_PROB"  => "spec.gpu_draft_prob",  PresenceInv, Ignored, "1",         migrated;
     "INFR_NO_GPU_MTP_ACCEPT"  => "spec.gpu_mtp_accept",  PresenceInv, Ignored, "1",         migrated;
     "INFR_NO_GPU_ARGMAX"      => "spec.gpu_argmax",      PresenceInv, Ignored, "1",         migrated;
@@ -288,24 +290,24 @@ knobs! {
     // A comma-separated list, as `INFR_SERVE_ALLOWED_HOSTS` below; an empty value means no auth.
     "INFR_API_KEYS"       => "serve.api_keys",       Text, Ignored, "hunter2,swordfish", migrated;
     "INFR_SERVE_PREFIX_CACHE_PER_KEY" => "serve.prefix_cache_per_key", Flag, Ignored, "1", migrated;
-    "INFR_MAX_TOKENS_CAP" => "serve.max_tokens_cap", Int,  Ignored, "4096",    migrated;
-    // `0`/unset = no deadline, so the env layer does NOT filter non-positive values the way
+    "INFR_MAX_TOKENS_CAP" => "serve.max_tokens_cap", Int,  Error,   "4096",    migrated;
+    // `0`/unset = no deadline, so the env layer does NOT refuse `0` the way
     // `INFR_MAX_TOKENS_CAP` does — see `ServeCfg::request_timeout_secs`.
-    "INFR_REQUEST_TIMEOUT_SECS" => "serve.request_timeout_secs", Int, Ignored, "300", migrated;
+    "INFR_REQUEST_TIMEOUT_SECS" => "serve.request_timeout_secs", Int, Error,   "300", migrated;
     // Same "`0` is a VALUE, not a bad one" grammar as the deadline above: `0` disables the periodic
-    // throughput line, so the env layer must not filter it out.
-    "INFR_SERVE_STATS_SECS" => "serve.stats_interval_secs", Int, Ignored, "10", migrated;
+    // throughput line, so the env layer must not refuse it.
+    "INFR_SERVE_STATS_SECS" => "serve.stats_interval_secs", Int, Error,   "10", migrated;
     // `*` disables the Host check; an empty value leaves the default policy, as `--set` does.
     // See `ServeCfg::allowed_hosts`.
     "INFR_SERVE_ALLOWED_HOSTS" => "serve.allowed_hosts", Text, Ignored, "llm.example.com", migrated;
     // `0` turns the keep-alive off, so the env layer keeps it.
-    "INFR_SERVE_SSE_KEEPALIVE_SECS" => "serve.sse_keepalive_secs", Int, Ignored, "30", migrated;
-    "INFR_SERVE_MAX_BODY_BYTES" => "serve.max_body_bytes", Int, Ignored, "8388608", migrated;
+    "INFR_SERVE_SSE_KEEPALIVE_SECS" => "serve.sse_keepalive_secs", Int, Error,   "30", migrated;
+    "INFR_SERVE_MAX_BODY_BYTES" => "serve.max_body_bytes", Int, Error,   "8388608", migrated;
 
     // ── hub ──────────────────────────────────────────────────────────────────
     // Same "`0` is a VALUE" grammar as the two `serve` knobs above: `0` means "one connection",
-    // so the env layer must not filter it out.
-    "INFR_PULL_JOBS" => "hub.pull_jobs", Int, Ignored, "4", migrated;
+    // so the env layer must not refuse it.
+    "INFR_PULL_JOBS" => "hub.pull_jobs", Int, Error,   "4", migrated;
 }
 
 /// `INFR_*` keys that exist in `crates/*/src` (or a `build.rs`) and deliberately do NOT become

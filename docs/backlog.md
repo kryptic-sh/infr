@@ -10727,15 +10727,6 @@ admits; do the conversion per head inside the pool; or keep an incrementally
 extended f32 shadow. Measure first (`samply`, deep context) — the review's
 estimate of the cost was arithmetic, not a profile.
 
-### B115 — malformed `INFR_*` numbers are dropped silently (2026-11-11)
-
-**Needs:** a decision. `num`, `num_pos`, `opt_size`, `opt_mib` in
-`crates/infr-core/src/config/env.rs` ignore a value that does not parse, which
-`config.md` documents as frozen behaviour. The consequence for the serve safety
-limits: a typo in a request-timeout or max-tokens-cap variable leaves the server
-with no limit and no message. Options: warn for every key; error for the serve
-safety keys only; keep the documented behaviour.
-
 ### Review coverage gaps (2026-11-11)
 
 One reviewer, reading only — nothing was built or run by it. Each finding above

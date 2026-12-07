@@ -8,6 +8,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **A malformed `INFR_*` number, size or MiB count is a hard error.** An
+  unparseable value for a numeric knob (`INFR_CTX=banana`,
+  `INFR_REQUEST_TIMEOUT_SECS=30s`, an empty `INFR_KV_OVERFLOW_VRAM_MB`) used to
+  be dropped silently and left the default in place, which for a serve limit
+  meant no limit and no message. `ConfigLayer::env()` now returns
+  `ConfigError::Env` naming the variable and the value. `0` is refused where it
+  means nothing: `INFR_UBATCH_PARALLEL`, `INFR_KV_SLOTS`, `INFR_MAX_TOKENS_CAP`,
+  `INFR_SERVE_MAX_BODY_BYTES`, and `INFR_BDA_CHUNK_ELEMS` / `_BYTES` below 2
+  (these were dropped before). `INFR_UBATCH=0` stays accepted.
+  `infr_core::config::Config::load_from_env` returns
+  `Result<Config, ConfigError>` instead of `Config`, and no longer falls back to
+  the defaults on a rejected layer. `infr_cpu::CpuBackend::new`, `reference` and
+  `Default` panic with that message on a rejected environment; build the config
+  with `load_from_env` and call `new_with` to handle it.
 - **`infr_llama::GenStats` has a new public field, `grammar_stuck`**, set when a
   constrained generation ended on a grammar that was not accepting and allowed
   no token. Code that builds a `GenStats` field by field needs it; `..Default`

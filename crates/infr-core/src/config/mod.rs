@@ -69,11 +69,11 @@ cfg_struct! {
         /// Was `INFR_UBATCH` / `--ubatch` supplied AT ALL, usable or not? The PRESENCE half of
         /// this two-consumer knob, and — like [`KvCfg::type_k_specified`] — a SEPARATE flag
         /// rather than `ubatch.is_some()`, because the two consumers disagree about an unusable
-        /// value: `INFR_UBATCH=0` and `INFR_UBATCH=abc` yield NO chunk height (the value site is
-        /// `.parse().ok().filter(|&v| v > 0)`) yet still count as "the user pinned a height", which
-        /// is what the seam's dense placement sweeps read to skip themselves (`is_err()` at
-        /// `seam/mod.rs`'s three sweep gates). Collapsing the two onto one `Option` would silently
-        /// re-enable the sweep for `-u 0`, a shipped CLI spelling (R1).
+        /// value: `INFR_UBATCH=0` (a malformed number is an error in the env layer) yields NO
+        /// chunk height (the value site is `.filter(|&v| v > 0)`) yet still counts as "the user
+        /// pinned a height", which is what the seam's dense placement sweeps read to skip
+        /// themselves (`is_err()` at `seam/mod.rs`'s three sweep gates). Collapsing the two onto
+        /// one `Option` would silently re-enable the sweep for `-u 0`, a shipped CLI spelling (R1).
         ubatch_specified: bool = false,
         /// `INFR_UBATCH_PARALLEL`: prefill chunk for a sequence sharing the GPU (`serve -np N`).
         ubatch_parallel: usize = 256,
@@ -935,8 +935,7 @@ pub enum ConfigError {
         message: String,
     },
     /// A KNOWN key was given a value that does not parse into its type. Hard error in the file
-    /// layer and in `--set`; the env layer's per-key behaviour is recorded in
-    /// [`manifest::KnobKey::bad_value`] and mostly falls back instead (R1).
+    /// layer and in `--set`; the env layer reports its own as [`ConfigError::Env`].
     #[error("config `{path}`: {message}")]
     Value {
         /// The dotted config path.
@@ -960,10 +959,9 @@ pub enum ConfigError {
         /// The repeated path.
         path: String,
     },
-    /// An environment variable held a value the engine rejects LOUDLY (`INFR_SUBMIT_DISPATCHES`,
-    /// the three multi-GPU device lists, and `INFR_TUNE`, which was born strict, among them:
-    /// `manifest::BadValue::Error` marks every one). Those keep erroring — that is the behaviour
-    /// being preserved, not an `unwrap_or` (R1).
+    /// An environment variable held a value the engine rejects: a number, size or MiB count that
+    /// does not parse, a bad device list, `INFR_SUBMIT_DISPATCHES`, `INFR_TUNE` and the other keys
+    /// `manifest::BadValue::Error` marks.
     #[error("{key}: {message}")]
     Env {
         /// The `INFR_*` variable.
@@ -1009,26 +1007,18 @@ impl Config {
 
     /// The `Default` < environment fold, with no file and no CLI layer.
     ///
-    /// No longer transitional: `SeamModel::load` — the last bridge caller — was deleted, and
-    /// what remains is `CpuBackend::new` / `CpuBackend::reference`, the env-sourced TWINS of
-    /// `new_with`/`reference_with` that a library caller may legitimately want (infallible is
-    /// right there — CPU owns none of the loud keys). The Vulkan bridge went away, and the Metal
-    /// one similarly, when `MetalBackend::new_with(device_id, cfg)` became the real constructor.
+    /// For `CpuBackend::new` / `CpuBackend::reference`, the env-sourced twins of
+    /// `new_with`/`reference_with` that a library caller may legitimately want.
     ///
     /// It is NOT `Config::load`: no file layer (these knobs were env-only before the migration, so
-    /// reading a file here would ADD behaviour, and the diagnostics banner would print twice), and
-    /// deliberately INFALLIBLE, so a layer error can neither pre-empt nor duplicate the error text
-    /// an unmigrated read site still produces for itself (R1) — a rejected layer falls back to
-    /// `Config::default()`.
+    /// reading a file here would ADD behaviour, and the diagnostics banner would print twice).
     ///
-    /// That infallibility is exactly why `VulkanBackend::new` and
-    /// `MetalBackend::new` do NOT use this: every loud key is `Config`-sourced, so swallowing the
-    /// layer error there would silently drop an `INFR_SUBMIT_DISPATCHES` / device-list /
-    /// `INFR_TUNE` rejection a caller gets today. They build the same
-    /// fold with `ConfigLayer::env()?` instead.
-    pub fn load_from_env() -> Config {
-        let layer = ConfigLayer::env().unwrap_or_default();
-        Config::load_from_layers(&[layer])
+    /// Fallible, like [`Config::load`]: an `INFR_*` value the engine rejects (a malformed number,
+    /// size or MiB count, a bad device list, `INFR_TUNE`) is an error the caller propagates.
+    /// Falling back to the defaults would silently drop the limit the user tried to set.
+    pub fn load_from_env() -> Result<Config, ConfigError> {
+        let layer = ConfigLayer::env()?;
+        Ok(Config::load_from_layers(&[layer]))
     }
 
     /// Every dotted config path, in declaration order. The TOML schema, `--set`'s path set and

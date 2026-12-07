@@ -389,8 +389,15 @@ impl Default for CpuBackend {
 impl CpuBackend {
     /// A backend on the shipped configuration, with the environment folded in (see the `cfg`
     /// field). Prefer [`Self::new_with`] when you have a `Config`; nothing in this repo calls this.
+    ///
+    /// # Panics
+    ///
+    /// When an `INFR_*` variable holds a value the engine rejects (a malformed number, say):
+    /// the message names the variable. It never falls back to the defaults, which would drop the
+    /// setting unannounced. A caller that must handle the error builds the config with
+    /// [`Config::load_from_env`] and calls [`Self::new_with`].
     pub fn new() -> Self {
-        Self::new_with(Arc::new(Config::load_from_env()))
+        Self::new_with(Arc::new(Self::config_from_env()))
     }
 
     /// A backend that reads its knobs from `cfg`. This is the constructor the campaign is heading
@@ -452,8 +459,17 @@ impl CpuBackend {
     /// honours the same `kernels.cpu.*` knobs the production backend does. It has no env key and
     /// never had one: the caller chooses the mode, which is the shape the rest of the campaign
     /// converges on.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::new`], when an `INFR_*` variable holds a value the engine rejects.
     pub fn reference() -> Self {
-        Self::reference_with(Arc::new(Config::load_from_env()))
+        Self::reference_with(Arc::new(Self::config_from_env()))
+    }
+
+    /// [`Config::load_from_env`], or a panic naming the rejected variable.
+    fn config_from_env() -> Config {
+        Config::load_from_env().unwrap_or_else(|e| panic!("invalid INFR_* environment: {e}"))
     }
 
     /// [`Self::reference`] on a CALLER-supplied configuration — the same `kernels.cpu.reference`

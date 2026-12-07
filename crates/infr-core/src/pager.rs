@@ -786,8 +786,9 @@ mod tests {
     }
 
     /// The override as the read sites now take it: a `paging.ring` field off the backend's
-    /// `Config`, already through the shared size grammar. `None` (unset, or a value the grammar
-    /// rejects) falls through to the budget fraction.
+    /// `Config`, already through the shared size grammar. `None` (unset) falls through to the
+    /// budget fraction; a value the grammar rejects never reaches the field, it is an error from
+    /// the env layer.
     #[test]
     fn ring_bytes_takes_the_override_from_the_config() {
         use crate::config::Config;
@@ -800,8 +801,7 @@ mod tests {
         for (raw, want) in [
             ("1g", 1024 * MIB as usize),
             ("512m", 512 * MIB as usize),
-            ("banana", (2048 * MIB) as usize), // rejected by the grammar ⇒ field stays None
-            ("0", (2048 * MIB) as usize),      // a 0-byte ring is not a ring
+            ("0", (2048 * MIB) as usize), // a 0-byte ring is not a ring
         ] {
             let layer =
                 crate::config::env::parse(&|k| (k == "INFR_PAGER_RING").then(|| raw.to_string()))
@@ -813,6 +813,10 @@ mod tests {
                 "INFR_PAGER_RING={raw:?}"
             );
         }
+        let err =
+            crate::config::env::parse(&|k| (k == "INFR_PAGER_RING").then(|| "banana".to_string()))
+                .expect_err("a ring size the grammar rejects is an error");
+        assert!(err.to_string().contains("INFR_PAGER_RING"), "{err}");
     }
 
     #[test]

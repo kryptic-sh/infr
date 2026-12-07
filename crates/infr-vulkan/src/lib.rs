@@ -3482,10 +3482,10 @@ impl VulkanBackend {
 
     /// Default-device constructor for callers that have no [`Config`] to hand in — this crate's own
     /// `#[cfg(test)]` GPU tests and external library users. Resolves `Default` < environment once
-    /// (the same fold [`Config::load_from_env`] performs, but FALLIBLE, so `INFR_SUBMIT_DISPATCHES`
-    /// / the device lists / `INFR_TUNE` still reject a bad value LOUDLY here exactly as the old
-    /// read sites did) and forwards to [`new_with`](Self::new_with). Every caller inside
-    /// `infr-llama` and `infr-cli` passes its own `Arc<Config>` instead.
+    /// ([`Config::load_from_env`], so `INFR_SUBMIT_DISPATCHES` / the device lists / `INFR_TUNE` /
+    /// a malformed number reject a bad value LOUDLY here) and forwards to
+    /// [`new_with`](Self::new_with). Every caller inside `infr-llama` and `infr-cli` passes its own
+    /// `Arc<Config>` instead.
     pub fn new() -> Result<Self> {
         Self::new_with(Self::cfg_from_env()?)
     }
@@ -3509,15 +3509,11 @@ impl VulkanBackend {
     /// [`enumerate_devices_from_env`](Self::enumerate_devices_from_env) entry points that are handed
     /// no `Config`.
     ///
-    /// Deliberately NOT [`Config::load_from_env`]: that one is infallible (it needed to be, when
-    /// the loud keys were still read — and still rejected — at their own sites). The last two of
-    /// those five (`INFR_SG`, since removed, and `INFR_SUBMIT_DISPATCHES`) moved onto `Config`, so
-    /// swallowing a layer error here would SILENTLY drop an error a `VulkanBackend::new()` caller
-    /// gets today (R1). No file layer either — these knobs were env-only, and a second diagnostics
-    /// banner would print.
+    /// No file layer — these knobs were env-only, and a second diagnostics banner would print.
     fn cfg_from_env() -> Result<Arc<Config>> {
-        let layer = infr_core::config::ConfigLayer::env().map_err(|e| be(e.to_string()))?;
-        Ok(Arc::new(Config::load_from_layers(&[layer])))
+        Config::load_from_env()
+            .map(Arc::new)
+            .map_err(|e| be(e.to_string()))
     }
 
     /// [`enumerate_devices`](Self::enumerate_devices) for callers with no [`Config`] — see

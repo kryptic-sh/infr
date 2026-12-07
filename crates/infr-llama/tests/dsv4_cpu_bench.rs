@@ -297,7 +297,9 @@ fn dsv4_cpu_fixture_bench() {
         tmp.path(),
         None,
         // From the environment, so that `INFR_PROF_OPS=1` profiles the run per op.
-        std::sync::Arc::new(infr_llama::EngineConfig::load_from_env()),
+        std::sync::Arc::new(
+            infr_llama::EngineConfig::load_from_env().expect("invalid INFR_* environment"),
+        ),
     )
     .expect("synthetic model load");
     let vocab = model.config().vocab as u32;

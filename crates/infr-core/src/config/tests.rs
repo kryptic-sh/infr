@@ -217,18 +217,15 @@ fn malformed_toml_is_an_error() {
 
 // ── Bad values ───────────────────────────────────────────────────────────────
 
-/// A bad value fails where it fails TODAY, and is swallowed where it is swallowed today (R1).
+/// A malformed value is a hard error from the env layer, and the error names the variable.
 ///
-/// Two classes, both taken from `manifest::KnobKey::bad_value`:
-/// - [`BadValue::Error`] — every key the manifest ([`KEYS`]) marks `Error` rejects garbage
-///   LOUDLY. The env layer must keep erroring, not `unwrap_or`.
-/// - [`BadValue::Ignored`] — everything else does `.and_then(parse).ok().unwrap_or(default)`, so
-///   garbage falls back to the default and the layer reports "not specified".
-///
-/// The FILE layer is stricter for everyone: a value of the wrong type for a known key is a hard
-/// error there, which the `ctx = "banana"` case at the end pins.
+/// Every key the manifest ([`KEYS`]) marks [`BadValue::Error`] rejects `banana`; the keys marked
+/// [`BadValue::Ignored`] carry no numeric grammar, so none of the value-carrying grammars may be
+/// among them. The FILE layer is strict for everyone, which the `ctx = "banana"` case at the end
+/// pins.
 #[test]
 fn bad_value_is_an_error_not_a_silent_default() {
+    let mut checked = 0;
     for key in KEYS {
         // Only the value-carrying grammars can HAVE a bad value; a presence knob accepts anything.
         if !matches!(
@@ -237,25 +234,22 @@ fn bad_value_is_an_error_not_a_silent_default() {
         ) {
             continue;
         }
-        let got = try_env_layer(&[(key.env, "banana")]);
-        match key.bad_value {
-            BadValue::Error => assert!(
-                got.is_err(),
-                "{} rejects a bad value today and must keep doing so",
-                key.env
-            ),
-            BadValue::Ignored => {
-                let layer = got.unwrap_or_else(|e| panic!("{}: {e}", key.env));
-                let cfg = Config::load_from_layers(&[layer]);
-                assert_eq!(
-                    cfg.get_path(key.path),
-                    Config::default().get_path(key.path),
-                    "{} swallows a bad value today (R1) — it must still land on the default",
-                    key.env
-                );
-            }
-        }
+        assert_eq!(
+            key.bad_value,
+            BadValue::Error,
+            "{} carries a value grammar",
+            key.env
+        );
+        let err = try_env_layer(&[(key.env, "banana")])
+            .expect_err(&format!("{} must reject a bad value", key.env));
+        assert!(
+            err.to_string().contains(key.env),
+            "the error for {} must name it, got: {err}",
+            key.env
+        );
+        checked += 1;
     }
+    assert!(checked > 0, "the sweep must have visited some keys");
 
     // A zero limit is refused like garbage: "0" is not "off" for `INFR_VRAM_LIMIT`.
     assert!(try_env_layer(&[("INFR_VRAM_LIMIT", "0")]).is_err());
@@ -283,44 +277,74 @@ fn bad_value_is_an_error_not_a_silent_default() {
 
 /// The `Mib` and `Size` STRING spellings, at the layer that owns them.
 ///
-/// These cases arrived here from `budget.rs`'s `mib_grammar` and `pager.rs`'s
-/// `ring_bytes_clamp_boundaries_and_override_grammar`, which used to reach them through `&str`
-/// façades (`budget::mib_from`, `pager::ring_bytes_from`) that existed only so those sweeps could
-/// stay off the process environment. The façades are gone — the value-taking functions were always
-/// environment-free — and the string half of the grammar is the env layer's job, so the spellings
-/// are pinned where the parsing actually happens.
-///
 /// `banana` is not repeated here: [`bad_value_is_an_error_not_a_silent_default`] already sweeps it
 /// across every value-carrying knob. What is here is the spellings that fail for a DIFFERENT reason
 /// than "not a number at all" — a float and a negative for a `u64` MiB count, the empty value, and
-/// a size suffix (`GiB`) that reads like the grammar but is not it. Each must leave the field
-/// unspecified rather than half-parse.
+/// a size suffix (`GiB`) that reads like the grammar but is not it. Each is an error naming the
+/// variable and the value, never a half-parse or a silent default.
 #[test]
 fn mib_and_size_string_spellings() {
-    let d = Config::default();
-    // Mib: trimmed, then `u64` — so a float, a negative and an empty value are all "not specified".
+    // Mib: trimmed, then `u64` — so a float, a negative and an empty value are all refused.
     for raw in ["", "1.5", "-1"] {
-        let cfg = Config::load_from_layers(&[env_layer(&[("INFR_KV_OVERFLOW_VRAM_MB", raw)])]);
-        assert_eq!(
-            cfg.kv.overflow_vram_mb, d.kv.overflow_vram_mb,
-            "INFR_KV_OVERFLOW_VRAM_MB={raw:?} must not specify a cap"
-        );
+        let err = try_env_layer(&[("INFR_KV_OVERFLOW_VRAM_MB", raw)])
+            .expect_err("a non-integer MiB count must be refused");
+        let text = err.to_string();
+        assert!(text.contains("INFR_KV_OVERFLOW_VRAM_MB"), "{text}");
+        assert!(text.contains(&format!("{raw:?}")), "{text}");
     }
     // …and the accepted spelling, whitespace and all, reaches the field in MiB.
     let cfg = Config::load_from_layers(&[env_layer(&[("INFR_KV_OVERFLOW_VRAM_MB", "  512  ")])]);
     assert_eq!(cfg.kv.overflow_vram_mb, Some(512));
 
-    // Size: `1GiB` is NOT the shared grammar's spelling (`1g` is) — it must read as unset, not as
-    // a `1`-byte ring.
+    // Size: `1GiB` is NOT the shared grammar's spelling (`1g` is) — it is refused, not read as a
+    // `1`-byte ring.
     for raw in ["", "1GiB"] {
-        let cfg = Config::load_from_layers(&[env_layer(&[("INFR_PAGER_RING", raw)])]);
-        assert_eq!(
-            cfg.paging.ring, d.paging.ring,
-            "INFR_PAGER_RING={raw:?} must not specify a ring size"
-        );
+        let err = try_env_layer(&[("INFR_PAGER_RING", raw)])
+            .expect_err("a malformed size must be refused");
+        let text = err.to_string();
+        assert!(text.contains("INFR_PAGER_RING"), "{text}");
+        assert!(text.contains(&format!("{raw:?}")), "{text}");
     }
     let cfg = Config::load_from_layers(&[env_layer(&[("INFR_PAGER_RING", "1g")])]);
     assert_eq!(cfg.paging.ring, Some(super::SizeSpec::Bytes(1 << 30)));
+}
+
+/// `num_pos`-style knobs refuse `0` too, and a unit suffix on a plain number is refused; the error
+/// names the variable and the value. `INFR_UBATCH=0` is the exception: it stays "pinned, unusable"
+/// because `--ubatch 0` is a shipped spelling of the same field.
+#[test]
+fn zero_and_suffixed_numbers_are_refused_where_they_mean_nothing() {
+    for key in [
+        "INFR_UBATCH_PARALLEL",
+        "INFR_KV_SLOTS",
+        "INFR_MAX_TOKENS_CAP",
+        "INFR_SERVE_MAX_BODY_BYTES",
+    ] {
+        let err = try_env_layer(&[(key, "0")]).expect_err(key);
+        assert!(err.to_string().contains(key), "{err}");
+        assert!(try_env_layer(&[(key, "4")]).is_ok(), "{key}");
+    }
+    for key in ["INFR_BDA_CHUNK_ELEMS", "INFR_BDA_CHUNK_BYTES"] {
+        let err = try_env_layer(&[(key, "abc")]).expect_err(key);
+        assert!(err.to_string().contains("whole number"), "{err}");
+        for raw in ["0", "1"] {
+            let err = try_env_layer(&[(key, raw)]).expect_err(key);
+            let text = err.to_string();
+            assert!(text.contains(key), "{text}");
+            assert!(text.contains("at least"), "{text}");
+        }
+        assert!(try_env_layer(&[(key, " 1024 ")]).is_ok(), "{key}");
+    }
+    let err = try_env_layer(&[("INFR_REQUEST_TIMEOUT_SECS", "30s")]).unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("INFR_REQUEST_TIMEOUT_SECS"), "{text}");
+    assert!(text.contains("\"30s\""), "{text}");
+
+    let layer = env_layer(&[("INFR_UBATCH", "0")]);
+    let cfg = Config::load_from_layers(&[layer]);
+    assert_eq!(cfg.device.ubatch, None);
+    assert!(cfg.device.ubatch_specified);
+    assert!(try_env_layer(&[("INFR_UBATCH", "abc")]).is_err());
 }
 
 /// The device-list grammar, inherited from `infr_llama::seam::parse_device_spec` after that
@@ -477,7 +501,7 @@ fn non_presence_grammars_are_preserved() {
     assert!(per_key(cli_layer(&["serve.prefix_cache_per_key=true"])));
     // `INFR_REQUEST_TIMEOUT_SECS=0` is a VALUE ("no deadline"), not a bad one: it must survive the
     // layer so it can turn a file-configured deadline back off. Its sibling `INFR_MAX_TOKENS_CAP=0`
-    // is the opposite — non-positive there is nonsense and is dropped back to the default.
+    // is the opposite — zero there is nonsense and is refused.
     for (value, want) in [("0", 0u64), ("300", 300)] {
         let cfg = Config::load_from_layers(&[env_layer(&[("INFR_REQUEST_TIMEOUT_SECS", value)])]);
         assert_eq!(
@@ -495,12 +519,7 @@ fn non_presence_grammars_are_preserved() {
         0,
         "an explicit 0 in the environment must disarm a deadline set by the file"
     );
-    assert_eq!(
-        Config::load_from_layers(&[env_layer(&[("INFR_MAX_TOKENS_CAP", "0")])])
-            .serve
-            .max_tokens_cap,
-        131_072
-    );
+    assert!(try_env_layer(&[("INFR_MAX_TOKENS_CAP", "0")]).is_err());
     // `INFR_SERVE_STATS_SECS=0` is the same shape: `0` DISABLES the periodic throughput line, so it
     // has to survive the layer and beat a file that turned it on.
     for (value, want) in [("0", 0u64), ("30", 30)] {
@@ -525,8 +544,8 @@ fn non_presence_grammars_are_preserved() {
 /// The serve keys for Host validation, SSE keep-alive and the body limit (B137, B82). The host
 /// list reads the same from every layer — comma-separated in the environment and `--set`, a TOML
 /// array in a file — and an empty value is "unset" (the default policy), not an empty list. A
-/// keep-alive of `0` is a value (off) that beats a file; a body limit of `0` is junk and falls
-/// back to the default.
+/// keep-alive of `0` is a value (off) that beats a file; a body limit of `0` is junk and is
+/// refused.
 #[test]
 fn serve_host_list_keepalive_and_body_limit_grammars() {
     let d = Config::default();
@@ -575,13 +594,9 @@ fn serve_host_list_keepalive_and_body_limit_grammars() {
         0,
         "an explicit 0 in the environment must switch off a keep-alive the file set"
     );
-    for (value, want) in [("0", 2u64 << 20), ("8388608", 8 << 20)] {
-        let cfg = Config::load_from_layers(&[env_layer(&[("INFR_SERVE_MAX_BODY_BYTES", value)])]);
-        assert_eq!(
-            cfg.serve.max_body_bytes, want,
-            "INFR_SERVE_MAX_BODY_BYTES={value:?}"
-        );
-    }
+    assert!(try_env_layer(&[("INFR_SERVE_MAX_BODY_BYTES", "0")]).is_err());
+    let cfg = Config::load_from_layers(&[env_layer(&[("INFR_SERVE_MAX_BODY_BYTES", "8388608")])]);
+    assert_eq!(cfg.serve.max_body_bytes, 8 << 20);
 }
 
 /// An unparseable KV dtype still counts as SPECIFIED (so it keeps suppressing auto-q8) while

@@ -97,13 +97,19 @@ A **known** key given a value that does not parse into its type is a hard error:
 Error: config `device.ctx`: expected a size/count like 8192, 256k or 50% (got "banana")
 ```
 
-Note the asymmetry with the environment, which is frozen at today's behaviour:
-`ctx = "banana"` in a file fails to load, while `INFR_CTX=banana` is silently
-ignored and falls back. These environment keys do reject a bad value loudly, at
-startup, on every subcommand: `INFR_SUBMIT_DISPATCHES`,
-`INFR_GPU_WAIT_TIMEOUT_MS`, `INFR_PIPELINE`, `INFR_TENSOR_PARALLEL`,
-`INFR_EXPERT_PARALLEL`, and `INFR_TUNE` (see
-[Vulkan kernel tuning](#vulkan-kernel-tuning)).
+The environment is as strict: an `INFR_*` number, size or MiB count that does
+not parse is a hard error at startup, on every subcommand, naming the variable
+and the value (`INFR_CTX=banana`, or `INFR_REQUEST_TIMEOUT_SECS=30s` where a
+plain number is expected). It never falls back to the default, so a typo in a
+limit cannot leave the server without one. Where `0` means nothing, it is
+refused too: `INFR_UBATCH_PARALLEL`, `INFR_KV_SLOTS`, `INFR_MAX_TOKENS_CAP`,
+`INFR_SERVE_MAX_BODY_BYTES`, and a `INFR_BDA_CHUNK_*` below 2. `INFR_UBATCH=0`
+stays accepted as "pinned, no usable height", as `--ubatch 0` is. The device
+lists, `INFR_SUBMIT_DISPATCHES`, `INFR_GPU_WAIT_TIMEOUT_MS`, `INFR_VRAM_LIMIT`,
+`INFR_CPU_MAX_TIER` and `INFR_TUNE` (see
+[Vulkan kernel tuning](#vulkan-kernel-tuning)) are strict the same way. Presence
+and flag keys accept any value, and a free-string, path or KV dtype value is
+read as given.
 
 ### Diagnostics announce themselves
 
@@ -1550,7 +1556,8 @@ let cfg = Arc::new(Config { kv: infr_core::config::KvCfg { slots: 8, ..Default::
 Backends take it at construction (`VulkanBackend::new_with(cfg)`,
 `Backend::new_with(device_id, cfg)`, `CpuBackend::new_with(cfg)`), and
 `Config::load_from_env()` is the defaults-plus-environment fold for a caller
-that wants the environment honoured but no config file.
+that wants the environment honoured but no config file. It returns a `Result`: a
+malformed `INFR_*` value is an error, not a default.
 
 The migration history — the layer machinery, the per-knob polarity tables, and
 the slice-by-slice record — lived in the campaign's planning doc while the

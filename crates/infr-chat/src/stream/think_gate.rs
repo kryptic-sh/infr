@@ -1,11 +1,36 @@
-//! Which `<think>` in a reply opens its reasoning: the first one that is not argument text of a
-//! tool call. A coding agent writing a file that contains `<think>` puts it inside the call's
-//! JSON or XML, and reading it as the reasoning opener would split the call apart.
+//! Which `<think>` in a reply opens its reasoning. With thinking on for the request, the first one
+//! that is not argument text of a tool call: a coding agent writing a file that contains `<think>`
+//! puts it inside the call's JSON or XML, and reading it as the reasoning opener would split the
+//! call apart. With thinking off, only a `<think>` the reply opens with (after whitespace): the
+//! template already closed the empty block, so one after content has started is prose.
 
 use super::{BareHead, BareJson, Cursor};
 use crate::tools::{PipeEnd, HERMES_CLOSE, HERMES_OPEN, TC_CLOSE, TC_OPEN};
 
 pub(super) const THINK_OPEN: &str = "<think>";
+
+/// What a reply may begin with before its first real character.
+pub(crate) const LEADING_WS: [char; 4] = [' ', '\n', '\t', '\r'];
+
+/// Whether `text` opens with `<think>` (after whitespace), as the one `<think>` a reply with
+/// thinking off may have: where it sits, or that it cannot (yet) be a `<think>`.
+pub(crate) enum LeadingThink {
+    /// Only whitespace, or a prefix of `<think>`, has arrived: undecided.
+    Pending,
+    At(usize),
+    No,
+}
+
+pub(crate) fn leading_think(text: &str) -> LeadingThink {
+    let rest = text.trim_start_matches(LEADING_WS);
+    if rest.starts_with(THINK_OPEN) {
+        LeadingThink::At(text.len() - rest.len())
+    } else if THINK_OPEN.starts_with(rest) {
+        LeadingThink::Pending
+    } else {
+        LeadingThink::No
+    }
+}
 
 /// A tool-call block (or the leading JSON object) the reply is inside of, waiting for its closer.
 enum Block {
@@ -35,6 +60,11 @@ enum Block {
 /// Every cursor here is the gate's own: [`Cursor::find_from`] answers with any cached hit at or
 /// after its start, so sharing the content region's cursors would move the content's tool opener.
 pub(super) struct ThinkGate {
+    /// Thinking is on for the request: a `<think>` later in the reply may open reasoning. Off, only
+    /// the reply's leading one does ([`leading_think`]), and the block scan below is not needed.
+    thinking: bool,
+    /// Thinking off and the reply began with something else: no `<think>` of it ever opens.
+    settled_none: bool,
     /// The accepted opener, once found: it never changes.
     latched: Option<usize>,
     block: Block,
@@ -47,8 +77,10 @@ pub(super) struct ThinkGate {
 }
 
 impl ThinkGate {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(thinking: bool) -> Self {
         Self {
+            thinking,
+            settled_none: false,
             latched: None,
             block: Block::Start,
             from: 0,
@@ -69,6 +101,17 @@ impl ThinkGate {
     ) -> Option<usize> {
         if let Some(at) = self.latched {
             return Some(at);
+        }
+        if !self.thinking {
+            if self.settled_none {
+                return None;
+            }
+            match leading_think(raw) {
+                LeadingThink::At(at) => self.latched = Some(at),
+                LeadingThink::No => self.settled_none = true,
+                LeadingThink::Pending => {}
+            }
+            return self.latched;
         }
         let Some(tools) = tools else {
             return self.think.find(raw, THINK_OPEN);

@@ -4,9 +4,9 @@
 //! exposed the same way on every surface; a new reasoning format (e.g. channel markers) lands
 //! here once and everywhere at once.
 
-mod think_gate;
+pub(crate) mod think_gate;
 
-use think_gate::ThinkGate;
+use think_gate::{leading_think, LeadingThink, ThinkGate, LEADING_WS};
 
 /// Does this rendered prompt end with a `<think>` PREFILL (the template opened the reasoning
 /// block itself — Qwen3.5 style — so the model's output starts MID-reasoning with only
@@ -58,6 +58,8 @@ pub struct ChatStream {
     // Per-marker cursors so `emit` doesn't re-`find` from offset 0 over the whole buffer on every
     // pushed piece (that was O(n²) across a response). Each caches the first hit once found and
     // otherwise resumes scanning from the previously-scanned tail.
+    /// Thinking is on for the request ([`ChatStream::new`]).
+    thinking: bool,
     think_gate: ThinkGate,
     cur_think_close: Cursor,
     cur_tool: Cursor,  // Hermes/Qwen `<tool_call>`
@@ -237,8 +239,11 @@ impl Cursor {
 
 impl ChatStream {
     /// A splitter that parses tool calls against `tools` (the request's declared tools), or none
-    /// at all with `None` (no tools offered, or `tool_choice: "none"`).
-    pub fn new(tools: Option<crate::ToolSchemas>) -> Self {
+    /// at all with `None` (no tools offered, or `tool_choice: "none"`). `thinking` is whether
+    /// thinking is on for the request (`thinking_enabled`, which the prompt was rendered with):
+    /// on, a `<think>` anywhere in the reply may open reasoning; off, only one the reply opens
+    /// with does, because the template closed the reasoning block and a later one is prose.
+    pub fn new(tools: Option<crate::ToolSchemas>, thinking: bool) -> Self {
         Self {
             raw: String::new(),
             sent_r: 0,
@@ -247,7 +252,8 @@ impl ChatStream {
             sent_lead: 0,
             shown_gap: None,
             tools,
-            think_gate: ThinkGate::new(),
+            thinking,
+            think_gate: ThinkGate::new(thinking),
             cur_think_close: Cursor::default(),
             cur_tool: Cursor::default(),
             cur_pipe: Cursor::default(),
@@ -427,7 +433,10 @@ impl ChatStream {
             if let (true, Some(tools)) = (unsent && stop < end, &self.tools) {
                 settle_held(
                     &self.raw[stop..end],
-                    tools,
+                    Rules {
+                        tools,
+                        thinking: self.thinking,
+                    },
                     &mut self.shown_gap,
                     false,
                     on_delta,
@@ -496,7 +505,10 @@ impl ChatStream {
         if let (true, Some(t), Some(tools)) = (final_flush, tool_open, &self.tools) {
             settle_held(
                 &self.raw[t..],
-                tools,
+                Rules {
+                    tools,
+                    thinking: self.thinking,
+                },
                 &mut self.shown_gap,
                 true,
                 on_delta,
@@ -505,6 +517,13 @@ impl ChatStream {
             );
         }
     }
+}
+
+/// What a held stretch is read by: the request's declared tools and whether thinking is on.
+#[derive(Clone, Copy)]
+struct Rules<'a> {
+    tools: &'a crate::ToolSchemas,
+    thinking: bool,
 }
 
 /// Settle a stretch streaming held back from a tool-call opener, in textual order. A `<think>`
@@ -522,15 +541,16 @@ impl ChatStream {
 /// stretch's last text span at the end of the reply (`at_end`) takes the whitespace after it too.
 fn settle_held(
     held: &str,
-    tools: &crate::ToolSchemas,
+    rules: Rules<'_>,
     shown_gap: &mut Option<String>,
     at_end: bool,
     on_delta: &mut dyn FnMut(Delta),
     logprobs: &mut Vec<TokenSpan>,
     base: usize,
 ) {
+    let Rules { tools, thinking } = rules;
     let mut fired = Vec::new();
-    let spans = reasoning_spans(held);
+    let spans = reasoning_spans(held, thinking);
     // Only the stretch's last text span can end the reply; an earlier one is followed by more.
     let last_text = spans.iter().rposition(|s| matches!(s, Span::Text(..)));
     for (i, span) in spans.into_iter().enumerate() {
@@ -674,8 +694,9 @@ enum Span<'a> {
 /// `<think>` inside a tool-call block that closes, or inside the leading JSON object, is argument
 /// text and opens nothing; a block or object with no closer is split from its opener on, as
 /// [`ThinkGate`] does on the final flush (an object that never closes gates nothing, blocks in it
-/// included).
-fn reasoning_spans(text: &str) -> Vec<Span<'_>> {
+/// included). With `thinking` off only a `<think>` the text opens with is one, and nothing after
+/// its `</think>` is ([`ThinkGate`] follows the same rule).
+fn reasoning_spans(text: &str, thinking: bool) -> Vec<Span<'_>> {
     const TO: &str = think_gate::THINK_OPEN;
     const TC: &str = "</think>";
     let mut out = Vec::new();
@@ -683,10 +704,20 @@ fn reasoning_spans(text: &str) -> Vec<Span<'_>> {
     loop {
         // Each stretch of text, the head of the text or what follows a `</think>`, is read as a
         // reply of its own: a bare-JSON call is the whole of one, so a leading object gates it.
-        let opener = match leading_object(&text[at..]) {
-            Leading::Closed(end) => think_outside_calls(text, at + end),
-            Leading::Unclosed(open) => text[at + open + 1..].find(TO).map(|o| at + open + 1 + o),
-            Leading::No => think_outside_calls(text, at),
+        let opener = if !thinking {
+            // Only the text's own leading `<think>`; nothing after its `</think>` opens.
+            match leading_think(text) {
+                LeadingThink::At(o) if at == 0 => Some(o),
+                _ => None,
+            }
+        } else {
+            match leading_object(&text[at..]) {
+                Leading::Closed(end) => think_outside_calls(text, at + end),
+                Leading::Unclosed(open) => {
+                    text[at + open + 1..].find(TO).map(|o| at + open + 1 + o)
+                }
+                Leading::No => think_outside_calls(text, at),
+            }
         };
         let Some(o) = opener else { break };
         out.push(Span::Text(at, &text[at..o]));
@@ -711,7 +742,7 @@ enum Leading {
 }
 
 fn leading_object(text: &str) -> Leading {
-    let lo = text.len() - text.trim_start_matches([' ', '\n', '\t', '\r']).len();
+    let lo = text.len() - text.trim_start_matches(LEADING_WS).len();
     if !text[lo..].starts_with('{') {
         return Leading::No;
     }
@@ -867,8 +898,17 @@ mod chat_stream_tests {
 
     /// Feed `pieces` through a `ChatStream` and collect every emitted delta (streaming + finish).
     fn run(pieces: &[&str], allow_tools: bool) -> (String, String, Vec<(String, String)>) {
+        run_thinking(pieces, allow_tools, true)
+    }
+
+    /// [`run`] for a request with thinking `thinking`.
+    fn run_thinking(
+        pieces: &[&str],
+        allow_tools: bool,
+        thinking: bool,
+    ) -> (String, String, Vec<(String, String)>) {
         let mut out: Vec<Delta> = Vec::new();
-        let mut s = ChatStream::new(test_tools(allow_tools));
+        let mut s = ChatStream::new(test_tools(allow_tools), thinking);
         {
             let mut od = |d: Delta| out.push(d);
             for p in pieces {
@@ -900,7 +940,7 @@ mod chat_stream_tests {
             }
         }
         let mut out: Vec<Delta> = Vec::new();
-        let mut s = ChatStream::new(None);
+        let mut s = ChatStream::new(None, true);
         for c in "abcdefghijklmnop".chars() {
             s.push_with_logprobs(&c.to_string(), vec![lp(c)], &mut |d| out.push(d));
         }
@@ -934,7 +974,7 @@ mod chat_stream_tests {
     /// followed by content, or is left over at the end, fails the test.
     fn content_chunks(pieces: &[(&str, u32)], allow_tools: bool) -> Vec<(String, Vec<u32>)> {
         let mut out: Vec<Delta> = Vec::new();
-        let mut s = ChatStream::new(test_tools(allow_tools));
+        let mut s = ChatStream::new(test_tools(allow_tools), true);
         for &(piece, id) in pieces {
             let lp = crate::TokenLogprob {
                 token: id,
@@ -1058,7 +1098,7 @@ mod chat_stream_tests {
             logprob: -1.0,
             top: Vec::new(),
         };
-        let mut s = ChatStream::new(None);
+        let mut s = ChatStream::new(None, true);
         let mut out = Vec::new();
         s.push_with_logprobs("<think>", vec![lp(0, "<think>")], &mut |d| out.push(d));
         let mut most = 0;
@@ -1112,7 +1152,7 @@ mod chat_stream_tests {
         ];
         fn feed(pieces: &[&str], tools: bool, entries: bool) -> (String, String, String) {
             let mut out = Vec::new();
-            let mut s = ChatStream::new(test_tools(tools));
+            let mut s = ChatStream::new(test_tools(tools), true);
             for (i, p) in pieces.iter().enumerate() {
                 let lps = if entries {
                     vec![crate::TokenLogprob {
@@ -1289,7 +1329,7 @@ mod chat_stream_tests {
     #[test]
     fn reasoning_spans_skip_think_inside_tool_blocks() {
         fn spans(text: &str) -> Vec<(bool, String)> {
-            reasoning_spans(text)
+            reasoning_spans(text, true)
                 .into_iter()
                 .map(|s| match s {
                     Span::Text(_, t) => (false, t.to_owned()),
@@ -1384,9 +1424,9 @@ mod chat_stream_tests {
     }
 
     /// Where each reasoning span of `reply` opens, by `reasoning_spans`.
-    fn span_openers(reply: &str) -> Vec<usize> {
+    fn span_openers(reply: &str, thinking: bool) -> Vec<usize> {
         let mut out = Vec::new();
-        let mut spans = reasoning_spans(reply).into_iter().peekable();
+        let mut spans = reasoning_spans(reply, thinking).into_iter().peekable();
         while let Some(span) = spans.next() {
             if let (Span::Text(at, t), Some(Span::Reasoning(_))) = (span, spans.peek()) {
                 out.push(at + t.len());
@@ -1404,7 +1444,7 @@ mod chat_stream_tests {
         let tools = test_tools(true);
         let count = for_each_reply(5, |pieces, reply| {
             let streamed = {
-                let mut gate = ThinkGate::new();
+                let mut gate = ThinkGate::new(true);
                 let mut raw = String::new();
                 for p in pieces {
                     raw.push_str(p);
@@ -1414,7 +1454,7 @@ mod chat_stream_tests {
             };
             let mut gates = Vec::new();
             let mut at = 0;
-            while let Some(o) = ThinkGate::new().open(&reply[at..], tools.as_ref(), true) {
+            while let Some(o) = ThinkGate::new(true).open(&reply[at..], tools.as_ref(), true) {
                 gates.push(at + o);
                 match reply[at + o..].find("</think>") {
                     Some(c) => at += o + c + "</think>".len(),
@@ -1422,11 +1462,40 @@ mod chat_stream_tests {
                 }
             }
             assert_eq!(streamed, gates.first().copied(), "{pieces:?}: streamed");
-            assert_eq!(gates, span_openers(reply), "{pieces:?}: gate against spans");
             assert_eq!(
-                ThinkGate::new().open(reply, None, true),
+                gates,
+                span_openers(reply, true),
+                "{pieces:?}: gate against spans"
+            );
+            assert_eq!(
+                ThinkGate::new(true).open(reply, None, true),
                 reply.find("<think>"),
                 "{pieces:?}: no tools"
+            );
+            // Thinking off: only a reply's leading `<think>` opens, with or without tools, found
+            // a push at a time or in the whole, and a stretch's spans agree.
+            let rest = reply.trim_start_matches([' ', '\n', '\t', '\r']);
+            let leading = rest
+                .starts_with("<think>")
+                .then(|| reply.len() - rest.len());
+            for tools in [tools.as_ref(), None] {
+                let mut gate = ThinkGate::new(false);
+                let mut raw = String::new();
+                for p in pieces {
+                    raw.push_str(p);
+                    gate.open(&raw, tools, false);
+                }
+                assert_eq!(gate.open(&raw, tools, true), leading, "{pieces:?}: off");
+                assert_eq!(
+                    ThinkGate::new(false).open(reply, tools, true),
+                    leading,
+                    "{pieces:?}: off, whole"
+                );
+            }
+            assert_eq!(
+                span_openers(reply, false),
+                leading.into_iter().collect::<Vec<_>>(),
+                "{pieces:?}: off, spans"
             );
         });
         assert_eq!(count, FRAGMENTS.len().pow(5));
@@ -1458,6 +1527,24 @@ mod chat_stream_tests {
                 let whole = run(&[reply], tools);
                 assert_eq!(whole, run(&chars, tools), "{reply:?}, tools {tools}");
             }
+            // Thinking off: chunking changes nothing; the reasoning is the reply's leading
+            // `<think>` block, and what `reasoning_spans` finds in it, with or without tools.
+            for tools in [false, true] {
+                let whole = run_thinking(&[reply], tools, false);
+                assert_eq!(
+                    whole,
+                    run_thinking(&chars, tools, false),
+                    "{reply:?}, tools {tools}, thinking off"
+                );
+                let want: String = reasoning_spans(reply, false)
+                    .into_iter()
+                    .filter_map(|s| match s {
+                        Span::Reasoning(r) => Some(r),
+                        Span::Text(..) => None,
+                    })
+                    .collect();
+                assert_eq!(whole.0, want, "{reply:?}, tools {tools}, thinking off");
+            }
             let (got, _, _) = run(&[reply], false);
             let want = reply.find("<think>").map_or("", |o| {
                 let rest = &reply[o + "<think>".len()..];
@@ -1475,7 +1562,7 @@ mod chat_stream_tests {
             };
             if reply.matches("<think>").count() <= 1 && !quoted_opener {
                 let (got, _, _) = run(&[reply], true);
-                let want: String = reasoning_spans(reply)
+                let want: String = reasoning_spans(reply, true)
                     .into_iter()
                     .filter_map(|s| match s {
                         Span::Reasoning(r) => Some(r),
@@ -1720,7 +1807,7 @@ mod chat_stream_tests {
             " and the prose after it keeps coming",
             " for a while longer.",
         ];
-        let mut s = ChatStream::new(test_tools(true));
+        let mut s = ChatStream::new(test_tools(true), true);
         let mut streamed = String::new();
         for p in pieces {
             s.push(p, &mut |d| {
@@ -1750,7 +1837,7 @@ mod chat_stream_tests {
             "It is 4.",
         ];
         let mut out = Vec::new();
-        let mut s = ChatStream::new(None);
+        let mut s = ChatStream::new(None, true);
         for p in pieces {
             s.push(p, &mut |d| out.push(d));
         }
@@ -1766,6 +1853,93 @@ mod chat_stream_tests {
         let (r, c, _) = run(&pieces, false);
         assert_eq!(r, "plan");
         assert_eq!(c, "Sure, let me check. It is 4.");
+    }
+
+    /// Every way to cut `reply` in two, plus the reply whole and a character at a time, run with
+    /// thinking `thinking`: all must give the one result, which is returned.
+    fn run_every_split(
+        reply: &str,
+        tools: bool,
+        thinking: bool,
+    ) -> (String, String, Vec<(String, String)>) {
+        let whole = run_thinking(&[reply], tools, thinking);
+        for at in reply.char_indices().map(|(i, _)| i) {
+            let pieces = [&reply[..at], &reply[at..]];
+            assert_eq!(
+                whole,
+                run_thinking(&pieces, tools, thinking),
+                "{reply:?} at {at}"
+            );
+        }
+        let chars: Vec<&str> = reply
+            .char_indices()
+            .map(|(i, c)| &reply[i..i + c.len_utf8()])
+            .collect();
+        assert_eq!(
+            whole,
+            run_thinking(&chars, tools, thinking),
+            "{reply:?} by char"
+        );
+        whole
+    }
+
+    /// With thinking off the template closed the reasoning block, so a `<think>` that comes after
+    /// content has started is prose: it and what follows stay content, whole, at every split,
+    /// with and without tools.
+    #[test]
+    fn a_late_think_with_thinking_off_stays_content() {
+        for reply in [
+            "Wrap it in <think>plan</think> tags.",
+            "Wrap it in <think> and the rest is yours",
+            "Done.</think>",
+            "{\"a\":1}<think>b</think>c",
+        ] {
+            for tools in [false, true] {
+                let (r, c, t) = run_every_split(reply, tools, false);
+                assert_eq!(
+                    (r.as_str(), c.as_str()),
+                    ("", reply),
+                    "{reply:?}, tools {tools}"
+                );
+                assert!(t.is_empty(), "{reply:?}");
+            }
+        }
+        // A call's lead-in and what follows the call: still no reasoning.
+        let call = "Sure <tool_call>{\"name\":\"f\",\"arguments\":{}}</tool_call> <think>b</think>";
+        let (r, c, t) = run_every_split(call, true, false);
+        assert_eq!(r, "");
+        assert_eq!(t.len(), 1);
+        assert!(c.contains("<think>b</think>"), "{c:?}");
+    }
+
+    /// With thinking on the same replies keep their late reasoning, as before.
+    #[test]
+    fn a_late_think_with_thinking_on_is_reasoning() {
+        for tools in [false, true] {
+            let reply = "Wrap it in <think>plan</think> tags.";
+            let (r, c, _) = run_every_split(reply, tools, true);
+            assert_eq!((r.as_str(), c.as_str()), ("plan", "Wrap it in  tags."));
+        }
+    }
+
+    /// A `<think>` the reply opens with is the reasoning either way, after whitespace too; the one
+    /// after its `</think>` is content with thinking off.
+    #[test]
+    fn a_leading_think_opens_reasoning_with_thinking_off_too() {
+        for tools in [false, true] {
+            for (reply, content) in [
+                ("<think>plan</think>It is 4.", "It is 4."),
+                ("\n <think>plan</think>It is 4.", "\n It is 4."),
+            ] {
+                for thinking in [false, true] {
+                    let (r, c, _) = run_every_split(reply, tools, thinking);
+                    assert_eq!((r.as_str(), c.as_str()), ("plan", content), "{reply:?}");
+                }
+            }
+            let reply = "<think>a</think>x<think>b</think>y";
+            let (r, c, _) = run_every_split(reply, tools, false);
+            assert_eq!((r.as_str(), c.as_str()), ("a", "x<think>b</think>y"));
+        }
     }
 
     /// A lead-in held at a tool-call opener before a `<think>` (a leading `{`, a `<tool_call>`)
@@ -1882,7 +2056,7 @@ mod chat_stream_tests {
     /// Every delta, in emission order (streaming + finish).
     fn deltas(pieces: &[&str]) -> Vec<Delta> {
         let mut out = Vec::new();
-        let mut s = ChatStream::new(test_tools(true));
+        let mut s = ChatStream::new(test_tools(true), true);
         for p in pieces {
             s.push(p, &mut |d| out.push(d));
         }

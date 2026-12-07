@@ -1317,10 +1317,12 @@ struct ThinkRender {
     tty: bool,
 }
 impl ThinkRender {
-    fn new() -> Self {
+    /// `thinking` is whether thinking is on for the turn, as its prompt was rendered
+    /// ([`infr_engine::thinking_enabled`]).
+    fn new(thinking: bool) -> Self {
         use std::io::IsTerminal;
         Self {
-            split: infr_engine::ChatStream::new(None),
+            split: infr_engine::ChatStream::new(None, thinking),
             in_think: false,
             tty: std::io::stdout().is_terminal(),
         }
@@ -1587,7 +1589,7 @@ fn cmd_run(
     // first turn's reported prefill rate measures prefill, not one-time pipeline builds — a cold
     // diffusion-gemma prefill measured 26 t/s vs 1424 t/s warm, all compile.
     model.warmup()?;
-    let mut chat = infr_llama::chat::Chat::new(model);
+    let mut chat = infr_llama::chat::Chat::new(model, infr_engine::thinking_enabled(&cfg));
     // Live denoise canvas view (diffusion-gemma only — see `DiffusionVisual`'s doc); `None` when
     // unset/not-DG/not-a-tty leaves `run_chat_turn` on the exact pre-existing `chat.turn` path.
     let mut visual = if is_dg {
@@ -1598,7 +1600,14 @@ fn cmd_run(
 
     // One-shot (a message) or an interactive multi-turn REPL (every backend now supports it).
     if let Some(m) = message {
-        run_chat_turn(&mut chat, m, max_new, visual.as_mut(), &watch)?;
+        run_chat_turn(
+            &mut chat,
+            m,
+            max_new,
+            visual.as_mut(),
+            &watch,
+            infr_engine::thinking_enabled(&cfg),
+        )?;
         return Ok(());
     }
     loop {
@@ -1622,7 +1631,14 @@ fn cmd_run(
         if matches!(line, "exit" | "quit" | ":q" | ":quit") {
             break;
         }
-        if let Err(e) = run_chat_turn(&mut chat, line, max_new, visual.as_mut(), &watch) {
+        if let Err(e) = run_chat_turn(
+            &mut chat,
+            line,
+            max_new,
+            visual.as_mut(),
+            &watch,
+            infr_engine::thinking_enabled(&cfg),
+        ) {
             // A shutdown-aborted turn reports the abort as an error; don't print it as a failure,
             // just leave the REPL (main then exits 130/143).
             if !infr_core::shutdown::shutdown_requested() {
@@ -1698,6 +1714,7 @@ fn run_chat_turn(
     max_new: usize,
     visual: Option<&mut DiffusionVisual>,
     watch: &infr_llama::WeightWatch,
+    thinking: bool,
 ) -> anyhow::Result<()> {
     // Checked at BOTH ends of the turn, and the two catch different things. Before: a REPL session
     // outlives any number of things happening to the model file, so turn five must not be answered
@@ -1705,7 +1722,7 @@ fn run_chat_turn(
     // minutes, and a change landing inside that window would otherwise go unmentioned until the
     // next turn — or, for a one-shot `infr run`, never.
     watch.check()?;
-    let mut render = ThinkRender::new();
+    let mut render = ThinkRender::new(thinking);
     let stats = match visual {
         Some(v) => {
             // Both closures below only need transient access (never concurrently — generation is
@@ -2945,7 +2962,10 @@ fn run_prepared(
             Ok(chat_outcome(finish, &stats))
         }
         Plan::Free { tools } => {
-            let mut stream = infr_engine::ChatStream::new(tools);
+            let mut stream = infr_engine::ChatStream::new(
+                tools,
+                infr_engine::thinking_enabled(be.renderer().engine_cfg()),
+            );
             // Stop sequences run on the RAW decoded text, BEFORE the reasoning/tool splitter — so
             // a stop string that spans two tokens still fires, and a partial stop prefix is held
             // back instead of being streamed out (see `StopMatcher`). A hit latches an abort on

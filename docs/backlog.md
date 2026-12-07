@@ -16710,13 +16710,12 @@ runs `reasoning_spans`, which splits every `<think>` there: the same later tag
 after a `<tool_call>…</tool_call>` block is reasoning. Found by the generated
 reply test `chat_stream_agrees_with_reasoning_spans_on_generated_replies`, which
 leaves replies with several `<think>` out. B90 records the held-stretch rule;
-the plain-content rule is the single-opener design. It is not part of
-B-CHAT-LATE-THINK-SWALLOWS-CONTENT's option 3 (that decides which first opener
-counts, not whether a second does). Decision needed: one rule for both, which is
-either "later tags in a held stretch stay text" (a `reasoning_spans` change, and
-B90's tests for reasoning between calls flip) or "later blocks in plain content
-are reasoning too" (`emit_with` would need a reasoning region per block). Not
-tried.
+the plain-content rule is the single-opener design. With thinking off (only a
+leading `<think>` opens) a second is content in both paths, so they agree; with
+thinking on they differ. Decision needed: one rule for both, which is either
+"later tags in a held stretch stay text" (a `reasoning_spans` change, and B90's
+tests for reasoning between calls flip) or "later blocks in plain content are
+reasoning too" (`emit_with` would need a reasoning region per block). Not tried.
 
 ### B-CHAT-JSON-ANSWER-QUOTING-TOOL-OPENER — a leading JSON object that quotes `<tool_call>` is held from inside it (2026-12-07)
 
@@ -16768,64 +16767,6 @@ empty assistant message. The `stream.rs` module doc says the history stripper
 consumes "this module"; it uses `split_reasoning` instead. Fix: have history
 take the content `ChatStream` produced, so there is one splitter. Only the REPL
 is affected (the server uses `ChatStream`). Verified by reading.
-
-### B-CHAT-LATE-THINK-SWALLOWS-CONTENT — prose `<think>` becomes reasoning (2026-12-07)
-
-B90 records the decision to honour a late `<think>` (content before it still
-streams). The side effect is not recorded: on a reply that does not think, a
-`<think>` written as prose turns what follows into reasoning, to the end of the
-reply with no closer, or up to a prose `</think>`. Qwen3 with thinking off (its
-template prefills the empty block) answering "wrap it in `<think>`…`</think>`
-tags" loses the quoted middle to `reasoning_content`; with only the opener it
-loses the rest of the answer. Verified in `emit_with`: `ThinkGate::open` (in
-`stream/think_gate.rs`; it skips only a `<think>` inside a tool call) matches
-anywhere else, and with no closer the region runs to the end. llama.cpp's
-`common/parsers/qwen3-coder.cpp` takes reasoning only as an optional `<think>`
-block right after the generation prompt (other parsers not checked).
-
-**Decided 2026-12-07 (orchestrator): option 3.** The options as weighed:
-Background: `0173717d` did not add late-`<think>` recognition, it fixed the text
-before a late opener being dropped; recognising an opener anywhere is older (per
-that commit's message). Pinned by `content_before_a_late_think_is_streamed`
-("Sure, let me check. " then a reasoning block). What each option does to the
-two failure cases, a model that writes a preamble before reasoning (A) and prose
-that quotes the tag (B):
-
-1. **Keep it (today).** A: the preamble streams as content and the reasoning is
-   routed, as pinned. B: content is silently moved to `reasoning_content` (a
-   client that hides reasoning never shows it). Cost: none.
-2. **Head only** (after leading whitespace), as llama.cpp's
-   `common/parsers/qwen3-coder.cpp` does (other llama.cpp parsers not checked).
-   A: the reasoning shows in content with its tags: visible, nothing lost. B:
-   fixed. Cost: `emit_with`, `reasoning_spans` and `split_think` change; the
-   whole `lead` machinery becomes dead code to delete; and many pinned tests
-   flip: `content_before_a_late_think_is_streamed`,
-   `a_held_lead_in_that_is_no_call_is_emitted_in_order` (both cases),
-   `a_held_lead_in_arrives_before_the_reasoning_after_it`,
-   `a_group_past_a_settled_stretch_keeps_its_entry`,
-   `a_cut_gap_is_judged_against_the_shown_text`,
-   `a_lead_in_keeps_the_space_before_later_content`,
-   `a_reply_with_no_parsed_call_is_byte_identical` (two cases) and several
-   `output_does_not_depend_on_chunking` replies.
-3. **Late opener only when thinking is on for the request.** `ChatStream::new`
-   gains a thinking flag, set from the configured setting the render follows
-   (`thinking_enabled`, i.e. `sampling.no_think`; the server has no per-request
-   toggle), and every caller passes it. Thinking off, which is where a prefilled
-   empty block makes any later `<think>` certainly prose: B fixed, and A cannot
-   arise for templates that honour `enable_thinking`. Thinking on: as today, B
-   still possible. Cost: the flag through every `ChatStream::new` caller, plus
-   `reasoning_spans` and `split_think`; `split_think` and `split_reasoning` are
-   public (re-exported by `infr_engine`), so passing them the flag is a
-   `Breaking` entry. No pinned test flips if the existing tests pass thinking on
-   (today's behaviour).
-
-**Option 3 chosen:** It fixes the case with no ambiguity (a request that asked
-for no reasoning should never have content moved into reasoning) and keeps the
-pinned preamble behaviour for thinking models, where a mid-reply `<think>` is
-more often real. 2 is simpler to state and never loses content, but turns a
-preamble model's reasoning into visible tagged content on every reply. Neither
-the preamble nor the prose case has been seen in real model output here; both
-are constructed.
 
 ### B-GRAMMAR-STUCK-REPORTED-AS-STOP — a stuck grammar ends as a normal stop (2026-12-07)
 

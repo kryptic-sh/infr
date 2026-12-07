@@ -874,17 +874,19 @@ pub(crate) fn parse_bare_json_call(text: &str, tools: &ToolSchemas) -> Option<To
 // Reasoning split (`<think>…</think>`)
 // ---------------------------------------------------------------------------
 
+use crate::stream::think_gate::{leading_think, LeadingThink};
+
 const THINK_OPEN: &str = "<think>";
 const THINK_CLOSE: &str = "</think>";
 
 /// Format-aware reasoning split: channel-marker output (E2B/gpt-oss `<|channel>thought…<channel|>`)
 /// goes through [`split_channels`], everything else through [`split_think`]. THE one entry point
 /// for "what part of this reply was reasoning" — history stripping and batch consumers use this.
-pub fn split_reasoning(text: &str) -> (String, String) {
+pub fn split_reasoning(text: &str, thinking: bool) -> (String, String) {
     if MARKERS.iter().any(|m| text.contains(m)) {
         split_channels(text)
     } else {
-        split_think(text)
+        split_think(text, thinking)
     }
 }
 
@@ -895,7 +897,24 @@ pub fn split_reasoning(text: &str) -> (String, String) {
 /// (truncated turn — the tail is reasoning). No marker ⇒ all content, empty reasoning. This is
 /// THE reasoning grammar: `infr run`'s display, `infr serve`'s deltas and the chat history
 /// stripper all resolve reasoning-vs-content through this module.
-pub fn split_think(text: &str) -> (String, String) {
+///
+/// `thinking` is whether thinking was on for the request, as for [`crate::ChatStream::new`]: off,
+/// only a `<think>` the text opens with (after whitespace) is reasoning, the one block up to its
+/// `</think>` (or the end); everything else, a later `<think>` or a stray `</think>` included, is
+/// content, as the stream shows it.
+pub fn split_think(text: &str, thinking: bool) -> (String, String) {
+    if !thinking {
+        let LeadingThink::At(open) = leading_think(text) else {
+            return (String::new(), text.trim().to_owned());
+        };
+        let rest = &text[open + THINK_OPEN.len()..];
+        let (reasoning, after) = match rest.find(THINK_CLOSE) {
+            Some(c) => (&rest[..c], &rest[c + THINK_CLOSE.len()..]),
+            None => (rest, ""),
+        };
+        let content = format!("{}{after}", &text[..open]);
+        return (reasoning.trim().to_owned(), content.trim().to_owned());
+    }
     let (mut reasoning, mut content) = (String::new(), String::new());
     let mut rest = text;
     while !rest.is_empty() {
@@ -1264,7 +1283,7 @@ mod tests {
 
     #[test]
     fn think_splits_reasoning_and_content() {
-        let (r, c) = split_think("<think>\nplanning\n</think>\nThe answer is 42.");
+        let (r, c) = split_think("<think>\nplanning\n</think>\nThe answer is 42.", true);
         assert_eq!(r, "planning");
         assert_eq!(c, "The answer is 42.");
     }
@@ -1272,14 +1291,34 @@ mod tests {
     #[test]
     fn think_prefilled_open_marker() {
         // Template prefilled `<think>`, so output begins mid-reasoning with only the close marker.
-        let (r, c) = split_think("reasoning here</think>answer");
+        let (r, c) = split_think("reasoning here</think>answer", true);
         assert_eq!(r, "reasoning here");
         assert_eq!(c, "answer");
     }
 
     #[test]
+    fn think_off_reads_only_a_leading_block() {
+        // The quoted tags are prose when thinking is off: they stay content.
+        let (r, c) = split_think("Wrap it in <think>plan</think> tags.", false);
+        assert_eq!(
+            (r.as_str(), c.as_str()),
+            ("", "Wrap it in <think>plan</think> tags.")
+        );
+        let (r, c) = split_think("reasoning</think>answer", false);
+        assert_eq!((r.as_str(), c.as_str()), ("", "reasoning</think>answer"));
+        // A leading block still is reasoning; a second one after it is content.
+        let (r, c) = split_think("<think>a</think>x<think>b</think>y", false);
+        assert_eq!((r.as_str(), c.as_str()), ("a", "x<think>b</think>y"));
+        let (r, c) = split_think("<think>a", false);
+        assert_eq!((r.as_str(), c.as_str()), ("a", ""));
+        // Thinking on reads the same quoted text as reasoning.
+        let (r, c) = split_think("Wrap it in <think>plan</think> tags.", true);
+        assert_eq!((r.as_str(), c.as_str()), ("plan", "Wrap it in  tags."));
+    }
+
+    #[test]
     fn think_absent_is_all_content() {
-        let (r, c) = split_think("plain answer");
+        let (r, c) = split_think("plain answer", true);
         assert_eq!(r, "");
         assert_eq!(c, "plain answer");
     }

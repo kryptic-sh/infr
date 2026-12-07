@@ -16,11 +16,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `infr_llama::sampling::RequestCtx` a `with_tenant` method that sets it.
 - **Tool-call parsing takes the request's tool schemas.**
   `infr_chat::ChatStream::new` takes `Option<ToolSchemas>` instead of
-  `allow_tools: bool` (`None` parses no calls), and
-  `infr_chat::parse_any_tool_calls` and `parse_hermes_tool_calls` (also
-  re-exported by `infr_engine`) take a `&ToolSchemas` second argument; the pipe
-  dialect's `parse_tool_calls` is unchanged. An empty `ToolSchemas` parses the
-  marked dialects but never a bare-JSON call.
+  `allow_tools: bool` (`None` parses no calls) and a second argument, `thinking`
+  (whether thinking is on for the request; see Fixed), `infr_chat::split_think`
+  and `split_reasoning` (also re-exported by `infr_engine`) take the same flag
+  as a second argument, `infr_llama::chat::Chat::new` takes it as a second
+  argument, and `infr_chat::parse_any_tool_calls` and `parse_hermes_tool_calls`
+  (also re-exported by `infr_engine`) take a `&ToolSchemas` second argument; the
+  pipe dialect's `parse_tool_calls` is unchanged. An empty `ToolSchemas` parses
+  the marked dialects but never a bare-JSON call.
 - **Removed `infr_vulkan::linear::native_dense_dtypes()`**; the roster is now
   `infr_core::tensor::NATIVE_DENSE_DTYPES`, beside a new `EMBED_GATHER_DTYPES`.
   `native_dense_supported` and `embed_gather_supported` moved to
@@ -84,6 +87,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A `<think>` written in an answer no longer swallows it when thinking is
+  off.** `ChatStream` took a `<think>` anywhere in a reply as the start of its
+  reasoning, so with thinking off (`sampling.no_think`, whose template closes
+  the reasoning block itself) an answer that quoted the tag lost what followed
+  it to `reasoning_content`. `ChatStream::new` now takes whether thinking is on
+  (`infr_engine::thinking_enabled`, which `infr run` and `infr serve` pass from
+  the config the prompt was rendered with): off, only a `<think>` the reply
+  opens with (after whitespace) is reasoning and every later one is content; on,
+  a `<think>` after some content still opens reasoning as before. `infr run`'s
+  history follows the same rule (`split_think` and `split_reasoning` take the
+  flag), so a quoted late `<think>` stays in the stored answer when thinking is
+  off.
 - **A `<think>` inside a tool call's arguments no longer splits the reply.** A
   file being written that contains the text `<think>` made `ChatStream` take it
   for the start of reasoning: the call was lost, its text came out as content

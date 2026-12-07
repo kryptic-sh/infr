@@ -210,12 +210,15 @@ pub(crate) fn cfg_ctx(cfg: &crate::EngineConfig, n_ctx_train: usize) -> Option<u
 }
 
 /// Store only the ANSWER, dropping the model's reasoning (Qwen3 excludes prior-turn thinking;
-/// keeping it degrades the model). Delegates to `infr-chat`'s splitter — the SAME reasoning
-/// grammar `infr run`'s display and `infr serve`'s deltas use — so what history keeps always
-/// matches what the surfaces call "content". Unterminated reasoning (truncated turn) → empty.
+/// keeping it degrades the model). Delegates to `infr-chat`'s `split_reasoning`, which follows the
+/// same reasoning rule as `ChatStream` (what `infr run` displays and `infr serve` streams), so
+/// what history keeps matches what was shown as "content". `thinking` is whether thinking was on
+/// for the turn (`thinking_enabled` of the engine config the prompt was rendered with): off, a
+/// quoted `<think>` after the answer started stays in history. Unterminated reasoning (truncated
+/// turn) → empty.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
-fn strip_think(reply: &str) -> String {
-    infr_chat::split_reasoning(reply).1
+fn strip_think(reply: &str, thinking: bool) -> String {
+    infr_chat::split_reasoning(reply, thinking).1
 }
 
 /// The SINGLE arch-agnostic chat: owns the conversation history + `<think>`-stripping, drives any
@@ -223,15 +226,21 @@ fn strip_think(reply: &str) -> String {
 /// multi-turn REPL is uniform (no per-backend "one-shot only" special cases).
 pub struct Chat<'a> {
     model: Box<dyn ChatModel + 'a>,
+    /// Thinking is on for the turns (`thinking_enabled`), as the model's prompts are rendered.
+    thinking: bool,
     history: Vec<(String, String)>,
 }
 
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 impl<'a> Chat<'a> {
-    /// Wrap a per-backend [`ChatModel`] in the shared multi-turn chat.
-    pub fn new(model: Box<dyn ChatModel + 'a>) -> Self {
+    /// Wrap a per-backend [`ChatModel`] in the shared multi-turn chat. `thinking` is whether
+    /// thinking is on for its turns, the value its prompts are rendered with
+    /// ([`infr_chat::thinking_enabled`] of the model's config); history keeps a reply's answer by
+    /// that rule ([`infr_chat::split_reasoning`]).
+    pub fn new(model: Box<dyn ChatModel + 'a>, thinking: bool) -> Self {
         Self {
             model,
+            thinking,
             history: Vec::new(),
         }
     }
@@ -304,7 +313,7 @@ impl<'a> Chat<'a> {
             }
         };
         self.history
-            .push(("assistant".into(), strip_think(&answer)));
+            .push(("assistant".into(), strip_think(&answer, self.thinking)));
         Ok(stats)
     }
 
@@ -649,7 +658,7 @@ mod tests {
             rendered: rendered.clone(),
             reply: "<think>reason</think>\n\nParis".into(),
         };
-        let mut chat = Chat::new(Box::new(model));
+        let mut chat = Chat::new(Box::new(model), true);
 
         // Turn 1.
         let mut streamed = String::new();
@@ -675,6 +684,22 @@ mod tests {
             "prior think must be excluded: {second}"
         );
         assert!(second.contains("user: and of Italy?"), "{second}");
+    }
+
+    /// With thinking off, a quoted late `<think>` is part of the answer the user was shown, so it
+    /// stays in history; with thinking on it is reasoning and is stripped.
+    #[test]
+    fn history_keeps_a_quoted_late_think_when_thinking_is_off() {
+        let reply = "Wrap it in <think>plan</think> tags.";
+        for (thinking, stored) in [(false, reply), (true, "Wrap it in  tags.")] {
+            let model = ScriptModel {
+                rendered: Default::default(),
+                reply: reply.into(),
+            };
+            let mut chat = Chat::new(Box::new(model), thinking);
+            chat.turn("how?", 8, &mut |_| {}).unwrap();
+            assert_eq!(chat.history[1].1, stored, "thinking {thinking}");
+        }
     }
 
     /// A mock whose FIRST `generate` fails and whose later ones succeed — proves a failed generate
@@ -720,7 +745,7 @@ mod tests {
             rendered: rendered.clone(),
             fail_next: std::cell::Cell::new(true),
         };
-        let mut chat = Chat::new(Box::new(model));
+        let mut chat = Chat::new(Box::new(model), true);
 
         // Turn 1 fails inside `generate`.
         let before = chat.history.len();
@@ -768,11 +793,19 @@ mod tests {
     #[test]
     fn strip_think_variants() {
         // Reasoning spans stripped (ALL of them), content concatenated and trimmed.
-        assert_eq!(strip_think("<think>a</think>b"), "b");
-        assert_eq!(strip_think("<think>a</think>x<think>c</think>y"), "xy");
+        assert_eq!(strip_think("<think>a</think>b", true), "b");
+        assert_eq!(
+            strip_think("<think>a</think>x<think>c</think>y", true),
+            "xy"
+        );
         // Unterminated think → nothing.
-        assert_eq!(strip_think("<think>a"), "");
+        assert_eq!(strip_think("<think>a", true), "");
         // No think → the whole reply.
-        assert_eq!(strip_think("plain"), "plain");
+        assert_eq!(strip_think("plain", true), "plain");
+        // Thinking off: a leading block is stripped, a quoted late one stays in history.
+        assert_eq!(strip_think("<think>a</think>b", false), "b");
+        let quoted = "Wrap it in <think>plan</think> tags.";
+        assert_eq!(strip_think(quoted, false), quoted);
+        assert_eq!(strip_think(quoted, true), "Wrap it in  tags.");
     }
 }

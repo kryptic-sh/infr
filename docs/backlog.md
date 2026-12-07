@@ -16375,94 +16375,24 @@ across runs); found while reviewing it, read from the code, not run. Fix: when
 neither a digest nor a validator is known, download such a file on one stream,
 or take a validator from the probe and refuse chunks without it.
 
-### B-HUB-INDEX-PARSE-MEMORY — a shard index may be 256 MiB and is parsed whole (2026-12-07)
+### B-LOADER-INDEX-PARSE-MEMORY — the loader still parses a shard index whole (2026-12-07)
 
-`hf_dir::weight_files` reads `model.safetensors.index.json` under
-`MAX_JSON_BYTES` (256 MiB, sized for `tokenizer.json`) into a
-`serde_json::Value`. A hostile repo's 256 MiB index could build a `Value` tree
-several times that size, which matters on a low-RAM machine. Real indexes are
-far smaller, but large MoE checkpoints list tens of thousands of tensors and can
-reach the MiB range, so measure a large real one before choosing a cap of its
-own; a typed parse (only the `weight_map` file names) would cut the memory
-either way. Verified by reading the cap and the parse; the memory multiple is
-inferred. The loader's `read_json` does the same.
+The hub's `hf_dir::weight_files` now streams the index under
+`hf_layout::MAX_INDEX_BYTES` and keeps only the shard names. The loader's
+`infr_gguf::hf::weight_files` still reads the index through `read_json` (cap
+`MAX_JSON_BYTES`, 256 MiB) into a `serde_json::Value` and
+`hf_layout::index_files`, so a hostile index in a local directory costs a large
+multiple of its size. The loader needs the tensor names per shard
+(`check_shard_names`), so its fix is a typed visitor building that map from the
+stream under the same cap, removing the public `index_files(&Value)` (a
+`Breaking` entry). That needs `serde` as a direct dependency of `infr-gguf`
+(already a workspace dependency, used by `infr-hub`): the owner's call per
+AGENTS.md. A duplicate tensor key is then refused by the loader only (`Value`
+kept the last entry silently).
 
-**Fix design (2026-12-07, read only, not built).** Parse the index streaming,
-keeping only what each caller needs, under a cap of its own. In
-`infr_gguf::hf_layout`, add `MAX_INDEX_BYTES` and
-`index_file_names(reader: impl Read) -> Result<BTreeSet<String>>`, which reads
-through `Read::take(MAX_INDEX_BYTES + 1)` (so a file that grew after the size
-check is still capped) with `serde_json::Deserializer::from_reader` into a
-struct whose `weight_map` field goes through a `MapAccess` visitor (this needs
-`serde` directly; serde_json does not re-export its traits). Each entry is read
-as a key string and a small value (a `Value` or a `deserialize_any`, then
-`as_str`, so a non-string is refused with the tensor's name rather than serde's
-bare type error); the key is dropped after the entry, the value goes through
-`check_shard_file_name` into a set of unique shard names, and `metadata` is
-skipped. A duplicate tensor key is refused by the loader only: `Value` silently
-kept the last entry, while the loader's streaming visitor would put the tensor
-in two shards' sets, and it already holds every tensor name, so the check is
-free there. The hub keeps only the union of shard names: spotting a duplicate
-would mean keeping every key, which breaks its memory bound, and the cost of not
-doing so is at worst one extra shard fetched that only a superseded entry names,
-after which the loader refuses the directory on open (accepted). The hub's
-`hf_dir::weight_files` checks `MAX_INDEX_BYTES` and calls it; `populate_capped`
-gains an index-cap parameter used for the index download in place of the
-side-file cap. The loader needs the tensor names per shard (for
-`check_shard_names`): its `weight_files` gets a typed visitor that builds that
-map from the stream under the same cap, and the public `index_files(&Value)` is
-removed. The empty-map and missing-`weight_map` errors keep their text. The hub
-parses the index of any repo with a config and an index (`is_model_dir`), not
-only the families the loader maps, so the cap must fit the largest real index on
-the Hub.
-
-- **Sizing the cap:** estimated from model shapes, not read anywhere: about 100
-  bytes per entry; Qwen3-235B-A22B about 3.5 MB, DeepSeek-V3-class FP8 about 10
-  MB, Kimi K2 in INT4 compressed-tensors about 21 MB. Proposed 64 MiB, about
-  three times the largest estimate; for the hub's streaming parse the cap bounds
-  work and disk, not memory. Before fixing the number, read each candidate's
-  index size from the Hub tree API (`/api/models/<repo>/tree/main`, no download)
-  for the publishers' own large repos (DeepSeek V3.x, Kimi K2, Qwen3 235B and
-  480B, Qwen3-Next), download the largest index or two into a new empty
-  directory, record entry count and longest key, and keep a factor of three.
-- **Tests that fail without it:**
-  - `a_shard_index_past_its_own_cap_is_refused` in `hf_dir.rs`'s tests: a sparse
-    file one byte past the cap; the error names the index cap. Today it passes
-    the 256 MiB check, is read, and fails as invalid JSON. A twin holds the
-    loader's `weight_files` to the same cap.
-  - `a_digest_less_index_past_its_cap_is_not_downloaded`, modelled on
-    `a_digest_less_side_file_past_the_cap_is_refused`: serves an index with no
-    digest larger than the index cap but under the side-file cap; without the
-    new `populate_capped` parameter it downloads.
-  - `a_duplicate_tensor_in_a_shard_index_is_refused`, for the loader's parse.
-  - `parsing_a_shard_index_keeps_only_the_shard_names`, a new integration test
-    file in `infr-gguf/tests/` (its own binary, so a counting
-    `#[global_allocator]` sees nothing else; keep both measurements in one
-    `#[test]`, since `cargo test` runs a binary's tests as threads in one
-    process, and build the input before resetting the counter): a synthetic
-    200k-entry, 160-shard index (about 20 MB); peak growth under 1 MiB and 160
-    names back; and, as a check on the harness, a `serde_json::Value` parse of
-    the same bytes peaking at least ten times higher. It covers the hub's parse
-    only; the loader's visitor still holds every tensor name (about the index
-    size plus tree overhead), so its saving is the dropped `Value` tree, not
-    measured.
-  - Kept: `an_index_naming_a_path_outside_the_directory_is_refused`; add
-    assertions that a non-string value is refused with the tensor's name, an
-    empty `weight_map` is refused, and `metadata` is ignored.
-- **Files:** `infr-gguf`'s `hf/mod.rs` (the constant, `index_file_names`, the
-  loader's visitor, the `MAX_JSON_BYTES` doc), its `Cargo.toml` (`serde`) and
-  the `Cargo.lock` lines that requires, the new test file; `infr-hub`'s
-  `hf_dir.rs` (`weight_files`, `populate_capped`, the `populate` doc) and the
-  side-file cap doc in `download.rs`; `CHANGELOG.md` (`Fixed`, or `Security`,
-  which 0.4.0's changelog uses, plus `Breaking` for the removed public
-  `hf_layout::index_files`).
-- **Side effect:** `cached()` calls the hub's `weight_files`, so a snapshot
-  already cached with an index over the new cap now reads as not cached.
-- **Owner's call:** adding `serde` to `infr-gguf` (already a workspace
-  dependency, used by `infr-hub`; AGENTS.md wants a new dependency agreed
-  first), against a hub-only typed parse with `check_shard_file_name` made
-  public, which leaves the loader on `Value`; `Fixed` or `Security`; and the
-  final cap after the measurement.
+`MAX_INDEX_BYTES` (64 MiB) is estimated from model shapes (about 100 bytes per
+tensor entry), not measured against real Hub indexes; reading the largest ones
+(DeepSeek V3.x, Kimi K2, Qwen3 235B) from the tree API would confirm the margin.
 
 ### B-HUB-OFFHOST-LEFTOVERS — what the same-host download rule leaves open (2026-12-07)
 

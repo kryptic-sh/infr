@@ -20,9 +20,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`infr_chat::TemplateError::raised()`** returns the message a template passed
   to `raise_exception`, or `None` for any other render failure, and
   `infr_engine` now re-exports `TemplateError`.
+- **`infr_gguf::hf_layout::MAX_INDEX_BYTES`** is the size cap for a shard index,
+  and **`hf_layout::check_shard_file_name`** is now public: the rule that a
+  shard named by an index is a plain `.safetensors` file name in the model
+  directory.
 
 ### Fixed
 
+- **`infr pull` of a sharded safetensors repo no longer parses the shard index
+  into memory.** `model.safetensors.index.json` was read whole, up to the 256
+  MiB side-file cap, into a `serde_json::Value`. It is now streamed, keeping
+  only the shard file names, and capped at `hf_layout::MAX_INDEX_BYTES` (64
+  MiB), for the download and for reading a cached snapshot; an index over it is
+  refused (a snapshot already cached with one reads as not cached). The loader's
+  own read of a local directory's index is unchanged.
 - **`infr pull` refuses a bad repo id before contacting the Hub.** An id such as
   `a/b/c` or one with `..` in it used to be sent to `huggingface.co/api/models/`
   with `HF_TOKEN` and came back as an HTTP error; it is now refused as an

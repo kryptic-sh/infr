@@ -39,8 +39,9 @@ use tracing::{debug, info, warn};
 /// landed on disk — the whole point of a cap on an unverified download. `None` means uncapped and
 /// is what the model-blob path passes: a GGUF is legitimately multi-GB, and its integrity comes
 /// from `expected` instead. The capped callers are the small files that may arrive without a
-/// digest: a companion ([`crate::pull::MAX_COMPANION_BYTES`]) and a model directory's side files
-/// (`infr_gguf::hf_layout::MAX_JSON_BYTES`). The advertised `Content-Length` is checked first
+/// digest: a companion ([`crate::pull::MAX_COMPANION_BYTES`]), a model directory's side files
+/// (`infr_gguf::hf_layout::MAX_JSON_BYTES`) and its shard index
+/// (`infr_gguf::hf_layout::MAX_INDEX_BYTES`). The advertised `Content-Length` is checked first
 /// as a courtesy (fail before writing a byte) but is never trusted on its own — it is
 /// attacker-controlled and may be absent under chunked encoding, which is exactly why the loop
 /// counts for itself.

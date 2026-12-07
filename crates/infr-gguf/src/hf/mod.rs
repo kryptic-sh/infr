@@ -36,7 +36,7 @@ use std::{
 /// The files of a Hugging Face model directory that [`Gguf::open`] reads, for a caller that
 /// fetches or checks such a directory (`infr-hub`'s pull) without opening it.
 pub mod layout {
-    use super::check_shard_file_name;
+    pub use super::check_shard_file_name;
     use infr_core::error::{Error, Result};
     use serde_json::Value;
     use std::collections::{BTreeMap, BTreeSet};
@@ -70,6 +70,12 @@ pub mod layout {
     /// megabytes for the biggest vocabularies; this stops a hostile directory from making us read
     /// a multi-gigabyte "config" into memory.
     pub const MAX_JSON_BYTES: u64 = 256 << 20;
+    /// Upper bound on a shard index's size, for a reader that parses it without keeping the
+    /// tensor names. A real index is about a hundred bytes per tensor, so the biggest checkpoints
+    /// (hundreds of billions of parameters, tens of thousands of tensors) come to a few megabytes
+    /// up to some tens (estimated from model shapes, not read off the Hub); this leaves a wide
+    /// margin over that and is far below [`MAX_JSON_BYTES`], which only `tokenizer.json` needs.
+    pub const MAX_INDEX_BYTES: u64 = 64 << 20;
 
     /// The weight files a parsed shard index names, each with the tensors it assigns that file.
     /// Every name is checked to be a plain `.safetensors` file name in the directory: the index
@@ -239,7 +245,7 @@ fn weight_files(dir: &Path) -> Result<Vec<WeightFile>> {
 
 /// A shard named by the index is a plain `.safetensors` file name inside the model directory: the
 /// index is downloaded input, and a name with a separator or `..` would reach outside it.
-fn check_shard_file_name(file: &str) -> Result<()> {
+pub fn check_shard_file_name(file: &str) -> Result<()> {
     let plain = !file.is_empty()
         && file != "."
         && file != ".."

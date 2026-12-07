@@ -11,9 +11,15 @@ use crate::pull::{fetch_all, fetch_and_link, fetch_companions, write_text_atomic
 use indicatif::MultiProgress;
 use infr_core::error::{Error, Result};
 use infr_gguf::hf_layout::{
-    index_files, CONFIG, INDEX, MAX_JSON_BYTES, NAMED_TEMPLATES_DIR, SIDE_FILES, SINGLE, TOKENIZER,
+    check_shard_file_name, CONFIG, INDEX, MAX_INDEX_BYTES, MAX_JSON_BYTES, NAMED_TEMPLATES_DIR,
+    SIDE_FILES, SINGLE, TOKENIZER,
 };
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
+use serde::Deserialize;
+use std::collections::BTreeSet;
+use std::fmt;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// Whether a repo's file list is a model directory: a `config.json` and weights as one
@@ -45,19 +51,164 @@ fn side_files(names: &[String]) -> Vec<&str> {
 /// `model.safetensors`.
 fn weight_files(dir: &Path) -> Result<Vec<String>> {
     let index = dir.join(INDEX);
-    let Ok(meta) = fs::metadata(&index) else {
+    let Ok(file) = fs::File::open(&index) else {
         return Ok(vec![SINGLE.to_string()]);
     };
-    if meta.len() > MAX_JSON_BYTES {
-        return Err(Error::Other(format!(
-            "{}: {} bytes exceeds the {MAX_JSON_BYTES}-byte cap for a JSON side file",
-            index.display(),
-            meta.len()
-        )));
+    let size = file.metadata()?.len();
+    let files = if size > MAX_INDEX_BYTES {
+        Err(over_cap(MAX_INDEX_BYTES))
+    } else {
+        index_file_names(file, MAX_INDEX_BYTES)
     }
-    let value: serde_json::Value = serde_json::from_slice(&fs::read(&index)?)
-        .map_err(|e| Error::Other(format!("{}: not valid JSON: {e}", index.display())))?;
-    Ok(index_files(&value)?.into_keys().collect())
+    .map_err(|e| Error::Other(format!("{}: {e}", index.display())))?;
+    Ok(files.into_iter().collect())
+}
+
+/// The shard file names a shard index lists, read from `reader` without buffering it or keeping a
+/// tensor name: the index is downloaded input and a hostile one is as large as the cap lets it be.
+/// Reading stops one byte past `cap`, so a file that grew after a size check is still bounded, and
+/// anything longer is refused. Every name is checked to be a plain `.safetensors` file name in the
+/// directory.
+fn index_file_names(reader: impl Read, cap: u64) -> std::result::Result<BTreeSet<String>, String> {
+    let mut limited = reader.take(cap.saturating_add(1));
+    let parsed = {
+        let mut de = serde_json::Deserializer::from_reader(&mut limited);
+        ShardIndex::deserialize(&mut de).and_then(|index| de.end().map(|()| index))
+    };
+    if limited.limit() == 0 {
+        return Err(format!(
+            "{INDEX} is larger than the {cap}-byte cap for a shard index"
+        ));
+    }
+    match parsed {
+        Ok(ShardIndex(files)) if files.is_empty() => Err(format!("{INDEX}: weight_map is empty")),
+        Ok(ShardIndex(files)) => Ok(files),
+        Err(e) => {
+            // The shard-name check's own message already starts with the index's name.
+            let e = e.to_string();
+            let e = e.strip_prefix(&format!("{INDEX}: ")).unwrap_or(&e);
+            Err(format!("{INDEX}: {e}"))
+        }
+    }
+}
+
+/// The refusal of a shard index larger than `cap` bytes.
+fn over_cap(cap: u64) -> String {
+    format!("{INDEX} is larger than the {cap}-byte cap for a shard index")
+}
+
+/// The shard names of a shard index, `{"weight_map": {tensor: file, ...}}`; `metadata` and any
+/// other key is skipped.
+struct ShardIndex(BTreeSet<String>);
+
+impl<'de> Deserialize<'de> for ShardIndex {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Top;
+        impl<'de> Visitor<'de> for Top {
+            type Value = ShardIndex;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object with a weight_map")
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<ShardIndex, A::Error> {
+                let mut files = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "weight_map" {
+                        files = Some(map.next_value::<WeightMap>()?.0);
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                files
+                    .map(ShardIndex)
+                    .ok_or_else(|| de::Error::custom("no weight_map object"))
+            }
+        }
+        d.deserialize_map(Top)
+    }
+}
+
+/// The `weight_map` object: only the distinct file names are kept, each tensor key is dropped as
+/// soon as its entry is read.
+struct WeightMap(BTreeSet<String>);
+
+impl<'de> Deserialize<'de> for WeightMap {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Entries;
+        impl<'de> Visitor<'de> for Entries {
+            type Value = WeightMap;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a weight_map object")
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<WeightMap, A::Error> {
+                let mut files = BTreeSet::new();
+                while let Some(tensor) = map.next_key::<String>()? {
+                    let file = map.next_value_seed(FileName(&tensor))?;
+                    files.insert(file);
+                }
+                Ok(WeightMap(files))
+            }
+        }
+        d.deserialize_map(Entries)
+    }
+}
+
+/// The shard file name a `weight_map` entry holds, as a seed that knows which tensor it is for. Only
+/// a string is accepted: any other value, however large or deeply nested, is refused without being
+/// read, so it never builds a tree.
+struct FileName<'a>(&'a str);
+
+impl FileName<'_> {
+    fn refuse<E: de::Error>(&self) -> E {
+        de::Error::custom(format!("weight_map[{:?}] is not a file name", self.0))
+    }
+}
+
+impl<'de> de::DeserializeSeed<'de> for FileName<'_> {
+    type Value = String;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> std::result::Result<String, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for FileName<'_> {
+    type Value = String;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a shard file name")
+    }
+    fn visit_str<E: de::Error>(self, file: &str) -> std::result::Result<String, E> {
+        match check_shard_file_name(file) {
+            Ok(()) => Ok(file.to_string()),
+            Err(Error::Loader(m)) => Err(E::custom(m)),
+            Err(e) => Err(E::custom(e)),
+        }
+    }
+    fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<String, E> {
+        Err(self.refuse())
+    }
+    fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<String, E> {
+        Err(self.refuse())
+    }
+    fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<String, E> {
+        Err(self.refuse())
+    }
+    fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<String, E> {
+        Err(self.refuse())
+    }
+    fn visit_unit<E: de::Error>(self) -> std::result::Result<String, E> {
+        Err(self.refuse())
+    }
+    fn visit_seq<A: de::SeqAccess<'de>>(self, _: A) -> std::result::Result<String, A::Error> {
+        Err(self.refuse())
+    }
+    fn visit_map<A: MapAccess<'de>>(self, _: A) -> std::result::Result<String, A::Error> {
+        Err(self.refuse())
+    }
 }
 
 /// Whether the snapshot `snap` holds a whole model directory: `config.json`, `tokenizer.json`, and
@@ -76,7 +227,7 @@ pub(crate) fn cached(snap: &Path) -> bool {
 ///
 /// A side file is HEADed for its LFS digest like any model file; one that is not in LFS has none
 /// to check against, so its download is capped at [`MAX_JSON_BYTES`], the most the loader reads of
-/// one.
+/// one; the shard index is capped at [`MAX_INDEX_BYTES`].
 pub(crate) fn populate(
     origin: &str,
     repo_dir: &Path,
@@ -92,7 +243,14 @@ pub(crate) fn populate(
         repo,
         commit,
     };
-    populate_capped(&dir, siblings, jobs, MAX_JSON_BYTES, progress)
+    populate_capped(
+        &dir,
+        siblings,
+        jobs,
+        MAX_JSON_BYTES,
+        MAX_INDEX_BYTES,
+        progress,
+    )
 }
 
 /// Where [`populate`] puts a directory: the hub, the cache's repo directory, the repo, the commit.
@@ -103,12 +261,14 @@ struct Target<'a> {
     commit: &'a str,
 }
 
-/// [`populate`] with the side-file cap as a parameter, so a test can exercise it with a small file.
+/// [`populate`] with the side-file cap and the shard-index cap as parameters, so a test can
+/// exercise them with small files. The index is a side file too, but is held to its own cap.
 fn populate_capped(
     dir: &Target<'_>,
     siblings: &[String],
     jobs: usize,
     side_cap: u64,
+    index_cap: u64,
     progress: &MultiProgress,
 ) -> Result<PathBuf> {
     let Target {
@@ -134,7 +294,7 @@ fn populate_capped(
             repo,
             name,
             budget.claim(),
-            Some(side_cap),
+            Some(if name == INDEX { index_cap } else { side_cap }),
             progress,
         )?;
     }
@@ -296,7 +456,7 @@ mod tests {
             repo: "org/repo",
             commit: "c1",
         };
-        let e = populate_capped(&dir, &siblings, 1, 4096, &progress::group())
+        let e = populate_capped(&dir, &siblings, 1, 4096, 4096, &progress::group())
             .expect_err("a digest-less side file past the cap must be refused")
             .to_string();
         assert!(e.contains("exceeds the 4096-byte cap"), "{e}");
@@ -304,8 +464,115 @@ mod tests {
         assert!(!snap.join(TOKENIZER).exists(), "{e}");
         assert!(!repo_dir.join("refs").join("main").exists());
 
-        let snap = populate_capped(&dir, &siblings, 1, 4097, &progress::group()).unwrap();
+        let snap = populate_capped(&dir, &siblings, 1, 4097, 4097, &progress::group()).unwrap();
         assert_eq!(fs::read(snap.join(TOKENIZER)).unwrap(), vec![b' '; 4097]);
+    }
+
+    /// The shard names an index lists come back as a set, whatever else the file holds, and a
+    /// tensor listed under a shard twice or under two shards does not repeat or drop a name.
+    #[test]
+    fn an_index_yields_its_shard_names_and_ignores_the_rest() {
+        let body = br#"{"metadata": {"total_size": 7, "x": [1, {"y": null}]},
+            "weight_map": {"a": "m-1.safetensors", "b": "m-2.safetensors", "c": "m-1.safetensors"},
+            "extra": 5}"#;
+        let files = index_file_names(&body[..], MAX_INDEX_BYTES).unwrap();
+        assert_eq!(
+            files.into_iter().collect::<Vec<_>>(),
+            ["m-1.safetensors", "m-2.safetensors"]
+        );
+    }
+
+    #[test]
+    fn a_malformed_index_is_refused_with_the_reason() {
+        let parse = |s: &str| index_file_names(s.as_bytes(), MAX_INDEX_BYTES).unwrap_err();
+        assert!(parse(r#"{"weight_map": {}}"#).contains("weight_map is empty"));
+        assert!(parse(r#"{"metadata": {}}"#).contains("no weight_map object"));
+        assert!(
+            parse(r#"{"weight_map": {"w": 3}}"#).contains(r#"weight_map["w"] is not a file name"#)
+        );
+        assert!(parse(r#"{"weight_map": {"w": "../x.safetensors"}}"#)
+            .contains("is not a .safetensors file name"));
+        assert!(parse("{").contains(INDEX));
+        for value in ["true", "null", "1.5", "[1]", r#"{"x": 1}"#] {
+            let e = parse(&format!(r#"{{"weight_map": {{"w": {value}}}}}"#));
+            assert!(
+                e.contains(r#"weight_map["w"] is not a file name"#),
+                "{value}: {e}"
+            );
+        }
+        let e = parse(r#"{"weight_map": {"w": "../x.safetensors"}}"#);
+        assert_eq!(e.matches(INDEX).count(), 1, "{e}");
+    }
+
+    /// A reader past the cap is refused as such, however the bytes would have parsed, and the
+    /// parse stops reading there rather than buffering the rest.
+    #[test]
+    fn an_index_past_its_cap_is_refused_before_it_is_read_whole() {
+        let body = br#"{"weight_map": {"a": "m-1.safetensors"}}"#;
+        let cap = body.len() as u64;
+        assert!(index_file_names(&body[..], cap).is_ok());
+        let e = index_file_names(&body[..], cap - 1).unwrap_err();
+        assert!(
+            e.contains(&format!("{}-byte cap for a shard index", cap - 1)),
+            "{e}"
+        );
+
+        let mut endless = std::io::repeat(b' ');
+        let e = index_file_names(&mut endless, 1 << 20).unwrap_err();
+        assert!(e.contains("cap for a shard index"), "{e}");
+    }
+
+    /// An index with no digest is downloaded under the index cap, not the larger side-file cap.
+    #[test]
+    fn a_digest_less_index_past_its_cap_is_not_downloaded() {
+        let (hub, _, siblings) = sharded_hub();
+        let mut index = br#"{"weight_map": {"a": "model-1.safetensors"}}"#.to_vec();
+        index.resize(4097, b' ');
+        hub.add_plain_file(INDEX, index);
+        let cache = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+        let repo_dir = cache.path().join("models--org--repo");
+        let dir = Target {
+            origin: &hub.origin(),
+            repo_dir: &repo_dir,
+            repo: "org/repo",
+            commit: "c1",
+        };
+        let e = populate_capped(&dir, &siblings, 1, 1 << 20, 4096, &progress::group())
+            .expect_err("an index past the index cap must be refused")
+            .to_string();
+        assert!(e.contains("exceeds the 4096-byte cap"), "{e}");
+        assert!(!repo_dir.join("snapshots").join("c1").join(INDEX).exists());
+    }
+
+    /// An index file already on disk past the cap makes the snapshot read as not cached.
+    #[test]
+    fn an_index_on_disk_past_its_cap_is_refused() {
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+        let file = fs::File::create(dir.path().join(INDEX)).unwrap();
+        file.set_len(MAX_INDEX_BYTES + 1).unwrap();
+        drop(file);
+        let e = weight_files(dir.path()).unwrap_err().to_string();
+        assert!(e.contains("cap for a shard index"), "{e}");
+    }
+
+    /// Anything after the index's JSON value is refused, as a whole-file parse refused it.
+    #[test]
+    fn trailing_bytes_after_an_index_are_refused() {
+        let ok = r#"{"weight_map": {"a": "m-1.safetensors"}}"#;
+        assert!(index_file_names(format!("{ok}\n  ").as_bytes(), MAX_INDEX_BYTES).is_ok());
+        let e = index_file_names(format!("{ok} garbage").as_bytes(), MAX_INDEX_BYTES).unwrap_err();
+        assert!(e.contains("trailing characters"), "{e}");
+    }
+
+    /// A value that is not a file name is refused where it starts: a nested array a million deep is
+    /// refused by the first `[`, not parsed (parsing it would hit serde_json's recursion limit
+    /// with a different error, or build the tree).
+    #[test]
+    fn a_nested_weight_map_value_is_refused_without_being_read() {
+        let deep = "[".repeat(1_000_000);
+        let body = format!(r#"{{"weight_map": {{"w": {deep}"#);
+        let e = index_file_names(body.as_bytes(), MAX_INDEX_BYTES).unwrap_err();
+        assert!(e.contains(r#"weight_map["w"] is not a file name"#), "{e}");
     }
 
     #[test]

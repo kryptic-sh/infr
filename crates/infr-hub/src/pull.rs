@@ -2011,6 +2011,40 @@ mod tests {
         assert!(!cache.blobs().join(&old_sha).exists());
     }
 
+    /// A file with no digest whose partial plan holds no validator has nothing identifying it, so
+    /// the partial is thrown away and every cell fetched again rather than resumed with bare
+    /// `Range`s. The request log is what shows it: a resume would fetch only the missing cells.
+    #[test]
+    fn a_digestless_ranged_partial_without_a_validator_is_restarted() {
+        let hub = TestHub::start();
+        let f = "plain-big.bin";
+        hub.add_plain_file(f, (0..big()).map(|j| (j % 251) as u8).collect());
+        let files = vec![f.to_string()];
+        let cache = TempRepo::new();
+
+        hub.cut_after(4);
+        pull_one(&hub, &cache, &files, 4).expect_err("a cut body must fail the pull");
+        let partial = partial_of(&cache.blobs(), f);
+        let mut plan = parts::load(&partial).expect("an interrupted run leaves a plan");
+        assert!(plan.oid.is_none() && plan.validator.is_some());
+        assert!(!landed_starts(&cache.blobs(), f).is_empty());
+        plan.validator = None;
+        parts::save(&partial, &plan).unwrap();
+
+        hub.heal();
+        let before = chunk_spans(&hub, f).len();
+        pull_one(&hub, &cache, &files, 4).unwrap();
+        let mut starts: Vec<u64> = chunk_spans(&hub, f)
+            .split_off(before)
+            .iter()
+            .map(|(a, _)| *a)
+            .collect();
+        starts.sort();
+        starts.dedup();
+        assert_eq!(starts.len(), 10, "the partial was resumed: {starts:?}");
+        assert_eq!(fs::read(cache.snapshot().join(f)).unwrap(), hub.body(f));
+    }
+
     /// The other way a plan stops describing its object: the file is re-uploaded at a DIFFERENT
     /// length. The partial's bytes have to GO, not just its flags — a temp file left longer than
     /// the object it is now supposed to hold assembles to the wrong size even when every cell of

@@ -16263,52 +16263,6 @@ own; a typed parse (only the `weight_map` file names) would cut the memory
 either way. Verified by reading the cap and the parse; the memory multiple is
 inferred. The loader's `read_json` does the same.
 
-### B-HUB-RESUME-NO-VALIDATOR — a resume without a validator can splice a file that has no digest (2026-12-07)
-
-The `resume_headers` doc says a resume without `If-Range` "may then splice, but
-the end-of-download sha256 verification still catches it". A file outside LFS
-has no digest, so nothing catches it: `check_resume` only checks that the 206
-covers the rest of the total the server reports, and a failed save of the
-validator (`let _ = fs::write(meta, v)` in `download_to_blob`) is swallowed. If
-a `config.json` partial was saved with no validator and upstream changed, the
-spliced JSON is committed as a blob. Hugging Face always sends an ETag, so this
-needs the write to fail or another server. Fix: refuse to resume a digestless
-file without a validator, and report the failed write. Verified by reading.
-
-**Fix design (2026-12-07, read only, not built).** In `fetch_stream`, once the
-validator is read: a partial (`have > 0`) with no validator and no digest
-(`obj.oid` is `None`) goes to the existing `restart_stream`, which deletes the
-partial and its `.meta` and fetches from byte 0. A file with a digest keeps
-resuming, since the end-of-download check catches a splice there. The swallowed
-`fs::write(meta, v)` becomes a warning that a later resume of a file with no
-digest will restart, and the `resume_headers` doc loses its false claim. The
-ranged path has the same defect: `reconcile`'s fallback arm resumes whenever a
-validator is missing; with no `expected_sha` either it must return an error,
-which already becomes `RangedError::Changed` and a restart.
-
-- **Test that fails without it:**
-  `a_digestless_partial_without_a_validator_is_restarted_not_spliced` in
-  `download.rs`'s tests: a plain file, a 9-byte partial that differs from the
-  body and no `.meta` (give the `resume_from` helper a flag, since it always
-  writes one); assert the blob equals the body and the hub saw one request with
-  no `Range`. Today the hub honours a bare `Range`, `check_resume` accepts the
-  206, and the spliced bytes are committed. Use a single-connection budget so no
-  ranged probe goes out. For the ranged site, extend
-  `the_validator_decides_when_there_is_no_oid` with both sides of a missing
-  validator and no digest: a plan without one against a probe with one, and a
-  plan with one against a probe without (`probe_of` always sets a validator, so
-  build that `Probe` by hand); both must be `Err`.
-- **Files:** `download.rs`, `ranged.rs` (code and `reconcile`'s doc),
-  `CHANGELOG.md` (`Fixed`).
-- **Open:** the warning on a failed write has no test of its own; a failed write
-  behaves as a missing validator, which the test covers (owner's call whether
-  that meets the fix-with-a-test rule). A server that sends neither `ETag` nor
-  `Last-Modified` now restarts a digestless partial every time, cheap for a
-  size-capped side file. Left open: a fresh ranged download with neither a
-  validator nor a digest sends its chunk GETs without `If-Range`, so a same-size
-  re-upload mid-run splices (the total check catches only a resize);
-  near-impossible on Hugging Face, where a file bigger than a chunk is in LFS.
-
 ### B-HUB-COMPANION-OFFHOST — a digestless companion is fetched off-host after the HEAD refused it (2026-12-07)
 
 When the HEAD for a file without an LFS digest is redirected off-host, it fails
@@ -16343,8 +16297,7 @@ partial. Reword `fetch_companions`' fallback comment and `head_lfs_sha`'s doc to
 match. This beats only rewording the message or skipping the companion: a
 transient HEAD failure followed by an off-host GET would still get through
 those, and the client rule also covers the `hf_dir` side files and digestless
-GGUFs. Land it after B-HUB-RESUME-NO-VALIDATOR; both edit `download.rs` and
-`ranged.rs`.
+GGUFs. It edits `download.rs` and `ranged.rs`.
 
 - **Test that fails without it:**
   `a_digestless_companion_is_not_fetched_off_host` in `pull.rs`'s tests, set up

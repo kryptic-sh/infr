@@ -17,6 +17,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr pull` no longer resumes a file with no sha256 onto a partial it cannot
+  identify.** A file outside LFS (such as `config.json`) whose partial had no
+  saved `If-Range` validator was resumed with a bare `Range`, so a changed
+  upstream file was spliced onto the old bytes and committed with no digest to
+  catch it. Such a partial is now discarded and the file fetched from byte 0;
+  the ranged path likewise refuses a partial with no validator on either side
+  when the run has no digest. A failed write of the validator is now a warning
+  instead of being ignored.
+
 - **`infr pull` refuses a commit id that is not 40 lowercase hex digits.** The
   Hub API's commit sha names `snapshots/<commit>/`; one such as `a/b` was
   accepted and left every snapshot link dangling, so the pull returned a path

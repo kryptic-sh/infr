@@ -371,6 +371,18 @@ fn fetch_stream(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    // A partial nothing identifies cannot be resumed: without a validator the server may splice a
+    // changed object onto it, and without a digest nothing after the download would notice.
+    if have > 0 && validator.is_none() && obj.oid.is_none() {
+        return restart_stream(
+            obj,
+            temps,
+            max_bytes,
+            progress,
+            "the partial has no validator and the file has no sha256 to check a resume against",
+        );
+    }
+
     debug!("GET {url}{}", if have > 0 { " (resume)" } else { "" });
     let mut req = download_client()?.get(url);
     if let Some(t) = token() {
@@ -438,7 +450,14 @@ fn fetch_stream(
     if !resuming {
         match response_validator(resp.headers()) {
             Some(v) => {
-                let _ = fs::write(meta, v);
+                if let Err(e) = fs::write(meta, v) {
+                    progress.suspend(|| {
+                        warn!(
+                            "{label}: could not save the resume validator ({e}); an interrupted \
+                             download will restart from zero unless the file has a sha256"
+                        )
+                    });
+                }
             }
             None => {
                 let _ = fs::remove_file(meta);
@@ -549,8 +568,9 @@ fn check_resume(resp: &Response, have: u64) -> std::result::Result<(), String> {
 
 /// Build the resume request directives: the `Range` value and an optional `If-Range` value. Returns
 /// `None` when there is nothing on disk to resume (`have == 0`). `If-Range` is omitted when no
-/// validator was stored (a partial from before this feature) — the server may then splice, but the
-/// end-of-download sha256 verification still catches it.
+/// validator was stored (a partial from before this feature): the server may then splice, which
+/// only the end-of-download sha256 check catches, so [`fetch_stream`] resumes that way only for a
+/// file that has a digest.
 fn resume_headers(have: u64, validator: Option<&str>) -> Option<(String, Option<String>)> {
     if have == 0 {
         return None;
@@ -814,6 +834,7 @@ mod tests {
         name: &str,
         partial: &[u8],
         expected_sha: Option<&str>,
+        with_validator: bool,
     ) -> (tempfile::TempDir, Result<(PathBuf, String, u64)>) {
         let expected = expected_sha.map(|sha| LfsOid {
             sha: sha.to_string(),
@@ -822,7 +843,9 @@ mod tests {
         let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let stem = partial_name(name);
         fs::write(dir.path().join(&stem), partial).unwrap();
-        fs::write(dir.path().join(format!("{stem}.meta")), "\"v1\"").unwrap();
+        if with_validator {
+            fs::write(dir.path().join(format!("{stem}.meta")), "\"v1\"").unwrap();
+        }
         let url = format!("{}/org/repo/resolve/main/{name}", hub.origin());
         let got = download_to_blob(
             &url,
@@ -845,7 +868,7 @@ mod tests {
         let name = hub.add_shards("m-whole", 1, 30_000).remove(0);
         let body = hub.body(&name);
         for expected in [Some(hub.sha(&name)), None] {
-            let (dir, got) = resume_from(&hub, &name, &body, expected.as_deref());
+            let (dir, got) = resume_from(&hub, &name, &body, expected.as_deref(), true);
             let (blob, hex, size) = got.expect("a complete partial must commit");
             assert_eq!((hex, size), (hub.sha(&name), body.len() as u64));
             assert_eq!(fs::read(blob).unwrap(), body);
@@ -868,7 +891,7 @@ mod tests {
         let mut partial = body.clone();
         partial.extend_from_slice(&[0xEE; 100]);
 
-        let (_dir, got) = resume_from(&hub, &name, &partial, None);
+        let (_dir, got) = resume_from(&hub, &name, &partial, None, true);
         let (blob, _, _) = got.expect("the restart must succeed");
         assert_eq!(fs::read(blob).unwrap(), body);
         let ranges: Vec<_> = hub.served_bodies(&name).iter().map(|s| s.range).collect();
@@ -890,7 +913,7 @@ mod tests {
             let body = hub.body(&name);
             hub.fault_ranges(fault);
 
-            let (_dir, got) = resume_from(&hub, &name, &body[..9], None);
+            let (_dir, got) = resume_from(&hub, &name, &body[..9], None, true);
             let (blob, _, _) = got.unwrap_or_else(|e| panic!("{fault:?}: {e}"));
             assert_eq!(fs::read(blob).unwrap(), body, "{fault:?} was spliced");
             let ranges: Vec<_> = hub.served_bodies(&name).iter().map(|s| s.range).collect();
@@ -904,11 +927,28 @@ mod tests {
         let hub = TestHub::start();
         let name = hub.add_shards("m-ok", 1, 30_000).remove(0);
         let body = hub.body(&name);
-        let (_dir, got) = resume_from(&hub, &name, &body[..9], None);
+        let (_dir, got) = resume_from(&hub, &name, &body[..9], None, true);
         assert_eq!(fs::read(got.unwrap().0).unwrap(), body);
         let served = hub.served_bodies(&name);
         assert_eq!(served.len(), 1);
         assert_eq!(served[0].range, Some((9, None)));
         assert!(served[0].honoured);
+    }
+
+    /// A file with no digest and a partial with no validator has nothing to tell a changed object
+    /// from the same one, and nothing after the download would catch a splice. The partial is
+    /// dropped and the file fetched from byte 0, with no `Range` sent.
+    #[test]
+    fn a_digestless_partial_without_a_validator_is_restarted_not_spliced() {
+        let hub = TestHub::start();
+        let name = "config.json";
+        let body = br#"{"top_k": 40, "top_p": 0.95, "temperature": 1.0}"#.to_vec();
+        hub.add_plain_file(name, body.clone());
+        let (dir, got) = resume_from(&hub, name, &[b'x'; 9], None, false);
+        let (blob, _, _) = got.expect("the restart must succeed");
+        assert_eq!(fs::read(blob).unwrap(), body, "the partial was spliced");
+        assert!(!dir.path().join(partial_name(name)).exists());
+        let ranges: Vec<_> = hub.served_bodies(name).iter().map(|s| s.range).collect();
+        assert_eq!(ranges, vec![None]);
     }
 }

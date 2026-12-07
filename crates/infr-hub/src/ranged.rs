@@ -328,6 +328,13 @@ fn reconcile(
             (Some(had), Some(now)) if had != now => {
                 return Err(format!("the validator changed ({had} → {now})"));
             }
+            // Nothing to compare, and this run has no digest to verify the blob against either:
+            // resuming would splice whatever the server holds now onto the partial unchecked.
+            (had, now) if expected_sha.is_none() && (had.is_none() || now.is_none()) => {
+                return Err(
+                    "no validator on one side and no sha256 to check a splice with".to_string(),
+                );
+            }
             _ => {}
         },
     }
@@ -869,6 +876,33 @@ mod tests {
             Some("\"v2\""),
             "validator refreshed"
         );
+    }
+
+    /// With no digest in this run and no validator on one side, nothing identifies the partial, so
+    /// it is refused; a digest in this run still lets the end-of-download check catch a splice.
+    #[test]
+    fn a_missing_validator_without_a_digest_refuses_the_partial() {
+        let probe_without = Probe {
+            total: 1000,
+            validator: None,
+        };
+        let planned_with = Plan::fresh(1000, 100, None, Some("\"v1\"".into()));
+        let err = reconcile(Some(planned_with), &probe_without, None)
+            .expect_err("a probe with no validator cannot confirm the partial");
+        assert!(err.contains("no validator on one side"), "{err}");
+
+        let planned_without = Plan::fresh(1000, 100, None, None);
+        let err = reconcile(
+            Some(planned_without.clone()),
+            &probe_of(1000, "\"v1\""),
+            None,
+        )
+        .expect_err("a plan with no validator cannot be confirmed");
+        assert!(err.contains("no validator on one side"), "{err}");
+
+        let sha = "f".repeat(64);
+        reconcile(Some(planned_without), &probe_of(1000, "\"v1\""), Some(&sha))
+            .expect("a digest in this run keeps the resume");
     }
 
     /// An oid on only one side cannot be compared, so the validator decides there too. A partial

@@ -1502,6 +1502,20 @@ from the backend's reported working set (fewer chained copies when it is small),
 or skip the cell with a printed reason when it cannot fit; never by widening the
 guard. Not reproduced locally (no Mac here).
 
+### B-SERVE-PANIC-TALLY-FLAKE — `streaming_panic_is_reported_as_a_failure` failed once under load (2026-12-07)
+
+`infr-server`'s `tests::streaming_panic_is_reported_as_a_failure` failed once in
+a full `cargo nextest run --workspace` on this box (RX 7900 XTX machine, tree at
+`9d63c0c8` plus the `serde_json` 1.0.157 lockfile bump), then passed on the
+rerun and 60 times out of 60 run alone. Which assertion failed was not captured.
+Suspected, from reading only: the test reads `stats.drain` right after the body
+completes, but the failure tally and the slot gauge are updated by the generator
+task's unwind, which can finish after the terminal frame reaches the client, so
+under load the drain can see `failed == 0` or `active == 1`. A fix would wait
+for the tally (or have the stream's terminal frame be written only after it),
+not widen the assertions. Next step: reproduce under parallel load and capture
+the failing assertion.
+
 ### B-HUB-POOL-FLAKE — the spare-connection takeover test fails intermittently on Windows (2026-12-02)
 
 **Kind:** intermittent on Windows, in CI and locally.

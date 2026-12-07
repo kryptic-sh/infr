@@ -27,6 +27,60 @@ measurements below.
 
 ## Dated sweeps and A/Bs
 
+### 2026-12-07 — `logits.decode_row`, `auto` against `direct`
+
+A/B of the tuning parameter `logits.decode_row` (values `auto`, the default, and
+`direct`): A is `auto` with no override, B is `direct` through
+`--set kernels.vulkan.tune.logits.decode_row=direct`. One binary for both arms,
+built from `fbbf2f56` code (`infr 0.4.0`). No oracle: `infr` against `infr`.
+
+- Model: `unsloth/Qwen3-0.6B-GGUF`, `Q4_K_M`.
+- Command, per run:
+  `infr bench <Qwen3-0.6B-Q4_K_M.gguf> --dev Vulkan0 --ctx 33536 -r 1 --json <cell>`,
+  with B adding the `--set` above. Nothing else set: no `--config`, no other
+  `--set`, no `INFR_*` variable. One process per run.
+- Order A B B A A B within each cell, so three runs per arm per cell; all 24
+  runs as one `agent-lock perf` command, 2026-12-07 16:48:33 to 16:51:25 +08:00.
+- Load: `agent-lock` mode normal with 0 jobs. Measured just before the run: CPU
+  1.9% and disk 0.4% averaged over 10 s (Windows performance counters, 5 × 2 s
+  samples). No other agents measuring or building.
+- OS: Windows 11 Home 10.0.26300 (after the 26H2 update).
+- Driver: AMD Software 26.11.2 (Vulkan driverVersion 2.0.416). Every run
+  reported ubatch 1024.
+- The override took effect: the GPU info line in each run's stderr ends with a
+  tuning fingerprint, `tune:3e6fe083` in the A runs and `tune:018959bb` in the B
+  runs.
+  `infr tune show --dev Vulkan0 --set kernels.vulkan.tune.logits.decode_row=direct`
+  reports
+  `logits.decode_row direct cli --set kernels.vulkan.tune.logits.decode_row`.
+- Warm-up: each `infr bench` process runs an untimed pipeline warm-up, then one
+  discarded warm rep, before the single timed rep (`-r 1`)
+  (`SeamModel::bench_vulkan` in `crates/infr-llama/src/seam/model.rs`). Each
+  figure is that one timed rep.
+
+Raw `avg_ts` (t/s) per run, in run order, then the mean of each arm and B
+against A:
+
+| Cell                  |  A run 1 |  B run 1 |  B run 2 |  A run 2 |  A run 3 |  B run 3 |   A mean |   B mean |  B / A |
+| --------------------- | -------: | -------: | -------: | -------: | -------: | -------: | -------: | -------: | -----: |
+| `-p 512 -n 0 -d 0`    | 22539.08 | 22723.04 | 22876.24 | 22771.44 | 22957.99 | 22757.38 | 22756.17 | 22785.55 | +0.13% |
+| `-p 0 -n 128 -d 0`    |   428.67 |   429.45 |   433.39 |   425.43 |   432.42 |   432.96 |   428.84 |   431.93 | +0.72% |
+| `-p 0 -n 64 -d 16384` |   120.27 |   119.77 |   120.38 |   120.20 |   119.78 |   119.58 |   120.08 |   119.91 | -0.14% |
+| `-p 0 -n 64 -d 32768` |    65.77 |    65.83 |    65.70 |    65.44 |    65.69 |    66.13 |    65.63 |    65.89 | +0.39% |
+
+Spread between rounds: in every cell the two arms' ranges overlap. `pp512` A
+22539.08–22957.99, B 22723.04–22876.24. `tg128` A 425.43–432.42, B
+429.45–433.39. At depth 16384, A 119.78–120.27 and B 119.58–120.38; at 32768, A
+65.44–65.77 and B 65.70–66.13. The signs split: B's mean is above A's in three
+cells and below it at `tg64` d16384, so there is no consistent direction either.
+No cell moves beyond the run-to-run spread, so this run shows no measurable
+difference between `auto` and `direct` on this card.
+
+Decision, by the orchestrator on 2026-12-07: the rule for adding a `direct` row
+on this card was that `direct` must win every decode cell beyond the spread. It
+does not, so `logits.decode_row` stays at its default, `auto`, on RDNA4 under
+the AMD Windows driver, and no tuning row is added.
+
 ### 2026-12-07 — flash prefill score-scale input
 
 A/B of `8915c110` (P, the parent) against `47a42c3b` (N, "give flash prefill a
@@ -136,8 +190,9 @@ keeps `logits.decode_row` at its default, `auto` (the device path), with no
 `direct` row. The basis: B's mean is below A's in every decode cell, by under
 1%: B is 0.24% slower at d16384, 0.26% slower at d32768 and 0.76% slower at
 `tg128` d0, and the orchestrator judged that too small for a row.
-`logits.decode_row = direct` itself was not measured on this card: the A arm
-(`abdda370`) predates the device-side write and stands in for the direct path.
+`logits.decode_row = direct` was measured directly in the 2026-12-07
+`logits.decode_row` section above; the A arm here (`abdda370`) predates the
+device-side write and stands in for the direct path.
 
 ## Earlier point measurements
 

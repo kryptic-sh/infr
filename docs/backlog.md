@@ -89,7 +89,34 @@ recorded here instead, with the options and a recommendation, and work carries
 on with everything else. When the owner decides, the decision moves into the
 entry it concerns and the line here is deleted.
 
-None open.
+**Provisional picks to come back to (2026-12-08).** The owner asked the
+orchestrator to decide these on its recommendation and to list them here for a
+later look. Each is in effect now; revisit and either confirm (delete the line)
+or overrule.
+
+- **Windows VRAM cap.** Picked: an 85% default for the WDDM budget, moved into
+  the tuning layer as a device-class parameter, with a 90% row for RDNA4 on the
+  AMD Windows driver (where it was measured). Alternative: keep one fixed
+  constant. Assigned to windows-9060xt.
+- **Profiling builds.** Picked: a `profile` cargo feature across the five crates
+  that use `infr-prof`, replacing `INFR_PROFILE=1` at build time. It ends the
+  stale `unused_dependencies` lint on `infr-core`. Cost: a build flag instead of
+  an env var. Alternative: keep the env var and silence nothing.
+- **Stuck-grammar status codes.** Picked: keep what shipped in `c7a2b623` — 500
+  when a grammar gets stuck mid-generation, 400 at compile for a schema that
+  accepts nothing, `finish_reason: "length"` when the token budget runs out.
+- **EXL3 test models.** Picked: allow turboderp's own Hugging Face repos as a
+  model source for EXL3 only, since turboderp wrote the format and none of the
+  approved sources publish EXL3 quants (plan 31's "Decisions owed"). The
+  AGENTS.md source list gains that one exception in the S7a slice. Unblocks plan
+  31 S7a onward.
+- **Mesa `fma` report — declined (owner, 2026-12-08).** RADV 26.3.1 runs GLSL
+  `fma()` unfused when its product has another use (spec-allowed; NIR's
+  `ffma_weak` split in `nir_opt_algebraic.py`, then `~fadd(fneg(a), a) → 0`).
+  RoPE's angle reduction uses a Dekker product instead. A drafted upstream
+  request is not to be filed.
+- **Owner action:** `gh` is logged out on the linux-9060xt box; run
+  `gh auth login` there. Until then the orchestrator watches its CI.
 
 ### Priority queue (owner, 2026-12-06; B108 moved up 2026-12-07)
 

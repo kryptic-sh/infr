@@ -98,6 +98,21 @@ pub(crate) fn build_per_layer_embd(g: &Gguf, cfg: &Config) -> Result<Option<PerL
             cfg.vocab
         );
     }
+    if te_vocab == 0 {
+        anyhow::bail!("per_layer_token_embd.weight has no rows");
+    }
+    // Each gather reads one row of `npl * n_layer` elements at `tok_embd_row_bytes` stride, so
+    // any other width puts every row after the first at the wrong offset.
+    let want_width = cfg.n_embd_per_layer * cfg.n_layer;
+    if te.shape[0] != want_width {
+        anyhow::bail!(
+            "per_layer_token_embd.weight is {} wide, expected {want_width} \
+             (n_embd_per_layer * n_layer)",
+            te.shape[0]
+        );
+    }
+    // `nbytes / rows` is the row size: the width check pins ne[0], the loader refuses a quantised
+    // tensor whose rows are not whole blocks, and the zero-rows check rules out the divide.
     Ok(Some(PerLayerEmbd {
         npl: cfg.n_embd_per_layer,
         n_layer: cfg.n_layer,
@@ -154,6 +169,48 @@ mod per_layer_embd_tests {
         };
         let msg = e.to_string();
         assert!(msg.contains("15 rows") && msg.contains("16"), "{msg}");
+    }
+
+    /// A per-layer table whose width is not `n_embd_per_layer * n_layer` is refused at load,
+    /// naming the tensor, the width it has and the width expected.
+    #[test]
+    fn a_per_layer_table_of_the_wrong_width_is_refused() {
+        let (npl, n_layer, vocab) = (4, 2, 16);
+        let cfg = Config {
+            n_embd_per_layer: npl,
+            n_layer,
+            vocab,
+            ..Config::default()
+        };
+        let wide = per_layer_table_gguf(npl * n_layer + 1, vocab);
+        let g = Gguf::open(wide.path()).expect("open GGUF fixture");
+        let Err(e) = build_per_layer_embd(&g, &cfg) else {
+            panic!("a per-layer table of the wrong width loaded");
+        };
+        let msg = e.to_string();
+        assert!(
+            msg.contains("per_layer_token_embd.weight is 9 wide, expected 8 "),
+            "{msg}"
+        );
+    }
+
+    /// A per-layer table of zero rows is refused with an error, not a division by zero, when the
+    /// vocabulary is zero too (the rows check alone lets that pair through).
+    #[test]
+    fn a_per_layer_table_of_zero_rows_is_refused() {
+        let (npl, n_layer) = (4, 2);
+        let cfg = Config {
+            n_embd_per_layer: npl,
+            n_layer,
+            vocab: 0,
+            ..Config::default()
+        };
+        let empty = per_layer_table_gguf(npl * n_layer, 0);
+        let g = Gguf::open(empty.path()).expect("open GGUF fixture");
+        let Err(e) = build_per_layer_embd(&g, &cfg) else {
+            panic!("a per-layer table of zero rows loaded");
+        };
+        assert!(e.to_string().contains("no rows"), "{e}");
     }
 }
 

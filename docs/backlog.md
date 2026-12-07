@@ -3532,19 +3532,6 @@ reboot. Options: a per-run directory under the target directory, or a sweep of
 stale files at start. Meanwhile `TMPDIR` pointed at a disk directory keeps them
 off the tmpfs (`std::env::temp_dir` reads it).
 
-### B-PLE-SHAPE-CHECKS — the per-layer token table's width is not checked (2026-11-30)
-
-**Kind:** defect, not fixed (found in review, not this change's to fix).
-`build_per_layer_embd` (`crates/infr-llama/src/util.rs`) refuses a
-`per_layer_token_embd.weight` with fewer rows than `token_embd.weight`, but
-never checks its `ne[0]` against `n_embd_per_layer * n_layer`: a wrong width
-silently gives a wrong `tok_embd_row_bytes` (`nbytes / rows`), and every gather
-then reads rows at the wrong stride. A table of zero rows divides by zero at
-that same `nbytes / rows`; the rows check refuses it whenever `token_embd` has
-any rows, so it is reachable only with a zero `cfg.vocab`, which was not checked
-for. Fix: refuse a width other than `n_embd_per_layer * n_layer`, and a zero row
-count, at load, each with a synthetic-GGUF test like `per_layer_embd_tests`.
-
 ### B-BENCH-CPU-DEPTH — `infr bench --ngl 0` ignores `-d` for pp and `--pg` (2026-12-01)
 
 **Kind:** defect, not fixed (found while measuring the bench workloads, not this

@@ -132,6 +132,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A gemma4 GGUF whose `per_layer_token_embd.weight` is not
+  `n_embd_per_layer * n_layer` wide, or has no rows, is refused at load**,
+  naming the tensor and both widths. The width was never checked, so a wrong one
+  gave every gather the wrong row stride, and a zero-row table (with a zero
+  vocabulary) divided by zero.
+
 - **The GGUF loader refuses a block-quantised tensor whose row width is not a
   whole number of blocks** (`ne[0] % block_elems`, as llama.cpp does), naming
   the tensor, dtype and shape. It checked only the total element count, so 2

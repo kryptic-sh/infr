@@ -48,7 +48,8 @@ pub struct ChatStream {
     // The whitespace the content emitted so far ends in (empty when it ends in a word), or `None`
     // before any content: what a removed call's leading gap is judged against.
     shown_gap: Option<String>,
-    allow_tools: bool,
+    // The request's declared tools, or `None` when tool calls are not parsed at all.
+    tools: Option<crate::ToolSchemas>,
     // Per-marker cursors so `emit` doesn't re-`find` from offset 0 over the whole buffer on every
     // pushed piece (that was O(n²) across a response). Each caches the first hit once found and
     // otherwise resumes scanning from the previously-scanned tail.
@@ -99,7 +100,7 @@ enum BareHead {
 
 impl BareJson {
     /// Where the region at `cs` opens a possible bare-JSON call, or `None` once it cannot be one.
-    fn open(&mut self, raw: &str, cs: usize) -> Option<usize> {
+    fn open(&mut self, raw: &str, cs: usize, tools: &crate::ToolSchemas) -> Option<usize> {
         if self.cs != Some(cs) {
             *self = Self {
                 cs: Some(cs),
@@ -137,8 +138,10 @@ impl BareJson {
                                 self.depth -= 1;
                                 if self.depth == 0 {
                                     // A call must be the whole region, so the first object
-                                    // decides: one that is not a call means none is coming.
-                                    let call = crate::tools::parse_bare_json_call(&raw[start..=i]);
+                                    // decides: one that is not a call (not naming a declared
+                                    // tool, say) means none is coming.
+                                    let call =
+                                        crate::tools::parse_bare_json_call(&raw[start..=i], tools);
                                     self.head = if call.is_some() {
                                         BareHead::Call(start)
                                     } else {
@@ -204,7 +207,9 @@ impl Cursor {
 }
 
 impl ChatStream {
-    pub fn new(allow_tools: bool) -> Self {
+    /// A splitter that parses tool calls against `tools` (the request's declared tools), or none
+    /// at all with `None` (no tools offered, or `tool_choice: "none"`).
+    pub fn new(tools: Option<crate::ToolSchemas>) -> Self {
         Self {
             raw: String::new(),
             sent_r: 0,
@@ -212,7 +217,7 @@ impl ChatStream {
             lead: None,
             sent_lead: 0,
             shown_gap: None,
-            allow_tools,
+            tools,
             cur_think_open: Cursor::default(),
             cur_think_close: Cursor::default(),
             cur_tool: Cursor::default(),
@@ -274,9 +279,7 @@ impl ChatStream {
     /// the content region runs to the buffer end. Matching `finish()`'s dialect set here is what
     /// stops non-Hermes calls from leaking as `Delta::Content` while also firing as `Delta::ToolCall`.
     fn tool_open_at(&mut self, cs: usize, final_flush: bool) -> Option<usize> {
-        if !self.allow_tools {
-            return None;
-        }
+        self.tools.as_ref()?;
         const TL: &str = "<tool_call>";
         const PIPE: &str = "<|tool_call>";
         let hermes = self.cur_tool.find_from(&self.raw, TL, cs);
@@ -291,10 +294,12 @@ impl ChatStream {
     /// back until its first object closes ([`BareJson`]): one that is not a call streams as content
     /// from then on, instead of the whole reply arriving as one chunk at `finish`. On the final
     /// flush it's confirmed a real call via [`crate::tools::parse_bare_json_call`] so a leading
-    /// brace that isn't a call still streams as content instead of being dropped.
+    /// brace that isn't a call still streams as content instead of being dropped. A call must name
+    /// one of the declared tools, so a JSON answer with a `name` field is content.
     fn bare_json_open(&mut self, cs: usize, final_flush: bool) -> Option<usize> {
-        let i = self.bare.open(&self.raw, cs)?;
-        if final_flush && crate::tools::parse_bare_json_call(&self.raw[i..]).is_none() {
+        let tools = self.tools.as_ref()?;
+        let i = self.bare.open(&self.raw, cs, tools)?;
+        if final_flush && crate::tools::parse_bare_json_call(&self.raw[i..], tools).is_none() {
             return None; // leading `{` but not actually a call — let it stream as content
         }
         Some(i)
@@ -387,9 +392,10 @@ impl ChatStream {
             // The lead-in ends at `<think>`, so a stretch held at an opener in it is complete the
             // moment the opener arrives: settle it now, ahead of the reasoning that follows it.
             // Content follows after the reasoning, so its end is not the reply's.
-            if unsent && stop < end {
+            if let (true, Some(tools)) = (unsent && stop < end, &self.tools) {
                 settle_held(
                     &self.raw[stop..end],
+                    tools,
                     &mut self.shown_gap,
                     false,
                     on_delta,
@@ -455,9 +461,10 @@ impl ChatStream {
             logprobs,
         );
         note_shown(&mut self.shown_gap, &self.raw[from..cs + self.sent_c]);
-        if let (true, Some(t)) = (final_flush, tool_open) {
+        if let (true, Some(t), Some(tools)) = (final_flush, tool_open, &self.tools) {
             settle_held(
                 &self.raw[t..],
+                tools,
                 &mut self.shown_gap,
                 true,
                 on_delta,
@@ -482,6 +489,7 @@ impl ChatStream {
 /// stretch's last text span at the end of the reply (`at_end`) takes the whitespace after it too.
 fn settle_held(
     held: &str,
+    tools: &crate::ToolSchemas,
     shown_gap: &mut Option<String>,
     at_end: bool,
     on_delta: &mut dyn FnMut(Delta),
@@ -506,7 +514,7 @@ fn settle_held(
         // (hermes-only here silently dropped every non-qwen3 model's calls over serve). The
         // parse records where kept bytes came from only when there are entries to place.
         let (clean, calls) = if logprobs.is_empty() {
-            let (clean, calls) = crate::tools::parse_any_tool_calls_traced::<()>(text);
+            let (clean, calls) = crate::tools::parse_any_tool_calls_traced::<()>(text, tools);
             (
                 crate::tools::Traced {
                     text: clean.text,
@@ -515,7 +523,7 @@ fn settle_held(
                 calls,
             )
         } else {
-            crate::tools::parse_any_tool_calls_traced::<crate::tools::Origins>(text)
+            crate::tools::parse_any_tool_calls_traced::<crate::tools::Origins>(text, tools)
         };
         let content = if calls.is_empty() {
             // Emitted verbatim, so the entries of the tokens it holds ride it.
@@ -746,10 +754,22 @@ fn emit_region(
 mod chat_stream_tests {
     use super::*;
 
+    /// The tools the tests' replies call, declared when `on`.
+    fn test_tools(on: bool) -> Option<crate::ToolSchemas> {
+        on.then(|| {
+            crate::ToolSchemas::from_tools(&serde_json::json!([
+                {"type": "function", "function": {"name": "f"}},
+                {"type": "function", "function": {"name": "x"}},
+                {"type": "function", "function": {"name": "get_weather"}},
+                {"type": "function", "function": {"name": "run_bash"}},
+            ]))
+        })
+    }
+
     /// Feed `pieces` through a `ChatStream` and collect every emitted delta (streaming + finish).
     fn run(pieces: &[&str], allow_tools: bool) -> (String, String, Vec<(String, String)>) {
         let mut out: Vec<Delta> = Vec::new();
-        let mut s = ChatStream::new(allow_tools);
+        let mut s = ChatStream::new(test_tools(allow_tools));
         {
             let mut od = |d: Delta| out.push(d);
             for p in pieces {
@@ -781,7 +801,7 @@ mod chat_stream_tests {
             }
         }
         let mut out: Vec<Delta> = Vec::new();
-        let mut s = ChatStream::new(false);
+        let mut s = ChatStream::new(None);
         for c in "abcdefghijklmnop".chars() {
             s.push_with_logprobs(&c.to_string(), vec![lp(c)], &mut |d| out.push(d));
         }
@@ -815,7 +835,7 @@ mod chat_stream_tests {
     /// followed by content, or is left over at the end, fails the test.
     fn content_chunks(pieces: &[(&str, u32)], allow_tools: bool) -> Vec<(String, Vec<u32>)> {
         let mut out: Vec<Delta> = Vec::new();
-        let mut s = ChatStream::new(allow_tools);
+        let mut s = ChatStream::new(test_tools(allow_tools));
         for &(piece, id) in pieces {
             let lp = crate::TokenLogprob {
                 token: id,
@@ -939,7 +959,7 @@ mod chat_stream_tests {
             logprob: -1.0,
             top: Vec::new(),
         };
-        let mut s = ChatStream::new(false);
+        let mut s = ChatStream::new(None);
         let mut out = Vec::new();
         s.push_with_logprobs("<think>", vec![lp(0, "<think>")], &mut |d| out.push(d));
         let mut most = 0;
@@ -987,7 +1007,7 @@ mod chat_stream_tests {
         ];
         fn feed(pieces: &[&str], tools: bool, entries: bool) -> (String, String, String) {
             let mut out = Vec::new();
-            let mut s = ChatStream::new(tools);
+            let mut s = ChatStream::new(test_tools(tools));
             for (i, p) in pieces.iter().enumerate() {
                 let lps = if entries {
                     vec![crate::TokenLogprob {
@@ -1181,6 +1201,23 @@ mod chat_stream_tests {
         assert_eq!(t[0].0, "get_weather");
     }
 
+    /// A JSON answer with a `name` field is an answer, not a call to a tool of that name: it
+    /// streams as content, whole and one character at a time, while a call to a declared tool
+    /// still fires.
+    #[test]
+    fn a_json_answer_with_a_name_field_streams_as_content() {
+        let answer = "{\"name\": \"Alice\", \"age\": 30}";
+        let chars: Vec<String> = answer.chars().map(String::from).collect();
+        let by_char: Vec<&str> = chars.iter().map(String::as_str).collect();
+        for pieces in [vec![answer], by_char] {
+            let (r, c, t) = run(&pieces, true);
+            assert!(t.is_empty(), "a JSON answer became a call: {t:?}");
+            assert_eq!((r.as_str(), c.as_str()), ("", answer));
+        }
+        let (_, c, t) = run(&["{\"name\": \"get_weather\", \"parameters\": {}}"], true);
+        assert_eq!((c.as_str(), t.len()), ("", 1));
+    }
+
     #[test]
     fn content_with_stray_brace_not_swallowed() {
         // Ordinary prose that merely contains a brace mid-text must NOT be treated as a call.
@@ -1266,7 +1303,7 @@ mod chat_stream_tests {
             " and the prose after it keeps coming",
             " for a while longer.",
         ];
-        let mut s = ChatStream::new(true);
+        let mut s = ChatStream::new(test_tools(true));
         let mut streamed = String::new();
         for p in pieces {
             s.push(p, &mut |d| {
@@ -1296,7 +1333,7 @@ mod chat_stream_tests {
             "It is 4.",
         ];
         let mut out = Vec::new();
-        let mut s = ChatStream::new(false);
+        let mut s = ChatStream::new(None);
         for p in pieces {
             s.push(p, &mut |d| out.push(d));
         }
@@ -1428,7 +1465,7 @@ mod chat_stream_tests {
     /// Every delta, in emission order (streaming + finish).
     fn deltas(pieces: &[&str]) -> Vec<Delta> {
         let mut out = Vec::new();
-        let mut s = ChatStream::new(true);
+        let mut s = ChatStream::new(test_tools(true));
         for p in pieces {
             s.push(p, &mut |d| out.push(d));
         }

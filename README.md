@@ -191,7 +191,10 @@ curl -s localhost:8080/v1/chat/completions -d '{
 
 Works as a drop-in backend for OpenAI-API clients (hrdr, opencode, etc.). Tool
 calling renders the model's own `tokenizer.chat_template` (Qwen, Llama-3.x,
-Gemma tool dialects supported).
+Gemma tool dialects supported). A reply is parsed for tool calls against the
+tools the request declares: a markerless JSON object (Llama-3.x) is a call only
+when its `name` is a declared tool, and a Qwen3.5/3.6 XML parameter the tool's
+schema declares a `string` stays the literal text instead of being read as JSON.
 
 `GET /metrics` serves Prometheus counters and gauges (`infr_requests_total`,
 `infr_generation_tokens_total`, `infr_decode_seconds_total`,

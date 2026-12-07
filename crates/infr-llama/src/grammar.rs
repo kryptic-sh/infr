@@ -2082,7 +2082,10 @@ c: \"a\" | \"b\""
         assert!(verdict.is_some(), "grammar-invalid output: {out:?}");
         if stats.natural_stop {
             assert_eq!(verdict, Some(true), "stopped incomplete: {out:?}");
-            let (_, calls) = infr_chat::parse_hermes_tool_calls(&out);
+            let declared = tools
+                .map(infr_chat::ToolSchemas::from_tools)
+                .unwrap_or_default();
+            let (_, calls) = infr_chat::parse_hermes_tool_calls(&out, &declared);
             if calls.is_empty() {
                 let v: Value = serde_json::from_str(&out)
                     .unwrap_or_else(|e| panic!("not JSON ({e}): {out:?}"));

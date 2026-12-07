@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **Tool-call parsing takes the request's tool schemas.**
+  `infr_chat::ChatStream::new` takes `Option<ToolSchemas>` instead of
+  `allow_tools: bool` (`None` parses no calls), and
+  `infr_chat::parse_any_tool_calls` and `parse_hermes_tool_calls` (also
+  re-exported by `infr_engine`) take a `&ToolSchemas` second argument; the pipe
+  dialect's `parse_tool_calls` is unchanged. An empty `ToolSchemas` parses the
+  marked dialects but never a bare-JSON call.
 - **Removed `infr_vulkan::linear::native_dense_dtypes()`**; the roster is now
   `infr_core::tensor::NATIVE_DENSE_DTYPES`, beside a new `EMBED_GATHER_DTYPES`.
   `native_dense_supported` and `embed_gather_supported` moved to
@@ -17,6 +24,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`infr_chat::ToolSchemas`** (re-exported by `infr_engine`) holds the tools a
+  request offers, with the kinds each parameter's schema admits (`type`,
+  `enum`/`const`, `anyOf`/`oneOf`/`allOf`, local `$ref`), built with
+  `ToolSchemas::from_tools(&tools)`.
 - **`infr_chat::TemplateError::raised()`** returns the message a template passed
   to `raise_exception`, or `None` for any other render failure, and
   `infr_engine` now re-exports `TemplateError`.
@@ -27,6 +38,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A JSON reply with a `name` field is no longer taken for a tool call.** With
+  tools offered, a reply that was one JSON object with a string `name`, such as
+  `{"name": "Alice", "age": 30}`, fired a call to a tool named `Alice` with
+  `finish_reason: "tool_calls"`. A markerless JSON object is now a call only
+  when its `name` is one of the request's declared tools; any other streams as
+  content. Calls inside `<tool_call>` or `<|tool_call>` markers are unchanged.
+- **Qwen3.5/3.6 XML tool parameters are typed by the request's schema.** Every
+  `<parameter=...>` value was parsed as JSON when it could be, so a `write_file`
+  whose `content` was `123`, `true` or a JSON document reached the client as a
+  number, a boolean or an object. A parameter the schema declares a `string` now
+  stays the literal text, with one framing newline stripped at each end
+  (indentation and trailing blank lines survive), as llama.cpp's qwen3-coder
+  parser does; one that also admits other kinds takes the JSON value only when
+  its kind is declared. A parameter or tool the request does not declare keeps
+  the old rule.
 - **`caps.i8_dot` no longer needs the `VK_KHR_shader_integer_dot_product`
   extension string on Vulkan 1.3 or later**, where the feature is core. A 1.3
   driver that exposes the dot without listing the extension had the int8 kernels

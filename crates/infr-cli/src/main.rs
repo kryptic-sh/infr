@@ -1320,7 +1320,7 @@ impl ThinkRender {
     fn new() -> Self {
         use std::io::IsTerminal;
         Self {
-            split: infr_engine::ChatStream::new(false),
+            split: infr_engine::ChatStream::new(None),
             in_think: false,
             tty: std::io::stdout().is_terminal(),
         }
@@ -2635,14 +2635,17 @@ enum Plan {
     /// is grammar-constrained. Wins over `response_format` — the reply is a call, not content.
     ForcedTool(infr_llama::grammar::Constraint),
     /// `response_format`: the whole reply is grammar-constrained JSON — or tool calls, when `tools`
-    /// are offered and callable (`calls`), as OpenAI allows under `tool_choice: "auto"`.
+    /// are offered and callable (`calls`, their declared schemas), as OpenAI allows under
+    /// `tool_choice: "auto"`.
     Json {
         constraint: infr_llama::grammar::Constraint,
-        calls: bool,
+        calls: Option<infr_engine::ToolSchemas>,
     },
-    /// Free text through the reasoning/content/tool-call splitter, parsing tool calls when
-    /// `tools` are offered and callable.
-    Free { tools: bool },
+    /// Free text through the reasoning/content/tool-call splitter, parsing tool calls against
+    /// `tools`, the declared schemas, when tools are offered and callable (`None` otherwise).
+    Free {
+        tools: Option<infr_engine::ToolSchemas>,
+    },
 }
 
 /// A request ready to generate: its prompt, exactly as generation will see it, and how its reply
@@ -2703,7 +2706,9 @@ fn prepare(
             plan: Plan::ForcedTool(constraint),
         });
     }
-    let calls = tool_parsing_allowed(tools, tool_choice);
+    let calls = tools
+        .filter(|_| tool_parsing_allowed(tools, tool_choice))
+        .map(infr_engine::ToolSchemas::from_tools);
     let Some(format) = &params.response_format else {
         return Ok(Prepared {
             prompt: be
@@ -2717,7 +2722,7 @@ fn prepare(
     refuse_logprobs_with(params, "response_format")?;
     let constraint = be
         .renderer()
-        .response_constraint(&format.schema(), tools.filter(|_| calls))
+        .response_constraint(&format.schema(), tools.filter(|_| calls.is_some()))
         .map_err(|e| grammar_rejected(e, "response_format"))?;
     Ok(Prepared {
         prompt: be
@@ -3006,13 +3011,17 @@ struct ConstrainedReply {
     calls: Option<bool>,
     /// Text not yet sent: everything so far while undecided, the whole reply for calls.
     held: String,
+    /// The declared tools the call block is parsed against (empty when the grammar has no call
+    /// branch, and then never consulted).
+    tools: infr_engine::ToolSchemas,
 }
 
 impl ConstrainedReply {
-    fn new(calls_allowed: bool) -> Self {
+    fn new(tools: Option<infr_engine::ToolSchemas>) -> Self {
         Self {
-            calls: (!calls_allowed).then_some(false),
+            calls: tools.is_none().then_some(false),
             held: String::new(),
+            tools: tools.unwrap_or_default(),
         }
     }
 
@@ -3044,7 +3053,7 @@ impl ConstrainedReply {
             return false;
         }
         if self.calls == Some(true) {
-            let (rest, calls) = infr_engine::parse_hermes_tool_calls(&self.held);
+            let (rest, calls) = infr_engine::parse_hermes_tool_calls(&self.held, &self.tools);
             if !calls.is_empty() {
                 if !rest.trim().is_empty() {
                     on_delta(infr_engine::Delta::Content(rest));
@@ -6817,7 +6826,9 @@ mod tests {
     /// Feed `pieces` through a [`ConstrainedReply`]; returns its deltas and whether it fired calls.
     fn route_reply(calls_allowed: bool, pieces: &[&str]) -> (Vec<infr_engine::Delta>, bool) {
         let mut out = Vec::new();
-        let mut reply = ConstrainedReply::new(calls_allowed);
+        let mut reply = ConstrainedReply::new(
+            calls_allowed.then(|| infr_engine::ToolSchemas::from_tools(&weather_tools())),
+        );
         for p in pieces {
             reply.push(p, &mut |d| out.push(d));
         }
@@ -7026,6 +7037,42 @@ mod tests {
         }}])
     }
 
+    /// A JSON reply with a `name` field is content while `get_weather` is the only tool offered,
+    /// not a call to a tool named after the field; a call to `get_weather` still fires.
+    #[test]
+    fn a_json_answer_with_a_name_field_is_content_not_a_call() {
+        let tools = weather_tools();
+        let run = |reply: &[&'static str]| {
+            let be = ScriptBackend::new(false, reply);
+            let (mut content, mut calls) = (String::new(), Vec::new());
+            let outcome = run_chat(
+                &be,
+                &user_hi(),
+                Some(&tools),
+                None,
+                &params_with(None),
+                &Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                &mut |d| match d {
+                    infr_engine::Delta::Content(t) => content.push_str(&t),
+                    infr_engine::Delta::ToolCall { name, .. } => calls.push(name),
+                    _ => {}
+                },
+            )
+            .expect("generate");
+            (content, calls, outcome.finish)
+        };
+        let (content, calls, finish) = run(&["{\"name\": \"Alice\", ", "\"age\": 30}"]);
+        assert_eq!(content, "{\"name\": \"Alice\", \"age\": 30}");
+        assert!(calls.is_empty(), "{calls:?}");
+        assert_eq!(finish, infr_server::Finish::Stop);
+
+        let (content, calls, _) = run(&["{\"name\": \"get_weather\", ", "\"parameters\": {}}"]);
+        assert_eq!(
+            (content.as_str(), calls),
+            ("", vec!["get_weather".to_string()])
+        );
+    }
+
     /// How `tools`, `tool_choice` and `response_format` combine (B137): a forced call wins and
     /// primes the call opener; with tools callable (`auto` or unset) the JSON grammar also admits
     /// calls, as OpenAI allows; `none` or no tools leaves JSON only. Every `response_format` plan
@@ -7049,7 +7096,7 @@ mod tests {
         for choice in [None, Some("auto")] {
             let p = plan(Some(&tools), choice);
             assert!(
-                matches!(p.plan, Plan::Json { calls: true, .. }),
+                matches!(p.plan, Plan::Json { calls: Some(_), .. }),
                 "{choice:?}"
             );
             assert!(p.prompt.ends_with(NO_THINK), "{choice:?}: {:?}", p.prompt);
@@ -7057,13 +7104,13 @@ mod tests {
         for (t, choice) in [(Some(&tools), Some("none")), (None, None)] {
             let p = plan(t, choice);
             assert!(
-                matches!(p.plan, Plan::Json { calls: false, .. }),
+                matches!(p.plan, Plan::Json { calls: None, .. }),
                 "{choice:?}"
             );
             assert!(p.prompt.ends_with(NO_THINK));
         }
         let free = prepare(&be, &msgs, Some(&tools), None, &params_with(None)).expect("prepare");
-        assert!(matches!(free.plan, Plan::Free { tools: true }));
+        assert!(matches!(&free.plan, Plan::Free { tools: Some(t) } if t.declares("get_weather")));
         assert!(
             !free.prompt.ends_with(NO_THINK),
             "thinking stays on: {:?}",
@@ -7763,6 +7810,49 @@ mod tests {
         assert_eq!(v["usage"]["prompt_tokens"], prompt_tokens);
         assert_eq!(v["usage"]["completion_tokens"], MAX_TOKENS);
         assert_eq!(v["usage"]["total_tokens"], prompt_tokens + MAX_TOKENS);
+    }
+
+    /// A JSON answer with a `name` field is an answer on a real model, with tools offered: Qwen3-0.6B
+    /// (CPU, greedy, thinking off through config, since the server has no per-request toggle) asked
+    /// to reply with exactly `{"name": "Alice", "age": 30}` while `get_weather` is the only tool.
+    /// The reply comes back as content, never as a call to a tool named `Alice`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_json_answer_with_a_name_field_is_content_on_a_real_model() {
+        let Some(gguf) = cached_qwen3_0_6b() else {
+            return;
+        };
+        let cfg = Arc::new(resolve_cfg(
+            &[
+                ("INFR_DEV", "cpu"),
+                ("INFR_CTX", "512"),
+                ("INFR_NO_THINK", "1"),
+            ],
+            PartialConfig::default(),
+            &[],
+        ));
+        let (port, server) = serve_on_cpu(&gguf, &cfg).await;
+        let body = serde_json::json!({
+            "model": "qwen3",
+            "messages": [{
+                "role": "user",
+                "content": "Reply with exactly this JSON and nothing else: {\"name\": \"Alice\", \"age\": 30}",
+            }],
+            "tools": weather_tools(),
+            "temperature": 0,
+            "max_tokens": 40,
+        })
+        .to_string();
+        let (status, out) = http_post(port, "/v1/chat/completions", &body).await;
+        server.abort();
+        assert_eq!(status, 200, "{out}");
+        let v: serde_json::Value = serde_json::from_str(&out).expect("a JSON body");
+        let choice = &v["choices"][0];
+        assert!(choice["message"]["tool_calls"].is_null(), "{out}");
+        assert_eq!(choice["finish_reason"], "stop", "{out}");
+        let content = choice["message"]["content"].as_str().expect("content");
+        let answer: serde_json::Value = serde_json::from_str(content.trim())
+            .unwrap_or_else(|e| panic!("the reply is not the JSON asked for ({e}): {content:?}"));
+        assert_eq!(answer["name"], "Alice", "{content:?}");
     }
 
     /// `logprobs` on `/v1/completions`, served by the real serve adapter on the CPU backend, are the

@@ -6,6 +6,8 @@
 
 use serde_json::Value;
 
+use crate::tool_schemas::{ParamTypes, ToolSchemas};
+
 // ---------------------------------------------------------------------------
 // Channel splitting
 // ---------------------------------------------------------------------------
@@ -564,13 +566,20 @@ const HERMES_CLOSE: &str = "</tool_call>";
 /// whitespace on both sides of it leaves one gap, not two: the side holding a line break, so a
 /// call on its own line does not join the paragraphs around it, and otherwise one space, so
 /// `A <call> B` reads `A B`.
-pub fn parse_hermes_tool_calls(text: &str) -> (String, Vec<ToolCall>) {
-    let (clean, calls) = parse_hermes_tool_calls_traced(text, &());
+///
+/// `tools` types the XML dialect's parameters: one the tool's schema declares a string stays the
+/// literal text, as in llama.cpp's qwen3-coder parser.
+pub fn parse_hermes_tool_calls(text: &str, tools: &ToolSchemas) -> (String, Vec<ToolCall>) {
+    let (clean, calls) = parse_hermes_tool_calls_traced(text, &(), tools);
     (clean.text, calls)
 }
 
 /// [`parse_hermes_tool_calls`], carrying `origin` (the trace of `text`) along to the clean text.
-fn parse_hermes_tool_calls_traced<O: Trace>(text: &str, origin: &O) -> (Traced<O>, Vec<ToolCall>) {
+fn parse_hermes_tool_calls_traced<O: Trace>(
+    text: &str,
+    origin: &O,
+    tools: &ToolSchemas,
+) -> (Traced<O>, Vec<ToolCall>) {
     let mut calls = Vec::new();
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut from = 0usize;
@@ -584,7 +593,7 @@ fn parse_hermes_tool_calls_traced<O: Trace>(text: &str, origin: &O) -> (Traced<O
         let body = text[body_start..body_start + close_rel].trim();
         let close_abs = body_start + close_rel + HERMES_CLOSE.len();
         from = close_abs;
-        if let Some(call) = parse_hermes_body(body) {
+        if let Some(call) = parse_hermes_body(body, tools) {
             calls.push(call);
             spans.push((open_abs, close_abs));
         }
@@ -599,7 +608,7 @@ fn parse_hermes_tool_calls_traced<O: Trace>(text: &str, origin: &O) -> (Traced<O
 ///   handler): `<function=NAME><parameter=KEY>VALUE</parameter>…</function>` — the model follows
 ///   its template, so a JSON-only parser silently DROPPED these calls (empty serve replies with
 ///   `finish_reason:"stop"`, found via hrdr against Qwen3.6-27B).
-fn parse_hermes_body(body: &str) -> Option<ToolCall> {
+fn parse_hermes_body(body: &str, tools: &ToolSchemas) -> Option<ToolCall> {
     if let Ok(v) = serde_json::from_str::<Value>(body) {
         let name = v.get("name")?.as_str()?.to_owned();
         let arguments = match v.get("arguments") {
@@ -613,14 +622,14 @@ fn parse_hermes_body(body: &str) -> Option<ToolCall> {
             id: None,
         });
     }
-    parse_xml_function_body(body)
+    parse_xml_function_body(body, tools)
 }
 
 /// The XML-parameter dialect: `<function=NAME>` then zero or more
 /// `<parameter=KEY>\nVALUE\n</parameter>` blocks (values may span lines), `</function>`.
-/// Values are JSON-coerced when they parse (numbers, booleans, objects), else kept as strings —
-/// matching llama.cpp's qwen3-coder chat handler.
-fn parse_xml_function_body(body: &str) -> Option<ToolCall> {
+/// Each value is typed by the parameter's declared kinds in `tools` ([`coerce_xml_value`]), as
+/// llama.cpp's qwen3-coder parser types it: a parameter declared a string stays the literal text.
+fn parse_xml_function_body(body: &str, tools: &ToolSchemas) -> Option<ToolCall> {
     let body = body.trim();
     let rest = body.strip_prefix("<function=")?;
     let name_end = rest.find('>')?;
@@ -640,10 +649,7 @@ fn parse_xml_function_body(body: &str) -> Option<ToolCall> {
         let Some(vend) = val_area.find("</parameter>") else {
             break;
         };
-        // The template frames values with newlines; strip exactly the framing whitespace.
-        let raw = val_area[..vend].trim();
-        let value =
-            serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.to_owned()));
+        let value = coerce_xml_value(&val_area[..vend], tools.param_types(&name, &key));
         args.insert(key, value);
         rest = &val_area[vend + "</parameter>".len()..];
     }
@@ -652,6 +658,32 @@ fn parse_xml_function_body(body: &str) -> Option<ToolCall> {
         arguments: Value::Object(args),
         id: None,
     })
+}
+
+/// One XML parameter's value, typed by the kinds its schema declares (`types`; `None` when the
+/// tool or parameter is not declared). `raw` is the text between the parameter tags, framing
+/// newlines included.
+///
+/// - undeclared, or an empty set (a `$ref` cycle): JSON when it parses, else the trimmed text;
+/// - string only: the literal text, never parsed, with one framing newline stripped at each end
+///   so a file's indentation and trailing blank lines survive;
+/// - no string: JSON when it parses, else the trimmed text (llama.cpp would fail the call here);
+/// - string and others: JSON only when it parses to a declared kind, else the literal text.
+fn coerce_xml_value(raw: &str, types: Option<ParamTypes>) -> Value {
+    let trimmed = raw.trim();
+    let parsed = || serde_json::from_str::<Value>(trimmed);
+    let literal = || {
+        let text = raw.strip_prefix('\n').unwrap_or(raw);
+        Value::String(text.strip_suffix('\n').unwrap_or(text).to_owned())
+    };
+    match types {
+        Some(t) if t.is_only_string() => literal(),
+        Some(t) if t.has(ParamTypes::STRING) => match parsed() {
+            Ok(v) if !v.is_string() && t.admits(&v) => v,
+            _ => literal(),
+        },
+        _ => parsed().unwrap_or_else(|_| Value::String(trimmed.to_owned())),
+    }
 }
 
 /// Dialect-aware tool-call extraction — THE entry point consumers should use. Supported models
@@ -668,17 +700,20 @@ fn parse_xml_function_body(body: &str) -> Option<ToolCall> {
 /// reply mixing them fires every call (Hermes calls first) instead of showing the second dialect's
 /// markup. The bare-JSON form is tried only when neither found a call, and only counts when the
 /// entire (trimmed) body is a single such object, so ordinary prose mentioning JSON is never
-/// misparsed. Callers
-/// gate on tools-present (`allow_tools`) as before.
-pub fn parse_any_tool_calls(text: &str) -> (String, Vec<ToolCall>) {
-    let (clean, calls) = parse_any_tool_calls_traced::<()>(text);
+/// misparsed, and the object must name one of the declared `tools`: a JSON answer such as
+/// `{"name": "Alice"}` is an answer. Callers gate on tools-present as before.
+pub fn parse_any_tool_calls(text: &str, tools: &ToolSchemas) -> (String, Vec<ToolCall>) {
+    let (clean, calls) = parse_any_tool_calls_traced::<()>(text, tools);
     (clean.text, calls)
 }
 
 /// [`parse_any_tool_calls`], with the clean text's [`Trace`] back to `text`.
-pub(crate) fn parse_any_tool_calls_traced<O: Trace>(text: &str) -> (Traced<O>, Vec<ToolCall>) {
+pub(crate) fn parse_any_tool_calls_traced<O: Trace>(
+    text: &str,
+    tools: &ToolSchemas,
+) -> (Traced<O>, Vec<ToolCall>) {
     let identity = O::identity(text.len());
-    let (clean, mut calls) = parse_hermes_tool_calls_traced(text, &identity);
+    let (clean, mut calls) = parse_hermes_tool_calls_traced(text, &identity, tools);
     let (clean, pipe) = parse_tool_calls_traced(&clean.text, &clean.origin);
     calls.extend(pipe);
     if !calls.is_empty() {
@@ -693,7 +728,7 @@ pub(crate) fn parse_any_tool_calls_traced<O: Trace>(text: &str) -> (Traced<O>, V
     // by construction there is no surrounding text to preserve here: everything `text`
     // holds IS the call, and echoing it back as content would print the raw JSON to the
     // user on top of dispatching the call.
-    if let Some(call) = parse_bare_json_call(text) {
+    if let Some(call) = parse_bare_json_call(text, tools) {
         return (Traced::default(), vec![call]);
     }
     let lo = text.len() - text.trim_start().len();
@@ -705,14 +740,18 @@ pub(crate) fn parse_any_tool_calls_traced<O: Trace>(text: &str) -> (Traced<O>, V
 
 /// Llama-3.x dialect: the whole body is one JSON object `{"name": .., "parameters"|"arguments":
 /// {..}}` (the template literally instructs 'respond with JSON for a function call' in exactly
-/// this format). Anything else — prose, JSON missing "name", arrays — is not a call.
-pub(crate) fn parse_bare_json_call(text: &str) -> Option<ToolCall> {
+/// this format). Anything else — prose, JSON missing "name", arrays, or a `name` that is not one
+/// of the declared `tools` — is not a call.
+pub(crate) fn parse_bare_json_call(text: &str, tools: &ToolSchemas) -> Option<ToolCall> {
     let t = text.trim();
     if !t.starts_with('{') || !t.ends_with('}') {
         return None;
     }
     let v: Value = serde_json::from_str(t).ok()?;
     let name = v.get("name")?.as_str()?.to_owned();
+    if !tools.declares(&name) {
+        return None;
+    }
     let arguments = match v.get("parameters").or_else(|| v.get("arguments")) {
         Some(Value::Object(m)) => Value::Object(m.clone()),
         Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(Value::String(s.clone())),
@@ -795,6 +834,39 @@ pub fn split_think(text: &str) -> (String, String) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// No tool declared: the marked dialects parse, a bare-JSON object never is a call.
+    fn no_tools() -> ToolSchemas {
+        ToolSchemas::default()
+    }
+
+    /// The tools the dialect tests call: `ls`, `get_weather` and `bash`, no parameter typed.
+    fn declared() -> ToolSchemas {
+        ToolSchemas::from_tools(&json!([
+            {"type": "function", "function": {"name": "ls"}},
+            {"type": "function", "function": {"name": "get_weather"}},
+            {"type": "function", "function": {"name": "bash"}},
+        ]))
+    }
+
+    /// `write_file(path: string, content: string, n: integer, any: no type, mixed: string|number)`.
+    fn write_file_tools() -> ToolSchemas {
+        ToolSchemas::from_tools(&json!([{"type": "function", "function": {
+            "name": "write_file",
+            "parameters": {"type": "object", "properties": {
+                "path": {"type": "string"},
+                "content": {"type": "string"},
+                "n": {"type": "integer"},
+                "any": {},
+                "mixed": {"type": ["string", "number"]},
+                "maybe": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            }},
+        }}]))
+    }
+
+    fn xml_call(params: &str) -> String {
+        format!("<tool_call>\n<function=write_file>\n{params}</function>\n</tool_call>")
+    }
 
     // --- split_channels --------------------------------------------------
 
@@ -1016,7 +1088,7 @@ mod tests {
     fn hermes_single_call_object_args() {
         let text =
             "<tool_call>\n{\"name\": \"bash\", \"arguments\": {\"command\": \"ls\"}}\n</tool_call>";
-        let (clean, calls) = parse_hermes_tool_calls(text);
+        let (clean, calls) = parse_hermes_tool_calls(text, &no_tools());
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "bash");
         assert_eq!(calls[0].arguments, json!({"command": "ls"}));
@@ -1027,7 +1099,7 @@ mod tests {
     fn hermes_string_args_are_reparsed() {
         // Some templates emit arguments as an embedded JSON string.
         let text = r#"<tool_call>{"name":"get","arguments":"{\"id\":7}"}</tool_call>"#;
-        let (_, calls) = parse_hermes_tool_calls(text);
+        let (_, calls) = parse_hermes_tool_calls(text, &no_tools());
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].arguments, json!({"id": 7}));
     }
@@ -1035,7 +1107,7 @@ mod tests {
     #[test]
     fn hermes_multiple_calls_and_surrounding_text() {
         let text = "ok <tool_call>{\"name\":\"a\",\"arguments\":{}}</tool_call> then <tool_call>{\"name\":\"b\",\"arguments\":{\"x\":1}}</tool_call>";
-        let (clean, calls) = parse_hermes_tool_calls(text);
+        let (clean, calls) = parse_hermes_tool_calls(text, &no_tools());
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].name, "a");
         assert_eq!(calls[1].name, "b");
@@ -1045,7 +1117,7 @@ mod tests {
     #[test]
     fn hermes_no_calls_passes_text_through() {
         let text = "Just an answer.";
-        let (clean, calls) = parse_hermes_tool_calls(text);
+        let (clean, calls) = parse_hermes_tool_calls(text, &no_tools());
         assert!(calls.is_empty());
         assert_eq!(clean, "Just an answer.");
     }
@@ -1053,7 +1125,7 @@ mod tests {
     #[test]
     fn hermes_malformed_body_is_skipped() {
         let text = "<tool_call>not json</tool_call>";
-        let (_, calls) = parse_hermes_tool_calls(text);
+        let (_, calls) = parse_hermes_tool_calls(text, &no_tools());
         assert!(calls.is_empty());
     }
 
@@ -1063,7 +1135,7 @@ mod tests {
     #[test]
     fn hermes_dangling_opener_is_kept() {
         let text = "Answer text.<tool_call>{\"name\":\"foo\",\"argum";
-        let (clean, calls) = parse_hermes_tool_calls(text);
+        let (clean, calls) = parse_hermes_tool_calls(text, &no_tools());
         assert!(calls.is_empty());
         assert_eq!(clean, text);
     }
@@ -1075,12 +1147,13 @@ mod tests {
     #[test]
     fn hermes_unparseable_block_is_kept() {
         let text = "Sure.<tool_call>not json</tool_call>Done.";
-        let (clean, calls) = parse_hermes_tool_calls(text);
+        let (clean, calls) = parse_hermes_tool_calls(text, &no_tools());
         assert!(calls.is_empty());
         assert_eq!(clean, text);
 
         let good = "<tool_call>{\"name\":\"f\",\"arguments\":{}}</tool_call>";
-        let (clean, calls) = parse_hermes_tool_calls(&format!("A {good} B{}", &text[5..]));
+        let (clean, calls) =
+            parse_hermes_tool_calls(&format!("A {good} B{}", &text[5..]), &no_tools());
         assert_eq!(calls.len(), 1);
         assert_eq!(clean, "A B<tool_call>not json</tool_call>Done.");
     }
@@ -1112,7 +1185,7 @@ mod tests {
     #[test]
     fn parses_xml_function_tool_call_qwen36() {
         let text = "<tool_call>\n<function=ls>\n<parameter=path>\n.\n</parameter>\n</function>\n</tool_call>";
-        let (clean, calls) = parse_hermes_tool_calls(text);
+        let (clean, calls) = parse_hermes_tool_calls(text, &no_tools());
         assert!(clean.is_empty(), "clean: {clean:?}");
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "ls");
@@ -1122,7 +1195,7 @@ mod tests {
     #[test]
     fn any_dialect_pipe_marker_gemma4() {
         let text = "<|tool_call>call:get_weather{city:<|\"|>Paris<|\"|>}<tool_call|>";
-        let (_, calls) = parse_any_tool_calls(text);
+        let (_, calls) = parse_any_tool_calls(text, &declared());
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "get_weather");
     }
@@ -1130,7 +1203,7 @@ mod tests {
     #[test]
     fn any_dialect_xml_function_qwen36() {
         let text = "<tool_call>\n<function=ls>\n<parameter=path>\n.\n</parameter>\n</function>\n</tool_call>";
-        let (_, calls) = parse_any_tool_calls(text);
+        let (_, calls) = parse_any_tool_calls(text, &declared());
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "ls");
     }
@@ -1138,7 +1211,7 @@ mod tests {
     #[test]
     fn any_dialect_bare_json_llama3() {
         let text = "{\"name\": \"get_weather\", \"parameters\": {\"city\": \"Paris\"}}";
-        let (clean, calls) = parse_any_tool_calls(text);
+        let (clean, calls) = parse_any_tool_calls(text, &declared());
         assert!(clean.is_empty());
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "get_weather");
@@ -1146,9 +1219,76 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_json_object_naming_no_declared_tool_is_not_a_call() {
+        let text = r#"{"name": "Alice", "age": 30}"#;
+        for tools in [no_tools(), declared()] {
+            let (clean, calls) = parse_any_tool_calls(text, &tools);
+            assert!(calls.is_empty(), "{calls:?}");
+            assert_eq!(clean, text);
+        }
+    }
+
+    #[test]
+    fn xml_string_parameters_stay_literal() {
+        let text = xml_call(
+            "<parameter=path>\ntrue\n</parameter>\n\
+             <parameter=content>\n{\"a\": 1}\n</parameter>\n\
+             <parameter=n>\n123\n</parameter>\n",
+        );
+        let (_, calls) = parse_hermes_tool_calls(&text, &write_file_tools());
+        assert_eq!(
+            calls[0].arguments,
+            json!({"path": "true", "content": "{\"a\": 1}", "n": 123})
+        );
+        let (_, calls) = parse_hermes_tool_calls(
+            &xml_call("<parameter=content>\n123\n</parameter>\n"),
+            &write_file_tools(),
+        );
+        assert_eq!(calls[0].arguments, json!({"content": "123"}));
+    }
+
+    #[test]
+    fn a_string_parameter_keeps_its_indentation_and_blank_lines() {
+        let text = xml_call("<parameter=content>\n    fn main() {}\n\n</parameter>\n");
+        let (_, calls) = parse_hermes_tool_calls(&text, &write_file_tools());
+        assert_eq!(calls[0].arguments, json!({"content": "    fn main() {}\n"}));
+    }
+
+    #[test]
+    fn xml_union_types_coerce_only_to_declared_types() {
+        let call = |param: &str, raw: &str| {
+            let text = xml_call(&format!("<parameter={param}>\n{raw}\n</parameter>\n"));
+            parse_hermes_tool_calls(&text, &write_file_tools()).1[0].arguments[param].clone()
+        };
+        assert_eq!(call("mixed", "12"), json!(12));
+        assert_eq!(call("mixed", "true"), json!("true"));
+        assert_eq!(call("mixed", "\"q\""), json!("\"q\""));
+        assert_eq!(call("maybe", "null"), json!(null));
+        assert_eq!(call("maybe", "7"), json!("7"));
+        // No string among the kinds: JSON, else the text.
+        assert_eq!(call("n", "7"), json!(7));
+        assert_eq!(call("n", "seven"), json!("seven"));
+    }
+
+    #[test]
+    fn xml_undeclared_parameter_keeps_json_coercion() {
+        let text = "<tool_call>\n<function=other>\n<parameter=a>\n12\n</parameter>\n\
+                    <parameter=b>\nhi\n</parameter>\n</function>\n</tool_call>";
+        for tools in [no_tools(), write_file_tools()] {
+            let (_, calls) = parse_hermes_tool_calls(text, &tools);
+            assert_eq!(calls[0].arguments, json!({"a": 12, "b": "hi"}));
+        }
+        // A declared tool's undeclared parameter, and a parameter declared with no `type`.
+        let text =
+            xml_call("<parameter=zzz>\n5\n</parameter>\n<parameter=any>\ntrue\n</parameter>\n");
+        let (_, calls) = parse_hermes_tool_calls(&text, &write_file_tools());
+        assert_eq!(calls[0].arguments, json!({"zzz": 5, "any": true}));
+    }
+
+    #[test]
     fn any_dialect_prose_with_json_is_not_a_call() {
         let text = "The config looks like {\"name\": \"x\"} but I did not call anything.";
-        let (clean, calls) = parse_any_tool_calls(text);
+        let (clean, calls) = parse_any_tool_calls(text, &declared());
         assert!(calls.is_empty());
         assert_eq!(clean, text);
     }
@@ -1290,9 +1430,12 @@ mod tests {
     #[test]
     fn traced_parse_maps_kept_bytes_to_the_reply() {
         let reply = "A <tool_call>{\"name\": \"f\"}</tool_call>\tB<|channel>C";
-        let (clean, calls) = parse_any_tool_calls_traced::<Origins>(reply);
+        let (clean, calls) = parse_any_tool_calls_traced::<Origins>(reply, &declared());
         assert_eq!(calls.len(), 1);
-        assert_eq!((clean.text.clone(), calls), parse_any_tool_calls(reply));
+        assert_eq!(
+            (clean.text.clone(), calls),
+            parse_any_tool_calls(reply, &declared())
+        );
         assert_eq!(clean.text, "A BC");
         let b = reply.find('B').unwrap();
         let c = reply.find('C').unwrap();

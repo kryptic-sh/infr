@@ -41,9 +41,11 @@ headline.
   iGPU and the RX 9060 XT under RADV: read bandwidth and decode GEMV time per
   placement, upload throughput, Resizable BAR, and what each would need as a
   selectable path (plan 25, S0).
-- **[rdna4-amdwin/](rdna4-amdwin/README.md)** — the RX 9060 XT (RDNA4) and a
-  Raphael iGPU on the AMD proprietary Windows driver: `infr tune show`, the
-  tolerance gate, kernel microbenchmarks and long-context prefill profiles.
+- **[devices/rx9060xt-amdwin.md](devices/rx9060xt-amdwin.md)** and
+  **[devices/raphael-amdwin-ddr5-5600-32gb.md](devices/raphael-amdwin-ddr5-5600-32gb.md)**
+  — the RX 9060 XT (RDNA4) and a Raphael iGPU on the AMD proprietary Windows
+  driver: `infr tune show`, the tolerance gate, kernel microbenchmarks and
+  long-context prefill profiles.
 - **[cpu.md](cpu.md)** — the CPU backend's perf notes: the two-regime model
   (decode DRAM-bound, prefill cache-bound) and the native int8-quant landing
   history. Open items are in `backlog.md` § B101.
@@ -63,17 +65,17 @@ on another machine's page records it in `docs/backlog.md` instead. Each session
 updates the pages it owns in the same commit as the change that moved a number
 (AGENTS.md, "Keep the docs up to date"). The owners:
 
-| page                                  | machine                                                                              |
-| ------------------------------------- | ------------------------------------------------------------------------------------ |
-| `rx7900xtx-radv.md`                   | the 9950X3D PC, Linux                                                                |
-| `rx7900xtx-amdwin.md`                 | the 9950X3D PC, Windows install                                                      |
-| `raphael-radv-ddr5-6000-64gb.md`      | the 9950X3D PC, Linux                                                                |
-| `raphael-amdwin-ddr5-6000-64gb.md`    | the 9950X3D PC, Windows install                                                      |
-| `raphael-radv-ddr5-5600-32gb.md`      | `linux-9060xt-infr` (Ryzen 5 7600)                                                   |
-| `raphael-amdwin-ddr5-5600-32gb.md`    | `windows-9060xt-infr` (Ryzen 5 7600); not yet created, the owning session creates it |
-| `rx9060xt-radv.md`                    | `linux-9060xt-infr`                                                                  |
-| `rx9060xt-amdwin.md`, `rdna4-amdwin/` | `windows-9060xt-infr`                                                                |
-| `mx550.md`, `xe1-anv.md`              | `office-infr`                                                                        |
+| page                                  | machine                              |
+| ------------------------------------- | ------------------------------------ |
+| `rx7900xtx-radv.md`                   | the 9950X3D PC, Linux                |
+| `rx7900xtx-amdwin.md`                 | the 9950X3D PC, Windows install      |
+| `raphael-radv-ddr5-6000-64gb.md`      | the 9950X3D PC, Linux                |
+| `raphael-amdwin-ddr5-6000-64gb.md`    | the 9950X3D PC, Windows install      |
+| `raphael-radv-ddr5-5600-32gb.md`      | `linux-9060xt-infr` (Ryzen 5 7600)   |
+| `raphael-amdwin-ddr5-5600-32gb.md`    | `windows-9060xt-infr` (Ryzen 5 7600) |
+| `rx9060xt-radv.md`                    | `linux-9060xt-infr`                  |
+| `rx9060xt-amdwin.md`, `rdna4-amdwin/` | `windows-9060xt-infr`                |
+| `mx550.md`, `xe1-anv.md`              | `office-infr`                        |
 
 **File name.** `<gpu>-<driver>.md` (`rx7900xtx-radv.md`, `xe1-anv.md`) for a
 discrete card or an integrated GPU that exists on one machine. The Raphael iGPU

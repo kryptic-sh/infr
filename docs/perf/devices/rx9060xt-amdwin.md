@@ -1,29 +1,300 @@
 # RX 9060 XT (RDNA4, 16 GB) — AMD Windows driver
 
-Performance figures recorded on this device. No full sweep has been run here
-yet, so this file carries the individual measurements that exist: kernel and
-tuning A/Bs, depth-shaped runs, and the rows copied out of the backlog where the
-figure was first recorded. Each entry names its metric, the model or shape, the
-driver version and the date, and keeps the raw number beside any ratio
-(AGENTS.md, "Performance claims").
+| Row                  | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GPU and architecture | AMD Radeon RX 9060 XT, RDNA4 (GFX1200), 32 CUs, device ID 0x7590; `infr` classifies it `AmdRdna4` (the float8 rule)                                                                                                                                                                                                                                                                                                                                                                            |
+| Device memory        | 15.92 GiB VRAM; Resizable BAR on (memory type 2 is `DEVICE_LOCAL \| HOST_VISIBLE \| HOST_COHERENT` on the 15.92 GiB heap); the heap size and memory-type flags read from full `vulkaninfo` output (`memoryHeaps` and `memoryTypes`) on 2026-12-07, and the 15.92 GiB also as the display driver registry key's `HardwareInformation.qwMemorySize` = 17095983104 (see the Driver row)                                                                                                           |
+| Host                 | AMD Ryzen 5 7600 6-Core Processor; DDR5, 2 x 16 GB (F5-5600J2834F16G) at a configured 5600 MT/s, dual channel (P0 CHANNEL A DIMM 1, P0 CHANNEL B DIMM 1), 32 GiB                                                                                                                                                                                                                                                                                                                               |
+| Driver               | AMD Software 26.11.2 (Vulkan driverVersion 2.0.416, driver package 32.0.32029.2010), read on this machine 2026-12-07: driverVersion and driverInfo "26.11.2 (LLPC)" with `vulkaninfo --summary` (Vulkan SDK 1.4.363.0); the driver package from the registry value `DriverVersion` under `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\<adapter>`, with `DriverDate` 11-18-2026. The 2026-11-28/29 figures below were measured on the same driverVersion |
+| OS                   | Windows 11 Home 10.0.26300 (the 26H2 feature update; the build read from the System event log, EventLog event 6009 at 10:46:55 +08:00, and the install time from event 19 "Installation Successful" at 2026-12-07 10:49:05 +08:00)                                                                                                                                                                                                                                                             |
+| Owner                | `windows-9060xt-infr`                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Last full sweep      | none                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
-The index — what a column means, how to rebuild the oracle and rerun a sweep,
-and one summary per device — is [`../results.md`](../results.md).
+How to reproduce a sweep, and the methodology a comparison has to respect, is
+[`../results.md`](../results.md). The Raphael iGPU in the same machine has its
+own page,
+[`raphael-amdwin-ddr5-5600-32gb.md`](raphael-amdwin-ddr5-5600-32gb.md). The raw
+`t/s` sit beside every ratio (AGENTS.md, "Performance claims").
 
-## Measurements
+## Summary table
 
-### Flash prefill per-op profile
+No full sweep against llama.cpp has been run on this device yet.
 
-AMD proprietary driver 26.11.2 (driverVersion 2.0.416), `main` at `d82a7611`,
-Qwen3-1.7B Q4_K_M, pp512 at d8192. Source: `perf/rdna4-amdwin/README.md`, its
-d8192 per-op profile.
+## What the table says
 
-| Metric                         | Value                                      |
-| ------------------------------ | ------------------------------------------ |
-| pp512 @ d8192                  | 4502.3 t/s                                 |
-| device total                   | 108.8 ms                                   |
-| flash                          | `attn_flash_warp_bm32` 2.1 ms × 28 (55.1%) |
-| `native_gemm_warp_q4k_n128_ag` | 280.9 µs × 98                              |
+There is no table yet. The figures that exist are the A/B and the bring-up
+measurements below.
 
-The same kernel source under RADV takes about 40% longer per dispatch. See
-`perf/devices/rx9060xt-radv.md` for the RADV column.
+## Dated sweeps and A/Bs
+
+### 2026-12-07 — flash prefill score-scale input
+
+A/B of `8915c110` (P, the parent) against `47a42c3b` (N, "give flash prefill a
+score-scale input"): with it, YaRN files such as Bonsai take the flash prefill
+path. No oracle: `infr` against `infr`.
+
+- Model: `prism-ml/Bonsai-1.7B-gguf`, `Q1_0` (`Bonsai-1.7B-Q1_0.gguf`, blob
+  sha256 `3d7c6c90dd98717a203adb22d5eacd2581850e40aa5327e144b97766cae5f7e3`).
+- Command, per run:
+  `infr bench <Bonsai-1.7B-Q1_0.gguf> --dev Vulkan0 --ctx 33536 -r 1 --json -p 512 -n 0 -d D`,
+  D = 0, 16384 and 32768, exactly as shown: none set, no `--config`, `--set` or
+  `INFR_*` variable. Release builds in separate worktrees, one process per run.
+- Order P N N P P N within each depth, so three runs per arm per depth; all 18
+  runs as one `agent-lock perf` command, 2026-12-07 16:12:26 to 16:33:56 +08:00.
+- Load: `agent-lock` mode normal with 0 jobs. Measured just before the run: CPU
+  2.9% and disk 4.9% averaged over 10 s (Windows performance counters, 5 × 2 s
+  samples). The Windows Update installer processes had exited. Background
+  processes: Defender (MsMpEng), the search indexer, AMD's AUEPMaster and
+  AMDRSServ, Chrome, and this agent session. No other agents.
+- OS: Windows 11 Home 10.0.26300 (after the 26H2 update).
+- Driver: AMD Software 26.11.2 (Vulkan driverVersion 2.0.416). Every run
+  reported ubatch 1024.
+- Warm-up: each `infr bench` process runs an untimed pipeline warm-up, then one
+  discarded warm rep, before the single timed rep (`-r 1`)
+  (`SeamModel::bench_vulkan` in `crates/infr-llama/src/seam/model.rs`). Each
+  figure is that one timed rep.
+
+Raw `avg_ts` (t/s) per run, in run order, then the mean of each arm and N
+against P:
+
+| Cell           | P run 1 | N run 1 | N run 2 | P run 2 | P run 3 | N run 3 | P mean | N mean |   N / P |
+| -------------- | ------: | ------: | ------: | ------: | ------: | ------: | -----: | -----: | ------: |
+| pp512 @ d0     |  628.25 |  615.64 |  623.21 |  640.00 |  625.04 |  620.18 | 631.10 | 619.68 |  -1.81% |
+| pp512 @ d16384 |  454.24 |  529.40 |  524.53 |  447.03 |  451.91 |  525.66 | 451.06 | 526.53 | +16.73% |
+| pp512 @ d32768 |  326.56 |  470.67 |  469.49 |  326.61 |  327.87 |  467.18 | 327.01 | 469.11 | +43.45% |
+
+Spread between rounds: at d0, P 625.04–640.00 and N 615.64–623.21. The ranges do
+not overlap: every N run is below every P run, a small shallow cost of 1.81%,
+accepted by the depth rule for the gain at depth. At d16384, P 447.03–454.24 and
+N 524.53–529.40; at d32768, P 326.56–327.87 and N 467.18–470.67: every N run is
+above every P run at depth.
+
+An earlier take on 2026-12-07 09:43–10:04, on Windows 11 Home 10.0.26200, ran
+while the 26H2 feature update was installing in the background. It gave the same
+verdict at depth, means of three runs per arm: d16384 P 448.19 → N 524.00 t/s
+(+16.91%), d32768 P 324.92 → N 464.93 t/s (+43.09%). At d0 it gave P 618.68 → N
+605.55 t/s (-2.12%), with the ranges overlapping (P 602.12–631.43, N
+595.13–622.55), so there it read as noise. Its figures were replaced by this
+re-take.
+
+Accuracy, on Vulkan0, both run on Windows 11 Home 10.0.26200 before the restart,
+while the 26H2 install was in progress:
+
+- Flash op tests, at `main` `fbbf2f56` (which includes `7fca4085`, the
+  `gqa_fold` test fix), under `agent-lock job`, about 10:18:16 to 10:20:21
+  +08:00:
+  `INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --locked --lib flash -- --ignored --test-threads=1`
+  gave
+  `test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 535 filtered out; finished in 99.46s`.
+  `attention_prefill_flash_takes_any_score_scale` is among the 12.
+- `gpu_seam_tolerance_bonsai_q1_0`, at `main` `631b91d3`, reference cache mode
+  `on`, about 10:07:45 to 10:17:12 +08:00:
+  `Summary [ 264.407s] 1 test run: 1 passed (1 slow), 47 skipped`. The worst KL
+  across all prompts and configurations is 3.023139e-6, on prompt 2 (180 tokens)
+  prefill, in both `gpu` and `gpu-float-static` (Float). Greedy:
+  `116 of 116 are the reference's above a 0.250-nat margin (13 near ties left out; widest miss at a 0.000-nat margin)`.
+
+### 2026-12-07 — slice 15, write the decode logits on device
+
+A/B of `abdda370` (A, before) against `8915c110` (B, "perf(llama): write the
+decode logits on device"). No oracle: `infr` against `infr`.
+
+- Model: `unsloth/Qwen3-0.6B-GGUF`, `Q4_K_M`.
+- Command, per run:
+  `infr bench <Qwen3-0.6B-Q4_K_M.gguf> --dev Vulkan0 --ctx 33536 -r 1 --json <cell>`,
+  exactly as shown: none set, no `--config`, `--set` or `INFR_*` variable.
+  Release builds, one process per run.
+- Order A B B A A B within each cell, so three runs per arm per cell; all 24
+  runs as one `agent-lock perf` command, 2026-12-07 09:28:36 to 09:31:32 +08:00.
+- Load: `agent-lock` mode normal with 0 jobs; Chrome open (7 processes) and the
+  Windows search indexer (SearchFilterHost); no other agents.
+- OS: Windows 11 Home 10.0.26200 (before the 26H2 update).
+- Driver: AMD Software 26.11.2 (Vulkan driverVersion 2.0.416).
+- Every run reported ubatch 1024, kv f16, submit_cap 0.
+- Warm-up: each `infr bench` process runs an untimed pipeline warm-up, then one
+  discarded warm rep, before the single timed rep (`-r 1`)
+  (`SeamModel::bench_vulkan` in `crates/infr-llama/src/seam/model.rs`). Each
+  figure is that one timed rep.
+
+Raw `avg_ts` (t/s) per run, in run order, then the mean of each arm and B
+against A:
+
+| Cell                  |  A run 1 |  B run 1 |  B run 2 |  A run 2 |  A run 3 |  B run 3 |   A mean |   B mean |  B / A |
+| --------------------- | -------: | -------: | -------: | -------: | -------: | -------: | -------: | -------: | -----: |
+| `-p 512 -n 0 -d 0`    | 21893.35 | 22331.65 | 22756.16 | 23049.46 | 22943.90 | 22873.79 | 22628.90 | 22653.87 | +0.11% |
+| `-p 0 -n 128 -d 0`    |   435.91 |   431.05 |   431.37 |   432.96 |   432.88 |   429.47 |   433.92 |   430.63 | -0.76% |
+| `-p 0 -n 64 -d 16384` |   121.79 |   121.48 |   121.20 |   121.46 |   121.79 |   121.48 |   121.68 |   121.39 | -0.24% |
+| `-p 0 -n 64 -d 32768` |    66.70 |    66.55 |    66.52 |    66.67 |    66.58 |    66.36 |    66.65 |    66.48 | -0.26% |
+
+Spread between rounds: `pp512` A 21893.35–23049.46, B 22331.65–22873.79, so the
++0.11% is inside it. `tg128` A 432.88–435.91, B 429.47–431.37: every B run is
+below every A run. At depth 16384, A 121.46–121.79 and B 121.20–121.48; at
+32768, A 66.58–66.70 and B 66.36–66.55.
+
+Decision, by the orchestrator on 2026-12-07: the AMD Windows driver on RDNA4
+keeps `logits.decode_row` at its default, `auto` (the device path), with no
+`direct` row. The basis: B's mean is below A's in every decode cell, by under
+1%: B is 0.24% slower at d16384, 0.26% slower at d32768 and 0.76% slower at
+`tg128` d0, and the orchestrator judged that too small for a row.
+`logits.decode_row = direct` itself was not measured on this card: the A arm
+(`abdda370`) predates the device-side write and stands in for the direct path.
+
+## Earlier point measurements
+
+### 2026-11-28/29 — bring-up and ubench at `d82a7611`
+
+Copied from the bring-up record of the `windows-9060xt-infr` session, the first
+run of infr on the AMD proprietary Windows driver on RDNA4; the raw logs stayed
+on that box under `%LOCALAPPDATA%\infr-logs\`. The iGPU's figures from the same
+session are on
+[`raphael-amdwin-ddr5-5600-32gb.md`](raphael-amdwin-ddr5-5600-32gb.md).
+
+- Every run is at `main` `d82a7611`, release build, before RDNA4 had its own
+  architecture class, so it describes that build, not the current one: the card
+  ran as `AmdRdna3`.
+- Device: Vulkan0, AMD proprietary 26.11.2 (LLPC), driverVersion 2.0.416, Vulkan
+  1.4.359, 15.9 GiB.
+- Toolchain: rustup stable-x86_64-pc-windows-msvc, Visual Studio 2022 Build
+  Tools (C++ workload), Vulkan SDK 1.4.363.0 (`glslc` shaderc v2026.4, on `PATH`
+  as `/c/VulkanSDK/1.4.363.0/Bin`), cargo-nextest 0.9.152. Windows 11 Home
+  10.0.26200, Git Bash.
+- Load: not under `agent-lock`, which did not exist on this box then (it was
+  installed here on 2026-12-07, from the owner's dotfiles via krypt); the owner
+  allowed running without it because only this session used the machine. No
+  other agent job ran during any measurement; desktop load was not recorded.
+  These figures are owed a re-measurement under `agent-lock perf` on the current
+  build.
+- No oracle: no llama.cpp figure was taken.
+
+#### `infr tune show`
+
+The card was classified `AmdRdna3` (match:
+`vendor=amd arch=AmdRdna3 driver=AMD_PROPRIETARY integrated=false device_id=0x7590 cu=32 subgroup=32-64 driver_version=0x8001a0`).
+It reports `VK_EXT_shader_float8` with `shaderFloat8 = true` and
+`shaderFloat8CooperativeMatrix = true`, the RDNA4 signal llama.cpp uses. RDNA4
+has been its own class, `AmdRdna4`, since "feat(vulkan): classify RDNA4 as its
+own architecture", so the current build classifies this card differently. The
+dump is
+[`../rdna4-amdwin/tune-show-Vulkan0.json`](../rdna4-amdwin/tune-show-Vulkan0.json)
+(`infr tune show --json` from that build), the source of the `rx9060xt-amdwin`
+tuning fixture.
+
+The int8 coopmat layout probe refuses on this card:
+
+```text
+int8 coopmat REFUSED: accumulator element (1,0) read back as 129, expected 17 — this driver does not lay a 16x16 SINT32 accumulator fragment out as (2*i + (lane>>4), lane&15)
+```
+
+RADV (Mesa 25.3.5) refuses the same way, so the layout is the hardware's. The
+readback on RADV fits the gfx12 layout exactly: element `i` of lane `L` is
+`(8*(L>>4) + i, L&15)`. Rows matching the card: `amd-proprietary-split-k` and
+`amd-proprietary-i8cm-kq` (inert here, since the probe refuses int8 coopmat).
+
+#### Tolerance gate
+
+`INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --locked --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture --no-fail-fast -E 'test(gpu_seam_tolerance)'`,
+reference cache `on`, every small model in `MODELS` on disk (not `ernie-21b-moe`
+or `qwen3-30b-moe`).
+
+- `Summary [ 776.251s] 14 tests run: 14 passed (5 slow), 13 skipped`.
+- `gpu_seam_tolerance_moe` skips the whole test without `ernie-21b-moe`.
+
+#### Ubench
+
+The list was agreed with `linux-9060xt-infr`, so RADV and AMD proprietary
+numbers line up on one card. Each test ran 3 times
+(`cargo test -p infr-vulkan --release --locked --test <t> -- <flags>`, with
+`INFR_DEV=Vulkan0`):
+
+1. `BW_SCAN_MIB=2048 … --test bw_scan -- --ignored --nocapture`
+2. `--test gemm_bench -- --include-ignored --nocapture --test-threads=1`
+3. `--test decode_gemv_bw -- --ignored --nocapture`
+4. `--test float_gemv_bw -- --ignored --nocapture`
+5. `--test small_m_bench -- --include-ignored --nocapture --test-threads=1`
+6. `--test kq_fma_gemv -- --include-ignored --nocapture --test-threads=1`
+7. `--test mmv_q4k_meta -- --include-ignored --nocapture --test-threads=1`
+8. `--test attn_ktile_probe` and `--test attn_dsplit_probe`, each
+   `-- --include-ignored --nocapture --test-threads=1`
+9. `INFR_PROF_OPS=1 infr bench Qwen3-1.7B-Q4_K_M.gguf -p 512 -n 0 -d D -r 1` and
+   `-p 0 -n 32 -d D -r 1`, D = 8192 and 32768, one run each
+
+Items 1–9 are complete on this device. Item 9 was run without
+`INFR_SEAM_NO_REPLAY=1`, so the decode (`tg32`) runs carry no per-op profile:
+decode replays a tape without timestamps. The prefill runs do carry one.
+
+`decode_gemv_bw` (item 3) ignored `INFR_DEV` in that build and always ran on the
+default device, this card. So the three runs logged under Vulkan1 in that
+session are RX 9060 XT runs too, and there is no iGPU figure for item 3. It now
+opens the device `INFR_DEV` names and skips an integrated GPU, whose hang
+watchdog its one-submit rep loop runs past.
+
+Each figure below is run 1, then the mean and range over the runs (n=3 unless
+stated). The Q4_K `decode_gemv_bw` rows' "SG8 / tree" labels are not separate
+kernels: in that bench every Q4_K column dispatches `native_q4k_rm2_reg`, so the
+two figures are two samples of one kernel (backlog B-AMDWIN-Q4K-GEMV). Values
+are taken from the first matching line of each run's log.
+
+| Item | Figure                                                                   | Run 1         | Mean          | Range                     |
+| ---- | ------------------------------------------------------------------------ | ------------- | ------------- | ------------------------- |
+| 1    | `bw_scan` best, GB/s                                                     | 311.3         | 311.4         | 311.3–311.5               |
+| 2    | `gemm_bench` MoE `avg~128` routing-default, TFLOP/s useful               | 22.71         | 22.61         | 22.44–22.71               |
+| 2    | `gemm_bench` MoE `avg~256(pp8000)` routing-default, TFLOP/s useful (n=1) | 22.68         | 22.68         | –                         |
+| 2    | `gemm_bench` `n128_ag gate_up` m=32 default, TFLOP/s                     | 13.00         | 13.43         | 13.00–13.69               |
+| 3    | `decode_gemv_bw` Q4_K `q` in4096 out4096, SG8 / tree, GB/s               | 137 / 131     | 129.3 / 121.3 | 114–137 / 104–131         |
+| 3    | `decode_gemv_bw` Q4_K `down-q4` in12288 out4096, SG8 / tree              | 97 / 88       | 95 / 86.7     | 93–97 / 85–88             |
+| 3    | `decode_gemv_bw` Q4_K `gate+up` out24576, SG8 / tree                     | 198 / 180     | 198.3 / 182   | 194–203 / 180–184         |
+| 3    | `decode_gemv_bw` Q6_K `down-q6`, SG8 / tree                              | 170 / 106     | 190.7 / 118.3 | 170–231 / 105–144         |
+| 3    | `decode_gemv_bw` Q6_K `v-q6` out1024, SG8 / tree                         | 88 / 152      | 88 / 152.7    | 85–91 / 150–156           |
+| 3    | `decode_gemv_bw` Q6_K `lm_head` out151936, SG8 / tree                    | 301 / 289     | 301 / 288.7   | 301–301 / 288–289         |
+| 4    | `float_gemv_bw` `inp_gate` F32 `linear_f32`, GB/s                        | 398           | 391.3         | 382–398                   |
+| 4    | `float_gemv_bw` `per_layer_model_proj` `linear_bf16`, GB/s               | 295           | 292.7         | 291–295                   |
+| 5    | `small_m_bench` first m=2 line, mrow µs                                  | 122.8         | 101.1         | 90.0–122.8                |
+| 6    | `kq_fma_gemv` `down q4` m=1, `quant_q8+mrow` GB/s                        | 256           | 269.7         | 256–277                   |
+| 6    | `kq_fma_gemv` `down q4` m=8, int8-mrow / kq_fma-mrow GB/s                | 166.0 / 55.9  | 179.7 / 60.9  | 166.0–186.6 / 55.9–63.9   |
+| 7    | `mmv_q4k_meta` Q4K 1024x8192, packed / scalar GB/s (first lines)         | 204.8 / 213.7 | 243.8 / 248.6 | 204.8–263.6 / 213.7–268.1 |
+| 8    | `attn_ktile_probe` reference `mean_us` (n=2)                             | 63.7          | 63.8          | 63.7–63.8                 |
+| 8    | `attn_ktile_probe` `w64` `mean_us` (n=2)                                 | 145.8         | 145.7         | 145.7–145.8               |
+| 8    | `attn_dsplit_probe` first complete `mean_us` (n=2)                       | 63.1          | 63.3          | 63.1–63.5                 |
+
+Which kernel each Q4_K decode site takes: `small_m_bench` lists the kernels a
+backend has dispatched so far, and the list accumulates over the shapes it runs.
+So only its first shape is attributable: `qkv` m=1 GEMV took
+`native_q4k_rm2_reg` (on both devices of that session). The later sites (`o`,
+`gate+up`, `down`) need a decode profile with `INFR_SEAM_NO_REPLAY=1`, which was
+not run.
+
+The mid-size Q4_K decode GEMVs reach 30–45% of the measured DRAM peak, while the
+large Q6_K head reaches it. This is the biggest gap the list shows on this card
+(backlog B-AMDWIN-Q4K-GEMV).
+
+#### Item 9: Qwen3-1.7B at depth
+
+Qwen3-1.7B Q4_K_M, ubatch 1024, kv f16, one run each:
+
+| Cell           | t/s    |
+| -------------- | ------ |
+| pp512 @ d8192  | 4502.3 |
+| pp512 @ d32768 | 1801.2 |
+| tg32 @ d8192   | 135.6  |
+| tg32 @ d32768  | 59.4   |
+
+Per-op profile of the timed pp512 (the exit `== per-op device report`):
+
+- d8192, device total 108.8 ms: `attn_flash_warp_bm32` 55.1% (2.1 ms × 28),
+  `native_gemm_warp_q4k_n128_ag` 25.3% (280.9 µs × 98),
+  `native_gemm_warp_q6k_n128_ag` 4.7%, `silu_mul_fused` 3.5%.
+- d32768, device total 279.6 ms: `attn_flash_warp_bm32` 81.8% (8.2 ms × 28),
+  `native_gemm_warp_q4k_n128_ag` 9.8% (279.8 µs × 98),
+  `native_gemm_warp_q6k_n128_ag` 1.8%, `attn_flash_combine` 1.6%.
+- Only attention grows with depth: 2.1 to 8.2 ms per dispatch for 4x the depth.
+  The GEMMs stay flat.
+
+For the d8192 profile, the same kernel source under RADV takes about 40% longer
+per dispatch. See [`rx9060xt-radv.md`](rx9060xt-radv.md) for the RADV column.
+
+#### Open items from the bring-up
+
+In `docs/backlog.md`: B-AMDWIN-Q4K-GEMV (the Q4_K decode GEMVs far below the
+card's bandwidth), B-BENCH-DEPTH-REFILL (the bench refills the depth on every
+rep) and B-RDNA4-I8CM-LAYOUT (the int8 coopmat GEMMs on gfx12's layout, which
+still owe their check on this driver).

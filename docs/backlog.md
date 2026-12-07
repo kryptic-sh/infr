@@ -16160,6 +16160,64 @@ device.
   Windows budgets before giving them rows. Needs hardware we do not have on
   Windows.
 
+**Fix design (2026-12-07, read only, not built; the Windows session codes it).**
+Add a tuning parameter `memory.wddm_budget_pct` (no `memory` family exists yet;
+`queue.family` is the precedent for a tuning parameter that is not a kernel
+choice): `Kind::Host` (widen that kind's doc, which says "a number the host uses
+to choose a dispatch", or ask the owner), `uint(1, 100)`, default 85, a
+`Tuning::wddm_budget_pct` field: the share of each device-local heap a Windows
+discrete device's budget is held at, 100 for no cap. Tuning is resolved before
+device creation and stored in `VulkanShared.tuning` before the ceiling is
+installed (verified by reading), so it can be read there. On other OSes add a
+`tuning_report` note, as `queue.family` does, since `infr tune show` would
+otherwise print a value nothing reads. `wddm_discrete_heap_ceilings(heaps, pct)`
+computes `size * pct / 100` and the two constants go. The gate becomes a pure
+function returning a small enum named apart from the existing `BudgetCeiling`
+(for example
+`fn ceiling_kind(windows, probe, unified, has_mem_budget, wddm_pct) -> CeilingKind { AnvProbe, Wddm(pct), None }`),
+keeping `budget_probe_applies` first and returning `None` at 100 (equivalent to
+a 100% ceiling, since both reduce to the capped raw figure). The install site
+matches on it, and `wddm_discrete_budget_ceiling` logs the percentage (its debug
+line hard-codes 85%).
+
+- **Default: 85 for every driver,** today's behaviour, rather than no cap with
+  an AMD row. No cap on a driver whose budget shrinks repeats AMD's failure
+  before `14c49034` (measured: the context re-clamped after load; inferred: WDDM
+  demoting allocations mid-run). The cap on a driver whose budget holds costs up
+  to 15% of VRAM (about 307 MiB on a 2 GiB MX550), decided at load, bounded, and
+  now named in the log and reversible with
+  `INFR_TUNE=memory.wddm_budget_pct=100`. Log at `info` when the cap is below
+  the driver's idle budget, naming the parameter. Ask an NVIDIA or Intel Windows
+  owner to run `INFR_PROF_VRAM=1` with the cap off and report whether
+  `heapBudget` shrinks; rows per driver follow. No `table.toml` row while the
+  default is 85; rows cannot key on the OS (B-MX550-ROWS-ON-WINDOWS), harmless
+  here since the parameter is read only on Windows. The measurement history
+  (`14c49034`, AMD only) goes in the changelog, not the rule text.
+- **Test that fails without it:**
+  `the_wddm_ceiling_follows_memory_wddm_budget_pct` beside
+  `the_budget_probe_runs_on_anv_with_unified_memory_only`: on Windows, discrete,
+  with a budget, every driver gets `Wddm(85)`; 100 gives `None`; not Windows,
+  unified, or no budget gives `None`; ANV unified gives `AnvProbe`; and
+  `wddm_discrete_heap_ceilings` at 90 caps a 24 GiB heap at 90% and leaves a
+  host heap alone. Hard-coding 17/20 fails the 90% case; dropping the 100 check
+  fails `None`. The gate has no test today, so this covers it. The test passes
+  85 directly; the default itself is pinned by the snapshots. Update
+  `wddm_discrete_heap_ceilings_cap_device_local_heaps_at_85_percent` to pass 85,
+  and refuse 0 and 101 at resolve in `tuning/tests.rs`.
+- **Files:** `families.rs`, `tuning/mod.rs`, `lib.rs` (the constants, both
+  functions, and every doc that states 85% as fact:
+  `BudgetCeiling::WddmPhysical`, the `budget_ceiling` field, `vram_info_from`
+  and `vram()`), every `tuning/snapshots/*.toml` (one new line each, and each
+  `hash =` line, since `TuningReport::hash` covers every parameter),
+  `docs/config.md` (the parameter), `infr.example.toml` (a commented line),
+  `CHANGELOG.md` (`Added`: the parameter, default unchanged at 85%; and that
+  every tuning hash, snapshot and the `tune:` banner change once, as the 0.5.0
+  `mmv_mw` entry said).
+- **Owner's call:** the default (85 for all, recommended, against 100 with an
+  `AMD_PROPRIETARY` discrete row at 85); and whether a memory budget belongs in
+  the tuning layer rather than a config key beside `kernels.vulkan.vram_limit`
+  (the tuning layer gives `infr tune show` sourcing and per-driver rows).
+
 ### B-XE1-ROWS-MATCH-ALL-XE1 — the Intel ANV rows match every integrated Xe1 GPU (2026-12-07)
 
 Every `intel-xe-lp-anv-integrated-*` row in
@@ -16218,6 +16276,76 @@ runs the slow float GEMV with neither path. Latent: ANV and the NVIDIA driver
 both still advertise the string. Verified by reading both sites. The fix is to
 use one rule (core in 1.3, or the extension) for both.
 
+**Fix design (2026-12-07, read only, not built).** Use one rule, the spec's:
+integer dot is exposed on Vulkan 1.3 or later, or wherever the extension is
+listed. `probe_device_facts` and `device_architecture` already use it, so
+`DeviceFacts.dot_accelerated` (and `gemv.kq_fma`'s default and `slow_class` from
+it) already follow it; only `Capabilities::i8_dot` does not. Add a pure
+`caps::integer_dot_exposed(api_version, has_ext)`; make `caps::i8_dot_available`
+take `(api_version, has_ext, feat_enabled, signed_4x8_accelerated)` and return
+`integer_dot_exposed(..) && feat_enabled && accelerated`; and have
+`probe_device_facts` call `integer_dot_exposed` too (a refactor there, no
+change, so both sites share one function). Two device-setup sites follow the
+string only and move with it: the features query chains `intdot_feat` unguarded
+(undefined behaviour on a pre-1.3 driver without the extension, by
+`probe_device_facts`' own doc), so chain it only when `integer_dot_exposed`
+holds; and device creation pushes the extension name whenever `has_i8_dot`,
+which would make `vkCreateDevice` fail on a 1.3 driver that does not list it, so
+push it only when `has_i8_dot && has_i8_dot_ext` (inline at the push site),
+while the core 1.3 feature struct stays chained whenever `has_i8_dot` (nothing
+chains `Vulkan13Features`, so they cannot clash). The same unguarded chaining
+applies to `sgsize_feat` and `coopmat_feat` in the features query, and
+`sgsize_ci` is always chained at device creation: AGENTS.md says to fix every
+site with the same defect; they are filed as B-VK-UNGUARDED-FEATURE-CHAIN to
+keep this slice small, and land right after it.
+
+- **Test that fails without it:**
+  `i8_dot_is_core_from_vulkan_1_3_without_the_extension_string` in `caps.rs`'s
+  tests: available at 1.3 and 1.4 without the string, refused at 1.2 without it
+  and allowed with it, refused when not accelerated at every version, and
+  `i8_dot_available(v, e, true, true) == integer_dot_exposed(v, e)` for every
+  pair. The old body fails the 1.3 case. The existing
+  `i8_dot_requires_ext_feature_and_hardware_acceleration` encodes the bug: its
+  no-extension case becomes the pre-1.3 case and the test is renamed. The
+  device-creation and features-chain changes are checked only on a GPU (that
+  device creation still succeeds and the banner still shows `i8dot:y`); no pure
+  test reaches those lines.
+- **Files:** `caps.rs` (both functions; the `i8_dot_available` doc, which says
+  all three are required), `lib.rs` (the probe, the features chain, device
+  creation, and the `i8_dot_in_use` doc, which wrongly says tuning is resolved
+  after the extension list is built and that the extension stays enabled),
+  `docs/config.md` (the sentence that says the extension is left enabled),
+  `CHANGELOG.md` (`Fixed`: `caps.i8_dot`, and so the int8 kernels, now turn on
+  for a Vulkan 1.3 driver that omits the extension string). The signature is
+  crate-private: no `Breaking`.
+- **Open:** no GPU here shows the bug (ANV and NVIDIA list the string), so a GPU
+  run only shows nothing changed. Whether `dot_accelerated` should also need the
+  feature bit: `listing_facts` queries no features, and the 1.3 requirements
+  make `shaderIntegerDotProduct` mandatory as far as recalled; confirm against
+  the spec (owner's call whether the listing gains a features query).
+
+### B-VK-UNGUARDED-FEATURE-CHAIN — feature structs chained without checking the driver exposes them (2026-12-07)
+
+Found while designing B-I8DOT-NEEDS-EXT-ON-13. The device features query in
+`crates/infr-vulkan/src/lib.rs` chains `sgsize_feat` (subgroup size control:
+core in 1.3, an extension before) and `coopmat_feat`
+(`VK_KHR_cooperative_matrix`) unguarded, and device creation always chains
+`sgsize_ci`. Chaining a struct the driver does not expose is, as
+`probe_device_facts`' doc reads the spec, undefined behaviour. On the NVIDIA
+MX550, which does not list `VK_KHR_cooperative_matrix` (its `mx550-nvidia`
+fixture says so), the struct is handed over on every run. Checked 2026-12-07
+with the Khronos validation layer: a Qwen3-0.6B run on the MX550 reported no
+error or warning, with info-level reporting on and its
+`CURRENT-VALIDATION-ENABLED` message showing the layer did report (the binary
+was not a clean build, but the feature-chain code in `lib.rs` is unchanged since
+its base, `4e0a17e2`). So it is not flagged in practice here, and the spec claim
+of invalid usage is unconfirmed: low priority, spec hygiene. The subgroup-size
+half is latent (every driver here is 1.3) and would matter only on a pre-1.3
+driver without `VK_EXT_subgroup_size_control`. Fix: chain each only when its
+version or extension is present, using the same pattern as the integer-dot fix,
+and land it right after that slice. Verified by reading the chain and by the
+validation run above.
+
 ### B-CAPS-STALE-HARDWARE-COMMENTS — two `caps.rs` comments say code never ran here (2026-12-07)
 
 - The `shader_core_count` doc says "The NVIDIA and Intel steps have never
@@ -16273,6 +16401,83 @@ reach the MiB range, so measure a large real one before choosing a cap of its
 own; a typed parse (only the `weight_map` file names) would cut the memory
 either way. Verified by reading the cap and the parse; the memory multiple is
 inferred. The loader's `read_json` does the same.
+
+**Fix design (2026-12-07, read only, not built).** Parse the index streaming,
+keeping only what each caller needs, under a cap of its own. In
+`infr_gguf::hf_layout`, add `MAX_INDEX_BYTES` and
+`index_file_names(reader: impl Read) -> Result<BTreeSet<String>>`, which reads
+through `Read::take(MAX_INDEX_BYTES + 1)` (so a file that grew after the size
+check is still capped) with `serde_json::Deserializer::from_reader` into a
+struct whose `weight_map` field goes through a `MapAccess` visitor (this needs
+`serde` directly; serde_json does not re-export its traits). Each entry is read
+as a key string and a small value (a `Value` or a `deserialize_any`, then
+`as_str`, so a non-string is refused with the tensor's name rather than serde's
+bare type error); the key is dropped after the entry, the value goes through
+`check_shard_file_name` into a set of unique shard names, and `metadata` is
+skipped. A duplicate tensor key is refused by the loader only: `Value` silently
+kept the last entry, while the loader's streaming visitor would put the tensor
+in two shards' sets, and it already holds every tensor name, so the check is
+free there. The hub keeps only the union of shard names: spotting a duplicate
+would mean keeping every key, which breaks its memory bound, and the cost of not
+doing so is at worst one extra shard fetched that only a superseded entry names,
+after which the loader refuses the directory on open (accepted). The hub's
+`hf_dir::weight_files` checks `MAX_INDEX_BYTES` and calls it; `populate_capped`
+gains an index-cap parameter used for the index download in place of the
+side-file cap. The loader needs the tensor names per shard (for
+`check_shard_names`): its `weight_files` gets a typed visitor that builds that
+map from the stream under the same cap, and the public `index_files(&Value)` is
+removed. The empty-map and missing-`weight_map` errors keep their text. The hub
+parses the index of any repo with a config and an index (`is_model_dir`), not
+only the families the loader maps, so the cap must fit the largest real index on
+the Hub.
+
+- **Sizing the cap:** estimated from model shapes, not read anywhere: about 100
+  bytes per entry; Qwen3-235B-A22B about 3.5 MB, DeepSeek-V3-class FP8 about 10
+  MB, Kimi K2 in INT4 compressed-tensors about 21 MB. Proposed 64 MiB, about
+  three times the largest estimate; for the hub's streaming parse the cap bounds
+  work and disk, not memory. Before fixing the number, read each candidate's
+  index size from the Hub tree API (`/api/models/<repo>/tree/main`, no download)
+  for the publishers' own large repos (DeepSeek V3.x, Kimi K2, Qwen3 235B and
+  480B, Qwen3-Next), download the largest index or two into a new empty
+  directory, record entry count and longest key, and keep a factor of three.
+- **Tests that fail without it:**
+  - `a_shard_index_past_its_own_cap_is_refused` in `hf_dir.rs`'s tests: a sparse
+    file one byte past the cap; the error names the index cap. Today it passes
+    the 256 MiB check, is read, and fails as invalid JSON. A twin holds the
+    loader's `weight_files` to the same cap.
+  - `a_digest_less_index_past_its_cap_is_not_downloaded`, modelled on
+    `a_digest_less_side_file_past_the_cap_is_refused`: serves an index with no
+    digest larger than the index cap but under the side-file cap; without the
+    new `populate_capped` parameter it downloads.
+  - `a_duplicate_tensor_in_a_shard_index_is_refused`, for the loader's parse.
+  - `parsing_a_shard_index_keeps_only_the_shard_names`, a new integration test
+    file in `infr-gguf/tests/` (its own binary, so a counting
+    `#[global_allocator]` sees nothing else; keep both measurements in one
+    `#[test]`, since `cargo test` runs a binary's tests as threads in one
+    process, and build the input before resetting the counter): a synthetic
+    200k-entry, 160-shard index (about 20 MB); peak growth under 1 MiB and 160
+    names back; and, as a check on the harness, a `serde_json::Value` parse of
+    the same bytes peaking at least ten times higher. It covers the hub's parse
+    only; the loader's visitor still holds every tensor name (about the index
+    size plus tree overhead), so its saving is the dropped `Value` tree, not
+    measured.
+  - Kept: `an_index_naming_a_path_outside_the_directory_is_refused`; add
+    assertions that a non-string value is refused with the tensor's name, an
+    empty `weight_map` is refused, and `metadata` is ignored.
+- **Files:** `infr-gguf`'s `hf/mod.rs` (the constant, `index_file_names`, the
+  loader's visitor, the `MAX_JSON_BYTES` doc), its `Cargo.toml` (`serde`) and
+  the `Cargo.lock` lines that requires, the new test file; `infr-hub`'s
+  `hf_dir.rs` (`weight_files`, `populate_capped`, the `populate` doc) and the
+  side-file cap doc in `download.rs`; `CHANGELOG.md` (`Fixed`, or `Security`,
+  which 0.4.0's changelog uses, plus `Breaking` for the removed public
+  `hf_layout::index_files`).
+- **Side effect:** `cached()` calls the hub's `weight_files`, so a snapshot
+  already cached with an index over the new cap now reads as not cached.
+- **Owner's call:** adding `serde` to `infr-gguf` (already a workspace
+  dependency, used by `infr-hub`; AGENTS.md wants a new dependency agreed
+  first), against a hub-only typed parse with `check_shard_file_name` made
+  public, which leaves the loader on `Value`; `Fixed` or `Security`; and the
+  final cap after the measurement.
 
 ### B-HUB-OFFHOST-LEFTOVERS — what the same-host download rule leaves open (2026-12-07)
 

@@ -16229,6 +16229,18 @@ use one rule (core in 1.3, or the extension) for both.
 Both are comment-only fixes, left for the next change to `caps.rs` that goes
 through review.
 
+### B-HUB-CACHED-REF-UNCHECKED — a cached `refs/main` is joined onto `snapshots/` unchecked (2026-12-07)
+
+The commit sha from the Hub API is checked as 40 lowercase hex digits in
+`repo_info` (`crates/infr-hub/src/pull.rs`, `is_commit_sha`), but
+`ordered_snapshots` (`crates/infr-hub/src/store.rs`) reads `refs/main` back from
+an existing cache and joins it onto `snapshots/` without that check. It only
+lists and tests directories there, and a hostile value would have to be written
+into the local cache first, so it is hardening, not an exploit. Fix: apply
+`is_commit_sha` there too; the store tests that write commits like `c1` would
+then need real-shaped shas. Found in the review of the commit-shape fix; not
+run.
+
 ### B-HUB-REPO-ID-AFTER-NETWORK — the repo id is validated after the API request (2026-12-07)
 
 `pull_repo` and `pull_repo_latest` call `repo_info`, which requests

@@ -16624,62 +16624,6 @@ or nothing.
   JSON parsing (left out). B-SERVE-SMALL-NITS's hang-up tally changes: a hang-up
   mid forced call becomes `ok/length`.
 
-### B-SERVE-TEMPLATE-RAISE-500 — a chat template's `raise_exception` answers 500 (2026-12-07)
-
-A template's `raise_exception` (registered in `crates/infr-chat`'s
-`template.rs`) becomes an untyped minijinja error inside `prepare`, and
-`chat_completions_handler` answers it `500 server_error`, though the cause is
-the client's messages: a system message to a template that forbids one, roles
-that do not alternate, or a Mistral replay with a malformed tool-call id. The
-client retries it unchanged. Fix: map a template raise to a `400` naming
-`messages`. Verified by reading the error path; that nothing maps it on the
-prepare side comes from grep and reading `prepare` / `prepare_for_server`. No
-real template was rendered.
-
-**Fix design (2026-12-07, read only, not built).** `raise_exception` returns the
-same `InvalidOperation` kind as the template's own faults (`strftime_now`, the
-width limits), and `infr-llama`'s `OaiRenderer::render_thinking` flattens the
-typed `TemplateError` into a string, so nothing can tell them apart. Reusing
-existing types: in `infr-chat`, add a `pub(crate)` marker
-`TemplateRaised(String)` that `raise_exception` attaches with minijinja's
-`Error::with_source` (present in 2.24.0), and a public
-`TemplateError::raised() -> Option<&str>` that walks the `source()` chain
-starting from the inner `minijinja::Error` (the `TemplateError` wrapper has no
-source of its own); in `infr-llama`'s `chat/mod.rs`
-(`OaiRenderer::render_thinking`), keep the error typed (`anyhow::Error::new(e)`;
-the text is unchanged); re-export `TemplateError` from `infr-engine`; in the
-CLI's `prepare`, pass its three renders through a `template_refused` mapper
-written like `grammar_rejected`, turning a raised template into
-`ParamError { param: "messages", … }`. Every other template error stays a 500.
-`prepare_for_server` and `run_chat` both go through `prepare`, and
-`error_response` then answers `400` before any stream starts.
-
-- **Tests that fail without it:** `a_template_raise_is_a_400_naming_messages`, a
-  unit test with a second fixture constructor beside `chat_only_gguf` that takes
-  a template (`ScriptBackend::new` hard-codes the first): a template calling
-  `raise_exception('roles must alternate')` makes `prepare` return a
-  `ParamError` on `messages` with the raised text; `strftime_now('%Q')` does
-  not. Raise from inside a macro too. And
-  `a_template_raise_answers_400_on_a_real_model` with gemma-3-1b-it (its
-  template raises "Conversation roles must alternate"; Qwen3-0.6B's has no
-  `raise_exception`): a `cached_gemma3_1b()` helper, `[user, user]` to
-  `/v1/chat/completions` on CPU, streamed and not; assert `400`,
-  `invalid_request_error`, `param: "messages"`.
-- **Files:** `infr-chat`'s `template.rs` and `lib.rs`, `infr-llama`'s
-  `chat/mod.rs`, `infr-engine`'s `lib.rs`, the CLI's `main.rs`; the
-  `TemplateError` docs that say "serve's 500"; the README's serving section (one
-  sentence); `CHANGELOG.md` (`Fixed`, plus an `Added` line for
-  `TemplateError::raised`).
-- **Open:** in minijinja 2.24.0 only an `include`, a super block and a recursion
-  error wrap an error (read); macros and `call` pass it through, so the chain
-  walk is needed for `include` and works for macros. A real `include` cannot be
-  tested: `build_env` loads one template and no loader, and no real chat
-  template includes another. Test `raised()` directly on a hand-built chain
-  shaped like minijinja's `include` wrapping (a `BadInclude` error whose source
-  is the marked error). A template that always raises on a feature infr does not
-  supply would now be a `400` (owner may accept). B-SERVE-SMALL-NITS's empty
-  `messages` becomes a `400` on templates that raise on it.
-
 ### B-SERVE-IMAGE-PARTS-DROPPED — non-text content parts are dropped without a word (2026-12-07)
 
 A decision to revisit, not an oversight: `flatten_content`
@@ -16721,9 +16665,9 @@ s. Fix the docs, or bound the queue wait too. Verified by reading.
   `/v1/completions`, which is gated (the README says so).
 - **Empty or odd messages:** `"messages": []` or an unknown `role` is never
   checked (verified by grep). What an empty conversation returns depends on the
-  template (inferred, not rendered): likely `200` with unprompted text, or a
-  `500` from a template that indexes or rejects an empty list
-  (B-SERVE-TEMPLATE-RAISE-500). OpenAI answers `400`.
+  template (inferred, not rendered): likely `200` with unprompted text, a `400`
+  from a template that rejects an empty list with `raise_exception`, or a `500`
+  from one that indexes it. OpenAI answers `400`.
 - **`parse_oai_tool_calls`** drops a replayed tool call with no `function.name`
   without a word while keeping the `tool` message that answers it, so the next
   turn renders a result with no call.

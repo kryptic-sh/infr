@@ -207,7 +207,9 @@ a per-request OpenAI `temperature`/`top_p` still overrides them. See
 Per-request sampling fields: `temperature`, `top_p`, `top_k`, `min_p`, `seed`,
 `presence_penalty`, `frequency_penalty`, `repeat_penalty`, `logit_bias`, `stop`
 and `max_tokens` / `max_completion_tokens`. `n` above 1 is not supported and
-answers `400`.
+answers `400`. So does a conversation the model's chat template refuses with
+`raise_exception` (roles that do not alternate, a system message it forbids): it
+answers `400` naming `messages`, with the template's message.
 
 `logprobs` and `top_logprobs` work on both `/v1/chat/completions` and
 `/v1/completions`. `logprobs: true` returns each returned token's log

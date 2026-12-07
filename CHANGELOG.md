@@ -15,7 +15,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reference of the tolerance gate decides from these tables, so they sit in a
   crate the reference cache's fingerprint hashes.
 
+### Added
+
+- **`infr_chat::TemplateError::raised()`** returns the message a template passed
+  to `raise_exception`, or `None` for any other render failure, and
+  `infr_engine` now re-exports `TemplateError`.
+
 ### Fixed
+
+- **A chat template's `raise_exception` answers `400`, not `500`.** A
+  conversation the template refuses (roles that do not alternate, a system
+  message it forbids, a malformed Mistral tool-call id) is the client's fault,
+  but `/v1/chat/completions` answered `500 server_error`, which clients retry.
+  It now answers `400 invalid_request_error` with `param: "messages"` and the
+  template's message, streamed or not; every other template failure stays a
+  `500`.
 
 - **`infr pull` no longer fetches a file with no sha256 from another host.** The
   HEAD refused an off-host redirect for such a file, but a companion such as

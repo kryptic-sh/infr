@@ -141,12 +141,7 @@ fn build_env(template: &str) -> Result<minijinja::Environment<'static>, minijinj
     env.add_test("sequence", is_sequence);
     env.add_function(
         "raise_exception",
-        |msg: String| -> std::result::Result<String, minijinja::Error> {
-            Err(minijinja::Error::new(
-                minijinja::ErrorKind::InvalidOperation,
-                msg,
-            ))
-        },
+        |msg: String| -> std::result::Result<String, minijinja::Error> { Err(raise_error(msg)) },
     );
     // `strftime_now(format)` — llama.cpp-minja parity: Llama-3.x templates stamp
     // `Today Date: {{ strftime_now("%d %b %Y") }}` (guarded by `is defined`, so defining it
@@ -322,6 +317,26 @@ fn cached_env(template: &str) -> Result<SharedEnv, minijinja::Error> {
     Ok(env)
 }
 
+/// The message a template gave `raise_exception`, attached as the source of the error it raises so
+/// [`TemplateError::raised`] can tell it from a fault of the template itself: both are
+/// `InvalidOperation`.
+#[derive(Debug)]
+struct TemplateRaised(String);
+
+impl std::fmt::Display for TemplateRaised {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TemplateRaised {}
+
+/// The error `raise_exception(msg)` returns, marked with [`TemplateRaised`].
+fn raise_error(msg: String) -> minijinja::Error {
+    minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, msg.clone())
+        .with_source(TemplateRaised(msg))
+}
+
 /// Why a chat-template render failed — so serve/CLI callers can surface the ACTUAL jinja error
 /// (e.g. a template construct the renderer doesn't support) instead of a generic "no template".
 #[derive(Debug)]
@@ -344,6 +359,28 @@ impl std::fmt::Display for TemplateError {
 }
 
 impl std::error::Error for TemplateError {}
+
+impl TemplateError {
+    /// The message the template passed to `raise_exception`, when that is what stopped the render:
+    /// the template refusing the messages it was given (roles that do not alternate, a system
+    /// message it forbids), a fault of the request rather than of the server. `None` for every
+    /// other failure.
+    ///
+    /// The marker is looked for along the whole `source()` chain: minijinja wraps the error of an
+    /// `include`, a `super()` block or a recursion, so the raise is not always the outermost one.
+    pub fn raised(&self) -> Option<&str> {
+        let TemplateError::Render(e) = self else {
+            return None;
+        };
+        let mut err: &(dyn std::error::Error + 'static) = e;
+        loop {
+            if let Some(raised) = err.downcast_ref::<TemplateRaised>() {
+                return Some(&raised.0);
+            }
+            err = err.source()?;
+        }
+    }
+}
 
 /// THE jinja chat renderer — turns `(role, content)` messages into a prompt via the GGUF's embedded
 /// `tokenizer.chat_template`. Template handling (pycompat, `enable_thinking`, bos/eos, tools) lives
@@ -922,5 +959,45 @@ mod template_tests {
         .unwrap();
         assert_eq!(on, "think=True");
         assert_eq!(off, "think=False");
+    }
+
+    fn render_err(template: &str) -> TemplateError {
+        let e = render_template(template, msgs(), Value::Null, "", "", true, true)
+            .expect_err("the template fails");
+        TemplateError::Render(e)
+    }
+
+    /// `raise_exception` is told apart from a fault of the template, including one raised inside a
+    /// macro; `strftime_now` fails with the same error kind and is not a raise.
+    #[test]
+    fn raised_is_the_message_of_raise_exception_only() {
+        let direct = render_err("{{ raise_exception('roles must alternate') }}");
+        assert_eq!(direct.raised(), Some("roles must alternate"));
+        let in_macro = render_err(
+            "{% macro refuse(why) %}{{ raise_exception(why) }}{% endmacro %}{{ refuse('from macro') }}",
+        );
+        assert_eq!(in_macro.raised(), Some("from macro"));
+        assert_eq!(render_err("{{ strftime_now('%Q') }}").raised(), None);
+        assert_eq!(TemplateError::NoTemplate.raised(), None);
+    }
+
+    /// minijinja wraps the error of an `include` (and of `super()` and recursion) around the
+    /// inner one as its source; no template here can include another, so the wrapping is built by
+    /// hand, the way minijinja builds it.
+    #[test]
+    fn raised_is_found_through_a_wrapping_error() {
+        let wrapped = minijinja::Error::new(
+            minijinja::ErrorKind::BadInclude,
+            "could not render include 'other'",
+        )
+        .with_source(raise_error("inner refusal".into()));
+        assert_eq!(
+            TemplateError::Render(wrapped).raised(),
+            Some("inner refusal")
+        );
+        let unmarked = minijinja::Error::new(minijinja::ErrorKind::BadInclude, "x").with_source(
+            minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, "not a raise"),
+        );
+        assert_eq!(TemplateError::Render(unmarked).raised(), None);
     }
 }

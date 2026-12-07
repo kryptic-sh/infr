@@ -2694,7 +2694,10 @@ fn prepare(
         .map_err(|e| grammar_rejected(e, "tools"))?
     {
         refuse_logprobs_with(params, "tool_choice")?;
-        let prompt = be.renderer().render(messages, tools)?;
+        let prompt = be
+            .renderer()
+            .render(messages, tools)
+            .map_err(template_refused)?;
         return Ok(Prepared {
             prompt: format!("{prompt}<tool_call>\n"),
             plan: Plan::ForcedTool(constraint),
@@ -2703,7 +2706,10 @@ fn prepare(
     let calls = tool_parsing_allowed(tools, tool_choice);
     let Some(format) = &params.response_format else {
         return Ok(Prepared {
-            prompt: be.renderer().render(messages, tools)?,
+            prompt: be
+                .renderer()
+                .render(messages, tools)
+                .map_err(template_refused)?,
             plan: Plan::Free { tools: calls },
         });
     };
@@ -2714,7 +2720,10 @@ fn prepare(
         .response_constraint(&format.schema(), tools.filter(|_| calls))
         .map_err(|e| grammar_rejected(e, "response_format"))?;
     Ok(Prepared {
-        prompt: be.renderer().render_no_think(messages, tools)?,
+        prompt: be
+            .renderer()
+            .render_no_think(messages, tools)
+            .map_err(template_refused)?,
         plan: Plan::Json { constraint, calls },
     })
 }
@@ -2734,6 +2743,23 @@ fn refuse_logprobs_with(
         message: format!("logprobs is not supported with {param}"),
     }
     .into())
+}
+
+/// A chat template that refused the messages (`raise_exception`: roles that do not alternate, a
+/// system message it forbids) as the [`infr_server::ParamError`] naming `messages` with the
+/// template's own message; any other error as is.
+fn template_refused(e: anyhow::Error) -> anyhow::Error {
+    let raised = e
+        .downcast_ref::<infr_engine::TemplateError>()
+        .and_then(infr_engine::TemplateError::raised);
+    match raised {
+        Some(message) => infr_server::ParamError {
+            param: "messages",
+            message: format!("the chat template refused the messages: {message}"),
+        }
+        .into(),
+        None => e,
+    }
 }
 
 /// A grammar the engine refused, as the [`infr_server::ParamError`] naming the request field at
@@ -7561,7 +7587,16 @@ mod tests {
     /// `INFR_TEST_REQUIRE_MODELS` set a missing file fails the test instead of skipping it: a
     /// skip passes, so a wrong cache path would otherwise report green without running anything.
     fn cached_qwen3_0_6b() -> Option<PathBuf> {
-        let (repo, file) = ("unsloth/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q4_K_M.gguf");
+        cached_model("unsloth/Qwen3-0.6B-GGUF", "Qwen3-0.6B-Q4_K_M.gguf")
+    }
+
+    /// [`cached_qwen3_0_6b`] for Gemma 3 1B, whose chat template raises on messages whose roles do
+    /// not alternate.
+    fn cached_gemma3_1b() -> Option<PathBuf> {
+        cached_model("unsloth/gemma-3-1b-it-GGUF", "gemma-3-1b-it-Q4_K_M.gguf")
+    }
+
+    fn cached_model(repo: &str, file: &str) -> Option<PathBuf> {
         let found = infr_hub::Store::discover()
             .ok()
             .and_then(|s| s.snapshot_file(repo, file));
@@ -7573,6 +7608,40 @@ mod tests {
             eprintln!("skip: {repo}/{file} not in the HF cache");
         }
         found
+    }
+
+    /// `gguf` served on the CPU backend, one slot, on a free local port, once it accepts
+    /// connections: the port and the server's task (abort it when done).
+    async fn serve_on_cpu(
+        gguf: &Path,
+        cfg: &Arc<Config>,
+    ) -> (u16, tokio::task::JoinHandle<anyhow::Result<()>>) {
+        let served = build_chat_model(gguf, None, false, cfg).expect("load");
+        let generator: Arc<dyn infr_server::ChatGenerator> = Arc::new(
+            SeamGenerator::new(gguf, None, served, "cpu", cfg.clone()).expect("generator"),
+        );
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .expect("a free port")
+            .port();
+        let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
+        let server = tokio::spawn(infr_server::serve(
+            generator,
+            "qwen3".into(),
+            addr,
+            1,
+            cfg.clone(),
+        ));
+        let mut ready = false;
+        for _ in 0..200 {
+            if tokio::net::TcpStream::connect(addr).await.is_ok() {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(ready, "the server never accepted a connection");
+        (port, server)
     }
 
     /// One HTTP/1.1 request to `port`, read to the end; the status and the body.
@@ -7596,6 +7665,46 @@ mod tests {
             .and_then(|s| s.parse().ok())
             .expect("a status line");
         (status, body.to_string())
+    }
+
+    /// A chat template's `raise_exception` is the request's fault, not the server's: Gemma 3's
+    /// template raises on roles that do not alternate, and the server answers `400`
+    /// `invalid_request_error` naming `messages` with the template's own message, streamed or not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_template_raise_answers_400_on_a_real_model() {
+        let Some(gguf) = cached_gemma3_1b() else {
+            return;
+        };
+        let cfg = Arc::new(resolve_cfg(
+            &[("INFR_DEV", "cpu"), ("INFR_CTX", "512")],
+            PartialConfig::default(),
+            &[],
+        ));
+        let (port, server) = serve_on_cpu(&gguf, &cfg).await;
+        for stream in [false, true] {
+            let body = serde_json::json!({
+                "model": "gemma3",
+                "messages": [
+                    {"role": "user", "content": "hi"},
+                    {"role": "user", "content": "hello again"},
+                ],
+                "max_tokens": 4,
+                "stream": stream,
+            })
+            .to_string();
+            let (status, out) = http_post(port, "/v1/chat/completions", &body).await;
+            assert_eq!(status, 400, "stream={stream}: {out}");
+            let v: serde_json::Value = serde_json::from_str(&out).expect("a JSON body");
+            assert_eq!(v["error"]["type"], "invalid_request_error", "{out}");
+            assert_eq!(v["error"]["param"], "messages", "{out}");
+            assert!(
+                v["error"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("roles must alternate")),
+                "{out}"
+            );
+        }
+        server.abort();
     }
 
     /// `/v1/completions` served by the real serve adapter on the CPU reference backend continues a
@@ -7634,31 +7743,7 @@ mod tests {
             "the prompt must run to the budget for the `length` check: {stats:?}"
         );
 
-        let served = build_chat_model(&gguf, None, false, &cfg).expect("load");
-        let generator: Arc<dyn infr_server::ChatGenerator> = Arc::new(
-            SeamGenerator::new(&gguf, None, served, "cpu", cfg.clone()).expect("generator"),
-        );
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .expect("a free port")
-            .port();
-        let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
-        let server = tokio::spawn(infr_server::serve(
-            generator,
-            "qwen3".into(),
-            addr,
-            1,
-            cfg.clone(),
-        ));
-        let mut ready = false;
-        for _ in 0..200 {
-            if tokio::net::TcpStream::connect(addr).await.is_ok() {
-                ready = true;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        assert!(ready, "the server never accepted a connection");
+        let (port, server) = serve_on_cpu(&gguf, &cfg).await;
 
         let body = serde_json::json!({
             "prompt": prompt,
@@ -7731,31 +7816,7 @@ mod tests {
             .max_by(|&a, &b| row[a].total_cmp(&row[b]))
             .expect("a row") as u64;
 
-        let served = build_chat_model(&gguf, None, false, &cfg).expect("load");
-        let generator: Arc<dyn infr_server::ChatGenerator> = Arc::new(
-            SeamGenerator::new(&gguf, None, served, "cpu", cfg.clone()).expect("generator"),
-        );
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .expect("a free port")
-            .port();
-        let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
-        let server = tokio::spawn(infr_server::serve(
-            generator,
-            "qwen3".into(),
-            addr,
-            1,
-            cfg.clone(),
-        ));
-        let mut ready = false;
-        for _ in 0..200 {
-            if tokio::net::TcpStream::connect(addr).await.is_ok() {
-                ready = true;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        assert!(ready, "the server never accepted a connection");
+        let (port, server) = serve_on_cpu(&gguf, &cfg).await;
 
         let complete = |body: serde_json::Value| async move {
             let (status, out) = http_post(port, "/v1/completions", &body.to_string()).await;

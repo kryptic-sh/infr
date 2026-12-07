@@ -17517,6 +17517,32 @@ Replace / ByteFallback), not by the token's characters; test with Gemma 3's `ón
 (`logprob_token_bytes_map_the_byte_level_alphabet` only covers `▁hello` and CJK
 text).
 
+**Fix design (2026-12-07, read only, not built).** Learn the type from the
+tokenizer's decoder, not `tokenizer.ggml.model`: the decoder is what renders the
+reply, a `tokenizer.json` sidecar replaces the embedded tokenizer (and the
+decoder follows it where the key would not), and it covers `gemma4`. A private
+`decodes_byte_level(tok)` (a `ByteLevel` decoder, or a `Sequence` containing
+one, through `get_decoders`) is stored as a private `byte_level` field of
+`OaiRenderer` in `open_with_tokenizer`; `token_bytes` becomes a free function of
+(tokenizer, `byte_level`, id) that tries `byte_level_bytes` only when it is set,
+`hex_byte_token` still first. No public API change.
+
+- **Tests that fail without it:**
+  `logprob_bytes_of_spm_and_byte_level_tokens_are_their_utf8` in
+  `crates/infr-llama/tests/cpu_backend.rs`, which CI's CPU-goldens job runs with
+  gemma-3-1b and Qwen3-0.6B cached: Gemma 3's id 1284 `ón` gives
+  `("ón", C3 B3 6E)` (today `("\u{FFFD}n", F3 6E)`); controls on Qwen3-0.6B: id
+  3165 `Ã³n` gives the same bytes through the byte-level path, id 23811 `Ġhello`
+  gives `" hello"` (ids read from the cached GGUFs). A unit test in
+  `chat/mod.rs` with an SPM tokenizer from `tokenizer_from_metadata` holding
+  `ón` checks the free function and that `decodes_byte_level` is false for SPM
+  and true for `gpt2`.
+- **Files:** `chat/mod.rs`, `tests/cpu_backend.rs`. `CHANGELOG.md` `Fixed`:
+  logprob `bytes` and `token` of SentencePiece tokens whose characters all fall
+  in GPT-2's byte alphabet are their UTF-8 bytes.
+- **Open:** whether `hex_byte_token` should be gated to non-byte-level
+  vocabularies too.
+
 ### B-TOK-PIXTRAL-PRE — `pixtral` gets the Llama 3 regex instead of Tekken's (2026-12-07)
 
 `tokenizer_from_metadata` in `tokenizer.rs` lists `pixtral` among llama.cpp's
@@ -17533,6 +17559,25 @@ question as B-TOK-GPT4O-CASE. Moving `pixtral` out of the Llama 3 group alone is
 not a fix: it would lose the `ignore_merges` it has today and take the GPT-2
 regex instead. Verified by reading both sides.
 
+**Fix design (2026-12-07, read only, not built).** Part of B-TOK-PRE-ALIASES'
+table slice. `TEKKEN_PRE_RE` in `util.rs` is the regex llama.cpp's TEKKEN case
+labels "original regex from tokenizer.json", HF's exact form (no Mistral
+`tokenizer.json` is cached here to read it from), per the B-TOK-GPT4O-CASE
+decision: `LLAMA4_PRE_RE` without the contraction suffixes and with `\p{N}` for
+`\p{N}{1,3}`. The comment calling `pixtral` a `LLAMA3` name goes.
+
+- **Test that fails without it:**
+  `tekken_pre_types_split_on_case_and_digits_like_the_reference`, a vocabulary
+  with no merges and the pieces `1`…`5`, `Ġ`, single letters, `123`, `45`,
+  `12345`, `ĠHello`, `World`, `ĠHelloWorld`: `"12345 HelloWorld"` under both
+  names gives `1 2 3 4 5 ĠHello World` (only `ignore_merges` can emit the words
+  whole, so one assertion covers regex and flag). Today `pixtral` gives
+  `123 45 ĠHelloWorld` and `tekken` single characters. A pre-split check
+  (`bpe_pre_chunks("tekken", "12345 HelloWorld it's")`) gives
+  `1|2|3|4|5| Hello|World| it|'s`, catching a regex that kept the contraction
+  suffix. Ids derived from the upstream rule.
+- **Open:** whether a real Tekken vocabulary gives different ids (none cached).
+
 ### B-TOK-GLM4-IGNORE-MERGES — `glm4` keeps its merges where llama.cpp ignores them (2026-12-07)
 
 `tokenizer.rs` groups `glm4` with `dbrx`, `smaug-bpe` and `chatglm-bpe` (the
@@ -17545,6 +17590,19 @@ GPT-2 regex with a warning. The effect on a real GLM vocabulary is not checked.
 Fix: `glm4` and `glm5` take the Llama 3 regex with `ignore_merges`; the test and
 the arm's comment (`DBRX`, `SMAUG` and `CHATGLM4` keep the merges) change with
 them.
+
+**Fix design (2026-12-07, read only, not built).** Part of B-TOK-PRE-ALIASES'
+table slice. Since this lands in the table slice, its test is rows of
+`pre_types_split_and_merge_like_the_reference`, which replaces the pinning test;
+what moves, assertion by assertion, against the old test:
+`ids("llama-bpe") == [4]` and `ids("dbrx") == [3, 2]` stay;
+`ids("glm4") == [3, 2]` becomes `[4]` (fails today); new `ids("glm5") == [4]`
+(fails today: the GPT-2 fallback gives `[3, 2]`); new
+`ids("chatglm-bpe") == [3, 2]` (the one CHATGLM4 name that keeps its merges; a
+guard, which passes today). The old test, whose doc says "the `LLAMA3` names",
+goes with it. `glm5` joins `mapped_pre_types_split_like_the_reference`'s loop.
+The arm comment ("`DBRX`, `SMAUG` and `CHATGLM4` keep the merges") is rewritten.
+Effect on a real GLM vocabulary unchecked (none cached).
 
 ### B-TOK-PRE-ALIASES — new upstream pre-type names fall back to GPT-2 (2026-12-07)
 
@@ -17560,6 +17618,61 @@ leave three of them with their merges. Make `ignore_merges` its own per-name
 decision, separate from the regex group, then add the four names. It matters in
 practice: `qwen4exp.py` writes `qwen4` exactly when the source `tokenizer.json`
 sets `ignore_merges`. Verified by reading the mappings and the wiring.
+
+**Fix design (2026-12-07, read only, not built).** One slice with
+B-TOK-PIXTRAL-PRE and B-TOK-GLM4-IGNORE-MERGES: replace the `llama3` bool and
+the name `match` in `tokenizer_from_metadata` with a private table,
+`BPE_PRE_TYPES: &[(&str, PreSplit, bool)]` of (`tokenizer.ggml.pre`, split,
+`ignore_merges`), each row read from `llama_vocab::impl::load`, where `PreSplit`
+is `Gpt2` (`ByteLevel`), `One(regex)` (`single_split_byte_level`) or
+`Seq(regexes)` (`build_multi_split_seq`). A miss keeps today's warning and
+`(Gpt2, false)`. `ignore_merges` means the same on both sides (HF's BPE and
+llama.cpp both look up the whole byte-mapped pre-token). Rows, checked name by
+name against `llama-vocab.cpp` at `d8c5a344f`; today's behaviour is kept for
+every name except those marked:
+
+- DeepSeek LLM, Coder and V3 (and `joyai-llm`, which shares the V3 regex): their
+  sequences, merges kept.
+- QWEN2 (`qwen2`, `deepseek-r1-qwen`, `kormo`, `f2llmv2`, `megrez`, `stablelm2`,
+  `hunyuan`, `solar-open`), and **new `domyn-edge`**: merges kept.
+- `qwen35`: merges kept; **new `qwen4`**: QWEN35 with `ignore_merges`.
+- GPT-4o (`llama4`, `gpt-4o`, `kanana2`, `talkie`, `minimax-m2`): merges kept;
+  **new `inkling2`**: GPT-4o with `ignore_merges`.
+- LLAMA3 (`llama3`, `llama-v3`, `llama-bpe`, `falcon3`, `falcon-h1`, `midm-2.0`,
+  `jina-v5-nano`, `lfm2`): `ignore_merges`.
+- `dbrx`, `smaug-bpe`, `chatglm-bpe`: the Llama 3 regex, merges kept; **`glm4`
+  changes and new `glm5`**: the Llama 3 regex with `ignore_merges`.
+- **`tekken` and `pixtral` change**: a new `TEKKEN_PRE_RE` with `ignore_merges`.
+- The GPT-2 group (`gpt-2`, `phi-2`, the jina and roberta names, `mpt`, `olmo`,
+  `jais`, `trillion`, `granite-docling` and the rest infr maps there today):
+  `ByteLevel`, merges kept.
+
+- **Test that fails without it:** `pre_types_split_and_merge_like_the_reference`
+  replaces `ignore_merges_follows_the_llama3_pre_types`. Vocabulary
+  `a b c ab abc 2 0 4 20 202 2024`, merges `a b`, `2 0`, `20 2`, `202 4`; every
+  name encodes `"2024"` and `"abc"`. Expected, derived from the upstream rules
+  (no real vocabulary for these names is cached, and `ref/.venv` does not exist
+  here): the GPT-2 group, `deepseek-llm` and an unknown name give `2024` whole
+  and `[ab, c]`; QWEN2, `domyn-edge`, `qwen35` and `deepseek-coder` give single
+  digits and `[ab, c]`; `qwen4`, `tekken` and `pixtral` give single digits and
+  `[abc]`; GPT-4o, `minimax-m2`, `dbrx`, `smaug-bpe`, `chatglm-bpe`,
+  `deepseek-v3` and `joyai-llm` give `[202, 4]` and `[ab, c]`; LLAMA3, `lfm2`,
+  `glm4`, `glm5` and `inkling2` give `[202, 4]` and `[abc]`. Today it fails for
+  `domyn-edge`, `qwen4`, `glm5`, `inkling2`, `glm4`, `tekken` and `pixtral`. The
+  test also asserts its expectation list names exactly the table's names, so a
+  row cannot land without a test row. Optional: copy llama.cpp's
+  `models/ggml-vocab-qwen2.gguf` with the pre-type rewritten to `domyn-edge` and
+  compare against its `.out` (the same rule, so it must match).
+- **Files:** `tokenizer.rs` (private types: no `Breaking`), `util.rs`
+  (`TEKKEN_PRE_RE`), this backlog (B104's unmapped list loses `tekken`),
+  `docs/plan/07-mistral-large4.md` (says `tekken` is not mapped). `CHANGELOG.md`
+  `Fixed`: `domyn-edge`, `qwen4`, `glm5` and `inkling2` map with llama.cpp's
+  regex and `ignore_merges` instead of falling back to GPT-2; `tekken` (GPT-2
+  fallback today) and `pixtral` (the Llama 3 regex today) take Tekken's
+  pre-tokenizer; `glm4` ignores merges.
+- **Open:** `nemotron-3.5-embed` is TEKKEN with `ignore_merges` upstream, so it
+  can be a row once `TEKKEN_PRE_RE` exists (the coder's call whether to add it
+  now); `tekken-num3`, `minicpm5` and `youtu` each need a regex infr lacks.
 
 ### B-TOK-METASPACE-PREPEND — the SPM prefix ignores `metaspace.prepend_scheme` (2026-12-07)
 
@@ -17580,6 +17693,45 @@ llama.cpp's BPE arm and `detokenize` honour `"first"` too, and infr builds
 `gemma4` through `build_spm_tokenizer`, so a gemma4 GGUF carrying the key would
 differ as well (inferred).
 
+**Fix design (2026-12-07, read only, not built).** llama.cpp reads `never`,
+`first` or `always` and throws on anything else. Its SPM arm under `first`
+prefixes only a raw-text fragment at the very start that does not already begin
+with `▁`, and only when `add_space_prefix` is true; `never` and `always` behave
+as an absent key there. Its BPE arm, which llama.cpp uses for `gemma4`, prefixes
+the front fragment under `first` without consulting `add_space_prefix`; `always`
+drives a word split infr does not reproduce. Detokenize's `first` rule applies
+only to `llama_detokenize`; the server builds replies with
+`common_token_to_piece`, so it does not apply to infr's replies. HF's
+`PrependScheme::First` is the same rule as the SPM arm.
+
+In `build_spm_tokenizer`: read the key. Absent, `always` or `never`: today's
+path (the `Prepend` normalizer when `add_prefix`; the `gemma4` plus `always`
+word split stays unported, with a warning). `first`: no `Prepend` normalizer;
+the pre-tokenizer becomes `Metaspace` with `PrependScheme::First` when it should
+prefix, else `Never`, where "should" is `add_prefix` for `llama` (the
+`add_space_prefix` check kept) and always for `gemma4`. Any other value: a
+warning and today's path (B104's choice for unknown pre-types; llama.cpp would
+refuse). The `Replace` decoder stays; `split` stays false.
+
+- **Test that fails without it:**
+  `spm_prepend_scheme_first_follows_the_reference`, an SPM tokenizer built from
+  metadata with the `vocab_md` helper, as
+  `spm_space_prefix_follows_the_reference` does, with `<unk> <s> [INST] [/INST]`
+  as specials, `▁ a ▁a` normal and `<x>` user-defined, under `llama` and
+  `first`: `" a"` gives `▁a` (today `▁ ▁a`), `"<s>[INST] a [/INST]"` gives
+  `<s> [INST] ▁a ▁ [/INST]` (today an extra `▁`), `"a<x>a"` gives `▁a <x> a`
+  (today `▁a <x> ▁a`); with `add_space_prefix` false, `"a"` gives `a` (a guard,
+  passes today); `gemma4` with `first` gives `▁a` for `"a"` whatever
+  `add_space_prefix` says (fails today when `add_space_prefix` is false or
+  absent; with it true today already gives `▁a`); without the key, today's ids
+  (the regression guard, beside `spm_space_prefix_follows_the_reference`). Ids
+  derived from the upstream rule.
+- **Files:** `tokenizer.rs` and its comments; B104's first bullet gains a note.
+  `CHANGELOG.md` `Fixed`.
+- **Open:** error rather than warn on an unknown scheme, as llama.cpp does;
+  whether any real gemma4 GGUF carries `always`; whether real Mistral v0.3 files
+  declare `first` (unverified).
+
 ### B-TOK-STREAM-TAIL — a trailing incomplete character is never flushed (2026-12-07)
 
 `emit_decoded_suffix` in `infr-llama/src/util.rs` holds back text ending in
@@ -17593,6 +17745,61 @@ llama.cpp's server drops them too when streaming (`send_final_response` sends
 empty content) but returns them in a non-streaming reply. Fix: a flush entry
 point that every one of those paths calls at the end, emitting the held tail (as
 U+FFFD), at least for non-streaming replies.
+
+**Fix design (2026-12-07, read only, not built).** llama.cpp holds back an
+incomplete sequence; at the end a streaming reply gets empty content and a
+non-streaming one gets everything generated, with invalid UTF-8 replaced (one
+U+FFFD per incomplete sequence). In infr the streaming/non-streaming flag lives
+only in the server handler (`ReqCtx.stream`); the generate paths see a
+`Option<&RequestCtx>` and `on_piece`, and the MTP and Metal speculative paths do
+not take a request at all.
+
+- **Change:** `GenParams` gains `pub stream: bool`, set in `from_request`
+  (`Breaking`: a public field). `RequestCtx` gains a private `flush_tail` with
+  `with_tail_flush` and `flushes_tail` (`Added`). `emit_decoded_suffix` gains a
+  `hold_incomplete` flag (`stream_token(s)` pass true, keeping today's
+  behaviour), and a new `finish_stream` emits the unemitted rest when told to.
+  Every holder of a `StreamOffsets` calls it after its decode: the Vulkan, Metal
+  and CPU session generates (constrained and plain), `generate_metal`,
+  `generate_metal_spec`, `generate_cpu_reference`, `ParallelSeam::generate`,
+  `generate_mtp_spec_core` and `DiffusionGemmaChat::generate_impl`. The paths
+  without a request (`generate_metal_spec`, the public `generate_mtp_spec_*`)
+  take a `flush_tail` argument (`Breaking`), passed from the chat front ends'
+  request and `false` from bench and tests. `run_completion` and `run_prepared`
+  set `.with_tail_flush(!params.stream)`. Unchanged: no request (`infr run`,
+  goldens, bench) and streaming requests flush nothing, so their output is
+  byte-identical; a stop-sequence hit still emits nothing after it; the held
+  tokens' logprob entries now reach a non-streaming reply.
+- **Tests that fail without it:** `util.rs`: a byte-level stream of `"a"` plus
+  the first two bytes of `世` flushes one U+FFFD when told to and nothing
+  otherwise; the SPM equivalent flushes one U+FFFD per byte (ByteFallback's
+  rule; a known count difference from llama.cpp); a complete stream flushes
+  nothing; the existing streaming tests stay. `tests/cpu_backend.rs`
+  (Qwen3-0.6B, cached in CI): one greedy token forced to id 160 (`ä`, the single
+  byte E4) by `logit_bias`, with `with_tail_flush(true)` gives `"\u{FFFD}"` and
+  with `false` gives `""` (confirm first that the first sampled token honours
+  `logit_bias`); seen to fail by landing the flag before any path reads it. An
+  `infr-cli` real-model route test: `/v1/completions` with `max_tokens` 1 and
+  that bias gives `"\u{FFFD}"` non-streamed and `""` streamed. `ci.yml` has two
+  lists of these route tests: the Linux `tests=` list and the non-Linux step
+  that greps for its test count; both gain the test, and the second's count
+  moves.
+- **Coverage gap:** a request with `logit_bias` never takes the MTP path (MTP
+  runs only when nothing adjusts the logits), the Metal speculative path refuses
+  it (`refuse_seam_only_fields`), and the parallel path is the Vulkan multi-slot
+  server, which CI cannot run (no GPU), so no planned test reaches the flush in
+  those three paths; their wiring is checked by review only.
+- **Files:** `util.rs`, `sampling.rs`, `seam/model.rs`, `parallel.rs`,
+  `mtp/mod.rs`, `mtp/backends.rs`, `chat/{vulkan,cpu,metal,diffusion}.rs`,
+  `infr-server/src/lib.rs`, `infr-cli/src/main.rs`, `tests/cpu_backend.rs`,
+  `ci.yml`, the README's server and logprobs sections. `CHANGELOG.md`: `Fixed`,
+  `Breaking` (`GenParams::stream`, the `flush_tail` arguments), `Added`
+  (`RequestCtx::with_tail_flush` / `flushes_tail`).
+- **Open:** one U+FFFD per byte on SPM against llama.cpp's one per sequence
+  (folding a trailing run cannot tell genuine U+FFFD apart); whether `infr run`
+  should flush at the end of a turn; and, surfaced not fixed, that the MTP and
+  Metal speculative paths take no request, so they do not poll its cancel latch
+  either (worth its own entry).
 
 ### B-TOK-GPT4O-CASE — HF's GPT-4o regex against llama.cpp's ASCII approximation (2026-12-07)
 

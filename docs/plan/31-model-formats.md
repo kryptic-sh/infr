@@ -240,7 +240,33 @@ lands.
    scale and zero, so they likely share S5's kernels).
 8. **S7: EXL3** (built ahead of S2c–S6; see the status), against ExLlamaV3,
    reviewing the contributor's fork work (`exl3_dot.comp`, `exl3_hadamard.comp`)
-   rather than starting over.
+   rather than starting over. In sub-slices, each landing on its own:
+   - **S7a, the oracle.** Clone `ref/exllamav3`
+     (https://github.com/turboderp-org/exllamav3, MIT, checked 2026-12-07; add
+     it to the README's Acknowledgments) and run it as the reference on the RX
+     9060 XT box in the order "Decisions owed" gives (Windows ROCm, then WSL or
+     Linux). The output is a script under `ref/` that dumps a small official
+     EXL3 model's last-row logits for a given prompt, as llama.cpp's
+     `llama-debug --save-logits` does for GGUF, and one checked dump.
+   - **S7b, reading the format.** The quantization config in `config.json` and
+     the per-tensor EXL3 layout (the trellis codes, the Hadamard sign vectors,
+     the codebook parameters), parsed strictly on the S1 container: an unknown
+     variant, bit width or codebook is refused at load, never guessed. A new
+     dtype, and a CPU dequantization transcribed from ExLlamaV3's reference
+     code, keeping its MIT notice where it lands, tested on single tensors
+     against values dumped from ExLlamaV3.
+   - **S7c, CPU end to end.** The EXL3 linear on the CPU backend (the Hadamard
+     rotation through `Op::Hadamard`, then the trellis decode and dot), and the
+     S7a model's logits scored against the oracle's dump with
+     `llama_cpp_last_row_against_the_reference`'s method. This is the CPU
+     reference every GPU path is then held to.
+   - **S7d, Vulkan.** Review the contributor's `exl3_dot.comp` and
+     `exl3_hadamard.comp` against S7c, port what holds, and add tolerance rows
+     for the S7a model on every device we have. Kernel shapes are tuning
+     parameters, as for every new kernel.
+   - **S7e, Metal**, held to the same CPU reference.
+   - **S7f, issue #104:** once S7a–S7e have landed, the comment and close "When
+     it is done" describes.
 
 The diffusers directory and the stable-diffusion.cpp layout belong to plan 30.
 They build on S1's container.
@@ -264,5 +290,12 @@ it as done (owner, 2026-12-06).
   2026-12-06), checked with a small official EXL3 model, then WSL or the Linux
   RX 9060 XT box, or it stays source-only (see `docs/plan.md`, "Reference
   implementations").
+- **Where S7's test models come from.** Our sources rule lists the model's own
+  publisher, `ggml-org`, `unsloth`, `lmstudio-community` and `mlx-community`.
+  None of the listed sources publishes EXL3: a Hugging Face search for "exl3" on
+  2026-12-07 found no model from any of them, and 88 from the format's author,
+  `turboderp`. S7a needs the owner to allow one source for them: `turboderp`'s
+  own quants (the format author, safetensors only, no code from the repo run) is
+  the obvious candidate.
 - **Order:** S3 (FP8) is what Qwen3.8's official FP8 releases need, and S5 is
   what the Bonsai Image packs need; both can come before S2's later archs.

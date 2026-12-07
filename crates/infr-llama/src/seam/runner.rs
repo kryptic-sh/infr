@@ -1585,6 +1585,23 @@ pub(crate) fn generate_dense_backend_bound(
                 )
             },
         )?;
+        // `prof.vram`: the device as the context fit left it, before this session's KV cache. On a
+        // fresh load the fit follows the last weight upload and allocates nothing, so this is also
+        // the device right after the weight load. Reached through a weight buffer, as the seam
+        // holds the backend only as `&dyn Backend`; a backend other than single-device Vulkan logs
+        // nothing.
+        if ec.prof.vram {
+            let weights = fresh.as_ref().map(|f| &f.0);
+            let any = weights
+                .or(prebound.map(|p| &p.weights.wbufs))
+                .and_then(|w| w.first());
+            if let Some(buf) = any {
+                infr_vulkan::prof_vram_checkpoint(
+                    buf.as_ref(),
+                    "after the weight load and context fit, before the KV cache",
+                );
+            }
+        }
         // `kv.overflow` (where it can spill): a KV buffer that would take the memory the rest of
         // the run is priced to need after the cache goes to system RAM instead, so no later
         // allocation is refused for want of it — the one figure the spill was priced with

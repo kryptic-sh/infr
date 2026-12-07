@@ -474,7 +474,11 @@ op_shapes = false # vulkan only: itemize labels by shape instead of by kernel
 # split, the per-chunk prefill build/compile/execute split, MTP verify time and
 # diffusion per-step phases. Each section prints only if its pipeline ran.
 stages = false
-vram = false           # live VRAM in use after weight load
+# Live VRAM in use after the session init, and on Vulkan `vram checkpoint`
+# lines (driver budget and usage, device_used, pool blocks, activations) at
+# backend open, the context fit, the session init, the first forward and the end
+# of the run, the last with the peaks over every forward. See docs/config.md.
+vram = false
 diffusion_trace = false
 # out = "/tmp/infr-profile.json"   # ALSO write the exit report as JSON
 # How Metal obtains per-op DEVICE time (it is never free there — its ops batch

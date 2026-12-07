@@ -344,6 +344,25 @@ impl PoolLedger {
         }
     }
 
+    /// The open shared blocks of the memory types `counted` accepts (by type index), as (their
+    /// bytes, the bytes their live chunks hold, alignment padding included). The difference is
+    /// what a live budget counts as used that no sub-allocation holds. `None` once the copy has
+    /// lost track of gpu-allocator's blocks, when its figures no longer say anything.
+    pub(crate) fn open_blocks(&self, counted: impl Fn(usize) -> bool) -> Option<(u64, u64)> {
+        if self.lost {
+            return None;
+        }
+        Some(
+            self.blocks
+                .values()
+                .filter(|b| counted(b.ty))
+                .fold((0, 0), |(size, held), b| {
+                    let chunks: u64 = b.chunks.iter().map(|(&s, &e)| e - s).sum();
+                    (size + b.size, held + chunks)
+                }),
+        )
+    }
+
     /// Every open block as (size, its chunks as (offset, size) in offset order), in no particular
     /// order: gpu-allocator's report spells its blocks the same way.
     #[cfg(test)]
@@ -437,6 +456,11 @@ impl Pool {
             .generate_report()
             .blocks
             .len() as u64
+    }
+
+    /// [`PoolLedger::open_blocks`] at one instant.
+    pub(crate) fn open_blocks(&self, counted: impl Fn(usize) -> bool) -> Option<(u64, u64)> {
+        self.0.lock().unwrap().ledger.open_blocks(counted)
     }
 
     /// `f` over gpu-allocator and the ledger at one instant.
@@ -688,6 +712,36 @@ mod tests {
                 request: MIB
             }
         );
+    }
+
+    /// `open_blocks` sums only the counted types' blocks, and a chunk carries the alignment
+    /// padding before it: gpu-allocator carves a chunk from its free range's start. A lost copy
+    /// reports nothing.
+    #[test]
+    fn open_blocks_counts_the_chosen_types_padded_chunks_until_the_copy_is_lost() {
+        let mut l = ledger();
+        assert_eq!(l.open_blocks(|_| true), Some((0, 0)));
+        l.allocated(1, DL, ALL, 0, 100);
+        // Placed at 256 by its alignment, so its chunk starts at 100, where the free range did.
+        l.allocated(1, DL, ALL, 256, MIB);
+        l.allocated(2, REBAR, 0b100, 0, MIB);
+        assert_eq!(
+            l.open_blocks(|ty| ty == 0),
+            Some((DEVICE_BLOCK, 256 + MIB)),
+            "the plain VRAM type's block alone"
+        );
+        assert_eq!(
+            l.open_blocks(|_| true),
+            Some((DEVICE_BLOCK + HOST_BLOCK, 256 + 2 * MIB))
+        );
+        l.freed(1, 0);
+        assert_eq!(
+            l.open_blocks(|ty| ty == 0),
+            Some((DEVICE_BLOCK, 256 + MIB - 100))
+        );
+        // An allocation on top of a live chunk loses the copy, and its figures with it.
+        l.allocated(1, DL, ALL, 512, MIB);
+        assert_eq!(l.open_blocks(|_| true), None);
     }
 }
 

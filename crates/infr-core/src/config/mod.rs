@@ -686,7 +686,12 @@ cfg_struct! {
         /// time, and diffusion per-step phases. Each section prints only when its pipeline
         /// actually ran, so one switch covers every model class.
         stages: bool = false,
-        /// `INFR_PROF_VRAM`: log live VRAM in use after weight load. Memory hygiene, not timing.
+        /// `INFR_PROF_VRAM`: log live VRAM in use once the session is initialised, and on Vulkan
+        /// a `vram checkpoint` line at backend open, after the weight load and context fit, at
+        /// the session init's end, after the first forward and at the end of the run: the
+        /// driver's budget and usage, the backend's own tally and their difference, the open pool
+        /// blocks and their sub-allocated bytes, and the activation bytes. Every forward is
+        /// sampled too, and the last line gives the peaks. Memory hygiene, not timing.
         vram: bool = false,
         /// `INFR_PROF_DIFFUSION_TRACE`: per-step schedule/entropy trace for diffusion models.
         /// A sampler trace, not a timing measurement — [`stages`](Self::stages) covers the timing.

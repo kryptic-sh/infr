@@ -492,6 +492,48 @@ sliding-window layers and not the global ones) the match fails at 1.693.
    flag, for the extended context Qwen2.5, Qwen3 and SmolLM3 document. Not a
    correctness defect today: both engines run these unscaled by default.
 
+### B-SMALL-HEAP-DEVICE-BLOCK — gpu-allocator's fixed 256 MiB block on a small heap (2026-12-07)
+
+gpu-allocator 0.27 (`crates/infr-vulkan/src/pool.rs`, `DEVICE_BLOCK` and
+`HOST_BLOCK`) builds every allocator with `AllocationSizes::default()`, whatever
+the create info asks: a 256 MiB shared block for a memory type that is not
+host-visible and 64 MiB for one that is. The last block of a type is never
+freed. Measured with `INFR_PROF_VRAM=1 infr bench <gguf> --pg 4096,64 -r 1` (the
+`vram checkpoint` lines' open pool blocks):
+
+- MX550 (`Vulkan1`, 2294 MiB device-local heap, NVIDIA 620.85.02): 320 MiB of
+  open blocks from the session init to the end of the run, with 0.6 to 1.5 MiB
+  (Qwen3-0.6B Q4_K_M) and 1.0 to 2.1 MiB (gemma-3-1b-it Q4_K_M) sub-allocated.
+  About 14% of the heap, held for a few MiB of small buffers.
+- Xe1 (`Vulkan0`, ANV, unified): 384 MiB of open blocks after the first forward,
+  1.5 MiB sub-allocated (Qwen3-0.6B Q4_K_M).
+
+The budget counts the blocks whole, so this is room the context fit cannot use.
+Options:
+
+- **(a) Upgrade gpu-allocator.** 0.28.0 is the latest release
+  (`cargo info gpu-allocator`). Read in its source, from the crates.io `.crate`
+  of 0.28.0 (it ships no changelog): in `src/vulkan/mod.rs`, `Allocator::new`
+  stores `desc.allocation_sizes` where 0.27's stores
+  `AllocationSizes::default()`; in `src/lib.rs`, `AllocationSizes` gains min and
+  max block sizes (`new`, `with_max_device_memblock_size`,
+  `with_max_host_memblock_size`), each clamped to 4 to 256 MiB, and
+  `AllocationSizes::get_memblock_size` doubles the block from the min with the
+  type's open block count, up to the max. A 4 or 8 MiB first block would hold a
+  small model's buffers. 0.28's `Cargo.toml` depends on `ash` 0.38, as this
+  workspace does. The ledger in `pool.rs` mirrors 0.27's rules
+  (`MIRRORED_GPU_ALLOCATOR`, and the GPU tests that hold it against
+  gpu-allocator's report), so it has to learn the growing block size too.
+  Upgrading is ordinary work.
+- **(b) Pool small buffers ourselves, or give them dedicated allocations.** A
+  per-buffer dedicated allocation costs a `VkDeviceMemory` each (against
+  `maxMemoryAllocationCount`) and the driver's own granule. Replacing the
+  allocator is not ordinary work: it is the owner's call.
+
+Not fixed in the slice that measured it (`B-XE1-MX550-BEAT-LLAMA`'s reserves
+work, S1). Not measured: the RX 7900 XTX and Raphael, where the blocks are a far
+smaller share of the heap.
+
 ### B-SYNTHETIC-FIXTURE-HELPERS — the oracle tests' shared helpers still have copies (2026-12-07)
 
 `tests/support/llama_fixture.rs` holds `token_text`, `max_abs_diff` and
@@ -883,6 +925,17 @@ Qwen3-0.6B `Q4_K_M`, `Vulkan1`, release build of `45cc3a80`, `llama.cpp`
      55,102 idle; an even split in `Recorder::wide_grid` is bit-identical and
      took `lin_vocab_out` from 2.37 to 2.2 ms (one profile, measured while the
      host write still dominated). Re-measure after this fix.
+   - **Host-sampling copy.** When the host samples (non-greedy, grammar,
+     logprobs: `!(gpu_argmax || gpu_sample)`), `HostLogits::read()` copies the
+     device row through `copy_buffer` → `one_shot`, a second submit plus fence
+     wait per step on top of the forward. Recording the copy in the forward's
+     own command buffer, as an `Op::Copy` from the device row to a host-bound
+     output (`Recorder::copy`; `graph_decode_refusal` does not refuse it), would
+     remove that round trip. The MX550's host-sampling cell gained only +5%,
+     against +13% for greedy. Not in this item: the RX 7900 XTX `tg128`
+     regression from 8915c110 (−5.3%), which the orchestrator is fixing with a
+     direct-vs-device tuning parameter. Owner: office-infr, after the reserves
+     work.
 3. **Slice 16 — Optimize `attn_partial_mrows.comp` (`Xe1` & `MX550`
    `pp2`/`pp4`/`pp8@depth`, -11% to -49%):**
    - `INFR_PROF_OPS=1` on `Xe1 Q17 pp4@8k` proved `attn_partial_mrows_c256_bda`

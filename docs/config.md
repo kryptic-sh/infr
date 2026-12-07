@@ -1313,11 +1313,42 @@ RAM: sharing memory across drivers is refused.
 | `ops`               | per-op device profiling on EVERY backend — vulkan, metal, cpu                                                           |
 | `op_shapes`         | itemize per-op labels by shape rather than folding a kind into one row (vulkan)                                         |
 | `stages`            | host-side stage timing: throughput, decode setup-vs-execute, prefill build/compile/execute, MTP verify, diffusion steps |
-| `vram`              | log live VRAM in use after weight load                                                                                  |
+| `vram`              | log live VRAM in use after the session init, and Vulkan memory checkpoints (below)                                      |
 | `out`               | ALSO write the exit report as JSON to this path                                                                         |
 | `diffusion_trace`   | per-step schedule/entropy trace for diffusion models                                                                    |
 | `metal_device_time` | `off` / `flush` / `counters` — how Metal obtains per-op device time                                                     |
 | `metal_debug`       | extra Metal profiler output                                                                                             |
+
+`vram` on Vulkan also logs one `vram checkpoint '…' on <device>` line at backend
+open, after the weight load and context fit (logged by the session's cold init
+before it allocates its KV cache; the fit allocates nothing, so this is also the
+device right after the weights), after the session init (the KV cache and step
+buffers allocated, the weight-upload staging freed), after the first forward and
+at the end of the run. Each line gives the heaps the VRAM guard counts
+(device-local on a discrete card, every heap on unified memory), the driver's
+`VK_EXT_memory_budget` budget and usage over them (or says the extension is
+absent), the backend's own `device_used` tally, `usage - device_used`, the open
+gpu-allocator pool blocks and how much of them is sub-allocated (unknown once
+the pool's ledger has lost track), and the live and peak activation bytes.
+`device_used` charges a device-only buffer by its own size, never its pool block
+whole, so `usage - device_used` is the driver's own memory plus everything on
+those heaps the tally leaves out: the free space of the open blocks,
+non-device-only allocations (upload staging, readback), unified-memory spill
+buffers, `kv.overflow` host KV buffers on unified memory and P2P allocations.
+
+Every forward is also sampled once its `execute` returns, which is after its
+last submit has completed: the reading holds everything still allocated then
+(the session's buffers, the pipelines and descriptor pools built so far), and
+misses memory allocated and freed again within the forward. Each sample is a
+`VK_EXT_memory_budget` query and a mutex, so do not time runs with `vram` on.
+The end-of-run line gives the highest driver usage, `device_used` and
+`usage - device_used` that any checkpoint or forward saw, each with the
+checkpoint or forward number where it was reached.
+
+On a tensor-, expert- or pipeline-parallel run each device logs its own lines,
+with two limits: the context-fit line is not logged (the session's buffers wrap
+one buffer per device, which the line does not unwrap), and a device's forward
+number counts the segments of each forward it ran, not forwards.
 
 `ops` prints its process-exit aggregate under `== per-op device report: …`.
 Vulkan decode replays a recording that carries no timestamps, so a decode run

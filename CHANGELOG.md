@@ -229,6 +229,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`prof.vram` (`INFR_PROF_VRAM`) logs memory checkpoints on Vulkan**: one
+  `vram checkpoint '…' on <device>` line at backend open, after the weight load
+  and context fit (before the session's KV cache), after the session init, after
+  the first forward and at the end of the run. Each gives the heaps the VRAM
+  guard counts, the driver's `VK_EXT_memory_budget` budget and usage over them,
+  the backend's own `device_used` tally and the difference, the open
+  gpu-allocator pool blocks and how much of them is sub-allocated, and the live
+  and peak activation bytes. The difference is the driver's own memory plus what
+  the tally leaves out: the free space of open pool blocks, non-device-only
+  allocations, unified-memory spill buffers, `kv.overflow` host KV buffers on
+  unified memory and P2P allocations. Every forward is also sampled after it
+  completes, and the end-of-run line gives the highest driver usage,
+  `device_used` and difference any checkpoint or forward saw, with where. The
+  existing `post-load vram in use` line is unchanged.
+
 - **YaRN rope scaling is applied on `qwen2`, `qwen3` and `qwen3moe`**, as
   llama.cpp applies it, on every backend through the rope's frequency-factor
   input (verified on the CPU against llama.cpp; the Vulkan and Metal checks,

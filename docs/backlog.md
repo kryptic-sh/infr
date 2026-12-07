@@ -5820,7 +5820,14 @@ not fixed:
   `meta_u64` returns `None` for a float or string, and keys such as
   `attention.key_length`, `rope.dimension_count` and `context_length` then take
   their defaults without a word. Only the KV head count readers refuse a wrong
-  type now.
+  type now. Two more sites of the same kind (2026-12-07 GGUF review): DeepSeek
+  V4's `clamp_arr` in `infr-llama/src/config.rs` maps a non-numeric
+  `swiglu_clamp_exp` array to `0.0` for every layer (a GGUF array has one
+  element type), which is `swiglu_clamp`'s disabled state, so the whole model
+  runs unclamped (llama.cpp throws on a wrong element type), and a non-numeric
+  scalar `swiglu_clamp_shexp` silently falls back to the `_exp` values; and
+  `expert_weights_norm` becomes `false` when it is not a bool. The GGUF-level
+  case is B-GGUF-ALIGNMENT-WRONG-TYPE.
 - **LFM3's `head_count_kv` refuses a negative entry as `holds I64(-1)`**
   (`lfm3_layer_kinds`), where the other readers say "must be positive"; it is
   refused either way. Its zeros are layer markers, so "positive" would misstate
@@ -17305,3 +17312,128 @@ only after the reasoning closes. Quality impact inferred, not measured.
   `parse_tool_calls` as the entry points, not `parse_any_tool_calls`.
 
 Verified by reading each site.
+
+## GGUF parser review 2026-12-07
+
+A read-only pass over `crates/infr-gguf`, which reads untrusted files from the
+Hub: header, metadata and tensor-info parsing, the layout and type checks, the
+dequant indexing, the mmap, and (more lightly) `safetensors.rs` and the `hf/`
+directory loader. Earlier passes sampled the offsets (2026-08-30), cleared the
+header bounds (2026-11-08) and fixed the malformed-file panics (B133); since
+then `check_tensor_layout`, the i2_s sizing, PQ2_0, PTQ1_0, Q1_0 and PQ1_0, and
+the whole safetensors and `hf/` loader landed unreviewed. The findings below
+were confirmed by reading the code around each site; llama.cpp comparisons are
+from `ref/llama.cpp/ggml/src/gguf.cpp`. Nothing was built or run.
+
+**Checked and sound (by reading):** every read goes through `Reader::ensure`
+with `checked_add`; string lengths are bounded by the file and invalid UTF-8 is
+an error; array nesting is capped; magic and version are checked; `n_dims` is
+capped at 4; element counts use `checked_mul` and byte counts
+`checked_tensor_nbytes`; a quantised tensor must be whole blocks (the row-width
+gap is B-GGUF-ROW-BLOCK-CHECK); an alignment of 0, not a power of two, or over
+16 MiB is refused and offsets must be multiples of it; `check_tensor_layout`
+requires header order, contiguity, padding and each tensor ending inside the
+file, so tensors cannot overlap each other, the header or the metadata;
+duplicate tensor names are refused, across shards too; shard numbering, totals
+and `split.tensors.count` are cross-checked; the mapped ggml type ids up to 42
+and their block sizes match `ggml.h` and `type_traits` (36 is BitNet's I2_S,
+where upstream's removed IQ4_NL_4_4 sat; several ids in the range are not mapped
+and are refused); IQ grid indexes are masked to their table sizes; F32/F16/BF16
+decodes go through `as_chunks`; no mapped bytes are cast to typed slices
+unchecked; the safetensors header is capped, its data region must be covered
+exactly, sizes are checked against shape and dtype; the `hf/` loader refuses
+path traversal and pickle files; and the per-layer table readers in `infr-llama`
+refuse a short or wrong-typed array, except `clamp_arr` (it refuses a short one
+but maps a wrong-typed one to `0.0`; see the extended bullet).
+
+**Prism block sizes, checked 2026-12-07 by the orchestrator** against
+`ref/llama.cpp-bonsai` at `ba8becb` (`ggml/include/ggml.h`,
+`ggml/src/ggml-common.h`): Q1_0 (41) 128 elements in 18 B, PQ2_0 (142) 128 in 34
+B, PTQ1_0 (143) 128 in 28 B and PQ1_0 (144) 64 in 10 B all match infr-gguf's
+mapping. The fork also defines PQ2_0M (145), which infr does not map; the fork
+marks it KV-only, so a weight file should not carry it, and an unknown type is
+refused.
+
+**Not checked:** `dequant.rs`'s affine `factor_block` arms and its tests;
+`hf/config.rs`, `hf/tests.rs`, most of `hf/tokenizer.rs`, `hf/lfm3.rs` and
+`watch.rs`; `build.rs`, the example and the fixtures.
+
+### B-GGUF-RESERVE-AMPLIFIED — the up-front reservations scale with the file and can abort (2026-12-07)
+
+`Gguf::map_and_parse` reserves `kv_count.min(r.remaining())` map entries and
+`tensor_count.min(r.remaining())` tensor-info tuples, and
+`read_meta_value_at_depth` reserves `count.min(self.remaining())` for an array.
+The clamp caps the count at the bytes left in the file, but each element costs
+far more than one byte in memory (a tensor-info tuple of a `String`, a
+`Vec<usize>`, a `u32` and a `u64`, a map entry, a `MetaValue`; tens of bytes
+each, not measured). So a real 1 GiB GGUF with its `tensor_count` field (bytes 8
+to 16) set to `u64::MAX` reserves tens of GiB before parsing anything. Under
+strict or heuristic overcommit, or on Windows, that allocation fails and the
+process aborts (Rust aborts on allocation failure, it does not return an error);
+under permissive overcommit it succeeds as untouched virtual memory and the
+parse then errors cleanly. The tests `huge_tensor_count_errors_gracefully` and
+`huge_kv_count_errors_gracefully` use a 24-byte file, where the clamp makes the
+reservation tiny. Fix: clamp the tensor and KV reservations to
+`remaining / minimum encoded size` (a tensor info is at least 24 bytes, a KV
+pair at least 13) or a small fixed cap, and the array reservation to a small
+fixed cap only (a `UINT8` element encodes in one byte, so the division does
+nothing there), and let `push` grow; test with a padded file large enough that
+today's reservation would exceed a set limit (a counting allocator in its own
+test binary, as B-HUB-INDEX-PARSE-MEMORY's design uses). Verified by reading the
+clamps and the tests; the element sizes are inferred.
+
+### B-GGUF-META-ARRAY-AMPLIFICATION — a large metadata array costs many times its size (2026-12-07)
+
+`read_meta_value_at_depth` turns every array element into its own `MetaValue`,
+with no cap on elements. llama.cpp stores arrays as raw bytes and refuses more
+than `GGUF_MAX_ARRAY_ELEMENTS` (1 Gi). A file holding a `UINT8` array of 2 Gi
+real bytes (an ordinary model size) parses into a heap many times that, and the
+process is OOM-killed. Real files carry vocabularies of a few hundred thousand
+entries, so a cap well above that and a compact store for numeric arrays both
+fit. The same array also triggers B-GGUF-RESERVE-AMPLIFIED's reservation, so the
+process may abort before it is OOM-killed. Verified by reading the path and
+llama.cpp's cap (which also requires the bytes to be present); the `MetaValue`
+size is inferred.
+
+### B-GGUF-DUPLICATE-KV — a repeated metadata key is accepted, the last one winning (2026-12-07)
+
+`map_and_parse` inserts each key into a `HashMap` without checking it was
+already there; llama.cpp refuses a duplicate key ("duplicate key"), and
+`assemble` already refuses a duplicate tensor name. A file with two
+`general.architecture` entries, or two `general.alignment` entries, loads in
+infr under the last value while llama.cpp refuses it, and a duplicate can hide a
+wrong-typed value (B-GGUF-ALIGNMENT-WRONG-TYPE). Fix: refuse on insert, with a
+test. Verified by reading; there is no duplicate-key check or test in the crate.
+
+### B-GGUF-ALIGNMENT-WRONG-TYPE — a non-integer `general.alignment` silently becomes the default (2026-12-07)
+
+`map_and_parse` reads `general.alignment` with `Metadata::u64`, whose `as_u64`
+returns `None` for a float, string, bool or negative value, so the alignment
+falls back to `DEFAULT_ALIGNMENT` (32). llama.cpp refuses anything but a
+`UINT32`. A file declaring `general.alignment` as `FLOAT32 64.0`, whose header
+ends at a byte that rounds differently at 32 and 64 and whose tensors are
+multiples of 64 bytes, has its data region placed 32 bytes early: every offset
+still passes `check_tensor_layout` (64-padded sizes are 32-padded too) and every
+tensor ends inside the file, so every weight is read shifted, with no error.
+Fix: refuse a present key that is not a non-negative integer, with a test with
+exactly that file. That is looser than llama.cpp, which accepts only `UINT32`:
+the parser folds every unsigned type into `MetaValue::U64` and every signed one
+into `I64`, so matching llama.cpp exactly needs the check at parse time, while
+the type tag is still known. (`Metadata::u64` and `as_u64` live in
+`infr-core/src/loader.rs`.) Verified by reading; the worked offsets are
+constructed, not run. The `infr-llama` sites of the same kind are in the "Other
+model dimensions still fall back silently" bullet.
+
+### B-GGUF-SMALL-NITS — dims and an unnamed type error (2026-12-07)
+
+- **Dims at or above 2^63 are accepted beside a zero dim.** Dims are read as
+  `u64`, and only a product that overflows is refused; a zero dim makes the
+  product 0, so a tensor shaped `[0, 2^63 + 5]` loads with zero bytes and a dim
+  llama.cpp would refuse as negative. Whether a consumer in `infr-llama` sizes
+  anything from such a dim before comparing shapes was not checked.
+- **An unsupported ggml type is reported without its tensor:**
+  `ggml_type_to_dtype` returns `Unsupported("ggml type 43")` (upstream's newer
+  ids, or I8/I16/I64/F64/Q8_1/Q8_K), with no tensor name, unlike every other
+  per-tensor error. A clear refusal, just unnamed.
+
+Verified by reading both sites.

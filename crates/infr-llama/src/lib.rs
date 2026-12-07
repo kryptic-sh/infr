@@ -112,6 +112,11 @@ pub struct GenStats {
     /// it did not run out of budget even when `n_gen` reached it (the EOS token is counted).
     /// Reported by the dense seam runner; `false` from paths that do not track it.
     pub natural_stop: bool,
+    /// A grammar-constrained generation ended because its grammar was not accepting and allowed
+    /// no token, EOS included. The reply is cut off at a state no budget would complete, which is
+    /// neither a stop nor `length`: the grammar cannot be satisfied. `false` from paths that do not
+    /// constrain or do not report it.
+    pub grammar_stuck: bool,
     /// Of `n_gen`, the tokens that came back from chained submits (several decode steps in one
     /// submission, `spec.decode_chain`); the rest took one step each. Reported by the dense seam
     /// runner; 0 from paths that do not chain.

@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_llama::GenStats` has a new public field, `grammar_stuck`**, set when a
+  constrained generation ended on a grammar that was not accepting and allowed
+  no token. Code that builds a `GenStats` field by field needs it; `..Default`
+  covers it.
 - **`serve.api_key` is now `serve.api_keys`, a list.** The single bearer token
   (`[serve] api_key`, `INFR_API_KEY`, `--set serve.api_key=…`) is gone, with no
   alias; `INFR_API_KEYS` takes a comma-separated list, the file a list, and any
@@ -121,6 +125,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A stuck grammar is no longer reported as a normal stop.** A constrained
+  reply whose grammar allowed no token while not accepting ended as
+  `finish_reason: "stop"` with incomplete JSON under `response_format`, and as
+  the generic "did not produce a parseable call" `500` on a forced tool call. It
+  now has its own outcome (`GenStats::grammar_stuck`) and answers `500` in both
+  cases, `json_object` included: a grammar that compiled is not the client's
+  fault, and a schema that accepts nothing is already refused when it compiles
+  (`400 invalid_request_error`). A reply cut by its budget stays
+  `finish_reason: "length"`. These status codes are provisional pending the
+  owner's confirmation.
 - **A short Vulkan context no longer pads its KV cache to 256 rows, which sent a
   prefill's last chunk to f16 attention (since 0.5.0).** Rounding every Vulkan
   cache to the largest attention tile (the 8-23-row flash change) admitted the

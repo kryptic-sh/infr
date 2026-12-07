@@ -5869,6 +5869,7 @@ pub(crate) fn generate_dense_backend_bound(
                 n_cached: 0,
                 ctx_full: false,
                 natural_stop: false,
+                grammar_stuck: false,
                 n_chained: 0,
                 decode_chain_allowed: None,
             },
@@ -6038,6 +6039,7 @@ pub(crate) fn generate_dense_backend_bound(
                 n_cached: 0,
                 ctx_full: false,
                 natural_stop: false,
+                grammar_stuck: false,
                 n_chained: 0,
                 decode_chain_allowed: None,
             },
@@ -6121,6 +6123,8 @@ pub(crate) fn generate_dense_backend_bound(
     // Set where the decode loop ends because the model finished (EOS, or a constrained span
     // completing) rather than on the budget or an abort — see `GenStats::natural_stop`.
     let mut natural_stop = false;
+    // Set by a constrained step that found the grammar stuck — see `GenStats::grammar_stuck`.
+    let mut grammar_stuck = false;
     // `prof.stages` (INFR_PROF_STAGES): split decode per-token wall time into host setup (build
     // graph + compile + bind) vs execute (record + submit + GPU + wait) to guide the
     // record-once-replay decision. Hoisted here, ABOVE the loop — the old read was a `getenv` on
@@ -7094,7 +7098,7 @@ pub(crate) fn generate_dense_backend_bound(
                 .map_err(|e| anyhow!("{e}"))?;
                 decode_t += step_t0.elapsed();
                 if step.is_empty() {
-                    natural_stop = true;
+                    (natural_stop, grammar_stuck) = empty_step_outcome(done);
                     break;
                 }
                 for &t in &step {
@@ -7103,7 +7107,7 @@ pub(crate) fn generate_dense_backend_bound(
                     cur.push(t);
                     decode_n += 1;
                 }
-                if done {
+                if done == crate::grammar::StepEnd::Complete {
                     natural_stop = true;
                     break;
                 }
@@ -7301,10 +7305,23 @@ pub(crate) fn generate_dense_backend_bound(
         // Only the callers that lower `max_new` to the context left know it was lowered.
         ctx_full: false,
         natural_stop,
+        grammar_stuck,
         n_chained: chained_n,
         decode_chain_allowed: chain_allowed,
     };
     Ok((out, stats))
+}
+
+/// How a generation that ended on an EMPTY constrained step ended, as `(natural_stop,
+/// grammar_stuck)` for [`GenStats`]: a legal end is a stop, a dead-end grammar is its own outcome,
+/// and a spent budget is neither, so the caller reads it as a cut (`length`) rather than a stop.
+fn empty_step_outcome(end: crate::grammar::StepEnd) -> (bool, bool) {
+    use crate::grammar::StepEnd;
+    match end {
+        StepEnd::Complete => (true, false),
+        StepEnd::Stuck => (false, true),
+        StepEnd::NoBudget | StepEnd::Open => (false, false),
+    }
 }
 
 /// Whether `c`'s record-once decode plan, built at position 0 with one row, holds every op its
@@ -7353,6 +7370,17 @@ mod tests {
     use crate::seam::TokenEmbd;
     use infr_core::backend::Backend as _;
     use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+
+    /// **An empty constrained step ends the generation as what it was.** A legal end is a stop;
+    /// a grammar with nowhere to go is `grammar_stuck` and not a stop; a spent budget is
+    /// neither, so the server reads it as `length`.
+    #[test]
+    fn an_empty_constrained_step_reports_its_own_outcome() {
+        use crate::grammar::StepEnd;
+        assert_eq!(super::empty_step_outcome(StepEnd::Complete), (true, false));
+        assert_eq!(super::empty_step_outcome(StepEnd::Stuck), (false, true));
+        assert_eq!(super::empty_step_outcome(StepEnd::NoBudget), (false, false));
+    }
 
     thread_local! {
         /// Read by `super::replay_mirror_bypassed`. Per thread, so a test that sets it cannot

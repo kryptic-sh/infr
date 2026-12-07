@@ -2900,7 +2900,8 @@ fn run_prepared(
         // contract: the reply carries the requested call or no call at all, never ordinary text
         // in its place. A call cut off before it was complete (`max_tokens`, a full context, a
         // deadline or a hang-up after prefill) is a `200` with `finish_reason: "length"` and no
-        // call, as for `Plan::Json`; a call the grammar let end early is a server error.
+        // call, as for `Plan::Json`; a grammar that got stuck, or let EOS end the call early, is a
+        // server error.
         Plan::ForcedTool(mut constraint) => {
             let mut body = String::new();
             let gstats = be
@@ -2915,6 +2916,14 @@ fn run_prepared(
                     refusal(&e, Some("tool_choice"))
                         .unwrap_or_else(|| anyhow::anyhow!("forced tool call failed: {e}"))
                 })?;
+            if gstats.grammar_stuck {
+                // The call grammar is ours, built from the tools' schemas: one that allows
+                // nothing before the call is complete is the server's fault, not the client's.
+                return Err(anyhow::anyhow!(
+                    "forced tool call grammar allowed no token after {} generated",
+                    gstats.n_gen
+                ));
+            }
             let Some((name, arguments)) = forced_tool_call(&body) else {
                 // Cut short by the budget, a full context, a deadline or a hang-up: no call
                 // came out, and no partial text goes out in its place. Anything else is the
@@ -2955,6 +2964,14 @@ fn run_prepared(
                     },
                 )
                 .map_err(|e| refusal(&e, Some("response_format")).unwrap_or(e))?;
+            if stats.grammar_stuck {
+                // The grammar compiled, so the request is not at fault: a schema that accepts
+                // nothing is refused when it compiles (a `400`), never as a stuck decode.
+                return Err(anyhow::anyhow!(
+                    "response_format grammar allowed no token after {} generated",
+                    stats.n_gen
+                ));
+            }
             reply.push(&stops.flush(), &mut *on_delta);
             let finish = if reply.finish(on_delta) {
                 infr_server::Finish::ToolCalls
@@ -6987,6 +7004,8 @@ mod tests {
         reply: Vec<&'static str>,
         /// What `generate` reports as `natural_stop`: whether the reply ended on EOS.
         natural_stop: bool,
+        /// What `generate` reports as `grammar_stuck`.
+        grammar_stuck: bool,
         prompts: std::sync::Mutex<Vec<String>>,
     }
 
@@ -7005,6 +7024,7 @@ mod tests {
                 renders: Default::default(),
                 reply: reply.to_vec(),
                 natural_stop: true,
+                grammar_stuck: false,
                 prompts: Default::default(),
             }
         }
@@ -7012,6 +7032,14 @@ mod tests {
         /// The same backend, reporting its reply as cut off (`natural_stop: false`).
         fn cut_off(mut self) -> Self {
             self.natural_stop = false;
+            self
+        }
+
+        /// The same backend, reporting its grammar as stuck (`grammar_stuck: true`), which is no
+        /// stop.
+        fn stuck(mut self) -> Self {
+            self.natural_stop = false;
+            self.grammar_stuck = true;
             self
         }
 
@@ -7059,6 +7087,7 @@ mod tests {
             Ok(infr_llama::GenStats {
                 n_gen: self.reply.len(),
                 natural_stop: self.natural_stop,
+                grammar_stuck: self.grammar_stuck,
                 ..Default::default()
             })
         }
@@ -7130,6 +7159,98 @@ mod tests {
         let err = out.expect_err("an EOS mid-call is the grammar's fault");
         assert!(err.to_string().contains("parseable"), "{err}");
         assert_eq!(deltas, 0);
+    }
+
+    /// A grammar that got stuck is never a normal stop, and never the client's fault: a schema
+    /// that accepts nothing is refused when it compiles. Under a forced tool call and under
+    /// `response_format` alike (with or without tokens out, with or without tools) it is a server
+    /// error, not a `ParamError`, not `length` and not the "parseable call" error of an EOS
+    /// mid-call. A reply cut by its budget stays `length`.
+    #[test]
+    fn a_stuck_grammar_is_a_server_error_never_a_400_or_a_stop() {
+        let tools = weather_tools();
+        let forced = |be: &ScriptBackend| {
+            run_chat(
+                be,
+                &user_hi(),
+                Some(&tools),
+                Some("required"),
+                &infr_server::GenParams::default(),
+                &Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                &mut |_| {},
+            )
+        };
+        let err = forced(&ScriptBackend::new(true, &[r#"{"name": "get_"#]).stuck())
+            .expect_err("a stuck call grammar is an error");
+        assert!(
+            err.downcast_ref::<infr_server::ParamError>().is_none(),
+            "{err}"
+        );
+        assert!(err.to_string().contains("allowed no token"), "{err}");
+
+        let json = |be: &ScriptBackend, tools: Option<&serde_json::Value>| {
+            let mut content = String::new();
+            let out = run_chat(
+                be,
+                &user_hi(),
+                tools,
+                None,
+                &params_with(Some(infr_server::ResponseFormat::JsonObject)),
+                &Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                &mut |d| {
+                    if let infr_engine::Delta::Content(t) = d {
+                        content.push_str(&t)
+                    }
+                },
+            );
+            (out, content)
+        };
+        let stuck_json = [
+            (
+                "a stuck json_object request is a 500, not a 400: no tokens",
+                ScriptBackend::new(true, &[]),
+                None,
+            ),
+            (
+                "json_object, mid-reply",
+                ScriptBackend::new(true, &["{\"a\""]),
+                None,
+            ),
+            (
+                "with a tool-call branch",
+                ScriptBackend::new(true, &[]),
+                Some(&tools),
+            ),
+        ];
+        for (what, be, offered) in stuck_json {
+            let (out, _) = json(&be.stuck(), offered);
+            let err = out.expect_err(what);
+            assert!(
+                err.downcast_ref::<infr_server::ParamError>().is_none(),
+                "{what}: {err}"
+            );
+            assert!(
+                err.to_string().contains("allowed no token"),
+                "{what}: {err}"
+            );
+        }
+
+        // A budget cut is `length`.
+        let params = infr_server::GenParams {
+            max_tokens: Some(1),
+            ..params_with(Some(infr_server::ResponseFormat::JsonObject))
+        };
+        let out = run_chat(
+            &ScriptBackend::new(true, &["{\"a\""]).cut_off(),
+            &user_hi(),
+            None,
+            None,
+            &params,
+            &Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            &mut |_| {},
+        )
+        .expect("a budget cut is not an error");
+        assert_eq!(out.finish, infr_server::Finish::Length);
     }
 
     /// A JSON reply with a `name` field is content while `get_weather` is the only tool offered,

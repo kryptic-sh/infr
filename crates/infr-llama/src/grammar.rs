@@ -287,6 +287,32 @@ impl Constraint {
     }
 }
 
+/// How the constrained span stands after one [`constrained_step`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StepEnd {
+    /// The grammar allows more; step again.
+    Open,
+    /// The grammar is finished: its last token was emitted, or EOS was taken in an accepting
+    /// state. A normal end of the reply.
+    Complete,
+    /// The grammar is not accepting and allows no token, EOS included. The reply is not a
+    /// valid one, and no amount of budget would complete it.
+    Stuck,
+    /// The request's token budget is spent; the grammar has not moved.
+    NoBudget,
+}
+
+impl StepEnd {
+    /// `Complete` when `c` has finished after the tokens just consumed, else `Open`.
+    fn after_tokens(c: &mut Constraint) -> Self {
+        if c.stopped() {
+            Self::Complete
+        } else {
+            Self::Open
+        }
+    }
+}
+
 /// One CONSTRAINED decode step over `logits`: drain llguidance's deterministically-forced tokens
 /// first (no sampling — the intended flow, keeps compute_mask/consume consistent); otherwise mask
 /// the logits and pick a grammar-legal token with validate-before-commit (the healed mask can be a
@@ -312,9 +338,11 @@ impl Constraint {
 /// grammar-legal tokens but never mask one out, and "mask exhausted" still means the grammar
 /// itself allows nothing.
 ///
-/// Returns `(tokens emitted this step, grammar finished)`; an EMPTY step means the constrained
-/// span is done (accepting EOS, mask exhausted, or no budget left). ONE implementation shared by
-/// the bespoke decode loop and both seam decode paths.
+/// Returns `(tokens emitted this step, how the span stands)`. An EMPTY step means the constrained
+/// span is over, and [`StepEnd`] says why: a legal end ([`StepEnd::Complete`]), a grammar that
+/// allows nothing more while not accepting ([`StepEnd::Stuck`]), or no budget left
+/// ([`StepEnd::NoBudget`]). ONE implementation shared by the bespoke decode loop and both seam
+/// decode paths.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn constrained_step(
     c: &mut Constraint,
@@ -324,9 +352,9 @@ pub(crate) fn constrained_step(
     rng: &mut u64,
     budget: usize,
     mut penalties: Option<&mut crate::sampling::Penalties>,
-) -> Result<(Vec<u32>, bool)> {
+) -> Result<(Vec<u32>, StepEnd)> {
     if budget == 0 {
-        return Ok((Vec::new(), false));
+        return Ok((Vec::new(), StepEnd::NoBudget));
     }
     let mut forced = c.forced();
     if !forced.is_empty() {
@@ -337,8 +365,7 @@ pub(crate) fn constrained_step(
                 p.observe(t);
             }
         }
-        let done = c.stopped();
-        return Ok((forced, done));
+        return Ok((forced, StepEnd::after_tokens(c)));
     }
     if let Some(p) = penalties.as_deref() {
         p.apply(logits);
@@ -347,11 +374,13 @@ pub(crate) fn constrained_step(
     loop {
         let cand = crate::sampling::sample_logits(logits, sampler, rng);
         if !logits[cand as usize].is_finite() {
-            return Ok((Vec::new(), true)); // mask exhausted — nothing grammar-legal left
+            // Mask exhausted: nothing grammar-legal is left, and EOS is not either, or the
+            // accepting-EOS arm below would have been taken: the grammar is stuck.
+            return Ok((Vec::new(), StepEnd::Stuck));
         }
         if eos_ids.contains(&cand) {
             if c.accepting()? {
-                return Ok((Vec::new(), true)); // legal end of the constrained span
+                return Ok((Vec::new(), StepEnd::Complete)); // legal end of the constrained span
             }
             logits[cand as usize] = f32::NEG_INFINITY; // EOS not allowed yet
             continue;
@@ -360,8 +389,7 @@ pub(crate) fn constrained_step(
             if let Some(p) = penalties.as_deref_mut() {
                 p.observe(cand);
             }
-            let done = c.stopped();
-            return Ok((vec![cand], done));
+            return Ok((vec![cand], StepEnd::after_tokens(c)));
         }
         logits[cand as usize] = f32::NEG_INFINITY; // superset member — drop + retry
     }
@@ -738,7 +766,7 @@ c: \"a\" | \"b\""
                 )
                 .expect("constrained step");
                 out.extend(step);
-                if done || out.len() >= 4 {
+                if done != StepEnd::Open || out.len() >= 4 {
                     break;
                 }
             }
@@ -803,7 +831,7 @@ c: \"a\" | \"b\""
                 )
                 .expect("constrained step");
                 out.extend(step);
-                if done || out.len() >= 4 {
+                if done != StepEnd::Open || out.len() >= 4 {
                     break;
                 }
             }
@@ -968,7 +996,7 @@ c: \"a\" | \"b\""
                 break;
             }
             out.extend(step);
-            if done {
+            if done != StepEnd::Open {
                 break;
             }
         }
@@ -1099,7 +1127,7 @@ c: \"a\" | \"b\""
             forced[..1],
             "budget 1 must emit exactly the first forced token"
         );
-        assert!(!done);
+        assert_eq!(done, StepEnd::Open);
 
         // The grammar stands exactly where the one emitted token put it: a fresh constraint fed
         // that token forces the same continuation, and the rest of the run is still there.
@@ -1112,7 +1140,76 @@ c: \"a\" | \"b\""
         // An unlimited budget still drains the whole run.
         let (tail, done) = step(&mut c, usize::MAX);
         assert_eq!(tail, rest);
-        assert!(done, "the literal must be complete after its forced run");
+        assert_eq!(
+            done,
+            StepEnd::Complete,
+            "the literal must be complete after its forced run"
+        );
+    }
+
+    /// **A step tells a legal end from a dead end from a spent budget.** Over a grammar of one
+    /// or more `a`s: EOS in an accepting state is [`StepEnd::Complete`]; a row with no finite
+    /// logit left for the grammar to choose from is [`StepEnd::Stuck`] (the grammar is not
+    /// accepting, so nothing ends it); a zero budget is [`StepEnd::NoBudget`] and leaves the
+    /// grammar where it was.
+    #[test]
+    fn a_constrained_step_tells_stuck_from_a_legal_end_and_a_spent_budget() {
+        let tok = byte_tokenizer();
+        let vocab = tok.get_vocab_size(true);
+        let id = |s: &str| tok.token_to_id(s).expect("single-byte token");
+        let (a, b, eos) = (id("a"), id("b"), id("z"));
+        let greedy = crate::sampling::Sampler {
+            temp: 0.0,
+            top_k: 0,
+            top_p: 1.0,
+            min_p: 0.0,
+        };
+        let new_constraint = |lark: &str| {
+            let env = build_tok_env(&tok, vocab, &[eos]).expect("tok env");
+            Constraint::new(env, TopLevelGrammar::from_lark(lark.to_string())).expect("constraint")
+        };
+        let step = |c: &mut Constraint, logits: &mut Vec<f32>, budget: usize| {
+            constrained_step(c, logits, &[eos], greedy, &mut 1, budget, None)
+                .expect("constrained step")
+        };
+        let prefer = |first: u32| {
+            let mut logits = vec![0.0f32; vocab];
+            logits[first as usize] = 1.0;
+            logits
+        };
+
+        // `a+`: one `a` leaves the grammar open and accepting, and EOS then ends it legally.
+        let mut c = new_constraint("start: \"a\"+");
+        let (taken, end) = step(&mut c, &mut prefer(a), usize::MAX);
+        assert_eq!((taken, end), (vec![a], StepEnd::Open));
+        assert!(c.accepting().expect("accepting"));
+        let (taken, end) = step(&mut c, &mut prefer(eos), usize::MAX);
+        assert_eq!((taken, end), (vec![], StepEnd::Complete));
+
+        // Two letters from `a`/`b`, one taken: not accepting. A row with no finite logit leaves
+        // the grammar nothing to pick, so the step is stuck.
+        let mut c = new_constraint("start: (\"a\" | \"b\") (\"a\" | \"b\")");
+        let (taken, end) = step(&mut c, &mut prefer(a), usize::MAX);
+        assert_eq!((taken, end), (vec![a], StepEnd::Open));
+        assert!(
+            !c.accepting().expect("accepting"),
+            "one letter is not a reply"
+        );
+        let mut dead = vec![f32::NEG_INFINITY; vocab];
+        let (taken, end) = step(&mut c, &mut dead, usize::MAX);
+        assert_eq!((taken, end), (vec![], StepEnd::Stuck));
+        // A row whose only finite logit is EOS is stuck too: EOS is not legal until the grammar
+        // accepts.
+        let mut only_eos = vec![f32::NEG_INFINITY; vocab];
+        only_eos[eos as usize] = 1.0;
+        let (taken, end) = step(&mut c, &mut only_eos, usize::MAX);
+        assert_eq!((taken, end), (vec![], StepEnd::Stuck));
+
+        // A spent budget is neither, and the grammar has not moved.
+        let (taken, end) = step(&mut c, &mut prefer(b), 0);
+        assert_eq!((taken, end), (vec![], StepEnd::NoBudget));
+        let (taken, end) = step(&mut c, &mut prefer(b), usize::MAX);
+        assert_eq!((taken, end), (vec![b], StepEnd::Complete));
     }
 
     /// End-to-end: build the TokEnv from a real GGUF tokenizer, build the forced tool-call grammar,

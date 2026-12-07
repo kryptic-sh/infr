@@ -2651,6 +2651,7 @@ impl SeamModel {
             n_cached: 0,
             ctx_full: false,
             natural_stop: false,
+            grammar_stuck: false,
             n_chained: 0,
             decode_chain_allowed: None,
         })

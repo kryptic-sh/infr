@@ -16835,26 +16835,24 @@ consumes "this module"; it uses `split_reasoning` instead. Fix: have history
 take the content `ChatStream` produced, so there is one splitter. Only the REPL
 is affected (the server uses `ChatStream`). Verified by reading.
 
-### B-GRAMMAR-STUCK-REPORTED-AS-STOP — a stuck grammar ends as a normal stop (2026-12-07)
+### B-GRAMMAR-STUCK-LEFTOVERS — what the stuck-grammar outcome left open (2026-12-07)
 
-`constrained_step` in `crates/infr-llama/src/grammar.rs` returns `(empty, true)`
-both when the mask is exhausted with the grammar not accepting and when EOS is
-taken in an accepting state, and the runner (`seam/runner.rs`) sets
-`natural_stop` on any empty step, ignoring `done`; a `budget == 0` step is empty
-too. Under `response_format` a stuck grammar returns 200 with incomplete JSON
-and `finish_reason: "stop"`; on a forced tool it surfaces as the `500` "forced
-tool call did not produce a parseable call" in `run_prepared`'s
-`Plan::ForcedTool` arm. Fix: distinct outcomes for "stuck" (an error: 500 for a
-grammar we built, arguably 400 for a client schema that compiles but accepts
-nothing) and "budget" (`length`). This changes what `natural_stop` means, which
-that arm relies on: it answers `length` for a cut-off call only when
-`finish_reason` says so (`!natural_stop` with the budget spent or a full
-context) or the cancel latch is set, and keeps the `500` for an empty call that
-stopped any other way, which is how a stuck grammar lands today. Once "stuck"
-has its own outcome, that arm should map it to its error and `budget` to
-`length` directly. Whether a stuck state still happens with `NonCanonicalEnv`
-was not run, the same kind of run as B195's open question about `try_accept`
-rejections. Verified by reading.
+A stuck constrained decode now ends with `GenStats::grammar_stuck` and a `500`,
+never a `stop` (`StepEnd` in `grammar.rs`). The status codes are provisional
+until the owner confirms them (put to the owner through the orchestrator). Left:
+
+- **No end-to-end test reaches the runner's stuck path**: it needs a row with no
+  finite grammar-legal logit or a mask candidate `try_accept` keeps rejecting,
+  which neither a real model nor a schema produces (llguidance refuses an
+  unsatisfiable schema at compile time). `empty_step_outcome` and the CLI plans
+  (`ScriptBackend`) are tested; the one-line call between them is checked by
+  review only.
+- **`compute_mask` errors** (`NoExtensionBias…`, seen with a grammar needing a
+  token the vocabulary lacks) reach the client as a generic `500` through
+  `generate`'s error, not as `Stuck`; mapping them would mean matching
+  llguidance's error text.
+- **Whether a stuck state still happens under `NonCanonicalEnv`** was not run
+  (as B195's open question about `try_accept` rejections).
 
 ### B-SERVE-FORCED-TOOL-INSIDE-THINK — a forced call is written inside an open `<think>` (2026-12-07)
 

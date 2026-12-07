@@ -223,6 +223,12 @@ A forced `tool_choice` (`"required"` or a named function) that runs out of
 and no `tool_calls`, so read `finish_reason` before trusting that a call came
 back.
 
+A constrained reply whose grammar gets stuck, allowing no token while not
+accepting, is not a normal stop: a forced tool call and a `response_format`
+reply both answer `500`. A schema that accepts nothing is refused when it
+compiles (`400`), and a reply cut by its budget is `finish_reason: "length"`.
+These status codes are provisional.
+
 A reply that ends inside a multi-byte character, cut off by `max_tokens` after
 the first bytes of one, returns those bytes as U+FFFD when it is not streamed,
 as llama.cpp's server does, and drops them when it is streamed. With `logprobs`,

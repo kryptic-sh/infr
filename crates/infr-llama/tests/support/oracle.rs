@@ -619,3 +619,79 @@ fn a_verify_mismatch_on_an_emulated_entry_fails_the_run() {
         .expect_err("verify let a tampered emulated entry through");
     assert!(format!("{e:#}").contains("verify"), "{e:#}");
 }
+
+/// [`forced::synthetic_llama`] as a qwen3 (the arch that takes run-time YaRN): the keys under
+/// `qwen3.`, and the per-head q/k norms every qwen3 layer carries.
+fn synthetic_qwen3() -> infr_testkit::gguf::SyntheticModel {
+    use infr_testkit::gguf::{Fill, Meta, TensorSpec};
+    let mut m = forced::synthetic_llama(Fill::Rand(0.0));
+    for (k, v) in &mut m.meta {
+        if let Some(rest) = k.strip_prefix("llama.") {
+            *k = format!("qwen3.{rest}");
+        } else if k == "general.architecture" {
+            *v = Meta::Str("qwen3".to_string());
+        }
+    }
+    // The synthetic llama's head width, `NE / N_HEAD`.
+    for l in 0..2 {
+        for n in ["attn_q_norm", "attn_k_norm"] {
+            m.tensors.push(TensorSpec::new(
+                format!("blk.{l}.{n}.weight"),
+                vec![64],
+                Fill::Gain,
+            ));
+        }
+    }
+    m
+}
+
+/// The rope is part of the reference's key: a reference computed under run-time YaRN is never
+/// served to an unscaled run, nor the reverse, and an entry stays valid for the rope that made
+/// it.
+#[test]
+fn reference_cache_keys_on_the_rope_opt_in() {
+    let root = Root::new("rope");
+    let file = TempGguf::write("refcache-rope", &synthetic_qwen3());
+    let (cache, lines) = open(&root, FP, Mode::On);
+    let yarn = infr_core::config::RopeCfg {
+        scaling: infr_core::config::RopeScaling::Yarn,
+        scale: Some(4.0),
+        yarn_orig_ctx: Some(128),
+    };
+    let model_with = |rope| load(file.path(), forced::reference_engine_config(rope));
+    let plain = model_with(infr_core::config::RopeCfg::default());
+    let scaled = model_with(yarn);
+    let prompt: Vec<u32> = (0..12u32).map(|i| (i * 5 + 3) % 64).collect();
+    let q = Query::greedy(&prompt, 4);
+    let lookup = |model: &SeamModel| {
+        Oracle::new(model, Some(&cache)).unwrap().run(&q).unwrap();
+        last(&lines)
+    };
+    assert_eq!(lookup(&plain), "stored");
+    assert_eq!(lookup(&plain), "hit");
+    assert_eq!(lookup(&scaled), "stored", "the YaRN run must not hit");
+    assert_eq!(lookup(&scaled), "hit");
+    assert_eq!(lookup(&plain), "hit", "the default rope's entry is intact");
+}
+
+/// The reference loads under the shipped defaults plus the rope and nothing else: with the
+/// default rope it is exactly `EngineConfig::default()`, and a rope request changes only
+/// `rope`.
+#[test]
+fn the_reference_config_is_the_defaults_plus_the_rope() {
+    let default = EngineConfig::default();
+    let same = forced::reference_engine_config(infr_core::config::RopeCfg::default());
+    assert_eq!(format!("{same:?}"), format!("{default:?}"));
+    let yarn = infr_core::config::RopeCfg {
+        scaling: infr_core::config::RopeScaling::Yarn,
+        scale: Some(4.0),
+        yarn_orig_ctx: None,
+    };
+    let scaled = forced::reference_engine_config(yarn.clone());
+    assert_eq!(scaled.rope, yarn);
+    let back = EngineConfig {
+        rope: infr_core::config::RopeCfg::default(),
+        ..scaled
+    };
+    assert_eq!(format!("{back:?}"), format!("{default:?}"));
+}

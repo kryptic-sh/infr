@@ -80,9 +80,15 @@ fn cached_model(key: &str) -> Option<PathBuf> {
     infr_hub::Store::discover().ok()?.snapshot_file(repo, file)
 }
 
+/// Loads `path` on the CPU, on the environment's `rope.*` settings (`INFR_ROPE_SCALING`,
+/// `INFR_ROPE_SCALE`, `INFR_ROPE_YARN_ORIG_CTX`): the same run-time YaRN a llama.cpp run with
+/// `--rope-scaling yarn --rope-scale N --yarn-orig-ctx M` gets, for an extended-context
+/// comparison. Unset, the file's own rope.
 fn load(path: &std::path::Path, reference: bool) -> SeamModel {
     let mut cfg = EngineConfig::default();
     infr_testkit::honour_env(&mut cfg);
+    let env = infr_core::config::ConfigLayer::env().expect("test environment config");
+    cfg.rope = EngineConfig::load_from_layers(&[env]).rope;
     cfg.kernels.cpu.reference = reference;
     SeamModel::load_with(path, None, std::sync::Arc::new(cfg)).expect("model load")
 }

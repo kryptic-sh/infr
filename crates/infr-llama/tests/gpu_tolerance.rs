@@ -41,6 +41,119 @@ fn forced_run_scores_exactly_the_tail_it_names() {
     forced::self_check_tail_head();
 }
 
+/// The CPU reference's evaluation of `test` against `clean` on the synthetic llama, as a verdict
+/// with no greedy half: what `settle` is given.
+fn synthetic_verdict(
+    clean: &forced::Case,
+    test: &forced::Case,
+) -> infr_llama::tolerance::gate::Verdict {
+    use infr_llama::tolerance::gate;
+    const TABLE: &str = "synthetic-f32";
+    let reference = forced::reference(clean);
+    let runs = gate::runs_for(TABLE).expect("the synthetic model's row");
+    let cmp = gate::Comparison {
+        key: TABLE,
+        table: TABLE,
+        reference: &reference,
+        test,
+        on: infr_llama::seam::ForcedOn::CpuReference,
+        emulated: false,
+    };
+    infr_llama::tolerance::gate::Verdict {
+        forced: gate::evaluate_with(&cmp, &runs, |_, _, _, _| {}, &mut |_| {})
+            .expect("the evaluation ran"),
+        greedy: Default::default(),
+    }
+}
+
+/// What `settle` panics with, `None` when it does not.
+fn settle_panic(verdict: &infr_llama::tolerance::gate::Verdict, gating: bool) -> Option<String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        forced::settle("the model", verdict, gating)
+    }))
+    .err()
+    .map(|p| {
+        p.downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_else(|| "a panic with no message".to_string())
+    })
+}
+
+fn settle_fails(verdict: &infr_llama::tolerance::gate::Verdict, gating: bool) -> bool {
+    settle_panic(verdict, gating).is_some()
+}
+
+/// `settle` is what makes an opt-in YaRN's tolerance runs report-only, and only on the bounds: a
+/// model past its rows fails a gating run and only prints on a report-only one; a model whose
+/// logits are NaN is a fault of the run and fails both.
+#[test]
+fn a_report_only_run_prints_a_bound_failure_and_still_fails_a_harness_fault() {
+    let clean = forced::open_case("synthetic-f32").expect("synthetic model");
+    let scaled = forced::open_case_scaled("synthetic-f32", Some((RED_TENSOR, RED_SCALE)))
+        .expect("synthetic model");
+    let nan = forced::open_case_scaled("synthetic-f32", Some((RED_TENSOR, f32::NAN)))
+        .expect("synthetic model");
+
+    let green = synthetic_verdict(&clean, &clean);
+    assert!(green.failures().is_empty(), "{:?}", green.failures());
+    assert!(!settle_fails(&green, true) && !settle_fails(&green, false));
+
+    // Past its rows, and nothing else wrong: a bound failure only.
+    let over = synthetic_verdict(&clean, &scaled);
+    assert!(
+        !over.bound_failures().is_empty(),
+        "the scaled model met its rows"
+    );
+    assert!(
+        over.harness_failures().is_empty(),
+        "{:?}",
+        over.harness_failures()
+    );
+    assert!(
+        settle_fails(&over, true),
+        "a gating run passed past its rows"
+    );
+    assert!(
+        !settle_fails(&over, false),
+        "a report-only run failed on a bound"
+    );
+
+    // Non-finite logits: scored as a row that cannot be, which is a harness fault, in either mode.
+    let broken = synthetic_verdict(&clean, &nan);
+    assert!(
+        broken.harness_failures().iter().any(|f| f.contains("NaN")),
+        "{:?}",
+        broken.failures()
+    );
+    assert!(
+        broken.bound_failures().is_empty(),
+        "{:?}",
+        broken.bound_failures()
+    );
+    assert!(
+        settle_fails(&broken, true),
+        "a gating run passed NaN logits"
+    );
+    assert!(
+        settle_fails(&broken, false),
+        "a report-only run passed NaN logits"
+    );
+
+    // A run with both a harness fault and a bound failure names both in its one panic, whether
+    // or not the bounds are held.
+    let mut both = over.clone();
+    both.forced.failures.extend(broken.harness_failures());
+    for gating in [true, false] {
+        let why = settle_panic(&both, gating).expect("a harness fault passed");
+        assert!(why.contains("failed in the harness"), "{gating}: {why}");
+        assert!(why.contains("NaN"), "{gating}: {why}");
+        assert!(
+            why.contains(&over.bound_failures()[0]),
+            "gating {gating} hid the bound failures: {why}"
+        );
+    }
+}
+
 /// The deep case's host-memory check refuses a host without the room and admits one with it, on
 /// a discrete device and more so on an integrated one, whose run holds a second copy.
 #[test]

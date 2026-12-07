@@ -130,8 +130,11 @@ The highest-priority work, in this order; everything else below comes after it:
 4. `B-ROPE-SCALING` linear — shipped for gemma3's global layers; what is owed is
    its GPU verification and gemma3 4B against llama.cpp (see the entry's "Owed,
    from the gemma3 linear slice").
-5. `B-ROPE-SCALING` opt-in YaRN — run-time YaRN for the extended context
-   Qwen2.5, Qwen3 and SmolLM3 document.
+5. `B-ROPE-SCALING` opt-in YaRN — shipped for the extended context Qwen2.5,
+   Qwen3 and SmolLM3 document, every KV type and path allowed and its accuracy
+   reported, not gated, by the tolerance harness until plan 23 S7 (owner,
+   2026-12-08, `B-YARN-REPORT-ONLY`); what is owed is the llama.cpp comparison
+   at depth and a CLI flag (see the entry's slice 1).
 6. `B108` — CPU decode attention at depth: the whole KV prefix is converted per
    layer per token on one thread, so every model on the CPU slows with context
    (owner, 2026-12-07: its own line, ahead of EXL3). Profile first.
@@ -330,6 +333,22 @@ projector-path and image-token settings, the README's server section for
 
 #110 was closed with thanks on 2026-12-06 (owner's go), crediting korewaChino
 and Noxyntious and pointing at plan 29; their work is credited where it is used.
+
+### B-YARN-REPORT-ONLY — YaRN's tolerance runs are report-only until plan 23 S7 (owner, 2026-12-08)
+
+Under an opt-in YaRN (`INFR_ROPE_*`) the tolerance gate and the deep gate make
+only the Float and FloatNoCoopmat runs, print every figure (against the f32 and
+the emulated reference; the deep gate has the f32 reference only, its emulated
+run is not made), and do not fail on a bound, the greedy check's token
+comparison included; a harness fault (a run that errors, a non-finite logit, a
+greedy recording or chain failure) still fails (`gate::runs_under_rope`,
+`RopeRuns::gating`, `Verdict::bound_failures` and `harness_failures`,
+`forced::settle`); the Int8 and KvQ8 runs are skipped. Reason: the rows were
+calibrated without YaRN's attention gain, and a float run can sit a little above
+them without a defect (diagnosis in `docs/testing/gpu-tolerance.md`, "Under
+YaRN"). **To do once plan 23 S7 lands:** gate YaRN's float runs against the
+emulated reference, then remove the report-only mode (`RopeRuns::gating`,
+`forced::settle`'s report branch, the `report-only` log lines and this entry).
 
 ### B-ROPE-SCALING — refuse, then apply, every rope scaling our architectures' models declare (owner, 2026-12-06)
 
@@ -550,10 +569,42 @@ sliding-window layers and not the global ones) the match fails at 1.693.
 
 **Slices, in queue order:**
 
-1. **Run-time opt-in YaRN** (llama.cpp's
-   `--rope-scaling yarn --rope-scale N --yarn-orig-ctx`), a config key and CLI
-   flag, for the extended context Qwen2.5, Qwen3 and SmolLM3 document. Not a
-   correctness defect today: both engines run these unscaled by default.
+1. **Run-time opt-in YaRN: shipped (2026-12-08), verification owed.**
+   `rope.scaling = yarn` with `rope.scale` and `rope.yarn_orig_ctx`
+   (`INFR_ROPE_SCALING`, `INFR_ROPE_SCALE`, `INFR_ROPE_YARN_ORIG_CTX`;
+   `docs/config.md`, `[rope]`) is llama.cpp's
+   `--rope-scaling yarn --rope-scale N --yarn-orig-ctx M` for qwen2, qwen3,
+   qwen3moe and smollm3. `Config::from_gguf_with_rope` sets the fields
+   `Yarn::declared` feeds, so the divisors and the score gain are the one
+   existing path's; on smollm3 the gain is per layer
+   (`Config::yarn_score_gain_for`: 1 on a NoPE layer). Resolution follows
+   `llama-context.cpp`: the original context is the request's, else the file's
+   `rope.scaling.original_context_length`, else the trained context, and
+   `ext_factor` and the corners come from the file's keys as for a declared YaRN
+   (1, 32 and 1 when absent; `rope.scaling.attn_factor` cannot reach it, since a
+   file that sets it without declaring YaRN is refused at load). The draft model
+   of a speculative run loads under the same keys. A file already declaring YaRN
+   or carrying `rope_freqs.weight`, a narrow rope and any other arch are
+   refused. **Policy (option (d), owner, 2026-12-08):** every KV type and path
+   is allowed, as in llama.cpp, with no auto-disabling and no refusal. The score
+   gain (mscale², 1.30x at scale 4) amplifies infr's quantized paths' error, so
+   the tolerance harness makes only its Float and FloatNoCoopmat runs under
+   `INFR_ROPE_*`, report-only until plan 23 S7 (`gate::runs_under_rope`;
+   `B-YARN-REPORT-ONLY`; `docs/testing/gpu-tolerance.md`, "Under YaRN"). With
+   q8_0 KV the two engines are of the same order of magnitude, with or without
+   YaRN (llama.cpp's prefill error grows under YaRN, its decode error does not),
+   and infr's float path is far tighter than llama.cpp's default (figures in
+   `docs/config.md`, `[rope]`). Checked on the CPU: the synthetic qwen3 with no
+   scaling plus the opt-in has bit-identical logits to the same file declaring
+   the YaRN (`run_time_yarn_is_bit_identical_to_the_file_declaring_it`). Owed:
+   - the comparison with llama.cpp at an extended context on the CPU and on
+     Vulkan (`cpu_act_quant`'s `llama_cpp_last_row_against_the_reference` takes
+     the `INFR_ROPE_*` variables), for qwen3 and for smollm3, whose per-layer
+     gain has been checked against `smollm3.cpp` and `get_rope_params` by
+     reading only;
+   - a dedicated `--rope-scaling` / `--rope-scale` / `--yarn-orig-ctx` CLI flag,
+     deferred because `crates/infr-cli/src/main.rs` is held by another session;
+     `--set rope.…` covers it meanwhile.
 
 ### B-TOL-QWEN3-UB32-XTX — `gpu_seam_tolerance_qwen3` misses one prefill KL bound on the RX 7900 XTX (2026-12-07)
 
@@ -14996,12 +15047,15 @@ Linux machine as well as on the Windows box.
     is the gate's. Windows has not run it.
   - **The reference is loaded under the shipped defaults**, apart from the
     configuration under test, so a setting that changes the CPU reference's
-    arithmetic (a KV format) shows as a distance. Each run reports the settings
-    its own edit wrote over (`gate::overridden`), but a setting given at its
-    default value is not listed (the resolved configuration does not say which
-    layer set a value), and nothing lists the settings that differ from the
-    defaults and were left alone; `tune_hash` and `infr tune show` are how to
-    see the tuning.
+    arithmetic (a KV format, or a run-time YaRN under `rope.*`) shows as a
+    distance. The `gpu_seam_tolerance_*` tests differ in the rope alone: their
+    reference loads under the environment's `INFR_ROPE_*` settings
+    (`forced::reference_case`, `docs/testing/gpu-tolerance.md`, "The reference
+    cache"), the command's does not. Each run reports the settings its own edit
+    wrote over (`gate::overridden`), but a setting given at its default value is
+    not listed (the resolved configuration does not say which layer set a
+    value), and nothing lists the settings that differ from the defaults and
+    were left alone; `tune_hash` and `infr tune show` are how to see the tuning.
   - **Rows are found by file name only, and a quant selector of an uncached
     repository is downloaded before it can be refused** (B234).
 - **Tests still to convert, each needing a row first** (the record in

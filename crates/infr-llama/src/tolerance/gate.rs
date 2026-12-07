@@ -603,6 +603,51 @@ pub fn runs_for(table: &str) -> Option<Vec<(&'static str, PathClass)>> {
     Some(runs)
 }
 
+/// The classes that still run under an opt-in YaRN: float compute on a float KV cache. YaRN's
+/// attention gain amplifies the error of the quantized paths (int8 activations in
+/// [`PathClass::Int8`], the q8 KV cache in [`PathClass::KvQ8`]) past rows calibrated without it,
+/// so running those would score a calibration mismatch, not a defect. A class added later is left
+/// out until someone decides it belongs here. The classes that do run are reported, not gated
+/// ([`RopeRuns::gating`]).
+const KEPT_UNDER_YARN: [PathClass; 2] = [Float, FloatNoCoopmat];
+
+/// Which of a model's runs the gate makes under a rope, and whether they are held to the rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RopeRuns<'a> {
+    /// The runs to make.
+    pub runs: Vec<(&'a str, PathClass)>,
+    /// The names of the runs left out, each to be reported as skipped.
+    pub skipped: Vec<&'a str>,
+    /// Whether a bound a run crosses ([`Verdict::bound_failures`]) fails the check. `false` under
+    /// an opt-in YaRN: the rows were calibrated without its gain, so the figures are printed and
+    /// no bound fails, until plan 23 S7 gates the GPU against the emulated reference
+    /// (`docs/testing/gpu-tolerance.md`, "Under YaRN"). A harness fault ([`Verdict::harness_failures`])
+    /// fails either way.
+    pub gating: bool,
+}
+
+/// The runs of `runs` the gate makes under `rope`. With the file's own rope every run stays and
+/// is held to its rows. Under an opt-in YaRN only the classes of `KEPT_UNDER_YARN` stay, the
+/// rest are named in [`RopeRuns::skipped`], and the ones that stay are report-only.
+pub fn runs_under_rope<'a>(
+    runs: &[(&'a str, PathClass)],
+    rope: &infr_core::config::RopeCfg,
+) -> RopeRuns<'a> {
+    if rope.scaling == infr_core::config::RopeScaling::File {
+        return RopeRuns {
+            runs: runs.to_vec(),
+            skipped: Vec::new(),
+            gating: true,
+        };
+    }
+    let (kept, left): (Vec<_>, Vec<_>) = runs.iter().partition(|r| KEPT_UNDER_YARN.contains(&r.1));
+    RopeRuns {
+        runs: kept,
+        skipped: left.into_iter().map(|r| r.0).collect(),
+        gating: false,
+    }
+}
+
 /// Whether the run named `run` got the KV context it asks for: `granted`, what
 /// [`SeamModel::forced_ctx_vulkan`] reads, against `need`, [`crate::seam::forced_want_ctx`].
 /// `Err` says which run, what it asks for and what it got. A deep case skips with it before
@@ -1034,12 +1079,18 @@ impl RunOutcome {
     }
 }
 
-/// What [`evaluate_with`] found: per run what was measured, and every limit that was crossed,
+/// What [`evaluate_with`] found: per run what was measured, and everything that failed,
 /// described. The evaluation passes when `failures` is empty.
 #[derive(Clone, Debug, Default)]
 pub struct Evaluation {
     pub runs: Vec<RunOutcome>,
+    /// Everything that failed: the crossed limits of [`Evaluation::bound_failures`] and the
+    /// harness faults (a row that could not be scored, a non-finite logit, a check that would be
+    /// vacuous, a table row that does not fit the run).
     pub failures: Vec<String>,
+    /// The part of `failures` that is a model's row compared with a bound: a metric past its
+    /// limit, or an expert selection off the reference's. Nothing else is in it.
+    pub bound_failures: Vec<String>,
     /// What the evaluation could not exercise on this model or device, described: a pass says
     /// nothing about these.
     pub not_exercised: Vec<String>,
@@ -1094,6 +1145,7 @@ pub fn evaluate_with(
         emulated,
     } = *cmp;
     let mut failures = Vec::new();
+    let mut bound_failures = Vec::new();
     let mut not_exercised = Vec::new();
     let mut outcomes = Vec::with_capacity(runs.len());
     // Per run: an Int8-class run that went without the packed int8 dot on some prompt.
@@ -1156,7 +1208,9 @@ pub fn evaluate_with(
                         rs.report()
                     )));
                     for v in rs.violations() {
-                        failures.push(format!("{name} prompt {pi} routing: {v}"));
+                        let f = format!("{name} prompt {pi} routing: {v}");
+                        bound_failures.push(f.clone());
+                        failures.push(f);
                     }
                     match &mut outcomes[ri].routing {
                         Some(m) => m.merge(&rs),
@@ -1201,7 +1255,9 @@ pub fn evaluate_with(
                     &entry.steady
                 };
                 for v in tol.violations(ps) {
-                    failures.push(format!("{name} prompt {pi} {phase}: {v}"));
+                    let f = format!("{name} prompt {pi} {phase}: {v}");
+                    bound_failures.push(f.clone());
+                    failures.push(f);
                 }
             }
             if emulated {
@@ -1267,6 +1323,7 @@ pub fn evaluate_with(
     Ok(Evaluation {
         runs: outcomes,
         failures,
+        bound_failures,
         not_exercised,
     })
 }
@@ -1358,6 +1415,31 @@ impl Verdict {
         let mut f = self.forced.failures.clone();
         f.extend(self.greedy.failures.iter().cloned());
         f
+    }
+
+    /// The part of [`Verdict::failures`] that is a comparison with a bound: a metric of a run
+    /// past its row's limit, an expert selection off the reference's, a greedy token off the
+    /// reference's. These are the only failures a run whose rows do not apply (an opt-in YaRN,
+    /// [`RopeRuns::gating`]) may print instead of fail.
+    pub fn bound_failures(&self) -> Vec<String> {
+        let mut f = self.forced.bound_failures.clone();
+        f.extend(self.greedy.bound_failures.iter().cloned());
+        f
+    }
+
+    /// The rest of [`Verdict::failures`]: faults of the harness or of the run, which fail
+    /// whatever rows apply. A row that could not be scored (a NaN or infinite logit in the run or
+    /// in the reference, shapes that differ), a reference with no batched prefill, a check that
+    /// would be vacuous, a table row that does not fit the run, and the greedy check's own
+    /// consistency (recordings, chained against replayed decode).
+    pub fn harness_failures(&self) -> Vec<String> {
+        let mut rest = self.failures();
+        for b in self.bound_failures() {
+            if let Some(at) = rest.iter().position(|f| *f == b) {
+                rest.remove(at);
+            }
+        }
+        rest
     }
 
     /// What neither half could exercise on this model and device, described. A pass says
@@ -1520,6 +1602,60 @@ mod tests {
             }
         }
         assert_eq!(runs_for("not-in-the-table.gguf"), None);
+    }
+
+    /// Under an opt-in YaRN the float runs are made but not gated and the others are named as
+    /// skipped; with the file's own rope every run is made and gated, for every model's list,
+    /// short prompts and deep.
+    #[test]
+    fn under_yarn_the_float_runs_are_reported_and_the_rest_skipped() {
+        use infr_core::config::{RopeCfg, RopeScaling};
+        let yarn = RopeCfg {
+            scaling: RopeScaling::Yarn,
+            scale: Some(4.0),
+            ..RopeCfg::default()
+        };
+        let mut seen = Vec::new();
+        let lists = TABLE
+            .iter()
+            .map(|e| (e.model, runs_for(e.model)))
+            .chain(DEEP_TABLE.iter().map(|e| (e.model, deep_runs_for(e.model))))
+            .filter_map(|(model, runs)| runs.map(|r| (model, r)));
+        let mut n_lists = 0;
+        for (model, runs) in lists {
+            n_lists += 1;
+            let plain = runs_under_rope(&runs, &RopeCfg::default());
+            assert_eq!(plain.runs, runs, "{model}: the file's rope keeps every run");
+            assert!(plain.skipped.is_empty());
+            assert!(plain.gating, "{model}: the file's rope gates its runs");
+            let RopeRuns {
+                runs: kept,
+                skipped: left,
+                gating,
+            } = runs_under_rope(&runs, &yarn);
+            assert!(!gating, "{model}: YaRN runs are report-only");
+            assert!(!kept.is_empty(), "{model}: YaRN leaves no run: {runs:?}");
+            assert!(
+                kept.iter()
+                    .all(|r| matches!(r.1, PathClass::Float | PathClass::FloatNoCoopmat)),
+                "{model}: YaRN keeps float compute on a float KV cache only: {kept:?}"
+            );
+            assert_eq!(kept.len() + left.len(), runs.len());
+            for (name, class) in &runs {
+                let dropped = matches!(class, PathClass::Int8 | PathClass::KvQ8);
+                assert_eq!(left.contains(name), dropped, "{model}: {name} ({class:?})");
+                seen.push(*class);
+            }
+        }
+        assert!(n_lists > 0, "no run list was checked");
+        for class in [
+            PathClass::Float,
+            PathClass::FloatNoCoopmat,
+            PathClass::Int8,
+            PathClass::KvQ8,
+        ] {
+            assert!(seen.contains(&class), "no model has a {class:?} run");
+        }
     }
 
     /// A run fits a granted context at least as long as the one it asks for, and is refused,

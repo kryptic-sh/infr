@@ -452,6 +452,13 @@ every run whose report it accepted, refusing two (Qwen3-0.6B `gpu-ub32` and
 the short last chunk of a 32-row prefill) (`docs/backlog.md`,
 B-EMULATION-S3B-GAPS, has its figures).
 
+The GPU's distance from the f32 reference and its distance from the emulated
+reference normally differ by a factor of one to three, in either direction (one
+run sat at KL 6.8e-6 from the f32 reference and 3.2e-6 from the emulated one,
+another at 1.05e-1 and 2.6e-1), and a gap of that size is not a defect signal:
+the emulation models the declared precision only, not the order of a sum, nor
+the GPU's `exp` and `sin`/`cos`, so what those leave out stays in the distance.
+
 **Attention** (plan 23 S3c2, `infr_cpu::attn_emu`). Q is rounded to f16 where
 the declaration says so (every kernel but MLA's). K and V are rounded to f16
 when the kernel reads them `F16Inline`, or from an f16 scratch the op itself
@@ -2128,7 +2135,16 @@ dtype in the second. The reads of `infr-vulkan` that remain are in the backlog.
 A build with no fingerprint (no sibling sources) refuses to open the cache. The
 reference case is the model file loaded again under the shipped defaults
 (`forced::reference_case`), as `infr tune check` loads its own, so the key does
-not split by device or mode.
+not split by device or mode. The one setting that reaches it is the rope: a run
+with `INFR_ROPE_SCALING`, `INFR_ROPE_SCALE` and `INFR_ROPE_YARN_ORIG_CTX` loads
+the model under test and the reference with the same `rope.*` settings (it is
+model math, not GPU configuration; `forced::env_rope`), so a run-time YaRN
+(`docs/config.md`, `[rope]`) is scored against a reference with the same YaRN.
+The `rope.*` paths are among the engine configuration paths of the key, so a
+scaled reference is never served to an unscaled run, nor the reverse; with the
+variables unset the load is the shipped defaults, as before (the key's text now
+names the `rope.*` paths at their defaults, so the entries stored before this
+change miss once).
 
 **When it cannot open.** A cache directory that is read-only or full, or a
 cleanup lock that cannot be made, does not fail the gate: one line,
@@ -2165,6 +2181,104 @@ is `Reference::new`), the `cpu_act_quant` tests, the CPU goldens, the int8
 prefill accuracy test, `measure_gpu_tolerance` — and every test that calls
 `gate::forced_reference` directly. `infr tune check` stays uncached; it logs the
 same three timing lines.
+
+## Under YaRN
+
+**Report only until plan 23 S7** (owner, 2026-12-08). With
+`INFR_ROPE_SCALING=yarn` (and `INFR_ROPE_SCALE`, `INFR_ROPE_YARN_ORIG_CTX`;
+`docs/config.md`, `[rope]`) the gate and the deep gate make the runs of float
+compute on a float KV cache only (`gate::runs_under_rope`): the Float class
+(`gpu-float`, `gpu-float-ub32`, `gpu-float-static`) and the FloatNoCoopmat class
+(`gpu-float-nocoopmat*`). Those runs are scored and every figure is printed, but
+their bounds are not held. The gate prints each figure against the f32 reference
+and against the emulated reference (the report lines above); the deep gate
+prints the f32 reference only, with its `NotEmulated` line, since a deep case's
+emulated run is not made. Only the comparisons with a bound are report-only
+(`Verdict::bound_failures`): a metric past its row's limit (KL worst and mean,
+top-k cosine, logit deviation, rank, top-1 agreement), an expert selection off
+the reference's, and the greedy check's token comparison against the reference.
+Each is printed as a `report-only: ... under YaRN would fail` line instead of
+failing, and one `report-only:` line, printed after the `skip:` lines, says so.
+The harness checks still fail (`Verdict::harness_failures`): a run that errors
+or did not execute, a reference that could not be computed, a non-finite logit
+in the run or in the reference (a row that cannot be scored), a reference with
+no batched prefill, a vacuous check, and a greedy recording or chain failure, so
+a YaRN path that crashes or emits NaN does not pass. Every other run is skipped,
+one `skip:` line each: the Int8 runs (`gpu`, `gpu-ub32`, on a quantized model)
+and the KV-Q8 run (`gpu-kv-q8-float`). The bounds and the table are unchanged,
+and without the variables every run is held as before. `measure_gpu_tolerance`
+gates nothing and keeps printing every configuration. Plan 23 S7 gates the GPU
+against the emulated reference, which models the gain's precision cost where the
+rows cannot; YaRN's float runs are gated there and the report-only mode is
+removed then (`docs/backlog.md`, B-YARN-REPORT-ONLY).
+
+The quantized runs are skipped because YaRN folds an attention gain into the
+score, and the gain amplifies the error of the quantized paths past rows
+calibrated without it. Measured on qwen3-0.6b (Q4_K_M), YaRN scale 4 with
+original context 1024, on the RX 9060 XT (`Vulkan0`, AMD Windows driver
+26.11.2): the Int8 decode row reached KL 1.05e-1 against a bound of 4.5e-2, and
+the KV-Q8 decode row 4.08e-2 against 3.9e-2, while with the gain forced to 1 the
+same runs pass. llama.cpp's q8_0 KV cache lands in the same order of magnitude
+as infr's with or without YaRN (`docs/config.md`, `[rope]`), so this is
+arithmetic and not a defect.
+
+**Why the float runs are reported, not gated.** The float rows were calibrated
+without the gain, and a float run under YaRN can sit a little above them without
+a defect. Diagnosis on qwen3-0.6b Q4_K_M, RX 9060 XT (`Vulkan0`, AMD Windows
+driver 26.11.2), reference cache off, from a frozen tree taken before the commit
+(the exact-commit table is below):
+
+- `gpu-float`, prompt 2, decode mean KL at scale 4 (original context 1024):
+  7.3921e-6, against the row's 7.3e-6. Six reruns were bit-identical, so this is
+  not noise. At scale 2 it is 3.2160e-6, and with the file's rope (gain 1)
+  1.4946e-6.
+- The mean logit deviation grows modestly in both phases: on prompt 2, prefill
+  1.19x and decode 1.35x at scale 4 against gain 1.
+- Decode's KL at scale 4 is a few spike positions: position 198 at 6.2e-5, then
+  197, 192, 184, 180 and 200; those six carry most of the mean over the 32
+  steps. Prefill has spikes of the same size, but averaged over 177 rows.
+- Against the emulated reference the decode mean KL grows 1.56x from gain 1 to
+  scale 4, about gain squared (1.68), and the worst value does not grow at all;
+  against the f32 reference it grows 4.95x.
+- Decode takes the YaRN-divisor rope builds (`qk_norm_rope_dyn_ff`), the same
+  angles as prefill's `qk_norm_rope_ff`.
+
+The reading: no defect. The growth against the f32 reference is the f16
+precision the emulation already models, landing on a few sharp positions.
+
+Exact-commit figures, `gpu-float` on prompt 2 (180 tokens), KL mean / worst and
+the mean logit deviation, against each reference. Measured on commit `ee0732a1`
+(the slice commit before its rebase onto `main`, which touched no math), built
+from a `git archive` export, on the RX 9060 XT (`Vulkan0`, AMD Windows driver
+26.11.2) with qwen3-0.6b Q4_K_M and `INFR_TOL_REFCACHE=off`, by
+`measure_gpu_tolerance` (`INFR_TOL_ONLY=gpu-float`, `INFR_TOL_PROMPTS=2`) and
+the `gpu_seam_tolerance_qwen3` "distance from the GPU" lines, and equal to the
+frozen tree's figures above bit for bit; YaRN is scale 4 with original context
+1024, gain 1 is the file's own rope. The row's bound is 7.3e-6 (Qwen3-0.6B
+Float, steady mean).
+
+| Phase   | Rope    | Against the f32 reference                  | Against the emulated reference             |
+| ------- | ------- | ------------------------------------------ | ------------------------------------------ |
+| prefill | gain 1  | 3.6731e-6 / 3.8720e-5, deviation 4.5591e-4 | 2.6354e-6 / 1.4670e-5, deviation 3.9892e-4 |
+| prefill | YaRN s4 | 4.4193e-6 / 3.1511e-5, deviation 5.4122e-4 | 2.8737e-6 / 1.4515e-5, deviation 4.4872e-4 |
+| decode  | gain 1  | 1.4946e-6 / 7.9840e-6, deviation 3.7521e-4 | 2.7264e-6 / 2.9218e-5, deviation 3.6430e-4 |
+| decode  | YaRN s4 | 7.3921e-6 / 6.2125e-5, deviation 5.0715e-4 | 4.2559e-6 / 2.6206e-5, deviation 4.2950e-4 |
+
+Mean KL, scale 4 over gain 1: decode 4.95x against the f32 reference and 1.56x
+against the emulated one (gain squared, (1 + 0.1 ln 4)^4, is about 1.68);
+prefill 1.20x and 1.09x.
+
+**Run it on one supported model's gate test.** `env_cfg()` applies the
+environment's rope to every model the shared test support loads, so a run with
+`INFR_ROPE_*` set over the whole suite would have the synthetic models and the
+other families refused at load (YaRN is for qwen2, qwen3, qwen3moe and smollm3).
+Name the gate test of a supported model:
+
+```text
+INFR_ROPE_SCALING=yarn INFR_ROPE_SCALE=4 INFR_ROPE_YARN_ORIG_CTX=1024 INFR_DEV=Vulkan0 \
+  cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored all \
+  --test-threads 1 --no-capture -E 'test(=gpu_seam_tolerance_qwen3)'
+```
 
 ## At depth
 
@@ -2343,10 +2457,13 @@ resolves: the tuning table's rows for the device, the tuning file, `INFR_TUNE`,
 `--set` and a config file all apply, in every run, since each gate configuration
 is an edit on top of that configuration. The CPU reference is not: it is loaded
 under the shipped defaults, so a setting that would change the reference's own
-arithmetic (a KV format) cannot move it along with the device. Such a setting
-then shows as a distance, which is the honest answer: the rows are of the
-shipped KV format. The prompts are tokenized with the GGUF's own vocabulary, as
-in the tests, never a `tokenizer.json` beside the file.
+arithmetic (a KV format, or a run-time YaRN under `rope.*`) cannot move it along
+with the device. Such a setting then shows as a distance, which is the honest
+answer: the rows are of the shipped KV format and the file's own rope. (The
+`gpu_seam_tolerance_*` tests differ in the rope alone: they load their reference
+under the environment's `INFR_ROPE_*` settings, see "The reference cache".) The
+prompts are tokenized with the GGUF's own vocabulary, as in the tests, never a
+`tokenizer.json` beside the file.
 
 **A configuration's edit writes over the settings it is about**: the int8 kernel
 switches in the `gpu-float*` runs, the prefill chunk height in the `*-ub32`

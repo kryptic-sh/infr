@@ -1366,6 +1366,9 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_GPU_WAIT_TIMEOUT_MS",
         "INFR_LAYER_MAJOR",
         "INFR_PULL_JOBS",
+        "INFR_ROPE_SCALING",
+        "INFR_ROPE_SCALE",
+        "INFR_ROPE_YARN_ORIG_CTX",
         "INFR_PAGER_TRACE",
         "INFR_TUNE",
         "INFR_TUNE_DISABLE",
@@ -2036,4 +2039,119 @@ fn sampling_range_boundaries_load() {
     let cfg = Config::resolve(&[file_layer("[sampling]\ntemp = 0.0\ntop_p = 1.0\n")]).unwrap();
     assert_eq!((cfg.sampling.temp, cfg.sampling.top_p), (0.0, 1.0));
     assert_eq!(Config::resolve(&[]).unwrap(), Config::default());
+}
+
+// ── rope ─────────────────────────────────────────────────────────────────────
+
+/// The default leaves every model as its file declares it, and the three keys parse from the
+/// environment, a file and `--set`.
+#[test]
+fn rope_keys_parse_and_default_to_the_files_own_scaling() {
+    use super::RopeScaling;
+    let d = Config::default();
+    assert_eq!(d.rope.scaling, RopeScaling::File);
+    assert_eq!((d.rope.scale, d.rope.yarn_orig_ctx), (None, None));
+    assert_eq!(d.rope.yarn_opt_in(), Ok(None));
+
+    let from_env = Config::load_from_layers(&[env_layer(&[
+        ("INFR_ROPE_SCALING", "yarn"),
+        ("INFR_ROPE_SCALE", "4"),
+        ("INFR_ROPE_YARN_ORIG_CTX", "32768"),
+    ])]);
+    assert_eq!(from_env.rope.scaling, RopeScaling::Yarn);
+    assert_eq!(from_env.rope.scale, Some(4.0));
+    assert_eq!(from_env.rope.yarn_orig_ctx, Some(32768));
+
+    let from_file = Config::load_from_layers(&[file_layer(
+        "[rope]\nscaling = \"yarn\"\nscale = 2.5\nyarn_orig_ctx = 8192\n",
+    )]);
+    assert_eq!(
+        (
+            from_file.rope.scaling,
+            from_file.rope.scale,
+            from_file.rope.yarn_orig_ctx
+        ),
+        (RopeScaling::Yarn, Some(2.5), Some(8192))
+    );
+
+    let from_set = Config::load_from_layers(&[cli_layer(&[
+        "rope.scaling=yarn",
+        "rope.scale=4",
+        "rope.yarn_orig_ctx=none",
+    ])]);
+    assert_eq!(from_set.rope.scale, Some(4.0));
+    assert_eq!(from_set.rope.yarn_orig_ctx, None);
+}
+
+/// A bad rope value in the environment, or an unknown scaling name anywhere, is refused rather
+/// than leaving the file's rope in place.
+#[test]
+fn a_bad_rope_value_is_refused() {
+    assert!(try_env_layer(&[("INFR_ROPE_SCALING", "linear")]).is_err());
+    assert!(try_env_layer(&[("INFR_ROPE_SCALE", "four")]).is_err());
+    assert!(try_env_layer(&[("INFR_ROPE_YARN_ORIG_CTX", "-1")]).is_err());
+    let err =
+        file::parse_str("[rope]\nscaling = \"banana\"\n", Path::new("infr.toml")).unwrap_err();
+    assert!(
+        matches!(&err, ConfigError::Value { path, .. } if path == "rope.scaling"),
+        "{err:?}"
+    );
+}
+
+/// What `yarn_opt_in` resolves, and refuses, each error naming its key.
+#[test]
+fn the_yarn_opt_in_resolves_or_names_the_key_it_refuses() {
+    use super::YarnOptIn;
+    let rope = |pairs: &[(&str, &str)]| Config::load_from_layers(&[env_layer(pairs)]).rope;
+    let yarn = [("INFR_ROPE_SCALING", "yarn")];
+
+    let got = rope(&[yarn[0], ("INFR_ROPE_SCALE", "4")]).yarn_opt_in();
+    assert_eq!(
+        got,
+        Ok(Some(YarnOptIn {
+            factor: 4.0,
+            orig_ctx: None
+        }))
+    );
+    let got = rope(&[
+        yarn[0],
+        ("INFR_ROPE_SCALE", "4"),
+        ("INFR_ROPE_YARN_ORIG_CTX", "8192"),
+    ])
+    .yarn_opt_in();
+    assert_eq!(
+        got,
+        Ok(Some(YarnOptIn {
+            factor: 4.0,
+            orig_ctx: Some(8192)
+        }))
+    );
+
+    for (pairs, key) in [
+        (vec![yarn[0]], "rope.scale"),
+        (vec![yarn[0], ("INFR_ROPE_SCALE", "1")], "rope.scale"),
+        (vec![yarn[0], ("INFR_ROPE_SCALE", "0.5")], "rope.scale"),
+        (vec![yarn[0], ("INFR_ROPE_SCALE", "NaN")], "rope.scale"),
+        (vec![yarn[0], ("INFR_ROPE_SCALE", "inf")], "rope.scale"),
+        (
+            vec![
+                yarn[0],
+                ("INFR_ROPE_SCALE", "4"),
+                ("INFR_ROPE_YARN_ORIG_CTX", "0"),
+            ],
+            "rope.yarn_orig_ctx",
+        ),
+        (vec![("INFR_ROPE_SCALE", "4")], "rope.scale"),
+        (
+            vec![("INFR_ROPE_YARN_ORIG_CTX", "8192")],
+            "rope.yarn_orig_ctx",
+        ),
+        (
+            vec![("INFR_ROPE_SCALING", "file"), ("INFR_ROPE_SCALE", "4")],
+            "rope.scale",
+        ),
+    ] {
+        let why = rope(&pairs).yarn_opt_in().expect_err(&format!("{pairs:?}"));
+        assert!(why.contains(key), "{pairs:?}: {why:?} must name {key}");
+    }
 }

@@ -1541,6 +1541,85 @@ connections from one client. A ranged partial already on disk (left by an
 interrupted run at a higher setting) is finished as ranges on that one
 connection: one request per run of missing ranges, plus the probe `HEAD`.
 
+**`[rope]`** — run-time rope scaling for a model whose file declares none:
+llama.cpp's `--rope-scaling yarn --rope-scale N --yarn-orig-ctx M`, for the
+extended context Qwen2.5, Qwen3 and SmolLM3 document. Three keys, and the
+default changes nothing:
+
+| Key                  | Env                       | Default | Meaning                                                                                                                                                                                               |
+| -------------------- | ------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rope.scaling`       | `INFR_ROPE_SCALING`       | `file`  | `file` runs the rope the model file declares, as before this key existed; `yarn` applies YaRN from the two keys below. Disabling a file's own scaling is not offered.                                 |
+| `rope.scale`         | `INFR_ROPE_SCALE`         | unset   | The YaRN factor N: a finite number above 1. Required with `yarn`.                                                                                                                                     |
+| `rope.yarn_orig_ctx` | `INFR_ROPE_YARN_ORIG_CTX` | unset   | The context the model was trained for, which the ramp is computed against. Unset is the file's `rope.scaling.original_context_length` when it has one, else its `context_length` (`n_ctx_orig_yarn`). |
+
+```sh
+infr run model.gguf "hi" --set rope.scaling=yarn --set rope.scale=4 \
+  --set rope.yarn_orig_ctx=32768 --ctx 131072
+```
+
+It runs through the one YaRN path a file declaring YaRN takes (the per-pair
+divisors bound as the rope's `freq_factors`, and the rope magnitude folded into
+the attention score), with `ext_factor` 1 and the corners 32 and 1 unless the
+file's `rope.scaling.yarn_ext_factor` and `yarn_beta_fast` / `yarn_beta_slow`
+say otherwise, as llama.cpp reads them (`rope.scaling.attn_factor` cannot reach
+it: a file that sets it without declaring YaRN is refused when it loads). So a
+qwen3 file with no scaling and `rope.scale = 4`, `rope.yarn_orig_ctx = M` gives
+the same logits, bit for bit on the CPU, as that file declaring `yarn` with
+factor 4 and original context `M`.
+
+Every KV type and compute path is allowed under YaRN, as in llama.cpp. YaRN
+folds an attention gain into the score (mscale², about 1.14× at scale 2 and
+1.30× at scale 4, with mscale = 0.1·ln(scale) + 1), which amplifies arithmetic
+error: infr's quantized paths, a quantized KV cache (`kv.type_k` / `kv.type_v` =
+`q8_0`) and int8 activations, carry more error under YaRN than without it, while
+its float path stays tight. With a q8_0 KV cache the two engines are of the same
+order of magnitude, with or without YaRN (llama.cpp's own prefill error grows
+under YaRN and its decode error does not), and infr's float path is far tighter
+than llama.cpp's default on both sides. Measured on Qwen3-0.6B Q4_K_M, RX 9060
+XT (`Vulkan0`, AMD driver 26.11.2), llama.cpp `b3dceab`, the tolerance gate's
+three prompts with 32 forced decode steps, worst KL against infr's CPU f32
+reference, YaRN scale 4 with original context 1024 (the llama.cpp row with f16,
+coopmat and int-dot off and an f32 KV cache gives 2.7e-5 under YaRN and 7.5e-6
+without, so both engines compute the same model and every other gap is
+precision):
+
+| KV cache | Run                     | YaRN, prefill / decode | No YaRN, prefill / decode |
+| -------- | ----------------------- | ---------------------- | ------------------------- |
+| q8_0     | llama.cpp, default      | 6.0e-2 / 2.5e-2        | 2.4e-2 / 5.1e-2           |
+| q8_0     | infr, `gpu-kv-q8-float` | 1.7e-2 / 4.1e-2        | 1.5e-2 / 1.4e-2           |
+| f16      | llama.cpp, default      | 6.7e-3 / 1.1e-2        | 5.6e-3 / 4.5e-3           |
+| f16      | infr, `gpu-float`       | 3.2e-5 / 6.2e-5        | 3.9e-5 / 9.4e-6           |
+
+The tolerance harness reports YaRN's float runs and does not gate them, and
+skips the quantized ones, until plan 23 S7 (`docs/testing/gpu-tolerance.md`,
+"Under YaRN").
+
+Refused when the model loads, each error naming the key:
+
+- `rope.scale` or `rope.yarn_orig_ctx` set while `rope.scaling` is `file` (so a
+  typo cannot silently do nothing); `yarn` without a `rope.scale`; a
+  `rope.scale` that is not above 1; a `rope.yarn_orig_ctx` of 0. A bad value in
+  the environment is an error too.
+- Any arch other than qwen2, qwen3, qwen3moe and smollm3.
+- A file that already scales its rope: one declaring `yarn` (or `linear` with a
+  factor other than 1, which these archs refuse on their own), or carrying a
+  `rope_freqs.weight` tensor. Two scalings would compound where llama.cpp
+  applies one, so there is no silent override; set `rope.scaling = file`.
+- A file whose `rope.scaling.yarn_ext_factor` is 0, which llama.cpp then runs as
+  plain `linear` scaling, not YaRN.
+- A rope narrower than the head, as for a file declaring YaRN: the magnitude
+  reaches the attention score, which is exact only when the rope covers the
+  head.
+
+The configuration is shared with the speculative draft model (`spec.draft`,
+`INFR_SPEC_DRAFT`), which loads under the same `rope.*` keys, so the opt-in
+applies to the draft too: a draft of an arch that does not take it, or one that
+already scales its rope, is refused.
+
+smollm3 rotates three layers in four; every fourth is NoPE, which llama.cpp
+ropes with `n_rot = 0`, so YaRN's magnitude never reaches it. infr gives that
+layer the plain score scale and no divisors, and the rope layers the YaRN ones.
+
 **`[debug]`** — poison/barrier/dump switches: `coopmat` (print the enumerated
 and chosen coopmat shapes — useful on Intel Arc), `bda_chunk`, `wide_dispatch`,
 `chat`, `moe_counts`, `moe_counts_dump`, `poison_uninit`, `no_barrier`,

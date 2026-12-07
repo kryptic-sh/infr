@@ -562,3 +562,20 @@ full_barrier = false
 # as ranges on that connection (a request per run of missing ranges, plus the
 # probe HEAD).
 pull_jobs = 8
+
+# ── rope ─────────────────────────────────────────────────────────────────────
+
+[rope]
+# Run-time rope scaling for a model whose file declares none (llama.cpp's
+# --rope-scaling yarn --rope-scale N --yarn-orig-ctx M). "file" (the default)
+# runs the rope the file declares. "yarn" needs rope.scale, and is refused on a
+# file that already scales its rope and on an arch other than qwen2, qwen3,
+# qwen3moe and smollm3. rope.scale and rope.yarn_orig_ctx are refused without
+# "yarn". YaRN allows every KV type and path, but its attention gain amplifies
+# the error of a q8_0 KV cache and of int8 activations; see docs/config.md.
+# scaling = "file"
+# The YaRN factor, above 1.
+# scale = 4.0
+# The context the model was trained for. Unset: the file's
+# rope.scaling.original_context_length, else its context_length.
+# yarn_orig_ctx = 32768

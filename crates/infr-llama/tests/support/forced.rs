@@ -281,11 +281,24 @@ pub fn find_model(key: &str) -> Option<std::path::PathBuf> {
     infr_hub::Store::discover().ok()?.snapshot_file(repo, file)
 }
 
+/// The `rope.*` settings of the test environment (`INFR_ROPE_SCALING`, `INFR_ROPE_SCALE`,
+/// `INFR_ROPE_YARN_ORIG_CTX`), read through the config's environment layer as the CLI reads it.
+/// The shipped default (`rope.scaling = file`) when none is set.
+pub fn env_rope() -> infr_core::config::RopeCfg {
+    let layer = infr_core::config::ConfigLayer::env().expect("test environment config");
+    EngineConfig::load_from_layers(&[layer]).rope
+}
+
 /// The shipped defaults plus the test environment's GPU knobs: `INFR_DEV`, read through the
 /// config's environment layer as the CLI reads it, and [`infr_testkit::honour_env`]'s (the forced
-/// wave64 path, the tuning settings and the capability masks).
+/// wave64 path, the tuning settings and the capability masks), and the environment's `rope.*`
+/// settings ([`env_rope`]): the model under test runs the rope the reference runs, which
+/// `infr_testkit::env_device_config` does not carry (it is model math, not GPU configuration).
 pub fn env_cfg() -> EngineConfig {
-    infr_testkit::env_device_config()
+    EngineConfig {
+        rope: env_rope(),
+        ..infr_testkit::env_device_config()
+    }
 }
 
 pub fn load(path: &std::path::Path) -> SeamModel {
@@ -885,6 +898,64 @@ fn checked_device(key: &str, bytes: u64, resident: bool) -> Option<String> {
     Some(device)
 }
 
+/// What the log says of a run list the environment's rope changed ([`gate::runs_under_rope`]):
+/// one line for each run left out, and one saying the rest are report-only. Silent with the
+/// file's own rope. [`measure`] gates nothing and keeps every run.
+fn report_rope_plan(key: &str, plan: &gate::RopeRuns) {
+    for run in &plan.skipped {
+        eprintln!(
+            "skip: {key} run {run} under YaRN: {}",
+            concat!(
+                "its gain amplifies a quantized path's error past the rows, which are ",
+                "calibrated without it (docs/testing/gpu-tolerance.md, \"Under YaRN\")"
+            )
+        );
+    }
+    if !plan.gating {
+        eprintln!(
+            "report-only: {key} under YaRN: {}",
+            concat!(
+                "the rows were calibrated without its gain, so every figure is printed and ",
+                "no bound fails, though a harness fault still does ",
+                "(docs/testing/gpu-tolerance.md, \"Under YaRN\")"
+            )
+        );
+    }
+}
+
+/// The end of a gate: what `verdict` failed on. A fault of the harness or of the run
+/// ([`gate::Verdict::harness_failures`]: a row that could not be scored, a non-finite logit, a
+/// reference with no batched prefill, a greedy recording or chain failure) fails the test in
+/// every mode, so a path that crashes or emits NaN cannot pass. A comparison with a bound
+/// ([`gate::Verdict::bound_failures`]) fails it when `gating`, and is printed as a report line
+/// when not (an opt-in YaRN, [`gate::RopeRuns::gating`]). An `Err` from [`gate::check_cached`]
+/// panics before this. A run with both lists names both in its one panic.
+pub fn settle(subject: &str, verdict: &gate::Verdict, gating: bool) {
+    let harness = verdict.harness_failures();
+    let bounds = verdict.bound_failures();
+    if !harness.is_empty() || (gating && !bounds.is_empty()) {
+        let mut why = Vec::new();
+        if !harness.is_empty() {
+            why.push(format!(
+                "failed in the harness, not on a bound:\n  {}",
+                harness.join("\n  ")
+            ));
+        }
+        if !bounds.is_empty() {
+            let held = if gating {
+                "outside the GPU tolerance of the CPU reference"
+            } else {
+                "would fail its bounds under YaRN (report-only)"
+            };
+            why.push(format!("{held}:\n  {}", bounds.join("\n  ")));
+        }
+        panic!("{subject} {}", why.join("\nand "));
+    }
+    for f in bounds {
+        eprintln!("report-only: {subject} under YaRN would fail: {f}");
+    }
+}
+
 /// The gate ([`gate::check`], with the runs the table's rows give the `key` model,
 /// [`gate::runs_for`]): each run within the model's rows of the CPU reference on every prompt,
 /// then the greedy check. Skips, with a printed line, without the model (failing instead under
@@ -892,6 +963,11 @@ fn checked_device(key: &str, bytes: u64, resident: bool) -> Option<String> {
 /// memory for the model, and on a discrete one without the room for a resident run of it
 /// ([`resident_device_for`]). Fails a run that outlives [`GATE_TIMEOUT`]. Prints every measured
 /// value, so a new device's numbers can be read off the log.
+///
+/// Under an opt-in YaRN in the environment ([`env_rope`]) only the float runs are made, and a
+/// comparison with a bound, the greedy check's token comparison included, is printed as a
+/// `report-only` line instead of failing; a harness fault still fails ([`settle`],
+/// [`gate::runs_under_rope`], `docs/testing/gpu-tolerance.md`, "Under YaRN").
 pub fn gate(key: &str) {
     let _guard = watchdog(&format!("the {key} tolerance case"), GATE_TIMEOUT);
     let Some(case) = open_or_skip(key) else {
@@ -905,23 +981,20 @@ pub fn gate(key: &str) {
     let t_case = std::time::Instant::now();
     let table = table_name(key);
     let runs = gate::runs_for(table).unwrap_or_else(|| panic!("no tolerance row for {table}"));
-    let verdict = gate::check_cached(key, table, &reference, &case, &runs, cache, &mut |e| {
+    let plan = gate::runs_under_rope(&runs, &env_rope());
+    report_rope_plan(key, &plan);
+    let verdict = gate::check_cached(key, table, &reference, &case, &plan.runs, cache, &mut |e| {
         println!("{e}")
     })
     .unwrap_or_else(|e| panic!("{e:#}"));
     for n in verdict.not_exercised() {
         eprintln!("{n}");
     }
-    let failures = verdict.failures();
     eprintln!(
         "time {key}: {:.1}s on {device}",
         t_case.elapsed().as_secs_f64()
     );
-    assert!(
-        failures.is_empty(),
-        "{key} is outside the GPU tolerance of the CPU reference:\n  {}",
-        failures.join("\n  ")
-    );
+    settle(key, &verdict, plan.gating);
 }
 
 /// The text of the deep case's prompt: a frozen concatenation of files of this repository, its
@@ -1048,7 +1121,8 @@ pub const DEEP_GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// after it. Skips as [`gate`] does; when the host lacks the memory for the reference and run at
 /// depth ([`deep_host_verdict`]), checked before anything runs; and when the device grants a run
 /// less KV context than the depth asks for (`gate::capacity_verdict`, each run's session sized
-/// on the device), checked before the reference is computed.
+/// on the device), checked before the reference is computed. Under an opt-in YaRN it runs and
+/// reports as [`gate`] does, and sizes only the runs it makes.
 pub fn gate_deep(key: &str) {
     let _guard = watchdog(&format!("the {key} deep tolerance case"), DEEP_GATE_TIMEOUT);
     if open_or_skip(key).is_none() {
@@ -1060,6 +1134,9 @@ pub fn gate_deep(key: &str) {
     };
     let table = table_name(key);
     let runs = gate::deep_runs_for(table).unwrap_or_else(|| panic!("no deep row for {table}"));
+    // Only the runs the rope keeps are sized and run, so a run that is never made cannot skip the
+    // case for want of room.
+    let plan = gate::runs_under_rope(&runs, &env_rope());
     let reference = reference_case(&case);
     // Each run's context on this device, with the reference's model loaded as it will be during
     // the runs, but before the reference is computed: a card whose placement cannot hold the
@@ -1067,7 +1144,7 @@ pub fn gate_deep(key: &str) {
     let longest = case.prompts.iter().map(Vec::len).max().unwrap_or(0);
     let need = infr_llama::seam::forced_want_ctx(longest, N_DECODE);
     let first = case.prompts[0][0];
-    for (run, _) in &runs {
+    for (run, _) in &plan.runs {
         let edit = gate::gpu_config(run)
             .unwrap_or_else(|e| panic!("{e:#}"))
             .edit;
@@ -1080,13 +1157,14 @@ pub fn gate_deep(key: &str) {
             return;
         }
     }
+    report_rope_plan(key, &plan);
     let t_case = std::time::Instant::now();
     let verdict = gate::check_cached(
         key,
         table,
         &reference,
         &case,
-        &runs,
+        &plan.runs,
         ref_cache(),
         &mut |e| println!("{e}"),
     )
@@ -1094,26 +1172,41 @@ pub fn gate_deep(key: &str) {
     for n in verdict.not_exercised() {
         eprintln!("{n}");
     }
-    let failures = verdict.failures();
     eprintln!(
         "time {key} deep: {:.1}s on {device}",
         t_case.elapsed().as_secs_f64()
     );
-    assert!(
-        failures.is_empty(),
-        "{key} at depth is outside the GPU tolerance of the CPU reference:\n  {}",
-        failures.join("\n  ")
-    );
+    settle(&format!("{key} at depth"), &verdict, plan.gating);
 }
 
-/// The case the gate's CPU reference runs on: `case`'s model file loaded again under the shipped
-/// defaults, with `case`'s prompts. Nothing of the test environment's GPU configuration reaches
-/// it, so one reference serves every device and mode, and its cache key does not split by them;
-/// `infr tune check` loads its reference the same way.
+/// The engine configuration the gate's CPU reference loads under: the shipped defaults, plus
+/// `rope` and nothing else. Nothing of the test environment's GPU configuration reaches it, so
+/// one reference serves every device and mode, and its cache key does not split by them. The rope
+/// is the exception because it is model math, not GPU configuration: a run with `INFR_ROPE_*`
+/// scores its GPU output against a reference with the same rope, and the cache key (every config
+/// path) keeps a scaled reference from serving an unscaled run or the reverse.
+pub fn reference_engine_config(rope: infr_core::config::RopeCfg) -> EngineConfig {
+    EngineConfig {
+        rope,
+        ..EngineConfig::default()
+    }
+}
+
+/// The case the gate's CPU reference runs on: `case`'s model file loaded again under
+/// [`reference_engine_config`] with the environment's rope ([`env_rope`]), with `case`'s prompts.
+/// `infr tune check` loads its reference under the shipped defaults.
+///
+/// The wiring of `env_rope()` here is covered only by the GPU runs: the unit tests call
+/// [`reference_engine_config`] directly. A GPU tolerance run with `INFR_ROPE_*` set scores YaRN
+/// GPU output against this reference, so dropping `env_rope()` fails that run.
 pub fn reference_case(case: &Case) -> gate::Case {
     let path = case.model.gguf().shard_handles()[0].path.to_path_buf();
-    let model = SeamModel::load_with(&path, None, std::sync::Arc::new(EngineConfig::default()))
-        .expect("reference model load");
+    let model = SeamModel::load_with(
+        &path,
+        None,
+        std::sync::Arc::new(reference_engine_config(env_rope())),
+    )
+    .expect("reference model load");
     gate::Case {
         model,
         prompts: case.prompts.clone(),

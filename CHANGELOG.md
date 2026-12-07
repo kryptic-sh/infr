@@ -89,6 +89,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `KvRowAlign::from_ctx`, `KvRowAlign::capacity`; a `usize` converts with
   `From`), and `infr_llama::seam::kv_rows_at` and `window_ring_rows` take it.
   Metal pads every context as before; the CPU backend pads none.
+- **`infr_core::config::Config` and `PartialConfig` have a new public field,
+  `rope`** (a `RopeCfg` and a `PartialRopeCfg`; the new `RopeScaling` and
+  `YarnOptIn` types and `RopeCfg::yarn_opt_in` sit beside them), so a struct
+  literal of either needs it; `Config::default()` and the layers are unchanged.
+  `infr_llama::Config` gains `from_gguf_with_rope` and `yarn_score_gain_for`;
+  `from_gguf` and `yarn_score_gain` keep their signatures.
+- **`infr_llama::tolerance::gate::Evaluation` and
+  `infr_llama::tolerance::greedy::GreedyOutcome` each have a new public field,
+  `bound_failures`**: the part of `failures` that is a comparison with a bound
+  (a metric past its row's limit, an expert selection off the reference's, a
+  greedy token off the reference's); `failures` still holds everything, so a
+  struct literal that names every field no longer compiles but a reader of
+  `failures` is unchanged. `Verdict::bound_failures()` and
+  `Verdict::harness_failures()` are new and split `Verdict::failures()` the same
+  way.
 
 - **`GenParams::stream` and the `flush_tail` arguments.**
   `infr_server::GenParams` has a new public field, `stream`, set from the
@@ -164,6 +179,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   unless set, so a generation with no request, such as `infr run`, `infr bench`
   and the goldens, is unchanged. `infr serve` sets it for a request that is not
   streamed.
+
+- **Run-time YaRN: `rope.scaling`, `rope.scale`, `rope.yarn_orig_ctx`**
+  (`INFR_ROPE_SCALING`, `INFR_ROPE_SCALE`, `INFR_ROPE_YARN_ORIG_CTX`,
+  `--set rope.…`) is llama.cpp's
+  `--rope-scaling yarn --rope-scale N --yarn-orig-ctx M`, for the extended
+  context Qwen2.5 (qwen2), Qwen3 (qwen3, qwen3moe) and SmolLM3 (smollm3)
+  document. It runs through the one YaRN path a file declaring YaRN takes, so a
+  file with no scaling plus `rope.scale = F` and `rope.yarn_orig_ctx = M` gives
+  the same CPU logits, bit for bit, as that file declaring `yarn` with `F` and
+  `M`. On smollm3 YaRN's score gain applies on the rope layers only, since its
+  NoPE layers rope nothing. The original context is `rope.yarn_orig_ctx`, else
+  the file's `rope.scaling.original_context_length`, else its `context_length`,
+  and the file's `rope.scaling.yarn_ext_factor` and `yarn_beta_fast` /
+  `yarn_beta_slow` are honoured, as llama.cpp does. The default,
+  `rope.scaling = file`, leaves every model exactly as its file declares it. A
+  request is refused at load, naming the key, when `rope.scale` or
+  `rope.yarn_orig_ctx` is set without `yarn`, when `rope.scale` is missing or
+  not above 1, on any other arch, on a file that already declares `yarn` or
+  carries `rope_freqs.weight`, on a file whose `yarn_ext_factor` is 0, and on a
+  rope narrower than the head. The speculative draft model loads under the same
+  configuration, so the opt-in applies to it too and a draft of another arch is
+  refused. Every KV type and compute path is allowed under it, as in llama.cpp,
+  with no auto-disabling: its attention gain amplifies arithmetic error, so
+  infr's q8_0 KV cache and int8 activations carry more error under YaRN than
+  without it while its float path stays tight (with q8_0 KV, llama.cpp and infr
+  are of the same order of magnitude, with or without YaRN). The tolerance
+  harness reports YaRN's accuracy against the rows and does not gate it until
+  plan 23 S7: its float runs print every figure (against the f32 and the
+  emulated reference; the deep gate, the f32 reference only) and a bound they
+  cross is a report line, not a failure, while a harness fault (a run that
+  errors, a non-finite logit, a greedy chain failure) still fails; its quantized
+  runs are skipped. See `docs/config.md`.
 
 - **`serve.prefix_cache_per_key`** (`INFR_SERVE_PREFIX_CACHE_PER_KEY=1`,
   `--set serve.prefix_cache_per_key=true`), off by default, partitions the KV

@@ -453,6 +453,30 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     // survive this layer to be able to turn concurrency back off over a config file that raised it.
     p.hub.pull_jobs = num::<usize>(get, "INFR_PULL_JOBS")?;
 
+    // ── rope ─────────────────────────────────────────────────────────────────
+    // All three refuse a bad value: a typo that left the file's rope in place would run a
+    // different model than the one asked for.
+    if let Some(v) = get("INFR_ROPE_SCALING") {
+        p.rope.scaling = Some(v.parse().map_err(|()| ConfigError::Env {
+            key: "INFR_ROPE_SCALING",
+            message: format!("expected file or yarn, got {v:?}"),
+        })?);
+    }
+    if let Some(v) = get("INFR_ROPE_SCALE") {
+        let scale = v.trim().parse::<f32>().map_err(|e| ConfigError::Env {
+            key: "INFR_ROPE_SCALE",
+            message: format!("expected a YaRN factor above 1: {e}"),
+        })?;
+        p.rope.scale = Some(Some(scale));
+    }
+    if let Some(v) = get("INFR_ROPE_YARN_ORIG_CTX") {
+        let n = v.trim().parse::<usize>().map_err(|e| ConfigError::Env {
+            key: "INFR_ROPE_YARN_ORIG_CTX",
+            message: format!("expected a context length in tokens: {e}"),
+        })?;
+        p.rope.yarn_orig_ctx = Some(Some(n));
+    }
+
     super::tune::stamp_layer(&mut p, super::TuneLevel::Env);
     Ok(p)
 }

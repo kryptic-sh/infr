@@ -302,7 +302,8 @@ fn session_stable(
     // Per-pair rope frequency divisors (`rope_freqs.weight`, `[rope_dim/2]`) on the archs whose
     // reference applies them (`Config::rope_freq_factors`): gemma4's proportional RoPE on its
     // full-attention layers, and llama/llama4's llama3 long-context factors on every rope layer;
-    // or the YaRN ramp of qwen2 / qwen3 / qwen3moe (`Config::yarn_rope_divisors`), or gemma3's
+    // or the YaRN ramp of a qwen2 / qwen3 / qwen3moe file declaring it, or of any model taking
+    // run-time YaRN, smollm3 included (`Config::yarn_rope_divisors`), or gemma3's
     // `linear` factor (`Config::linear_rope_divisors`).
     // Bound as a per-step f32 Input.
     let rope_freqs: Option<Vec<f32>> =
@@ -3370,11 +3371,12 @@ pub(crate) fn generate_dense_backend_bound(
             #[cfg(feature = "mutations")]
             let mask = crate::mutation::attention_mask(c, mask);
             // gemma4: attn scale 1.0 (QK-norm controls magnitude); everyone else 1/√hd. A YaRN
-            // file's rope magnitude reaches the score as `yarn_score_gain` (1 without YaRN).
+            // file's rope magnitude reaches the score as `yarn_score_gain_for` (1 without YaRN,
+            // and on a NoPE layer, which ropes nothing).
             let scale = if gemma4 {
                 1.0
             } else {
-                1.0 / (hd as f32).sqrt() * c.yarn_score_gain()
+                1.0 / (hd as f32).sqrt() * c.yarn_score_gain_for(l)
             };
             // gemma4 proportional-RoPE and LFM3's `rope_freqs` apply only on full-attention layers
             // (both loaders create the tensor for the non-window layers alone); llama/llama4's
@@ -10347,6 +10349,123 @@ mod tests {
         assert!(
             moved(&ramp, &mag) > 1e-3,
             "the YaRN ramp left the logits where they were"
+        );
+    }
+
+    /// [`open_synthetic`] with the run-time rope scaling `rope` asks for.
+    fn open_synthetic_rope(
+        tag: &str,
+        model: &SyntheticModel,
+        rope: &infr_core::config::RopeCfg,
+    ) -> (Gguf, Config) {
+        let tmp = TempGguf::write(tag, model);
+        let g = Gguf::open(tmp.path()).expect("open synthetic GGUF");
+        let cfg = Config::from_gguf_with_rope(&g, rope).expect("synthetic config");
+        (g, cfg)
+    }
+
+    /// The last prompt token's logits on the CPU for a synthetic file under `rope`.
+    fn cpu_logits_under(
+        tag: &str,
+        model: &SyntheticModel,
+        rope: &infr_core::config::RopeCfg,
+        edit: impl FnOnce(&mut Config),
+    ) -> Vec<f32> {
+        let prompt: Vec<u32> = (0..12u32).map(|i| (i * 5 + 3) % Q35_VOCAB as u32).collect();
+        let be = infr_cpu::CpuBackend::new();
+        let (g, mut cfg) = open_synthetic_rope(tag, model, rope);
+        edit(&mut cfg);
+        let logits = fresh_logits(
+            &be,
+            &crate::seam::cpu_upload_bind(&be),
+            &g,
+            &cfg,
+            &EngineConfig::default(),
+            &prompt,
+        );
+        logits
+    }
+
+    fn bits(v: &[f32]) -> Vec<u32> {
+        v.iter().map(|x| x.to_bits()).collect()
+    }
+
+    fn run_time_yarn(factor: f32, orig_ctx: Option<usize>) -> infr_core::config::RopeCfg {
+        infr_core::config::RopeCfg {
+            scaling: infr_core::config::RopeScaling::Yarn,
+            scale: Some(factor),
+            yarn_orig_ctx: orig_ctx,
+        }
+    }
+
+    /// Run-time YaRN over a qwen3 file with no scaling runs exactly what the same file declaring
+    /// that YaRN runs: the same divisors and score gain through the one shared path, so the
+    /// logits agree bit for bit on the CPU, for an explicit original context and for the default
+    /// (the trained one). Both differ from the file's own rope.
+    #[test]
+    fn run_time_yarn_is_bit_identical_to_the_file_declaring_it() {
+        let none = infr_core::config::RopeCfg::default();
+        let plain = cpu_logits_under("rt-yarn-plain", &qwen3_gguf(None, 1.0), &none, |_| {});
+        // The default case needs the fixture's trained context to be the original context the
+        // declaring file names below (`llama_gguf`'s `context_length`).
+        let (_, trained) = open_synthetic("rt-yarn-ctx", &qwen3_gguf(None, 1.0));
+        assert_eq!(trained.n_ctx_train, 256);
+        for (orig_ctx, requested) in [(32u32, Some(32usize)), (256, None)] {
+            let declared = cpu_logits_under(
+                &format!("rt-yarn-declared-{orig_ctx}"),
+                &qwen3_gguf(Some((orig_ctx, 1.0)), 1.0),
+                &none,
+                |_| {},
+            );
+            let opted_in = cpu_logits_under(
+                &format!("rt-yarn-opt-in-{orig_ctx}"),
+                &qwen3_gguf(None, 1.0),
+                &run_time_yarn(4.0, requested),
+                |_| {},
+            );
+            assert_eq!(
+                bits(&opted_in),
+                bits(&declared),
+                "original context {orig_ctx}"
+            );
+            let moved = opted_in
+                .iter()
+                .zip(&plain)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0f32, f32::max);
+            assert!(
+                moved > 1e-3,
+                "YaRN left the logits where they were ({moved})"
+            );
+        }
+    }
+
+    /// smollm3's NoPE layers rope nothing, so run-time YaRN reaches only its rope layers: on a
+    /// model whose only layer ropes the logits move, and on one whose only layer is NoPE they
+    /// stay exactly where they were (the divisors are never bound and the score gain is 1 there).
+    #[test]
+    fn run_time_yarn_on_smollm3_moves_rope_layers_and_leaves_nope_layers_alone() {
+        let none = infr_core::config::RopeCfg::default();
+        let yarn = run_time_yarn(4.0, Some(32));
+        let model = llama_gguf("smollm3", None);
+        let nope = |c: &mut Config| c.no_rope_step = 1;
+
+        let plain = cpu_logits_under("rt-smollm3-rope-plain", &model, &none, |_| {});
+        let scaled = cpu_logits_under("rt-smollm3-rope-yarn", &model, &yarn, |_| {});
+        let moved = |a: &[f32], b: &[f32]| {
+            a.iter()
+                .zip(b)
+                .map(|(x, y)| (x - y).abs())
+                .fold(0f32, f32::max)
+        };
+        assert!(moved(&scaled, &plain) > 1e-3, "a rope layer ignored YaRN");
+
+        let plain = cpu_logits_under("rt-smollm3-nope-plain", &model, &none, nope);
+        let scaled = cpu_logits_under("rt-smollm3-nope-yarn", &model, &yarn, nope);
+        assert_eq!(
+            bits(&scaled),
+            bits(&plain),
+            "YaRN reached a layer that does not rope"
         );
     }
 

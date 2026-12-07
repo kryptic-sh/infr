@@ -550,7 +550,7 @@ impl SeamModel {
         ecfg: std::sync::Arc<crate::EngineConfig>,
     ) -> Result<Self> {
         let g = Gguf::open(gguf_path).map_err(|e| anyhow!("open gguf: {e}"))?;
-        let mut cfg = Config::from_gguf(&g)?;
+        let mut cfg = Config::from_gguf_with_rope(&g, &ecfg.rope)?;
         let tokenizer = crate::tokenizer::load_tokenizer(&g, tokenizer_path)?;
         add_chat_eos(&mut cfg, &tokenizer, infr_core::WeightSource::metadata(&g));
         // `token_embd.weight` is NOT dequantized here — see the field's doc. `Config::from_gguf`

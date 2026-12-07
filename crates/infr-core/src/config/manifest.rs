@@ -309,6 +309,12 @@ knobs! {
     // Same "`0` is a VALUE" grammar as the two `serve` knobs above: `0` means "one connection",
     // so the env layer must not refuse it.
     "INFR_PULL_JOBS" => "hub.pull_jobs", Int, Error,   "4", migrated;
+
+    // ── rope ─────────────────────────────────────────────────────────────────
+    // Run-time YaRN. A bad value is refused: a typo would otherwise load the file's own rope.
+    "INFR_ROPE_SCALING"        => "rope.scaling",        Text,  Error, "yarn", migrated;
+    "INFR_ROPE_SCALE"          => "rope.scale",          Float, Error, "4",    migrated;
+    "INFR_ROPE_YARN_ORIG_CTX"  => "rope.yarn_orig_ctx",  Int,   Error, "8192", migrated;
 }
 
 /// `INFR_*` keys that exist in `crates/*/src` (or a `build.rs`) and deliberately do NOT become

@@ -2,6 +2,7 @@
 use crate::yarn::{yarn_freq_divisors, Yarn, YARN_BETA_FAST, YARN_BETA_SLOW, YARN_EXT_FACTOR};
 use crate::{meta_f64, meta_u64, MoeConfig};
 use anyhow::{bail, Context, Result};
+use infr_core::config::RopeCfg;
 use infr_core::loader::MetaValue;
 use infr_core::WeightSource;
 use infr_gguf::Gguf;
@@ -386,7 +387,9 @@ pub struct Config {
     /// converter writes `0.1 * mscale_all_dim`; the loader divides it back). `0.0` = no YaRN.
     pub rope_yarn_log_mul: f32,
     /// YaRN: `rope.scaling.type == "yarn"` (the GGUF declares it) on an arch that applies it —
-    /// DeepSeek V2+ and the generic archs of `Yarn::declared` (qwen2, qwen3, qwen3moe). Gates the
+    /// DeepSeek V2+ and the generic archs of `Yarn::declared` (qwen2, qwen3, qwen3moe) — or the
+    /// run-time YaRN of `rope.scaling = yarn` ([`Config::from_gguf_with_rope`]), which also takes
+    /// smollm3 and sets every YaRN field below as a declaring file would. Gates the
     /// per-dimension frequency ramp (`freq_scale` interpolation) applied to the rope divisors and
     /// the magnitude that goes with it: DeepSeek's constant mscale² attention boost — see
     /// `docs/models/deepseek.md` § YaRN — and [`Config::yarn_score_gain`] elsewhere.
@@ -859,8 +862,9 @@ impl Config {
         )
     }
 
-    /// The YaRN of an arch that applies it on the generic rope (`Yarn::declared`): not DeepSeek's,
-    /// which has its own magnitude and runs the ramp at its fixed corners.
+    /// The YaRN of a model that applies it on the generic rope, declared by its file
+    /// (`Yarn::declared`) or asked for at run time (`Yarn::opt_in`): not DeepSeek's, which has its
+    /// own magnitude and runs the ramp at its fixed corners.
     fn generic_yarn(&self) -> Option<Yarn> {
         (self.rope_scaling_yarn && !self.deepseek2 && !self.deepseek4).then_some(Yarn {
             factor: self.rope_scaling_factor,
@@ -873,9 +877,10 @@ impl Config {
     }
 
     /// The per-pair rope divisors (`rope_dim / 2` floats) of a qwen2, qwen3 or qwen3moe file that
-    /// declares YaRN, which the runner binds as `Op::Rope::freq_factors` on every layer; `None`
-    /// for every other model. The angle half of llama.cpp's `rope_yarn`; the magnitude half is
-    /// [`Config::yarn_score_gain`].
+    /// declares YaRN, or of any model taking run-time YaRN (those three and smollm3), which the
+    /// runner binds as `Op::Rope::freq_factors` on every layer that ropes (smollm3's NoPE layers
+    /// emit no rope); `None` for every other model. The angle half of llama.cpp's `rope_yarn`; the
+    /// magnitude half is [`Config::yarn_score_gain_for`].
     pub fn yarn_rope_divisors(&self) -> Option<Vec<f32>> {
         self.generic_yarn()
             .map(|y| y.divisors(self.rope_dim, self.rope_theta))
@@ -899,6 +904,17 @@ impl Config {
     /// not YaRN on the generic path.
     pub fn yarn_score_gain(&self) -> f32 {
         self.generic_yarn().map_or(1.0, |y| y.score_gain())
+    }
+
+    /// [`Config::yarn_score_gain`] for layer `il`: exactly `1.0` on a NoPE layer, which ropes
+    /// nothing in llama.cpp (`n_rot = 0`), so YaRN's magnitude never reaches its score. Every
+    /// other layer takes the whole-model gain, bit for bit.
+    pub fn yarn_score_gain_for(&self, il: usize) -> f32 {
+        if self.is_nope_layer(il) {
+            1.0
+        } else {
+            self.yarn_score_gain()
+        }
     }
 
     /// qwen35: whether layer `il` is one of the FULL-attention layers (vs gated-DeltaNet linear
@@ -979,11 +995,77 @@ impl Config {
         self.ssm_d_inner + 2 * self.ssm_n_group * self.ssm_d_state
     }
 
+    /// [`Config::from_gguf_with_rope`] with `rope.scaling = file`: the file's own rope, as every
+    /// model loaded before run-time scaling existed.
+    pub fn from_gguf(g: &Gguf) -> Result<Config> {
+        Self::from_gguf_with_rope(g, &RopeCfg::default())
+    }
+
+    /// [`Config::from_gguf`] with the run-time rope scaling `rope` asks for
+    /// (`Config::apply_rope_opt_in`). The loader's entry point: every model an engine
+    /// configuration loads goes through here.
+    pub fn from_gguf_with_rope(g: &Gguf, rope: &RopeCfg) -> Result<Config> {
+        let mut cfg = Self::from_gguf_file(g)?;
+        cfg.apply_rope_opt_in(g, rope)?;
+        Ok(cfg)
+    }
+
+    /// Switch on the run-time YaRN `rope` asks for (`rope.scaling = yarn`), through the same fields
+    /// and so the same divisors and score gain a file declaring YaRN gets
+    /// ([`Config::yarn_rope_divisors`], [`Config::yarn_score_gain_for`]). `rope.scaling = file`
+    /// changes nothing.
+    ///
+    /// Refused, naming the keys: an invalid request ([`RopeCfg::yarn_opt_in`]); an arch outside
+    /// [`crate::yarn::opt_in_supported`]; a file that already changes an angle (declared YaRN or
+    /// a `rope_freqs.weight` tensor; a declared `linear` factor other than 1 is refused when the
+    /// file loads, on these archs), since two scalings would compound where llama.cpp applies
+    /// one; and a rope narrower than the head, as for a file declaring YaRN, since the magnitude
+    /// reaches the attention score and is exact only when the rope covers the head.
+    fn apply_rope_opt_in(&mut self, g: &Gguf, rope: &RopeCfg) -> Result<()> {
+        let Some(want) = rope.yarn_opt_in().map_err(anyhow::Error::msg)? else {
+            return Ok(());
+        };
+        let arch = g.metadata().str("general.architecture").unwrap_or("");
+        let yarn = Yarn::opt_in(g, arch, self.n_ctx_train, want.factor, want.orig_ctx)
+            .map_err(anyhow::Error::msg)?;
+        if self.rope_scaling_yarn {
+            bail!(
+                "rope.scaling = yarn: the {arch} file already declares YaRN (factor {}); \
+                 run-time YaRN needs a file with none (set rope.scaling = file)",
+                self.rope_scaling_factor
+            );
+        }
+        if g.tensors().iter().any(|t| t.name == "rope_freqs.weight") {
+            bail!(
+                "rope.scaling = yarn: the {arch} file carries rope_freqs.weight, which already \
+                 divides its rope angles; run-time YaRN needs a file with none (set \
+                 rope.scaling = file)"
+            );
+        }
+        if self.rope_dim != self.head_dim {
+            bail!(
+                "rope.scaling = yarn: {arch} ropes {} dims of heads of {}; YaRN's magnitude \
+                 reaches the attention score, which is exact only when the rope covers the whole \
+                 head",
+                self.rope_dim,
+                self.head_dim
+            );
+        }
+        self.rope_scaling_yarn = true;
+        self.rope_scaling_factor = yarn.factor;
+        self.rope_scaling_orig_ctx = yarn.orig_ctx;
+        self.rope_attn_factor = yarn.attn_factor;
+        self.rope_yarn_ext_factor = yarn.ext_factor;
+        self.rope_yarn_beta_fast = yarn.beta_fast;
+        self.rope_yarn_beta_slow = yarn.beta_slow;
+        Ok(())
+    }
+
     /// Parse the model config purely from GGUF metadata + tensor shapes — no GPU/Vulkan, no weight
     /// upload. The single source of truth for both the GPU loader (`Llama::load_opt`) and the
     /// CPU-only loader (`SeamModel::load`). `eos_ids` holds only the GGUF `eos` here; chat-end
     /// markers (`<|im_end|>` …) are appended once a tokenizer exists (see `add_chat_eos`).
-    pub fn from_gguf(g: &Gguf) -> Result<Config> {
+    fn from_gguf_file(g: &Gguf) -> Result<Config> {
         let arch = g
             .metadata()
             .str("general.architecture")
@@ -5403,5 +5485,403 @@ mod tests {
             ..cfg
         };
         assert_eq!(not_v4.dsv4_compressed_rope_divisors(), None);
+    }
+
+    /// The run-time YaRN request the tests below make: factor 4 and, when given, an original
+    /// context.
+    fn run_time_yarn(orig_ctx: Option<usize>) -> RopeCfg {
+        RopeCfg {
+            scaling: infr_core::config::RopeScaling::Yarn,
+            scale: Some(4.0),
+            yarn_orig_ctx: orig_ctx,
+        }
+    }
+
+    /// [`rope_fixture`] with `rope`'s run-time scaling applied.
+    fn rope_fixture_with(
+        tag: &str,
+        arch: &str,
+        meta: Vec<(String, Meta)>,
+        rope: &RopeCfg,
+    ) -> Result<Config> {
+        let mut keys = vec![
+            ("block_count", 8),
+            ("embedding_length", 8),
+            ("attention.head_count", 2),
+            ("feed_forward_length", 16),
+        ];
+        if arch == crate::arch::QWEN3_MOE {
+            keys.extend([("expert_count", 4), ("expert_used_count", 1)]);
+        }
+        let mut model = arch_fixture(arch, &keys);
+        model.meta.extend(meta);
+        let tmp = TempGguf::write(tag, &model);
+        let gguf = Gguf::open(tmp.path()).expect("open GGUF fixture");
+        Config::from_gguf_with_rope(&gguf, rope)
+    }
+
+    /// The YaRN a file declares for `arch`: factor 4, a trained context of 40960.
+    fn declared_yarn(arch: &str) -> Vec<(String, Meta)> {
+        vec![
+            (
+                format!("{arch}.rope.scaling.type"),
+                Meta::Str("yarn".into()),
+            ),
+            (format!("{arch}.rope.scaling.factor"), Meta::F32(4.0)),
+            (format!("{arch}.context_length"), Meta::U32(40960)),
+        ]
+    }
+
+    /// Run-time YaRN resolves as llama.cpp resolves a user-set one, on every arch that takes it
+    /// through the generic path: the factor is the request's, the original context is the
+    /// request's else the file's `original_context_length` else the trained context, and the
+    /// extrapolation mix and ramp corners come from the file's keys (llama.cpp's defaults when
+    /// absent). `rope.scaling.attn_factor` cannot reach it: a file that sets it without declaring
+    /// YaRN is refused when it loads. The result is the `Yarn` a file declaring the same factor
+    /// gets.
+    #[test]
+    fn run_time_yarn_resolves_as_llama_cpp_resolves_a_user_set_one() {
+        for arch in ["qwen2", "qwen3", "qwen3moe"] {
+            let key = |k: &str| format!("{arch}.{k}");
+            let trained = vec![(key("context_length"), Meta::U32(40960))];
+            let tag = |s: &str| format!("rt-{arch}-{s}");
+            let cfg =
+                rope_fixture_with(&tag("default"), arch, trained.clone(), &run_time_yarn(None))
+                    .unwrap_or_else(|e| panic!("{arch}: {e}"));
+            let want = Yarn {
+                factor: 4.0,
+                orig_ctx: 40960,
+                attn_factor: 1.0,
+                ext_factor: 1.0,
+                beta_fast: 32.0,
+                beta_slow: 1.0,
+            };
+            assert!(cfg.rope_scaling_yarn, "{arch}");
+            assert_eq!(
+                cfg.generic_yarn(),
+                Some(want),
+                "{arch}: the trained context"
+            );
+            let declared = rope_fixture_with(
+                &tag("declared"),
+                arch,
+                declared_yarn(arch),
+                &RopeCfg::default(),
+            )
+            .expect("loads");
+            assert_eq!(
+                cfg.generic_yarn(),
+                declared.generic_yarn(),
+                "{arch}: as a file's"
+            );
+            assert_eq!(
+                (cfg.yarn_rope_divisors(), cfg.yarn_score_gain()),
+                (declared.yarn_rope_divisors(), declared.yarn_score_gain()),
+                "{arch}"
+            );
+
+            let cfg = rope_fixture_with(
+                &tag("orig"),
+                arch,
+                trained.clone(),
+                &run_time_yarn(Some(8192)),
+            )
+            .expect("loads");
+            assert_eq!(cfg.rope_scaling_orig_ctx, 8192, "{arch}: the request's");
+
+            // llama.cpp's `n_ctx_orig_yarn` falls to the file's own key before the trained
+            // context.
+            let mut filed = trained;
+            filed.push((
+                key("rope.scaling.original_context_length"),
+                Meta::U32(16384),
+            ));
+            let cfg =
+                rope_fixture_with(&tag("file-orig"), arch, filed.clone(), &run_time_yarn(None))
+                    .expect("loads");
+            assert_eq!(cfg.rope_scaling_orig_ctx, 16384, "{arch}: the file's");
+            let cfg = rope_fixture_with(&tag("both"), arch, filed, &run_time_yarn(Some(4096)))
+                .expect("loads");
+            assert_eq!(cfg.rope_scaling_orig_ctx, 4096, "{arch}: the request wins");
+        }
+    }
+
+    /// The file's `yarn_ext_factor` and ramp corners reach a run-time YaRN as llama.cpp reads
+    /// them whether or not the file declares YaRN, and an `yarn_ext_factor` of 0 (llama.cpp then
+    /// runs plain `linear` scaling) is refused naming that key.
+    #[test]
+    fn run_time_yarn_reads_the_files_ramp_knobs_and_refuses_a_zero_ext_factor() {
+        let knob = |k: &str, v: f32| (format!("qwen3.rope.scaling.{k}"), Meta::F32(v));
+        let cfg = rope_fixture_with(
+            "rt-knobs",
+            "qwen3",
+            vec![
+                knob("yarn_ext_factor", 0.5),
+                knob("yarn_beta_fast", 16.0),
+                knob("yarn_beta_slow", 2.0),
+            ],
+            &run_time_yarn(Some(8192)),
+        )
+        .expect("loads");
+        assert_eq!(
+            (
+                cfg.rope_yarn_ext_factor,
+                cfg.rope_yarn_beta_fast,
+                cfg.rope_yarn_beta_slow
+            ),
+            (0.5, 16.0, 2.0)
+        );
+        let why = refusal(rope_fixture_with(
+            "rt-ext0",
+            "qwen3",
+            vec![knob("yarn_ext_factor", 0.0)],
+            &run_time_yarn(Some(8192)),
+        ));
+        assert!(
+            why.contains("qwen3.rope.scaling.yarn_ext_factor"),
+            "{why:?}"
+        );
+    }
+
+    /// With `rope.scaling = file` the YaRN fields are the file's own, read independently of the
+    /// opt-in: no YaRN, no gain on any layer and no divisors for a plain file, and exactly what
+    /// `Yarn::declared` reads for a file declaring it.
+    #[test]
+    fn the_default_rope_scaling_leaves_every_config_as_the_file_declares_it() {
+        let file = |tag: &str, meta: Vec<(String, Meta)>| {
+            let mut model = arch_fixture(
+                "qwen3",
+                &[
+                    ("block_count", 2),
+                    ("embedding_length", 8),
+                    ("attention.head_count", 2),
+                    ("feed_forward_length", 16),
+                ],
+            );
+            model.meta.extend(meta);
+            let tmp = TempGguf::write(tag, &model);
+            let gguf = Gguf::open(tmp.path()).expect("open GGUF fixture");
+            let declared = Yarn::declared(&gguf, "qwen3", 40960);
+            (
+                Config::from_gguf_with_rope(&gguf, &RopeCfg::default()).expect("loads"),
+                declared,
+            )
+        };
+        let (plain, declared) = file("rt-file-plain", vec![]);
+        assert_eq!(declared, None);
+        assert!(!plain.rope_scaling_yarn);
+        assert!(plain.yarn_rope_divisors().is_none());
+        assert!((0..plain.n_layer).all(|l| plain.yarn_score_gain_for(l) == 1.0));
+
+        // A file with the ramp keys but no YaRN type: the shared knob reader must not leak them
+        // into a default load, which keeps the non-YaRN values `from_gguf_file` gives every file.
+        let knob = |k: &str, v: f32| (format!("qwen3.rope.scaling.{k}"), Meta::F32(v));
+        let (cfg, declared) = file(
+            "rt-file-knobs-only",
+            vec![
+                knob("yarn_ext_factor", 0.5),
+                knob("yarn_beta_fast", 16.0),
+                knob("yarn_beta_slow", 2.0),
+            ],
+        );
+        assert_eq!(declared, None);
+        assert!(!cfg.rope_scaling_yarn);
+        assert!(cfg.yarn_rope_divisors().is_none());
+        assert!((0..cfg.n_layer).all(|l| cfg.yarn_score_gain_for(l) == 1.0));
+        assert_eq!(
+            (
+                cfg.rope_yarn_ext_factor,
+                cfg.rope_yarn_beta_fast,
+                cfg.rope_yarn_beta_slow
+            ),
+            (0.0, YARN_BETA_FAST, YARN_BETA_SLOW)
+        );
+
+        let (cfg, declared) = file("rt-file-yarn", declared_yarn("qwen3"));
+        let declared = declared.expect("the file declares YaRN");
+        assert!(cfg.rope_scaling_yarn);
+        assert_eq!(cfg.generic_yarn(), Some(declared));
+        assert_eq!(cfg.rope_scaling_orig_ctx, declared.orig_ctx);
+    }
+
+    /// Every way a run-time YaRN request is refused, each error naming what is wrong.
+    #[test]
+    fn run_time_yarn_is_refused_where_it_cannot_be_applied_exactly() {
+        let load = |tag: &str, arch: &str, meta: Vec<(String, Meta)>, rope: &RopeCfg| {
+            refusal(rope_fixture_with(tag, arch, meta, rope))
+        };
+        let yarn = |scale: Option<f32>| RopeCfg {
+            scale,
+            ..run_time_yarn(None)
+        };
+        // An invalid request.
+        for (scale, key) in [(None, "rope.scale"), (Some(1.0), "rope.scale")] {
+            let why = load("rt-bad", "qwen3", vec![], &yarn(scale));
+            assert!(why.contains(key), "{why:?}");
+        }
+        let why = load(
+            "rt-orig-only",
+            "qwen3",
+            vec![],
+            &RopeCfg {
+                yarn_orig_ctx: Some(8192),
+                ..RopeCfg::default()
+            },
+        );
+        assert!(why.contains("rope.yarn_orig_ctx"), "{why:?}");
+        // An arch that does not take it names the arch and the key.
+        for arch in ["llama", "gemma3"] {
+            let why = load("rt-arch", arch, vec![], &run_time_yarn(None));
+            assert!(
+                why.contains(arch) && why.contains("rope.scaling"),
+                "{arch}: {why:?}"
+            );
+        }
+        let tmp = TempGguf::write("rt-ds2", &deepseek2_fixture(DEEPSEEK2_BASE_KEYS));
+        let gguf = Gguf::open(tmp.path()).expect("open GGUF fixture");
+        let why = refusal(Config::from_gguf_with_rope(&gguf, &run_time_yarn(None)));
+        assert!(
+            why.contains("deepseek2") && why.contains("rope.scaling"),
+            "{why:?}"
+        );
+        // A file that already scales: YaRN, or a `linear` factor (refused at load on this arch).
+        let why = load(
+            "rt-declared",
+            "qwen3",
+            declared_yarn("qwen3"),
+            &run_time_yarn(None),
+        );
+        assert!(
+            why.contains("already declares YaRN") && why.contains("rope.scaling"),
+            "{why:?}"
+        );
+        let linear = vec![
+            (
+                "qwen3.rope.scaling.type".to_string(),
+                Meta::Str("linear".into()),
+            ),
+            ("qwen3.rope.scaling.factor".to_string(), Meta::F32(2.0)),
+        ];
+        let why = load("rt-linear", "qwen3", linear, &run_time_yarn(None));
+        assert!(
+            why.contains("linear") && why.contains("factor 2"),
+            "{why:?}"
+        );
+        // A `rope_freqs` tensor already divides the angles.
+        let mut model = arch_fixture(
+            "smollm3",
+            &[
+                ("block_count", 4),
+                ("embedding_length", 8),
+                ("attention.head_count", 2),
+                ("feed_forward_length", 16),
+            ],
+        );
+        model.tensors.push(TensorSpec::new(
+            "rope_freqs.weight",
+            vec![2],
+            Fill::Exact(vec![1.0; 2]),
+        ));
+        let tmp = TempGguf::write("rt-freqs", &model);
+        let gguf = Gguf::open(tmp.path()).expect("open GGUF fixture");
+        let why = refusal(Config::from_gguf_with_rope(&gguf, &run_time_yarn(None)));
+        assert!(why.contains("rope_freqs.weight"), "{why:?}");
+        // A rope narrower than the head.
+        let narrow = vec![("qwen3.rope.dimension_count".to_string(), Meta::U32(2))];
+        let why = load("rt-narrow", "qwen3", narrow, &run_time_yarn(None));
+        assert!(why.contains("whole head"), "{why:?}");
+    }
+
+    /// On smollm3 the YaRN magnitude reaches the score on rope layers only, since llama.cpp ropes
+    /// a NoPE layer with `n_rot = 0`; the divisors are the one rope's, bound on rope layers.
+    #[test]
+    fn run_time_yarn_on_smollm3_gains_the_score_on_rope_layers_only() {
+        let cfg = rope_fixture_with("rt-smollm3", "smollm3", vec![], &run_time_yarn(Some(4096)))
+            .expect("smollm3 takes run-time YaRN");
+        let m = 1.0 + 0.1 * 4f64.ln();
+        let nope: Vec<usize> = (0..cfg.n_layer).filter(|&l| cfg.is_nope_layer(l)).collect();
+        assert_eq!(nope, [3, 7]);
+        for l in 0..cfg.n_layer {
+            let gain = cfg.yarn_score_gain_for(l) as f64;
+            if nope.contains(&l) {
+                assert_eq!(gain, 1.0, "NoPE layer {l}");
+            } else {
+                assert!((gain - m * m).abs() <= 1e-6, "rope layer {l}: {gain}");
+            }
+        }
+        assert_eq!(
+            cfg.yarn_rope_divisors().expect("divisors").len(),
+            cfg.rope_dim / 2
+        );
+    }
+
+    /// The per-layer gain changes nothing for any arch that applied YaRN before it. What this
+    /// holds is the two values an arch's runner reads, against independent oracles: on every
+    /// layer the gain is `(1 + 0.1·ln factor)²` written out in f64 (a `yarn_score_gain_for` that
+    /// gated any layer of these archs, which have no NoPE layer, would miss it), and the
+    /// divisors are bit-identical to a direct call of the shared `yarn_freq_divisors`. (That the
+    /// gain equals `yarn_score_gain()` is not asserted: the one calls the other off NoPE layers,
+    /// so it could not fail.) DeepSeek and deepseek4 keep their own score scale and ramp: they
+    /// take no generic gain or divisors on any layer.
+    #[test]
+    fn the_per_layer_yarn_gain_is_the_whole_model_gain_on_every_layer_of_the_existing_archs() {
+        for arch in ["qwen2", "qwen3", "qwen3moe"] {
+            let cfg = rope_fixture_with(
+                &format!("rt-same-{arch}"),
+                arch,
+                declared_yarn(arch),
+                &RopeCfg::default(),
+            )
+            .unwrap_or_else(|e| panic!("{arch}: {e}"));
+            let m = 1.0 + 0.1 * 4f64.ln();
+            assert!(!(0..cfg.n_layer).any(|l| cfg.is_nope_layer(l)), "{arch}");
+            for l in 0..cfg.n_layer {
+                assert!(
+                    (cfg.yarn_score_gain_for(l) as f64 - m * m).abs() <= 1e-6,
+                    "{arch} layer {l}"
+                );
+            }
+            let want = yarn_freq_divisors(
+                cfg.rope_dim,
+                cfg.rope_theta,
+                cfg.rope_scaling_orig_ctx,
+                cfg.rope_scaling_factor,
+                YARN_EXT_FACTOR,
+                YARN_BETA_FAST,
+                YARN_BETA_SLOW,
+            );
+            let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(
+                bits(&cfg.yarn_rope_divisors().expect("divisors")),
+                bits(&want),
+                "{arch}"
+            );
+        }
+        let mut model = deepseek2_fixture(DEEPSEEK2_BASE_KEYS);
+        model.meta.extend([
+            (
+                "deepseek2.rope.scaling.type".to_string(),
+                Meta::Str("yarn".into()),
+            ),
+            ("deepseek2.rope.scaling.factor".to_string(), Meta::F32(40.0)),
+        ]);
+        let cfg = config_from_fixture("rt-same-deepseek2", &model).expect("loads");
+        assert!(cfg.rope_scaling_yarn);
+        assert!(cfg.yarn_rope_divisors().is_none());
+        assert!((0..cfg.n_layer).all(|l| cfg.yarn_score_gain_for(l) == 1.0));
+        // deepseek4 is built field by field, as its closed-form divisor test above is.
+        let v4 = Config {
+            deepseek4: true,
+            n_layer: 4,
+            rope_scaling_yarn: true,
+            rope_scaling_factor: 16.0,
+            rope_scaling_orig_ctx: 65536,
+            rope_dim: 64,
+            rope_theta: 10000.0,
+            rope_yarn_ext_factor: 1.0,
+            ..Config::default()
+        };
+        assert!(v4.yarn_rope_divisors().is_none());
+        assert!((0..v4.n_layer).all(|l| v4.yarn_score_gain_for(l) == 1.0));
     }
 }

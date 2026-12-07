@@ -220,7 +220,11 @@ impl GreedyRun {
 #[derive(Clone, Debug, Default)]
 pub struct GreedyOutcome {
     pub runs: Vec<GreedyRun>,
+    /// Everything that failed, the token rule's [`GreedyOutcome::bound_failures`] included.
     pub failures: Vec<String>,
+    /// The part of `failures` that is a chosen token the reference's own rows put out of the
+    /// near-tie margin. The rest is the check's consistency and its vacuity guards.
+    pub bound_failures: Vec<String>,
     /// What the check could not compare on this device or model, described (a run whose backend
     /// allowed no chain, a routed-expert model's tokens): a pass says nothing about these.
     pub not_exercised: Vec<String>,
@@ -275,6 +279,7 @@ pub fn greedy(
     log: Log,
 ) -> Result<GreedyOutcome> {
     let mut failures = Vec::new();
+    let mut bound_failures = Vec::new();
     let mut outcomes = Vec::new();
     let mut not_exercised = Vec::new();
     let chain = test.model.engine_config().spec.decode_chain;
@@ -511,7 +516,9 @@ pub fn greedy(
                 }
             }
             for viol in one.violations() {
-                failures.push(format!("{at}: {viol}"));
+                let f = format!("{at}: {viol}");
+                bound_failures.push(f.clone());
+                failures.push(f);
             }
             tokens.merge(&one);
         }
@@ -556,6 +563,7 @@ pub fn greedy(
     Ok(GreedyOutcome {
         runs: outcomes,
         failures,
+        bound_failures,
         not_exercised,
     })
 }

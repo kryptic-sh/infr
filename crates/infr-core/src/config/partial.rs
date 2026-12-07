@@ -141,6 +141,18 @@ impl ConfigValue for super::MetalDeviceTime {
     }
 }
 
+impl ConfigValue for super::RopeScaling {
+    /// `file` or `yarn`; anything else is refused, since a typo that silently kept the file's
+    /// rope would measure the wrong thing.
+    fn parse_set(raw: &str) -> Result<Self, String> {
+        raw.parse()
+            .map_err(|()| format!("expected file or yarn (got {raw:?})"))
+    }
+    fn to_display(&self) -> String {
+        self.to_string()
+    }
+}
+
 impl ConfigValue for super::PackedTile {
     /// A tile width the packed GEMM is built for; anything else is refused, since a setting that
     /// silently ran another width would measure the wrong thing.

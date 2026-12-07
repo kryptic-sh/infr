@@ -459,11 +459,30 @@ impl Drop for GatePass<'_> {
 /// The RNG seed for this generation: the sequence's explicit `seed` wins, else `sampling.seed`
 /// (`INFR_SEED`), else wall clock (see [`seed_rng`]). Per-SEQUENCE, so `seed: 42` reproduces
 /// byte-identically no matter how many other requests are in flight.
+///
+/// The seed is mixed through [`splitmix64`] before it becomes the xorshift state: one xorshift64
+/// step leaves a small state small, so an unmixed small seed would make the first
+/// [`next_uniform`] draw 0, which picks the most likely token: `seed: 42` would always open
+/// greedily.
 pub(crate) fn resolve_seed(req: Option<&RequestCtx>, cfg: &infr_core::config::SamplingCfg) -> u64 {
     match req.and_then(|r| r.sampling.seed) {
-        Some(s) => legal_xorshift_state(s),
+        Some(s) => legal_xorshift_state(splitmix64(s)),
         None => seed_rng(cfg),
     }
+}
+
+/// SplitMix64's state increment: the odd 64-bit approximation of the golden ratio.
+const SPLITMIX64_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// SplitMix64's output for state `x` (Steele, Lea and Flood, "Fast splittable pseudorandom number
+/// generators", 2014; the reference is <https://prng.di.unimi.it/splitmix64.c>): advance by the
+/// golden-ratio increment, then apply its finaliser. A bijection on `u64` that spreads nearby
+/// inputs across the whole range, which is what a sampling seed needs before it seeds xorshift64.
+fn splitmix64(x: u64) -> u64 {
+    let mut z = x.wrapping_add(SPLITMIX64_GAMMA);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
 /// Turn an arbitrary `u64` into a LEGAL xorshift64 state, changing as little as possible.
@@ -617,17 +636,18 @@ impl Penalties {
 /// `sampling.seed` is deliberately an `Option`: the knob has TWO defaults in the tree (this
 /// wall-clock one, and `42` in the CLI/diffusion paths) and BOTH stay at their own site.
 ///
-/// The result goes through [`legal_xorshift_state`], exactly as [`resolve_seed`] does — so
-/// `INFR_SEED=2` and `INFR_SEED=3` are DIFFERENT streams, and the wall-clock fallback can never
-/// hand back xorshift's forbidden zero state either.
+/// The result goes through [`splitmix64`] and then [`legal_xorshift_state`], exactly as
+/// [`resolve_seed`] does. The mix keeps a small `INFR_SEED` from opening with the greedy token
+/// (see [`resolve_seed`]); the remap keeps `INFR_SEED=2` and `INFR_SEED=3` DIFFERENT streams and
+/// stops the wall-clock fallback from ever handing back xorshift's forbidden zero state.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn seed_rng(cfg: &infr_core::config::SamplingCfg) -> u64 {
-    legal_xorshift_state(cfg.seed.unwrap_or_else(|| {
+    legal_xorshift_state(splitmix64(cfg.seed.unwrap_or_else(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0x9E3779B97F4A7C15)
-    }))
+    })))
 }
 
 /// Advance the xorshift64 state and return a uniform draw in [0, 1) — the factored-out RNG step
@@ -1201,20 +1221,23 @@ mod tests {
     /// `sampling.seed` reaches the RNG, and an unset seed still yields a usable (nonzero) xorshift
     /// state from the wall clock.
     ///
-    /// `47` alone was never enough of a pin: it is ODD, so it survived the old `| 1` untouched and
-    /// this test passed while `INFR_SEED=2`/`3` were silently the same stream. The `2` vs `3` and
-    /// `Some(0)` cases below are what actually hold the PROCESS-config path to the seed policy.
+    /// The configured seed is pinned to the state a request's `"seed": 47` gets, so the process
+    /// path and the request path share one mix. The `2` vs `3` and zero-state cases below hold the
+    /// PROCESS-config path to the rest of the seed policy.
     #[test]
     fn seed_comes_off_the_config() {
         let pinned = infr_core::config::SamplingCfg {
             seed: Some(47),
             ..Default::default()
         };
-        assert_eq!(seed_rng(&pinned), 47);
-        assert_eq!(resolve_seed(None, &pinned), 47);
-        // A per-request seed still WINS over the process config (the unchanged precedence).
+        assert_eq!(seed_rng(&pinned), resolve_seed_of(47));
+        // With no request seed, a generation takes the configured one, not the clock.
+        assert_eq!(resolve_seed(None, &pinned), resolve_seed_of(47));
+        // A per-request seed still WINS over the process config (the unchanged precedence): it
+        // resolves to its own state, not the config's.
         let ctx = RequestCtx::new(cfg(1.0, 7));
-        assert_eq!(resolve_seed(Some(&ctx), &pinned), 7);
+        assert_eq!(resolve_seed(Some(&ctx), &pinned), resolve_seed_of(7));
+        assert_ne!(resolve_seed(Some(&ctx), &pinned), seed_rng(&pinned));
         // Adjacent PROCESS seeds must NOT collapse onto one state (the `| 1` bug: 2|1 == 3|1 == 3).
         let seeded = |s: u64| {
             seed_rng(&infr_core::config::SamplingCfg {
@@ -1227,9 +1250,22 @@ mod tests {
             seeded(3),
             "`--seed 2` and `--seed 3` must differ"
         );
-        assert_eq!((seeded(2), seeded(3)), (2, 3), "only 0 is remapped");
-        // Seed 0 is xorshift's forbidden fixed point, so it (and ONLY it) is remapped.
-        assert_ne!(seeded(0), 0, "seed 0 must be remapped off the zero state");
+        // No seed may land on xorshift's forbidden zero state, including 0 itself and the one
+        // input SplitMix64 maps to 0.
+        let to_zero = 0u64.wrapping_sub(SPLITMIX64_GAMMA);
+        assert_eq!(
+            splitmix64(to_zero),
+            0,
+            "the finaliser fixes 0, so this input mixes to 0"
+        );
+        for s in [0, 2, 3, 47, u64::MAX, to_zero] {
+            assert_ne!(seeded(s), 0, "seed {s:#x} reached the zero state");
+            assert_ne!(
+                resolve_seed_of(s),
+                0,
+                "request seed {s:#x} reached the zero state"
+            );
+        }
         // Unset: the wall-clock fallback is remapped too, so it can never be the zero state. It is
         // NOT guaranteed odd any more — oddness was an artifact of the collapsing `| 1`.
         assert_ne!(seed_rng(&scfg()), 0);
@@ -1264,10 +1300,13 @@ mod tests {
                 "B must keep temp 1.5"
             );
         }
-        // Finding 4: seeds now pass through untouched (only the degenerate 0 is remapped), so a
-        // request's seed is no longer collapsed onto an adjacent one.
-        assert_eq!(resolve_seed(Some(&a), &scfg()), 42);
-        assert_eq!(resolve_seed(Some(&b), &scfg()), 7);
+        // Each sequence's seed resolves from its own request, whatever the other one carries.
+        assert_eq!(resolve_seed(Some(&a), &scfg()), resolve_seed_of(42));
+        assert_eq!(resolve_seed(Some(&b), &scfg()), resolve_seed_of(7));
+        assert_ne!(
+            resolve_seed(Some(&a), &scfg()),
+            resolve_seed(Some(&b), &scfg())
+        );
 
         // The abort latch (stop sequences) is per-sequence too: A hitting its stop string must not
         // halt B.
@@ -1733,8 +1772,9 @@ mod tests {
     }
 
     /// **Finding 4 — adjacent seeds must produce distinct streams.** `seed | 1` collapsed `2k` and
-    /// `2k+1` onto the same odd xorshift state, so seeds 2 and 3 drew identical tokens. Only the
-    /// degenerate seed 0 is remapped now; every other seed passes through untouched.
+    /// `2k+1` onto the same odd xorshift state, so seeds 2 and 3 drew identical tokens. Seeds now go
+    /// through SplitMix64, a bijection, and only a mixed state of 0 is remapped, so adjacent seeds
+    /// land on different states.
     #[test]
     fn adjacent_seeds_produce_distinct_streams() {
         let logits: Vec<f32> = (0..64).map(|i| (i as f32 * 0.37).sin()).collect();
@@ -1801,6 +1841,63 @@ mod tests {
             ..Default::default()
         });
         resolve_seed(Some(&ctx), &scfg())
+    }
+
+    /// The mix is SplitMix64 itself, not a near transcription: its output from state 0, and the
+    /// first five outputs Rosetta Code's "Pseudo-random numbers/Splitmix64" task publishes for
+    /// seed 1234567. Each output advances the state by the gamma, which `splitmix64` adds itself.
+    #[test]
+    fn splitmix64_matches_its_published_outputs() {
+        assert_eq!(splitmix64(0), 0xe220_a839_7b1d_cdaf);
+        let published: [u64; 5] = [
+            6457827717110365317,
+            3203168211198807973,
+            9817491932198370423,
+            4593380528125082431,
+            16408922859458223821,
+        ];
+        let mut state: u64 = 1234567;
+        for (i, &want) in published.iter().enumerate() {
+            assert_eq!(splitmix64(state), want, "output {i} from seed 1234567");
+            state = state.wrapping_add(SPLITMIX64_GAMMA);
+        }
+    }
+
+    /// A small seed must not make the first draw 0, which picks the most likely token (both the
+    /// host sampler and the GPU `Op::Sample` read a `u` of 0 as the top of the CDF), and a sweep
+    /// over small seeds must not share its first draws. Checked through both seed entry points.
+    #[test]
+    fn a_small_seed_does_not_open_greedily() {
+        const SMALL: u64 = 1023;
+        const TENTHS: usize = 10;
+        let paths = [
+            ("resolve_seed", resolve_seed_of as fn(u64) -> u64),
+            ("seed_rng", |s| {
+                seed_rng(&infr_core::config::SamplingCfg {
+                    seed: Some(s),
+                    ..Default::default()
+                })
+            }),
+        ];
+        for (name, state_of) in paths {
+            let first = |s: u64| next_uniform(&mut state_of(s));
+            let mut per_tenth = [0usize; TENTHS];
+            for s in 1..=SMALL {
+                let u = first(s);
+                assert_ne!(u, 0.0, "{name}: seed {s} opens greedily");
+                per_tenth[(u * TENTHS as f32) as usize] += 1;
+            }
+            assert_ne!(first(u64::MAX), 0.0, "{name}: u64::MAX opens greedily");
+            // A uniform spread puts a tenth of the seeds in each tenth of [0, 1); allow half that
+            // either way.
+            let (lo, hi) = (SMALL as usize / 20, SMALL as usize * 3 / 20);
+            for (t, &n) in per_tenth.iter().enumerate() {
+                assert!(
+                    (lo..=hi).contains(&n),
+                    "{name}: {n} of {SMALL} first draws in tenth {t}, want {lo}..={hi}: {per_tenth:?}"
+                );
+            }
+        }
     }
 
     /// **Finding 5 (characterization) — the `top_k==0` heap/partial-select refactor must return the

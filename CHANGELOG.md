@@ -47,6 +47,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   call must read `finish_reason`. A call the grammar let end early is still a
   `500`.
 
+- **A sampling seed is mixed through SplitMix64 before it seeds the RNG**, for a
+  request's `seed`, `--seed` / `sampling.seed` (`INFR_SEED`) and the clock
+  fallback alike. A seed passed straight into xorshift64 left a small seed's
+  first draw at 0, so any seed below 1024 (`"seed": 42` included) always opened
+  with the most likely token, and a sweep over small seeds shared its first
+  token. Every seeded sampled output changes once, seeded MTP output included;
+  the same seed still reproduces the same output. Greedy output, DiffusionGemma
+  and `infr bench`'s prompt ids are unchanged.
+
 ### Fixed
 
 - **A `<think>` inside a tool call's arguments no longer splits the reply.** A

@@ -91,6 +91,13 @@ cfg_struct! {
     }
 }
 
+/// The `temperature` values a sampler accepts. Shared with the server's request check so a value
+/// refused there is refused in the config, and the reverse.
+pub const TEMPERATURE_RANGE: std::ops::RangeInclusive<f32> = 0.0..=2.0;
+
+/// The `top_p` values a sampler accepts; shared with the server like [`TEMPERATURE_RANGE`].
+pub const TOP_P_RANGE: std::ops::RangeInclusive<f32> = 0.0..=1.0;
+
 cfg_struct! {
     /// Process-default sampling. A server request's `RequestCtx` still layers OVER this, exactly
     /// as it layered over `Sampler::from_env()` in the past — that precedence is unchanged.
@@ -947,8 +954,9 @@ pub enum ConfigError {
         /// The parser's message.
         message: String,
     },
-    /// A KNOWN key was given a value that does not parse into its type. Hard error in the file
-    /// layer and in `--set`; the env layer reports its own as [`ConfigError::Env`].
+    /// A KNOWN key was given a value that does not parse into its type, or (after the layers are
+    /// merged) one outside its accepted range. Hard error in the file layer and in `--set`; the
+    /// env layer reports its own parse failures as [`ConfigError::Env`].
     #[error("config `{path}`: {message}")]
     Value {
         /// The dotted config path.
@@ -999,6 +1007,17 @@ impl Config {
         cfg
     }
 
+    /// [`Config::load_from_layers`], then refuse a merged value outside its accepted range.
+    ///
+    /// The fold itself stays infallible so `load_from_layers(&[]) == Config::default()` holds for
+    /// callers that build a config by hand; every route that turns user input into a `Config`
+    /// ([`Config::load`], [`Config::load_from_env`]) goes through this instead.
+    pub fn resolve(layers: &[PartialConfig]) -> Result<Config, ConfigError> {
+        let cfg = Config::load_from_layers(layers);
+        cfg.sampling.validate()?;
+        Ok(cfg)
+    }
+
     /// Resolve the four layers: `Default` < file < env < CLI.
     ///
     /// Reads the process environment (through [`ConfigLayer::env`]) and the filesystem; every
@@ -1007,7 +1026,7 @@ impl Config {
         let (file_layer, file_path) = ConfigLayer::file(overrides.config_path.as_deref())?;
         let env_layer = ConfigLayer::env()?;
         let cli_layer = ConfigLayer::cli(overrides)?;
-        let cfg = Config::load_from_layers(&[file_layer.clone(), env_layer, cli_layer]);
+        let cfg = Config::resolve(&[file_layer.clone(), env_layer, cli_layer])?;
         // The file MAY set the diagnostic knobs, but it has to say so — otherwise
         // "why is my server printing timings" is unanswerable from the command line.
         if let Some(path) = &file_path {
@@ -1031,7 +1050,7 @@ impl Config {
     /// Falling back to the defaults would silently drop the limit the user tried to set.
     pub fn load_from_env() -> Result<Config, ConfigError> {
         let layer = ConfigLayer::env()?;
-        Ok(Config::load_from_layers(&[layer]))
+        Config::resolve(&[layer])
     }
 
     /// Every dotted config path, in declaration order. The TOML schema, `--set`'s path set and
@@ -1040,6 +1059,30 @@ impl Config {
         let mut out = Vec::new();
         Config::collect_paths("", &mut out);
         out
+    }
+}
+
+impl SamplingCfg {
+    /// Refuse a value the sampler would silently misread (`NaN` temperature samples at 1, `NaN`
+    /// top-p never cuts). Runs on the merged config, so a value from the file, the environment, a
+    /// flag or `--set` is checked by the same code.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let in_range = |path: &str, v: f32, range: &std::ops::RangeInclusive<f32>| {
+            if range.contains(&v) {
+                Ok(())
+            } else {
+                Err(ConfigError::Value {
+                    path: path.to_string(),
+                    message: format!(
+                        "must be between {} and {}, got {v}",
+                        range.start(),
+                        range.end()
+                    ),
+                })
+            }
+        };
+        in_range("sampling.temp", self.temp, &TEMPERATURE_RANGE)?;
+        in_range("sampling.top_p", self.top_p, &TOP_P_RANGE)
     }
 }
 

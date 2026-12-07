@@ -2,7 +2,7 @@
 //! See docs/plan.md "Product surface".
 
 use clap::{Parser, Subcommand};
-use infr_core::config::{Config, ConfigOverrides, PartialConfig};
+use infr_core::config::{Config, ConfigOverrides, PartialConfig, TEMPERATURE_RANGE, TOP_P_RANGE};
 use std::sync::Arc;
 
 mod tune_check;
@@ -5266,24 +5266,55 @@ fn model_sampling_defaults(gguf: &std::path::Path) -> (f32, usize, f32, String) 
         .map(arch_sampling)
         .unwrap_or((0.6, 20, 0.95));
     let mut src = arch.clone().unwrap_or_else(|| "default".to_string());
-    for (layer, (lt, lk, lp)) in [
+    for (layer, found) in [
         ("generation_config", generation_config_sampling(gguf)),
         ("gguf", infr_llama::arch::declared_sampling(gguf)),
     ] {
-        if lt.is_some() || lk.is_some() || lp.is_some() {
+        let (next, contributed) = fold_sampling_layer(layer, (t, k, p), found);
+        (t, k, p) = next;
+        if contributed {
             src = format!("{src}+{layer}");
-        }
-        if let Some(x) = lt {
-            t = x;
-        }
-        if let Some(x) = lk {
-            k = x;
-        }
-        if let Some(x) = lp {
-            p = x;
         }
     }
     (t, k, p, src)
+}
+
+/// One layer of [`model_sampling_defaults`] over `current`. A model file's recommendation is not
+/// user input, so a temp or top-p outside the range the sampler accepts (`NaN`, `3.0`) is skipped
+/// with a warning naming the layer, and the lower layer's value (ultimately the arch table's)
+/// stays, rather than dropping the model to the library's greedy default. The flag says whether
+/// the layer contributed any accepted value, for the banner's source label.
+fn fold_sampling_layer(
+    layer: &str,
+    current: (f32, usize, f32),
+    found: (Option<f32>, Option<usize>, Option<f32>),
+) -> ((f32, usize, f32), bool) {
+    let (mut t, mut k, mut p) = current;
+    let mut contributed = false;
+    let mut accept =
+        |key: &str, value: f32, range: &std::ops::RangeInclusive<f32>, slot: &mut f32| {
+            if range.contains(&value) {
+                *slot = value;
+                contributed = true;
+            } else {
+                tracing::warn!(
+                    "ignoring the model's recommended {key} = {value} ({layer}): outside {} to {}",
+                    range.start(),
+                    range.end(),
+                );
+            }
+        };
+    if let Some(x) = found.0 {
+        accept("sampling.temp", x, &TEMPERATURE_RANGE, &mut t);
+    }
+    if let Some(x) = found.2 {
+        accept("sampling.top_p", x, &TOP_P_RANGE, &mut p);
+    }
+    if let Some(x) = found.1 {
+        k = x;
+        contributed = true;
+    }
+    ((t, k, p), contributed)
 }
 
 /// Fold the model's recommended sampling (see [`model_sampling_defaults`]) into the config the
@@ -5303,11 +5334,9 @@ fn model_sampling_defaults(gguf: &std::path::Path) -> (f32, usize, f32, String) 
 /// [`PartialConfig`] is threaded down from `main()` directly, and nothing writes `INFR_*` any
 /// more.
 ///
-/// One edge behaves better than it did: a value no layer could PARSE (`INFR_TEMP=banana`) used to
-/// answer "specified" to the env probe — the variable was present — and so suppressed the model
-/// recommendation, leaving the sampler on the library's greedy default. It is not in `specified`
-/// (the env layer emits `None` for an unparseable `Float`), so the recommendation now
-/// applies, which is what an ignored bad value is supposed to mean.
+/// A model recommendation outside the range the sampler accepts is skipped per layer in
+/// [`model_sampling_defaults`]; a value the user gave (`--temp`, `INFR_TEMP`, the config file) is
+/// range-checked by `Config::load` and is never replaced here.
 fn apply_model_sampling_defaults(
     cfg: &Arc<Config>,
     specified: &PartialConfig,
@@ -5619,6 +5648,48 @@ fn cmd_multi(
 mod tests {
     use super::*;
     use infr_llama::arch::*;
+
+    /// A layer carrying a value the sampler would misread is skipped for that value: the lower
+    /// layer's stays, and the layer does not count as a contributor.
+    #[test]
+    fn a_model_layer_outside_the_sampler_range_leaves_the_earlier_layer() {
+        let arch = (0.6, 20, 0.95);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.1, 3.0] {
+            let (out, contributed) = fold_sampling_layer("gguf", arch, (Some(bad), None, None));
+            assert_eq!(out, arch, "temp {bad}");
+            assert!(!contributed, "temp {bad}");
+        }
+        for bad in [f32::NAN, f32::INFINITY, -0.1, 1.5] {
+            let (out, contributed) = fold_sampling_layer("gguf", arch, (None, None, Some(bad)));
+            assert_eq!(out, arch, "top_p {bad}");
+            assert!(!contributed, "top_p {bad}");
+        }
+        // One bad value does not discard the layer's good ones.
+        let (out, contributed) = fold_sampling_layer("gguf", arch, (Some(f32::NAN), Some(7), None));
+        assert_eq!(out, (0.6, 7, 0.95));
+        assert!(contributed);
+        // In-range values, ends included, are applied.
+        let (out, contributed) = fold_sampling_layer("gguf", arch, (Some(2.0), None, Some(0.0)));
+        assert_eq!(out, (2.0, 20, 0.0));
+        assert!(contributed);
+    }
+
+    /// A knob a layer specified is never touched by the model's recommendation, in range or not.
+    #[test]
+    fn a_specified_sampling_knob_ignores_the_model_recommendation() {
+        let path = std::env::temp_dir().join("infr-no-such-model.gguf");
+        let mut cfg = Config::default();
+        cfg.sampling.temp = 0.3;
+        cfg.sampling.top_p = 0.4;
+        let specified = infr_core::config::cli::parse_reporting(&ConfigOverrides {
+            sets: vec!["sampling.temp=0.3".into(), "sampling.top_p=0.4".into()],
+            ..Default::default()
+        })
+        .expect("valid --set")
+        .0;
+        let out = apply_model_sampling_defaults(&Arc::new(cfg), &specified, &path);
+        assert_eq!((out.sampling.temp, out.sampling.top_p), (0.3, 0.4));
+    }
 
     /// The exit report is armed with `prof.ops` on, for the commands that can run a model here,
     /// and for no other, so an exported `INFR_PROF_OPS=1` does not make `infr pull` report that it

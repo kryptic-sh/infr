@@ -8,6 +8,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **A `sampling.temp` or `sampling.top_p` outside its range is a hard error.**
+  `--temp nan` used to sample at temperature 1 and `--top-p nan` never cut, with
+  no message; a value from the config file, `INFR_TEMP` / `INFR_TOP_P`, a flag
+  or `--set` is now refused with `ConfigError::Value` naming `sampling.temp`
+  (accepted: 0 to 2) or `sampling.top_p` (0 to 1), as the server already refuses
+  a request outside them. A recommendation read from a model file
+  (`generation_config.json`, the GGUF) that is outside them is skipped with a
+  warning and the earlier layer's value, ultimately the arch table's, stays.
+  `Config::load` and `Config::load_from_env` run the check; the new
+  `Config::resolve` does it for a list of layers, and `Config::load_from_layers`
+  stays unchecked. New public items in `infr_core::config`:
+  `SamplingCfg::validate`, `TEMPERATURE_RANGE`, `TOP_P_RANGE`.
 - **A malformed `INFR_*` number, size or MiB count is a hard error.** An
   unparseable value for a numeric knob (`INFR_CTX=banana`,
   `INFR_REQUEST_TIMEOUT_SECS=30s`, an empty `INFR_KV_OVERFLOW_VRAM_MB`) used to

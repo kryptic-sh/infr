@@ -230,7 +230,11 @@ for knobs that **no layer specified**. Putting `temp` in your config file pins
 it and suppresses that fallback. The `Config` defaults, which library callers
 get, are greedy: `temp = 0.0`, `top_k = 20`, `top_p = 0.95`, `max_new = 2048`.
 On `serve` these are the server defaults — a per-request OpenAI
-`temperature`/`top_p` still overrides them.
+`temperature`/`top_p` still overrides them. Accepted ranges, checked after all
+layers are merged (file, `INFR_*`, flags and `--set`) and the same as the
+server's request check: `temp` 0 to 2, `top_p` 0 to 1, both ends included. A
+`NaN`, an infinity or a value outside the range is a startup error naming the
+key: ``config `sampling.temp`: must be between 0 and 2, got NaN``.
 
 **`[kv]`** — cache element format (`type_k` / `type_v`), prefix-cache `slots`,
 the sliding-window `ring`, and the host-overflow trio (`overflow`,

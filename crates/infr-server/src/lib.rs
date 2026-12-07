@@ -44,7 +44,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use infr_core::config::Config;
+use infr_core::config::{Config, TEMPERATURE_RANGE, TOP_P_RANGE};
 use infr_engine::{ChatMessage, Delta, ToolCall};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
@@ -829,8 +829,13 @@ impl GenParams {
         Ok(Self {
             // OpenAI renamed `max_tokens` -> `max_completion_tokens`; the new name wins.
             max_tokens: req.max_completion_tokens.or(req.max_tokens),
-            temperature: rng("temperature", req.temperature, 0.0, 2.0)?,
-            top_p: rng("top_p", req.top_p, 0.0, 1.0)?,
+            temperature: rng(
+                "temperature",
+                req.temperature,
+                *TEMPERATURE_RANGE.start(),
+                *TEMPERATURE_RANGE.end(),
+            )?,
+            top_p: rng("top_p", req.top_p, *TOP_P_RANGE.start(), *TOP_P_RANGE.end())?,
             top_k,
             seed: req.seed,
             presence_penalty: rng("presence_penalty", req.presence_penalty, -2.0, 2.0)?,

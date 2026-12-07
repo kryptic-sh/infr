@@ -1980,3 +1980,63 @@ fn a_relative_tuning_file_in_a_config_file_is_beside_it() {
         Some(Path::new("tune.toml"))
     );
 }
+
+// ── Sampling range checks ────────────────────────────────────────────────────
+
+/// The `Value` error for a merged stack, or a panic if it resolved.
+fn sampling_refusal(layers: &[PartialConfig]) -> String {
+    match Config::resolve(layers) {
+        Err(ConfigError::Value { path, message }) => format!("{path}: {message}"),
+        other => panic!("expected a Value error, got {other:?}"),
+    }
+}
+
+/// A value the sampler would misread is refused whichever layer supplied it, and the error names
+/// the key.
+#[test]
+fn out_of_range_sampling_values_are_refused_from_every_layer() {
+    for bad in ["nan", "inf", "-inf", "-0.5", "2.5"] {
+        let msg = sampling_refusal(&[env_layer(&[("INFR_TEMP", bad)])]);
+        assert!(msg.starts_with("sampling.temp:"), "env temp {bad}: {msg}");
+        let msg = sampling_refusal(&[file_layer(&format!("[sampling]\ntemp = {bad}\n"))]);
+        assert!(msg.starts_with("sampling.temp:"), "file temp {bad}: {msg}");
+        let msg = sampling_refusal(&[cli_layer(&[&format!("sampling.temp={bad}")])]);
+        assert!(msg.starts_with("sampling.temp:"), "--set temp {bad}: {msg}");
+    }
+    for bad in ["nan", "inf", "-inf", "-0.1", "1.5"] {
+        let msg = sampling_refusal(&[env_layer(&[("INFR_TOP_P", bad)])]);
+        assert!(msg.starts_with("sampling.top_p:"), "env top_p {bad}: {msg}");
+        let msg = sampling_refusal(&[file_layer(&format!("[sampling]\ntop_p = {bad}\n"))]);
+        assert!(
+            msg.starts_with("sampling.top_p:"),
+            "file top_p {bad}: {msg}"
+        );
+        let msg = sampling_refusal(&[cli_layer(&[&format!("sampling.top_p={bad}")])]);
+        assert!(
+            msg.starts_with("sampling.top_p:"),
+            "--set top_p {bad}: {msg}"
+        );
+    }
+}
+
+/// The check runs on the merged value: a bad lower layer that a higher one overrides is fine, and
+/// a good lower layer cannot hide a bad higher one.
+#[test]
+fn sampling_range_check_sees_the_merged_value() {
+    let bad_file = file_layer("[sampling]\ntemp = nan\n");
+    let good_cli = cli_layer(&["sampling.temp=0.7"]);
+    assert!(Config::resolve(&[bad_file, good_cli]).is_ok());
+    let good_file = file_layer("[sampling]\ntemp = 0.7\n");
+    let bad_env = env_layer(&[("INFR_TEMP", "nan")]);
+    assert!(sampling_refusal(&[good_file, bad_env]).starts_with("sampling.temp:"));
+}
+
+/// The ends of each range are accepted, as the server accepts them, and so are the defaults.
+#[test]
+fn sampling_range_boundaries_load() {
+    let cfg = Config::resolve(&[env_layer(&[("INFR_TEMP", "2"), ("INFR_TOP_P", "0")])]).unwrap();
+    assert_eq!((cfg.sampling.temp, cfg.sampling.top_p), (2.0, 0.0));
+    let cfg = Config::resolve(&[file_layer("[sampling]\ntemp = 0.0\ntop_p = 1.0\n")]).unwrap();
+    assert_eq!((cfg.sampling.temp, cfg.sampling.top_p), (0.0, 1.0));
+    assert_eq!(Config::resolve(&[]).unwrap(), Config::default());
+}

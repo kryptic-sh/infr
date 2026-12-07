@@ -17237,19 +17237,26 @@ neither panic nor return a NaN id.
 `dg_eb_sample.comp`, `argmax_prob.comp`, `/v1/completions` beyond its field
 list.
 
-### B-SAMPLE-RANGE-CHECKS — CLI, environment and config sampling values are not range-checked (2026-12-07)
+### B-SERVE-REPEAT-PENALTY-BOUND — the server's `repeat_penalty` has no upper bound (2026-12-08)
 
-The server range-checks sampling values (only `repeat_penalty` lacks an upper
-bound), but the CLI flags, `INFR_*` variables and config file do not:
-`--temp nan` fails both the greedy and the sampled gate tests,
-`truncated_softmax` clamps it to 1.0, and the run samples at temperature 1 with
-no error; `--top-p nan` never cuts, and with `top_k` 0 takes the slow path every
-token (with `top_k` 2 to 64 it goes to the GPU sampler, whose NaN handling was
-not read).
+The request check in `crates/infr-server/src/lib.rs` ("repeat_penalty must be >
+0") refuses a value that is not finite or is `<= 0`, and accepts every other
+`f32`: any positive finite number, up to `f32::MAX` and down to the subnormals.
+The other sampling fields (`temperature`, `top_p`, `min_p`, the two penalties)
+have a range.
 
-Fix: validate in `infr-core`'s `SamplingCfg` loading (agreed with the
-orchestrator), after the YaRN config change lands; the orchestrator sequences
-it.
+llama.cpp (`ref/llama.cpp` at the tree read 2026-12-08) checks it in
+`common/sampling.cpp` and throws "penalty_repeat must be finite and greater than
+0" when the value is not finite, is `<= 0`, or when `1.0f/penalty_repeat` is not
+finite (a subnormal). It has no upper bound either; its server schema
+(`tools/server/server-schema.cpp`) sets no hard limit on `repeat_penalty`. So
+the one gap against llama.cpp is a subnormal value, whose reciprocal is
+infinite. Not read: what the GPU repeat-penalty kernel does with such a value.
+
+Left out of the sampling range-check slice by the orchestrator's decision (that
+slice covers the config's `SamplingCfg`, which has no `repeat_penalty`). Needs a
+decision on the bound (reject a subnormal as llama.cpp does, or add a finite
+upper limit), then a change in the server's request validation and a test.
 
 Verified by reading each site.
 

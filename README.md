@@ -214,6 +214,11 @@ answers `400`. So does a conversation the model's chat template refuses with
 `raise_exception` (roles that do not alternate, a system message it forbids): it
 answers `400` naming `messages`, with the template's message.
 
+A forced `tool_choice` (`"required"` or a named function) that runs out of
+`max_tokens` or context mid-call answers `200` with `finish_reason: "length"`
+and no `tool_calls`, so read `finish_reason` before trusting that a call came
+back.
+
 `logprobs` and `top_logprobs` work on both `/v1/chat/completions` and
 `/v1/completions`. `logprobs: true` returns each returned token's log
 probability and, up to `top_logprobs` (20 when absent, none at `0`), its most

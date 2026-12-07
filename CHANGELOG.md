@@ -36,6 +36,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   shard named by an index is a plain `.safetensors` file name in the model
   directory.
 
+### Changed
+
+- **A forced tool call that did not finish answers `200` with
+  `finish_reason: "length"` and no `tool_calls`, not a `500`.** With
+  `tool_choice: "required"` or a named function, a call cut off by `max_tokens`,
+  a full context, the request deadline after prefill or a hang-up used to fail
+  the request, which OpenAI clients retry unchanged. It now ends as `length`,
+  streamed or not, with no partial text in its place, so a client that forces a
+  call must read `finish_reason`. A call the grammar let end early is still a
+  `500`.
+
 ### Fixed
 
 - **A `<think>` inside a tool call's arguments no longer splits the reply.** A

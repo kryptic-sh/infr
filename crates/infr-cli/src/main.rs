@@ -2582,7 +2582,8 @@ fn tool_parsing_allowed(tools: Option<&serde_json::Value>, tool_choice: Option<&
 }
 
 /// The `(name, arguments JSON)` of a grammar-forced tool call body, or `None` when the body is not
-/// a JSON object with a string `name` — a constrained decode cut short by `max_tokens` or an abort.
+/// a JSON object with a string `name` — a constrained decode cut short by `max_tokens` or an abort,
+/// which `run_prepared` answers as `length` rather than an error.
 /// Absent `arguments` mean an empty object.
 fn forced_tool_call(body: &str) -> Option<(String, String)> {
     let body = body.trim().trim_end_matches("</tool_call>").trim();
@@ -2875,8 +2876,10 @@ fn run_prepared(
         // Forced tool_choice ("required"/named): the grammar-constrained call body (the same
         // llguidance machinery as the bespoke path — grammar::constrained_step runs inside the
         // seam decode), parsed from the primed `<tool_call>` opener on. A forced choice is a
-        // contract: the reply carries the requested call or the request fails, never ordinary
-        // text in its place.
+        // contract: the reply carries the requested call or no call at all, never ordinary text
+        // in its place. A call cut off before it was complete (`max_tokens`, a full context, a
+        // deadline or a hang-up after prefill) is a `200` with `finish_reason: "length"` and no
+        // call, as for `Plan::Json`; a call the grammar let end early is a server error.
         Plan::ForcedTool(mut constraint) => {
             let mut body = String::new();
             let gstats = be
@@ -2891,15 +2894,20 @@ fn run_prepared(
                     refusal(&e, Some("tool_choice"))
                         .unwrap_or_else(|| anyhow::anyhow!("forced tool call failed: {e}"))
                 })?;
-            let (name, arguments) = forced_tool_call(&body).ok_or_else(|| {
-                if gstats.n_gen >= max_new {
-                    anyhow::anyhow!(
-                        "forced tool call did not complete within max_tokens ({max_new})"
-                    )
+            let Some((name, arguments)) = forced_tool_call(&body) else {
+                // Cut short by the budget, a full context, a deadline or a hang-up: no call
+                // came out, and no partial text goes out in its place. Anything else is the
+                // grammar letting EOS through mid-call, which is the server's bug.
+                let cut = finish_reason(false, &gstats, max_new) == infr_server::Finish::Length
+                    || cancel.load(std::sync::atomic::Ordering::Relaxed);
+                return if cut {
+                    Ok(chat_outcome(infr_server::Finish::Length, &gstats))
                 } else {
-                    anyhow::anyhow!("forced tool call did not produce a parseable call")
-                }
-            })?;
+                    Err(anyhow::anyhow!(
+                        "forced tool call did not produce a parseable call"
+                    ))
+                };
+            };
             on_delta(infr_engine::Delta::ToolCall { name, arguments });
             Ok(chat_outcome(infr_server::Finish::ToolCalls, &gstats))
         }
@@ -6945,6 +6953,8 @@ mod tests {
         constrains: bool,
         renders: std::sync::atomic::AtomicUsize,
         reply: Vec<&'static str>,
+        /// What `generate` reports as `natural_stop`: whether the reply ended on EOS.
+        natural_stop: bool,
         prompts: std::sync::Mutex<Vec<String>>,
     }
 
@@ -6962,8 +6972,15 @@ mod tests {
                 constrains,
                 renders: Default::default(),
                 reply: reply.to_vec(),
+                natural_stop: true,
                 prompts: Default::default(),
             }
+        }
+
+        /// The same backend, reporting its reply as cut off (`natural_stop: false`).
+        fn cut_off(mut self) -> Self {
+            self.natural_stop = false;
+            self
         }
 
         fn renders(&self) -> usize {
@@ -7009,7 +7026,7 @@ mod tests {
             }
             Ok(infr_llama::GenStats {
                 n_gen: self.reply.len(),
-                natural_stop: true,
+                natural_stop: self.natural_stop,
                 ..Default::default()
             })
         }
@@ -7035,6 +7052,52 @@ mod tests {
             "name": "get_weather",
             "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}
         }}])
+    }
+
+    /// A forced tool call that did not complete is a `200` with `finish_reason: "length"` and no
+    /// call, not a `500`: the budget ran out (`n_gen == max_new`, EOS not taken) or the request
+    /// was cancelled after prefill. A reply that ended on EOS mid-call is the grammar's fault and
+    /// stays an error.
+    #[test]
+    fn an_unfinished_forced_tool_call_finishes_as_length() {
+        let tools = weather_tools();
+        let cut: &[&'static str] = &[
+            r#"{"name": "get_weather", "#,
+            r#""arguments": "#,
+            r#"{"city": "Os"#,
+        ];
+        let run = |be: &ScriptBackend, cancelled: bool| {
+            let mut deltas = 0;
+            let params = infr_server::GenParams {
+                max_tokens: Some(cut.len() as u32),
+                ..Default::default()
+            };
+            let out = run_chat(
+                be,
+                &user_hi(),
+                Some(&tools),
+                Some("required"),
+                &params,
+                &Arc::new(std::sync::atomic::AtomicBool::new(cancelled)),
+                &mut |_| deltas += 1,
+            );
+            (out, deltas)
+        };
+
+        let (out, deltas) = run(&ScriptBackend::new(true, cut).cut_off(), false);
+        let out = out.expect("a call cut by max_tokens is not an error");
+        assert_eq!(out.finish, infr_server::Finish::Length);
+        assert_eq!(deltas, 0, "no partial text or call goes out");
+
+        let (out, deltas) = run(&ScriptBackend::new(true, cut), true);
+        let out = out.expect("a cancelled call is not an error");
+        assert_eq!(out.finish, infr_server::Finish::Length);
+        assert_eq!(deltas, 0);
+
+        let (out, deltas) = run(&ScriptBackend::new(true, cut), false);
+        let err = out.expect_err("an EOS mid-call is the grammar's fault");
+        assert!(err.to_string().contains("parseable"), "{err}");
+        assert_eq!(deltas, 0);
     }
 
     /// A JSON reply with a `name` field is content while `get_weather` is the only tool offered,
@@ -7895,6 +7958,47 @@ mod tests {
         let answer: serde_json::Value = serde_json::from_str(content.trim())
             .unwrap_or_else(|e| panic!("the reply is not the JSON asked for ({e}): {content:?}"));
         assert_eq!(answer["name"], "Alice", "{content:?}");
+    }
+
+    /// A forced tool call cut by `max_tokens` is a `200` with `finish_reason: "length"` and no
+    /// `tool_calls` on a real model, streamed or not, not a `500`: Qwen3-0.6B on CPU,
+    /// `tool_choice: "required"`, four tokens, greedy.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_forced_tool_call_cut_by_max_tokens_is_length_on_a_real_model() {
+        let Some(gguf) = cached_qwen3_0_6b() else {
+            return;
+        };
+        let cfg = Arc::new(resolve_cfg(
+            &[("INFR_DEV", "cpu"), ("INFR_CTX", "512")],
+            PartialConfig::default(),
+            &[],
+        ));
+        let (port, server) = serve_on_cpu(&gguf, &cfg).await;
+        for stream in [false, true] {
+            let body = serde_json::json!({
+                "model": "qwen3",
+                "messages": [{"role": "user", "content": "What is the weather in Oslo?"}],
+                "tools": weather_tools(),
+                "tool_choice": "required",
+                "temperature": 0,
+                "max_tokens": 4,
+                "stream": stream,
+            })
+            .to_string();
+            let (status, out) = http_post(port, "/v1/chat/completions", &body).await;
+            assert_eq!(status, 200, "stream={stream}: {out}");
+            if stream {
+                assert!(!out.contains("tool_calls"), "{out}");
+                assert!(out.contains(r#""finish_reason":"length""#), "{out}");
+                assert!(!out.contains("server_error"), "{out}");
+            } else {
+                let v: serde_json::Value = serde_json::from_str(&out).expect("a JSON body");
+                let choice = &v["choices"][0];
+                assert_eq!(choice["finish_reason"], "length", "{out}");
+                assert!(choice["message"]["tool_calls"].is_null(), "{out}");
+            }
+        }
+        server.abort();
     }
 
     /// `logprobs` on `/v1/completions`, served by the real serve adapter on the CPU backend, are the

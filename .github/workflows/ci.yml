@@ -329,14 +329,15 @@ jobs:
       # `/v1/completions` served from Qwen3-0.6B through the real serve adapter and
       # checked against the engine, its text and its `logprobs`, a JSON answer with a
       # `name` field kept as content with tools offered, and a chat template's
-      # `raise_exception` answered `400` from gemma-3-1b-it; these live in the `infr`
-      # binary's tests, which the model-less matrix only ever runs as a skip.
+      # `raise_exception` answered `400` from gemma-3-1b-it, and a forced tool call
+      # cut by `max_tokens` answered `200` `length` from Qwen3-0.6B; these live in the
+      # `infr` binary's tests, which the model-less matrix only ever runs as a skip.
       - name: The completions and chat routes and a template raise on a real model
         shell: bash
         env:
           INFR_TEST_REQUIRE_MODELS: "1"
         run: |
-          tests="tests::completions_route_matches_the_engine_on_a_real_model tests::completions_logprobs_are_the_models_on_a_real_model tests::a_template_raise_answers_400_on_a_real_model tests::a_json_answer_with_a_name_field_is_content_on_a_real_model"
+          tests="tests::completions_route_matches_the_engine_on_a_real_model tests::completions_logprobs_are_the_models_on_a_real_model tests::a_template_raise_answers_400_on_a_real_model tests::a_json_answer_with_a_name_field_is_content_on_a_real_model tests::a_forced_tool_call_cut_by_max_tokens_is_length_on_a_real_model"
           cargo test --release -p infr-cli --bin infr --locked -- --exact $tests --color never 2>&1 | tee completions.log
           for t in $tests; do
             grep -E "^test $t \.\.\. ok$" completions.log

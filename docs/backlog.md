@@ -10210,7 +10210,8 @@ the first token makes `run_chat` fail with
 `aborted: request cancelled during prompt prefill`. The non-streaming handler
 answers every generator error with `500 server_error`, and the streaming one
 sends an error frame. A deadline hit AFTER output started is a `200` with
-`finish_reason: "length"`. Verified on CPU with Qwen3-0.6B (2026-10-27).
+`finish_reason: "length"`, on a forced tool call too (a cut-off call is `length`
+with no call). Verified on CPU with Qwen3-0.6B (2026-10-27).
 
 Options: keep the 500 (honest: nothing was produced), or map
 `deadline_hit && Err` to `504 Gateway Timeout` / a `timeout` error type so
@@ -16495,61 +16496,6 @@ schema llguidance cannot compile comes back as `GrammarRejected`, a `400`, and
 is compiled on its own large stack, so it is refused rather than crashing the
 process.
 
-### B-SERVE-FORCED-TOOL-500 — an unfinished forced tool call answers 500 (2026-12-07)
-
-In `run_prepared`'s `Plan::ForcedTool` arm (`crates/infr-cli/src/main.rs`), a
-forced tool call that does not come back as parseable JSON becomes a plain
-`anyhow` error, which `error_response` answers as `500 server_error` (on a
-stream, a `server_error` frame after the `200`). That happens when `max_tokens`
-runs out, the context fills, or the deadline fires mid-call. With
-`tool_choice: "required"`, a small `max_tokens` and a tool whose argument is a
-long string (strings are unbounded by the grammar, B137), the client gets
-`500 "forced tool call did not complete within max_tokens (16)"`, and OpenAI
-clients retry a 5xx unchanged. A full context reports "did not produce a
-parseable call", because only `n_gen >= max_new` is checked. The 2026-08-30
-decision that a deadline hit after output started is a `200` with
-`finish_reason: "length"` is not true on this path. Fix: answer with
-`finish_reason: "length"` (or a `400` naming `max_tokens`), and update that
-decision's wording. Verified by reading the arm, `forced_tool_call`,
-`error_response` and `request_error_body`.
-
-**Fix design (2026-12-07, read only, not built).** In `run_prepared`'s
-`Plan::ForcedTool` arm, when `forced_tool_call` returns nothing: if
-`finish_reason` says `Finish::Length` (it already covers `n_gen >= max_new` and
-a full context) or the cancel latch is set (a deadline or a hang-up), return
-`Ok(chat_outcome(Finish::Length, …))` with no delta. Otherwise keep the error:
-that is a grammar letting EOS through mid-call, a real server bug and rightly
-a 500. The server needs no change: non-streaming already reports `length` with
-no tool calls, and streaming sends the finish chunk. One rule covers a cut by
-`max_tokens`, a full context and a cancel after prefill; a deadline during
-prefill still fails in `generate` and stays a 500, as the 2026-08-30 decision
-says for every route. It matches that decision and `Plan::Json`'s handling of a
-cut-off reply; a `400` naming `max_tokens` would be wrong for a full context or
-a deadline. No partial text goes out as content: the forced path promises a call
-or nothing.
-
-- **Tests that fail without it:**
-  `an_unfinished_forced_tool_call_finishes_as_length`, a unit test with
-  `ScriptBackend` (add a `natural_stop` field defaulting to `true`, since
-  `ScriptBackend::new` has many callers; it reports `n_gen = reply.len()`
-  whatever `max_new` is, so set `max_tokens` to the number of pieces): a reply
-  cut mid-arguments with `n_gen == max_new`, and again with the cancel latch
-  set, is `Ok` with `Length` and no tool call; with `natural_stop` it stays an
-  error. And `a_forced_tool_call_cut_by_max_tokens_is_length_on_a_real_model`,
-  beside `completions_route_matches_the_engine_on_a_real_model`: Qwen3-0.6B on
-  CPU, `tool_choice: "required"`, `max_tokens: 4`, temperature 0; assert `200`,
-  `finish_reason: "length"` and no `tool_calls`, streamed and not.
-- **Files:** `crates/infr-cli/src/main.rs` (the arm, its contract comment,
-  `forced_tool_call`'s doc), the README's serving section (one sentence),
-  `CHANGELOG.md` (`Changed`: an earlier entry promises the request fails when
-  the call did not complete within `max_tokens`), and the 2026-08-30 decision
-  (now true for forced calls too).
-- **Owner's call:** `200 length` with no tool call (chosen) against
-  `400 max_tokens`; a client relying on `"required"` must read `finish_reason`.
-  OpenAI returns a cut-off call with partial arguments, which would need partial
-  JSON parsing (left out). B-SERVE-SMALL-NITS's hang-up tally changes: a hang-up
-  mid forced call becomes `ok/length`.
-
 ### B-SERVE-IMAGE-PARTS-DROPPED — non-text content parts are dropped without a word (2026-12-07)
 
 A decision to revisit, not an oversight: `flatten_content`
@@ -16586,8 +16532,9 @@ s. Fix the docs, or bound the queue wait too. Verified by reading.
 - **A hang-up is never its own outcome:** a hung-up non-streaming request drops
   the handler future, so `run_unary` writes no `request done` line and neither
   `fold_completion` nor `fold_failure` runs. A stream hung up after prefill is
-  folded as `ok` with `finish=stop`; one hung up during prefill, or during a
-  forced tool call, is folded as a failure.
+  folded as `ok` with `finish=stop`; one hung up during prefill is folded as a
+  failure, and one hung up during a forced tool call after prefill is folded as
+  `ok` with `finish=length`.
 - **Stale metric help** (`metrics.rs`): `infr_requests_total` says "Chat
   requests" but also counts `/v1/completions`; `infr_prompt_tokens_total` says
   the Vulkan seam counts only the suffix, but `ReqTally::finish` now subtracts
@@ -16901,14 +16848,19 @@ both when the mask is exhausted with the grammar not accepting and when EOS is
 taken in an accepting state, and the runner (`seam/runner.rs`) sets
 `natural_stop` on any empty step, ignoring `done`; a `budget == 0` step is empty
 too. Under `response_format` a stuck grammar returns 200 with incomplete JSON
-and `finish_reason: "stop"`; on a forced tool it surfaces as
-B-SERVE-FORCED-TOOL-500's unparseable call. Fix: distinct outcomes for "stuck"
-(an error: 500 for a grammar we built, arguably 400 for a client schema that
-compiles but accepts nothing) and "budget" (`length`). This changes what
-`natural_stop` means, which B-SERVE-FORCED-TOOL-500's design relies on: land
-that one first and adapt it here, or land this first and simplify it. Whether a
-stuck state still happens with `NonCanonicalEnv` was not run, the same kind of
-run as B195's open question about `try_accept` rejections. Verified by reading.
+and `finish_reason: "stop"`; on a forced tool it surfaces as the `500` "forced
+tool call did not produce a parseable call" in `run_prepared`'s
+`Plan::ForcedTool` arm. Fix: distinct outcomes for "stuck" (an error: 500 for a
+grammar we built, arguably 400 for a client schema that compiles but accepts
+nothing) and "budget" (`length`). This changes what `natural_stop` means, which
+that arm relies on: it answers `length` for a cut-off call only when
+`finish_reason` says so (`!natural_stop` with the budget spent or a full
+context) or the cancel latch is set, and keeps the `500` for an empty call that
+stopped any other way, which is how a stuck grammar lands today. Once "stuck"
+has its own outcome, that arm should map it to its error and `budget` to
+`length` directly. Whether a stuck state still happens with `NonCanonicalEnv`
+was not run, the same kind of run as B195's open question about `try_accept`
+rejections. Verified by reading.
 
 ### B-SERVE-FORCED-TOOL-INSIDE-THINK — a forced call is written inside an open `<think>` (2026-12-07)
 

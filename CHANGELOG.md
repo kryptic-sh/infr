@@ -185,6 +185,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that did not open. It now fails with `HF API returned an invalid commit sha`,
   and `pull_repo_latest` falls back to the cached copy as for any API error.
 
+### Security
+
+- **`serde_json` is 1.0.157** (was 1.0.156), the release that fixes
+  RUSTSEC-2026-0649: deserializing a `RawValue` from a map skipped JSON
+  validation. infr is not exposed: it never names `RawValue` and deserializes no
+  `Box<RawValue>` field. The `raw_value` feature is on only because axum enables
+  it. `cargo audit` no longer reports the advisory.
+
 ## [0.5.0] - 2026-12-07
 
 ### Breaking

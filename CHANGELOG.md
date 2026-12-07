@@ -67,6 +67,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`tokenizers` is built without its trainer features** (`esaxx_fast`,
+  `progressbar`). `esaxx-rs` is now pure Rust, so the build no longer compiles
+  C++ for it and, on MSVC, no longer mixes the static CRT (`LNK4098`) into the
+  binary. Tokenization is unchanged; infr never trains a tokenizer.
 - **A forced tool call that did not finish answers `200` with
   `finish_reason: "length"` and no `tool_calls`, not a `500`.** With
   `tool_choice: "required"` or a named function, a call cut off by `max_tokens`,

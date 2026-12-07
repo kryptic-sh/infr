@@ -106,7 +106,10 @@ reqwest = { version = "0.12", default-features = false, features = [
 sha2 = "0.10"
 indicatif = "0.17"
 dirs = "5"
-tokenizers = "0.20"
+# `esaxx_fast` (trainer-only suffix arrays in C++) and `progressbar` (trainer
+# progress) are off: infr never trains, and the C++ build links the static CRT on
+# MSVC, which clashes with the dynamic one (LNK4098).
+tokenizers = { version = "0.20", default-features = false, features = ["onig"] }
 llguidance = "1"
 toktrie_hf_tokenizers = "1"
 

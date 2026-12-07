@@ -11268,10 +11268,11 @@ the Apple target but were not run.
 
 - **Model-gated unit tests in infr-llama that still skip.** `cpu-goldens` now
   also runs the library tests, so the grammar tests and
-  `user_text_special_tokens_are_literal` execute. Still skipping there:
-  `embedded_tokenizer_matches_sidecar` (needs a `tokenizer.json` beside the
-  GGUF, which an HF cache snapshot does not have) and `loads_and_dims` in
-  `qwen35.rs` (needs Qwen3.5-0.8B, which the job does not download).
+  `library_literal_mode_does_not_match_special_token_text` execute. Still
+  skipping there: `embedded_tokenizer_matches_sidecar` (needs a `tokenizer.json`
+  beside the GGUF, which an HF cache snapshot does not have) and
+  `loads_and_dims` in `qwen35.rs` (needs Qwen3.5-0.8B, which the job does not
+  download).
 - **Metal model-level tests.** The `metal_*` tests in `cpu_backend.rs` are
   macOS-only and model-gated, and `test-macos` runs only `-p infr-metal` and
   downloads nothing (confirmed in `ci.yml`). Metal's runner, session, slot pool
@@ -12562,6 +12563,15 @@ tokenizer agrees was not checked.
 Also seen, not a bug: `<|end_of_sentence|>`, which the template writes after
 each assistant turn, is in neither engine's end-of-generation list. The 0.3B
 model ends its turns with `</s>`, the declared EOS.
+
+**Since then, raw `/v1/completions` honours the key** (`OaiRenderer::with_bos`
+in `crates/infr-llama/src/chat/mod.rs`), so "nothing reads `add_bos_token`"
+above holds only for chat and `infr run`. `with_bos` still differs from
+llama.cpp's `llama_vocab::load` defaults: without the key it adds a BOS only for
+`llama` (SentencePiece), where llama.cpp also defaults it on for the `llama-bpe`
+group (Llama 3, Falcon3, LFM2, ...), `tekken`, `chameleon` and `bert`; and
+llama.cpp forces it on for the `gemma4` pre-tokenizer even when the key says
+`false`. Verified by reading `with_bos` (2026-12-07, tokenization review).
 
 ### B167 — the ERNIE 4.5 golden runs nowhere by default, and the ocean prompt is a near tie at Q4_K_M (2026-11-13)
 
@@ -17390,29 +17400,9 @@ A non-streamed reply now returns a held incomplete UTF-8 tail as U+FFFD
   its token budget there unless something else stops it. Not fixed; its own
   slice once confirmed.
 
-### B-TOK-SMALL-NITS — stale tokenizer docs and a misleading test (2026-12-07)
+### B-TOK-MMBERT-STRIP — `SpecialStrip::of` lacks llama.cpp's `mmbert` rule (2026-12-07)
 
-- **Stale docs in `tokenizer.rs`:** `build_tokenizer`'s doc says SPM is not
-  built there and that type-4 tokens are registered as special (they are normal
-  added tokens); `build_spm_tokenizer`'s doc describes a Unigram lattice where
-  it builds BPE with reconstructed merges; the unsupported-type `bail!` message
-  leaves out `gemma4`. `SpecialStrip::of` lacks llama.cpp's `mmbert` rule, which
-  matters only once `mmbert` is mapped.
-- **`user_text_special_tokens_are_literal`** says user content must be encoded
-  as literal text, but no production path does that (B88): it only tests the
-  library's `set_encode_special_tokens`, which infr never calls. Reword it or
-  tie it to B88.
-- **Raw `/v1/completions` and BOS:** `with_bos` follows `add_bos_token`, so a
-  gemma4 file saying `false`, or a `llama-bpe` / `lfm2` / `tekken` file without
-  the key, gets no BOS, where llama.cpp forces it on for `gemma4` (overriding an
-  explicit `false`) and defaults it on for `llama-bpe`, `lfm2` and `tekken` when
-  the key is absent. A code comment says so; B166 should too.
-
-- **`hex_byte_token` runs for every vocabulary** in `token_bytes`
-  (`chat/mod.rs`), before the byte-level mapping, though a byte-level vocabulary
-  has no `<0xXX>` pieces in practice. Gating it to non-byte-level vocabularies
-  was left open when logprob bytes started following the decoder; a byte-level
-  vocabulary with a literal `<0x41>` token would report one byte where its text
-  is six.
-
-Verified by reading each site.
+`SpecialStrip::of` (`crates/infr-llama/src/tokenizer.rs`) ports llama.cpp's
+whitespace stripping around special tokens for Phi-3, jina and modern-bert, but
+not its `mmbert` rule. Nothing maps `mmbert` yet, so it has no effect today;
+port the rule in the slice that maps it. Verified by reading.

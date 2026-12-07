@@ -125,6 +125,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Logprob bytes of a byte-level vocabulary's literal `<0xXX>` piece.** A
+  GPT-2-style vocabulary holding a token spelled `<0x41>` reported one byte
+  (`0x41`) for it; it now reports the six bytes of its text. Only
+  SentencePiece-style vocabularies read `<0xXX>` as a byte-fallback token.
+
 - **A stuck grammar is no longer reported as a normal stop.** A constrained
   reply whose grammar allowed no token while not accepting ended as
   `finish_reason: "stop"` with incomplete JSON under `response_format`, and as

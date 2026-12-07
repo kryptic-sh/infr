@@ -539,14 +539,17 @@ fn decodes_byte_level(tok: &tokenizers::Tokenizer) -> bool {
     }
 }
 
-/// A token's raw bytes: `<0xXX>` byte-fallback tokens unpacked, the byte-level alphabet mapped
+/// A token's raw bytes: `<0xXX>` byte-fallback tokens unpacked (non-byte-level vocabularies only:
+/// in a byte-level one `<0x41>` is six characters of text), the byte-level alphabet mapped
 /// back when `byte_level` (see [`decodes_byte_level`]), and everything else decoded through the
 /// tokenizer's decoder. A SentencePiece piece such as `ón` is spelled with characters that also
 /// sit in the byte-level alphabet, so the vocabulary kind, not the characters, picks the mapping.
 fn token_bytes(tok: &tokenizers::Tokenizer, byte_level: bool, id: u32) -> Option<Vec<u8>> {
     if let Some(raw) = tok.id_to_token(id) {
-        if let Some(byte) = hex_byte_token(&raw) {
-            return Some(vec![byte]);
+        if !byte_level {
+            if let Some(byte) = hex_byte_token(&raw) {
+                return Some(vec![byte]);
+            }
         }
         if byte_level {
             if let Some(bytes) = byte_level_bytes(&raw) {
@@ -599,6 +602,7 @@ fn byte_level_bytes(raw: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use infr_core::loader::{MetaValue, Metadata};
 
     #[test]
     fn logprob_token_bytes_map_the_byte_level_alphabet() {
@@ -613,31 +617,57 @@ mod tests {
         assert_eq!(byte_level_bytes("日本語"), None);
     }
 
+    fn synthetic_vocab(
+        model: &str,
+        tokens: &[&str],
+        extra: Vec<(&str, MetaValue)>,
+    ) -> tokenizers::Tokenizer {
+        let mut md = Metadata::default();
+        md.kv
+            .insert("tokenizer.ggml.model".into(), MetaValue::Str(model.into()));
+        md.kv.insert(
+            "tokenizer.ggml.tokens".into(),
+            MetaValue::Arr(
+                tokens
+                    .iter()
+                    .map(|t| MetaValue::Str(t.to_string()))
+                    .collect(),
+            ),
+        );
+        for (k, v) in extra {
+            md.kv.insert(k.into(), v);
+        }
+        crate::tokenizer_from_metadata(&md).expect("synthetic vocab")
+    }
+
+    /// A literal `<0x41>` piece is one byte only where `<0xXX>` is the byte fallback: in a
+    /// byte-level vocabulary it is six characters of text.
+    #[test]
+    fn hex_byte_pieces_are_bytes_only_outside_byte_level_vocabularies() {
+        let spm = synthetic_vocab(
+            "llama",
+            &["<unk>", "<0x41>"],
+            vec![(
+                "tokenizer.ggml.scores",
+                MetaValue::Arr([0.0, -1.0].map(MetaValue::F64).to_vec()),
+            )],
+        );
+        assert_eq!(token_bytes(&spm, false, 1), Some(vec![0x41]));
+
+        let bpe = synthetic_vocab(
+            "gpt2",
+            &["a", "<0x41>"],
+            vec![("tokenizer.ggml.merges", MetaValue::Arr(Vec::new()))],
+        );
+        assert_eq!(token_bytes(&bpe, true, 1), Some(b"<0x41>".to_vec()));
+    }
+
     /// An SPM piece spelled only with characters of GPT-2's byte alphabet (`ó` is U+00F3, a byte
     /// there) is still its own UTF-8, while a byte-level token is mapped back through the
     /// alphabet, down to a lone byte that is no text of its own.
     #[test]
     fn logprob_bytes_follow_the_decoder_not_the_characters() {
-        use infr_core::loader::{MetaValue, Metadata};
-        let vocab = |model: &str, tokens: &[&str], extra: Vec<(&str, MetaValue)>| {
-            let mut md = Metadata::default();
-            md.kv
-                .insert("tokenizer.ggml.model".into(), MetaValue::Str(model.into()));
-            md.kv.insert(
-                "tokenizer.ggml.tokens".into(),
-                MetaValue::Arr(
-                    tokens
-                        .iter()
-                        .map(|t| MetaValue::Str(t.to_string()))
-                        .collect(),
-                ),
-            );
-            for (k, v) in extra {
-                md.kv.insert(k.into(), v);
-            }
-            crate::tokenizer_from_metadata(&md).expect("synthetic vocab")
-        };
-        let spm = vocab(
+        let spm = synthetic_vocab(
             "llama",
             &["<unk>", "\u{f3}n"],
             vec![(
@@ -651,7 +681,7 @@ mod tests {
             Some("\u{f3}n".as_bytes().to_vec())
         );
 
-        let bpe = vocab(
+        let bpe = synthetic_vocab(
             "gpt2",
             &["a", "\u{0120}hello", "\u{c3}\u{b3}n", "\u{c3}"],
             vec![("tokenizer.ggml.merges", MetaValue::Arr(Vec::new()))],

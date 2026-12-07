@@ -142,9 +142,10 @@ impl SpecialStrip {
 
 /// Build an HF `Tokenizer` from the GGUF's embedded vocab (`tokenizer.ggml.*`). Supports the
 /// GPT-2 byte-level BPE family (Qwen/Llama-3/SmolLM etc., `tokenizer.ggml.model == "gpt2"`):
-/// vocab from `.tokens`, merges from `.merges`, ByteLevel pre-tokenizer + decoder, and control /
-/// user-defined tokens (token_type 3/4, e.g. `<|im_start|>`) registered as special so they encode
-/// atomically. SentencePiece (`model == "llama"`) isn't built here — pass a `tokenizer.json`.
+/// vocab from `.tokens`, merges from `.merges`, ByteLevel pre-tokenizer + decoder, and
+/// the control / unknown / user-defined tokens registered by [`register_token_types`] (control and
+/// unknown are special, user-defined are normal added tokens; all encode atomically).
+/// SentencePiece-family models (`llama`, `gemma4`) are built by [`build_spm_tokenizer`].
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 pub(crate) fn build_tokenizer(g: &Gguf) -> Result<Tokenizer> {
     tokenizer_from_metadata(g.metadata())
@@ -326,7 +327,7 @@ pub(crate) fn tokenizer_from_metadata(md: &Metadata) -> Result<Tokenizer> {
         "llama" | "gemma4" => return build_spm_tokenizer(md),
         other => bail!(
             "can't derive a tokenizer from tokenizer.ggml.model={other:?} \
-             (only gpt2 BPE / llama SPM); pass a tokenizer.json sidecar instead"
+             (only gpt2 BPE, llama SPM or gemma4 SPM); pass a tokenizer.json sidecar instead"
         ),
     }
     let toks = md
@@ -451,11 +452,12 @@ fn build_multi_split_seq(patterns: &[&str]) -> Result<PreSequence> {
     Ok(PreSequence::new(parts))
 }
 
-/// Build a SentencePiece (Unigram) tokenizer from a GGUF's embedded vocab (`tokenizer.ggml.model
-/// == "llama"`, used by llama/gemma). The token strings + `scores` become the Unigram lattice;
-/// `<0xXX>` byte tokens (token_type 6) are handled by Unigram byte-fallback; CONTROL tokens
-/// (type 3, e.g. `<bos>`/`<start_of_turn>`) register as special so they encode atomically. The
-/// Metaspace replacement (▁) maps spaces; `add_space_prefix` controls the leading dummy space.
+/// Build a SentencePiece tokenizer from a GGUF's embedded vocab (`tokenizer.ggml.model` `llama`
+/// or `gemma4`): a byte-fallback BPE model, not a Unigram lattice. gemma4 ships explicit merges;
+/// llama/gemma3 get merges reconstructed from the token scores. `<0xXX>` pieces serve as the
+/// byte fallback, found by their vocab strings; the control / unknown / user-defined token types
+/// register through [`register_token_types`]. The Metaspace replacement (▁) maps spaces;
+/// `add_space_prefix` controls the leading dummy space.
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 fn build_spm_tokenizer(md: &Metadata) -> Result<Tokenizer> {
     let toks = md
@@ -1558,10 +1560,12 @@ mod tokenizer_tests {
         }
     }
 
-    // User content must be encoded as literal text: special-token strings in user input must NOT
-    // become the special id (which would let a user inject/break the ChatML turn structure).
+    // Checks only the library's `set_encode_special_tokens(true)`: a tokenizer with it on does not
+    // match `<|im_end|>` in text as the special id. infr never calls it, so no production path
+    // encodes user content as literal text yet; whether it should is the open question in B88
+    // (docs/backlog.md).
     #[test]
-    fn user_text_special_tokens_are_literal() {
+    fn library_literal_mode_does_not_match_special_token_text() {
         let Some(gguf) = crate::test_qwen3_06b() else {
             eprintln!("skip: Qwen3-0.6B not in the HF cache");
             return;

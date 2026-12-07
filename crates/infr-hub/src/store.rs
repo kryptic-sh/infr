@@ -138,11 +138,22 @@ impl Store {
     /// tokenizer and every weight file) resolves to the snapshot directory itself, when no
     /// selector was given: that is what the download path pulls from a repo without a GGUF.
     pub fn resolve_repo(&self, repo: &str, sel: Option<&str>) -> Option<PathBuf> {
+        self.resolve_repo_noted(repo, sel).map(|(p, _)| p)
+    }
+
+    /// [`Self::resolve_repo`], plus the text of a log line naming the file it accepted (only when the
+    /// bare-repo fallback chose a non-default quant). The notice is returned, not logged, so only
+    /// the caller that goes on to USE the file logs it: a probe such as `resolve` must stay silent.
+    pub fn resolve_repo_noted(
+        &self,
+        repo: &str,
+        sel: Option<&str>,
+    ) -> Option<(PathBuf, Option<String>)> {
         for snap in self.ordered_snapshots(repo) {
             let names = snapshot_ggufs(&snap);
             let Some(chosen) = pick_gguf(&names, sel) else {
                 if names.is_empty() && sel.is_none() && crate::hf_dir::cached(&snap) {
-                    return Some(snap);
+                    return Some((snap, None));
                 }
                 continue;
             };
@@ -150,7 +161,8 @@ impl Store {
             // back the canonical first shard (what a GGUF loader opens), matching the download path.
             let set = shard_set(&chosen);
             if set.iter().all(|f| snap.join(f).exists()) {
-                return Some(snap.join(&set[0]));
+                let notice = fallback_notice(repo, sel, &chosen, FallbackSource::Cache);
+                return Some((snap.join(&set[0]), notice));
             }
         }
         None
@@ -207,9 +219,14 @@ impl Store {
 
     /// If the referenced model already exists locally, return its GGUF path.
     pub fn resolve(&self, r: &ModelRef) -> Result<Option<PathBuf>> {
+        Ok(self.resolve_noted(r)?.map(|(p, _)| p))
+    }
+
+    /// [`Self::resolve`] with the bare-repo fallback's notice; see [`Self::resolve_repo_noted`].
+    pub fn resolve_noted(&self, r: &ModelRef) -> Result<Option<(PathBuf, Option<String>)>> {
         Ok(match r {
-            ModelRef::Path(p) => p.exists().then(|| p.clone()),
-            ModelRef::Repo { repo, sel } => self.resolve_repo(repo, sel.as_deref()),
+            ModelRef::Path(p) => p.exists().then(|| (p.clone(), None)),
+            ModelRef::Repo { repo, sel } => self.resolve_repo_noted(repo, sel.as_deref()),
         })
     }
 }
@@ -316,11 +333,18 @@ enum Match {
 /// cached" and re-pulls every run.
 ///
 /// Exact match wins; else a loose (substring) match; else — only for the *default* quant (no explicit
-/// selector) — a fallback file (llama.cpp's "fall back to the first file"). The fallback NEVER picks
-/// an `mmproj*` sidecar (a vision projector, not the LM weights) and prefers a real quant over an
-/// `F16`/`F32`/`BF16` master when both are present.
+/// selector) — a fallback file (llama.cpp's "fall back to the first file"). A quant selector and the
+/// fallback NEVER pick an `mmproj` sidecar (a vision projector, not the LM weights); only an explicit
+/// `*.gguf` filename can name one. The fallback prefers a real quant over an `F16`/`F32`/`BF16`
+/// master when both are present. The names are sorted first, so the pick does not depend on the
+/// listing order.
 pub(crate) fn pick_gguf(names: &[String], sel: Option<&str>) -> Option<String> {
     let want = sel.unwrap_or(DEFAULT_QUANT);
+    // An explicit filename names its file, an `mmproj` projector included; a quant never selects one.
+    let explicit_file = want.to_lowercase().ends_with(".gguf");
+    // Sorted, so the choice does not depend on `read_dir`'s or the HF API's listing order.
+    let mut names: Vec<&String> = names.iter().collect();
+    names.sort();
     let mut loose: Option<&String> = None;
     let mut fallback_quant: Option<&String> = None; // a non-mmproj, non-float-master gguf
     let mut fallback_any: Option<&String> = None; // any non-mmproj gguf (incl. F16 masters)
@@ -328,13 +352,13 @@ pub(crate) fn pick_gguf(names: &[String], sel: Option<&str>) -> Option<String> {
         if !n.to_lowercase().ends_with(".gguf") {
             continue;
         }
+        if !explicit_file && is_mmproj(n) {
+            continue;
+        }
         match gguf_match(n, want) {
             Match::Exact => return Some(n.clone()),
             Match::Loose => loose = loose.or(Some(n)),
             Match::No => {}
-        }
-        if is_mmproj(n) {
-            continue; // never a weights fallback
         }
         fallback_any = fallback_any.or(Some(n));
         if !is_float_master(n) {
@@ -350,14 +374,44 @@ pub(crate) fn pick_gguf(names: &[String], sel: Option<&str>) -> Option<String> {
     None
 }
 
-/// True for an `mmproj` sidecar (multimodal projector: `mmproj-model-f16.gguf`, `mmproj-*.gguf`) —
-/// never the language-model weights, so it must not be served as the model.
+/// Where a bare-repo pick was made, which decides what the notice may claim.
+#[derive(Clone, Copy)]
+pub(crate) enum FallbackSource {
+    /// From the local cache: the default quant may well exist upstream.
+    Cache,
+    /// From the Hub's file list: the repo has no default quant.
+    Download,
+}
+
+/// The log line for a bare `repo` (no selector) whose pick `chosen` is not the default quant: the
+/// fallback chose it, and the user is told which file so the same command's meaning is not a silent
+/// per-machine accident. `None` when a selector was given or the default quant itself was picked.
+/// Callers log it only where the file is actually used, once per run.
+pub(crate) fn fallback_notice(
+    repo: &str,
+    sel: Option<&str>,
+    chosen: &str,
+    source: FallbackSource,
+) -> Option<String> {
+    if sel.is_some() || !matches!(gguf_match(chosen, DEFAULT_QUANT), Match::No) {
+        return None;
+    }
+    let what = match source {
+        FallbackSource::Cache => format!("no cached {DEFAULT_QUANT} for {repo}"),
+        FallbackSource::Download => format!("no {DEFAULT_QUANT} in {repo}"),
+    };
+    Some(format!(
+        "{what}; using {chosen} (name a quant, `{repo}:<quant>`, to choose)"
+    ))
+}
+
+/// True for an `mmproj` sidecar (multimodal projector: `mmproj-model-f16.gguf`,
+/// `name.mmproj-Q8_0.gguf`, `model-mmproj-f16.gguf`) — never the language-model weights, so it must
+/// not be served as the model. The base name carries an `mmproj` token (same boundaries as a quant,
+/// see [`gguf_match`]) or starts with `mmproj`.
 fn is_mmproj(name: &str) -> bool {
-    name.to_lowercase()
-        .rsplit('/')
-        .next()
-        .unwrap_or("")
-        .starts_with("mmproj")
+    let base = base_name(name);
+    base.to_lowercase().starts_with("mmproj") || !matches!(gguf_match(base, "mmproj"), Match::No)
 }
 
 /// True when the file is a full-precision master (`F16`/`F32`/`BF16` on a token boundary) rather than
@@ -597,6 +651,137 @@ mod tests {
             pick_gguf(&["mmproj-model-f16.gguf".to_string()], None),
             None
         );
+    }
+
+    fn owned(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_quant_selector_never_picks_an_mmproj_that_matches_it() {
+        for sel in ["F16", "f16"] {
+            for names in [
+                ["mmproj-model-F16.gguf", "model-F16.gguf"],
+                ["model-F16.gguf", "mmproj-model-F16.gguf"],
+            ] {
+                assert_eq!(
+                    pick_gguf(&owned(&names), Some(sel)).as_deref(),
+                    Some("model-F16.gguf"),
+                    "{names:?} {sel}"
+                );
+            }
+        }
+        // A loose hit (a split shard) is held to the same exclusion.
+        assert_eq!(
+            pick_gguf(
+                &owned(&["mmproj-m-Q8_0-extra.gguf", "m-Q8_0-00001-of-00002.gguf"]),
+                Some("Q8_0")
+            )
+            .as_deref(),
+            Some("m-Q8_0-00001-of-00002.gguf")
+        );
+        // Only a projector matches the quant → nothing, not the projector.
+        assert_eq!(
+            pick_gguf(&owned(&["mmproj-model-F16.gguf"]), Some("F16")),
+            None
+        );
+    }
+
+    #[test]
+    fn an_explicit_mmproj_filename_is_still_returned() {
+        let names = owned(&["model-F16.gguf", "mmproj-model-F16.gguf"]);
+        assert_eq!(
+            pick_gguf(&names, Some("mmproj-model-F16.gguf")).as_deref(),
+            Some("mmproj-model-F16.gguf")
+        );
+    }
+
+    #[test]
+    fn is_mmproj_recognises_the_token_anywhere_in_the_base_name() {
+        for yes in [
+            "mmproj-model-f16.gguf",
+            "MMPROJ-F16.gguf",
+            "name.mmproj-Q8_0.gguf",
+            "model-mmproj-f16.gguf",
+            "dir/model-mmproj.gguf",
+        ] {
+            assert!(is_mmproj(yes), "{yes}");
+        }
+        for no in [
+            "model-notmmprojx-f16.gguf",
+            "model-mmprojx.gguf",
+            "model-Q8_0.gguf",
+            "mmproj-dir/model-Q8_0.gguf",
+        ] {
+            assert!(!is_mmproj(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn the_pick_is_the_same_whatever_order_the_names_come_in() {
+        let names = owned(&["b-Q8_0.gguf", "a-Q5_K_M.gguf", "c-Q4_0.gguf"]);
+        let mut rev = names.clone();
+        rev.reverse();
+        assert_eq!(pick_gguf(&names, None), pick_gguf(&rev, None));
+        assert_eq!(pick_gguf(&names, None).as_deref(), Some("a-Q5_K_M.gguf"));
+        // A loose hit is order-independent too.
+        let shards = owned(&["m-Q8_0-00002-of-00002.gguf", "m-Q8_0-00001-of-00002.gguf"]);
+        assert_eq!(
+            pick_gguf(&shards, Some("Q8_0")).as_deref(),
+            Some("m-Q8_0-00001-of-00002.gguf")
+        );
+    }
+
+    /// The notice text is checked on both sources, and the cache path's wiring through
+    /// `resolve_repo_noted` (the value `ensure` and `pull_repo` log). GAP: that the download-path
+    /// call sites in `pull_repo` and `pull_repo_latest` log it is not tested; it needs a log capture,
+    /// which the crate has no dependency for.
+    #[test]
+    fn the_default_quant_fallback_names_the_file_it_chose() {
+        let msg = fallback_notice("org/repo", None, "a-Q8_0.gguf", FallbackSource::Download)
+            .expect("a fallback is logged");
+        assert!(
+            msg.contains("no Q4_K_M in org/repo") && msg.contains("a-Q8_0.gguf"),
+            "{msg}"
+        );
+        let msg = fallback_notice("org/repo", None, "a-Q8_0.gguf", FallbackSource::Cache).unwrap();
+        assert!(
+            msg.contains("no cached Q4_K_M") && !msg.contains("in org/repo"),
+            "{msg}"
+        );
+        // The default quant itself and an explicit selector are not fallbacks.
+        for src in [FallbackSource::Cache, FallbackSource::Download] {
+            assert_eq!(
+                fallback_notice("org/repo", None, "m-Q4_K_M.gguf", src),
+                None
+            );
+            assert_eq!(
+                fallback_notice("org/repo", Some("Q8_0"), "a-Q8_0.gguf", src),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn a_cached_fallback_pick_comes_back_with_its_notice() {
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+        let hub = tmp.path();
+        fake_hf(hub, "u/r", "c", "model-Q8_0.gguf", "aa");
+        let store = store_at(hub.to_path_buf());
+        let (path, notice) = store.resolve_repo_noted("u/r", None).unwrap();
+        assert!(path.ends_with("model-Q8_0.gguf"));
+        let notice = notice.expect("the fallback is reported");
+        assert!(
+            notice.contains("model-Q8_0.gguf") && notice.contains("no cached Q4_K_M"),
+            "{notice}"
+        );
+        // An explicit selector, and the default quant itself, report nothing.
+        assert_eq!(
+            store.resolve_repo_noted("u/r", Some("Q8_0")).unwrap().1,
+            None
+        );
+        fake_hf(hub, "u/r2", "c", "model-Q4_K_M.gguf", "bb");
+        assert_eq!(store.resolve_repo_noted("u/r2", None).unwrap().1, None);
     }
 
     #[test]

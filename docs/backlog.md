@@ -10801,25 +10801,6 @@ admits; do the conversion per head inside the pool; or keep an incrementally
 extended f32 shadow. Measure first (`samply`, deep context) — the review's
 estimate of the cost was arithmetic, not a profile.
 
-### B110 — hub selection: cached-quant fallback and the mmproj ordering (2026-11-11)
-
-**Tag:** hub · **Kind:** one decision, one bug
-
-`infr_hub::ensure` asks the local store before the network, and `pick_gguf` in
-`crates/infr-hub/src/store.rs`, given no explicit quant and no cached
-`DEFAULT_QUANT`, returns `fallback_quant`: the first non-float GGUF in the order
-`snapshot_ggufs` got from `read_dir`, which is not sorted.
-
-- **Decision needed.** After `infr pull org/repo:Q8_0`, a bare
-  `infr run org/repo` runs the cached Q8_0 rather than fetching the default
-  quant. That is defensible (do not download gigabytes unasked) or surprising
-  (the same command means different models on different machines). If kept, it
-  should be deterministic — sort — and say which file it chose.
-- **Bug.** `Match::Exact` returns before the `is_mmproj` exclusion, so
-  `org/repo:F16` or `:Q8_0` can select an `mmproj-…-f16.gguf` projector as the
-  weights when it comes first. Skip mmproj files before matching. `is_mmproj`
-  also only recognises a leading `mmproj`, not a `name.mmproj-Q8_0.gguf` form.
-
 ### B112 — a foreign `tokenizer.json` beside the GGUF is only warned about (2026-11-12)
 
 **Needs:** a decision. `load_tokenizer` now compares a sample of the sidecar's
@@ -16537,7 +16518,7 @@ A file without a digest is now downloaded only from the host it was asked of
   file names, the shard-name checks, the shard-total bound, the LFS size check,
   the 206/416 resume checks, atomic snapshot links, and reqwest 0.12.28 dropping
   `Authorization` on a cross-host redirect. Still present from earlier entries:
-  B110 (`Match::Exact` before the `mmproj` exclusion) and B149's items.
+  B149's items.
 - **Not started here:** the server's request handling (reviewed in the next
   section) and the tolerance reference cache.
 

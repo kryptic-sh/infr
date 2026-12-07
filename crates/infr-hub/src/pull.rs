@@ -83,9 +83,12 @@ fn pull_repo_latest(repo: &str, sel: Option<&str>, cfg: &Config) -> Result<PathB
     let (commit, pick, siblings) = match repo_info(HF_ORIGIN, repo, sel) {
         Ok(x) => x,
         Err(e) => {
-            return match store.resolve_repo(repo, sel) {
-                Some(p) => {
+            return match store.resolve_repo_noted(repo, sel) {
+                Some((p, notice)) => {
                     info!("hf:{repo}: update check failed ({e}); using cached copy");
+                    if let Some(msg) = notice {
+                        info!("{msg}");
+                    }
                     Ok(p)
                 }
                 None => Err(e),
@@ -97,7 +100,10 @@ fn pull_repo_latest(repo: &str, sel: Option<&str>, cfg: &Config) -> Result<PathB
     let snap = repo_dir.join("snapshots").join(&commit);
     let progress = progress::group();
     let filename = match pick {
-        Pick::Gguf(f) => f,
+        Pick::Gguf(f) => {
+            log_download_fallback(repo, sel, &f);
+            f
+        }
         Pick::Dir => {
             if crate::hf_dir::cached(&snap) {
                 info!("hf:{repo} already up to date ({commit})");
@@ -721,8 +727,11 @@ fn is_sha256(s: &str) -> bool {
 fn pull_repo(repo: &str, sel: Option<&str>, cfg: &Config) -> Result<PathBuf> {
     let store = Store::discover()?;
     // Already cached (any matching snapshot)?
-    if let Some(p) = store.resolve_repo(repo, sel) {
+    if let Some((p, notice)) = store.resolve_repo_noted(repo, sel) {
         debug!("hf:{repo} ({}) already cached", sel.unwrap_or("default"));
+        if let Some(msg) = notice {
+            info!("{msg}");
+        }
         return Ok(p);
     }
 
@@ -730,7 +739,10 @@ fn pull_repo(repo: &str, sel: Option<&str>, cfg: &Config) -> Result<PathBuf> {
     let (commit, pick, siblings) = repo_info(HF_ORIGIN, repo, sel)?;
     let repo_dir = store.repo_dir(repo)?;
     let filename = match pick {
-        Pick::Gguf(f) => f,
+        Pick::Gguf(f) => {
+            log_download_fallback(repo, sel, &f);
+            f
+        }
         Pick::Dir => {
             info!("Pulling hf:{repo} (safetensors directory)");
             return crate::hf_dir::populate(
@@ -813,6 +825,15 @@ fn repo_info(origin: &str, repo: &str, sel: Option<&str>) -> Result<(String, Pic
     }
     let pick = pick(repo, &names, sel)?;
     Ok((info.sha, pick, names))
+}
+
+/// Log which file a bare `repo` fell back to, where the download path commits to pulling it.
+fn log_download_fallback(repo: &str, sel: Option<&str>, file: &str) {
+    if let Some(msg) =
+        crate::store::fallback_notice(repo, sel, file, crate::store::FallbackSource::Download)
+    {
+        info!("{msg}");
+    }
 }
 
 /// What to pull from a repo listing `names`, for selector `sel`; see [`repo_info`].

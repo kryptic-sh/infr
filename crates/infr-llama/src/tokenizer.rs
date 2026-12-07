@@ -155,38 +155,68 @@ pub(crate) fn build_tokenizer(g: &Gguf) -> Result<Tokenizer> {
 const SIDECAR_CHECK_SAMPLES: usize = 64;
 
 /// The model's tokenizer: the `tokenizer.json` at `sidecar` when the caller found one beside the
-/// GGUF, else the one embedded in the GGUF. Every consumer of one model — generation, the chat
-/// renderer, the tool-call grammar — loads through here, so they cannot disagree on the vocabulary.
+/// GGUF and it agrees with the GGUF's vocabulary, else the one embedded in the GGUF. Every
+/// consumer of one model — generation, the chat renderer, the tool-call grammar — loads through
+/// here, so they cannot disagree on the vocabulary.
 pub(crate) fn load_tokenizer(g: &Gguf, sidecar: Option<&std::path::Path>) -> Result<Tokenizer> {
     let Some(path) = sidecar else {
         return build_tokenizer(g);
     };
     let tok = Tokenizer::from_file(path).map_err(|e| anyhow!("load tokenizer: {e}"))?;
-    check_sidecar(g.metadata(), &tok, path);
-    Ok(tok)
+    choose_tokenizer(g.metadata(), tok, path)
 }
 
-/// Warn when a sidecar does not spell the GGUF's own vocabulary. A `tokenizer.json` is adopted
-/// from the GGUF's directory with nothing tying it to this model, so a stray one in a folder of
-/// several models encodes every prompt with the wrong ids and the output is garbage with no error.
-/// It is a warning, not a refusal: a sidecar is also how a model the embedded tokenizer gets wrong
-/// is made to work, and that must keep working.
-fn check_sidecar(md: &Metadata, sidecar: &Tokenizer, path: &std::path::Path) {
-    let (checked, bad) = sidecar_mismatches(md, sidecar);
+/// Pick between a sidecar and the GGUF's embedded tokenizer. A `tokenizer.json` is adopted from
+/// the GGUF's directory with nothing tying it to this model, so a stray one in a folder of several
+/// models would encode every prompt with the wrong ids and the output would be garbage with no
+/// error. A sidecar that spells a sampled id differently from the GGUF is therefore not used when
+/// the embedded tokenizer can be built: that one is, and the warning says which and why.
+///
+/// Two cases keep the sidecar, each with a warning. One that cannot be compared (the GGUF lists no
+/// tokens, or one side has none) cannot be shown wrong. One that disagrees where the GGUF's own
+/// tokenizer cannot be built (see [`tokenizer_from_metadata`]: a tokenizer model other than gpt2,
+/// llama or gemma4, or a malformed vocabulary) has nothing to fall back to, and for an unsupported
+/// model the GGUF's spellings legitimately differ from its `tokenizer.json`: the sidecar is the
+/// only way to run it.
+fn choose_tokenizer(
+    md: &Metadata,
+    sidecar: Tokenizer,
+    path: &std::path::Path,
+) -> Result<Tokenizer> {
+    let (checked, bad) = sidecar_mismatches(md, &sidecar);
     if checked == 0 {
         tracing::warn!(
             "{}: cannot be checked against the GGUF's vocabulary (no token ids in common); \
              using it unverified",
             path.display()
         );
-    } else if let Some((id, gguf, side)) = bad.first() {
-        tracing::warn!(
-            "{}: disagrees with the GGUF's vocabulary on {} of {checked} sampled token ids \
-             (id {id}: GGUF {gguf:?}, tokenizer.json {side:?}); it may belong to another model. \
-             Remove it to use the GGUF's embedded tokenizer.",
-            path.display(),
-            bad.len(),
-        );
+        return Ok(sidecar);
+    }
+    let Some((id, gguf, side)) = bad.first() else {
+        return Ok(sidecar);
+    };
+    let evidence = format!(
+        "disagrees with the GGUF's vocabulary on {} of {checked} sampled token ids \
+         (id {id}: GGUF {gguf:?}, tokenizer.json {side:?})",
+        bad.len(),
+    );
+    match tokenizer_from_metadata(md) {
+        Ok(embedded) => {
+            tracing::warn!(
+                "{}: {evidence}; it may belong to another model, so the GGUF's embedded \
+                 tokenizer is used instead. Remove the file to silence this.",
+                path.display(),
+            );
+            Ok(embedded)
+        }
+        Err(e) => {
+            tracing::warn!(
+                "{}: {evidence}, but the GGUF's own tokenizer cannot be built ({e}); using the \
+                 tokenizer.json.",
+                path.display(),
+            );
+            Ok(sidecar)
+        }
     }
 }
 
@@ -1132,6 +1162,69 @@ mod tokenizer_tests {
         assert_eq!(sidecar_mismatches(&md, &sidecar(&tokens[..10])).0, 10);
     }
 
+    /// A sidecar from another model is not used when the GGUF's embedded tokenizer can be built. One
+    /// that spells the GGUF's vocabulary is kept, and so is one that cannot be compared at all or
+    /// that disagrees where there is no embedded tokenizer to use instead.
+    #[test]
+    fn a_foreign_sidecar_falls_back_to_the_embedded_tokenizer() {
+        let named =
+            |prefix: &str| -> Vec<String> { (0..300).map(|i| format!("{prefix}{i}")).collect() };
+        let sidecar = |names: &[String]| {
+            let v = names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (n.clone(), i as u32))
+                .collect();
+            Tokenizer::new(BPE::builder().vocab_and_merges(v, vec![]).build().unwrap())
+        };
+        let own = named("t");
+        let refs: Vec<&str> = own.iter().map(String::as_str).collect();
+        let md = vocab_md(
+            "gpt2",
+            &refs,
+            vec![("tokenizer.ggml.merges", MetaValue::Arr(vec![]))],
+        );
+        let path = std::path::Path::new("tokenizer.json");
+
+        let chosen = choose_tokenizer(&md, sidecar(&named("u")), path).unwrap();
+        assert_eq!(
+            chosen.id_to_token(0).as_deref(),
+            Some("t0"),
+            "foreign sidecar used"
+        );
+
+        // One more token than the GGUF lists, past every sampled id: only the sidecar has it.
+        let mut longer = own.clone();
+        longer.push("extra".into());
+        let chosen = choose_tokenizer(&md, sidecar(&longer), path).unwrap();
+        assert_eq!(
+            chosen.get_vocab_size(true),
+            301,
+            "matching sidecar replaced"
+        );
+
+        // No token list in the GGUF: nothing to compare with and nothing to fall back to.
+        let mut bare = Metadata::default();
+        bare.kv
+            .insert("tokenizer.ggml.model".into(), MetaValue::Str("rwkv".into()));
+        let chosen = choose_tokenizer(&bare, sidecar(&named("u")), path).unwrap();
+        assert_eq!(
+            chosen.id_to_token(0).as_deref(),
+            Some("u0"),
+            "unverifiable sidecar not kept"
+        );
+
+        // A mismatch where the embedded tokenizer cannot be built (wpm) keeps the sidecar: it is
+        // the only way to run that model.
+        let unsupported = vocab_md("wpm", &refs, vec![]);
+        let chosen = choose_tokenizer(&unsupported, sidecar(&named("u")), path).unwrap();
+        assert_eq!(
+            chosen.id_to_token(0).as_deref(),
+            Some("u0"),
+            "sidecar dropped with no embedded tokenizer to use"
+        );
+    }
+
     /// Every mapped `tokenizer.ggml.pre` name splits and merges like llama.cpp's pre-type of that
     /// name. Two probes read the merges: `abc` is an entry the merges cannot reach (there is no
     /// `ab c` merge), so only `ignore_merges` emits it whole; `2024` is reachable through the
@@ -1562,8 +1655,8 @@ mod tokenizer_tests {
 
     // Checks only the library's `set_encode_special_tokens(true)`: a tokenizer with it on does not
     // match `<|im_end|>` in text as the special id. infr never calls it, so no production path
-    // encodes user content as literal text yet; whether it should is the open question in B88
-    // (docs/backlog.md).
+    // encodes user content as literal text yet, by design: infr matches llama.cpp (see the README's
+    // server section).
     #[test]
     fn library_literal_mode_does_not_match_special_token_text() {
         let Some(gguf) = crate::test_qwen3_06b() else {

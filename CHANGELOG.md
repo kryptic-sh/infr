@@ -88,6 +88,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **A `tokenizer.json` beside the GGUF that spells the GGUF's vocabulary
+  differently is no longer used.** `load_tokenizer` compares a sample of the
+  sidecar's token ids with `tokenizer.ggml.tokens`; on a mismatch it warns
+  (naming the id, both spellings and the fallback) and uses the GGUF's embedded
+  tokenizer. A sidecar is still used, with a warning, when it cannot be compared
+  (the GGUF has no token list) or when the GGUF's embedded tokenizer cannot be
+  built (for example a tokenizer model other than gpt2, llama or gemma4).
 - **`tokenizers` is built without its trainer features** (`esaxx_fast`,
   `progressbar`). `esaxx-rs` is now pure Rust, so the build no longer compiles
   C++ for it and, on MSVC, no longer mixes the static CRT (`LNK4098`) into the

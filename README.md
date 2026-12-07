@@ -218,6 +218,13 @@ part too) or `null`; an `image_url`, `input_audio` or `file` part, any other
 part type, and a `content` that is a number, a boolean or an object answer `400`
 naming `messages` and saying the input is not supported yet.
 
+A message that contains the text of a control token (`<|im_start|>`,
+`<|eot_id|>`, …) is tokenized as that token, not as plain text: the rendered
+chat prompt is encoded with special-token parsing on, as llama.cpp's server
+does, so a user can write a turn boundary into their own message. A client that
+passes untrusted text on to the model should escape or strip control-token text
+before sending it.
+
 A forced `tool_choice` (`"required"` or a named function) that runs out of
 `max_tokens` or context mid-call answers `200` with `finish_reason: "length"`
 and no `tool_calls`, so read `finish_reason` before trusting that a call came

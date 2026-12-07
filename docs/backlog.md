@@ -16,7 +16,7 @@ Provenance tags point at the finding that opened the item:
   file**: the eight findings of the 2026-08-03 pass were re-verified against the
   code and became B19–B26, all eight of which have since been fixed and deleted
   from here (`git log -S'### B19' -- docs/backlog.md` finds them). That pass's
-  cleared / hardening / coverage lists survive as B27–B29. The tags on B1–B5
+  cleared / hardening / coverage lists survive as B27–B29. The tags on B2–B5
   come from the earlier 2026-08-01 pass, whose text the file had already stopped
   carrying (`6ab8b1c` overwrote it with the later review). A `CR-*` tag is
   therefore a historical marker for where an item came from, not a link to
@@ -6683,21 +6683,6 @@ Queue order (the owner's): MoE routing first, then the rest in the order below.
     device's real total; `infr tune show` gains a memory line with the same
     figures.
 
-### B1 — `kernels.vulkan.dn_chunk_scan` reads opposite to its name
-
-**Tag:** CR-N10 · **Needs:** a decision (re-read 2026-11-12)
-
-The env key is right: setting `INFR_DN_CHUNK_SCAN` forces the chunked scan. The
-config field it fills is inverted — `dn_chunk_scan == true` selects the
-sequential path — and its doc comment in `config/mod.rs` is wrong the other way
-again (it says the key turns off the chunked path). The field cannot simply be
-renamed: `kernels.vulkan.dn_chunk_scan` is a user-visible TOML key and `--set`
-path, named in `docs/config.md`. Options: rename it and keep the old spelling as
-an alias (the project's env policy is to drop old spellings, so this would be a
-breaking rename); flip the polarity under the same key (silently changes the
-meaning of an existing config file); or fix only the comment and live with the
-name.
-
 ### B3 — the VNNI kernels' bounds assertions run on the dev box, not in CI
 
 **Tag:** CR-U3 coverage gap · **Blocked on:** CI hardware
@@ -10346,21 +10331,6 @@ the body, `-1` for `seed` / `max_tokens`, and the 401 body. Left:
 - The hang-up tests use real sockets with 2 s bounds; a loaded Windows or macOS
   runner could fail them. A failure would be an assertion, not a hang.
 
-### B88 — special-token text in user messages tokenizes as control tokens (2026-11-08)
-
-**Needs:** a decision. A user message containing the text of a control token
-(`<|im_start|>`, `<|eot_id|>`, …) is tokenized as that control token, because
-the rendered prompt is encoded with special-token parsing on
-(`SeamModel::encode`). Checked 2026-11-12: llama.cpp's server does the same —
-`handle_completions_impl` tokenizes the rendered chat prompt with
-`parse_special=true` (`tokenize_input_prompts` → `tokenize_mixed`) — so infr
-already matches the reference, and a user can forge a turn boundary on both.
-
-Options: (a) render with placeholders and tokenize the user segments with
-specials off, which diverges from llama.cpp and breaks templates that transform
-content (`.strip()`, splitting on `</think>`) by mangling the placeholders; (b)
-keep parity and document it as a property of the chat endpoint.
-
 ### B90 — chat stream: what the 2026-11-12 rework changed and left (2026-11-12)
 
 `ChatStream` streams a plain JSON answer as soon as its first object closes
@@ -10800,20 +10770,6 @@ Belongs with B101. Options: borrow F32 directly; convert only the rows the mask
 admits; do the conversion per head inside the pool; or keep an incrementally
 extended f32 shadow. Measure first (`samply`, deep context) — the review's
 estimate of the cost was arithmetic, not a profile.
-
-### B112 — a foreign `tokenizer.json` beside the GGUF is only warned about (2026-11-12)
-
-**Needs:** a decision. `load_tokenizer` now compares a sample of the sidecar's
-ids against `tokenizer.ggml.tokens` and warns loudly on a mismatch, but still
-uses the sidecar: falling back could break a model that only works because of
-it. Options: keep the warning; fall back to the embedded tokenizer on a
-mismatch; refuse to load. The check cannot see a vocabulary that spells every
-sampled id the same (one that extends or truncates the model's own, since sizes
-are not compared — padded GGUF vocabularies differ in size legitimately), or a
-change only in the pre-tokenizer or merges. The serve renderer and grammar now
-load the same resolved tokenizer as generation; that wiring is compile-checked
-only, since a test needs a GGUF file. `DiffusionVisual` still opens its renderer
-with the embedded tokenizer, for display only.
 
 ### B115 — malformed `INFR_*` numbers are dropped silently (2026-11-11)
 
@@ -17286,13 +17242,13 @@ A read-only pass over tokenization: `crates/infr-llama/src/tokenizer.rs`
 `tokenizer.ggml.pre`), `crates/infr-gguf/src/hf/tokenizer.rs`, and how chat,
 completions and the REPL encode and decode, compared with
 `ref/llama.cpp/src/llama-vocab.cpp` and `unicode.cpp` at `d8c5a344f`
-(2026-12-04) and the HF tokenizers source. B88, B104, B112 and B166 covered
-parts before. `tokenizer.rs` changed with B104's own slice (`ef428f58`,
-`0173717d`) and again on 2026-11-16 (`2c41814f`, `f2531c4a`); the logprob and
-`/v1/completions` code in `chat/mod.rs` (`token_bytes`, `byte_level_bytes`,
-`with_bos`) landed after every earlier tokenizer entry and had not been
-reviewed, and `hf/tokenizer.rs` gained the HF-directory path; upstream added the
-`glm5`, `inkling2`, `domyn-edge` and `qwen4` pre-types and
+(2026-12-04) and the HF tokenizers source. B104 and B166 covered parts before.
+`tokenizer.rs` changed with B104's own slice (`ef428f58`, `0173717d`) and again
+on 2026-11-16 (`2c41814f`, `f2531c4a`); the logprob and `/v1/completions` code
+in `chat/mod.rs` (`token_bytes`, `byte_level_bytes`, `with_bos`) landed after
+every earlier tokenizer entry and had not been reviewed, and `hf/tokenizer.rs`
+gained the HF-directory path; upstream added the `glm5`, `inkling2`,
+`domyn-edge` and `qwen4` pre-types and
 `tokenizer.ggml.metaspace.prepend_scheme`. Findings were confirmed by reading
 the code around each site; the logprob count was read twice, independently, from
 the cached Gemma 3 1B GGUF's metadata with a stdlib script. Nothing was built or
@@ -17305,12 +17261,13 @@ refused, not guessed; BPE's prefix space and NFC handling match llama.cpp (both
 differ from HF on decomposed input); the SPM prefix after specials and
 user-defined tokens, empty stretches, and Phi-3 / jina `lstrip`/`rstrip` match;
 special-token parsing is on in chat, completions, the REPL and token counting
-alike (B88 records the policy); byte fallback and the streaming window across
-split characters are right; UNKNOWN and CONTROL tokens are hidden on decode as
-llama.cpp's `token_to_piece` does; NaN scores, merges naming an unknown token
-and encode errors are handled without a panic; BPE merging is not quadratic.
-B166's opening line, that nothing reads `add_bos_token`, is stale:
-`OaiRenderer::with_bos` reads it for `/v1/completions`.
+alike (the README's server section records the policy); byte fallback and the
+streaming window across split characters are right; UNKNOWN and CONTROL tokens
+are hidden on decode as llama.cpp's `token_to_piece` does; NaN scores, merges
+naming an unknown token and encode errors are handled without a panic; BPE
+merging is not quadratic. B166's opening line, that nothing reads
+`add_bos_token`, is stale: `OaiRenderer::with_bos` reads it for
+`/v1/completions`.
 
 **Not read:** `infr-chat` template rendering, `hf/tests.rs`, llama.cpp's SPM
 session internals (score tie-breaks), and `tokenizer_st_partition`'s match order

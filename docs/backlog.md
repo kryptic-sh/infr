@@ -14093,7 +14093,8 @@ every other dtype. The options as weighed:
   over the pairs RoPE uses at least.
 - **aarch64 is compiled, never run or measured.** CI's macOS job runs the grid
   hashes; the speed of the two-lane NEON path (the baseline tier there) against
-  Apple's libm is unknown: run `bench_against_std` on a Mac (`docs/math.md`).
+  Apple's libm is unknown: run `measure_math_against_std` on a Mac
+  (`docs/math.md`).
 - **Not migrated to slices (scalar `math` calls, not hot):** the MoE router's
   sqrt-softplus, the hyper-connection sigmoids, DeltaNet's per-head gates,
   `Op::HeadGate` and `MoeSharedExpertAdd` (one sigmoid per head or row), the MLA

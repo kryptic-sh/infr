@@ -5827,7 +5827,8 @@ not fixed:
   runs unclamped (llama.cpp throws on a wrong element type), and a non-numeric
   scalar `swiglu_clamp_shexp` silently falls back to the `_exp` values; and
   `expert_weights_norm` becomes `false` when it is not a bool. The GGUF-level
-  case is B-GGUF-ALIGNMENT-WRONG-TYPE.
+  case is B-GGUF-ALIGNMENT-WRONG-TYPE. The full list of sites and the fix design
+  are in B-META-WRONG-TYPE-SILENT.
 - **LFM3's `head_count_kv` refuses a negative entry as `holds I64(-1)`**
   (`lfm3_layer_kinds`), where the other readers say "must be positive"; it is
   refused either way. Its zeros are layer markers, so "positive" would misstate
@@ -17238,9 +17239,115 @@ reservation tiny. Fix: clamp the tensor and KV reservations to
 pair at least 13) or a small fixed cap, and the array reservation to a small
 fixed cap only (a `UINT8` element encodes in one byte, so the division does
 nothing there), and let `push` grow; test with a padded file large enough that
-today's reservation would exceed a set limit (a counting allocator in its own
-test binary, as B-HUB-INDEX-PARSE-MEMORY's design uses). Verified by reading the
-clamps and the tests; the element sizes are inferred.
+today's reservation would exceed a set limit (the fix design below gives the
+test). Verified by reading the clamps and the tests; the element sizes are
+inferred.
+
+**Fix design, one slice with B-GGUF-META-ARRAY-AMPLIFICATION,
+B-GGUF-DUPLICATE-KV and B-GGUF-ALIGNMENT-WRONG-TYPE (2026-12-07, read only, not
+built).** All in `crates/infr-gguf/src/lib.rs`, following llama.cpp's
+`gguf_init_from_reader` in `ggml/src/gguf.cpp` (there is no
+`gguf_init_from_file_impl` in the current checkout) where it refuses.
+
+1. **Reservations:** one fixed cap, `RESERVE_CAP = 1024`, at all three
+   `with_capacity` sites (KV map, tensor list, arrays); `push` grows past it.
+   Real headers have about a thousand to a few thousand tensors and tens of
+   keys, so they fit or nearly fit, and the worst-case reservations are about
+   114 KiB for the KV map (1024 entries round to 2048 buckets), 64 KiB for the
+   tensor list and 32 KiB for an array (computed from the layouts, not
+   measured). A division by minimum encoded size adds nothing once the cap
+   exists. Tensor and KV counts are not otherwise refused up front; they still
+   fail at end of file. gguf.cpp reads both as `int64_t` and refuses a negative
+   one, so a count above `i64::MAX` (such as `u64::MAX`) is refused there at
+   once; add that cheap parity check too. Rewrite `Reader::remaining`'s doc,
+   whose "each element needs at least 1 byte" bounds the count, not the bytes.
+2. **Array checks, in gguf.cpp's order,** at the array header, before any
+   reservation: a `min_encoded_size(vtype)` (1 to 8 bytes, 8 for a string's
+   length, 12 for a nested array header) that also refuses an unknown element
+   type there; refuse `count` above the element budget (gguf.cpp's
+   `GGUF_MAX_ARRAY_ELEMENTS` check); refuse `count * min_size` beyond the bytes
+   left, with `checked_mul`, compared in `u64` (gguf.cpp's `nbytes_remain`
+   check).
+3. **Element budget, per file:** `MAX_META_ARRAY_ELEMENTS = 16 Mi`, held in a
+   new `Reader` field and decremented by each array header, so the one constant
+   bounds the whole file and each array. A per-array cap alone, even llama.cpp's
+   1 Gi, bounds nothing, since a file can carry many arrays. Real files hold
+   well under a million elements: counted from the cached GGUFs on 2026-12-07,
+   gemma-3-1b holds 786,432, Qwen3 455,259 and Bonsai-2.5-27B (Qwen3.5
+   vocabulary) 773,308, including a 28,672-entry `prism.hadamard.sign_values`
+   that grows with model width (Llama 3 and Kimi K2 not counted). So 16 Mi
+   leaves wide headroom and bounds `MetaValue` slots to about 512 MiB per shard,
+   plus string bytes no larger than the file's. The budget is per shard, and
+   `open_split` holds every shard's parts at once, so a split set's bound is the
+   shard count times that; Decided 2026-12-07 (orchestrator): keep it per shard;
+   the amplification is per file parsed, each shard is bounded on its own, and a
+   set's total is bounded by the shard count times the budget. Compact numeric
+   arrays are not in this slice: `MetaValue` is public and used across the
+   workspace (the config, tokenizer, hadamard and `hf/` readers), the saving on
+   real files is about 15 MB per load, and the budget already bounds an
+   attacker.
+4. **Duplicate keys:** checked right after the key is read, before its type and
+   value, as gguf.cpp does: "duplicate metadata key '{key}' (KV pair {i})".
+5. **Alignment, at parse time while the type tag is known:** `general.alignment`
+   must be `UINT32`, as gguf.cpp refuses anything else ("key '...' must be of
+   type UINT32 but is ..."); a small `gguf_type_name` gives the name. That is
+   exact parity in one line; an after-parse check cannot tell `UINT32` from
+   `UINT64` or a positive `INT32`, since the parser folds integer widths. The
+   power-of-two and `MAX_ALIGNMENT` checks stay; reword `MAX_ALIGNMENT`'s doc,
+   and the comment in `map_and_parse` about `1 << 62` overflowing, whose reason
+   no longer applies to a `u32`.
+
+- **Unit tests that fail without it** (the byte builders in `lib.rs`'s tests):
+  `a_duplicate_metadata_key_is_refused` (two `general.architecture` pairs; loads
+  today); `a_non_uint32_alignment_is_refused` (`FLOAT32 64.0`, silently 32
+  today, and `UINT64 32`, accepted today);
+  `an_array_over_the_element_cap_is_refused` and
+  `an_array_longer_than_the_file_is_refused_before_reading` (today both end in
+  "unexpected EOF", so a message assertion fails);
+  `the_array_budget_spans_the_whole_file` (a `Reader` with a budget of 5 over
+  two 3-element arrays). `oversized_alignment_errors` writes a `UINT64`
+  alignment and would now fail on its type: rewrite it with `UINT32 1 << 31` (a
+  power of two above `MAX_ALIGNMENT`), with its doc and its assertion on the
+  `1 << 62` value changed to match.
+- **Reservation test:** a new integration test file
+  `crates/infr-gguf/tests/parse_reservations.rs`, its own binary, with a
+  counting `#[global_allocator]` that always forwards to `System` and records
+  the largest single request while armed (it must never refuse: a null return
+  aborts instead of failing an assertion), in one `#[test]` (a binary's tests
+  share a process). Files are built before arming: a temp file, its header
+  bytes, an explicitly bad first element, then `set_len(4 MiB)`. The bad element
+  matters: zero-filled bytes parse as valid elements (an empty-named tensor, an
+  empty string), so without it the fixed parse would read hundreds of thousands
+  of them and grow past the assertion's bound. Three cases, each failing on that
+  first element so the parse touches one page: a huge tensor count followed by a
+  tensor name of length `u64::MAX` (today about 256 MiB reserved), a huge KV
+  count followed by a key of length `u64::MAX` (today about 456 MiB), and one
+  string array sized to pass the new byte check whose first string has length
+  `u64::MAX` (today about 16 MiB); the reservation sizes are computed from the
+  layouts, not measured. The huge counts must stay at or below `i64::MAX`, or
+  the new parity check refuses them before any reservation. Assert an error and
+  a peak under 1 MiB; as a check on the harness, a 2 MiB `Vec` made while armed
+  must register. 4 MiB rather than a real-sized file: the defect scales with
+  size, so 4 MiB fails the assertion on the same lines, while a 1 GiB file would
+  reserve about 64 GiB before the fix (an abort, not a failure, on Windows or
+  strict overcommit), `map_file`'s `WillNeed` advice could fill the page cache,
+  and NTFS reserves real clusters for `set_len` without the sparse flag. The
+  existing huge-count tests stay.
+- **Files:** `lib.rs` (the constants, `Reader`, `read_meta_value_at_depth`,
+  `map_and_parse`, the `remaining` and `MAX_ALIGNMENT` docs), the new test file
+  (no new dependencies), this section's entries. `CHANGELOG.md` `Fixed` (or
+  `Security`, the owner's call): a GGUF with a repeated metadata key or a
+  `general.alignment` that is not UINT32 is refused, as llama.cpp refuses them;
+  metadata arrays over the element budget are refused; header counts no longer
+  size reservations. No public API changes.
+- **Owner's calls:** the 16 Mi budget, confirmed against real element totals
+  (Gemma 3/4, Llama 3, Kimi K2) before landing, since it is the one way infr
+  would refuse a file llama.cpp loads (none known); refusing arrays of arrays,
+  empty keys and keys with a NUL, as gguf.cpp does (a separate bullet;
+  `MAX_META_DEPTH`'s doc claims nested arrays exist in the wild, but llama.cpp
+  cannot load them); a wrong-typed `split.count` sends `Gguf::open` down the
+  single-file path where llama.cpp throws (fold into step 5 as a reserved-key
+  check, or list separately).
 
 ### B-GGUF-META-ARRAY-AMPLIFICATION — a large metadata array costs many times its size (2026-12-07)
 
@@ -17255,6 +17362,9 @@ process may abort before it is OOM-killed. Verified by reading the path and
 llama.cpp's cap (which also requires the bytes to be present); the `MetaValue`
 size is inferred.
 
+**Fix design (2026-12-07):** one slice with the other GGUF reader findings; see
+B-GGUF-RESERVE-AMPLIFIED.
+
 ### B-GGUF-DUPLICATE-KV — a repeated metadata key is accepted, the last one winning (2026-12-07)
 
 `map_and_parse` inserts each key into a `HashMap` without checking it was
@@ -17264,6 +17374,9 @@ already there; llama.cpp refuses a duplicate key ("duplicate key"), and
 infr under the last value while llama.cpp refuses it, and a duplicate can hide a
 wrong-typed value (B-GGUF-ALIGNMENT-WRONG-TYPE). Fix: refuse on insert, with a
 test. Verified by reading; there is no duplicate-key check or test in the crate.
+
+**Fix design (2026-12-07):** one slice with the other GGUF reader findings; see
+B-GGUF-RESERVE-AMPLIFIED.
 
 ### B-GGUF-ALIGNMENT-WRONG-TYPE — a non-integer `general.alignment` silently becomes the default (2026-12-07)
 
@@ -17283,6 +17396,130 @@ the type tag is still known. (`Metadata::u64` and `as_u64` live in
 `infr-core/src/loader.rs`.) Verified by reading; the worked offsets are
 constructed, not run. The `infr-llama` sites of the same kind are in the "Other
 model dimensions still fall back silently" bullet.
+
+**Fix design (2026-12-07):** one slice with the other GGUF reader findings; see
+B-GGUF-RESERVE-AMPLIFIED.
+
+### B-META-WRONG-TYPE-SILENT — wrong-typed model metadata falls back to defaults (2026-12-07)
+
+The cause is shared: `meta_u64` and `meta_f64` in
+`crates/infr-llama/src/util.rs` return `None` for a wrong type, which callers
+cannot tell from absence, and several readers match `MetaValue` with
+`_ => None`. llama.cpp's typed `get_key` / `get_key_or_arr`
+(`src/llama-model-loader.cpp`) throw instead. Sites that silently default on a
+wrong type (absence defaults are fine), all in `config.rs` unless named, from a
+read on 2026-12-07:
+
+- **DeepSeek V4:** `swiglu_clamp_exp` / `_shexp` (non-numeric array entries
+  become 0.0, the disabled clamp; a non-numeric scalar `_shexp` falls back to
+  `_exp`), `expert_weights_norm` (anything not a bool is false); its presence
+  check only tests `get().is_none()`, so `attention.layer_norm_rms_epsilon`,
+  `expert_feed_forward_length`, `expert_shared_count` (0, dropping the shared
+  expert) and `expert_weights_scale` pass with the wrong type and default.
+  `req_u64` / `req_dim` / `req_f32` refuse a wrong type but call it "missing".
+- **Every architecture:** `context_length`, `nextn_predict_layers`,
+  `feed_forward_length` (an array drops wrong-typed entries with no length
+  check; a scalar of the wrong type falls to the expert-derived width on
+  qwen35moe and deepseek4), `attention.key_length`, `rope.dimension_count`,
+  `rope.freq_base` (`F64`/`U64` only, so an `I64` falls back),
+  `attention.layer_norm_rms_epsilon` (`F64` only), `tokenizer.ggml.eos_token_id`
+  (also `qwen35.rs` and `chat/mod.rs`), the MoE `expert_feed_forward_length` /
+  `expert_weights_scale`, the generic YaRN keys in `yarn.rs`, and
+  `refuse_unapplied_rope`, which a wrong-typed factor, `attn_factor`,
+  `yarn_ext_factor`, `yarn_attn_factor`, `dimension_count_swa` or
+  `freq_base_swa` skips entirely.
+- **DeepSeek 2 / 3.2:** `attention.q_lora_rank`, `rope.dimension_count`,
+  `expert_gating_func`, `rope.scaling.yarn_log_multiplier` and the YaRN keys,
+  `expert_group_count` / `expert_group_used_count` (a wrong type turns
+  group-limited routing off), `vocab_size` (GLM 4.7 Lite detection),
+  `leading_dense_block_count`, `expert_shared_count`,
+  `attention.temperature_scale`.
+- **Qwen3.5:** `full_attention_interval`, `expert_shared_feed_forward_length`.
+- **Gemma 3 / 4 / diffusion-gemma:** `expert_count` (Gemma 4 MoE detection),
+  `attention.sliding_window` (a wrong type turns SWA off), a scalar
+  `sliding_window_pattern`, `rope.freq_base_swa`, Gemma 4's `key_length`,
+  `key_length_swa` (falls back to the full head width) and
+  `dimension_count(_swa)`, `final_logit_softcapping` (softcap off),
+  `embedding_length_per_layer_input`, `attention.shared_kv_layers`, Gemma 3's
+  linear rope factor, diffusion-gemma's `mask_token_id` and `diffusion.eb_*`.
+- **Llama 4:** `interleave_moe_layer_step`, `attention.sliding_window`.
+- **LFM3:** `attention.causal` (a non-bool such as `U32 0` is causal).
+- **Already strict, the style to copy:** the KV-heads readers,
+  `lfm3_layer_kinds`, `check_swa_pattern_periodic`, `check_recurrent_layers`,
+  `rope_sections_from`, `ernie4_5_moe_expert_ff`, `compress_ratios`,
+  `hadamard.rs`, the rope-type check.
+
+**Fix design (2026-12-07, read only, not built).** Change the helpers in place,
+no aliases: `meta_u64 -> Result<Option<u64>>` (`U64` and non-negative `I64`; a
+negative value, which also defaults silently today, is refused),
+`meta_f64 -> Result<Option<f64>>` (`F64`, `U64`, `I64`), and new `meta_bool`
+(`Bool` only) and `meta_f32_per_layer(key, n_layer)` (llama.cpp's
+`get_key_or_arr`: a numeric scalar broadcast, each array entry numeric;
+`clamp_arr` becomes a call to it). Errors name the key and the kind found
+("{key} is {kind}, not an integer"), never the value of a large array. Changing
+the return types makes the compiler list every `meta_u64` / `meta_f64` caller
+(most of the sites, in `config.rs` and `yarn.rs`); reads through
+`Metadata::u64`, `.get().and_then(as_u64 / as_f64)` or a direct `MetaValue`
+match do not change type and are found by this list and a grep instead:
+`chat/mod.rs`'s `tokenizer.ggml.eos_token_id` read in `open_with_tokenizer` and
+its `bos_token_id` read in the public `OaiRenderer::with_bos` (which returns
+`String` and has callers in `infr-cli`; to keep "no public API changes" true,
+read and validate the bos id in `open_with_tokenizer`, which already returns
+`Result`, and store it on the renderer, rather than changing `with_bos`'s
+signature), `qwen35.rs`'s test-only `Cfg::from_gguf` closures (its `req` also
+says "missing"), and `config.rs`'s direct matches; call sites become
+`x?.unwrap_or(d)`, and fallback chains `a?.or(b?)`, so a wrong-typed first key
+is refused rather than skipped. The `_ => None` matches move onto the helpers;
+closures and functions that return `Option` or `bool` today get `Result`
+signatures: `gemma3_linear_factor`, `Yarn::declared`, `clamp_arr`, `glm47_lite`
+(`vocab_size`), `yarn.rs`'s `beta`, and `qwen35` `Cfg`'s closures if in scope;
+`has_mtp_head` stays lenient (a hint; `from_gguf` refuses such a file anyway).
+The helpers stay `pub(crate)`, so no public API changes. The "Other model
+dimensions still fall back silently" bullet's keys are folded in: same defect,
+same lines.
+
+- **Tests that fail without it** (synthetic GGUFs via `infr_testkit::gguf`):
+  `synthetic_deepseek4_mistyped_keys_are_refused` in
+  `crates/infr-llama/tests/synthetic_deepseek2.rs` (`swiglu_clamp_exp` as a
+  string array, a bool array and a string; `_shexp` as a string and a string
+  array; `expert_weights_norm = U32(1)`; the epsilon, expert width, shared count
+  and weights scale mistyped), each refused with a message naming the key and
+  saying "not a"; today every case loads, says "missing", or (a mistyped
+  `expert_shared_count`, which becomes 0) may hit a different refusal, and none
+  says "not a". `a_mistyped_metadata_key_is_refused_by_name` in `config.rs`'s
+  tests across qwen3 (including `context_length = I32(-1)`, "negative"), gemma3,
+  qwen35, llama4, deepseek2 and lfm3; the coder checks each reaches its own read
+  (the key in the message covers it). Absence still meaning the default is held
+  by the existing V4 config test (`synthetic_deepseek4_config_gates`),
+  `deepseek2_absent_gating_follows_the_reference_rule` and
+  `synthetic_deepseek4_mandatory_keys_are_required`.
+- **Files:** `util.rs` (the helpers; drop the comment claiming `eb_*` are
+  strings parsed through `as_f64`, which never parses a string), `config.rs`,
+  `yarn.rs`, `chat/mod.rs` (the two token-id reads), `qwen35.rs` (its
+  `render_chat_messages` eos read either way; whether the test-only `Cfg`
+  changes too is open), the two test files, the backlog bullet and the GGUF
+  review's `clamp_arr` note, `docs/deepseek.md` if it mentions the fallback.
+  `CHANGELOG.md` `Fixed`: a model whose metadata key holds the wrong type is
+  refused naming the key, instead of using its default.
+- **Owner's calls:** float keys keep accepting integers (llama.cpp requires
+  FLOAT32; recommended to keep, the value is unambiguous); integer keys accept
+  any width and a non-negative signed value, where llama.cpp's `validate_type`
+  refuses UINT32 against INT32 (exact parity is impossible here, since the
+  parser folds integer widths); check the real diffusion-gemma GGUF's `eb_*`
+  types before landing (if they are strings, parse them: their values would be
+  ignored today; unchecked); per-layer array length (llama.cpp requires exactly
+  the layer count; infr takes a prefix of `swiglu_clamp_*` and `compress_ratios`
+  and checks none for `feed_forward_length`) is a separate decision. Sequencing:
+  touches `config.rs` throughout, so nothing else in `config.rs` runs beside it;
+  independent of the GGUF reader slice.
+- **Out of this slice, same pattern:** the tokenizer's scores, tokens,
+  `add_space_prefix` and `unknown_token_id`, `chat/mod.rs`'s `add_bos_token`,
+  the EOG types in `util.rs`, and `arch.rs` (documented as deliberately
+  lenient). A separate entry when this lands.
+
+Verified by reading each listed site (the reviewer re-checked most of them); the
+claim that no other site is missed rests on a grep, and the `eb_*` types are
+unchecked.
 
 ### B-GGUF-SMALL-NITS — dims and an unnamed type error (2026-12-07)
 

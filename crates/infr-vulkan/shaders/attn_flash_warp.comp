@@ -64,6 +64,7 @@ layout(push_constant) uniform PC {
     uint pos_offset;
     uint n_splits;
     uint ksplit;
+    float scale;    // score scale; 0 -> 1/sqrt(hd)
 #ifdef KV_COOPMAT_BDA
     // -DKV_COOPMAT_BDA build (#74 slice 4 resurrection): K/V cache base device addresses, uvec2-split.
     // K binding 1 / V binding 2 become INERT (bound only for Recorder::sync's store→read hazard edge);
@@ -130,7 +131,7 @@ void main() {
     uint warp_c = warp / WARPS_M;    // 0..1 (col band)
     uint nhhd = pc.nh * HD;
     uint nkvhd = pc.nkv * HD;
-    float scale = 1.0 / sqrt(float(HD));
+    float scale = pc.scale > 0.0 ? pc.scale : 1.0 / sqrt(float(HD));
 #ifdef KV_COOPMAT_BDA
     // Wave-uniform K/V cache base pointers, set ONCE (kv_addr.glsl); coopMatLoad carries the offset.
     k_addr = kv_base(pc.k_lo, pc.k_hi);

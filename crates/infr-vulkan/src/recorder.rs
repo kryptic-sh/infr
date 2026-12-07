@@ -7455,6 +7455,10 @@ impl<'a> Recorder<'a> {
     /// and `attn_flash_warp`; every other path (another head dim, `kv_addr`, `Stage`, `Dequant`,
     /// `attn_flash.warp = false`) keeps the build it takes
     /// with the parameter off.
+    ///
+    /// `scale` multiplies the raw Q·K score; `0.0` takes the kernel's own `1/√hd`, the arithmetic
+    /// every caller before the parameter ran (the convention of the other attention kernels'
+    /// `scale` push constant).
     #[allow(clippy::too_many_arguments)]
     pub fn attention_prefill_flash(
         &self,
@@ -7479,6 +7483,7 @@ impl<'a> Recorder<'a> {
         // experimental builds have no BDA arm, so they stay bound even when this is Some. kc/vc are
         // ALWAYS bound (inert under BDA) so Recorder::sync keeps the KV store→read hazard edge.
         kv_addr: Option<(u64, u64)>,
+        scale: f32,
     ) {
         let mpad = (n.div_ceil(64) * 64) as u32;
         // The `Off` builds load whole K tiles straight from the bound buffer with no kv_len guard
@@ -7571,14 +7576,15 @@ impl<'a> Recorder<'a> {
             } else {
                 ("attn_flash", crate::gemm::attn_flash_spv())
             };
-            let k = self.be.kernel_sg(fname, fspv, 4, 24, 32);
-            let mut p = [0u8; 24];
+            let k = self.be.kernel_sg(fname, fspv, 4, 28, 32);
+            let mut p = [0u8; 28];
             p[0..4].copy_from_slice(&mpad.to_ne_bytes());
             p[4..8].copy_from_slice(&(kv_len as u32).to_ne_bytes());
             p[8..12].copy_from_slice(&(nh as u32).to_ne_bytes());
             p[12..16].copy_from_slice(&(nkv as u32).to_ne_bytes());
             p[16..20].copy_from_slice(&(hd as u32).to_ne_bytes());
             p[20..24].copy_from_slice(&(pos_offset as u32).to_ne_bytes());
+            p[24..28].copy_from_slice(&scale.to_ne_bytes());
             self.math(om::attn_flash(kv, kv));
             self.dispatch(
                 k,
@@ -7672,10 +7678,11 @@ impl<'a> Recorder<'a> {
                 }
             }
         };
-        // BDA grows the push by four u32 (k_lo/k_hi/v_lo/v_hi) after the 8 base fields; bound keeps 32.
-        let plen: usize = if bda { 48 } else { 32 };
+        // BDA grows the push by four u32 (k_lo/k_hi/v_lo/v_hi) after the 8 base fields and the
+        // scale; bound keeps those 9 words.
+        let plen: usize = if bda { 52 } else { 36 };
         let kp = self.be.kernel_sg(pname, pspv, 6, plen as u32, 32);
-        let mut pp = [0u8; 48];
+        let mut pp = [0u8; 52];
         pp[0..4].copy_from_slice(&mpad.to_ne_bytes());
         pp[4..8].copy_from_slice(&(kv_len as u32).to_ne_bytes());
         pp[8..12].copy_from_slice(&(nh as u32).to_ne_bytes());
@@ -7684,11 +7691,12 @@ impl<'a> Recorder<'a> {
         pp[20..24].copy_from_slice(&(pos_offset as u32).to_ne_bytes());
         pp[24..28].copy_from_slice(&n_splits.to_ne_bytes());
         pp[28..32].copy_from_slice(&ksplit.to_ne_bytes());
+        pp[32..36].copy_from_slice(&scale.to_ne_bytes());
         if let Some((k_addr, v_addr)) = kv_addr.filter(|_| bda) {
-            pp[32..36].copy_from_slice(&(k_addr as u32).to_ne_bytes());
-            pp[36..40].copy_from_slice(&((k_addr >> 32) as u32).to_ne_bytes());
-            pp[40..44].copy_from_slice(&(v_addr as u32).to_ne_bytes());
-            pp[44..48].copy_from_slice(&((v_addr >> 32) as u32).to_ne_bytes());
+            pp[36..40].copy_from_slice(&(k_addr as u32).to_ne_bytes());
+            pp[40..44].copy_from_slice(&((k_addr >> 32) as u32).to_ne_bytes());
+            pp[44..48].copy_from_slice(&(v_addr as u32).to_ne_bytes());
+            pp[48..52].copy_from_slice(&((v_addr >> 32) as u32).to_ne_bytes());
         }
         self.math(om::attn_flash(kv, kv));
         self.dispatch3(
@@ -17107,6 +17115,7 @@ mod tests {
             pos_offset,
             FlashStage::Off,
             None,
+            0.0,
         );
         rec.finish().unwrap();
         let mut bytes = vec![0u8; mpad * nh * hd * 4];
@@ -17308,6 +17317,162 @@ mod tests {
         }
     }
 
+    /// The flash prefill takes any score scale: a YaRN file's `gain/√hd` and gemma4's 1.0 as well
+    /// as the default, on the routes the shared flash kernels serve here (the fused kernel, the
+    /// split-K partial and warp builds, the 32-row tile, the accumulator-O and subgroup-row
+    /// builds, the GQA fold, the staged build and the device-address reads). Each run is held to
+    /// the CPU reference at its own scale, the default (`0.0`, the kernels' own `1/√hd`)
+    /// included, and the reference must move with the scale by far more than the tolerance, so a
+    /// scale the kernel ignored (or a default substituted for it) fails. No comparison against a
+    /// host-computed `1/√hd` is made, bit for bit or otherwise: Vulkan does not guarantee a
+    /// correctly rounded `sqrt` or divide, so the identity guarantee is the `0.0` route itself,
+    /// not an equality that would fail on a driver that rounds differently.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attention_prefill_flash_takes_any_score_scale() {
+        const NAME: &str = "attention_prefill_flash_takes_any_score_scale";
+        const TOL: f32 = 5e-3;
+        let hd = 128usize;
+        let default_scale = 1.0 / (hd as f32).sqrt();
+        // Bonsai's YaRN gain on the 1/√hd scale (`Config::yarn_score_gain`), and gemma4's 1.0.
+        let scales = [1.44 * default_scale, 1.0];
+        type Pins = &'static [(&'static str, &'static str)];
+        let routes: &[(&str, Pins)] = &[
+            ("default", &[]),
+            ("row_own", &[("attn_flash.row_own", "true")]),
+            ("sg_rows", &[("attn_flash.sg_rows", "true")]),
+            ("force_bm32", &[("attn_flash.force_bm32", "true")]),
+            ("partial", &[("attn_flash.warp", "false")]),
+            (
+                "fused",
+                &[("attn_flash.warp", "false"), ("attn_flash.splits", "1")],
+            ),
+            ("kv_bda", &[("attn_flash.kv_bda", "true")]),
+        ];
+        let gen = |n: usize, salt: u64| -> Vec<f32> {
+            (0..n as u64)
+                .map(|i| {
+                    let h = (i ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                        .wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    ((h >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 2.0
+                })
+                .collect()
+        };
+        // (query rows, keys, nh, nkv, GQA fold): a prefill chunk at depth, and a short deep suffix
+        // the fold takes.
+        let shapes: &[(usize, usize, usize, usize, bool)] =
+            &[(192, 2000, 16, 8, false), (16, 8704, 16, 8, true)];
+        let mut ran = 0;
+        for &(name, pins) in routes {
+            for &(q_len, kv_len, nh, nkv, fold) in shapes {
+                let be = be_with(|v| {
+                    for (k, val) in pins {
+                        v.tune.pin(k, val);
+                    }
+                    v.tune
+                        .pin("attn_flash.gqa_fold", if fold { "true" } else { "false" });
+                });
+                if !crate::test_has_f16_coopmat(&be, NAME) {
+                    return;
+                }
+                let splits = if fold {
+                    flash_fold_plan(
+                        be.tuning(),
+                        be.max_shared_memory_bytes(),
+                        be.caps().compute_units,
+                        q_len,
+                        nh,
+                        nkv,
+                        kv_len,
+                    )
+                    .map_or(8, |(_, n)| n as usize)
+                } else {
+                    8
+                };
+                let pos_offset = kv_len - q_len;
+                let mpad = q_len.div_ceil(64) * 64;
+                let padrows = kv_len + 128;
+                let q = r16(&gen(q_len * nh * hd, 1));
+                let k = r16(&gen(kv_len * nkv * hd, 2));
+                let v = r16(&gen(kv_len * nkv * hd, 3));
+                let mut qp = q.clone();
+                qp.resize(mpad * nh * hd, 0.0);
+                let mut kp = k.clone();
+                kp.resize(padrows * nkv * hd, 0.0);
+                let mut vp = v.clone();
+                vp.resize(padrows * nkv * hd, 0.0);
+                let (bq, bk, bv) = (upf16(&be, &qp), upf16_kv(&be, &kp), upf16_kv(&be, &vp));
+                let addr = bk.device_addr().zip(bv.device_addr());
+                let stages: &[(FlashStage, Option<(u64, u64)>)] = &[
+                    (FlashStage::Off, None),
+                    (FlashStage::Off, addr),
+                    (FlashStage::Stage, None),
+                ];
+                for &(stage, kv_addr) in stages {
+                    let run = |scale: f32| -> Vec<f32> {
+                        let (bytes, _) = run_flash_parts_scaled(
+                            &be,
+                            bq.as_ref(),
+                            bk.as_ref(),
+                            bv.as_ref(),
+                            (q_len, kv_len, nh, nkv, hd, pos_offset),
+                            stage,
+                            kv_addr,
+                            false,
+                            splits,
+                            scale,
+                        );
+                        bytemuck::cast_slice::<u8, f32>(&bytes)[..q_len * nh * hd].to_vec()
+                    };
+                    let label = format!(
+                        "{NAME} route={name} q={q_len} kv={kv_len} stage={stage:?} bda={}",
+                        kv_addr.is_some()
+                    );
+                    let want_default =
+                        attn_kv_cpu(&q, &k, &v, q_len, nh, nkv, hd, pos_offset, 0, 0.0);
+                    let (compared, _) = finite_rows_match(
+                        &format!("{label} default scale"),
+                        &run(0.0),
+                        &want_default,
+                        hd,
+                        nh,
+                        TOL,
+                        |_| false,
+                    );
+                    assert_eq!(compared, q_len * nh, "{label}: a reference row was skipped");
+                    for &scale in &scales {
+                        let want =
+                            attn_kv_cpu(&q, &k, &v, q_len, nh, nkv, hd, pos_offset, 0, scale);
+                        let moved = want
+                            .iter()
+                            .zip(&want_default)
+                            .map(|(a, b)| (a - b).abs())
+                            .fold(0f32, f32::max);
+                        assert!(
+                            moved > 8.0 * TOL,
+                            "{label} scale={scale}: the reference barely moves with the scale \
+                             ({moved:e}), so the check could not tell it from the default"
+                        );
+                        let got = run(scale);
+                        let (compared, _) = finite_rows_match(
+                            &format!("{label} scale={scale}"),
+                            &got,
+                            &want,
+                            hd,
+                            nh,
+                            TOL,
+                            |_| false,
+                        );
+                        assert_eq!(compared, q_len * nh, "{label}: a reference row was skipped");
+                        ran += 1;
+                    }
+                }
+            }
+        }
+        assert!(ran > 0, "{NAME}: no case ran");
+        println!("{NAME}: {ran} scaled runs held to the CPU reference");
+    }
+
     /// A row's per-head softmax in f64, for the fold's KL against the unfolded build.
     fn softmax64(x: &[f32]) -> Vec<f64> {
         let max = x.iter().fold(f64::NEG_INFINITY, |m, &v| m.max(v as f64));
@@ -17391,6 +17556,23 @@ mod tests {
         keep: bool,
         splits: usize,
     ) -> (Vec<u8>, Option<FlashPartials>) {
+        run_flash_parts_scaled(be, bq, bk, bv, dims, stage, kv_addr, keep, splits, 0.0)
+    }
+
+    /// [`run_flash_parts_with_splits`] at the score scale `scale` (`0.0` = the kernel's `1/√hd`).
+    #[allow(clippy::too_many_arguments)]
+    fn run_flash_parts_scaled(
+        be: &VulkanBackend,
+        bq: &dyn Buffer,
+        bk: &dyn Buffer,
+        bv: &dyn Buffer,
+        dims: (usize, usize, usize, usize, usize, usize),
+        stage: FlashStage,
+        kv_addr: Option<(u64, u64)>,
+        keep: bool,
+        splits: usize,
+        scale: f32,
+    ) -> (Vec<u8>, Option<FlashPartials>) {
         let (q_len, kv_len, nh, nkv, hd, pos_offset) = dims;
         let mpad = q_len.div_ceil(64) * 64;
         let bo = be.alloc(mpad * nh * hd * 4, BufferUsage::Readback).unwrap();
@@ -17419,6 +17601,7 @@ mod tests {
             pos_offset,
             stage,
             kv_addr,
+            scale,
         );
         rec.finish().unwrap();
         let mut bytes = vec![0u8; mpad * nh * hd * 4];

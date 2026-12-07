@@ -79,15 +79,6 @@ recorded here instead, with the options and a recommendation, and work carries
 on with everything else. When the owner decides, the decision moves into the
 entry it concerns and the line here is deleted.
 
-- **Bonsai-1.7B's tolerance row with YaRN applied (`B-ROPE-SCALING`).** The
-  re-measure moved the RX 7900 XTX's worst KL from 3.5e-6 to 1.6e-5, past the
-  row's 7.1e-6, so `gpu_seam_tolerance_bonsai_q1_0` fails there. Options: (a)
-  set the row from the YaRN re-measure at the old row's margin (about twice the
-  worst: KL near 3.2e-5) and file the fourfold rise for investigation; (b) keep
-  the row and the failing gate until the rise is explained. Recommended: (a),
-  since the old row measured another computation (YaRN off on both sides), the
-  rise is the same on both GPUs, there is no top-1 miss, and infr's CPU agrees
-  with the Prism fork to KL 1.9e-4.
 - **Should `B108` (CPU decode attention at depth) get its own queue line?**
   Today it rides with `B-BONSAI-CPU-OPT` at queue item 9, but it costs every
   model on the CPU at depth, not only Bonsai. Options: leave it at item 9, or
@@ -412,22 +403,27 @@ fails the test (1.610 and 0.633 from the fixture).
   the fork's Vulkan KL 5.509e-4, deviation 0.0090; the top-1 token agrees in all
   six. The fork's own CPU and Vulkan differ by up to 0.274 in a logit. One
   prompt, one row: not a sweep.
-- **Bonsai-1.7B's tolerance row, re-measured 2026-12-07; the row is not changed
-  yet (an owner decision, below).** `measure_gpu_tolerance` with YaRN applied,
-  release build of `7aa9925e`, reference cache refreshed for the model, RADV
-  (Mesa 26.3.1): the worst GPU-against-reference values over the Float
-  configurations rose about fourfold on both GPUs. RX 7900 XTX: KL 1.5855e-5,
-  mean 1.295e-6, cosine 0.999992, logit deviation 1.0100e-3 (`gpu`, prompt 2,
+- **Bonsai-1.7B's tolerance row stands unchanged with YaRN applied (re-measured
+  2026-12-07).** `measure_gpu_tolerance` with YaRN applied, release build of
+  `7aa9925e`, reference cache refreshed for the model, RADV (Mesa 26.3.1). The
+  first run moved the worst GPU-against-reference values over the Float
+  configurations up about fourfold on both GPUs. RX 7900 XTX: KL 1.5855e-5, mean
+  1.295e-6, cosine 0.999992, logit deviation 1.0100e-3 (`gpu`, prompt 2,
   prefill), against the unapplied row's source figures KL 3.543e-6 and deviation
   4.54e-4 and its bounds KL 7.1e-6 and deviation 6.9e-4, so
-  `gpu_seam_tolerance_bonsai_q1_0` now fails there. Raphael iGPU: KL 1.2164e-6,
-  mean 1.50e-7, logit deviation 2.279e-4 (`gpu`, prompt 2, decode), inside the
-  row. No top-1 miss and no rank above 0 on either device; the first rows
-  measure at most KL 5.18e-7 (XTX). Cause of the fourfold rise not established:
-  the XTX's prefill no longer takes flash (`B-FLASH-SCORE-SCALE`), but the
-  Raphael iGPU, which never did, rose by the same factor; YaRN's score gain
-  sharpening attention is a candidate, not measured.
-- **Flash prefill is skipped for YaRN files** (`B-FLASH-SCORE-SCALE`, below).
+  `gpu_seam_tolerance_bonsai_q1_0` failed there. Raphael iGPU: KL 1.2164e-6,
+  mean 1.50e-7, logit deviation 2.279e-4 (`gpu`, prompt 2, decode), from 3.2e-7
+  unapplied, inside the row. No top-1 miss and no rank above 0 on either device;
+  the first rows measure at most KL 5.18e-7 (XTX). **After the flash prefill
+  took YaRN's score scale** (same command, reference cache `on`), the XTX's
+  worst is KL 4.1278e-6, mean 3.6657e-7, cosine 0.999995, logit deviation
+  4.1921e-4 (`gpu-ub32`, prompt 2, prefill; `gpu`'s own worst is KL 3.5577e-6,
+  deviation 3.5029e-4), no top-1 miss, no rank above 0. That removes most of the
+  XTX's rise, consistent with the non-flash route being its main cause there; a
+  residual above the unapplied figure (3.543e-6) remains. The iGPU never takes
+  flash, so this change cannot move it: its fourfold rise is unexplained. Both
+  gates pass: `gpu_seam_tolerance_bonsai_q1_0` on `Vulkan0` and on `Vulkan1`
+  (greedy check included), the row unchanged. Not a pending decision.
 - **Not checked:** how the gap grows with depth (the ramp touches the
   low-frequency pairs, which matter more as positions grow); one more YaRN model
   of another arch (qwen2 and qwen3moe share the path and have only the config
@@ -508,18 +504,30 @@ share. Copies of the same helpers remain, to move onto it: `token_text` in
 variant of the token text. Not compared beyond the names: each needs checking
 that the copy is identical before it moves.
 
-### B-FLASH-SCORE-SCALE — flash attention takes only the default score scale (2026-12-07)
+### B-FLASH-SCORE-SCALE — what the score-scale input to the flash kernels left (2026-12-07)
 
-The Vulkan flash gate (`flash_geom` in `crates/infr-vulkan/src/adapter.rs`)
-requires the attention `scale` to be `1/√head_dim`. YaRN files fold the rope
-magnitude into it as `m²` (`Config::yarn_score_gain`), so Bonsai's qwen3 prefill
-takes the nonfa / nc_fa / split kernels instead of flash: correct, but a cost at
-depth. Read in the code, not measured. gemma4's scale of 1.0 is refused by the
-same gate. The fix is a score-scale input to the flash kernels, with the default
-scale bit-identical to today's output (an accuracy check) and exposed through
-the tuning table as a new kernel variant needs. To be built and measured when a
-GPU is free: Bonsai-1.7B prefill at depth 4096, 16384 and 32768, before and
-after, with raw t/s beside each ratio; gemma4 gains the flash path the same way.
+The flash prefill kernels (`attn_flash`, `attn_flash_partial`,
+`attn_flash_warp`, `attn_flash_own`, `attn_flash_sg`, `attn_flash_cm2`) take the
+score scale as a push constant (`0.0` = their own `1/√hd`), so a YaRN file's
+`gain/√hd` takes the flash route (`flash_geom` in
+`crates/infr-vulkan/src/adapter.rs` no longer tests the scale). Left:
+
+- **`attn_flash_cm2` ran on no device here.** It reads the scale like the other
+  builds, but needs `VK_NV_cooperative_matrix2`, which neither RADV GPU has, so
+  `attention_prefill_flash_coopmat2_matches_cpu` skips here, and
+  `attention_prefill_flash_takes_any_score_scale` has no coopmat2 route. Owed to
+  a device with coopmat2.
+- **`attn_flash_reg` keeps its fixed `1/√hd`.** `attention_prefill_flash_reg`
+  has no production caller (tests only), so a scale input was not added; it
+  needs one before anything routes a non-default scale to it.
+- **gemma4's scale of 1.0 does not reach flash.** The flash tiers are
+  `hd == 128`, and gemma4's head widths are 256 and 512, so removing the scale
+  condition changes nothing for it; those take the non-flash coopmat tier
+  (`attn_qk` → `attn_pv`, `hd % 64 == 0 && hd <= 512`). A flash kernel for `hd`
+  256 / 512 is a separate kernel build, not a scale change. No gemma4 file is in
+  the Hugging Face cache, so none was measured.
+- **Not measured:** the Raphael iGPU (no f16 coopmat, so it never takes flash)
+  and other GPUs. A YaRN prefill past depth 32768 was not run.
 
 ### B-BONSAI-S6-PARKED — the pq2_0m KV cache, parked on a Vulkan two-width bug (2026-12-06)
 

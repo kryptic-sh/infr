@@ -62,6 +62,7 @@ layout(push_constant) uniform PC {
     uint pos_offset;
     uint n_splits;
     uint ksplit;
+    float scale;    // score scale; 0 -> 1/sqrt(hd)
 } pc;
 
 layout(binding = 0) readonly buffer QB { float16_t q[]; };
@@ -104,7 +105,7 @@ void main() {
     uint warp_c = warp / WARPS_M;    // 0..1 (col band)
     uint nhhd = pc.nh * HD;
     uint nkvhd = pc.nkv * HD;
-    float scale = 1.0 / sqrt(float(HD));
+    float scale = pc.scale > 0.0 ? pc.scale : 1.0 / sqrt(float(HD));
 
     // O lives here for the whole kv range: the warp owns rows [warp_r*16,+16) and hd cols
     // [warp_c*64,+64), and the two col bands together cover each row's full head dim.

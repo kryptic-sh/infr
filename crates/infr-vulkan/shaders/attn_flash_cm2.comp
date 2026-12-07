@@ -51,6 +51,7 @@ layout(push_constant) uniform PC {
     uint pos_offset;
     uint n_splits;
     uint ksplit;
+    float scale;    // score scale; 0 -> 1/sqrt(hd)
 } pc;
 layout(binding = 0) readonly buffer QB { float16_t q[]; };   // [mpad, nh, hd]
 layout(binding = 1) readonly buffer KB { float16_t k[]; };   // [kv_len, nkv, hd]
@@ -125,7 +126,7 @@ void main() {
     uint kvh = h / (pc.nh / pc.nkv);
     uint nhhd = pc.nh * HD;
     uint nkvhd = pc.nkv * HD;
-    float scale = math_rsqrt(float(HD));
+    float scale = pc.scale > 0.0 ? pc.scale : math_rsqrt(float(HD));
     uint qpos0 = pc.pos_offset + qr0;
 
     tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> tlQ =

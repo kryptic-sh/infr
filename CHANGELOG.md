@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_vulkan::Recorder::attention_prefill_flash` takes a trailing
+  `scale: f32`**, the attention score scale (`0.0` = the kernels' own `1/√hd`).
+  The flash prefill kernels' push constants gained that field, so the
+  `attn_flash`, `attn_flash_partial`, `attn_flash_warp`, `attn_flash_own`,
+  `attn_flash_sg` and `attn_flash_cm2` builds read it.
+  `attention_prefill_flash_reg` keeps its fixed `1/√hd`.
+
 - **`infr_gguf::TensorBytes::file_range` returns `Option<(u64, usize)>`**:
   `None` for a tensor the loader built rather than mapped (a Hugging Face
   directory's `rope_freqs.weight`), which is in no file.
@@ -1090,6 +1097,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   temperature sampling 130.1 → 136.6 (+5.0%), `pp512` 2680.4 → 2677.2 (-0.1%).
   The Intel Xe1 iGPU keeps the direct write (`tg128` 44.8 → 45.0, `tg64@d16384`
   9.2 → 9.2, `tg64@d32768` 5.1 → 5.1).
+- **A prefill whose attention score scale is not `1/√hd` takes the flash
+  kernels**, where it took the non-flash tiers (`attn_qk` → `attn_pv`, the
+  split-K kernel): the gate's scale condition is gone and the scale rides the
+  flash kernels' push constant. The default scale rides as `0.0`, which the
+  kernels resolve to their own `1/√hd`, so the default output is bit-identical
+  (checked once, while making the change, against the tree before it and not
+  kept as a test: on the RX 7900 XTX over the default, `attn_flash.row_own`,
+  `attn_flash.sg_rows`, `attn_flash.gqa_fold`, `attn_flash.force_bm32`,
+  `attn_flash.warp=false`, `attn_flash.kv_bda` and `Stage` builds, five shapes
+  each, the output bytes were identical). The files it reaches are the YaRN ones
+  (scale `gain/√hd`: Bonsai-1.7B's `qwen3`). gemma4 gains nothing: its scale of
+  1.0 is allowed, but its head widths (256 and 512) keep it off the `hd == 128`
+  flash tiers. `attn_flash_cm2` was changed by reading only: no device here has
+  coopmat2. Bonsai-1.7B `Q1_0`, RX 7900 XTX (`Vulkan0`, RADV, Mesa 26.3.1),
+  `infr bench -p 512 -n 0 -d D -r 1` (decode: `-p 0 -n 128 -d D`), 3 rounds
+  interleaved with the build before, under `agent-lock perf`, mean of 3, t/s
+  before → after: `pp512` 4971.7 → 5117.2 at `-d 0` (+2.9%, inside the spread of
+  the build before: 4804.6 to 5063.7), 4372.7 → 4645.2 at `-d 4096` (+6.2%),
+  2154.6 → 3159.0 at `-d 16384` (+46.6%), 1293.3 → 2198.4 at `-d 32768`
+  (+70.0%); `tg128` 248.2 → 248.4 at `-d 0` and 163.2 → 163.3 at `-d 16384`
+  (unchanged). Control, a model on the default scale (Qwen3-0.6B `Q4_K_M`,
+  `pp512`, same GPU, RADV, Mesa 26.3.1): 6133.5 → 6137.2 at `-d 16384` (+0.1%).
+  Bonsai-1.7B's tolerance row (unchanged): the worst GPU-against-reference KL on
+  the XTX went 1.5855e-5 → 4.1278e-6 and the logit deviation 1.0100e-3 →
+  4.1921e-4, which removes most of the rise YaRN had caused there and leaves a
+  residual above the unapplied row's 3.543e-6; the Raphael iGPU, which never
+  takes flash, rose about fourfold with YaRN (3.2e-7 → 1.22e-6) for no
+  established reason. `gpu_seam_tolerance_bonsai_q1_0` passes on both GPUs.
 
 - **The non-coopmat flash prefill (`attn_nc_fa`) has a head-rows floor of its
   own, `attn_nc_fa.min_head_rows`** (default `32`; `16` on integrated Intel Xe1

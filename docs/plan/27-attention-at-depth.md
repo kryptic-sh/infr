@@ -50,10 +50,10 @@ split-K chunk.
 
 The tier is `adapter.rs`'s `flash_prefill_covers` (rows ≥ 64, or rows ≥ the
 `attn_flash.min_rows` floor with a KV span ≥ 8192 and `rows × KV heads` at least
-`FLASH_MIN_HEAD_ROWS`), plus `hd == 128`, a causal mask, the exact `1/√hd` scale
-and a padded KV read that fits the cache. The kernel is the register-tiled warp
-partial (`attn_flash_warp.comp`), picked because `attn_flash.warp` is on;
-`-DSTAGE` and `-DDEQUANT` are opt-in and off.
+`FLASH_MIN_HEAD_ROWS`), plus `hd == 128`, a causal mask (any score scale: it
+rides a push constant) and a padded KV read that fits the cache. The kernel is
+the register-tiled warp partial (`attn_flash_warp.comp`), picked because
+`attn_flash.warp` is on; `-DSTAGE` and `-DDEQUANT` are opt-in and off.
 
 The KV span **is** split across workgroups (`attn_flash_warp.comp:123`,
 `:143-145`; the count comes from `Tuning::flash.count`, `recorder.rs:6835`), so

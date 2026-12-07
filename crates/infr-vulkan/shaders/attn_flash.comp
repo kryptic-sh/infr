@@ -33,6 +33,7 @@ layout(push_constant) uniform PC {
     uint nkv;
     uint hd;
     uint pos_offset;
+    float scale;    // score scale; 0 -> 1/sqrt(hd)
 } pc;
 layout(binding = 0) readonly buffer QB { float16_t q[]; };  // [q_len, nh, hd]
 layout(binding = 1) readonly buffer KB { float16_t k[]; };  // [kv_len, nkv, hd]
@@ -55,7 +56,7 @@ void main() {
     uint li = gl_LocalInvocationIndex;
     uint sg = gl_SubgroupID; // 0..3 → rows [sg*16, +16)
     uint hd = pc.hd;
-    float scale = 1.0 / sqrt(float(hd));
+    float scale = pc.scale > 0.0 ? pc.scale : 1.0 / sqrt(float(hd));
 
     for (uint i = li; i < BM * hd; i += gl_WorkGroupSize.x) { Os[i] = 0.0; }
     if (li < BM) { mrow[li] = -1e30; lrow[li] = 0.0; }

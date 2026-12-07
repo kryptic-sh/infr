@@ -52,6 +52,7 @@ layout(push_constant) uniform PC {
     uint pos_offset;
     uint n_splits;
     uint ksplit;    // kv elements per split (multiple of BN)
+    float scale;    // score scale; 0 -> 1/sqrt(hd)
 #ifdef KV_COOPMAT_BDA
     // -DKV_COOPMAT_BDA build (#74 slice 4 resurrection): K/V cache base device addresses, uvec2-split
     // (avoids 8-byte push align) — see kv_addr.glsl. K binding 1 / V binding 2 become INERT (bound
@@ -115,7 +116,7 @@ void main() {
     uint li = gl_LocalInvocationIndex;
     uint sg = gl_SubgroupID;
     uint hd = pc.hd;
-    float scale = 1.0 / sqrt(float(hd));
+    float scale = pc.scale > 0.0 ? pc.scale : 1.0 / sqrt(float(hd));
 #ifdef KV_COOPMAT_BDA
     // Wave-uniform K/V cache base pointers, set ONCE (kv_addr.glsl). coopMatLoad adds the u32
     // element offset + row stride below → the base stays scalar-uniform (the slice-4 spelling).

@@ -3284,10 +3284,18 @@ fn lower_op(
                     // split-K path instead of over-reading past the allocation.
                     && flash_read_rows <= att_cap_rows
                     && matches!(mask, AttnMask::Causal)
-                    && (*scale - 1.0 / (hd as f32).sqrt()).abs() < 1e-6
                     && be_.caps().f16_coopmat()
                     && matches!(graph.tensors[q.0 as usize].kind, TensorKind::Internal)
                     && matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal);
+                // The default scale rides as 0.0, which the flash kernels resolve to their own
+                // `1/√hd`: that expression is the identity guarantee, since a host-computed value
+                // may differ from it in the last bit where the GPU's `sqrt` and divide round
+                // their own way.
+                let flash_scale = if (*scale - 1.0 / (hd as f32).sqrt()).abs() < 1e-6 {
+                    0.0
+                } else {
+                    *scale
+                };
                 let flash_deq_fmt = flash_dequant_fmt(be_.tuning(), flash_geom, kdt, vdt);
                 let deq_k = flash_deq_fmt.is_none()
                     && ((k_q8 && rows > 1) || (is_kv_prepass(kdt) && !decode_inline));
@@ -3298,10 +3306,10 @@ fn lower_op(
                 // planar read), so force q8-eff off — flash_ok then reduces to `flash_geom`.
                 let k_q8_eff = flash_deq_fmt.is_none() && k_q8 && !deq_k;
                 let v_q8_eff = flash_deq_fmt.is_none() && v_q8 && !deq_v;
-                // Prefill, causal, hd==128, standard 1/√hd scale: FlashAttention-2 (split-K
-                // online softmax, no materialized [m,kv] scores). The flash kernel hardcodes
-                // 1/√hd and reads/writes ceil(rows/64)*64 q/dst rows, so guard the scale and
-                // require 64-row-padded buffers (Internal). Flash IS the K-tile shape — K/V
+                // Prefill, causal, hd==128: FlashAttention-2 (split-K online softmax, no
+                // materialized [m,kv] scores), at any score scale (a push constant). The flash
+                // kernel reads/writes ceil(rows/64)*64 q/dst rows, so require 64-row-padded
+                // buffers (Internal). Flash IS the K-tile shape — K/V
                 // streamed once per row-tile, padded rows only waste ALU — so at depth it beats
                 // the per-row split kernel well below a full 64-row tile. Measured crossover
                 // (0.6B, 7900 XTX): flash wins from rows>=24 at kv>=8192 (pp24@8k +13%,
@@ -3639,6 +3647,7 @@ fn lower_op(
                         pos,
                         flash_stage,
                         kv_addr,
+                        flash_scale,
                     );
                 } else if nonfa_ok {
                     let window = match mask {

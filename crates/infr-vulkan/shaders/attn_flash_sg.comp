@@ -56,6 +56,7 @@ layout(push_constant) uniform PC {
     uint pos_offset;
     uint n_splits;
     uint ksplit;
+    float scale;    // score scale; 0 -> 1/sqrt(hd)
 } pc;
 layout(binding = 0) readonly buffer QB { float16_t q[]; };
 layout(binding = 1) readonly buffer KB { float16_t k[]; };
@@ -77,7 +78,7 @@ void main() {
     uint nhhd = pc.nh * HD;
     uint nkvhd = pc.nkv * HD;
     uint sb = sg * SLAB;
-    float scale = 1.0 / sqrt(float(HD));
+    float scale = pc.scale > 0.0 ? pc.scale : 1.0 / sqrt(float(HD));
 
     // Each accumulator element's row, read back from a row-major 16x16 of row numbers.
     coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> rowof;

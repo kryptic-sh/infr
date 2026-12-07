@@ -1722,8 +1722,14 @@ devices. The model is `qwen3` with YaRN rope scaling in its file, which infr did
 not apply when the row was measured: the CPU reference and the GPU runs both
 left it out, so the row holds the GPU to infr's CPU and says nothing about the
 distance to llama.cpp. infr applies it now, on the CPU reference and the GPU
-alike, and the row has not been re-measured with it (`B-ROPE-SCALING`'s owed
-item). The RX 7900 XTX set every worst value (KL 3.543e-6, `gpu`, prompt 2,
+alike, and the row stands unchanged with it: re-measured (`B-ROPE-SCALING`), the
+first run put the RX 7900 XTX at KL 1.5855e-5, past the row, and the Raphael
+iGPU at 1.22e-6, inside it. With the flash prefill taking YaRN's score scale the
+XTX's worst is KL 4.1278e-6 and logit deviation 4.1921e-4 (`gpu-ub32`, prompt 2,
+prefill): most of its rise is gone, consistent with the non-flash route being
+the main cause there, and a residual above the figure below remains. The iGPU
+never takes flash and its fourfold rise is unexplained. The gate passes on both
+GPUs. The RX 7900 XTX set every worst value (KL 3.543e-6, `gpu`, prompt 2,
 prefill); the integrated GPU measured at most 3.2e-7. Before YaRN applied,
 `gpu_seam_tolerance_bonsai_q1_0` passed on both GPUs, its greedy check included
 (101 of 101 tokens the reference's). No planted bug was run against this row.

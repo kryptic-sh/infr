@@ -63,8 +63,8 @@ on every command. Run GPU commands one at a time.
   filter the run takes every ignored test, `gpu_planted_*` included.
   `INFR_TOL_REFCACHE` picks the CPU-reference cache mode. See
   `docs/gpu-tolerance.md`.
-- Wrap heavy runs in `agent-lock job` and timings in `agent-lock perf` (the
-  global rules say how).
+- Wrap heavy runs in `gatr job` and timings in `gatr perf` (the global rules say
+  how).
 
 ## Branch and delivery
 
@@ -128,11 +128,11 @@ on every command. Run GPU commands one at a time.
   cut until the release run is confirmed published.
 - Models and disk. Test models from the sources listed above may be downloaded
   without asking while the disk has room: check the free space and the file
-  size, run big downloads under `agent-lock job`, and `sha256sum` the blob
-  against its name. Keep the disk in check: delete scratch build directories,
-  finished worktrees, and models that a grep of the docs, tests and tolerance
-  rows shows nothing names (no gate, device-page benchmark or work in flight),
-  each by explicit name, and report what was freed.
+  size, run big downloads under `gatr job`, and `sha256sum` the blob against its
+  name. Keep the disk in check: delete scratch build directories, finished
+  worktrees, and models that a grep of the docs, tests and tolerance rows shows
+  nothing names (no gate, device-page benchmark or work in flight), each by
+  explicit name, and report what was freed.
 - Building two commits for an A/B: export each with
   `git archive <sha> | tar -x -C <dir>` outside the checkout, so the working
   tree is untouched. If both share one `CARGO_TARGET_DIR`, run
@@ -363,10 +363,10 @@ missed in a pull request we then had to correct by hand:
 - State the device, the driver, the exact command and the number of runs, with
   the two builds alternated. Say which kernels and device classes the change
   reaches, and which you could not measure.
-- Run a measurement under `agent-lock perf`, which drains the registered jobs
-  itself; on top of that, start only once the 1-minute load is below 1. Builds
-  and model pulls leave load decaying for minutes, and shallow cells (d0) are
-  the most sensitive. Drop a warm-up rep or run `-r 3`, and say which.
+- Run a measurement under `gatr perf`, which drains the registered jobs itself;
+  on top of that, start only once the 1-minute load is below 1. Builds and model
+  pulls leave load decaying for minutes, and shallow cells (d0) are the most
+  sensitive. Drop a warm-up rep or run `-r 3`, and say which.
 - **Record the raw tokens per second beside every ratio.** A ratio is relative
   to whichever oracle build, driver and tree ran that day, so once any of them
   moves the ratio can no longer be re-read, re-derived or compared across

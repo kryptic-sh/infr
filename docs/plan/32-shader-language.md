@@ -66,8 +66,8 @@ Rust whatever the outcome.
 - **S0 — the safety net, needed either way.**
   - A periodic GPU sanitizer run: the ignored GPU test suite under the Vulkan
     validation layer's GPU-assisted mode (out-of-bounds buffer access, use of a
-    destroyed buffer by in-flight work), as a heavy job under `agent-lock`,
-    results in `docs/backlog.md`.
+    destroyed buffer by in-flight work), as a heavy job under `gatr`, results in
+    `docs/backlog.md`.
   - A debug bounds-check build of today's GLSL: a define that routes the
     data-dependent indexes (expert ids, top-k, KV ring, MLA arrays) through
     checks writing dispatch, binding and index to an error buffer the host reads

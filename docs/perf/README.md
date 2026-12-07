@@ -127,7 +127,7 @@ swap) names the value it was measured on in its own entry.
   and quant;
 - the rounds (`-r`), whether the arms were alternated (A, B, A, B) or ran in
   blocks, and the spread between rounds;
-- the load: taken under `agent-lock perf`, or the CPU load read beside it;
+- the load: taken under `gatr perf`, or the CPU load read beside it;
 - the raw `t/s` of both sides and the ratio, never the ratio alone.
 
 An A/B of one lever follows the same rules, with the two values of the parameter

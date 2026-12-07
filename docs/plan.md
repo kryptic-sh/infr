@@ -426,8 +426,8 @@ Treat these checkouts as the source of truth over any summary in these docs.
   7.2.1 ships `torch-2.9.1+rocm7.2.1` for Python 3.12 only), so the first try is
   a native build on the RX 7900 XTX in its own Python 3.12 environment. Whether
   upstream's Windows and HIP build paths work together is unverified. The
-  fallbacks are WSL with ROCm, launched from the host under `agent-lock`, and
-  the Linux RX 9060 XT box. Until then it is source-only here (plan 31 S7).
+  fallbacks are WSL with ROCm, launched from the host under `gatr`, and the
+  Linux RX 9060 XT box. Until then it is source-only here (plan 31 S7).
 - **`~/Projects/mxaddict/llama.cpp-dg`** (a path on the author's machine) — the
   DiffusionGemma fork, which never merged upstream. Its `llama-diffusion-cli` is
   the oracle for `arch=diffusion-gemma`, resolved via

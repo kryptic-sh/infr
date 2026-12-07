@@ -645,10 +645,10 @@ impl SeamModel {
         let vk = open_backend(dev, self.ecfg.clone())?;
         // The auto-q8 rung may pin this session's KV format, so it runs under THIS session's
         // placement scope, as in `vulkan_session_default_on`.
-        let pins = std::sync::Arc::new(crate::seam::PlacementPins::for_model(
-            &vk.capabilities(),
-            &self.cfg,
-        ));
+        let pins = std::sync::Arc::new(
+            crate::seam::PlacementPins::for_model(&vk.capabilities(), &self.cfg)
+                .with_decode_logits_of(&vk),
+        );
         let scope = crate::seam::PlacementScope::enter(pins.clone());
         let rung = self.fit_explicit_ctx(&vk, max_ctx, 1);
         let refused = self.refuse_explicit_ctx(&vk, max_ctx, 1, rung);
@@ -683,10 +683,10 @@ impl SeamModel {
         let vk = open_backend(dev, self.ecfg.clone())?;
         // The clamp's auto-q8 rung may pin this session's KV format — do it under THIS session's
         // placement scope so the decision lands on its own pins, not a process-global cell.
-        let pins = std::sync::Arc::new(crate::seam::PlacementPins::for_model(
-            &vk.capabilities(),
-            &self.cfg,
-        ));
+        let pins = std::sync::Arc::new(
+            crate::seam::PlacementPins::for_model(&vk.capabilities(), &self.cfg)
+                .with_decode_logits_of(&vk),
+        );
         let scope = crate::seam::PlacementScope::enter(pins.clone());
         let max_ctx = self.clamp_default_ctx(&vk, self.session_ctx(self.cfg.n_ctx_train));
         drop(scope);
@@ -718,10 +718,10 @@ impl SeamModel {
         frac: f64,
     ) -> Result<DenseVulkanSession> {
         let vk = open_backend(dev, self.ecfg.clone())?;
-        let pins = std::sync::Arc::new(crate::seam::PlacementPins::for_model(
-            &vk.capabilities(),
-            &self.cfg,
-        ));
+        let pins = std::sync::Arc::new(
+            crate::seam::PlacementPins::for_model(&vk.capabilities(), &self.cfg)
+                .with_decode_logits_of(&vk),
+        );
         let scope = crate::seam::PlacementScope::enter(pins.clone());
         // A pure recurrent-state arch has no per-token KV to size a fraction of — fall back to
         // the trained context (same shape as the default path's `kv_per_tok == 0` escape).
@@ -1823,10 +1823,10 @@ impl SeamModel {
         Ok(DiffusionGemmaVulkanSession {
             state: None,
             max_ctx,
-            pins: std::sync::Arc::new(crate::seam::PlacementPins::for_model(
-                &vk.capabilities(),
-                &self.cfg,
-            )),
+            pins: std::sync::Arc::new(
+                crate::seam::PlacementPins::for_model(&vk.capabilities(), &self.cfg)
+                    .with_decode_logits_of(&vk),
+            ),
             be: vk,
         })
     }

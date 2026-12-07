@@ -575,3 +575,17 @@ driver = "Mesa RADV (MESA_RADV)"
 date = "2026-12-02"
 command = "none: AMD's published figure, read from https://www.amd.com/en/products/graphics/desktops/radeon/9000-series/amd-radeon-rx-9060xt.html on 2026-12-02"
 evidence = "AMD Infinity Cache Technology: 32 MB (the product page's specifications)"
+
+[[row]]
+id = "radv-rx7900xtx-logits-direct"
+match = { vendor = "amd", driver = "MESA_RADV", device_id = "0x744c", cu_min = 96 }
+verified = "maintainer"
+params = { "logits.decode_row" = "direct" }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (Navi 31, 96 CUs)"
+driver = "Mesa 26.3.1 RADV (MESA_RADV)"
+date = "2026-12-07"
+command = "infr bench Qwen3-0.6B-Q4_K_M.gguf --dev Vulkan0 --ctx 33536 -r 1 --json -p P -n N -d D, the release build of 4e0a17e2 (logits.decode_row absent: the row on a device buffer) against this row's build, alternated A B B A A B under agent-lock perf, f16 KV, default llama-bench workload; the build of abdda370 (before the device row) alternated in A B C C B A A B C C B A on tg128"
+evidence = "device row -> direct (means of the runs listed, raw t/s): tg128 618.75 (617.93/618.92/619.25/618.91, 4 runs) -> 653.96 (655.09/653.35/653.81/653.60, 4 runs), +5.7%, and abdda370 653.45 (653.18/652.73/654.17/653.74); tg64@d16384 271.98 (272.38/271.56/272.01) -> 277.66 (277.59/278.21/277.17), +2.1%; tg64@d32768 171.57 (171.62/171.56/171.53) -> 174.19 (174.00/174.11/174.45), +1.5%; pp512 28400.21 -> 28480.75 (+0.3%, within the run spread, which the prefill tap does not touch). The LM head writing VRAM loses its overlap with the surrounding work under replay on this card (about 160 us a token against about 80 us writing host memory); memory type does not predict it, a BAR-mapped VRAM row is as slow (docs/backlog.md B-LM-HEAD-VRAM-WRITE-REPLAY). The 9060 XT under RADV is flat either way (-0.6 to +0.6%), so it keeps auto"

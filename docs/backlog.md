@@ -791,6 +791,40 @@ other sessions.
 - Measure shallow and deep cells (16k and 32k) on both GPUs here, raw `t/s`
   beside every ratio.
 
+### B-LM-HEAD-VRAM-WRITE-REPLAY — why the LM head's VRAM write loses its overlap under replay on the RX 7900 XTX (2026-12-07)
+
+`HostLogits` (8915c110) gives the decode logits row a device-local buffer where
+the `Readback` buffer is not mapped device-local memory. On the RX 7900 XTX
+(`Vulkan0`, RADV, Mesa 26.3.1) it costs `tg128` on Qwen3-0.6B `Q4_K_M` 652.8 →
+617.9 t/s (-5.3%); `logits.decode_row = direct` (row
+`radv-rx7900xtx-logits-direct`) puts it back at 653.96 t/s. The mechanism is not
+found, which is why the row exists as a tuning parameter and not as a rule.
+
+Evidence from the diagnosis (measured on the XTX, decode replay):
+
+- The LM head dispatch itself is what slows: it costs about 80 us on the
+  critical path per token writing host memory and about 160 us writing VRAM, so
+  the head loses its overlap with the work around it under replay.
+- Excluded: clocks, host submit and wait, the argmax, and the allocation kind
+  (pool, dedicated, `KvCache`, host-visible BAR VRAM).
+- Memory type does not predict the winner: a BAR-mapped VRAM row is as slow as a
+  device-local one, so neither a memory-type nor a ReBAR rule can choose.
+- Other cards: RX 9060 XT under RADV flat (-0.6 to +0.6%); AMD Windows driver
+  -0.76% at depth 0 and -0.25% at depth; the MX550 (no ReBAR) gains +11.4%; the
+  Intel Xe1 iGPU's `Readback` is mapped device-local, so `auto` writes it
+  directly; Raphael's (RADV) is not, so `auto` copies there, at no measured cost
+  (tg128 67.98 against 68.08 t/s with and without the device row; abdda370
+  68.05).
+
+To find: why a VRAM-writing LM head does not overlap with the next dispatch
+under replay on RDNA3 (a barrier or cache-flush the VRAM write brings, a
+write-combining or L2 effect, the head's scattered 151,936-float write pattern
+against the host path's), by a per-dispatch GPU timestamp trace of the replayed
+tape with the row in each place. If a kernel-side fix (a coalesced write, a
+barrier placed later) makes VRAM as fast, `auto` can be the rule again and the
+row can go. Not reviewed: the 7900 XTX under the AMD Windows driver with a
+larger model, and any RDNA3 part besides the XTX.
+
 ### B-XE1-MX550-BEAT-LLAMA — Beat llama.cpp across remaining Xe1 & MX550 shapes (2026-12-06)
 
 **Kind:** Vulkan kernel + tuning optimization campaign for Intel Xe1 iGPU
@@ -901,8 +935,31 @@ Qwen3-0.6B `Q4_K_M`, `Vulkan1`, release build of `45cc3a80`, `llama.cpp`
      `4×4`/`4×8` register blocking).
 2. **Slice 15 follow-ups (the decode row's fix and its root cause:
    `docs/perf/devices/mx550.md`, "LM head logits in device memory"):**
-   - **RX 7900 XTX A/B owed** (the orchestrator's box): `tg128`, `tg64` at
-     depth, `pp512`, before and after `seam::logits::HostLogits`.
+   - **RX 7900 XTX and Raphael A/B, done (2026-12-07):** `HostLogits` cost the
+     RX 7900 XTX under RADV `tg128` 652.8 → 617.9 t/s (-5.3%), `tg64@d16384`
+     278.4 → 272.2, `tg64@d32768` 174.7 → 171.8, so `logits.decode_row` (`auto`
+     | `direct`, `crates/infr-vulkan/src/tuning/`) now picks the row's
+     destination and the row `radv-rx7900xtx-logits-direct` sets `direct` for
+     that card under RADV. `infr bench` on Qwen3-0.6B `Q4_K_M`,
+     `--dev Vulkan0 --ctx 33536 -r 1`, release builds of `4e0a17e2` (device row
+     absent) and of this change alternated `A B B A A B` under `agent-lock perf`
+     (`abdda370`, before `HostLogits`, interleaved on `tg128`), mean raw t/s:
+     `tg128` 618.75 → 653.96 (+5.7%; `abdda370` 653.45), `tg64@d16384` 271.98 →
+     277.66 (+2.1%), `tg64@d32768` 171.57 → 174.19 (+1.5%), `pp512` 28400.21 →
+     28480.75 (+0.3%). Raphael (`Vulkan1`, `auto`, unchanged by the row):
+     `tg128` 67.98 → 68.08, `pp512` 553.84 → 553.68. The RX 9060 XT (RADV flat,
+     -0.6 to +0.6%) and the AMD Windows driver (-0.76% at depth 0, -0.25%
+     deeper) have no row: the device row costs them under 1%, which `auto`'s
+     gain elsewhere outweighs. Open: `B-LM-HEAD-VRAM-WRITE-REPLAY` below.
+   - **One-shot scopes price the decode row even where it is placed direct.**
+     `PlacementPins::logits_direct` is set only on a session's own pins
+     (`with_decode_logits_of`); `enter_backend_scope`,
+     `PlacementPins::default()` scopes and the multi-device wrappers have no
+     `VulkanBackend` to ask, so `logits_row_bytes` charges the row there. It
+     errs safe (a shorter fit, never an unpriced device row), but two entry
+     points can fit the same model differently on the RX 7900 XTX. Fix: carry
+     the choice on the `Backend` (a method on the trait, or the capabilities) so
+     every scope can read it.
    - **The MTP head and MTP verify paths have no test** that their logits are
      the step's own: no MTP model was in the HF cache on the machine that wrote
      the change. Both read through `HostLogits::read`.
@@ -930,10 +987,7 @@ Qwen3-0.6B `Q4_K_M`, `Vulkan1`, release build of `45cc3a80`, `llama.cpp`
      own command buffer, as an `Op::Copy` from the device row to a host-bound
      output (`Recorder::copy`; `graph_decode_refusal` does not refuse it), would
      remove that round trip. The MX550's host-sampling cell gained only +5%,
-     against +13% for greedy. Not in this item: the RX 7900 XTX `tg128`
-     regression from 8915c110 (−5.3%), which the orchestrator is fixing with a
-     direct-vs-device tuning parameter. Owner: office-infr, after the reserves
-     work.
+     against +13% for greedy. Owner: office-infr, after the reserves work.
 3. **Slice 16 — Optimize `attn_partial_mrows.comp` (`Xe1` & `MX550`
    `pp2`/`pp4`/`pp8@depth`, -11% to -49%):**
    - `INFR_PROF_OPS=1` on `Xe1 Q17 pp4@8k` proved `attn_partial_mrows_c256_bda`

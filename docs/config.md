@@ -528,6 +528,18 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   rule, kept by the project owner's decision so that the desktop stays
   responsive), and on an integrated GPU under the AMD Windows driver by a table
   row; described under "Which queue inference runs on" below.
+- `logits.decode_row` chooses where the LM head writes a session's decode logits
+  row (`auto` or `direct`). `auto` (the default) writes a device-local buffer
+  that the host reads through one copy per row it reads, unless the `Readback`
+  buffer is itself mapped device-local memory (the Intel Xe1 iGPU), which the
+  head writes directly. The Raphael iGPU's `Readback` is not, so `auto` copies
+  there, at no measured cost. `direct` always writes the host buffer, with no
+  device copy, and the context fit prices no device bytes for the row. Default:
+  `auto`; the row `radv-rx7900xtx-logits-direct` sets `direct` for the RX 7900
+  XTX under RADV, whose LM head loses its overlap with the work around it when
+  it writes VRAM (Qwen3-0.6B `Q4_K_M` `tg128` 618.75 → 653.96 t/s). The per-call
+  outputs (the prefill tap, the MTP verify batch and head) always write the host
+  buffer. The output is bit-identical either way.
 
 `gemv_id_sg.rows`, `gemv_id_sg.min_out` and `gemv_id_sg.max_out` set the
 subgroup expert (id-indexed) decode GEMV's own rows per workgroup (only 2, 4 and

@@ -1331,9 +1331,10 @@ fn host_mappable(flags: vk::MemoryPropertyFlags) -> bool {
 /// it did not. Read from the memory type the buffer was actually placed in, so it holds whatever
 /// the allocator chose. A kernel writes device-local memory at device speed; a host-visible type
 /// that is not device-local is system memory on the far side of the bus, where a kernel's
-/// scattered writes cost far more than one bulk copy. A `Readback` buffer reads `Some(true)` on a
-/// unified-memory device; a discrete card's goes to host-cached system memory, resizable BAR or
-/// not, because the allocator prefers a host-cached type for it.
+/// scattered writes cost far more than one bulk copy. A `Readback` buffer reads `Some(true)` on
+/// the Intel Xe1 iGPU, and `Some(false)` on the Raphael iGPU under RADV; a discrete card's goes to
+/// host-cached system memory, resizable BAR or not, because the allocator prefers a host-cached
+/// type for it.
 pub fn mapped_device_local(buf: &dyn Buffer) -> Option<bool> {
     let vk_buf = buf.as_any().downcast_ref::<VkBuffer>()?;
     let device_local = match &vk_buf.backing {
@@ -1344,6 +1345,19 @@ pub fn mapped_device_local(buf: &dyn Buffer) -> Option<bool> {
         Backing::BdaSub(_) | Backing::External { .. } => false,
     };
     Some(device_local && vk_buf.mapped_ptr().is_some())
+}
+
+/// Whether the `logits.decode_row` tuning of `vk` has the LM head write a session's decode logits
+/// row straight to its host buffer (`direct`), whatever memory that buffer landed in.
+pub fn decode_logits_direct(vk: &VulkanBackend) -> bool {
+    vk.tuning().logits_decode_row == tuning::LogitsDecodeRow::Direct
+}
+
+/// [`decode_logits_direct`] for the device that owns `buf`; `None` for a buffer this backend did
+/// not allocate.
+pub fn decode_logits_direct_for(buf: &dyn Buffer) -> Option<bool> {
+    let vk_buf = buf.as_any().downcast_ref::<VkBuffer>()?;
+    Some(vk_buf.shared.tuning.logits_decode_row == tuning::LogitsDecodeRow::Direct)
 }
 
 /// Log a `prof.vram` checkpoint line labelled `at` for the Vulkan device that owns `buf`; nothing

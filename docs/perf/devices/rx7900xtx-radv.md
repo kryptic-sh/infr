@@ -155,7 +155,38 @@ memory-path figures in [`../vulkan-uma-memory.md`](../vulkan-uma-memory.md).
 
 ## Dated sweeps and A/Bs
 
-None recorded on this page. The sweep above is the only dated measurement.
+### 2026-12-07: the decode logits row, `logits.decode_row` auto against direct
+
+- **Arms:** A is the tree of `631b91d3` (docs-only on top of `4e0a17e2`) with no
+  device row, so the LM head writes a device-local buffer (`HostLogits`,
+  `8915c110`); B is that tree plus the `logits.decode_row` change and the row
+  `radv-rx7900xtx-logits-direct` (the commit that adds this entry). C is
+  `abdda370`, the parent of `8915c110`, on `tg128` only.
+- **Command:**
+  `infr bench Qwen3-0.6B-Q4_K_M.gguf --dev Vulkan0 --ctx 33536 -r 1 --json -p P -n N -d D`
+  (`-p 512 -n 0 -d 0`; `-p 0 -n 128 -d 0`; `-p 0 -n 64 -d 16384`;
+  `-p 0 -n 64 -d 32768`), release builds, no `--config`, no env knobs, Mesa RADV
+  26.3.1, model from the unsloth `Qwen3-0.6B-GGUF` cache.
+- **Order and load:** `A B B A A B` per cell (`tg128` d0 also had C, as
+  `A B C C B A A B C C B A`), one run each, under `agent-lock perf`, nothing
+  else on the machine.
+
+| cell        | A runs (t/s)                | B runs (t/s)                | A mean   | B mean   | B / A |
+| ----------- | --------------------------- | --------------------------- | -------- | -------- | ----- |
+| tg128 d0    | 617.93 618.92 619.25 618.91 | 655.09 653.35 653.81 653.60 | 618.75   | 653.96   | +5.7% |
+| pp512       | 28508.83 28948.28 27743.51  | 28804.40 28407.40 28230.45  | 28400.21 | 28480.75 | +0.3% |
+| tg64 d16384 | 272.38 271.56 272.01        | 277.59 278.21 277.17        | 271.98   | 277.66   | +2.1% |
+| tg64 d32768 | 171.62 171.56 171.53        | 174.00 174.11 174.45        | 171.57   | 174.19   | +1.5% |
+
+`abdda370` on `tg128` d0: 653.18 652.73 654.17 653.74, mean 653.45 t/s, so B is
+within 0.1% of the build before the device row. The `pp512` runs spread wider
+(27743 to 28948) than the difference, so it is no change.
+
+Earlier the same day, release builds of `abdda370` (A) and `8915c110` (B), which
+added the device row for the decode logits, gave `tg128` 652.8 to 617.9 t/s
+(-5.3%): 3 alternated rounds, `--ctx 33536 -r 1`, under `agent-lock perf`, raw A
+656.1 652.2 650.0 and B 620.3 617.8 615.7 t/s. The cause is not found
+(`docs/backlog.md`, `B-LM-HEAD-VRAM-WRITE-REPLAY`).
 
 ## Earlier point measurements
 

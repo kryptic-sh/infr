@@ -229,6 +229,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`infr_vulkan::decode_logits_direct(&VulkanBackend)` and
+  `decode_logits_direct_for(&dyn Buffer)`** (public): whether the device's
+  `logits.decode_row` tuning is `direct`; the second returns `None` for a buffer
+  the Vulkan backend did not allocate. The seam reads the parameter through
+  them.
 - **`prof.vram` (`INFR_PROF_VRAM`) logs memory checkpoints on Vulkan**: one
   `vram checkpoint '…' on <device>` line at backend open, after the weight load
   and context fit (before the session's KV cache), after the session init, after
@@ -1099,19 +1104,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   so every decode step's LM head wrote 151,936 floats (Qwen3) across PCIe and
   on-device argmax read them back the same way. The choice is read from the
   memory type the buffer landed in (`infr_vulkan::mapped_device_local`, new):
-  where it is mapped device-local memory, in practice a unified-memory device,
-  the head still writes it directly. The prefill logits tap, the MTP verify
-  batch and the MTP head still write the host buffer directly. The context fit
-  prices the row (`seam::logits_row_bytes`, in the activation reserve), and the
-  parallel fit and the forks' spill check price one more per slot beyond the
-  first, so a fit is that many bytes shorter. Output is bit-identical. NVIDIA
-  GeForce MX550 (driver 620.85.02), Qwen3-0.6B `Q4_K_M`, 3 alternated rounds,
-  mean t/s before → after: `tg128` 133.6 → 148.8 (+11.4%). An earlier build that
-  also sent the per-call outputs through device buffers measured `tg128` 131.6 →
-  148.8 (+13.1%), `tg64@d4096` 78.6 → 84.9 (+8.1%), `tg128` with host
-  temperature sampling 130.1 → 136.6 (+5.0%), `pp512` 2680.4 → 2677.2 (-0.1%).
-  The Intel Xe1 iGPU keeps the direct write (`tg128` 44.8 → 45.0, `tg64@d16384`
-  9.2 → 9.2, `tg64@d32768` 5.1 → 5.1).
+  where it is mapped device-local memory (the Intel Xe1 iGPU), the head still
+  writes it directly; the Raphael iGPU's `Readback` is not, so `auto` copies
+  there, with no measured cost (below). The new tuning parameter
+  `logits.decode_row` (`auto`, the default, is that rule; `direct` always writes
+  the host buffer, with no device copy and no device bytes in the fit) is set to
+  `direct` by the new row `radv-rx7900xtx-logits-direct` for the RX 7900 XTX
+  under RADV (see below). The prefill logits tap, the MTP verify batch and the
+  MTP head still write the host buffer directly. The context fit prices the row
+  (`seam::logits_row_bytes`, in the activation reserve) unless the session's
+  `logits.decode_row` is `direct`, and the parallel fit and the forks' spill
+  check price one more per slot beyond the first, so a fit is that many bytes
+  shorter. Output is bit-identical. NVIDIA GeForce MX550 (driver 620.85.02),
+  Qwen3-0.6B `Q4_K_M`, 3 alternated rounds, mean t/s before → after: `tg128`
+  133.6 → 148.8 (+11.4%). An earlier build that also sent the per-call outputs
+  through device buffers measured `tg128` 131.6 → 148.8 (+13.1%), `tg64@d4096`
+  78.6 → 84.9 (+8.1%), `tg128` with host temperature sampling 130.1 → 136.6
+  (+5.0%), `pp512` 2680.4 → 2677.2 (-0.1%). The Intel Xe1 iGPU keeps the direct
+  write (`tg128` 44.8 → 45.0, `tg64@d16384` 9.2 → 9.2, `tg64@d32768` 5.1 → 5.1).
+  The RX 7900 XTX under RADV loses by it: its LM head writing VRAM loses its
+  overlap with the surrounding work under replay (about 160 us a token against
+  about 80 us writing host memory; the memory type does not predict it, a
+  BAR-mapped VRAM row is as slow), so `radv-rx7900xtx-logits-direct` sets
+  `logits.decode_row = direct` there. RX 7900 XTX (`Vulkan0`, RADV, Mesa
+  26.3.1), Qwen3-0.6B `Q4_K_M`, `infr bench --dev Vulkan0 --ctx 33536 -r 1`, the
+  release builds alternated `A B B A A B` under `agent-lock perf`, mean raw t/s,
+  the device row absent → `direct` (the build before the device row, `abdda370`,
+  in brackets): `tg128` 618.75 → 653.96 (+5.7%) (653.45); `tg64@d16384` 271.98 →
+  277.66 (+2.1%); `tg64@d32768` 171.57 → 174.19 (+1.5%); `pp512` 28400.21 →
+  28480.75 (+0.3%, within the run spread). Raphael (`Vulkan1`) keeps `auto` and
+  is unchanged: `tg128` 67.98 → 68.08 (+0.1%), `pp512` 553.84 → 553.68 (-0.0%).
+  The RX 9060 XT under RADV measured flat (-0.6 to +0.6%) and the AMD Windows
+  driver -0.76% at depth 0 and -0.25% deeper, so neither has a row.
 - **A prefill whose attention score scale is not `1/√hd` takes the flash
   kernels**, where it took the non-flash tiers (`attn_qk` → `attn_pv`, the
   split-K kernel): the gate's scale condition is gone and the scale rides the

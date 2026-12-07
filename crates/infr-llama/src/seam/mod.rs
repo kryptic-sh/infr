@@ -1057,10 +1057,17 @@ pub(crate) fn dense_act_reserve_at(cfg: &Config, want_ctx: usize, ubatch: usize)
 }
 
 /// The device bytes of one session's decode logits row: the device-local buffer
-/// [`logits::HostLogits::session_row`] gives the LM head. Priced whether or not the session
-/// writes its host buffer directly instead, which only a live backend can say.
+/// [`logits::HostLogits::session_row`] gives the LM head, none when the session's pins say the
+/// row is written to the host buffer directly (`logits.decode_row = direct`). Priced otherwise
+/// even where the buffer is mapped device-local memory (the Intel Xe1 iGPU) and the head writes
+/// it directly anyway, which only a live buffer can say; so a one-shot scope
+/// ([`enter_backend_scope`], default pins, a multi-device wrapper) prices a row it places direct.
 pub(crate) fn logits_row_bytes(cfg: &Config) -> u64 {
-    cfg.vocab as u64 * std::mem::size_of::<f32>() as u64
+    if with_placement_pins(|p| p.logits_direct) {
+        0
+    } else {
+        cfg.vocab as u64 * std::mem::size_of::<f32>() as u64
+    }
 }
 
 /// The decode logits rows of `n_slots` sessions on one backend beyond the first, whose row
@@ -1564,6 +1571,10 @@ pub(crate) struct PlacementPins {
     /// sized to leave exactly it, so a reading lower by a few MB would refuse a load placement
     /// already admitted, after the weights were uploaded.
     kv_spill_priced: std::sync::atomic::AtomicU64,
+    /// The session's decode logits row is written to its host buffer directly
+    /// (`logits.decode_row = direct`), so it holds no device bytes and the fit prices none
+    /// ([`logits_row_bytes`]). `false` where the backend is not a known Vulkan one: priced.
+    logits_direct: bool,
 }
 
 impl PlacementPins {
@@ -1578,7 +1589,15 @@ impl PlacementPins {
             act_over_reserve_reported: Default::default(),
             host_tier_bytes: Default::default(),
             kv_spill_priced: Default::default(),
+            logits_direct: false,
         }
+    }
+
+    /// These pins for a session on `vk`, whose `logits.decode_row` says whether its decode logits
+    /// row takes device bytes ([`logits_row_bytes`]).
+    pub(crate) fn with_decode_logits_of(mut self, vk: &infr_vulkan::VulkanBackend) -> Self {
+        self.logits_direct = infr_vulkan::decode_logits_direct(vk);
+        self
     }
 
     /// [`for_caps`](Self::for_caps) for a Vulkan session of the model `cfg`: its prefill chunk is
@@ -8750,6 +8769,39 @@ mod seam_helper_tests {
         assert_eq!(fit(&bare, budget), n);
         assert!(fit(&cfg, budget) < n, "the logits row was not priced");
         assert_eq!(fit(&cfg, budget + super::logits_row_bytes(&cfg)), n);
+    }
+
+    /// A session whose decode row is written to the host buffer directly
+    /// (`logits.decode_row = direct`) holds no device bytes for it: the reserve, the extra slots
+    /// and the fork check price none, and the fit holds as many tokens as a vocabulary-free model.
+    #[test]
+    fn a_direct_decode_row_is_not_priced() {
+        let pins = PlacementPins {
+            logits_direct: true,
+            ..Default::default()
+        };
+        let _scope = PlacementScope::enter(std::sync::Arc::new(pins));
+        let ec = EngineConfig::default();
+        let bare = qwen3_14b();
+        let cfg = Config {
+            vocab: 151_936,
+            ..qwen3_14b()
+        };
+        let (k, v, ub, n) = (DType::F16, DType::F16, 512usize, 4096usize);
+        assert_eq!(super::logits_row_bytes(&cfg), 0);
+        assert_eq!(super::extra_slot_logits_rows(&cfg, 3), 0);
+        assert_eq!(
+            super::dense_act_reserve_at(&cfg, n, ub),
+            super::dense_act_reserve_at(&bare, n, ub),
+            "the reserve priced a device row"
+        );
+        let ring = super::placement_ring(&bare, &ec, k, v);
+        let budget = super::kv_bytes_estimate_fmt(&bare, n, ring, ub, super::KvAlign::NONE, k, v)
+            + super::dense_act_reserve_at(&bare, n, ub)
+            + super::forced_layer_major_bytes(&bare, &ec, n, ub);
+        let fit = super::kv_fit_ctx_in_budget(&cfg, &ec, budget, &[ub], super::KvAlign::NONE, k, v)
+            .expect("attention");
+        assert_eq!(fit, n, "the fit charged a device row");
     }
 
     /// Every slot of a parallel engine holds a decode logits row of its own, while the activation

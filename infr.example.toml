@@ -170,6 +170,13 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # compute (the same, warning when it has to fall back), or graphics (always the
 # universal family; a little faster on some devices, see docs/config.md).
 # "queue.family" = "auto"
+# Where the LM head writes a session's decode logits row: auto (a device-local
+# buffer copied to the host once per row the host reads, unless the host buffer
+# is itself mapped device-local memory, as on the Intel Xe1 iGPU; the Raphael
+# iGPU's is not, so it copies) or direct (always the host buffer, no device
+# copy). Default: auto; direct on the RX 7900 XTX under RADV
+# (radv-rx7900xtx-logits-direct).
+# "logits.decode_row" = "auto"
 # "gemv_sg.rows" = 4
 # 1-warp (32-lane), zero-barrier fp32 Q4_K/Q6_K decode GEMV
 # (native_gemv_kq_warp + bit-identical MTP verify twin native_gemv_kq_warp_mrow).

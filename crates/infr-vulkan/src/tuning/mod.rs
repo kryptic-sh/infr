@@ -319,6 +319,40 @@ impl QueueFamily {
     }
 }
 
+/// `logits.decode_row`: where the LM head writes a session's decode logits row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LogitsDecodeRow {
+    /// A device-local buffer, copied to the host once when the host reads the row, unless the
+    /// `Readback` buffer itself is mapped device-local memory (the Intel Xe1 iGPU; the Raphael
+    /// iGPU's is not, so it copies), which the head then writes directly.
+    #[default]
+    Auto,
+    /// Always the host-visible `Readback` buffer, with no device copy.
+    Direct,
+}
+
+impl LogitsDecodeRow {
+    /// Every value with its spelling, in the order `infr tune list` prints them.
+    pub(crate) const ALL: [(&'static str, LogitsDecodeRow); 2] = [
+        ("auto", LogitsDecodeRow::Auto),
+        ("direct", LogitsDecodeRow::Direct),
+    ];
+    /// The spellings alone, for the parameter's declared range.
+    pub(crate) const NAMES: &'static [&'static str] = &["auto", "direct"];
+
+    pub(crate) fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(_, v)| *v == self)
+            .map(|(n, _)| *n)
+            .expect("every value is listed")
+    }
+
+    pub(crate) fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(n, _)| *n == s).map(|(_, v)| *v)
+    }
+}
+
 /// `attn_mrows.mode`: when static attention takes the rows-batched split-K tier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum AttnMrowsMode {
@@ -643,6 +677,8 @@ pub(crate) struct Tuning {
     /// `queue.family`: which queue family inference submits on
     /// (`VulkanBackend::pick_queue_family`).
     pub queue_family: QueueFamily,
+    /// `logits.decode_row`: where the LM head writes a session's decode logits row.
+    pub logits_decode_row: LogitsDecodeRow,
     /// `submit.initial_dispatches`: the submit splitter's cap before any forward has been
     /// measured (`0` = never split).
     pub submit_initial_dispatches: usize,

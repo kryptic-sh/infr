@@ -1,6 +1,6 @@
 device = "Unknown GPU (Other, driver unreported)"
 match = "vendor=other arch=Other driver=unreported integrated=false device_id=0x0001 cu=0 subgroup=32-32 driver_version=0x0"
-hash = "76f17297"
+hash = "2993f6fc"
 rows = []
 
 [params]
@@ -120,6 +120,7 @@ rows = []
 "moe_mmq.wide_bn_max_k" = { value = "1024", source = "default" }
 "moe_mmq.wide_bn_small_tile" = { value = "true", source = "default" }
 "queue.family" = { value = "auto", source = "default" }
+"logits.decode_row" = { value = "auto", source = "default" }
 "submit.initial_dispatches" = { value = "64", source = "default" }
 "submit.budget_ms" = { value = "250", source = "default" }
 "submit.prior_gflops" = { value = "16", source = "default" }

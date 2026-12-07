@@ -62,6 +62,14 @@ mod tests {
         (out, COPIES.with(std::cell::Cell::get))
     }
 
+    /// `f` with no forced placement (the tuning decides), and the copies its reads made.
+    fn placed_by_tuning<T>(f: impl FnOnce() -> T) -> (T, u64) {
+        FORCE_DIRECT.with(|d| d.set(None));
+        COPIES.with(|c| c.set(0));
+        let out = f();
+        (out, COPIES.with(std::cell::Cell::get))
+    }
+
     fn bits(v: &[f32]) -> Vec<u32> {
         v.iter().map(|x| x.to_bits()).collect()
     }
@@ -229,14 +237,67 @@ mod tests {
         println!("host temperature: {N} ids identical, {dev_copies} copies");
     }
 
+    /// `logits.decode_row` picks the placement itself, with no test hook: `direct` never copies,
+    /// `auto` copies once per decode step where the device's `Readback` memory is not mapped
+    /// device-local, and the rows are the same bits either way.
+    #[test]
+    #[ignore = "requires a Vulkan GPU and Qwen3-0.6B"]
+    fn the_decode_row_tuning_picks_the_placement_with_identical_rows() {
+        use infr_core::backend::{Backend, BufferUsage};
+        let Some(path) = crate::util::test_qwen3_06b() else {
+            eprintln!("skip: Qwen3-0.6B not in the HF cache");
+            return;
+        };
+        let be = infr_vulkan::VulkanBackend::new_with(Arc::new(infr_testkit::env_device_config()))
+            .expect("vulkan");
+        let rb = be.alloc(4096, BufferUsage::Readback).unwrap();
+        let readback_local = infr_vulkan::mapped_device_local(rb.as_ref()) == Some(true);
+        drop(rb);
+        drop(be);
+        const STEPS: usize = 4;
+        let run = |value: &str| {
+            let mut cfg = infr_testkit::env_device_config();
+            cfg.kernels.vulkan.tune.pin("logits.decode_row", value);
+            let m = SeamModel::load_with(&path, None, Arc::new(cfg)).expect("model load");
+            let prompt = m.encode(PROMPT).unwrap();
+            let (out, copies) = placed_by_tuning(|| {
+                m.forced_logits(
+                    crate::seam::ForcedOn::Vulkan,
+                    |_| {},
+                    &prompt,
+                    STEPS,
+                    PrefillHead::Off,
+                    None,
+                    |_, row| argmax(row),
+                )
+                .unwrap()
+            });
+            (out, copies)
+        };
+        let (direct, direct_copies) = run("direct");
+        let (auto, auto_copies) = run("auto");
+        assert_eq!(direct_copies, 0, "logits.decode_row = direct copied");
+        let want = if readback_local { 0 } else { STEPS as u64 };
+        assert_eq!(auto_copies, want, "logits.decode_row = auto");
+        assert_eq!(direct.seq, auto.seq, "the forced tokens differ");
+        assert_eq!(
+            bits(&direct.logits),
+            bits(&auto.logits),
+            "the rows differ between the values"
+        );
+        println!("decode_row: direct 0 copies, auto {auto_copies} copies, rows bit-identical");
+    }
+
     /// Which placement the device's own `Readback` memory picks, printed for the report; a
     /// placement the device does not pick is still exercised by the tests above.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn readback_placement_follows_the_memory_type() {
         use infr_core::backend::{Backend, BufferUsage};
-        let cfg = Arc::new(infr_testkit::env_device_config());
-        let be = infr_vulkan::VulkanBackend::new_with(cfg).expect("vulkan");
+        // `auto`: the rule that follows the memory type, whatever a device row sets.
+        let mut cfg = infr_testkit::env_device_config();
+        cfg.kernels.vulkan.tune.pin("logits.decode_row", "auto");
+        let be = infr_vulkan::VulkanBackend::new_with(Arc::new(cfg)).expect("vulkan");
         let rb = be.alloc(4096, BufferUsage::Readback).unwrap();
         let rb_local = infr_vulkan::mapped_device_local(rb.as_ref());
         assert!(

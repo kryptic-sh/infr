@@ -16196,6 +16196,30 @@ Needs a broken or hostile API. Fix: require a 40-hex-digit commit. `repo_info`
 has no test (`TestHub` serves no `/api/models` route). Verified by reading the
 check and the link depth; that it dangles is inferred, not run.
 
+**Fix design (2026-12-07, read only, not built).** Replace `repo_info`'s
+`check_relative(&info.sha)` with a new `is_commit_sha`: exactly 40 characters,
+each in `0-9a-f` (spelled out; `is_sha256` beside it uses `is_ascii_hexdigit`,
+which also takes uppercase), `huggingface_hub`'s own commit rule. It fails with
+`format!("HF API returned an invalid commit sha {sha:?}")`, naming the value.
+Checking the shape beats teaching `blob_link_target` deeper commits, which
+`huggingface_hub` and llama.cpp could not read from the shared cache.
+`pull_repo_latest` already falls back to the cached copy on an API error, which
+stays right.
+
+- **Test that fails without it:** `a_commit_that_is_not_a_sha_is_refused` in
+  `pull.rs`'s tests. Give `TestHub` a `model_info(repo, sha, siblings)` route
+  answering `GET /api/models/<repo>`, matched in `serve` before both the `moved`
+  lookup and the `/resolve/main/` file lookup (or it falls through to a 404).
+  Assert `repo_info` refuses `x/y`, `abc`, 41 hex digits and 40 uppercase hex
+  digits with a message naming the value, plus `../x` and an empty string, and
+  accepts a 40-hex sha with one `.gguf` sibling. Today `x/y`, `abc` and 41
+  digits pass.
+- **Files:** `pull.rs` (the check and `repo_info`'s doc), `testhttp.rs` (the
+  route and its module doc), `CHANGELOG.md` (`Fixed`).
+- **Open:** if Hugging Face ever moves to SHA-256 commits, accept 64 digits too
+  (owner's call; 40 today). Test commits written straight to the store (`c1`) do
+  not pass through `repo_info`.
+
 ### B-HUB-REPO-ID-AFTER-NETWORK — the repo id is validated after the API request (2026-12-07)
 
 `pull_repo` and `pull_repo_latest` call `repo_info`, which requests
@@ -16230,6 +16254,40 @@ spliced JSON is committed as a blob. Hugging Face always sends an ETag, so this
 needs the write to fail or another server. Fix: refuse to resume a digestless
 file without a validator, and report the failed write. Verified by reading.
 
+**Fix design (2026-12-07, read only, not built).** In `fetch_stream`, once the
+validator is read: a partial (`have > 0`) with no validator and no digest
+(`obj.oid` is `None`) goes to the existing `restart_stream`, which deletes the
+partial and its `.meta` and fetches from byte 0. A file with a digest keeps
+resuming, since the end-of-download check catches a splice there. The swallowed
+`fs::write(meta, v)` becomes a warning that a later resume of a file with no
+digest will restart, and the `resume_headers` doc loses its false claim. The
+ranged path has the same defect: `reconcile`'s fallback arm resumes whenever a
+validator is missing; with no `expected_sha` either it must return an error,
+which already becomes `RangedError::Changed` and a restart.
+
+- **Test that fails without it:**
+  `a_digestless_partial_without_a_validator_is_restarted_not_spliced` in
+  `download.rs`'s tests: a plain file, a 9-byte partial that differs from the
+  body and no `.meta` (give the `resume_from` helper a flag, since it always
+  writes one); assert the blob equals the body and the hub saw one request with
+  no `Range`. Today the hub honours a bare `Range`, `check_resume` accepts the
+  206, and the spliced bytes are committed. Use a single-connection budget so no
+  ranged probe goes out. For the ranged site, extend
+  `the_validator_decides_when_there_is_no_oid` with both sides of a missing
+  validator and no digest: a plan without one against a probe with one, and a
+  plan with one against a probe without (`probe_of` always sets a validator, so
+  build that `Probe` by hand); both must be `Err`.
+- **Files:** `download.rs`, `ranged.rs` (code and `reconcile`'s doc),
+  `CHANGELOG.md` (`Fixed`).
+- **Open:** the warning on a failed write has no test of its own; a failed write
+  behaves as a missing validator, which the test covers (owner's call whether
+  that meets the fix-with-a-test rule). A server that sends neither `ETag` nor
+  `Last-Modified` now restarts a digestless partial every time, cheap for a
+  size-capped side file. Left open: a fresh ranged download with neither a
+  validator nor a digest sends its chunk GETs without `If-Range`, so a same-size
+  re-upload mid-run splices (the total check catches only a resize);
+  near-impossible on Hugging Face, where a file bigger than a chunk is in LFS.
+
 ### B-HUB-COMPANION-OFFHOST — a digestless companion is fetched off-host after the HEAD refused it (2026-12-07)
 
 When the HEAD for a file without an LFS digest is redirected off-host, it fails
@@ -16242,6 +16300,56 @@ HEAD's message and the missing same-host rule. Fix: for a companion with no
 digest, keep the fetch on-host (or reword the HEAD error for companions). An LFS
 companion with a digest must still follow its redirect to the CDN. Verified by
 reading.
+
+**Fix design (2026-12-07, read only, not built).** Make "a body with no digest
+comes only from the host it was asked of" hold in the client, as `head_lfs_sha`
+already does for the HEAD. Add a fourth shared client in `http.rs`,
+`same_host_download_client()`, whose `redirect::Policy::custom` follows a hop
+only when `attempt.url().origin() == attempt.previous()[0].origin()`
+(`previous()` includes the original URL, read in reqwest 0.12.28) and then
+delegates to `Policy::default().redirect(attempt)` so the default hop limit
+still applies (compute the origin comparison into a `bool` first: that call
+takes `attempt` by value); otherwise
+`attempt.error("redirected off-host without an LFS sha256")`. Pick it by
+`obj.oid` in `fetch_stream`, and in the ranged chunk GETs (add the oid, or the
+client, to `Job`, which carries none today). A file with a digest keeps
+`download_client()`, so an LFS companion still follows its CDN redirect. reqwest
+shows a policy error only as "error following redirect", with the message in
+`source()`: format the source chain (or check `is_redirect()` and write the
+message) wherever these errors are reported. In the ranged path, map a refused
+redirect to `Permanent`, not `Transient`, or it is retried and ends as a kept
+partial. Reword `fetch_companions`' fallback comment and `head_lfs_sha`'s doc to
+match. This beats only rewording the message or skipping the companion: a
+transient HEAD failure followed by an off-host GET would still get through
+those, and the client rule also covers the `hf_dir` side files and digestless
+GGUFs. Land it after B-HUB-RESUME-NO-VALIDATOR; both edit `download.rs` and
+`ranged.rs`.
+
+- **Test that fails without it:**
+  `a_digestless_companion_is_not_fetched_off_host` in `pull.rs`'s tests, set up
+  like `an_off_host_redirect_without_a_digest_is_refused` (a plain
+  `generation_config.json`, the repo moved to a `localhost` origin); assert no
+  snapshot link and nothing served. Today the download client follows the
+  redirect and the hub serves it. Guard:
+  `an_lfs_companion_still_follows_its_cdn_redirect`, which needs a `TestHub`
+  mode keyed on a path prefix, as `move_repo` is (for example a `cdn/` prefix on
+  the off-origin side, keeping `/resolve/main/<file>` in the target path), that
+  answers the first request with `302`, `X-Linked-Etag` and the off-origin
+  `Location`; keyed on the original path only, it would redirect the redirected
+  request too, since the hub ignores `Host`.
+- **Files:** `http.rs` (the client and the module doc's client count),
+  `download.rs`, `ranged.rs`, `pull.rs`, `testhttp.rs`, `CHANGELOG.md`
+  (`Fixed`).
+- **Open:** watch the first test fail on the unfixed code: it only bites if the
+  request to `localhost` reaches the hub, which listens on `127.0.0.1` (if
+  `localhost` resolves to `::1` with no fallback, it passes for the wrong
+  reason). An LFS companion whose HEAD fails transiently is now left uncached,
+  since Hugging Face's 302 to its CDN is off-host (today it is cached
+  unverified); using `head_lfs_sha_retrying` in `fetch_companions` would narrow
+  that. `ranged::probe` uses `api_client`, which follows any redirect: harmless
+  for a HEAD, but the plan then describes the off-host object. If Hugging Face
+  ever redirects non-LFS files to a CDN, companions stop being cached: the
+  intended trade.
 
 ### B-HUB-SMALL-NITS — three wording and error-path nits in the hub (2026-12-07)
 
@@ -16335,6 +16443,43 @@ decision that a deadline hit after output started is a `200` with
 decision's wording. Verified by reading the arm, `forced_tool_call`,
 `error_response` and `request_error_body`.
 
+**Fix design (2026-12-07, read only, not built).** In `run_prepared`'s
+`Plan::ForcedTool` arm, when `forced_tool_call` returns nothing: if
+`finish_reason` says `Finish::Length` (it already covers `n_gen >= max_new` and
+a full context) or the cancel latch is set (a deadline or a hang-up), return
+`Ok(chat_outcome(Finish::Length, …))` with no delta. Otherwise keep the error:
+that is a grammar letting EOS through mid-call, a real server bug and rightly
+a 500. The server needs no change: non-streaming already reports `length` with
+no tool calls, and streaming sends the finish chunk. One rule covers a cut by
+`max_tokens`, a full context and a cancel after prefill; a deadline during
+prefill still fails in `generate` and stays a 500, as the 2026-08-30 decision
+says for every route. It matches that decision and `Plan::Json`'s handling of a
+cut-off reply; a `400` naming `max_tokens` would be wrong for a full context or
+a deadline. No partial text goes out as content: the forced path promises a call
+or nothing.
+
+- **Tests that fail without it:**
+  `an_unfinished_forced_tool_call_finishes_as_length`, a unit test with
+  `ScriptBackend` (add a `natural_stop` field defaulting to `true`, since
+  `ScriptBackend::new` has many callers; it reports `n_gen = reply.len()`
+  whatever `max_new` is, so set `max_tokens` to the number of pieces): a reply
+  cut mid-arguments with `n_gen == max_new`, and again with the cancel latch
+  set, is `Ok` with `Length` and no tool call; with `natural_stop` it stays an
+  error. And `a_forced_tool_call_cut_by_max_tokens_is_length_on_a_real_model`,
+  beside `completions_route_matches_the_engine_on_a_real_model`: Qwen3-0.6B on
+  CPU, `tool_choice: "required"`, `max_tokens: 4`, temperature 0; assert `200`,
+  `finish_reason: "length"` and no `tool_calls`, streamed and not.
+- **Files:** `crates/infr-cli/src/main.rs` (the arm, its contract comment,
+  `forced_tool_call`'s doc), the README's serving section (one sentence),
+  `CHANGELOG.md` (`Changed`: an earlier entry promises the request fails when
+  the call did not complete within `max_tokens`), and the 2026-08-30 decision
+  (now true for forced calls too).
+- **Owner's call:** `200 length` with no tool call (chosen) against
+  `400 max_tokens`; a client relying on `"required"` must read `finish_reason`.
+  OpenAI returns a cut-off call with partial arguments, which would need partial
+  JSON parsing (left out). B-SERVE-SMALL-NITS's hang-up tally changes: a hang-up
+  mid forced call becomes `ok/length`.
+
 ### B-SERVE-TEMPLATE-RAISE-500 — a chat template's `raise_exception` answers 500 (2026-12-07)
 
 A template's `raise_exception` (registered in `crates/infr-chat`'s
@@ -16346,6 +16491,50 @@ client retries it unchanged. Fix: map a template raise to a `400` naming
 `messages`. Verified by reading the error path; that nothing maps it on the
 prepare side comes from grep and reading `prepare` / `prepare_for_server`. No
 real template was rendered.
+
+**Fix design (2026-12-07, read only, not built).** `raise_exception` returns the
+same `InvalidOperation` kind as the template's own faults (`strftime_now`, the
+width limits), and `infr-llama`'s `OaiRenderer::render_thinking` flattens the
+typed `TemplateError` into a string, so nothing can tell them apart. Reusing
+existing types: in `infr-chat`, add a `pub(crate)` marker
+`TemplateRaised(String)` that `raise_exception` attaches with minijinja's
+`Error::with_source` (present in 2.24.0), and a public
+`TemplateError::raised() -> Option<&str>` that walks the `source()` chain
+starting from the inner `minijinja::Error` (the `TemplateError` wrapper has no
+source of its own); in `infr-llama`'s `chat/mod.rs`
+(`OaiRenderer::render_thinking`), keep the error typed (`anyhow::Error::new(e)`;
+the text is unchanged); re-export `TemplateError` from `infr-engine`; in the
+CLI's `prepare`, pass its three renders through a `template_refused` mapper
+written like `grammar_rejected`, turning a raised template into
+`ParamError { param: "messages", … }`. Every other template error stays a 500.
+`prepare_for_server` and `run_chat` both go through `prepare`, and
+`error_response` then answers `400` before any stream starts.
+
+- **Tests that fail without it:** `a_template_raise_is_a_400_naming_messages`, a
+  unit test with a second fixture constructor beside `chat_only_gguf` that takes
+  a template (`ScriptBackend::new` hard-codes the first): a template calling
+  `raise_exception('roles must alternate')` makes `prepare` return a
+  `ParamError` on `messages` with the raised text; `strftime_now('%Q')` does
+  not. Raise from inside a macro too. And
+  `a_template_raise_answers_400_on_a_real_model` with gemma-3-1b-it (its
+  template raises "Conversation roles must alternate"; Qwen3-0.6B's has no
+  `raise_exception`): a `cached_gemma3_1b()` helper, `[user, user]` to
+  `/v1/chat/completions` on CPU, streamed and not; assert `400`,
+  `invalid_request_error`, `param: "messages"`.
+- **Files:** `infr-chat`'s `template.rs` and `lib.rs`, `infr-llama`'s
+  `chat/mod.rs`, `infr-engine`'s `lib.rs`, the CLI's `main.rs`; the
+  `TemplateError` docs that say "serve's 500"; the README's serving section (one
+  sentence); `CHANGELOG.md` (`Fixed`, plus an `Added` line for
+  `TemplateError::raised`).
+- **Open:** in minijinja 2.24.0 only an `include`, a super block and a recursion
+  error wrap an error (read); macros and `call` pass it through, so the chain
+  walk is needed for `include` and works for macros. A real `include` cannot be
+  tested: `build_env` loads one template and no loader, and no real chat
+  template includes another. Test `raised()` directly on a hand-built chain
+  shaped like minijinja's `include` wrapping (a `BadInclude` error whose source
+  is the marked error). A template that always raises on a feature infr does not
+  supply would now be a `400` (owner may accept). B-SERVE-SMALL-NITS's empty
+  `messages` becomes a `400` on templates that raise on it.
 
 ### B-SERVE-IMAGE-PARTS-DROPPED — non-text content parts are dropped without a word (2026-12-07)
 

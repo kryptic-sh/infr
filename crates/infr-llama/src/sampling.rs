@@ -648,8 +648,9 @@ impl Penalties {
 }
 
 /// RNG seed for a generation's sampling draws (unused under greedy). `sampling.seed`
-/// (`INFR_SEED`) pins it for distribution-identity testing (chained vs per-token temp sampling must
-/// draw the same stream given the same seed); unset falls back to a wall-clock seed.
+/// (`INFR_SEED`) pins it for distribution-identity testing (chained and per-token temp sampling
+/// draw the same stream given the same seed, also when the backend declines a chain or cuts it
+/// short); unset falls back to a wall-clock seed.
 ///
 /// `sampling.seed` is deliberately an `Option`: the knob has TWO defaults in the tree (this
 /// wall-clock one, and `42` in the CLI/diffusion paths) and BOTH stay at their own site.

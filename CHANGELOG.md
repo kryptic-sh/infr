@@ -103,6 +103,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   history follows the same rule (`split_think` and `split_reasoning` take the
   flag), so a quoted late `<think>` stays in the stored answer when thinking is
   off.
+
+- **A fixed seed gives the same tokens whether or not a decode chain ran.** With
+  temperature sampling on the GPU, the runner drew a uniform for every step of a
+  chained decode before submitting it, and kept those draws when the backend
+  declined the chain (a stale attention band, a weight alias install, a rebound
+  buffer, a watchdog cap re-tuned mid-request) or returned fewer ids than asked.
+  Every later token then sampled further along the stream than a per-token run
+  would, so a seeded request could change its output from one run to the next.
+  The stream now advances only by the steps the chain ran.
+
 - **A `<think>` inside a tool call's arguments no longer splits the reply.** A
   file being written that contains the text `<think>` made `ChatStream` take it
   for the start of reasoning: the call was lost, its text came out as content

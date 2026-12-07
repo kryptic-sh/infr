@@ -10919,10 +10919,9 @@ Left:
   buffer under twice its largest request.
 - **A chain that returns fewer ids than asked** (reachable only when two threads
   share one backend and the tape changes under it) leaves `written_end`
-  overstated, costing a qwen35 re-prefill, and has spent sampling draws for
-  steps it did not run, so a seeded run diverges from a per-token one. Also,
-  pre-existing: `execute_graph_chain` re-takes the tape lock and checks only
-  that a tape exists, not that its fingerprint still matches.
+  overstated, costing a qwen35 re-prefill. Also, pre-existing:
+  `execute_graph_chain` re-takes the tape lock and checks only that a tape
+  exists, not that its fingerprint still matches.
 - **`replay_fp` now hashes `MetalBuffer::uid`** instead of wrapper addresses; no
   test, because address reuse cannot be forced.
 - **CPU single-row Q5_0 still takes the generic arm**, so a decode row and its
@@ -17231,81 +17230,21 @@ neither panic nor return a NaN id.
 `dg_eb_sample.comp`, `argmax_prob.comp`, `/v1/completions` beyond its field
 list.
 
-### B-SAMPLE-CHAIN-DECLINE-SPENDS-DRAWS — a declined decode chain leaves the RNG ahead (2026-12-07)
+### B-LFM3-RING-TEST-VULKAN — the LFM3 window-ring chain test's setup fails on every Vulkan device (2026-12-07)
 
-In `generate_dense_backend`'s chained branch the runner draws `n` uniforms with
-`next_uniform` before calling `execute_chain`, and when the backend declines
-(`Ok(None)`) it restores `written_end` but not `rng`, so the per-token path then
-draws again. `adapter::execute_chain` declines on a stale GQA ladder band, an
-alias revision change, rebound bindings, or `n` above the recorded `max_chain`
-(which its own comment says can flip under a concurrent request), and its
-comment says declining keeps the stream where it was. With a fixed seed, a
-decline shifts every later token's draw by `n`, so a chained run differs from a
-per-token run with the same seed, which the `seed_rng` doc, the adapter's
-`max_chain` comment ("re-draws for the position it actually reaches"), the doc
-on `Backend::max_decode_chain` and the runner's `can_chain` comment say cannot
-happen. A stale-band decline depends only on depth, so a run reproduces itself;
-the alias, rebind and `max_chain` declines can differ between runs, so the same
-seed may not reproduce. B125 records the related partial-return draw spend on
-Metal; this is the decline case, and the runner fix covers both backends. Fix:
-save `rng` before the draws and restore it on `None`; a test with a backend that
-declines once, asserting the same tokens as a run that never chains. Verified by
-reading the draw-then-decline order; how often a decline happens during decode
-is inferred.
-
-**Fix design (2026-12-07, read only, not built).** In `generate_dense_backend`'s
-chained branch, draw the `n` uniforms from a copy (`let mut chain_rng = rng;`).
-On a decline (`Ok(None)`) drop the copy beside the existing
-`*written_end = written_before`; the per-token path then writes its own draw
-into the ring slot it reads (and slot 0 through `seed_step_uniform`), so the
-stale entries a declined chain left are never read. On `Some(ids)` there are two
-choices, the orchestrator's call: commit the copy, which spends all `n` draws as
-today and leaves B125 (a partial return spending draws for steps that did not
-run) open; or advance the original `rng` by `ids.len()` draws instead, which
-fixes B125 in the same place, since each step that ran used exactly one uniform
-in order, matching a per-token run on both backends. **Decided 2026-12-07
-(orchestrator): the second**, so B125 is fixed here and the B125 test arm below
-is part of the slice. Then update the comments that promise this: the `seed_rng`
-doc (chained and per-token draw the same stream), the adapter's `max_chain`
-comment ("re-draws for the position it actually reaches"), the
-`Backend::max_decode_chain` doc, the runner's `can_chain` note on
-`INFR_NO_GPU_POS` and decline desync, and the clamp comment above `let allowed`;
-if B125 stays open, they say so.
-
-- **Test that fails without it:** `a_declined_chain_spends_no_draws` in
-  `seam/runner.rs`'s tests, `#[ignore]`d like the other Vulkan ones. A
-  `DeclineChain` wrapper in the `RefuseKv` style whose `execute_chain` always
-  returns `Ok(None)` and counts its calls, and whose `max_decode_chain` returns
-  its own value: 8 for the declining arm, 1 for the reference arm (the gate
-  needs at least 2, so that arm never attempts a chain). Returning its own value
-  matters: Vulkan's own `max_decode_chain` is 1 on any device that splits its
-  forward into several submits, every integrated part measured so far, so a
-  pass-through would never attempt a chain on the Xe1; and since the wrapper
-  never runs a chain on the device, the watchdog does not matter. Use
-  `with_vulkan_run` (not `with_q35_vulkan`, which hard-codes a greedy
-  `EngineConfig`, aborts on the first token when a request is passed, and has a
-  context of 32), with an `EngineConfig` carrying temperature 0.8, a `top_k`
-  within the synthetic vocabulary of 16 (8), seed 123456789 and `ignore_eos`
-  (the synthetic EOS is 15), no request, and a context that fits the prompt plus
-  32 tokens. A dense `llama_gguf` with an f16 `token_embd` (as the LFM3 ring
-  test does) avoids Qwen3.5's prefill-boundary snapshot, which only the
-  declining arm would take (it is a copy, so tokens would not change, but the
-  arms then differ). Assert the declining arm called `execute_chain` at least
-  once, both arms produced 32 tokens, and their tokens are identical. Today the
-  declining arm spends `n` draws per attempt and its tokens differ. If the B125
-  half is taken, a second wrapper covers it: it runs a real, shorter chain
-  (forwarding to the device's `execute_chain` with `k` below `n`) and returns
-  those ids, so it needs a device whose own `max_decode_chain` is at least 2
-  (the MX550, not the Xe1), and it relies on the chained device sampler matching
-  per-token sampling bit for bit on Vulkan, the property
-  `metal_decode_chain_matches_per_token_sampling` checks on Metal. Runs on this
-  laptop's Xe1 or MX550 and any Vulkan box; CI has no GPU, so the PR names the
-  device.
-- **Files:** `seam/runner.rs` (the fix, the comments, the test), the adapter's
-  and `infr-core/src/backend.rs`'s comments. `CHANGELOG.md` `Fixed`: a decode
-  chain the backend declines (and, with the B125 half, one that returns early)
-  no longer advances the sampler, so a fixed seed gives the same tokens whether
-  or not the chain ran.
+`lfm3_chain_stopped_early_resumes_past_the_window_vulkan` (`seam/runner.rs`
+tests) fails in its `with_lfm3_ring_vulkan` setup, before any generation, with
+"the window ring must be shorter than the slot". The setup asserts that
+`kv_rows_at(cfg, 1, LFM3_RING_CTX, true, LFM3_RING_UBATCH, kv_row_align)` is
+below `LFM3_RING_CTX`, but Vulkan's `kv_row_align` is not per device: it always
+returns `recorder::NONFA_KV_TILE`, so the window layer's ring rounds up to that
+tile, which is not below `LFM3_RING_CTX`, and the test's premise fails on every
+Vulkan device. Seen on the MX550 (driver 620.85.02); the cause is read from the
+code (reviewer, 2026-12-07), which dates it to `0dd0ad6a`, the commit that gave
+Vulkan its `kv_row_align` override, after the test was written. It is
+`#[ignore]`d, so CI never ran it. Fix: size `LFM3_RING_CTX` above the alignment,
+or derive the slot from `kv_row_align`, so the ring is shorter than the slot on
+every backend, and confirm the test then runs its chain-resume check.
 
 ### B-SAMPLE-SMALL-NITS — edge inputs, unchecked CLI values and stale parity comments (2026-12-07)
 

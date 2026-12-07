@@ -747,11 +747,11 @@ pub trait Backend: Send + Sync {
     /// of 8 would be ~1.7 s in a single command buffer, against a device that kills a job at
     /// ~2.06 s).
     ///
-    /// The CALLER must clamp with this before it commits to `n` — not `execute_chain` itself,
-    /// because the runner draws one sampling uniform per chained step BEFORE the call, so a
-    /// backend that quietly shortened the chain would advance the RNG stream further than the
-    /// tokens it returned consumed. Default `usize::MAX`: no bound (every backend whose forward is
-    /// nowhere near a watchdog, which is all of them except a slow iGPU).
+    /// The CALLER clamps with this before it commits to `n`, so the chain it asks for already
+    /// fits the budget. The backend may still decline the chain or return fewer ids (see
+    /// [`Backend::execute_chain`]); the runner advances its sampling stream by the ids returned,
+    /// so neither moves a seeded run's tokens. Default `usize::MAX`: no bound (every backend whose
+    /// forward is nowhere near a watchdog, which is all of them except a slow iGPU).
     fn max_decode_chain(&self) -> usize {
         usize::MAX
     }

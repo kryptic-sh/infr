@@ -6717,10 +6717,11 @@ pub(crate) fn generate_dense_backend_bound(
     // per FED token — chained iterations 2..n would read the first token's stale rows. Lifting
     // this needs the per-layer table resident + gathered on-device (task #28 follow-up).
     // Temperature sampling chains too (`gpu_sample`): `Op::Sample`'s `u` ring lets the SAME
-    // recording replay chained — see adapter.rs `Recorder::sample_topk_chain`. The `INFR_NO_GPU_POS`
-    // exclusion matters only here (not for `gpu_argmax`): a decline mid-flight would have already
-    // drawn+uploaded this chunk's uniforms from the host RNG stream, desyncing it from the
-    // per-token fallback's draws for the SAME tokens (argmax draws nothing, so it's harmless there).
+    // recording replay chained — see adapter.rs `Recorder::sample_topk_chain`. The gate reads
+    // `kernels.vulkan.gpu_pos` (`INFR_NO_GPU_POS`) on every backend: without it a Vulkan recording
+    // cannot advance its own positions and declines every chunk (`Backend::execute_chain`), so
+    // not attempting one saves its uploads. Metal never reads the key, so turning it off there
+    // gives up chains Metal could have run.
     let can_chain = gpu_embed
         && (gpu_argmax || gpu_sample)
         // A chain feeds each step's sampled id on the device, with no host step between them to
@@ -6807,11 +6808,9 @@ pub(crate) fn generate_dense_backend_bound(
         if can_chain && pos + 1 >= prompt.len() && pos + 1 == cur.len() && logits_out.is_none() {
             // Clamped by the backend's watchdog budget too: a chain is one submit of `n` decode
             // steps, and on a slow device that submit has to stay short (see
-            // `Backend::max_decode_chain`). Clamped HERE, before the per-step sampling uniforms
-            // below are drawn, so the RNG stream advances by no more than the steps asked for. A
-            // backend may return fewer ids than that (see `Backend::execute_chain`); the draws for
-            // the steps it did not run are then spent, and later tokens sample further along the
-            // stream than a per-token run would.
+            // `Backend::max_decode_chain`). A backend may still decline the chain or return fewer
+            // ids than asked (see `Backend::execute_chain`); the sampling stream advances only by
+            // the steps that ran, so either leaves it where a per-token run would be.
             let allowed = be.max_decode_chain();
             chain_allowed = Some(chain_allowed.map_or(allowed, |a| a.min(allowed)));
             let n = chain_n.min(max_new - out.len()).min(64).min(allowed);
@@ -6829,9 +6828,10 @@ pub(crate) fn generate_dense_backend_bound(
                     .map_err(|e| anyhow!("{e}"))?;
                 be.upload(pos_buf.as_ref(), bytemuck::cast_slice(&[pos as i32]))
                     .map_err(|e| anyhow!("{e}"))?;
-                // GPU stochastic sampling: draw this chunk's `n` uniforms from the SAME xorshift
-                // stream the per-token path consumes (one per frontier token, in order) and seed
-                // the ring slots the chained replay will read. Replay `j` (1-indexed within this
+                // GPU stochastic sampling: draw this chunk's `n` uniforms from a copy of the SAME
+                // xorshift stream the per-token path consumes (one per frontier token, in order;
+                // `rng` itself advances below, by the steps that ran) and seed the ring slots the
+                // chained replay will read. Replay `j` (1-indexed within this
                 // chunk) feeds the token at sequence position `pos+j-1` (replay 1 feeds THIS
                 // iteration's frontier token, `cur[pos]`, just uploaded above) and its
                 // `params_advance` lands on the adapter's `p0+j` where `p0 = pos-1` (the runner's
@@ -6839,8 +6839,9 @@ pub(crate) fn generate_dense_backend_bound(
                 // `execute_chain`'s own `p0+1..=p0+n` accounting) — so replay `j`'s ring slot is
                 // `(p0+j)&63 = (pos+j-1)&63`, i.e. slots `pos .. pos+n-1` for `i in 0..n`.
                 if gpu_sample {
+                    let mut ahead = rng;
                     for i in 0..n {
-                        u_ring_host[(pos + i) & 63] = crate::sampling::next_uniform(&mut rng);
+                        u_ring_host[(pos + i) & 63] = crate::sampling::next_uniform(&mut ahead);
                     }
                     be.upload(u_buf.as_ref(), bytemuck::cast_slice(&u_ring_host))
                         .map_err(|e| anyhow!("{e}"))?;
@@ -6853,6 +6854,13 @@ pub(crate) fn generate_dense_backend_bound(
                     .execute_chain(plan.as_ref(), b, n)
                     .map_err(|e| anyhow!("{e}"))?
                 {
+                    // Each step that ran used one draw, in order, so the stream moves past those
+                    // alone: a chain cut short leaves it where a per-token run would be.
+                    if gpu_sample {
+                        for _ in &ids {
+                            crate::sampling::next_uniform(&mut rng);
+                        }
+                    }
                     let mut stop = false;
                     let mut fed = 0usize;
                     for &id in &ids {
@@ -6896,7 +6904,8 @@ pub(crate) fn generate_dense_backend_bound(
                 }
                 // Backend declined (e.g. adapter fell back to static) — per-token path below.
                 // A decline means no step ran (`Backend::execute_chain`), so the mark goes back
-                // to where it was; the per-token path raises it for `pos` itself.
+                // to where it was; the per-token path raises it for `pos` itself. `rng` has not
+                // moved, and that path writes its own draw into every ring slot it reads.
                 *written_end = written_before;
             }
         }
@@ -7342,6 +7351,7 @@ mod tests {
         SeamKv,
     };
     use crate::seam::TokenEmbd;
+    use infr_core::backend::Backend as _;
     use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 
     thread_local! {
@@ -8901,9 +8911,158 @@ mod tests {
         });
     }
 
-    /// Delegates to the Vulkan backend, refusing every `KvCache` allocation once `refuse` is set —
-    /// the VRAM guard turning down the snapshot's second copy of the recurrent state. There is no
-    /// knob that makes the real guard refuse a chosen allocation.
+    /// What a test wrapper around the Vulkan backend changes. Each hook defaults to the device's
+    /// own answer, so a wrapper overrides only what it tests; [`Hooked`] makes it a backend.
+    trait VkHooks: Send + Sync {
+        fn vk(&self) -> &infr_vulkan::VulkanBackend;
+        fn alloc(
+            &self,
+            bytes: usize,
+            usage: infr_core::backend::BufferUsage,
+        ) -> infr_core::error::Result<Box<dyn infr_core::backend::Buffer>> {
+            self.vk().alloc(bytes, usage)
+        }
+        fn copy_buffer(
+            &self,
+            src: &dyn infr_core::backend::Buffer,
+            dst: &dyn infr_core::backend::Buffer,
+            bytes: usize,
+        ) -> infr_core::error::Result<()> {
+            self.vk().copy_buffer(src, dst, bytes)
+        }
+        fn execute_chain(
+            &self,
+            plan: &dyn infr_core::backend::Plan,
+            bindings: &infr_core::backend::Bindings,
+            n: usize,
+        ) -> infr_core::error::Result<Option<Vec<u32>>> {
+            self.vk().execute_chain(plan, bindings, n)
+        }
+        fn max_decode_chain(&self) -> usize {
+            self.vk().max_decode_chain()
+        }
+    }
+
+    /// A [`VkHooks`] wrapper as a backend, reached through `Deref` for its own fields. It forwards
+    /// to the Vulkan backend what the decode loop and its slot ask: allocation, transfers,
+    /// compile and execute, the replay and chain answers, the paging answers and the KV layout,
+    /// going through a hook where there is one. Every other method keeps the trait's default, not
+    /// the device's: the KV spill and overflow hooks, the live budget, the weight-progress scope,
+    /// `copy_kv_prefix`, `op_phase`, the paged-MoE layer list and promotion, `host_streams`,
+    /// `deltanet_strided` and `eb_sample_reduce`.
+    struct Hooked<H>(H);
+
+    impl<H> std::ops::Deref for Hooked<H> {
+        type Target = H;
+        fn deref(&self) -> &H {
+            &self.0
+        }
+    }
+
+    impl<H: VkHooks> infr_core::backend::Backend for Hooked<H> {
+        fn name(&self) -> &str {
+            self.0.vk().name()
+        }
+        fn capabilities(&self) -> infr_core::backend::Capabilities {
+            self.0.vk().capabilities()
+        }
+        fn kv_row_align(&self) -> usize {
+            self.0.vk().kv_row_align()
+        }
+        fn kv_alloc_cost(&self) -> infr_core::backend::KvAllocCost {
+            self.0.vk().kv_alloc_cost()
+        }
+        fn alloc(
+            &self,
+            bytes: usize,
+            usage: infr_core::backend::BufferUsage,
+        ) -> infr_core::error::Result<Box<dyn infr_core::backend::Buffer>> {
+            self.0.alloc(bytes, usage)
+        }
+        fn alloc_uninit(
+            &self,
+            bytes: usize,
+            usage: infr_core::backend::BufferUsage,
+        ) -> infr_core::error::Result<Box<dyn infr_core::backend::Buffer>> {
+            self.0.vk().alloc_uninit(bytes, usage)
+        }
+        fn upload(
+            &self,
+            dst: &dyn infr_core::backend::Buffer,
+            src: &[u8],
+        ) -> infr_core::error::Result<()> {
+            self.0.vk().upload(dst, src)
+        }
+        fn download(
+            &self,
+            src: &dyn infr_core::backend::Buffer,
+            dst: &mut [u8],
+        ) -> infr_core::error::Result<()> {
+            self.0.vk().download(src, dst)
+        }
+        fn device_alloc_room(&self) -> Option<u64> {
+            self.0.vk().device_alloc_room()
+        }
+        fn activation_peak(&self) -> Option<u64> {
+            self.0.vk().activation_peak()
+        }
+        fn copy_buffer(
+            &self,
+            src: &dyn infr_core::backend::Buffer,
+            dst: &dyn infr_core::backend::Buffer,
+            bytes: usize,
+        ) -> infr_core::error::Result<()> {
+            self.0.copy_buffer(src, dst, bytes)
+        }
+        fn compile(
+            &self,
+            graph: &infr_core::graph::Graph,
+        ) -> infr_core::error::Result<Box<dyn infr_core::backend::Plan>> {
+            self.0.vk().compile(graph)
+        }
+        fn execute(
+            &self,
+            plan: &dyn infr_core::backend::Plan,
+            bindings: &infr_core::backend::Bindings,
+        ) -> infr_core::error::Result<()> {
+            self.0.vk().execute(plan, bindings)
+        }
+        fn execute_chain(
+            &self,
+            plan: &dyn infr_core::backend::Plan,
+            bindings: &infr_core::backend::Bindings,
+            n: usize,
+        ) -> infr_core::error::Result<Option<Vec<u32>>> {
+            self.0.execute_chain(plan, bindings, n)
+        }
+        fn max_decode_chain(&self) -> usize {
+            self.0.max_decode_chain()
+        }
+        fn decode_replay_ready(
+            &self,
+            plan: &dyn infr_core::backend::Plan,
+            bindings: &infr_core::backend::Bindings,
+        ) -> bool {
+            self.0.vk().decode_replay_ready(plan, bindings)
+        }
+        fn sync(&self) -> infr_core::error::Result<()> {
+            self.0.vk().sync()
+        }
+        fn moe_paged(&self) -> bool {
+            self.0.vk().moe_paged()
+        }
+        fn dense_paged(&self) -> bool {
+            self.0.vk().dense_paged()
+        }
+        fn dense_holds_every_block(&self) -> bool {
+            self.0.vk().dense_holds_every_block()
+        }
+    }
+
+    /// Vulkan hooks (run as [`Hooked`], which says what reaches the device) refusing every
+    /// `KvCache` allocation once `refuse` is set — the VRAM guard turning down the snapshot's
+    /// second copy of the recurrent state. There is no knob that makes the real guard refuse a
+    /// chosen allocation.
     ///
     /// It also fails the `fail_copy_at`-th `copy_buffer` (counted in `copies`, 0 = never), for a
     /// device copy that dies partway through restoring a snapshot.
@@ -8915,12 +9074,9 @@ mod tests {
         copies: std::sync::atomic::AtomicUsize,
     }
 
-    impl infr_core::backend::Backend for RefuseKv<'_> {
-        fn name(&self) -> &str {
-            self.vk.name()
-        }
-        fn capabilities(&self) -> infr_core::backend::Capabilities {
-            self.vk.capabilities()
+    impl VkHooks for RefuseKv<'_> {
+        fn vk(&self) -> &infr_vulkan::VulkanBackend {
+            self.vk
         }
         fn alloc(
             &self,
@@ -8935,33 +9091,6 @@ mod tests {
                 ));
             }
             self.vk.alloc(bytes, usage)
-        }
-        fn alloc_uninit(
-            &self,
-            bytes: usize,
-            usage: infr_core::backend::BufferUsage,
-        ) -> infr_core::error::Result<Box<dyn infr_core::backend::Buffer>> {
-            self.vk.alloc_uninit(bytes, usage)
-        }
-        fn upload(
-            &self,
-            dst: &dyn infr_core::backend::Buffer,
-            src: &[u8],
-        ) -> infr_core::error::Result<()> {
-            self.vk.upload(dst, src)
-        }
-        fn download(
-            &self,
-            src: &dyn infr_core::backend::Buffer,
-            dst: &mut [u8],
-        ) -> infr_core::error::Result<()> {
-            self.vk.download(src, dst)
-        }
-        fn device_alloc_room(&self) -> Option<u64> {
-            self.vk.device_alloc_room()
-        }
-        fn activation_peak(&self) -> Option<u64> {
-            self.vk.activation_peak()
         }
         fn copy_buffer(
             &self,
@@ -8978,49 +9107,6 @@ mod tests {
             }
             self.vk.copy_buffer(src, dst, bytes)
         }
-        fn compile(
-            &self,
-            graph: &infr_core::graph::Graph,
-        ) -> infr_core::error::Result<Box<dyn infr_core::backend::Plan>> {
-            self.vk.compile(graph)
-        }
-        fn execute(
-            &self,
-            plan: &dyn infr_core::backend::Plan,
-            bindings: &infr_core::backend::Bindings,
-        ) -> infr_core::error::Result<()> {
-            self.vk.execute(plan, bindings)
-        }
-        fn execute_chain(
-            &self,
-            plan: &dyn infr_core::backend::Plan,
-            bindings: &infr_core::backend::Bindings,
-            n: usize,
-        ) -> infr_core::error::Result<Option<Vec<u32>>> {
-            self.vk.execute_chain(plan, bindings, n)
-        }
-        fn max_decode_chain(&self) -> usize {
-            self.vk.max_decode_chain()
-        }
-        fn decode_replay_ready(
-            &self,
-            plan: &dyn infr_core::backend::Plan,
-            bindings: &infr_core::backend::Bindings,
-        ) -> bool {
-            self.vk.decode_replay_ready(plan, bindings)
-        }
-        fn sync(&self) -> infr_core::error::Result<()> {
-            self.vk.sync()
-        }
-        fn moe_paged(&self) -> bool {
-            self.vk.moe_paged()
-        }
-        fn dense_paged(&self) -> bool {
-            self.vk.dense_paged()
-        }
-        fn dense_holds_every_block(&self) -> bool {
-            self.vk.dense_holds_every_block()
-        }
     }
 
     /// The prefill-boundary snapshot is best effort: when its allocation is refused the turn
@@ -9036,13 +9122,13 @@ mod tests {
             let mut fresh = Vec::new();
             run(vk, &second, 1, &mut None, None, Some(&mut fresh));
 
-            let be = RefuseKv {
+            let be = Hooked(RefuseKv {
                 vk,
                 refuse: false.into(),
                 refused: 0.into(),
                 fail_copy_at: 0.into(),
                 copies: 0.into(),
-            };
+            });
             // Allocate the slot's own state and cache first; refuse only what comes after.
             let mut slot = None;
             run(&be, &first, 1, &mut slot, None, None);
@@ -9089,13 +9175,13 @@ mod tests {
         use std::sync::atomic::Ordering::Relaxed;
         with_q35_vulkan(|vk, run| {
             let first = Q35_FIRST;
-            let be = RefuseKv {
+            let be = Hooked(RefuseKv {
                 vk,
                 refuse: false.into(),
                 refused: 0.into(),
                 fail_copy_at: 0.into(),
                 copies: 0.into(),
-            };
+            });
             let mut slot = None;
             run(&be, &first, 2, &mut slot, None, None);
             let kv = slot.as_ref().expect("slot initialized");
@@ -9126,6 +9212,177 @@ mod tests {
                 "the state after a failed resume was reused"
             );
             assert_eq!(after, fresh);
+        });
+    }
+
+    /// Vulkan hooks (run as [`Hooked`], which says what reaches the device) reporting `max_chain`
+    /// as the decode chain whatever the device's own, and counting each `execute_chain` call in
+    /// `chains`. `run_steps` decides what a chain does: 0 declines it (no step runs), and `k` runs
+    /// the first `k` of the `n` steps asked for on the device and returns their ids, counting in
+    /// `cut` each call that returned fewer than `n`.
+    struct ChainProbe<'a> {
+        vk: &'a infr_vulkan::VulkanBackend,
+        max_chain: usize,
+        run_steps: usize,
+        chains: std::sync::atomic::AtomicUsize,
+        cut: std::sync::atomic::AtomicUsize,
+    }
+
+    impl<'a> ChainProbe<'a> {
+        fn new(
+            vk: &'a infr_vulkan::VulkanBackend,
+            max_chain: usize,
+            run_steps: usize,
+        ) -> Hooked<Self> {
+            Hooked(Self {
+                vk,
+                max_chain,
+                run_steps,
+                chains: 0.into(),
+                cut: 0.into(),
+            })
+        }
+    }
+
+    impl VkHooks for ChainProbe<'_> {
+        fn vk(&self) -> &infr_vulkan::VulkanBackend {
+            self.vk
+        }
+        fn execute_chain(
+            &self,
+            plan: &dyn infr_core::backend::Plan,
+            bindings: &infr_core::backend::Bindings,
+            n: usize,
+        ) -> infr_core::error::Result<Option<Vec<u32>>> {
+            use std::sync::atomic::Ordering::Relaxed;
+            self.chains.fetch_add(1, Relaxed);
+            if self.run_steps == 0 {
+                return Ok(None);
+            }
+            let ids = self
+                .vk
+                .execute_chain(plan, bindings, n.min(self.run_steps))?;
+            if ids.as_ref().is_some_and(|ids| ids.len() < n) {
+                self.cut.fetch_add(1, Relaxed);
+            }
+            Ok(ids)
+        }
+        fn max_decode_chain(&self) -> usize {
+            self.max_chain
+        }
+    }
+
+    /// How many tokens each run of the chain-draw tests decodes.
+    const CHAIN_DRAW_TOKENS: usize = 32;
+    /// The seed those runs sample with.
+    const CHAIN_DRAW_SEED: u64 = 123_456_789;
+    /// The slot those runs open, with room for [`Q35_FIRST`] and every decoded token.
+    const CHAIN_DRAW_CTX: usize = 64;
+
+    /// [`with_vulkan_run`] on the synthetic llama, sampled on the device: temperature with a
+    /// `top_k` inside the vocabulary (`gpu_sample`), seeded with `seed`, EOS ignored so each run
+    /// decodes [`CHAIN_DRAW_TOKENS`]. The embedding table is f16, a dtype the device-side gather
+    /// reads, which a decode chain needs. A dense model takes no prefill-boundary snapshot, so a
+    /// run that chains and one that does not do the same work outside the chain. `body` gets the
+    /// device and a decode of [`Q35_FIRST`] on a fresh slot through the backend it is handed.
+    fn with_sampled_llama_vulkan(
+        vk: &infr_vulkan::VulkanBackend,
+        seed: u64,
+        body: impl FnOnce(
+            &infr_vulkan::VulkanBackend,
+            &dyn Fn(&dyn infr_core::backend::Backend) -> (Vec<u32>, crate::GenStats),
+        ),
+    ) {
+        let mut ec = EngineConfig::default();
+        ec.sampling.temp = 0.8;
+        ec.sampling.top_k = 8;
+        ec.sampling.seed = Some(seed);
+        ec.sampling.ignore_eos = true;
+        let mut model = llama_gguf("llama", None);
+        let embd = model
+            .tensors
+            .iter_mut()
+            .find(|t| t.name == "token_embd.weight")
+            .expect("the embedding table");
+        embd.fill = Fill::ExactF16(embd.values());
+        with_vulkan_run(
+            vk,
+            "llama-chain-draws",
+            &model,
+            ec,
+            CHAIN_DRAW_CTX,
+            |_| {},
+            |vk, run| {
+                body(vk, &|be| {
+                    run(be, &Q35_FIRST, CHAIN_DRAW_TOKENS, &mut None, None, None)
+                })
+            },
+        );
+    }
+
+    /// A decode chain the backend declines runs no step, so it spends no sampling draw: with a
+    /// fixed seed, a run whose every chain is declined samples the same tokens as one that never
+    /// chains. The wrapper declines without touching the device, so any Vulkan device runs it.
+    #[test]
+    #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+    fn a_declined_chain_spends_no_draws() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+            return;
+        };
+        let mut reference = Vec::new();
+        with_sampled_llama_vulkan(&vk, CHAIN_DRAW_SEED, |vk, decode| {
+            let per_token = ChainProbe::new(vk, 1, 0);
+            let (want, _) = decode(&per_token);
+            assert_eq!(per_token.chains.load(Relaxed), 0, "the reference chained");
+            assert_eq!(want.len(), CHAIN_DRAW_TOKENS);
+
+            let declining = ChainProbe::new(vk, 8, 0);
+            let (got, stats) = decode(&declining);
+            assert!(declining.chains.load(Relaxed) > 0, "no chain was attempted");
+            assert_eq!(stats.n_chained, 0);
+            assert_eq!(got, want, "a declined chain moved the sampling stream");
+            reference = want;
+        });
+        // The tokens depend on the draws at all, so the comparison above can fail.
+        with_sampled_llama_vulkan(&vk, CHAIN_DRAW_SEED + 1, |vk, decode| {
+            let per_token = ChainProbe::new(vk, 1, 0);
+            let (other, _) = decode(&per_token);
+            assert_ne!(other, reference, "another seed sampled the same tokens");
+        });
+    }
+
+    /// A decode chain that returns fewer ids than asked spends the draws of the steps it ran and
+    /// no more: with a fixed seed, a run whose chains each stop after a few steps samples the same
+    /// tokens as one that never chains. The chain runs on the device, so this needs one whose own
+    /// decode chain is at least 2 (a discrete GPU); it skips elsewhere.
+    #[test]
+    #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+    fn a_chain_cut_short_spends_only_the_draws_it_ran() {
+        use std::io::Write;
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+            return;
+        };
+        let chain = infr_core::backend::Backend::max_decode_chain(&vk);
+        if chain < 2 {
+            let name = infr_core::backend::Backend::capabilities(&vk).name;
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "skip: {name} runs a decode chain of {chain}, so no chain runs on the device"
+            );
+            return;
+        }
+        with_sampled_llama_vulkan(&vk, CHAIN_DRAW_SEED, |vk, decode| {
+            let per_token = ChainProbe::new(vk, 1, 0);
+            let (want, _) = decode(&per_token);
+            assert_eq!(want.len(), CHAIN_DRAW_TOKENS);
+
+            let short = ChainProbe::new(vk, 8, 3);
+            let (got, stats) = decode(&short);
+            assert!(stats.n_chained > 0, "no chain ran on the device");
+            assert!(short.cut.load(Relaxed) > 0, "no chain returned early");
+            assert_eq!(got, want, "a chain cut short moved the sampling stream");
         });
     }
 

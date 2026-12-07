@@ -9,6 +9,7 @@
 
 use crate::download::{download_to_blob, has_stream_partial, present_blob, LfsOid};
 use crate::http::{api_client, head_client, token, Claim, ConnBudget};
+use crate::store::{check_repo_id, is_commit_sha};
 use crate::{model_ref::ModelRef, store::Store};
 use indicatif::MultiProgress;
 use infr_core::config::Config;
@@ -713,12 +714,6 @@ fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// A git commit id as `huggingface_hub` accepts one: exactly 40 lowercase hex digits. Spelled out
-/// rather than `is_ascii_hexdigit`, which also takes uppercase.
-fn is_commit_sha(s: &str) -> bool {
-    s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 // ---------------------------------------------------------------------------
 // HuggingFace
 // ---------------------------------------------------------------------------
@@ -774,6 +769,9 @@ fn pull_repo(repo: &str, sel: Option<&str>, cfg: &Config) -> Result<PathBuf> {
 /// directory when it is one ([`crate::hf_dir::is_model_dir`]) and no selector was given: a
 /// directory has no quants to choose between.
 fn repo_info(origin: &str, repo: &str, sel: Option<&str>) -> Result<(String, Pick, Vec<String>)> {
+    // Before any request: an id that is not a repo id must not reach the Hub as a path, carrying
+    // the token.
+    check_repo_id(repo)?;
     let url = format!("{origin}/api/models/{repo}");
     debug!("GET {url}");
     let mut req = api_client()?.get(&url);
@@ -1087,6 +1085,23 @@ mod tests {
         assert_eq!(sha, valid);
         assert!(matches!(pick, Pick::Gguf(f) if f == "m.gguf"));
         assert_eq!(names, ["m.gguf"]);
+    }
+
+    #[test]
+    fn a_bad_repo_id_is_refused_before_any_request() {
+        let hub = TestHub::start();
+        for repo in ["a/b/c", "org/..", "../x", "org\\..\\x", "", "a b/c"] {
+            let err = repo_info(&hub.origin(), repo, None).unwrap_err();
+            assert!(
+                err.to_string().contains("invalid Hugging Face repo id"),
+                "{repo:?}: {err}"
+            );
+        }
+        assert_eq!(hub.requests_served(), 0, "no request reached the hub");
+        // The counter counts: a valid id does reach it.
+        hub.model_info("org/repo", &"a".repeat(40), &["m.gguf"]);
+        repo_info(&hub.origin(), "org/repo", None).unwrap();
+        assert_eq!(hub.requests_served(), 1);
     }
 
     #[test]

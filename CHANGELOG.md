@@ -23,6 +23,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr pull` refuses a bad repo id before contacting the Hub.** An id such as
+  `a/b/c` or one with `..` in it used to be sent to `huggingface.co/api/models/`
+  with `HF_TOKEN` and came back as an HTTP error; it is now refused as an
+  invalid repo id with no request made. A `refs/main` in the cache that is not a
+  40-digit lowercase commit sha is ignored when the cache is read, as a missing
+  one is, instead of being joined onto `snapshots/`.
 - **A chat template's `raise_exception` answers `400`, not `500`.** A
   conversation the template refuses (roles that do not alternate, a system
   message it forbids, a malformed Mistral tool-call id) is the client's fault,

@@ -16375,28 +16375,6 @@ across runs); found while reviewing it, read from the code, not run. Fix: when
 neither a digest nor a validator is known, download such a file on one stream,
 or take a validator from the probe and refuse chunks without it.
 
-### B-HUB-CACHED-REF-UNCHECKED — a cached `refs/main` is joined onto `snapshots/` unchecked (2026-12-07)
-
-The commit sha from the Hub API is checked as 40 lowercase hex digits in
-`repo_info` (`crates/infr-hub/src/pull.rs`, `is_commit_sha`), but
-`ordered_snapshots` (`crates/infr-hub/src/store.rs`) reads `refs/main` back from
-an existing cache and joins it onto `snapshots/` without that check. It only
-lists and tests directories there, and a hostile value would have to be written
-into the local cache first, so it is hardening, not an exploit. Fix: apply
-`is_commit_sha` there too; the store tests that write commits like `c1` would
-then need real-shaped shas. Found in the review of the commit-shape fix; not
-run.
-
-### B-HUB-REPO-ID-AFTER-NETWORK — the repo id is validated after the API request (2026-12-07)
-
-`pull_repo` and `pull_repo_latest` call `repo_info`, which requests
-`huggingface.co/api/models/{repo}`, before `store.repo_dir` runs
-`check_repo_id`; `ModelRef::is_repo` only asks for a `/`. `infr pull a/b/c` (or
-a repo id with `..` in it) sends a request carrying `HF_TOKEN` to an arbitrary
-path on huggingface.co and reports an HTTP error instead of "invalid repo id".
-Only from a CLI argument, and the token only goes to huggingface.co. Fix:
-validate first. Verified by reading the call order.
-
 ### B-HUB-INDEX-PARSE-MEMORY — a shard index may be 256 MiB and is parsed whole (2026-12-07)
 
 `hf_dir::weight_files` reads `model.safetensors.index.json` under

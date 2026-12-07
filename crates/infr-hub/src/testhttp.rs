@@ -109,6 +109,8 @@ struct State {
     head_status: AtomicUsize,
     /// HEAD requests received.
     heads: AtomicUsize,
+    /// Every request received, of any method, whatever it asks for.
+    requests: AtomicUsize,
     /// Repos that moved: a request under the key's `/<repo>/` is answered `307` to the value's
     /// `Location` prefix, WITHOUT an `X-Linked-Etag` — what HF sends for a renamed repo.
     moved: Mutex<HashMap<String, String>>,
@@ -380,6 +382,11 @@ impl TestHub {
             .insert(name.to_string(), len);
     }
 
+    /// Requests of any kind this hub has received.
+    pub(crate) fn requests_served(&self) -> usize {
+        self.state.requests.load(Ordering::SeqCst)
+    }
+
     /// HEAD requests this hub has received.
     pub(crate) fn heads_served(&self) -> usize {
         self.state.heads.load(Ordering::SeqCst)
@@ -603,6 +610,8 @@ fn serve(state: &State, stream: TcpStream) {
         parts.next().unwrap_or("").to_string(),
         parts.next().unwrap_or("").to_string(),
     );
+
+    state.requests.fetch_add(1, Ordering::SeqCst);
 
     // Only `bytes=A-B` and `bytes=A-` are ever sent by the download path.
     let mut range: Option<(u64, Option<u64>)> = None;

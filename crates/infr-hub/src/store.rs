@@ -175,10 +175,13 @@ impl Store {
             return Vec::new();
         };
         let snaps = dir.join("snapshots");
+        // A ref that is not a commit sha is ignored, as a missing one is: the snapshots are still
+        // listed, so a damaged cache loses only the ordering hint, and the ref is never joined
+        // onto `snapshots/` as a path.
         let main = fs::read_to_string(dir.join("refs").join("main"))
             .ok()
             .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+            .filter(|s| is_commit_sha(s));
         let mut out = Vec::new();
         if let Some(commit) = &main {
             let p = snaps.join(commit);
@@ -209,6 +212,13 @@ impl Store {
             ModelRef::Repo { repo, sel } => self.resolve_repo(repo, sel.as_deref()),
         })
     }
+}
+
+/// A git commit id as `huggingface_hub` accepts one: exactly 40 lowercase hex digits. Spelled out
+/// rather than `is_ascii_hexdigit`, which also takes uppercase. The name of a `snapshots/<commit>/`
+/// directory, whether it came from the Hub API or from `refs/main` on disk.
+pub(crate) fn is_commit_sha(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Accept `repo` only as a Hugging Face repo id: `name` or `org/name`, each part non-empty, not `.`
@@ -693,8 +703,9 @@ mod tests {
         let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
         let hub = tmp.path();
         // Two snapshots each with the same-named gguf; refs/main points at `new`.
-        fake_hf(hub, "u/r", "old", "model-Q4_K_M.gguf", "oldblob");
-        fake_hf(hub, "u/r", "new", "model-Q4_K_M.gguf", "newblob");
+        let (old, new) = ("0".repeat(40), "f".repeat(40));
+        fake_hf(hub, "u/r", &old, "model-Q4_K_M.gguf", "oldblob");
+        fake_hf(hub, "u/r", &new, "model-Q4_K_M.gguf", "newblob");
         // fake_hf sets refs/main to the last commit written; assert it wins.
         let store = store_at(hub.to_path_buf());
         let got = store.resolve_repo("u/r", None).unwrap();
@@ -702,9 +713,39 @@ mod tests {
         // "snapshots/new/" matches nothing there however right the answer is.
         let mut components = got.components().map(|c| c.as_os_str());
         assert!(
-            components.any(|c| c == "snapshots") && components.next() == Some("new".as_ref()),
-            "expected a snapshots/new path, got {got:?}"
+            components.any(|c| c == "snapshots") && components.next() == Some(new.as_ref()),
+            "expected a snapshots/{new} path, got {got:?}"
         );
+    }
+
+    /// A `refs/main` that is not a commit sha is ignored like a missing one: it is never joined
+    /// onto `snapshots/`, and the snapshots are still found.
+    #[test]
+    fn a_cached_ref_that_is_not_a_sha_is_ignored() {
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+        let hub = tmp.path();
+        let commit = "a".repeat(40);
+        fake_hf(hub, "u/r", &commit, "model-Q4_K_M.gguf", "aa");
+        let store = store_at(hub.to_path_buf());
+        let snaps = hub.join("models--u--r").join("snapshots");
+        let refs = hub.join("models--u--r").join("refs").join("main");
+        // A sibling directory a `..` ref would reach, and a second snapshot to order against.
+        fs::create_dir_all(hub.join("models--u--r").join("elsewhere")).unwrap();
+        for bad in [
+            "../elsewhere",
+            "c1",
+            &commit.to_uppercase(),
+            &"a".repeat(41),
+        ] {
+            fs::write(&refs, bad).unwrap();
+            assert_eq!(
+                store.ordered_snapshots("u/r"),
+                [snaps.join(&commit)],
+                "ref {bad:?} is ignored"
+            );
+        }
+        fs::write(&refs, &commit).unwrap();
+        assert_eq!(store.ordered_snapshots("u/r"), [snaps.join(&commit)]);
     }
 
     #[test]

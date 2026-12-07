@@ -2,7 +2,8 @@
 //!
 //! Resume, the sha256 gate and the concurrency bound are all properties of what goes over the
 //! wire — a fake at the `reqwest` level would test the fake. This serves the two routes the hub
-//! actually uses (`HEAD`/`GET /<repo>/resolve/main/<file>`) on `127.0.0.1`, and records what it
+//! actually uses (`HEAD`/`GET /<repo>/resolve/main/<file>`, and `GET /api/models/<repo>` once a
+//! test has registered one with [`TestHub::model_info`]) on `127.0.0.1`, and records what it
 //! saw: how many bodies were in flight at once, and which byte offset each `Range` resumed from.
 //!
 //! A body is held for [`BODY_DELAY`] before a byte of it is written. Without that pause a 40 KB
@@ -111,6 +112,8 @@ struct State {
     /// Repos that moved: a request under the key's `/<repo>/` is answered `307` to the value's
     /// `Location` prefix, WITHOUT an `X-Linked-Etag` — what HF sends for a renamed repo.
     moved: Mutex<HashMap<String, String>>,
+    /// Per repo, the JSON body `GET /api/models/<repo>` answers with.
+    model_info: Mutex<HashMap<String, String>>,
     /// Per file, a `Content-Length` HEAD advertises in place of the real one.
     head_length: Mutex<HashMap<String, u64>>,
     /// Files whose bodies are held at the gate (see [`TestHub::hold`]), and `gate`, signalled on
@@ -340,6 +343,21 @@ impl TestHub {
             .lock()
             .unwrap()
             .insert(format!("/{from}/"), location.to_string());
+    }
+
+    /// Answer `GET /api/models/<repo>` with a `sha` and one sibling per name in `siblings`, as the
+    /// HF model API does.
+    pub(crate) fn model_info(&self, repo: &str, sha: &str, siblings: &[&str]) {
+        let siblings: Vec<_> = siblings
+            .iter()
+            .map(|name| serde_json::json!({ "rfilename": name }))
+            .collect();
+        let body = serde_json::json!({ "sha": sha, "siblings": siblings }).to_string();
+        self.state
+            .model_info
+            .lock()
+            .unwrap()
+            .insert(format!("/api/models/{repo}"), body);
     }
 
     /// Advertise `len` as `name`'s `Content-Length` on HEAD — a broken or hostile server's size.
@@ -594,6 +612,17 @@ fn serve(state: &State, stream: TcpStream) {
         }
     }
 
+    let info = state.model_info.lock().unwrap().get(&path).cloned();
+    if let Some(body) = info {
+        let _ = write!(
+            &stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.shutdown(Shutdown::Both);
+        return;
+    }
     let moved = state.moved.lock().unwrap().iter().find_map(|(from, to)| {
         path.strip_prefix(from.as_str())
             .map(|rest| format!("{to}/{rest}"))

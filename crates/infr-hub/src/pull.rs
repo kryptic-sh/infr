@@ -710,6 +710,12 @@ fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// A git commit id as `huggingface_hub` accepts one: exactly 40 lowercase hex digits. Spelled out
+/// rather than `is_ascii_hexdigit`, which also takes uppercase.
+fn is_commit_sha(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 // ---------------------------------------------------------------------------
 // HuggingFace
 // ---------------------------------------------------------------------------
@@ -795,9 +801,15 @@ fn repo_info(origin: &str, repo: &str, sel: Option<&str>) -> Result<(String, Pic
         .map_err(|e| Error::Other(format!("parsing HF API response: {e}")))?;
 
     let names: Vec<String> = info.siblings.into_iter().map(|s| s.rfilename).collect();
-    // The commit names `snapshots/<commit>/` and comes from a remote response: reject a traversing
-    // one before it is ever joined onto a local path.
-    check_relative(&info.sha)?;
+    // The commit names `snapshots/<commit>/` and comes from a remote response. Only a 40-digit
+    // sha is one directory deep, which `blob_link_target` assumes; anything else (`a/b`, `..`)
+    // would leave every snapshot link dangling or climb out of the cache.
+    if !is_commit_sha(&info.sha) {
+        return Err(Error::Other(format!(
+            "HF API returned an invalid commit sha {:?}",
+            info.sha
+        )));
+    }
     let pick = pick(repo, &names, sel)?;
     Ok((info.sha, pick, names))
 }
@@ -1042,6 +1054,33 @@ mod tests {
         let pickle = list(&["config.json", "pytorch_model.bin"]);
         let e = pick("o/r", &pickle, None).unwrap_err().to_string();
         assert!(e.contains("o/r"), "{e}");
+    }
+
+    #[test]
+    fn a_commit_that_is_not_a_sha_is_refused() {
+        let hub = TestHub::start();
+        let valid = "0123456789abcdef0123456789abcdef01234567";
+        let bad = [
+            "x/y".to_string(),
+            "../x".to_string(),
+            String::new(),
+            "abc".to_string(),
+            "a".repeat(41),
+            valid.to_uppercase(),
+        ];
+        for sha in &bad {
+            hub.model_info("org/repo", sha, &["m.gguf"]);
+            let err = repo_info(&hub.origin(), "org/repo", None).unwrap_err();
+            assert!(
+                err.to_string().contains(&format!("{sha:?}")),
+                "the error names {sha:?}: {err}"
+            );
+        }
+        hub.model_info("org/repo", valid, &["m.gguf"]);
+        let (sha, pick, names) = repo_info(&hub.origin(), "org/repo", None).unwrap();
+        assert_eq!(sha, valid);
+        assert!(matches!(pick, Pick::Gguf(f) if f == "m.gguf"));
+        assert_eq!(names, ["m.gguf"]);
     }
 
     #[test]

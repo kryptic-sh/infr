@@ -15,6 +15,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reference of the tolerance gate decides from these tables, so they sit in a
   crate the reference cache's fingerprint hashes.
 
+### Fixed
+
+- **`infr pull` refuses a commit id that is not 40 lowercase hex digits.** The
+  Hub API's commit sha names `snapshots/<commit>/`; one such as `a/b` was
+  accepted and left every snapshot link dangling, so the pull returned a path
+  that did not open. It now fails with `HF API returned an invalid commit sha`,
+  and `pull_repo_latest` falls back to the cached copy as for any API error.
+
 ## [0.5.0] - 2026-12-07
 
 ### Breaking

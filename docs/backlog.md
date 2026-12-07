@@ -16229,42 +16229,6 @@ use one rule (core in 1.3, or the extension) for both.
 Both are comment-only fixes, left for the next change to `caps.rs` that goes
 through review.
 
-### B-HUB-COMMIT-SHAPE — a commit sha with a slash makes every snapshot link dangle (2026-12-07)
-
-`pull::repo_info` checks the API's commit sha only with `check_relative`, which
-accepts a multi-part value such as `a/b`; `blob_link_target` assumes the commit
-is one directory deep (`snapshots/<commit>`). A response with `"sha": "x/y"`
-puts the snapshot in `snapshots/x/y/` with links to `../../blobs/<hex>`, which
-resolves to `snapshots/blobs/<hex>`: every link dangles, the pull returns a path
-that does not open, and each run re-links. Everything stays inside the cache.
-Needs a broken or hostile API. Fix: require a 40-hex-digit commit. `repo_info`
-has no test (`TestHub` serves no `/api/models` route). Verified by reading the
-check and the link depth; that it dangles is inferred, not run.
-
-**Fix design (2026-12-07, read only, not built).** Replace `repo_info`'s
-`check_relative(&info.sha)` with a new `is_commit_sha`: exactly 40 characters,
-each in `0-9a-f` (spelled out; `is_sha256` beside it uses `is_ascii_hexdigit`,
-which also takes uppercase), `huggingface_hub`'s own commit rule. It fails with
-`format!("HF API returned an invalid commit sha {sha:?}")`, naming the value.
-Checking the shape beats teaching `blob_link_target` deeper commits, which
-`huggingface_hub` and llama.cpp could not read from the shared cache.
-`pull_repo_latest` already falls back to the cached copy on an API error, which
-stays right.
-
-- **Test that fails without it:** `a_commit_that_is_not_a_sha_is_refused` in
-  `pull.rs`'s tests. Give `TestHub` a `model_info(repo, sha, siblings)` route
-  answering `GET /api/models/<repo>`, matched in `serve` before both the `moved`
-  lookup and the `/resolve/main/` file lookup (or it falls through to a 404).
-  Assert `repo_info` refuses `x/y`, `abc`, 41 hex digits and 40 uppercase hex
-  digits with a message naming the value, plus `../x` and an empty string, and
-  accepts a 40-hex sha with one `.gguf` sibling. Today `x/y`, `abc` and 41
-  digits pass.
-- **Files:** `pull.rs` (the check and `repo_info`'s doc), `testhttp.rs` (the
-  route and its module doc), `CHANGELOG.md` (`Fixed`).
-- **Open:** if Hugging Face ever moves to SHA-256 commits, accept 64 digits too
-  (owner's call; 40 today). Test commits written straight to the store (`c1`) do
-  not pass through `repo_info`.
-
 ### B-HUB-REPO-ID-AFTER-NETWORK — the repo id is validated after the API request (2026-12-07)
 
 `pull_repo` and `pull_repo_latest` call `repo_info`, which requests

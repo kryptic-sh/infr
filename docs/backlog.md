@@ -6880,6 +6880,14 @@ window between the weight upload and the KV allocation, against
    for a shape before the KV cache exists; today `build` is defined after the
    cold-init block and closes over the KV handles. The pooled attention/MoE
    terms would still need the adapter's tier predicate (the old option 1).
+   - **Another miss, 2026-12-08:** Qwen3.5-0.8B Q4_K_M on the RX 9060 XT (RADV,
+     Mesa 26.3.1), main `40a9d669`, `infr bench -p 2048 -n 0` (ctx 2064,
+     prefill_chunk 1024) warned `activation reserve too low`: `activation_peak`
+     652871808 against `reserved` 551692288 (623 against 526 MiB, 18% short
+     despite `ACT_RESERVE_PAD`). The gpu-allocator 0.28 branch with the
+     activation recycler (`152d34ba`) shows the same peak and reserve, so the
+     allocator is not the cause. As with the earlier misses, the warning was the
+     only thing that caught it.
 2. **The chunk rung is still chosen pre-load, against the light weight
    estimate.** The re-clamp can LOWER it (`repin_ubatch_lower`) when that buys
    context, but placement's resident-vs-stream decision itself is unchanged and

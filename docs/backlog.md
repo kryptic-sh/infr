@@ -8898,8 +8898,8 @@ only its routed experts (`CpuBackend::moe_banks`). Left:
   bitwise against whole banks while evicting for f32, Q8_0, Q4_K and Q2_K in
   both bank layouts; Qwen3-30B-A3B and ERNIE-4.5-21B-A3B on the CPU with
   `paging.dram` were not run).
-- **`hunyuan-dense` and `hy_v4`** share llama.cpp's regex arm with `joyai-llm`
-  and are still unmapped: no file with either pre-type to check ids against.
+- **`hunyuan-dense` and `hy_v4`** are mapped to the DeepSeek V3 split (as
+  `joyai-llm` is) but not checked against a real file with either pre-type.
 
 ### B-DSV4-ORACLE — llama.cpp over the synthetic V4 file: what it covers and what it does not (2026-11-16)
 
@@ -10706,10 +10706,13 @@ checkout (`models/ggml-vocab-*.gguf.inp/.out`): gemma-4 46/46 rows, llama-bpe
   B-TOK-GPT4O-CASE): llama.cpp's ASCII approximation does not split a lowercase
   letter followed by a non-ASCII uppercase one (`"getÄnderung"`), HF and infr
   do.
-- **Pre-types with a regex infr does not have** (tekken, minicpm5, youtu,
+- **Pre-types with a regex infr does not have** (minicpm5, youtu, tekken-num3,
   falcon, starcoder, refact, command-r and any unknown name) still get the GPT-2
   regex, now with a warning; llama.cpp throws on an unknown one. Erroring was
-  not chosen because it would refuse files that load today.
+  not chosen because it would refuse files that load today. `nemotron-3.5-embed`
+  has Tekken's regex and `ignore_merges` upstream but also strips a ZWNJ after
+  `[` and `<` before splitting (`llm_tokenizer_bpe_session::tokenize`), a
+  normalisation infr lacks, so it stays unmapped until that is ported.
 - gemma4's newline-run split and whole-token special case in llama.cpp are not
   replicated; the fixture matches without them.
 - The forced-tool grammar still receives only the model's single EOS, not the
@@ -17355,137 +17358,6 @@ one, through `get_decoders`) is stored as a private `byte_level` field of
   in GPT-2's byte alphabet are their UTF-8 bytes.
 - **Open:** whether `hex_byte_token` should be gated to non-byte-level
   vocabularies too.
-
-### B-TOK-PIXTRAL-PRE — `pixtral` gets the Llama 3 regex instead of Tekken's (2026-12-07)
-
-`tokenizer_from_metadata` in `tokenizer.rs` lists `pixtral` among llama.cpp's
-`LLAMA3` names, so it gets `LLAMA3_PRE_RE` with no warning, and the comment
-above the list calls it one. llama.cpp maps `tekken` and `pixtral` to
-`LLAMA_VOCAB_PRE_TYPE_TEKKEN` (split on case, digits one at a time, with
-`ignore_merges`). For `"12345 HelloWorld"` infr's pre-tokens are
-`123|45| HelloWorld`, llama.cpp's `1|2|3|4|5| Hello|World`. Whether a real
-Tekken vocabulary gives different ids is not checked: it may hide much of this,
-since its training never formed tokens across those boundaries. Fix: add the
-TEKKEN regex for both names, with `ignore_merges` (B104 records `tekken` as
-unmapped today), using HF's original regex, which carries the same Lu/Ll
-question as B-TOK-GPT4O-CASE. Moving `pixtral` out of the Llama 3 group alone is
-not a fix: it would lose the `ignore_merges` it has today and take the GPT-2
-regex instead. Verified by reading both sides.
-
-**Fix design (2026-12-07, read only, not built).** Part of B-TOK-PRE-ALIASES'
-table slice. `TEKKEN_PRE_RE` in `util.rs` is the regex llama.cpp's TEKKEN case
-labels "original regex from tokenizer.json", HF's exact form (no Mistral
-`tokenizer.json` is cached here to read it from), per the B-TOK-GPT4O-CASE
-decision: `LLAMA4_PRE_RE` without the contraction suffixes and with `\p{N}` for
-`\p{N}{1,3}`. The comment calling `pixtral` a `LLAMA3` name goes.
-
-- **Test that fails without it:**
-  `tekken_pre_types_split_on_case_and_digits_like_the_reference`, a vocabulary
-  with no merges and the pieces `1`…`5`, `Ġ`, single letters, `123`, `45`,
-  `12345`, `ĠHello`, `World`, `ĠHelloWorld`: `"12345 HelloWorld"` under both
-  names gives `1 2 3 4 5 ĠHello World` (only `ignore_merges` can emit the words
-  whole, so one assertion covers regex and flag). Today `pixtral` gives
-  `123 45 ĠHelloWorld` and `tekken` single characters. A pre-split check
-  (`bpe_pre_chunks("tekken", "12345 HelloWorld it's")`) gives
-  `1|2|3|4|5| Hello|World| it|'s`, catching a regex that kept the contraction
-  suffix. Ids derived from the upstream rule.
-- **Open:** whether a real Tekken vocabulary gives different ids (none cached).
-
-### B-TOK-GLM4-IGNORE-MERGES — `glm4` keeps its merges where llama.cpp ignores them (2026-12-07)
-
-`tokenizer.rs` groups `glm4` with `dbrx`, `smaug-bpe` and `chatglm-bpe` (the
-Llama 3 regex, merges kept), and `ignore_merges_follows_the_llama3_pre_types`
-pins it. llama.cpp maps `glm4` and `glm5` to `CHATGLM4` with
-`ignore_merges = true`; only `chatglm-bpe` keeps its merges. With that test's
-own vocabulary (`a b c ab abc`, merge `a b`), `"abc"` encodes as `[3, 2]` in
-infr and `[4]` in llama.cpp. `glm5` is not mapped at all and falls back to the
-GPT-2 regex with a warning. The effect on a real GLM vocabulary is not checked.
-Fix: `glm4` and `glm5` take the Llama 3 regex with `ignore_merges`; the test and
-the arm's comment (`DBRX`, `SMAUG` and `CHATGLM4` keep the merges) change with
-them.
-
-**Fix design (2026-12-07, read only, not built).** Part of B-TOK-PRE-ALIASES'
-table slice. Since this lands in the table slice, its test is rows of
-`pre_types_split_and_merge_like_the_reference`, which replaces the pinning test;
-what moves, assertion by assertion, against the old test:
-`ids("llama-bpe") == [4]` and `ids("dbrx") == [3, 2]` stay;
-`ids("glm4") == [3, 2]` becomes `[4]` (fails today); new `ids("glm5") == [4]`
-(fails today: the GPT-2 fallback gives `[3, 2]`); new
-`ids("chatglm-bpe") == [3, 2]` (the one CHATGLM4 name that keeps its merges; a
-guard, which passes today). The old test, whose doc says "the `LLAMA3` names",
-goes with it. `glm5` joins `mapped_pre_types_split_like_the_reference`'s loop.
-The arm comment ("`DBRX`, `SMAUG` and `CHATGLM4` keep the merges") is rewritten.
-Effect on a real GLM vocabulary unchecked (none cached).
-
-### B-TOK-PRE-ALIASES — new upstream pre-type names fall back to GPT-2 (2026-12-07)
-
-Names llama.cpp added that reuse a regex infr already has: `domyn-edge` (QWEN2),
-`qwen4` (QWEN35, with `ignore_merges`), `glm5` (CHATGLM4, with `ignore_merges`;
-see B-TOK-GLM4-IGNORE-MERGES), `inkling2` (GPT-4o, with `ignore_merges`). Each
-falls back to the GPT-2 regex with a warning today. `qwen4` is what llama.cpp's
-`conversion/qwen4exp.py` writes, so it is on the B-QWEN38 path, and QWEN35
-splits `"2024"` into single digits where GPT-2 keeps it whole. Fix:
-`ignore_merges` is set today only through the `llama3` flag, and the `qwen35`,
-`gpt-4o` and `glm4` arms never set it, so adding the names to those arms would
-leave three of them with their merges. Make `ignore_merges` its own per-name
-decision, separate from the regex group, then add the four names. It matters in
-practice: `qwen4exp.py` writes `qwen4` exactly when the source `tokenizer.json`
-sets `ignore_merges`. Verified by reading the mappings and the wiring.
-
-**Fix design (2026-12-07, read only, not built).** One slice with
-B-TOK-PIXTRAL-PRE and B-TOK-GLM4-IGNORE-MERGES: replace the `llama3` bool and
-the name `match` in `tokenizer_from_metadata` with a private table,
-`BPE_PRE_TYPES: &[(&str, PreSplit, bool)]` of (`tokenizer.ggml.pre`, split,
-`ignore_merges`), each row read from `llama_vocab::impl::load`, where `PreSplit`
-is `Gpt2` (`ByteLevel`), `One(regex)` (`single_split_byte_level`) or
-`Seq(regexes)` (`build_multi_split_seq`). A miss keeps today's warning and
-`(Gpt2, false)`. `ignore_merges` means the same on both sides (HF's BPE and
-llama.cpp both look up the whole byte-mapped pre-token). Rows, checked name by
-name against `llama-vocab.cpp` at `d8c5a344f`; today's behaviour is kept for
-every name except those marked:
-
-- DeepSeek LLM, Coder and V3 (and `joyai-llm`, which shares the V3 regex): their
-  sequences, merges kept.
-- QWEN2 (`qwen2`, `deepseek-r1-qwen`, `kormo`, `f2llmv2`, `megrez`, `stablelm2`,
-  `hunyuan`, `solar-open`), and **new `domyn-edge`**: merges kept.
-- `qwen35`: merges kept; **new `qwen4`**: QWEN35 with `ignore_merges`.
-- GPT-4o (`llama4`, `gpt-4o`, `kanana2`, `talkie`, `minimax-m2`): merges kept;
-  **new `inkling2`**: GPT-4o with `ignore_merges`.
-- LLAMA3 (`llama3`, `llama-v3`, `llama-bpe`, `falcon3`, `falcon-h1`, `midm-2.0`,
-  `jina-v5-nano`, `lfm2`): `ignore_merges`.
-- `dbrx`, `smaug-bpe`, `chatglm-bpe`: the Llama 3 regex, merges kept; **`glm4`
-  changes and new `glm5`**: the Llama 3 regex with `ignore_merges`.
-- **`tekken` and `pixtral` change**: a new `TEKKEN_PRE_RE` with `ignore_merges`.
-- The GPT-2 group (`gpt-2`, `phi-2`, the jina and roberta names, `mpt`, `olmo`,
-  `jais`, `trillion`, `granite-docling` and the rest infr maps there today):
-  `ByteLevel`, merges kept.
-
-- **Test that fails without it:** `pre_types_split_and_merge_like_the_reference`
-  replaces `ignore_merges_follows_the_llama3_pre_types`. Vocabulary
-  `a b c ab abc 2 0 4 20 202 2024`, merges `a b`, `2 0`, `20 2`, `202 4`; every
-  name encodes `"2024"` and `"abc"`. Expected, derived from the upstream rules
-  (no real vocabulary for these names is cached, and `ref/.venv` does not exist
-  here): the GPT-2 group, `deepseek-llm` and an unknown name give `2024` whole
-  and `[ab, c]`; QWEN2, `domyn-edge`, `qwen35` and `deepseek-coder` give single
-  digits and `[ab, c]`; `qwen4`, `tekken` and `pixtral` give single digits and
-  `[abc]`; GPT-4o, `minimax-m2`, `dbrx`, `smaug-bpe`, `chatglm-bpe`,
-  `deepseek-v3` and `joyai-llm` give `[202, 4]` and `[ab, c]`; LLAMA3, `lfm2`,
-  `glm4`, `glm5` and `inkling2` give `[202, 4]` and `[abc]`. Today it fails for
-  `domyn-edge`, `qwen4`, `glm5`, `inkling2`, `glm4`, `tekken` and `pixtral`. The
-  test also asserts its expectation list names exactly the table's names, so a
-  row cannot land without a test row. Optional: copy llama.cpp's
-  `models/ggml-vocab-qwen2.gguf` with the pre-type rewritten to `domyn-edge` and
-  compare against its `.out` (the same rule, so it must match).
-- **Files:** `tokenizer.rs` (private types: no `Breaking`), `util.rs`
-  (`TEKKEN_PRE_RE`), this backlog (B104's unmapped list loses `tekken`),
-  `docs/plan/07-mistral-large4.md` (says `tekken` is not mapped). `CHANGELOG.md`
-  `Fixed`: `domyn-edge`, `qwen4`, `glm5` and `inkling2` map with llama.cpp's
-  regex and `ignore_merges` instead of falling back to GPT-2; `tekken` (GPT-2
-  fallback today) and `pixtral` (the Llama 3 regex today) take Tekken's
-  pre-tokenizer; `glm4` ignores merges.
-- **Open:** `nemotron-3.5-embed` is TEKKEN with `ignore_merges` upstream, so it
-  can be a row once `TEKKEN_PRE_RE` exists (the coder's call whether to add it
-  now); `tekken-num3`, `minicpm5` and `youtu` each need a regex infr lacks.
 
 ### B-TOK-METASPACE-PREPEND — the SPM prefix ignores `metaspace.prepend_scheme` (2026-12-07)
 

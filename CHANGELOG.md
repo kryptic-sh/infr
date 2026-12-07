@@ -104,6 +104,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   flag), so a quoted late `<think>` stays in the stored answer when thinking is
   off.
 
+- **BPE pre-types follow llama.cpp's table.** `tokenizer.ggml.pre` names
+  `domyn-edge`, `qwen4`, `glm5` and `inkling2` map to their regex and
+  `ignore_merges` setting, and `hunyuan-dense` and `hy_v4` to DeepSeek V3's
+  split with merges kept, instead of falling back to GPT-2; `tekken` (GPT-2
+  fallback before) and `pixtral` (the Llama 3 regex before) take Tekken's
+  pre-tokenizer, one digit at a time and split on case, with `ignore_merges`;
+  `glm4` ignores merges, as llama.cpp does.
+
 - **A fixed seed gives the same tokens whether or not a decode chain ran.** With
   temperature sampling on the GPU, the runner drew a uniform for every step of a
   chained decode before submitting it, and kept those draws when the backend

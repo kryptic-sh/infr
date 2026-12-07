@@ -2,7 +2,7 @@
 //! picks between it and a `tokenizer.json` sidecar ([`load_tokenizer`]).
 use crate::{
     DEEPSEEK_CODER_PRE_RES, DEEPSEEK_LLM_PRE_RES, DEEPSEEK_V3_PRE_RES, LLAMA3_PRE_RE,
-    LLAMA4_PRE_RE, QWEN2_PRE_RE, QWEN35_PRE_RE,
+    LLAMA4_PRE_RE, QWEN2_PRE_RE, QWEN35_PRE_RE, TEKKEN_PRE_RE,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use infr_core::loader::{MetaValue, Metadata};
@@ -223,6 +223,98 @@ fn sidecar_mismatches(md: &Metadata, sidecar: &Tokenizer) -> (usize, Vec<(u32, S
     (ids.len(), bad)
 }
 
+/// How a `tokenizer.ggml.pre` name splits text before the byte-level BPE.
+#[derive(Clone, Copy)]
+enum PreSplit {
+    /// The GPT-2 regex, which `ByteLevel` applies itself.
+    Gpt2,
+    /// One regex ahead of the byte mapping (see [`single_split_byte_level`]).
+    One(&'static str),
+    /// Several successive regexes (see [`build_multi_split_seq`]).
+    Seq(&'static [&'static str]),
+}
+
+/// Each `tokenizer.ggml.pre` name this crate maps, with its split and whether `ignore_merges` is on
+/// (a pre-token that is itself a vocabulary entry is emitted whole, as in HF's BPE and
+/// llama.cpp's). Read from `llama_vocab::impl::load` and `llm_tokenizer_bpe` in llama.cpp's
+/// `src/llama-vocab.cpp`: the regex comes from the name's pre-type, `ignore_merges` from the name
+/// alone (`qwen35` and `qwen4` share a regex, as do `llama3` and `glm4`, but not the flag).
+///
+/// `llama.cpp` also sets `clean_spaces = false` for most of these. Nothing is needed here to match
+/// that: it is read only by the detokenizer (`llama_vocab::impl::detokenize`), and
+/// `tokenizers::Tokenizer::decode` has no such pass, so infr is always in the `false` state.
+const BPE_PRE_TYPES: &[(&str, PreSplit, bool)] = &[
+    // DeepSeek; the V3 list also serves `joyai-llm` (DeepSeek V4's vocabulary), `hunyuan-dense`
+    // and `hy_v4` in llama.cpp's `llm_tokenizer_bpe`, none of which sets `ignore_merges`.
+    ("deepseek-llm", PreSplit::Seq(&DEEPSEEK_LLM_PRE_RES), false),
+    (
+        "deepseek-coder",
+        PreSplit::Seq(&DEEPSEEK_CODER_PRE_RES),
+        false,
+    ),
+    ("deepseek-v3", PreSplit::Seq(&DEEPSEEK_V3_PRE_RES), false),
+    ("joyai-llm", PreSplit::Seq(&DEEPSEEK_V3_PRE_RES), false),
+    ("hunyuan-dense", PreSplit::Seq(&DEEPSEEK_V3_PRE_RES), false),
+    ("hy_v4", PreSplit::Seq(&DEEPSEEK_V3_PRE_RES), false),
+    // QWEN2's regex also serves `STABLELM2`, `HUNYUAN` and `SOLAR_OPEN`.
+    ("qwen2", PreSplit::One(QWEN2_PRE_RE), false),
+    ("deepseek-r1-qwen", PreSplit::One(QWEN2_PRE_RE), false),
+    ("kormo", PreSplit::One(QWEN2_PRE_RE), false),
+    ("f2llmv2", PreSplit::One(QWEN2_PRE_RE), false),
+    ("domyn-edge", PreSplit::One(QWEN2_PRE_RE), false),
+    ("megrez", PreSplit::One(QWEN2_PRE_RE), false),
+    ("stablelm2", PreSplit::One(QWEN2_PRE_RE), false),
+    ("hunyuan", PreSplit::One(QWEN2_PRE_RE), false),
+    ("solar-open", PreSplit::One(QWEN2_PRE_RE), false),
+    ("qwen35", PreSplit::One(QWEN35_PRE_RE), false),
+    ("qwen4", PreSplit::One(QWEN35_PRE_RE), true),
+    // GPT-4o's regex (`LLAMA4_PRE_RE`) also serves `MINIMAX_M2`.
+    ("llama4", PreSplit::One(LLAMA4_PRE_RE), false),
+    ("gpt-4o", PreSplit::One(LLAMA4_PRE_RE), false),
+    ("kanana2", PreSplit::One(LLAMA4_PRE_RE), false),
+    ("talkie", PreSplit::One(LLAMA4_PRE_RE), false),
+    ("minimax-m2", PreSplit::One(LLAMA4_PRE_RE), false),
+    ("inkling2", PreSplit::One(LLAMA4_PRE_RE), true),
+    ("llama3", PreSplit::One(LLAMA3_PRE_RE), true),
+    ("llama-v3", PreSplit::One(LLAMA3_PRE_RE), true),
+    ("llama-bpe", PreSplit::One(LLAMA3_PRE_RE), true),
+    ("falcon3", PreSplit::One(LLAMA3_PRE_RE), true),
+    ("falcon-h1", PreSplit::One(LLAMA3_PRE_RE), true),
+    ("midm-2.0", PreSplit::One(LLAMA3_PRE_RE), true),
+    ("jina-v5-nano", PreSplit::One(LLAMA3_PRE_RE), true),
+    ("lfm2", PreSplit::One(LLAMA3_PRE_RE), true),
+    // `DBRX`, `SMAUG` and `CHATGLM4` split with the Llama-3 regex; only `glm4` and `glm5` ignore
+    // merges, `chatglm-bpe` keeps them.
+    ("dbrx", PreSplit::One(LLAMA3_PRE_RE), false),
+    ("smaug-bpe", PreSplit::One(LLAMA3_PRE_RE), false),
+    ("chatglm-bpe", PreSplit::One(LLAMA3_PRE_RE), false),
+    ("glm4", PreSplit::One(LLAMA3_PRE_RE), true),
+    ("glm5", PreSplit::One(LLAMA3_PRE_RE), true),
+    ("tekken", PreSplit::One(TEKKEN_PRE_RE), true),
+    ("pixtral", PreSplit::One(TEKKEN_PRE_RE), true),
+    // The pre-types llama.cpp splits with the GPT-2 regex itself (its `GPT2`, `MPT`, `OLMO`,
+    // `JAIS`, `TRILLION` and `GRANITE_DOCLING` pre-types), which is what ByteLevel applies.
+    ("gpt-2", PreSplit::Gpt2, false),
+    ("phi-2", PreSplit::Gpt2, false),
+    ("jina-es", PreSplit::Gpt2, false),
+    ("jina-de", PreSplit::Gpt2, false),
+    ("gigachat", PreSplit::Gpt2, false),
+    ("jina-v2-es", PreSplit::Gpt2, false),
+    ("jina-v2-de", PreSplit::Gpt2, false),
+    ("a.x-4.0", PreSplit::Gpt2, false),
+    ("mellum", PreSplit::Gpt2, false),
+    ("modern-bert", PreSplit::Gpt2, false),
+    ("jina-v1-en", PreSplit::Gpt2, false),
+    ("jina-v2-code", PreSplit::Gpt2, false),
+    ("roberta-bpe", PreSplit::Gpt2, false),
+    ("exaone4", PreSplit::Gpt2, false),
+    ("mpt", PreSplit::Gpt2, false),
+    ("olmo", PreSplit::Gpt2, false),
+    ("jais", PreSplit::Gpt2, false),
+    ("trillion", PreSplit::Gpt2, false),
+    ("granite-docling", PreSplit::Gpt2, false),
+];
+
 /// [`build_tokenizer`] over the metadata alone, so a test can describe a vocabulary without
 /// writing a GGUF file.
 pub(crate) fn tokenizer_from_metadata(md: &Metadata) -> Result<Tokenizer> {
@@ -252,23 +344,23 @@ pub(crate) fn tokenizer_from_metadata(md: &Metadata) -> Result<Tokenizer> {
             .context("gguf missing tokenizer.ggml.merges")?,
     );
     let pre = md.str("tokenizer.ggml.pre").unwrap_or("default");
-    // llama.cpp's `LLAMA3` pre-type names (`llama_vocab::impl::load`), which also turn on
-    // `ignore_merges`: a pre-token that is itself a vocabulary entry is emitted whole.
-    let llama3 = matches!(
-        pre,
-        "llama3"
-            | "llama-v3"
-            | "llama-bpe"
-            | "falcon3"
-            | "falcon-h1"
-            | "pixtral"
-            | "midm-2.0"
-            | "lfm2"
-            | "jina-v5-nano"
-    );
+    // llama.cpp refuses a pre-type it does not know, and splits its `default` with a regex list of
+    // its own. Either way the GPT-2 regex is a guess that can give different ids from the
+    // reference, so say so instead of tokenizing differently in silence.
+    let &(_, split, ignore_merges) = match BPE_PRE_TYPES.iter().find(|(name, ..)| *name == pre) {
+        Some(row) => row,
+        None => {
+            tracing::warn!(
+                "tokenizer.ggml.pre = {pre:?} has no pre-tokenizer mapping here; using the \
+                 GPT-2 regex, so token ids may differ from llama.cpp's. Place the model's \
+                 tokenizer.json beside the GGUF to tokenize exactly."
+            );
+            &("", PreSplit::Gpt2, false)
+        }
+    };
     let bpe = BPE::builder()
         .vocab_and_merges(vocab, merges)
-        .ignore_merges(llama3)
+        .ignore_merges(ignore_merges)
         .build()
         .map_err(|e| anyhow!("build bpe: {e}"))?;
     let mut tok = Tokenizer::new(bpe);
@@ -276,71 +368,13 @@ pub(crate) fn tokenizer_from_metadata(md: &Metadata) -> Result<Tokenizer> {
         md.get("tokenizer.ggml.add_space_prefix"),
         Some(MetaValue::Bool(true))
     );
-    // The qwen2/qwen35/llama3/llama4 families split on a SINGLE regex before ByteLevel (matching
-    // HF); only the pattern differs. DeepSeek pre-types apply a LIST of successive Split pre-tokenizers (see §0.2 of
-    // docs/deepseek.md, and [`build_multi_split_seq`] for the token-id evidence that N successive
-    // Isolated splits reproduce llama.cpp's sequential application).
-    // The sequences below follow llama.cpp's `src/llama-vocab.cpp` verbatim.
-    //
-    // llama.cpp additionally sets `clean_spaces = false` for the DeepSeek pre-types. Nothing
-    // is needed here to match that: `clean_spaces` is read in exactly one place, the DETOKENIZER
-    // (`llama_vocab::impl::detokenize`), where it drops the space before `?!.,`, strips a lone
-    // apostrophe between spaces, and closes up `'s`/`'m`/`'re`/`'ve`. It never runs during
-    // encoding. llama.cpp turns it ON for every BPE vocab and the DeepSeek arms turn it back off;
-    // infr detokenizes through `tokenizers::Tokenizer::decode`, which has no such pass at all, so
-    // infr is unconditionally in the `clean_spaces = false` state the DeepSeek arms ask for.
-    match pre {
-        "deepseek-llm" => {
-            let seq = build_multi_split_seq(DEEPSEEK_LLM_PRE_RES.as_slice())?;
-            tok.with_pre_tokenizer(Some(seq));
-        }
-        "deepseek-coder" => {
-            let seq = build_multi_split_seq(DEEPSEEK_CODER_PRE_RES.as_slice())?;
-            tok.with_pre_tokenizer(Some(seq));
-        }
-        // llama.cpp gives `joyai-llm` (DeepSeek V4's vocabulary) the `DEEPSEEK3_LLM` regex list
-        // itself — one `case` arm in `llm_tokenizer_bpe` — and `clean_spaces = false` like the
-        // DeepSeek types. That arm also serves `hunyuan-dense` and `hy_v4`; those are not mapped
-        // here, because no file with either was at hand to check ids against.
-        "deepseek-v3" | "joyai-llm" => {
-            let seq = build_multi_split_seq(DEEPSEEK_V3_PRE_RES.as_slice())?;
-            tok.with_pre_tokenizer(Some(seq));
-        }
-        // Grouped by the regex llama.cpp's `llm_tokenizer_bpe` gives each pre-type. QWEN2's arm
-        // also serves its `STABLELM2`, `HUNYUAN` and `SOLAR_OPEN`; GPT-4o's (= `LLAMA4_PRE_RE`) its
-        // `MINIMAX_M2`.
-        "qwen2" | "deepseek-r1-qwen" | "kormo" | "f2llmv2" | "megrez" | "stablelm2" | "hunyuan"
-        | "solar-open" | "qwen35" | "llama4" | "gpt-4o" | "kanana2" | "talkie" | "minimax-m2" => {
-            let re = match pre {
-                "qwen35" => QWEN35_PRE_RE,
-                "llama4" | "gpt-4o" | "kanana2" | "talkie" | "minimax-m2" => LLAMA4_PRE_RE,
-                _ => QWEN2_PRE_RE,
-            };
-            single_split_byte_level(&mut tok, re)?;
-        }
-        // `DBRX`, `SMAUG` and `CHATGLM4` split with the Llama-3 regex but, unlike `LLAMA3`, keep
-        // the merges for every pre-token (no `ignore_merges`).
-        _ if llama3 => single_split_byte_level(&mut tok, LLAMA3_PRE_RE)?,
-        "dbrx" | "smaug-bpe" | "glm4" | "chatglm-bpe" => {
-            single_split_byte_level(&mut tok, LLAMA3_PRE_RE)?
-        }
-        // The pre-types llama.cpp splits with the GPT-2 regex itself (its `GPT2`, `MPT`, `OLMO`,
-        // `JAIS`, `TRILLION` and `GRANITE_DOCLING` pre-types), which is what ByteLevel applies.
-        "gpt-2" | "phi-2" | "jina-es" | "jina-de" | "gigachat" | "jina-v2-es" | "jina-v2-de"
-        | "a.x-4.0" | "mellum" | "modern-bert" | "jina-v1-en" | "jina-v2-code" | "roberta-bpe"
-        | "exaone4" | "mpt" | "olmo" | "jais" | "trillion" | "granite-docling" => {
+    match split {
+        PreSplit::Gpt2 => {
             tok.with_pre_tokenizer(Some(ByteLevel::new(add_prefix, true, true)));
         }
-        // llama.cpp refuses a pre-type it does not know, and splits its `default` with a regex
-        // list of its own. Either way the GPT-2 regex is a guess that can give different ids from
-        // the reference, so say so instead of tokenizing differently in silence.
-        other => {
-            tracing::warn!(
-                "tokenizer.ggml.pre = {other:?} has no pre-tokenizer mapping here; using the \
-                 GPT-2 regex, so token ids may differ from llama.cpp's. Place the model's \
-                 tokenizer.json beside the GGUF to tokenize exactly."
-            );
-            tok.with_pre_tokenizer(Some(ByteLevel::new(add_prefix, true, true)));
+        PreSplit::One(re) => single_split_byte_level(&mut tok, re)?,
+        PreSplit::Seq(res) => {
+            tok.with_pre_tokenizer(Some(build_multi_split_seq(res)?));
         }
     }
     tok.with_decoder(Some(ByteLevelDecoder::default()));
@@ -938,7 +972,7 @@ mod tokenizer_tests {
         assert_eq!(bpe_pre_chunks("qwen35", "e\u{301}x"), ["e\u{301}x"]);
         assert_eq!(bpe_pre_chunks("gpt-2", "3333 x"), ["3333", " x"]);
         // The pre-types that share one of those regexes in llama.cpp's table.
-        for pre in ["dbrx", "smaug-bpe", "glm4", "chatglm-bpe"] {
+        for pre in ["dbrx", "smaug-bpe", "glm4", "glm5", "chatglm-bpe"] {
             assert_eq!(bpe_pre_chunks(pre, "3333 x"), ["333", "3", " x"], "{pre}");
         }
         for pre in ["stablelm2", "hunyuan", "solar-open"] {
@@ -979,26 +1013,257 @@ mod tokenizer_tests {
         assert_eq!(sidecar_mismatches(&md, &sidecar(&tokens[..10])).0, 10);
     }
 
-    /// `ignore_merges` follows llama.cpp: on for its `LLAMA3` names, off for the pre-types that
-    /// share the Llama-3 regex without it. Here `abc` is a vocabulary entry the merges cannot reach
-    /// (there is no `ab c` merge), so only `ignore_merges` emits it whole.
+    /// Every mapped `tokenizer.ggml.pre` name splits and merges like llama.cpp's pre-type of that
+    /// name. Two probes read the merges: `abc` is an entry the merges cannot reach (there is no
+    /// `ab c` merge), so only `ignore_merges` emits it whole; `2024` is reachable through the
+    /// merges, so a regex that keeps digit runs whole gives it as one id, runs of up to three as
+    /// `202 4` and one digit at a time as `2 0 2 4`. Three more strings read the regex itself, one
+    /// signature per regex family (a name given another regex of the same digit width still fails):
+    /// a combining mark, a case split with a contraction, and a digit run. The expected chunks
+    /// are worked out from the regexes and sequences in `util.rs`, which follow llama.cpp's.
     #[test]
-    fn ignore_merges_follows_the_llama3_pre_types() {
-        let ids = |pre: &str| {
+    fn pre_types_split_and_merge_like_the_reference() {
+        let tokens = [
+            "a", "b", "c", "ab", "abc", "2", "0", "4", "20", "202", "2024",
+        ];
+        let ids = |pre: &str, text: &str| {
             let md = vocab_md(
                 "gpt2",
-                &["a", "b", "c", "ab", "abc"],
+                &tokens,
                 vec![
-                    ("tokenizer.ggml.merges", str_arr(&["a b"])),
+                    (
+                        "tokenizer.ggml.merges",
+                        str_arr(&["a b", "2 0", "20 2", "202 4"]),
+                    ),
                     ("tokenizer.ggml.pre", MetaValue::Str(pre.into())),
                 ],
             );
             let tok = tokenizer_from_metadata(&md).expect("synthetic BPE vocab");
-            tok.encode("abc", false).unwrap().get_ids().to_vec()
+            tok.encode(text, false).unwrap().get_ids().to_vec()
         };
-        assert_eq!(ids("llama-bpe"), [4]);
-        assert_eq!(ids("dbrx"), [3, 2]);
-        assert_eq!(ids("glm4"), [3, 2]);
+        const WHOLE: [u32; 1] = [10];
+        const TRIPLES: [u32; 2] = [9, 7];
+        const SINGLES: [u32; 4] = [5, 6, 5, 7];
+        const MERGED: [u32; 2] = [3, 2];
+        const IGNORED: [u32; 1] = [4];
+        // The regex probes, and the chunks each regex family gives them.
+        const PROBES: [&str; 3] = ["e\u{301}x", "HelloWorld it's", "3333 x"];
+        type Chunks = [&'static [&'static str]; 3];
+        type Row = (
+            &'static [&'static str],
+            Chunks,
+            &'static [u32],
+            &'static [u32],
+        );
+        // Letters, marks and digit runs as GPT-2's `?\p{L}+`, ` ?\p{N}+` and the ` ?[^\s\p{L}\p{N}]+`
+        // that takes a lone mark on its own.
+        const GPT2: Chunks = [
+            &["e", "\u{301}", "x"],
+            &["HelloWorld", " it", "'s"],
+            &["3333", " x"],
+        ];
+        // `\s?[A-Za-z...]+` reaches neither the mark nor the apostrophe; `\p{N}+` keeps the run.
+        const DS_LLM: Chunks = [
+            &["e", "\u{301}", "x"],
+            &["HelloWorld", " it", "'", "s"],
+            &["3333", " x"],
+        ];
+        // `\s?\p{L}+` likewise, with one digit at a time.
+        const DS_CODER: Chunks = [
+            &["e", "\u{301}", "x"],
+            &["HelloWorld", " it", "'", "s"],
+            &["3", "3", "3", "3", " x"],
+        ];
+        // `[^\r\n\p{L}\p{N}]?\p{L}+`: a mark can only be the optional prefix of the next letters.
+        const QWEN2: Chunks = [
+            &["e", "\u{301}x"],
+            &["HelloWorld", " it", "'s"],
+            &["3", "3", "3", "3", " x"],
+        ];
+        const LLAMA3: Chunks = [
+            &["e", "\u{301}x"],
+            &["HelloWorld", " it", "'s"],
+            &["333", "3", " x"],
+        ];
+        // `[\p{L}\p{M}]+` keeps the mark in the letter run.
+        const QWEN35: Chunks = [
+            &["e\u{301}x"],
+            &["HelloWorld", " it", "'s"],
+            &["3", "3", "3", "3", " x"],
+        ];
+        // `[A-Za-z]+` after punctuation takes `'s` whole; digits in threes.
+        const DS_V3: Chunks = [
+            &["e\u{301}x"],
+            &["HelloWorld", " it", "'s"],
+            &["333", "3", " x"],
+        ];
+        // Case split, contraction suffix on the word, digits in threes.
+        const GPT4O: Chunks = [
+            &["e\u{301}x"],
+            &["Hello", "World", " it's"],
+            &["333", "3", " x"],
+        ];
+        // Case split, no suffix, one digit at a time.
+        const TEKKEN: Chunks = [
+            &["e\u{301}x"],
+            &["Hello", "World", " it", "'s"],
+            &["3", "3", "3", "3", " x"],
+        ];
+        // (names, probe chunks, ids of "2024", ids of "abc"), by what llama.cpp does with them.
+        let expected: &[Row] = &[
+            (
+                &[
+                    "gpt-2",
+                    "phi-2",
+                    "jina-es",
+                    "jina-de",
+                    "gigachat",
+                    "jina-v2-es",
+                    "jina-v2-de",
+                    "a.x-4.0",
+                    "mellum",
+                    "modern-bert",
+                    "jina-v1-en",
+                    "jina-v2-code",
+                    "roberta-bpe",
+                    "exaone4",
+                    "mpt",
+                    "olmo",
+                    "jais",
+                    "trillion",
+                    "granite-docling",
+                ],
+                GPT2,
+                &WHOLE,
+                &MERGED,
+            ),
+            (&["deepseek-llm"], DS_LLM, &WHOLE, &MERGED),
+            (&["deepseek-coder"], DS_CODER, &SINGLES, &MERGED),
+            (
+                &[
+                    "qwen2",
+                    "deepseek-r1-qwen",
+                    "kormo",
+                    "f2llmv2",
+                    "domyn-edge",
+                    "megrez",
+                    "stablelm2",
+                    "hunyuan",
+                    "solar-open",
+                ],
+                QWEN2,
+                &SINGLES,
+                &MERGED,
+            ),
+            (&["qwen35"], QWEN35, &SINGLES, &MERGED),
+            (&["qwen4"], QWEN35, &SINGLES, &IGNORED),
+            (&["tekken", "pixtral"], TEKKEN, &SINGLES, &IGNORED),
+            (
+                &["llama4", "gpt-4o", "kanana2", "talkie", "minimax-m2"],
+                GPT4O,
+                &TRIPLES,
+                &MERGED,
+            ),
+            (&["inkling2"], GPT4O, &TRIPLES, &IGNORED),
+            (
+                &["deepseek-v3", "joyai-llm", "hunyuan-dense", "hy_v4"],
+                DS_V3,
+                &TRIPLES,
+                &MERGED,
+            ),
+            (
+                &["dbrx", "smaug-bpe", "chatglm-bpe"],
+                LLAMA3,
+                &TRIPLES,
+                &MERGED,
+            ),
+            (
+                &[
+                    "llama3",
+                    "llama-v3",
+                    "llama-bpe",
+                    "falcon3",
+                    "falcon-h1",
+                    "midm-2.0",
+                    "jina-v5-nano",
+                    "lfm2",
+                    "glm4",
+                    "glm5",
+                ],
+                LLAMA3,
+                &TRIPLES,
+                &IGNORED,
+            ),
+        ];
+        let mut named = Vec::new();
+        for (names, chunks, digits, abc) in expected {
+            for &pre in *names {
+                assert_eq!(ids(pre, "2024"), *digits, "{pre}: 2024");
+                assert_eq!(ids(pre, "abc"), *abc, "{pre}: abc");
+                for (probe, want) in PROBES.iter().zip(chunks) {
+                    assert_eq!(bpe_pre_chunks(pre, probe), *want, "{pre}: {probe:?}");
+                }
+                named.push(pre);
+            }
+        }
+        // A name not in the table falls back to the GPT-2 regex with its merges kept.
+        assert_eq!(ids("no-such-pre", "2024"), WHOLE);
+        assert_eq!(ids("no-such-pre", "abc"), MERGED);
+        for (probe, want) in PROBES.iter().zip(GPT2) {
+            assert_eq!(bpe_pre_chunks("no-such-pre", probe), want, "{probe:?}");
+        }
+        // A row cannot land without a test row, nor a test row without a row.
+        named.sort_unstable();
+        let mut table: Vec<&str> = BPE_PRE_TYPES.iter().map(|(name, ..)| *name).collect();
+        table.sort_unstable();
+        assert_eq!(named, table);
+    }
+
+    /// `tekken` and `pixtral` split on case and take digits one at a time (llama.cpp's `TEKKEN`
+    /// pre-type), with `ignore_merges`: the vocabulary has no merges, so only `ignore_merges` can
+    /// emit ` Hello` whole. The pre-split check catches a regex that kept the contraction suffix
+    /// of GPT-4o's, which would give ` it's` as one chunk.
+    #[test]
+    fn tekken_pre_types_split_on_case_and_digits_like_the_reference() {
+        let tokens = [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "\u{0120}",
+            "H",
+            "e",
+            "l",
+            "o",
+            "W",
+            "r",
+            "d",
+            "123",
+            "45",
+            "12345",
+            "\u{0120}Hello",
+            "World",
+            "\u{0120}HelloWorld",
+        ];
+        for pre in ["tekken", "pixtral"] {
+            let md = vocab_md(
+                "gpt2",
+                &tokens,
+                vec![
+                    ("tokenizer.ggml.merges", str_arr(&[])),
+                    ("tokenizer.ggml.pre", MetaValue::Str(pre.into())),
+                ],
+            );
+            let tok = tokenizer_from_metadata(&md).expect("synthetic BPE vocab");
+            let ids = tok.encode("12345 HelloWorld", false).unwrap();
+            assert_eq!(ids.get_ids(), [0, 1, 2, 3, 4, 16, 17], "{pre}");
+            assert_eq!(
+                bpe_pre_chunks(pre, "12345 HelloWorld it's"),
+                ["1", "2", "3", "4", "5", " Hello", "World", " it", "'s"],
+                "{pre}"
+            );
+        }
     }
 
     /// DeepSeek V4's vocabulary (`tokenizer.ggml.pre = "joyai-llm"`) tokenizes as llama.cpp does:

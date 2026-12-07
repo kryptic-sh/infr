@@ -59,9 +59,9 @@ required (no tied fallback).
 Every dimension, the actual patterns (does any released file share KV?), the
 model's size and whether it fits the 7900 XTX resident, whether its MLA width
 fits the Vulkan MLA kernel's cache-row cap, and the tokenizer: the converter
-writes a `tekken` pre-tokenizer for Mistral vocabularies, which infr does not
-map (backlog, "Pre-types with a regex infr does not have"). The reference
-builder names no model size at all.
+writes a `tekken` pre-tokenizer for Mistral vocabularies, which infr maps to
+llama.cpp's Tekken regex with `ignore_merges` (unchecked against a real Mistral
+vocabulary: none is cached). The reference builder names no model size at all.
 
 There is unlikely to be a file small enough to run under llama.cpp here, so
 correctness rests on synthetic models plus a reference logits dump taken

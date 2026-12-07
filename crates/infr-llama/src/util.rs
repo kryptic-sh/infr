@@ -55,6 +55,12 @@ pub(crate) const DEEPSEEK_V3_PRE_RES: [&str; 3] = [
 /// letter runs are split by case (upper-run then lower-run) — distinct from the Qwen regex.
 pub(crate) const LLAMA4_PRE_RE: &str = r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
+/// Tekken pre-tokenizer regex (`tokenizer.ggml.pre` `tekken` and `pixtral` → llama.cpp's `TEKKEN`
+/// pre-type, the original split from Mistral's `tokenizer.json`). `LLAMA4_PRE_RE` without the
+/// contraction suffixes on the letter runs, and with every digit its own pre-token (`\p{N}`, not
+/// `\p{N}{1,3}`).
+pub(crate) const TEKKEN_PRE_RE: &str = r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+
 /// Build the gemma4 E2B per-layer-embedding host-gather metadata from the GGUF. `None` for models
 /// without per-layer embeddings. The big `per_layer_token_embd` table stays quantized in the mmap
 /// and is gathered + dequanted per token at forward time (mirrors llama.cpp, which classifies

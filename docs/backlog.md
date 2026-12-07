@@ -1463,6 +1463,20 @@ profile this box has not produced; S5's default is measurable here (below).
   current kernel work is in, then decide. Any move needs the tolerance gate:
   split-K reorders the reduction, so the output bits move.
 
+### B-METAL-F16-PROBE-WORKING-SET — `f16_native_probe` can exceed a CI runner's GPU working set (2026-12-07)
+
+`crates/infr-metal/tests/gemv_bw.rs`'s ignored `f16_native_probe`, run by CI's
+`cargo test (macOS / Metal)` job with `--include-ignored`, failed on `07c88437`
+in `bench_chained_m`: "dequant-cached f32 weight would exceed the GPU working
+set: 4.54 GiB allocated + 0.28 GiB for this F16 tensor > 4.67 GiB budget". The
+same job passed on `b0a4cbc1` the same hour, and nothing between the two touches
+Metal allocation, so the budget the runner reports varies between runs. F16 has
+no native Metal kernel, so its chained weights are dequant-cached as f32 and the
+probe's working set is several times the F16 bytes. Fix: size the probe's chain
+from the backend's reported working set (fewer chained copies when it is small),
+or skip the cell with a printed reason when it cannot fit; never by widening the
+guard. Not reproduced locally (no Mac here).
+
 ### B-HUB-POOL-FLAKE — the spare-connection takeover test fails intermittently on Windows (2026-12-02)
 
 **Kind:** intermittent on Windows, in CI and locally.

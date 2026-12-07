@@ -113,6 +113,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ring at its own length: a 256-token context's ring was rounded up to the
   context (the `lfm3_chain_stopped_early_resumes_past_the_window_vulkan` setup).
 
+- **`logprobs` `bytes` and `token` of SentencePiece tokens are their UTF-8.** A
+  piece whose characters all fall in GPT-2's byte alphabet (Gemma 3's `ón`) was
+  read as byte-level text and came back as `"\u{FFFD}n"` with the wrong bytes;
+  the mapping now follows the tokenizer's decoder, not the characters.
+
 - **A `<think>` written in an answer no longer swallows it when thinking is
   off.** `ChatStream` took a `<think>` anywhere in a reply as the start of its
   reasoning, so with thinking off (`sampling.no_think`, whose template closes

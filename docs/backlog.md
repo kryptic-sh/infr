@@ -17315,48 +17315,6 @@ B166's opening line, that nothing reads `add_bos_token`, is stale:
 session internals (score tie-breaks), and `tokenizer_st_partition`'s match order
 against HF's leftmost-longest.
 
-### B-TOK-LOGPROB-SPM-BYTES — logprob bytes are wrong for many SPM tokens (2026-12-07)
-
-`OaiRenderer::token_bytes` in `infr-llama/src/chat/mod.rs` maps a token back
-through `byte_level_bytes` whenever all its characters belong to the GPT-2 byte
-alphabet, whatever the vocabulary type. For an SPM vocabulary that misreads
-ordinary pieces: Gemma 3's `ón` (id 1284; also `ión`, `ção`) comes out as bytes
-`F3 6E`, shown as `"�n"`, instead of `C3 B3 6E`. Of its 262,144 tokens, 3616
-(all normal type) consist only of byte-alphabet characters and contain a
-non-ASCII one, and are misread (2739 with only Latin-1 characters, the rest with
-the remapped U+0100 to U+0143 range, such as `ın`); plain-ASCII tokens map to
-themselves and come out right. The output bytes were worked out by hand, not
-run. Fix: choose the mapping by the tokenizer's decoder (ByteLevel against
-Replace / ByteFallback), not by the token's characters; test with Gemma 3's `ón`
-(`logprob_token_bytes_map_the_byte_level_alphabet` only covers `▁hello` and CJK
-text).
-
-**Fix design (2026-12-07, read only, not built).** Learn the type from the
-tokenizer's decoder, not `tokenizer.ggml.model`: the decoder is what renders the
-reply, a `tokenizer.json` sidecar replaces the embedded tokenizer (and the
-decoder follows it where the key would not), and it covers `gemma4`. A private
-`decodes_byte_level(tok)` (a `ByteLevel` decoder, or a `Sequence` containing
-one, through `get_decoders`) is stored as a private `byte_level` field of
-`OaiRenderer` in `open_with_tokenizer`; `token_bytes` becomes a free function of
-(tokenizer, `byte_level`, id) that tries `byte_level_bytes` only when it is set,
-`hex_byte_token` still first. No public API change.
-
-- **Tests that fail without it:**
-  `logprob_bytes_of_spm_and_byte_level_tokens_are_their_utf8` in
-  `crates/infr-llama/tests/cpu_backend.rs`, which CI's CPU-goldens job runs with
-  gemma-3-1b and Qwen3-0.6B cached: Gemma 3's id 1284 `ón` gives
-  `("ón", C3 B3 6E)` (today `("\u{FFFD}n", F3 6E)`); controls on Qwen3-0.6B: id
-  3165 `Ã³n` gives the same bytes through the byte-level path, id 23811 `Ġhello`
-  gives `" hello"` (ids read from the cached GGUFs). A unit test in
-  `chat/mod.rs` with an SPM tokenizer from `tokenizer_from_metadata` holding
-  `ón` checks the free function and that `decodes_byte_level` is false for SPM
-  and true for `gpt2`.
-- **Files:** `chat/mod.rs`, `tests/cpu_backend.rs`. `CHANGELOG.md` `Fixed`:
-  logprob `bytes` and `token` of SentencePiece tokens whose characters all fall
-  in GPT-2's byte alphabet are their UTF-8 bytes.
-- **Open:** whether `hex_byte_token` should be gated to non-byte-level
-  vocabularies too.
-
 ### B-TOK-METASPACE-PREPEND — the SPM prefix ignores `metaspace.prepend_scheme` (2026-12-07)
 
 llama.cpp now reads `tokenizer.ggml.metaspace.prepend_scheme`, which its
@@ -17516,5 +17474,12 @@ llama.cpp has no `gpt-4o` fixture.
   the key, gets no BOS, where llama.cpp forces it on for `gemma4` (overriding an
   explicit `false`) and defaults it on for `llama-bpe`, `lfm2` and `tekken` when
   the key is absent. A code comment says so; B166 should too.
+
+- **`hex_byte_token` runs for every vocabulary** in `token_bytes`
+  (`chat/mod.rs`), before the byte-level mapping, though a byte-level vocabulary
+  has no `<0xXX>` pieces in practice. Gating it to non-byte-level vocabularies
+  was left open when logprob bytes started following the decoder; a byte-level
+  vocabulary with a literal `<0x41>` token would report one byte where its text
+  is six.
 
 Verified by reading each site.

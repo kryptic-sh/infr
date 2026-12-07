@@ -334,6 +334,9 @@ impl<'a> Chat<'a> {
 pub struct OaiRenderer {
     gguf: infr_gguf::Gguf,
     tokenizer: tokenizers::Tokenizer,
+    /// Whether the tokenizer's decoder is byte-level (see [`decodes_byte_level`]), which decides
+    /// how a token's text maps back to bytes in [`token_bytes`].
+    byte_level: bool,
     eos: u32,
     /// Forced tool-call and `response_format` constraints, sharing one tokenizer environment
     /// across requests.
@@ -366,9 +369,11 @@ impl OaiRenderer {
             .metadata()
             .u64("tokenizer.ggml.eos_token_id")
             .unwrap_or(2) as u32;
+        let byte_level = decodes_byte_level(&tokenizer);
         Ok(Self {
             gguf,
             tokenizer,
+            byte_level,
             eos,
             tools: crate::grammar::ToolConstrainer::default(),
             ecfg,
@@ -506,7 +511,7 @@ impl OaiRenderer {
     /// token that only completes in context comes back as its raw byte with a replacement
     /// character in the text, rather than the replacement character's own three bytes.
     pub fn token_text(&self, id: u32) -> Option<(String, Vec<u8>)> {
-        let bytes = self.token_bytes(id)?;
+        let bytes = token_bytes(&self.tokenizer, self.byte_level, id)?;
         Some((String::from_utf8_lossy(&bytes).into_owned(), bytes))
     }
 
@@ -517,23 +522,39 @@ impl OaiRenderer {
         let text = |skip: bool| self.tokenizer.decode(&[id], skip).ok();
         text(true).is_some_and(|t| t.is_empty()) && text(false).is_some_and(|t| !t.is_empty())
     }
+}
 
-    /// A token's raw bytes: the byte-level alphabet mapped back, `<0xXX>` byte-fallback tokens
-    /// unpacked, and everything else decoded through the tokenizer's decoder.
-    fn token_bytes(&self, id: u32) -> Option<Vec<u8>> {
-        if let Some(raw) = self.tokenizer.id_to_token(id) {
-            if let Some(byte) = hex_byte_token(&raw) {
-                return Some(vec![byte]);
-            }
+/// Whether `tok` decodes through GPT-2's byte-to-unicode alphabet: a `ByteLevel` decoder, alone or
+/// inside a `Sequence`. The decoder is what renders a reply, so it also covers a `tokenizer.json`
+/// sidecar, which replaces the one built from the GGUF.
+fn decodes_byte_level(tok: &tokenizers::Tokenizer) -> bool {
+    use tokenizers::DecoderWrapper;
+    match tok.get_decoder() {
+        Some(DecoderWrapper::ByteLevel(_)) => true,
+        Some(DecoderWrapper::Sequence(seq)) => seq
+            .get_decoders()
+            .iter()
+            .any(|d| matches!(d, DecoderWrapper::ByteLevel(_))),
+        _ => false,
+    }
+}
+
+/// A token's raw bytes: `<0xXX>` byte-fallback tokens unpacked, the byte-level alphabet mapped
+/// back when `byte_level` (see [`decodes_byte_level`]), and everything else decoded through the
+/// tokenizer's decoder. A SentencePiece piece such as `ón` is spelled with characters that also
+/// sit in the byte-level alphabet, so the vocabulary kind, not the characters, picks the mapping.
+fn token_bytes(tok: &tokenizers::Tokenizer, byte_level: bool, id: u32) -> Option<Vec<u8>> {
+    if let Some(raw) = tok.id_to_token(id) {
+        if let Some(byte) = hex_byte_token(&raw) {
+            return Some(vec![byte]);
+        }
+        if byte_level {
             if let Some(bytes) = byte_level_bytes(&raw) {
                 return Some(bytes);
             }
         }
-        self.tokenizer
-            .decode(&[id], true)
-            .ok()
-            .map(String::into_bytes)
     }
+    tok.decode(&[id], true).ok().map(String::into_bytes)
 }
 
 /// A GGUF byte-fallback token (`<0xE4>`), as the single byte it stands for.
@@ -590,6 +611,60 @@ mod tests {
         // SentencePiece's `▁` is not in the byte-level alphabet: the decoder handles it.
         assert_eq!(byte_level_bytes("▁hello"), None);
         assert_eq!(byte_level_bytes("日本語"), None);
+    }
+
+    /// An SPM piece spelled only with characters of GPT-2's byte alphabet (`ó` is U+00F3, a byte
+    /// there) is still its own UTF-8, while a byte-level token is mapped back through the
+    /// alphabet, down to a lone byte that is no text of its own.
+    #[test]
+    fn logprob_bytes_follow_the_decoder_not_the_characters() {
+        use infr_core::loader::{MetaValue, Metadata};
+        let vocab = |model: &str, tokens: &[&str], extra: Vec<(&str, MetaValue)>| {
+            let mut md = Metadata::default();
+            md.kv
+                .insert("tokenizer.ggml.model".into(), MetaValue::Str(model.into()));
+            md.kv.insert(
+                "tokenizer.ggml.tokens".into(),
+                MetaValue::Arr(
+                    tokens
+                        .iter()
+                        .map(|t| MetaValue::Str(t.to_string()))
+                        .collect(),
+                ),
+            );
+            for (k, v) in extra {
+                md.kv.insert(k.into(), v);
+            }
+            crate::tokenizer_from_metadata(&md).expect("synthetic vocab")
+        };
+        let spm = vocab(
+            "llama",
+            &["<unk>", "\u{f3}n"],
+            vec![(
+                "tokenizer.ggml.scores",
+                MetaValue::Arr([0.0, -1.0].map(MetaValue::F64).to_vec()),
+            )],
+        );
+        assert!(!decodes_byte_level(&spm));
+        assert_eq!(
+            token_bytes(&spm, false, 1),
+            Some("\u{f3}n".as_bytes().to_vec())
+        );
+
+        let bpe = vocab(
+            "gpt2",
+            &["a", "\u{0120}hello", "\u{c3}\u{b3}n", "\u{c3}"],
+            vec![("tokenizer.ggml.merges", MetaValue::Arr(Vec::new()))],
+        );
+        assert!(decodes_byte_level(&bpe));
+        assert_eq!(token_bytes(&bpe, true, 1), Some(b" hello".to_vec()));
+        assert_eq!(
+            token_bytes(&bpe, true, 2),
+            Some("\u{f3}n".as_bytes().to_vec())
+        );
+        // A lone lead byte is no text of its own: only the alphabet gives it back as `0xC3`, where
+        // the decoder would hand back a replacement character.
+        assert_eq!(token_bytes(&bpe, true, 3), Some(vec![0xC3]));
     }
 
     /// A scripted [`ChatModel`] that records every rendered prompt and replies with a canned string

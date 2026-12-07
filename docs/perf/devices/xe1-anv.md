@@ -1,4 +1,14 @@
-# Intel Xe1 (RPL-U iGPU) — Mesa ANV
+# Intel Xe1 (RPL-U iGPU, Xe-LP, 11.48 GiB unified) — Mesa ANV
+
+| Row                  | Value                                                                                                                                                                                                                                                                                                                                                                              |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GPU and architecture | Intel Graphics (RPL-U), Xe-LP, PCI id `0xa721` ([plan 19](../../plan/19-intel-igpu.md)); EU count not recorded (the driver reports none, and the id ships in 80 and 96 EU parts)                                                                                                                                                                                                   |
+| Device memory        | carve-out not recorded; device-local heap 11.48 GiB, shared with the host (`vulkaninfo`; `infr devices` reports 11.5 GiB device-local)                                                                                                                                                                                                                                             |
+| Host                 | 13th Gen Intel Core i7-1355U; 15 GiB total memory (`free -g`); memory type, configured speed and channel count not recorded                                                                                                                                                                                                                                                        |
+| Driver               | Mesa ANV 26.3.1 (`vulkaninfo` `driverInfo` `Mesa 26.3.1-arch1.3` on 2026-12-07; `INFR_DEV=Vulkan0`); an entry below that names no version did not record it                                                                                                                                                                                                                        |
+| OS                   | Arch Linux, kernel 7.3.7-arch1-1 on 2026-12-07 (`uname -r`); the 2026-12-05 sweep ran on `7.3.6-arch1-2`                                                                                                                                                                                                                                                                           |
+| Owner                | `office-infr`                                                                                                                                                                                                                                                                                                                                                                      |
+| Last full sweep      | 2026-12-05 at `e723a3e3` (`tune:59ed822e`, `ubatch=256`), with rows marked in the table re-measured at `706a435c` and on 2026-12-07; llama.cpp `d8c5a344f` (`-DGGML_VULKAN=ON`, release), `llama-bench` flags not recorded; and Ternary-Bonsai-1.7B, -4B, -8B and -2.5-27B `Q2_0_g64` at `706a435c` (baseline `dcf4d07a`, `tune:301d1221`), 2026-12-05, against the same llama.cpp |
 
 Every sweep number below is from this device under Mesa ANV 26.3.1
 (`INTEL_OPEN_SOURCE_MESA`, `driver_version=0x6803001`, `INFR_DEV=Vulkan0`, 13th
@@ -13,6 +23,8 @@ claims"). How to reproduce a sweep, and the methodology a comparison has to
 respect, is [`../results.md`](../results.md); the prefill-at-depth analysis is
 [`../vulkan-long-context.md`](../vulkan-long-context.md), and the decode
 analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
+
+## Summary table
 
 **2026-12-05 sweep** (`infr` release base at `e723a3e3`, `tune:59ed822e`,
 `ubatch=256`, with the nine `Qwen3-1.7B` and `gemma-3-1b-it` `pp8`/`pp16` rows
@@ -89,8 +101,79 @@ t/s), and `tg256@16k` (8.88 vs 8.80 t/s) on `Qwen3-0.6B`. Larger Q4_K_M models
 | gemma-3-1b-it | Q4_K_M | turn pg2048,256@8k  |   134 |       130 |    +3% |
 | gemma-3-1b-it | Q4_K_M | turn pg2048,256@16k |   117 |       110 |    +6% |
 
-`§` Re-measured on 2026-12-07 after Slice 14A gave `attn_nc_fa` its own
-`attn_nc_fa.min_head_rows` (`16` here, row
+`§` Re-measured on 2026-12-07 after Slice 14A; the runs are in
+[2026-12-07: `attn_nc_fa.min_head_rows`](#2026-12-07-attn_nc_famin_head_rows).
+
+`†` Re-measured at `706a435c` (`infr bench --dev Vulkan0`, cold `pp8`/`pp16`
+`r=3`, depth `r=1`, f16 KV) after Slice 12 raised both `mmv_mrow.wide_out_f_max`
+and `mmv_mrow.m16_wide_out_f_max` to `65536`
+(`intel-xe-lp-anv-integrated-mrow-wide-out-f`), against the `e723a3e3` sweep's
+`llama.cpp` `d8c5a344f` numbers; the `e723a3e3` baseline values were
+`Qwen3-1.7B` `pp8@d0` `57` (`-32%`), `pp16@d0` `112` (`+5%`), `pp8@8k` `28`
+(`-32%`), `pp16@8k` `55` (`+19%`), and `gemma-3-1b-it` `pp8@d0` `108` (`-1%`),
+`pp16@d0` `220` (`+43%`), `pp8@8k` `61` (`-34%`), `pp16@8k` `123` (`-1%`),
+`pp8@16k` `46` (`-46%`). All unmarked rows are from `e723a3e3`.
+
+Not recorded for the sweep: the spread between rounds.
+
+## What the table says
+
+The `Ternary-Bonsai` figures below read that model's latest full sweep,
+[2026-12-05: Ternary-Bonsai `Q2_0` sweep](#2026-12-05-ternary-bonsai-q2_0-sweep-dcf4d07a--706a435c)
+under "Dated sweeps and A/Bs", not the summary table.
+
+- **Every Qwen3/Gemma3 decode cell, every whole turn, every 8k–32k Qwen3 context
+  load, and now cold `pp8`/`pp16` on `Qwen3-1.7B` and `gemma-3-1b-it` plus
+  `pp16@8k` across all three models beat `llama.cpp` (38W / 0T / 17L)**: all 6/6
+  shallow decode cells (`tg128` +4% to +9%, `tg64@d4096` +3% to +5%) and all 5/5
+  depth decode cells (`tg256@8k` +1% to +4%, `tg256@16k` +1% / +3%) win across
+  `Qwen3-0.6B`, `Qwen3-1.7B`, and `gemma-3-1b-it`; whole turns win across all
+  three models (`pg2048,256@8k` +23% / +14% / +3%, `gemma-3-1b-it` `@16k` +6%);
+  `Qwen3-0.6B` leads `load@8k` (+38%), `load@16k` (+47%), and `load@32k` (+43%);
+  `Qwen3-1.7B` leads `load@8k` (+12%); `gemma-3-1b-it` leads `load@8k` (+2%);
+  and Slice 12 (`wide_out_f_max = m16_wide_out_f_max = 65536`) flipped three
+  more cells into wins (`Qwen3-1.7B` `pp8@d0` `57 → 91.4` vs 84 t/s +8.8%,
+  `gemma-3-1b-it` `pp8@d0` `108 → 139.4` vs 109 t/s +27.9%, `gemma-3-1b-it`
+  `pp16@8k` `123 → 135.7` vs 124 t/s +9.4%) while expanding `pp16@d0`
+  (`Qwen3-1.7B` +47.5%, `gemma-3-1b-it` +74.4%) and `Qwen3-1.7B` `pp16@8k`
+  (+47.2%).
+- **Ternary-Bonsai `Q2_0_g64` decode and `pp8`/`pp16` gaps are closed and
+  prefill jumped +77% to +86%**: Slices 11, 12, and 13 pushed `infr` ahead of
+  `llama.cpp` on **every single re-measured Bonsai decode cell (5/5 across all
+  four models)** — `1.7B` `tg128` `27 → 38.0` vs 35 t/s (+8.6%) and `tg64@d4096`
+  `17 → 21.1` vs 20 t/s (+5.5%), `4B` `tg128` `14 → 16.8` vs 15 t/s (+12.0%),
+  `8B` `tg128` `8 → 9.2` vs 8 t/s (+15.0%), and `2.5-27B` `tg32` `2.17 → 2.5` vs
+  1.84 t/s (+35.9%) — as well as `1.7B` `load@8k` (`143 → 199.3` vs 161 t/s,
+  +23.8%), `1.7B` `pp16@d0` (`93 → 172.7` vs 94 t/s, +83.7%), `1.7B` `pp16@8k`
+  (`51 → 66.5` vs 44 t/s, +51.1%), and `2.5-27B` `pp512` (`14.43 → 26.5` vs
+  25.92 t/s, +2.2%). Prefill single-pass `native_gemm_mmq_wide_q2_0_128x64_lo`
+  closed most of the remaining prefill gap (`1.7B` `pp512` `227 → 402.2` vs 488
+  t/s -17.6%, `4B` `89 → 162.8` vs 182 t/s -10.5%, `8B` `50 → 92.5` vs 109 t/s
+  -15.1%, `2.5-27B` `pp128` `14.46 → 26.9` vs 28.38 t/s -5.2%), and Slice 12
+  eliminated the `pp8` cliff (`1.7B` `pp8@d0` `47 → 99.2` t/s +111.1%, `pp8@8k`
+  `26 → 35.6` t/s +36.9%; `4B` `pp8` `39.0`, `pp16` `71.9` t/s).
+- **Remaining gaps**:
+  - **Two-code `-DACT_LO` `pp512` tax (`gemm.mmq_lo = true`)**: shallow `pp512`
+    trails -33% to -18% on `Q4_K_M` (`Qwen3-0.6B` 930 vs 1,135, `Qwen3-1.7B` 365
+    vs 544, `gemma-3-1b-it` 681 vs 835 t/s) and -17.6% to -10.5% on
+    `Bonsai-1.7B`/`4B`/`8B` because `gemm.mmq_lo = true` runs two int8
+    activation codes per prefill matmul to maintain `gemma-3` Intel ANV accuracy
+    (`B-DP4A-GEMMA3-INT8`).
+  - **Short-turn `pp2`/`pp4@8k` (`attn_partial_mrows`) and residual
+    `pp8@depth`**: `pp2`/`pp4` at depth still trail -49.1% to -24% on Qwen3 and
+    Bonsai (`Qwen3-0.6B` `pp4@8k` 27 vs 45 t/s -41%, `Bonsai-1.7B` `pp4@8k` 22.4
+    vs 44 t/s -49.1%), where lowering `attn_flash.min_rows` to `2` or `4` was
+    verified slower than `attn_partial_mrows`; `pp8@depth` narrowed under Slice
+    12 (`Qwen3-1.7B` `pp8@8k` `-32% → -12.9%`, `gemma-3-1b-it` `pp8@8k`
+    `-34% → -24.5%`, `pp8@16k` `-46% → -40.5%`, `Bonsai-1.7B` `pp8@8k`
+    `-51% → -31.5%`).
+
+## Dated sweeps and A/Bs
+
+### 2026-12-07: `attn_nc_fa.min_head_rows`
+
+Re-measured on 2026-12-07, for the rows marked `§` in the summary table, after
+Slice 14A gave `attn_nc_fa` its own `attn_nc_fa.min_head_rows` (`16` here, row
 `intel-xe-lp-anv-integrated-nc-fa-head-rows`):
 `infr bench --dev Vulkan0 -p 8 -n 0 -d D -r 1`, 3 rounds interleaved with
 `--set kernels.vulkan.tune.attn_nc_fa.min_head_rows=1` (the routing before),
@@ -106,17 +189,10 @@ alternated rounds, `min_head_rows` `1` / `16` / `32`: `pp24@8k` `139.9` /
 `139.8` / `124.1` t/s, `pp28@8k` `162.9` / `162.8` / `135.4`, `pp24@16k` `112.0`
 / `112.1` / `88.1`, `pp28@16k` `130.4` / `130.4` / `93.0`.
 
-`†` Re-measured at `706a435c` (`infr bench --dev Vulkan0`, cold `pp8`/`pp16`
-`r=3`, depth `r=1`, f16 KV) after Slice 12 raised both `mmv_mrow.wide_out_f_max`
-and `mmv_mrow.m16_wide_out_f_max` to `65536`
-(`intel-xe-lp-anv-integrated-mrow-wide-out-f`), against the `e723a3e3` sweep's
-`llama.cpp` `d8c5a344f` numbers; the `e723a3e3` baseline values were
-`Qwen3-1.7B` `pp8@d0` `57` (`-32%`), `pp16@d0` `112` (`+5%`), `pp8@8k` `28`
-(`-32%`), `pp16@8k` `55` (`+19%`), and `gemma-3-1b-it` `pp8@d0` `108` (`-1%`),
-`pp16@d0` `220` (`+43%`), `pp8@8k` `61` (`-34%`), `pp16@8k` `123` (`-1%`),
-`pp8@16k` `46` (`-46%`). All unmarked rows are from `e723a3e3`.
+Not recorded: the `infr` sha of the build behind the `§` rows (the change landed
+as `3f5d49d4`), and their driver version.
 
-### 2026-12-05 Ternary-Bonsai `Q2_0` sweep (`dcf4d07a` → `706a435c`)
+### 2026-12-05: Ternary-Bonsai `Q2_0` sweep (`dcf4d07a` → `706a435c`)
 
 Post-Slices 11/12/13 shipped-default sweep at `706a435c` (adding
 `native_gemm_mmq_wide` `FMT_Q2_0` `128x64` `-DACT_LO`, `mmv_mrow.wide_out_f_max`
@@ -179,79 +255,35 @@ oracle values reported by `infr compare` at `dcf4d07a` (`8B tg128` reported
 `1.10×` at `dcf4d07a`, so `9.2` t/s exceeds `llama.cpp` by more than the
 `+15.0%` calculated against rounded `8`).
 
-## What the table says
+Not recorded: the exact command line, and the spread between rounds.
 
-- **Every Qwen3/Gemma3 decode cell, every whole turn, every 8k–32k Qwen3 context
-  load, and now cold `pp8`/`pp16` on `Qwen3-1.7B` and `gemma-3-1b-it` plus
-  `pp16@8k` across all three models beat `llama.cpp` (38W / 0T / 17L)**: all 6/6
-  shallow decode cells (`tg128` +4% to +9%, `tg64@d4096` +3% to +5%) and all 5/5
-  depth decode cells (`tg256@8k` +1% to +4%, `tg256@16k` +1% / +3%) win across
-  `Qwen3-0.6B`, `Qwen3-1.7B`, and `gemma-3-1b-it`; whole turns win across all
-  three models (`pg2048,256@8k` +23% / +14% / +3%, `gemma-3-1b-it` `@16k` +6%);
-  `Qwen3-0.6B` leads `load@8k` (+38%), `load@16k` (+47%), and `load@32k` (+43%);
-  `Qwen3-1.7B` leads `load@8k` (+12%); `gemma-3-1b-it` leads `load@8k` (+2%);
-  and Slice 12 (`wide_out_f_max = m16_wide_out_f_max = 65536`) flipped three
-  more cells into wins (`Qwen3-1.7B` `pp8@d0` `57 → 91.4` vs 84 t/s +8.8%,
-  `gemma-3-1b-it` `pp8@d0` `108 → 139.4` vs 109 t/s +27.9%, `gemma-3-1b-it`
-  `pp16@8k` `123 → 135.7` vs 124 t/s +9.4%) while expanding `pp16@d0`
-  (`Qwen3-1.7B` +47.5%, `gemma-3-1b-it` +74.4%) and `Qwen3-1.7B` `pp16@8k`
-  (+47.2%).
-- **Ternary-Bonsai `Q2_0_g64` decode and `pp8`/`pp16` gaps are closed and
-  prefill jumped +77% to +86%**: Slices 11, 12, and 13 pushed `infr` ahead of
-  `llama.cpp` on **every single re-measured Bonsai decode cell (5/5 across all
-  four models)** — `1.7B` `tg128` `27 → 38.0` vs 35 t/s (+8.6%) and `tg64@d4096`
-  `17 → 21.1` vs 20 t/s (+5.5%), `4B` `tg128` `14 → 16.8` vs 15 t/s (+12.0%),
-  `8B` `tg128` `8 → 9.2` vs 8 t/s (+15.0%), and `2.5-27B` `tg32` `2.17 → 2.5` vs
-  1.84 t/s (+35.9%) — as well as `1.7B` `load@8k` (`143 → 199.3` vs 161 t/s,
-  +23.8%), `1.7B` `pp16@d0` (`93 → 172.7` vs 94 t/s, +83.7%), `1.7B` `pp16@8k`
-  (`51 → 66.5` vs 44 t/s, +51.1%), and `2.5-27B` `pp512` (`14.43 → 26.5` vs
-  25.92 t/s, +2.2%). Prefill single-pass `native_gemm_mmq_wide_q2_0_128x64_lo`
-  closed most of the remaining prefill gap (`1.7B` `pp512` `227 → 402.2` vs 488
-  t/s -17.6%, `4B` `89 → 162.8` vs 182 t/s -10.5%, `8B` `50 → 92.5` vs 109 t/s
-  -15.1%, `2.5-27B` `pp128` `14.46 → 26.9` vs 28.38 t/s -5.2%), and Slice 12
-  eliminated the `pp8` cliff (`1.7B` `pp8@d0` `47 → 99.2` t/s +111.1%, `pp8@8k`
-  `26 → 35.6` t/s +36.9%; `4B` `pp8` `39.0`, `pp16` `71.9` t/s).
-- **Remaining gaps**:
-  - **Two-code `-DACT_LO` `pp512` tax (`gemm.mmq_lo = true`)**: shallow `pp512`
-    trails -33% to -18% on `Q4_K_M` (`Qwen3-0.6B` 930 vs 1,135, `Qwen3-1.7B` 365
-    vs 544, `gemma-3-1b-it` 681 vs 835 t/s) and -17.6% to -10.5% on
-    `Bonsai-1.7B`/`4B`/`8B` because `gemm.mmq_lo = true` runs two int8
-    activation codes per prefill matmul to maintain `gemma-3` Intel ANV accuracy
-    (`B-DP4A-GEMMA3-INT8`).
-  - **Short-turn `pp2`/`pp4@8k` (`attn_partial_mrows`) and residual
-    `pp8@depth`**: `pp2`/`pp4` at depth still trail -49.1% to -24% on Qwen3 and
-    Bonsai (`Qwen3-0.6B` `pp4@8k` 27 vs 45 t/s -41%, `Bonsai-1.7B` `pp4@8k` 22.4
-    vs 44 t/s -49.1%), where lowering `attn_flash.min_rows` to `2` or `4` was
-    verified slower than `attn_partial_mrows`; `pp8@depth` narrowed under Slice
-    12 (`Qwen3-1.7B` `pp8@8k` `-32% → -12.9%`, `gemma-3-1b-it` `pp8@8k`
-    `-34% → -24.5%`, `pp8@16k` `-46% → -40.5%`, `Bonsai-1.7B` `pp8@8k`
-    `-51% → -31.5%`).
-
-## Post-sweep A/Bs (2026-12-05)
-
-### `native_gemm_mmq_wide` `FMT_Q2_0` (`gemm.mmq_wide=off` vs `128x64`)
+### 2026-12-05: `mmv_mw.q2_warp` (`off` vs `nr2`)
 
 Measured 2026-12-05 on Mesa ANV 26.3.1 (`INFR_DEV=Vulkan0`, `--config` empty
-file, f16 KV, `gemm.mmq_lo = true`, 3-round ABBAAB under `agent-lock perf`)
-comparing `gemm.mmq_wide=off` (two-pass 64×64 `native_gemm_mmq_q2_0` +
-`add_scaled`) against `128x64` (single-pass fused
-`native_gemm_mmq_wide_q2_0_128x64_lo`, active by default via
-`intel-xe-lp-anv-integrated-gemm-mmq-wide`). Parity verified by
-`mmq_wide_matches_mmq_and_decomposition_across_all_20_builds` on `Vulkan0`
-(including under `VK_LAYER_KHRONOS_validation`, 0 errors; 100% bitwise identical
-to 64×64 `native_gemm_mmq_q2_0` on plain builds; `<= 8.57e-8` relative error
-against host f64 decomposition on `-DACT_LO`).
+file, f16 KV, 3-round ABBAAB under `agent-lock perf`) at `706a435c` comparing
+`mmv_mw.q2_warp=off` (on top of branchless `NW`/`NW2` + `ARM_NO_MIN`
+`native_mmv_mrow`) against `nr2` (`native_mmv_q2_warp.comp` 1-warp `Q2_0` `dp4a`
+decode GEMV, active by default via `intel-xe-lp-anv-integrated-mmv-q2-warp`).
+Parity verified by `mmv_q2_warp_and_mrow_parity` on `Vulkan0` (including under
+`VK_LAYER_KHRONOS_validation`, 0 errors; `0.00e0`–`4.85e-8` vs host f64, 100%
+decode/verify bit-exact) with identical greedy generation across 5 prompts on
+`Ternary-Bonsai-1.7B-Q2_0_g64.gguf`.
 
-| Model                  | Quant    | Shape           | `off` (mean, t/s) | `128x64` (mean, t/s) |   diff | Rounds (`off` → `128x64`)                       |
-| ---------------------- | -------- | --------------- | ----------------: | -------------------: | -----: | ----------------------------------------------- |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp512 (`r=3`)   |            226.66 |               407.12 | +79.6% | `226.66/226.55/226.76` → `407.49/406.75/407.12` |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | load@8k (`r=1`) |            143.34 |               199.21 | +39.0% | `143.34/143.30/143.38` → `199.17/199.20/199.27` |
-| Ternary-Bonsai-4B      | Q2_0_g64 | pp512 (`r=2`)   |             89.03 |               162.79 | +82.9% | `89.11/89.01/88.97` → `162.73/162.93/162.72`    |
-| Ternary-Bonsai-8B      | Q2_0_g64 | pp512 (`r=1`)   |             49.77 |                91.38 | +83.6% | `49.75/49.80/49.75` → `91.72/91.15/91.28`       |
-| Ternary-Bonsai-2.5-27B | Q2_0_g64 | pp128 (`r=1`)   |             14.43 |                26.79 | +85.7% | `14.43/14.44/14.42` → `26.73/26.80/26.84`       |
-| Ternary-Bonsai-2.5-27B | Q2_0_g64 | pp512 (`r=1`)   |             14.42 |                26.28 | +82.3% | `14.42/14.42/14.41` → `26.32/26.26/26.27`       |
+| Model                  | Quant    | Shape           | `off` (mean, t/s) | `nr2` (mean, t/s) |   diff | Rounds (`off` → `nr2`)              |
+| ---------------------- | -------- | --------------- | ----------------: | ----------------: | -----: | ----------------------------------- |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | tg128 (`r=3`)   |             29.77 |             36.30 | +21.9% | `29.9/29.7/29.7` → `36.4/36.3/36.2` |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | tg64@4k (`r=1`) |             18.07 |             20.57 | +13.8% | `17.9/18.1/18.2` → `20.3/20.6/20.8` |
+| Ternary-Bonsai-4B      | Q2_0_g64 | tg128 (`r=2`)   |             14.90 |             16.77 | +12.5% | `14.9/14.9/14.9` → `16.8/16.8/16.7` |
+| Ternary-Bonsai-8B      | Q2_0_g64 | tg128 (`r=1`)   |              8.80 |              9.30 |  +5.7% | `8.8/8.8/8.8` → `9.3/9.3/9.3`       |
+| Ternary-Bonsai-2.5-27B | Q2_0_g64 | tg32 (`r=1`)    |              2.40 |              2.50 |  +4.2% | `2.4/2.4/2.4` → `2.5/2.5/2.5`       |
 
-### `mmv_mrow.wide_out_f_max` & `mmv_mrow.m16_wide_out_f_max` (`8192` vs `65536`)
+Command (the `intel-xe-lp-anv-integrated-mmv-q2-warp` row's `command` in
+`crates/infr-vulkan/src/tuning/table.toml`):
+`infr --config <empty> bench --dev Vulkan0 <model> -p 0 -n N [-d D] -r R --set kernels.vulkan.tune.mmv_mw.q2_warp=off|nr2`
+(3 alternated rounds, round 2 flipped, under `agent-lock perf`, f16 KV, default
+`llama-bench` workload).
+
+### 2026-12-05: `mmv_mrow.wide_out_f_max` & `mmv_mrow.m16_wide_out_f_max` (`8192` vs `65536`)
 
 Measured 2026-12-05 on Mesa ANV 26.3.1 (`INFR_DEV=Vulkan0`, `--config` empty
 file, f16 KV, 3-round ABBAAB under `agent-lock perf`) raising the multi-row GEMV
@@ -290,25 +322,39 @@ because all projections are `<= 6144`).
 | gemma-3-1b-it       | Q4_K_M   | pp16@8k (`r=1`) |             122.75 |              136.02 |  +10.8% | `122.53/122.66/123.05` → `136.13/135.91/136.01` |
 | gemma-3-1b-it       | Q4_K_M   | pp8@16k (`r=1`) |              45.95 |               50.50 |   +9.9% | `46.02/45.86/45.96` → `50.48/50.53/50.48`       |
 
-### `mmv_mw.q2_warp` (`off` vs `nr2`)
+Command and build (the `intel-xe-lp-anv-integrated-mrow-wide-out-f` row's
+`command`, since removed from `crates/infr-vulkan/src/tuning/table.toml`; read
+with `git show 060d2ed5:crates/infr-vulkan/src/tuning/table.toml`):
+`infr --config <empty> bench --dev Vulkan0 <model> -p P -n 0 [-d D] -r R --set kernels.vulkan.tune.mmv_mrow.wide_out_f_max=8192|65536`
+(3 alternated ABBAAB rounds under `agent-lock perf`, f16 KV, default
+`llama-bench` workload), on the pre-split prototype of `59698205`, where
+`mmv_mrow.wide_out_f_max` gated both bands. The prototype's own sha is not
+recorded.
+
+### 2026-12-05: `native_gemm_mmq_wide` `FMT_Q2_0` (`gemm.mmq_wide=off` vs `128x64`)
 
 Measured 2026-12-05 on Mesa ANV 26.3.1 (`INFR_DEV=Vulkan0`, `--config` empty
-file, f16 KV, 3-round ABBAAB under `agent-lock perf`) at `706a435c` comparing
-`mmv_mw.q2_warp=off` (on top of branchless `NW`/`NW2` + `ARM_NO_MIN`
-`native_mmv_mrow`) against `nr2` (`native_mmv_q2_warp.comp` 1-warp `Q2_0` `dp4a`
-decode GEMV, active by default via `intel-xe-lp-anv-integrated-mmv-q2-warp`).
-Parity verified by `mmv_q2_warp_and_mrow_parity` on `Vulkan0` (including under
-`VK_LAYER_KHRONOS_validation`, 0 errors; `0.00e0`–`4.85e-8` vs host f64, 100%
-decode/verify bit-exact) with identical greedy generation across 5 prompts on
-`Ternary-Bonsai-1.7B-Q2_0_g64.gguf`.
+file, f16 KV, `gemm.mmq_lo = true`, 3-round ABBAAB under `agent-lock perf`)
+comparing `gemm.mmq_wide=off` (two-pass 64×64 `native_gemm_mmq_q2_0` +
+`add_scaled`) against `128x64` (single-pass fused
+`native_gemm_mmq_wide_q2_0_128x64_lo`, active by default via
+`intel-xe-lp-anv-integrated-gemm-mmq-wide`). Parity verified by
+`mmq_wide_matches_mmq_and_decomposition_across_all_20_builds` on `Vulkan0`
+(including under `VK_LAYER_KHRONOS_validation`, 0 errors; 100% bitwise identical
+to 64×64 `native_gemm_mmq_q2_0` on plain builds; `<= 8.57e-8` relative error
+against host f64 decomposition on `-DACT_LO`).
 
-| Model                  | Quant    | Shape           | `off` (mean, t/s) | `nr2` (mean, t/s) |   diff | Rounds (`off` → `nr2`)              |
-| ---------------------- | -------- | --------------- | ----------------: | ----------------: | -----: | ----------------------------------- |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | tg128 (`r=3`)   |             29.77 |             36.30 | +21.9% | `29.9/29.7/29.7` → `36.4/36.3/36.2` |
-| Ternary-Bonsai-1.7B    | Q2_0_g64 | tg64@4k (`r=1`) |             18.07 |             20.57 | +13.8% | `17.9/18.1/18.2` → `20.3/20.6/20.8` |
-| Ternary-Bonsai-4B      | Q2_0_g64 | tg128 (`r=2`)   |             14.90 |             16.77 | +12.5% | `14.9/14.9/14.9` → `16.8/16.8/16.7` |
-| Ternary-Bonsai-8B      | Q2_0_g64 | tg128 (`r=1`)   |              8.80 |              9.30 |  +5.7% | `8.8/8.8/8.8` → `9.3/9.3/9.3`       |
-| Ternary-Bonsai-2.5-27B | Q2_0_g64 | tg32 (`r=1`)    |              2.40 |              2.50 |  +4.2% | `2.4/2.4/2.4` → `2.5/2.5/2.5`       |
+| Model                  | Quant    | Shape           | `off` (mean, t/s) | `128x64` (mean, t/s) |   diff | Rounds (`off` → `128x64`)                       |
+| ---------------------- | -------- | --------------- | ----------------: | -------------------: | -----: | ----------------------------------------------- |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | pp512 (`r=3`)   |            226.66 |               407.12 | +79.6% | `226.66/226.55/226.76` → `407.49/406.75/407.12` |
+| Ternary-Bonsai-1.7B    | Q2_0_g64 | load@8k (`r=1`) |            143.34 |               199.21 | +39.0% | `143.34/143.30/143.38` → `199.17/199.20/199.27` |
+| Ternary-Bonsai-4B      | Q2_0_g64 | pp512 (`r=2`)   |             89.03 |               162.79 | +82.9% | `89.11/89.01/88.97` → `162.73/162.93/162.72`    |
+| Ternary-Bonsai-8B      | Q2_0_g64 | pp512 (`r=1`)   |             49.77 |                91.38 | +83.6% | `49.75/49.80/49.75` → `91.72/91.15/91.28`       |
+| Ternary-Bonsai-2.5-27B | Q2_0_g64 | pp128 (`r=1`)   |             14.43 |                26.79 | +85.7% | `14.43/14.44/14.42` → `26.73/26.80/26.84`       |
+| Ternary-Bonsai-2.5-27B | Q2_0_g64 | pp512 (`r=1`)   |             14.42 |                26.28 | +82.3% | `14.42/14.42/14.41` → `26.32/26.26/26.27`       |
+
+The A/B is `59698205`'s: its commit message carries these figures. Not recorded:
+the exact command line.
 
 ## Earlier point measurements
 

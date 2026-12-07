@@ -174,6 +174,86 @@ under "Dated sweeps and A/Bs", not the summary table.
 
 ## Dated sweeps and A/Bs
 
+### 2026-12-07: math microbenchmarks (`63bc16f1`)
+
+Release build of `63bc16f1` (`main`), 3 runs per benchmark, interleaved Xe1 GPU,
+MX550 GPU, CPU per round, all in one script under `gatr perf` that started at a
+1-minute load of 0.12 and ended at 3.76, which was not explained: nothing else
+was recorded running. In run 1 the Xe1 GPU run and the CPU run rebuilt their
+crates inside the lock before timing, since the binaries built beforehand had
+different feature unification; the MX550 run reused the Xe1 run's build, and
+runs 2 and 3 rebuilt nothing.
+
+`math.glsl` against the GLSL built-ins (plan 24) on the Xe1: Intel(R) Graphics
+(RPL-U), Mesa ANV 26.3.1,
+`INFR_DEV=Vulkan0 cargo nextest run -p infr-vulkan --release --locked --run-ignored all --no-capture -E 'test(=ops::math_glsl_bench::tests::measure_math_glsl_against_the_builtins)'`.
+With the test's default size (524288 elements, 1024 chained calls per dispatch,
+9 timed reps per arm after one warm-up each, arms alternated), every figure
+device time from GPU timestamps, and its check "all 17 chains match the host at
+one call per element" passing in every run. Each figure is the median of its
+run. As the test prints, `math_two_prod` and `math_two_sum` also add their two
+halves, which the plain baseline does not (the fma baseline does), and every
+chain but `exp2` pays the same operand re-derivation in both arms, so those
+ratios understate the difference; the `exp2` ratio is not comparable to the
+others.
+
+| Function          | Built-in            | `math_*` ns/call (runs 1/2/3) | Built-in ns/call (runs 1/2/3) | Ratio (runs 1/2/3)       |
+| ----------------- | ------------------- | ----------------------------- | ----------------------------- | ------------------------ |
+| `math_div`        | `a / b`             | 0.12350 / 0.12352 / 0.12349   | 0.00929 / 0.00927 / 0.00934   | 13.29x / 13.32x / 13.22x |
+| `math_sqrt`       | `sqrt`              | 0.11161 / 0.11159 / 0.11162   | 0.00766 / 0.00764 / 0.00766   | 14.58x / 14.60x / 14.58x |
+| `math_rsqrt`      | `inversesqrt`       | 0.20138 / 0.20140 / 0.20140   | 0.00819 / 0.00815 / 0.00815   | 24.58x / 24.70x / 24.71x |
+| `math_round`      | `round`             | 0.02531 / 0.02529 / 0.02526   | 0.00887 / 0.00883 / 0.00878   | 2.85x / 2.87x / 2.88x    |
+| `math_round_even` | `roundEven`         | 0.02171 / 0.02167 / 0.02170   | 0.00882 / 0.00882 / 0.00883   | 2.46x / 2.46x / 2.46x    |
+| `math_exp2`       | `exp2`              | 0.04432 / 0.04452 / 0.04452   | 0.00785 / 0.00772 / 0.00773   | 5.65x / 5.77x / 5.76x    |
+| `math_two_prod`   | `a * b`             | 0.02581 / 0.02577 / 0.02581   | 0.00895 / 0.00894 / 0.00902   | 2.88x / 2.88x / 2.86x    |
+| `math_two_prod`   | `a * b + fma error` | 0.02579 / 0.02580 / 0.02576   | 0.00901 / 0.00892 / 0.00903   | 2.86x / 2.89x / 2.85x    |
+| `math_two_sum`    | `a + b`             | 0.01628 / 0.01624 / 0.01617   | 0.00983 / 0.00981 / 0.00985   | 1.66x / 1.65x / 1.64x    |
+
+The MX550's table is on
+[its page](mx550.md#2026-12-07-math-microbenchmarks-63bc16f1).
+
+`infr_core::math` against std ([docs/math.md](../../math.md)) on this machine's
+CPU, an i7-1355U (2 P-cores, 8 E-cores, one thread, not pinned), Linux 7.3.7,
+compiled-in features `sse4.2 avx avx2 fma`, slice tiers `baseline` and `avx2`,
+`cargo nextest run -p infr-core --release --locked --run-ignored all --no-capture -E 'test(=measure_math_against_std)'`,
+with the test's default size (65536 inputs per case, 15 timed reps per arm after
+one warm-up each, arms alternated), the check "all 29 cases agree with their
+baselines" passing in every run. Each figure is the median ns per call (per
+element for a slice function) of its run. Run 1 came straight after a rebuild
+inside the lock and is slower in both arms; its ratios agree with runs 2 and 3:
+
+| Case                                            | `infr_core::math` ns (runs 1/2/3) | Baseline ns (runs 1/2/3) | Ratio (runs 1/2/3) |
+| ----------------------------------------------- | --------------------------------- | ------------------------ | ------------------ |
+| exp (softmax, -20..0)                           | 4.08 / 3.60 / 3.60                | 2.44 / 2.15 / 2.15       | 1.67 / 1.68 / 1.67 |
+| ln (1e-6..4)                                    | 8.34 / 7.55 / 7.52                | 2.31 / 2.05 / 2.05       | 3.61 / 3.68 / 3.67 |
+| ln_1p (-0.9..4)                                 | 22.04 / 20.56 / 20.04             | 3.62 / 3.31 / 3.27       | 6.09 / 6.21 / 6.12 |
+| tanh (-6..6)                                    | 6.71 / 5.85 / 6.04                | 4.48 / 3.87 / 4.02       | 1.50 / 1.51 / 1.50 |
+| sin (RoPE angles)                               | 12.59 / 11.22 / 11.19             | 3.43 / 3.01 / 3.02       | 3.67 / 3.72 / 3.71 |
+| cos (RoPE angles)                               | 12.58 / 11.19 / 11.25             | 3.80 / 3.34 / 3.40       | 3.31 / 3.35 / 3.31 |
+| sin_cos (RoPE angles; two calls)                | 11.99 / 10.92 / 10.73             | 6.17 / 5.63 / 5.52       | 1.94 / 1.94 / 1.95 |
+| powf (RoPE theta^e)                             | 30.02 / 27.10 / 27.38             | 4.75 / 4.25 / 4.32       | 6.32 / 6.38 / 6.34 |
+| powf (0.01..100 ^ -8..8)                        | 33.25 / 30.23 / 30.22             | 4.82 / 4.38 / 4.38       | 6.90 / 6.90 / 6.90 |
+| sigmoid (-6..6)                                 | 5.53 / 5.01 / 4.81                | 2.38 / 2.17 / 2.11       | 2.32 / 2.31 / 2.28 |
+| silu (-6..6)                                    | 5.78 / 5.26 / 5.39                | 2.42 / 2.33 / 2.33       | 2.39 / 2.26 / 2.31 |
+| gelu_tanh (-6..6)                               | 9.70 / 8.65 / 8.71                | 5.81 / 5.17 / 5.17       | 1.67 / 1.67 / 1.68 |
+| softplus (-20..20)                              | 16.45 / 14.95 / 15.02             | 6.23 / 5.69 / 5.76       | 2.64 / 2.63 / 2.61 |
+| rope_sin_cos (pos, freq, divisor; two calls)    | 7.04 / 6.40 / 6.39                | 4.05 / 3.67 / 3.64       | 1.74 / 1.74 / 1.76 |
+| rope_freqs (theta, rope_dim 128; per row of 64) | 1945.71 / 1764.60 / 1755.82       | 328.02 / 301.49 / 300.91 | 5.93 / 5.85 / 5.83 |
+| exp_slice (-20..0) [baseline]                   | 1.23 / 1.13 / 1.11                | 2.00 / 1.83 / 1.79       | 0.61 / 0.61 / 0.62 |
+| exp_slice_to (-20..0) [baseline]                | 1.38 / 1.11 / 1.20                | 2.28 / 1.86 / 2.00       | 0.61 / 0.60 / 0.60 |
+| exp_sub_slice (-10..10, m = 3) [baseline]       | 1.48 / 1.23 / 1.23                | 2.44 / 2.12 / 2.01       | 0.61 / 0.58 / 0.62 |
+| tanh_slice (-6..6) [baseline]                   | 1.93 / 1.73 / 1.69                | 4.38 / 3.93 / 3.86       | 0.44 / 0.44 / 0.44 |
+| sigmoid_slice (-6..6) [baseline]                | 1.43 / 1.30 / 1.30                | 2.12 / 1.92 / 1.83       | 0.67 / 0.68 / 0.71 |
+| silu_slice (-6..6) [baseline]                   | 1.52 / 1.37 / 1.37                | 2.25 / 1.88 / 1.92       | 0.68 / 0.73 / 0.72 |
+| gelu_tanh_slice (-6..6) [baseline]              | 2.28 / 1.96 / 2.05                | 6.15 / 5.29 / 5.44       | 0.37 / 0.37 / 0.38 |
+| exp_slice (-20..0) [avx2]                       | 1.12 / 1.04 / 1.04                | 1.90 / 1.71 / 1.75       | 0.59 / 0.61 / 0.60 |
+| exp_slice_to (-20..0) [avx2]                    | 1.21 / 1.09 / 1.16                | 2.03 / 1.84 / 1.98       | 0.60 / 0.59 / 0.58 |
+| exp_sub_slice (-10..10, m = 3) [avx2]           | 1.38 / 1.14 / 1.22                | 2.35 / 1.96 / 2.05       | 0.59 / 0.58 / 0.59 |
+| tanh_slice (-6..6) [avx2]                       | 2.02 / 1.78 / 1.78                | 4.27 / 3.84 / 3.84       | 0.47 / 0.46 / 0.46 |
+| sigmoid_slice (-6..6) [avx2]                    | 1.48 / 1.33 / 1.31                | 2.07 / 1.83 / 1.83       | 0.72 / 0.73 / 0.72 |
+| silu_slice (-6..6) [avx2]                       | 1.44 / 1.30 / 1.27                | 2.18 / 1.89 / 1.83       | 0.66 / 0.69 / 0.69 |
+| gelu_tanh_slice (-6..6) [avx2]                  | 2.22 / 1.96 / 1.99                | 5.85 / 5.20 / 5.26       | 0.38 / 0.38 / 0.38 |
+
 ### 2026-12-07: `attn_nc_fa.min_head_rows`
 
 Re-measured on 2026-12-07, for the rows marked `§` in the summary table, after
@@ -201,25 +281,23 @@ earlier name (`attn_flash.min_head_rows`, on the `wip` build `1aa072d6`, which
 is on no branch or tag, so no clone has it) with `pp8@d16384` figures within a
 few tenths of these, so which run produced which record is not known.
 
-The re-run that settles the figures, started at a 1-minute load of 0.20 (0.05 at
-its end), Mesa ANV 26.3.1, `infr tune show --dev Vulkan0` showing the `16` row.
-The binary's exact build is not recorded: a release build from between
-`4e0a17e2` and `35a96771`, whose later commits change no attention code.
+The re-run that settles the figures: a release build of `63bc16f1` (`main`),
+Mesa ANV 26.3.1, `infr tune show --dev Vulkan0` showing the `16` row,
 `infr bench gemma-3-1b-it-Q4_K_M.gguf --dev Vulkan0 -p 8 -n 0 -d D -r 3` with
 `--set kernels.vulkan.tune.attn_nc_fa.min_head_rows=1` or `=16`, 3 rounds per
-cell in the order 1,16 / 16,1 / 1,16, the whole script under `agent-lock perf`.
-Each figure is one process's mean of 3 reps (spread 0.0% to 0.5%), every run at
-`ubatch 256`:
+cell in the order 1,16 / 16,1 / 1,16, the whole script under `gatr perf`. It
+started at a 1-minute load of 0.88 (the 5-minute average still 13.8, decaying
+from a release build) and ended at 0.12. Each figure is one process's mean of 3
+reps (spread 0.0% to 0.7%), every run at `ubatch 256`:
 
 | Cell         | `16` t/s (3 rounds) | Mean | `1` t/s (3 rounds) | Mean | `16` / `1` |
 | ------------ | ------------------- | ---: | ------------------ | ---: | ---------: |
-| `pp8@d8192`  | 94.2, 94.5, 94.8    | 94.5 | 69.7, 69.7, 69.7   | 69.7 |     +35.6% |
-| `pp8@d16384` | 71.3, 71.2, 71.2    | 71.2 | 50.6, 50.5, 50.6   | 50.6 |     +40.9% |
+| `pp8@d8192`  | 95.0, 95.0, 95.0    | 95.0 | 69.8, 69.7, 69.8   | 69.8 |     +36.2% |
+| `pp8@d16384` | 71.2, 71.1, 70.9    | 71.1 | 50.6, 50.5, 50.6   | 50.6 |     +40.5% |
 
-Both earlier records agree with it to within 1% per cell (their ratios: page
-+35.8% / +39.9%, tuning row +40.0% at 16k), so the `16` row's evidence holds on
-the current code. It is owed a re-run on a clean build of `main`
-(B-UNDATED-BINARY-RERUNS in `docs/backlog.md`).
+It agrees with the run it replaces, taken on an undated binary (+35.6% /
++40.9%), and with the earlier records (page +35.8% / +39.9%, tuning row +40.0%
+at 16k) to within 1% per cell, so the `16` row holds on `main`.
 
 ### 2026-12-05: Ternary-Bonsai `Q2_0` sweep (`dcf4d07a` → `706a435c`)
 

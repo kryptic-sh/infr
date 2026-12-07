@@ -16517,17 +16517,6 @@ A file without a digest is now downloaded only from the host it was asked of
   truncated blob is reused as complete. B149 records the copy-counts-by-size
   case, not this one.
 
-### B-UNDATED-BINARY-RERUNS — two checks were taken with an undated binary (2026-12-07)
-
-The MX550 `attn_nc_fa.min_head_rows` re-run and the Xe1 head-rows re-measure
-(both in their device pages' `2026-12-07: attn_nc_fa.min_head_rows` entries) ran
-on a release binary whose exact build is not recorded: built between `4e0a17e2`
-and `35a96771` (the MX550 page adds that it was most likely an uncommitted draft
-of the `prof.vram` breakdown on `4e0a17e2`). They were taken while that machine
-was not building (a build had been stopped for low memory). Re-run both on a
-clean build of `main`, with the same commands and order, and replace their
-figures and this entry. Owner: `office-infr`.
-
 ### Coverage of this review
 
 - **Driver gates** (`crates/infr-vulkan`): vendor, driver and device-id gates,

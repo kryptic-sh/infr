@@ -10689,6 +10689,10 @@ checkout (`models/ggml-vocab-*.gguf.inp/.out`): gemma-4 46/46 rows, llama-bpe
   declares as eos / eot / eom always count. With no token-type array the set is
   the old three names. llama.cpp's FIM pad / rep / sep ids are not in infr's
   set. Not checked against vocabs outside the fixtures (gpt-oss, Kimi, MiniMax).
+- **The GPT-4o regex family keeps HF's exact case classes** (decided 2026-12-07,
+  B-TOK-GPT4O-CASE): llama.cpp's ASCII approximation does not split a lowercase
+  letter followed by a non-ASCII uppercase one (`"getÄnderung"`), HF and infr
+  do.
 - **Pre-types with a regex infr does not have** (tekken, minicpm5, youtu,
   falcon, starcoder, refact, command-r and any unknown name) still get the GPT-2
   regex, now with a warning; llama.cpp throws on an unknown one. Erroring was
@@ -17493,5 +17497,171 @@ if B125 stays open, they say so.
   calls ties unspecified: the tie-break `B-DECISIONS-2026-11-25` item 6 required
   of `sample_topk` was not carried over to Metal (it runs only for vocabularies
   of 8192 or fewer).
+
+Verified by reading each site.
+
+## Tokenization review 2026-12-07
+
+A read-only pass over tokenization: `crates/infr-llama/src/tokenizer.rs`
+(building the tokenizer from GGUF metadata, `register_token_types`,
+`SpecialStrip`, `build_spm_tokenizer`, the pre-tokenizer per
+`tokenizer.ggml.pre`), `crates/infr-gguf/src/hf/tokenizer.rs`, and how chat,
+completions and the REPL encode and decode, compared with
+`ref/llama.cpp/src/llama-vocab.cpp` and `unicode.cpp` at `d8c5a344f`
+(2026-12-04) and the HF tokenizers source. B88, B104, B112 and B166 covered
+parts before. `tokenizer.rs` changed with B104's own slice (`ef428f58`,
+`0173717d`) and again on 2026-11-16 (`2c41814f`, `f2531c4a`); the logprob and
+`/v1/completions` code in `chat/mod.rs` (`token_bytes`, `byte_level_bytes`,
+`with_bos`) landed after every earlier tokenizer entry and had not been
+reviewed, and `hf/tokenizer.rs` gained the HF-directory path; upstream added the
+`glm5`, `inkling2`, `domyn-edge` and `qwen4` pre-types and
+`tokenizer.ggml.metaspace.prepend_scheme`. Findings were confirmed by reading
+the code around each site; the logprob count was read twice, independently, from
+the cached Gemma 3 1B GGUF's metadata with a stdlib script. Nothing was built or
+run.
+
+**Checked and sound (by reading):** every pre-type infr maps exists upstream,
+and the QWEN2, LLAMA3, QWEN35 and DeepSeek regexes match llama.cpp's behaviour;
+`ignore_merges` matches per name except as below; WPM, UGM, RWKV and plamo are
+refused, not guessed; BPE's prefix space and NFC handling match llama.cpp (both
+differ from HF on decomposed input); the SPM prefix after specials and
+user-defined tokens, empty stretches, and Phi-3 / jina `lstrip`/`rstrip` match;
+special-token parsing is on in chat, completions, the REPL and token counting
+alike (B88 records the policy); byte fallback and the streaming window across
+split characters are right; UNKNOWN and CONTROL tokens are hidden on decode as
+llama.cpp's `token_to_piece` does; NaN scores, merges naming an unknown token
+and encode errors are handled without a panic; BPE merging is not quadratic.
+B166's opening line, that nothing reads `add_bos_token`, is stale:
+`OaiRenderer::with_bos` reads it for `/v1/completions`.
+
+**Not read:** `infr-chat` template rendering, `hf/tests.rs`, llama.cpp's SPM
+session internals (score tie-breaks), and `tokenizer_st_partition`'s match order
+against HF's leftmost-longest.
+
+### B-TOK-LOGPROB-SPM-BYTES — logprob bytes are wrong for many SPM tokens (2026-12-07)
+
+`OaiRenderer::token_bytes` in `infr-llama/src/chat/mod.rs` maps a token back
+through `byte_level_bytes` whenever all its characters belong to the GPT-2 byte
+alphabet, whatever the vocabulary type. For an SPM vocabulary that misreads
+ordinary pieces: Gemma 3's `ón` (id 1284; also `ión`, `ção`) comes out as bytes
+`F3 6E`, shown as `"�n"`, instead of `C3 B3 6E`. Of its 262,144 tokens, 3616
+(all normal type) consist only of byte-alphabet characters and contain a
+non-ASCII one, and are misread (2739 with only Latin-1 characters, the rest with
+the remapped U+0100 to U+0143 range, such as `ın`); plain-ASCII tokens map to
+themselves and come out right. The output bytes were worked out by hand, not
+run. Fix: choose the mapping by the tokenizer's decoder (ByteLevel against
+Replace / ByteFallback), not by the token's characters; test with Gemma 3's `ón`
+(`logprob_token_bytes_map_the_byte_level_alphabet` only covers `▁hello` and CJK
+text).
+
+### B-TOK-PIXTRAL-PRE — `pixtral` gets the Llama 3 regex instead of Tekken's (2026-12-07)
+
+`tokenizer_from_metadata` in `tokenizer.rs` lists `pixtral` among llama.cpp's
+`LLAMA3` names, so it gets `LLAMA3_PRE_RE` with no warning, and the comment
+above the list calls it one. llama.cpp maps `tekken` and `pixtral` to
+`LLAMA_VOCAB_PRE_TYPE_TEKKEN` (split on case, digits one at a time, with
+`ignore_merges`). For `"12345 HelloWorld"` infr's pre-tokens are
+`123|45| HelloWorld`, llama.cpp's `1|2|3|4|5| Hello|World`. Whether a real
+Tekken vocabulary gives different ids is not checked: it may hide much of this,
+since its training never formed tokens across those boundaries. Fix: add the
+TEKKEN regex for both names, with `ignore_merges` (B104 records `tekken` as
+unmapped today), using HF's original regex, which carries the same Lu/Ll
+question as B-TOK-GPT4O-CASE. Moving `pixtral` out of the Llama 3 group alone is
+not a fix: it would lose the `ignore_merges` it has today and take the GPT-2
+regex instead. Verified by reading both sides.
+
+### B-TOK-GLM4-IGNORE-MERGES — `glm4` keeps its merges where llama.cpp ignores them (2026-12-07)
+
+`tokenizer.rs` groups `glm4` with `dbrx`, `smaug-bpe` and `chatglm-bpe` (the
+Llama 3 regex, merges kept), and `ignore_merges_follows_the_llama3_pre_types`
+pins it. llama.cpp maps `glm4` and `glm5` to `CHATGLM4` with
+`ignore_merges = true`; only `chatglm-bpe` keeps its merges. With that test's
+own vocabulary (`a b c ab abc`, merge `a b`), `"abc"` encodes as `[3, 2]` in
+infr and `[4]` in llama.cpp. `glm5` is not mapped at all and falls back to the
+GPT-2 regex with a warning. The effect on a real GLM vocabulary is not checked.
+Fix: `glm4` and `glm5` take the Llama 3 regex with `ignore_merges`; the test and
+the arm's comment (`DBRX`, `SMAUG` and `CHATGLM4` keep the merges) change with
+them.
+
+### B-TOK-PRE-ALIASES — new upstream pre-type names fall back to GPT-2 (2026-12-07)
+
+Names llama.cpp added that reuse a regex infr already has: `domyn-edge` (QWEN2),
+`qwen4` (QWEN35, with `ignore_merges`), `glm5` (CHATGLM4, with `ignore_merges`;
+see B-TOK-GLM4-IGNORE-MERGES), `inkling2` (GPT-4o, with `ignore_merges`). Each
+falls back to the GPT-2 regex with a warning today. `qwen4` is what llama.cpp's
+`conversion/qwen4exp.py` writes, so it is on the B-QWEN38 path, and QWEN35
+splits `"2024"` into single digits where GPT-2 keeps it whole. Fix:
+`ignore_merges` is set today only through the `llama3` flag, and the `qwen35`,
+`gpt-4o` and `glm4` arms never set it, so adding the names to those arms would
+leave three of them with their merges. Make `ignore_merges` its own per-name
+decision, separate from the regex group, then add the four names. It matters in
+practice: `qwen4exp.py` writes `qwen4` exactly when the source `tokenizer.json`
+sets `ignore_merges`. Verified by reading the mappings and the wiring.
+
+### B-TOK-METASPACE-PREPEND — the SPM prefix ignores `metaspace.prepend_scheme` (2026-12-07)
+
+llama.cpp now reads `tokenizer.ggml.metaspace.prepend_scheme`, which its
+converter writes when `tokenizer.json`'s Metaspace pre-tokenizer has a
+`prepend_scheme` field (`gguf-py/gguf/vocab.py`). With `"first"`, `▁` is
+prepended only to the stretch at offset 0, and only if it does not already start
+with one; nothing after a special token gets it, as HF's `Metaspace` with
+`PrependScheme::First` does. `build_spm_tokenizer` ignores the key and prepends
+to every stretch, so `"<s>[INST] Hello [/INST]"` gives `▁▁Hello▁` against
+llama.cpp's and HF's `▁Hello▁`. Not checked: that Mistral-v0.3-style
+`tokenizer.json` files declare `"first"` (no such file is cached here), so
+whether real files are affected is inferred. Fix: read the key; with `"first"`,
+use `Metaspace` with `PrependScheme::First` instead of the `Prepend` normalizer,
+keeping the `add_space_prefix` check (llama.cpp's `"first"` still prepends
+nothing when it is false); test with a synthetic SPM GGUF carrying the key.
+llama.cpp's BPE arm and `detokenize` honour `"first"` too, and infr builds
+`gemma4` through `build_spm_tokenizer`, so a gemma4 GGUF carrying the key would
+differ as well (inferred).
+
+### B-TOK-STREAM-TAIL — a trailing incomplete character is never flushed (2026-12-07)
+
+`emit_decoded_suffix` in `infr-llama/src/util.rs` holds back text ending in
+U+FFFD (an incomplete UTF-8 sequence), and nothing flushes it when generation
+ends; a test there pins the trim. Its only callers, `stream_token` and
+`stream_tokens`, are used by the generate paths in `seam/model.rs`,
+`parallel.rs`, `mtp/mod.rs` and `chat/diffusion.rs`, and none flushes after the
+last token (verified by reading). A reply cut off by `max_tokens` after
+`<0xE4><0xB8>`, or one whose last token really is `�`, loses those bytes.
+llama.cpp's server drops them too when streaming (`send_final_response` sends
+empty content) but returns them in a non-streaming reply. Fix: a flush entry
+point that every one of those paths calls at the end, emitting the held tail (as
+U+FFFD), at least for non-streaming replies.
+
+### B-TOK-GPT4O-CASE — HF's GPT-4o regex against llama.cpp's ASCII approximation (2026-12-07)
+
+`LLAMA4_PRE_RE` in `util.rs` (used for `llama4`, `gpt-4o`, `kanana2`, `talkie`
+and `minimax-m2`) is HF's exact regex. llama.cpp approximates it with an ASCII
+case class run on collapsed text (`unicode.cpp`), which does not split a
+lowercase letter followed by a non-ASCII uppercase one: `"getÄnderung"` or
+`"приветМир"` is two pre-tokens in HF and infr, one in llama.cpp. The collapsed
+text does keep Lu and Ll apart; the split fails because the regex's literal
+`[^a-z]` and `[^A-Z]` classes match both markers. infr matches the model's own
+`tokenizer.json`, so this was a decision, not a bug. **Decided 2026-12-07
+(orchestrator): keep HF's exact regex**: HF's tokenizer is what these models
+were trained with, and llama.cpp's ASCII approximation is the deviation.
+Recorded in B104's list of differences. Traced by hand; no ids checked, and
+llama.cpp has no `gpt-4o` fixture.
+
+### B-TOK-SMALL-NITS — stale tokenizer docs and a misleading test (2026-12-07)
+
+- **Stale docs in `tokenizer.rs`:** `build_tokenizer`'s doc says SPM is not
+  built there and that type-4 tokens are registered as special (they are normal
+  added tokens); `build_spm_tokenizer`'s doc describes a Unigram lattice where
+  it builds BPE with reconstructed merges; the unsupported-type `bail!` message
+  leaves out `gemma4`. `SpecialStrip::of` lacks llama.cpp's `mmbert` rule, which
+  matters only once `mmbert` is mapped.
+- **`user_text_special_tokens_are_literal`** says user content must be encoded
+  as literal text, but no production path does that (B88): it only tests the
+  library's `set_encode_special_tokens`, which infr never calls. Reword it or
+  tie it to B88.
+- **Raw `/v1/completions` and BOS:** `with_bos` follows `add_bos_token`, so a
+  gemma4 file saying `false`, or a `llama-bpe` / `lfm2` / `tekken` file without
+  the key, gets no BOS, where llama.cpp forces it on for `gemma4` (overriding an
+  explicit `false`) and defaults it on for `llama-bpe`, `lfm2` and `tekken` when
+  the key is absent. A code comment says so; B166 should too.
 
 Verified by reading each site.

@@ -3648,9 +3648,12 @@ impl VulkanBackend {
         let has_16bit_storage = has_ext(c"VK_KHR_16bit_storage");
         let has_8bit_storage = has_ext(c"VK_KHR_8bit_storage");
         // Packed i8 (int8) dot (dp4a) — the decode i8 `mmv` accumulate. Promoted to core in Vulkan
-        // 1.3; probed via the KHR ext for pre-1.3 drivers and gated on hardware acceleration
-        // (`integerDotProduct4x8BitPackedSignedAccelerated`) below so emulated paths stay on float.
+        // 1.3, so the extension string is needed only below it (`caps::integer_dot_exposed`); gated
+        // on hardware acceleration (`integerDotProduct4x8BitPackedSignedAccelerated`) below so
+        // emulated paths stay on float.
         let has_i8_dot_ext = has_ext(c"VK_KHR_shader_integer_dot_product");
+        let intdot_exposed =
+            crate::caps::integer_dot_exposed(dev_props.api_version, has_i8_dot_ext);
         // f8 (== fp8, E4M3/E5M2) storage/convert support. ash 0.38 has no constant for the ext, so
         // match the raw name. Absent on RDNA3 → caps.f8 false.
         let has_f8_ext = has_ext(c"VK_EXT_shader_float8");
@@ -3751,9 +3754,12 @@ impl VulkanBackend {
             .push_next(&mut memmodel_feat)
             .push_next(&mut sgsize_feat)
             .push_next(&mut coopmat_feat)
-            .push_next(&mut intdot_feat)
             .push_next(&mut bda_feat)
             .push_next(&mut timeline_feat);
+        // Chaining a struct the driver does not expose is undefined behaviour.
+        if intdot_exposed {
+            feat2 = feat2.push_next(&mut intdot_feat);
+        }
         unsafe { instance.get_physical_device_features2(physical_device, &mut feat2) };
         // Core Vulkan 1.0 feature (no extension struct — `get_physical_device_features2` always
         // populates the chain's base `.features`). Several KV-cache dequant/attention shaders
@@ -4206,10 +4212,11 @@ impl VulkanBackend {
         let has_subgroup_rotate = has_subgroup_rotate_ext && post_ash.subgroup_rotate;
         let enable_bf16_ext = has_bf16 || has_bf16_dot || coopmat_bf16.is_some();
         let enable_f8_ext = has_f8 || coopmat_f8.is_some();
-        // Packed i8 dot (dp4a): requires extension, feature bit, AND hardware acceleration
-        // (`integerDotProduct4x8BitPackedSignedAccelerated`) — software-emulated paths are slower
-        // than native float and are treated as unavailable.
+        // Packed i8 dot (dp4a): requires exposure (core 1.3 or the extension), feature bit, AND
+        // hardware acceleration (`integerDotProduct4x8BitPackedSignedAccelerated`) — software-
+        // emulated paths are slower than native float and are treated as unavailable.
         let i8_dot_detected = crate::caps::i8_dot_available(
+            dev_props.api_version,
             has_i8_dot_ext,
             intdot_feat.shader_integer_dot_product != 0,
             device_probe.dot4x8_signed_accelerated,
@@ -4248,7 +4255,8 @@ impl VulkanBackend {
         // mul_mat_vec_q.comp's dotPacked builtins) compile to SPIR-V with the DotProduct /
         // DotProductInput4x8BitPacked capabilities, which VUID-VkShaderModuleCreateInfo-pCode-08740
         // requires `shaderIntegerDotProduct` to be enabled on the DEVICE when `has_i8_dot` is true.
-        if has_i8_dot {
+        // On 1.3 the feature is core, so the extension is enabled only where the driver lists it.
+        if has_i8_dot && has_i8_dot_ext {
             ext_ptrs.push(c"VK_KHR_shader_integer_dot_product".as_ptr());
         }
         // bf16/fp8: enabled whenever ANY scalar, dot, or coopmat feature bit for the extension is
@@ -7688,7 +7696,10 @@ fn probe_device_facts(
     let want_driver = at_least(2) || has_ext(c"VK_KHR_driver_properties");
     // Core 1.3 (promoted from VK_EXT_subgroup_size_control / VK_KHR_shader_integer_dot_product).
     let want_sgctl = at_least(3) || has_ext(c"VK_EXT_subgroup_size_control");
-    let want_intdot = at_least(3) || has_ext(c"VK_KHR_shader_integer_dot_product");
+    let want_intdot = crate::caps::integer_dot_exposed(
+        base.api_version,
+        has_ext(c"VK_KHR_shader_integer_dot_product"),
+    );
     let want_amd_core = has_ext(c"VK_AMD_shader_core_properties");
     let want_nv_sm = has_ext(c"VK_NV_shader_sm_builtins");
 
@@ -7798,9 +7809,9 @@ pub(crate) fn test_gpus() -> Option<Vec<DeviceInfo>> {
 
 /// `Capabilities::i8_dot`: the device has the packed int8 dot (`enabled`: detected, and not masked
 /// by `kernels.vulkan.i8_dot`) and the `device.i8_dot` tuning parameter lets the kernels use it.
-/// The parameter gates use only: the tuning is resolved after the extension list is built, so the
-/// device keeps `VK_KHR_shader_integer_dot_product` enabled either way. Pure, so the rule is
-/// testable without a GPU.
+/// The parameter gates use only: the tuning is resolved after the device is created, so the
+/// device keeps the integer dot feature (and the extension, where listed) enabled either way.
+/// Pure, so the rule is testable without a GPU.
 fn i8_dot_in_use(enabled: bool, tuned: &tuning::Tuning) -> bool {
     enabled && tuned.i8_dot
 }

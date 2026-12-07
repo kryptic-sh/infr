@@ -925,17 +925,19 @@ adopts it names its axis and unit in its `rule` and `doc`.
 prefill GEMMs, and every other kernel choice that needs the device's int8 dot.
 Off, the device runs what a device without the dot runs. `caps.i8_dot` requires
 hardware-accelerated 4x8 signed packed int8 dot
-(`integerDotProduct4x8BitPackedSignedAccelerated`), so software-emulated
-`VK_KHR_shader_integer_dot_product` paths are treated as unavailable (`i8dot:n`
-in the banner). Default: on wherever the device has hardware-accelerated int8
-dot. (An integrated Intel Xe1 GPU under Mesa ANV had it off by a table row until
-two int8 codes per activation, `gemm.mmq_lo` below, replaced that row.) It
-narrows only what the backend uses, never what the device reports:
-`kernels.vulkan.i8_dot = false` (`INFR_NO_I8DOT`) still turns the dot off on
-every device, and either one off is enough. Unlike that switch, the parameter
-leaves `VK_KHR_shader_integer_dot_product` enabled on the device. The device
-banner shows `i8dot:y(off)` where the device has hardware-accelerated int8 dot
-and either switch keeps the backend from using it.
+(`integerDotProduct4x8BitPackedSignedAccelerated`), so software-emulated integer
+dot paths are treated as unavailable (`i8dot:n` in the banner). Default: on
+wherever the device has hardware-accelerated int8 dot. (An integrated Intel Xe1
+GPU under Mesa ANV had it off by a table row until two int8 codes per
+activation, `gemm.mmq_lo` below, replaced that row.) It narrows only what the
+backend uses, never what the device reports: `kernels.vulkan.i8_dot = false`
+(`INFR_NO_I8DOT`) still turns the dot off on every device, and either one off is
+enough. Unlike that switch, the parameter leaves the integer dot feature enabled
+on the device (and the `VK_KHR_shader_integer_dot_product` extension too, where
+the driver lists it: on Vulkan 1.3 or later the feature is core and the
+extension string is not needed). The device banner shows `i8dot:y(off)` where
+the device has hardware-accelerated int8 dot and either switch keeps the backend
+from using it.
 
 `device.llc_bytes` is the GPU's last-level cache size in bytes, for the kernel
 choices that size their work by it; 0 means not known. On an RDNA2 or later

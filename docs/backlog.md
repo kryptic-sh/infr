@@ -16270,70 +16270,9 @@ already has `driver_version_min` / `driver_version_max` (raw `driverVersion`,
 builds is not verified, since the version numbers may overlap, and that decides
 whether an OS field is needed. Verified by reading the rows and `Match`.
 
-### B-I8DOT-NEEDS-EXT-ON-13 — `i8_dot` needs the extension string even on Vulkan 1.3 (2026-12-07)
-
-`Capabilities::i8_dot` is computed from
-`has_ext(c"VK_KHR_shader_integer_dot_product")` at device creation, while
-`probe_device_facts` treats integer dot as present on any 1.3 device
-(`want_intdot = at_least(3) || has_ext(…)`), and `DeviceFacts.dot_accelerated`
-is the raw probe bit. On a 1.3 driver that drops the extension string, the
-tuning layer would believe the dot is accelerated while `i8_dot` says no; then
-`gemv.kq_fma` (which defaults to `!dot_accelerated`) stays off too, and decode
-runs the slow float GEMV with neither path. Latent: ANV and the NVIDIA driver
-both still advertise the string. Verified by reading both sites. The fix is to
-use one rule (core in 1.3, or the extension) for both.
-
-**Fix design (2026-12-07, read only, not built).** Use one rule, the spec's:
-integer dot is exposed on Vulkan 1.3 or later, or wherever the extension is
-listed. `probe_device_facts` and `device_architecture` already use it, so
-`DeviceFacts.dot_accelerated` (and `gemv.kq_fma`'s default and `slow_class` from
-it) already follow it; only `Capabilities::i8_dot` does not. Add a pure
-`caps::integer_dot_exposed(api_version, has_ext)`; make `caps::i8_dot_available`
-take `(api_version, has_ext, feat_enabled, signed_4x8_accelerated)` and return
-`integer_dot_exposed(..) && feat_enabled && accelerated`; and have
-`probe_device_facts` call `integer_dot_exposed` too (a refactor there, no
-change, so both sites share one function). Two device-setup sites follow the
-string only and move with it: the features query chains `intdot_feat` unguarded
-(undefined behaviour on a pre-1.3 driver without the extension, by
-`probe_device_facts`' own doc), so chain it only when `integer_dot_exposed`
-holds; and device creation pushes the extension name whenever `has_i8_dot`,
-which would make `vkCreateDevice` fail on a 1.3 driver that does not list it, so
-push it only when `has_i8_dot && has_i8_dot_ext` (inline at the push site),
-while the core 1.3 feature struct stays chained whenever `has_i8_dot` (nothing
-chains `Vulkan13Features`, so they cannot clash). The same unguarded chaining
-applies to `sgsize_feat` and `coopmat_feat` in the features query, and
-`sgsize_ci` is always chained at device creation: AGENTS.md says to fix every
-site with the same defect; they are filed as B-VK-UNGUARDED-FEATURE-CHAIN to
-keep this slice small, and land right after it.
-
-- **Test that fails without it:**
-  `i8_dot_is_core_from_vulkan_1_3_without_the_extension_string` in `caps.rs`'s
-  tests: available at 1.3 and 1.4 without the string, refused at 1.2 without it
-  and allowed with it, refused when not accelerated at every version, and
-  `i8_dot_available(v, e, true, true) == integer_dot_exposed(v, e)` for every
-  pair. The old body fails the 1.3 case. The existing
-  `i8_dot_requires_ext_feature_and_hardware_acceleration` encodes the bug: its
-  no-extension case becomes the pre-1.3 case and the test is renamed. The
-  device-creation and features-chain changes are checked only on a GPU (that
-  device creation still succeeds and the banner still shows `i8dot:y`); no pure
-  test reaches those lines.
-- **Files:** `caps.rs` (both functions; the `i8_dot_available` doc, which says
-  all three are required), `lib.rs` (the probe, the features chain, device
-  creation, and the `i8_dot_in_use` doc, which wrongly says tuning is resolved
-  after the extension list is built and that the extension stays enabled),
-  `docs/config.md` (the sentence that says the extension is left enabled),
-  `CHANGELOG.md` (`Fixed`: `caps.i8_dot`, and so the int8 kernels, now turn on
-  for a Vulkan 1.3 driver that omits the extension string). The signature is
-  crate-private: no `Breaking`.
-- **Open:** no GPU here shows the bug (ANV and NVIDIA list the string), so a GPU
-  run only shows nothing changed. Whether `dot_accelerated` should also need the
-  feature bit: `listing_facts` queries no features, and the 1.3 requirements
-  make `shaderIntegerDotProduct` mandatory as far as recalled; confirm against
-  the spec (owner's call whether the listing gains a features query).
-
 ### B-VK-UNGUARDED-FEATURE-CHAIN — feature structs chained without checking the driver exposes them (2026-12-07)
 
-Found while designing B-I8DOT-NEEDS-EXT-ON-13. The device features query in
+Found while fixing the integer-dot exposure rule. The device features query in
 `crates/infr-vulkan/src/lib.rs` chains `sgsize_feat` (subgroup size control:
 core in 1.3, an extension before) and `coopmat_feat`
 (`VK_KHR_cooperative_matrix`) unguarded, and device creation always chains
@@ -16352,6 +16291,19 @@ driver without `VK_EXT_subgroup_size_control`. Fix: chain each only when its
 version or extension is present, using the same pattern as the integer-dot fix,
 and land it right after that slice. Verified by reading the chain and by the
 validation run above.
+
+### B-DOT-ACCELERATED-WITHOUT-FEATURE — `dot_accelerated` ignores the feature bit (2026-12-07)
+
+On a pre-1.3 driver that lists `VK_KHR_shader_integer_dot_product` and reports
+`integerDotProduct4x8BitPackedSignedAccelerated` but leaves
+`shaderIntegerDotProduct` false, `DeviceFacts.dot_accelerated` stays true while
+`caps.i8_dot` is false. That turns `gemv.kq_fma` (default `!dot_accelerated`)
+off and affects `slow_class`, so decode would take the slow float GEMV with
+neither path. Low priority: no device here reaches it, and
+`shaderIntegerDotProduct` should be required from 1.3 (recalled, not verified
+against the spec). `listing_facts` queries no features, so a fix means either a
+features query there or deriving `dot_accelerated` from the probed feature bit;
+the owner's call.
 
 ### B-CAPS-STALE-HARDWARE-COMMENTS — two `caps.rs` comments say code never ran here (2026-12-07)
 

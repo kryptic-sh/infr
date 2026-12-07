@@ -1115,19 +1115,27 @@ pub(crate) fn check_wave64_layout(out: &[u32]) -> Result<(), String> {
 
 // ── packed int8 dot product ──────────────────────────────────────────────────────────────────────
 
+/// Whether the driver exposes integer dot product at all: core from Vulkan 1.3, otherwise only
+/// where `VK_KHR_shader_integer_dot_product` is listed. One rule for the property query, the
+/// feature query, device creation and [`i8_dot_available`], so they cannot disagree.
+pub(crate) fn integer_dot_exposed(api_version: u32, has_ext: bool) -> bool {
+    api_version >= vk::API_VERSION_1_3 || has_ext
+}
+
 /// Whether the device has hardware-accelerated 4x8-bit packed signed integer dot product (dp4a).
 ///
-/// Drivers may advertise `VK_KHR_shader_integer_dot_product` and set `shaderIntegerDotProduct`
-/// while emulating the dot product in software (leaving
-/// `integerDotProduct4x8BitPackedSignedAccelerated` false — e.g., AMD GCN/Polaris). Emulated dp4a
-/// is slower than native float, so `Capabilities::i8_dot` requires all three: the extension, the
-/// feature bit, and the hardware-acceleration property.
+/// Drivers may expose integer dot product and set `shaderIntegerDotProduct` while emulating it in
+/// software (leaving `integerDotProduct4x8BitPackedSignedAccelerated` false, e.g. AMD
+/// GCN/Polaris). Emulated dp4a is slower than native float, so `Capabilities::i8_dot` requires
+/// all three: the dot is exposed ([`integer_dot_exposed`]), the feature bit, and the
+/// hardware-acceleration property.
 pub(crate) fn i8_dot_available(
+    api_version: u32,
     has_ext: bool,
     feat_enabled: bool,
     signed_4x8_accelerated: bool,
 ) -> bool {
-    has_ext && feat_enabled && signed_4x8_accelerated
+    integer_dot_exposed(api_version, has_ext) && feat_enabled && signed_4x8_accelerated
 }
 
 // ── tests ────────────────────────────────────────────────────────────────────────────────────────
@@ -1139,15 +1147,47 @@ mod tests {
     // ── packed int8 dot product ─────────────────────────────────────────────────────────────────
 
     #[test]
-    fn i8_dot_requires_ext_feature_and_hardware_acceleration() {
-        // Hardware-accelerated dp4a: extension + feature + accelerated property all true.
-        assert!(i8_dot_available(true, true, true));
-        // Software-emulated dp4a (ext + feature present, accelerated bit false) is refused.
-        assert!(!i8_dot_available(true, true, false));
-        // Missing feature bit or extension string is refused even if accelerated were set.
-        assert!(!i8_dot_available(true, false, true));
-        assert!(!i8_dot_available(false, true, true));
-        assert!(!i8_dot_available(false, false, false));
+    fn i8_dot_requires_exposure_feature_and_hardware_acceleration() {
+        let v12 = vk::API_VERSION_1_2;
+        // Pre-1.3 with the extension listed: feature + accelerated property all true.
+        assert!(i8_dot_available(v12, true, true, true));
+        // Software-emulated dp4a (exposed + feature present, accelerated bit false) is refused.
+        assert!(!i8_dot_available(v12, true, true, false));
+        // Missing feature bit is refused even if accelerated were set.
+        assert!(!i8_dot_available(v12, true, false, true));
+        // Pre-1.3 without the extension string: not exposed.
+        assert!(!i8_dot_available(v12, false, true, true));
+        assert!(!i8_dot_available(v12, false, false, false));
+    }
+
+    #[test]
+    fn i8_dot_is_core_from_vulkan_1_3_without_the_extension_string() {
+        // ash 0.38 predates a 1.4 constant.
+        let v14 = vk::make_api_version(0, 1, 4, 0);
+        let versions = [
+            vk::API_VERSION_1_0,
+            vk::API_VERSION_1_1,
+            vk::API_VERSION_1_2,
+            vk::API_VERSION_1_3,
+            v14,
+        ];
+        for v in [vk::API_VERSION_1_3, v14] {
+            assert!(integer_dot_exposed(v, false));
+            assert!(i8_dot_available(v, false, true, true), "core at {v:#x}");
+        }
+        assert!(!i8_dot_available(vk::API_VERSION_1_2, false, true, true));
+        assert!(i8_dot_available(vk::API_VERSION_1_2, true, true, true));
+        for v in versions {
+            for ext in [false, true] {
+                // Emulated or missing feature: refused at every version.
+                assert!(!i8_dot_available(v, ext, true, false));
+                assert!(!i8_dot_available(v, ext, false, true));
+                assert_eq!(
+                    i8_dot_available(v, ext, true, true),
+                    integer_dot_exposed(v, ext)
+                );
+            }
+        }
     }
 
     // ── tile selection ──────────────────────────────────────────────────────────────────────────

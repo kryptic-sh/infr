@@ -27,6 +27,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`caps.i8_dot` no longer needs the `VK_KHR_shader_integer_dot_product`
+  extension string on Vulkan 1.3 or later**, where the feature is core. A 1.3
+  driver that exposes the dot without listing the extension had the int8 kernels
+  off while the tuning layer assumed them on. The features query now chains the
+  integer dot struct, and device creation enables the extension, only where the
+  driver exposes it. No device on this project's hardware changes.
 - **`infr pull` of a sharded safetensors repo no longer parses the shard index
   into memory.** `model.safetensors.index.json` was read whole, up to the 256
   MiB side-file cap, into a `serde_json::Value`. It is now streamed, keeping

@@ -469,12 +469,24 @@ sliding-window layers and not the global ones) the match fails at 1.693.
 
 **Owed, from the gemma3 `linear` slice** (no GPU was used for it):
 
-- **gemma3 4B against llama.cpp** (a download, owed; 12B and 27B declare the
-  same): a prompt as in the Bonsai evidence, probability cosine and max |Δlogit|
-  on the CPU against llama.cpp's CPU and on Vulkan0 against its Vulkan, with a
-  prompt past the sliding window (1024) so both kinds of layer matter, e.g.
-  `infr compare --dev Vulkan0 <gemma-3-4b-it-Q4_K_M.gguf>` with the 4B from
-  `unsloth` or `ggml-org`.
+- **gemma3 4B against llama.cpp: done 2026-12-07.** `unsloth/gemma-3-4b-it-GGUF`
+  `Q4_K_M` (blob sha256 `04a43a22…7a7d19`, verified), a 1487-token prompt (the
+  first 6500 bytes of `README.md`, past the 1024-token sliding window, so global
+  and local layers both matter), last row scored by `cpu_act_quant`'s
+  `llama_cpp_last_row_against_the_reference` at `fbbf2f56` (release), on the
+  token ids llama.cpp used (identical in every dump). llama.cpp CPU
+  (`ref/llama.cpp`, `llama-debug` build 556 `030ebb5`) against infr's reference:
+  KL 1.757e-2, logit deviation 0.0305; llama.cpp Vulkan on the RX 7900 XTX (the
+  Prism fork's Vulkan build at `ba8becb`, RADV Mesa 26.3.1; `ref/llama.cpp`'s
+  build has no GPU): KL 8.020e-3, deviation 0.0159; infr's production CPU
+  against its reference: KL 3.240e-3, deviation 0.0229; infr production against
+  llama.cpp CPU 1.373e-2, against its Vulkan 1.340e-2. Top-1 agrees in all five.
+  Control: the same CPU dump with `--rope-scaling none` sits KL 1.242 (deviation
+  0.1361) from infr's reference, about 70 times farther, so infr applies the
+  file's `linear` factor rather than ignoring it. One prompt, one row: not a
+  sweep; the 1.8e-2 between llama.cpp's CPU and infr's reference at this depth
+  is not attributed (its own CPU and Vulkan differ by about as much as either
+  does from infr).
 - **Tolerance rows:** the table has gemma-3-1b rows only (no rope scaling in its
   file), so no existing row reads a `linear` file. The next measurement run adds
   `gemma-3-4b-it-Q4_K_M.gguf` (`measure_gpu_tolerance`, `docs/gpu-tolerance.md`)
@@ -809,12 +821,13 @@ Evidence from the diagnosis (measured on the XTX, decode replay):
   (pool, dedicated, `KvCache`, host-visible BAR VRAM).
 - Memory type does not predict the winner: a BAR-mapped VRAM row is as slow as a
   device-local one, so neither a memory-type nor a ReBAR rule can choose.
-- Other cards: RX 9060 XT under RADV flat (-0.6 to +0.6%); AMD Windows driver
-  -0.76% at depth 0 and -0.25% at depth; the MX550 (no ReBAR) gains +11.4%; the
-  Intel Xe1 iGPU's `Readback` is mapped device-local, so `auto` writes it
-  directly; Raphael's (RADV) is not, so `auto` copies there, at no measured cost
-  (tg128 67.98 against 68.08 t/s with and without the device row; abdda370
-  68.05).
+- Other cards: RX 9060 XT under RADV flat (-0.6 to +0.6%); AMD Windows driver on
+  the RX 9060 XT below in every decode cell, by under 1% (-0.76% at depth 0,
+  about -0.25% at depth; `direct` itself not yet measured there, an A/B owed by
+  its session); the MX550 (no ReBAR) gains +11.4%; the Intel Xe1 iGPU's
+  `Readback` is mapped device-local, so `auto` writes it directly; Raphael's
+  (RADV) is not, so `auto` copies there, at no measured cost (tg128 67.98
+  against 68.08 t/s with and without the device row; abdda370 68.05).
 
 To find: why a VRAM-writing LM head does not overlap with the next dispatch
 under replay on RDNA3 (a barrier or cache-flush the VRAM write brings, a

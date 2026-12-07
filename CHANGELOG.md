@@ -38,6 +38,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Gemma 4 string arguments are read raw.** A `<|"|>`-delimited string in a
+  `<|tool_call>` block is the text up to the closing delimiter, as in
+  llama.cpp's `gemma4.cpp`: a `"` inside it no longer cuts the argument short
+  (`echo "hi"` was `echo `), and backslash sequences stay as written (`C:\new`
+  no longer gains a newline). `<tool_call|>` inside a string no longer ends the
+  call, a delimited key is read raw, and a string or key whose closing delimiter
+  is missing makes that block no call (it stays in the reply) while later calls
+  still fire.
 - **A JSON reply with a `name` field is no longer taken for a tool call.** With
   tools offered, a reply that was one JSON object with a string `name`, such as
   `{"name": "Alice", "age": 30}`, fired a call to a tool named `Alice` with

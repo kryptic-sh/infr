@@ -1,8 +1,8 @@
 //! Parsing model OUTPUT back into structured pieces — channel splitting (reasoning vs answer)
 //! and `<|tool_call>…<tool_call|>` block parsing. Pure logic, no IO.
 //!
-//! Reference: `~/Projects/scratch/dgemma-openai-server.py` (Python shim).
-//! Token formats: docs/plan.md "DiffusionGemma spec".
+//! Reference for the Gemma 4 pipe-marker dialect: llama.cpp's `common/parsers/gemma4.cpp` (the
+//! grammar) and `gemma4_to_json` in `common/chat-peg-parser.cpp` (how its tree becomes JSON).
 
 use serde_json::Value;
 
@@ -67,6 +67,36 @@ pub struct ToolCall {
 // Regex-free: scan for literal open/close delimiters.
 const TC_OPEN: &str = "<|tool_call>";
 const TC_CLOSE: &str = "<tool_call|>";
+/// Gemma 4's string delimiter. What lies between two of them is the string, verbatim: no escape
+/// is decoded and a `"` is just a character.
+const STR_DELIM: &str = "<|\"|>";
+
+/// Byte index of the `<tool_call|>` that closes the pipe-marker block whose body starts at
+/// `body_start`: the first one outside a [`STR_DELIM`]-quoted string, so a string may hold the
+/// closing marker. A delimiter that is never closed leaves no such marker; the block then ends
+/// at the first plain `<tool_call|>`, where [`parse_value`] refuses it, so one missing delimiter
+/// costs that block its call and not the calls after it. `None` when there is no
+/// `<tool_call|>` at all.
+pub(crate) fn pipe_block_end(text: &str, body_start: usize) -> Option<usize> {
+    let rest = &text[body_start..];
+    let bytes = rest.as_bytes();
+    // Every delimiter toggles, even inside a JSON-quoted key or value: llama.cpp's grammar
+    // consumes `<|"|>` as a token wherever it appears (`common/parsers/gemma4.cpp`), and it has
+    // no JSON-quote string at all, so there is no quoted context to exempt.
+    let mut in_string = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(STR_DELIM.as_bytes()) {
+            in_string = !in_string;
+            i += STR_DELIM.len();
+        } else if !in_string && bytes[i..].starts_with(TC_CLOSE.as_bytes()) {
+            return Some(body_start + i);
+        } else {
+            i += 1;
+        }
+    }
+    rest.find(TC_CLOSE).map(|at| body_start + at)
+}
 
 /// Read exactly 4 hex digits from `s` at `i` into a code point; `None` if fewer than 4 remain or a
 /// digit is non-hex.
@@ -230,16 +260,31 @@ fn skip_ws(s: &[u8], mut i: usize) -> usize {
     i
 }
 
-/// Recursive-descent value parser — mirrors `_parse_value` in the Python shim.
+/// The raw text of the [`STR_DELIM`] string opening at `i`, and the index after its closing
+/// delimiter; `None` if it is never closed. Always advances past both delimiters.
+fn read_delimited(s: &[u8], i: usize) -> Option<(String, usize)> {
+    let start = i + STR_DELIM.len();
+    let len = s[start..]
+        .windows(STR_DELIM.len())
+        .position(|w| w == STR_DELIM.as_bytes())?;
+    let text = String::from_utf8_lossy(&s[start..start + len]).into_owned();
+    Some((text, start + len + STR_DELIM.len()))
+}
+
+/// Recursive-descent value parser for the pipe-marker dialect's arguments.
 ///
-/// `s` has already had `<|"|>` replaced with `"`.
+/// A [`STR_DELIM`] string is read raw up to the next delimiter (llama.cpp's `gemma4-string`), so
+/// quotes and backslashes in it are literal. A JSON-quoted string stays accepted, with its
+/// escapes, for output that quotes the JSON way; llama.cpp has no such leniency.
 ///
-/// Returns `None` in exactly two cases: nesting would exceed [`MAX_VALUE_DEPTH`], or the value
-/// position holds a byte that cannot begin one (`,`, `}`, `]`). `None` propagates all the way out,
-/// so the caller drops the WHOLE call rather than acting on a partial one.
+/// Returns `None` in exactly three cases: nesting would exceed [`MAX_VALUE_DEPTH`], the value
+/// position holds a byte that cannot begin one (`,`, `}`, `]`), or a [`STR_DELIM`] string (value
+/// or object key) has no closing delimiter. `None` propagates all the way out, so the caller
+/// drops the WHOLE call rather than acting on a partial one.
 ///
-/// Everything else stays lenient-by-design — missing quotes, unterminated strings and an input
-/// that simply runs out all yield a best-effort `Value`, which callers rely on.
+/// Everything else stays lenient-by-design — missing JSON quotes, unterminated JSON-quoted
+/// strings and an input that simply runs out all yield a best-effort `Value`, which callers rely
+/// on.
 ///
 /// The delimiter rejection is not merely strictness, and it is why the degradation could NOT be
 /// "return `Value::Null` in place and stop consuming": both container arms loop until they reach
@@ -262,6 +307,10 @@ fn parse_value(s: &[u8], mut i: usize, depth: usize) -> Option<(Value, usize)> {
     // it leaves the surrounding container loop on the same byte forever.
     if matches!(s[i], b',' | b'}' | b']') {
         return None;
+    }
+    if s[i..].starts_with(STR_DELIM.as_bytes()) {
+        let (text, end) = read_delimited(s, i)?;
+        return Some((Value::String(text), end));
     }
     // Refuse before descending into a container, so the frame budget is checked once per level.
     if matches!(s[i], b'{' | b'[') && depth >= MAX_VALUE_DEPTH {
@@ -291,10 +340,24 @@ fn parse_value(s: &[u8], mut i: usize, depth: usize) -> Option<(Value, usize)> {
                 // a rejected parse because the caller acts on it. Stop at the first `}` or
                 // `,` seen before any colon, and stay quote-aware so a quoted key may still
                 // legitimately contain those bytes (`{"a,b": 1}`).
+                //
+                // A key in `<|"|>` is read raw up to its closer, like a value (llama.cpp's
+                // `gemma4-dict-key`), and used untrimmed; the colon must follow it at once.
+                let mut delimited_key: Option<String> = None;
                 let mut j = i;
                 let mut quote: Option<u8> = None;
                 let mut colon: Option<usize> = None;
                 let mut stop: Option<usize> = None;
+                if s[i..].starts_with(STR_DELIM.as_bytes()) {
+                    let (key, end) = read_delimited(s, i)?;
+                    // The colon follows the closer directly (`gemma4-dict-key`).
+                    if s.get(end) != Some(&b':') {
+                        return None;
+                    }
+                    delimited_key = Some(key);
+                    colon = Some(end);
+                    j = s.len();
+                }
                 while j < s.len() {
                     let b = s[j];
                     match quote {
@@ -339,11 +402,13 @@ fn parse_value(s: &[u8], mut i: usize, depth: usize) -> Option<(Value, usize)> {
                         continue;
                     }
                 };
-                let raw_key = String::from_utf8_lossy(&s[i..colon])
-                    .trim()
-                    .trim_matches('"')
-                    .trim_matches('\'')
-                    .to_owned();
+                let raw_key = delimited_key.unwrap_or_else(|| {
+                    String::from_utf8_lossy(&s[i..colon])
+                        .trim()
+                        .trim_matches('"')
+                        .trim_matches('\'')
+                        .to_owned()
+                });
                 i = colon + 1;
                 // A valueless entry (`{a:,b:1}`, `{a:}`) loses THE ENTRY, not the call: binding a
                 // value the model never wrote would hand the tool an argument it never asked for,
@@ -476,6 +541,9 @@ fn parse_value(s: &[u8], mut i: usize, depth: usize) -> Option<(Value, usize)> {
 ///   [`parse_hermes_tool_calls`]. Whitespace is kept, except that where a removed block had
 ///   whitespace on both sides only one gap survives (see [`parse_hermes_tool_calls`]).
 /// - the parsed [`ToolCall`] list.
+///
+/// A `<|"|>`-delimited string argument is taken raw (see `parse_value`), and a block whose
+/// string is never closed makes no call (it stays in `clean`).
 pub fn parse_tool_calls(text: &str) -> (String, Vec<ToolCall>) {
     let (clean, calls) = parse_tool_calls_traced(text, &());
     (clean.text, calls)
@@ -492,12 +560,12 @@ fn parse_tool_calls_traced<O: Trace>(text: &str, origin: &O) -> (Traced<O>, Vec<
     while let Some(open_pos) = text[search_from..].find(TC_OPEN) {
         let open_abs = search_from + open_pos;
         let body_start = open_abs + TC_OPEN.len();
-        let Some(close_rel) = text[body_start..].find(TC_CLOSE) else {
+        let Some(close_start) = pipe_block_end(text, body_start) else {
             // Unterminated opener (the turn hit its budget mid-call): no call, so it stays.
             break;
         };
-        let body = &text[body_start..body_start + close_rel];
-        let close_abs = body_start + close_rel + TC_CLOSE.len();
+        let body = &text[body_start..close_start];
+        let close_abs = close_start + TC_CLOSE.len();
         search_from = close_abs;
 
         // parse body: strip leading "call:"
@@ -511,8 +579,7 @@ fn parse_tool_calls_traced<O: Trace>(text: &str, origin: &O) -> (Traced<O>, Vec<
         if name.is_empty() {
             continue;
         }
-        // Replace the model's string-quote escape with real double-quotes
-        let argstr = body[brace..].replace("<|\"|>", "\"");
+        let argstr = &body[brace..];
         // `None` ⇒ the arguments nested past `MAX_VALUE_DEPTH`. Drop the call entirely rather
         // than reporting the truncated prefix as a successful `ToolCall`: the caller executes
         // what it is handed, and a call whose arguments we refused to finish parsing is not
@@ -908,7 +975,7 @@ mod tests {
 
     #[test]
     fn parse_tool_calls_bash_single_arg() {
-        // Format from docs/plan.md: strings wrapped in <|"|>…<|"|>
+        // Strings wrapped in <|"|>…<|"|>
         let text = r#"<|tool_call>call:bash{command:<|"|>ls<|"|>}<tool_call|>"#;
         let (clean, calls) = parse_tool_calls(text);
         assert_eq!(calls.len(), 1);
@@ -1040,23 +1107,20 @@ mod tests {
     /// a regression shows up as this test hanging or exhausting memory rather than failing.
     #[test]
     fn delimiter_soup_always_terminates() {
-        let alphabet = *b"{}[],:a\"";
+        let alphabet = ["{", "}", "[", "]", ",", ":", "a", "\"", STR_DELIM];
         let mut n = 0u64;
         for w in 0..alphabet.len().pow(6) {
-            let mut body = Vec::new();
+            let mut body = String::new();
             let mut x = w;
             for _ in 0..6 {
-                body.push(alphabet[x % alphabet.len()]);
+                body.push_str(alphabet[x % alphabet.len()]);
                 x /= alphabet.len();
             }
-            let text = format!(
-                "<|tool_call>call:x{}<tool_call|>",
-                String::from_utf8_lossy(&body)
-            );
+            let text = format!("<|tool_call>call:x{body}<tool_call|>");
             let _ = parse_tool_calls(&text);
             n += 1;
         }
-        assert_eq!(n, 262_144, "every case must have returned");
+        assert_eq!(n, 531_441, "every case must have returned");
     }
 
     #[test]
@@ -1296,19 +1360,130 @@ mod tests {
     // --- parse_value corruption fixes ------------------------------------
 
     #[test]
-    fn parse_tool_calls_translates_json_escapes() {
-        let text = r#"<|tool_call>call:write{content:<|"|>a\nb\tcA<|"|>}<tool_call|>"#;
+    fn a_delimited_string_keeps_backslash_sequences_literally() {
+        let text = r#"<|tool_call>call:write{content:<|"|>a\nb\tc\u0041<|"|>}<tool_call|>"#;
         let (_, calls) = parse_tool_calls(text);
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].arguments["content"], json!("a\nb\tcA"));
+        assert_eq!(calls[0].arguments["content"], json!(r"a\nb\tc\u0041"));
     }
 
     #[test]
-    fn parse_tool_calls_surrogate_pair_escape() {
-        // 😀 == U+1F600 (😀)
-        let text = r#"<|tool_call>call:emoji{c:<|"|>😀<|"|>}<tool_call|>"#;
+    fn a_json_quoted_string_still_decodes_surrogate_pair_escapes() {
+        // The kept JSON-quoted arm: U+1F600 as a surrogate pair.
+        let text = r#"<|tool_call>call:emoji{c:"\uD83D\uDE00"}<tool_call|>"#;
         let (_, calls) = parse_tool_calls(text);
         assert_eq!(calls[0].arguments["c"], json!("\u{1F600}"));
+    }
+
+    /// Each case's expected arguments follow llama.cpp's `gemma4-string` rule
+    /// (`common/parsers/gemma4.cpp`: delimiter, `until(delimiter)`, delimiter) and
+    /// `gemma4_to_json` (`common/chat-peg-parser.cpp`, the `STRING_CONTENT` branch escapes the
+    /// content as a literal), so the decoded string is the raw text between the delimiters.
+    /// The two cases that put a JSON-quoted string beside a delimited one are the exception: that
+    /// is infr's own leniency (`parse_value`'s quote arm), and llama.cpp, whose `gemma4-value` has
+    /// no JSON-quoted string, rejects those calls.
+    fn gemma_string_cases() -> Vec<(String, Value)> {
+        let d = STR_DELIM;
+        let tricky = "a},b:[x]: <|tool_call>";
+        vec![
+            (
+                format!(r#"call:bash{{command:{d}echo "hi" > C:\new{d}}}"#),
+                json!({"command": r#"echo "hi" > C:\new"#}),
+            ),
+            (
+                format!("call:w{{c:{d}line1\nline2{d}}}"),
+                json!({"c": "line1\nline2"}),
+            ),
+            (format!("call:w{{c:{d}{d}}}"), json!({"c": ""})),
+            (
+                format!("call:w{{c:{d}{d},e:{d}x{d}}}"),
+                json!({"c": "", "e": "x"}),
+            ),
+            (format!("call:w{{c:{d}ends{d}}}"), json!({"c": "ends"})),
+            (
+                format!(r#"call:w{{a:{d}x{d},b:"y"}}"#),
+                json!({"a": "x", "b": "y"}),
+            ),
+            (
+                format!(r#"call:w{{b:"y",a:{d}x"z{d}}}"#),
+                json!({"a": "x\"z", "b": "y"}),
+            ),
+            (format!("call:w{{c:{d}\"{d}}}"), json!({"c": "\""})),
+            (format!("call:w{{c:{d}{tricky}{d}}}"), json!({"c": tricky})),
+            (
+                format!("call:w{{{d}k, \"j{d}:{d}v{d}}}"),
+                json!({"k, \"j": "v"}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_gemma_string_holds_quotes_and_backslashes_raw() {
+        for (body, want) in gemma_string_cases() {
+            let text = format!("<|tool_call>{body}<tool_call|>");
+            let (clean, calls) = parse_tool_calls(&text);
+            assert_eq!(calls.len(), 1, "{text}");
+            assert_eq!(calls[0].arguments, want, "{text}");
+            assert_eq!(clean, "", "{text}");
+        }
+    }
+
+    #[test]
+    fn a_delimited_key_is_read_raw() {
+        let d = STR_DELIM;
+        let text = format!("<|tool_call>call:f{{{d} a:b {d}:1,{d}x\"y{d}:{d}z{d}}}<tool_call|>");
+        let (_, calls) = parse_tool_calls(&text);
+        assert_eq!(calls[0].arguments, json!({" a:b ": 1, "x\"y": "z"}));
+        // An unclosed key, or one with no colon after it, is no call.
+        for bad in [
+            format!("call:f{{{d}k:1}}"),
+            format!("call:f{{{d}k{d}}}"),
+            format!("call:f{{{d}k{d} :1}}"),
+        ] {
+            let (clean, calls) = parse_tool_calls(&format!("<|tool_call>{bad}<tool_call|>"));
+            assert!(calls.is_empty(), "{bad}");
+            assert!(clean.contains("call:f"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn tool_call_close_inside_a_gemma_string_does_not_end_the_call() {
+        let d = STR_DELIM;
+        let text = format!("<|tool_call>call:w{{c:{d}a<tool_call|>b{d}}}<tool_call|>tail");
+        let (clean, calls) = parse_tool_calls(&text);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].arguments, json!({"c": "a<tool_call|>b"}));
+        assert_eq!(clean, "tail");
+    }
+
+    #[test]
+    fn an_unterminated_gemma_string_is_no_call_and_later_calls_fire() {
+        let d = STR_DELIM;
+        let text = format!(
+            "<|tool_call>call:a{{c:{d}oops}}<tool_call|> mid <|tool_call>call:b{{c:{d}ok{d}}}<tool_call|>"
+        );
+        let (clean, calls) = parse_tool_calls(&text);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "b");
+        assert_eq!(calls[0].arguments, json!({"c": "ok"}));
+        assert!(
+            clean.contains("call:a"),
+            "the broken block is shown: {clean:?}"
+        );
+    }
+
+    #[test]
+    fn pipe_block_end_skips_markers_inside_strings() {
+        let d = STR_DELIM;
+        let text = format!("x{d}<tool_call|>{d}<tool_call|>y");
+        assert_eq!(
+            pipe_block_end(&text, 1),
+            Some(1 + 2 * d.len() + TC_CLOSE.len())
+        );
+        // Never closed: the first plain marker.
+        let open = format!("a{d}b<tool_call|>c");
+        assert_eq!(pipe_block_end(&open, 0), Some(1 + d.len() + 1));
+        assert_eq!(pipe_block_end("no close", 0), None);
     }
 
     #[test]

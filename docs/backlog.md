@@ -16756,89 +16756,6 @@ non-streamed replies share one splitter, so they cannot disagree.
 detokenizer's `token_is_hidden` (whether Gemma and Qwen marker tokens reach
 `ChatStream` as text is unverified).
 
-### B-CHAT-GEMMA4-STRING-ESCAPES — Gemma 4 string arguments are parsed as JSON strings (2026-12-07)
-
-`tools::parse_tool_calls_traced` replaces Gemma 4's string delimiter `<|"|>`
-with `"` and then parses the arguments with `parse_value`, which honours JSON
-quotes and backslash escapes. Gemma 4 delimits strings so their content needs no
-escaping, so a raw `"` inside one ends it early and backslash sequences are
-decoded: `call:bash{command:<|"|>echo "hi"<|"|>}` fires `bash` with
-`{"command":"echo "}`, the rest dropped; `p:<|"|>C:\new<|"|>` gains a newline.
-llama.cpp's `common/parsers/gemma4.cpp` reads delimiter, text up to the next
-delimiter, delimiter, and escapes the content as a literal. Fix: read a `<|"|>`
-string as raw text up to the closing delimiter inside `parse_value`, not by text
-replacement, in both the value arm and the object arm's key scan (delimited keys
-work today only because of the replacement, and llama.cpp accepts them).
-`parse_tool_calls_translates_json_escapes` and
-`parse_tool_calls_surrogate_pair_escape` pin today's decoding and change with
-it. The module doc cites a DiffusionGemma shim outside the repo and a
-`docs/plan.md` "DiffusionGemma spec" that does not exist, so that format cannot
-be checked in-repo. Verified by reading both parsers.
-
-**Fix design (2026-12-07, read only, not built),** against
-`ref/llama.cpp/common/parsers/gemma4.cpp` (a string is delimiter, `until`
-delimiter, delimiter; keys may be delimited, quoted without escapes, or bare;
-the block is `call:` name, arguments, `<tool_call|>`, with strings consumed
-whole) and `common/chat-peg-parser.cpp`'s `gemma4_to_json` (string content
-escaped as a literal; the closing quote added only for a partial node, so a
-final parse needs the closing delimiter).
-
-- **`parse_value`:** a new value arm before the quote arm: at `<|"|>`, the
-  content up to the next `<|"|>` is the string, raw; no closing delimiter is
-  `None` (the call is dropped). The arm advances at least both delimiters or
-  returns `None`, keeping the terminate-or-`None` property its doc relies on. In
-  the object arm's key scan, a delimited key is read raw up to its closer
-  (unterminated: `None`) and used untrimmed. The JSON-quoted arm stays, as
-  leniency for JSON-style output (llama.cpp has none; owner's call).
-- **`parse_tool_calls_traced`:** drop the `<|"|>`-to-`"` replacement. The block
-  end becomes a shared `pipe_block_end(text, body_start)`: the first
-  `<tool_call|>` outside a delimited string, falling back to the first plain one
-  if a delimiter is never closed, so one missing delimiter makes that block no
-  call (shown as content, B90's rule) and later calls still fire. This also
-  fixes the `<tool_call|>`-inside-a-string nit. `ChatStream` holds a pipe call
-  to the end and settles it with the same parser, so streamed output follows;
-  B-CHAT-THINK-IN-TOOL-ARGS' incremental `PipeEnd` must use the same rule (a
-  test that the two agree).
-- **Precondition, checked 2026-12-07: holds.** The markers reach `ChatStream` as
-  text. Read from `ggml-org/gemma-4-E2B-it-GGUF`'s `gemma-4-E2B-it-Q4_0.gguf`
-  metadata (`tokenizer.ggml.token_type`, header fetched by a range request,
-  nothing run): `<|"|>` (id 52), `<|tool_call>` (48), `<tool_call|>` (49),
-  `<|tool_response>`, `<tool_response|>`, `<|channel>` and `<channel|>` are all
-  type 4, USER_DEFINED; `<|tool>`, `<tool|>`, `<|think|>`, `<eos>` and `<bos>`
-  are type 3, CONTROL. `register_token_types` in `infr-llama/src/tokenizer.rs`
-  registers type 4 as normal added tokens and only types 2 and 3 as special, and
-  only special tokens are dropped by `decode(.., skip_special=true)`; so the
-  stream sees the call markers and the string delimiter, and `token_is_hidden`
-  is false for them. llama.cpp's `preserved_tokens` listing is about its
-  grammar, not about the token type.
-- **Tests that change:** `parse_tool_calls_translates_json_escapes` keeps
-  backslashes literally and is renamed; `parse_tool_calls_surrogate_pair_escape`
-  feeds a literal emoji, not an escape, so it passes unchanged but does not test
-  its name: point it at the kept JSON-quoted arm (`"\uD83D\uDE00"`, still
-  decoded) rather than renaming it. Unchanged: the bash, multi-arg, nested,
-  valueless-entry, multibyte-key, key-scan and quoted-key tests, and the stream
-  tests using `<|"|>`. Extend `delimiter_soup_always_terminates` with an
-  alphabet holding `<|"|>` as one symbol.
-- **Tests that fail without it (unit; no CI model speaks Gemma 4's dialect — the
-  CPU-goldens set is gemma-3-1b, Qwen3-0.6B and Qwen3.5-0.8B):**
-  `a_gemma_string_holds_quotes_and_backslashes_raw` (`echo "hi" > C:\new`
-  intact); `a_delimited_key_is_read_raw`;
-  `tool_call_close_inside_a_gemma_string_does_not_end_the_call`;
-  `an_unterminated_gemma_string_is_no_call_and_later_calls_fire`; a `stream.rs`
-  pipe call with `"` and `<tool_call|>` in a string, at every split. A manual
-  run on a Gemma 4 GGUF would answer the precondition and show a real call.
-- **Files:** `tools.rs` (`parse_value` and its doc, `parse_tool_calls` doc, the
-  module doc's missing references replaced with the llama.cpp file, the stale
-  comment in `parse_tool_calls_bash_single_arg`), `lib.rs` (entry-point doc),
-  `infr-engine/src/lib.rs` (its module doc cites the same missing shim),
-  `stream.rs` tests. `CHANGELOG.md` `Fixed`, saying backslash sequences in these
-  strings are no longer decoded and an unterminated string makes no call. No API
-  change.
-- **Calls:** keep the JSON-quoted arm (recommended); the plain-closer fallback
-  rather than llama.cpp's no-parse (recommended, so later calls survive);
-  whether the DiffusionGemma format the old doc pointed to shares the rule
-  (cannot be checked in-repo).
-
 ### B-CHAT-THINK-IN-TOOL-ARGS — a `<think>` inside a tool-call argument splits the reply (2026-12-07)
 
 `ChatStream::emit_with` takes the first `<think>` anywhere in the reply as the
@@ -16895,7 +16812,9 @@ a block that never closes is judged as today, at the final flush.
   still close; every cursor only moves forward, so the work stays linear. The
   pipe closer scan is string-aware (`PipeEnd`, toggling on `<|"|>`, advancing
   only while a full closer's length remains, scanning to the end on the final
-  flush), sharing its rule with B-CHAT-GEMMA4-STRING-ESCAPES' `pipe_block_end`.
+  flush), sharing its rule with `pipe_block_end` in `infr-chat/src/tools.rs`
+  (the first `<tool_call|>` outside a `<|"|>` string, else the first plain one),
+  with a test that the two agree.
 - **`reasoning_spans`:** the same rule for held stretches (always content): in
   its text state skip a leading JSON object that closes (string-aware brace
   scan, as `BareJson`) and jump from a tool opener to its closer; only then does
@@ -16939,9 +16858,9 @@ a block that never closes is judged as today, at the final flush.
   a leading object that names none as content (`BareHead::No`),
   `ChatStream::new` takes `Option<ToolSchemas>`, and the stream tests declare
   their tools through `test_tools` (its tool list is where a new test's tool
-  goes). Land B-CHAT-GEMMA4-STRING-ESCAPES before this one so the pipe closer
-  rule is shared, or land this with a plain `<tool_call|>` closer and switch it
-  then. `split_think` / `split_reasoning` stay ungated (they parse no calls;
+  goes). The pipe closer rule is `pipe_block_end` in `infr-chat/src/tools.rs`;
+  use it rather than a plain `<tool_call|>` find. `split_think` /
+  `split_reasoning` stay ungated (they parse no calls;
   B-CHAT-SPLIT-REASONING-CHANNEL-ANYWHERE replaces them).
 
 ### B-CHAT-HERMES-PARAMETERS-KEY — a Hermes call with `parameters` loses its arguments (2026-12-07)
@@ -17066,9 +16985,6 @@ only after the reasoning closes. Quality impact inferred, not measured.
 
 ### B-CHAT-SMALL-NITS — tool-call edge cases and stale docs (2026-12-07)
 
-- **`<tool_call|>` inside a Gemma string** ends the block early; `parse_value`
-  is lenient about the unterminated string, so the call fires truncated and the
-  rest shows as content. Goes with B-CHAT-GEMMA4-STRING-ESCAPES.
 - **Channel markers are stripped from prose in a held stretch beside a parsed
   call** (`parse_tool_calls_traced`, after the first opener); prose streamed
   before the opener keeps them, as does prose with no call

@@ -5,7 +5,7 @@
 //! `docs/diffusion-gemma.md` and `docs/qwen35.md`) — every arch, including DiffusionGemma, is built
 //! on it, so there is no separate "engine" seam left to implement here.
 //!
-//! Reference for chat/channel/tool behavior: `~/Projects/scratch/dgemma-openai-server.py`.
+//! Reference for the Gemma 4 tool-call dialect: llama.cpp's `common/parsers/gemma4.cpp`.
 
 // Chat text logic (prompt rendering, channel/tool-call parsing, message types) lives in the shared
 // `infr-chat` crate so backends and the server share ONE implementation. Re-exported here for the

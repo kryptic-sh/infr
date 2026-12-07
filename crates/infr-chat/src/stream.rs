@@ -1617,6 +1617,50 @@ mod chat_stream_tests {
         assert!(!c.contains("tool_call"), "{c:?}");
     }
 
+    /// A pipe call whose strings hold `"`, a backslash sequence and the closing marker fires once
+    /// with the raw text, split at every byte and fed char by char (the parser is llama.cpp's
+    /// `gemma4-string` rule, see `tools::tests::gemma_string_cases`).
+    #[test]
+    fn a_gemma_string_survives_every_split() {
+        let text = "Hi <|tool_call>call:bash{command:<|\"|>echo \"hi\" > C:\\new<tool_call|><|\"|>,e:<|\"|><|\"|>}<tool_call|>";
+        let want = serde_json::json!({"command": "echo \"hi\" > C:\\new<tool_call|>", "e": ""});
+        let check = |pieces: &[&str]| {
+            let (_r, c, t) = run(pieces, true);
+            assert_eq!(c.trim(), "Hi", "{pieces:?}");
+            assert_eq!(t.len(), 1, "{pieces:?}: {t:?}");
+            assert_eq!(t[0].0, "bash");
+            let got: serde_json::Value = serde_json::from_str(&t[0].1).unwrap();
+            assert_eq!(got, want, "{pieces:?}");
+        };
+        for at in (0..text.len()).filter(|&i| text.is_char_boundary(i)) {
+            check(&[&text[..at], &text[at..]]);
+        }
+        let chars: Vec<String> = text.chars().map(String::from).collect();
+        let pieces: Vec<&str> = chars.iter().map(String::as_str).collect();
+        check(&pieces);
+    }
+
+    /// A `<|"|>` string beside a JSON-quoted one in the same call, at every split. This pins
+    /// infr's own leniency: llama.cpp's `gemma4-value` has no JSON-quoted string and rejects it.
+    #[test]
+    fn a_gemma_string_beside_a_json_quoted_one_survives_every_split() {
+        let text = "<|tool_call>call:w{a:<|\"|>x\"z<|\"|>,b:\"y\"}<tool_call|>";
+        let want = serde_json::json!({"a": "x\"z", "b": "y"});
+        let check = |pieces: &[&str]| {
+            let (_r, c, t) = run(pieces, true);
+            assert_eq!(c, "", "{pieces:?}");
+            assert_eq!(t.len(), 1, "{pieces:?}: {t:?}");
+            let got: serde_json::Value = serde_json::from_str(&t[0].1).unwrap();
+            assert_eq!(got, want, "{pieces:?}");
+        };
+        for at in (0..text.len()).filter(|&i| text.is_char_boundary(i)) {
+            check(&[&text[..at], &text[at..]]);
+        }
+        let chars: Vec<String> = text.chars().map(String::from).collect();
+        let pieces: Vec<&str> = chars.iter().map(String::as_str).collect();
+        check(&pieces);
+    }
+
     #[test]
     fn leading_brace_non_call_survives_as_content() {
         // A leading `{` that is NOT a valid bare-JSON call must be flushed as content, not dropped.

@@ -218,7 +218,8 @@ Each figure is one process's mean of 3 reps (spread 0.0% to 0.5%), every run at
 
 Both earlier records agree with it to within 1% per cell (their ratios: page
 +35.8% / +39.9%, tuning row +40.0% at 16k), so the `16` row's evidence holds on
-the current code.
+the current code. It is owed a re-run on a clean build of `main`
+(B-UNDATED-BINARY-RERUNS in `docs/backlog.md`).
 
 ### 2026-12-05: Ternary-Bonsai `Q2_0` sweep (`dcf4d07a` → `706a435c`)
 

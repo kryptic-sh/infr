@@ -8895,8 +8895,14 @@ sits behind `gemm.cm8=true`.
 now prints `AmdRdna3/MESA_RADV` and every coopmat tier stayed live
 (`f16cm:y i8cm:y`), i.e. the filter is a no-op here. Everything else is
 unit-tested over synthetic `DeviceProbe` values only (`caps::tests`), which
-proves the RULE, not the PROBE that feeds it: no NVIDIA, Intel or
-AMD-proprietary device has ever filled a `DeviceProbe` in this tree.
+proves the RULE, not the PROBE that feeds it. Since then (re-checked 2026-12-07)
+five devices off this rule's RADV arm have filled one, each a `measured = true`
+fixture in `crates/infr-vulkan/src/tuning/fixtures.toml`: `intel-rplu-igpu-anv`
+(arch `IntelXe1`), `mx550-nvidia` (`NvidiaPreTuring`, since it lacks
+`VK_KHR_cooperative_matrix`), and the AMD Windows driver's `rx7900xtx-amdwin`,
+`rx9060xt-amdwin` and `raphael-igpu-amdwin`. The file's other NVIDIA and Intel
+fixtures (`nvidia-rtx2080ti`, `intel-arc-a770-anv`) are built, not measured.
+Re-check the items below against the measured ones before acting on them.
 
 **The specific things a machine with one of those parts should check first:**
 
@@ -16072,3 +16078,220 @@ AVX-512 one outright, B235), and whether the AVX-512 route pays past some prompt
 size there. Either needs its own A/B on the 7600; prefill runs in ubatch-sized
 chunks, so a token-count threshold would see the chunk's `m`, not the prompt's.
 Not attempted.
+
+## Driver-gate and uncovered-area review 2026-12-07
+
+Two read-only passes on the laptop with the Intel Xe1 and the NVIDIA MX550, when
+that machine's actionable items had run out: first the code that behaves
+differently on Intel or NVIDIA Vulkan drivers, then the first area the earlier
+reviews did not cover. Nothing was built or run. Each finding was re-read at its
+site before being recorded; what was confirmed by that re-read and what is still
+inference is stated per entry. Coverage is at the end of the section.
+
+### B-WDDM-CAP-ALL-VENDORS — the Windows 85% VRAM cap applies to every vendor (2026-12-07)
+
+`wddm_discrete_budget_ceiling` (`crates/infr-vulkan/src/lib.rs`, the
+`WDDM_DISCRETE_BUDGET_NUM` / `_DEN` ratio, 17/20) is installed at backend open
+for any device where `cfg!(windows)`, the device is not unified-memory and the
+driver reports a memory budget. Nothing keys it on vendor or driver. The
+evidence for 85% is one AMD card: commit `14c49034`'s message measures
+`heapBudget` on an RX 7900 XTX under the AMD Windows driver contracting from
+about 97% at idle to about 85% once the weights are allocated. The ratio is a
+constant, not a tuning parameter or config key, so it cannot be relaxed per
+device.
+
+- **Failure scenario (inference, not run):** an MX550 laptop on the NVIDIA
+  Windows driver has about 300 MiB of its 2 GiB withheld from the budget, which
+  shrinks the auto context or forces paging. Nobody has measured whether
+  NVIDIA's WDDM `heapBudget` contracts the way AMD's does. An Intel Arc card on
+  Windows gets the same cap.
+- **Verified by reading:** the gate and its condition. Only the pure function
+  has a test
+  (`wddm_discrete_heap_ceilings_cap_device_local_heaps_at_85_percent`), not the
+  gate.
+- **What it would take:** move the ratio into the tuning layer (a `memory.*`
+  parameter, 85% where measured, rows per driver), and measure NVIDIA and Intel
+  Windows budgets before giving them rows. Needs hardware we do not have on
+  Windows.
+
+### B-XE1-ROWS-MATCH-ALL-XE1 — the Intel ANV rows match every integrated Xe1 GPU (2026-12-07)
+
+Every `intel-xe-lp-anv-integrated-*` row in
+`crates/infr-vulkan/src/tuning/table.toml` matches
+`{ vendor = "intel", arch = "IntelXe1", driver = "INTEL_OPEN_SOURCE_MESA", integrated = true }`,
+while each cites evidence from one device, the RPL-U iGPU at PCI `0xa721` (this
+laptop's i7-1355U; its EU count is not recorded in the repo). `caps.rs`
+`device_architecture` returns `IntelXe1` for any Intel device with
+`subgroup_min == 8` and an accelerated packed dot, so by that rule (inferred,
+not checked against real probes) Tiger Lake, Alder Lake (including Alder Lake-N)
+and Raptor Lake iGPUs with fewer EUs, and Meteor Lake and Arrow Lake Xe-LPG
+iGPUs, take the same rows. The MX550 rows, by contrast, are pinned by
+`device_id`.
+
+- **`intel-xe-lp-anv-integrated-submit-ubatch-rows`** sets
+  `submit.ubatch_rows = 256`, over the integrated default of 128
+  (`integrated_ubatch_rows(0)`, since `intel_shader_core_count` has no iGPU
+  ids). On a smaller part each prefill dispatch does twice the rows on fewer
+  EUs. Weighed against its calibration, the risk is small: the 128-row figure
+  (`BASE_ROWS` in `infr-core`'s `backend.rs`) was set on a 2-CU RDNA2 iGPU at
+  about 15 ms per dispatch, "two orders of magnitude inside the watchdog", and a
+  small Xe-LP part is not obviously slower than that, so 256 rows likely keeps a
+  wide margin. Not measured on any part but `0xa721`.
+- **Every other row** can only misfire on speed: their accuracy is held by
+  bit-identity and tolerance checks.
+- **Verified by reading:** the row matches, the `IntelXe1` rule and the ubatch
+  default path.
+- **What it would take:** pin the rows by `device_id` until other parts are
+  measured, or give `intel_shader_core_count` iGPU ids and scale by EU count.
+  The latter moves that function away from llama.cpp, which it copies word for
+  word today. B-INTEL-IGPU records the same Xe-LP-only evidence for one row, not
+  for the others.
+
+### B-MX550-ROWS-ON-WINDOWS — the MX550 rows also apply under the Windows NVIDIA driver (2026-12-07)
+
+All `nvidia-mx550-*` rows match `driver = "NVIDIA_PROPRIETARY"` with
+`device_id = "0x1f9f"`. The driver id is the same on Windows and Linux and the
+tuning `Match` has no OS field, so an MX550 on Windows takes rows measured only
+on Linux drivers 620.x. Speed risk only: accuracy does not depend on these rows.
+The same structural gap is recorded for the AMD `queue.family` row. `Match`
+already has `driver_version_min` / `driver_version_max` (raw `driverVersion`,
+`tuning/table.rs`); whether those ranges can tell Windows from Linux NVIDIA
+builds is not verified, since the version numbers may overlap, and that decides
+whether an OS field is needed. Verified by reading the rows and `Match`.
+
+### B-I8DOT-NEEDS-EXT-ON-13 — `i8_dot` needs the extension string even on Vulkan 1.3 (2026-12-07)
+
+`Capabilities::i8_dot` is computed from
+`has_ext(c"VK_KHR_shader_integer_dot_product")` at device creation, while
+`probe_device_facts` treats integer dot as present on any 1.3 device
+(`want_intdot = at_least(3) || has_ext(…)`), and `DeviceFacts.dot_accelerated`
+is the raw probe bit. On a 1.3 driver that drops the extension string, the
+tuning layer would believe the dot is accelerated while `i8_dot` says no; then
+`gemv.kq_fma` (which defaults to `!dot_accelerated`) stays off too, and decode
+runs the slow float GEMV with neither path. Latent: ANV and the NVIDIA driver
+both still advertise the string. Verified by reading both sites. The fix is to
+use one rule (core in 1.3, or the extension) for both.
+
+### B-CAPS-STALE-HARDWARE-COMMENTS — two `caps.rs` comments say code never ran here (2026-12-07)
+
+- The `shader_core_count` doc says "The NVIDIA and Intel steps have never
+  executed". The NVIDIA step runs on the MX550 (`fixtures.toml` `mx550-nvidia`,
+  `compute_units = 16`), and the Intel step runs on `0xa721` and returns 0.
+- The `intel_shader_core_count` doc says "no Intel GPU exists on this machine".
+  One does; what is true is that the table has no iGPU ids.
+
+Both are comment-only fixes, left for the next change to `caps.rs` that goes
+through review.
+
+### B-HUB-COMMIT-SHAPE — a commit sha with a slash makes every snapshot link dangle (2026-12-07)
+
+`pull::repo_info` checks the API's commit sha only with `check_relative`, which
+accepts a multi-part value such as `a/b`; `blob_link_target` assumes the commit
+is one directory deep (`snapshots/<commit>`). A response with `"sha": "x/y"`
+puts the snapshot in `snapshots/x/y/` with links to `../../blobs/<hex>`, which
+resolves to `snapshots/blobs/<hex>`: every link dangles, the pull returns a path
+that does not open, and each run re-links. Everything stays inside the cache.
+Needs a broken or hostile API. Fix: require a 40-hex-digit commit. `repo_info`
+has no test (`TestHub` serves no `/api/models` route). Verified by reading the
+check and the link depth; that it dangles is inferred, not run.
+
+### B-HUB-REPO-ID-AFTER-NETWORK — the repo id is validated after the API request (2026-12-07)
+
+`pull_repo` and `pull_repo_latest` call `repo_info`, which requests
+`huggingface.co/api/models/{repo}`, before `store.repo_dir` runs
+`check_repo_id`; `ModelRef::is_repo` only asks for a `/`. `infr pull a/b/c` (or
+a repo id with `..` in it) sends a request carrying `HF_TOKEN` to an arbitrary
+path on huggingface.co and reports an HTTP error instead of "invalid repo id".
+Only from a CLI argument, and the token only goes to huggingface.co. Fix:
+validate first. Verified by reading the call order.
+
+### B-HUB-INDEX-PARSE-MEMORY — a shard index may be 256 MiB and is parsed whole (2026-12-07)
+
+`hf_dir::weight_files` reads `model.safetensors.index.json` under
+`MAX_JSON_BYTES` (256 MiB, sized for `tokenizer.json`) into a
+`serde_json::Value`. A hostile repo's 256 MiB index could build a `Value` tree
+several times that size, which matters on a low-RAM machine. Real indexes are
+far smaller, but large MoE checkpoints list tens of thousands of tensors and can
+reach the MiB range, so measure a large real one before choosing a cap of its
+own; a typed parse (only the `weight_map` file names) would cut the memory
+either way. Verified by reading the cap and the parse; the memory multiple is
+inferred. The loader's `read_json` does the same.
+
+### B-HUB-RESUME-NO-VALIDATOR — a resume without a validator can splice a file that has no digest (2026-12-07)
+
+The `resume_headers` doc says a resume without `If-Range` "may then splice, but
+the end-of-download sha256 verification still catches it". A file outside LFS
+has no digest, so nothing catches it: `check_resume` only checks that the 206
+covers the rest of the total the server reports, and a failed save of the
+validator (`let _ = fs::write(meta, v)` in `download_to_blob`) is swallowed. If
+a `config.json` partial was saved with no validator and upstream changed, the
+spliced JSON is committed as a blob. Hugging Face always sends an ETag, so this
+needs the write to fail or another server. Fix: refuse to resume a digestless
+file without a validator, and report the failed write. Verified by reading.
+
+### B-HUB-COMPANION-OFFHOST — a digestless companion is fetched off-host after the HEAD refused it (2026-12-07)
+
+When the HEAD for a file without an LFS digest is redirected off-host, it fails
+with "refusing to download it unverified". `fetch_companions` then logs a
+warning and downloads the companion (for example `generation_config.json`)
+anyway through the download client, which follows redirects to any host. The
+body is capped at `MAX_COMPANION_BYTES` and feeds the CLI's sampling defaults.
+Falling back unverified is intended for companions; the contradiction is the
+HEAD's message and the missing same-host rule. Fix: for a companion with no
+digest, keep the fetch on-host (or reword the HEAD error for companions). An LFS
+companion with a digest must still follow its redirect to the CDN. Verified by
+reading.
+
+### B-HUB-SMALL-NITS — three wording and error-path nits in the hub (2026-12-07)
+
+- **`hf_dir::populate`'s doc** says only side files outside LFS are capped at
+  `MAX_JSON_BYTES`; the call always passes the cap, so an LFS side file with a
+  digest is capped too, and forced to a single stream. The behaviour matches the
+  loader's own cap; the doc (and the `5bdc70b4` commit message) is wrong.
+- **`hf_dir::weight_files`** reads any `fs::metadata` error on the index (a
+  permission error, a dangling link) as "no index" and falls back to
+  `model.safetensors`, so `populate` then fails with the wrong cause.
+- **`pull::pick`**: a repo whose only GGUFs are `mmproj-*` next to a safetensors
+  directory counts as having GGUFs, so it is not pulled as a directory, and the
+  error says "no .gguf files or safetensors model directory found", which is
+  false on both counts. Whether real repos look like that is not checked.
+- **`present_blob`** trusts an existing blob of any length when the
+  `X-Linked-Size` header is missing or malformed (its catch-all arm), so a
+  truncated blob is reused as complete. B149 records the copy-counts-by-size
+  case, not this one.
+
+### B-UNDATED-BINARY-RERUNS — two checks were taken with an undated binary (2026-12-07)
+
+The MX550 `attn_nc_fa.min_head_rows` re-run and the Xe1 head-rows re-measure
+(both in their device pages' `2026-12-07: attn_nc_fa.min_head_rows` entries) ran
+on a release binary whose exact build is not recorded: built between `4e0a17e2`
+and `35a96771` (the MX550 page adds that it was most likely an uncommitted draft
+of the `prof.vram` breakdown on `4e0a17e2`). They were taken while that machine
+was not building (a build had been stopped for low memory). Re-run both on a
+clean build of `main`, with the same commands and order, and replace their
+figures and this entry. Owner: `office-infr`.
+
+### Coverage of this review
+
+- **Driver gates** (`crates/infr-vulkan`): vendor, driver and device-id gates,
+  `Capabilities`, UMA and BAR-heap handling, and how the Intel and NVIDIA tuning
+  rows match. Not covered: kernel and shader subgroup-width assumptions (only
+  numeric comparisons were grepped), submit timeouts against the i915/xe and
+  NVIDIA watchdogs, the Windows Intel heap layout, the NVIDIA PCI-id
+  architecture ranges beyond reading them, `VK_NV_cooperative_vector` on parts
+  without tensor cores, and Metal.
+- **`crates/infr-hub`**, chosen as the first area changed heavily since its last
+  review (B149; then `42178c70`'s ranged fan-out and `5bdc70b4`'s safetensors
+  directory pulls). Read in full: `lib.rs`, `model_ref.rs`, `hf_dir.rs`,
+  `download.rs`, `http.rs`, `parts.rs`, `ranged.rs`, and the production code of
+  `store.rs` and `pull.rs`. Skimmed: their tests, `testhttp.rs`, and the
+  `infr-gguf`, `infr-core`, `infr-plat` and CLI functions the hub calls. Not
+  read: the rest of `testhttp.rs`, `infr-plat`'s `persist`, `lock` and `fileio`,
+  and the hub test bodies. Found sound: `check_repo_id`, `is_safe_relative` on
+  file names, the shard-name checks, the shard-total bound, the LFS size check,
+  the 206/416 resume checks, atomic snapshot links, and reqwest 0.12.28 dropping
+  `Authorization` on a cross-host redirect. Still present from earlier entries:
+  B110 (`Match::Exact` before the `mmproj` exclusion) and B149's items.
+- **Not started:** the server's request handling (`infr serve`), which also
+  changed heavily since 2026-11-11, and the tolerance reference cache. They are
+  the next candidates, in that order.

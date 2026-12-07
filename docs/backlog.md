@@ -3520,18 +3520,6 @@ watch the crate directory. Running a built test binary directly
 (`target/release/build/infr-llama/<hash>/out/<test>-<hash>`, from the
 `Executable` lines of `cargo test --no-run`) avoids the rebuild meanwhile.
 
-### B-SYNTH-TMP-LEFTOVERS — a killed test leaves its synthetic GGUF in `/tmp` (2026-11-30)
-
-**Kind:** defect, not fixed. `TempGguf` (`crates/infr-testkit/src/gguf.rs`)
-removes its file on `Drop`, but a test process that is SIGKILLed (by the memory
-guard, or a timeout) never drops it, and `/tmp/infr-synth-*.gguf` stays behind.
-On 2026-11-30 there were 16, of 1.3 to 1.7 MiB each, mostly from the deepseek4
-prefill and oracle tests (`seam/dsv4_emit/tests`), from runs killed between
-00:59 and 01:02. `/tmp` is often a RAM-backed tmpfs, so they hold memory until
-reboot. Options: a per-run directory under the target directory, or a sweep of
-stale files at start. Meanwhile `TMPDIR` pointed at a disk directory keeps them
-off the tmpfs (`std::env::temp_dir` reads it).
-
 ### B-BENCH-CPU-DEPTH — `infr bench --ngl 0` ignores `-d` for pp and `--pg` (2026-12-01)
 
 **Kind:** defect, not fixed (found while measuring the bench workloads, not this

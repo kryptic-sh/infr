@@ -345,11 +345,50 @@ impl SyntheticModel {
 
 /// A GGUF a test wrote (a synthetic model, or an edited copy of a real one), removed when the test
 /// drops it. A plain file and an explicit unlink rather than a `tempfile` dependency.
+///
+/// Synthetic files live in a directory of the build output, not the system temporary directory: a
+/// test process that is killed never drops its file, and one left on a RAM-backed `/tmp` holds
+/// memory until reboot, where one left beside the binary is disk that `cargo clean` frees.
+///
+/// Known gap: nothing sweeps that directory, so files from killed runs stay until `cargo clean`. A
+/// sweep of stale files was considered and not taken, because they no longer cost memory. The
+/// fallback to the system temporary directory (see `synth_dir`) has no test of its own.
 pub struct TempGguf(PathBuf);
+
+/// The directory of synthetic GGUFs beside a test executable `exe`. Beside the binary rather than
+/// in a fixed `target/<profile>` spot, because cargo puts a test binary in `deps/`, or under a
+/// separate `build-dir` when one is configured, and both are removed by `cargo clean`.
+fn synth_dir_beside(exe: &Path) -> Option<PathBuf> {
+    Some(exe.parent()?.join("infr-synth"))
+}
+
+/// Where [`TempGguf::write`] puts its files: the directory beside the running test binary,
+/// created on demand. When that is not possible (the executable path is unknown, or the directory
+/// cannot be created, e.g. a read-only location) it falls back to the system temporary directory
+/// and says so once per process on stderr, naming the reason.
+fn synth_dir() -> PathBuf {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    let beside = std::env::current_exe()
+        .map_err(|e| format!("the test executable path is unknown: {e}"))
+        .and_then(|exe| {
+            let dir = synth_dir_beside(&exe)
+                .ok_or_else(|| format!("{} has no parent directory", exe.display()))?;
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+            Ok(dir)
+        });
+    beside.unwrap_or_else(|reason| {
+        WARNED.call_once(|| {
+            // print-ok: test harness diagnostic; no tracing subscriber runs under `cargo test`
+            eprintln!("infr-testkit: synthetic GGUFs go to the system temp directory: {reason}")
+        });
+        std::env::temp_dir()
+    })
+}
 
 impl TempGguf {
     pub fn write(tag: &str, model: &SyntheticModel) -> Self {
-        let path = Self::unique_path(&std::env::temp_dir(), "infr-synth", tag);
+        let path = Self::unique_path(&synth_dir(), "infr-synth", tag);
         std::fs::write(&path, model.to_gguf_bytes()).expect("write synthetic GGUF");
         Self(path)
     }
@@ -378,5 +417,36 @@ impl TempGguf {
 impl Drop for TempGguf {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_synthetic_gguf_is_written_beside_the_test_binary_not_the_system_temp_directory() {
+        let exe = std::env::current_exe().expect("test executable path");
+        let expected = synth_dir_beside(&exe).expect("the test executable has a directory");
+        let model = SyntheticModel {
+            meta: Vec::new(),
+            tensors: Vec::new(),
+        };
+        let tmp = TempGguf::write("where", &model);
+        assert_eq!(tmp.path().parent(), Some(expected.as_path()));
+        assert!(tmp.path().is_file());
+        let path = tmp.path().to_path_buf();
+        drop(tmp);
+        assert!(!path.exists(), "dropping the file removes it");
+    }
+
+    #[test]
+    fn the_synth_directory_is_named_beside_the_executable() {
+        let exe = Path::new("build").join("deps").join("t");
+        assert_eq!(
+            synth_dir_beside(&exe),
+            Some(Path::new("build").join("deps").join("infr-synth"))
+        );
+        assert_eq!(synth_dir_beside(Path::new("/")), None);
     }
 }

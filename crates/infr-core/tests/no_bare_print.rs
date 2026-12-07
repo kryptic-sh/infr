@@ -40,6 +40,9 @@ const REPORT_FILES: &[&str] = &[
     "infr-testkit/src/lib.rs",
     // Its settle, whose every caller is a GPU `#[test]`: the line names the figure it waited on.
     "infr-testkit/src/settle.rs",
+    // The harness's synthetic-GGUF directory: one line when it falls back to the system temp
+    // directory, which only a `#[test]` reaches and which no subscriber is installed to show.
+    "infr-testkit/src/gguf.rs",
 ];
 
 /// The four macros. `write!`/`writeln!` to an explicit stream are fine — they name their sink.

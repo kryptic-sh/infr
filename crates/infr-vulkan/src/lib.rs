@@ -4733,7 +4733,7 @@ impl VulkanBackend {
             // paged-MoE arena buffer (created with SHADER_DEVICE_ADDRESS usage) requires before it
             // can be bound. Harmless for all other buffers. `has_bda` is hard-required above.
             buffer_device_address: true,
-            allocation_sizes: Default::default(),
+            allocation_sizes: pool::allocation_sizes(),
         })
         .map_err(|e| be(format!("gpu_allocator::Allocator::new: {e}")))?;
 
@@ -6318,13 +6318,14 @@ impl VulkanBackend {
     /// memory hygiene: `force_dedicated` bypasses gpu-allocator's general (sub-allocating)
     /// memory blocks entirely, so a TRANSIENT buffer frees its `VkDeviceMemory` fully on drop.
     /// Without it, sub-block transients grow general blocks the allocator then RETAINS: the
-    /// vendored gpu-allocator (0.27) frees an emptied general block only while another general
+    /// vendored gpu-allocator (0.28) frees an emptied general block only while another general
     /// block exists in the same memory type (`active_general_blocks > 1` in its `free()`), and
-    /// exposes no purge/trim API — so the last 64 MiB host-visible block (and a 256 MiB
-    /// device-local one) would sit empty in the ReBAR heap for the whole session. Used by the
-    /// weight-upload staging path below and by every KV cache buffer (`make_alloc`); never on a
-    /// per-token path (a dedicated allocation costs a `vkAllocateMemory`, fine once per tensor at
-    /// load or per KV buffer at a slot's allocation, wrong per token).
+    /// exposes no purge/trim API — so the last host-visible block (up to `pool::MAX_HOST_BLOCK`,
+    /// and a device-local one of up to `pool::MAX_DEVICE_BLOCK`) would sit empty in the ReBAR
+    /// heap for the whole session. Used by the weight-upload staging path below and by every KV
+    /// cache buffer (`make_alloc`); never on a per-token path (a dedicated allocation costs a
+    /// `vkAllocateMemory`, fine once per tensor at load or per KV buffer at a slot's allocation,
+    /// wrong per token).
     fn make_buf_ex(
         &self,
         size: usize,
@@ -6358,10 +6359,11 @@ impl VulkanBackend {
 
         let requirements = unsafe { self.shared.device.get_buffer_memory_requirements(buffer) };
 
-        // Large buffers (KV cache, big weights) get a DEDICATED exact-size VkDeviceMemory; otherwise
-        // they sub-allocate into gpu-allocator's 256MB blocks and waste the remainder (e.g. 3×67MB
-        // KV buffers per block leave ~55MB unused — ~0.7GB across a long-context KV cache). Small/
-        // transient buffers stay sub-allocated (cheap, pooled).
+        // Large buffers (KV cache, big weights) get a DEDICATED exact-size VkDeviceMemory;
+        // otherwise they sub-allocate into gpu-allocator's shared blocks (up to
+        // `pool::MAX_DEVICE_BLOCK`) and waste the remainder (e.g. 3×67MB KV buffers per block
+        // leave ~55MB unused — ~0.7GB across a long-context KV cache). Small/transient buffers
+        // stay sub-allocated (cheap, pooled).
         let dedicated = force_dedicated || requirements.size >= DEDICATED_MIN;
         let scheme = if dedicated {
             AllocationScheme::DedicatedBuffer(buffer)

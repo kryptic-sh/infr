@@ -109,6 +109,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tokenizer. A sidecar is still used, with a warning, when it cannot be compared
   (the GGUF has no token list) or when the GGUF's embedded tokenizer cannot be
   built (for example a tokenizer model other than gpt2, llama or gemma4).
+- **gpu-allocator 0.28.0, and the Vulkan backend's shared blocks start small.**
+  gpu-allocator 0.27 ignored the block sizes it was asked for and kept a 256 MiB
+  shared block per device-local memory type and a 64 MiB one per host-visible
+  type, held for the whole session once opened. 0.28 honours them, and the
+  backend now asks for 4 MiB first blocks that double with each block a memory
+  type has open, up to the same 256 MiB and 64 MiB. Small buffers no longer hold
+  a 2 GiB card's room: with `infr bench --pg 4096,64` on Qwen3-0.6B Q4_K_M the
+  open pool blocks fall from 320 MiB to 8 MiB on the MX550 and from 384 MiB to
+  12 MiB on the Xe1. A pooled buffer larger than the block its type would open
+  next now gets a `VkDeviceMemory` of its own, as a buffer of 32 MiB or more
+  always did; the VRAM guard's ledger follows both rules.
 - **`tokenizers` is built without its trainer features** (`esaxx_fast`,
   `progressbar`). `esaxx-rs` is now pure Rust, so the build no longer compiles
   C++ for it and, on MSVC, no longer mixes the static CRT (`LNK4098`) into the

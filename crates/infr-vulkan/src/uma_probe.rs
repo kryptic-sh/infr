@@ -142,7 +142,7 @@ mod tests {
         })
     }
 
-    /// The type gpu-allocator 0.27 picks for `loc` (`Allocator::allocate`): the first type in
+    /// The type gpu-allocator 0.28 picks for `loc` (`Allocator::allocate`): the first type in
     /// `bits` with its preferred flags, else the first with its required ones.
     fn allocator_pick(
         mp: &vk::PhysicalDeviceMemoryProperties,

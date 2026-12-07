@@ -10,11 +10,14 @@
 //! [`PoolLedger`] keeps its own copy of the shared blocks, updated where the backend allocates and
 //! frees, and answers from that.
 //!
-//! The copy follows gpu-allocator 0.27's rules, read in its source:
+//! The copy follows gpu-allocator 0.28's rules, read in its source:
 //!
-//! - `Allocator::new` builds every allocator with `AllocationSizes::default()`, whatever the create
-//!   info asks: [`DEVICE_BLOCK`] for a memory type that is not host-visible, [`HOST_BLOCK`] for one
-//!   that is.
+//! - `Allocator::new` keeps the `AllocationSizes` it is created with ([`allocation_sizes`]). The
+//!   shared block a memory type opens is `AllocationSizes::get_memblock_size`: the type's minimum
+//!   block size doubled once per shared block the type already has open (at most seven times),
+//!   capped at its maximum ([`memblock_size`]). The minimums are [`MIN_DEVICE_BLOCK`] and
+//!   [`MIN_HOST_BLOCK`], the maximums [`MAX_DEVICE_BLOCK`] and [`MAX_HOST_BLOCK`]; a type is
+//!   host-visible or not by its flags.
 //! - A request goes to the first memory type its buffer accepts that has the flags its location
 //!   prefers, else the first with the flags it requires (`Allocator::allocate`,
 //!   `find_memorytype_index`): device-local for `GpuOnly`; host-visible, coherent and device-local,
@@ -27,10 +30,14 @@
 //!   allocation this backend makes is linear, so the buffer-image granularity never moves one.
 //! - An allocation's chunk starts where the free range it was carved from started, so the padding
 //!   its alignment needed is part of it; adjacent free ranges merge when one is freed.
-//! - An emptied shared block is destroyed unless it is the last one of its type
-//!   (`MemoryType::free`).
-//! - A request larger than its type's block gets a block of its own, as a dedicated one does; the
-//!   ledger leaves both out.
+//! - An emptied shared block is destroyed unless it is the last one open in its type
+//!   (`MemoryType::free`): whichever block empties while it is the only one left stays, whatever
+//!   its size, so the block kept is the last one to empty and not the first one opened. The type's
+//!   open count falls with each destroyed block, and so does the size of the next block.
+//! - A request larger than the block its type would open next (`get_memblock_size` at the type's
+//!   open block count now, so a small first block makes a mid-sized request one of these) gets a
+//!   block of its own, as a dedicated one does; the ledger leaves both out. Such a block is
+//!   destroyed when its allocation is freed and is not one of the type's open shared blocks.
 //!
 //! [`Pool`] puts gpu-allocator and the ledger behind one lock and is the only way to reach
 //! gpu-allocator, so no allocation or free can miss the ledger, and the guard's check of what an
@@ -50,21 +57,52 @@ use std::sync::Mutex;
 
 use ash::vk;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator};
-use gpu_allocator::MemoryLocation;
+use gpu_allocator::{AllocationSizes, MemoryLocation};
 use infr_core::error::{backend as be, Result};
 
 use crate::{DEDICATED_MIN, VRAM_GUARD_MIN_ALLOC};
 
 /// The gpu-allocator release whose source the module documentation's rules were read in.
-pub(crate) const MIRRORED_GPU_ALLOCATOR: &str = "0.27.0";
+pub(crate) const MIRRORED_GPU_ALLOCATOR: &str = "0.28.0";
 
-/// gpu-allocator's shared block for a memory type that is not host-visible
-/// (`AllocationSizes::default`'s `device_memblock_size`).
-pub(crate) const DEVICE_BLOCK: u64 = 256 << 20;
+/// The first shared block of a memory type that is not host-visible. The budget counts an open
+/// block whole and gpu-allocator keeps a type's last block for the whole session, so a small
+/// heap (2 GiB on a laptop GPU) must not lose a fixed 256 MiB to the few MiB of small buffers a
+/// model keeps in it. It is gpu-allocator's own floor for a block size (it clamps lower values up
+/// to it), the smallest block it will open.
+pub(crate) const MIN_DEVICE_BLOCK: u64 = 4 << 20;
 
-/// gpu-allocator's shared block for a host-visible memory type (`AllocationSizes::default`'s
-/// `host_memblock_size`).
-pub(crate) const HOST_BLOCK: u64 = 64 << 20;
+/// The most a shared block of a device-local memory type grows to: the fixed size gpu-allocator
+/// used before block sizes were requestable, so a type that fills keeps the large blocks that
+/// waste the fewest `VkDeviceMemory` objects.
+pub(crate) const MAX_DEVICE_BLOCK: u64 = 256 << 20;
+
+/// The first shared block of a host-visible memory type, for the same reason as
+/// [`MIN_DEVICE_BLOCK`].
+pub(crate) const MIN_HOST_BLOCK: u64 = 4 << 20;
+
+/// The most a shared block of a host-visible memory type grows to: gpu-allocator's former fixed
+/// size for one.
+pub(crate) const MAX_HOST_BLOCK: u64 = 64 << 20;
+
+/// The block sizes the backend builds gpu-allocator with.
+pub(crate) fn allocation_sizes() -> AllocationSizes {
+    AllocationSizes::new(MIN_DEVICE_BLOCK, MIN_HOST_BLOCK)
+        .with_max_device_memblock_size(MAX_DEVICE_BLOCK)
+        .with_max_host_memblock_size(MAX_HOST_BLOCK)
+}
+
+/// The shared block a memory type with `open` shared blocks open already would open next:
+/// `AllocationSizes::get_memblock_size` for [`allocation_sizes`]. Doubles from the minimum with
+/// each open block, and the doubling stops at the seventh as gpu-allocator's does.
+pub(crate) fn memblock_size(host: bool, open: usize) -> u64 {
+    let (min, max) = if host {
+        (MIN_HOST_BLOCK, MAX_HOST_BLOCK)
+    } else {
+        (MIN_DEVICE_BLOCK, MAX_DEVICE_BLOCK)
+    };
+    (min << open.min(7)).min(max)
+}
 
 /// What admitting a device-local allocation commits on a device whose live budget counts
 /// gpu-allocator's blocks whole.
@@ -137,6 +175,12 @@ pub(crate) struct PoolLedger {
     free: BTreeSet<(usize, u64, u64, u64)>,
     /// Open shared blocks per memory type: gpu-allocator's `active_general_blocks`.
     open: Vec<usize>,
+    /// The pooled allocations that got a block of their own (larger than the shared block their
+    /// type would open), by `VkDeviceMemory` handle, with the block's size: left out of
+    /// [`PoolLedger::blocks`], kept for the tests that hold the ledger against gpu-allocator's
+    /// report.
+    #[cfg(test)]
+    personal: BTreeMap<u64, u64>,
     /// Set once an update found the copy disagreeing with what gpu-allocator did. From then on
     /// every pooled request is charged a whole block, which never admits more than the device
     /// commits.
@@ -151,6 +195,8 @@ impl PoolLedger {
             blocks: BTreeMap::new(),
             free: BTreeSet::new(),
             open,
+            #[cfg(test)]
+            personal: BTreeMap::new(),
             lost: false,
         }
     }
@@ -158,7 +204,7 @@ impl PoolLedger {
     /// The memory type gpu-allocator gives a request at `location` whose buffer accepts
     /// `type_bits`: the first accepted type with the flags the location prefers, else the first
     /// with the flags it requires.
-    fn type_for(&self, location: MemoryLocation, type_bits: u32) -> Option<usize> {
+    pub(crate) fn type_for(&self, location: MemoryLocation, type_bits: u32) -> Option<usize> {
         use vk::MemoryPropertyFlags as F;
         let host = F::HOST_VISIBLE | F::HOST_COHERENT;
         let (preferred, required) = match location {
@@ -181,12 +227,13 @@ impl PoolLedger {
         (0..self.types.len()).find(|&i| type_bits & (1 << i) != 0 && self.types[i] == props)
     }
 
+    /// The shared block memory type `ty` opens next: also the size a request must not exceed to be
+    /// sub-allocated rather than given a block of its own.
     fn block_size(&self, ty: usize) -> u64 {
-        if self.types[ty].contains(vk::MemoryPropertyFlags::HOST_VISIBLE) {
-            HOST_BLOCK
-        } else {
-            DEVICE_BLOCK
-        }
+        memblock_size(
+            self.types[ty].contains(vk::MemoryPropertyFlags::HOST_VISIBLE),
+            self.open[ty],
+        )
     }
 
     /// What an allocation with `req` at `location` commits. `own` is an allocation that gets
@@ -252,6 +299,8 @@ impl PoolLedger {
         };
         let block_size = self.block_size(ty);
         if size > block_size {
+            #[cfg(test)]
+            self.personal.insert(memory, size);
             return;
         }
         let (free, open) = (&mut self.free, &mut self.open);
@@ -294,6 +343,8 @@ impl PoolLedger {
     /// allocation the ledger never recorded (one with a block of its own) is ignored.
     pub(crate) fn freed(&mut self, memory: u64, offset: u64) {
         let Some(block) = self.blocks.get_mut(&memory) else {
+            #[cfg(test)]
+            self.personal.remove(&memory);
             return;
         };
         let ty = block.ty;
@@ -373,6 +424,29 @@ impl PoolLedger {
     pub(crate) fn layouts(&self) -> Vec<(u64, Vec<(u64, u64)>)> {
         self.blocks
             .values()
+            .map(|b| {
+                let chunks = b.chunks.iter().map(|(&s, &e)| (s, e - s)).collect();
+                (b.size, chunks)
+            })
+            .collect()
+    }
+
+    /// The blocks of their own the ledger left out, spelled as gpu-allocator's report spells a
+    /// block holding one allocation that fills it.
+    #[cfg(test)]
+    pub(crate) fn personal_layouts(&self) -> Vec<(u64, Vec<(u64, u64)>)> {
+        self.personal
+            .values()
+            .map(|&size| (size, vec![(0, size)]))
+            .collect()
+    }
+
+    /// [`PoolLedger::layouts`] of the open blocks of memory type `ty` alone.
+    #[cfg(test)]
+    pub(crate) fn layouts_of(&self, ty: usize) -> Vec<(u64, Vec<(u64, u64)>)> {
+        self.blocks
+            .values()
+            .filter(|b| b.ty == ty)
             .map(|b| {
                 let chunks = b.chunks.iter().map(|(&s, &e)| (s, e - s)).collect();
                 (b.size, chunks)
@@ -578,7 +652,7 @@ impl Pool {
         Some(Breakdown {
             live: grouped,
             blocks,
-            reserved: inner.allocator.generate_report().total_reserved_bytes,
+            reserved: inner.allocator.generate_report().total_capacity_bytes,
         })
     }
 
@@ -647,22 +721,27 @@ mod tests {
     #[test]
     fn pooled_commit_charges_what_gpu_allocator_will_open() {
         let mut l = ledger();
-        let new = |request| Commit::NewBlock {
-            block: DEVICE_BLOCK,
-            request,
-        };
-        // Nothing open: the first request opens a block.
-        assert_eq!(pooled(&l, 2 * MIB, 256), new(2 * MIB));
+        let first = MIN_DEVICE_BLOCK;
+        let new = |block, request| Commit::NewBlock { block, request };
+        // Nothing open: the first request opens a block of the minimum size.
+        assert_eq!(pooled(&l, 2 * MIB, 256), new(first, 2 * MIB));
+        // A request larger than that block is not sub-allocated: it gets a block of its own, and
+        // is charged its size.
+        assert_eq!(pooled(&l, first + 1, 256), Commit::Own(first + 1));
         // A 100-byte chunk at the start of a block leaves its tail free from byte 100.
         l.allocated(1, DL, ALL, 0, 100);
         assert_eq!(pooled(&l, 2 * MIB, 256), Commit::InOpenBlock);
         // The tail at alignment 256 starts at 256 and ends at the block's end: a request of exactly
         // what is left fits, and one byte more, although shorter than the tail itself, does not.
-        assert_eq!(pooled(&l, DEVICE_BLOCK - 256, 256), Commit::InOpenBlock);
-        assert_eq!(pooled(&l, DEVICE_BLOCK - 255, 256), new(DEVICE_BLOCK - 255));
+        // The block that one opens is the next in the doubling, and a request up to it is
+        // sub-allocated, though larger than the block that is open.
+        assert_eq!(pooled(&l, first - 256, 256), Commit::InOpenBlock);
+        assert_eq!(pooled(&l, first - 255, 256), new(2 * first, first - 255));
+        assert_eq!(pooled(&l, 2 * first, 256), new(2 * first, 2 * first));
+        assert_eq!(pooled(&l, 2 * first + 1, 256), Commit::Own(2 * first + 1));
         // At alignment 4 the tail from byte 100 is all usable.
-        assert_eq!(pooled(&l, DEVICE_BLOCK - 100, 4), Commit::InOpenBlock);
-        assert_eq!(pooled(&l, DEVICE_BLOCK - 99, 4), new(DEVICE_BLOCK - 99));
+        assert_eq!(pooled(&l, first - 100, 4), Commit::InOpenBlock);
+        assert_eq!(pooled(&l, first - 99, 4), new(2 * first, first - 99));
         // A `GpuOnly` buffer that only the host type takes has no device-local type to go to:
         // gpu-allocator refuses it, so the request is charged its own size. One that only the
         // host-visible VRAM type takes goes there, and that type's block is gpu-allocator's host
@@ -675,7 +754,7 @@ mod tests {
         assert_eq!(
             l.pooled_commit(&req(MIB, 256, 0b100), MemoryLocation::GpuOnly),
             Commit::NewBlock {
-                block: HOST_BLOCK,
+                block: MIN_HOST_BLOCK,
                 request: MIB
             },
             "only the host-visible VRAM type takes it, and it has no block open"
@@ -697,9 +776,41 @@ mod tests {
         assert_eq!(
             l.pooled_commit(&req(MIB, 256, ALL), MemoryLocation::GpuToCpu),
             Commit::NewBlock {
-                block: HOST_BLOCK,
+                block: MIN_HOST_BLOCK,
                 request: MIB
             }
+        );
+    }
+
+    /// A type's next block doubles from its minimum with each shared block it has open, to its
+    /// maximum, and the doubling stops at seven blocks; host-visible and other types have their
+    /// own minimum and maximum.
+    #[test]
+    fn the_next_block_doubles_with_the_blocks_open_up_to_the_type_maximum() {
+        let device: Vec<u64> = (0..10).map(|n| memblock_size(false, n) / MIB).collect();
+        assert_eq!(device, [4, 8, 16, 32, 64, 128, 256, 256, 256, 256]);
+        let host: Vec<u64> = (0..10).map(|n| memblock_size(true, n) / MIB).collect();
+        assert_eq!(host, [4, 8, 16, 32, 64, 64, 64, 64, 64, 64]);
+        // The ledger opens each block at the size its type's open count gives, by memory type.
+        let mut l = ledger();
+        for (n, handle) in (1..=4).zip(1u64..) {
+            let size = memblock_size(false, n - 1);
+            l.allocated(handle, DL, ALL, 0, size);
+            assert_eq!(l.open_blocks(|ty| ty == 0).map(|(b, _)| b), {
+                Some((0..n).map(|k| memblock_size(false, k)).sum())
+            });
+        }
+        assert_eq!(
+            l.layouts().iter().map(|(b, _)| b / MIB).collect::<Vec<_>>(),
+            [4, 8, 16, 32]
+        );
+        assert!(!l.is_lost());
+        // A request past the block the type opens next (64 MiB here) is not a shared block's.
+        l.allocated(9, DL, ALL, 0, 65 * MIB);
+        assert_eq!(l.layouts().len(), 4, "a block of its own is left out");
+        assert_eq!(
+            l.pooled_commit(&req(65 * MIB, 256, 0b001), MemoryLocation::GpuOnly),
+            Commit::Own(65 * MIB)
         );
     }
 
@@ -708,15 +819,17 @@ mod tests {
     #[test]
     fn the_ledger_follows_frees_and_keeps_a_types_last_block() {
         let mut l = ledger();
-        // Fill one block with four quarter-blocks.
-        let q = DEVICE_BLOCK / 4;
+        // Fill the first block with four quarter-blocks; the next one opens at twice its size.
+        let first = MIN_DEVICE_BLOCK;
+        let second = 2 * first;
+        let q = first / 4;
         for i in 0..4 {
             l.allocated(1, DL, ALL, i * q, q);
         }
         assert_eq!(
             pooled(&l, MIB, 256),
             Commit::NewBlock {
-                block: DEVICE_BLOCK,
+                block: second,
                 request: MIB
             }
         );
@@ -726,36 +839,40 @@ mod tests {
         assert_eq!(
             pooled(&l, q + 1, 1),
             Commit::NewBlock {
-                block: DEVICE_BLOCK,
+                block: second,
                 request: q + 1
             }
         );
         // Freeing the third merges it with the hole: half a block.
         l.freed(1, 2 * q);
         assert_eq!(pooled(&l, 2 * q, 256), Commit::InOpenBlock);
-        // A second block, then both emptied: the first emptied is destroyed, the last one kept.
-        l.allocated(2, DL, ALL, 0, DEVICE_BLOCK);
+        // A second block, twice the first's size, then both emptied: the first emptied is
+        // destroyed, the last one kept, whichever it is and whatever its size.
+        l.allocated(2, DL, ALL, 0, second);
         l.freed(1, 0);
         l.freed(1, 3 * q);
         assert_eq!(l.layouts().len(), 1, "block 1 emptied with block 2 open");
         l.freed(2, 0);
         assert_eq!(
             l.layouts(),
-            vec![(DEVICE_BLOCK, vec![])],
-            "the type's last block stays open, empty"
+            vec![(second, vec![])],
+            "the type's last block stays open, empty, the second one opened"
         );
-        assert_eq!(pooled(&l, DEVICE_BLOCK, 256), Commit::InOpenBlock);
+        assert_eq!(pooled(&l, second, 256), Commit::InOpenBlock);
+        // The open count fell with the destroyed block: one is open, so the next is the second
+        // size again, and a request past it is no longer sub-allocated.
+        assert_eq!(pooled(&l, second + 1, 256), Commit::Own(second + 1));
         // A chunk whose alignment padded it: it owns its padding, so freeing it and allocating
         // again sees the same ranges.
         l.allocated(2, DL, ALL, 0, 100);
         l.allocated(2, DL, ALL, 256, 100);
         assert_eq!(
             l.layouts(),
-            vec![(DEVICE_BLOCK, vec![(0, 100), (100, 256)])],
+            vec![(second, vec![(0, 100), (100, 256)])],
             "the second chunk starts where the free range did"
         );
         l.freed(2, 0);
-        assert_eq!(l.layouts(), vec![(DEVICE_BLOCK, vec![(100, 256)])]);
+        assert_eq!(l.layouts(), vec![(second, vec![(100, 256)])]);
         // A free of an allocation never recorded (one with a block of its own) changes nothing.
         l.freed(99, 0);
         assert!(!l.is_lost());
@@ -769,12 +886,33 @@ mod tests {
     fn the_commit_rule_at_the_class_boundaries() {
         let mut l = ledger();
         l.allocated(1, DL, ALL, 0, 100);
-        let at =
-            |size, own, live| l.commit(&req(size, 256, ALL), MemoryLocation::GpuOnly, own, live);
-        assert_eq!(at(DEDICATED_MIN, false, true), Commit::Own(DEDICATED_MIN));
-        assert_eq!(at(DEDICATED_MIN - 1, false, true), Commit::InOpenBlock);
-        assert_eq!(at(MIB, true, true), Commit::Own(MIB));
-        assert_eq!(at(MIB, false, false), Commit::Own(MIB));
+        let at = |l: &PoolLedger, size, own, live| {
+            l.commit(&req(size, 256, ALL), MemoryLocation::GpuOnly, own, live)
+        };
+        assert_eq!(
+            at(&l, DEDICATED_MIN, false, true),
+            Commit::Own(DEDICATED_MIN)
+        );
+        // One block open, so the next is twice the first: a request just below `DEDICATED_MIN` is
+        // still larger, and gets a block of its own.
+        assert_eq!(
+            at(&l, DEDICATED_MIN - 1, false, true),
+            Commit::Own(DEDICATED_MIN - 1)
+        );
+        // With blocks open up to the one that would be `DEDICATED_MIN` long, it opens that block.
+        l.allocated(5, DL, ALL, 0, 100);
+        l.allocated(6, DL, ALL, 0, 100);
+        assert_eq!(memblock_size(false, 3), DEDICATED_MIN);
+        assert_eq!(
+            at(&l, DEDICATED_MIN - 1, false, true),
+            Commit::NewBlock {
+                block: DEDICATED_MIN,
+                request: DEDICATED_MIN - 1
+            }
+        );
+        assert_eq!(at(&l, MIB, false, true), Commit::InOpenBlock);
+        assert_eq!(at(&l, MIB, true, true), Commit::Own(MIB));
+        assert_eq!(at(&l, MIB, false, false), Commit::Own(MIB));
         // The guard's own threshold.
         assert_eq!(Commit::InOpenBlock.checked(), None);
         assert_eq!(Commit::Own(VRAM_GUARD_MIN_ALLOC - 1).checked(), None);
@@ -792,11 +930,11 @@ mod tests {
         assert_eq!(
             opens,
             Commit::NewBlock {
-                block: DEVICE_BLOCK,
+                block: MIN_DEVICE_BLOCK,
                 request: small
             }
         );
-        assert_eq!(opens.checked(), Some(DEVICE_BLOCK));
+        assert_eq!(opens.checked(), Some(MIN_DEVICE_BLOCK));
     }
 
     /// The guard's decision (`admits`, which `VulkanBackend::check_vram_commit` makes) sees what
@@ -808,7 +946,7 @@ mod tests {
     /// through `make_buf_ex`.
     #[test]
     fn a_commit_is_admitted_by_what_it_opens() {
-        let budget = 8 * DEVICE_BLOCK;
+        let budget = 8 * MAX_DEVICE_BLOCK;
         let request = 2 * MIB;
         let admitted = |c: Commit, room: u64| admits(c, || (budget - room, budget));
         let unread = || -> (u64, u64) { panic!("an unchecked commitment read the budget") };
@@ -817,11 +955,11 @@ mod tests {
         assert!(admitted(Commit::InOpenBlock, request - 1));
         assert!(admitted(Commit::InOpenBlock, 0));
         let new = Commit::NewBlock {
-            block: DEVICE_BLOCK,
+            block: MAX_DEVICE_BLOCK,
             request,
         };
-        assert!(admitted(new, DEVICE_BLOCK));
-        assert!(!admitted(new, DEVICE_BLOCK - 1));
+        assert!(admitted(new, MAX_DEVICE_BLOCK));
+        assert!(!admitted(new, MAX_DEVICE_BLOCK - 1));
         assert!(
             !admitted(new, request),
             "room for the request but not its block"
@@ -844,9 +982,10 @@ mod tests {
         assert_eq!(
             pooled(&l, MIB, 256),
             Commit::NewBlock {
-                block: DEVICE_BLOCK,
+                block: 2 * MIN_DEVICE_BLOCK,
                 request: MIB
-            }
+            },
+            "one block open, so the next is the second size"
         );
     }
 
@@ -863,17 +1002,17 @@ mod tests {
         l.allocated(2, REBAR, 0b100, 0, MIB);
         assert_eq!(
             l.open_blocks(|ty| ty == 0),
-            Some((DEVICE_BLOCK, 256 + MIB)),
+            Some((MIN_DEVICE_BLOCK, 256 + MIB)),
             "the plain VRAM type's block alone"
         );
         assert_eq!(
             l.open_blocks(|_| true),
-            Some((DEVICE_BLOCK + HOST_BLOCK, 256 + 2 * MIB))
+            Some((MIN_DEVICE_BLOCK + MIN_HOST_BLOCK, 256 + 2 * MIB))
         );
         l.freed(1, 0);
         assert_eq!(
             l.open_blocks(|ty| ty == 0),
-            Some((DEVICE_BLOCK, 256 + MIB - 100))
+            Some((MIN_DEVICE_BLOCK, 256 + MIB - 100))
         );
         // An allocation on top of a live chunk loses the copy, and its figures with it.
         l.allocated(1, DL, ALL, 512, MIB);
@@ -918,8 +1057,8 @@ mod version_tests {
             resolved,
             super::MIRRORED_GPU_ALLOCATOR,
             "gpu-allocator resolves to {resolved}, but `pool`'s ledger copies the rules of {}: \
-             re-read its block sizes (`AllocationSizes::default` and whether `Allocator::new` \
-             honours the create info), its memory type choice, `FreeListAllocator`'s placement and \
+             re-read its block sizes (`AllocationSizes::get_memblock_size`, whether \
+             `Allocator::new` honours the create info and when a request gets a block of its own), its memory type choice, `FreeListAllocator`'s placement and \
              merging and `MemoryType::free`'s rule for an emptied block in the new source, update \
              the ledger and the module documentation to match, run \
              `ledger_matches_gpu_allocators_blocks` and \
@@ -955,6 +1094,15 @@ mod gpu_tests {
     /// What the ledger predicts a `usage` buffer of `size` bytes commits now: its requirements
     /// come from a buffer created as `make_buf_ex` creates one, then destroyed.
     fn commit_of(be: &VulkanBackend, size: usize, usage: BufferUsage) -> Commit {
+        let req = requirements_of(be, size);
+        be.shared
+            .pool
+            .inspect(|_, l| l.commit(&req, location(usage), false, true))
+    }
+
+    /// The requirements of a buffer of `size` bytes as `make_buf_ex` creates one, which is then
+    /// destroyed.
+    fn requirements_of(be: &VulkanBackend, size: usize) -> vk::MemoryRequirements {
         let ci = vk::BufferCreateInfo::default()
             .size(crate::fill_span(size))
             .usage(crate::BUFFER_USAGE)
@@ -963,9 +1111,7 @@ mod gpu_tests {
         let buffer = unsafe { device.create_buffer(&ci, None) }.expect("create_buffer");
         let req = unsafe { device.get_buffer_memory_requirements(buffer) };
         unsafe { device.destroy_buffer(buffer, None) };
-        be.shared
-            .pool
-            .inspect(|_, l| l.commit(&req, location(usage), false, true))
+        req
     }
 
     /// Blocks gpu-allocator's own report lists, shared and dedicated.
@@ -993,9 +1139,10 @@ mod gpu_tests {
         Some(VulkanBackend::new_with(Arc::new(cfg)).expect("VulkanBackend under a limit"))
     }
 
-    /// A pooled `Activations` size the guard checks: at least `VRAM_GUARD_MIN_ALLOC`, below
-    /// `DEDICATED_MIN`.
-    const REQUEST: u64 = DEDICATED_MIN / 4;
+    /// A pooled `Activations` size the guard checks: at least `VRAM_GUARD_MIN_ALLOC`, and small
+    /// enough for the first block a type opens ([`MIN_DEVICE_BLOCK`]), so it is sub-allocated
+    /// from a fresh backend and not given a block of its own.
+    const REQUEST: u64 = VRAM_GUARD_MIN_ALLOC;
 
     /// Take all but `leave` bytes of `be`'s room with one allocation of its own, and return the
     /// room left as the guard sees it.
@@ -1017,6 +1164,62 @@ mod gpu_tests {
             .make_alloc(filler as usize, BufferUsage::Activations)
             .expect("filler");
         (buf, be.alloc_room())
+    }
+
+    /// Holds the ledger's blocks against gpu-allocator's report: every shared block it lists
+    /// holds exactly the chunks the ledger has for one of its blocks, of the same size, and the
+    /// other way round, including a shared block that one allocation fills. A block of its own
+    /// is a single allocation filling it too, so the report spells it the same way: each block
+    /// the ledger classed as personal (`PoolLedger::personal_layouts`) is matched one for one with
+    /// such a block of the report, and must have one. A single-allocation block the ledger does
+    /// not know of is a dedicated allocation (a KV buffer, one of `DEDICATED_MIN` or more, the
+    /// backend's own), which the ledger leaves out by design. Returns how many chunks of shared
+    /// blocks it compared.
+    fn assert_ledger_matches(be: &VulkanBackend, when: &str) -> usize {
+        be.shared.pool.inspect(|allocator, ledger| {
+            let report = allocator.generate_report();
+            assert!(!ledger.is_lost(), "{when}: the ledger lost track");
+            let mut theirs: Vec<(u64, Vec<(u64, u64)>)> = report
+                .blocks
+                .iter()
+                .map(|b| {
+                    let mut chunks: Vec<(u64, u64)> = report.allocations[b.allocations.clone()]
+                        .iter()
+                        .map(|a| (a.offset, a.size))
+                        .collect();
+                    chunks.sort_unstable();
+                    (b.size, chunks)
+                })
+                .collect();
+            let ours = ledger.layouts();
+            let shared_chunks = ours.iter().map(|(_, c)| c.len()).sum::<usize>();
+            // Each block the ledger holds is one of the report's, one for one.
+            for (kind, block) in ours.iter().map(|b| ("shared block", b.clone())).chain(
+                ledger
+                    .personal_layouts()
+                    .into_iter()
+                    .map(|b| ("block of its own", b)),
+            ) {
+                let at = theirs.iter().position(|t| *t == block);
+                assert!(
+                    at.is_some(),
+                    "{when}: the ledger's {kind} {block:?} is not in gpu-allocator's report: \
+                     {theirs:?}"
+                );
+                theirs.swap_remove(at.unwrap());
+            }
+            // What the report has more are dedicated blocks, each a single allocation filling it;
+            // any other block is one the ledger should have.
+            let strays: Vec<_> = theirs
+                .iter()
+                .filter(|(size, chunks)| chunks[..] != [(0, *size)])
+                .collect();
+            assert!(
+                strays.is_empty(),
+                "{when}: gpu-allocator's blocks the ledger lacks: {strays:?}"
+            );
+            shared_chunks
+        })
     }
 
     /// Pooled sizes on and off alignment boundaries, up to the largest whose requirements no
@@ -1042,7 +1245,7 @@ mod gpu_tests {
     }
 
     /// Drop every third buffer, so later rounds land in the holes and frees merge ranges.
-    fn free_every_third(live: &mut Vec<crate::VkBuffer>) {
+    fn free_every_third<T>(live: &mut Vec<T>) {
         let mut i = 0;
         live.retain(|_| {
             i += 1;
@@ -1058,49 +1261,32 @@ mod gpu_tests {
     #[ignore = "requires a Vulkan-capable GPU"]
     fn ledger_matches_gpu_allocators_blocks() {
         let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
-        let compare = |when: &str| {
-            be.shared.pool.inspect(|allocator, ledger| {
-                let report = allocator.generate_report();
-                assert!(!ledger.is_lost(), "{when}: the ledger lost track");
-                let mut theirs: Vec<(u64, Vec<(u64, u64)>)> = report
-                    .blocks
-                    .iter()
-                    .filter(|b| b.size == DEVICE_BLOCK || b.size == HOST_BLOCK)
-                    .map(|b| {
-                        let mut chunks: Vec<(u64, u64)> = report.allocations[b.allocations.clone()]
-                            .iter()
-                            .map(|a| (a.offset, a.size))
-                            .collect();
-                        chunks.sort_unstable();
-                        (b.size, chunks)
-                    })
-                    // A block of one allocation filling it is a dedicated one of that size.
-                    .filter(|(size, chunks)| chunks[..] != [(0, *size)])
-                    .collect();
-                let mut ours = ledger.layouts();
-                theirs.sort_unstable();
-                ours.sort_unstable();
-                assert_eq!(
-                    ours, theirs,
-                    "{when}: the ledger's blocks against gpu-allocator's"
-                );
-                ours.iter().map(|(_, c)| c.len()).sum::<usize>()
-            })
-        };
+        let compare = |when: &str| assert_ledger_matches(&be, when);
+        // Each live buffer with whether the ledger predicted a block of its own for it.
         let mut live = Vec::new();
         for round in 0..4 {
             for (i, &size) in SIZES.iter().enumerate() {
-                live.push(
-                    be.make_alloc(size, usage_at(round, i))
-                        .expect("pooled alloc"),
-                );
+                let usage = usage_at(round, i);
+                let own = matches!(commit_of(&be, size, usage), Commit::Own(_));
+                live.push((be.make_alloc(size, usage).expect("pooled alloc"), own));
             }
             free_every_third(&mut live);
         }
         let chunks = compare("with buffers live");
-        assert!(
-            chunks >= live.len(),
-            "compared {chunks} chunks for {} buffers",
+        // A buffer is one chunk of a shared block unless it has a block of its own, and nothing
+        // else lives in the pool, so the count is exact. Some buffers must have one (they are
+        // larger than the block their type opens when made), or the exclusion is untested.
+        let own = live.iter().filter(|(_, own)| *own).count();
+        assert!(own > 0, "no buffer had a block of its own");
+        let personal = be.shared.pool.inspect(|_, l| l.personal_layouts().len());
+        assert_eq!(
+            personal, own,
+            "blocks of their own the ledger recorded against the buffers predicted to have one"
+        );
+        assert_eq!(
+            chunks,
+            live.len() - own,
+            "chunks of shared blocks against the {} buffers, {own} with a block of their own",
             live.len()
         );
         drop(live);
@@ -1130,9 +1316,14 @@ mod gpu_tests {
                 let before = reported_blocks(&be);
                 live.push(be.make_alloc(size, usage).expect("pooled alloc"));
                 let opened = reported_blocks(&be) - before;
-                let new_block = matches!(predicted, Commit::NewBlock { .. });
+                // A request larger than the shared block its type opens next gets a block of its
+                // own, which the report lists as one more block, as a shared block it opens.
+                let new_block = matches!(predicted, Commit::NewBlock { .. } | Commit::Own(_));
                 assert!(
-                    matches!(predicted, Commit::InOpenBlock | Commit::NewBlock { .. }),
+                    matches!(
+                        predicted,
+                        Commit::InOpenBlock | Commit::NewBlock { .. } | Commit::Own(_)
+                    ),
                     "round {round}: a pooled {size} B {usage:?} buffer predicted {predicted:?}"
                 );
                 assert_eq!(
@@ -1162,13 +1353,89 @@ mod gpu_tests {
         }
     }
 
+    /// A type that holds several shared blocks, each opened at the size its open count gives, and
+    /// the emptying of such a type: buffers of three quarters of the first block, so each of the
+    /// first blocks takes fewer of them than the one before and the type grows through several
+    /// sizes. After every allocation the ledger's blocks are gpu-allocator's, down to their sizes.
+    /// Freeing the buffers in the order they were made destroys every block but the last one to
+    /// empty, which is the largest, and that one stays open and is reused.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn ledger_follows_blocks_that_grow_and_a_type_that_empties() {
+        let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
+        let size = (MIN_DEVICE_BLOCK / 4 * 3) as usize;
+        // The memory type the buffers land in; the backend may hold empty blocks of its own in it
+        // (and in others) from construction.
+        let req = requirements_of(&be, size);
+        let ty = be
+            .shared
+            .pool
+            .inspect(|_, l| l.type_for(MemoryLocation::GpuOnly, req.memory_type_bits))
+            .expect("a device-local type takes the buffers");
+        let layouts = || be.shared.pool.inspect(|_, l| l.layouts_of(ty));
+        assert!(
+            layouts().iter().all(|(_, chunks)| chunks.is_empty()) && layouts().len() <= 1,
+            "the type starts with at most one empty block: {:?}",
+            layouts()
+        );
+        let mut live = Vec::new();
+        for i in 0..14 {
+            live.push(
+                be.make_alloc(size, BufferUsage::Activations)
+                    .expect("pooled alloc"),
+            );
+            assert_ledger_matches(&be, &format!("after {} buffers", i + 1));
+        }
+        let mut grown: Vec<u64> = layouts().into_iter().map(|(s, _)| s).collect();
+        grown.sort_unstable();
+        let expected: Vec<u64> = (0..grown.len()).map(|n| memblock_size(false, n)).collect();
+        assert_eq!(
+            grown, expected,
+            "each block opened at the size its open count gives"
+        );
+        assert!(
+            grown.len() >= 4,
+            "the type grew through several sizes: {grown:?}"
+        );
+        // Emptied in the order they were made: the first block empties first and goes, and so on,
+        // until the newest, largest block empties alone and stays.
+        let largest = *grown.last().unwrap();
+        for (i, buffer) in live.drain(..).enumerate() {
+            drop(buffer);
+            assert_ledger_matches(&be, &format!("after {} buffers freed", i + 1));
+        }
+        assert_eq!(
+            layouts(),
+            vec![(largest, vec![])],
+            "the last block to empty is kept, empty, at its own size"
+        );
+        let reported_of_largest = be.shared.pool.inspect(|a, _| {
+            let report = a.generate_report();
+            report.blocks.iter().filter(|b| b.size == largest).count()
+        });
+        assert!(reported_of_largest >= 1, "gpu-allocator keeps that block");
+        // It is reused: a buffer lands in it and opens nothing.
+        assert_eq!(
+            commit_of(&be, size, BufferUsage::Activations),
+            Commit::InOpenBlock
+        );
+        let blocks = reported_blocks(&be);
+        let again = be
+            .make_alloc(size, BufferUsage::Activations)
+            .expect("pooled alloc");
+        assert_eq!(reported_blocks(&be), blocks);
+        assert_eq!(layouts(), vec![(largest, vec![(0, size as u64)])]);
+        assert_ledger_matches(&be, "after reuse");
+        drop(again);
+    }
+
     /// The false refusal: a pooled buffer that fits in the free space of an open block, with less
     /// room left under the budget than its own size, commits nothing and is admitted. Charged its
     /// size, as the guard once did, it was refused.
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn a_pooled_buffer_in_an_open_block_is_admitted_below_its_size() {
-        let Some(be) = limited(4 * DEVICE_BLOCK) else {
+        let Some(be) = limited(4 * MAX_DEVICE_BLOCK) else {
             return;
         };
         let first = be
@@ -1203,20 +1470,26 @@ mod gpu_tests {
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn a_pooled_buffer_that_opens_a_block_is_refused_by_the_guard() {
-        let Some(be) = limited(4 * DEVICE_BLOCK) else {
+        let Some(be) = limited(4 * MAX_DEVICE_BLOCK) else {
             return;
         };
         // Fill the open blocks of the type until the next request would open one.
         let mut held = Vec::new();
+        // Blocks grow as the type fills, so the refusal is tested at a block that dwarfs the
+        // request: the driver's budget reading is too coarse to place a few MiB of room in.
         let block = loop {
             match commit_of(&be, REQUEST as usize, BufferUsage::Activations) {
-                Commit::NewBlock { block, request } => {
+                Commit::NewBlock { block, request } if block >= DEDICATED_MIN => {
                     assert_eq!(request, REQUEST);
                     break block;
                 }
+                Commit::NewBlock { .. } => held.push(
+                    be.make_alloc(REQUEST as usize, BufferUsage::Activations)
+                        .expect("pooled buffer opening a small block"),
+                ),
                 Commit::InOpenBlock => {
                     assert!(
-                        (held.len() as u64) < DEVICE_BLOCK / REQUEST + 1,
+                        (held.len() as u64) < 2 * DEDICATED_MIN / REQUEST,
                         "more pooled buffers than a block holds, and still room"
                     );
                     held.push(

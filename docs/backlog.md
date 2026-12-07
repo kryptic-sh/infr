@@ -594,47 +594,31 @@ policy evidence taken earlier would need retaking, and accounting and policy are
 reviewed separately. Assigned to office-infr after S3; the XTX evidence comes
 from the XTX session on request.
 
-### B-SMALL-HEAP-DEVICE-BLOCK — gpu-allocator's fixed 256 MiB block on a small heap (2026-12-07)
+### B-POOL-GROWING-BLOCKS — what gpu-allocator 0.28's growing blocks leave open (2026-12-07)
 
-gpu-allocator 0.27 (`crates/infr-vulkan/src/pool.rs`, `DEVICE_BLOCK` and
-`HOST_BLOCK`) builds every allocator with `AllocationSizes::default()`, whatever
-the create info asks: a 256 MiB shared block for a memory type that is not
-host-visible and 64 MiB for one that is. The last block of a type is never
-freed. Measured with `INFR_PROF_VRAM=1 infr bench <gguf> --pg 4096,64 -r 1` (the
-`vram checkpoint` lines' open pool blocks):
+gpu-allocator 0.28 now sizes each memory type's next shared block from
+`MIN_DEVICE_BLOCK` / `MIN_HOST_BLOCK`, doubling with the type's open blocks up
+to `MAX_DEVICE_BLOCK` / `MAX_HOST_BLOCK` (`crates/infr-vulkan/src/pool.rs`), and
+the ledger mirrors it. Measured with
+`INFR_PROF_VRAM=1 infr bench <gguf> --pg 4096,64 -r 1`, Qwen3-0.6B and
+gemma-3-1b-it Q4_K_M: open pool blocks went from 320 to 8 MiB on the MX550
+(`Vulkan1`, NVIDIA 620.85.02) and from 384 to 12 MiB on the Xe1 (`Vulkan0`,
+ANV), the sub-allocated bytes unchanged.
 
-- MX550 (`Vulkan1`, 2294 MiB device-local heap, NVIDIA 620.85.02): 320 MiB of
-  open blocks from the session init to the end of the run, with 0.6 to 1.5 MiB
-  (Qwen3-0.6B Q4_K_M) and 1.0 to 2.1 MiB (gemma-3-1b-it Q4_K_M) sub-allocated.
-  About 14% of the heap, held for a few MiB of small buffers.
-- Xe1 (`Vulkan0`, ANV, unified): 384 MiB of open blocks after the first forward,
-  1.5 MiB sub-allocated (Qwen3-0.6B Q4_K_M).
+Behaviour that is new and not a bug: gpu-allocator gives a request its own block
+when it is larger than the type's current block size, so while few blocks are
+open a pooled buffer below `DEDICATED_MIN` but above the current block gets its
+own `VkDeviceMemory`, freed when it drops. The ledger charges it as
+`Commit::Own`.
 
-The budget counts the blocks whole, so this is room the context fit cannot use.
-Options:
+Not measured: the RX 7900 XTX and Raphael (where the old blocks were a far
+smaller share of the heap) and any Windows driver; and whether a workload that
+allocates many such mid-size pooled buffers at once comes near
+`maxMemoryAllocationCount` or pays for the extra allocations in time.
 
-- **(a) Upgrade gpu-allocator.** 0.28.0 is the latest release
-  (`cargo info gpu-allocator`). Read in its source, from the crates.io `.crate`
-  of 0.28.0 (it ships no changelog): in `src/vulkan/mod.rs`, `Allocator::new`
-  stores `desc.allocation_sizes` where 0.27's stores
-  `AllocationSizes::default()`; in `src/lib.rs`, `AllocationSizes` gains min and
-  max block sizes (`new`, `with_max_device_memblock_size`,
-  `with_max_host_memblock_size`), each clamped to 4 to 256 MiB, and
-  `AllocationSizes::get_memblock_size` doubles the block from the min with the
-  type's open block count, up to the max. A 4 or 8 MiB first block would hold a
-  small model's buffers. 0.28's `Cargo.toml` depends on `ash` 0.38, as this
-  workspace does. The ledger in `pool.rs` mirrors 0.27's rules
-  (`MIRRORED_GPU_ALLOCATOR`, and the GPU tests that hold it against
-  gpu-allocator's report), so it has to learn the growing block size too.
-  Upgrading is ordinary work.
-- **(b) Pool small buffers ourselves, or give them dedicated allocations.** A
-  per-buffer dedicated allocation costs a `VkDeviceMemory` each (against
-  `maxMemoryAllocationCount`) and the driver's own granule. Replacing the
-  allocator is not ordinary work: it is the owner's call.
-
-Not fixed in the slice that measured it (`B-XE1-MX550-BEAT-LLAMA`'s reserves
-work, S1). Not measured: the RX 7900 XTX and Raphael, where the blocks are a far
-smaller share of the heap.
+Considered and not taken: pooling small buffers ourselves or giving them
+dedicated allocations (replacing the allocator is the owner's call, and the
+upgrade made it unnecessary for the heaps measured).
 
 ### B-SYNTHETIC-FIXTURE-HELPERS — the oracle tests' shared helpers still have copies (2026-12-07)
 
@@ -1002,14 +986,14 @@ Qwen3-0.6B `Q4_K_M`, `Vulkan1`, release build of `45cc3a80`, `llama.cpp`
   Starting points from the orchestrator's read, unconfirmed: `PoolLedger`
   (`pool.rs`) may already charge gpu-allocator's block rounding exactly, which
   would leave `GUARD_HEADROOM` covering only driver-internal memory and
-  alignment; the 256 MiB `DEVICE_BLOCK` is itself 12.5% of a 2 GiB heap; and
-  `POST_KV_DEVICE_RESERVE` was measured as pipeline and descriptor growth during
-  a deep prefill (187 to 368 MiB on the XTX), which scales with the pipelines a
-  run builds rather than with heap size. One design to evaluate: where
-  `VK_EXT_memory_budget` is present, measure the driver's overhead live (its
-  reported use minus the backend's tally) after the weight load and after the
-  warmup, and reserve that plus a stated growth margin; keep a conservative
-  fallback without a live budget.
+  alignment (the pool's first block is 4 MiB since gpu-allocator 0.28,
+  B-POOL-GROWING-BLOCKS); and `POST_KV_DEVICE_RESERVE` was measured as pipeline
+  and descriptor growth during a deep prefill (187 to 368 MiB on the XTX), which
+  scales with the pipelines a run builds rather than with heap size. One design
+  to evaluate: where `VK_EXT_memory_budget` is present, measure the driver's
+  overhead live (its reported use minus the backend's tally) after the weight
+  load and after the warmup, and reserve that plus a stated growth margin; keep
+  a conservative fallback without a live budget.
 
 #### Profiled Next Optimization Slices (Ready to Pick Up Cold)
 
@@ -3321,29 +3305,27 @@ reading (`hostroom::opened_room`), so the cost is priced, not removed. What
 would settle it: `vram()` before and after each allocation
 `VulkanBackend::new_with` makes, on the MX550 and on a large card.
 
-### B-FIRST-BLOCK-COST — the first activation and the first weight open whole blocks (2026-11-30)
+### B-FIRST-BLOCK-COST — the first weight opens a whole BDA block (2026-11-30)
 
 **Kind:** gap, measured, not fixed; same ranking as B-NV-BACKEND-OPEN-COST. The
-first 16 KiB activation opens a whole 256 MiB shared block (`pool::DEVICE_BLOCK`
-in `infr-vulkan`'s `pool.rs`), and the first weight a 64 MiB BDA block
-(`BDA_BLOCK_MIN`). Together that is 320 MiB, about a seventh of the MX550's 2.24
-GiB heap, taken before a small model needs it; with the backend's own open cost
-(B-NV-BACKEND-OPEN-COST) it is about a quarter. Measured on 2026-11-30 on the
-MX550 with a scratch probe (`vram()` before and after each allocation): 557 MiB
+first weight opens a 64 MiB BDA block (`BDA_BLOCK_MIN`), taken before a small
+model needs it. The first 16 KiB activation used to open a whole 256 MiB pool
+block too; since gpu-allocator 0.28 it opens a 4 MiB one
+(B-POOL-GROWING-BLOCKS). Measured on 2026-11-30 on the MX550 with a scratch
+probe (`vram()` before and after each allocation), before that change: 557 MiB
 in use after the backend opened, 621 MiB after 8 MiB of weights, 877 MiB after a
 16 KiB activation. B-GUARD-POOLED declined pricing the activation reserve in
-whole blocks on a 24 GB card; on a small card the question is the block size
-itself, for example sizing the first block to what the session's reserve asks
-for.
+whole blocks on a 24 GB card; on a small card the question is the BDA block size
+itself, for example sizing the first block to what the model's weights ask for.
 
-What it costs a real model (`infr bench --dev Vulkan1`, 2026-11-30, the same
-MX550): Qwen3-1.7B Q4_K_M, a 1.1 GB file, logs "post-load vram in use: 1.59 GiB
-of 2.24 GiB" and leaves 0.16 GiB allocatable, so it is refused at every context
-(the smallest, 528 tokens at a 1024-row chunk, asks 0.58 GiB). Llama-3.2-1B
-Q4_K_M, 0.77 GB, leaves 0.45 GiB free after its weights and clamps to 2048
-tokens. Qwen3-0.6B Q4_K_M, 0.38 GB, reaches a 5120-token context. Not split into
-this entry's blocks, the backend's open cost and the weights' own arena padding;
-the runs only read the totals.
+What it cost a real model before the pool change (`infr bench --dev Vulkan1`,
+2026-11-30, the same MX550): Qwen3-1.7B Q4_K_M, a 1.1 GB file, logs "post-load
+vram in use: 1.59 GiB of 2.24 GiB" and leaves 0.16 GiB allocatable, so it is
+refused at every context (the smallest, 528 tokens at a 1024-row chunk, asks
+0.58 GiB). Llama-3.2-1B Q4_K_M, 0.77 GB, leaves 0.45 GiB free after its weights
+and clamps to 2048 tokens. Qwen3-0.6B Q4_K_M, 0.38 GB, reaches a 5120-token
+context. Not split into this entry's blocks, the backend's open cost and the
+weights' own arena padding; the runs only read the totals.
 
 ### B-MX550-FIT-SLACK — the pre-load fit leaves 34 MiB of a small card's room unused (2026-11-30)
 
@@ -5111,20 +5093,22 @@ the free at once while the free figure came back about 2 s later. Left:
   (`a_pooled_buffer_in_an_open_block_is_admitted_below_its_size`,
   `a_pooled_buffer_that_opens_a_block_is_refused_by_the_guard`) cover it, and
   only on ANV.
-- **The activations' first shared block is not priced after the load.** On the
-  iGPU no 256 MiB device-local shared block of gpu-allocator's is open when
-  `seam::reclamp_ctx_to_live_room` measures the room (only the 64 MiB host
-  blocks), so the first pooled activation opens one and takes nearly all of
-  `POST_KV_DEVICE_RESERVE`, leaving the activation reserve's own bytes (about 39
-  MB for Qwen3-0.6B) for everything else. In
+- **The activations' first shared block is not priced after the load.** Under
+  gpu-allocator 0.27, on the iGPU no 256 MiB device-local shared block of
+  gpu-allocator's was open when `seam::reclamp_ctx_to_live_room` measured the
+  room (only the 64 MiB host blocks), so the first pooled activation opened one
+  and took nearly all of `POST_KV_DEVICE_RESERVE`, leaving the activation
+  reserve's own bytes (about 39 MB for Qwen3-0.6B) for everything else. In
   `auto_ctx_before_the_load_is_the_ctx_after_it` the room after the KV cache was
   about 307 MB in every row, and a run whose host memory moved more than that
   slack in between was refused with "256.0 MiB requested (the new shared block a
-  16.0 KiB buffer opens)" (seen at 1300, 1400, 1536 and 1600 MiB, before the fix
-  as well). Either open the block before the re-clamp reads the room
-  (gpu-allocator keeps a type's last block open when it empties) or price it
-  there; both change the room on every device, so measure the RX 7900 XTX first.
-  Not checked whether a block is open there at that point.
+  16.0 KiB buffer opens)" (seen at 1300, 1400, 1536 and 1600 MiB). Since 0.28
+  the first device-local block is `MIN_DEVICE_BLOCK` (B-POOL-GROWING-BLOCKS), so
+  the unpriced block is far smaller; whether the test still sees the refusal is
+  not measured. If it does, either open the block before the re-clamp reads the
+  room (gpu-allocator keeps a type's last block open when it empties) or price
+  it there; both change the room on every device, so measure the RX 7900 XTX
+  first.
 - **On the iGPU the device room is host memory.** The live figure follows
   `MemAvailable`, so other processes, swap and this process's own host
   allocations move it by tens to hundreds of MB during a run (this box had 15.5
@@ -7196,8 +7180,10 @@ the guard's check runs under that lock, before the allocation it admits. Left:
   unified-memory spill (`device_local_room` reads it too) and a device without
   the extension to test on; none here lacks it.
 - **Coupled to gpu-allocator's internals.** The ledger copies its block sizes
-  (`AllocationSizes::default`, which `Allocator::new` uses whatever it is
-  given), its memory type choice per location, its free-list placement and its
+  (`pool::allocation_sizes`, mirrored by `memblock_size` after
+  `AllocationSizes::get_memblock_size`: blocks that grow with the type's open
+  count, and a block of its own for a request above the current block size), its
+  memory type choice per location, its free-list placement and its
   keep-the-last-block rule. `the_mirror_is_of_the_resolved_gpu_allocator` fails
   without a GPU when Cargo.lock resolves another version than
   `pool::MIRRORED_GPU_ALLOCATOR`; `ledger_matches_gpu_allocators_blocks` and
@@ -12615,15 +12601,14 @@ register a statement there would also let the source rewrite that compiles
 
 `cargo update --verbose --dry-run` at the 0.5.0 cut lists these as behind their
 latest release by a major (or, below 1.0, a minor) step; each is its own change,
-not part of a cut: `axum` 0.7.9 → 0.8.9, `dirs` 5.0.1 → 7.0.0, `gpu-allocator`
-0.27.0 → 0.28.0 (planned: the small-heap block work, B-SMALL-HEAP-DEVICE-BLOCK),
-`indicatif` 0.17.11 → 0.18.6, `minijinja` and `minijinja-contrib` 2.24.0 → 3.1.0
-(B171), `reqwest` 0.12.28 → 0.13.5, `sha2` 0.10.9 → 0.11.3, `syn` 2.0.119 →
-3.0.10 (pulled by proc-macro crates, not ours to move), `tokenizers` 0.20.4 →
-0.23.2, `toml` 0.8.23 → 1.2.3 and `windows` 0.58.0 → 0.101.0. None was read for
-what it breaks. The same update added a fifth `windows-sys` (0.101.0, through
-`clap`'s `anstream` and `anstyle-*`); the older copies are pinned inside other
-crates, so nothing in our manifests removes them.
+not part of a cut: `axum` 0.7.9 → 0.8.9, `dirs` 5.0.1 → 7.0.0, `indicatif`
+0.17.11 → 0.18.6, `minijinja` and `minijinja-contrib` 2.24.0 → 3.1.0 (B171),
+`reqwest` 0.12.28 → 0.13.5, `sha2` 0.10.9 → 0.11.3, `syn` 2.0.119 → 3.0.10
+(pulled by proc-macro crates, not ours to move), `tokenizers` 0.20.4 → 0.23.2,
+`toml` 0.8.23 → 1.2.3 and `windows` 0.58.0 → 0.101.0. None was read for what it
+breaks. The same update added a fifth `windows-sys` (0.101.0, through `clap`'s
+`anstream` and `anstyle-*`); the older copies are pinned inside other crates, so
+nothing in our manifests removes them.
 
 ### B173 — what the CPU backend still leaves on dense prefill and decode (2026-11-14, re-measured 2026-11-15)
 

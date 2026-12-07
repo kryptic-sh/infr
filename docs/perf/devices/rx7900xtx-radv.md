@@ -1,5 +1,15 @@
 # RX 7900 XTX (RDNA3, 24 GB) — Vulkan / RADV
 
+| Row                  | Value                                                                                                 |
+| -------------------- | ----------------------------------------------------------------------------------------------------- |
+| GPU and architecture | AMD Radeon RX 7900 XTX, RDNA3, 96 CUs                                                                 |
+| Device memory        | 24 GB VRAM; device-local heap size under RADV not recorded                                            |
+| Host                 | Ryzen 9 9950X3D; DDR5, 2 x 32 GB at a configured 6000 MT/s (rated 4800), dual channel, 64 GB          |
+| Driver               | Mesa RADV 26.3.1 (`INFR_DEV=Vulkan0`)                                                                 |
+| OS                   | Linux (Arch); kernel at the sweep not recorded                                                        |
+| Owner                | the 9950X3D PC, Linux                                                                                 |
+| Last full sweep      | shallow rows 2026-12-02 at `acecae1a`, depth rows 2026-12-03 (sha not recorded); llama.cpp `89a6a470` |
+
 Every number here is from this device under Mesa RADV 26.3.1
 (`INFR_DEV=Vulkan0`, Ryzen 9 9950X3D host), against `llama-bench` built from
 `ref/llama.cpp` (`89a6a470`, `-DGGML_VULKAN=ON -DBUILD_SHARED_LIBS=OFF`,
@@ -11,6 +21,8 @@ a comparison has to respect, is [`../results.md`](../results.md); the analysis
 behind each row is [`../vulkan-long-context.md`](../vulkan-long-context.md), and
 the slices that moved the depth rows are
 [plan 27](../../plan/27-attention-at-depth.md).
+
+## Summary table
 
 **Shallow rows** are the 2026-12-02 sweep (`infr compare --sweep`, r=3, tree
 `acecae1a`). **Depth rows** (everything with `@16k`/`@32k`, and the `load` ones)
@@ -140,3 +152,11 @@ The per-shape analysis, and the measurements behind the depth rows, are in
 [`../vulkan-long-context.md`](../vulkan-long-context.md) ("Flash prefill at
 depth", "The split-chunk fix", "The rows-batched tier at 8 rows"); the
 memory-path figures in [`../vulkan-uma-memory.md`](../vulkan-uma-memory.md).
+
+## Dated sweeps and A/Bs
+
+None recorded on this page. The sweep above is the only dated measurement.
+
+## Earlier point measurements
+
+None recorded on this page.

@@ -238,7 +238,8 @@ default `ubatch=128`, `submit_cap=128`; llama-bench used `-ub 128 -fa on`. Each
 leg ran infr prefill/decode, then llama-bench prefill/decode, serially on the
 same iGPU. Prefill used `-p 128 -n 0`; decode used `-p 0 -n 64`.
 
-Moved to [`perf/devices/raphael-amdwin.md`](perf/devices/raphael-amdwin.md).
+Moved to
+[`perf/devices/raphael-amdwin-ddr5-6000-64gb.md`](perf/devices/raphael-amdwin-ddr5-6000-64gb.md).
 
 A separate `INFR_PROF_OPS=1` prefill run attributed 61.16% of device time to
 `native_gemm_mmq_q4k_streamed`, 14.48% to `native_gemm_mmq_q6k_streamed`, and

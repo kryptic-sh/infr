@@ -1,5 +1,15 @@
 # RX 7900 XTX (RDNA3, 24 GB) — AMD Windows driver
 
+| Row                  | Value                                                                                                                                                                                                                                                                |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GPU and architecture | AMD Radeon RX 7900 XTX, RDNA3, 96 CUs                                                                                                                                                                                                                                |
+| Device memory        | 24 GB VRAM; device-local heap 23.98 GiB with Resizable BAR on (`../vulkan-uma-memory.md`)                                                                                                                                                                            |
+| Host                 | Ryzen 9 9950X3D; DDR5, 2 x 32 GB at a configured 6000 MT/s (rated 4800), dual channel, 64 GB                                                                                                                                                                         |
+| Driver               | AMD Software 25.10.42 (Vulkan driverVersion 2.0.353, driver package 32.0.21042.62), installed 2026-10-22 (`AMD_PROPRIETARY`, `driver_version=0x800161`). Figures recorded before that date as 2.0.353 may be from 25.10.36, which has the same Vulkan driver version |
+| OS                   | Windows 11 (`../cpu.md` names it for this host); build not recorded                                                                                                                                                                                                  |
+| Owner                | the 9950X3D PC, Windows install                                                                                                                                                                                                                                      |
+| Last full sweep      | 2026-12-05 at `4c3febe3` (4 models) and `e22018c0` (10 quants); llama.cpp `5676dfbe0`                                                                                                                                                                                |
+
 Every sweep number below is from this device under the AMD Windows proprietary
 driver 2.0.353 (`AMD_PROPRIETARY`, `driver_version=0x800161`,
 `INFR_DEV=Vulkan0`, Ryzen 9 9950X3D host, 96 CUs, 32 KB compute shared memory),
@@ -13,6 +23,8 @@ the prefill-at-depth analysis is
 [`../vulkan-long-context.md`](../vulkan-long-context.md), the decode analysis is
 [`../vulkan-decode.md`](../vulkan-decode.md), and the flash-prefill slices are
 [plan 27](../../plan/27-attention-at-depth.md).
+
+## Summary table
 
 **2026-12-05 sweep** (`infr` release at `4c3febe3`, with
 `amd-proprietary-rdna3-flash-row-own`, `amd-proprietary-rdna3-flash-sg-rows`,
@@ -151,7 +163,9 @@ The per-shape analysis is in
 depth", "The split-chunk fix", "The rows-batched tier at 8 rows", "GQA-folded
 flash prefill") and [`../vulkan-decode.md`](../vulkan-decode.md).
 
-## 10-quant dense matrix (Qwen3-1.7B, 2026-12-05)
+## Dated sweeps and A/Bs
+
+### 2026-12-05 10-quant dense matrix (Qwen3-1.7B)
 
 **2026-12-05 multi-quant sweep** (`infr` release at `e22018c0`,
 `infr compare --dev Vulkan0`, `r=3`, `--config` empty file, f16 KV, against

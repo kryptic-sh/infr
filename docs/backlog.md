@@ -1190,8 +1190,8 @@ removed from `crates/infr-vulkan/src/tuning/table.toml`:
     the AMD Windows driver's sweep read 98.7 to 100.5 MiB, so the three agree
     within the step the sweep takes.
   - **The Raphael iGPU under RADV was measured on 2026-12-02.** Moved to
-    `perf/devices/raphael-radv.md` — the sweep `infr tune show` runs when no
-    row, setting or kept figure gives one (it kept the result in
+    `perf/devices/raphael-radv-ddr5-6000-64gb.md` — the sweep `infr tune show`
+    runs when no row, setting or kept figure gives one (it kept the result in
     `vk-llc-00001002-000013c0-23bbfa96a79da0b7.bin`). The knee rule takes the
     shallow step of its two-step curve.
   - Intel Xe1 under ANV and the NVIDIA MX550 (office): no rows, so they take the
@@ -1199,15 +1199,15 @@ removed from `crates/infr-vulkan/src/tuning/table.toml`:
     drop the knee rule (1.5 times the memory rate) sees, and whether the Xe1's
     figure is its own L3 or the CPU's last-level cache it shares.
 - **The Raphael iGPU's curve has two steps.** Moved to
-  `perf/devices/raphael-radv.md`. The knee rule takes the first drop, since the
-  middle level is under 1.5 times memory. Which of the two S2's grouped decode
-  should compare against is for S2's A/B to settle; a row or setting overrides
-  the sweep either way.
+  `perf/devices/raphael-radv-ddr5-6000-64gb.md`. The knee rule takes the first
+  drop, since the middle level is under 1.5 times memory. Which of the two S2's
+  grouped decode should compare against is for S2's A/B to settle; a row or
+  setting overrides the sweep either way.
 - **Few runs per device.** The run-to-run spread is from five XTX runs (98.67 to
   100.50 MiB) and six Raphael runs, no more (the Raphael figures are in
-  `perf/devices/raphael-radv.md`). The XTX knee sits between two steps of the
-  sweep (90.5 and 107.6 MiB), so a step finer than four to a doubling would
-  place it closer.
+  `perf/devices/raphael-radv-ddr5-6000-64gb.md`). The XTX knee sits between two
+  steps of the sweep (90.5 and 107.6 MiB), so a step finer than four to a
+  doubling would place it closer.
 - **No forcing switch.** Measuring again means deleting the kept file
   (`vk-llc-<vendor>-<device>-<name-hash>.bin` in the infr cache directory);
   there is no `INFR_TUNE`-style switch to force a sweep. A new driver version
@@ -1794,7 +1794,7 @@ MX550 `1.7B tg128` 106.7 → 122.4 t/s) have all landed on `main`. The original
 2026-12-02 Bonsai-1.7B `Q2_0_g64` (`prism-ml/Ternary-Bonsai-1.7B-gguf`, 462 MiB)
 baseline rows against llama.cpp `5676dfbe0`'s `llama-bench -ngl 99 -fa auto` are
 in `perf/devices/rx7900xtx-amdwin.md` (RX 7900 XTX) and
-`perf/devices/raphael-amdwin.md` (Raphael iGPU).
+`perf/devices/raphael-amdwin-ddr5-6000-64gb.md` (Raphael iGPU).
 
 **2026-12-05 Intel Xe1 (Mesa ANV 26.3.1, `dcf4d07a`) and NVIDIA MX550 (driver
 620.73.04, `dcf4d07a`) Bonsai `Q2_0_g64` baseline & `INFR_PROF_OPS=1` findings**
@@ -5012,10 +5012,10 @@ What is known:
 It is Intel-only. The Windows session ran the same three builds alternated
 (72e8d84f, 0642de45, 100302da; `infr bench -r 3`, six rounds, AMD Windows driver
 2.0.353); its gemma-3-1b tg128 rows are in `perf/devices/rx7900xtx-amdwin.md`
-and `perf/devices/raphael-amdwin.md`. On neither GPU is the result above the
-pre-RoPE build. It is not the GLSL built-ins being slow on Xe1 either: the
-pre-RoPE build used `pow`, `sin` and `cos` and decoded at the same rate as
-0642de45.
+and `perf/devices/raphael-amdwin-ddr5-6000-64gb.md`. On neither GPU is the
+result above the pre-RoPE build. It is not the GLSL built-ins being slow on Xe1
+either: the pre-RoPE build used `pow`, `sin` and `cos` and decoded at the same
+rate as 0642de45.
 
 A guess, not shown: the decode path's record-once `qk_norm_rope` variants
 (`USE_PARAMS`, BDA) were slow on ANV in a way the static ones are not. Examples
@@ -6064,9 +6064,10 @@ keep the speed. What is left:
 - **The dp4a K-quant tile off on the RX 7900 XTX without coopmat** (the AMD
   session, 2026-11-29, `a314dafc`, AMD Windows driver 2.0.353, `infr bench -r 3`
   pp512, 4 rounds flipped, load 0.1 to 9.7%): the figures are in
-  `perf/devices/rx7900xtx-amdwin.md` and `perf/devices/raphael-amdwin.md`.
-  gemma-3 passes either way with two codes. No row: no shipped default runs that
-  path there. The Ryzen iGPU wants the tile on.
+  `perf/devices/rx7900xtx-amdwin.md` and
+  `perf/devices/raphael-amdwin-ddr5-6000-64gb.md`. gemma-3 passes either way
+  with two codes. No row: no shipped default runs that path there. The Ryzen
+  iGPU wants the tile on.
 - **Intel Xe1 under ANV: the class row is swapped; MoE is unchecked there.**
   `intel-xe-lp-anv-integrated-mmq-lo` sets `gemm.mmq_lo = true` in place of the
   former `device.i8_dot = false` row, gated on the Raptor Lake-U iGPU on
@@ -9678,12 +9679,13 @@ upstream for `default-features = false`, or patch the crate.
 a hot path
 
 - **The iGPU's first submit cap costs ~5% decode on small models.** The Ryzen
-  iGPU figures are in `perf/devices/raphael-amdwin.md` (the integrated default
-  is `initial_submit_dispatch_cap`, 128 dispatches per submit); prefill is
-  unchanged. Left alone: the cap guards a large model's first forward against
-  TDR before the adaptive splitter has measured anything, and the splitter only
-  ever ratchets down. A per-model starting cap would need the same watchdog
-  evidence the current one was set from (see [igpu.md](igpu.md)).
+  iGPU figures are in `perf/devices/raphael-amdwin-ddr5-6000-64gb.md` (the
+  integrated default is `initial_submit_dispatch_cap`, 128 dispatches per
+  submit); prefill is unchanged. Left alone: the cap guards a large model's
+  first forward against TDR before the adaptive splitter has measured anything,
+  and the splitter only ever ratchets down. A per-model starting cap would need
+  the same watchdog evidence the current one was set from (see
+  [igpu.md](igpu.md)).
 - **Declined: keeping an existing blob instead of renaming over it.** The review
   suspected that committing a download over an already-cached blob would fail on
   Windows while another infr has that blob memory-mapped. std's `fs::rename`
@@ -10276,8 +10278,8 @@ Correctness on the iGPU is complete (`docs/igpu.md`); perf was never started. In
 the order the iGPU campaign left them (not re-measured since):
 
 1. **The no-coopmat prefill tier is the whole gap** (the figure is in
-   `perf/devices/raphael-radv.md`). RDNA2 has no cooperative matrix, so prefill
-   falls to the scalar / f16-warp ladder. The dominant lever.
+   `perf/devices/raphael-radv-ddr5-6000-64gb.md`). RDNA2 has no cooperative
+   matrix, so prefill falls to the scalar / f16-warp ladder. The dominant lever.
 2. **Re-audit the UMA placement for headroom.** The UMA slice (`4771cda`) made
    `unified_memory` real in the Vulkan caps, skipped the pointless host →
    staging → device copy, and let the VRAM guard treat GTT as system RAM; the
@@ -13040,12 +13042,12 @@ Vulkan1 126.3 against 186.83; CPU tg128 49.6 against 56.64).
 - **The int8 decode GEMV for the small k/v projections on an integrated GPU**
   (dropping `mmv_mw_choice`'s 2M-element floor when `Capabilities::integrated`).
   Measured on the RDNA2 iGPU, LFM3-1.7B: the figures are in
-  `perf/devices/raphael-amdwin.md`. It was declined because it moves numerics
-  and so flipped the text hash `gpu_seam_golden_qwen3` on that device (got
-  `0xe91c03c96815974c`, text still coherent). That hash is retired since
-  2026-11-23 (plan 11's G4), so the reason is gone and the change is open. What
-  it needs now: the `gpu_seam_tolerance_*` tests passing on the integrated GPU
-  with the floor dropped (int8 activations on those GEMVs are Int8-class
+  `perf/devices/raphael-amdwin-ddr5-6000-64gb.md`. It was declined because it
+  moves numerics and so flipped the text hash `gpu_seam_golden_qwen3` on that
+  device (got `0xe91c03c96815974c`, text still coherent). That hash is retired
+  since 2026-11-23 (plan 11's G4), so the reason is gone and the change is open.
+  What it needs now: the `gpu_seam_tolerance_*` tests passing on the integrated
+  GPU with the floor dropped (int8 activations on those GEMVs are Int8-class
   arithmetic, which the rows already admit; not run), and the speed measured
   again in a quiet window on more than LFM3, under both drivers (the one figure
   is from the Windows driver).
@@ -13336,13 +13338,14 @@ at the arena slot's address. What that slice did not do:
   for a multi-chunk prompt on a cache that cannot hold every block, and the
   arena barriers only around a staging copy. The ERNIE-4.5-0.3B F16 and
   Qwen3-1.7B Q4_K_M figures are in `perf/devices/rx7900xtx-amdwin.md`; the
-  integrated GPU's are in `perf/devices/raphael-radv.md`. Step 4 landed the same
-  day: a streamed quantised Linear now takes the resident routing
-  (`adapter::quant_linear`) at every row count — that was the old streamed GEMV
-  route, the suspect named here before. Step 3 landed the same day: a session
-  whose cache holds every block now decodes through the record-once replay and
-  the chain, re-recording when the dense pager's placement epoch moves. What is
-  left is Linear+Add fusion for streamed weights (step 5), the known difference.
+  integrated GPU's are in `perf/devices/raphael-radv-ddr5-6000-64gb.md`. Step 4
+  landed the same day: a streamed quantised Linear now takes the resident
+  routing (`adapter::quant_linear`) at every row count — that was the old
+  streamed GEMV route, the suspect named here before. Step 3 landed the same
+  day: a session whose cache holds every block now decodes through the
+  record-once replay and the chain, re-recording when the dense pager's
+  placement epoch moves. What is left is Linear+Add fusion for streamed weights
+  (step 5), the known difference.
 - **Replayed streamed decode steps count no pager hits.** A replay makes no
   `DensePagerSession::stage` call, so `paging.stats` and `dense_pager_totals`
   cover static forwards and the staging pass only: a session holding every block
@@ -15284,7 +15287,7 @@ integrated GPU, both under the AMD Windows driver, with the Windows desktop
 running on the machine.
 
 The `Vulkan0` rows are in `perf/devices/rx7900xtx-amdwin.md`; the `Vulkan1` rows
-are in `perf/devices/raphael-amdwin.md`.
+are in `perf/devices/raphael-amdwin-ddr5-6000-64gb.md`.
 
 **The compute-only family here.** Both devices have one (queue family 1) and it
 reports 64 valid timestamp bits, read from the startup log. The `queue.family`
@@ -15298,9 +15301,9 @@ passed. Timestamps work on it: a profiled `pp512` on `Vulkan0`
 wall on the compute-only family, against 41.3 ms of 46.7 ms on the universal
 one. The integrated GPU's row in `table.toml`
 (`amd-proprietary-integrated-compute-queue`) rests on the two `Vulkan1` rows in
-`perf/devices/raphael-amdwin.md`. Not measured: how long a submit may run on
-that family before Windows resets the device (the `Vulkan1` figures of plan 12
-section 0d are from the universal family).
+`perf/devices/raphael-amdwin-ddr5-6000-64gb.md`. Not measured: how long a submit
+may run on that family before Windows resets the device (the `Vulkan1` figures
+of plan 12 section 0d are from the universal family).
 
 **Forced configurations, `Vulkan0`.** The slice's GPU test set (49 tests: the
 golden, `gpu_seam_tolerance_*`, the split and parity binaries, the new kernel
@@ -15472,7 +15475,7 @@ Qwen3-1.7B Q4_K_M, 6 interleaved rounds, the universal family against the
 compute-only one):
 
 The `Vulkan0` rows are in `perf/devices/rx7900xtx-amdwin.md`; the `Vulkan1` rows
-are in `perf/devices/raphael-amdwin.md`.
+are in `perf/devices/raphael-amdwin-ddr5-6000-64gb.md`.
 
 So on Windows it costs 4.2% of decode and 1.1% of prefill on the discrete card
 and nothing measurable on the integrated one (the device files have the samples'

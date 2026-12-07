@@ -1,5 +1,15 @@
 # Ryzen 9 9950X3D iGPU (Raphael, RDNA2, 2 CU) — AMD Windows driver
 
+| Row                  | Value                                                                                                                                                                                                                                                                                    |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GPU and architecture | Raphael iGPU, RDNA2, 2 CUs                                                                                                                                                                                                                                                               |
+| Device memory        | carve-out 2048 MiB (BIOS setting, as on the Linux page); device-local heap 31.56 GiB plus a 256 MiB device-local host-visible heap (`../vulkan-uma-memory.md`)                                                                                                                           |
+| Host                 | Ryzen 9 9950X3D; DDR5, 2 x 32 GB at a configured 6000 MT/s (rated 4800), dual channel, 64 GB                                                                                                                                                                                             |
+| Driver               | AMD Software 25.10.42 (Vulkan driverVersion 2.0.353, driver package 32.0.21042.62), installed 2026-10-22 (`AMD_PROPRIETARY`, `driver_version=0x800161`, `INFR_DEV=Vulkan1`). Figures recorded before that date as 2.0.353 may be from 25.10.36, which has the same Vulkan driver version |
+| OS                   | Windows 11 (`../cpu.md` names it for this host); build not recorded                                                                                                                                                                                                                      |
+| Owner                | the 9950X3D PC, Windows install                                                                                                                                                                                                                                                          |
+| Last full sweep      | 2026-12-05 at `9c47268e` (1.7B Q4_K_M / Q8_0, Ternary-Bonsai) and `4c3febe3` (0.6B, 8B, 30B-A3B); llama.cpp `5676dfbe0`                                                                                                                                                                  |
+
 Every sweep number below is from this device under the AMD Windows proprietary
 driver 2.0.353 (`AMD_PROPRIETARY`, `driver_version=0x800161`,
 `INFR_DEV=Vulkan1`, Ryzen 9 9950X3D host, 64 GB DDR5-6000 MT/s unified memory, 2
@@ -14,6 +24,8 @@ a comparison has to respect, is [`../results.md`](../results.md); the
 prefill-at-depth analysis is
 [`../vulkan-long-context.md`](../vulkan-long-context.md), and the decode
 analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
+
+## Summary table
 
 **2026-12-05 sweep** (`infr` release at `9c47268e` for `Qwen3-1.7B` `Q4_K_M` and
 `Q8_0` plus `Ternary-Bonsai-1.7B` `Q2_0_g64`, with
@@ -111,6 +123,10 @@ full 16k/32k matrix across larger models takes many hours on a 2-CU part).
 - **Older `4c3febe3` rows**: `Qwen3-0.6B` (not yet re-swept on `9c47268e`) and
   `Qwen3-30B-A3B` MoE shallow (-41% to -23% on 2 CUs) remain to be re-swept or
   tuned.
+
+## Dated sweeps and A/Bs
+
+None recorded on this page beyond the sweep above.
 
 ## Earlier point measurements
 

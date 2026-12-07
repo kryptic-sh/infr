@@ -1,5 +1,15 @@
 # Ryzen 9 9950X3D iGPU (Raphael, RDNA2, 2 CU) — Mesa RADV
 
+| Row                  | Value                                                                                                      |
+| -------------------- | ---------------------------------------------------------------------------------------------------------- |
+| GPU and architecture | Raphael iGPU, RDNA2, 2 CUs                                                                                 |
+| Device memory        | carve-out 2048 MiB (`amdgpu` reports `VRAM RAM=2048M`); device-local heap size not recorded                |
+| Host                 | Ryzen 9 9950X3D; DDR5, 2 x 32 GB at a configured 6000 MT/s (rated 4800), dual channel, 64 GB               |
+| Driver               | Mesa RADV, 26.3.1 installed on 2026-12-07; the version of each entry below is in the entry or not recorded |
+| OS                   | Linux (Arch), kernel 7.3.7-arch1-1 on 2026-12-07                                                           |
+| Owner                | the 9950X3D PC, Linux                                                                                      |
+| Last full sweep      | none                                                                                                       |
+
 Performance figures recorded on this device. No full sweep has been run here
 yet, so this file carries the individual measurements that exist: kernel and
 tuning A/Bs, depth-shaped runs, and the rows copied out of the backlog where the
@@ -10,7 +20,19 @@ driver version and the date, and keeps the raw number beside any ratio
 The index — what a column means, how to rebuild the oracle and rerun a sweep,
 and one summary per device — is [`../results.md`](../results.md).
 
-## Measurements
+## Summary table
+
+No full sweep has been run here yet, so there is no table.
+
+## What the table says
+
+Nothing yet; see the summary table.
+
+## Dated sweeps and A/Bs
+
+None recorded on this page.
+
+## Earlier point measurements
 
 ### LLC sweep
 

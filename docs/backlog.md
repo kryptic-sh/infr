@@ -17586,21 +17586,56 @@ every block (its default 42 is affected; the effect on its output is inferred).
 Coverage gap: `top_k_zero_matches_reference_full_sort`'s seeds all draw a first
 `u` below about 6e-6, so it only ever checks the top token.
 
-**Fix, with a call to make.** Pass the seed through SplitMix64 before use, the
-usual way to seed xorshift. Where: `legal_xorshift_state` is also reached by
-`diffusion::Rng::new`, which `bench_prompt_ids` in `seam/model.rs` seeds with
-`BENCH_PROMPT_SEED`, whose doc says changing it changes every MoE bench figure.
-So either mix only in `resolve_seed` and `seed_rng` (sampling) and decide
-DiffusionGemma's reseed separately, or mix in the helper and re-record the bench
-baselines (and the DiffusionGemma coherence tests move too). Recommended: the
-first. The zero remap must stay after the mix: SplitMix64 is a bijection that
-maps one seed to 0, and there are 2^64 seeds for 2^64 − 1 legal xorshift states,
-so one alias remains whatever is done. It changes every seeded output: a
-`Changed` changelog entry; the tests that move are in
-`seed_comes_off_the_config` (`seed_rng` pinned to 47, `resolve_seed` giving 7,
-and "only 0 is remapped"), and the helper's doc ("every other seed passes
-through untouched") is rewritten. Test: the first draw for seeds 1 to 1000 is
-spread across [0, 1), not all zero.
+**Decided 2026-12-07 (orchestrator): SplitMix64 in `resolve_seed` and `seed_rng`
+only.** `legal_xorshift_state` and `diffusion::Rng` stay as they are, so
+`bench_prompt_ids` (seeded through `diffusion::Rng::new` with
+`BENCH_PROMPT_SEED`) and every recorded MoE bench figure stay comparable;
+DiffusionGemma's reseed is left as it is.
+
+**Fix design (2026-12-07, read only, not built).** In `sampling.rs`, a private
+`splitmix64(x: u64) -> u64` (Steele, Lea and Flood's finaliser: add
+`0x9E3779B97F4A7C15`, xor-shift right by 30 and multiply by
+`0xBF58476D1CE4E5B9`, xor-shift by 27 and multiply by `0x94D049BB133111EB`,
+xor-shift by 31), tested against SplitMix64's published outputs rather than
+trusted as transcribed (its first output from state 0 is `0xe220a8397b1dcdaf`).
+`resolve_seed`'s explicit-seed arm becomes
+`legal_xorshift_state(splitmix64(s))`, and `seed_rng` mixes the configured seed
+or the clock the same way. The zero remap stays, after the mix: SplitMix64 is a
+bijection, so one input still lands on 0. Both functions' docs say why the mix
+is there; the helper keeps its "only 0 is remapped" doc, which stays true of the
+helper.
+
+- **Tests that fail without it:** `a_small_seed_does_not_open_greedily`: for
+  every seed in 1..=1023 and `u64::MAX`, through both `resolve_seed` (a
+  `RequestCtx` with that seed) and `seed_rng` (`SamplingCfg { seed: Some(s) }`),
+  the first `next_uniform` draw is not 0, and the first draws of seeds 1..=1023
+  are spread: each tenth of [0, 1) holds between 5% and 15% of them (computed
+  with the mix: 89 to 115 per tenth, 8.7% to 11.2%; without it all 1023 fall in
+  the first tenth). The smallest mixed first draw is about 0.003. Today every
+  one of those draws is 0.0. Dropping the mix from either function fails it for
+  that path. `splitmix64_matches_its_published_outputs`.
+- **Tests that move:** `seed_comes_off_the_config` (it pins `seed_rng` to 47,
+  `resolve_seed` to 7, and `(seeded(2), seeded(3)) == (2, 3)`, "only 0 is
+  remapped") becomes: a pinned seed is deterministic, the request seed wins over
+  the config, adjacent seeds give different states, and none gives 0.
+  `one_thread_stepping_two_sequences_keeps_their_sampling_separate` asserts
+  `resolve_seed` returns 42 and 7, and its comment says seeds pass through
+  untouched: both change. `adjacent_seeds_produce_distinct_streams` keeps
+  passing, but its doc's "every other seed passes through untouched" is
+  rewritten. `min_p_reaches_a_device_sampled_decode` (seed 11, temperature 1.5)
+  asserts sampled tokens differ from greedy: re-run it.
+  `top_k_zero_matches_reference_full_sort` seeds the raw state and does not
+  move. `metal_decode_chain_matches_per_token_sampling` compares two runs with
+  the same seed, so it holds. A grep of the test directories found no test
+  pinning a seeded sampled output to stored text; the coder re-greps for `seed`
+  beside a temperature above 0.
+- **Files:** `sampling.rs` (the mix, both docs, the tests), the README's server
+  section and `docs/config.md` where `seed` and `INFR_SEED` are described.
+  `CHANGELOG.md` `Changed`: every seeded sampled output changes once, and a seed
+  below 1024 no longer always opens with the greedy token; seeded MTP output
+  changes too (`mtp/mod.rs`'s stochastic accept calls `seed_rng`); determinism
+  for a given seed is unchanged. `chat/diffusion.rs` has its own seed path
+  through `diffusion::Rng` and is unaffected, as decided.
 
 ### B-SAMPLE-CHAIN-DECLINE-SPENDS-DRAWS — a declined decode chain leaves the RNG ahead (2026-12-07)
 
@@ -17623,6 +17658,60 @@ save `rng` before the draws and restore it on `None`; a test with a backend that
 declines once, asserting the same tokens as a run that never chains. Verified by
 reading the draw-then-decline order; how often a decline happens during decode
 is inferred.
+
+**Fix design (2026-12-07, read only, not built).** In `generate_dense_backend`'s
+chained branch, draw the `n` uniforms from a copy (`let mut chain_rng = rng;`).
+On a decline (`Ok(None)`) drop the copy beside the existing
+`*written_end = written_before`; the per-token path then writes its own draw
+into the ring slot it reads (and slot 0 through `seed_step_uniform`), so the
+stale entries a declined chain left are never read. On `Some(ids)` there are two
+choices, the orchestrator's call: commit the copy, which spends all `n` draws as
+today and leaves B125 (a partial return spending draws for steps that did not
+run) open; or advance the original `rng` by `ids.len()` draws instead, which
+fixes B125 in the same place, since each step that ran used exactly one uniform
+in order, matching a per-token run on both backends. **Decided 2026-12-07
+(orchestrator): the second**, so B125 is fixed here and the B125 test arm below
+is part of the slice. Then update the comments that promise this: the `seed_rng`
+doc (chained and per-token draw the same stream), the adapter's `max_chain`
+comment ("re-draws for the position it actually reaches"), the
+`Backend::max_decode_chain` doc, the runner's `can_chain` note on
+`INFR_NO_GPU_POS` and decline desync, and the clamp comment above `let allowed`;
+if B125 stays open, they say so.
+
+- **Test that fails without it:** `a_declined_chain_spends_no_draws` in
+  `seam/runner.rs`'s tests, `#[ignore]`d like the other Vulkan ones. A
+  `DeclineChain` wrapper in the `RefuseKv` style whose `execute_chain` always
+  returns `Ok(None)` and counts its calls, and whose `max_decode_chain` returns
+  its own value: 8 for the declining arm, 1 for the reference arm (the gate
+  needs at least 2, so that arm never attempts a chain). Returning its own value
+  matters: Vulkan's own `max_decode_chain` is 1 on any device that splits its
+  forward into several submits, every integrated part measured so far, so a
+  pass-through would never attempt a chain on the Xe1; and since the wrapper
+  never runs a chain on the device, the watchdog does not matter. Use
+  `with_vulkan_run` (not `with_q35_vulkan`, which hard-codes a greedy
+  `EngineConfig`, aborts on the first token when a request is passed, and has a
+  context of 32), with an `EngineConfig` carrying temperature 0.8, a `top_k`
+  within the synthetic vocabulary of 16 (8), seed 123456789 and `ignore_eos`
+  (the synthetic EOS is 15), no request, and a context that fits the prompt plus
+  32 tokens. A dense `llama_gguf` with an f16 `token_embd` (as the LFM3 ring
+  test does) avoids Qwen3.5's prefill-boundary snapshot, which only the
+  declining arm would take (it is a copy, so tokens would not change, but the
+  arms then differ). Assert the declining arm called `execute_chain` at least
+  once, both arms produced 32 tokens, and their tokens are identical. Today the
+  declining arm spends `n` draws per attempt and its tokens differ. If the B125
+  half is taken, a second wrapper covers it: it runs a real, shorter chain
+  (forwarding to the device's `execute_chain` with `k` below `n`) and returns
+  those ids, so it needs a device whose own `max_decode_chain` is at least 2
+  (the MX550, not the Xe1), and it relies on the chained device sampler matching
+  per-token sampling bit for bit on Vulkan, the property
+  `metal_decode_chain_matches_per_token_sampling` checks on Metal. Runs on this
+  laptop's Xe1 or MX550 and any Vulkan box; CI has no GPU, so the PR names the
+  device.
+- **Files:** `seam/runner.rs` (the fix, the comments, the test), the adapter's
+  and `infr-core/src/backend.rs`'s comments. `CHANGELOG.md` `Fixed`: a decode
+  chain the backend declines (and, with the B125 half, one that returns early)
+  no longer advances the sampler, so a fixed seed gives the same tokens whether
+  or not the chain ran.
 
 ### B-SAMPLE-SMALL-NITS — edge inputs, unchecked CLI values and stale parity comments (2026-12-07)
 

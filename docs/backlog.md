@@ -499,6 +499,20 @@ sliding-window layers and not the global ones) the match fails at 1.693.
    flag, for the extended context Qwen2.5, Qwen3 and SmolLM3 document. Not a
    correctness defect today: both engines run these unscaled by default.
 
+### B-TOL-QWEN3-UB32-XTX — `gpu_seam_tolerance_qwen3` misses one prefill KL bound on the RX 7900 XTX (2026-12-07)
+
+On the RX 7900 XTX (RADV), `gpu_seam_tolerance_qwen3` fails one row: run
+`gpu-float-ub32`, prompt 2, prefill "KL 8.7249e-5 at position 155 over
+8.5000e-5", a 3% miss. Every other qwen3 row passes. It fails identically at
+`15c82e28`, before the KV row alignment fix, so that fix did not cause it. The
+same test passed on the RX 9060 XT under AMD's Windows driver on `d57944e4`
+code, so it may be specific to the XTX, or to RADV.
+
+Not yet done: run it with `INFR_TOL_REFCACHE=verify`, to rule out a stale
+reference, and check it on the 9060 XT under RADV. If it fails everywhere,
+bisect it as `synthetic_f32` was. The bound stays as it is: find the cause,
+don't widen the row.
+
 ### B-FIT-RESIDENT-CLAMPS-CTX — a resident placement clamps the context below the request where streaming would hold it (2026-12-07)
 
 When the weights only just fit resident, the dense placement picks resident and

@@ -528,14 +528,51 @@ fn build_spm_tokenizer(md: &Metadata) -> Result<Tokenizer> {
         Some(MetaValue::Bool(b)) => *b,
         _ => md.str("tokenizer.ggml.model") == Some("llama"),
     };
-    tok.with_pre_tokenizer(Some(Metaspace::new('▁', PrependScheme::Never, false)));
-    if add_prefix {
-        // llama.cpp (`llama_vocab::impl::tokenize`, SPM arm) puts a space before every raw-text
-        // fragment that starts the input or follows a special or user-defined token, even one
-        // that already starts with a space. The normalizer runs once per stretch between added
-        // tokens, which is exactly that; Metaspace's own prepend skips text already starting
-        // with ▁, so " Hello" would get one ▁ where the reference has two.
-        tok.with_normalizer(Some(Prepend::new("▁".into())));
+    // `tokenizer.ggml.metaspace.prepend_scheme`, as `llama_vocab::impl::load` reads it. llama.cpp
+    // refuses an unknown value; this warns and takes the path of an absent key.
+    let model = md.str("tokenizer.ggml.model");
+    let first = match md.str("tokenizer.ggml.metaspace.prepend_scheme") {
+        Some("first") => true,
+        Some("never") | None => false,
+        Some("always") => {
+            if model == Some("gemma4") {
+                tracing::warn!(
+                    "tokenizer.ggml.metaspace.prepend_scheme = \"always\" splits gemma4 words at \
+                     every ▁ in llama.cpp, which is not ported here; token ids may differ"
+                );
+            }
+            false
+        }
+        Some(other) => {
+            tracing::warn!(
+                "tokenizer.ggml.metaspace.prepend_scheme = {other:?} is not never, first or \
+                 always; using the path of an absent key"
+            );
+            false
+        }
+    };
+    if first {
+        // `first` puts a ▁ before the raw text that starts the input, and nothing after a special
+        // or user-defined token: Metaspace's `PrependScheme::First`, which skips text already
+        // starting with ▁, as llama.cpp does. The SPM arm (`llama`) still honours
+        // `add_space_prefix`; the BPE arm (`gemma4`) prefixes whatever
+        // `add_space_prefix` says.
+        let scheme = if add_prefix || model != Some("llama") {
+            PrependScheme::First
+        } else {
+            PrependScheme::Never
+        };
+        tok.with_pre_tokenizer(Some(Metaspace::new('▁', scheme, false)));
+    } else {
+        tok.with_pre_tokenizer(Some(Metaspace::new('▁', PrependScheme::Never, false)));
+        if add_prefix {
+            // llama.cpp (`llama_vocab::impl::tokenize`, SPM arm) puts a space before every raw-text
+            // fragment that starts the input or follows a special or user-defined token, even one
+            // that already starts with a space. The normalizer runs once per stretch between added
+            // tokens, which is exactly that; Metaspace's own prepend skips text already starting
+            // with ▁, so " Hello" would get one ▁ where the reference has two.
+            tok.with_normalizer(Some(Prepend::new("▁".into())));
+        }
     }
     // Decode: map every ▁ to a space, reassemble byte-fallback bytes, fuse — stripping nothing:
     // the concatenation of llama.cpp's `token_to_piece` with no `lstrip`, which is how its server
@@ -848,6 +885,86 @@ mod tokenizer_tests {
             assert_eq!(ids(&tok, " a b"), [4, 6]);
             assert_eq!(tok.decode(&[4, 6, 7], true).unwrap(), " a b!");
         }
+    }
+
+    /// `tokenizer.ggml.metaspace.prepend_scheme = "first"` as `llama_vocab::impl::tokenize` applies
+    /// it: a `▁` goes only before raw text at the very start of the input, and not when that text
+    /// already starts with one. The SPM arm (`llama`) still needs `add_space_prefix`; the BPE arm
+    /// (`gemma4`) prefixes whatever `add_space_prefix` says. An absent key keeps the prefix before
+    /// every stretch.
+    #[test]
+    fn spm_prepend_scheme_first_follows_the_reference() {
+        // 0 <unk>, 1 <s>, 2 [INST], 3 [/INST], 4 ▁, 5 a, 6 ▁a, 7 <x> (USER_DEFINED)
+        let tokens = ["<unk>", "<s>", "[INST]", "[/INST]", "▁", "a", "▁a", "<x>"];
+        let types = [2, 3, 3, 3, 1, 1, 1, 4];
+        let md = |model: &str, scheme: Option<&str>, prefix: Option<bool>| {
+            let mut extra = vec![
+                (
+                    "tokenizer.ggml.token_type",
+                    MetaValue::Arr(types.map(MetaValue::U64).to_vec()),
+                ),
+                ("tokenizer.ggml.merges", str_arr(&["▁ a"])),
+            ];
+            if let Some(s) = scheme {
+                extra.push((
+                    "tokenizer.ggml.metaspace.prepend_scheme",
+                    MetaValue::Str(s.into()),
+                ));
+            }
+            if let Some(p) = prefix {
+                extra.push(("tokenizer.ggml.add_space_prefix", MetaValue::Bool(p)));
+            }
+            tokenizer_from_metadata(&vocab_md(model, &tokens, extra)).expect("synthetic SPM")
+        };
+        let ids = |tok: &Tokenizer, text: &str| tok.encode(text, false).unwrap().get_ids().to_vec();
+
+        // llama with `first` and the prefix on (the absent key defaults to on). Only the start of
+        // the input is prefixed: not text after a special or user-defined token (`"<s>a"`,
+        // `"a<x>a"`), and not text that already starts with a space (`" a"`). `"a"` and the decode
+        // are the ordinary start-of-input prefix and the `Replace` decoder, which `first` leaves
+        // alone.
+        for tok in [
+            md("llama", Some("first"), None),
+            md("llama", Some("first"), Some(true)),
+        ] {
+            assert_eq!(ids(&tok, " a"), [6]);
+            assert_eq!(ids(&tok, "<s>[INST] a [/INST]"), [1, 2, 6, 4, 3]);
+            assert_eq!(ids(&tok, "a<x>a"), [6, 7, 5]);
+            assert_eq!(ids(&tok, "a"), [6]);
+            assert_eq!(ids(&tok, "<s>a"), [1, 5]);
+            assert_eq!(tok.decode(&[6, 6], true).unwrap(), " a a");
+        }
+        // llama with the prefix off prefixes nothing, `first` or not: `add_space_prefix` false
+        // selects `PrependScheme::Never`, which the same input gets with the key absent.
+        let tok = md("llama", Some("first"), Some(false));
+        assert_eq!(ids(&tok, "a"), [5]);
+        assert_eq!(ids(&tok, " a"), [6]);
+        // gemma4 prefixes the front raw text whatever `add_space_prefix` says, but not text that
+        // already starts with a space, and not text after a special or user-defined token. `" a"`
+        // keeps a single `▁` (with the prefix true the `Prepend` normalizer would double it);
+        // `"a"` with the prefix true gets its `▁` from `PrependScheme::First` as the normalizer
+        // gave it before; `"<s>a"` has no raw text at the front, so nothing is prefixed.
+        for prefix in [None, Some(false), Some(true)] {
+            let tok = md("gemma4", Some("first"), prefix);
+            assert_eq!(ids(&tok, "a"), [6], "prefix {prefix:?}");
+            assert_eq!(ids(&tok, " a"), [6], "prefix {prefix:?}");
+            assert_eq!(ids(&tok, "a<x>a"), [6, 7, 5], "prefix {prefix:?}");
+            assert_eq!(ids(&tok, "<s>a"), [1, 5], "prefix {prefix:?}");
+        }
+        // No key, `never`, `always` and an unknown value take the `Prepend` normalizer path, which
+        // prefixes every stretch, even one already starting with a space.
+        for scheme in [None, Some("never"), Some("always"), Some("bogus")] {
+            let tok = md("llama", scheme, None);
+            assert_eq!(ids(&tok, " a"), [4, 6], "{scheme:?}");
+            assert_eq!(
+                ids(&tok, "<s>[INST] a [/INST]"),
+                [1, 2, 4, 6, 4, 3],
+                "{scheme:?}"
+            );
+            assert_eq!(ids(&tok, "a<x>a"), [6, 7, 6], "{scheme:?}");
+            assert_eq!(tok.decode(&[6, 6], true).unwrap(), " a a", "{scheme:?}");
+        }
+        assert_eq!(ids(&md("gemma4", None, None), "a"), [5]);
     }
 
     /// The grammar engine learns each token's bytes from the decoder chain. An SPM piece must reach

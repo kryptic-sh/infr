@@ -10699,7 +10699,12 @@ checkout (`models/ggml-vocab-*.gguf.inp/.out`): gemma-4 46/46 rows, llama-bpe
   generated ids, and llama.cpp's server keeps the space on a reply. Decoding a
   whole BOS-less sequence from position 0 therefore differs by one space; no
   path does that. Fixture round-trips are 46/46 only when that one space is
-  allowed for.
+  allowed for. Under `tokenizer.ggml.metaspace.prepend_scheme = "first"` the
+  prefix goes only on text at the very start (for `llama` only when
+  `add_space_prefix` is on; for `gemma4` always); llama.cpp's detokenize then
+  also drops the first piece's space after skipped control tokens, which does
+  not apply to replies. `gemma4` with `always` keeps its word split unported and
+  warns.
 - **Phi-3's `</s>` is not stripped around**: llama.cpp forces that token to
   CONTROL and infr does not (next bullet).
 - **UNKNOWN-typed tokens are now special**, as in `cache_special_tokens`, so a
@@ -17314,64 +17319,6 @@ B166's opening line, that nothing reads `add_bos_token`, is stale:
 **Not read:** `infr-chat` template rendering, `hf/tests.rs`, llama.cpp's SPM
 session internals (score tie-breaks), and `tokenizer_st_partition`'s match order
 against HF's leftmost-longest.
-
-### B-TOK-METASPACE-PREPEND — the SPM prefix ignores `metaspace.prepend_scheme` (2026-12-07)
-
-llama.cpp now reads `tokenizer.ggml.metaspace.prepend_scheme`, which its
-converter writes when `tokenizer.json`'s Metaspace pre-tokenizer has a
-`prepend_scheme` field (`gguf-py/gguf/vocab.py`). With `"first"`, `▁` is
-prepended only to the stretch at offset 0, and only if it does not already start
-with one; nothing after a special token gets it, as HF's `Metaspace` with
-`PrependScheme::First` does. `build_spm_tokenizer` ignores the key and prepends
-to every stretch, so `"<s>[INST] Hello [/INST]"` gives `▁▁Hello▁` against
-llama.cpp's and HF's `▁Hello▁`. Not checked: that Mistral-v0.3-style
-`tokenizer.json` files declare `"first"` (no such file is cached here), so
-whether real files are affected is inferred. Fix: read the key; with `"first"`,
-use `Metaspace` with `PrependScheme::First` instead of the `Prepend` normalizer,
-keeping the `add_space_prefix` check (llama.cpp's `"first"` still prepends
-nothing when it is false); test with a synthetic SPM GGUF carrying the key.
-llama.cpp's BPE arm and `detokenize` honour `"first"` too, and infr builds
-`gemma4` through `build_spm_tokenizer`, so a gemma4 GGUF carrying the key would
-differ as well (inferred).
-
-**Fix design (2026-12-07, read only, not built).** llama.cpp reads `never`,
-`first` or `always` and throws on anything else. Its SPM arm under `first`
-prefixes only a raw-text fragment at the very start that does not already begin
-with `▁`, and only when `add_space_prefix` is true; `never` and `always` behave
-as an absent key there. Its BPE arm, which llama.cpp uses for `gemma4`, prefixes
-the front fragment under `first` without consulting `add_space_prefix`; `always`
-drives a word split infr does not reproduce. Detokenize's `first` rule applies
-only to `llama_detokenize`; the server builds replies with
-`common_token_to_piece`, so it does not apply to infr's replies. HF's
-`PrependScheme::First` is the same rule as the SPM arm.
-
-In `build_spm_tokenizer`: read the key. Absent, `always` or `never`: today's
-path (the `Prepend` normalizer when `add_prefix`; the `gemma4` plus `always`
-word split stays unported, with a warning). `first`: no `Prepend` normalizer;
-the pre-tokenizer becomes `Metaspace` with `PrependScheme::First` when it should
-prefix, else `Never`, where "should" is `add_prefix` for `llama` (the
-`add_space_prefix` check kept) and always for `gemma4`. Any other value: a
-warning and today's path (B104's choice for unknown pre-types; llama.cpp would
-refuse). The `Replace` decoder stays; `split` stays false.
-
-- **Test that fails without it:**
-  `spm_prepend_scheme_first_follows_the_reference`, an SPM tokenizer built from
-  metadata with the `vocab_md` helper, as
-  `spm_space_prefix_follows_the_reference` does, with `<unk> <s> [INST] [/INST]`
-  as specials, `▁ a ▁a` normal and `<x>` user-defined, under `llama` and
-  `first`: `" a"` gives `▁a` (today `▁ ▁a`), `"<s>[INST] a [/INST]"` gives
-  `<s> [INST] ▁a ▁ [/INST]` (today an extra `▁`), `"a<x>a"` gives `▁a <x> a`
-  (today `▁a <x> ▁a`); with `add_space_prefix` false, `"a"` gives `a` (a guard,
-  passes today); `gemma4` with `first` gives `▁a` for `"a"` whatever
-  `add_space_prefix` says (fails today when `add_space_prefix` is false or
-  absent; with it true today already gives `▁a`); without the key, today's ids
-  (the regression guard, beside `spm_space_prefix_follows_the_reference`). Ids
-  derived from the upstream rule.
-- **Files:** `tokenizer.rs` and its comments; B104's first bullet gains a note.
-  `CHANGELOG.md` `Fixed`.
-- **Open:** error rather than warn on an unknown scheme, as llama.cpp does;
-  whether any real gemma4 GGUF carries `always`; whether real Mistral v0.3 files
-  declare `first` (unverified).
 
 ### B-TOK-STREAM-TAIL — a trailing incomplete character is never flushed (2026-12-07)
 

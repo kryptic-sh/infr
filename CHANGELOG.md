@@ -113,6 +113,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ring at its own length: a 256-token context's ring was rounded up to the
   context (the `lfm3_chain_stopped_early_resumes_past_the_window_vulkan` setup).
 
+- **The embedded SentencePiece tokenizer reads
+  `tokenizer.ggml.metaspace.prepend_scheme`.** With `first`, the word-boundary
+  `▁` goes only before raw text at the very start of the input, as in llama.cpp,
+  so `"<s>[INST] Hello [/INST]"` gives `▁Hello▁` rather than `▁▁Hello▁`, and
+  nothing is prefixed after a special or user-defined token. `llama` models
+  still need `add_space_prefix`; `gemma4` prefixes whatever `add_space_prefix`
+  says. An absent, `never` or `always` key behaves as before; an unknown value
+  logs a warning and does the same.
+
 - **`logprobs` `bytes` and `token` of SentencePiece tokens are their UTF-8.** A
   piece whose characters all fall in GPT-2's byte alphabet (Gemma 3's `ón`) was
   read as byte-level text and came back as `"\u{FFFD}n"` with the wrong bytes;

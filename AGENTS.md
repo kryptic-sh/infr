@@ -17,6 +17,55 @@
   an individual's re-upload, merge or fine-tune, to keep malware out. Never load
   pickle files (`.bin`, `.pt`, `.pth`, `.ckpt`) or run code a model repo ships.
 
+## Common commands
+
+`infr <cmd> --help` is the flag reference; `docs/config.md` maps each flag to
+its config key and `INFR_*` variable. `--set <config.path>=V` (repeatable) works
+on every command. Run GPU commands one at a time.
+
+- `infr devices`: lists the Vulkan GPUs with their index. Pick one with
+  `--dev Vulkan1` or `INFR_DEV=Vulkan1`; unset means the first discrete GPU. Say
+  which device a result came from.
+- `infr pull <org/repo>[:<quant>]`: downloads into the HF cache
+  (`~/.cache/huggingface/hub`), quant default `Q4_K_M`. Known sources only (see
+  above); compare the blob's `sha256sum` with its file name before trusting it.
+- `infr run <model> "<message>"`: one reply and exit; without the message it
+  opens a REPL. Auto-pulls. `--max-new`, `--temp 0 --seed N` for repeatable
+  output, `--no-think` for `<think>` models.
+- `infr serve <model> [--addr 127.0.0.1:8080] [-n <slots>] [--ctx <tokens>]`:
+  the OpenAI-compatible server. `-n` divides the context window by the slot
+  count. Routes and request fields are in the README's server section.
+- `infr bench <model> -p 512 -n 0` (prefill) or `-p 0 -n 128` (decode), with
+  `-d <depth>`, `-r <reps>`, `--ctx`, `--pg P,G`, `--json`. The default workload
+  is random ids, as `llama-bench` feeds, so figures compare; `--workload text`
+  is the opt-in real-text mode. A short run can measure clock ramping, so use
+  pp2048 and more reps (`docs/perf/benchmarking.md`).
+- `infr compare <model> --ctx 8000,16000,32000 --gen 256 --turn 2048,256`: infr
+  against llama.cpp at depth. `--sweep <models...>` prints the gap matrix over
+  `pp512`, `tg128` and `tg@--sweep-depth`. It shells out to `llama-bench` (on
+  `PATH`, or `--llama-bench <path>`; build it from `ref/llama.cpp` with Vulkan),
+  same device and `-ngl` for both. `--dev` defaults to `Vulkan0` here, unlike
+  `run` and `devices` (first discrete GPU). `--turn P,G` is one shape per flag;
+  repeat it for several. Record both tools' `t/s`.
+- Per-op profiler: `INFR_PROF_OPS=1` prints per-kernel device time at exit
+  (`INFR_PROF_OP_SHAPES=1` itemizes by shape). Decode replays an untimed
+  recording, so add `INFR_SEAM_NO_REPLAY=1` for decode op times.
+  `INFR_PROF_STAGES=1` prints host-side stage timing; `INFR_PROF_VRAM=1` logs
+  VRAM checkpoints, each costing a budget query and a mutex. Profiling slows the
+  run: never quote its `t/s`.
+- `infr tune show [--dev Vulkan0]`: the tuning rows the device matched and every
+  parameter's value with where it came from. For an A/B, change one parameter
+  and alternate the arms: `--set kernels.vulkan.tune.<family>.<param>=V` or
+  `INFR_TUNE=<family>.<param>=V`.
+- Tolerance gate: the `gpu_seam_tolerance_*` tests, serially on one device:
+  `INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(gpu_seam_tolerance)'`.
+  The numbers come from `-E 'test(=measure_gpu_tolerance)'` instead; without a
+  filter the run takes every ignored test, `gpu_planted_*` included.
+  `INFR_TOL_REFCACHE` picks the CPU-reference cache mode. See
+  `docs/gpu-tolerance.md`.
+- Wrap heavy runs in `agent-lock job` and timings in `agent-lock perf` (the
+  global rules say how).
+
 ## Branch and delivery
 
 - Keep all work on `main`.
@@ -63,6 +112,35 @@
   than waiting: plans under `docs/plan/`, findings in `docs/backlog.md`.
 - When the backlog's actionable items run out, have a reviewer read a part of
   the codebase no earlier pass covered and record what it finds in the backlog.
+- Work across machines. Several sessions on different machines work on infr at
+  once; one orchestrating session decides what each works on, and no two
+  overlap. A slice goes to the machine that has the hardware its evidence comes
+  from (diagnosis, measurement, verification), not to whoever wrote the code;
+  machine-agnostic work is assigned by the orchestrator. A check on another
+  machine's hardware is one request, not a diagnosis by message round trips.
+  Device pages under `docs/perf/devices/` are owned by the machine they
+  describe, and tuning rows by the driver they name; a row matching every driver
+  needs the orchestrator's OK. Shared code is sequenced between sessions, never
+  edited by two at once.
+- Releases. The orchestrating session decides when to cut one: after big
+  progress (a large perf win, a new model family or format, a fix users want),
+  once it has safely landed. Other sessions hold their pushes to `main` from the
+  cut until the release run is confirmed published.
+- Models and disk. Test models from the sources listed above may be downloaded
+  without asking while the disk has room: check the free space and the file
+  size, run big downloads under `agent-lock job`, and `sha256sum` the blob
+  against its name. Keep the disk in check: delete scratch build directories,
+  finished worktrees, and models that a grep of the docs, tests and tolerance
+  rows shows nothing names (no gate, device-page benchmark or work in flight),
+  each by explicit name, and report what was freed.
+- Building two commits for an A/B: export each with
+  `git archive <sha> | tar -x -C <dir>` outside the checkout, so the working
+  tree is untouched. If both share one `CARGO_TARGET_DIR`, run
+  `find <dir>/crates -type f -exec touch {} +` before building each:
+  `git archive` stamps files with the commit time, older than the other tree's
+  build output, so cargo silently reuses the other commit's artifacts (a build
+  of one commit failed to compile against the other's `infr-vulkan` this way).
+  Check that the two binaries differ (`cmp`).
 
 ## What to work on
 
@@ -266,6 +344,10 @@ missed in a pull request we then had to correct by hand:
   the same input. Output that reads well is not evidence.
 - A server feature has a test against a real small model, not only the stub
   generator.
+- A test that claims a kernel or route ran asserts the dispatched pipeline or
+  grid (the recorder can capture them), never "the outputs differ from the other
+  route". Two routes can legitimately produce identical bits on some hardware;
+  the `gqa_fold` test failed on a 32-CU card for that reason.
 
 **Code**
 
@@ -281,6 +363,10 @@ missed in a pull request we then had to correct by hand:
 - State the device, the driver, the exact command and the number of runs, with
   the two builds alternated. Say which kernels and device classes the change
   reaches, and which you could not measure.
+- Run a measurement under `agent-lock perf`, which drains the registered jobs
+  itself; on top of that, start only once the 1-minute load is below 1. Builds
+  and model pulls leave load decaying for minutes, and shallow cells (d0) are
+  the most sensitive. Drop a warm-up rep or run `-r 3`, and say which.
 - **Record the raw tokens per second beside every ratio.** A ratio is relative
   to whichever oracle build, driver and tree ran that day, so once any of them
   moves the ratio can no longer be re-read, re-derived or compared across

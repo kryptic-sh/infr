@@ -244,40 +244,14 @@ pub fn native_gemm_kernel_name(dtype: infr_core::DType) -> &'static str {
     }
 }
 
-/// True if `dtype` has the full dense native-block pipeline — a decode GEMV (`native_*`, see
-/// [`native_kernel_name`]) AND a prefill coopmat GEMM (`native_gemm_*`, see
-/// [`native_gemm_kernel_name`]). When true, the weight can be uploaded as raw GGUF block bytes and
-/// run on the GPU with in-shader dequant — no host dequant → f16. Covers every quant format
-/// (affine k-quants, legacy round, codebook i-quants, fp4, ternary, and grid i-quants). Float types
-/// (F16/F32/BF16) are not quants and stay on the plain f16 GEMV.
-///
-/// The MoE *stacked/id-indexed* path (`native_id_*`/`native_idm_*`) covers this whole set PLUS
-/// F16/F32 (float expert banks); use [`native_id_kernel_name`] for that.
-/// Formats the `embed_gather` kernel family covers (`Op::EmbedGather` — see
-/// `gemm::embed_gather_kernel_name`). The runner gates the token-ids input path on this.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
-pub fn embed_gather_supported(dtype: infr_core::DType) -> bool {
-    crate::gemm::embed_gather_kernel_name(dtype).is_some()
-}
-
-/// The canonical set of dtypes with the full dense native-block pipeline — the SINGLE SOURCE for
-/// [`native_dense_supported`] (a `.contains` over this) and, crucially, the iteration set the MoE-
-/// floor drift guard (`moe_expert_floor_covers_dense_set`) walks. Adding a format here therefore
-/// enrolls it in that guard automatically — a dtype can no longer become dense-supported yet slip
-/// past the "does the MoE id-GEMV floor cover it?" check (AUDIT #7).
-pub fn native_dense_dtypes() -> &'static [infr_core::DType] {
-    use infr_core::DType::*;
-    &[
-        Bf16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q2K, Q3K, Q4K, Q5K, Q6K, Iq4Nl, Iq4Xs, Mxfp4, Nvfp4,
-        Tq1_0, Tq2_0, Ptq1_0, Q2_0, Pq2_0, Q1_0, Pq1_0, Iq2Xxs, Iq2Xs, Iq2S, Iq3Xxs, Iq3S, Iq1S,
-        Iq1M,
-    ]
-}
-
-#[cfg_attr(infr_profile, infr_prof::instrument)]
-pub fn native_dense_supported(dtype: infr_core::DType) -> bool {
-    native_dense_dtypes().contains(&dtype)
-}
+// The dense native-block pipeline's dtype set (a decode GEMV `native_*`, see
+// [`native_kernel_name`], AND a prefill coopmat GEMM `native_gemm_*`, see
+// [`native_gemm_kernel_name`]) and the `embed_gather` set (`Op::EmbedGather`, see
+// `gemm::embed_gather_kernel_name`) are `infr-core`'s tables: the CPU reference reads them, and
+// the reference cache's fingerprint hashes `infr-core` but not this crate. The MoE *stacked/
+// id-indexed* path (`native_id_*`/`native_idm_*`) covers the dense set PLUS F16/F32 (float expert
+// banks); use [`native_id_kernel_name`] for that.
+pub use infr_core::tensor::{embed_gather_supported, native_dense_supported, NATIVE_DENSE_DTYPES};
 
 /// Dtypes whose dense `Op::Linear` weight can live in a dense layer-streaming arena slot (see
 /// [`crate::pager::DensePagerSession`]): every [`native_dense_supported`] format, plus F16 and
@@ -404,11 +378,11 @@ mod tests {
     #[test]
     fn moe_expert_floor_covers_dense_set() {
         use infr_core::DType::{F16, F32};
-        // Derive the iteration set from `native_dense_dtypes` (the SINGLE SOURCE behind
+        // Derive the iteration set from `NATIVE_DENSE_DTYPES` (the SINGLE SOURCE behind
         // `native_dense_supported`) plus the two float-bank forms — a newly dense-supported dtype is
         // now covered here automatically, it can't escape the guard by being absent from a
         // hand-written list (AUDIT #7).
-        let all = native_dense_dtypes()
+        let all = NATIVE_DENSE_DTYPES
             .iter()
             .copied()
             .chain([F16, F32])
@@ -496,6 +470,13 @@ mod tests {
                 gemm::embed_gather_kernel_name(d),
                 gemm::embed_gather_spv(d).map(|(n, _)| n),
                 "embed_gather gate vs spv disagree for {d:?}"
+            );
+            // The set the CPU reference reads (`infr-core`'s table) is exactly the set with a
+            // shader, so editing one without the other fails here.
+            assert_eq!(
+                embed_gather_supported(d),
+                gemm::embed_gather_spv(d).is_some(),
+                "infr_core::tensor::EMBED_GATHER_DTYPES vs the embed_gather spv disagree for {d:?}"
             );
             // mmv families.
             for res in [false, true] {

@@ -4,8 +4,9 @@
 //! Vulkan already has ~75 `*_matches_host` tests, so this file is not closing a coverage hole the
 //! way the Metal ones do. Its jobs are:
 //!
-//! 1. **Pin the dense-Linear dtype ROSTER against the decode spec.** `linear::native_dense_dtypes`
-//!    claims every one of `infr_core::decode_spec::WEIGHT_QUANTS`; this sweep actually runs every
+//! 1. **Pin the dense-Linear dtype ROSTER against the decode spec.**
+//!    `infr_core::tensor::NATIVE_DENSE_DTYPES` claims every one of
+//!    `infr_core::decode_spec::WEIGHT_QUANTS`; this sweep actually runs every
 //!    one through `Op::Linear` and scores them against the host oracle, so "claimed" and "works"
 //!    stay the same set. The existing per-format tests each cover one or two formats at hand-picked
 //!    shapes — none of them sweeps the roster.

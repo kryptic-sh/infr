@@ -385,8 +385,9 @@ impl Backend for MetalBackend {
             combined_gu: true,
             // Op::EmbedGather runs on-device (embed_gather.metal, DEC16_* native decode) for
             // F16/BF16/Q8_0/Q4_0/Q5_0/Q4_K/Q6_K/IQ4_NL/IQ4_XS token_embd tables; the runner
-            // additionally format-gates via the shared embed_gather_supported list (see the
-            // exec arm for the dtypes outside the Metal set, which error loudly).
+            // additionally format-gates via the shared
+            // `infr_core::tensor::embed_gather_supported` list (see the exec arm for the dtypes
+            // outside the Metal set, which error loudly).
             embed_gather: true,
             gpu_sample: true,
             // argmax_f32 is single-row (whole-buffer scan, no row offset); the MTP verify

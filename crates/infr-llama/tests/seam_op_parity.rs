@@ -5710,7 +5710,7 @@ fn grouped_out_proj_ref(
 ///
 /// `wo_a` is **bf16**, not f32, and that is load-bearing rather than incidental: Vulkan's
 /// `Op::Linear` accepts `w_off` only on the offset-capable NATIVE-block kernels
-/// (`native_dense_dtypes` — every quant format plus bf16), and refuses it outright on the f32/f16
+/// (`NATIVE_DENSE_DTYPES` — every quant format plus bf16), and refuses it outright on the f32/f16
 /// fallbacks ("Linear w_off on a non-native weight"). A real V4 GGUF's `wo_a` is quantized, so the
 /// composition holds in production; an f32 `wo_a` would need a per-group pack copy instead. The
 /// reference rounds `wo_a` through bf16 first, so the comparison stays a test of the grouping and

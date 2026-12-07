@@ -2102,10 +2102,16 @@ path of the engine configuration as text; the architecture and OS; and for an
 emulated reference (plan 23 S3d) a digest of its table and its graph shape, in
 place of the plain reference's backend line. `infr-vulkan` and `infr-metal` are
 not hashed, so a shader edit keeps the cache warm; an edit to any hashed crate
-starts a new generation cold. A build with no fingerprint (no sibling sources)
-refuses to open the cache. The reference case is the model file loaded again
-under the shipped defaults (`forced::reference_case`), as `infr tune check`
-loads its own, so the key does not split by device or mode.
+starts a new generation cold. The reference takes no decision from the GPU
+backends: the dtype tables it reads (`NATIVE_DENSE_DTYPES` and
+`EMBED_GATHER_DTYPES`, which pick the on-device embedding gather or the host
+embed) are in `infr-core`, which is hashed, and the `embed_gather_host_parity`
+test of `infr-cpu` holds the gather and the host embed bit-identical for every
+dtype in the second. The reads of `infr-vulkan` that remain are in the backlog.
+A build with no fingerprint (no sibling sources) refuses to open the cache. The
+reference case is the model file loaded again under the shipped defaults
+(`forced::reference_case`), as `infr tune check` loads its own, so the key does
+not split by device or mode.
 
 **When it cannot open.** A cache directory that is read-only or full, or a
 cleanup lock that cannot be made, does not fail the gate: one line,

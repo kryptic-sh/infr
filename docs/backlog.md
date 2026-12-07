@@ -5501,7 +5501,8 @@ reference cache warm the first forced run may open within its lag. Not measured.
   reference costs on large models; whether any code the CPU reference runs lives
   in a crate the fingerprint does not hash, beyond a spot check (a test now
   fails when a new workspace crate is reachable and unclassified). The
-  2026-12-07 review found that it does: B-TOL-REFCACHE-REFERENCE-RUNS-VULKAN.
+  2026-12-07 review found that it does, fixed except for
+  B-TOL-REFCACHE-VULKAN-RESIDUE.
 - **Known limits:** the canary recomputes one run per case, so a key gap that
   only affects longer prompts or the KV-format and forced-along runs is caught
   by `INFR_TOL_REFCACHE=verify`, not by `on`. The fingerprint does not cover
@@ -5509,6 +5510,50 @@ reference cache warm the first forced run may open within its lag. Not measured.
   about 2.2 GB before the 16K deep cases, which add their 100 to 170 MB entries,
   and a new one starts with most commits that touch the hashed crates; old ones
   go after three days or past the 16 GB cap.
+
+### B-TOL-REFCACHE-VULKAN-RESIDUE — what the CPU reference still reads from infr-vulkan (2026-12-07)
+
+**Kind:** gap in the reference cache's fingerprint, found by grepping
+`infr_vulkan::` in `crates/infr-llama/src` after moving the dtype tables.
+
+The reference cache's code fingerprint (`crates/infr-llama/build.rs`) does not
+hash `infr-vulkan`. The 2026-12-07 review found the CPU reference deciding from
+its dtype tables; those now live in `infr-core`, `embed_gather_host_parity` in
+`infr-cpu` holds the two embed paths bit-identical, and the "not hashed" claims
+are corrected. A grep of the non-test `infr_vulkan::` uses in
+`crates/infr-llama/src` found two reads left, neither verified to matter; the
+uses inside the Vulkan and Metal sessions, which the CPU reference does not run,
+were not traced further:
+
+- `infr_vulkan::Recorder::SAMPLE_KMAX` in the `gpu_sample` gate
+  (`seam/runner.rs`): the CPU backend reports `gpu_sample`, so a sampled
+  reference (temperature above 0, `top_k` in range) takes `Op::Sample` or the
+  host sampler by that constant. The tolerance gate's references are greedy or
+  forced, so it is not reached today (read from the code, not run). Fix: move
+  the constant to `infr-core` and test that `Op::Sample` on the CPU backend
+  matches the host sampler.
+- `infr_vulkan::decode_logits_direct_for` and `mapped_device_local` in
+  `seam/logits.rs` `write_direct`: chooses a copy path for the logits row, not a
+  value. Not checked whether a CPU buffer reaches it.
+
+The other non-test `infr_vulkan::` reads in `seam/mod.rs` were traced by reading
+their callers, and the CPU reference does not reach them:
+
+- **`linear::dense_stream_supported`** (in `dense_stream_groups`): its two
+  callers are `dense_stream_load_held`, which takes a `&VulkanBackend`, and
+  `vulkan_moe_binder`; both read `vk.capabilities()`.
+- **`kv_vram_bytes` and `kv_overflow_vram_cap`** (in `kv_spill_split` and
+  `kv_spill_cap`): the callers are `spill_split_held` (its caller in
+  `seam/model.rs` has a `VulkanBackend`), `refuse_unhostable_forks` (called on
+  `self.vk`), `vulkan_moe_binder`, and `reclamp_ctx_with_host`, which returns
+  before the split when `Backend::device_alloc_room` is `None`, as it is for
+  `CpuBackend` (it has no override of the default).
+- **`VRAM_GUARD_MIN_ALLOC`** (in `kv_guarded_bytes`): `refuse_unallocatable_kv`
+  is called from the runner's cold init with the CPU backend too, but
+  `kv_guarded_bytes` returns `None` before the constant is read when `room` is
+  `None`, which it is for `CpuBackend`.
+
+Read from the code, not run.
 
 ### B-SERVE-COMPLETIONS-LOGPROBS — what the `/v1/completions` and logprobs follow-ups left (2026-11-26)
 
@@ -16633,14 +16678,15 @@ A read-only pass over the GPU tolerance harness's CPU-reference cache
 (`INFR_TOL_REFCACHE`): its key, what `verify` recomputes, and whether a stale
 entry can pass a gate. Same method as the sections above. No gap found lets a
 stale reference pass the gate on today's models, with one dependency: the plain
-reference runs `infr-vulkan` code the fingerprint does not hash
-(B-TOL-REFCACHE-REFERENCE-RUNS-VULKAN), and that is safe only if the two paths
-it chooses between are bit-identical, which a code comment says and no test
-shows. The directory-model gap is out of reach (every gate model, synthetic ones
-included, is a GGUF file), and the emulated reference is report-only. Already
-recorded and not repeated: B-REFERENCE-CACHE (the canary recomputes one greedy
-run; external feature unification and a local `[patch]` escape the fingerprint),
-B-LLAMA-BUILD-ALWAYS-DIRTY and B-ENV-PREFIX.
+reference read `infr-vulkan` code the fingerprint does not hash, which was safe
+only if the two embedding paths it chose between were bit-identical, which a
+code comment said and no test showed. Fixed: the tables moved to `infr-core` and
+`embed_gather_host_parity` tests the paths; two smaller reads remain in
+B-TOL-REFCACHE-VULKAN-RESIDUE. The directory-model gap is out of reach (every
+gate model, synthetic ones included, is a GGUF file), and the emulated reference
+is report-only. Already recorded and not repeated: B-REFERENCE-CACHE (the canary
+recomputes one greedy run; external feature unification and a local `[patch]`
+escape the fingerprint), B-LLAMA-BUILD-ALWAYS-DIRTY and B-ENV-PREFIX.
 
 **Checked and sound (by reading):** key lines compared verbatim on read, token
 lists as length plus SHA-256, weights hashed as a chunked tree with the length;
@@ -16669,37 +16715,6 @@ the key; `config.json` is the one whose content the token ids do not already
 carry. Separately, `reference_case` reloads a model from its first shard's path,
 which for a directory model is a `.safetensors` file; `Gguf::open` would take
 the GGUF parse path on it and fail (inferred from the dispatch, not run).
-
-### B-TOL-REFCACHE-REFERENCE-RUNS-VULKAN — the CPU reference runs `infr-vulkan` code the fingerprint does not hash (2026-12-07)
-
-`crates/infr-llama/build.rs`, `oracle/tests.rs`'s `NOT_RUN` and
-`docs/gpu-tolerance.md` ("`infr-vulkan` and `infr-metal` are not hashed") say
-the reference runs no Vulkan crate code. Both references do (verified by
-reading):
-
-- **The plain reference:** `CpuBackend::capabilities` reports `embed_gather` and
-  `gpu_sample` for every CPU backend, so the runner's `gpu_embed` and `gpu_ple`
-  gates call `infr_vulkan::linear::embed_gather_supported`, which asks
-  `gemm::embed_gather_kernel_name` and so the dtype `match` in
-  `gemm::embed_gather_spv` (the same table that loads each dtype's shader)
-  whether to use the graph's `Op::EmbedGather` or the host embedding. The
-  `gpu_sample` gate reads `infr_vulkan::Recorder::SAMPLE_KMAX`, which matters
-  only for sampled runs, not the gate's greedy and forced-along ones.
-- **The emulated reference:** `CpuBackend::reference_emulating` reports the
-  GPU's `combined_gu`, and with it true, `fuse_qkv_decision` calls
-  `infr_vulkan::linear::native_dense_supported`, so an edit there can flip fused
-  against split QKV in the emulated CPU graph. The emulated reference is
-  report-only (held to no bound), so this cannot pass a gate.
-
-An edit to the embed-gather dtype list changes which path the plain reference
-takes without changing the code fingerprint. That is harmless only if the two
-paths are bit-identical: the CPU `Op::EmbedGather` arm's comment says it is
-"bit-equal to the old host-embed path", and nothing read tests that. Fix: move
-`native_dense_dtypes` into a hashed crate; for the embed-gather list, which is
-the shader-loading table itself and kept as one table on purpose, hash it (or
-keep a hashed copy that a test holds equal to it); add a test that the two
-embedding paths agree bit for bit; and correct the three claims. Other
-`infr_vulkan::` calls in the seam were not traced.
 
 ### B-TOL-REFCACHE-SMALL-NITS — docs and coverage around the reference cache (2026-12-07)
 

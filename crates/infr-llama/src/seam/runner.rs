@@ -67,7 +67,7 @@ pub(crate) fn fuse_qkv_decision(
                 && q == dt("attn_k.weight")
                 && q == dt("attn_v.weight")
                 && q.is_some_and(|d| {
-                    infr_vulkan::linear::native_dense_supported(d) && d != DType::F16
+                    infr_core::tensor::native_dense_supported(d) && d != DType::F16
                 })
                 && c.layer_head_dim(l) == c.head_dim
                 && c.layer_n_kv(l) == c.n_kv
@@ -842,7 +842,7 @@ pub(crate) fn generate_dense_backend_bound(
         && g.tensors()
             .iter()
             .find(|t| t.name == "token_embd.weight")
-            .is_some_and(|t| infr_vulkan::linear::embed_gather_supported(t.dtype))
+            .is_some_and(|t| infr_core::tensor::embed_gather_supported(t.dtype))
         && ec.spec.gpu_embed;
     // DeepSeek V4 hash-routed MoE: `build` declares the token-id Input for its `Op::GatherI32`
     // selection gathers even when `gpu_embed` is false, so the decode loop uploads the id and the
@@ -859,7 +859,7 @@ pub(crate) fn generate_dense_backend_bound(
         && g.tensors()
             .iter()
             .find(|t| t.name == "per_layer_token_embd.weight")
-            .is_some_and(|t| infr_vulkan::linear::embed_gather_supported(t.dtype));
+            .is_some_and(|t| infr_core::tensor::embed_gather_supported(t.dtype));
 
     // KV cache dtype, chosen PER-SIDE (K and V independent, like llama's --cache-type-k /
     // --cache-type-v). The graph decl carries the dtype and the config is stable for the process,

@@ -7,8 +7,11 @@
 // (`src/tolerance/oracle.rs`, `docs/gpu-tolerance.md`): a SHA-256 over everything the CPU
 // reference's output can depend on that is fixed at build time. A manually bumped constant fails
 // silently when someone forgets it, and a git commit needs git at build time, so the content
-// itself is hashed. `infr-vulkan` and `infr-metal` are left out on purpose: the CPU reference runs
-// none of their code, and hashing them would turn every shader edit into a cold cache.
+// itself is hashed. `infr-vulkan` and `infr-metal` are left out on purpose: hashing them would
+// turn every shader edit into a cold cache. What the CPU reference decides from them lives in
+// `infr-core` instead (the dtype tables `infr_core::tensor::NATIVE_DENSE_DTYPES` and
+// `EMBED_GATHER_DTYPES`), and `infr-cpu`'s `embed_gather_host_parity` test holds the two embed
+// paths bit-identical. The reads that remain are in `docs/backlog.md`.
 
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};

@@ -336,7 +336,7 @@ fn upload_mtp_head_bufs(
 /// Gated on `Capabilities::embed_gather && Capabilities::argmax_prob` (both must hold for the
 /// chained draft loop's `Op::EmbedGather` + `Op::ArgmaxProb` to run on-device), `cfg.n_embd`
 /// 32-aligned, and the table's native dtype passing
-/// `infr_vulkan::linear::embed_gather_supported` — the SAME three gates `seam/runner.rs`'s
+/// `infr_core::tensor::embed_gather_supported` — the SAME three gates `seam/runner.rs`'s
 /// `gpu_embed` flag checks for the trunk's own embed-gather path, reused verbatim here rather than
 /// re-deriving a parallel dtype allowlist. Returns `(None, DType::F32)` when any gate fails —
 /// `MtpHeadSession::can_draft_chain` reflects the `None` and `draft_chain` refuses to run, falling
@@ -366,7 +366,7 @@ fn build_embed_chain_buf(
         && caps.embed_gather
         && caps.argmax_prob
         && cfg.n_embd.is_multiple_of(32)
-        && infr_vulkan::linear::embed_gather_supported(t.dtype);
+        && infr_core::tensor::embed_gather_supported(t.dtype);
     if !gate {
         return Ok((None, DType::F32));
     }

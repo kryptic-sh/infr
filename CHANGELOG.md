@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Breaking
+
+- **Removed `infr_vulkan::linear::native_dense_dtypes()`**; the roster is now
+  `infr_core::tensor::NATIVE_DENSE_DTYPES`, beside a new `EMBED_GATHER_DTYPES`.
+  `native_dense_supported` and `embed_gather_supported` moved to
+  `infr_core::tensor` too, and `infr_vulkan::linear` re-exports both. The CPU
+  reference of the tolerance gate decides from these tables, so they sit in a
+  crate the reference cache's fingerprint hashes.
+
 ## [0.5.0] - 2026-12-07
 
 ### Breaking

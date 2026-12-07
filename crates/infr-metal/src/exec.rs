@@ -4002,7 +4002,7 @@ impl MetalBackend {
             //
             // Covered formats: F16, BF16, Q8_0, Q4_0, Q5_0, Q4_K, Q6_K, IQ4_NL, IQ4_XS — every
             // dtype with a native 16-block decode in the MSL library. The runner gates gpu_embed
-            // on the SHARED format list (infr_vulkan::linear::embed_gather_supported), which is
+            // on the SHARED format list (infr_core::tensor::embed_gather_supported), which is
             // wider (Q4_1/Q5_1/Q2_K/Q3_K/Q5_K have factored-only Metal decode): those return
             // Unsupported here and fail loudly rather than silently gathering garbage.
             //

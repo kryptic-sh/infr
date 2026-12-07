@@ -72,6 +72,48 @@ pub enum DType {
     Turbo4,
 }
 
+/// The dtypes with the full dense native-block pipeline: a decode GEMV AND a prefill GEMM that
+/// dequantize in-shader, so the weight is uploaded as raw GGUF block bytes. Every quant format
+/// (affine k-quants, legacy round, codebook i-quants, fp4, ternary, grid i-quants) plus bf16;
+/// F16/F32 are not here and stay on the plain float path. The single source behind
+/// [`native_dense_supported`] and the iteration set of the Vulkan MoE-floor drift guard.
+///
+/// It lives here, not in `infr-vulkan`, because the CPU reference reads it (the fusion decision
+/// of the runner) and the tolerance gate's reference-cache fingerprint hashes this crate but not
+/// the GPU backends.
+pub const NATIVE_DENSE_DTYPES: &[DType] = {
+    use DType::*;
+    &[
+        Bf16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q2K, Q3K, Q4K, Q5K, Q6K, Iq4Nl, Iq4Xs, Mxfp4, Nvfp4,
+        Tq1_0, Tq2_0, Ptq1_0, Q2_0, Pq2_0, Q1_0, Pq1_0, Iq2Xxs, Iq2Xs, Iq2S, Iq3Xxs, Iq3S, Iq1S,
+        Iq1M,
+    ]
+};
+
+/// True if `dtype` is in [`NATIVE_DENSE_DTYPES`].
+pub fn native_dense_supported(dtype: DType) -> bool {
+    NATIVE_DENSE_DTYPES.contains(&dtype)
+}
+
+/// The token-embedding table formats `Op::EmbedGather` is built for. The runner gates its
+/// token-ids input path on [`embed_gather_supported`]; a backend that reports
+/// `Capabilities::embed_gather` and gets a table outside this set keeps the host embed, which
+/// dequantizes the whole table with the same `dequant_block` the CPU backend's `Op::EmbedGather`
+/// applies per row. Like [`NATIVE_DENSE_DTYPES`] it is here because the CPU reference reads it;
+/// `infr-vulkan` holds the SPIR-V for exactly this set (a test there keeps them equal).
+pub const EMBED_GATHER_DTYPES: &[DType] = {
+    use DType::*;
+    &[
+        Q8_0, Bf16, F16, Q4_0, Q4_1, Q5_0, Q5_1, Q2K, Q3K, Q4K, Q5K, Q6K, Iq4Nl, Iq4Xs, Q2_0,
+        Pq2_0, Ptq1_0, Q1_0, Pq1_0,
+    ]
+};
+
+/// True if `dtype` is in [`EMBED_GATHER_DTYPES`].
+pub fn embed_gather_supported(dtype: DType) -> bool {
+    EMBED_GATHER_DTYPES.contains(&dtype)
+}
+
 #[cfg_attr(infr_profile, infr_prof::instrument)]
 impl DType {
     /// True for block-quantized weight types.

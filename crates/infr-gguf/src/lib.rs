@@ -1116,16 +1116,19 @@ impl Gguf {
                             "GGUF: tensor '{name}' shape {shape:?} overflows usize"
                         ))
                     })?;
-                // A quantised tensor's element count MUST be a whole number of blocks — llama.cpp
-                // checks `ne[0] % blck_size == 0` at load for the same reason. Without this a
-                // crafted or corrupt file (say Q4_K with numel = 100, i.e. 0 whole 256-element
-                // blocks) sizes the tensor at FEWER bytes than the data it describes; `resolve`'s
-                // file-size bounds check then passes trivially on that short-or-empty range and
-                // dequant/upload code proceeds to address elements the slice does not cover. This
-                // is the load-time place to catch it: the tensor's name and shape are still in
-                // hand, so the error can say WHICH tensor is malformed instead of surfacing later
-                // as an unexplained out-of-range panic (or worse, plausible-looking garbage) deep
-                // in a backend.
+                // A quantised tensor's ROWS must be a whole number of blocks: llama.cpp checks
+                // `ne[0] % blck_size == 0` at load, and so do we. A row width that is not a whole
+                // number of blocks makes every row after the first start mid-block, even when the
+                // total element count divides (2 rows of 192 for a 128-element block), and the
+                // dequant route would decode it wrong rather than refuse. The row check implies a
+                // whole-block element count, so there is no separate numel check. A file that
+                // breaks it (say Q4_K with numel = 100, i.e. 0 whole 256-element blocks) sizes the
+                // tensor at FEWER bytes than the data it describes; `resolve`'s file-size bounds
+                // check then passes trivially on that short-or-empty range and dequant/upload code
+                // proceeds to address elements the slice does not cover. This is the load-time
+                // place to catch it: the tensor's name and shape are still in hand, so the error
+                // can say WHICH tensor is malformed instead of surfacing later as an unexplained
+                // out-of-range panic (or worse, plausible-looking garbage) deep in a backend.
                 if dtype == DType::I2S {
                     // i2_s interleaves its 2-bit codes across whole groups (see
                     // `dequant::I2S_GROUP_ELEMS`) and carries a single trailing f32 scale; a tail
@@ -1139,10 +1142,13 @@ impl Gguf {
                     }
                 } else {
                     let (block_elems, _) = block_layout(dtype);
-                    if !numel.is_multiple_of(block_elems) {
+                    // A shapeless tensor is one element, as `check_tensor_layout` reads it.
+                    let ne0 = shape.first().copied().unwrap_or(1);
+                    if !ne0.is_multiple_of(block_elems) {
                         return Err(Error::Loader(format!(
-                            "GGUF: tensor '{name}' shape {shape:?} has {numel} elements, not a \
-                             whole number of {dtype:?} blocks ({block_elems} elements per block)"
+                            "GGUF: tensor '{name}' ({dtype:?}) shape {shape:?} has rows of {ne0} \
+                             elements, not a whole number of blocks ({block_elems} elements per \
+                             block)"
                         )));
                     }
                 }
@@ -1758,6 +1764,7 @@ mod tests {
 
     const GGML_F32: u32 = 0;
     const GGML_I2_S: u32 = 36;
+    const GGML_Q4_K: u32 = 12;
     const GGML_Q2_0: u32 = 42;
     const GGML_PQ2_0: u32 = 142;
     /// Q2_0 row width used below: 2048 elements is 576 bytes as group-64 Q2_0 but 544 bytes in
@@ -2149,6 +2156,36 @@ mod tests {
             }
             other => panic!("misaligned quant numel should be Error::Loader, got {other:?}"),
         }
+    }
+
+    /// llama.cpp checks the ROW width (`ne[0]`), not the element count: 2 rows of 192 PQ2_0
+    /// elements total 384, three whole 128-element blocks, but each row ends mid-block, so the
+    /// second row starts inside one and would decode wrong. Whole-block rows still open.
+    #[test]
+    fn a_quant_tensor_with_ragged_rows_is_refused() {
+        // 384 elements: 3 blocks of 34 bytes.
+        let b = build_with_tensors(&[("w", &[192, 2], GGML_PQ2_0, 0)], 102);
+        let msg = open_error(&b);
+        assert!(
+            msg.contains("'w'") && msg.contains("Pq2_0") && msg.contains("[192, 2]"),
+            "error should name the tensor, dtype and shape: {msg}"
+        );
+
+        let b = build_with_tensors(&[("w", &[256, 2], GGML_PQ2_0, 0)], 136);
+        let tmp = write_temp_gguf(&b);
+        Gguf::open(tmp.path()).expect("2 rows of whole PQ2_0 blocks open");
+
+        // Q4_K: 2 rows of 128 total one 256-element block, but each row is half one.
+        let b = build_with_tensors(&[("q", &[128, 2], GGML_Q4_K, 0)], 144);
+        let msg = open_error(&b);
+        assert!(
+            msg.contains("'q'") && msg.contains("Q4K") && msg.contains("[128, 2]"),
+            "error should name the tensor, dtype and shape: {msg}"
+        );
+
+        let b = build_with_tensors(&[("q", &[256, 2], GGML_Q4_K, 0)], 288);
+        let tmp = write_temp_gguf(&b);
+        Gguf::open(tmp.path()).expect("2 rows of whole Q4_K blocks open");
     }
 
     /// The alignment guard must not reject legitimate quantised tensors: one whole Q4_K block

@@ -132,6 +132,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The GGUF loader refuses a block-quantised tensor whose row width is not a
+  whole number of blocks** (`ne[0] % block_elems`, as llama.cpp does), naming
+  the tensor, dtype and shape. It checked only the total element count, so 2
+  rows of 192 `PQ2_0` elements loaded and decoded wrong. `I2_S` keeps its group
+  check.
+
 - **A quant selector no longer picks an `mmproj` projector as the weights.**
   `org/repo:F16` or `:Q8_0` returned an `mmproj-…-f16.gguf` when it listed
   first; quant selectors (and the bare-repo fallback) now skip every `mmproj`

@@ -780,30 +780,6 @@ map, so a `TL1` file is refused as an unsupported type).
   converter, not assumed), or the tensor sizes themselves — then a clear "BitNet
   `TL2` is not supported" error, with a test on a synthetic file.
 
-### B-GGUF-ROW-BLOCK-CHECK — the loader checks a quantised tensor's element count, not its row width, against the block size (2026-12-06)
-
-**Kind:** finding, not fixed (raised in plan 28 S3's review). **Evidence: code
-reading only; no file with such a tensor was built or loaded.**
-
-- **What it does:** `Gguf::map_and_parse` in `crates/infr-gguf/src/lib.rs`
-  refuses a block-quantised tensor whose total `numel` is not a whole number of
-  blocks (`block_layout(dtype).0`). The fork's `ggml/src/gguf.cpp` (and upstream
-  llama.cpp's) refuses one whose `ne[0]`, the row width, is not; the comment
-  above infr's check even cites that `ne[0]` check while the code tests `numel`.
-- **What slips through:** a tensor whose rows are not whole blocks but whose
-  total is (say 192-wide `PQ2_0` rows, 2 of them, 384 elements). Its rows then
-  start mid-block. On the CPU, `Op::Linear` takes no int8 kernel for it
-  (`blk32_batch` requires `in_f` of whole blocks), so it falls to the dequant
-  route, which decodes it wrong rather than refusing. The GPU backends were not
-  checked for this case.
-- **Fix:** in `map_and_parse`, refuse every block format (not `I2S`, whose
-  groups are checked separately) when `shape[0] % block_elems != 0`, with the
-  tensor's name and shape in the error, and keep or drop the `numel` check
-  (implied by the row check). It touches the loader only, plus a test with a
-  ragged-row tensor in the same file's test module. The legacy group-128 `Q2_0`
-  detection reads `ne0` too (`legacy_padded`); check that its tests still build
-  their files with whole-block rows.
-
 ### B-BONSAI-CPU-OPT — optimize the CPU path for every Bonsai / ternary format (owner, 2026-12-06)
 
 **Kind:** CPU performance; queued after `B-BONSAI-FULL-SUPPORT`. Covers `Q2_0`,
@@ -16851,22 +16827,22 @@ from `ref/llama.cpp/ggml/src/gguf.cpp`. Nothing was built or run.
 with `checked_add`; string lengths are bounded by the file and invalid UTF-8 is
 an error; array nesting is capped; magic and version are checked; `n_dims` is
 capped at 4; element counts use `checked_mul` and byte counts
-`checked_tensor_nbytes`; a quantised tensor must be whole blocks (the row-width
-gap is B-GGUF-ROW-BLOCK-CHECK); an alignment of 0, not a power of two, or over
-16 MiB is refused and offsets must be multiples of it; `check_tensor_layout`
-requires header order, contiguity, padding and each tensor ending inside the
-file, so tensors cannot overlap each other, the header or the metadata;
-duplicate tensor names are refused, across shards too; shard numbering, totals
-and `split.tensors.count` are cross-checked; the mapped ggml type ids up to 42
-and their block sizes match `ggml.h` and `type_traits` (36 is BitNet's I2_S,
-where upstream's removed IQ4_NL_4_4 sat; several ids in the range are not mapped
-and are refused); IQ grid indexes are masked to their table sizes; F32/F16/BF16
-decodes go through `as_chunks`; no mapped bytes are cast to typed slices
-unchecked; the safetensors header is capped, its data region must be covered
-exactly, sizes are checked against shape and dtype; the `hf/` loader refuses
-path traversal and pickle files; and the per-layer table readers in `infr-llama`
-refuse a short or wrong-typed array, except `clamp_arr` (it refuses a short one
-but maps a wrong-typed one to `0.0`; see the extended bullet).
+`checked_tensor_nbytes`; a quantised tensor's rows must be whole blocks; an
+alignment of 0, not a power of two, or over 16 MiB is refused and offsets must
+be multiples of it; `check_tensor_layout` requires header order, contiguity,
+padding and each tensor ending inside the file, so tensors cannot overlap each
+other, the header or the metadata; duplicate tensor names are refused, across
+shards too; shard numbering, totals and `split.tensors.count` are cross-checked;
+the mapped ggml type ids up to 42 and their block sizes match `ggml.h` and
+`type_traits` (36 is BitNet's I2_S, where upstream's removed IQ4_NL_4_4 sat;
+several ids in the range are not mapped and are refused); IQ grid indexes are
+masked to their table sizes; F32/F16/BF16 decodes go through `as_chunks`; no
+mapped bytes are cast to typed slices unchecked; the safetensors header is
+capped, its data region must be covered exactly, sizes are checked against shape
+and dtype; the `hf/` loader refuses path traversal and pickle files; and the
+per-layer table readers in `infr-llama` refuse a short or wrong-typed array,
+except `clamp_arr` (it refuses a short one but maps a wrong-typed one to `0.0`;
+see the extended bullet).
 
 **Prism block sizes, checked 2026-12-07 by the orchestrator** against
 `ref/llama.cpp-bonsai` at `ba8becb` (`ggml/include/ggml.h`,

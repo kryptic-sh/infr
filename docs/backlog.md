@@ -16858,3 +16858,201 @@ the GGUF parse path on it and fail (inferred from the dispatch, not run).
   test names, the rest of `oracle/tests.rs`, `infr-plat`'s lock, `forced_run`,
   the rest of the CPU backend, `Emulation::from_report`, and `infr-cpu`'s thread
   pool (so results being identical across thread counts is taken on trust).
+
+## Chat parsing review 2026-12-07
+
+A read-only pass over `crates/infr-chat` outside the template engine (tool-call
+extraction, the reasoning split and `ChatStream`) and over the grammar path that
+serves forced tools and JSON mode (`crates/infr-llama/src/grammar.rs` and its
+callers). `stream.rs` and `tools.rs` had not been read in full by any earlier
+pass (B149 left them out), and `ff3568e9` and `de2f94de` changed both since; the
+2026-12-07 server review only skimmed `ChatStream` and the grammar `Constraint`,
+and B195 read `constrained_step` for sampling; the rest of `grammar.rs` (the
+constrainers, the forced-tool grammar, the module doc) was not covered by name.
+Every finding below was confirmed by reading the code around it, and the two
+`<think>` scenarios were traced through `emit_with`, `settle_held` and
+`reasoning_spans`; llama.cpp comparisons are from `ref/llama.cpp`. Nothing was
+built or run.
+
+**Checked and sound (by reading):** `StopMatcher` across chunk boundaries, its
+held-back prefix and UTF-8 boundary; `Cursor::find_from` re-scanning when its
+start moves; UTF-8 cuts in `emit_region`; no duplicate calls between the lead-in
+and content regions; no quadratic scans in `ChatStream`; streamed and
+non-streamed replies share one splitter, so they cannot disagree.
+
+**Not read:** the `grammar.rs` tests, `grammar/shape.rs` and `grammar/caps.rs`
+(B137 read them), the template engine files, `LogprobStops`, and the
+detokenizer's `token_is_hidden` (whether Gemma and Qwen marker tokens reach
+`ChatStream` as text is unverified).
+
+### B-CHAT-GEMMA4-STRING-ESCAPES — Gemma 4 string arguments are parsed as JSON strings (2026-12-07)
+
+`tools::parse_tool_calls_traced` replaces Gemma 4's string delimiter `<|"|>`
+with `"` and then parses the arguments with `parse_value`, which honours JSON
+quotes and backslash escapes. Gemma 4 delimits strings so their content needs no
+escaping, so a raw `"` inside one ends it early and backslash sequences are
+decoded: `call:bash{command:<|"|>echo "hi"<|"|>}` fires `bash` with
+`{"command":"echo "}`, the rest dropped; `p:<|"|>C:\new<|"|>` gains a newline.
+llama.cpp's `common/parsers/gemma4.cpp` reads delimiter, text up to the next
+delimiter, delimiter, and escapes the content as a literal. Fix: read a `<|"|>`
+string as raw text up to the closing delimiter inside `parse_value`, not by text
+replacement, in both the value arm and the object arm's key scan (delimited keys
+work today only because of the replacement, and llama.cpp accepts them).
+`parse_tool_calls_translates_json_escapes` and
+`parse_tool_calls_surrogate_pair_escape` pin today's decoding and change with
+it. The module doc cites a DiffusionGemma shim outside the repo and a
+`docs/plan.md` "DiffusionGemma spec" that does not exist, so that format cannot
+be checked in-repo. Verified by reading both parsers.
+
+### B-CHAT-THINK-IN-TOOL-ARGS — a `<think>` inside a tool-call argument splits the reply (2026-12-07)
+
+`ChatStream::emit_with` takes the first `<think>` anywhere in the reply as the
+reasoning opener (`cur_think_open.find`), including one inside a tool-call body,
+and `reasoning_spans` splits a held stretch the same way after a real reasoning
+block. A coding agent's
+`<tool_call>{"name":"write_file","arguments":{"content":"<think>x</think>"}}</tool_call>`
+comes out as content `<tool_call>{…"content":"`, reasoning `x`, content
+`"}}</tool_call>`, no call, `finish_reason: "stop"`; with no closer the rest of
+the reply becomes reasoning. Traced: the Hermes opener holds the stream at 0;
+when `<think>` arrives the lead becomes `(0, to)` and `settle_held` finds an
+unterminated Hermes block and no bare JSON, so the lead-in goes out as content;
+the region after `</think>` starts with `"`, so neither the tool opener search
+nor `BareJson` claims it. Streamed and non-streamed agree. Fix: once a tool-call
+opener has been seen in a content region, stop looking for `<think>` until its
+closer (`</tool_call>`, the pipe dialect's `<tool_call|>`, or `BareJson`'s
+object end), in both `emit_with`'s search and `reasoning_spans`; count only
+openers in content regions, so a `<tool_call>` quoted inside reasoning cannot
+suppress the real block
+(`tool_marker_in_reasoning_does_not_hide_the_real_call`); B90's "reasoning
+inside a held stretch goes out where it sits" still holds between calls. Test
+with exactly this reply, streamed at every chunk split.
+
+### B-CHAT-BARE-JSON-HIJACK — any one-object JSON reply with a `name` is a tool call (2026-12-07)
+
+`parse_any_tool_calls_traced` falls back to `parse_bare_json_call` for every
+model whenever tools are on, and `ChatStream`'s `BareJson` does the same while
+streaming: a reply that is one JSON object with a string `name` becomes a call,
+a missing `parameters`/`arguments` becoming `{}`. Nothing checks the name
+against the request's `tools`. Qwen3 with tools offered, asked for a record as
+JSON, replies `{"name": "Alice", "age": 30}`; the client gets a call to `Alice`
+with `{}` and `finish_reason: "tool_calls"`. llama.cpp uses the markerless
+format only when `chat-diff-analyzer.cpp` detects it for the template. Fix
+options: only for templates that instruct it (the Llama 3.x dialect), and/or
+only when the name is one of the request's tools; the second needs the tool
+names passed into the parser (which B-CHAT-XML-PARAM-COERCION needs too).
+Verified by reading.
+
+### B-CHAT-XML-PARAM-COERCION — XML parameters are JSON-coerced whatever their declared type (2026-12-07)
+
+`parse_xml_function_body` parses every `<parameter=…>` value as JSON when it
+can, so a Qwen3.5/3.6 `write_file` whose content is a JSON document or `123`
+receives an object or a number, and `path=true` a boolean. Its doc says this
+matches llama.cpp's qwen3-coder handler, but `common/parsers/qwen3-coder.cpp`
+keeps a value as a literal string when the tool's schema declares that parameter
+a `string`, and parses JSON only otherwise. infr's parser has no access to the
+schemas. Fix: pass the request's tool schemas into parsing and coerce by
+declared type, falling back to today's rule for undeclared parameters; fix the
+doc. Verified by reading both.
+
+### B-CHAT-HERMES-PARAMETERS-KEY — a Hermes call with `parameters` loses its arguments (2026-12-07)
+
+`parse_hermes_body` reads only `arguments` and turns a missing key into `{}`, so
+`<tool_call>{"name":"get_weather","parameters":{"city":"Paris"}}</tool_call>`
+fires with no arguments, silently. `parse_bare_json_call` accepts either key.
+Fix: accept `parameters` as well; one test. How often models write it inside
+`<tool_call>` is not known. Verified by reading.
+
+### B-CHAT-XML-PARAM-TRUNCATION — an unclosed XML parameter fires the call without it (2026-12-07)
+
+`parse_xml_function_body` stops at a parameter with no `</parameter>` and still
+returns the call with the parameters parsed so far; `</function>` is never
+required, and a value containing a literal `</parameter>` is cut there with the
+remainder skipped.
+`<function=f><parameter=a>1</parameter><parameter=b>2</function>` fires `f` with
+`{"a":1}`. That contradicts `parse_hermes_tool_calls`' doc, "every block is
+either a call or shown", which is B90's recorded decision. Fix: a block that
+does not parse completely is not a call (it is shown as content); end a value at
+`\n</parameter>\n` as llama.cpp does, which shrinks the literal case. Whether
+real models always close with `</function>` is unverified, so requiring it is a
+risk to check against real output first. Verified by reading.
+
+### B-CHAT-SPLIT-REASONING-CHANNEL-ANYWHERE — `infr run` history uses a different split from the stream (2026-12-07)
+
+`tools::split_reasoning`, which `strip_think` in `infr-llama`'s `chat/mod.rs`
+uses for the `infr run` REPL history, switches to `split_channels` when a
+channel marker appears anywhere in the reply; `ChatStream` needs it at the head
+(pinned by `a_quoted_channel_marker_does_not_switch_formats`). A Qwen3 answer
+that mentions `<|channel>` displays correctly (through `ThinkRender`'s
+`ChatStream`) but is stored in history as `""`, so the next turn renders an
+empty assistant message. The `stream.rs` module doc says the history stripper
+consumes "this module"; it uses `split_reasoning` instead. Fix: have history
+take the content `ChatStream` produced, so there is one splitter. Only the REPL
+is affected (the server uses `ChatStream`). Verified by reading.
+
+### B-CHAT-LATE-THINK-SWALLOWS-CONTENT — prose `<think>` becomes reasoning (2026-12-07)
+
+B90 records the decision to honour a late `<think>` (content before it still
+streams). The side effect is not recorded: on a reply that does not think, a
+`<think>` written as prose turns what follows into reasoning, to the end of the
+reply with no closer, or up to a prose `</think>`. Qwen3 with thinking off (its
+template prefills the empty block) answering "wrap it in `<think>`…`</think>`
+tags" loses the quoted middle to `reasoning_content`; with only the opener it
+loses the rest of the answer. Verified in `emit_with`: `cur_think_open.find`
+matches anywhere, and with no closer the region runs to the end. llama.cpp's
+`common/parsers/qwen3-coder.cpp` takes reasoning only as an optional `<think>`
+block right after the generation prompt (other parsers not checked). Fix
+options: honour a late opener only when thinking is on for the request (needs a
+thinking flag passed to `ChatStream::new`, which takes only `allow_tools`), or
+only at the head; either changes `reasoning_spans` and `split_think` too. Needs
+a decision against B90's.
+
+### B-GRAMMAR-STUCK-REPORTED-AS-STOP — a stuck grammar ends as a normal stop (2026-12-07)
+
+`constrained_step` in `crates/infr-llama/src/grammar.rs` returns `(empty, true)`
+both when the mask is exhausted with the grammar not accepting and when EOS is
+taken in an accepting state, and the runner (`seam/runner.rs`) sets
+`natural_stop` on any empty step, ignoring `done`; a `budget == 0` step is empty
+too. Under `response_format` a stuck grammar returns 200 with incomplete JSON
+and `finish_reason: "stop"`; on a forced tool it surfaces as
+B-SERVE-FORCED-TOOL-500's unparseable call. Fix: distinct outcomes for "stuck"
+(an error: 500 for a grammar we built, arguably 400 for a client schema that
+compiles but accepts nothing) and "budget" (`length`). This changes what
+`natural_stop` means, which B-SERVE-FORCED-TOOL-500's design relies on: land
+that one first and adapt it here, or land this first and simplify it. Whether a
+stuck state still happens with `NonCanonicalEnv` was not run, the same kind of
+run as B195's open question about `try_accept` rejections. Verified by reading.
+
+### B-SERVE-FORCED-TOOL-INSIDE-THINK — a forced call is written inside an open `<think>` (2026-12-07)
+
+`prepare` in `infr-cli/src/main.rs` builds the forced-tool prompt with `render`,
+which follows the configured thinking setting (on unless `sampling.no_think`),
+and appends `<tool_call>\n`; JSON mode uses `render_no_think`. On a template
+that prefills `<think>` (Qwen3.5 style), with thinking on, the prompt ends
+`<think>\n<tool_call>\n`, so the call is generated inside an unclosed reasoning
+block: grammar-valid, out of distribution. Fix options: `render_no_think`, as
+JSON mode does, which drops reasoning before a forced call; or llama.cpp's way,
+which `prepare`'s own doc mentions: let the model reason first and constrain
+only after the reasoning closes. Quality impact inferred, not measured.
+
+### B-CHAT-SMALL-NITS — tool-call edge cases and stale docs (2026-12-07)
+
+- **`<tool_call|>` inside a Gemma string** ends the block early; `parse_value`
+  is lenient about the unterminated string, so the call fires truncated and the
+  rest shows as content. Goes with B-CHAT-GEMMA4-STRING-ESCAPES.
+- **Channel markers are stripped from prose in a held stretch beside a parsed
+  call** (`parse_tool_calls_traced`, after the first opener); prose streamed
+  before the opener keeps them, as does prose with no call
+  (`traced_parse_maps_kept_bytes_to_the_reply`,
+  `a_quoted_channel_marker_does_not_switch_formats`).
+- **Non-object arguments:** Hermes `arguments` that are an array, a number or a
+  non-JSON string go out as non-object JSON, while the pipe dialect wraps the
+  same in `{"value":…}`; the `unwrap_or_else(|_| "{}")` in `settle_held` and
+  `ConstrainedReply::finish` cannot fire.
+- **Stale docs:** `grammar.rs`'s module doc says the server falls back to
+  unconstrained generation and ends in a `TODO` (a forced tool fails instead);
+  `tools.rs`'s doc cites a scratch script outside the repo and a `docs/plan.md`
+  "DiffusionGemma spec" that does not exist, as does a comment in
+  `parse_tool_calls_bash_single_arg`; `lib.rs`'s doc names `split_channels` /
+  `parse_tool_calls` as the entry points, not `parse_any_tool_calls`.
+
+Verified by reading each site.

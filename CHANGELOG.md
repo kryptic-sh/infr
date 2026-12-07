@@ -38,6 +38,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A `<think>` inside a tool call's arguments no longer splits the reply.** A
+  file being written that contains the text `<think>` made `ChatStream` take it
+  for the start of reasoning: the call was lost, its text came out as content
+  and reasoning, and the reply finished with `stop`. A `<think>` inside a
+  Hermes/Qwen `<tool_call>` block, a Gemma 4 `<|tool_call>` block (a string may
+  hold `<tool_call|>`) or the reply's leading JSON object is now argument text,
+  and the call fires with it intact. A call cut off before its closer (by
+  `max_tokens`) is no call, and its `<think>` still opens reasoning as before.
+  Reasoning that follows a tool opener with no closer, such as prose quoting
+  `<tool_call>`, now reaches the client at the end of the reply, not as it
+  streams.
 - **Gemma 4 string arguments are read raw.** A `<|"|>`-delimited string in a
   `<|tool_call>` block is the text up to the closing delimiter, as in
   llama.cpp's `gemma4.cpp`: a `"` inside it no longer cuts the argument short

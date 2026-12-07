@@ -10333,9 +10333,6 @@ is settled at `finish`. Decided on the way, and worth knowing:
   parser's output from both ends). A removed call whose neighbouring text
   happens to repeat the characters it shares with the output can be misjudged;
   only whitespace is affected. Not seen in a test.
-- The "lead-in first seen during the final flush" path was made consistent with
-  streaming but has no test: every `push` runs a non-final pass first, so the
-  case cannot be produced today.
 
 ### B92 — `top_k == 0` and penalised requests fall off GPU sampling and chaining (2026-11-08)
 
@@ -16756,112 +16753,38 @@ non-streamed replies share one splitter, so they cannot disagree.
 detokenizer's `token_is_hidden` (whether Gemma and Qwen marker tokens reach
 `ChatStream` as text is unverified).
 
-### B-CHAT-THINK-IN-TOOL-ARGS — a `<think>` inside a tool-call argument splits the reply (2026-12-07)
+### B-CHAT-SECOND-THINK-IN-HELD-STRETCH — a second `<think>` is content in plain text and reasoning in a held stretch (2026-12-07)
 
-`ChatStream::emit_with` takes the first `<think>` anywhere in the reply as the
-reasoning opener (`cur_think_open.find`), including one inside a tool-call body,
-and `reasoning_spans` splits a held stretch the same way after a real reasoning
-block. A coding agent's
-`<tool_call>{"name":"write_file","arguments":{"content":"<think>x</think>"}}</tool_call>`
-comes out as content `<tool_call>{…"content":"`, reasoning `x`, content
-`"}}</tool_call>`, no call, `finish_reason: "stop"`; with no closer the rest of
-the reply becomes reasoning. Traced: the Hermes opener holds the stream at 0;
-when `<think>` arrives the lead becomes `(0, to)` and `settle_held` finds an
-unterminated Hermes block and no bare JSON, so the lead-in goes out as content;
-the region after `</think>` starts with `"`, so neither the tool opener search
-nor `BareJson` claims it. Streamed and non-streamed agree. Fix: once a tool-call
-opener has been seen in a content region, stop looking for `<think>` until its
-closer (`</tool_call>`, the pipe dialect's `<tool_call|>`, or `BareJson`'s
-object end), in both `emit_with`'s search and `reasoning_spans`; count only
-openers in content regions, so a `<tool_call>` quoted inside reasoning cannot
-suppress the real block
-(`tool_marker_in_reasoning_does_not_hide_the_real_call`); B90's "reasoning
-inside a held stretch goes out where it sits" still holds between calls. Test
-with exactly this reply, streamed at every chunk split.
+`ChatStream` reads only the first `<think>` of a reply as a reasoning opener, so
+a later one in plain content is content: `<think>a</think>x<think>b</think>`
+gives reasoning `a`. Inside a held stretch (from a tool opener on) `settle_held`
+runs `reasoning_spans`, which splits every `<think>` there: the same later tag
+after a `<tool_call>…</tool_call>` block is reasoning. Found by the generated
+reply test `chat_stream_agrees_with_reasoning_spans_on_generated_replies`, which
+leaves replies with several `<think>` out. B90 records the held-stretch rule;
+the plain-content rule is the single-opener design. It is not part of
+B-CHAT-LATE-THINK-SWALLOWS-CONTENT's option 3 (that decides which first opener
+counts, not whether a second does). Decision needed: one rule for both, which is
+either "later tags in a held stretch stay text" (a `reasoning_spans` change, and
+B90's tests for reasoning between calls flip) or "later blocks in plain content
+are reasoning too" (`emit_with` would need a reasoning region per block). Not
+tried.
 
-**Fix design (2026-12-07, read only, not built).** Two places, one rule: a
-`<think>` inside a tool-call block that closes is argument text, not an opener;
-a block that never closes is judged as today, at the final flush.
+### B-CHAT-JSON-ANSWER-QUOTING-TOOL-OPENER — a leading JSON object that quotes `<tool_call>` is held from inside it (2026-12-07)
 
-- **`emit_with`:** replace `cur_think_open.find` with a gated `think_opener()`,
-  used only before the first accepted `<think>` (with tools off it is today's
-  search). New state on `ChatStream`: the latched opener `think_at`, a
-  `gate_from` offset, an open block `gate_block` (Hermes or pipe, with where it
-  opened), and cursors of its own for `<tool_call>`, `<|tool_call>` and their
-  closers. Own cursors, because `Cursor::find_from` returns any cached hit at or
-  after its start, so moving `cur_tool` / `cur_pipe` forward would make
-  `tool_open_at(0, ..)` (also the lead's `stop`) return a later opener and
-  `emit_content(0)` stream past the first one. The loop: a leading `{` (at
-  `gate_from == 0`) gates the whole first object, call or not, until `BareJson`
-  (gaining an `end` offset) sees it close; an open block waits for its closer
-  (`</tool_call>`, or `<tool_call|>` outside a `<|"|>` string), then `gate_from`
-  moves past it; otherwise the earliest of `<think>` and the tool openers from
-  `gate_from` decides, a `<think>` first being latched. On the final flush, if a
-  block (or the leading object) is still open, the gate gives way: the first
-  `<think>` after its opener is taken as today. For a pipe block, `PipeEnd`
-  first applies `pipe_block_end`'s fallback at the final flush (a block with an
-  unclosed `<|"|>` ends at the first plain `<tool_call|>`), so a `<think>`
-  before that closer counts as inside the block and one after it as after, and
-  `emit_with`, `reasoning_spans` and the parser agree; the agreement test
-  includes an unclosed-delimiter block followed by a `<think>`. Nothing is lost
-  by waiting, because the stream already holds everything from a tool opener on,
-  so the reasoning comes out at `finish`, in the same order. Chunk safety: a
-  complete `<think>` at `p` means every byte before `p` has arrived; the openers
-  and `<think>` cannot overlap; the cursors' overlap catches a closer split
-  across pushes; a rejected `<think>` is never reconsidered while its block can
-  still close; every cursor only moves forward, so the work stays linear. The
-  pipe closer scan is string-aware (`PipeEnd`, toggling on `<|"|>`, advancing
-  only while a full closer's length remains, scanning to the end on the final
-  flush), sharing its rule with `pipe_block_end` in `infr-chat/src/tools.rs`
-  (the first `<tool_call|>` outside a `<|"|>` string, else the first plain one),
-  with a test that the two agree.
-- **`reasoning_spans`:** the same rule for held stretches (always content): in
-  its text state skip a leading JSON object that closes (string-aware brace
-  scan, as `BareJson`) and jump from a tool opener to its closer; only then does
-  a `<think>` open reasoning. An object or block with no closer falls back to
-  today's split from its opener.
-- **Kept, by the fallback:** the pinned tests with an unclosed block before real
-  reasoning, `a_held_lead_in_that_is_no_call_is_emitted_in_order` (its second
-  case), `a_held_lead_in_arrives_before_the_reasoning_after_it` and
-  `a_reply_with_no_parsed_call_is_byte_identical` (its third case), pass
-  unchanged; so do `tool_marker_in_reasoning_does_not_hide_the_real_call`
-  (openers inside reasoning come after the latch), the B90 held-stretch tests
-  (`a_held_stretch_settles_in_textual_order`,
-  `reasoning_after_a_held_call_is_not_content`, the gap tests) and
-  `a_leading_json_answer_streams_before_finish` (`emit_content` already holds an
-  open object). The Trace/Origins machinery is untouched. The cost: a `<think>`
-  inside a call cut off before its closer (by `max_tokens`) still becomes
-  reasoning, as today; that call could not fire anyway. The alternative, letting
-  the gate hold to the end, flips the three pinned tests and reverses B90 for an
-  unclosed block; not recommended. The B90 note that the "lead-in first seen
-  during the final flush" path cannot be produced is no longer true: the
-  fallback produces it, so it gets its test here.
-- **Tests that fail without it (unit tests: no model can be made to write a
-  `<think>` inside a JSON argument honestly):**
-  `a_think_inside_tool_call_arguments_stays_in_the_call`
-  (`<tool_call>{"name":"write_file","arguments":{"content":"<think>x</think>"}}</tool_call>`,
-  fed whole, char by char and at every two-piece split, with and without
-  logprobs: one call with `{"content":"<think>x</think>"}`, no reasoning, no
-  content), the same after a real `<think>plan</think>`, and the pipe form; a
-  test of the fallback (the same call cut before `</tool_call>`: today's split);
-  the reply added to `output_does_not_depend_on_chunking`;
-  `reasoning_spans_skip_think_inside_tool_blocks`; an adapter test through
-  `run_chat` with a `ScriptBackend` reply (one `ToolCall`, no `Reasoning`).
-- **Files:** `stream.rs` (and its `ChatStream`, `settle_held` and
-  `reasoning_spans` docs), `main.rs` tests, B90's final-flush note.
-  `CHANGELOG.md` `Fixed`: a `<think>` inside a tool call's arguments no longer
-  splits the reply; the call fires with its text intact. No API change.
-- **Calls and sequencing:** gating the whole leading JSON object even when it is
-  not a call is recommended (simpler and chunking-independent; with tools off
-  the gate is off, so it does not touch `ConstrainedReply`'s no-tools case). The
-  schema slice has landed: `BareJson::open` takes the declared tools and closes
-  a leading object that names none as content (`BareHead::No`),
-  `ChatStream::new` takes `Option<ToolSchemas>`, and the stream tests declare
-  their tools through `test_tools` (its tool list is where a new test's tool
-  goes). The pipe closer rule is `pipe_block_end` in `infr-chat/src/tools.rs`;
-  use it rather than a plain `<tool_call|>` find. `split_think` /
-  `split_reasoning` stay ungated (they parse no calls;
-  B-CHAT-SPLIT-REASONING-CHANNEL-ANYWHERE replaces them).
+`ThinkGate` gates the reply's whole leading JSON object, but `tool_open_at`
+takes the earliest tool opener in the content region, so an opener quoted inside
+that object starts a held stretch mid-object; `reasoning_spans` then sees a
+block with no closer and splits a `<think>` after it as reasoning. Seen on the
+generated reply `{<tool_call><think>}{` (the stream's reasoning was `}{`, the
+object-level reading has none), found by the generated-reply test
+`chat_stream_agrees_with_reasoning_spans_on_generated_replies`, which leaves
+that class out. It predates the gate (an unclosed block quoted in prose splits
+the same way); a JSON answer that mentions both `<tool_call>` and `<think>` is
+the case. Fix: have `tool_open_at` ignore openers inside a leading object that
+closes (it is the whole of a bare-JSON call or an answer). The same holds for an
+object that never closes (`{"a":<tool_call>…` with no `}`): every later opener
+is inside it. Not tried; the effect on a JSON answer's streaming is unchecked.
 
 ### B-CHAT-HERMES-PARAMETERS-KEY — a Hermes call with `parameters` loses its arguments (2026-12-07)
 
@@ -16906,8 +16829,9 @@ streams). The side effect is not recorded: on a reply that does not think, a
 reply with no closer, or up to a prose `</think>`. Qwen3 with thinking off (its
 template prefills the empty block) answering "wrap it in `<think>`…`</think>`
 tags" loses the quoted middle to `reasoning_content`; with only the opener it
-loses the rest of the answer. Verified in `emit_with`: `cur_think_open.find`
-matches anywhere, and with no closer the region runs to the end. llama.cpp's
+loses the rest of the answer. Verified in `emit_with`: `ThinkGate::open` (in
+`stream/think_gate.rs`; it skips only a `<think>` inside a tool call) matches
+anywhere else, and with no closer the region runs to the end. llama.cpp's
 `common/parsers/qwen3-coder.cpp` takes reasoning only as an optional `<think>`
 block right after the generation prompt (other parsers not checked).
 

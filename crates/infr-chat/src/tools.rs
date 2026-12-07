@@ -65,8 +65,8 @@ pub struct ToolCall {
 }
 
 // Regex-free: scan for literal open/close delimiters.
-const TC_OPEN: &str = "<|tool_call>";
-const TC_CLOSE: &str = "<tool_call|>";
+pub(crate) const TC_OPEN: &str = "<|tool_call>";
+pub(crate) const TC_CLOSE: &str = "<tool_call|>";
 /// Gemma 4's string delimiter. What lies between two of them is the string, verbatim: no escape
 /// is decoded and a `"` is just a character.
 const STR_DELIM: &str = "<|\"|>";
@@ -78,24 +78,62 @@ const STR_DELIM: &str = "<|\"|>";
 /// costs that block its call and not the calls after it. `None` when there is no
 /// `<tool_call|>` at all.
 pub(crate) fn pipe_block_end(text: &str, body_start: usize) -> Option<usize> {
-    let rest = &text[body_start..];
-    let bytes = rest.as_bytes();
-    // Every delimiter toggles, even inside a JSON-quoted key or value: llama.cpp's grammar
-    // consumes `<|"|>` as a token wherever it appears (`common/parsers/gemma4.cpp`), and it has
-    // no JSON-quote string at all, so there is no quoted context to exempt.
-    let mut in_string = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i..].starts_with(STR_DELIM.as_bytes()) {
-            in_string = !in_string;
-            i += STR_DELIM.len();
-        } else if !in_string && bytes[i..].starts_with(TC_CLOSE.as_bytes()) {
-            return Some(body_start + i);
-        } else {
-            i += 1;
+    PipeEnd::new(body_start).advance(text, true)
+}
+
+/// [`pipe_block_end`] as an incremental scan over an append-only buffer, so a stream can wait on
+/// a block's closer without rescanning the block on every push. It is the one statement of the
+/// rule: `pipe_block_end` runs it over the whole text.
+pub(crate) struct PipeEnd {
+    pos: usize,
+    in_string: bool,
+    /// The first `<tool_call|>` seen, in a string or not: where the block ends when no string
+    /// ever closes.
+    plain: Option<usize>,
+}
+
+impl PipeEnd {
+    pub(crate) fn new(body_start: usize) -> Self {
+        Self {
+            pos: body_start,
+            in_string: false,
+            plain: None,
         }
     }
-    rest.find(TC_CLOSE).map(|at| body_start + at)
+
+    /// Scan what has arrived since the last call and return the `<tool_call|>` that closes the
+    /// block, if it is settled. While `complete` is false the scan stops short of the last
+    /// closer's length, so a marker split across pushes is read whole; `complete` (the text
+    /// is all there will be) scans to the end and falls back to the first plain closer.
+    pub(crate) fn advance(&mut self, text: &str, complete: bool) -> Option<usize> {
+        let bytes = text.as_bytes();
+        // Every delimiter toggles, even inside a JSON-quoted key or value: llama.cpp's grammar
+        // consumes `<|"|>` as a token wherever it appears (`common/parsers/gemma4.cpp`), and it has
+        // no JSON-quote string at all, so there is no quoted context to exempt.
+        while self.pos < bytes.len() {
+            let rest = &bytes[self.pos..];
+            if !complete && rest.len() < TC_CLOSE.len() {
+                break;
+            }
+            if rest.starts_with(STR_DELIM.as_bytes()) {
+                self.in_string = !self.in_string;
+                self.pos += STR_DELIM.len();
+            } else if rest.starts_with(TC_CLOSE.as_bytes()) {
+                self.plain.get_or_insert(self.pos);
+                if !self.in_string {
+                    return Some(self.pos);
+                }
+                self.pos += 1;
+            } else {
+                self.pos += 1;
+            }
+        }
+        if complete {
+            self.plain
+        } else {
+            None
+        }
+    }
 }
 
 /// Read exactly 4 hex digits from `s` at `i` into a code point; `None` if fewer than 4 remain or a
@@ -615,8 +653,8 @@ fn parse_tool_calls_traced<O: Trace>(text: &str, origin: &O) -> (Traced<O>, Vec<
 // Hermes / Qwen tool-call parsing (`<tool_call>{json}</tool_call>`)
 // ---------------------------------------------------------------------------
 
-const HERMES_OPEN: &str = "<tool_call>";
-const HERMES_CLOSE: &str = "</tool_call>";
+pub(crate) const HERMES_OPEN: &str = "<tool_call>";
+pub(crate) const HERMES_CLOSE: &str = "</tool_call>";
 
 /// Parse the Hermes / Qwen tool-call format — `<tool_call>{"name":..,"arguments":{..}}</tool_call>`
 /// (the format Qwen3 and most OSS function-calling models emit, and what the GGUF chat templates
@@ -1484,6 +1522,32 @@ mod tests {
         let open = format!("a{d}b<tool_call|>c");
         assert_eq!(pipe_block_end(&open, 0), Some(1 + d.len() + 1));
         assert_eq!(pipe_block_end("no close", 0), None);
+    }
+
+    /// The incremental scan gives the answer `pipe_block_end` gives for the whole text, however
+    /// the text arrived: closers and delimiters split across pushes, a string holding a closer, a
+    /// delimiter never closed, no closer at all.
+    #[test]
+    fn pipe_end_agrees_with_pipe_block_end_at_every_split() {
+        let d = STR_DELIM;
+        for text in [
+            format!("x{d}<tool_call|>{d}<tool_call|>y"),
+            format!("a{d}b<tool_call|>c<tool_call|>"),
+            format!("a{d}b<tool_call|>c{d}<tool_call|>"),
+            "no close".to_owned(),
+            "<tool_call|>".to_owned(),
+            format!("{d}{d}{d}<tool_call|>"),
+        ] {
+            let want = pipe_block_end(&text, 0);
+            for at in 0..=text.len() {
+                let mut end = PipeEnd::new(0);
+                let early = end.advance(&text[..at], false);
+                if let Some(e) = early {
+                    assert_eq!(Some(e), want, "{text:?} cut at {at}");
+                }
+                assert_eq!(end.advance(&text, true), want, "{text:?} cut at {at}");
+            }
+        }
     }
 
     #[test]

@@ -7073,6 +7073,48 @@ mod tests {
         );
     }
 
+    /// A `<think>` inside a tool call's arguments (a file being written that mentions the tag)
+    /// stays in the call: one `ToolCall` with the text intact and no reasoning (the wire layer then
+    /// answers `tool_calls`).
+    #[test]
+    fn a_think_inside_tool_arguments_fires_the_call() {
+        let tools = serde_json::json!([{"type": "function", "function": {
+            "name": "write_file",
+            "parameters": {"type": "object", "properties": {"content": {"type": "string"}}}
+        }}]);
+        let be = ScriptBackend::new(
+            false,
+            &[
+                "<tool_call>{\"name\":\"write_file\",\"arguments\":{\"content\":\"<th",
+                "ink>x</think>\"}}</tool_call>",
+            ],
+        );
+        let (mut reasoning, mut content, mut calls) = (String::new(), String::new(), Vec::new());
+        run_chat(
+            &be,
+            &user_hi(),
+            Some(&tools),
+            None,
+            &params_with(None),
+            &Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            &mut |d| match d {
+                infr_engine::Delta::Reasoning(t) => reasoning.push_str(&t),
+                infr_engine::Delta::Content(t) => content.push_str(&t),
+                infr_engine::Delta::ToolCall { name, arguments } => calls.push((name, arguments)),
+                _ => {}
+            },
+        )
+        .expect("generate");
+        assert_eq!((reasoning.as_str(), content.as_str()), ("", ""));
+        assert_eq!(
+            calls,
+            vec![(
+                "write_file".to_string(),
+                "{\"content\":\"<think>x</think>\"}".to_string()
+            )]
+        );
+    }
+
     /// How `tools`, `tool_choice` and `response_format` combine (B137): a forced call wins and
     /// primes the call opener; with tools callable (`auto` or unset) the JSON grammar also admits
     /// calls, as OpenAI allows; `none` or no tools leaves JSON only. Every `response_format` plan

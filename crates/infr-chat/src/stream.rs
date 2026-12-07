@@ -4,6 +4,10 @@
 //! exposed the same way on every surface; a new reasoning format (e.g. channel markers) lands
 //! here once and everywhere at once.
 
+mod think_gate;
+
+use think_gate::ThinkGate;
+
 /// Does this rendered prompt end with a `<think>` PREFILL (the template opened the reasoning
 /// block itself — Qwen3.5 style — so the model's output starts MID-reasoning with only
 /// the close marker)? Callers inject a synthetic `"<think>"` piece at the head of the stream when
@@ -36,6 +40,7 @@ pub enum Delta {
 /// dialect `finish()` parses (Hermes `<tool_call>`, the pipe form `<|tool_call>`, and a Llama-3
 /// bare-JSON `{…}` body), so non-Hermes calls can't leak as content while also firing as a ToolCall.
 /// `finish()` flushes the held-back tails and parses the buffered tool call(s) into ToolCall deltas.
+/// A `<think>` inside a tool call's arguments is argument text, not a reasoning opener.
 pub struct ChatStream {
     raw: String,
     sent_r: usize, // reasoning bytes already emitted (offset within the reasoning region)
@@ -53,7 +58,7 @@ pub struct ChatStream {
     // Per-marker cursors so `emit` doesn't re-`find` from offset 0 over the whole buffer on every
     // pushed piece (that was O(n²) across a response). Each caches the first hit once found and
     // otherwise resumes scanning from the previously-scanned tail.
-    cur_think_open: Cursor,
+    think_gate: ThinkGate,
     cur_think_close: Cursor,
     cur_tool: Cursor,  // Hermes/Qwen `<tool_call>`
     cur_pipe: Cursor,  // gemma4/E2B/DG `<|tool_call>`
@@ -80,9 +85,50 @@ struct BareJson {
     cs: Option<usize>, // the region start this state describes
     scanned: usize,
     head: BareHead,
+    scan: ObjectScan,
+    /// Just past the first object's closing brace, once it has closed (a call or not).
+    end: Option<usize>,
+}
+
+/// Brace tracking for one JSON object, outside strings, a byte at a time.
+#[derive(Default)]
+struct ObjectScan {
     depth: usize,
     in_str: bool,
     esc: bool,
+}
+
+impl ObjectScan {
+    /// The state just after an object's opening `{`.
+    fn opened() -> Self {
+        Self {
+            depth: 1,
+            ..Self::default()
+        }
+    }
+
+    /// Take the next byte of the object; `true` when it is the brace that closes it.
+    fn feed(&mut self, b: u8) -> bool {
+        if self.in_str {
+            match b {
+                _ if self.esc => self.esc = false,
+                b'\\' => self.esc = true,
+                b'"' => self.in_str = false,
+                _ => {}
+            }
+            return false;
+        }
+        match b {
+            b'"' => self.in_str = true,
+            b'{' => self.depth += 1,
+            b'}' => {
+                self.depth -= 1;
+                return self.depth == 0;
+            }
+            _ => {}
+        }
+        false
+    }
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -118,39 +164,22 @@ impl BareJson {
                     b' ' | b'\n' | b'\t' | b'\r' => {}
                     b'{' => {
                         self.head = BareHead::Open(i);
-                        self.depth = 1;
+                        self.scan = ObjectScan::opened();
                     }
                     _ => self.head = BareHead::No,
                 },
                 BareHead::Open(start) => {
-                    if self.in_str {
-                        match b {
-                            _ if self.esc => self.esc = false,
-                            b'\\' => self.esc = true,
-                            b'"' => self.in_str = false,
-                            _ => {}
-                        }
-                    } else {
-                        match b {
-                            b'"' => self.in_str = true,
-                            b'{' => self.depth += 1,
-                            b'}' => {
-                                self.depth -= 1;
-                                if self.depth == 0 {
-                                    // A call must be the whole region, so the first object
-                                    // decides: one that is not a call (not naming a declared
-                                    // tool, say) means none is coming.
-                                    let call =
-                                        crate::tools::parse_bare_json_call(&raw[start..=i], tools);
-                                    self.head = if call.is_some() {
-                                        BareHead::Call(start)
-                                    } else {
-                                        BareHead::No
-                                    };
-                                }
-                            }
-                            _ => {}
-                        }
+                    if self.scan.feed(b) {
+                        // A call must be the whole region, so the first object decides: one
+                        // that is not a call (not naming a declared tool, say) means none is
+                        // coming.
+                        self.end = Some(i + 1);
+                        let call = crate::tools::parse_bare_json_call(&raw[start..=i], tools);
+                        self.head = if call.is_some() {
+                            BareHead::Call(start)
+                        } else {
+                            BareHead::No
+                        };
                     }
                 }
                 BareHead::Call(_) | BareHead::No => {
@@ -218,7 +247,7 @@ impl ChatStream {
             sent_lead: 0,
             shown_gap: None,
             tools,
-            cur_think_open: Cursor::default(),
+            think_gate: ThinkGate::new(),
             cur_think_close: Cursor::default(),
             cur_tool: Cursor::default(),
             cur_pipe: Cursor::default(),
@@ -352,7 +381,10 @@ impl ChatStream {
         {
             return; // head could still become a channel marker — hold
         }
-        let think_open = self.cur_think_open.find(&self.raw, TO);
+        // The first `<think>` that is not argument text of a tool call (see [`ThinkGate`]).
+        let think_open = self
+            .think_gate
+            .open(&self.raw, self.tools.as_ref(), final_flush);
         // Only a closer after the opener closes the reasoning. One with no opener before it is
         // text: content already streamed cannot be taken back as reasoning, so reading it any
         // other way would make the reply depend on how its text was chunked.
@@ -476,7 +508,8 @@ impl ChatStream {
 }
 
 /// Settle a stretch streaming held back from a tool-call opener, in textual order. A `<think>`
-/// span in it is reasoning, not content, and goes out as such where it sits. Every call in the
+/// span in it is reasoning, not content, and goes out as such where it sits, except one inside a
+/// call's arguments, which is the call's ([`reasoning_spans`]). Every call in the
 /// rest fires (after the stretch's text), and what is not a call is emitted as content verbatim:
 /// prose around the calls, and any block that did not parse (see
 /// [`crate::parse_hermes_tool_calls`]) — nothing the model wrote is dropped, and a stretch with no
@@ -637,15 +670,27 @@ enum Span<'a> {
     Reasoning(&'a str),
 }
 
-/// `text` split at its `<think>…</think>` spans (an unclosed one runs to the end), in order.
+/// `text` split at its `<think>…</think>` spans (an unclosed one runs to the end), in order. A
+/// `<think>` inside a tool-call block that closes, or inside the leading JSON object, is argument
+/// text and opens nothing; a block or object with no closer is split from its opener on, as
+/// [`ThinkGate`] does on the final flush (an object that never closes gates nothing, blocks in it
+/// included).
 fn reasoning_spans(text: &str) -> Vec<Span<'_>> {
-    const TO: &str = "<think>";
+    const TO: &str = think_gate::THINK_OPEN;
     const TC: &str = "</think>";
     let mut out = Vec::new();
     let mut at = 0;
-    while let Some(o) = text[at..].find(TO) {
-        out.push(Span::Text(at, &text[at..at + o]));
-        let inner = at + o + TO.len();
+    loop {
+        // Each stretch of text, the head of the text or what follows a `</think>`, is read as a
+        // reply of its own: a bare-JSON call is the whole of one, so a leading object gates it.
+        let opener = match leading_object(&text[at..]) {
+            Leading::Closed(end) => think_outside_calls(text, at + end),
+            Leading::Unclosed(open) => text[at + open + 1..].find(TO).map(|o| at + open + 1 + o),
+            Leading::No => think_outside_calls(text, at),
+        };
+        let Some(o) = opener else { break };
+        out.push(Span::Text(at, &text[at..o]));
+        let inner = o + TO.len();
         let Some(c) = text[inner..].find(TC) else {
             out.push(Span::Reasoning(&text[inner..]));
             return out;
@@ -655,6 +700,59 @@ fn reasoning_spans(text: &str) -> Vec<Span<'_>> {
     }
     out.push(Span::Text(at, &text[at..]));
     out
+}
+
+/// What `text` opens with, after whitespace: a JSON object that closes (ending here), one that
+/// never does (opening here), or something else.
+enum Leading {
+    No,
+    Closed(usize),
+    Unclosed(usize),
+}
+
+fn leading_object(text: &str) -> Leading {
+    let lo = text.len() - text.trim_start_matches([' ', '\n', '\t', '\r']).len();
+    if !text[lo..].starts_with('{') {
+        return Leading::No;
+    }
+    let mut scan = ObjectScan::opened();
+    text.bytes()
+        .enumerate()
+        .skip(lo + 1)
+        .find_map(|(i, b)| scan.feed(b).then_some(i + 1))
+        .map_or(Leading::Unclosed(lo), Leading::Closed)
+}
+
+/// The first `<think>` in `text[from..]` that no tool-call block that closes contains.
+fn think_outside_calls(text: &str, mut from: usize) -> Option<usize> {
+    use crate::tools::{pipe_block_end, HERMES_CLOSE, HERMES_OPEN, TC_CLOSE, TC_OPEN};
+    const TO: &str = think_gate::THINK_OPEN;
+    loop {
+        let rest = &text[from..];
+        let think = from + rest.find(TO)?;
+        let hermes = rest.find(HERMES_OPEN).map(|at| (from + at, false));
+        let pipe = rest.find(TC_OPEN).map(|at| (from + at, true));
+        let opener = [hermes, pipe].into_iter().flatten().min();
+        let Some((at, is_pipe)) = opener.filter(|&(at, _)| at < think) else {
+            return Some(think);
+        };
+        let (body, end) = if is_pipe {
+            let body = at + TC_OPEN.len();
+            (body, pipe_block_end(text, body).map(|c| c + TC_CLOSE.len()))
+        } else {
+            let body = at + HERMES_OPEN.len();
+            let end = text[body..]
+                .find(HERMES_CLOSE)
+                .map(|c| body + c + HERMES_CLOSE.len());
+            (body, end)
+        };
+        match end {
+            // The block closes: its text, `<think>` included, is the call's.
+            Some(end) => from = end,
+            // No closer: judged from its opener on.
+            None => return text[body..].find(TO).map(|t| body + t),
+        }
+    }
 }
 
 /// The heads that put a reply in the channel format (E2B/gpt-oss): reasoning after the thought
@@ -762,6 +860,7 @@ mod chat_stream_tests {
                 {"type": "function", "function": {"name": "x"}},
                 {"type": "function", "function": {"name": "get_weather"}},
                 {"type": "function", "function": {"name": "run_bash"}},
+                {"type": "function", "function": {"name": "write_file"}},
             ]))
         })
     }
@@ -1004,6 +1103,12 @@ mod chat_stream_tests {
             "lead</think> <think>think</think>\n\nanswer",
             "Hi <tool_call>{\"name\": \"f\", \"arguments\": {}}</tool_call></think>done",
             "<think>why</think>\n\n{\"name\": \"f\", \"arguments\": {}}",
+            THINK_IN_HERMES_ARGS,
+            THINK_IN_PIPE_ARGS,
+            THINK_IN_BARE_ARGS,
+            "<think>plan</think><tool_call>{\"name\": \"f\", \"arguments\": {\"a\": \"<think>x</think>\"}}</tool_call>",
+            "<tool_call>{\"name\": \"f\", \"arguments\": {\"a\": \"<think>x\"}}",
+            "<|tool_call>call:f{a:<|\"|>b<tool_call|><think>y</think>",
         ];
         fn feed(pieces: &[&str], tools: bool, entries: bool) -> (String, String, String) {
             let mut out = Vec::new();
@@ -1072,6 +1177,318 @@ mod chat_stream_tests {
                 }
             }
         }
+    }
+
+    const THINK_IN_HERMES_ARGS: &str = "<tool_call>{\"name\":\"write_file\",\"arguments\":{\"content\":\"<think>x</think>\"}}</tool_call>";
+    const THINK_IN_XML_ARGS: &str = "<tool_call>\n<function=write_file>\n<parameter=content>\n<think>x</think>\n</parameter>\n</function>\n</tool_call>";
+    const THINK_IN_PIPE_ARGS: &str =
+        "<|tool_call>call:write_file{content:<|\"|><think>x</think><|\"|>}<tool_call|>";
+    const THINK_IN_BARE_ARGS: &str =
+        "{\"name\":\"write_file\",\"arguments\":{\"content\":\"<think>x</think>\"}}";
+
+    /// `reply` whole, a character at a time and cut in two at every character boundary: every way
+    /// the stream can be fed that matters to a marker.
+    fn every_split(reply: &str) -> Vec<Vec<&str>> {
+        let mut all = vec![vec![reply]];
+        all.push(
+            reply
+                .char_indices()
+                .map(|(i, c)| &reply[i..i + c.len_utf8()])
+                .collect(),
+        );
+        for at in reply.char_indices().map(|(i, _)| i).skip(1) {
+            all.push(vec![&reply[..at], &reply[at..]]);
+        }
+        all
+    }
+
+    /// A `<think>` inside a tool call's arguments (a file being written that mentions the tag) is
+    /// argument text: the call fires with it intact and nothing becomes reasoning or content, in
+    /// every dialect and however the reply is cut. Real reasoning before or after the call still
+    /// is reasoning.
+    #[test]
+    fn a_think_inside_tool_call_arguments_stays_in_the_call() {
+        for (call, content) in [
+            (THINK_IN_HERMES_ARGS, "<think>x</think>"),
+            (THINK_IN_XML_ARGS, "<think>x</think>"),
+            (THINK_IN_PIPE_ARGS, "<think>x</think>"),
+            (THINK_IN_BARE_ARGS, "<think>x</think>"),
+        ] {
+            for (head, tail, reasoning) in [
+                ("", "", ""),
+                ("<think>plan</think>", "", "plan"),
+                ("", "<think>after</think>", "after"),
+            ] {
+                let reply = format!("{head}{call}{tail}");
+                for pieces in every_split(&reply) {
+                    let (r, c, t) = run(&pieces, true);
+                    assert_eq!(r, reasoning, "{pieces:?}");
+                    assert_eq!(c, "", "{pieces:?}");
+                    assert_eq!(t.len(), 1, "{pieces:?}: {t:?}");
+                    assert_eq!(t[0].0, "write_file", "{pieces:?}");
+                    let args: serde_json::Value = serde_json::from_str(&t[0].1).unwrap();
+                    assert_eq!(args["content"].as_str().map(str::trim), Some(content));
+                }
+            }
+        }
+    }
+
+    /// A pipe call whose string holds a closing marker and then a `<think>`: the call ends at the
+    /// closer outside the string, so the tag stays in its arguments.
+    #[test]
+    fn a_pipe_string_holding_a_closer_and_a_think_stays_in_the_call() {
+        let reply = "<|tool_call>call:write_file{content:<|\"|><tool_call|><think>x</think><|\"|>}<tool_call|>";
+        for pieces in every_split(reply) {
+            let (r, c, t) = run(&pieces, true);
+            assert_eq!((r.as_str(), c.as_str()), ("", ""), "{pieces:?}");
+            assert_eq!(t.len(), 1, "{pieces:?}: {t:?}");
+            let args: serde_json::Value = serde_json::from_str(&t[0].1).unwrap();
+            assert_eq!(args["content"], "<tool_call|><think>x</think>");
+        }
+    }
+
+    /// The accepted cost of waiting for a closer: a call cut off before it (by `max_tokens`) is no
+    /// call, and the `<think>` in its arguments is judged as an unclosed block always was, on the
+    /// final flush: it opens reasoning. A pipe block whose string never closes ends at its first
+    /// plain closer, so a `<think>` after that one is reasoning too, and one before is not.
+    /// So is the first object of a reply that never closes.
+    #[test]
+    fn a_think_in_a_call_cut_off_before_its_closer_is_reasoning() {
+        let cut = THINK_IN_HERMES_ARGS.trim_end_matches("</tool_call>");
+        let unclosed = "<|tool_call>call:f{a:<|\"|>b<tool_call|><think>y</think>";
+        for (reply, r, c) in [
+            (
+                cut,
+                "x",
+                "<tool_call>{\"name\":\"write_file\",\"arguments\":{\"content\":\"\"}}",
+            ),
+            (unclosed, "y", "<|tool_call>call:f{a:<|\"|>b<tool_call|>"),
+            // A leading object that never closes gates nothing either.
+            ("{\"a\": <think>plan</think> b", "plan", "{\"a\":  b"),
+        ] {
+            for pieces in every_split(reply) {
+                let (got_r, got_c, t) = run(&pieces, true);
+                assert!(t.is_empty(), "{pieces:?}: {t:?}");
+                assert_eq!((got_r.as_str(), got_c.as_str()), (r, c), "{pieces:?}");
+            }
+        }
+    }
+
+    /// With no tools offered no call is parsed, so a `<think>` in what looks like one is read as
+    /// ever: reasoning.
+    #[test]
+    fn a_think_in_arguments_is_reasoning_when_no_tools_are_offered() {
+        let (r, c, t) = run(&[THINK_IN_HERMES_ARGS], false);
+        assert_eq!(r, "x");
+        assert!(t.is_empty());
+        assert!(c.starts_with("<tool_call>"), "{c:?}");
+    }
+
+    /// Held stretches split on the same rule as the stream: a `<think>` in a closed block or in
+    /// the leading object is text, one in a block with no closer opens reasoning.
+    #[test]
+    fn reasoning_spans_skip_think_inside_tool_blocks() {
+        fn spans(text: &str) -> Vec<(bool, String)> {
+            reasoning_spans(text)
+                .into_iter()
+                .map(|s| match s {
+                    Span::Text(_, t) => (false, t.to_owned()),
+                    Span::Reasoning(r) => (true, r.to_owned()),
+                })
+                .collect()
+        }
+        let text = |t: &str| (false, t.to_owned());
+        let reasoning = |r: &str| (true, r.to_owned());
+        for call in [
+            THINK_IN_HERMES_ARGS,
+            THINK_IN_XML_ARGS,
+            THINK_IN_PIPE_ARGS,
+            THINK_IN_BARE_ARGS,
+        ] {
+            assert_eq!(spans(call), [text(call)], "{call:?}");
+            let after = format!("{call} ok <think>r</think> done");
+            assert_eq!(
+                spans(&after),
+                [text(&format!("{call} ok ")), reasoning("r"), text(" done")],
+            );
+        }
+        // No closer: split from the opener on, as today.
+        assert_eq!(
+            spans("<tool_call>a<think>r</think>b"),
+            [text("<tool_call>a"), reasoning("r"), text("b")]
+        );
+        // A string-aware pipe block, and the unclosed-delimiter fallback.
+        let d = "<|\"|>";
+        let held = format!("<|tool_call>call:f{{a:{d}<tool_call|>{d}}}<tool_call|>");
+        assert_eq!(spans(&held), [text(&held)]);
+        let broken = format!("<|tool_call>call:f{{a:{d}b<tool_call|><think>r</think>");
+        assert_eq!(
+            spans(&broken),
+            [
+                text(&format!("<|tool_call>call:f{{a:{d}b<tool_call|>")),
+                reasoning("r"),
+                text("")
+            ]
+        );
+        // A leading object that never closes yields as it does without a gate: its first
+        // `<think>` opens reasoning, even inside a block that closes.
+        assert_eq!(
+            spans("{\"a\":\"<tool_call>q<think>1</think></tool_call>"),
+            [
+                text("{\"a\":\"<tool_call>q"),
+                reasoning("1"),
+                text("</tool_call>")
+            ]
+        );
+    }
+
+    /// The fragments the generated replies are made of: object and string syntax, both tool
+    /// dialects' openers and closers, the string delimiter, the reasoning tags, whitespace and text.
+    const FRAGMENTS: [&str; 13] = [
+        "{",
+        "}",
+        "\"",
+        "<tool_call>",
+        "</tool_call>",
+        "<|tool_call>",
+        "<tool_call|>",
+        "<|\"|>",
+        "<think>",
+        "</think>",
+        "x",
+        " ",
+        "\n",
+    ];
+
+    /// Call `f` with every sequence of `len` fragments, as its pieces and its text.
+    fn for_each_reply(len: usize, mut f: impl FnMut(&[&'static str], &str)) -> usize {
+        let mut idx = vec![0usize; len];
+        let mut count = 0;
+        loop {
+            let pieces: Vec<&str> = idx.iter().map(|&i| FRAGMENTS[i]).collect();
+            f(&pieces, &pieces.concat());
+            count += 1;
+            let mut k = 0;
+            loop {
+                if k == len {
+                    return count;
+                }
+                idx[k] += 1;
+                if idx[k] < FRAGMENTS.len() {
+                    break;
+                }
+                idx[k] = 0;
+                k += 1;
+            }
+        }
+    }
+
+    /// Where each reasoning span of `reply` opens, by `reasoning_spans`.
+    fn span_openers(reply: &str) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut spans = reasoning_spans(reply).into_iter().peekable();
+        while let Some(span) = spans.next() {
+            if let (Span::Text(at, t), Some(Span::Reasoning(_))) = (span, spans.peek()) {
+                out.push(at + t.len());
+            }
+        }
+        out
+    }
+
+    /// The stream's opener (`ThinkGate`, fed a push at a time) and a stretch's (`reasoning_spans`)
+    /// are one rule: on every generated reply they pick the same `<think>`, however the reply is
+    /// cut, and so does each later one, found as the stream goes on, by a gate started after the
+    /// last `</think>`. With no tools the gate is a plain search.
+    #[test]
+    fn the_gate_and_reasoning_spans_pick_the_same_think() {
+        let tools = test_tools(true);
+        let count = for_each_reply(5, |pieces, reply| {
+            let streamed = {
+                let mut gate = ThinkGate::new();
+                let mut raw = String::new();
+                for p in pieces {
+                    raw.push_str(p);
+                    gate.open(&raw, tools.as_ref(), false);
+                }
+                gate.open(&raw, tools.as_ref(), true)
+            };
+            let mut gates = Vec::new();
+            let mut at = 0;
+            while let Some(o) = ThinkGate::new().open(&reply[at..], tools.as_ref(), true) {
+                gates.push(at + o);
+                match reply[at + o..].find("</think>") {
+                    Some(c) => at += o + c + "</think>".len(),
+                    None => break,
+                }
+            }
+            assert_eq!(streamed, gates.first().copied(), "{pieces:?}: streamed");
+            assert_eq!(gates, span_openers(reply), "{pieces:?}: gate against spans");
+            assert_eq!(
+                ThinkGate::new().open(reply, None, true),
+                reply.find("<think>"),
+                "{pieces:?}: no tools"
+            );
+        });
+        assert_eq!(count, FRAGMENTS.len().pow(5));
+    }
+
+    /// Through `ChatStream` itself, on a sample of the generated replies: the whole reply and the
+    /// reply a character at a time give the same reasoning, content and calls, with and without
+    /// tools; with no tools the reasoning is the first `<think>` block; with tools it is what
+    /// `reasoning_spans` finds in the whole reply. That model holds where the stream and the spans
+    /// look at the same text: the stream reads only the first `<think>` of a reply's plain
+    /// content as a reasoning opener (a later one is content, outside a held stretch), so replies
+    /// with several are left to the opener test above (B-CHAT-SECOND-THINK-IN-HELD-STRETCH); and a held
+    /// stretch starts at a tool opener even inside a leading JSON object, where the spans of the
+    /// whole reply see the object (B-CHAT-JSON-ANSWER-QUOTING-TOOL-OPENER).
+    #[test]
+    fn chat_stream_agrees_with_reasoning_spans_on_generated_replies() {
+        let (mut checked, mut with_reasoning) = (0usize, 0usize);
+        let mut n = 0usize;
+        for_each_reply(5, |_, reply| {
+            n += 1;
+            if !n.is_multiple_of(11) {
+                return;
+            }
+            let chars: Vec<&str> = reply
+                .char_indices()
+                .map(|(i, c)| &reply[i..i + c.len_utf8()])
+                .collect();
+            for tools in [false, true] {
+                let whole = run(&[reply], tools);
+                assert_eq!(whole, run(&chars, tools), "{reply:?}, tools {tools}");
+            }
+            let (got, _, _) = run(&[reply], false);
+            let want = reply.find("<think>").map_or("", |o| {
+                let rest = &reply[o + "<think>".len()..];
+                &rest[..rest.find("</think>").unwrap_or(rest.len())]
+            });
+            assert_eq!(got, want, "{reply:?}, no tools");
+            // A tool opener inside the leading object (all of an unclosed one's text).
+            let quoted_opener = {
+                let inside = match leading_object(reply) {
+                    Leading::No => "",
+                    Leading::Closed(end) => &reply[..end],
+                    Leading::Unclosed(_) => reply,
+                };
+                inside.contains("<tool_call>") || inside.contains("<|tool_call>")
+            };
+            if reply.matches("<think>").count() <= 1 && !quoted_opener {
+                let (got, _, _) = run(&[reply], true);
+                let want: String = reasoning_spans(reply)
+                    .into_iter()
+                    .filter_map(|s| match s {
+                        Span::Reasoning(r) => Some(r),
+                        Span::Text(..) => None,
+                    })
+                    .collect();
+                assert_eq!(got, want, "{reply:?}, tools");
+                checked += 1;
+                with_reasoning += usize::from(!want.is_empty());
+            }
+        });
+        assert!(checked > 20_000, "{checked}");
+        assert!(with_reasoning > 1_000, "{with_reasoning}");
     }
 
     /// A held stretch that turns out to hold no call goes out verbatim with its tokens' entries;

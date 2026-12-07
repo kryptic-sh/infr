@@ -196,7 +196,29 @@ alternated rounds, `min_head_rows` `1` / `16` / `32`: `pp24@8k` `139.9` /
 Not recorded: the `infr` sha of the build behind the `§` rows (the change landed
 as `3f5d49d4`). Their driver is Mesa ANV 26.3.1: `vulkan-intel` has been 26.3.1
 since 2026-11-25, with no upgrade before the `§` runs, per the machine's package
-log.
+log. The tuning row's own evidence records a run of the same floor under its
+earlier name (`attn_flash.min_head_rows`, on the `wip` build `1aa072d6`, which
+is on no branch or tag, so no clone has it) with `pp8@d16384` figures within a
+few tenths of these, so which run produced which record is not known.
+
+The re-run that settles the figures, started at a 1-minute load of 0.20 (0.05 at
+its end), Mesa ANV 26.3.1, `infr tune show --dev Vulkan0` showing the `16` row.
+The binary's exact build is not recorded: a release build from between
+`4e0a17e2` and `35a96771`, whose later commits change no attention code.
+`infr bench gemma-3-1b-it-Q4_K_M.gguf --dev Vulkan0 -p 8 -n 0 -d D -r 3` with
+`--set kernels.vulkan.tune.attn_nc_fa.min_head_rows=1` or `=16`, 3 rounds per
+cell in the order 1,16 / 16,1 / 1,16, the whole script under `agent-lock perf`.
+Each figure is one process's mean of 3 reps (spread 0.0% to 0.5%), every run at
+`ubatch 256`:
+
+| Cell         | `16` t/s (3 rounds) | Mean | `1` t/s (3 rounds) | Mean | `16` / `1` |
+| ------------ | ------------------- | ---: | ------------------ | ---: | ---------: |
+| `pp8@d8192`  | 94.2, 94.5, 94.8    | 94.5 | 69.7, 69.7, 69.7   | 69.7 |     +35.6% |
+| `pp8@d16384` | 71.3, 71.2, 71.2    | 71.2 | 50.6, 50.5, 50.6   | 50.6 |     +40.9% |
+
+Both earlier records agree with it to within 1% per cell (their ratios: page
++35.8% / +39.9%, tuning row +40.0% at 16k), so the `16` row's evidence holds on
+the current code.
 
 ### 2026-12-05: Ternary-Bonsai `Q2_0` sweep (`dcf4d07a` → `706a435c`)
 

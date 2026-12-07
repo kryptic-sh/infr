@@ -233,6 +233,20 @@ command = "infr bench gemma-3-1b-it-Q4_K_M.gguf --dev Vulkan0 -p P -n 0 -d D -r 
 evidence = "gemma-3-1b-it Q4_K_M (1 KV head), 1 / 16 / 64: pp8@d16384 50.7/50.6/50.6 / 70.9/71.0/70.7 / 70.8/70.9/70.6 t/s; pp16@d16384 99.7/99.8/99.8 / 99.7/99.9/99.8 / 94.4/94.6/94.7 t/s; 16 / 64: pp16@d8192 136.0/136.2/136.3 / 142.4/142.5/142.1 t/s; pp32@d16384 148.3/148.0/148.1 / 97.1/97.4/97.4 t/s. 16 keeps the pp8 win of the generic 64 (+40% over 1) without its pp16@16k (-5.2%) and pp32@16k (-34%) losses, at -4.3% on pp16@8k"
 
 [[row]]
+id = "nvidia-mx550-nc-fa-head-rows"
+match = { vendor = "nvidia", driver = "NVIDIA_PROPRIETARY", device_id = "0x1f9f" }
+verified = "maintainer"
+params = { "attn_nc_fa.min_head_rows" = 28 }
+
+[row.source]
+by = "infr maintainers"
+device = "NVIDIA GeForce MX550 (TU117, 16 SMs, no tensor cores)"
+driver = "NVIDIA proprietary 620.85.02 (NVIDIA_PROPRIETARY)"
+date = "2026-12-07"
+command = "infr bench gemma-3-1b-it-Q4_K_M.gguf --dev Vulkan1 -p P -n 0 -d D -r 1 --set kernels.vulkan.tune.attn_nc_fa.min_head_rows=1|32 (3 alternated rounds, release build of 8915c110, f16 KV, default llama-bench workload); 1 reproduces the routing before attn_nc_fa had a head-rows floor"
+evidence = "gemma-3-1b-it Q4_K_M (1 KV head), 1 / 32 (means of 3 rounds): pp24@d8192 352.1 / 371.5 t/s (32 +5.5%), pp28@d8192 408.3 / 407.2 (-0.3%), pp24@d16384 285.0 / 295.8 (+3.8%), pp28@d16384 333.4 / 316.6 (-5.0%). Split-K wins at 24 rows and attn_nc_fa from 28, so the floor is 28; the generic 24 would take attn_nc_fa at 24 rows and lose there; docs/perf/devices/mx550.md"
+
+[[row]]
 id = "intel-xe-lp-anv-integrated-gemv-kq-warp"
 match = { vendor = "intel", arch = "IntelXe1", driver = "INTEL_OPEN_SOURCE_MESA", integrated = true }
 verified = "maintainer"

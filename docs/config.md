@@ -699,9 +699,12 @@ under the AMD Windows driver, and NVIDIA MX550).
 the non-coopmat flash prefill below 64 query rows, once the cache holds
 `attn_flash.min_kv_deep` keys; a smaller prompt stays on the split-K tier, which
 spreads its keys over many more workgroups than a few query tiles fill. Models
-with few KV heads (gemma-3) are the ones it moves. Default: `32`; lowered to
-`16` for integrated Intel Xe1 under Mesa ANV
-(`intel-xe-lp-anv-integrated-nc-fa-head-rows`). The coopmat tiers' floor is
+with few KV heads (gemma-3) are the ones it moves; the unit is rows times KV
+heads, so a model with more KV heads crosses it at fewer rows (the measurements
+behind the defaults all used a 1-KV-head model). Default: `24`; lowered to `16`
+for integrated Intel Xe1 under Mesa ANV
+(`intel-xe-lp-anv-integrated-nc-fa-head-rows`) and raised to `28` for the NVIDIA
+GeForce MX550 (`nvidia-mx550-nc-fa-head-rows`). The coopmat tiers' floor is
 `attn_flash.min_head_rows`, below.
 
 `attn_flash.min_head_rows` and `attn_flash.min_kv_deep` set the small-m deep-KV

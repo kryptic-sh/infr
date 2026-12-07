@@ -57,11 +57,8 @@ Linux. Everything below was true at the wrap-up.
   (`intel/nc-fa-min-head-rows`: `attn_nc_fa` honouring
   `attn_flash.min_head_rows`, which routes short prompts at depth on every GPU
   without f16 coopmat) and then plan 25 S0. It sends the 14A sha when pushed.
-  This session promised a Raphael iGPU A/B for 14A (gemma-3-1b pp8 / pp16 at 8k
-  and pp8 at 16k, `attn_flash.min_head_rows` 1 vs 64, interleaved, under
-  `agent-lock perf`, the exact cells are in 14A's commit). That was for the AMD
-  Windows driver; on Linux run it under RADV and keep the Windows-driver run
-  owed.
+  The Raphael iGPU A/B for 14A under RADV is done (14A's entry below); the AMD
+  Windows driver run stays owed.
 - **This box under Linux** runs both GPUs on RADV: check `infr devices` for the
   order before setting `INFR_DEV`; the device indexes may not match the Windows
   ones (RX 7900 XTX was `Vulkan0`, the Raphael iGPU `Vulkan1`).
@@ -804,29 +801,30 @@ vs `llama.cpp` (`d8c5a344f`) documented in
 
 #### Slice 14A landed: what `attn_nc_fa.min_head_rows` still owes
 
-- **Raphael iGPU (AMD RDNA2, no coopmat) is not measured.** It takes the generic
-  default `32`. Owed: under RADV (the orchestrator's Linux box queued it, 1
-  against 32) and under the AMD Windows driver. Use the cells and command the
-  Xe1 row `intel-xe-lp-anv-integrated-nc-fa-head-rows` records: `gemma-3-1b-it`
-  `Q4_K_M`,
-  `infr bench <gguf> --dev <dev> -p {8,16,32} -n 0 -d {8192,16384} -r 1 --set kernels.vulkan.tune.attn_nc_fa.min_head_rows={1,16,32,64}`,
-  3 interleaved rounds under `agent-lock perf`. `1` reproduces the routing
-  before the parameter existed. Add a row for that class if `32` loses.
-- **24 to 31 rows on the Xe1 and the MX550 (2026-12-07):** gemma-3-1b-it
-  `Q4_K_M`, release `8915c110`,
-  `infr bench -p {24,28} -n 0 -d {8192,16384} -r 1`, 3 alternated rounds under
-  `agent-lock perf`, means of raw t/s (the per-round figures went to the
-  orchestrator). Xe1: `1` and its row's `16` match in every cell (139.9 / 162.9
-  / 112.0 / 130.4 at pp24@8k / pp28@8k / pp24@16k / pp28@16k), and the default
-  `32` loses 11.3 to 28.7% (124.1 / 135.4 / 88.1 / 93.0). MX550 (`32` against
-  `1`): pp24@8k 371.5 against 352.1 (+5.5%), pp28@8k 407.2 against 408.3
-  (-0.3%), pp24@16k 295.8 against 285.0 (+3.8%), pp28@16k 316.6 against 333.4
-  (-5.0%), so its crossover sits near 26 to 28 rows. With Raphael RADV
-  (attn_nc_fa wins at 24 to 31 rows there), a floor of `32` has the wrong shape
-  on two of three classes; the orchestrator decides between a new default with
-  per-device rows and per-device rows alone. No row added yet.
+- **Raphael iGPU under the AMD Windows driver is not measured.** Under RADV it
+  is (below); the generic default `24` is what it takes on Windows too. Owed:
+  the cells and command the rows `intel-xe-lp-anv-integrated-nc-fa-head-rows`
+  and `nvidia-mx550-nc-fa-head-rows` record, with `min_head_rows={1,16,24,32}`,
+  3 interleaved rounds under `agent-lock perf`. Add a row for that class if `24`
+  loses.
+- **Where `attn_nc_fa.min_head_rows` stands (2026-12-07).** Default `24`, Xe1
+  row `16`, MX550 row `28`. `gemma-3-1b-it` `Q4_K_M`,
+  `infr bench <gguf> --dev <dev> -p P -n 0 -d D -r 1 --set kernels.vulkan.tune.attn_nc_fa.min_head_rows=V`,
+  mean of 3 alternated rounds, raw t/s, release build of `8915c110`:
+  - Raphael iGPU (`Vulkan1`, Mesa 26.3.1 RADV, `--ctx 16640`, the `24` default
+    against `32` on one binary), `32` / `24`: `pp16@8k` 112.1 / 112.2,
+    `pp16@16k` 97.4 / 97.3, `pp24@8k` 137.0 / 138.6, `pp24@16k` 115.6 / 116.7,
+    `pp28@8k` 151.9 / 160.8, `pp28@16k` 126.2 / 135.5 t/s.
+  - Intel Xe1 (`Vulkan0`, Mesa ANV 26.3.1), `1` / `16` / `32`: `pp24@8k` 139.9 /
+    139.8 / 124.1, `pp28@8k` 162.9 / 162.8 / 135.4, `pp24@16k` 112.0 / 112.1 /
+    88.1, `pp28@16k` 130.4 / 130.4 / 93.0 t/s.
+  - NVIDIA MX550 (`Vulkan1`, 620.85.02), `1` / `32`: `pp24@8k` 352.1 / 371.5,
+    `pp28@8k` 408.3 / 407.2, `pp24@16k` 285.0 / 295.8, `pp28@16k` 333.4 / 316.6
+    t/s. Only 24 and 28 rows were measured on the MX550 at this default; the
+    floor `28` is between the two cells, not bisected.
 - **Only one-KV-head shapes were measured** (`gemma-3-1b-it`). Models with 2 KV
-  heads at 8–15 rows also cross the floor; none was benchmarked.
+  heads cross the default floor `24` at 12 rows and 3-head ones at 8 rows; none
+  was benchmarked.
 
 #### MX550 `load@4k` re-measured on driver 620.85.02 (2026-12-07)
 

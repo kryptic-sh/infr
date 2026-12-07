@@ -9226,19 +9226,22 @@ mod tests {
     fn nc_fa_admits_honors_its_own_min_head_rows() {
         let mut t = crate::tuning::tests::fixture_tuning("unknown");
         assert_eq!(t.flash_min_rows, 8);
-        assert_eq!(t.attn_nc_fa_min_head_rows, 32);
+        assert_eq!(t.attn_nc_fa_min_head_rows, 24);
         assert_eq!(t.flash_min_kv_deep, 8_192);
 
-        // Default 32: one KV head is refused at 8 and 16 rows and admitted from 32, and 8 rows
-        // of 4 KV heads are admitted.
+        // Default 24: one KV head is refused at 8, 16 and 23 rows and admitted from 24, and 8
+        // rows of 4 KV heads are admitted.
         assert!(!nc_fa_admits(
             8, 1, 128, 8_192, false, false, false, true, &t
         ));
         assert!(!nc_fa_admits(
             16, 1, 128, 8_192, false, false, false, true, &t
         ));
+        assert!(!nc_fa_admits(
+            23, 1, 128, 8_192, false, false, false, true, &t
+        ));
         assert!(nc_fa_admits(
-            32, 1, 128, 8_192, false, false, false, true, &t
+            24, 1, 128, 8_192, false, false, false, true, &t
         ));
         assert!(nc_fa_admits(
             8, 4, 128, 8_192, false, false, false, true, &t
@@ -9255,7 +9258,7 @@ mod tests {
         ));
         t.flash_min_head_rows = 128;
         assert!(nc_fa_admits(
-            32, 1, 128, 8_192, false, false, false, true, &t
+            24, 1, 128, 8_192, false, false, false, true, &t
         ));
 
         // Lowered to 16: one KV head is admitted at 16 rows on a deep cache, still refused at 8

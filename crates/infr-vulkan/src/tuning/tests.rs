@@ -2562,7 +2562,8 @@ fn mmv_mw_q2_warp_defaults_overrides_and_validation() {
 /// 1024 on integrated Intel Xe1 under Mesa ANV and integrated AMD RDNA2 under `AMD_PROPRIETARY`)
 /// resolve per fixture, restore generic defaults under `rows = false`, and honor overrides from
 /// `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set` (including `0` and `max`). So does
-/// `attn_nc_fa.min_head_rows` (default 32, lowered to 16 on integrated Intel Xe1 under Mesa ANV).
+/// `attn_nc_fa.min_head_rows` (default 24, lowered to 16 on integrated Intel Xe1 under Mesa ANV and
+/// raised to 28 on the NVIDIA MX550).
 #[test]
 fn attn_flash_depth_and_head_thresholds_default_and_override() {
     const IGPU: &str = "intel-rplu-igpu-anv";
@@ -2604,7 +2605,8 @@ fn attn_flash_depth_and_head_thresholds_default_and_override() {
         );
         let want_nc_fa_head_rows = match id.as_str() {
             IGPU => ("16", "row intel-xe-lp-anv-integrated-nc-fa-head-rows"),
-            _ => ("32", "default"),
+            MX550 => ("28", "device row nvidia-mx550-nc-fa-head-rows"),
+            _ => ("24", "default"),
         };
         assert_eq!(
             value_of(&r, "attn_nc_fa.min_head_rows"),
@@ -2626,7 +2628,7 @@ fn attn_flash_depth_and_head_thresholds_default_and_override() {
             (64, 8192, 2),
             "{id} rows=false"
         );
-        assert_eq!(t.attn_nc_fa_min_head_rows, 32, "{id} rows=false");
+        assert_eq!(t.attn_nc_fa_min_head_rows, 24, "{id} rows=false");
     }
 
     let env = resolve_fixture(

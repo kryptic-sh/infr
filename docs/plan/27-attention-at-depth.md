@@ -255,7 +255,9 @@ INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr --config <empty file> bench --dev Vul
   S1–S5 on the 9060 XT under AMD Windows.
 - **Intel Xe1 / Arc (ANV)** runs the same flash kernels where f16 coopmat is
   present; the office session owes the ignored flash tests and its pp cells.
-- **NVIDIA MX550** has no f16 coopmat, takes `attn_nc_fa`, and is unaffected.
+- **NVIDIA MX550** has no f16 coopmat, takes `attn_nc_fa`, and is unaffected by
+  S1 to S5. Below 64 rows `attn_nc_fa` has its own floor,
+  `attn_nc_fa.min_head_rows` (default `24`, `28` on the MX550, `16` on Xe1).
 
 ## Not in this plan
 

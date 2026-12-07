@@ -1,7 +1,8 @@
 device = "NVIDIA GeForce MX550 (NvidiaPreTuring, NVIDIA_PROPRIETARY)"
 match = "vendor=nvidia arch=NvidiaPreTuring driver=NVIDIA_PROPRIETARY integrated=false device_id=0x1f9f cu=16 subgroup=32-32 driver_version=0x9b124100"
-hash = "f7703ba9"
+hash = "45b6b139"
 rows = [
+  "nvidia-mx550-nc-fa-head-rows [device row, maintainer] sets attn_nc_fa.min_head_rows",
   "nvidia-mx550-gemv-kq-fma [device row, maintainer] sets gemv.kq_fma",
   "nvidia-mx550-no-dp4a-kq [device row, maintainer] sets gemm.dp4a_kq",
   "nvidia-mx550-mrow-int8-small [device row, maintainer] sets mmv_mrow.min_elems, mmv_mrow.min_m",
@@ -110,7 +111,7 @@ rows = [
 "attn_canvas.chunks" = { value = "3", source = "default" }
 "attn_nc_fa.pv_unroll8" = { value = "true", source = "default" }
 "attn_nc_fa.gqa_heads" = { value = "2", source = "default" }
-"attn_nc_fa.min_head_rows" = { value = "32", source = "default" }
+"attn_nc_fa.min_head_rows" = { value = "28", source = "device row nvidia-mx550-nc-fa-head-rows" }
 "attn_split.target_chunks" = { value = "32", source = "fixed" }
 "attn_split.min_chunk" = { value = "64", source = "fixed" }
 "attn_split.decode_min_chunk" = { value = "64", source = "default" }

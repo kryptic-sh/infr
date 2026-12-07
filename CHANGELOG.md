@@ -1142,12 +1142,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   established reason. `gpu_seam_tolerance_bonsai_q1_0` passes on both GPUs.
 
 - **The non-coopmat flash prefill (`attn_nc_fa`) has a head-rows floor of its
-  own, `attn_nc_fa.min_head_rows`** (default `32`; `16` on integrated Intel Xe1
-  under Mesa ANV, row `intel-xe-lp-anv-integrated-nc-fa-head-rows`). Below 64
-  query rows on a deep cache, a prefill whose `rows * KV heads` is under it now
-  stays on the split-K tier instead of launching a few query tiles across the
-  whole GPU. Models with few KV heads (gemma-3) are the ones it moves. The
-  coopmat tiers keep `attn_flash.min_head_rows`. `gemma-3-1b-it` `Q4_K_M`,
+  own, `attn_nc_fa.min_head_rows`** (default `24`; `16` on integrated Intel Xe1
+  under Mesa ANV, row `intel-xe-lp-anv-integrated-nc-fa-head-rows`; `28` on the
+  NVIDIA MX550, row `nvidia-mx550-nc-fa-head-rows`). Below 64 query rows on a
+  deep cache, a prefill whose `rows * KV heads` is under it now stays on the
+  split-K tier instead of launching a few query tiles across the whole GPU.
+  Models with few KV heads (gemma-3) are the ones it moves. The coopmat tiers
+  keep `attn_flash.min_head_rows`. `gemma-3-1b-it` `Q4_K_M`,
   `infr bench -p P -n 0 -d D -r 1`, 3 rounds interleaved with
   `attn_nc_fa.min_head_rows=1` (the routing before), under `agent-lock perf`:
   - Intel Xe1 (`Vulkan0`, Mesa 26.3.1 ANV): `pp8@8k` 69.4 → 94.3 t/s (+35.8%),
@@ -1155,12 +1156,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - NVIDIA MX550 (`Vulkan1`, 620.73.04): `pp8@8k` 187.6 → 342.0 t/s (+82.3%),
     `pp16@8k` 280.5 → 351.3 t/s (+25.2%), `pp8@16k` 135.6 → 283.8 t/s (+109.3%),
     `pp16@16k` 220.0 → 282.7 t/s (+28.5%).
+  - Why `24` and not `32`: `24` is the lowest floor measured without a loss on a
+    device taking the default (Raphael, where nothing below `24` was measured;
+    the Xe1 has its own row, and the MX550 loses at 24 rows on it, hence its row
+    of `28`). The unit is `rows * KV heads` and every measurement used
+    `gemma-3-1b-it`, which has 1 KV head, so a model with more KV heads crosses
+    the floor at fewer rows. On the Raphael iGPU the 24-row gains (+1.2%, +1.0%)
+    are within the run spread; its gain is at 28 rows. `-p P -n 0 -d D -r 1`,
+    mean of 3 alternated rounds, raw t/s with the ratio of the default `24` over
+    `32`:
+    - Raphael iGPU (`Vulkan1`, RADV, release build of `8915c110` plus this
+      change, `--set kernels.vulkan.tune.attn_nc_fa.min_head_rows=32|24`):
+      `pp24@8k` 137.0 → 138.6 t/s (+1.2%), `pp28@8k` 151.9 → 160.8 (+5.9%),
+      `pp24@16k` 115.6 → 116.7 (+1.0%), `pp28@16k` 126.2 → 135.5 (+7.4%); `pp16`
+      unchanged (112.1 → 112.2 at 8k, 97.4 → 97.3 at 16k).
+    - Intel Xe1 (`Vulkan0`, Mesa 26.3.1 ANV), `1` / `16` / `32`: `pp24@8k` 139.9
+      / 139.8 / 124.1, `pp28@8k` 162.9 / 162.8 / 135.4, `pp24@16k` 112.0 / 112.1
+      / 88.1, `pp28@16k` 130.4 / 130.4 / 93.0 t/s, so its row stays at `16`.
+    - NVIDIA MX550 (`Vulkan1`, 620.85.02), `1` / `32`: `pp24@8k` 352.1 / 371.5,
+      `pp28@8k` 408.3 / 407.2, `pp24@16k` 285.0 / 295.8, `pp28@16k` 333.4 /
+      316.6 t/s: split-K wins at 24 rows and `attn_nc_fa` from 28, so its row is
+      `28`.
   - Why not the coopmat floor (`64`): measured against the routing before, it
     lost on the MX550 at `pp32@8k` (464.5 → 434.9 t/s, -6.4%), `pp32@16k` (371.7
     → 329.4, -11.4%) and `pp48@16k` (546.3 → 371.1, -32.1%), and on the Xe1 at
     `pp16@16k` (99.8 → 94.6) and `pp32@16k` (148.1 → 97.3, against `16`).
-  - Not measured: the Raphael iGPU and any other device without f16 coopmat,
-    which take the default.
+  - Not measured: any other device without f16 coopmat, which takes the default.
 
 - **Optimized `FMT_IQ4XS` and `FMT_IQ4NL` in `native_mmv_mrow.comp` with an LDS
   codebook LUT and fused header loads**:

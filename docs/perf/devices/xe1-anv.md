@@ -100,6 +100,12 @@ t/s), and `tg256@16k` (8.88 vs 8.80 t/s) on `Qwen3-0.6B`. Larger Q4_K_M models
 began at a 1-minute load average of 14.3, still decaying from a build that ended
 as the lock was taken (0.5 at its end).
 
+The generic default is now `24`; the row stays at `16`. Release build of
+`8915c110`, Mesa 26.3.1 ANV, `--dev Vulkan0 -p P -n 0 -d D -r 1`, mean of 3
+alternated rounds, `min_head_rows` `1` / `16` / `32`: `pp24@8k` `139.9` /
+`139.8` / `124.1` t/s, `pp28@8k` `162.9` / `162.8` / `135.4`, `pp24@16k` `112.0`
+/ `112.1` / `88.1`, `pp28@16k` `130.4` / `130.4` / `93.0`.
+
 `†` Re-measured at `706a435c` (`infr bench --dev Vulkan0`, cold `pp8`/`pp16`
 `r=3`, depth `r=1`, f16 KV) after Slice 12 raised both `mmv_mrow.wide_out_f_max`
 and `mmv_mrow.m16_wide_out_f_max` to `65536`

@@ -11,7 +11,7 @@ use axum::{
 };
 use infr_core::config::Config;
 
-use crate::{configured_api_key, invalid_request, AppState};
+use crate::{configured_api_keys, invalid_request, AppState};
 
 /// The loopback names a keyless loopback server answers to, whatever loopback address it is bound
 /// to, beside every `*.localhost` name (RFC 6761 reserves those for loopback). IPv6 literals keep
@@ -93,7 +93,7 @@ fn host_allowed(cfg: &Config, bind: Option<SocketAddr>, host: Option<&str>) -> b
         Some(_) => {}
         None => {
             let exposed =
-                configured_api_key(cfg).is_some() || !bind.is_some_and(|a| a.ip().is_loopback());
+                !configured_api_keys(cfg).is_empty() || !bind.is_some_and(|a| a.ip().is_loopback());
             if exposed {
                 return true;
             }
@@ -148,7 +148,7 @@ mod tests {
 
     fn cfg(api_key: Option<&str>, allowed: Option<&[&str]>) -> Config {
         let mut c = Config::default();
-        c.serve.api_key = api_key.map(str::to_owned);
+        c.serve.api_keys = api_key.map(|k| vec![k.to_owned()]);
         c.serve.allowed_hosts = allowed.map(|l| l.iter().map(|h| h.to_string()).collect());
         c
     }

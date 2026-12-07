@@ -270,6 +270,17 @@ answers `400` naming `prompt`. `suffix`, token-array prompts, `n` above 1 and
 route is always registered: no configuration key turns it off, and it sits
 behind the same API key, `Host` check and body limit as the chat route.
 
+Set `serve.api_keys` (`INFR_API_KEYS`, comma-separated) to require
+`Authorization: Bearer <key>` with any one of the listed keys on every route but
+`/health`; unset or empty means no auth. By default every request shares one KV
+prefix cache, so a client can tell from
+`usage.prompt_tokens_details.cached_tokens` or a fast first token that someone
+else's prompt starts with a prefix it guessed. With mutually distrustful
+clients, give each its own key and set `serve.prefix_cache_per_key`
+(`INFR_SERVE_PREFIX_CACHE_PER_KEY=1`): a request then reuses only what its own
+key cached, at the price of no reuse across keys. The server refuses to start
+with it on and no key. See [Configuration](#configuration).
+
 ## Performance
 
 Measured against llama.cpp on an **AMD Radeon RX 7900 XTX** (RDNA3, 24 GB) on

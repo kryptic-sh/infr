@@ -2535,6 +2535,7 @@ fn run_completion(
         .unwrap_or_else(|| be.max_new_default());
     let req = be
         .request_ctx(request_sampling(params))
+        .with_tenant(params.tenant)
         .with_cancel(cancel.clone());
     let mut stops = infr_server::LogprobStops::new(params.stop.clone());
     let mut send = |out: Vec<infr_server::TokenText>| {
@@ -2863,6 +2864,7 @@ fn run_prepared(
     // prefill that has not produced a piece yet.
     let req = be
         .request_ctx(request_sampling(params))
+        .with_tenant(params.tenant)
         .with_cancel(cancel.clone());
     // A failure that is the request's fault, as the typed error serve answers `400`; `param` is
     // the field whose constraint a backend without grammar support could not apply, `None` for an

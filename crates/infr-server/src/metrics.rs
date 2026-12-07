@@ -364,7 +364,7 @@ mod tests {
     #[tokio::test]
     async fn the_route_serves_the_text_format_behind_the_api_key() {
         let mut cfg = Config::default();
-        cfg.serve.api_key = Some("s3cret".into());
+        cfg.serve.api_keys = Some(vec!["s3cret".into()]);
         let state = AppState::headless("hidden-model", Arc::new(cfg));
         let get = |auth: Option<&str>| {
             let mut b = Request::builder().uri("/metrics");

@@ -285,7 +285,9 @@ knobs! {
     "INFR_CPU_OP_HASH"         => "debug.cpu_op_hash",     Path,     Ignored, "/tmp/h.txt", migrated;
 
     // ── serve ────────────────────────────────────────────────────────────────
-    "INFR_API_KEY"        => "serve.api_key",        Text, Ignored, "hunter2", migrated;
+    // A comma-separated list, as `INFR_SERVE_ALLOWED_HOSTS` below; an empty value means no auth.
+    "INFR_API_KEYS"       => "serve.api_keys",       Text, Ignored, "hunter2,swordfish", migrated;
+    "INFR_SERVE_PREFIX_CACHE_PER_KEY" => "serve.prefix_cache_per_key", Flag, Ignored, "1", migrated;
     "INFR_MAX_TOKENS_CAP" => "serve.max_tokens_cap", Int,  Ignored, "4096",    migrated;
     // `0`/unset = no deadline, so the env layer does NOT filter non-positive values the way
     // `INFR_MAX_TOKENS_CAP` does — see `ServeCfg::request_timeout_secs`.

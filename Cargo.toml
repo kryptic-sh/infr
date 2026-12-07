@@ -69,9 +69,9 @@ rayon = "1"
 # under tokio and indicatif/console — a direct dep here costs nothing new.
 libc = "0.2"
 tokio = { version = "1", features = ["full"] }
-# Constant-time equality for the `serve` bearer-token check (`infr_server::authorize`). `str`'s
+# Constant-time equality for the `serve` bearer-token check (`infr_server::matching_key`). `str`'s
 # `==` bails on the first differing byte, which over a network is a byte-at-a-time timing oracle on
-# `INFR_API_KEY`; `subtle::ConstantTimeEq` is the purpose-built primitive (no_std, no deps, and its
+# `INFR_API_KEYS`; `subtle::ConstantTimeEq` is the purpose-built primitive (no_std, no deps, and its
 # comparisons are written to survive the optimizer). Already in the lockfile under sha2/rustls, so
 # a direct dep costs no new compilation unit.
 subtle = "2"

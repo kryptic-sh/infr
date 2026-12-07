@@ -360,8 +360,15 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     p.debug.full_barrier = presence(get, "INFR_FULLBARRIER");
 
     // ── serve ────────────────────────────────────────────────────────────────
-    // An EMPTY value means "no auth", not "unset" — the site is `.filter(|k| !k.is_empty())`.
-    p.serve.api_key = get("INFR_API_KEY").map(|k| if k.is_empty() { None } else { Some(k) });
+    // The `--set` list grammar, as for the host list below: a value with no names in it (``, ` `,
+    // `,`, `none`) means "no auth", not "unset".
+    p.serve.api_keys = get("INFR_API_KEYS").map(|v| {
+        <Option<Vec<String>> as super::partial::ConfigValue>::parse_set(&v)
+            .ok()
+            .flatten()
+            .filter(|list| !list.is_empty())
+    });
+    p.serve.prefix_cache_per_key = flag(get, "INFR_SERVE_PREFIX_CACHE_PER_KEY");
     p.serve.max_tokens_cap = num::<u32>(get, "INFR_MAX_TOKENS_CAP").filter(|&v| v > 0);
     // NO `> 0` filter here, unlike the cap above: `0` is a MEANINGFUL value for this knob ("no
     // deadline"), not a bad one. Dropping it would make `INFR_REQUEST_TIMEOUT_SECS=0` mean "the

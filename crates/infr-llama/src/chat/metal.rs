@@ -219,6 +219,13 @@ impl ChatModel for SpecMetalChat {
         // sampler, so a request's logit bias or min-p would be ignored.
         if let Some(r) = req {
             r.sampling().refuse_seam_only_fields("Metal speculative")?;
+            // Its slots are picked without a tenant, so a partitioned prefix cache would not be
+            // one here: refuse rather than serve it from the shared cache.
+            if r.tenant().is_some() {
+                anyhow::bail!(
+                    "serve.prefix_cache_per_key is not supported by Metal speculative decoding"
+                );
+            }
         }
         self.ensure_sessions()?;
         // Split borrows: sessions come out of the options for the call.

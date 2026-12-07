@@ -497,9 +497,15 @@ metal_debug = false
 # ── serve ────────────────────────────────────────────────────────────────────
 
 [serve]
-# Bearer token for the HTTP API. An EMPTY value means NO auth.
-# Default: unset = no auth.
-# api_key = "hunter2"
+# Bearer tokens for the HTTP API, one per client. Unset, empty, or only empty
+# entries means NO auth. Default: unset = no auth.
+# api_keys = ["hunter2", "swordfish"]
+
+# Partition the KV prefix cache per API key, so a client cannot learn from
+# `cached_tokens` or the time to first token whether another client's prompt
+# starts with a prefix it guessed. Off (default): one cache shared by every
+# request. Needs api_keys: the server refuses to start with this on and no key.
+# prefix_cache_per_key = true
 
 max_tokens_cap = 131072
 

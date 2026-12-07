@@ -111,6 +111,9 @@ struct CpuSlot {
 pub(crate) struct SlotPool {
     slots: Vec<Option<crate::seam::SeamKv>>,
     last_used: Vec<u64>,
+    /// Per slot, the tenant whose request last wrote its cached tokens
+    /// ([`crate::parallel::visible_score`]); `None` is the shared, untenanted cache.
+    tenants: Vec<Option<u32>>,
     tick: u64,
 }
 
@@ -349,6 +352,7 @@ impl SlotPool {
         Self {
             slots: Vec::new(),
             last_used: Vec::new(),
+            tenants: Vec::new(),
             tick: 0,
         }
     }
@@ -368,6 +372,7 @@ impl SlotPool {
         if self.slots.is_empty() {
             self.slots.push(None);
             self.last_used.push(self.tick);
+            self.tenants.push(None);
         }
         &mut self.slots[0]
     }
@@ -390,6 +395,7 @@ impl SlotPool {
         cfg: &crate::Config,
         ec: &crate::EngineConfig,
         prompt: &[u32],
+        tenant: Option<u32>,
     ) -> Result<usize> {
         // Seeding shorter prefixes than this isn't worth the copy submit.
         const MIN_SEED: usize = 16;
@@ -398,17 +404,35 @@ impl SlotPool {
         if self.slots.is_empty() {
             self.slots.push(None);
             self.last_used.push(self.tick);
+            self.tenants.push(tenant);
             return Ok(0);
         }
-        let score =
-            |st: &Option<crate::seam::SeamKv>| st.as_ref().map_or(0, |s| s.prefix_score(prompt));
+        // What `tenant` may reuse of slot `i`, read from the pool as it is NOW: a fork below grows
+        // it, so nothing here may hold a copy of the tenants taken before.
+        fn score(
+            tenants: &[Option<u32>],
+            slots: &[Option<crate::seam::SeamKv>],
+            i: usize,
+            prompt: &[u32],
+            tenant: Option<u32>,
+        ) -> usize {
+            crate::parallel::visible_score(
+                tenants[i],
+                tenant,
+                slots[i].as_ref().map_or(0, |s| s.prefix_score(prompt)),
+            )
+        }
         // A slot whose cache the prompt EXTENDS (or equals) is this conversation continuing — pick
         // the one with the LONGEST reusable prefix, not merely the first (see `pick_continuation`).
         let cont = pick_continuation(
             (0..self.slots.len()).filter_map(|i| {
-                self.slots[i]
-                    .as_ref()
-                    .map(|s| (i, s.prefix_score(prompt), s.cached_len()))
+                self.slots[i].as_ref().map(|s| {
+                    (
+                        i,
+                        score(&self.tenants, &self.slots, i, prompt, tenant),
+                        s.cached_len(),
+                    )
+                })
             }),
             prompt.len(),
         );
@@ -418,7 +442,7 @@ impl SlotPool {
         }
         // Different conversation: the best shared prefix (if any) seeds the slot we hand out.
         let (best_i, best_s) = (0..self.slots.len())
-            .map(|i| (i, score(&self.slots[i])))
+            .map(|i| (i, score(&self.tenants, &self.slots, i, prompt, tenant)))
             .max_by_key(|&(_, s)| s)
             .unwrap();
         // An EMPTY slot (freshly created, or reset — e.g. by the warmup discard) holds no cached
@@ -446,6 +470,7 @@ impl SlotPool {
                 Ok(fresh) => {
                     self.slots.push(Some(fresh));
                     self.last_used.push(self.tick);
+                    self.tenants.push(tenant);
                     self.slots.len() - 1
                 }
                 Err(e) => {
@@ -465,10 +490,19 @@ impl SlotPool {
                 .min_by_key(|&i| self.last_used[i])
                 .unwrap()
         };
+        // Before anything is seeded into it or prefilled over it: a slot another tenant filled
+        // gives up its tokens now, so no later step (a failed seed, the runner's own prefix match)
+        // can reuse them for this request. Without tenants every slot has the same one.
+        if self.tenants[target] != tenant {
+            if let Some(kv) = self.slots[target].as_mut() {
+                kv.reset();
+            }
+            self.tenants[target] = tenant;
+        }
         if best_s >= MIN_SEED && best_i != target {
             // Give the slot the shared prefix (system prompt etc.) via device-side KV copy —
             // only when it beats whatever prefix the slot already shares with the prompt.
-            if best_s > score(&self.slots[target]) {
+            if best_s > score(&self.tenants, &self.slots, target, prompt, tenant) {
                 let src = self.slots[best_i].take().expect("scored slot is Some");
                 if let Some(dst) = self.slots[target].as_mut() {
                     dst.seed_from(be, cfg, &src, best_s)?;
@@ -1360,7 +1394,7 @@ impl SeamModel {
     ) -> Result<Vec<u32>> {
         let slot = session
             .pool
-            .pick(&session.be, &self.cfg, &session.cfg, prompt_tokens)?;
+            .pick(&session.be, &self.cfg, &session.cfg, prompt_tokens, None)?;
         let max_ctx = session.max_ctx;
         let budget = reply_budget(max_new, max_ctx, prompt_tokens.len());
         let _scope = crate::seam::PlacementScope::enter(session.pins().clone());
@@ -1399,9 +1433,13 @@ impl SeamModel {
         let prompt_tokens: Vec<u32> = self.encode(prompt)?;
         let mut acc: Vec<u32> = Vec::new();
         let mut printed = crate::StreamOffsets::default();
-        let slot = session
-            .pool
-            .pick(&session.be, &self.cfg, &session.cfg, &prompt_tokens)?;
+        let slot = session.pool.pick(
+            &session.be,
+            &self.cfg,
+            &session.cfg,
+            &prompt_tokens,
+            req.and_then(|r| r.tenant()),
+        )?;
         let max_ctx = session.max_ctx;
         let budget = reply_budget(max_new, max_ctx, prompt_tokens.len());
         // Resolve `ubatch_rows`/`kv_auto_q8` against THIS session's pins (warm calls must agree
@@ -2313,9 +2351,13 @@ impl SeamModel {
         let prompt_tokens: Vec<u32> = self.encode(prompt)?;
         let mut acc: Vec<u32> = Vec::new();
         let mut printed = crate::StreamOffsets::default();
-        let slot = session
-            .pool
-            .pick(&session.be, &self.cfg, &session.cfg, &prompt_tokens)?;
+        let slot = session.pool.pick(
+            &session.be,
+            &self.cfg,
+            &session.cfg,
+            &prompt_tokens,
+            req.and_then(|r| r.tenant()),
+        )?;
         let budget = reply_budget(max_new, session.max_ctx, prompt_tokens.len());
         let (_generated, mut stats) = crate::seam::generate_dense_metal_session(
             &session.be,
@@ -2418,12 +2460,13 @@ impl SeamModel {
         // stops paying a full re-prefill of BOTH models on every conversation switch.
         let t_slot = session
             .pool
-            .pick(&session.be, &self.cfg, &session.cfg, &committed)?;
+            .pick(&session.be, &self.cfg, &session.cfg, &committed, None)?;
         let d_slot = draft_session.pool.pick(
             &draft_session.be,
             &draft.cfg,
             &draft_session.cfg,
             &committed,
+            None,
         )?;
 
         // Initial fill: the target's normal (chunked-prefill) path produces the first token —

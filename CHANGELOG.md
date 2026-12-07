@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`serve.api_key` is now `serve.api_keys`, a list.** The single bearer token
+  (`[serve] api_key`, `INFR_API_KEY`, `--set serve.api_key=…`) is gone, with no
+  alias; `INFR_API_KEYS` takes a comma-separated list, the file a list, and any
+  one listed key is accepted. Unset, empty or only empty entries still means no
+  auth. `infr_server::GenParams` has a new public field, `tenant`, and
+  `infr_llama::sampling::RequestCtx` a `with_tenant` method that sets it.
 - **Tool-call parsing takes the request's tool schemas.**
   `infr_chat::ChatStream::new` takes `Option<ToolSchemas>` instead of
   `allow_tools: bool` (`None` parses no calls), and
@@ -34,6 +40,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Result<String, ParamError>`.
 
 ### Added
+
+- **`serve.prefix_cache_per_key`** (`INFR_SERVE_PREFIX_CACHE_PER_KEY=1`,
+  `--set serve.prefix_cache_per_key=true`), off by default, partitions the KV
+  prefix cache per API key. A request then reuses only a prefix its own key
+  cached (no continuing, seeding from or recycling another key's slot), so a
+  client can no longer tell from `cached_tokens` or the time to first token
+  whether another client's prompt starts with a prefix it guessed. With it on
+  and no key in `serve.api_keys`, `infr serve` refuses to start. Metal
+  speculative decoding refuses such a request.
 
 - **`infr_chat::ToolSchemas`** (re-exported by `infr_engine`) holds the tools a
   request offers, with the kinds each parameter's schema admits (`type`,

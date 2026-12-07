@@ -89,7 +89,9 @@ fn default_config_matches_documented_defaults() {
     // launch should not re-run the driver's AIR → ISA back end for every kernel. Env-key-less too.
     assert!(d.kernels.metal.pipeline_cache);
     assert_eq!(d.serve.max_tokens_cap, 131_072);
-    assert_eq!(d.serve.api_key, None);
+    assert_eq!(d.serve.api_keys, None);
+    // The prefix cache is shared by every request unless the operator partitions it per key.
+    assert!(!d.serve.prefix_cache_per_key);
     // A per-request wall-clock deadline is OFF unless the operator asks for one: it truncates a
     // legitimate slow reply, so it cannot be a shipped default.
     assert_eq!(d.serve.request_timeout_secs, 0);
@@ -437,20 +439,42 @@ fn non_presence_grammars_are_preserved() {
             .spec
             .mtp
     );
-    // `INFR_API_KEY=` (empty) means NO auth — the opposite of the presence grammar.
+    // `INFR_API_KEYS=` (empty) means NO auth — the opposite of the presence grammar — and an
+    // empty entry among keys is dropped, not a key that matches an empty token.
+    let keys = |layer: PartialConfig| Config::load_from_layers(&[layer]).serve.api_keys;
+    assert_eq!(keys(env_layer(&[("INFR_API_KEYS", "")])), None);
+    assert_eq!(keys(env_layer(&[("INFR_API_KEYS", " , ")])), None);
     assert_eq!(
-        Config::load_from_layers(&[env_layer(&[("INFR_API_KEY", "")])])
-            .serve
-            .api_key,
-        None
+        keys(env_layer(&[("INFR_API_KEYS", "k")])),
+        Some(vec!["k".to_string()])
     );
     assert_eq!(
-        Config::load_from_layers(&[env_layer(&[("INFR_API_KEY", "k")])])
-            .serve
-            .api_key
-            .as_deref(),
-        Some("k")
+        keys(env_layer(&[("INFR_API_KEYS", "a, b,,c")])),
+        Some(vec!["a".to_string(), "b".to_string(), "c".to_string()])
     );
+    assert_eq!(
+        keys(file_layer("[serve]\napi_keys = [\"a\", \"b\"]\n")),
+        Some(vec!["a".to_string(), "b".to_string()])
+    );
+    // The partition switch is off unless set, and `0` is off like every `Flag` key.
+    let per_key = |layer: PartialConfig| {
+        Config::load_from_layers(&[layer])
+            .serve
+            .prefix_cache_per_key
+    };
+    assert!(per_key(env_layer(&[(
+        "INFR_SERVE_PREFIX_CACHE_PER_KEY",
+        "1"
+    )])));
+    assert!(!per_key(env_layer(&[(
+        "INFR_SERVE_PREFIX_CACHE_PER_KEY",
+        "0"
+    )])));
+    assert!(!per_key(env_layer(&[(
+        "INFR_SERVE_PREFIX_CACHE_PER_KEY",
+        ""
+    )])));
+    assert!(per_key(cli_layer(&["serve.prefix_cache_per_key=true"])));
     // `INFR_REQUEST_TIMEOUT_SECS=0` is a VALUE ("no deadline"), not a bad one: it must survive the
     // layer so it can turn a file-configured deadline back off. Its sibling `INFR_MAX_TOKENS_CAP=0`
     // is the opposite — non-positive there is nonsense and is dropped back to the default.
@@ -889,15 +913,15 @@ fn set_path_covers_every_value_grammar() {
     let cfg = Config::load_from_layers(&[
         file_layer("[device]\ndev = \"vulkan1\"\n"),
         cli_layer(&[
-            "kernels.vulkan.gemm_warp=false", // bool
-            "kv.slots=7",                     // usize
-            "sampling.temp=0.6",              // f32
-            "device.ctx=32k",                 // SizeSpec
-            "kv.type_k=q8_0",                 // DType
-            "spec.draft=/tmp/draft.gguf",     // PathBuf
-            "multi.pipeline=Vulkan0,Vulkan1", // Vec<usize>
-            "device.dev=none",                // Option<String> → cleared
-            "serve.api_key=hunter2",          // Option<String> → set
+            "kernels.vulkan.gemm_warp=false",   // bool
+            "kv.slots=7",                       // usize
+            "sampling.temp=0.6",                // f32
+            "device.ctx=32k",                   // SizeSpec
+            "kv.type_k=q8_0",                   // DType
+            "spec.draft=/tmp/draft.gguf",       // PathBuf
+            "multi.pipeline=Vulkan0,Vulkan1",   // Vec<usize>
+            "device.dev=none",                  // Option<String> → cleared
+            "serve.api_keys=hunter2,swordfish", // Option<Vec<String>> → set
         ]),
     ]);
     assert!(!cfg.kernels.vulkan.gemm_warp);
@@ -911,7 +935,10 @@ fn set_path_covers_every_value_grammar() {
     );
     assert_eq!(cfg.multi.pipeline.as_deref(), Some(&[0usize, 1][..]));
     assert_eq!(cfg.device.dev, None);
-    assert_eq!(cfg.serve.api_key.as_deref(), Some("hunter2"));
+    assert_eq!(
+        cfg.serve.api_keys.as_deref(),
+        Some(&["hunter2".to_string(), "swordfish".to_string()][..])
+    );
 }
 
 // ── The file layer announces diagnostics ────────────────────────────────────
@@ -1262,7 +1289,7 @@ fn migrated_keys_are_exactly_the_landed_slices() {
     /// this test fails. They join the slice that owns their section — `serve.*` is S7's — rather
     /// than growing a ninth, empty-by-construction one for post-campaign additions.
     const S7: &[&str] = &[
-        "INFR_API_KEY",
+        "INFR_API_KEYS",
         "INFR_CTX",
         "INFR_DEBUG_CHAT",
         "INFR_MAX_TOKENS_CAP",
@@ -1307,6 +1334,7 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_SERVE_ALLOWED_HOSTS",
         "INFR_SERVE_SSE_KEEPALIVE_SECS",
         "INFR_SERVE_MAX_BODY_BYTES",
+        "INFR_SERVE_PREFIX_CACHE_PER_KEY",
         "INFR_VRAM_LIMIT",
     ];
 

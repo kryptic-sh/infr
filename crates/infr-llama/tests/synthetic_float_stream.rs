@@ -625,3 +625,155 @@ fn synthetic_streamed_parallel_sequences_rebuild_on_an_epoch_move() {
         );
     }
 }
+
+/// What each request of a `serve --parallel` engine reports reusing of the prefix cache, as the
+/// server's `cached_tokens` does, for `prompt` under `tenant`.
+fn cached_tokens(
+    engine: &infr_llama::parallel::ParallelSeam,
+    prompt: &str,
+    tenant: Option<u32>,
+) -> usize {
+    let greedy = infr_llama::sampling::RequestSampling {
+        temp: Some(0.0),
+        ..Default::default()
+    };
+    let req = engine.request_ctx(greedy).with_tenant(tenant);
+    engine
+        .generate(prompt, 2, None, &req, |_| {})
+        .expect("parallel generation")
+        .n_cached
+}
+
+/// The prefix cache of a `serve --parallel` engine is partitioned by tenant: a request reuses only
+/// what its own tenant cached, so another tenant's prompt prefix cannot be probed through
+/// `cached_tokens` (or the time it saves). Three ways one tenant's cache could reach another are
+/// checked: continuing its slot, seeding from it, and recycling it (the runner reuses whatever
+/// prefix the slot it is handed holds, so a recycled slot must come back empty). Untenanted
+/// requests are the unpartitioned cache: they share it, as every request did before tenants.
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn synthetic_parallel_prefix_cache_is_partitioned_by_tenant() {
+    let tmp = TempGguf::write("float-stream-tenants", &llama(Float::F16));
+    let new_engine = || {
+        infr_llama::parallel::ParallelSeam::new(load_decode(&tmp, None, 0, false), 2, None)
+            .expect("parallel engine")
+    };
+    let p = prompt_of(40, 0);
+    // Shares the first 30 tokens with `p` (past the seeding threshold), then diverges.
+    let shares_30 = format!("{}{}", &p[..30], prompt_of(10, 9));
+    let (a, b, c) = (Some(0), Some(1), Some(2));
+
+    // Continuation: B's first request finds a slot holding A's identical prompt and must not use it.
+    let engine = new_engine();
+    assert_eq!(cached_tokens(&engine, &p, a), 0, "A, cold");
+    assert!(cached_tokens(&engine, &p, a) > 0, "A reuses its own prefix");
+    assert_eq!(
+        cached_tokens(&engine, &p, b),
+        0,
+        "B must not see A's prefix"
+    );
+    assert!(cached_tokens(&engine, &p, a) > 0, "B did not disturb A's");
+    assert!(cached_tokens(&engine, &p, b) > 0, "B reuses its own prefix");
+    // Recycling: both slots now hold a tenant's prompt, so C gets one of them, which must be empty.
+    assert_eq!(
+        cached_tokens(&engine, &p, c),
+        0,
+        "C must not inherit a slot"
+    );
+
+    // Seeding: A's slot shares 30 tokens with this prompt, which an untenanted request is seeded
+    // from, and B's request is not.
+    let engine = new_engine();
+    cached_tokens(&engine, &p, a);
+    assert_eq!(
+        cached_tokens(&engine, &shares_30, b),
+        0,
+        "B must not be seeded from A's slot"
+    );
+    let engine = new_engine();
+    cached_tokens(&engine, &p, None);
+    assert!(
+        cached_tokens(&engine, &shares_30, None) >= 16,
+        "untenanted requests share the prefix cache"
+    );
+    assert!(
+        cached_tokens(&engine, &p, None) > 0,
+        "untenanted requests share the prefix cache"
+    );
+}
+
+/// The same partition in a session's conversation slots (`infr run`, and `serve` on the backends
+/// that have no `ParallelSeam`): with room to fork, a second tenant gets a slot of its own, and
+/// with one slot it recycles the first tenant's, which must come back empty.
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn synthetic_session_prefix_cache_is_partitioned_by_tenant() {
+    let tmp = TempGguf::write("float-stream-session-tenants", &llama(Float::F16));
+    let p = prompt_of(40, 0);
+    for slots in [4usize, 1] {
+        let model = load(&tmp, |c| c.kv.slots = slots);
+        let mut session = model.vulkan_session(256).expect("vulkan session");
+        let mut cached = |prompt: &str, tenant: Option<u32>| {
+            let req =
+                infr_llama::sampling::RequestCtx::new(infr_llama::sampling::RequestSampling {
+                    temp: Some(0.0),
+                    ..Default::default()
+                })
+                .with_tenant(tenant);
+            model
+                .generate_vulkan_session(&mut session, prompt, 2, Some(&req), |_| {})
+                .expect("vulkan generation")
+                .n_cached
+        };
+        let (a, b) = (Some(0), Some(1));
+        assert_eq!(cached(&p, a), 0, "{slots} slots: A, cold");
+        assert!(cached(&p, a) > 0, "{slots} slots: A reuses its own prefix");
+        assert_eq!(cached(&p, b), 0, "{slots} slots: B must not see A's prefix");
+        assert!(cached(&p, b) > 0, "{slots} slots: B reuses its own prefix");
+        // With room, B forked a slot and A's survives; with one slot B recycled A's.
+        assert_eq!(
+            cached(&p, a) > 0,
+            slots > 1,
+            "{slots} slots: A's prefix after B's request"
+        );
+    }
+}
+
+/// A second conversation that shares a prefix with the first forks a slot and is seeded from it
+/// (the pool has room and no empty slot). The fork grows the pool, which the pick must score
+/// against as it is then: it used to index a copy of the tenants taken before. Untenanted and
+/// within one tenant the seed is taken; another tenant gets none.
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn synthetic_session_seeds_a_forked_slot_only_within_a_tenant() {
+    let tmp = TempGguf::write("float-stream-session-seed", &llama(Float::F16));
+    let p = prompt_of(40, 0);
+    let shares_30 = format!("{}{}", &p[..30], prompt_of(10, 9));
+    for (first, second, seeded) in [
+        (None, None, true),
+        (Some(0), Some(0), true),
+        (Some(0), Some(1), false),
+    ] {
+        let model = load(&tmp, |c| c.kv.slots = 4);
+        let mut session = model.vulkan_session(256).expect("vulkan session");
+        let mut cached = |prompt: &str, tenant: Option<u32>| {
+            let req =
+                infr_llama::sampling::RequestCtx::new(infr_llama::sampling::RequestSampling {
+                    temp: Some(0.0),
+                    ..Default::default()
+                })
+                .with_tenant(tenant);
+            model
+                .generate_vulkan_session(&mut session, prompt, 2, Some(&req), |_| {})
+                .expect("vulkan generation")
+                .n_cached
+        };
+        cached(&p, first);
+        let n = cached(&shares_30, second);
+        if seeded {
+            assert!(n >= 16, "{first:?} then {second:?}: seeded {n}");
+        } else {
+            assert_eq!(n, 0, "{first:?} then {second:?}: must not be seeded");
+        }
+    }
+}

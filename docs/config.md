@@ -1404,20 +1404,41 @@ And host-side stage timing was five knobs, one per pipeline (`INFR_PROF`,
 `INFR_PROF_DEC`, `INFR_PROF_PF`, `INFR_MTP_TIME`, `INFR_DIFFUSION_TIME`) — it is
 all `stages`. Old spellings were dropped cleanly and are simply no longer read.
 
-**`[serve]`** — `api_key` (bearer token; an **empty** value means no auth — it
-gates `/v1/chat/completions`, `/v1/models`, `/metrics` and `/status`, never
-`/health`), `max_tokens_cap`, `request_timeout_secs` (per-request wall-clock
-deadline in seconds; `0`, the default, means no deadline — a deadline truncates
-a legitimate slow reply, so it is opt-in), and `stats_interval_secs`
-(`INFR_SERVE_STATS_SECS` — how often the server logs its throughput line,
-default `5`; `0` switches the line off). Per-request sampling is not here — it
-stays on the request. Three more keys shape the HTTP surface:
+**`[serve]`** — `api_keys` (`INFR_API_KEYS`; the bearer tokens the API accepts,
+one per client — a comma-separated list in the environment and `--set`, a list
+in the file; unset, **empty** or only empty entries means no auth. It gates
+`/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/metrics` and
+`/status`, never `/health`), `prefix_cache_per_key` (below), `max_tokens_cap`,
+`request_timeout_secs` (per-request wall-clock deadline in seconds; `0`, the
+default, means no deadline — a deadline truncates a legitimate slow reply, so it
+is opt-in), and `stats_interval_secs` (`INFR_SERVE_STATS_SECS` — how often the
+server logs its throughput line, default `5`; `0` switches the line off).
+Per-request sampling is not here — it stays on the request. Four more keys shape
+the HTTP surface:
 
-| key                  | env                             | what it does                                                                                                                     |
-| -------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `allowed_hosts`      | `INFR_SERVE_ALLOWED_HOSTS`      | host names a request's `Host` header may carry (comma-separated in the environment, a list in the file); `*` turns the check off |
-| `sse_keepalive_secs` | `INFR_SERVE_SSE_KEEPALIVE_SECS` | how long a streamed reply may stay silent before the server sends an SSE comment line; `0` sends none                            |
-| `max_body_bytes`     | `INFR_SERVE_MAX_BODY_BYTES`     | the largest request body accepted; a larger one is a `413`                                                                       |
+| key                    | env                               | what it does                                                                                                                                 |
+| ---------------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prefix_cache_per_key` | `INFR_SERVE_PREFIX_CACHE_PER_KEY` | partition the KV prefix cache per API key (default off, one cache shared by every request); needs `api_keys`, or the server refuses to start |
+| `allowed_hosts`        | `INFR_SERVE_ALLOWED_HOSTS`        | host names a request's `Host` header may carry (comma-separated in the environment, a list in the file); `*` turns the check off             |
+| `sse_keepalive_secs`   | `INFR_SERVE_SSE_KEEPALIVE_SECS`   | how long a streamed reply may stay silent before the server sends an SSE comment line; `0` sends none                                        |
+| `max_body_bytes`       | `INFR_SERVE_MAX_BODY_BYTES`       | the largest request body accepted; a larger one is a `413`                                                                                   |
+
+**`prefix_cache_per_key` keeps one client from probing another's prompts.** With
+the cache shared, a request whose prompt starts with something an earlier
+request cached is answered faster and reports the reuse in
+`usage.prompt_tokens_details.cached_tokens`, so a client can test whether
+someone else's conversation starts with a prefix it guessed. Turn the setting on
+when the keys belong to mutually distrustful clients: each key is then its own
+tenant, a request reuses only what its own key cached, and a slot another key
+filled is cleared before it is handed out. The costs are no reuse across keys (a
+system prompt several keys send is prefilled once per key) and slots that are
+still shared, so one key's traffic can evict another's cached prefix. The tenant
+is the key's position in `api_keys`; the key itself is never logged or reported.
+With the setting on and no key configured the server refuses to start, since
+there is nothing to partition by. It covers the Vulkan engine and the Vulkan and
+Metal conversation slots (the CPU backend keeps its weights between requests but
+no KV cache, so it has no prefix to share); Metal speculative decoding refuses a
+request with it on.
 
 **The `Host` check is DNS-rebinding protection.** A web page whose hostname
 re-resolves to `127.0.0.1` is same-origin with a local server and could drive

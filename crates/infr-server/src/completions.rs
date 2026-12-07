@@ -257,6 +257,7 @@ pub(crate) async fn completions_handler(
         Err(e) => return param_error(Some(e.param), e.message),
     };
     params.max_tokens = clamp_max_tokens(params.max_tokens, max_tokens_cap(&state.cfg));
+    params.tenant = request_tenant(&state.cfg, &headers);
 
     let entry = state.route(&req.model);
     // `logit_bias` ids depend on the model, so they are checked only once it is known — the same

@@ -3,7 +3,7 @@
 //! Reference for the wire mapping (streaming, `reasoning_content`, tool_calls): the working
 //! shim at `~/Projects/scratch/dgemma-openai-server.py`. See docs/plan.md "server".
 //!
-//! Routes (`auth` = gated by `serve.api_key` when one is configured — see `auth_gate`):
+//! Routes (`auth` = gated by `serve.api_keys` when any is configured — see `auth_gate`):
 //!   GET  /health                -> 200 OK                                              (open)
 //!   GET  /v1/models             -> { object: "list", data: [{ id, object, owned_by }] } (auth)
 //!   GET  /metrics               -> Prometheus text exposition (see `metrics`)          (auth)
@@ -665,6 +665,10 @@ pub struct GenParams {
     /// `None` for free text. Not sampling, but the same "what this request asked for" the rest of
     /// this struct carries to the generator.
     pub response_format: Option<ResponseFormat>,
+    /// Which client's prefix cache this request may use: the index of the API key it presented,
+    /// when `serve.prefix_cache_per_key` is on; otherwise `None`, the one cache every request
+    /// shares. An index, never the key, so nothing that logs or reports it can leak the token.
+    pub tenant: Option<u32>,
 }
 
 /// An OpenAI-shaped 400: `{"error":{"message":..,"type":"invalid_request_error","param":..}}`.
@@ -835,6 +839,8 @@ impl GenParams {
             top_logprobs,
             stop,
             response_format: ResponseFormat::from_request(req.response_format.as_ref())?,
+            // Not the request's to say: the handler sets it from the key the request presented.
+            tenant: None,
         })
     }
 
@@ -1822,7 +1828,7 @@ impl ModelEntry {
 pub struct AppState {
     /// Invariant: non-empty. `models[0]` is the default route.
     models: Arc<Vec<ModelEntry>>,
-    /// The resolved process configuration. The handler reads `serve.api_key` and
+    /// The resolved process configuration. The handler reads `serve.api_keys` and
     /// `serve.max_tokens_cap` off it instead of the environment; it is an EXPLICIT constructor
     /// parameter on every entry point that can host a real model, so an embedder cannot silently
     /// end up with auth disabled by forgetting to pass one.
@@ -1999,6 +2005,7 @@ pub async fn serve_multi(
 /// place the listener, the graceful-shutdown latch, and `axum::serve` live.
 async fn serve_state(mut state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
     host::check_allowed_hosts(&state.cfg)?;
+    check_prefix_cache_partition(&state.cfg)?;
     let n_models = state.models.len();
     let listener = tokio::net::TcpListener::bind(addr).await?;
     // The bound address, not the requested one: with port 0 only the listener knows the port a
@@ -2044,7 +2051,7 @@ async fn shutdown_latched() {
 // Handlers
 // ---------------------------------------------------------------------------
 
-/// Deliberately UNAUTHENTICATED, even when `serve.api_key` is configured. A load balancer, a
+/// Deliberately UNAUTHENTICATED, even when `serve.api_keys` is configured. A load balancer, a
 /// container orchestrator or an uptime probe has to reach this without holding the operator's
 /// bearer token, and the response is a bare 200 with no body: it discloses nothing about the model
 /// set, the config, or the machine. Every route that DOES disclose something is gated — see
@@ -2055,7 +2062,7 @@ async fn health_handler() -> StatusCode {
 
 /// The hosted model list — GATED by the same bearer check as `/v1/chat/completions`.
 ///
-/// This endpoint enumerates every model id the process is serving. With `serve.api_key` set the
+/// This endpoint enumerates every model id the process is serving. With `serve.api_keys` set the
 /// operator has said the server is not open to whoever can reach the port, and an unauthenticated
 /// caller must not be able to inventory what is hosted (which names to try, how many devices are
 /// behind it, which private fine-tune is loaded) — that is reconnaissance, and it used to be free.
@@ -2086,6 +2093,7 @@ async fn models_handler(State(state): State<AppState>, headers: HeaderMap) -> Re
 /// Bearer auth for this route is [`require_auth`], layered in front of it by [`build_router`].
 async fn chat_completions_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     body: Result<Json<ChatRequest>, JsonRejection>,
 ) -> Response {
     let Json(req) = match body {
@@ -2098,6 +2106,7 @@ async fn chat_completions_handler(
     };
     // Cap an absurd explicit budget so one request can't pin a slot forever. Unset stays unset.
     params.max_tokens = clamp_max_tokens(params.max_tokens, max_tokens_cap(&state.cfg));
+    params.tenant = request_tenant(&state.cfg, &headers);
     let messages: Vec<ChatMessage> = match req.messages.iter().map(dto_to_engine).collect() {
         Ok(m) => m,
         Err(e) => return param_error(Some(e.param), e.message),
@@ -3193,10 +3202,11 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// Optional bearer-token gate. `expected` is the configured API key (`INFR_API_KEY`), or `None`
-/// when auth is DISABLED — in which case every request is allowed (default; preserves existing
-/// localhost usage). When a key IS configured, the request must carry
-/// `Authorization: Bearer <key>` with a matching token (audit finding 5).
+/// Optional bearer-token gate. `keys` is the configured API keys (`INFR_API_KEYS`), empty when auth
+/// is DISABLED — in which case every request is allowed (default; preserves existing localhost
+/// usage). When keys ARE configured, the request must carry `Authorization: Bearer <key>` with a
+/// token that matches one of them (audit finding 5); the answer is the matching key's position in
+/// `keys`, which is what names the key's tenant, or `None` for a refusal.
 ///
 /// The token comparison is CONSTANT TIME ([`subtle::ConstantTimeEq`]), not `==`. `str`/`[u8]`
 /// equality bails out at the first differing byte, so the time to answer a request grows with how
@@ -3207,6 +3217,8 @@ impl Drop for CancelOnDrop {
 /// accumulator to a `Choice`, so the answer costs the same whether the token differs in the first
 /// byte or the last. It is used rather than a hand-rolled loop because "no early exit" also has to
 /// survive the optimizer, which is exactly what `subtle` is written (and volatile-fenced) to do.
+/// Every key is compared, and the first match kept, so which key matched does not change how many
+/// comparisons ran.
 ///
 /// LENGTH IS STILL LEAKED — `ct_eq` short-circuits when the slices differ in length, so a wrong
 /// token of the wrong length is rejected faster than a wrong token of the right one. That is an
@@ -3215,23 +3227,28 @@ impl Drop for CancelOnDrop {
 /// of entropy to guess), and the alternatives — hashing both sides first, or padding to a fixed
 /// buffer — buy nothing an operator can spend. What must not leak is a per-byte signal, and that
 /// is what the fold removes.
-fn authorize(expected: Option<&str>, auth_header: Option<&str>) -> bool {
-    match expected {
-        None => true,
-        Some(key) => auth_header
-            .and_then(|h| {
-                h.strip_prefix("Bearer ")
-                    .or_else(|| h.strip_prefix("bearer "))
-            })
-            .map(str::trim)
-            .is_some_and(|tok| bool::from(tok.as_bytes().ct_eq(key.as_bytes()))),
-    }
+fn matching_key(keys: &[&str], auth_header: Option<&str>) -> Option<usize> {
+    let tok = auth_header
+        .and_then(|h| {
+            h.strip_prefix("Bearer ")
+                .or_else(|| h.strip_prefix("bearer "))
+        })
+        .map(str::trim)?;
+    keys.iter().enumerate().fold(None, |found, (i, key)| {
+        let hit = bool::from(tok.as_bytes().ct_eq(key.as_bytes()));
+        found.or(hit.then_some(i))
+    })
+}
+
+/// The `Authorization` header's value, when it is text.
+fn authorization(headers: &HeaderMap) -> Option<&str> {
+    headers.get("authorization").and_then(|v| v.to_str().ok())
 }
 
 /// The optional bearer gate every PROTECTED route runs first: `Some(401)` when the request must be
 /// refused, `None` when it may proceed.
 ///
-/// Enforced ONLY when `serve.api_key` (`INFR_API_KEY`) is configured; with no key this returns
+/// Enforced ONLY when `serve.api_keys` (`INFR_API_KEYS`) configures a key; with none this returns
 /// `None` for everything, so the default localhost server stays open exactly as it was.
 ///
 /// It exists as ONE function because the gate is a policy, not a line of handler code: when
@@ -3243,32 +3260,65 @@ fn authorize(expected: Option<&str>, auth_header: Option<&str>) -> bool {
 ///
 /// `/health` deliberately does NOT call this — see [`health_handler`].
 fn auth_gate(cfg: &Config, headers: &HeaderMap) -> Option<Response> {
-    let key = configured_api_key(cfg)?;
-    let auth = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let keys = configured_api_keys(cfg);
+    if keys.is_empty() {
+        return None;
+    }
     // OpenAI's own 401: the request is at fault (`invalid_request_error`), not the server.
-    (!authorize(Some(key), auth)).then(|| {
-        invalid_request(
-            StatusCode::UNAUTHORIZED,
-            None,
-            Some("invalid_api_key"),
-            "missing or invalid Authorization bearer token".into(),
-        )
-    })
+    matching_key(&keys, authorization(headers))
+        .is_none()
+        .then(|| {
+            invalid_request(
+                StatusCode::UNAUTHORIZED,
+                None,
+                Some("invalid_api_key"),
+                "missing or invalid Authorization bearer token".into(),
+            )
+        })
 }
 
-/// The configured API key, or `None` when `serve.api_key` (`INFR_API_KEY`) is unset OR EMPTY —
-/// auth disabled.
+/// The tenant a request that passed [`auth_gate`] belongs to: the position of its key among the
+/// configured ones when `serve.prefix_cache_per_key` is on, otherwise `None` — the one prefix
+/// cache every request shares. `None` as well when no key is configured, which
+/// [`check_prefix_cache_partition`] refuses at startup with the setting on.
+fn request_tenant(cfg: &Config, headers: &HeaderMap) -> Option<u32> {
+    if !cfg.serve.prefix_cache_per_key {
+        return None;
+    }
+    matching_key(&configured_api_keys(cfg), authorization(headers))
+        .and_then(|i| u32::try_from(i).ok())
+}
+
+/// Refuse to start with `serve.prefix_cache_per_key` on and no API key: the cache is partitioned
+/// per key, and with none every request would share one partition — the setting would look on and
+/// do nothing.
+pub(crate) fn check_prefix_cache_partition(cfg: &Config) -> anyhow::Result<()> {
+    if cfg.serve.prefix_cache_per_key && configured_api_keys(cfg).is_empty() {
+        anyhow::bail!(
+            "serve.prefix_cache_per_key (INFR_SERVE_PREFIX_CACHE_PER_KEY) needs at least one key \
+             in serve.api_keys (INFR_API_KEYS): the prefix cache is partitioned per API key, and \
+             with no key there is nothing to partition by"
+        );
+    }
+    Ok(())
+}
+
+/// The configured API keys, empty when `serve.api_keys` is unset, empty or holds only empty
+/// entries — auth disabled.
 ///
-/// The empty-string filter is load-bearing and is NOT the `is_ok()` presence grammar every other
-/// knob uses: `INFR_API_KEY=` means "no auth", not "auth with the empty key". The env
-/// layer already maps an empty value to `Some(None)`; the filter is kept here as well so a config
-/// FILE saying `api_key = ""` means the same thing (this used to read the `INFR_API_KEY`
-/// variable from the process environment and apply the same filter).
-fn configured_api_key(cfg: &Config) -> Option<&str> {
+/// Dropping the empty entries is load-bearing and is NOT the `is_ok()` presence grammar every other
+/// knob uses: `INFR_API_KEYS=` means "no auth", not "auth with the empty key". The env layer
+/// already maps an empty value to `Some(None)`; the filter is kept here as well so a config FILE
+/// saying `api_keys = [""]` means the same thing, and so an empty entry among real keys never
+/// matches an empty bearer token.
+fn configured_api_keys(cfg: &Config) -> Vec<&str> {
     cfg.serve
-        .api_key
-        .as_deref()
-        .filter(|k: &&str| !k.is_empty())
+        .api_keys
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .filter(|k| !k.is_empty())
+        .collect()
 }
 
 fn unix_ts() -> i64 {
@@ -4687,17 +4737,22 @@ mod tests {
 
     // --- optional bearer auth (audit finding 5) ----------------------------
 
+    /// Whether a request carrying `auth_header` passes the gate of a server configured with `keys`.
+    fn authorize(keys: &[&str], auth_header: Option<&str>) -> bool {
+        keys.is_empty() || matching_key(keys, auth_header).is_some()
+    }
+
     #[test]
     fn auth_disabled_allows_everything() {
-        // No key configured (None) => open, regardless of what the client sends.
-        assert!(authorize(None, None));
-        assert!(authorize(None, Some("Bearer whatever")));
-        assert!(authorize(None, Some("garbage")));
+        // No key configured => open, regardless of what the client sends.
+        assert!(authorize(&[], None));
+        assert!(authorize(&[], Some("Bearer whatever")));
+        assert!(authorize(&[], Some("garbage")));
     }
 
     #[test]
     fn auth_enabled_requires_matching_bearer() {
-        let key = Some("s3cret");
+        let key = &["s3cret"];
         // Correct token (either capitalisation of the scheme) => allowed.
         assert!(authorize(key, Some("Bearer s3cret")));
         assert!(authorize(key, Some("bearer s3cret")));
@@ -4706,6 +4761,22 @@ mod tests {
         assert!(!authorize(key, None));
         assert!(!authorize(key, Some("s3cret")));
         assert!(!authorize(key, Some("Basic s3cret")));
+    }
+
+    /// Every listed key is accepted, none of them is mistaken for another, and a token that is
+    /// none of them is refused. The answer is the matching key's position, which names its tenant.
+    #[test]
+    fn auth_accepts_each_listed_key_and_reports_which() {
+        let keys = &["alpha", "beta", "gamma"];
+        for (i, k) in keys.iter().enumerate() {
+            assert_eq!(matching_key(keys, Some(&format!("Bearer {k}"))), Some(i));
+        }
+        assert_eq!(matching_key(keys, Some("Bearer delta")), None);
+        assert_eq!(matching_key(keys, Some("Bearer alph")), None);
+        assert_eq!(matching_key(keys, Some("Bearer ")), None);
+        assert_eq!(matching_key(keys, None), None);
+        // The same key listed twice is one client: its first position.
+        assert_eq!(matching_key(&["a", "b", "a"], Some("Bearer a")), Some(0));
     }
 
     /// The constant-time swap is a comparison, not a hash or a prefix check — so pin the two
@@ -4720,7 +4791,7 @@ mod tests {
     ///    `"s3cret"` — the exact shape an attacker walks a key out with.
     #[test]
     fn auth_compares_full_token_not_a_prefix() {
-        let key = Some("s3cret");
+        let key = &["s3cret"];
         // Same length as the wrong token below, and correct => allowed.
         assert!(authorize(key, Some("Bearer s3cret")));
         // Same length, differs only in the LAST byte => denied.
@@ -4741,22 +4812,37 @@ mod tests {
 
     // --- the `serve.*` knobs, driven through a `Config` (R7: never the environment) ------
 
-    /// `serve.api_key` decides whether auth is on, and the EMPTY string still means OFF — the
-    /// grammar `INFR_API_KEY=` has always had. Getting this backwards would turn an empty
-    /// key into a credential every request has to guess, so it is asserted explicitly.
+    /// `serve.api_keys` decides whether auth is on, and empty entries still mean OFF — the grammar
+    /// `INFR_API_KEYS=` has always had. Getting this backwards would turn an empty key into a
+    /// credential every request has to guess, so it is asserted explicitly.
     #[test]
-    fn configured_api_key_reads_the_config_and_empty_still_means_no_auth() {
+    fn configured_api_keys_read_the_config_and_empty_still_means_no_auth() {
         let mut cfg = Config::default();
-        assert_eq!(configured_api_key(&cfg), None, "unset => auth disabled");
+        assert!(
+            configured_api_keys(&cfg).is_empty(),
+            "unset => auth disabled"
+        );
 
-        cfg.serve.api_key = Some(String::new());
-        assert_eq!(configured_api_key(&cfg), None, "empty => auth DISABLED");
+        cfg.serve.api_keys = Some(vec![]);
+        assert!(
+            configured_api_keys(&cfg).is_empty(),
+            "empty list => auth DISABLED"
+        );
 
-        cfg.serve.api_key = Some("hunter2".into());
-        assert_eq!(configured_api_key(&cfg), Some("hunter2"));
-        // …and a configured key really does gate the request.
-        assert!(authorize(configured_api_key(&cfg), Some("Bearer hunter2")));
-        assert!(!authorize(configured_api_key(&cfg), None));
+        cfg.serve.api_keys = Some(vec![String::new()]);
+        assert!(
+            configured_api_keys(&cfg).is_empty(),
+            "empty key => auth DISABLED"
+        );
+
+        cfg.serve.api_keys = Some(vec!["hunter2".into(), String::new(), "swordfish".into()]);
+        assert_eq!(configured_api_keys(&cfg), ["hunter2", "swordfish"]);
+        // …and a configured key really does gate the request, and an empty token matches none.
+        let keys = configured_api_keys(&cfg);
+        assert!(authorize(&keys, Some("Bearer hunter2")));
+        assert!(authorize(&keys, Some("Bearer swordfish")));
+        assert!(!authorize(&keys, None));
+        assert!(!authorize(&keys, Some("Bearer ")));
     }
 
     /// `serve.max_tokens_cap` feeds the clamp, and a non-positive value falls back to the shipped
@@ -4777,13 +4863,13 @@ mod tests {
         assert_eq!(max_tokens_cap(&cfg), DEFAULT_MAX_TOKENS_CAP);
     }
 
-    /// End to end through the router: a state built with `serve.api_key` set answers 401 without a
+    /// End to end through the router: a state built with `serve.api_keys` set answers 401 without a
     /// bearer token and gets past auth with one. Proves the handler reads the state's config, not
     /// the process environment.
     #[tokio::test]
-    async fn configured_api_key_gates_the_chat_endpoint() {
+    async fn configured_api_keys_gate_the_chat_endpoint() {
         let mut cfg = Config::default();
-        cfg.serve.api_key = Some("s3cret".into());
+        cfg.serve.api_keys = Some(vec!["s3cret".into()]);
         let state = AppState::headless("test-model", Arc::new(cfg));
         let body = r#"{"model":"test-model","messages":[{"role":"user","content":"hi"}]}"#;
         let req = |auth: Option<&str>| {
@@ -4815,9 +4901,9 @@ mod tests {
     /// operator explicitly said it is not open. `/health` must stay OPEN through the same config: a
     /// load balancer holds no bearer token, and a bare 200 discloses nothing.
     #[tokio::test]
-    async fn configured_api_key_gates_models_but_never_health() {
+    async fn configured_api_keys_gate_models_but_never_health() {
         let mut cfg = Config::default();
-        cfg.serve.api_key = Some("s3cret".into());
+        cfg.serve.api_keys = Some(vec!["s3cret".into()]);
         let state = AppState::headless("test-model", Arc::new(cfg));
         let get = |uri: &str, auth: Option<&str>| {
             let mut b = Request::builder().uri(uri);
@@ -5765,6 +5851,130 @@ mod tests {
         ))
     }
 
+    /// A generator that records the tenant each request reached it with, on both generation routes.
+    struct TenantRecorder(std::sync::Mutex<Vec<Option<u32>>>);
+    impl ChatGenerator for TenantRecorder {
+        fn status(&self) -> GeneratorStatus {
+            cpu_status()
+        }
+
+        fn vocab_size(&self) -> usize {
+            TEST_VOCAB
+        }
+
+        fn chat(
+            &self,
+            _messages: &[ChatMessage],
+            _tools: Option<&serde_json::Value>,
+            _tool_choice: Option<&str>,
+            params: &GenParams,
+            _cancel: &Arc<AtomicBool>,
+            on_delta: &mut dyn FnMut(Delta),
+        ) -> anyhow::Result<ChatOutcome> {
+            self.0.lock().unwrap().push(params.tenant);
+            on_delta(Delta::Content("ok".into()));
+            Ok(ChatOutcome {
+                finish: Finish::Stop,
+                prompt_tokens: 1,
+                completion_tokens: 1,
+                cached_tokens: 0,
+            })
+        }
+
+        fn complete(
+            &self,
+            _prompt: &str,
+            params: &GenParams,
+            _cancel: &Arc<AtomicBool>,
+            on_text: &mut dyn FnMut(&str),
+        ) -> anyhow::Result<ChatOutcome> {
+            self.0.lock().unwrap().push(params.tenant);
+            on_text("ok");
+            Ok(ChatOutcome {
+                finish: Finish::Stop,
+                prompt_tokens: 1,
+                completion_tokens: 1,
+                cached_tokens: 0,
+            })
+        }
+    }
+
+    /// Each API key is its own tenant when `serve.prefix_cache_per_key` is on, on the chat and the
+    /// completions route alike: the same key is the same tenant every time, two keys are two, and
+    /// the tenant is a position, never the token. With the setting off every request is untenanted,
+    /// whichever key it carries, so the one shared cache is what it always was.
+    #[tokio::test]
+    async fn the_tenant_follows_the_key_only_when_the_cache_is_partitioned() {
+        let route = |uri: &str, key: &str| {
+            let body = match uri {
+                "/v1/chat/completions" => {
+                    r#"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#
+                }
+                _ => r#"{"model":"m","prompt":"hi"}"#,
+            };
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {key}"))
+                .body(Body::from(body))
+                .unwrap()
+        };
+        for (per_key, want) in [
+            (true, [Some(0), Some(1), Some(0), Some(1)]),
+            (false, [None; 4]),
+        ] {
+            let rec = Arc::new(TenantRecorder(Default::default()));
+            let mut cfg = Config::default();
+            cfg.serve.api_keys = Some(vec!["alpha".into(), "beta".into()]);
+            cfg.serve.prefix_cache_per_key = per_key;
+            let router = build_router(AppState::new(rec.clone(), "m", 1, Arc::new(cfg)));
+            for (uri, key) in [
+                ("/v1/chat/completions", "alpha"),
+                ("/v1/chat/completions", "beta"),
+                ("/v1/completions", "alpha"),
+                ("/v1/completions", "beta"),
+            ] {
+                let resp = router.clone().oneshot(route(uri, key)).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK, "{uri} {key}");
+            }
+            assert_eq!(
+                *rec.0.lock().unwrap(),
+                want,
+                "serve.prefix_cache_per_key = {per_key}"
+            );
+        }
+    }
+
+    /// With the partition on and no key to partition by, the server refuses to start: it would look
+    /// on and do nothing. Keys that are all empty count as none, as they do for auth.
+    #[test]
+    fn a_partitioned_cache_without_a_key_is_refused_at_startup() {
+        let mut cfg = Config::default();
+        assert!(check_prefix_cache_partition(&cfg).is_ok(), "off, no key");
+        cfg.serve.prefix_cache_per_key = true;
+        for keys in [None, Some(vec![]), Some(vec![String::new()])] {
+            cfg.serve.api_keys = keys.clone();
+            let e = check_prefix_cache_partition(&cfg).unwrap_err().to_string();
+            assert!(e.contains("serve.api_keys"), "{keys:?}: {e}");
+        }
+        cfg.serve.api_keys = Some(vec!["k".into()]);
+        assert!(check_prefix_cache_partition(&cfg).is_ok(), "on, one key");
+    }
+
+    /// The refusal is on the path every server start takes, before the port is bound.
+    #[tokio::test]
+    async fn serving_with_a_partitioned_cache_and_no_key_fails_before_binding() {
+        let mut cfg = Config::default();
+        cfg.serve.prefix_cache_per_key = true;
+        let state = AppState::headless("m", Arc::new(cfg));
+        let e = serve_state(state, "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("serve.api_keys"), "{e}");
+    }
+
     /// A generator whose prompt was mostly served from the KV prefix cache: 20 prompt tokens, 19
     /// of them cached, so only 1 was prefilled.
     struct CachedPrefixGen;
@@ -6031,7 +6241,7 @@ mod tests {
     #[tokio::test]
     async fn the_bearer_check_does_not_wait_for_the_body() {
         let mut cfg = Config::default();
-        cfg.serve.api_key = Some("s3cret".into());
+        cfg.serve.api_keys = Some(vec!["s3cret".into()]);
         let g: Arc<dyn ChatGenerator> = Arc::new(EchoGen("a"));
         let router = build_router(AppState::new(g, "m", 1, Arc::new(cfg)));
         let never = futures_util::stream::pending::<Result<axum::body::Bytes, std::io::Error>>();

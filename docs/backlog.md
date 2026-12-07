@@ -16518,8 +16518,6 @@ s. Fix the docs, or bound the queue wait too. Verified by reading.
   the Vulkan seam counts only the suffix, but `ReqTally::finish` now subtracts
   `cached_tokens` for every backend. B80's "Prompt tokens mean prefilled" bullet
   is stale for the same reason.
-- **`docs/config.md`'s `[serve] api_key`** lists the gated routes without
-  `/v1/completions`, which is gated (the README says so).
 - **Empty or odd messages:** `"messages": []` or an unknown `role` is never
   checked (verified by grep). What an empty conversation returns depends on the
   template (inferred, not rendered): likely `200` with unprompted text, a `400`
@@ -16535,24 +16533,35 @@ s. Fix the docs, or bound the queue wait too. Verified by reading.
   JSON chunk per piece, a client that stays connected but stops reading can
   queue tens of MB per request (estimated, not measured).
 
-### B-SERVE-PREFIX-CACHE-PROBE — the shared prefix cache reveals other clients' prefixes (2026-12-07)
+### B-SERVE-PREFIX-CACHE-PARTITION-GAPS — what the per-key prefix cache leaves open (2026-12-07)
 
-Possibly a decision rather than a defect. The prefix cache is shared across
-every request (`ParallelSeam::checkout`), and both the response's
-`usage.prompt_tokens_details.cached_tokens` and the time to first token (much
-cheaper on a reused prefix, per `checkout`'s docs) show a hit, so one client can
-test whether another client's conversation starts with a guessed prefix.
-Irrelevant to a single-tenant server; worth a stated position before
-multi-tenant use. Only partitioning the cache per client (per API key) closes
-it; hiding `cached_tokens` would leave the timing channel. Inference from
-reading only.
+`serve.prefix_cache_per_key` landed (`ParallelSeam::checkout`, the session
+`SlotPool::pick`, `RequestCtx::with_tenant`). Not done, or not verified:
 
-**Owner's decision (2026-12-07):** a setting, off by default, so the cache stays
-global; when it is on, the prefix cache is partitioned per API key. That needs
-more than one key: `[serve] api_key` becomes a list, `api_keys` (each key a
-tenant; auth accepts any key in it), with the single key removed outright and a
-`Breaking` entry. The setting gets a config key, an `INFR_*` variable and a CLI
-flag, and a test that two keys never share a prefix while one key does.
+- **The Metal session pick is unbuilt here.** `SlotPool::pick` is shared and was
+  exercised on Vulkan only
+  (`synthetic_session_prefix_cache_is_partitioned_by_tenant`); the macOS-only
+  call site in `generate_metal_session_constrained` and the refusal in
+  `SpecMetalChat::generate` were edited but not compiled on this Linux machine.
+  CI's macOS job is the first check.
+- **Metal speculative decoding refuses** a tenanted request (its slots are
+  picked with no request in hand), so `INFR_SPEC_DRAFT` on Metal cannot be
+  served with the partition on. Passing the tenant through
+  `SeamModel::generate_metal_spec` would lift it.
+- **Slots are still shared between tenants.** The partition closes the
+  `cached_tokens` and time-to-first-token probe of another tenant's prompt. It
+  does not stop one tenant's traffic from evicting another's cached prefix (the
+  LRU slot is recycled whoever filled it), nor from queueing for a slot behind
+  another's request; a per-tenant slot quota would, at the cost of idle slots.
+- **Decision for the owner: a dedicated CLI flag?** The decision asked for one,
+  but no `serve.*` knob has a flag (`api_key` had none, nor do `allowed_hosts`
+  or `request_timeout_secs`), so adding one makes this setting the odd one out.
+  The alternatives already work: `--set serve.prefix_cache_per_key=true` and
+  `INFR_SERVE_PREFIX_CACHE_PER_KEY=1`. Options: keep `--set` and the variable
+  (nothing to do), or add a `serve` flag for this one knob.
+- **A key containing a comma, or equal to `none`,** cannot be given through
+  `INFR_API_KEYS` or `--set` (the shared list grammar); the config file takes
+  it.
 
 ### Coverage of the server review
 

@@ -803,9 +803,25 @@ cfg_struct! {
     /// `infr serve` process-level knobs. Per-request sampling is NOT here — it stays on
     /// `RequestCtx`.
     ServeCfg / PartialServeCfg {
-        /// `INFR_API_KEY`: bearer token. An EMPTY value means NO auth — the opposite of the
-        /// `is_ok()` presence grammar. Do not unify them.
-        api_key: Option<String> = None,
+        /// `INFR_API_KEYS`: the bearer tokens the HTTP API accepts, one per client (a "tenant"; see
+        /// `prefix_cache_per_key`). In the environment and `--set` a comma-separated list, in the
+        /// file a list. Unset, empty, or holding only empty entries means NO auth — the opposite of
+        /// the `is_ok()` presence grammar. Do not unify them. An empty entry among others is
+        /// dropped, not a key that matches an empty token.
+        api_keys: Option<Vec<String>> = None,
+        /// `INFR_SERVE_PREFIX_CACHE_PER_KEY`: partition the KV prefix cache per API key, so a
+        /// request reuses only a prefix cached by a request with the same key. OFF by default, the
+        /// cache is shared by every request.
+        ///
+        /// Shared, a request that reuses a prefix is answered faster and reports it in
+        /// `usage.prompt_tokens_details.cached_tokens`, so a client can tell whether another
+        /// client's conversation starts with a prefix it guessed. That is no concern for one user
+        /// or one trust domain; with mutually distrustful clients, give each a key and turn this
+        /// on. The price is cross-client reuse: a system prompt several keys send is prefilled
+        /// once per key, and the slots are shared between keys, so one key's cached prefixes
+        /// compete with every other's. Requires `api_keys`; the server refuses to start with this
+        /// on and no key, since there is nothing to partition by.
+        prefix_cache_per_key: bool = false,
         /// `INFR_MAX_TOKENS_CAP`: must be a positive integer, else the default.
         max_tokens_cap: u32 = 131_072,
         /// `INFR_REQUEST_TIMEOUT_SECS`: per-request wall-clock deadline, in seconds. `0` (the

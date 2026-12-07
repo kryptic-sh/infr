@@ -155,7 +155,7 @@ mod tests {
     #[tokio::test]
     async fn status_needs_the_api_key_when_one_is_set() {
         let mut cfg = Config::default();
-        cfg.serve.api_key = Some("s3cret".into());
+        cfg.serve.api_keys = Some(vec!["s3cret".into()]);
         let state = AppState::headless("hidden-model", Arc::new(cfg));
 
         let (code, v) = get_status(state.clone(), None).await;

@@ -62,6 +62,18 @@ fn pick_continuation(
         .map(|(idx, _, _)| idx)
 }
 
+/// A slot's prefix score as the request of `tenant` may use it: the slot's cached tokens are
+/// visible only to the tenant they were written under (`None` is the one shared, untenanted cache),
+/// so another tenant's slot offers nothing to continue or to seed from. Twin of the pick in
+/// `seam::model::SlotPool`, which applies the same rule.
+pub(crate) fn visible_score(slot_tenant: Option<u32>, tenant: Option<u32>, score: usize) -> usize {
+    if slot_tenant == tenant {
+        score
+    } else {
+        0
+    }
+}
+
 /// One KV slot: its cache (moved OUT while a request holds it, so the generation gets the
 /// `&mut Option<SeamKv>` the runner wants without holding the pool lock), plus the bookkeeping the
 /// prefix-match/LRU policy needs.
@@ -71,6 +83,8 @@ struct Slot {
     busy: bool,
     /// LRU stamp.
     tick: u64,
+    /// The tenant whose request last wrote this slot's cached tokens; see [`visible_score`].
+    tenant: Option<u32>,
 }
 
 /// The N-slot pool. Deliberately a plain `Mutex` + `Condvar` rather than the sequential
@@ -324,6 +338,7 @@ impl ParallelSeam {
                 kv: Some(kv),
                 busy: false,
                 tick: 0,
+                tenant: None,
             });
         }
         slots.insert(
@@ -332,6 +347,7 @@ impl ParallelSeam {
                 kv: Some(slot0),
                 busy: false,
                 tick: 0,
+                tenant: None,
             },
         );
         self.pool.get_mut().expect("fresh pool").slots = slots;
@@ -393,6 +409,13 @@ impl ParallelSeam {
     /// Only FREE slots are considered: a busy slot's KV is checked out and cannot be read or
     /// recycled. So under load the prefix cache degrades gracefully (fewer candidate slots) rather
     /// than corrupting an in-flight sequence.
+    ///
+    /// A request with a tenant ([`RequestCtx::with_tenant`]) sees only the slots written under that
+    /// same tenant: another tenant's cached prefix is neither continued nor used as a seed, so a
+    /// client cannot learn through `cached_tokens` or the time to first token that someone else's
+    /// prompt starts with a prefix it guessed. A slot recycled from another tenant is cleared
+    /// before it is handed out, because the runner reuses whatever prefix the slot it is given
+    /// holds. Without tenants every slot has the same one (`None`) and nothing changes.
     fn checkout(&self, prompt: &[u32], req: &RequestCtx) -> Result<SlotGuard<'_>> {
         /// Seeding shorter prefixes than this isn't worth the copy submit.
         const MIN_SEED: usize = 16;
@@ -406,17 +429,21 @@ impl ParallelSeam {
                 p = self.freed.wait(p).expect("pool poisoned");
                 continue;
             }
-            let score = |s: &Slot| s.kv.as_ref().map_or(0, |k| k.prefix_score(prompt));
+            let tenant = req.tenant();
+            let score = |s: &Slot| {
+                visible_score(
+                    s.tenant,
+                    tenant,
+                    s.kv.as_ref().map_or(0, |k| k.prefix_score(prompt)),
+                )
+            };
             // 1. This conversation continuing: the free slot with the LONGEST reusable prefix among
             //    those the prompt extends (or equals) — not merely the first such slot (which would
             //    re-prefill more suffix). Pure decision, unit-tested via `pick_continuation`.
             let cont = pick_continuation(
                 free.iter().map(|&i| {
-                    let (sc, cached) = p.slots[i]
-                        .kv
-                        .as_ref()
-                        .map_or((0, 0), |k| (k.prefix_score(prompt), k.cached_len()));
-                    (i, sc, cached)
+                    let cached = p.slots[i].kv.as_ref().map_or(0, |k| k.cached_len());
+                    (i, score(&p.slots[i]), cached)
                 }),
                 prompt.len(),
             );
@@ -431,6 +458,15 @@ impl ParallelSeam {
                     })
                     .expect("free is non-empty"),
             };
+            // Before anything is seeded into it or prefilled over it: a slot another tenant filled
+            // gives up its tokens now, so no later step (a failed seed, the runner's own prefix
+            // match) can reuse them for this request.
+            if p.slots[target].tenant != tenant {
+                if let Some(kv) = p.slots[target].kv.as_mut() {
+                    kv.reset();
+                }
+                p.slots[target].tenant = tenant;
+            }
             // Seed the target with the best shared prefix among the other FREE slots (a common
             // system prompt), via a device-side KV copy instead of re-prefilling it.
             if cont.is_none() {
@@ -552,6 +588,7 @@ mod tests {
             kv: None,
             busy: false,
             tick: 0,
+            tenant: None,
         };
         let pool = Mutex::new(Pool {
             slots: vec![slot(), slot(), slot()],

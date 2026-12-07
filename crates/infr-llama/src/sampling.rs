@@ -232,6 +232,9 @@ pub struct RequestCtx {
     /// [`with_decode_feed`](Self::with_decode_feed). `None` = the sampled ids, as every
     /// generation that is not a benchmark feeds.
     decode_feed: Option<Vec<u32>>,
+    /// Whose prefix cache this request may read, set by [`with_tenant`](Self::with_tenant). `None`
+    /// is the one shared cache every request used before tenants existed.
+    tenant: Option<u32>,
     /// Test-only: [`aborted`](Self::aborted) answers true from this poll on, counting from zero.
     /// The prefill loop polls once before each chunk, so a test can cancel between two chunks.
     #[cfg(test)]
@@ -249,6 +252,7 @@ impl RequestCtx {
             gate: None,
             logprobs,
             decode_feed: None,
+            tenant: None,
             #[cfg(test)]
             abort_at_poll: None,
         }
@@ -265,6 +269,7 @@ impl RequestCtx {
             gate: Some(gate),
             logprobs,
             decode_feed: None,
+            tenant: None,
             #[cfg(test)]
             abort_at_poll: None,
         }
@@ -274,6 +279,19 @@ impl RequestCtx {
     pub fn with_cancel(mut self, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
         self.cancel = Some(cancel);
         self
+    }
+
+    /// Confine this request's KV prefix reuse to the cache entries written under `tenant`, and
+    /// file what it leaves behind under it: a slot another tenant (or none) last filled is neither
+    /// continued nor used as a seed, and is cleared before this request writes into it.
+    pub fn with_tenant(mut self, tenant: Option<u32>) -> Self {
+        self.tenant = tenant;
+        self
+    }
+
+    /// The tenant set by [`with_tenant`](Self::with_tenant).
+    pub fn tenant(&self) -> Option<u32> {
+        self.tenant
     }
 
     /// Abort from poll `at` on (see the field); `at = k` lets prefill chunks `0..k` run.

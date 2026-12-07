@@ -508,10 +508,13 @@ On the RX 7900 XTX (RADV), `gpu_seam_tolerance_qwen3` fails one row: run
 same test passed on the RX 9060 XT under AMD's Windows driver on `d57944e4`
 code, so it may be specific to the XTX, or to RADV.
 
-Not yet done: run it with `INFR_TOL_REFCACHE=verify`, to rule out a stale
-reference, and check it on the 9060 XT under RADV. If it fails everywhere,
-bisect it as `synthetic_f32` was. The bound stays as it is: find the cause,
-don't widen the row.
+It is not RADV-wide: on the RX 9060 XT under RADV, at `8478dd8e` (with the KV
+row alignment fix) and `INFR_TOL_REFCACHE=verify`, the same row passes with its
+worst KL 4.118e-5 at the same position 155 (mean 3.57e-6), about half the XTX's
+figure. Still to do, on the XTX once it is free: rerun with `verify` to rule out
+a stale reference, then compare the dispatched prefill kernels and tuning rows
+against the 9060 XT's to find what the XTX does differently. The bound stays as
+it is: find the cause, don't widen the row.
 
 ### B-FIT-RESIDENT-CLAMPS-CTX — a resident placement clamps the context below the request where streaming would hold it (2026-12-07)
 

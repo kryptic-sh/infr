@@ -21,6 +21,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `infr_core::tensor` too, and `infr_vulkan::linear` re-exports both. The CPU
   reference of the tolerance gate decides from these tables, so they sit in a
   crate the reference cache's fingerprint hashes.
+- **Unsupported message content is a `400`, not dropped.**
+  `POST /v1/chat/completions` answers `400 invalid_request_error` with
+  `param: "messages"` for an `image_url`, `input_audio`, `file` or any other
+  non-text content part, and for a `content` that is a number, a boolean or an
+  object; both used to answer `200` with the part dropped or the value pasted
+  into the prompt as JSON text. `null` content, string content and `text` parts
+  are unchanged, and an assistant `refusal` part is read as its text. Malformed
+  parts (a bare string element, a part with no `type`, a text part whose `text`
+  is not a string) and a `refusal` part outside an assistant message are refused
+  too. `infr_server::flatten_content` takes the message's role and returns
+  `Result<String, ParamError>`.
 
 ### Added
 

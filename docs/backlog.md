@@ -16496,28 +16496,6 @@ schema llguidance cannot compile comes back as `GrammarRejected`, a `400`, and
 is compiled on its own large stack, so it is refused rather than crashing the
 process.
 
-### B-SERVE-IMAGE-PARTS-DROPPED — non-text content parts are dropped without a word (2026-12-07)
-
-A decision to revisit, not an oversight: `flatten_content`
-(`crates/infr-server/src/lib.rs`) keeps only `"type": "text"` parts, so
-`image_url` and `input_audio` parts disappear, and any other JSON `content` (a
-number, a bool, an object) is pasted into the prompt as its JSON text. Both are
-pinned on purpose: `flatten_content_array_skips_non_text_parts` pins the drop,
-and `flatten_content_non_string_renders_json_leniently` calls the JSON-text
-fallback deliberate ("decide, don't just re-bless"). The cost: a vision request
-to a text model returns `200` with an answer that ignores the image, or invents
-what it showed. The vision plan (B-IMAGE-INPUT) covers adding image input, not
-this. Verified by reading the function and both tests.
-
-**Owner's decision (2026-12-07):** refuse both. An `image_url` or `input_audio`
-part, and a `content` whose JSON type is not a string or an array of parts (a
-number, a bool, an object; JSON text inside a string is unaffected), answer
-`400 invalid_request_error` with `param: "messages"` and a message saying the
-input is not supported yet. A 4xx, not `501`: OpenAI clients retry `408`, `409`,
-`429` and every 5xx unchanged, and OpenAI itself answers `400` for an image sent
-to a text-only model. Both tests named above change. When `B-IMAGE-INPUT` lands,
-image parts are accepted for the models that take them.
-
 ### B-SERVE-DEADLINE-EXCLUDES-QUEUE — the request deadline starts after the queue wait (2026-12-07)
 
 `run_unary` and `run_streamed` arm the deadline only after a slot is acquired,
@@ -16588,12 +16566,11 @@ flag, and a test that two keys never share a prefix while one key does.
   `generate_dense_backend_bound`, the `SeamKv` record methods, `ChatStream`, the
   grammar `Constraint`, the template's `raise_exception`, the `ServeCfg` docs,
   the README's server section and `docs/config.md`'s `[serve]` block.
-- **Not read:** infr-server's tests, except the two `flatten_content` tests
-  named in B-SERVE-IMAGE-PARTS-DROPPED; the runner's decode loop and cancel poll
-  (taken on trust from their docs and B82's hang-up tests); hyper's disconnect
-  detection; `ChatStream`'s emit internals; `OaiRenderer`; the grammar shape and
-  size checks; the Metal, diffusion and speculative-Metal sessions;
-  `infr.example.toml`'s `[serve]` block.
+- **Not read:** infr-server's tests, except the `flatten_content` tests; the
+  runner's decode loop and cancel poll (taken on trust from their docs and B82's
+  hang-up tests); hyper's disconnect detection; `ChatStream`'s emit internals;
+  `OaiRenderer`; the grammar shape and size checks; the Metal, diffusion and
+  speculative-Metal sessions; `infr.example.toml`'s `[serve]` block.
 - **Gap:** that no device memory is allocated per request is inferred (the
   logits row is per slot, activation pools are dropped per execute); whether the
   logprobs path or a constrained decode allocates device buffers per request was

@@ -212,7 +212,11 @@ Per-request sampling fields: `temperature`, `top_p`, `top_k`, `min_p`, `seed`,
 and `max_tokens` / `max_completion_tokens`. `n` above 1 is not supported and
 answers `400`. So does a conversation the model's chat template refuses with
 `raise_exception` (roles that do not alternate, a system message it forbids): it
-answers `400` naming `messages`, with the template's message.
+answers `400` naming `messages`, with the template's message. A message
+`content` is a string, an array of `text` parts (an assistant turn's `refusal`
+part too) or `null`; an `image_url`, `input_audio` or `file` part, any other
+part type, and a `content` that is a number, a boolean or an object answer `400`
+naming `messages` and saying the input is not supported yet.
 
 A forced `tool_choice` (`"required"` or a named function) that runs out of
 `max_tokens` or context mid-call answers `200` with `finish_reason: "length"`

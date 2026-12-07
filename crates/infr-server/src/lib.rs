@@ -2098,7 +2098,10 @@ async fn chat_completions_handler(
     };
     // Cap an absurd explicit budget so one request can't pin a slot forever. Unset stays unset.
     params.max_tokens = clamp_max_tokens(params.max_tokens, max_tokens_cap(&state.cfg));
-    let messages: Vec<ChatMessage> = req.messages.iter().map(dto_to_engine).collect();
+    let messages: Vec<ChatMessage> = match req.messages.iter().map(dto_to_engine).collect() {
+        Ok(m) => m,
+        Err(e) => return param_error(Some(e.param), e.message),
+    };
     // Pass the request's `tools` array THROUGH as a Value (moved into the blocking task) — no
     // Value→string→Value round-trip (audit finding 6).
     let tools: Option<serde_json::Value> = req.tools.clone();
@@ -3277,34 +3280,65 @@ fn unix_ts() -> i64 {
 
 /// Flatten a DTO `content` field (string OR content-part array) to a plain `String`.
 ///
-/// Mirrors the Python shim's `normalize_messages`: only `"text"` parts are kept.
-pub fn flatten_content(v: &Option<serde_json::Value>) -> String {
+/// Anything this server cannot put in the prompt is a [`ParamError`] on `messages` (a `400`), never
+/// a silent drop or a JSON rendering: a `content` that is not a string, an array of parts or null,
+/// and a part that is not text. Text-only models cannot read an `image_url`, `input_audio` or
+/// `file` part, and answering as if the part were absent invents or ignores what it showed.
+///
+/// `null` (or no `content`) is empty text: an assistant turn that only carries `tool_calls` has
+/// it. A `refusal` part (an assistant turn replayed from a refused reply) contributes its refusal
+/// text, which is what that turn said; OpenAI defines it for assistant messages only, so any other
+/// `role` is refused it like any other non-text part.
+pub fn flatten_content(role: &str, v: &Option<serde_json::Value>) -> Result<String, ParamError> {
+    let unsupported = |what: String| ParamError {
+        param: "messages",
+        message: format!("{what} is not supported yet"),
+    };
     match v {
-        None | Some(serde_json::Value::Null) => String::new(),
-        Some(serde_json::Value::String(s)) => s.clone(),
-        Some(serde_json::Value::Array(parts)) => parts
-            .iter()
-            .filter_map(|p| {
-                if p.get("type")?.as_str()? == "text" {
-                    p.get("text")?.as_str().map(str::to_owned)
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(""),
-        Some(other) => other.to_string(),
+        None | Some(serde_json::Value::Null) => Ok(String::new()),
+        Some(serde_json::Value::String(s)) => Ok(s.clone()),
+        Some(serde_json::Value::Array(parts)) => {
+            let mut out = String::new();
+            for part in parts {
+                let kind = part
+                    .get("type")
+                    .and_then(|t| t.as_str())
+                    .ok_or_else(|| unsupported("a content part without a string `type`".into()))?;
+                let field = match kind {
+                    "text" => "text",
+                    "refusal" if role == "assistant" => "refusal",
+                    other => return Err(unsupported(format!("a `{other}` content part"))),
+                };
+                let text = part.get(field).and_then(|t| t.as_str()).ok_or_else(|| {
+                    unsupported(format!(
+                        "a `{kind}` content part without a string `{field}`"
+                    ))
+                })?;
+                out.push_str(text);
+            }
+            Ok(out)
+        }
+        Some(other) => {
+            let kind = match other {
+                serde_json::Value::Bool(_) => "boolean",
+                serde_json::Value::Number(_) => "number",
+                _ => "object",
+            };
+            Err(unsupported(format!(
+                "message content of JSON type {kind} (a string or an array of parts)"
+            )))
+        }
     }
 }
 
-fn dto_to_engine(dto: &ChatMessageDto) -> ChatMessage {
-    ChatMessage {
+fn dto_to_engine(dto: &ChatMessageDto) -> Result<ChatMessage, ParamError> {
+    Ok(ChatMessage {
         role: dto.role.clone(),
-        content: flatten_content(&dto.content),
+        content: flatten_content(&dto.role, &dto.content)?,
         tool_calls: dto.tool_calls.as_ref().and_then(parse_oai_tool_calls),
         tool_call_id: dto.tool_call_id.clone(),
         name: dto.name.clone(),
-    }
+    })
 }
 
 /// Convert an inbound OpenAI `tool_calls` array (`[{function:{name, arguments}}]`, where `arguments`
@@ -3577,7 +3611,10 @@ mod tests {
         let raw = r#"{"model":"m","messages":[{"role":"user","content":"hello"}]}"#;
         let req: ChatRequest = serde_json::from_str(raw).unwrap();
         assert_eq!(req.messages[0].role, "user");
-        assert_eq!(flatten_content(&req.messages[0].content), "hello");
+        assert_eq!(
+            flatten_content(&req.messages[0].role, &req.messages[0].content).unwrap(),
+            "hello"
+        );
         assert!(!req.stream);
         assert!(req.tools.is_none());
         assert!(req.max_tokens.is_none());
@@ -3591,14 +3628,15 @@ mod tests {
                 "role": "user",
                 "content": [
                     {"type":"text","text":"hello"},
-                    {"type":"image_url","image_url":{"url":"data:..."}},
                     {"type":"text","text":" world"}
                 ]
             }]
         }"#;
         let req: ChatRequest = serde_json::from_str(raw).unwrap();
-        // Only text parts are concatenated; image_url is discarded.
-        assert_eq!(flatten_content(&req.messages[0].content), "hello world");
+        assert_eq!(
+            flatten_content(&req.messages[0].role, &req.messages[0].content).unwrap(),
+            "hello world"
+        );
     }
 
     #[test]
@@ -3646,7 +3684,7 @@ mod tests {
             {"id":"a1B2c3D4e","type":"function",
              "function":{"name":"bash","arguments":"{\"cmd\":\"ls\"}"}},
             {"type":"function","function":{"name":"noid","arguments":"{}"}}]}"#;
-        let msg = dto_to_engine(&serde_json::from_str::<ChatMessageDto>(raw).unwrap());
+        let msg = dto_to_engine(&serde_json::from_str::<ChatMessageDto>(raw).unwrap()).unwrap();
         let calls = msg.tool_calls.expect("two calls parse");
         assert_eq!(calls[0].id.as_deref(), Some("a1B2c3D4e"));
         assert_eq!(calls[0].arguments, serde_json::json!({"cmd": "ls"}));
@@ -3669,7 +3707,8 @@ mod tests {
                 r#"{{"role":"assistant","content":null,"tool_calls":[
                 {{"type":"function","function":{{"name":"f","arguments":{arguments}}}}}]}}"#
             );
-            let msg = dto_to_engine(&serde_json::from_str::<ChatMessageDto>(&raw).unwrap());
+            let msg =
+                dto_to_engine(&serde_json::from_str::<ChatMessageDto>(&raw).unwrap()).unwrap();
             let a = &msg.tool_calls.expect("one call")[0].arguments;
             let got = [&a["a"], &a["b"], &a["c"][0]].map(|v| v.as_f64().unwrap());
             let want = floats.map(|f| f.parse::<f64>().unwrap());
@@ -4372,59 +4411,115 @@ mod tests {
     #[test]
     fn flatten_content_string_value() {
         let v = Some(serde_json::Value::String("hello world".into()));
-        assert_eq!(flatten_content(&v), "hello world");
+        assert_eq!(flatten_content("user", &v).unwrap(), "hello world");
     }
 
     #[test]
-    fn flatten_content_array_skips_non_text_parts() {
+    fn flatten_content_array_joins_text_and_refusal_parts() {
         let v = Some(serde_json::json!([
-            {"type": "text",      "text": "hello"},
-            {"type": "image_url", "image_url": {"url": "http://x"}},
-            {"type": "text",      "text": " world"}
+            {"type": "text",    "text": "hello"},
+            {"type": "refusal", "refusal": " world"}
         ]));
-        assert_eq!(flatten_content(&v), "hello world");
+        assert_eq!(flatten_content("assistant", &v).unwrap(), "hello world");
+        // `refusal` is an assistant-only part.
+        let e = flatten_content("user", &v).unwrap_err();
+        assert_eq!(e.param, "messages");
+        assert!(e.message.contains("refusal"), "{}", e.message);
+    }
+
+    #[test]
+    fn flatten_content_refuses_a_part_that_is_not_text() {
+        for kind in ["image_url", "input_audio", "file", "video"] {
+            let v = Some(serde_json::json!([
+                {"type": "text", "text": "hello"},
+                {"type": kind, kind: {}}
+            ]));
+            let e = flatten_content("user", &v).unwrap_err();
+            assert_eq!(e.param, "messages");
+            assert!(e.message.contains(kind), "{}", e.message);
+            assert!(e.message.contains("not supported yet"), "{}", e.message);
+        }
+        for bad in [
+            serde_json::json!(["bare string"]),
+            serde_json::json!([{"text": "no type"}]),
+            serde_json::json!([{"type": "text"}]),
+            serde_json::json!([{"type": "text", "text": 1}]),
+        ] {
+            assert_eq!(
+                flatten_content("user", &Some(bad)).unwrap_err().param,
+                "messages"
+            );
+        }
     }
 
     #[test]
     fn flatten_content_none_gives_empty_string() {
-        assert_eq!(flatten_content(&None), "");
+        assert_eq!(flatten_content("user", &None).unwrap(), "");
     }
 
     #[test]
     fn flatten_content_null_json_gives_empty_string() {
         // An assistant tool-call message legally has `content: null` — it must flatten to "" (not the
         // literal "null", which would inject a stray word into the prompt).
-        assert_eq!(flatten_content(&Some(serde_json::Value::Null)), "");
+        assert_eq!(
+            flatten_content("user", &Some(serde_json::Value::Null)).unwrap(),
+            ""
+        );
     }
 
-    /// CHARACTERIZATION TEST — pins current behaviour, does not ask for a change.
-    ///
-    /// OpenAI's schema says `content` is a string or an array of content parts. A number, a
-    /// bool or an object is a client bug. `flatten_content`'s fallback arm renders such a value
-    /// with `Value::to_string()` (its JSON form) and feeds that to the prompt rather than
-    /// erroring or dropping it. That leniency is DELIBERATE: a chat request that is merely
-    /// sloppily typed still produces a sensible completion instead of a 400, and the rendered
-    /// form is at least visible to the user in the echoed prompt rather than silently vanishing.
-    ///
-    /// It is pinned here because nothing else pins it: the arm is a one-liner a future refactor
-    /// could plausibly "tidy" into `String::new()` or a rejection, silently changing what every
-    /// such request produces. If this test fails, the change was intentional or it was not —
-    /// decide, don't just re-bless.
-    ///
-    /// Note the exact rendering: `Value::to_string` is compact JSON, so a string INSIDE an
-    /// object keeps its quotes, and `null` never reaches this arm (it is handled above).
+    /// OpenAI's `content` is a string, an array of parts or null. Any other JSON type is refused
+    /// naming its type, never pasted into the prompt as JSON text; JSON text inside a string is
+    /// ordinary content.
     #[test]
-    fn flatten_content_non_string_renders_json_leniently() {
+    fn flatten_content_refuses_a_content_that_is_not_string_array_or_null() {
         use serde_json::json;
-        assert_eq!(flatten_content(&Some(json!(42))), "42");
-        assert_eq!(flatten_content(&Some(json!(-1.5))), "-1.5");
-        assert_eq!(flatten_content(&Some(json!(true))), "true");
-        assert_eq!(flatten_content(&Some(json!(false))), "false");
-        assert_eq!(flatten_content(&Some(json!({"a": 1}))), r#"{"a":1}"#);
+        for (v, kind) in [
+            (json!(42), "number"),
+            (json!(-1.5), "number"),
+            (json!(true), "boolean"),
+            (json!(false), "boolean"),
+            (json!({"a": 1}), "object"),
+        ] {
+            let e = flatten_content("user", &Some(v)).unwrap_err();
+            assert_eq!(e.param, "messages");
+            assert!(e.message.contains(kind), "{}", e.message);
+            assert!(e.message.contains("not supported yet"), "{}", e.message);
+        }
         assert_eq!(
-            flatten_content(&Some(json!({"a": "b", "c": [1, 2]}))),
-            r#"{"a":"b","c":[1,2]}"#
+            flatten_content("user", &Some(json!(r#"{"a":1}"#))).unwrap(),
+            r#"{"a":1}"#
         );
+    }
+
+    /// Over HTTP, on both the unary and the streaming path: an image part and a numeric content
+    /// are a `400` naming `messages`, before any generator work; a replayed assistant turn with
+    /// `content: null` and `tool_calls` still gets its reply.
+    #[tokio::test]
+    async fn unsupported_message_content_is_a_400_naming_messages() {
+        let gen: Arc<dyn ChatGenerator> = Arc::new(VocabCountingGen(Arc::new(AtomicU64::new(0))));
+        let image = r#"[{"type":"text","text":"what is this"},
+            {"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}]"#;
+        for content in [image, "42", "true", r#"{"a":1}"#] {
+            for stream in ["false", "true"] {
+                let body = format!(
+                    r#"{{"model":"m","stream":{stream},"messages":[{{"role":"user","content":{content}}}]}}"#
+                );
+                let resp = post_chat(router_for(gen.clone()), &body).await;
+                assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{body}");
+                let v = body_json(resp).await;
+                assert_eq!(v["error"]["param"], "messages", "{body}");
+                assert_eq!(v["error"]["type"], "invalid_request_error", "{body}");
+                let msg = v["error"]["message"].as_str().unwrap();
+                assert!(msg.contains("not supported yet"), "{msg}");
+            }
+        }
+        let body = r#"{"model":"m","messages":[
+            {"role":"user","content":"list"},
+            {"role":"assistant","content":null,"tool_calls":[
+                {"id":"a1","type":"function","function":{"name":"ls","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"a1","content":"x"}]}"#;
+        let resp = post_chat(router_for(gen), body).await;
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 
     // --- make_id uniqueness (audit finding 4) ------------------------------

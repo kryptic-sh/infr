@@ -1879,6 +1879,10 @@ rows enable it:
 
 - `radv-rdna4-flash-sg-rows`: AMD RDNA4 under RADV (RX 9060 XT Mesa 25.3.5,
   +44.5% on 1.7B and +46.0% on 8B `pp512@d32768` over `attn_flash_warp_bm32`).
+  Re-measured on Mesa 26.3.1 on 2026-12-07 and it holds: +77.2% on 1.7B (1860.76
+  → 3297.83 t/s) and +61.7% on 8B (616.74 → 997.13) at `pp512@d32768`
+  (`perf/devices/rx9060xt-radv.md`, "Three RDNA4 RADV tuning rows re-measured on
+  Mesa 26.3.1").
 - `amd-proprietary-rdna3-flash-sg-rows`: discrete AMD RDNA3 under AMD Windows
   driver 2.0.353 (RX 7900 XTX, 3-round ABBAAB vs `attn_flash_own_bm32`: +16.5% /
   +18.1% on 1.7B pp512@d16384/d32768, +10.0% / +8.3% on 8B pp512@d16384/d32768,
@@ -4098,6 +4102,18 @@ moved (CHANGELOG), is measured in `perf/devices/rx9060xt-radv.md`; the read of
 llama.cpp's `flash_attn_cm1_flip` in the same doc lists the larger candidates (Q
 and O in registers, no workgroup barriers in the key loop).
 
+**Rows re-measured on Mesa 26.3.1 (2026-12-07)**
+(`perf/devices/rx9060xt-radv.md`, "Three RDNA4 RADV tuning rows re-measured on
+Mesa 26.3.1"; `main` at `7fca4085`, under `agent-lock perf`). All three RDNA4
+RADV rows hold: `radv-rdna4-flash-bm32` puts the 32-row tile ahead by 5.4% at
+d8192 (4373.74 → 4609.31 t/s) and 7.5% at d32768 (1730.69 → 1860.76), Qwen3-1.7B
+pp512 with `attn_flash.sg_rows` off in both arms; `radv-rdna4-flash-sg-rows` is
++41.6% and +77.2% on Qwen3-1.7B at d8192 and d32768, +28.7% and +61.7% on
+Qwen3-8B; and `radv-rdna4-q4k-decode-float` keeps float Q4_K decode 1.2% to 2.3%
+ahead of int8 (tg256, Qwen3-1.7B and Llama-3.2-1B at d0 and d4096). The 40%
+per-dispatch gap above was measured on Mesa 25.3.5 and has not been compared
+again on 26.3.1.
+
 ### B-TOL-FLASH-SPLITK — no tolerance-gate run reaches the split-K flash prefill (2026-11-30)
 
 **Kind:** coverage gap, found by reading; the one-split half is not confirmed by
@@ -4395,25 +4411,27 @@ not attention).
    runs even at 1024-row chunks (81.8% of pp512 at d32768 there), reusing each
    K/V tile over half as many rows. A 64-row tile that fits 32 KiB, or a
    different staging split, was the candidate; compare with RADV's limit on the
-   same card first. **Declined 2026-11-30:** on the RX 9060 XT under RADV, which
-   allows both tiles, the 64-row tile was about 10% slower than the 32-row one
-   in the flash kernel at d8192 and d32768 (Qwen3-1.7B pp512,
+   same card first. **Declined 2026-11-30:** on the RX 9060 XT under RADV (Mesa
+   25.3.5), which allows both tiles, the 64-row tile was about 10% slower than
+   the 32-row one in the flash kernel at d8192 and d32768 (Qwen3-1.7B pp512,
    `attn_flash.force_bm32` against the default, 3 alternated pairs,
    linux-9060xt-infr). So a 64-row tile in 32 KiB (output kept in the coopmat
    accumulators, about 25 KB, bit-identical by design) was not built. The row
    `radv-rdna4-flash-bm32` now makes the 32-row tile RADV's default on RDNA4
-   (CHANGELOG). Not measured: the test-only `attn_flash_reg` BR64 build against
-   bm32. **Measured 2026-11-30** on the RX 7900 XTX under that driver
-   (Qwen3-1.7B Q4_K_M, `infr bench -p 512 -n 0 -d D -r 2`, `INFR_PROF_OPS=1`,
-   f16 and Q8_0 KV alternated twice under `agent-lock perf`); its share of
-   device time and pp512 at both depths are in
-   `perf/devices/rx7900xtx-amdwin.md`. So on this card the 32-row flash tile is
-   the long-context prefill cost, and the lever this list ranks first in effect.
-   **Taken 2026-12-04 on the RX 7900 XTX:** plan 27's accumulator-O build
-   (`attn_flash_own_bm32`, 18,816 B of shared against the 32-row
-   `attn_flash_warp_bm32`'s 31,104) is on there through the row
-   `amd-proprietary-rdna3-flash-row-own`: 18.4 → 12.9 ms a flash dispatch and
-   Qwen3-1.7B pp512 at d32768 926.5 → 1288.8 t/s
+   (CHANGELOG); re-measured on Mesa 26.3.1 on 2026-12-07, the 64-row tile was
+   5.1% and 7.0% slower in pp512 at d8192 and d32768 (4373.74 and 1730.69 t/s
+   against 4609.31 and 1860.76; `perf/devices/rx9060xt-radv.md`). Not measured:
+   the test-only `attn_flash_reg` BR64 build against bm32. **Measured
+   2026-11-30** on the RX 7900 XTX under the AMD Windows driver (Qwen3-1.7B
+   Q4_K_M, `infr bench -p 512 -n 0 -d D -r 2`, `INFR_PROF_OPS=1`, f16 and Q8_0
+   KV alternated twice under `agent-lock perf`); its share of device time and
+   pp512 at both depths are in `perf/devices/rx7900xtx-amdwin.md`. So on this
+   card the 32-row flash tile is the long-context prefill cost, and the lever
+   this list ranks first in effect. **Taken 2026-12-04 on the RX 7900 XTX:**
+   plan 27's accumulator-O build (`attn_flash_own_bm32`, 18,816 B of shared
+   against the 32-row `attn_flash_warp_bm32`'s 31,104) is on there through the
+   row `amd-proprietary-rdna3-flash-row-own`: 18.4 → 12.9 ms a flash dispatch
+   and Qwen3-1.7B pp512 at d32768 926.5 → 1288.8 t/s
    (`perf/vulkan-long-context.md`). The RX 9060 XT under this driver is
    unmeasured.
 4. **The coopmat `nonfa` tier materializes the whole score matrix per chunk

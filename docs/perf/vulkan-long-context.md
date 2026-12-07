@@ -51,7 +51,8 @@ The decode half — grouped decode attention and the cache-aware ladder — is
     with the range across rounds.
   - Nothing else ran on the machine; runs were serialized by hand, with no
     `agent-lock` on this box. Clocks and temperatures were not recorded; the
-    card reaches its 91 °C limit at d32768 (`radv-rdna4-flash-bm32`'s source).
+    card reached its 91 °C limit at d32768 on Mesa 25.3.5 (the measurement
+    behind `radv-rdna4-flash-bm32`, `CHANGELOG.md` 0.4.0).
 
 ## RX 9060 XT
 
@@ -186,7 +187,10 @@ and B-LONG-CONTEXT-AUDIT):
      d0 forward (82 ms), an estimate.
    - The 32-row tile is a measured choice, not a fallback: the
      `radv-rdna4-flash-bm32` tuning row took it as 6.5 to 10% faster than the
-     64-row tile at depth (B-RADV-RDNA4-FLASH).
+     64-row tile at depth (B-RADV-RDNA4-FLASH), on Mesa 25.3.5. Re-measured on
+     Mesa 26.3.1 (2026-12-07) it held: pp512 4373.74 → 4609.31 t/s at d8192
+     (+5.4%) and 1730.69 → 1860.76 at d32768 (+7.5%)
+     ([`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md)).
    - So the lever is not the tile choice. It is inside the kernel or in how RADV
      compiles it: the same source takes about 40% longer per dispatch under RADV
      than under the AMD Windows driver (B-RADV-RDNA4-FLASH, whose first step is
@@ -306,7 +310,11 @@ least `kv_per_split` 2048 each) and 8 at d32768 (`max_splits`).
   fastest at both depths (at d8192 the default and `splits=4` are the same
   setting, so their 1% apart is the run-to-run spread).
 - The 64-row tile is 7 to 8% slower at d8192 and 7% at d32768, as the
-  `radv-rdna4-flash-bm32` row found.
+  `radv-rdna4-flash-bm32` row found on Mesa 25.3.5. The row's re-measure on Mesa
+  26.3.1 (2026-12-07, pp512 at `-r 2`, 3 alternated pairs, `attn_flash.sg_rows`
+  off in both arms) put the 32-row tile 5.4% ahead at d8192 (4373.74 → 4609.31
+  t/s) and 7.5% at d32768 (1730.69 → 1860.76); the per-run figures are in
+  [`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md).
 - So neither knob is the lever: the time is inside the kernel.
 
 ### What RADV makes of it
@@ -577,7 +585,12 @@ bit-identical to `attn_flash_warp`, `attn_flash_warp_bm32` and `attn_flash_own`
 (`attn_flash_sg_matches_warp_bitwise`). The row `radv-rdna4-flash-sg-rows` turns
 it on for AMD RDNA4 under RADV (RX 9060 XT, Mesa 25.3.5, `attn_flash_warp_bm32`
 → `attn_flash_sg`: Qwen3-1.7B Q4_K_M pp512 1531.9 → 2214.3 t/s at d32768,
-+44.5%; Qwen3-8B Q4_K_M pp512 530.8 → 775.3 t/s at d32768, +46.0%).
++44.5%; Qwen3-8B Q4_K_M pp512 530.8 → 775.3 t/s at d32768, +46.0%). Re-measured
+on Mesa 26.3.1 (2026-12-07, three alternated rounds of `-r 3`) the row held, by
+more at depth: Qwen3-1.7B 1860.76 → 3297.83 t/s at d32768 (+77.2%), Qwen3-8B
+616.74 → 997.13 (+61.7%); the per-run figures, the d0 and d8192 cells and the
+unexplained fast first run at Qwen3-1.7B d0 are in
+[`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md).
 
 On the RX 7900 XTX under AMD Windows driver 2.0.353 (`AMD_PROPRIETARY`,
 0x800161), A/B of `INFR_TUNE=attn_flash.sg_rows=false|true`

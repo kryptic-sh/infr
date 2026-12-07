@@ -27,6 +27,96 @@ Nothing yet; see the summary table.
 
 ## Dated sweeps and A/Bs
 
+### Three RDNA4 RADV tuning rows re-measured on Mesa 26.3.1 (2026-12-07)
+
+The rows `radv-rdna4-flash-sg-rows`, `radv-rdna4-flash-bm32` and
+`radv-rdna4-q4k-decode-float` were measured on Mesa 25.3.5; after the driver
+update each was A/B'd again. All three hold: no parameter, default or match
+changed, and the rows' `source` now cites this run.
+
+Setup, all three: release build of `main` at `7fca4085` (built from a checkout
+with no `crates/` diff), Vulkan0, Mesa RADV 26.3.1, kernel 7.3.7-arch1-1, under
+`agent-lock perf`, 2026-12-07 10:15 to 11:10 (+08:00). Models
+`unsloth/Qwen3-1.7B-GGUF`, `unsloth/Qwen3-8B-GGUF` and
+`unsloth/Llama-3.2-1B-Instruct-GGUF`, all `Q4_K_M`. Each arm is set by
+`INFR_TUNE`, on the default `llama-bench` workload:
+
+```sh
+INFR_TUNE=<arm> infr --config <empty file> bench <model> <cell> --dev Vulkan0 --json
+```
+
+Before every run the script waited until the 1-minute load read below 1.0, VRAM
+in use below 1 GiB and the junction below 50 °C. Each figure below is one run's
+mean over its reps (`avg_ts`), in run order; a cell's mean is over its runs.
+
+**`attn_flash.sg_rows`** (`radv-rdna4-flash-sg-rows`, `false` =
+`attn_flash_warp_bm32`, `true` = `attn_flash_sg`). `-p 512 -n 0 -d D -r 3`,
+three rounds ordered false,true / true,false / false,true. Load 0.07 to 0.98 and
+junction 47 to 49 °C at the starts; 49 to 89 °C at the ends (82 to 89 °C after
+the d32768 runs).
+
+| Model      | Depth | `false` t/s, per run        | mean    | `true` t/s, per run         | mean    | true/false |
+| ---------- | ----- | --------------------------- | ------- | --------------------------- | ------- | ---------- |
+| Qwen3-1.7B | 0     | 8415.36 / 7219.53 / 7204.54 | 7613.14 | 7402.54 / 7383.45 / 7379.17 | 7388.39 | −3.0%      |
+| Qwen3-1.7B | 8192  | 4622.09 / 4611.99 / 4607.96 | 4614.01 | 6538.99 / 6530.11 / 6533.61 | 6534.24 | +41.6%     |
+| Qwen3-1.7B | 32768 | 1861.81 / 1860.45 / 1860.02 | 1860.76 | 3297.12 / 3297.26 / 3299.10 | 3297.83 | +77.2%     |
+| Qwen3-8B   | 0     | 1997.31 / 1996.28 / 1999.14 | 1997.58 | 2025.03 / 2022.51 / 2023.87 | 2023.80 | +1.3%      |
+| Qwen3-8B   | 8192  | 1244.11 / 1243.80 / 1244.00 | 1243.97 | 1601.89 / 1601.93 / 1599.77 | 1601.20 | +28.7%     |
+| Qwen3-8B   | 32768 | 616.70 / 616.78 / 616.75    | 616.74  | 997.36 / 997.36 / 996.67    | 997.13  | +61.7%     |
+
+The Qwen3-1.7B d0 cell's first `false` run, the session's first run, is
+unexplained: it ran faster than every later run of the cell (even its slowest
+rep, 8044.90, beats them), its reps rising within the run (8044.90, 8439.73,
+8761.46). sclk read after each of that cell's six runs was 1201 to 1418 MHz, and
+the 1-minute load read 0.98 at each of their starts. Without that run `false`
+averages 7212.035 (7219.53, 7204.54) and true/false is +2.4%. The row's case
+rests on depth, where every round agrees. At Qwen3-8B d32768 the JSON's
+`submit_cap` reads 121 on the `false` runs and 191 on the `true` runs (0 on
+every other run of the session).
+
+**`attn_flash.force_bm32`** (`radv-rdna4-flash-bm32`, `false` = the 64-row
+`attn_flash_warp`, `true` = `attn_flash_warp_bm32`). Qwen3-1.7B,
+`-p 512 -n 0 -d D -r 2`, three alternated pairs (false,true / true,false /
+false,true). Both arms set `attn_flash.sg_rows=false`: with it on, this card's
+default through the row above, the hd-128 f16 prefill takes `attn_flash_sg`
+whatever tile is picked, and the tile `force_bm32` chooses is never dispatched.
+Load 0.06 to 0.25 and junction 49 °C at every start; 73 °C at the end of the
+d8192 runs, 86 to 88 °C at d32768.
+
+| Depth | `false` t/s, per run        | mean    | `true` t/s, per run         | mean    | true/false |
+| ----- | --------------------------- | ------- | --------------------------- | ------- | ---------- |
+| 8192  | 4370.14 / 4377.89 / 4373.18 | 4373.74 | 4612.73 / 4604.92 / 4610.29 | 4609.31 | +5.4%      |
+| 32768 | 1732.61 / 1729.62 / 1729.83 | 1730.69 | 1861.35 / 1860.68 / 1860.24 | 1860.76 | +7.5%      |
+
+The `true` arm is the configuration the `sg_rows` A/B's `false` arm ran, and the
+two agree (4609.31 against 4614.01 at d8192, 1860.76 against 1860.76 at d32768).
+
+**`mmv_mw.decode_int8@q4_k`** (`radv-rdna4-q4k-decode-float`, `true` = int8 Q4_K
+decode, `false` = float). `-p 0 -n 256 -d D -r 3`, order A B B A A B B A with A
+= `true`. Load 0.05 to 0.58 and junction 49 to 50 °C at the starts; 61 to 72 °C
+at the ends. sclk was read after each run, and 10 of the 32 readings are idle (0
+to 36 MHz), so they do not compare the arms' clocks.
+
+| Model        | Depth | `true` (int8) t/s, per run        | mean   | `false` (float) t/s, per run      | mean   | false/true |
+| ------------ | ----- | --------------------------------- | ------ | --------------------------------- | ------ | ---------- |
+| Qwen3-1.7B   | 0     | 219.93 / 222.35 / 222.43 / 222.39 | 221.78 | 226.06 / 227.33 / 227.37 / 226.44 | 226.80 | +2.3%      |
+| Qwen3-1.7B   | 4096  | 167.84 / 168.10 / 167.81 / 168.12 | 167.97 | 170.46 / 169.66 / 170.96 / 170.96 | 170.51 | +1.5%      |
+| Llama-3.2-1B | 0     | 286.96 / 286.99 / 288.90 / 287.67 | 287.63 | 294.64 / 292.98 / 292.31 / 289.56 | 292.37 | +1.6%      |
+| Llama-3.2-1B | 4096  | 202.35 / 202.56 / 202.20 / 202.39 | 202.38 | 205.34 / 203.57 / 205.47 / 204.99 | 204.84 | +1.2%      |
+
+In every cell the slowest float run is faster than the fastest int8 run. The
+margin is smaller than the row's first measurement (+2.4% to +5.0%, Mesa 25.3.5,
+`main` at `5ac0d13f`), where both arms were slower; that comparison crosses both
+the driver and the build (`5ac0d13f` against `7fca4085`), so the difference
+cannot be put down to the driver alone.
+
+No run here was profiled, so the kernels each arm took are inferred from the
+setting, not confirmed. The Mesa 25.3.5 measurements are in `CHANGELOG.md`
+(`radv-rdna4-flash-bm32` under 0.4.0, the other two under 0.5.0) and, for the
+flash rows, [`../vulkan-long-context.md`](../vulkan-long-context.md). Raw
+record: `~/infr-logs/remeasure/rows-results.txt` on this box, from
+`~/infr-logs/remeasure/rows.sh`.
+
 ### Flash score-scale input on Bonsai-1.7B Q1_0 (2026-12-07)
 
 A = `8915c110`, B = `47a42c3b` ("perf(vulkan)!: give flash prefill a score-scale

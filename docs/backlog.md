@@ -26,20 +26,6 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
-### B-PRINT-GUARD-HARNESS-CATEGORY — the print guard's doc has no category for test-harness lines (2026-12-08)
-
-`crates/infr-core/tests/no_bare_print.rs` documents four sanctioned categories
-of bare print, the fourth being profiling reports, and lets `// print-ok:`
-markers count only in `OUTPUT_CRATES` and `REPORT_FILES`. Three `REPORT_FILES`
-entries are test-harness diagnostics rather than reports:
-`infr-testkit/src/lib.rs`, `infr-testkit/src/settle.rs` and (since the
-synthetic-GGUF move) `infr-testkit/src/gguf.rs`. Each has its own comment in the
-list, but the module doc never names the category, so a reader of the doc cannot
-tell they are allowed. Fix: name test-harness diagnostics as a fifth category in
-the module doc (code only `#[test]`s reach, where no `tracing` subscriber runs),
-or split them into their own list. Raised in review, not fixed there because it
-predates that change.
-
 ### B-BENCH-BANNER-KV-TYPE — `infr bench` reports `kv f16` for an explicit Q8 KV (2026-12-07)
 
 `placement_note` in `crates/infr-cli/src/main.rs` prints `kv q8_0` only when

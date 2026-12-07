@@ -4,7 +4,7 @@
 //! directly, and a bare print carries no level, no fields and no filter, so `RUST_LOG` cannot
 //! turn it up or down and `infr serve`'s request log has nothing to interleave it with.
 //!
-//! Four categories are sanctioned, and this test knows all four:
+//! Five categories are sanctioned, and this test knows all five:
 //!
 //! 1. **In-crate `#[cfg(test)]` modules.** Each file is cut at its FIRST `#[cfg(test)]` and only
 //!    the half above it is scanned — that is test output, and `cargo test` captures it.
@@ -15,10 +15,14 @@
 //! 4. **Profiling REPORTS**, same marker, but only in [`REPORT_FILES`]: column-aligned tables the
 //!    user asked for by setting `INFR_PROFILE`/`INFR_PROF_OPS`, which a per-line `tracing` prefix
 //!    would destroy, and which partly run from a C `atexit` hook where no subscriber is left.
+//! 5. **Test-harness diagnostics**, same marker, but only in [`HARNESS_FILES`]: code only a
+//!    `#[test]` reaches, where no `tracing` subscriber is installed, so a `tracing` line would
+//!    never show.
 //!
 //! The marker is deliberately per-SITE. A library crate cannot exempt itself with it: outside
-//! [`REPORT_FILES`] and [`OUTPUT_CRATES`] the marker is ignored and the print still fails the
-//! test. Adding a file to either list is a visible edit to this test, which is the point.
+//! [`REPORT_FILES`], [`HARNESS_FILES`] and [`OUTPUT_CRATES`] the marker is ignored and the print
+//! still fails the test. Adding a file to any list is a visible edit to this test, which is the
+//! point.
 
 use std::path::{Path, PathBuf};
 
@@ -36,6 +40,11 @@ const REPORT_FILES: &[&str] = &[
     // infr-metal's `prof.stages` table and its pipeline-cache summary line.
     "infr-metal/src/profile.rs",
     "infr-metal/src/shaders.rs",
+];
+
+/// Test-harness files allowed to carry `// print-ok:` markers: code only a `#[test]` reaches, where
+/// no `tracing` subscriber is installed. Exact paths, crate-relative — never a whole crate.
+const HARNESS_FILES: &[&str] = &[
     // The shared TEST harness: every caller of `SweepReport::assert_ok` is a `#[test]`.
     "infr-testkit/src/lib.rs",
     // Its settle, whose every caller is a GPU `#[test]`: the line names the figure it waited on.
@@ -88,7 +97,7 @@ fn no_bare_print_outside_the_sanctioned_categories() {
          through `tracing` (`warn!` for a degradation, `info!` for lifecycle, `debug!`/`trace!` \
          for anything per-layer or per-token), or — if it is genuinely program OUTPUT — mark the \
          site with a `// {MARKER} <reason>` comment on the line above. See this test's module doc \
-         for the four sanctioned categories:\n{}",
+         for the five sanctioned categories:\n{}",
         offenders.join("\n")
     );
 }
@@ -130,8 +139,10 @@ fn scan_file(
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/");
-    // Category 3/4: whether a `// print-ok:` marker is honoured HERE at all.
-    let marker_honoured = OUTPUT_CRATES.contains(&crate_name) || REPORT_FILES.contains(&&*rel);
+    // Category 3/4/5: whether a `// print-ok:` marker is honoured HERE at all.
+    let marker_honoured = OUTPUT_CRATES.contains(&crate_name)
+        || REPORT_FILES.contains(&&*rel)
+        || HARNESS_FILES.contains(&&*rel);
 
     let lines: Vec<&str> = text.lines().collect();
     // Category 1: cut at the first `#[cfg(test)]`; everything below it is test output.
@@ -178,7 +189,8 @@ fn scan_file(
             }
             out.push(format!(
                 "{}:{}: `{mac}` carries a `{MARKER}` marker, but {crate_name} is a LIBRARY — the \
-                 marker is only honoured in {OUTPUT_CRATES:?} and in this test's REPORT_FILES",
+                 marker is only honoured in {OUTPUT_CRATES:?} and in this test's REPORT_FILES and \
+                 HARNESS_FILES",
                 rel,
                 i + 1
             ));

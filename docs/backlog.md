@@ -2464,13 +2464,15 @@ the plan covers names it.
 - **Metal is not linted.** The lint reads `crates/infr-vulkan/shaders/` only;
   Metal's shaders are plan 24 S10 (B-METAL-ROPE-BUILTINS).
 - **Not measured:** the cost of `math_div`, `math_sqrt` and `math_rsqrt` against
-  the built-ins, and the rotary kernels' cost since their divide moved from
-  `rope_angle.glsl`'s restoring long division (a 25-step loop) to `math_div`
-  (the same bits on RoPE's domain). The rotary shaders call `math_div` in
-  production, and since S4 so do the quantizers' divisions, while the NVFP4
-  scale decode's `/ 8` became the exact multiply `* 0.125`; none of those call
-  sites has been measured against the built-in (S4 landed on correctness), and
-  S6 measures the ones it moves.
+  the built-ins (the benchmark exists, `measure_math_glsl_against_the_builtins`,
+  run as `docs/plan/24-gpu-math-on-every-driver.md` says; no device has run it
+  yet, so there are no figures), and the rotary kernels' cost since their divide
+  moved from `rope_angle.glsl`'s restoring long division (a 25-step loop) to
+  `math_div` (the same bits on RoPE's domain). The rotary shaders call
+  `math_div` in production, and since S4 so do the quantizers' divisions, while
+  the NVFP4 scale decode's `/ 8` became the exact multiply `* 0.125`; none of
+  those call sites has been measured against the built-in (S4 landed on
+  correctness), and S6 measures the ones it moves.
 - **Loose operations the lint does not cover.** `dot` and `mix` (Vulkan lets a
   driver order and contract their multiplies and adds), and the f16 conversions
   (`packHalf2x16`, `unpackHalf2x16`, `float16_t` casts: the rounding direction
@@ -2497,16 +2499,16 @@ the plan covers names it.
   `math_glsl_matches_cpu_on_every_input`, and the rope and mla parity tests)
   passes on the AMD Windows driver (RX 7900 XTX, Raphael iGPU) and under RADV,
   Mesa 25.3.5 (RX 9060 XT, Raphael iGPU). Intel, NVIDIA and Apple are not run.
-- **No timing.** S2 showed the rotary shaders' bits unchanged but measured no
-  speed, and no benchmark times a `math.glsl` function. Wanted before S3 swaps
-  `exp` and `tanh` (S8 puts `math_exp` in attention's softmax): an ignored
-  `math_bench` in `crates/infr-vulkan/tests`, on `bench_support`'s timing,
-  setting each library function against the built-in or the code it replaces
-  (`math_div` and `/`, `math_sqrt` and `sqrt`, `math_rsqrt` and `inversesqrt`,
-  the RoPE angle against the old `rope_div`), in a throughput form (independent
-  values) and a latency form (a dependent chain), over inputs from the real
-  ranges, since the correction steps depend on the input. S3 adds its functions
-  to it.
+- **No timing figures.** S2 showed the rotary shaders' bits unchanged but
+  measured no speed. `measure_math_glsl_against_the_builtins`
+  (`ops/math_glsl_bench.rs`) now times each public `math_*` function against its
+  built-in in a dependent chain, on the GPU timestamps, but no device has run it
+  (written under low compute mode; the plan's "Measuring the cost" has the
+  command). Still wanted: S3 adding its functions to it (S8 puts `math_exp` in
+  attention's softmax); the RoPE angle against the old `rope_div`; a throughput
+  form over independent values beside the chain (the chain at full occupancy is
+  neither pure latency nor pure throughput); and the rotary and quantizer
+  kernels' own cost.
 - **The lint's scanner limits**, none reached by a shader today (its doc lists
   them): a macro naming a built-in without calling it; a call in a macro body
   counted once per definition, not per use, and a call in a macro argument

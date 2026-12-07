@@ -89,6 +89,57 @@ slice by slice (81 entries, 148 calls, after S4, which removed the quantizers'
 `math_corrections_stay_below_their_bound` holds the division's and root's
 integer correction below its bound.
 
+## Measuring the cost
+
+`measure_math_glsl_against_the_builtins` (`ops/math_glsl_bench.rs`, kernel
+`shaders/math_bench.comp`) times each public `math_*` function against the
+built-in it replaces: `math_div` and `/`, `math_sqrt` and `sqrt`, `math_rsqrt`
+and `inversesqrt`, `math_round` and `round`, `math_round_even` and `roundEven`,
+`math_exp2` and `exp2`, `math_two_prod` and `a * b` (and again against `a * b`
+plus an `fma` error term, the fused form a device with one would use),
+`math_two_sum` and `a + b`. The internal helpers (`math_unpack`,
+`math_round_pack`, the `*_traced` variants) are not timed. The two arms of a
+function alternate after a warm-up each; the time is the command buffer's GPU
+timestamp pair (`gpu_secs`, as the submit splitter reads it), or wall time where
+the queue writes none. It prints the device and driver, then per function the
+median, min and max device ns per call of both arms and their ratio. A K=1 run
+of every chain is checked against the host first, so a chain wired to the wrong
+function fails the test.
+
+Each invocation runs a dependent chain: the state feeds the next call, and the
+operand is re-derived every step from the operand's start and bits of the state
+(`vary` in the shader: an exact XOR of the low mantissa bits), so neither the
+call nor any work on the operand alone (the divisor's reciprocal, the split of a
+factor) can be hoisted out of the loop. The exception is the `exp2` chains,
+whose argument is rebuilt from the state each step already. The inputs come from
+the ranges `inputs()` documents (random significands, since the correction steps
+depend on them; `math_exp2` takes integer exponents only; the roundings include
+exact ties). The values do not stay spread: most chains contract to a per-lane
+attractor (division, the roots, the roundings, the two transforms), so after a
+few steps each lane repeats nearly the same operands, and the correction
+branches are uniform per lane, though they differ between lanes; only the low
+bits of the operand keep moving. The `math_two_prod` and `math_two_sum` library
+chains also add their two halves, which the plain `a * b` and `a + b` baselines
+do not, so those two ratios include one add (the `fma` baseline adds both).
+Every chain except `exp2` also pays the same operand re-derivation in both arms,
+so those ratios understate the difference, and `exp2`'s ratio is not comparable
+to the others. The figure is a per-call cost at full occupancy, not one call's
+latency, and the test prints whether the times were device timestamps or the
+wall-time fallback. It is `#[ignore]`d and GPU-only; run it on the device to
+measure, one at a time:
+
+```sh
+INFR_DEV=Vulkan1 cargo nextest run -p infr-vulkan --release --run-ignored all \
+  --no-capture -E 'test(=ops::math_glsl_bench::tests::measure_math_glsl_against_the_builtins)'
+```
+
+`INFR_MATH_BENCH_ELEMENTS`, `INFR_MATH_BENCH_ITERS` and `INFR_MATH_BENCH_REPS`
+override the size (defaults: `DEFAULT_ELEMENTS`, `DEFAULT_ITERS` and
+`DEFAULT_REPS` in the test). Record the device, the driver, the command with
+these knobs, and for each function both ns/call columns beside the ratio (a
+ratio alone cannot be re-read once the driver moves). Run it under `gatr perf`
+where it is a measurement.
+
 ## Slices, in order
 
 | #   | Slice                                                                                                                                                                                                                              | Note                                                                |

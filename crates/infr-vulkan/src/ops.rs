@@ -722,6 +722,8 @@ impl VulkanBackend {
 }
 
 #[cfg(test)]
+mod math_glsl_bench;
+#[cfg(test)]
 mod math_glsl_tests;
 
 #[cfg(test)]

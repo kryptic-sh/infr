@@ -2984,6 +2984,35 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// One dispatch of `math_bench.comp`'s chain `mode` over `n` elements, `iters` calls each
+    /// (see `ops::math_glsl_bench`): seeds `x`, operands `c`, final states into `out`.
+    #[cfg(test)]
+    pub(crate) fn math_bench_at(
+        &self,
+        x: &dyn Buffer,
+        c: &dyn Buffer,
+        out: &dyn Buffer,
+        n: usize,
+        mode: u32,
+        iters: u32,
+    ) {
+        let kern = self
+            .be
+            .kernel("math_bench", crate::gemm::math_bench_spv(), 3, 12);
+        let mut push = [0u8; 12];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&mode.to_ne_bytes());
+        push[8..12].copy_from_slice(&iters.to_ne_bytes());
+        self.neutral();
+        self.dispatch(
+            kern,
+            &[Self::vkb(x), Self::vkb(c), Self::vkb(out)],
+            1,
+            &push,
+            n.div_ceil(256) as u32,
+        );
+    }
+
     /// Native-block projection GEMM `c = a · Wᵀ` for prefill: raw GGUF blocks dequantized in-shader
     /// during coopmat tiled staging (decode-once per weight element, reused across the 64-row tile).
     /// `c` is allocated `ceil(m/64)*64` rows. Requires `n%64==0`, `k%32==0`.

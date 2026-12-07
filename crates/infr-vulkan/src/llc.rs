@@ -571,7 +571,7 @@ impl VulkanBackend {
     /// The GPU time of one command buffer `record` fills, in seconds: its segment's timestamps,
     /// or the wall time from before recording through the submit and wait where the queue writes
     /// none ([`crate::ForwardClock`]).
-    fn gpu_secs(&self, record: impl FnOnce(&crate::Recorder<'_>)) -> Result<f64> {
+    pub(crate) fn gpu_secs(&self, record: impl FnOnce(&crate::Recorder<'_>)) -> Result<f64> {
         let clock = self.forward_clock();
         let rec = self.recorder()?;
         record(&rec);

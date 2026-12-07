@@ -342,6 +342,21 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
          (infr-vulkan/src/uma_probe.rs).",
     ),
     (
+        "INFR_MATH_BENCH_ELEMENTS",
+        "test/dev knob: the ignored math.glsl cost benchmark's elements per dispatch \
+         (infr-vulkan/src/ops/math_glsl_bench.rs).",
+    ),
+    (
+        "INFR_MATH_BENCH_ITERS",
+        "test/dev knob: the ignored math.glsl cost benchmark's chained calls per element \
+         (infr-vulkan/src/ops/math_glsl_bench.rs).",
+    ),
+    (
+        "INFR_MATH_BENCH_REPS",
+        "test/dev knob: the ignored math.glsl cost benchmark's timed reps per arm \
+         (infr-vulkan/src/ops/math_glsl_bench.rs).",
+    ),
+    (
         "INFR_DIFFUSION_VISUAL",
         "CLI presentation only, NOT a Config field: it is `infr run --diffusion-visual`, \
          a plain clap flag whose `env =` fallback keeps the old spelling working. The literal that \

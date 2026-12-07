@@ -1,0 +1,149 @@
+#version 460
+// Cost benchmark for math.glsl (the GPU test `ops::math_glsl_bench`): every function against the
+// driver built-in it replaces. One invocation per element runs a chain of `pc.iters` calls, each
+// result feeding the next call's argument, so the compiler can neither hoist nor fold the call
+// and a call cannot start before the last one finished. The state is seeded from x[i], the other
+// operand is c[i] (both raw bits), and the last state is written to o[i] so nothing is dead.
+// The state is `precise`: no reassociation, no contraction, so the chain is the same arithmetic
+// in both arms apart from the call under test.
+//
+// The operand is re-derived each step with vary() below (written `kk` in the chains); the
+// chains below show it as k.
+// pc.mode picks the chain; 0..7 call math.glsl, 8..16 call the baseline:
+//  0 math_div           v = math_div(v, k) + k                      8 v = v / k + k
+//  1 math_sqrt          v = math_sqrt(v + k)                        9 v = sqrt(v + k)
+//  2 math_rsqrt         v = math_rsqrt(v + k)                      10 v = inversesqrt(v + k)
+//  3 math_round         v = math_round(v * 0.5 + k)                11 v = round(v * 0.5 + k)
+//  4 math_round_even    v = math_round_even(v * 0.5 + k)           12 v = roundEven(v * 0.5 + k)
+//  5 math_exp2          v = math_exp2(a)                           13 v = exp2(a)
+//      a = k + float((bits(v) >> 22) & 7): math_exp2 takes integer exponents only, so k is
+//      integer-valued and the data dependence goes through three bits of the state.
+//  6 math_two_prod      v = (hi + lo) + k * 0.25                   14 v = (v * k) + k * 0.25
+//                       (hi, lo) = math_two_prod(v, k)             16 as 6, with lo = fma(v, k, -p)
+//  7 math_two_sum       v = (hi + lo) * 0.5 + k * 0.25             15 v = (v + k) * 0.5 + k * 0.25
+//                       (hi, lo) = math_two_sum(v, k)
+// The two exact transforms return both halves, so their chains add both; the plain operation
+// they are timed against returns one, and mode 16 is the fused form of the product transform
+// where the hardware has a fused multiply-add. The two plain baselines (14, 15) lack the library
+// chains' `hi + lo` add, which stays in the library's ratio. A multiply by a power of two is
+// exact, so the host reference in the test reproduces each chain bit for bit.
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout(push_constant) uniform PC { uint n; uint mode; uint iters; } pc;
+layout(binding = 0) readonly buffer XB { uint x[]; };
+layout(binding = 1) readonly buffer CB { uint c[]; };
+layout(binding = 2) buffer OB { uint o[]; };
+#include "math.glsl"
+
+// The operand for this step: k with its low mantissa bits XORed with bits of the state. It
+// changes every iteration, from a value the compiler cannot know, so no work that depends on k
+// alone (the divisor's reciprocal, the split of a factor) can move out of the loop, as it
+// cannot in production, where the operand differs per call. Only the low 8 of the 23 mantissa
+// bits change, so the operand stays within 2^-15 of k's relative size, in range, and never
+// inf or NaN. (A zero operand would gain a subnormal; only the roundings' tie inputs have one,
+// and there the state's bits 9 to 16 are zero, so vary leaves 0 as 0.) The exp2 chains do not use
+// it: their argument is already rebuilt from the state every step. Every other chain pays the
+// shift, and and xor in both arms, which pulls its ratio toward 1.
+float vary(float k, float v) {
+    return uintBitsToFloat(floatBitsToUint(k) ^ ((floatBitsToUint(v) >> 9u) & 0xffu));
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) {
+        return;
+    }
+    precise float v = uintBitsToFloat(x[i]);
+    float k = uintBitsToFloat(c[i]);
+    uint m = pc.mode;
+    if (m == 0u) {
+        for (uint t = 0u; t < pc.iters; t++) {
+            float kk = vary(k, v);
+            v = math_div(v, kk) + kk;
+        }
+    } else if (m == 8u) {
+        for (uint t = 0u; t < pc.iters; t++) {
+            float kk = vary(k, v);
+            v = v / kk + kk;
+        }
+    } else if (m == 1u) {
+        for (uint t = 0u; t < pc.iters; t++) {
+            float kk = vary(k, v);
+            v = math_sqrt(v + kk);
+        }
+    } else if (m == 9u) {
+        for (uint t = 0u; t < pc.iters; t++) {
+            float kk = vary(k, v);
+            v = sqrt(v + kk);
+        }
+    } else if (m == 2u) {
+        for (uint t = 0u; t < pc.iters; t++) {
+            float kk = vary(k, v);
+            v = math_rsqrt(v + kk);
+        }
+    } else if (m == 10u) {
+        for (uint t = 0u; t < pc.iters; t++) {
+            float kk = vary(k, v);
+            v = inversesqrt(v + kk);
+        }
+    } else if (m == 3u) {
+        for (uint t = 0u; t < pc.iters; t++) {
+            float kk = vary(k, v);
+            v = math_round(v * 0.5 + kk);
+        }
+    } else if (m == 11u) {
+        for (uint t = 0u; t < pc.iters; t++) {
+            float kk = vary(k, v);
+            v = round(v * 0.5 + kk);
+        }
+    } else if (m == 4u) {
+        for (uint t = 0u; t < pc.iters; t++) {
+            float kk = vary(k, v);
+            v = math_round_even(v * 0.5 + kk);
+        }
+    } else if (m == 12u) {
+        for (uint t = 0u; t < pc.iters; t++) {
+            float kk = vary(k, v);
+            v = roundEven(v * 0.5 + kk);
+        }
+    } else if (m == 5u) {
+        for (uint t = 0u; t < pc.iters; t++) {
+            v = math_exp2(k + float((floatBitsToUint(v) >> 22u) & 7u));
+        }
+    } else if (m == 13u) {
+        for (uint t = 0u; t < pc.iters; t++) {
+            v = exp2(k + float((floatBitsToUint(v) >> 22u) & 7u));
+        }
+    } else if (m == 6u) {
+        for (uint t = 0u; t < pc.iters; t++) {
+            float kk = vary(k, v);
+            vec2 r = math_two_prod(v, kk);
+            v = (r.x + r.y) + kk * 0.25;
+        }
+    } else if (m == 14u) {
+        for (uint t = 0u; t < pc.iters; t++) {
+            float kk = vary(k, v);
+            precise float p = v * kk;
+            v = p + kk * 0.25;
+        }
+    } else if (m == 16u) {
+        for (uint t = 0u; t < pc.iters; t++) {
+            float kk = vary(k, v);
+            precise float p = v * kk;
+            precise float e = fma(v, kk, -p);
+            v = (p + e) + kk * 0.25;
+        }
+    } else if (m == 7u) {
+        for (uint t = 0u; t < pc.iters; t++) {
+            float kk = vary(k, v);
+            vec2 r = math_two_sum(v, kk);
+            v = (r.x + r.y) * 0.5 + kk * 0.25;
+        }
+    } else {
+        for (uint t = 0u; t < pc.iters; t++) {
+            float kk = vary(k, v);
+            precise float s = v + kk;
+            v = s * 0.5 + kk * 0.25;
+        }
+    }
+    o[i] = floatBitsToUint(v);
+}

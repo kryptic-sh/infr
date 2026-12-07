@@ -1232,6 +1232,12 @@ pub(crate) fn bw_check_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/bw_check.spv"))))
 }
+/// SPIR-V for the math.glsl cost benchmark (`math_bench.comp`); see `ops::math_glsl_bench`.
+#[cfg(test)]
+pub(crate) fn math_bench_spv() -> &'static [u32] {
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    S.get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/math_bench.spv"))))
+}
 /// SPIR-V for the last-level cache sweep's read (`bw_check.comp` built with `-DSWEEP`); see
 /// `llc.rs`.
 pub(crate) fn bw_sweep_spv() -> &'static [u32] {

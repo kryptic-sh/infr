@@ -12503,6 +12503,22 @@ tuples a type before porting: either would close a B158 gap. Not read. A way to
 register a statement there would also let the source rewrite that compiles
 `{% generation %}` as `{% with %}` (`crates/infr-chat/src/generation.rs`) go.
 
+### B-DEPS-MAJORS-WAITING — new major versions held back at the 0.5.0 cut (2026-12-07)
+
+**Tag:** deps
+
+`cargo update --verbose --dry-run` at the 0.5.0 cut lists these as behind their
+latest release by a major (or, below 1.0, a minor) step; each is its own change,
+not part of a cut: `axum` 0.7.9 → 0.8.9, `dirs` 5.0.1 → 7.0.0, `gpu-allocator`
+0.27.0 → 0.28.0 (planned: the small-heap block work, B-SMALL-HEAP-DEVICE-BLOCK),
+`indicatif` 0.17.11 → 0.18.6, `minijinja` and `minijinja-contrib` 2.24.0 → 3.1.0
+(B171), `reqwest` 0.12.28 → 0.13.5, `sha2` 0.10.9 → 0.11.3, `syn` 2.0.119 →
+3.0.10 (pulled by proc-macro crates, not ours to move), `tokenizers` 0.20.4 →
+0.23.2, `toml` 0.8.23 → 1.2.3 and `windows` 0.58.0 → 0.101.0. None was read for
+what it breaks. The same update added a fifth `windows-sys` (0.101.0, through
+`clap`'s `anstream` and `anstyle-*`); the older copies are pinned inside other
+crates, so nothing in our manifests removes them.
+
 ### B173 — what the CPU backend still leaves on dense prefill and decode (2026-11-14, re-measured 2026-11-15)
 
 **Tag:** perf · cpu

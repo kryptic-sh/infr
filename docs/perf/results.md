@@ -35,6 +35,7 @@ tree has moved (AGENTS.md, "Performance claims").
 | Ryzen iGPU (Raphael, RDNA2) | Mesa RADV          | [`devices/raphael-radv-ddr5-6000-64gb.md`](devices/raphael-radv-ddr5-6000-64gb.md)     | no sweep     |
 | Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin-ddr5-6000-64gb.md`](devices/raphael-amdwin-ddr5-6000-64gb.md) | 2026-12-05   |
 | Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin-ddr5-5600-32gb.md`](devices/raphael-amdwin-ddr5-5600-32gb.md) | no sweep     |
+| Ryzen iGPU (Raphael, RDNA2) | Mesa RADV 26.3.1   | [`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md)     | no sweep     |
 | Intel Xe1 (RPL-U iGPU)      | Mesa ANV 26.3.1    | [`devices/xe1-anv.md`](devices/xe1-anv.md)                                             | 2026-12-05   |
 | NVIDIA MX550 (TU117, 2 GB)  | NVIDIA 620.73.04   | [`devices/mx550.md`](devices/mx550.md)                                                 | 2026-12-05   |
 

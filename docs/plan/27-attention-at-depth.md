@@ -211,9 +211,13 @@ INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr --config <empty file> bench --dev Vul
 - S1–S3, S6: the old build's output bit-for-bit on the same device and input
   (the raw-bytes harness `attn_flash_warp_bm32_matches_bm64_bitwise` uses),
   shallow, deep and masked-V.
-- S4, S5: they move bits by design. `infr tune check` on Qwen3-0.6B and -1.7B at
-  the DeepTable rows, plus the deep gate from `docs/gpu-tolerance.md`. The deep
-  gate's decode phase currently fails on this box for a pre-existing reason
+- S4: bit-identical to the warp builds, shown by
+  `attn_flash_sg_matches_warp_bitwise`.
+- S5: may move bits, only where the folded and unfolded builds take different
+  split counts.
+- S4, S5: `infr tune check` on Qwen3-0.6B and -1.7B at the DeepTable rows, plus
+  the deep gate from `docs/gpu-tolerance.md`. The deep gate's decode phase
+  currently fails on this box for a pre-existing reason
   (`B-DEEP-DECODE-DIVERGES`): report the prefill phase separately and do not
   treat the known decode failure as the slice's own.
 - Qwen3-8B Q6_K has no `infr tune check` row; its depth cells rest on the deep

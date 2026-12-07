@@ -657,22 +657,6 @@ A/B on Bonsai-1.7B Q1_0, `47a42c3b` against `8915c110`: pp512 +80.4% at d16384,
 `docs/perf/devices/rx9060xt-radv.md`, "Flash score-scale input on Bonsai-1.7B
 Q1_0".
 
-### B-GQA-FOLD-DOC-WORDING — "output bits move" holds only where the split counts differ (2026-12-07)
-
-**Kind:** doc wording. The `attn_flash.gqa_fold` parameter doc in
-`crates/infr-vulkan/src/tuning/families.rs` ("output bits move") and plan 27's
-S5 row ("output bits move; tolerance") are true only where the folded and the
-unfolded build take different split counts: on the 32-CU RX 9060 XT at q=6 both
-take 4 splits and the outputs are bit-identical (`7fca4085` tests this). Both
-should read "may move". Owner of the fix: the orchestrator session, which is
-editing `families.rs`.
-
-### B-RESULTS-INDEX-RAPHAEL-5600 — `docs/perf/results.md` needs a row for the Ryzen 5 7600 iGPU page (2026-12-07)
-
-**Kind:** doc index. The device index in `docs/perf/results.md` has no row for
-`docs/perf/devices/raphael-radv-ddr5-5600-32gb.md`, created 2026-12-07; the
-orchestrator adds it (a shared file, left out of the slice that made the page).
-
 ### B-BONSAI-S6-PARKED — the pq2_0m KV cache, parked on a Vulkan two-width bug (2026-12-06)
 
 **Kind:** work in progress, parked to keep to one writer; resumes under queue

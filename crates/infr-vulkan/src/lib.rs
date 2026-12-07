@@ -1244,6 +1244,8 @@ impl Drop for VkBuffer {
                             .device_used
                             .fetch_sub(self.mem_size, Ordering::Relaxed);
                     }
+                    // While the handle is still ours: see `Pool::raw_freed`.
+                    self.shared.pool.raw_freed(*memory);
                     self.shared.device.unmap_memory(*memory);
                     self.shared.device.free_memory(*memory, None);
                     self.shared
@@ -2747,7 +2749,8 @@ fn vram_sample_forward(s: &VulkanShared) {
 /// but uncharged, `spilled`), `kv.overflow` host KV buffers on unified memory and P2P
 /// (`Backing::External`) allocations. The open blocks and the bytes their chunks hold are printed
 /// beside it so the largest of those can be told apart. `end` adds the running maxima over every
-/// checkpoint and forward sample.
+/// checkpoint and forward sample. With the pool's breakdown on, further lines break the live
+/// memory down by memory type and allocation kind ([`vram_breakdown_lines`]).
 fn vram_checkpoint(s: &VulkanShared, at: &'static str, end: bool) {
     const MIB: f64 = (1u64 << 20) as f64;
     let mib = |b: u64| b as f64 / MIB;
@@ -2816,6 +2819,177 @@ fn vram_checkpoint(s: &VulkanShared, at: &'static str, end: bool) {
         mib(act_live),
         mib(act_peak),
     );
+    if let Some(breakdown) = s.pool.breakdown() {
+        let types: Vec<(vk::MemoryPropertyFlags, usize)> = heaps.mp.memory_types
+            [..heaps.mp.memory_type_count as usize]
+            .iter()
+            .map(|t| (t.property_flags, t.heap_index as usize))
+            .collect();
+        let usage = heaps.reading.map(|(_, usage)| usage);
+        for line in vram_breakdown_lines(&breakdown, &types, &heaps.counted, usage) {
+            tracing::info!("vram checkpoint '{at}' on {}: {line}", s.caps.name);
+        }
+    }
+}
+
+/// A memory type's property flags as the `prof.vram` breakdown prints them: the four that say
+/// where the memory lives and how the host reaches it by name, any other bits raw.
+fn mem_type_flags(flags: vk::MemoryPropertyFlags) -> String {
+    use vk::MemoryPropertyFlags as F;
+    let named = [
+        (F::DEVICE_LOCAL, "DEVICE_LOCAL"),
+        (F::HOST_VISIBLE, "HOST_VISIBLE"),
+        (F::HOST_COHERENT, "HOST_COHERENT"),
+        (F::HOST_CACHED, "HOST_CACHED"),
+    ];
+    let mut parts: Vec<String> = named
+        .iter()
+        .filter(|(f, _)| flags.contains(*f))
+        .map(|(_, name)| name.to_string())
+        .collect();
+    let rest = named
+        .iter()
+        .fold(flags.as_raw(), |rest, (f, _)| rest & !f.as_raw());
+    if rest != 0 {
+        parts.push(format!("{rest:#x}"));
+    }
+    if parts.is_empty() {
+        "no flags".to_string()
+    } else {
+        parts.join("|")
+    }
+}
+
+/// Where a [`pool::MemKind`] sorts in a breakdown line, and what the line calls it.
+fn mem_kind_order_and_name(kind: pool::MemKind) -> ((u8, u8), String) {
+    use pool::MemKind as K;
+    let loc = |l: MemoryLocation| match l {
+        MemoryLocation::GpuOnly => 0,
+        MemoryLocation::CpuToGpu => 1,
+        MemoryLocation::GpuToCpu => 2,
+        MemoryLocation::Unknown => 3,
+    };
+    match kind {
+        K::Sub(l) => ((0, loc(l)), format!("{l:?}")),
+        K::Own(l) => ((1, loc(l)), format!("{l:?} own blocks")),
+        K::Mapped => ((2, 0), "mapped by the backend".to_string()),
+        K::MappedSpill => ((3, 0), "mapped spill (uncharged)".to_string()),
+    }
+}
+
+/// The `prof.vram` breakdown of `b`'s live memory, as lines: one per memory type holding any,
+/// with its flags and heap (`types`, by type index) and its bytes, which are its open shared
+/// blocks whole plus every allocation with memory of its own; what the shared blocks hold is
+/// listed inside them by location. Then the sum over the memory types on the `counted` heaps
+/// beside the driver's `usage` of them, and the ledger's and the tally's blocks beside
+/// gpu-allocator's own report of its blocks.
+fn vram_breakdown_lines(
+    b: &pool::Breakdown,
+    types: &[(vk::MemoryPropertyFlags, usize)],
+    counted: &[bool],
+    usage: Option<u64>,
+) -> Vec<String> {
+    const MIB: f64 = (1u64 << 20) as f64;
+    let mib = |v: u64| format!("{:.1} MiB", v as f64 / MIB);
+    let mut lines = Vec::new();
+    let mut on_counted = 0u64;
+    let rows = (0..types.len()).map(Some).chain([None]);
+    for ty in rows {
+        let mut kinds: Vec<_> = b
+            .live
+            .iter()
+            .filter(|(t, _, bytes)| *t == ty && *bytes > 0)
+            .map(|&(_, kind, bytes)| (mem_kind_order_and_name(kind), kind, bytes))
+            .collect();
+        kinds.sort_by_key(|(order, _, _)| order.0);
+        let blocks = match (ty, &b.blocks) {
+            (Some(ty), Some(blocks)) => Some(blocks.get(ty).copied().unwrap_or(0)),
+            (None, Some(_)) => Some(0),
+            (_, None) => None,
+        };
+        if kinds.is_empty() && blocks.unwrap_or(0) == 0 {
+            continue;
+        }
+        let (subs, owns): (Vec<_>, Vec<_>) = kinds
+            .into_iter()
+            .partition(|(_, kind, _)| matches!(kind, pool::MemKind::Sub(_)));
+        let own: u64 = owns.iter().map(|(_, _, bytes)| bytes).sum();
+        let held = subs
+            .iter()
+            .map(|((_, name), _, bytes)| format!("{name} {}", mib(*bytes)))
+            .collect::<Vec<_>>();
+        let held = if held.is_empty() {
+            "nothing".to_string()
+        } else {
+            held.join(", ")
+        };
+        let mut parts = vec![match blocks {
+            Some(blocks) => format!("shared blocks {} holding {held}", mib(blocks)),
+            None => format!("shared blocks unknown holding {held}"),
+        }];
+        parts.extend(
+            owns.iter()
+                .map(|((_, name), _, bytes)| format!("{name} {}", mib(*bytes))),
+        );
+        let total = blocks.map(|blocks| blocks + own);
+        let (head, is_counted) = match ty {
+            Some(ty) => {
+                let (flags, heap) = types[ty];
+                let is_counted = counted.get(heap).copied().unwrap_or(false);
+                let note = if is_counted { "" } else { ", not counted" };
+                (
+                    format!(
+                        "memory type {ty} ({}; heap {heap}{note})",
+                        mem_type_flags(flags)
+                    ),
+                    is_counted,
+                )
+            }
+            None => ("memory type unknown".to_string(), false),
+        };
+        if is_counted {
+            on_counted += total.unwrap_or(0);
+        }
+        let total = total.map_or("unknown".to_string(), mib);
+        lines.push(format!("{head}: {total} = {}", parts.join(" + ")));
+    }
+    let Some(blocks) = &b.blocks else {
+        lines.push(format!(
+            "by memory type on the counted heaps unknown (the pool ledger lost track); \
+             gpu-allocator's report holds {} of blocks",
+            mib(b.reserved)
+        ));
+        return lines;
+    };
+    let shared: u64 = blocks.iter().sum();
+    let gpu_allocator_own: u64 = b
+        .live
+        .iter()
+        .filter(|(_, kind, _)| matches!(kind, pool::MemKind::Own(_)))
+        .map(|(_, _, bytes)| bytes)
+        .sum();
+    let driver = match usage {
+        Some(usage) => format!(
+            "driver usage {}; usage - by type {:.1} MiB (the driver's own memory and anything \
+             allocated outside the backend's allocators)",
+            mib(usage),
+            (usage as i64 - on_counted as i64) as f64 / MIB
+        ),
+        None => "driver usage unknown (no VK_EXT_memory_budget)".to_string(),
+    };
+    let ours = shared + gpu_allocator_own;
+    let check = if ours == b.reserved {
+        "agree".to_string()
+    } else {
+        format!("DISAGREE: the report holds {}", mib(b.reserved))
+    };
+    lines.push(format!(
+        "by memory type on the counted heaps {}; {driver}; gpu-allocator's blocks by the ledger \
+         and tally {} ({check} with its own report)",
+        mib(on_counted),
+        mib(ours),
+    ));
+    lines
 }
 
 #[cfg(test)]
@@ -4610,6 +4784,7 @@ impl VulkanBackend {
         cleanup.armed = false;
 
         let vram_limit = cfg.kernels.vulkan.vram_limit;
+        let vram_breakdown = cfg.prof.vram;
         let llc_store = llc::store_dir(&cfg);
         let backend = Self {
             moe_pager: Mutex::new(None),
@@ -4633,6 +4808,7 @@ impl VulkanBackend {
                         .iter()
                         .map(|t| t.property_flags)
                         .collect(),
+                    vram_breakdown,
                 )),
                 caps,
                 has_mem_budget,
@@ -5908,6 +6084,14 @@ impl VulkanBackend {
         self.shared
             .raw_memory_allocations
             .fetch_add(1, Ordering::Relaxed);
+        let kind = if spilled {
+            pool::MemKind::MappedSpill
+        } else {
+            pool::MemKind::Mapped
+        };
+        self.shared
+            .pool
+            .raw_allocated(memory, ty, kind, requirements.size);
         // Charge the device-local budget tally — UNLESS this is a UMA/host spill, which lives off
         // the device-local heap and must not count against it (balanced in `VkBuffer::drop`).
         if !spilled {
@@ -7855,6 +8039,215 @@ mod tests {
             (untallied, seen.to_string()),
             ((500 * MIB) as i64, "forward 2".to_string())
         );
+    }
+
+    /// The `prof.vram` breakdown prints one line per memory type holding memory, in type order,
+    /// its shared blocks whole with what they hold by location and every allocation with memory
+    /// of its own beside them; sums the types on the counted heaps against the driver's usage;
+    /// and holds the ledger and tally against gpu-allocator's report. An allocation of no known
+    /// memory type gets a row of its own, last, outside the counted sum. A lost ledger leaves the
+    /// blocks, and so every sum, unknown.
+    #[test]
+    fn vram_breakdown_groups_by_memory_type_and_kind() {
+        use pool::MemKind::{Mapped, MappedSpill, Own, Sub};
+        use vk::MemoryPropertyFlags as F;
+        use MemoryLocation::{CpuToGpu, GpuOnly, GpuToCpu};
+        const MIB: u64 = 1 << 20;
+        let host = F::HOST_VISIBLE | F::HOST_COHERENT;
+        // NVIDIA's discrete layout, plus a device-local type with nothing in it.
+        let types = [
+            (F::DEVICE_LOCAL, 0),
+            (host, 1),
+            (host | F::HOST_CACHED, 1),
+            (F::DEVICE_LOCAL | host, 0),
+            (F::DEVICE_LOCAL, 0),
+        ];
+        let counted = [true, false];
+        let breakdown = |blocks: Option<Vec<u64>>, reserved: u64| pool::Breakdown {
+            live: vec![
+                (Some(0), Own(GpuOnly), 400 * MIB),
+                (Some(0), Sub(GpuOnly), 10 * MIB),
+                (Some(1), MappedSpill, 32 * MIB),
+                (Some(2), Sub(GpuToCpu), MIB),
+                (Some(3), Mapped, 16 * MIB),
+                (Some(3), Sub(CpuToGpu), 64 * MIB),
+                (Some(3), Sub(GpuOnly), 2 * MIB),
+                (None, Own(GpuOnly), 8 * MIB),
+            ],
+            blocks,
+            reserved,
+        };
+        let blocks = Some(vec![256 * MIB, 0, 64 * MIB, 128 * MIB, 0]);
+        let lines = vram_breakdown_lines(
+            &breakdown(blocks.clone(), 856 * MIB),
+            &types,
+            &counted,
+            Some(1000 * MIB),
+        );
+        assert_eq!(
+            lines,
+            [
+                "memory type 0 (DEVICE_LOCAL; heap 0): 656.0 MiB = shared blocks 256.0 MiB \
+                 holding GpuOnly 10.0 MiB + GpuOnly own blocks 400.0 MiB",
+                "memory type 1 (HOST_VISIBLE|HOST_COHERENT; heap 1, not counted): 32.0 MiB = \
+                 shared blocks 0.0 MiB holding nothing + mapped spill (uncharged) 32.0 MiB",
+                "memory type 2 (HOST_VISIBLE|HOST_COHERENT|HOST_CACHED; heap 1, not counted): \
+                 64.0 MiB = shared blocks 64.0 MiB holding GpuToCpu 1.0 MiB",
+                "memory type 3 (DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT; heap 0): 144.0 MiB = \
+                 shared blocks 128.0 MiB holding GpuOnly 2.0 MiB, CpuToGpu 64.0 MiB + mapped by \
+                 the backend 16.0 MiB",
+                "memory type unknown: 8.0 MiB = shared blocks 0.0 MiB holding nothing + GpuOnly \
+                 own blocks 8.0 MiB",
+                "by memory type on the counted heaps 800.0 MiB; driver usage 1000.0 MiB; usage - \
+                 by type 200.0 MiB (the driver's own memory and anything allocated outside the \
+                 backend's allocators); gpu-allocator's blocks by the ledger and tally 856.0 MiB \
+                 (agree with its own report)",
+            ]
+        );
+
+        let off = vram_breakdown_lines(&breakdown(blocks, 900 * MIB), &types, &counted, None);
+        assert_eq!(
+            off.last().unwrap(),
+            "by memory type on the counted heaps 800.0 MiB; driver usage unknown (no \
+             VK_EXT_memory_budget); gpu-allocator's blocks by the ledger and tally 856.0 MiB \
+             (DISAGREE: the report holds 900.0 MiB with its own report)"
+        );
+
+        let lost = vram_breakdown_lines(
+            &breakdown(None, 856 * MIB),
+            &types,
+            &counted,
+            Some(1000 * MIB),
+        );
+        assert_eq!(
+            lost[0],
+            "memory type 0 (DEVICE_LOCAL; heap 0): unknown = shared blocks unknown holding \
+             GpuOnly 10.0 MiB + GpuOnly own blocks 400.0 MiB"
+        );
+        assert_eq!(
+            lost.last().unwrap(),
+            "by memory type on the counted heaps unknown (the pool ledger lost track); \
+             gpu-allocator's report holds 856.0 MiB of blocks"
+        );
+        assert_eq!(lost.len(), 6, "{lost:?}");
+    }
+
+    /// With `prof.vram` on, the breakdown's tally moves by exactly a buffer's committed bytes, in
+    /// the kind and memory type the buffer took, for one buffer of each kind the backend makes:
+    /// pooled sub-allocations at every location, an own block, and a mapped allocation of its own,
+    /// charged and spilled. Each comes back to where it was when the buffer drops, and the ledger
+    /// and tally agree with gpu-allocator's report throughout.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn vram_breakdown_tally_follows_each_kind_of_allocation() {
+        use pool::MemKind::{Mapped, MappedSpill, Own, Sub};
+        let mut cfg = test_config();
+        cfg.prof.vram = true;
+        let be = VulkanBackend::new_with(Arc::new(cfg)).expect("VulkanBackend");
+        let tally = || {
+            let b = be.shared.pool.breakdown().expect("the breakdown is on");
+            let blocks: u64 = b
+                .blocks
+                .as_ref()
+                .expect("the ledger kept track")
+                .iter()
+                .sum();
+            let own: u64 = b
+                .live
+                .iter()
+                .filter(|(_, kind, _)| matches!(kind, Own(_)))
+                .map(|(_, _, bytes)| bytes)
+                .sum();
+            assert_eq!(
+                blocks + own,
+                b.reserved,
+                "the ledger and tally against the report"
+            );
+            b.live
+        };
+        let bytes = |live: &[pool::Live], ty, kind| {
+            live.iter()
+                .filter(|&&(t, k, _)| (t, k) == (Some(ty), kind))
+                .map(|(_, _, bytes)| bytes)
+                .sum::<u64>()
+        };
+        let mp = unsafe {
+            be.shared
+                .instance
+                .get_physical_device_memory_properties(be.shared.physical_device)
+        };
+        // The memory type a pooled buffer took: the first its buffer accepts whose properties
+        // are the allocation's, as gpu-allocator chose it.
+        let type_of = |buf: &VkBuffer| match &buf.backing {
+            Backing::Pooled(a) => {
+                let bits = unsafe { be.shared.device.get_buffer_memory_requirements(buf.buffer) }
+                    .memory_type_bits;
+                (0..mp.memory_type_count as usize)
+                    .find(|&t| {
+                        bits & (1 << t) != 0
+                            && mp.memory_types[t].property_flags == a.memory_properties()
+                    })
+                    .expect("a pooled buffer's memory type")
+            }
+            _ => unreachable!("only pooled buffers are looked up"),
+        };
+        let check = |what: &str, make: &dyn Fn() -> (VkBuffer, usize, pool::MemKind)| {
+            let before = tally();
+            let (buf, ty, kind) = make();
+            let during = tally();
+            assert_eq!(
+                bytes(&during, ty, kind) - bytes(&before, ty, kind),
+                buf.mem_size,
+                "{what}: the tally of {kind:?} in memory type {ty} moves by the buffer's bytes"
+            );
+            drop(buf);
+            assert_eq!(
+                bytes(&tally(), ty, kind),
+                bytes(&before, ty, kind),
+                "{what}: and comes back when it drops"
+            );
+        };
+        for (usage, loc) in [
+            (BufferUsage::Activations, MemoryLocation::GpuOnly),
+            (BufferUsage::Staging, MemoryLocation::CpuToGpu),
+            (BufferUsage::Readback, MemoryLocation::GpuToCpu),
+        ] {
+            check(&format!("a pooled {usage:?} buffer"), &|| {
+                let buf = be.make_alloc(1 << 20, usage).expect("pooled buffer");
+                let ty = type_of(&buf);
+                (buf, ty, Sub(loc))
+            });
+        }
+        check("an own block", &|| {
+            let buf = be
+                .make_alloc(DEDICATED_MIN as usize, BufferUsage::Activations)
+                .expect("own block");
+            let ty = type_of(&buf);
+            (buf, ty, Own(MemoryLocation::GpuOnly))
+        });
+        for spilled in [false, true] {
+            check(&format!("a mapped buffer, spilled {spilled}"), &|| {
+                let size = 1 << 20;
+                let ci = vk::BufferCreateInfo::default()
+                    .size(size as u64)
+                    .usage(BUFFER_USAGE)
+                    .sharing_mode(vk::SharingMode::EXCLUSIVE);
+                let device = &be.shared.device;
+                let buffer = unsafe { device.create_buffer(&ci, None) }.expect("create_buffer");
+                let req = unsafe { device.get_buffer_memory_requirements(buffer) };
+                let ty = (0..mp.memory_type_count)
+                    .find(|&t| {
+                        req.memory_type_bits & (1 << t) != 0
+                            && host_mappable(mp.memory_types[t as usize].property_flags)
+                    })
+                    .expect("a host-mappable memory type");
+                let buf = be
+                    .alloc_vram_mapped(buffer, size, &req, ty, spilled, false, false)
+                    .expect("mapped buffer");
+                let kind = if spilled { MappedSpill } else { Mapped };
+                (buf, ty as usize, kind)
+            });
+        }
     }
 
     /// One queue family with the given flags and 64 valid timestamp bits.

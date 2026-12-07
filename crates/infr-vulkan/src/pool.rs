@@ -36,12 +36,16 @@
 //! gpu-allocator, so no allocation or free can miss the ledger, and the guard's check of what an
 //! allocation commits and the allocation itself cannot be split by another thread's.
 //!
+//! With `prof.vram` on, [`Pool`] also keeps every live allocation's memory type and kind, the
+//! memory the backend allocates itself included ([`Pool::raw_allocated`]), for the checkpoints'
+//! breakdown by memory type ([`Pool::breakdown`]).
+//!
 //! `ledger_matches_gpu_allocators_blocks` and `predicted_commits_are_what_gpu_allocator_opens`
 //! hold the copy against gpu-allocator's own report on a device, so a gpu-allocator release that
 //! changes any of this fails there; `the_mirror_is_of_the_resolved_gpu_allocator` fails without a
 //! GPU when the resolved version is not the one these rules were read in.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
 
 use ash::vk;
@@ -382,23 +386,74 @@ impl PoolLedger {
     }
 }
 
+/// What a live allocation is, for the `prof.vram` breakdown by memory type
+/// ([`Pool::breakdown`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MemKind {
+    /// A gpu-allocator sub-allocation in one of its shared blocks, at the location it asked for.
+    Sub(MemoryLocation),
+    /// A gpu-allocator allocation with a block of its own: a dedicated one, or one larger than its
+    /// memory type's shared block.
+    Own(MemoryLocation),
+    /// A `VkDeviceMemory` the backend allocated and mapped itself (`alloc_vram_mapped`), charged to
+    /// `device_used`.
+    Mapped,
+    /// The same, not charged to `device_used`: the unified-memory spill or a `kv.overflow` host KV
+    /// buffer.
+    MappedSpill,
+}
+
+/// Bytes in one memory type, of one kind: a single live allocation in [`Pool`]'s record of them,
+/// or the sum of every allocation of that type and kind in a [`Breakdown`]. The type is `None`
+/// for a gpu-allocator allocation whose properties name no type its buffer accepts (for a pooled
+/// one, that loses the ledger too).
+pub(crate) type Live = (Option<usize>, MemKind, u64);
+
+/// The live memory a `prof.vram` checkpoint breaks down, read at one instant.
+pub(crate) struct Breakdown {
+    /// Live bytes by memory type and kind, each pair once.
+    pub(crate) live: Vec<Live>,
+    /// Each memory type's open shared blocks' bytes, by type index; `None` once the ledger lost
+    /// track.
+    pub(crate) blocks: Option<Vec<u64>>,
+    /// The bytes of every block gpu-allocator's own report lists, shared and own.
+    pub(crate) reserved: u64,
+}
+
 /// gpu-allocator and the ledger of its shared blocks behind one lock: the only way to allocate
 /// from gpu-allocator or free to it, so the two cannot go out of step. Must be dropped before the
 /// device it allocates from is destroyed.
-pub(crate) struct Pool(Mutex<PoolInner>);
+pub(crate) struct Pool {
+    inner: Mutex<PoolInner>,
+    /// `prof.vram`: keep [`PoolInner::live`]. Read outside the lock, so with it off allocating
+    /// and freeing pay for this check alone.
+    track: bool,
+}
 
 struct PoolInner {
     allocator: Allocator,
     ledger: PoolLedger,
+    /// With [`Pool::track`] on, every live allocation by its `(VkDeviceMemory, offset)`: its
+    /// memory type, kind and bytes, for [`Pool::breakdown`]. Empty with it off.
+    live: HashMap<(u64, u64), Live>,
 }
 
 impl Pool {
-    /// `types` is each of the device's memory types' property flags, by index.
-    pub(crate) fn new(allocator: Allocator, types: Vec<vk::MemoryPropertyFlags>) -> Self {
-        Pool(Mutex::new(PoolInner {
-            allocator,
-            ledger: PoolLedger::new(types),
-        }))
+    /// `types` is each of the device's memory types' property flags, by index. `track` keeps the
+    /// live allocations [`Pool::breakdown`] reads (`prof.vram`).
+    pub(crate) fn new(
+        allocator: Allocator,
+        types: Vec<vk::MemoryPropertyFlags>,
+        track: bool,
+    ) -> Self {
+        Pool {
+            inner: Mutex::new(PoolInner {
+                allocator,
+                ledger: PoolLedger::new(types),
+                live: HashMap::new(),
+            }),
+            track,
+        }
     }
 
     /// Allocate `desc`, after `admit` has accepted what it commits ([`PoolLedger::commit`]; `live`
@@ -410,7 +465,7 @@ impl Pool {
         live: bool,
         admit: impl FnOnce(Commit) -> Result<()>,
     ) -> Result<Allocation> {
-        let mut inner = self.0.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap();
         let own = desc.allocation_scheme != AllocationScheme::GpuAllocatorManaged;
         admit(
             inner
@@ -421,14 +476,34 @@ impl Pool {
             .allocator
             .allocate(desc)
             .map_err(|e| be(format!("gpu_allocator::allocate: {e}")))?;
+        let memory = vk::Handle::as_raw(unsafe { allocation.memory() });
         if !allocation.is_dedicated() {
             inner.ledger.allocated(
-                vk::Handle::as_raw(unsafe { allocation.memory() }),
+                memory,
                 allocation.memory_properties(),
                 desc.requirements.memory_type_bits,
                 allocation.offset(),
                 allocation.size(),
             );
+        }
+        if self.track {
+            let PoolInner { ledger, live, .. } = &mut *inner;
+            let ty = ledger.type_of(
+                allocation.memory_properties(),
+                desc.requirements.memory_type_bits,
+            );
+            // gpu-allocator gives a request larger than its type's shared block a block of its
+            // own, as it does a dedicated one (`MemoryType::allocate`). `make_buf_ex` makes every
+            // such request dedicated today, so this mirrors gpu-allocator for a caller that does
+            // not.
+            let own = allocation.is_dedicated()
+                || ty.is_some_and(|ty| allocation.size() > ledger.block_size(ty));
+            let kind = if own {
+                MemKind::Own(desc.location)
+            } else {
+                MemKind::Sub(desc.location)
+            };
+            live.insert((memory, allocation.offset()), (ty, kind, allocation.size()));
         }
         Ok(allocation)
     }
@@ -440,16 +515,77 @@ impl Pool {
             vk::Handle::as_raw(unsafe { alloc.memory() }),
             alloc.offset(),
         );
-        let mut inner = self.0.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap();
         inner.allocator.free(alloc).map_err(|e| e.to_string())?;
         inner.ledger.freed(memory, offset);
+        if self.track {
+            inner.live.remove(&(memory, offset));
+        }
         Ok(())
+    }
+
+    /// Record a `VkDeviceMemory` of `size` bytes in memory type `ty` that the backend allocated
+    /// itself, for [`Pool::breakdown`]; balanced by [`Pool::raw_freed`]. Nothing with the
+    /// breakdown off.
+    pub(crate) fn raw_allocated(
+        &self,
+        memory: vk::DeviceMemory,
+        ty: u32,
+        kind: MemKind,
+        size: u64,
+    ) {
+        if self.track {
+            self.inner.lock().unwrap().live.insert(
+                (vk::Handle::as_raw(memory), 0),
+                (Some(ty as usize), kind, size),
+            );
+        }
+    }
+
+    /// Record that the backend is about to free `memory`, recorded by [`Pool::raw_allocated`].
+    /// Called while `memory` is still allocated: once it is freed, the driver may hand the same
+    /// handle to another thread's allocation, whose record this would then remove.
+    pub(crate) fn raw_freed(&self, memory: vk::DeviceMemory) {
+        if self.track {
+            self.inner
+                .lock()
+                .unwrap()
+                .live
+                .remove(&(vk::Handle::as_raw(memory), 0));
+        }
+    }
+
+    /// The live allocations by memory type and kind, the ledger's shared blocks by type and
+    /// gpu-allocator's own report, at one instant; `None` with the breakdown off. Walks every live
+    /// allocation, and gpu-allocator's report clones a name per allocation: for a `prof.vram`
+    /// checkpoint, never for the allocation path.
+    pub(crate) fn breakdown(&self) -> Option<Breakdown> {
+        if !self.track {
+            return None;
+        }
+        let inner = self.inner.lock().unwrap();
+        let mut grouped: Vec<Live> = Vec::new();
+        for &(ty, kind, bytes) in inner.live.values() {
+            match grouped.iter_mut().find(|(t, k, _)| (*t, *k) == (ty, kind)) {
+                Some((_, _, sum)) => *sum += bytes,
+                None => grouped.push((ty, kind, bytes)),
+            }
+        }
+        let ledger = &inner.ledger;
+        let blocks = (0..ledger.types.len())
+            .map(|ty| ledger.open_blocks(|t| t == ty).map(|(bytes, _)| bytes))
+            .collect();
+        Some(Breakdown {
+            live: grouped,
+            blocks,
+            reserved: inner.allocator.generate_report().total_reserved_bytes,
+        })
     }
 
     /// `VkDeviceMemory` blocks gpu-allocator holds, shared and dedicated, off its report: a walk of
     /// every live allocation, never for the allocation path.
     pub(crate) fn blocks(&self) -> u64 {
-        self.0
+        self.inner
             .lock()
             .unwrap()
             .allocator
@@ -460,13 +596,13 @@ impl Pool {
 
     /// [`PoolLedger::open_blocks`] at one instant.
     pub(crate) fn open_blocks(&self, counted: impl Fn(usize) -> bool) -> Option<(u64, u64)> {
-        self.0.lock().unwrap().ledger.open_blocks(counted)
+        self.inner.lock().unwrap().ledger.open_blocks(counted)
     }
 
     /// `f` over gpu-allocator and the ledger at one instant.
     #[cfg(test)]
     pub(crate) fn inspect<R>(&self, f: impl FnOnce(&Allocator, &PoolLedger) -> R) -> R {
-        let inner = self.0.lock().unwrap();
+        let inner = self.inner.lock().unwrap();
         f(&inner.allocator, &inner.ledger)
     }
 }

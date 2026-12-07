@@ -690,8 +690,10 @@ cfg_struct! {
         /// a `vram checkpoint` line at backend open, after the weight load and context fit, at
         /// the session init's end, after the first forward and at the end of the run: the
         /// driver's budget and usage, the backend's own tally and their difference, the open pool
-        /// blocks and their sub-allocated bytes, and the activation bytes. Every forward is
-        /// sampled too, and the last line gives the peaks. Memory hygiene, not timing.
+        /// blocks and their sub-allocated bytes, and the activation bytes, then the backend's
+        /// live memory by Vulkan memory type and allocation kind beside the driver's usage.
+        /// Every forward is sampled too, and the last line gives the peaks. Memory hygiene, not
+        /// timing.
         vram: bool = false,
         /// `INFR_PROF_DIFFUSION_TRACE`: per-step schedule/entropy trace for diffusion models.
         /// A sampler trace, not a timing measurement — [`stages`](Self::stages) covers the timing.

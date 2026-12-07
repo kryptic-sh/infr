@@ -246,8 +246,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   allocations, unified-memory spill buffers, `kv.overflow` host KV buffers on
   unified memory and P2P allocations. Every forward is also sampled after it
   completes, and the end-of-run line gives the highest driver usage,
-  `device_used` and difference any checkpoint or forward saw, with where. The
-  existing `post-load vram in use` line is unchanged.
+  `device_used` and difference any checkpoint or forward saw, with where. Each
+  checkpoint also breaks the backend's live memory down by Vulkan memory type
+  (its flags and heap): the open pool blocks with what they hold by memory
+  location, gpu-allocator's own blocks, and the backend's own mapped and spilled
+  allocations, then their sum on the counted heaps beside the driver's usage and
+  gpu-allocator's blocks checked against its own report. The existing
+  `post-load vram in use` line is unchanged.
 
 - **YaRN rope scaling is applied on `qwen2`, `qwen3` and `qwen3moe`**, as
   llama.cpp applies it, on every backend through the rope's frequency-factor

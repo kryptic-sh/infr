@@ -1351,6 +1351,23 @@ those heaps the tally leaves out: the free space of the open blocks,
 non-device-only allocations (upload staging, readback), unified-memory spill
 buffers, `kv.overflow` host KV buffers on unified memory and P2P allocations.
 
+Each checkpoint then breaks the backend's live memory down by Vulkan memory
+type, in further lines with the same prefix: one per memory type holding any,
+with its property flags (`DEVICE_LOCAL`, `HOST_VISIBLE`, `HOST_COHERENT`,
+`HOST_CACHED`), its heap (and whether the guard counts it), and its bytes. Those
+are its open gpu-allocator shared blocks whole, with what they hold by memory
+location (`GpuOnly`, `CpuToGpu`, `GpuToCpu`), plus every allocation with memory
+of its own: gpu-allocator blocks of their own by location, the backend's own
+mapped allocations (`mapped by the backend`, which nothing makes today), and the
+unified-memory spill and `kv.overflow` host KV (`mapped spill (uncharged)`). A
+last line sums the types on the counted heaps beside the driver's usage of them;
+`usage - by type` is the driver's own memory and anything allocated outside the
+backend's allocators. That line also holds gpu-allocator's blocks by the pool's
+ledger and tally against gpu-allocator's own report, and says whether they
+agree. P2P allocations (exported or imported) and the UMA probe test's imported
+host memory are not in the breakdown. With `vram` on, the backend keeps every
+live allocation's type and kind for this; with it off, nothing is kept.
+
 Every forward is also sampled once its `execute` returns, which is after its
 last submit has completed: the reading holds everything still allocated then
 (the session's buffers, the pipelines and descriptor pools built so far), and

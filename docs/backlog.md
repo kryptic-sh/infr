@@ -1824,15 +1824,15 @@ in `B-KERNEL-SHAPE-BUILDS`.
   it. A tuning parameter there would change nothing a user runs. Expose it in
   the same change that routes a production prefill to `attn_flash_reg`.
 
-### B-CI-ARTIFACT-MAJORS — upload-artifact v7 beside download-artifact v4 (2026-12-07)
+### B-CI-ARTIFACT-MAJORS — the next release must confirm download-artifact v8 (2026-12-07, updated 2026-12-08)
 
-**Kind:** CI inconsistency, found in review of the action pins; not changed
-there because it predates them. `.github/workflows/ci.yml` uploads with
-`actions/upload-artifact` v7 and downloads with `actions/download-artifact` v4.
-They have worked together in every run so far, but nothing guarantees an older
-download major reads what a newer upload major writes. Dependabot (actions,
-majors only) should propose the download-artifact major; take it, or move both
-to the same major, and check the release job's artifacts still arrive.
+**Kind:** verification owed at the next tag. `b3f0dd62` moved
+`actions/download-artifact` from v4 to v8.0.2, so `.github/workflows/ci.yml` no
+longer pairs an older download major with upload-artifact v7. The download runs
+only in `publish-github-release`, which runs only on a `v*` tag, so no run has
+exercised it yet. On the next release, check that job's download step found
+every package the `Package` jobs uploaded and that the release page has them
+all, then delete this entry.
 
 ### B-EDITION-2024 — move the workspace to Rust edition 2024 (owner, 2026-12-06)
 

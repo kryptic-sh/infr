@@ -16292,6 +16292,146 @@ figures and this entry. Owner: `office-infr`.
   the 206/416 resume checks, atomic snapshot links, and reqwest 0.12.28 dropping
   `Authorization` on a cross-host redirect. Still present from earlier entries:
   B110 (`Match::Exact` before the `mmproj` exclusion) and B149's items.
-- **Not started:** the server's request handling (`infr serve`), which also
-  changed heavily since 2026-11-11, and the tolerance reference cache. They are
-  the next candidates, in that order.
+- **Not started here:** the server's request handling (reviewed in the next
+  section) and the tolerance reference cache.
+
+## Server request-handling review 2026-12-07
+
+A read-only pass over `infr serve`'s request handling (`crates/infr-server`, and
+the CLI's `serve` wiring), which changed heavily after the 2026-11-11 reviews.
+Same method as the section above: nothing built or run, each finding re-read at
+its site, verified and inferred parts stated per entry. Priorities were
+request-size and token limits, cancellation and client disconnects, streaming
+error paths, slot reuse, and tool-call and grammar failures.
+
+**What held up (traced by reading):** on an error, a cancel or a panic, the
+server's slot permit and the engine's KV slot (`SlotGuard::drop` in
+`infr-llama`'s `parallel.rs`) both come back. A cancelled, failed or panicked
+turn cannot leak KV into the next request: `generate_dense_backend_bound` cuts
+the slot's token record back to the reused prefix before any GPU work, recurrent
+state that cannot be rewound is restored from the delta snapshot or zeroed, and
+the SWA ring is checked through `written_end`. Sampler, stop matcher,
+`ChatStream`, grammar `Constraint` and the abort latch are per-call locals. A
+schema llguidance cannot compile comes back as `GrammarRejected`, a `400`, and
+is compiled on its own large stack, so it is refused rather than crashing the
+process.
+
+### B-SERVE-FORCED-TOOL-500 — an unfinished forced tool call answers 500 (2026-12-07)
+
+In `run_prepared`'s `Plan::ForcedTool` arm (`crates/infr-cli/src/main.rs`), a
+forced tool call that does not come back as parseable JSON becomes a plain
+`anyhow` error, which `error_response` answers as `500 server_error` (on a
+stream, a `server_error` frame after the `200`). That happens when `max_tokens`
+runs out, the context fills, or the deadline fires mid-call. With
+`tool_choice: "required"`, a small `max_tokens` and a tool whose argument is a
+long string (strings are unbounded by the grammar, B137), the client gets
+`500 "forced tool call did not complete within max_tokens (16)"`, and OpenAI
+clients retry a 5xx unchanged. A full context reports "did not produce a
+parseable call", because only `n_gen >= max_new` is checked. The 2026-08-30
+decision that a deadline hit after output started is a `200` with
+`finish_reason: "length"` is not true on this path. Fix: answer with
+`finish_reason: "length"` (or a `400` naming `max_tokens`), and update that
+decision's wording. Verified by reading the arm, `forced_tool_call`,
+`error_response` and `request_error_body`.
+
+### B-SERVE-TEMPLATE-RAISE-500 — a chat template's `raise_exception` answers 500 (2026-12-07)
+
+A template's `raise_exception` (registered in `crates/infr-chat`'s
+`template.rs`) becomes an untyped minijinja error inside `prepare`, and
+`chat_completions_handler` answers it `500 server_error`, though the cause is
+the client's messages: a system message to a template that forbids one, roles
+that do not alternate, or a Mistral replay with a malformed tool-call id. The
+client retries it unchanged. Fix: map a template raise to a `400` naming
+`messages`. Verified by reading the error path; that nothing maps it on the
+prepare side comes from grep and reading `prepare` / `prepare_for_server`. No
+real template was rendered.
+
+### B-SERVE-IMAGE-PARTS-DROPPED — non-text content parts are dropped without a word (2026-12-07)
+
+A decision to revisit, not an oversight: `flatten_content`
+(`crates/infr-server/src/lib.rs`) keeps only `"type": "text"` parts, so
+`image_url` and `input_audio` parts disappear, and any other JSON `content` (a
+number, a bool, an object) is pasted into the prompt as its JSON text. Both are
+pinned on purpose: `flatten_content_array_skips_non_text_parts` pins the drop,
+and `flatten_content_non_string_renders_json_leniently` calls the JSON-text
+fallback deliberate ("decide, don't just re-bless"). The cost: a vision request
+to a text model returns `200` with an answer that ignores the image, or invents
+what it showed. The vision plan (B-IMAGE-INPUT) covers adding image input, not
+this. Proposal, for the owner to decide: a `400` naming `messages` for a
+non-text part until the vision work lands, which changes the first test; the
+non-string arm is a separate choice, and changing it changes the second.
+Verified by reading the function and both tests.
+
+### B-SERVE-DEADLINE-EXCLUDES-QUEUE — the request deadline starts after the queue wait (2026-12-07)
+
+`run_unary` and `run_streamed` arm the deadline only after a slot is acquired,
+so queue time is unbounded and uncounted. `docs/config.md`'s
+`request_timeout_secs` and the `ServeCfg` doc call it a "per-request wall-clock
+deadline"; the server module doc is accurate ("hold on a slot"). With a 60 s
+deadline and one slot behind a long job, a request can take ten minutes plus 60
+s. Fix the docs, or bound the queue wait too. Verified by reading.
+
+### B-SERVE-SMALL-NITS — hang-up accounting, docs and input checks (2026-12-07)
+
+- **A hang-up is never its own outcome:** a hung-up non-streaming request drops
+  the handler future, so `run_unary` writes no `request done` line and neither
+  `fold_completion` nor `fold_failure` runs. A stream hung up after prefill is
+  folded as `ok` with `finish=stop`; one hung up during prefill, or during a
+  forced tool call, is folded as a failure.
+- **Stale metric help** (`metrics.rs`): `infr_requests_total` says "Chat
+  requests" but also counts `/v1/completions`; `infr_prompt_tokens_total` says
+  the Vulkan seam counts only the suffix, but `ReqTally::finish` now subtracts
+  `cached_tokens` for every backend. B80's "Prompt tokens mean prefilled" bullet
+  is stale for the same reason.
+- **`docs/config.md`'s `[serve] api_key`** lists the gated routes without
+  `/v1/completions`, which is gated (the README says so).
+- **Empty or odd messages:** `"messages": []` or an unknown `role` is never
+  checked (verified by grep). What an empty conversation returns depends on the
+  template (inferred, not rendered): likely `200` with unprompted text, or a
+  `500` from a template that indexes or rejects an empty list
+  (B-SERVE-TEMPLATE-RAISE-500). OpenAI answers `400`.
+- **`parse_oai_tool_calls`** drops a replayed tool call with no `function.name`
+  without a word while keeping the `tool` message that answers it, so the next
+  turn renders a result with no call.
+- **`completions_handler`** calls `auth_gate` although the router already layers
+  `require_auth` on the route: redundant, harmless.
+- **The `run_streamed` comment** on the unbounded SSE channel says "a few
+  thousand short strings, worst case"; at the `max_tokens_cap` with one small
+  JSON chunk per piece, a client that stays connected but stops reading can
+  queue tens of MB per request (estimated, not measured).
+
+### B-SERVE-PREFIX-CACHE-PROBE — the shared prefix cache reveals other clients' prefixes (2026-12-07)
+
+Possibly a decision rather than a defect. The prefix cache is shared across
+every request (`ParallelSeam::checkout`), and both the response's
+`usage.prompt_tokens_details.cached_tokens` and the time to first token (much
+cheaper on a reused prefix, per `checkout`'s docs) show a hit, so one client can
+test whether another client's conversation starts with a guessed prefix.
+Irrelevant to a single-tenant server; worth a stated position before
+multi-tenant use. Only partitioning the cache per client (per API key) closes
+it; hiding `cached_tokens` would leave the timing channel. Inference from
+reading only.
+
+### Coverage of the server review
+
+- **Read in full:** the production code of `crates/infr-server` (`lib.rs`,
+  `completions.rs`, `host.rs`, `logprobs.rs`, `metrics.rs`, `status.rs`); in
+  `crates/infr-cli`'s `main.rs` the generator types, `request_sampling`,
+  `run_completion`, `prepare`, `prepare_for_server`, `run_chat`, `run_prepared`,
+  `ConstrainedReply`, `finish_reason`, `chat_outcome`, the error mappers,
+  `cmd_serve` and `cmd_multi`; and `infr-llama`'s `parallel.rs`.
+- **Skimmed:** `generate_dense_vulkan_session`, the prefix-reuse block of
+  `generate_dense_backend_bound`, the `SeamKv` record methods, `ChatStream`, the
+  grammar `Constraint`, the template's `raise_exception`, the `ServeCfg` docs,
+  the README's server section and `docs/config.md`'s `[serve]` block.
+- **Not read:** infr-server's tests, except the two `flatten_content` tests
+  named in B-SERVE-IMAGE-PARTS-DROPPED; the runner's decode loop and cancel poll
+  (taken on trust from their docs and B82's hang-up tests); hyper's disconnect
+  detection; `ChatStream`'s emit internals; `OaiRenderer`; the grammar shape and
+  size checks; the Metal, diffusion and speculative-Metal sessions;
+  `infr.example.toml`'s `[serve]` block.
+- **Gap:** that no device memory is allocated per request is inferred (the
+  logits row is per slot, activation pools are dropped per execute); whether the
+  logprobs path or a constrained decode allocates device buffers per request was
+  not traced.
+- **Not started:** the tolerance harness's reference cache.

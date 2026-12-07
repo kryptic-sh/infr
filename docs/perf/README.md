@@ -69,7 +69,7 @@ updates the pages it owns in the same commit as the change that moved a number
 | `rx7900xtx-amdwin.md`                 | the 9950X3D PC, Windows install                                                      |
 | `raphael-radv-ddr5-6000-64gb.md`      | the 9950X3D PC, Linux                                                                |
 | `raphael-amdwin-ddr5-6000-64gb.md`    | the 9950X3D PC, Windows install                                                      |
-| `raphael-radv-ddr5-5600-32gb.md`      | `linux-9060xt-infr` (Ryzen 5 7600); not yet created, the owning session creates it   |
+| `raphael-radv-ddr5-5600-32gb.md`      | `linux-9060xt-infr` (Ryzen 5 7600)                                                   |
 | `raphael-amdwin-ddr5-5600-32gb.md`    | `windows-9060xt-infr` (Ryzen 5 7600); not yet created, the owning session creates it |
 | `rx9060xt-radv.md`                    | `linux-9060xt-infr`                                                                  |
 | `rx9060xt-amdwin.md`, `rdna4-amdwin/` | `windows-9060xt-infr`                                                                |

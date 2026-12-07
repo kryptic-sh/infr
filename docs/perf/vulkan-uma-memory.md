@@ -182,83 +182,20 @@ trip came back right 20 of 20.
 
 ## Raphael iGPU, RADV
 
-The Ryzen 5 7600's iGPU under RADV (Mesa 25.3.5, Arch Linux), as Vulkan1.
-`INFR_DEV=Vulkan1 cargo test -p infr-vulkan --release --lib uma_probe -- --ignored --nocapture`
-was run at `93f4ce23` on an idle card, 512 MiB per arm, and the figures are
-medians over 5 timed rounds after one warm-up.
-
-The memory types differ from the AMD Windows driver's in one way that matters.
-The device-local host-visible type covers the whole 10.49 GiB device-local heap,
-where the Windows driver has a 256 MiB window. gpu-allocator puts weights in
-type 0 and the staging ring (`CpuToGpu`) in type 3.
-
-| Type | Flags                                                          | Heap                         |
-| ---- | -------------------------------------------------------------- | ---------------------------- |
-| 0, 1 | `DEVICE_LOCAL`                                                 | 1: 10.49 GiB, `DEVICE_LOCAL` |
-| 2    | `HOST_VISIBLE \| HOST_COHERENT`                                | 0: 5.24 GiB                  |
-| 3, 4 | `DEVICE_LOCAL \| HOST_VISIBLE \| HOST_COHERENT`                | 1: 10.49 GiB, `DEVICE_LOCAL` |
-| 5, 6 | `HOST_VISIBLE \| HOST_COHERENT \| HOST_CACHED`                 | 0: 5.24 GiB                  |
-| 7–10 | the AMD device-coherent / uncached variants of the types above | as above                     |
-
-The first arm's checksum read is 54 to 57 GB/s at 64 to 4096 workgroups.
-
-| Arm                         | Type, heap | Fill GB/s | Read GB/s (spread) | int8 GEMV µs: 4096², up, down | f32 GEMV µs: 4096², up, down | Integrity |
-| --------------------------- | ---------- | --------: | -----------------: | ----------------------------- | ---------------------------- | --------- |
-| `device_local/staged_today` | 0 (ring 3) |     13.05 |          49.0 (4%) | 364.0, 968.1, 1622.7          | 1760.1, 5261.1, 5526.4       | ok        |
-| `device_local/staged`       | 0 (ring 2) |     13.23 |          50.9 (4%) | 370.0, 970.9, 1609.4          | 1767.7, 5227.5, 5534.5       | ok        |
-| `device_local/direct`       | 3, heap 1  |     19.65 |          53.7 (2%) | 368.9, 978.9, 1604.1          | 1774.5, 5237.9, 5522.1       | ok        |
-| `system/uncached`           | 2, heap 0  |     28.24 |          54.3 (3%) | 363.1, 962.0, 1603.3          | 1755.3, 5239.6, 5518.9       | ok        |
-| `system/cached`             | 5, heap 0  |     19.67 |          54.0 (3%) | 366.8, 968.4, 1614.1          | 1768.4, 5243.5, 5526.8       | ok        |
-| `system/import_anon_t5`     | 5, heap 0  |   11.20 ¹ |          50.8 (4%) | 399.1, 1101.3, 1734.2         | 1825.6, 5403.0, 5746.8       | ok        |
-
-¹ One fill: allocation and memcpy took 45 ms, the import 3.3 ms.
-
-Integrity:
-
-- Every arm's checksum read matched, 5 of 5.
-- Every GEMV was bit-identical to `device_local/staged_today`.
-- The one-shot 40 MiB upload round trip came back right 20 of 20
-  (B-IGPU-STAGED-UPLOAD-CORRUPT).
-
-`system/import_file` was skipped. Importing the read-only file map and the
-copy-on-write map failed with "allocate_memory(import, type 5): An unknown error
-has occurred", and the foreign-pointer import failed with
-`ERROR_INVALID_EXTERNAL_HANDLE`.
-
-**Under RADV, placing weights in system memory costs the iGPU nothing.**
-`system/uncached` and `system/cached` read at 54 GB/s, within the spread of the
-device-local arms (49 to 54). Every GEMV is within about 1% of the device-local
-reference. The imported allocation is the exception: it is 3 to 4% slower on the
-f32 GEMVs and 7 to 14% slower on the int8 ones.
-
-That is unlike the AMD Windows driver on the same iGPU model, a separate
-machine. There, system memory read at 23 to 35 GB/s against 62.6 device-local,
-and the int8 GEMVs were 1.6 to 3.4 times slower. RADV's device-local reads (49
-to 54 GB/s) are themselves below the Windows driver's 62.6.
-
-So under RADV plan 25 S4's `system` placement costs no speed, and it fills
-faster (28.2 GB/s against 13.1 through today's ring). It has two limits on this
-box:
-
-- **Size.** The system heap is heap 0, 5.24 GiB, half the device-local heap, so
-  a `system` default caps the weights it can hold. The heap sizes follow the RAM
-  and the carveout; `docs/igpu.md`'s table came from another configuration.
-- **No zero copy.** Importing a file mapping, which plan 25 S5's zero-copy load
-  needs, is refused under RADV, both read-only and copy-on-write. Only an
-  anonymous allocation imports, and that is 3 to 14% slower.
-
-So `system` could be RADV's default for weights that fit heap 0, with
-`device_local` past it. Under the AMD Windows driver it stays off. Only this one
-RADV iGPU was measured.
+The Ryzen 5 7600 iGPU's probe under RADV (Mesa 25.3.5, `93f4ce23`) moved to its
+device page,
+[`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md),
+"Memory placement and upload mode".
 
 ## RX 9060 XT, RADV
 
 The RX 9060 XT (RDNA4, 16 GB) under RADV (Mesa 25.3.5), as Vulkan0. It ran the
 same command with `INFR_DEV=Vulkan0`, at 1024 MiB per arm. **Resizable BAR is
 on.** The device-local host-visible type covers the whole 15.92 GiB heap, as the
-probe reports. Types are laid out as on the Raphael above, with heap 1 at 15.92
-GiB `DEVICE_LOCAL` and heap 0 at 15.23 GiB. The first arm's checksum read is 271
-to 280 GB/s.
+probe reports. Types are laid out as on the Raphael iGPU under RADV
+([`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md),
+"Memory placement and upload mode"), with heap 1 at 15.92 GiB `DEVICE_LOCAL` and
+heap 0 at 15.23 GiB. The first arm's checksum read is 271 to 280 GB/s.
 
 | Arm                         | Type, heap | Fill GB/s | Read GB/s (spread) | int8 GEMV µs: 4096², up, down | f32 GEMV µs: 4096², up, down | Integrity |
 | --------------------------- | ---------- | --------: | -----------------: | ----------------------------- | ---------------------------- | --------- |
@@ -270,12 +207,14 @@ to 280 GB/s.
 | `system/import_anon_t5`     | 5, heap 0  |   11.30 ³ |          51.0 (3%) | 183.2, 538.7, 803.0           | 190.4, 539.4, 809.4          | ok        |
 
 ² The six fills spread 88%; the other fill spreads here are 23 to 56%, and on
-the Raphael 11 to 38%, so the fill rates rank the arms only roughly. ³ One fill:
-allocation and memcpy took 88 ms, the import 6.7 ms.
+the Raphael iGPU's 11 to 38%, so the fill rates rank the arms only roughly. ³
+One fill: allocation and memcpy took 88 ms, the import 6.7 ms.
 
-Integrity is as on the Raphael: every checksum matched, every GEMV was
-bit-identical, and the 40 MiB round trip came back right 20 of 20.
-`system/import_file` was skipped for the same reasons.
+Integrity is as on the Raphael iGPU under RADV: every checksum matched, every
+GEMV was bit-identical, and the 40 MiB round trip came back right 20 of 20.
+`system/import_file` was skipped for the same reasons: importing the file maps
+failed with "allocate_memory(import, type 5): An unknown error has occurred",
+and the foreign-pointer import with `ERROR_INVALID_EXTERNAL_HANDLE`.
 
 **On a discrete card, system memory is read over PCIe.** It reads at about 52
 GB/s against about 250 GB/s device-local, so the GEMVs are 3.0 to 4.9 times
@@ -459,9 +398,11 @@ budgets read.
 
 ## Owed
 
-- **Other RADV integrated GPUs.** RADV on the Raphael was measured (above):
-  there `system` ties device-local. That is one iGPU, so a RADV row for plan 25
-  S4 rests on it alone.
+- **Other RADV integrated GPUs.** RADV on the Ryzen 5 7600's Raphael iGPU was
+  measured
+  ([`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md),
+  "Memory placement and upload mode"): there `system` ties device-local. That is
+  one iGPU, so a RADV row for plan 25 S4 rests on it alone.
 - An NVIDIA integrated GPU, and Intel under the Windows driver or the `xe`
   kernel driver. The Intel Xe1 under ANV (i915) and a discrete NVIDIA card
   without Resizable BAR (the MX550) were measured above.

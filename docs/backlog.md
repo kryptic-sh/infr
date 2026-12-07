@@ -616,7 +616,34 @@ score scale as a push constant (`0.0` = their own `1/√hd`), so a YaRN file's
   256 / 512 is a separate kernel build, not a scale change. No gemma4 file is in
   the Hugging Face cache, so none was measured.
 - **Not measured:** the Raphael iGPU (no f16 coopmat, so it never takes flash)
-  and other GPUs. A YaRN prefill past depth 32768 was not run.
+  and GPUs other than the RX 7900 XTX and RX 9060 XT. A YaRN prefill past depth
+  32768 was not run.
+
+**Measured** on the RX 9060 XT under RADV (Mesa 26.3.1, 2026-12-07):
+`attention_prefill_flash_takes_any_score_scale` passed (tree `7772c0f1`; the
+flash run's one failure, the GQA fold test at q=6, is the false failure
+`7fca4085` fixed). `gpu_seam_tolerance_bonsai_q1_0` passed: worst KL 4.68e-6
+(`gpu-ub32`, prompt 2, prefill; `gpu`'s own worst 2.69e-6), no top-1 miss. The
+A/B on Bonsai-1.7B Q1_0, `47a42c3b` against `8915c110`: pp512 +80.4% at d16384,
++205% at d32768 and +3.7% at d0. Raw figures in
+`docs/perf/devices/rx9060xt-radv.md`, "Flash score-scale input on Bonsai-1.7B
+Q1_0".
+
+### B-GQA-FOLD-DOC-WORDING — "output bits move" holds only where the split counts differ (2026-12-07)
+
+**Kind:** doc wording. The `attn_flash.gqa_fold` parameter doc in
+`crates/infr-vulkan/src/tuning/families.rs` ("output bits move") and plan 27's
+S5 row ("output bits move; tolerance") are true only where the folded and the
+unfolded build take different split counts: on the 32-CU RX 9060 XT at q=6 both
+take 4 splits and the outputs are bit-identical (`7fca4085` tests this). Both
+should read "may move". Owner of the fix: the orchestrator session, which is
+editing `families.rs`.
+
+### B-RESULTS-INDEX-RAPHAEL-5600 — `docs/perf/results.md` needs a row for the Ryzen 5 7600 iGPU page (2026-12-07)
+
+**Kind:** doc index. The device index in `docs/perf/results.md` has no row for
+`docs/perf/devices/raphael-radv-ddr5-5600-32gb.md`, created 2026-12-07; the
+orchestrator adds it (a shared file, left out of the slice that made the page).
 
 ### B-BONSAI-S6-PARKED — the pq2_0m KV cache, parked on a Vulkan two-width bug (2026-12-06)
 

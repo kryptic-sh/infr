@@ -234,61 +234,10 @@ and B-LONG-CONTEXT-AUDIT):
 
 ## Raphael iGPU
 
-Qwen3-1.7B Q4_K_M only. The Ryzen 5 7600's iGPU (RDNA2, 2 CUs, no usable
-cooperative matrix) as Vulkan1, under the same driver and builds. It ran three
-alternated rounds at d0 and d8192.
-
-d32768 ran one round of one rep per tool. infr fills the cache at about 12 t/s
-here, so each infr run took about 45 minutes (47.6 for pp, 46.5 for tg, from the
-logs' timestamps). llama-bench's whole d32768 cell, fill, pp512 and tg64
-together, took 9.5 minutes. So on this device infr's depth fill is at least
-about five times slower than llama.cpp's, a gap of its own beside the timed
-cells.
-
-| Depth | pp512 infr          | pp512 llama.cpp     | infr/llama | tg64 infr        | tg64 llama.cpp   | infr/llama |
-| ----- | ------------------- | ------------------- | ---------- | ---------------- | ---------------- | ---------- |
-| 0     | 219.0 (218.4–219.4) | 233.6 (233.5–233.6) | −6.3%      | 21.6 (21.5–21.7) | 23.5 (23.5–23.5) | −8.2%      |
-| 8192  | 49.7 (49.1–50.3)    | 97.4 (97.4–97.4)    | −49.0%     | 11.4 (11.3–11.4) | 14.4 (14.4–14.4) | −21.1%     |
-| 32768 | 11.5                | 33.3                | −65.5%     | 4.5              | 6.7              | −32.8%     |
-
-At d0 and d8192 llama.cpp was ahead in all three rounds.
-
-**The prefill chunk differs, by design.** infr prefilled in 128-row chunks at
-every depth, d0 included; `llama-bench` used its 512-row default.
-
-- 128 rows is infr's default chunk on an integrated GPU (`default_ubatch_rows`
-  in `infr-llama`'s seam). It keeps each command buffer under the GPU watchdog's
-  timeout, rather than being a clamp at depth.
-- The pp cells are therefore infr as it runs on this device, not the same chunk
-  as llama.cpp's.
-- A forced `-ub 512` row at d32768 would compare the same chunk. It was not run:
-  it needs another 45-minute fill, and it risks the watchdog this default
-  avoids. At d8192 it was run, and the chunk height does not matter there (see
-  "Flash prefill at depth: what limits the kernel").
-- The submit splitter was armed throughout: 128, 50 to 54 and 16 dispatches a
-  submit at d0, d8192 and d32768.
-
-**Where the time goes at d32768** (the same profile commands as above, on
-Vulkan1):
-
-- **Prefill:** 44.3 s of device time. `attn_nc_fa_hd128` takes 95.2% of it, at
-  377 ms a dispatch over 112 dispatches (4 chunks × 28 layers). That matches the
-  figure in B-LONG-CONTEXT-AUDIT item 2: the non-coopmat flash kernel accounts
-  for the gap here, since infr's other prefill work is 2.1 s against llama.cpp's
-  15.4 s total. Part of its time may come from the 128-row chunk rather than the
-  kernel alone: each chunk re-reads the whole 32K K/V prefix, four times for 512
-  rows, where llama.cpp reads it once. At d8192 a `-ub 512` row separated the
-  two: the chunk height does not matter, the kernel does (see "Flash prefill at
-  depth: what limits the kernel"); d32768 was not run.
-- **Decode:** 14.0 s for 64 tokens, which is 219 ms a token. That run, profiled
-  and with replay off, timed 4.1 t/s (244 ms); the unprofiled run above timed
-  222 ms. `attn_decode` takes 77.3%, at 6.0 ms a layer per token. That is about
-  22 GB/s for one layer's 134 MB of K and V. Over 28 layers it is 168 ms a
-  token, more than llama.cpp's whole token (150 ms; 6.65 t/s from its jsonl).
-  Whether the per-query-head read seen on the 9060 XT (2 query heads per KV head
-  here) is the cause is an inference, not shown: 22 GB/s is well below the
-  memory bandwidth this iGPU shares with the CPU. A fix that shares the read
-  across a KV group would reach this path too.
+The Ryzen 5 7600 iGPU's figures (Qwen3-1.7B against llama.cpp at d0, d8192 and
+d32768, with its d32768 profile) moved to its device page,
+[`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md),
+"Attention at depth against llama.cpp".
 
 ## Prefill GQA-shared tiles on the Xe1 and MX550 (2026-11-30)
 
@@ -379,12 +328,10 @@ done.
 
 ### The chunk height on Raphael
 
-The same command on Vulkan1 at d8192, the iGPU's default 128-row chunk against
-`INFR_UBATCH=512`, one run of one rep each (not the two passes above):
-`attn_nc_fa_hd128` took 8.09 s over 112 dispatches against 8.24 s over 28, and
-pp512 49.7 against 48.4 t/s. Re-reading the K/V prefix once per 128-row chunk
-costs nothing measurable there; the kernel's own rate is the gap. With one run
-each, a difference of a few percent would not show. d32768 was not run.
+The Ryzen 5 7600 iGPU's 128-row against 512-row chunk at d8192 moved to its
+device page,
+[`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md),
+"The chunk height".
 
 ### llama.cpp's kernel, read from the code
 

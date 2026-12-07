@@ -26,6 +26,19 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-BENCH-BANNER-KV-TYPE — `infr bench` reports `kv f16` for an explicit Q8 KV (2026-12-07)
+
+`placement_note` in `crates/infr-cli/src/main.rs` prints `kv q8_0` only when
+`BenchPlacement::kv_q8` is set, and `seam/model.rs` fills that from
+`crate::seam::kv_auto_q8()`, which records only the placement ladder's auto-Q8
+pin. A run with `--set kv.type_k=q8_0 --set kv.type_v=q8_0` therefore prints
+`kv f16`, so the banner cannot attribute a figure to the KV format it actually
+ran with. Found by windows-9060xt during the math built-ins A/B, which had to
+prove the Q8 cell ran Q8 from `INFR_PROF_VRAM=1` checkpoints instead (121.1 MiB
+against 227.3 MiB for f16 at d2048, a ratio of 0.533 against Q8_0's 0.531). Fix:
+report the KV types the session actually built (K and V separately, since they
+can differ), whatever chose them. Not started.
+
 ### HANDOFF — Windows session → Linux session (2026-12-07)
 
 **Delete this entry once the Linux session has picked it up.** The Windows

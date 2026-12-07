@@ -770,6 +770,19 @@ vs `llama.cpp` (`d8c5a344f`) documented in
   `infr bench <gguf> --dev <dev> -p {8,16,32} -n 0 -d {8192,16384} -r 1 --set kernels.vulkan.tune.attn_nc_fa.min_head_rows={1,16,32,64}`,
   3 interleaved rounds under `agent-lock perf`. `1` reproduces the routing
   before the parameter existed. Add a row for that class if `32` loses.
+- **24 to 31 rows on the Xe1 and the MX550 (2026-12-07):** gemma-3-1b-it
+  `Q4_K_M`, release `8915c110`,
+  `infr bench -p {24,28} -n 0 -d {8192,16384} -r 1`, 3 alternated rounds under
+  `agent-lock perf`, means of raw t/s (the per-round figures went to the
+  orchestrator). Xe1: `1` and its row's `16` match in every cell (139.9 / 162.9
+  / 112.0 / 130.4 at pp24@8k / pp28@8k / pp24@16k / pp28@16k), and the default
+  `32` loses 11.3 to 28.7% (124.1 / 135.4 / 88.1 / 93.0). MX550 (`32` against
+  `1`): pp24@8k 371.5 against 352.1 (+5.5%), pp28@8k 407.2 against 408.3
+  (-0.3%), pp24@16k 295.8 against 285.0 (+3.8%), pp28@16k 316.6 against 333.4
+  (-5.0%), so its crossover sits near 26 to 28 rows. With Raphael RADV
+  (attn_nc_fa wins at 24 to 31 rows there), a floor of `32` has the wrong shape
+  on two of three classes; the orchestrator decides between a new default with
+  per-device rows and per-device rows alone. No row added yet.
 - **Only one-KV-head shapes were measured** (`gemma-3-1b-it`). Models with 2 KV
   heads at 8–15 rows also cross the floor; none was benchmarked.
 

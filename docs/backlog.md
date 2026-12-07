@@ -17534,3 +17534,122 @@ unchecked.
   per-tensor error. A clear refusal, just unnamed.
 
 Verified by reading both sites.
+
+## Sampling review 2026-12-07
+
+A read-only pass over sampling in `crates/infr-llama` (`sampling.rs`, the host
+path and the GPU `Op::Sample` / `Op::Argmax` gate in the seam runner, the
+penalties, `logit_bias`, seeding and the RNG, and how server fields map onto
+them), compared with llama.cpp's `common/sampling.cpp` and
+`src/llama-sampler.cpp`. B92 (the gate's cost), B120 and B148 (top-k ties) and
+B195 (temperature before top-p, the penalty window; `B-DECISIONS-2026-11-25`
+items 9 and 10 decided them, still not built) covered parts before; since then
+`logit_bias`, `min_p`, the index tie-break, `math::exp_slice` and
+`token_logprob` landed, and the RNG, the chain's draw accounting and the Metal
+sampler had not been read for these properties. Findings were confirmed by
+reading the code around each site; the seeding arithmetic was recomputed.
+Nothing was built or run.
+
+**Checked and sound (by reading):** temp at or below 0 and top_k 1 take `argmax`
+(strict `>`, lowest index wins, NaN skipped), as llama.cpp's greedy does, with
+penalties and bias applied first, and `argmax.comp` breaks ties the same way;
+top_k 0 or at least the vocabulary means all of it; top_p 0 keeps one token and
+1 or more keeps all; min_p 0 changes nothing (a bit-identity test pins it), 1
+keeps the tied maxima, and its cutoff matches llama.cpp's; repeat, frequency and
+presence penalties match `llama_sampler_penalties_apply` and saturate;
+`logit_bias` ids past the vocabulary are a 400, values are limited to ±100, and
+bias is applied before penalties as llama.cpp's chain does; an absent seed uses
+`sampling.seed` or the clock and each sequence gets its own RNG; the softmax
+subtracts the max first and `math::exp_slice` gives the same bits on every SIMD
+tier; `token_logprob` sums in f64 and clamps NaN or -inf; the GPU gate's
+`min_p`, `logprobs`, grammar and penalty exclusions hold; `sample_topk.comp`'s
+selection, tie overflow and CDF match the host's order; all -inf or NaN rows
+neither panic nor return a NaN id.
+
+**Not read:** MTP sampling (`seam/model.rs`), `moe_sample.comp`,
+`dg_eb_sample.comp`, `argmax_prob.comp`, `/v1/completions` beyond its field
+list.
+
+### B-SAMPLE-SEED-LOW-ENTROPY — small seeds make the first sampled token the greedy one (2026-12-07)
+
+`legal_xorshift_state` passes the seed into xorshift64 unchanged (only 0 is
+remapped), and `next_uniform` returns the top 24 bits of the state after one
+step. One step leaves a small seed small, so the first draw is near 0, and a
+draw of 0 picks the most likely token on both the host and the GPU path.
+Recomputed: every seed from 1 to 1023 gives a first draw of exactly 0.0 (1024 is
+the first that does not), seeds below 2^20 give under about 1e-4, and `u64::MAX`
+gives 0.0. For small seeds the second draw is close to (seed mod 16)/16 (0.0625
+for seed 1). So `"seed": 42` at `temperature: 0.8` always opens greedily, and a
+sweep over seeds 1 to N shares its first token and has correlated second tokens.
+DiffusionGemma's `Rng::new` in `diffusion.rs` uses the same helper, reseeded
+every block (its default 42 is affected; the effect on its output is inferred).
+Coverage gap: `top_k_zero_matches_reference_full_sort`'s seeds all draw a first
+`u` below about 6e-6, so it only ever checks the top token.
+
+**Fix, with a call to make.** Pass the seed through SplitMix64 before use, the
+usual way to seed xorshift. Where: `legal_xorshift_state` is also reached by
+`diffusion::Rng::new`, which `bench_prompt_ids` in `seam/model.rs` seeds with
+`BENCH_PROMPT_SEED`, whose doc says changing it changes every MoE bench figure.
+So either mix only in `resolve_seed` and `seed_rng` (sampling) and decide
+DiffusionGemma's reseed separately, or mix in the helper and re-record the bench
+baselines (and the DiffusionGemma coherence tests move too). Recommended: the
+first. The zero remap must stay after the mix: SplitMix64 is a bijection that
+maps one seed to 0, and there are 2^64 seeds for 2^64 − 1 legal xorshift states,
+so one alias remains whatever is done. It changes every seeded output: a
+`Changed` changelog entry; the tests that move are in
+`seed_comes_off_the_config` (`seed_rng` pinned to 47, `resolve_seed` giving 7,
+and "only 0 is remapped"), and the helper's doc ("every other seed passes
+through untouched") is rewritten. Test: the first draw for seeds 1 to 1000 is
+spread across [0, 1), not all zero.
+
+### B-SAMPLE-CHAIN-DECLINE-SPENDS-DRAWS — a declined decode chain leaves the RNG ahead (2026-12-07)
+
+In `generate_dense_backend`'s chained branch the runner draws `n` uniforms with
+`next_uniform` before calling `execute_chain`, and when the backend declines
+(`Ok(None)`) it restores `written_end` but not `rng`, so the per-token path then
+draws again. `adapter::execute_chain` declines on a stale GQA ladder band, an
+alias revision change, rebound bindings, or `n` above the recorded `max_chain`
+(which its own comment says can flip under a concurrent request), and its
+comment says declining keeps the stream where it was. With a fixed seed, a
+decline shifts every later token's draw by `n`, so a chained run differs from a
+per-token run with the same seed, which the `seed_rng` doc, the adapter's
+`max_chain` comment ("re-draws for the position it actually reaches"), the doc
+on `Backend::max_decode_chain` and the runner's `can_chain` comment say cannot
+happen. A stale-band decline depends only on depth, so a run reproduces itself;
+the alias, rebind and `max_chain` declines can differ between runs, so the same
+seed may not reproduce. B125 records the related partial-return draw spend on
+Metal; this is the decline case, and the runner fix covers both backends. Fix:
+save `rng` before the draws and restore it on `None`; a test with a backend that
+declines once, asserting the same tokens as a run that never chains. Verified by
+reading the draw-then-decline order; how often a decline happens during decode
+is inferred.
+
+### B-SAMPLE-SMALL-NITS — edge inputs, unchecked CLI values and stale parity comments (2026-12-07)
+
+- **`min_p` above 1 can panic through the library:** `truncated_softmax`'s
+  index-order branch has no keep-the-top-token floor (the other paths do), so
+  `min_p` 1.5 or infinity with `top_k` 0 and `top_p` 1 leaves no candidates and
+  `sample_logits` indexes an empty list. The server refuses `min_p` above 1, but
+  `RequestSampling` is public; the test comment "the top token is kept at any
+  min_p" only tests 1.0.
+- **CLI, environment and config sampling values are not range-checked,** while
+  the server checks them (only `repeat_penalty` lacks an upper bound):
+  `--temp nan` fails both the greedy and the sampled gate tests,
+  `truncated_softmax` clamps it to 1.0, and the run samples at temperature 1
+  with no error; `--top-p nan` never cuts, and with `top_k` 0 takes the slow
+  path every token (with `top_k` 2 to 64 it goes to the GPU sampler, whose NaN
+  handling was not read).
+- **Stale parity comments:** `sample_topk.comp` says the host's unstable sort
+  leaves tie order open (the host breaks ties by index now); the `Op::Sample`
+  doc and the shader header say the same `u` picks the same token, but the
+  shader's `exp` and the host's `math::exp` can differ near a CDF boundary (the
+  README's wording, that a sampled request draws from the same distribution but
+  may not reproduce the tokens a seed gives, is the accurate one);
+  `crates/infr-vulkan/tests/sample_topk.rs`'s `host_sample` says to keep the two
+  in sync but still uses `partial_cmp`, the platform `exp` and no index
+  tie-break; Metal's `sample_f32_impl` reduction has no index tie-break and
+  calls ties unspecified: the tie-break `B-DECISIONS-2026-11-25` item 6 required
+  of `sample_topk` was not carried over to Metal (it runs only for vocabularies
+  of 8192 or fewer).
+
+Verified by reading each site.

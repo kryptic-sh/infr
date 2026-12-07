@@ -16274,67 +16274,21 @@ own; a typed parse (only the `weight_map` file names) would cut the memory
 either way. Verified by reading the cap and the parse; the memory multiple is
 inferred. The loader's `read_json` does the same.
 
-### B-HUB-COMPANION-OFFHOST — a digestless companion is fetched off-host after the HEAD refused it (2026-12-07)
+### B-HUB-OFFHOST-LEFTOVERS — what the same-host download rule leaves open (2026-12-07)
 
-When the HEAD for a file without an LFS digest is redirected off-host, it fails
-with "refusing to download it unverified". `fetch_companions` then logs a
-warning and downloads the companion (for example `generation_config.json`)
-anyway through the download client, which follows redirects to any host. The
-body is capped at `MAX_COMPANION_BYTES` and feeds the CLI's sampling defaults.
-Falling back unverified is intended for companions; the contradiction is the
-HEAD's message and the missing same-host rule. Fix: for a companion with no
-digest, keep the fetch on-host (or reword the HEAD error for companions). An LFS
-companion with a digest must still follow its redirect to the CDN. Verified by
-reading.
+A file without a digest is now downloaded only from the host it was asked of
+(`same_host_download_client` in `http.rs`). What that leaves:
 
-**Fix design (2026-12-07, read only, not built).** Make "a body with no digest
-comes only from the host it was asked of" hold in the client, as `head_lfs_sha`
-already does for the HEAD. Add a fourth shared client in `http.rs`,
-`same_host_download_client()`, whose `redirect::Policy::custom` follows a hop
-only when `attempt.url().origin() == attempt.previous()[0].origin()`
-(`previous()` includes the original URL, read in reqwest 0.12.28) and then
-delegates to `Policy::default().redirect(attempt)` so the default hop limit
-still applies (compute the origin comparison into a `bool` first: that call
-takes `attempt` by value); otherwise
-`attempt.error("redirected off-host without an LFS sha256")`. Pick it by
-`obj.oid` in `fetch_stream`, and in the ranged chunk GETs (add the oid, or the
-client, to `Job`, which carries none today). A file with a digest keeps
-`download_client()`, so an LFS companion still follows its CDN redirect. reqwest
-shows a policy error only as "error following redirect", with the message in
-`source()`: format the source chain (or check `is_redirect()` and write the
-message) wherever these errors are reported. In the ranged path, map a refused
-redirect to `Permanent`, not `Transient`, or it is retried and ends as a kept
-partial. Reword `fetch_companions`' fallback comment and `head_lfs_sha`'s doc to
-match. This beats only rewording the message or skipping the companion: a
-transient HEAD failure followed by an off-host GET would still get through
-those, and the client rule also covers the `hf_dir` side files and digestless
-GGUFs. It edits `download.rs` and `ranged.rs`.
-
-- **Test that fails without it:**
-  `a_digestless_companion_is_not_fetched_off_host` in `pull.rs`'s tests, set up
-  like `an_off_host_redirect_without_a_digest_is_refused` (a plain
-  `generation_config.json`, the repo moved to a `localhost` origin); assert no
-  snapshot link and nothing served. Today the download client follows the
-  redirect and the hub serves it. Guard:
-  `an_lfs_companion_still_follows_its_cdn_redirect`, which needs a `TestHub`
-  mode keyed on a path prefix, as `move_repo` is (for example a `cdn/` prefix on
-  the off-origin side, keeping `/resolve/main/<file>` in the target path), that
-  answers the first request with `302`, `X-Linked-Etag` and the off-origin
-  `Location`; keyed on the original path only, it would redirect the redirected
-  request too, since the hub ignores `Host`.
-- **Files:** `http.rs` (the client and the module doc's client count),
-  `download.rs`, `ranged.rs`, `pull.rs`, `testhttp.rs`, `CHANGELOG.md`
-  (`Fixed`).
-- **Open:** watch the first test fail on the unfixed code: it only bites if the
-  request to `localhost` reaches the hub, which listens on `127.0.0.1` (if
-  `localhost` resolves to `::1` with no fallback, it passes for the wrong
-  reason). An LFS companion whose HEAD fails transiently is now left uncached,
-  since Hugging Face's 302 to its CDN is off-host (today it is cached
-  unverified); using `head_lfs_sha_retrying` in `fetch_companions` would narrow
-  that. `ranged::probe` uses `api_client`, which follows any redirect: harmless
-  for a HEAD, but the plan then describes the off-host object. If Hugging Face
-  ever redirects non-LFS files to a CDN, companions stop being cached: the
-  intended trade.
+- **An LFS companion whose HEAD fails transiently is left uncached.** With no
+  digest the GET uses the same-host client, and Hugging Face's 302 to its CDN is
+  off-host, so it is refused; before, it was cached unverified. Using
+  `head_lfs_sha_retrying` in `fetch_companions` would narrow that. Verified by
+  reading; the real CDN redirect is not exercised.
+- **`ranged::probe` uses `api_client`, which follows any redirect.** Harmless
+  for a HEAD, but the plan then describes the object an off-host server
+  reported, and only the chunk GETs refuse it.
+- **If Hugging Face ever redirects non-LFS files to a CDN, companions stop being
+  cached.** That is the intended trade: no digest, no other host.
 
 ### B-HUB-SMALL-NITS — three wording and error-path nits in the hub (2026-12-07)
 

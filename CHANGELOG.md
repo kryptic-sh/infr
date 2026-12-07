@@ -17,6 +17,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr pull` no longer fetches a file with no sha256 from another host.** The
+  HEAD refused an off-host redirect for such a file, but a companion such as
+  `generation_config.json` was then downloaded anyway through a client that
+  follows redirects anywhere. The download of a file without a digest now
+  follows a redirect only to the origin it asked (a renamed repo still works),
+  in the single stream and in the ranged path; a file with a digest still
+  follows its redirect to the CDN. A refused redirect is reported with its cause
+  (`redirected off-host without an LFS sha256`) instead of "error following
+  redirect", and the ranged path does not retry it.
+
 - **`infr pull` no longer resumes a file with no sha256 onto a partial it cannot
   identify.** A file outside LFS (such as `config.json`) whose partial had no
   saved `If-Range` validator was resumed with a bare `Range`, so a changed

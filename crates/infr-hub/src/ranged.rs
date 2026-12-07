@@ -26,7 +26,7 @@
 //!     [`crate::download`], and a mismatch still discards the temp and refuses to link it.
 
 use crate::download::Object;
-use crate::http::{api_client, download_client, token, Claim, ConnBudget, Permit};
+use crate::http::{api_client, describe, download_client_for, token, Claim, ConnBudget, Permit};
 use crate::parts::{self, Plan};
 use indicatif::{MultiProgress, ProgressBar};
 use infr_core::error::{Error, Result};
@@ -227,6 +227,7 @@ pub(crate) fn run(
     let job = Job {
         url: obj.url,
         label,
+        oid: obj.oid,
         tmp,
         file,
         size: plan.size,
@@ -350,6 +351,9 @@ fn reconcile(
 struct Job<'a> {
     url: &'a str,
     label: &'a str,
+    /// The LFS sha256 the object is checked against, if it has one; without one a redirect off the
+    /// request's host is refused (see [`crate::http::same_host_download_client`]).
+    oid: Option<&'a str>,
     tmp: &'a Path,
     file: fs::File,
     size: u64,
@@ -573,7 +577,7 @@ fn fetch_chunk_once<'s>(
     } else {
         format!("chunks {i}..={last}")
     };
-    let mut req = download_client()
+    let mut req = download_client_for(job.oid)
         .map_err(|e| Permanent(RangedError::Fatal(e)))?
         .get(job.url)
         .header(RANGE, format!("bytes={start}-{end}"));
@@ -583,12 +587,22 @@ fn fetch_chunk_once<'s>(
     if let Some(t) = token() {
         req = req.bearer_auth(t);
     }
-    let mut resp = req.send().map_err(|e| Transient {
-        why: format!(
-            "{}: {what} ({start}..={end}): {e} (partial kept for resume)",
-            job.label
-        ),
-        cell: i,
+    let mut resp = req.send().map_err(|e| {
+        let why = describe(&e);
+        // A refused redirect is the same on every try.
+        if e.is_redirect() {
+            return Permanent(RangedError::Fatal(Error::Other(format!(
+                "{}: {what}: {why}",
+                job.label
+            ))));
+        }
+        Transient {
+            why: format!(
+                "{}: {what} ({start}..={end}): {why} (partial kept for resume)",
+                job.label
+            ),
+            cell: i,
+        }
     })?;
     if resp.status() == StatusCode::OK {
         // The range was declined and the whole object is on its way — writing that at `start` is

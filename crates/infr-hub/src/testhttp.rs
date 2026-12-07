@@ -112,6 +112,9 @@ struct State {
     /// Repos that moved: a request under the key's `/<repo>/` is answered `307` to the value's
     /// `Location` prefix, WITHOUT an `X-Linked-Etag` — what HF sends for a renamed repo.
     moved: Mutex<HashMap<String, String>>,
+    /// Where an LFS file is redirected to, as Hugging Face redirects one to its CDN: an origin,
+    /// under whose `/cdn/` prefix this hub serves the file itself. See [`TestHub::lfs_via_cdn`].
+    cdn: Mutex<Option<String>>,
     /// Per repo, the JSON body `GET /api/models/<repo>` answers with.
     model_info: Mutex<HashMap<String, String>>,
     /// Per file, a `Content-Length` HEAD advertises in place of the real one.
@@ -343,6 +346,14 @@ impl TestHub {
             .lock()
             .unwrap()
             .insert(format!("/{from}/"), location.to_string());
+    }
+
+    /// Answer every request for an LFS file (one with a digest) with a `302` carrying its
+    /// `X-Linked-Etag`, to the same path under `/cdn/` on `origin` — Hugging Face handing a file
+    /// to its CDN. The `/cdn/` path is served normally, so the redirect is followed once and no
+    /// further. A plain file is never redirected.
+    pub(crate) fn lfs_via_cdn(&self, origin: &str) {
+        *self.state.cdn.lock().unwrap() = Some(origin.to_string());
     }
 
     /// Answer `GET /api/models/<repo>` with a `sha` and one sibling per name in `siblings`, as the
@@ -674,6 +685,18 @@ fn serve(state: &State, stream: TcpStream) {
         let _ = stream.shutdown(Shutdown::Both);
         return;
     };
+
+    let cdn = state.cdn.lock().unwrap().clone();
+    if let Some(cdn) = cdn.filter(|_| !path.starts_with("/cdn/") && !advertised_sha.is_empty()) {
+        let _ = write!(
+            &stream,
+            "HTTP/1.1 302 Found\r\nLocation: {cdn}/cdn{path}\r\nX-Linked-Etag: \"{advertised_sha}\"\r\n\
+             X-Linked-Size: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.shutdown(Shutdown::Both);
+        return;
+    }
 
     // A stale `If-Range` means the object moved on: ignore the Range and send the whole body, which
     // is what stops a resume splicing new bytes onto an old prefix. A hub told to `refuse_ranges`

@@ -519,7 +519,10 @@ fn check_relative(name: &str) -> Result<&str> {
 /// new path for a renamed or moved repo — and reading it as "not LFS" is what let such a pull
 /// download a multi-GB model with no sha256 gate. So a same-host one is followed (up to
 /// [`MAX_HEAD_REDIRECTS`]), keeping the token exactly as the download client's redirect policy
-/// does for a same-host hop, and an off-host one, which no HF file needs, is refused.
+/// does for a same-host hop, and an off-host one, which no HF file needs, is refused. The download
+/// of a file without a digest holds to the same rule
+/// ([`crate::http::same_host_download_client`]), so a HEAD that failed without an answer does not
+/// let the GET go off-host.
 fn head_lfs_sha(
     origin: &str,
     repo: &str,
@@ -908,6 +911,9 @@ pub(crate) fn fetch_companions(
         // file is not LFS, so no digest exists; a HEAD error degrades to the same
         // unverified-but-capped path rather than skipping the companion — a skipped companion is
         // never fetched again once the model is cached — but says so where the user can see it.
+        // "Unverified" never means "from anywhere": the download of a body with no digest follows
+        // redirects only on the host it asked, so a HEAD that refused an off-host redirect is not
+        // undone by the GET.
         let want = match head_lfs_sha(origin, repo, name) {
             Ok(sha) => sha,
             Err(f) => {
@@ -1599,6 +1605,131 @@ mod tests {
             hub.served_bodies(&files[0]).is_empty(),
             "the body was fetched"
         );
+    }
+
+    /// The companions of `repo`, fetched from `hub` into `cache` (not through `fetch_all`: the
+    /// companion is the file this is about).
+    fn pull_companion(hub: &TestHub, cache: &TempRepo, repo: &str) {
+        fetch_companions(
+            &hub.origin(),
+            repo,
+            &cache.blobs(),
+            &cache.snapshot(),
+            &["generation_config.json".to_string()],
+            &progress::group(),
+        );
+    }
+
+    /// A file with no digest is not fetched from another host, even though the companion fallback
+    /// goes on without one after the HEAD refuses: the GET enforces the rule the HEAD does. Both
+    /// ways the HEAD gives no answer are covered — refusing the off-host redirect, and failing
+    /// transiently with the redirect still ahead of the GET.
+    #[test]
+    fn a_digestless_companion_is_not_fetched_off_host() {
+        let name = "generation_config.json";
+        for transient_head in [false, true] {
+            let hub = TestHub::start();
+            hub.add_plain_file(name, br#"{"temperature":0.6}"#.to_vec());
+            // `localhost` is a different origin from the hub's `127.0.0.1`, and reaches the same
+            // hub, so the unfixed client downloads the body from it.
+            let elsewhere = hub.origin().replace("127.0.0.1", "localhost");
+            hub.move_repo("old/repo", &format!("{elsewhere}/org/repo"));
+            if transient_head {
+                hub.fail_heads(1);
+            }
+            let cache = TempRepo::new();
+            pull_companion(&hub, &cache, "old/repo");
+            assert!(
+                hub.served_bodies(name).is_empty(),
+                "the body was fetched off-host (transient HEAD: {transient_head})"
+            );
+            assert!(!cache.snapshot().join(name).exists());
+        }
+    }
+
+    /// A chain that leaves the host and comes back (A to B to A) is refused at its first off-host
+    /// hop, so nothing is fetched through it, whatever its last hop points at.
+    #[test]
+    fn a_digestless_companion_is_not_fetched_through_an_off_host_bounce() {
+        let name = "generation_config.json";
+        let hub = TestHub::start();
+        hub.add_plain_file(name, br#"{"temperature":0.6}"#.to_vec());
+        let elsewhere = hub.origin().replace("127.0.0.1", "localhost");
+        hub.move_repo("old/repo", &format!("{elsewhere}/mid/repo"));
+        hub.move_repo("mid/repo", &format!("{}/org/repo", hub.origin()));
+        let cache = TempRepo::new();
+        pull_companion(&hub, &cache, "old/repo");
+        assert!(hub.served_bodies(name).is_empty(), "the body was fetched");
+        assert!(!cache.snapshot().join(name).exists());
+    }
+
+    /// The same-host rule is about WHERE the body comes from, not about redirects: a digestless
+    /// companion behind a same-host redirect (a renamed repo) is still cached.
+    #[test]
+    fn a_digestless_companion_follows_a_same_host_redirect() {
+        let name = "generation_config.json";
+        let hub = TestHub::start();
+        hub.add_plain_file(name, br#"{"temperature":0.6}"#.to_vec());
+        hub.move_repo("old/repo", "/org/repo");
+        let cache = TempRepo::new();
+        pull_companion(&hub, &cache, "old/repo");
+        assert_eq!(
+            fs::read(cache.snapshot().join(name)).unwrap(),
+            hub.body(name)
+        );
+    }
+
+    /// A companion WITH a digest is verified, so it still follows Hugging Face's redirect to its
+    /// CDN, which is another host.
+    #[test]
+    fn an_lfs_companion_still_follows_its_cdn_redirect() {
+        let name = "generation_config.json";
+        let hub = TestHub::start();
+        hub.add_file(name, br#"{"temperature":0.6}"#.to_vec());
+        hub.lfs_via_cdn(&hub.origin().replace("127.0.0.1", "localhost"));
+        let cache = TempRepo::new();
+        pull_companion(&hub, &cache, "org/repo");
+        assert_eq!(
+            fs::read(cache.snapshot().join(name)).unwrap(),
+            hub.body(name)
+        );
+        assert!(cache.blobs().join(hub.sha(name)).exists());
+        assert!(
+            hub.served_bodies(name).iter().all(|s| s.range.is_none()),
+            "one stream, from the CDN path"
+        );
+    }
+
+    /// The ranged path enforces it too: a digestless object whose range probe was answered after an
+    /// off-host redirect fails its first chunk request with the cause, once, and not as a
+    /// transient failure kept for resume.
+    #[test]
+    fn a_digestless_ranged_download_is_not_fetched_off_host() {
+        let hub = TestHub::start();
+        let files = hub.add_shards("m-plain-wide", 1, big());
+        let name = &files[0];
+        hub.add_plain_file(name, hub.body(name));
+        let elsewhere = hub.origin().replace("127.0.0.1", "localhost");
+        hub.move_repo("old/repo", &format!("{elsewhere}/org/repo"));
+        let cache = TempRepo::new();
+        let budget = ConnBudget::new(4);
+        let err = crate::download::download_to_blob(
+            &resolve_url(&hub.origin(), "old/repo", name),
+            &cache.blobs(),
+            name,
+            None,
+            None,
+            budget.claim(),
+            &progress::group(),
+        )
+        .expect_err("a digestless body must not come from another host")
+        .to_string();
+        assert!(
+            err.contains("error following redirect") && err.contains("off-host"),
+            "{err}"
+        );
+        assert!(!err.contains("partial kept for resume"), "retried: {err}");
+        assert!(hub.served_bodies(name).is_empty(), "the body was fetched");
     }
 
     /// A blob whose size disagrees with the hub's `X-Linked-Size` — what a crash between rename and

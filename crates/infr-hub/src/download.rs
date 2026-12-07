@@ -6,7 +6,7 @@
 //! time, belongs to [`crate::pull`]; how one file is split across connections belongs to
 //! [`crate::ranged`], and what an interrupted split leaves on disk to [`crate::parts`].
 
-use crate::http::{download_client, token, Claim};
+use crate::http::{describe, download_client_for, token, Claim};
 use crate::parts;
 use crate::ranged::{self, RangedError};
 use indicatif::{MultiProgress, ProgressBar};
@@ -384,7 +384,7 @@ fn fetch_stream(
     }
 
     debug!("GET {url}{}", if have > 0 { " (resume)" } else { "" });
-    let mut req = download_client()?.get(url);
+    let mut req = download_client_for(obj.oid)?.get(url);
     if let Some(t) = token() {
         req = req.bearer_auth(t);
     }
@@ -399,7 +399,7 @@ fn fetch_stream(
     }
     let resp = req
         .send()
-        .map_err(|e| Error::Other(format!("HTTP request: {e}")))?;
+        .map_err(|e| Error::Other(format!("HTTP request: {}", describe(&e))))?;
     let status = resp.status();
     // `bytes={have}-` is unsatisfiable when the partial already holds the whole object: an
     // interrupt between the last byte and `commit` leaves exactly that. Retrying the same range

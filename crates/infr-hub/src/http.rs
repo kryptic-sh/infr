@@ -1,7 +1,8 @@
 //! The process-wide `reqwest` clients every hub request goes through, and the HF bearer token.
 //!
-//! THREE clients, each built once (a `Client` owns a connection pool + TLS config; building one
-//! per request means a fresh TLS handshake per shard — 40 of them for a 40-shard model).
+//! The shared clients are each built once (a `Client` owns a connection pool + TLS config;
+//! building one per request means a fresh TLS handshake per shard — 40 of them for a 40-shard
+//! model).
 //!
 //! The timeout split is deliberate and is the part a later reader is most likely to "fix" wrongly:
 //!
@@ -33,6 +34,60 @@ const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) fn download_client() -> Result<&'static Client> {
     static CLIENT: OnceLock<std::result::Result<Client, String>> = OnceLock::new();
     shared(&CLIENT, "download", |b| b)
+}
+
+/// The download client for a body with NO digest: it follows a redirect only to the origin the
+/// request started at. A body that carries no `X-Linked-Etag` sha256 is unverifiable, so the one
+/// thing standing between it and an arbitrary host is where it came from; [`crate::pull`]'s
+/// `head_lfs_sha` enforces the same rule on the HEAD, and this makes it hold on the GET too, even
+/// when the HEAD failed transiently or never ran. A file WITH a digest keeps [`download_client`],
+/// since Hugging Face answers an LFS file with a redirect to its CDN.
+///
+/// reqwest reports a policy error only as "error following redirect", with the message in
+/// `source()`: read it through [`describe`].
+pub(crate) fn same_host_download_client() -> Result<&'static Client> {
+    static CLIENT: OnceLock<std::result::Result<Client, String>> = OnceLock::new();
+    shared(&CLIENT, "same-host download", |b| {
+        b.redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let same_host = attempt
+                .previous()
+                .first()
+                .is_some_and(|first| first.origin() == attempt.url().origin());
+            if same_host {
+                // Keep reqwest's hop limit.
+                reqwest::redirect::Policy::default().redirect(attempt)
+            } else {
+                attempt.error(OFF_HOST_REDIRECT)
+            }
+        }))
+    })
+}
+
+/// The message [`same_host_download_client`]'s policy refuses a redirect with.
+const OFF_HOST_REDIRECT: &str = "redirected off-host without an LFS sha256";
+
+/// The client for a body whose LFS sha256 is `oid`: [`download_client`] with one, the same-host
+/// one without.
+pub(crate) fn download_client_for(oid: Option<&str>) -> Result<&'static Client> {
+    if oid.is_some() {
+        download_client()
+    } else {
+        same_host_download_client()
+    }
+}
+
+/// A `reqwest` error with its whole cause chain: its own text alone is only "error following
+/// redirect" for a refused redirect, and "error sending request" for most connection failures,
+/// which hides the one line that says why.
+pub(crate) fn describe(e: &reqwest::Error) -> String {
+    let mut text = e.to_string();
+    let mut cause = std::error::Error::source(e);
+    while let Some(c) = cause {
+        text.push_str(": ");
+        text.push_str(&c.to_string());
+        cause = c.source();
+    }
+    text
 }
 
 /// The client used for the HF model API (`/api/models/...`) and for [`crate::ranged::probe`]'s

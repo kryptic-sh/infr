@@ -16229,6 +16229,17 @@ use one rule (core in 1.3, or the extension) for both.
 Both are comment-only fixes, left for the next change to `caps.rs` that goes
 through review.
 
+### B-HUB-FRESH-RANGED-NO-IF-RANGE — a fresh ranged download with neither validator nor digest is not pinned to one version (2026-12-07)
+
+A ranged download of a file the Hub gives no sha256 and no validator for builds
+its plan with neither (`Plan::fresh`, `crates/infr-hub/src/ranged.rs`), so its
+chunk GETs carry no `If-Range`. If the file is re-uploaded at the same size
+during the run, chunks from two versions are spliced and only the size check
+stands guard. Not introduced by the resume fix (which covers a partial resumed
+across runs); found while reviewing it, read from the code, not run. Fix: when
+neither a digest nor a validator is known, download such a file on one stream,
+or take a validator from the probe and refuse chunks without it.
+
 ### B-HUB-CACHED-REF-UNCHECKED — a cached `refs/main` is joined onto `snapshots/` unchecked (2026-12-07)
 
 The commit sha from the Hub API is checked as 40 lowercase hex digits in

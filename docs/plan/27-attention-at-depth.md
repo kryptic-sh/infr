@@ -94,15 +94,15 @@ The third option is a GQA-folded flash tile, not either tier as it stands.
 
 ## Slices
 
-| #   | Slice                                                                                                                                                          | Accuracy                       |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| S1  | `attn_flash_own.comp`: O in the loop-carried accumulators, the rescale through a per-subgroup scratch instead of the 32 KB `Os` slab, selected by a new switch | bit-identical                  |
-| S2  | Q staged once and held in A fragments; the per-block Q reloads gone                                                                                            | bit-identical                  |
-| S3  | Double-buffered 64-key K/V staging with coalesced `uvec4` loads, A/B behind `attn_flash.kv_stage`                                                              | bit-identical; keep the winner |
-| S4  | Flipped ownership: 16 rows and the whole head dim a subgroup, subgroup-scope barriers in the loop (`attn_flash_sg.comp`, `attn_flash.sg_rows`)                 | bit-identical (landed)         |
-| S5  | GQA fold into the tile's rows, a tile-fill gate replacing `FLASH_MIN_HEAD_ROWS`, the split count raised as the grid shrinks, a 16-row build for small m        | output bits move; tolerance    |
-| S6  | Row-major split-K pass-1 grid (`-DROWS_X` on `attn_partial`), static `rows > 1` only                                                                           | byte-identical                 |
-| S7  | Only if a cell is left: `attn_partial_mrows` at `SC_MAX = 1024` for rows 4–8 at deep kv                                                                        | measured; decline if it loses  |
+| #   | Slice                                                                                                                                                          | Accuracy                        |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| S1  | `attn_flash_own.comp`: O in the loop-carried accumulators, the rescale through a per-subgroup scratch instead of the 32 KB `Os` slab, selected by a new switch | bit-identical                   |
+| S2  | Q staged once and held in A fragments; the per-block Q reloads gone                                                                                            | bit-identical                   |
+| S3  | Double-buffered 64-key K/V staging with coalesced `uvec4` loads, A/B behind `attn_flash.kv_stage`                                                              | bit-identical; keep the winner  |
+| S4  | Flipped ownership: 16 rows and the whole head dim a subgroup, subgroup-scope barriers in the loop (`attn_flash_sg.comp`, `attn_flash.sg_rows`)                 | bit-identical (landed)          |
+| S5  | GQA fold into the tile's rows, a tile-fill gate replacing `FLASH_MIN_HEAD_ROWS`, the split count raised as the grid shrinks, a 16-row build for small m        | output bits may move; tolerance |
+| S6  | Row-major split-K pass-1 grid (`-DROWS_X` on `attn_partial`), static `rows > 1` only                                                                           | byte-identical                  |
+| S7  | Only if a cell is left: `attn_partial_mrows` at `SC_MAX = 1024` for rows 4–8 at deep kv                                                                        | measured; decline if it loses   |
 
 S1–S3 are the occupancy and load-latency fixes and need no accuracy work; S4 and
 S5 are the restructure and do. S6 is independent. S7 is last because its own
@@ -150,19 +150,21 @@ Landed as `attn_flash_sg.comp` behind `attn_flash.sg_rows` (ported from branch
 and `attn_flash_softmax.glsl` with `precise float fs_s` so the output is
 bit-identical to `attn_flash_warp`, `attn_flash_warp_bm32` and `attn_flash_own`,
 verified by `attn_flash_sg_matches_warp_bitwise`). Enabled by default on RDNA4
-RADV (`radv-rdna4-flash-sg-rows`: +44.5–46.0% `pp512` at d32768 on RX 9060 XT)
-and discrete RDNA3 AMD Windows (`amd-proprietary-rdna3-flash-sg-rows`: +16.5% /
-+18.1% on 1.7B pp512 at d16384/d32768, +10.0% / +8.3% on 8B pp512, +26.7% /
-+25.3% on 8B pp8/pp16@d32768 over `row_own`; `../perf/vulkan-long-context.md`).
-Only the RADV RDNA3 A/B against `row_own` remains owed (`../backlog.md`,
-B-FLASH-SG-ROWS).
+RADV (`radv-rdna4-flash-sg-rows`: +44.5–46.0% `pp512` at d32768 on RX 9060 XT,
+Mesa 25.3.5; re-measured 2026-12-07 on Mesa 26.3.1, release build of `7fca4085`,
+`pp512` at d32768: 1860.8 to 3297.8 t/s (+77.2%) on Qwen3-1.7B and 616.7 to
+997.1 t/s (+61.7%) on Qwen3-8B) and discrete RDNA3 AMD Windows
+(`amd-proprietary-rdna3-flash-sg-rows`: +16.5% / +18.1% on 1.7B pp512 at
+d16384/d32768, +10.0% / +8.3% on 8B pp512, +26.7% / +25.3% on 8B pp8/pp16@d32768
+over `row_own`; `../perf/vulkan-long-context.md`). Only the RADV RDNA3 A/B
+against `row_own` remains owed (`../backlog.md`, B-FLASH-SG-ROWS).
 
 ### S5 — the GQA fold (landed 2026-12-04)
 
 Fold the query-head group into the tile's M rows; keep the unfolded kernel's
 split boundaries for this landing (bit-identical per `(token, head)`), then
-raise the split count to refill the grid, which moves bits on its own. Size the
-partials scratch by the recorded split count instead of
+raise the split count to refill the grid, which can move bits on its own. Size
+the partials scratch by the recorded split count instead of
 `ATTN_PREFILL_MAX_SPLITS`, so a 32-split small-m dispatch costs megabytes.
 
 Landed as `attn_flash_own_fold` behind `attn_flash.gqa_fold` (`931c1bb6`,

@@ -544,8 +544,8 @@ pub(crate) struct Tuning {
     /// `attn_flash.gqa_fold`: the coopmat flash prefill folds the query-head group of a KV head
     /// into the tile's rows (`attn_flash_own`'s `GQA_FOLD` arm), so a few tokens fill a BM-row
     /// tile; takes precedence over `attn_flash.sg_rows` and `attn_flash.row_own` on small-m GQA
-    /// calls where `flash_fold_plan` activates. Output bits move (tile row mapping and, for a
-    /// small grid, the raised split count).
+    /// calls where `flash_fold_plan` activates. Output bits may move, where the folded and
+    /// unfolded partials pick different split counts.
     pub flash_gqa_fold: bool,
     /// `attn_flash.fold_max_splits` / `attn_flash.fold_kv_per_split`: the GQA-folded flash
     /// prefill's split-count ceiling and keys-per-split floor ([`AttnSplit::fold_count`]).

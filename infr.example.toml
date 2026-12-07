@@ -271,7 +271,8 @@ no_replay = false # sanctioned negative: true DISABLES the decode replay tape
 # (attn_flash_own_fold, taking precedence over attn_flash.sg_rows and
 # attn_flash.row_own while keeping unfolded prefill on them) and raises the
 # split count up to attn_flash.fold_max_splits to refill the grid (output bits
-# move). Default: false
+# may move where the folded and unfolded partials pick different split
+# counts). Default: false
 # (on for discrete AMD RDNA3 under AMD Windows via
 # amd-proprietary-rdna3-flash-gqa-fold).
 # "attn_flash.gqa_fold" = false

@@ -424,9 +424,9 @@ fails the test (1.610 and 0.633 from the fixture).
 - **Not checked:** how the gap grows with depth (the ramp touches the
   low-frequency pairs, which matter more as positions grow); one more YaRN model
   of another arch (qwen2 and qwen3moe share the path and have only the config
-  tests; no real file of either declaring YaRN is cached); Vulkan and Metal on a
-  YaRN file at all (the divisors ride the `rope_freqs` Input, which gemma4 and
-  llama already exercise on both).
+  tests; no real file of either declaring YaRN is cached); Metal on a YaRN file
+  at all (Vulkan is checked above; the divisors ride the `rope_freqs` Input,
+  which gemma4 and llama already exercise on both).
 - **The oracle's llama.cpp is older than `ref/llama.cpp`'s source**: the
   `llama-debug` in `ref/llama.cpp/build/bin` reports `version: 556 (030ebb5)`,
   while the tree is at `89a6a470`. The fixture header names the build.

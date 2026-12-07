@@ -796,9 +796,10 @@ the shrunken grid needs to fill the device's compute units, with at least
 `attn_flash.fold_kv_per_split` keys a split (sizing the partials scratch for the
 resolved count). Shapes below `attn_flash.min_head_rows` stay on `attn_partial`.
 K/V reads, the online softmax and the split partial layout are unchanged; the
-output bits move (tile row mapping and, for a small grid, the raised split
-boundaries). Default: off, and on for discrete AMD RDNA3 under the AMD Windows
-driver (`amd-proprietary-rdna3-flash-gqa-fold`)
+output bits may move: the tile row mapping alone keeps them, but the raised
+split boundaries change them where the folded and unfolded partials pick
+different split counts. Default: off, and on for discrete AMD RDNA3 under the
+AMD Windows driver (`amd-proprietary-rdna3-flash-gqa-fold`)
 ([`perf/vulkan-long-context.md`](perf/vulkan-long-context.md)).
 
 - `attn_flash.fold_max_splits` (`2..=64`, default `32`) is the most split-K

@@ -983,7 +983,8 @@ pub(crate) static PARAMS: &[Param] = &[
         doc:
             "the flash prefill folds the query-head group of a KV head into the tile's rows, so a \
               few tokens fill a 16/32/64-row tile, and raises the split count to refill the \
-              shrunken grid (output bits move)",
+              shrunken grid (output bits may move, when the folded and unfolded partials \
+              pick different split counts)",
         rule: "false (row turns it on for discrete RDNA3 under AMD_PROPRIETARY)",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.flash_gqa_fold),

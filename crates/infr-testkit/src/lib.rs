@@ -36,6 +36,7 @@
 //! Every device-side entry point takes `&dyn Backend`, so the harness needs no GPU-specific API
 //! and a backend gets coverage the moment it implements the seam.
 
+pub mod bench;
 pub mod gguf;
 pub mod gpu_env;
 pub mod llama_cpp;

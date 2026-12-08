@@ -72,12 +72,11 @@ fn batch_operations(
     if remaining == 0 || dispatches_per_op == 0 || dispatches_per_op > MAX_DISPATCHES {
         return 0;
     }
-    let time_cap =
-        (budget.as_nanos() / elapsed_per_op.as_nanos().max(1)).min(MAX_OPERATIONS as u128) as usize;
+    let time_cap = infr_testkit::bench::reps_for(elapsed_per_op, budget, MAX_OPERATIONS);
     remaining
         .min(if integrated { 1 } else { MAX_OPERATIONS })
         .min(MAX_DISPATCHES / dispatches_per_op)
-        .min(time_cap.max(1))
+        .min(time_cap)
 }
 
 #[derive(Debug)]

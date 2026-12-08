@@ -21,14 +21,12 @@ fn bench(
         rec.finish().unwrap();
     };
     run();
-    let mut best = 0f64;
-    for _ in 0..3 {
+    let best = infr_testkit::bench::best_of(3, || {
         let t = std::time::Instant::now();
         run();
-        let s = t.elapsed().as_secs_f64() / REPS as f64;
-        best = best.max(wbytes as f64 / s / 1e9);
-    }
-    best
+        t.elapsed() / REPS as u32
+    });
+    infr_testkit::bench::gbps(wbytes, best)
 }
 
 #[test]
@@ -224,14 +222,12 @@ fn bf16_gemv_qwen3_bw() {
                 rec.finish().unwrap();
             };
             run();
-            let mut best = 0f64;
-            for _ in 0..3 {
+            let best = infr_testkit::bench::best_of(3, || {
                 let t = std::time::Instant::now();
                 run();
-                let s = t.elapsed().as_secs_f64() / reps as f64;
-                best = best.max(wbytes as f64 / s / 1e9);
-            }
-            best
+                t.elapsed() / reps as u32
+            });
+            infr_testkit::bench::gbps(wbytes, best)
         };
         let g_plain = bench_n(&|rec, w| {
             rec.linear_native(DType::Bf16, w, 0, x.as_ref(), y.as_ref(), 1, in_f, out_f)

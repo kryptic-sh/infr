@@ -547,3 +547,48 @@ fn a_directory_declaring_yarn_is_applied_and_one_declaring_linear_is_refused() {
         assert!(why.contains(part), "{part:?} missing from {why:?}");
     }
 }
+
+/// An EXL3 directory opens and validates, but no backend runs it yet: loading it for a run is
+/// refused by name, on the CPU path, before any weight is read or dequantized.
+#[test]
+fn an_exl3_directory_is_refused_for_a_run_until_execution_exists() {
+    let mut config = synthetic_config("Qwen3ForCausalLM", serde_json::Value::Null);
+    config["quantization_config"] = serde_json::json!({
+        "quant_method": "exl3", "version": "0.0.1", "bits": 3.0, "head_bits": 6,
+        "calibration": {"rows": 100, "cols": 2048}, "out_scales": "auto",
+    });
+    let stem = "model.layers.0.self_attn.q_proj";
+    let tensors: Vec<StTensor> = vec![
+        (
+            "model.embed_tokens.weight".into(),
+            "BF16",
+            vec![8, 8],
+            vec![0u8; 128],
+        ),
+        (
+            format!("{stem}.trellis"),
+            "I16",
+            vec![8, 8, 48],
+            vec![0u8; 8 * 8 * 48 * 2],
+        ),
+        (format!("{stem}.suh"), "F16", vec![128], vec![0u8; 256]),
+        (format!("{stem}.svh"), "F16", vec![128], vec![0u8; 256]),
+    ];
+    let dir = synthetic_dir("exl3", &config, &tensors);
+    // The directory itself is valid.
+    let g = infr_gguf::Gguf::open(&dir).expect("an EXL3 directory opens");
+    assert_eq!(g.exl3_weights().len(), 1);
+    let mut c = infr_llama::EngineConfig::default();
+    infr_testkit::honour_env(&mut c);
+    let result = SeamModel::load_with(&dir, None, std::sync::Arc::new(c));
+    std::fs::remove_dir_all(&dir).expect("remove temp dir");
+    let why = match result {
+        Ok(_) => panic!("an EXL3 directory must not load for a run"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        why.contains("EXL3 execution is not implemented yet")
+            && why.contains("blk.0.attn_q.weight"),
+        "{why}"
+    );
+}

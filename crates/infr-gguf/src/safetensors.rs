@@ -42,16 +42,27 @@ pub(crate) struct StHeader {
     pub data_start: usize,
 }
 
-/// The element size of a safetensors dtype infr loads, or the reason it is refused.
+/// The dtype and element size (bytes) of a safetensors dtype infr loads, or the reason it is
+/// refused.
 ///
-/// Only the unquantised float formats a GGUF can also hold map onto the seam today. The other
-/// names the format defines are refused by name, so a file in one of them says what it is rather
-/// than "unknown dtype"; a name the format does not define at all is refused as unknown.
-fn dtype_of(name: &str, tensor: &str) -> Result<DType> {
+/// The unquantised float formats a GGUF can also hold map onto the seam as themselves. Three
+/// integer cases exist only for EXL3 and are taken by tensor name, never by dtype alone: an `I16`
+/// named `*.trellis` is [`DType::Exl3`], an `I32` named `*.mcg` or `*.mul1` is a codebook marker,
+/// and an `I16` named `*.su` / `*.sv` is the legacy packed sign vector, refused with its reason.
+/// The other names the format defines are refused by name, so a file in one of them says what it
+/// is rather than "unknown dtype"; a name the format does not define at all is refused as unknown.
+fn dtype_of(name: &str, tensor: &str) -> Result<(DType, usize)> {
+    let is = |suffixes: &[&str]| suffixes.iter().any(|s| tensor.ends_with(s));
     match name {
-        "F32" => Ok(DType::F32),
-        "F16" => Ok(DType::F16),
-        "BF16" => Ok(DType::Bf16),
+        "F32" => Ok((DType::F32, 4)),
+        "F16" => Ok((DType::F16, 2)),
+        "BF16" => Ok((DType::Bf16, 2)),
+        "I16" if is(&[".trellis"]) => Ok((DType::Exl3, 2)),
+        "I16" if is(&[".su", ".sv"]) => Err(Error::Unsupported(format!(
+            "safetensors: tensor '{tensor}' is an EXL3 legacy packed sign vector (su / sv), which \
+             infr does not read (only the unpacked suh / svh scale vectors)"
+        ))),
+        "I32" if is(&[".mcg", ".mul1"]) => Ok((DType::I32, 4)),
         "F64" | "I64" | "U64" | "I32" | "U32" | "I16" | "U16" | "I8" | "U8" | "BOOL"
         | "F8_E4M3" | "F8_E5M2" | "F8_E8M0" | "F6_E2M3" | "F6_E3M2" | "F4" | "C64" => {
             Err(Error::Unsupported(format!(
@@ -169,7 +180,7 @@ fn parse_entry(name: String, entry: Value) -> Result<StTensor> {
         .get("dtype")
         .and_then(Value::as_str)
         .ok_or_else(|| bad("missing or non-string dtype"))?;
-    let dtype = dtype_of(dtype_name, &name)?;
+    let (dtype, elem) = dtype_of(dtype_name, &name)?;
     let shape = fields
         .get("shape")
         .and_then(Value::as_array)
@@ -198,11 +209,7 @@ fn parse_entry(name: String, entry: Value) -> Result<StTensor> {
     let nbytes = shape
         .iter()
         .try_fold(1usize, |acc, &d| acc.checked_mul(d))
-        .and_then(|numel| {
-            dtype
-                .dense_bytes(1)
-                .and_then(|elem| numel.checked_mul(elem))
-        })
+        .and_then(|numel| numel.checked_mul(elem))
         .ok_or_else(|| bad(&format!("shape {shape:?} overflows usize bytes")))?;
     if end - begin != nbytes {
         return Err(bad(&format!(

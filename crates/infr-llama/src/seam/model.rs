@@ -1,7 +1,7 @@
 //! The GPU-free `SeamModel` for the CPU reference backend (no Vulkan/VRAM; weights streamed
 //! from the GGUF mmap at forward time). Split out of `lib.rs` (no logic change).
 use crate::*;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use infr_chat::{render_chat_jinja, render_chat_user};
 use infr_core::backend::Backend;
 use infr_core::DType;
@@ -550,6 +550,15 @@ impl SeamModel {
         ecfg: std::sync::Arc<crate::EngineConfig>,
     ) -> Result<Self> {
         let g = Gguf::open(gguf_path).map_err(|e| anyhow!("open gguf: {e}"))?;
+        // An EXL3 directory opens and validates, but no backend decodes its trellis codes yet:
+        // refuse here, by name, rather than let a run reach a weight upload or a dequant.
+        if let Some(name) = g.exl3_weights().keys().next() {
+            bail!(
+                "{}: the model is EXL3 (e.g. '{name}'), and EXL3 execution is not implemented yet \
+                 (plan 31 S7c)",
+                gguf_path.display()
+            );
+        }
         let mut cfg = Config::from_gguf(&g)?;
         let tokenizer = crate::tokenizer::load_tokenizer(&g, tokenizer_path)?;
         add_chat_eos(&mut cfg, &tokenizer, infr_core::WeightSource::metadata(&g));

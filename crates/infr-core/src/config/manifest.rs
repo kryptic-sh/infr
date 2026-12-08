@@ -325,6 +325,11 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
          (infr-testkit/src/llama_cpp.rs); unset, they only compare.",
     ),
     (
+        "INFR_EXL3_DUMP_MODEL",
+        "test/dev fixture: the EXL3 model directory (turboderp/Qwen3-0.6B-exl3 at 3.0bpw) the \
+         model-backed EXL3 tests read, skipped when unset (infr-gguf/src/hf/exl3_tests.rs).",
+    ),
+    (
         "INFR_UMA_PROBE_MIB",
         "test/dev knob: the ignored UMA placement probe's bytes per arm \
          (infr-vulkan/src/uma_probe.rs).",

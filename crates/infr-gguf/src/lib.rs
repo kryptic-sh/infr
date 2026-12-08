@@ -13,6 +13,7 @@
 pub mod dequant;
 mod hf;
 pub use hf::layout as hf_layout;
+pub use hf::Exl3Weight;
 mod safetensors;
 pub mod watch;
 
@@ -26,7 +27,7 @@ use infr_core::{
 };
 use memmap2::Mmap;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::File,
     path::{Path, PathBuf},
     sync::Arc,
@@ -102,6 +103,9 @@ pub struct Gguf {
     /// have computed into its file for a Hugging Face directory (`hf`). They are in no file, so
     /// they have no file range and no second reader ever reads them.
     built: Vec<BuiltTensor>,
+    /// The EXL3 linears of a Hugging Face directory, by the GGUF name of the [`DType::Exl3`]
+    /// weight. Empty for every other model. See [`Gguf::exl3_weights`].
+    exl3: BTreeMap<String, Exl3Weight>,
 }
 
 /// One tensor built at load: its name and its bytes, in the dtype and layout its
@@ -483,6 +487,11 @@ fn checked_tensor_nbytes(dtype: DType, numel: usize) -> Option<usize> {
         );
         return numel.div_ceil(4).checked_add(4);
     }
+    // EXL3 trellis tiles are not a per-row block format and have no byte count per element count
+    // (it depends on the bit width): a tensor of it is sized by its safetensors header.
+    if dtype == DType::Exl3 {
+        return None;
+    }
     let (be, bb) = block_layout(dtype);
     debug_assert!(
         numel.is_multiple_of(be),
@@ -493,7 +502,9 @@ fn checked_tensor_nbytes(dtype: DType, numel: usize) -> Option<usize> {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn tensor_nbytes(dtype: DType, numel: usize) -> usize {
-    checked_tensor_nbytes(dtype, numel).expect("tensor byte count overflows usize")
+    checked_tensor_nbytes(dtype, numel).unwrap_or_else(|| {
+        panic!("{dtype:?} tensor of {numel} elements has no byte count (overflow, or EXL3, which has no per-row block size)")
+    })
 }
 
 /// Bytes occupied by `numel` elements of `dtype` in its GGUF block layout (`numel` must be a whole
@@ -958,6 +969,7 @@ impl Gguf {
             metadata: metadata.expect("a model is assembled from at least one shard"),
             tensors,
             built: Vec::new(),
+            exl3: BTreeMap::new(),
         })
     }
 
@@ -998,6 +1010,21 @@ impl Gguf {
             self.tensors.push(info);
         }
         Ok(self)
+    }
+
+    /// Attach the EXL3 side table (`hf::open_dir`, which has already validated each entry's
+    /// tensors and put them in the tensor list).
+    pub(crate) fn with_exl3(mut self, exl3: BTreeMap<String, Exl3Weight>) -> Self {
+        self.exl3 = exl3;
+        self
+    }
+
+    /// The EXL3 linears of this model, keyed by the name of their [`DType::Exl3`] weight tensor
+    /// (the trellis bytes). Empty unless the model is a Hugging Face directory whose
+    /// `config.json` declares EXL3. Each entry names the F16 scale vectors it needs, which are
+    /// ordinary tensors of the model. Nothing executes or dequantizes one yet.
+    pub fn exl3_weights(&self) -> &BTreeMap<String, Exl3Weight> {
+        &self.exl3
     }
 
     /// Map and parse ONE GGUF file: its metadata, its own tensor index (offsets still relative to
@@ -1337,6 +1364,29 @@ impl WeightSource for Gguf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// EXL3 trellis tiles are not a per-row block format: every row-wise entry point refuses the
+    /// dtype by name rather than size or decode it wrongly.
+    #[test]
+    fn exl3_has_no_row_wise_block_path() {
+        assert_eq!(block_layout(DType::Exl3), (0, 0));
+        assert_eq!(checked_tensor_nbytes(DType::Exl3, 256), None);
+        let e = dequant::dequant_block(DType::Exl3, &[0u8; 64])
+            .expect_err("EXL3 has no per-row dequant")
+            .to_string();
+        assert!(e.contains("EXL3 execution is not implemented"), "{e}");
+        let Err(e) = dequant::dequant_factored(DType::Exl3, &[0u8; 64]) else {
+            panic!("EXL3 has no factored form");
+        };
+        assert!(e.to_string().contains("Exl3"), "{e}");
+    }
+
+    #[test]
+    #[should_panic(expected = "EXL3, which has no per-row block size")]
+    fn nbytes_of_exl3_is_refused_loudly() {
+        let _ = nbytes(DType::Exl3, 256);
+    }
+
     use std::io::Write;
 
     // ── fixture builder ───────────────────────────────────────────────────────

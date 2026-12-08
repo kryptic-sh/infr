@@ -825,6 +825,7 @@ fn no_infr_env_reads_outside_the_config_layer() {
         "INFR_TEST_MODEL",
         "INFR_TEST_REQUIRE_MODELS",
         "INFR_LLAMA_DIFFUSION_CLI",
+        "INFR_EXL3_DUMP_MODEL",
         "INFR_UMA_PROBE_MIB",
         "INFR_UMA_PROBE_ROUNDS",
         "INFR_UMA_PROBE_DIR",

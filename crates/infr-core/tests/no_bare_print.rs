@@ -46,6 +46,9 @@ const REPORT_FILES: &[&str] = &[
 /// Test-harness files allowed to carry `// print-ok:` markers: code only a `#[test]` reaches, where
 /// no `tracing` subscriber is installed. Exact paths, crate-relative — never a whole crate.
 const HARNESS_FILES: &[&str] = &[
+    // The EXL3 model-backed test's skip lines: only a `#[test]` reaches them, and no subscriber
+    // is installed to show a `tracing` line.
+    "infr-gguf/src/hf/exl3_tests.rs",
     // The shared TEST harness: every caller of `SweepReport::assert_ok` is a `#[test]`.
     "infr-testkit/src/lib.rs",
     // Its settle, whose every caller is a GPU `#[test]`: the line names the figure it waited on.

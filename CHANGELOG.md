@@ -95,6 +95,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   request. `SeamModel::generate_metal_spec` (macOS) and the
   `infr_llama::mtp::generate_mtp_spec_*` drivers take a `flush_tail: bool`
   before `on_piece`; pass `false` for the previous behaviour.
+- **`DType::Exl3`, and `Gguf::exl3_weights`.** `infr_core::DType` has a new
+  variant, `Exl3` (ExLlamaV3's trellis tiles), so an exhaustive `match` on it
+  needs an arm. It has no block geometry: `decode_spec::block_layout` returns
+  `(0, 0)`, `infr_gguf::dequant::dequant_block` refuses it by name,
+  `infr_gguf::nbytes` panics with a message naming it, and no per-row path takes
+  it. `infr_gguf::Gguf` has a new public accessor `exl3_weights()` and a new
+  public type `infr_gguf::Exl3Weight`.
 
 ### Added
 
@@ -106,6 +113,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   quantized model: production is bit-identical over thread counts and SIMD
   tiers, and 2.5e3 times closer to this reference than to the f32 one on Q4_K
   and Q6_K.
+
+- **An EXL3 model directory is recognised and validated; running it comes
+  later.** A Hugging Face directory whose `config.json` has a
+  `quantization_config` with `quant_method` `exl3` (ExLlamaV3, e.g.
+  `turboderp/Qwen3-0.6B-exl3`) now opens: each linear's `.trellis`, `.suh` and
+  `.svh` tensors are grouped into one `Exl3` weight with its scale vectors, the
+  stored `lm_head` is the output head whatever `tie_word_embeddings` says, and
+  `quantization_config.json`'s `tensor_storage` is checked against the weight
+  files. Refused at open, by name: another `quantization_config` version or an
+  unknown key, half-integer or out-of-range bit widths, the `mcg` and `mul1`
+  codebooks (only the default 3inst is read), a linear's `.bias`, `.scale` or
+  legacy packed `.su` / `.sv`, an incomplete linear, and a width that is not a
+  multiple of 128. Loading such a model for a run (`SeamModel::load_with`) stops
+  with "EXL3 execution is not implemented yet": nothing decodes the trellis
+  codes yet. The safetensors reader accepts `I16` only for a `.trellis` tensor
+  and `I32` only for a codebook marker.
 
 - **`RequestCtx::with_tail_flush` and `flushes_tail`** make a decode emit the
   incomplete UTF-8 tail it still holds when it ends (see Fixed). It is off

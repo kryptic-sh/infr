@@ -13,15 +13,18 @@
 //! One step is transformers', not the converter's: with `tie_word_embeddings` set, a stored
 //! `lm_head.weight` is left out, since transformers ties the head to the embedding and ignores it.
 //!
-//! Supported: unquantised weights (F32, F16, BF16) for the architectures [`config::ARCHES`] lists.
+//! Supported: unquantised weights (F32, F16, BF16) for the architectures [`config::ARCHES`] lists,
+//! and EXL3 directories, which are read and validated but not yet run ([`exl3`]).
 //! Pickle weights (`pytorch_model.bin` and the like) are never read: unpickling runs code the
 //! file chooses.
 
 mod config;
+mod exl3;
 mod lfm3;
 mod tokenizer;
 
 use crate::{map_file, safetensors, Gguf, ShardParts};
+pub use exl3::Exl3Weight;
 use infr_core::{
     error::{Error, Result},
     loader::{Metadata, TensorInfo},
@@ -140,9 +143,11 @@ pub(crate) fn open_dir(dir: &Path) -> Result<Gguf> {
     let mut metadata = config::metadata(arch, &cfg)?;
 
     let files = weight_files(dir)?;
+    let exl3_declared = exl3::declared(&cfg)?;
+    let mut exl3 = exl3::Collector::new(exl3_declared);
     let tied = arch.tied_output(&cfg)?;
     let mut parts = Vec::with_capacity(files.len());
-    for (file, expect) in files {
+    for (shard, (file, expect)) in files.into_iter().enumerate() {
         let path = dir.join(&file);
         let (handle, stamp, mmap) = map_file(&path)?;
         let header = safetensors::parse_header(&mmap)
@@ -152,6 +157,10 @@ pub(crate) fn open_dir(dir: &Path) -> Result<Gguf> {
         }
         let mut tensors = Vec::with_capacity(header.tensors.len());
         for t in header.tensors {
+            // An EXL3 linear's tensors are gathered whole, across shards, and added below.
+            let Some(t) = exl3.offer(shard, t)? else {
+                continue;
+            };
             let Some(name) = arch.tensor_name(&t.name)? else {
                 continue;
             };
@@ -182,6 +191,16 @@ pub(crate) fn open_dir(dir: &Path) -> Result<Gguf> {
         });
     }
 
+    // An EXL3 linear is the stored `lm_head` triple whenever one exists, whatever
+    // `tie_word_embeddings` says (the converter writes the flag false, but a file may not); it
+    // carries its own `output.weight`, so the tied-head drop above has nothing to drop.
+    let quantization_config = if exl3_declared {
+        read_json(dir, exl3::QUANTIZATION_CONFIG)?
+    } else {
+        None
+    };
+    let exl3_weights = exl3.finish(arch, quantization_config.as_ref(), &mut parts)?;
+
     // The vocabulary is sized by the embedding's row count, which `config.json`'s `vocab_size`
     // only has to agree with. The file does not bound that count (a zero-width embedding holds no
     // bytes at any height); `tokenizer::MAX_VOCAB` does.
@@ -203,7 +222,9 @@ pub(crate) fn open_dir(dir: &Path) -> Result<Gguf> {
         config::Arch::Qwen2 | config::Arch::Qwen3 => Vec::new(),
         config::Arch::Lfm3 => lfm3::built_tensors(&cfg)?,
     };
-    Gguf::assemble(parts, None)?.with_built(built)
+    Ok(Gguf::assemble(parts, None)?
+        .with_built(built)?
+        .with_exl3(exl3_weights))
 }
 
 /// A weight file's name, with the tensor names the shard index assigns it (`None` for a single
@@ -281,5 +302,7 @@ fn check_shard_names(
     Ok(())
 }
 
+#[cfg(test)]
+mod exl3_tests;
 #[cfg(test)]
 mod tests;

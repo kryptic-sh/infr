@@ -396,6 +396,12 @@ pub const fn block_spec(dtype: DType) -> BlockSpec {
         // after all codes), which the per-block model cannot express — hence no scale slot. See
         // `DType::I2S` and `infr_gguf`'s `tensor_nbytes` special case.
         DType::I2S => spec!(4, 1, NO_SCALE, "i2_s"),
+        // ── EXL3 trellis tiles: not a per-row block format, so the geometry is the documented
+        // sentinel `(0, 0)` and every row-wise entry point refuses the dtype by name (see
+        // `DType::Exl3`). Integer arithmetic on it (a block count, a byte size) panics on the
+        // zero; float arithmetic would give NaN instead, which is why `Exl3` is in none of the
+        // lists that feed the float paths (`NATIVE_DENSE_DTYPES`, `WEIGHT_QUANTS`, ...).
+        DType::Exl3 => spec!(0, 0, NO_SCALE, "exl3"),
         // ── TurboQuant KV-cache formats (128-elem blocks, `norm` f16 at the head) ──
         DType::Turbo2 => spec!(128, 34, D_AT_0, "turbo2"),
         DType::Turbo3 => spec!(128, 50, D_AT_0, "turbo3"),

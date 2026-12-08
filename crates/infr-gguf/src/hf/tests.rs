@@ -42,7 +42,7 @@ fn st_bytes(tensors: &[&T]) -> Vec<u8> {
     file(&Value::Object(header).to_string(), &data)
 }
 
-fn config(tied: bool) -> Value {
+pub(super) fn config(tied: bool) -> Value {
     json!({
         "architectures": ["Qwen3ForCausalLM"],
         "hidden_act": "silu",
@@ -88,7 +88,7 @@ fn tokenizer() -> Value {
 }
 
 /// A fresh directory holding the config and tokenizer files.
-fn dir_with(cfg: Value) -> tempfile::TempDir {
+pub(super) fn dir_with(cfg: Value) -> tempfile::TempDir {
     dir_with_tokenizer(cfg, tokenizer())
 }
 
@@ -140,7 +140,7 @@ fn write_index(d: &tempfile::TempDir, map: Value) {
     std::fs::write(d.path().join(INDEX), index.to_string()).unwrap();
 }
 
-fn open_err(d: &tempfile::TempDir) -> String {
+pub(super) fn open_err(d: &tempfile::TempDir) -> String {
     match Gguf::open(d.path()) {
         Ok(_) => panic!("must be refused"),
         Err(e) => e.to_string(),

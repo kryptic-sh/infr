@@ -7,25 +7,26 @@ use infr_vulkan::{Recorder, VulkanBackend};
 const N_W: usize = 8;
 const REPS: usize = 64;
 
+/// Best-of-three weight bandwidth in GB/s of `reps` ops of what `f` records, cycling through `ws`,
+/// in the host window (recording and submission included, as the device pages were recorded with).
+/// The runner cuts the ops into segments by measured GPU time; one untimed run first keeps
+/// pipeline creation and first-touch costs out of its probe.
 fn bench(
     be: &VulkanBackend,
     wbytes: usize,
     ws: &[Box<dyn Buffer>],
+    reps: usize,
     f: impl Fn(&Recorder<'_>, &dyn Buffer),
 ) -> f64 {
     let run = || {
-        let rec = be.recorder().unwrap();
-        for r in 0..REPS {
-            f(&rec, ws[r % N_W].as_ref());
-        }
-        rec.finish().unwrap();
+        infr_vulkan::bench::run(be, reps, |rec, k| {
+            f(rec, ws[k % ws.len()].as_ref());
+            Ok(())
+        })
+        .unwrap()
     };
     run();
-    let best = infr_testkit::bench::best_of(3, || {
-        let t = std::time::Instant::now();
-        run();
-        t.elapsed() / REPS as u32
-    });
+    let best = infr_testkit::bench::best_of(3, || run().host_per_op());
     infr_testkit::bench::gbps(wbytes, best)
 }
 
@@ -54,7 +55,7 @@ fn float_gemv_bw() {
         let y = be.alloc(out_f * 4, BufferUsage::Activations).unwrap();
         let mut line = format!("{label:22} {dt:?} {in_f}x{out_f} [{} KiB]:", wbytes >> 10);
         if dt == DType::F32 {
-            let g = bench(&be, wbytes, &ws, |rec, w| {
+            let g = bench(&be, wbytes, &ws, REPS, |rec, w| {
                 rec.linear_f32(w, x.as_ref(), y.as_ref(), 1, in_f, out_f)
             });
             line += &format!("  linear_f32 {g:5.0} GB/s |");
@@ -88,17 +89,17 @@ fn float_gemv_bw() {
                     .map(|(a, b)| (a - b).abs() / (b.abs() + 1e-3))
                     .fold(0f32, f32::max);
                 assert!(maxrel < 1e-3, "{label} tpo 2^{lg}: maxrel {maxrel}");
-                let g = bench(&be, wbytes, &ws, |rec, w| {
+                let g = bench(&be, wbytes, &ws, REPS, |rec, w| {
                     rec.linear_f32_mo_at(addr(w), x.as_ref(), y.as_ref(), in_f, out_f, lg)
                 });
                 line += &format!("  mo{} {g:4.0}", 1 << lg);
             }
         } else {
-            let g = bench(&be, wbytes, &ws, |rec, w| {
+            let g = bench(&be, wbytes, &ws, REPS, |rec, w| {
                 rec.linear_native(dt, w, 0, x.as_ref(), y.as_ref(), 1, in_f, out_f)
             });
             line += &format!("  linear_native {g:5.0} GB/s");
-            let g = bench(&be, wbytes, &ws, |rec, w| {
+            let g = bench(&be, wbytes, &ws, REPS, |rec, w| {
                 rec.linear_bf16(w, x.as_ref(), y.as_ref(), 1, in_f, out_f)
             });
             line += &format!("  linear_bf16 {g:5.0} GB/s");
@@ -213,22 +214,7 @@ fn bf16_gemv_qwen3_bw() {
         let r = be.alloc(out_f * 4, BufferUsage::Activations).unwrap();
         let y = be.alloc(4 * out_f * 4, BufferUsage::Activations).unwrap();
         let reps = if wbytes > 128 * 1024 * 1024 { 8 } else { REPS };
-        let bench_n = |f: &dyn Fn(&Recorder<'_>, &dyn Buffer)| -> f64 {
-            let run = || {
-                let rec = be.recorder().unwrap();
-                for i in 0..reps {
-                    f(&rec, ws[i % n_w].as_ref());
-                }
-                rec.finish().unwrap();
-            };
-            run();
-            let best = infr_testkit::bench::best_of(3, || {
-                let t = std::time::Instant::now();
-                run();
-                t.elapsed() / reps as u32
-            });
-            infr_testkit::bench::gbps(wbytes, best)
-        };
+        let bench_n = |f: &dyn Fn(&Recorder<'_>, &dyn Buffer)| bench(&be, wbytes, &ws, reps, f);
         let g_plain = bench_n(&|rec, w| {
             rec.linear_native(DType::Bf16, w, 0, x.as_ref(), y.as_ref(), 1, in_f, out_f)
         });

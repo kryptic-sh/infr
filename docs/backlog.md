@@ -6152,6 +6152,16 @@ known: whether the bench's dispatches bypass the work-bounded submit splitter
 that keeps production forwards inside the watchdog. It passes on the RX 7900
 XTX.
 
+Re-run 2026-12-08 on `ae0bb0a8` (native math in): still fails the same way on
+this box's Raphael iGPU (9950X3D, RADV, Mesa 26.3.1), in 34.8 s. The segment
+before the lost one, 64 dispatches of `quant_q8` to
+`native_mmv_mrow_q4k_o4_m4_packed_meta`, ran 345 ms on the GPU; the lost one is
+32 `native_mrow_q4k` dispatches, about 2 s from submit to the reset. It passes
+under AMD's Windows driver on the windows-9060xt box's Ryzen 5 7600 iGPU (also
+Raphael, 26.11.2, `5d61ac4a`, 220 s), where `kq_fma` mrow runs 51 to 81% below
+int8 mrow. So RADV's watchdog is the one tripped, and the first thing to check
+is whether the bench's segment of 32 is sized by the splitter's work bound.
+
 ### B-DECISIONS-2026-11-25 — owner's decisions, and the slices they queue (2026-11-25)
 
 **Kind:** decisions taken by the owner on 2026-11-25, one question at a time.

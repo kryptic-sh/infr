@@ -1,9 +1,8 @@
 # 35 — One dispatch seam for GPU benchmarks and production
 
-**Status:** Decision pending 2026-12-08: whether benchmarks and production share
-one segmenting core is the owner's call (options (a) to (d) below; a
-recommendation is stated, not adopted). S1 (the interim `kq_fma` fix) is being
-landed separately; S2 to S8 not started.
+**Status:** Decided 2026-12-09: option (d) on top of (a), on one shared
+`Segmenter` core (see "The decision"). S1 landed as `c89654ad`; S2 is next, S3
+to S8 not started.
 
 Source: two read-only reviews on `main` at `cbc06bf3`, a survey of every GPU
 benchmark and a review of production dispatch handling. Both were code reads
@@ -131,8 +130,9 @@ Facts that shape a seam:
 
 ## The decision
 
-**Decision pending 2026-12-08: the owner has not chosen.** The question is
-whether benchmarks and production share one segmenting core or stay separate.
+**Decided 2026-12-09 by the owner: (d) on top of (a), on one shared core.** The
+question was whether benchmarks and production share one segmenting core or stay
+separate; the options considered were:
 
 - **(a) A shared test-side harness in `infr-testkit`** (policy, stats, GB/s,
   best-of-N, `reps_for`). Guarantees: one copy of the duplicated loops, one
@@ -161,15 +161,14 @@ whether benchmarks and production share one segmenting core or stay separate.
   bench is a test failure. Cost: a new module and a migration of every pattern A
   bench. Metal: a sibling driver over the shared policy; it needs a Mac.
 
-**Recommendation (not adopted).** Option (d) on top of (a), built on one shared
-`Segmenter` core: the budget, the cut decision (`segment_cut`,
-`submit_cap_from_measurement`, `SUBMIT_BUDGET_NS`, the `WorkModel` math),
-per-segment GPU time, and a "close and continue" step in the style of
-`Recorder::rollover`. Production keeps its estimate, calibrate and ratchet
-front-end; benchmarks get a thin measured-time front-end. Both reviews reached
-this independently: the survey recommends (d) on (a), and the production review
-recommends sharing the pure decision core and does not recommend making
-`execute_static` itself reusable.
+**The choice.** Option (d) on top of (a), built on one shared `Segmenter` core:
+the budget, the cut decision (`segment_cut`, `submit_cap_from_measurement`,
+`SUBMIT_BUDGET_NS`, the `WorkModel` math), per-segment GPU time, and a "close
+and continue" step in the style of `Recorder::rollover`. Production keeps its
+estimate, calibrate and ratchet front-end; benchmarks get a thin measured-time
+front-end. Both reviews reached this independently: the survey recommends (d) on
+(a), and the production review recommends sharing the pure decision core and
+does not recommend making `execute_static` itself reusable.
 
 ## Slices
 
@@ -178,9 +177,9 @@ without it.
 
 - **S1: the interim `kq_fma` fix.** Delivers `reps_for` and `time_gbps` in
   `kq_fma_gemv.rs`, sizing reps by one timed dispatch against
-  `SUBMIT_BUDGET_NS`. **Being landed separately**, not part of this plan's work;
-  the interim helpers are deleted in S5. Test: `kq_fma_mrow_bw` on the Raphael
-  iGPU stays under the watchdog (an ignored GPU test, owed on that device).
+  `SUBMIT_BUDGET_NS`. **Landed as `c89654ad`**; the interim helpers are deleted
+  in S5. Checked on the Raphael iGPU (Vulkan1, RADV): `kq_fma_mrow_bw` passes
+  with no GPU reset.
 - **S2: policy and stats in `infr-testkit`; `bench_support` switched to it.**
   Delivers one best-of-N, GB/s and `reps_for` implementation. Test: a unit test
   that `reps_for` returns fewer reps for a slower probe and never zero; it fails
@@ -221,8 +220,8 @@ decisions D3 and D9 (keep or change the lower-only `calibrate`, keep or change
 the one-way ratchet) should be settled first or alongside.
 
 - D1 `B-DECODE-REPLAY-FROZEN-CAP`; D2 `B-CHAINED-DECODE-UNBOUNDED`; D3
-  `B-WORKMODEL-PRIOR-NEVER-RAISES`; D4 `B-UNTAGGED-DISPATCH-UNBOUNDED`; D5
-  folded into B222 (its `infr serve` bullet now carries the `/health` item); D7
+  `B-WORKMODEL-PRIOR-NEVER-RAISES`; D4 `B-UNTAGGED-DISPATCH-UNBOUNDED`; D5 fixed
+  by `3ed48167` (`/health` answers 503 once a hosted backend is poisoned); D7
   `B-DISPATCH-BASE-TWIN-PANIC`; D8 `B-WATCHDOG-CEILING-NO-MARGIN`; D9
   `B-SUBMIT-CAP-RATCHET-ONE-WAY`; D10 `B-INDIRECT-STALE-WORK-TAG`; D11
   `B-METAL-CMDBUF-ERROR-UNCHECKED`; D12 `B-MANIFEST-DEFAULTS-STALE`.
@@ -239,4 +238,3 @@ the one-way ratchet) should be settled first or alongside.
 - macOS compute timeouts.
 - Decode replay with KV overflow to host on a discrete GPU.
 - Whether a 70B decode on an integrated GPU stays under 2 s.
-- Whether the env-read guard scans test files.

@@ -93,9 +93,10 @@ The highest-priority work, in this order; everything else below comes after it:
    reported, not gated, by the tolerance harness until plan 23 S7 (owner,
    2026-12-08, `B-YARN-REPORT-ONLY`); what is owed is the llama.cpp comparison
    at depth and a CLI flag (see the entry's slice 1).
-6. `B108` — CPU decode attention at depth: the whole KV prefix is converted per
-   layer per token on one thread, so every model on the CPU slows with context
-   (owner, 2026-12-07: its own line, ahead of EXL3). Profile first.
+6. `B108` — CPU decode attention at depth: `infr` decodes at 0.75x of llama.cpp
+   at d4096 and 0.67x at d16384 on a Ryzen 5 7600, and the QK dots and the
+   attend body are the open cost (owner, 2026-12-07: its own line, ahead of
+   EXL3).
 7. EXL3 — plan 31 S7, lifted ahead of the rest of plan 31 (owner, 2026-12-06:
    after the rope and correctness items). It needs only S1's safetensors
    container, which shipped.
@@ -4057,10 +4058,9 @@ In order:
 
 2. **Attention at depth.** B15 (`attn_decode` loses on gemma above d16384), B7
    (decode at depth: the design still open), the split-K and flash prefill
-   policies at long `kv_len`, and B108 on the CPU (the whole KV prefix converted
-   per layer per token). **Started 2026-12-01 on the RX 9060 XT**
-   (`perf/vulkan-long-context.md`, "Flash prefill at depth: what limits the
-   kernel"):
+   policies at long `kv_len`, and B108 on the CPU (decode attention at depth).
+   **Started 2026-12-01 on the RX 9060 XT** (`perf/vulkan-long-context.md`,
+   "Flash prefill at depth: what limits the kernel"):
    - The flash split count and tile are not the lever (the figures are in
      `perf/devices/rx9060xt-radv.md`); the time is inside
      `attn_flash_warp_bm32`, which RADV runs at 4 subgroups per SIMD with all
@@ -10482,65 +10482,53 @@ checkout (`models/ggml-vocab-*.gguf.inp/.out`): gemma-4 46/46 rows, llama-bpe
   need the model to re-bless and it is not on the dev machine. The two CI
   goldens (Qwen3-0.6B, gemma-3-1b) were run and did not move.
 
-### B108 — CPU attention converts the whole KV prefix per layer per token (2026-11-11)
+### B108 — CPU decode attention at depth (2026-11-11)
 
-**Tag:** CPU perf · **Kind:** perf, confirmed by reading; the depth cost is
-measured, its cause not yet profiled. **Priority queue item 6**, its own line
-(owner, 2026-12-07; it rode with `B-BONSAI-CPU-OPT` before). It costs every
-model on the CPU at depth, not only Bonsai.
+**Tag:** CPU perf · **Kind:** perf, open. **Priority queue item 6**, its own
+line (owner, 2026-12-07; it rode with `B-BONSAI-CPU-OPT` before). It costs every
+model on the CPU at depth, not only Bonsai. The full measurement (profile, A/B
+tables, method) is in `perf/cpu.md`, "Decode attention at depth (B108)".
 
-**Measured 2026-12-06** (Ryzen 9 9950X3D, 16 threads, `agent-lock perf`,
-`Ternary-Bonsai-1.7B` `Q2_0_g64`, `infr bench --ngl 0` at `b8b45814` against
-`llama-bench -ngl 0` from `ref/llama.cpp` `5676dfbe0`): decode falls from 45.5 /
-45.3 t/s at d0 (llama.cpp 129.5 / 122.4) to 13.1 / 13.0 at d4096 (56.4 / 59.1)
-and 3.72 / 3.65 at d16384 (23.8 / 23.7), so infr's share drops from 0.36× to
-0.15× with depth (prefill at depth is not measured yet: see `B-BONSAI-CPU-OPT`
-and `B-BENCH-CPU-DEPTH`). The fall with depth fits this entry; a profile at
-depth still has to confirm it.
+**The gap that is left.** On a Ryzen 5 7600 (6 threads, `Qwen3-0.6B` `Q4_K_M`,
+`gatr perf`, 2026-12-08) `infr` decodes at 0.75x of llama.cpp at d4096 (30.34
+and 30.14 t/s against 40.44 and 40.06) and 0.67x at d16384 (7.97 and 7.79
+against 12.18 and 11.53). At d0 it is 0.94x (122.74 and 123.15 against 129.99
+and 131.49). On the 2026-12-06 Ryzen 9 9950X3D, `Ternary-Bonsai-1.7B` `Q2_0_g64`
+run at `b8b45814` (before the per-call KV widen was removed), `infr` was at
+0.35x to 0.37x at d0 (45.5 / 45.3 t/s against llama.cpp 129.5 / 122.4), 0.22x to
+0.23x at d4096 (13.1 / 13.0 against 56.4 / 59.1) and 0.15x to 0.16x at d16384
+(3.72 / 3.65 against 23.8 / 23.7); not re-measured on that machine or model.
 
-**Measured 2026-12-08** (Ryzen 5 7600, 6 threads, `gatr perf`, `Qwen3-0.6B`
-`Q4_K_M`, release `infr` at `816ad00a`
-`--config <empty> bench --ngl 0 -t 6 -p 0 -n 64 -d D -r 3` against
-`llama-bench -ngl 0 -dev none -t 6 -p 0 -n 64 -d D -r 3` from `ref/llama.cpp`
-`db11654`, order infr, llama, llama, infr per depth; avg t/s of each run, load
-at its start):
+**Where the time is.** The profile that exists is of the build before the widen
+was removed (`816ad00a`); it left the QK dots (`dot_n_scalar`, 21.0% self at
+d4096, 27.4% at d16384) and the attend body (22.3% and 23.8%, an inference: see
+`perf/cpu.md`) as the remaining attention cost. **No profile of the current
+build exists**, so the split after the change is not measured, and whether the
+QK dots and the attend body are bound by memory bandwidth or by compute at depth
+is not established.
 
-| depth | infr run 1 | infr run 2 | llama.cpp run 1 | llama.cpp run 2 | load      |
-| ----- | ---------- | ---------- | --------------- | --------------- | --------- |
-| 0     | 122.51     | 116.78     | 130.75          | 131.29          | 0.76–0.90 |
-| 4096  | 16.81      | 19.83      | 40.32           | 39.48           | 0.86–0.99 |
-| 16384 | 2.97       | 2.98       | 10.90           | 8.39            | 0.25–0.93 |
+**A lead, an inference not a measurement.** Decode runs `n_blocks * nh` tasks
+over the pool, one query row each, so a decode step has `n_head` tasks; with six
+threads that may divide unevenly (the head count of the model is not recorded
+here). A split over key ranges with a merge of the partial softmax is the
+candidate for a later slice.
 
-d0 and d4096 ran 11:45–12:28 +08:00; d16384 ran 14:01–16:45 +08:00 after a
-reboot (a wrap-up stopped the first run), same binaries. **The two llama.cpp
-runs at d16384 disagree by 23% (reps 10.90 / 10.91 / 10.90 against 8.39 / 8.38 /
-8.39, loads 0.88 and 0.93) and the cause is not known**; a second pair has to
-say which is typical, so the d16384 ratio is 0.27× to 0.35× and not one figure.
-infr's share still falls with depth (about 0.9× at d0, 0.42× to 0.50× at d4096).
-Each infr d16384 cell ran for well over 30 minutes (the second about 77, from
-the process start to its result line); how that time splits between the depth
-fill and the decode is not measured. The `samply` profiles at d4096 / d16384 are
-not taken yet; script and raw lines are local to that box
-(`~/.cache/infr-b108/profile3.sh`, `~/infr-logs/b108/baseline-results.txt`).
-Next: the profile, then the fix (crates/infr-cpu only, with a bit-identity
-test). Note on reading the code at `816ad00a`: the f16 prefix widening in
-`attn_kv::kv_prefix_f32` already runs across the pool, so "on one thread" below
-holds only for the other KV dtypes; the per-call conversion of the whole prefix
-still stands.
+**Coverage gaps.**
 
-In the `Op::Attention` arm of `crates/infr-cpu/src/lib.rs`, the `deq` closure
-builds a fresh `Vec<f32>` of the K cache and another of the V cache —
-`min(kv_len, cap_rows) * n_kv * head_dim` elements each — before the per-head
-loop, on one thread, on every call. For the default F16 KV that is a scalar
-`f16 -> f32` per element; for F32 KV it is a `.to_vec()` of data that could be
-borrowed; for a sliding-window layer on a non-ring cache it converts the whole
-prefix when only the window is read. The cost grows linearly with context depth
-and is paid once per layer per decoded token.
+- Nothing in `op_hashes` covers `kv_prefix_f32`'s multi-chunk widen any more:
+  its case, "Attention decode f16, deep prefix", now reads the cache in place.
+  The function still serves the emulated paths, the quantized KV dtypes and the
+  compressed segments (`comp_rows`), and the tests of those do not read a prefix
+  as long as `KV_WIDEN_CHUNK`. A case that materializes an f16 prefix (an
+  emulation-rounded K) past one chunk would close it.
+- Not measured: decode at d32768, and prefill at depth (this entry is decode).
+  The Bonsai model of the 2026-12-06 measurement is not re-measured either.
 
-Belongs with B101. Options: borrow F32 directly; convert only the rows the mask
-admits; do the conversion per head inside the pool; or keep an incrementally
-extended f32 shadow. Measure first (`samply`, deep context) — the review's
-estimate of the cost was arithmetic, not a profile.
+**Unexplained.** The two llama.cpp runs at d16384 in the baseline before the
+change disagreed by 23% (10.90 and 8.39 t/s, reps 10.90 / 10.91 / 10.90 against
+8.39 / 8.38 / 8.39, loads 0.88 and 0.93;
+`~/infr-logs/b108/baseline-results.txt`). The later A/B measured 12.18 and
+11.53, which suggests 8.39 was the outlier; why it was low is not known.
 
 ### Review coverage gaps (2026-11-11)
 

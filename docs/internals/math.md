@@ -228,8 +228,8 @@ backend. What is proven, and how:
   (F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL, Turbo2/3/4) written and
   read back, and one shape past each pool size threshold (a decode `Op::Linear`
   whose rows per task range over `DECODE_ROWS_MIN..=MAX`, a decode attention
-  whose f16 prefix widens in several `KV_WIDEN_CHUNK` pieces, a lightning
-  indexer with several score tasks);
+  over a deep f16 prefix read in place, a lightning indexer with several score
+  tasks);
 - prefill chunk heights 512, 7, 3 and 1 on six cached dense models, and in CI on
   the synthetic LFM3 with f32 weights and with Q4_K, Q5_0 and Q8_0 weights;
 - `f32::mul_add` correctly rounded on native and baseline builds

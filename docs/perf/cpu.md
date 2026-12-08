@@ -80,7 +80,10 @@ different in each:
   the hardware prefetcher already saturates the memory controllers, so the only
   lever that scales decode is **fewer bytes streamed** (native quantization)
   plus **TLB** relief (hugepages). Software prefetch of weights is a wash here —
-  the HW prefetcher already predicts the stream.
+  the HW prefetcher already predicts the stream. At depth the KV cache is the
+  cost instead: on a Ryzen 5 7600 with Qwen3-0.6B, attention over the cache was
+  74% of decode self time at d4096 and 93% at d16384, and the weight GEMV 11%
+  and 1% (see "Decode attention at depth (B108)" below).
 - **Prefill (`m > 1`) is compute + cache-reuse-bound.** Weights still stream,
   but each weight row is reused across `m` activation columns, so keeping the
   activation tile resident in L1/L2 is the lever. This is where blocking / tile
@@ -700,6 +703,78 @@ two CPUs disagree: Zen 4 favours six for Q6_K, Zen 5 eight, which a per-format
 default cannot serve. The default stays eight; a per-CPU choice (six on Zen 4
 for Q6_K) is the open option, and `--set kernels.cpu.packed_tile=6` remains the
 setting to use on a 7600.
+
+## Decode attention at depth (B108), measured 2026-12-08
+
+`Op::Attention` widened the whole f16 KV prefix to f32 on every call. A side
+whose cache is f16 or f32, with no emulation rounding on it, is now read in
+place and widened inside the QK dot and the weighted value sum (bit-identical
+output; held by the tests
+`attention_reads_kv_in_place_bitwise_like_the_widened_copy`,
+`attention_over_one_kv_cache_matches_the_widened_copy_bitwise`,
+`dot_n_f16_matches_dot_on_widened_rows_bitwise` and
+`axpy_f16_matches_axpy_on_widened_row_bitwise`, all in `infr-cpu`).
+
+Ryzen 5 7600, 6 threads, kernel 7.3.7, `Qwen3-0.6B` `Q4_K_M`, llama.cpp
+`db11654` (`-ngl 0 -dev none -t 6 -p 0 -n 64 -d D -r 3`), `infr`
+`--config <empty> bench --ngl 0 -t 6 -p 0 -n 64 -d D -r 3`.
+
+**Method.** The whole script ran as
+`gatr perf --what "B108 fix ABBA: ..." --expires 420 -- ~/.cache/infr-b108/abba.sh`.
+Before each run the script waits for load below 1.0 and `Tctl` (the `k10temp`
+sensor, `hwmon5`) below 60 C. Both binaries were built with
+`cargo build --release --locked -p infr-cli`, A from a `git archive` export of
+`dd186a6b` and B in the worktree at `cc021d6f`, both with the tracked
+`.cargo/config.toml` (`target-cpu=native`). Load never fell below 0.84 in this
+block, so about one core was busy outside the agents' jobs; the cause is not
+known.
+
+**Profile before the fix** (samply, self time, `infr` at `816ad00a`; the bench
+lines were `tg32` 19.5 t/s at d4096 and 3.0 t/s at d16384, 1 rep). The decode
+window is a time cut, not a marked region: the last 1.5 s at d4096 and the last
+10 s at d16384, against `tg32` runs of about 1.6 s and 10.7 s. The denominator
+is all samples on all 25 threads, idle ones included. That `execute_with`
+closure #47 is the attend body is an inference from its inclusive time (43.94%,
+close to its 22.30% self plus the 21.04% of `dot_n_scalar`, which sum to
+43.34%); the profile names only the closure number.
+
+| self time                               | d4096 | d16384 |
+| --------------------------------------- | ----- | ------ |
+| `kv_prefix_f32` widen closure           | 30.9% | 41.9%  |
+| `dot_n_scalar` (the QK dots)            | 21.0% | 27.4%  |
+| the attend closure (`execute_with` #47) | 22.3% | 23.8%  |
+| weight GEMV (`vec_dot_q4k` + `q6k`)     | 10.6% | 1.3%   |
+
+**A/B.** A = `infr` at `dd186a6b` (code equal to the fix's parent), B = the fix
+(`cc021d6f`, the tree of `ae6709a9`). Order per depth A B llama llama B A. Every
+run's avg t/s of 3 reps, with load and `Tctl` (C) at its start:
+
+| depth | A run 1 | B run 1 | llama run 1 | llama run 2 | B run 2 | A run 2 | load / Tctl, in that order                           |
+| ----- | ------- | ------- | ----------- | ----------- | ------- | ------- | ---------------------------------------------------- |
+| 0     | 121.56  | 122.74  | 129.99      | 131.49      | 123.15  | 121.68  | 0.97/52, 0.97/57, 0.98/53, 0.98/56, 0.98/57, 0.99/53 |
+| 4096  | 19.60   | 30.34   | 40.44       | 40.06       | 30.14   | 20.13   | 0.99/59, 0.91/54, 0.97/54, 0.90/54, 0.95/54, 0.97/54 |
+| 16384 | 2.99    | 7.97    | 12.18       | 11.53       | 7.79    | 2.97    | 0.84/53, 0.94/54, 0.86/54, 0.88/53, 0.86/53, 0.91/54 |
+
+| depth | A mean | B mean | llama.cpp mean | B / A | B / llama.cpp | A / llama.cpp |
+| ----- | ------ | ------ | -------------- | ----- | ------------- | ------------- |
+| 0     | 121.62 | 122.95 | 130.74         | 1.01x | 0.94x         | 0.93x         |
+| 4096  | 19.87  | 30.24  | 40.25          | 1.52x | 0.75x         | 0.49x         |
+| 16384 | 2.98   | 7.88   | 11.85          | 2.64x | 0.67x         | 0.25x         |
+
+Means are of the two runs' avg t/s. **Trade-off:** none shallow. At d0 B is
+above A in both pairs (122.74 and 123.15 against 121.56 and 121.68), +1.1% on
+the means, so there is no shallow cost; d4096 and d16384, where coding agents
+run, gained 1.5x and 2.6x. The weight GEMV is 10.6% of d4096 self time before
+the fix, plus 9.2% in thread-start self time (most likely pool workers spinning
+or idle; an inference from the frame, not confirmed), so at d4096 attention is
+the main cost but the weights are not negligible.
+
+`infr` is still below llama.cpp at depth; the remaining attention time is the QK
+dots and the attend body, not profiled after the fix (see `backlog.md` B108).
+Not measured: decode at d32768, and prefill at depth. The llama.cpp d16384 pair
+here (12.18, 11.53) against 10.90 and 8.39 in the earlier baseline suggests 8.39
+was the outlier, unexplained. Raw lines: `~/infr-logs/b108/abba-results.txt`
+(`== start 2026-12-08T21:15:18` block).
 
 ## The bottleneck ranking (why the list is ordered as it is)
 

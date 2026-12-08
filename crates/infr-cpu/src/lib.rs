@@ -341,6 +341,9 @@ pub struct CpuBackend {
     /// Query rows one `Op::Attention` task runs for one head: [`ATTN_QUERY_BLOCK`]. A field so a
     /// test can set 1, the one-pair-per-task decomposition the blocking replaced.
     attn_query_block: usize,
+    /// Whether `Op::Attention` reads an f16 or f32 KV cache in place when it can. A field so a
+    /// test can switch it off and get the prefix materialized to f32, the path it replaced.
+    attn_kv_in_place: bool,
     /// This backend's identity for the per-op hash tap (`debug.cpu_op_hash`, [`op_hash`]): its
     /// backend ordinal and the number of the next graph it records.
     op_hash: op_hash::TapCounter,
@@ -368,6 +371,10 @@ pub struct CpuBackend {
     /// a test can tell which route a weight took.
     #[cfg(test)]
     decoded_linears: std::sync::atomic::AtomicUsize,
+    /// How many sides (K or V) of `Op::Attention` were read in place rather than materialized to
+    /// f32, so a test can tell which path a cache took.
+    #[cfg(test)]
+    kv_sides_in_place: std::sync::atomic::AtomicUsize,
     /// How many prefill `Op::MoeFfn` expert GEMM tasks ran cache blocked
     /// ([`Self::moe_blocked_tasks`]).
     moe_blocked_tasks: std::sync::atomic::AtomicUsize,
@@ -424,6 +431,7 @@ impl CpuBackend {
             tiling: std::sync::OnceLock::new(),
             cfg,
             attn_query_block: ATTN_QUERY_BLOCK,
+            attn_kv_in_place: true,
             op_hash: op_hash::TapCounter::default(),
             emulation: None,
             combined_gu: false,
@@ -435,6 +443,8 @@ impl CpuBackend {
             per_row_only: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             decoded_linears: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            kv_sides_in_place: std::sync::atomic::AtomicUsize::new(0),
             moe_blocked_tasks: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             moe_blocked_routes: Mutex::default(),
@@ -2708,7 +2718,7 @@ impl CpuBackend {
                     // the first `kv_len` rows, never the whole `max_ctx` cache.
                     let kbuf = bindings.get(k_cache).expect("cpu backend: unbound k_cache");
                     let vbuf = bindings.get(v_cache).expect("cpu backend: unbound v_cache");
-                    // Materialize the valid KV rows as f32. K and V pick their cache dtype
+                    // The valid KV rows, as f32 or read in place. K and V pick their cache dtype
                     // INDEPENDENTLY (f16 matches the GPU's f16 KV; Q8_0 blocks dequant via
                     // y = d*q) — the inner dot then runs in f32 either way.
                     //
@@ -2719,18 +2729,56 @@ impl CpuBackend {
                     // kv_len <= cap_rows and everything below is the old identity indexing.
                     let cap_rows = g.desc(k_cache).numel() / (nkv * hd).max(1);
                     let need = kv_len.min(cap_rows) * nkv * hd;
-                    // One guard at a time: an owned buffer's guard is a non-reentrant mutex, and a
-                    // cache that serves as both K and V (deepseek4, whose attention reads its K
-                    // rows as V) binds one buffer to both sides. That pair is dequantized once.
-                    let mut ks = attn_kv::kv_prefix_f32(
-                        self.pool(),
-                        &mut rc,
-                        &cpu_buf(kbuf).read(),
-                        g.desc(k_cache).dtype,
-                        need,
+                    // An f16 or f32 side that is not rounded is read where it lies: widening the
+                    // whole prefix to f32 on every call costs more than the dots that read it.
+                    // The emulation's rows (`needs_rows`) work on materialized f32, and so does
+                    // every other dtype.
+                    let in_place = |cache: TensorId, round| {
+                        self.attn_kv_in_place
+                            && !attn.needs_rows()
+                            && round == infr_core::precision::Round::None
+                            && attn_kv::KvRows::readable_in_place(g.desc(cache).dtype)
+                    };
+                    let (k_in_place, v_in_place) =
+                        (in_place(k_cache, attn.k), in_place(v_cache, attn.v));
+                    // A read guard is held across the attention only for a side read in place, and
+                    // one at a time per buffer: an owned buffer's guard is a non-reentrant mutex,
+                    // and a cache that serves as both K and V (deepseek4, whose attention reads its
+                    // K rows as V) binds one buffer to both sides, as can two tensors. Such a pair
+                    // is materialized when they are distinct tensors (each read then drops its
+                    // guard) and shares K's guard when it is one tensor.
+                    let same_owned_buffer = v_cache != k_cache
+                        && matches!(cpu_buf(kbuf).store, CpuStore::Owned(_))
+                        && cpu_buf(kbuf).uid == cpu_buf(vbuf).uid;
+                    let (k_in_place, v_in_place) = if same_owned_buffer {
+                        (false, false)
+                    } else {
+                        (k_in_place, v_in_place)
+                    };
+                    #[cfg(test)]
+                    self.kv_sides_in_place.fetch_add(
+                        usize::from(k_in_place) + usize::from(v_in_place && v_cache != k_cache),
+                        std::sync::atomic::Ordering::Relaxed,
                     );
-                    attn_emu::AttnEmu::round(attn.k, &mut ks);
-                    let vs_own = (v_cache != k_cache).then(|| {
+                    let kguard = k_in_place.then(|| cpu_buf(kbuf).read());
+                    let ks_own = (!k_in_place).then(|| {
+                        let mut ks = attn_kv::kv_prefix_f32(
+                            self.pool(),
+                            &mut rc,
+                            &cpu_buf(kbuf).read(),
+                            g.desc(k_cache).dtype,
+                            need,
+                        );
+                        attn_emu::AttnEmu::round(attn.k, &mut ks);
+                        ks
+                    });
+                    let ks = match (&kguard, &ks_own) {
+                        (Some(g_), _) => attn_kv::KvRows::in_place(g_, g.desc(k_cache).dtype, need),
+                        (None, Some(v)) => attn_kv::KvRows::F32(v),
+                        (None, None) => unreachable!("K is read in place or materialized"),
+                    };
+                    let vguard = (v_in_place && v_cache != k_cache).then(|| cpu_buf(vbuf).read());
+                    let vs_own = (!v_in_place && v_cache != k_cache).then(|| {
                         let mut vs = attn_kv::kv_prefix_f32(
                             self.pool(),
                             &mut rc,
@@ -2747,7 +2795,12 @@ impl CpuBackend {
                              which the table rounds differently"
                         )));
                     }
-                    let vs: &[f32] = vs_own.as_deref().unwrap_or(&ks);
+                    let vs = match (&vguard, &vs_own) {
+                        (Some(g_), _) => attn_kv::KvRows::in_place(g_, g.desc(v_cache).dtype, need),
+                        (None, Some(v)) => attn_kv::KvRows::F32(v),
+                        // One cache serves as both sides, read as K is.
+                        (None, None) => ks,
+                    };
                     // DeepSeek V4's compressed segment (`None` everywhere else): its first `len`
                     // rows, which serve as both its keys and its values, and its optional
                     // `[rows, len]` score bias. See `Op::Attention::comp`.
@@ -2847,19 +2900,16 @@ impl CpuBackend {
                         // Raw q·k dots, several keys at a time (`dot_n` overlaps their FMA
                         // chains; each value is bit-identical to a lone `dot`).
                         const KEYS: usize = 4;
-                        let krow = |jr: usize| {
-                            let kb = (jr * nkv + kvh) * hd;
-                            &ks[kb..kb + hd]
-                        };
+                        let krow = |jr: usize| (jr * nkv + kvh) * hd;
                         let mut key_rows = ring_rows(lo);
                         let (quads, tail) = sc_raw.as_chunks_mut::<KEYS>();
                         for quad in quads {
                             let jr: [usize; KEYS] =
                                 std::array::from_fn(|_| key_rows.next().unwrap());
-                            *quad = dots.dot_n(qrow, jr.map(krow));
+                            *quad = ks.dot_n(dots, qrow, jr.map(krow), hd);
                         }
                         for (scj, jr) in tail.iter_mut().zip(key_rows) {
-                            *scj = dots.dot(qrow, krow(jr));
+                            *scj = ks.dot(dots, qrow, krow(jr), hd);
                         }
                         for (jj, scj) in sc_raw.iter_mut().enumerate() {
                             let j = lo + jj;
@@ -2915,9 +2965,8 @@ impl CpuBackend {
                         let (e_raw, e_comp) = sc.split_at(n_keys);
                         for (&e, jr) in e_raw.iter().zip(ring_rows(lo)) {
                             let p = e / l;
-                            let vb = (jr * nkv + kvh) * hd;
                             // Independent lanes — vectorizes to FMA.
-                            dots.axpy(ob_slice, &vs[vb..vb + hd], p);
+                            vs.axpy(dots, ob_slice, (jr * nkv + kvh) * hd, hd, p);
                         }
                         // A compressed key's value row is its key row.
                         for (&e, &j) in e_comp.iter().zip(kept_j) {
@@ -2938,8 +2987,8 @@ impl CpuBackend {
                     if attn.needs_rows() {
                         let geometry = attn_emu::Geometry {
                             qs,
-                            ks: &ks,
-                            vs,
+                            ks: ks.f32(),
+                            vs: vs.f32(),
                             rows,
                             kv_len,
                             nh,
@@ -2976,9 +3025,8 @@ impl CpuBackend {
                             }
                         });
                     }
-                    rc.give(ks);
-                    if let Some(vs) = vs_own {
-                        rc.give(vs);
+                    for own in [ks_own, vs_own].into_iter().flatten() {
+                        rc.give(own);
                     }
                     if let Some((seg, _, _)) = cs {
                         rc.give(seg.rows);
@@ -6306,6 +6354,232 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A cache's bytes at `dt` for `n` values from a fixed pattern: f16 and f32 as they are,
+    /// Q8_0 as blocks of an f16 scale and 32 signed bytes.
+    fn kv_bytes(dt: DType, n: usize, seed: usize) -> Vec<u8> {
+        let val = |i: usize| ((i * 17 + seed) % 89) as f32 / 30.0 - 1.4;
+        match dt {
+            DType::F16 => (0..n)
+                .flat_map(|i| half::f16::from_f32(val(i)).to_le_bytes())
+                .collect(),
+            DType::F32 => (0..n).flat_map(|i| val(i).to_le_bytes()).collect(),
+            DType::Q8_0 => (0..n / 32)
+                .flat_map(|b| {
+                    let d = half::f16::from_f32(0.02 + (b % 5) as f32 / 100.0).to_le_bytes();
+                    let qs = (0..32).map(move |j| ((b * 7 + j * 5 + seed) % 255) as u8 as i8 as u8);
+                    d.into_iter().chain(qs)
+                })
+                .collect(),
+            _ => unreachable!("no test cache at {dt:?}"),
+        }
+    }
+
+    /// How an attention test binds its V cache.
+    #[derive(Clone, Copy)]
+    enum KvShare {
+        /// Its own tensor and buffer.
+        Apart,
+        /// The K cache's tensor itself (deepseek4's attention reads K rows as V).
+        OneTensor,
+        /// A tensor of its own bound to the K cache's buffer.
+        OneBuffer,
+    }
+
+    /// One `Op::Attention` of `rows` query rows at `pos` over caches of `kdt` and `vdt` holding
+    /// `cap_rows` rows (the ring a sliding window recycles when that is below the keys read).
+    #[allow(clippy::too_many_arguments)]
+    fn run_attention_kv(
+        be: &CpuBackend,
+        (rows, pos): (usize, usize),
+        (nh, nkv, hd): (usize, usize, usize),
+        (kdt, vdt): (DType, DType),
+        cap_rows: Option<usize>,
+        window: usize,
+        share: KvShare,
+    ) -> Vec<f32> {
+        let kv_len = pos + rows;
+        let cap_rows = cap_rows.unwrap_or(kv_len);
+        let q: Vec<f32> = (0..rows * nh * hd)
+            .map(|i| ((i * 31 % 97) as f32 - 48.0) / 40.0)
+            .collect();
+        let mut g = Graph::new();
+        let qi = g.input(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+        let ki = g.input(TensorDesc::new(vec![cap_rows * nkv * hd], kdt));
+        let vi = match share {
+            KvShare::OneTensor => ki,
+            _ => g.input(TensorDesc::new(vec![cap_rows * nkv * hd], vdt)),
+        };
+        let dst = g.output(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+        g.push(Op::Attention {
+            q: qi,
+            k_cache: ki,
+            v_cache: vi,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: if window > 0 {
+                AttnMask::SlidingWindow(window)
+            } else {
+                AttnMask::Causal
+            },
+            pos: pos as u32,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        let up = |bytes: &[u8]| {
+            let b = be.alloc(bytes.len(), BufferUsage::Activations).unwrap();
+            be.upload(b.as_ref(), bytes).unwrap();
+            b
+        };
+        let n = cap_rows * nkv * hd;
+        let (qb, kb) = (up(&f32_bytes(&q)), up(&kv_bytes(kdt, n, 3)));
+        // Only a V cache of its own has bytes to upload.
+        let vb = matches!(share, KvShare::Apart).then(|| up(&kv_bytes(vdt, n, 11)));
+        let ob = be
+            .alloc(rows * nh * hd * 4, BufferUsage::Activations)
+            .unwrap();
+        let mut b = Bindings::new();
+        b.bind(qi, qb.as_ref());
+        b.bind(ki, kb.as_ref());
+        match share {
+            KvShare::Apart => {
+                b.bind(vi, vb.as_ref().expect("uploaded above").as_ref());
+            }
+            KvShare::OneTensor => {}
+            KvShare::OneBuffer => {
+                b.bind(vi, kb.as_ref());
+            }
+        }
+        b.bind(dst, ob.as_ref());
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap()
+            .install(|| be.execute(be.compile(&g).unwrap().as_ref(), &b).unwrap());
+        let mut bytes = vec![0u8; rows * nh * hd * 4];
+        be.download(ob.as_ref(), &mut bytes).unwrap();
+        bytes
+            .chunks(4)
+            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+            .collect()
+    }
+
+    /// An f16 or f32 KV cache read in place gives the bits of the same cache widened to f32 first,
+    /// the path it replaced: decode at lengths off the 4-key and 8-lane strides, prefill, GQA
+    /// groups of 1, 2 and 4, head sizes with and without a sub-8 tail, a sliding-window ring, and
+    /// K and V of different dtypes (one side in place, the other materialized).
+    #[test]
+    fn attention_reads_kv_in_place_bitwise_like_the_widened_copy() {
+        use DType::{F16, F32, Q8_0};
+        // (rows, pos), (n_head, n_kv, head_dim), (K dtype, V dtype), ring rows, window
+        #[allow(clippy::type_complexity)]
+        let cases: Vec<(
+            (usize, usize),
+            (usize, usize, usize),
+            (DType, DType),
+            Option<usize>,
+            usize,
+        )> = vec![
+            ((1, 0), (4, 4, 64), (F16, F16), None, 0),
+            ((1, 4), (4, 4, 64), (F16, F16), None, 0),
+            ((1, 6), (4, 2, 64), (F16, F16), None, 0),
+            ((1, 7), (8, 2, 128), (F16, F16), None, 0),
+            ((1, 12), (4, 1, 64), (F16, F16), None, 0),
+            ((1, 36), (4, 2, 40), (F16, F16), None, 0),
+            ((1, 36), (4, 2, 36), (F16, F16), None, 0),
+            ((1, 36), (4, 2, 64), (F16, F32), None, 0),
+            ((1, 36), (4, 2, 64), (F16, Q8_0), None, 0),
+            ((1, 36), (4, 2, 64), (Q8_0, F16), None, 0),
+            ((1, 36), (4, 2, 64), (F32, F32), None, 0),
+            ((9, 0), (4, 2, 64), (F16, F16), None, 0),
+            ((13, 5), (8, 2, 128), (F16, F16), None, 0),
+            ((5, 11), (4, 2, 40), (F16, F32), None, 0),
+            // A ring of 12 rows under a window of 5, read after 39 positions.
+            ((1, 39), (4, 2, 64), (F16, F16), Some(12), 5),
+            ((3, 36), (4, 2, 64), (F16, F16), Some(12), 5),
+        ];
+        let in_place = CpuBackend::new();
+        let mut widened = CpuBackend::new();
+        widened.attn_kv_in_place = false;
+        let sides = |be: &CpuBackend| {
+            be.kv_sides_in_place
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        for (shape, heads, dts, ring, window) in cases {
+            let before = (sides(&widened), sides(&in_place));
+            let want = run_attention_kv(&widened, shape, heads, dts, ring, window, KvShare::Apart);
+            let nonzero = want.iter().filter(|v| **v != 0.0).count();
+            assert!(
+                want.iter().all(|v| v.is_finite()) && nonzero > want.len() / 2,
+                "{shape:?} {heads:?} {dts:?}: vacuous output ({nonzero} non-zero)"
+            );
+            let got = run_attention_kv(&in_place, shape, heads, dts, ring, window, KvShare::Apart);
+            // The switched-off run reads nothing in place; the other reads exactly the sides whose
+            // dtype allows it. Without this both runs could materialize and still agree.
+            let readable = |dt| usize::from(matches!(dt, F16 | F32));
+            assert_eq!(sides(&widened), before.0, "{shape:?} {dts:?}: switched off");
+            assert_eq!(
+                sides(&in_place) - before.1,
+                readable(dts.0) + readable(dts.1),
+                "{shape:?} {heads:?} {dts:?}: sides read in place"
+            );
+            for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                assert_eq!(
+                    g.to_bits(),
+                    w.to_bits(),
+                    "{shape:?} {heads:?} {dts:?} ring {ring:?} window {window} element {i}: \
+                     {g} vs {w}"
+                );
+            }
+        }
+    }
+
+    /// One cache serving as K and V, as one tensor or as two tensors on one owned buffer, gives
+    /// the widened path's bits. One tensor reads in place under one guard; two tensors on one
+    /// owned buffer are materialized, since holding both guards would deadlock.
+    #[test]
+    fn attention_over_one_kv_cache_matches_the_widened_copy_bitwise() {
+        // Two guards on one owned buffer would hang the run; `within` turns that into a failure.
+        super::test_util::within(|| {
+            let in_place = CpuBackend::new();
+            let mut widened = CpuBackend::new();
+            widened.attn_kv_in_place = false;
+            let sides = |be: &CpuBackend| {
+                be.kv_sides_in_place
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            };
+            for (dt, share, want_sides) in [
+                (DType::F16, KvShare::OneTensor, 1),
+                (DType::F32, KvShare::OneTensor, 1),
+                (DType::Q8_0, KvShare::OneTensor, 0),
+                (DType::F16, KvShare::OneBuffer, 0),
+                (DType::F32, KvShare::OneBuffer, 0),
+            ] {
+                let run = |be: &CpuBackend| {
+                    run_attention_kv(be, (1, 36), (4, 2, 64), (dt, dt), None, 0, share)
+                };
+                let want = run(&widened);
+                let before = sides(&in_place);
+                let got = run(&in_place);
+                assert_eq!(sides(&widened), 0, "{dt:?}: switched off");
+                assert_eq!(
+                    sides(&in_place) - before,
+                    want_sides,
+                    "{dt:?}: sides in place"
+                );
+                assert!(want.iter().any(|v| *v != 0.0), "{dt:?}: vacuous output");
+                for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                    assert_eq!(g.to_bits(), w.to_bits(), "{dt:?} element {i}: {g} vs {w}");
+                }
+            }
+        });
     }
 
     /// Run `body` on a fresh thread inside a rayon pool of four threads (which sizes the spin

@@ -684,12 +684,12 @@ fn kv_format_cases() -> Vec<Case> {
 
 /// Shapes past the pool's size thresholds, where the work splits differently with the thread
 /// count: a decode `Op::Linear` whose rows per task range over `DECODE_ROWS_MIN..=MAX`, a decode
-/// attention whose f16 prefix widens in several `KV_WIDEN_CHUNK` pieces, and a lightning indexer
+/// attention over a deep f16 prefix read in place, and a lightning indexer
 /// with several score tasks (`SCORE_TASK_MACS_MIN`).
 fn threshold_cases() -> Vec<Case> {
     let mut v = vec![linear(DType::Q4K, 1, 512, 1024, false)];
     let (nkv, hd, kv_len, nh) = (2usize, 128usize, 160usize, 4usize);
-    let mut c = Case::new("Attention decode f16, prefix in several widen chunks");
+    let mut c = Case::new("Attention decode f16, deep prefix");
     let q = c.input_f32(vec![1, nh * hd], 140);
     let k = c.input(
         vec![kv_len * nkv * hd],
@@ -1707,10 +1707,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("KV Turbo3 write and attend", 0xc3c637601e8e40d1),
     ("KV Turbo4 write and attend", 0xd50dc492f7158232),
     ("Linear Q4K m1 512x1024", 0x6574d4b7dcc95f0a),
-    (
-        "Attention decode f16, prefix in several widen chunks",
-        0x86f55bcb60383105,
-    ),
+    ("Attention decode f16, deep prefix", 0x86f55bcb60383105),
     ("LightningIndexer, several score tasks", 0x187bcf7e94afe7b1),
     ("HyperConnectMix", 0xffbe691ade250168),
     ("HyperConnectMix head", 0xebc31bdf6121f4a3),

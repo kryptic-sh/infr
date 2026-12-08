@@ -1,7 +1,8 @@
-//! The f32 key/value rows `Op::Attention` reads, materialized from the caches it is bound to: the
-//! raw cache's valid prefix, and of DeepSeek V4's compressed segment only the rows some query row
-//! can give weight to.
+//! The key/value rows `Op::Attention` reads: [`KvRows`], an f16 or f32 raw cache read in place or
+//! the f32 rows materialized from any other cache's valid prefix, and of DeepSeek V4's compressed
+//! segment only the rows some query row can give weight to.
 
+use crate::kernels::Dots;
 use crate::pool::SpinPool;
 use crate::recycle::Recycler;
 use infr_core::graph::{comp_visible, CompSegment};
@@ -47,6 +48,74 @@ pub(crate) fn kv_prefix_f32(
             infr_gguf::dequant::dequant_block(dt, &b[..pb]).expect("cpu backend: KV dequant")
         }
         _ => bytemuck::cast_slice::<u8, f32>(b)[..need].to_vec(),
+    }
+}
+
+/// One side (K or V) of an attention's raw KV rows, read by the element offset of a row.
+#[derive(Clone, Copy)]
+pub(crate) enum KvRows<'a> {
+    /// f32 rows: the materialized prefix, or an f32 cache borrowed as it is.
+    F32(&'a [f32]),
+    /// An f16 cache's little-endian bytes, widened inside the dot and the axpy so the prefix is
+    /// never copied out to f32. Widening is exact, so the arithmetic is the f32 rows' bit for bit.
+    F16(&'a [u8]),
+}
+
+impl<'a> KvRows<'a> {
+    /// Whether a cache of `dt` can be read in place, with no conversion to f32.
+    pub(crate) fn readable_in_place(dt: DType) -> bool {
+        matches!(dt, DType::F16 | DType::F32)
+    }
+
+    /// The first `need` elements of the cache bytes `b`, read in place. `dt` must satisfy
+    /// [`KvRows::readable_in_place`].
+    pub(crate) fn in_place(b: &'a [u8], dt: DType, need: usize) -> Self {
+        match dt {
+            DType::F16 => Self::F16(&b[..need * 2]),
+            DType::F32 => Self::F32(&bytemuck::cast_slice::<u8, f32>(b)[..need]),
+            _ => unreachable!("KvRows::in_place: {dt:?} is not read in place"),
+        }
+    }
+
+    /// The f32 rows, for the emulation path, which only ever runs on materialized rows.
+    pub(crate) fn f32(self) -> &'a [f32] {
+        match self {
+            Self::F32(v) => v,
+            Self::F16(_) => unreachable!("KvRows::f32: the emulation path materializes its rows"),
+        }
+    }
+
+    /// `q` against the `hd`-wide rows starting at each element offset of `at`.
+    #[inline(always)]
+    pub(crate) fn dot_n<const N: usize>(
+        self,
+        dots: Dots,
+        q: &[f32],
+        at: [usize; N],
+        hd: usize,
+    ) -> [f32; N] {
+        match self {
+            Self::F32(v) => dots.dot_n(q, at.map(|i| &v[i..i + hd])),
+            Self::F16(b) => dots.dot_n_f16(q, at.map(|i| &b[2 * i..2 * (i + hd)])),
+        }
+    }
+
+    /// `q` against the `hd`-wide row at element offset `at`.
+    #[inline(always)]
+    pub(crate) fn dot(self, dots: Dots, q: &[f32], at: usize, hd: usize) -> f32 {
+        match self {
+            Self::F32(v) => dots.dot(q, &v[at..at + hd]),
+            Self::F16(b) => dots.dot_f16(&b[2 * at..2 * (at + hd)], q),
+        }
+    }
+
+    /// `o += p * row`, the `hd`-wide row at element offset `at`.
+    #[inline(always)]
+    pub(crate) fn axpy(self, dots: Dots, o: &mut [f32], at: usize, hd: usize, p: f32) {
+        match self {
+            Self::F32(v) => dots.axpy(o, &v[at..at + hd], p),
+            Self::F16(b) => dots.axpy_f16(o, &b[2 * at..2 * (at + hd)], p),
+        }
     }
 }
 

@@ -388,7 +388,7 @@ jobs:
   # under a minute, before the `macos-15` runners spend three.
   #
   # The crate list is every crate that cross-builds. The rest cannot: `ring`
-  # (via rustls → reqwest → infr-hub) and `esaxx-rs` (via tokenizers →
+  # (via rustls → reqwest → infr-hub) and `onig_sys` (via tokenizers →
   # infr-chat/infr-llama) are C/C++ and need an Apple toolchain, which takes
   # infr-hub, infr-chat, infr-llama, infr-engine, infr-server and infr-cli with
   # them. Those are covered natively by the `macos-15` matrix leg.
@@ -425,7 +425,7 @@ jobs:
   # tags skip it, and it is deliberately not in the release `needs`.
   #
   # Same toolchain as `dist`, zig as the C/C++ cross compiler against glibc
-  # 2.28, because the build scripts of `ring`, `esaxx-rs` and `onig_sys` compile
+  # 2.28, because the build scripts of `ring` and `onig_sys` compile
   # C/C++ for the TARGET even under `check`. `-D warnings` is set explicitly
   # through the action's `rustflags` input, as in the other jobs: the
   # `RUSTFLAGS` it exports replaces `.cargo/config.toml`'s `target-cpu=native`,
@@ -638,7 +638,7 @@ jobs:
   #
   # Linux goes through `cargo zigbuild` against glibc 2.28 so the binary runs on
   # distros older than the runner; zig also compiles the C/C++ that `tokenizers`
-  # (esaxx-rs, onig_sys) and `ring` pull in. No musl targets: ash loads
+  # (onig_sys) and `ring` pull in. No musl targets: ash loads
   # libvulkan with dlopen, which a static musl binary cannot do. `glslc` runs on
   # the HOST inside `infr-vulkan/build.rs`, so the x86_64 one serves the
   # aarch64 cross build too.

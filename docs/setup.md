@@ -76,7 +76,7 @@ path is verified only on developer machines.
   sources with `include_str!` and compiles them at runtime through
   `newLibraryWithSource:` (`crates/infr-metal/src/shaders.rs`).
 - **An Apple toolchain** is needed for the C/C++ dependencies (`ring`,
-  `esaxx-rs`; [testing/ci-matrix.md](testing/ci-matrix.md)). That Xcode command
+  `onig_sys`; [testing/ci-matrix.md](testing/ci-matrix.md)). That Xcode command
   line tools are the way to get it is not stated in the tree and is unverified.
 - **Apple Silicon:** CI covers `aarch64-apple-darwin` only;
   `x86_64-apple-darwin` is not built or tested (`docs/testing/ci-matrix.md`,
@@ -380,6 +380,3 @@ file.
   `Access is denied. (os error 5)` during a build — an `infr.exe` from that
   target directory is still running (a `serve` left in another window). Stop it
   and build again.
-- **`linker stdout: LINK : warning LNK4098: defaultlib 'LIBCMT' conflicts`** — a
-  C/C++ dependency is built against the static C runtime. Harmless, and not from
-  infr's own code; see backlog.

@@ -7513,8 +7513,8 @@ by whoever next looked at the Metal job.
 What remains is only how FAST it is caught. `metal-check` cross-lints from the
 Linux runner in about a minute and covers the nine crates that cross-build;
 `infr-llama`, `infr-hub`, `infr-chat`, `infr-engine`, `infr-server` and
-`infr-cli` cannot join it because `ring` and `esaxx-rs`/`onig_sys` compile C for
-the target and need an Apple SDK (locally both fail with
+`infr-cli` cannot join it because `ring` and `onig_sys` compile C for the target
+and need an Apple SDK (locally both fail with
 `unrecognized command-line option '-arch'`). So a break in those six is found by
 a macOS runner in about three minutes rather than a Linux one in about one.
 
@@ -8851,12 +8851,14 @@ representable for those values. Still absent:
   A per-kernel pin needs the spec-constant mechanism (plan 10 S3) and is the
   per-architecture table upstream has (`gpu_pipeline_configs`). Still not
   justified by a measurement here.
-- **Thresholds not yet migrated** (S1 kept them inline because no device rule
-  chooses them today): `adapter::MMV_MIN_ELEMS`, the `2 << 20` floor in
-  `mmv_mw_choice`, `recorder`'s `WIDE_GRID_MIN` (an occupancy number like the
-  split-K window), the `DENSE_SMALL_TILE_*` bands, `DP4A_KQ_MIN_ROWS`, and
-  `split_k_plan`'s clamp of 8. Each becomes a parameter when a measurement on
-  some device wants a different value.
+- **One threshold not yet migrated:** `adapter::MMV_MIN_ELEMS` (48 Mi weight
+  elements, the size gate of the m>=3 small-m prefill mrow path, below which the
+  int8 GEMV's extra `quant_q8` dispatch costs more than the kernel saves), still
+  a constant with no tuning parameter. It becomes one when a measurement on some
+  device wants a different value. The other thresholds this entry listed are
+  parameters now (`7e755dd1`): `mmv_mw.min_elems`, `gemm_warp.wide_min_grid`,
+  `gemm_warp.bm32_max_m` / `bm16_max_m` (the dense small-tile bands),
+  `gemm.dp4a_kq_min_rows` and `split_k.max_splits`.
 - **Wave64-only hardware runs through an emulation, not a per-op table**: a
   device that cannot pin 32 but can pin 64 (AMD GCN) takes the wave64 path,
   which is decided from the subgroup range (`caps::subgroup_mode`), not from the
@@ -8967,8 +8969,8 @@ derived from the count:
   without a rebuild.
 - `gemm_i8cm_kq.l_fill_per_cu` (2) does scale with the count, on the one driver
   where that GEMM runs.
-- the `wide_grid >= 128` wide-tile gates (`WIDE_GRID_MIN`, not migrated; see
-  B-HWDET-NO-ARCH-BUCKET).
+- the wide-tile grid floor `gemm_warp.wide_min_grid` (a fixed 128, not derived
+  from the count).
 - The decode attention chunk policy (`attn_split.*`, reported `fixed`) is
   **duplicated in GLSL** (`attn_live.comp` recomputes it on the GPU), so a
   device-derived target there needs a new push constant first (plan 10 S11).
@@ -9371,14 +9373,10 @@ Redis, in the manner of LMCache):
   disk.
 - **VRAM to system RAM is built** for dense models (`kv.overflow`; what it
   leaves open is B62 below).
-- **The disk tier is planned and not designed.** Nothing in the tree spills or
-  persists KV rows to disk. What a design has to settle: which rows leave RAM
-  first (the oldest positions are read on every token by full attention, so a
-  disk tier is only cheap for rows a sliding window or a compressed tier no
-  longer reads, or for a parked session's whole cache), the block size and the
-  read path back (the weight path's `FileBlockIo` and `HostPager` are the
-  existing pieces to compare against), and how the three placements are priced
-  by one rule, as `kv_spill_split` does for two.
+- **The disk tier is planned, in `docs/plan/15-kv-disk-store.md`** (its R0 is
+  done; the rest is not started). Nothing in the tree spills or persists KV rows
+  to disk yet. The plan carries the design (which rows go to disk, the RAM
+  ledger across the three placements); read it before re-deriving any of that.
 - **A remote KV cache has no plan.** Not declined: not designed. The questions
   put to the issue's author: network latency on a path read every token, what a
   generation does when the store is slow or gone, and how stored state is keyed
@@ -9496,14 +9494,9 @@ them. GPU tests in `vram_limit_tests` (`overflow_*`,
   the spilled layers over PCIe), and the integrated GPU's behaviour under a real
   (not `INFR_VRAM_LIMIT`) memory shortage.
 
-### B63 — deep-context performance is unmeasured across the whole model matrix (2026-08-12)
+### B63 — deep-context performance: the model matrix is only partly measured (2026-08-12)
 
 **Tag:** perf · coverage-gap · **Blocked on:** nothing
-
-Every performance number this repo records is short-context: pp512 / tg128, or
-pp2048 at most (`perf-state-2026-07-20`, the cross-model sweep in
-`bench-profile-commands`). **Nothing has ever been measured at agentic-workload
-depth.**
 
 User, 2026-08-12: _"benchmark deep context for some models and optimize deep
 context, i.e. 35k context prefill + tg512 at depth 35k, so we can see which
@@ -9511,55 +9504,33 @@ parts of infr are slow at those deeper context … I want to be able to run Qwen
 3.6 27b locally with larger context for agentic workflow"_, then: _"We should
 probably have the same perf sweep for all our supported models."_
 
-**The measurement**, per model: `pp35000`, `tg512 @ depth 35000`, and an
-`INFR_PROF_OPS` per-op profile **at depth** — the profile is the deliverable,
-not the throughput, because the question is WHICH parts degrade. Score against
-llama.cpp's Vulkan backend on the same GGUF wherever it can load it. One size
-per family that fits 24 GiB, and always name the quant.
+**What exists now (this entry once said nothing had been measured at depth):**
+`docs/perf/vulkan-long-context.md` is step 1 of B-LONG-CONTEXT-PRIORITY: pp512
+and tg64 at depth up to d32768 against llama.cpp on the same GGUF, with a per-op
+profile at depth, for Qwen3-1.7B, Qwen3-8B, gemma-3-4b-it and ERNIE-4.5-21B-A3B
+on the RX 9060 XT (and Qwen3-1.7B on the Raphael iGPU). The per-device sweeps
+under `docs/perf/devices/` carry the 16384 and 32768 columns
+(`docs/perf/results.md`).
 
-**The matrix** is README's own supported-model table (that table is the
-authority; do not re-derive it): `llama`, `llama4`, `qwen2`, `qwen3`,
-`qwen3moe`, `gemma3`, `gemma4` (dense / E2B / MoE), `qwen35`, `qwen35moe`,
-`diffusion-gemma`, `deepseek`, `deepseek2`/`deepseek32`, and the ternary
-`bitnet` / Ternary-Bonsai models.
-
-Two cells are worth more than the rest:
+**What is left:** the request's own shape, `pp35000` plus `tg512 @ depth 35000`
+with an `INFR_PROF_OPS` profile at that depth (the profile is the deliverable:
+the question is WHICH parts degrade), for each family in README's
+supported-model table (that table is the authority; one size per family that
+fits 24 GiB, the quant named). Not re-audited when this entry was trimmed: which
+of those families beyond the four above already have a depth profile in
+`docs/perf/`. Two cells are worth more than the rest:
 
 - **SWA models (`gemma3`, and anything with a sliding window) should be FLAT in
-  depth by construction** — the window caps the key range, so cost per token
-  must not grow with context. If they are not flat, that is a BUG, not a perf
-  item, and it is the single most informative measurement in the sweep.
+  depth by construction**; if not, that is a BUG, not a perf item. (The gemma
+  decode attention's SWA layers were measured flat, 18.4 us from d4096 to
+  d32768, in B7; the whole-model curve was not.)
 - **`qwen35` / `qwen35moe` are hybrid**: DeltaNet layers are linear in sequence
   length, the attention layers are not, so their depth curve should bend
-  differently from every dense model. Nobody has measured it — and this is the
-  family the user's Qwen3.6-27B target rides.
+  differently from every dense model, and this is the family the user's
+  Qwen3.6-27B target rides.
 
-**Precedent that this will find something.** DeepSeek V2-Lite decode collapsed
-111 → 6.3 t/s between short context and `-d 2048` (34× off llama.cpp), and one
-kernel's inner loop was the entire cause — see `B-DSHW-MLA-SCALAR-TIER`, fixed
-in fa9dd2c to 11.9 t/s. An identical collapse in any Qwen or Gemma model would
-be invisible today, because no measurement in this repo would show it.
-
-Methodology, learned the hard way this session: benches run ONE AT A TIME (a
-concurrent GPU process skews everything), arms alternate across reps, and the
+Methodology: benches run ONE AT A TIME, arms alternate across reps, and the
 spread is reported rather than just the mean.
-
-### B74 — LNK4098 on every Windows link: `esaxx-rs` forces the static CRT (2026-09-23)
-
-**Tag:** Windows review · **Blocked on:** upstream (`tokenizers` /
-`toktrie_hf_tokenizers`)
-
-Every Windows link of `infr-cli` prints
-`LINK : warning LNK4098: defaultlib 'LIBCMT' conflicts with use of other libs`.
-The cause is `esaxx-rs`, whose `build.rs` compiles its C++ with
-`.static_crt(true)` while everything else links the dynamic CRT. It arrives
-through `tokenizers`' default `esaxx_fast` feature, which only the Unigram
-_trainer_ uses — infr never trains a tokenizer. Turning it off in the workspace
-manifest does not help: `toktrie_hf_tokenizers` depends on `tokenizers` 0.21
-with default features, and feature unification turns `esaxx-rs/cpp` back on.
-Harmless so far (no heap object crosses the CRT boundary on the inference path),
-but it is a warning a `-D warnings` link policy would fail on. Options: ask
-upstream for `default-features = false`, or patch the crate.
 
 ### B75 — Windows-specific leftovers from the 2026-09-23 review (2026-09-23)
 
@@ -13467,9 +13438,9 @@ before `linux-arm-check`.
 Options, none tried:
 
 - **`cargo check --target x86_64-apple-darwin` on a `macos-15` runner.** Xcode's
-  clang builds both arches, so the C/C++ build scripts (`ring`, `esaxx-rs`,
-  `onig_sys`) should work with no extra toolchain; this is a guess, not run.
-  Costs a macOS runner, the highest billing multiplier, for one check step.
+  clang builds both arches, so the C/C++ build scripts (`ring`, `onig_sys`)
+  should work with no extra toolchain; this is a guess, not run. Costs a macOS
+  runner, the highest billing multiplier, for one check step.
 - **Add `x86_64-apple-darwin` to `metal-check`'s Linux cross-lint.** Cheap, and
   the nine crates it covers include `infr-cpu`, which holds most of the
   `target_arch` code, but it leaves out `infr-llama`, `infr-hub`, `infr-chat`,

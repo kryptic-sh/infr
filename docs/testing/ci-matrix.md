@@ -57,7 +57,7 @@ through the build jobs skips a release. macOS is retried but not cached
   all (backlog B140).
 - **`metal-check`** cross-lints for `aarch64-apple-darwin` from the Linux
   runner. It covers the nine crates that cross-build; `ring` (via rustls →
-  reqwest → infr-hub) and `esaxx-rs` (via tokenizers → infr-chat/infr-llama) are
+  reqwest → infr-hub) and `onig_sys` (via tokenizers → infr-chat/infr-llama) are
   C/C++ and need an Apple toolchain, which rules out the other six. Those are
   covered by the native leg. Keeping this job is about latency, not coverage: an
   arch-conditional problem fails here in about a minute instead of three.
@@ -72,11 +72,11 @@ through the build jobs skips a release. macOS is retried but not cached
   benches and examples, `debug_assertions` code, and `infr-testkit`, the one
   workspace crate outside `infr-cli`'s dependency graph. Running on `main` also
   gives pull requests a cache to start from. It uses `dist`'s toolchain, zig
-  against glibc 2.28, because the build scripts of `ring`, `esaxx-rs` and
-  `onig_sys` compile C/C++ for the target even under `check`. It is not in the
-  release `needs`, since it is skipped on tags. Only `main` saves its Rust cache
-  (`save-if`), and its Zig cache is off: `check` links nothing, and setup-zig
-  saves a new entry per run.
+  against glibc 2.28, because the build scripts of `ring` and `onig_sys` compile
+  C/C++ for the target even under `check`. It is not in the release `needs`,
+  since it is skipped on tags. Only `main` saves its Rust cache (`save-if`), and
+  its Zig cache is off: `check` links nothing, and setup-zig saves a new entry
+  per run.
 
 ## Release targets on pull requests
 
